@@ -885,9 +885,124 @@ class SGFParserSemanticRoundTripTest {
   }
 
   @ParameterizedTest
+  @ValueSource(strings = {"B[aa]", "B[]"})
+  void externalCommonActionKeepsBothContinuationsAfterSameColorMove(String action) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String sgf = "(;SZ[5](;" + action + ";B[bb])(;" + action + ";W[cc]))";
+      assertTrue(SGFParser.loadFromStringforedit(sgf));
+      for (var record : List.of(fixture.board().getHistory(), SGFParser.parseSgf(sgf, true),
+          SGFParser.parseSgf(SGFParser.saveToString(false), true))) {
+        var root = record.getStart();
+        assertEquals(1, root.numberOfChildren(), "shared first action");
+        var shared = root.next().orElseThrow();
+        assertTrue(shared.getData().blackToPlay);
+        assertEquals(2, shared.numberOfChildren());
+        assertArrayEquals(new int[] {1, 1},
+            shared.getVariation(0).orElseThrow().getData().lastMove.orElseThrow());
+        assertArrayEquals(new int[] {2, 2},
+            shared.getVariation(1).orElseThrow().getData().lastMove.orElseThrow());
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"W[dd],false", "W[],false", "W[dd],true", "W[],true"})
+  void allImportedSiblingsUseTheSameNumberingPreference(String action, boolean restart) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      Lizzie.config.newMoveNumberInBranch = restart;
+      String prefix = "(;SZ[5]AB[ee];B[aa]MN[20]";
+      String branches = "(;W[bb])(;W[cc])(;" + action + ";B[de]))";
+      assertTrue(SGFParser.loadFromStringforedit(prefix + branches));
+      BoardHistoryList fragment = SGFParser.parseSgf(prefix + ")", true);
+      fragment.setHead(fragment.getEnd());
+      SGFParser.parseBranch(fragment, branches);
+      for (var record : List.of(fixture.board().getHistory(), SGFParser.parseSgf(prefix + branches, true),
+          SGFParser.parseSgf(SGFParser.saveToString(false), true), fragment)) {
+        var fork = record.getStart().next().orElseThrow();
+        assertEquals(21, fork.getVariation(0).orElseThrow().getData().moveMNNumber);
+        assertEquals(restart ? 1 : 21, fork.getVariation(1).orElseThrow().getData().moveMNNumber);
+        var third = fork.getVariation(2).orElseThrow();
+        BoardData data = third.getData();
+        assertEquals(restart ? 0 : 20, data.moveNumberList[Board.getIndex(0, 0)]);
+        assertEquals(restart ? 1 : 21, data.moveMNNumber);
+        if (data.isMoveNode()) {
+          assertEquals(restart ? 1 : 21, data.moveNumberList[Board.getIndex(3, 3)]);
+        }
+        assertEquals(restart ? 2 : 22,
+            third.next().orElseThrow().getData().moveNumberList[Board.getIndex(3, 4)]);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"'',1,2", "';PL[W]',1,2", "MN[30],31,31"})
+  void setupDoesNotConsumeTheFirstNumberOfAVariation(String setupSuffix, int sideNumber, int mainNumber)
+      throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      Lizzie.config.newMoveNumberInBranch = true;
+      String sgf = "(;AP[KG-next]SZ[5];B[aa](;W[bb])(;AW[dd]" + setupSuffix + ";W[cc]))";
+      assertTrue(SGFParser.loadFromStringforedit(sgf));
+      for (var record : List.of(fixture.board().getHistory(), SGFParser.parseSgf(sgf, true))) {
+        var fork = record.getStart().next().orElseThrow();
+        var setup = fork.getVariation(1).orElseThrow();
+        var first = setup;
+        while (first.getData().isSnapshotNode()) first = first.next().orElseThrow();
+        assertEquals(sideNumber, first.getData().moveNumberList[Board.getIndex(2, 2)]);
+        setup.moveUp();
+        assertEquals(mainNumber, first.getData().moveNumberList[Board.getIndex(2, 2)]);
+        setup.moveDown();
+        assertEquals(sideNumber, first.getData().moveNumberList[Board.getIndex(2, 2)]);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void setupAtAnObservedRootKeepsItsAbsoluteMoveCount(boolean restart) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      Lizzie.config.newMoveNumberInBranch = restart;
+      String sgf = "(;AP[KG-next]SZ[5]AB[ee]KGRP[KG-next/1 42 0 0 -](;B[aa])(;AW[dd];W[cc]))";
+      assertTrue(SGFParser.loadFromStringforedit(sgf));
+      for (var record : List.of(fixture.board().getHistory(),
+          SGFParser.parseSgf(SGFParser.saveToString(false), true))) {
+        var setup = record.getStart().getVariation(1).orElseThrow();
+        var move = setup.next().orElseThrow().getData();
+        assertEquals(42, setup.getData().moveNumber);
+        assertEquals(43, move.moveNumber);
+        assertEquals(restart ? 1 : 43, move.moveMNNumber);
+        setup.moveUp();
+        assertEquals(43, move.moveMNNumber);
+        assertEquals(43, move.moveNumberList[Board.getIndex(2, 2)]);
+      }
+    }
+  }
+
+  @Test
+  void renumberingASuicidalVariationLabelsOnlySurvivingStones() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(3)) {
+      Lizzie.config.newMoveNumberInBranch = true;
+      Lizzie.leelaz.canSuicidal = true;
+      String sgf = "(;SZ[3]PL[B]AB[bb]AW[ba][ab][cb][ac][cc](;B[])(;B[bc]))";
+      assertTrue(SGFParser.loadFromStringforedit(sgf));
+      for (var record : List.of(fixture.board().getHistory(),
+          SGFParser.parseSgf(SGFParser.saveToString(false), true))) {
+        var branch = record.getStart().getVariation(1).orElseThrow();
+        var data = branch.getData();
+        int point = Board.getIndex(1, 2);
+        assertEquals(Stone.EMPTY, data.stones[point]);
+        assertEquals(1, data.moveMNNumber);
+        assertEquals(0, data.moveNumberList[point]);
+        branch.moveUp();
+        branch.moveDown();
+        assertEquals(0, data.moveNumberList[point]);
+      }
+    }
+  }
+
+  @ParameterizedTest
   @CsvSource({
       "W[cc], false, 3", "W[], false, 3", "PL[B]AB[cc], false, 2",
-      "W[cc], true, 2", "W[], true, 2", "PL[B]AB[cc], true, 2"
+      "W[cc], true, 2", "W[], true, 2", "PL[B]AB[cc], true, 1"
   })
   void reopeningKgNextRespectsBranchNumbering(
       String branchStart, boolean startFromOne, int continuationNumber) throws Exception {

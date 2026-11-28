@@ -3840,13 +3840,8 @@ public class SGFParser {
       clearPrimaryAnalysisPayload(snapshot);
       clearSecondaryAnalysisPayload(snapshot);
     }
-    // addOrGoto handles implicit forks. An explicitly appended branch supplies its own numbering.
-    if (newBranch && BoardHistoryNode.startsBranchNumberingAtOne()) {
-      snapshot.clearInheritedMoveNumbers();
-    } else {
-      snapshot.moveMNNumber = current.moveMNNumber;
-    }
-    history.addOrGoto(snapshot, newBranch);
+    snapshot.moveMNNumber = current.moveMNNumber;
+    history.addSgfNode(snapshot, newBranch);
     if (transferLeadingMoveMetadata) {
       moveLeadingSetupMetadataToSnapshot(history, analysisImport);
     }
@@ -4016,19 +4011,14 @@ public class SGFParser {
       var board = history.getData().zobrist;
       int[] move = decodeMove(point, board.width(), board.height());
       if (move == null) {
-        if (savedByKgNext) history.passFromRecord(color, newBranch);
-        else history.pass(color, newBranch, false);
+        history.passFromRecord(color, newBranch);
         return true;
       }
       boolean noCapture =
           captureModes.recorded() ? captureModes.noCaptureMoves().contains(event) : defaultNoCapture;
-      if (savedByKgNext) {
-        BoardHistoryNode parent = history.getCurrentHistoryNode();
-        history.placeRecordedMove(move[0], move[1], color, newBranch, noCapture, canSuicidal);
-        return history.getCurrentHistoryNode() != parent;
-      }
-      history.place(move[0], move[1], color, newBranch, false, false, noCapture, canSuicidal);
-      return true;
+      BoardHistoryNode parent = history.getCurrentHistoryNode();
+      history.placeRecordedMove(move[0], move[1], color, newBranch, noCapture, canSuicidal, savedByKgNext);
+      return !savedByKgNext || history.getCurrentHistoryNode() != parent;
     }
   }
 
@@ -4506,9 +4496,9 @@ public class SGFParser {
             boolean newBranch =
                 parent == variationParents.get(subTreeDepth) || ImportMoves.hasTerminalDummy(parent);
             if (move == null) {
-              history.pass(color, newBranch, false);
+              history.passFromRecord(color, newBranch);
             } else {
-              history.place(move[0], move[1], color, newBranch, false, false, noCapture, canSuicidal);
+              history.placeRecordedMove(move[0], move[1], color, newBranch, noCapture, canSuicidal, false);
             }
             currentNodeHasMove = true;
             if (newBranch) {

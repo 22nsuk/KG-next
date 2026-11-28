@@ -454,6 +454,20 @@ public class BoardData implements Cloneable {
         && stones[p[0] * height + p[1]] == lastMoveColor);
   }
 
+  /** Apply the display counter after captures, when the played stone may already be gone. */
+  void labelSurvivingMove() {
+    if (!isMoveNode() || moveNumberList == null) return;
+    int[] move = lastMove.orElseThrow();
+    int index = zobrist.index(move[0], move[1]);
+    if (stones[index] == lastMoveColor) {
+      moveNumberList[index] = moveMNNumber >= 0 ? moveMNNumber : moveNumber;
+    }
+  }
+
+  int firstVariationNumber() {
+    return isHistoryActionNode() && !dummy ? 1 : 0;
+  }
+
   /** The next move or pass inherits this variation's number unless it starts a new branch. */
   int nextMoveMNNumber(boolean newBranch) {
     return moveMNNumber > -1 && !newBranch ? moveMNNumber + 1 : -1;

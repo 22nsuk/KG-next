@@ -197,7 +197,7 @@ public class BoardHistoryNode {
 
   private void initializeRootChildNumber(BoardData child, boolean restartNumbering) {
     if (previous.isPresent()) return;
-    if (data.moveNumber == 0) {
+    if (data.moveNumber == 0 && !child.isSnapshotNode()) {
       child.moveMNNumber = 1;
     } else if (!restartNumbering && child.moveMNNumber == -1) {
       // An observed midgame root has no preceding action nodes to supply a display number.
@@ -223,10 +223,9 @@ public class BoardHistoryNode {
     initializeRootChildNumber(data, restartNumbering);
     if (restartNumbering) {
       if (data.moveMNNumber == -1) {
-        data.moveMNNumber = data.dummy ? 0 : 1;
+        data.moveMNNumber = data.firstVariationNumber();
       }
-      data.lastMove.ifPresent(
-          m -> data.moveNumberList[Board.getIndex(m[0], m[1])] = data.moveMNNumber);
+      data.labelSurvivingMove();
     }
     BoardHistoryNode node = new BoardHistoryNode(data);
     // Add node
@@ -330,10 +329,9 @@ public class BoardHistoryNode {
         data.moveMNNumber = -1;
       }
       if (data.moveMNNumber == -1) {
-        data.moveMNNumber = data.dummy ? 0 : 1;
+        data.moveMNNumber = data.firstVariationNumber();
       }
-      data.lastMove.ifPresent(
-          m -> data.moveNumberList[data.zobrist.index(m[0], m[1])] = data.moveMNNumber);
+      data.labelSurvivingMove();
     }
     BoardHistoryNode node = new BoardHistoryNode(data);
     if (changeMove) {
@@ -385,12 +383,8 @@ public class BoardHistoryNode {
     initializeRootChildNumber(data, restartNumbering);
     if (restartNumbering) {
       data.clearInheritedMoveNumbers();
-      data.moveMNNumber = -1;
-      if (data.moveNumberList != null && data.lastMove.isPresent()) {
-        int[] move = data.lastMove.get();
-        data.moveNumberList[Board.getIndex(move[0], move[1])] = 1;
-      }
-      data.moveMNNumber = data.dummy ? 0 : 1;
+      data.moveMNNumber = data.firstVariationNumber();
+      data.labelSurvivingMove();
     }
     if (this.data.blackToPlay != data.lastMoveColor.isBlack()) {
       throw new IllegalStateException("Engine-game parent turn changed before history commit");
@@ -1047,7 +1041,7 @@ public class BoardHistoryNode {
       data.moveMNNumber = data.isSnapshotNode() && !restart
           ? inherited.moveMNNumber : inherited.nextMoveMNNumber(restart || countedDummy);
       parent.initializeRootChildNumber(data, restart);
-      if (restart && data.moveMNNumber == -1) data.moveMNNumber = data.dummy ? 0 : 1;
+      if (restart && data.moveMNNumber == -1) data.moveMNNumber = data.firstVariationNumber();
     }
 
     data.hidesInheritedMoveNumbers = restart || (side && countedDummy);
@@ -1055,13 +1049,7 @@ public class BoardHistoryNode {
       data.moveNumberList[i] = !data.hidesInheritedMoveNumbers && data.stones[i] != Stone.EMPTY
           && data.stones[i] == inherited.stones[i] ? inherited.moveNumberList[i] : 0;
     }
-    if (data.isMoveNode()) {
-      int[] point = data.lastMove.orElseThrow();
-      int index = data.zobrist.index(point[0], point[1]);
-      if (data.stones[index] == data.lastMoveColor) {
-        data.moveNumberList[index] = data.moveMNNumber >= 0 ? data.moveMNNumber : data.moveNumber;
-      }
-    }
+    data.labelSurvivingMove();
     if (!data.isSnapshotNode() && extraStones != null) {
       for (ExtraStones stone : extraStones) {
         data.moveNumberList[data.zobrist.index(stone.x, stone.y)] = 0;
@@ -1210,16 +1198,23 @@ public class BoardHistoryNode {
   }
 
   static boolean matchesPlayedAction(BoardData existing, BoardData candidate) {
+    return existing.blackToPlay == candidate.blackToPlay && matchesRecordedAction(existing, candidate);
+  }
+
+  static boolean matchesRecordedAction(BoardData existing, BoardData candidate) {
     // A later setup edit can make the capture policy observable even when today's stones match.
     return existing.playedWithoutCaptures == candidate.playedWithoutCaptures
-        && matchesNodePosition(existing, candidate);
+        && sameBoardAndLastAction(existing, candidate);
   }
 
   private static boolean matchesNodePosition(BoardData existing, BoardData candidate) {
+    return existing.blackToPlay == candidate.blackToPlay && sameBoardAndLastAction(existing, candidate);
+  }
+
+  private static boolean sameBoardAndLastAction(BoardData existing, BoardData candidate) {
     return existing.getNodeKind() == candidate.getNodeKind()
         && existing.dummy == candidate.dummy
         && sameLastMove(existing.lastMove, candidate.lastMove)
-        && existing.blackToPlay == candidate.blackToPlay
         && existing.lastMoveColor == candidate.lastMoveColor
         && existing.blackCaptures == candidate.blackCaptures
         && existing.whiteCaptures == candidate.whiteCaptures

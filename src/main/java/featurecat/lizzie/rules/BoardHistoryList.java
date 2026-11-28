@@ -679,6 +679,20 @@ public class BoardHistoryList {
     head = head.addOrGoto(data, newBranch, changeMove, tsumego);
   }
 
+  void addSgfNode(BoardData node, boolean append) {
+    // A common prefix in an external record may already have its turn aligned to the next action.
+    if (!append && node.isHistoryActionNode()
+        && getNext().filter(next -> BoardHistoryNode.matchesRecordedAction(next, node)).isPresent()) {
+      next();
+      return;
+    }
+    if (append && head.numberOfChildren() > 0 && BoardHistoryNode.startsBranchNumberingAtOne()) {
+      node.clearInheritedMoveNumbers();
+      node.moveMNNumber = -1;
+    }
+    addOrGoto(node, append);
+  }
+
   Optional<BoardData> nextByMoveIdentity(BoardData data, boolean forwardSetup) {
     Optional<BoardHistoryNode> n = head.findDirectChildByMoveIdentity(data);
     if (n.isPresent()) {
@@ -1032,7 +1046,7 @@ public class BoardHistoryList {
   }
 
   void passFromRecord(Stone color, boolean newBranch) {
-    pass(color, newBranch, false, false, false, ActionMode.RECORD, false);
+    pass(color, newBranch, false, false, false, ActionMode.SAVED_RECORD, false);
   }
 
   private void pass(
@@ -1047,7 +1061,7 @@ public class BoardHistoryList {
       boolean engineGamePure = mode == ActionMode.ENGINE_GAME;
 
       // check to see if this move is being replayed in history
-      if (!engineGamePure
+      if (mode == ActionMode.NORMAL
           && !addLast
           && this.getNext()
               .filter(next -> next.lastMoveColor == color)
@@ -1069,7 +1083,7 @@ public class BoardHistoryList {
 
       int moveNumber = curNode.getData().moveNumber + 1;
 
-      boolean restartNumbering = mode.restartsNumbering(newBranch);
+      boolean restartNumbering = newBranch && mode == ActionMode.NORMAL;
       // build the new game state
       BoardData newState =
           BoardData.pass(
@@ -1092,6 +1106,8 @@ public class BoardHistoryList {
         head.getLast().addAtLast(newState);
       } else if (engineGamePure) {
         this.head = this.head.addOrGotoForEngineGame(newState, frozenNewMoveNumberInBranch);
+      } else if (mode.isRecord()) {
+        addSgfNode(newState, newBranch);
       } else {
         this.addOrGoto(newState, newBranch);
       }
@@ -1151,16 +1167,17 @@ public class BoardHistoryList {
   }
 
   void placeRecordedMove(
-      int x, int y, Stone color, boolean newBranch, boolean noCapture, boolean canSuicidal) {
-    place(x, y, color, newBranch, false, false, noCapture, canSuicidal, ActionMode.RECORD, false);
+      int x, int y, Stone color, boolean newBranch, boolean noCapture, boolean canSuicidal,
+      boolean savedByKgNext) {
+    place(x, y, color, newBranch, false, false, noCapture, canSuicidal,
+        savedByKgNext ? ActionMode.SAVED_RECORD : ActionMode.EXTERNAL_RECORD, false);
   }
 
   private enum ActionMode {
-    NORMAL, ENGINE_GAME, RECORD;
+    NORMAL, ENGINE_GAME, SAVED_RECORD, EXTERNAL_RECORD;
 
-    boolean restartsNumbering(boolean newBranch) {
-      // Recorded siblings always append, while their numbering follows the import preference.
-      return newBranch && (this != RECORD || BoardHistoryNode.startsBranchNumberingAtOne());
+    boolean isRecord() {
+      return this == SAVED_RECORD || this == EXTERNAL_RECORD;
     }
   }
 
@@ -1179,8 +1196,9 @@ public class BoardHistoryList {
       boolean engineGamePure = mode == ActionMode.ENGINE_GAME;
       BoardHistoryNode curNode = this.head;
       if (addLast) curNode = head.getLast();
+      // KG-next records require a legal empty point even when the action must append a sibling.
       if (!isValid(x, y)
-          || ((mode == ActionMode.RECORD || !newBranch)
+          || ((mode == ActionMode.SAVED_RECORD || !newBranch)
               && curNode.getData().stones[getIndex(x, y)] != Stone.EMPTY)) return;
       // Lizzie.board.modifyStart();
       double nextWinrate = -100;
@@ -1188,7 +1206,7 @@ public class BoardHistoryList {
 
       BoardData parent = curNode.getData();
       int moveNumber = parent.moveNumber + 1;
-      boolean restartNumbering = mode.restartsNumbering(newBranch);
+      boolean restartNumbering = newBranch && mode == ActionMode.NORMAL;
       int moveMNNumber = parent.nextMoveMNNumber(restartNumbering);
       // The factory detaches the parent buffers once. Mutate only this unpublished candidate;
       // rejected moves discard it without touching the parent or any existing variation.
@@ -1229,6 +1247,8 @@ public class BoardHistoryList {
         head.getLast().addAtLast(newState);
       } else if (engineGamePure) {
         this.head = this.head.addOrGotoForEngineGame(newState, frozenNewMoveNumberInBranch);
+      } else if (mode.isRecord()) {
+        addSgfNode(newState, newBranch);
       } else if (newBranch || changeMove || nextByMoveIdentity(newState, false).isEmpty()) {
         this.addOrGoto(newState, newBranch, changeMove);
       }
