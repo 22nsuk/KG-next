@@ -21,11 +21,13 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
+import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.Stack;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
@@ -3304,75 +3306,41 @@ public class Board {
    * @return number of removed stones
    */
   public static int removeDeadChain(int x, int y, Stone color, Stone[] stones, Zobrist zobrist) {
-    if (!zobrist.isValid(x, y) || stones[zobrist.index(x, y)] != color) return 0;
-
-    boolean hasLiberties = hasLibertiesHelper(x, y, color, stones, zobrist);
-
-    // either remove stones or reset what hasLibertiesHelper does to the board
-    return cleanupHasLibertiesHelper(x, y, color.recursed(), stones, zobrist, !hasLiberties);
-  }
-
-  /**
-   * Recursively determines if a chain has liberties. Alters the state of stones, so it must be
-   * counteracted
-   *
-   * @param x x coordinate -- needn't be valid
-   * @param y y coordinate -- needn't be valid
-   * @param color the color of the chain to be investigated
-   * @param stones the stones array to modify
-   * @return whether or not this chain has liberties
-   */
-  private static boolean hasLibertiesHelper(int x, int y, Stone color, Stone[] stones, Zobrist zobrist) {
-    if (!zobrist.isValid(x, y)) return false;
-
-    if (stones[zobrist.index(x, y)] == Stone.EMPTY) return true; // a liberty was found
-    else if (stones[zobrist.index(x, y)] != color)
-      return false; // we are either neighboring an enemy stone, or one we've already recursed on
-
-    // set this index to be the recursed color to keep track of where we've already
-    // searched
-    stones[zobrist.index(x, y)] = color.recursed();
-
-    // set removeDeadChain to true if any recursive calls return true. Recurse in
-    // all 4 directions
-    boolean hasLiberties =
-        hasLibertiesHelper(x + 1, y, color, stones, zobrist)
-            || hasLibertiesHelper(x, y + 1, color, stones, zobrist)
-            || hasLibertiesHelper(x - 1, y, color, stones, zobrist)
-            || hasLibertiesHelper(x, y - 1, color, stones, zobrist);
-
-    return hasLiberties;
-  }
-
-  /**
-   * cleans up what hasLibertyHelper does to the board state
-   *
-   * @param x x coordinate -- needn't be valid
-   * @param y y coordinate -- needn't be valid
-   * @param color color to clean up. Must be a recursed stone type
-   * @param stones the stones array to modify
-   * @param zobrist the zobrist object to modify
-   * @param removeStones if true, we will remove all these stones. otherwise, we will set them to
-   *     their unrecursed version
-   * @return number of removed stones
-   */
-  private static int cleanupHasLibertiesHelper(
-      int x, int y, Stone color, Stone[] stones, Zobrist zobrist, boolean removeStones) {
-    int removed = 0;
-    if (!zobrist.isValid(x, y) || stones[zobrist.index(x, y)] != color) return 0;
-
-    stones[zobrist.index(x, y)] = removeStones ? Stone.EMPTY : color.unrecursed();
-    if (removeStones) {
-      zobrist.toggleStone(x, y, color.unrecursed());
-      removed = 1;
+    Set<Integer> chain = deadChainAt(x, y, color, stones, zobrist);
+    for (int index : chain) {
+      stones[index] = Stone.EMPTY;
+      zobrist.toggleStone(index / zobrist.height(), index % zobrist.height(), color);
     }
+    return chain.size();
+  }
 
-    // use the flood fill algorithm to replace all adjacent recursed stones
-    removed += cleanupHasLibertiesHelper(x + 1, y, color, stones, zobrist, removeStones);
-    removed += cleanupHasLibertiesHelper(x, y + 1, color, stones, zobrist, removeStones);
-    removed += cleanupHasLibertiesHelper(x - 1, y, color, stones, zobrist, removeStones);
-    removed += cleanupHasLibertiesHelper(x, y - 1, color, stones, zobrist, removeStones);
-    return removed;
+  private static final int[][] CHAIN_NEIGHBORS = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}};
+
+  /** Finds the stones a capture would remove, without changing the position or its hash. */
+  static Set<Integer> deadChainAt(int x, int y, Stone color, Stone[] stones, Zobrist zobrist) {
+    if (!zobrist.isValid(x, y) || stones[zobrist.index(x, y)] != color) return Set.of();
+
+    int start = zobrist.index(x, y);
+    Set<Integer> chain = new HashSet<>();
+    ArrayDeque<Integer> pending = new ArrayDeque<>();
+    chain.add(start);
+    pending.add(start);
+    while (!pending.isEmpty()) {
+      int index = pending.removeFirst();
+      int column = index / zobrist.height();
+      int row = index % zobrist.height();
+      for (int[] offset : CHAIN_NEIGHBORS) {
+        int nx = column + offset[0];
+        int ny = row + offset[1];
+        if (!zobrist.isValid(nx, ny)) continue;
+        int neighbor = zobrist.index(nx, ny);
+        if (stones[neighbor] == Stone.EMPTY) return Set.of();
+        if (stones[neighbor] == color && chain.add(neighbor)) {
+          pending.addLast(neighbor);
+        }
+      }
+    }
+    return chain;
   }
 
   /**

@@ -1509,11 +1509,16 @@ public class BoardData implements Cloneable {
   public boolean retainsUncapturedStones() {
     if (!playedWithoutCaptures || !isMoveNode()) return false;
     int[] move = lastMove.orElseThrow();
-    Stone[] testStones = stones.clone();
-    Zobrist testHash = zobrist.clone();
-    return removeAdjacentDeadChains(move[0], move[1], lastMoveColor.opposite(),
-            testStones, testHash) > 0
-        || Board.removeDeadChain(move[0], move[1], lastMoveColor, testStones, testHash) > 0;
+    int x = move[0];
+    int y = move[1];
+    Stone opponent = lastMoveColor.opposite();
+    return hasDeadChainAt(x + 1, y, opponent) || hasDeadChainAt(x, y + 1, opponent)
+        || hasDeadChainAt(x - 1, y, opponent) || hasDeadChainAt(x, y - 1, opponent)
+        || hasDeadChainAt(x, y, lastMoveColor);
+  }
+
+  private boolean hasDeadChainAt(int x, int y, Stone color) {
+    return !Board.deadChainAt(x, y, color, stones, zobrist).isEmpty();
   }
 
   private static int removeAdjacentDeadChains(

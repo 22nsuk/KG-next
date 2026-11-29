@@ -120,6 +120,34 @@ class BoardPlayCaptureHistoryRegressionTest {
     }
   }
 
+  @ParameterizedTest
+  @CsvSource({"B,true", "W,true", "W,false"})
+  void navigatingTheLastLibertyOfALargeChainPreservesTheRecordedCaptures(
+      String player, boolean noCapture) throws Exception {
+    try (var env = RulesLayerTestHarness.open(100)) {
+      String sgf = "(;SZ[100]AP[KG-next]KGCM[1]AB[0_1:0_99][1_0:99_99];"
+          + player + "[0_0]" + (noCapture ? "KGNC[1]" : "") + ")";
+      var history = SGFParser.parseSgf(sgf, true);
+      history.toStart();
+      var board = env.board();
+      board.setHistory(history);
+      assertTrue(board.nextMove(false));
+      var move = board.getData();
+      assertEquals(1, move.moveNumber);
+      assertEquals(noCapture, history.getCurrentHistoryNode().requiresEngineSnapshot());
+      assertEquals(noCapture ? 0 : 9999, move.whiteCaptures);
+      Stone played = player.equals("B") ? Stone.BLACK : Stone.WHITE;
+      assertEquals(played, env.stoneAt(0, 0));
+      Zobrist expected = noCapture ? history.getStart().getData().zobrist.clone() : new Zobrist();
+      expected.toggleStone(0, 0, played);
+      assertEquals(expected, move.zobrist);
+      assertEquals(noCapture ? Stone.BLACK : Stone.EMPTY, env.stoneAt(99, 99));
+      assertTrue(board.previousMove(false));
+      assertEquals(Stone.EMPTY, env.stoneAt(0, 0));
+      assertEquals(Stone.BLACK, env.stoneAt(99, 99));
+    }
+  }
+
   @Test
   void ordinaryPlayPlacesStoneAndAdvancesHistory() throws Exception {
     try (RulesLayerTestHarness env = RulesLayerTestHarness.open(SIZE)) {
