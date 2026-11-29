@@ -31,6 +31,71 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class GameEditSnapshotTest {
+  @ParameterizedTest
+  @CsvSource({"42,4,2,17", "42,3,5,17", "42,3,2,18", "0,4,2,0"})
+  void syncedRootCapturesAndStoneNumbersAreEdits(
+      int moveNumber, int blackCaptures, int whiteCaptures, int stoneNumber) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      onEdt(() -> {
+        Board board = fixture.board();
+        String game = "(;SZ[5]AP[KG-next]AB[bb]AW[cc]PL[W]KGRP[";
+        String beforePayload = moveNumber == 0
+            ? "KG-next/1 0 3 2 Bbb" : "KG-next/1 42 3 2 Bbb Bbb:42 Wcc:17";
+        String afterPayload = "KG-next/1 %d %d %d Bbb%s".formatted(
+            moveNumber, blackCaptures, whiteCaptures,
+            moveNumber == 0 ? "" : " Bbb:42 Wcc:" + stoneNumber);
+        assertTrue(SGFParser.loadFromStringforedit(game + beforePayload + "])"));
+        BoardHistoryList history = board.getHistory();
+        var root = history.getStart();
+        assertSame(root, history.getCurrentHistoryNode());
+        long revision = board.getContextRevision();
+        GameEditSnapshot before = GameEditSnapshot.capture(board);
+        assertTrue(SGFParser.captureSave(board, true).contains("KGRP[" + beforePayload + "]"));
+        assertTrue(before.isCurrent(board));
+        assertTrue(before.hasSameGame(board));
+
+        assertEquals(moveNumber, history.sync(SGFParser.parseSgf(game + afterPayload + "])", true)));
+        assertSame(root, history.getStart());
+        assertSame(root, history.getCurrentHistoryNode());
+        assertEquals(revision, board.getContextRevision());
+        assertTrue(SGFParser.captureSave(board, true).contains("KGRP[" + afterPayload + "]"));
+        assertAll(() -> assertFalse(before.isCurrent(board)), () -> assertFalse(before.hasSameGame(board)));
+        return null;
+      });
+    }
+  }
+
+  @Test
+  void rootNumberComparisonUsesOnlyPersistedLabels() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      onEdt(() -> {
+        Board board = fixture.board();
+        assertTrue(SGFParser.loadFromStringforedit(
+            "(;SZ[5]AP[KG-next]AB[bb]AW[cc]KGRP[KG-next/1 42 3 2 Bbb Bbb:42];W[dd])"));
+        BoardHistoryNode root = board.getHistory().getStart();
+        BoardData rootData = root.getData();
+        BoardData childData = root.next().orElseThrow().getData();
+        String saved = SGFParser.captureSave(board, true);
+        GameEditSnapshot before = GameEditSnapshot.capture(board);
+
+        rootData.moveNumberList[Board.getIndex(0, 0)] = 21;
+        rootData.moveNumberList[Board.getIndex(2, 2)] = -17;
+        childData.moveNumberList[Board.getIndex(3, 3)] = 18;
+        childData.blackCaptures++;
+        childData.whiteCaptures++;
+        assertEquals(saved, SGFParser.captureSave(board, true));
+        assertTrue(before.isCurrent(board));
+        assertTrue(before.hasSameGame(board));
+
+        rootData.moveNumberList[Board.getIndex(2, 2)] = 17;
+        assertTrue(SGFParser.captureSave(board, true).contains(
+            "KGRP[KG-next/1 42 3 2 Bbb Bbb:42 Wcc:17]"));
+        assertAll(() -> assertFalse(before.isCurrent(board)), () -> assertFalse(before.hasSameGame(board)));
+        return null;
+      });
+    }
+  }
+
   @Test
   void syncedCapturePolicyIsAnEditEvenWhenStonesAndCursorStayTheSame() throws Exception {
     try (var fixture = RulesLayerTestHarness.open(5)) {

@@ -1294,8 +1294,8 @@ public class BoardData implements Cloneable {
    */
   synchronized BoardData copyForSave(boolean root) {
     BoardData copy = copy(true);
-    if (root && isSnapshotNode() && moveNumber > 0) {
-      copy.moveNumberList = copyIntArray(moveNumberList);
+    if (root) {
+      copy.moveNumberList = copyIntArray(SgfRootPosition.stoneNumbersForSave(this));
     }
     detachSaveMoves(copy.bestMoves);
     detachSaveMoves(copy.bestMoves2);

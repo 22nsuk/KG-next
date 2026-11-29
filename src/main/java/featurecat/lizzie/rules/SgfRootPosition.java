@@ -18,6 +18,14 @@ record SgfRootPosition(String value, int eventCount) {
     return value.startsWith(VERSION);
   }
 
+  static int[] stoneNumbersForSave(BoardData data) {
+    return data.isSnapshotNode() && data.moveNumber > 0 ? data.moveNumberList : null;
+  }
+
+  static int savedStoneNumber(int[] numbers, int index, Stone stone) {
+    return numbers == null || stone == Stone.EMPTY ? 0 : Math.max(0, numbers[index]);
+  }
+
   static void appendTo(Map<String, List<String>> properties, BoardData data, int width, int height) {
     String payload = encode(data, width, height);
     // Export changes AP to KG-next. A trailing neutral payload keeps earlier values opaque.
@@ -40,8 +48,8 @@ record SgfRootPosition(String value, int eventCount) {
         .append(data.blackCaptures).append(' ').append(data.whiteCaptures).append(' ').append(marker);
     if (data.moveNumberList != null) {
       for (int i = 0; i < data.stones.length; i++) {
-        int number = data.moveNumberList[i];
-        if (number > 0 && data.stones[i] != Stone.EMPTY) {
+        int number = savedStoneNumber(data.moveNumberList, i, data.stones[i]);
+        if (number > 0) {
           out.append(' ').append(data.stones[i] == Stone.BLACK ? 'B' : 'W')
               .append(SgfDocument.asCoord(i / height, i % height, width, height))
               .append(':').append(number);

@@ -49,7 +49,9 @@ public final class GameEditSnapshot {
       }
     }
     nodes = new NodeState[structure.size()];
-    for (int i = 0; i < structure.size(); i++) nodes[i] = NodeState.capture(structure.get(i));
+    for (int i = 0; i < structure.size(); i++) {
+      nodes[i] = NodeState.capture(structure.get(i), i == 0);
+    }
   }
 
   public static GameEditSnapshot capture(Board board) {
@@ -123,13 +125,34 @@ public final class GameEditSnapshot {
 
   private record ExtraStone(int x, int y, boolean black) {}
 
+  /** The KGRP fields that are not covered by the ordinary node comparison. */
+  private record RootPositionState(int blackCaptures, int whiteCaptures, int[] stoneNumbers) {
+    static RootPositionState capture(BoardData data) {
+      int[] numbers = SgfRootPosition.stoneNumbersForSave(data);
+      return new RootPositionState(
+          data.blackCaptures, data.whiteCaptures, numbers == null ? null : numbers.clone());
+    }
+
+    boolean matches(BoardData data) {
+      if (blackCaptures != data.blackCaptures || whiteCaptures != data.whiteCaptures) return false;
+      int[] numbers = SgfRootPosition.stoneNumbersForSave(data);
+      if (data.stones == null || (stoneNumbers == null && numbers == null)) return true;
+      for (int i = 0; i < data.stones.length; i++) {
+        Stone stone = data.stones[i];
+        if (SgfRootPosition.savedStoneNumber(stoneNumbers, i, stone)
+            != SgfRootPosition.savedStoneNumber(numbers, i, stone)) return false;
+      }
+      return true;
+    }
+  }
+
   private record NodeState(
       BoardHistoryNode node, List<BoardHistoryNode> children,
       BoardNodeKind kind, Stone[] stones, int[] move,
       Stone color, boolean blackToPlay, boolean dummy, boolean playedWithoutCaptures, int moveNumber, int moveMNNumber,
       String comment, Map<String, List<String>> properties, long analysisEditRevision,
-      boolean removedStone, List<ExtraStone> extraStones) {
-    static NodeState capture(NodeStructure structure) {
+      boolean removedStone, List<ExtraStone> extraStones, RootPositionState rootPosition) {
+    static NodeState capture(NodeStructure structure, boolean root) {
       BoardHistoryNode node = structure.node();
       BoardData data = node.getData();
       List<ExtraStone> extra = new ArrayList<>();
@@ -149,7 +172,8 @@ public final class GameEditSnapshot {
             data.lastMoveColor, data.blackToPlay, data.dummy, data.playedWithoutCaptures,
             data.moveNumber, data.moveMNNumber,
             data.authoredComment(), properties, data.analysisEditRevision(),
-            node.hasRemovedStone(), List.copyOf(extra));
+            node.hasRemovedStone(), List.copyOf(extra),
+            root && data.isSnapshotNode() ? RootPositionState.capture(data) : null);
       }
     }
 
@@ -189,6 +213,7 @@ public final class GameEditSnapshot {
             && analysisEditRevision == data.analysisEditRevision()
             && removedStone == node.hasRemovedStone()
             && Arrays.equals(stones, data.stones) && matchesMove(data)
+            && (rootPosition == null || rootPosition.matches(data))
             && matchesProperties(data.getProperties());
       }
     }
