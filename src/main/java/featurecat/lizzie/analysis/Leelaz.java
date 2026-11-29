@@ -390,7 +390,7 @@ public class Leelaz {
   public boolean isSettingHandicap = false;
 
   // genmove
-  public boolean isThinking = false;
+  public volatile boolean isThinking = false;
   public boolean isInputCommand = false;
 
   private final Object parameterReadLock = new Object();
@@ -538,6 +538,10 @@ public class Leelaz {
   public double heatScore;
   private KataRawNnResponse kataRawNnResponse;
   private volatile ManualGenmoveRequest manualGenmoveRequestOwner;
+  private static final Object WEB_TRIAL_GENMOVE_ADMISSION = new Object();
+  // Only new desktop requests consult this claim, never commands already admitted to the queue.
+  private static Leelaz enteringWebTrialEngine;
+  private volatile boolean admittingDesktopGenmove;
 
   public ArrayList<Double> heatPolicy = new ArrayList<Double>();
   public ArrayList<Double> heatOwnership = new ArrayList<Double>();
@@ -12414,6 +12418,7 @@ public class Leelaz {
         && ((this != consoleTarget.owner && this != consoleTarget.mirror)
             || !consoleTarget.isCurrentSelection())) return false;
     return hasGtpCapability()
+        && !webTrialRejectsGeneratedMove(command)
         && !shouldDropStaleForegroundRestoreCommand()
         && !shouldSuppressNormalCommandForForegroundAnalysis()
         && !shouldDropCommandDuringInitialBoardSynchronizationAtAdmission(command)
@@ -13684,6 +13689,13 @@ public class Leelaz {
     boolean analysisOutputBindingLocked = false;
     boolean physicalWriteCompleted = false;
     if (currentOutputStream != null) {
+      // An unowned console command may have queued before trial entry and waited for a response.
+      if (webTrialRejectsGeneratedMove(command)) {
+        queuedCommand.cancelBeforeOutputWrite(
+            new IllegalStateException("Web trial owns the engine position"));
+        finishRejectedCommandBeforeOutputWrite(queuedCommand, pendingHandler);
+        return null;
+      }
       if (queuedCommand.restartBootstrapReceipt != null) {
         beforeRestartBootstrapOutputWriteClaim();
       }
@@ -14924,13 +14936,6 @@ public class Leelaz {
         || trimmed.startsWith("play ");
   }
 
-  private static boolean isAnalyzeStyleEngineGameGenmove(String command) {
-    if (command == null) {
-      return false;
-    }
-    return command.trim().toLowerCase(Locale.ROOT).contains("genmove_analyze");
-  }
-
   private EngineGameResponseHandler analyzeStreamHandlerForUnnumberedPlay(
       String line, ReaderStreamBinding binding) {
     if (binding == null) {
@@ -15319,6 +15324,15 @@ public class Leelaz {
   }
 
 
+  private boolean webTrialOwnsGeneratedMoveEndpoint() {
+    if (!isWebTrialEngineBusy()) return false;
+    return this == Lizzie.leelaz || this == selectedComparisonEngineForGenmove();
+  }
+
+  private boolean webTrialRejectsGeneratedMove(String command) {
+    return webTrialOwnsGeneratedMoveEndpoint() && GtpCommandText.parse(command).playsGeneratedMove();
+  }
+
   private void recordForegroundAnalysisLeaseFailure(
       ExclusiveGtpSession session, ForegroundAnalysisLeaseFailure failure) {
     if (session != null && session.owner instanceof ForegroundAnalysisLease) {
@@ -15621,6 +15635,29 @@ public class Leelaz {
     return new ExclusiveGtpLifecycleReservation(this, owner);
   }
 
+
+  public EngineModeReservation beginWebTrialReservation() {
+    synchronized (WEB_TRIAL_GENMOVE_ADMISSION) {
+      Leelaz mirror = selectedComparisonEngineForGenmove();
+      if (enteringWebTrialEngine != null || hasPendingDesktopGenmove()
+          || (mirror != null && mirror.hasPendingDesktopGenmove())) return null;
+      enteringWebTrialEngine = this;
+    }
+    EngineModeReservation reservation = null;
+    try {
+      reservation = beginEngineModeReservation();
+      if (reservation != null) reservation.webTrialEntry = true;
+      return reservation;
+    } finally {
+      if (reservation == null) releaseWebTrialEntry();
+    }
+  }
+
+  private static void releaseWebTrialEntry() {
+    synchronized (WEB_TRIAL_GENMOVE_ADMISSION) {
+      enteringWebTrialEngine = null;
+    }
+  }
 
   public EngineModeReservation beginEngineModeReservation() {
     synchronized (engineArbitrationLock()) {
@@ -17743,6 +17780,7 @@ public class Leelaz {
 
   public static class EngineModeReservation implements AutoCloseable {
     private Leelaz engine;
+    private boolean webTrialEntry;
     private final Object owner;
 
     private EngineModeReservation(Leelaz engine, Object owner) {
@@ -17764,7 +17802,11 @@ public class Leelaz {
         engine = null;
       }
       if (reservedEngine != null) {
-        reservedEngine.endExclusiveGtpLifecycleTransition(owner);
+        try {
+          reservedEngine.endExclusiveGtpLifecycleTransition(owner);
+        } finally {
+          if (webTrialEntry) releaseWebTrialEntry();
+        }
       }
     }
   }
@@ -20408,12 +20450,36 @@ public class Leelaz {
             : "");
   }
 
+  private static Leelaz selectedComparisonEngineForGenmove() {
+    return Lizzie.config != null && Lizzie.config.isDoubleEngineMode() ? Lizzie.leelaz2 : null;
+  }
+
+  private boolean reserveDesktopGenmove(ManualGenmoveRequest manual) {
+    synchronized (WEB_TRIAL_GENMOVE_ADMISSION) {
+      if (webTrialOwnsGeneratedMoveEndpoint() || (enteringWebTrialEngine != null
+          && (this == enteringWebTrialEngine || this == selectedComparisonEngineForGenmove()))) {
+        return false;
+      }
+      if (manual == null) {
+        admittingDesktopGenmove = true;
+      } else {
+        manualGenmoveRequestOwner = manual;
+        isThinking = true;
+      }
+      return true;
+    }
+  }
+
+  private boolean hasPendingDesktopGenmove() {
+    return admittingDesktopGenmove || manualGenmoveRequestOwner != null || isThinking;
+  }
+
   public void genmove(String color) {
     genmove(color, false);
   }
 
   public boolean genmove(String color, boolean inputCommand) {
-    if (rejectNewExclusiveWorkDuringGtpLease()) return false;
+    if (webTrialOwnsGeneratedMoveEndpoint() || rejectNewExclusiveWorkDuringGtpLease()) return false;
     String command =
         (this.isKatago
             ? ("kata-genmove_analyze " + color + " " + getInterval() + addKataTag())
@@ -20431,9 +20497,9 @@ public class Leelaz {
           || board.isEngineAlignmentPending()) return false;
       ManualGenmoveRequest request = new ManualGenmoveRequest(board, requestedColor, command);
       synchronized (this) {
-        if (manualGenmoveRequestOwner != null || isThinking) return false;
-        manualGenmoveRequestOwner = request;
-        isThinking = true;
+        if (manualGenmoveRequestOwner != null || isThinking || !reserveDesktopGenmove(request)) {
+          return false;
+        }
       }
       boolean accepted = false;
       try {
@@ -20445,12 +20511,16 @@ public class Leelaz {
       }
     }
     synchronized (this) {
-      if (manualGenmoveRequestOwner != null) return false;
-      sendPlayingAgainstHumanTimeLeftBeforeGenmove();
-      sendCommand(command);
-      isThinking = true;
-      LizzieFrame.menu.toggleEngineMenuStatus(false, true);
-      return true;
+      if (manualGenmoveRequestOwner != null || !reserveDesktopGenmove(null)) return false;
+      try {
+        sendPlayingAgainstHumanTimeLeftBeforeGenmove();
+        if (!sendCommandWithAdmission(command, false)) return false;
+        isThinking = true;
+        LizzieFrame.menu.toggleEngineMenuStatus(false, true);
+        return true;
+      } finally {
+        admittingDesktopGenmove = false;
+      }
     }
   }
 
@@ -20478,7 +20548,7 @@ public class Leelaz {
       this.mirror = activeComparisonEngine();
       this.mirrorBinding = mirror == null ? null : mirror.currentReaderStreamBinding();
       this.primaryGeneration = Lizzie.capturePrimaryEngineGeneration(Leelaz.this);
-      this.analyzeStream = isAnalyzeStyleEngineGameGenmove(command);
+      this.analyzeStream = GtpCommandText.parse(command).isAnalyzeStyleGenmove();
       synchronized (board) {
         this.node = board.getHistory().getCurrentHistoryNode();
         this.revision = board.getContextRevision();
@@ -23363,7 +23433,7 @@ public class Leelaz {
     // canGetGenmoveInfo = true;
     EngineGameResponseHandler responseHandler =
         new EngineGameResponseHandler(
-            this, responseContext, binding, isAnalyzeStyleEngineGameGenmove(command));
+            this, responseContext, binding, GtpCommandText.parse(command).isAnalyzeStyleGenmove());
     boolean accepted =
         sendCommand(
             command,

@@ -16,6 +16,10 @@ public final class LeelazResponseTestBridge {
     engine.dispatchReaderLineForTest(line);
   }
 
+  public static void settleCommand(Leelaz engine, String response) {
+    engine.processCommandResponseLineForTest(response);
+  }
+
   public static void reset(Leelaz engine) {
     engine.resetGtpCommandStateForTest("console genmove test reset");
   }

@@ -637,7 +637,7 @@ public class WebBoardManager {
     if (capturedEngine == null) {
       return TrialEnterResult.ENGINE_BUSY;
     }
-    Leelaz.EngineModeReservation reservation = capturedEngine.beginEngineModeReservation();
+    Leelaz.EngineModeReservation reservation = capturedEngine.beginWebTrialReservation();
     if (reservation == null) {
       return TrialEnterResult.ENGINE_BUSY;
     }

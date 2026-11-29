@@ -358,6 +358,45 @@ class WebTrialRecordPreservationTest {
     }
   }
 
+  @Test
+  void rejectedConsoleMoveLeavesAnalysisOnTheDisplayedVariation() throws Exception {
+    try (var f = new WebTrialTestFixture(false); var rules = RulesLayerTestHarness.open();
+        var toolbar = rules.installIdleToolbar()) {
+      Leelaz engine = trialAnalysisEngine();
+      var analysisSent = new CountDownLatch(1);
+      var transport = ExactSnapshotRestoreProtocolFixture.install(engine, command -> {
+        if (command.startsWith("kata-analyze ")) analysisSent.countDown();
+        return ExactSnapshotRestoreProtocolFixture.Response.success();
+      });
+      var anchor = installTrial(f, engine);
+      var follow = Lizzie.engineFollowController;
+      f.enter();
+      f.manager.trialNavigateForward("owner", 0);
+      follow.awaitIdle();
+      var displayed = anchor.next().orElseThrow();
+      assertSame(displayed, Lizzie.frame.getDisplayNode());
+      assertTrue(follow.permitsDisplayedPosition(displayed));
+      var before = transport.commands();
+      assertTrue(before.contains("play W B4"));
+      assertFalse(engine.sendRawConsoleCommand("9 kata-genmove_analyze B 10"));
+      assertFalse(engine.genmove("B", true));
+      assertEquals(before, transport.commands());
+      SwingUtilities.invokeAndWait(Lizzie.frame::togglePonderMannul);
+      await(analysisSent);
+      List<String> after = transport.commands();
+      assertTrue(after.stream().skip(before.size())
+          .anyMatch(command -> command.startsWith("kata-analyze B ")), () -> "commands=" + after
+              + ", pondering=" + engine.isPondering() + ", paused=" + Lizzie.frame.isUserAnalysisPaused());
+      transport.emitAnalysisInfo("info move C3 visits 200 winrate 0.7 prior 0.7 lcb 0.7 "
+          + "scoreMean 1 scoreStdev 2 order 0 pv C3");
+      assertSame(anchor, Lizzie.board.getHistory().getCurrentHistoryNode());
+      assertEquals(0, anchor.getData().getPlayouts());
+      assertEquals(200, displayed.getData().getPlayouts());
+      f.manager.exitTrial("owner");
+      follow.awaitIdle();
+    }
+  }
+
   private static Leelaz trialAnalysisEngine() throws Exception {
     Leelaz engine = new Leelaz("") {
       @Override public boolean isStarted() { return true; }
