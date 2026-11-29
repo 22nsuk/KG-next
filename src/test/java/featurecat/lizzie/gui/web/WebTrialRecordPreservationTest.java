@@ -266,11 +266,116 @@ class WebTrialRecordPreservationTest {
     }
   }
 
+  @Test
+  void trialExitResumesAtTheSelectedCommentNode() throws Exception {
+    try (var f = new WebTrialTestFixture(false); var rules = RulesLayerTestHarness.open();
+        var toolbar = rules.installIdleToolbar()) {
+      Leelaz engine = trialAnalysisEngine();
+      var transport = ExactSnapshotRestoreProtocolFixture.install(engine,
+          command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+      var history = SGFParser.parseSgf("(;SZ[5];B[aa];DD[true]C[note];W[bb])", true);
+      var note = history.getStart().next().orElseThrow().next(true).orElseThrow();
+      assertTrue(note.getData().dummy);
+      assertEquals("note", note.getData().comment);
+      history.setHead(note);
+      Lizzie.board.setHistory(history);
+      var follow = installEngineFollow(f, engine);
+      f.enter();
+      f.manager.trialNavigateForward("owner", 0);
+      follow.awaitIdle();
+      assertSame(note.next().orElseThrow(), Lizzie.frame.getDisplayNode());
+      engine.Pondering();
+      int beforeExit = transport.commands().size();
+      f.send(f.owner, "exit_trial");
+      follow.awaitIdle();
+      assertSame(note, Lizzie.frame.getDisplayNode());
+      assertFalse(Lizzie.board.isEngineAlignmentPending(), "the desktop cursor must be confirmed");
+      List<String> replay = transport.commands().stream().skip(beforeExit).toList();
+      assertEquals(List.of("play B A5"), replay.stream().filter(c -> c.startsWith("play ")).toList());
+      String player = note.getData().blackToPlay ? "B" : "W";
+      assertTrue(replay.get(replay.size() - 1).startsWith("kata-analyze " + player + " "), replay.toString());
+      assertTrue(engine.isPondering());
+      transport.emitAnalysisInfo("info move C3 visits 200 winrate 0.7 prior 0.7 lcb 0.7 "
+          + "scoreMean 1 scoreStdev 2 order 0 pv C3");
+      assertEquals(200, note.getData().getPlayouts());
+      assertEquals(0, note.previous().orElseThrow().getData().getPlayouts());
+      f.enter();
+      f.manager.exitTrial("owner");
+      follow.awaitIdle();
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"false, false", "true, false", "true, true"})
+  void continueRestoresDisplayAfterExternalCommandInvalidatesPendingFence(
+      boolean continueBeforeAck, boolean handingBack) throws Exception {
+    try (var f = new WebTrialTestFixture(false); var rules = RulesLayerTestHarness.open();
+        var toolbar = rules.installIdleToolbar()) {
+      var fence = new CountDownLatch(1);
+      var holdFence = new AtomicBoolean(!handingBack);
+      String external = "set_position W E1";
+      Leelaz engine = trialAnalysisEngine();
+      var transport = ExactSnapshotRestoreProtocolFixture.install(engine, command -> {
+        if (command.equals("name") && holdFence.compareAndSet(true, false)) {
+          fence.countDown();
+          return null;
+        }
+        return command.equals(external) ? null : ExactSnapshotRestoreProtocolFixture.Response.success();
+      });
+      var anchor = installTrial(f, engine);
+      var follow = Lizzie.engineFollowController;
+      f.enter();
+      if (handingBack) {
+        follow.awaitIdle();
+        holdFence.set(true);
+        f.manager.exitTrial("owner");
+      }
+      await(fence);
+      List<String> raw = transport.rawCommands();
+      String fenceId = raw.get(raw.size() - 1).split(" ")[0];
+      engine.sendCommand(external);
+      if (!continueBeforeAck) {
+        transport.respond("=" + fenceId);
+        follow.awaitIdle();
+      }
+      assertFalse(follow.permitsDisplayedPosition(anchor));
+      int beforeContinue = transport.commands().size();
+      SwingUtilities.invokeAndWait(Lizzie.frame::togglePonderMannul);
+      if (continueBeforeAck) transport.respond("=" + fenceId);
+      // A real GTP reader returns the fence response before the external command's response.
+      String externalLine = transport.rawCommands().stream()
+          .filter(line -> line.endsWith(external)).findFirst().orElseThrow();
+      transport.respond("=" + externalLine.split(" ")[0]);
+      follow.awaitIdle();
+      assertEquals(!handingBack, follow.isTrialActive());
+      assertFalse(Lizzie.board.isEngineAlignmentPending());
+      List<String> retry = transport.commands().stream().skip(beforeContinue).toList();
+      assertTrue(follow.permitsDisplayedPosition(anchor), "expected a fresh restore, got " + retry);
+      assertTrue(retry.indexOf("play B A5") >= 0 && retry.indexOf("play B A5") < retry.indexOf("name"));
+      assertTrue(retry.get(retry.size() - 1).startsWith("kata-analyze W "), retry.toString());
+      f.manager.exitTrial("owner");
+      follow.awaitIdle();
+    }
+  }
+
+  private static Leelaz trialAnalysisEngine() throws Exception {
+    Leelaz engine = new Leelaz("") {
+      @Override public boolean isStarted() { return true; }
+    };
+    engine.isKatago = true;
+    return engine;
+  }
+
   private static BoardHistoryNode installTrial(WebTrialTestFixture f, Leelaz engine) {
     var history = SGFParser.parseSgf("(;SZ[5];B[aa];W[bb])", true);
     var anchor = history.getStart().next().orElseThrow();
     history.setHead(anchor);
     Lizzie.board.setHistory(history);
+    installEngineFollow(f, engine);
+    return anchor;
+  }
+
+  private static EngineFollowController installEngineFollow(WebTrialTestFixture f, Leelaz engine) {
     engine.isLoaded = true;
     EngineManager.isEmpty = false;
     Lizzie.setPrimaryEngine(engine);
@@ -278,8 +383,7 @@ class WebTrialRecordPreservationTest {
     Lizzie.engineFollowController = follow;
     f.manager.setEngineFollowController(follow);
     f.manager.setOverrideSinkForTest(Lizzie.frame::setDisplayNodeOverride);
-    f.manager.setMainlineTailSupplier(() -> anchor);
-    return anchor;
+    return follow;
   }
 
   @Test
@@ -299,11 +403,8 @@ class WebTrialRecordPreservationTest {
           sendCommand("kata-analyze W 10");
         }
       };
-      engine.isLoaded = true;
       engine.isKatago = true;
       engine.commandLists.add("loadsgf");
-      EngineManager.isEmpty = false;
-      Lizzie.setPrimaryEngine(engine);
       var hold = new AtomicReference<CountDownLatch>();
       var transport = ExactSnapshotRestoreProtocolFixture.install(engine, command -> {
         CountDownLatch held = command.equals("name") ? hold.getAndSet(null) : null;
@@ -313,11 +414,7 @@ class WebTrialRecordPreservationTest {
         }
         return ExactSnapshotRestoreProtocolFixture.Response.success();
       });
-      var follow = new EngineFollowController(new LeelazEngineCommandSink());
-      Lizzie.engineFollowController = follow;
-      f.manager.setEngineFollowController(follow);
-      f.manager.setOverrideSinkForTest(Lizzie.frame::setDisplayNodeOverride);
-      f.manager.setMainlineTailSupplier(() -> anchor);
+      var follow = installEngineFollow(f, engine);
       f.enter();
       follow.awaitIdle();
       assertTrue(follow.permitsDisplayedPosition(anchor));

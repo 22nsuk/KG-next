@@ -2,6 +2,7 @@ package featurecat.lizzie.analysis;
 
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.gui.Menu;
+import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardHistoryNode;
 import featurecat.lizzie.util.Utils;
 import java.text.MessageFormat;
@@ -23,6 +24,7 @@ public class EngineFollowController {
 
   private static final class TrialPosition {
     final BoardHistoryNode node;
+    final boolean handingBack;
     final Leelaz primary = Lizzie.leelaz;
     final Leelaz mirror = primary == null ? null : primary.activeComparisonEngine();
     final Object primaryReader = primary == null ? null : primary.engineIncarnationSnapshot();
@@ -33,8 +35,9 @@ public class EngineFollowController {
     volatile boolean finished;
     volatile Thread restoringThread;
 
-    TrialPosition(BoardHistoryNode node, TrialPosition previous) {
+    TrialPosition(BoardHistoryNode node, TrialPosition previous, boolean handingBack) {
       this.node = node;
+      this.handingBack = handingBack;
       boolean pendingResume = previous != null && previous.resume
           && previous.primary == primary && previous.primaryReader == primaryReader
           && previous.mirror == mirror && previous.mirrorReader == mirrorReader;
@@ -87,11 +90,11 @@ public class EngineFollowController {
       requested = trial;
       if (requested == null || requested.node != display || requested.primary == null) return;
       requested.resume = true;
-      if (!requested.endpointsCurrent() || (requested.confirmed && requested.displaced)) {
-        TrialPosition retry = new TrialPosition(display, requested);
+      // An external command can displace the position before or after its confirmation.
+      if (requested.displaced || !requested.endpointsCurrent()) {
+        TrialPosition retry = new TrialPosition(display, requested, requested.handingBack);
         retry.resume = true;
-        trial = retry;
-        executor.submit(() -> restoreTrial(retry, false));
+        submitRestore(retry);
         return;
       }
     }
@@ -117,27 +120,27 @@ public class EngineFollowController {
   }
 
   public synchronized void onTrialEnter(BoardHistoryNode anchor) {
-    TrialPosition requested = new TrialPosition(anchor, trial);
     resumeAfterHandback = null;
-    trial = requested;
-    executor.submit(() -> restoreTrial(requested, false));
+    submitRestore(new TrialPosition(anchor, trial, false));
   }
 
   public synchronized void onTrialDisplayNodeChanged(BoardHistoryNode node) {
-    TrialPosition requested = new TrialPosition(node, trial);
-    trial = requested;
-    executor.submit(() -> restoreTrial(requested, false));
+    submitRestore(new TrialPosition(node, trial, false));
   }
 
   /** A null target hands position restoration to the desktop after the pending trial commands. */
-  public synchronized void onTrialExit(BoardHistoryNode mainlineTail) {
-    TrialPosition requested = new TrialPosition(mainlineTail, trial);
-    if (mainlineTail == null && requested.resume) resumeAfterHandback = requested;
-    trial = requested;
-    executor.submit(() -> restoreTrial(requested, true));
+  public synchronized void onTrialExit(BoardHistoryNode desktopCursor) {
+    TrialPosition requested = new TrialPosition(desktopCursor, trial, true);
+    if (desktopCursor == null && requested.resume) resumeAfterHandback = requested;
+    submitRestore(requested);
   }
 
-  private void restoreTrial(TrialPosition requested, boolean exiting) {
+  private void submitRestore(TrialPosition requested) {
+    trial = requested;
+    executor.submit(() -> restoreTrial(requested));
+  }
+
+  private void restoreTrial(TrialPosition requested) {
     try {
       if (requested.node != null) {
         requested.restoringThread = Thread.currentThread();
@@ -156,19 +159,30 @@ public class EngineFollowController {
     } finally {
       requested.restoringThread = null;
       requested.finished = true;
-      if (exiting) {
-        if (requested.node != null && trial == requested && Lizzie.board != null
-            && (!requested.confirmed || requested.displaced || !requested.endpointsCurrent()
-                || Lizzie.board.getHistory().getCurrentHistoryNode() != requested.node)
-            && !Lizzie.board.isEngineAlignmentPending()) {
-          Lizzie.board.requireEngineAlignment();
-        }
-        synchronized (this) {
-          if (trial == requested) trial = null;
+      if (requested.handingBack) {
+        Board board = Lizzie.board;
+        if (board == null || requested.node == null) {
+          finishHandback(requested, null);
+        } else {
+          // Take the board lock first, as desktop navigation can itself enter the controller.
+          synchronized (board) {
+            finishHandback(requested, board);
+          }
         }
         Menu.requestBreadthAdmissionRefresh();
       }
     }
+  }
+
+  private synchronized void finishHandback(TrialPosition requested, Board board) {
+    if (trial != requested) return;
+    if (board != null && board == Lizzie.board
+        && (!requested.confirmed || requested.displaced || !requested.endpointsCurrent()
+            || board.getHistory().getCurrentHistoryNode() != requested.node)
+        && !board.isEngineAlignmentPending()) {
+      board.requireEngineAlignment();
+    }
+    trial = null;
   }
 
   private void resumeIfConfirmed(TrialPosition requested) {

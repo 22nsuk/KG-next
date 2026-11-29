@@ -192,15 +192,9 @@ public class WebBoardManager {
 
   private volatile EngineFollowController engineController;
   private volatile java.util.function.BooleanSupplier desktopPlayingProbe = () -> false;
-  private volatile java.util.function.Supplier<BoardHistoryNode> mainlineTailSupplier =
-      () -> {
-        if (Lizzie.board == null) return null;
-        BoardHistoryNode n = Lizzie.board.getHistory().getCurrentHistoryNode();
-        while (n != null && n.getData() != null && n.getData().dummy) {
-          n = n.previous().orElse(null);
-        }
-        return n;
-      };
+  // The acknowledgement belongs to the selected node. GTP replay omits dummy moves itself.
+  private volatile Supplier<BoardHistoryNode> desktopCursor =
+      () -> Lizzie.board == null ? null : Lizzie.board.getHistory().getCurrentHistoryNode();
 
   public void setEngineFollowController(EngineFollowController c) {
     this.engineController = c;
@@ -211,7 +205,7 @@ public class WebBoardManager {
   }
 
   public void setMainlineTailSupplier(java.util.function.Supplier<BoardHistoryNode> s) {
-    if (s != null) this.mainlineTailSupplier = s;
+    if (s != null) this.desktopCursor = s;
   }
 
   public boolean start() {
@@ -780,7 +774,7 @@ public class WebBoardManager {
         EngineFollowController controller = engineController;
         if (controller != null) {
           // On history restore, the desktop coordinator owns the final rules, position and ponder.
-          controller.onTrialExit(change == TrialChange.REPLACED ? null : mainlineTailSupplier.get());
+          controller.onTrialExit(change == TrialChange.REPLACED ? null : desktopCursor.get());
         }
         publishTrialState();
       } else {
