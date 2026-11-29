@@ -580,7 +580,6 @@ public class SGFParser {
     int width = history.getData().zobrist.width();
     int height = history.getData().zobrist.height();
     ImportMoves importMoves = options.importMoves(document, cancellation);
-    history.getData().recordsCaptureModes = importMoves.captureModes.recorded();
     var events = importMoves.eventsForBuild(
         document, Set.of("PB", "PW", "RE", "KM", "KO", "DZ"), cancellation);
 
@@ -1018,14 +1017,13 @@ public class SGFParser {
 
   /** Resource bundles are fixed per language; switching languages replaces the global reference. */
   private record SaveOptions(
-      boolean raw, boolean comments, boolean noCapture, boolean appendWinrate, boolean doubleEngine,
+      boolean raw, boolean comments, boolean appendWinrate, boolean doubleEngine,
       boolean winrateAlwaysBlack, boolean scoreLeadWithKomi, ResourceBundle bundle,
       String appVersion) {
     static SaveOptions capture(boolean raw, boolean comments) {
       var config = Lizzie.config;
       return new SaveOptions(
-          raw, comments, config != null && config.noCapture,
-          config != null && config.appendWinrateToComment,
+          raw, comments, config != null && config.appendWinrateToComment,
           config != null && config.isDoubleEngineMode(),
           config != null && config.winrateAlwaysBlack,
           config != null && config.showKataGoScoreLeadWithKomi,
@@ -1543,8 +1541,6 @@ public class SGFParser {
       rootData.setProperty("RE", Escaping(result));
       rootData.setProperty("SZ", boardSizeTag);
       rootData.setProperty("CA", "UTF-8");
-      rootData.recordsCaptureModes = rootData.recordsCaptureModes || needsCaptureOverrides(
-          history.getStart(), selectedBranch, saveContext.options().noCapture());
       builder.append(materializedRootSetupProperties(rootData, saveContext));
 
       // The AW/AB Comment
@@ -1593,7 +1589,7 @@ public class SGFParser {
           continue;
         }
         if (cur != rootNode) {
-          builder = generateNode(saveContext, cur, forUpload, builder, rootData.recordsCaptureModes);
+          builder = generateNode(saveContext, cur, forUpload, builder);
         }
         var children = childrenForSave(cur, selectedBranch);
         for (int i = children.size() - 1; i >= 0; i--) {
@@ -1612,18 +1608,6 @@ public class SGFParser {
     if (selectedBranch == null) return node.getVariations();
     var next = selectedBranch.getOrDefault(node, node.next().orElse(null));
     return next == null ? List.of() : List.of(next);
-  }
-
-  private static boolean needsCaptureOverrides(BoardHistoryNode root,
-      Map<BoardHistoryNode, BoardHistoryNode> selectedBranch, boolean defaultNoCapture) {
-    var pending = new ArrayDeque<>(childrenForSave(root, selectedBranch));
-    while (!pending.isEmpty()) {
-      var node = pending.removeLast();
-      var data = node.getData();
-      if (data.isMoveNode() && data.playedWithoutCaptures != defaultNoCapture) return true;
-      pending.addAll(childrenForSave(node, selectedBranch));
-    }
-    return false;
   }
 
   /** Generate node with variations */
@@ -1733,12 +1717,11 @@ public class SGFParser {
               "", boardSize[0], boardSize[1],
               SaveOptions.capture(LizzieFrame.isSavingRaw, LizzieFrame.isSavingRawComment), "");
     }
-    return generateNode(saveContext, node, forUpload, builder, false);
+    return generateNode(saveContext, node, forUpload, builder);
   }
 
   private static StringBuilder generateNode(
-      SaveContext saveContext, BoardHistoryNode node, boolean forUpload, StringBuilder builder,
-      boolean recordedCaptureModes)
+      SaveContext saveContext, BoardHistoryNode node, boolean forUpload, StringBuilder builder)
       throws IOException {
     if (node == null) {
       return builder;
@@ -1768,12 +1751,7 @@ public class SGFParser {
       }
 
       // Node properties
-      Map<String, List<String>> properties = data.getProperties();
-      if (recordedCaptureModes && data.isMoveNode()) {
-        properties = SgfCaptureModes.withFlag(
-            properties, SgfCaptureModes.MOVE_FLAG, data.playedWithoutCaptures);
-      }
-      builder.append(propertiesString(properties));
+      builder.append(propertiesString(SgfCaptureModes.propertiesForAction(data)));
 
       if (forUpload) {
         builder.append(String.format(Locale.ENGLISH, "FIT[%s]", getMatchValue(node)));
@@ -1807,8 +1785,8 @@ public class SGFParser {
       properties.putAll(rootSetup);
     }
     SgfRootPosition.appendTo(properties, rootData, width, height);
-    return propertiesString(SgfCaptureModes.withFlag(
-        properties, SgfCaptureModes.ROOT_FLAG, rootData.recordsCaptureModes));
+    SgfCaptureModes.markRoot(properties);
+    return propertiesString(properties);
   }
 
   private static boolean isSetupProperty(String key) {
@@ -3918,10 +3896,8 @@ public class SGFParser {
       appended.clear();
       if (root) {
         // Both full readers start on an empty root and apply root setup in place.
-        BoardData old = parent.getData();
-        BoardData empty = BoardData.empty(old.zobrist.width(), old.zobrist.height());
-        empty.recordsCaptureModes = old.recordsCaptureModes;
-        history.setHead(new BoardHistoryNode(empty));
+        var size = parent.getData().zobrist;
+        history.setHead(new BoardHistoryNode(BoardData.empty(size.width(), size.height())));
         gameProperties.clear();
       } else {
         // A first action can also change its parent's display turn.
@@ -4146,7 +4122,6 @@ public class SGFParser {
     BoardHistoryNode importParent = history.getCurrentHistoryNode();
     int existingChildren = importParent.numberOfChildren();
     ImportMoves importMoves = options.importMoves(document, SgfCancellation.NONE);
-    if (!isBranch) history.getData().recordsCaptureModes = importMoves.captureModes.recorded();
     var events = importMoves.eventsForBuild(
         document, Set.of("PB", "PW", "RE", "KM", "HA"), SgfCancellation.NONE);
     int subTreeDepth = 0;

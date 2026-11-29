@@ -2509,29 +2509,6 @@ public class Board {
         return;
       }
 
-      // check to see if this move is being replayed in history
-      if (history
-              .getNext()
-              .filter(next -> next.lastMoveColor == color)
-              .map(this::isKnownPass)
-              .orElse(false)
-          && !newBranch) {
-        // this is the next move in history. Just increment history so that we don't
-        // erase the
-        // redo's
-        history.next();
-        if (Lizzie.config.playSound) Utils.playVoiceFile();
-        boolean forwardPass = canForwardRecordedMove() && !Lizzie.leelaz.isInputCommand;
-        if (forwardPass && !engineGamePlaying())
-          feedEngineForMainlineMove(color, "pass");
-
-        if (forwardPass && Lizzie.frame.isPlayingAgainstLeelaz
-            && Lizzie.frame.playerIsBlack != getData().blackToPlay)
-          Lizzie.leelaz.genmove((history.isBlacksTurn() ? "b" : "w"));
-        clearAfterMove();
-        return;
-      }
-
       BoardData parent = history.getData();
       // The factory owns the position copies; a pass leaves the parent untouched.
       BoardData newState =
@@ -2551,6 +2528,20 @@ public class Board {
       }
       newState.dummy = dummy;
       newState.moveMNNumber = parent.nextMoveMNNumber(newBranch);
+      if (!newBranch && history.mainlineReplays(newState)) {
+        history.next();
+        if (Lizzie.config.playSound) Utils.playVoiceFile();
+        boolean forwardPass = canForwardRecordedMove() && !Lizzie.leelaz.isInputCommand;
+        if (forwardPass && !engineGamePlaying())
+          feedEngineForMainlineMove(color, "pass");
+
+        if (forwardPass && Lizzie.frame.isPlayingAgainstLeelaz
+            && Lizzie.frame.playerIsBlack != getData().blackToPlay)
+          Lizzie.leelaz.genmove((history.isBlacksTurn() ? "b" : "w"));
+        clearAfterMove();
+        return;
+      }
+
       boolean previousBlackToPlay = history.isBlacksTurn();
       // Reuse later pass variations without replacing their comments or analysis.
       if (!newBranch && !dummy
@@ -2782,7 +2773,7 @@ public class Board {
         }
         return;
       }
-      if (selfCaptured == 1 || (selfCaptured > 0 && (Lizzie.leelaz == null || !Lizzie.leelaz.canSuicidal))) {
+      if (history.violatesSuicideRule(selfCaptured)) {
         if (shouldLogLocalMovePlace) {
           logLocalMovePlace(
               "place return suicide x="
@@ -2797,8 +2788,7 @@ public class Board {
         return;
       }
       if (!newBranch && Lizzie.frame.blackorwhite == 0
-          && history.getNext()
-              .filter(next -> BoardHistoryNode.matchesPlayedAction(next, newState)).isPresent()) {
+          && history.mainlineReplays(newState)) {
         if (isCollectingReadBoardSync()) history.nextVariationWithoutEngineSync(0);
         else history.next();
         updateIsBest();

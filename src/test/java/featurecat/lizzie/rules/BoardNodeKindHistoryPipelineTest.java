@@ -3367,7 +3367,7 @@ class BoardNodeKindHistoryPipelineTest {
       String expected =
           "(;CA[UTF-8]AB[aa]AW[cc]PL[W]SZ[3]KM[6.5]PW[White]PB[Black]DT[2020-01-02]AP[KG-next: "
               + Lizzie.nextVersion
-              + "]RE[];B[ba])";
+              + "]RE[]KGCM[KG-next/1][1];B[ba])";
       String firstSave = SGFParser.saveToString(false);
       assertEquals(expected, firstSave, "root setup should be serialized only once on root.");
       String secondSave = SGFParser.saveToString(false);

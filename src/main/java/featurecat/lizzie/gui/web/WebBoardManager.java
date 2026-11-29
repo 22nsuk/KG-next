@@ -89,7 +89,13 @@ public class WebBoardManager {
       this.boardWidth = Board.boardWidth;
       this.boardHeight = Board.boardHeight;
       this.sourceBoard = sourceBoard;
-      this.sourceHistory = sourceBoard == null ? null : sourceBoard.getHistory();
+      if (sourceBoard == null) {
+        // API callers may supply a detached branch with its own root rules.
+        this.sourceHistory = new BoardHistoryList(null);
+        this.sourceHistory.setHead(anchor);
+      } else {
+        this.sourceHistory = sourceBoard.getHistory();
+      }
       this.lastActivityMs = System.currentTimeMillis();
     }
   }
@@ -975,8 +981,7 @@ public class WebBoardManager {
             0);
     parent.initializePlayedMoveNumber(newData, !parent.variations.isEmpty());
     int suicidalStones = newData.applyMoveToPosition(false);
-    boolean canSuicidal = Lizzie.leelaz != null && Lizzie.leelaz.canSuicidal;
-    if (suicidalStones > 0 && (!canSuicidal || suicidalStones == 1)) return false;
+    if (s.sourceHistory.violatesSuicideRule(suicidalStones)) return false;
     if (newData.moveNumberList != null) {
       for (int i = 0; i < newData.stones.length; i++) {
         if (newData.stones[i] == Stone.EMPTY) newData.moveNumberList[i] = 0;

@@ -25,6 +25,101 @@ import org.junit.jupiter.params.provider.CsvSource;
 class BoardPlayCaptureHistoryRegressionTest {
   private static final int SIZE = 5;
 
+  @ParameterizedTest
+  @CsvSource({"false,false,false", "false,true,false", "true,false,false", "true,true,false",
+      "false,true,true", "true,true,true"})
+  void recordedContinuationKeepsItsInferredTurn(boolean historyOnly, boolean side, boolean pass)
+      throws Exception {
+    try (var env = RulesLayerTestHarness.open(SIZE)) {
+      String branch = "(;" + (pass ? "B[]" : "B[aa]") + "C[first];B[bb]C[second])";
+      String sgf = "(;SZ[5]" + (side ? "(;B[cc])" : "") + branch + ")";
+      assertTrue(SGFParser.loadFromStringforedit(sgf));
+      var board = env.board();
+      var history = board.getHistory();
+      history.toStart();
+      var root = history.getStart();
+      int children = root.numberOfChildren();
+      var first = root.getVariation(children - 1).orElseThrow();
+      replayBlackAction(board, historyOnly, pass);
+      assertSame(first, history.getCurrentHistoryNode());
+      assertEquals(children, root.numberOfChildren());
+      assertTrue(first.getData().blackToPlay);
+      var second = first.next().orElseThrow();
+      if (historyOnly) history.place(1, 1, Stone.BLACK);
+      else board.place(1, 1);
+      assertSame(second, history.getCurrentHistoryNode());
+      assertEquals("second", history.getData().comment);
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"false,false", "true,false", "false,true", "true,true"})
+  void replayUsesRecordSuicideRuleWithEngineOffline(boolean historyOnly, boolean side)
+      throws Exception {
+    try (var env = RulesLayerTestHarness.open(SIZE)) {
+      var board = env.board();
+      String sgf = "(;SZ[5]RU[New Zealand]PL[B]AB[aa]AW[ba][bb][ac]"
+          + (side ? "(;B[cc])" : "") + "(;B[ab]C[keep];W[ee]))";
+      assertTrue(SGFParser.loadFromStringforedit(sgf));
+      var history = board.getHistory();
+      history.toStart();
+      var root = history.getStart();
+      var recorded = root.getVariation(side ? 1 : 0).orElseThrow();
+      Lizzie.leelaz = null;
+      if (historyOnly) history.place(0, 1, Stone.BLACK);
+      else board.place(0, 1, Stone.BLACK);
+      assertSame(recorded, history.getCurrentHistoryNode());
+      assertEquals(2, history.getData().whiteCaptures);
+      assertEquals("keep", history.getData().comment);
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"false,false", "true,false", "false,true", "true,true"})
+  void replayKeepsAnExplicitTurnOverrideOnItsOwnBranch(boolean historyOnly, boolean pass)
+      throws Exception {
+    try (var env = RulesLayerTestHarness.open(SIZE)) {
+      var board = env.board();
+      var history = board.getHistory();
+      var root = history.getStart();
+      if (pass) board.pass(Stone.BLACK);
+      else board.place(0, 0, Stone.BLACK);
+      var edited = history.getCurrentHistoryNode();
+      edited.getData().togglePlayerToMove();
+      history.toStart();
+      replayBlackAction(board, historyOnly, pass);
+      assertSame(root.getVariation(1).orElseThrow(), history.getCurrentHistoryNode());
+      assertSame(edited, root.next().orElseThrow());
+      assertEquals("B", edited.getData().getProperty("PL"));
+      assertFalse(history.getData().blackToPlay);
+    }
+  }
+
+  private static void replayBlackAction(Board board, boolean historyOnly, boolean pass) {
+    if (historyOnly) {
+      if (pass) board.getHistory().pass(Stone.BLACK);
+      else board.getHistory().place(0, 0, Stone.BLACK);
+    } else {
+      if (pass) board.pass(Stone.BLACK);
+      else board.place(0, 0);
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"false", "true"})
+  void declaredSuicideBanAppliesEvenWhenTheEngineAllowsIt(boolean historyOnly) throws Exception {
+    try (var env = RulesLayerTestHarness.open(SIZE)) {
+      assertTrue(SGFParser.loadFromStringforedit("(;SZ[5]RU[Japanese]PL[B]AB[aa]AW[ba][bb][ac])"));
+      var board = env.board();
+      var root = board.getHistory().getStart();
+      Lizzie.leelaz.canSuicidal = true;
+      if (historyOnly) board.getHistory().place(0, 1, Stone.BLACK);
+      else board.place(0, 1, Stone.BLACK);
+      assertSame(root, board.getHistory().getCurrentHistoryNode());
+      assertEquals(0, root.numberOfChildren());
+    }
+  }
+
   @Test
   void ordinaryPlayPlacesStoneAndAdvancesHistory() throws Exception {
     try (RulesLayerTestHarness env = RulesLayerTestHarness.open(SIZE)) {

@@ -467,8 +467,6 @@ public class BoardHistoryList {
       return null;
     }
     rebuilt.head = selected;
-    // Future opens of this edited tree must replay even a mixture of Go and no-capture moves.
-    rebuilt.getStart().getData().recordsCaptureModes = true;
     return rebuilt;
   }
 
@@ -681,8 +679,7 @@ public class BoardHistoryList {
 
   void addSgfNode(BoardData node, boolean append) {
     // A common prefix in an external record may already have its turn aligned to the next action.
-    if (!append && node.isHistoryActionNode()
-        && getNext().filter(next -> BoardHistoryNode.matchesRecordedAction(next, node)).isPresent()) {
+    if (!append && mainlineReplays(node)) {
       next();
       return;
     }
@@ -691,6 +688,10 @@ public class BoardHistoryList {
       node.moveMNNumber = -1;
     }
     addOrGoto(node, append);
+  }
+
+  boolean mainlineReplays(BoardData candidate) {
+    return head.next().filter(child -> child.replaysAction(candidate)).isPresent();
   }
 
   Optional<BoardData> nextByMoveIdentity(BoardData data, boolean forwardSetup) {
@@ -925,6 +926,14 @@ public class BoardHistoryList {
     return false;
   }
 
+  public boolean violatesSuicideRule(int selfCaptured) {
+    return violatesSuicideRule(selfCaptured, this::allowsSuicideForReplay);
+  }
+
+  private static boolean violatesSuicideRule(int selfCaptured, BooleanSupplier allowsMultiStoneSuicide) {
+    return selfCaptured == 1 || (selfCaptured > 1 && !allowsMultiStoneSuicide.getAsBoolean());
+  }
+
   public boolean violatesKoRule(BoardData data) {
     return violatesKoRule(head, data);
   }
@@ -1060,20 +1069,6 @@ public class BoardHistoryList {
     synchronized (this) {
       boolean engineGamePure = mode == ActionMode.ENGINE_GAME;
 
-      // check to see if this move is being replayed in history
-      if (mode == ActionMode.NORMAL
-          && !addLast
-          && this.getNext()
-              .filter(next -> next.lastMoveColor == color)
-              .map(BoardHistoryList::isReplayablePass)
-              .orElse(false)
-          && !newBranch) {
-        // this is the next move in history. Just increment history so that we don't
-        // erase the
-        // redo's
-        this.next();
-        return;
-      }
       BoardHistoryNode curNode = this.head;
       if (addLast) curNode = head.getLast();
 
@@ -1108,14 +1103,10 @@ public class BoardHistoryList {
         this.head = this.head.addOrGotoForEngineGame(newState, frozenNewMoveNumberInBranch);
       } else if (mode.isRecord()) {
         addSgfNode(newState, newBranch);
-      } else {
+      } else if (newBranch || dummy || nextByMoveIdentity(newState, false).isEmpty()) {
         this.addOrGoto(newState, newBranch);
       }
     }
-  }
-
-  private static boolean isReplayablePass(BoardData data) {
-    return data != null && data.isPassNode() && !data.dummy;
   }
 
   public void place(int x, int y, Stone color) {
@@ -1140,7 +1131,9 @@ public class BoardHistoryList {
         changeMove,
         addLast,
         Lizzie.config.noCapture,
-        Lizzie.leelaz != null && Lizzie.leelaz.canSuicidal);
+        this::allowsSuicideForReplay,
+        ActionMode.NORMAL,
+        false);
   }
 
   /** Places a move using rules frozen by an owning engine-game transaction. */
@@ -1153,7 +1146,7 @@ public class BoardHistoryList {
       boolean addLast,
       boolean noCapture,
       boolean canSuicidal) {
-    place(x, y, color, newBranch, changeMove, addLast, noCapture, canSuicidal, ActionMode.NORMAL, false);
+    place(x, y, color, newBranch, changeMove, addLast, noCapture, () -> canSuicidal, ActionMode.NORMAL, false);
   }
 
   void placeForEngineGame(
@@ -1163,13 +1156,13 @@ public class BoardHistoryList {
       boolean noCapture,
       boolean canSuicidal,
       boolean newMoveNumberInBranch) {
-    place(x, y, color, false, false, false, noCapture, canSuicidal, ActionMode.ENGINE_GAME, newMoveNumberInBranch);
+    place(x, y, color, false, false, false, noCapture, () -> canSuicidal, ActionMode.ENGINE_GAME, newMoveNumberInBranch);
   }
 
   void placeRecordedMove(
       int x, int y, Stone color, boolean newBranch, boolean noCapture, boolean canSuicidal,
       boolean savedByKgNext) {
-    place(x, y, color, newBranch, false, false, noCapture, canSuicidal,
+    place(x, y, color, newBranch, false, false, noCapture, () -> canSuicidal,
         savedByKgNext ? ActionMode.SAVED_RECORD : ActionMode.EXTERNAL_RECORD, false);
   }
 
@@ -1189,7 +1182,7 @@ public class BoardHistoryList {
       boolean changeMove,
       boolean addLast,
       boolean noCapture,
-      boolean canSuicidal,
+      BooleanSupplier allowsMultiStoneSuicide,
       ActionMode mode,
       boolean frozenNewMoveNumberInBranch) {
     synchronized (this) {
@@ -1240,7 +1233,7 @@ public class BoardHistoryList {
       }
 
       if (violatesKoRule(curNode, newState)) return;
-      if (selfCaptured == 1 || (selfCaptured > 0 && !canSuicidal)) return;
+      if (violatesSuicideRule(selfCaptured, allowsMultiStoneSuicide)) return;
 
       // update history with this coordinate
       if (addLast) {

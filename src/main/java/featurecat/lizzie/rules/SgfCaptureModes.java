@@ -11,7 +11,7 @@ import java.util.Set;
 record SgfCaptureModes(boolean recorded, Set<SgfDocument.Event> ownedProperties,
     Set<SgfDocument.Event> noCaptureMoves) {
   static final String ROOT_FLAG = "KGCM";
-  static final String MOVE_FLAG = "KGNC";
+  private static final String MOVE_FLAG = "KGNC";
   static final SgfCaptureModes UNMARKED = new SgfCaptureModes(false, Set.of(), Set.of());
   private static final String ON = "1";
   private static final String VERSION = "KG-next/1";
@@ -22,13 +22,20 @@ record SgfCaptureModes(boolean recorded, Set<SgfDocument.Event> ownedProperties,
     return ON.equals(value) || LITERAL.equals(value);
   }
 
-  static Map<String, List<String>> withFlag(Map<String, List<String>> properties, String key,
-      boolean enabled) {
-    if (!enabled && !isFlag(SGFParser.getOrDefault(properties, key, null))) return properties;
-    var result = new LinkedHashMap<>(properties);
+  static void markRoot(Map<String, List<String>> properties) {
     // Keep the final 1 readable by trial builds that predate the version suffix.
-    if (enabled && ROOT_FLAG.equals(key)) SGFParser.addProperty(result, key, VERSION);
-    SGFParser.addProperty(result, key, enabled ? ON : LITERAL);
+    SGFParser.addProperty(properties, ROOT_FLAG, VERSION);
+    SGFParser.addProperty(properties, ROOT_FLAG, ON);
+  }
+
+  static Map<String, List<String>> propertiesForAction(BoardData data) {
+    var properties = data.getProperties();
+    if (!data.isMoveNode()) return properties;
+    if (!data.playedWithoutCaptures && !isFlag(SGFParser.getOrDefault(properties, MOVE_FLAG, null))) {
+      return properties;
+    }
+    var result = new LinkedHashMap<>(properties);
+    SGFParser.addProperty(result, MOVE_FLAG, data.playedWithoutCaptures ? ON : LITERAL);
     return result;
   }
 

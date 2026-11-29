@@ -20,6 +20,32 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 class WebTrialRulesTest {
   @ParameterizedTest
+  @CsvSource({"false,false", "true,false", "true,true"})
+  void trialReplaysSameColorContinuationUnderRecordRules(boolean selfCapture, boolean detached)
+      throws Exception {
+    try (WebTrialTestFixture f = new WebTrialTestFixture(false)) {
+      String root = selfCapture ? "RU[New Zealand]PL[B]AB[aa]AW[ba][bb][ac]" : "";
+      BoardHistoryList history = SGFParser.parseSgf(
+          "(;SZ[19]" + root + ";B[ab]C[first];B[dd]C[second])", true);
+      history.toStart();
+      BoardHistoryNode expected = history.getStart().next().orElseThrow();
+      if (detached) {
+        assertTrue(f.manager.enterTrial("owner", history.getStart()));
+      } else {
+        f.board.setHistory(history);
+        f.enter();
+      }
+      Lizzie.leelaz = null;
+      if (detached) f.manager.applyTrialMove("owner", 0, 1);
+      else f.send(f.owner, "trial_move", "x", 0, "y", 1);
+      assertSame(expected, f.display.get());
+      assertEquals(1, history.getStart().numberOfChildren());
+      assertTrue(expected.getData().blackToPlay);
+      assertEquals("second", expected.next().orElseThrow().getData().comment);
+    }
+  }
+
+  @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void persistedTrialMovesFollowTheRecordsNumbering(boolean restart, @TempDir Path directory)
       throws Exception {

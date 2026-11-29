@@ -401,7 +401,7 @@ public class BoardHistoryNode {
       return Optional.empty();
     }
     for (BoardHistoryNode variation : variations) {
-      if (matchesPlayedAction(variation.getData(), candidate)) {
+      if (variation.replaysAction(candidate)) {
         return Optional.of(variation);
       }
     }
@@ -1197,14 +1197,12 @@ public class BoardHistoryNode {
     return Arrays.equals(leftMove.get(), rightMove.get());
   }
 
-  static boolean matchesPlayedAction(BoardData existing, BoardData candidate) {
-    return existing.blackToPlay == candidate.blackToPlay && matchesRecordedAction(existing, candidate);
-  }
-
-  static boolean matchesRecordedAction(BoardData existing, BoardData candidate) {
-    // A later setup edit can make the capture policy observable even when today's stones match.
-    return existing.playedWithoutCaptures == candidate.playedWithoutCaptures
-        && sameBoardAndLastAction(existing, candidate);
+  /** Match a played action using its resulting turn, even if a continuation changes the display turn. */
+  boolean replaysAction(BoardData candidate) {
+    return candidate.isHistoryActionNode() && !candidate.dummy
+        && data.playedWithoutCaptures == candidate.playedWithoutCaptures
+        && sameBoardAndLastAction(data, candidate)
+        && blackToPlayAfterHistory() == candidate.blackToPlay;
   }
 
   private static boolean matchesNodePosition(BoardData existing, BoardData candidate) {
@@ -1225,10 +1223,12 @@ public class BoardHistoryNode {
     BoardData existing = child.data;
     if (existing.moveNumber != candidate.moveNumber
         || !Objects.equals(existing.comment, candidate.comment)) return false;
-    if (!candidate.isSnapshotNode()) return matchesPlayedAction(existing, candidate);
-    return matchesNodePosition(existing, candidate)
-        && hasSameSnapshotMetadataSignature(
-            existing, child.hasRemovedStone, child.extraStones, candidate, false, null);
+    if (!matchesNodePosition(existing, candidate)) return false;
+    if (!candidate.isSnapshotNode()) {
+      return existing.playedWithoutCaptures == candidate.playedWithoutCaptures;
+    }
+    return hasSameSnapshotMetadataSignature(
+        existing, child.hasRemovedStone, child.extraStones, candidate, false, null);
   }
 
   private void alignParentTurnStateWithFirstActionChild(BoardData childData) {

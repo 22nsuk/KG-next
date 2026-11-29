@@ -543,6 +543,30 @@ class SGFParserSemanticRoundTripTest {
 
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
+  void ordinarySaveReopensWithThePlayedCaptureModeAfterThePreferenceChanges(boolean noCapture)
+      throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      Lizzie.config.noCapture = noCapture;
+      String game = "(;SZ[5]PL[B]AB[ba][cb][bc]AW[bb];B[ab];W[ee];B["
+          + (noCapture ? "cc" : "bb") + "];W[dd]C[final note])";
+      assertTrue(SGFParser.loadFromStringforedit(game));
+      Board board = fixture.board();
+      BoardHistoryList original = board.getHistory();
+      assertEquals(4, original.getEnd().getData().moveNumber);
+      assertEquals(noCapture ? 0 : 1, original.getEnd().getData().blackCaptures);
+      String saved = SGFParser.captureSave(board, false);
+
+      Lizzie.config.noCapture = !noCapture;
+      assertTrue(SGFParser.loadFromStringforedit(saved));
+      for (var reopened : List.of(board.getHistory(), SGFParser.parseSgf(saved, true))) {
+        assertEquals("final note", reopened.getEnd().getData().comment);
+        assertTreeSemanticsEqual(original, reopened);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
   void ordinarySavePreservesMixedCaptureModesAndTheContinuation(boolean branch) throws Exception {
     try (var fixture = RulesLayerTestHarness.open(SIZE)) {
       Board board = fixture.board();
@@ -580,8 +604,8 @@ class SGFParserSemanticRoundTripTest {
   }
 
   @ParameterizedTest
-  @CsvSource({"true, true", "false, true", "false, false"})
-  void branchExportRecordsOnlyTheCaptureModesOnTheSelectedLine(boolean mixed, boolean preference)
+  @ValueSource(booleans = {false, true})
+  void branchExportRecordsOnlyTheCaptureModesOnTheSelectedLine(boolean mixed)
       throws Exception {
     try (var fixture = RulesLayerTestHarness.open(SIZE)) {
       Board board = fixture.board();
@@ -593,7 +617,7 @@ class SGFParserSemanticRoundTripTest {
       board.place(4, 4, Stone.WHITE, true);
       if (!mixed) board.moveToAnyPosition(capture.getVariation(0).orElseThrow());
       var selected = board.getHistory().getCurrentHistoryNode();
-      Lizzie.config.noCapture = preference;
+      Lizzie.config.noCapture = false;
       for (String mode : List.of("standard", "raw", "legacy raw")) {
         var export = new java.util.concurrent.FutureTask<>(() -> mode.equals("legacy raw")
             ? SGFParser.saveMainTrunkRawToString()
@@ -601,37 +625,40 @@ class SGFParserSemanticRoundTripTest {
         javax.swing.SwingUtilities.invokeAndWait(export);
         String saved = export.get();
         assertSame(selected, board.getHistory().getCurrentHistoryNode());
-        assertEquals(mixed || preference, saved.contains("KGCM[KG-next/1][1]"));
+        assertTrue(saved.contains("KGCM[KG-next/1][1]"));
+        assertEquals(mixed, saved.contains("KGNC[1]"));
         if (!mode.equals("standard")) {
           assertFalse(saved.contains("private"));
           assertFalse(saved.contains("LZ["));
         }
+        Lizzie.config.noCapture = true;
         var reopened = SGFParser.parseSgf(saved, true);
         assertEquals(1, reopened.getStart().next().orElseThrow().numberOfChildren());
         assertArrayEquals(selected.getData().lastMove.orElseThrow(),
             reopened.getEnd().getData().lastMove.orElseThrow());
         assertEquals(Stone.EMPTY, reopened.getEnd().getData().stones[Board.getIndex(0, 0)]);
+        assertEquals(mixed, reopened.getEnd().getData().playedWithoutCaptures);
       }
     }
   }
 
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
-  void deferredSaveUsesTheCapturePreferenceAtSnapshotTime(boolean preference) throws Exception {
+  void deferredSaveUsesTheCaptureModeOfThePlayedMove(boolean noCapture) throws Exception {
     try (var fixture = RulesLayerTestHarness.open(SIZE)) {
       Board board = fixture.board();
-      Lizzie.config.noCapture = true;
+      Lizzie.config.noCapture = noCapture;
       assertTrue(SGFParser.loadFromStringforedit("(;SZ[5]AB[ba]AW[aa];B[ab])"));
-      Lizzie.config.noCapture = preference;
+      Lizzie.config.noCapture = !noCapture;
       var snapshot = SGFParser.captureSaveSnapshot(board, board.getHistory(), false);
-      Lizzie.config.noCapture = !preference;
+      Lizzie.config.noCapture = noCapture;
       String saved = snapshot.serialize();
-      assertEquals(!preference, saved.contains("KGCM[KG-next/1][1]"));
-      assertEquals(!preference, saved.contains("KGNC[1]"));
-      Lizzie.config.noCapture = preference;
+      assertTrue(saved.contains("KGCM[KG-next/1][1]"));
+      assertEquals(noCapture, saved.contains("KGNC[1]"));
+      Lizzie.config.noCapture = !noCapture;
       var reopened = SGFParser.parseSgf(saved, true).getEnd().getData();
-      assertEquals(Stone.WHITE, reopened.stones[Board.getIndex(0, 0)]);
-      assertEquals(0, reopened.blackCaptures);
+      assertEquals(noCapture ? Stone.WHITE : Stone.EMPTY, reopened.stones[Board.getIndex(0, 0)]);
+      assertEquals(noCapture ? 0 : 1, reopened.blackCaptures);
     }
   }
 
@@ -776,31 +803,72 @@ class SGFParserSemanticRoundTripTest {
   }
 
   @ParameterizedTest
+  @ValueSource(strings = {"", ";W[]KGNC[1]"})
+  void gamesWithoutStoneMovesKeepForeignCaptureProperties(String tail) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String game = "(;SZ[5]AP[Other]KGCM[opaque][KG-next/plain]" + tail + ")";
+      assertTrue(SGFParser.loadFromStringforedit(game));
+      String saved = SGFParser.captureSave(fixture.board(), false);
+      var reopened = SGFParser.parseSgf(saved, true);
+      assertEquals(List.of("opaque", "KG-next/plain"),
+          reopened.getStart().getData().getPropertyValues("KGCM"));
+      if (tail.isEmpty()) {
+        assertEquals(0, reopened.getStart().numberOfChildren());
+      } else {
+        assertTrue(reopened.getEnd().getData().isPassNode());
+        assertEquals(List.of("1"), reopened.getEnd().getData().getPropertyValues("KGNC"));
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"", "KGCM[1][KG-next/plain]"})
+  void unmarkedKgNextFilesUseTheImportPreferenceUntilSaved(String marker) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String game = "(;SZ[5]AP[KG-next]" + marker + "AB[ba]AW[aa];B[ab]KGNC[1])";
+      for (boolean noCapture : List.of(false, true)) {
+        Lizzie.config.noCapture = noCapture;
+        assertTrue(SGFParser.loadFromStringforedit(game));
+        Board board = fixture.board();
+        String saved = SGFParser.captureSave(board, false);
+        Lizzie.config.noCapture = !noCapture;
+        for (var history : List.of(board.getHistory(), SGFParser.parseSgf(saved, true))) {
+          var end = history.getEnd().getData();
+          assertEquals(noCapture ? 0 : 1, end.blackCaptures);
+          assertEquals(List.of("1"), end.getPropertyValues("KGNC"));
+          assertEquals(marker.isEmpty() ? List.of() : List.of("1"),
+              history.getStart().getData().getPropertyValues("KGCM"));
+        }
+      }
+    }
+  }
+
+  @ParameterizedTest
   @CsvSource({"custom, false", "1, false", "1, true", "KG-next/plain, true"})
   void foreignCapturePropertiesSurviveSavingAndEditing(String value, boolean noCapture) throws Exception {
     try (var fixture = RulesLayerTestHarness.open(SIZE)) {
-      String game = "(;SZ[5]AP[Other]KGCM[1]AB[ba][ee]AW[aa];B[ab]KGNC[" + value + "])";
+      String game = "(;SZ[5]AP[Other]KGCM[1][KG-next/1][1]AB[ba][ee]AW[aa]"
+          + ";B[ab]KGNC[first][1][" + value + "])";
       Board board = fixture.board();
       for (boolean edited : List.of(false, true)) {
         Lizzie.config.noCapture = noCapture;
         assertTrue(SGFParser.loadFromStringforedit(game));
         if (edited) board.editMove(new int[] {4, 4}, false, true);
         String saved = SGFParser.saveToString(false);
-        assertTrue(saved.contains("KGNC[" + value + "]"), saved);
         Lizzie.config.noCapture = !noCapture;
-        boolean reopenedWithoutCaptures = edited ? noCapture : !noCapture;
-        assertTrue(SGFParser.loadFromStringforedit(saved));
-        for (var reopened : List.of(board.getHistory(), SGFParser.parseSgf(saved, true))) {
-          var root = reopened.getStart().getData();
-          assertEquals(List.of("1"), root.getPropertyValues("KGCM"));
-          assertEquals(edited ? Stone.EMPTY : Stone.BLACK, root.stones[Board.getIndex(4, 4)]);
-          var move = reopened.getEnd().getData();
-          assertEquals(List.of(value), move.getPropertyValues("KGNC"));
-          assertEquals(reopenedWithoutCaptures ? Stone.WHITE : Stone.EMPTY,
-              move.stones[Board.getIndex(0, 0)]);
-          assertEquals(reopenedWithoutCaptures ? 0 : 1, move.blackCaptures);
+        for (int round = 0; round < 2; round++) {
+          assertTrue(SGFParser.loadFromStringforedit(saved));
+          for (var reopened : List.of(board.getHistory(), SGFParser.parseSgf(saved, true))) {
+            var root = reopened.getStart().getData();
+            assertEquals(List.of("1", "KG-next/1", "1"), root.getPropertyValues("KGCM"));
+            assertEquals(edited ? Stone.EMPTY : Stone.BLACK, root.stones[Board.getIndex(4, 4)]);
+            var move = reopened.getEnd().getData();
+            assertEquals(List.of("first", "1", value), move.getPropertyValues("KGNC"));
+            assertEquals(noCapture ? Stone.WHITE : Stone.EMPTY, move.stones[Board.getIndex(0, 0)]);
+            assertEquals(noCapture ? 0 : 1, move.blackCaptures);
+          }
+          saved = SGFParser.saveToString(false);
         }
-        assertTrue(SGFParser.saveToString(false).contains("KGNC[" + value + "]"));
       }
     }
   }
