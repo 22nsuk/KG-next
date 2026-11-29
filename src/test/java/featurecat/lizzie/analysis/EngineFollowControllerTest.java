@@ -75,6 +75,7 @@ public class EngineFollowControllerTest {
     RecordingEngineCommandSink sink = new RecordingEngineCommandSink();
     EngineFollowController c = new EngineFollowController(sink);
     c.onTrialEnter(anchor);
+    c.awaitIdle();
     c.onTrialDisplayNodeChanged(child);
     c.awaitIdle();
 
@@ -93,6 +94,7 @@ public class EngineFollowControllerTest {
     RecordingEngineCommandSink sink = new RecordingEngineCommandSink();
     EngineFollowController c = new EngineFollowController(sink);
     c.onTrialEnter(child);
+    c.awaitIdle();
     c.onTrialDisplayNodeChanged(anchor);
     c.awaitIdle();
 
@@ -112,6 +114,7 @@ public class EngineFollowControllerTest {
     RecordingEngineCommandSink sink = new RecordingEngineCommandSink();
     EngineFollowController c = new EngineFollowController(sink);
     c.onTrialEnter(left);
+    c.awaitIdle();
     c.onTrialDisplayNodeChanged(right);
     c.awaitIdle();
 

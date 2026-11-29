@@ -22228,30 +22228,33 @@ public class Leelaz {
    * Captures one immutable response lineage and reader identity for a compound position restore.
    */
   public PositionRestore capturePositionRestore(Leelaz capturedMirror) {
-    return capturePositionRestore(capturedMirror, true);
+    return capturePositionRestore(capturedMirror, true, () -> true);
   }
 
   /** Captures an incremental transition, retaining the source position's required responses. */
   public PositionRestore capturePositionTransition(Leelaz capturedMirror) {
-    return capturePositionRestore(capturedMirror, false);
+    return capturePositionRestore(capturedMirror, false, () -> true);
   }
 
-  private PositionRestore capturePositionRestore(Leelaz capturedMirror, boolean replacesPosition) {
+  PositionRestore capturePositionRestoreIfCurrent(
+      Leelaz mirror, java.util.function.BooleanSupplier current) {
+    return capturePositionRestore(mirror, true, current);
+  }
+
+  private PositionRestore capturePositionRestore(
+      Leelaz capturedMirror, boolean replacesPosition, java.util.function.BooleanSupplier current) {
     Leelaz mirror = gtpCapableRestoreMirror(this, capturedMirror);
-    if (mirror == null) {
-      synchronized (engineArbitrationLock()) {
-        synchronized (commandQueue()) {
-          return new PositionRestore(captureRestoreDependencyLocked(replacesPosition), null);
-        }
+    // Validate the queued request under the same locks that bind its commands to these readers.
+    Supplier<PositionRestore> capture = () -> current.getAsBoolean()
+        ? new PositionRestore(captureRestoreDependencyLocked(replacesPosition),
+            mirror == null ? null : mirror.captureRestoreDependencyLocked(replacesPosition))
+        : null;
+    if (mirror != null) return withOrderedEngineArbitrationAndQueueLocks(this, mirror, capture);
+    synchronized (engineArbitrationLock()) {
+      synchronized (commandQueue()) {
+        return capture.get();
       }
     }
-    return withOrderedEngineArbitrationAndQueueLocks(
-        this,
-        mirror,
-        () ->
-            new PositionRestore(
-                captureRestoreDependencyLocked(replacesPosition),
-                mirror.captureRestoreDependencyLocked(replacesPosition)));
   }
 
   private RestoreEndpointDependency captureRestoreDependencyLocked(boolean replacesPosition) {

@@ -18,8 +18,13 @@ public interface EngineCommandSink {
   /** 触发引擎按当前 BoardHistoryList 重 sync（forceResync 兜底用，等价 loadsgf 路径）。 */
   void resyncFromCurrentHistory(BoardHistoryNode target);
 
-  /** Return only after the captured trial position has been acknowledged. */
-  default void restoreTrialPosition(BoardHistoryNode target, Leelaz primary, Leelaz mirror) {
+  /** Return true only after the current request's position has been acknowledged. */
+  default boolean restoreTrialPosition(BoardHistoryNode target, Leelaz primary, Leelaz mirror,
+      java.util.function.BooleanSupplier current) {
+    if (!current.getAsBoolean()) return false;
     resyncFromCurrentHistory(target);
+    if (!current.getAsBoolean()) return false;
+    clearBestMoves();
+    return true;
   }
 }

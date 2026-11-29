@@ -35,8 +35,8 @@ public final class LeelazEngineCommandSink implements EngineCommandSink {
   /**
    * 兜底重 sync：清空引擎并把 target 对应的盘面恢复给引擎。
    *
-   * <p>序列里所有发命令前 stop ponder、用 NoPonder 版 play，避免每个 play 都触发 kata-analyze 重启，否则 KataGo
-   * 会在中间盘面的多次重启过程中产生大量短暂的 info 行。序列发完才统一 ponder() 启动新分析。
+   * <p>Stop analysis before replay. Send each move to the captured endpoints and resume only after
+   * restoring the target position.
    *
    * <p>exact snapshot restore module 负责最近 SNAPSHOT、loadsgf 与真实 tail；没有 SNAPSHOT
    * 时才保留原 root replay。dummy 与 SNAPSHOT 节点本身跳过。
@@ -48,10 +48,17 @@ public final class LeelazEngineCommandSink implements EngineCommandSink {
   }
 
   @Override
-  public void restoreTrialPosition(BoardHistoryNode target, Leelaz primary, Leelaz mirror) {
-    Leelaz.PositionRestore position = primary.capturePositionRestore(mirror);
+  public boolean restoreTrialPosition(BoardHistoryNode target, Leelaz primary, Leelaz mirror,
+      java.util.function.BooleanSupplier current) {
+    if (primary == null) return false;
+    var position = primary.capturePositionRestoreIfCurrent(mirror, current);
+    if (position == null) return false;
     position.execute(() -> resync(target, primary, mirror, false));
-    position.confirmAndPublish(() -> true);
+    return position.confirmAndPublish(() -> {
+      if (!current.getAsBoolean()) return false;
+      primary.clearBestMoves();
+      return true;
+    });
   }
 
   private void resync(BoardHistoryNode target, Leelaz engine, Leelaz mirror, boolean resumePonder) {
@@ -86,8 +93,8 @@ public final class LeelazEngineCommandSink implements EngineCommandSink {
     }
 
     List<BoardHistoryNode> chain = buildRootReplayChain(target);
-    // 用 clearWithoutPonder 清盘且不重启 ponder，避免 clear→ponder→play→ponder 链路
-    engine.clearWithoutPonder();
+    // The root replay has the same fixed endpoints as an exact snapshot restore.
+    sendReplayCommand(engine, mirror, admission, "clear_board");
     if (TrialDiag.ENABLED) {
       System.out.printf(
           "[trial-resync] target moveNum=%d snapshotAnchor=%s chainLen=%d%n",
@@ -98,7 +105,13 @@ public final class LeelazEngineCommandSink implements EngineCommandSink {
 
     int played = 0;
     for (BoardHistoryNode n : chain) {
-      played += replayNodeNoPonder(engine, n) ? 1 : 0;
+      BoardData data = n.getData();
+      String move = data.isPassNode() ? "pass"
+          : data.lastMove.map(xy -> Board.convertCoordinatesToName(xy[0], xy[1])).orElse(null);
+      if (move == null) continue;
+      sendReplayCommand(engine, mirror, admission,
+          "play " + (data.lastMoveColor == Stone.BLACK ? "B" : "W") + " " + move);
+      played++;
     }
 
     // 序列发完，再启动 ponder。这时 KataGo 已稳定到 target 局面，info 行才会针对正确盘面
@@ -118,9 +131,19 @@ public final class LeelazEngineCommandSink implements EngineCommandSink {
 
   private static void sendStopOrName(
       Leelaz target, Leelaz.ExactSnapshotRestoreAdmission admission) {
-    String command = target.isKatago ? "stop" : "name";
+    sendToTarget(target, admission, target.isKatago ? "stop" : "name");
+  }
+
+  private static void sendReplayCommand(Leelaz engine, Leelaz mirror,
+      Leelaz.ExactSnapshotRestoreAdmission admission, String command) {
+    sendToTarget(engine, admission, command);
+    if (mirror != null) sendToTarget(mirror, admission, command);
+  }
+
+  private static void sendToTarget(
+      Leelaz target, Leelaz.ExactSnapshotRestoreAdmission admission, String command) {
     if (!target.sendCommandToCapturedRestoreTarget(command, admission)) {
-      throw new IllegalStateException("Exact snapshot restore precommand was rejected: " + command);
+      throw new IllegalStateException("Position restore command was rejected: " + command);
     }
   }
 
@@ -134,25 +157,5 @@ public final class LeelazEngineCommandSink implements EngineCommandSink {
     }
     Collections.reverse(chain);
     return chain;
-  }
-
-  private boolean replayNodeNoPonder(Leelaz engine, BoardHistoryNode n) {
-    BoardData d = n.getData();
-    if (d == null || d.dummy) return false;
-    if (d.isPassNode()) {
-      if (TrialDiag.ENABLED) System.out.printf("[trial-replay] play %s pass%n", d.lastMoveColor);
-      engine.playMoveNoPonder(d.lastMoveColor, "pass");
-      return true;
-    }
-    if (!d.lastMove.isPresent()) return false;
-    int[] xy = d.lastMove.get();
-    String coord = Board.convertCoordinatesToName(xy[0], xy[1]);
-    if (TrialDiag.ENABLED) {
-      System.out.printf(
-          "[trial-replay] play %s %s (moveNum=%d blackToPlayAfter=%s)%n",
-          d.lastMoveColor, coord, d.moveNumber, d.blackToPlay);
-    }
-    engine.playMoveNoPonder(d.lastMoveColor, coord);
-    return true;
   }
 }
