@@ -359,6 +359,47 @@ class WebTrialRecordPreservationTest {
   }
 
   @Test
+  void continueRetriesARejectedTrialMoveAndWaitsForFreshConfirmation() throws Exception {
+    try (var f = new WebTrialTestFixture(false); var rules = RulesLayerTestHarness.open();
+        var toolbar = rules.installIdleToolbar()) {
+      var rejectOnce = new AtomicBoolean(true);
+      var retryFence = new CountDownLatch(1);
+      var holdFence = new AtomicBoolean(false);
+      var engine = trialAnalysisEngine();
+      var transport = ExactSnapshotRestoreProtocolFixture.install(engine, command -> {
+        if (command.equals("play B A5") && rejectOnce.getAndSet(false)) {
+          return ExactSnapshotRestoreProtocolFixture.Response.error("move temporarily rejected");
+        }
+        if (command.equals("name") && holdFence.compareAndSet(true, false)) {
+          retryFence.countDown();
+          return null;
+        }
+        return ExactSnapshotRestoreProtocolFixture.Response.success();
+      });
+      var anchor = installTrial(f, engine);
+      var follow = Lizzie.engineFollowController;
+      f.enter();
+      follow.awaitIdle();
+      assertFalse(follow.permitsDisplayedPosition(anchor));
+      holdFence.set(true);
+      SwingUtilities.invokeAndWait(Lizzie.frame::togglePonderMannul);
+      try {
+        await(retryFence);
+        assertFalse(follow.permitsDisplayedPosition(anchor));
+        assertFalse(engine.isPondering());
+      } finally {
+        transport.acknowledgeLastCommand();
+        follow.awaitIdle();
+      }
+      assertTrue(follow.permitsDisplayedPosition(anchor));
+      assertEquals(2, transport.commands().stream().filter("play B A5"::equals).count());
+      assertTrue(transport.commands().stream().anyMatch(c -> c.startsWith("kata-analyze W ")));
+      f.manager.exitTrial("owner");
+      follow.awaitIdle();
+    }
+  }
+
+  @Test
   void rejectedConsoleMoveLeavesAnalysisOnTheDisplayedVariation() throws Exception {
     try (var f = new WebTrialTestFixture(false); var rules = RulesLayerTestHarness.open();
         var toolbar = rules.installIdleToolbar()) {

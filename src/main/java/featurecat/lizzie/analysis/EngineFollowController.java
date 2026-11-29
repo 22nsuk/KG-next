@@ -22,6 +22,8 @@ public class EngineFollowController {
   private volatile TrialPosition trial;
   private volatile TrialPosition resumeAfterHandback;
 
+  private enum RestoreStatus { PENDING, CONFIRMED, RETRYABLE_FAILURE, UNSUPPORTED }
+
   private static final class TrialPosition {
     final BoardHistoryNode node;
     final boolean handingBack;
@@ -30,10 +32,9 @@ public class EngineFollowController {
     final Object primaryReader = primary == null ? null : primary.engineIncarnationSnapshot();
     final Object mirrorReader = mirror == null ? null : mirror.engineIncarnationSnapshot();
     volatile boolean resume;
-    volatile boolean confirmed;
+    volatile RestoreStatus status = RestoreStatus.PENDING;
     volatile boolean displaced;
-    volatile boolean finished;
-    volatile Thread restoringThread;
+    volatile Thread worker;
 
     TrialPosition(BoardHistoryNode node, TrialPosition previous, boolean handingBack) {
       this.node = node;
@@ -42,6 +43,10 @@ public class EngineFollowController {
           && previous.primary == primary && previous.primaryReader == primaryReader
           && previous.mirror == mirror && previous.mirrorReader == mirrorReader;
       resume = primary != null && (pendingResume || primary.isPondering());
+    }
+
+    boolean hasConfirmedPosition() {
+      return status == RestoreStatus.CONFIRMED && !displaced && endpointsCurrent();
     }
 
     boolean endpointsCurrent() {
@@ -71,7 +76,7 @@ public class EngineFollowController {
   public boolean permitsDisplayedPosition(BoardHistoryNode display) {
     TrialPosition requested = trial;
     if (requested == null) return Lizzie.frame == null || !Lizzie.frame.isTrialActive();
-    return requested.confirmed && !requested.displaced && requested.node == display && requested.endpointsCurrent();
+    return requested.node == display && requested.hasConfirmedPosition();
   }
 
   static boolean permitsForegroundAnalysis(Leelaz engine) {
@@ -88,10 +93,10 @@ public class EngineFollowController {
     TrialPosition requested;
     synchronized (this) {
       requested = trial;
-      if (requested == null || requested.node != display || requested.primary == null) return;
+      if (requested == null || requested.node != display || Lizzie.leelaz == null) return;
       requested.resume = true;
-      // An external command can displace the position before or after its confirmation.
-      if (requested.displaced || !requested.endpointsCurrent()) {
+      if (!requested.endpointsCurrent() || requested.status == RestoreStatus.RETRYABLE_FAILURE
+          || (requested.displaced && requested.status != RestoreStatus.UNSUPPORTED)) {
         TrialPosition retry = new TrialPosition(display, requested, requested.handingBack);
         retry.resume = true;
         submitRestore(retry);
@@ -103,7 +108,9 @@ public class EngineFollowController {
 
   public boolean willResumePonderAfterConfirmation() {
     TrialPosition requested = trial;
-    return requested != null && requested.resume && !requested.finished
+    return requested != null && requested.resume
+        && (requested.status == RestoreStatus.PENDING
+            || (requested.status == RestoreStatus.CONFIRMED && requested.worker != null))
         && Lizzie.frame != null && !Lizzie.frame.isUserAnalysisPaused();
   }
 
@@ -111,7 +118,9 @@ public class EngineFollowController {
   void onPositionCommand(Leelaz engine) {
     TrialPosition requested = trial;
     if (requested != null && (engine == requested.primary || engine == requested.mirror)
-        && requested.restoringThread != Thread.currentThread()) requested.displaced = true;
+        && (requested.status != RestoreStatus.PENDING || requested.worker != Thread.currentThread())) {
+      requested.displaced = true;
+    }
   }
 
   public boolean resumeAfterDesktopHandback(Leelaz engine) {
@@ -143,22 +152,25 @@ public class EngineFollowController {
   private void restoreTrial(TrialPosition requested) {
     try {
       if (requested.node != null) {
-        requested.restoringThread = Thread.currentThread();
+        requested.worker = Thread.currentThread();
         requested.displaced = false;
-        requested.confirmed = sink.restoreTrialPosition(
+        boolean confirmed = sink.restoreTrialPosition(
             requested.node, requested.primary, requested.mirror,
             () -> trial == requested && requested.endpointsCurrent());
-        requested.restoringThread = null;
+        requested.status = confirmed ? RestoreStatus.CONFIRMED : RestoreStatus.RETRYABLE_FAILURE;
         resumeIfConfirmed(requested);
       }
     } catch (RuntimeException failure) {
+      if (requested.status == RestoreStatus.PENDING) {
+        requested.status = ExactSnapshotEngineRestore.isPermanentPositionRestoreFailure(failure)
+            ? RestoreStatus.UNSUPPORTED : RestoreStatus.RETRYABLE_FAILURE;
+      }
       if (trial == requested && requested.endpointsCurrent()) {
         LOGGER.error("Trial position restore failed", failure);
         presentPositionRestoreFailure(failure);
       }
     } finally {
-      requested.restoringThread = null;
-      requested.finished = true;
+      requested.worker = null;
       if (requested.handingBack) {
         Board board = Lizzie.board;
         if (board == null || requested.node == null) {
@@ -177,8 +189,7 @@ public class EngineFollowController {
   private synchronized void finishHandback(TrialPosition requested, Board board) {
     if (trial != requested) return;
     if (board != null && board == Lizzie.board
-        && (!requested.confirmed || requested.displaced || !requested.endpointsCurrent()
-            || board.getHistory().getCurrentHistoryNode() != requested.node)
+        && (!requested.hasConfirmedPosition() || board.getHistory().getCurrentHistoryNode() != requested.node)
         && !board.isEngineAlignmentPending()) {
       board.requireEngineAlignment();
     }
@@ -186,8 +197,7 @@ public class EngineFollowController {
   }
 
   private void resumeIfConfirmed(TrialPosition requested) {
-    if (trial != requested || !requested.confirmed || requested.displaced || !requested.resume
-        || !requested.endpointsCurrent()) return;
+    if (trial != requested || !requested.resume || !requested.hasConfirmedPosition()) return;
     if (!requested.primary.isPondering()) requested.primary.ponderIfAnalysisControlAllows();
     // Confirmation can precede analysis admission. Keep the intent until analysis actually starts.
     if (requested.primary.isPondering()) requested.resume = false;
