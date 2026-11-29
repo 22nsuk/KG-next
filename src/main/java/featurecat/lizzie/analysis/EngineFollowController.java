@@ -18,8 +18,34 @@ public class EngineFollowController {
 
   private final EngineCommandSink sink;
   private final ExecutorService executor;
-  private volatile BoardHistoryNode currentEngineNode;
-  private volatile boolean trialActive;
+  private volatile TrialPosition trial;
+  private volatile Leelaz resumeAfterHandback;
+
+  private static final class TrialPosition {
+    final BoardHistoryNode node;
+    final Leelaz primary = Lizzie.leelaz;
+    final Leelaz mirror = primary == null ? null : primary.activeComparisonEngine();
+    final Object primaryReader = primary == null ? null : primary.engineIncarnationSnapshot();
+    final Object mirrorReader = mirror == null ? null : mirror.engineIncarnationSnapshot();
+    volatile boolean resume;
+    volatile boolean confirmed;
+    volatile boolean displaced;
+    volatile boolean finished;
+    volatile Thread restoringThread;
+
+    TrialPosition(BoardHistoryNode node, TrialPosition previous) {
+      this.node = node;
+      resume = primary != null && (primary.isPondering()
+          || (previous != null && previous.primary == primary && !previous.confirmed && previous.resume));
+    }
+
+    boolean endpointsCurrent() {
+      return primary == Lizzie.leelaz && (primary == null
+          || (primary.engineIncarnationSnapshot() == primaryReader
+              && primary.activeComparisonEngine() == mirror
+              && (mirror == null || mirror.engineIncarnationSnapshot() == mirrorReader)));
+    }
+  }
 
   public EngineFollowController(EngineCommandSink sink) {
     this.sink = sink;
@@ -33,43 +59,117 @@ public class EngineFollowController {
   }
 
   public boolean isTrialActive() {
-    return trialActive;
+    return trial != null;
   }
 
-  /** 仅启动期使用：登记 controller 当前认为引擎所在节点。trial 期间禁止改写。 */
-  public void setCurrentEngineNode(BoardHistoryNode n) {
-    if (trialActive) {
-      throw new IllegalStateException("setCurrentEngineNode forbidden while trial active");
+  /** All ordinary foreground analysis must describe the visible trial position. */
+  public boolean permitsDisplayedPosition(BoardHistoryNode display) {
+    TrialPosition requested = trial;
+    if (requested == null) return Lizzie.frame == null || !Lizzie.frame.isTrialActive();
+    return requested.confirmed && !requested.displaced && requested.node == display && requested.endpointsCurrent();
+  }
+
+  static boolean permitsForegroundAnalysis(Leelaz engine) {
+    EngineFollowController follow = Lizzie.engineFollowController;
+    if (follow == null || Lizzie.frame == null) return true;
+    if (!follow.isTrialActive() && !Lizzie.frame.isTrialActive()) return true;
+    Leelaz primary = Lizzie.leelaz;
+    if (primary == null || (engine != primary && engine != primary.activeComparisonEngine())) return true;
+    return follow.permitsDisplayedPosition(Lizzie.frame.getDisplayNode());
+  }
+
+  /** An explicit Continue during a trial belongs to that display, even while its fence is pending. */
+  public void resumeDisplayedPosition(BoardHistoryNode display) {
+    TrialPosition requested = trial;
+    if (requested == null || requested.node != display || requested.primary == null) return;
+    requested.resume = true;
+    if (!requested.endpointsCurrent() || (requested.confirmed && requested.displaced)) {
+      synchronized (this) {
+        if (trial == requested) {
+          TrialPosition retry = new TrialPosition(display, requested);
+          retry.resume = true;
+          trial = retry;
+          executor.submit(() -> restoreTrial(retry, false));
+        }
+      }
+    } else if (requested.confirmed && !requested.primary.isPondering()) {
+      requested.primary.ponderIfAnalysisControlAllows();
     }
-    this.currentEngineNode = n;
   }
 
-  // 试下期间 sync 旁路（rebuildFromSnapshot / Board.place / tryApplySingleMoveRecovery）
-  // 会绕过 controller 直接动引擎，currentEngineNode 跟踪不可靠；trial 三个入口都强制
-  // 全量重建，不再用 currentEngineNode 算增量。
-  public void onTrialEnter(BoardHistoryNode anchor) {
-    trialActive = true;
-    executor.submit(
-        () -> {
-          if (currentEngineNode != anchor) {
-            forceResync(anchor);
-          }
-        });
+  public boolean willResumePonderAfterConfirmation() {
+    TrialPosition requested = trial;
+    return requested != null && requested.resume && !requested.finished
+        && Lizzie.frame != null && !Lizzie.frame.isUserAnalysisPaused();
   }
 
-  public void onTrialDisplayNodeChanged(BoardHistoryNode node) {
-    executor.submit(() -> forceResync(node));
+  /** The desktop or ReadBoard may still forward a position while a trial is on screen. */
+  void onPositionCommand(Leelaz engine) {
+    TrialPosition requested = trial;
+    if (requested != null && (engine == requested.primary || engine == requested.mirror)
+        && requested.restoringThread != Thread.currentThread()) requested.displaced = true;
+  }
+
+  public boolean resumeAfterDesktopHandback(Leelaz engine) {
+    return engine != null && resumeAfterHandback == engine;
+  }
+
+  public synchronized void onTrialEnter(BoardHistoryNode anchor) {
+    TrialPosition requested = new TrialPosition(anchor, trial);
+    resumeAfterHandback = null;
+    trial = requested;
+    executor.submit(() -> restoreTrial(requested, false));
+  }
+
+  public synchronized void onTrialDisplayNodeChanged(BoardHistoryNode node) {
+    TrialPosition requested = new TrialPosition(node, trial);
+    trial = requested;
+    executor.submit(() -> restoreTrial(requested, false));
   }
 
   /** A null target hands position restoration to the desktop after the pending trial commands. */
-  public void onTrialExit(BoardHistoryNode mainlineTail) {
-    executor.submit(
-        () -> {
-          if (mainlineTail == null) currentEngineNode = null;
-          else forceResync(mainlineTail);
-          trialActive = false;
-          Menu.requestBreadthAdmissionRefresh();
-        });
+  public synchronized void onTrialExit(BoardHistoryNode mainlineTail) {
+    TrialPosition requested = new TrialPosition(mainlineTail, trial);
+    if (mainlineTail == null && requested.resume) resumeAfterHandback = requested.primary;
+    trial = requested;
+    executor.submit(() -> restoreTrial(requested, true));
+  }
+
+  private void restoreTrial(TrialPosition requested, boolean exiting) {
+    try {
+      if (requested.node != null) {
+        requested.restoringThread = Thread.currentThread();
+        requested.displaced = false;
+        sink.restoreTrialPosition(requested.node, requested.primary, requested.mirror);
+        requested.restoringThread = null;
+        sink.clearBestMoves();
+        requested.confirmed = requested.endpointsCurrent();
+        if (trial == requested && requested.confirmed && !requested.displaced && requested.resume
+            && !requested.primary.isPondering()) {
+          requested.primary.ponderIfAnalysisControlAllows();
+        }
+      }
+    } catch (RuntimeException failure) {
+      if (trial == requested) {
+        LOGGER.error("Trial position restore failed", failure);
+        presentPositionRestoreFailure(failure);
+      }
+    } finally {
+      requested.restoringThread = null;
+      requested.finished = true;
+      if (exiting) {
+        if (requested.node != null && trial == requested && Lizzie.board != null
+            && (!requested.confirmed || requested.displaced || !requested.endpointsCurrent()
+                || Lizzie.board.getHistory().getCurrentHistoryNode() != requested.node)
+            && !Lizzie.board.isEngineAlignmentPending()) {
+          Lizzie.board.requireEngineAlignment();
+        }
+        synchronized (this) {
+          if (trial == requested) trial = null;
+        }
+        Menu.requestBreadthAdmissionRefresh();
+      }
+    }
   }
 
   public void afterPendingCommands(Runnable action) {
@@ -79,12 +179,6 @@ public class EngineFollowController {
   /** Queues a final root-position resync when starting-position setup mode exits. */
   public void onSetupModeExit(BoardHistoryNode rootSetup) {
     executor.submit(() -> forceResync(rootSetup));
-  }
-
-  public void onMainlineAdvance(BoardHistoryNode newTail) {
-    if (trialActive) return;
-    // sync 路径上 Board.place 已发过 play，这里只对账游标避免双发。
-    executor.submit(() -> currentEngineNode = newTail);
   }
 
   /** 测试钩子：等所有已派发任务跑完。不 shutdown executor。 */
@@ -97,7 +191,6 @@ public class EngineFollowController {
     try {
       sink.resyncFromCurrentHistory(target);
       sink.clearBestMoves();
-      currentEngineNode = target;
     } catch (RuntimeException ex) {
       LOGGER.error("forceResync failed", ex);
       presentPositionRestoreFailure(ex);

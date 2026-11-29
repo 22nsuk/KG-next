@@ -111,6 +111,19 @@ public final class ExactSnapshotRestoreProtocolFixture {
       return List.copyOf(rawCommands);
     }
 
+    public void replaceReader() {
+      engine.installFreshCommandOutputForTest(this);
+    }
+
+    public void acknowledgeLastCommand() {
+      List<String> sent = rawCommands();
+      respond(responseLine(sent.get(sent.size() - 1), Response.success()));
+    }
+
+    public void emitAnalysisInfo(String line) {
+      engine.parseAnalysisLineForTest(line);
+    }
+
     public void respond(String responseLine) {
       if (responseReader == null) {
         engine.processCommandResponseLineForTest(responseLine);

@@ -119,7 +119,7 @@ public final class SessionRulesSynchronizer {
       Leelaz engine) {
     if (engine == primary || engine == mirror) {
       Board board = Lizzie.board;
-      if (history.hasPendingManualRulesIntent()
+      if (!EngineFollowController.permitsForegroundAnalysis(engine) || history.hasPendingManualRulesIntent()
           || (board != null && board.isEngineAlignmentPendingForHistory(history))) return false;
     }
     if (target.kind() == BoardHistoryList.SessionRulesKind.UNSPECIFIED) {

@@ -124,7 +124,16 @@ public class Board {
   // File load, rules and startup owners must confirm their own contracts. A history step may
   // supersede another navigation restore, but cannot take over one of those external restores.
   private record PendingAlignment(
-      BoardHistoryList history, boolean navigationOwned, BoardHistoryNode rejectedAnchor) {}
+      BoardHistoryList history,
+      boolean navigationOwned,
+      BoardHistoryNode rejectedAnchor,
+      long resumePonderGeneration,
+      Object resumePonderReader) {
+    PendingAlignment(
+        BoardHistoryList history, boolean navigationOwned, BoardHistoryNode rejectedAnchor) {
+      this(history, navigationOwned, rejectedAnchor, -1L, null);
+    }
+  }
 
   private volatile PendingAlignment pendingAlignment;
 
@@ -2469,7 +2478,7 @@ public class Board {
     } else {
       int[] n = lastMove.get();
       move.isblack = isBlack;
-      int[] point = transformCoords(n[0], n[1], type);
+      int[] point = new SgfBoardTransform(type, boardWidth, boardHeight).point(n[0], n[1]);
       move.x = point[0];
       move.y = point[1];
       if (type == 6) move.isblack = !isBlack;
@@ -2480,17 +2489,6 @@ public class Board {
     if (currentPosition) move.currentPosition = true;
     list.variations.add(move);
     return move;
-  }
-
-  private static int[] transformCoords(int x, int y, int type) {
-    return switch (type) {
-      case 0, 6 -> new int[] {x, y};
-      case 1 -> new int[] {boardWidth - 1 - y, x};
-      case 2 -> new int[] {y, boardHeight - 1 - x};
-      case 3 -> new int[] {boardWidth - 1 - x, y};
-      case 4 -> new int[] {x, boardHeight - 1 - y};
-      default -> new int[] {-x, y};
-    };
   }
 
   public Stone getstonestat(int coords[]) {
@@ -3627,7 +3625,10 @@ public class Board {
 
     private HistoryNavigationRestore ownNavigationAlignment() {
       if (!owner.isEngineAlignmentPending() || owner.navigationOwnsAlignment()) {
-        alignment = new PendingAlignment(owner.history, true, null);
+        alignment = new PendingAlignment(
+            owner.history, true, null,
+            successfulDisposition == null ? -1L : primaryEngineGeneration,
+            successfulDisposition == null ? null : primaryEngine.engineIncarnationSnapshot());
         owner.pendingAlignment = alignment;
       }
       return this;
@@ -3646,26 +3647,41 @@ public class Board {
     }
 
     private boolean execute() {
-      owner.beforeHistoryNavigationRestoreExecution();
-      if (!capturedPrimaryIsCurrent()) {
-        discard.run();
-        positionRestore.cancel();
-        return true;
+      boolean confirmed = false;
+      try {
+        owner.beforeHistoryNavigationRestoreExecution();
+        if (!capturedPrimaryIsCurrent()) {
+          discard.run();
+          positionRestore.cancel();
+          return true;
+        }
+        boolean submitted =
+            owner.submitOrdinaryEngineForwarding(
+                primaryEngine,
+                () -> {
+                  positionRestore.execute(restore);
+                  return true;
+                });
+        if (!submitted) {
+          discard.run();
+          positionRestore.cancel();
+          skipSuccessfulDisposition = true;
+          return false;
+        }
+        confirmed = positionRestore.confirmAndPublish(this::publishConfirmedPosition);
+        return !confirmed;
+      } finally {
+        if (!confirmed) discardPendingPonder();
       }
-      boolean submitted =
-          owner.submitOrdinaryEngineForwarding(
-              primaryEngine,
-              () -> {
-                positionRestore.execute(restore);
-                return true;
-              });
-      if (!submitted) {
-        discard.run();
-        positionRestore.cancel();
-        skipSuccessfulDisposition = true;
-        return false;
+    }
+
+    private void discardPendingPonder() {
+      if (alignment == null || successfulDisposition == null) return;
+      synchronized (owner) {
+        if (owner.pendingAlignment == alignment) {
+          owner.pendingAlignment = new PendingAlignment(alignment.history(), true, null);
+        }
       }
-      return !positionRestore.confirmAndPublish(this::publishConfirmedPosition);
     }
 
     private boolean publishConfirmedPosition() {
@@ -3683,7 +3699,8 @@ public class Board {
               || owner.captureHistoryNavigationMirrorEngine(primaryEngine) != capturedMirror) {
             return false;
           }
-          owner.pendingAlignment = null;
+          // Keep the resume intent available to a step arriving before the ponder handback.
+          if (successfulDisposition == null) owner.pendingAlignment = null;
         }
       }
       return true;
@@ -3691,12 +3708,21 @@ public class Board {
 
     private void applySuccessfulDisposition() {
       synchronized (owner) {
-        if (skipSuccessfulDisposition
-            || successfulDisposition == null
-            || !capturedPrimaryIsCurrent()
-            || (Lizzie.frame != null && Lizzie.frame.isUserAnalysisPaused())) {
+        if (skipSuccessfulDisposition || successfulDisposition == null) return;
+        if (!capturedPrimaryIsCurrent()) {
+          discardPendingPonder();
           return;
         }
+        if (alignment != null) {
+          if (owner.pendingAlignment != alignment
+              || owner.captureHistoryNavigationMirrorEngine(primaryEngine) != capturedMirror
+              || alignment.resumePonderReader() != primaryEngine.engineIncarnationSnapshot()) {
+            discardPendingPonder();
+            return;
+          }
+          owner.pendingAlignment = null;
+        }
+        if (Lizzie.frame != null && Lizzie.frame.isUserAnalysisPaused()) return;
         if (primaryEngineGeneration >= 0) {
           Lizzie.runIfPrimaryEngine(primaryEngine, primaryEngineGeneration, successfulDisposition);
         } else {
@@ -4070,14 +4096,29 @@ public class Board {
   }
 
   private HistoryNavigationRestore prepareHistoryNavigationRestore(boolean stepIn) {
+    return prepareHistoryNavigationRestore(stepIn, true);
+  }
+
+  public boolean hasPendingNavigationPonder() {
     Leelaz engine = Lizzie.leelaz;
-    return prepareHistoryNavigationRestore(
-        stepIn,
-        engine != null && engine.isPondering() ? engine::ponder : null);
+    return engine != null
+        && hasPendingNavigationPonder(engine, Lizzie.capturePrimaryEngineGenerationSnapshot(engine));
+  }
+
+  private boolean hasPendingNavigationPonder(Leelaz engine, long generation) {
+    PendingAlignment pending = pendingAlignment;
+    return generation >= 0 && pending != null && pending.history() == history
+        && pending.resumePonderGeneration() == generation
+        && pending.resumePonderReader() == engine.engineIncarnationSnapshot();
+  }
+
+  private Runnable navigationPonderDisposition(Leelaz engine, long generation) {
+    return engine.isPondering() || hasPendingNavigationPonder(engine, generation)
+        ? engine::ponderIfAnalysisControlAllows : null;
   }
 
   private HistoryNavigationRestore prepareHistoryNavigationRestore(
-      boolean stepIn, Runnable successfulDisposition) {
+      boolean stepIn, boolean preservePonder) {
     Leelaz engine = Lizzie.leelaz;
     long primaryEngineGeneration = Lizzie.capturePrimaryEngineGeneration(engine);
     if (primaryEngineGeneration < 0
@@ -4089,6 +4130,8 @@ public class Board {
       return null;
     }
     BoardHistoryNode targetNode = history.getCurrentHistoryNode();
+    Runnable successfulDisposition =
+        preservePonder ? navigationPonderDisposition(engine, primaryEngineGeneration) : null;
     Leelaz mirrorEngine = captureHistoryNavigationMirrorEngine(engine);
     Leelaz.ExactSnapshotRestoreAdmission admission =
         engine.captureHistoryNavigationExactSnapshotRestoreAdmission(mirrorEngine);
@@ -4264,7 +4307,8 @@ public class Board {
     HistoryNavigationRestore restore;
     synchronized (this) {
       if (!submitOrdinaryEngineForwarding(engine, () -> true)) return;
-      boolean resumePonder = engine.isPondering();
+      long generation = Lizzie.capturePrimaryEngineGeneration(engine);
+      Runnable disposition = navigationPonderDisposition(engine, generation);
       ExactSnapshotEngineRestore.PreparedRestore exact =
           prepareEngineHistoryRestore(
                   engine.captureHistoryNavigationExactSnapshotRestoreAdmission(mirror), node)
@@ -4276,13 +4320,13 @@ public class Board {
               mirror,
               engine.capturePositionRestore(mirror),
               false,
-              Lizzie.capturePrimaryEngineGeneration(engine),
+              generation,
               () -> {
                 engine.notPondering();
                 exact.execute();
               },
               exact::discard,
-              resumePonder ? engine::ponder : null);
+              disposition);
       if (node == history.getCurrentHistoryNode() && !exact.hasUnsupportedSetup()) {
         restore.ownNavigationAlignment();
       }
@@ -4495,7 +4539,9 @@ public class Board {
       return restoreAfterHistoryStep(crossedSnapshot, true);
     }
     BoardData data = node.getData();
-    if (isHistoryAction(data) && shouldForwardHistoryNavigationToPrimaryEngine()) {
+    if (data.isSnapshotNode()) {
+      rebindAnalysisAfterTransparentSnapshot();
+    } else if (isHistoryAction(data) && shouldForwardHistoryNavigationToPrimaryEngine()) {
       String coordinate;
       if (data.isMoveNode()) {
         int[] point = data.lastMove.orElseThrow();
@@ -4513,6 +4559,17 @@ public class Board {
       });
     }
     return HistoryNavigationMutation.moved(null, null);
+  }
+
+  // A redundant PL changes the analysis output's target node but leaves the engine's
+  // move and ko history intact. There is no play or undo to start its successor stream.
+  private void rebindAnalysisAfterTransparentSnapshot() {
+    modifyEnd();
+    if (!shouldForwardHistoryNavigationToPrimaryEngine() || isEngineFollowTrialActive()) return;
+    Leelaz engine = Lizzie.leelaz;
+    if (engine.isPondering()) {
+      submitOrdinaryEngineForwarding(engine, engine::ponderIfAnalysisControlAllows);
+    }
   }
 
   private HistoryNavigationMutation restoreAfterHistoryStep(boolean crossedSnapshot, boolean stepIn) {
@@ -4759,7 +4816,7 @@ public class Board {
             || sourceNode == targetNode
             || crossesSnapshotBoundary(sourceNode, sourceDepth - depth)
             || crossesSnapshotBoundary(targetNode, targetDepth - depth)) {
-          restore = prepareHistoryNavigationRestore(false, null);
+          restore = prepareHistoryNavigationRestore(false, false);
         } else {
           Leelaz engine = Lizzie.leelaz;
           Leelaz mirror = captureHistoryNavigationMirrorEngine(engine);
@@ -5680,7 +5737,9 @@ public class Board {
       BoardHistoryNode previousCurrentNode = history.getCurrentHistoryNode();
       history.previous();
       advanceContextRevision();
-      if (!needSync
+      if (!needSync && currentData.isSnapshotNode()) {
+        rebindAnalysisAfterTransparentSnapshot();
+      } else if (!needSync
           && isHistoryAction
           && currentData.lastMoveColor != Stone.EMPTY
           && shouldForwardHistoryNavigationToPrimaryEngine()) {
@@ -6481,7 +6540,7 @@ public class Board {
   private void transformBoard(int type) {
     File file = LizzieFrame.curFile;
     String playerTitle = Lizzie.frame.playerTitle;
-    if (!transformSetupBoard(type)) {
+    if (!transformRecordedBoard(type)) {
       AllMovelist moves = getAllMovelist(type);
       double komi = history.getGameInfo().getKomi();
       int startMoveNumber = hasStartStone ? startStonelist.size() : 0;
@@ -6497,16 +6556,18 @@ public class Board {
     Lizzie.frame.refresh();
   }
 
-  private boolean transformSetupBoard(int type) {
+  private boolean transformRecordedBoard(int type) {
     EngineForwardingPlan cleared;
     BoardHistoryList transformed;
     boolean resume = Lizzie.leelaz != null && Lizzie.leelaz.isPondering();
     synchronized (this) {
       synchronized (history) {
         BoardHistoryNode root = history.getStart();
-        if (!hasSetupToTransform(root)) return false;
+        // Only legacy list-only setups have stones missing from the recorded positions.
+        if (hasStartStone && Arrays.stream(root.getData().stones).allMatch(Stone::isEmpty)
+            && startStonelist != null && !startStonelist.isEmpty()) return false;
         boolean hadStartList = hasStartStone;
-        transformed = transformSetupHistory(root, type);
+        transformed = transformRecordedHistory(root, new SgfBoardTransform(type, boardWidth, boardHeight));
         cleared = clearBoardState(false);
         installHistory(transformed);
         if (hadStartList) rebuildStartStoneList(transformed.getStart().getData());
@@ -6520,27 +6581,11 @@ public class Board {
     return true;
   }
 
-  private boolean hasSetupToTransform(BoardHistoryNode root) {
-    BoardData data = root.getData();
-    if (data.isSnapshotNode()) {
-      if (Arrays.stream(data.stones).anyMatch(s -> !s.isEmpty())) return true;
-      if (hasStartStone) return false; // Legacy list-only root, replay its configured prefix.
-      if (!data.blackToPlay || !data.getPropertyValues("PL").isEmpty()) return true;
-    }
-    ArrayDeque<BoardHistoryNode> pending = new ArrayDeque<>(root.getVariations());
-    while (!pending.isEmpty()) {
-      BoardHistoryNode next = pending.removeFirst();
-      if (next.getData().isSnapshotNode()) return true;
-      pending.addAll(next.getVariations());
-    }
-    return false;
-  }
-
   /** Move the recorded positions as a tree. Setup points and legal self-captures cannot be
    * reconstructed by replaying ordinary placements under the currently running engine's rules. */
-  private BoardHistoryList transformSetupHistory(BoardHistoryNode root, int type) {
+  private BoardHistoryList transformRecordedHistory(BoardHistoryNode root, SgfBoardTransform transform) {
     BoardHistoryList result = new BoardHistoryList(null);
-    boolean exchange = type == 6;
+    boolean exchange = transform.exchangesColors();
     if (exchange) {
       // A color-swapped diagram no longer represents the original players, result or handicap.
       result.getGameInfo().setKomiNoMenu(history.getGameInfo().getKomi());
@@ -6554,7 +6599,7 @@ public class Board {
     boolean normalizeTrial = trial != null && trial.appliesTo(root);
     int[] sourceIndices = new int[root.getData().stones.length];
     for (int index = 0; index < sourceIndices.length; index++) {
-      int[] point = transformCoords(index / boardHeight, index % boardHeight, type);
+      int[] point = transform.point(index / boardHeight, index % boardHeight);
       sourceIndices[getIndex(point[0], point[1])] = index;
     }
     record Pending(BoardHistoryNode source, BoardHistoryNode parent) {}
@@ -6579,7 +6624,7 @@ public class Board {
         if (!stone.isEmpty()) data.zobrist.toggleStone(dest / boardHeight, dest % boardHeight, stone);
         if (declared != null && declared.get(index)) transformedPoints.set(dest);
       }
-      data.lastMove = original.lastMove.map(p -> transformCoords(p[0], p[1], type));
+      data.lastMove = original.lastMove.map(p -> transform.point(p[0], p[1]));
       if (exchange) {
         data.lastMoveColor = data.lastMoveColor.opposite();
         data.blackToPlay = !data.blackToPlay;
@@ -6595,18 +6640,14 @@ public class Board {
               dest -> parent.moveNumberList[sourceIndices[dest]]);
         }
       }
-      // Coordinate-dependent raw properties and analysis describe the old orientation.
-      // Keep the game rules, geometry and authored move numbering used when reopening the SGF.
-      data.getProperties().keySet().retainAll(
-          List.of("RU", "SZ", "MN", "N", "PL", SgfCaptureModes.ROOT_FLAG));
-      if (!data.getPropertyValues("PL").isEmpty()) data.setProperty("PL", data.blackToPlay ? "B" : "W");
+      transform.updateProperties(data);
       BoardHistoryNode copied = source.copyForRestore(data);
       copied.clearAnalysisAfterSetupEdit();
       if (declared != null) {
         copied.updateSetupMetadata(transformedParent, transformedPoints);
       } else if (copied.extraStones != null) {
         for (ExtraStones extra : copied.extraStones) {
-          int[] p = transformCoords(extra.x, extra.y, type);
+          int[] p = transform.point(extra.x, extra.y);
           extra.x = p[0];
           extra.y = p[1];
           if (exchange) extra.isBlack = !extra.isBlack;

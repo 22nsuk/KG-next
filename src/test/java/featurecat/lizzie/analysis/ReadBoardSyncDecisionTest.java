@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -19,6 +20,7 @@ import featurecat.lizzie.rules.BoardHistoryNode;
 import featurecat.lizzie.rules.BoardNodeKind;
 import featurecat.lizzie.rules.Movelist;
 import featurecat.lizzie.rules.RulesLayerTestHarness;
+import featurecat.lizzie.rules.SGFParser;
 import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.rules.Zobrist;
 import java.io.BufferedOutputStream;
@@ -2172,6 +2174,53 @@ class ReadBoardSyncDecisionTest {
   }
 
   @Test
+  void recaptureAfterUnchangedPlayerSnapshotUsesConflictRecovery() throws Exception {
+    try (SyncHarness harness = SyncHarness.create(false, emptyHistory())) {
+      BoardHistoryList history = SGFParser.parseSgf(
+          "(;SZ[3]RU[Japanese]PL[B]AB[ba]AW[aa][bb][ac];B[ab];PL[W])", true);
+      BoardHistoryNode end = history.getStart().getLast();
+      history.setHead(end);
+      harness.board.setHistory(history);
+      Stone[] target = history.getStart().getData().stones;
+      int[] observed = snapshot(target, Optional.of(new int[] {0, 0}), Stone.WHITE);
+
+      harness.sync(observed);
+      assertEquals("HOLD",
+          SyncDiagnosticsRecorder.getDefault().snapshot().getLatestDecisionTrace().getResult());
+      assertSame(end, history.getCurrentHistoryNode());
+      assertEquals(0, harness.board.placeForSyncCount);
+      harness.sync(observed);
+      BoardHistoryNode resolved = harness.board.getHistory().getMainEnd();
+      assertTrue(resolved.getData().isSnapshotNode());
+      assertArrayEquals(target, resolved.getData().stones);
+    }
+  }
+
+  @Test
+  void uncommittedRecoveryKeepsViewedNodeAndDoesNotPublishSuccess() throws Exception {
+    try (SyncHarness harness = SyncHarness.create(false, emptyHistory())) {
+      BoardHistoryList history = harness.board.getHistory();
+      history.place(0, 1, Stone.BLACK);
+      BoardHistoryNode viewed = history.getCurrentHistoryNode();
+      history.place(1, 1, Stone.WHITE);
+      history.place(1, 0, Stone.BLACK);
+      history.place(2, 1, Stone.BLACK);
+      history.setHead(viewed);
+      harness.board.ignoreSyncPlacement = true;
+      Stone[] target = stones(placement(0, 1, Stone.BLACK), placement(1, 0, Stone.BLACK),
+          placement(2, 1, Stone.BLACK), placement(1, 2, Stone.BLACK));
+
+      harness.sync(snapshot(target, Optional.of(new int[] {1, 2}), Stone.BLACK));
+
+      assertEquals(1, harness.board.placeForSyncCount);
+      assertSame(viewed, history.getCurrentHistoryNode());
+      assertEquals("HOLD",
+          SyncDiagnosticsRecorder.getDefault().snapshot().getLatestDecisionTrace().getResult());
+      assertNull(getField(harness.readBoard, "lastResolvedSnapshotNode"));
+    }
+  }
+
+  @Test
   void singleMoveRecoveryKeepsViewFocusedOnNewMainEnd() throws Exception {
     Stone[] afterCapture =
         stones(
@@ -3841,6 +3890,7 @@ class ReadBoardSyncDecisionTest {
   private static final class TrackingBoard extends Board {
     private int clearCount;
     private int placeForSyncCount;
+    private boolean ignoreSyncPlacement;
     private int moveToAnyPositionCount;
     private int previousMoveCount;
     private java.util.concurrent.CompletableFuture<Void> syncConfirmation;
@@ -3882,6 +3932,7 @@ class ReadBoardSyncDecisionTest {
     @Override
     public void placeForSync(int x, int y, Stone color, boolean newBranch) {
       placeForSyncCount++;
+      if (ignoreSyncPlacement) return;
       getHistory().place(x, y, color, newBranch);
       if (Lizzie.frame != null && Lizzie.frame.readBoard != null) {
         Lizzie.frame.readBoard.lastMovePlayByLizzie = false;

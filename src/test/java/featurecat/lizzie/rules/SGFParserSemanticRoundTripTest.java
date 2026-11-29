@@ -874,6 +874,115 @@ class SGFParserSemanticRoundTripTest {
   }
 
   @ParameterizedTest
+  @ValueSource(strings = {"KGRP[KG-next/1 42 4 3 Baa Baa:42]W[bb]",
+      "W[bb]KGRP[KG-next/1 42 4 3 Baa Baa:42]"})
+  void mixedRootActionUsesObservedSetupCountersRegardlessOfPropertyOrder(String tail) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String game = "(;AP[KG-next]SZ[5]AB[aa]" + tail + "C[first])";
+      for (int round = 0; round < 2; round++) {
+        assertTrue(SGFParser.loadFromStringforedit(game));
+        for (var history : List.of(fixture.board().getHistory(), SGFParser.parseSgf(game, true))) {
+          BoardData root = history.getStart().getData();
+          assertEquals(42, root.moveNumber);
+          assertEquals(4, root.blackCaptures);
+          assertEquals(3, root.whiteCaptures);
+          assertEquals(42, root.moveNumberList[Board.getIndex(0, 0)]);
+          assertArrayEquals(new int[] {0, 0}, root.lastMove.orElseThrow());
+          BoardData move = history.getEnd().getData();
+          assertEquals(43, move.moveNumber);
+          assertEquals(4, move.blackCaptures);
+          assertEquals(3, move.whiteCaptures);
+          assertEquals("first", move.comment);
+        }
+        game = SGFParser.saveToString(false);
+      }
+    }
+  }
+
+  @Test
+  void acceptedForeignOverwriteAndItsSharedSiblingSurviveRepeatedSaves() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String branches = "(;W[bb];B[ee])(;W[bb];B[dd])(;W[cc])(;C[replace]W[aa];B[bc])";
+      String game = "(;SZ[5]AB[aa]" + branches + ")";
+      for (int round = 0; round < 3; round++) {
+        assertTrue(SGFParser.loadFromStringforedit(game));
+        for (var history : List.of(fixture.board().getHistory(), SGFParser.parseSgf(game, true))) {
+          var root = history.getStart();
+          assertEquals(3, root.numberOfChildren());
+          assertEquals(2, root.getVariation(0).orElseThrow().numberOfChildren());
+          var setup = root.getVariation(2).orElseThrow();
+          assertTrue(setup.getData().isSnapshotNode());
+          assertEquals(0, setup.getData().moveNumber);
+          assertEquals(Stone.BLACK, root.getData().stones[0]);
+          assertEquals(Stone.EMPTY, setup.getData().stones[0]);
+          var move = setup.next().orElseThrow();
+          assertEquals("replace", move.getData().comment);
+          assertEquals(1, move.getData().moveNumber);
+          assertEquals(Stone.WHITE, move.getData().stones[0]);
+          assertEquals(0, move.getData().whiteCaptures);
+          var hash = root.getData().zobrist.clone();
+          hash.toggleStone(0, 0, Stone.BLACK);
+          assertEquals(hash, setup.getData().zobrist);
+          hash.toggleStone(0, 0, Stone.WHITE);
+          assertEquals(hash, move.getData().zobrist);
+          assertArrayEquals(new int[] {1, 2}, move.next().orElseThrow().getData().lastMove.orElseThrow());
+        }
+        String saved = SGFParser.saveToString(false);
+        if (round > 0) assertEquals(game.substring(game.indexOf("](")), saved.substring(saved.indexOf("](")));
+        game = saved;
+      }
+    }
+  }
+
+  @Test
+  void recolorStageLetsOldReadersClearStonesWithoutAddingModernHistoryNodes() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String game = "(;SZ[5]AB[aa]AW[bb](;AW[aa]AB[bb]C[recolored];B[cc])(;W[dd]))";
+      assertTrue(SGFParser.loadFromStringforedit(game));
+      String saved = SGFParser.saveToString(false);
+      assertTrue(saved.contains(";KGRC[KG-next/1]AE[aa][bb];PL["), saved);
+      for (int round = 0; round < 2; round++) {
+        for (var history : List.of(fixture.board().getHistory(), SGFParser.parseSgf(saved, true))) {
+          var root = history.getStart();
+          assertEquals(2, root.numberOfChildren());
+          assertEquals(Stone.BLACK, root.getData().stones[0]);
+          var colored = root.getVariation(0).orElseThrow();
+          assertEquals("recolored", colored.getData().comment);
+          assertEquals(Stone.WHITE, colored.getData().stones[0]);
+          assertEquals(Stone.BLACK, colored.getData().stones[Board.getIndex(1, 1)]);
+          assertArrayEquals(new int[] {2, 2}, colored.next().orElseThrow().getData().lastMove.orElseThrow());
+        }
+        assertTrue(SGFParser.loadFromStringforedit(saved));
+        String next = SGFParser.saveToString(false);
+        assertEquals(saved.substring(saved.indexOf("](")), next.substring(next.indexOf("](")));
+        saved = next;
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {
+      "AP[other];KGRC[KG-next/1]AE[aa];PL[W]AW[aa]",
+      "AP[KG-next];KGRC[KG-next/1]AE[aa]C[keep];PL[W]AW[aa]",
+      "AP[KG-next];KGRC[KG-next/1]AE[aa];PL[W]AW[bb]",
+      "AP[KG-next];KGRC[KG-next/1]AE[aa](;PL[W]AW[aa])(;B[cc])"})
+  void authoredOrModifiedRecolorLookalikesRemainInTheTree(String tail) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String game = "(;SZ[5]AB[aa]" + tail + ")";
+      for (int round = 0; round < 2; round++) {
+        assertTrue(SGFParser.loadFromStringforedit(game));
+        for (var history : List.of(fixture.board().getHistory(), SGFParser.parseSgf(game, true))) {
+          var stage = history.getStart().next().orElseThrow();
+          assertEquals("KG-next/1", stage.getData().getProperty("KGRC"));
+          assertEquals(Stone.EMPTY, stage.getData().stones[0]);
+          assertTrue(stage.numberOfChildren() > 0);
+        }
+        game = SGFParser.saveToString(false);
+      }
+    }
+  }
+
+  @ParameterizedTest
   @CsvSource({
       "5, a, dd, ''", "5, aaa, dd, ''", "5, zz, dd, PL[W]", "5, a, dd, AB[bb]C[before]",
       "52, bogus, 3_3, ''", "52, 0_0_, 3_3, PL[W]"

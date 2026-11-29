@@ -4633,6 +4633,7 @@ public class Leelaz {
     BufferedOutputStream nextOutputStream = createCommandOutputStream(stdin);
     BufferedReader nextErrorStream = new BufferedReader(new InputStreamReader(stderr));
     GtpCommandStateReset rebindCommandStateReset = null;
+    ReaderStreamBinding retiredBinding = null;
     boolean interrupted = false;
     boolean rebindCommandStateCutover = false;
     synchronized (engineArbitrationLock()) {
@@ -4665,7 +4666,8 @@ public class Leelaz {
               interrupted = true;
             }
           }
-          retireAnalysisOutputBindingLocked(readerStreamBinding);
+          retiredBinding = readerStreamBinding;
+          retireAnalysisOutputBindingLocked(retiredBinding);
           if (!readerStreamBinding.engineGameCommandStateRetired) {
             rebindCommandStateReset =
                 resetGtpCommandStateForReaderRebindLocked(
@@ -4768,6 +4770,13 @@ public class Leelaz {
       } catch (RuntimeException ex) {
         ex.printStackTrace();
       }
+    }
+    if (retiredBinding != null) {
+      // A retired reader cannot answer an outstanding position fence. Wake its owners after
+      // publishing the replacement and releasing the endpoint locks.
+      retiredBinding.analysisStateLineage.fail();
+      AnalysisStateLineage queued = retiredBinding.queuedAnalysisStateLineage;
+      if (queued != null && queued != retiredBinding.analysisStateLineage) queued.fail();
     }
     if (interrupted) {
       Thread.currentThread().interrupt();
@@ -5749,6 +5758,7 @@ public class Leelaz {
         && expected.board == Lizzie.board
         && (!expected.primarySlot || this == Lizzie.leelaz)
         && (!expected.secondarySlot || this == Lizzie.leelaz2)
+        && EngineFollowController.permitsForegroundAnalysis(this)
         && expected.board.getContextRevision() == expected.boardRevision
         && expected.displayNode != null
         && Lizzie.frame != null
@@ -12534,6 +12544,8 @@ public class Leelaz {
       command.bindAnalysisStateLineage(
           scopedLineage != null ? scopedLineage : binding.queuedAnalysisStateLineage, binding);
       if (positionMutation) {
+        EngineFollowController follow = Lizzie.engineFollowController;
+        if (follow != null) follow.onPositionCommand(this);
         command.registerAnalysisStateResponse();
         analysisOutputGeneration.incrementAndGet();
       }
@@ -23489,6 +23501,7 @@ public class Leelaz {
   }
 
   public void ponder(boolean addPlayer, boolean blackToPlay) {
+    if (!EngineFollowController.permitsForegroundAnalysis(this)) return;
     if (moveFocusCapability() == MoveFocusCapability.PROBING) return;
     if (moveFocusProbeRequestedBinding == currentReaderStreamBinding()
         && !noAnalyze && !isInitialBoardSynchronizationActive()

@@ -61,6 +61,7 @@ class WebTrialRecordPreservationTest {
       CountDownLatch confirmed = new CountDownLatch(1);
       CountDownLatch navigating = new CountDownLatch(1);
       CountDownLatch finishNavigation = new CountDownLatch(1);
+      AtomicBoolean entered = new AtomicBoolean();
       boolean userPauses = exit.equals("userPause");
       AtomicBoolean resumedAfterPause = new AtomicBoolean();
       Leelaz engine = new Leelaz("") {
@@ -71,7 +72,7 @@ class WebTrialRecordPreservationTest {
         }
         @Override public void togglePonder() { notPondering(); }
         @Override public void notPondering() {
-          if (!SwingUtilities.isEventDispatchThread() && navigating.getCount() != 0) {
+          if (entered.get() && !SwingUtilities.isEventDispatchThread() && navigating.getCount() != 0) {
             if (!userPauses) super.notPondering();
             navigating.countDown();
             await(finishNavigation);
@@ -90,10 +91,12 @@ class WebTrialRecordPreservationTest {
           command -> ExactSnapshotRestoreProtocolFixture.Response.success());
       f.manager.setOverrideSinkForTest(Lizzie.frame::setDisplayNodeOverride);
       EngineFollowController controller = new EngineFollowController(new LeelazEngineCommandSink());
-      controller.setCurrentEngineNode(anchor);
       f.manager.setEngineFollowController(controller);
       Lizzie.engineFollowController = controller;
       f.enter();
+      controller.awaitIdle();
+      entered.set(true);
+      int entryCommands = transport.commands().size();
       if (analyzing) engine.ponder();
       BoardHistoryNode desktopNode = anchor.getVariation(1).orElseThrow();
       f.send(f.owner, "trial_navigate", "childIndex", 0);
@@ -133,7 +136,7 @@ class WebTrialRecordPreservationTest {
         assertEquals(Stone.EMPTY, edited.getData().stones[Board.getIndex(0, 0)]);
         assertSame(edited, Lizzie.frame.getDisplayNode());
         if (!exit.equals("settledExit")) {
-          assertTrue(transport.commands().isEmpty(), "the trial still owns the engine");
+          assertEquals(entryCommands, transport.commands().size(), "the trial still owns the engine");
         }
       } finally {
         finishNavigation.countDown();
@@ -142,8 +145,107 @@ class WebTrialRecordPreservationTest {
       await(confirmed);
       SwingUtilities.invokeAndWait(() -> assertEquals(analyzing && !userPauses, engine.isPondering()));
       assertFalse(resumedAfterPause.get());
-      assertEquals(List.of("play W E1", "play B B4", "play W E1", "play B C3"), transport.commands().stream()
+      assertEquals(List.of("play W E1", "play B B4", "play W E1", "play B C3"), transport.commands().stream().skip(entryCommands)
           .filter(command -> command.startsWith("play ")).toList());
+    }
+  }
+
+  @Test
+  void foregroundAnalysisFollowsOnlyTheConfirmedTrialDisplay() throws Exception {
+    try (WebTrialTestFixture f = new WebTrialTestFixture(false);
+        var rules = RulesLayerTestHarness.open();
+        var toolbar = rules.installIdleToolbar()) {
+      BoardHistoryList history = SGFParser.parseSgf(
+          "(;SZ[19];B[pd](;W[dd])(;AW[aa]AB[ab][ba]PL[W]))", true);
+      BoardHistoryNode anchor = history.getStart().next().orElseThrow();
+      history.setHead(anchor);
+      Lizzie.board.setHistory(history);
+      Leelaz engine = new Leelaz("") {
+        @Override public boolean isStarted() { return true; }
+        @Override public void ponder() {
+          Pondering();
+          sendCommand("kata-analyze W 10");
+        }
+      };
+      engine.isLoaded = true;
+      engine.isKatago = true;
+      engine.commandLists.add("loadsgf");
+      EngineManager.isEmpty = false;
+      Lizzie.setPrimaryEngine(engine);
+      var hold = new AtomicReference<CountDownLatch>();
+      var transport = ExactSnapshotRestoreProtocolFixture.install(engine, command -> {
+        CountDownLatch held = command.equals("name") ? hold.getAndSet(null) : null;
+        if (held != null) {
+          held.countDown();
+          return null;
+        }
+        return ExactSnapshotRestoreProtocolFixture.Response.success();
+      });
+      var follow = new EngineFollowController(new LeelazEngineCommandSink());
+      Lizzie.engineFollowController = follow;
+      f.manager.setEngineFollowController(follow);
+      f.manager.setOverrideSinkForTest(Lizzie.frame::setDisplayNodeOverride);
+      f.manager.setMainlineTailSupplier(() -> anchor);
+      f.enter();
+      follow.awaitIdle();
+      assertTrue(follow.permitsDisplayedPosition(anchor));
+
+      var fence = new CountDownLatch(1);
+      hold.set(fence);
+      f.manager.trialNavigateForward("owner", 0);
+      try {
+        await(fence);
+        SwingUtilities.invokeAndWait(Lizzie.frame::togglePonderMannul);
+        engine.sendCommand("kata-analyze W 10");
+        assertFalse(transport.commands().contains("kata-analyze W 10"));
+        // The old fence will settle after the display has moved to an unplayable sibling.
+        f.manager.trialReset("owner");
+        f.manager.trialNavigateForward("owner", 1);
+      } finally {
+        transport.acknowledgeLastCommand();
+      }
+      follow.awaitIdle();
+      var invalid = anchor.getVariation(1).orElseThrow();
+      assertSame(invalid, Lizzie.frame.getDisplayNode());
+      assertFalse(follow.permitsDisplayedPosition(invalid));
+      List<String> rejected = transport.commands();
+      SwingUtilities.invokeAndWait(Lizzie.frame::togglePonderMannul);
+      engine.sendCommand("kata-analyze W 10");
+      assertEquals(rejected, transport.commands(), "Continue must not replay the desktop anchor");
+      String info = "info move C13 visits 200 winrate 0.7 prior 0.7 lcb 0.7 "
+          + "scoreMean 1 scoreStdev 2 order 0 pv C13";
+      transport.emitAnalysisInfo(info);
+      assertEquals(0, invalid.getData().getPlayouts());
+
+      f.manager.trialReset("owner");
+      follow.awaitIdle();
+      assertTrue(follow.permitsDisplayedPosition(anchor));
+      assertTrue(transport.commands().contains("kata-analyze W 10"));
+      transport.emitAnalysisInfo(info);
+      assertEquals(200, anchor.getData().getPlayouts());
+      engine.sendCommand("play W D4");
+      assertFalse(follow.permitsDisplayedPosition(anchor));
+
+      engine.notPondering();
+      var retiredFence = new CountDownLatch(1);
+      hold.set(retiredFence);
+      f.manager.trialNavigateForward("owner", 0);
+      await(retiredFence);
+      transport.replaceReader();
+      follow.awaitIdle();
+      var supported = anchor.getVariation(0).orElseThrow();
+      assertFalse(follow.permitsDisplayedPosition(supported));
+      int beforeRetry = transport.commands().size();
+      SwingUtilities.invokeAndWait(Lizzie.frame::togglePonderMannul);
+      follow.awaitIdle();
+      assertTrue(follow.permitsDisplayedPosition(supported));
+      List<String> retry = transport.commands().subList(beforeRetry, transport.commands().size());
+      assertTrue(retry.indexOf("play W D16") >= 0 && retry.indexOf("play W D16") < retry.indexOf("name"));
+      assertTrue(retry.indexOf("name") < retry.indexOf("kata-analyze W 10"));
+      f.manager.exitTrial("owner");
+      follow.awaitIdle();
+      assertFalse(follow.isTrialActive());
+      assertFalse(Lizzie.board.isEngineAlignmentPending());
     }
   }
 

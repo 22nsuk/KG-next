@@ -17,4 +17,9 @@ public interface EngineCommandSink {
 
   /** 触发引擎按当前 BoardHistoryList 重 sync（forceResync 兜底用，等价 loadsgf 路径）。 */
   void resyncFromCurrentHistory(BoardHistoryNode target);
+
+  /** Return only after the captured trial position has been acknowledged. */
+  default void restoreTrialPosition(BoardHistoryNode target, Leelaz primary, Leelaz mirror) {
+    resyncFromCurrentHistory(target);
+  }
 }

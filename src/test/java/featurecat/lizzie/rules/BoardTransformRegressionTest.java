@@ -12,6 +12,44 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 class BoardTransformRegressionTest {
   @Test
+  void mirrorRetainsPerMoveCaptureModeOnAnOrdinaryGame() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(5)) {
+      featurecat.lizzie.Lizzie.config.noCapture = false;
+      assertTrue(SGFParser.loadFromStringforedit(
+          "(;SZ[5]AP[KG-next]KGCM[KG-next/1][1];B[ba];W[aa];B[ab]KGNC[1])"));
+      Board board = fixture.board();
+      board.getHistory().setHead(board.getHistory().getEnd());
+      board.SpinAndMirror(3);
+      var saved = SGFParser.parseSgf(SGFParser.saveToString(false), true).getEnd().getData();
+      assertEquals(Stone.WHITE, saved.stones[Board.getIndex(4, 0)]);
+      assertEquals(0, saved.blackCaptures);
+      assertTrue(saved.playedWithoutCaptures);
+    }
+  }
+
+  @Test
+  void mirrorPreservesOpaquePropertiesAndTransformsAuthoredMarks() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(5)) {
+      assertTrue(SGFParser.loadFromStringforedit(
+          "(;SZ[5]AB[bb][cc]KGRP[archive];W[ee]TE[1]KGNC[foreign]LB[be:a:b]"
+              + "TR[ab:bd]AR[ab:dd]C[kept])"));
+      Board board = fixture.board();
+      board.getHistory().setHead(board.getHistory().getEnd());
+      board.editMove(new int[] {2, 2}, false, true);
+      board.SpinAndMirror(3);
+      var saved = SGFParser.parseSgf(SGFParser.saveToString(false), true);
+      BoardData move = saved.getEnd().getData();
+      assertEquals("archive", saved.getStart().getData().getProperty("KGRP"));
+      assertEquals("foreign", move.getProperty("KGNC"));
+      assertEquals("1", move.getProperty("TE"));
+      assertEquals("de:a:b", move.getProperty("LB"));
+      assertEquals("db:ed", move.getProperty("TR"));
+      assertEquals("eb:bd", move.getProperty("AR"));
+      assertEquals("kept", move.comment);
+    }
+  }
+
+  @Test
   void rotateAfterUndoAndRedoOfFlattenedStoneEdit() throws Exception {
     try (RulesLayerTestHarness env = RulesLayerTestHarness.open()) {
       Board board = env.board();

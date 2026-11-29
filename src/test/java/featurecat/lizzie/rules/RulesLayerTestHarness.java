@@ -5,6 +5,7 @@ import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.EngineManager;
 import featurecat.lizzie.analysis.Leelaz;
 import featurecat.lizzie.gui.BoardRenderer;
+import featurecat.lizzie.gui.BottomToolbar;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.Menu;
 import featurecat.lizzie.gui.WinrateGraph;
@@ -108,7 +109,7 @@ public final class RulesLayerTestHarness implements AutoCloseable {
 
     TrackingFrame frame = allocate(TrackingFrame.class);
     Lizzie.frame = frame;
-    LizzieFrame.menu = allocate(Menu.class);
+    LizzieFrame.menu = allocate(HeadlessMenu.class);
     LizzieFrame.menu.txtKomi = new javax.swing.JTextField();
     LizzieFrame.winrateGraph = allocate(WinrateGraph.class);
     // The renderer is headless-safe; construct it so its image surfaces and other final
@@ -234,6 +235,17 @@ public final class RulesLayerTestHarness implements AutoCloseable {
     public void clearAfterMove() {}
   }
 
+  private static final class HeadlessMenu extends Menu {
+    @Override
+    public void toggleDoubleMenuGameStatus() {}
+  }
+
+  public AutoCloseable installIdleToolbar() {
+    BottomToolbar previous = LizzieFrame.toolbar;
+    LizzieFrame.toolbar = allocate(BottomToolbar.class);
+    return () -> LizzieFrame.toolbar = previous;
+  }
+
   static final class TrackingFrame extends LizzieFrame {
     int resultPublications;
     @Override
@@ -241,6 +253,9 @@ public final class RulesLayerTestHarness implements AutoCloseable {
 
     @Override
     public void refresh(int mode) {}
+
+    @Override
+    public void requestAnalysisRefresh() {}
 
     @Override
     public void onMainEnginePonder() {}

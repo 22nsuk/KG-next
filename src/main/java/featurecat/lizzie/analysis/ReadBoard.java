@@ -1754,15 +1754,14 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
       boolean isLastBlack = false;
       BoardHistoryNode node = Lizzie.board.getHistory().getCurrentHistoryNode();
       BoardHistoryNode node2 = Lizzie.board.getHistory().getMainEnd();
-      Stone[] syncStartStones = node2.getData().stones.clone();
-      Stone[] stones = Lizzie.board.getHistory().getMainEnd().getData().stones;
+      Stone[] stones = node2.getData().stones;
       int[] currentSnapshotCodes = getSnapshotCodes();
       SyncRemoteContext currentRemoteContext = currentPendingRemoteContext();
       OptionalInt currentFoxMoveNumber = currentRemoteContext.recoveryMoveNumber();
       SyncSnapshotClassifier classifier =
           new SyncSnapshotClassifier(Board.boardWidth, Board.boardHeight);
       SyncSnapshotClassifier.SnapshotDelta snapshotDelta =
-          classifier.summarizeDelta(syncStartStones, currentSnapshotCodes);
+          classifier.summarizeDelta(stones, currentSnapshotCodes);
       if (!snapshotDiffChecker().isComparable(currentSnapshotCodes, stones)) {
         if (lastMovePlayByLizzie || failedLocalMoveSuppressionActive) {
           localMoveSyncDebug(
@@ -1833,10 +1832,6 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
               moveToAnyPositionWithoutTracking(node2);
             }
             Lizzie.board.placeForSync(x, y, Stone.BLACK, true);
-            {
-              EngineFollowController c = Lizzie.engineFollowController;
-              if (c != null) c.onMainlineAdvance(Lizzie.board.getHistory().getCurrentHistoryNode());
-            }
             if (node2.variations.size() > 0 && node2.variations.get(0).isEndDummay()) {
               node2.variations.add(0, node2.variations.get(node2.variations.size() - 1));
               node2.variations.remove(1);
@@ -1857,10 +1852,6 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
               moveToAnyPositionWithoutTracking(node2);
             }
             Lizzie.board.placeForSync(x, y, Stone.WHITE, true);
-            {
-              EngineFollowController c = Lizzie.engineFollowController;
-              if (c != null) c.onMainlineAdvance(Lizzie.board.getHistory().getCurrentHistoryNode());
-            }
             if (node2.variations.size() > 0 && node2.variations.get(0).isEndDummay()) {
               node2.variations.add(0, node2.variations.get(node2.variations.size() - 1));
               node2.variations.remove(1);
@@ -1901,10 +1892,6 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
             moveToAnyPositionWithoutTracking(node2);
           }
           Lizzie.board.placeForSync(lastX, lastY, isLastBlack ? Stone.BLACK : Stone.WHITE, true);
-          {
-            EngineFollowController c = Lizzie.engineFollowController;
-            if (c != null) c.onMainlineAdvance(Lizzie.board.getHistory().getCurrentHistoryNode());
-          }
           if (node2.variations.size() > 0 && node2.variations.get(0).isEndDummay()) {
             node2.variations.add(0, node2.variations.get(node2.variations.size() - 1));
             node2.variations.remove(1);
@@ -1923,7 +1910,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
       if (needReSync && !isSecondTime) {
         CompleteSnapshotRecoveryDecision recovery =
             resolveCompleteSnapshotRecovery(
-                node2, node, syncStartStones, currentSnapshotCodes, snapshotDelta);
+                node2, node, currentSnapshotCodes, snapshotDelta);
         SyncDecisionTrace trace =
             publishCompleteSnapshotRecoveryDiagnostics(
                 recovery, currentRemoteContext, currentSnapshotCodes, snapshotDelta);
@@ -2229,7 +2216,6 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
   private CompleteSnapshotRecoveryDecision resolveCompleteSnapshotRecovery(
       BoardHistoryNode syncStartNode,
       BoardHistoryNode currentNode,
-      Stone[] syncStartStones,
       int[] snapshotCodes,
       SyncSnapshotClassifier.SnapshotDelta snapshotDelta) {
     SyncRemoteContext remoteContext = currentPendingRemoteContext();
@@ -2289,7 +2275,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
     }
 
     if (snapshotDelta.hasMarker()
-        && tryApplySingleMoveRecovery(syncStartNode, syncStartStones, snapshotCodes)) {
+        && tryApplySingleMoveRecovery(syncStartNode, snapshotDelta, snapshotCodes)) {
       return CompleteSnapshotRecoveryDecision.singleMoveRecovery();
     }
     if (shouldForceRebuildWithoutWaiting(syncStartNode, remoteContext)) {
@@ -5401,41 +5387,40 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
   }
 
   private boolean tryApplySingleMoveRecovery(
-      BoardHistoryNode syncStartNode, Stone[] syncStartStones, int[] snapshotCodes) {
-    SyncSnapshotClassifier classifier =
-        new SyncSnapshotClassifier(Board.boardWidth, Board.boardHeight);
+      BoardHistoryNode syncStartNode, SyncSnapshotClassifier.SnapshotDelta delta, int[] snapshotCodes) {
+    BoardHistoryList history = Lizzie.board.getHistory();
     Optional<SyncSnapshotClassifier.SingleMove> recoveredMove =
-        classifier.findSingleMoveCapture(syncStartStones, snapshotCodes);
-    if (!recoveredMove.isPresent()) {
-      return false;
-    }
+        delta.findSingleMoveCapture(history, syncStartNode, snapshotCodes, Lizzie.config.noCapture);
+    if (recoveredMove.isEmpty()) return false;
+
     SyncSnapshotClassifier.SingleMove move = recoveredMove.get();
-    if (!canApplySingleMoveRecovery(syncStartNode, move, snapshotCodes)) {
+    BoardHistoryNode viewed = history.getCurrentHistoryNode();
+    moveToAnyPositionWithoutTracking(syncStartNode);
+    boolean pendingRestore =
+        !isCollectingSyncRecovery()
+            && (readBoardGmaPending
+                || readBoardGmaEngineRestorePending
+                || readBoardGmaEngineRestoreInProgress);
+    if (pendingRestore) {
+      history.place(move.x, move.y, move.color, false);
+    } else {
+      Lizzie.board.placeForSync(move.x, move.y, move.color, false);
+    }
+
+    BoardHistoryNode resolvedNode = history.getMainEnd();
+    if (resolvedNode == syncStartNode || resolvedNode != history.getCurrentHistoryNode()
+        || !syncEndMatchesSnapshot(resolvedNode, snapshotCodes)) {
+      if (viewed != history.getCurrentHistoryNode()) moveToAnyPositionWithoutTracking(viewed);
       return false;
     }
     historyJumpTracker.clear();
-    moveToAnyPositionWithoutTracking(syncStartNode);
-    if (!isCollectingSyncRecovery()
-        && (readBoardGmaPending
-            || readBoardGmaEngineRestorePending
-            || readBoardGmaEngineRestoreInProgress)) {
-      Lizzie.board.getHistory().place(move.x, move.y, move.color, false);
-      BoardHistoryNode resolvedNode = Lizzie.board.getHistory().getMainEnd();
-      rememberResolvedSnapshotNode(resolvedNode);
-      requestReadBoardGmaEngineRestore("single-move-recovery", resolvedNode);
-      return true;
-    }
-    Lizzie.board.placeForSync(move.x, move.y, move.color, false);
-    {
-      EngineFollowController c = Lizzie.engineFollowController;
-      if (c != null) c.onMainlineAdvance(Lizzie.board.getHistory().getCurrentHistoryNode());
-    }
-    if (Lizzie.config.alwaysSyncBoardStat || showInBoard) {
-      lastMoveWithoutTracking();
-    }
-    BoardHistoryNode resolvedNode = Lizzie.board.getHistory().getMainEnd();
     rememberResolvedSnapshotNode(resolvedNode);
-    scheduleResumeAnalysisAfterSync(resolvedNode);
+    if (pendingRestore) {
+      requestReadBoardGmaEngineRestore("single-move-recovery", resolvedNode);
+    } else {
+      if (Lizzie.config.alwaysSyncBoardStat || showInBoard) lastMoveWithoutTracking();
+      scheduleResumeAnalysisAfterSync(resolvedNode);
+    }
     return true;
   }
 
@@ -6018,55 +6003,6 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
     private static SnapshotHistoryState markerlessSnapshot(boolean blackToPlay, int moveNumber) {
       return new SnapshotHistoryState(Optional.empty(), Stone.EMPTY, blackToPlay, moveNumber);
     }
-  }
-
-  private boolean canApplySingleMoveRecovery(
-      BoardHistoryNode syncStartNode, SyncSnapshotClassifier.SingleMove move, int[] snapshotCodes) {
-    BoardData syncStartData = syncStartNode.getData();
-    Stone[] stones = syncStartData.stones.clone();
-    int moveIndex = Board.getIndex(move.x, move.y);
-    if (!stones[moveIndex].isEmpty()) {
-      return false;
-    }
-    Zobrist zobrist = syncStartData.zobrist.clone();
-    stones[moveIndex] = move.color;
-    zobrist.toggleStone(move.x, move.y, move.color);
-    int isSuicidal = 0;
-    if (!Lizzie.config.noCapture) {
-      Board.removeDeadChain(move.x + 1, move.y, move.color.opposite(), stones, zobrist);
-      Board.removeDeadChain(move.x, move.y + 1, move.color.opposite(), stones, zobrist);
-      Board.removeDeadChain(move.x - 1, move.y, move.color.opposite(), stones, zobrist);
-      Board.removeDeadChain(move.x, move.y - 1, move.color.opposite(), stones, zobrist);
-      isSuicidal = Board.removeDeadChain(move.x, move.y, move.color, stones, zobrist);
-    }
-    if (violatesRecoveryKo(syncStartNode, zobrist) || violatesRecoverySuicide(isSuicidal)) {
-      return false;
-    }
-    return !hasSnapshotDiff(stones, snapshotCodes);
-  }
-
-  private boolean violatesRecoveryKo(BoardHistoryNode syncStartNode, Zobrist zobrist) {
-    return syncStartNode
-        .previous()
-        .map(previousNode -> previousNode != null && zobrist.equals(previousNode.getData().zobrist))
-        .orElse(false);
-  }
-
-  private boolean violatesRecoverySuicide(int isSuicidal) {
-    if (Lizzie.leelaz.canSuicidal) {
-      return isSuicidal == 1;
-    }
-    return isSuicidal > 0;
-  }
-
-  private boolean hasSnapshotDiff(Stone[] stones, int[] snapshotCodes) {
-    Optional<int[]> currentPendingLocalMove = currentPendingLocalMoveCoordinates();
-    return snapshotDiffChecker()
-        .hasDiff(
-            snapshotCodes,
-            stones,
-            shouldIgnoreCurrentLastLocalMove(currentPendingLocalMove),
-            currentPendingLocalMove);
   }
 
   private boolean isStoneDiff(int m, Stone[] stones, int x, int y) {

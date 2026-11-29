@@ -44,13 +44,22 @@ public final class LeelazEngineCommandSink implements EngineCommandSink {
   @Override
   public void resyncFromCurrentHistory(BoardHistoryNode target) {
     Leelaz engine = Lizzie.leelaz;
+    resync(target, engine, engine.resolveLoadSgfMirrorEngine(), engine.isPondering());
+  }
+
+  @Override
+  public void restoreTrialPosition(BoardHistoryNode target, Leelaz primary, Leelaz mirror) {
+    Leelaz.PositionRestore position = primary.capturePositionRestore(mirror);
+    position.execute(() -> resync(target, primary, mirror, false));
+    position.confirmAndPublish(() -> true);
+  }
+
+  private void resync(BoardHistoryNode target, Leelaz engine, Leelaz mirror, boolean resumePonder) {
     if (target == null) {
       engine.clear();
       return;
     }
 
-    boolean resumePonder = engine.isPondering();
-    Leelaz mirror = engine.resolveLoadSgfMirrorEngine();
     Leelaz.ExactSnapshotRestoreAdmission admission =
         engine.captureExactSnapshotRestoreAdmission(
             Leelaz.ExactSnapshotRestoreOwner.ORDINARY, null, mirror);

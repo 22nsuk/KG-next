@@ -5320,7 +5320,9 @@ public class LizzieFrame extends JFrame {
           if (Lizzie.board != board || (board != null && board.getHistory() != history)) return;
           // A trial replay can temporarily stop ponder while the desktop captures its edit.
           scheduleRestoredGameSync(resumeAnalysis
-              || (engine != null && engine == Lizzie.leelaz && engine.isPondering()));
+              || (engine != null && engine == Lizzie.leelaz && (engine.isPondering()
+                  || (Lizzie.engineFollowController != null
+                      && Lizzie.engineFollowController.resumeAfterDesktopHandback(engine)))));
         })) {
       return;
     }
@@ -13878,6 +13880,9 @@ public class LizzieFrame extends JFrame {
 
   private boolean shouldPauseFromAnalysisControl() {
     return (Lizzie.leelaz != null && Lizzie.leelaz.isPondering())
+        || (!isUserAnalysisPaused() && Lizzie.board != null && Lizzie.board.hasPendingNavigationPonder())
+        || (Lizzie.engineFollowController != null
+            && Lizzie.engineFollowController.willResumePonderAfterConfirmation())
         || hasActiveAutomaticQuickAnalysis();
   }
 
@@ -13906,11 +13911,17 @@ public class LizzieFrame extends JFrame {
 
   private void resumeFromAnalysisControl() {
     userAnalysisPaused = false;
+    EngineFollowController follow = Lizzie.engineFollowController;
+    if (follow != null && (follow.isTrialActive() || isTrialActive())) {
+      follow.resumeDisplayedPosition(getDisplayNode());
+      return;
+    }
     if (analysisControlCleanupInProgress) {
       pendingForegroundResumeAfterCleanup = true;
       return;
     }
     pendingForegroundResumeAfterCleanup = false;
+    if (Lizzie.board != null && Lizzie.board.hasPendingNavigationPonder()) return;
     if (Lizzie.board != null && Lizzie.board.getHistory().hasPendingManualRulesIntent()) {
       // Its completion owns rules publication and position convergence. Do not supersede it.
       return;
@@ -21506,6 +21517,10 @@ public class LizzieFrame extends JFrame {
   }
 
   private boolean syncCurrentPositionToPrimaryEngineForAnalysis() {
+    EngineFollowController follow = Lizzie.engineFollowController;
+    if (follow != null && (follow.isTrialActive() || isTrialActive())) {
+      return follow.permitsDisplayedPosition(getDisplayNode());
+    }
     if (Lizzie.board == null) {
       return false;
     }

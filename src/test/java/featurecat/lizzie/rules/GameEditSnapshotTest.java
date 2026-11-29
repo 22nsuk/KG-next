@@ -31,6 +31,26 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class GameEditSnapshotTest {
+  @Test
+  void syncedCapturePolicyIsAnEditEvenWhenStonesAndCursorStayTheSame() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(5)) {
+      onEdt(() -> {
+        Board board = fixture.board();
+        String start = "(;SZ[5]AP[KG-next]KGCM[KG-next/1][1];B[bb]";
+        assertTrue(SGFParser.loadFromStringforedit(start + ";W[cc])"));
+        GameEditSnapshot before = GameEditSnapshot.capture(board);
+        BoardHistoryList history = board.getHistory();
+        var firstMove = history.getStart().next().orElseThrow();
+        assertEquals(1, history.sync(SGFParser.parseSgf(start + "KGNC[1];W[cc])", true)));
+        assertSame(firstMove, history.getStart().next().orElseThrow());
+        assertTrue(SGFParser.saveToString(false).contains("KGNC[1]"));
+        assertFalse(before.isCurrent(board));
+        assertFalse(before.hasSameGame(board));
+        return null;
+      });
+    }
+  }
+
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void propertyListsAreCopiedAndValueOrderIsPartOfTheGame(boolean strict) throws Exception {

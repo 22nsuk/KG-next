@@ -1050,10 +1050,6 @@ public class Lizzie {
     // 引擎跟随控制器：试下期间让引擎跟随 displayNode 实时分析
     EngineCommandSink sink = new LeelazEngineCommandSink();
     engineFollowController = new EngineFollowController(sink);
-    BoardHistoryNode initialTail = board.getHistory().getCurrentHistoryNode();
-    if (initialTail != null) {
-      engineFollowController.setCurrentEngineNode(initialTail);
-    }
     webBoardManager.setEngineFollowController(engineFollowController);
     webBoardManager.setDesktopPlayingProbe(
         () -> frame != null && (frame.isPlayingAgainstLeelaz || frame.isAnaPlayingAgainstLeelaz));

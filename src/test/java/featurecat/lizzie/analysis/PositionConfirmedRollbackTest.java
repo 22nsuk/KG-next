@@ -2861,6 +2861,104 @@ class PositionConfirmedRollbackTest {
   }
 
   @Test
+  void directNavigationRebindsAnalysisAcrossRedundantPlayerSnapshot() throws Exception {
+    BoardRenderer previousRenderer = LizzieFrame.boardRenderer;
+    try (Harness harness = Harness.open()) {
+      LizzieFrame.boardRenderer = allocate(SilentBoardRenderer.class);
+      harness.frame.readBoard = null;
+      harness.engine.canAddPlayer = true;
+      BoardHistoryList history = SGFParser.parseSgf("(;SZ[19];B[pd];PL[W]C[note];W[dd])", true);
+      BoardHistoryNode played = history.getStart().next().orElseThrow();
+      BoardHistoryNode note = played.next().orElseThrow();
+      assertTrue(note.getData().isSnapshotNode());
+      assertFalse(note.requiresEngineSnapshot());
+      history.setHead(played);
+      harness.board.setHistory(history);
+      harness.engine.playMoveNoPonder(Stone.BLACK, "Q16");
+      acknowledge(harness.engine, awaitRawCommand(harness.transport, "play B Q16", 0));
+      startPonder(harness);
+      harness.engine.parseAnalysisLineForTest(info(100, 0.6));
+
+      assertTrue(harness.board.nextMove(false));
+      assertSame(note, history.getCurrentHistoryNode());
+      acknowledge(harness.engine, awaitRawCommand(harness.transport, "kata-analyze W", 1));
+      harness.engine.parseAnalysisLineForTest(info(200, 0.7));
+      assertAnalysis(note.getData(), 200, 70);
+      assertAnalysis(played.getData(), 100, 60);
+
+      assertTrue(harness.board.previousMove(false));
+      assertSame(played, history.getCurrentHistoryNode());
+      acknowledge(harness.engine, awaitRawCommand(harness.transport, "kata-analyze W", 2));
+      harness.engine.parseAnalysisLineForTest(info(300, 0.8));
+      assertAnalysis(played.getData(), 300, 80);
+      assertAnalysis(note.getData(), 200, 70);
+      assertEquals(1, payloadCount(harness.transport, "play"));
+      assertEquals(0, payloadCount(harness.transport, "undo"));
+      assertEquals(0, payloadCount(harness.transport, "clear_board"));
+      assertEquals(0, payloadCount(harness.transport, "loadsgf"));
+    } finally {
+      LizzieFrame.boardRenderer = previousRenderer;
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0, 1, 2})
+  void supersedingDirectNavigationPreservesAnalysisIntent(int analysisControlToggles) throws Exception {
+    var previousGraph = LizzieFrame.winrateGraph;
+    BoardRenderer previousRenderer = LizzieFrame.boardRenderer;
+    try (Harness harness = Harness.open()) {
+      LizzieFrame.winrateGraph = allocate(featurecat.lizzie.gui.WinrateGraph.class);
+      LizzieFrame.boardRenderer = allocate(SilentBoardRenderer.class);
+      harness.frame.readBoard = null;
+      harness.engine.canAddPlayer = true;
+      BoardHistoryList history = SGFParser.parseSgf("(;SZ[19];B[pd];AB[cc]PL[W];W[dd])", true);
+      history.setHead(history.getStart().next().orElseThrow());
+      harness.board.setHistory(history);
+      harness.engine.commandLists.add("loadsgf");
+      var enginePosition = SnapshotTrackingLeelaz.create();
+      var holdFirstFence = new AtomicBoolean(true);
+      var output = installPositionTransport(harness.engine, enginePosition,
+          command -> command.equals("name") && holdFirstFence.compareAndSet(true, false));
+      harness.engine.playMoveNoPonder(Stone.BLACK, "Q16");
+      harness.engine.ponder();
+      awaitRawCommand(output, "kata-analyze W", 0);
+
+      Field pauseLatch = LizzieFrame.class.getDeclaredField("userAnalysisPaused");
+      pauseLatch.setAccessible(true);
+      javax.swing.SwingUtilities.invokeAndWait(() -> assertTrue(harness.board.nextMove(false)));
+      String fence = awaitRawCommand(output, "name", 0);
+      try {
+        assertFalse(harness.engine.isPondering());
+        assertTrue(harness.board.isEngineAlignmentPending());
+        javax.swing.SwingUtilities.invokeAndWait(() -> assertTrue(harness.board.nextMove(false)));
+        for (int index = 0; index < analysisControlToggles; index++) {
+          javax.swing.SwingUtilities.invokeAndWait(harness.frame::togglePonderMannul);
+          // The fixture overrides the pause query. Follow the actual Space control's decision.
+          harness.frame.userAnalysisPaused = pauseLatch.getBoolean(harness.frame);
+          assertEquals(index == 0, harness.frame.userAnalysisPaused);
+        }
+        assertEquals(1, payloadCount(output, "kata-analyze"));
+      } finally {
+        acknowledge(harness.engine, fence);
+      }
+      awaitHistoryRestoreCompletion(harness.board);
+      assertSame(history.getEnd(), history.getCurrentHistoryNode());
+      assertPosition(enginePosition, history.getData(), BOARD_SIZE, BOARD_SIZE);
+      boolean pause = analysisControlToggles == 1;
+      if (!pause) {
+        awaitRawCommand(output, "kata-analyze B", 0);
+        harness.engine.parseAnalysisLineForTest(info(300, 0.8));
+        assertAnalysis(history.getData(), 300, 80);
+      }
+      assertEquals(pause ? 1 : 2, payloadCount(output, "kata-analyze"));
+      assertEquals(!pause, harness.engine.isPondering());
+    } finally {
+      LizzieFrame.winrateGraph = previousGraph;
+      LizzieFrame.boardRenderer = previousRenderer;
+    }
+  }
+
+  @Test
   void manualNavigationPassAndPlacementBindTheirIntendedTargets() throws Exception {
     BoardRenderer previousRenderer = LizzieFrame.boardRenderer;
     try (Harness harness = Harness.open()) {
