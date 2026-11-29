@@ -127,19 +127,38 @@ public class Board {
       BoardHistoryList history,
       boolean navigationOwned,
       BoardHistoryNode rejectedAnchor,
-      long resumePonderGeneration,
-      Object resumePonderReader) {
+      PonderResume resumePonder) {
     PendingAlignment(
         BoardHistoryList history, boolean navigationOwned, BoardHistoryNode rejectedAnchor) {
-      this(history, navigationOwned, rejectedAnchor, -1L, null);
+      this(history, navigationOwned, rejectedAnchor, null);
+    }
+  }
+
+  /** The primary selection and reader whose running analysis an exact restore may resume. */
+  public record PonderResume(long generation, Object reader) {
+    public static PonderResume forPrimary(Leelaz engine) {
+      long generation = Lizzie.capturePrimaryEngineGenerationSnapshot(engine);
+      return engine == null || generation < 0 ? null
+          : new PonderResume(generation, engine.engineIncarnationSnapshot());
+    }
+
+    public boolean isCurrent() {
+      Leelaz engine = Lizzie.leelaz;
+      return generation >= 0 && engine != null
+          && generation == Lizzie.capturePrimaryEngineGenerationSnapshot(engine)
+          && reader == engine.engineIncarnationSnapshot();
     }
   }
 
   private volatile PendingAlignment pendingAlignment;
 
   /** GUI adoption leaves navigation local until an acknowledged restore reaches this history. */
-  public synchronized void requireEngineAlignment() {
-    pendingAlignment = new PendingAlignment(history, false, null);
+  public void requireEngineAlignment() {
+    requireEngineAlignment(null);
+  }
+
+  public synchronized void requireEngineAlignment(PonderResume resume) {
+    pendingAlignment = new PendingAlignment(history, false, null, resume);
     advanceContextRevision();
   }
 
@@ -872,13 +891,14 @@ public class Board {
   }
 
   private void restoreEditState(boolean redo) {
-    boolean resumeAnalysis = Lizzie.leelaz != null && Lizzie.leelaz.isPondering();
+    PonderResume resumeAnalysis;
     GameInfo info;
     synchronized (this) {
       GameStateSnapshot target = redo ? stateAfterEdit : stateBeforeEdit;
       if (target == null) return;
       // A web move accepted before this swap must be in the return snapshot. Once the
       // replacement is installed, requests carrying the previous history are rejected.
+      resumeAnalysis = capturePonderForHistoryReplacement();
       GameStateSnapshot current = captureEditState();
       target.history.keepCurrentGameInfoAndRules(history);
       info = installGameState(target);
@@ -3627,8 +3647,8 @@ public class Board {
       if (!owner.isEngineAlignmentPending() || owner.navigationOwnsAlignment()) {
         alignment = new PendingAlignment(
             owner.history, true, null,
-            successfulDisposition == null ? -1L : primaryEngineGeneration,
-            successfulDisposition == null ? null : primaryEngine.engineIncarnationSnapshot());
+            successfulDisposition == null ? null
+                : new PonderResume(primaryEngineGeneration, primaryEngine.engineIncarnationSnapshot()));
         owner.pendingAlignment = alignment;
       }
       return this;
@@ -3716,7 +3736,7 @@ public class Board {
         if (alignment != null) {
           if (owner.pendingAlignment != alignment
               || owner.captureHistoryNavigationMirrorEngine(primaryEngine) != capturedMirror
-              || alignment.resumePonderReader() != primaryEngine.engineIncarnationSnapshot()) {
+              || alignment.resumePonder().reader() != primaryEngine.engineIncarnationSnapshot()) {
             discardPendingPonder();
             return;
           }
@@ -4099,21 +4119,29 @@ public class Board {
     return prepareHistoryNavigationRestore(stepIn, true);
   }
 
-  public boolean hasPendingNavigationPonder() {
-    Leelaz engine = Lizzie.leelaz;
-    return engine != null
-        && hasPendingNavigationPonder(engine, Lizzie.capturePrimaryEngineGenerationSnapshot(engine));
+  private PonderResume pendingRestorePonder() {
+    PendingAlignment pending = pendingAlignment;
+    if (pending == null || pending.history() != history || pending.resumePonder() == null
+        || !pending.resumePonder().isCurrent()) return null;
+    // A failed or cancelled coordinator can leave the board gated until explicit recovery.
+    return pending.navigationOwned() || (Lizzie.frame != null
+        && Lizzie.frame.isAwaitingRestoredGamePosition(pending.history().getStart()))
+        ? pending.resumePonder() : null;
   }
 
-  private boolean hasPendingNavigationPonder(Leelaz engine, long generation) {
-    PendingAlignment pending = pendingAlignment;
-    return generation >= 0 && pending != null && pending.history() == history
-        && pending.resumePonderGeneration() == generation
-        && pending.resumePonderReader() == engine.engineIncarnationSnapshot();
+  public boolean hasPendingRestorePonder() {
+    return pendingRestorePonder() != null;
+  }
+
+  public synchronized PonderResume capturePonderForHistoryReplacement() {
+    Leelaz engine = Lizzie.leelaz;
+    if (engine != null && engine.isPondering()) return PonderResume.forPrimary(engine);
+    return pendingRestorePonder();
   }
 
   private Runnable navigationPonderDisposition(Leelaz engine, long generation) {
-    return engine.isPondering() || hasPendingNavigationPonder(engine, generation)
+    PonderResume pending = pendingRestorePonder();
+    return engine.isPondering() || (pending != null && pending.generation() == generation)
         ? engine::ponderIfAnalysisControlAllows : null;
   }
 
@@ -6559,7 +6587,7 @@ public class Board {
   private boolean transformRecordedBoard(int type) {
     EngineForwardingPlan cleared;
     BoardHistoryList transformed;
-    boolean resume = Lizzie.leelaz != null && Lizzie.leelaz.isPondering();
+    PonderResume resume;
     synchronized (this) {
       synchronized (history) {
         BoardHistoryNode root = history.getStart();
@@ -6568,6 +6596,7 @@ public class Board {
             && startStonelist != null && !startStonelist.isEmpty()) return false;
         boolean hadStartList = hasStartStone;
         transformed = transformRecordedHistory(root, new SgfBoardTransform(type, boardWidth, boardHeight));
+        resume = capturePonderForHistoryReplacement();
         cleared = clearBoardState(false);
         installHistory(transformed);
         if (hadStartList) rebuildStartStoneList(transformed.getStart().getData());
@@ -6975,7 +7004,7 @@ public class Board {
   }
 
   private boolean tryEditSetupStone(int[] coords, boolean recolor) {
-    boolean resumeAnalysis = Lizzie.leelaz != null && Lizzie.leelaz.isPondering();
+    PonderResume resumeAnalysis;
     BoardHistoryList edited;
     // Web trial moves and SGF snapshots share these monitors. Copy, undo capture and publication
     // must see the same tree, including variations added without moving the desktop cursor.
@@ -6988,6 +7017,7 @@ public class Board {
         if (owner == null) return false;
         Stone replacement = recolor ? history.getData().stones[getIndex(x, y)].opposite() : Stone.EMPTY;
         edited = history.editSetupStone(owner, x, y, replacement, editTrialNumbering());
+        resumeAnalysis = capturePonderForHistoryReplacement();
         if (edited != null) {
           saveListForEdit();
           boolean keepSetupMode = setupMode && EngineManager.isEmpty;

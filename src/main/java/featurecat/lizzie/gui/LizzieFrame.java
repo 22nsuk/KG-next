@@ -5312,6 +5312,16 @@ public class LizzieFrame extends JFrame {
 
   /** Internal history restoration keeps the pause policy and never starts file-open analysis. */
   public void synchronizeRestoredGame(boolean resumeAnalysis) {
+    // Trial return explicitly requests analysis even when a startup must first select the engine.
+    synchronizeRestoredGame(resumeAnalysis ? new HistoryRestoreResumeAction(
+        null, true, this::resumeForegroundAnalysisForConfirmedPosition) : null);
+  }
+
+  public void synchronizeRestoredGame(Board.PonderResume owner) {
+    synchronizeRestoredGame(historyRestoreResumeAction(owner, true));
+  }
+
+  private void synchronizeRestoredGame(HistoryRestoreResumeAction resume) {
     Board board = Lizzie.board;
     BoardHistoryList history = board == null ? null : board.getHistory();
     Leelaz engine = Lizzie.leelaz;
@@ -5319,35 +5329,43 @@ public class LizzieFrame extends JFrame {
         && Lizzie.webBoardManager.deferRestoreUntilTrialExit(history, () -> {
           if (Lizzie.board != board || (board != null && board.getHistory() != history)) return;
           // A trial replay can temporarily stop ponder while the desktop captures its edit.
-          scheduleRestoredGameSync(resumeAnalysis
-              || (engine != null && engine == Lizzie.leelaz && (engine.isPondering()
+          boolean handbackPonder = (resume == null || !resume.canResume())
+              && engine != null && engine == Lizzie.leelaz && (engine.isPondering()
                   || (Lizzie.engineFollowController != null
-                      && Lizzie.engineFollowController.resumeAfterDesktopHandback(engine)))));
+                      && Lizzie.engineFollowController.resumeAfterDesktopHandback(engine)));
+          scheduleEngineSyncAndResumeAfterKifuLoad(0, handbackPonder
+              ? historyRestoreResumeAction(Board.PonderResume.forPrimary(engine), true) : resume, false);
         })) {
       return;
     }
-    scheduleRestoredGameSync(resumeAnalysis);
+    scheduleEngineSyncAndResumeAfterKifuLoad(0, resume, false);
   }
 
-  private void scheduleRestoredGameSync(boolean resumeAnalysis) {
-    scheduleEngineSyncAndResumeAfterKifuLoad(
-        0,
-        resumeAnalysis
-            ? new HistoryRestoreResumeAction(this::resumeForegroundAnalysisForConfirmedPosition)
-            : null,
-        false);
+  private HistoryRestoreResumeAction historyRestoreResumeAction(
+      Board.PonderResume resume, boolean immediate) {
+    return resume == null ? null : new HistoryRestoreResumeAction(
+        resume, immediate, this::resumeForegroundAnalysisForConfirmedPosition);
   }
 
-  private record HistoryRestoreResumeAction(Runnable continuation) implements Runnable {
+  private record HistoryRestoreResumeAction(Board.PonderResume owner, boolean immediate,
+      Runnable continuation) implements Runnable {
+    boolean canResume() {
+      return owner == null || owner.isCurrent();
+    }
+
     @Override
     public void run() {
-      continuation.run();
+      if (canResume()) continuation.run();
     }
+  }
+
+  public boolean isAwaitingRestoredGamePosition(BoardHistoryNode root) {
+    return pendingKifuEngineSyncRoot == root && pendingKifuRulesConsent == null;
   }
 
   private void resumeAfterKifuEngineSync(
       int delayMillis, Runnable action, Runnable confirmedResume) {
-    if (action instanceof HistoryRestoreResumeAction) {
+    if (action instanceof HistoryRestoreResumeAction restore && restore.immediate()) {
       // The coordinator already completes on the EDT. Keep notPondering and the confirmed
       // resume in this turn: another undo/redo must not observe a temporary stopped state
       // and discard the running analysis intent. Retire older delayed resumes as usual.
@@ -5378,7 +5396,8 @@ public class LizzieFrame extends JFrame {
     // coordinator worker. Analysis remains gated until rules and position are both confirmed.
     canGoAfterload = false;
     pendingKifuEngineSyncRoot = root;
-    Lizzie.board.requireEngineAlignment();
+    Lizzie.board.requireEngineAlignment(
+        action instanceof HistoryRestoreResumeAction restore ? restore.owner() : null);
     cancelAutomaticQuickAnalysis(AutomaticQuickAnalysisTask.CancelReason.GAME_CHANGED);
     if (newAnalysisContext) startNewKifuAnalysisContextAfterSuccessfulLoad();
     if (deferKifuSyncUntilEngineSwitchSettles(root, rulesTarget, delayMillis, action)) {
@@ -9562,13 +9581,13 @@ public class LizzieFrame extends JFrame {
     if (Lizzie.board.hasRealMoveOrPassHistory() && !confirmStartingPositionConversion()) {
       return false;
     }
-    boolean resumeAnalysis = Lizzie.leelaz != null && Lizzie.leelaz.isPondering();
+    Board.PonderResume resume = Lizzie.board.capturePonderForHistoryReplacement();
     boolean converted = Lizzie.board.convertCurrentPositionToStartingPosition();
     if (converted) {
       clearSetupOverlayState();
       if (Lizzie.leelaz != null && !EngineManager.isEmpty) {
         scheduleEngineSyncAndResumeAfterKifuLoad(
-            0, resumeAnalysis ? this::resumeForegroundAnalysisForConfirmedPosition : null, false);
+            0, historyRestoreResumeAction(resume, false), false);
       }
     }
     return converted;
@@ -13880,7 +13899,7 @@ public class LizzieFrame extends JFrame {
 
   private boolean shouldPauseFromAnalysisControl() {
     return (Lizzie.leelaz != null && Lizzie.leelaz.isPondering())
-        || (!isUserAnalysisPaused() && Lizzie.board != null && Lizzie.board.hasPendingNavigationPonder())
+        || (!isUserAnalysisPaused() && Lizzie.board != null && Lizzie.board.hasPendingRestorePonder())
         || (Lizzie.engineFollowController != null
             && Lizzie.engineFollowController.willResumePonderAfterConfirmation())
         || hasActiveAutomaticQuickAnalysis();
@@ -13921,7 +13940,7 @@ public class LizzieFrame extends JFrame {
       return;
     }
     pendingForegroundResumeAfterCleanup = false;
-    if (Lizzie.board != null && Lizzie.board.hasPendingNavigationPonder()) return;
+    if (Lizzie.board != null && Lizzie.board.hasPendingRestorePonder()) return;
     if (Lizzie.board != null && Lizzie.board.getHistory().hasPendingManualRulesIntent()) {
       // Its completion owns rules publication and position convergence. Do not supersede it.
       return;

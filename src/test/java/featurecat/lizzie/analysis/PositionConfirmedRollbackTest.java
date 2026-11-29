@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -2952,6 +2953,94 @@ class PositionConfirmedRollbackTest {
       }
       assertEquals(pause ? 1 : 2, payloadCount(output, "kata-analyze"));
       assertEquals(!pause, harness.engine.isPondering());
+    } finally {
+      LizzieFrame.winrateGraph = previousGraph;
+      LizzieFrame.boardRenderer = previousRenderer;
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {
+      "remove", "recolor", "exchange", "rotate", "reflect", "undo", "convert",
+      "pause", "resume", "new-primary", "new-reader"
+  })
+  void desktopEditDuringSnapshotNavigationResumesOnlyAfterEditedPositionConfirmation(String edit)
+      throws Exception {
+    var previousGraph = LizzieFrame.winrateGraph;
+    BoardRenderer previousRenderer = LizzieFrame.boardRenderer;
+    try (Harness harness = Harness.open()) {
+      LizzieFrame.winrateGraph = allocate(featurecat.lizzie.gui.WinrateGraph.class);
+      LizzieFrame.boardRenderer = new SilentBoardRenderer();
+      harness.frame.readBoard = null;
+      harness.engine.canAddPlayer = true;
+      Board board = harness.board;
+      BoardHistoryList history = SGFParser.parseSgf("(;SZ[19];B[pd];AB[cc]PL[W];W[dd])", true);
+      history.setHead(history.getStart().next().orElseThrow());
+      board.setHistory(history);
+      board.saveListForEdit();
+      harness.engine.commandLists.add("loadsgf");
+      var position = SnapshotTrackingLeelaz.create();
+      var output = installPositionTransport(harness.engine, position, "name");
+      harness.engine.playMoveNoPonder(Stone.BLACK, "Q16");
+      harness.engine.ponder();
+      awaitRawCommand(output, "kata-analyze W", 0);
+
+      javax.swing.SwingUtilities.invokeAndWait(() -> assertTrue(board.nextMove(false)));
+      String navigationFence = awaitRawCommand(output, "name", 0);
+      try {
+        assertFalse(harness.engine.isPondering());
+        javax.swing.SwingUtilities.invokeAndWait(() -> {
+          if (edit.equals("new-primary")) Lizzie.setPrimaryEngine(harness.engine);
+          if (edit.equals("new-reader")) output.replaceReader();
+          switch (edit) {
+            case "remove" -> board.editMove(new int[] {2, 2}, false, true);
+            case "recolor", "pause", "resume", "new-primary", "new-reader" ->
+                board.editMove(new int[] {2, 2}, true, false);
+            case "exchange" -> board.exchangeBlackWhite();
+            case "rotate" -> board.SpinAndMirror(1);
+            case "reflect" -> board.SpinAndMirror(3);
+            case "undo" -> board.cleanedit();
+            case "convert" -> assertTrue(harness.frame.convertCurrentPositionToStartingPositionCommand());
+            default -> throw new AssertionError(edit);
+          }
+        });
+        assertNotSame(history, board.getHistory());
+        assertEquals(1, payloadCount(output, "kata-analyze"));
+      } finally {
+        acknowledge(harness.engine, navigationFence);
+      }
+      String editFence = awaitRawCommand(output, "name", 1);
+      try {
+        assertPosition(position, board.getData(), BOARD_SIZE, BOARD_SIZE);
+        assertTrue(board.isEngineAlignmentPending());
+        assertEquals(1, payloadCount(output, "kata-analyze"));
+        if (edit.equals("pause") || edit.equals("resume")) {
+          javax.swing.SwingUtilities.invokeAndWait(harness.frame::togglePonderMannul);
+          Field pauseLatch = LizzieFrame.class.getDeclaredField("userAnalysisPaused");
+          pauseLatch.setAccessible(true);
+          assertTrue(pauseLatch.getBoolean(harness.frame));
+          if (edit.equals("resume")) {
+            harness.frame.userAnalysisPaused = true;
+            javax.swing.SwingUtilities.invokeAndWait(harness.frame::togglePonderMannul);
+            harness.frame.userAnalysisPaused = false;
+          }
+        }
+      } finally {
+        acknowledge(harness.engine, editFence);
+      }
+      awaitHistoryRestoreCompletion(board);
+      if (edit.equals("convert")) {
+        assertNotNull(harness.frame.scheduledResume);
+        javax.swing.SwingUtilities.invokeAndWait(harness.frame.scheduledResume);
+      }
+      boolean resume = !List.of("pause", "new-primary", "new-reader").contains(edit);
+      if (resume) awaitRawCommand(output, "kata-analyze", 1);
+      assertEquals(resume ? 2 : 1, payloadCount(output, "kata-analyze"));
+      assertEquals(resume, harness.engine.isPondering());
+      if (resume) {
+        harness.engine.parseAnalysisLineForTest(info(300, 0.8));
+        assertAnalysis(board.getData(), 300, 80);
+      }
     } finally {
       LizzieFrame.winrateGraph = previousGraph;
       LizzieFrame.boardRenderer = previousRenderer;
