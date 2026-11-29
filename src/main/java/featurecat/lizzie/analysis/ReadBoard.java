@@ -3026,7 +3026,6 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
             + (data.isSnapshotNode() ? "snapshot" : "move")
             + " enginePondering="
             + wasPondering);
-    ExactSnapshotEngineRestore.PreparedRestore preparedRestore;
     Leelaz.ExactSnapshotRestoreOwner restoreOwner =
         readBoardGmaRecovery
             ? Leelaz.ExactSnapshotRestoreOwner.READ_BOARD_GMA
@@ -3034,7 +3033,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
     Leelaz.ExactSnapshotRestoreAdmission admission =
         engine.captureExactSnapshotRestoreAdmission(
             restoreOwner, null, engine.resolveLoadSgfMirrorEngine());
-    preparedRestore = ExactSnapshotEngineRestore.prepareCurrentPosition(admission, data);
+    var preparedRestore = prepareObservedPosition(admission, rebuiltNode, false);
     engine.notPondering();
     engine.nameCmdfornoponder();
     if (readBoardGmaRecovery) {
@@ -4207,13 +4206,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
     }
   }
 
-  /**
-   * Captures the frozen authoritative restore intent for the given history node: the {@code
-   * ExactSnapshotEngineRestore.PreparedRestore} whose execution consumes {@code loadsgf} and
-   * accepts the captured {@code MOVE/PASS} tail into the ordinary queue. Without a usable static
-   * snapshot anchor the current position is materialized; GMA recovery never falls back to root
-   * replay.
-   */
+  /** Freeze the authoritative position and any required move tail before admitting GMA. */
   private Object captureReadBoardGmaRestoreIntent(
       Leelaz engine, Object reservation, BoardHistoryNode restoreNode) {
     if (restoreNode == null) {
@@ -4224,12 +4217,18 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
             Leelaz.ExactSnapshotRestoreOwner.READ_BOARD_GMA,
             reservation,
             engine.resolveLoadSgfMirrorEngine());
-    if (restoreNode.getData().hasUnequalCaptures()) {
-      // Even an ordinary game with no setup anchor must replay the moves that earned its prisoners.
-      return ExactSnapshotEngineRestore.prepareCurrentHistoryPosition(admission, restoreNode);
+    return prepareObservedPosition(admission, restoreNode, true);
+  }
+
+  private static ExactSnapshotEngineRestore.PreparedRestore prepareObservedPosition(
+      Leelaz.ExactSnapshotRestoreAdmission admission, BoardHistoryNode node, boolean preserveAnchoredTail) {
+    // A diagram cannot carry a prisoner difference. Replay the recorded captures from the
+    // anchor instead, including when a deferred recovery runs after the stale GMA response.
+    if (node.getData().hasUnequalCaptures()
+        || (preserveAnchoredTail && node.findEngineSnapshotAnchor() != null)) {
+      return ExactSnapshotEngineRestore.prepareCurrentHistoryPosition(admission, node);
     }
-    return ExactSnapshotEngineRestore.prepare(admission, restoreNode)
-        .orElseGet(() -> ExactSnapshotEngineRestore.prepareCurrentPosition(admission, restoreNode.getData()));
+    return ExactSnapshotEngineRestore.prepareCurrentPosition(admission, node.getData());
   }
 
   /**

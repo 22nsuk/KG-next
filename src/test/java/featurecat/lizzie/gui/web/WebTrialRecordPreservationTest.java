@@ -315,13 +315,18 @@ class WebTrialRecordPreservationTest {
       var fence = new CountDownLatch(1);
       var holdFence = new AtomicBoolean(!handingBack);
       String external = "set_position W E1";
+      var externalSent = new CountDownLatch(1);
       Leelaz engine = trialAnalysisEngine();
       var transport = ExactSnapshotRestoreProtocolFixture.install(engine, command -> {
         if (command.equals("name") && holdFence.compareAndSet(true, false)) {
           fence.countDown();
           return null;
         }
-        return command.equals(external) ? null : ExactSnapshotRestoreProtocolFixture.Response.success();
+        if (command.equals(external)) {
+          externalSent.countDown();
+          return null;
+        }
+        return ExactSnapshotRestoreProtocolFixture.Response.success();
       });
       var anchor = installTrial(f, engine);
       var follow = Lizzie.engineFollowController;
@@ -335,6 +340,7 @@ class WebTrialRecordPreservationTest {
       List<String> raw = transport.rawCommands();
       String fenceId = raw.get(raw.size() - 1).split(" ")[0];
       engine.sendCommand(external);
+      await(externalSent);
       if (!continueBeforeAck) {
         transport.respond("=" + fenceId);
         follow.awaitIdle();
