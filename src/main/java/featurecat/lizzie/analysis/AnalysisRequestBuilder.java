@@ -4,6 +4,7 @@ import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardHistoryNode;
 import java.util.ArrayList;
+import java.util.List;
 import org.json.JSONObject;
 
 public class AnalysisRequestBuilder {
@@ -25,6 +26,20 @@ public class AnalysisRequestBuilder {
     request.put("includePVVisits", includePVVisits);
     request.put("includeOwnership", includeOwnership);
     request.put("includeMovesOwnership", includeMovesOwnership);
+    addRules(request);
+    if (snapshotAnchor != null && snapshotAnchor.getData().hasUnequalCaptures()
+        && !AnalysisEngine.requestUsesAreaScoring(request.get("rules"))) {
+      throw new IllegalArgumentException(ExactSnapshotEngineRestore.PRISONER_BALANCE_DETAIL);
+    }
+    request.put("komi", Lizzie.board.getHistory().getGameInfo().getKomi());
+    request.put("boardXSize", Board.boardWidth);
+    request.put("boardYSize", Board.boardHeight);
+    addAnalysisPosition(request, analyzeNode, snapshotAnchor);
+    return request;
+  }
+
+  static void addAnalysisPosition(
+      JSONObject request, BoardHistoryNode analyzeNode, BoardHistoryNode snapshotAnchor) {
     BoardHistoryNode initialStateAnchor = AnalysisEngine.resolveInitialStateAnchor(snapshotAnchor);
     ArrayList<String[]> initialStoneList = AnalysisEngine.collectInitialStones(initialStateAnchor);
     if (!initialStoneList.isEmpty()) {
@@ -34,20 +49,11 @@ public class AnalysisRequestBuilder {
     if (initialPlayer != null) {
       request.put("initialPlayer", initialPlayer);
     }
-    addRules(request);
-    request.put("komi", Lizzie.board.getHistory().getGameInfo().getKomi());
-    request.put("boardXSize", Board.boardWidth);
-    request.put("boardYSize", Board.boardHeight);
     ArrayList<String[]> moveList =
         AnalysisEngine.collectHistoryActions(analyzeNode, snapshotAnchor);
-    ArrayList<Integer> moveTurns = new ArrayList<Integer>();
-    moveTurns.add(moveList.size());
     request.put("moves", moveList);
-    request.put("analyzeTurns", moveTurns);
-    JSONObject overrideSettings = new JSONObject();
-    overrideSettings.put("reportAnalysisWinratesAs", "SIDETOMOVE");
-    request.put("overrideSettings", overrideSettings);
-    return request;
+    request.put("analyzeTurns", List.of(moveList.size()));
+    request.put("overrideSettings", new JSONObject().put("reportAnalysisWinratesAs", "SIDETOMOVE"));
   }
 
   static void addRules(JSONObject request) {

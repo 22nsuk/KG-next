@@ -53,6 +53,15 @@ public record GtpCommandText(String payload, int id, String wireId) {
     return isAnalyze() || verb().equals("genmove");
   }
 
+  boolean evaluatesPosition() {
+    return isOrdinaryAnalysis() || playsGeneratedMove() || switch (verb()) {
+      case "final_score", "final_status_list", "kata-raw-nn", "kata-raw-human-nn", "heatmap", "heat",
+          "kata-search", "kata-search_debug", "kata-search_cancellable",
+          "kata-search_analyze", "kata-search_analyze_cancellable" -> true;
+      default -> false;
+    };
+  }
+
   public String withPayload(String original, String replacement) {
     if (payload.equals(replacement)) return original;
     return wireId.isEmpty() ? replacement : wireId + " " + replacement;

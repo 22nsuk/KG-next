@@ -476,6 +476,10 @@ public class BoardData implements Cloneable {
     return getNodeKind() == BoardNodeKind.SNAPSHOT;
   }
 
+  public boolean hasUnequalCaptures() {
+    return blackCaptures != whiteCaptures;
+  }
+
   public boolean isHistoryActionNode() {
     return getNodeKind().isHistoryAction();
   }

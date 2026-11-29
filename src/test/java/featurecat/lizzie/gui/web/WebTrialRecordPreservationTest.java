@@ -7,6 +7,7 @@ import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.EngineFollowController;
 import featurecat.lizzie.analysis.EngineManager;
 import featurecat.lizzie.analysis.ExactSnapshotRestoreProtocolFixture;
+import featurecat.lizzie.analysis.KataGoRules;
 import featurecat.lizzie.analysis.Leelaz;
 import featurecat.lizzie.analysis.LeelazEngineCommandSink;
 import featurecat.lizzie.gui.BoardRenderer;
@@ -353,6 +354,38 @@ class WebTrialRecordPreservationTest {
       assertTrue(follow.permitsDisplayedPosition(anchor), "expected a fresh restore, got " + retry);
       assertTrue(retry.indexOf("play B A5") >= 0 && retry.indexOf("play B A5") < retry.indexOf("name"));
       assertTrue(retry.get(retry.size() - 1).startsWith("kata-analyze W "), retry.toString());
+      f.manager.exitTrial("owner");
+      follow.awaitIdle();
+    }
+  }
+
+  @Test
+  void continueCanRestorePrisonerSnapshotAfterAreaRulesAreConfirmed() throws Exception {
+    try (var f = new WebTrialTestFixture(false); var rules = RulesLayerTestHarness.open();
+        var toolbar = rules.installIdleToolbar()) {
+      var history = SGFParser.parseSgf(
+          "(;SZ[5]AP[KG-next]AB[aa]PL[W]KGRP[KG-next/1 20 4 0 -])", true);
+      var root = history.getStart();
+      assertEquals(4, root.getData().blackCaptures);
+      Lizzie.board.setHistory(history);
+      var engine = trialAnalysisEngine();
+      var transport = ExactSnapshotRestoreProtocolFixture.install(engine,
+          command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+      engine.started = true;
+      engine.enableAutoSettleMatchRulesForTest();
+      engine.commandLists.add("loadsgf");
+      var follow = installEngineFollow(f, engine);
+      assertTrue(engine.applyEngineRules(KataGoRules.parse("japanese").orElseThrow()));
+      f.enter();
+      follow.awaitIdle();
+      assertFalse(follow.permitsDisplayedPosition(root));
+      assertTrue(transport.commands().stream().noneMatch(c -> c.startsWith("kata-analyze ")));
+
+      assertTrue(engine.applyEngineRules(KataGoRules.parse("chinese").orElseThrow()));
+      SwingUtilities.invokeAndWait(Lizzie.frame::togglePonderMannul);
+      follow.awaitIdle();
+      assertTrue(follow.permitsDisplayedPosition(root));
+      assertTrue(transport.commands().stream().anyMatch(c -> c.startsWith("kata-analyze W ")));
       f.manager.exitTrial("owner");
       follow.awaitIdle();
     }

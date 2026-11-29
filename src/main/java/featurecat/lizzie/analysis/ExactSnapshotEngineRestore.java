@@ -44,6 +44,10 @@ public final class ExactSnapshotEngineRestore {
           + "empty real tail.";
   static final String ZERO_LIBERTY_POSITION_DETAIL =
       "The recorded position contains a group with no liberties. Go analysis cannot replay this history.";
+  static final String PRISONER_BALANCE_DETAIL =
+      "This starting position has unequal prisoner counts. Its missing moves cannot be replayed. "
+          + "Analysis requires confirmed area scoring.";
+  static final String PRISONER_BALANCE_MESSAGE = "EngineFollow.positionRestore.prisonerBalance";
   private static final ScheduledExecutorService DELETE_EXECUTOR =
       Executors.newSingleThreadScheduledExecutor(ExactSnapshotEngineRestore::newCleanupThread);
 
@@ -52,6 +56,7 @@ public final class ExactSnapshotEngineRestore {
   enum FailureCategory {
     ADMISSION_STALE,
     SNAPSHOT_PREPARATION,
+    REQUIRES_AREA_SCORING,
     UNSUPPORTED_REMOTE_POSITION,
     SEND_FAILED,
     GTP_ERROR,
@@ -77,11 +82,18 @@ public final class ExactSnapshotEngineRestore {
     }
   }
 
-  /** These preflight failures need a different engine, launcher or location, not a retry. */
+  /** An unchanged engine, position and rules cannot succeed on an automatic retry. */
   public static boolean isPermanentPositionRestoreFailure(Throwable failure) {
     return failure instanceof Failure exactFailure
         && (exactFailure.category() == FailureCategory.SNAPSHOT_PREPARATION
+            || exactFailure.category() == FailureCategory.REQUIRES_AREA_SCORING
             || exactFailure.category() == FailureCategory.UNSUPPORTED_REMOTE_POSITION);
+  }
+
+  static boolean canRetryPositionRestoreManually(Throwable failure) {
+    return !isPermanentPositionRestoreFailure(failure)
+        || (failure instanceof Failure exactFailure
+            && exactFailure.category() == FailureCategory.REQUIRES_AREA_SCORING);
   }
 
   public static Optional<PreparedRestore> prepare(
@@ -219,6 +231,12 @@ public final class ExactSnapshotEngineRestore {
       if (plan.unsupportedSetup) {
         throw new Failure(FailureCategory.SNAPSHOT_PREPARATION, ZERO_LIBERTY_POSITION_DETAIL);
       }
+      // SGF setup and set_position start a fresh engine board with zero prisoners. Only the
+      // anchor's imbalance is lost. Captures in the real tail are made by the engine itself.
+      if (plan.snapshotData.hasUnequalCaptures()) {
+        requireAreaScoring(plan);
+        plan.admission.requiresAreaScoring = true;
+      }
       List<Leelaz> remoteTargets = new ArrayList<>();
       List<Leelaz> localTargets = new ArrayList<>();
       for (Leelaz target : plan.targetEngines) {
@@ -278,12 +296,22 @@ public final class ExactSnapshotEngineRestore {
           targetEngine.komi = plan.komi.floatValue();
         }
       }
+      if (plan.admission.requiresAreaScoring) requireAreaScoring(plan);
       return new Completion();
     } finally {
       if (lifecycle != null) {
         lifecycle.finishTailReplay();
       }
       plan.admission.completeBoardSync();
+    }
+  }
+
+  private static void requireAreaScoring(RestorePlan plan) {
+    for (Leelaz target : plan.targetEngines) {
+      KataGoRules rules = target.currentConfirmedRules();
+      if (rules == null || !rules.usesAreaScoring()) {
+        throw new Failure(FailureCategory.REQUIRES_AREA_SCORING, PRISONER_BALANCE_DETAIL);
+      }
     }
   }
 

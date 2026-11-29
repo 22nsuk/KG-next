@@ -1529,6 +1529,31 @@ class AnalysisEngineRequestTest {
   }
 
   @Test
+  void borrowedRulesRejectTheWholeBatchBeforeSearchingAnEarlierSupportedTurn() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      var history = SGFParser.parseSgf("(;SZ[3]AP[KG-next]AB[ba]AW[aa];B[ab];AW[cc];W[bc])", true);
+      boardWithHistory(history);
+      DeferredRestoreLeelaz foreground = reusableForegroundEngine(new DeferredRestoreLeelaz(), true);
+      ByteArrayOutputStream output = installLeelazOutput(foreground);
+      Lizzie.leelaz = foreground;
+      Lizzie.config.analysisReuseCurrentEngine = true;
+      Lizzie.config.analysisUseCurrentRules = true;
+      AnalysisEngine engine = new AnalysisEngine(false);
+      engine.startRequest(1, -1, false);
+      int stop = getExclusiveStopCommandId(foreground);
+      dispatchExclusiveLine(foreground, "=" + stop);
+      dispatchExclusiveLine(foreground, "");
+      String japanese = KataGoRules.parse("japanese").orElseThrow().toGtpArgument();
+      assertTrue(dispatchExclusiveLine(foreground, "=830000000 " + japanese));
+      String wire = output.toString(StandardCharsets.UTF_8);
+      assertTrue(wire.contains("kata-get-rules"));
+      assertFalse(wire.contains("boardsize"), wire);
+      assertFalse(wire.contains("kata-analyze"), wire);
+      assertFalse(engine.isAnalysisInProgress());
+    }
+  }
+
+  @Test
   void foregroundReuseCapturesRulesAndAcknowledgesSetupCommandsInOrder() throws Exception {
     try (TestEnvironment env = TestEnvironment.open()) {
       BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
@@ -3540,6 +3565,62 @@ class AnalysisEngineRequestTest {
       assertTrue(engine.sentCommands.contains("play B A3"));
       assertNumberedAnalyzeCommand(lastCommand(engine.sentCommands), "kata-analyze W 50");
       assertEquals(1, engine.pendingRequestCount());
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void territoryAnalysisRejectsOnlyUnreplayedPrisonerBalance(boolean remote) throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      Lizzie.config.analysisUseCurrentRules = false;
+      Lizzie.config.analysisSpecificRules = KataGoRules.parse("japanese").orElseThrow().toGtpArgument();
+      for (int whiteCaptures : List.of(0, 4)) {
+        String sgf = "(;SZ[3]AP[KG-next]RU[Japanese]KM[6.5]AB[ba]AW[aa]"
+            + "KGRP[KG-next/1 20 4 " + whiteCaptures + " -];B[ab];AW[cc])";
+        BoardHistoryList history = SGFParser.parseSgf(sgf, true);
+        boardWithHistory(history);
+        BoardHistoryNode capture = history.getStart().next().orElseThrow();
+        assertEquals(5, capture.getData().blackCaptures);
+        TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
+        engine.useRemoteCompute = remote;
+        if (whiteCaptures == 4) {
+          assertTrue(engine.sendRequest(capture));
+          var request = AnalysisRequestBuilder.buildRequest("test", capture, 1, false, false, false);
+          assertEquals(List.of(List.of("B", "A2")), request.getJSONArray("moves").toList());
+          assertEquals(6.5, request.getDouble("komi"));
+        } else {
+          assertFalse(engine.sendRequest(capture), "the four prisoners at the root are missing");
+          assertThrows(IllegalArgumentException.class,
+              () -> AnalysisRequestBuilder.buildRequest("test", capture, 1, false, false, false));
+          assertTrue(engine.sentCommands.isEmpty());
+        }
+        // A fresh setup after the capture discards even the previously replayable capture.
+        engine = TrackingAnalysisEngine.create();
+        engine.useRemoteCompute = remote;
+        assertFalse(engine.sendRequest(history.getEnd()));
+        assertTrue(engine.sentCommands.isEmpty());
+
+        Lizzie.config.analysisSpecificRules = KataGoRules.parse("chinese").orElseThrow().toGtpArgument();
+        engine = TrackingAnalysisEngine.create();
+        engine.useRemoteCompute = remote;
+        assertTrue(engine.sendRequest(history.getEnd()));
+        var area = AnalysisRequestBuilder.buildRequest("area", history.getEnd(), 1, false, false, false);
+        assertEquals(6.5, area.getDouble("komi"));
+        assertTrue(area.getJSONArray("moves").isEmpty());
+        if (remote) {
+          for (int i = 0; i < 4; i++) {
+            String setup = engine.sentCommands.get(i);
+            assertFalse(setup.contains("kata-analyze"));
+            if (setup.contains("kata-set-rules")) assertTrue(setup.contains("AREA"));
+            invokeAnalysisEngineParseLine(engine, "=" + setup.split(" ")[0]);
+          }
+          assertTrue(lastCommand(engine.sentCommands).contains("kata-analyze"));
+        } else {
+          assertEquals(area.getJSONArray("initialStones").toList(),
+              engine.singleRequest().getJSONArray("initialStones").toList());
+        }
+        Lizzie.config.analysisSpecificRules = KataGoRules.parse("japanese").orElseThrow().toGtpArgument();
+      }
     }
   }
 

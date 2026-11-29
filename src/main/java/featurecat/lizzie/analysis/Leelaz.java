@@ -1815,10 +1815,17 @@ public class Leelaz {
     // Admitted exact snapshots contain position/komi, never RU. Their physical write still
     // fences readbacks, but cannot revoke rules confirmation or retained analysis provenance.
     boolean rulesMayChange = rulesWrite || (loadSgf && command.queuedCommand.restoreAdmission == null);
-    if (condition == null && !parameterWrite && !rulesWrite && !loadSgf) return;
+    ExactSnapshotRestoreAdmission restore = command.queuedCommand.restoreAdmission;
+    boolean omitsPrisoners = restore != null && restore.requiresAreaScoring;
+    boolean replacesPrisoners = (omitsPrisoners || binding.omittedPrisoners.get() != null)
+        && startsFreshAnalysisStateLineage(command.command);
+    if (condition == null && !parameterWrite && !rulesWrite && !loadSgf && !replacesPrisoners) return;
     command.provenanceBinding = binding;
     command.provenanceCondition = condition;
     command.provenanceToken = new Object();
+    // Keep the restriction through a failed replacement. Only its own successful response may
+    // clear it, and a later static position can supersede that response on the same reader.
+    if (replacesPrisoners) binding.omittedPrisoners.set(command.provenanceToken);
     synchronized (binding) {
       // A lease handback restores its borrowed settings even when loadsgf cleared observations.
       // Ordinary edits and parameter writes still retire a paused reassessment's settings token.
@@ -1884,7 +1891,12 @@ public class Leelaz {
   private void recordAnalysisConditionResponse(PendingResponseHandler command, String line) {
     ReaderStreamBinding binding = command.provenanceBinding;
     AnalysisCondition condition = command.provenanceCondition;
-    if (binding == null || condition == null || line == null || !line.startsWith("=")) return;
+    if (binding == null || line == null || !line.startsWith("=")) return;
+    ExactSnapshotRestoreAdmission restore = command.queuedCommand.restoreAdmission;
+    if (restore == null || !restore.requiresAreaScoring) {
+      binding.omittedPrisoners.compareAndSet(command.provenanceToken, null);
+    }
+    if (condition == null) return;
     Double value = null;
     try {
       String[] parts = GtpCommandText.parse(command.command).payload().split("\\s+");
@@ -5272,6 +5284,7 @@ public class Leelaz {
     private volatile String reportedEngineName = "";
     private volatile String reportedEngineVersion = "";
     private volatile String reportedRules = "";
+    private final AtomicReference<Object> omittedPrisoners = new AtomicReference<>();
     // Advanced before every potentially changing rules write, including rejected/partial writes.
     private volatile long rulesWriteSequence;
     // Exact snapshot restoration owns its rules contract; arbitrary writers do not.
@@ -12419,6 +12432,7 @@ public class Leelaz {
             || !consoleTarget.isCurrentSelection())) return false;
     return hasGtpCapability()
         && !webTrialRejectsGeneratedMove(command)
+        && !rejectsPrisonerBalanceCommand(readerStreamBinding, command)
         && !shouldDropStaleForegroundRestoreCommand()
         && !shouldSuppressNormalCommandForForegroundAnalysis()
         && !shouldDropCommandDuringInitialBoardSynchronizationAtAdmission(command)
@@ -13689,6 +13703,12 @@ public class Leelaz {
     boolean analysisOutputBindingLocked = false;
     boolean physicalWriteCompleted = false;
     if (currentOutputStream != null) {
+      if (rejectsPrisonerBalanceCommand(outputBinding, command)) {
+        queuedCommand.cancelBeforeOutputWrite(
+            new IllegalStateException(ExactSnapshotEngineRestore.PRISONER_BALANCE_DETAIL));
+        finishRejectedCommandBeforeOutputWrite(queuedCommand, pendingHandler);
+        return null;
+      }
       // An unowned console command may have queued before trial entry and waited for a response.
       if (webTrialRejectsGeneratedMove(command)) {
         queuedCommand.cancelBeforeOutputWrite(
@@ -17870,6 +17890,7 @@ public class Leelaz {
   }
 
   public static final class ExactSnapshotRestoreAdmission {
+    boolean requiresAreaScoring;
     private final Leelaz authority;
     private final Leelaz mirror;
     private final ExactSnapshotRestoreOwner owner;
@@ -20480,6 +20501,7 @@ public class Leelaz {
 
   public boolean genmove(String color, boolean inputCommand) {
     if (webTrialOwnsGeneratedMoveEndpoint() || rejectNewExclusiveWorkDuringGtpLease()) return false;
+    if (!supportsCurrentPrisonerBalance(readerStreamBinding)) return false;
     String command =
         (this.isKatago
             ? ("kata-genmove_analyze " + color + " " + getInterval() + addKataTag())
@@ -23574,6 +23596,10 @@ public class Leelaz {
   }
 
   public void ponder(boolean addPlayer, boolean blackToPlay) {
+    if (!supportsCurrentPrisonerBalance(readerStreamBinding)) {
+      notPondering();
+      return;
+    }
     if (!EngineFollowController.permitsForegroundAnalysis(this)) return;
     if (moveFocusCapability() == MoveFocusCapability.PROBING) return;
     if (moveFocusProbeRequestedBinding == currentReaderStreamBinding()
@@ -25041,6 +25067,17 @@ public class Leelaz {
   public KataGoRules currentConfirmedRules() {
     EngineRulesResult result = confirmedSessionRulesResult();
     return result == null ? null : result.observed();
+  }
+
+  private boolean supportsCurrentPrisonerBalance(ReaderStreamBinding binding) {
+    if (binding == null || binding.omittedPrisoners.get() == null) return true;
+    KataGoRules rules = currentConfirmedRules();
+    return rules != null && rules.usesAreaScoring() && !hasPendingRulesWrite();
+  }
+
+  private boolean rejectsPrisonerBalanceCommand(ReaderStreamBinding binding, String command) {
+    return binding != null && binding.omittedPrisoners.get() != null
+        && GtpCommandText.parse(command).evaluatesPosition() && !supportsCurrentPrisonerBalance(binding);
   }
 
   /**

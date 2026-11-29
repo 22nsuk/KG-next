@@ -44,6 +44,55 @@ class ExactSnapshotEngineRestoreContractTest {
   private static final String AUTO_ID_RESPONSE = "__auto-id-response__";
 
   @Test
+  void snapshotRestoreRequiresAreaScoringOnBothReadersWhenPrisonersCannotBeReplayed() throws Exception {
+    try (TestHarness harness = TestHarness.open(true)) {
+      BoardHistoryList history = SGFParser.parseSgf(
+          "(;SZ[3]AP[KG-next]RU[Japanese]AB[ba]AW[aa]KGRP[KG-next/1 20 4 0 -];B[ab])", true);
+      Leelaz local = new Leelaz("");
+      Leelaz ssh = new Leelaz("");
+      ssh.useJavaSSH = true;
+      var localTransport = ExactSnapshotRestoreProtocolFixture.install(
+          local, command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+      var sshTransport = ExactSnapshotRestoreProtocolFixture.install(
+          ssh, command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+      ssh.advertiseCommandsForTest(List.of("set_position"));
+      Lizzie.leelaz = local;
+      Lizzie.leelaz2 = ssh;
+      local.started = ssh.started = true;
+      local.enableAutoSettleMatchRulesForTest();
+      ssh.enableAutoSettleMatchRulesForTest();
+      var japanese = KataGoRules.parse("japanese").orElseThrow();
+      var chinese = KataGoRules.parse("chinese").orElseThrow();
+      assertTrue(local.applyEngineRules(chinese));
+      var frozen = ExactSnapshotEngineRestore.freezeHistoryPosition(history.getEnd(), 0, 6.5);
+      for (boolean known : List.of(false, true)) {
+        if (known) assertTrue(ssh.applyEngineRules(japanese));
+        var prepared = frozen.prepare(local.captureBoardSyncExactSnapshotRestoreAdmission());
+        var failure = assertThrows(ExactSnapshotEngineRestore.Failure.class, prepared::execute);
+        assertTrue(failure.getMessage().contains("prisoner"));
+        assertTrue(ExactSnapshotEngineRestore.isPermanentPositionRestoreFailure(failure));
+        assertTrue(localTransport.commands().isEmpty());
+        assertTrue(sshTransport.commands().isEmpty());
+      }
+      assertTrue(ssh.applyEngineRules(chinese));
+      frozen.prepare(local.captureBoardSyncExactSnapshotRestoreAdmission()).execute();
+      assertTrue(localTransport.commands().stream().anyMatch(c -> c.startsWith("loadsgf ")));
+      assertTrue(sshTransport.commands().contains("komi 6.5"));
+      assertTrue(sshTransport.commands().contains("play B A2"));
+      assertTrue(local.applyEngineRules(japanese));
+      local.ponder();
+      assertFalse(local.isPondering());
+      assertFalse(local.genmove("W", true));
+      assertFalse(local.isThinking);
+      local.sendCommand("final_score");
+      assertFalse(localTransport.commands().contains("final_score"));
+      local.sendCommand("clear_board");
+      local.sendCommand("final_score");
+      assertTrue(localTransport.commands().contains("final_score"));
+    }
+  }
+
+  @Test
   void retainedCaptureBlocksRestoreUntilAnIndependentSetup() throws Exception {
     try (TestHarness harness = TestHarness.open(false)) {
       BoardHistoryList history = SGFParser.parseSgf(
@@ -60,6 +109,9 @@ class ExactSnapshotEngineRestoreContractTest {
           ExactSnapshotRestoreProtocolFixture.install(
               engine, command -> ExactSnapshotRestoreProtocolFixture.Response.success());
       engine.advertiseCommandsForTest(List.of("set_position"));
+      engine.started = true;
+      engine.enableAutoSettleMatchRulesForTest();
+      assertTrue(engine.applyEngineRules(KataGoRules.parse("chinese").orElseThrow()));
       for (BoardHistoryNode target : List.of(retained, later)) {
         ExactSnapshotEngineRestore.PreparedRestore prepared = ExactSnapshotEngineRestore.prepare(
             engine.captureBoardSyncExactSnapshotRestoreAdmission(), target).orElseThrow();

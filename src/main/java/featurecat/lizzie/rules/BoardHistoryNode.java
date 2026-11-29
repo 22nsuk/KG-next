@@ -1063,6 +1063,8 @@ public class BoardHistoryNode {
     var properties = data.getProperties();
     return (data.blackToPlay ? "B" : "W").equalsIgnoreCase(data.getProperty("PL"))
         && data.blackToPlay == parent.blackToPlayAfterHistory()
+        && data.blackCaptures == parent.data.blackCaptures
+        && data.whiteCaptures == parent.data.whiteCaptures
         && !properties.containsKey("AB") && !properties.containsKey("AW")
         && !properties.containsKey("AE")
         && data.stones != null && Arrays.equals(data.stones, parent.data.stones);
@@ -1103,6 +1105,7 @@ public class BoardHistoryNode {
       if (!node.requiresEngineSnapshot()) continue;
       BoardData position = node.getData();
       if (node.previous().isEmpty() && !node.hasRemovedStone() && position.moveNumber == 0
+          && !position.hasUnequalCaptures()
           && position.lastMove.isEmpty() && position.blackToPlay
           && Arrays.stream(position.stones).allMatch(Stone::isEmpty)) {
         return null;

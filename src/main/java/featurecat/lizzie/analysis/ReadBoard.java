@@ -4224,11 +4224,12 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
             Leelaz.ExactSnapshotRestoreOwner.READ_BOARD_GMA,
             reservation,
             engine.resolveLoadSgfMirrorEngine());
+    if (restoreNode.getData().hasUnequalCaptures()) {
+      // Even an ordinary game with no setup anchor must replay the moves that earned its prisoners.
+      return ExactSnapshotEngineRestore.prepareCurrentHistoryPosition(admission, restoreNode);
+    }
     return ExactSnapshotEngineRestore.prepare(admission, restoreNode)
-        .orElseGet(
-            () ->
-                ExactSnapshotEngineRestore.prepareCurrentPosition(
-                    admission, restoreNode.getData()));
+        .orElseGet(() -> ExactSnapshotEngineRestore.prepareCurrentPosition(admission, restoreNode.getData()));
   }
 
   /**
@@ -4536,7 +4537,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
         case ADMISSION_STALE -> ReadBoardGmaSession.FailureCategory.ADMISSION_STALE;
         case UNSUPPORTED_REMOTE_POSITION ->
             ReadBoardGmaSession.FailureCategory.UNSUPPORTED_REMOTE_POSITION;
-        case SNAPSHOT_PREPARATION -> ReadBoardGmaSession.FailureCategory.SNAPSHOT_PREPARATION;
+        case SNAPSHOT_PREPARATION, REQUIRES_AREA_SCORING -> ReadBoardGmaSession.FailureCategory.SNAPSHOT_PREPARATION;
         case SEND_FAILED -> ReadBoardGmaSession.FailureCategory.SEND_FAILED;
         case GTP_ERROR -> ReadBoardGmaSession.FailureCategory.GTP_ERROR;
         case TIMEOUT -> ReadBoardGmaSession.FailureCategory.TIMEOUT;
