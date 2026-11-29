@@ -3697,31 +3697,28 @@ public class Board {
         skipSuccessfulDisposition = true;
         return false;
       }
-      CompletableFuture<Void> confirmed = new CompletableFuture<>();
-      positionRestore.confirm(
-          () -> {
-            if (rootRestore) {
-              primaryEngine.width = boardWidth;
-              primaryEngine.height = boardHeight;
-              if (capturedMirror != null) {
-                capturedMirror.width = boardWidth;
-                capturedMirror.height = boardHeight;
-              }
-            }
-            confirmed.complete(null);
-          },
-          detail -> confirmed.completeExceptionally(new IllegalStateException(detail)));
-      confirmed.join();
+      return !positionRestore.confirmAndPublish(this::publishConfirmedPosition);
+    }
+
+    private boolean publishConfirmedPosition() {
+      if (rootRestore) {
+        primaryEngine.width = boardWidth;
+        primaryEngine.height = boardHeight;
+        if (capturedMirror != null) {
+          capturedMirror.width = boardWidth;
+          capturedMirror.height = boardHeight;
+        }
+      }
       if (alignment != null) {
         synchronized (owner) {
           if (owner.pendingAlignment != alignment || !capturedPrimaryIsCurrent()
               || owner.captureHistoryNavigationMirrorEngine(primaryEngine) != capturedMirror) {
-            return true;
+            return false;
           }
           owner.pendingAlignment = null;
         }
       }
-      return false;
+      return true;
     }
 
     private void applySuccessfulDisposition() {

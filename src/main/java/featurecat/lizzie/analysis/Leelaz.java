@@ -22394,6 +22394,27 @@ public class Leelaz {
     }
 
     public void confirm(Runnable onSuccess, Consumer<String> onFailure) {
+      startConfirmation(() -> finishConfirmation(onSuccess), onFailure);
+    }
+
+    /** Publish the acknowledged board on the restore worker before waking lifecycle waiters. */
+    public boolean confirmAndPublish(java.util.function.BooleanSupplier publish) {
+      CompletableFuture<Void> acknowledged = new CompletableFuture<>();
+      startConfirmation(
+          () -> acknowledged.complete(null),
+          detail -> acknowledged.completeExceptionally(new IllegalStateException(detail)));
+      acknowledged.join();
+      try {
+        return publish.getAsBoolean();
+      } catch (RuntimeException | Error failure) {
+        failLineages();
+        throw failure;
+      } finally {
+        finishConfirmation(null);
+      }
+    }
+
+    private void startConfirmation(Runnable onConfirmed, Consumer<String> onFailure) {
       if (!executed.get()) {
         throw new IllegalStateException("Position restore has not been executed");
       }
@@ -22405,7 +22426,7 @@ public class Leelaz {
               authority,
               mirror,
               false,
-              () -> finishConfirmation(onSuccess),
+              onConfirmed,
               detail -> {
                 failLineages();
                 if (onFailure != null) onFailure.accept(detail);
