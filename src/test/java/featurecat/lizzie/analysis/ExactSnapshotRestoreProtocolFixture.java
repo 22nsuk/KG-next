@@ -16,8 +16,13 @@ public final class ExactSnapshotRestoreProtocolFixture {
   private ExactSnapshotRestoreProtocolFixture() {}
 
   public static Transport install(Leelaz engine, CommandBehavior behavior) {
+    return install(engine, false, behavior);
+  }
+
+  static Transport install(Leelaz engine, boolean freshReader, CommandBehavior behavior) {
     Transport transport = new Transport(engine, behavior, false);
-    engine.installCommandOutputForTest(transport);
+    if (freshReader) engine.installFreshCommandOutputForTest(transport);
+    else engine.installCommandOutputForTest(transport);
     return transport;
   }
 
