@@ -118,21 +118,28 @@ public class Board {
   private MovelistRefresh movelistRefresh;
   private volatile long lastMoveNavigationAt = 0L;
   private volatile long contextRevision = 0L;
-  private volatile BoardHistoryList pendingEngineAlignmentHistory;
+
+  // File load, rules and startup owners must confirm their own contracts. A history step may
+  // supersede another navigation restore, but cannot take over one of those external restores.
+  private record PendingAlignment(
+      BoardHistoryList history, boolean navigationOwned, BoardHistoryNode rejectedAnchor) {}
+
+  private volatile PendingAlignment pendingAlignment;
 
   /** GUI adoption leaves navigation local until an acknowledged restore reaches this history. */
   public synchronized void requireEngineAlignment() {
-    pendingEngineAlignmentHistory = history;
+    pendingAlignment = new PendingAlignment(history, false, null);
     advanceContextRevision();
   }
 
   public synchronized boolean isEngineAlignmentPending() {
-    return pendingEngineAlignmentHistory != null && pendingEngineAlignmentHistory == history;
+    return isEngineAlignmentPendingForHistory(history);
   }
 
   /** Nonblocking snapshot for analysis admission, which may already hold history/endpoint locks. */
   public boolean isEngineAlignmentPendingForHistory(BoardHistoryList expected) {
-    return expected != null && pendingEngineAlignmentHistory == expected;
+    PendingAlignment pending = pendingAlignment;
+    return expected != null && pending != null && pending.history() == expected;
   }
 
   /** Called only by a restore owner after its captured engine set has confirmed the position. */
@@ -142,7 +149,7 @@ public class Board {
         && history.getStart() == root
         && history.getCurrentHistoryNode() == node
         && contextRevision == revision) {
-      pendingEngineAlignmentHistory = null;
+      pendingAlignment = null;
     }
   }
 
@@ -165,7 +172,7 @@ public class Board {
   public static final class ClearStateSnapshot {
     private final Board owner;
     private final BoardHistoryList history;
-    private final BoardHistoryList pendingEngineAlignmentHistory;
+    private final PendingAlignment pendingAlignment;
     private final int boardWidth;
     private final int boardHeight;
     private final Zobrist.TableSnapshot zobristTables;
@@ -194,7 +201,7 @@ public class Board {
     private ClearStateSnapshot(Board board) {
       owner = board;
       history = board.history;
-      pendingEngineAlignmentHistory = board.pendingEngineAlignmentHistory;
+      pendingAlignment = board.pendingAlignment;
       boardWidth = Board.boardWidth;
       boardHeight = Board.boardHeight;
       zobristTables = Zobrist.captureTables();
@@ -242,7 +249,7 @@ public class Board {
     forceRefresh2 = false;
     hasBigBranch = false;
     history = new BoardHistoryList(BoardData.empty(boardWidth, boardHeight));
-    pendingEngineAlignmentHistory = null;
+    pendingAlignment = null;
     setupMode = false;
     if (isEngineGame) {
       Lizzie.board
@@ -2545,7 +2552,7 @@ public class Board {
       boolean previousBlackToPlay = history.isBlacksTurn();
       // Reuse later pass variations without replacing their comments or analysis.
       if (!newBranch && !dummy
-          && history.nextByMoveIdentity(newState, shouldForwardHistoryNavigationToPrimaryEngine()).isPresent()) {
+          && history.nextByMoveIdentity(newState).isPresent()) {
         // Preserve addOrGoto's clock reset using the turn before history advanced.
         if ((Lizzie.frame.isPlayingAgainstLeelaz || Lizzie.frame.isAnaPlayingAgainstLeelaz)
             && Lizzie.frame.playerIsBlack == previousBlackToPlay)
@@ -2789,7 +2796,7 @@ public class Board {
       }
       if (!newBranch && Lizzie.frame.blackorwhite == 0
           && history.mainlineReplays(newState)) {
-        if (isCollectingReadBoardSync()) history.nextVariationWithoutEngineSync(0);
+        if (isCollectingReadBoardSync()) history.nextVariation(0);
         else history.next();
         updateIsBest();
         if (Lizzie.config.playSound) Utils.playVoiceFile();
@@ -2849,7 +2856,7 @@ public class Board {
       boolean previousBlackToPlay = getData().blackToPlay;
       boolean usedExistingVariation =
           !newBranch && !forSync
-              && history.nextByMoveIdentity(newState, shouldForwardHistoryNavigationToPrimaryEngine()).isPresent();
+              && history.nextByMoveIdentity(newState).isPresent();
       if (!usedExistingVariation) {
         if (atLiveRecordEnd && history.getCurrentHistoryNode().numberOfChildren() == 0) {
           // Reserve the main line for the next remote move without playing a pass on the engine.
@@ -2907,7 +2914,14 @@ public class Board {
   }
 
   private boolean canForwardRecordedMove() {
-    if (Lizzie.leelaz == null || isEngineAlignmentPending()) return false;
+    if (Lizzie.leelaz == null) return false;
+    if (isEngineAlignmentPending()) {
+      if (!engineGamePlaying() && !Lizzie.leelaz.isInputCommand
+          && shouldRestoreAfterNavigation(false)) {
+        runHistoryNavigationRestore(prepareHistoryNavigationRestore(false));
+      }
+      return false;
+    }
     BoardHistoryNode node = history.getCurrentHistoryNode();
     if (engineGamePlaying() || !node.requiresEngineSnapshot()) return true;
     if (shouldForwardHistoryNavigationToPrimaryEngine() && !isEngineFollowTrialActive()
@@ -3614,6 +3628,7 @@ public class Board {
     private final Runnable discard;
     private final Runnable successfulDisposition;
     private boolean skipSuccessfulDisposition;
+    private PendingAlignment alignment;
 
     private HistoryNavigationRestore(
         Board owner,
@@ -3640,6 +3655,14 @@ public class Board {
       this.restore = restore;
       this.discard = discard;
       this.successfulDisposition = successfulDisposition;
+    }
+
+    private HistoryNavigationRestore ownNavigationAlignment() {
+      if (!owner.isEngineAlignmentPending() || owner.navigationOwnsAlignment()) {
+        alignment = new PendingAlignment(owner.history, true, null);
+        owner.pendingAlignment = alignment;
+      }
+      return this;
     }
 
     private boolean capturedPrimaryIsCurrent() {
@@ -3689,6 +3712,15 @@ public class Board {
           },
           detail -> confirmed.completeExceptionally(new IllegalStateException(detail)));
       confirmed.join();
+      if (alignment != null) {
+        synchronized (owner) {
+          if (owner.pendingAlignment != alignment || !capturedPrimaryIsCurrent()
+              || owner.captureHistoryNavigationMirrorEngine(primaryEngine) != capturedMirror) {
+            return true;
+          }
+          owner.pendingAlignment = null;
+        }
+      }
       return false;
     }
 
@@ -4044,12 +4076,30 @@ public class Board {
         && isPrimaryEngineReady();
   }
 
+  private boolean navigationOwnsAlignment() {
+    PendingAlignment pending = pendingAlignment;
+    return pending != null && pending.history() == history && pending.navigationOwned();
+  }
+
+  private boolean shouldRestoreAfterNavigation(boolean crossedSnapshot) {
+    if (!navigationOwnsAlignment()) {
+      return crossedSnapshot && shouldForwardHistoryNavigationToPrimaryEngine();
+    }
+    return !isCollectingReadBoardSync() && !isLoadingFile && isPrimaryEngineReady()
+        && !isEngineFollowTrialActive()
+        && (pendingAlignment.rejectedAnchor() == null
+            || pendingAlignment.rejectedAnchor()
+                != history.getCurrentHistoryNode().findEngineSnapshotAnchor());
+  }
+
   private Optional<ExactSnapshotEngineRestore.PreparedRestore> prepareEngineHistoryRestore(
       Leelaz.ExactSnapshotRestoreAdmission admission, BoardHistoryNode target) {
     var prepared = ExactSnapshotEngineRestore.prepare(admission, target);
     if (target == history.getCurrentHistoryNode()
-        && prepared.isPresent() && prepared.get().hasUnsupportedSetup()) {
-      requireEngineAlignment();
+        && prepared.isPresent() && prepared.get().hasUnsupportedSetup()
+        && (!isEngineAlignmentPending() || navigationOwnsAlignment())) {
+      pendingAlignment = new PendingAlignment(history, true, target.findEngineSnapshotAnchor());
+      advanceContextRevision();
     }
     return prepared;
   }
@@ -4079,37 +4129,20 @@ public class Board {
         engine.captureHistoryNavigationExactSnapshotRestoreAdmission(mirrorEngine);
     Optional<ExactSnapshotEngineRestore.PreparedRestore> preparedRestore =
         prepareEngineHistoryRestore(admission, targetNode);
-    if (stepIn) {
-      ExactSnapshotEngineRestore.PreparedRestore exactRestore = preparedRestore.orElseThrow();
-      return new HistoryNavigationRestore(
-          this,
-          engine,
-          mirrorEngine,
-          engine.capturePositionRestore(mirrorEngine),
-          false,
+    if (preparedRestore.isPresent()) {
+      ExactSnapshotEngineRestore.PreparedRestore exact = preparedRestore.get();
+      HistoryNavigationRestore restore = new HistoryNavigationRestore(
+          this, engine, mirrorEngine, engine.capturePositionRestore(mirrorEngine), false,
           primaryEngineGeneration,
           () -> {
-            if (!Lizzie.runIfPrimaryEngine(engine, primaryEngineGeneration, engine::notPondering)) {
-              exactRestore.discard();
+            if (stepIn && !Lizzie.runIfPrimaryEngine(engine, primaryEngineGeneration, engine::notPondering)) {
+              exact.discard();
               return;
             }
-            exactRestore.execute();
+            exact.execute();
           },
-          exactRestore::discard,
-          successfulDisposition);
-    }
-    if (preparedRestore.isPresent()) {
-      ExactSnapshotEngineRestore.PreparedRestore exactRestore = preparedRestore.get();
-      return new HistoryNavigationRestore(
-          this,
-          engine,
-          mirrorEngine,
-          engine.capturePositionRestore(mirrorEngine),
-          false,
-          primaryEngineGeneration,
-          exactRestore::execute,
-          exactRestore::discard,
-          successfulDisposition);
+          exact::discard, successfulDisposition);
+      return exact.hasUnsupportedSetup() ? restore : restore.ownNavigationAlignment();
     }
     List<String> fallbackCommands = captureRootRestoreCommands(engine, mirrorEngine, getMoveList());
     return new HistoryNavigationRestore(
@@ -4123,7 +4156,7 @@ public class Board {
             restoreEnginePositionFromRoot(
                 engine, mirrorEngine, fallbackCommands, primaryEngineGeneration),
         () -> {},
-        successfulDisposition);
+        successfulDisposition).ownNavigationAlignment();
   }
 
   /** Goes to the next coordinate, thread safe */
@@ -4167,50 +4200,18 @@ public class Board {
       }
       if (expectedChild == null) {
         if (!shouldForwardHistoryNavigationToPrimaryEngine())
-          history.nextVariationWithoutEngineSync(0);
+          history.nextVariation(0);
         else history.next();
       } else {
-        history.nextVariationWithoutEngineSync(childIndex);
+        history.nextVariation(childIndex);
       }
       if (Lizzie.config.playSound) Utils.playVoiceFile(history.getCurrentHistoryNode());
       advanceContextRevision();
-      boolean needSync = history.getCurrentHistoryNode().requiresEngineSnapshot();
-      if (!needSync && shouldForwardHistoryNavigationToPrimaryEngine() && data.get().isMoveNode()) {
-        int[] lastMove = data.get().lastMove.get();
-        String name = convertCoordinatesToName(lastMove[0], lastMove[1]);
-        submitOrdinaryEngineForwarding(
-            Lizzie.leelaz,
-            () -> {
-              Lizzie.leelaz.playMove(data.get().lastMoveColor, name, true, data.get().blackToPlay);
-              return true;
-            });
-      } else if (!needSync
-          && shouldForwardHistoryNavigationToPrimaryEngine()
-          && isKnownPass(data.get())) {
-        submitOrdinaryEngineForwarding(
-            Lizzie.leelaz,
-            () -> {
-              Lizzie.leelaz.playMove(
-                  data.get().lastMoveColor, "pass", true, data.get().blackToPlay);
-              return true;
-            });
-      }
-      if (!needSync && shouldForwardHistoryNavigationToPrimaryEngine()) {
-        history.getCurrentHistoryNode().placeExtraStones();
-      }
-      HistoryNavigationRestore engineRestore = null;
-      RuntimeException restorePreparationFailure = null;
-      if (needSync && shouldForwardHistoryNavigationToPrimaryEngine()) {
-        try {
-          engineRestore = prepareHistoryNavigationRestore(true);
-        } catch (RuntimeException failure) {
-          restorePreparationFailure = failure;
-        }
-      }
+      HistoryNavigationMutation mutation = forwardSelectedHistoryNode(true);
       updateIsBest();
       notifyReadBoardLocalHistoryNavigation();
       clearPressStoneInfo(null);
-      return HistoryNavigationMutation.moved(engineRestore, restorePreparationFailure);
+      return mutation;
     }
   }
 
@@ -4261,10 +4262,19 @@ public class Board {
   }
 
   private void finishDirectHistoryNavigation(HistoryNavigationMutation mutation) {
+    if (!mutation.needsEngineRestore() && mutation.restorePreparationFailure == null) return;
     runPositionRestore(
         () -> {
           if (!mutation.restoreEngine()) mutation.applySuccessfulRestoreDisposition();
         });
+  }
+
+  private void runHistoryNavigationRestore(HistoryNavigationRestore restore) {
+    if (restore != null) {
+      runPositionRestore(() -> {
+        if (!restore.execute()) restore.applySuccessfulDisposition();
+      });
+    }
   }
 
   private void runPositionRestore(Runnable restore) {
@@ -4308,11 +4318,11 @@ public class Board {
               },
               exact::discard,
               resumePonder ? engine::ponder : null);
+      if (node == history.getCurrentHistoryNode() && !exact.hasUnsupportedSetup()) {
+        restore.ownNavigationAlignment();
+      }
     }
-    runPositionRestore(
-        () -> {
-          if (!restore.execute()) restore.applySuccessfulDisposition();
-        });
+    runHistoryNavigationRestore(restore);
   }
 
   private void restoreEnginePosition(
@@ -4361,10 +4371,7 @@ public class Board {
               discard,
               disposition);
     }
-    runPositionRestore(
-        () -> {
-          if (!restore.execute()) restore.applySuccessfulDisposition();
-        });
+    runHistoryNavigationRestore(restore);
   }
 
   private void replayMovesToEngine(Leelaz engine, ArrayList<Movelist> moves) {
@@ -4515,45 +4522,56 @@ public class Board {
     return moved;
   }
 
+  /** The cursor is local. Only the selected node determines what can be sent to the engine. */
+  private HistoryNavigationMutation forwardSelectedHistoryNode(boolean specifyNextPlayer) {
+    BoardHistoryNode node = history.getCurrentHistoryNode();
+    boolean crossedSnapshot = node.requiresEngineSnapshot();
+    if (crossedSnapshot || isEngineAlignmentPending()) {
+      return restoreAfterHistoryStep(crossedSnapshot, true);
+    }
+    BoardData data = node.getData();
+    if (isHistoryAction(data) && shouldForwardHistoryNavigationToPrimaryEngine()) {
+      String coordinate;
+      if (data.isMoveNode()) {
+        int[] point = data.lastMove.orElseThrow();
+        coordinate = convertCoordinatesToName(point[0], point[1]);
+      } else {
+        coordinate = "pass";
+      }
+      submitOrdinaryEngineForwarding(Lizzie.leelaz, () -> {
+        if (specifyNextPlayer) {
+          Lizzie.leelaz.playMove(data.lastMoveColor, coordinate, true, data.blackToPlay);
+        } else {
+          feedEngineForMainlineMove(data.lastMoveColor, coordinate);
+        }
+        return true;
+      });
+    }
+    return HistoryNavigationMutation.moved(null, null);
+  }
+
+  private HistoryNavigationMutation restoreAfterHistoryStep(boolean crossedSnapshot, boolean stepIn) {
+    try {
+      HistoryNavigationRestore restore = shouldRestoreAfterNavigation(crossedSnapshot)
+          ? prepareHistoryNavigationRestore(stepIn) : null;
+      return HistoryNavigationMutation.moved(restore, null);
+    } catch (RuntimeException failure) {
+      return HistoryNavigationMutation.moved(null, failure);
+    }
+  }
+
   /** Goes to the next variation, thread safe */
   public boolean nextVariation(int idx) {
     synchronized (this) {
       modifyStart();
       updateWinrate();
-      // Don't update winrate here as this is usually called when jumping between
-      // variations
-      if ((!shouldForwardHistoryNavigationToPrimaryEngine()
-              ? history.nextVariationWithoutEngineSync(idx)
-              : history.nextVariation(idx))
-          .isPresent()) {
+      if (history.nextVariation(idx).isPresent()) {
         advanceContextRevision();
-        // Update leelaz board position, before updating to next node
         updateIsBest();
         notifyReadBoardLocalHistoryNavigation();
-        BoardData currentData = history.getData();
-        boolean forward = shouldForwardHistoryNavigationToPrimaryEngine();
-        if (forward && history.getCurrentHistoryNode().requiresEngineSnapshot()) {
-          history.getCurrentHistoryNode().clearAndSyncBoard(true);
-        } else if (forward && currentData.isMoveNode()) {
-          int[] lastMove = currentData.lastMove.get();
-          String name = convertCoordinatesToName(lastMove[0], lastMove[1]);
-          submitOrdinaryEngineForwarding(
-              Lizzie.leelaz,
-              () -> {
-                feedEngineForMainlineMove(currentData.lastMoveColor, name);
-                return true;
-              });
-        } else if (forward && isKnownPass(currentData)) {
-          submitOrdinaryEngineForwarding(
-              Lizzie.leelaz,
-              () -> {
-                feedEngineForMainlineMove(currentData.lastMoveColor, "pass");
-                return true;
-              });
-        }
+        finishDirectHistoryNavigation(forwardSelectedHistoryNode(false));
         modifyEnd();
         Lizzie.frame.refresh();
-        // Lizzie.board.modifyEnd(false);
         return true;
       }
       modifyEnd();
@@ -4652,7 +4670,8 @@ public class Board {
    * @return void
    */
   public void moveToAnyPosition(BoardHistoryNode targetNode) {
-    if (isCollectingReadBoardSync() || isEngineAlignmentPending() || isLoadingFile) {
+    if (isCollectingReadBoardSync() || isLoadingFile
+        || (isEngineAlignmentPending() && !navigationOwnsAlignment())) {
       synchronized (this) {
         if (history.getCurrentHistoryNode() == targetNode) return;
         if (Lizzie.leelaz != null) updateWinrate();
@@ -4768,9 +4787,9 @@ public class Board {
             lastSyncNavigation != null
                 && (!lastSyncNavigation.isDone() || lastSyncNavigation.isCompletedExceptionally());
         lastSyncNavigation = syncConfirmation;
-        if (!shouldForwardHistoryNavigationToPrimaryEngine()) {
+        if (!shouldForwardHistoryNavigationToPrimaryEngine() && !shouldRestoreAfterNavigation(false)) {
           restore = null;
-        } else if (fullRestore
+        } else if (fullRestore || navigationOwnsAlignment()
             || predecessorUnconfirmed
             || sourceNode == targetNode
             || crossesSnapshotBoundary(sourceNode, sourceDepth - depth)
@@ -4840,7 +4859,7 @@ public class Board {
       return;
     }
 
-    if (crossesSnapshotBoundary(sourceNode, sourceDepth - depth)
+    if (navigationOwnsAlignment() || crossesSnapshotBoundary(sourceNode, sourceDepth - depth)
         || crossesSnapshotBoundary(targetNode, targetDepth - depth)) {
       HistoryNavigationRestore restore;
       synchronized (this) {
@@ -4851,19 +4870,14 @@ public class Board {
         history.setHead(targetNode);
         advanceContextRevision();
         restore =
-            shouldForwardHistoryNavigationToPrimaryEngine()
+            shouldRestoreAfterNavigation(true)
                 ? prepareHistoryNavigationRestore(false)
                 : null;
         updateIsBest();
         notifyReadBoardLocalHistoryNavigation();
         clearPressStoneInfo(null);
       }
-      if (restore != null) {
-        runPositionRestore(
-            () -> {
-              if (!restore.execute()) restore.applySuccessfulDisposition();
-            });
-      }
+      runHistoryNavigationRestore(restore);
       modifyEnd();
       if (Lizzie.frame != null) Lizzie.frame.refresh();
       return;
@@ -5179,7 +5193,7 @@ public class Board {
       boardHeight = snapshot.boardHeight;
       Zobrist.restoreTables(snapshot.zobristTables);
       history = snapshot.history;
-      pendingEngineAlignmentHistory = snapshot.pendingEngineAlignmentHistory;
+      pendingAlignment = snapshot.pendingAlignment;
       analysisMode = snapshot.analysisMode;
       setupMode = snapshot.setupMode;
       forceRefresh = snapshot.forceRefresh;
@@ -5719,22 +5733,11 @@ public class Board {
         }
         else modifyEnd();
       }
-      if (!needSync && shouldForwardHistoryNavigationToPrimaryEngine()) {
-        previousCurrentNode.undoExtraStones();
-      }
-      HistoryNavigationRestore engineRestore = null;
-      RuntimeException restorePreparationFailure = null;
-      if (needSync && shouldForwardHistoryNavigationToPrimaryEngine()) {
-        try {
-          engineRestore = prepareHistoryNavigationRestore(false);
-        } catch (RuntimeException failure) {
-          restorePreparationFailure = failure;
-        }
-      }
+      HistoryNavigationMutation mutation = restoreAfterHistoryStep(needSync, false);
       notifyReadBoardLocalHistoryNavigation();
       updateMovelistNext(Lizzie.board.getHistory().getCurrentHistoryNode());
       clearPressStoneInfo(null);
-      return HistoryNavigationMutation.moved(engineRestore, restorePreparationFailure);
+      return mutation;
     }
   }
 

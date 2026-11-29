@@ -57,8 +57,8 @@ class SGFParserSoundStateTest {
     assertTrue(SGFParser.loadFromString(
         "(;SZ[5]C[original];B[aa](;W[bb]C[main])(;W[cc]C[variation]))", false));
     BoardHistoryList history = env.board().getHistory();
-    history.nextVariationWithoutEngineSync(0);
-    history.nextVariationWithoutEngineSync(1);
+    history.nextVariation(0);
+    history.nextVariation(1);
     BoardHistoryNode selected = history.getCurrentHistoryNode();
     String originalSgf = SGFParser.saveToString(false);
     Lizzie.config.playSound = playSound;

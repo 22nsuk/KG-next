@@ -32,8 +32,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Predicate;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -3095,8 +3097,9 @@ class PositionConfirmedRollbackTest {
     }
   }
 
-  @Test
-  void enteringAnUnreplayableMoveAfterAnAlignedRootEditKeepsLaterPlayLocal() throws Exception {
+  @ParameterizedTest
+  @ValueSource(strings = {"back", "jump", "readboard", "superseded"})
+  void navigationRecoversOnlyAfterConfirmingAReplayableTarget(String route) throws Exception {
     var previousGraph = LizzieFrame.winrateGraph;
     BoardRenderer previousRenderer = LizzieFrame.boardRenderer;
     try (Harness harness = Harness.open()) {
@@ -3104,11 +3107,14 @@ class PositionConfirmedRollbackTest {
       LizzieFrame.boardRenderer = new SilentBoardRenderer();
       harness.frame.readBoard = null;
       BoardHistoryList history = SGFParser.parseSgf(
-          "(;SZ[5]AP[KG-next]KGCM[1]AW[aa][ba];B[ab]KGNC[1])", true);
+          "(;SZ[5]AP[KG-next]KGCM[1]AW[aa][ba](;B[ab]KGNC[1])(;B[ee]))", true);
       history.setHead(history.getStart());
       harness.board.setHistory(history);
       harness.engine.commandLists.add("loadsgf");
-      var output = installPositionTransport(harness.engine, SnapshotTrackingLeelaz.create(), "");
+      var enginePosition = SnapshotTrackingLeelaz.create();
+      var holdFence = new AtomicBoolean();
+      var output = installPositionTransport(harness.engine, enginePosition,
+          command -> command.equals("name") && holdFence.compareAndSet(true, false));
       javax.swing.SwingUtilities.invokeAndWait(
           () -> harness.board.editMove(new int[] {1, 0}, true, false));
       awaitHistoryRestoreCompletion(harness.board);
@@ -3123,6 +3129,86 @@ class PositionConfirmedRollbackTest {
       assertEquals(3, harness.board.getData().moveNumber);
       assertEquals(0, payloadCount(output, "play"));
       assertEquals(0, payloadCount(output, "kata-analyze"));
+      BoardHistoryNode root = harness.board.getHistory().getStart();
+      BoardHistoryNode sibling = root.getVariation(1).orElseThrow();
+      int previousFences = payloadCount(output, "name");
+      holdFence.set(true);
+      AsyncAction recovery = AsyncAction.start(() -> {
+        switch (route) {
+          case "back", "superseded" -> {
+            while (harness.board.getData().moveNumber > 0) {
+              assertTrue(harness.board.previousMove(false));
+            }
+          }
+          case "jump" -> harness.board.moveToAnyPosition(sibling);
+          case "readboard" -> harness.board.applyReadBoardSync(
+              () -> harness.board.moveToAnyPosition(sibling), () -> true).join();
+          default -> throw new AssertionError(route);
+        }
+      });
+      String fence = awaitRawCommand(output, "name", previousFences);
+      try {
+        assertTrue(harness.board.isEngineAlignmentPending());
+        harness.engine.ponder();
+        assertEquals(0, payloadCount(output, "kata-analyze"));
+        if (route.equals("superseded")) harness.board.requireEngineAlignment();
+      } finally {
+        acknowledge(harness.engine, fence);
+      }
+      recovery.awaitSuccess();
+      assertEquals(2, payloadCount(output, "loadsgf"));
+      assertPosition(enginePosition, harness.board.getData(), 5, 5);
+      assertEquals(route.equals("superseded"), harness.board.isEngineAlignmentPending());
+      if (!route.equals("superseded")) {
+        harness.engine.ponder();
+        awaitRawCommand(output, "kata-analyze", 0);
+      }
+    } finally {
+      LizzieFrame.winrateGraph = previousGraph;
+      LizzieFrame.boardRenderer = previousRenderer;
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void selectingSetupVariationWhilePonderingDoesNotPlaySetupStones(boolean supported)
+      throws Exception {
+    var previousGraph = LizzieFrame.winrateGraph;
+    BoardRenderer previousRenderer = LizzieFrame.boardRenderer;
+    try (Harness harness = Harness.open()) {
+      LizzieFrame.winrateGraph = allocate(featurecat.lizzie.gui.WinrateGraph.class);
+      LizzieFrame.boardRenderer = new SilentBoardRenderer();
+      harness.frame.readBoard = null;
+      BoardHistoryList history = SGFParser.parseSgf(
+          "(;SZ[5]PL[B]AW[aa][ba](;B[dd])(;AB[" + (supported ? "ee" : "ab") + "];W[dd]))", true);
+      history.setHead(history.getStart());
+      harness.board.setHistory(history);
+      harness.engine.commandLists.add("loadsgf");
+      var enginePosition = SnapshotTrackingLeelaz.create();
+      var output = installPositionTransport(harness.engine, enginePosition, "");
+      javax.swing.SwingUtilities.invokeAndWait(
+          () -> harness.board.editMove(new int[] {1, 0}, true, false));
+      awaitHistoryRestoreCompletion(harness.board);
+      Lizzie.config.isAutoAna = true;
+      harness.engine.ponder();
+      awaitRawCommand(output, "kata-analyze", 0);
+      javax.swing.SwingUtilities.invokeAndWait(() -> {
+        synchronized (harness.board) {
+          assertTrue(harness.board.nextVariation(1));
+          assertTrue(harness.board.isEngineAlignmentPending());
+          // A second user action arrives before the first restore can run.
+          if (supported) assertTrue(harness.board.nextMove(false));
+        }
+      });
+      assertEquals(Stone.WHITE, harness.board.getData().stones[Board.getIndex(0, 0)]);
+      if (supported) {
+        awaitHistoryRestoreCompletion(harness.board);
+        assertPosition(enginePosition, harness.board.getData(), 5, 5);
+        assertEquals(0, payloadCount(output, "play B E1"));
+      } else {
+        assertEquals(0, payloadCount(output, "play B A4"));
+        assertEquals(1, payloadCount(output, "kata-analyze"));
+      }
     } finally {
       LizzieFrame.winrateGraph = previousGraph;
       LizzieFrame.boardRenderer = previousRenderer;
@@ -3168,6 +3254,11 @@ class PositionConfirmedRollbackTest {
 
   private static ExactSnapshotRestoreProtocolFixture.Transport installPositionTransport(
       Leelaz engine, SnapshotTrackingLeelaz enginePosition, String heldCommand) {
+    return installPositionTransport(engine, enginePosition, heldCommand::equals);
+  }
+
+  private static ExactSnapshotRestoreProtocolFixture.Transport installPositionTransport(
+      Leelaz engine, SnapshotTrackingLeelaz enginePosition, Predicate<String> hold) {
     return ExactSnapshotRestoreProtocolFixture.install(
         engine,
         command -> {
@@ -3176,7 +3267,7 @@ class PositionConfirmedRollbackTest {
           } else {
             enginePosition.sendCommand(command);
           }
-          return command.equals(heldCommand)
+          return hold.test(command)
               ? null
               : ExactSnapshotRestoreProtocolFixture.Response.success();
         });

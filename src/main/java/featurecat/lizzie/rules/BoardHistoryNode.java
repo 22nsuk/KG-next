@@ -142,22 +142,6 @@ public class BoardHistoryNode {
     }
   }
 
-  public synchronized void undoExtraStones() {
-    if (extraStones == null || Lizzie.board.isLoadingFile) return;
-    for (ExtraStones stone : extraStones) {
-      Lizzie.leelaz.undo(true, Lizzie.board.getHistory().getPrevious().get().blackToPlay);
-    }
-  }
-
-  public void placeExtraStones() {
-    if (extraStones == null || Lizzie.board.isLoadingFile) return;
-    for (ExtraStones stone : extraStones) {
-      Lizzie.leelaz.playMove(
-          stone.isBlack ? Stone.BLACK : Stone.WHITE,
-          Board.convertCoordinatesToName(stone.x, stone.y));
-    }
-  }
-
   /**
    * Sets up for a new node. Overwrites future history.
    *
@@ -1111,7 +1095,7 @@ public class BoardHistoryNode {
   public boolean requiresEngineSnapshot() {
     return data != null
         && ((data.isSnapshotNode() && !isRedundantPlayerSnapshot())
-            || hasRemovedStone() || data.retainsUncapturedStones());
+            || hasSetupEdits() || data.retainsUncapturedStones());
   }
 
   public BoardHistoryNode findEngineSnapshotAnchor() {

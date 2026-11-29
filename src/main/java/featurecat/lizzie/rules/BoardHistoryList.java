@@ -694,15 +694,13 @@ public class BoardHistoryList {
     return head.next().filter(child -> child.replaysAction(candidate)).isPresent();
   }
 
-  Optional<BoardData> nextByMoveIdentity(BoardData data, boolean forwardSetup) {
+  Optional<BoardData> nextByMoveIdentity(BoardData data) {
     Optional<BoardHistoryNode> n = head.findDirectChildByMoveIdentity(data);
     if (n.isPresent()) {
-      if (forwardSetup && head.hasRemovedStone()) head.clearAndSyncBoard(true);
       if (!BoardHistoryNode.suppressGlobalMoveSideEffects() && Lizzie.leelaz != null) {
         Lizzie.leelaz.clearBestMoves();
       }
       head = n.get();
-      if (forwardSetup) head.placeExtraStones();
     }
     return n.map(BoardHistoryNode::getData);
   }
@@ -751,16 +749,6 @@ public class BoardHistoryList {
    * @return the data of next node, Optional.empty if there is no variation with index.
    */
   public Optional<BoardData> nextVariation(int idx) {
-    Optional<BoardHistoryNode> n = head.getVariation(idx);
-    if (n.isPresent()) {
-      if (head.hasRemovedStone()) head.clearAndSyncBoard(true);
-      head = n.get();
-      head.placeExtraStones();
-    }
-    return n.map(x -> x.getData());
-  }
-
-  Optional<BoardData> nextVariationWithoutEngineSync(int idx) {
     Optional<BoardHistoryNode> next = head.getVariation(idx);
     next.ifPresent(node -> head = node);
     return next.map(BoardHistoryNode::getData);
@@ -1103,7 +1091,7 @@ public class BoardHistoryList {
         this.head = this.head.addOrGotoForEngineGame(newState, frozenNewMoveNumberInBranch);
       } else if (mode.isRecord()) {
         addSgfNode(newState, newBranch);
-      } else if (newBranch || dummy || nextByMoveIdentity(newState, false).isEmpty()) {
+      } else if (newBranch || dummy || nextByMoveIdentity(newState).isEmpty()) {
         this.addOrGoto(newState, newBranch);
       }
     }
@@ -1242,7 +1230,7 @@ public class BoardHistoryList {
         this.head = this.head.addOrGotoForEngineGame(newState, frozenNewMoveNumberInBranch);
       } else if (mode.isRecord()) {
         addSgfNode(newState, newBranch);
-      } else if (newBranch || changeMove || nextByMoveIdentity(newState, false).isEmpty()) {
+      } else if (newBranch || changeMove || nextByMoveIdentity(newState).isEmpty()) {
         this.addOrGoto(newState, newBranch, changeMove);
       }
       //   Lizzie.board.modifyEnd();
