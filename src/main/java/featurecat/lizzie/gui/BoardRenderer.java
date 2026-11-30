@@ -4716,29 +4716,21 @@ public class BoardRenderer {
         .ifPresent(
             m -> {
               if (!m.isEmpty()) {
-                if (this.isMouseOverNextBlunder) {
-                  Lizzie.board.getHistory().next();
-                }
-                if (Lizzie.board.getHistory().getCurrentHistoryNode().numberOfChildren() == 0) {
-                  Stone color =
-                      Lizzie.board.getHistory().isBlacksTurn() ? Stone.BLACK : Stone.WHITE;
-
-                  Lizzie.board.getHistory().pass(color, false, true);
-                  Lizzie.board.getHistory().previous();
-                }
+                var history = Lizzie.board.getHistory();
+                boolean advanced = isMouseOverNextBlunder && history.next().isPresent();
+                var parent = history.getCurrentHistoryNode();
                 for (int i = 0; i < m.size(); i++) {
-                  Stone color =
-                      Lizzie.board.getHistory().isBlacksTurn() ? Stone.BLACK : Stone.WHITE;
+                  Stone color = history.isBlacksTurn() ? Stone.BLACK : Stone.WHITE;
                   Optional<int[]> coordOpt = Board.asCoordinates(m.get(i));
                   if (!coordOpt.isPresent()
                       || !Board.isValid(coordOpt.get()[0], coordOpt.get()[1])) {
                     break;
                   }
                   int[] coord = coordOpt.get();
-                  Lizzie.board.getHistory().place(coord[0], coord[1], color, i == 0);
+                  if (!history.appendVariationMove(coord[0], coord[1], color, i == 0)) break;
                 }
-                Lizzie.board.getHistory().toBranchTop();
-                if (this.isMouseOverNextBlunder) Lizzie.board.getHistory().previous();
+                history.setHead(parent);
+                if (advanced) history.previous();
                 Lizzie.frame.reRenderTree();
                 Lizzie.frame.refresh();
               }

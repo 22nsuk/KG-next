@@ -1111,17 +1111,7 @@ public class BoardHistoryList {
 
   public void place(
       int x, int y, Stone color, boolean newBranch, boolean changeMove, boolean addLast) {
-    place(
-        x,
-        y,
-        color,
-        newBranch,
-        changeMove,
-        addLast,
-        Lizzie.config.noCapture,
-        this::allowsSuicideForReplay,
-        ActionMode.NORMAL,
-        false);
+    place(x, y, color, newBranch, changeMove, addLast, Lizzie.config.noCapture, this::allowsSuicideForReplay);
   }
 
   /** Places a move using rules frozen by an owning engine-game transaction. */
@@ -1134,7 +1124,16 @@ public class BoardHistoryList {
       boolean addLast,
       boolean noCapture,
       boolean canSuicidal) {
-    place(x, y, color, newBranch, changeMove, addLast, noCapture, () -> canSuicidal, ActionMode.NORMAL, false);
+    place(x, y, color, newBranch, changeMove, addLast, noCapture, () -> canSuicidal);
+  }
+
+  private void place(int x, int y, Stone color, boolean newBranch, boolean changeMove,
+      boolean addLast, boolean noCapture, BooleanSupplier allowsSuicide) {
+    if (newBranch && !changeMove && !addLast) {
+      placeVariationMove(x, y, color, true, true, noCapture, allowsSuicide, ActionMode.NORMAL);
+    } else {
+      place(x, y, color, newBranch, changeMove, addLast, noCapture, allowsSuicide, ActionMode.NORMAL, false);
+    }
   }
 
   void placeForEngineGame(
@@ -1147,10 +1146,69 @@ public class BoardHistoryList {
     place(x, y, color, false, false, false, noCapture, () -> canSuicidal, ActionMode.ENGINE_GAME, newMoveNumberInBranch);
   }
 
-  void placeRecordedMove(
-      int x, int y, Stone color, boolean newBranch, boolean noCapture, boolean canSuicidal) {
-    place(x, y, color, newBranch, false, false, noCapture, () -> canSuicidal,
-        ActionMode.RECORD, false);
+  /** Keep the main line available while appending an online or suggested variation. */
+  public synchronized boolean appendVariationMove(int x, int y, Stone color, boolean first) {
+    BoardHistoryNode parent = head;
+    boolean parentTurn = parent.getData().blackToPlay;
+    BoardHistoryNode placeholder = null;
+    if (first && parent.numberOfChildren() == 0) {
+      pass(color, false, true);
+      placeholder = head;
+      head = parent;
+    }
+    try {
+      return placeVariationMove(x, y, color, first, true, Lizzie.config.noCapture,
+          this::allowsSuicideForReplay, ActionMode.NORMAL);
+    } finally {
+      if (placeholder != null && head == parent) {
+        parent.getVariations().remove(placeholder);
+        parent.getData().blackToPlay = parentTurn;
+      }
+    }
+  }
+
+  boolean placeRecordedMove(int x, int y, Stone color, boolean newBranch,
+      boolean noCapture, boolean canSuicidal, boolean allowOverwrite) {
+    return placeVariationMove(x, y, color, newBranch, allowOverwrite, noCapture,
+        () -> canSuicidal, ActionMode.RECORD);
+  }
+
+  private synchronized boolean placeVariationMove(int x, int y, Stone color, boolean newBranch,
+      boolean allowOverwrite, boolean noCapture, BooleanSupplier allowsSuicide, ActionMode mode) {
+    if (!isValid(x, y)) return false;
+    BoardHistoryNode parent = head;
+    int index = getIndex(x, y);
+    if (parent.getData().stones[index] != Stone.EMPTY) {
+      if (!newBranch || !allowOverwrite) return false;
+      // Make an accepted overwrite replayable without consuming a move or a prisoner.
+      var removal = newSetupSnapshot(false);
+      removal.replaceSetupStone(index, Stone.EMPTY);
+      removal.addProperty("AE", SgfDocument.asCoord(x, y, removal.zobrist.width(), removal.zobrist.height()));
+      addSgfNode(removal, true);
+      head.setRemovedStone();
+      newBranch = false;
+    }
+    BoardHistoryNode moveParent = head;
+    try {
+      place(x, y, color, newBranch, false, false, noCapture, allowsSuicide, mode, false);
+      return head != moveParent;
+    } finally {
+      if (moveParent != parent && head == moveParent) {
+        parent.getVariations().remove(moveParent);
+        head = parent;
+      }
+    }
+  }
+
+  BoardData newSetupSnapshot(boolean retainMoveAnalysis) {
+    var current = head.getData();
+    var snapshot = BoardData.snapshot(current.stones, Optional.empty(), Stone.EMPTY,
+        head.blackToPlayAfterHistory(), current.zobrist, current.moveNumber, current.moveNumberList,
+        current.blackCaptures, current.whiteCaptures,
+        retainMoveAnalysis ? current.winrate : 50, retainMoveAnalysis ? current.getPlayouts() : 0);
+    if (!retainMoveAnalysis) snapshot.clearAnalysisPayloadState();
+    snapshot.moveMNNumber = current.moveMNNumber;
+    return snapshot;
   }
 
   private enum ActionMode {

@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.GameInfo;
 import featurecat.lizzie.analysis.SyncDiagnosticsRecorder;
 import featurecat.lizzie.analysis.YikeSessionDiagnosticsSnapshot;
@@ -11,13 +12,18 @@ import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardData;
 import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.rules.BoardHistoryNode;
+import featurecat.lizzie.rules.RulesLayerTestHarness;
+import featurecat.lizzie.rules.SGFParser;
 import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.rules.Zobrist;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Arrays;
+import java.util.List;
 import javax.swing.JTextField;
+import org.json.JSONArray;
+import org.json.JSONObject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -35,6 +41,55 @@ class OnlineDialogYikeSessionStateTest {
   @AfterEach
   void resetDiagnosticsAfterTest() {
     SyncDiagnosticsRecorder.clearDefaultForTests();
+  }
+
+  @Test
+  void rejectedOnlineOverwriteLeavesNoRemovalPlaceholderOrContinuation() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var incoming = SGFParser.parseSgf("(;SZ[5]AB[aa][ab][ba];B[ee])", true);
+      var parent = incoming.getEnd();
+      parent.getData().blackToPlay = true;
+      var branch = new JSONObject().put("AAA20", 2).put("AAA283", "rejected")
+          .put("AAA106", new JSONArray().put(2048).put(1024 + 2 * 32 + 2));
+      OnlineDialog.appendOnlineVariation(incoming, branch);
+      assertEquals(0, parent.numberOfChildren());
+      assertTrue(parent.getData().blackToPlay);
+      assertEquals(Stone.BLACK, parent.getData().stones[0]);
+      assertTrue(parent.getData().comment.isEmpty());
+    }
+  }
+
+  @Test
+  void onlineOverwriteSurvivesRecordSyncAndSave() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      String game = "(;SZ[5];B[aa](;W[bb])(;W[dd]))";
+      assertTrue(SGFParser.loadFromStringforedit(game));
+      var incoming = SGFParser.parseSgf(game, true);
+      var branch = new JSONObject().put("AAA20", 2).put("AAA283", "online comment")
+          .put("AAA106", new JSONArray().put(2048).put(1024 + 2 * 32 + 2));
+      OnlineDialog.appendOnlineVariation(incoming, branch); // W[aa] on B[aa], then B[cc].
+      var displayed = Lizzie.board.getHistory();
+      displayed.sync(incoming);
+      String saved = SGFParser.saveToString(false);
+      assertTrue(SGFParser.loadFromStringforedit(saved));
+      for (var history : List.of(incoming, displayed, Lizzie.board.getHistory(), SGFParser.parseSgf(saved, true))) {
+        var fork = history.getStart().next().orElseThrow();
+        assertEquals(3, fork.numberOfChildren());
+        assertEquals(Stone.WHITE, fork.getVariation(0).orElseThrow().getData().stones[Board.getIndex(1, 1)]);
+        assertEquals(Stone.WHITE, fork.getVariation(1).orElseThrow().getData().stones[Board.getIndex(3, 3)]);
+        assertEquals(Stone.BLACK, fork.getData().stones[0]);
+        var removal = fork.getVariation(2).orElseThrow();
+        assertTrue(removal.getData().isSnapshotNode());
+        assertEquals(Stone.EMPTY, removal.getData().stones[0]);
+        var move = removal.next().orElseThrow();
+        assertEquals("online comment", move.getData().comment.trim());
+        assertEquals(Stone.WHITE, move.getData().stones[0]);
+        assertEquals(2, move.getData().moveNumber);
+        assertEquals(0, move.getData().whiteCaptures);
+        assertEquals(Stone.BLACK, move.next().orElseThrow().getData().stones[Board.getIndex(2, 2)]);
+      }
+      assertTrue(saved.contains("AE[aa]"), saved);
+    }
   }
 
   @Test

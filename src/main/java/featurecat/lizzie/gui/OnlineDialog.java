@@ -2275,40 +2275,7 @@ public class OnlineDialog extends JDialog {
               ;
           }
         } else if (f.type == 8185) {
-          JSONObject branch = (JSONObject) f.line.opt("AAA79");
-          if (branch != null) {
-            int moveNum = branch.optInt("AAA20") - 1;
-            if (moveNum > 0) {
-              history.goToMoveNumber(moveNum, false);
-              String branchCmt = branch.optString("AAA283");
-              JSONArray branchMoves = branch.optJSONArray("AAA106");
-              if (branchMoves != null && branchMoves.length() > 0) {
-                if (history.getCurrentHistoryNode().numberOfChildren() == 0) {
-                  // BoardData data = BoardData.empty(boardSize);
-                  // data.moveMNNumber = history.getData().moveMNNumber + 1;
-                  // data.moveNumber = history.getData().moveNumber + 1;
-                  // history.getCurrentHistoryNode().addOrGoto(data);
-                  Stone color =
-                      history.getLastMoveColor() == Stone.WHITE ? Stone.BLACK : Stone.WHITE;
-                  history.pass(color, false, true);
-                  history.previous();
-                }
-                for (int i = 0; i < branchMoves.length(); i++) {
-                  Stone color =
-                      history.getLastMoveColor() == Stone.WHITE ? Stone.BLACK : Stone.WHITE;
-                  int index = branchMoves.getInt(i);
-                  int[] coord = asCoord(Stone.BLACK.equals(color) ? index : index - 1024);
-                  history.place(coord[0], coord[1], color, i == 0);
-                  if (i == 0) {
-                    history.getData().comment += branchCmt + "\n";
-                  }
-                }
-                history.toBranchTop();
-                while (history.next(true).isPresent())
-                  ;
-              }
-            }
-          }
+          appendOnlineVariation(history, f.line.optJSONObject("AAA79"));
         } else if (f.type == 7185 || f.type == 7186) {
           done = true;
           if (schedule != null && !schedule.isCancelled() && !schedule.isDone()) {
@@ -2337,6 +2304,26 @@ public class OnlineDialog extends JDialog {
       while (history.next(true).isPresent())
         ;
     }
+  }
+
+  static void appendOnlineVariation(BoardHistoryList history, JSONObject branch) {
+    if (branch == null) return;
+    int moveNumber = branch.optInt("AAA20") - 1;
+    if (moveNumber <= 0) return;
+    history.goToMoveNumber(moveNumber, false);
+    JSONArray moves = branch.optJSONArray("AAA106");
+    if (moves == null || moves.isEmpty()) return;
+    var parent = history.getCurrentHistoryNode();
+    for (int i = 0; i < moves.length(); i++) {
+      Stone color = history.getLastMoveColor() == Stone.WHITE ? Stone.BLACK : Stone.WHITE;
+      int index = moves.getInt(i);
+      int[] coord = asCoord(color == Stone.BLACK ? index : index - 1024);
+      if (!history.appendVariationMove(coord[0], coord[1], color, i == 0)) break;
+      if (i == 0) history.getData().comment += branch.optString("AAA283") + "\n";
+    }
+    history.setHead(parent);
+    while (history.next(true).isPresent())
+      ;
   }
 
   private String decimalToFraction(double e) {
@@ -2404,7 +2391,7 @@ public class OnlineDialog extends JDialog {
     return F;
   }
 
-  private int[] asCoord(int index) {
+  private static int[] asCoord(int index) {
     int[] coord = new int[2];
     if (index >= 1024) {
       int i = index - 1024;

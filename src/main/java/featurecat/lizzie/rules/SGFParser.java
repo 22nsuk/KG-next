@@ -3800,28 +3800,7 @@ public class SGFParser {
       Map<String, List<String>> pendingProps,
       boolean transferLeadingMoveMetadata,
       AnalysisImport analysisImport) {
-    BoardData current = history.getData();
-    int snapshotPlayouts = transferLeadingMoveMetadata ? current.getPlayouts() : 0;
-    double snapshotWinrate = transferLeadingMoveMetadata ? current.winrate : 50;
-    BoardData snapshot =
-        BoardData.snapshot(
-            current.stones,
-            Optional.empty(),
-            Stone.EMPTY,
-            history.getCurrentHistoryNode().blackToPlayAfterHistory(),
-            current.zobrist,
-            current.moveNumber,
-            current.moveNumberList,
-            current.blackCaptures,
-            current.whiteCaptures,
-            snapshotWinrate,
-            snapshotPlayouts);
-    if (!transferLeadingMoveMetadata) {
-      clearPrimaryAnalysisPayload(snapshot);
-      clearSecondaryAnalysisPayload(snapshot);
-    }
-    snapshot.moveMNNumber = current.moveMNNumber;
-    history.addSgfNode(snapshot, newBranch);
+    history.addSgfNode(history.newSetupSnapshot(transferLeadingMoveMetadata), newBranch);
     if (transferLeadingMoveMetadata) {
       moveLeadingSetupMetadataToSnapshot(history, analysisImport);
     }
@@ -4036,34 +4015,13 @@ public class SGFParser {
         // Older writers saved overwrites without AE. Recover only branches their reader accepted.
         boolean allowOverwrite = format == RecordFormat.EXTERNAL
             || (format == RecordFormat.LEGACY_KG_NEXT && startsLegacyActionVariation(parent));
-        placeImportedMove(history, move, color, newBranch, noCapture, canSuicidal,
-            allowOverwrite, pending.analysisImport);
-        if (savedByKgNext() && history.getCurrentHistoryNode() == parent) return false;
+        boolean accepted = history.placeRecordedMove(
+            move[0], move[1], color, newBranch, noCapture, canSuicidal, allowOverwrite);
+        if (!accepted && savedByKgNext()) return false;
       }
       if (newBranch) processPendingPros(history, pendingProps);
       flushPendingNodeMetadataToCurrentNode(history, pending);
       return true;
-    }
-  }
-
-  private static void placeImportedMove(BoardHistoryList history, int[] point, Stone color,
-      boolean newBranch, boolean noCapture, boolean canSuicidal, boolean allowOverwrite, AnalysisImport analysis) {
-    BoardHistoryNode parent = history.getCurrentHistoryNode();
-    int x = point[0], y = point[1];
-    boolean replaceStone = allowOverwrite && newBranch && history.isValid(x, y)
-        && history.getStones()[history.getIndex(x, y)] != Stone.EMPTY;
-    if (replaceStone) {
-      // The removal consumes neither a move nor a prisoner and makes the branch replayable.
-      appendSetupSnapshot(history, true, Map.of(), false, analysis);
-      var board = history.getData().zobrist;
-      applySetupProperty(history, "AE", SgfDocument.asCoord(x, y, board.width(), board.height()),
-          false, false);
-    }
-    var beforeMove = history.getCurrentHistoryNode();
-    history.placeRecordedMove(x, y, color, newBranch && !replaceStone, noCapture, canSuicidal);
-    if (replaceStone && history.getCurrentHistoryNode() == beforeMove) {
-      parent.getVariations().remove(beforeMove);
-      history.setHead(parent);
     }
   }
 
@@ -4529,7 +4487,7 @@ public class SGFParser {
             if (move == null) {
               history.passFromRecord(color, newBranch);
             } else {
-              placeImportedMove(history, move, color, newBranch, noCapture, canSuicidal, true, analysisImport);
+              history.placeRecordedMove(move[0], move[1], color, newBranch, noCapture, canSuicidal, true);
             }
             currentNodeHasMove = true;
             if (newBranch) processPendingPros(history, pendingProps);
