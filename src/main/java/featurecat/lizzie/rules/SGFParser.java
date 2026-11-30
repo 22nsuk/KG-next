@@ -3377,7 +3377,7 @@ public class SGFParser {
       case "AP", "CA", "FF", "GM", "ST", "SZ",
           "AN", "BR", "BT", "CP", "DT", "EV", "GN", "GC", "ON", "OT", "PB", "PC",
           "PW", "RE", "RO", "RU", "SO", "TM", "US", "WR", "WT", "HA", "KM",
-          "DZ", "KO", SgfCaptureModes.ROOT_FLAG -> true;
+          "DZ", "KO", SgfCaptureModes.ROOT_FLAG, SgfRootPosition.PROPERTY -> true;
       default -> false;
     };
   }

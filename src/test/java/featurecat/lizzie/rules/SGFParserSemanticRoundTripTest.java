@@ -136,6 +136,30 @@ class SGFParserSemanticRoundTripTest {
   }
 
   @ParameterizedTest
+  @CsvSource({"false, KG-next", "true, KG-next", "false, Other", "true, Other"})
+  void mixedRootKeepsOpaquePositionValues(boolean detached, String producer) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String payload = "KG-next/1 42 4 3 Baa Baa:42";
+      boolean owned = producer.equals("KG-next");
+      List<String> opaque = owned ? List.of("left", "right") : List.of("left", payload, "right");
+      String game = "(;AP[" + producer + "]SZ[5]AB[aa]KGRP[left][" + payload
+          + "]W[bb]KGRP[right];B[cc]KGRP[child])";
+      for (int round = 0; round < 2; round++) {
+        var root = openForRoundTrip(fixture.board(), game, detached).getStart();
+        assertEquals(opaque, root.getData().getPropertyValues("KGRP"));
+        assertEquals(owned ? 42 : 0, root.getData().moveNumber);
+        var move = root.next().orElseThrow();
+        assertEquals(owned ? 43 : 1, move.getData().moveNumber);
+        assertEquals(owned ? 4 : 0, move.getData().blackCaptures);
+        assertEquals(owned ? 3 : 0, move.getData().whiteCaptures);
+        assertTrue(move.getData().getPropertyValues("KGRP").isEmpty());
+        assertEquals(List.of("child"), move.next().orElseThrow().getData().getPropertyValues("KGRP"));
+        if (round == 0) game = SGFParser.saveToString(false);
+      }
+    }
+  }
+
+  @ParameterizedTest
   @ValueSource(strings = {
       "AP[other]KGRP[KG-next/1 42 3 2 Bbb Bbb:42]",
       "AP[KG-next]KGRP[KG-next/1 2147483647 3 2 Bbb Bbb:42]",
