@@ -1217,12 +1217,12 @@ public class AnalysisEngine {
     remoteGtpExpectedRulesCommandId = 0;
     cancelRemoteGtpSetupAckTimeout();
     sharedForegroundOriginalRules = payload;
-    if (remoteGtpQueue().stream().anyMatch(job ->
-        job.requiresAreaScoring && CURRENT_FOREGROUND_RULES.equals(job.rules))
-        && !foregroundRulesAllowPrisonerBalance()) {
-      rejectPrisonerBalance();
-      failRemoteGtpSetup();
-      return true;
+    KataGoRules observed = KataGoRules.parse(payload).orElse(null);
+    for (var job : remoteGtpQueue()) {
+      if (CURRENT_FOREGROUND_RULES.equals(job.rules) && rejectScoring(job.scoring.conflict(observed, false))) {
+        failRemoteGtpSetup();
+        return true;
+      }
     }
     if (startupDiagnosticAttempt != null) {
       startupDiagnosticAttempt.ready();
@@ -2087,11 +2087,8 @@ public class AnalysisEngine {
     return true;
   }
 
-  private record RequestPosition(BoardHistoryNode node, BoardHistoryNode anchor, Object rules) {
-    boolean requiresAreaScoring() {
-      return anchor != null && anchor.getData().hasUnequalCaptures();
-    }
-  }
+  private record RequestPosition(BoardHistoryNode node, BoardHistoryNode anchor, Object rules,
+      SnapshotScoring scoring) {}
 
   private RequestPosition prepareRequestPosition(BoardHistoryNode node, Object rules) {
     BoardHistoryNode anchor = node.findEngineSnapshotAnchor();
@@ -2099,22 +2096,15 @@ public class AnalysisEngine {
       requestDispatchFailed = true;
       return null;
     }
-    RequestPosition position = new RequestPosition(node, anchor, rules);
-    if (position.requiresAreaScoring()) {
-      // Foreground reuse reads the physical rules after acquiring the exclusive lease.
-      if (!(CURRENT_FOREGROUND_RULES.equals(rules)
-          ? foregroundRulesAllowPrisonerBalance() : requestUsesAreaScoring(rules))) {
-        rejectPrisonerBalance();
-        return null;
-      }
+    var scoring = SnapshotScoring.at(anchor, Lizzie.board.getHistory().getGameInfo().getHandicap());
+    if (scoring.restricted()) {
+      // Foreground reuse reads the physical rules after acquiring its exclusive lease.
+      if (CURRENT_FOREGROUND_RULES.equals(rules)) {
+        if (sharedForegroundOriginalRules != null && rejectScoring(scoring.conflict(
+            KataGoRules.parse(sharedForegroundOriginalRules).orElse(null), false))) return null;
+      } else if (rejectScoring(scoring.requestConflict(rules))) return null;
     }
-    return position;
-  }
-
-  static boolean requestUsesAreaScoring(Object rules) {
-    // A JSON request inherits Tromp-Taylor scoring unless it explicitly overrides it.
-    return KataGoRules.parse(rules.toString()).map(parsed -> parsed.usesAreaScoring()
-        || (!parsed.hasField(KataGoRules.SCORING) && !parsed.hasField("score"))).orElse(false);
+    return new RequestPosition(node, anchor, rules, scoring);
   }
 
   private Object selectedRequestRules() {
@@ -2123,15 +2113,12 @@ public class AnalysisEngine {
         ? requestRules : resolveLocalAnalysisRules();
   }
 
-  private boolean foregroundRulesAllowPrisonerBalance() {
-    return sharedForegroundOriginalRules == null || KataGoRules.parse(sharedForegroundOriginalRules)
-        .map(KataGoRules::usesAreaScoring).orElse(false);
-  }
-
-  private void rejectPrisonerBalance() {
+  private boolean rejectScoring(SnapshotScoring.Conflict conflict) {
+    if (conflict == null) return false;
     requestDispatchFailed = true;
-    requestFailureMessageKey = ExactSnapshotEngineRestore.PRISONER_BALANCE_MESSAGE;
-    LOG.warn("{}", ExactSnapshotEngineRestore.PRISONER_BALANCE_DETAIL);
+    requestFailureMessageKey = conflict.messageKey;
+    LOG.warn("{}", conflict.detail);
+    return true;
   }
 
   private void dispatchPositionBatch(
@@ -2253,7 +2240,7 @@ public class AnalysisEngine {
         if (position == null) return;
         commands = buildRemoteGtpSetupCommands(position);
       } else {
-        position = new RequestPosition(selectedNode, previous.anchor(), previous.rules());
+        position = new RequestPosition(selectedNode, previous.anchor(), previous.rules(), previous.scoring());
       }
       captureRequestPosition(selectedNode);
       enqueueRemoteGtpRequest(position, Math.max(1, targetVisits), commands);
@@ -2301,7 +2288,7 @@ public class AnalysisEngine {
                 Math.max(1, targetVisits),
                 commands,
                 position.rules().toString(),
-                position.requiresAreaScoring(),
+                position.scoring(),
                 explicitRequestTargetVisits > 0 && !Double.isNaN(requestKomi)
                     ? requestKomi
                     : Lizzie.board.getHistory().getGameInfo().getKomi()));
@@ -2332,7 +2319,7 @@ public class AnalysisEngine {
     remoteGtpAnalyzeResponseStarted = false;
     remoteGtpAnalyzeCompletionReceived = false;
     remoteGtpStopAckReceived = false;
-    if (sharedForegroundEngine != null || job.requiresAreaScoring) {
+    if (sharedForegroundEngine != null || job.scoring.restricted()) {
       return startAcknowledgedGtpJob(job);
     }
     int analyzeCommandId = nextRemoteGtpAnalyzeCommandId();
@@ -3212,7 +3199,7 @@ public class AnalysisEngine {
     private final int targetVisits;
     private final List<String> commands;
     private final String rules;
-    private final boolean requiresAreaScoring;
+    private final SnapshotScoring scoring;
     private final double komi;
 
     private RemoteGtpAnalyzeJob(
@@ -3221,14 +3208,14 @@ public class AnalysisEngine {
         int targetVisits,
         List<String> commands,
         String rules,
-        boolean requiresAreaScoring,
+        SnapshotScoring scoring,
         double komi) {
       this.id = id;
       this.node = node;
       this.targetVisits = targetVisits;
       this.commands = commands;
       this.rules = rules;
-      this.requiresAreaScoring = requiresAreaScoring;
+      this.scoring = scoring;
       this.komi = komi;
     }
   }

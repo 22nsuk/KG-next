@@ -1816,16 +1816,23 @@ public class Leelaz {
     // fences readbacks, but cannot revoke rules confirmation or retained analysis provenance.
     boolean rulesMayChange = rulesWrite || (loadSgf && command.queuedCommand.restoreAdmission == null);
     ExactSnapshotRestoreAdmission restore = command.queuedCommand.restoreAdmission;
-    boolean omitsPrisoners = restore != null && restore.requiresAreaScoring;
-    boolean replacesPrisoners = (omitsPrisoners || binding.omittedPrisoners.get() != null)
+    SnapshotScoring nextScoring = restore == null ? SnapshotScoring.NONE : restore.scoring;
+    SnapshotScoring previousScoring = binding.scoringRestriction.get();
+    boolean replacesScoring = (nextScoring.restricted() || previousScoring != null)
         && startsFreshAnalysisStateLineage(command.command);
-    if (condition == null && !parameterWrite && !rulesWrite && !loadSgf && !replacesPrisoners) return;
+    if (condition == null && !parameterWrite && !rulesWrite && !loadSgf && !replacesScoring) return;
     command.provenanceBinding = binding;
     command.provenanceCondition = condition;
     command.provenanceToken = new Object();
     // Keep the restriction through a failed replacement. Only its own successful response may
     // clear it, and a later static position can supersede that response on the same reader.
-    if (replacesPrisoners) binding.omittedPrisoners.set(command.provenanceToken);
+    if (replacesScoring) {
+      // A unique instance ties the successful reply to this particular write. While it is
+      // pending or rejected, either the previous position or its replacement may be installed.
+      command.pendingScoring = (previousScoring == null ? SnapshotScoring.NONE : previousScoring)
+          .untilReplacementSucceeds(nextScoring);
+      binding.scoringRestriction.set(command.pendingScoring);
+    }
     synchronized (binding) {
       // A lease handback restores its borrowed settings even when loadsgf cleared observations.
       // Ordinary edits and parameter writes still retire a paused reassessment's settings token.
@@ -1893,8 +1900,9 @@ public class Leelaz {
     AnalysisCondition condition = command.provenanceCondition;
     if (binding == null || line == null || !line.startsWith("=")) return;
     ExactSnapshotRestoreAdmission restore = command.queuedCommand.restoreAdmission;
-    if (restore == null || !restore.requiresAreaScoring) {
-      binding.omittedPrisoners.compareAndSet(command.provenanceToken, null);
+    if (command.pendingScoring != null) {
+      SnapshotScoring next = restore == null ? SnapshotScoring.NONE : restore.scoring;
+      binding.scoringRestriction.compareAndSet(command.pendingScoring, next.restricted() ? next : null);
     }
     if (condition == null) return;
     Double value = null;
@@ -5284,7 +5292,7 @@ public class Leelaz {
     private volatile String reportedEngineName = "";
     private volatile String reportedEngineVersion = "";
     private volatile String reportedRules = "";
-    private final AtomicReference<Object> omittedPrisoners = new AtomicReference<>();
+    private final AtomicReference<SnapshotScoring> scoringRestriction = new AtomicReference<>();
     // Advanced before every potentially changing rules write, including rejected/partial writes.
     private volatile long rulesWriteSequence;
     // Exact snapshot restoration owns its rules contract; arbitrary writers do not.
@@ -12432,7 +12440,7 @@ public class Leelaz {
             || !consoleTarget.isCurrentSelection())) return false;
     return hasGtpCapability()
         && !webTrialRejectsGeneratedMove(command)
-        && !rejectsPrisonerBalanceCommand(readerStreamBinding, command)
+        && scoringConflictForCommand(readerStreamBinding, command) == null
         && !shouldDropStaleForegroundRestoreCommand()
         && !shouldSuppressNormalCommandForForegroundAnalysis()
         && !shouldDropCommandDuringInitialBoardSynchronizationAtAdmission(command)
@@ -13703,9 +13711,9 @@ public class Leelaz {
     boolean analysisOutputBindingLocked = false;
     boolean physicalWriteCompleted = false;
     if (currentOutputStream != null) {
-      if (rejectsPrisonerBalanceCommand(outputBinding, command)) {
-        queuedCommand.cancelBeforeOutputWrite(
-            new IllegalStateException(ExactSnapshotEngineRestore.PRISONER_BALANCE_DETAIL));
+      var scoringConflict = scoringConflictForCommand(outputBinding, command);
+      if (scoringConflict != null) {
+        queuedCommand.cancelBeforeOutputWrite(new IllegalStateException(scoringConflict.detail));
         finishRejectedCommandBeforeOutputWrite(queuedCommand, pendingHandler);
         return null;
       }
@@ -17383,6 +17391,7 @@ public class Leelaz {
     private volatile ReaderStreamBinding provenanceBinding;
     private volatile AnalysisCondition provenanceCondition;
     private volatile Object provenanceToken;
+    private SnapshotScoring pendingScoring;
 
     private PendingResponseHandler(
         String command,
@@ -17890,7 +17899,7 @@ public class Leelaz {
   }
 
   public static final class ExactSnapshotRestoreAdmission {
-    boolean requiresAreaScoring;
+    SnapshotScoring scoring = SnapshotScoring.NONE;
     private final Leelaz authority;
     private final Leelaz mirror;
     private final ExactSnapshotRestoreOwner owner;
@@ -20501,7 +20510,7 @@ public class Leelaz {
 
   public boolean genmove(String color, boolean inputCommand) {
     if (webTrialOwnsGeneratedMoveEndpoint() || rejectNewExclusiveWorkDuringGtpLease()) return false;
-    if (!supportsCurrentPrisonerBalance(readerStreamBinding)) return false;
+    if (currentScoringConflict(readerStreamBinding) != null) return false;
     String command =
         (this.isKatago
             ? ("kata-genmove_analyze " + color + " " + getInterval() + addKataTag())
@@ -23596,7 +23605,7 @@ public class Leelaz {
   }
 
   public void ponder(boolean addPlayer, boolean blackToPlay) {
-    if (!supportsCurrentPrisonerBalance(readerStreamBinding)) {
+    if (currentScoringConflict(readerStreamBinding) != null) {
       notPondering();
       return;
     }
@@ -25069,15 +25078,15 @@ public class Leelaz {
     return result == null ? null : result.observed();
   }
 
-  private boolean supportsCurrentPrisonerBalance(ReaderStreamBinding binding) {
-    if (binding == null || binding.omittedPrisoners.get() == null) return true;
-    KataGoRules rules = currentConfirmedRules();
-    return rules != null && rules.usesAreaScoring() && !hasPendingRulesWrite();
+  private SnapshotScoring.Conflict currentScoringConflict(ReaderStreamBinding binding) {
+    SnapshotScoring scoring = binding == null ? null : binding.scoringRestriction.get();
+    if (scoring == null) return null;
+    return scoring.conflict(hasPendingRulesWrite() ? null : currentConfirmedRules(), false);
   }
 
-  private boolean rejectsPrisonerBalanceCommand(ReaderStreamBinding binding, String command) {
-    return binding != null && binding.omittedPrisoners.get() != null
-        && GtpCommandText.parse(command).evaluatesPosition() && !supportsCurrentPrisonerBalance(binding);
+  private SnapshotScoring.Conflict scoringConflictForCommand(ReaderStreamBinding binding, String command) {
+    return binding != null && binding.scoringRestriction.get() != null
+        && GtpCommandText.parse(command).evaluatesPosition() ? currentScoringConflict(binding) : null;
   }
 
   /**

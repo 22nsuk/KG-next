@@ -27,10 +27,9 @@ public class AnalysisRequestBuilder {
     request.put("includeOwnership", includeOwnership);
     request.put("includeMovesOwnership", includeMovesOwnership);
     addRules(request);
-    if (snapshotAnchor != null && snapshotAnchor.getData().hasUnequalCaptures()
-        && !AnalysisEngine.requestUsesAreaScoring(request.get("rules"))) {
-      throw new IllegalArgumentException(ExactSnapshotEngineRestore.PRISONER_BALANCE_DETAIL);
-    }
+    var scoring = SnapshotScoring.at(snapshotAnchor, Lizzie.board.getHistory().getGameInfo().getHandicap());
+    var conflict = scoring.requestConflict(request.get("rules"));
+    if (conflict != null) throw new IllegalArgumentException(conflict.detail);
     request.put("komi", Lizzie.board.getHistory().getGameInfo().getKomi());
     request.put("boardXSize", Board.boardWidth);
     request.put("boardYSize", Board.boardHeight);

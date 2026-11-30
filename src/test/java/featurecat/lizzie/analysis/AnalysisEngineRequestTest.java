@@ -3570,6 +3570,81 @@ class AnalysisEngineRequestTest {
 
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
+  void flattenedPositionPreservesTheGamesHandicapBonus(boolean remote) throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      Lizzie.config.analysisUseCurrentRules = false;
+      for (String game : List.of(
+          "(;SZ[3];B[ba];W[aa];B[ab])",
+          "(;SZ[3]HA[2]AB[aa][cc]PL[W];W[bb])")) {
+        BoardHistoryList history = SGFParser.parseSgf(game, true);
+        boardWithHistory(history);
+        BoardHistoryNode end = history.getEnd();
+        end.getData().togglePlayerToMove();
+        for (String name : List.of("chinese", "aga", "tromp-taylor")) {
+          Lizzie.config.analysisSpecificRules = KataGoRules.parse(name).orElseThrow().toGtpArgument();
+          TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
+          engine.useRemoteCompute = remote;
+          if (name.equals("tromp-taylor")) {
+            assertTrue(engine.sendRequest(end));
+            assertTrue(AnalysisRequestBuilder.buildRequest("ok", end, 1, false, false, false)
+                .getJSONArray("moves").isEmpty());
+          } else {
+            assertFalse(engine.sendRequest(end), name + " " + game);
+            assertTrue(engine.sentCommands.isEmpty());
+            assertThrows(IllegalArgumentException.class,
+                () -> AnalysisRequestBuilder.buildRequest("blocked", end, 1, false, false, false));
+          }
+        }
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void restartingTheOpeningCannotAwardHandicapForLaterBlackMoves(boolean remote) throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      Lizzie.config.analysisUseCurrentRules = false;
+      Lizzie.config.analysisSpecificRules = KataGoRules.parse("chinese").orElseThrow().toGtpArgument();
+      for (String game : List.of(
+          "(;AP[KG-next]SZ[3]AW[aa][ab][ac][ba][bc][ca][cb][cc];B[bb]PL[B];B[aa])",
+          "(;AP[KG-next]SZ[3]HA[2];B[ba];W[aa];B[ab]PL[B];B[aa])")) {
+        BoardHistoryList history = SGFParser.parseSgf(game, true);
+        boardWithHistory(history);
+        var end = history.getEnd();
+        assertSame(end.previous().orElseThrow(), end.findEngineSnapshotAnchor());
+        TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
+        engine.useRemoteCompute = remote;
+        assertFalse(engine.sendRequest(history.getEnd()), game);
+        assertTrue(engine.sentCommands.isEmpty());
+      }
+      // Replaying from the real opening retains both the setup and the first White move.
+      BoardHistoryList handicap = SGFParser.parseSgf("(;SZ[3]HA[2]AB[aa][cc]PL[W];W[bb])", true);
+      boardWithHistory(handicap);
+      TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
+      engine.useRemoteCompute = remote;
+      assertTrue(engine.sendRequest(handicap.getEnd()));
+      assertEquals(List.of(List.of("W", "B2")), AnalysisRequestBuilder.buildRequest(
+          "handicap", handicap.getEnd(), 1, false, false, false).getJSONArray("moves").toList());
+
+      BoardHistoryList mixed = SGFParser.parseSgf("(;SZ[3];B[aa];W[bb])", true);
+      boardWithHistory(mixed);
+      mixed.getEnd().getData().togglePlayerToMove();
+      engine = TrackingAnalysisEngine.create();
+      engine.useRemoteCompute = remote;
+      assertTrue(engine.sendRequest(mixed.getEnd()), "an ordinary mixed diagram keeps zero bonus");
+      assertTrue(AnalysisRequestBuilder.buildRequest("mixed", mixed.getEnd(), 1, false, false, false)
+          .getJSONArray("moves").isEmpty());
+
+      boardWithHistory(handicap);
+      handicap.getEnd().getData().togglePlayerToMove();
+      Lizzie.config.analysisSpecificRules = "{\"scoring\":\"AREA\"}";
+      assertTrue(AnalysisRequestBuilder.buildRequest("defaults", handicap.getEnd(), 1, false, false, false)
+          .getJSONArray("moves").isEmpty(), "omitted request fields use KataGo's zero handicap bonus");
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
   void territoryAnalysisRejectsOnlyUnreplayedPrisonerBalance(boolean remote) throws Exception {
     try (TestEnvironment env = TestEnvironment.open()) {
       Lizzie.config.analysisUseCurrentRules = false;

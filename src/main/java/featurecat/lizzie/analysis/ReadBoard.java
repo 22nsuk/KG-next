@@ -3033,7 +3033,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
     Leelaz.ExactSnapshotRestoreAdmission admission =
         engine.captureExactSnapshotRestoreAdmission(
             restoreOwner, null, engine.resolveLoadSgfMirrorEngine());
-    var preparedRestore = prepareObservedPosition(admission, rebuiltNode, false);
+    var preparedRestore = ExactSnapshotEngineRestore.prepareObservedPosition(admission, rebuiltNode, false);
     engine.notPondering();
     engine.nameCmdfornoponder();
     if (readBoardGmaRecovery) {
@@ -4217,18 +4217,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
             Leelaz.ExactSnapshotRestoreOwner.READ_BOARD_GMA,
             reservation,
             engine.resolveLoadSgfMirrorEngine());
-    return prepareObservedPosition(admission, restoreNode, true);
-  }
-
-  private static ExactSnapshotEngineRestore.PreparedRestore prepareObservedPosition(
-      Leelaz.ExactSnapshotRestoreAdmission admission, BoardHistoryNode node, boolean preserveAnchoredTail) {
-    // A diagram cannot carry a prisoner difference. Replay the recorded captures from the
-    // anchor instead, including when a deferred recovery runs after the stale GMA response.
-    if (node.getData().hasUnequalCaptures()
-        || (preserveAnchoredTail && node.findEngineSnapshotAnchor() != null)) {
-      return ExactSnapshotEngineRestore.prepareCurrentHistoryPosition(admission, node);
-    }
-    return ExactSnapshotEngineRestore.prepareCurrentPosition(admission, node.getData());
+    return ExactSnapshotEngineRestore.prepareObservedPosition(admission, restoreNode, true);
   }
 
   /**
@@ -4536,7 +4525,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
         case ADMISSION_STALE -> ReadBoardGmaSession.FailureCategory.ADMISSION_STALE;
         case UNSUPPORTED_REMOTE_POSITION ->
             ReadBoardGmaSession.FailureCategory.UNSUPPORTED_REMOTE_POSITION;
-        case SNAPSHOT_PREPARATION, REQUIRES_AREA_SCORING -> ReadBoardGmaSession.FailureCategory.SNAPSHOT_PREPARATION;
+        case SNAPSHOT_PREPARATION, INCOMPATIBLE_SCORING -> ReadBoardGmaSession.FailureCategory.SNAPSHOT_PREPARATION;
         case SEND_FAILED -> ReadBoardGmaSession.FailureCategory.SEND_FAILED;
         case GTP_ERROR -> ReadBoardGmaSession.FailureCategory.GTP_ERROR;
         case TIMEOUT -> ReadBoardGmaSession.FailureCategory.TIMEOUT;

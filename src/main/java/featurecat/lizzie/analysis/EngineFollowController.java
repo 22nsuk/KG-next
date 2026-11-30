@@ -254,7 +254,7 @@ public class EngineFollowController {
       return null;
     }
     return switch (exactFailure.category()) {
-      case SNAPSHOT_PREPARATION, REQUIRES_AREA_SCORING -> snapshotPreparationFailureMessage(failure.getMessage());
+      case SNAPSHOT_PREPARATION, INCOMPATIBLE_SCORING -> snapshotPreparationFailureMessage(failure.getMessage());
       case UNSUPPORTED_REMOTE_POSITION ->
           MessageFormat.format(
               Lizzie.resourceBundle.getString("EngineFollow.positionRestoreUnsupported"),
@@ -270,8 +270,8 @@ public class EngineFollowController {
     if (ExactSnapshotEngineRestore.ZERO_LIBERTY_POSITION_DETAIL.equals(detail)) {
       return Lizzie.resourceBundle.getString("EngineFollow.positionRestore.zeroLiberties");
     }
-    if (ExactSnapshotEngineRestore.PRISONER_BALANCE_DETAIL.equals(detail)) {
-      return Lizzie.resourceBundle.getString(ExactSnapshotEngineRestore.PRISONER_BALANCE_MESSAGE);
+    for (var conflict : SnapshotScoring.Conflict.values()) {
+      if (conflict.detail.equals(detail)) return Lizzie.resourceBundle.getString(conflict.messageKey);
     }
     return MessageFormat.format(
         Lizzie.resourceBundle.getString("EngineFollow.snapshotPreparationFailed"),

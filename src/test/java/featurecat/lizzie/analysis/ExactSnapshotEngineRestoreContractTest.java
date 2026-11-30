@@ -44,6 +44,48 @@ class ExactSnapshotEngineRestoreContractTest {
   private static final String AUTO_ID_RESPONSE = "__auto-id-response__";
 
   @Test
+  void restoringEditedTurnKeepsTheOriginalHandicapBonusOnEveryReader() throws Exception {
+    try (TestHarness harness = TestHarness.open(false)) {
+      BoardHistoryList history = SGFParser.parseSgf("(;SZ[3]HA[2]AB[aa][cc]PL[W];W[bb])", true);
+      BoardHistoryNode end = history.getEnd();
+      end.getData().togglePlayerToMove();
+      Leelaz engine = new Leelaz("");
+      engine.useJavaSSH = true;
+      var transport = ExactSnapshotRestoreProtocolFixture.install(engine,
+          command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+      engine.advertiseCommandsForTest(List.of("set_position"));
+      engine.canAddPlayer = true;
+      engine.started = true;
+      Lizzie.leelaz = engine;
+      engine.enableAutoSettleMatchRulesForTest();
+      var frozen = ExactSnapshotEngineRestore.freezeHistoryPosition(end, 2, 6.5);
+      for (String name : List.of("", "chinese", "aga")) {
+        if (!name.isEmpty()) assertTrue(engine.applyEngineRules(KataGoRules.parse(name).orElseThrow()));
+        var prepared = frozen.prepare(engine.captureBoardSyncExactSnapshotRestoreAdmission());
+        var failure = assertThrows(ExactSnapshotEngineRestore.Failure.class, prepared::execute);
+        assertTrue(failure.getMessage().contains("handicap"), failure::getMessage);
+        assertTrue(transport.commands().isEmpty());
+      }
+      assertTrue(engine.applyEngineRules(KataGoRules.parse("tromp-taylor").orElseThrow()));
+      frozen.prepare(engine.captureBoardSyncExactSnapshotRestoreAdmission()).execute();
+      assertTrue(transport.commands().stream().anyMatch(c -> c.startsWith("set_position ")));
+      assertTrue(engine.applyEngineRules(KataGoRules.parse("chinese").orElseThrow()));
+      engine.sendCommand("final_score");
+      assertFalse(transport.commands().contains("final_score"));
+      engine.sendCommand("clear_board");
+      engine.sendCommand("final_score");
+      assertTrue(transport.commands().contains("final_score"));
+
+      // Free-placement records can declare HA before their opening Black plays. Replaying
+      // those moves from their own empty root preserves the engine's handicap inference.
+      var free = SGFParser.parseSgf("(;SZ[3]HA[2];B[aa];B[cc];W[bb])", true);
+      ExactSnapshotEngineRestore.freezeHistoryPosition(free.getEnd(), 2, 6.5)
+          .prepare(engine.captureBoardSyncExactSnapshotRestoreAdmission()).execute();
+      assertTrue(transport.commands().containsAll(List.of("play B A3", "play B C1", "play W B2")));
+    }
+  }
+
+  @Test
   void snapshotRestoreRequiresAreaScoringOnBothReadersWhenPrisonersCannotBeReplayed() throws Exception {
     try (TestHarness harness = TestHarness.open(true)) {
       BoardHistoryList history = SGFParser.parseSgf(
