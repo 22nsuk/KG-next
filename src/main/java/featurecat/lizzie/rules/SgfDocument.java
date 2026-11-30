@@ -154,6 +154,25 @@ public final class SgfDocument {
     return -1;
   }
 
+  /** Skip the failed action's node or variation while respecting escaped SGF values. */
+  static int endOfSkippedBranchAction(String value, int moveEnd, boolean keepContinuation) {
+    int nested = 0;
+    for (int i = moveEnd + 1; i < value.length(); i++) {
+      char c = value.charAt(i);
+      if (keepContinuation && (c == ';' || c == '(' || c == ')')) return i;
+      if (c == '[') {
+        i = valueEnd(value, i + 1, SgfCancellation.NONE);
+        if (i < 0) break;
+      } else if (c == '(') {
+        nested++;
+      } else if (c == ')') {
+        if (nested == 0) return i;
+        nested--;
+      }
+    }
+    return value.length();
+  }
+
   static boolean hasMultiGoBranchSuffix(String value) {
     return hasMultiGoBranchSuffix(value, SgfCancellation.NONE);
   }
