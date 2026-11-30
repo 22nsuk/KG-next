@@ -3601,6 +3601,53 @@ class AnalysisEngineRequestTest {
 
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
+  void buttonRuleAnalysisRequiresTheFirstRealPassInTheRequest(boolean remote) throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      Lizzie.config.analysisUseCurrentRules = false;
+      for (String passAndReply : List.of(";B[];W[cc]", ";B[bc];W[];B[cc]")) {
+        var history = SGFParser.parseSgf("(;SZ[3];B[aa];W[bb]" + passAndReply + ")", true);
+        boardWithHistory(history);
+        var end = history.getEnd();
+        Lizzie.config.analysisSpecificRules = KataGoRules.parse("aga-button").orElseThrow().toGtpArgument();
+        var request = AnalysisRequestBuilder.buildRequest("full", end, 1, false, false, false);
+        String passer = passAndReply.startsWith(";B[]") ? "B" : "W";
+        assertTrue(request.getJSONArray("moves").toList().contains(List.of(passer, "pass")));
+        end.getData().togglePlayerToMove();
+        TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
+        engine.useRemoteCompute = remote;
+        assertFalse(engine.sendRequest(end), "the flattened diagram cannot carry the claimed button");
+        assertTrue(engine.sentCommands.isEmpty());
+        var failure = assertThrows(IllegalArgumentException.class,
+            () -> AnalysisRequestBuilder.buildRequest("edited", end, 1, false, false, false));
+        assertTrue(failure.getMessage().contains("button"), failure::getMessage);
+        Lizzie.config.analysisSpecificRules = KataGoRules.parse("aga").orElseThrow().toGtpArgument();
+        var ordinary = TrackingAnalysisEngine.create();
+        ordinary.useRemoteCompute = remote;
+        assertTrue(ordinary.sendRequest(end));
+        assertFalse(ordinary.sentCommands.isEmpty());
+      }
+    }
+  }
+
+  @Test
+  void buttonRuleAllowsDiagramsBeforeTheFirstRealPass() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      Lizzie.config.analysisUseCurrentRules = false;
+      Lizzie.config.analysisSpecificRules = KataGoRules.parse("aga-button").orElseThrow().toGtpArgument();
+      for (String prefix : List.of("", ";DD[true]", ";B[];AW[ca]")) {
+        // An authored setup starts an independent position, including its button.
+        var history = SGFParser.parseSgf("(;AP[KG-next]SZ[3];B[aa];W[bb]" + prefix + ";B[cc]PL[B])", true);
+        boardWithHistory(history);
+        var end = history.getEnd();
+        assertSame(end, end.findEngineSnapshotAnchor());
+        assertTrue(AnalysisRequestBuilder.buildRequest("button", end, 1, false, false, false)
+            .getJSONArray("moves").isEmpty(), prefix);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
   void restartingTheOpeningCannotAwardHandicapForLaterBlackMoves(boolean remote) throws Exception {
     try (TestEnvironment env = TestEnvironment.open()) {
       Lizzie.config.analysisUseCurrentRules = false;

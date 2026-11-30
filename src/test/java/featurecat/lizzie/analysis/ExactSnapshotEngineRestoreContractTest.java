@@ -44,6 +44,41 @@ class ExactSnapshotEngineRestoreContractTest {
   private static final String AUTO_ID_RESPONSE = "__auto-id-response__";
 
   @Test
+  void observedPositionReplaysClaimedButtonAndRulesChangesCannotReviveIt() throws Exception {
+    try (TestHarness harness = TestHarness.open(false)) {
+      var history = SGFParser.parseSgf("(;SZ[3];B[aa];W[bb];B[];W[cc])", true);
+      Lizzie.board.setHistory(history);
+      var end = history.getEnd();
+      var engine = new Leelaz("");
+      engine.useJavaSSH = true;
+      var transport = ExactSnapshotRestoreProtocolFixture.install(engine,
+          command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+      engine.advertiseCommandsForTest(List.of("set_position"));
+      engine.started = true;
+      engine.canAddPlayer = true;
+      Lizzie.leelaz = engine;
+      engine.enableAutoSettleMatchRulesForTest();
+      var buttonRules = KataGoRules.parse("aga-button").orElseThrow();
+      assertTrue(engine.applyEngineRules(buttonRules));
+      ExactSnapshotEngineRestore.prepareObservedPosition(
+          engine.captureBoardSyncExactSnapshotRestoreAdmission(), end, false).execute();
+      assertEquals(List.of("play B A3", "play W B2", "play B pass", "play W C1"),
+          collectPlayCommands(transport.commands()));
+
+      end.getData().togglePlayerToMove();
+      var frozen = ExactSnapshotEngineRestore.freezeHistoryPosition(end, 0, 6.5);
+      var prepared = frozen.prepare(engine.captureBoardSyncExactSnapshotRestoreAdmission());
+      var failure = assertThrows(ExactSnapshotEngineRestore.Failure.class, prepared::execute);
+      assertTrue(failure.getMessage().contains("button"), failure::getMessage);
+      assertTrue(engine.applyEngineRules(KataGoRules.parse("aga").orElseThrow()));
+      frozen.prepare(engine.captureBoardSyncExactSnapshotRestoreAdmission()).execute();
+      assertTrue(engine.applyEngineRules(buttonRules));
+      engine.sendCommand("final_score");
+      assertFalse(transport.commands().contains("final_score"));
+    }
+  }
+
+  @Test
   void restoringEditedTurnKeepsTheOriginalHandicapBonusOnEveryReader() throws Exception {
     try (TestHarness harness = TestHarness.open(false)) {
       BoardHistoryList history = SGFParser.parseSgf("(;SZ[3]HA[2]AB[aa][cc]PL[W];W[bb])", true);

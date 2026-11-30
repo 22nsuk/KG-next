@@ -5,12 +5,13 @@ import featurecat.lizzie.rules.BoardHistoryNode;
 import featurecat.lizzie.rules.Stone;
 
 /** Scoring inputs lost when a recorded history is restarted from a static diagram. */
-record SnapshotScoring(boolean missingPrisoners, boolean changedHandicap) {
-  static final SnapshotScoring NONE = new SnapshotScoring(false, false);
+record SnapshotScoring(boolean missingPrisoners, boolean changedHandicap, boolean omittedPass) {
+  static final SnapshotScoring NONE = new SnapshotScoring(false, false, false);
 
   enum Conflict {
     PRISONERS("prisonerBalance", "This starting position has unequal prisoner counts. Its missing moves cannot be replayed. Analysis requires confirmed area scoring."),
-    HANDICAP("handicapBonus", "Restoring this position changes the inferred handicap. Analysis requires rules without a white handicap bonus.");
+    HANDICAP("handicapBonus", "Restoring this position changes the inferred handicap. Analysis requires rules without a white handicap bonus."),
+    BUTTON("claimedButton", "The first pass cannot be replayed from this position. Analysis requires rules without a pass button.");
 
     final String messageKey;
     final String detail;
@@ -22,12 +23,12 @@ record SnapshotScoring(boolean missingPrisoners, boolean changedHandicap) {
   }
 
   boolean restricted() {
-    return missingPrisoners || changedHandicap;
+    return missingPrisoners || changedHandicap || omittedPass;
   }
 
   SnapshotScoring untilReplacementSucceeds(SnapshotScoring next) {
     return new SnapshotScoring(missingPrisoners || next.missingPrisoners,
-        changedHandicap || next.changedHandicap);
+        changedHandicap || next.changedHandicap, omittedPass || next.omittedPass);
   }
 
   Conflict conflict(KataGoRules rules, boolean useRequestDefaults) {
@@ -35,11 +36,20 @@ record SnapshotScoring(boolean missingPrisoners, boolean changedHandicap) {
         || (useRequestDefaults && !rules.hasField(KataGoRules.SCORING) && !rules.hasField("score"))))) {
       return Conflict.PRISONERS;
     }
-    if (changedHandicap && (rules == null || !("0".equals(rules.string(KataGoRules.WHITE_HANDICAP_BONUS))
-        || (useRequestDefaults && !rules.hasField(KataGoRules.WHITE_HANDICAP_BONUS))))) {
+    if (changedHandicap && !usesRuleDefault(rules, KataGoRules.WHITE_HANDICAP_BONUS, "0", useRequestDefaults)) {
       return Conflict.HANDICAP;
     }
+    if (omittedPass && !usesRuleDefault(rules, KataGoRules.HAS_BUTTON, "false", useRequestDefaults)) {
+      return Conflict.BUTTON;
+    }
     return null;
+  }
+
+  // JSON requests start from KataGo's defaults. A physical engine needs confirmed rules.
+  private static boolean usesRuleDefault(KataGoRules rules, String field, String defaultValue,
+      boolean useRequestDefaults) {
+    return rules != null && (rules.hasField(field)
+        ? defaultValue.equals(rules.string(field)) : useRequestDefaults);
   }
 
   Conflict requestConflict(Object rules) {
@@ -58,7 +68,7 @@ record SnapshotScoring(boolean missingPrisoners, boolean changedHandicap) {
         changed = true;
       }
     }
-    return new SnapshotScoring(data.hasUnequalCaptures(), changed);
+    return new SnapshotScoring(data.hasUnequalCaptures(), changed, false);
   }
 
   static SnapshotScoring at(BoardHistoryNode anchor, int declaredHandicap) {
@@ -71,13 +81,14 @@ record SnapshotScoring(boolean missingPrisoners, boolean changedHandicap) {
       // ReadBoard observations and authored setup diagrams define a new starting position.
       // A move counter by itself gives no evidence of an opening to compare against.
       // HA can be supplied by the real opening moves in the tail instead of root AB stones.
-      return new SnapshotScoring(diagram.hasUnequalCaptures(), diagram.moveNumber > 0 && declaredMismatch);
+      return new SnapshotScoring(diagram.hasUnequalCaptures(), diagram.moveNumber > 0 && declaredMismatch, false);
     }
     // Compare the recorded play since the last independent diagram to the fresh engine start.
     BoardHistoryNode opening = anchor;
     int openingBlackMoves = 0;
     boolean whiteHasPlayed = false;
     boolean whitePassed = false;
+    boolean omittedPass = false;
     boolean played = false;
     for (BoardHistoryNode node = anchor; !node.startsIndependentSetup(); node = node.previous().orElseThrow()) {
       BoardData data = node.getData();
@@ -89,8 +100,9 @@ record SnapshotScoring(boolean missingPrisoners, boolean changedHandicap) {
           openingBlackMoves = 0;
           whiteHasPlayed = true;
         } else openingBlackMoves++;
-      } else if (data.lastMoveColor == Stone.WHITE) {
-        whitePassed = true;
+      } else {
+        omittedPass = true;
+        whitePassed |= data.lastMoveColor == Stone.WHITE;
       }
     }
     boolean changed = declaredMismatch;
@@ -112,7 +124,7 @@ record SnapshotScoring(boolean missingPrisoners, boolean changedHandicap) {
         changed |= openingBlack + openingBlackMoves != diagramBlack;
       }
     }
-    return new SnapshotScoring(diagram.hasUnequalCaptures(), changed);
+    return new SnapshotScoring(diagram.hasUnequalCaptures(), changed, omittedPass);
   }
 
   /** A white stone rules out an inferred handicap regardless of the number of black stones. */
