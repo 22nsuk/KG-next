@@ -20,6 +20,29 @@ class SetupReplayKoTest {
   private static final String SINGLE_KO =
       "(;SZ[5]RU[Japanese]PL[B]AB[aa][ca][ab][cb][ba]AW[bb][ac][cc][bd];B[bc]";
 
+  @Test
+  void reversingAnEditedTurnRestoresReplayOfTheCaptureUnderTerritoryScoring() throws Exception {
+    try (var env = RulesLayerTestHarness.open()) {
+      Lizzie.config.analysisSpecificRules = KataGoRules.parse("japanese").orElseThrow().toGtpArgument();
+      BoardHistoryList history = SGFParser.parseSgf(SINGLE_KO + ")", true);
+      BoardHistoryNode capture = history.getStart().next().orElseThrow();
+      history.setHead(capture);
+      env.board().setHistory(history);
+      assertEquals(1, capture.getData().blackCaptures);
+      Lizzie.leelaz.canAddPlayer = true;
+      env.board().changeNextTurn();
+      // The new starting position has no way to communicate the prisoner under these rules.
+      assertThrows(IllegalArgumentException.class,
+          () -> AnalysisRequestBuilder.buildRequest("changed", capture, 10, false, false, false));
+
+      env.board().changeNextTurn();
+      var request = AnalysisRequestBuilder.buildRequest("restored", capture, 10, false, false, false);
+      assertEquals(List.of(List.of("B", "B3")), request.getJSONArray("moves").toList());
+      history.place(1, 1, Stone.WHITE);
+      assertSame(capture, history.getCurrentHistoryNode(), "immediate recapture must remain illegal");
+    }
+  }
+
   @ParameterizedTest
   @CsvSource(delimiter = '|', value = {
       "B[aa]|(;B[bb])(;PL[B])|1", "B[aa]|(;PL[B])(;B[bb])|0",

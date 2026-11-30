@@ -1071,10 +1071,17 @@ public class BoardHistoryNode {
   }
 
   boolean isUnplayedPlaceholder() {
-    if (!data.isPassNode() || !data.dummy || hasSetupEdits() || previous.isEmpty()) return false;
+    return data.isPassNode() && data.dummy && previous.isPresent()
+        && !hasSetupEdits() && !changesPlayerAfterAction();
+  }
+
+  /** An explicit PL can change the turn that replaying this move, pass or placeholder would leave. */
+  private boolean changesPlayerAfterAction() {
     String player = data.getProperty("PL");
-    return !("B".equalsIgnoreCase(player) || "W".equalsIgnoreCase(player))
-        || "B".equalsIgnoreCase(player) == previous.get().blackToPlayAfterHistory();
+    if (!("B".equalsIgnoreCase(player) || "W".equalsIgnoreCase(player))) return false;
+    boolean blackAfter = data.isPassNode() && data.dummy
+        ? previous.orElseThrow().blackToPlayAfterHistory() : data.lastMoveColor == Stone.WHITE;
+    return "B".equalsIgnoreCase(player) != blackAfter;
   }
 
   /** Side to play after this path, independent of the first child's preferred display turn. */
@@ -1097,6 +1104,7 @@ public class BoardHistoryNode {
   public boolean requiresEngineSnapshot() {
     return data != null
         && ((data.isSnapshotNode() && !isRedundantPlayerSnapshot())
+            || (data.isHistoryActionNode() && previous.isPresent() && changesPlayerAfterAction())
             || hasSetupEdits() || data.retainsUncapturedStones());
   }
 
