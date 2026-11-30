@@ -3,6 +3,7 @@ package featurecat.lizzie.analysis;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.gui.Menu;
 import featurecat.lizzie.rules.Board;
+import featurecat.lizzie.rules.BoardData;
 import featurecat.lizzie.rules.BoardHistoryNode;
 import featurecat.lizzie.util.Utils;
 import java.text.MessageFormat;
@@ -26,6 +27,7 @@ public class EngineFollowController {
 
   private static final class TrialPosition {
     final BoardHistoryNode node;
+    final BoardData position;
     final boolean handingBack;
     final Leelaz primary = Lizzie.leelaz;
     final Leelaz mirror = primary == null ? null : primary.activeComparisonEngine();
@@ -38,6 +40,7 @@ public class EngineFollowController {
 
     TrialPosition(BoardHistoryNode node, TrialPosition previous, boolean handingBack) {
       this.node = node;
+      this.position = node == null ? null : node.getData();
       this.handingBack = handingBack;
       boolean pendingResume = previous != null && previous.resume
           && previous.primary == primary && previous.primaryReader == primaryReader
@@ -46,7 +49,11 @@ public class EngineFollowController {
     }
 
     boolean hasConfirmedPosition() {
-      return status == RestoreStatus.CONFIRMED && !displaced && endpointsCurrent();
+      return status == RestoreStatus.CONFIRMED && !displaced && positionCurrent() && endpointsCurrent();
+    }
+
+    boolean positionCurrent() {
+      return node == null || position == node.getData();
     }
 
     boolean endpointsCurrent() {
@@ -95,7 +102,7 @@ public class EngineFollowController {
       requested = trial;
       if (requested == null || requested.node != display || Lizzie.leelaz == null) return;
       requested.resume = true;
-      if (!requested.endpointsCurrent() || requested.status == RestoreStatus.RETRYABLE_FAILURE
+      if (!requested.positionCurrent() || !requested.endpointsCurrent() || requested.status == RestoreStatus.RETRYABLE_FAILURE
           || (requested.displaced && requested.status != RestoreStatus.UNSUPPORTED)) {
         TrialPosition retry = new TrialPosition(display, requested, requested.handingBack);
         retry.resume = true;
@@ -104,6 +111,16 @@ public class EngineFollowController {
       }
     }
     resumeIfConfirmed(requested);
+  }
+
+  /** A corrected live move keeps its node on screen while replacing its replay position. */
+  public synchronized void onOnlineHistoryChanged() {
+    TrialPosition requested = trial;
+    if (requested == null || requested.positionCurrent() || !requested.endpointsCurrent()) return;
+    if (requested.handingBack || requested.resume
+        || (requested.primary != null && requested.primary.isPondering())) {
+      submitRestore(new TrialPosition(requested.node, requested, requested.handingBack));
+    }
   }
 
   public boolean willResumePonderAfterConfirmation() {
@@ -156,7 +173,7 @@ public class EngineFollowController {
         requested.displaced = false;
         boolean confirmed = sink.restoreTrialPosition(
             requested.node, requested.primary, requested.mirror,
-            () -> trial == requested && requested.endpointsCurrent());
+            () -> trial == requested && requested.positionCurrent() && requested.endpointsCurrent());
         requested.status = confirmed ? RestoreStatus.CONFIRMED : RestoreStatus.RETRYABLE_FAILURE;
         resumeIfConfirmed(requested);
       }

@@ -34,6 +34,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -5097,6 +5099,41 @@ public class Board {
     return history.getData();
   }
 
+  /** Merge a live record with the history selected under the same locks used by setup edits. */
+  public int syncOnlineHistory(
+      BoardHistoryList source, Consumer<BoardHistoryList> prepareSource) {
+    PonderResume resume;
+    PendingAlignment restore;
+    int diff;
+    synchronized (this) {
+      synchronized (history) {
+        BoardData previous = history.getData();
+        BoardHistoryNode.runWithoutGlobalMoveSideEffects(
+            BoardHistoryNode.startsBranchNumberingAtOne(), () -> prepareSource.accept(history));
+        diff = history.sync(source);
+        if (previous != history.getData() && (!isEngineFollowTrialActive() || isEngineAlignmentPending())) {
+          resume = capturePonderForHistoryReplacement();
+          requireEngineAlignment(resume);
+          restore = pendingAlignment;
+        } else {
+          resume = null;
+          restore = null;
+        }
+      }
+    }
+    // A trial restores its own display and hands the corrected desktop cursor back on exit.
+    EngineFollowController follow = Lizzie.engineFollowController;
+    if (diff >= 0 && follow != null) follow.onOnlineHistoryChanged();
+    if (restore != null && Lizzie.frame != null && !EngineManager.isEmpty) {
+      SwingUtilities.invokeLater(() -> {
+        if (Lizzie.board == this && pendingAlignment == restore && !isEngineFollowTrialActive()) {
+          Lizzie.frame.synchronizeRestoredGame(resume);
+        }
+      });
+    }
+    return diff;
+  }
+
   public BoardHistoryList getHistory() {
     return history;
   }
@@ -5280,7 +5317,12 @@ public class Board {
   }
 
   public void setHistory(BoardHistoryList newList) {
-    replaceHistory(newList, () -> {
+    setHistoryIf(newList, null);
+  }
+
+  /** A live refresh can append to the selected history or atomically adopt the prepared record. */
+  public boolean setHistoryIf(BoardHistoryList newList, Predicate<BoardHistoryList> prepare) {
+    return replaceHistory(newList, prepare, () -> {
       syncBoardDimensionsWithHistory(newList);
       syncBoardKataFlagsWithHistory(newList);
     });
@@ -5290,7 +5332,7 @@ public class Board {
   void setFileHistory(
       BoardHistoryList newList, boolean pkBoard, boolean kataBoard,
       boolean pkBoardKataB, boolean pkBoardKataW) {
-    replaceHistory(newList, () -> {
+    replaceHistory(newList, null, () -> {
       // The prepared geometry already includes file-loader fallbacks and the first SZ policy.
       syncBoardDimensions(newList.getData().zobrist.width(), newList.getData().zobrist.height());
       isPkBoard = pkBoard;
@@ -5300,12 +5342,19 @@ public class Board {
     });
   }
 
-  private void replaceHistory(BoardHistoryList newList, Runnable updateMetadata) {
+  private boolean replaceHistory(
+      BoardHistoryList newList, Predicate<BoardHistoryList> prepare, Runnable updateMetadata) {
     synchronized (this) {
+      if (prepare != null) {
+        synchronized (history) {
+          if (!prepare.test(history)) return false;
+        }
+      }
       installHistory(newList);
       updateMetadata.run();
     }
     notifyReadBoardHistoryOverwritten();
+    return true;
   }
 
   /** Called under the Board monitor, before notifying readers of the completed replacement. */

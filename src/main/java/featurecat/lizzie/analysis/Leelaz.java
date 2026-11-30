@@ -786,8 +786,8 @@ public class Leelaz {
             && isCurrentAnalysisInfoTarget(analysisInfoPayloadTarget)
             && analysisInfoPayloadTarget.displayNode == target.displayNode
             && currentRootVisits >= 0 && !bestMoves.isEmpty()
-            && AnalysisCandidateValidator.allCandidatesOnEmptyPoints(bestMoves, target.displayNode.getData())) {
-          target.displayNode.getData().adoptOrdinaryAnalysis(new ArrayList<>(bestMoves),
+            && AnalysisCandidateValidator.allCandidatesOnEmptyPoints(bestMoves, target.displayData)) {
+          target.displayData.adoptOrdinaryAnalysis(new ArrayList<>(bestMoves),
               bestMovesEnginename, this, currentRootVisits, currentRootVisits,
               currentOrdinaryPayload.estimateArray,
               state.treeSource, target.secondarySlot, true);
@@ -5744,6 +5744,7 @@ public class Leelaz {
     private final Board board;
     private final long boardRevision;
     private final BoardHistoryNode displayNode;
+    private final BoardData displayData;
     private final boolean primarySlot;
     private final boolean secondarySlot;
 
@@ -5752,6 +5753,7 @@ public class Leelaz {
       this.board = board;
       this.boardRevision = boardRevision;
       this.displayNode = displayNode;
+      this.displayData = displayNode == null ? null : displayNode.getData();
       this.primarySlot = source == Lizzie.leelaz;
       this.secondarySlot =
           !primarySlot
@@ -5786,6 +5788,7 @@ public class Leelaz {
         && EngineFollowController.permitsForegroundAnalysis(this)
         && expected.board.getContextRevision() == expected.boardRevision
         && expected.displayNode != null
+        && expected.displayNode.getData() == expected.displayData
         && Lizzie.frame != null
         && Lizzie.frame.getDisplayNode() == expected.displayNode;
   }
@@ -5838,7 +5841,7 @@ public class Leelaz {
         || !isCurrentAnalysisInfoTarget(target)) {
       return;
     }
-    BoardData displayData = target.displayNode.getData();
+    BoardData displayData = target.displayData;
     if (!AnalysisCandidateValidator.allCandidatesOnEmptyPoints(parsed.moves, displayData)) {
       return;
     }
@@ -5917,7 +5920,7 @@ public class Leelaz {
     currentOrdinaryPayloadSource = source;
     MoveFocusState focus = moveFocusState;
     if (focus != null && focus.current() && parsed.rootVisits >= 0
-        && AnalysisCandidateValidator.allCandidatesOnEmptyPoints(parsed.moves, target.displayNode.getData())) {
+        && AnalysisCandidateValidator.allCandidatesOnEmptyPoints(parsed.moves, target.displayData)) {
       if (focus.pendingAdoption) {
         focus.adopted = true;
         focus.pendingAdoption = false;

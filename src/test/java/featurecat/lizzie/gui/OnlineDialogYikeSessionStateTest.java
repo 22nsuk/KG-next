@@ -16,11 +16,21 @@ import featurecat.lizzie.rules.RulesLayerTestHarness;
 import featurecat.lizzie.rules.SGFParser;
 import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.rules.Zobrist;
+import featurecat.lizzie.analysis.EngineFollowController;
+import featurecat.lizzie.analysis.EngineManager;
+import featurecat.lizzie.analysis.ExactSnapshotRestoreProtocolFixture;
+import featurecat.lizzie.analysis.Leelaz;
+import featurecat.lizzie.analysis.LeelazEngineCommandSink;
+import java.lang.management.ManagementFactory;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import javax.swing.JTextField;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -28,6 +38,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import sun.misc.Unsafe;
 
@@ -73,6 +84,273 @@ class OnlineDialogYikeSessionStateTest {
         assertEquals(21, main.moveMNNumber);
         assertEquals("suggestion", fork.getVariation(1).orElseThrow().getData().comment.trim());
       }
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"false,false", "false,true", "true,true"})
+  void correctedTrialMoveRequiresNewConfirmation(boolean pending, boolean running) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(); var toolbar = fixture.installIdleToolbar()) {
+      String game = "(;SZ[5];B[aa];W[bb])";
+      var displayed = SGFParser.parseSgf(game, true);
+      displayed.toStart();
+      Lizzie.board.setHistory(displayed);
+      var target = displayed.getEnd();
+      var incoming = SGFParser.parseSgf(game, true);
+      incoming.setHead(incoming.getEnd());
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "history", incoming);
+      var engine = new Leelaz("") {
+        @Override public boolean isStarted() { return true; }
+      };
+      engine.isKatago = true;
+      engine.isLoaded = true;
+      EngineManager.isEmpty = false;
+      Lizzie.setPrimaryEngine(engine);
+      var follow = new EngineFollowController(new LeelazEngineCommandSink());
+      Lizzie.engineFollowController = follow;
+      var fenceSent = new CountDownLatch(1);
+      var correcting = new AtomicBoolean();
+      var freshFence = new CountDownLatch(1);
+      var transport = ExactSnapshotRestoreProtocolFixture.install(engine, command -> {
+        assertFalse(Thread.holdsLock(Lizzie.board) || Thread.holdsLock(displayed),
+            "online replay must release tree locks before GTP output");
+        if (command.equals("name")) {
+          if (correcting.get() && freshFence.getCount() != 0) {
+            freshFence.countDown();
+            return null;
+          }
+          if (pending && fenceSent.getCount() != 0) {
+            fenceSent.countDown();
+            return null;
+          }
+        }
+        return ExactSnapshotRestoreProtocolFixture.Response.success();
+      });
+      Lizzie.frame.setDisplayNodeOverride(target);
+      follow.onTrialEnter(target);
+      if (pending) {
+        assertTrue(fenceSent.await(3, TimeUnit.SECONDS));
+        follow.resumeDisplayedPosition(target);
+      } else {
+        follow.awaitIdle();
+        if (running) follow.resumeDisplayedPosition(target);
+        else engine.sendCommand("kata-analyze B 10");
+        // C3 is empty both before and after the correction.
+        transport.emitAnalysisInfo("info move C3 visits 100 winrate 0.7 prior 0.7 lcb 0.7 "
+            + "scoreMean 1 scoreStdev 2 order 0 pv C3");
+        assertEquals(100, target.getData().getPlayouts());
+        processPacket(dialog, 8005, new JSONObject().put("AAA72", 2).put("AAA37", "comment"));
+        processPacket(dialog, 7045, new JSONObject());
+        assertTrue(follow.permitsDisplayedPosition(target), "comment and appended continuation keep the position");
+      }
+      correcting.set(true);
+      try {
+        processPacket(dialog, 7005, new JSONObject().put("AAA102", 2)
+            .put("AAA158", 1).put("AAA106", 2048 + 3 * 32 + 3));
+        assertTrue(target.getData().isSameCoord(new int[] {3, 3}));
+      } finally {
+        if (pending) transport.acknowledgeLastCommand();
+      }
+      if (running) assertTrue(freshFence.await(4, TimeUnit.SECONDS));
+      try {
+        transport.emitAnalysisInfo("info move C3 visits 200 winrate 0.7 prior 0.7 lcb 0.7 "
+            + "scoreMean 1 scoreStdev 2 order 0 pv C3");
+        assertEquals(0, target.getData().getPlayouts(), "late analysis from W[bb] reached W[dd]");
+        assertFalse(follow.permitsDisplayedPosition(target), "the previous fence described W[bb]");
+        if (!running) {
+          follow.resumeDisplayedPosition(target);
+          assertTrue(freshFence.await(3, TimeUnit.SECONDS));
+        }
+      } finally {
+        if (freshFence.getCount() == 0) transport.acknowledgeLastCommand();
+        follow.awaitIdle();
+      }
+      assertTrue(transport.commands().contains("play W D2"));
+      assertTrue(follow.permitsDisplayedPosition(target));
+      transport.emitAnalysisInfo("info move C3 visits 300 winrate 0.7 prior 0.7 lcb 0.7 "
+          + "scoreMean 1 scoreStdev 2 order 0 pv C3");
+      assertEquals(300, target.getData().getPlayouts());
+    }
+  }
+
+  @Test
+  void desktopCorrectionCannotBeConfirmedByThePreviousPosition() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var board = Lizzie.board;
+      String game = "(;SZ[5];B[aa];W[bb])";
+      var live = SGFParser.parseSgf(game, true);
+      var incoming = SGFParser.parseSgf(game, true);
+      live.setHead(live.getEnd());
+      board.setHistory(live);
+      incoming.setHead(incoming.getEnd());
+      var target = live.getCurrentHistoryNode();
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "history", incoming);
+      var confirmed = new CountDownLatch(1);
+      var freshFence = new CountDownLatch(1);
+      var engine = new Leelaz("") {
+        @Override public boolean isStarted() { return true; }
+        @Override public void notPondering() {
+          super.notPondering();
+          if (javax.swing.SwingUtilities.isEventDispatchThread() && !board.isEngineAlignmentPending()) {
+            confirmed.countDown();
+          }
+        }
+      };
+      engine.isLoaded = true;
+      engine.isKatago = true;
+      EngineManager.isEmpty = false;
+      Lizzie.setPrimaryEngine(engine);
+      var transport = ExactSnapshotRestoreProtocolFixture.install(engine, command -> {
+        assertFalse(Thread.holdsLock(board) || Thread.holdsLock(live));
+        if (command.equals("name") && freshFence.getCount() != 0) {
+          freshFence.countDown();
+          return null;
+        }
+        return ExactSnapshotRestoreProtocolFixture.Response.success();
+      });
+      board.requireEngineAlignment();
+      long pendingRevision = board.getContextRevision();
+      processPacket(dialog, 8005, new JSONObject().put("AAA72", 2).put("AAA37", "comment"));
+      assertEquals(pendingRevision, board.getContextRevision());
+      processPacket(dialog, 7005, new JSONObject().put("AAA102", 2)
+          .put("AAA158", 1).put("AAA106", 2048 + 3 * 32 + 3));
+      assertTrue(target.getData().isSameCoord(new int[] {3, 3}));
+      board.completeEngineAlignment(live.getStart(), target, pendingRevision);
+      assertTrue(board.isEngineAlignmentPending(), "the ACK for W[bb] must leave W[dd] gated");
+      assertTrue(freshFence.await(4, TimeUnit.SECONDS), () -> transport.commands().toString());
+      try {
+        assertTrue(transport.commands().contains("play W D2"));
+        assertTrue(board.isEngineAlignmentPending(), "W[dd] is still awaiting its own ACK");
+      } finally {
+        transport.acknowledgeLastCommand();
+      }
+      assertTrue(confirmed.await(4, TimeUnit.SECONDS));
+      assertFalse(board.isEngineAlignmentPending());
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"false,false", "true,false", "false,true", "true,true"})
+  void socketAppendDuringSetupReplayReachesThePublishedTree(boolean packetFirst, boolean socketIo) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var board = Lizzie.board;
+      var live = SGFParser.parseSgf("(;SZ[5]AB[aa])", true);
+      var incoming = SGFParser.parseSgf("(;SZ[5]AB[aa])", true);
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "history", incoming);
+      board.setHistory(live);
+      if (socketIo) {
+        invoke(dialog, "initData", JSONObject.class, new JSONObject().put("game_info",
+            new JSONObject().put("boardSize", 5).put("sgf", "(;SZ[5]AB[aa])")));
+        incoming = (BoardHistoryList) getField(dialog, "history");
+      }
+      receiveMove(dialog, socketIo, 1, false, 1, 1);
+      var packet = new FutureTask<>(() -> {
+        receiveMove(dialog, socketIo, 2, true, 3, 3);
+        return null;
+      });
+      Thread socket = new Thread(packet, "test-online-append");
+      socket.setDaemon(true);
+      var copying = new AtomicBoolean();
+      live.setGameInfo(new GameInfo() {
+        @Override public int getHandicap() {
+          // editSetupStone copied the old children and is about to validate the copy.
+          if (copying.compareAndSet(true, false)) {
+            socket.start();
+            var threads = ManagementFactory.getThreadMXBean();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (!packet.isDone()) {
+              var info = threads.getThreadInfo(socket.getId());
+              if (info != null && info.getLockInfo() != null
+                  && info.getLockInfo().getIdentityHashCode() == System.identityHashCode(board)
+                  && info.getThreadState() == Thread.State.BLOCKED) break;
+              assertTrue(System.nanoTime() < deadline, "socket must commit or wait for the edit");
+              Thread.yield();
+            }
+          }
+          return super.getHandicap();
+        }
+      });
+      if (packetFirst) {
+        socket.start();
+        packet.get(5, TimeUnit.SECONDS);
+      } else copying.set(true);
+      try {
+        board.editMove(new int[] {0, 0}, false, true);
+      } finally {
+        packet.get(5, TimeUnit.SECONDS);
+      }
+      var tip = board.getHistory().getMainEnd().getData();
+      assertTrue(tip.isSameCoord(new int[] {3, 3}));
+      assertEquals(Stone.EMPTY, tip.stones[0]);
+      assertEquals(Stone.BLACK, tip.stones[Board.getIndex(1, 1)]);
+      // The following correction comes from the same feed and must also replay on the edited root.
+      receiveMove(dialog, socketIo, 2, true, 2, 2);
+      if (socketIo) receiveMove(dialog, true, 3, false, -1, -1);
+      else processPacket(dialog, 7045, new JSONObject());
+      for (var history : List.of(incoming, board.getHistory())) {
+        var corrected = history.getMainEnd().previous().orElseThrow().getData();
+        assertTrue(corrected.isSameCoord(new int[] {2, 2}));
+        assertEquals(Stone.EMPTY, corrected.stones[0]);
+        assertEquals(Stone.EMPTY, corrected.stones[Board.getIndex(3, 3)]);
+        assertTrue(history.getMainEnd().getData().isPassNode());
+      }
+    }
+  }
+
+  @Test
+  void socketDeltasKeepTheFeedBaselineWhenTheDesktopShowsAnUnrelatedGame() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var incoming = SGFParser.parseSgf("(;SZ[5]AB[aa])", true);
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "history", incoming);
+      for (int move = 1; move <= 2; move++) {
+        Lizzie.board.setHistory(SGFParser.parseSgf("(;SZ[5]AB[ee])", true));
+        receiveMove(dialog, false, move, move == 2, move, move);
+        var tip = Lizzie.board.getHistory().getMainEnd().getData();
+        assertEquals(Stone.BLACK, tip.stones[0]);
+        assertEquals(Stone.EMPTY, tip.stones[Board.getIndex(4, 4)]);
+        assertEquals(move, tip.moveNumber);
+      }
+    }
+  }
+
+  @Test
+  void socketIoCommentsAndBranchesRebaseOnTheEditedSetup() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "branchs", new java.util.HashMap<>());
+      setField(dialog, "comments", new java.util.HashMap<>());
+      var init = new JSONObject().put("game_info",
+          new JSONObject().put("boardSize", 5).put("sgf", "(;SZ[5]AB[aa];B[bb];W[dd])"));
+      invoke(dialog, "initData", JSONObject.class, init);
+      Lizzie.board.editMove(new int[] {0, 0}, false, true);
+      var comment = new JSONObject().put("type", 2).put("id", 1).put("handsCount", 1)
+          .put("extend", "{}").put("content", "live note");
+      var branch = new JSONObject().put("type", 1).put("id", 2).put("handsCount", 1)
+          .put("content", ";W[cc]");
+      invoke(dialog, "listenBack", JSONArray.class, new JSONArray().put(comment).put(branch));
+      var first = Lizzie.board.getHistory().getStart().next().orElseThrow();
+      assertTrue(first.getData().comment.contains("live note"));
+      var variation = first.getVariation(1).orElseThrow().getData();
+      assertTrue(variation.isSameCoord(new int[] {2, 2}));
+      assertEquals(Stone.EMPTY, variation.stones[0]);
+      // A subsequent complete source record still supplies its own initial position.
+      invoke(dialog, "initData", JSONObject.class, init);
+      assertEquals(Stone.BLACK, Lizzie.board.getHistory().getStart().getData().stones[0]);
+    }
+  }
+
+  private static void receiveMove(
+      OnlineDialog dialog, boolean socketIo, int move, boolean white, int x, int y) throws Exception {
+    if (socketIo) {
+      invoke(dialog, "move", JSONObject.class, new JSONObject().put("move",
+          new JSONObject().put("mcnt", move).put("x", x).put("y", y).put("c", white ? -1 : 1)));
+    } else {
+      processPacket(dialog, 7005, new JSONObject().put("AAA102", move).put("AAA158", white ? 1 : 0)
+          .put("AAA106", (white ? 2048 : 1024) + y * 32 + x));
     }
   }
 
@@ -271,6 +549,20 @@ class OnlineDialogYikeSessionStateTest {
           "Yike SGF comments should not be overwritten by preserved AI comments.");
       assertTrue(incomingMove.nodeInfo.analyzed);
       assertEquals(1, incomingMove.nodeInfo.moveNum);
+    }
+  }
+
+  @Test
+  void yikeMainlinePreserveStopsAtChangedPrisonerCounts() {
+    try (BoardSizeScope ignored = BoardSizeScope.open()) {
+      var existing = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
+      var analyzed = append(existing.getStart(), moveData(0, 0, Stone.BLACK, false, 1, 65, 240));
+      var incoming = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
+      var corrected = append(incoming.getStart(), analyzed.getData().clone());
+      corrected.getData().blackCaptures++;
+      corrected.getData().setPlayoutsForce(0);
+      assertEquals(0, OnlineDialog.preserveYikeMainlineAnalysis(existing, incoming));
+      assertEquals(0, corrected.getData().getPlayouts());
     }
   }
 

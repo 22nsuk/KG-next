@@ -60,6 +60,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -110,6 +111,7 @@ public class OnlineDialog extends JDialog {
   private int seqs = 0;
   private boolean done = false;
   private BoardHistoryList history = null;
+  private BoardHistoryList socketPublishedHistory;
   private int boardSize = 19;
   private boolean hasResolvedYikeBoardSize = false;
   private YikeGeometrySnapshot lastYikeGeometry = null;
@@ -860,6 +862,7 @@ public class OnlineDialog extends JDialog {
     ensureOnlineExecutor();
     done = false;
     history = null;
+    socketPublishedHistory = null;
     beginPendingYikeSession(syncSourceUrl);
     lastYikeMainlineSgf = "";
     lastYikeHandsCount = -1;
@@ -1003,7 +1006,7 @@ public class OnlineDialog extends JDialog {
     int preserved = 0;
     while (existingNode != null
         && incomingNode != null
-        && isSameYikeMainlineNode(existingNode, incomingNode)) {
+        && existingNode.sameEnginePosition(incomingNode)) {
       if (shouldCopyYikeAnalysisPayload(existingNode.getData(), incomingNode.getData())) {
         incomingNode.copyAnalysisPayloadFrom(existingNode);
         preserved++;
@@ -1041,26 +1044,6 @@ public class OnlineDialog extends JDialog {
     }
     return existing.getPlayouts() > incoming.getPlayouts()
         || existing.getPlayouts2() > incoming.getPlayouts2();
-  }
-
-  private static boolean isSameYikeMainlineNode(
-      BoardHistoryNode existingNode, BoardHistoryNode incomingNode) {
-    BoardData existing = existingNode.getData();
-    BoardData incoming = incomingNode.getData();
-    return existing.getNodeKind() == incoming.getNodeKind()
-        && existing.moveNumber == incoming.moveNumber
-        && existing.blackToPlay == incoming.blackToPlay
-        && existing.lastMoveColor == incoming.lastMoveColor
-        && existing.dummy == incoming.dummy
-        && sameYikeMove(existing.lastMove, incoming.lastMove)
-        && Arrays.equals(existing.stones, incoming.stones);
-  }
-
-  private static boolean sameYikeMove(Optional<int[]> left, Optional<int[]> right) {
-    if (left.isPresent() != right.isPresent()) {
-      return false;
-    }
-    return !left.isPresent() || Arrays.equals(left.get(), right.get());
   }
 
   private static boolean isYikeCurveAnalysisNode(BoardData data) {
@@ -1157,18 +1140,8 @@ public class OnlineDialog extends JDialog {
       YikeSyncDebugLog.log("OnlineDialog.parseSgf parsing sgf len=" + sgf.length());
       BoardHistoryList liveNode = SGFParser.parseSgf(sgf, first);
       if (liveNode != null) {
-        int preservedAnalysis =
-            preserveYikeMainlineAnalysis(
-                Lizzie.board == null ? null : Lizzie.board.getHistory(), liveNode);
-        YikeSyncDebugLog.log(
-            "OnlineDialog.parseSgf liveNode move="
-                + liveNode.getMoveNumber()
-                + " boardWidth="
-                + Board.boardWidth
-                + " replace="
-                + shouldReplaceYikeMainline()
-                + " preservedAnalysis="
-                + preservedAnalysis);
+        YikeSyncDebugLog.log("OnlineDialog.parseSgf liveNode move=" + liveNode.getMoveNumber()
+            + " boardWidth=" + Board.boardWidth + " replace=" + shouldReplaceYikeMainline());
         boardSize = Board.boardWidth;
         onYikeBoardSizeResolved();
         blackPlayer = liveNode.getGameInfo().getPlayerBlack();
@@ -1203,19 +1176,14 @@ public class OnlineDialog extends JDialog {
               previousBoardHeight);
           return;
         }
-        int diffMove = Lizzie.board.getHistory().sync(liveNode);
+        int diffMove = Lizzie.board.syncOnlineHistory(liveNode,
+            current -> preserveYikeMainlineAnalysis(current, liveNode));
         YikeSyncDebugLog.log(
             "OnlineDialog.parseSgf synced diffMove="
                 + diffMove
                 + " currentMove="
                 + Lizzie.board.getHistory().getMoveNumber());
         sendYikeContextToReadBoard(liveNode != null ? liveNode.getMoveNumber() : 0);
-        if (diffMove >= 0) {
-          syncYikeAnalysisEngineToCurrentHistory(
-              previousPosition, previousBoardWidth, previousBoardHeight);
-          //     Lizzie.board.goToMoveNumberBeyondBranch(diffMove > 0 ? diffMove - 1 : 0);
-          //    while (Lizzie.board.nextMove()) ;
-        }
         if (Utils.isBlank(blackPlayer)) {
           Pattern spb =
               Pattern.compile("(?s).*?(\\\"BlackPlayer\\\":\\\")([^\"]+)(\\\",\\\")(?s).*");
@@ -1289,31 +1257,24 @@ public class OnlineDialog extends JDialog {
       BoardData previousPosition,
       int previousBoardWidth,
       int previousBoardHeight) {
-    YikeSyncDebugLog.log(
-        "OnlineDialog.replaceYikeMainline type="
-            + type
-            + " incomingMove="
-            + (liveNode == null ? -1 : liveNode.getMoveNumber())
-            + " exploring="
-            + isUserExploringVariation());
     boardSize = Board.boardWidth;
     onYikeBoardSizeResolved();
-    while (liveNode.previous().isPresent())
-      ;
-    while (liveNode.next(true).isPresent())
-      ;
-    if (type == YikeUrlInfo.TYPE_UNITE_ROOM) {
-      if (isUserExploringVariation()) {
-        appendNewMainlineMovesPreservingHead(liveNode);
-        YikeSyncDebugLog.log(
-            "OnlineDialog.replaceYikeMainline appended while exploring currentMove="
-                + Lizzie.board.getHistory().getMoveNumber());
-        scheduleYikeCurveCompletionIfNeeded();
-        return;
+    liveNode.setHead(liveNode.getMainEndWithPass());
+    boolean installed = Lizzie.board.setHistoryIf(liveNode, current -> {
+      preserveYikeMainlineAnalysis(current, liveNode);
+      if (type == YikeUrlInfo.TYPE_UNITE_ROOM) {
+        if (isUserExploringVariation(current)) {
+          appendNewMainlineMovesPreservingHead(current, liveNode);
+          return false;
+        }
+        preserveUserBranchesOnto(current, liveNode);
       }
-      preserveUserBranchesOnto(liveNode);
+      return true;
+    });
+    if (!installed) {
+      scheduleYikeCurveCompletionIfNeeded();
+      return;
     }
-    Lizzie.board.setHistory(liveNode);
     Lizzie.board.getHistory().getGameInfo().setPlayerBlack(blackPlayer);
     Lizzie.board.getHistory().getGameInfo().setPlayerWhite(whitePlayer);
     Lizzie.board.getHistory().getGameInfo().setHandicap(handicap);
@@ -1378,8 +1339,7 @@ public class OnlineDialog extends JDialog {
   }
 
   /** 把用户在主线节点上摆出的"变化分支"按手数搬到新 liveNode 主线对应节点上，避免每次同步丢失复盘分支。 */
-  private void preserveUserBranchesOnto(BoardHistoryList liveNode) {
-    BoardHistoryList current = Lizzie.board.getHistory();
+  private static void preserveUserBranchesOnto(BoardHistoryList current, BoardHistoryList liveNode) {
     if (current == null || liveNode == null) return;
     BoardHistoryNode curHead = current.getCurrentHistoryNode();
     if (curHead == null) return;
@@ -1414,8 +1374,7 @@ public class OnlineDialog extends JDialog {
   }
 
   /** 用户当前是否在试下变化：head 不在主线，或在主线但已往前翻过棋。试下时直接 setHistory 会拉走视图，所以走 append 路径。 */
-  private boolean isUserExploringVariation() {
-    BoardHistoryList current = Lizzie.board.getHistory();
+  private static boolean isUserExploringVariation(BoardHistoryList current) {
     if (current == null) return false;
     BoardHistoryNode head = current.getCurrentHistoryNode();
     if (head == null) return false;
@@ -1424,8 +1383,8 @@ public class OnlineDialog extends JDialog {
   }
 
   /** 试下时不动 head，只把 liveNode 主线上多出的手数克隆挂到现有主线末尾，用户回到末尾就能看到新走子。 */
-  private void appendNewMainlineMovesPreservingHead(BoardHistoryList liveNode) {
-    BoardHistoryList current = Lizzie.board.getHistory();
+  private static void appendNewMainlineMovesPreservingHead(
+      BoardHistoryList current, BoardHistoryList liveNode) {
     if (current == null || liveNode == null) return;
     BoardHistoryNode curHead = current.getCurrentHistoryNode();
     if (curHead == null) return;
@@ -2058,6 +2017,8 @@ public class OnlineDialog extends JDialog {
   }
 
   private void processFrag(List<Fragment> fragmentList) {
+    var changes = new ArrayList<Consumer<BoardHistoryList>>();
+    boolean initialRecord = false;
 
     for (Fragment f : fragmentList) {
       if (f != null) {
@@ -2071,6 +2032,8 @@ public class OnlineDialog extends JDialog {
             boardSize = size;
             onYikeBoardSizeResolved();
             Lizzie.board.reopen(boardSize, boardSize);
+            changes.clear();
+            initialRecord = true;
             history = new BoardHistoryList(BoardData.empty(size, size)); // TODO boardSize
             JSONObject a309 = ((JSONObject) f.line.opt("AAA309"));
             blackPlayer =
@@ -2190,25 +2153,6 @@ public class OnlineDialog extends JDialog {
           Lizzie.board.getHistory().getGameInfo().setPlayerWhite(whitePlayer);
         } else if (f.type == 7005) {
           long uid = f.line.optLong("AAA303");
-          int handicap = Lizzie.board.getHistory().getGameInfo().getHandicap();
-          int num = f.line.optInt("AAA102") + handicap;
-          if (num == 0) {
-            num = history.getData().moveNumber + 1;
-          }
-          //          Stone color;
-          //          if (handicap > 0)
-          //            color = history.getLastMoveColor() == Stone.WHITE ? Stone.BLACK :
-          // Stone.WHITE;
-          //          else color = (num % 2 != 0) ? Stone.BLACK : Stone.WHITE;
-          //          //    Stone color = ((f.line.optInt("AAA158") & 3) == 1) ? Stone.WHITE :
-          // Stone.BLACK;
-          //          if (uid > 0) {
-          //            if (Stone.BLACK.equals(color)) {
-          //              buid = uid;
-          //            } else {
-          //              wuid = uid;
-          //            }
-          //          }
           Stone color = ((f.line.optInt("AAA158") & 3) == 1) ? Stone.WHITE : Stone.BLACK;
           if (uid > 0) {
             if (Stone.BLACK.equals(color)) {
@@ -2219,31 +2163,14 @@ public class OnlineDialog extends JDialog {
           }
           int index = f.line.optInt("AAA106");
           int[] coord = asCoord(Stone.BLACK.equals(color) ? index : index - 1024);
-          boolean changeMove = false;
-
-          if (num <= history.getMoveNumber()) {
-            int cur = history.getMoveNumber();
-            for (int i = num; i <= cur; i++) {
-              BoardHistoryNode currentNode = history.getCurrentHistoryNode();
-              boolean isSameMove = (i == cur && currentNode.getData().isSameCoord(coord));
-              if (currentNode.previous().isPresent()) {
-                BoardHistoryNode pre = currentNode.previous().get();
-                history.previous();
-                if (pre.numberOfChildren() <= 1 && !isSameMove) {
-                  int idx = pre.indexOfNode(currentNode);
-                  pre.deleteChild(idx);
-                  changeMove = false;
-                } else {
-                  changeMove = true;
-                }
-              }
-            }
-          }
-
-          recordOnlineMove(history, coord, color, changeMove);
+          int number = f.line.optInt("AAA102");
+          changes.add(record -> {
+            int move = number + Lizzie.board.getHistory().getGameInfo().getHandicap();
+            applyNumberedOnlineMove(record, move == 0 ? record.getMoveNumber() + 1 : move, coord, color);
+          });
         } else if (f.type == 7045) {
-          Stone color = history.getLastMoveColor() == Stone.WHITE ? Stone.BLACK : Stone.WHITE;
-          recordOnlineMove(history, null, color, false);
+          changes.add(record -> recordOnlineMove(record, null,
+              record.getLastMoveColor() == Stone.WHITE ? Stone.BLACK : Stone.WHITE, false));
         } else if (f.type == 7198) {
           long uid = f.line.optLong("AAA303");
           int time = f.line.optInt("AAA196");
@@ -2265,12 +2192,14 @@ public class OnlineDialog extends JDialog {
           int num = f.line.optInt("AAA72");
           String comment = f.line.optString("AAA37");
           if (num > 0 && !Utils.isBlank(comment)) {
-            history.goToMoveNumber(num, false);
-            history.getData().comment += comment + "\n";
-            history.setHead(history.getEnd());
+            changes.add(record -> {
+              record.goToMoveNumber(num, false);
+              record.getData().comment += comment + "\n";
+              record.setHead(record.getEnd());
+            });
           }
         } else if (f.type == 8185) {
-          appendOnlineVariation(history, f.line.optJSONObject("AAA79"));
+          changes.add(record -> appendOnlineVariation(record, f.line.optJSONObject("AAA79")));
         } else if (f.type == 7185 || f.type == 7186) {
           done = true;
           if (schedule != null && !schedule.isCancelled() && !schedule.isDone()) {
@@ -2280,18 +2209,56 @@ public class OnlineDialog extends JDialog {
             client.close();
           }
           String result = result(f.type, f.line);
-          while (history.next().isPresent())
-            ;
-          history.getEnd().getData().comment = result + "\n" + history.getEnd().getData().comment;
+          changes.add(record -> {
+            var end = record.getEnd().getData();
+            end.comment = result + "\n" + end.comment;
+          });
           Lizzie.frame.setResult(result);
           Lizzie.board.getHistory().getGameInfo().setResult(result);
         }
       }
     }
-    if (history != null) {
-      Lizzie.board.getHistory().sync(history);
-      history.setHead(history.getMainEnd());
+    if (!initialRecord && changes.isEmpty()) return;
+    syncSocketRecord(initialRecord, false, record -> {
+      for (var change : changes) change.accept(record);
+      record.setHead(record.getMainEnd());
+    });
+  }
+
+  /** The binary and Socket.IO feeds both apply deltas to their last published game. */
+  private void syncSocketRecord(
+      boolean initialRecord, boolean preserveAnalysis, Consumer<BoardHistoryList> update) {
+    BoardHistoryList record = history;
+    if (record == null) return;
+    Lizzie.board.syncOnlineHistory(record, current -> {
+      if (!initialRecord && socketPublishedHistory != null && socketPublishedHistory != current
+          && socketPublishedHistory.getGameInfo() == current.getGameInfo()) {
+        // Editing this game's setup replaced the tree. Rebase before replaying a delta so
+        // the server's unchanged opening cannot overwrite that edit.
+        record.toStart();
+        record.sync(current);
+        record.setHead(record.getMainEnd());
+      }
+      update.accept(record);
+      if (preserveAnalysis) preserveYikeMainlineAnalysis(current, record);
+      socketPublishedHistory = current;
+    });
+  }
+
+  private static void applyNumberedOnlineMove(
+      BoardHistoryList record, int number, int[] coord, Stone color) {
+    boolean replace = false;
+    int cur = record.getMoveNumber();
+    for (int i = number; i <= cur; i++) {
+      var move = record.getCurrentHistoryNode();
+      var parent = move.previous().orElse(null);
+      if (parent == null) break;
+      boolean same = i == cur && move.getData().isSameCoord(coord);
+      record.previous();
+      replace = parent.numberOfChildren() > 1 || same;
+      if (!replace) parent.deleteChild(parent.indexOfNode(move));
     }
+    recordOnlineMove(record, coord, color, replace);
   }
 
   private static void recordOnlineMove(
@@ -3214,7 +3181,6 @@ public class OnlineDialog extends JDialog {
               public void call(Object... args) {
                 // System.out.println("io:move:" + strJson(args));
                 move(args == null || args.length < 1 ? null : (JSONObject) args[0]);
-                sync();
                 if (shouldMoveForward) {
                   shouldMoveForward = false;
                   Lizzie.frame.lastMove();
@@ -3237,7 +3203,6 @@ public class OnlineDialog extends JDialog {
               public void call(Object... args) {
                 // System.out.println("io:move_delete:" + strJson(args));
                 moveDelete();
-                // sync();
               }
             })
         .on(
@@ -3246,8 +3211,8 @@ public class OnlineDialog extends JDialog {
               @Override
               public void call(Object... args) {
                 // System.out.println("io:comments:" + strJson(args));
-                procComments(args == null || args.length < 1 ? null : (JSONObject) args[0]);
-                sync();
+                JSONObject comment = args == null || args.length < 1 ? null : (JSONObject) args[0];
+                syncSocketDelta(record -> procComments(record, comment));
               }
             })
         .on(
@@ -3315,9 +3280,6 @@ public class OnlineDialog extends JDialog {
     }
     history = SGFParser.parseSgf(sgf, true);
     if (history != null) {
-      BoardData previousPosition = cloneCurrentBoardPosition();
-      int previousBoardWidth = Board.boardWidth;
-      int previousBoardHeight = Board.boardHeight;
       double komi = info.optDouble("komi", history.getGameInfo().getKomi());
       int handicap = info.optInt("handicap", history.getGameInfo().getHandicap());
       if (Lizzie.config.readKomi) {
@@ -3325,16 +3287,8 @@ public class OnlineDialog extends JDialog {
             Lizzie.board.getHistory().getGameInfo(), resolveLiveKomi(preSyncGameInfo, komi));
       }
       Lizzie.board.getHistory().getGameInfo().setHandicap(handicap);
-      int preservedAnalysis = preserveYikeMainlineAnalysis(Lizzie.board.getHistory(), history);
-      yikeDebugLog("initData preservedAnalysis=" + preservedAnalysis);
-      int diffMove = Lizzie.board.getHistory().sync(history);
+      syncSocketRecord(true, true, record -> {});
       sendYikeContextToReadBoard();
-      if (diffMove >= 0) {
-        syncYikeAnalysisEngineToCurrentHistory(
-            previousPosition, previousBoardWidth, previousBoardHeight);
-        //      Lizzie.board.goToMoveNumberBeyondBranch(diffMove > 0 ? diffMove - 1 : 0);
-        //      while (Lizzie.board.nextMove()) ;
-      }
       if ("3".equals(info.optString("status"))) {
         //   sio.close();
         String result = info.optString("resultDesc");
@@ -3408,37 +3362,30 @@ public class OnlineDialog extends JDialog {
 
   private void listenBack(JSONArray data) {
     if (data == null) return;
-    for (Object o : data) {
-      JSONObject d = (JSONObject) o;
-      switch (d.optInt("type", 0)) {
-        case 1:
-          addBranch(d);
-          break;
-        case 2:
-          try {
-            addComment(d, true);
-          } catch (Exception ex) {
-          }
-          break;
+    syncSocketDelta(record -> {
+      for (Object o : data) {
+        JSONObject d = (JSONObject) o;
+        switch (d.optInt("type", 0)) {
+          case 1:
+            addBranch(record, d);
+            break;
+          case 2:
+            try {
+              addComment(record, d, true);
+            } catch (Exception ex) {
+            }
+            break;
+        }
       }
-    }
-    sync();
+    });
   }
 
-  void sync() {
+  private void syncSocketDelta(Consumer<BoardHistoryList> update) {
     if (history == null) return;
-    BoardData previousPosition = cloneCurrentBoardPosition();
-    int previousBoardWidth = Board.boardWidth;
-    int previousBoardHeight = Board.boardHeight;
-    while (history.previous().isPresent())
-      ;
-    int preservedAnalysis = preserveYikeMainlineAnalysis(Lizzie.board.getHistory(), history);
-    yikeDebugLog("sync preservedAnalysis=" + preservedAnalysis);
-    int diffMove = Lizzie.board.getHistory().sync(history);
-    if (diffMove >= 0) {
-      syncYikeAnalysisEngineToCurrentHistory(
-          previousPosition, previousBoardWidth, previousBoardHeight);
-    }
+    syncSocketRecord(false, true, record -> {
+      update.accept(record);
+      record.toStart();
+    });
     sendYikeContextToReadBoard();
     scheduleYikeCurveCompletionIfNeeded();
   }
@@ -4239,7 +4186,7 @@ public class OnlineDialog extends JDialog {
     }
   }
 
-  private void procComments(JSONObject cb) {
+  private void procComments(BoardHistoryList record, JSONObject cb) {
     if (cb == null) return;
     String type = cb.optString("type", "");
     if ("add".equals(type) || "update".equals(type)) {
@@ -4247,16 +4194,16 @@ public class OnlineDialog extends JDialog {
       JSONObject d = ((JSONObject) cb.opt("content"));
       switch (d.optInt("type", 0)) {
         case 1:
-          addBranch(d);
+          addBranch(record, d);
           break;
         case 2:
-          addComment(d, "add".equals(type));
+          addComment(record, d, "add".equals(type));
           break;
       }
     }
   }
 
-  private void addBranch(JSONObject branch) {
+  private void addBranch(BoardHistoryList record, JSONObject branch) {
     if (branch == null) return;
     int move = branch.optInt("handsCount");
     int id = branch.optInt("id");
@@ -4269,13 +4216,13 @@ public class OnlineDialog extends JDialog {
     }
     if (!b.containsKey(id)) {
       b.put(id, branch);
-      addBranch(move, branch.optString("content"));
+      addBranch(record, move, branch.optString("content"));
     } else {
       // TODO update
     }
   }
 
-  private int addBranch(int move, String sgf) {
+  private int addBranch(BoardHistoryList history, int move, String sgf) {
     int subIndex = -1;
     if (!Utils.isBlank(sgf)) {
       if (move > 0) {
@@ -4293,7 +4240,7 @@ public class OnlineDialog extends JDialog {
     return subIndex;
   }
 
-  private void addComment(JSONObject c, boolean add) {
+  private void addComment(BoardHistoryList record, JSONObject c, boolean add) {
     if (c == null) return;
     JSONObject extend = new JSONObject(c.optString("extend"));
     String member = extend == null ? "" : extend.optString("LiveMember");
@@ -4310,10 +4257,10 @@ public class OnlineDialog extends JDialog {
     // if (!b.containsKey(id)) {
     b.put(id, c);
     // }
-    addComment(move, Utils.isBlank(member) ? content : member + "：" + content, add);
+    addComment(record, move, Utils.isBlank(member) ? content : member + "：" + content, add);
   }
 
-  private void addComment(int move, String comment, boolean add) {
+  private void addComment(BoardHistoryList history, int move, String comment, boolean add) {
     if (!Utils.isBlank(comment)) {
       history.goToMoveNumber(move, false);
       if (add) {
@@ -4330,47 +4277,13 @@ public class OnlineDialog extends JDialog {
     if (d == null || d.opt("move") == null || history == null) return;
     JSONObject m = (JSONObject) d.get("move");
     int move = m.optInt("mcnt");
-    if (move > 0) {
-      int[] c = new int[2];
-      c[0] = m.optInt("x");
-      c[1] = m.optInt("y");
-      boolean changeMove = false;
-      while (history.next(true).isPresent())
-        ;
-      Stone color = (m.optInt("c") == -1) ? Stone.WHITE : Stone.BLACK;
-      //      Stone color =
-      //          (move - history.getData().moveNumber) % 2 == 0
-      //              ? history.getLastMoveColor()
-      //              : (history.getLastMoveColor() == Stone.WHITE ? Stone.BLACK : Stone.WHITE);
-      //      //    Stone color = (m.optInt("c") == -1) ? Stone.WHITE : Stone.BLACK;
-      if (move <= history.getMoveNumber()) {
-        int cur = history.getMoveNumber();
-        for (int i = move; i <= cur; i++) {
-          BoardHistoryNode currentNode = history.getCurrentHistoryNode();
-          boolean isSameMove = (i == cur && currentNode.getData().isSameCoord(c));
-          if (currentNode.previous().isPresent()) {
-            BoardHistoryNode pre = currentNode.previous().get();
-            history.previous();
-            if (pre.numberOfChildren() <= 1 && !isSameMove) {
-              int idx = pre.indexOfNode(currentNode);
-              pre.deleteChild(idx);
-              changeMove = false;
-            } else {
-              changeMove = true;
-            }
-          }
-        }
-      }
-
-      if (c == null || !Board.isValid(c)) {
-        history.pass(color, false, false);
-      } else {
-
-        history.place(c[0], c[1], color, false, changeMove);
-      }
-
-      sync();
-    }
+    if (move <= 0) return;
+    int[] point = {m.optInt("x"), m.optInt("y")};
+    Stone color = m.optInt("c") == -1 ? Stone.WHITE : Stone.BLACK;
+    syncSocketDelta(record -> {
+      record.setHead(record.getMainEndWithPass());
+      applyNumberedOnlineMove(record, move, point, color);
+    });
   }
 
   public void moveDelete() {
@@ -4402,7 +4315,6 @@ public class OnlineDialog extends JDialog {
       error(true);
     }
     Lizzie.frame.syncLiveBoardStat();
-    //   sync();
     // Lizzie.board.moveToAnyPosition(Lizzie.board.getHistory().getMainEnd());
     // Lizzie.board.deleteMove();
     //  shouldMoveForward = true;

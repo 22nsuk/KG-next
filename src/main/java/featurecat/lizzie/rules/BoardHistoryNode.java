@@ -27,7 +27,7 @@ public class BoardHistoryNode {
   public ArrayList<ExtraStones> extraStones;
   private boolean hasRemovedStone = false;
 
-  private BoardData data;
+  private volatile BoardData data;
 
   // Save the children for restore to branch
   private int fromBackChildren;
@@ -402,6 +402,10 @@ public class BoardHistoryNode {
   public void copyAnalysisPayloadFrom(BoardHistoryNode source) {
     if (source == null) return;
     data.copyAnalysisPayloadFrom(source.data);
+    copyAnalysisMarkersFrom(source);
+  }
+
+  private void copyAnalysisMarkersFrom(BoardHistoryNode source) {
     analyzed = source.analyzed;
     diffAnalyzed = source.diffAnalyzed;
     isBest = source.isBest;
@@ -937,7 +941,7 @@ public class BoardHistoryNode {
     return moves;
   }
 
-  private record SyncPair(BoardHistoryNode target, BoardHistoryNode source) {}
+  private record SyncPair(BoardHistoryNode target, BoardHistoryNode source, boolean parentPositionChanged) {}
 
   public void sync(BoardHistoryNode source) {
     if (source != null) syncSubtree(source);
@@ -945,14 +949,14 @@ public class BoardHistoryNode {
 
   int syncSubtree(BoardHistoryNode source) {
     var pending = new ArrayDeque<SyncPair>();
-    pending.add(new SyncPair(this, source));
+    pending.add(new SyncPair(this, source, false));
     return syncPending(pending);
   }
 
   public void syncVariations(BoardHistoryNode source) {
     if (source == null) return;
     var pending = new ArrayDeque<SyncPair>();
-    enqueueVariations(source, pending);
+    enqueueVariations(source, pending, false);
     syncPending(pending);
   }
 
@@ -963,24 +967,40 @@ public class BoardHistoryNode {
       SyncPair pair = pending.removeFirst();
       BoardHistoryNode target = pair.target();
       BoardHistoryNode source = pair.source();
-      if (target.syncNode(source)) {
+      // A corrected sequence can transpose to the same stones with different ko history.
+      boolean positionChanged = pair.parentPositionChanged() || !target.sameEnginePosition(source);
+      if (target.syncNode(source, positionChanged)) {
         int move = source.data.moveNumber;
         if (firstChangedMove < 0 || move < firstChangedMove) firstChangedMove = move;
       }
-      target.enqueueVariations(source, pending);
+      target.enqueueVariations(source, pending, positionChanged);
     }
     return firstChangedMove;
   }
 
-  private boolean syncNode(BoardHistoryNode source) {
-    if (matchesPositionAndMetadata(source)) {
+  /** Position and replay semantics of this one node; callers compare the path from the root. */
+  public boolean sameEnginePosition(BoardHistoryNode source) {
+    return data.moveNumber == source.data.moveNumber
+        && matchesNodePosition(data, source.data)
+        && (data.playedWithoutCaptures == source.data.playedWithoutCaptures
+            || data.retainsUncapturedStones() == source.data.retainsUncapturedStones())
+        && Objects.equals(data.getProperty("PL"), source.data.getProperty("PL"))
+        && hasDeclaredSetupPoints() == source.hasDeclaredSetupPoints()
+        && hasSetupEdits() == source.hasSetupEdits();
+  }
+
+  private boolean syncNode(BoardHistoryNode source, boolean positionChanged) {
+    if (!positionChanged && matchesMetadata(source)) {
       if (data.hasSameReplayMetadata(source.data)) return false;
       // Display numbers and the policy for a future replay do not replace local position analysis.
       data.copyReplayMetadataFrom(source.data);
     } else {
-      data.sync(source.data);
       extraStones = cloneExtraStones(source.extraStones);
       hasRemovedStone = source.hasRemovedStone;
+      if (positionChanged) {
+        copyAnalysisMarkersFrom(source);
+        data = source.data.clone();
+      } else data.sync(source.data);
       if (data.getPlayouts() > 0 && !data.isSnapshotNode()) {
         data.setGeneratedComment(() -> SGFParser.formatComment(this));
       }
@@ -989,14 +1009,12 @@ public class BoardHistoryNode {
   }
 
   public boolean compare(BoardHistoryNode node) {
-    return matchesPositionAndMetadata(node) && data.hasSameReplayMetadata(node.data);
+    return data.moveNumber == node.data.moveNumber && matchesNodePosition(data, node.data)
+        && matchesMetadata(node) && data.hasSameReplayMetadata(node.data);
   }
 
-  private boolean matchesPositionAndMetadata(BoardHistoryNode node) {
-    return data.moveNumber == node.data.moveNumber
-        && Objects.equals(data.comment, node.data.comment)
-        && matchesNodePosition(data, node.data)
-        && hasEquivalentMetadata(node)
+  private boolean matchesMetadata(BoardHistoryNode node) {
+    return Objects.equals(data.comment, node.data.comment) && hasEquivalentMetadata(node)
         && numberOfChildren() == node.numberOfChildren();
   }
 
@@ -1264,13 +1282,18 @@ public class BoardHistoryNode {
     if (variations.size() > index) {
       return variations.get(index);
     }
-    return addOrGoto(sourceChild.getData().clone(), index > 0);
+    // This is an existing recorded position, already numbered and aligned to its next action.
+    // Ordinary move insertion changes its parent turn and calls the live engine and GUI.
+    var copy = sourceChild.copyMetadata(sourceChild.data.clone(), false);
+    copy.reparentAsLastVariationOf(this);
+    return copy;
   }
 
-  private void enqueueVariations(BoardHistoryNode source, ArrayDeque<SyncPair> pending) {
+  private void enqueueVariations(
+      BoardHistoryNode source, ArrayDeque<SyncPair> pending, boolean positionChanged) {
     for (int i = 0; i < source.variations.size(); i++) {
       BoardHistoryNode child = source.variations.get(i);
-      pending.addLast(new SyncPair(ensureVariation(i, child), child));
+      pending.addLast(new SyncPair(ensureVariation(i, child), child, positionChanged));
     }
     trimVariationsToSize(source.variations.size());
   }
