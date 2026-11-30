@@ -1043,7 +1043,7 @@ public class BoardHistoryList {
   }
 
   void passFromRecord(Stone color, boolean newBranch) {
-    pass(color, newBranch, false, false, false, ActionMode.SAVED_RECORD, false);
+    pass(color, newBranch, false, false, false, ActionMode.RECORD, false);
   }
 
   private void pass(
@@ -1089,7 +1089,7 @@ public class BoardHistoryList {
         head.getLast().addAtLast(newState);
       } else if (engineGamePure) {
         this.head = this.head.addOrGotoForEngineGame(newState, frozenNewMoveNumberInBranch);
-      } else if (mode.isRecord()) {
+      } else if (mode == ActionMode.RECORD) {
         addSgfNode(newState, newBranch);
       } else if (newBranch || dummy || nextByMoveIdentity(newState).isEmpty()) {
         this.addOrGoto(newState, newBranch);
@@ -1148,18 +1148,13 @@ public class BoardHistoryList {
   }
 
   void placeRecordedMove(
-      int x, int y, Stone color, boolean newBranch, boolean noCapture, boolean canSuicidal,
-      boolean savedByKgNext) {
+      int x, int y, Stone color, boolean newBranch, boolean noCapture, boolean canSuicidal) {
     place(x, y, color, newBranch, false, false, noCapture, () -> canSuicidal,
-        savedByKgNext ? ActionMode.SAVED_RECORD : ActionMode.EXTERNAL_RECORD, false);
+        ActionMode.RECORD, false);
   }
 
   private enum ActionMode {
-    NORMAL, ENGINE_GAME, SAVED_RECORD, EXTERNAL_RECORD;
-
-    boolean isRecord() {
-      return this == SAVED_RECORD || this == EXTERNAL_RECORD;
-    }
+    NORMAL, ENGINE_GAME, RECORD
   }
 
   private void place(
@@ -1177,9 +1172,9 @@ public class BoardHistoryList {
       boolean engineGamePure = mode == ActionMode.ENGINE_GAME;
       BoardHistoryNode curNode = this.head;
       if (addLast) curNode = head.getLast();
-      // KG-next records require a legal empty point even when the action must append a sibling.
+      // Importers materialize an allowed overwrite as a setup removal before replaying the move.
       if (!isValid(x, y)
-          || ((mode == ActionMode.SAVED_RECORD || !newBranch)
+          || ((mode == ActionMode.RECORD || !newBranch)
               && curNode.getData().stones[getIndex(x, y)] != Stone.EMPTY)) return;
       // Lizzie.board.modifyStart();
       double nextWinrate = -100;
@@ -1228,7 +1223,7 @@ public class BoardHistoryList {
         head.getLast().addAtLast(newState);
       } else if (engineGamePure) {
         this.head = this.head.addOrGotoForEngineGame(newState, frozenNewMoveNumberInBranch);
-      } else if (mode.isRecord()) {
+      } else if (mode == ActionMode.RECORD) {
         addSgfNode(newState, newBranch);
       } else if (newBranch || changeMove || nextByMoveIdentity(newState).isEmpty()) {
         this.addOrGoto(newState, newBranch, changeMove);

@@ -899,6 +899,59 @@ class SGFParserSemanticRoundTripTest {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void legacySavedOverwriteSurvivesSaveAndReopen(boolean detached) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      // Produced and reopened by the pre-KGCM writer at 25a01b1d.
+      String game = "(;CA[UTF-8]AB[aa]PL[W]SZ[5]KM[7.5]PW[]PB[]AP[KG-next: next-dev]RE[]"
+          + "(;W[bb])(;W[cc])(;W[aa]C[keep];B[dd]))";
+      for (int round = 0; round < 2; round++) {
+        var root = openForRoundTrip(fixture.board(), game, detached).getStart();
+        assertEquals(3, root.numberOfChildren());
+        assertArrayEquals(new int[] {1, 1}, root.getVariation(0).orElseThrow().getData().lastMove.orElseThrow());
+        assertArrayEquals(new int[] {2, 2}, root.getVariation(1).orElseThrow().getData().lastMove.orElseThrow());
+        assertEquals(Stone.BLACK, root.getData().stones[0]);
+        var removal = root.getVariation(2).orElseThrow();
+        assertTrue(removal.getData().isSnapshotNode());
+        assertEquals(Stone.EMPTY, removal.getData().stones[0]);
+        var move = removal.next().orElseThrow();
+        assertEquals(Stone.WHITE, move.getData().stones[0]);
+        assertEquals(1, move.getData().moveNumber);
+        assertEquals(0, move.getData().whiteCaptures);
+        assertEquals("keep", move.getData().comment);
+        assertArrayEquals(new int[] {3, 3}, move.next().orElseThrow().getData().lastMove.orElseThrow());
+        if (round == 0) {
+          game = SGFParser.saveToString(false);
+          assertTrue(game.contains("AE[aa]"), game);
+        }
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void implicitRootRestoresCountersBeforeTheNextMove(boolean detached) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String game = "(SZ[5]AP[KG-next]KGRP[KG-next/1 42 4 3 -];B[aa])";
+      for (int round = 0; round < 2; round++) {
+        var root = openForRoundTrip(fixture.board(), game, detached).getStart();
+        var move = root.next().orElseThrow().getData();
+        assertEquals(43, move.moveNumber);
+        assertEquals(4, move.blackCaptures);
+        assertEquals(3, move.whiteCaptures);
+        assertEquals(42, root.getData().moveNumber);
+        if (round == 0) game = SGFParser.saveToString(false);
+      }
+    }
+  }
+
+  private static BoardHistoryList openForRoundTrip(Board board, String game, boolean detached) {
+    if (detached) board.setHistory(SGFParser.parseSgf(game, true));
+    else assertTrue(SGFParser.loadFromStringforedit(game));
+    return board.getHistory();
+  }
+
   @Test
   void acceptedForeignOverwriteAndItsSharedSiblingSurviveRepeatedSaves() throws Exception {
     try (var fixture = RulesLayerTestHarness.open(SIZE)) {
@@ -1223,15 +1276,21 @@ class SGFParserSemanticRoundTripTest {
   }
 
   @ParameterizedTest
-  @CsvSource({"1, false", "1, true", "2, false", "2, true"})
-  void rejectedRecordedMoveDiscardsItsPayloadAndDescendants(int earlierSiblings, boolean payloadBeforeMove)
+  @CsvSource({
+      "1, false, AP[KG-next]", "1, true, AP[KG-next]",
+      "2, false, AP[KG-next]", "2, true, AP[KG-next]",
+      "1, false, AP[KG-next: next-dev]", "2, true, AP[KG-next: next-dev]KGCM[1]",
+      "2, false, AP[KG-next: next-dev]KGCM[KG-next/1][1]"
+  })
+  void rejectedRecordedMoveDiscardsItsPayloadAndDescendants(
+      int earlierSiblings, boolean payloadBeforeMove, String header)
       throws Exception {
     try (var fixture = RulesLayerTestHarness.open(SIZE)) {
       String rejected = "C[rejected\\];(;W[ee\\])]LB[dd:bad]LZ[KataGo 25 900]"
           + "LZ2[Second 45 500]PB[bad]KM[40]";
       String action = payloadBeforeMove ? rejected + "W[aa]" : "W[aa]" + rejected;
       String siblings = earlierSiblings == 1 ? "(;W[bb])" : "(;W[bb])(;W[bc])";
-      String saved = "(;SZ[5]AP[KG-next];PB[Black]KM[6.5]B[aa]C[parent]LB[aa:keep]LZ[KataGo 50 100]"
+      String saved = "(;SZ[5]" + header + ";PB[Black]KM[6.5]B[aa]C[parent]LB[aa:keep]LZ[KataGo 50 100]"
           + siblings + "(;" + action + ";B[cc](;W[dd])(;W[de]))"
           + "(;W[bd]C[sibling];B[ee]))";
       assertTrue(SGFParser.loadFromStringforedit(saved));

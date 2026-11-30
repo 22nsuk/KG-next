@@ -80,10 +80,9 @@ public final class SgfDocument {
   }
 
   Event rootPropertyEvent(String name, Predicate<String> acceptsValue, SgfCancellation cancellation) {
-    int i = 1; // parseNormalized always starts with OPEN and tolerates a missing initial semicolon.
-    if (i < events.size() && events.get(i).kind() == ';') i++;
+    if (events.size() < 2 || events.get(1) != NODE) return null;
     Event match = null;
-    for (; i < events.size() && events.get(i).kind() == 'P'; i++) {
+    for (int i = 2; i < events.size() && events.get(i).kind() == 'P'; i++) {
       cancellation.checkEvery(i);
       Event property = events.get(i);
       if (name.equals(property.name()) && acceptsValue.test(property.rawValue())) match = property;
@@ -122,6 +121,8 @@ public final class SgfDocument {
         name.setLength(0);
         int end = valueEnd(value, i + 1, cancellation);
         if (end < 0) break;
+        // KG input permits the first node to omit its semicolon. Give every reader the same boundary.
+        if (events.size() == 1) events.add(NODE);
         events.add(new Event('P', tag, value.substring(i + 1, end)));
         i = end;
       } else if (c == ']') {

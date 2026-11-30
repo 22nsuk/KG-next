@@ -3909,14 +3909,20 @@ public class SGFParser {
     }
   }
 
-  private record ImportMoves(boolean defaultNoCapture, boolean canSuicidal, boolean savedByKgNext,
+  private enum RecordFormat { EXTERNAL, LEGACY_KG_NEXT, KG_NEXT }
+
+  private record ImportMoves(boolean defaultNoCapture, boolean canSuicidal, RecordFormat format,
       SgfCaptureModes captureModes, SgfDocument.Event rootPositionProperty) {
+    boolean savedByKgNext() {
+      return format != RecordFormat.EXTERNAL;
+    }
+
     // Prepare each recorded node before either reader applies its properties. A malformed move
     // rejects its entire variation, including setup and annotations appearing before the move.
     List<SgfDocument.Event> eventsForBuild(
         SgfDocument document, Set<String> gameFields, SgfCancellation cancellation) {
       var source = document.events();
-      if (!savedByKgNext) return source;
+      if (!savedByKgNext()) return source;
       List<SgfDocument.Event> result = null;
       int copied = 0;
       for (int i = 0; i < source.size();) {
@@ -3975,12 +3981,16 @@ public class SGFParser {
     boolean startsActionVariation(BoardHistoryNode parent) {
       // KG-next writes sibling variations as separate subtrees. Reusing a child by move identity
       // would overwrite its metadata and attach the next subtree's continuation to it.
-      if (savedByKgNext) return parent.numberOfChildren() > 0;
+      if (savedByKgNext()) return parent.numberOfChildren() > 0;
+      return startsLegacyActionVariation(parent);
+    }
+
+    private static boolean startsLegacyActionVariation(BoardHistoryNode parent) {
       return parent.hasVariations() || hasTerminalDummy(parent);
     }
 
     boolean startsSetupVariation(BoardHistoryNode parent) {
-      return savedByKgNext ? parent.numberOfChildren() > 0 : parent.hasVariations();
+      return savedByKgNext() ? parent.numberOfChildren() > 0 : parent.hasVariations();
     }
 
     private static boolean hasTerminalDummy(BoardHistoryNode parent) {
@@ -4023,9 +4033,12 @@ public class SGFParser {
       } else {
         boolean noCapture =
             captureModes.recorded() ? captureModes.noCaptureMoves().contains(event) : defaultNoCapture;
+        // Older writers saved overwrites without AE. Recover only branches their reader accepted.
+        boolean allowOverwrite = format == RecordFormat.EXTERNAL
+            || (format == RecordFormat.LEGACY_KG_NEXT && startsLegacyActionVariation(parent));
         placeImportedMove(history, move, color, newBranch, noCapture, canSuicidal,
-            savedByKgNext, pending.analysisImport);
-        if (savedByKgNext && history.getCurrentHistoryNode() == parent) return false;
+            allowOverwrite, pending.analysisImport);
+        if (savedByKgNext() && history.getCurrentHistoryNode() == parent) return false;
       }
       if (newBranch) processPendingPros(history, pendingProps);
       flushPendingNodeMetadataToCurrentNode(history, pending);
@@ -4034,21 +4047,20 @@ public class SGFParser {
   }
 
   private static void placeImportedMove(BoardHistoryList history, int[] point, Stone color,
-      boolean newBranch, boolean noCapture, boolean canSuicidal, boolean savedByKgNext, AnalysisImport analysis) {
+      boolean newBranch, boolean noCapture, boolean canSuicidal, boolean allowOverwrite, AnalysisImport analysis) {
     BoardHistoryNode parent = history.getCurrentHistoryNode();
     int x = point[0], y = point[1];
-    boolean replaceStone = !savedByKgNext && newBranch && history.isValid(x, y)
+    boolean replaceStone = allowOverwrite && newBranch && history.isValid(x, y)
         && history.getStones()[history.getIndex(x, y)] != Stone.EMPTY;
     if (replaceStone) {
-      // FF[4] moves may overwrite a stone. Make the previously accepted external branch
-      // reproducible by ordinary Go replay: the removal consumes neither a move nor a prisoner.
+      // The removal consumes neither a move nor a prisoner and makes the branch replayable.
       appendSetupSnapshot(history, true, Map.of(), false, analysis);
       var board = history.getData().zobrist;
       applySetupProperty(history, "AE", SgfDocument.asCoord(x, y, board.width(), board.height()),
           false, false);
     }
     var beforeMove = history.getCurrentHistoryNode();
-    history.placeRecordedMove(x, y, color, newBranch && !replaceStone, noCapture, canSuicidal, savedByKgNext);
+    history.placeRecordedMove(x, y, color, newBranch && !replaceStone, noCapture, canSuicidal);
     if (replaceStone && history.getCurrentHistoryNode() == beforeMove) {
       parent.getVariations().remove(beforeMove);
       history.setHead(parent);
@@ -4061,13 +4073,17 @@ public class SGFParser {
       int limitBranchLength, int maxSuggestions, double defaultKomi) {
     private ImportMoves importMoves(SgfDocument document, SgfCancellation cancellation) {
       // Our saves preserve the original RU even when manual rules allowed a recorded self-capture.
-      if (isKgNextSgf(document.rootProperty("AP", cancellation))) {
-        return new ImportMoves(noCapture, true, true, SgfCaptureModes.read(document, cancellation),
+      String application = document.rootProperty("AP", cancellation);
+      if (isKgNextSgf(application)) {
+        var modes = SgfCaptureModes.read(document, cancellation);
+        var format = application.startsWith("KG-next: ") && !modes.recorded()
+            ? RecordFormat.LEGACY_KG_NEXT : RecordFormat.KG_NEXT;
+        return new ImportMoves(noCapture, true, format, modes,
             SgfRootPosition.lastPayload(document, cancellation));
       }
       boolean suicide = BoardHistoryList.parseDeclaredRules(document.rootProperty("RU", cancellation))
           .map(rules -> rules.bool(KataGoRules.SUICIDE)).orElse(canSuicidal);
-      return new ImportMoves(noCapture, suicide, false, SgfCaptureModes.UNMARKED, null);
+      return new ImportMoves(noCapture, suicide, RecordFormat.EXTERNAL, SgfCaptureModes.UNMARKED, null);
     }
 
     public static ParseOptions capture() {
@@ -4513,7 +4529,7 @@ public class SGFParser {
             if (move == null) {
               history.passFromRecord(color, newBranch);
             } else {
-              placeImportedMove(history, move, color, newBranch, noCapture, canSuicidal, false, analysisImport);
+              placeImportedMove(history, move, color, newBranch, noCapture, canSuicidal, true, analysisImport);
             }
             currentNodeHasMove = true;
             if (newBranch) processPendingPros(history, pendingProps);
