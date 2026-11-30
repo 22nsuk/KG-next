@@ -17,6 +17,42 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 class PassVariationNumberingTest {
   @ParameterizedTest
+  @CsvSource({"false,false", "false,true", "true,false", "true,true"})
+  void suggestedVariationKeepsAuthoredNumbersAcrossSave(boolean occupied, boolean restart)
+      throws Exception {
+    try (RulesLayerTestHarness env = RulesLayerTestHarness.open(5)) {
+      Lizzie.config.newMoveNumberInBranch = restart;
+      BoardHistoryList history = SGFParser.parseSgf(
+          "(;SZ[5]" + (occupied ? "AB[cc]" : "") + ";B[aa]MN[20](;W[bb])(;W[dd]))", true);
+      BoardHistoryNode fork = history.getStart().next().orElseThrow();
+      history.setHead(fork);
+      env.board().setHistory(history);
+
+      assertTrue(history.appendVariationMove(2, 2, Stone.WHITE, true));
+      history.pass(Stone.BLACK);
+      assertTrue(history.appendVariationMove(4, 4, Stone.WHITE, false));
+      BoardHistoryList reopened = SGFParser.parseSgf(SGFParser.saveToString(false), true);
+      for (BoardHistoryList record : List.of(history, reopened)) {
+        BoardHistoryNode parent = record.getStart().next().orElseThrow();
+        assertEquals(3, parent.numberOfChildren());
+        BoardHistoryNode first = parent.getVariation(2).orElseThrow();
+        if (occupied) {
+          assertEquals("cc", first.getData().getProperty("AE"));
+          assertEquals(restart ? 0 : 20, first.getData().moveMNNumber);
+          first = first.next().orElseThrow();
+        }
+        BoardData move = first.getData();
+        assertEquals(restart ? 0 : 20, move.moveNumberList[Board.getIndex(0, 0)]);
+        assertEquals(restart ? 1 : 21, move.moveNumberList[Board.getIndex(2, 2)]);
+        BoardHistoryNode pass = first.next().orElseThrow();
+        assertEquals(restart ? 2 : 22, pass.getData().moveMNNumber);
+        assertEquals(restart ? 3 : 23,
+            pass.next().orElseThrow().getData().moveNumberList[Board.getIndex(4, 4)]);
+      }
+    }
+  }
+
+  @ParameterizedTest
   @CsvSource({"true,true", "true,false", "false,true", "false,false"})
   void localVariationsAtLiveEndKeepTheirNumbersAcrossSave(boolean urlGame, boolean restart)
       throws Exception {

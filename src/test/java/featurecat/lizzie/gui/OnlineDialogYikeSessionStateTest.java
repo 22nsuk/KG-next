@@ -27,6 +27,8 @@ import org.json.JSONObject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import sun.misc.Unsafe;
 
 class OnlineDialogYikeSessionStateTest {
@@ -41,6 +43,44 @@ class OnlineDialogYikeSessionStateTest {
   @AfterEach
   void resetDiagnosticsAfterTest() {
     SyncDiagnosticsRecorder.clearDefaultForTests();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void liveMoveAfterSuggestionOccupiesMainLine(boolean pass) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      String game = "(;SZ[5];B[aa]MN[20])";
+      assertTrue(SGFParser.loadFromStringforedit(game));
+      var incoming = SGFParser.parseSgf(game, true);
+      incoming.setHead(incoming.getMainEnd());
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "history", incoming);
+      var suggestion = new JSONObject().put("AAA20", 2).put("AAA283", "suggestion")
+          .put("AAA106", new JSONArray().put(2048 + 33));
+      processPacket(dialog, 8185, new JSONObject().put("AAA79", suggestion));
+      var played = incoming.getStart().next().orElseThrow();
+      assertEquals(played, incoming.getCurrentHistoryNode());
+      processPacket(dialog, pass ? 7045 : 7005, new JSONObject().put("AAA106", 2048 + 33).put("AAA158", 1));
+      var saved = SGFParser.saveToString(false);
+      assertTrue(SGFParser.loadFromStringforedit(saved));
+      for (var history : List.of(incoming, Lizzie.board.getHistory(), SGFParser.parseSgf(saved, true))) {
+        var fork = history.getStart().next().orElseThrow();
+        assertEquals(2, fork.numberOfChildren());
+        var main = fork.next().orElseThrow().getData();
+        assertEquals(pass, main.isPassNode());
+        assertEquals(Stone.WHITE, main.lastMoveColor);
+        assertTrue(main.comment.isEmpty());
+        assertEquals(21, main.moveMNNumber);
+        assertEquals("suggestion", fork.getVariation(1).orElseThrow().getData().comment.trim());
+      }
+    }
+  }
+
+  private static void processPacket(OnlineDialog dialog, long type, JSONObject message) throws Exception {
+    Object fragment = unsafe().allocateInstance(Class.forName(OnlineDialog.class.getName() + "$Fragment"));
+    setField(fragment, "type", type);
+    setField(fragment, "line", message);
+    invoke(dialog, "processFrag", List.class, List.of(fragment));
   }
 
   @Test

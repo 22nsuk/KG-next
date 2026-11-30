@@ -2240,14 +2240,10 @@ public class OnlineDialog extends JDialog {
             }
           }
 
-          if (coord == null || !Board.isValid(coord)) {
-            history.pass(color, false, false);
-          } else {
-            history.place(coord[0], coord[1], color, false, changeMove);
-          }
+          recordOnlineMove(history, coord, color, changeMove);
         } else if (f.type == 7045) {
           Stone color = history.getLastMoveColor() == Stone.WHITE ? Stone.BLACK : Stone.WHITE;
-          history.pass(color, false, false);
+          recordOnlineMove(history, null, color, false);
         } else if (f.type == 7198) {
           long uid = f.line.optLong("AAA303");
           int time = f.line.optInt("AAA196");
@@ -2271,8 +2267,7 @@ public class OnlineDialog extends JDialog {
           if (num > 0 && !Utils.isBlank(comment)) {
             history.goToMoveNumber(num, false);
             history.getData().comment += comment + "\n";
-            while (history.next(true).isPresent())
-              ;
+            history.setHead(history.getEnd());
           }
         } else if (f.type == 8185) {
           appendOnlineVariation(history, f.line.optJSONObject("AAA79"));
@@ -2294,26 +2289,28 @@ public class OnlineDialog extends JDialog {
       }
     }
     if (history != null) {
-      while (history.previous().isPresent())
-        ;
-      int diffMove = Lizzie.board.getHistory().sync(history);
-      if (diffMove >= 0) {
-        //     Lizzie.board.goToMoveNumberBeyondBranch(diffMove > 0 ? diffMove - 1 : 0);
-        //    while (Lizzie.board.nextMove()) {}
-      }
-      while (history.next(true).isPresent())
-        ;
+      Lizzie.board.getHistory().sync(history);
+      history.setHead(history.getMainEnd());
     }
   }
 
-  static void appendOnlineVariation(BoardHistoryList history, JSONObject branch) {
+  private static void recordOnlineMove(
+      BoardHistoryList history, int[] coord, Stone color, boolean replace) {
+    // A suggestion may contain the move that was actually played. Fill the reserved main-line slot.
+    replace |= history.getCurrentHistoryNode().next(true).filter(BoardHistoryNode::isEndDummay).isPresent();
+    if (coord == null || !Board.isValid(coord)) history.pass(color, false, false, replace);
+    else history.place(coord[0], coord[1], color, false, replace);
+  }
+
+  static void appendOnlineVariation(BoardHistoryList live, JSONObject branch) {
     if (branch == null) return;
     int moveNumber = branch.optInt("AAA20") - 1;
-    if (moveNumber <= 0) return;
-    history.goToMoveNumber(moveNumber, false);
     JSONArray moves = branch.optJSONArray("AAA106");
-    if (moves == null || moves.isEmpty()) return;
-    var parent = history.getCurrentHistoryNode();
+    if (moveNumber <= 0 || moves == null || moves.isEmpty()) return;
+    // The branch edits the shared tree, but the next packet starts at the live cursor.
+    BoardHistoryList history = live.shallowCopy();
+    history.goToMoveNumber(moveNumber, false);
+    if (history.getMoveNumber() != moveNumber) return;
     for (int i = 0; i < moves.length(); i++) {
       Stone color = history.getLastMoveColor() == Stone.WHITE ? Stone.BLACK : Stone.WHITE;
       int index = moves.getInt(i);
@@ -2321,9 +2318,6 @@ public class OnlineDialog extends JDialog {
       if (!history.appendVariationMove(coord[0], coord[1], color, i == 0)) break;
       if (i == 0) history.getData().comment += branch.optString("AAA283") + "\n";
     }
-    history.setHead(parent);
-    while (history.next(true).isPresent())
-      ;
   }
 
   private String decimalToFraction(double e) {

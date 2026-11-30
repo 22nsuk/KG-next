@@ -1091,7 +1091,7 @@ public class BoardHistoryList {
         this.head = this.head.addOrGotoForEngineGame(newState, frozenNewMoveNumberInBranch);
       } else if (mode == ActionMode.RECORD) {
         addSgfNode(newState, newBranch);
-      } else if (newBranch || dummy || nextByMoveIdentity(newState).isEmpty()) {
+      } else if (newBranch || dummy || changeMove || nextByMoveIdentity(newState).isEmpty()) {
         this.addOrGoto(newState, newBranch);
       }
     }
@@ -1157,8 +1157,9 @@ public class BoardHistoryList {
       head = parent;
     }
     try {
+      // The first move creates a recorded sibling. Later moves can follow an existing continuation.
       return placeVariationMove(x, y, color, first, true, Lizzie.config.noCapture,
-          this::allowsSuicideForReplay, ActionMode.NORMAL);
+          this::allowsSuicideForReplay, first ? ActionMode.RECORD : ActionMode.NORMAL);
     } finally {
       if (placeholder != null && head == parent) {
         parent.getVariations().remove(placeholder);
