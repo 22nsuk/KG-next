@@ -1054,19 +1054,29 @@ public class BoardHistoryNode {
     return hasRemovedStone;
   }
 
+  /** A diagram defines an opening; a PL-only edit still derives its score from the game.
+   * Older editable histories attach setup stones and removals directly to moves or passes. */
+  public boolean startsIndependentSetup() {
+    return previous.isEmpty() || hasSetupEdits()
+        || (data.isSnapshotNode() && (data.getProperty("PL") == null || hasDeclaredSetupPoints()));
+  }
+
+  private boolean hasDeclaredSetupPoints() {
+    var properties = data.getProperties();
+    return properties.containsKey("AB") || properties.containsKey("AW") || properties.containsKey("AE");
+  }
+
   /** SGF can retain a node for its comment or markup after its last setup point was erased. */
   boolean isRedundantPlayerSnapshot() {
     if (!data.isSnapshotNode() || previous.isEmpty() || hasSetupEdits()) return false;
     BoardHistoryNode parent = previous.get();
     // An externally observed snapshot may have an unknown intervening history, even when its
     // stones match. Only an explicit, unchanged PL with no setup declaration is transparent.
-    var properties = data.getProperties();
     return (data.blackToPlay ? "B" : "W").equalsIgnoreCase(data.getProperty("PL"))
         && data.blackToPlay == parent.blackToPlayAfterHistory()
         && data.blackCaptures == parent.data.blackCaptures
         && data.whiteCaptures == parent.data.whiteCaptures
-        && !properties.containsKey("AB") && !properties.containsKey("AW")
-        && !properties.containsKey("AE")
+        && !hasDeclaredSetupPoints()
         && data.stones != null && Arrays.equals(data.stones, parent.data.stones);
   }
 

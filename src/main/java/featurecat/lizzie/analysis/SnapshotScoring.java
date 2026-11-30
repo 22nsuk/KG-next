@@ -67,7 +67,7 @@ record SnapshotScoring(boolean missingPrisoners, boolean changedHandicap) {
     int diagramBlack = blackOnlyCount(diagram);
     int inferred = handicapCount(diagramBlack);
     boolean declaredMismatch = declaredHandicap >= 2 && inferred != declaredHandicap;
-    if (independentSetup(anchor)) {
+    if (anchor.startsIndependentSetup()) {
       // ReadBoard observations and authored setup diagrams define a new starting position.
       // A move counter by itself gives no evidence of an opening to compare against.
       // HA can be supplied by the real opening moves in the tail instead of root AB stones.
@@ -79,7 +79,7 @@ record SnapshotScoring(boolean missingPrisoners, boolean changedHandicap) {
     boolean whiteHasPlayed = false;
     boolean whitePassed = false;
     boolean played = false;
-    for (BoardHistoryNode node = anchor; !independentSetup(node); node = node.previous().orElseThrow()) {
+    for (BoardHistoryNode node = anchor; !node.startsIndependentSetup(); node = node.previous().orElseThrow()) {
       BoardData data = node.getData();
       if (!data.isHistoryActionNode() || data.dummy) continue;
       played = true;
@@ -113,14 +113,6 @@ record SnapshotScoring(boolean missingPrisoners, boolean changedHandicap) {
       }
     }
     return new SnapshotScoring(diagram.hasUnequalCaptures(), changed);
-  }
-
-  private static boolean independentSetup(BoardHistoryNode node) {
-    if (node.previous().isEmpty()) return true;
-    BoardData data = node.getData();
-    return data.isSnapshotNode() && (data.getProperty("PL") == null || node.hasRemovedStone()
-        || (node.extraStones != null && !node.extraStones.isEmpty())
-        || data.getProperty("AB") != null || data.getProperty("AW") != null || data.getProperty("AE") != null);
   }
 
   /** A white stone rules out an inferred handicap regardless of the number of black stones. */
