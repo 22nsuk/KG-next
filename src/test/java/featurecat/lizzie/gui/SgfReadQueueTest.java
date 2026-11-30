@@ -197,7 +197,7 @@ class SgfReadQueueTest {
     int cancelledExecution = stage.equals("rebuild") ? 2 : 1;
     var first = new PausedPreparation(
         stage.equals("syntax") ? "featurecat.lizzie.rules.SgfDocument" : SGFParser.class.getName(),
-        stage.equals("syntax") ? "valueEnd" : "buildFileHistory", execution, cancelledExecution);
+        stage.equals("syntax") ? "valueEnd" : "readGameTree", execution, cancelledExecution);
     List<Path> reads = new ArrayList<>();
     String large = stage.equals("syntax")
         ? "(;SZ[9]C[" + "x".repeat(128 * 1024) + "])"

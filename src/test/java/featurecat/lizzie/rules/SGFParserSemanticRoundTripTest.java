@@ -32,6 +32,82 @@ class SGFParserSemanticRoundTripTest {
   @TempDir Path tempDirectory;
 
   @ParameterizedTest
+  @ValueSource(strings = {"AP[Other];B[aa]PL[B]", "AP[KG-next];B[aa]PL[B]AW[bb]"})
+  void mixedSetupKeepsItsOwnPosition(String nodes) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String record = "(;SZ[5]" + nodes + "C[setup];B[cc])";
+      assertTrue(SGFParser.loadFromStringforedit(record));
+      for (var history : List.of(fixture.board().getHistory(), SGFParser.parseSgf(record, true))) {
+        var move = history.getStart().next().orElseThrow();
+        assertNull(move.getData().getProperty("PL"));
+        var setup = move.next().orElseThrow();
+        assertTrue(setup.getData().isSnapshotNode());
+        assertEquals("B", setup.getData().getProperty("PL"));
+        assertEquals("setup", setup.getData().comment);
+      }
+    }
+  }
+
+  @Test
+  void editedPlaceholderKeepsItsTurnAndContinuationOnReopen() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      var board = fixture.board();
+      board.place(0, 0, Stone.BLACK);
+      board.getHistory().pass(Stone.WHITE, true, true);
+      Lizzie.leelaz.canAddPlayer = true;
+      board.changeNextTurn();
+      var placeholder = board.getData();
+      board.place(1, 1, placeholder.blackToPlay ? Stone.BLACK : Stone.WHITE);
+      String record = SGFParser.saveToString(false);
+      assertTrue(SGFParser.loadFromStringforedit(record));
+      for (var history : List.of(board.getHistory(), SGFParser.parseSgf(record, true))) {
+        var restored = history.getStart().next().orElseThrow().getVariation(0).orElseThrow();
+        assertTrue(restored.getData().dummy);
+        assertEquals(placeholder.getProperty("PL"), restored.getData().getProperty("PL"));
+        assertEquals(placeholder.blackToPlay, restored.getData().blackToPlay);
+        assertArrayEquals(new int[] {1, 1}, restored.next().orElseThrow().getData().lastMove.orElseThrow());
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void replaySelectsTheSameSiblingAfterSavingAnEditedTurn(boolean pass) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      Board board = fixture.board();
+      Lizzie.leelaz.canAddPlayer = true;
+      if (pass) board.pass(Stone.BLACK);
+      else board.place(0, 0, Stone.BLACK);
+      board.changeNextTurn();
+      board.getData().comment = "edited";
+      board.place(1, 1, Stone.BLACK);
+      board.moveToAnyPosition(board.getHistory().getStart());
+      if (pass) board.pass(Stone.BLACK);
+      else board.place(0, 0, Stone.BLACK);
+      board.place(2, 2, Stone.WHITE);
+
+      String saved = SGFParser.saveToString(false);
+      var detached = SGFParser.parseSgf(saved, true);
+      assertTrue(SGFParser.loadFromStringforedit(saved));
+      for (var history : List.of(detached, board.getHistory())) {
+        var root = history.getStart();
+        assertEquals(2, root.numberOfChildren());
+        history.toStart();
+        if (pass) history.pass(Stone.BLACK);
+        else history.place(0, 0, Stone.BLACK);
+        assertSame(root.getVariation(1).orElseThrow(), history.getCurrentHistoryNode());
+        assertArrayEquals(new int[] {2, 2}, history.getCurrentHistoryNode().next().orElseThrow()
+            .getData().lastMove.orElseThrow());
+        var edited = root.getVariation(0).orElseThrow();
+        assertTrue(edited.requiresEngineSnapshot());
+        assertTrue(edited.getData().blackToPlay);
+        assertEquals("edited", edited.getData().comment);
+        assertArrayEquals(new int[] {1, 1}, edited.next().orElseThrow().getData().lastMove.orElseThrow());
+      }
+    }
+  }
+
+  @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void observedRootKeepsCountsMarkerAndNumberedStonesAcrossSetupEdit(boolean deleteMarker)
       throws Exception {

@@ -7260,7 +7260,7 @@ class EngineManagerInitialStartupSynchronizationTest {
     Board.boardHeight = 19;
     Zobrist.init();
     // first=true mirrors the production load path, which is the only path that propagates the KM
-    // tag into game info (parseValue gates KM handling on firstTime).
+    // tag into game info (standalone imports read KM only on the first pass).
     return SGFParser.parseSgf(sgf, true);
   }
 
