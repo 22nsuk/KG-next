@@ -3196,6 +3196,17 @@ class ExactSnapshotEngineRestoreContractTest {
         0);
   }
 
+  @Test
+  void rootReplayRetainsItsOwnRectangularDimensionsAfterTheDesktopRotates() throws Exception {
+    try (TestHarness harness = TestHarness.open(false)) {
+      var root = new BoardHistoryList(BoardData.empty(4, 3)).getStart();
+      Board.boardWidth = 3;
+      Board.boardHeight = 4;
+      var commands = ExactSnapshotEngineRestore.captureRootReplayCommands(root, new Leelaz(""));
+      assertEquals("rectangular_boardsize 4 3", commands.get(0));
+    }
+  }
+
   private static BoardData rectangularSnapshot(int width, int height) {
     Stone[] stones = new Stone[width * height];
     for (int index = 0; index < stones.length; index++) {

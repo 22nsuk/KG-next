@@ -375,6 +375,44 @@ public class BoardHistoryNode {
     return node;
   }
 
+  BoardHistoryNode publishOnlineMove(BoardData action) {
+    BoardHistoryNode main = next().orElse(null);
+    if (main != null && main.replaysAction(action)) {
+      // A correction can confirm the same move but retract subsequent moves.
+      if (main.next().isPresent()) main.replaceOnlineContinuation(null);
+      return main;
+    }
+    initializeRootChildNumber(action, false);
+    alignParentTurnStateWithFirstActionChild(action);
+    BoardHistoryNode played = new BoardHistoryNode(action);
+    replaceOnlineContinuation(played);
+    return played;
+  }
+
+  private void replaceOnlineContinuation(BoardHistoryNode replacement) {
+    BoardHistoryNode old = variations.isEmpty() ? null : variations.remove(0);
+    // Keep review content attached to its original position. Unannotated, retracted
+    // moves can be dropped without creating a new variation at every correction.
+    boolean keep = old != null && old.hasReviewContent();
+    if (old != null) {
+      if (keep) variations.add(old); // Existing side variations keep their indices.
+      else old.previous = Optional.empty();
+    }
+    if (replacement != null) replacement.reparentAsFirstVariationOf(this);
+    else if (!variations.isEmpty()) {
+      new BoardHistoryNode(data.mainlinePlaceholder()).reparentAsFirstVariationOf(this);
+    }
+    if (keep) old.rebuildBranchNumbers();
+  }
+
+  private boolean hasReviewContent() {
+    for (BoardHistoryNode node = this; node != null; node = node.next().orElse(null)) {
+      if (node.hasVariations() || node.hasSetupEdits() || !Objects.toString(node.data.comment, "").isEmpty()
+          || !node.data.getProperties().isEmpty() || node.data.hasAnyAnalysisPayload()) return true;
+    }
+    return false;
+  }
+
   /** Find a recorded action that produces this position and will replay with the same capture policy. */
   public Optional<BoardHistoryNode> findDirectChildByMoveIdentity(BoardData candidate) {
     if (candidate == null || !candidate.isHistoryActionNode()) {
@@ -1312,27 +1350,28 @@ public class BoardHistoryNode {
   }
 
   /** Retain review branches of an equivalent position without sharing nodes with its old tree. */
-  public void copySideVariationsFrom(BoardHistoryNode source) {
+  public void copySideVariationsFrom(BoardHistoryNode source, boolean keepAnalysis) {
     if (!source.hasVariations()) return;
     if (variations.isEmpty()) {
       new BoardHistoryNode(data.mainlinePlaceholder()).reparentAsLastVariationOf(this);
     }
     for (int i = 1; i < source.variations.size(); i++) {
-      source.variations.get(i).copyOnlineSubtree().reparentAsLastVariationOf(this);
+      source.variations.get(i).copyOnlineSubtree(keepAnalysis).reparentAsLastVariationOf(this);
     }
   }
 
-  /** Copy authored positions and their payloads without running move or sync side effects. */
-  BoardHistoryNode copyOnlineSubtree() {
+  /** Copy authored positions without running move or sync side effects. */
+  BoardHistoryNode copyOnlineSubtree(boolean keepAnalysis) {
     record Pair(BoardHistoryNode original, BoardHistoryNode copy) {}
     var root = copyMetadata(data.clone(), false);
     var pending = new ArrayDeque<Pair>();
     pending.add(new Pair(this, root));
     while (!pending.isEmpty()) {
       var entry = pending.removeFirst();
+      if (!keepAnalysis) entry.copy().clearAnalysisAfterSetupEdit();
       for (var original : entry.original().variations) {
         var copy = entry.copy().ensureVariation(entry.copy().variations.size(), original);
-        if (!original.variations.isEmpty()) pending.addLast(new Pair(original, copy));
+        pending.addLast(new Pair(original, copy));
       }
     }
     return root;

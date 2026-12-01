@@ -142,7 +142,7 @@ public final class SessionRulesSynchronizer {
   }
 
   private static boolean hasConfirmedRules(Leelaz engine, KataGoRules requested) {
-    EngineRulesResult current = engine == null ? null : engine.engineRulesResult();
+    EngineRulesResult current = engine == null ? null : engine.confirmedSessionRulesResult();
     return current != null
         && current.isConfirmed()
         && current.observed() != null

@@ -150,6 +150,22 @@ public final class ExactSnapshotEngineRestore {
     }
   }
 
+  /** Freeze the complete GTP position for a history with no setup snapshot. */
+  static List<String> captureRootReplayCommands(BoardHistoryNode target, Leelaz engine) {
+    BoardData root = RestorePlan.findHistoryOrigin(target).getData();
+    int[] size = resolveSnapshotBoardSize(root);
+    Double komi = captureHistoryKomi();
+    if (komi == null) komi = captureKomi(engine, root);
+    List<String> commands = new ArrayList<>();
+    commands.add(buildBoardSizeCommand(size[0], size[1]));
+    commands.add("clear_board");
+    if (komi != null) commands.add("komi " + komi);
+    for (TailAction action : RestorePlan.captureTail(target, null, size[0], size[1])) {
+      commands.add(action.command);
+    }
+    return commands;
+  }
+
   /** Board evidence frozen before admission; contains no engine or mutable history references. */
   public static final class FrozenHistoryPosition {
     private final BoardData snapshot;
@@ -340,7 +356,7 @@ public final class ExactSnapshotEngineRestore {
   }
 
   private static void restoreRemoteSnapshotInBand(RestorePlan plan, List<Leelaz> remoteTargets) {
-    restoreCommandWithResponse(plan, remoteTargets, buildBoardSizeCommand(plan));
+    restoreCommandWithResponse(plan, remoteTargets, buildBoardSizeCommand(plan.boardWidth, plan.boardHeight));
     if ((plan.initialHandicap || plan.emptyOrigin) && !plan.preclear) {
       restoreCommandWithResponse(plan, remoteTargets, "clear_board");
     }
@@ -382,10 +398,8 @@ public final class ExactSnapshotEngineRestore {
                 commands, loadMirror, plan.admission, () -> {}, null));
   }
 
-  private static String buildBoardSizeCommand(RestorePlan plan) {
-    return plan.boardWidth == plan.boardHeight
-        ? "boardsize " + plan.boardWidth
-        : "rectangular_boardsize " + plan.boardWidth + " " + plan.boardHeight;
+  private static String buildBoardSizeCommand(int width, int height) {
+    return width == height ? "boardsize " + width : "rectangular_boardsize " + width + " " + height;
   }
 
   private static void restoreLocalSnapshotSgf(
@@ -747,6 +761,10 @@ public final class ExactSnapshotEngineRestore {
     }
     if (boardArea <= 0) {
       throw new IllegalStateException("Snapshot data does not contain board stones.");
+    }
+    if (snapshotData.zobrist != null
+        && snapshotData.zobrist.width() * snapshotData.zobrist.height() == boardArea) {
+      return new int[] {snapshotData.zobrist.width(), snapshotData.zobrist.height()};
     }
     int[] boardSizeFromCurrentBoard = resolveBoardSizeFromCurrentBoard(boardArea);
     if (boardSizeFromCurrentBoard != null) {

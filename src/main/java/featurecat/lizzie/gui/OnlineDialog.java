@@ -102,7 +102,8 @@ public class OnlineDialog extends JDialog {
   private int refreshTime;
   private JTextField txtUrl;
   private String ajaxUrl = "";
-  private String lastYikeMainlineSgf = "";
+  private YikeRecord lastYikeRecord;
+  private boolean unitePollingComplete;
   private Map queryMap = null;
   private String query = "";
   private String whitePlayer = "";
@@ -264,6 +265,24 @@ public class OnlineDialog extends JDialog {
     private LiveKomi(double value, boolean manuallyChanged) {
       this.value = value;
       this.manuallyChanged = manuallyChanged;
+    }
+  }
+
+  /** The authoritative main line and metadata that can change between polls. */
+  private record YikeRecord(String sgf, String black, String white, Double komi, Integer handicap,
+      boolean finished, String result) {
+    static YikeRecord from(String sgf, JSONObject live) {
+      if (live == null) return new YikeRecord(sgf, "", "", null, null, false, "");
+      boolean finished = "3".equals(live.optString("Status")) || live.optInt("status", 0) == 3;
+      String black =
+          firstNonBlank(live.optString("BlackPlayer"), live.optString("black_name"), live.optString("blackName"));
+      String white =
+          firstNonBlank(live.optString("WhitePlayer"), live.optString("white_name"), live.optString("whiteName"));
+      String result = finished
+          ? firstNonBlank(live.optString("GameResult"), live.optString("game_result"), live.optString("resultDesc"))
+          : "";
+      return new YikeRecord(sgf, black, white, live.optDoubleObject("komi", null),
+          live.optIntegerObject("handicap", null), finished, result);
     }
   }
 
@@ -867,7 +886,8 @@ public class OnlineDialog extends JDialog {
     socketPublishedHistory = null;
     socketServerRecord = null;
     beginPendingYikeSession(syncSourceUrl);
-    lastYikeMainlineSgf = "";
+    lastYikeRecord = null;
+    unitePollingComplete = false;
     if (Lizzie.frame != null && Lizzie.frame.browserFrame != null) {
       try {
         Lizzie.frame.browserFrame.stopYikeUnitePoller();
@@ -1009,20 +1029,21 @@ public class OnlineDialog extends JDialog {
             SGFParser.resolveHistoryBoardSize(incoming))
         || !Objects.equals(existingNode.getData().getProperty("RU"),
             incomingNode.getData().getProperty("RU"))
-        || existing.getGameInfo().getHandicap() != incoming.getGameInfo().getHandicap()
-        || Double.compare(existing.getGameInfo().getKomi(), incoming.getGameInfo().getKomi()) != 0) {
+        || existing.getGameInfo().getHandicap() != incoming.getGameInfo().getHandicap()) {
       return 0;
     }
-
+    boolean keepAnalysis =
+        Double.compare(existing.getGameInfo().getKomi(), incoming.getGameInfo().getKomi()) == 0;
+    if (!keepSideVariations && !keepAnalysis) return 0;
     int preserved = 0;
     while (existingNode != null
         && incomingNode != null
         && existingNode.sameEnginePosition(incomingNode)) {
-      if (shouldCopyYikeAnalysisPayload(existingNode.getData(), incomingNode.getData())) {
+      if (keepAnalysis && shouldCopyYikeAnalysisPayload(existingNode.getData(), incomingNode.getData())) {
         incomingNode.copyAnalysisPayloadFrom(existingNode);
         preserved++;
       }
-      if (keepSideVariations) incomingNode.copySideVariationsFrom(existingNode);
+      if (keepSideVariations) incomingNode.copySideVariationsFrom(existingNode, keepAnalysis);
       existingNode = existingNode.next(true).orElse(null);
       incomingNode = incomingNode.next(true).orElse(null);
     }
@@ -1146,36 +1167,36 @@ public class OnlineDialog extends JDialog {
       if (shouldSyncYikeMainlineOnly()) {
         sgf = YikeSgfMainline.withoutVariations(sgf);
       }
+      var record = YikeRecord.from(sgf, live);
+      boolean replace = shouldReplaceYikeMainline();
+      if (replace && (record.equals(lastYikeRecord)
+          || (type == YikeUrlInfo.TYPE_UNITE_ROOM && unitePollingComplete))) return;
       YikeSyncDebugLog.log("OnlineDialog.parseSgf parsing sgf len=" + sgf.length());
-      BoardHistoryList liveNode = SGFParser.parseSgf(sgf, first);
+      BoardHistoryList liveNode = SGFParser.parseSgf(sgf, first || (replace && Lizzie.config.readKomi));
       if (liveNode != null) {
         YikeSyncDebugLog.log("OnlineDialog.parseSgf liveNode move=" + liveNode.getMoveNumber()
-            + " boardWidth=" + Board.boardWidth + " replace=" + shouldReplaceYikeMainline());
+            + " boardWidth=" + Board.boardWidth + " replace=" + replace);
         boardSize = SGFParser.resolveHistoryBoardSize(liveNode)[0];
         onYikeBoardSizeResolved();
-        blackPlayer = liveNode.getGameInfo().getPlayerBlack();
-        whitePlayer = liveNode.getGameInfo().getPlayerWhite();
-        double komi = liveNode.getGameInfo().getKomi();
-        int handicap = liveNode.getGameInfo().getHandicap();
-        if (live != null) {
-          komi = live.optDouble("komi", komi);
-          handicap = live.optInt("handicap", handicap);
-          blackPlayer =
-              firstNonBlank(
-                  live.optString("BlackPlayer"),
-                  live.optString("black_name"),
-                  live.optString("blackName"),
-                  blackPlayer);
-          whitePlayer =
-              firstNonBlank(
-                  live.optString("WhitePlayer"),
-                  live.optString("white_name"),
-                  live.optString("whiteName"),
-                  whitePlayer);
+        GameInfo info = liveNode.getGameInfo();
+        blackPlayer = firstNonBlank(record.black(), info.getPlayerBlack());
+        whitePlayer = firstNonBlank(record.white(), info.getPlayerWhite());
+        double komi = record.komi() != null ? record.komi() : info.getKomi();
+        int handicap = record.handicap() != null ? record.handicap() : info.getHandicap();
+        GameInfo currentInfo = currentLiveGameInfo();
+        LiveKomi liveKomi;
+        if (replace && !Lizzie.config.readKomi) {
+          GameInfo retained = lastYikeRecord != null && currentInfo != null ? currentInfo : info;
+          liveKomi = new LiveKomi(retained.getKomi(), retained.changedKomi);
+        } else {
+          liveKomi = resolveLiveKomi(currentInfo, komi);
         }
-        LiveKomi liveKomi = resolveLiveKomi(currentLiveGameInfo(), komi);
-        if (shouldReplaceYikeMainline()) {
-          replaceYikeMainline(liveNode, live, liveKomi, handicap);
+        if (replace) {
+          replaceYikeMainline(liveNode, record, liveKomi, handicap);
+          if (type == YikeUrlInfo.TYPE_UNITE_ROOM && live != null) {
+            int hands = live.optInt("hands_count", -1);
+            reportSyncStatus(syncStatusPrefix() + "第 " + (hands >= 0 ? hands : "?") + " 手");
+          }
           return;
         }
         int diffMove = Lizzie.board.syncOnlineHistory(liveNode,
@@ -1214,18 +1235,11 @@ public class OnlineDialog extends JDialog {
           }
           firstTime = false;
         }
-        if (live != null
-            && ("3".equals(live.optString("Status"))
-                || "3".equals(live.optString("status"))
-                || live.optInt("status", 0) == 3)) {
+        if (record.finished()) {
           if (schedule != null && !schedule.isCancelled() && !schedule.isDone()) {
             schedule.cancel(false);
           }
-          String result =
-              firstNonBlank(
-                  live.optString("GameResult"),
-                  live.optString("game_result"),
-                  live.optString("resultDesc"));
+          String result = record.result();
           if (!Utils.isBlank(result)) {
             BoardData commentData = Lizzie.board.getHistory().getData();
             synchronized (commentData) {
@@ -1255,32 +1269,18 @@ public class OnlineDialog extends JDialog {
   }
 
   private void replaceYikeMainline(
-      BoardHistoryList liveNode, JSONObject live, LiveKomi liveKomi, int handicap) {
+      BoardHistoryList liveNode, YikeRecord record, LiveKomi liveKomi, int handicap) {
     BoardHistoryNode tip = liveNode.getMainEndWithPass();
     liveNode.setHead(tip);
     GameInfo info = liveNode.getGameInfo();
     info.setPlayerBlack(blackPlayer);
     info.setPlayerWhite(whitePlayer);
     info.setHandicap(handicap);
-    if (Lizzie.config.readKomi) {
-      info.setKomiNoMenu(liveKomi.value);
-      if (liveKomi.manuallyChanged) info.changeKomi();
-    }
-    if (live != null
-        && ("3".equals(live.optString("Status"))
-            || "3".equals(live.optString("status"))
-            || live.optInt("status", 0) == 3)) {
-      if (schedule != null && !schedule.isCancelled() && !schedule.isDone()) {
-        schedule.cancel(false);
-      }
-      String result =
-          firstNonBlank(
-              live.optString("GameResult"),
-              live.optString("game_result"),
-              live.optString("resultDesc"));
-      if (!Utils.isBlank(result)) {
-        tip.getData().setAuthoredComment(result + "\n" + tip.getData().comment);
-      }
+    info.setKomiNoMenu(liveKomi.value);
+    if (liveKomi.manuallyChanged) info.changeKomi();
+    if (!Utils.isBlank(record.result())) {
+      info.setResultNoUI(record.result());
+      tip.getData().setAuthoredComment(record.result() + "\n" + tip.getData().comment);
     }
     Lizzie.board.replaceOnlineHistory(liveNode, current -> {
       boolean unite = type == YikeUrlInfo.TYPE_UNITE_ROOM;
@@ -1290,8 +1290,19 @@ public class OnlineDialog extends JDialog {
       }
     });
     firstTime = false;
+    lastYikeRecord = record;
+    // The result may arrive one poll after the terminal status.
+    if (record.finished() && !Utils.isBlank(info.getResult())) {
+      if (type == YikeUrlInfo.TYPE_UNITE_ROOM) {
+        unitePollingComplete = true;
+        if (Lizzie.frame.browserFrame != null) Lizzie.frame.browserFrame.stopYikeUnitePoller();
+      } else if (schedule != null) {
+        schedule.cancel(false);
+      }
+    }
     if (Lizzie.config.readKomi) info.refreshKomiDisplay();
     Lizzie.frame.setPlayers(whitePlayer, blackPlayer);
+    Lizzie.frame.setResult(info.getResult());
     Lizzie.frame.refresh();
     sendYikeContextToReadBoard(tip.getData().moveNumber);
     YikeSyncDebugLog.log(
@@ -1378,6 +1389,8 @@ public class OnlineDialog extends JDialog {
     ensureOnlineExecutor();
     final int refreshSeconds = normalizeYikeRefreshSeconds(requestRefreshTime);
     AtomicBoolean invalidProxyConfig = new AtomicBoolean();
+    BooleanSupplier stillCurrent = () -> shouldAcceptYikeLiveFetchResult(
+        isStoped, LizzieFrame.urlSgf, type, expectedType, yikeLiveSessionId, requestSessionId);
     Runnable fetch =
         new Runnable() {
           @Override
@@ -1385,13 +1398,7 @@ public class OnlineDialog extends JDialog {
             if (invalidProxyConfig.get()) {
               return;
             }
-            if (!shouldAcceptYikeLiveFetchResult(
-                isStoped,
-                LizzieFrame.urlSgf,
-                type,
-                expectedType,
-                yikeLiveSessionId,
-                requestSessionId)) {
+            if (!stillCurrent.getAsBoolean()) {
               YikeSyncDebugLog.log(
                   "OnlineDialog.reqNewYikeRoom skipped state stopped="
                       + isStoped
@@ -1410,13 +1417,7 @@ public class OnlineDialog extends JDialog {
             try {
               YikeSyncDebugLog.log("OnlineDialog.reqNewYikeRoom fetch start");
               String response = yikeApiClient.fetch(requestAjaxUrl);
-              if (!shouldAcceptYikeLiveFetchResult(
-                  isStoped,
-                  LizzieFrame.urlSgf,
-                  type,
-                  expectedType,
-                  yikeLiveSessionId,
-                  requestSessionId)) {
+              if (!stillCurrent.getAsBoolean()) {
                 YikeSyncDebugLog.log(
                     "OnlineDialog.reqNewYikeRoom drop stale fetch result expectedType="
                         + expectedType
@@ -1434,49 +1435,20 @@ public class OnlineDialog extends JDialog {
                       + detail.getStatus()
                       + " sgfLen="
                       + (detail.getSgf() == null ? -1 : detail.getSgf().length()));
+              if (detail.getStatus() > 3 && schedule != null) schedule.cancel(false);
               if (Utils.isBlank(detail.getSgf())) {
                 String noSgfStatus =
                     text("YikeLiveDialog.syncNoSgf", "No SGF is available yet.");
                 updateYikeSyncStatus(sourceUrl, noSgfStatus);
                 Lizzie.frame.revealYikeLiveSyncStatus(sourceUrl, noSgfStatus);
-                if (detail.getStatus() >= 3
-                    && schedule != null
-                    && !schedule.isCancelled()
-                    && !schedule.isDone()) {
-                  schedule.cancel(false);
-                }
                 return;
               }
-              String mainlineSgf = YikeSgfMainline.withoutVariations(detail.getSgf());
-              boolean hasNewMoves = !mainlineSgf.equals(lastYikeMainlineSgf);
-              YikeSyncDebugLog.log("OnlineDialog.reqNewYikeRoom hasNewMoves=" + hasNewMoves);
-              lastYikeMainlineSgf = mainlineSgf;
-              if (!hasNewMoves) {
-                updateYikeSyncStatus(
-                    sourceUrl,
-                    detail.getStatus() >= 3
-                        ? text("YikeLiveDialog.syncedFinished", "Synced. This game has finished.")
-                        : text("YikeLiveDialog.syncedWatching", "Synced. Watching for updates."));
-                if (detail.getStatus() >= 3
-                    && schedule != null
-                    && !schedule.isCancelled()
-                    && !schedule.isDone()) {
-                  schedule.cancel(false);
-                }
-                return;
-              }
-              parseSgf(response, "", 0, false, firstTime);
+              parseSgf(response, "", 0, false, firstTime, stillCurrent);
               updateYikeSyncStatus(
                   sourceUrl,
                   detail.getStatus() >= 3
                       ? text("YikeLiveDialog.syncedFinished", "Synced. This game has finished.")
                       : text("YikeLiveDialog.syncedWatching", "Synced. Watching for updates."));
-              if (detail.getStatus() >= 3
-                  && schedule != null
-                  && !schedule.isCancelled()
-                  && !schedule.isDone()) {
-                schedule.cancel(false);
-              }
             } catch (IOException | JSONException e) {
               YikeSyncDebugLog.log("OnlineDialog.reqNewYikeRoom error: " + e.toString());
               recordYikeFailure("yike-fetch", yikeSessionKey(sourceUrl), e);
@@ -2065,11 +2037,11 @@ public class OnlineDialog extends JDialog {
           int number = f.line.optInt("AAA102");
           changes.add(record -> {
             int move = number + Lizzie.board.getHistory().getGameInfo().getHandicap();
-            return applyNumberedOnlineMove(record, move == 0 ? record.getMoveNumber() + 1 : move, coord, color);
+            return record.playOnlineMove(move == 0 ? record.getMoveNumber() + 1 : move, coord, color);
           });
         } else if (f.type == 7045) {
-          changes.add(record -> recordOnlineMove(record, null,
-              record.getLastMoveColor() == Stone.WHITE ? Stone.BLACK : Stone.WHITE, false));
+          changes.add(record -> record.playOnlineMove(record.getMoveNumber() + 1, null,
+              record.getLastMoveColor() == Stone.WHITE ? Stone.BLACK : Stone.WHITE));
         } else if (f.type == 7198) {
           long uid = f.line.optLong("AAA303");
           int time = f.line.optInt("AAA196");
@@ -2181,33 +2153,6 @@ public class OnlineDialog extends JDialog {
       socketPublishedHistory = current;
       return sameGame ? tree -> applySocketChanges(tree, changes) : null;
     });
-  }
-
-  private static boolean applyNumberedOnlineMove(
-      BoardHistoryList record, int number, int[] coord, Stone color) {
-    boolean replace = false;
-    int cur = record.getMoveNumber();
-    if (number > cur + 1) return false;
-    for (int i = number; i <= cur; i++) {
-      var move = record.getCurrentHistoryNode();
-      var parent = move.previous().orElse(null);
-      if (parent == null) break;
-      boolean same = i == cur && move.getData().isSameCoord(coord);
-      record.previous();
-      replace = parent.numberOfChildren() > 1 || same;
-      if (!replace) parent.deleteChild(parent.indexOfNode(move));
-    }
-    return recordOnlineMove(record, coord, color, replace);
-  }
-
-  private static boolean recordOnlineMove(
-      BoardHistoryList history, int[] coord, Stone color, boolean replace) {
-    // A suggestion may contain the move that was actually played. Fill the reserved main-line slot.
-    replace |= history.getCurrentHistoryNode().next(true).filter(BoardHistoryNode::isEndDummay).isPresent();
-    var parent = history.getCurrentHistoryNode();
-    if (coord == null || !Board.isValid(coord)) history.pass(color, false, false, replace);
-    else history.place(coord[0], coord[1], color, false, replace);
-    return history.getCurrentHistoryNode() != parent;
   }
 
   static void appendOnlineVariation(BoardHistoryList live, JSONObject branch) {
@@ -4029,6 +3974,7 @@ public class OnlineDialog extends JDialog {
   /** 由 BrowserFrame 在浏览器内 fetch game-server API 后通过 cefQuery 回传调用。 */
   public void handleYikeUniteSgf(String envelope) {
     if (envelope == null || envelope.isEmpty()) return;
+    int sessionId = yikeLiveSessionId;
     yikeDebugLog(
         "handleYikeUniteSgf envelope len="
             + envelope.length()
@@ -4078,17 +4024,10 @@ public class OnlineDialog extends JDialog {
         yikeDebugLog("yikeUnite resp: sgf is blank");
         return;
       }
-      int hands = data.optInt("hands_count", -1);
-      String mainlineSgf = YikeSgfMainline.withoutVariations(sgf);
-      if (mainlineSgf.equals(lastYikeMainlineSgf)) {
-        yikeDebugLog("yikeUnite skipped same mainline");
-        return;
-      }
-      lastYikeMainlineSgf = mainlineSgf;
       JSONObject wrapper = new JSONObject();
       wrapper.put("result", data);
-      parseSgf(wrapper.toString(), "", 0, false, firstTime);
-      reportSyncStatus(syncStatusPrefix() + "第 " + (hands >= 0 ? hands : "?") + " 手");
+      parseSgf(wrapper.toString(), "", 0, false, firstTime,
+          () -> !isStoped && type == YikeUrlInfo.TYPE_UNITE_ROOM && yikeLiveSessionId == sessionId);
     } catch (JSONException e) {
       yikeDebugLog("handleYikeUniteSgf JSON error: " + e.toString());
       reportSyncStatus("解析响应失败: " + e.getMessage());
@@ -4173,7 +4112,7 @@ public class OnlineDialog extends JDialog {
     if (move <= 0) return;
     int[] point = {m.optInt("x"), m.optInt("y")};
     Stone color = m.optInt("c") == -1 ? Stone.WHITE : Stone.BLACK;
-    syncSocketDelta(() -> List.of(record -> applyNumberedOnlineMove(record, move, point, color)));
+    syncSocketDelta(() -> List.of(record -> record.playOnlineMove(move, point, color)));
   }
 
   public void moveDelete() {

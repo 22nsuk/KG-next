@@ -1,13 +1,11 @@
 package featurecat.lizzie.analysis;
 
 import featurecat.lizzie.Lizzie;
-import featurecat.lizzie.rules.Board;
-import featurecat.lizzie.rules.BoardData;
+import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.rules.BoardHistoryNode;
 import featurecat.lizzie.rules.Stone;
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 
 /** EngineCommandSink 的生产实现，薄包装 Lizzie.leelaz 的 GTP 接口。 */
 public final class LeelazEngineCommandSink implements EngineCommandSink {
@@ -49,16 +47,46 @@ public final class LeelazEngineCommandSink implements EngineCommandSink {
 
   @Override
   public boolean restoreTrialPosition(BoardHistoryNode target, Leelaz primary, Leelaz mirror,
-      java.util.function.BooleanSupplier current) {
+      BooleanSupplier current) {
     if (primary == null) return false;
     var position = primary.capturePositionRestoreIfCurrent(mirror, current);
     if (position == null) return false;
-    position.execute(() -> resync(target, primary, mirror, false));
+    position.execute(() -> {
+      confirmTrialRules(primary, mirror, current);
+      resync(target, primary, mirror, false);
+    });
     return position.confirmAndPublish(() -> {
       if (!current.getAsBoolean()) return false;
       primary.clearBestMoves();
       return true;
     });
+  }
+
+  private static void confirmTrialRules(Leelaz primary, Leelaz mirror, BooleanSupplier current) {
+    var board = Lizzie.board;
+    if (board == null) return;
+    var history = board.getHistory();
+    var rules = history.captureSessionRules();
+    if (rules.kind() != BoardHistoryList.SessionRulesKind.VALID
+        || history.permitsAnalysisWithCurrentRules(
+            rules, primary, Lizzie.capturePrimaryEngineGeneration(primary), mirror)) return;
+
+    BooleanSupplier stillCurrent = () -> current.getAsBoolean() && board == Lizzie.board
+        && history == board.getHistory() && rules == history.captureSessionRules()
+        && !history.hasPendingManualRulesIntent();
+    for (var engine : mirror == null ? List.of(primary) : List.of(primary, mirror)) {
+      // The desktop owns initial import and consent. Reacquire only a previously confirmed
+      // session rule whose reader observation may have been invalidated by a foreign write.
+      var previous = engine.engineRulesResult();
+      if (previous == null || !previous.isConfirmed() || previous.observed() == null
+          || !previous.observed().semanticallyEquals(rules.parsedRules().orElseThrow())) continue;
+      if (!stillCurrent.getAsBoolean()) throw new IllegalStateException("Trial rules target changed");
+      var result = SessionRulesSynchronizer.synchronize(rules, engine);
+      if (!result.satisfied()) {
+        throw new IllegalStateException("Trial rules confirmation failed: " + result.failure());
+      }
+    }
+    if (!stillCurrent.getAsBoolean()) throw new IllegalStateException("Trial rules target changed");
   }
 
   private void resync(BoardHistoryNode target, Leelaz engine, Leelaz mirror, boolean resumePonder) {
@@ -72,6 +100,8 @@ public final class LeelazEngineCommandSink implements EngineCommandSink {
             Leelaz.ExactSnapshotRestoreOwner.ORDINARY, null, mirror);
     java.util.Optional<ExactSnapshotEngineRestore.PreparedRestore> preparedRestore =
         ExactSnapshotEngineRestore.prepare(admission, target);
+    List<String> rootReplay = preparedRestore.isEmpty()
+        ? ExactSnapshotEngineRestore.captureRootReplayCommands(target, engine) : List.of();
     // 先停 ponder，避免后续 sync 命令期间 KataGo 仍在跑旧 ponder 输出 info 行
     engine.notPondering();
     sendStopOrName(engine, admission);
@@ -81,37 +111,10 @@ public final class LeelazEngineCommandSink implements EngineCommandSink {
 
     if (preparedRestore.isPresent()) {
       preparedRestore.orElseThrow().execute();
-      if (resumePonder) {
-        engine.ponderIfAnalysisControlAllows();
+    } else {
+      for (String command : rootReplay) {
+        sendReplayCommand(engine, mirror, admission, command);
       }
-      if (TrialDiag.ENABLED) {
-        System.out.printf(
-            "[trial-resync] target moveNum=%d exact snapshot restore done wasPondering=%s%n",
-            target.getData() == null ? -1 : target.getData().moveNumber, resumePonder);
-      }
-      return;
-    }
-
-    List<BoardHistoryNode> chain = buildRootReplayChain(target);
-    // The root replay has the same fixed endpoints as an exact snapshot restore.
-    sendReplayCommand(engine, mirror, admission, "clear_board");
-    if (TrialDiag.ENABLED) {
-      System.out.printf(
-          "[trial-resync] target moveNum=%d snapshotAnchor=%s chainLen=%d%n",
-          target.getData() == null ? -1 : target.getData().moveNumber,
-          "(root)",
-          chain.size());
-    }
-
-    int played = 0;
-    for (BoardHistoryNode n : chain) {
-      BoardData data = n.getData();
-      String move = data.isPassNode() ? "pass"
-          : data.lastMove.map(xy -> Board.convertCoordinatesToName(xy[0], xy[1])).orElse(null);
-      if (move == null) continue;
-      sendReplayCommand(engine, mirror, admission,
-          "play " + (data.lastMoveColor == Stone.BLACK ? "B" : "W") + " " + move);
-      played++;
     }
 
     // 序列发完，再启动 ponder。这时 KataGo 已稳定到 target 局面，info 行才会针对正确盘面
@@ -121,11 +124,8 @@ public final class LeelazEngineCommandSink implements EngineCommandSink {
 
     if (TrialDiag.ENABLED) {
       System.out.printf(
-          "[trial-resync] target moveNum=%d done, %d nodes replayed (skipped %d) wasPondering=%s%n",
-          target.getData() == null ? -1 : target.getData().moveNumber,
-          played,
-          chain.size() - played,
-          resumePonder);
+          "[trial-resync] target moveNum=%d snapshot=%s wasPondering=%s%n",
+          target.getData() == null ? -1 : target.getData().moveNumber, preparedRestore.isPresent(), resumePonder);
     }
   }
 
@@ -145,17 +145,5 @@ public final class LeelazEngineCommandSink implements EngineCommandSink {
     if (!target.sendCommandToCapturedRestoreTarget(command, admission)) {
       throw new IllegalStateException("Position restore command was rejected: " + command);
     }
-  }
-
-  /** 构造从 root 到 target 的真实回放序列；dummy 与 SNAPSHOT 节点都跳过。 */
-  private static List<BoardHistoryNode> buildRootReplayChain(BoardHistoryNode target) {
-    List<BoardHistoryNode> chain = new ArrayList<>();
-    for (BoardHistoryNode n = target; n != null; n = n.previous().orElse(null)) {
-      BoardData d = n.getData();
-      if (d == null || d.dummy || d.isSnapshotNode()) continue;
-      chain.add(n);
-    }
-    Collections.reverse(chain);
-    return chain;
   }
 }

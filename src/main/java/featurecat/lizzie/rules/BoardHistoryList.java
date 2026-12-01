@@ -1090,6 +1090,8 @@ public class BoardHistoryList {
         head.getLast().addAtLast(newState);
       } else if (engineGamePure) {
         this.head = this.head.addOrGotoForEngineGame(newState, frozenNewMoveNumberInBranch);
+      } else if (mode == ActionMode.ONLINE) {
+        head = head.publishOnlineMove(newState);
       } else if (mode == ActionMode.RECORD) {
         addSgfNode(newState, newBranch);
       } else if (newBranch || dummy || changeMove || nextByMoveIdentity(newState).isEmpty()) {
@@ -1145,6 +1147,26 @@ public class BoardHistoryList {
       boolean canSuicidal,
       boolean newMoveNumberInBranch) {
     place(x, y, color, false, false, false, noCapture, () -> canSuicidal, ActionMode.ENGINE_GAME, newMoveNumberInBranch);
+  }
+
+  /** Publish a numbered feed action only after it passes the normal move legality checks. */
+  public synchronized boolean playOnlineMove(int number, int[] coord, Stone color) {
+    BoardHistoryNode parent = head;
+    while (parent != null && parent.getData().moveNumber >= number) {
+      parent = parent.previous().orElse(null);
+    }
+    if (parent == null || parent.getData().moveNumber != number - 1) return false;
+    BoardHistoryNode oldTip = head;
+    head = parent;
+    if (coord == null || coord.length != 2 || !isValid(coord[0], coord[1])) {
+      pass(color, false, false, false, false, ActionMode.ONLINE, false);
+    } else {
+      place(coord[0], coord[1], color, false, false, false, Lizzie.config.noCapture,
+          this::allowsSuicideForReplay, ActionMode.ONLINE, false);
+    }
+    if (head != parent) return true;
+    head = oldTip;
+    return false;
   }
 
   /** Keep the main line available while appending an online or suggested variation. */
@@ -1214,7 +1236,7 @@ public class BoardHistoryList {
   }
 
   private enum ActionMode {
-    NORMAL, ENGINE_GAME, RECORD
+    NORMAL, ENGINE_GAME, RECORD, ONLINE
   }
 
   private void place(
@@ -1283,6 +1305,8 @@ public class BoardHistoryList {
         head.getLast().addAtLast(newState);
       } else if (engineGamePure) {
         this.head = this.head.addOrGotoForEngineGame(newState, frozenNewMoveNumberInBranch);
+      } else if (mode == ActionMode.ONLINE) {
+        head = head.publishOnlineMove(newState);
       } else if (mode == ActionMode.RECORD) {
         addSgfNode(newState, newBranch);
       } else if (newBranch || changeMove || nextByMoveIdentity(newState).isEmpty()) {
@@ -1386,7 +1410,7 @@ public class BoardHistoryList {
   /** Fork the socket record before rebasing it onto a local edit. */
   public BoardHistoryList copyOnlineRecord() {
     BoardHistoryList copy = shallowCopy();
-    copy.head = getStart().copyOnlineSubtree();
+    copy.head = getStart().copyOnlineSubtree(true);
     copy.gameInfo = gameInfo.copyForSave();
     return copy;
   }

@@ -2,6 +2,7 @@ package featurecat.lizzie.gui;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import featurecat.lizzie.Lizzie;
@@ -416,6 +417,60 @@ class OnlineDialogYikeSessionStateTest {
   }
 
   @Test
+  void correctedOnlineMoveKeepsRepliesOnTheirOriginalPosition() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      invoke(dialog, "initData", JSONObject.class, new JSONObject().put("game_info",
+          new JSONObject().put("boardSize", 5).put("sgf", "(;SZ[5];B[aa];W[bb];B[cc])")));
+      var sibling = new JSONObject().put("type", 1).put("id", 11).put("handsCount", 1)
+          .put("content", ";W[ee]");
+      var reply = new JSONObject().put("type", 1).put("id", 12).put("handsCount", 2)
+          .put("content", ";B[dd]C[review]");
+      invoke(dialog, "listenBack", JSONArray.class, new JSONArray().put(sibling).put(reply));
+      receiveMove(dialog, true, 2, true, -1, -1);
+      assertEquals(2, Lizzie.board.getHistory().getMainEnd().getData().moveNumber,
+          "the superseded reply is not a confirmed move after the pass");
+      receiveMove(dialog, true, 3, false, 2, 2);
+      var displayed = Lizzie.board.getHistory();
+      assertTrue(SGFParser.loadFromStringforedit(SGFParser.saveToString(false)));
+      for (var tree : List.of(displayed, Lizzie.board.getHistory())) {
+        var parent = tree.getStart().next().orElseThrow();
+        var pass = parent.next().orElseThrow();
+        assertTrue(pass.getData().isPassNode());
+        var tip = pass.next().orElseThrow().getData();
+        assertTrue(tip.isSameCoord(new int[] {2, 2}));
+        assertEquals(Stone.EMPTY, tip.stones[Board.getIndex(1, 1)]);
+        assertTrue(parent.getVariation(1).orElseThrow().getData().isSameCoord(new int[] {4, 4}));
+        var oldMove = parent.getVariation(2).orElseThrow();
+        assertTrue(oldMove.getData().isSameCoord(new int[] {1, 1}));
+        var review = oldMove.getVariation(1).orElseThrow().getData();
+        assertEquals("review", review.comment.trim());
+        assertEquals(Stone.WHITE, review.stones[Board.getIndex(1, 1)]);
+      }
+    }
+  }
+
+  @Test
+  void rejectedCorrectionKeepsFeedIntactAndAcceptedCorrectionDropsPlainTail() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      invoke(dialog, "initData", JSONObject.class, new JSONObject().put("game_info",
+          new JSONObject().put("boardSize", 5).put("sgf", "(;SZ[5];B[aa];W[bb];B[cc])")));
+      receiveMove(dialog, true, 2, true, 0, 0); // Occupied by B[aa].
+      assertTrue(Lizzie.board.getHistory().getMainEnd().getData().isSameCoord(new int[] {2, 2}));
+      receiveMove(dialog, true, 2, true, 3, 3);
+      var displayed = Lizzie.board.getHistory();
+      assertTrue(SGFParser.loadFromStringforedit(SGFParser.saveToString(false)));
+      for (var tree : List.of(displayed, Lizzie.board.getHistory())) {
+        var first = tree.getStart().next().orElseThrow();
+        assertEquals(1, first.numberOfChildren());
+        assertTrue(tree.getMainEnd().getData().isSameCoord(new int[] {3, 3}));
+        assertEquals(Stone.EMPTY, tree.getMainEnd().getData().stones[Board.getIndex(1, 1)]);
+      }
+    }
+  }
+
+  @Test
   void correctedPassReplacesMainMoveAndKeepsSiblingVariation() throws Exception {
     try (var fixture = RulesLayerTestHarness.open()) {
       var dialog = dialogForYikeUrl("");
@@ -768,12 +823,128 @@ class OnlineDialogYikeSessionStateTest {
       setField(dialog, "type", YikeUrlInfo.TYPE_UNITE_ROOM);
       for (String point : List.of("bb", "cc")) {
         var game = new JSONObject().put("sgf", "(;SZ[5];B[" + point + "])").put("hands_count", 1);
-        var body = new JSONObject().put("status", 200)
-            .put("body", new JSONObject().put("data", game).toString());
-        String response = new JSONObject().put("tag", "resp").put("body", body).toString();
-        javax.swing.SwingUtilities.invokeAndWait(() -> dialog.handleYikeUniteSgf(response));
+        receiveUniteRecord(dialog, game);
       }
       assertTrue(Lizzie.board.getHistory().getMainEnd().getData().isSameCoord(new int[] {2, 2}));
+    }
+  }
+
+  private static void receiveUniteRecord(OnlineDialog dialog, JSONObject game) throws Exception {
+    var body = new JSONObject().put("status", 200)
+        .put("body", new JSONObject().put("data", game).toString());
+    String response = new JSONObject().put("tag", "resp").put("body", body).toString();
+    javax.swing.SwingUtilities.invokeAndWait(() -> dialog.handleYikeUniteSgf(response));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void uniteKomiCorrectionKeepsReviewWithoutOldAnalysis(boolean envelopeKomi) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "type", YikeUrlInfo.TYPE_UNITE_ROOM);
+      String initial = "(;SZ[5]KM[6.5];B[aa];W[bb])";
+      var game = new JSONObject().put("sgf", initial).put("hands_count", 2);
+      receiveUniteRecord(dialog, game);
+      var existing = SGFParser.parseSgf(
+          "(;SZ[5]KM[6.5];B[aa](;W[bb])(;W[cc]C[review];B[dd]C[continuation]))", true);
+      var fork = existing.getStart().next().orElseThrow();
+      var review = fork.getVariation(1).orElseThrow();
+      var selected = review.next().orElseThrow();
+      for (var node : List.of(fork, review, selected)) {
+        node.getData().setPlayoutsForce(300);
+        node.getData().setPlayouts2(200);
+        node.nodeInfo.analyzed = true;
+        node.getData().setGeneratedComment(() -> "old evaluation");
+      }
+      existing.setHead(selected);
+      Lizzie.board.setHistory(existing);
+
+      if (envelopeKomi) game.put("komi", 5.5);
+      else game.put("sgf", initial.replace("6.5", "5.5"));
+      receiveUniteRecord(dialog, game);
+
+      var published = Lizzie.board.getHistory();
+      assertEquals(5.5, published.getGameInfo().getKomi());
+      assertTrue(published.getData().isSameCoord(new int[] {3, 3}));
+      String saved = SGFParser.saveToString(false);
+      assertTrue(SGFParser.loadFromStringforedit(saved));
+      for (var history : List.of(published, Lizzie.board.getHistory())) {
+        fork = history.getStart().next().orElseThrow();
+        assertEquals(2, fork.numberOfChildren());
+        review = fork.getVariation(1).orElseThrow();
+        selected = review.next().orElseThrow();
+        assertEquals("review", review.getData().comment);
+        assertEquals("continuation", selected.getData().comment);
+        for (var node : List.of(fork, review, selected)) {
+          assertFalse(node.getData().hasAnyAnalysisPayload());
+          assertFalse(node.nodeInfo.analyzed);
+        }
+      }
+    }
+  }
+
+  @Test
+  void uniteBrowserResponsePublishesFinishWithUnchangedSgf() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "type", YikeUrlInfo.TYPE_UNITE_ROOM);
+      var browser = (UnitePollingBrowser) unsafe().allocateInstance(UnitePollingBrowser.class);
+      Lizzie.frame.browserFrame = browser;
+      var game = new JSONObject().put("sgf", "(;SZ[5];B[bb];W[cc]C[tip])")
+          .put("status", 1).put("hands_count", 2);
+      receiveUniteRecord(dialog, game);
+      Lizzie.board.getHistory().toStart();
+      game.put("status", 3);
+      receiveUniteRecord(dialog, game);
+      assertEquals(0, browser.stops);
+      game.put("game_result", "W+R");
+      receiveUniteRecord(dialog, game);
+      var published = Lizzie.board.getHistory();
+      receiveUniteRecord(dialog, game);
+      receiveUniteRecord(dialog, game.put("status", 1).put("game_result", ""));
+
+      assertEquals(1, browser.stops);
+      assertSame(published, Lizzie.board.getHistory());
+      assertEquals(0, published.getMoveNumber());
+      assertEquals("W+R", published.getGameInfo().getResult());
+      assertTrue(SGFParser.loadFromStringforedit(SGFParser.saveToString(false)));
+      for (var history : List.of(published, Lizzie.board.getHistory())) {
+        assertEquals("W+R", history.getGameInfo().getResult());
+        assertTrue(history.getStart().getData().comment.isEmpty());
+        assertEquals("W+R\ntip", history.getMainEnd().getData().comment);
+      }
+    }
+  }
+
+  private static class UnitePollingBrowser extends BrowserFrame {
+    int stops;
+
+    private UnitePollingBrowser() throws Exception {
+      super("", "", true);
+    }
+
+    @Override
+    public void stopYikeUnitePoller() {
+      stops++;
+    }
+
+    @Override
+    public void setSyncStatus(String text) {}
+  }
+
+  @Test
+  void uniteRefreshRespectsDisabledKomiImportForSetupGames() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      Lizzie.config.readKomi = false;
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "type", YikeUrlInfo.TYPE_UNITE_ROOM);
+      setField(dialog, "firstTime", true);
+      var game = new JSONObject().put("sgf", "(;SZ[5]AB[aa]KM[6.5];W[cc])");
+      receiveUniteRecord(dialog, game);
+      assertEquals(6.5, Lizzie.board.getHistory().getGameInfo().getKomi());
+      receiveUniteRecord(dialog, game.put("sgf", "(;SZ[5]AB[aa]KM[2.5];W[cc];B[dd])").put("komi", 4.5));
+      assertEquals(2, Lizzie.board.getHistory().getMainEnd().getData().moveNumber);
+      assertEquals(6.5, Lizzie.board.getHistory().getGameInfo().getKomi());
     }
   }
 

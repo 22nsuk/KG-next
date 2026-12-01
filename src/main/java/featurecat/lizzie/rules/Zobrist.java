@@ -78,9 +78,9 @@ public class Zobrist {
     currentTables = Objects.requireNonNull(snapshot, "Missing Zobrist table snapshot.");
   }
 
-  int width() { return tables.width; }
+  public int width() { return tables.width; }
 
-  int height() { return tables.height; }
+  public int height() { return tables.height; }
 
   int index(int x, int y) { return x * tables.height + y; }
 

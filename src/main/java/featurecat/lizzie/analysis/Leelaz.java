@@ -12552,6 +12552,10 @@ public class Leelaz {
     command.foregroundRestoreCommand = targetQueue == foregroundRestoreCommandQueue();
     ReaderStreamBinding binding = currentReaderStreamBinding();
     boolean positionMutation = analysisStateMutation(command.command) != AnalysisStateMutation.NONE;
+    if (binding != null && (positionMutation || isUntrackedRulesWrite(command))) {
+      EngineFollowController follow = Lizzie.engineFollowController;
+      if (follow != null) follow.onPositionCommand(this);
+    }
     if (binding != null
         && (positionMutation || startsNewAnalysisInfoPayload(command.command))) {
       AnalysisStateLineage capturedRestoreLineage = positionRestoreLineageContext.get();
@@ -12574,8 +12578,6 @@ public class Leelaz {
       command.bindAnalysisStateLineage(
           scopedLineage != null ? scopedLineage : binding.queuedAnalysisStateLineage, binding);
       if (positionMutation) {
-        EngineFollowController follow = Lizzie.engineFollowController;
-        if (follow != null) follow.onPositionCommand(this);
         command.registerAnalysisStateResponse();
         analysisOutputGeneration.incrementAndGet();
       }

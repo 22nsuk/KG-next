@@ -477,6 +477,116 @@ class WebTrialRecordPreservationTest {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"boardsize 19", "rectangular_boardsize 9 13", "komi 0.5", "loadsgf foreign.sgf"})
+  void continueRestoresGameSettingsBeforeAnalyzingOrdinaryTrial(String foreign) throws Exception {
+    try (var f = new WebTrialTestFixture(false); var rules = RulesLayerTestHarness.open();
+        var toolbar = rules.installIdleToolbar()) {
+      var history = SGFParser.parseSgf("(;SZ[5]KM[3.5];B[aa];W[bb])", true);
+      var anchor = history.getStart().next().orElseThrow();
+      history.setHead(anchor);
+      Lizzie.board.setHistory(history);
+      var engine = trialAnalysisEngine();
+      var transport = ExactSnapshotRestoreProtocolFixture.install(engine,
+          command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+      var follow = installEngineFollow(f, engine);
+      f.enter();
+      try {
+        f.manager.trialNavigateForward("owner", 0);
+        follow.awaitIdle();
+        var displayed = anchor.next().orElseThrow();
+        assertTrue(follow.permitsDisplayedPosition(displayed));
+        assertTrue(engine.sendRawConsoleCommand("91 " + foreign));
+        assertTrue(transport.rawCommands().contains("91 " + foreign));
+        assertFalse(follow.permitsDisplayedPosition(displayed));
+        int beforeContinue = transport.commands().size();
+        SwingUtilities.invokeAndWait(Lizzie.frame::togglePonderMannul);
+        follow.awaitIdle();
+        List<String> retry = transport.commands().stream().skip(beforeContinue).toList();
+        assertTrue(retry.get(retry.size() - 1).startsWith("kata-analyze B "), retry.toString());
+        int firstMove = retry.indexOf("play B A5");
+        assertTrue(firstMove >= 0 && retry.indexOf("play W B4") > firstMove, retry.toString());
+        if (!foreign.startsWith("komi")) {
+          assertTrue(retry.subList(0, firstMove).contains("boardsize 5"), retry.toString());
+        }
+        if (foreign.startsWith("komi") || foreign.startsWith("loadsgf")) {
+          assertTrue(retry.subList(0, firstMove).contains("komi 3.5"), retry.toString());
+        }
+        assertTrue(follow.permitsDisplayedPosition(displayed));
+      } finally {
+        f.manager.exitTrial("owner");
+        follow.awaitIdle();
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"loadsgf foreign.sgf", "kata-set-rules japanese"})
+  void continueRestoresDeclaredRulesAfterForeignWrite(String foreign) throws Exception {
+    try (var f = new WebTrialTestFixture(false); var rules = RulesLayerTestHarness.open();
+        var toolbar = rules.installIdleToolbar()) {
+      var engine = trialAnalysisEngine();
+      var analysisRules = new AtomicReference<KataGoRules>();
+      var transport = ExactSnapshotRestoreProtocolFixture.install(engine, command -> {
+        if (command.startsWith("kata-analyze ")) analysisRules.set(engine.currentConfirmedRules());
+        return ExactSnapshotRestoreProtocolFixture.Response.success();
+      });
+      var anchor = installTrial(f, engine);
+      var follow = Lizzie.engineFollowController;
+      var chinese = KataGoRules.parse("chinese").orElseThrow();
+      Lizzie.board.getHistory().publishExternalRules("chinese");
+      engine.started = true;
+      engine.enableAutoSettleMatchRulesForTest();
+      assertTrue(engine.applyEngineRules(chinese));
+      f.enter();
+      try {
+        follow.awaitIdle();
+        assertTrue(follow.permitsDisplayedPosition(anchor));
+        assertTrue(engine.sendRawConsoleCommand("91 " + foreign));
+        assertNull(engine.currentConfirmedRules());
+        SwingUtilities.invokeAndWait(Lizzie.frame::togglePonderMannul);
+        follow.awaitIdle();
+        assertTrue(transport.commands().stream().anyMatch(c -> c.startsWith("kata-analyze W ")));
+        assertNotNull(analysisRules.get(), "foreign rules must be reconciled before analysis");
+        assertTrue(analysisRules.get().semanticallyEquals(chinese));
+      } finally {
+        f.manager.exitTrial("owner");
+        follow.awaitIdle();
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"boardsize 5", "komi 3.5"})
+  void rejectedGameSettingBlocksTrialAnalysis(String rejected) throws Exception {
+    try (var f = new WebTrialTestFixture(false); var rules = RulesLayerTestHarness.open();
+        var toolbar = rules.installIdleToolbar()) {
+      var reject = new AtomicBoolean();
+      var engine = trialAnalysisEngine();
+      var transport = ExactSnapshotRestoreProtocolFixture.install(engine, command ->
+          reject.get() && command.equals(rejected)
+              ? ExactSnapshotRestoreProtocolFixture.Response.error("unsupported")
+              : ExactSnapshotRestoreProtocolFixture.Response.success());
+      var anchor = installTrial(f, engine);
+      Lizzie.board.getHistory().getGameInfo().setKomiNoMenu(3.5);
+      var follow = Lizzie.engineFollowController;
+      f.enter();
+      try {
+        follow.awaitIdle();
+        assertTrue(engine.sendRawConsoleCommand("91 boardsize 19"));
+        reject.set(true);
+        SwingUtilities.invokeAndWait(Lizzie.frame::togglePonderMannul);
+        follow.awaitIdle();
+        assertFalse(follow.permitsDisplayedPosition(anchor));
+        assertTrue(transport.commands().stream().noneMatch(c -> c.startsWith("kata-analyze")));
+      } finally {
+        reject.set(false);
+        f.manager.exitTrial("owner");
+        follow.awaitIdle();
+      }
+    }
+  }
+
   private static Leelaz trialAnalysisEngine() throws Exception {
     Leelaz engine = new Leelaz("") {
       @Override public boolean isStarted() { return true; }
