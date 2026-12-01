@@ -1012,7 +1012,7 @@ public class BoardHistoryNode {
   private record SyncPair(BoardHistoryNode target, BoardHistoryNode source, boolean parentPositionChanged) {}
 
   public void sync(BoardHistoryNode source) {
-    if (source != null) syncSubtree(source);
+    if (source != null) syncSubtree(source, false);
   }
 
   public boolean matchesOnlineRecord(BoardHistoryNode other) {
@@ -1040,7 +1040,7 @@ public class BoardHistoryNode {
       var edited = pair.edited();
       var confirmed = pair.server();
       if (!edited.sameEnginePosition(confirmed)) {
-        edited.syncSubtree(confirmed);
+        edited.syncSubtree(confirmed, false);
         continue;
       }
       if (confirmed.variations.isEmpty()) {
@@ -1069,9 +1069,10 @@ public class BoardHistoryNode {
     }
   }
 
-  int syncSubtree(BoardHistoryNode source) {
+  int syncSubtree(BoardHistoryNode source, boolean rulesChanged) {
     var pending = new ArrayDeque<SyncPair>();
-    pending.add(new SyncPair(this, source, false));
+    // A rules correction changes the evaluation context of every descendant, even at equal stones.
+    pending.add(new SyncPair(this, source, rulesChanged));
     return syncPending(pending);
   }
 

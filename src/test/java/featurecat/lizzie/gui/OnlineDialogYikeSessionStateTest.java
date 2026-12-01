@@ -1657,6 +1657,51 @@ class OnlineDialogYikeSessionStateTest {
     javax.swing.SwingUtilities.invokeAndWait(() -> {});
   }
 
+  @ParameterizedTest
+  @CsvSource({"true,New Zealand,false", "false,New Zealand,false", "true,japanese,true",
+      "false,japanese,true"})
+  void mergedOnlineRecordUsesAnalysisForItsDeclaredRules(
+      boolean socketIo, String correctedRules, boolean compatible) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "type", YikeUrlInfo.TYPE_OLD_LIVE_ROOM);
+      Lizzie.board.reopen(5, 5);
+      String sgf = "(;SZ[5]RU[%s];B[aa]C[review]TR[cc];W[bb]%s)";
+      receiveMergedRecord(dialog, socketIo, sgf.formatted("Japanese", ""));
+      var tree = Lizzie.board.getHistory();
+      var originalRules = tree.captureSessionRules();
+      var first = tree.getStart().next().orElseThrow();
+      for (var node : List.of(first, tree.getMainEnd())) {
+        node.getData().setPlayoutsForce(300);
+        node.getData().setPlayouts2(200);
+        node.nodeInfo.analyzed = true;
+      }
+      receiveMergedRecord(dialog, socketIo,
+          sgf.formatted(correctedRules, "LZ[Server 55 80]LZ2[Second 45 70]"));
+
+      if (compatible) assertSame(originalRules, tree.captureSessionRules());
+      assertEquals(KataGoRules.parse(correctedRules), tree.captureSessionRules().parsedRules());
+      assertEquals(correctedRules, tree.getStart().getData().getProperty("RU"));
+      first = tree.getStart().next().orElseThrow();
+      assertEquals(compatible ? 300 : 0, first.getData().getPlayouts());
+      assertEquals(compatible ? 200 : 0, first.getData().getPlayouts2());
+      assertEquals(compatible, first.nodeInfo.analyzed);
+      assertEquals("review", first.getData().comment);
+      assertEquals("cc", first.getData().getProperty("TR"));
+      assertEquals(compatible ? 300 : 80, tree.getMainEnd().getData().getPlayouts());
+      assertEquals(compatible ? 200 : 70, tree.getMainEnd().getData().getPlayouts2());
+    }
+  }
+
+  private static void receiveMergedRecord(OnlineDialog dialog, boolean socketIo, String sgf) throws Exception {
+    if (socketIo) {
+      invoke(dialog, "initData", JSONObject.class, new JSONObject().put("game_info",
+          new JSONObject().put("boardSize", 5).put("sgf", sgf)));
+    } else {
+      publishYikeRecord(dialog, sgf);
+    }
+  }
+
   @Test
   void differentOrUnrecognizedRuleChangesInvalidateAnalysis() {
     try (BoardSizeScope ignored = BoardSizeScope.open()) {

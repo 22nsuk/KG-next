@@ -234,8 +234,10 @@ public class BoardHistoryList {
   }
 
   public boolean hasSameDeclaredRules(BoardHistoryList other) {
-    String first = getStart().getData().getProperty("RU");
-    String second = other.getStart().getData().getProperty("RU");
+    return sameDeclaredRules(getStart().getData().getProperty("RU"), other.getStart().getData().getProperty("RU"));
+  }
+
+  private static boolean sameDeclaredRules(String first, String second) {
     if (Objects.equals(first, second)) return true;
     var rules = parseDeclaredRules(first);
     return rules.isPresent() && rules.equals(parseDeclaredRules(second));
@@ -1488,8 +1490,12 @@ public class BoardHistoryList {
 
   public int sync(BoardHistoryList newList) {
     var root = getStart();
+    var incomingRoot = newList.getStart();
     var cursor = head.onlineCursor();
-    int diff = root.syncSubtree(newList.getStart());
+    String declaration = incomingRoot.getData().getProperty("RU");
+    boolean rulesChanged = !sameDeclaredRules(root.getData().getProperty("RU"), declaration);
+    int diff = root.syncSubtree(incomingRoot, rulesChanged);
+    if (rulesChanged) publishExternalRules(declaration);
     if (diff >= 0) head = cursor.resolve(root);
     return diff;
   }
