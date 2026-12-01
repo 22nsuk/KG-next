@@ -217,7 +217,8 @@ class OnlineDialogYikeSessionStateTest {
       processPacket(dialog, 8005, new JSONObject().put("AAA72", 2).put("AAA37", "comment"));
       assertEquals(pendingRevision, board.getContextRevision());
       if (fullRefresh) {
-        publishUniteRecord("(;SZ[5];B[aa];W[dd])");
+        setField(dialog, "type", YikeUrlInfo.TYPE_UNITE_ROOM);
+        publishYikeRecord(dialog, "(;SZ[5];B[aa];W[dd])");
       } else {
         processPacket(dialog, 7005, new JSONObject().put("AAA102", 2)
             .put("AAA158", 1).put("AAA106", 2048 + 3 * 32 + 3));
@@ -753,12 +754,14 @@ class OnlineDialogYikeSessionStateTest {
       throws Exception {
     try (var fixture = RulesLayerTestHarness.open()) {
       var board = Lizzie.board;
-      board.setHistory(SGFParser.parseSgf("(;SZ[5]AB[aa];B[bb])", true));
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "type", YikeUrlInfo.TYPE_UNITE_ROOM);
+      receiveUniteRecord(dialog, new JSONObject().put("sgf", "(;SZ[5]AB[aa];B[bb])"));
       board.editMove(new int[] {0, 0}, false, true);
       assertTrue(board.canUndoEdit());
       var edited = board.getHistory();
       edited.setHead(browsing ? edited.getStart() : edited.getMainEnd());
-      publishUniteRecord("(;SZ[5]AB[aa];B[bb];W[cc])");
+      receiveUniteRecord(dialog, new JSONObject().put("sgf", "(;SZ[5]AB[aa];B[bb];W[cc])"));
 
       assertEquals(browsing ? 0 : 2, board.getHistory().getMoveNumber());
       var published = board.getHistory();
@@ -783,15 +786,19 @@ class OnlineDialogYikeSessionStateTest {
   void fullYikeRetractionKeepsTheSelectedVariationOnlyAtACompatibleFork(boolean correctedSetup)
       throws Exception {
     try (var fixture = RulesLayerTestHarness.open()) {
-      var old = SGFParser.parseSgf("(;SZ[5]AB[aa];B[bb](;W[cc])(;W[dd];B[ee]C[review]))", true);
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "type", YikeUrlInfo.TYPE_UNITE_ROOM);
+      receiveUniteRecord(dialog, new JSONObject().put("sgf", "(;SZ[5]AB[aa];B[bb];W[cc];B[cd])"));
+      var old = Lizzie.board.getHistory();
       var oldRoot = old.getStart();
       var fork = oldRoot.next().orElseThrow();
+      old.setHead(fork);
+      SGFParser.parseBranch(old, ";W[dd];B[ee]C[review]");
       fork.getData().setPlayoutsForce(120);
       var reviewed = fork.getVariation(1).orElseThrow().next().orElseThrow();
       old.setHead(reviewed);
-      Lizzie.board.setHistory(old);
       String setup = correctedSetup ? "ad" : "aa";
-      publishUniteRecord("(;SZ[5]AB[" + setup + "];B[bb])");
+      receiveUniteRecord(dialog, new JSONObject().put("sgf", "(;SZ[5]AB[" + setup + "];B[bb])"));
 
       var published = Lizzie.board.getHistory();
       var tip = published.getMainEnd();
@@ -816,6 +823,93 @@ class OnlineDialogYikeSessionStateTest {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(ints = {YikeUrlInfo.TYPE_UNITE_ROOM, YikeUrlInfo.TYPE_NEW_LIVE_ROOM})
+  void fullRefreshPreservesAuthoredMainlineReviewThroughSaveAndReopen(int type) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "type", type);
+      String game = "(;SZ[5];B[aa]TR[ab]LB[dc:A];W[bb]C[old server note])";
+      publishYikeRecord(dialog, game);
+      var current = Lizzie.board.getHistory();
+      var first = current.getStart().next().orElseThrow();
+      current.setHead(first);
+      var edited = first.getData();
+      edited.setAuthoredComment("private review");
+      edited.setGeneratedComment(() -> "engine evaluation");
+      edited.removeMarkupAt("ab");
+      edited.removeMarkupAt("dc");
+      edited.addProperty("LB", "dc:local");
+      edited.addProperty("TR", "dd");
+      edited.addProperty("LB", "ee:local");
+      first.next().orElseThrow().getData().setAuthoredComment("local replacement");
+      // Returning from a desktop trial installs a detached copy of the same game.
+      Lizzie.board.restoreGameState(Lizzie.board.beginTrial());
+
+      String updated = "(;SZ[5];B[aa]TR[ab][bc]LB[dc:B];W[bb]C[new server note];B[cc]";
+      publishYikeRecord(dialog, updated + ")");
+      publishYikeRecord(dialog, updated + ";W[ad])");
+      var published = Lizzie.board.getHistory();
+      assertEquals(type == YikeUrlInfo.TYPE_UNITE_ROOM ? 1 : 4, published.getMoveNumber());
+      assertTrue(SGFParser.loadFromStringforedit(SGFParser.saveToString(false)));
+      for (var tree : List.of(published, Lizzie.board.getHistory())) {
+        var reviewed = tree.getStart().next().orElseThrow();
+        assertEquals("private review", reviewed.getData().comment);
+        assertEquals(List.of("bc", "dd"), reviewed.getData().getPropertyValues("TR"));
+        assertEquals(List.of("dc:B", "ee:local"), reviewed.getData().getPropertyValues("LB"));
+        assertEquals("new server note", reviewed.next().orElseThrow().getData().comment);
+        assertEquals(4, tree.getMainEnd().getData().moveNumber);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {YikeUrlInfo.TYPE_UNITE_ROOM, YikeUrlInfo.TYPE_NEW_LIVE_ROOM})
+  void firstPublicationDoesNotInheritReviewFromAnotherGame(int type) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "type", type);
+      setField(dialog, "roomId", 12L);
+      setField(dialog, "ajaxUrl", YikeApiClient.detailUrl("1001"));
+      String sgf = "(;SZ[5];B[aa];W[bb])";
+      publishYikeRecord(dialog, sgf);
+      var old = Lizzie.board.getHistory();
+      var fork = old.getStart().next().orElseThrow();
+      old.setHead(fork);
+      fork.getData().setAuthoredComment("room 12 note");
+      SGFParser.parseBranch(old, ";W[dd]C[room 12 variation]");
+      old.setHead(fork);
+      if (type == YikeUrlInfo.TYPE_UNITE_ROOM) setField(dialog, "roomId", 13L);
+      else setField(dialog, "ajaxUrl", YikeApiClient.detailUrl("1002"));
+      setField(dialog, "yikeLiveSessionId", 2);
+      publishYikeRecord(dialog, sgf);
+      var published = Lizzie.board.getHistory();
+      assertEquals(2, published.getMoveNumber());
+      var move = published.getStart().next().orElseThrow();
+      assertEquals("", move.getData().comment);
+      assertEquals(1, move.numberOfChildren());
+    }
+  }
+
+  @Test
+  void uniteFinalResultPreservesLocalTipCommentAcrossReconnect() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "type", YikeUrlInfo.TYPE_UNITE_ROOM);
+      var record = new JSONObject().put("sgf", "(;SZ[5];B[aa])");
+      receiveUniteRecord(dialog, record);
+      Lizzie.board.getData().setAuthoredComment("private tip");
+      record.put("status", 3).put("game_result", "W+R");
+      receiveUniteRecord(dialog, record);
+      assertEquals("W+R\nprivate tip", Lizzie.board.getData().comment);
+      setField(dialog, "yikeLiveSessionId", 2);
+      setField(dialog, "unitePollingComplete", false);
+      receiveUniteRecord(dialog, record);
+      assertTrue(SGFParser.loadFromStringforedit(SGFParser.saveToString(false)));
+      assertEquals("W+R\nprivate tip", Lizzie.board.getHistory().getMainEnd().getData().comment);
+    }
+  }
+
   @Test
   void uniteBrowserResponseAcceptsCorrectionsAtTheSameMoveCount() throws Exception {
     try (var fixture = RulesLayerTestHarness.open()) {
@@ -830,10 +924,89 @@ class OnlineDialogYikeSessionStateTest {
   }
 
   private static void receiveUniteRecord(OnlineDialog dialog, JSONObject game) throws Exception {
-    var body = new JSONObject().put("status", 200)
-        .put("body", new JSONObject().put("data", game).toString());
-    String response = new JSONObject().put("tag", "resp").put("body", body).toString();
+    String response = uniteResponse((long) getField(dialog, "roomId"),
+        (int) getField(dialog, "yikeLiveSessionId"), game);
     javax.swing.SwingUtilities.invokeAndWait(() -> dialog.handleYikeUniteSgf(response));
+    // Board replacement queues a second EDT task for the restored position.
+    javax.swing.SwingUtilities.invokeAndWait(() -> {});
+  }
+
+  private static String uniteResponse(long room, int session, JSONObject game) {
+    var body = new JSONObject().put("status", 200)
+        .put("url", "https://game-server.yikeweiqi.com/game/info?id=" + room)
+        .put("body", new JSONObject().put("data", game).toString());
+    return new JSONObject().put("sessionId", session).put("roomId", room)
+        .put("tag", "resp").put("body", body).toString();
+  }
+
+  @ParameterizedTest
+  @CsvSource({"41,false", "42,false", "41,true", "42,true"})
+  void queuedUniteFinishCannotStopReplacementPoller(long nextRoom, boolean queuedOnEdt)
+      throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = activeReadyDialog();
+      var browser = (UnitePollingBrowser) unsafe().allocateInstance(UnitePollingBrowser.class);
+      var yike = BrowserFrame.class.getDeclaredField("isYike");
+      yike.setAccessible(true);
+      yike.setBoolean(browser, true);
+      Lizzie.frame.browserFrame = browser;
+      var previousDialog = LizzieFrame.onlineDialog;
+      LizzieFrame.onlineDialog = dialog;
+      setField(dialog, "type", YikeUrlInfo.TYPE_UNITE_ROOM);
+      setField(dialog, "txtRefreshTime", new javax.swing.JFormattedTextField(5));
+      setField(dialog, "roomId", 41L);
+      var release = new CountDownLatch(1);
+      try {
+        invoke(dialog, "proc");
+        var terminal = new JSONObject().put("sgf", "(;SZ[5];B[aa])")
+            .put("status", 3).put("game_result", "B+R");
+        String request = "yikeUnite:" + uniteResponse(browser.roomId, browser.sessionId, terminal);
+        String error = "yikeUnite:" + new JSONObject().put("roomId", browser.roomId)
+            .put("sessionId", browser.sessionId).put("tag", "error").put("body", "stale error");
+        var frame = BrowserFrameYikeQueryOriginTest.frame(true, "https://home.yikeweiqi.com/#/unite/41");
+        if (!queuedOnEdt) YikeQueryWorker.submit(() -> {
+          try {
+            release.await();
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+          }
+        });
+        var switchRoom = new FutureTask<>(() -> {
+          assertTrue(browser.createMessageRouterHandler().onQuery(null, frame, 1L, request, false, null));
+          assertTrue(browser.createMessageRouterHandler().onQuery(null, frame, 2L, error, false, null));
+          if (queuedOnEdt) BrowserFrameYikeQueryOriginTest.drainWorker();
+          setField(dialog, "roomId", nextRoom);
+          invoke(dialog, "proc");
+          browser.status = "replacement started";
+          return null;
+        });
+        javax.swing.SwingUtilities.invokeAndWait(switchRoom);
+        switchRoom.get();
+        int stopsAtStart = browser.stops;
+        release.countDown();
+        BrowserFrameYikeQueryOriginTest.drainWorker();
+        javax.swing.SwingUtilities.invokeAndWait(() -> {});
+        assertEquals(stopsAtStart, browser.stops, "old finish stopped the replacement poller");
+        assertEquals("replacement started", browser.status);
+        assertEquals(nextRoom, browser.roomId);
+        var live = new JSONObject().put("sgf", "(;SZ[5];B[bb];W[cc])");
+        var nextFrame = BrowserFrameYikeQueryOriginTest.frame(true,
+            "https://home.yikeweiqi.com/#/unite/" + nextRoom);
+        assertTrue(browser.createMessageRouterHandler().onQuery(null, nextFrame, 3L,
+            "yikeUnite:" + uniteResponse(browser.roomId, browser.sessionId, live), false, null));
+        BrowserFrameYikeQueryOriginTest.drainWorker();
+        javax.swing.SwingUtilities.invokeAndWait(() -> {});
+        var history = Lizzie.board.getHistory();
+        assertTrue(history.getGameInfo().getResult().isEmpty());
+        assertTrue(history.getMainEnd().getData().isSameCoord(new int[] {2, 2}));
+      } finally {
+        release.countDown();
+        BrowserFrameYikeQueryOriginTest.drainWorker();
+        LizzieFrame.onlineDialog = previousDialog;
+        var executor = (java.util.concurrent.ExecutorService) getField(dialog, "online");
+        if (executor != null) executor.shutdownNow();
+      }
+    }
   }
 
   @ParameterizedTest
@@ -845,9 +1018,10 @@ class OnlineDialogYikeSessionStateTest {
       String initial = "(;SZ[5]KM[6.5];B[aa];W[bb])";
       var game = new JSONObject().put("sgf", initial).put("hands_count", 2);
       receiveUniteRecord(dialog, game);
-      var existing = SGFParser.parseSgf(
-          "(;SZ[5]KM[6.5];B[aa](;W[bb])(;W[cc]C[review];B[dd]C[continuation]))", true);
+      var existing = Lizzie.board.getHistory();
       var fork = existing.getStart().next().orElseThrow();
+      existing.setHead(fork);
+      SGFParser.parseBranch(existing, ";W[cc]C[review];B[dd]C[continuation]");
       var review = fork.getVariation(1).orElseThrow();
       var selected = review.next().orElseThrow();
       for (var node : List.of(fork, review, selected)) {
@@ -857,7 +1031,6 @@ class OnlineDialogYikeSessionStateTest {
         node.getData().setGeneratedComment(() -> "old evaluation");
       }
       existing.setHead(selected);
-      Lizzie.board.setHistory(existing);
 
       if (envelopeKomi) game.put("komi", 5.5);
       else game.put("sgf", initial.replace("6.5", "5.5"));
@@ -918,9 +1091,18 @@ class OnlineDialogYikeSessionStateTest {
 
   private static class UnitePollingBrowser extends BrowserFrame {
     int stops;
+    long roomId;
+    int sessionId;
+    String status;
 
     private UnitePollingBrowser() throws Exception {
       super("", "", true);
+    }
+
+    @Override
+    void installYikeUnitePoller(long roomId, int sessionId, int intervalMs) {
+      this.roomId = roomId;
+      this.sessionId = sessionId;
     }
 
     @Override
@@ -929,7 +1111,9 @@ class OnlineDialogYikeSessionStateTest {
     }
 
     @Override
-    public void setSyncStatus(String text) {}
+    public void setSyncStatus(String text) {
+      status = text;
+    }
   }
 
   @Test
@@ -952,13 +1136,13 @@ class OnlineDialogYikeSessionStateTest {
   void finishedUniteRecordUpdatesTheLiveTipAndInvalidatesRedoWhileBrowsing() throws Exception {
     try (var fixture = RulesLayerTestHarness.open()) {
       var board = Lizzie.board;
-      board.setHistory(SGFParser.parseSgf("(;SZ[5]AB[aa];B[bb])", true));
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "type", YikeUrlInfo.TYPE_UNITE_ROOM);
+      receiveUniteRecord(dialog, new JSONObject().put("sgf", "(;SZ[5]AB[aa];B[bb])"));
       board.editMove(new int[] {0, 0}, false, true);
       board.cleanedit();
       assertTrue(board.canRedoEdit());
       board.getHistory().toStart();
-      var dialog = dialogForYikeUrl("");
-      setField(dialog, "type", YikeUrlInfo.TYPE_UNITE_ROOM);
       var live = new JSONObject().put("sgf", "(;SZ[5]AB[aa];B[bb];W[cc]C[tip])")
           .put("status", 3).put("game_result", "W+R").put("black_name", "Black")
           .put("white_name", "White").put("komi", 6.5);
@@ -977,11 +1161,10 @@ class OnlineDialogYikeSessionStateTest {
     }
   }
 
-  private static void publishUniteRecord(String sgf) throws Exception {
-    var dialog = dialogForYikeUrl("");
-    setField(dialog, "type", YikeUrlInfo.TYPE_UNITE_ROOM);
+  private static void publishYikeRecord(OnlineDialog dialog, String sgf) throws Exception {
     String payload = new JSONObject().put("result", new JSONObject().put("sgf", sgf)).toString();
     javax.swing.SwingUtilities.invokeAndWait(() -> dialog.parseSgf(payload, "", 0, false, false));
+    javax.swing.SwingUtilities.invokeAndWait(() -> {});
   }
 
   @Test

@@ -60,10 +60,8 @@ public class BrowserFrame extends JFrame {
   private String baseTitle = "";
   private String lastSyncStatus = null;
   private String lastAutoYikeSyncUrl = "";
-  private long pendingYikeRoomId = 0;
-  private int pendingYikeIntervalMs = 1000;
-  private String pendingYikeInfoUrl = "";
-  private boolean isYike;
+  private String yikeUnitePollerScript;
+  private volatile boolean isYike;
   private volatile boolean yikeBrowserSyncEnabled = false;
   private volatile String lastObservedYikePageUrl = "";
   private volatile long lastObservedYikePageUrlMillis = 0L;
@@ -152,21 +150,17 @@ public class BrowserFrame extends JFrame {
           public void onLoadStart(
               CefBrowser browser, CefFrame frame, org.cef.network.CefRequest.TransitionType t) {
             // 在页面 DOM 刚开始构建时就装 hook，赶在弈客网页主动调 game/info 之前
-            if (frame != null && frame.isMain() && pendingYikeRoomId > 0) {
-              installYikeUnitePoller(pendingYikeRoomId, pendingYikeIntervalMs, pendingYikeInfoUrl);
-            }
-            if (frame != null && frame.isMain() && isYike) {
-              installYikeGeometryProbe();
+            if (frame != null && frame.isMain()) {
+              applyYikeUnitePoller();
+              if (isYike) installYikeGeometryProbe();
             }
           }
 
           @Override
           public void onLoadEnd(CefBrowser browser, CefFrame frame, int httpStatusCode) {
-            if (frame != null && frame.isMain() && pendingYikeRoomId > 0) {
-              installYikeUnitePoller(pendingYikeRoomId, pendingYikeIntervalMs, pendingYikeInfoUrl);
-            }
-            if (frame != null && frame.isMain() && isYike) {
-              installYikeGeometryProbe();
+            if (frame != null && frame.isMain()) {
+              applyYikeUnitePoller();
+              if (isYike) installYikeGeometryProbe();
             }
           }
 
@@ -611,18 +605,14 @@ public class BrowserFrame extends JFrame {
   }
 
   public void openURL(String url, String title, boolean yike) {
-    // TODO Auto-generated method stub
+    isYike = yike;
+    if (!yike) stopYikeUnitePoller();
     browser_.loadURL(url);
     SwingUtilities.invokeLater(
         new Runnable() {
           public void run() {
-            isYike = yike;
             baseTitle = title == null ? "" : title;
             lastSyncStatus = null;
-            if (!yike) {
-              pendingYikeRoomId = 0;
-              pendingYikeInfoUrl = "";
-            }
             setTitle(baseTitle);
             setVisible(true);
             toolbar.setVisible(isYike);
@@ -1103,47 +1093,44 @@ public class BrowserFrame extends JFrame {
   }
 
   public void setSyncStatus(String text) {
+    if (!SwingUtilities.isEventDispatchThread()) {
+      SwingUtilities.invokeLater(() -> setSyncStatus(text));
+      return;
+    }
     String normalized = Utils.isBlank(text) ? "" : text;
     if (java.util.Objects.equals(normalized, lastSyncStatus)) return;
     lastSyncStatus = normalized;
-    SwingUtilities.invokeLater(
-        () -> {
-          if (normalized.isEmpty()) {
-            setTitle(baseTitle);
-          } else {
-            setTitle(baseTitle + "  —  " + normalized);
-          }
-        });
+    setTitle(normalized.isEmpty() ? baseTitle : baseTitle + "  —  " + normalized);
   }
 
   /** 在弈客对弈页面里 hook fetch/XHR，复用网页自己的 game/info 请求形状和登录态。 */
-  public void installYikeUnitePoller(long roomId, int intervalMs, String infoUrl) {
+  synchronized void installYikeUnitePoller(long roomId, int sessionId, int intervalMs) {
     YikeSyncDebugLog.log(
         "BrowserFrame installYikeUnitePoller roomId="
             + roomId
             + " intervalMs="
             + intervalMs
-            + " infoUrl="
-            + infoUrl
+            + " sessionId="
+            + sessionId
             + " url="
             + (browser_ == null ? "" : browser_.getURL()));
-    pendingYikeRoomId = roomId;
-    pendingYikeIntervalMs = intervalMs;
-    pendingYikeInfoUrl = infoUrl == null ? "" : infoUrl;
     int periodMs = Math.max(500, intervalMs);
-    String js =
+    yikeUnitePollerScript =
         "(function(){"
             + "var ROOM='"
             + roomId
-            + "';"
+            + "', SESSION="
+            + sessionId
+            + ";"
             + "var PERIOD="
             + periodMs
             + ";"
             + "var session=window.__yikeUniteSession;"
-            + "if(!session||session.room!==ROOM){session=window.__yikeUniteSession={room:ROOM};}"
+            + "if(!session||session.room!==ROOM||session.id!==SESSION){"
+            + "session=window.__yikeUniteSession={room:ROOM,id:SESSION};}"
             + "var active=function(){return window.__yikeUniteSession===session;};"
             + "var send=function(tag,body){if(!active())return;try{window.cefQuery({request:'yikeUnite:'+"
-            + "JSON.stringify({tag:tag,body:body}),persistent:false,"
+            + "JSON.stringify({roomId:ROOM,sessionId:SESSION,tag:tag,body:body}),persistent:false,"
             + "onSuccess:function(){},onFailure:function(){}});}catch(e){}};"
             + "var matchHttp=function(u){return typeof u==='string' && u.indexOf('game-server.yikeweiqi.com/game/info')>=0;};"
             + "var matchRoom=function(u){if(!active()||!matchHttp(u))return false;"
@@ -1238,13 +1225,18 @@ public class BrowserFrame extends JFrame {
             + "}"
             + "startPolling();poll();"
             + "})();";
-    browser_.executeJavaScript(js, browser_.getURL(), 0);
+    applyYikeUnitePoller();
   }
 
-  public void stopYikeUnitePoller() {
+  private synchronized void applyYikeUnitePoller() {
+    if (yikeUnitePollerScript != null) {
+      browser_.executeJavaScript(yikeUnitePollerScript, browser_.getURL(), 0);
+    }
+  }
+
+  public synchronized void stopYikeUnitePoller() {
     YikeSyncDebugLog.log("BrowserFrame stopYikeUnitePoller");
-    pendingYikeRoomId = 0;
-    pendingYikeInfoUrl = "";
+    yikeUnitePollerScript = null;
     String js =
         "window.__yikeUniteSession=null;"
             + "if(window.__yikeUnitePoller){clearInterval(window.__yikeUnitePoller);"

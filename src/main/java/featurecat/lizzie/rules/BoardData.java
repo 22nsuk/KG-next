@@ -250,6 +250,7 @@ public class BoardData implements Cloneable {
   // Explicit analysis edits survive a later normal result clearing isChanged/isChanged2.
   private long analysisEditRevision;
   public String comment = "";
+  private OnlineReviewAnnotations onlineReviewBase;
   private boolean hasGeneratedComment;
   private String lastGeneratedComment;
   private String commentBeforeGeneration;
@@ -620,6 +621,25 @@ public class BoardData implements Cloneable {
     hasGeneratedComment = false;
     lastGeneratedComment = null;
     commentBeforeGeneration = null;
+  }
+
+  public synchronized void rememberOnlineAnnotations(String result) {
+    onlineReviewBase = OnlineReviewAnnotations.capture(this, result);
+  }
+
+  /** Desktop trial and edit restores copy the node, retaining its original online publication. */
+  public boolean sharesOnlinePublicationWith(BoardData published) {
+    return onlineReviewBase != null && onlineReviewBase == published.onlineReviewBase;
+  }
+
+  /** Called on an unpublished incoming node at the same position in the same online game. */
+  public void preserveOnlineAnnotationsFrom(BoardData previous) {
+    if (onlineReviewBase == null) return;
+    synchronized (previous) {
+      if (previous.onlineReviewBase != null) {
+        previous.onlineReviewBase.mergeLocalEdits(previous, onlineReviewBase, this);
+      }
+    }
   }
 
   /** Captures the authored origin, formats and publishes under one payload monitor. */
@@ -1273,6 +1293,7 @@ public class BoardData implements Cloneable {
   public void sync(BoardData data) {
     copyCoreStateFrom(data);
     copyAnalysisStateFrom(data, true);
+    onlineReviewBase = data.onlineReviewBase;
     this.properties = copyProperties(data.properties);
   }
 
@@ -1297,6 +1318,7 @@ public class BoardData implements Cloneable {
     data.dummy = dummy;
     data.verify = verify;
     data.copyAnalysisStateFrom(this, true, forSave);
+    if (!forSave) data.onlineReviewBase = onlineReviewBase;
     data.properties = copyProperties(this.properties);
     return data;
   }

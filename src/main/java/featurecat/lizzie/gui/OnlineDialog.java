@@ -102,7 +102,7 @@ public class OnlineDialog extends JDialog {
   private int refreshTime;
   private JTextField txtUrl;
   private String ajaxUrl = "";
-  private YikeRecord lastYikeRecord;
+  private PublishedYikeGame publishedYikeGame;
   private boolean unitePollingComplete;
   private Map queryMap = null;
   private String query = "";
@@ -266,6 +266,14 @@ public class OnlineDialog extends JDialog {
       this.value = value;
       this.manuallyChanged = manuallyChanged;
     }
+  }
+
+  private record PublishedYikeGame(String feedUrl, long roomId, int session, BoardData root, YikeRecord record) {}
+
+  private boolean isPublishedYikeGame(BoardHistoryList game) {
+    return publishedYikeGame != null && Objects.equals(publishedYikeGame.feedUrl(), ajaxUrl)
+        && publishedYikeGame.roomId() == roomId && game != null
+        && game.getStart().getData().sharesOnlinePublicationWith(publishedYikeGame.root());
   }
 
   /** The authoritative main line and metadata that can change between polls. */
@@ -886,7 +894,6 @@ public class OnlineDialog extends JDialog {
     socketPublishedHistory = null;
     socketServerRecord = null;
     beginPendingYikeSession(syncSourceUrl);
-    lastYikeRecord = null;
     unitePollingComplete = false;
     if (Lizzie.frame != null && Lizzie.frame.browserFrame != null) {
       try {
@@ -924,7 +931,7 @@ public class OnlineDialog extends JDialog {
             false, syncAjaxUrl, syncRoomId, syncRefreshTime, syncSourceUrl, syncType, syncSessionId);
         break;
       case 7:
-        startYikeUnitePolling(syncRoomId, syncRefreshTime, syncAjaxUrl);
+        startYikeUnitePolling(syncRoomId, syncSessionId, syncRefreshTime);
         break;
       case 2:
         refresh("(?s).*?(\\\"Content\\\":\\\")(.+)(\\\",\\\")(?s).*");
@@ -1034,7 +1041,6 @@ public class OnlineDialog extends JDialog {
     }
     boolean keepAnalysis =
         Double.compare(existing.getGameInfo().getKomi(), incoming.getGameInfo().getKomi()) == 0;
-    if (!keepSideVariations && !keepAnalysis) return 0;
     int preserved = 0;
     while (existingNode != null
         && incomingNode != null
@@ -1043,6 +1049,7 @@ public class OnlineDialog extends JDialog {
         incomingNode.copyAnalysisPayloadFrom(existingNode);
         preserved++;
       }
+      incomingNode.getData().preserveOnlineAnnotationsFrom(existingNode.getData());
       if (keepSideVariations) incomingNode.copySideVariationsFrom(existingNode, keepAnalysis);
       existingNode = existingNode.next(true).orElse(null);
       incomingNode = incomingNode.next(true).orElse(null);
@@ -1169,7 +1176,8 @@ public class OnlineDialog extends JDialog {
       }
       var record = YikeRecord.from(sgf, live);
       boolean replace = shouldReplaceYikeMainline();
-      if (replace && (record.equals(lastYikeRecord)
+      if (replace && ((publishedYikeGame != null && publishedYikeGame.session() == yikeLiveSessionId
+              && record.equals(publishedYikeGame.record()))
           || (type == YikeUrlInfo.TYPE_UNITE_ROOM && unitePollingComplete))) return;
       YikeSyncDebugLog.log("OnlineDialog.parseSgf parsing sgf len=" + sgf.length());
       BoardHistoryList liveNode = SGFParser.parseSgf(sgf, first || (replace && Lizzie.config.readKomi));
@@ -1186,7 +1194,7 @@ public class OnlineDialog extends JDialog {
         GameInfo currentInfo = currentLiveGameInfo();
         LiveKomi liveKomi;
         if (replace && !Lizzie.config.readKomi) {
-          GameInfo retained = lastYikeRecord != null && currentInfo != null ? currentInfo : info;
+          GameInfo retained = isPublishedYikeGame(Lizzie.board.getHistory()) ? currentInfo : info;
           liveKomi = new LiveKomi(retained.getKomi(), retained.changedKomi);
         } else {
           liveKomi = resolveLiveKomi(currentInfo, komi);
@@ -1278,19 +1286,24 @@ public class OnlineDialog extends JDialog {
     info.setHandicap(handicap);
     info.setKomiNoMenu(liveKomi.value);
     if (liveKomi.manuallyChanged) info.changeKomi();
-    if (!Utils.isBlank(record.result())) {
-      info.setResultNoUI(record.result());
-      tip.getData().setAuthoredComment(record.result() + "\n" + tip.getData().comment);
+    for (BoardHistoryNode node = liveNode.getStart(); node != null; node = node.next(true).orElse(null)) {
+      node.getData().rememberOnlineAnnotations(node == tip ? record.result() : "");
     }
     Lizzie.board.replaceOnlineHistory(liveNode, current -> {
-      boolean unite = type == YikeUrlInfo.TYPE_UNITE_ROOM;
-      preserveYikeReview(current, liveNode, unite);
-      if (unite && current.getCurrentHistoryNode() != current.getMainEnd()) {
-        liveNode.setHead(current.getCurrentHistoryNode().correspondingOnlineCursor(liveNode.getStart()));
+      if (isPublishedYikeGame(current)) {
+        boolean unite = type == YikeUrlInfo.TYPE_UNITE_ROOM;
+        preserveYikeReview(current, liveNode, unite);
+        if (unite && current.getCurrentHistoryNode() != current.getMainEnd()) {
+          liveNode.setHead(current.getCurrentHistoryNode().correspondingOnlineCursor(liveNode.getStart()));
+        }
+      }
+      if (!Utils.isBlank(record.result())) {
+        info.setResultNoUI(record.result());
+        tip.getData().setAuthoredComment(record.result() + "\n" + tip.getData().comment);
       }
     });
+    publishedYikeGame = new PublishedYikeGame(ajaxUrl, roomId, yikeLiveSessionId, liveNode.getStart().getData(), record);
     firstTime = false;
-    lastYikeRecord = record;
     // The result may arrive one poll after the terminal status.
     if (record.finished() && !Utils.isBlank(info.getResult())) {
       if (type == YikeUrlInfo.TYPE_UNITE_ROOM) {
@@ -3950,8 +3963,7 @@ public class OnlineDialog extends JDialog {
     }
   }
 
-  private void startYikeUnitePolling(
-      long targetRoomId, int targetRefreshTime, String targetAjaxUrl) {
+  private void startYikeUnitePolling(long targetRoomId, int sessionId, int targetRefreshTime) {
     if (targetRoomId <= 0) {
       yikeDebugLog("startYikeUnitePolling: roomId<=0");
       return;
@@ -3966,74 +3978,91 @@ public class OnlineDialog extends JDialog {
             + targetRoomId
             + " intervalMs="
             + intervalMs
-            + " ajaxUrl="
-            + targetAjaxUrl);
-    Lizzie.frame.browserFrame.installYikeUnitePoller(targetRoomId, intervalMs, targetAjaxUrl);
+            + " sessionId="
+            + sessionId);
+    Lizzie.frame.browserFrame.installYikeUnitePoller(targetRoomId, sessionId, intervalMs);
   }
 
   /** 由 BrowserFrame 在浏览器内 fetch game-server API 后通过 cefQuery 回传调用。 */
   public void handleYikeUniteSgf(String envelope) {
     if (envelope == null || envelope.isEmpty()) return;
-    int sessionId = yikeLiveSessionId;
     yikeDebugLog(
         "handleYikeUniteSgf envelope len="
             + envelope.length()
             + " head="
             + envelope.substring(0, Math.min(envelope.length(), 200)));
+    JSONObject env;
+    long sourceRoom;
+    int sourceSession;
     try {
-      JSONObject env = new JSONObject(envelope);
+      env = new JSONObject(envelope);
+      sourceRoom = env.getLong("roomId");
+      sourceSession = env.getInt("sessionId");
+    } catch (JSONException e) {
+      yikeDebugLog("yikeUnite missing poller identity: " + e);
+      return;
+    }
+    Runnable update = decodeYikeUniteUpdate(env);
+    if (update == null) return;
+    // Check where the UI and poller are mutated, after both the CEF worker and EDT queues.
+    Runnable publish = () -> {
+      if (!isStoped && !unitePollingComplete && type == YikeUrlInfo.TYPE_UNITE_ROOM
+          && roomId == sourceRoom && yikeLiveSessionId == sourceSession) {
+        update.run();
+      }
+    };
+    if (SwingUtilities.isEventDispatchThread()) publish.run();
+    else SwingUtilities.invokeLater(publish);
+  }
+
+  private Runnable decodeYikeUniteUpdate(JSONObject env) {
+    try {
       String tag = env.optString("tag");
       if ("ping".equals(tag)) {
         yikeDebugLog("yikeUnite ping: " + env.optString("body"));
-        return;
+        return null;
       }
       if ("error".equals(tag)) {
         yikeDebugLog("yikeUnite fetch error: " + env.optString("body"));
-        reportSyncStatus("拉取异常: " + env.optString("body"));
-        return;
+        return () -> reportSyncStatus("拉取异常: " + env.optString("body"));
       }
       if (!"resp".equals(tag)) {
         yikeDebugLog("yikeUnite unknown tag=" + tag);
-        return;
-      }
-      if (isStoped || type != YikeUrlInfo.TYPE_UNITE_ROOM) {
-        yikeDebugLog("yikeUnite resp skipped (isStoped=" + isStoped + " type=" + type + ")");
-        return;
+        return null;
       }
       JSONObject body = env.optJSONObject("body");
       if (body == null) {
         yikeDebugLog("yikeUnite resp has no body");
-        return;
+        return null;
       }
       int status = body.optInt("status", -1);
       String text = body.optString("body", "");
       yikeDebugLog("yikeUnite resp status=" + status + " len=" + body.optInt("len"));
       if (status != 200) {
-        reportSyncStatus("game-server 响应 HTTP " + status);
-        return;
+        return () -> reportSyncStatus("game-server 响应 HTTP " + status);
       }
-      if (Utils.isBlank(text)) return;
+      if (Utils.isBlank(text)) return null;
       JSONObject root = new JSONObject(text);
       JSONObject data = root.optJSONObject("data");
       if (data == null) {
         yikeDebugLog("yikeUnite resp: no data field, root keys=" + root.keySet());
-        return;
+        return null;
       }
       String sgf = data.optString("sgf");
       if (Utils.isBlank(sgf)) {
         yikeDebugLog("yikeUnite resp: sgf is blank");
-        return;
+        return null;
       }
       JSONObject wrapper = new JSONObject();
       wrapper.put("result", data);
-      parseSgf(wrapper.toString(), "", 0, false, firstTime,
-          () -> !isStoped && type == YikeUrlInfo.TYPE_UNITE_ROOM && yikeLiveSessionId == sessionId);
+      String record = wrapper.toString();
+      return () -> parseSgf(record, "", 0, false, firstTime);
     } catch (JSONException e) {
       yikeDebugLog("handleYikeUniteSgf JSON error: " + e.toString());
-      reportSyncStatus("解析响应失败: " + e.getMessage());
+      return () -> reportSyncStatus("解析响应失败: " + e.getMessage());
     } catch (RuntimeException e) {
       yikeDebugLog("handleYikeUniteSgf error: " + e.toString());
-      reportSyncStatus("处理响应异常: " + e.getMessage());
+      return () -> reportSyncStatus("处理响应异常: " + e.getMessage());
     }
   }
 
