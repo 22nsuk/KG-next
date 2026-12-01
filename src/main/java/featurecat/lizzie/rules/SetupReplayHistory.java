@@ -36,7 +36,7 @@ final class SetupReplayHistory {
     actionsBeforeSetup.put(source, new Played(oldPlayed.zobrist.clone(), played.zobrist.clone()));
   }
 
-  // The history segment changes when a setup or a rule-specific pass lifts old ko bans.
+  // A setup, an out-of-turn action or a rule-specific pass can start a fresh ko history.
   private record State(boolean blackToPlay, boolean hasButton, int segment, Zobrist simpleKoBan) {}
   private record Position(Zobrist stones, boolean blackToPlay, int segment) {}
 
@@ -47,6 +47,7 @@ final class SetupReplayHistory {
     State editedState;
     Position addedOriginal;
     Position addedEdit;
+    Frame turnReset;
     boolean sameAnalysisHistory;
     int nextChild;
 
@@ -69,7 +70,7 @@ final class SetupReplayHistory {
     Frame parent = null;
     while (!prefix.isEmpty()) {
       Frame next = prefix.pop();
-      remember(parent, next, history);
+      remember(beforeAction(parent, next, history), next, history);
       parent = next;
     }
 
@@ -82,16 +83,14 @@ final class SetupReplayHistory {
       List<BoardHistoryNode> originalChildren = children.apply(parent.original);
       if (parent.nextChild == originalChildren.size()) {
         path.pop();
-        if (parent.addedEdit != null) {
-          Set<Position> originals = history.get(parent.addedEdit);
-          originals.remove(parent.addedOriginal);
-          if (originals.isEmpty()) history.remove(parent.addedEdit);
-        }
+        forget(parent, history);
+        if (parent.turnReset != null) forget(parent.turnReset, history);
       } else {
         int child = parent.nextChild++;
         Frame next = new Frame(originalChildren.get(child), parent.edited.getVariations().get(child));
-        if (introducesKo(parent, next, history)) return false;
-        remember(parent, next, history);
+        Frame before = beforeAction(parent, next, history);
+        if (introducesKo(before, next, history)) return false;
+        remember(before, next, history);
         next.sameAnalysisHistory = sameAnalysisHistory(parent, next, handicap);
         if (next.sameAnalysisHistory) {
           next.edited.materializeRestoreNodeInfo();
@@ -107,6 +106,29 @@ final class SetupReplayHistory {
       }
     }
     return true;
+  }
+
+  /** KataGo starts the new player's history on the board immediately before out-of-turn play. */
+  private Frame beforeAction(Frame parent, Frame node, Map<Position, Set<Position>> history) {
+    BoardData action = node.original.getData();
+    if (parent == null || !action.isHistoryActionNode() || (action.isPassNode() && action.dummy)) {
+      return parent;
+    }
+    boolean black = action.lastMoveColor == Stone.BLACK;
+    State original = forPlayer(parent.originalState, black);
+    State edited = forPlayer(parent.editedState, black);
+    if (original == parent.originalState && edited == parent.editedState) return parent;
+    Frame before = new Frame(parent.original, parent.edited);
+    before.originalState = original;
+    before.editedState = edited;
+    rememberPosition(before, history);
+    node.turnReset = before;
+    return before;
+  }
+
+  private State forPlayer(State prior, boolean black) {
+    return prior.blackToPlay == black ? prior
+        : new State(black, rulesHaveButton, prior.segment + 1, null);
   }
 
   private static boolean sameAnalysisHistory(Frame parent, Frame node, int handicap) {
@@ -157,6 +179,10 @@ final class SetupReplayHistory {
   private void remember(Frame parent, Frame node, Map<Position, Set<Position>> history) {
     node.originalState = advance(node.original, parent == null ? null : parent.originalState);
     node.editedState = advance(node.edited, parent == null ? null : parent.editedState);
+    rememberPosition(node, history);
+  }
+
+  private void rememberPosition(Frame node, Map<Position, Set<Position>> history) {
     if (ko == Ko.SIMPLE) return;
     Position original = key(node.original.getData().zobrist,
         node.originalState.blackToPlay, node.originalState.segment);
@@ -166,6 +192,13 @@ final class SetupReplayHistory {
       node.addedOriginal = original;
       node.addedEdit = edited;
     }
+  }
+
+  private static void forget(Frame node, Map<Position, Set<Position>> history) {
+    if (node.addedEdit == null) return;
+    Set<Position> originals = history.get(node.addedEdit);
+    originals.remove(node.addedOriginal);
+    if (originals.isEmpty()) history.remove(node.addedEdit);
   }
 
   private Position key(Zobrist stones, boolean blackToPlay, int segment) {

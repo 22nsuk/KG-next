@@ -3725,6 +3725,71 @@ class AnalysisEngineRequestTest {
     }
   }
 
+  @ParameterizedTest
+  @CsvSource({
+      "';W[dd];W[ee]', true",
+      "';W[dd];DD[true];W[]', true",
+      "';B[dd];W[ee]', true",
+      "';W[dd];B[ee]', false"
+  })
+  void buttonRuleAtAnalysisTargetAccountsForTheReplayedTail(String tail, boolean allowed)
+      throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      Lizzie.config.analysisUseCurrentRules = false;
+      Lizzie.config.analysisSpecificRules = KataGoRules.parse("aga-button").orElseThrow().toGtpArgument();
+      var history = SGFParser.parseSgf(
+          "(;AP[KG-next]SZ[5]RU[aga-button];B[aa];W[bb];B[];W[cc]PL[W]" + tail + ")", true);
+      boardWithHistory(history);
+      var target = history.getEnd();
+      for (boolean remote : List.of(false, true)) {
+        var engine = TrackingAnalysisEngine.create();
+        engine.useRemoteCompute = remote;
+        assertEquals(allowed ? 1 : -1, engine.startWholeGameRequest(List.of(target), 100, false));
+        if (!allowed) {
+          assertTrue(engine.sentCommands.isEmpty());
+        } else if (remote) {
+          // The static anchor alone is insufficient: acknowledge setup and both plays first.
+          for (int i = 0; i < 6; i++) {
+            String command = engine.sentCommands.get(i);
+            assertFalse(command.contains("kata-analyze"), command);
+            invokeAnalysisEngineParseLine(engine, "=" + command.split(" ")[0]);
+          }
+          assertTrue(lastCommand(engine.sentCommands).contains("kata-analyze"));
+        }
+      }
+      if (allowed) {
+        var moves = AnalysisRequestBuilder.buildRequest("tail", target, 1, false, false, false)
+            .getJSONArray("moves").toList();
+        assertEquals(List.of(List.of(tail.startsWith(";B") ? "B" : "W", "D2"),
+            List.of("W", tail.endsWith("[]") ? "pass" : "E1")), moves);
+      } else {
+        assertThrows(IllegalArgumentException.class, () ->
+            AnalysisRequestBuilder.buildRequest("tail", target, 1, false, false, false));
+      }
+    }
+  }
+
+  @Test
+  void outOfTurnReplayRetainsTheMissingPrisonerRestriction() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      Lizzie.config.analysisUseCurrentRules = false;
+      Lizzie.config.analysisSpecificRules = KataGoRules.parse("japanese").orElseThrow().toGtpArgument();
+      var history = SGFParser.parseSgf(
+          "(;SZ[5]AP[KG-next]AB[aa]AW[bb]KGRP[KG-next/1 20 3 1 -];B[];W[cc]PL[W];W[dd];W[ee])", true);
+      boardWithHistory(history);
+      var target = history.getEnd();
+      var failure = assertThrows(IllegalArgumentException.class, () ->
+          AnalysisRequestBuilder.buildRequest("prisoners", target, 1, false, false, false));
+      assertTrue(failure.getMessage().contains("prisoner"), failure::getMessage);
+      for (boolean remote : List.of(false, true)) {
+        var engine = TrackingAnalysisEngine.create();
+        engine.useRemoteCompute = remote;
+        assertFalse(engine.sendRequest(target));
+        assertTrue(engine.sentCommands.isEmpty());
+      }
+    }
+  }
+
   @Test
   void buttonRuleAllowsDiagramsBeforeTheFirstRealPass() throws Exception {
     try (TestEnvironment env = TestEnvironment.open()) {

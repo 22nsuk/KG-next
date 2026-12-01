@@ -1038,14 +1038,14 @@ public class OnlineDialog extends JDialog {
     BoardHistoryNode existingNode = existing.getStart();
     BoardHistoryNode incomingNode = incoming.getStart();
     if (!Arrays.equals(SGFParser.resolveHistoryBoardSize(existing),
-            SGFParser.resolveHistoryBoardSize(incoming))
-        || !sameDeclaredRules(existingNode.getData().getProperty("RU"),
-            incomingNode.getData().getProperty("RU"))
-        || existing.getGameInfo().getHandicap() != incoming.getGameInfo().getHandicap()) {
+        SGFParser.resolveHistoryBoardSize(incoming))) {
       return 0;
     }
-    boolean keepAnalysis =
-        Double.compare(existing.getGameInfo().getKomi(), incoming.getGameInfo().getKomi()) == 0;
+    // Authored review follows the common position history; evaluations also depend on scoring.
+    boolean keepAnalysis = sameDeclaredRules(existingNode.getData().getProperty("RU"),
+            incomingNode.getData().getProperty("RU"))
+        && existing.getGameInfo().getHandicap() == incoming.getGameInfo().getHandicap()
+        && Double.compare(existing.getGameInfo().getKomi(), incoming.getGameInfo().getKomi()) == 0;
     int preserved = 0;
     while (existingNode != null
         && incomingNode != null

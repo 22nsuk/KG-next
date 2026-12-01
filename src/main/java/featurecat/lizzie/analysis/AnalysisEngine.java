@@ -2066,7 +2066,7 @@ public class AnalysisEngine {
   }
 
   private record RequestPosition(BoardHistoryNode node, BoardData data, BoardHistoryNode anchor,
-      Object rules, SnapshotScoring scoring) {}
+      Object rules, SnapshotScoring scoring, boolean requiresSetupAck) {}
 
   private boolean stillOwnsPosition(RequestPosition position) {
     BoardHistoryNode node = position.node();
@@ -2080,7 +2080,8 @@ public class AnalysisEngine {
       requestDispatchFailed = true;
       return null;
     }
-    var scoring = SnapshotScoring.at(anchor, Lizzie.board.getHistory().getGameInfo().getHandicap());
+    var anchorScoring = SnapshotScoring.at(anchor, Lizzie.board.getHistory().getGameInfo().getHandicap());
+    var scoring = anchorScoring.afterReplay(anchor, node);
     if (scoring.restricted()) {
       // Foreground reuse reads the physical rules after acquiring its exclusive lease.
       if (CURRENT_FOREGROUND_RULES.equals(rules)) {
@@ -2088,7 +2089,8 @@ public class AnalysisEngine {
             KataGoRules.parse(sharedForegroundOriginalRules).orElse(null), false))) return null;
       } else if (rejectScoring(scoring.requestConflict(rules))) return null;
     }
-    return new RequestPosition(node, data, anchor, rules, scoring);
+    // A tail can restore scoring only if the engine actually accepts the replay commands.
+    return new RequestPosition(node, data, anchor, rules, scoring, anchorScoring.restricted());
   }
 
   private Object selectedRequestRules() {
@@ -2224,7 +2226,9 @@ public class AnalysisEngine {
         if (position == null) return;
         commands = buildRemoteGtpSetupCommands(position);
       } else {
-        position = new RequestPosition(selectedNode, data, previous.anchor(), previous.rules(), previous.scoring());
+        var scoring = previous.scoring().afterReplay(previous.node(), selectedNode);
+        position = new RequestPosition(selectedNode, data, previous.anchor(), previous.rules(),
+            scoring, previous.requiresSetupAck());
       }
       captureRequestPosition(selectedNode);
       enqueueRemoteGtpRequest(position, Math.max(1, targetVisits), commands);
@@ -2304,7 +2308,7 @@ public class AnalysisEngine {
     remoteGtpAnalyzeResponseStarted = false;
     remoteGtpAnalyzeCompletionReceived = false;
     remoteGtpStopAckReceived = false;
-    if (sharedForegroundEngine != null || job.scoring.restricted()) {
+    if (sharedForegroundEngine != null || position.requiresSetupAck()) {
       return startAcknowledgedGtpJob(job);
     }
     int analyzeCommandId = nextRemoteGtpAnalyzeCommandId();

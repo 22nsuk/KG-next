@@ -1278,30 +1278,58 @@ class OnlineDialogYikeSessionStateTest {
     }
   }
 
-  @Test
-  void uniteEquivalentRulesKeepReviewAndAnalysisThroughSaveAndReopen() throws Exception {
+  @ParameterizedTest
+  @CsvSource({"japanese,0,true", "Chinese,0,false", "Japanese,1,false"})
+  void uniteScoringCorrectionKeepsAuthoredReviewAcrossSaveAndReopen(
+      String rules, int handicap, boolean sameScoring) throws Exception {
     try (var fixture = RulesLayerTestHarness.open()) {
       var dialog = dialogForYikeUrl("");
       setField(dialog, "type", YikeUrlInfo.TYPE_UNITE_ROOM);
       String initial = "(;SZ[5]RU[Japanese];B[aa];W[bb])";
-      publishYikeRecord(dialog, initial);
+      var game = new JSONObject().put("sgf", initial);
+      receiveUniteRecord(dialog, game);
       var existing = Lizzie.board.getHistory();
       var fork = existing.getStart().next().orElseThrow();
       fork.getData().setAuthoredComment("my review");
       fork.getData().addProperty("TR", "cd");
-      fork.getData().setPlayoutsForce(300);
       existing.setHead(fork);
-      SGFParser.parseBranch(existing, ";W[dd]C[alternative]");
-      publishYikeRecord(dialog, initial.replace("Japanese", "japanese"));
+      SGFParser.parseBranch(existing, ";W[cc]C[alternative]");
+      var side = fork.getVariation(1).orElseThrow();
+      for (var node : List.of(fork, side)) {
+        node.getData().setPlayoutsForce(300);
+        node.getData().setPlayouts2(200);
+        node.nodeInfo.analyzed = true;
+      }
+      existing.setHead(side);
+
+      receiveUniteRecord(dialog, game.put("sgf", initial.replace("Japanese", rules))
+          .put("handicap", handicap));
       var published = Lizzie.board.getHistory();
-      var reopened = SGFParser.parseSgf(SGFParser.saveToString(false), true);
-      for (var tree : List.of(published, reopened)) {
+      assertTrue(SGFParser.loadFromStringforedit(SGFParser.saveToString(false)));
+      for (var tree : List.of(published, Lizzie.board.getHistory())) {
+        assertEquals(rules, tree.getStart().getData().getProperty("RU"));
+        assertEquals(handicap, tree.getGameInfo().getHandicap());
         var reviewed = tree.getStart().next().orElseThrow();
         assertEquals("my review", reviewed.getData().comment);
         assertEquals(List.of("cd"), reviewed.getData().getPropertyValues("TR"));
-        assertEquals("alternative", reviewed.getVariation(1).orElseThrow().getData().comment);
+        assertTrue(reviewed.next().orElseThrow().getData().isSameCoord(new int[] {1, 1}));
+        var alternative = reviewed.getVariation(1).orElseThrow();
+        assertEquals("alternative", alternative.getData().comment);
+        assertEquals(Stone.BLACK, alternative.getData().stones[Board.getIndex(0, 0)]);
+        assertEquals(Stone.EMPTY, alternative.getData().stones[Board.getIndex(1, 1)]);
+        assertEquals(Stone.WHITE, alternative.getData().stones[Board.getIndex(2, 2)]);
+        for (var node : List.of(reviewed, alternative)) {
+          if (!sameScoring) {
+            assertFalse(node.getData().hasAnyAnalysisPayload());
+            assertFalse(node.nodeInfo.analyzed);
+          } else if (tree == published) {
+            assertEquals(300, node.getData().getPlayouts());
+            assertEquals(200, node.getData().getPlayouts2());
+            assertTrue(node.nodeInfo.analyzed);
+          }
+        }
       }
-      assertEquals(300, published.getStart().next().orElseThrow().getData().getPlayouts());
+      assertTrue(published.getData().isSameCoord(new int[] {2, 2}));
     }
   }
 

@@ -217,7 +217,7 @@ class SetupReplayKoTest {
       "Tromp-Taylor, B, false",
       "Tromp-Taylor, W, false",
       "AGA, B, false",
-      "AGA, W, true",
+      "AGA, W, false", // The first B restarts history on the setup stones with Black to play.
       "Japanese, B, true"
   })
   void rulesAndSideToPlayDetermineWhetherTheCycleIsLegal(
@@ -240,7 +240,7 @@ class SetupReplayKoTest {
       String ko, boolean button, boolean legal) throws Exception {
     try (RulesLayerTestHarness ignored = RulesLayerTestHarness.open(13)) {
       BoardHistoryList history = SGFParser.parseSgf(
-          "(;SZ[13]PL[B]" + SETUP + MOVES.replace(";W[fc]", ";W[];W[fc]") + ")", true);
+          "(;SZ[13]PL[B]" + SETUP + MOVES.replace(";W[fc]", ";W[];B[];W[fc]") + ")", true);
       history.publishManualRules(KataGoRules.parse("aga").orElseThrow()
           .overlayEditor("AREA", ko, false, "NONE", "N-1", button, true));
       assertEquals(legal, recolor(history) != null);
@@ -248,25 +248,42 @@ class SetupReplayKoTest {
   }
 
   @ParameterizedTest
-  @CsvSource({"SIMPLE,true", "SITUATIONAL,true", "POSITIONAL,false"})
-  void consecutiveBlackMovesCanSelfCaptureWithoutMakingASimpleKo(String ko, boolean legal)
+  @CsvSource(delimiter = '|', value = {
+      "simple|''", "New Zealand|''", "Tromp-Taylor|''", "Tromp-Taylor|;DD[true];PL[W]"
+  })
+  void outOfTurnMoveCanSelfCaptureAndReturnToAnOlderPosition(String rule, String between)
       throws Exception {
     try (RulesLayerTestHarness env = RulesLayerTestHarness.open()) {
-      BoardHistoryList history = SGFParser.parseSgf(
-          "(;SZ[5]RU[New Zealand]PL[B]AB[ca]AW[ab][bb];B[aa];B[ba])", true);
-      history.publishManualRules(KataGoRules.parse("new-zealand").orElseThrow()
-          .overlayEditor("AREA", ko, true, "NONE", "0", false, true));
-      BoardHistoryList edited = history.editSetupStone(history.getStart(), 2, 0, Stone.WHITE, null);
-      assertEquals(legal, edited != null);
-      if (legal) {
-        assertEquals(2, edited.getStart().getLast().getData().moveNumber);
-        assertEquals(edited.getStart().getData().zobrist, edited.getStart().getLast().getData().zobrist);
-        env.board().setHistory(edited);
-        BoardHistoryList reopened = SGFParser.parseSgf(SGFParser.saveToString(false), true);
-        assertEquals(2, reopened.getStart().getLast().getData().moveNumber);
-        assertArrayEquals(edited.getStart().getLast().getData().stones,
-            reopened.getStart().getLast().getData().stones);
+      if (rule.equals("simple")) {
+        rule = KataGoRules.parse("new-zealand").orElseThrow()
+            .overlayEditor("AREA", "SIMPLE", true, "NONE", "0", false, true).toGtpArgument();
       }
+      String sgf = "(;SZ[5]RU[" + rule + "]PL[B]AB[ca]AW[ab][bb];B[aa]" + between + ";B[ba])";
+      BoardHistoryList history = SGFParser.parseSgf(sgf, true);
+      BoardHistoryList edited = history.editSetupStone(history.getStart(), 2, 0, Stone.WHITE, null);
+      assertNotNull(edited);
+      BoardData played = edited.getStart().getLast().getData();
+      assertEquals(2, played.whiteCaptures);
+      assertEquals(edited.getStart().getData().zobrist, played.zobrist);
+      BoardData direct = SGFParser.parseSgf(sgf.replace("AB[ca]AW", "AW[ca]"), true)
+          .getStart().getLast().getData();
+      assertEquals(played.whiteCaptures, direct.whiteCaptures);
+      assertArrayEquals(played.stones, direct.stones);
+      env.board().setHistory(edited);
+      BoardHistoryList reopened = SGFParser.parseSgf(SGFParser.saveToString(false), true);
+      assertEquals(played.moveNumber, reopened.getStart().getLast().getData().moveNumber);
+      assertArrayEquals(played.stones, reopened.getStart().getLast().getData().stones);
+    }
+  }
+
+  @Test
+  void outOfTurnPassClearsOnlyItsOwnVariationHistory() throws Exception {
+    try (var ignored = RulesLayerTestHarness.open(13)) {
+      // The first variation seeds its history at the root. The second resets after B[bc],
+      // so it may later return to the root stones.
+      BoardHistoryList history = SGFParser.parseSgf("(;SZ[13]RU[Tromp-Taylor]PL[B]"
+          + SETUP + "(;W[])(" + MOVES.replace(";W[fc]", ";B[];W[fc]") + "))", true);
+      assertNotNull(recolor(history));
     }
   }
 

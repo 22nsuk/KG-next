@@ -1240,7 +1240,7 @@ public class BoardHistoryNode {
   }
 
   /** Side to play after this path, independent of the first child's preferred display turn. */
-  boolean blackToPlayAfterHistory() {
+  public boolean blackToPlayAfterHistory() {
     BoardHistoryNode node = this;
     while (node.previous.isPresent() && node.data.isHistoryActionNode()) {
       String player = node.data.getProperty("PL");

@@ -26,6 +26,27 @@ record SnapshotScoring(boolean missingPrisoners, boolean changedHandicap, boolea
     return missingPrisoners || changedHandicap || omittedPass;
   }
 
+  /** Only real actions present in the request can re-establish the opening and pass button. */
+  SnapshotScoring afterReplay(BoardHistoryNode from, BoardHistoryNode target) {
+    if (!omittedPass && !changedHandicap) return this;
+    Stone next = Stone.EMPTY;
+    for (BoardHistoryNode node = target; node != from; node = node.previous().orElseThrow()) {
+      BoardData data = node.getData();
+      if (!data.isHistoryActionNode() || data.dummy) continue;
+      if (next == data.lastMoveColor) {
+        // KataGo clears history at these same stones before playing the second action.
+        // Captures live on the board and survive the reset. A replayed pass is still sent.
+        return new SnapshotScoring(missingPrisoners, false, false);
+      }
+      next = data.lastMoveColor;
+    }
+    // A declared side to play also defines the boundary before the first replayed action.
+    if (next != Stone.EMPTY && next.isBlack() != from.blackToPlayAfterHistory()) {
+      return new SnapshotScoring(missingPrisoners, false, false);
+    }
+    return this;
+  }
+
   SnapshotScoring untilReplacementSucceeds(SnapshotScoring next) {
     return new SnapshotScoring(missingPrisoners || next.missingPrisoners,
         changedHandicap || next.changedHandicap, omittedPass || next.omittedPass);
