@@ -47,6 +47,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -54,6 +55,7 @@ import java.util.Map;
 import java.util.MissingResourceException;
 import java.util.Optional;
 import java.util.ResourceBundle;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -61,6 +63,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -133,10 +136,7 @@ public class OnlineDialog extends JDialog {
   private boolean chineseFlag = false;
   private int chineseRule = 1;
   private boolean shouldMoveForward = false;
-  private Map<Integer, Map<Integer, JSONObject>> branchs =
-      new HashMap<Integer, Map<Integer, JSONObject>>();
-  private Map<Integer, Map<Integer, JSONObject>> comments =
-      new HashMap<Integer, Map<Integer, JSONObject>>();
+  private final Map<Integer, Set<Integer>> branchIds = new HashMap<>();
   private byte[] b = {
     119, 115, 115, 58, 47, 47, 104, 108, 119, 115, 46, 104, 117, 97, 110, 108, 101, 46, 113, 113,
     46, 99, 111, 109, 47, 119, 113, 98, 114, 111, 97, 100, 99, 97, 115, 116, 108, 111, 116, 117, 115
@@ -1177,7 +1177,10 @@ public class OnlineDialog extends JDialog {
           return;
         }
         int diffMove = Lizzie.board.syncOnlineHistory(liveNode,
-            current -> preserveYikeMainlineAnalysis(current, liveNode));
+            current -> {
+              preserveYikeMainlineAnalysis(current, liveNode);
+              return null;
+            });
         YikeSyncDebugLog.log(
             "OnlineDialog.parseSgf synced diffMove="
                 + diffMove
@@ -2199,7 +2202,8 @@ public class OnlineDialog extends JDialog {
             });
           }
         } else if (f.type == 8185) {
-          changes.add(record -> appendOnlineVariation(record, f.line.optJSONObject("AAA79")));
+          JSONObject branch = f.line.optJSONObject("AAA79");
+          changes.add(record -> appendOnlineVariation(record, branch));
         } else if (f.type == 7185 || f.type == 7186) {
           done = true;
           if (schedule != null && !schedule.isCancelled() && !schedule.isDone()) {
@@ -2219,29 +2223,35 @@ public class OnlineDialog extends JDialog {
       }
     }
     if (!initialRecord && changes.isEmpty()) return;
-    syncSocketRecord(initialRecord, false, record -> {
-      for (var change : changes) change.accept(record);
-      record.setHead(record.getMainEnd());
-    });
+    syncSocketRecord(initialRecord, false, () -> changes);
   }
 
   /** The binary and Socket.IO feeds both apply deltas to their last published game. */
-  private void syncSocketRecord(
-      boolean initialRecord, boolean preserveAnalysis, Consumer<BoardHistoryList> update) {
+  private void syncSocketRecord(boolean initialRecord, boolean socketIo,
+      Supplier<List<Consumer<BoardHistoryList>>> packet) {
     BoardHistoryList record = history;
     if (record == null) return;
     Lizzie.board.syncOnlineHistory(record, current -> {
-      if (!initialRecord && socketPublishedHistory != null && socketPublishedHistory != current
-          && socketPublishedHistory.getGameInfo() == current.getGameInfo()) {
-        // Editing this game's setup replaced the tree. Rebase before replaying a delta so
-        // the server's unchanged opening cannot overwrite that edit.
+      boolean sameGame = !initialRecord && socketPublishedHistory != null
+          && socketPublishedHistory.getGameInfo() == current.getGameInfo();
+      if (sameGame && socketPublishedHistory != current) {
+        // This game's setup was edited or restored. Its history includes subsequent server events.
         record.toStart();
         record.sync(current);
-        record.setHead(record.getMainEnd());
       }
-      update.accept(record);
-      if (preserveAnalysis) preserveYikeMainlineAnalysis(current, record);
+      if (initialRecord && socketIo) branchIds.clear();
+      var changes = packet.get();
+      Consumer<BoardHistoryList> update = tree -> {
+        tree.setHead(tree.getMainEnd());
+        changes.forEach(change -> change.accept(tree));
+      };
+      if (!changes.isEmpty()) update.accept(record);
+      if (socketIo) {
+        if (!initialRecord) record.toStart();
+        preserveYikeMainlineAnalysis(current, record);
+      } else record.setHead(record.getMainEnd());
       socketPublishedHistory = current;
+      return sameGame ? update : null;
     });
   }
 
@@ -3212,7 +3222,7 @@ public class OnlineDialog extends JDialog {
               public void call(Object... args) {
                 // System.out.println("io:comments:" + strJson(args));
                 JSONObject comment = args == null || args.length < 1 ? null : (JSONObject) args[0];
-                syncSocketDelta(record -> procComments(record, comment));
+                procComments(comment);
               }
             })
         .on(
@@ -3287,7 +3297,7 @@ public class OnlineDialog extends JDialog {
             Lizzie.board.getHistory().getGameInfo(), resolveLiveKomi(preSyncGameInfo, komi));
       }
       Lizzie.board.getHistory().getGameInfo().setHandicap(handicap);
-      syncSocketRecord(true, true, record -> {});
+      syncSocketRecord(true, true, List::of);
       sendYikeContextToReadBoard();
       if ("3".equals(info.optString("status"))) {
         //   sio.close();
@@ -3362,30 +3372,16 @@ public class OnlineDialog extends JDialog {
 
   private void listenBack(JSONArray data) {
     if (data == null) return;
-    syncSocketDelta(record -> {
-      for (Object o : data) {
-        JSONObject d = (JSONObject) o;
-        switch (d.optInt("type", 0)) {
-          case 1:
-            addBranch(record, d);
-            break;
-          case 2:
-            try {
-              addComment(record, d, true);
-            } catch (Exception ex) {
-            }
-            break;
-        }
-      }
+    syncSocketDelta(() -> {
+      var changes = new ArrayList<Consumer<BoardHistoryList>>();
+      for (Object o : data) collectCommentChange(changes, (JSONObject) o, true);
+      return changes;
     });
   }
 
-  private void syncSocketDelta(Consumer<BoardHistoryList> update) {
+  private void syncSocketDelta(Supplier<List<Consumer<BoardHistoryList>>> packet) {
     if (history == null) return;
-    syncSocketRecord(false, true, record -> {
-      update.accept(record);
-      record.toStart();
-    });
+    syncSocketRecord(false, true, packet);
     sendYikeContextToReadBoard();
     scheduleYikeCurveCompletionIfNeeded();
   }
@@ -4186,43 +4182,44 @@ public class OnlineDialog extends JDialog {
     }
   }
 
-  private void procComments(BoardHistoryList record, JSONObject cb) {
-    if (cb == null) return;
-    String type = cb.optString("type", "");
-    if ("add".equals(type) || "update".equals(type)) {
-      // TODO
-      JSONObject d = ((JSONObject) cb.opt("content"));
-      switch (d.optInt("type", 0)) {
-        case 1:
-          addBranch(record, d);
-          break;
-        case 2:
-          addComment(record, d, "add".equals(type));
-          break;
-      }
+  private void procComments(JSONObject event) {
+    if (event == null) return;
+    String type = event.optString("type");
+    if (!"add".equals(type) && !"update".equals(type)) return;
+    syncSocketDelta(() -> {
+      var changes = new ArrayList<Consumer<BoardHistoryList>>(1);
+      collectCommentChange(changes, event.optJSONObject("content"), "add".equals(type));
+      return changes;
+    });
+  }
+
+  /** Resolve event IDs once; the resulting tree changes can also replay on a restored setup. */
+  private void collectCommentChange(
+      List<Consumer<BoardHistoryList>> changes, JSONObject data, boolean add) {
+    if (data == null) return;
+    int move = data.optInt("handsCount");
+    String content = data.optString("content");
+    switch (data.optInt("type")) {
+      case 1:
+        if (branchIds.computeIfAbsent(move, ignored -> new HashSet<>()).add(data.optInt("id"))) {
+          changes.add(record -> addBranch(record, move, content));
+        }
+        break;
+      case 2:
+        String extend = data.optString("extend");
+        String member;
+        try {
+          member = new JSONObject(extend).optString("LiveMember");
+        } catch (org.json.JSONException invalidComment) {
+          return;
+        }
+        String comment = Utils.isBlank(member) ? content : member + "：" + content;
+        changes.add(record -> addComment(record, move, comment, add));
+        break;
     }
   }
 
-  private void addBranch(BoardHistoryList record, JSONObject branch) {
-    if (branch == null) return;
-    int move = branch.optInt("handsCount");
-    int id = branch.optInt("id");
-    Map<Integer, JSONObject> b = null;
-    if (!branchs.containsKey(move)) {
-      b = new HashMap<Integer, JSONObject>();
-      branchs.put(move, b);
-    } else {
-      b = branchs.get(move);
-    }
-    if (!b.containsKey(id)) {
-      b.put(id, branch);
-      addBranch(record, move, branch.optString("content"));
-    } else {
-      // TODO update
-    }
-  }
-
-  private int addBranch(BoardHistoryList history, int move, String sgf) {
+  private static int addBranch(BoardHistoryList history, int move, String sgf) {
     int subIndex = -1;
     if (!Utils.isBlank(sgf)) {
       if (move > 0) {
@@ -4240,27 +4237,7 @@ public class OnlineDialog extends JDialog {
     return subIndex;
   }
 
-  private void addComment(BoardHistoryList record, JSONObject c, boolean add) {
-    if (c == null) return;
-    JSONObject extend = new JSONObject(c.optString("extend"));
-    String member = extend == null ? "" : extend.optString("LiveMember");
-    String content = c.optString("content");
-    int move = c.optInt("handsCount");
-    int id = c.optInt("id");
-    Map<Integer, JSONObject> b = null;
-    if (!comments.containsKey(move)) {
-      b = new HashMap<Integer, JSONObject>();
-      comments.put(move, b);
-    } else {
-      b = comments.get(move);
-    }
-    // if (!b.containsKey(id)) {
-    b.put(id, c);
-    // }
-    addComment(record, move, Utils.isBlank(member) ? content : member + "：" + content, add);
-  }
-
-  private void addComment(BoardHistoryList history, int move, String comment, boolean add) {
+  private static void addComment(BoardHistoryList history, int move, String comment, boolean add) {
     if (!Utils.isBlank(comment)) {
       history.goToMoveNumber(move, false);
       if (add) {
@@ -4280,10 +4257,7 @@ public class OnlineDialog extends JDialog {
     if (move <= 0) return;
     int[] point = {m.optInt("x"), m.optInt("y")};
     Stone color = m.optInt("c") == -1 ? Stone.WHITE : Stone.BLACK;
-    syncSocketDelta(record -> {
-      record.setHead(record.getMainEndWithPass());
-      applyNumberedOnlineMove(record, move, point, color);
-    });
+    syncSocketDelta(() -> List.of(record -> applyNumberedOnlineMove(record, move, point, color)));
   }
 
   public void moveDelete() {

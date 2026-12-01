@@ -300,6 +300,74 @@ class OnlineDialogYikeSessionStateTest {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void setupUndoAndRedoKeepMovesReceivedAfterEachEdit(boolean socketIo) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      String sgf = "(;SZ[5]AB[aa];B[bb];W[dd])";
+      if (socketIo) {
+        invoke(dialog, "initData", JSONObject.class, new JSONObject().put("game_info",
+            new JSONObject().put("boardSize", 5).put("sgf", sgf)));
+      } else {
+        var incoming = SGFParser.parseSgf(sgf, true);
+        setField(dialog, "history", incoming);
+        Lizzie.board.setHistory(SGFParser.parseSgf(sgf, true));
+        receiveMove(dialog, false, 2, true, 3, 3);
+      }
+      var board = Lizzie.board;
+      board.editMove(new int[] {0, 0}, false, true);
+      receiveMove(dialog, socketIo, 3, false, 2, 2);
+      board.cleanedit();
+      assertEquals(Stone.BLACK, board.getHistory().getData().stones[0]);
+      assertTrue(board.getHistory().getMainEnd().getData().isSameCoord(new int[] {2, 2}));
+      receiveMove(dialog, socketIo, 4, true, 4, 4);
+      board.reedit();
+      assertEquals(Stone.EMPTY, board.getHistory().getData().stones[0]);
+      receiveMove(dialog, socketIo, 5, false, 1, 3);
+      var tip = board.getHistory().getMainEnd().getData();
+      assertEquals(5, tip.moveNumber);
+      assertEquals(Stone.BLACK, tip.stones[Board.getIndex(2, 2)]);
+      assertEquals(Stone.WHITE, tip.stones[Board.getIndex(4, 4)]);
+      assertEquals(Stone.EMPTY, tip.stones[0]);
+    }
+  }
+
+  @Test
+  void liveMoveOnAnErasedStonePreventsRestoringAnIllegalSetup() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      invoke(dialog, "initData", JSONObject.class, new JSONObject().put("game_info",
+          new JSONObject().put("boardSize", 5).put("sgf", "(;SZ[5]AB[aa];B[bb])")));
+      Lizzie.board.editMove(new int[] {0, 0}, false, true);
+      assertTrue(Lizzie.board.canUndoEdit());
+      receiveMove(dialog, true, 2, true, 0, 0);
+      assertFalse(Lizzie.board.canUndoEdit());
+      Lizzie.board.cleanedit();
+      var tip = Lizzie.board.getHistory().getMainEnd().getData();
+      assertEquals(2, tip.moveNumber);
+      assertEquals(Stone.WHITE, tip.stones[0]);
+    }
+  }
+
+  @Test
+  void correctedPassReplacesMainMoveAndKeepsSiblingVariation() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      invoke(dialog, "initData", JSONObject.class, new JSONObject().put("game_info",
+          new JSONObject().put("boardSize", 5).put("sgf", "(;SZ[5]AB[aa];B[bb](;W[dd])(;W[cc]))")));
+      receiveMove(dialog, true, 2, true, -1, -1);
+      receiveMove(dialog, true, 3, false, 4, 4);
+      var fork = Lizzie.board.getHistory().getStart().next().orElseThrow();
+      assertTrue(fork.next().orElseThrow().getData().isPassNode());
+      assertEquals(2, fork.numberOfChildren());
+      assertTrue(fork.getVariation(1).orElseThrow().getData().isSameCoord(new int[] {2, 2}));
+      var tip = fork.next().orElseThrow().next().orElseThrow().getData();
+      assertEquals(Stone.EMPTY, tip.stones[Board.getIndex(3, 3)]);
+      assertTrue(tip.isSameCoord(new int[] {4, 4}));
+    }
+  }
+
   @Test
   void socketDeltasKeepTheFeedBaselineWhenTheDesktopShowsAnUnrelatedGame() throws Exception {
     try (var fixture = RulesLayerTestHarness.open()) {
@@ -321,8 +389,6 @@ class OnlineDialogYikeSessionStateTest {
   void socketIoCommentsAndBranchesRebaseOnTheEditedSetup() throws Exception {
     try (var fixture = RulesLayerTestHarness.open()) {
       var dialog = dialogForYikeUrl("");
-      setField(dialog, "branchs", new java.util.HashMap<>());
-      setField(dialog, "comments", new java.util.HashMap<>());
       var init = new JSONObject().put("game_info",
           new JSONObject().put("boardSize", 5).put("sgf", "(;SZ[5]AB[aa];B[bb];W[dd])"));
       invoke(dialog, "initData", JSONObject.class, init);
@@ -337,9 +403,18 @@ class OnlineDialogYikeSessionStateTest {
       var variation = first.getVariation(1).orElseThrow().getData();
       assertTrue(variation.isSameCoord(new int[] {2, 2}));
       assertEquals(Stone.EMPTY, variation.stones[0]);
+      Lizzie.board.cleanedit();
+      first = Lizzie.board.getHistory().getStart().next().orElseThrow();
+      assertEquals("live note", first.getData().comment.trim());
+      assertEquals(2, first.numberOfChildren());
+      variation = first.getVariation(1).orElseThrow().getData();
+      assertEquals(Stone.BLACK, variation.stones[0]);
+      assertTrue(variation.isSameCoord(new int[] {2, 2}));
       // A subsequent complete source record still supplies its own initial position.
+      assertTrue(Lizzie.board.canRedoEdit());
       invoke(dialog, "initData", JSONObject.class, init);
       assertEquals(Stone.BLACK, Lizzie.board.getHistory().getStart().getData().stones[0]);
+      assertFalse(Lizzie.board.canRedoEdit());
     }
   }
 
@@ -792,6 +867,7 @@ class OnlineDialogYikeSessionStateTest {
 
   private static OnlineDialog dialogForYikeUrl(String url) throws Exception {
     OnlineDialog dialog = (OnlineDialog) unsafe().allocateInstance(OnlineDialog.class);
+    setField(dialog, "branchIds", new java.util.HashMap<>());
     JTextField txtUrl = new JTextField();
     txtUrl.setText(url);
     setField(dialog, "txtUrl", txtUrl);

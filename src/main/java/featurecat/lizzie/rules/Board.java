@@ -35,6 +35,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -902,6 +903,12 @@ public class Board {
       // replacement is installed, requests carrying the previous history are rejected.
       resumeAnalysis = capturePonderForHistoryReplacement();
       GameStateSnapshot current = captureEditState();
+      current.setupEditGame = target.setupEditGame;
+      if (target.onlineHistory != null) {
+        // Rebuild restore caches using the current matching policy, including newly received moves.
+        target.history = target.onlineHistory.copyForRestore(null);
+        target.onlineHistory = null;
+      }
       target.history.keepCurrentGameInfoAndRules(history);
       info = installGameState(target);
       stateBeforeEdit = redo ? current : null;
@@ -5099,9 +5106,10 @@ public class Board {
     return history.getData();
   }
 
-  /** Merge a live record with the history selected under the same locks used by setup edits. */
+  /** Merge a live record under the edit locks. Preparation returns the same-game delta
+   * that also belongs on the alternate setup, or null for a complete replacement record. */
   public int syncOnlineHistory(
-      BoardHistoryList source, Consumer<BoardHistoryList> prepareSource) {
+      BoardHistoryList source, Function<BoardHistoryList, Consumer<BoardHistoryList>> prepareSource) {
     PonderResume resume;
     PendingAlignment restore;
     int diff;
@@ -5109,7 +5117,7 @@ public class Board {
       synchronized (history) {
         BoardData previous = history.getData();
         BoardHistoryNode.runWithoutGlobalMoveSideEffects(
-            BoardHistoryNode.startsBranchNumberingAtOne(), () -> prepareSource.accept(history));
+            BoardHistoryNode.startsBranchNumberingAtOne(), () -> updateOnlineSetupUndo(source, prepareSource.apply(history)));
         diff = history.sync(source);
         if (previous != history.getData() && (!isEngineFollowTrialActive() || isEngineAlignmentPending())) {
           resume = capturePonderForHistoryReplacement();
@@ -5138,10 +5146,32 @@ public class Board {
     return history;
   }
 
+  /** Keep the undoable setup and the displayed setup on the same live game sequence. */
+  private void updateOnlineSetupUndo(
+      BoardHistoryList source, Consumer<BoardHistoryList> update) {
+    GameStateSnapshot target = stateBeforeEdit != null ? stateBeforeEdit : stateAfterEdit;
+    if (target == null || target.setupEditGame == null) return;
+    if (update == null || target.setupEditGame != history.getGameInfo()) {
+      cleanedittemp();
+      return;
+    }
+    if (target.onlineHistory == null) {
+      target.onlineHistory = target.history.restore(
+          target.isPkBoard, Lizzie.config.matchAiMoves, Lizzie.config.matchAiPercentsPlayouts);
+      target.history = null;
+    }
+    target.onlineHistory.applyOnlineUpdate(update);
+    // A move legal on the displayed setup can be occupied or suicidal on the alternate one.
+    // Restoring that setup would silently drop an accepted server move.
+    if (!target.onlineHistory.hasSameMainlineActions(source)) cleanedittemp();
+  }
+
   /** Complete private restore data, transferred once after every playable array is materialized. */
   public static final class GameStateSnapshot {
     private final Board owner;
     private BoardHistorySnapshot history;
+    private GameInfo setupEditGame;
+    private BoardHistoryList onlineHistory;
     private final BoardHistoryList.TrialNumbering trialNumbering;
     private final Zobrist.TableSnapshot zobristTables;
     private final boolean analysisMode;
@@ -7069,6 +7099,7 @@ public class Board {
         resumeAnalysis = capturePonderForHistoryReplacement();
         if (edited != null) {
           saveListForEdit();
+          stateBeforeEdit.setupEditGame = history.getGameInfo();
           boolean keepSetupMode = setupMode && EngineManager.isEmpty;
           boolean rebuildRootList = hasStartStone && owner == history.getStart();
           installHistory(edited);

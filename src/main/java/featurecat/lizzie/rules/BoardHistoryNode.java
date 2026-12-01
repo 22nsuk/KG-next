@@ -318,16 +318,12 @@ public class BoardHistoryNode {
       data.labelSurvivingMove();
     }
     BoardHistoryNode node = new BoardHistoryNode(data);
-    if (changeMove) {
-      //   Optional<BoardHistoryNode> next = next(true);
-      next.ifPresent(
-          n -> {
-            node.variations = n.variations;
-            n.previous = null;
-            n.variations.stream().forEach(v -> v.previous = Optional.of(node));
-            variations.set(0, node);
-          });
-
+    if (changeMove && next.isPresent()) {
+      BoardHistoryNode replaced = next.get();
+      node.variations = replaced.variations;
+      replaced.previous = Optional.empty();
+      node.variations.forEach(child -> child.previous = Optional.of(node));
+      variations.set(0, node);
     } else {
       // Add node
       if (variations.size() == 0 && !tsumego) {

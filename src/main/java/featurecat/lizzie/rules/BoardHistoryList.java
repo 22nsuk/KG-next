@@ -13,6 +13,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.WeakHashMap;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntUnaryOperator;
 
@@ -1092,7 +1093,7 @@ public class BoardHistoryList {
       } else if (mode == ActionMode.RECORD) {
         addSgfNode(newState, newBranch);
       } else if (newBranch || dummy || changeMove || nextByMoveIdentity(newState).isEmpty()) {
-        this.addOrGoto(newState, newBranch);
+        this.addOrGoto(newState, newBranch, changeMove);
       }
     }
   }
@@ -1377,6 +1378,39 @@ public class BoardHistoryList {
       moved = true;
     }
     return moved;
+  }
+
+  /** Apply a server update with its own main-line cursor; keep the editor's variation selected. */
+  void applyOnlineUpdate(Consumer<BoardHistoryList> update) {
+    var path = new ArrayDeque<Integer>();
+    BoardHistoryNode selected = head;
+    while (selected.previous().isPresent()) {
+      var parent = selected.previous().get();
+      path.addFirst(parent.indexOfNode(selected));
+      selected = parent;
+    }
+    update.accept(this);
+    for (int index : path) {
+      var child = selected.getVariation(index);
+      if (child.isEmpty()) break;
+      selected = child.get();
+    }
+    setHead(selected);
+  }
+
+  boolean hasSameMainlineActions(BoardHistoryList source) {
+    var actual = getMainEnd();
+    var expected = source.getMainEnd();
+    while (actual.previous().isPresent() && expected.previous().isPresent()) {
+      var a = actual.getData();
+      var b = expected.getData();
+      if (a.getNodeKind() != b.getNodeKind()) return false;
+      if (a.isHistoryActionNode() && a.lastMoveColor != b.lastMoveColor) return false;
+      if (a.isMoveNode() && !a.isSameCoord(b.lastMove.orElseThrow())) return false;
+      actual = actual.previous().get();
+      expected = expected.previous().get();
+    }
+    return actual.previous().isEmpty() && expected.previous().isEmpty();
   }
 
   public int sync(BoardHistoryList newList) {
