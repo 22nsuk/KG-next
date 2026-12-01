@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -1103,12 +1104,7 @@ class AnalysisEngineRequestTest {
       setField(AnalysisEngine.class, engine, "waitFrame", waitFrame);
       setIntField(AnalysisEngine.class, engine, "resultCount", 1);
       setIntField(AnalysisEngine.class, engine, "responseCount", 1);
-      setField(
-          AnalysisEngine.class,
-          engine,
-          "analyzeMap",
-          new java.util.HashMap<Integer, BoardHistoryNode>(
-              java.util.Map.of(1, Lizzie.board.getHistory().getCurrentHistoryNode())));
+      engine.trackPending(Lizzie.board.getHistory().getCurrentHistoryNode());
       List<ForegroundRestoreResult> restores = new CopyOnWriteArrayList<>();
       engine.setCompletionCallback(
           restore -> {
@@ -1162,12 +1158,7 @@ class AnalysisEngineRequestTest {
       setField(AnalysisEngine.class, engine, "sharedForegroundLease", foregroundLease(foreground));
       setField(AnalysisEngine.class, engine, "waitFrame", waitFrame);
       setIntField(AnalysisEngine.class, engine, "resultCount", 1);
-      setField(
-          AnalysisEngine.class,
-          engine,
-          "analyzeMap",
-          new java.util.HashMap<Integer, BoardHistoryNode>(
-              java.util.Map.of(1, Lizzie.board.getHistory().getCurrentHistoryNode())));
+      engine.trackPending(Lizzie.board.getHistory().getCurrentHistoryNode());
       engine.setCompletionCallback(restore -> completions.incrementAndGet());
       List<ForegroundRestoreResult> failures = new CopyOnWriteArrayList<>();
       engine.setFailureCallback(failures::add);
@@ -1355,12 +1346,7 @@ class AnalysisEngineRequestTest {
       AtomicInteger continuations = new AtomicInteger();
       setField(AnalysisEngine.class, engine, "sharedForegroundEngine", foreground);
       setField(AnalysisEngine.class, engine, "sharedForegroundLease", foregroundLease(foreground));
-      setField(
-          AnalysisEngine.class,
-          engine,
-          "analyzeMap",
-          new java.util.HashMap<Integer, BoardHistoryNode>(
-              java.util.Map.of(1, Lizzie.board.getHistory().getCurrentHistoryNode())));
+      engine.trackPending(Lizzie.board.getHistory().getCurrentHistoryNode());
 
       invokeAnalysisEngineSetResult(engine);
       engine.normalQuit(continuations::incrementAndGet);
@@ -1381,12 +1367,7 @@ class AnalysisEngineRequestTest {
       AtomicInteger failures = new AtomicInteger();
       setField(AnalysisEngine.class, engine, "sharedForegroundEngine", foreground);
       setField(AnalysisEngine.class, engine, "sharedForegroundLease", foregroundLease(foreground));
-      setField(
-          AnalysisEngine.class,
-          engine,
-          "analyzeMap",
-          new java.util.HashMap<Integer, BoardHistoryNode>(
-              java.util.Map.of(1, Lizzie.board.getHistory().getCurrentHistoryNode())));
+      engine.trackPending(Lizzie.board.getHistory().getCurrentHistoryNode());
 
       invokeAnalysisEngineSetResult(engine);
       engine.normalQuit(completions::incrementAndGet, failures::incrementAndGet);
@@ -3340,8 +3321,8 @@ class AnalysisEngineRequestTest {
       BoardHistoryNode analyzedNode = history.getCurrentHistoryNode();
       boardWithHistory(history);
       TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
-      engine.trackPending(1, analyzedNode);
-      engine.trackPending(2, analyzedNode);
+      engine.trackPending(analyzedNode);
+      engine.trackPending(analyzedNode);
 
       engine.parseResult(analysisResponse(1, 1, 0.77).toString());
 
@@ -3360,7 +3341,7 @@ class AnalysisEngineRequestTest {
       Lizzie.config.analysisAutoQuit = true;
       BoardHistoryNode node = singleUnanalyzedMoveNode();
       TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
-      engine.trackPending(1, node);
+      engine.trackPending(node);
 
       engine.parseResult(analysisResult(1, 200, 62.0));
 
@@ -3377,7 +3358,7 @@ class AnalysisEngineRequestTest {
       TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
       setField(AnalysisEngine.class, engine, "isPreLoad", true);
       setField(AnalysisEngine.class, engine, "persistentPreload", true);
-      engine.trackPending(1, node);
+      engine.trackPending(node);
 
       engine.parseResult(analysisResult(1, 200, 62.0));
 
@@ -3393,7 +3374,7 @@ class AnalysisEngineRequestTest {
       BoardHistoryNode node = singleUnanalyzedMoveNode();
       TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
       engine.setKeepAliveAfterCurrentRequest(true);
-      engine.trackPending(1, node);
+      engine.trackPending(node);
 
       engine.parseResult(analysisResult(1, 200, 62.0));
 
@@ -3845,6 +3826,112 @@ class AnalysisEngineRequestTest {
       assertEquals(0, engine.pendingRequestCount());
       assertThrows(IllegalArgumentException.class,
           () -> AnalysisRequestBuilder.buildRequest("test", end, 1, false, false, false));
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+      "range, false", "missing, false", "wholeGame, false", "branches, false",
+      "range, true", "missing, true", "wholeGame, true", "branches, true"
+  })
+  void analysisResponseAfterOnlinePrisonerCorrectionIsDiscarded(String batch, boolean remote)
+      throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      Lizzie.config.analysisUseCurrentRules = false;
+      Lizzie.config.analysisSpecificRules = KataGoRules.parse("japanese").orElseThrow().toGtpArgument();
+      String sgf = "(;SZ[3]AP[KG-next]RU[Japanese]KM[6.5]AB[ba]AW[aa]"
+          + "KGRP[KG-next/1 20 4 %d -];B[ab])";
+      BoardHistoryList history = SGFParser.parseSgf(sgf.formatted(4), true);
+      BoardHistoryNode move = history.getEnd();
+      BoardData original = move.getData();
+      history.setHead(move);
+      boardWithHistory(history);
+      TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
+      engine.useRemoteCompute = remote;
+      AtomicInteger failures = new AtomicInteger();
+      AtomicInteger completions = new AtomicInteger();
+      engine.setFailureCallback(restore -> failures.incrementAndGet());
+      engine.setCompletionCallback(restore -> completions.incrementAndGet());
+      int visits = AnalysisEngine.targetAnalysisVisits();
+      switch (batch) {
+        case "range" -> engine.startRequest(1, -1, false);
+        case "missing" -> assertEquals(1, engine.startRequestMissingMainline(false));
+        case "wholeGame" -> assertEquals(1, engine.startWholeGameRequest(List.of(move), visits, false));
+        case "branches" -> engine.startRequestAllBranches(false);
+        default -> throw new AssertionError(batch);
+      }
+      assertEquals(1, engine.pendingRequestCount());
+      Lizzie.board.syncOnlineHistory(SGFParser.parseSgf(sgf.formatted(0), true), current -> null);
+      assertSame(move, history.getEnd());
+      assertNotSame(original, move.getData());
+      assertEquals(0, move.getData().whiteCaptures);
+
+      if (remote) completeRemoteGtpSearch(engine, visits, 62.0, 1.5);
+      else engine.parseResult(analysisResult(engine.singleRequest().getInt("id"), visits, 62.0));
+      javax.swing.SwingUtilities.invokeAndWait(() -> {});
+
+      assertEquals(0, move.getData().getPlayouts());
+      assertEquals(0, original.getPlayouts());
+      assertEquals(0, history.getStart().nodeInfoMain.playouts);
+      assertEquals(1, failures.get());
+      assertEquals(0, completions.get());
+      assertFalse(engine.hasRequestLifecycleInProgress());
+    }
+  }
+
+  @Test
+  void correctingRootAndRetractingPendingMoveWhileReplyArrivesLeavesMoveListClean()
+      throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      String root = "(;SZ[3]AP[KG-next]AB[ba]AW[aa]KGRP[KG-next/1 20 4 %d -]";
+      BoardHistoryList history = SGFParser.parseSgf(root.formatted(4) + ";B[ab])", true);
+      BoardHistoryList correction = SGFParser.parseSgf(root.formatted(0) + ")", true);
+      BoardHistoryNode move = history.getEnd();
+      Board board = boardWithHistory(history);
+      TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
+      AtomicInteger failures = new AtomicInteger();
+      engine.setFailureCallback(restore -> failures.incrementAndGet());
+      engine.startRequest(1, -1, false);
+      String response = analysisResult(engine.singleRequest().getInt("id"), 200, 62.0);
+      FutureTask<Void> reply = new FutureTask<>(() -> { engine.parseResult(response); return null; });
+      Thread reader = new Thread(reply);
+      synchronized (board) {
+        reader.start();
+        waitUntil(() -> reply.isDone() || reader.getState() == Thread.State.BLOCKED);
+        board.syncOnlineHistory(correction, current -> null);
+      }
+      reply.get(2, TimeUnit.SECONDS);
+      javax.swing.SwingUtilities.invokeAndWait(() -> {});
+      assertSame(history.getStart(), history.getEnd());
+      assertEquals(0, move.getData().getPlayouts());
+      assertEquals(0, history.getStart().nodeInfo.playouts);
+      assertEquals(1, failures.get());
+      assertFalse(engine.hasRequestLifecycleInProgress());
+    }
+  }
+
+  @Test
+  void correctedCompletedBranchDoesNotCountTowardBatchSuccess() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      String sgf = "(;SZ[3](;B[%s])(;B[bb]))";
+      BoardHistoryList history = SGFParser.parseSgf(sgf.formatted("aa"), true);
+      history.setHead(history.getEnd());
+      Board board = boardWithHistory(history);
+      TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
+      AtomicInteger failures = new AtomicInteger();
+      engine.setFailureCallback(restore -> failures.incrementAndGet());
+      engine.startRequestAllBranches(false);
+      assertEquals(2, engine.pendingRequestCount());
+      engine.parseResult(analysisResult(engine.requestAt(0).getInt("id"), 200, 62.0));
+      BoardHistoryNode first = history.getStart().getVariation(0).orElseThrow();
+      assertEquals(200, first.getData().getPlayouts());
+      board.syncOnlineHistory(SGFParser.parseSgf(sgf.formatted("cc"), true), current -> null);
+      engine.parseResult(analysisResult(engine.requestAt(1).getInt("id"), 200, 67.0));
+      javax.swing.SwingUtilities.invokeAndWait(() -> {});
+      assertEquals(0, first.getData().getPlayouts());
+      assertEquals(200, history.getStart().getVariation(1).orElseThrow().getData().getPlayouts());
+      assertEquals(1, failures.get());
+      assertFalse(engine.hasRequestLifecycleInProgress());
     }
   }
 
@@ -6040,6 +6127,9 @@ class AnalysisEngineRequestTest {
       setField(
           AnalysisEngine.class, engine, "analyzeMap", new java.util.HashMap<Integer, Object>());
       setIntField(AnalysisEngine.class, engine, "globalID", 1);
+      setIntField(AnalysisEngine.class, engine, "requestBoardWidth", -1);
+      setIntField(AnalysisEngine.class, engine, "requestBoardHeight", -1);
+      setField(AnalysisEngine.class, engine, "requestKomi", Double.NaN);
       setField(AnalysisEngine.class, engine, "waitFrame", null);
       setField(AnalysisEngine.class, engine, "silentProgress", false);
       setField(AnalysisEngine.class, engine, "shouldRePonder", false);
@@ -6094,11 +6184,8 @@ class AnalysisEngineRequestTest {
       return new JSONObject(sentCommands.get(index));
     }
 
-    @SuppressWarnings("unchecked")
-    private void trackPending(int id, BoardHistoryNode node) throws Exception {
-      Field field = AnalysisEngine.class.getDeclaredField("analyzeMap");
-      field.setAccessible(true);
-      ((java.util.Map<Integer, BoardHistoryNode>) field.get(this)).put(id, node);
+    private void trackPending(BoardHistoryNode node) throws Exception {
+      assertTrue(sendRequest(node));
       setField(AnalysisEngine.class, this, "requestDispatchComplete", true);
     }
 

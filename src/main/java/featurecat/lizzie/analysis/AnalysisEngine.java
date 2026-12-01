@@ -97,8 +97,7 @@ public class AnalysisEngine {
   private List<String> commands;
   private boolean isPreLoad;
   // private HashMap<Integer, List<MoveData>> resultMap = new HashMap<Integer, List<MoveData>>();
-  private Map<Integer, BoardHistoryNode> analyzeMap =
-      new ConcurrentHashMap<Integer, BoardHistoryNode>();
+  private Map<Integer, RequestPosition> analyzeMap = new ConcurrentHashMap<>();
   private int globalID;
   private volatile int resultCount;
   private volatile int responseCount;
@@ -143,6 +142,7 @@ public class AnalysisEngine {
   private volatile boolean explicitRequestOwnershipRequested;
   private volatile Object requiredAnalysisRun;
   private volatile BoardHistoryNode requestHistoryRoot;
+  private volatile BoardData requestRootData;
   private volatile int requestBoardWidth = -1;
   private volatile int requestBoardHeight = -1;
   private volatile double requestKomi = Double.NaN;
@@ -180,7 +180,7 @@ public class AnalysisEngine {
   private boolean remoteGtpStopAckReceived;
   private RemoteGtpAnalyzeJob remoteGtpStoppingJob;
   private List<MoveData> remoteGtpStoppingMoves;
-  private RemoteGtpRootInfo remoteGtpStoppingRootInfo;
+  private AnalysisRootInfo remoteGtpStoppingRootInfo;
   private long remoteGtpStopAckGeneration;
   private long remoteGtpLastCompletionActivityMillis;
   private Leelaz sharedForegroundEngine;
@@ -938,8 +938,8 @@ public class AnalysisEngine {
       }
       return;
     }
-    BoardHistoryNode node = analyzeMap.get(id);
-    if (node == null) return;
+    RequestPosition position = analyzeMap.get(id);
+    if (position == null) return;
     KataGoAnalysisResponse.Kind kind = KataGoAnalysisResponse.kind(result);
     if (kind == KataGoAnalysisResponse.Kind.ACTION || kind == KataGoAnalysisResponse.Kind.PARTIAL) {
       return;
@@ -955,11 +955,6 @@ public class AnalysisEngine {
       }
       return;
     }
-    if (!requestStillTargetsCurrentGame()) {
-      requestDispatchFailed = true;
-      finishFailedRequestDispatch(false);
-      return;
-    }
     JSONArray moveInfos = result.getJSONArray("moveInfos");
     List<MoveData> moves = Utils.getBestMovesFromJsonArray(moveInfos, true, true);
     List<Double> ownershipArray = null;
@@ -970,39 +965,17 @@ public class AnalysisEngine {
         ownershipArray.add(ownership.getDouble(index));
       }
     }
-    int reportedPlayouts = MoveData.getPlayouts(moves);
     JSONObject rootInfo = result.optJSONObject("rootInfo");
-    if (rootInfo != null && rootInfo.has("visits")) {
-      reportedPlayouts = rootInfo.getInt("visits");
-    }
+    AnalysisRootInfo root = rootInfo != null && rootInfo.has("visits")
+        ? new AnalysisRootInfo(rootInfo.getInt("visits"), Double.NaN, Double.NaN) : null;
     if (startupDiagnosticAttempt != null) {
       startupDiagnosticAttempt.ready();
     }
-    if (shouldKeepForegroundAnalysis(node)) {
-      responseCount++;
-      resultCount++;
-      notifyProgress();
-      if (canFinalizeCurrentRequest() && responseCount == analyzeMap.size()) setResult();
+    if (!publishAnalysisResult(position, id, moves, ownershipArray, root)) {
+      requestDispatchFailed = true;
+      finishFailedRequestDispatch(false);
       return;
     }
-    boolean payloadApplied;
-    BoardData data = node.getData();
-    synchronized (data) {
-      payloadApplied =
-          applyAnalysisPayload(
-              node, moves, ownershipArray, reportedPlayouts, requestProvenance().get(id));
-      if (payloadApplied && data.bestMoves == moves
-          && rootInfo != null && rootInfo.has("visits")) {
-        data.rootVisits = reportedPlayouts;
-      }
-    }
-    responseCount++;
-    if (payloadApplied) {
-      resultCount++;
-    }
-    notifyProgress();
-    Lizzie.frame.requestAnalysisSidebarRefresh();
-    showProgress(true);
     if (canFinalizeCurrentRequest() && responseCount == analyzeMap.size()) setResult();
   }
 
@@ -1076,7 +1049,7 @@ public class AnalysisEngine {
     }
     KataGoAnalysisPayload payload = KataGoAnalysisPayload.parse(trimmed);
     List<MoveData> moves = remoteGtpMoves(payload);
-    RemoteGtpRootInfo rootInfo = remoteGtpRootInfo(payload);
+    AnalysisRootInfo rootInfo = remoteGtpRootInfo(payload);
     int playouts = payload.totalVisits();
     if (moves.isEmpty() || playouts <= 0) {
       return true;
@@ -1099,14 +1072,14 @@ public class AnalysisEngine {
     return payload.moves;
   }
 
-  private RemoteGtpRootInfo remoteGtpRootInfo(KataGoAnalysisPayload payload) {
+  private AnalysisRootInfo remoteGtpRootInfo(KataGoAnalysisPayload payload) {
     if (payload.rootVisits < 0) return null;
-    return new RemoteGtpRootInfo(
+    return new AnalysisRootInfo(
         payload.rootVisits, payload.rootWinrate, payload.rootScoreMean);
   }
 
   private void completeRemoteGtpJob(
-      RemoteGtpAnalyzeJob job, List<MoveData> moves, RemoteGtpRootInfo rootInfo) {
+      RemoteGtpAnalyzeJob job, List<MoveData> moves, AnalysisRootInfo rootInfo) {
     if (remoteGtpStopSent) {
       return;
     }
@@ -1298,41 +1271,43 @@ public class AnalysisEngine {
   }
 
   private boolean commitRemoteGtpStoppingResult() {
-    if (!requestStillTargetsCurrentGame()) {
-      return false;
-    }
     RemoteGtpAnalyzeJob job = remoteGtpStoppingJob;
     List<MoveData> moves = remoteGtpStoppingMoves;
-    RemoteGtpRootInfo rootInfo = remoteGtpStoppingRootInfo;
+    AnalysisRootInfo rootInfo = remoteGtpStoppingRootInfo;
     remoteGtpStoppingJob = null;
     remoteGtpStoppingMoves = null;
     remoteGtpStoppingRootInfo = null;
     if (job == null || moves == null || moves.isEmpty()) {
       return false;
     }
-    int reportedPlayouts = rootInfo != null ? rootInfo.visits : MoveData.getPlayouts(moves);
-    boolean payloadApplied;
-    BoardData data = job.node.getData();
-    synchronized (data) {
-      payloadApplied =
-          applyAnalysisPayload(
-              job.node, moves, null, reportedPlayouts, requestProvenance().get(job.id));
-      if (payloadApplied && data.bestMoves == moves && rootInfo != null) {
-        if (Double.isFinite(rootInfo.winrate)) data.winrate = rootInfo.winrate;
-        if (Double.isFinite(rootInfo.scoreLead)) data.scoreMean = rootInfo.scoreLead;
-        data.setPlayouts(rootInfo.visits);
-        data.rootVisits = rootInfo.visits;
-        data.setGeneratedComment(() -> SGFParser.formatComment(job.node));
-        Lizzie.board.updateMovelist(job.node);
+    return publishAnalysisResult(analyzeMap.get(job.id), job.id, moves, null, rootInfo);
+  }
+
+  private boolean publishAnalysisResult(
+      RequestPosition position, int id, List<MoveData> moves, List<Double> ownership,
+      AnalysisRootInfo rootInfo) {
+    Board board = Lizzie.board;
+    if (board == null || position == null) return false;
+    boolean keepForeground;
+    // Online history sync replaces BoardData and the move-list markers under this same lock.
+    synchronized (board) {
+      BoardHistoryNode node = position.node();
+      BoardData data = position.data();
+      if (board != Lizzie.board || !position.stillOwned() || !requestStillTargetsCurrentGame()) {
+        return false;
+      }
+      keepForeground = !useRemoteCompute && shouldKeepForegroundAnalysis(node);
+      if (keepForeground || applyAnalysisPayload(
+          node, data, moves, ownership, rootInfo, requestProvenance().get(id))) {
+        resultCount++;
       }
     }
     responseCount++;
-    if (payloadApplied) {
-      resultCount++;
-    }
     notifyProgress();
-    Lizzie.frame.requestAnalysisSidebarRefresh();
-    showProgress(sharedForegroundEngine == null || resultCount < analyzeMap.size());
+    if (!keepForeground) {
+      Lizzie.frame.requestAnalysisSidebarRefresh();
+      showProgress(sharedForegroundEngine == null || resultCount < analyzeMap.size());
+    }
     return true;
   }
 
@@ -1382,15 +1357,16 @@ public class AnalysisEngine {
 
   private boolean applyAnalysisPayload(
       BoardHistoryNode node,
+      BoardData data,
       List<MoveData> moves,
       List<Double> ownershipArray,
-      int reportedPlayouts,
+      AnalysisRootInfo rootInfo,
       AnalysisProvenance provenance) {
-    if (node == null || node.getData() == null || moves == null || moves.isEmpty()) {
+    if (moves == null || moves.isEmpty()) {
       return false;
     }
     MoveData firstMove = moves.get(0);
-    int incomingPlayouts = Math.max(0, reportedPlayouts);
+    int incomingPlayouts = rootInfo == null ? MoveData.getPlayouts(moves) : rootInfo.visits;
     if (firstMove == null
         || firstMove.coordinate == null
         || firstMove.coordinate.trim().isEmpty()
@@ -1400,7 +1376,6 @@ public class AnalysisEngine {
         || (explicitRequestTargetVisits > 0 && incomingPlayouts < explicitRequestTargetVisits)) {
       return false;
     }
-    BoardData data = node.getData();
     synchronized (data) {
       WholeGameAnalysisPlan.PositionFingerprint fingerprint =
           requestPositionFingerprints().get(node);
@@ -1463,11 +1438,17 @@ public class AnalysisEngine {
       }
       data.setPrimaryOwnershipProvenance(
           ownershipToApply == null || ownershipToApply.isEmpty() ? null : ownershipProvenance);
-      data.setGeneratedComment(() -> SGFParser.formatComment(node));
-      Lizzie.board.updateMovelist(node);
-      return explicitRequestTargetVisits <= 0
+      boolean complete = explicitRequestTargetVisits <= 0
           || data.hasReusablePrimaryAnalysis(
               explicitRequestTargetVisits, ownershipRequired, requiredAnalysisRun);
+      if (complete && data.bestMoves == moves && rootInfo != null) {
+        data.rootVisits = rootInfo.visits;
+        if (Double.isFinite(rootInfo.winrate)) data.winrate = rootInfo.winrate;
+        if (Double.isFinite(rootInfo.scoreLead)) data.scoreMean = rootInfo.scoreLead;
+      }
+      data.setGeneratedComment(() -> SGFParser.formatComment(node));
+      Lizzie.board.updateMovelist(node);
+      return complete;
     }
   }
 
@@ -1509,7 +1490,8 @@ public class AnalysisEngine {
   }
 
   private void setResult() {
-    if (!requestStillTargetsCurrentGame()) {
+    if (!requestStillTargetsCurrentGame()
+        || analyzeMap.values().stream().anyMatch(position -> !position.stillOwned())) {
       requestDispatchFailed = true;
       finishFailedRequestDispatch(false);
       return;
@@ -1798,21 +1780,9 @@ public class AnalysisEngine {
     explicitRequestTargetVisits = Math.max(1, targetVisits);
     explicitRequestOwnershipRequested = includeOwnership && supportsWholeGameOwnershipRequests();
     requiredAnalysisRun = requiredRunToken;
-    requestHistoryRoot =
-        Lizzie.board == null || Lizzie.board.getHistory() == null
-            ? null
-            : Lizzie.board.getHistory().getStart();
-    requestBoardWidth = Board.boardWidth;
-    requestBoardHeight = Board.boardHeight;
-    requestKomi =
-        Lizzie.board == null
-                || Lizzie.board.getHistory() == null
-                || Lizzie.board.getHistory().getGameInfo() == null
-            ? Double.NaN
-            : Lizzie.board.getHistory().getGameInfo().getKomi();
+    captureCurrentGameIdentity();
     requestRules = useRemoteCompute ? null : resolveLocalAnalysisRules();
     requestRemoteGtpRules = useRemoteCompute ? resolveRemoteGtpRules() : null;
-    requestRulesSignature = selectedCurrentEngine == null ? currentAnalysisRulesSignature() : null;
 
     List<BoardHistoryNode> selected = collectWholeGameRequestNodes(
         requestedNodes, explicitRequestTargetVisits, explicitRequestOwnershipRequested, requiredAnalysisRun);
@@ -1886,6 +1856,7 @@ public class AnalysisEngine {
     explicitRequestOwnershipRequested = false;
     requiredAnalysisRun = null;
     requestHistoryRoot = null;
+    requestRootData = null;
     requestBoardWidth = -1;
     requestBoardHeight = -1;
     requestKomi = Double.NaN;
@@ -1898,11 +1869,16 @@ public class AnalysisEngine {
     pauseForegroundAnalysisForRequest(showProgressDialog);
   }
 
-  private void captureCurrentGameIdentity() {
+  private void captureRequestRoot() {
     requestHistoryRoot =
         Lizzie.board == null || Lizzie.board.getHistory() == null
             ? null
             : Lizzie.board.getHistory().getStart();
+    requestRootData = requestHistoryRoot == null ? null : requestHistoryRoot.getData();
+  }
+
+  private void captureCurrentGameIdentity() {
+    captureRequestRoot();
     requestBoardWidth = Board.boardWidth;
     requestBoardHeight = Board.boardHeight;
     requestKomi =
@@ -1911,7 +1887,8 @@ public class AnalysisEngine {
                 || Lizzie.board.getHistory().getGameInfo() == null
             ? Double.NaN
             : Lizzie.board.getHistory().getGameInfo().getKomi();
-    requestRulesSignature = currentAnalysisRulesSignature();
+    requestRulesSignature = explicitRequestTargetVisits > 0 && selectedCurrentEngine != null
+        ? null : currentAnalysisRulesSignature();
   }
 
   private void captureRequestPosition(BoardHistoryNode node) {
@@ -2072,6 +2049,7 @@ public class AnalysisEngine {
   }
 
   public boolean sendRequest(BoardHistoryNode analyzeNode) {
+    if (requestHistoryRoot == null) captureRequestRoot();
     RequestPosition position = prepareRequestPosition(analyzeNode, selectedRequestRules());
     if (position == null) return false;
     int requestId = queueRequest(position, targetAnalysisVisits(), Lizzie.config.showKataGoEstimate);
@@ -2087,10 +2065,15 @@ public class AnalysisEngine {
     return true;
   }
 
-  private record RequestPosition(BoardHistoryNode node, BoardHistoryNode anchor, Object rules,
-      SnapshotScoring scoring) {}
+  private record RequestPosition(BoardHistoryNode node, BoardData data, BoardHistoryNode anchor,
+      Object rules, SnapshotScoring scoring) {
+    boolean stillOwned() {
+      return node.getData() == data;
+    }
+  }
 
   private RequestPosition prepareRequestPosition(BoardHistoryNode node, Object rules) {
+    BoardData data = node.getData();
     BoardHistoryNode anchor = node.findEngineSnapshotAnchor();
     if (shutdownRequested || isUnplayableAnchor(anchor)) {
       requestDispatchFailed = true;
@@ -2104,7 +2087,7 @@ public class AnalysisEngine {
             KataGoRules.parse(sharedForegroundOriginalRules).orElse(null), false))) return null;
       } else if (rejectScoring(scoring.requestConflict(rules))) return null;
     }
-    return new RequestPosition(node, anchor, rules, scoring);
+    return new RequestPosition(node, data, anchor, rules, scoring);
   }
 
   private Object selectedRequestRules() {
@@ -2123,8 +2106,7 @@ public class AnalysisEngine {
 
   private void dispatchPositionBatch(
       List<BoardHistoryNode> nodes, int maxVisits, boolean includeOwnership) {
-    // JSON writes start searches immediately. Validate the entire selection first, retaining
-    // only the node and its replay anchor until its turn to send.
+    // JSON writes start searches immediately. Validate the entire selection before sending any.
     List<RequestPosition> positions = new ArrayList<>(nodes.size());
     Object rules = selectedRequestRules();
     for (BoardHistoryNode node : nodes) {
@@ -2133,7 +2115,7 @@ public class AnalysisEngine {
       positions.add(position);
     }
     for (RequestPosition position : positions) {
-      if (requestDispatchFailed || shutdownRequested
+      if (requestDispatchFailed || shutdownRequested || !position.stillOwned()
           || (explicitRequestTargetVisits > 0 && !requestStillTargetsCurrentGame())) {
         requestDispatchFailed = true;
         return;
@@ -2177,7 +2159,7 @@ public class AnalysisEngine {
       requestDispatchFailed = true;
       return -1;
     }
-    analyzeMap.put(requestId, analyzeNode);
+    analyzeMap.put(requestId, position);
     requestProvenance()
         .put(
             requestId,
@@ -2228,7 +2210,8 @@ public class AnalysisEngine {
     RequestPosition previous = null;
     String rules = remoteGtpRules();
     for (BoardHistoryNode selectedNode : orderedNodes) {
-      if (shutdownRequested || !requestStillTargetsCurrentGame()) {
+      BoardData data = selectedNode.getData();
+      if (!requestStillTargetsCurrentGame() || (previous != null && !previous.stillOwned())) {
         requestDispatchFailed = true;
         return;
       }
@@ -2240,7 +2223,7 @@ public class AnalysisEngine {
         if (position == null) return;
         commands = buildRemoteGtpSetupCommands(position);
       } else {
-        position = new RequestPosition(selectedNode, previous.anchor(), previous.rules(), previous.scoring());
+        position = new RequestPosition(selectedNode, data, previous.anchor(), previous.rules(), previous.scoring());
       }
       captureRequestPosition(selectedNode);
       enqueueRemoteGtpRequest(position, Math.max(1, targetVisits), commands);
@@ -2279,12 +2262,11 @@ public class AnalysisEngine {
   private int enqueueRemoteGtpRequest(
       RequestPosition position, int targetVisits, List<String> commands) {
     int requestId = globalID++;
-    analyzeMap.put(requestId, position.node());
+    analyzeMap.put(requestId, position);
     remoteGtpQueue()
         .addLast(
             new RemoteGtpAnalyzeJob(
                 requestId,
-                position.node(),
                 Math.max(1, targetVisits),
                 commands,
                 position.rules().toString(),
@@ -2314,6 +2296,8 @@ public class AnalysisEngine {
     if (job == null) {
       return true;
     }
+    RequestPosition position = analyzeMap.get(job.id);
+    if (position == null || !position.stillOwned() || !requestStillTargetsCurrentGame()) return false;
     remoteGtpActiveJob = job;
     remoteGtpStopSent = false;
     remoteGtpAnalyzeResponseStarted = false;
@@ -3132,6 +3116,7 @@ public class AnalysisEngine {
             || (Lizzie.board != null
                 && Lizzie.board.getHistory() != null
                 && Lizzie.board.getHistory().getStart() == requestHistoryRoot
+                && requestHistoryRoot.getData() == requestRootData
                 && (requestBoardWidth < 0 || Board.boardWidth == requestBoardWidth)
                 && (requestBoardHeight < 0 || Board.boardHeight == requestBoardHeight)
                 && (Double.isNaN(requestKomi)
@@ -3195,7 +3180,6 @@ public class AnalysisEngine {
 
   private static final class RemoteGtpAnalyzeJob {
     private final int id;
-    private final BoardHistoryNode node;
     private final int targetVisits;
     private final List<String> commands;
     private final String rules;
@@ -3204,14 +3188,12 @@ public class AnalysisEngine {
 
     private RemoteGtpAnalyzeJob(
         int id,
-        BoardHistoryNode node,
         int targetVisits,
         List<String> commands,
         String rules,
         SnapshotScoring scoring,
         double komi) {
       this.id = id;
-      this.node = node;
       this.targetVisits = targetVisits;
       this.commands = commands;
       this.rules = rules;
@@ -3220,17 +3202,7 @@ public class AnalysisEngine {
     }
   }
 
-  private static final class RemoteGtpRootInfo {
-    private final int visits;
-    private final double winrate;
-    private final double scoreLead;
-
-    private RemoteGtpRootInfo(int visits, double winrate, double scoreLead) {
-      this.visits = visits;
-      this.winrate = winrate;
-      this.scoreLead = scoreLead;
-    }
-  }
+  private record AnalysisRootInfo(int visits, double winrate, double scoreLead) {}
 
   private interface MainlineSelector {
     boolean shouldAnalyze(BoardHistoryNode node, int moveNum);

@@ -2,6 +2,7 @@ package featurecat.lizzie.gui;
 
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.GameInfo;
+import featurecat.lizzie.analysis.KataGoRules;
 import featurecat.lizzie.analysis.SyncDiagnosticsRecorder;
 import featurecat.lizzie.analysis.YikeSessionDiagnosticsSnapshot;
 import featurecat.lizzie.logging.EngineObservation;
@@ -1034,7 +1035,7 @@ public class OnlineDialog extends JDialog {
     BoardHistoryNode incomingNode = incoming.getStart();
     if (!Arrays.equals(SGFParser.resolveHistoryBoardSize(existing),
             SGFParser.resolveHistoryBoardSize(incoming))
-        || !Objects.equals(existingNode.getData().getProperty("RU"),
+        || !sameDeclaredRules(existingNode.getData().getProperty("RU"),
             incomingNode.getData().getProperty("RU"))
         || existing.getGameInfo().getHandicap() != incoming.getGameInfo().getHandicap()) {
       return 0;
@@ -1055,6 +1056,12 @@ public class OnlineDialog extends JDialog {
       incomingNode = incomingNode.next(true).orElse(null);
     }
     return preserved;
+  }
+
+  private static boolean sameDeclaredRules(String first, String second) {
+    if (Objects.equals(first, second)) return true;
+    var rules = KataGoRules.parse(first).filter(KataGoRules::hasRequiredFields);
+    return rules.isPresent() && rules.equals(KataGoRules.parse(second));
   }
 
   static int countMissingYikeCurveNodes(BoardHistoryList history) {
@@ -2076,11 +2083,7 @@ public class OnlineDialog extends JDialog {
           int num = f.line.optInt("AAA72");
           String comment = f.line.optString("AAA37");
           if (num > 0 && !Utils.isBlank(comment)) {
-            changes.add(SocketChange.annotation(record -> {
-              record.goToMoveNumber(num, false);
-              record.getData().comment += comment + "\n";
-              record.setHead(record.getEnd());
-            }));
+            changes.add(SocketChange.atMove(num, record -> record.getData().comment += comment + "\n"));
           }
         } else if (f.type == 8185) {
           JSONObject branch = f.line.optJSONObject("AAA79");
@@ -2111,6 +2114,10 @@ public class OnlineDialog extends JDialog {
   private interface SocketChange {
     /** False when this setup cannot represent a numbered main-line update. */
     boolean apply(BoardHistoryList tree);
+
+    static SocketChange atMove(int number, Consumer<BoardHistoryList> edit) {
+      return annotation(tree -> onlineMoveCursor(tree, number).ifPresent(edit));
+    }
 
     static SocketChange annotation(Consumer<BoardHistoryList> edit) {
       return tree -> {
@@ -2173,10 +2180,8 @@ public class OnlineDialog extends JDialog {
     int moveNumber = branch.optInt("AAA20") - 1;
     JSONArray moves = branch.optJSONArray("AAA106");
     if (moveNumber <= 0 || moves == null || moves.isEmpty()) return;
-    // The branch edits the shared tree, but the next packet starts at the live cursor.
-    BoardHistoryList history = live.shallowCopy();
-    history.goToMoveNumber(moveNumber, false);
-    if (history.getMoveNumber() != moveNumber) return;
+    BoardHistoryList history = onlineMoveCursor(live, moveNumber).orElse(null);
+    if (history == null) return;
     for (int i = 0; i < moves.length(); i++) {
       Stone color = history.getLastMoveColor() == Stone.WHITE ? Stone.BLACK : Stone.WHITE;
       int index = moves.getInt(i);
@@ -2184,6 +2189,22 @@ public class OnlineDialog extends JDialog {
       if (!history.appendVariationMove(coord[0], coord[1], color, i == 0)) break;
       if (i == 0) history.getData().comment += branch.optString("AAA283") + "\n";
     }
+  }
+
+  /** Resolve a feed annotation from the packet's main-line cursor without moving it. */
+  private static Optional<BoardHistoryList> onlineMoveCursor(BoardHistoryList tree, int number) {
+    BoardHistoryNode node = tree.getCurrentHistoryNode();
+    // A later setup node can repeat the preceding move number.
+    while (node.previous().isPresent() && node.previous().get().getData().moveNumber >= number) {
+      node = node.previous().get();
+    }
+    while (node != null && node.getData().moveNumber < number) {
+      node = node.next().orElse(null);
+    }
+    if (node == null || node.getData().moveNumber != number) return Optional.empty();
+    var cursor = tree.shallowCopy();
+    cursor.setHead(node);
+    return Optional.of(cursor);
   }
 
   private String decimalToFraction(double e) {
@@ -4085,8 +4106,9 @@ public class OnlineDialog extends JDialog {
     String content = data.optString("content");
     switch (data.optInt("type")) {
       case 1:
-        if (branchIds.computeIfAbsent(move, ignored -> new HashSet<>()).add(data.optInt("id"))) {
-          changes.add(SocketChange.annotation(record -> addBranch(record, move, content)));
+        if (move > 0 && !Utils.isBlank(content)
+            && branchIds.computeIfAbsent(move, ignored -> new HashSet<>()).add(data.optInt("id"))) {
+          changes.add(SocketChange.atMove(move, record -> addBranch(record, content)));
         }
         break;
       case 2:
@@ -4098,40 +4120,21 @@ public class OnlineDialog extends JDialog {
           return;
         }
         String comment = Utils.isBlank(member) ? content : member + "：" + content;
-        changes.add(SocketChange.annotation(record -> addComment(record, move, comment, add)));
+        if (!Utils.isBlank(comment)) {
+          changes.add(SocketChange.atMove(move, record ->
+              record.getData().comment = (add ? record.getData().comment : "") + comment + "\n"));
+        }
         break;
     }
   }
 
-  private static int addBranch(BoardHistoryList history, int move, String sgf) {
-    int subIndex = -1;
-    if (!Utils.isBlank(sgf)) {
-      if (move > 0) {
-        history.goToMoveNumber(move, false);
-        if (history.getCurrentHistoryNode().numberOfChildren() == 0) {
-          Stone color = history.getLastMoveColor() == Stone.WHITE ? Stone.BLACK : Stone.WHITE;
-          history.pass(color, false, true);
-          history.previous();
-        }
-        subIndex = SGFParser.parseBranch(history, sgf);
-        while (history.next(true).isPresent())
-          ;
-      }
+  private static void addBranch(BoardHistoryList history, String sgf) {
+    if (history.getCurrentHistoryNode().numberOfChildren() == 0) {
+      Stone color = history.getLastMoveColor() == Stone.WHITE ? Stone.BLACK : Stone.WHITE;
+      history.pass(color, false, true);
+      history.previous();
     }
-    return subIndex;
-  }
-
-  private static void addComment(BoardHistoryList history, int move, String comment, boolean add) {
-    if (!Utils.isBlank(comment)) {
-      history.goToMoveNumber(move, false);
-      if (add) {
-        history.getData().comment += comment + "\n";
-      } else {
-        history.getData().comment = comment + "\n";
-      }
-      while (history.next(true).isPresent())
-        ;
-    }
+    SGFParser.parseBranch(history, sgf);
   }
 
   private void move(JSONObject d) {

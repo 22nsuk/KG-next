@@ -188,6 +188,7 @@ public final class WholeGameAnalysisPlan {
   }
 
   static final class PositionFingerprint {
+    private final BoardData owner;
     private final long primaryAnalysisRevision;
     private final Stone[] stones;
     private final Zobrist zobrist;
@@ -199,6 +200,7 @@ public final class WholeGameAnalysisPlan {
     private final int[] lastMove;
 
     private PositionFingerprint(BoardData data) {
+      owner = data;
       primaryAnalysisRevision = data == null ? 0 : data.primaryAnalysisRevision();
       stones = data == null || data.stones == null ? null : data.stones.clone();
       zobrist = data == null || data.zobrist == null ? null : data.zobrist.clone();
@@ -218,7 +220,7 @@ public final class WholeGameAnalysisPlan {
     }
 
     boolean matches(BoardData data) {
-      if (data == null) {
+      if (data == null || data != owner) {
         return false;
       }
       return primaryAnalysisRevision == data.primaryAnalysisRevision()

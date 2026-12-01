@@ -506,6 +506,40 @@ class OnlineDialogYikeSessionStateTest {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void numberedSocketAnnotationsAttachToMovesAcrossTurnOnlyNodes(boolean socketIo) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      String sgf = "(;SZ[5];B[aa];W[bb];PL[B];B[cc])";
+      if (socketIo) {
+        invoke(dialog, "initData", JSONObject.class, new JSONObject().put("game_info",
+            new JSONObject().put("boardSize", 5).put("sgf", sgf)));
+        var comment = new JSONObject().put("type", 2).put("id", 1).put("handsCount", 1)
+            .put("extend", "{}").put("content", "move one");
+        var branch = new JSONObject().put("type", 1).put("id", 2).put("handsCount", 2)
+            .put("content", ";B[dd]C[alternative]");
+        invoke(dialog, "listenBack", JSONArray.class, new JSONArray().put(comment).put(branch));
+      } else {
+        Lizzie.board.setHistory(SGFParser.parseSgf(sgf, true));
+        setField(dialog, "history", SGFParser.parseSgf(sgf, true));
+        processPacket(dialog, 8005, new JSONObject().put("AAA72", 1).put("AAA37", "move one"));
+        var branch = new JSONObject().put("AAA20", 3).put("AAA283", "alternative")
+            .put("AAA106", new JSONArray().put(1024 + 3 * 32 + 3));
+        processPacket(dialog, 8185, new JSONObject().put("AAA79", branch));
+      }
+      var tree = Lizzie.board.getHistory();
+      var reopened = SGFParser.parseSgf(SGFParser.saveToString(false), true);
+      for (var record : List.of(tree, reopened)) {
+        var first = record.getStart().next().orElseThrow();
+        var second = first.next().orElseThrow();
+        assertEquals("move one", first.getData().comment.trim());
+        assertEquals("alternative", second.getVariation(1).orElseThrow().getData().comment.trim());
+        assertEquals(3, record.getMainEnd().getData().moveNumber);
+      }
+    }
+  }
+
   @Test
   void socketIoCommentsAndBranchesRebaseOnTheEditedSetup() throws Exception {
     try (var fixture = RulesLayerTestHarness.open()) {
@@ -1057,6 +1091,33 @@ class OnlineDialogYikeSessionStateTest {
   }
 
   @Test
+  void uniteEquivalentRulesKeepReviewAndAnalysisThroughSaveAndReopen() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "type", YikeUrlInfo.TYPE_UNITE_ROOM);
+      String initial = "(;SZ[5]RU[Japanese];B[aa];W[bb])";
+      publishYikeRecord(dialog, initial);
+      var existing = Lizzie.board.getHistory();
+      var fork = existing.getStart().next().orElseThrow();
+      fork.getData().setAuthoredComment("my review");
+      fork.getData().addProperty("TR", "cd");
+      fork.getData().setPlayoutsForce(300);
+      existing.setHead(fork);
+      SGFParser.parseBranch(existing, ";W[dd]C[alternative]");
+      publishYikeRecord(dialog, initial.replace("Japanese", "japanese"));
+      var published = Lizzie.board.getHistory();
+      var reopened = SGFParser.parseSgf(SGFParser.saveToString(false), true);
+      for (var tree : List.of(published, reopened)) {
+        var reviewed = tree.getStart().next().orElseThrow();
+        assertEquals("my review", reviewed.getData().comment);
+        assertEquals(List.of("cd"), reviewed.getData().getPropertyValues("TR"));
+        assertEquals("alternative", reviewed.getVariation(1).orElseThrow().getData().comment);
+      }
+      assertEquals(300, published.getStart().next().orElseThrow().getData().getPlayouts());
+    }
+  }
+
+  @Test
   void uniteBrowserResponsePublishesFinishWithUnchangedSgf() throws Exception {
     try (var fixture = RulesLayerTestHarness.open()) {
       var dialog = dialogForYikeUrl("");
@@ -1165,6 +1226,22 @@ class OnlineDialogYikeSessionStateTest {
     String payload = new JSONObject().put("result", new JSONObject().put("sgf", sgf)).toString();
     javax.swing.SwingUtilities.invokeAndWait(() -> dialog.parseSgf(payload, "", 0, false, false));
     javax.swing.SwingUtilities.invokeAndWait(() -> {});
+  }
+
+  @Test
+  void differentOrUnrecognizedRuleChangesInvalidateAnalysis() {
+    try (BoardSizeScope ignored = BoardSizeScope.open()) {
+      var existing = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
+      var incoming = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
+      append(existing.getStart(), moveData(0, 0, Stone.BLACK, false, 1, 65, 240));
+      append(incoming.getStart(), moveData(0, 0, Stone.BLACK, false, 1, 50, 0));
+      incoming.getStart().getData().setProperty("RU", "Chinese");
+      existing.getStart().getData().setProperty("RU", "Japanese");
+      assertEquals(0, OnlineDialog.preserveYikeMainlineAnalysis(existing, incoming));
+      incoming.getStart().getData().setProperty("RU", "unknown A");
+      existing.getStart().getData().setProperty("RU", "unknown B");
+      assertEquals(0, OnlineDialog.preserveYikeMainlineAnalysis(existing, incoming));
+    }
   }
 
   @Test
