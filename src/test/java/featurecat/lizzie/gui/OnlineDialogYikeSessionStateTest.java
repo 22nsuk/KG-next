@@ -1079,6 +1079,11 @@ class OnlineDialogYikeSessionStateTest {
     assertTrue(OnlineDialog.shouldAcceptYikeLiveFetchResult(false, true, 6, 6, 2, 2));
   }
 
+  private static void preserveYikeMainlineReview(BoardHistoryList existing, BoardHistoryList incoming) {
+    OnlineDialog.preserveYikeReview(existing, incoming, false,
+        existing.transferRulesToOnlineReplacement(incoming));
+  }
+
   @Test
   void yikeMainlineReplacementPreservesExistingAnalysisPayload() {
     try (BoardSizeScope ignored = BoardSizeScope.open()) {
@@ -1096,9 +1101,8 @@ class OnlineDialogYikeSessionStateTest {
           append(incoming.getStart(), moveData(0, 0, Stone.BLACK, false, 1, 50.0, 0));
       incomingMove.getData().comment = "fresh yike comment";
 
-      int preserved = OnlineDialog.preserveYikeMainlineAnalysis(existing, incoming);
+      preserveYikeMainlineReview(existing, incoming);
 
-      assertEquals(1, preserved);
       assertEquals(240, incomingMove.getData().getPlayouts());
       assertEquals(64.5, incomingMove.getData().winrate, 0.001);
       assertEquals(2.75, incomingMove.getData().scoreMean, 0.001);
@@ -1506,7 +1510,52 @@ class OnlineDialogYikeSessionStateTest {
       assertEquals(keepRules ? Stone.EMPTY : Stone.BLACK, published.getData().stones[Board.getIndex(0, 0)]);
       assertEquals(keepRules ? 120 : 0, published.getStart().next().orElseThrow().getData().getPlayouts());
       if (keepRules) assertSame(manual, published.captureSessionRules());
-      else assertEquals(BoardHistoryList.SessionRulesSource.NONE, published.captureSessionRules().source());
+      else assertEquals(KataGoRules.parse(declaration), published.captureSessionRules().parsedRules());
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {YikeUrlInfo.TYPE_NEW_LIVE_ROOM, YikeUrlInfo.TYPE_UNITE_ROOM})
+  void fullRefreshConfirmsDeclaredRulesBeforeRestoringPlay(int roomType) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(); var toolbar = fixture.installIdleToolbar()) {
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "type", roomType);
+      var engine = new Leelaz("");
+      engine.started = true;
+      engine.isLoaded = true;
+      engine.isKatago = true;
+      var advertise = Leelaz.class.getDeclaredMethod("advertiseCommandsForTest", List.class);
+      advertise.setAccessible(true);
+      advertise.invoke(engine, List.of("kata-set-rules", "kata-get-rules", "kata-analyze"));
+      Lizzie.setPrimaryEngine(engine);
+      EngineManager.isEmpty = false;
+      var observed = new java.util.concurrent.atomic.AtomicReference<>(KataGoRules.parse("Chinese").orElseThrow());
+      try (var transport = ExactSnapshotRestoreProtocolFixture.installAsync(engine, command -> {
+        if (command.startsWith("kata-set-rules ")) {
+          observed.set(KataGoRules.parse(command.substring("kata-set-rules ".length())).orElseThrow());
+        }
+        if (command.equals("kata-get-rules")) {
+          return ExactSnapshotRestoreProtocolFixture.Response.success(observed.get().toGtpArgument());
+        }
+        return ExactSnapshotRestoreProtocolFixture.Response.success();
+      })) {
+        for (String declaration : List.of("Japanese", "New Zealand")) {
+          int before = transport.commands().size();
+          publishYikeRecord(dialog, "(;SZ[5]RU[" + declaration + "];B[aa])");
+          var target = Lizzie.board.getHistory().captureSessionRules();
+          assertEquals(KataGoRules.parse(declaration), target.parsedRules());
+          long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4);
+          while (Lizzie.board.isEngineAlignmentPending() && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+          }
+          assertFalse(Lizzie.board.isEngineAlignmentPending(), () -> transport.commands().toString());
+          assertEquals(target.parsedRules().orElseThrow(), observed.get());
+          var commands = transport.commands();
+          var refresh = commands.subList(before, commands.size());
+          assertTrue(refresh.contains("kata-get-rules"), refresh::toString);
+          assertTrue(refresh.indexOf("play B A5") > refresh.indexOf("kata-get-rules"), refresh::toString);
+        }
+      }
     }
   }
 
@@ -1530,7 +1579,14 @@ class OnlineDialogYikeSessionStateTest {
       analyzed.engineName = "Local";
       analyzed.winrate = 53;
       analyzed.setPlayoutsForce(120);
+      analyzed.engineName2 = "Mirror";
+      analyzed.winrate2 = 49;
+      analyzed.setPlayouts2(900);
       String remote = "LZ[Server 55 800]LZ2[Second 45 700]";
+      receiveScoredRecord(dialog, feed, sgf + remote + ")");
+      var updated = Lizzie.board.getHistory().getMainEnd().getData();
+      assertEquals(compatible ? 800 : 120, updated.getPlayouts(), "analysis-only refresh");
+      assertEquals(900, updated.getPlayouts2(), "keep the deeper local secondary analysis");
       receiveScoredRecord(dialog, feed, sgf + remote + ";W[bb]C[note]TR[cc]" + remote + ")");
 
       var published = Lizzie.board.getHistory();
@@ -1540,7 +1596,7 @@ class OnlineDialogYikeSessionStateTest {
         assertEquals("Japanese", history.getStart().getData().getProperty("RU"));
         var first = history.getStart().next().orElseThrow().getData();
         assertEquals(compatible ? 800 : 120, first.getPlayouts());
-        assertEquals(compatible ? 700 : 0, first.getPlayouts2());
+        assertEquals(900, first.getPlayouts2());
         var appended = history.getMainEnd().getData();
         assertEquals(compatible ? 800 : 0, appended.getPlayouts());
         assertEquals(compatible ? 700 : 0, appended.getPlayouts2());
@@ -1571,6 +1627,26 @@ class OnlineDialogYikeSessionStateTest {
       assertEquals(2, tree.getGameInfo().getHandicap());
       assertEquals(compatible ? 80 : 0, tree.getMainEnd().getData().getPlayouts());
       assertEquals(compatible ? 70 : 0, tree.getMainEnd().getData().getPlayouts2());
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"HA[2],,2,80", "'',2,2,80", "HA[2],0,0,0"})
+  void oldRoomPublishesFeedHandicapWithCompatibleAnalysis(String declared, Integer envelope,
+      int expectedHandicap, int visits) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "type", YikeUrlInfo.TYPE_OLD_LIVE_ROOM);
+      var game = new JSONObject().put("sgf", "(;SZ[5]" + declared + ";W[aa]LZ[Server 55 80])");
+      if (envelope != null) game.put("handicap", envelope);
+      String payload = new JSONObject().put("result", game).toString();
+      javax.swing.SwingUtilities.invokeAndWait(() -> dialog.parseSgf(payload, "", 0, false, true));
+      var published = Lizzie.board.getHistory();
+      assertTrue(SGFParser.loadFromStringforedit(SGFParser.saveToString(false)));
+      for (var history : List.of(published, Lizzie.board.getHistory())) {
+        assertEquals(expectedHandicap, history.getGameInfo().getHandicap());
+        assertEquals(visits, history.getMainEnd().getData().getPlayouts());
+      }
     }
   }
 
@@ -1819,13 +1895,15 @@ class OnlineDialogYikeSessionStateTest {
       var existing = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
       var incoming = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
       append(existing.getStart(), moveData(0, 0, Stone.BLACK, false, 1, 65, 240));
-      append(incoming.getStart(), moveData(0, 0, Stone.BLACK, false, 1, 50, 0));
+      var received = append(incoming.getStart(), moveData(0, 0, Stone.BLACK, false, 1, 50, 0));
       incoming.getStart().getData().setProperty("RU", "Chinese");
       existing.getStart().getData().setProperty("RU", "Japanese");
-      assertEquals(0, OnlineDialog.preserveYikeMainlineAnalysis(existing, incoming));
+      preserveYikeMainlineReview(existing, incoming);
+      assertEquals(0, received.getData().getPlayouts());
       incoming.getStart().getData().setProperty("RU", "unknown A");
       existing.getStart().getData().setProperty("RU", "unknown B");
-      assertEquals(0, OnlineDialog.preserveYikeMainlineAnalysis(existing, incoming));
+      preserveYikeMainlineReview(existing, incoming);
+      assertEquals(0, received.getData().getPlayouts());
     }
   }
 
@@ -1838,7 +1916,7 @@ class OnlineDialogYikeSessionStateTest {
       var corrected = append(incoming.getStart(), analyzed.getData().clone());
       corrected.getData().blackCaptures++;
       corrected.getData().setPlayoutsForce(0);
-      assertEquals(0, OnlineDialog.preserveYikeMainlineAnalysis(existing, incoming));
+      preserveYikeMainlineReview(existing, incoming);
       assertEquals(0, corrected.getData().getPlayouts());
     }
   }
@@ -1854,9 +1932,8 @@ class OnlineDialogYikeSessionStateTest {
           append(incoming.getStart(), moveData(0, 0, Stone.BLACK, false, 1, 50.0, 0));
       BoardHistoryNode second = append(first, moveData(1, 0, Stone.WHITE, true, 2, 50.0, 0));
 
-      int preserved = OnlineDialog.preserveYikeMainlineAnalysis(existing, incoming);
+      preserveYikeMainlineReview(existing, incoming);
 
-      assertEquals(1, preserved);
       assertEquals(180, first.getData().getPlayouts());
       assertEquals(0, second.getData().getPlayouts());
       assertEquals(1, OnlineDialog.countMissingYikeCurveNodes(incoming));

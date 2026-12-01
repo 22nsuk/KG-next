@@ -21,6 +21,10 @@ public class BoardData implements Cloneable {
   private Boolean secondaryAnalysisBlackToPlay;
 
   public synchronized boolean analysisBlackToPlay(boolean secondary) {
+    return storedAnalysisTurn(secondary);
+  }
+
+  private boolean storedAnalysisTurn(boolean secondary) {
     Boolean turn = secondary ? secondaryAnalysisBlackToPlay : primaryAnalysisBlackToPlay;
     return turn == null ? blackToPlay : turn;
   }
@@ -1291,10 +1295,52 @@ public class BoardData implements Cloneable {
   }
 
   public void sync(BoardData data) {
+    syncOnlineMetadataFrom(data, data.properties);
+    copyAnalysisStateFrom(data, false);
+  }
+
+  void syncOnlineMetadataFrom(BoardData data, Map<String, List<String>> incomingProperties) {
     copyCoreStateFrom(data);
-    copyAnalysisStateFrom(data, true);
+    copyCommentFrom(data);
     onlineReviewBase = data.onlineReviewBase;
-    this.properties = copyProperties(data.properties);
+    this.properties = copyProperties(incomingProperties);
+  }
+
+  List<String> mergedAnalysisProperty(BoardData from, boolean primary, boolean secondary) {
+    if (!properties.containsKey("KGP") && !from.properties.containsKey("KGP")) return null;
+    boolean keepPrimary = !primary && hasPrimaryAnalysisPayload() && !sameImportedPayload(from, false);
+    boolean keepSecondary = !secondary && hasSecondaryAnalysisPayload() && !sameImportedPayload(from, true);
+    if (!keepPrimary && !keepSecondary) return from.properties.get("KGP");
+    // Opaque metadata can follow one complete payload set. Known per-slot provenance is saved
+    // from the selected slots themselves, including when the two sources are mixed.
+    return primary || secondary ? null : properties.get("KGP");
+  }
+
+  private boolean sameImportedPayload(BoardData other, boolean secondary) {
+    String digest = importedAnalysisDigest(secondary);
+    return digest != null && digest.equals(other.importedAnalysisDigest(secondary));
+  }
+
+  boolean shouldAdoptOnlineAnalysis(BoardData from, boolean secondary, boolean incomingRecord) {
+    if (!(secondary ? from.hasSecondaryAnalysisPayload() : from.hasPrimaryAnalysisPayload())) return false;
+    if (!(secondary ? hasSecondaryAnalysisPayload() : hasPrimaryAnalysisPayload())) return true;
+    int visits = secondary ? playouts2 : playouts;
+    int incomingVisits = secondary ? from.playouts2 : from.playouts;
+    if (visits != incomingVisits) return incomingVisits > visits;
+    // A feed may correct an LZ without changing its visit count. A matching digest also lets
+    // reparsed, identical polls leave live work and its run token alone.
+    String digest = importedAnalysisDigest(secondary);
+    String incomingDigest = from.importedAnalysisDigest(secondary);
+    if (!incomingRecord || digest == null || incomingDigest == null) return false;
+    if (!digest.equals(incomingDigest)) return true;
+    return !Objects.equals(getProperty("KGP"), from.getProperty("KGP"))
+        && (secondary
+            ? isChanged2 != from.isChanged2
+                || !Objects.equals(secondaryAnalysisProvenance, from.secondaryAnalysisProvenance)
+                || !Objects.equals(secondaryOwnershipProvenance, from.secondaryOwnershipProvenance)
+            : isChanged != from.isChanged
+                || !Objects.equals(primaryAnalysisProvenance, from.primaryAnalysisProvenance)
+                || !Objects.equals(primaryOwnershipProvenance, from.primaryOwnershipProvenance));
   }
 
   public void copyAnalysisPayloadFrom(BoardData data) {
@@ -1763,61 +1809,70 @@ public class BoardData implements Cloneable {
   }
 
   private void copyAnalysisStateFrom(BoardData data, boolean includeComment, boolean forSave) {
-    this.primaryAnalysisBlackToPlay = data.analysisBlackToPlay(false);
-    this.secondaryAnalysisBlackToPlay = data.analysisBlackToPlay(true);
-    this.winrate = data.winrate;
-    this.winrate2 = data.winrate2;
-    this.playouts = data.playouts;
-    this.playouts2 = data.playouts2;
-    this.rootVisits = data.rootVisits;
-    this.rootVisits2 = data.rootVisits2;
-    // Copies preserve saved analysis, not permission to refresh it from a live stream.
-    this.analysisSource = null;
-    this.analysisSource2 = null;
-    this.primaryAnalysisRun = null;
-    this.primaryAnalysisProvenance = data.primaryAnalysisProvenance;
-    this.primaryOwnershipProvenance = data.primaryOwnershipProvenance;
-    this.secondaryAnalysisProvenance = data.secondaryAnalysisProvenance;
-    this.secondaryOwnershipProvenance = data.secondaryOwnershipProvenance;
-    this.importedPrimaryAnalysis = data.importedPrimaryAnalysis;
-    this.importedSecondaryAnalysis = data.importedSecondaryAnalysis;
+    copyPrimaryAnalysisFrom(data, forSave);
+    copySecondaryAnalysisFrom(data, forSave);
     if (data.properties.containsKey("KGP")) {
       List<String> provenance = data.properties.get("KGP");
       properties.put("KGP", provenance == null ? null : List.copyOf(provenance));
     } else properties.remove("KGP");
+    if (includeComment) copyCommentFrom(data);
+  }
+
+  private void copyCommentFrom(BoardData data) {
+    this.comment = data.comment;
+    this.hasGeneratedComment = data.hasGeneratedComment;
+    this.lastGeneratedComment = data.lastGeneratedComment;
+    this.commentBeforeGeneration = data.commentBeforeGeneration;
+  }
+
+  void copyPrimaryAnalysisFrom(BoardData data, boolean forSave) {
+    this.primaryAnalysisBlackToPlay = data.storedAnalysisTurn(false);
+    this.winrate = data.winrate;
+    this.playouts = data.playouts;
+    this.rootVisits = data.rootVisits;
+    this.analysisSource = null;
+    this.primaryAnalysisRun = null;
+    this.primaryAnalysisProvenance = data.primaryAnalysisProvenance;
+    this.primaryOwnershipProvenance = data.primaryOwnershipProvenance;
+    this.importedPrimaryAnalysis = data.importedPrimaryAnalysis;
     this.scoreMean = data.scoreMean;
-    this.scoreMean2 = data.scoreMean2;
     this.scoreStdev = data.scoreStdev;
-    this.scoreStdev2 = data.scoreStdev2;
     this.bestMoves = copyMoveDataList(data.bestMoves);
     this.bestMovesOutOfRange = forSave ? List.of() : copyMoveDataList(data.bestMovesOutOfRange);
-    this.bestMoves2 = copyMoveDataList(data.bestMoves2);
-    this.bestMoves2OutOfRange = forSave ? List.of() : copyMoveDataList(data.bestMoves2OutOfRange);
     this.isChanged = data.isChanged;
-    this.isChanged2 = data.isChanged2;
-    if (includeComment) {
-      this.comment = data.comment;
-      this.hasGeneratedComment = data.hasGeneratedComment;
-      this.lastGeneratedComment = data.lastGeneratedComment;
-      this.commentBeforeGeneration = data.commentBeforeGeneration;
-    }
     this.engineName = data.engineName;
-    this.engineName2 = data.engineName2;
     this.isSaiData = data.isSaiData;
-    this.isSaiData2 = data.isSaiData2;
     this.scoreMeanIsBlackPerspective = data.scoreMeanIsBlackPerspective;
-    this.scoreMeanIsBlackPerspective2 = data.scoreMeanIsBlackPerspective2;
     this.isKataData = data.isKataData;
-    this.isKataData2 = data.isKataData2;
     this.analysisHeaderSlots = data.analysisHeaderSlots;
-    this.analysisHeaderSlots2 = data.analysisHeaderSlots2;
     this.pda = data.pda;
-    this.pda2 = data.pda2;
     this.komi = data.komi;
     this.estimateArray = copyOwnership(data.estimateArray, forSave);
-    this.estimateArray2 = copyOwnership(data.estimateArray2, forSave);
     this.playoutsChanged = data.playoutsChanged;
     this.lastMoveMatchCandidteNo = data.lastMoveMatchCandidteNo;
+  }
+
+  void copySecondaryAnalysisFrom(BoardData data, boolean forSave) {
+    this.secondaryAnalysisBlackToPlay = data.storedAnalysisTurn(true);
+    this.winrate2 = data.winrate2;
+    this.playouts2 = data.playouts2;
+    this.rootVisits2 = data.rootVisits2;
+    this.analysisSource2 = null;
+    this.secondaryAnalysisProvenance = data.secondaryAnalysisProvenance;
+    this.secondaryOwnershipProvenance = data.secondaryOwnershipProvenance;
+    this.importedSecondaryAnalysis = data.importedSecondaryAnalysis;
+    this.scoreMean2 = data.scoreMean2;
+    this.scoreStdev2 = data.scoreStdev2;
+    this.bestMoves2 = copyMoveDataList(data.bestMoves2);
+    this.bestMoves2OutOfRange = forSave ? List.of() : copyMoveDataList(data.bestMoves2OutOfRange);
+    this.isChanged2 = data.isChanged2;
+    this.engineName2 = data.engineName2;
+    this.isSaiData2 = data.isSaiData2;
+    this.scoreMeanIsBlackPerspective2 = data.scoreMeanIsBlackPerspective2;
+    this.isKataData2 = data.isKataData2;
+    this.analysisHeaderSlots2 = data.analysisHeaderSlots2;
+    this.pda2 = data.pda2;
+    this.estimateArray2 = copyOwnership(data.estimateArray2, forSave);
   }
 
   private static Optional<int[]> copyLastMove(Optional<int[]> move) {

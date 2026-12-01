@@ -1495,12 +1495,21 @@ public class BoardHistoryList {
   }
 
   int sync(BoardHistoryList newList, boolean scoringChanged) {
+    return sync(newList, scoringChanged, false);
+  }
+
+  /** Rebase this private socket record while the desktop engine can still update the source. */
+  public void rebaseFromLiveHistory(BoardHistoryList current) {
+    sync(current, false, true);
+  }
+
+  private int sync(BoardHistoryList newList, boolean scoringChanged, boolean liveSource) {
     var root = getStart();
     var incomingRoot = newList.getStart();
     var cursor = head.onlineCursor();
     String declaration = incomingRoot.getData().getProperty("RU");
     boolean rulesChanged = !sameDeclaredRules(root.getData().getProperty("RU"), declaration);
-    int diff = root.syncSubtree(incomingRoot, rulesChanged || scoringChanged);
+    int diff = root.syncSubtree(incomingRoot, rulesChanged || scoringChanged, liveSource);
     if (rulesChanged) publishExternalRules(declaration);
     if (diff >= 0) head = cursor.resolve(root);
     return diff;

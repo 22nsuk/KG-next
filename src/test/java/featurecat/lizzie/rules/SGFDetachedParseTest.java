@@ -182,6 +182,76 @@ class SGFDetachedParseTest {
   }
 
   @Test
+  void lateOnlineAnalysisUpdatesTheSameMoveOnceAndSurvivesSave() throws Exception {
+    try (var harness = RulesLayerTestHarness.open()) {
+      String move = "(;SZ[5];B[aa]C[book move]";
+      String secondary = "LZ2[Local 51 160 1 2 0 rootVisits=160]";
+      String primary = "LZ[Server 45 12 2.5 1.2 0 rootVisits=12 wrn=0.25\n"
+          + "move C3 visits 12 winrate 5500 pv C3 D4]";
+      var current = SGFParser.parseOnlineSgf(move + secondary + ")", true, null, null).history();
+      harness.board().setHistory(current);
+      var local = current.getEnd().getData();
+      var secondaryMoves = local.bestMoves2;
+      String update = move + primary + "LZ2[Other 50 8])";
+      var incoming = SGFParser.parseOnlineSgf(update, true, null, null).history();
+
+      assertEquals(1, current.sync(incoming));
+      assertSame(local, current.getEnd().getData());
+      assertSame(secondaryMoves, local.bestMoves2);
+      assertEquals("book move", local.authoredComment());
+      assertEquals(-1, current.sync(SGFParser.parseOnlineSgf(update, true, null, null).history()));
+
+      var reopened = SGFParser.parseSgf(SGFParser.saveToString(false), true).getEnd().getData();
+      for (var data : List.of(local, reopened)) {
+        assertEquals(12, data.rootVisits);
+        assertEquals("Server", data.engineName);
+        assertEquals(0.25, data.primaryAnalysisProvenance().wrn());
+        assertEquals("C3", data.bestMoves.get(0).coordinate);
+        assertEquals(160, data.rootVisits2);
+        assertEquals("Local", data.engineName2);
+      }
+    }
+  }
+
+  @Test
+  void equalVisitFeedCorrectionUpdatesItsSlotWithoutReplacingDeeperLocalAnalysis() throws Exception {
+    try (var harness = RulesLayerTestHarness.open()) {
+      String game = "(;SZ[5];B[aa]LZ[Feed 57 40]LZ2[Second 45 %d\n"
+          + "move %s visits 20 winrate 5500 pv %s]%s)";
+      var current = SGFParser.parseSgf(game.formatted(20, "B2", "B2", ""), true, OPTIONS);
+      var node = current.getEnd();
+      var data = node.getData();
+      data.setPlayoutsForce(200);
+      data.engineName = "Desktop";
+      node.nodeInfo.analyzed = true;
+      var incoming = SGFParser.parseSgf(game.formatted(20, "C3", "C3", "TR[cc]"), true, OPTIONS);
+      assertEquals(1, current.sync(incoming));
+      assertEquals("cc", data.getProperty("TR"));
+      assertEquals("C3", data.bestMoves2.get(0).coordinate);
+      assertEquals(200, data.getPlayouts());
+      assertEquals("Desktop", data.engineName);
+      assertTrue(node.nodeInfo.analyzed);
+      assertEquals(-1, current.sync(incoming));
+    }
+  }
+
+  @Test
+  void strongerOnlineSlotRetainsItsOpaqueMetadataAcrossAnnotationUpdates() throws Exception {
+    try (var harness = RulesLayerTestHarness.open()) {
+      String game = "(;SZ[5];B[aa]LZ[%s 55 %d]KGP[%s]C[%s])";
+      var current = SGFParser.parseSgf(game.formatted("Local", 90, "opaque local", "first"), true, OPTIONS);
+      var incoming = SGFParser.parseSgf(game.formatted("Server", 5, "opaque feed", "second"), true, OPTIONS);
+      harness.board().setHistory(current);
+      assertEquals(1, current.sync(incoming));
+      assertEquals("second", current.getEnd().getData().authoredComment());
+      assertEquals(-1, current.sync(incoming));
+      var saved = SGFParser.parseSgf(SGFParser.saveToString(false), true).getEnd().getData();
+      assertEquals(90, saved.getPlayouts());
+      assertEquals("opaque local", saved.getProperty("KGP"));
+    }
+  }
+
+  @Test
   void independentlyParsedHistoriesRetainKoAfterOnlineStyleSync() throws Exception {
     try (var harness = RulesLayerTestHarness.open(19)) {
       String setup = "(;SZ[5:7]AB[ab][ba][bc]AW[bb][ca][cc][db];B[cb]";

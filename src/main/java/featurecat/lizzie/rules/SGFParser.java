@@ -307,10 +307,11 @@ public class SGFParser {
     if (history == null || history.getStart() == null || history.getStart().getData() == null) {
       throw new IllegalStateException("Cannot adopt rules without a parsed SGF history");
     }
-    Map<String, List<String>> properties = history.getStart().getData().getProperties();
-    String rawRules =
-        properties.containsKey("RU") ? history.getStart().getData().getProperty("RU") : null;
-    return history.publishExternalRules(rawRules);
+    return adoptExternalRules(history);
+  }
+
+  private static BoardHistoryList.SessionRulesTarget adoptExternalRules(BoardHistoryList history) {
+    return history.publishExternalRules(history.getStart().getData().getProperty("RU"));
   }
 
   private static boolean isSetupOrHandicapGame(BoardHistoryList history) {
@@ -4075,6 +4076,9 @@ public class SGFParser {
     if (envelopeKomi != null) serverScoring.setKomiNoMenu(envelopeKomi);
     if (envelopeHandicap != null) serverScoring.setHandicap(envelopeHandicap);
     var history = buildHistory(document, first, ParseOptions.capture(), serverScoring);
+    adoptExternalRules(history);
+    // The feed can correct HA without rewriting the SGF or its embedded evaluations.
+    if (envelopeHandicap != null) history.getGameInfo().setHandicap(envelopeHandicap);
     return new OnlineSgf(history, serverScoring.getKomi(), serverScoring.getHandicap());
   }
 

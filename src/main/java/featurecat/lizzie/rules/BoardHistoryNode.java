@@ -7,7 +7,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -439,12 +441,47 @@ public class BoardHistoryNode {
     copyAnalysisMarkersFrom(source);
   }
 
+  /** Overlay a desktop review onto an unpublished feed node at the same engine position. */
+  public void preserveStrongerAnalysisFrom(BoardHistoryNode local) {
+    synchronized (local.data) {
+      boolean primary = data.shouldAdoptOnlineAnalysis(local.data, false, false);
+      boolean secondary = data.shouldAdoptOnlineAnalysis(local.data, true, false);
+      if (!primary && !secondary) return;
+      setAnalysisProperty(data.getProperties(), data.mergedAnalysisProperty(local.data, primary, secondary));
+      copySelectedAnalysisFrom(local, primary, secondary);
+    }
+  }
+
+  private static void setAnalysisProperty(Map<String, List<String>> properties, List<String> values) {
+    if (values == null) properties.remove("KGP");
+    else properties.put("KGP", List.copyOf(values));
+  }
+
+  private void copySelectedAnalysisFrom(BoardHistoryNode source, boolean primary, boolean secondary) {
+    if (primary) {
+      data.copyPrimaryAnalysisFrom(source.data, false);
+      copyPrimaryAnalysisMarkersFrom(source);
+    }
+    if (secondary) {
+      data.copySecondaryAnalysisFrom(source.data, false);
+      copySecondaryAnalysisMarkersFrom(source);
+    }
+  }
+
   private void copyAnalysisMarkersFrom(BoardHistoryNode source) {
+    copyPrimaryAnalysisMarkersFrom(source);
+    copySecondaryAnalysisMarkersFrom(source);
+  }
+
+  private void copyPrimaryAnalysisMarkersFrom(BoardHistoryNode source) {
     analyzed = source.analyzed;
     diffAnalyzed = source.diffAnalyzed;
     isBest = source.isBest;
     nodeInfo = copyNodeInfo(source.nodeInfo);
     nodeInfoMain = copyNodeInfo(source.nodeInfoMain);
+  }
+
+  private void copySecondaryAnalysisMarkersFrom(BoardHistoryNode source) {
     nodeInfo2 = copyNodeInfo(source.nodeInfo2);
     nodeInfoMain2 = copyNodeInfo(source.nodeInfoMain2);
   }
@@ -1012,7 +1049,7 @@ public class BoardHistoryNode {
   private record SyncPair(BoardHistoryNode target, BoardHistoryNode source, boolean parentPositionChanged) {}
 
   public void sync(BoardHistoryNode source) {
-    if (source != null) syncSubtree(source, false);
+    if (source != null) syncSubtree(source, false, false);
   }
 
   public boolean matchesOnlineRecord(BoardHistoryNode other) {
@@ -1040,7 +1077,7 @@ public class BoardHistoryNode {
       var edited = pair.edited();
       var confirmed = pair.server();
       if (!edited.sameEnginePosition(confirmed)) {
-        edited.syncSubtree(confirmed, false);
+        edited.syncSubtree(confirmed, false, false);
         continue;
       }
       if (confirmed.variations.isEmpty()) {
@@ -1069,22 +1106,22 @@ public class BoardHistoryNode {
     }
   }
 
-  int syncSubtree(BoardHistoryNode source, boolean scoringChanged) {
+  int syncSubtree(BoardHistoryNode source, boolean scoringChanged, boolean liveSource) {
     var pending = new ArrayDeque<SyncPair>();
     // A scoring correction changes the evaluation context of every descendant, even at equal stones.
     pending.add(new SyncPair(this, source, scoringChanged));
-    return syncPending(pending);
+    return syncPending(pending, liveSource);
   }
 
   public void syncVariations(BoardHistoryNode source) {
     if (source == null) return;
     var pending = new ArrayDeque<SyncPair>();
     enqueueVariations(source, pending, false);
-    syncPending(pending);
+    syncPending(pending, false);
   }
 
   // Detect and apply each change on the same visit so callers can act on descendant changes.
-  private static int syncPending(ArrayDeque<SyncPair> pending) {
+  private static int syncPending(ArrayDeque<SyncPair> pending, boolean liveSource) {
     int firstChangedMove = -1;
     while (!pending.isEmpty()) {
       SyncPair pair = pending.removeFirst();
@@ -1092,7 +1129,7 @@ public class BoardHistoryNode {
       BoardHistoryNode source = pair.source();
       // A corrected sequence can transpose to the same stones with different ko history.
       boolean positionChanged = pair.parentPositionChanged() || !target.sameEnginePosition(source);
-      if (target.syncNode(source, positionChanged)) {
+      if (target.syncNode(source, positionChanged, liveSource)) {
         int move = source.data.moveNumber;
         if (firstChangedMove < 0 || move < firstChangedMove) firstChangedMove = move;
       }
@@ -1112,32 +1149,50 @@ public class BoardHistoryNode {
         && hasSetupEdits() == source.hasSetupEdits();
   }
 
-  private boolean syncNode(BoardHistoryNode source, boolean positionChanged) {
-    if (!positionChanged && matchesMetadata(source)) {
-      if (data.hasSameReplayMetadata(source.data)) return false;
-      // Display numbers and the policy for a future replay do not replace local position analysis.
-      data.copyReplayMetadataFrom(source.data);
-    } else {
+  private boolean syncNode(BoardHistoryNode source, boolean positionChanged, boolean liveSource) {
+    if (positionChanged) {
       extraStones = cloneExtraStones(source.extraStones);
       hasRemovedStone = source.hasRemovedStone;
-      if (positionChanged) {
-        copyAnalysisMarkersFrom(source);
-        data = source.data.clone();
-      } else data.sync(source.data);
-      if (data.getPlayouts() > 0 && !data.isSnapshotNode()) {
-        data.setGeneratedComment(() -> SGFParser.formatComment(this));
+      copyAnalysisMarkersFrom(source);
+      data = source.data.clone();
+    } else {
+      // The other record is detached. Lock the live payload for both comparison and publication.
+      synchronized (liveSource ? source.data : data) {
+        boolean primary = data.shouldAdoptOnlineAnalysis(source.data, false, true);
+        boolean secondary = data.shouldAdoptOnlineAnalysis(source.data, true, true);
+        var props = source.data.getProperties();
+        var analysisProperty = data.mergedAnalysisProperty(source.data, primary, secondary);
+        if (!Objects.equals(analysisProperty, props.get("KGP"))) {
+          props = new LinkedHashMap<>(props);
+          setAnalysisProperty(props, analysisProperty);
+        }
+        boolean metadataChanged = !matchesMetadata(source, props);
+        copySelectedAnalysisFrom(source, primary, secondary);
+        if (metadataChanged) {
+          extraStones = cloneExtraStones(source.extraStones);
+          hasRemovedStone = source.hasRemovedStone;
+          data.syncOnlineMetadataFrom(source.data, props);
+        } else if (!data.hasSameReplayMetadata(source.data)) {
+          data.copyReplayMetadataFrom(source.data);
+          if (!primary && !secondary) return true;
+        } else if (!primary && !secondary) return false;
       }
+    }
+    if (data.getPlayouts() > 0 && !data.isSnapshotNode()) {
+      data.setGeneratedComment(() -> SGFParser.formatComment(this));
     }
     return true;
   }
 
   public boolean compare(BoardHistoryNode node) {
     return data.moveNumber == node.data.moveNumber && matchesNodePosition(data, node.data)
-        && matchesMetadata(node) && data.hasSameReplayMetadata(node.data);
+        && matchesMetadata(node, node.data.getProperties()) && data.hasSameReplayMetadata(node.data);
   }
 
-  private boolean matchesMetadata(BoardHistoryNode node) {
-    return Objects.equals(data.comment, node.data.comment) && hasEquivalentMetadata(node)
+  private boolean matchesMetadata(BoardHistoryNode node, Map<String, List<String>> properties) {
+    return Objects.equals(data.authoredComment(), node.data.authoredComment())
+        && hasSameSnapshotMetadataSignature(data, hasRemovedStone, extraStones,
+            properties, node.hasRemovedStone, node.extraStones)
         && numberOfChildren() == node.numberOfChildren();
   }
 
@@ -1374,7 +1429,7 @@ public class BoardHistoryNode {
       return existing.playedWithoutCaptures == candidate.playedWithoutCaptures;
     }
     return hasSameSnapshotMetadataSignature(
-        existing, child.hasRemovedStone, child.extraStones, candidate, false, null);
+        existing, child.hasRemovedStone, child.extraStones, candidate.getProperties(), false, null);
   }
 
   private void alignParentTurnStateWithFirstActionChild(BoardData childData) {
@@ -1446,20 +1501,15 @@ public class BoardHistoryNode {
     }
   }
 
-  private boolean hasEquivalentMetadata(BoardHistoryNode node) {
-    return hasSameSnapshotMetadataSignature(
-        data, hasRemovedStone, extraStones, node.data, node.hasRemovedStone, node.extraStones);
-  }
-
   private static boolean hasSameSnapshotMetadataSignature(
       BoardData leftData,
       boolean leftHasRemovedStone,
       ArrayList<ExtraStones> leftExtraStones,
-      BoardData rightData,
+      Map<String, List<String>> rightProperties,
       boolean rightHasRemovedStone,
       ArrayList<ExtraStones> rightExtraStones) {
     return leftHasRemovedStone == rightHasRemovedStone
-        && Objects.equals(leftData.getProperties(), rightData.getProperties())
+        && Objects.equals(leftData.getProperties(), rightProperties)
         && sameExtraStones(leftExtraStones, rightExtraStones);
   }
 
