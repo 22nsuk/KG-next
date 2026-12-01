@@ -174,8 +174,9 @@ class OnlineDialogYikeSessionStateTest {
     }
   }
 
-  @Test
-  void desktopCorrectionCannotBeConfirmedByThePreviousPosition() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void desktopCorrectionCannotBeConfirmedByThePreviousPosition(boolean fullRefresh) throws Exception {
     try (var fixture = RulesLayerTestHarness.open()) {
       var board = Lizzie.board;
       String game = "(;SZ[5];B[aa];W[bb])";
@@ -214,9 +215,13 @@ class OnlineDialogYikeSessionStateTest {
       long pendingRevision = board.getContextRevision();
       processPacket(dialog, 8005, new JSONObject().put("AAA72", 2).put("AAA37", "comment"));
       assertEquals(pendingRevision, board.getContextRevision());
-      processPacket(dialog, 7005, new JSONObject().put("AAA102", 2)
-          .put("AAA158", 1).put("AAA106", 2048 + 3 * 32 + 3));
-      assertTrue(target.getData().isSameCoord(new int[] {3, 3}));
+      if (fullRefresh) {
+        publishUniteRecord("(;SZ[5];B[aa];W[dd])");
+      } else {
+        processPacket(dialog, 7005, new JSONObject().put("AAA102", 2)
+            .put("AAA158", 1).put("AAA106", 2048 + 3 * 32 + 3));
+      }
+      assertTrue(board.getData().isSameCoord(new int[] {3, 3}));
       board.completeEngineAlignment(live.getStart(), target, pendingRevision);
       assertTrue(board.isEngineAlignmentPending(), "the ACK for W[bb] must leave W[dd] gated");
       assertTrue(freshFence.await(4, TimeUnit.SECONDS), () -> transport.commands().toString());
@@ -333,12 +338,62 @@ class OnlineDialogYikeSessionStateTest {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void serverMoveLegalOnlyBeforeSetupEditKeepsItsPlaceInTheRecord(boolean socketIo) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      var board = Lizzie.board;
+      String sgf = "(;SZ[5]AB[ab]AW[ba];B[cc])";
+      if (socketIo) {
+        invoke(dialog, "initData", JSONObject.class, new JSONObject().put("game_info",
+            new JSONObject().put("boardSize", 5).put("sgf", sgf)));
+      } else {
+        setField(dialog, "history", SGFParser.parseSgf(sgf, true));
+        board.setHistory(SGFParser.parseSgf(sgf, true));
+        receiveMove(dialog, false, 1, false, 2, 2);
+      }
+      board.editMove(new int[] {1, 0}, true, false);
+      assertEquals(Stone.BLACK, board.getHistory().getStart().getData().stones[Board.getIndex(1, 0)]);
+      receiveMove(dialog, socketIo, 2, true, 0, 0);
+      receiveMove(dialog, socketIo, 3, false, 4, 4);
+      assertFalse(board.canUndoEdit());
+      for (var record : List.of(board.getHistory(), SGFParser.parseSgf(SGFParser.saveToString(false), true))) {
+        var tip = record.getMainEnd();
+        assertEquals(3, tip.getData().moveNumber);
+        assertTrue(tip.getData().isSameCoord(new int[] {4, 4}));
+        assertEquals(Stone.WHITE, tip.getData().stones[Board.getIndex(1, 0)]);
+        assertTrue(tip.previous().orElseThrow().getData().isSameCoord(new int[] {0, 0}));
+      }
+    }
+  }
+
+  @Test
+  void setupUndoCannotDiscardAnIncomingVariationOrItsComment() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      invoke(dialog, "initData", JSONObject.class, new JSONObject().put("game_info",
+          new JSONObject().put("boardSize", 5).put("sgf", "(;SZ[5]AB[ba][ab];B[cc];W[dd])")));
+      Lizzie.board.editMove(new int[] {1, 0}, false, true);
+      var branch = new JSONObject().put("type", 1).put("id", 7).put("handsCount", 1)
+          .put("content", ";W[aa]C[live note];B[ee]");
+      invoke(dialog, "listenBack", JSONArray.class, new JSONArray().put(branch));
+      assertFalse(Lizzie.board.canUndoEdit());
+      Lizzie.board.cleanedit();
+      var saved = SGFParser.parseSgf(SGFParser.saveToString(false), true);
+      var side = saved.getStart().next().orElseThrow().getVariation(1).orElseThrow();
+      assertTrue(side.getData().isSameCoord(new int[] {0, 0}));
+      assertEquals("live note", side.getData().comment);
+      assertTrue(side.next().orElseThrow().getData().isSameCoord(new int[] {4, 4}));
+    }
+  }
+
   @Test
   void liveMoveOnAnErasedStonePreventsRestoringAnIllegalSetup() throws Exception {
     try (var fixture = RulesLayerTestHarness.open()) {
       var dialog = dialogForYikeUrl("");
       invoke(dialog, "initData", JSONObject.class, new JSONObject().put("game_info",
-          new JSONObject().put("boardSize", 5).put("sgf", "(;SZ[5]AB[aa];B[bb])")));
+          new JSONObject().put("boardSize", 5).put("sgf", "(;SZ[5]AB[aa][ed]AW[de];B[bb])")));
       Lizzie.board.editMove(new int[] {0, 0}, false, true);
       assertTrue(Lizzie.board.canUndoEdit());
       receiveMove(dialog, true, 2, true, 0, 0);
@@ -347,6 +402,16 @@ class OnlineDialogYikeSessionStateTest {
       var tip = Lizzie.board.getHistory().getMainEnd().getData();
       assertEquals(2, tip.moveNumber);
       assertEquals(Stone.WHITE, tip.stones[0]);
+
+      // Only the edited setup could accept move 2; the next setup edit must fork from it.
+      Lizzie.board.editMove(new int[] {3, 4}, true, false);
+      receiveMove(dialog, true, 3, false, 2, 2);
+      receiveMove(dialog, true, 4, true, 4, 4);
+      assertFalse(Lizzie.board.canUndoEdit());
+      tip = Lizzie.board.getHistory().getMainEnd().getData();
+      assertEquals(4, tip.moveNumber);
+      assertEquals(Stone.WHITE, tip.stones[0]);
+      assertEquals(Stone.WHITE, tip.stones[Board.getIndex(4, 4)]);
     }
   }
 
@@ -625,6 +690,127 @@ class OnlineDialogYikeSessionStateTest {
       assertTrue(incomingMove.nodeInfo.analyzed);
       assertEquals(1, incomingMove.nodeInfo.moveNum);
     }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void fullYikeRecordReplacesAnEditedSetupWhileFollowingOrBrowsing(boolean browsing)
+      throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var board = Lizzie.board;
+      board.setHistory(SGFParser.parseSgf("(;SZ[5]AB[aa];B[bb])", true));
+      board.editMove(new int[] {0, 0}, false, true);
+      assertTrue(board.canUndoEdit());
+      var edited = board.getHistory();
+      edited.setHead(browsing ? edited.getStart() : edited.getMainEnd());
+      publishUniteRecord("(;SZ[5]AB[aa];B[bb];W[cc])");
+
+      assertEquals(browsing ? 0 : 2, board.getHistory().getMoveNumber());
+      var published = board.getHistory();
+      assertEquals(Stone.BLACK, published.getStart().next().orElseThrow().getData().stones[0]);
+      var saved = SGFParser.saveToString(false);
+      board.cleanedit();
+      assertEquals(2, board.getHistory().getMainEnd().getData().moveNumber);
+      assertFalse(board.canUndoEdit());
+      assertTrue(SGFParser.loadFromStringforedit(saved));
+      for (var game : List.of(published, board.getHistory())) {
+        var tip = game.getMainEnd().getData();
+        assertTrue(tip.isSameCoord(new int[] {2, 2}));
+        assertEquals(Stone.BLACK, tip.stones[0]);
+        assertEquals(Stone.BLACK, tip.stones[Board.getIndex(1, 1)]);
+        assertEquals(Stone.WHITE, tip.stones[Board.getIndex(2, 2)]);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void fullYikeRetractionKeepsTheSelectedVariationOnlyAtACompatibleFork(boolean correctedSetup)
+      throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var old = SGFParser.parseSgf("(;SZ[5]AB[aa];B[bb](;W[cc])(;W[dd];B[ee]C[review]))", true);
+      var oldRoot = old.getStart();
+      var fork = oldRoot.next().orElseThrow();
+      fork.getData().setPlayoutsForce(120);
+      var reviewed = fork.getVariation(1).orElseThrow().next().orElseThrow();
+      old.setHead(reviewed);
+      Lizzie.board.setHistory(old);
+      String setup = correctedSetup ? "ad" : "aa";
+      publishUniteRecord("(;SZ[5]AB[" + setup + "];B[bb])");
+
+      var published = Lizzie.board.getHistory();
+      var tip = published.getMainEnd();
+      assertTrue(tip.getData().isSameCoord(new int[] {1, 1}));
+      assertEquals(correctedSetup ? 0 : 120, tip.getData().getPlayouts());
+      assertEquals(correctedSetup ? 0 : 2, tip.numberOfChildren());
+      if (correctedSetup) {
+        assertEquals(tip, published.getCurrentHistoryNode());
+      } else {
+        assertTrue(published.getData().isSameCoord(new int[] {4, 4}));
+        assertEquals("review", published.getData().comment);
+        assertTrue(reviewed != published.getCurrentHistoryNode());
+        assertEquals(oldRoot, reviewed.previous().orElseThrow().previous().orElseThrow()
+            .previous().orElseThrow());
+      }
+      assertTrue(SGFParser.loadFromStringforedit(SGFParser.saveToString(false)));
+      tip = Lizzie.board.getHistory().getMainEnd();
+      assertTrue(tip.getData().isSameCoord(new int[] {1, 1}));
+      assertEquals(correctedSetup ? 0 : 2, tip.numberOfChildren());
+      if (!correctedSetup) assertEquals("review", tip.getVariation(1).orElseThrow()
+          .next().orElseThrow().getData().comment);
+    }
+  }
+
+  @Test
+  void uniteBrowserResponseAcceptsCorrectionsAtTheSameMoveCount() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "type", YikeUrlInfo.TYPE_UNITE_ROOM);
+      for (String point : List.of("bb", "cc")) {
+        var game = new JSONObject().put("sgf", "(;SZ[5];B[" + point + "])").put("hands_count", 1);
+        var body = new JSONObject().put("status", 200)
+            .put("body", new JSONObject().put("data", game).toString());
+        String response = new JSONObject().put("tag", "resp").put("body", body).toString();
+        javax.swing.SwingUtilities.invokeAndWait(() -> dialog.handleYikeUniteSgf(response));
+      }
+      assertTrue(Lizzie.board.getHistory().getMainEnd().getData().isSameCoord(new int[] {2, 2}));
+    }
+  }
+
+  @Test
+  void finishedUniteRecordUpdatesTheLiveTipAndInvalidatesRedoWhileBrowsing() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var board = Lizzie.board;
+      board.setHistory(SGFParser.parseSgf("(;SZ[5]AB[aa];B[bb])", true));
+      board.editMove(new int[] {0, 0}, false, true);
+      board.cleanedit();
+      assertTrue(board.canRedoEdit());
+      board.getHistory().toStart();
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "type", YikeUrlInfo.TYPE_UNITE_ROOM);
+      var live = new JSONObject().put("sgf", "(;SZ[5]AB[aa];B[bb];W[cc]C[tip])")
+          .put("status", 3).put("game_result", "W+R").put("black_name", "Black")
+          .put("white_name", "White").put("komi", 6.5);
+      String response = new JSONObject().put("result", live).toString();
+      javax.swing.SwingUtilities.invokeAndWait(() -> dialog.parseSgf(response, "", 0, false, false));
+      assertFalse(board.canRedoEdit());
+      board.reedit();
+      var published = board.getHistory();
+      assertEquals(0, published.getMoveNumber());
+      assertTrue(published.getData().comment.isEmpty());
+      assertEquals("Black", published.getGameInfo().getPlayerBlack());
+      assertEquals("White", published.getGameInfo().getPlayerWhite());
+      assertEquals(6.5, published.getGameInfo().getKomi());
+      assertEquals("W+R\ntip", published.getMainEnd().getData().comment);
+      assertTrue(published.getMainEnd().getData().isSameCoord(new int[] {2, 2}));
+    }
+  }
+
+  private static void publishUniteRecord(String sgf) throws Exception {
+    var dialog = dialogForYikeUrl("");
+    setField(dialog, "type", YikeUrlInfo.TYPE_UNITE_ROOM);
+    String payload = new JSONObject().put("result", new JSONObject().put("sgf", sgf)).toString();
+    javax.swing.SwingUtilities.invokeAndWait(() -> dialog.parseSgf(payload, "", 0, false, false));
   }
 
   @Test

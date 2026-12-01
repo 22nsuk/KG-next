@@ -1320,23 +1320,18 @@ public class BoardHistoryList {
     }
   }
 
-  public void removeStone(int x, int y, Stone color) {
-    synchronized (this) {
-      if (!isValid(x, y) || this.getStones()[getIndex(x, y)] == Stone.EMPTY) return;
+  public synchronized void removeStone(int x, int y, Stone color) {
+    if (removeSetupStone(x, y)) Lizzie.frame.refresh();
+  }
 
-      BoardData data = this.getData();
-      Stone[] stones = data.stones;
-      Zobrist zobrist = data.zobrist;
-
-      // set the stone at (x, y) to empty
-      Stone oriColor = stones[getIndex(x, y)];
-      stones[getIndex(x, y)] = Stone.EMPTY;
-      zobrist.toggleStone(x, y, oriColor);
-      data.moveNumberList[getIndex(x, y)] = 0;
-      head.setRemovedStone();
-
-      Lizzie.frame.refresh();
-    }
+  synchronized boolean removeSetupStone(int x, int y) {
+    BoardData data = head.getData();
+    if (!data.zobrist.isValid(x, y)) return false;
+    int index = data.zobrist.index(x, y);
+    if (data.stones[index] == Stone.EMPTY) return false;
+    data.replaceSetupStone(index, Stone.EMPTY);
+    head.setRemovedStone();
+    return true;
   }
 
   public void flatten() {
@@ -1382,39 +1377,63 @@ public class BoardHistoryList {
 
   /** Apply a server update with its own main-line cursor; keep the editor's variation selected. */
   void applyOnlineUpdate(Consumer<BoardHistoryList> update) {
-    var path = new ArrayDeque<Integer>();
-    BoardHistoryNode selected = head;
-    while (selected.previous().isPresent()) {
-      var parent = selected.previous().get();
-      path.addFirst(parent.indexOfNode(selected));
-      selected = parent;
-    }
+    var root = getStart();
+    var cursor = head.onlineCursor();
     update.accept(this);
-    for (int index : path) {
-      var child = selected.getVariation(index);
-      if (child.isEmpty()) break;
-      selected = child.get();
-    }
-    setHead(selected);
+    head = cursor.resolve(root);
   }
 
-  boolean hasSameMainlineActions(BoardHistoryList source) {
-    var actual = getMainEnd();
-    var expected = source.getMainEnd();
-    while (actual.previous().isPresent() && expected.previous().isPresent()) {
-      var a = actual.getData();
-      var b = expected.getData();
-      if (a.getNodeKind() != b.getNodeKind()) return false;
-      if (a.isHistoryActionNode() && a.lastMoveColor != b.lastMoveColor) return false;
-      if (a.isMoveNode() && !a.isSameCoord(b.lastMove.orElseThrow())) return false;
-      actual = actual.previous().get();
-      expected = expected.previous().get();
+  /** Fork the socket record before rebasing it onto a local edit. */
+  public BoardHistoryList copyOnlineRecord() {
+    BoardHistoryList copy = shallowCopy();
+    copy.head = getStart().copyOnlineSubtree();
+    copy.gameInfo = gameInfo.copyForSave();
+    return copy;
+  }
+
+  /** Compare the recorded actions, independently of the setup on which they were played.
+   * The first child is the main line. Additional local variations can occur between server branches. */
+  public boolean includesOnlineActions(BoardHistoryList source) {
+    record Pair(BoardHistoryNode local, BoardHistoryNode server) {}
+    var pending = new ArrayDeque<Pair>();
+    pending.add(new Pair(getStart(), source.getStart()));
+    while (!pending.isEmpty()) {
+      var pair = pending.removeFirst();
+      var local = pair.local().getVariations();
+      var server = pair.server().getVariations();
+      int candidate = 0;
+      for (int index = 0; index < server.size(); index++) {
+        BoardHistoryNode expected = server.get(index);
+        if (index == 0 && expected.isEndDummay()) {
+          // A reserved main-line slot records no action of its own.
+          if (!local.isEmpty()) candidate++;
+          continue;
+        }
+        while (candidate < local.size() && !sameOnlineAction(local.get(candidate), expected)) {
+          if (index == 0) return false;
+          candidate++;
+        }
+        if (candidate == local.size()) return false;
+        pending.addLast(new Pair(local.get(candidate++), expected));
+      }
     }
-    return actual.previous().isEmpty() && expected.previous().isEmpty();
+    return true;
+  }
+
+  private static boolean sameOnlineAction(BoardHistoryNode left, BoardHistoryNode right) {
+    BoardData a = left.getData();
+    BoardData b = right.getData();
+    return a.getNodeKind() == b.getNodeKind() && a.dummy == b.dummy
+        && (!a.isHistoryActionNode() || a.lastMoveColor == b.lastMoveColor)
+        && (!a.isMoveNode() || a.isSameCoord(b.lastMove.orElseThrow()));
   }
 
   public int sync(BoardHistoryList newList) {
-    return getStart().syncSubtree(newList.getStart());
+    var root = getStart();
+    var cursor = head.onlineCursor();
+    int diff = root.syncSubtree(newList.getStart());
+    if (diff >= 0) head = cursor.resolve(root);
+    return diff;
   }
 
   public String getCurrentTurnPlayerShortName() {

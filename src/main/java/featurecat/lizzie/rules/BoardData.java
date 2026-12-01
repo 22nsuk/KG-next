@@ -400,6 +400,15 @@ public class BoardData implements Cloneable {
         playouts);
   }
 
+  /** Terminal mainline slot for side variations when the recorded game ends at this position. */
+  public BoardData mainlinePlaceholder() {
+    BoardData placeholder = pass(stones, blackToPlay ? Stone.WHITE : Stone.BLACK, blackToPlay,
+        zobrist, moveNumber, moveNumberList, blackCaptures, whiteCaptures, 0, 0);
+    placeholder.moveMNNumber = moveMNNumber;
+    placeholder.dummy = true;
+    return placeholder;
+  }
+
   /**
    * Creates an explicit snapshot node.
    *

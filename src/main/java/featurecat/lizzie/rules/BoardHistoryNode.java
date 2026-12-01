@@ -475,9 +475,35 @@ public class BoardHistoryNode {
             | Double.doubleToRawLongBits(info.percentsMatch)) == 0L;
   }
 
-  /**
-   * @return variations for display
-   */
+  /** Capture before a refresh can remove the selected node or replace some of its ancestors. */
+  record OnlineCursor(List<Integer> path, boolean includeDummy) {
+    BoardHistoryNode resolve(BoardHistoryNode root) {
+      for (int index : path) {
+        var child = root.getVariation(index);
+        if (child.isEmpty() || (!includeDummy && child.get().isEndDummay())) break;
+        root = child.get();
+      }
+      return root;
+    }
+  }
+
+  OnlineCursor onlineCursor() {
+    var path = new ArrayDeque<Integer>();
+    BoardHistoryNode node = this;
+    while (node.previous.isPresent()) {
+      var parent = node.previous.get();
+      int index = parent.indexOfNode(node);
+      if (index < 0) path.clear();
+      else path.addFirst(index);
+      node = parent;
+    }
+    return new OnlineCursor(List.copyOf(path), isEndDummay());
+  }
+
+  public BoardHistoryNode correspondingOnlineCursor(BoardHistoryNode root) {
+    return onlineCursor().resolve(root);
+  }
+
   public List<BoardHistoryNode> getVariations() {
     return variations;
   }
@@ -1283,6 +1309,33 @@ public class BoardHistoryNode {
     var copy = sourceChild.copyMetadata(sourceChild.data.clone(), false);
     copy.reparentAsLastVariationOf(this);
     return copy;
+  }
+
+  /** Retain review branches of an equivalent position without sharing nodes with its old tree. */
+  public void copySideVariationsFrom(BoardHistoryNode source) {
+    if (!source.hasVariations()) return;
+    if (variations.isEmpty()) {
+      new BoardHistoryNode(data.mainlinePlaceholder()).reparentAsLastVariationOf(this);
+    }
+    for (int i = 1; i < source.variations.size(); i++) {
+      source.variations.get(i).copyOnlineSubtree().reparentAsLastVariationOf(this);
+    }
+  }
+
+  /** Copy authored positions and their payloads without running move or sync side effects. */
+  BoardHistoryNode copyOnlineSubtree() {
+    record Pair(BoardHistoryNode original, BoardHistoryNode copy) {}
+    var root = copyMetadata(data.clone(), false);
+    var pending = new ArrayDeque<Pair>();
+    pending.add(new Pair(this, root));
+    while (!pending.isEmpty()) {
+      var entry = pending.removeFirst();
+      for (var original : entry.original().variations) {
+        var copy = entry.copy().ensureVariation(entry.copy().variations.size(), original);
+        if (!original.variations.isEmpty()) pending.addLast(new Pair(original, copy));
+      }
+    }
+    return root;
   }
 
   private void enqueueVariations(

@@ -3558,34 +3558,6 @@ public class SGFParser {
         && !history.getCurrentHistoryNode().previous().isPresent();
   }
 
-  private static void removeStone(
-      BoardHistoryList history, int x, int y, Stone color, boolean refreshUi) {
-    if (refreshUi) {
-      history.removeStone(x, y, color);
-      return;
-    }
-    removeStoneWithoutRefresh(history, x, y);
-  }
-
-  private static void removeStoneWithoutRefresh(BoardHistoryList history, int x, int y) {
-    synchronized (history) {
-      if (!history.isValid(x, y)) {
-        return;
-      }
-      int index = history.getIndex(x, y);
-      Stone[] stones = history.getStones();
-      if (stones[index] == Stone.EMPTY) {
-        return;
-      }
-      BoardData data = history.getData();
-      Stone oriColor = stones[index];
-      stones[index] = Stone.EMPTY;
-      data.zobrist.toggleStone(x, y, oriColor);
-      data.moveNumberList[index] = 0;
-      history.getCurrentHistoryNode().setRemovedStone();
-    }
-  }
-
   private static void clearStartStoneState(BoardHistoryList targetHistory) {
     if (!isCurrentBoardHistory(targetHistory)) {
       return;
@@ -3615,14 +3587,15 @@ public class SGFParser {
     if (point == null || !history.isValid(point[0], point[1])) return;
     int x = point[0], y = point[1];
     if ("AE".equals(tag)) {
-      removeStone(history, x, y, Stone.EMPTY, refreshUi);
+      if (refreshUi) history.removeStone(x, y, Stone.EMPTY);
+      else history.removeSetupStone(x, y);
       return;
     }
     Stone color = "AB".equals(tag) ? Stone.BLACK : Stone.WHITE;
     Stone previous = history.getStones()[history.getIndex(x, y)];
     // The legacy root reader keeps the first stone at an overlapping setup point.
     if (previous == color || (root && previous != Stone.EMPTY)) return;
-    if (previous != Stone.EMPTY) removeStoneWithoutRefresh(history, x, y);
+    if (previous != Stone.EMPTY) history.removeSetupStone(x, y);
     history.addExtraStone(x, y, color);
   }
 
@@ -4090,7 +4063,7 @@ public class SGFParser {
     return history;
   }
 
-  static int[] resolveHistoryBoardSize(BoardHistoryList history) {
+  public static int[] resolveHistoryBoardSize(BoardHistoryList history) {
     if (history == null) {
       return new int[] {Board.boardWidth, Board.boardHeight};
     }

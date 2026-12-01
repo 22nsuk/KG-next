@@ -669,7 +669,7 @@ public class WebBoardManager {
           // Reserve variations[0] for the real mainline. ReadBoard replaces this terminal dummy
           // when that line advances; trial moves remain variations[1+] after trial exit and save.
           if (anchor.variations.isEmpty()) {
-            BoardHistoryNode dummy = new BoardHistoryNode(mainlinePlaceholder(anchor.getData()));
+            BoardHistoryNode dummy = new BoardHistoryNode(anchor.getData().mainlinePlaceholder());
             anchor.variations.add(dummy);
             anchor.setPreviousForChild(dummy);
             session.mainlineDummy = dummy;
@@ -693,20 +693,6 @@ public class WebBoardManager {
         reservation.close();
       }
     }
-  }
-
-  private static BoardData mainlinePlaceholder(BoardData anchor) {
-    // Clearing a cloned MOVE's coordinates violates BoardData's MOVE invariant and makes every
-    // later SGF snapshot fail. A dummy is an explicit PASS with no coordinates; it neither plays
-    // a move nor changes the anchor's turn/number, and does not inherit its comment or analysis.
-    BoardData dummy = BoardData.pass(
-        anchor.stones.clone(), anchor.blackToPlay ? Stone.WHITE : Stone.BLACK, anchor.blackToPlay,
-        anchor.zobrist.clone(), anchor.moveNumber,
-        anchor.moveNumberList == null ? null : anchor.moveNumberList.clone(),
-        anchor.blackCaptures, anchor.whiteCaptures, 0, 0);
-    dummy.moveMNNumber = anchor.moveMNNumber;
-    dummy.dummy = true;
-    return dummy;
   }
 
   private static boolean sameTrialOwner(

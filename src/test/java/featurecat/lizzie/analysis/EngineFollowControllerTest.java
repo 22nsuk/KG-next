@@ -1,6 +1,7 @@
 package featurecat.lizzie.analysis;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import featurecat.lizzie.AppLocale;
@@ -25,43 +26,35 @@ public class EngineFollowControllerTest {
   /** 测试用 sink：把所有调用记成字符串列表；可注入一次性异常。 */
   private static final class RecordingEngineCommandSink implements EngineCommandSink {
     final List<String> calls = new ArrayList<>();
-    RuntimeException nextThrow;
-
-    private void maybeThrow() {
-      if (nextThrow != null) {
-        RuntimeException ex = nextThrow;
-        nextThrow = null;
-        throw ex;
-      }
-    }
+    boolean failNextRestore;
 
     @Override
     public void playMove(Stone color, String coord) {
       calls.add("play " + (color == Stone.BLACK ? "B" : "W") + " " + coord);
-      maybeThrow();
     }
 
     @Override
     public void undo() {
       calls.add("undo");
-      maybeThrow();
     }
 
     @Override
     public void clear() {
       calls.add("clear");
-      maybeThrow();
     }
 
     @Override
     public void clearBestMoves() {
       calls.add("clearBestMoves");
-      // clearBestMoves 不抛，避免 forceResync 兜底 path 也被打断
     }
 
     @Override
     public void resyncFromCurrentHistory(BoardHistoryNode target) {
       calls.add("resync");
+      if (failNextRestore) {
+        failNextRestore = false;
+        throw new IllegalStateException("injected restore failure");
+      }
     }
   }
 
@@ -122,20 +115,24 @@ public class EngineFollowControllerTest {
   }
 
   @Test
-  public void sinkException_triggersForceResync() throws Exception {
+  public void failedRestoreBlocksAnalysisUntilTheNextPositionIsConfirmed() throws Exception {
     BoardHistoryNode anchor = new BoardHistoryNode(mkMove(0, 0, Stone.BLACK));
     BoardHistoryNode child = new BoardHistoryNode(mkMove(3, 3, Stone.WHITE));
     anchor.variations.add(child);
     anchor.setPreviousForChild(child);
 
     RecordingEngineCommandSink sink = new RecordingEngineCommandSink();
-    sink.nextThrow = new RuntimeException("boom");
+    sink.failNextRestore = true;
     EngineFollowController c = new EngineFollowController(sink);
     c.onTrialEnter(anchor);
+    c.awaitIdle();
+    assertFalse(c.permitsDisplayedPosition(anchor));
+    assertEquals(List.of("resync"), sink.calls);
+
     c.onTrialDisplayNodeChanged(child);
     c.awaitIdle();
-
-    assertTrue(sink.calls.contains("resync"), "expected resync in " + sink.calls);
+    assertTrue(c.permitsDisplayedPosition(child));
+    assertEquals(List.of("resync", "resync", "clearBestMoves"), sink.calls);
   }
 
   @Test

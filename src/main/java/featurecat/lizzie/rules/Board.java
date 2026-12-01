@@ -36,7 +36,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
-import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -1097,22 +1096,8 @@ public class Board {
    * @param y y coordinate
    * @param color the type of stone to place
    */
-  public void removeStone(int x, int y, Stone color) {
-    synchronized (this) {
-      if (!isValid(x, y) || history.getStones()[getIndex(x, y)] == Stone.EMPTY) return;
-
-      BoardData data = history.getData();
-      Stone[] stones = data.stones;
-      Zobrist zobrist = data.zobrist;
-
-      // set the stone at (x, y) to empty
-      Stone oriColor = stones[getIndex(x, y)];
-      stones[getIndex(x, y)] = Stone.EMPTY;
-      zobrist.toggleStone(x, y, oriColor);
-      data.moveNumberList[Board.getIndex(x, y)] = 0;
-      history.setRemovedStone();
-      Lizzie.frame.refresh();
-    }
+  public synchronized void removeStone(int x, int y, Stone color) {
+    if (history.removeSetupStone(x, y)) Lizzie.frame.refresh();
   }
 
   /** Returns whether starting-position setup mode is active. */
@@ -5110,7 +5095,6 @@ public class Board {
    * that also belongs on the alternate setup, or null for a complete replacement record. */
   public int syncOnlineHistory(
       BoardHistoryList source, Function<BoardHistoryList, Consumer<BoardHistoryList>> prepareSource) {
-    PonderResume resume;
     PendingAlignment restore;
     int diff;
     synchronized (this) {
@@ -5120,26 +5104,30 @@ public class Board {
             BoardHistoryNode.startsBranchNumberingAtOne(), () -> updateOnlineSetupUndo(source, prepareSource.apply(history)));
         diff = history.sync(source);
         if (previous != history.getData() && (!isEngineFollowTrialActive() || isEngineAlignmentPending())) {
-          resume = capturePonderForHistoryReplacement();
-          requireEngineAlignment(resume);
+          requireEngineAlignment(capturePonderForHistoryReplacement());
           restore = pendingAlignment;
         } else {
-          resume = null;
           restore = null;
         }
       }
     }
-    // A trial restores its own display and hands the corrected desktop cursor back on exit.
     EngineFollowController follow = Lizzie.engineFollowController;
     if (diff >= 0 && follow != null) follow.onOnlineHistoryChanged();
-    if (restore != null && Lizzie.frame != null && !EngineManager.isEmpty) {
-      SwingUtilities.invokeLater(() -> {
-        if (Lizzie.board == this && pendingAlignment == restore && !isEngineFollowTrialActive()) {
-          Lizzie.frame.synchronizeRestoredGame(resume);
-        }
-      });
-    }
+    scheduleOnlineRestore(restore, false);
     return diff;
+  }
+
+  private void scheduleOnlineRestore(PendingAlignment restore, boolean historyReplaced) {
+    if (restore == null || Lizzie.frame == null
+        || (EngineManager.isEmpty && !(historyReplaced && Lizzie.webBoardManager != null))) return;
+    SwingUtilities.invokeLater(() -> {
+      // A trial owns incremental corrections. Replacing the whole tree must hand its old
+      // session back through the frame coordinator before the new position is restored.
+      if (Lizzie.board == this && pendingAlignment == restore
+          && (historyReplaced || !isEngineFollowTrialActive())) {
+        Lizzie.frame.synchronizeRestoredGame(restore.resumePonder());
+      }
+    });
   }
 
   public BoardHistoryList getHistory() {
@@ -5161,9 +5149,9 @@ public class Board {
       target.history = null;
     }
     target.onlineHistory.applyOnlineUpdate(update);
-    // A move legal on the displayed setup can be occupied or suicidal on the alternate one.
-    // Restoring that setup would silently drop an accepted server move.
-    if (!target.onlineHistory.hasSameMainlineActions(source)) cleanedittemp();
+    // The alternate setup must retain the received variations as well as the live main line.
+    if (target.onlineHistory.getMainEnd().getData().moveNumber != source.getMainEnd().getData().moveNumber
+        || !target.onlineHistory.includesOnlineActions(source)) cleanedittemp();
   }
 
   /** Complete private restore data, transferred once after every playable array is materialized. */
@@ -5347,44 +5335,47 @@ public class Board {
   }
 
   public void setHistory(BoardHistoryList newList) {
-    setHistoryIf(newList, null);
-  }
-
-  /** A live refresh can append to the selected history or atomically adopt the prepared record. */
-  public boolean setHistoryIf(BoardHistoryList newList, Predicate<BoardHistoryList> prepare) {
-    return replaceHistory(newList, prepare, () -> {
+    synchronized (this) {
+      installHistory(newList);
       syncBoardDimensionsWithHistory(newList);
       syncBoardKataFlagsWithHistory(newList);
-    });
+    }
+    notifyReadBoardHistoryOverwritten();
+  }
+
+  /** Publish one authoritative full record, its review cursor and engine confirmation together. */
+  public void replaceOnlineHistory(BoardHistoryList newList, Consumer<BoardHistoryList> prepare) {
+    PonderResume resume;
+    PendingAlignment restore;
+    synchronized (this) {
+      synchronized (history) {
+        prepare.accept(history);
+        resume = capturePonderForHistoryReplacement();
+        cleanedittemp();
+        installHistory(newList);
+        syncBoardDimensionsWithHistory(newList);
+        syncBoardKataFlagsWithHistory(newList);
+        requireEngineAlignment(resume);
+        restore = pendingAlignment;
+      }
+    }
+    notifyReadBoardHistoryOverwritten();
+    scheduleOnlineRestore(restore, true);
   }
 
   /** File preparation already resolved its flags; do not rescan or reinterpret its private tree. */
   void setFileHistory(
       BoardHistoryList newList, boolean pkBoard, boolean kataBoard,
       boolean pkBoardKataB, boolean pkBoardKataW) {
-    replaceHistory(newList, null, () -> {
-      // The prepared geometry already includes file-loader fallbacks and the first SZ policy.
+    synchronized (this) {
+      installHistory(newList);
       syncBoardDimensions(newList.getData().zobrist.width(), newList.getData().zobrist.height());
       isPkBoard = pkBoard;
       isKataBoard = kataBoard;
       isPkBoardKataB = pkBoardKataB;
       isPkBoardKataW = pkBoardKataW;
-    });
-  }
-
-  private boolean replaceHistory(
-      BoardHistoryList newList, Predicate<BoardHistoryList> prepare, Runnable updateMetadata) {
-    synchronized (this) {
-      if (prepare != null) {
-        synchronized (history) {
-          if (!prepare.test(history)) return false;
-        }
-      }
-      installHistory(newList);
-      updateMetadata.run();
     }
     notifyReadBoardHistoryOverwritten();
-    return true;
   }
 
   /** Called under the Board monitor, before notifying readers of the completed replacement. */
