@@ -1083,6 +1083,51 @@ class WebTrialRecordPreservationTest {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void onlineTakebackEndsTrialAtRemovedAnchorOrDisplay(boolean enterAtTip) throws Exception {
+    try (var f = new WebTrialTestFixture(false); var rules = RulesLayerTestHarness.open();
+        var toolbar = rules.installIdleToolbar()) {
+      var engine = trialAnalysisEngine();
+      var transport = ExactSnapshotRestoreProtocolFixture.install(engine,
+          command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+      BoardHistoryNode surviving = installTrial(f, engine);
+      BoardHistoryList history = Lizzie.board.getHistory();
+      BoardHistoryNode removed = history.getEnd();
+      history.setHead(enterAtTip ? removed : surviving);
+      var follow = Lizzie.engineFollowController;
+      f.enter();
+      try {
+        if (!enterAtTip) f.send(f.owner, "trial_navigate", "direction", "forward");
+        follow.awaitIdle();
+        assertSame(removed, Lizzie.frame.getDisplayNode());
+        int beforeTakeback = transport.commands().size();
+        f.enqueue(f.owner, "trial_move", "x", 2, "y", 2);
+
+        Lizzie.board.syncOnlineHistory(SGFParser.parseSgf("(;SZ[5];B[aa])", true), current -> null);
+        f.events.drain();
+        follow.awaitIdle();
+        assertEquals("", f.manager.getCurrentTrialOwner());
+        assertFalse(follow.isTrialActive());
+        assertTrue(removed.variations.isEmpty());
+        assertSame(surviving, Lizzie.frame.getDisplayNode());
+        assertTrue(surviving.variations.isEmpty());
+        assertEquals(List.of("play B A5"), transport.commands().stream().skip(beforeTakeback)
+            .filter(command -> command.startsWith("play ")).toList());
+        f.enter();
+        f.send(f.owner, "trial_move", "x", 2, "y", 2);
+        assertSame(surviving, Lizzie.frame.getDisplayNode().previous().orElseThrow());
+      } finally {
+        f.manager.exitTrial("owner");
+        follow.awaitIdle();
+      }
+      var reopened = SGFParser.parseSgf(save(Lizzie.board, true, false), true);
+      var continuation = reopened.getStart().next().orElseThrow().getVariation(1).orElseThrow();
+      assertEquals(Stone.WHITE, continuation.getData().lastMoveColor);
+      assertArrayEquals(new int[] {2, 2}, continuation.getData().lastMove.orElseThrow());
+    }
+  }
+
   @Test
   void anchorDisplacedDuringEngineAdmissionIsRejectedWithoutAPlaceholderOrLeakedReservation()
       throws Exception {
@@ -1197,13 +1242,14 @@ class WebTrialRecordPreservationTest {
           return super.getVariations();
         }
       };
+      f.enqueue(f.owner, "trial_reset");
+      live.drain();
       synchronized (f.board) {
         synchronized (f.board.getHistory()) {
           f.anchor.variations.set(1, first);
           f.anchor.setPreviousForChild(first);
         }
       }
-      f.enqueue(f.owner, "trial_reset");
       f.enqueue(f.owner, "trial_navigate", "childIndex", 1);
       live.drain();
       CompletableFuture<String> captured = captureAsync(f.board, true, false);

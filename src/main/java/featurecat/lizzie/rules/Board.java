@@ -5111,7 +5111,10 @@ public class Board {
       }
     }
     EngineFollowController follow = Lizzie.engineFollowController;
-    if (diff >= 0 && follow != null) follow.onOnlineHistoryChanged();
+    if (diff >= 0) {
+      if (Lizzie.webBoardManager != null) Lizzie.webBoardManager.retireDetachedTrial(this);
+      if (follow != null) follow.onOnlineHistoryChanged();
+    }
     scheduleOnlineRestore(restore, false);
     return diff;
   }

@@ -1293,7 +1293,7 @@ public class AnalysisEngine {
     synchronized (board) {
       BoardHistoryNode node = position.node();
       BoardData data = position.data();
-      if (board != Lizzie.board || !position.stillOwned() || !requestStillTargetsCurrentGame()) {
+      if (board != Lizzie.board || !stillOwnsPosition(position) || !requestStillTargetsCurrentGame()) {
         return false;
       }
       keepForeground = !useRemoteCompute && shouldKeepForegroundAnalysis(node);
@@ -1491,7 +1491,7 @@ public class AnalysisEngine {
 
   private void setResult() {
     if (!requestStillTargetsCurrentGame()
-        || analyzeMap.values().stream().anyMatch(position -> !position.stillOwned())) {
+        || analyzeMap.values().stream().anyMatch(position -> !stillOwnsPosition(position))) {
       requestDispatchFailed = true;
       finishFailedRequestDispatch(false);
       return;
@@ -2066,10 +2066,11 @@ public class AnalysisEngine {
   }
 
   private record RequestPosition(BoardHistoryNode node, BoardData data, BoardHistoryNode anchor,
-      Object rules, SnapshotScoring scoring) {
-    boolean stillOwned() {
-      return node.getData() == data;
-    }
+      Object rules, SnapshotScoring scoring) {}
+
+  private boolean stillOwnsPosition(RequestPosition position) {
+    BoardHistoryNode node = position.node();
+    return node.getData() == position.data() && node.isAttachedTo(requestHistoryRoot);
   }
 
   private RequestPosition prepareRequestPosition(BoardHistoryNode node, Object rules) {
@@ -2115,7 +2116,7 @@ public class AnalysisEngine {
       positions.add(position);
     }
     for (RequestPosition position : positions) {
-      if (requestDispatchFailed || shutdownRequested || !position.stillOwned()
+      if (requestDispatchFailed || shutdownRequested || !stillOwnsPosition(position)
           || (explicitRequestTargetVisits > 0 && !requestStillTargetsCurrentGame())) {
         requestDispatchFailed = true;
         return;
@@ -2211,7 +2212,7 @@ public class AnalysisEngine {
     String rules = remoteGtpRules();
     for (BoardHistoryNode selectedNode : orderedNodes) {
       BoardData data = selectedNode.getData();
-      if (!requestStillTargetsCurrentGame() || (previous != null && !previous.stillOwned())) {
+      if (!requestStillTargetsCurrentGame() || (previous != null && !stillOwnsPosition(previous))) {
         requestDispatchFailed = true;
         return;
       }
@@ -2297,7 +2298,7 @@ public class AnalysisEngine {
       return true;
     }
     RequestPosition position = analyzeMap.get(job.id);
-    if (position == null || !position.stillOwned() || !requestStillTargetsCurrentGame()) return false;
+    if (position == null || !stillOwnsPosition(position) || !requestStillTargetsCurrentGame()) return false;
     remoteGtpActiveJob = job;
     remoteGtpStopSent = false;
     remoteGtpAnalyzeResponseStarted = false;

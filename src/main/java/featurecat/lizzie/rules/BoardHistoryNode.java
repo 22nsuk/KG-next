@@ -546,6 +546,19 @@ public class BoardHistoryNode {
     return variations;
   }
 
+  /** True while the path to this ancestor is still linked in both directions. */
+  public boolean isAttachedTo(BoardHistoryNode ancestor) {
+    BoardHistoryNode node = this;
+    while (node != ancestor) {
+      Optional<BoardHistoryNode> previous = node.previous();
+      if (previous == null || previous.isEmpty()) return false;
+      BoardHistoryNode parent = previous.get();
+      if (!parent.variations.contains(node)) return false;
+      node = parent;
+    }
+    return true;
+  }
+
   public Optional<BoardHistoryNode> previous() {
     return previous;
   }

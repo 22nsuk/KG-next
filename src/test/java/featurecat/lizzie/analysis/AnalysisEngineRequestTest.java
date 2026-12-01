@@ -3911,21 +3911,26 @@ class AnalysisEngineRequestTest {
     }
   }
 
-  @Test
-  void correctingRootAndRetractingPendingMoveWhileReplyArrivesLeavesMoveListClean()
+  @ParameterizedTest
+  @CsvSource({"0, false", "4, false", "4, true"})
+  void retractingPendingMoveWhileReplyArrivesLeavesMoveListClean(int prisoners, boolean remote)
       throws Exception {
     try (TestEnvironment env = TestEnvironment.open()) {
       String root = "(;SZ[3]AP[KG-next]AB[ba]AW[aa]KGRP[KG-next/1 20 4 %d -]";
       BoardHistoryList history = SGFParser.parseSgf(root.formatted(4) + ";B[ab])", true);
-      BoardHistoryList correction = SGFParser.parseSgf(root.formatted(0) + ")", true);
+      BoardHistoryList correction = SGFParser.parseSgf(root.formatted(prisoners) + ")", true);
       BoardHistoryNode move = history.getEnd();
       Board board = boardWithHistory(history);
       TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
+      engine.useRemoteCompute = remote;
       AtomicInteger failures = new AtomicInteger();
       engine.setFailureCallback(restore -> failures.incrementAndGet());
       engine.startRequest(1, -1, false);
-      String response = analysisResult(engine.singleRequest().getInt("id"), 200, 62.0);
-      FutureTask<Void> reply = new FutureTask<>(() -> { engine.parseResult(response); return null; });
+      FutureTask<Void> reply = new FutureTask<>(() -> {
+        if (remote) completeRemoteGtpSearch(engine, 200, 62.0, 1.5);
+        else engine.parseResult(analysisResult(engine.singleRequest().getInt("id"), 200, 62.0));
+        return null;
+      });
       Thread reader = new Thread(reply);
       synchronized (board) {
         reader.start();

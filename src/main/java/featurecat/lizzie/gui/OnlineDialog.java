@@ -105,6 +105,8 @@ public class OnlineDialog extends JDialog {
   private String ajaxUrl = "";
   private PublishedYikeGame publishedYikeGame;
   private boolean unitePollingComplete;
+  private UniteRequest lastUniteRecord;
+  private UniteRequest lastUniteStatus;
   private Map queryMap = null;
   private String query = "";
   private String whitePlayer = "";
@@ -896,6 +898,8 @@ public class OnlineDialog extends JDialog {
     socketServerRecord = null;
     beginPendingYikeSession(syncSourceUrl);
     unitePollingComplete = false;
+    lastUniteRecord = null;
+    lastUniteStatus = null;
     if (Lizzie.frame != null && Lizzie.frame.browserFrame != null) {
       try {
         Lizzie.frame.browserFrame.stopYikeUnitePoller();
@@ -1101,8 +1105,9 @@ public class OnlineDialog extends JDialog {
     parseSgf(data, format, num, decode, first, null);
   }
 
+  /** Returns true when this call synchronously applied or confirmed the current game record. */
   @SuppressWarnings("deprecation")
-  private void parseSgf(
+  private boolean parseSgf(
       String data,
       String format,
       int num,
@@ -1127,10 +1132,10 @@ public class OnlineDialog extends JDialog {
               parseSgf(data, format, num, decode, first, stillCurrent);
             }
           });
-      return;
+      return false;
     }
     if (stillCurrent != null && !stillCurrent.getAsBoolean()) {
-      return;
+      return false;
     }
     JSONObject o = null;
     JSONObject live = null;
@@ -1158,7 +1163,7 @@ public class OnlineDialog extends JDialog {
         String status = text("YikeLiveDialog.syncNoSgf", "No SGF is available yet.");
         updateYikeSyncStatus(sourceUrl, status);
         Lizzie.frame.revealYikeLiveSyncStatus(sourceUrl, status);
-        return;
+        return false;
       }
     }
     if (Utils.isBlank(sgf)) {
@@ -1174,7 +1179,7 @@ public class OnlineDialog extends JDialog {
       } else {
         sgf = data;
         Lizzie.frame.loadSgfStringAsync(sgf, 0, Lizzie.config.readKomi, false, null, stillCurrent);
-        return;
+        return false;
       }
     }
     try {
@@ -1185,7 +1190,7 @@ public class OnlineDialog extends JDialog {
       boolean replace = shouldReplaceYikeMainline();
       if (replace && ((publishedYikeGame != null && publishedYikeGame.session() == yikeLiveSessionId
               && record.equals(publishedYikeGame.record()))
-          || (type == YikeUrlInfo.TYPE_UNITE_ROOM && unitePollingComplete))) return;
+          || (type == YikeUrlInfo.TYPE_UNITE_ROOM && unitePollingComplete))) return true;
       YikeSyncDebugLog.log("OnlineDialog.parseSgf parsing sgf len=" + sgf.length());
       BoardHistoryList liveNode = SGFParser.parseSgf(sgf, first || (replace && Lizzie.config.readKomi));
       if (liveNode != null) {
@@ -1208,11 +1213,7 @@ public class OnlineDialog extends JDialog {
         }
         if (replace) {
           replaceYikeMainline(liveNode, record, liveKomi, handicap);
-          if (type == YikeUrlInfo.TYPE_UNITE_ROOM && live != null) {
-            int hands = live.optInt("hands_count", -1);
-            reportSyncStatus(syncStatusPrefix() + "第 " + (hands >= 0 ? hands : "?") + " 手");
-          }
-          return;
+          return true;
         }
         int diffMove = Lizzie.board.syncOnlineHistory(liveNode,
             current -> {
@@ -1268,6 +1269,7 @@ public class OnlineDialog extends JDialog {
           Lizzie.frame.refresh();
         }
         scheduleYikeCurveCompletionIfNeeded();
+        return true;
       } else {
         YikeSyncDebugLog.log("OnlineDialog.parseSgf SGFParser returned null");
         updateYikeSyncStatus(
@@ -1281,6 +1283,7 @@ public class OnlineDialog extends JDialog {
           text("YikeLiveDialog.syncFailed", "Yike sync failed.") + ": " + e.getMessage());
       error(true);
     }
+    return false;
   }
 
   private void replaceYikeMainline(
@@ -4039,8 +4042,9 @@ public class OnlineDialog extends JDialog {
       yikeDebugLog("yikeUnite missing poller identity: " + e);
       return;
     }
-    Runnable update = decodeYikeUniteUpdate(env);
-    if (update == null) return;
+    var request = new UniteRequest(env.optLong("pageId", 0), env.optLong("requestId", 0));
+    Runnable update = decodeYikeUniteUpdate(env, request);
+    if (update == null || request.page <= 0 || request.id <= 0) return;
     // Check where the UI and poller are mutated, after both the CEF worker and EDT queues.
     Runnable publish = () -> {
       if (!isStoped && !unitePollingComplete && type == YikeUrlInfo.TYPE_UNITE_ROOM
@@ -4052,7 +4056,21 @@ public class OnlineDialog extends JDialog {
     else SwingUtilities.invokeLater(publish);
   }
 
-  private Runnable decodeYikeUniteUpdate(JSONObject env) {
+  private record UniteRequest(long page, long id) {
+    boolean after(UniteRequest other) {
+      return other == null || page > other.page || (page == other.page && id > other.id);
+    }
+  }
+
+  private void reportUniteStatus(UniteRequest request, String message) {
+    // The page can report a replay setup error after delivering this same request's record.
+    if (lastUniteStatus == null || !lastUniteStatus.after(request)) {
+      lastUniteStatus = request;
+      reportSyncStatus(message);
+    }
+  }
+
+  private Runnable decodeYikeUniteUpdate(JSONObject env, UniteRequest request) {
     try {
       String tag = env.optString("tag");
       if ("ping".equals(tag)) {
@@ -4061,7 +4079,7 @@ public class OnlineDialog extends JDialog {
       }
       if ("error".equals(tag)) {
         yikeDebugLog("yikeUnite fetch error: " + env.optString("body"));
-        return () -> reportSyncStatus("拉取异常: " + env.optString("body"));
+        return () -> reportUniteStatus(request, "拉取异常: " + env.optString("body"));
       }
       if (!"resp".equals(tag)) {
         yikeDebugLog("yikeUnite unknown tag=" + tag);
@@ -4076,7 +4094,7 @@ public class OnlineDialog extends JDialog {
       String text = body.optString("body", "");
       yikeDebugLog("yikeUnite resp status=" + status + " len=" + body.optInt("len"));
       if (status != 200) {
-        return () -> reportSyncStatus("game-server 响应 HTTP " + status);
+        return () -> reportUniteStatus(request, "game-server 响应 HTTP " + status);
       }
       if (Utils.isBlank(text)) return null;
       JSONObject root = new JSONObject(text);
@@ -4093,13 +4111,23 @@ public class OnlineDialog extends JDialog {
       JSONObject wrapper = new JSONObject();
       wrapper.put("result", data);
       String record = wrapper.toString();
-      return () -> parseSgf(record, "", 0, false, firstTime);
+      int hands = data.optInt("hands_count", -1);
+      return () -> {
+        if (!request.after(lastUniteRecord)) return;
+        if (parseSgf(record, "", 0, false, firstTime, null)) {
+          // Failed requests can update the status without superseding this game record.
+          lastUniteRecord = request;
+          reportUniteStatus(request, syncStatusPrefix() + "第 " + (hands >= 0 ? hands : "?") + " 手");
+        } else {
+          reportUniteStatus(request, text("YikeLiveDialog.syncFailed", "Yike sync failed."));
+        }
+      };
     } catch (JSONException e) {
       yikeDebugLog("handleYikeUniteSgf JSON error: " + e.toString());
-      return () -> reportSyncStatus("解析响应失败: " + e.getMessage());
+      return () -> reportUniteStatus(request, "解析响应失败: " + e.getMessage());
     } catch (RuntimeException e) {
       yikeDebugLog("handleYikeUniteSgf error: " + e.toString());
-      return () -> reportSyncStatus("处理响应异常: " + e.getMessage());
+      return () -> reportUniteStatus(request, "处理响应异常: " + e.getMessage());
     }
   }
 

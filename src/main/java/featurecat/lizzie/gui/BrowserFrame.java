@@ -61,6 +61,7 @@ public class BrowserFrame extends JFrame {
   private String lastSyncStatus = null;
   private String lastAutoYikeSyncUrl = "";
   private String yikeUnitePollerScript;
+  private long yikeUniteInjectionId;
   private volatile boolean isYike;
   private volatile boolean yikeBrowserSyncEnabled = false;
   private volatile String lastObservedYikePageUrl = "";
@@ -1116,7 +1117,7 @@ public class BrowserFrame extends JFrame {
             + (browser_ == null ? "" : browser_.getURL()));
     int periodMs = Math.max(500, intervalMs);
     yikeUnitePollerScript =
-        "(function(){"
+        "(function(pageId){"
             + "var ROOM='"
             + roomId
             + "', SESSION="
@@ -1127,10 +1128,10 @@ public class BrowserFrame extends JFrame {
             + ";"
             + "var session=window.__yikeUniteSession;"
             + "if(!session||session.room!==ROOM||session.id!==SESSION){"
-            + "session=window.__yikeUniteSession={room:ROOM,id:SESSION};}"
+            + "session=window.__yikeUniteSession={room:ROOM,id:SESSION,pageId:pageId,requestId:0};}"
             + "var active=function(){return window.__yikeUniteSession===session;};"
-            + "var send=function(tag,body){if(!active())return;try{window.cefQuery({request:'yikeUnite:'+"
-            + "JSON.stringify({roomId:ROOM,sessionId:SESSION,tag:tag,body:body}),persistent:false,"
+            + "var send=function(tag,body,id){if(!active())return;try{window.cefQuery({request:'yikeUnite:'+"
+            + "JSON.stringify({roomId:ROOM,sessionId:SESSION,pageId:session.pageId,requestId:id,tag:tag,body:body}),persistent:false,"
             + "onSuccess:function(){},onFailure:function(){}});}catch(e){}};"
             + "var matchHttp=function(u){return typeof u==='string' && u.indexOf('game-server.yikeweiqi.com/game/info')>=0;};"
             + "var matchRoom=function(u){if(!active()||!matchHttp(u))return false;"
@@ -1144,24 +1145,25 @@ public class BrowserFrame extends JFrame {
             + "var origXSetHdr=window.__yikeUniteOrigXSetHdr||(XO&&XO.prototype.setRequestHeader);"
             + "window.__yikeUniteOrigXOpen=origXOpen;window.__yikeUniteOrigXSend=origXSend;"
             + "window.__yikeUniteOrigXSetHdr=origXSetHdr;"
-            + "var deliverResp=function(url,status,text){"
-            + "send('resp',{url:url,status:status,len:text.length,body:text.substring(0,500000)});};"
+            + "var deliverResp=function(id,url,status,text){"
+            + "send('resp',{url:url,status:status,len:text.length,body:text.substring(0,500000)},id);};"
             + "var poll=function(){"
             + "var saved=window.__yikeUniteSaved;if(!active()||!saved)return;"
             + "if(!matchRoom(saved.url)){window.__yikeUniteSaved=null;send('ping','cleared stale request '+saved.url);return;}"
+            + "var id=++session.requestId;"
             + "if(saved.kind==='fetch'){try{"
             + "var req=saved.req.clone();"
             + "origFetch(req).then(function(r){return r.clone().text().then(function(t){"
-            + "deliverResp(saved.url,r.status,t);});}).catch(function(e){send('error','poll fetch: '+e);});"
-            + "}catch(e){send('error','poll fetch throw: '+e);}}"
+            + "deliverResp(id,saved.url,r.status,t);});}).catch(function(e){send('error','poll fetch: '+e,id);});"
+            + "}catch(e){send('error','poll fetch throw: '+e,id);}}"
             + "else if(saved.kind==='xhr'){try{"
             + "var x=new XO();"
             + "origXOpen.call(x,saved.method||'GET',saved.url,true);"
             + "if(saved.headers){for(var k in saved.headers){try{origXSetHdr.call(x,k,saved.headers[k]);}catch(e){}}}"
-            + "x.addEventListener('load',function(){deliverResp(saved.url,x.status,x.responseText||'');});"
-            + "x.addEventListener('error',function(){send('error','poll xhr: network');});"
+            + "x.addEventListener('load',function(){deliverResp(id,saved.url,x.status,x.responseText||'');});"
+            + "x.addEventListener('error',function(){send('error','poll xhr: network',id);});"
             + "origXSend.call(x,saved.body||null);"
-            + "}catch(e){send('error','poll xhr throw: '+e);}}"
+            + "}catch(e){send('error','poll xhr throw: '+e,id);}}"
             + "};"
             + "var startPolling=function(){"
             + "if(!active()||window.__yikeUnitePoller)return;"
@@ -1179,17 +1181,18 @@ public class BrowserFrame extends JFrame {
             + "send('ping','installing hook for room='+ROOM);"
             + "window.fetch=function(input,init){"
             + "var url=typeof input==='string'?input:(input&&input.url);"
+            + "var id=matchRoom(url)?++session.requestId:0;"
             + "var p=origFetch.apply(this,arguments);"
-            + "if(matchRoom(url)){"
+            + "if(id){"
             + "p.then(function(r){r.clone().text().then(function(t){"
             + "if(!active())return;"
-            + "deliverResp(url,r.status,t);"
+            + "deliverResp(id,url,r.status,t);"
             + "if(!window.__yikeUniteSaved){"
             + "try{var req;"
             + "if(input&&typeof input!=='string'&&typeof input.clone==='function'){req=input.clone();}"
             + "else if(typeof Request!=='undefined'){req=new Request(url,init||{});}"
             + "if(req){window.__yikeUniteSaved={kind:'fetch',url:url,req:req};startPolling();}"
-            + "}catch(e){send('error','save fetch: '+e);}"
+            + "}catch(e){send('error','save fetch: '+e,id);}"
             + "}"
             + "}).catch(function(){});}).catch(function(){});}"
             + "return p;};"
@@ -1197,12 +1200,15 @@ public class BrowserFrame extends JFrame {
             + "XO.prototype.open=function(m,u){this.__yikeUrl=u;this.__yikeMethod=m;this.__yikeHdrs={};return origXOpen.apply(this,arguments);};"
             + "XO.prototype.setRequestHeader=function(k,v){try{this.__yikeHdrs=this.__yikeHdrs||{};this.__yikeHdrs[k]=v;}catch(e){}return origXSetHdr.apply(this,arguments);};"
             + "XO.prototype.send=function(body){var x=this;x.__yikeBody=body;"
-            + "x.addEventListener('load',function(){try{if(matchRoom(x.__yikeUrl)){"
-            + "deliverResp(x.__yikeUrl,x.status,x.responseText||'');"
+            + "if(x.__yikeOnLoad)x.removeEventListener('load',x.__yikeOnLoad);"
+            + "if(matchRoom(x.__yikeUrl)){var id=++session.requestId;"
+            + "x.__yikeOnLoad=function(){try{if(active()){"
+            + "deliverResp(id,x.__yikeUrl,x.status,x.responseText||'');"
             + "if(!window.__yikeUniteSaved){"
             + "window.__yikeUniteSaved={kind:'xhr',url:x.__yikeUrl,method:x.__yikeMethod||'GET',"
             + "headers:x.__yikeHdrs||{},body:x.__yikeBody};"
-            + "startPolling();}}}catch(e){}});"
+            + "startPolling();}}}catch(e){}};"
+            + "x.addEventListener('load',x.__yikeOnLoad,{once:true});}"
             + "return origXSend.apply(this,arguments);};}"
             // -- WebSocket hook: 弈客通过 WS 推送落子，收到任何消息立刻触发一次 fetch
             + "var WSO=window.__yikeUniteOrigWS||window.WebSocket;"
@@ -1224,13 +1230,15 @@ public class BrowserFrame extends JFrame {
             + "window.WebSocket=WSP;"
             + "}"
             + "startPolling();poll();"
-            + "})();";
+            + "})";
     applyYikeUnitePoller();
   }
 
   private synchronized void applyYikeUnitePoller() {
     if (yikeUnitePollerScript != null) {
-      browser_.executeJavaScript(yikeUnitePollerScript, browser_.getURL(), 0);
+      // A reload creates a new JS request counter within the same desktop sync session.
+      browser_.executeJavaScript(
+          yikeUnitePollerScript + "(" + ++yikeUniteInjectionId + ");", browser_.getURL(), 0);
     }
   }
 

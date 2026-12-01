@@ -393,7 +393,7 @@ public class WebBoardManager {
       transitionTrial(
           session -> currentConnection(source, connection)
               && authorizedCommand(session, source, connection, message)
-              && ("exit_trial".equals(type) || validTrialBoard(session)),
+              && ("exit_trial".equals(type) || validTrialPosition(session)),
           session -> handleTrialCommand(session, message));
       return;
     }
@@ -596,24 +596,11 @@ public class WebBoardManager {
       synchronized (board) {
         BoardHistoryList history = board.getHistory();
         synchronized (history) {
-          if (belongsToHistory(history, anchor)) source = board;
+          if (anchor.isAttachedTo(history.getStart())) source = board;
         }
       }
     }
     return enterTrialWithResult(clientId, anchor, source, null, null);
-  }
-
-  private static boolean belongsToHistory(BoardHistoryList history, BoardHistoryNode anchor) {
-    BoardHistoryNode root = anchor;
-    while (true) {
-      Optional<BoardHistoryNode> previous = root.previous();
-      // addOrGoto(changeMove=true) clears the displaced node's parent to null, not Optional.empty.
-      if (previous == null) return false;
-      if (previous.isEmpty()) return root == history.getStart();
-      BoardHistoryNode parent = previous.orElseThrow();
-      if (!parent.variations.contains(root)) return false;
-      root = parent;
-    }
   }
 
   TrialEnterResult enterTrialWithResult(
@@ -661,7 +648,7 @@ public class WebBoardManager {
                   && (Lizzie.board != capturedBoard
                       || capturedBoard.getHistory() != session.sourceHistory
                       || (!EngineManager.isEmpty && capturedBoard.isEngineAlignmentPending())
-                      || !belongsToHistory(session.sourceHistory, anchor)
+                      || !anchor.isAttachedTo(session.sourceHistory.getStart())
                       || (capturedServer != null
                           && session.sourceHistory.getCurrentHistoryNode() != anchor)))) {
             return TrialEnterResult.ENGINE_BUSY;
@@ -712,6 +699,20 @@ public class WebBoardManager {
 
   public void forceExitTrial() {
     transitionTrial(session -> true, this::endTrial);
+  }
+
+  /** Online takebacks can remove the anchor or its displayed continuation in the same tree. */
+  public void retireDetachedTrial(Board board) {
+    if (activeSession != null) {
+      transitionTrial(s -> s.sourceBoard == board && s.sourceHistory == board.getHistory()
+          && !hasAttachedTrialPath(s), this::endTrial);
+    }
+  }
+
+  // Read child links under the trial's board/history locks, including for queued commands.
+  private static boolean hasAttachedTrialPath(TrialSession s) {
+    return s.sourceBoard == null || (s.displayNode.isAttachedTo(s.anchorNode)
+        && s.anchorNode.isAttachedTo(s.sourceHistory.getStart()));
   }
 
   /** Called under the source history monitor when copying a game that will outlive this trial. */
@@ -840,8 +841,7 @@ public class WebBoardManager {
   }
 
   public void applyTrialMove(String clientId, int x, int y) {
-    transitionTrial(session -> session.ownerClientId.equals(clientId),
-        session -> applyTrialMove(session, x, y));
+    editTrial(clientId, session -> applyTrialMove(session, x, y));
   }
 
   private TrialChange applyTrialMove(TrialSession session, int x, int y) {
@@ -850,7 +850,11 @@ public class WebBoardManager {
   }
 
   private static boolean validTrialCoordinates(TrialSession s, int x, int y) {
-    return x >= 0 && y >= 0 && x < s.boardWidth && y < s.boardHeight && validTrialBoard(s);
+    return x >= 0 && y >= 0 && x < s.boardWidth && y < s.boardHeight;
+  }
+
+  private static boolean validTrialPosition(TrialSession session) {
+    return validTrialBoard(session) && hasAttachedTrialPath(session);
   }
 
   private static boolean validTrialBoard(TrialSession s) {
@@ -866,12 +870,12 @@ public class WebBoardManager {
   }
 
   public void trialNavigate(String clientId, String direction) {
-    navigateTrial(clientId,
+    editTrial(clientId,
         session -> trialNavigate(session, direction));
   }
 
-  private void navigateTrial(String clientId, Function<TrialSession, TrialChange> update) {
-    transitionTrial(session -> session.ownerClientId.equals(clientId) && validTrialBoard(session), update);
+  private void editTrial(String clientId, Function<TrialSession, TrialChange> update) {
+    transitionTrial(session -> session.ownerClientId.equals(clientId) && validTrialPosition(session), update);
   }
 
   private TrialChange trialNavigate(TrialSession s, String direction) {
@@ -898,7 +902,7 @@ public class WebBoardManager {
   }
 
   public void trialNavigateForward(String clientId, int childIndex) {
-    navigateTrial(clientId,
+    editTrial(clientId,
         session -> trialNavigateForward(session, childIndex));
   }
 
@@ -911,7 +915,7 @@ public class WebBoardManager {
   }
 
   public void trialReset(String clientId) {
-    navigateTrial(clientId, WebBoardManager::trialReset);
+    editTrial(clientId, WebBoardManager::trialReset);
   }
 
   private static TrialChange trialReset(TrialSession s) {

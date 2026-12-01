@@ -46,6 +46,7 @@ import sun.misc.Unsafe;
 class OnlineDialogYikeSessionStateTest {
   private static final int BOARD_SIZE = 3;
   private static final int BOARD_AREA = BOARD_SIZE * BOARD_SIZE;
+  private long uniteRequestId;
 
   @BeforeEach
   void resetDiagnosticsBeforeTest() {
@@ -1073,32 +1074,89 @@ class OnlineDialogYikeSessionStateTest {
     }
   }
 
-  @Test
-  void uniteBrowserResponseAcceptsCorrectionsAtTheSameMoveCount() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void lateUniteResponseCannotUndoCorrectionOrDropReview(boolean pageReloaded) throws Exception {
     try (var fixture = RulesLayerTestHarness.open()) {
       var dialog = dialogForYikeUrl("");
       setField(dialog, "type", YikeUrlInfo.TYPE_UNITE_ROOM);
-      for (String point : List.of("bb", "cc")) {
-        var game = new JSONObject().put("sgf", "(;SZ[5];B[" + point + "])").put("hands_count", 1);
-        receiveUniteRecord(dialog, game);
-      }
-      assertTrue(Lizzie.board.getHistory().getMainEnd().getData().isSameCoord(new int[] {2, 2}));
+      var initial = new JSONObject().put("sgf", "(;SZ[5];B[aa];W[bb])").put("hands_count", 2);
+      receiveUniteRecord(dialog, initial, 1, 1);
+      int page = pageReloaded ? 2 : 1;
+      int request = pageReloaded ? 1 : 3;
+      var correction = new JSONObject().put("sgf", "(;SZ[5];B[aa];W[cc])").put("hands_count", 2);
+      receiveUniteRecord(dialog, correction, page, request);
+      var corrected = Lizzie.board.getHistory();
+      assertTrue(corrected.getMainEnd().getData().isSameCoord(new int[] {2, 2}));
+      corrected.getMainEnd().getData().setAuthoredComment("review on corrected move");
+
+      receiveUniteRecord(dialog, initial, 1, 2);
+      assertSame(corrected, Lizzie.board.getHistory(), "the late response replaced the corrected board");
+      assertEquals("review on corrected move", Lizzie.board.getHistory().getMainEnd().getData().comment);
+
+      var takeback = new JSONObject().put("sgf", "(;SZ[5];B[aa])").put("hands_count", 1);
+      receiveUniteRecord(dialog, takeback, page, request + 1);
+      assertEquals(1, Lizzie.board.getHistory().getMainEnd().getData().moveNumber);
     }
   }
 
-  private static void receiveUniteRecord(OnlineDialog dialog, JSONObject game) throws Exception {
+  @ParameterizedTest
+  @ValueSource(strings = {"network", "http", "json"})
+  void failedUnitePollCannotSuppressAnEarlierValidRecord(String failure) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "type", YikeUrlInfo.TYPE_UNITE_ROOM);
+      var browser = (UnitePollingBrowser) unsafe().allocateInstance(UnitePollingBrowser.class);
+      Lizzie.frame.browserFrame = browser;
+      var game = new JSONObject().put("sgf", "(;SZ[5];B[aa])").put("hands_count", 1);
+      var error = new JSONObject(uniteResponse((long) getField(dialog, "roomId"),
+          (int) getField(dialog, "yikeLiveSessionId"), 1, 3, game));
+      switch (failure) {
+        case "network" -> error.put("tag", "error").put("body", "offline");
+        case "http" -> error.getJSONObject("body").put("status", 503);
+        case "json" -> error.getJSONObject("body").put("body", "{");
+      }
+      javax.swing.SwingUtilities.invokeAndWait(() -> dialog.handleYikeUniteSgf(error.toString()));
+      String latestError = browser.status;
+      assertTrue(latestError != null && !latestError.isBlank());
+      receiveUniteRecord(dialog, game, 1, 1);
+      assertEquals(1, Lizzie.board.getHistory().getMainEnd().getData().moveNumber);
+      assertEquals(latestError, browser.status);
+
+      error.put("requestId", 2).put("tag", "error").put("body", "older error");
+      javax.swing.SwingUtilities.invokeAndWait(() -> dialog.handleYikeUniteSgf(error.toString()));
+      assertEquals(latestError, browser.status);
+      receiveUniteRecord(dialog, game, 1, 5);
+      String recovered = browser.status;
+      assertTrue(recovered.contains("第 1 手"), recovered);
+      error.put("requestId", 4);
+      javax.swing.SwingUtilities.invokeAndWait(() -> dialog.handleYikeUniteSgf(error.toString()));
+      assertEquals(recovered, browser.status);
+      error.put("requestId", 5).put("body", "save fetch: cannot clone request");
+      javax.swing.SwingUtilities.invokeAndWait(() -> dialog.handleYikeUniteSgf(error.toString()));
+      assertTrue(browser.status.contains("cannot clone request"));
+    }
+  }
+
+  private void receiveUniteRecord(OnlineDialog dialog, JSONObject game) throws Exception {
+    receiveUniteRecord(dialog, game, 1, ++uniteRequestId);
+  }
+
+  private static void receiveUniteRecord(OnlineDialog dialog, JSONObject game, long page, long request)
+      throws Exception {
     String response = uniteResponse((long) getField(dialog, "roomId"),
-        (int) getField(dialog, "yikeLiveSessionId"), game);
+        (int) getField(dialog, "yikeLiveSessionId"), page, request, game);
     javax.swing.SwingUtilities.invokeAndWait(() -> dialog.handleYikeUniteSgf(response));
     // Board replacement queues a second EDT task for the restored position.
     javax.swing.SwingUtilities.invokeAndWait(() -> {});
   }
 
-  private static String uniteResponse(long room, int session, JSONObject game) {
+  private static String uniteResponse(long room, int session, long page, long request, JSONObject game) {
     var body = new JSONObject().put("status", 200)
         .put("url", "https://game-server.yikeweiqi.com/game/info?id=" + room)
         .put("body", new JSONObject().put("data", game).toString());
     return new JSONObject().put("sessionId", session).put("roomId", room)
+        .put("pageId", page).put("requestId", request)
         .put("tag", "resp").put("body", body).toString();
   }
 
@@ -1123,9 +1181,10 @@ class OnlineDialogYikeSessionStateTest {
         invoke(dialog, "proc");
         var terminal = new JSONObject().put("sgf", "(;SZ[5];B[aa])")
             .put("status", 3).put("game_result", "B+R");
-        String request = "yikeUnite:" + uniteResponse(browser.roomId, browser.sessionId, terminal);
+        String request = "yikeUnite:" + uniteResponse(browser.roomId, browser.sessionId, 1, 2, terminal);
         String error = "yikeUnite:" + new JSONObject().put("roomId", browser.roomId)
-            .put("sessionId", browser.sessionId).put("tag", "error").put("body", "stale error");
+            .put("sessionId", browser.sessionId).put("pageId", 1).put("requestId", 3)
+            .put("tag", "error").put("body", "stale error");
         var frame = BrowserFrameYikeQueryOriginTest.frame(true, "https://home.yikeweiqi.com/#/unite/41");
         if (!queuedOnEdt) YikeQueryWorker.submit(() -> {
           try {
@@ -1156,7 +1215,7 @@ class OnlineDialogYikeSessionStateTest {
         var nextFrame = BrowserFrameYikeQueryOriginTest.frame(true,
             "https://home.yikeweiqi.com/#/unite/" + nextRoom);
         assertTrue(browser.createMessageRouterHandler().onQuery(null, nextFrame, 3L,
-            "yikeUnite:" + uniteResponse(browser.roomId, browser.sessionId, live), false, null));
+            "yikeUnite:" + uniteResponse(browser.roomId, browser.sessionId, 1, 1, live), false, null));
         BrowserFrameYikeQueryOriginTest.drainWorker();
         javax.swing.SwingUtilities.invokeAndWait(() -> {});
         var history = Lizzie.board.getHistory();
