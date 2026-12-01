@@ -3570,6 +3570,89 @@ class AnalysisEngineRequestTest {
 
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
+  void observedEvenGameCannotTurnCapturedStonesIntoAnOpeningHandicap(boolean remote) throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      Lizzie.config.analysisUseCurrentRules = false;
+      String observed = "(;SZ[5]AP[KG-next]HA[0]RU[Chinese]PL[W]AB[ba][ab]"
+          + "KGRP[KG-next/1 3 %d 0 Bab Bba:1 Bab:3]%s)";
+      var history = SGFParser.parseSgf(observed.formatted(1, ""), true);
+      boardWithHistory(history);
+      var root = history.getStart();
+      assertEquals(3, root.getData().moveNumber);
+      assertEquals(1, root.getData().blackCaptures);
+      for (String name : List.of("chinese", "aga", "tromp-taylor")) {
+        Lizzie.config.analysisSpecificRules = KataGoRules.parse(name).orElseThrow().toGtpArgument();
+        var engine = TrackingAnalysisEngine.create();
+        engine.useRemoteCompute = remote;
+        if (name.equals("tromp-taylor")) {
+          assertTrue(engine.sendRequest(root));
+        } else {
+          assertFalse(engine.sendRequest(root), name);
+          assertTrue(engine.sentCommands.isEmpty());
+          var failure = assertThrows(IllegalArgumentException.class,
+              () -> AnalysisRequestBuilder.buildRequest("observed", root, 1, false, false, false));
+          assertTrue(failure.getMessage().contains("handicap"), failure::getMessage);
+        }
+      }
+      Lizzie.config.analysisSpecificRules = KataGoRules.parse("chinese").orElseThrow().toGtpArgument();
+      for (String observation : List.of(observed.formatted(1, ";PL[B]"), observed.formatted(0, ""))) {
+        var recorded = SGFParser.parseSgf(observation, true);
+        boardWithHistory(recorded);
+        var end = recorded.getEnd();
+        assertSame(end, end.findEngineSnapshotAnchor());
+        var engine = TrackingAnalysisEngine.create();
+        engine.useRemoteCompute = remote;
+        assertFalse(engine.sendRequest(end), observation);
+      }
+      for (String setup : List.of("(;SZ[5]PL[W]AB[ba][ab])",
+          "(;SZ[5]AP[KG-next]HA[2]PL[W]AB[ba][ab]KGRP[KG-next/1 2 0 0 Bab Bba:1 Bab:2])",
+          "(;SZ[5];B[ba];W[aa];B[ab];AB[cc])")) {
+        var original = SGFParser.parseSgf(setup, true);
+        boardWithHistory(original);
+        var engine = TrackingAnalysisEngine.create();
+        engine.useRemoteCompute = remote;
+        assertTrue(engine.sendRequest(original.getEnd()), setup);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+      // White was already on the board when KataGo reset before the last White action.
+      ";B[aa];B[bb];W[cc];W[dd], true",
+      ";B[aa];B[bb];W[cc];W[], true",
+      // Only Black remained before the repeated action, so the original earns a bonus.
+      ";B[aa];B[bb];W[];W[cc], false",
+      ";B[ba];W[aa];B[ab];B[cc];W[dd], false"
+  })
+  void editedTurnUsesTheBoardBeforeTheLastOutOfTurnActionForHandicap(String moves, boolean allowed)
+      throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      Lizzie.config.analysisUseCurrentRules = false;
+      Lizzie.config.analysisSpecificRules = KataGoRules.parse("chinese").orElseThrow().toGtpArgument();
+      var history = SGFParser.parseSgf("(;SZ[5]RU[Chinese]" + moves + ")", true);
+      boardWithHistory(history);
+      var end = history.getEnd();
+      end.getData().togglePlayerToMove();
+      assertSame(end, end.findEngineSnapshotAnchor());
+      for (boolean remote : List.of(false, true)) {
+        var engine = TrackingAnalysisEngine.create();
+        engine.useRemoteCompute = remote;
+        assertEquals(allowed, engine.sendRequest(end), moves);
+        if (allowed) {
+          assertTrue(AnalysisRequestBuilder.buildRequest("edited", end, 1, false, false, false)
+              .getJSONArray("moves").isEmpty());
+        } else {
+          assertTrue(engine.sentCommands.isEmpty());
+          assertThrows(IllegalArgumentException.class,
+              () -> AnalysisRequestBuilder.buildRequest("edited", end, 1, false, false, false));
+        }
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
   void flattenedPositionPreservesTheGamesHandicapBonus(boolean remote) throws Exception {
     try (TestEnvironment env = TestEnvironment.open()) {
       Lizzie.config.analysisUseCurrentRules = false;

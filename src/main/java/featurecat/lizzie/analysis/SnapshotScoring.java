@@ -58,17 +58,23 @@ record SnapshotScoring(boolean missingPrisoners, boolean changedHandicap, boolea
 
   /** An isolated diagram has no preceding moves to establish its opening. */
   static SnapshotScoring forDiagram(BoardData data) {
-    int black = blackOnlyCount(data);
     String handicap = data.getProperty("HA");
-    boolean changed = false;
-    if (handicap != null && data.moveNumber > 0) {
-      try {
-        changed |= handicapCount(Integer.parseInt(handicap.trim())) != handicapCount(black);
-      } catch (NumberFormatException invalidHandicap) {
-        changed = true;
-      }
+    try {
+      int declared = handicap == null ? 0 : Integer.parseInt(handicap.trim());
+      boolean changed = observedHandicapMismatch(data, declared, handicapCount(blackOnlyCount(data)));
+      return new SnapshotScoring(data.hasUnequalCaptures(), changed, false);
+    } catch (NumberFormatException invalidHandicap) {
+      return new SnapshotScoring(data.hasUnequalCaptures(), data.moveNumber > 0, false);
     }
-    return new SnapshotScoring(data.hasUnequalCaptures(), changed, false);
+  }
+
+  private static boolean observedHandicapMismatch(BoardData data, int declaredHandicap, int inferred) {
+    // Captures or an observed last move distinguish surviving stones from an opening setup.
+    // A move counter alone can also label an authored diagram with no known opening.
+    boolean compareHandicap = data.blackCaptures > 0 || data.whiteCaptures > 0
+        || (data.moveNumber > 0 && (data.lastMove.isPresent()
+            || declaredHandicap >= 2 || data.getProperty("HA") != null));
+    return compareHandicap && handicapCount(declaredHandicap) != inferred;
   }
 
   static SnapshotScoring at(BoardHistoryNode anchor, int declaredHandicap) {
@@ -76,24 +82,30 @@ record SnapshotScoring(boolean missingPrisoners, boolean changedHandicap, boolea
     BoardData diagram = anchor.getData();
     int diagramBlack = blackOnlyCount(diagram);
     int inferred = handicapCount(diagramBlack);
-    boolean declaredMismatch = declaredHandicap >= 2 && inferred != declaredHandicap;
-    if (anchor.startsIndependentSetup()) {
-      // ReadBoard observations and authored setup diagrams define a new starting position.
-      // A move counter by itself gives no evidence of an opening to compare against.
-      // HA can be supplied by the real opening moves in the tail instead of root AB stones.
-      return new SnapshotScoring(diagram.hasUnequalCaptures(), diagram.moveNumber > 0 && declaredMismatch, false);
-    }
+    // A free-placement handicap can still be played in the tail after an unplayed setup.
+    boolean changed = declaredHandicap >= 2 && inferred != declaredHandicap
+        && (diagram.moveNumber > 0 || !anchor.startsIndependentSetup());
     // Compare the recorded play since the last independent diagram to the fresh engine start.
     BoardHistoryNode opening = anchor;
     int openingBlackMoves = 0;
     boolean whiteHasPlayed = false;
     boolean whitePassed = false;
     boolean omittedPass = false;
-    boolean played = false;
-    for (BoardHistoryNode node = anchor; !node.startsIndependentSetup(); node = node.previous().orElseThrow()) {
+    Stone laterAction = Stone.EMPTY;
+    boolean foundReset = false;
+    BoardHistoryNode node = anchor;
+    for (; !node.startsIndependentSetup(); node = node.previous().orElseThrow()) {
       BoardData data = node.getData();
       if (!data.isHistoryActionNode() || data.dummy) continue;
-      played = true;
+      omittedPass |= data.isPassNode();
+      if (foundReset) continue;
+      // Both GTP play and JSON analysis restart history immediately before an out-of-turn
+      // action. The opening already points at that board when we encounter its predecessor.
+      if (laterAction == data.lastMoveColor) {
+        foundReset = true;
+        continue;
+      }
+      laterAction = data.lastMoveColor;
       opening = node.previous().get();
       if (data.isMoveNode()) {
         if (data.lastMoveColor == Stone.WHITE) {
@@ -101,12 +113,13 @@ record SnapshotScoring(boolean missingPrisoners, boolean changedHandicap, boolea
           whiteHasPlayed = true;
         } else openingBlackMoves++;
       } else {
-        omittedPass = true;
         whitePassed |= data.lastMoveColor == Stone.WHITE;
       }
     }
-    boolean changed = declaredMismatch;
-    if (played) {
+    if (!foundReset && node.previous().isEmpty()) {
+      changed |= observedHandicapMismatch(node.getData(), declaredHandicap, inferred);
+    }
+    if (laterAction != Stone.EMPTY) {
       int openingBlack = blackOnlyCount(opening.getData());
       // With the optional opening-move heuristic disabled, only initial stones matter.
       changed |= inferred != handicapCount(openingBlack);
