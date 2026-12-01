@@ -595,6 +595,41 @@ class WebTrialRecordPreservationTest {
     return engine;
   }
 
+  @Test
+  void webTrialAndDesktopHandbackCanScoreAfterAReplayedButtonReset() throws Exception {
+    try (var f = new WebTrialTestFixture(false); var rules = RulesLayerTestHarness.open()) {
+      var history = SGFParser.parseSgf(
+          "(;AP[KG-next]SZ[5]RU[aga-button];B[aa];W[bb];B[];W[cc]PL[W];W[dd];W[ee])", true);
+      var target = history.getEnd();
+      history.setHead(target);
+      Lizzie.board.setHistory(history);
+      var engine = trialAnalysisEngine();
+      var transport = ExactSnapshotRestoreProtocolFixture.install(engine,
+          command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+      var follow = installEngineFollow(f, engine);
+      engine.started = true;
+      engine.canAddPlayer = true;
+      engine.enableAutoSettleMatchRulesForTest();
+      assertTrue(engine.applyEngineRules(KataGoRules.parse("aga-button").orElseThrow()));
+      f.enter();
+      try {
+        follow.awaitIdle();
+        assertTrue(follow.permitsDisplayedPosition(target));
+        engine.sendCommand("final_score");
+        assertEquals(List.of("play W D2", "play W E1", "final_score"), transport.commands().stream()
+            .filter(command -> command.startsWith("play ") || command.equals("final_score")).toList());
+      } finally {
+        f.manager.exitTrial("owner");
+        follow.awaitIdle();
+      }
+      assertFalse(Lizzie.board.isEngineAlignmentPending());
+      engine.sendCommand("final_score");
+      assertEquals(List.of("play W D2", "play W E1", "final_score", "play W D2", "play W E1",
+              "final_score"), transport.commands().stream()
+          .filter(command -> command.startsWith("play ") || command.equals("final_score")).toList());
+    }
+  }
+
   private static BoardHistoryNode installTrial(WebTrialTestFixture f, Leelaz engine) {
     var history = SGFParser.parseSgf("(;SZ[5];B[aa];W[bb])", true);
     var anchor = history.getStart().next().orElseThrow();

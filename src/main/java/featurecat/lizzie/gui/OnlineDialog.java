@@ -121,6 +121,8 @@ public class OnlineDialog extends JDialog {
   private BoardHistoryList socketPublishedHistory;
   // Fork the authoritative feed only when desktop review or a setup edit first diverges.
   private BoardHistoryList socketServerRecord;
+  // The binary feed numbers moves after its initial sequence of fixed handicap stones.
+  private int binaryHandicapMoves;
   private int boardSize = 19;
   private boolean hasResolvedYikeBoardSize = false;
   private YikeGeometrySnapshot lastYikeGeometry = null;
@@ -894,6 +896,7 @@ public class OnlineDialog extends JDialog {
     ensureOnlineExecutor();
     done = false;
     history = null;
+    binaryHandicapMoves = 0;
     socketPublishedHistory = null;
     socketServerRecord = null;
     beginPendingYikeSession(syncSourceUrl);
@@ -1946,7 +1949,7 @@ public class OnlineDialog extends JDialog {
             Lizzie.frame.setPlayers(whitePlayer, blackPlayer);
             Lizzie.board.getHistory().getGameInfo().setPlayerBlack(blackPlayer);
             Lizzie.board.getHistory().getGameInfo().setPlayerWhite(whitePlayer);
-            if (handicap > 1) Lizzie.board.getHistory().getGameInfo().setHandicap(handicap);
+            history.getGameInfo().setHandicap(handicap > 1 ? handicap : 0);
 
             if (size == 19) {
               switch (handicap) {
@@ -2012,11 +2015,11 @@ public class OnlineDialog extends JDialog {
                   break;
               }
             }
+            binaryHandicapMoves = history.getMoveNumber();
             double komi = Lizzie.board.getHistory().getGameInfo().getKomi();
-            int a4 = ((JSONObject) f.line.opt("AAA307")).optInt("AAA4");
             int a5 = ((JSONObject) f.line.opt("AAA307")).optInt("AAA5");
             int a10 = ((JSONObject) f.line.opt("AAA307")).optInt("AAA10");
-            if (0 == a4 && 0 == a5) {
+            if (handicap == 0 && a5 == 0) {
               komi = 6.5;
             } else if (1 == a10 && 1 == chineseRule) {
               chineseFlag = true;
@@ -2058,7 +2061,8 @@ public class OnlineDialog extends JDialog {
           int index = f.line.optInt("AAA106");
           int[] coord = asCoord(Stone.BLACK.equals(color) ? index : index - 1024);
           int number = f.line.optInt("AAA102");
-          changes.add(SocketChange.binaryMove(number, coord, color));
+          int recordNumber = number == 0 ? 0 : number + binaryHandicapMoves;
+          changes.add(SocketChange.binaryMove(recordNumber, coord, color));
         } else if (f.type == 7045) {
           changes.add(SocketChange.binaryMove(0, null, null));
         } else if (f.type == 7198) {
@@ -2123,8 +2127,7 @@ public class OnlineDialog extends JDialog {
           // Resolve implicit numbers and pass colors on the feed before replaying the packet
           // on the displayed or undoable setup, whose review may extend beyond the live tip.
           if (color == null) {
-            move = point == null ? 0 : number + Lizzie.board.getHistory().getGameInfo().getHandicap();
-            if (move == 0) move = tree.getMoveNumber() + 1;
+            move = number == 0 ? tree.getMoveNumber() + 1 : number;
             color = stone != null ? stone
                 : (tree.getLastMoveColor() == Stone.WHITE ? Stone.BLACK : Stone.WHITE);
           }
@@ -2188,7 +2191,10 @@ public class OnlineDialog extends JDialog {
       if (socketIo) {
         if (!initialRecord) record.toStart();
         preserveYikeMainlineAnalysis(current, record);
-      } else record.setHead(record.getMainEnd());
+      } else {
+        if (!sameGame) current.getGameInfo().setHandicap(record.getGameInfo().getHandicap());
+        record.setHead(record.getMainEnd());
+      }
       socketPublishedHistory = current;
       return sameGame ? tree -> applySocketChanges(tree, changes) : null;
     });

@@ -637,6 +637,43 @@ class OnlineDialogYikeSessionStateTest {
   }
 
   @ParameterizedTest
+  @CsvSource({"0,2", "2,0", "2,2"})
+  void binaryMoveNumbersBelongToTheFeed(int handicap, int otherHandicap) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(19)) {
+      var dialog = dialogForYikeUrl("");
+      Lizzie.board.getHistory().getGameInfo().setHandicap(otherHandicap);
+      var settings = new JSONObject().put("AAA16", 19).put("AAA4", handicap);
+      processPacket(dialog, 20032, new JSONObject().put("AAA307", settings));
+      assertEquals(handicap, Lizzie.board.getHistory().getGameInfo().getHandicap());
+      var unrelated = SGFParser.parseSgf("(;SZ[19]AB[ss])", true);
+      unrelated.getGameInfo().setHandicap(otherHandicap);
+      Lizzie.board.setHistory(unrelated);
+
+      boolean whiteFirst = handicap > 0;
+      receiveMove(dialog, false, 1, whiteFirst, 0, 0);
+      var tree = Lizzie.board.getHistory();
+      assertEquals(handicap, tree.getGameInfo().getHandicap());
+      var first = tree.getMainEnd();
+      assertEquals(handicap + 1, first.getData().moveNumber);
+      assertTrue(first.getData().isSameCoord(new int[] {0, 0}));
+      assertEquals(Stone.EMPTY, first.getData().stones[Board.getIndex(18, 18)]);
+
+      // A missing wire number appends at the feed tip, even in a handicap game.
+      processPacket(dialog, 7005, new JSONObject().put("AAA158", whiteFirst ? 0 : 1)
+          .put("AAA106", (whiteFirst ? 1024 : 2048) + 33));
+      var second = tree.getMainEnd();
+      assertTrue(second.previous().orElseThrow().getData().isSameCoord(new int[] {0, 0}));
+      assertTrue(second.getData().isSameCoord(new int[] {1, 1}));
+
+      receiveMove(dialog, false, 2, !whiteFirst, 2, 2);
+      var corrected = tree.getMainEnd().getData();
+      assertEquals(handicap + 2, corrected.moveNumber);
+      assertTrue(corrected.isSameCoord(new int[] {2, 2}));
+      assertEquals(Stone.EMPTY, corrected.stones[Board.getIndex(1, 1)]);
+    }
+  }
+
+  @ParameterizedTest
   @ValueSource(booleans = {true, false})
   void numberedSocketAnnotationsAttachToMovesAcrossTurnOnlyNodes(boolean socketIo) throws Exception {
     try (var fixture = RulesLayerTestHarness.open()) {

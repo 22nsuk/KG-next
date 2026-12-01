@@ -1792,6 +1792,15 @@ public class Leelaz {
 
   private record AnalysisConditionObservation(Object commandToken, Double value) {}
 
+  /** Readers installed by the same restore share its scoring state through the final tail ACK. */
+  private static final class ScoringRestriction {
+    private volatile SnapshotScoring current;
+
+    private ScoringRestriction(SnapshotScoring scoring) {
+      current = scoring;
+    }
+  }
+
   /** Forget a prior observation before the first byte of a potentially changing command. */
   private void recordAnalysisConditionWrite(
       PendingResponseHandler command, ReaderStreamBinding binding) {
@@ -1816,8 +1825,8 @@ public class Leelaz {
     // fences readbacks, but cannot revoke rules confirmation or retained analysis provenance.
     boolean rulesMayChange = rulesWrite || (loadSgf && command.queuedCommand.restoreAdmission == null);
     ExactSnapshotRestoreAdmission restore = command.queuedCommand.restoreAdmission;
-    SnapshotScoring nextScoring = restore == null ? SnapshotScoring.NONE : restore.scoring;
-    SnapshotScoring previousScoring = binding.scoringRestriction.get();
+    SnapshotScoring nextScoring = restore == null ? SnapshotScoring.NONE : restore.scoring.current;
+    ScoringRestriction previousScoring = binding.scoringRestriction.get();
     boolean replacesScoring = (nextScoring.restricted() || previousScoring != null)
         && startsFreshAnalysisStateLineage(command.command);
     if (condition == null && !parameterWrite && !rulesWrite && !loadSgf && !replacesScoring) return;
@@ -1829,8 +1838,9 @@ public class Leelaz {
     if (replacesScoring) {
       // A unique instance ties the successful reply to this particular write. While it is
       // pending or rejected, either the previous position or its replacement may be installed.
-      command.pendingScoring = (previousScoring == null ? SnapshotScoring.NONE : previousScoring)
-          .untilReplacementSucceeds(nextScoring);
+      SnapshotScoring previous =
+          previousScoring == null ? SnapshotScoring.NONE : previousScoring.current;
+      command.pendingScoring = new ScoringRestriction(previous.untilReplacementSucceeds(nextScoring));
       binding.scoringRestriction.set(command.pendingScoring);
     }
     synchronized (binding) {
@@ -1901,8 +1911,9 @@ public class Leelaz {
     if (binding == null || line == null || !line.startsWith("=")) return;
     ExactSnapshotRestoreAdmission restore = command.queuedCommand.restoreAdmission;
     if (command.pendingScoring != null) {
-      SnapshotScoring next = restore == null ? SnapshotScoring.NONE : restore.scoring;
-      binding.scoringRestriction.compareAndSet(command.pendingScoring, next.restricted() ? next : null);
+      ScoringRestriction next = restore == null ? null : restore.scoring;
+      binding.scoringRestriction.compareAndSet(command.pendingScoring,
+          next != null && next.current.restricted() ? next : null);
     }
     if (condition == null) return;
     Double value = null;
@@ -5292,7 +5303,7 @@ public class Leelaz {
     private volatile String reportedEngineName = "";
     private volatile String reportedEngineVersion = "";
     private volatile String reportedRules = "";
-    private final AtomicReference<SnapshotScoring> scoringRestriction = new AtomicReference<>();
+    private final AtomicReference<ScoringRestriction> scoringRestriction = new AtomicReference<>();
     // Advanced before every potentially changing rules write, including rejected/partial writes.
     private volatile long rulesWriteSequence;
     // Exact snapshot restoration owns its rules contract; arbitrary writers do not.
@@ -17396,7 +17407,7 @@ public class Leelaz {
     private volatile ReaderStreamBinding provenanceBinding;
     private volatile AnalysisCondition provenanceCondition;
     private volatile Object provenanceToken;
-    private SnapshotScoring pendingScoring;
+    private ScoringRestriction pendingScoring;
 
     private PendingResponseHandler(
         String command,
@@ -17904,7 +17915,8 @@ public class Leelaz {
   }
 
   public static final class ExactSnapshotRestoreAdmission {
-    SnapshotScoring scoring = SnapshotScoring.NONE;
+    private final ScoringRestriction scoring = new ScoringRestriction(SnapshotScoring.NONE);
+
     private final Leelaz authority;
     private final Leelaz mirror;
     private final ExactSnapshotRestoreOwner owner;
@@ -17944,6 +17956,10 @@ public class Leelaz {
 
     Leelaz authority() {
       return authority;
+    }
+
+    void setScoring(SnapshotScoring value) {
+      scoring.current = value;
     }
 
     Leelaz mirror() {
@@ -25084,9 +25100,10 @@ public class Leelaz {
   }
 
   private SnapshotScoring.Conflict currentScoringConflict(ReaderStreamBinding binding) {
-    SnapshotScoring scoring = binding == null ? null : binding.scoringRestriction.get();
-    if (scoring == null) return null;
-    return scoring.conflict(hasPendingRulesWrite() ? null : currentConfirmedRules(), false);
+    ScoringRestriction restriction = binding == null ? null : binding.scoringRestriction.get();
+    SnapshotScoring scoring = restriction == null ? SnapshotScoring.NONE : restriction.current;
+    return scoring.restricted()
+        ? scoring.conflict(hasPendingRulesWrite() ? null : currentConfirmedRules(), false) : null;
   }
 
   private SnapshotScoring.Conflict scoringConflictForCommand(ReaderStreamBinding binding, String command) {

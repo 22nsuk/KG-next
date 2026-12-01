@@ -34,6 +34,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
@@ -83,6 +84,58 @@ class ExactSnapshotEngineRestoreContractTest {
           .prepare(engine.captureBoardSyncExactSnapshotRestoreAdmission()).execute();
       engine.sendCommand("final_score");
       assertTrue(transport.commands().contains("final_score"));
+    }
+  }
+
+  @Test
+  void replayedButtonResetRequiresTheEntireTailOnBothReaders() throws Exception {
+    try (TestHarness harness = TestHarness.open(true)) {
+      var history = SGFParser.parseSgf(
+          "(;AP[KG-next]SZ[5]RU[aga-button];B[aa];W[bb];B[];W[cc]PL[W];W[dd];W[ee])", true);
+      Lizzie.board.setHistory(history);
+      var frozen = ExactSnapshotEngineRestore.freezeHistoryPosition(history.getEnd(), 0, 6.5);
+      var local = new Leelaz("");
+      var ssh = new Leelaz("");
+      ssh.useJavaSSH = true;
+      var reject = new AtomicBoolean(true);
+      var localTransport = ExactSnapshotRestoreProtocolFixture.install(local, command ->
+          reject.get() && command.equals("play W E1")
+              ? ExactSnapshotRestoreProtocolFixture.Response.error("last move rejected")
+              : ExactSnapshotRestoreProtocolFixture.Response.success());
+      var sshTransport = ExactSnapshotRestoreProtocolFixture.install(ssh,
+          command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+      ssh.advertiseCommandsForTest(List.of("set_position"));
+      Lizzie.leelaz = local;
+      Lizzie.leelaz2 = ssh;
+      var buttonRules = KataGoRules.parse("aga-button").orElseThrow();
+      for (var engine : List.of(local, ssh)) {
+        engine.started = true;
+        engine.canAddPlayer = true;
+        engine.enableAutoSettleMatchRulesForTest();
+        assertTrue(engine.applyEngineRules(buttonRules));
+      }
+      var failed = frozen.prepare(local.captureBoardSyncExactSnapshotRestoreAdmission());
+      var failure = assertThrows(ExactSnapshotEngineRestore.Failure.class, failed::execute);
+      assertEquals(ExactSnapshotEngineRestore.FailureCategory.GTP_ERROR, failure.category());
+      for (var transport : List.of(localTransport, sshTransport)) {
+        assertEquals(List.of("play W D2", "play W E1"), collectPlayCommands(transport.commands()));
+      }
+      local.sendCommand("final_score");
+      ssh.sendCommand("final_score");
+      assertFalse(localTransport.commands().contains("final_score"));
+      assertFalse(sshTransport.commands().contains("final_score"));
+
+      reject.set(false);
+      for (var engine : List.of(local, ssh)) {
+        assertTrue(engine.applyEngineRules(KataGoRules.parse("aga").orElseThrow()));
+      }
+      frozen.prepare(local.captureBoardSyncExactSnapshotRestoreAdmission()).execute();
+      for (var engine : List.of(local, ssh)) {
+        assertTrue(engine.applyEngineRules(buttonRules));
+        engine.sendCommand("final_score");
+      }
+      assertTrue(localTransport.commands().contains("final_score"));
+      assertTrue(sshTransport.commands().contains("final_score"));
     }
   }
 

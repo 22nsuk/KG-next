@@ -78,7 +78,7 @@ public final class RulesLayerTestHarness implements AutoCloseable {
     return open(5);
   }
 
-  static RulesLayerTestHarness open(int boardSize) throws Exception {
+  public static RulesLayerTestHarness open(int boardSize) throws Exception {
     int previousBoardWidth = Board.boardWidth;
     int previousBoardHeight = Board.boardHeight;
     Board previousBoard = Lizzie.board;
