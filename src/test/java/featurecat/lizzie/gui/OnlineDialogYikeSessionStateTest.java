@@ -180,6 +180,85 @@ class OnlineDialogYikeSessionStateTest {
 
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
+  void socketKomiCorrectionWaitsForBothEnginesBeforeAnalysis(boolean trial) throws Exception {
+    var previousMirror = Lizzie.leelaz2;
+    try (var fixture = RulesLayerTestHarness.open(); var toolbar = fixture.installIdleToolbar()) {
+      var dialog = dialogForYikeUrl("");
+      var info = new JSONObject().put("boardSize", 5).put("sgf", "(;SZ[5];B[aa])")
+          .put("komi", 7.5);
+      var packet = new JSONObject().put("game_info", info);
+      invoke(dialog, "initData", JSONObject.class, packet);
+      var tree = Lizzie.board.getHistory();
+      var target = tree.getMainEnd();
+      tree.setHead(target);
+      var primary = new Leelaz("");
+      var mirror = new Leelaz("");
+      for (var engine : List.of(primary, mirror)) {
+        engine.started = true;
+        engine.isKatago = true;
+        engine.isLoaded = true;
+        engine.isSSH = true; // Exercise the in-band GTP komi on both endpoints.
+      }
+      Lizzie.setPrimaryEngine(primary);
+      Lizzie.leelaz2 = mirror;
+      Lizzie.config.extraMode = featurecat.lizzie.ExtraMode.Double_Engine;
+      EngineManager.isEmpty = false;
+      var correcting = new AtomicBoolean();
+      var resumed = new CountDownLatch(1);
+      var mirrorFence = new CountDownLatch(1);
+      var primaryOutput = ExactSnapshotRestoreProtocolFixture.install(primary, command -> {
+        if (correcting.get() && command.startsWith("kata-analyze ")) resumed.countDown();
+        return ExactSnapshotRestoreProtocolFixture.Response.success();
+      });
+      var mirrorOutput = ExactSnapshotRestoreProtocolFixture.install(mirror, command -> {
+        if (correcting.get() && command.equals("name") && mirrorFence.getCount() != 0) {
+          mirrorFence.countDown();
+          return null;
+        }
+        return ExactSnapshotRestoreProtocolFixture.Response.success();
+      });
+      var follow = new EngineFollowController(new LeelazEngineCommandSink());
+      if (trial) {
+        Lizzie.engineFollowController = follow;
+        Lizzie.frame.setDisplayNodeOverride(target);
+        follow.onTrialEnter(target);
+        follow.awaitIdle();
+        assertTrue(follow.permitsDisplayedPosition(target));
+      }
+      primary.ponder();
+      assertTrue(primaryOutput.commands().stream().anyMatch(c -> c.startsWith("kata-analyze ")));
+
+      correcting.set(true);
+      info.put("komi", 5.5);
+      invoke(dialog, "initData", JSONObject.class, packet);
+      assertSame(target, tree.getCurrentHistoryNode());
+      assertEquals(5.5, tree.getGameInfo().getKomi());
+      String analysis = "info move C3 visits 100 winrate 0.7 prior 0.7 lcb 0.7 "
+          + "scoreMean 1 scoreStdev 2 order 0 pv C3";
+      try {
+        assertTrue(mirrorFence.await(4, TimeUnit.SECONDS), () -> mirrorOutput.commands().toString());
+        assertTrue(primaryOutput.commands().contains("komi 5.5"));
+        assertTrue(mirrorOutput.commands().contains("komi 5.5"));
+        assertEquals(1, resumed.getCount(), "analysis resumed before the mirror acknowledged");
+        if (trial) assertFalse(follow.permitsDisplayedPosition(target));
+        else assertTrue(Lizzie.board.isEngineAlignmentPending());
+        primaryOutput.emitAnalysisInfo(analysis);
+        assertEquals(0, target.getData().getPlayouts(), "late analysis used the previous komi");
+      } finally {
+        if (mirrorFence.getCount() == 0) mirrorOutput.acknowledgeLastCommand();
+      }
+      assertTrue(resumed.await(4, TimeUnit.SECONDS), () -> primaryOutput.commands().toString());
+      if (trial) follow.awaitIdle();
+      javax.swing.SwingUtilities.invokeAndWait(() -> {});
+      primaryOutput.emitAnalysisInfo(analysis);
+      assertEquals(100, target.getData().getPlayouts());
+    } finally {
+      Lizzie.leelaz2 = previousMirror;
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
   void desktopCorrectionCannotBeConfirmedByThePreviousPosition(boolean fullRefresh) throws Exception {
     try (var fixture = RulesLayerTestHarness.open()) {
       var board = Lizzie.board;
@@ -1432,25 +1511,32 @@ class OnlineDialogYikeSessionStateTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"New Zealand", "Japanese"})
-  void uniteRefreshAcceptsServerAnalysisOnlyUnderMatchingRules(String selected) throws Exception {
+  @CsvSource({"unite,Japanese,6.5,true", "unite,New Zealand,6.5,false", "unite,Japanese,9.5,false",
+      "poll,Japanese,6.5,true", "poll,New Zealand,6.5,false", "poll,Japanese,9.5,false",
+      "socket,Japanese,6.5,true", "socket,New Zealand,6.5,false", "socket,Japanese,9.5,false"})
+  void onlineRefreshAcceptsServerAnalysisOnlyUnderMatchingScoring(
+      String feed, String selected, double localKomi, boolean compatible) throws Exception {
     try (var fixture = RulesLayerTestHarness.open()) {
       var dialog = dialogForYikeUrl("");
-      setField(dialog, "type", YikeUrlInfo.TYPE_UNITE_ROOM);
-      String sgf = "(;SZ[5]RU[Japanese];B[aa]";
-      receiveUniteRecord(dialog, new JSONObject().put("sgf", sgf + ")"));
+      Lizzie.board.reopen(5, 5);
+      setField(dialog, "type", feed.equals("unite") ? YikeUrlInfo.TYPE_UNITE_ROOM : YikeUrlInfo.TYPE_OLD_LIVE_ROOM);
+      String sgf = "(;SZ[5]KM[6.5]RU[Japanese];B[aa]";
+      receiveScoredRecord(dialog, feed, sgf + ")");
       var old = Lizzie.board.getHistory();
       old.publishManualRules(KataGoRules.parse(selected).orElseThrow());
-      old.getData().engineName = "Local";
-      old.getData().winrate = 53;
-      old.getData().setPlayoutsForce(120);
+      old.getGameInfo().setKomiNoMenu(localKomi);
+      old.getGameInfo().changeKomi();
+      var analyzed = old.getMainEnd().getData();
+      analyzed.engineName = "Local";
+      analyzed.winrate = 53;
+      analyzed.setPlayoutsForce(120);
       String remote = "LZ[Server 55 800]LZ2[Second 45 700]";
-      receiveUniteRecord(dialog, new JSONObject().put("sgf", sgf + remote + ";W[bb]C[note]" + remote + ")"));
+      receiveScoredRecord(dialog, feed, sgf + remote + ";W[bb]C[note]TR[cc]" + remote + ")");
 
       var published = Lizzie.board.getHistory();
       assertTrue(SGFParser.loadFromStringforedit(SGFParser.saveToString(false)));
-      boolean compatible = selected.equals("Japanese");
       for (var history : List.of(published, Lizzie.board.getHistory())) {
+        assertEquals(localKomi, history.getGameInfo().getKomi());
         assertEquals("Japanese", history.getStart().getData().getProperty("RU"));
         var first = history.getStart().next().orElseThrow().getData();
         assertEquals(compatible ? 800 : 120, first.getPlayouts());
@@ -1458,8 +1544,33 @@ class OnlineDialogYikeSessionStateTest {
         var appended = history.getMainEnd().getData();
         assertEquals(compatible ? 800 : 0, appended.getPlayouts());
         assertEquals(compatible ? 700 : 0, appended.getPlayouts2());
-        assertEquals("note", appended.comment);
+        if (compatible && !feed.equals("unite")) assertTrue(appended.comment.contains("note"));
+        else assertEquals("note", appended.comment);
+        assertEquals("cc", appended.getProperty("TR"));
       }
+    }
+  }
+
+  private void receiveScoredRecord(OnlineDialog dialog, String feed, String sgf) throws Exception {
+    if (feed.equals("unite")) receiveUniteRecord(dialog, new JSONObject().put("sgf", sgf));
+    else receiveMergedRecord(dialog, feed.equals("socket"), sgf);
+  }
+
+  @ParameterizedTest
+  @CsvSource({"'',true", "KM[6.5]HA[2],true", "KM[7.5],false", "HA[0],false"})
+  void serverAnalysisUsesEnvelopeScoringForOmittedSgfFields(String declared, boolean compatible)
+      throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "type", YikeUrlInfo.TYPE_UNITE_ROOM);
+      String sgf = "(;SZ[5]" + declared + ";W[aa]LZ[Server 55 80]LZ2[Second 45 70]C[note])";
+      receiveUniteRecord(dialog, new JSONObject().put("sgf", sgf).put("komi", 6.5).put("handicap", 2));
+      assertTrue(SGFParser.loadFromStringforedit(SGFParser.saveToString(false)));
+      var tree = Lizzie.board.getHistory();
+      assertEquals(6.5, tree.getGameInfo().getKomi());
+      assertEquals(2, tree.getGameInfo().getHandicap());
+      assertEquals(compatible ? 80 : 0, tree.getMainEnd().getData().getPlayouts());
+      assertEquals(compatible ? 70 : 0, tree.getMainEnd().getData().getPlayouts2());
     }
   }
 

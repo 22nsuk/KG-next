@@ -5099,9 +5099,10 @@ public class Board {
     synchronized (this) {
       synchronized (history) {
         BoardData previous = history.getData();
+        long scoringRevision = history.getGameInfo().rulesMetadataRevision();
         BoardHistoryNode.runWithoutGlobalMoveSideEffects(
             BoardHistoryNode.startsBranchNumberingAtOne(), () -> updateOnlineSetupUndo(source, prepareSource.apply(history)));
-        diff = history.sync(source);
+        diff = history.sync(source, history.getGameInfo().rulesMetadataRevision() != scoringRevision);
         if (previous != history.getData() && (!isEngineFollowTrialActive() || isEngineAlignmentPending())) {
           requireEngineAlignment(capturePonderForHistoryReplacement());
           restore = pendingAlignment;

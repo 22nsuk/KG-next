@@ -543,7 +543,7 @@ public class SGFParser {
     try (var phase = new SgfPhase("parse-build-tree")) {
       PreparedGame prepared = new PreparedGame(document, options);
       BoardHistoryNode.runWithoutGlobalMoveSideEffects(options.newMoveNumberInBranch(),
-          () -> readGameTree(document, prepared.history, prepared, true, options, cancellation));
+          () -> readGameTree(document, prepared.history, prepared, true, options, cancellation, null));
       cancellation.check();
       return prepared;
     }
@@ -584,7 +584,7 @@ public class SGFParser {
   /** Both full-game imports build the same nodes. File-only game flags stay with the prepared game. */
   private static void readGameTree(
       SgfDocument document, BoardHistoryList history, PreparedGame file, boolean readKomiTag,
-      ParseOptions options, SgfCancellation cancellation) {
+      ParseOptions options, SgfCancellation cancellation, GameInfo serverScoring) {
     int width = history.getData().zobrist.width();
     int height = history.getData().zobrist.height();
     ImportMoves importMoves = options.importMoves(document, cancellation);
@@ -730,13 +730,15 @@ public class SGFParser {
           } else if (file == null && tag.equals("HA")) {
             // A malformed later HA must not overwrite a previously imported handicap.
             try {
-              gameInfo.setHandicap(tagContent.isBlank() ? 0 : Integer.parseInt(tagContent.trim()));
+              int handicap = tagContent.isBlank() ? 0 : Integer.parseInt(tagContent.trim());
+              gameInfo.setHandicap(handicap);
+              if (serverScoring != null) serverScoring.setHandicap(handicap);
             } catch (NumberFormatException e) {
               e.printStackTrace();
             }
           } else if (tag.equals("KM") || (file != null && tag.equals("KO"))) {
             // Cyberoro and some other file producers use KO as a komi alias.
-            if (readKomiTag && !tagContent.isBlank()) {
+            if ((readKomiTag || serverScoring != null) && !tagContent.isBlank()) {
               try {
                 komi = Double.parseDouble(tagContent);
                 if (tag.equals("KM") && allowRootSetupOnCurrentNode) rootKomi = komi;
@@ -790,10 +792,14 @@ public class SGFParser {
     history.getData().addProperties(gameProperties);
     gameInfo.setDate(decodeGameInfoText(getOrDefault(gameProperties, "DT", null), cancellation));
     if (file == null) stabilizeRootSetupSideToPlay(history);
-    if (komi != null && (options.readKomi() || isSetupOrHandicapGame(history))) {
+    boolean importKomi = readKomiTag && (options.readKomi() || isSetupOrHandicapGame(history));
+    if (komi != null && (importKomi || serverScoring != null)) {
       normalizeSgfKomi(komi, rootKomi, gameProperties, width * height).ifPresent(value -> {
-        gameInfo.setKomiNoMenu(value);
-        if (file != null) file.importedKomi = true;
+        if (serverScoring != null) serverScoring.setKomiNoMenu(value);
+        if (importKomi) {
+          gameInfo.setKomiNoMenu(value);
+          if (file != null) file.importedKomi = true;
+        }
       });
     }
   }
@@ -4056,10 +4062,28 @@ public class SGFParser {
 
   /** Applies captured import policy to immutable syntax; publishing the result is the caller's job. */
   public static BoardHistoryList buildHistory(SgfDocument document, boolean first, ParseOptions options) {
+    return buildHistory(document, first, options, null);
+  }
+
+  /** Embedded evaluations use SGF scoring, falling back to the feed envelope for omitted values. */
+  public record OnlineSgf(BoardHistoryList history, double analysisKomi, int analysisHandicap) {}
+
+  public static OnlineSgf parseOnlineSgf(String value, boolean first, Double envelopeKomi, Integer envelopeHandicap) {
+    SgfDocument document = SgfDocument.parse(value);
+    if (document == null) return null;
+    GameInfo serverScoring = new GameInfo();
+    if (envelopeKomi != null) serverScoring.setKomiNoMenu(envelopeKomi);
+    if (envelopeHandicap != null) serverScoring.setHandicap(envelopeHandicap);
+    var history = buildHistory(document, first, ParseOptions.capture(), serverScoring);
+    return new OnlineSgf(history, serverScoring.getKomi(), serverScoring.getHandicap());
+  }
+
+  private static BoardHistoryList buildHistory(SgfDocument document, boolean first, ParseOptions options,
+      GameInfo serverScoring) {
     BoardHistoryList history = new BoardHistoryList(BoardData.empty(document.width(), document.height()));
     history.getGameInfo().setKomiNoMenu(options.defaultKomi());
     BoardHistoryNode.runWithoutGlobalMoveSideEffects(options.newMoveNumberInBranch(),
-        () -> readGameTree(document, history, null, first, options, SgfCancellation.NONE));
+        () -> readGameTree(document, history, null, first, options, SgfCancellation.NONE, serverScoring));
     return history;
   }
 

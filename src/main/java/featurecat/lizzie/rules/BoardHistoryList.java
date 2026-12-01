@@ -248,14 +248,16 @@ public class BoardHistoryList {
     if (!hasSameDeclaredRules(replacement)) return false;
     if (sessionRulesTarget.source() == SessionRulesSource.MANUAL_SELECTION) {
       replacement.restoreSessionRulesTarget(sessionRulesTarget);
-      var root = replacement.getStart();
-      if (!sessionRulesTarget.parsedRules().equals(parseDeclaredRules(root.getData().getProperty("RU")))) {
-        // The incoming SGF's evaluations were made under its declared rules.
-        replacement.clearOnlineAnalysis();
-      }
     }
     // Pending writes and explicit engine-specific analysis overrides belong to the old history.
     return !hasPendingManualRulesIntent() && analysisOverrideTarget == null;
+  }
+
+  /** A declaration change supersedes the manual selection when the incoming tree is merged. */
+  public synchronized boolean acceptsDeclaredOnlineAnalysis(BoardHistoryList incoming) {
+    return sessionRulesTarget.source() != SessionRulesSource.MANUAL_SELECTION
+        || !hasSameDeclaredRules(incoming)
+        || sessionRulesTarget.parsedRules().equals(parseDeclaredRules(incoming.getStart().getData().getProperty("RU")));
   }
 
   /** Drop evaluations for obsolete scoring while retaining authored review on every branch. */
@@ -1489,12 +1491,16 @@ public class BoardHistoryList {
   }
 
   public int sync(BoardHistoryList newList) {
+    return sync(newList, false);
+  }
+
+  int sync(BoardHistoryList newList, boolean scoringChanged) {
     var root = getStart();
     var incomingRoot = newList.getStart();
     var cursor = head.onlineCursor();
     String declaration = incomingRoot.getData().getProperty("RU");
     boolean rulesChanged = !sameDeclaredRules(root.getData().getProperty("RU"), declaration);
-    int diff = root.syncSubtree(incomingRoot, rulesChanged);
+    int diff = root.syncSubtree(incomingRoot, rulesChanged || scoringChanged);
     if (rulesChanged) publishExternalRules(declaration);
     if (diff >= 0) head = cursor.resolve(root);
     return diff;

@@ -1069,10 +1069,10 @@ public class BoardHistoryNode {
     }
   }
 
-  int syncSubtree(BoardHistoryNode source, boolean rulesChanged) {
+  int syncSubtree(BoardHistoryNode source, boolean scoringChanged) {
     var pending = new ArrayDeque<SyncPair>();
-    // A rules correction changes the evaluation context of every descendant, even at equal stones.
-    pending.add(new SyncPair(this, source, rulesChanged));
+    // A scoring correction changes the evaluation context of every descendant, even at equal stones.
+    pending.add(new SyncPair(this, source, scoringChanged));
     return syncPending(pending);
   }
 
