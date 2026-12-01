@@ -1163,6 +1163,76 @@ class WebTrialRecordPreservationTest {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void onlineResizeHandsBackTrialBeforeRestoringLatestRecord(boolean keepContinuation) throws Exception {
+    try (var f = new WebTrialTestFixture(false); var rules = RulesLayerTestHarness.open()) {
+      Board board = Lizzie.board;
+      var holdNextTrialRestore = new AtomicBoolean();
+      var trialRestoreInFlight = new CountDownLatch(1);
+      var finishTrialRestore = new CountDownLatch(1);
+      var resumed = new CountDownLatch(1);
+      var resizing = new AtomicBoolean();
+      Leelaz engine = new Leelaz("") {
+        @Override public void notPondering() {
+          super.notPondering();
+          if (!SwingUtilities.isEventDispatchThread() && holdNextTrialRestore.compareAndSet(true, false)) {
+            trialRestoreInFlight.countDown();
+            await(finishTrialRestore);
+          }
+        }
+      };
+      engine.started = true;
+      engine.isSSH = true;
+      engine.width = engine.height = 5;
+      engine.isKatago = true;
+      var transport = ExactSnapshotRestoreProtocolFixture.install(engine, command -> {
+        if (resizing.get() && command.startsWith("kata-analyze ")) resumed.countDown();
+        return ExactSnapshotRestoreProtocolFixture.Response.success();
+      });
+      installTrial(f, engine);
+      var follow = Lizzie.engineFollowController;
+      f.enter();
+      follow.awaitIdle();
+      engine.ponder();
+      assertTrue(transport.commands().stream().anyMatch(command -> command.startsWith("kata-analyze ")));
+      int commandsBeforeResize = transport.commands().size();
+      holdNextTrialRestore.set(true);
+      f.manager.trialNavigateForward("owner", 0);
+      try {
+        await(trialRestoreInFlight);
+        resizing.set(true);
+        String tail = keepContinuation ? ";W[bb])" : ")";
+        SwingUtilities.invokeAndWait(() -> {
+          board.syncOnlineHistory(SGFParser.parseSgf("(;SZ[9];B[aa]" + tail, true), current -> null);
+          // Both packets can arrive before the first deferred restore callback is delivered.
+          board.syncOnlineHistory(SGFParser.parseSgf("(;SZ[9];B[ba]" + tail, true), current -> null);
+          assertEquals("", f.manager.getCurrentTrialOwner());
+          assertFalse(Lizzie.frame.isTrialActive());
+          assertTrue(board.isEngineAlignmentPending());
+        });
+        SwingUtilities.invokeAndWait(() -> {});
+        assertFalse(transport.commands().contains("boardsize 9"));
+        assertEquals(1, resumed.getCount());
+      } finally {
+        finishTrialRestore.countDown();
+        follow.awaitIdle();
+      }
+      await(resumed);
+      assertFalse(follow.isTrialActive());
+      assertSame(board.getHistory().getCurrentHistoryNode(), Lizzie.frame.getDisplayNode());
+      assertFalse(board.isEngineAlignmentPending());
+      assertEquals(9, engine.width);
+      assertEquals(9, engine.height);
+      assertEquals(List.of("boardsize 9", "play B B9", "kata-analyze"),
+          transport.commands().stream().skip(commandsBeforeResize).filter(command -> command.equals("boardsize 9")
+              || command.equals("play B A9") || command.equals("play B B9")
+              || command.startsWith("kata-analyze "))
+              .map(command -> command.startsWith("kata-analyze ") ? "kata-analyze" : command)
+              .toList());
+    }
+  }
+
   @Test
   void anchorDisplacedDuringEngineAdmissionIsRejectedWithoutAPlaceholderOrLeakedReservation()
       throws Exception {

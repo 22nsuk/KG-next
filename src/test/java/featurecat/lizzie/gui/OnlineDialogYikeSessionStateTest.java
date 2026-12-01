@@ -391,6 +391,35 @@ class OnlineDialogYikeSessionStateTest {
 
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
+  void socketFinishPreservesResultCommentOnBothSetups(boolean finishAfterUndo) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "sio", io.socket.client.IO.socket("http://localhost"));
+      var game = new JSONObject().put("boardSize", 5).put("sgf", "(;SZ[5]AB[aa];B[bb];W[dd]C[tip])");
+      invoke(dialog, "initData", JSONObject.class, new JSONObject().put("game_info", game));
+      var board = Lizzie.board;
+      board.editMove(new int[] {0, 0}, false, true);
+      if (finishAfterUndo) board.cleanedit();
+      invoke(dialog, "updateGame", JSONObject.class, new JSONObject().put("status", 3).put("resultDesc", "W+R"));
+      for (int step = 0; step < 3; step++) {
+        boolean edited = (step % 2 == 0) != finishAfterUndo;
+        var tree = board.getHistory();
+        assertEquals(edited ? Stone.EMPTY : Stone.BLACK, tree.getStart().getData().stones[0]);
+        assertEquals("W+R", tree.getGameInfo().getResult());
+        assertEquals("W+R\ntip", tree.getMainEnd().getData().comment);
+        var reopened = SGFParser.parseSgf(SGFParser.saveToString(false), true);
+        assertEquals("W+R", reopened.getGameInfo().getResult());
+        assertEquals("W+R\ntip", reopened.getMainEnd().getData().comment);
+        if (step < 2) {
+          if (edited) board.cleanedit();
+          else board.reedit();
+        }
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
   void setupUndoAndRedoKeepMovesReceivedAfterEachEdit(boolean socketIo) throws Exception {
     try (var fixture = RulesLayerTestHarness.open()) {
       var dialog = dialogForYikeUrl("");
@@ -419,6 +448,32 @@ class OnlineDialogYikeSessionStateTest {
       assertEquals(Stone.BLACK, tip.stones[Board.getIndex(2, 2)]);
       assertEquals(Stone.WHITE, tip.stones[Board.getIndex(4, 4)]);
       assertEquals(Stone.EMPTY, tip.stones[0]);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"", ";AB[ab]"})
+  void socketFinishAnnotatesTheServerTipOnceWhenReviewExtendsTheGame(String setup) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "sio", io.socket.client.IO.socket("http://localhost"));
+      var game = new JSONObject().put("boardSize", 5).put("sgf", "(;SZ[5];B[bb];W[dd]" + setup + "C[played])");
+      if (!setup.isEmpty()) game.put("status", 3).put("resultDesc", "W+R");
+      invoke(dialog, "initData", JSONObject.class, new JSONObject().put("game_info", game));
+      var history = Lizzie.board.getHistory();
+      history.setHead(history.getMainEnd());
+      history.place(2, 2, Stone.BLACK);
+      history.getData().setAuthoredComment("continuation");
+      var finish = new JSONObject().put("status", 3).put("resultDesc", "W+R");
+      invoke(dialog, "updateGame", JSONObject.class, finish);
+      invoke(dialog, "updateGame", JSONObject.class, finish);
+      assertTrue(SGFParser.loadFromStringforedit(SGFParser.saveToString(false)));
+      for (var tree : List.of(history, Lizzie.board.getHistory())) {
+        assertEquals("W+R", tree.getGameInfo().getResult());
+        var end = tree.getMainEnd();
+        assertEquals("continuation", end.getData().comment);
+        assertEquals("W+R\nplayed", end.previous().orElseThrow().getData().comment);
+      }
     }
   }
 
@@ -457,11 +512,14 @@ class OnlineDialogYikeSessionStateTest {
         assertTrue(tree.getMainEnd().getData().isSameCoord(new int[] {4, 4}));
       }
 
-      // Reject an occupied correction, then replace move two and continue from the new move.
+      // Browse the review while the live feed rejects and then corrects move two.
+      local.setHead(first.next().orElseThrow().getVariation(1).orElseThrow());
       receiveMove(dialog, socketIo, 2, true, 1, 1);
       assertTrue(local.getMainEnd().getData().isSameCoord(new int[] {4, 4}));
       receiveMove(dialog, socketIo, 2, true, 1, 3);
       receiveMove(dialog, socketIo, 3, false, 3, 2);
+      assertEquals("local reply", local.getData().comment);
+      assertTrue(local.getData().isSameCoord(new int[] {0, 3}));
       assertTrue(SGFParser.loadFromStringforedit(SGFParser.saveToString(false)));
       for (var tree : List.of(local, board.getHistory())) {
         var reviewed = tree.getStart().next().orElseThrow();
@@ -1733,18 +1791,19 @@ class OnlineDialogYikeSessionStateTest {
     }
   }
 
-  @Test
-  void uniteBrowserResponsePublishesFinishWithUnchangedSgf() throws Exception {
+  @ParameterizedTest
+  @ValueSource(strings = {"", "RE[?]"})
+  void uniteBrowserResponsePublishesFinishWithUnchangedSgf(String rootResult) throws Exception {
     try (var fixture = RulesLayerTestHarness.open()) {
       var dialog = dialogForYikeUrl("");
       setField(dialog, "type", YikeUrlInfo.TYPE_UNITE_ROOM);
       var browser = (UnitePollingBrowser) unsafe().allocateInstance(UnitePollingBrowser.class);
       Lizzie.frame.browserFrame = browser;
-      var game = new JSONObject().put("sgf", "(;SZ[5];B[bb];W[cc]C[tip])")
+      var game = new JSONObject().put("sgf", "(;SZ[5]" + rootResult + ";B[bb];W[cc]C[tip])")
           .put("status", 1).put("hands_count", 2);
       receiveUniteRecord(dialog, game);
       Lizzie.board.getHistory().toStart();
-      game.put("status", 3);
+      game.put("status", 3).put("GameResult", "?");
       receiveUniteRecord(dialog, game);
       assertEquals(0, browser.stops);
       game.put("game_result", "W+R");
@@ -1763,6 +1822,49 @@ class OnlineDialogYikeSessionStateTest {
         assertTrue(history.getStart().getData().comment.isEmpty());
         assertEquals("W+R\ntip", history.getMainEnd().getData().comment);
       }
+    }
+  }
+
+  @Test
+  void oldLiveBoardPublishesNewSizeAndPollsUntilTheResultCanBeSaved() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(19)) {
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "type", YikeUrlInfo.TYPE_OLD_LIVE_BOARD);
+      var scheduler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+      try {
+        var poll = scheduler.schedule(() -> {}, 1, TimeUnit.DAYS);
+        setField(dialog, "schedule", poll);
+        var game = new JSONObject().put("sgf", "(;SZ[9]RE[?];B[bb]C[tip])").put("status", 3);
+        var response = new JSONObject().put("result", game);
+        javax.swing.SwingUtilities.invokeAndWait(() -> dialog.parseSgf(response.toString(), "", 0, false, true));
+        assertEquals(9, Board.boardWidth);
+        assertEquals(81, Lizzie.board.getData().stones.length);
+        assertFalse(poll.isCancelled());
+        game.put("game_result", "W+R");
+        javax.swing.SwingUtilities.invokeAndWait(() -> dialog.parseSgf(response.toString(), "", 0, false, false));
+        assertTrue(poll.isCancelled());
+        assertTrue(SGFParser.loadFromStringforedit(SGFParser.saveToString(false)));
+        assertEquals(9, Board.boardWidth);
+        assertEquals("W+R", Lizzie.board.getHistory().getGameInfo().getResult());
+        assertEquals("W+R\ntip", Lizzie.board.getHistory().getMainEnd().getData().comment);
+      } finally {
+        scheduler.shutdownNow();
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"0", "Void", "B+R"})
+  void uniteAcceptsFinalSgfResultWithoutAnEnvelopeResult(String result) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "type", YikeUrlInfo.TYPE_UNITE_ROOM);
+      var browser = (UnitePollingBrowser) unsafe().allocateInstance(UnitePollingBrowser.class);
+      Lizzie.frame.browserFrame = browser;
+      receiveUniteRecord(dialog, new JSONObject().put("sgf", "(;SZ[5]RE[" + result + "];B[bb])")
+          .put("status", 3).put("game_result", "?"));
+      assertEquals(1, browser.stops);
+      assertEquals(result, Lizzie.board.getHistory().getGameInfo().getResult());
     }
   }
 

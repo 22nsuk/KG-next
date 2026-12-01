@@ -288,6 +288,10 @@ public class OnlineDialog extends JDialog {
   /** The authoritative main line and metadata that can change between polls. */
   private record YikeRecord(String sgf, String black, String white, Double komi, Integer handicap,
       boolean finished, String result) {
+    String finalResult(GameInfo info) {
+      return finished ? confirmedResult(result, info.getResult()) : "";
+    }
+
     static YikeRecord from(String sgf, JSONObject live) {
       if (live == null) return new YikeRecord(sgf, "", "", null, null, false, "");
       boolean finished = "3".equals(live.optString("Status")) || live.optInt("status", 0) == 3;
@@ -296,7 +300,7 @@ public class OnlineDialog extends JDialog {
       String white =
           firstNonBlank(live.optString("WhitePlayer"), live.optString("white_name"), live.optString("whiteName"));
       String result = finished
-          ? firstNonBlank(live.optString("GameResult"), live.optString("game_result"), live.optString("resultDesc"))
+          ? confirmedResult(live.optString("GameResult"), live.optString("game_result"), live.optString("resultDesc"))
           : "";
       return new YikeRecord(sgf, black, white, live.optDoubleObject("komi", null),
           live.optIntegerObject("handicap", null), finished, result);
@@ -1202,12 +1206,15 @@ public class OnlineDialog extends JDialog {
           replaceYikeMainline(parsed, record, liveKomi);
           return true;
         }
+        String finalResult = record.finalResult(info);
+        if (!record.result().isEmpty()) liveNode.getMainEnd().getData().prependOnlineResult(record.result());
         int diffMove = Lizzie.board.syncOnlineHistory(liveNode,
             current -> {
               GameInfo displayed = current.getGameInfo();
               LiveKomi effective = first && Lizzie.config.readKomi ? liveKomi
                   : new LiveKomi(displayed.getKomi(), displayed.changedKomi);
               prepareMergedRecord(parsed, current, effective);
+              if (!finalResult.isEmpty()) displayed.setResultNoUI(finalResult);
               return null;
             });
         YikeSyncDebugLog.log(
@@ -1241,21 +1248,11 @@ public class OnlineDialog extends JDialog {
           }
           firstTime = false;
         }
-        if (record.finished()) {
-          if (schedule != null && !schedule.isCancelled() && !schedule.isDone()) {
-            schedule.cancel(false);
-          }
-          String result = record.result();
-          if (!Utils.isBlank(result)) {
-            BoardData commentData = Lizzie.board.getHistory().getData();
-            synchronized (commentData) {
-              commentData.setAuthoredComment(result + "\n" + commentData.comment);
-            }
-            Lizzie.board.previousMove(false);
-            Lizzie.board.nextMove(true);
-          }
+        if (!finalResult.isEmpty()) {
+          if (schedule != null) schedule.cancel(false);
+          Lizzie.frame.setResult(finalResult);
         }
-        if (first) {
+        if (first || !finalResult.isEmpty()) {
           Lizzie.frame.refresh();
         }
         scheduleYikeCurveCompletionIfNeeded();
@@ -1300,13 +1297,13 @@ public class OnlineDialog extends JDialog {
       }
       if (!Utils.isBlank(record.result())) {
         info.setResultNoUI(record.result());
-        tip.getData().setAuthoredComment(record.result() + "\n" + tip.getData().comment);
+        tip.getData().prependOnlineResult(record.result());
       }
     });
     publishedYikeGame = new PublishedYikeGame(ajaxUrl, roomId, yikeLiveSessionId, liveNode.getStart().getData(), record);
     firstTime = false;
     // The result may arrive one poll after the terminal status.
-    if (record.finished() && !Utils.isBlank(info.getResult())) {
+    if (!record.finalResult(info).isEmpty()) {
       if (type == YikeUrlInfo.TYPE_UNITE_ROOM) {
         unitePollingComplete = true;
         if (Lizzie.frame.browserFrame != null) Lizzie.frame.browserFrame.stopYikeUnitePoller();
@@ -2088,11 +2085,7 @@ public class OnlineDialog extends JDialog {
             client.close();
           }
           String result = result(f.type, f.line);
-          changes.add(SocketChange.annotation(record -> {
-            var end = record.getEnd().getData();
-            end.comment = result + "\n" + end.comment;
-          }));
-          Lizzie.frame.setResult(result);
+          changes.add(SocketChange.finish(result));
           Lizzie.board.getHistory().getGameInfo().setResult(result);
         }
       }
@@ -2120,6 +2113,23 @@ public class OnlineDialog extends JDialog {
                 : (tree.getLastMoveColor() == Stone.WHITE ? Stone.BLACK : Stone.WHITE);
           }
           return tree.playOnlineMove(move, point, color);
+        }
+      };
+    }
+
+    static SocketChange finish(String result) {
+      return new SocketChange() {
+        private int serverDepth = -1;
+
+        @Override public boolean apply(BoardHistoryList tree) {
+          // The server record receives the packet first. A local line may extend past its tip,
+          // and a terminal setup node can have the same move number as the preceding move.
+          var root = tree.getStart();
+          int depth = root.getDepth();
+          if (serverDepth < 0) serverDepth = depth;
+          if (depth < serverDepth) return false;
+          root.childAtDepth(serverDepth).getData().prependOnlineResult(result);
+          return true;
         }
       };
     }
@@ -2935,6 +2945,14 @@ public class OnlineDialog extends JDialog {
     return new SimpleImmutableEntry<>(key, value);
   }
 
+  /** SGF RE[?] means the result is still unknown, even after the server reports game over. */
+  private static String confirmedResult(String... values) {
+    for (String value : values) {
+      if (!Utils.isBlank(value) && !"?".equals(value.trim())) return value;
+    }
+    return "";
+  }
+
   private static String firstNonBlank(String... values) {
     for (String value : values) {
       if (!Utils.isBlank(value)) return value;
@@ -3201,7 +3219,8 @@ public class OnlineDialog extends JDialog {
     Lizzie.board.reopen(boardSize, boardSize);
     blackPlayer = info.optString("blackName");
     whitePlayer = info.optString("whiteName");
-    boolean isEnd = !Utils.isBlank(info.optString("resultDesc"));
+    String result = confirmedResult(info.optString("resultDesc"));
+    boolean finished = info.optInt("status") == 3 && !result.isEmpty();
     String sgf = info.optString("sgf");
     if (shouldSyncYikeMainlineOnly()) {
       sgf = YikeSgfMainline.withoutVariations(sgf);
@@ -3210,6 +3229,7 @@ public class OnlineDialog extends JDialog {
         info.optDoubleObject("komi", null), info.optIntegerObject("handicap", null));
     history = parsed == null ? null : parsed.history();
     if (parsed != null) {
+      if (finished) history.getMainEnd().getData().prependOnlineResult(result);
       boolean readKomi = Lizzie.config.readKomi;
       Lizzie.board.syncOnlineHistory(parsed.history(), current -> {
         GameInfo feed = parsed.history().getGameInfo();
@@ -3218,6 +3238,7 @@ public class OnlineDialog extends JDialog {
             ? resolveLiveKomi(preSyncGameInfo, info.optDouble("komi", feed.getKomi()))
             : new LiveKomi(displayed.getKomi(), displayed.changedKomi);
         prepareMergedRecord(parsed, current, komi);
+        if (finished) current.getGameInfo().setResultNoUI(result);
         socketServerRecord = null;
         branchIds.clear();
         socketPublishedHistory = current;
@@ -3225,25 +3246,12 @@ public class OnlineDialog extends JDialog {
       });
       if (readKomi) Lizzie.board.getHistory().getGameInfo().refreshKomiDisplay();
       sendYikeContextToReadBoard();
-      if ("3".equals(info.optString("status"))) {
-        //   sio.close();
-        String result = info.optString("resultDesc");
-        if (!Utils.isBlank(result)) {
-          BoardData commentData = Lizzie.board.getHistory().getEnd().getData();
-          synchronized (commentData) {
-            commentData.setAuthoredComment(result + "\n" + commentData.comment);
-          }
-          Lizzie.frame.setResult(result);
-          Lizzie.board.getHistory().getGameInfo().setResult(result);
-          Lizzie.board.previousMove(false);
-          Lizzie.board.nextMove(true);
-        }
-      }
+      if (finished) Lizzie.frame.setResult(result);
     }
     if (history == null) {
       //      error(true);
       sio.close();
-      if (isEnd && (type == 1 || type == 5)) {
+      if (!result.isEmpty() && (type == 1 || type == 5)) {
         try {
           refresh("(?s).*?(\\\"Content\\\":\\\")(.+)(\\\",\\\")(?s).*", 2, false, false);
         } catch (IOException e) {
@@ -4222,25 +4230,18 @@ public class OnlineDialog extends JDialog {
     //  shouldMoveForward = true;
   }
 
-  private void updateGame(JSONObject g) {
-    if (g == null) return;
-    int status = g.optInt("status");
-    if (status == 3) {
-      sio.close();
-      String result = g.optString("resultDesc");
-      if (!Utils.isBlank(result)) {
-        while (Lizzie.board.getHistory().next().isPresent())
-          ;
-        BoardData commentData = Lizzie.board.getHistory().getEnd().getData();
-        synchronized (commentData) {
-          commentData.setAuthoredComment(result + "\n" + commentData.comment);
-        }
-        Lizzie.frame.setResult(result);
-        Lizzie.board.getHistory().getGameInfo().setResult(result);
-        Lizzie.board.previousMove(false);
-        Lizzie.board.nextMove(true);
-      }
-    }
+  private void updateGame(JSONObject game) {
+    if (game == null || game.optInt("status") != 3) return;
+    sio.close();
+    String result = confirmedResult(game.optString("resultDesc"));
+    if (result.isEmpty() || history == null) return;
+    syncSocketDelta(() -> {
+      Lizzie.board.getHistory().getGameInfo().setResultNoUI(result);
+      return List.of(SocketChange.finish(result));
+    });
+    Lizzie.frame.setResult(result);
+    Lizzie.frame.lastMove();
+    Lizzie.frame.refresh();
   }
 
   private void sendData(String id, JSONObject data, final Ack ack) { // callback i

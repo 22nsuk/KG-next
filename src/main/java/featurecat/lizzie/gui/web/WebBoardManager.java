@@ -701,11 +701,10 @@ public class WebBoardManager {
     transitionTrial(session -> true, this::endTrial);
   }
 
-  /** Online takebacks can remove the anchor or its displayed continuation in the same tree. */
-  public void retireDetachedTrial(Board board) {
+  /** A live record can resize the board or remove the trial path within the same history. */
+  public void retireInvalidTrial(Board board) {
     if (activeSession != null) {
-      transitionTrial(s -> s.sourceBoard == board && s.sourceHistory == board.getHistory()
-          && !hasAttachedTrialPath(s), this::endTrial);
+      transitionTrial(s -> s.sourceBoard == board && !validTrialPosition(s), this::endTrial);
     }
   }
 
@@ -800,10 +799,10 @@ public class WebBoardManager {
   private TrialChange endTrial(TrialSession session) {
     cleanupMainlineDummy(session);
     activeSession = null;
-    // Exit or idle expiry may win after the edit commits, before its GUI notification runs.
+    // Exit or idle expiry may win after a replacement or resize, before its GUI notification.
     Board board = session.sourceBoard;
-    if (board != null && board == Lizzie.board && board.getHistory() != session.sourceHistory
-        && board.isEngineAlignmentPending()) {
+    if (board != null && board == Lizzie.board && board.isEngineAlignmentPending()
+        && !validTrialBoard(session)) {
       historyAwaitingTrialHandback = new WeakReference<>(board.getHistory());
       return TrialChange.REPLACED;
     }

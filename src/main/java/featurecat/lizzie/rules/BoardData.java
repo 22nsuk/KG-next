@@ -627,6 +627,14 @@ public class BoardData implements Cloneable {
     commentBeforeGeneration = null;
   }
 
+  /** Repeated game-over packets must not duplicate the result or commit generated analysis as a note. */
+  public synchronized void prependOnlineResult(String result) {
+    String note = Objects.toString(authoredComment(), "");
+    if (!result.equals(note) && !note.startsWith(result + "\n")) {
+      setAuthoredComment(result + "\n" + note);
+    }
+  }
+
   public synchronized void rememberOnlineAnnotations(String result) {
     onlineReviewBase = OnlineReviewAnnotations.capture(this, result);
   }

@@ -551,7 +551,48 @@ public class BoardHistoryNode {
   }
 
   /** Capture before a refresh can remove the selected node or replace some of its ancestors. */
-  record OnlineCursor(List<Integer> path, boolean includeDummy) {
+  record OnlineCursor(BoardHistoryNode originalRoot, List<Integer> path, boolean includeDummy) {
+    boolean inVariation() {
+      return path.stream().anyMatch(index -> index != 0);
+    }
+
+    OnlineCursor correspondingTo(BoardHistoryNode updatedRoot) {
+      int forkDepth = 0;
+      while (forkDepth < path.size() && path.get(forkDepth) == 0) forkDepth++;
+      if (forkDepth == path.size()) return this;
+      var fork = new OnlineCursor(updatedRoot, path.subList(0, forkDepth), false);
+      if (originalRoot.data.zobrist.width() != updatedRoot.data.zobrist.width()
+          || originalRoot.data.zobrist.height() != updatedRoot.data.zobrist.height()
+          || !originalRoot.sameRecordedPosition(updatedRoot)) return fork;
+      BoardHistoryNode original = originalRoot;
+      List<BoardHistoryNode> parents = List.of(updatedRoot);
+      for (int depth = 0; depth < path.size(); depth++) {
+        int index = path.get(depth);
+        original = original.variations.get(index);
+        var matches = new ArrayList<BoardHistoryNode>();
+        for (var parent : parents) {
+          if (index < parent.variations.size() && original.sameRecordedPosition(parent.variations.get(index))) {
+            matches.add(parent.variations.get(index));
+          }
+          // A batch can replay the same action on a new main line. Keep following both
+          // candidates until the selected review distinguishes them. Visit each node once.
+          for (int i = parent.variations.size() - 1; i >= 0; i--) {
+            if (i != index && original.sameRecordedPosition(parent.variations.get(i))) {
+              matches.add(parent.variations.get(i));
+            }
+          }
+        }
+        if (matches.isEmpty()) return depth <= forkDepth ? fork : parents.get(0).onlineCursor();
+        parents = matches;
+      }
+      if (parents.size() > 1) {
+        for (var candidate : parents) {
+          if (original.compare(candidate)) return candidate.onlineCursor();
+        }
+      }
+      return parents.get(0).onlineCursor();
+    }
+
     BoardHistoryNode resolve(BoardHistoryNode root) {
       for (int index : path) {
         var child = root.getVariation(index);
@@ -572,11 +613,11 @@ public class BoardHistoryNode {
       else path.addFirst(index);
       node = parent;
     }
-    return new OnlineCursor(List.copyOf(path), isEndDummay());
+    return new OnlineCursor(node, List.copyOf(path), isEndDummay());
   }
 
   public BoardHistoryNode correspondingOnlineCursor(BoardHistoryNode root) {
-    return onlineCursor().resolve(root);
+    return onlineCursor().correspondingTo(root).resolve(root);
   }
 
   public List<BoardHistoryNode> getVariations() {
@@ -1140,8 +1181,13 @@ public class BoardHistoryNode {
 
   /** Position and replay semantics of this one node; callers compare the path from the root. */
   public boolean sameEnginePosition(BoardHistoryNode source) {
+    return data.blackToPlay == source.data.blackToPlay && sameRecordedPosition(source);
+  }
+
+  // A corrected continuation can change its parent's next player while retaining the reviewed path.
+  private boolean sameRecordedPosition(BoardHistoryNode source) {
     return data.moveNumber == source.data.moveNumber
-        && matchesNodePosition(data, source.data)
+        && sameBoardAndLastAction(data, source.data)
         && (data.playedWithoutCaptures == source.data.playedWithoutCaptures
             || data.retainsUncapturedStones() == source.data.retainsUncapturedStones())
         && Objects.equals(data.getProperty("PL"), source.data.getProperty("PL"))

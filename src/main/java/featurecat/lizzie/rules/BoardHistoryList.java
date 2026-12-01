@@ -1440,9 +1440,10 @@ public class BoardHistoryList {
   /** Apply a server update with its own main-line cursor; keep the editor's variation selected. */
   void applyOnlineUpdate(Consumer<BoardHistoryList> update) {
     var root = getStart();
+    var selected = head;
     var cursor = head.onlineCursor();
     update.accept(this);
-    head = cursor.resolve(root);
+    head = cursor.inVariation() && selected.isAttachedTo(root) ? selected : cursor.resolve(root);
   }
 
   /** Fork the socket record before rebasing it onto a local edit. */
@@ -1506,7 +1507,8 @@ public class BoardHistoryList {
   private int sync(BoardHistoryList newList, boolean scoringChanged, boolean liveSource) {
     var root = getStart();
     var incomingRoot = newList.getStart();
-    var cursor = head.onlineCursor();
+    // Index-based sync can overwrite the old main node before its review is copied to a sibling.
+    var cursor = head.onlineCursor().correspondingTo(incomingRoot);
     String declaration = incomingRoot.getData().getProperty("RU");
     boolean rulesChanged = !sameDeclaredRules(root.getData().getProperty("RU"), declaration);
     int diff = root.syncSubtree(incomingRoot, rulesChanged || scoringChanged, liveSource);

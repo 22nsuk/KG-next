@@ -5096,14 +5096,38 @@ public class Board {
       BoardHistoryList source, Function<BoardHistoryList, Consumer<BoardHistoryList>> prepareSource) {
     PendingAlignment restore;
     int diff;
+    boolean geometryChanged;
     synchronized (this) {
       synchronized (history) {
         BoardData previous = history.getData();
+        BoardHistoryNode displayedRoot = history.getStart();
+        BoardHistoryNode incomingRoot = source.getStart();
         long scoringRevision = history.getGameInfo().rulesMetadataRevision();
         BoardHistoryNode.runWithoutGlobalMoveSideEffects(
-            BoardHistoryNode.startsBranchNumberingAtOne(), () -> updateOnlineSetupUndo(source, prepareSource.apply(history)));
-        diff = history.sync(source, history.getGameInfo().rulesMetadataRevision() != scoringRevision);
-        if (previous != history.getData() && (!isEngineFollowTrialActive() || isEngineAlignmentPending())) {
+            BoardHistoryNode.startsBranchNumberingAtOne(), () -> {
+              var update = prepareSource.apply(history);
+              if (update == null || matchesOnlineGeometry(incomingRoot.getData().zobrist,
+                  displayedRoot.getData().zobrist)) {
+                updateOnlineSetupUndo(source, update);
+              }
+            });
+        Zobrist geometry = incomingRoot.getData().zobrist;
+        geometryChanged = !matchesOnlineGeometry(geometry, displayedRoot.getData().zobrist);
+        // Equal-area rectangles can have identical stone arrays and different replay coordinates.
+        diff = history.sync(source,
+            geometryChanged || history.getGameInfo().rulesMetadataRevision() != scoringRevision);
+        if (geometryChanged) {
+          syncBoardDimensions(geometry.width(), geometry.height());
+          cleanedittemp();
+          setupMode = false;
+          if (hasStartStone) rebuildStartStoneList(history.getStart().getData());
+          isExtremlySmallBoard = boardWidth < 4;
+          forceRefresh = true;
+          forceRefresh2 = true;
+          clearTsumegoStatus();
+        }
+        if (geometryChanged || (previous != history.getData()
+            && (!isEngineFollowTrialActive() || isEngineAlignmentPending()))) {
           requireEngineAlignment(capturePonderForHistoryReplacement());
           restore = pendingAlignment;
         } else {
@@ -5111,24 +5135,36 @@ public class Board {
         }
       }
     }
-    EngineFollowController follow = Lizzie.engineFollowController;
-    if (diff >= 0) {
-      if (Lizzie.webBoardManager != null) Lizzie.webBoardManager.retireDetachedTrial(this);
+    if (diff >= 0 && Lizzie.webBoardManager != null) {
+      Lizzie.webBoardManager.retireInvalidTrial(this);
+    }
+    if (geometryChanged) {
+      notifyReadBoardHistoryOverwritten();
+      LizzieFrame.forceRecreate = true;
+      if (Lizzie.frame != null) Lizzie.frame.refresh();
+    } else if (diff >= 0) {
+      EngineFollowController follow = Lizzie.engineFollowController;
       if (follow != null) follow.onOnlineHistoryChanged();
     }
-    scheduleOnlineRestore(restore, false);
+    scheduleOnlineRestore(restore, geometryChanged);
     return diff;
+  }
+
+  private static boolean matchesOnlineGeometry(Zobrist incoming, Zobrist displayed) {
+    return incoming.width() == boardWidth && incoming.height() == boardHeight
+        && displayed.width() == boardWidth && displayed.height() == boardHeight;
   }
 
   private void scheduleOnlineRestore(PendingAlignment restore, boolean historyReplaced) {
     if (restore == null || Lizzie.frame == null
         || (EngineManager.isEmpty && !(historyReplaced && Lizzie.webBoardManager != null))) return;
     SwingUtilities.invokeLater(() -> {
-      // A trial owns incremental corrections. Replacing the whole tree must hand its old
-      // session back through the frame coordinator before the new position is restored.
-      if (Lizzie.board == this && pendingAlignment == restore
-          && (historyReplaced || !isEngineFollowTrialActive())) {
-        Lizzie.frame.synchronizeRestoredGame(restore.resumePonder());
+      // An active display owns incremental corrections. After it closes, the frame can still
+      // queue the newest desktop restore behind its pending trial commands.
+      LizzieFrame frame = Lizzie.frame;
+      if (Lizzie.board == this && frame != null && pendingAlignment == restore
+          && (historyReplaced || !frame.isTrialActive())) {
+        frame.synchronizeRestoredGame(restore.resumePonder());
       }
     });
   }
