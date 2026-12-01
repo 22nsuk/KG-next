@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.GameInfo;
 import featurecat.lizzie.analysis.KataGoRules;
+import featurecat.lizzie.analysis.MoveData;
 import featurecat.lizzie.analysis.SyncDiagnosticsRecorder;
 import featurecat.lizzie.analysis.YikeSessionDiagnosticsSnapshot;
 import featurecat.lizzie.rules.Board;
@@ -766,6 +767,60 @@ class OnlineDialogYikeSessionStateTest {
       invoke(dialog, "initData", JSONObject.class, init);
       assertEquals(Stone.BLACK, Lizzie.board.getHistory().getStart().getData().stones[0]);
       assertFalse(Lizzie.board.canRedoEdit());
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"6.5,0", "7.5,2"})
+  void socketMoveKeepsAnalysisWithScoringFromGameInfo(double komi, int handicap) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      var info = new JSONObject().put("boardSize", 5).put("sgf", "(;SZ[5];B[aa])")
+          .put("komi", komi).put("handicap", handicap);
+      invoke(dialog, "initData", JSONObject.class, new JSONObject().put("game_info", info));
+      var tree = Lizzie.board.getHistory();
+      assertEquals(komi, tree.getGameInfo().getKomi());
+      assertEquals(handicap, tree.getGameInfo().getHandicap());
+      var first = tree.getMainEnd().getData();
+      var candidate = new MoveData();
+      candidate.coordinate = "B4";
+      candidate.variation = List.of("B4", "C3");
+      first.bestMoves.add(candidate);
+      first.setPlayoutsForce(240);
+
+      receiveMove(dialog, true, 2, true, 1, 1);
+
+      var tip = tree.getMainEnd();
+      assertTrue(tip.getData().isSameCoord(new int[] {1, 1}));
+      var previous = tip.previous().orElseThrow().getData();
+      assertEquals(240, previous.getPlayouts());
+      assertEquals(List.of("B4", "C3"), previous.bestMoves.get(0).variation);
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"true,false,5.5,0", "true,true,6.5,240", "false,false,6.5,240"})
+  void socketReinitializationRetainsAnalysisOnlyForTheEffectiveKomi(
+      boolean readKomi, boolean manualKomi, double expectedKomi, int expectedVisits) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      var info = new JSONObject().put("boardSize", 5).put("sgf", "(;SZ[5];B[aa]C[review])")
+          .put("komi", 6.5);
+      var packet = new JSONObject().put("game_info", info);
+      invoke(dialog, "initData", JSONObject.class, packet);
+      var tree = Lizzie.board.getHistory();
+      tree.getMainEnd().getData().setPlayoutsForce(240);
+      if (manualKomi) tree.getGameInfo().changeKomi();
+      Lizzie.config.readKomi = readKomi;
+
+      info.put("komi", 5.5);
+      invoke(dialog, "initData", JSONObject.class, packet);
+      assertEquals(expectedKomi, tree.getGameInfo().getKomi());
+      assertEquals(expectedVisits, tree.getMainEnd().getData().getPlayouts());
+      assertEquals("review", tree.getMainEnd().getData().comment);
+      receiveMove(dialog, true, 2, true, 1, 1);
+      var first = tree.getStart().next().orElseThrow();
+      assertEquals(expectedVisits, first.getData().getPlayouts());
     }
   }
 

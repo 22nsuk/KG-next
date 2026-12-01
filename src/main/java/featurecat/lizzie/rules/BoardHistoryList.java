@@ -249,17 +249,22 @@ public class BoardHistoryList {
       var root = replacement.getStart();
       if (!sessionRulesTarget.parsedRules().equals(parseDeclaredRules(root.getData().getProperty("RU")))) {
         // The incoming SGF's evaluations were made under its declared rules.
-        var nodes = new ArrayDeque<BoardHistoryNode>();
-        nodes.push(root);
-        while (!nodes.isEmpty()) {
-          var node = nodes.pop();
-          if (node.getData().hasAnyAnalysisPayload()) node.clearAnalysisAfterSetupEdit();
-          nodes.addAll(node.getVariations());
-        }
+        replacement.clearOnlineAnalysis();
       }
     }
     // Pending writes and explicit engine-specific analysis overrides belong to the old history.
     return !hasPendingManualRulesIntent() && analysisOverrideTarget == null;
+  }
+
+  /** Drop evaluations for obsolete scoring while retaining authored review on every branch. */
+  public synchronized void clearOnlineAnalysis() {
+    var nodes = new ArrayDeque<BoardHistoryNode>();
+    nodes.push(getStart());
+    while (!nodes.isEmpty()) {
+      var node = nodes.pop();
+      if (node.getData().hasAnyAnalysisPayload()) node.clearAnalysisAfterSetupEdit();
+      nodes.addAll(node.getVariations());
+    }
   }
 
   /** Publishes a successful manual selection as a valid target at a newer revision. */

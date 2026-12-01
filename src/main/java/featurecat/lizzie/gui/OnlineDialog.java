@@ -1045,8 +1045,7 @@ public class OnlineDialog extends JDialog {
     }
     // Authored review follows the common position history; evaluations also depend on scoring.
     boolean keepAnalysis = compatibleRules
-        && existing.getGameInfo().getHandicap() == incoming.getGameInfo().getHandicap()
-        && Double.compare(existing.getGameInfo().getKomi(), incoming.getGameInfo().getKomi()) == 0;
+        && existing.getGameInfo().hasSameKomiAndHandicap(incoming.getGameInfo());
     int preserved = 0;
     while (existingNode != null
         && incomingNode != null
@@ -2156,10 +2155,7 @@ public class OnlineDialog extends JDialog {
     Lizzie.board.syncOnlineHistory(record, current -> {
       boolean sameGame = !initialRecord && socketPublishedHistory != null
           && socketPublishedHistory.getGameInfo() == current.getGameInfo();
-      if (initialRecord) {
-        socketServerRecord = null;
-        if (socketIo) branchIds.clear();
-      }
+      if (initialRecord) socketServerRecord = null;
       if (sameGame && (socketServerRecord != null
           || !record.getStart().matchesOnlineRecord(current.getStart()))) {
         if (socketServerRecord == null) socketServerRecord = record.copyOnlineRecord();
@@ -2182,7 +2178,7 @@ public class OnlineDialog extends JDialog {
         }
       }
       if (socketIo) {
-        if (!initialRecord) record.toStart();
+        record.toStart();
         preserveYikeMainlineAnalysis(current, record);
       } else {
         if (!sameGame) current.getGameInfo().setHandicap(record.getGameInfo().getHandicap());
@@ -3208,7 +3204,6 @@ public class OnlineDialog extends JDialog {
     onYikeBoardSizeResolved();
     GameInfo preSyncGameInfo = currentLiveGameInfo();
     Lizzie.board.reopen(boardSize, boardSize);
-    history = new BoardHistoryList(BoardData.empty(size, size)); // TODO boardSize
     blackPlayer = info.optString("blackName");
     whitePlayer = info.optString("whiteName");
     boolean isEnd = !Utils.isBlank(info.optString("resultDesc"));
@@ -3216,16 +3211,30 @@ public class OnlineDialog extends JDialog {
     if (shouldSyncYikeMainlineOnly()) {
       sgf = YikeSgfMainline.withoutVariations(sgf);
     }
-    history = SGFParser.parseSgf(sgf, true);
-    if (history != null) {
-      double komi = info.optDouble("komi", history.getGameInfo().getKomi());
-      int handicap = info.optInt("handicap", history.getGameInfo().getHandicap());
-      if (Lizzie.config.readKomi) {
-        applyLiveKomi(
-            Lizzie.board.getHistory().getGameInfo(), resolveLiveKomi(preSyncGameInfo, komi));
-      }
-      Lizzie.board.getHistory().getGameInfo().setHandicap(handicap);
-      syncSocketRecord(true, true, List::of);
+    BoardHistoryList record = SGFParser.parseSgf(sgf, true);
+    history = record;
+    if (record != null) {
+      boolean readKomi = Lizzie.config.readKomi;
+      Lizzie.board.syncOnlineHistory(record, current -> {
+        GameInfo feed = record.getGameInfo();
+        GameInfo displayed = current.getGameInfo();
+        LiveKomi komi = readKomi
+            ? resolveLiveKomi(preSyncGameInfo, info.optDouble("komi", feed.getKomi()))
+            : new LiveKomi(displayed.getKomi(), displayed.changedKomi);
+        feed.setKomiNoMenu(komi.value);
+        feed.setHandicap(info.optInt("handicap", feed.getHandicap()));
+        // An unchanged SGF node survives the merge even when the envelope corrects its scoring.
+        if (!displayed.hasSameKomiAndHandicap(feed)) current.clearOnlineAnalysis();
+        preserveYikeMainlineAnalysis(current, record);
+        displayed.setKomiNoMenu(komi.value);
+        if (komi.manuallyChanged) displayed.changeKomi();
+        displayed.setHandicap(feed.getHandicap());
+        socketServerRecord = null;
+        branchIds.clear();
+        socketPublishedHistory = current;
+        return null;
+      });
+      if (readKomi) Lizzie.board.getHistory().getGameInfo().refreshKomiDisplay();
       sendYikeContextToReadBoard();
       if ("3".equals(info.optString("status"))) {
         //   sio.close();
