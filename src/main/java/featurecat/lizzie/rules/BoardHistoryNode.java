@@ -406,7 +406,7 @@ public class BoardHistoryNode {
   }
 
   private boolean hasReviewContent() {
-    for (BoardHistoryNode node = this; node != null; node = node.next().orElse(null)) {
+    for (BoardHistoryNode node = this; node != null; node = node.next(true).orElse(null)) {
       if (node.hasVariations() || node.hasSetupEdits() || !Objects.toString(node.data.comment, "").isEmpty()
           || !node.data.getProperties().isEmpty() || node.data.hasAnyAnalysisPayload()) return true;
     }
@@ -648,7 +648,7 @@ public class BoardHistoryNode {
   }
 
   public void moveChildUp(BoardHistoryNode child) {
-    int index = findDirectChildIndex(child);
+    int index = indexOfNode(child);
     if (index <= 0) {
       return;
     }
@@ -656,12 +656,12 @@ public class BoardHistoryNode {
   }
 
   public void moveChildDown(BoardHistoryNode child) {
-    int index = findDirectChildIndex(child);
+    int index = indexOfNode(child);
     if (index >= 0 && index < variations.size() - 1) swapVariations(index, index + 1);
   }
 
   boolean promoteChild(BoardHistoryNode child) {
-    int index = findDirectChildIndex(child);
+    int index = indexOfNode(child);
     if (index <= 0) return false;
     swapVariations(0, index);
     return true;
@@ -872,13 +872,8 @@ public class BoardHistoryNode {
    * @return index of child node, -1 if child node not a child of parent
    */
   public int indexOfNode(BoardHistoryNode childNode) {
-    if (!next(true).isPresent()) {
-      return -1;
-    }
-    for (int i = 0; i < numberOfChildren(); i++) {
-      if (getVariation(i).map(v -> v == childNode).orElse(false)) {
-        return i;
-      }
+    for (int i = 0; i < variations.size(); i++) {
+      if (variations.get(i) == childNode) return i;
     }
     return -1;
   }
@@ -1394,15 +1389,6 @@ public class BoardHistoryNode {
     if (this.data.blackToPlay != childData.lastMoveColor.isBlack()) {
       this.data.blackToPlay = childData.lastMoveColor.isBlack();
     }
-  }
-
-  private int findDirectChildIndex(BoardHistoryNode child) {
-    for (int i = 0; i < variations.size(); i++) {
-      if (variations.get(i) == child) {
-        return i;
-      }
-    }
-    return -1;
   }
 
   private BoardHistoryNode ensureVariation(int index, BoardHistoryNode sourceChild) {

@@ -233,6 +233,35 @@ public class BoardHistoryList {
     return KataGoRules.parse(declaration).filter(KataGoRules::hasRequiredFields);
   }
 
+  public boolean hasSameDeclaredRules(BoardHistoryList other) {
+    String first = getStart().getData().getProperty("RU");
+    String second = other.getStart().getData().getProperty("RU");
+    if (Objects.equals(first, second)) return true;
+    var rules = parseDeclaredRules(first);
+    return rules.isPresent() && rules.equals(parseDeclaredRules(second));
+  }
+
+  /** Restore the confirmed choice for this game. Return whether its local analysis can follow. */
+  public synchronized boolean transferRulesToOnlineReplacement(BoardHistoryList replacement) {
+    if (!hasSameDeclaredRules(replacement)) return false;
+    if (sessionRulesTarget.source() == SessionRulesSource.MANUAL_SELECTION) {
+      replacement.restoreSessionRulesTarget(sessionRulesTarget);
+      var root = replacement.getStart();
+      if (!sessionRulesTarget.parsedRules().equals(parseDeclaredRules(root.getData().getProperty("RU")))) {
+        // The incoming SGF's evaluations were made under its declared rules.
+        var nodes = new ArrayDeque<BoardHistoryNode>();
+        nodes.push(root);
+        while (!nodes.isEmpty()) {
+          var node = nodes.pop();
+          if (node.getData().hasAnyAnalysisPayload()) node.clearAnalysisAfterSetupEdit();
+          nodes.addAll(node.getVariations());
+        }
+      }
+    }
+    // Pending writes and explicit engine-specific analysis overrides belong to the old history.
+    return !hasPendingManualRulesIntent() && analysisOverrideTarget == null;
+  }
+
   /** Publishes a successful manual selection as a valid target at a newer revision. */
   public synchronized SessionRulesTarget publishManualRules(KataGoRules rules) {
     manualRulesIntentGeneration++;

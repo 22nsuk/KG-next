@@ -2,7 +2,6 @@ package featurecat.lizzie.gui;
 
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.GameInfo;
-import featurecat.lizzie.analysis.KataGoRules;
 import featurecat.lizzie.analysis.SyncDiagnosticsRecorder;
 import featurecat.lizzie.analysis.YikeSessionDiagnosticsSnapshot;
 import featurecat.lizzie.logging.EngineObservation;
@@ -1029,15 +1028,15 @@ public class OnlineDialog extends JDialog {
   }
 
   static int preserveYikeMainlineAnalysis(BoardHistoryList existing, BoardHistoryList incoming) {
-    return preserveYikeReview(existing, incoming, false);
-  }
-
-  private static int preserveYikeReview(
-      BoardHistoryList existing, BoardHistoryList incoming, boolean keepSideVariations) {
     if (existing == null || incoming == null || existing.getCurrentHistoryNode() == null
         || incoming.getCurrentHistoryNode() == null) {
       return 0;
     }
+    return preserveYikeReview(existing, incoming, false, existing.hasSameDeclaredRules(incoming));
+  }
+
+  private static int preserveYikeReview(BoardHistoryList existing, BoardHistoryList incoming,
+      boolean keepSideVariations, boolean compatibleRules) {
     BoardHistoryNode existingNode = existing.getStart();
     BoardHistoryNode incomingNode = incoming.getStart();
     if (!Arrays.equals(SGFParser.resolveHistoryBoardSize(existing),
@@ -1045,8 +1044,7 @@ public class OnlineDialog extends JDialog {
       return 0;
     }
     // Authored review follows the common position history; evaluations also depend on scoring.
-    boolean keepAnalysis = sameDeclaredRules(existingNode.getData().getProperty("RU"),
-            incomingNode.getData().getProperty("RU"))
+    boolean keepAnalysis = compatibleRules
         && existing.getGameInfo().getHandicap() == incoming.getGameInfo().getHandicap()
         && Double.compare(existing.getGameInfo().getKomi(), incoming.getGameInfo().getKomi()) == 0;
     int preserved = 0;
@@ -1063,12 +1061,6 @@ public class OnlineDialog extends JDialog {
       incomingNode = incomingNode.next(true).orElse(null);
     }
     return preserved;
-  }
-
-  private static boolean sameDeclaredRules(String first, String second) {
-    if (Objects.equals(first, second)) return true;
-    var rules = KataGoRules.parse(first).filter(KataGoRules::hasRequiredFields);
-    return rules.isPresent() && rules.equals(KataGoRules.parse(second));
   }
 
   static int countMissingYikeCurveNodes(BoardHistoryList history) {
@@ -1305,7 +1297,8 @@ public class OnlineDialog extends JDialog {
     Lizzie.board.replaceOnlineHistory(liveNode, current -> {
       if (isPublishedYikeGame(current)) {
         boolean unite = type == YikeUrlInfo.TYPE_UNITE_ROOM;
-        preserveYikeReview(current, liveNode, unite);
+        boolean compatibleRules = current.transferRulesToOnlineReplacement(liveNode);
+        preserveYikeReview(current, liveNode, unite, compatibleRules);
         if (unite && current.getCurrentHistoryNode() != current.getMainEnd()) {
           liveNode.setHead(current.getCurrentHistoryNode().correspondingOnlineCursor(liveNode.getStart()));
         }

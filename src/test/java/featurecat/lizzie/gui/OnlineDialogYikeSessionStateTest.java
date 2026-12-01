@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.GameInfo;
+import featurecat.lizzie.analysis.KataGoRules;
 import featurecat.lizzie.analysis.SyncDiagnosticsRecorder;
 import featurecat.lizzie.analysis.YikeSessionDiagnosticsSnapshot;
 import featurecat.lizzie.rules.Board;
@@ -597,6 +598,34 @@ class OnlineDialogYikeSessionStateTest {
         assertEquals(1, first.numberOfChildren());
         assertTrue(tree.getMainEnd().getData().isSameCoord(new int[] {3, 3}));
         assertEquals(Stone.EMPTY, tree.getMainEnd().getData().stones[Board.getIndex(1, 1)]);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void correctionKeepsRetractedMoveWhenItsLastDummyCarriesReview(boolean annotated) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      String sgf = "(;SZ[5];B[aa];W[bb];DD[true]" + (annotated ? "C[review]TR[bc]" : "") + ")";
+      invoke(dialog, "initData", JSONObject.class, new JSONObject().put("game_info",
+          new JSONObject().put("boardSize", 5).put("sgf", sgf)));
+      receiveMove(dialog, true, 2, true, 3, 3);
+
+      var displayed = Lizzie.board.getHistory();
+      assertTrue(SGFParser.loadFromStringforedit(SGFParser.saveToString(false)));
+      for (var tree : List.of(displayed, Lizzie.board.getHistory())) {
+        var fork = tree.getStart().next().orElseThrow();
+        assertTrue(fork.next().orElseThrow().getData().isSameCoord(new int[] {3, 3}));
+        assertEquals(annotated ? 2 : 1, fork.numberOfChildren());
+        if (annotated) {
+          var old = fork.getVariation(1).orElseThrow();
+          assertTrue(old.getData().isSameCoord(new int[] {1, 1}));
+          var dummy = old.next(true).orElseThrow();
+          assertTrue(dummy.isEndDummay());
+          assertEquals("review", dummy.getData().comment);
+          assertEquals(List.of("bc"), dummy.getData().getPropertyValues("TR"));
+        }
       }
     }
   }
@@ -1312,6 +1341,98 @@ class OnlineDialogYikeSessionStateTest {
           assertFalse(node.nodeInfo.analyzed);
         }
       }
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"41,Japanese,false,true", "41,japanese,true,true", "41,Chinese,true,false",
+      "42,Japanese,false,false"})
+  void uniteRefreshKeepsConfirmedRulesForTheSameGameAndDeclaration(
+      long room, String declaration, boolean browsing, boolean keepRules) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var board = Lizzie.board;
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "type", YikeUrlInfo.TYPE_UNITE_ROOM);
+      setField(dialog, "roomId", 41L);
+      String root = "(;SZ[5]RU[%s]AB[aa]AW[ba][bb][ac];B[ee]";
+      receiveUniteRecord(dialog, new JSONObject().put("sgf", root.formatted("Japanese") + ")"));
+      var existing = board.getHistory();
+      var manual = existing.publishManualRules(KataGoRules.parse("New Zealand").orElseThrow());
+      existing.getMainEnd().getData().setPlayoutsForce(120);
+      if (browsing) existing.setHead(existing.getStart());
+
+      setField(dialog, "roomId", room);
+      receiveUniteRecord(dialog, new JSONObject().put("sgf", root.formatted(declaration) + ";W[de])"));
+      var published = board.getHistory();
+      assertEquals(declaration, published.getStart().getData().getProperty("RU"));
+      int before = published.getMoveNumber();
+      board.place(0, 1, Stone.BLACK);
+      assertEquals(before + (keepRules ? 1 : 0), published.getMoveNumber(),
+          "desktop placement must use the refreshed game's multi-stone suicide rule");
+      assertEquals(keepRules ? Stone.EMPTY : Stone.BLACK, published.getData().stones[Board.getIndex(0, 0)]);
+      assertEquals(keepRules ? 120 : 0, published.getStart().next().orElseThrow().getData().getPlayouts());
+      if (keepRules) assertSame(manual, published.captureSessionRules());
+      else assertEquals(BoardHistoryList.SessionRulesSource.NONE, published.captureSessionRules().source());
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"New Zealand", "Japanese"})
+  void uniteRefreshAcceptsServerAnalysisOnlyUnderMatchingRules(String selected) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "type", YikeUrlInfo.TYPE_UNITE_ROOM);
+      String sgf = "(;SZ[5]RU[Japanese];B[aa]";
+      receiveUniteRecord(dialog, new JSONObject().put("sgf", sgf + ")"));
+      var old = Lizzie.board.getHistory();
+      old.publishManualRules(KataGoRules.parse(selected).orElseThrow());
+      old.getData().engineName = "Local";
+      old.getData().winrate = 53;
+      old.getData().setPlayoutsForce(120);
+      String remote = "LZ[Server 55 800]LZ2[Second 45 700]";
+      receiveUniteRecord(dialog, new JSONObject().put("sgf", sgf + remote + ";W[bb]C[note]" + remote + ")"));
+
+      var published = Lizzie.board.getHistory();
+      assertTrue(SGFParser.loadFromStringforedit(SGFParser.saveToString(false)));
+      boolean compatible = selected.equals("Japanese");
+      for (var history : List.of(published, Lizzie.board.getHistory())) {
+        assertEquals("Japanese", history.getStart().getData().getProperty("RU"));
+        var first = history.getStart().next().orElseThrow().getData();
+        assertEquals(compatible ? 800 : 120, first.getPlayouts());
+        assertEquals(compatible ? 700 : 0, first.getPlayouts2());
+        var appended = history.getMainEnd().getData();
+        assertEquals(compatible ? 800 : 0, appended.getPlayouts());
+        assertEquals(compatible ? 700 : 0, appended.getPlayouts2());
+        assertEquals("note", appended.comment);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void uniteRefreshDropsEngineBoundRulesStateAndItsAnalysis(boolean pending) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "type", YikeUrlInfo.TYPE_UNITE_ROOM);
+      String sgf = "(;SZ[5]RU[Japanese];B[aa]";
+      receiveUniteRecord(dialog, new JSONObject().put("sgf", sgf + ")"));
+      var old = Lizzie.board.getHistory();
+      var target = old.publishManualRules(KataGoRules.parse("New Zealand").orElseThrow());
+      var engine = Lizzie.leelaz;
+      if (pending) old.beginManualRulesIntent(() -> Lizzie.board.getHistory() == old);
+      else old.authorizeAnalysisWithCurrentRules(target, engine, 1L, null);
+      old.getData().setPlayoutsForce(120);
+      old.getData().setPlayouts2(80);
+      old.getData().setAuthoredComment("review");
+
+      receiveUniteRecord(dialog, new JSONObject().put("sgf", sgf + ";W[bb])"));
+      var published = Lizzie.board.getHistory();
+      assertSame(target, published.captureSessionRules());
+      assertFalse(published.hasPendingManualRulesIntent());
+      assertFalse(published.permitsAnalysisWithCurrentRules(target, engine, 1L, null));
+      var reviewed = published.getStart().next().orElseThrow().getData();
+      assertFalse(reviewed.hasAnyAnalysisPayload());
+      assertEquals("review", reviewed.comment);
     }
   }
 

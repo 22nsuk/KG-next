@@ -198,11 +198,15 @@ public final class ExactSnapshotEngineRestore {
       emptyOrigin = empty;
     }
 
+    private RestorePlan planFor(Leelaz.ExactSnapshotRestoreAdmission admission) {
+      return new RestorePlan(admission, snapshot, tail, komi, initialHandicap, emptyOrigin,
+          anchorScoring, targetScoring);
+    }
+
     public PreparedRestore prepare(Leelaz.ExactSnapshotRestoreAdmission admission) {
       try {
         admission.authority().requireExactSnapshotRestoreAdmission(admission);
-        return new PreparedRestore(new RestorePlan(admission.authority(), admission.mirror(),
-            snapshot, tail, komi, admission, initialHandicap, emptyOrigin, anchorScoring, targetScoring));
+        return new PreparedRestore(planFor(admission));
       } catch (RuntimeException | Error failure) {
         admission.completeBoardSync();
         throw failure;
@@ -905,8 +909,6 @@ public final class ExactSnapshotEngineRestore {
   }
 
   private static final class RestorePlan {
-    private final Leelaz engine;
-    private final Leelaz mirrorEngine;
     private final List<Leelaz> targetEngines;
     private final BoardData snapshotData;
     private final int boardWidth;
@@ -922,18 +924,16 @@ public final class ExactSnapshotEngineRestore {
     private final SnapshotScoring targetScoring;
 
     private RestorePlan(
-        Leelaz engine,
-        Leelaz mirrorEngine,
+        Leelaz.ExactSnapshotRestoreAdmission admission,
         BoardData snapshotData,
         List<TailAction> tail,
         Double restoreKomi,
-        Leelaz.ExactSnapshotRestoreAdmission admission,
         boolean initialHandicap,
         boolean emptyOrigin,
         SnapshotScoring anchorScoring,
         SnapshotScoring targetScoring) {
-      this.engine = engine;
-      this.mirrorEngine = mirrorEngine;
+      Leelaz engine = admission.authority();
+      Leelaz mirrorEngine = admission.mirror();
       this.targetEngines = mirrorEngine == null ? List.of(engine) : List.of(engine, mirrorEngine);
       this.snapshotData = snapshotData.clone();
       int[] boardSize = resolveSnapshotBoardSize(this.snapshotData);
@@ -975,7 +975,6 @@ public final class ExactSnapshotEngineRestore {
         throw new IllegalArgumentException("admission");
       }
       Leelaz engine = admission.authority();
-      Leelaz mirrorEngine = admission.mirror();
       requireEngine(engine);
       engine.requireExactSnapshotRestoreAdmission(admission);
       if (target == null) {
@@ -993,9 +992,7 @@ public final class ExactSnapshotEngineRestore {
           || history.getStart() != origin ? 0 : history.getGameInfo().getHandicap();
       FrozenHistoryPosition frozen =
           new FrozenHistoryPosition(target, anchor, handicap, captureHistoryKomi());
-      return Optional.of(new RestorePlan(engine, mirrorEngine, frozen.snapshot, frozen.tail,
-          frozen.komi, admission, frozen.initialHandicap, frozen.emptyOrigin, frozen.anchorScoring,
-          frozen.targetScoring));
+      return Optional.of(frozen.planFor(admission));
     }
 
     private static BoardHistoryNode findHistoryOrigin(BoardHistoryNode target) {
@@ -1011,9 +1008,8 @@ public final class ExactSnapshotEngineRestore {
         BoardData sourceData, SnapshotScoring scoring) {
       if (admission == null) {
         throw new IllegalArgumentException("admission");
-    }
+      }
       Leelaz engine = admission.authority();
-      Leelaz mirrorEngine = admission.mirror();
       requireEngine(engine);
       engine.requireExactSnapshotRestoreAdmission(admission);
       validateCurrentPosition(sourceData);
@@ -1023,13 +1019,8 @@ public final class ExactSnapshotEngineRestore {
       BoardData snapshotData =
           sourceData.isSnapshotNode() ? sourceData : materializeCurrentPosition(sourceData);
       SnapshotScoring diagramScoring = scoring != null ? scoring : SnapshotScoring.forDiagram(sourceData);
-      return new RestorePlan(
-          engine,
-          mirrorEngine,
-          snapshotData,
-          Collections.emptyList(),
-          null,
-          admission, false, false, diagramScoring, diagramScoring);
+      return new RestorePlan(admission, snapshotData, Collections.emptyList(), null,
+          false, false, diagramScoring, diagramScoring);
     }
 
     private static void requireEngine(Leelaz engine) {
