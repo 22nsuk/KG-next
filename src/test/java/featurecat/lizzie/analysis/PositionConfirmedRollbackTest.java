@@ -2861,17 +2861,20 @@ class PositionConfirmedRollbackTest {
     }
   }
 
-  @Test
-  void directNavigationRebindsAnalysisAcrossRedundantPlayerSnapshot() throws Exception {
+  @ParameterizedTest
+  @ValueSource(strings = {"PL[W]", "DD[true]PL[W]", "DD[true]"})
+  void directNavigationRebindsAnalysisAcrossUnplayedNode(String properties) throws Exception {
     BoardRenderer previousRenderer = LizzieFrame.boardRenderer;
     try (Harness harness = Harness.open()) {
       LizzieFrame.boardRenderer = allocate(SilentBoardRenderer.class);
       harness.frame.readBoard = null;
       harness.engine.canAddPlayer = true;
-      BoardHistoryList history = SGFParser.parseSgf("(;SZ[19];B[pd];PL[W]C[note];W[dd])", true);
+      BoardHistoryList history = SGFParser.parseSgf(
+          "(;AP[KG-next]SZ[19];B[pd];" + properties + "C[note];W[dd])", true);
       BoardHistoryNode played = history.getStart().next().orElseThrow();
       BoardHistoryNode note = played.next().orElseThrow();
-      assertTrue(note.getData().isSnapshotNode());
+      assertEquals(properties.startsWith("DD"), note.getData().dummy);
+      assertEquals("note", note.getData().comment);
       assertFalse(note.requiresEngineSnapshot());
       history.setHead(played);
       harness.board.setHistory(history);
@@ -2893,10 +2896,55 @@ class PositionConfirmedRollbackTest {
       harness.engine.parseAnalysisLineForTest(info(300, 0.8));
       assertAnalysis(played.getData(), 300, 80);
       assertAnalysis(note.getData(), 200, 70);
+
+      assertTrue(harness.board.nextVariation(0));
+      acknowledge(harness.engine, awaitRawCommand(harness.transport, "kata-analyze W", 3));
+      harness.engine.parseAnalysisLineForTest(info(400, 0.9));
+      assertAnalysis(note.getData(), 400, 90);
+      assertAnalysis(played.getData(), 300, 80);
+      assertEquals(4, payloadCount(harness.transport, "kata-analyze"));
       assertEquals(1, payloadCount(harness.transport, "play"));
       assertEquals(0, payloadCount(harness.transport, "undo"));
       assertEquals(0, payloadCount(harness.transport, "clear_board"));
       assertEquals(0, payloadCount(harness.transport, "loadsgf"));
+    } finally {
+      LizzieFrame.boardRenderer = previousRenderer;
+    }
+  }
+
+  @Test
+  void dummyWithChangedPlayerRestoresTheTurnAndKeepsTerminalPlaceholderHidden() throws Exception {
+    BoardRenderer previousRenderer = LizzieFrame.boardRenderer;
+    try (Harness harness = Harness.open()) {
+      LizzieFrame.boardRenderer = allocate(SilentBoardRenderer.class);
+      harness.frame.readBoard = null;
+      harness.engine.canAddPlayer = true;
+      harness.engine.commandLists.add("loadsgf");
+      var position = SnapshotTrackingLeelaz.create();
+      var output = installPositionTransport(harness.engine, position, "");
+      BoardHistoryList history = SGFParser.parseSgf(
+          "(;AP[KG-next]SZ[19];B[pd];DD[true]PL[B]C[black to play];DD[true])", true);
+      BoardHistoryNode played = history.getStart().next().orElseThrow();
+      BoardHistoryNode changed = played.next().orElseThrow();
+      assertTrue(changed.requiresEngineSnapshot());
+      assertTrue(changed.getVariation(0).orElseThrow().isEndDummay());
+      history.setHead(played);
+      harness.board.setHistory(history);
+      harness.engine.playMoveNoPonder(Stone.BLACK, "Q16");
+      harness.engine.ponder();
+      awaitRawCommand(output, "kata-analyze W", 0);
+
+      assertTrue(harness.board.nextMove(false));
+      awaitRawCommand(output, "kata-analyze B", 0);
+      assertPosition(position, changed.getData(), BOARD_SIZE, BOARD_SIZE);
+      assertEquals(1, payloadCount(output, "loadsgf"));
+      assertFalse(harness.board.nextMove(false));
+      assertSame(changed, history.getCurrentHistoryNode());
+      assertEquals(2, payloadCount(output, "kata-analyze"));
+
+      assertTrue(harness.board.previousMove(false));
+      awaitRawCommand(output, "kata-analyze W", 1);
+      assertPosition(position, played.getData(), BOARD_SIZE, BOARD_SIZE);
     } finally {
       LizzieFrame.boardRenderer = previousRenderer;
     }

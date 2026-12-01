@@ -75,6 +75,14 @@ class ExactSnapshotEngineRestoreContractTest {
       assertTrue(engine.applyEngineRules(buttonRules));
       engine.sendCommand("final_score");
       assertFalse(transport.commands().contains("final_score"));
+
+      // KataGo resets the button before the second consecutive White action.
+      var reset = SGFParser.parseSgf("(;SZ[3];B[aa];W[];W[bb];B[cc]PL[B])", true);
+      Lizzie.board.setHistory(reset);
+      ExactSnapshotEngineRestore.freezeHistoryPosition(reset.getEnd(), 0, 6.5)
+          .prepare(engine.captureBoardSyncExactSnapshotRestoreAdmission()).execute();
+      engine.sendCommand("final_score");
+      assertTrue(transport.commands().contains("final_score"));
     }
   }
 

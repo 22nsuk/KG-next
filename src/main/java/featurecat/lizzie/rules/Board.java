@@ -4561,9 +4561,9 @@ public class Board {
       return restoreAfterHistoryStep(crossedSnapshot, true);
     }
     BoardData data = node.getData();
-    if (data.isSnapshotNode()) {
-      rebindAnalysisAfterTransparentSnapshot();
-    } else if (isHistoryAction(data) && shouldForwardHistoryNavigationToPrimaryEngine()) {
+    if (!isHistoryAction(data)) {
+      rebindAnalysisAfterUnplayedStep();
+    } else if (shouldForwardHistoryNavigationToPrimaryEngine()) {
       String coordinate;
       if (data.isMoveNode()) {
         int[] point = data.lastMove.orElseThrow();
@@ -4583,9 +4583,8 @@ public class Board {
     return HistoryNavigationMutation.moved(null, null);
   }
 
-  // A redundant PL changes the analysis output's target node but leaves the engine's
-  // move and ko history intact. There is no play or undo to start its successor stream.
-  private void rebindAnalysisAfterTransparentSnapshot() {
+  // A redundant PL or dummy placeholder changes the analysis target without a play or undo.
+  private void rebindAnalysisAfterUnplayedStep() {
     modifyEnd();
     if (!shouldForwardHistoryNavigationToPrimaryEngine() || isEngineFollowTrialActive()) return;
     Leelaz engine = Lizzie.leelaz;
@@ -5824,7 +5823,6 @@ public class Board {
       modifyStart();
       BoardData currentData = history.getData();
       boolean isPass = isKnownPass(currentData);
-      boolean isHistoryAction = isHistoryAction(currentData);
       boolean needSync = history.getCurrentHistoryNode().requiresEngineSnapshot();
       if (history.getCurrentHistoryNode().next().isPresent())
         updateIsBest(history.getCurrentHistoryNode().next().get());
@@ -5835,10 +5833,9 @@ public class Board {
       BoardHistoryNode previousCurrentNode = history.getCurrentHistoryNode();
       history.previous();
       advanceContextRevision();
-      if (!needSync && currentData.isSnapshotNode()) {
-        rebindAnalysisAfterTransparentSnapshot();
+      if (!needSync && !isHistoryAction(currentData)) {
+        rebindAnalysisAfterUnplayedStep();
       } else if (!needSync
-          && isHistoryAction
           && currentData.lastMoveColor != Stone.EMPTY
           && shouldForwardHistoryNavigationToPrimaryEngine()) {
         boolean nopass = false;

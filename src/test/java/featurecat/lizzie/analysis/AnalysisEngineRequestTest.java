@@ -3693,6 +3693,38 @@ class AnalysisEngineRequestTest {
     }
   }
 
+  @ParameterizedTest
+  @CsvSource({
+      ";B[aa];W[];W[bb];B[cc]PL[B], true",
+      ";B[aa];W[bb];B[];W[dd];W[ee];B[cc]PL[B], true",
+      ";B[aa];W[bb];W[];B[cc]PL[B], false",
+      ";B[aa];W[bb];W[dd];B[];W[cc]PL[W], false"
+  })
+  void flattenedButtonPositionUsesPassesSinceTheLastOutOfTurnAction(String moves, boolean allowed)
+      throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      Lizzie.config.analysisUseCurrentRules = false;
+      Lizzie.config.analysisSpecificRules = KataGoRules.parse("aga-button").orElseThrow().toGtpArgument();
+      var history = SGFParser.parseSgf("(;SZ[5]RU[AGA-button]" + moves + ")", true);
+      boardWithHistory(history);
+      var end = history.getEnd();
+      assertSame(end, end.findEngineSnapshotAnchor());
+      for (boolean remote : List.of(false, true)) {
+        var engine = TrackingAnalysisEngine.create();
+        engine.useRemoteCompute = remote;
+        assertEquals(allowed, engine.sendRequest(end));
+      }
+      if (allowed) {
+        assertTrue(AnalysisRequestBuilder.buildRequest("reset", end, 1, false, false, false)
+            .getJSONArray("moves").isEmpty());
+      } else {
+        var failure = assertThrows(IllegalArgumentException.class, () ->
+            AnalysisRequestBuilder.buildRequest("claimed", end, 1, false, false, false));
+        assertTrue(failure.getMessage().contains("button"), failure::getMessage);
+      }
+    }
+  }
+
   @Test
   void buttonRuleAllowsDiagramsBeforeTheFirstRealPass() throws Exception {
     try (TestEnvironment env = TestEnvironment.open()) {

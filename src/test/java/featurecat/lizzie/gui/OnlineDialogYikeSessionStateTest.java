@@ -341,6 +341,64 @@ class OnlineDialogYikeSessionStateTest {
   }
 
   @ParameterizedTest
+  @CsvSource({"false,false", "false,true", "true,false", "true,true"})
+  void socketCorrectionsRetainReviewAuthoredBetweenPackets(boolean socketIo, boolean editSetup)
+      throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var board = Lizzie.board;
+      var dialog = dialogForYikeUrl("");
+      String sgf = "(;SZ[5]AB[aa];B[bb];W[dd])";
+      if (socketIo) {
+        invoke(dialog, "initData", JSONObject.class, new JSONObject().put("game_info",
+            new JSONObject().put("boardSize", 5).put("sgf", sgf)));
+      } else {
+        board.setHistory(SGFParser.parseSgf(sgf, true));
+        setField(dialog, "history", SGFParser.parseSgf(sgf, true));
+        receiveMove(dialog, false, 2, true, 3, 3);
+      }
+      if (editSetup) board.editMove(new int[] {0, 0}, false, true);
+      receiveMove(dialog, socketIo, 3, false, 2, 2);
+      var local = board.getHistory();
+      var first = local.getStart().next().orElseThrow();
+      first.getData().setAuthoredComment("private review");
+      first.getData().addProperty("TR", "ab");
+      local.setHead(first.next().orElseThrow());
+      SGFParser.parseBranch(local, ";B[ad]C[local reply]");
+
+      receiveMove(dialog, socketIo, 4, true, 4, 4);
+      for (var tree : List.of(local, SGFParser.parseSgf(SGFParser.saveToString(false), true))) {
+        var reviewed = tree.getStart().next().orElseThrow();
+        assertEquals("private review", reviewed.getData().comment);
+        assertEquals(List.of("ab"), reviewed.getData().getPropertyValues("TR"));
+        assertEquals("local reply", reviewed.next().orElseThrow().getVariation(1)
+            .orElseThrow().getData().comment);
+        assertTrue(tree.getMainEnd().getData().isSameCoord(new int[] {4, 4}));
+      }
+
+      // Reject an occupied correction, then replace move two and continue from the new move.
+      receiveMove(dialog, socketIo, 2, true, 1, 1);
+      assertTrue(local.getMainEnd().getData().isSameCoord(new int[] {4, 4}));
+      receiveMove(dialog, socketIo, 2, true, 1, 3);
+      receiveMove(dialog, socketIo, 3, false, 3, 2);
+      assertTrue(SGFParser.loadFromStringforedit(SGFParser.saveToString(false)));
+      for (var tree : List.of(local, board.getHistory())) {
+        var reviewed = tree.getStart().next().orElseThrow();
+        assertEquals("private review", reviewed.getData().comment);
+        assertEquals(List.of("ab"), reviewed.getData().getPropertyValues("TR"));
+        assertTrue(reviewed.next().orElseThrow().getData().isSameCoord(new int[] {1, 3}));
+        var tip = tree.getMainEnd().getData();
+        assertTrue(tip.isSameCoord(new int[] {3, 2}));
+        assertEquals(editSetup ? Stone.EMPTY : Stone.BLACK, tip.stones[0]);
+        assertEquals(Stone.EMPTY, tip.stones[Board.getIndex(3, 3)]);
+        assertEquals(2, reviewed.numberOfChildren());
+        var oldMove = reviewed.getVariation(1).orElseThrow();
+        assertTrue(oldMove.getData().isSameCoord(new int[] {3, 3}));
+        assertEquals("local reply", oldMove.getVariation(1).orElseThrow().getData().comment);
+      }
+    }
+  }
+
+  @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void serverMoveLegalOnlyBeforeSetupEditKeepsItsPlaceInTheRecord(boolean socketIo) throws Exception {
     try (var fixture = RulesLayerTestHarness.open()) {
@@ -363,6 +421,77 @@ class OnlineDialogYikeSessionStateTest {
       for (var record : List.of(board.getHistory(), SGFParser.parseSgf(SGFParser.saveToString(false), true))) {
         var tip = record.getMainEnd();
         assertEquals(3, tip.getData().moveNumber);
+        assertTrue(tip.getData().isSameCoord(new int[] {4, 4}));
+        assertEquals(Stone.WHITE, tip.getData().stones[Board.getIndex(1, 0)]);
+        assertTrue(tip.previous().orElseThrow().getData().isSameCoord(new int[] {0, 0}));
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void unnumberedBinaryMoveUsesTheFeedTipWhenReviewExtendsPastIt(boolean pass) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      var local = SGFParser.parseSgf("(;SZ[5];B[bb])", true);
+      Lizzie.board.setHistory(local);
+      setField(dialog, "history", SGFParser.parseSgf("(;SZ[5];B[bb])", true));
+      receiveMove(dialog, false, 1, false, 1, 1);
+      local.setHead(local.getMainEnd());
+      local.place(2, 2, Stone.WHITE);
+      local.getData().setAuthoredComment("tentative reply");
+
+      if (pass) processPacket(dialog, 7045, new JSONObject());
+      else processPacket(dialog, 7005, new JSONObject().put("AAA158", 1).put("AAA106", 2048 + 99));
+      for (var tree : List.of(local, SGFParser.parseSgf(SGFParser.saveToString(false), true))) {
+        var fork = tree.getStart().next().orElseThrow();
+        var main = tree.getMainEnd().getData();
+        assertEquals(2, main.moveNumber);
+        assertEquals(Stone.WHITE, main.lastMoveColor);
+        assertEquals(pass, main.isPassNode());
+        if (!pass) assertTrue(main.isSameCoord(new int[] {3, 3}));
+        var review = fork.getVariation(1).orElseThrow();
+        assertEquals("tentative reply", review.getData().comment);
+        assertEquals(0, review.numberOfChildren());
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void incompatibleSetupKeepsReviewOnTheCommonPrefix(boolean socketIo) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      var board = Lizzie.board;
+      String sgf = "(;SZ[5];B[cc](;AB[ab]AW[ba];W[dd])(;W[ce]C[server branch]))";
+      if (socketIo) {
+        invoke(dialog, "initData", JSONObject.class, new JSONObject().put("game_info",
+            new JSONObject().put("boardSize", 5).put("sgf", sgf)));
+      } else {
+        setField(dialog, "history", SGFParser.parseSgf(sgf, true));
+        board.setHistory(SGFParser.parseSgf(sgf, true));
+        receiveMove(dialog, false, 2, true, 3, 3);
+      }
+      board.getHistory().setHead(board.getHistory().getMainEnd());
+      board.editMove(new int[] {1, 0}, true, false);
+      assertEquals(Stone.BLACK, board.getHistory().getMainEnd().getData().stones[Board.getIndex(1, 0)]);
+      receiveMove(dialog, socketIo, 3, false, 4, 3);
+      var local = board.getHistory();
+      var fork = local.getStart().next().orElseThrow();
+      fork.getData().setAuthoredComment("before the setup");
+      local.setHead(fork);
+      SGFParser.parseBranch(local, ";W[ec]C[private alternative]");
+      receiveMove(dialog, socketIo, 4, true, 0, 0);
+      receiveMove(dialog, socketIo, 5, false, 4, 4);
+      assertFalse(board.canUndoEdit());
+      for (var record : List.of(board.getHistory(), SGFParser.parseSgf(SGFParser.saveToString(false), true))) {
+        var first = record.getStart().next().orElseThrow();
+        assertEquals("before the setup", first.getData().comment);
+        assertEquals(3, first.numberOfChildren());
+        assertEquals("server branch", first.getVariation(1).orElseThrow().getData().comment);
+        assertEquals("private alternative", first.getVariation(2).orElseThrow().getData().comment);
+        var tip = record.getMainEnd();
+        assertEquals(5, tip.getData().moveNumber);
         assertTrue(tip.getData().isSameCoord(new int[] {4, 4}));
         assertEquals(Stone.WHITE, tip.getData().stones[Board.getIndex(1, 0)]);
         assertTrue(tip.previous().orElseThrow().getData().isSameCoord(new int[] {0, 0}));

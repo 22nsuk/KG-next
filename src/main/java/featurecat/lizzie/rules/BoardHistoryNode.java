@@ -1007,6 +1007,60 @@ public class BoardHistoryNode {
     if (source != null) syncSubtree(source);
   }
 
+  public boolean matchesOnlineRecord(BoardHistoryNode other) {
+    record Pair(BoardHistoryNode left, BoardHistoryNode right) {}
+    var pending = new ArrayDeque<Pair>();
+    pending.add(new Pair(this, other));
+    while (!pending.isEmpty()) {
+      var pair = pending.removeFirst();
+      if (!pair.left().compare(pair.right())) return false;
+      for (int i = 0; i < pair.left().variations.size(); i++) {
+        pending.addLast(new Pair(pair.left().variations.get(i), pair.right().variations.get(i)));
+      }
+    }
+    return true;
+  }
+
+  /** Recover a feed action that was illegal on an edited setup. Positions shared by the
+   * two records have already received the packet and can keep their desktop review. */
+  public void recoverOnlineRecord(BoardHistoryNode server) {
+    record Pair(BoardHistoryNode edited, BoardHistoryNode server, boolean mainLine) {}
+    var pending = new ArrayDeque<Pair>();
+    pending.add(new Pair(this, server, true));
+    while (!pending.isEmpty()) {
+      var pair = pending.removeFirst();
+      var edited = pair.edited();
+      var confirmed = pair.server();
+      if (!edited.sameEnginePosition(confirmed)) {
+        edited.syncSubtree(confirmed);
+        continue;
+      }
+      if (confirmed.variations.isEmpty()) {
+        if (pair.mainLine() && edited.next().isPresent()) edited.replaceOnlineContinuation(null);
+        continue;
+      }
+      var main = confirmed.variations.get(0);
+      if (edited.variations.isEmpty()) main.copyOnlineSubtree(true).reparentAsFirstVariationOf(edited);
+      else pending.addLast(new Pair(edited.variations.get(0), main, pair.mainLine()));
+      int next = 1;
+      for (int i = 1; i < confirmed.variations.size(); i++) {
+        var branch = confirmed.variations.get(i);
+        int match = next;
+        while (match < edited.variations.size() && !edited.variations.get(match).sameEnginePosition(branch)) {
+          match++;
+        }
+        if (match < edited.variations.size()) {
+          pending.addLast(new Pair(edited.variations.get(match), branch, false));
+          next = match + 1;
+        } else {
+          var copy = branch.copyOnlineSubtree(true);
+          copy.previous = Optional.of(edited);
+          edited.variations.add(next++, copy);
+        }
+      }
+    }
+  }
+
   int syncSubtree(BoardHistoryNode source) {
     var pending = new ArrayDeque<SyncPair>();
     pending.add(new SyncPair(this, source, false));

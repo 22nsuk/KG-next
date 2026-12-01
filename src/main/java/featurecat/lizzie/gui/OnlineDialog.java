@@ -117,7 +117,7 @@ public class OnlineDialog extends JDialog {
   private boolean done = false;
   private BoardHistoryList history = null;
   private BoardHistoryList socketPublishedHistory;
-  // A detached feed baseline is needed only while displaying a different local setup.
+  // Fork the authoritative feed only when desktop review or a setup edit first diverges.
   private BoardHistoryList socketServerRecord;
   private int boardSize = 19;
   private boolean hasResolvedYikeBoardSize = false;
@@ -2055,13 +2055,9 @@ public class OnlineDialog extends JDialog {
           int index = f.line.optInt("AAA106");
           int[] coord = asCoord(Stone.BLACK.equals(color) ? index : index - 1024);
           int number = f.line.optInt("AAA102");
-          changes.add(record -> {
-            int move = number + Lizzie.board.getHistory().getGameInfo().getHandicap();
-            return record.playOnlineMove(move == 0 ? record.getMoveNumber() + 1 : move, coord, color);
-          });
+          changes.add(SocketChange.binaryMove(number, coord, color));
         } else if (f.type == 7045) {
-          changes.add(record -> record.playOnlineMove(record.getMoveNumber() + 1, null,
-              record.getLastMoveColor() == Stone.WHITE ? Stone.BLACK : Stone.WHITE));
+          changes.add(SocketChange.binaryMove(0, null, null));
         } else if (f.type == 7198) {
           long uid = f.line.optLong("AAA303");
           int time = f.line.optInt("AAA196");
@@ -2115,6 +2111,25 @@ public class OnlineDialog extends JDialog {
     /** False when this setup cannot represent a numbered main-line update. */
     boolean apply(BoardHistoryList tree);
 
+    static SocketChange binaryMove(int number, int[] point, Stone stone) {
+      return new SocketChange() {
+        private int move;
+        private Stone color;
+
+        @Override public boolean apply(BoardHistoryList tree) {
+          // Resolve implicit numbers and pass colors on the feed before replaying the packet
+          // on the displayed or undoable setup, whose review may extend beyond the live tip.
+          if (color == null) {
+            move = point == null ? 0 : number + Lizzie.board.getHistory().getGameInfo().getHandicap();
+            if (move == 0) move = tree.getMoveNumber() + 1;
+            color = stone != null ? stone
+                : (tree.getLastMoveColor() == Stone.WHITE ? Stone.BLACK : Stone.WHITE);
+          }
+          return tree.playOnlineMove(move, point, color);
+        }
+      };
+    }
+
     static SocketChange atMove(int number, Consumer<BoardHistoryList> edit) {
       return annotation(tree -> onlineMoveCursor(tree, number).ifPresent(edit));
     }
@@ -2146,8 +2161,10 @@ public class OnlineDialog extends JDialog {
         socketServerRecord = null;
         if (socketIo) branchIds.clear();
       }
-      if (sameGame && socketPublishedHistory != current) {
+      if (sameGame && (socketServerRecord != null
+          || !record.getStart().matchesOnlineRecord(current.getStart()))) {
         if (socketServerRecord == null) socketServerRecord = record.copyOnlineRecord();
+        // Comments and variations can change in place between any two packets.
         record.toStart();
         record.sync(current);
       }
@@ -2159,10 +2176,9 @@ public class OnlineDialog extends JDialog {
           // The packet confirms a move playable only on the edited setup. Future packets
           // must start from the record that actually contains it.
           socketServerRecord = null;
-        } else if (!displayedAccepted || !record.includesOnlineActions(socketServerRecord)) {
+        } else if (!record.includesOnlineActions(socketServerRecord)) {
           record.toStart();
-          record.sync(socketServerRecord);
-          socketServerRecord = null;
+          record.getStart().recoverOnlineRecord(socketServerRecord.getStart());
           sameGame = false;
         }
       }

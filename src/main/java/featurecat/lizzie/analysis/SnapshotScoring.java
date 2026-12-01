@@ -92,19 +92,16 @@ record SnapshotScoring(boolean missingPrisoners, boolean changedHandicap, boolea
     boolean whitePassed = false;
     boolean omittedPass = false;
     Stone laterAction = Stone.EMPTY;
-    boolean foundReset = false;
     BoardHistoryNode node = anchor;
     for (; !node.startsIndependentSetup(); node = node.previous().orElseThrow()) {
       BoardData data = node.getData();
       if (!data.isHistoryActionNode() || data.dummy) continue;
-      omittedPass |= data.isPassNode();
-      if (foundReset) continue;
       // Both GTP play and JSON analysis restart history immediately before an out-of-turn
       // action. The opening already points at that board when we encounter its predecessor.
       if (laterAction == data.lastMoveColor) {
-        foundReset = true;
-        continue;
+        break;
       }
+      omittedPass |= data.isPassNode();
       laterAction = data.lastMoveColor;
       opening = node.previous().get();
       if (data.isMoveNode()) {
@@ -116,7 +113,7 @@ record SnapshotScoring(boolean missingPrisoners, boolean changedHandicap, boolea
         whitePassed |= data.lastMoveColor == Stone.WHITE;
       }
     }
-    if (!foundReset && node.previous().isEmpty()) {
+    if (node.previous().isEmpty()) {
       changed |= observedHandicapMismatch(node.getData(), declaredHandicap, inferred);
     }
     if (laterAction != Stone.EMPTY) {
