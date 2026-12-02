@@ -113,6 +113,11 @@ public enum EngineCommandVisibility {
     return HIDDEN_VALUE;
   }
 
+  /** A protected engine may use a private verb as well as private arguments. */
+  String gtpCommandName(String command) {
+    return isHidden() ? HIDDEN_VALUE : GtpCommandText.parse(command).verb();
+  }
+
   /**
    * A library name parsed from engine output. For a hidden command the result is one of KG-next's
    * required runtime library names, written by the application, or the marker; never the engine's

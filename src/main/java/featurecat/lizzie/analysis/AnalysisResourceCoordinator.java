@@ -315,7 +315,8 @@ public final class AnalysisResourceCoordinator {
     }
   }
 
-  public static void commandSent(Object owner, Purpose purpose, String command) {
+  public static void commandSent(
+      Object owner, Purpose purpose, String command, EngineCommandVisibility visibility) {
     if (!EngineObservation.engineDiagnosticsEnabled() || command == null) {
       return;
     }
@@ -331,10 +332,13 @@ public final class AnalysisResourceCoordinator {
           "dynamic-parameter",
           purposeName,
           -1L,
-          matcher.group(1) + "=" + redactCommand(matcher.group(2)));
+          visibility.isHidden()
+              ? EngineCommandVisibility.HIDDEN_VALUE
+              : matcher.group(1) + "=" + redactCommand(matcher.group(2)));
     } else {
       EngineObservation.recordProcessDetails(
-          engineId, "analysis-started", purposeName, -1L, EngineObservation.commandName(command));
+          engineId, "analysis-started", purposeName, -1L,
+          visibility.gtpCommandName(command));
     }
   }
 

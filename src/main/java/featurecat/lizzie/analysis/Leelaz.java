@@ -1349,8 +1349,17 @@ public class Leelaz {
     return useJavaSSH || isSSH;
   }
 
-  EngineCommandVisibility sharedDiagnosticVisibility() {
+  private EngineCommandVisibility sharedDiagnosticVisibility() {
     return isSshDiagnostic() ? EngineCommandVisibility.HIDDEN : engineCommandVisibility;
+  }
+
+  EngineCommandVisibility connectedDiagnosticVisibility() {
+    return sharedDiagnosticVisibility(readerStreamBinding);
+  }
+
+  private EngineCommandVisibility commandDiagnosticVisibility() {
+    ReaderStreamBinding startup = captureStartupCommandBinding();
+    return startup != null ? startup.diagnosticVisibility : connectedDiagnosticVisibility();
   }
 
   /** Metadata derived from this engine follows the same policy as its shared output. */
@@ -10977,10 +10986,10 @@ public class Leelaz {
     }
     if (this == Lizzie.leelaz) {
       AnalysisResourceCoordinator.commandSent(
-          this, AnalysisResourceCoordinator.Purpose.MAIN_BOARD, command);
+          this, AnalysisResourceCoordinator.Purpose.MAIN_BOARD, command, commandDiagnosticVisibility());
     }
     if (TrialDiag.ENABLED) {
-      System.out.println("[katago-cmd] " + command);
+      System.out.println("[katago-cmd] " + commandDiagnosticVisibility().engineOutput(command));
     }
     Object startupContext = startupPostActionCommandContext.get();
     if (startupContext instanceof StartupPostActionLease) {
@@ -13804,12 +13813,12 @@ public class Leelaz {
     }
     Runnable responseHandler =
         queuedCommand.onResponse == null ? NO_OP_RESPONSE_HANDLER : queuedCommand.onResponse;
-    PendingResponseHandler pendingHandler =
-        buildPendingResponseHandler(command, responseHandler, queuedCommand);
-    String commandLine = buildCommandLine(command, pendingHandler.responseCommandId);
     BufferedOutputStream currentOutputStream = outputStream;
     ReaderStreamBinding outputBinding = currentReaderStreamBinding();
     EngineCommandVisibility diagnosticVisibility = sharedDiagnosticVisibility(outputBinding);
+    PendingResponseHandler pendingHandler =
+        buildPendingResponseHandler(command, responseHandler, queuedCommand, diagnosticVisibility);
+    String commandLine = buildCommandLine(command, pendingHandler.responseCommandId);
     String sharedCommandLine = diagnosticVisibility.engineOutput(commandLine);
     AnalysisStateMutation stateMutation = analysisStateMutation(command);
     AnalysisOutputOwnershipPublication analysisOutputPublication = null;
@@ -14554,7 +14563,8 @@ public class Leelaz {
   }
 
   private PendingResponseHandler buildPendingResponseHandler(
-      String command, Runnable handler, QueuedCommand queuedCommand) {
+      String command, Runnable handler, QueuedCommand queuedCommand,
+      EngineCommandVisibility diagnosticVisibility) {
     boolean exactLoadSgf = isExactSnapshotLoadSgf(command, handler);
     ReaderStreamBinding responseBinding = queuedCommand.readBoardGmaResponseBinding;
     if (responseBinding == null && handler instanceof EngineRulesResponseHandler) {
@@ -14573,7 +14583,7 @@ public class Leelaz {
         responseBinding,
         engineId,
         EngineObservation.commandIdentity(protocolId),
-        EngineObservation.commandName(command),
+        diagnosticVisibility.gtpCommandName(command),
         System.nanoTime());
   }
 
@@ -25545,7 +25555,7 @@ public class Leelaz {
     }
     return KataGoRules.parse(Lizzie.config.kataRules).orElse(null);
   }
-  private ReaderStreamBinding captureEngineRulesStartupBinding() {
+  private ReaderStreamBinding captureStartupCommandBinding() {
     Object startupContext = startupPostActionCommandContext.get();
     if (startupContext instanceof StartupPostActionLease) {
       return ((StartupPostActionLease) startupContext).binding;
@@ -25567,7 +25577,7 @@ public class Leelaz {
     ReaderStreamBinding binding = currentReaderStreamBinding();
     EngineManager.EngineGameOwnerTransaction engineGameTransaction =
         engineGameStartupCommandContext.get();
-    ReaderStreamBinding startupCommandBinding = captureEngineRulesStartupBinding();
+    ReaderStreamBinding startupCommandBinding = captureStartupCommandBinding();
     if (startupCommandBinding == null && engineGameTransaction != null) {
       startupCommandBinding = binding;
     }

@@ -188,7 +188,7 @@ class AnalysisResourceCoordinatorTest {
     AnalysisResourceCoordinator.commandSent(
         owner,
         AnalysisResourceCoordinator.Purpose.MAIN_BOARD,
-        "kata-set-param numSearchThreads 12");
+        "kata-set-param numSearchThreads 12", EngineCommandVisibility.VISIBLE);
     AnalysisResourceCoordinator.foregroundPausedForAuxiliary(
         owner, AnalysisResourceCoordinator.Purpose.AUTO_QUICK_ANALYSIS);
     AnalysisResourceCoordinator.processStopped(

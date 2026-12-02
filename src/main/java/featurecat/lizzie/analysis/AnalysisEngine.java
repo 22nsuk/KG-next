@@ -955,7 +955,7 @@ public class AnalysisEngine {
   }
 
   private EngineCommandVisibility sharedDiagnosticVisibility() {
-    if (sharedForegroundEngine != null) return sharedForegroundEngine.sharedDiagnosticVisibility();
+    if (sharedForegroundEngine != null) return sharedForegroundEngine.connectedDiagnosticVisibility();
     return usesSshDiagnostics() ? EngineCommandVisibility.HIDDEN : EngineCommandVisibility.VISIBLE;
   }
 
@@ -3081,7 +3081,9 @@ public class AnalysisEngine {
   }
 
   public boolean sendCommand(String command) {
-    AnalysisResourceCoordinator.commandSent(this, purpose, command);
+    if (EngineObservation.engineDiagnosticsEnabled()) {
+      AnalysisResourceCoordinator.commandSent(this, purpose, command, sharedDiagnosticVisibility());
+    }
     if (sharedForegroundEngine != null) {
       return sharedForegroundEngine.sendExclusiveGtpCommand(command);
     }

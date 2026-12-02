@@ -95,7 +95,7 @@ class ProtectedGtpCommandLogTest {
     runtime.applySettings(
         LoggingSettings.defaults()
             .withDiagnosticsEnabled(true)
-            .withDiagnosticModules(EnumSet.of(DiagnosticModule.ENGINE)));
+            .withDiagnosticModules(EnumSet.of(DiagnosticModule.ENGINE, DiagnosticModule.GTP_SUMMARY)));
     runtime.startFullTrace(EnumSet.of(TraceScope.ENGINE_GTP));
     runtime.captureStandardError();
     Lizzie.config = ConfigTestHelper.createForTests(tempDir);
@@ -119,6 +119,42 @@ class ProtectedGtpCommandLogTest {
       Lizzie.leelaz2 = previousSecondary;
       Lizzie.gtpConsole = previousConsole;
       Lizzie.frame = previousFrame;
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(Mode.class)
+  void tabSeparatedConsoleCommandSharesOnlyPermittedMetadata(Mode mode) throws Exception {
+    RecordingOutput output = prepare(mode, false);
+    String filename = "PrivateConsoleGame.sgf";
+    String command = "42loadsgf\t" + filename;
+    assertTrue(engine.sendRawConsoleCommand(command));
+    assertTrue(output.rawCommands().contains(command), output.rawCommands().toString());
+    engine.processCommandResponseLineForTest("=42");
+    if (mode.protectedOutput()) {
+      SharedDiagnosticLogs.assertAppAndBundle(
+          runtime, "gtp command=<hidden-command> outcome=ok", filename);
+    } else {
+      SharedDiagnosticLogs.assertAppAndBundle(runtime, "gtp command=loadsgf outcome=ok");
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(Mode.class)
+  void primaryEngineParameterObservationUsesTheConnectionsVisibility(Mode mode) throws Exception {
+    RecordingOutput output = prepare(mode, false);
+    // A settings edit does not replace the connected transport.
+    engine.useJavaSSH = engine.isSSH = false;
+    String parameter = "humanSLProfile";
+    String value = "rank_7k";
+    String command = "kata-set-param " + parameter + " " + value;
+    engine.sendCommand(command);
+    assertTrue(output.commands().contains(command), output.commands().toString());
+    if (mode.protectedOutput()) {
+      SharedDiagnosticLogs.assertAppAndBundle(
+          runtime, "engine event=dynamic-parameter", parameter, value);
+    } else {
+      SharedDiagnosticLogs.assertAppAndBundle(runtime, parameter + "=" + value);
     }
   }
 
@@ -181,7 +217,7 @@ class ProtectedGtpCommandLogTest {
 
   @ParameterizedTest
   @EnumSource(Mode.class)
-  void capturedForegroundRulesReturnOnlyToTheirOriginalReader(Mode mode) throws Exception {
+  void borrowedForegroundCommandsAndRestoredRulesUseTheOriginalReadersVisibility(Mode mode) throws Exception {
     prepare(mode, false);
     engine.commandLists.addAll(List.of("boardsize", "rectangular_boardsize", "komi",
         "kata-get-rules", "kata-set-rules", "clear_board", "play", "set_position", "kata-analyze"));
@@ -210,6 +246,17 @@ class ProtectedGtpCommandLogTest {
       dispatch.setAccessible(true);
       assertEquals(true, dispatch.invoke(engine, "=800000000"));
       assertEquals(true, dispatch.invoke(engine, ""));
+      Lizzie.config.analysisReuseCurrentEngine = true;
+      AnalysisEngine analysis = new AnalysisEngine(false);
+      String parameterCommand = "kata-set-param humanSLProfile rank_5k";
+      assertTrue(analysis.sendCommand(parameterCommand));
+      assertTrue(borrowedWire.commands().contains(parameterCommand));
+      if (mode.protectedOutput()) {
+        SharedDiagnosticLogs.assertAppAndBundle(
+            runtime, "engine event=dynamic-parameter", "humanSLProfile", "rank_5k");
+      } else {
+        SharedDiagnosticLogs.assertAppAndBundle(runtime, "humanSLProfile=rank_5k");
+      }
       String rules = "{\"koRule\":\"POSITIONAL\",\"source\":\"" + REPLY_CANARY + "\"}";
       assertTrue(acquisition.lease().setRestoreRules(rules));
       var restored = new CompletableFuture<Boolean>();

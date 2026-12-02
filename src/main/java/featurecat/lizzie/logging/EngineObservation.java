@@ -87,26 +87,6 @@ public final class EngineObservation {
     discardIdentity(owner);
   }
 
-  public static String commandName(String command) {
-    if (command == null) {
-      return "";
-    }
-    String trimmed = command.trim();
-    if (trimmed.isEmpty()) {
-      return "";
-    }
-    int space = trimmed.indexOf(' ');
-    String first = space < 0 ? trimmed : trimmed.substring(0, space);
-    int i = 0;
-    while (i < first.length() && Character.isDigit(first.charAt(i))) {
-      i++;
-    }
-    if (i > 0 && i < first.length()) {
-      return first.substring(i);
-    }
-    return first;
-  }
-
   public static String commandIdentity(int protocolId) {
     if (protocolId >= 0) {
       return Integer.toString(protocolId);
