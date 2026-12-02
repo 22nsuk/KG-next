@@ -1319,13 +1319,51 @@ public class Leelaz {
 
   public void startEngine(int index) throws IOException {
     EngineStartupDiagnostics.Attempt previous = startupDiagnosticAttempt;
+    EngineCommandVisibility failureVisibility = sharedDiagnosticVisibility();
     try {
       startEngineOwned(index);
     } catch (IOException | RuntimeException failure) {
       EngineStartupDiagnostics.Attempt attempt = startupDiagnosticAttempt;
-      if (attempt != null && attempt != previous)
-        attempt.fail("startup-handshake", failure.toString());
+      if (attempt != null && attempt != previous) attempt.fail("startup-handshake", failure);
+      if (failure instanceof IOException ioFailure)
+        throw disclosedStartupFailure(ioFailure, failureVisibility);
       throw failure;
+    }
+  }
+
+  /** Preserve the I/O failure contract without passing protected text through a printed cause. */
+  IOException disclosedStartupFailure(IOException failure) {
+    return disclosedStartupFailure(failure, sharedDiagnosticVisibility());
+  }
+
+  private static IOException disclosedStartupFailure(
+      IOException failure, EngineCommandVisibility visibility) {
+    return visibility.isHidden() ? new IOException(visibility.errorMessage(failure)) : failure;
+  }
+
+  boolean isSshDiagnostic() {
+    return useJavaSSH || isSSH;
+  }
+
+  EngineCommandVisibility sharedDiagnosticVisibility() {
+    return isSshDiagnostic() ? EngineCommandVisibility.HIDDEN : engineCommandVisibility;
+  }
+
+  /** Metadata derived from this engine follows the same policy as its shared output. */
+  public String sharedDiagnosticOutput(String text) {
+    return sharedDiagnosticVisibility().engineOutput(text);
+  }
+
+  private EngineCommandVisibility sharedDiagnosticVisibility(Object incarnation) {
+    return incarnation instanceof ReaderStreamBinding binding
+        ? binding.diagnosticVisibility : sharedDiagnosticVisibility();
+  }
+
+  private void reportReaderFailure(ReaderStreamBinding binding, String stream, Throwable failure) {
+    if (binding.diagnosticVisibility.isHidden()) {
+      EngineObservation.recordTransportFailure(currentObservationIdentity(), stream, "reader-error", failure);
+    } else {
+      failure.printStackTrace();
     }
   }
 
@@ -1390,7 +1428,8 @@ public class Leelaz {
                   launchPurpose,
                   commands,
                   isLocal,
-                  engineCommandVisibility);
+                  engineCommandVisibility,
+                  isSshDiagnostic());
     }
     rememberKataGoThreadLaunchOverride(commands);
     threadPolicyAtStart = EngineThreadPolicy.findSavedEntry(savedEntryId);
@@ -1434,7 +1473,7 @@ public class Leelaz {
         String err = engineCommandVisibility.errorMessage(e);
         if (startupDiagnosticAttempt != null) startupDiagnosticAttempt.fail("remote-connect", e);
         rememberRecentLine(recentStderrLines, err);
-        noteEngineFailed(err);
+        noteEngineFailed(isSshDiagnostic() ? EngineCommandVisibility.HIDDEN.engineOutput(err) : err);
         try {
           tryToDignostic(
               Lizzie.resourceBundle.getString("Leelaz.engineFailed")
@@ -1448,7 +1487,7 @@ public class Leelaz {
       }
     } else if (!isLocal) {
       process = null;
-      this.javaSSH = new SSHController(this, this.ip, this.port);
+      this.javaSSH = createSshController();
       recordUpdateEngineStartJavaSsh(this.javaSSH);
       boolean loginStatus = false;
       if (this.useKeyGen) {
@@ -1529,7 +1568,7 @@ public class Leelaz {
             isDownWithError = true;
           }
           isDownWithError = true;
-          noteEngineFailed(err);
+          noteEngineFailed(isSshDiagnostic() ? EngineCommandVisibility.HIDDEN.engineOutput(err) : err);
           return;
         }
       }
@@ -1574,7 +1613,7 @@ public class Leelaz {
             engineCommand,
             process,
             startupDiagnosticAttempt != null,
-            engineCommandVisibility,
+            sharedDiagnosticVisibility(),
             startupLaunch);
       } catch (IOException e) {
         // The JDK names the executable and working directory; a hidden command keeps neither.
@@ -1597,7 +1636,7 @@ public class Leelaz {
           e1.printStackTrace();
           isDownWithError = true;
         }
-        noteEngineFailed(err);
+        noteEngineFailed(isSshDiagnostic() ? EngineCommandVisibility.HIDDEN.engineOutput(err) : err);
         return;
       }
       requireCurrentEngineGameStartupTransaction(engineGameStartupTransaction);
@@ -1681,6 +1720,10 @@ public class Leelaz {
 
     publishEngineStartupPresentation(
         engineGameStartupTransaction, startedReaderStreamBinding);
+  }
+
+  SSHController createSshController() {
+    return new SSHController(this, this.ip, this.port);
   }
 
   protected EngineTransport createRemoteTransport() throws IOException {
@@ -1972,7 +2015,8 @@ public class Leelaz {
 
   public BenchmarkExecution startBenchmark(int index, boolean main) {
     BenchmarkExecution previous;
-    BenchmarkExecution next = new BenchmarkExecution(this, index, main, engineCommand);
+    BenchmarkExecution next =
+        new BenchmarkExecution(this, index, main, engineCommand, engineCommandVisibility);
     synchronized (engineArbitrationLock()) {
       previous = currentBenchmarkExecution;
       currentBenchmarkExecution = next;
@@ -2760,7 +2804,8 @@ public class Leelaz {
                 stoppedObservation.engineId,
                 stoppedObservation.foregroundSample,
                 appendEngineCleanupFailure(
-                    preparationFailure, stoppedObservation.preparationFailure));
+                    preparationFailure, stoppedObservation.preparationFailure),
+                stoppedObservation.stderrFacts);
       }
     }
     return new ExactNormalQuitClaim(this, binding, executors, stoppedObservation);
@@ -3389,7 +3434,8 @@ public class Leelaz {
                     stoppedObservation.engineId,
                     stoppedObservation.foregroundSample,
                     appendEngineCleanupFailure(
-                        preparationFailure, stoppedObservation.preparationFailure));
+                        preparationFailure, stoppedObservation.preparationFailure),
+                stoppedObservation.stderrFacts);
           }
         }
       } else if (isCurrentUnboundUpdateStartResource(attempt)) {
@@ -3612,7 +3658,7 @@ public class Leelaz {
       try {
         if (EngineObservation.engineDiagnosticsEnabled()) {
           EngineObservation.recordRecentStderr(
-              stoppedObservation.engineId, snapshotRecentLines(recentStderrLines));
+              stoppedObservation.engineId, stoppedObservation.stderrFacts);
         }
         EngineObservation.recordStopped(stoppedObservation.engineId, "stopped");
       } catch (RuntimeException | Error observationFailure) {
@@ -3635,7 +3681,8 @@ public class Leelaz {
         bindingOutput.flush();
       }
     } catch (IOException failure) {
-      String detail = failure.getLocalizedMessage();
+      String detail = binding.diagnosticVisibility.isHidden()
+          ? binding.diagnosticVisibility.errorText(failure) : failure.getLocalizedMessage();
       if (detail == null || detail.trim().isEmpty()) {
         detail = failure.getClass().getSimpleName();
       }
@@ -3698,19 +3745,23 @@ public class Leelaz {
     } catch (RuntimeException | Error sampleFailure) {
       preparationFailure = appendEngineCleanupFailure(preparationFailure, sampleFailure);
     }
-    return new EngineStopObservation(engineId, foregroundSample, preparationFailure);
+    EngineCommandVisibility visibility = sharedDiagnosticVisibility(readerStreamBinding);
+    return new EngineStopObservation(engineId, foregroundSample, preparationFailure,
+        visibility.engineOutput(snapshotRecentLines(recentStderrLines)));
   }
 
   private static final class EngineStopObservation {
     private final String engineId;
     private final Object foregroundSample;
     private final Throwable preparationFailure;
+    private final String stderrFacts;
 
     private EngineStopObservation(
-        String engineId, Object foregroundSample, Throwable preparationFailure) {
+        String engineId, Object foregroundSample, Throwable preparationFailure, String stderrFacts) {
       this.engineId = engineId;
       this.foregroundSample = foregroundSample;
       this.preparationFailure = preparationFailure;
+      this.stderrFacts = stderrFacts;
     }
   }
 
@@ -4820,17 +4871,26 @@ public class Leelaz {
   }
 
   private void attachStartupDiagnostic(ReaderStreamBinding binding) {
+    binding.diagnosticVisibility = sharedDiagnosticVisibility();
     EngineStartupDiagnostics.Attempt attempt = startupDiagnosticAttempt;
     if (attempt != null) {
       binding.startupDiagnostic = attempt;
-      attempt.attach(binding.process, binding.incarnation);
+      if (attempt.isSsh()) {
+        binding.localFailureOutput = new LocalEngineFailureOutput(engineCommandVisibility);
+        if (binding.process == null) attempt.attachRemoteStreams(binding.incarnation);
+        else attempt.attach(binding.process, binding.incarnation);
+      } else {
+        attempt.attach(binding.process, binding.incarnation);
+      }
     }
+    synchronized (recentStdoutLines) { recentStdoutLines.clear(); }
+    synchronized (recentStderrLines) { recentStderrLines.clear(); }
   }
 
 
   private EngineBootstrapFacts bootstrapFacts(String purpose) {
     return EngineBootstrapFacts.fromLaunch(
-        engineCommand, purpose, engineCommandVisibility, !useJavaSSH, startupLaunch);
+        engineCommand, purpose, sharedDiagnosticVisibility(), !useJavaSSH, startupLaunch);
   }
 
   private void noteEngineStarted() {
@@ -4845,18 +4905,6 @@ public class Leelaz {
     }
   }
 
-  private void noteEngineStopped() {
-    try {
-      if (EngineObservation.engineDiagnosticsEnabled()) {
-        EngineObservation.recordRecentStderr(
-            loggingEngineId, snapshotRecentLines(recentStderrLines));
-      }
-      EngineObservation.ensureStopped(this, "stopped");
-    } catch (RuntimeException ignored) {
-    }
-    loggingEngineId = null;
-  }
-
   private void noteEngineFailed(String reason) {
     try {
       String id = EngineObservation.identityFor(this);
@@ -4868,7 +4916,8 @@ public class Leelaz {
       try {
         if (EngineObservation.engineDiagnosticsEnabled()) {
           EngineObservation.recordRecentStderr(
-              loggingEngineId, snapshotRecentLines(recentStderrLines));
+              loggingEngineId,
+              sharedDiagnosticVisibility().engineOutput(snapshotRecentLines(recentStderrLines)));
         }
         EngineObservation.recordFailed(loggingEngineId, reason);
       } finally {
@@ -4934,6 +4983,7 @@ public class Leelaz {
                 useRemoteCompute || useJavaSSH || isSSH
                     ? SnapshotFileAccessKind.UNSUPPORTED
                     : SnapshotFileAccessKind.DIRECT_LOCAL);
+        nextBinding.diagnosticVisibility = sharedDiagnosticVisibility();
         nextBinding.suppressGlobalEnginePresentation =
             nextBinding.suppressGlobalEnginePresentation
                 || suppressGlobalEnginePresentationUntilOwned;
@@ -5292,6 +5342,8 @@ public class Leelaz {
     private final long startupStartedNanos = System.nanoTime();
     private volatile EngineStartupProgress startupProgress;
     private EngineStartupDiagnostics.Attempt startupDiagnostic;
+    private EngineCommandVisibility diagnosticVisibility = EngineCommandVisibility.VISIBLE;
+    private LocalEngineFailureOutput localFailureOutput;
     private final Path processWorkingDirectory;
     private final SnapshotFileAccessKind snapshotFileAccessKind;
     private volatile Object analysisOutputRecoveryToken;
@@ -6656,7 +6708,8 @@ public class Leelaz {
             int patch = ver.length > 2 ? Integer.parseInt(ver[2].split("[^0-9]", 2)[0]) : 0;
             supportRootInfo = major > 1 || (major == 1 && (minor > 16 || (minor == 16 && patch >= 4)));
           } catch (Exception ex) {
-            ex.printStackTrace();
+            EngineObservation.recordVersionUnparsed(
+                currentObservationIdentity(), binding.diagnosticVisibility.errorText(ex));
             supportMovesOwnership = false;
             supportRootInfo = false;
           }
@@ -8024,7 +8077,8 @@ public class Leelaz {
     long startupPrimaryGenerationAtParse =
         captureStartupPrimaryGeneration(sourceEngineIncarnation);
     if (line.startsWith("info")) {
-        EngineObservation.traceRawStream(loggingEngineId, null, line);
+        EngineObservation.traceRawStream(loggingEngineId, null,
+            sharedDiagnosticVisibility(sourceEngineIncarnation).engineOutput(line));
         boolean upToDate = isAnalysisResponseUpToDateSnapshot(analysisOutputRouteAtParse);
         afterAnalysisInfoAdmissionSnapshotCapturedForTest();
         treatCurrentInfoAsPrimary = this == primaryAtParse && primaryGenerationAtParse >= 0L;
@@ -9403,11 +9457,20 @@ public class Leelaz {
     readError(currentReaderStreamBinding());
   }
 
+  private void recordStartupOutput(ReaderStreamBinding binding, String stream, String line) {
+    EngineStartupDiagnostics.Attempt attempt = binding.startupDiagnostic;
+    if (attempt == null) return;
+    synchronized (attempt) {
+      if (attempt.acceptOutput(stream, line) && binding.localFailureOutput != null)
+        binding.localFailureOutput.output(stream, line);
+    }
+  }
+
   private void readError(ReaderStreamBinding binding) {
     String line = "";
     try {
       while ((line = binding.stderr.readLine()) != null) {
-        if (binding.startupDiagnostic != null) binding.startupDiagnostic.output("stderr", line);
+        recordStartupOutput(binding, "stderr", line);
         if (!beginReaderLine(binding)) {
           if (binding.startupDiagnostic == null || !binding.startupDiagnostic.collectingOutput())
           return;
@@ -9417,11 +9480,11 @@ public class Leelaz {
           if (TrialDiag.ENABLED && line != null && !line.isEmpty()) {
             System.out.println("[katago-stderr] " + line);
           }
-          rememberRecentLine(recentStderrLines, line);
+          rememberRecentLine(recentStderrLines, binding.diagnosticVisibility.engineOutput(line));
           try {
             parseLineForError(line, binding);
           } catch (Exception e) {
-            e.printStackTrace();
+            reportReaderFailure(binding, "stderr", e);
           }
           // A retired reader may still drain its own diagnostic tail, never parser/UI state.
         } finally {
@@ -10321,12 +10384,12 @@ public class Leelaz {
     try {
       String line = "";
       while ((line = binding.stdout.readLine()) != null) {
-        if (binding.startupDiagnostic != null) binding.startupDiagnostic.output("stdout", line);
+        recordStartupOutput(binding, "stdout", line);
         if (!beginReaderLine(binding)) {
           return;
         }
         lineInProgress = true;
-        rememberRecentLine(recentStdoutLines, line);
+        rememberRecentLine(recentStdoutLines, binding.diagnosticVisibility.engineOutput(line));
         if (dispatchMoveFocusLine(binding, line)) {
           lineInProgress = false;
           endReaderLine(binding);
@@ -10384,7 +10447,7 @@ public class Leelaz {
           } catch (StartupPostActionFailure startupFailure) {
             throw startupFailure;
           } catch (Exception e) {
-            e.printStackTrace();
+            reportReaderFailure(binding, "stdout", e);
           }
 
         } else {
@@ -10395,7 +10458,7 @@ public class Leelaz {
           } catch (StartupPostActionFailure startupFailure) {
             throw startupFailure;
           } catch (Exception e) {
-            e.printStackTrace();
+            reportReaderFailure(binding, "stdout", e);
           }
         }
         if (isCommandLine) {
@@ -10594,6 +10657,15 @@ public class Leelaz {
     ReaderExecutorSnapshot executors = requestReaderShutdown(binding);
     try {
       if (executors.ownsTransportClose) {
+        if (binding.localFailureOutput != null && binding.startupDiagnostic != null) {
+          // This terminal cleanup runs on the stdout reader, never the UI thread. Give the
+          // exact failed SSH connection its existing bounded stderr collection window.
+          try {
+            binding.startupDiagnostic.awaitOutputCompletion();
+          } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+          }
+        }
         if (binding.javaSSH != null) {
           binding.javaSSH.close();
         } else {
@@ -13718,6 +13790,8 @@ public class Leelaz {
     String commandLine = buildCommandLine(command, pendingHandler.responseCommandId);
     BufferedOutputStream currentOutputStream = outputStream;
     ReaderStreamBinding outputBinding = currentReaderStreamBinding();
+    EngineCommandVisibility diagnosticVisibility = sharedDiagnosticVisibility(outputBinding);
+    String sharedCommandLine = diagnosticVisibility.engineOutput(commandLine);
     AnalysisStateMutation stateMutation = analysisStateMutation(command);
     AnalysisOutputOwnershipPublication analysisOutputPublication = null;
     EngineManager.TransactionlessAnalysisWriteLease transactionlessAnalysisWrite = null;
@@ -13968,8 +14042,10 @@ public class Leelaz {
           }
         }
       } catch (Exception | Error e) {
-        String detail = safeFailureDetail(e, e.getClass().getSimpleName());
-        RuntimeException commandFailure = buildCommandSendFailure(commandLine, detail, e);
+        String detail = diagnosticVisibility.isHidden()
+            ? diagnosticVisibility.errorText(e) : safeFailureDetail(e, e.getClass().getSimpleName());
+        RuntimeException commandFailure =
+            buildCommandSendFailure(commandLine, detail, e, diagnosticVisibility);
         Throwable cleanupFailure = e;
         if (!physicalWriteCompleted) {
           queuedCommand.failAnalysisStateLineageAfterSendFailure();
@@ -14006,7 +14082,7 @@ public class Leelaz {
                     cleanupFailure,
                     () ->
                         invalidateCommandOutputStreamAfterPartialWrite(
-                            currentOutputStream, commandLine));
+                            currentOutputStream, sharedCommandLine));
           }
           cleanupFailure =
               runEngineCleanupStep(
@@ -14014,7 +14090,7 @@ public class Leelaz {
           cleanupFailure =
               retireOutstandingResponseCountOnSendFailure(pendingHandler, cleanupFailure);
         }
-        String diagnostic = "Failed to send GTP command '" + commandLine + "': " + detail;
+        String diagnostic = "Failed to send GTP command '" + sharedCommandLine + "': " + detail;
         cleanupFailure =
             runEngineCleanupStep(
                 cleanupFailure, () -> rememberRecentLine(recentStderrLines, diagnostic));
@@ -14050,13 +14126,15 @@ public class Leelaz {
       }
       if (physicalWriteCompleted) {
         try {
-          noteCommandSent(pendingHandler, commandLine);
+          noteCommandSent(pendingHandler, sharedCommandLine);
         } catch (RuntimeException observationFailure) {
           // Diagnostics are downstream of a completed protocol write and cannot redefine delivery.
           rememberRecentLine(
               recentStderrLines,
               "Command observation failed after GTP delivery: "
-                  + safeFailureDetail(observationFailure, "observation failure"));
+                  + (diagnosticVisibility.isHidden()
+                      ? diagnosticVisibility.errorText(observationFailure)
+                      : safeFailureDetail(observationFailure, "observation failure")));
         }
         queuedCommand.publishWriteCompleted();
       }
@@ -14079,9 +14157,10 @@ public class Leelaz {
       applyAnalysisStateMutation(stateMutation);
       String detail = "outputStream unavailable";
       rememberRecentLine(
-          recentStderrLines, "Failed to send GTP command '" + commandLine + "': " + detail);
-      System.err.println("Failed to send GTP command '" + commandLine + "': " + detail);
-      RuntimeException commandFailure = buildCommandSendFailure(commandLine, detail, null);
+          recentStderrLines, "Failed to send GTP command '" + sharedCommandLine + "': " + detail);
+      System.err.println("Failed to send GTP command '" + sharedCommandLine + "': " + detail);
+      RuntimeException commandFailure =
+          buildCommandSendFailure(commandLine, detail, null, diagnosticVisibility);
       Throwable cleanupFailure = commandFailure;
       if (queuedCommand.cancelBeforeOutputWrite(commandFailure)) {
         cleanupFailure =
@@ -14259,8 +14338,16 @@ public class Leelaz {
   }
 
   private RuntimeException buildCommandSendFailure(String command, String detail, Throwable cause) {
-    String message = "Failed to send GTP command '" + command + "': " + detail;
-    return cause == null
+    return buildCommandSendFailure(command, detail, cause, sharedDiagnosticVisibility());
+  }
+
+  private static RuntimeException buildCommandSendFailure(
+      String command, String detail, Throwable cause, EngineCommandVisibility visibility) {
+    String sharedDetail =
+        visibility.isHidden() && cause != null ? visibility.errorText(cause) : detail;
+    String message =
+        "Failed to send GTP command '" + visibility.engineOutput(command) + "': " + sharedDetail;
+    return cause == null || visibility.isHidden()
         ? new IllegalStateException(message)
         : new IllegalStateException(message, cause);
   }
@@ -15202,7 +15289,7 @@ public class Leelaz {
             EngineObservation.traceRawResponse(
                 matchedPendingHandler.loggingEngineId,
                 matchedPendingHandler.loggingCommandId,
-                line);
+                sharedDiagnosticVisibility(responseBinding).engineOutput(line));
             matchedPendingHandler.queuedCommand.finishPositionResponse();
             recordAnalysisConditionResponse(matchedPendingHandler, line);
             matchedPendingHandler.run();
@@ -23674,7 +23761,7 @@ public class Leelaz {
           engineCommand,
           process,
           false,
-          engineCommandVisibility,
+          sharedDiagnosticVisibility(),
           startupLaunch);
       Lizzie.frame.onMainEnginePonder();
     }
@@ -24361,6 +24448,7 @@ public class Leelaz {
         commands,
         engineCommand != null ? engineCommand : "",
         engineCommandVisibility,
+        attempt != null ? attempt.isSsh() : isSshDiagnostic(),
         message,
         canUseCmdDiagnostic,
         true,
@@ -24370,8 +24458,9 @@ public class Leelaz {
         dialog -> {
           engineFailedMessage = dialog;
           presentedStartupDiagnosticAttempt = attempt;
-          if (hasSnapshot) {
-            dialog.bindStartupDiagnostic(attempt);
+          if (attempt != null) {
+            dialog.bindStartupDiagnostic(attempt,
+                localStartupFailureText(attempt, readerStreamBinding, message));
           }
         });
     return true;
@@ -24486,6 +24575,7 @@ public class Leelaz {
         commands,
         engineCommand,
         engineCommandVisibility,
+        diagnosticAttempt != null ? diagnosticAttempt.isSsh() : isSshDiagnostic(),
         message,
         !useJavaSSH && OsPlatform.isWindows(),
         true,
@@ -24494,9 +24584,19 @@ public class Leelaz {
         repairContext,
         dialog -> { engineFailedMessage = dialog;
           presentedStartupDiagnosticAttempt = diagnosticAttempt;
-          if (diagnosticAttempt != null && diagnosticAttempt.snapshot() != null)
-            dialog.bindStartupDiagnostic(diagnosticAttempt);
+          if (diagnosticAttempt != null)
+            dialog.bindStartupDiagnostic(diagnosticAttempt,
+                localStartupFailureText(diagnosticAttempt, expectedEngineIncarnation, message));
         });
+  }
+
+  private Supplier<String> localStartupFailureText(
+      EngineStartupDiagnostics.Attempt attempt, Object incarnation, String message) {
+    if (incarnation instanceof ReaderStreamBinding binding
+        && binding.startupDiagnostic == attempt && binding.localFailureOutput != null) {
+      return () -> binding.localFailureOutput.appendTo(message);
+    }
+    return null;
   }
 
   private boolean shouldOpenInteractiveDiagnostic() {

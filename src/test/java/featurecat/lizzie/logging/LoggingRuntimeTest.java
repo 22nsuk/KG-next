@@ -536,6 +536,10 @@ class LoggingRuntimeTest {
     assertTrue(appLog.contains("session=" + runtime.applicationLogSessionId()), appLog);
     assertTrue(appLog.contains("engine=" + engine), appLog);
     assertTrue(appLog.contains("command=" + command), appLog);
+    String correlated = appLog.lines().filter(line -> line.contains("correlated-event"))
+        .findFirst().orElseThrow();
+    assertTrue(correlated.contains("session=" + runtime.applicationLogSessionId()
+        + " engine=" + engine + " command=" + command + " [lizzie.app]"), correlated);
     String traceLog = read("logs/engine-trace.log");
     assertTrue(traceLog.contains("trace=" + traceSession), traceLog);
     assertTrue(traceLog.contains("Full Trace session started"), traceLog);

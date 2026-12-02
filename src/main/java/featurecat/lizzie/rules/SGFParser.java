@@ -48,6 +48,7 @@ import java.util.Set;
 import java.util.Stack;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.swing.JOptionPane;
@@ -3228,6 +3229,11 @@ public class SGFParser {
   }
 
   public static String getResult(String filename) {
+    return getResult(filename, Exception::printStackTrace);
+  }
+
+  /** The caller owns disclosure when the filename comes from protected engine output. */
+  public static String getResult(String filename, Consumer<Exception> onFailure) {
     File file = new File(filename);
     if (!file.exists() || !file.canRead()) {
       return "";
@@ -3247,7 +3253,7 @@ public class SGFParser {
       }
       return parseResult(value);
     } catch (Exception e) {
-      e.printStackTrace();
+      onFailure.accept(e);
     }
     return "";
   }

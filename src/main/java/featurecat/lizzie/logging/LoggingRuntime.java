@@ -35,8 +35,6 @@ import org.slf4j.LoggerFactory;
 public final class LoggingRuntime {
   private static final long AWAIT_IDLE_SECONDS = 10;
   public static final String STDERR_PREFIX = "LizzieYzy logging: ";
-  private static final String PATTERN =
-      "%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%logger] %corr %msg%n%ex";
   private static final Object LOCK = new Object();
   private static LoggingRuntime instance;
 
@@ -762,9 +760,9 @@ public final class LoggingRuntime {
     file.setImmediateFlush(true);
     SanitizingEncoder encoder = new SanitizingEncoder();
     encoder.setContext(context);
-    encoder.setPattern(PATTERN);
     encoder.setSanitizer(sanitizer);
     encoder.setLogStream(stream);
+    encoder.setWriterSession(applicationLogSessionId);
     encoder.start();
     encoders.add(encoder);
     file.setEncoder(encoder);

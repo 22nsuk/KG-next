@@ -429,7 +429,7 @@ class EngineGtpLoggingTest {
     "true,  false, noteEngineFailed,  hidden-command",
     "false, false, noteEngineFailed,  opencl",
     "true,  true,  noteEngineStarted, unknown",
-    "false, true,  noteEngineFailed,  onnx"
+    "false, true,  noteEngineFailed,  unknown"
   })
   void fallbackBootstrapUsesOnlyLaunchEvidence(
       boolean hidden, boolean javaSsh, String entry, String expectedBackend) throws Exception {
@@ -448,7 +448,7 @@ class EngineGtpLoggingTest {
     }
     awaitLogs(runtime);
     String app = readApp();
-    assertLaunchBootstrap(app, hidden, expectedBackend);
+    assertLaunchBootstrap(app, hidden || javaSsh, expectedBackend);
     assertSameEngineIdentity(
         app, "event=bootstrap", entry.equals("noteEngineFailed") ? "event=failed" : "event=started");
   }

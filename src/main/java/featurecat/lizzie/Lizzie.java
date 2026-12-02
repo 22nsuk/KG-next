@@ -1640,7 +1640,8 @@ public class Lizzie {
   }
 
   private static void cancelShutdownAfterSaveFailure(Throwable failure) {
-    APP.warn("Shutdown cancelled because saving game data failed", failure);
+    APP.warn("Shutdown cancelled because saving game data failed errorType={}",
+        failure == null ? "unknown" : failure.getClass().getSimpleName());
     Utils.showMsg(resourceBundle.getString("Lizzie.shutdown.saveFailed"));
   }
 

@@ -43,7 +43,7 @@ abstract class SshEngineController {
     try {
       plaintext = SshEnginePasswords.reveal(password);
     } catch (IOException e) {
-      LOG.warn("Saved SSH password for {}:{} is unavailable", host, port, e);
+      LOG.warn("Saved SSH password is unavailable errorType={}", e.getClass().getSimpleName());
       if (!isClosed()) onConnectionFailed(savedPasswordUnavailableMessage(e));
       return Boolean.FALSE;
     }
@@ -86,14 +86,14 @@ abstract class SshEngineController {
         connecting = null;
         published = true;
       }
-      LOG.info("Started remote engine over SSH on {}", target.knownHostsName());
+      LOG.info("Started remote engine over SSH");
       return Boolean.TRUE;
     } catch (SshAuthenticationException e) {
-      LOG.warn("Remote SSH engine login rejected for {}:{}", host, port);
+      LOG.warn("Remote SSH engine login rejected");
       if (!isClosed()) onAuthenticationRejected();
       return Boolean.FALSE;
     } catch (IOException | RuntimeException e) {
-      LOG.warn("Remote SSH engine connection to {}:{} failed", host, port, e);
+      LOG.warn("Remote SSH engine connection failed errorType={}", e.getClass().getSimpleName());
       if (!isClosed()) onConnectionFailed(describeFailure(e));
       return Boolean.FALSE;
     } finally {
@@ -119,7 +119,7 @@ abstract class SshEngineController {
           try {
             action.run();
           } catch (org.json.JSONException failure) {
-            LOG.warn("Unable to display SSH connection failure", failure);
+            LOG.warn("Unable to display SSH connection failure errorType={}", failure.getClass().getSimpleName());
           }
         };
     if (SwingUtilities.isEventDispatchThread()) publish.run();

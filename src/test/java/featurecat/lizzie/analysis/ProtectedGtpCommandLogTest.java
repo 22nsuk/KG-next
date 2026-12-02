@@ -1,0 +1,311 @@
+package featurecat.lizzie.analysis;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import featurecat.lizzie.Config;
+import featurecat.lizzie.ConfigTestHelper;
+import featurecat.lizzie.ExtraMode;
+import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.gui.GtpConsolePane;
+import featurecat.lizzie.gui.LizzieFrame;
+import featurecat.lizzie.logging.DiagnosticBundleExporter;
+import featurecat.lizzie.logging.DiagnosticBundleRequest;
+import featurecat.lizzie.logging.DiagnosticModule;
+import featurecat.lizzie.logging.EngineObservation;
+import featurecat.lizzie.logging.LoggingLimits;
+import featurecat.lizzie.logging.LoggingRuntime;
+import featurecat.lizzie.logging.LoggingSettings;
+import featurecat.lizzie.logging.TraceScope;
+import featurecat.lizzie.logging.WorkDirectoryResolution;
+import featurecat.lizzie.util.Utils;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+import javax.swing.SwingUtilities;
+import org.json.JSONObject;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+
+/** Engine replies can become later commands when ReadBoard restores an engine parameter. */
+class ProtectedGtpCommandLogTest {
+  private static final String REPLY_CANARY = "OpaqueGmaReplyQ7";
+  private static final String ERROR_CANARY = "OpaqueWriteErrorR8";
+
+  enum Mode {
+    VISIBLE_LOCAL,
+    HIDDEN_LOCAL,
+    JAVA_SSH,
+    EXTERNAL_SSH;
+
+    boolean protectedOutput() {
+      return this != VISIBLE_LOCAL;
+    }
+  }
+
+  @TempDir Path tempDir;
+  private Config previousConfig;
+  private Leelaz previousPrimary;
+  private Leelaz previousSecondary;
+  private GtpConsolePane previousConsole;
+  private LizzieFrame previousFrame;
+  private LoggingRuntime runtime;
+  private Leelaz engine;
+
+  @BeforeEach
+  void setUp() throws Exception {
+    previousConfig = Lizzie.config;
+    previousPrimary = Lizzie.leelaz;
+    previousSecondary = Lizzie.leelaz2;
+    previousConsole = Lizzie.gtpConsole;
+    previousFrame = Lizzie.frame;
+    LoggingRuntime.current().ifPresent(LoggingRuntime::shutdown);
+    runtime =
+        LoggingRuntime.initialize(
+            new WorkDirectoryResolution(tempDir, List.of()),
+            new LoggingLimits(128, 32, 64, 32, 7, 1_000_000, 256_000));
+    runtime.applySettings(
+        LoggingSettings.defaults()
+            .withDiagnosticsEnabled(true)
+            .withDiagnosticModules(EnumSet.of(DiagnosticModule.ENGINE)));
+    runtime.startFullTrace(EnumSet.of(TraceScope.ENGINE_GTP));
+    runtime.captureStandardError();
+    Lizzie.config = ConfigTestHelper.createForTests(tempDir);
+    Lizzie.config.config = new JSONObject();
+    Lizzie.config.extraMode = ExtraMode.Normal;
+    Lizzie.frame = allocate(LizzieFrame.class);
+    Lizzie.gtpConsole = null;
+    Lizzie.leelaz = null;
+    Lizzie.leelaz2 = null;
+  }
+
+  @AfterEach
+  void tearDown() throws Exception {
+    try {
+      if (engine != null) engine.retireReadBoardGmaSession();
+      SwingUtilities.invokeAndWait(() -> {});
+    } finally {
+      if (runtime != null) runtime.shutdown();
+      Lizzie.config = previousConfig;
+      Lizzie.leelaz = previousPrimary;
+      Lizzie.leelaz2 = previousSecondary;
+      Lizzie.gtpConsole = previousConsole;
+      Lizzie.frame = previousFrame;
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(Mode.class)
+  void gmaRestoresTheReplyOnWireWithoutSharingProtectedCommandText(Mode mode) throws Exception {
+    RecordingOutput output = prepare(mode, false);
+    CompletableFuture<String> completion = beginRestoreOfEngineReply(output);
+    respond(output, "kata-set-param maxTime " + REPLY_CANARY, "");
+    assertEquals("restored", completion.get(2, TimeUnit.SECONDS));
+
+    Map<String, String> bundle = exportBundle();
+    String trace = trace(bundle);
+    assertTrue(output.commands().contains("kata-set-param maxTime " + REPLY_CANARY));
+    if (mode.protectedOutput()) {
+      assertNoCanaries(bundle);
+      assertTrue(trace.contains("gtp raw command=<hidden-command>"), trace);
+    } else {
+      assertTrue(
+          trace.lines().anyMatch(line -> line.contains("gtp raw command=")
+              && line.contains("kata-set-param maxTime " + REPLY_CANARY)), trace);
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(Mode.class)
+  void gmaRestoreWriteFailureKeepsProtectedReplyAndExceptionOutOfSharedLogs(Mode mode)
+      throws Exception {
+    RecordingOutput output = prepare(mode, true);
+    CompletableFuture<String> completion = beginRestoreOfEngineReply(output);
+    String detail = completion.get(2, TimeUnit.SECONDS);
+    assertTrue(output.commands().contains("kata-set-param maxTime " + REPLY_CANARY));
+
+    Map<String, String> bundle = exportBundle();
+    String app = bundle.get("logs/lizzie/app.log");
+    assertNotNull(app);
+    assertTrue(app.contains("Failed to send GTP command"), app);
+    if (mode.protectedOutput()) {
+      assertNoCanaries(bundle);
+      assertFalse(detail.contains(REPLY_CANARY), detail);
+      assertFalse(detail.contains(ERROR_CANARY), detail);
+    } else {
+      assertTrue(app.contains(REPLY_CANARY), app);
+      assertTrue(app.contains(ERROR_CANARY), app);
+      assertTrue(detail.contains(REPLY_CANARY), detail);
+      assertTrue(detail.contains(ERROR_CANARY), detail);
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(Mode.class)
+  void thrownSendFailureCannotExposeProtectedTextThroughItsCause(Mode mode) throws Exception {
+    RecordingOutput output = prepare(mode, true);
+    Method send = Leelaz.class.getDeclaredMethod(
+        "sendCommand", String.class, Runnable.class, boolean.class, boolean.class);
+    send.setAccessible(true);
+    Throwable failure = assertThrows(InvocationTargetException.class,
+        () -> send.invoke(engine, "kata-set-param maxTime " + REPLY_CANARY, null, true, false))
+        .getCause();
+    assertInstanceOf(IllegalStateException.class, failure);
+    assertTrue(output.commands().contains("kata-set-param maxTime " + REPLY_CANARY));
+    StringWriter stack = new StringWriter();
+    failure.printStackTrace(new PrintWriter(stack));
+    if (mode.protectedOutput()) {
+      assertNull(failure.getCause(), stack.toString());
+      assertFalse(stack.toString().contains(REPLY_CANARY), stack.toString());
+      assertFalse(stack.toString().contains(ERROR_CANARY), stack.toString());
+    } else {
+      assertInstanceOf(IOException.class, failure.getCause());
+      assertTrue(stack.toString().contains(REPLY_CANARY), stack.toString());
+      assertTrue(stack.toString().contains(ERROR_CANARY), stack.toString());
+    }
+  }
+
+  private RecordingOutput prepare(Mode mode, boolean failRestore) throws Exception {
+    String command = mode == Mode.EXTERNAL_SSH ? "ssh user@example.invalid katago gtp" : "katago gtp";
+    if (mode == Mode.HIDDEN_LOCAL) command = "encryption||" + Utils.doEncrypt2(command);
+    engine = new Leelaz(command);
+    engine.useJavaSSH = mode == Mode.JAVA_SSH;
+    engine.started = true;
+    engine.isLoaded = true;
+    engine.isKatago = true;
+    engine.commandLists.addAll(List.of("stop", "kata-get-param", "kata-set-param", "kata-genmove_analyze"));
+    Field ready = Leelaz.class.getDeclaredField("endGetCommandList");
+    ready.setAccessible(true);
+    ready.setBoolean(engine, true);
+    RecordingOutput output = new RecordingOutput(failRestore);
+    engine.installCommandOutputForTest(output);
+    Lizzie.leelaz = engine;
+    EngineObservation.ensureStarted(engine, "MAIN_BOARD");
+    return output;
+  }
+
+  /** Exercise the actual parameter snapshot, cancellation and acknowledged restore path. */
+  private CompletableFuture<String> beginRestoreOfEngineReply(RecordingOutput output)
+      throws Exception {
+    assertTrue(engine.genmoveAnalyzeForReadBoard("B", 5, 1000, false));
+    respond(output, "kata-get-param ponderingEnabled", "true");
+    respond(output, "kata-set-param ponderingEnabled false", "");
+    respond(output, "kata-get-param maxTime", REPLY_CANARY);
+    CompletableFuture<String> completion = new CompletableFuture<>();
+    engine.completeReadBoardGmaEngineRestore(
+        () -> completion.complete("restored"), completion::complete);
+    respond(output, "kata-set-param maxTime 5", "");
+    respond(output, "kata-set-param ponderingEnabled true", "");
+    awaitCommand(output, "kata-set-param maxTime " + REPLY_CANARY);
+    return completion;
+  }
+
+  private void respond(RecordingOutput output, String command, String payload) throws Exception {
+    String raw = awaitCommand(output, command);
+    engine.processCommandResponseLineForTest(
+        "=" + raw.substring(0, raw.indexOf(' ')) + (payload.isEmpty() ? "" : " " + payload));
+  }
+
+  private static String awaitCommand(RecordingOutput output, String command) throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+    do {
+      for (String raw : output.rawCommands()) {
+        if (raw.substring(raw.indexOf(' ') + 1).equals(command)) return raw;
+      }
+      Thread.sleep(5);
+    } while (System.nanoTime() < deadline);
+    throw new AssertionError("Command was not written: " + command + "; " + output.rawCommands());
+  }
+
+  private Map<String, String> exportBundle() throws Exception {
+    Method idle = LoggingRuntime.class.getDeclaredMethod("awaitIdle", long.class, TimeUnit.class);
+    idle.setAccessible(true);
+    assertTrue((Boolean) idle.invoke(runtime, 5L, TimeUnit.SECONDS));
+    DiagnosticBundleRequest request = new DiagnosticBundleRequest(
+        runtime, EnumSet.of(TraceScope.ENGINE_GTP), new JSONObject(), null, "test");
+    Path zip = new DiagnosticBundleExporter(tempDir.resolve("exports")).export(request);
+    Map<String, String> entries = new LinkedHashMap<>();
+    try (ZipInputStream in = new ZipInputStream(Files.newInputStream(zip))) {
+      for (ZipEntry entry; (entry = in.getNextEntry()) != null; ) {
+        if (!entry.isDirectory()) entries.put(entry.getName(),
+            new String(in.readAllBytes(), StandardCharsets.UTF_8));
+      }
+    }
+    return entries;
+  }
+
+  private static void assertNoCanaries(Map<String, String> entries) {
+    entries.forEach((name, value) -> {
+      assertFalse(value.contains(REPLY_CANARY), name + ": " + value);
+      assertFalse(value.contains(ERROR_CANARY), name + ": " + value);
+    });
+  }
+
+  private static String trace(Map<String, String> entries) {
+    return entries.entrySet().stream().filter(entry -> entry.getKey().contains("engine-trace"))
+        .map(Map.Entry::getValue).findFirst().orElseThrow();
+  }
+
+  @SuppressWarnings("unchecked")
+  private static <T> T allocate(Class<T> type) throws Exception {
+    Field field = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+    field.setAccessible(true);
+    return (T) ((sun.misc.Unsafe) field.get(null)).allocateInstance(type);
+  }
+
+  private static final class RecordingOutput extends OutputStream {
+    private final boolean failRestore;
+    private final StringBuilder current = new StringBuilder();
+    private final List<String> raw = new ArrayList<>();
+
+    private RecordingOutput(boolean failRestore) {
+      this.failRestore = failRestore;
+    }
+
+    @Override
+    public synchronized void write(int value) {
+      current.append((char) value);
+    }
+
+    @Override
+    public synchronized void flush() throws IOException {
+      String command = current.toString().trim();
+      current.setLength(0);
+      if (command.isEmpty()) return;
+      raw.add(command);
+      if (failRestore && command.contains(REPLY_CANARY)) throw new IOException(ERROR_CANARY);
+    }
+
+    private synchronized List<String> rawCommands() {
+      return List.copyOf(raw);
+    }
+
+    private synchronized List<String> commands() {
+      return raw.stream().map(command -> command.replaceFirst("^\\d+\\s+", "")).toList();
+    }
+  }
+}

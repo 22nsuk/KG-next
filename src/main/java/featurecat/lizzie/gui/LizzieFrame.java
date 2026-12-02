@@ -5034,13 +5034,13 @@ public class LizzieFrame extends JFrame {
       saves.whenComplete((ignored, failure) -> SwingUtilities.invokeLater(() -> {
         if (failure == null) retry.run();
         else finishInteractiveFileRead(
-            file, fromTemp, showHint, afterSuccessfulLoad, current, result, null, failure);
+            file, fromTemp, showHint, afterSuccessfulLoad, current, result, null, failure, true);
       }));
       return;
     }
     SgfReadQueue.SHARED.prepare(file.toPath()).whenComplete((prepared, failure) ->
         finishInteractiveFileRead(
-            file, fromTemp, showHint, afterSuccessfulLoad, current, result, prepared, failure));
+            file, fromTemp, showHint, afterSuccessfulLoad, current, result, prepared, failure, false));
   }
 
   private static boolean isCurrentInteractiveFileOpen(BooleanSupplier current) {
@@ -5052,7 +5052,7 @@ public class LizzieFrame extends JFrame {
   private void finishInteractiveFileRead(
       File file, boolean fromTemp, boolean showHint, Runnable afterSuccessfulLoad,
       BooleanSupplier current, java.util.concurrent.CompletableFuture<Boolean> result,
-      SgfReadQueue.PreparedFile prepared, Throwable failure) {
+      SgfReadQueue.PreparedFile prepared, Throwable failure, boolean priorSaveFailure) {
     try {
       if (!isCurrentInteractiveFileOpen(current)
           || failure instanceof java.util.concurrent.CancellationException) {
@@ -5061,7 +5061,7 @@ public class LizzieFrame extends JFrame {
       }
       // Rejected input must not enter applyFile's synchronous fallback and reread on the EDT.
       if (failure != null || prepared == null) {
-        SgfObservation.record("open", "failed", file.getPath(), failure);
+        SgfObservation.record("open", "failed", file.getPath(), failure, priorSaveFailure);
         showOpenFileFailedMessageLater();
         result.complete(false);
         return;
@@ -15163,7 +15163,7 @@ public class LizzieFrame extends JFrame {
 
   protected void savedGameEditFailed(IOException failure) {
     org.slf4j.LoggerFactory.getLogger(LizzieFrame.class)
-        .warn("Could not persist saved-game edit", failure);
+        .warn("Could not persist saved-game edit errorType={}", failure.getClass().getSimpleName());
     if (!GraphicsEnvironment.isHeadless()) {
       Utils.showMsg(
           Lizzie.resourceBundle.getString("LizzieFrame.saveFileFailed")

@@ -282,6 +282,19 @@ public final class EngineObservation {
         () -> ENGINE.debug("engine event=queue depth={} inFlight={}", depth, inFlight));
   }
 
+  /** The owner supplies a parse error already restricted to its disclosure policy. */
+  public static void recordVersionUnparsed(String engineId, String error) {
+    try {
+      if (!runtimeActive() || !ENGINE.isInfoEnabled()) return;
+      inContext(
+          engineId,
+          null,
+          () -> ENGINE.info("engine event=version-unparsed error={}",
+              ObservationText.boundedRawEvent(error == null ? "unknown" : error)));
+    } catch (RuntimeException ignored) {
+    }
+  }
+
   public static void recordRecentStderr(String engineId, String facts) {
     if (!engineDiagnosticsEnabled() || facts == null || facts.isEmpty()) {
       return;

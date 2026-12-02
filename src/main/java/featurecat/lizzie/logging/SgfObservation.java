@@ -9,6 +9,12 @@ public final class SgfObservation {
   private SgfObservation() {}
 
   public static void record(String operation, String outcome, String path, Throwable error) {
+    record(operation, outcome, path, error, false);
+  }
+
+  /** Captured sources can protect paths and exception text while preserving the operation result. */
+  public static void record(
+      String operation, String outcome, String path, Throwable error, boolean protectDiagnostics) {
     if (!initialized()) {
       return;
     }
@@ -19,13 +25,22 @@ public final class SgfObservation {
       if (!SGF.isWarnEnabled()) {
         return;
       }
-      SGF.warn("sgf operation={} outcome={} path={}", safeOperation, safeOutcome, safePath, error);
+      if (protectDiagnostics) {
+        SGF.warn("sgf operation={} outcome={} errorType={}",
+            safeOperation, safeOutcome, error.getClass().getSimpleName());
+      } else {
+        SGF.warn("sgf operation={} outcome={} path={}", safeOperation, safeOutcome, safePath, error);
+      }
       return;
     }
     if (!SGF.isInfoEnabled()) {
       return;
     }
-    SGF.info("sgf operation={} outcome={} path={}", safeOperation, safeOutcome, safePath);
+    if (protectDiagnostics) {
+      SGF.info("sgf operation={} outcome={}", safeOperation, safeOutcome);
+    } else {
+      SGF.info("sgf operation={} outcome={} path={}", safeOperation, safeOutcome, safePath);
+    }
   }
 
   private static boolean initialized() {

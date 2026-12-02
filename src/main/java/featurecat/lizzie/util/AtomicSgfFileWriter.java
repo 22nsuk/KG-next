@@ -14,16 +14,25 @@ public final class AtomicSgfFileWriter {
   }
 
   public static void write(Path target, String sgf) throws IOException {
-    write(target, sgf, AtomicTextFileWriter::replaceAtomically);
+    write(target, sgf, false);
+  }
+
+  public static void write(Path target, String sgf, boolean protectDiagnostics) throws IOException {
+    write(target, sgf, AtomicTextFileWriter::replaceAtomically, protectDiagnostics);
   }
 
   static void write(Path target, String sgf, Replacement replacement) throws IOException {
+    write(target, sgf, replacement, false);
+  }
+
+  private static void write(
+      Path target, String sgf, Replacement replacement, boolean protectDiagnostics) throws IOException {
     Path destination = target.toAbsolutePath().normalize();
     try {
       AtomicTextFileWriter.write(destination, sgf, replacement::replace);
-      SgfObservation.record("save", "ok", destination.toString(), null);
+      SgfObservation.record("save", "ok", destination.toString(), null, protectDiagnostics);
     } catch (IOException | RuntimeException failure) {
-      SgfObservation.record("save", "failed", destination.toString(), failure);
+      SgfObservation.record("save", "failed", destination.toString(), failure, protectDiagnostics);
       throw failure;
     }
   }

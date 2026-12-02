@@ -16,8 +16,11 @@ public final class EngineStartupDiagnostic {
   private final String attemptId;
   private final String engineId;
   private final int sizeBytes;
+  private final boolean ssh;
   private static final int DEFAULT_MAX_BYTES = 256 * 1024;
-  public static EngineStartupDiagnostic basic(List<String> commands, String command, String detail) {
+
+  public static EngineStartupDiagnostic basic(
+      List<String> commands, String command, String detail) {
     return basic(commands, command, detail, EngineCommandVisibility.VISIBLE);
   }
 
@@ -28,15 +31,28 @@ public final class EngineStartupDiagnostic {
    */
   public static EngineStartupDiagnostic basic(
       List<String> commands, String command, String detail, EngineCommandVisibility visibility) {
+    return basic(commands, command, detail, visibility, false);
+  }
+
+  /** Only the owner can distinguish an SSH launch from another remote transport. */
+  public static EngineStartupDiagnostic basic(
+      List<String> commands,
+      String command,
+      String detail,
+      EngineCommandVisibility visibility,
+      boolean ssh) {
     String resolvedCommand = "";
-    if (visibility.isHidden()) {
-      resolvedCommand = EngineCommandVisibility.HIDDEN_VALUE;
-    } else if (command != null && !command.isBlank()) {
-      resolvedCommand = command.trim();
-    } else if (commands != null && !commands.isEmpty()) {
-      resolvedCommand = renderCommand(commands);
+    // Even temporary basic snapshots must not retain remote arguments or exception text.
+    if (!ssh) {
+      if (visibility.isHidden()) {
+        resolvedCommand = EngineCommandVisibility.HIDDEN_VALUE;
+      } else if (command != null && !command.isBlank()) {
+        resolvedCommand = command.trim();
+      } else if (commands != null && !commands.isEmpty()) {
+        resolvedCommand = renderCommand(commands);
+      }
     }
-    String resolvedDetail = detail == null ? "" : detail;
+    String resolvedDetail = ssh || detail == null ? "" : detail;
     boolean windows =
         System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
 
@@ -83,7 +99,17 @@ public final class EngineStartupDiagnostic {
             .put("outcome", "unavailable")
             .put("truncated", false);
 
-    return new EngineStartupDiagnostic(value, DEFAULT_MAX_BYTES);
+    return new EngineStartupDiagnostic(value, DEFAULT_MAX_BYTES, ssh);
+  }
+
+  EngineStartupDiagnostic forAttempt(String id, JSONObject launch, int maxBytes, boolean ssh) {
+    JSONObject value = toJson();
+    value
+        .put("attemptId", id)
+        .put("engineId", launch.getString("engineId"))
+        .put("launchPurpose", launch.getString("launchPurpose"))
+        .put("launch", launch);
+    return new EngineStartupDiagnostic(value, maxBytes, this.ssh || ssh);
   }
 
   static String renderCommand(List<String> command) {
@@ -91,15 +117,86 @@ public final class EngineStartupDiagnostic {
     StringBuilder text = new StringBuilder();
     for (String argument : command) {
       if (text.length() > 0) text.append(' ');
-      text.append('"')
-          .append(argument.replace("\\", "\\\\").replace("\"", "\\\""))
-          .append('"');
+      text.append('"').append(argument.replace("\\", "\\\\").replace("\"", "\\\"")).append('"');
     }
     return text.toString();
   }
 
   EngineStartupDiagnostic(JSONObject value, int maxBytes) {
-    JSONObject bounded = new JSONObject(value.toString());
+    this(value, maxBytes, false);
+  }
+
+  /**
+   * Every shared consumer reads this snapshot. SSH is an allow-list projection, so a future local
+   * detail field cannot silently copy remote command or output text into a log or attachment.
+   */
+  private static JSONObject sshMetadata(JSONObject value) {
+    JSONObject result =
+        new JSONObject(
+            value,
+            "attemptId",
+            "engineId",
+            "launchPurpose",
+            "failedAt",
+            "checkedAt",
+            "exitCode",
+            "exitHex",
+            "statusName",
+            "errorDomain",
+            "exitObservation",
+            "collectionState",
+            "stdoutOrigin",
+            "stdoutTruncated",
+            "stderrTruncated",
+            "truncated");
+    JSONObject launch =
+        new JSONObject(
+            value.getJSONObject("launch"),
+            "engineId",
+            "launchPurpose",
+            "startedAt",
+            "environmentState",
+            "local",
+            "platform",
+            "pid",
+            "readerIncarnation");
+    JSONObject sources = new JSONObject();
+    for (String name : List.of("basic", "process-tail")) {
+      JSONObject source = value.getJSONObject("sources").optJSONObject(name);
+      if (source != null)
+        sources.put(name, new JSONObject(source, "collectionState", "terminalReason"));
+    }
+    return result
+        .put("phase", sshPhase(value.optString("phase")))
+        .put("launch", launch.put("transport", "ssh"))
+        .put("sources", sources)
+        .put("findings", new JSONArray())
+        .put(
+            "outcome",
+            "collecting".equals(value.optString("collectionState")) ? "collecting" : "unavailable")
+        .put("originalError", "")
+        .put("stdout", value.optString("stdout").isEmpty() ? "" : "[SSH stdout omitted]")
+        .put("stderr", value.optString("stderr").isEmpty() ? "" : "[SSH stderr omitted]");
+  }
+
+  static String sshPhase(String phase) {
+    if (phase == null) return "unknown";
+    return switch (phase) {
+      case "remote-connect",
+          "process-create",
+          "runtime-preflight",
+          "startup-exit",
+          "startup-handshake",
+          "startup-output",
+          "startup-timeout" ->
+          phase;
+      default -> "unknown";
+    };
+  }
+
+  EngineStartupDiagnostic(JSONObject value, int maxBytes, boolean ssh) {
+    this.ssh = ssh;
+    JSONObject bounded = ssh ? sshMetadata(value) : new JSONObject(value.toString());
     // Identity and original status outrank optional detail when a policy limit is reached.
     for (String field : List.of("findings", "stdout", "stderr", "launch", "originalError")) {
       if (bytes(bounded.toString()) <= maxBytes) break;

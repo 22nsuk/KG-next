@@ -60,6 +60,14 @@ public class ContributeStartupDesktopTest {
     probe("modal");
   }
 
+  @Test
+  @org.junit.jupiter.api.condition.EnabledOnOs({
+    org.junit.jupiter.api.condition.OS.LINUX, org.junit.jupiter.api.condition.OS.MAC
+  })
+  void externalSshResultReadKeepsSuccessfulResultsAndProtectsReadFailures() throws Exception {
+    probe("result-disclosure");
+  }
+
   private void probe(String suite) throws Exception {
     DesktopProbeProcess.requireDisplay();
     Path result =
@@ -81,7 +89,9 @@ public class ContributeStartupDesktopTest {
       System.setProperty("lizzie.work.dir", work.toString());
       Lizzie.main(new String[0]);
       await(() -> Lizzie.frame != null && Lizzie.frame.isShowing());
-      if (args[0].equals("permanent")) {
+      if (args[0].equals("result-disclosure")) {
+        verifyResultReadDisclosure(work);
+      } else if (args[0].equals("permanent")) {
         for (String mode :
             List.of(
                 "reject-json", "reject-text", "unsupported-out", "unsupported-err", "duplicate")) {
@@ -466,6 +476,15 @@ public class ContributeStartupDesktopTest {
         StandardOpenOption.CREATE,
         StandardOpenOption.APPEND);
     switch (mode) {
+      case "result-read" -> {
+        waitFile(run.resolve("release"));
+        String gameId = "OpaqueResultFile3P";
+        System.out.println(gameOutput().put("gameId", gameId));
+        System.out.println("2026-12-02 00:00:00+0000: Finished game 7 (training), uploaded sgf "
+            + gameId + ".sgf and training data fixture.npz");
+        System.out.println("All cleaned up, quitting");
+        System.exit(0);
+      }
       case "queued-first", "queued-final", "queued-replaced" -> {
         Files.writeString(run.resolve("pid"), Long.toString(ProcessHandle.current().pid()));
         JSONObject game = gameOutput();
@@ -641,6 +660,82 @@ public class ContributeStartupDesktopTest {
           Lizzie.frame.startContributeEngine();
         });
     return run;
+  }
+
+  private static void verifyResultReadDisclosure(Path work) throws Exception {
+    var runtime = featurecat.lizzie.logging.LoggingRuntime.current().orElseThrow();
+    runtime.captureStandardError();
+    String privateFilename = "OpaqueResultFile3P";
+    // Run protected sources first so ordinary local diagnostics cannot pollute their bundle.
+    for (boolean ssh : List.of(true, false)) {
+      for (boolean readFailure : List.of(true, false)) {
+        Path run = Files.createTempDirectory(work, "result-read-");
+        Path sgf = run.resolve(privateFilename + ".sgf");
+        if (readFailure) Files.createDirectory(sgf);
+        else Files.writeString(sgf, "(;SZ[19]RE[B+R])");
+        Path launcher = run.resolve(ssh ? "ssh" : "local-engine");
+        String javaExecutable = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        Files.writeString(launcher, "#!/bin/sh\nexec " + shellQuote(javaExecutable) + " -cp "
+            + shellQuote(System.getProperty("java.class.path")) + " "
+            + shellQuote(ContributeStartupDesktopTest.class.getName()) + " \"$@\"\n");
+        assertTrue(launcher.toFile().setExecutable(true));
+        SwingUtilities.invokeAndWait(() -> {
+          Lizzie.frame.closeContributeEngine();
+          Lizzie.config.contributeUseCommand = true;
+          Lizzie.config.contributeUsePureCommand = true;
+          Lizzie.config.contributeUserName = "fixture-user";
+          Lizzie.config.contributePassword = "fixture-password";
+          Lizzie.config.contributeCommand = quote(launcher.toString()) + " engine-child "
+              + quote(run.toString()) + " result-read";
+          Lizzie.frame.startContributeEngine();
+          try {
+            var base = featurecat.lizzie.analysis.ContributeEngine.class.getDeclaredField("courseFile");
+            base.setAccessible(true);
+            base.set(Lizzie.frame.contributeEngine, run.toString());
+          } catch (ReflectiveOperationException failure) {
+            throw new AssertionError(failure);
+          }
+        });
+        var engine = Lizzie.frame.contributeEngine;
+        Files.writeString(run.resolve("release"), "release");
+        await(() -> !Lizzie.frame.isContributing);
+        SwingUtilities.invokeAndWait(() -> {
+          assertEquals(1, games(engine).size());
+          var game = games(engine).get(0);
+          assertTrue(game.complete);
+          assertEquals(ssh, game.sshSource);
+          assertEquals(readFailure ? "" : "B+R", game.gameResult);
+          assertNull(failureWindow(), "a result-file error must not become a startup failure");
+        });
+        var request = new featurecat.lizzie.logging.DiagnosticBundleRequest(
+            runtime, java.util.Set.of(), new JSONObject(), null, "test");
+        Path zip = new featurecat.lizzie.logging.DiagnosticBundleExporter(run.resolve("exports"))
+            .export(request);
+        String persisted = Files.readString(work.resolve("logs/app.log"));
+        if (ssh) assertFalse(persisted.contains(privateFilename));
+        else if (readFailure) assertTrue(persisted.contains(privateFilename),
+            "visible local read errors keep their path before normal ZIP path redaction");
+        boolean event = false;
+        boolean localException = false;
+        try (var archive = new java.util.zip.ZipFile(zip.toFile())) {
+          var entries = archive.entries();
+          while (entries.hasMoreElements()) {
+            var entry = entries.nextElement();
+            String content = new String(archive.getInputStream(entry).readAllBytes(),
+                java.nio.charset.StandardCharsets.UTF_8);
+            if (ssh) assertFalse(content.contains(privateFilename), entry.getName());
+            event |= content.contains("Could not read contribution result: error=FileNotFoundException");
+            localException |= content.contains("java.io.FileNotFoundException:");
+          }
+        }
+        if (ssh && readFailure) assertTrue(event, "the protected failure keeps its exception type");
+        if (!ssh && readFailure) assertTrue(localException, "visible local read errors keep useful detail");
+      }
+    }
+  }
+
+  private static String shellQuote(String value) {
+    return "'" + value.replace("'", "'\\''") + "'";
   }
 
   private static String command(Path run, String mode) {

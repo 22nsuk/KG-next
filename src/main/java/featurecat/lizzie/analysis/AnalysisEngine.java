@@ -409,6 +409,9 @@ public class AnalysisEngine {
       this.useJavaSSH = false;
     }
     boolean isLocal = !remoteCompute && !useJavaSSH;
+    boolean sshDiagnostic = useJavaSSH || EngineThreadPolicy.isExternalSshCommand(engineCommand);
+    EngineCommandVisibility sharedVisibility =
+        sshDiagnostic ? EngineCommandVisibility.HIDDEN : EngineCommandVisibility.VISIBLE;
     if (isLocal && KataGoRuntimeHelper.isBenchmarkEngineSyncSuppressed()) {
       process = null;
       isLoaded = false;
@@ -429,14 +432,16 @@ public class AnalysisEngine {
             this,
             launchPurpose,
             EngineBootstrapFacts.fromLaunch(
-                engineCommand, launchPurpose, EngineCommandVisibility.VISIBLE, isLocal, observedLaunch));
+                engineCommand, launchPurpose, sharedVisibility, isLocal, observedLaunch));
     startupDiagnosticAttempt =
         EngineStartupDiagnostics.getDefault()
             .begin(
                 engineId,
                 launchPurpose,
                 commands,
-                isLocal);
+                isLocal,
+                EngineCommandVisibility.VISIBLE,
+                sshDiagnostic);
     if (remoteCompute) {
       this.useJavaSSH = false;
       process = null;
@@ -547,7 +552,9 @@ public class AnalysisEngine {
       readerResources.modelIdentity =
           AnalysisModelIdentity.local(
               launchCommands,
-              processBuilder.directory() == null ? Path.of("") : processBuilder.directory().toPath());
+              processBuilder.directory() == null
+                  ? Path.of("")
+                  : processBuilder.directory().toPath());
     }
     isNormalEnd = false;
     AnalysisResourceCoordinator.processStarted(
@@ -556,7 +563,7 @@ public class AnalysisEngine {
         engineCommand,
         process,
         startupDiagnosticAttempt != null,
-        EngineCommandVisibility.VISIBLE,
+        sharedVisibility,
         observedLaunch);
     readerResources.start();
   }
@@ -609,12 +616,14 @@ public class AnalysisEngine {
       diagnosticAttempt.fail(
           !useJavaSSH && !useRemoteCompute ? "startup-exit" : "remote-connect", message);
     }
+    ReaderResources diagnosticResources = readerResources;
     AtomicReference<EngineFailedMessage> dialog = new AtomicReference<>();
     EngineFailedMessage.showDialog(
         commands,
         engineCommand,
         // Analysis commands come from analysis settings, which never decode a hidden command.
         EngineCommandVisibility.VISIBLE,
+        diagnosticAttempt != null ? diagnosticAttempt.isSsh() : usesSshDiagnostics(),
         message,
         !useJavaSSH && !useRemoteCompute && OsPlatform.isWindows(),
         false,
@@ -625,8 +634,14 @@ public class AnalysisEngine {
           engineFailedMessage = createdDialog;
           presentedStartupDiagnosticAttempt = diagnosticAttempt;
           dialog.set(createdDialog);
-          if (diagnosticAttempt != null && diagnosticAttempt.snapshot() != null) {
-            createdDialog.bindStartupDiagnostic(diagnosticAttempt);
+          if (diagnosticAttempt != null) {
+            createdDialog.bindStartupDiagnostic(
+                diagnosticAttempt,
+                diagnosticResources != null
+                        && diagnosticResources.attempt == diagnosticAttempt
+                        && diagnosticResources.localOutput != null
+                    ? () -> diagnosticResources.localOutput.appendTo(message)
+                    : null);
           }
         });
     return DiagnosticActionResult.of(dialog.get());
@@ -647,6 +662,7 @@ public class AnalysisEngine {
             stdout,
             stdin,
             stderr);
+    if (useJavaSSH && resources.attempt != null) resources.attempt.attachRemoteStreams();
     readerResources = resources;
     outputStream = resources.stdin;
     synchronized (ACTIVE_READER_RESOURCES) {
@@ -674,6 +690,7 @@ public class AnalysisEngine {
     private final AnalysisEngineSSHController ssh;
     private final EngineTransport transport;
     private final EngineStartupDiagnostics.Attempt attempt;
+    private final LocalEngineFailureOutput localOutput;
     private final BufferedReader stdout;
     private final BufferedOutputStream stdin;
     private final BufferedReader stderr;
@@ -695,6 +712,10 @@ public class AnalysisEngine {
       this.ssh = ssh;
       this.transport = transport;
       this.attempt = attempt;
+      this.localOutput =
+          attempt != null && attempt.isSsh()
+              ? new LocalEngineFailureOutput(EngineCommandVisibility.VISIBLE)
+              : null;
       this.stdout = new BufferedReader(new InputStreamReader(stdout));
       this.stdin = new BufferedOutputStream(stdin);
       this.stderr = new BufferedReader(new InputStreamReader(stderr));
@@ -729,6 +750,7 @@ public class AnalysisEngine {
       executorErr.shutdown();
       // A failure callback may close us again. Keep the first bounded drain policy intact.
       if (cleanup != null) return;
+      if (!preserveStartupTail && attempt != null) attempt.cancel();
       cleanup = new Thread(() -> finishCleanup(preserveStartupTail), "analysis-engine-cleanup");
       cleanup.setDaemon(true);
       cleanup.start();
@@ -763,7 +785,12 @@ public class AnalysisEngine {
 
     private void closeResources(boolean preserveStartupTail) {
       try {
-        if (preserveStartupTail && process != null && attempt != null && attempt.collectingOutput()) {
+        if (preserveStartupTail && attempt != null && attempt.isSsh()) {
+          attempt.awaitOutputCompletion();
+        } else if (preserveStartupTail
+            && process != null
+            && attempt != null
+            && attempt.collectingOutput()) {
           long budget =
               TimeUnit.MILLISECONDS.toNanos(
                   EngineStartupDiagnostics.Policy.production().deadlineMillis());
@@ -782,19 +809,20 @@ public class AnalysisEngine {
         } finally {
           // Reader.close and the stdin flush can wait for I/O locks. Keep them off the EDT
           // and outside the AnalysisEngine monitor used by response parsing and handback.
-          closeStream(stdin);
-          closeStream(stdout);
-          closeStream(stderr);
+          closeStream(stdin, attempt, "stdin");
+          closeStream(stdout, attempt, "stdout");
+          closeStream(stderr, attempt, "stderr");
         }
       }
     }
   }
 
-  private static void closeStream(Closeable stream) {
+  private static void closeStream(
+      Closeable stream, EngineStartupDiagnostics.Attempt attempt, String streamName) {
     try {
       stream.close();
     } catch (IOException failure) {
-      failure.printStackTrace();
+      reportReaderFailure(attempt, streamName, "shutdown-error", failure);
     }
   }
 
@@ -826,17 +854,18 @@ public class AnalysisEngine {
     try {
       while ((line = resources.stderr.readLine()) != null) {
         if (attempt != null) {
-          attempt.output("stderr", line);
+          recordStartupOutput(resources, "stderr", line);
+          if (attempt != startupDiagnosticAttempt) continue;
         }
         try {
           parseLineForError(line);
         } catch (Exception e) {
-          e.printStackTrace();
+          reportReaderFailure(attempt, "stderr", "reader-error", e);
         }
       }
     } catch (IOException e) {
       error = e;
-      e.printStackTrace();
+      reportReaderFailure(attempt, "stderr", "io-error", e);
     } finally {
       if (attempt != null) {
         attempt.streamEnded("stderr", error == null ? null : error.toString());
@@ -857,13 +886,13 @@ public class AnalysisEngine {
       String line = "";
       while ((line = resources.stdout.readLine()) != null) {
         if (attempt != null) {
-          attempt.output("stdout", line);
+          recordStartupOutput(resources, "stdout", line);
           if (attempt != startupDiagnosticAttempt) continue;
         }
         try {
           parseLine(line.toString());
         } catch (Exception ex) {
-          ex.printStackTrace();
+          reportReaderFailure(attempt, "stdout", "reader-error", ex);
         }
       }
       System.out.println("Flash analyze process ended.");
@@ -907,6 +936,53 @@ public class AnalysisEngine {
     finishAbortedAnalysis();
   }
 
+  private static void recordStartupOutput(ReaderResources resources, String stream, String line) {
+    EngineStartupDiagnostics.Attempt attempt = resources.attempt;
+    synchronized (attempt) {
+      if (attempt.acceptOutput(stream, line) && resources.localOutput != null)
+        resources.localOutput.output(stream, line);
+    }
+  }
+
+  private static void reportReaderFailure(
+      EngineStartupDiagnostics.Attempt attempt, String stream, String reason, Throwable error) {
+    if (attempt != null && attempt.isSsh()) {
+      EngineObservation.recordTransportFailure(attempt.engineId(), stream, reason, error);
+    } else {
+      error.printStackTrace();
+    }
+  }
+
+  private boolean usesSshDiagnostics() {
+    if (sharedForegroundEngine != null) {
+      return sharedForegroundEngine.useJavaSSH
+          || EngineThreadPolicy.isExternalSshCommand(sharedForegroundEngine.engineCommand());
+    }
+    return startupDiagnosticAttempt != null
+        ? startupDiagnosticAttempt.isSsh()
+        : useJavaSSH || EngineThreadPolicy.isExternalSshCommand(engineCommand);
+  }
+
+  private EngineCommandVisibility sharedDiagnosticVisibility() {
+    if (sharedForegroundEngine != null) return sharedForegroundEngine.sharedDiagnosticVisibility();
+    return usesSshDiagnostics() ? EngineCommandVisibility.HIDDEN : EngineCommandVisibility.VISIBLE;
+  }
+
+  private void reportResponseFailure(String stream, String reason, Throwable error) {
+    if (sharedDiagnosticVisibility().isHidden()) {
+      EngineStartupDiagnostics.Attempt attempt = startupDiagnosticAttempt;
+      EngineObservation.recordTransportFailure(
+          sharedForegroundEngine != null
+              ? EngineObservation.identityFor(sharedForegroundEngine)
+              : attempt == null ? EngineObservation.identityFor(this) : attempt.engineId(),
+          stream,
+          reason,
+          error);
+    } else {
+      error.printStackTrace();
+    }
+  }
+
   private void parseLine(String line) {
     synchronized (this) {
       if (useRemoteCompute && handleRemoteGtpLine(line)) {
@@ -916,7 +992,7 @@ public class AnalysisEngine {
         try {
           parseResult(line);
         } catch (Exception e) {
-          e.printStackTrace();
+          reportResponseFailure("stdout", "reader-error", e);
           requestDispatchFailed = true;
           finishFailedRequestDispatch(!silentProgress);
         }
@@ -981,7 +1057,7 @@ public class AnalysisEngine {
 
   private void reportJsonDiagnostic(JSONObject response) {
     String diagnostic = KataGoAnalysisResponse.diagnostic(response);
-    LOG.warn("{}", diagnostic);
+    LOG.warn("{}", sharedDiagnosticVisibility().engineOutput(diagnostic));
     if (Lizzie.gtpConsole != null) Lizzie.gtpConsole.addErrorLine(diagnostic);
   }
 
@@ -3022,7 +3098,7 @@ public class AnalysisEngine {
       outputStream.flush();
       return true;
     } catch (Exception e) {
-      e.printStackTrace();
+      reportResponseFailure("stdin", "io-error", e);
       return false;
     }
   }

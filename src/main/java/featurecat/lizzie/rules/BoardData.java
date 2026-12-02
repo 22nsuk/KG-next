@@ -1117,7 +1117,7 @@ public class BoardData implements Cloneable {
           moveNumber,
           currentBoardRevision(),
           blackToPlay,
-          engName,
+          engineOwner == null ? engName : engineOwner.sharedDiagnosticOutput(engName),
           incomingVisits,
           incoming == null ? 0.0 : incoming.winrate,
           incoming == null ? 0.0 : incoming.scoreMean,

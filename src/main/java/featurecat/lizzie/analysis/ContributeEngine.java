@@ -15,6 +15,7 @@ import featurecat.lizzie.rules.BoardHistoryNode;
 import featurecat.lizzie.rules.SGFParser;
 import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.util.CommandLaunchHelper;
+import featurecat.lizzie.util.EngineThreadPolicy;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
 import featurecat.lizzie.util.OsPlatform;
 import featurecat.lizzie.util.Utils;
@@ -73,7 +74,7 @@ public class ContributeEngine {
 
   private record CapturedGameSave(
       ContributeGameInfo game, int index, Path target,
-      SGFParser.SaveSnapshot snapshot, GameSaveVersion version) {}
+      SGFParser.SaveSnapshot snapshot, GameSaveVersion version, boolean sshSource) {}
 
   private record PendingGameSave(CapturedGameSave request, CompletableFuture<Path> completion) {}
 
@@ -109,6 +110,7 @@ public class ContributeEngine {
 
   private static final class Launch {
     final EngineStartupDiagnostics.Attempt diagnostic;
+    final LocalEngineFailureOutput localFailureOutput;
     Process process;
     ContributeSSHController ssh;
     BufferedReader stdout;
@@ -126,6 +128,8 @@ public class ContributeEngine {
 
     Launch(EngineStartupDiagnostics.Attempt diagnostic) {
       this.diagnostic = diagnostic;
+      localFailureOutput =
+          diagnostic.isSsh() ? new LocalEngineFailureOutput(EngineCommandVisibility.VISIBLE) : null;
     }
 
     boolean permanent() {
@@ -221,15 +225,19 @@ public class ContributeEngine {
     if (!this.useJavaSSH && KataGoRuntimeHelper.isBenchmarkEngineSyncSuppressed()) {
       return;
     }
+    boolean ssh = useJavaSSH || EngineThreadPolicy.isExternalSshCommand(engineCommand);
+    EngineCommandVisibility sharedVisibility =
+        ssh ? EngineCommandVisibility.HIDDEN : EngineCommandVisibility.VISIBLE;
     String engineId =
         EngineObservation.restartInstance(
             this,
             "CONTRIBUTE",
             EngineBootstrapFacts.fromLaunch(
-                engineCommand, "CONTRIBUTE", EngineCommandVisibility.VISIBLE, !useJavaSSH, launchSpec));
+                engineCommand, "CONTRIBUTE", sharedVisibility, !useJavaSSH, launchSpec));
     EngineStartupDiagnostics.Attempt attempt =
         EngineStartupDiagnostics.getDefault()
-            .begin(engineId, "CONTRIBUTE", commands, !this.useJavaSSH);
+            .begin(
+                engineId, "CONTRIBUTE", commands, !useJavaSSH, EngineCommandVisibility.VISIBLE, ssh);
     this.currentAttempt = attempt;
     Launch launch = new Launch(attempt);
     active = launch;
@@ -250,6 +258,7 @@ public class ContributeEngine {
         this.inputStream = new BufferedReader(new InputStreamReader(this.javaSSH.getStdout()));
         this.outputStream = new BufferedOutputStream(this.javaSSH.getStdin());
         this.errorStream = new BufferedReader(new InputStreamReader(this.javaSSH.getSterr()));
+        attempt.attachRemoteStreams(launches);
         javaSSHClosed = false;
       } else {
         javaSSHClosed = true;
@@ -273,7 +282,7 @@ public class ContributeEngine {
             engineCommand,
             process,
             true,
-            EngineCommandVisibility.VISIBLE,
+            sharedVisibility,
             launchSpec);
       } catch (IOException e) {
         launch.error = e.toString();
@@ -301,7 +310,12 @@ public class ContributeEngine {
                 String line;
                 while ((line = reader.readLine()) != null) {
                   synchronized (ContributeEngine.this) {
-                    launch.diagnostic.output(stderr ? "stderr" : "stdout", line);
+                    synchronized (launch.diagnostic) {
+                      String stream = stderr ? "stderr" : "stdout";
+                      if (launch.diagnostic.acceptOutput(stream, line)
+                          && launch.localFailureOutput != null)
+                        launch.localFailureOutput.output(stream, line);
+                    }
                     if (active == launch && !stopped && !launch.terminal && !launch.permanent())
                       consumeOutput(launch, line, stderr);
                   }
@@ -445,7 +459,8 @@ public class ContributeEngine {
             ? Lizzie.resourceBundle.getString("Leelaz.engineEndUnormalHint")
             : launch.error;
     boolean normal = !launch.permanent() && (isNormalEnd || isSlowQuiting);
-    if (!normal) launch.diagnostic.fail("startup-exit", message);
+    if (!normal)
+      launch.diagnostic.fail("startup-exit", message, launch.deadline - System.nanoTime());
     terminate(launch);
     if (!complete && launch.process != null && launch.process.isAlive())
       launch.process.destroyForcibly();
@@ -557,7 +572,12 @@ public class ContributeEngine {
                   true);
             }
           } catch (NumberFormatException e) {
-            e.printStackTrace();
+            if (launch.diagnostic.isSsh()) {
+              EngineObservation.recordVersionUnparsed(
+                  EngineObservation.identityFor(this), EngineCommandVisibility.HIDDEN.errorText(e));
+            } else {
+              e.printStackTrace();
+            }
           }
           getVersion = true;
         }
@@ -585,7 +605,19 @@ public class ContributeEngine {
               game.complete = true;
               if (game == currentWatchGame) maybePlayLastMove(game);
               if (!useJavaSSH) {
-                game.gameResult = SGFParser.getResult(courseFile + File.separator + sgfPath);
+                game.gameResult =
+                    SGFParser.getResult(
+                        courseFile + File.separator + sgfPath,
+                        failure -> {
+                          if (launch.diagnostic.isSsh()) {
+                            org.slf4j.LoggerFactory.getLogger(ContributeEngine.class)
+                                .warn(
+                                    "Could not read contribution result: error={}",
+                                    failure.getClass().getSimpleName());
+                          } else {
+                            failure.printStackTrace();
+                          }
+                        });
                 if (game == currentWatchGame) setReultToView(game.gameResult);
               }
             }
@@ -821,6 +853,10 @@ public class ContributeEngine {
       ArrayList<ContributeUnParseGameInfo> unParseInfos) {
     if (jsonInfo == null) return false;
     try {
+      boolean sshSource =
+          active != null
+              ? active.diagnostic.isSsh()
+              : useJavaSSH || EngineThreadPolicy.isExternalSshCommand(engineCommand);
       String gameId = jsonInfo.getString("gameId");
       ContributeGameInfo currentGame = null;
       boolean isExistGame = false;
@@ -834,6 +870,7 @@ public class ContributeEngine {
         }
       }
       if (isExistGame) {
+        currentGame.sshSource |= sshSource;
         if (tryToParseJsonGame(currentGame, false, jsonInfo, unParseInfos, false)) {
           tryToUseUnParseGameInfos(currentGame, unParseInfos);
           if (currentGame == currentWatchGame) {
@@ -851,6 +888,7 @@ public class ContributeEngine {
         } else return false;
       } else {
         currentGame = new ContributeGameInfo();
+        currentGame.sshSource = sshSource;
         if (!tryToParseJsonGame(currentGame, true, jsonInfo, unParseInfos, false)) return false;
         games.add(currentGame);
       }
@@ -1104,13 +1142,16 @@ public class ContributeEngine {
     });
     List<CapturedGameSave> saves = new ArrayList<>();
     Throwable failure = null;
+    boolean captureSshSource = false;
     try {
       for (int i = 0; i < contributeGames.size(); i++) {
-        saves.add(captureGameSave(contributeGames.get(i), i));
+        ContributeGameInfo game = contributeGames.get(i);
+        captureSshSource = game.sshSource;
+        saves.add(captureGameSave(game, i));
       }
     } catch (IOException | RuntimeException caught) {
       failure = caught;
-      logSaveFailure(directory, caught);
+      logSaveFailure(directory, caught, captureSshSource);
     } finally {
       restoreWatchedGame(watched, watchedIndex, moveNumber);
     }
@@ -1137,7 +1178,7 @@ public class ContributeEngine {
     try {
       submitCapturedGame(captureGameSave(game, index), owner);
     } catch (IOException | RuntimeException failure) {
-      logSaveFailure(contributionSaveDirectory(), failure);
+      logSaveFailure(contributionSaveDirectory(), failure, game.sshSource);
     } finally {
       restoreWatchedGame(watched, watchedIndex, moveNumber);
     }
@@ -1152,7 +1193,8 @@ public class ContributeEngine {
         (index + 1) + "_" + game.gameId + "_" + getShortName(info.getPlayerBlack())
             + "_VS_" + getShortName(info.getPlayerWhite()) + "(" + info.getResult() + ").sgf");
     return new CapturedGameSave(game, index, target,
-        SGFParser.captureSnapshot(Lizzie.board, false, false, false), GameSaveVersion.capture(game));
+        SGFParser.captureSnapshot(Lizzie.board, false, false, false), GameSaveVersion.capture(game),
+        game.sshSource);
   }
 
   private Path contributionSaveDirectory() {
@@ -1179,12 +1221,12 @@ public class ContributeEngine {
           .thenCompose(ignored -> submitCapturedGame(save, owner));
     }
     CompletableFuture<Path> completion = SgfSaveCoordinator.saveCaptured(
-        save.target(), save.snapshot(), () -> ownsSaveUi(owner),
+        save.target(), save.snapshot(), save.sshSource(), () -> ownsSaveUi(owner),
         path -> {
           if (save.version().complete() && save.version().matches(save.game())) {
             save.game().saved = true;
           }
-        }, failure -> logSaveFailure(save.target(), failure));
+        }, failure -> logSaveFailure(save.target(), failure, save.sshSource()));
     PendingGameSave pending = new PendingGameSave(save, completion);
     pendingGameSaves.put(save.game(), pending);
     completion.whenComplete((ignored, failure) -> {
@@ -1213,9 +1255,13 @@ public class ContributeEngine {
             failure == null ? writeFailure : failure));
   }
 
-  private static void logSaveFailure(Path target, Throwable failure) {
-    org.slf4j.LoggerFactory.getLogger(ContributeEngine.class)
-        .warn("Could not save contribution SGF: {}", target, failure);
+  private static void logSaveFailure(Path target, Throwable failure, boolean sshSource) {
+    var logger = org.slf4j.LoggerFactory.getLogger(ContributeEngine.class);
+    if (sshSource) {
+      logger.warn("Could not save contribution SGF: error={}", failure.getClass().getSimpleName());
+    } else {
+      logger.warn("Could not save contribution SGF: {}", target, failure);
+    }
   }
 
   private String getShortName(String name) {
@@ -1413,10 +1459,15 @@ public class ContributeEngine {
         engineCommand,
         message,
         sanitizer,
-        !useJavaSSH && OsPlatform.isWindows(),
+        attempt.isSsh(),
+        !attempt.isSsh() && OsPlatform.isWindows(),
         dialog -> {
           if (attempt != null && attempt == this.currentAttempt) {
-            dialog.bindStartupDiagnostic(attempt);
+            dialog.bindStartupDiagnostic(
+                attempt,
+                launch.localFailureOutput == null
+                    ? null
+                    : () -> launch.localFailureOutput.appendTo(message));
           }
         });
   }
