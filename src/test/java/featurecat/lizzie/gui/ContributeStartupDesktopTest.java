@@ -727,6 +727,7 @@ public class ContributeStartupDesktopTest {
           assertEquals(player, firstMove.engineName);
           assertNull(failureWindow(), "a result-file error must not become a startup failure");
         });
+        if (ssh && !readFailure) verifyMissingContributionFile(work, engine, privateFilename, player);
         var request = new featurecat.lizzie.logging.DiagnosticBundleRequest(
             runtime, scopes, new JSONObject(), null, "test");
         Path zip = new featurecat.lizzie.logging.DiagnosticBundleExporter(run.resolve("exports"))
@@ -734,6 +735,10 @@ public class ContributeStartupDesktopTest {
         String persisted = Files.readString(work.resolve("logs/app.log"));
         if (ssh) {
           assertFalse(persisted.contains(privateFilename));
+          assertFalse(persisted.contains(player));
+          if (!readFailure) assertTrue(
+              persisted.contains("sgf operation=open outcome=failed errorType=NoSuchFileException"),
+              "the missing SGF must reach the file reader");
           assertFalse(persisted.contains(INVALID_OWNERSHIP));
           assertFalse(persisted.contains(INVALID_RULE));
           if (readFailure) {
@@ -747,6 +752,7 @@ public class ContributeStartupDesktopTest {
         boolean cacheDecision = false;
         boolean ownershipDiagnostic = false;
         boolean rulesDiagnostic = false;
+        boolean missingSgf = false;
         try (var archive = new java.util.zip.ZipFile(zip.toFile())) {
           var entries = archive.entries();
           while (entries.hasMoreElements()) {
@@ -768,15 +774,40 @@ public class ContributeStartupDesktopTest {
                 line -> line.contains("analysis-cache ") && line.contains("engine=" + traceName));
             event |= content.contains("Could not read contribution result: error=FileNotFoundException");
             localException |= content.contains("java.io.FileNotFoundException:");
+            missingSgf |= content.contains("sgf operation=open outcome=failed errorType=NoSuchFileException");
           }
         }
         assertTrue(cacheDecision, "the cache trace uses the contributing game's disclosure policy");
         if (readFailure) assertTrue(ownershipDiagnostic, "the ownership error is diagnosable");
         if (readFailure) assertTrue(rulesDiagnostic, "the rules error is diagnosable");
         if (ssh && readFailure) assertTrue(event, "the protected failure keeps its exception type");
+        if (ssh && !readFailure) assertTrue(missingSgf, "the failed reopen must survive export");
         if (!ssh && readFailure) assertTrue(localException, "visible local read errors keep useful detail");
       }
     }
+  }
+
+  private static void verifyMissingContributionFile(
+      Path work, featurecat.lizzie.analysis.ContributeEngine engine, String gameId, String player)
+      throws Exception {
+    SwingUtilities.invokeAndWait(engine::saveAllGames);
+    await(() -> notification() != null);
+    SwingUtilities.invokeAndWait(() -> notification().dispose());
+    SgfSaveTestSupport.awaitPending();
+    Path saved;
+    try (var files = Files.walk(work.resolve("ContributeGames"))) {
+      saved = files.filter(Files::isRegularFile).filter(path -> {
+        String name = path.getFileName().toString();
+        return name.contains(gameId) && name.contains(player) && name.endsWith(".sgf");
+      }).findFirst().orElseThrow();
+    }
+    assertTrue(Files.readString(saved).contains("PB[" + player + "]"));
+    SwingUtilities.invokeAndWait(() -> Lizzie.frame.closeContributeEngine());
+    Files.delete(saved);
+    assertFalse(Lizzie.frame.openFileAsync(saved.toFile(), true, false).get(5, TimeUnit.SECONDS));
+    SwingUtilities.invokeAndWait(() -> {
+      for (Window window : Window.getWindows()) if (window instanceof JDialog) window.dispose();
+    });
   }
 
   private static void verifyLateTail(Path work) throws Exception {

@@ -63,6 +63,7 @@ def surefire_test_selection(selections: Mapping[str, TestSelection]) -> str:
 DESKTOP_TESTS = {
     "featurecat.lizzie.analysis.SshSharedDiagnosticIntegrationTest": TestSelection((
         "savedJavaSshFailureWindowKeepsLocalOutputSeparateFromCopyAndZip",
+        "runtimeSshFailureShowsTheLastErrorLocallyAndOmitsItFromTheBundle",
     ), whole_class=False),
     "featurecat.lizzie.rules.ManualScoreResultTest": TestSelection((
         "drawsDisplayConfirmAndReopenAcrossRulesLanguagesAndThemes",

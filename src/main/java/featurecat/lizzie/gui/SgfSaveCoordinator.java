@@ -65,8 +65,7 @@ public final class SgfSaveCoordinator {
                 return worker;
               }),
           SwingUtilities::invokeLater,
-          // An interactive filename can retain SSH-provided player names across games and sessions.
-          (target, sgf) -> AtomicSgfFileWriter.write(target, sgf, true));
+          AtomicSgfFileWriter::write);
 
   private SgfSaveCoordinator() {}
 
@@ -90,32 +89,24 @@ public final class SgfSaveCoordinator {
   public static CompletableFuture<Path> saveCaptured(
       Path target, String snapshot, BooleanSupplier stillCurrent,
       Consumer<Path> success, Consumer<Throwable> failure) {
-    return saveCaptured(target, () -> snapshot, false, stillCurrent, success, failure);
+    return saveCaptured(target, () -> snapshot, stillCurrent, success, failure);
   }
 
   public static CompletableFuture<Path> saveCaptured(
       Path target, SGFParser.SaveSnapshot snapshot, BooleanSupplier stillCurrent,
       Consumer<Path> success, Consumer<Throwable> failure) {
-    return saveCaptured(target, snapshot, false, stillCurrent, success, failure);
-  }
-
-  /** Diagnostic disclosure is captured with the payload, independently of later UI ownership. */
-  public static CompletableFuture<Path> saveCaptured(
-      Path target, SGFParser.SaveSnapshot snapshot, boolean protectDiagnostics,
-      BooleanSupplier stillCurrent, Consumer<Path> success, Consumer<Throwable> failure) {
-    return saveCaptured(target, snapshot::serialize, protectDiagnostics, stillCurrent, success, failure);
+    return saveCaptured(target, snapshot::serialize, stillCurrent, success, failure);
   }
 
   private static CompletableFuture<Path> saveCaptured(
-      Path target, SgfSaveQueue.IOOperation<String> snapshot, boolean protectDiagnostics,
-      BooleanSupplier stillCurrent,
+      Path target, SgfSaveQueue.IOOperation<String> snapshot, BooleanSupplier stillCurrent,
       Consumer<Path> success, Consumer<Throwable> failure) {
     Path destination = target.toAbsolutePath().normalize();
     return submitSave(
         () -> {
           String sgf = snapshot.run();
           Files.createDirectories(destination.getParent());
-          AtomicSgfFileWriter.write(destination, sgf, protectDiagnostics);
+          AtomicSgfFileWriter.write(destination, sgf);
           return destination;
         },
         stillCurrent, success, failure);

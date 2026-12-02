@@ -259,12 +259,6 @@ class ShutdownSaveRaceDesktopTest {
     assertFalse(opened.get(5, TimeUnit.SECONDS));
     assertSame(original, onEdt(() -> Lizzie.board.getHistory()));
 
-    // The independent file-read error retains its detailed local diagnostics.
-    String visibleFilename = "VisibleLocalRead5N.sgf";
-    var directRead = onEdt(() -> Lizzie.frame.openFileAsync(
-        work.resolve(visibleFilename).toFile(), true, false));
-    awaitEdt(() -> { dismissDialogs(); return directRead.isDone(); });
-    assertFalse(directRead.get(5, TimeUnit.SECONDS));
     var request = new featurecat.lizzie.logging.DiagnosticBundleRequest(
         runtime, java.util.Set.of(), new org.json.JSONObject(), null, "test");
     Path zip = new featurecat.lizzie.logging.DiagnosticBundleExporter(work.resolve("exports"))
@@ -274,7 +268,6 @@ class ShutdownSaveRaceDesktopTest {
     assertTrue(persisted.contains("Shutdown cancelled because saving game data failed errorType="));
     assertTrue(persisted.contains("Could not persist saved-game edit errorType=IOException"));
     assertTrue(persisted.contains("sgf operation=open outcome=failed errorType="));
-    assertTrue(persisted.contains(visibleFilename), "ordinary file-read detail is still available");
     try (var archive = new java.util.zip.ZipFile(zip.toFile())) {
       var entries = archive.entries();
       boolean recorded = false;

@@ -443,6 +443,22 @@ class DiagnosticBundleExporterTest {
   }
 
   @Test
+  void embeddedCarriageReturnKeepsContinuationInCurrentRecord() throws Exception {
+    LoggingRuntime runtime = start();
+    runtime.awaitIdle();
+    runtime.shutdown();
+    String at = LocalDateTime.now().minusSeconds(1).format(LOG_TIMESTAMP);
+    String continuation = at + " IN\rFO progress update";
+    Files.writeString(runtime.logsDirectory().resolve("app.log"),
+        currentHeader(runtime, at, "INFO", LogCategories.APP) + "progress started\r\n"
+            + continuation + "\r\nprogress complete\r\n");
+
+    String exported = text(unzipEntries(exportDefault(runtime)), "logs/lizzie/app.log");
+    assertTrue(exported.contains("progress started\n " + at + " INFO progress update\nprogress complete\n"),
+        exported);
+  }
+
+  @Test
   void timestampShapedMessagesCannotEscapeTheirWriterRecord() throws Exception {
     LoggingRuntime runtime = start();
     runtime.awaitIdle();

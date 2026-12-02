@@ -105,7 +105,7 @@ final class SanitizingEncoder extends EncoderBase<ILoggingEvent> {
   }
 
   /** Keep timestamp-shaped message and exception lines inside their actual writer's record. */
-  private static String frameContinuations(String formatted) {
+  static String frameContinuations(String formatted) {
     Matcher header = RECORD_HEADER.matcher(formatted);
     StringBuilder framed = null;
     int copied = 0;

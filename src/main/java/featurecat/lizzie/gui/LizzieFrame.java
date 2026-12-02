@@ -4964,7 +4964,7 @@ public class LizzieFrame extends JFrame {
     prepareCurrentRecordOpen(requestCurrent, result, current ->
         prepareInteractiveFileOpen(
             file, fromTemp, showHint, afterSuccessfulLoad, current, result), failure -> {
-          SgfObservation.record("open", "failed", file.getPath(), failure);
+          SgfObservation.record("open", "failed", null, failure);
           showOpenFileFailedMessageLater();
         });
   }
@@ -5034,13 +5034,13 @@ public class LizzieFrame extends JFrame {
       saves.whenComplete((ignored, failure) -> SwingUtilities.invokeLater(() -> {
         if (failure == null) retry.run();
         else finishInteractiveFileRead(
-            file, fromTemp, showHint, afterSuccessfulLoad, current, result, null, failure, true);
+            file, fromTemp, showHint, afterSuccessfulLoad, current, result, null, failure);
       }));
       return;
     }
     SgfReadQueue.SHARED.prepare(file.toPath()).whenComplete((prepared, failure) ->
         finishInteractiveFileRead(
-            file, fromTemp, showHint, afterSuccessfulLoad, current, result, prepared, failure, false));
+            file, fromTemp, showHint, afterSuccessfulLoad, current, result, prepared, failure));
   }
 
   private static boolean isCurrentInteractiveFileOpen(BooleanSupplier current) {
@@ -5052,7 +5052,7 @@ public class LizzieFrame extends JFrame {
   private void finishInteractiveFileRead(
       File file, boolean fromTemp, boolean showHint, Runnable afterSuccessfulLoad,
       BooleanSupplier current, java.util.concurrent.CompletableFuture<Boolean> result,
-      SgfReadQueue.PreparedFile prepared, Throwable failure, boolean priorSaveFailure) {
+      SgfReadQueue.PreparedFile prepared, Throwable failure) {
     try {
       if (!isCurrentInteractiveFileOpen(current)
           || failure instanceof java.util.concurrent.CancellationException) {
@@ -5061,7 +5061,7 @@ public class LizzieFrame extends JFrame {
       }
       // Rejected input must not enter applyFile's synchronous fallback and reread on the EDT.
       if (failure != null || prepared == null) {
-        SgfObservation.record("open", "failed", file.getPath(), failure, priorSaveFailure);
+        SgfObservation.record("open", "failed", null, failure);
         showOpenFileFailedMessageLater();
         result.complete(false);
         return;
@@ -5084,7 +5084,7 @@ public class LizzieFrame extends JFrame {
           && !primary.isPondering()) primary.ponder();
       result.complete(loaded);
     } catch (RuntimeException failureDuringApply) {
-      SgfObservation.record("open", "failed", file.getPath(), failureDuringApply);
+      SgfObservation.record("open", "failed", null, failureDuringApply);
       result.complete(false);
       showOpenFileFailedMessageLater();
     }

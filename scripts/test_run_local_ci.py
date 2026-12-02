@@ -252,7 +252,8 @@ class RunLocalCiTest(unittest.TestCase):
         )
         self.assertEqual(
             ["SshSharedDiagnosticIntegrationTest#"
-             "savedJavaSshFailureWindowKeepsLocalOutputSeparateFromCopyAndZip",
+             "savedJavaSshFailureWindowKeepsLocalOutputSeparateFromCopyAndZip+"
+             "runtimeSshFailureShowsTheLastErrorLocallyAndOmitsItFromTheBundle",
              "AutomaticSaveSafetyTest#closingOverwriteDialogPreservesSavedGame+"
              "decliningOverwritePreservesSavedGame+confirmingOverwriteReplacesSavedGame",
              "EngineFailedMessageLayoutTest#cmdDiagnosticButtonRejectsSshCommandsAtDialogBoundary+"

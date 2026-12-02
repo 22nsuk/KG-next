@@ -9,6 +9,7 @@ import featurecat.lizzie.analysis.GameInfo;
 import featurecat.lizzie.analysis.KataGoRules;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.SgfSaveCoordinator;
+import featurecat.lizzie.gui.SgfSaveTestSupport;
 import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Field;
@@ -92,6 +93,30 @@ class PlayedGameSaveSafetyTest {
       LizzieFrame.curFile = previousCurrentFile;
       LizzieFrame.isSavingRawComment = previousRawComment;
       if (rules != null) rules.close();
+    }
+  }
+
+  @Test
+  void playedGameAutosaveKeepsPlayerNamesOutOfDiagnostics() throws Exception {
+    String black = "PlayedBlack7L";
+    String white = "PlayedModel8P";
+    var runtime = SgfSaveTestSupport.startLogging(directory);
+    try {
+      onEdt(() -> {
+        GameInfo info = Lizzie.board.getHistory().getGameInfo();
+        info.setPlayerBlack(black);
+        info.setPlayerWhite(white);
+        frame.autoSavePlayedGame();
+      });
+      awaitPendingSaves();
+      List<Path> files = savedGames();
+      assertEquals(1, files.size());
+      assertTrue(files.get(0).getFileName().toString().contains(black + "_Vs_" + white));
+      String sgf = Files.readString(files.get(0));
+      assertTrue(sgf.contains("PB[" + black + "]") && sgf.contains("PW[" + white + "]"), sgf);
+      SgfSaveTestSupport.assertPrivateSaveDiagnostics(directory, runtime, black, white);
+    } finally {
+      runtime.shutdown();
     }
   }
 

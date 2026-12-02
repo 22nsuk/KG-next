@@ -72,7 +72,7 @@ public class SGFParser {
   public static boolean load(String filename, boolean showHint, boolean syncPrimaryEngine)
       throws IOException {
     if (!java.nio.file.Files.isReadable(Path.of(filename))) {
-      SgfObservation.record("open", "unreadable", filename, null);
+      SgfObservation.record("open", "unreadable", null, null);
       return false;
     }
     return loadFileContent(SgfFileReader.read(Path.of(filename)), showHint, syncPrimaryEngine);
@@ -1331,7 +1331,7 @@ public class SGFParser {
     try {
       snapshot = captureSave(board, isAutoSave);
     } catch (IOException | RuntimeException failure) {
-      SgfObservation.record("save", "failed", filename, failure);
+      SgfObservation.record("save", "failed", null, failure);
       throw failure;
     }
     AtomicSgfFileWriter.write(Path.of(filename), snapshot);

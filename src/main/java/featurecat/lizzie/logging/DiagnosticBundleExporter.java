@@ -1640,6 +1640,11 @@ public final class DiagnosticBundleExporter {
         && !hasTraceSession(raw, requiredSession)) {
       return record.truncated();
     }
+    // Attribute the original record first. Keep the existing CR-free input to secret redaction,
+    // and mark any continuation that now resembles a header in the exported log.
+    if (raw.indexOf('\r') >= 0) {
+      raw = SanitizingEncoder.frameContinuations(raw.replace("\r", ""));
+    }
     long sanitizerStarted = System.nanoTime();
     String sanitized = sanitizer.sanitizeText(raw);
     // Fail-closed redaction can consume the terminator; restore it before byte accounting.
@@ -2701,29 +2706,20 @@ public final class DiagnosticBundleExporter {
     }
 
     private LogLine readLine() throws IOException {
+      int current = readByte();
+      if (current < 0) return null;
       ByteArrayOutputStream line = new ByteArrayOutputStream(256);
-      boolean sawInput = false;
       boolean truncated = false;
-      while (true) {
+      while (current >= 0 && current != '\n') {
         int next = readByte();
-        if (next < 0) {
-          if (!sawInput) {
-            return null;
-          }
-          break;
-        }
-        sawInput = true;
-        if (next == '\n') {
-          break;
-        }
-        if (next == '\r') {
-          continue;
-        }
+        // Consume a CR only as part of CRLF. An interior CR affects record attribution.
+        if (current == '\r' && next == '\n') break;
         if (line.size() < MAX_LINE_BYTES) {
-          line.write(next);
+          line.write(current);
         } else {
           truncated = true;
         }
+        current = next;
       }
       String text = line.toString(StandardCharsets.UTF_8);
       if (truncated) {

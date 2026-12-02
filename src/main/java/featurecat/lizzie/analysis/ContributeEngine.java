@@ -1215,7 +1215,7 @@ public class ContributeEngine {
           .thenCompose(ignored -> submitCapturedGame(save, owner));
     }
     CompletableFuture<Path> completion = SgfSaveCoordinator.saveCaptured(
-        save.target(), save.snapshot(), save.sshSource(), () -> ownsSaveUi(owner),
+        save.target(), save.snapshot(), () -> ownsSaveUi(owner),
         path -> {
           if (save.version().complete() && save.version().matches(save.game())) {
             save.game().saved = true;

@@ -3,18 +3,53 @@ package featurecat.lizzie.gui;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import featurecat.lizzie.logging.DiagnosticBundleExporter;
+import featurecat.lizzie.logging.DiagnosticBundleRequest;
+import featurecat.lizzie.logging.LoggingRuntime;
+import featurecat.lizzie.logging.WorkDirectoryResolution;
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.swing.SwingUtilities;
+import org.json.JSONObject;
 
 /** Controls the real shared save worker while callers retain their production save paths. */
 public final class SgfSaveTestSupport {
   private SgfSaveTestSupport() {}
+
+  public static LoggingRuntime startLogging(Path directory) {
+    LoggingRuntime.current().ifPresent(LoggingRuntime::shutdown);
+    return LoggingRuntime.initialize(new WorkDirectoryResolution(directory, List.of()));
+  }
+
+  public static void assertPrivateSaveDiagnostics(
+      Path directory, LoggingRuntime runtime, String... privateNames) throws Exception {
+    var request = new DiagnosticBundleRequest(runtime, Set.of(), new JSONObject(), null, "test");
+    Path zip = new DiagnosticBundleExporter(directory.resolve("exports")).export(request);
+    String persisted = Files.readString(directory.resolve("logs/app.log"));
+    String event = "sgf operation=save outcome=ok";
+    assertTrue(persisted.contains(event), persisted);
+    try (var archive = new java.util.zip.ZipFile(zip.toFile())) {
+      var app = archive.getEntry("logs/lizzie/app.log");
+      org.junit.jupiter.api.Assertions.assertNotNull(app);
+      assertTrue(new String(archive.getInputStream(app).readAllBytes(), StandardCharsets.UTF_8)
+          .contains(event), "the save event must survive export");
+      for (var entry : java.util.Collections.list(archive.entries())) {
+        String content = new String(archive.getInputStream(entry).readAllBytes(), StandardCharsets.UTF_8);
+        for (String name : privateNames) assertFalse(content.contains(name), entry.getName());
+      }
+    }
+    for (String name : privateNames) assertFalse(persisted.contains(name), persisted);
+  }
 
   public static BlockedWriter blockWorker() throws Exception {
     return new BlockedWriter();

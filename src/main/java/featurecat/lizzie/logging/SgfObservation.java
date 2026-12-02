@@ -9,23 +9,21 @@ public final class SgfObservation {
   private SgfObservation() {}
 
   public static void record(String operation, String outcome, String path, Throwable error) {
-    record(operation, outcome, path, error, false);
-  }
-
-  /** Captured sources can protect paths and exception text while preserving the operation result. */
-  public static void record(
-      String operation, String outcome, String path, Throwable error, boolean protectDiagnostics) {
     if (!initialized()) {
       return;
     }
     String safeOperation = operation == null || operation.isEmpty() ? "unknown" : operation;
     String safeOutcome = outcome == null || outcome.isEmpty() ? "unknown" : outcome;
+    // A filename can retain remote player/model names long after its engine or board is gone.
+    // Filesystem exceptions (including their causes and suppressed errors) can repeat that path.
+    boolean fileOperation = "open".equals(operation) || "save".equals(operation)
+        || (path != null && !("export".equals(operation) && "clipboard".equals(path)));
     String safePath = path == null ? "" : path;
     if (error != null) {
       if (!SGF.isWarnEnabled()) {
         return;
       }
-      if (protectDiagnostics) {
+      if (fileOperation) {
         SGF.warn("sgf operation={} outcome={} errorType={}",
             safeOperation, safeOutcome, error.getClass().getSimpleName());
       } else {
@@ -36,7 +34,7 @@ public final class SgfObservation {
     if (!SGF.isInfoEnabled()) {
       return;
     }
-    if (protectDiagnostics) {
+    if (fileOperation) {
       SGF.info("sgf operation={} outcome={}", safeOperation, safeOutcome);
     } else {
       SGF.info("sgf operation={} outcome={} path={}", safeOperation, safeOutcome, safePath);
