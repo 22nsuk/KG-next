@@ -1323,14 +1323,22 @@ public class Leelaz {
 
   public void startEngine(int index) throws IOException {
     EngineStartupDiagnostics.Attempt previous = startupDiagnosticAttempt;
-    EngineCommandVisibility failureVisibility = sharedDiagnosticVisibility();
+    ReaderStreamBinding previousBinding = readerStreamBinding;
+    EngineCommandVisibility launchVisibility =
+        isSshDiagnostic() ? EngineCommandVisibility.HIDDEN : engineCommandVisibility;
     try {
       startEngineOwned(index);
     } catch (IOException | RuntimeException failure) {
       EngineStartupDiagnostics.Attempt attempt = startupDiagnosticAttempt;
       if (attempt != null && attempt != previous) attempt.fail("startup-handshake", failure);
-      if (failure instanceof IOException ioFailure)
-        throw disclosedStartupFailure(ioFailure, failureVisibility);
+      if (failure instanceof IOException ioFailure) {
+        // A connect failure precedes any engine traffic. Once bound, a peer can echo
+        // protected rules, even if the user chose to display the launch command.
+        ReaderStreamBinding binding = readerStreamBinding;
+        EngineCommandVisibility visibility = binding != null && binding != previousBinding
+            ? binding.diagnosticVisibility : launchVisibility;
+        throw disclosedStartupFailure(ioFailure, visibility);
+      }
       throw failure;
     }
   }
@@ -1350,7 +1358,8 @@ public class Leelaz {
   }
 
   private EngineCommandVisibility sharedDiagnosticVisibility() {
-    return isSshDiagnostic() ? EngineCommandVisibility.HIDDEN : engineCommandVisibility;
+    return EngineStartupDiagnostics.Transport.forLaunch(engineCommand, isSshDiagnostic())
+        .sharedVisibility(engineCommandVisibility);
   }
 
   EngineCommandVisibility connectedDiagnosticVisibility() {
@@ -1442,7 +1451,7 @@ public class Leelaz {
                   commands,
                   isLocal,
                   engineCommandVisibility,
-                  isSshDiagnostic());
+                  EngineStartupDiagnostics.Transport.forLaunch(engineCommand, isSshDiagnostic()));
     }
     rememberKataGoThreadLaunchOverride(commands);
     threadPolicyAtStart = EngineThreadPolicy.findSavedEntry(savedEntryId);
@@ -1485,8 +1494,9 @@ public class Leelaz {
         isDownWithError = true;
         String err = engineCommandVisibility.errorMessage(e);
         if (startupDiagnosticAttempt != null) startupDiagnosticAttempt.fail("remote-connect", e);
-        rememberRecentLine(recentStderrLines, err);
-        noteEngineFailed(isSshDiagnostic() ? EngineCommandVisibility.HIDDEN.engineOutput(err) : err);
+        String sharedError = sharedDiagnosticVisibility().engineOutput(err);
+        rememberRecentLine(recentStderrLines, sharedError);
+        noteEngineFailed(sharedError);
         try {
           tryToDignostic(
               Lizzie.resourceBundle.getString("Leelaz.engineFailed")
@@ -7080,13 +7090,13 @@ public class Leelaz {
     isLoaded = false;
     isDownWithError = true;
     if (binding.startupDiagnostic != null)
-      binding.startupDiagnostic.fail("startup-handshake", failure.toString());
+      binding.startupDiagnostic.fail("startup-handshake", failure);
     isCheckingPda = false;
     cancelParameterRead();
     try {
       rememberRecentLine(
           recentStderrLines,
-          safeFailureDetail(failure, "engine startup post-action failed"));
+          binding.diagnosticVisibility.engineOutput(safeFailureDetail(failure, "engine startup post-action failed")));
     } catch (RuntimeException | Error diagnosticFailure) {
       appendEngineCleanupFailure(failure, diagnosticFailure);
     }

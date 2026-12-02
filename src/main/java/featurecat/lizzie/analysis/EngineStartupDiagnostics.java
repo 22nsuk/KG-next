@@ -1,5 +1,6 @@
 package featurecat.lizzie.analysis;
 
+import featurecat.lizzie.analysis.remote.RemoteComputeConfig;
 import featurecat.lizzie.logging.EngineObservation;
 import featurecat.lizzie.util.KataGoRuntimeHelper.NvidiaRuntimeStatus;
 import java.nio.file.Path;
@@ -23,6 +24,20 @@ import org.json.JSONObject;
 
 /** Captures one user-facing startup failure without taking ownership of the engine process. */
 public final class EngineStartupDiagnostics implements AutoCloseable {
+  enum Transport {
+    OTHER, SSH, CUSTOM_WEBSOCKET;
+
+    static Transport forLaunch(String command, boolean ssh) {
+      if (ssh) return SSH;
+      return RemoteComputeConfig.isCustomWebSocketEngineCommand(command) ? CUSTOM_WEBSOCKET : OTHER;
+    }
+
+    EngineCommandVisibility sharedVisibility(EngineCommandVisibility launchVisibility) {
+      // A custom WebSocket can carry current rules read from a different, protected engine.
+      return this == OTHER ? launchVisibility : EngineCommandVisibility.HIDDEN;
+    }
+  }
+
   public record Policy(
       int pendingFailures, long deadlineMillis, int tailLines, int tailBytes, int diagnosticBytes) {
     public Policy {
@@ -109,7 +124,13 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
       boolean local,
       EngineCommandVisibility visibility,
       boolean ssh) {
-    return new Attempt(engineId, purpose, command, local, visibility, ssh);
+    return begin(engineId, purpose, command, local, visibility, ssh ? Transport.SSH : Transport.OTHER);
+  }
+
+  Attempt begin(
+      String engineId, String purpose, List<String> command, boolean local,
+      EngineCommandVisibility visibility, Transport transport) {
+    return new Attempt(engineId, purpose, command, local, visibility, transport);
   }
 
   public final class Attempt {
@@ -123,6 +144,7 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
     private final EngineCommandVisibility visibility;
 
     private final boolean ssh;
+    private final Transport transport;
     private final JSONObject launch = new JSONObject();
     private final JSONObject sources = new JSONObject();
     private final List<Finding> preflight = new ArrayList<>();
@@ -153,9 +175,10 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
         List<String> command,
         boolean local,
         EngineCommandVisibility visibility,
-        boolean ssh) {
+        Transport transport) {
       this.visibility = visibility;
-      this.ssh = ssh;
+      this.transport = transport;
+      this.ssh = transport == Transport.SSH;
       launch
           .put("engineId", limited(engineId, 128))
           .put("launchPurpose", limited(purpose, 128))
@@ -187,6 +210,10 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
       return ssh;
     }
 
+    boolean protectsRemoteOutput() {
+      return transport != Transport.OTHER;
+    }
+
     public synchronized EngineStartupDiagnostic snapshot() {
       return published;
     }
@@ -196,7 +223,7 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
         EngineStartupDiagnostic fallback) {
       return published != null
           ? published
-          : fallback.forAttempt(id, launch, policy.diagnosticBytes(), ssh);
+          : fallback.forAttempt(id, launch, policy.diagnosticBytes(), transport);
     }
 
     /**
@@ -362,8 +389,8 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
       if (ready) return true;
       if ("merged".equals(stream)) stdoutMerged = true;
       Tail target = "stderr".equals(stream) ? stderr : stdout;
-      if (ssh) {
-        // Raw SSH output is owned by the connection's bounded local display, never this record.
+      if (protectsRemoteOutput()) {
+        // Shared evidence records activity even when the remote stream may echo private input.
         if (line != null && target.lines.isEmpty()) target.add("observed");
       } else {
         target.add(line);
@@ -393,7 +420,7 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
      * bounded, so a limit can never leave the beginning of a hidden value behind.
      */
     public EngineStartupDiagnostic fail(String stage, Throwable error) {
-      return fail(stage, ssh ? "" : visibility.errorText(error));
+      return fail(stage, protectsRemoteOutput() ? "" : visibility.errorText(error));
     }
 
     /**
@@ -403,7 +430,7 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
     public synchronized EngineStartupDiagnostic fail(String stage, String error) {
       if (ready || finished || failedAt != null) return published;
       phase = ssh ? EngineStartupDiagnostic.sshPhase(stage) : limited(stage, 128);
-      originalError = ssh ? "" : limited(error, 16384);
+      originalError = protectsRemoteOutput() ? "" : limited(error, 16384);
       failedAt = Instant.now();
       beginOutputDrain();
       if ((process == null && !remoteStreamsAttached) || tailComplete()) {

@@ -410,8 +410,9 @@ public class AnalysisEngine {
     }
     boolean isLocal = !remoteCompute && !useJavaSSH;
     boolean sshDiagnostic = useJavaSSH || EngineThreadPolicy.isExternalSshCommand(engineCommand);
+    var diagnosticTransport = EngineStartupDiagnostics.Transport.forLaunch(engineCommand, sshDiagnostic);
     EngineCommandVisibility sharedVisibility =
-        sshDiagnostic ? EngineCommandVisibility.HIDDEN : EngineCommandVisibility.VISIBLE;
+        diagnosticTransport.sharedVisibility(EngineCommandVisibility.VISIBLE);
     if (isLocal && KataGoRuntimeHelper.isBenchmarkEngineSyncSuppressed()) {
       process = null;
       isLoaded = false;
@@ -441,7 +442,7 @@ public class AnalysisEngine {
                 commands,
                 isLocal,
                 EngineCommandVisibility.VISIBLE,
-                sshDiagnostic);
+                diagnosticTransport);
     if (remoteCompute) {
       this.useJavaSSH = false;
       process = null;
@@ -456,7 +457,7 @@ public class AnalysisEngine {
         isLoaded = true;
       } catch (IOException e) {
         if (startupDiagnosticAttempt != null) {
-          startupDiagnosticAttempt.fail("remote-connect", e.toString());
+          startupDiagnosticAttempt.fail("remote-connect", e);
         }
         showErrMsg(
             resourceBundle.getString("Leelaz.engineFailed")
@@ -915,11 +916,8 @@ public class AnalysisEngine {
     EngineStartupDiagnostics.Attempt attempt = resources.attempt;
     if (!isNormalEnd && attempt != null) {
       if (attempt.isSsh()) attempt.beginOutputDrain();
-      attempt.fail(
-          "startup-exit",
-          error != null
-              ? error.toString()
-              : resourceBundle.getString("Leelaz.engineEndUnormalHint"));
+      if (error != null) attempt.fail("startup-exit", error);
+      else attempt.fail("startup-exit", resourceBundle.getString("Leelaz.engineEndUnormalHint"));
     }
     // Claim EOF cleanup before publishing failure: callers can immediately normalQuit() again.
     resources.close(!isNormalEnd);
@@ -937,7 +935,7 @@ public class AnalysisEngine {
 
   private static void reportReaderFailure(
       EngineStartupDiagnostics.Attempt attempt, String stream, String reason, Throwable error) {
-    if (attempt != null && attempt.isSsh()) {
+    if (attempt != null && attempt.protectsRemoteOutput()) {
       EngineObservation.recordTransportFailure(attempt.engineId(), stream, reason, error);
     } else {
       error.printStackTrace();
@@ -956,7 +954,12 @@ public class AnalysisEngine {
 
   private EngineCommandVisibility sharedDiagnosticVisibility() {
     if (sharedForegroundEngine != null) return sharedForegroundEngine.connectedDiagnosticVisibility();
-    return usesSshDiagnostics() ? EngineCommandVisibility.HIDDEN : EngineCommandVisibility.VISIBLE;
+    if (startupDiagnosticAttempt != null) {
+      return startupDiagnosticAttempt.protectsRemoteOutput()
+          ? EngineCommandVisibility.HIDDEN : EngineCommandVisibility.VISIBLE;
+    }
+    return EngineStartupDiagnostics.Transport.forLaunch(engineCommand, usesSshDiagnostics())
+        .sharedVisibility(EngineCommandVisibility.VISIBLE);
   }
 
   private void reportResponseFailure(String stream, String reason, Throwable error) {

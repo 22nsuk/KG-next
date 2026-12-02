@@ -52,7 +52,11 @@ public final class EngineStartupDiagnostic {
         resolvedCommand = renderCommand(commands);
       }
     }
-    String resolvedDetail = ssh || detail == null ? "" : detail;
+    String launchCommand = command != null && !command.isBlank() ? command
+        : commands == null || commands.isEmpty() ? "" : commands.get(0);
+    boolean protectedTransport = EngineStartupDiagnostics.Transport.forLaunch(launchCommand, ssh)
+        != EngineStartupDiagnostics.Transport.OTHER;
+    String resolvedDetail = protectedTransport || detail == null ? "" : detail;
     boolean windows =
         System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
 
@@ -102,14 +106,16 @@ public final class EngineStartupDiagnostic {
     return new EngineStartupDiagnostic(value, DEFAULT_MAX_BYTES, ssh);
   }
 
-  EngineStartupDiagnostic forAttempt(String id, JSONObject launch, int maxBytes, boolean ssh) {
+  EngineStartupDiagnostic forAttempt(
+      String id, JSONObject launch, int maxBytes, EngineStartupDiagnostics.Transport transport) {
     JSONObject value = toJson();
     value
         .put("attemptId", id)
         .put("engineId", launch.getString("engineId"))
         .put("launchPurpose", launch.getString("launchPurpose"))
         .put("launch", launch);
-    return new EngineStartupDiagnostic(value, maxBytes, this.ssh || ssh);
+    if (transport == EngineStartupDiagnostics.Transport.CUSTOM_WEBSOCKET) value.put("originalError", "");
+    return new EngineStartupDiagnostic(value, maxBytes, ssh || transport == EngineStartupDiagnostics.Transport.SSH);
   }
 
   static String renderCommand(List<String> command) {

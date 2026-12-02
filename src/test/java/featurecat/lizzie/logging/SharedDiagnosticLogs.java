@@ -16,7 +16,7 @@ import org.json.JSONObject;
 public final class SharedDiagnosticLogs {
   private SharedDiagnosticLogs() {}
 
-  public static void assertAppAndBundle(
+  public static Path assertAppAndBundle(
       LoggingRuntime runtime, String requiredEvent, String... privateText) throws Exception {
     assertTrue(runtime.awaitIdle(10, TimeUnit.SECONDS), "log writer did not drain");
     var request =
@@ -39,5 +39,6 @@ public final class SharedDiagnosticLogs {
         for (String text : privateText) assertFalse(content.contains(text), entry.getName());
       }
     }
+    return zip;
   }
 }

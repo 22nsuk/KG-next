@@ -3595,12 +3595,17 @@ class AnalysisEngineRequestTest {
       var engine = TrackingAnalysisEngine.create();
       engine.useRemoteCompute = true;
       setField(AnalysisEngine.class, engine, "engineCommand", RemoteComputeConfig.COMMAND_CUSTOM_WS);
+      // Current rules are the last primary readback, including extensions supplied by SSH engines.
+      Lizzie.leelaz.useJavaSSH = true;
+      Lizzie.config.analysisUseCurrentRules = true;
+      Lizzie.config.currentKataGoRules = "= " + new JSONObject().put("upstream", "CurrentRulesB7");
       var nodes = wholeLine ? List.of(first, selected, child, history.getEnd()) : List.of(selected);
       assertEquals(nodes.size(), engine.startWholeGameRequest(nodes, 16, false));
       int written = 0;
       for (int i = 0; i < nodes.size(); i++) {
         written = exchangeAdapterCommands(engine, socket, written);
         var query = socket.sentQuery(i);
+        assertEquals("CurrentRulesB7", query.getJSONObject("rules").getString("upstream"));
         var node = nodes.get(i);
         if (node == selected) {
           assertEquals(Set.of(List.of("B", "A19"), List.of("W", "B18")),

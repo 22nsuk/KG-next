@@ -12,6 +12,7 @@ import featurecat.lizzie.Config;
 import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.ExtraMode;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.analysis.remote.RemoteComputeConfig;
 import featurecat.lizzie.gui.GtpConsolePane;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.logging.DiagnosticBundleExporter;
@@ -54,6 +55,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** Engine replies can become later commands when restoring parameters or foreground rules. */
 class ProtectedGtpCommandLogTest {
@@ -120,6 +122,20 @@ class ProtectedGtpCommandLogTest {
       Lizzie.gtpConsole = previousConsole;
       Lizzie.frame = previousFrame;
     }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void webSocketRulesAndEchoesStayOutOfGtpLogsAndBundle(boolean hiddenLaunch) throws Exception {
+    String command = RemoteComputeConfig.COMMAND_CUSTOM_WS;
+    RecordingOutput output = prepare(hiddenLaunch ? "encryption||" + Utils.doEncrypt2(command) : command,
+        false, false);
+    String rulesCommand = "kata-set-rules " + new JSONObject().put("extension", REPLY_CANARY);
+    engine.sendCommand(rulesCommand);
+    assertTrue(output.commands().contains(rulesCommand));
+    engine.processCommandResponseLineForTest("? " + ERROR_CANARY + REPLY_CANARY);
+    SharedDiagnosticLogs.assertAppAndBundle(
+        runtime, "gtp command=<hidden-command>", REPLY_CANARY, ERROR_CANARY);
   }
 
   @ParameterizedTest
@@ -357,8 +373,12 @@ class ProtectedGtpCommandLogTest {
   private RecordingOutput prepare(Mode mode, boolean failRestore) throws Exception {
     String command = mode == Mode.EXTERNAL_SSH ? "ssh user@example.invalid katago gtp" : "katago gtp";
     if (mode == Mode.HIDDEN_LOCAL) command = "encryption||" + Utils.doEncrypt2(command);
+    return prepare(command, mode == Mode.JAVA_SSH, failRestore);
+  }
+
+  private RecordingOutput prepare(String command, boolean javaSsh, boolean failRestore) throws Exception {
     engine = new Leelaz(command);
-    engine.useJavaSSH = mode == Mode.JAVA_SSH;
+    engine.useJavaSSH = javaSsh;
     engine.started = true;
     engine.isLoaded = true;
     engine.isKatago = true;

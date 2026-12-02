@@ -8,6 +8,27 @@ import org.junit.jupiter.api.Test;
 
 class EngineStartupDiagnosticsTest {
   @Test
+  void customWebSocketStartupSharesActivityWithoutReplayableEngineOutput() {
+    String command = featurecat.lizzie.analysis.remote.RemoteComputeConfig.COMMAND_CUSTOM_WS;
+    String canary = "ImportedRulesProviderB7";
+    try (var service = new EngineStartupDiagnostics(EngineStartupDiagnostics.Policy.production(), null)) {
+      var attempt = service.begin("eng-websocket", "ANALYSIS", List.of(command), false,
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.forLaunch(command, false));
+      assertFalse(EngineStartupDiagnostic.basic(List.of(command), command, canary).shareText().contains(canary));
+      var publicFallback = EngineStartupDiagnostic.basic(List.of("katago"), "katago", canary);
+      assertFalse(attempt.snapshotOrFallback(publicFallback).shareText().contains(canary));
+      attempt.output("stdout", "=7 " + canary);
+      attempt.output("stderr", "Remote error: " + canary);
+      var snapshot = attempt.fail("startup-exit", new java.io.IOException(canary));
+      assertEquals("observed", snapshot.toJson().getString("stdout").trim());
+      assertEquals("observed", snapshot.toJson().getString("stderr").trim());
+      assertFalse(snapshot.toJson().toString().contains(canary));
+      assertFalse(snapshot.shareText().contains(canary));
+      assertTrue(snapshot.toJson().getJSONObject("launch").getString("configuredCommand").contains(command));
+    }
+  }
+
+  @Test
   void basicFailureRetainsCredentialArgumentBoundaries() {
     for (String secret : List.of("CANARY space&suffix;end", "CANARY\"quote suffix", "CANARY\\path suffix")) {
       var command = List.of("plink", "-pw", secret, "remote-engine");

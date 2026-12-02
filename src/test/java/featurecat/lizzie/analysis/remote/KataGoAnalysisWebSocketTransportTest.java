@@ -11,6 +11,7 @@ import featurecat.lizzie.logging.DiagnosticModule;
 import featurecat.lizzie.logging.LoggingLimits;
 import featurecat.lizzie.logging.LoggingRuntime;
 import featurecat.lizzie.logging.LoggingSettings;
+import featurecat.lizzie.logging.SharedDiagnosticLogs;
 import featurecat.lizzie.logging.TraceScope;
 import featurecat.lizzie.logging.WorkDirectoryResolution;
 import java.io.BufferedReader;
@@ -49,6 +50,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.zip.ZipFile;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
 import org.json.JSONArray;
@@ -95,47 +97,51 @@ public class KataGoAnalysisWebSocketTransportTest {
   }
 
   @Test
-  void analysisPayloadIsTracedOnlyDuringNetworkFullTrace(@TempDir Path tempDir) throws Exception {
+  void analysisFramesExposeOnlyMetadataInFullTraceAndExport(@TempDir Path tempDir) throws Exception {
     LoggingRuntime.current().ifPresent(LoggingRuntime::shutdown);
     LoggingRuntime runtime =
         LoggingRuntime.initialize(
             new WorkDirectoryResolution(tempDir, List.of()),
             new LoggingLimits(64, 32, 32, 32, 7, 1_000_000, 256_000));
     try {
-      runtime.applySettings(
-          LoggingSettings.defaults()
-              .withDiagnosticsEnabled(true)
-              .withDiagnosticModules(EnumSet.of(DiagnosticModule.NETWORK_REMOTE)));
+      runtime.applySettings(LoggingSettings.defaults().withDiagnosticsEnabled(true)
+          .withDiagnosticModules(EnumSet.of(DiagnosticModule.NETWORK_REMOTE)));
       try (TransportHarness harness = TransportHarness.open()) {
         writeGtp(harness.transport, "7 kata-analyze B 10");
-        runtime.shutdown();
         assertFalse(Files.exists(tempDir.resolve("logs/network-trace.log")));
       }
-    } finally {
-      LoggingRuntime.current().ifPresent(LoggingRuntime::shutdown);
-    }
-
-    runtime =
-        LoggingRuntime.initialize(
-            new WorkDirectoryResolution(tempDir, List.of()),
-            new LoggingLimits(64, 32, 32, 32, 7, 1_000_000, 256_000));
-    try {
-      runtime.applySettings(
-          LoggingSettings.defaults()
-              .withDiagnosticsEnabled(true)
-              .withDiagnosticModules(EnumSet.of(DiagnosticModule.NETWORK_REMOTE)));
-      runtime.startFullTrace(EnumSet.of(TraceScope.NETWORK_WEBSOCKET));
+      var scopes = EnumSet.of(TraceScope.NETWORK_WEBSOCKET);
+      runtime.startFullTrace(scopes);
       try (TransportHarness harness = TransportHarness.open()) {
+        String rule = "RemoteRulesExtensionA7";
+        String reply = "UnclassifiedServerEchoB2";
+        var rules = new JSONObject().put("extra", rule);
+        assertEquals("=6\n\n", sendGtp(harness.transport, "6 kata-set-rules " + rules));
         writeGtp(harness.transport, "7 kata-analyze B 10");
         JSONObject query = harness.webSocket.sentJson(0);
-        runtime.shutdown();
-        String app = Files.readString(tempDir.resolve("logs/app.log"), StandardCharsets.UTF_8);
-        String trace =
-            Files.readString(tempDir.resolve("logs/network-trace.log"), StandardCharsets.UTF_8);
-        assertFalse(app.contains("network raw"), app);
-        assertTrue(trace.contains("network raw direction=send payload="), trace);
-        assertTrue(trace.contains(query.getString("id")), trace);
-        assertTrue(trace.contains("Full Trace session started"), trace);
+        assertEquals(rule, query.getJSONObject("rules").getString("extra"));
+        writeGtp(harness.transport, "8 stop");
+        assertEquals(query.getString("id"), harness.webSocket.sentJson(1).getString("terminateId"));
+        harness.webSocket.emit(new JSONObject().put("id", query.getString("id"))
+            .put("warning", reply + rule));
+        assertTrue(readAvailable(harness.transport.stderr()).contains(reply + rule));
+        Path zip = SharedDiagnosticLogs.assertAppAndBundle(runtime, "network event=http method=WS", rule, reply);
+        String trace = Files.readString(tempDir.resolve("logs/network-trace.log"));
+        String send = "websocket frame direction=send characters=";
+        String recv = "websocket frame direction=recv characters=";
+        assertTrue(trace.contains(send + harness.webSocket.sentTexts.get(0).length()), trace);
+        assertTrue(trace.contains(send + harness.webSocket.sentTexts.get(1).length()), trace);
+        assertTrue(trace.contains(recv), trace);
+        assertFalse(trace.contains(rule), trace);
+        assertFalse(trace.contains(reply), trace);
+        try (var archive = new ZipFile(zip.toFile())) {
+          var entry = archive.getEntry("logs/lizzie/network-trace.log");
+          assertNotNull(entry);
+          try (var input = archive.getInputStream(entry)) {
+            String content = new String(input.readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(content.contains(send) && content.contains(recv), content);
+          }
+        }
       }
     } finally {
       LoggingRuntime.current().ifPresent(LoggingRuntime::shutdown);
