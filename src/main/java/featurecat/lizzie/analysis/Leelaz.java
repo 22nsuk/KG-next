@@ -6034,7 +6034,7 @@ public class Leelaz {
         trial ? "trial" : "mainline",
         dd.moveNumber,
         dd.blackToPlay,
-        top.coordinate,
+        TrialDiag.boardMove(top.coordinate),
         top.winrate,
         top.scoreMean,
         totalPlayouts);
@@ -8044,21 +8044,6 @@ public class Leelaz {
       }
       return;
     }
-    if (TrialDiag.ENABLED && line.startsWith("info")) {
-      // 只在试下激活时打 KataGo 原始 info 行第一段，限频
-      if (Lizzie.engineFollowController != null && Lizzie.engineFollowController.isTrialActive()) {
-        long now = System.currentTimeMillis();
-        if (now - lastRawInfoLogMs > 500) {
-          lastRawInfoLogMs = now;
-          int end = line.indexOf(" pv ");
-          String head =
-              end < 0
-                  ? line.substring(0, Math.min(line.length(), 200))
-                  : line.substring(0, Math.min(end, 200));
-          System.out.println("[trial-raw-info] " + head);
-        }
-      }
-    }
     boolean handledInfoLine = false;
     boolean notifyAutoPKAfterInfo = false;
     boolean notifyAutoPlayAfterInfo = false;
@@ -8088,8 +8073,18 @@ public class Leelaz {
     long startupPrimaryGenerationAtParse =
         captureStartupPrimaryGeneration(sourceEngineIncarnation);
     if (line.startsWith("info")) {
-        EngineObservation.traceRawStream(loggingEngineId, null,
-            sharedDiagnosticVisibility(sourceEngineIncarnation).engineOutput(line));
+        String sharedLine = sharedDiagnosticVisibility(sourceEngineIncarnation).engineOutput(line);
+        EngineObservation.traceRawStream(loggingEngineId, null, sharedLine);
+        if (TrialDiag.ENABLED && Lizzie.engineFollowController != null
+            && Lizzie.engineFollowController.isTrialActive()) {
+          long now = System.currentTimeMillis();
+          if (now - lastRawInfoLogMs > 500) {
+            lastRawInfoLogMs = now;
+            int pv = sharedLine.indexOf(" pv ");
+            int end = Math.min(pv < 0 ? sharedLine.length() : pv, 200);
+            System.out.println("[trial-raw-info] " + sharedLine.substring(0, end));
+          }
+        }
         boolean upToDate = isAnalysisResponseUpToDateSnapshot(analysisOutputRouteAtParse);
         afterAnalysisInfoAdmissionSnapshotCapturedForTest();
         treatCurrentInfoAsPrimary = this == primaryAtParse && primaryGenerationAtParse >= 0L;
@@ -9484,10 +9479,11 @@ public class Leelaz {
           continue;
         }
         try {
-          if (TrialDiag.ENABLED && line != null && !line.isEmpty()) {
-            System.out.println("[katago-stderr] " + line);
+          String sharedLine = binding.diagnosticVisibility.engineOutput(line);
+          if (TrialDiag.ENABLED && !sharedLine.isEmpty()) {
+            System.out.println("[katago-stderr] " + sharedLine);
           }
-          rememberRecentLine(recentStderrLines, binding.diagnosticVisibility.engineOutput(line));
+          rememberRecentLine(recentStderrLines, sharedLine);
           try {
             parseLineForError(line, binding);
           } catch (Exception e) {

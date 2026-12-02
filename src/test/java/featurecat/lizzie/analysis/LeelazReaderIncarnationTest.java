@@ -60,6 +60,65 @@ class LeelazReaderIncarnationTest {
     LoggingRuntime.current().ifPresent(LoggingRuntime::shutdown);
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"visible", "hidden", "java-ssh", "external-ssh"})
+  void trialConsoleUsesTheReadingConnectionsVisibility(String mode) throws Exception {
+    // TrialDiag caches its launch flag; each case needs a fresh JVM.
+    Path console = loggingDirectory.resolve("console.log");
+    Process child = new ProcessBuilder(
+        ProcessHandle.current().info().command().orElseThrow(), "-Dlizzie.trial.diag=true",
+        "-cp", System.getProperty("java.class.path"), TrialReader.class.getName(), mode)
+        .redirectErrorStream(true).redirectOutput(console.toFile()).start();
+    try {
+      assertTrue(child.waitFor(20, TimeUnit.SECONDS), "trial diagnostic child timed out");
+      String text = Files.readString(console);
+      assertEquals(0, child.exitValue(), text);
+      boolean hidden = !mode.equals("visible");
+      assertTrue(text.contains("[katago-stderr] " + (hidden ? "<hidden-command>" : "PrivateStderrQ8")), text);
+      assertTrue(text.contains("[trial-raw-info] " + (hidden ? "<hidden-command>" : "info move D4")), text);
+      assertTrue(text.contains(hidden ? "topMove=(unknown)" : "topMove=D4"), text);
+      if (hidden) {
+        assertFalse(text.contains("PrivateStderrQ8"), text);
+        assertFalse(text.contains("PrivateInfoJ6"), text);
+      }
+    } finally {
+      if (child.isAlive()) {
+        assertTrue(child.destroyForcibly().waitFor(5, TimeUnit.SECONDS));
+      }
+    }
+  }
+
+  public static final class TrialReader {
+    public static void main(String[] args) throws Exception {
+      try (GlobalState ignored = GlobalState.install()) {
+        String command = switch (args[0]) {
+          case "hidden" -> "encryption||" + featurecat.lizzie.util.Utils.doEncrypt2("katago gtp");
+          case "external-ssh" -> "ssh example.invalid katago gtp";
+          default -> "katago gtp";
+        };
+        Leelaz engine = new Leelaz(command);
+        engine.useJavaSSH = args[0].equals("java-ssh");
+        initializeStreams(engine, bytes(""), bytes("PrivateStderrQ8\n"));
+        engine.useJavaSSH = engine.isSSH = false; // The source reader still belongs to the SSH connection.
+        Lizzie.leelaz = engine;
+        Lizzie.frame = allocate(SilentFrame.class);
+        Lizzie.board = new Board();
+        LizzieFrame.toolbar = allocate(BottomToolbar.class);
+        engine.started = engine.isLoaded = true;
+        engine.isKatago = true;
+        engine.sendOrdinaryAnalysisCommandForTest("kata-analyze 1");
+        Lizzie.engineFollowController = new EngineFollowController(null) {
+          @Override public boolean isTrialActive() { return true; }
+        };
+        Method readError = Leelaz.class.getDeclaredMethod("readError");
+        readError.setAccessible(true);
+        readError.invoke(engine);
+        String move = args[0].equals("visible") ? "D4" : "PrivateInfoJ6";
+        engine.parseAnalysisLineForTest("info move " + move + " visits 42 winrate 0.5 pv D4");
+      }
+    }
+  }
+
   @Test
   void startupProgressIsSharedAndRetiredStderrCannotExtendAReplacement() throws Exception {
     try (GlobalState ignored = GlobalState.install()) {
@@ -938,6 +997,9 @@ class LeelazReaderIncarnationTest {
 
   private static final class SilentFrame extends LizzieFrame {
     private SilentFrame() {}
+
+    @Override
+    public void requestAnalysisRefresh() {}
 
     @Override
     public boolean isDisplayable() {

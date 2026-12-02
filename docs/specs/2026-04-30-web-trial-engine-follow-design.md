@@ -258,6 +258,9 @@ SGF 后，会按 SGF 默认值重置进程内 komi（与 lizzie 启动后 GTP `k
 - `[trial-raw-info]`：KataGo 原始 info 行前缀（`Leelaz.parseLine`）
 - `[katago-cmd]` / `[katago-stderr]`：发给/来自 KataGo 的所有命令与 stderr（`Leelaz.sendCommand` / `Leelaz.readError`）
 
+隐藏命令及 SSH 连接的命令、stderr 和原始 info 行均以 `<hidden-command>` 记录。
+试下诊断中的引擎首选只显示棋盘坐标、pass 或 resign，无法解析的内容显示为 `(unknown)`。
+
 ## 与现有契约的关系
 
 ### `SNAPSHOT_NODE_KIND.md`

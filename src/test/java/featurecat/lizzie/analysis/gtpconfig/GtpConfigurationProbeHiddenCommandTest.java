@@ -27,6 +27,7 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
+import org.json.JSONObject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -195,6 +196,24 @@ class GtpConfigurationProbeHiddenCommandTest {
     assertEquals("Invalid GTP configuration schema: <hidden-command>", malformed.getMessage());
     assertNull(malformed.getCause());
     assertTrue(visible.getMessage().contains("PrivateVault-31"), visible.getMessage());
+  }
+
+  @Test
+  void staleSchemaFieldFollowsProbeVisibilityOnApply() throws Exception {
+    String key = "PrivateEngineField31";
+    JSONObject initial = GtpConfigurationSchemaTest.schemaPayload();
+    initial.getJSONArray("fields").put(GtpConfigurationSchemaTest.field(key, "integer", 3));
+    for (EngineCommandVisibility visibility : EngineCommandVisibility.values()) {
+      var first = new GtpConfigurationProbe(scripted(visibility, true, initial.toString()));
+      var field = first.inspect("ignored").schema().field(key);
+      JSONObject profile = new JSONObject().put(field.name(), field.defaultValue());
+      var reopened = new GtpConfigurationProbe(scripted(
+          visibility, true, GtpConfigurationSchemaTest.schemaPayload().toString()));
+      IOException error = assertThrows(IOException.class, () -> reopened.applyProfile("ignored", profile));
+      assertEquals("Invalid engine configuration value: "
+          + (visibility.isHidden() ? "<hidden-command>" : key), error.getMessage());
+      assertNull(error.getCause());
+    }
   }
 
   private String missingEngineCommand() throws IOException {

@@ -47,6 +47,11 @@ public class ContributeEngine {
       java.util.regex.Pattern.compile(
           "(?:\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}[^ ]*: )?Starting game \\d+.*");
 
+  // KataGo ends rating records at the path and appends a status to training records.
+  private static final java.util.regex.Pattern FINISHED_GAME_SGF =
+      java.util.regex.Pattern.compile(
+          "\\bFinished game \\d+ .*?\\bsgf (.+?\\.sgf)(?= and training data | since it's an empty game|$)");
+
   private ArrayList<ContributeGameInfo> contributeGames;
   private ArrayList<ContributeUnParseGameInfo> unParseGameInfos;
   public int watchingGameIndex = -1;
@@ -111,6 +116,7 @@ public class ContributeEngine {
   private static final class Launch {
     final EngineStartupDiagnostics.Attempt diagnostic;
     final LocalEngineFailureOutput localFailureOutput;
+    final File workingDirectory;
     Process process;
     ContributeSSHController ssh;
     BufferedReader stdout;
@@ -125,10 +131,16 @@ public class ContributeEngine {
     Failure failure = Failure.OTHER;
     String error = "";
 
-    Launch(EngineStartupDiagnostics.Attempt diagnostic) {
+    Launch(EngineStartupDiagnostics.Attempt diagnostic, File workingDirectory) {
+      this.workingDirectory = workingDirectory;
       this.diagnostic = diagnostic;
       localFailureOutput =
           diagnostic.isSsh() ? new LocalEngineFailureOutput(EngineCommandVisibility.VISIBLE) : null;
+    }
+
+    File resultFile(String reportedPath) {
+      File file = new File(reportedPath);
+      return file.isAbsolute() ? file : new File(workingDirectory, reportedPath);
     }
 
     boolean permanent() {
@@ -145,7 +157,6 @@ public class ContributeEngine {
   private boolean useKeyGen;
   private String keyGenPath;
   public boolean javaSSHClosed;
-  private String courseFile = "";
   private String timeStamp;
   private final boolean pureCommand =
       Lizzie.config.contributeUseCommand && Lizzie.config.contributeUsePureCommand;
@@ -168,13 +179,6 @@ public class ContributeEngine {
       }
     } else {
       engineCommand = Lizzie.config.contributeEnginePath + " contribute";
-      try {
-        File file = new File("");
-        courseFile = file.getCanonicalPath();
-      } catch (IOException e) {
-        // TODO Auto-generated catch block
-        e.printStackTrace();
-      }
       boolean useConfigFile = Lizzie.config.contributeConfigPath.trim().length() > 0;
       if (useConfigFile) engineCommand += " -config " + Lizzie.config.contributeConfigPath;
       engineCommand += " -override-config ";
@@ -238,7 +242,7 @@ public class ContributeEngine {
             .begin(
                 engineId, "CONTRIBUTE", commands, !useJavaSSH, EngineCommandVisibility.VISIBLE, ssh);
     this.currentAttempt = attempt;
-    Launch launch = new Launch(attempt);
+    Launch launch = new Launch(attempt, launchSpec.getWorkingDirectory());
     active = launch;
     if (this.useJavaSSH) {
       this.javaSSH = new ContributeSSHController(this, this.ip, this.port);
@@ -577,38 +581,27 @@ public class ContributeEngine {
       }
     }
     Lizzie.frame.addContributeLine(sanitizer.sanitize(line), true);
-    if (line.contains("Finis")) {
-      // 2021-11-02 09:21:45+0800: Finished game 8 (training), uploaded sgf
-      // katago_contribute/kata1/sgfs/kata1-b40c256-s10312780288-d2513725330/155A1E55A4145135.sgf
-      // and training data
-      // katago_contribute/kata1/tdata/kata1-b40c256-s10312780288-d2513725330/273F621AC4CF6ACF.npz
-      // (8 rows)
-      String params[] = line.split(" ");
-      String sgfPath = "";
-      for (int i = 0; i < params.length - 1; i++) {
-        if (params[i].equals("sgf")) sgfPath = params[i + 1];
-      }
-      // katago_contribute/kata1/sgfs/kata1-b40c256-s10312780288-d2513725330/155A1E55A4145135.sgf
-      if (sgfPath.length() > 0) {
-        String gameId =
-            sgfPath.substring(getLastIndexOfFileSep(sgfPath) + 1, sgfPath.lastIndexOf("."));
-        if (contributeGames != null) {
-          for (ContributeGameInfo game : contributeGames) {
-            if (game.gameId.equals(gameId)) {
-              game.complete = true;
-              if (game == currentWatchGame) maybePlayLastMove(game);
-              if (!useJavaSSH) {
-                game.gameResult =
-                    SGFParser.getResult(
-                        courseFile + File.separator + sgfPath,
-                        failure -> logReadFailure(
-                            launch.diagnostic.isSsh(), "Could not read contribution result", failure));
-                if (game == currentWatchGame) setReultToView(game.gameResult);
-              }
+    var finished = FINISHED_GAME_SGF.matcher(line);
+    if (finished.find()) {
+      String sgfPath = finished.group(1);
+      String gameId =
+          sgfPath.substring(getLastIndexOfFileSep(sgfPath) + 1, sgfPath.lastIndexOf("."));
+      if (contributeGames != null) {
+        for (ContributeGameInfo game : contributeGames) {
+          if (game.gameId.equals(gameId)) {
+            game.complete = true;
+            if (game == currentWatchGame) maybePlayLastMove(game);
+            if (!useJavaSSH) {
+              game.gameResult =
+                  SGFParser.getResult(
+                      launch.resultFile(sgfPath).getPath(),
+                      failure -> logReadFailure(
+                          launch.diagnostic.isSsh(), "Could not read contribution result", failure));
+              if (game == currentWatchGame) setReultToView(game.gameResult);
             }
           }
-          setViewGames();
         }
+        setViewGames();
       }
     }
     Runnable tipNotification = timely ? parseTips(line, launch) : null;

@@ -122,7 +122,8 @@ public final class GtpConfigurationProbe {
           GtpConfigurationSchema.Field field = schema.field(key);
           if (field == null || !field.accepts(profile.opt(key))) {
             noteProbeFailed(session, "schema");
-            throw new IOException("Invalid engine configuration value: " + key);
+            throw new IOException(
+                "Invalid engine configuration value: " + session.visibility().engineOutput(key));
           }
         }
         Response setResponse = session.request(ZENGTP_SET_COMMAND + " " + profile.toString());

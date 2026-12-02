@@ -688,13 +688,14 @@ public class ContributeStartupDesktopTest {
     String privateFilename = "OpaqueResultFile3P";
     // Run protected sources first so ordinary local diagnostics cannot pollute their bundle.
     for (boolean ssh : List.of(true, false)) {
-      for (boolean readFailure : List.of(true, false)) {
+      for (boolean readFailure : List.of(false, true)) {
         Path run = Files.createTempDirectory(work, "result-read-");
-        Path sgf = run.resolve(privateFilename + ".sgf");
+        Path sgf = Files.createDirectory(run.resolve("training games")).resolve(privateFilename + ".sgf");
         if (readFailure) Files.createDirectory(sgf);
         else Files.writeString(sgf, "(;SZ[19]RE[B+R])");
         String player = ssh ? "OpaqueSshPlayer6V" : "PublicLocalPlayer";
-        String command = resultReadCommand(run, ssh, privateFilename, player, readFailure);
+        String command = resultReadCommand(run, ssh, privateFilename, player, readFailure,
+            readFailure ? sgf : run.relativize(sgf));
         SwingUtilities.invokeAndWait(() -> {
           Lizzie.frame.closeContributeEngine();
           Lizzie.config.contributeUseCommand = true;
@@ -703,13 +704,6 @@ public class ContributeStartupDesktopTest {
           Lizzie.config.contributePassword = "fixture-password";
           Lizzie.config.contributeCommand = command;
           Lizzie.frame.startContributeEngine();
-          try {
-            var base = featurecat.lizzie.analysis.ContributeEngine.class.getDeclaredField("courseFile");
-            base.setAccessible(true);
-            base.set(Lizzie.frame.contributeEngine, run.toString());
-          } catch (ReflectiveOperationException failure) {
-            throw new AssertionError(failure);
-          }
         });
         var engine = Lizzie.frame.contributeEngine;
         await(() -> !Lizzie.frame.isContributing);
@@ -727,7 +721,7 @@ public class ContributeStartupDesktopTest {
           assertEquals(player, firstMove.engineName);
           assertNull(failureWindow(), "a result-file error must not become a startup failure");
         });
-        if (ssh && !readFailure) verifyMissingContributionFile(work, engine, privateFilename, player);
+        if (!readFailure) verifyMissingContributionFile(work, engine, privateFilename, player);
         var request = new featurecat.lizzie.logging.DiagnosticBundleRequest(
             runtime, scopes, new JSONObject(), null, "test");
         Path zip = new featurecat.lizzie.logging.DiagnosticBundleExporter(run.resolve("exports"))
@@ -801,7 +795,9 @@ public class ContributeStartupDesktopTest {
         return name.contains(gameId) && name.contains(player) && name.endsWith(".sgf");
       }).findFirst().orElseThrow();
     }
-    assertTrue(Files.readString(saved).contains("PB[" + player + "]"));
+    String savedSgf = Files.readString(saved);
+    assertTrue(savedSgf.contains("PB[" + player + "]"));
+    assertTrue(savedSgf.contains("RE[B+R]"), savedSgf);
     SwingUtilities.invokeAndWait(() -> Lizzie.frame.closeContributeEngine());
     Files.delete(saved);
     assertFalse(Lizzie.frame.openFileAsync(saved.toFile(), true, false).get(5, TimeUnit.SECONDS));
@@ -860,7 +856,7 @@ public class ContributeStartupDesktopTest {
   }
 
   private static String resultReadCommand(
-      Path run, boolean ssh, String gameId, String player, boolean malformed)
+      Path run, boolean ssh, String gameId, String player, boolean malformed, Path reportedSgf)
       throws IOException {
     JSONObject candidate = new JSONObject()
         .put("order", 0).put("move", "Q16").put("visits", 24).put("winrate", 0.5)
@@ -871,10 +867,10 @@ public class ContributeStartupDesktopTest {
         .put("ownership", new org.json.JSONArray(malformed
             ? List.of(0.25, INVALID_OWNERSHIP) : java.util.Collections.nCopies(19 * 19, 0.25)));
     if (malformed) game.getJSONObject("rules").put("suicide", INVALID_RULE);
-    Path transcript = Files.write(run.resolve("engine-output.txt"), List.of(
+    Files.write(run.resolve("engine-output.txt"), List.of(
         game.toString(),
-        "2026-12-02 00:00:00+0000: Finished game 7 (training), uploaded sgf "
-            + gameId + ".sgf and training data fixture.npz",
+        "2026-12-02 00:00:00+0000: Finished game 7 " + (ssh ? "(training)" : "(rating)")
+            + ", uploaded sgf " + reportedSgf + (ssh ? " and training data fixture.npz" : ""),
         "All cleaned up, quitting"));
     // The executable name selects the real disclosure policy. Its only job is to replay stdout.
     String name = ssh ? "ssh" : "local-engine";
@@ -884,9 +880,9 @@ public class ContributeStartupDesktopTest {
       return quote(launcher.toString()) + " /d /c type engine-output.txt";
     }
     // A multicall cat selects its operation from argv[0], so invoke it under its own name.
-    Path launcher = Files.writeString(run.resolve(name), "#!/bin/sh\nexec /bin/cat \"$1\"\n");
+    Path launcher = Files.writeString(run.resolve(name), "#!/bin/sh\nexec /bin/cat engine-output.txt\n");
     assertTrue(launcher.toFile().setExecutable(true));
-    return quote(launcher.toString()) + " " + quote(transcript.toString());
+    return quote(launcher.toString());
   }
 
   private static String command(Path run, String mode) {
