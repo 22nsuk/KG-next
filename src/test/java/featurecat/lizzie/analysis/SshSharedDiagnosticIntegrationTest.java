@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
@@ -309,18 +310,26 @@ class SshSharedDiagnosticIntegrationTest {
     Method loaded = Leelaz.class.getDeclaredMethod("markEngineLoaded");
     loaded.setAccessible(true);
     loaded.invoke(engine);
-    assertFalse(attempt().collectingOutput());
+    EngineStartupDiagnostics.Attempt attempt = attempt();
+    assertFalse(attempt.collectingOutput());
 
-    connection.stderr.line(STDERR);
+    connection.stderr.line(STDERR + " before EOF");
     await(() -> observedOutputContains("recentStderrLines", EngineCommandVisibility.HIDDEN_VALUE));
-    connection.finish();
+    connection.stdout.end();
+    await(() -> attempt.collectingOutput() || !engine.isStarted());
+    connection.stderr.line("first late line");
+    connection.stderr.line(STDERR + " after EOF");
+    connection.stderr.end();
     awaitReaderTermination(connection);
-    SwingUtilities.invokeAndWait(() -> {});
+    assertTrue(engine.terminalDiagnosticPresented.await(5, TimeUnit.SECONDS));
     EngineFailedMessage dialog =
         (EngineFailedMessage) field(Leelaz.class, engine, "engineFailedMessage");
     assertNotNull(dialog, "unexpected EOF must present the runtime failure window");
     dialogs.add(dialog);
-    assertTrue(dialogText(dialog).contains(STDERR));
+    String local = dialogText(dialog);
+    assertTrue(local.contains(STDERR + " before EOF"));
+    assertTrue(local.contains(STDERR + " after EOF"));
+    assertNull(attempt.snapshot());
     EngineStartupDiagnostic shared = displayedDiagnostic(dialog);
     assertNoFragment(shared.shareText(), PRIVATE_TEXT);
     awaitLogs();
@@ -634,10 +643,18 @@ class SshSharedDiagnosticIntegrationTest {
 
   private static final class TestEngine extends Leelaz {
     private final ArrayDeque<Connection> pending;
+    private final CountDownLatch terminalDiagnosticPresented = new CountDownLatch(1);
 
     TestEngine(String command, List<Connection> connections) throws IOException {
       super(command);
       pending = new ArrayDeque<>(connections);
+    }
+
+    @Override
+    void tryToDignosticForTerminalReader(
+        String message, boolean primaryEngine, long primaryGeneration, Object incarnation) {
+      super.tryToDignosticForTerminalReader(message, primaryEngine, primaryGeneration, incarnation);
+      terminalDiagnosticPresented.countDown();
     }
 
     @Override

@@ -49,6 +49,8 @@ import javax.swing.SwingUtilities;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class LeelazReaderIncarnationTest {
   @TempDir Path loggingDirectory;
@@ -309,8 +311,9 @@ class LeelazReaderIncarnationTest {
     }
   }
 
-  @Test
-  void externalSshNaturalExitDuringTerminalDrainKeepsItsStatus() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void externalSshRetainsLateStderrDuringStartupAndRuntime(boolean ready) throws Exception {
     try (GlobalState ignored = GlobalState.install()) {
       Leelaz engine = new Leelaz("plink host katago gtp");
       assertTrue(engine.isSSH);
@@ -325,11 +328,18 @@ class LeelazReaderIncarnationTest {
         }
         @Override public boolean isAlive() { return !exited.get(); }
       };
-      var stderr = new BlockingInputStream("private remote message\n");
+      var stderr = new BlockingInputStream("first late line\nprivate remote message\n");
       setField(engine, "process", process);
       setField(engine, "startupDiagnosticAttempt", attempt);
       initializeStreams(engine, bytes(""), stderr);
+      if (ready) {
+        Method loaded = Leelaz.class.getDeclaredMethod("markEngineLoaded");
+        loaded.setAccessible(true);
+        loaded.invoke(engine);
+      }
       Object binding = engine.currentEngineIncarnation();
+      Field localOutput = binding.getClass().getDeclaredField("localFailureOutput");
+      localOutput.setAccessible(true);
       Field shutdown = binding.getClass().getDeclaredField("readerShutdownRequested");
       shutdown.setAccessible(true);
       engine.started = true;
@@ -354,6 +364,12 @@ class LeelazReaderIncarnationTest {
       }
       assertNull(stderrFailure.get());
       assertNull(stdoutFailure.get());
+      String localText = ((LocalEngineFailureOutput) localOutput.get(binding)).appendTo("");
+      assertTrue(localText.contains("private remote message"), localText);
+      if (ready) {
+        assertNull(attempt.snapshot(), "runtime failure must not publish a startup failure");
+        return;
+      }
       var record = attempt.snapshot().toJson();
       assertEquals(23, record.optInt("exitCode", -1), record.toString());
       assertEquals("natural", record.getString("exitObservation"));

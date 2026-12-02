@@ -88,14 +88,23 @@ class AnalysisEngineSshDiagnosticsTest {
     }
   }
 
-  @Test
-  void readyAnalysisEngineKeepsRuntimeStderrOnlyInItsLocalWindow() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void readyAnalysisEngineKeepsRuntimeStderrOnlyInItsLocalWindow(boolean stderrEnds)
+      throws Exception {
     try (var session = new RemoteSession()) {
       session.attempt.ready();
-      session.stderr.writeLine(SECRET);
-      session.stderr.close();
-      await(() -> session.stderrReader().isTerminated());
       session.stdout.close();
+      // The stdout reader has claimed cleanup before this connection emits its final error.
+      session.awaitOutputDrain();
+      session.stderr.writeLine(SECRET);
+      await(() -> session.localText().contains(SECRET));
+      if (stderrEnds) {
+        session.stderr.close();
+      } else {
+        session.now.set(TimeUnit.MILLISECONDS.toNanos(
+            EngineStartupDiagnostics.Policy.production().deadlineMillis()));
+      }
       session.assertStopped();
       assertTrue(session.localText().contains(SECRET));
       assertNull(session.attempt.snapshot());
@@ -103,9 +112,11 @@ class AnalysisEngineSshDiagnosticsTest {
     }
   }
 
-  @Test
-  void normalSshShutdownCancelsBeforeEofWithoutInventingAFailure() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void normalSshShutdownCancelsBeforeEofWithoutInventingAFailure(boolean ready) throws Exception {
     try (var session = new RemoteSession()) {
+      if (ready) session.attempt.ready();
       session.engine.shutdown();
       session.assertStopped();
       assertFalse(session.attempt.collectingOutput());
@@ -267,13 +278,19 @@ class AnalysisEngineSshDiagnosticsTest {
 
     private void awaitCollectingTail() throws Exception {
       await(() -> attempt.snapshot() != null);
+      awaitOutputDrain();
+      assertEquals("collecting", attempt.snapshot().toJson().getString("collectionState"));
+    }
+
+    private void awaitOutputDrain() throws Exception {
       // The cleanup owner must actually wait, so this fails if it closes SSH immediately at EOF.
       await(
           () -> {
             Thread cleanup = (Thread) get(resources, "cleanup");
-            return cleanup != null && cleanup.getState() == Thread.State.TIMED_WAITING;
+            return backendClosed.getCount() == 0
+                || (cleanup != null && cleanup.getState() == Thread.State.TIMED_WAITING);
           });
-      assertEquals("collecting", attempt.snapshot().toJson().getString("collectionState"));
+      assertEquals(1, backendClosed.getCount(), "Backend closed before the final stderr");
     }
 
     private ExecutorService stderrReader() throws Exception {

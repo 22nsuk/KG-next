@@ -11,6 +11,7 @@ import featurecat.lizzie.analysis.ssh.SshKnownHosts;
 import featurecat.lizzie.analysis.ssh.SshTarget;
 import featurecat.lizzie.analysis.ssh.TestSshServer;
 import featurecat.lizzie.util.Utils;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -49,6 +50,19 @@ class SshEngineControllerTest {
       controller.close();
       controller.close();
     }
+  }
+
+  @Test
+  void invalidPrivateKeyPathReportsLoginFailureWithoutDisclosingTheFileName() {
+    RecordingController controller = new RecordingController(22);
+    String privateName = "PrivateKeyIdentifier42";
+    File invalid = new File(privateName + (File.separatorChar == '\\' ? ":key" : "\u0000key"));
+
+    assertFalse(controller.loginByFileKey("katago gtp", "player", invalid));
+    assertFalse(controller.authenticationRejected);
+    assertTrue(controller.failure.contains("key"));
+    assertFalse(controller.failure.contains(privateName));
+    assertThrows(IllegalStateException.class, controller::getStdin);
   }
 
   @Test

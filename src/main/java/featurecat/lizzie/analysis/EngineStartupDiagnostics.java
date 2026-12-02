@@ -323,10 +323,13 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
     }
 
     public synchronized boolean collectingOutput() {
-      return !ready && !finished && !expireOutputIfDue();
+      // A ready SSH engine can still have local stderr in flight after its stdout closes.
+      return !finished
+          && (!ready || (ssh && drainingOutput && !stderrEnded))
+          && !expireOutputIfDue();
     }
 
-    /** A contribution launch starts draining before it knows whether the exit was a failure. */
+    /** Starts this launch's single output deadline, independently of startup failure publication. */
     synchronized void beginOutputDrain() {
       if (!drainingOutput) {
         deadlineNanos =
@@ -340,17 +343,11 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
       return drainingOutput && nanoTime.getAsLong() - deadlineNanos >= 0;
     }
 
-    /**
-     * Cleanup may await this failure's existing budget without creating another tail or deadline.
-     */
+    /** Cleanup uses the owner's existing deadline for both startup and local runtime output. */
     synchronized void awaitOutputCompletion() throws InterruptedException {
-      while (failedAt != null && collectingOutput()) {
+      while (drainingOutput && collectingOutput()) {
         long remaining = deadlineNanos - nanoTime.getAsLong();
-        if (remaining <= 0) {
-          checkTail();
-        } else {
-          TimeUnit.NANOSECONDS.timedWait(this, remaining);
-        }
+        if (remaining > 0) TimeUnit.NANOSECONDS.timedWait(this, remaining);
       }
     }
 
@@ -381,6 +378,7 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
       if (error != null) outputReadFailed = true;
       if (drainingOutput) observeExit();
       if (failedAt != null && tailComplete()) finishTail();
+      notifyAll();
     }
 
     /** Observe before destroy: an owner-induced exit is not evidence of a Loader failure. */

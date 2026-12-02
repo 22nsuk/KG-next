@@ -9467,7 +9467,7 @@ public class Leelaz {
         recordDiagnosticOutput(binding, "stderr", line);
         if (!beginReaderLine(binding)) {
           if (binding.startupDiagnostic == null || !binding.startupDiagnostic.collectingOutput())
-          return;
+            return;
           continue;
         }
         try {
@@ -10502,6 +10502,9 @@ public class Leelaz {
       if (readerStreamBinding != binding || binding.terminated) {
         return;
       }
+      // Admit the connection's stderr tail before retiring it from the parser.
+      if (!binding.normalExitRequested && binding.localFailureOutput != null)
+        binding.startupDiagnostic.beginOutputDrain();
       retireAnalysisOutputBindingLocked(binding);
       binding.terminalFailure = failure;
       if (!binding.startupCommandDeliveries.isEmpty()) {
@@ -10553,8 +10556,7 @@ public class Leelaz {
       }
     } finally {
       if (binding.localFailureOutput != null && binding.startupDiagnostic.collectingOutput()) {
-        // Either reader can release the last parser line. Both must be free to drain while
-        // cleanup waits for the SSH failure already recorded above.
+        // Either reader can release the last parser line. Keep both free to drain SSH output.
         Thread cleanup = new Thread(() -> closeTerminatedReader(binding, terminalUiFence),
             "lizzie-ssh-reader-cleanup");
         cleanup.setDaemon(true);

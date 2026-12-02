@@ -13,6 +13,8 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 import java.text.MessageFormat;
 import javax.swing.SwingUtilities;
 import org.slf4j.Logger;
@@ -65,7 +67,14 @@ abstract class SshEngineController {
       onConnectionFailed("SSH private key file is not set.");
       return Boolean.FALSE;
     }
-    return start(command, userName, SshCredential.privateKeyFile(keyFile.toPath()));
+    Path path;
+    try {
+      path = keyFile.toPath();
+    } catch (InvalidPathException invalidPath) {
+      if (!isClosed()) onConnectionFailed("SSH private key path is invalid.");
+      return Boolean.FALSE;
+    }
+    return start(command, userName, SshCredential.privateKeyFile(path));
   }
 
   private Boolean start(String command, String userName, SshCredential credential) {

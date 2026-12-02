@@ -743,15 +743,15 @@ public class AnalysisEngine {
       }
     }
 
-    private synchronized void close(boolean preserveStartupTail) {
+    private synchronized void close(boolean preserveOutputTail) {
       if (modelIdentity != null) modelIdentity.close();
       // Do not interrupt or await the reader that may itself be completing an analysis.
       executor.shutdown();
       executorErr.shutdown();
       // A failure callback may close us again. Keep the first bounded drain policy intact.
       if (cleanup != null) return;
-      if (!preserveStartupTail && attempt != null) attempt.cancel();
-      cleanup = new Thread(() -> finishCleanup(preserveStartupTail), "analysis-engine-cleanup");
+      if (!preserveOutputTail && attempt != null) attempt.cancel();
+      cleanup = new Thread(() -> finishCleanup(preserveOutputTail), "analysis-engine-cleanup");
       cleanup.setDaemon(true);
       cleanup.start();
     }
@@ -763,9 +763,9 @@ public class AnalysisEngine {
       close(false);
     }
 
-    private void finishCleanup(boolean preserveStartupTail) {
+    private void finishCleanup(boolean preserveOutputTail) {
       try {
-        closeResources(preserveStartupTail);
+        closeResources(preserveOutputTail);
         // destroyForcibly requests termination; application exit must also observe its completion.
         if (process != null) process.waitFor();
       } catch (InterruptedException interrupted) {
@@ -783,11 +783,11 @@ public class AnalysisEngine {
       closed.complete(null);
     }
 
-    private void closeResources(boolean preserveStartupTail) {
+    private void closeResources(boolean preserveOutputTail) {
       try {
-        if (preserveStartupTail && attempt != null && attempt.isSsh()) {
+        if (preserveOutputTail && attempt != null && attempt.isSsh()) {
           attempt.awaitOutputCompletion();
-        } else if (preserveStartupTail
+        } else if (preserveOutputTail
             && process != null
             && attempt != null
             && attempt.collectingOutput()) {
@@ -913,14 +913,13 @@ public class AnalysisEngine {
   private void readerEnded(ReaderResources resources, Throwable error) {
     if (readerResources != resources) return;
     EngineStartupDiagnostics.Attempt attempt = resources.attempt;
-    if (!isNormalEnd) {
-      if (attempt != null) {
-        attempt.fail(
-            "startup-exit",
-            error != null
-                ? error.toString()
-                : resourceBundle.getString("Leelaz.engineEndUnormalHint"));
-      }
+    if (!isNormalEnd && attempt != null) {
+      if (attempt.isSsh()) attempt.beginOutputDrain();
+      attempt.fail(
+          "startup-exit",
+          error != null
+              ? error.toString()
+              : resourceBundle.getString("Leelaz.engineEndUnormalHint"));
     }
     // Claim EOF cleanup before publishing failure: callers can immediately normalQuit() again.
     resources.close(!isNormalEnd);

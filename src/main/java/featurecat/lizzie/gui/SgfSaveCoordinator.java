@@ -65,7 +65,8 @@ public final class SgfSaveCoordinator {
                 return worker;
               }),
           SwingUtilities::invokeLater,
-          AtomicSgfFileWriter::write);
+          // An interactive filename can retain SSH-provided player names across games and sessions.
+          (target, sgf) -> AtomicSgfFileWriter.write(target, sgf, true));
 
   private SgfSaveCoordinator() {}
 

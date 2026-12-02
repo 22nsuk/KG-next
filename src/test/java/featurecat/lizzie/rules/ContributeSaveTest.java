@@ -6,6 +6,7 @@ import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.ContributeEngine;
 import featurecat.lizzie.analysis.ContributeGameInfo;
 import featurecat.lizzie.analysis.ContributeMoveInfo;
+import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.SgfSaveCoordinator;
 import featurecat.lizzie.gui.SgfSaveTestSupport;
 import featurecat.lizzie.logging.DiagnosticBundleExporter;
@@ -246,6 +247,56 @@ class ContributeSaveTest {
     } finally {
       runtime.shutdown();
     }
+  }
+
+  @Test
+  void interactiveSaveOfWatchedGameKeepsPlayerNamesInSgfAndOutOfSaveDiagnostics()
+      throws Exception {
+    ContributeGameInfo game = game(0, false);
+    game.blackPlayer = "WatchBlack7Q";
+    game.whitePlayer = "WatchWhite8R";
+    game.moveList.clear();
+    game.sshSource = true;
+    var watched = RulesLayerTestHarness.allocate(ContributeEngine.class);
+    var previousFile = LizzieFrame.curFile;
+    LoggingRuntime.current().ifPresent(LoggingRuntime::shutdown);
+    LoggingRuntime runtime = LoggingRuntime.initialize(
+        new WorkDirectoryResolution(directory, List.of()),
+        new LoggingLimits(64, 32, 32, 32, 7, 1_000_000, 256_000));
+    try {
+      SwingUtilities.invokeAndWait(() -> watched.setGameToBoard(game, 0, true));
+      String name = Lizzie.board.getHistory().getGameInfo().getSaveFileName();
+      assertEquals(game.blackPlayer + "_Vs_" + game.whitePlayer, name);
+      Path target = directory.resolve(name + "_20261202120000.sgf");
+      Lizzie.config.persisted =
+          new JSONObject().put("filesystem", new JSONObject().put("last-folder", directory.toString()));
+      Lizzie.config.showReplaceFileHint = false;
+      // Both interactive save commands submit the chosen target through captureAndSave.
+      LizzieFrame.curFile = target.toFile();
+      SwingUtilities.invokeAndWait(Lizzie.frame::saveOriFile);
+      SgfSaveTestSupport.awaitPending();
+      String saved = Files.readString(target);
+      assertTrue(saved.contains("PB[" + game.blackPlayer + "]"), saved);
+      assertTrue(saved.contains("PW[" + game.whitePlayer + "]"), saved);
+
+      // The chosen filename can outlive its original board and a failed replacement quotes it.
+      Files.delete(target);
+      Files.createDirectory(target);
+      SwingUtilities.invokeAndWait(() -> {
+        Lizzie.board.setHistory(SGFParser.parseSgf("(;SZ[5])", true));
+        Lizzie.frame.saveOriFile();
+      });
+      SgfSaveTestSupport.awaitPending();
+      assertTrue(Files.isDirectory(target));
+    } finally {
+      LizzieFrame.curFile = previousFile;
+      runtime.shutdown();
+    }
+    String persisted = Files.readString(directory.resolve("logs/app.log"));
+    assertTrue(persisted.contains("sgf operation=save outcome=ok"), persisted);
+    assertTrue(persisted.contains("sgf operation=save outcome=failed"), persisted);
+    assertFalse(persisted.contains(game.blackPlayer), persisted);
+    assertFalse(persisted.contains(game.whitePlayer), persisted);
   }
 
   @Test
