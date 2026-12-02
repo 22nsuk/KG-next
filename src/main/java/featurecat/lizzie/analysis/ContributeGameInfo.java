@@ -1,6 +1,7 @@
 package featurecat.lizzie.analysis;
 
 import java.util.ArrayList;
+import java.util.concurrent.CompletableFuture;
 import org.json.JSONObject;
 
 public class ContributeGameInfo {
@@ -16,6 +17,8 @@ public class ContributeGameInfo {
   public boolean isWatching;
   public boolean complete = false;
   public String gameResult = "";
+  // A finished game and its saves can outlive the process that reported its SGF.
+  CompletableFuture<String> pendingResult;
   public boolean isRatingGame = false;
   public boolean saved = false;
   /** Whether any metadata for this game came from an SSH connection. */

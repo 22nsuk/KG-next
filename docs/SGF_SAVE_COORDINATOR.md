@@ -189,8 +189,9 @@ large batch cannot exhaust the bounded queue. A completed contribution game is
 marked saved only if the written version still matches it. Contribution result
 lookups run on background workers and read at most the first 8 MiB of the SGF.
 If the root node has no complete `RE` in that prefix, or the lookup exceeds ten seconds,
-the result stays empty. A save requested during the lookup freezes the board
-immediately and uses that game's resolved result in both the SGF and its filename.
+the result stays empty. Each completed game retains its pending lookup across
+automatic contribution engine restarts. A save requested during the lookup freezes
+the board immediately and uses that game's resolved result in both the SGF and its filename.
 The filename stays a single component beneath the session's save directory.
 Explicit contribution captures wait behind an earlier pending capture instead of
 comparing rendered SGF strings on the event thread. This may write identical

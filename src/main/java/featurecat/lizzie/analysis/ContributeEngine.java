@@ -84,9 +84,10 @@ public class ContributeEngine {
           game.moveList == null ? List.of() : List.copyOf(game.moveList));
     }
 
-    boolean matches(ContributeGameInfo game, CompletableFuture<String> pending) {
+    boolean matches(ContributeGameInfo game) {
       return complete == game.complete
-          && (pending != null ? pending == result : Objects.equals(result.getNow(null), game.gameResult))
+          && (game.pendingResult != null ? game.pendingResult == result
+              : Objects.equals(result.getNow(null), game.gameResult))
           && initial.equals(game.initMoveList == null ? List.of() : game.initMoveList)
           && moves.equals(game.moveList == null ? List.of() : game.moveList);
     }
@@ -131,7 +132,6 @@ public class ContributeEngine {
     final EngineStartupDiagnostics.Attempt diagnostic;
     final LocalEngineFailureOutput localFailureOutput;
     final File workingDirectory;
-    final Map<ContributeGameInfo, CompletableFuture<String>> resultReads = new IdentityHashMap<>();
     Process process;
     ContributeSSHController ssh;
     OutputStream stdin;
@@ -647,14 +647,12 @@ public class ContributeEngine {
             game.complete = true;
             if (game == currentWatchGame) maybePlayLastMove(game);
             var result = launch.readGameResult(sgfPath);
-            launch.resultReads.put(game, result);
+            game.pendingResult = result;
             game.saved = false;
             game.gameResult = "";
-            result.thenAccept(value -> publish(launch, () -> {
-              if (!launch.resultReads.remove(game, result) || launch.permanent()) return;
-              game.gameResult = value;
-              if (game == currentWatchGame) setReultToView(value);
-            }));
+            LizzieFrame owner = Lizzie.frame;
+            result.thenAcceptAsync(value -> finishGameResult(owner, launch, game, result, value),
+                SwingUtilities::invokeLater);
           }
         }
         setViewGames();
@@ -662,6 +660,15 @@ public class ContributeEngine {
     }
     Runnable tipNotification = timely ? parseTips(line, launch) : null;
     return notification == null ? tipNotification : notification;
+  }
+
+  private synchronized void finishGameResult(LizzieFrame owner, Launch launch, ContributeGameInfo game,
+      CompletableFuture<String> result, String value) {
+    if (game.pendingResult != result) return;
+    game.pendingResult = null;
+    if (!ownsSaveUi(owner) || launch.permanent()) return;
+    game.gameResult = value;
+    if (game == currentWatchGame) setReultToView(value);
   }
 
   private void setViewGames() {
@@ -1214,7 +1221,7 @@ public class ContributeEngine {
     var info = Lizzie.board.getHistory().getGameInfo();
     // A watched game can finish without rebuilding its board or updating GameInfo's result.
     if (game.complete) info.setResultNoUI(game.gameResult);
-    var result = pendingResult(game);
+    var result = game.pendingResult;
     if (result == null) result = CompletableFuture.completedFuture(game.gameResult);
     String prefix = (index + 1) + "_" + game.gameId + "_" + getShortName(info.getPlayerBlack())
         + "_VS_" + getShortName(info.getPlayerWhite());
@@ -1222,10 +1229,6 @@ public class ContributeEngine {
         game.complete ? result : CompletableFuture.completedFuture(info.getResult()),
         SGFParser.captureSnapshot(Lizzie.board, false, false, false),
         GameSaveVersion.capture(game, result), game.sshSource);
-  }
-
-  private CompletableFuture<String> pendingResult(ContributeGameInfo game) {
-    return active == null ? null : active.resultReads.get(game);
   }
 
   private Path contributionSaveDirectory() {
@@ -1254,7 +1257,7 @@ public class ContributeEngine {
     CompletableFuture<Path> completion = SgfSaveCoordinator.saveContribution(
         save.directory(), save.namePrefix(), save.result(), save.snapshot(), () -> ownsSaveUi(owner),
         path -> {
-          if (save.version().complete() && save.version().matches(save.game(), pendingResult(save.game()))) {
+          if (save.version().complete() && save.version().matches(save.game())) {
             save.game().saved = true;
           }
         }, failure -> logSaveFailure(save.directory(), failure, save.sshSource()));
@@ -1263,7 +1266,7 @@ public class ContributeEngine {
     completion.whenComplete((ignored, failure) -> {
       if (pendingGameSaves.remove(save.game(), pending) && failure == null && ownsSaveUi(owner)
           && Lizzie.config.contributeAutoSave && save.game().complete && !save.game().saved
-          && !save.version().matches(save.game(), pendingResult(save.game()))) {
+          && !save.version().matches(save.game())) {
         // A completed game must not inherit the saved flag from an older partial snapshot.
         saveGame(save.game(), save.index());
       }
