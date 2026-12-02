@@ -275,19 +275,15 @@ public class LizzieFrame extends JFrame {
     private final BoardHistoryNode root = history.getStart();
     private final ArrayList<File> files;
     private final int index;
-    private final File source;
-    private final File workDirectory = Lizzie.config.getWorkDirectory();
-    private final String analyzedLabel = Lizzie.resourceBundle.getString("Leelaz.analyzed");
-    private final String timestamp = new SimpleDateFormat("yyyyMMddHHmmss").format(new Date());
+    private final AnalysisResultSave result;
     private boolean quickMode;
-    private SGFParser.SaveSnapshot snapshot;
     private boolean inFlight;
     private final Runnable saved;
 
     private PendingBatchAnalysisSave(LizzieFrame frame, Runnable saved) {
       files = frame.Batchfiles;
       index = frame.BatchAnaNum;
-      source = files.get(index);
+      result = new AnalysisResultSave(files.get(index));
       quickMode = frame.isBatchAnalysisMode;
       this.saved = saved;
     }
@@ -298,7 +294,7 @@ public class LizzieFrame extends JFrame {
           && frame.Batchfiles == files
           && frame.BatchAnaNum == index
           && index < files.size()
-          && source.equals(files.get(index))
+          && result.source.equals(files.get(index))
           && Lizzie.board == board
           && board.getHistory() == history
           && history.getStart() == root;
@@ -3462,26 +3458,8 @@ public class LizzieFrame extends JFrame {
       return false;
     }
     if (pending.inFlight) return true;
-    try {
-      if (pending.snapshot == null) {
-        pending.snapshot = SGFParser.captureSaveSnapshot(pending.board, pending.history, false);
-      }
-    } catch (IOException | RuntimeException failure) {
-      batchAnalysisSaveFailed(pending, failure);
-      return true;
-    }
-    SGFParser.SaveSnapshot snapshot = pending.snapshot;
     pending.inFlight = true;
-    SgfSaveCoordinator.submitSave(
-        () -> {
-          String sgf = snapshot.serialize();
-          Path output =
-              BottomToolbar.resolveAutoAnalyzeOutput(
-                  pending.source, pending.workDirectory, pending.analyzedLabel, pending.timestamp);
-          AtomicSgfFileWriter.write(output, sgf);
-          return output;
-        },
-        () -> true,
+    pending.result.submit(pending.board, pending.history, () -> true,
         output -> {
           pending.inFlight = false;
           if (pendingBatchAnalysisSave != pending || !pending.isCurrent(this)) return;
@@ -3499,7 +3477,7 @@ public class LizzieFrame extends JFrame {
     isBatchAnalysisMode = false;
     if (analysisTable != null) analysisTable.resetAnalysisMode();
     showBatchAnalysisSaveFailure(
-        pending.source,
+        pending.result.source,
         failure instanceof Exception
             ? (Exception) failure
             : new IOException("Could not save the batch analysis", failure));
@@ -3517,7 +3495,6 @@ public class LizzieFrame extends JFrame {
   }
 
   void showBatchAnalysisSaveFailure(File source, Exception failure) {
-    failure.printStackTrace();
     Utils.showMsgNoModal(
         Lizzie.resourceBundle.getString("BatchAnalysis.saveFailed")
             + "\n"

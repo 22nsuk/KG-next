@@ -180,6 +180,11 @@ version ignores a pending intent and does not provide this recovery guarantee.
 The tests cover abrupt JVM termination between replacements, not power loss,
 filesystem crash durability, or a transaction across all record files.
 
+Single and batch automatic analysis use the same save operation. It reports each
+attempt once through `SgfObservation`, including failures before file creation.
+The local failure callback receives the original exception. Shared diagnostics
+record the failure type because the output name can contain player or model names.
+
 Batch analysis retains one frozen save input and its serialized SGF through a failed-save retry and advances
 only after disk success. Duplicate starts/retries during a pending write are
 ignored; stop, game replacement or frame replacement prevents a late completion
@@ -192,6 +197,8 @@ If the root node has no complete `RE` in that prefix, or the lookup exceeds ten 
 the result stays empty. Each completed game retains its pending lookup across
 automatic contribution engine restarts. A save requested during the lookup freezes
 the board immediately and uses that game's resolved result in both the SGF and its filename.
+When the lookup completes, the watched board also receives the result for ordinary
+SGF saves if the same game history is displayed and its result has not been edited.
 The filename stays a single component beneath the session's save directory.
 Explicit contribution captures wait behind an earlier pending capture instead of
 comparing rendered SGF strings on the event thread. This may write identical

@@ -8,6 +8,11 @@ public final class SgfObservation {
 
   private SgfObservation() {}
 
+  /** A save reports one outcome. Its original exception stays with the caller for local use. */
+  public static void recordSave(Throwable failure) {
+    record("save", failure == null ? "ok" : "failed", null, failure);
+  }
+
   public static void record(String operation, String outcome, String path, Throwable error) {
     if (!initialized()) {
       return;

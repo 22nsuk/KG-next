@@ -11,6 +11,7 @@ import featurecat.lizzie.logging.EngineObservation;
 import featurecat.lizzie.logging.ExportSanitizer;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardData;
+import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.rules.BoardHistoryNode;
 import featurecat.lizzie.rules.SGFParser;
 import featurecat.lizzie.rules.Stone;
@@ -72,6 +73,7 @@ public class ContributeEngine {
   private int changeWatchingGameIndex = -1;
   private Thread watchGameThread;
   private ContributeGameInfo currentWatchGame;
+  private BoardHistoryList watchedHistory;
   private Map<ContributeGameInfo, PendingGameSave> pendingGameSaves;
   private CompletableFuture<Void> allGamesSave;
 
@@ -645,11 +647,10 @@ public class ContributeEngine {
         for (ContributeGameInfo game : contributeGames) {
           if (game.gameId.equals(gameId)) {
             game.complete = true;
-            if (game == currentWatchGame) maybePlayLastMove(game);
+            if (isWatchedHistory(game)) maybePlayLastMove(game);
             var result = launch.readGameResult(sgfPath);
             game.pendingResult = result;
             game.saved = false;
-            game.gameResult = "";
             LizzieFrame owner = Lizzie.frame;
             result.thenAcceptAsync(value -> finishGameResult(owner, launch, game, result, value),
                 SwingUtilities::invokeLater);
@@ -667,8 +668,17 @@ public class ContributeEngine {
     if (game.pendingResult != result) return;
     game.pendingResult = null;
     if (!ownsSaveUi(owner) || launch.permanent()) return;
+    if (isWatchedHistory(game)) {
+      GameInfo info = watchedHistory.getGameInfo();
+      // Preserve a result edited on the board while the engine's lookup was pending.
+      if (Objects.equals(info.getResult(), game.gameResult)) info.setResult(value);
+    }
     game.gameResult = value;
-    if (game == currentWatchGame) setReultToView(value);
+    if (game == currentWatchGame) setResultToView(value);
+  }
+
+  private boolean isWatchedHistory(ContributeGameInfo game) {
+    return currentWatchGame == game && watchedHistory == Lizzie.board.getHistory();
   }
 
   private void setViewGames() {
@@ -784,7 +794,7 @@ public class ContributeEngine {
     if (Lizzie.frame.contributeView != null) Lizzie.frame.contributeView.setTip(text);
   }
 
-  private void setReultToView(String result) {
+  private void setResultToView(String result) {
     if (Lizzie.frame.contributeView != null) Lizzie.frame.contributeView.setResult(result);
   }
 
@@ -1062,7 +1072,7 @@ public class ContributeEngine {
 
   public synchronized void setGameToBoard(ContributeGameInfo game, int index, boolean saveGame) {
     ArrayList<ContributeMoveInfo> remainList = new ArrayList<ContributeMoveInfo>();
-    if (currentWatchGame == game
+    if (isWatchedHistory(game)
         && Board.boardWidth == currentWatchGame.sizeX
         && Board.boardHeight == currentWatchGame.sizeY
         && isContributeGameAndCurrentBoardSame(game, remainList)) {
@@ -1082,6 +1092,7 @@ public class ContributeEngine {
         Lizzie.frame.contributeView.setWathGameIndex(watchingGameIndex + 1);
       Lizzie.board.clear(false);
       Lizzie.board.reopen(currentWatchGame.sizeX, currentWatchGame.sizeY);
+      watchedHistory = Lizzie.board.getHistory();
       Lizzie.board.isKataBoard = true;
       if (game.isRatingGame) {
         Lizzie.board.isPkBoard = true;
@@ -1108,8 +1119,8 @@ public class ContributeEngine {
       if (Lizzie.frame.contributeView != null) Lizzie.frame.contributeView.setRulesText(rules);
       if (currentWatchGame.complete) {
         Lizzie.board.getHistory().getGameInfo().setResult(currentWatchGame.gameResult);
-        setReultToView(currentWatchGame.gameResult);
-      } else setReultToView("");
+        setResultToView(currentWatchGame.gameResult);
+      } else setResultToView("");
       if (currentWatchGame.initMoveList != null && currentWatchGame.initMoveList.size() > 0)
         setContributeMoveList(currentWatchGame.initMoveList, false);
       if (currentWatchGame.moveList != null && currentWatchGame.moveList.size() > 0)
@@ -1219,8 +1230,6 @@ public class ContributeEngine {
   private CapturedGameSave captureGameSave(ContributeGameInfo game, int index) throws IOException {
     if (game != currentWatchGame) setGameToBoard(game, index, true);
     var info = Lizzie.board.getHistory().getGameInfo();
-    // A watched game can finish without rebuilding its board or updating GameInfo's result.
-    if (game.complete) info.setResultNoUI(game.gameResult);
     var result = game.pendingResult;
     if (result == null) result = CompletableFuture.completedFuture(game.gameResult);
     String prefix = (index + 1) + "_" + game.gameId + "_" + getShortName(info.getPlayerBlack())

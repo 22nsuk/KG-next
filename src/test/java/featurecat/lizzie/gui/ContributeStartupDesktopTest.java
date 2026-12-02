@@ -6,6 +6,7 @@ import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.EngineCommandVisibility;
 import featurecat.lizzie.analysis.EngineStartupDiagnostics;
 import featurecat.lizzie.logging.TraceScope;
+import featurecat.lizzie.rules.SGFParser;
 import featurecat.lizzie.util.OsPlatform;
 import java.awt.Window;
 import java.io.IOException;
@@ -84,6 +85,11 @@ public class ContributeStartupDesktopTest {
     probe("result-restart");
   }
 
+  @Test
+  void delayedResultLeavesReplacementBoardHistoryAlone() throws Exception {
+    probe("result-replaced-history");
+  }
+
   private void probe(String suite) throws Exception {
     DesktopProbeProcess.requireDisplay();
     Path result =
@@ -108,7 +114,10 @@ public class ContributeStartupDesktopTest {
       if (args[0].equals("result-disclosure")) {
         verifyResultReadDisclosure(work);
       } else if (args[0].equals("result-restart")) {
-        verifyDelayedResult(work, true);
+        verifyDelayedResult(work, DelayedResult.RESTART);
+      } else if (args[0].equals("result-replaced-history")) {
+        verifyDelayedResult(work, DelayedResult.REPLACE_HISTORY);
+        verifyDelayedResult(work, DelayedResult.EDIT_RESULT);
       } else if (args[0].equals("late-tail")) {
         verifyLateTail(work);
       } else if (args[0].equals("permanent")) {
@@ -500,6 +509,7 @@ public class ContributeStartupDesktopTest {
         if (launches(run).size() == 1) {
           System.out.println(gameOutput().put("gameId", "delayed")
               .put("blackPlayer", "Fixture").put("whitePlayer", "Fixture"));
+          System.out.println(gameOutput().put("gameId", "other"));
           System.out.println("Finished game 1 (rating), uploaded sgf " + run.resolve("delayed.sgf"));
           waitFile(run.resolve("release"));
         } else {
@@ -801,7 +811,7 @@ public class ContributeStartupDesktopTest {
         if (!ssh && readFailure) assertTrue(localException, "visible local read errors keep useful detail");
       }
     }
-    verifyDelayedResult(work, false);
+    verifyDelayedResult(work, DelayedResult.STOP);
   }
 
   private static void startResultRead(String command) throws Exception {
@@ -816,7 +826,9 @@ public class ContributeStartupDesktopTest {
     });
   }
 
-  private static void verifyDelayedResult(Path work, boolean restart) throws Exception {
+  private enum DelayedResult { RESTART, STOP, REPLACE_HISTORY, EDIT_RESULT }
+
+  private static void verifyDelayedResult(Path work, DelayedResult scenario) throws Exception {
     // Occupy the actual result workers to hold a lookup without depending on network timing.
     var poolField = featurecat.lizzie.analysis.ContributeEngine.class.getDeclaredField("RESULT_READS");
     poolField.setAccessible(true);
@@ -825,7 +837,7 @@ public class ContributeStartupDesktopTest {
     var release = new CountDownLatch(1);
     Path run = Files.createTempDirectory(work, "delayed-read-");
     Path sgf = Files.writeString(run.resolve("delayed.sgf"), "(;SZ[19]RE[W+2.5])");
-    String command = restart ? command(run, "result-restart")
+    String command = scenario == DelayedResult.RESTART ? command(run, "result-restart")
         : resultReadCommand(run, true, "delayed", "Fixture", false, sgf);
     featurecat.lizzie.analysis.ContributeEngine engine;
     java.util.concurrent.CompletableFuture<?> batch;
@@ -839,7 +851,7 @@ public class ContributeStartupDesktopTest {
       assertTrue(entered.await(10, TimeUnit.SECONDS));
       startResultRead(command);
       engine = Lizzie.frame.contributeEngine;
-      if (restart) {
+      if (scenario == DelayedResult.RESTART) {
         await(() -> !workers.getQueue().isEmpty());
         Files.createFile(run.resolve("release"));
         waitFile(run.resolve("restarted"));
@@ -850,11 +862,19 @@ public class ContributeStartupDesktopTest {
       SwingUtilities.invokeAndWait(() -> {
         assertTrue(games(engine).get(0).complete);
         assertFalse(workers.getQueue().isEmpty(), "lookup should still be queued");
+        if (scenario == DelayedResult.RESTART) {
+          engine.setGameToBoard(games(engine).get(1), 1, false);
+          engine.setGameToBoard(games(engine).get(0), 0, false);
+        }
         Lizzie.board.getHistory().getStart().getData().comment = "Captured before result";
         engine.saveAllGames();
         Lizzie.board.getHistory().getStart().getData().comment = "Edited after capture";
         assertFalse(SgfSaveCoordinator.pendingSaves().isDone());
-        if (!restart) Lizzie.frame.closeContributeEngine();
+        if (scenario == DelayedResult.STOP) Lizzie.frame.closeContributeEngine();
+        if (scenario == DelayedResult.REPLACE_HISTORY)
+          Lizzie.board.setHistory(SGFParser.parseSgf("(;SZ[19])", true));
+        if (scenario == DelayedResult.EDIT_RESULT)
+          Lizzie.board.getHistory().getGameInfo().setResult("B+R");
       });
       batch = (java.util.concurrent.CompletableFuture<?>) field(engine, "allGamesSave");
     } finally {
@@ -864,14 +884,30 @@ public class ContributeStartupDesktopTest {
     Path saved = work.resolve("ContributeGames").resolve((String) field(engine, "timeStamp"))
         .resolve("1_delayed_Fixture_VS_Fixture(W+2.5).sgf");
     String sgfText = Files.readString(saved);
-    assertEquals("W+2.5", featurecat.lizzie.rules.SGFParser.parseResult(sgfText));
+    assertEquals("W+2.5", SGFParser.parseResult(sgfText));
     assertTrue(sgfText.contains("Captured before result"));
     assertFalse(sgfText.contains("Edited after capture"));
     SwingUtilities.invokeAndWait(() -> {
       var game = games(engine).get(0);
-      assertEquals(restart ? "W+2.5" : "", game.gameResult);
-      assertEquals(restart, game.saved);
+      assertEquals(scenario == DelayedResult.STOP ? "" : "W+2.5", game.gameResult);
+      assertEquals(scenario != DelayedResult.STOP, game.saved);
     });
+    if (scenario != DelayedResult.STOP) {
+      Path regularSave = run.resolve("main-window.sgf");
+      SwingUtilities.invokeAndWait(() -> {
+        LizzieFrame.curFile = regularSave.toFile();
+        Lizzie.config.showReplaceFileHint = false;
+        Lizzie.frame.saveOriFile();
+      });
+      SgfSaveTestSupport.awaitPending();
+      String expected = switch (scenario) {
+        case RESTART -> "W+2.5";
+        case REPLACE_HISTORY -> "";
+        case EDIT_RESULT -> "B+R";
+        case STOP -> throw new AssertionError();
+      };
+      assertEquals(expected, SGFParser.parseResult(Files.readString(regularSave)));
+    }
   }
 
   private static void verifyMissingContributionFile(

@@ -20,9 +20,9 @@ public final class AtomicSgfFileWriter {
   static void write(Path target, String sgf, Replacement replacement) throws IOException {
     try {
       AtomicTextFileWriter.write(target, sgf, replacement::replace);
-      SgfObservation.record("save", "ok", null, null);
+      SgfObservation.recordSave(null);
     } catch (IOException | RuntimeException failure) {
-      SgfObservation.record("save", "failed", null, failure);
+      SgfObservation.recordSave(failure);
       throw failure;
     }
   }

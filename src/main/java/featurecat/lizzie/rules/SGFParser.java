@@ -1337,7 +1337,7 @@ public class SGFParser {
     try {
       snapshot = captureSave(board, isAutoSave);
     } catch (IOException | RuntimeException failure) {
-      SgfObservation.record("save", "failed", null, failure);
+      SgfObservation.recordSave(failure);
       throw failure;
     }
     AtomicSgfFileWriter.write(Path.of(filename), snapshot);
