@@ -708,7 +708,12 @@ public class ContributeStartupDesktopTest {
         var engine = Lizzie.frame.contributeEngine;
         await(() -> !Lizzie.frame.isContributing);
         SwingUtilities.invokeAndWait(() -> {
-          assertEquals(1, games(engine).size());
+          assertEquals(3, games(engine).size());
+          for (var outside : games(engine).subList(1, 3)) {
+            assertTrue(outside.complete);
+            assertEquals(ssh ? "" : "W+R", outside.gameResult,
+                "Only a local engine can report results outside its launch directory");
+          }
           var game = games(engine).get(0);
           assertTrue(game.complete);
           assertEquals(ssh, game.sshSource);
@@ -867,11 +872,19 @@ public class ContributeStartupDesktopTest {
         .put("ownership", new org.json.JSONArray(malformed
             ? List.of(0.25, INVALID_OWNERSHIP) : java.util.Collections.nCopies(19 * 19, 0.25)));
     if (malformed) game.getJSONObject("rules").put("suicide", INVALID_RULE);
-    Files.write(run.resolve("engine-output.txt"), List.of(
+    var lines = new java.util.ArrayList<>(List.of(
         game.toString(),
         "2026-12-02 00:00:00+0000: Finished game 7 " + (ssh ? "(training)" : "(rating)")
-            + ", uploaded sgf " + reportedSgf + (ssh ? " and training data fixture.npz" : ""),
-        "All cleaned up, quitting"));
+            + ", uploaded sgf " + reportedSgf + (ssh ? " and training data fixture.npz" : "")));
+    Path outside = Files.createTempDirectory(run.getParent(), "other games ");
+    for (boolean absolute : List.of(true, false)) {
+      String outsideId = absolute ? "absolute" : "relative";
+      Path sgf = Files.writeString(outside.resolve(outsideId + ".sgf"), "(;SZ[19]RE[W+R])");
+      lines.add(game.put("gameId", outsideId).toString());
+      lines.add("Finished game 8 (rating), uploaded sgf " + (absolute ? sgf : run.relativize(sgf)));
+    }
+    lines.add("All cleaned up, quitting");
+    Files.write(run.resolve("engine-output.txt"), lines);
     // The executable name selects the real disclosure policy. Its only job is to replay stdout.
     String name = ssh ? "ssh" : "local-engine";
     if (OsPlatform.isWindows()) {

@@ -19,11 +19,13 @@ import featurecat.lizzie.util.EngineThreadPolicy;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
 import featurecat.lizzie.util.OsPlatform;
 import featurecat.lizzie.util.Utils;
-import java.io.BufferedOutputStream;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -87,7 +89,6 @@ public class ContributeEngine {
   private boolean isNormalEnd = false;
 
   private BufferedReader inputStream;
-  private BufferedOutputStream outputStream;
   private BufferedReader errorStream;
 
   private String engineCommand;
@@ -119,6 +120,8 @@ public class ContributeEngine {
     final File workingDirectory;
     Process process;
     ContributeSSHController ssh;
+    OutputStream stdin;
+    volatile boolean slowQuitting;
     BufferedReader stdout;
     BufferedReader stderr;
     boolean stdoutEnded;
@@ -138,9 +141,35 @@ public class ContributeEngine {
           diagnostic.isSsh() ? new LocalEngineFailureOutput(EngineCommandVisibility.VISIBLE) : null;
     }
 
-    File resultFile(String reportedPath) {
+    boolean sendControlCommand(String command) {
+      if (stdin == null) return false;
+      try {
+        stdin.write((command + "\n").getBytes(StandardCharsets.UTF_8));
+        stdin.flush();
+        return true;
+      } catch (IOException failure) {
+        logFailure(diagnostic.isSsh(), "Could not send contribution " + command, failure);
+        return false;
+      }
+    }
+
+    String readGameResult(String reportedPath) {
+      if (diagnostic.isSsh()) {
+        // Java SSH has no local result directory. External SSH can share its launch directory.
+        if (ssh != null) return "";
+        try {
+          Path root = workingDirectory == null ? Path.of("") : workingDirectory.toPath();
+          return SGFParser.parseResult(ContributionResultFile.read(root, reportedPath));
+        } catch (NoSuchFileException absent) {
+          return "";
+        } catch (IOException | RuntimeException failure) {
+          logFailure(true, "Could not read contribution result", failure);
+          return "";
+        }
+      }
       File file = new File(reportedPath);
-      return file.isAbsolute() ? file : new File(workingDirectory, reportedPath);
+      if (!file.isAbsolute()) file = new File(workingDirectory, reportedPath);
+      return SGFParser.getResult(file.getPath());
     }
 
     boolean permanent() {
@@ -162,7 +191,6 @@ public class ContributeEngine {
       Lizzie.config.contributeUseCommand && Lizzie.config.contributeUsePureCommand;
   private boolean addCacerts = false;
   // private boolean useProcessHandler = false;
-  private boolean isSlowQuiting = false;
   private boolean getVersion = false;
 
   public boolean paused = false;
@@ -259,7 +287,7 @@ public class ContributeEngine {
       }
       if (loginStatus) {
         this.inputStream = new BufferedReader(new InputStreamReader(this.javaSSH.getStdout()));
-        this.outputStream = new BufferedOutputStream(this.javaSSH.getStdin());
+        launch.stdin = this.javaSSH.getStdin();
         this.errorStream = new BufferedReader(new InputStreamReader(this.javaSSH.getSterr()));
         attempt.attachRemoteStreams(launches);
         javaSSHClosed = false;
@@ -293,7 +321,9 @@ public class ContributeEngine {
         beginDrain(launch);
         return;
       }
-      initializeStreams();
+      inputStream = new BufferedReader(new InputStreamReader(process.getInputStream()));
+      launch.stdin = process.getOutputStream();
+      errorStream = new BufferedReader(new InputStreamReader(process.getErrorStream()));
     }
     launch.stdout = inputStream;
     launch.stderr = errorStream;
@@ -456,7 +486,7 @@ public class ContributeEngine {
         launch.error.isEmpty()
             ? Lizzie.resourceBundle.getString("Leelaz.engineEndUnormalHint")
             : launch.error;
-    boolean normal = !launch.permanent() && (isNormalEnd || isSlowQuiting);
+    boolean normal = !launch.permanent() && (isNormalEnd || launch.slowQuitting);
     if (!normal) launch.diagnostic.fail("startup-exit", message);
     terminate(launch);
     if (!complete && launch.process != null && launch.process.isAlive())
@@ -591,14 +621,8 @@ public class ContributeEngine {
           if (game.gameId.equals(gameId)) {
             game.complete = true;
             if (game == currentWatchGame) maybePlayLastMove(game);
-            if (!useJavaSSH) {
-              game.gameResult =
-                  SGFParser.getResult(
-                      launch.resultFile(sgfPath).getPath(),
-                      failure -> logReadFailure(
-                          launch.diagnostic.isSsh(), "Could not read contribution result", failure));
-              if (game == currentWatchGame) setReultToView(game.gameResult);
-            }
+            game.gameResult = launch.readGameResult(sgfPath);
+            if (game == currentWatchGame) setReultToView(game.gameResult);
           }
         }
         setViewGames();
@@ -739,41 +763,29 @@ public class ContributeEngine {
     return Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
   }
 
+  private synchronized Launch activeLaunch() {
+    return active;
+  }
+
   public void slowQuit() {
-    // TODO Auto-generated method stub
-    // if (useProcessHandler) {
-    if (!isSlowQuiting) {
-      try {
-        outputStream.write(("quit" + "\n").getBytes());
-        outputStream.flush();
-        isSlowQuiting = true;
-      } catch (IOException e) {
-        // TODO Auto-generated catch block
-        e.printStackTrace();
-      }
-    } else {
+    Launch launch = activeLaunch();
+    if (launch == null) return;
+    if (launch.slowQuitting) {
       Utils.showMsg(Lizzie.resourceBundle.getString("Contribute.slowQuit.repeatedly"));
+    } else {
+      launch.slowQuitting = launch.sendControlCommand("quit");
     }
-    //  }
   }
 
   public void togglePause() {
+    Launch launch = activeLaunch();
+    if (launch == null || !launch.sendControlCommand(paused ? "resume" : "pause")) return;
     if (paused) {
-      try {
-        outputStream.write(("resume" + "\n").getBytes());
-        outputStream.flush();
-      } catch (IOException e) {
-      }
       paused = false;
       Lizzie.frame.isContributing = true;
       Menu.engineMenu.setText(
           Lizzie.resourceBundle.getString("Contribute.engineMenu.contributing"));
     } else {
-      try {
-        outputStream.write(("pause" + "\n").getBytes());
-        outputStream.flush();
-      } catch (IOException e) {
-      }
       paused = true;
       Lizzie.frame.isContributing = false;
       Menu.engineMenu.setText(Lizzie.resourceBundle.getString("Menu.noEngine"));
@@ -814,13 +826,7 @@ public class ContributeEngine {
     else SwingUtilities.invokeLater(update);
   }
 
-  private void initializeStreams() {
-    inputStream = new BufferedReader(new InputStreamReader(process.getInputStream()));
-    outputStream = new BufferedOutputStream(process.getOutputStream());
-    errorStream = new BufferedReader(new InputStreamReader(process.getErrorStream()));
-  }
-
-  private static void logReadFailure(boolean sshSource, String description, Exception failure) {
+  private static void logFailure(boolean sshSource, String description, Exception failure) {
     if (sshSource) {
       org.slf4j.LoggerFactory.getLogger(ContributeEngine.class)
           .warn("{}: error={}", description, failure.getClass().getSimpleName());
@@ -967,7 +973,7 @@ public class ContributeEngine {
         ArrayList<Double> ownershipArray =
             Utils.getOwnershipArrayFromJsonArray(
                 ownershipInfos, move.isBlack, failure ->
-                    logReadFailure(currentGame.sshSource, "Invalid contribution ownership", failure));
+                    logFailure(currentGame.sshSource, "Invalid contribution ownership", failure));
         if (ownershipArray != null) {
           move.hasOwnership = true;
           move.ownershipArray = ownershipArray;
@@ -1053,7 +1059,7 @@ public class ContributeEngine {
           .setPlayerWhite(currentWatchGame.whitePlayer.replaceAll(" ", ""));
       Lizzie.board.getHistory().getGameInfo().setKomi(currentWatchGame.komi);
       String rules = Utils.getRuleString(game.rules, failure ->
-          logReadFailure(game.sshSource, "Invalid contribution rules", failure));
+          logFailure(game.sshSource, "Invalid contribution rules", failure));
       Lizzie.board.getHistory().getStart().getData().comment =
           rules
               + "\r\n"

@@ -3258,7 +3258,8 @@ public class SGFParser {
     return "";
   }
 
-  private static String parseResult(String value) {
+  public static String parseResult(String value) {
+    if (value.isEmpty()) return "";
     int tempIndex = value.indexOf("RE[") + 3;
     String temp = value.substring(tempIndex, Math.min(value.length(), tempIndex + 20));
     return temp.substring(0, temp.indexOf("]"));
