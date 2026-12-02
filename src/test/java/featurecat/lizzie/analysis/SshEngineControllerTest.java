@@ -10,6 +10,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import featurecat.lizzie.analysis.ssh.SshKnownHosts;
 import featurecat.lizzie.analysis.ssh.SshTarget;
 import featurecat.lizzie.analysis.ssh.TestSshServer;
+import featurecat.lizzie.logging.LoggingRuntime;
+import featurecat.lizzie.logging.SharedDiagnosticLogs;
+import featurecat.lizzie.logging.WorkDirectoryResolution;
 import featurecat.lizzie.util.Utils;
 import java.io.File;
 import java.io.IOException;
@@ -19,6 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyPair;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -77,6 +81,10 @@ class SshEngineControllerTest {
 
   @Test
   void rejectedLoginAndChangedHostKeyAreReportedSeparately() throws Exception {
+    LoggingRuntime.resetForTests();
+    LoggingRuntime runtime = LoggingRuntime.initialize(new WorkDirectoryResolution(temp, List.of()));
+    runtime.captureStandardError();
+    String privateUser = "PrivateSshAccount7Q";
     try (TestSshServer server = TestSshServer.builder().password("s3cret").start()) {
       RecordingController rejected = new RecordingController(server.port());
       assertFalse(rejected.login("katago gtp", "player", Utils.doEncrypt("wrong")));
@@ -92,13 +100,20 @@ class SshEngineControllerTest {
               + "\n");
       int passwordsBeforeInterception = server.passwordAttempts.get();
       RecordingController intercepted = new RecordingController(server.port());
-      assertFalse(intercepted.login("katago gtp", "player", Utils.doEncrypt("s3cret")));
+      assertFalse(intercepted.login("katago gtp", privateUser, Utils.doEncrypt("s3cret")));
       assertFalse(intercepted.authenticationRejected);
       assertTrue(intercepted.failure.contains("[127.0.0.1]:" + server.port()), intercepted.failure);
       assertEquals(
           passwordsBeforeInterception,
           server.passwordAttempts.get(),
           "no password is sent to a server whose host key changed");
+      SharedDiagnosticLogs.assertAppAndBundle(
+          runtime,
+          "errorType=SshHostKeyMismatchException",
+          privateUser,
+          "127.0.0.1:" + server.port());
+    } finally {
+      LoggingRuntime.resetForTests();
     }
   }
 

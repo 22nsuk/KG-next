@@ -21,6 +21,7 @@ import featurecat.lizzie.logging.EngineObservation;
 import featurecat.lizzie.logging.LoggingLimits;
 import featurecat.lizzie.logging.LoggingRuntime;
 import featurecat.lizzie.logging.LoggingSettings;
+import featurecat.lizzie.logging.SharedDiagnosticLogs;
 import featurecat.lizzie.logging.TraceScope;
 import featurecat.lizzie.logging.WorkDirectoryResolution;
 import featurecat.lizzie.rules.Board;
@@ -118,6 +119,63 @@ class ProtectedGtpCommandLogTest {
       Lizzie.leelaz2 = previousSecondary;
       Lizzie.gtpConsole = previousConsole;
       Lizzie.frame = previousFrame;
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(Mode.class)
+  void rejectedSnapshotUsesTheRespondingReadersVisibility(Mode mode) throws Exception {
+    prepare(mode, false);
+    Path snapshot = Files.writeString(tempDir.resolve("PrivateSnapshotCanary.sgf"), "(;)");
+    boolean ssh = mode == Mode.JAVA_SSH || mode == Mode.EXTERNAL_SSH;
+    String restoreCommand = ssh ? "set_position B A3 W C1" : "loadsgf " + snapshot.toAbsolutePath();
+    try (var wire = ExactSnapshotRestoreProtocolFixture.installAsync(engine, command -> {
+      // Changing the settings after dispatch cannot change this reader's disclosure policy.
+      engine.isSSH = engine.useJavaSSH = false;
+      return ExactSnapshotRestoreProtocolFixture.Response.error(REPLY_CANARY);
+    })) {
+      var failure = assertThrows(ExactSnapshotEngineRestore.Failure.class, () -> {
+        if (ssh) {
+          engine.restoreInBandForExactSnapshotRestore(restoreCommand, null,
+              engine.captureBoardSyncExactSnapshotRestoreAdmission(), () -> {}, null);
+        } else {
+          engine.loadSgf(snapshot, () -> {});
+        }
+      });
+      assertTrue(wire.commands().contains(restoreCommand));
+      assertEquals(ExactSnapshotEngineRestore.FailureCategory.GTP_ERROR, failure.category());
+      failure.printStackTrace();
+      if (mode.protectedOutput()) {
+        SharedDiagnosticLogs.assertAppAndBundle(
+            runtime, ssh ? "GTP snapshot restore failed" : "GTP loadsgf failed",
+            REPLY_CANARY, ssh ? restoreCommand : snapshot.getFileName().toString());
+      } else {
+        assertTrue(failure.getMessage().contains(snapshot.toString()), failure.getMessage());
+        SharedDiagnosticLogs.assertAppAndBundle(runtime, REPLY_CANARY);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(Mode.class)
+  void failedEngineGameParameterRestoreKeepsTheCommandAndCauseWithinItsPolicy(Mode mode)
+      throws Exception {
+    RecordingOutput output = prepare(mode, true);
+    var result = new CompletableFuture<String>();
+    String restoredValue = "0.184762935";
+    String command = "kata-set-params {\"playoutDoublingAdvantage\":" + restoredValue + "}";
+    engine.confirmEngineGameCommand(
+        null, engine.captureEngineIncarnationFence(), command, null,
+        () -> result.complete("ok"), result::complete);
+    String detail = result.get(2, TimeUnit.SECONDS);
+    assertTrue(output.commands().contains(command));
+    assertFalse(detail.equals("ok"), detail);
+    if (mode.protectedOutput()) {
+      assertFalse(detail.contains(restoredValue), detail);
+      SharedDiagnosticLogs.assertAppAndBundle(
+          runtime, "Engine-game command <hidden-command> could not be sent", restoredValue, ERROR_CANARY);
+    } else {
+      SharedDiagnosticLogs.assertAppAndBundle(runtime, ERROR_CANARY);
     }
   }
 
@@ -357,7 +415,11 @@ class ProtectedGtpCommandLogTest {
       current.setLength(0);
       if (command.isEmpty()) return;
       raw.add(command);
-      if (failRestore && command.contains(REPLY_CANARY)) throw new IOException(ERROR_CANARY);
+      if (failRestore && (command.contains(REPLY_CANARY) || command.contains("kata-set-params "))) {
+        // A transport exception that resembles a JDK process-start error is still a write failure.
+        String detail = "error=1, " + ERROR_CANARY;
+        throw new IOException("Cannot run program \"gtp\": " + detail, new IOException(detail));
+      }
     }
 
     private synchronized List<String> rawCommands() {

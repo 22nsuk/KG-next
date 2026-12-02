@@ -2,7 +2,6 @@ package featurecat.lizzie.analysis;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import java.lang.reflect.Field;
 import org.junit.jupiter.api.Test;
 
 class PerformanceProbeEngineAccessTest {
@@ -39,22 +38,12 @@ class PerformanceProbeEngineAccessTest {
 
     @Override
     void sendCommandWithResponseForTest(String command, Runnable callback) {
-      try {
-        Field error = Leelaz.class.getDeclaredField("currentCommandResponseError");
-        Field line = Leelaz.class.getDeclaredField("currentCommandResponseLine");
-        error.setAccessible(true);
-        line.setAccessible(true);
-        error.setBoolean(this, response.startsWith("?"));
-        line.set(this, response);
-        try {
-          callback.run();
-        } finally {
-          error.setBoolean(this, false);
-          line.set(this, "");
-        }
-      } catch (ReflectiveOperationException failure) {
-        throw new AssertionError(failure);
-      }
+      callback.run();
+    }
+
+    @Override
+    String rawCommandResponseLine() {
+      return response;
     }
   }
 }

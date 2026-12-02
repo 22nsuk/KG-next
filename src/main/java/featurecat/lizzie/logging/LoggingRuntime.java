@@ -622,6 +622,9 @@ public final class LoggingRuntime {
       Logger root = context.getLogger(Logger.ROOT_LOGGER_NAME);
       root.setLevel(Level.WARN);
       root.setAdditive(true);
+      // SSHD formats session identities and remote messages even at WARN. The SSH adapter
+      // reports shareable outcomes through lizzie.remote; keep library events off the root appender.
+      context.getLogger("org.apache.sshd").setAdditive(false);
       configureProjectLoggers();
       CorrelationContext.installAppSession(applicationLogSessionId);
       Files.createDirectories(logsDirectory.resolve("archive"));

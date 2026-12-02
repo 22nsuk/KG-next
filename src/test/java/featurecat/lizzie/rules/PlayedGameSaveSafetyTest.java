@@ -114,7 +114,7 @@ class PlayedGameSaveSafetyTest {
       assertTrue(files.get(0).getFileName().toString().contains(black + "_Vs_" + white));
       String sgf = Files.readString(files.get(0));
       assertTrue(sgf.contains("PB[" + black + "]") && sgf.contains("PW[" + white + "]"), sgf);
-      SgfSaveTestSupport.assertPrivateSaveDiagnostics(directory, runtime, black, white);
+      SgfSaveTestSupport.assertPrivateSaveDiagnostics(runtime, black, white);
     } finally {
       runtime.shutdown();
     }

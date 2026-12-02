@@ -677,7 +677,7 @@ class EngineGameModuleContractTest {
       String filename = files.get(0).getFileName().toString();
       assertTrue(filename.contains(first) && filename.contains(second), filename);
       assertCompletedSgf(files.get(0));
-      SgfSaveTestSupport.assertPrivateSaveDiagnostics(directory, runtime, first, second);
+      SgfSaveTestSupport.assertPrivateSaveDiagnostics(runtime, first, second);
     } finally {
       runtime.shutdown();
     }
@@ -1455,7 +1455,7 @@ class EngineGameModuleContractTest {
       assertEquals(1, savedFiles(".txt").size());
       assertEquals(1, manager.successorStarts);
       assertTrue(manager.saveFailures.isEmpty());
-      SgfSaveTestSupport.assertPrivateSaveDiagnostics(directory, runtime, "GraphModel4J");
+      SgfSaveTestSupport.assertPrivateSaveDiagnostics(runtime, "GraphModel4J");
       assertTrue(Files.readString(directory.resolve("logs/app.log"))
           .contains("Engine-game graph image could not be saved errorType="));
     } finally {
