@@ -9457,20 +9457,16 @@ public class Leelaz {
     readError(currentReaderStreamBinding());
   }
 
-  private void recordStartupOutput(ReaderStreamBinding binding, String stream, String line) {
-    EngineStartupDiagnostics.Attempt attempt = binding.startupDiagnostic;
-    if (attempt == null) return;
-    synchronized (attempt) {
-      if (attempt.acceptOutput(stream, line) && binding.localFailureOutput != null)
-        binding.localFailureOutput.output(stream, line);
-    }
+  private void recordDiagnosticOutput(ReaderStreamBinding binding, String stream, String line) {
+    if (binding.startupDiagnostic != null)
+      binding.startupDiagnostic.output(stream, line, binding.localFailureOutput);
   }
 
   private void readError(ReaderStreamBinding binding) {
     String line = "";
     try {
       while ((line = binding.stderr.readLine()) != null) {
-        recordStartupOutput(binding, "stderr", line);
+        recordDiagnosticOutput(binding, "stderr", line);
         if (!beginReaderLine(binding)) {
           if (binding.startupDiagnostic == null || !binding.startupDiagnostic.collectingOutput())
           return;
@@ -10384,7 +10380,7 @@ public class Leelaz {
     try {
       String line = "";
       while ((line = binding.stdout.readLine()) != null) {
-        recordStartupOutput(binding, "stdout", line);
+        recordDiagnosticOutput(binding, "stdout", line);
         if (!beginReaderLine(binding)) {
           return;
         }
@@ -15271,11 +15267,12 @@ public class Leelaz {
       } else if (!ignoreResponse) {
         boolean handlerSettled = false;
         try {
-          if (foregroundRestoreResponseError) {
-            failForegroundRestore(
-                foregroundRestoreSession, "restore command failed: " + line.trim());
-          }
           if (matchedPendingHandler != null) {
+            String sharedResponse = sharedDiagnosticVisibility(responseBinding).engineOutput(line);
+            if (foregroundRestoreResponseError) {
+              failForegroundRestore(
+                  foregroundRestoreSession, "restore command failed: " + sharedResponse.trim());
+            }
             String outcome = currentCommandResponseError ? "error" : "ok";
             long latencyMs =
                 TimeUnit.NANOSECONDS.toMillis(
@@ -15289,7 +15286,7 @@ public class Leelaz {
             EngineObservation.traceRawResponse(
                 matchedPendingHandler.loggingEngineId,
                 matchedPendingHandler.loggingCommandId,
-                sharedDiagnosticVisibility(responseBinding).engineOutput(line));
+                sharedResponse);
             matchedPendingHandler.queuedCommand.finishPositionResponse();
             recordAnalysisConditionResponse(matchedPendingHandler, line);
             matchedPendingHandler.run();

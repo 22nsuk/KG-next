@@ -2,6 +2,7 @@ package featurecat.lizzie.rules;
 
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.AnalysisProvenance;
+import featurecat.lizzie.analysis.EngineCommandVisibility;
 import featurecat.lizzie.analysis.Leelaz;
 import featurecat.lizzie.analysis.MoveData;
 import featurecat.lizzie.gui.LizzieFrame;
@@ -734,7 +735,7 @@ public class BoardData implements Cloneable {
       int totalplayouts,
       List<Double> estimateArray,
       boolean forceOverride) {
-    return tryToSetBestMovesWithStatusFromEngine(
+    return tryToSetBestMovesFromEngine(
         moves,
         engName,
         isFromLeelaz ? Lizzie.leelaz : null,
@@ -756,7 +757,16 @@ public class BoardData implements Cloneable {
       List<Double> estimateArray,
       boolean forceOverride) {
     return tryToSetBestMovesWithStatusFromEngine(
-        moves, engName, sourceEngine, totalplayouts, estimateArray, forceOverride);
+        moves, engName, sourceEngine, totalplayouts, estimateArray, forceOverride, null);
+  }
+
+  public void tryToSetContributedBestMoves(
+      List<MoveData> moves,
+      String playerName,
+      EngineCommandVisibility gameVisibility,
+      List<Double> ownership) {
+    tryToSetBestMovesWithStatusFromEngine(
+        moves, playerName, null, MoveData.getPlayouts(moves), ownership, false, gameVisibility);
   }
 
   private synchronized boolean tryToSetBestMovesWithStatusFromEngine(
@@ -765,8 +775,11 @@ public class BoardData implements Cloneable {
       Leelaz sourceEngine,
       int totalplayouts,
       List<Double> estimateArray,
-      boolean forceOverride) {
+      boolean forceOverride,
+      EngineCommandVisibility contributionVisibility) {
     Leelaz metadataEngine = sourceEngine != null ? sourceEngine : Lizzie.leelaz;
+    Leelaz traceOwner = contributionVisibility == null ? metadataEngine : null;
+    String traceName = contributionVisibility == null ? engName : contributionVisibility.engineOutput(engName);
     if (moves == null || moves.isEmpty()) {
       return false;
     }
@@ -784,8 +797,8 @@ public class BoardData implements Cloneable {
           // Requesting ownership restarts KataGo's stream at low visits. Backfill only the map.
           if (estimateArray == null || estimateArray.isEmpty()) {
             traceAnalysisCacheDecision(
-                metadataEngine,
-                engName,
+                traceOwner,
+                traceName,
                 totalplayouts,
                 moves,
                 playouts,
@@ -796,8 +809,8 @@ public class BoardData implements Cloneable {
             return false;
           }
           traceAnalysisCacheDecision(
-              metadataEngine,
-              engName,
+              traceOwner,
+              traceName,
               totalplayouts,
               moves,
               playouts,
@@ -812,8 +825,8 @@ public class BoardData implements Cloneable {
         }
         if (estimateArray == null || estimateArray.isEmpty() || this.estimateArray != null) {
           traceAnalysisCacheDecision(
-              metadataEngine,
-              engName,
+              traceOwner,
+              traceName,
               totalplayouts,
               moves,
               playouts,
@@ -826,8 +839,8 @@ public class BoardData implements Cloneable {
       }
     }
     traceAnalysisCacheDecision(
-        metadataEngine,
-        engName,
+        traceOwner,
+        traceName,
         totalplayouts,
         moves,
         playouts,

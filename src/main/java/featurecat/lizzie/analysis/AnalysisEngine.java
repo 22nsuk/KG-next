@@ -854,7 +854,7 @@ public class AnalysisEngine {
     try {
       while ((line = resources.stderr.readLine()) != null) {
         if (attempt != null) {
-          recordStartupOutput(resources, "stderr", line);
+          attempt.output("stderr", line, resources.localOutput);
           if (attempt != startupDiagnosticAttempt) continue;
         }
         try {
@@ -886,7 +886,7 @@ public class AnalysisEngine {
       String line = "";
       while ((line = resources.stdout.readLine()) != null) {
         if (attempt != null) {
-          recordStartupOutput(resources, "stdout", line);
+          attempt.output("stdout", line, resources.localOutput);
           if (attempt != startupDiagnosticAttempt) continue;
         }
         try {
@@ -934,14 +934,6 @@ public class AnalysisEngine {
     shutdownRemoteGtpSetupAckTimeoutExecutor();
     releaseSharedForegroundLease();
     finishAbortedAnalysis();
-  }
-
-  private static void recordStartupOutput(ReaderResources resources, String stream, String line) {
-    EngineStartupDiagnostics.Attempt attempt = resources.attempt;
-    synchronized (attempt) {
-      if (attempt.acceptOutput(stream, line) && resources.localOutput != null)
-        resources.localOutput.output(stream, line);
-    }
   }
 
   private static void reportReaderFailure(

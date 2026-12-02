@@ -142,6 +142,7 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
     private String phase;
     private String originalError;
     private Instant failedAt;
+    private boolean drainingOutput;
     private long deadlineNanos;
     private ScheduledFuture<?> tailTask;
     private EngineStartupDiagnostic published;
@@ -322,8 +323,21 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
     }
 
     public synchronized boolean collectingOutput() {
-      expireOutputIfDue();
-      return !ready && !finished;
+      return !ready && !finished && !expireOutputIfDue();
+    }
+
+    /** A contribution launch starts draining before it knows whether the exit was a failure. */
+    synchronized void beginOutputDrain() {
+      if (!drainingOutput) {
+        deadlineNanos =
+            nanoTime.getAsLong() + TimeUnit.MILLISECONDS.toNanos(policy.deadlineMillis());
+        drainingOutput = true;
+      }
+      if (!outputDeadlineReached()) observeExit();
+    }
+
+    synchronized boolean outputDeadlineReached() {
+      return drainingOutput && nanoTime.getAsLong() - deadlineNanos >= 0;
     }
 
     /**
@@ -340,13 +354,15 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
       }
     }
 
-    public synchronized void output(String stream, String line) {
-      acceptOutput(stream, line);
+    public void output(String stream, String line) {
+      output(stream, line, null);
     }
 
-    /** The owner can update its local tail under the same monitor and output admission decision. */
-    synchronized boolean acceptOutput(String stream, String line) {
-      if (!collectingOutput()) return false;
+    /** An already ready engine still retains recent output for its connection's local window. */
+    synchronized void output(String stream, String line, LocalEngineFailureOutput localOutput) {
+      if (finished || expireOutputIfDue()) return;
+      if (localOutput != null) localOutput.output(stream, line);
+      if (ready) return;
       if ("merged".equals(stream)) stdoutMerged = true;
       Tail target = "stderr".equals(stream) ? stderr : stdout;
       if (ssh) {
@@ -355,22 +371,22 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
       } else {
         target.add(line);
       }
-      return true;
     }
 
     public synchronized void streamEnded(String stream, String error) {
-      expireOutputIfDue();
-      if (finished) return;
+      if (finished || expireOutputIfDue()) return;
       if ("stderr".equals(stream)) stderrEnded = true;
       else stdoutEnded = true;
       if (error != null) outputReadFailed = true;
-      if (failedAt != null) checkTail();
+      if (drainingOutput) observeExit();
+      if (failedAt != null && tailComplete()) finishTail();
     }
 
     /** Observe before destroy: an owner-induced exit is not evidence of a Loader failure. */
     public synchronized void beforeTermination() {
-      observeExit();
+      if (!outputDeadlineReached()) observeExit();
       if (naturalExit == null) terminatedByOwner = true;
+      if (ready) finished = true;
     }
 
     /**
@@ -385,32 +401,15 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
      * @param error text this application wrote; an exception goes through {@link #fail(String,
      *     Throwable)} and engine output through {@link #output(String, String)}
      */
-    public EngineStartupDiagnostic fail(String stage, String error) {
-      return fail(stage, error, TimeUnit.MILLISECONDS.toNanos(policy.deadlineMillis()));
-    }
-
-    /**
-     * A failure owner already draining its readers can pass only its remaining nanosecond budget.
-     */
-    synchronized EngineStartupDiagnostic fail(String stage, String error, long remainingTailNanos) {
+    public synchronized EngineStartupDiagnostic fail(String stage, String error) {
       if (ready || finished || failedAt != null) return published;
       phase = ssh ? EngineStartupDiagnostic.sshPhase(stage) : limited(stage, 128);
       originalError = ssh ? "" : limited(error, 16384);
       failedAt = Instant.now();
-      long budget =
-          Math.min(
-              TimeUnit.MILLISECONDS.toNanos(policy.deadlineMillis()),
-              Math.max(0L, remainingTailNanos));
-      deadlineNanos = nanoTime.getAsLong() + budget;
-      observeExit();
+      beginOutputDrain();
       if ((process == null && !remoteStreamsAttached) || tailComplete()) {
-        finish(
-            outputReadFailed
-                ? "read-error"
-                : terminatedByOwner && !remoteStreamsAttached && naturalExit == null
-                    ? "exit-unavailable"
-                    : "");
-      } else if (budget == 0) {
+        finishTail();
+      } else if (outputDeadlineReached()) {
         finish("timeout");
       } else if (!slots.tryAcquire()) {
         finish("queue-full");
@@ -434,22 +433,24 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
     }
 
     private synchronized void checkTail() {
-      expireOutputIfDue();
-      if (finished) return;
+      if (finished || expireOutputIfDue()) return;
       observeExit();
-      if (tailComplete()) {
-        finish(
-            outputReadFailed
-                ? "read-error"
-                : terminatedByOwner && !remoteStreamsAttached && naturalExit == null
-                    ? "exit-unavailable"
-                    : "");
-      }
+      if (tailComplete()) finishTail();
     }
 
-    private void expireOutputIfDue() {
-      if (failedAt != null && !finished && nanoTime.getAsLong() - deadlineNanos >= 0)
-        finish("timeout");
+    private void finishTail() {
+      finish(
+          outputReadFailed
+              ? "read-error"
+              : terminatedByOwner && !remoteStreamsAttached && naturalExit == null
+                  ? "exit-unavailable"
+                  : "");
+    }
+
+    private boolean expireOutputIfDue() {
+      if (!outputDeadlineReached()) return false;
+      if (failedAt != null && !finished) finish("timeout");
+      return true;
     }
 
     private void observeExit() {

@@ -122,7 +122,6 @@ public class ContributeEngine {
     boolean terminated;
     boolean presented;
     int pendingUi;
-    long deadline;
     Failure failure = Failure.OTHER;
     String error = "";
 
@@ -310,12 +309,8 @@ public class ContributeEngine {
                 String line;
                 while ((line = reader.readLine()) != null) {
                   synchronized (ContributeEngine.this) {
-                    synchronized (launch.diagnostic) {
-                      String stream = stderr ? "stderr" : "stdout";
-                      if (launch.diagnostic.acceptOutput(stream, line)
-                          && launch.localFailureOutput != null)
-                        launch.localFailureOutput.output(stream, line);
-                    }
+                    launch.diagnostic.output(
+                        stderr ? "stderr" : "stdout", line, launch.localFailureOutput);
                     if (active == launch && !stopped && !launch.terminal && !launch.permanent())
                       consumeOutput(launch, line, stderr);
                   }
@@ -323,8 +318,8 @@ public class ContributeEngine {
               } catch (Exception failure) {
                 error = failure.toString();
               } finally {
-                launch.diagnostic.streamEnded(stderr ? "stderr" : "stdout", error);
                 synchronized (ContributeEngine.this) {
+                  launch.diagnostic.streamEnded(stderr ? "stderr" : "stdout", error);
                   if (stderr) launch.stderrEnded = true;
                   else launch.stdoutEnded = true;
                   // Redirected or closed stderr can reach EOF while contribution continues.
@@ -348,13 +343,10 @@ public class ContributeEngine {
         return;
       }
       if (json.has("error")) {
-        launch.error =
-            EngineStartupDiagnostic.bounded(
-                sanitizer.sanitize(json.optString("error", line)), 4096);
-        classify(launch, json.optString("error", line));
+        classify(launch, json.optString("error", line), true);
       }
     } else {
-      classify(launch, line);
+      classify(launch, line, false);
       // Lifecycle decisions must not wait for EDT delivery of the exit notification.
       if (!launch.permanent() && isNormalExitLine(line)) isNormalEnd = true;
       if (!launch.permanent() && STARTING_GAME.matcher(line).matches()) launch.diagnostic.ready();
@@ -407,7 +399,7 @@ public class ContributeEngine {
     } else return parseLine(line, launch);
   }
 
-  private void classify(Launch launch, String line) {
+  private void classify(Launch launch, String line, boolean jsonError) {
     if (launch.permanent()) return;
     String key = null;
     if (line.contains("Compile with -DBUILD_DISTRIBUTED")) {
@@ -421,7 +413,10 @@ public class ContributeEngine {
       key = "Contribute.tips.noCAcerts";
     }
     if (key != null) launch.error = Lizzie.resourceBundle.getString(key);
-    else if (line.toLowerCase(java.util.Locale.ROOT).contains("error") || line.startsWith("This "))
+    else if (!launch.diagnostic.outputDeadlineReached()
+        && (jsonError
+            || line.toLowerCase(java.util.Locale.ROOT).contains("error")
+            || line.startsWith("This ")))
       launch.error = EngineStartupDiagnostic.bounded(sanitizer.sanitize(line), 4096);
     if (launch.permanent()) {
       launch.diagnostic.fail("startup-output", launch.error);
@@ -431,12 +426,10 @@ public class ContributeEngine {
   }
 
   private synchronized void beginDrain(Launch launch) {
-    if (active != launch || stopped || launch.terminal || launch.draining) return;
+    if (active != launch || stopped || launch.terminal) return;
+    launch.diagnostic.beginOutputDrain();
+    if (launch.draining) return;
     launch.draining = true;
-    launch.deadline =
-        System.nanoTime()
-            + TimeUnit.MILLISECONDS.toNanos(
-                EngineStartupDiagnostics.Policy.production().deadlineMillis());
     lifecycle.execute(() -> finishWhenDrained(launch));
   }
 
@@ -449,7 +442,7 @@ public class ContributeEngine {
     // Give already queued game parsing its normal EOF ordering, but never wait indefinitely
     // for UI dispatch. Permanent failures have already been recorded by the readers.
     if ((!complete || (!launch.permanent() && launch.pendingUi > 0))
-        && System.nanoTime() < launch.deadline) {
+        && !launch.diagnostic.outputDeadlineReached()) {
       lifecycle.schedule(() -> finishWhenDrained(launch), 20, TimeUnit.MILLISECONDS);
       return;
     }
@@ -459,8 +452,7 @@ public class ContributeEngine {
             ? Lizzie.resourceBundle.getString("Leelaz.engineEndUnormalHint")
             : launch.error;
     boolean normal = !launch.permanent() && (isNormalEnd || isSlowQuiting);
-    if (!normal)
-      launch.diagnostic.fail("startup-exit", message, launch.deadline - System.nanoTime());
+    if (!normal) launch.diagnostic.fail("startup-exit", message);
     terminate(launch);
     if (!complete && launch.process != null && launch.process.isAlive())
       launch.process.destroyForcibly();
@@ -823,7 +815,10 @@ public class ContributeEngine {
   public synchronized void normalQuit() {
     stopped = true;
     isNormalEnd = true;
-    if (active != null) terminate(active);
+    if (active != null) {
+      active.diagnostic.cancel();
+      terminate(active);
+    }
     lifecycle.shutdownNow();
     if (watchGameThread != null) watchGameThread.interrupt();
     Runnable update =
@@ -1297,29 +1292,14 @@ public class ContributeEngine {
     for (int i = 0; i < remainList.size(); i++) {
       ContributeMoveInfo move = remainList.get(i);
       if (move.candidates != null) {
-        if (move.hasOwnership && move.ownershipArray != null) {
-          Lizzie.board
-              .getHistory()
-              .getMainEnd()
-              .getData()
-              .tryToSetBestMoves(
-                  move.candidates,
-                  Lizzie.board.getHistory().getCurrentTurnPlayerShortName(),
-                  false,
-                  MoveData.getPlayouts(move.candidates),
-                  move.ownershipArray);
-        } else
-          Lizzie.board
-              .getHistory()
-              .getMainEnd()
-              .getData()
-              .tryToSetBestMoves(
-                  move.candidates,
-                  Lizzie.board.getHistory().getCurrentTurnPlayerShortName(),
-                  false,
-                  MoveData.getPlayouts(move.candidates));
-        if (Lizzie.board.getHistory().getMainEnd().getData().getPlayouts() > 0) {
-          var node = Lizzie.board.getHistory().getMainEnd();
+        var history = Lizzie.board.getHistory();
+        var node = history.getMainEnd();
+        node.getData().tryToSetContributedBestMoves(
+            move.candidates, history.getCurrentTurnPlayerShortName(),
+            currentWatchGame.sshSource
+                ? EngineCommandVisibility.HIDDEN : EngineCommandVisibility.VISIBLE,
+            move.hasOwnership ? move.ownershipArray : null);
+        if (node.getData().getPlayouts() > 0) {
           node.getData().setGeneratedComment(() -> SGFParser.formatCommentPk(node));
         }
       }

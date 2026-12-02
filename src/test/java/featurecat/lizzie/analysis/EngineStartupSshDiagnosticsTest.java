@@ -132,28 +132,37 @@ class EngineStartupSshDiagnosticsTest {
   @Test
   void exhaustedOwnerBudgetSettlesWithoutReservingAnotherTailSlot() {
     var policy = new EngineStartupDiagnostics.Policy(1, 2000, 40, 16 * 1024, 4096);
-    try (var service = new EngineStartupDiagnostics(policy, null, () -> 0L)) {
+    var now = new AtomicLong();
+    try (var service = new EngineStartupDiagnostics(policy, null, now::get)) {
       var pending = sshAttempt(service, "eng-pending", "MAIN_BOARD");
       pending.attachRemoteStreams();
-      pending.fail("startup-exit", ERROR_SECRET);
-      for (long exhausted : new long[] {0L, -1L}) {
-        var expired = sshAttempt(service, "eng-expired", "CONTRIBUTE");
-        expired.attachRemoteStreams();
-        expired.streamEnded("stdout", null);
-        var failure = expired.fail("startup-exit", ERROR_SECRET, exhausted);
-        assertEquals("partial", failure.toJson().getString("collectionState"));
-        assertEquals("timeout", reason(failure));
-        assertFalse(expired.collectingOutput());
+      synchronized (pending) { // Keep the only tail slot occupied as the clock advances.
+        pending.fail("startup-exit", ERROR_SECRET);
+        for (long offset : new long[] {-1L, 0L, 1L}) {
+          var attempt = sshAttempt(service, "eng-contribution", "CONTRIBUTE");
+          attempt.attachRemoteStreams();
+          var local = new LocalEngineFailureOutput(EngineCommandVisibility.VISIBLE);
+          attempt.output("stdout", "early stdout", local);
+          attempt.streamEnded("stdout", null);
+          // Contribution defers fail() until its lifecycle poll after stdout EOF.
+          attempt.beginOutputDrain();
+          long deadline = now.get() + TimeUnit.MILLISECONDS.toNanos(policy.deadlineMillis());
+          now.set(deadline + offset);
+          attempt.output("stderr", OUTPUT_SECRET, local);
+          attempt.streamEnded("stderr", null);
+          now.set(deadline + 10);
+          var failure = attempt.fail("startup-exit", ERROR_SECRET);
+          boolean timely = offset < 0;
+          var record = failure.toJson();
+          assertEquals(timely ? "completed" : "partial", record.getString("collectionState"));
+          assertEquals(timely ? "" : "timeout", reason(failure));
+          assertEquals(timely ? "[SSH stderr omitted]" : "", record.getString("stderr"));
+          assertEquals(timely, local.appendTo("").contains(OUTPUT_SECRET));
+          assertTrue(local.appendTo("").contains("early stdout"));
+          assertFalse(attempt.collectingOutput());
+          assertNoRemoteText(failure);
+        }
       }
-
-      // Completed streams remain completed even when the owner's drain has used its whole budget.
-      var ended = sshAttempt(service, "eng-ended", "CONTRIBUTE");
-      ended.attachRemoteStreams();
-      ended.streamEnded("stdout", null);
-      ended.streamEnded("stderr", null);
-      var failure = ended.fail("startup-exit", ERROR_SECRET, 0);
-      assertEquals("completed", failure.toJson().getString("collectionState"));
-      assertEquals("", reason(failure));
     }
   }
 
@@ -172,14 +181,46 @@ class EngineStartupSshDiagnosticsTest {
       var attempt = sshAttempt(service, "eng-short-budget", "CONTRIBUTE");
       attempt.attachRemoteStreams();
       attempt.streamEnded("stdout", null);
+      attempt.beginOutputDrain();
+      long deadline = TimeUnit.MILLISECONDS.toNanos(
+          EngineStartupDiagnostics.Policy.production().deadlineMillis());
       long remaining = TimeUnit.MILLISECONDS.toNanos(50);
-      attempt.fail("startup-exit", ERROR_SECRET, remaining);
-      now.set(remaining - 1);
+      now.set(deadline - remaining);
+      attempt.fail("startup-exit", ERROR_SECRET);
+      now.set(deadline - 1);
       assertTrue(attempt.collectingOutput());
-      now.set(remaining);
+      now.set(deadline);
       assertTrue(terminal.await(2, TimeUnit.SECONDS));
       assertEquals("timeout", reason(attempt.snapshot()));
       assertEquals("partial", attempt.snapshot().toJson().getString("collectionState"));
+    }
+  }
+
+  @Test
+  void readyConnectionRetainsOnlyLocalOutputUntilRetirementOrDrainDeadline() {
+    var policy = EngineStartupDiagnostics.Policy.production();
+    var now = new AtomicLong();
+    try (var service = new EngineStartupDiagnostics(policy, null, now::get)) {
+      for (String stop : List.of("cancel", "terminate", "deadline")) {
+        var attempt = sshAttempt(service, "running", "CONTRIBUTE");
+        var local = new LocalEngineFailureOutput(EngineCommandVisibility.VISIBLE);
+        attempt.attachRemoteStreams();
+        attempt.ready();
+        assertFalse(attempt.collectingOutput());
+        attempt.output("stderr", OUTPUT_SECRET, local);
+        switch (stop) {
+          case "cancel" -> attempt.cancel();
+          case "terminate" -> attempt.beforeTermination();
+          case "deadline" -> {
+            attempt.beginOutputDrain();
+            now.addAndGet(TimeUnit.MILLISECONDS.toNanos(policy.deadlineMillis()));
+          }
+        }
+        attempt.output("stderr", "after retirement", local);
+        assertTrue(local.appendTo("").contains(OUTPUT_SECRET));
+        assertFalse(local.appendTo("").contains("after retirement"));
+        assertNull(attempt.fail("startup-exit", ERROR_SECRET));
+      }
     }
   }
 

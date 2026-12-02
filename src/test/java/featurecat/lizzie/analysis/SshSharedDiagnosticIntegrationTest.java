@@ -260,6 +260,35 @@ class SshSharedDiagnosticIntegrationTest {
   }
 
   @Test
+  void runtimeSshFailureShowsTheLastErrorLocallyAndOmitsItFromTheBundle() throws Exception {
+    requireDisplay();
+    Connection connection = connection();
+    loadSavedEngine(true, "remote-wrapper " + POSITIONAL);
+    setField(Lizzie.class, null, "firstLaunchSession", false);
+    engine.startEngine(0);
+    connection.binding = engine.currentEngineIncarnation();
+    Method loaded = Leelaz.class.getDeclaredMethod("markEngineLoaded");
+    loaded.setAccessible(true);
+    loaded.invoke(engine);
+    assertFalse(attempt().collectingOutput());
+
+    connection.stderr.line(STDERR);
+    await(() -> observedOutputContains("recentStderrLines", EngineCommandVisibility.HIDDEN_VALUE));
+    connection.finish();
+    awaitReaderTermination(connection);
+    SwingUtilities.invokeAndWait(() -> {});
+    EngineFailedMessage dialog =
+        (EngineFailedMessage) field(Leelaz.class, engine, "engineFailedMessage");
+    assertNotNull(dialog, "unexpected EOF must present the runtime failure window");
+    dialogs.add(dialog);
+    assertTrue(dialogText(dialog).contains(STDERR));
+    EngineStartupDiagnostic shared = displayedDiagnostic(dialog);
+    assertNoFragment(shared.shareText(), PRIVATE_TEXT);
+    awaitLogs();
+    export(shared).forEach((name, text) -> assertNoFragment(name + "\n" + text, PRIVATE_TEXT));
+  }
+
+  @Test
   void remoteStderrThatNeverEndsFinishesWithinTheExistingTailBudget() throws Exception {
     Connection connection = connection();
     loadSavedEngine(true, "remote-wrapper " + POSITIONAL);

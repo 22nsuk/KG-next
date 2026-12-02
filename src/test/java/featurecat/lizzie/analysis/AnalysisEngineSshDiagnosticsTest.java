@@ -85,6 +85,21 @@ class AnalysisEngineSshDiagnosticsTest {
   }
 
   @Test
+  void readyAnalysisEngineKeepsRuntimeStderrOnlyInItsLocalWindow() throws Exception {
+    try (var session = new RemoteSession()) {
+      session.attempt.ready();
+      session.stderr.writeLine(SECRET);
+      session.stderr.close();
+      await(() -> session.stderrReader().isTerminated());
+      session.stdout.close();
+      session.assertStopped();
+      assertTrue(session.localText().contains(SECRET));
+      assertNull(session.attempt.snapshot());
+      assertTrue(session.published.isEmpty());
+    }
+  }
+
+  @Test
   void normalSshShutdownCancelsBeforeEofWithoutInventingAFailure() throws Exception {
     try (var session = new RemoteSession()) {
       session.engine.shutdown();
