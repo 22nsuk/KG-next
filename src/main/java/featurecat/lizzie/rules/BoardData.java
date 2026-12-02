@@ -627,6 +627,13 @@ public class BoardData implements Cloneable {
     commentBeforeGeneration = null;
   }
 
+  /** Append a feed comment to the note that will survive a change of position. */
+  public synchronized void appendOnlineComment(String text) {
+    String note = Objects.toString(authoredComment(), "");
+    String separator = note.isEmpty() || note.endsWith("\n") ? "" : "\n";
+    setAuthoredComment(note + separator + text + "\n");
+  }
+
   /** Repeated game-over packets must not duplicate the result or commit generated analysis as a note. */
   public synchronized void prependOnlineResult(String result) {
     String note = Objects.toString(authoredComment(), "");

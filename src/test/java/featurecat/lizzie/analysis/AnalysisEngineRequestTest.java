@@ -3550,6 +3550,59 @@ class AnalysisEngineRequestTest {
   }
 
   @ParameterizedTest
+  @CsvSource({"B,W", "W,B"})
+  void jsonRequestsUseTheCorrectedParentTurnAndKeepTheChildsMoveHistory(String first, String reply)
+      throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      String opening = "(;SZ[3];" + first + "[aa];";
+      var history = SGFParser.parseSgf(opening + reply + "[bb])", true);
+      boardWithHistory(history);
+      var parent = history.getStart().next().orElseThrow();
+      var engine = TrackingAnalysisEngine.create();
+      assertTrue(engine.sendRequest(parent));
+      assertEquals(List.of(List.of(first, "A3")), engine.singleRequest().getJSONArray("moves").toList());
+
+      history.sync(SGFParser.parseSgf(opening + first + "[cc])", true));
+      parent = history.getStart().next().orElseThrow();
+      assertEquals(first.equals("B"), parent.getData().blackToPlay);
+      engine = TrackingAnalysisEngine.create();
+      assertTrue(engine.sendRequest(parent));
+      for (var request : List.of(engine.singleRequest(),
+          AnalysisRequestBuilder.buildRequest("human", parent, 1, false, false, false))) {
+        assertEquals(List.of(List.of(first, "A3")), request.getJSONArray("initialStones").toList());
+        assertEquals(first, request.getString("initialPlayer"));
+        assertEquals(List.of(), request.getJSONArray("moves").toList());
+        assertEquals(List.of(0), request.getJSONArray("analyzeTurns").toList());
+      }
+      var child = AnalysisRequestBuilder.buildRequest("child", history.getEnd(), 1, false, false, false);
+      assertEquals(List.of(List.of(first, "A3"), List.of(first, "C1")),
+          child.getJSONArray("moves").toList());
+      assertEquals(List.of(2), child.getJSONArray("analyzeTurns").toList());
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"japanese,prisoner", "chinese,handicap", "aga-button,button"})
+  void jsonRequestsCheckScoringBeforeRestartingAtTheSelectedTurn(String rules, String lost)
+      throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      String moves = lost.equals("button") ? ";B[aa];W[bb];B[];B[cc]" : ";B[ba];W[aa];B[ab];B[cc]";
+      var history = SGFParser.parseSgf("(;SZ[3]" + moves + ")", true);
+      boardWithHistory(history);
+      Lizzie.config.analysisUseCurrentRules = false;
+      Lizzie.config.analysisSpecificRules = KataGoRules.parse(rules).orElseThrow().toGtpArgument();
+      var parent = history.getEnd().previous().orElseThrow();
+      assertTrue(parent.getData().blackToPlay);
+      var engine = TrackingAnalysisEngine.create();
+      assertFalse(engine.sendRequest(parent));
+      assertTrue(engine.sentCommands.isEmpty());
+      var error = assertThrows(IllegalArgumentException.class, () ->
+          AnalysisRequestBuilder.buildRequest("human", parent, 1, false, false, false));
+      assertTrue(error.getMessage().contains(lost), error::getMessage);
+    }
+  }
+
+  @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void observedEvenGameCannotTurnCapturedStonesIntoAnOpeningHandicap(boolean remote) throws Exception {
     try (TestEnvironment env = TestEnvironment.open()) {

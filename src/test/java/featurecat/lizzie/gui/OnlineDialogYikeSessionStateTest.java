@@ -908,6 +908,44 @@ class OnlineDialogYikeSessionStateTest {
   }
 
   @ParameterizedTest
+  @ValueSource(strings = {"add", "update", "binary"})
+  void socketCommentKeepsOnlyAuthoredTextAfterSetupEdit(String event) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      String sgf = "(;SZ[5]AB[ee];B[aa]C[original])";
+      if (event.equals("binary")) {
+        assertTrue(SGFParser.loadFromStringforedit(sgf));
+        setField(dialog, "history", SGFParser.parseSgf(sgf, true));
+        processPacket(dialog, 8005, new JSONObject().put("AAA72", 1).put("AAA37", "first"));
+      } else {
+        invoke(dialog, "initData", JSONObject.class, new JSONObject().put("game_info",
+            new JSONObject().put("boardSize", 5).put("sgf", sgf)));
+      }
+      var board = Lizzie.board;
+      var node = board.getHistory().getMainEnd();
+      node.getData().setAuthoredComment("User note");
+      node.getData().setPlayoutsForce(100);
+      node.getData().setGeneratedComment(() -> SGFParser.formatComment(node));
+      if (event.equals("binary")) {
+        processPacket(dialog, 8005, new JSONObject().put("AAA72", 1).put("AAA37", "Live comment"));
+      } else {
+        var content = new JSONObject().put("type", 2).put("handsCount", 1)
+            .put("extend", "{}").put("content", "Live comment");
+        invoke(dialog, "procComments", JSONObject.class, new JSONObject().put("type", event).put("content", content));
+      }
+      assertEquals(100, board.getHistory().getMainEnd().getData().getPlayouts());
+      board.editMove(new int[] {4, 4}, false, true);
+      var reopened = SGFParser.parseSgf(SGFParser.saveToString(false), true);
+      for (var tree : List.of(board.getHistory(), reopened)) {
+        assertEquals(Stone.EMPTY, tree.getStart().getData().stones[Board.getIndex(4, 4)]);
+        var data = tree.getMainEnd().getData();
+        assertEquals(0, data.getPlayouts());
+        assertEquals(event.equals("update") ? "Live comment" : "User note\nLive comment", data.comment.stripTrailing());
+      }
+    }
+  }
+
+  @ParameterizedTest
   @CsvSource({"6.5,0", "7.5,2"})
   void socketMoveKeepsAnalysisWithScoringFromGameInfo(double komi, int handicap) throws Exception {
     try (var fixture = RulesLayerTestHarness.open()) {
@@ -1494,8 +1532,8 @@ class OnlineDialogYikeSessionStateTest {
   }
 
   @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void uniteKomiCorrectionKeepsReviewWithoutOldAnalysis(boolean envelopeKomi) throws Exception {
+  @ValueSource(strings = {"envelopeKomi", "sgfKomi", "moveColor"})
+  void uniteCorrectionKeepsReviewWithoutOldAnalysis(String correction) throws Exception {
     try (var fixture = RulesLayerTestHarness.open()) {
       var dialog = dialogForYikeUrl("");
       setField(dialog, "type", YikeUrlInfo.TYPE_UNITE_ROOM);
@@ -1516,12 +1554,14 @@ class OnlineDialogYikeSessionStateTest {
       }
       existing.setHead(selected);
 
-      if (envelopeKomi) game.put("komi", 5.5);
+      if (correction.equals("moveColor")) game.put("sgf", initial.replace("W[bb]", "B[ee]"));
+      else if (correction.equals("envelopeKomi")) game.put("komi", 5.5);
       else game.put("sgf", initial.replace("6.5", "5.5"));
       receiveUniteRecord(dialog, game);
 
       var published = Lizzie.board.getHistory();
-      assertEquals(5.5, published.getGameInfo().getKomi());
+      assertEquals(correction.equals("moveColor") ? 6.5 : 5.5, published.getGameInfo().getKomi());
+      assertEquals(correction.equals("moveColor"), published.getStart().next().orElseThrow().getData().blackToPlay);
       assertTrue(published.getData().isSameCoord(new int[] {3, 3}));
       String saved = SGFParser.saveToString(false);
       assertTrue(SGFParser.loadFromStringforedit(saved));

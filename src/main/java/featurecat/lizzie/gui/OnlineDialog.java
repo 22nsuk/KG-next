@@ -1060,7 +1060,8 @@ public class OnlineDialog extends JDialog {
         && existing.getGameInfo().hasSameKomiAndHandicap(incoming.getGameInfo());
     while (existingNode != null
         && incomingNode != null
-        && existingNode.sameEnginePosition(incomingNode)) {
+        && existingNode.sameRecordedPosition(incomingNode)) {
+      keepAnalysis &= existingNode.getData().blackToPlay == incomingNode.getData().blackToPlay;
       if (keepAnalysis) incomingNode.preserveStrongerAnalysisFrom(existingNode);
       incomingNode.getData().preserveOnlineAnnotationsFrom(existingNode.getData());
       if (keepSideVariations) incomingNode.copySideVariationsFrom(existingNode, keepAnalysis);
@@ -2071,7 +2072,7 @@ public class OnlineDialog extends JDialog {
           int num = f.line.optInt("AAA72");
           String comment = f.line.optString("AAA37");
           if (num > 0 && !Utils.isBlank(comment)) {
-            changes.add(SocketChange.atMove(num, record -> record.getData().comment += comment + "\n"));
+            changes.add(SocketChange.atMove(num, record -> record.getData().appendOnlineComment(comment)));
           }
         } else if (f.type == 8185) {
           JSONObject branch = f.line.optJSONObject("AAA79");
@@ -2206,7 +2207,7 @@ public class OnlineDialog extends JDialog {
       int index = moves.getInt(i);
       int[] coord = asCoord(color == Stone.BLACK ? index : index - 1024);
       if (!history.appendVariationMove(coord[0], coord[1], color, i == 0)) break;
-      if (i == 0) history.getData().comment += branch.optString("AAA283") + "\n";
+      if (i == 0) history.getData().appendOnlineComment(branch.optString("AAA283"));
     }
   }
 
@@ -4170,8 +4171,10 @@ public class OnlineDialog extends JDialog {
         }
         String comment = Utils.isBlank(member) ? content : member + "：" + content;
         if (!Utils.isBlank(comment)) {
-          changes.add(SocketChange.atMove(move, record ->
-              record.getData().comment = (add ? record.getData().comment : "") + comment + "\n"));
+          changes.add(SocketChange.atMove(move, record -> {
+            if (add) record.getData().appendOnlineComment(comment);
+            else record.getData().setAuthoredComment(comment + "\n");
+          }));
         }
         break;
     }

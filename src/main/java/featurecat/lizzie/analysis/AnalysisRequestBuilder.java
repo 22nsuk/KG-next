@@ -16,7 +16,7 @@ public class AnalysisRequestBuilder {
       boolean includePVVisits,
       boolean includeOwnership,
       boolean includeMovesOwnership) {
-    BoardHistoryNode snapshotAnchor = analyzeNode.findEngineSnapshotAnchor();
+    BoardHistoryNode snapshotAnchor = AnalysisEngine.jsonAnalysisAnchor(analyzeNode);
     if (AnalysisEngine.isUnplayableAnchor(snapshotAnchor)) {
       throw new IllegalArgumentException(ExactSnapshotEngineRestore.ZERO_LIBERTY_POSITION_DETAIL);
     }
@@ -44,12 +44,15 @@ public class AnalysisRequestBuilder {
     if (!initialStoneList.isEmpty()) {
       request.put("initialStones", initialStoneList);
     }
+    ArrayList<String[]> moveList =
+        AnalysisEngine.collectHistoryActions(analyzeNode, snapshotAnchor);
     String initialPlayer = AnalysisEngine.collectInitialPlayer(initialStateAnchor);
+    if (moveList.isEmpty() && (initialPlayer != null || !analyzeNode.getData().blackToPlay)) {
+      initialPlayer = analyzeNode.getData().blackToPlay ? "B" : "W";
+    }
     if (initialPlayer != null) {
       request.put("initialPlayer", initialPlayer);
     }
-    ArrayList<String[]> moveList =
-        AnalysisEngine.collectHistoryActions(analyzeNode, snapshotAnchor);
     request.put("moves", moveList);
     request.put("analyzeTurns", List.of(moveList.size()));
     request.put("overrideSettings", new JSONObject().put("reportAnalysisWinratesAs", "SIDETOMOVE"));

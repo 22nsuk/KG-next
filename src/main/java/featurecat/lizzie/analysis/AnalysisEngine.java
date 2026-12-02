@@ -2075,7 +2075,7 @@ public class AnalysisEngine {
 
   private RequestPosition prepareRequestPosition(BoardHistoryNode node, Object rules) {
     BoardData data = node.getData();
-    BoardHistoryNode anchor = node.findEngineSnapshotAnchor();
+    BoardHistoryNode anchor = useRemoteCompute ? node.findEngineSnapshotAnchor() : jsonAnalysisAnchor(node);
     if (shutdownRequested || isUnplayableAnchor(anchor)) {
       requestDispatchFailed = true;
       return null;
@@ -2819,6 +2819,20 @@ public class AnalysisEngine {
 
   private static boolean isRealHistoryAction(BoardData data) {
     return data != null && (data.isMoveNode() || (data.isPassNode() && !data.dummy));
+  }
+
+  static BoardHistoryNode jsonAnalysisAnchor(BoardHistoryNode target) {
+    BoardHistoryNode anchor = target.findEngineSnapshotAnchor();
+    for (BoardHistoryNode node = target; node != anchor && node.previous().isPresent();
+        node = node.previous().get()) {
+      BoardData data = node.getData();
+      if (isRealHistoryAction(data)) {
+        // KataGo analyzes the opponent of the last replayed move, even if the next move
+        // has the same color. Only the selected position needs to restart at turn zero.
+        return data.lastMoveColor.isBlack() == target.getData().blackToPlay ? target : anchor;
+      }
+    }
+    return anchor;
   }
 
   private static boolean shouldAnalyzeTurn(int moveNum, int startMove, int endMove) {

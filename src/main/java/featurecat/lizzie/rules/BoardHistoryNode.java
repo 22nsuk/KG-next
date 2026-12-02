@@ -1184,8 +1184,8 @@ public class BoardHistoryNode {
     return data.blackToPlay == source.data.blackToPlay && sameRecordedPosition(source);
   }
 
-  // A corrected continuation can change its parent's next player while retaining the reviewed path.
-  private boolean sameRecordedPosition(BoardHistoryNode source) {
+  /** A corrected continuation can change its parent's next player while retaining the reviewed path. */
+  public boolean sameRecordedPosition(BoardHistoryNode source) {
     return data.moveNumber == source.data.moveNumber
         && sameBoardAndLastAction(data, source.data)
         && (data.playedWithoutCaptures == source.data.playedWithoutCaptures
