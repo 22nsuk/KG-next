@@ -718,7 +718,7 @@ public class ContributeStartupDesktopTest {
   }
 
   private static String resultReadCommand(Path run, boolean ssh, String gameId) throws IOException {
-    Files.write(run.resolve("engine-output.txt"), List.of(
+    Path transcript = Files.write(run.resolve("engine-output.txt"), List.of(
         gameOutput().put("gameId", gameId).toString(),
         "2026-12-02 00:00:00+0000: Finished game 7 (training), uploaded sgf "
             + gameId + ".sgf and training data fixture.npz",
@@ -730,9 +730,10 @@ public class ContributeStartupDesktopTest {
           run.resolve(name + ".exe"));
       return quote(launcher.toString()) + " /d /c type engine-output.txt";
     }
-    Path launcher = Files.copy(Path.of("/bin/cat"), run.resolve(name));
+    // A multicall cat selects its operation from argv[0], so invoke it under its own name.
+    Path launcher = Files.writeString(run.resolve(name), "#!/bin/sh\nexec /bin/cat \"$1\"\n");
     assertTrue(launcher.toFile().setExecutable(true));
-    return quote(launcher.toString()) + " engine-output.txt";
+    return quote(launcher.toString()) + " " + quote(transcript.toString());
   }
 
   private static String command(Path run, String mode) {
