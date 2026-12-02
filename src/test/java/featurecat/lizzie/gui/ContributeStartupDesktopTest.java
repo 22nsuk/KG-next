@@ -26,6 +26,8 @@ import org.junit.jupiter.api.Test;
 public class ContributeStartupDesktopTest {
   static final String REJECTION =
       "This version of KataGo is not enabled for distributed. If this exact version was working previously, then changes in the run require a newer version - please update KataGo to the latest version or release. But if this is already the official newest version of KataGo, or you think that not enabling this version is an oversight, please ask server admins to enable the following version hash: 4b8de63bea2bd8790db96cd6f8daf86dc87be6f7-eigen";
+  private static final String INVALID_OWNERSHIP = "OpaqueOwnership6J";
+  private static final String INVALID_RULE = "OpaqueRule6H";
 
   @Test
   void serverRejectionUsesOneLaunchAndRetainsFailure() throws Exception {
@@ -488,11 +490,18 @@ public class ContributeStartupDesktopTest {
         StandardOpenOption.APPEND);
     switch (mode) {
       case "late-tail" -> {
+        if (Files.exists(run.resolve("release"))) {
+          System.err.println("ERROR controlled retry failure");
+          break;
+        }
         System.out.println("early contribution stdout");
         waitFile(run.resolve("close-stdout"));
         System.out.close();
         waitFile(run.resolve("release"));
         System.err.println("ERROR late contribution stderr");
+        System.err.println("Starting game 1");
+        System.err.println("All cleaned up, quitting");
+        System.err.println(gameOutput());
       }
       case "queued-first", "queued-final", "queued-replaced" -> {
         Files.writeString(run.resolve("pid"), Long.toString(ProcessHandle.current().pid()));
@@ -685,7 +694,7 @@ public class ContributeStartupDesktopTest {
         if (readFailure) Files.createDirectory(sgf);
         else Files.writeString(sgf, "(;SZ[19]RE[B+R])");
         String player = ssh ? "OpaqueSshPlayer6V" : "PublicLocalPlayer";
-        String command = resultReadCommand(run, ssh, privateFilename, player);
+        String command = resultReadCommand(run, ssh, privateFilename, player, readFailure);
         SwingUtilities.invokeAndWait(() -> {
           Lizzie.frame.closeContributeEngine();
           Lizzie.config.contributeUseCommand = true;
@@ -710,6 +719,9 @@ public class ContributeStartupDesktopTest {
           assertTrue(game.complete);
           assertEquals(ssh, game.sshSource);
           assertEquals(readFailure ? "" : "B+R", game.gameResult);
+          var move = game.moveList.get(game.moveList.size() - 1);
+          assertEquals(!readFailure, move.hasOwnership);
+          if (!readFailure) assertEquals(-0.25, move.ownershipArray.get(0));
           var firstMove = Lizzie.board.getHistory().getStart().next().orElseThrow().getData();
           assertEquals(24, firstMove.getPlayouts());
           assertEquals(player, firstMove.engineName);
@@ -720,12 +732,21 @@ public class ContributeStartupDesktopTest {
         Path zip = new featurecat.lizzie.logging.DiagnosticBundleExporter(run.resolve("exports"))
             .export(request);
         String persisted = Files.readString(work.resolve("logs/app.log"));
-        if (ssh) assertFalse(persisted.contains(privateFilename));
-        else if (readFailure) assertTrue(persisted.contains(privateFilename),
+        if (ssh) {
+          assertFalse(persisted.contains(privateFilename));
+          assertFalse(persisted.contains(INVALID_OWNERSHIP));
+          assertFalse(persisted.contains(INVALID_RULE));
+          if (readFailure) {
+            assertTrue(persisted.contains("Invalid contribution ownership: error=NumberFormatException"));
+            assertTrue(persisted.contains("Invalid contribution rules: error=JSONException"));
+          }
+        } else if (readFailure) assertTrue(persisted.contains(privateFilename),
             "visible local read errors keep their path before normal ZIP path redaction");
         boolean event = false;
         boolean localException = false;
         boolean cacheDecision = false;
+        boolean ownershipDiagnostic = false;
+        boolean rulesDiagnostic = false;
         try (var archive = new java.util.zip.ZipFile(zip.toFile())) {
           var entries = archive.entries();
           while (entries.hasMoreElements()) {
@@ -735,7 +756,13 @@ public class ContributeStartupDesktopTest {
             if (ssh) {
               assertFalse(content.contains(privateFilename), entry.getName());
               assertFalse(content.contains(player), entry.getName());
+              assertFalse(content.contains(INVALID_OWNERSHIP), entry.getName());
+              assertFalse(content.contains(INVALID_RULE), entry.getName());
             }
+            ownershipDiagnostic |= content.contains(ssh
+                ? "Invalid contribution ownership: error=NumberFormatException" : INVALID_OWNERSHIP);
+            rulesDiagnostic |= content.contains(ssh
+                ? "Invalid contribution rules: error=JSONException" : INVALID_RULE);
             String traceName = ssh ? EngineCommandVisibility.HIDDEN_VALUE : player;
             cacheDecision |= content.lines().anyMatch(
                 line -> line.contains("analysis-cache ") && line.contains("engine=" + traceName));
@@ -744,6 +771,8 @@ public class ContributeStartupDesktopTest {
           }
         }
         assertTrue(cacheDecision, "the cache trace uses the contributing game's disclosure policy");
+        if (readFailure) assertTrue(ownershipDiagnostic, "the ownership error is diagnosable");
+        if (readFailure) assertTrue(rulesDiagnostic, "the rules error is diagnosable");
         if (ssh && readFailure) assertTrue(event, "the protected failure keeps its exception type");
         if (!ssh && readFailure) assertTrue(localException, "visible local read errors keep useful detail");
       }
@@ -775,12 +804,20 @@ public class ContributeStartupDesktopTest {
       await(() -> {
         synchronized (engine) { return (boolean) field(launch, "stderrEnded"); }
       });
+      SwingUtilities.invokeAndWait(() -> {
+        assertEquals(0, engine.watchingGameIndex, "the active owner still displays late game data");
+        assertEquals(2, games(engine).get(0).moveList.size());
+        assertNull(notification(), "late exit text cannot announce success");
+      });
       assertNull(attempt.snapshot());
     } finally {
       resume.countDown();
     }
     assertTrue(poll.get(10, TimeUnit.SECONDS));
-    await(() -> attempt.snapshot() != null);
+    await(() -> {
+      synchronized (engine) { return (boolean) field(launch, "terminal"); }
+    });
+    assertNotNull(attempt.snapshot(), "late startup or clean-exit text cannot suppress the failure");
     var record = attempt.snapshot().toJson();
     assertEquals("partial", record.getString("collectionState"));
     assertEquals("timeout", record.getJSONObject("sources").getJSONObject("process-tail")
@@ -788,17 +825,23 @@ public class ContributeStartupDesktopTest {
     assertEquals("early contribution stdout", record.getString("stdout"));
     assertEquals("", record.getString("stderr"));
     assertFalse(record.getString("originalError").contains("late contribution"));
+    verifyFailure(run, 4, null);
   }
 
-  private static String resultReadCommand(Path run, boolean ssh, String gameId, String player)
+  private static String resultReadCommand(
+      Path run, boolean ssh, String gameId, String player, boolean malformed)
       throws IOException {
     JSONObject candidate = new JSONObject()
         .put("order", 0).put("move", "Q16").put("visits", 24).put("winrate", 0.5)
         .put("lcb", 0.4).put("prior", 0.1).put("scoreLead", 1.0).put("scoreStdev", 2.0)
         .put("pv", new org.json.JSONArray(List.of("Q16")));
+    JSONObject game = gameOutput().put("gameId", gameId).put("blackPlayer", player)
+        .put("whitePlayer", player).put("moveInfos", new org.json.JSONArray().put(candidate))
+        .put("ownership", new org.json.JSONArray(malformed
+            ? List.of(0.25, INVALID_OWNERSHIP) : java.util.Collections.nCopies(19 * 19, 0.25)));
+    if (malformed) game.getJSONObject("rules").put("suicide", INVALID_RULE);
     Path transcript = Files.write(run.resolve("engine-output.txt"), List.of(
-        gameOutput().put("gameId", gameId).put("blackPlayer", player).put("whitePlayer", player)
-            .put("moveInfos", new org.json.JSONArray().put(candidate)).toString(),
+        game.toString(),
         "2026-12-02 00:00:00+0000: Finished game 7 (training), uploaded sgf "
             + gameId + ".sgf and training data fixture.npz",
         "All cleaned up, quitting"));

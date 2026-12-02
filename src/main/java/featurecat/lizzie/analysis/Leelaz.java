@@ -4519,10 +4519,8 @@ public class Leelaz {
   private static ReaderExecutorSnapshot requestReaderShutdown(
       ReaderStreamBinding binding, boolean normalExitRequested) {
     synchronized (binding.readerExecutorLock) {
-      if (binding.startupDiagnostic != null) {
-        if (normalExitRequested) binding.startupDiagnostic.cancel();
-        else binding.startupDiagnostic.beforeTermination();
-      }
+      if (normalExitRequested && binding.startupDiagnostic != null)
+        binding.startupDiagnostic.cancel();
       binding.readerShutdownRequested = true;
       binding.closeAnalysisModelLookup();
       binding.normalExitRequested |= normalExitRequested;
@@ -10534,7 +10532,6 @@ public class Leelaz {
   private void finishReaderTerminalCleanup(ReaderStreamBinding binding) {
     EngineManager.EngineRuntimeUiFence terminalUiFence =
         EngineManager.captureEngineRuntimeUiFence(this, binding);
-    String deferredNonModalDiagnostic = null;
     try {
       if (!binding.normalExitRequested) {
         Throwable terminalFailure = binding.terminalFailure;
@@ -10554,6 +10551,24 @@ public class Leelaz {
           noteEngineFailed("exit-before-ready");
         }
       }
+    } finally {
+      if (binding.localFailureOutput != null && binding.startupDiagnostic.collectingOutput()) {
+        // Either reader can release the last parser line. Both must be free to drain while
+        // cleanup waits for the SSH failure already recorded above.
+        Thread cleanup = new Thread(() -> closeTerminatedReader(binding, terminalUiFence),
+            "lizzie-ssh-reader-cleanup");
+        cleanup.setDaemon(true);
+        cleanup.start();
+      } else {
+        closeTerminatedReader(binding, terminalUiFence);
+      }
+    }
+  }
+
+  private void closeTerminatedReader(
+      ReaderStreamBinding binding, EngineManager.EngineRuntimeUiFence terminalUiFence) {
+    String deferredNonModalDiagnostic = null;
+    try {
       try {
         shutdownReaderTransport(binding);
       } catch (RuntimeException shutdownFailure) {
@@ -10654,14 +10669,13 @@ public class Leelaz {
     try {
       if (executors.ownsTransportClose) {
         if (binding.localFailureOutput != null && binding.startupDiagnostic != null) {
-          // This terminal cleanup runs on the stdout reader, never the UI thread. Give the
-          // exact failed SSH connection its existing bounded stderr collection window.
           try {
             binding.startupDiagnostic.awaitOutputCompletion();
           } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
           }
         }
+        if (binding.startupDiagnostic != null) binding.startupDiagnostic.beforeTermination();
         if (binding.javaSSH != null) {
           binding.javaSSH.close();
         } else {
@@ -16580,8 +16594,11 @@ public class Leelaz {
       if (restoreCapture == null) {
         throw new IllegalStateException("Foreground restore capture is unavailable");
       }
-      if (session.originalRules != null) {
-        sendCommand("kata-set-rules " + session.originalRules);
+      // Only the borrowed reader supplied these rules and underwent the temporary rules change.
+      if (session.originalRules != null
+          && !sendCommand("kata-set-rules " + session.originalRules, null, null, true, false,
+              null, false, session.readerBinding)) {
+        throw new IllegalStateException("Foreground rules restore was rejected");
       }
       restoreCapture.execute(this);
       if (isForegroundRestoreCompleted(session)) {

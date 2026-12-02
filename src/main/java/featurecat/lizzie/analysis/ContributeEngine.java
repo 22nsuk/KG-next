@@ -309,10 +309,11 @@ public class ContributeEngine {
                 String line;
                 while ((line = reader.readLine()) != null) {
                   synchronized (ContributeEngine.this) {
-                    launch.diagnostic.output(
-                        stderr ? "stderr" : "stdout", line, launch.localFailureOutput);
+                    boolean timely =
+                        launch.diagnostic.output(
+                            stderr ? "stderr" : "stdout", line, launch.localFailureOutput);
                     if (active == launch && !stopped && !launch.terminal && !launch.permanent())
-                      consumeOutput(launch, line, stderr);
+                      consumeOutput(launch, line, stderr, timely);
                   }
                 }
               } catch (Exception failure) {
@@ -333,7 +334,7 @@ public class ContributeEngine {
     thread.start();
   }
 
-  private void consumeOutput(Launch launch, String line, boolean stderr) {
+  private void consumeOutput(Launch launch, String line, boolean stderr, boolean timely) {
     JSONObject json = null;
     String trimmed = line.trim();
     if (trimmed.startsWith("{")) {
@@ -342,10 +343,10 @@ public class ContributeEngine {
       } catch (JSONException malformed) {
         return;
       }
-      if (json.has("error")) {
+      if (timely && json.has("error")) {
         classify(launch, json.optString("error", line), true);
       }
-    } else {
+    } else if (timely) {
       classify(launch, line, false);
       // Lifecycle decisions must not wait for EDT delivery of the exit notification.
       if (!launch.permanent() && isNormalExitLine(line)) isNormalEnd = true;
@@ -362,7 +363,7 @@ public class ContributeEngine {
               // Process cleanup can finish before EDT dispatch; collected output still belongs
               // to this launch until stop/replacement or a permanent failure invalidates it.
               if (ownsOutput(launch) && !launch.permanent())
-                notification = consumeUiOutput(launch, line, stderr, outputJson);
+                notification = consumeUiOutput(launch, line, stderr, outputJson, timely);
             } finally {
               launch.pendingUi--;
             }
@@ -371,7 +372,8 @@ public class ContributeEngine {
         });
   }
 
-  private Runnable consumeUiOutput(Launch launch, String line, boolean stderr, JSONObject json) {
+  private Runnable consumeUiOutput(
+      Launch launch, String line, boolean stderr, JSONObject json, boolean timely) {
     if (json != null) {
       if (json.has("error")) {
         Lizzie.frame.addContributeLine(sanitizer.sanitize(line), !stderr);
@@ -383,7 +385,8 @@ public class ContributeEngine {
           && json.has("move")
           && json.has("moveInfos")
           && getJsonGameInfo(json, contributeGames, unParseGameInfos)) {
-        launch.diagnostic.ready();
+        // A live game's moves remain usable even if the terminal evidence window has closed.
+        if (timely) launch.diagnostic.ready();
         setViewGames();
         if (watchingGameIndex == -1 && !contributeGames.isEmpty()) {
           watchingGameIndex = 0;
@@ -395,8 +398,8 @@ public class ContributeEngine {
     }
     if (stderr) {
       Lizzie.frame.addContributeLine(sanitizer.sanitize(line), false);
-      return parseTips(line, launch);
-    } else return parseLine(line, launch);
+      return timely ? parseTips(line, launch) : null;
+    } else return parseLine(line, launch, timely);
   }
 
   private void classify(Launch launch, String line, boolean jsonError) {
@@ -413,10 +416,8 @@ public class ContributeEngine {
       key = "Contribute.tips.noCAcerts";
     }
     if (key != null) launch.error = Lizzie.resourceBundle.getString(key);
-    else if (!launch.diagnostic.outputDeadlineReached()
-        && (jsonError
-            || line.toLowerCase(java.util.Locale.ROOT).contains("error")
-            || line.startsWith("This ")))
+    else if (jsonError || line.toLowerCase(java.util.Locale.ROOT).contains("error")
+        || line.startsWith("This "))
       launch.error = EngineStartupDiagnostic.bounded(sanitizer.sanitize(line), 4096);
     if (launch.permanent()) {
       launch.diagnostic.fail("startup-output", launch.error);
@@ -542,10 +543,10 @@ public class ContributeEngine {
     };
   }
 
-  private Runnable parseLine(String line, Launch launch) {
+  private Runnable parseLine(String line, Launch launch, boolean timely) {
     Runnable notification = null;
     // 2022-03-14 09:00:41+0800: KataGo v1.10.0
-    if (!getVersion && line.contains("KataGo")) {
+    if (timely && !getVersion && line.contains("KataGo")) {
       String params[] = line.split(" ");
       if (params.length == 4 && params[3].startsWith("v")) {
         String version[] = params[3].split("\\.");
@@ -600,16 +601,8 @@ public class ContributeEngine {
                 game.gameResult =
                     SGFParser.getResult(
                         courseFile + File.separator + sgfPath,
-                        failure -> {
-                          if (launch.diagnostic.isSsh()) {
-                            org.slf4j.LoggerFactory.getLogger(ContributeEngine.class)
-                                .warn(
-                                    "Could not read contribution result: error={}",
-                                    failure.getClass().getSimpleName());
-                          } else {
-                            failure.printStackTrace();
-                          }
-                        });
+                        failure -> logReadFailure(
+                            launch.diagnostic.isSsh(), "Could not read contribution result", failure));
                 if (game == currentWatchGame) setReultToView(game.gameResult);
               }
             }
@@ -618,7 +611,7 @@ public class ContributeEngine {
         }
       }
     }
-    Runnable tipNotification = parseTips(line, launch);
+    Runnable tipNotification = timely ? parseTips(line, launch) : null;
     return notification == null ? tipNotification : notification;
   }
 
@@ -640,7 +633,6 @@ public class ContributeEngine {
   private Runnable parseTips(String line, Launch launch) {
     Runnable notification = null;
     if (STARTING_GAME.matcher(line).matches()) {
-      launch.diagnostic.ready();
       setTip(Lizzie.resourceBundle.getString("Contribute.tips.startingNewGame"));
     }
     if (line.toLowerCase().contains("predownload")) {
@@ -740,12 +732,6 @@ public class ContributeEngine {
     if (Lizzie.frame.contributeView != null) Lizzie.frame.contributeView.setResult(result);
   }
 
-  private void setRulesToView(JSONObject rules) {
-    if (Lizzie.frame.contributeView != null) {
-      Lizzie.frame.contributeView.setRules(rules);
-    }
-  }
-
   private void setTypeAndKomiToView(boolean isRatingGame, double komi) {
     if (Lizzie.frame.contributeView != null) {
       Lizzie.frame.contributeView.setKomi(komi);
@@ -839,6 +825,15 @@ public class ContributeEngine {
     inputStream = new BufferedReader(new InputStreamReader(process.getInputStream()));
     outputStream = new BufferedOutputStream(process.getOutputStream());
     errorStream = new BufferedReader(new InputStreamReader(process.getErrorStream()));
+  }
+
+  private static void logReadFailure(boolean sshSource, String description, Exception failure) {
+    if (sshSource) {
+      org.slf4j.LoggerFactory.getLogger(ContributeEngine.class)
+          .warn("{}: error={}", description, failure.getClass().getSimpleName());
+    } else {
+      failure.printStackTrace();
+    }
   }
 
 
@@ -977,7 +972,9 @@ public class ContributeEngine {
       if (jsonInfo.has("ownership")) {
         JSONArray ownershipInfos = jsonInfo.getJSONArray("ownership");
         ArrayList<Double> ownershipArray =
-            Utils.getOwnershipArrayFromJsonArray(ownershipInfos, move.isBlack);
+            Utils.getOwnershipArrayFromJsonArray(
+                ownershipInfos, move.isBlack, failure ->
+                    logReadFailure(currentGame.sshSource, "Invalid contribution ownership", failure));
         if (ownershipArray != null) {
           move.hasOwnership = true;
           move.ownershipArray = ownershipArray;
@@ -1062,13 +1059,15 @@ public class ContributeEngine {
           .getGameInfo()
           .setPlayerWhite(currentWatchGame.whitePlayer.replaceAll(" ", ""));
       Lizzie.board.getHistory().getGameInfo().setKomi(currentWatchGame.komi);
+      String rules = Utils.getRuleString(game.rules, failure ->
+          logReadFailure(game.sshSource, "Invalid contribution rules", failure));
       Lizzie.board.getHistory().getStart().getData().comment =
-          Utils.getRuleString(currentWatchGame.rules)
+          rules
               + "\r\n"
               + Lizzie.resourceBundle.getString("ContributeView.lblKomi")
               + currentWatchGame.komi;
       setTypeAndKomiToView(currentWatchGame.isRatingGame, currentWatchGame.komi);
-      setRulesToView(currentWatchGame.rules);
+      if (Lizzie.frame.contributeView != null) Lizzie.frame.contributeView.setRulesText(rules);
       if (currentWatchGame.complete) {
         Lizzie.board.getHistory().getGameInfo().setResult(currentWatchGame.gameResult);
         setReultToView(currentWatchGame.gameResult);

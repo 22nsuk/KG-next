@@ -419,6 +419,10 @@ public class Utils {
   }
 
   public static String getRuleString(JSONObject jsonRules) {
+    return getRuleString(jsonRules, Exception::printStackTrace);
+  }
+
+  public static String getRuleString(JSONObject jsonRules, Consumer<JSONException> onFailure) {
     String rules = "";
     try {
       if (jsonRules.has("scoring")) {
@@ -468,7 +472,7 @@ public class Utils {
         else rules += Lizzie.resourceBundle.getString("ContributeView.rules.no");
       }
     } catch (JSONException e) {
-      e.printStackTrace();
+      onFailure.accept(e);
     }
     return rules;
   }
@@ -1372,7 +1376,11 @@ public class Utils {
 
   public static ArrayList<Double> getOwnershipArrayFromJsonArray(
       JSONArray ownerShipInfos, boolean isBlack) {
-    // TODO Auto-generated method stub
+    return getOwnershipArrayFromJsonArray(ownerShipInfos, isBlack, Exception::printStackTrace);
+  }
+
+  public static ArrayList<Double> getOwnershipArrayFromJsonArray(
+      JSONArray ownerShipInfos, boolean isBlack, Consumer<RuntimeException> onFailure) {
     try {
       List<Object> objectArray = ownerShipInfos.toList();
       ArrayList<Double> ownershipArray = new ArrayList<Double>();
@@ -1381,8 +1389,8 @@ public class Utils {
         ownershipArray.add(isBlack ? value : -value);
       }
       return ownershipArray;
-    } catch (Exception e) {
-      e.printStackTrace();
+    } catch (RuntimeException e) {
+      onFailure.accept(e);
       return null;
     }
   }

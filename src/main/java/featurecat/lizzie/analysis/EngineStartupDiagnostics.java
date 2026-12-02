@@ -358,11 +358,11 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
       output(stream, line, null);
     }
 
-    /** An already ready engine still retains recent output for its connection's local window. */
-    synchronized void output(String stream, String line, LocalEngineFailureOutput localOutput) {
-      if (finished || expireOutputIfDue()) return;
+    /** Returns whether this line arrived within the attempt's output window, even after readiness. */
+    synchronized boolean output(String stream, String line, LocalEngineFailureOutput localOutput) {
+      if (finished || expireOutputIfDue()) return false;
       if (localOutput != null) localOutput.output(stream, line);
-      if (ready) return;
+      if (ready) return true;
       if ("merged".equals(stream)) stdoutMerged = true;
       Tail target = "stderr".equals(stream) ? stderr : stdout;
       if (ssh) {
@@ -371,6 +371,7 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
       } else {
         target.add(line);
       }
+      return true;
     }
 
     public synchronized void streamEnded(String stream, String error) {

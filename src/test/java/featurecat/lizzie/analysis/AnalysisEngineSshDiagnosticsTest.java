@@ -7,8 +7,10 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.gui.EngineFailedMessage.DiagnosticActionResult;
 import featurecat.lizzie.gui.GtpConsolePane;
 import featurecat.lizzie.logging.LogCategories;
+import featurecat.lizzie.util.KataGoRuntimeHelper.TensorRtRepairContext;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -30,6 +32,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import javax.swing.SwingUtilities;
 import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 
 class AnalysisEngineSshDiagnosticsTest {
@@ -107,6 +111,30 @@ class AnalysisEngineSshDiagnosticsTest {
       assertFalse(session.attempt.collectingOutput());
       assertNull(session.attempt.snapshot());
       assertTrue(session.published.isEmpty());
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void delayedManualDiagnosticFollowsTheReasonForClosingSsh(boolean userShutdown) throws Exception {
+    try (var session = new RemoteSession()) {
+      set(session.engine, "isPreLoad", false);
+      session.stderr.writeLine(SECRET);
+      session.stderr.close();
+      await(() -> session.stderrReader().isTerminated());
+      // Let the readers and transport finish while the diagnostic callback is queued on Swing.
+      SwingUtilities.invokeAndWait(() -> {
+        if (userShutdown) session.engine.shutdown();
+        else session.stdout.close();
+        try {
+          session.assertStopped();
+        } catch (Exception e) {
+          throw new AssertionError(e);
+        }
+      });
+      SwingUtilities.invokeAndWait(() -> {});
+      assertSame(userShutdown ? null : session.attempt, session.engine.displayed);
+      assertTrue(session.localText().contains(SECRET));
     }
   }
 
@@ -202,7 +230,7 @@ class AnalysisEngineSshDiagnosticsTest {
     private final ControlledInput stdout = new ControlledInput();
     private final ControlledInput stderr = new ControlledInput();
     private final CountDownLatch backendClosed = new CountDownLatch(1);
-    private final AnalysisEngine engine;
+    private final RecordingEngine engine;
     private final Object resources;
     private final GtpConsolePane previousConsole;
 
@@ -357,8 +385,23 @@ class AnalysisEngineSshDiagnosticsTest {
     }
   }
 
-  private static AnalysisEngine bareEngine() throws Exception {
-    AnalysisEngine engine = allocate(AnalysisEngine.class);
+  private static final class RecordingEngine extends AnalysisEngine {
+    private EngineStartupDiagnostics.Attempt displayed;
+
+    private RecordingEngine() throws IOException {
+      super(false);
+    }
+
+    @Override
+    public DiagnosticActionResult tryToDignostic(
+        String message, TensorRtRepairContext context, EngineStartupDiagnostics.Attempt attempt) {
+      displayed = attempt;
+      return DiagnosticActionResult.ofRepairChoice(true);
+    }
+  }
+
+  private static RecordingEngine bareEngine() throws Exception {
+    RecordingEngine engine = allocate(RecordingEngine.class);
     set(engine, "resourceBundle", Lizzie.resourceBundle);
     set(engine, "analyzeMap", new ConcurrentHashMap<>());
     set(engine, "isPreLoad", true);
@@ -379,7 +422,8 @@ class AnalysisEngineSshDiagnosticsTest {
   }
 
   private static Object get(Object target, String name) throws Exception {
-    Field field = target.getClass().getDeclaredField(name);
+    Class<?> type = target instanceof AnalysisEngine ? AnalysisEngine.class : target.getClass();
+    Field field = type.getDeclaredField(name);
     field.setAccessible(true);
     return field.get(target);
   }

@@ -2,6 +2,8 @@ package featurecat.lizzie.analysis.ssh;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import featurecat.lizzie.logging.LoggingRuntime;
+import featurecat.lizzie.logging.WorkDirectoryResolution;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.file.Files;
@@ -46,6 +48,34 @@ class SshKnownHostsTest {
       assertTrue(server.commands.isEmpty());
       assertEquals(original, Files.readString(file));
     }
+  }
+
+  @Test
+  void firstUseAndRecordingFailureKeepEndpointDetailsOutOfTheSharedLog() throws Exception {
+    SshTarget target = new SshTarget("private-ssh.example", 2222, "player");
+    var key = TestSshServer.ecKeyPair().getPublic();
+    Path file = temp.resolve("ssh/known_hosts");
+    var error = new IOException("private recorder failure");
+    var rejected = new SshKnownHosts(temp.resolve("other/known_hosts"), (path, contents) -> {
+      throw error;
+    }).newCheck(target);
+    LoggingRuntime.resetForTests();
+    LoggingRuntime.initialize(new WorkDirectoryResolution(temp, List.of()));
+    try {
+      assertTrue(new SshKnownHosts(file).newCheck(target).verifier().verifyServerKey(null, null, key));
+      assertFalse(rejected.verifier().verifyServerKey(null, null, key));
+      assertSame(error, rejected.rejection(null));
+    } finally {
+      LoggingRuntime.resetForTests();
+    }
+    String log = Files.readString(temp.resolve("logs/app.log"));
+    assertTrue(log.contains("Recorded SSH host key"), log);
+    assertTrue(log.contains("host-key verification failed"), log);
+    assertFalse(log.contains(target.host()), log);
+    assertFalse(log.contains(SshKnownHosts.fingerprint(key)), log);
+    assertFalse(log.contains(error.getMessage()), log);
+    assertEquals(target.knownHostsName() + " " + PublicKeyEntry.toString(key) + "\n",
+        Files.readString(file));
   }
 
   @Test

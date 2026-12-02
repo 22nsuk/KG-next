@@ -3057,6 +3057,7 @@ public class AnalysisEngine {
 
   public void shutdown() {
     requestShutdown();
+    isNormalEnd = true;
     isLoaded = false;
     AnalysisResourceCoordinator.processStopped(this, purpose, process);
     closeReaderResources();

@@ -310,6 +310,60 @@ class LeelazReaderIncarnationTest {
   }
 
   @Test
+  void externalSshNaturalExitDuringTerminalDrainKeepsItsStatus() throws Exception {
+    try (GlobalState ignored = GlobalState.install()) {
+      Leelaz engine = new Leelaz("plink host katago gtp");
+      assertTrue(engine.isSSH);
+      var attempt = EngineStartupDiagnostics.getDefault().begin(
+          "external-ssh", "MAIN_BOARD", List.of("plink", "host", "katago", "gtp"), true,
+          EngineCommandVisibility.VISIBLE, true);
+      var exited = new AtomicBoolean();
+      var process = new RecordingProcess() {
+        @Override public int exitValue() {
+          if (!exited.get()) throw new IllegalThreadStateException("still running");
+          return 23;
+        }
+        @Override public boolean isAlive() { return !exited.get(); }
+      };
+      var stderr = new BlockingInputStream("private remote message\n");
+      setField(engine, "process", process);
+      setField(engine, "startupDiagnosticAttempt", attempt);
+      initializeStreams(engine, bytes(""), stderr);
+      Object binding = engine.currentEngineIncarnation();
+      Field shutdown = binding.getClass().getDeclaredField("readerShutdownRequested");
+      shutdown.setAccessible(true);
+      engine.started = true;
+      var stderrFailure = new AtomicReference<Throwable>();
+      var stdoutFailure = new AtomicReference<Throwable>();
+      Thread stderrThread = invokeInThread(engine, "readError", stderrFailure);
+      assertTrue(stderr.awaitRead());
+      Thread stdoutThread = invokeInThread(engine, "read", stdoutFailure);
+      try {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (!shutdown.getBoolean(binding) && System.nanoTime() < deadline) Thread.sleep(2);
+        assertTrue(shutdown.getBoolean(binding), "stdout EOF must claim transport cleanup first");
+        assertTrue(attempt.collectingOutput());
+        exited.set(true);
+      } finally {
+        stderr.release();
+        stderrThread.join(3000);
+        stdoutThread.join(3000);
+        // Rebinding waits for the claimed terminal cleanup, including its physical close.
+        setField(engine, "startupDiagnosticAttempt", null);
+        initializeStreams(engine, bytes(""), bytes(""));
+      }
+      assertNull(stderrFailure.get());
+      assertNull(stdoutFailure.get());
+      var record = attempt.snapshot().toJson();
+      assertEquals(23, record.optInt("exitCode", -1), record.toString());
+      assertEquals("natural", record.getString("exitObservation"));
+      assertEquals("completed", record.getString("collectionState"));
+      assertEquals("[SSH stderr omitted]", record.getString("stderr"));
+      assertFalse(record.toString().contains("private remote message"));
+    }
+  }
+
+  @Test
   void transportShutdownFailureStillCompletesTerminalCleanupOnce() throws Exception {
     try (GlobalState ignored = GlobalState.install()) {
       CleanupRecordingLeelaz engine = new CleanupRecordingLeelaz();

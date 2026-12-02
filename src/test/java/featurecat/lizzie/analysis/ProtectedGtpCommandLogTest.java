@@ -23,6 +23,9 @@ import featurecat.lizzie.logging.LoggingRuntime;
 import featurecat.lizzie.logging.LoggingSettings;
 import featurecat.lizzie.logging.TraceScope;
 import featurecat.lizzie.logging.WorkDirectoryResolution;
+import featurecat.lizzie.rules.Board;
+import featurecat.lizzie.rules.BoardData;
+import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.util.Utils;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -51,7 +54,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
-/** Engine replies can become later commands when ReadBoard restores an engine parameter. */
+/** Engine replies can become later commands when restoring parameters or foreground rules. */
 class ProtectedGtpCommandLogTest {
   private static final String REPLY_CANARY = "OpaqueGmaReplyQ7";
   private static final String ERROR_CANARY = "OpaqueWriteErrorR8";
@@ -99,7 +102,7 @@ class ProtectedGtpCommandLogTest {
     Lizzie.config.extraMode = ExtraMode.Normal;
     Lizzie.frame = allocate(LizzieFrame.class);
     Lizzie.gtpConsole = null;
-    Lizzie.leelaz = null;
+    Lizzie.setPrimaryEngine(null);
     Lizzie.leelaz2 = null;
   }
 
@@ -111,10 +114,67 @@ class ProtectedGtpCommandLogTest {
     } finally {
       if (runtime != null) runtime.shutdown();
       Lizzie.config = previousConfig;
-      Lizzie.leelaz = previousPrimary;
+      Lizzie.setPrimaryEngine(previousPrimary);
       Lizzie.leelaz2 = previousSecondary;
       Lizzie.gtpConsole = previousConsole;
       Lizzie.frame = previousFrame;
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(Mode.class)
+  void capturedForegroundRulesReturnOnlyToTheirOriginalReader(Mode mode) throws Exception {
+    prepare(mode, false);
+    engine.commandLists.addAll(List.of("boardsize", "rectangular_boardsize", "komi",
+        "kata-get-rules", "kata-set-rules", "clear_board", "play", "set_position", "kata-analyze"));
+    Leelaz comparison = new Leelaz("katago gtp");
+    comparison.isLoaded = comparison.started = comparison.isKatago = true;
+    Lizzie.config.extraMode = ExtraMode.Double_Engine;
+    Lizzie.leelaz2 = comparison;
+    EngineObservation.ensureStarted(comparison, "MAIN_BOARD");
+    Board previousBoard = Lizzie.board;
+    try (var borrowedWire = ExactSnapshotRestoreProtocolFixture.installAsync(engine,
+             command -> "stop".equals(command) ? null : ExactSnapshotRestoreProtocolFixture.Response.success());
+         var comparisonWire = ExactSnapshotRestoreProtocolFixture.installAsync(comparison,
+             command -> ExactSnapshotRestoreProtocolFixture.Response.success())) {
+      Board board = allocate(Board.class);
+      board.startStonelist = new ArrayList<>();
+      board.setHistory(new BoardHistoryList(BoardData.empty(Board.boardWidth, Board.boardHeight)));
+      Lizzie.board = board;
+      String publicRulesCommand = "kata-set-rules japanese";
+      engine.sendCommand(publicRulesCommand);
+      assertTrue(comparisonWire.commands().contains(publicRulesCommand));
+      borrowedWire.awaitResponses();
+      comparisonWire.awaitResponses();
+      var acquisition = engine.acquireForegroundAnalysisLease(line -> {}, lease -> {}, lease -> {}, false);
+      assertEquals(Leelaz.ExclusiveGtpLeaseAvailability.AVAILABLE, acquisition.availability());
+      Method dispatch = Leelaz.class.getDeclaredMethod("dispatchExclusiveGtpLine", String.class);
+      dispatch.setAccessible(true);
+      assertEquals(true, dispatch.invoke(engine, "=800000000"));
+      assertEquals(true, dispatch.invoke(engine, ""));
+      String rules = "{\"koRule\":\"POSITIONAL\",\"source\":\"" + REPLY_CANARY + "\"}";
+      assertTrue(acquisition.lease().setRestoreRules(rules));
+      var restored = new CompletableFuture<Boolean>();
+      assertTrue(acquisition.lease().release(() -> restored.complete(true), () -> restored.complete(false)));
+      assertEquals(true, dispatch.invoke(engine, "=800000001"));
+      assertEquals(true, dispatch.invoke(engine, ""));
+      assertTrue(restored.get(3, TimeUnit.SECONDS));
+
+      String restoreCommand = "kata-set-rules " + rules;
+      assertTrue(borrowedWire.commands().contains(restoreCommand), borrowedWire.commands().toString());
+      assertTrue(comparisonWire.commands().stream().anyMatch(command -> command.startsWith("boardsize ")),
+          comparisonWire.commands().toString());
+      Map<String, String> bundle = exportBundle();
+      assertTrue(trace(bundle).contains(publicRulesCommand), trace(bundle));
+      if (mode.protectedOutput()) {
+        assertNoCanaries(bundle);
+        assertTrue(trace(bundle).contains("gtp raw command=<hidden-command>"), trace(bundle));
+      } else {
+        assertTrue(trace(bundle).contains(restoreCommand), trace(bundle));
+      }
+      assertFalse(comparisonWire.commands().contains(restoreCommand), comparisonWire.commands().toString());
+    } finally {
+      Lizzie.board = previousBoard;
     }
   }
 
@@ -203,7 +263,7 @@ class ProtectedGtpCommandLogTest {
     ready.setBoolean(engine, true);
     RecordingOutput output = new RecordingOutput(failRestore);
     engine.installCommandOutputForTest(output);
-    Lizzie.leelaz = engine;
+    Lizzie.setPrimaryEngine(engine);
     EngineObservation.ensureStarted(engine, "MAIN_BOARD");
     return output;
   }

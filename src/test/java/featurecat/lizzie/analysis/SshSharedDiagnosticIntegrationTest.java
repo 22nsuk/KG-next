@@ -60,6 +60,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import javax.swing.JButton;
@@ -218,6 +219,44 @@ class SshSharedDiagnosticIntegrationTest {
         finalSnapshot.toJson().getJSONObject("sources").getJSONObject("process-tail")
             .getString("terminalReason"));
     assertAllSharedSurfaces(finalSnapshot);
+  }
+
+  @Test
+  void stderrParserReleasingTheLastLineCanDrainBufferedSshOutput() throws Exception {
+    Connection connection = connection();
+    loadSavedEngine(true, "remote-wrapper " + POSITIONAL);
+    var parsing = new CountDownLatch(1);
+    var release = new CountDownLatch(1);
+    ((QuietConsole) Lizzie.gtpConsole).onErrorLine = line -> {
+      parsing.countDown();
+      try {
+        assertTrue(release.await(5, TimeUnit.SECONDS));
+      } catch (InterruptedException interrupted) {
+        throw new AssertionError(interrupted);
+      }
+    };
+    engine.startEngine(0);
+    connection.binding = engine.currentEngineIncarnation();
+    EngineStartupDiagnostics.Attempt attempt = attempt();
+    connection.stderr.line("first stderr line");
+    try {
+      assertTrue(parsing.await(5, TimeUnit.SECONDS));
+      connection.stdout.end();
+      // With stderr still inside the parser, stdout EOF must leave cleanup to the last line.
+      var stdoutReader = (ExecutorService) field(connection.binding.getClass(), connection.binding,
+          "stdoutExecutor");
+      stdoutReader.submit(() -> {}).get(5, TimeUnit.SECONDS);
+      connection.stderr.line(STDERR);
+      connection.stderr.end();
+    } finally {
+      release.countDown();
+    }
+    awaitReaderTermination(connection);
+    assertEquals("completed", attempt.snapshot().toJson().getString("collectionState"));
+    var local = (LocalEngineFailureOutput) field(connection.binding.getClass(), connection.binding,
+        "localFailureOutput");
+    assertTrue(local.appendTo("").contains(STDERR), local.appendTo(""));
+    assertAllSharedSurfaces(attempt.snapshot());
   }
 
   @Test
@@ -695,9 +734,12 @@ class SshSharedDiagnosticIntegrationTest {
   }
 
   private static final class QuietConsole extends GtpConsolePane {
+    private Consumer<String> onErrorLine;
     private QuietConsole() { super(null); }
     @Override public void addLine(String line) {}
-    @Override public void addErrorLine(String line) {}
+    @Override public void addErrorLine(String line) {
+      if (onErrorLine != null) onErrorLine.accept(line);
+    }
   }
 
   private static final class QuietFrame extends LizzieFrame {
