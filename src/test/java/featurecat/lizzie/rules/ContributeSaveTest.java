@@ -15,6 +15,7 @@ import featurecat.lizzie.logging.LoggingRuntime;
 import featurecat.lizzie.logging.WorkDirectoryResolution;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.charset.StandardCharsets;
@@ -188,6 +189,7 @@ class ContributeSaveTest {
       watch(game);
       // A real filesystem conflict makes the writer's exception quote the captured target.
       Files.createDirectories(target(game));
+      FileSystemException writeFailure;
       try (var blocked = SgfSaveTestSupport.blockWorker()) {
         SwingUtilities.invokeAndWait(engine::saveAllGames);
         CompletableFuture<Void> completion = batchCompletion();
@@ -197,7 +199,9 @@ class ContributeSaveTest {
           set(engine, "engineCommand", ssh ? "local-engine contribute" : "ssh synthetic.invalid command");
         });
         blocked.release();
-        assertThrows(ExecutionException.class, () -> completion.get(5, TimeUnit.SECONDS));
+        ExecutionException failure =
+            assertThrows(ExecutionException.class, () -> completion.get(5, TimeUnit.SECONDS));
+        writeFailure = assertInstanceOf(FileSystemException.class, failure.getCause());
       }
       SgfSaveTestSupport.awaitPending();
       assertFalse(game.saved);
@@ -226,8 +230,15 @@ class ContributeSaveTest {
           }
           if (entry.getName().equals("logs/lizzie/app.log")) {
             recorded = content.contains("Could not save contribution SGF:");
-            if (ssh) assertTrue(content.contains("Could not save contribution SGF: error="), content);
-            else assertTrue(content.contains("java.nio.file.FileSystemException"), content);
+            if (ssh) {
+              assertTrue(content.contains("Could not save contribution SGF: error="
+                  + writeFailure.getClass().getSimpleName()), content);
+            } else {
+              String stackHeader = content.lines()
+                  .dropWhile(line -> !line.contains("Could not save contribution SGF:"))
+                  .skip(1).findFirst().orElse("");
+              assertTrue(stackHeader.startsWith(writeFailure.getClass().getName() + ":"), content);
+            }
           }
         }
       }

@@ -3,7 +3,9 @@ package featurecat.lizzie.gui;
 import static org.junit.jupiter.api.Assertions.*;
 
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.util.OsPlatform;
 import java.awt.Window;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -61,9 +63,6 @@ public class ContributeStartupDesktopTest {
   }
 
   @Test
-  @org.junit.jupiter.api.condition.EnabledOnOs({
-    org.junit.jupiter.api.condition.OS.LINUX, org.junit.jupiter.api.condition.OS.MAC
-  })
   void externalSshResultReadKeepsSuccessfulResultsAndProtectsReadFailures() throws Exception {
     probe("result-disclosure");
   }
@@ -476,15 +475,6 @@ public class ContributeStartupDesktopTest {
         StandardOpenOption.CREATE,
         StandardOpenOption.APPEND);
     switch (mode) {
-      case "result-read" -> {
-        waitFile(run.resolve("release"));
-        String gameId = "OpaqueResultFile3P";
-        System.out.println(gameOutput().put("gameId", gameId));
-        System.out.println("2026-12-02 00:00:00+0000: Finished game 7 (training), uploaded sgf "
-            + gameId + ".sgf and training data fixture.npz");
-        System.out.println("All cleaned up, quitting");
-        System.exit(0);
-      }
       case "queued-first", "queued-final", "queued-replaced" -> {
         Files.writeString(run.resolve("pid"), Long.toString(ProcessHandle.current().pid()));
         JSONObject game = gameOutput();
@@ -673,20 +663,14 @@ public class ContributeStartupDesktopTest {
         Path sgf = run.resolve(privateFilename + ".sgf");
         if (readFailure) Files.createDirectory(sgf);
         else Files.writeString(sgf, "(;SZ[19]RE[B+R])");
-        Path launcher = run.resolve(ssh ? "ssh" : "local-engine");
-        String javaExecutable = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        Files.writeString(launcher, "#!/bin/sh\nexec " + shellQuote(javaExecutable) + " -cp "
-            + shellQuote(System.getProperty("java.class.path")) + " "
-            + shellQuote(ContributeStartupDesktopTest.class.getName()) + " \"$@\"\n");
-        assertTrue(launcher.toFile().setExecutable(true));
+        String command = resultReadCommand(run, ssh, privateFilename);
         SwingUtilities.invokeAndWait(() -> {
           Lizzie.frame.closeContributeEngine();
           Lizzie.config.contributeUseCommand = true;
           Lizzie.config.contributeUsePureCommand = true;
           Lizzie.config.contributeUserName = "fixture-user";
           Lizzie.config.contributePassword = "fixture-password";
-          Lizzie.config.contributeCommand = quote(launcher.toString()) + " engine-child "
-              + quote(run.toString()) + " result-read";
+          Lizzie.config.contributeCommand = command;
           Lizzie.frame.startContributeEngine();
           try {
             var base = featurecat.lizzie.analysis.ContributeEngine.class.getDeclaredField("courseFile");
@@ -697,7 +681,6 @@ public class ContributeStartupDesktopTest {
           }
         });
         var engine = Lizzie.frame.contributeEngine;
-        Files.writeString(run.resolve("release"), "release");
         await(() -> !Lizzie.frame.isContributing);
         SwingUtilities.invokeAndWait(() -> {
           assertEquals(1, games(engine).size());
@@ -734,8 +717,22 @@ public class ContributeStartupDesktopTest {
     }
   }
 
-  private static String shellQuote(String value) {
-    return "'" + value.replace("'", "'\\''") + "'";
+  private static String resultReadCommand(Path run, boolean ssh, String gameId) throws IOException {
+    Files.write(run.resolve("engine-output.txt"), List.of(
+        gameOutput().put("gameId", gameId).toString(),
+        "2026-12-02 00:00:00+0000: Finished game 7 (training), uploaded sgf "
+            + gameId + ".sgf and training data fixture.npz",
+        "All cleaned up, quitting"));
+    // The executable name selects the real disclosure policy. Its only job is to replay stdout.
+    String name = ssh ? "ssh" : "local-engine";
+    if (OsPlatform.isWindows()) {
+      Path launcher = Files.copy(Path.of(System.getenv("SystemRoot"), "System32", "cmd.exe"),
+          run.resolve(name + ".exe"));
+      return quote(launcher.toString()) + " /d /c type engine-output.txt";
+    }
+    Path launcher = Files.copy(Path.of("/bin/cat"), run.resolve(name));
+    assertTrue(launcher.toFile().setExecutable(true));
+    return quote(launcher.toString()) + " engine-output.txt";
   }
 
   private static String command(Path run, String mode) {
