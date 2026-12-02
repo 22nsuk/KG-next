@@ -103,13 +103,39 @@ public final class SgfSaveCoordinator {
       Consumer<Path> success, Consumer<Throwable> failure) {
     Path destination = target.toAbsolutePath().normalize();
     return submitSave(
-        () -> {
-          String sgf = snapshot.run();
-          Files.createDirectories(destination.getParent());
-          AtomicSgfFileWriter.write(destination, sgf);
-          return destination;
-        },
+        () -> writeCaptured(destination, snapshot.run()),
         stillCurrent, success, failure);
+  }
+
+  /** Admit the frozen board now, even if its contribution result is still being read. */
+  public static CompletableFuture<Path> saveContribution(
+      Path directory, String namePrefix, CompletableFuture<String> result,
+      SGFParser.SaveSnapshot snapshot, BooleanSupplier stillCurrent, Consumer<Path> success,
+      Consumer<Throwable> failure) {
+    return submitSave(() -> {
+      // The lookup has its own deadline and worker. The EDT never waits on the file.
+      String resolved = result.join();
+      String stem = safeFileName(namePrefix + "(" + resolved + ")");
+      // Preserve normal filenames; four bytes per code point still leave room for ".sgf".
+      if (stem.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 250) {
+        stem = stem.substring(0, stem.offsetByCodePoints(0, 60));
+      }
+      Path destination = directory.resolve(stem + ".sgf").normalize();
+      if (!directory.equals(destination.getParent())) {
+        throw new IOException("Invalid contribution filename");
+      }
+      return writeCaptured(destination, snapshot.serializeWithResult(resolved));
+    }, stillCurrent, success, failure);
+  }
+
+  private static Path writeCaptured(Path destination, String sgf) throws IOException {
+    Files.createDirectories(destination.getParent());
+    AtomicSgfFileWriter.write(destination, sgf);
+    return destination;
+  }
+
+  private static String safeFileName(String name) {
+    return name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}\\p{Cs}]", "_");
   }
 
   static void chooseAndSave(Mode mode) {
@@ -128,7 +154,7 @@ public final class SgfSaveCoordinator {
       chooser.setMultiSelectionEnabled(false);
       String name = Lizzie.board.getHistory().getGameInfo().getSaveFileName();
       String timestamp = new SimpleDateFormat("yyyyMMddHHmmss").format(new Date());
-      chooser.setSelectedFile(new File(name.isEmpty() ? timestamp : name + "_" + timestamp));
+      chooser.setSelectedFile(new File(name.isEmpty() ? timestamp : safeFileName(name) + "_" + timestamp));
       if (chooser.showSaveDialog(Lizzie.frame) != JFileChooser.APPROVE_OPTION) return;
       File target = LizzieFrame.sgfSaveTarget(chooser.getSelectedFile());
       if (target.exists()
@@ -164,7 +190,7 @@ public final class SgfSaveCoordinator {
       requireCurrentGame(board, history, root);
       String timestamp = new SimpleDateFormat("yyyy-MM-dd-HH-mmss").format(new Date());
       // Player names are display text, not paths (including on Windows).
-      String safeName = name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_");
+      String safeName = safeFileName(name);
       // Leave room for the timestamp and unique suffix even with four-byte UTF-8 characters.
       int nameLength = Math.min(48, safeName.codePointCount(0, safeName.length()));
       safeName = safeName.substring(0, safeName.offsetByCodePoints(0, nameLength));

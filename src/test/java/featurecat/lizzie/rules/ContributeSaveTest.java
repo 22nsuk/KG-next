@@ -78,6 +78,42 @@ class ContributeSaveTest {
   }
 
   @Test
+  void resultIsTheDecodedRootPropertyOfTheGame() {
+    assertEquals("", SGFParser.parseResult("(;GM[1]SZ[19])"));
+    assertEquals("", SGFParser.parseResult("(;C[text RE[B+R\\]];B[aa]C[end])"));
+    assertEquals("", SGFParser.parseResult("(;GM[1];B[aa]RE[B+R])"));
+    assertEquals("custom]result longer than twenty characters",
+        SGFParser.parseResult("(;RE[custom\\]result longer than twenty characters]SZ[19])"));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void derivedSaveNameIsASingleComponentAndPreservesSgfMetadata(boolean batch) throws Exception {
+    ContributeGameInfo game = game(0, true);
+    game.sshSource = true;
+    game.gameId = "group/id";
+    game.blackPlayer = "black/team";
+    game.whitePlayer = "white:team";
+    game.gameResult = "custom/result";
+    games.add(game);
+    watch(game);
+    SwingUtilities.invokeAndWait(() -> {
+      if (batch) engine.saveAllGames();
+      else saveOne(game);
+    });
+    SgfSaveTestSupport.awaitPending();
+    Path target = outputDirectory.resolve("1_group_id_black_team_VS_white_team(custom_result).sgf");
+    String saved = Files.readString(target);
+    assertTrue(saved.contains("PB[black/team]"));
+    assertTrue(saved.contains("PW[white:team]"));
+    assertTrue(saved.contains("RE[custom/result]"));
+    assertTrue(game.saved);
+    try (var children = Files.list(outputDirectory)) {
+      assertEquals(List.of(target), children.toList());
+    }
+  }
+
+  @Test
   void largeBatchWaitsForDiskAndRestoresTheWatchedGameWhileSavingFrozenSnapshots() throws Exception {
     for (int i = 0; i < 20; i++) games.add(game(i, true));
     watch(games.get(0));

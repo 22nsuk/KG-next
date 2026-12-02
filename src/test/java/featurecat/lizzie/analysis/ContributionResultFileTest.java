@@ -16,13 +16,27 @@ class ContributionResultFileTest {
   @TempDir Path temp;
 
   @Test
+  void sharedResultCannotExceedTheReadBudget() throws Exception {
+    Path file = temp.resolve("large.sgf");
+    try (var output = new java.io.RandomAccessFile(file.toFile(), "rw")) {
+      output.writeBytes("(;SZ[19]RE[B+R];B[aa]C[");
+      output.seek(ContributionResultFile.MAX_PREFIX_BYTES);
+      output.writeBytes("end of long comment])");
+    }
+    String prefix = ContributionResultFile.readSharedPrefix(temp, "large.sgf");
+    assertTrue(prefix.length() <= ContributionResultFile.MAX_PREFIX_BYTES);
+    assertFalse(prefix.contains("end of long comment"));
+    assertEquals("B+R", featurecat.lizzie.rules.SGFParser.parseResult(prefix));
+  }
+
+  @Test
   void readsSharedFilesButDoesNotFollowDirectoryLinks() throws Exception {
     Path root = Files.createDirectory(temp.resolve("launch"));
     Path games = Files.createDirectory(root.resolve("shared games"));
     String contents = "(;SZ[19]RE[B+R])";
     Path sgf = Files.writeString(games.resolve("game.sgf"), contents);
-    assertEquals(contents, ContributionResultFile.read(root, sgf.toString()));
-    assertEquals(contents, ContributionResultFile.read(root, root.relativize(sgf).toString()));
+    assertEquals(contents, ContributionResultFile.readSharedPrefix(root, sgf.toString()));
+    assertEquals(contents, ContributionResultFile.readSharedPrefix(root, root.relativize(sgf).toString()));
 
     Path other = Files.createDirectory(temp.resolve("other"));
     Files.writeString(other.resolve("game.sgf"), "(;SZ[19]RE[W+R])");
@@ -35,10 +49,10 @@ class ContributionResultFileTest {
     } else {
       Files.createSymbolicLink(link, other);
       Path leaf = Files.createSymbolicLink(games.resolve("link.sgf"), other.resolve("game.sgf"));
-      assertThrows(IOException.class, () -> ContributionResultFile.read(root, leaf.toString()));
+      assertThrows(IOException.class, () -> ContributionResultFile.readSharedPrefix(root, leaf.toString()));
     }
     try {
-      assertThrows(IOException.class, () -> ContributionResultFile.read(root, "linked/game.sgf"));
+      assertThrows(IOException.class, () -> ContributionResultFile.readSharedPrefix(root, "linked/game.sgf"));
     } finally {
       Files.delete(link);
     }
@@ -56,7 +70,7 @@ class ContributionResultFileTest {
     assertEquals(Path.of("one.sgf"), ContributionResultFile.relativeResult(share, share.resolve("one.sgf")));
     for (String device : List.of("NUL.sgf", "dir.../one.sgf")) {
       assertEquals("Unmapped contribution result",
-          assertThrows(IOException.class, () -> ContributionResultFile.read(temp, device)).getMessage());
+          assertThrows(IOException.class, () -> ContributionResultFile.readSharedPrefix(temp, device)).getMessage());
     }
   }
 }

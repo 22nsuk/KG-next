@@ -186,7 +186,12 @@ ignored; stop, game replacement or frame replacement prevents a late completion
 from advancing the current batch. Contribution batches capture the games and
 restore the watched position before I/O, then submit one write at a time so a
 large batch cannot exhaust the bounded queue. A completed contribution game is
-marked saved only if the written version still matches it.
+marked saved only if the written version still matches it. Contribution result
+lookups run on background workers and read at most the first 8 MiB of the SGF.
+If the root node has no complete `RE` in that prefix, or the lookup exceeds ten seconds,
+the result stays empty. A save requested during the lookup freezes the board
+immediately and uses that game's resolved result in both the SGF and its filename.
+The filename stays a single component beneath the session's save directory.
 Explicit contribution captures wait behind an earlier pending capture instead of
 comparing rendered SGF strings on the event thread. This may write identical
 captures twice; it preserves changes to comments, analysis and export settings

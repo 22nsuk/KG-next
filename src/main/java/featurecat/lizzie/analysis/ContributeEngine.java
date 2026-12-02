@@ -35,7 +35,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -54,6 +57,15 @@ public class ContributeEngine {
       java.util.regex.Pattern.compile(
           "\\bFinished game \\d+ .*?\\bsgf (.+?\\.sgf)(?= and training data | since it's an empty game|$)");
 
+  // Shared mounts can stall inside a native open. Bound both concurrent reads and queued work
+  // across launches, independently of the engine reader, lifecycle and save executors.
+  private static final ThreadPoolExecutor RESULT_READS = new ThreadPoolExecutor(
+      2, 2, 30, TimeUnit.SECONDS, new ArrayBlockingQueue<>(64), task -> {
+        Thread worker = new Thread(task, "contribution-result");
+        worker.setDaemon(true);
+        return worker;
+      });
+
   private ArrayList<ContributeGameInfo> contributeGames;
   private ArrayList<ContributeUnParseGameInfo> unParseGameInfos;
   public int watchingGameIndex = -1;
@@ -64,23 +76,24 @@ public class ContributeEngine {
   private CompletableFuture<Void> allGamesSave;
 
   private record GameSaveVersion(
-      boolean complete, String result,
+      boolean complete, CompletableFuture<String> result,
       List<ContributeMoveInfo> initial, List<ContributeMoveInfo> moves) {
-    static GameSaveVersion capture(ContributeGameInfo game) {
-      return new GameSaveVersion(game.complete, game.gameResult,
+    static GameSaveVersion capture(ContributeGameInfo game, CompletableFuture<String> result) {
+      return new GameSaveVersion(game.complete, result,
           game.initMoveList == null ? List.of() : List.copyOf(game.initMoveList),
           game.moveList == null ? List.of() : List.copyOf(game.moveList));
     }
 
-    boolean matches(ContributeGameInfo game) {
-      return complete == game.complete && Objects.equals(result, game.gameResult)
+    boolean matches(ContributeGameInfo game, CompletableFuture<String> pending) {
+      return complete == game.complete
+          && (pending != null ? pending == result : Objects.equals(result.getNow(null), game.gameResult))
           && initial.equals(game.initMoveList == null ? List.of() : game.initMoveList)
           && moves.equals(game.moveList == null ? List.of() : game.moveList);
     }
   }
 
   private record CapturedGameSave(
-      ContributeGameInfo game, int index, Path target,
+      ContributeGameInfo game, int index, Path directory, String namePrefix, CompletableFuture<String> result,
       SGFParser.SaveSnapshot snapshot, GameSaveVersion version, boolean sshSource) {}
 
   private record PendingGameSave(CapturedGameSave request, CompletableFuture<Path> completion) {}
@@ -118,6 +131,7 @@ public class ContributeEngine {
     final EngineStartupDiagnostics.Attempt diagnostic;
     final LocalEngineFailureOutput localFailureOutput;
     final File workingDirectory;
+    final Map<ContributeGameInfo, CompletableFuture<String>> resultReads = new IdentityHashMap<>();
     Process process;
     ContributeSSHController ssh;
     OutputStream stdin;
@@ -153,23 +167,34 @@ public class ContributeEngine {
       }
     }
 
-    String readGameResult(String reportedPath) {
-      if (diagnostic.isSsh()) {
-        // Java SSH has no local result directory. External SSH can share its launch directory.
-        if (ssh != null) return "";
-        try {
-          Path root = workingDirectory == null ? Path.of("") : workingDirectory.toPath();
-          return SGFParser.parseResult(ContributionResultFile.read(root, reportedPath));
-        } catch (NoSuchFileException absent) {
+    CompletableFuture<String> readGameResult(String reportedPath) {
+      if (ssh != null) return CompletableFuture.completedFuture("");
+      var result = new CompletableFuture<String>();
+      try {
+        var read = RESULT_READS.submit(() -> {
+          try {
+            Path root = workingDirectory == null ? Path.of("") : workingDirectory.toPath();
+            String sgf = diagnostic.isSsh() ? ContributionResultFile.readSharedPrefix(root, reportedPath)
+                : ContributionResultFile.readLocalPrefix(root, reportedPath);
+            result.complete(SGFParser.parseResult(sgf));
+          } catch (NoSuchFileException absent) {
+            result.complete("");
+          } catch (IOException | RuntimeException failure) {
+            result.completeExceptionally(failure);
+          }
+        });
+        return result.orTimeout(10, TimeUnit.SECONDS).exceptionally(failure -> {
+          if (failure instanceof java.util.concurrent.TimeoutException) {
+            read.cancel(true);
+            RESULT_READS.purge();
+          }
+          logFailure(diagnostic.isSsh(), "Could not read contribution result", failure);
           return "";
-        } catch (IOException | RuntimeException failure) {
-          logFailure(true, "Could not read contribution result", failure);
-          return "";
-        }
+        });
+      } catch (RejectedExecutionException busy) {
+        logFailure(diagnostic.isSsh(), "Contribution result lookup queue is full", busy);
+        return CompletableFuture.completedFuture("");
       }
-      File file = new File(reportedPath);
-      if (!file.isAbsolute()) file = new File(workingDirectory, reportedPath);
-      return SGFParser.getResult(file.getPath());
     }
 
     boolean permanent() {
@@ -621,8 +646,15 @@ public class ContributeEngine {
           if (game.gameId.equals(gameId)) {
             game.complete = true;
             if (game == currentWatchGame) maybePlayLastMove(game);
-            game.gameResult = launch.readGameResult(sgfPath);
-            if (game == currentWatchGame) setReultToView(game.gameResult);
+            var result = launch.readGameResult(sgfPath);
+            launch.resultReads.put(game, result);
+            game.saved = false;
+            game.gameResult = "";
+            result.thenAccept(value -> publish(launch, () -> {
+              if (!launch.resultReads.remove(game, result) || launch.permanent()) return;
+              game.gameResult = value;
+              if (game == currentWatchGame) setReultToView(value);
+            }));
           }
         }
         setViewGames();
@@ -826,7 +858,7 @@ public class ContributeEngine {
     else SwingUtilities.invokeLater(update);
   }
 
-  private static void logFailure(boolean sshSource, String description, Exception failure) {
+  private static void logFailure(boolean sshSource, String description, Throwable failure) {
     if (sshSource) {
       org.slf4j.LoggerFactory.getLogger(ContributeEngine.class)
           .warn("{}: error={}", description, failure.getClass().getSimpleName());
@@ -1182,12 +1214,18 @@ public class ContributeEngine {
     var info = Lizzie.board.getHistory().getGameInfo();
     // A watched game can finish without rebuilding its board or updating GameInfo's result.
     if (game.complete) info.setResultNoUI(game.gameResult);
-    Path target = contributionSaveDirectory().resolve(
-        (index + 1) + "_" + game.gameId + "_" + getShortName(info.getPlayerBlack())
-            + "_VS_" + getShortName(info.getPlayerWhite()) + "(" + info.getResult() + ").sgf");
-    return new CapturedGameSave(game, index, target,
-        SGFParser.captureSnapshot(Lizzie.board, false, false, false), GameSaveVersion.capture(game),
-        game.sshSource);
+    var result = pendingResult(game);
+    if (result == null) result = CompletableFuture.completedFuture(game.gameResult);
+    String prefix = (index + 1) + "_" + game.gameId + "_" + getShortName(info.getPlayerBlack())
+        + "_VS_" + getShortName(info.getPlayerWhite());
+    return new CapturedGameSave(game, index, contributionSaveDirectory(), prefix,
+        game.complete ? result : CompletableFuture.completedFuture(info.getResult()),
+        SGFParser.captureSnapshot(Lizzie.board, false, false, false),
+        GameSaveVersion.capture(game, result), game.sshSource);
+  }
+
+  private CompletableFuture<String> pendingResult(ContributeGameInfo game) {
+    return active == null ? null : active.resultReads.get(game);
   }
 
   private Path contributionSaveDirectory() {
@@ -1213,19 +1251,19 @@ public class ContributeEngine {
       return existing.completion().handle((ignored, failure) -> null)
           .thenCompose(ignored -> submitCapturedGame(save, owner));
     }
-    CompletableFuture<Path> completion = SgfSaveCoordinator.saveCaptured(
-        save.target(), save.snapshot(), () -> ownsSaveUi(owner),
+    CompletableFuture<Path> completion = SgfSaveCoordinator.saveContribution(
+        save.directory(), save.namePrefix(), save.result(), save.snapshot(), () -> ownsSaveUi(owner),
         path -> {
-          if (save.version().complete() && save.version().matches(save.game())) {
+          if (save.version().complete() && save.version().matches(save.game(), pendingResult(save.game()))) {
             save.game().saved = true;
           }
-        }, failure -> logSaveFailure(save.target(), failure, save.sshSource()));
+        }, failure -> logSaveFailure(save.directory(), failure, save.sshSource()));
     PendingGameSave pending = new PendingGameSave(save, completion);
     pendingGameSaves.put(save.game(), pending);
     completion.whenComplete((ignored, failure) -> {
       if (pendingGameSaves.remove(save.game(), pending) && failure == null && ownsSaveUi(owner)
           && Lizzie.config.contributeAutoSave && save.game().complete && !save.game().saved
-          && !save.version().matches(save.game())) {
+          && !save.version().matches(save.game(), pendingResult(save.game()))) {
         // A completed game must not inherit the saved flag from an older partial snapshot.
         saveGame(save.game(), save.index());
       }

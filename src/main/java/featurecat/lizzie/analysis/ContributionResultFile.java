@@ -8,6 +8,7 @@ import featurecat.lizzie.util.OsPlatform;
 import featurecat.lizzie.util.SgfFileReader;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.channels.Channels;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -23,17 +24,27 @@ import java.util.regex.Pattern;
 
 /** Reads shared results beneath the launch directory of an external SSH command. */
 final class ContributionResultFile {
+  // Only root metadata is needed. Long move trees may continue beyond this prefix.
+  static final int MAX_PREFIX_BYTES = 8 * 1024 * 1024;
   private static final LinkOption NO_FOLLOW = LinkOption.NOFOLLOW_LINKS;
   private static final Pattern DOS_DEVICE = Pattern.compile(
       "(?i)(?:CON|PRN|AUX|NUL|CONIN\\$|CONOUT\\$|(?:COM|LPT)[0-9\u00b9\u00b2\u00b3]) *(?:\\..*)?");
 
   private ContributionResultFile() {}
 
-  static String read(Path directory, String reportedPath) throws IOException {
+  static String readSharedPrefix(Path directory, String reportedPath) throws IOException {
     Path root = directory.toAbsolutePath().normalize();
     Path relative = relativeResult(root, Path.of(reportedPath));
     byte[] bytes = OsPlatform.isWindows() ? readWindows(root, relative) : readUnix(root, relative);
     return SgfFileReader.decode(bytes);
+  }
+
+  static String readLocalPrefix(Path directory, String reportedPath) throws IOException {
+    var file = directory.resolve(reportedPath).toFile();
+    if (!file.exists() || !file.canRead()) return "";
+    try (var input = new java.io.FileInputStream(file)) {
+      return SgfFileReader.decode(readBytes(input));
+    }
   }
 
   static Path relativeResult(Path root, Path reported) throws IOException {
@@ -71,8 +82,12 @@ final class ContributionResultFile {
       throw new FileNotFoundException("Not a regular contribution result file");
     }
     try (var channel = directory.newByteChannel(name, Set.of(StandardOpenOption.READ, NO_FOLLOW))) {
-      return Channels.newInputStream(channel).readAllBytes();
+      return readBytes(Channels.newInputStream(channel));
     }
+  }
+
+  private static byte[] readBytes(InputStream input) throws IOException {
+    return input.readNBytes(MAX_PREFIX_BYTES);
   }
 
   private static byte[] readWindows(Path root, Path relative) throws IOException {
@@ -108,7 +123,9 @@ final class ContributionResultFile {
       if (!Files.isRegularFile(current, NO_FOLLOW)) {
         throw new FileNotFoundException("Not a regular contribution result file");
       }
-      return Files.readAllBytes(current);
+      try (var input = Files.newInputStream(current, NO_FOLLOW)) {
+        return readBytes(input);
+      }
     } finally {
       for (var handle : handles) kernel.CloseHandle(handle);
     }

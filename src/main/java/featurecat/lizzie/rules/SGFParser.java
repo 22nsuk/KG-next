@@ -865,6 +865,12 @@ public class SGFParser {
       this.captureBranchOnly = captureBranchOnly;
     }
 
+    /** Complete a detached contribution record with the result of its own pending file read. */
+    public synchronized String serializeWithResult(String result) throws IOException {
+      if (history != null) history.getGameInfo().setResultNoUI(result);
+      return serialize();
+    }
+
     public synchronized String serialize() throws IOException {
       if (serialized != null) return serialized;
       if (failure instanceof IOException io) throw io;
@@ -3246,12 +3252,7 @@ public class SGFParser {
       while (reader.ready()) {
         builder.append((char) reader.read());
       }
-      String value = builder.toString();
-      if (value.isEmpty()) {
-        Lizzie.board.isLoadingFile = false;
-        return "";
-      }
-      return parseResult(value);
+      return parseResult(builder.toString());
     } catch (Exception e) {
       onFailure.accept(e);
     }
@@ -3259,10 +3260,8 @@ public class SGFParser {
   }
 
   public static String parseResult(String value) {
-    if (value.isEmpty()) return "";
-    int tempIndex = value.indexOf("RE[") + 3;
-    String temp = value.substring(tempIndex, Math.min(value.length(), tempIndex + 20));
-    return temp.substring(0, temp.indexOf("]"));
+    String raw = SgfDocument.firstRootProperty(value, "RE");
+    return raw == null ? "" : decodeGameInfoText(raw, SgfCancellation.NONE);
   }
 
   /**

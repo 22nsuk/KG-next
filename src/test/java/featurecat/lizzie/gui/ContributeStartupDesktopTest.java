@@ -696,19 +696,18 @@ public class ContributeStartupDesktopTest {
         String player = ssh ? "OpaqueSshPlayer6V" : "PublicLocalPlayer";
         String command = resultReadCommand(run, ssh, privateFilename, player, readFailure,
             readFailure ? sgf : run.relativize(sgf));
-        SwingUtilities.invokeAndWait(() -> {
-          Lizzie.frame.closeContributeEngine();
-          Lizzie.config.contributeUseCommand = true;
-          Lizzie.config.contributeUsePureCommand = true;
-          Lizzie.config.contributeUserName = "fixture-user";
-          Lizzie.config.contributePassword = "fixture-password";
-          Lizzie.config.contributeCommand = command;
-          Lizzie.frame.startContributeEngine();
-        });
+        startResultRead(command);
         var engine = Lizzie.frame.contributeEngine;
         await(() -> !Lizzie.frame.isContributing);
+        await(() -> {
+          synchronized (engine) {
+            return ((java.util.Map<?, ?>) field(field(engine, "active"), "resultReads")).isEmpty();
+          }
+        });
         SwingUtilities.invokeAndWait(() -> {
-          assertEquals(3, games(engine).size());
+          assertEquals(4, games(engine).size());
+          assertTrue(games(engine).get(3).complete);
+          assertEquals("", games(engine).get(3).gameResult);
           for (var outside : games(engine).subList(1, 3)) {
             assertTrue(outside.complete);
             assertEquals(ssh ? "" : "W+R", outside.gameResult,
@@ -784,6 +783,65 @@ public class ContributeStartupDesktopTest {
         if (!ssh && readFailure) assertTrue(localException, "visible local read errors keep useful detail");
       }
     }
+    verifyDelayedResult(work);
+  }
+
+  private static void startResultRead(String command) throws Exception {
+    SwingUtilities.invokeAndWait(() -> {
+      Lizzie.frame.closeContributeEngine();
+      Lizzie.config.contributeUseCommand = true;
+      Lizzie.config.contributeUsePureCommand = true;
+      Lizzie.config.contributeUserName = "fixture-user";
+      Lizzie.config.contributePassword = "fixture-password";
+      Lizzie.config.contributeCommand = command;
+      Lizzie.frame.startContributeEngine();
+    });
+  }
+
+  private static void verifyDelayedResult(Path work) throws Exception {
+    // Occupy the actual result workers to hold a lookup without depending on network timing.
+    var poolField = featurecat.lizzie.analysis.ContributeEngine.class.getDeclaredField("RESULT_READS");
+    poolField.setAccessible(true);
+    var workers = (java.util.concurrent.ThreadPoolExecutor) poolField.get(null);
+    var entered = new CountDownLatch(workers.getCorePoolSize());
+    var release = new CountDownLatch(1);
+    Path run = Files.createTempDirectory(work, "delayed-read-");
+    Path sgf = Files.writeString(run.resolve("delayed.sgf"), "(;SZ[19]RE[W+2.5])");
+    String command = resultReadCommand(run, true, "delayed", "Fixture", false, sgf);
+    featurecat.lizzie.analysis.ContributeEngine engine;
+    java.util.concurrent.CompletableFuture<?> batch;
+    try {
+      for (int i = 0; i < workers.getCorePoolSize(); i++) {
+        workers.submit(() -> {
+          entered.countDown();
+          return release.await(30, TimeUnit.SECONDS);
+        });
+      }
+      assertTrue(entered.await(10, TimeUnit.SECONDS));
+      startResultRead(command);
+      engine = Lizzie.frame.contributeEngine;
+      await(() -> !Lizzie.frame.isContributing);
+      SwingUtilities.invokeAndWait(() -> {
+        assertTrue(games(engine).get(0).complete);
+        assertFalse(workers.getQueue().isEmpty(), "lookup should still be queued");
+        engine.saveAllGames();
+        assertFalse(SgfSaveCoordinator.pendingSaves().isDone());
+        Lizzie.frame.closeContributeEngine();
+      });
+      batch = (java.util.concurrent.CompletableFuture<?>) field(engine, "allGamesSave");
+    } finally {
+      release.countDown();
+    }
+    batch.get(10, TimeUnit.SECONDS);
+    try (var files = Files.walk(work.resolve("ContributeGames"))) {
+      Path saved = files.filter(p -> p.getFileName().toString().equals("1_delayed_Fixture_VS_Fixture(W+2.5).sgf"))
+          .findFirst().orElseThrow();
+      assertTrue(Files.readString(saved).contains("RE[W+2.5]"));
+    }
+    SwingUtilities.invokeAndWait(() -> {
+      assertEquals("", games(engine).get(0).gameResult, "retired owner must not publish a late result");
+      assertFalse(games(engine).get(0).saved);
+    });
   }
 
   private static void verifyMissingContributionFile(
@@ -800,6 +858,9 @@ public class ContributeStartupDesktopTest {
         return name.contains(gameId) && name.contains(player) && name.endsWith(".sgf");
       }).findFirst().orElseThrow();
     }
+    Path unresolved = saved.resolveSibling("4_unfinished_" + player + "_VS_" + player + "().sgf");
+    String unresolvedSgf = Files.readString(unresolved);
+    assertEquals("", featurecat.lizzie.rules.SGFParser.parseResult(unresolvedSgf));
     String savedSgf = Files.readString(saved);
     assertTrue(savedSgf.contains("PB[" + player + "]"));
     assertTrue(savedSgf.contains("RE[B+R]"), savedSgf);
@@ -883,6 +944,9 @@ public class ContributeStartupDesktopTest {
       lines.add(game.put("gameId", outsideId).toString());
       lines.add("Finished game 8 (rating), uploaded sgf " + (absolute ? sgf : run.relativize(sgf)));
     }
+    Path noResult = Files.writeString(run.resolve("unfinished.sgf"), "(;GM[1]C[text RE[B+R\\]])");
+    lines.add(game.put("gameId", "unfinished").toString());
+    lines.add("Finished game 9 (rating), uploaded sgf " + noResult);
     lines.add("All cleaned up, quitting");
     Files.write(run.resolve("engine-output.txt"), lines);
     // The executable name selects the real disclosure policy. Its only job is to replay stdout.
