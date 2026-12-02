@@ -16982,7 +16982,7 @@ public class LizzieFrame extends JFrame {
         Board.boardHeight,
         java.util.Arrays.toString(data.stones),
         data.blackToPlay,
-        Lizzie.config.currentKataGoRules == null ? "" : Lizzie.config.currentKataGoRules,
+        java.util.Objects.toString(Lizzie.config.currentRulesReadback().line(), ""),
         history.getGameInfo().getKomi(),
         Lizzie.leelaz,
         Lizzie.leelaz.trackingStreamIncarnation(),

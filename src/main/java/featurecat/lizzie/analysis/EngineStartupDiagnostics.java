@@ -145,6 +145,7 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
 
     private final boolean ssh;
     private final Transport transport;
+    private volatile boolean receivedProtectedInput;
     private final JSONObject launch = new JSONObject();
     private final JSONObject sources = new JSONObject();
     private final List<Finding> preflight = new ArrayList<>();
@@ -210,8 +211,13 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
       return ssh;
     }
 
-    boolean protectsRemoteOutput() {
-      return transport != Transport.OTHER;
+    /** Unnumbered errors and either pipe can echo a prior request until this process exits. */
+    void protectSubsequentOutput() {
+      receivedProtectedInput = true;
+    }
+
+    boolean protectsProtocolOutput() {
+      return transport != Transport.OTHER || receivedProtectedInput;
     }
 
     public synchronized EngineStartupDiagnostic snapshot() {
@@ -223,7 +229,7 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
         EngineStartupDiagnostic fallback) {
       return published != null
           ? published
-          : fallback.forAttempt(id, launch, policy.diagnosticBytes(), transport);
+          : fallback.forAttempt(id, launch, policy.diagnosticBytes(), transport, protectsProtocolOutput());
     }
 
     /**
@@ -389,11 +395,11 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
       if (ready) return true;
       if ("merged".equals(stream)) stdoutMerged = true;
       Tail target = "stderr".equals(stream) ? stderr : stdout;
-      if (protectsRemoteOutput()) {
+      if (transport != Transport.OTHER) {
         // Shared evidence records activity even when the remote stream may echo private input.
         if (line != null && target.lines.isEmpty()) target.add("observed");
       } else {
-        target.add(line);
+        target.add(receivedProtectedInput ? EngineCommandVisibility.HIDDEN.engineOutput(line) : line);
       }
       return true;
     }
@@ -420,7 +426,7 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
      * bounded, so a limit can never leave the beginning of a hidden value behind.
      */
     public EngineStartupDiagnostic fail(String stage, Throwable error) {
-      return fail(stage, protectsRemoteOutput() ? "" : visibility.errorText(error));
+      return fail(stage, protectsProtocolOutput() ? "" : visibility.errorText(error));
     }
 
     /**
@@ -430,7 +436,7 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
     public synchronized EngineStartupDiagnostic fail(String stage, String error) {
       if (ready || finished || failedAt != null) return published;
       phase = ssh ? EngineStartupDiagnostic.sshPhase(stage) : limited(stage, 128);
-      originalError = protectsRemoteOutput() ? "" : limited(error, 16384);
+      originalError = protectsProtocolOutput() ? "" : limited(error, 16384);
       failedAt = Instant.now();
       beginOutputDrain();
       if ((process == null && !remoteStreamsAttached) || tailComplete()) {

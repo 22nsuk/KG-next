@@ -23,6 +23,12 @@ import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.ProblemListSideFilter;
 import featurecat.lizzie.gui.ProblemListSnapshot;
 import featurecat.lizzie.gui.WaitForAnalysis;
+import featurecat.lizzie.logging.DiagnosticModule;
+import featurecat.lizzie.logging.LoggingRuntime;
+import featurecat.lizzie.logging.LoggingSettings;
+import featurecat.lizzie.logging.SharedDiagnosticLogs;
+import featurecat.lizzie.logging.TraceScope;
+import featurecat.lizzie.logging.WorkDirectoryResolution;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardData;
 import featurecat.lizzie.rules.BoardHistoryList;
@@ -44,6 +50,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
@@ -110,6 +117,77 @@ class AnalysisEngineRequestTest {
         assertEquals(200, history.getStart().getData().getPlayouts());
         session.engine.normalQuit();
         session.assertStopped();
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"true,true", "false,true", "true,false"})
+  void localProcessSharesEchoedRulesAccordingToTheirOriginalReader(
+      boolean protectedForeground, boolean useCurrentRules, @TempDir Path logDirectory) throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      var history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
+      boardWithHistory(history);
+      Leelaz source = new Leelaz("");
+      source.useJavaSSH = protectedForeground;
+      source.installFreshCommandOutputForTest(new ByteArrayOutputStream());
+      reusableForegroundEngine(source, true);
+      String observedRules = new JSONObject().put("extension", "UpstreamRuleDetail").toString();
+      var originalFrame = Lizzie.frame;
+      Lizzie.leelaz = source;
+      Lizzie.frame = null;
+      try {
+        var query = source.queryEngineRulesOperation(TimeUnit.SECONDS.toMillis(5));
+        assertTrue(query.accepted());
+        source.dispatchReaderLineForTest("=" + query.snapshot().queryCommandId() + " " + observedRules);
+        assertTrue(query.result().isConfirmed());
+      } finally {
+        Lizzie.frame = originalFrame;
+      }
+      // Switching the primary engine must not relabel the previously observed rules.
+      Lizzie.leelaz = reusableForegroundEngine(true);
+      Lizzie.leelaz.useJavaSSH = !protectedForeground;
+      Lizzie.config.analysisUseCurrentRules = useCurrentRules;
+      Lizzie.config.analysisSpecificRules = new JSONObject().put("extension", "UserRuleDetail").toString();
+      String sentDetail = useCurrentRules ? "UpstreamRuleDetail" : "UserRuleDetail";
+      boolean share = !protectedForeground || !useCurrentRules;
+      LoggingRuntime.current().ifPresent(LoggingRuntime::shutdown);
+      var runtime = LoggingRuntime.initialize(new WorkDirectoryResolution(logDirectory, List.of()));
+      try (LocalAnalysisSession session = LocalAnalysisSession.open(true, "echo-rules-and-exit")) {
+        runtime.applySettings(LoggingSettings.defaults().withDiagnosticsEnabled(true)
+            .withDiagnosticModules(EnumSet.of(DiagnosticModule.ENGINE)));
+        runtime.startFullTrace(EnumSet.of(TraceScope.ENGINE_GTP));
+        runtime.captureStandardError();
+        SilentGtpConsole console = (SilentGtpConsole) Lizzie.gtpConsole;
+        console.collected = new CopyOnWriteArrayList<>();
+        setField(AnalysisEngine.class, session.engine, "silentProgress", true);
+        // The local startup banner must arrive before the first request.
+        session.process.getOutputStream().write('\n');
+        session.process.getOutputStream().flush();
+        waitUntil(() -> console.collected.stream().anyMatch(s -> s.contains("Local startup banner")));
+        assertTrue(session.engine.sendRequest(history.getStart()));
+        // Change settings before the child can report either a numbered or an unnumbered error.
+        Lizzie.config.analysisUseCurrentRules = !useCurrentRules;
+        session.process.getOutputStream().write('\n');
+        session.process.getOutputStream().flush();
+        session.assertStopped();
+        var diagnostic = session.engine.startupDiagnosticAttempt().snapshot();
+        assertNotNull(diagnostic);
+        String shared = diagnostic.toJson() + diagnostic.shareText();
+        assertTrue(shared.contains("Local startup banner"));
+        assertTrue(console.collected.stream().anyMatch(s -> s.contains("warning " + sentDetail)));
+        assertTrue(console.collected.stream().anyMatch(s -> s.contains("error " + sentDetail)));
+        assertTrue(console.collected.stream().anyMatch(s -> s.contains("stderr " + sentDetail)));
+        if (share) {
+          SharedDiagnosticLogs.assertAppAndBundle(runtime, "error: error " + sentDetail);
+          assertTrue(Files.readString(runtime.logsDirectory().resolve("app.log"))
+              .contains("warning " + sentDetail));
+        } else {
+          SharedDiagnosticLogs.assertAppAndBundle(runtime, EngineCommandVisibility.HIDDEN_VALUE, sentDetail);
+        }
+        assertEquals(share, shared.contains(sentDetail), shared);
+      } finally {
+        runtime.shutdown();
       }
     }
   }
@@ -445,6 +523,17 @@ class AnalysisEngineRequestTest {
       var input = new java.io.BufferedReader(new java.io.InputStreamReader(System.in));
       String mode = args.length == 0 ? "respond" : args[0];
       if ("immediate-exit".equals(mode)) return;
+      if ("echo-rules-and-exit".equals(mode)) {
+        if (input.readLine() == null) return;
+        System.err.println("Local startup banner");
+        var request = new JSONObject(input.readLine());
+        if (input.readLine() == null) return;
+        String detail = request.getJSONObject("rules").getString("extension");
+        System.out.println(new JSONObject().put("id", request.getString("id")).put("warning", "warning " + detail));
+        System.out.println(new JSONObject().put("error", "error " + detail));
+        System.err.println("stderr " + detail);
+        return;
+      }
       String request;
       while ((request = input.readLine()) != null) {
         if ("late-stderr-exit".equals(mode)) {
@@ -3598,7 +3687,8 @@ class AnalysisEngineRequestTest {
       // Current rules are the last primary readback, including extensions supplied by SSH engines.
       Lizzie.leelaz.useJavaSSH = true;
       Lizzie.config.analysisUseCurrentRules = true;
-      Lizzie.config.currentKataGoRules = "= " + new JSONObject().put("upstream", "CurrentRulesB7");
+      Lizzie.config.recordCurrentKataGoRules(
+          "= " + new JSONObject().put("upstream", "CurrentRulesB7"), true);
       var nodes = wholeLine ? List.of(first, selected, child, history.getEnd()) : List.of(selected);
       assertEquals(nodes.size(), engine.startWholeGameRequest(nodes, 16, false));
       int written = 0;
@@ -6092,7 +6182,6 @@ class AnalysisEngineRequestTest {
       config.useMovesOwnership = false;
       config.analysisUseCurrentRules = false;
       config.analysisSpecificRules = "";
-      config.currentKataGoRules = "";
       config.autoLoadKataRules = false;
       config.kataRules = "";
       config.analysisEnginePreLoad = false;
@@ -6271,6 +6360,7 @@ class AnalysisEngineRequestTest {
   private static final class SilentGtpConsole extends GtpConsolePane {
     private volatile CountDownLatch errorEntered;
     private volatile CountDownLatch releaseError;
+    private volatile List<String> collected;
 
     private SilentGtpConsole() {
       super(null);
@@ -6284,6 +6374,7 @@ class AnalysisEngineRequestTest {
 
     @Override
     public void addErrorLine(String line) {
+      if (collected != null) collected.add(line);
       if (errorEntered == null) return;
       errorEntered.countDown();
       boolean interrupted = false;

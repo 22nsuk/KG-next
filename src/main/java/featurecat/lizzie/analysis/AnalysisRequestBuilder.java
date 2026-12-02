@@ -60,13 +60,14 @@ public class AnalysisRequestBuilder {
 
   static void addRules(JSONObject request) {
     JSONObject ruleSettings;
+    String currentRules = Lizzie.config.currentRulesReadback().line();
     if (!Lizzie.config.analysisUseCurrentRules) {
       if (!Lizzie.config.analysisSpecificRules.equals("")) {
         ruleSettings = new JSONObject(Lizzie.config.analysisSpecificRules);
         request.put("rules", ruleSettings);
       } else request.put("rules", "tromp-taylor");
-    } else if (!Lizzie.config.currentKataGoRules.equals("")) {
-      ruleSettings = new JSONObject(new String(Lizzie.config.currentKataGoRules.substring(2)));
+    } else if (!currentRules.equals("")) {
+      ruleSettings = new JSONObject(currentRules.substring(2));
       request.put("rules", ruleSettings);
     } else if (Lizzie.config.autoLoadKataRules && !Lizzie.config.kataRules.equals("")) {
       ruleSettings = new JSONObject(Lizzie.config.kataRules);

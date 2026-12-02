@@ -1560,7 +1560,7 @@ class HumanSlAnalysisRunnerTest {
       Config config = allocate(Config.class);
       config.analysisUseCurrentRules = false;
       config.analysisSpecificRules = "";
-      config.currentKataGoRules = "";
+      config.recordCurrentKataGoRules("", false);
       config.autoLoadKataRules = false;
       config.kataRules = "";
       config.readKomi = true;

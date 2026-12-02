@@ -293,7 +293,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
       this.blackToPlay = node.getData().blackToPlay;
       this.width = Board.boardWidth;
       this.height = Board.boardHeight;
-      this.rules = Lizzie.config.currentKataGoRules;
+      this.rules = Lizzie.config.currentRulesReadback().line();
       this.komi = history.getGameInfo().getKomi();
     }
 
@@ -305,7 +305,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
           && Board.boardHeight == height
           && node.getData().blackToPlay == blackToPlay
           && java.util.Arrays.equals(stones, node.getData().stones)
-          && java.util.Objects.equals(rules, Lizzie.config.currentKataGoRules)
+          && java.util.Objects.equals(rules, Lizzie.config.currentRulesReadback().line())
           && Double.doubleToLongBits(komi)
               == Double.doubleToLongBits(history.getGameInfo().getKomi());
     }

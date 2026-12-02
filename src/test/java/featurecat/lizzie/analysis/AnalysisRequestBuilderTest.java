@@ -397,7 +397,7 @@ class AnalysisRequestBuilderTest {
   void currentEngineRulesThatAreTooShortOrNotJsonFailAsToday(String currentRules) throws Exception {
     try (TestEnvironment env = TestEnvironment.open()) {
       Lizzie.config.analysisUseCurrentRules = true;
-      Lizzie.config.currentKataGoRules = currentRules;
+      Lizzie.config.recordCurrentKataGoRules(currentRules, false);
       Lizzie.config.autoLoadKataRules = false;
       Lizzie.config.kataRules = "";
 
@@ -425,7 +425,7 @@ class AnalysisRequestBuilderTest {
       throws Exception {
     try (TestEnvironment env = TestEnvironment.open()) {
       Lizzie.config.analysisUseCurrentRules = true;
-      Lizzie.config.currentKataGoRules = "{\"scoringRule\":\"AREA\"}";
+      Lizzie.config.recordCurrentKataGoRules("{\"scoringRule\":\"AREA\"}", false);
 
       assertThrows(
           JSONException.class,
@@ -608,7 +608,7 @@ class AnalysisRequestBuilderTest {
     private void apply() {
       Lizzie.config.analysisUseCurrentRules = useCurrent;
       Lizzie.config.analysisSpecificRules = specific;
-      Lizzie.config.currentKataGoRules = currentEngine;
+      Lizzie.config.recordCurrentKataGoRules(currentEngine, false);
       Lizzie.config.autoLoadKataRules = autoLoad;
       Lizzie.config.kataRules = kataRules;
     }
@@ -644,7 +644,7 @@ class AnalysisRequestBuilderTest {
       Config config = allocate(Config.class);
       config.analysisUseCurrentRules = false;
       config.analysisSpecificRules = "";
-      config.currentKataGoRules = "";
+      config.recordCurrentKataGoRules("", false);
       config.autoLoadKataRules = false;
       config.kataRules = "";
       Lizzie.config = config;

@@ -107,14 +107,15 @@ public final class EngineStartupDiagnostic {
   }
 
   EngineStartupDiagnostic forAttempt(
-      String id, JSONObject launch, int maxBytes, EngineStartupDiagnostics.Transport transport) {
+      String id, JSONObject launch, int maxBytes, EngineStartupDiagnostics.Transport transport,
+      boolean protectOutput) {
     JSONObject value = toJson();
     value
         .put("attemptId", id)
         .put("engineId", launch.getString("engineId"))
         .put("launchPurpose", launch.getString("launchPurpose"))
         .put("launch", launch);
-    if (transport == EngineStartupDiagnostics.Transport.CUSTOM_WEBSOCKET) value.put("originalError", "");
+    if (protectOutput) value.put("originalError", "");
     return new EngineStartupDiagnostic(value, maxBytes, ssh || transport == EngineStartupDiagnostics.Transport.SSH);
   }
 

@@ -1163,7 +1163,21 @@ public class Config {
   //  java.awt.Toolkit.getDefaultToolkit().getScreenResolution() / 96.0f;
 
   public boolean useFreeHandicap = true;
-  public String currentKataGoRules = "";
+  private volatile RulesReadback currentRulesReadback;
+
+  public record RulesReadback(String line, boolean protectedOutput) {
+    private static final RulesReadback EMPTY = new RulesReadback("", false);
+  }
+
+  /** Publish the foreground reader's rules and their disclosure policy together. */
+  public void recordCurrentKataGoRules(String line, boolean protectedOutput) {
+    currentRulesReadback = new RulesReadback(line, protectedOutput);
+  }
+
+  public RulesReadback currentRulesReadback() {
+    var observed = currentRulesReadback;
+    return observed == null ? RulesReadback.EMPTY : observed;
+  }
 
   public String analysisEngineCommand = AnalysisEngineCommandHelper.DEFAULT_ANALYSIS_COMMAND;
   public boolean analysisEngineCommandCustomized = false;

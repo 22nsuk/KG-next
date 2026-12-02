@@ -249,7 +249,7 @@ class LeelazEngineRulesProtocolTest {
       assertTrue(result.lastKnownStale());
       assertNull(fixture.engine.currentConfirmedRules());
       assertEquals(previousPresentation, fixture.engine.recentRulesLine);
-      assertEquals(previousPresentation, Lizzie.config.currentKataGoRules);
+      assertEquals(previousPresentation, Lizzie.config.currentRulesReadback().line());
 
       // A fresh query after the write can establish current rules again.
       fixture.engine.processCommandResponseLineForTest("=");
@@ -275,7 +275,7 @@ class LeelazEngineRulesProtocolTest {
         assertTrue(result.observed().semanticallyEquals(requested), name);
         assertEquals(KataGoRules.Summary.JAPANESE, fixture.engine.rulesSummary, name);
         assertEquals("= " + JAPANESE_READBACK, fixture.engine.recentRulesLine, name);
-        assertEquals(fixture.engine.recentRulesLine, Lizzie.config.currentKataGoRules, name);
+        assertEquals(fixture.engine.recentRulesLine, Lizzie.config.currentRulesReadback().line(), name);
       }
     }
   }
@@ -342,7 +342,7 @@ class LeelazEngineRulesProtocolTest {
       fixture.engine.dispatchReaderLineForTest("=" + queryId + " " + CHINESE);
 
       assertEquals("", replacement.recentRulesLine);
-      assertEquals("", Lizzie.config.currentKataGoRules);
+      assertEquals("", Lizzie.config.currentRulesReadback().line());
       assertFalse(replacement.engineRulesResult().isConfirmed());
     }
   }
@@ -424,7 +424,7 @@ class LeelazEngineRulesProtocolTest {
       try {
         fixture.confirm(CHINESE);
         String previousRulesLine = engine.recentRulesLine;
-        String previousConfigRules = Lizzie.config.currentKataGoRules;
+        String previousConfigRules = Lizzie.config.currentRulesReadback().line();
         engine.pauseNextResponse();
         Leelaz.EngineRulesOperation oldOperation = engine.queryEngineRulesOperation(1000L);
         int oldQueryId = commandIdFor(fixture.output.toString(), "kata-get-rules");
@@ -455,12 +455,12 @@ class LeelazEngineRulesProtocolTest {
         assertEquals(successor.generation(), engine.engineRulesResult().generation());
         assertEquals(EngineRulesResult.Status.PENDING, engine.engineRulesResult().status());
         assertEquals(previousRulesLine, engine.recentRulesLine);
-        assertEquals(previousConfigRules, Lizzie.config.currentKataGoRules);
+        assertEquals(previousConfigRules, Lizzie.config.currentRulesReadback().line());
 
         engine.dispatchReaderLineForTest("=" + successorQueryId + " " + CHINESE);
         assertTrue(successor.result().isConfirmed());
         assertEquals(previousRulesLine, engine.recentRulesLine);
-        assertEquals(previousConfigRules, Lizzie.config.currentKataGoRules);
+        assertEquals(previousConfigRules, Lizzie.config.currentRulesReadback().line());
       } finally {
         engine.releaseResponsePeek.countDown();
       }
@@ -529,7 +529,7 @@ class LeelazEngineRulesProtocolTest {
     try (Fixture fixture = Fixture.ordinary()) {
       fixture.confirm(CHINESE);
       String previousRulesLine = fixture.engine.recentRulesLine;
-      String previousConfigRules = Lizzie.config.currentKataGoRules;
+      String previousConfigRules = Lizzie.config.currentRulesReadback().line();
       fixture.engine.readKataParameters(TimeUnit.SECONDS.toMillis(30));
 
       int queryId = commandIdFor(fixture.output.toString(), "kata-get-rules");
@@ -539,7 +539,7 @@ class LeelazEngineRulesProtocolTest {
       assertEquals(EngineRulesResult.Status.QUERY_FAILED, result.status());
       assertEquals(EngineRulesResult.Reason.INVALID_READBACK, result.reason());
       assertEquals(previousRulesLine, fixture.engine.recentRulesLine);
-      assertEquals(previousConfigRules, Lizzie.config.currentKataGoRules);
+      assertEquals(previousConfigRules, Lizzie.config.currentRulesReadback().line());
     }
   }
 
@@ -579,7 +579,7 @@ class LeelazEngineRulesProtocolTest {
   @Test
   void isolatedStartupDoesNotPublishForegroundCache() throws Exception {
     try (Fixture fixture = Fixture.ordinary()) {
-      Lizzie.config.currentKataGoRules = "= previous";
+      Lizzie.config.recordCurrentKataGoRules("= previous", false);
       Lizzie.config.autoLoadKataRules = true;
       Lizzie.config.kataRules = CHINESE;
       Leelaz isolated = fixture.secondEngine();
@@ -589,7 +589,7 @@ class LeelazEngineRulesProtocolTest {
       int queryId = commandIdFor(fixture.secondOutput.toString(), "kata-get-rules");
       isolated.dispatchReaderLineForTest("=" + queryId + " " + CHINESE);
       assertTrue(isolated.engineRulesResult().isConfirmed());
-      assertEquals("= previous", Lizzie.config.currentKataGoRules);
+      assertEquals("= previous", Lizzie.config.currentRulesReadback().line());
       assertEquals("", Lizzie.leelaz.recentRulesLine);
     }
   }

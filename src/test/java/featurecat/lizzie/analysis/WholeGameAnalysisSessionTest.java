@@ -1615,7 +1615,7 @@ class WholeGameAnalysisSessionTest {
       }
       config.analysisUseCurrentRules = false;
       config.analysisSpecificRules = "";
-      config.currentKataGoRules = "";
+      config.recordCurrentKataGoRules("", false);
       config.autoLoadKataRules = false;
       config.kataRules = "";
       Lizzie.config = config;

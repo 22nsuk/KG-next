@@ -146,8 +146,7 @@ public class AnalysisEngine {
   private volatile int requestBoardWidth = -1;
   private volatile int requestBoardHeight = -1;
   private volatile double requestKomi = Double.NaN;
-  private volatile Object requestRules;
-  private volatile String requestRemoteGtpRules;
+  private volatile RequestRules requestRules;
   private volatile String requestRulesSignature;
   private Map<BoardHistoryNode, WholeGameAnalysisPlan.PositionFingerprint>
       requestPositionFingerprints;
@@ -935,7 +934,7 @@ public class AnalysisEngine {
 
   private static void reportReaderFailure(
       EngineStartupDiagnostics.Attempt attempt, String stream, String reason, Throwable error) {
-    if (attempt != null && attempt.protectsRemoteOutput()) {
+    if (attempt != null && attempt.protectsProtocolOutput()) {
       EngineObservation.recordTransportFailure(attempt.engineId(), stream, reason, error);
     } else {
       error.printStackTrace();
@@ -955,7 +954,7 @@ public class AnalysisEngine {
   private EngineCommandVisibility sharedDiagnosticVisibility() {
     if (sharedForegroundEngine != null) return sharedForegroundEngine.connectedDiagnosticVisibility();
     if (startupDiagnosticAttempt != null) {
-      return startupDiagnosticAttempt.protectsRemoteOutput()
+      return startupDiagnosticAttempt.protectsProtocolOutput()
           ? EngineCommandVisibility.HIDDEN : EngineCommandVisibility.VISIBLE;
     }
     return EngineStartupDiagnostics.Transport.forLaunch(engineCommand, usesSshDiagnostics())
@@ -1855,8 +1854,7 @@ public class AnalysisEngine {
     explicitRequestOwnershipRequested = includeOwnership && supportsWholeGameOwnershipRequests();
     requiredAnalysisRun = requiredRunToken;
     captureCurrentGameIdentity();
-    requestRules = useRemoteCompute ? null : resolveLocalAnalysisRules();
-    requestRemoteGtpRules = useRemoteCompute ? resolveRemoteGtpRules() : null;
+    requestRules = resolveAnalysisRules();
 
     List<BoardHistoryNode> selected = collectWholeGameRequestNodes(
         requestedNodes, explicitRequestTargetVisits, explicitRequestOwnershipRequested, requiredAnalysisRun);
@@ -1935,7 +1933,6 @@ public class AnalysisEngine {
     requestBoardHeight = -1;
     requestKomi = Double.NaN;
     requestRules = null;
-    requestRemoteGtpRules = null;
     requestRulesSignature = null;
     requestPositionFingerprints().clear();
     requestProvenance().clear();
@@ -2139,15 +2136,21 @@ public class AnalysisEngine {
     return true;
   }
 
+  private record RequestRules(Object value, boolean protectedOutput) {
+    private RequestRules(Object value) {
+      this(value, false);
+    }
+  }
+
   private record RequestPosition(BoardHistoryNode node, BoardData data, BoardHistoryNode anchor,
-      Object rules, SnapshotScoring scoring) {}
+      RequestRules rules, SnapshotScoring scoring) {}
 
   private boolean stillOwnsPosition(RequestPosition position) {
     BoardHistoryNode node = position.node();
     return node.getData() == position.data() && node.isAttachedTo(requestHistoryRoot);
   }
 
-  private RequestPosition prepareRequestPosition(BoardHistoryNode node, Object rules) {
+  private RequestPosition prepareRequestPosition(BoardHistoryNode node, RequestRules rules) {
     BoardData data = node.getData();
     BoardHistoryNode anchor =
         usesJsonAnalysisPosition() ? jsonAnalysisAnchor(node) : node.findEngineSnapshotAnchor();
@@ -2159,10 +2162,10 @@ public class AnalysisEngine {
     var scoring = anchorScoring.afterReplay(anchor, node);
     if (scoring.restricted()) {
       // Foreground reuse reads the physical rules after acquiring its exclusive lease.
-      if (CURRENT_FOREGROUND_RULES.equals(rules)) {
+      if (CURRENT_FOREGROUND_RULES.equals(rules.value())) {
         if (sharedForegroundOriginalRules != null && rejectScoring(scoring.conflict(
             KataGoRules.parse(sharedForegroundOriginalRules).orElse(null), false))) return null;
-      } else if (rejectScoring(scoring.requestConflict(rules))) return null;
+      } else if (rejectScoring(scoring.requestConflict(rules.value()))) return null;
     }
     return new RequestPosition(node, data, anchor, rules, scoring);
   }
@@ -2172,10 +2175,16 @@ public class AnalysisEngine {
         sharedForegroundEngine == null ? engineCommand : sharedForegroundEngine.engineCommand());
   }
 
-  private Object selectedRequestRules() {
-    if (useRemoteCompute) return remoteGtpRules();
+  private RequestRules selectedRequestRules() {
     return explicitRequestTargetVisits > 0 && requestRules != null
-        ? requestRules : resolveLocalAnalysisRules();
+        ? requestRules : resolveAnalysisRules();
+  }
+
+  private void protectOutputBeforeSending(RequestRules rules) {
+    ReaderResources resources = readerResources;
+    if (rules.protectedOutput() && resources != null && resources.attempt != null) {
+      resources.attempt.protectSubsequentOutput();
+    }
   }
 
   private boolean rejectScoring(SnapshotScoring.Conflict conflict) {
@@ -2190,7 +2199,7 @@ public class AnalysisEngine {
       List<BoardHistoryNode> nodes, int maxVisits, boolean includeOwnership) {
     // JSON writes start searches immediately. Validate the entire selection before sending any.
     List<RequestPosition> positions = new ArrayList<>(nodes.size());
-    Object rules = selectedRequestRules();
+    RequestRules rules = selectedRequestRules();
     for (BoardHistoryNode node : nodes) {
       RequestPosition position = prepareRequestPosition(node, rules);
       if (position == null) return;
@@ -2221,7 +2230,7 @@ public class AnalysisEngine {
     request.put("includeOwnership", includeOwnership);
     request.put("includeMovesOwnership", includeOwnership && Lizzie.config.useMovesOwnership);
     AnalysisRequestBuilder.addAnalysisPosition(request, analyzeNode, snapshotAnchor);
-    request.put("rules", position.rules());
+    request.put("rules", position.rules().value());
     request.put(
         "komi",
         explicitRequestTargetVisits > 0 && !Double.isNaN(requestKomi)
@@ -2246,6 +2255,7 @@ public class AnalysisEngine {
         .put(
             requestId,
             captureRequestProvenance(request.get("rules").toString(), request.getDouble("komi")));
+    protectOutputBeforeSending(position.rules());
     if (!shutdownRequested && sendCommand(request.toString()) && !requestDispatchFailed) {
       return requestId;
     }
@@ -2290,7 +2300,7 @@ public class AnalysisEngine {
 
   private void enqueueRemoteGtpRequests(List<BoardHistoryNode> orderedNodes, int targetVisits) {
     RequestPosition previous = null;
-    String rules = remoteGtpRules();
+    RequestRules rules = selectedRequestRules();
     boolean jsonPosition = usesJsonAnalysisPosition();
     for (BoardHistoryNode selectedNode : orderedNodes) {
       BoardData data = selectedNode.getData();
@@ -2356,7 +2366,7 @@ public class AnalysisEngine {
                 requestId,
                 Math.max(1, targetVisits),
                 commands,
-                position.rules().toString(),
+                position.rules().value().toString(),
                 position.scoring(),
                 explicitRequestTargetVisits > 0 && !Double.isNaN(requestKomi)
                     ? requestKomi
@@ -2391,6 +2401,7 @@ public class AnalysisEngine {
     remoteGtpAnalyzeCompletionReceived = false;
     remoteGtpStopAckReceived = false;
     remoteGtpPendingCommands = new ArrayDeque<>(job.commands);
+    protectOutputBeforeSending(position.rules());
     if (sendRemoteGtpCommands()) return true;
     remoteGtpActiveJob = null;
     remoteGtpExpectedAnalyzeCommandId = 0;
@@ -2661,7 +2672,7 @@ public class AnalysisEngine {
       commands.add("rectangular_boardsize " + boardWidth + " " + boardHeight);
     }
     commands.add("komi " + komi);
-    commands.add("kata-set-rules " + request.rules());
+    commands.add("kata-set-rules " + request.rules().value());
     BoardHistoryNode initialStateAnchor = resolveInitialStateAnchor(snapshotAnchor);
     StringBuilder position = new StringBuilder("set_position");
     for (String[] stone : collectInitialStones(initialStateAnchor)) {
@@ -2737,64 +2748,29 @@ public class AnalysisEngine {
     return interval > 0 ? interval : 50;
   }
 
-  private String remoteGtpRules() {
-    if (explicitRequestTargetVisits > 0 && requestRemoteGtpRules != null) {
-      return requestRemoteGtpRules;
+  private RequestRules resolveAnalysisRules() {
+    Config config = Lizzie.config;
+    if (selectedCurrentEngine != null) return new RequestRules(CURRENT_FOREGROUND_RULES);
+    if (config == null) return new RequestRules("tromp-taylor");
+    if (!config.analysisUseCurrentRules) return configuredRules(config.analysisSpecificRules);
+    if (sharedForegroundEngine != null) return new RequestRules(CURRENT_FOREGROUND_RULES);
+    Config.RulesReadback observed = config.currentRulesReadback();
+    if (observed.line() != null && !observed.line().isEmpty()) {
+      String rules = observed.line().trim();
+      if (rules.startsWith("=")) rules = rules.substring(1).trim();
+      if (!rules.isEmpty()) {
+        return new RequestRules(
+            useRemoteCompute ? rules : new JSONObject(rules), observed.protectedOutput());
+      }
+      if (!useRemoteCompute) return new RequestRules("tromp-taylor");
     }
-    return resolveRemoteGtpRules();
+    return configuredRules(config.autoLoadKataRules ? config.kataRules : null);
   }
 
-  private Object resolveLocalAnalysisRules() {
-    if (Lizzie.config == null) {
-      return "tromp-taylor";
-    }
-    if (!Lizzie.config.analysisUseCurrentRules) {
-      String rules = Lizzie.config.analysisSpecificRules;
-      return rules == null || rules.isEmpty() ? "tromp-taylor" : new JSONObject(rules);
-    }
-    String currentRules = Lizzie.config.currentKataGoRules;
-    if (currentRules != null && !currentRules.isEmpty()) {
-      String trimmed = currentRules.trim();
-      if (trimmed.startsWith("=")) {
-        trimmed = trimmed.substring(1).trim();
-      }
-      return trimmed.isEmpty() ? "tromp-taylor" : new JSONObject(trimmed);
-    }
-    String autoRules = Lizzie.config.kataRules;
-    if (Lizzie.config.autoLoadKataRules && autoRules != null && !autoRules.isEmpty()) {
-      return new JSONObject(autoRules);
-    }
-    return "tromp-taylor";
-  }
-
-  private String resolveRemoteGtpRules() {
-    if (selectedCurrentEngine != null) return CURRENT_FOREGROUND_RULES;
-    if (Lizzie.config == null) {
-      return "tromp-taylor";
-    }
-    if (!Lizzie.config.analysisUseCurrentRules) {
-      String rules = Lizzie.config.analysisSpecificRules;
-      return rules == null || rules.trim().isEmpty() ? "tromp-taylor" : rules.trim();
-    }
-    if (sharedForegroundEngine != null) {
-      return CURRENT_FOREGROUND_RULES;
-    }
-    String currentRules = Lizzie.config.currentKataGoRules;
-    if (currentRules != null && !currentRules.trim().isEmpty()) {
-      String trimmed = currentRules.trim();
-      if (trimmed.startsWith("=")) {
-        trimmed = trimmed.substring(1).trim();
-      }
-      if (!trimmed.isEmpty()) {
-        return trimmed;
-      }
-    }
-    if (Lizzie.config.autoLoadKataRules
-        && Lizzie.config.kataRules != null
-        && !Lizzie.config.kataRules.trim().isEmpty()) {
-      return Lizzie.config.kataRules.trim();
-    }
-    return "tromp-taylor";
+  private RequestRules configuredRules(String rules) {
+    if (useRemoteCompute && rules != null) rules = rules.trim();
+    if (rules == null || rules.isEmpty()) return new RequestRules("tromp-taylor");
+    return new RequestRules(useRemoteCompute ? rules : new JSONObject(rules));
   }
 
   static String currentAnalysisRulesSignature() {
@@ -2806,7 +2782,7 @@ public class AnalysisEngine {
         + "\u001f"
         + String.valueOf(config.analysisSpecificRules)
         + "\u001f"
-        + String.valueOf(config.currentKataGoRules)
+        + String.valueOf(config.currentRulesReadback().line())
         + "\u001f"
         + config.autoLoadKataRules
         + "\u001f"

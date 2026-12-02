@@ -17289,7 +17289,7 @@ public class Leelaz {
           failForegroundLeaseRelease(
               session,
               ForegroundAnalysisLeaseFailure.FINAL_STOP_ERROR_RESPONSE,
-              "final stop command failed: " + trimmed);
+              "final stop command failed: " + binding.diagnosticVisibility.engineOutput(trimmed));
         } else if (trimmed.startsWith("=")) {
           synchronized (engineArbitrationLock()) {
             if (exclusiveGtpSession == session && !session.closing) {
@@ -25891,7 +25891,8 @@ public class Leelaz {
           }
           getSuicidalAndRules();
           if (!isolated && this == Lizzie.leelaz && Lizzie.config != null) {
-            Lizzie.config.currentKataGoRules = recentRulesLine;
+            Lizzie.config.recordCurrentKataGoRules(
+                recentRulesLine, sharedDiagnosticVisibility(operation.readerBinding).isHidden());
           }
         }
         publishEngineRulesResultLocked(operation, completed);

@@ -233,10 +233,31 @@ class ProtectedGtpCommandLogTest {
 
   @ParameterizedTest
   @EnumSource(Mode.class)
+  void finalStopRejectionUsesTheBorrowedReadersVisibility(Mode mode) throws Exception {
+    prepare(mode, false);
+    var lease = activateForegroundLease();
+    var restored = new CompletableFuture<Boolean>();
+    assertTrue(lease.release(() -> restored.complete(true), () -> restored.complete(false)));
+    // Settings may already describe a different launch when this reader responds.
+    engine.setEngineCommand("katago gtp");
+    engine.useJavaSSH = false;
+    String response = "?800000001 " + REPLY_CANARY;
+    dispatchLeaseResponse(response);
+    assertFalse(restored.get(3, TimeUnit.SECONDS));
+    assertEquals(Leelaz.ForegroundAnalysisLeaseFailure.FINAL_STOP_ERROR_RESPONSE,
+        lease.failureReason().orElseThrow());
+    if (mode.protectedOutput()) {
+      SharedDiagnosticLogs.assertAppAndBundle(runtime,
+          "final stop command failed: " + EngineCommandVisibility.HIDDEN_VALUE, REPLY_CANARY);
+    } else {
+      SharedDiagnosticLogs.assertAppAndBundle(runtime, "final stop command failed: " + response);
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(Mode.class)
   void borrowedForegroundCommandsAndRestoredRulesUseTheOriginalReadersVisibility(Mode mode) throws Exception {
     prepare(mode, false);
-    engine.commandLists.addAll(List.of("boardsize", "rectangular_boardsize", "komi",
-        "kata-get-rules", "kata-set-rules", "clear_board", "play", "set_position", "kata-analyze"));
     Leelaz comparison = new Leelaz("katago gtp");
     comparison.isLoaded = comparison.started = comparison.isKatago = true;
     Lizzie.config.extraMode = ExtraMode.Double_Engine;
@@ -256,12 +277,7 @@ class ProtectedGtpCommandLogTest {
       assertTrue(comparisonWire.commands().contains(publicRulesCommand));
       borrowedWire.awaitResponses();
       comparisonWire.awaitResponses();
-      var acquisition = engine.acquireForegroundAnalysisLease(line -> {}, lease -> {}, lease -> {}, false);
-      assertEquals(Leelaz.ExclusiveGtpLeaseAvailability.AVAILABLE, acquisition.availability());
-      Method dispatch = Leelaz.class.getDeclaredMethod("dispatchExclusiveGtpLine", String.class);
-      dispatch.setAccessible(true);
-      assertEquals(true, dispatch.invoke(engine, "=800000000"));
-      assertEquals(true, dispatch.invoke(engine, ""));
+      var lease = activateForegroundLease();
       Lizzie.config.analysisReuseCurrentEngine = true;
       AnalysisEngine analysis = new AnalysisEngine(false);
       String parameterCommand = "kata-set-param humanSLProfile rank_5k";
@@ -274,11 +290,11 @@ class ProtectedGtpCommandLogTest {
         SharedDiagnosticLogs.assertAppAndBundle(runtime, "humanSLProfile=rank_5k");
       }
       String rules = "{\"koRule\":\"POSITIONAL\",\"source\":\"" + REPLY_CANARY + "\"}";
-      assertTrue(acquisition.lease().setRestoreRules(rules));
+      assertTrue(lease.setRestoreRules(rules));
       var restored = new CompletableFuture<Boolean>();
-      assertTrue(acquisition.lease().release(() -> restored.complete(true), () -> restored.complete(false)));
-      assertEquals(true, dispatch.invoke(engine, "=800000001"));
-      assertEquals(true, dispatch.invoke(engine, ""));
+      assertTrue(lease.release(() -> restored.complete(true), () -> restored.complete(false)));
+      dispatchLeaseResponse("=800000001");
+      dispatchLeaseResponse("");
       assertTrue(restored.get(3, TimeUnit.SECONDS));
 
       String restoreCommand = "kata-set-rules " + rules;
@@ -368,6 +384,22 @@ class ProtectedGtpCommandLogTest {
       assertTrue(stack.toString().contains(REPLY_CANARY), stack.toString());
       assertTrue(stack.toString().contains(ERROR_CANARY), stack.toString());
     }
+  }
+
+  private Leelaz.ForegroundAnalysisLease activateForegroundLease() throws Exception {
+    engine.commandLists.addAll(List.of("boardsize", "rectangular_boardsize", "komi",
+        "kata-get-rules", "kata-set-rules", "clear_board", "play", "set_position", "kata-analyze"));
+    var acquisition = engine.acquireForegroundAnalysisLease(line -> {}, lease -> {}, lease -> {}, false);
+    assertEquals(Leelaz.ExclusiveGtpLeaseAvailability.AVAILABLE, acquisition.availability());
+    dispatchLeaseResponse("=800000000");
+    dispatchLeaseResponse("");
+    return acquisition.lease();
+  }
+
+  private void dispatchLeaseResponse(String line) throws Exception {
+    Method dispatch = Leelaz.class.getDeclaredMethod("dispatchExclusiveGtpLine", String.class);
+    dispatch.setAccessible(true);
+    assertEquals(true, dispatch.invoke(engine, line));
   }
 
   private RecordingOutput prepare(Mode mode, boolean failRestore) throws Exception {
