@@ -1,11 +1,12 @@
 package featurecat.lizzie.analysis;
 
+import featurecat.lizzie.rules.BoardData;
+import featurecat.lizzie.rules.BoardHistoryList;
+import featurecat.lizzie.rules.BoardHistoryNode;
 import featurecat.lizzie.rules.Stone;
 import java.util.Optional;
 
 final class SyncSnapshotClassifier {
-  private static final int[][] NEIGHBORS = new int[][] {{1, 0}, {0, 1}, {-1, 0}, {0, -1}};
-
   private final int boardWidth;
   private final int boardHeight;
   private final int boardArea;
@@ -17,10 +18,11 @@ final class SyncSnapshotClassifier {
   }
 
   SnapshotDelta summarizeDelta(Stone[] currentStones, int[] snapshot) {
-    if (currentStones.length != boardArea || snapshot.length != boardArea) {
-      return SnapshotDelta.invalid();
-    }
     SnapshotDelta delta = new SnapshotDelta();
+    if (currentStones.length != boardArea || snapshot.length != boardArea) {
+      delta.invalidate();
+      return delta;
+    }
     for (int snapshotIndex = 0; snapshotIndex < boardArea; snapshotIndex++) {
       int x = snapshotIndex % boardWidth;
       int y = snapshotIndex / boardWidth;
@@ -44,85 +46,6 @@ final class SyncSnapshotClassifier {
     return delta;
   }
 
-  Optional<SingleMove> findSingleMoveCapture(Stone[] currentStones, int[] snapshot) {
-    SnapshotDelta delta = summarizeDelta(currentStones, snapshot);
-    if (!delta.isSingleMoveCapture()) {
-      return Optional.empty();
-    }
-    SingleMove move = new SingleMove(delta.moveX, delta.moveY, delta.moveColor);
-    Stone[] simulated = simulateMove(currentStones, move);
-    if (simulated == null || !matchesSnapshot(simulated, snapshot)) {
-      return Optional.empty();
-    }
-    return Optional.of(move);
-  }
-
-  private Stone[] simulateMove(Stone[] currentStones, SingleMove move) {
-    int moveIndex = stoneIndex(move.x, move.y);
-    if (!currentStones[moveIndex].isEmpty()) {
-      return null;
-    }
-    Stone[] simulated = currentStones.clone();
-    simulated[moveIndex] = move.color;
-    for (int[] neighbor : NEIGHBORS) {
-      captureDeadNeighbor(
-          simulated, move.x + neighbor[0], move.y + neighbor[1], move.color.opposite());
-    }
-    if (!hasLiberty(simulated, move.x, move.y, move.color, new boolean[boardArea])) {
-      return null;
-    }
-    return simulated;
-  }
-
-  private void captureDeadNeighbor(Stone[] stones, int x, int y, Stone color) {
-    if (!isOnBoard(x, y) || !sameColor(stones[stoneIndex(x, y)], color)) {
-      return;
-    }
-    if (hasLiberty(stones, x, y, color, new boolean[boardArea])) {
-      return;
-    }
-    removeGroup(stones, x, y, color, new boolean[boardArea]);
-  }
-
-  private boolean hasLiberty(Stone[] stones, int x, int y, Stone color, boolean[] visited) {
-    int index = stoneIndex(x, y);
-    if (visited[index]) {
-      return false;
-    }
-    visited[index] = true;
-    for (int[] neighbor : NEIGHBORS) {
-      int nextX = x + neighbor[0];
-      int nextY = y + neighbor[1];
-      if (!isOnBoard(nextX, nextY)) {
-        continue;
-      }
-      Stone nextStone = stones[stoneIndex(nextX, nextY)];
-      if (nextStone.isEmpty()) {
-        return true;
-      }
-      if (sameColor(nextStone, color) && hasLiberty(stones, nextX, nextY, color, visited)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  private void removeGroup(Stone[] stones, int x, int y, Stone color, boolean[] visited) {
-    int index = stoneIndex(x, y);
-    if (visited[index] || !sameColor(stones[index], color)) {
-      return;
-    }
-    visited[index] = true;
-    stones[index] = Stone.EMPTY;
-    for (int[] neighbor : NEIGHBORS) {
-      int nextX = x + neighbor[0];
-      int nextY = y + neighbor[1];
-      if (isOnBoard(nextX, nextY)) {
-        removeGroup(stones, nextX, nextY, color, visited);
-      }
-    }
-  }
-
   private boolean matchesSnapshot(Stone[] stones, int[] snapshot) {
     for (int snapshotIndex = 0; snapshotIndex < boardArea; snapshotIndex++) {
       int x = snapshotIndex % boardWidth;
@@ -134,16 +57,8 @@ final class SyncSnapshotClassifier {
     return true;
   }
 
-  private boolean sameColor(Stone left, Stone right) {
-    return normalize(left) == normalize(right);
-  }
-
   private int stoneIndex(int x, int y) {
     return x * boardHeight + y;
-  }
-
-  private boolean isOnBoard(int x, int y) {
-    return x >= 0 && x < boardWidth && y >= 0 && y < boardHeight;
   }
 
   private int normalize(Stone stone) {
@@ -188,7 +103,7 @@ final class SyncSnapshotClassifier {
     }
   }
 
-  static final class SnapshotDelta {
+  final class SnapshotDelta {
     private int moveX = -1;
     private int moveY = -1;
     private Stone moveColor = Stone.EMPTY;
@@ -202,10 +117,22 @@ final class SyncSnapshotClassifier {
     private int markerY = -1;
     private Stone markerColor = Stone.EMPTY;
 
-    private static SnapshotDelta invalid() {
-      SnapshotDelta delta = new SnapshotDelta();
-      delta.valid = false;
-      return delta;
+    Optional<SingleMove> findSingleMoveCapture(
+        BoardHistoryList history, BoardHistoryNode start, int[] snapshot, boolean noCapture) {
+      BoardData parent = start.getData();
+      if (!isSingleMoveCapture() || !parent.stones[stoneIndex(moveX, moveY)].isEmpty()) {
+        return Optional.empty();
+      }
+      BoardData move = BoardData.move(
+          parent.stones, new int[] {moveX, moveY}, moveColor, moveColor == Stone.WHITE,
+          parent.zobrist, parent.moveNumber + 1, null, parent.blackCaptures, parent.whiteCaptures,
+          0, 0);
+      int selfCaptured = move.applyMoveToPosition(noCapture);
+      if (history.violatesSuicideRule(selfCaptured) || BoardHistoryList.violatesKoRule(start, move)
+          || !matchesSnapshot(move.stones, snapshot)) {
+        return Optional.empty();
+      }
+      return Optional.of(new SingleMove(moveX, moveY, moveColor));
     }
 
     private void recordAddition(int x, int y, Stone color) {

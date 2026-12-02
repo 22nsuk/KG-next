@@ -11,6 +11,9 @@ import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardData;
 import featurecat.lizzie.rules.BoardHistoryList;
+import featurecat.lizzie.rules.BoardHistoryNode;
+import featurecat.lizzie.rules.RulesLayerTestHarness;
+import featurecat.lizzie.rules.SGFParser;
 import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.rules.Zobrist;
 import featurecat.lizzie.util.katago.tuning.KataGoCommandSpec;
@@ -43,6 +46,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class HumanSlAnalysisRunnerTest {
@@ -217,6 +221,46 @@ class HumanSlAnalysisRunnerTest {
           0.0001);
       assertEquals(BOARD_SIZE, request.getInt("boardXSize"));
       assertEquals(BOARD_SIZE, request.getInt("boardYSize"));
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"B,aa", "W,''"})
+  void coachReviewUsesEditedPlayerAtAnnotatedContinuation(String color, String point)
+      throws Exception {
+    try (var env = RulesLayerTestHarness.open()) {
+      Lizzie.config.analysisSpecificRules = "";
+      assertTrue(SGFParser.loadFromStringforedit(
+          "(;SZ[5];" + color + "[" + point + "];PL[" + color + "]C[note])"));
+      Board board = Lizzie.board;
+      BoardHistoryNode move = board.getHistory().getStart().next().orElseThrow();
+      board.moveToAnyPosition(move);
+      assertEquals(color.equals("W"), move.getData().blackToPlay);
+      Lizzie.leelaz.canAddPlayer = true;
+      board.changeNextTurn();
+      board.moveToAnyPosition(move.next().orElseThrow());
+      BoardHistoryNode selected = board.getHistory().getCurrentHistoryNode();
+      assertEquals("note", selected.getData().comment);
+      assertEquals(color.equals("B"), selected.getData().blackToPlay);
+
+      FakeProcess process = new FakeProcess(request -> new JSONObject()
+          .put("id", request.getString("id"))
+          .put("humanPolicy", new JSONObject().put("C3", 1.0))
+          .put("moveInfos", new JSONArray().put(
+              new JSONObject().put("move", "C3").put("order", 0).put("utility", 0.5))));
+      try (var runner = new HumanSlAnalysisRunner(fakeCommand, ignored -> process)) {
+        assertEquals("C3", runner.bestHumanMove(selected, "rank_3k", 10, 1, Duration.ofSeconds(5))
+            .orElseThrow());
+        assertEquals(color, process.sentRequests.get(1).getJSONArray("allowMoves")
+            .getJSONObject(0).getString("player"));
+        for (JSONObject sent : process.sentRequests) {
+          assertEquals(List.of(), sent.getJSONArray("moves").toList(), sent::toString);
+          assertEquals(color, sent.getString("initialPlayer"));
+          if (point.isEmpty()) assertFalse(sent.has("initialStones"));
+          else assertEquals(List.of(List.of(color, "A5")), sent.getJSONArray("initialStones").toList());
+          assertEquals(List.of(0), sent.getJSONArray("analyzeTurns").toList());
+        }
+      }
     }
   }
 

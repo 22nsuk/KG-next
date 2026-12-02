@@ -141,7 +141,7 @@ class BrowserFrameYikeQueryOriginTest {
     return window;
   }
 
-  private static CefFrame frame(boolean main, String url) {
+  static CefFrame frame(boolean main, String url) {
     return (CefFrame) Proxy.newProxyInstance(CefFrame.class.getClassLoader(),
         new Class<?>[] {CefFrame.class}, (proxy, method, args) -> switch (method.getName()) {
           case "isMain" -> main;
@@ -150,7 +150,7 @@ class BrowserFrameYikeQueryOriginTest {
         });
   }
 
-  private static void drainWorker() throws InterruptedException {
+  static void drainWorker() throws InterruptedException {
     CountDownLatch drained = new CountDownLatch(1);
     YikeQueryWorker.submit(drained::countDown);
     assertTrue(drained.await(5, TimeUnit.SECONDS), "Yike worker must finish before fixture restoration");

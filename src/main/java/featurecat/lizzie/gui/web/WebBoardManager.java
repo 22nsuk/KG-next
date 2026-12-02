@@ -2,6 +2,7 @@ package featurecat.lizzie.gui.web;
 
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.EngineFollowController;
+import featurecat.lizzie.analysis.EngineManager;
 import featurecat.lizzie.analysis.Leelaz;
 import featurecat.lizzie.gui.Menu;
 import featurecat.lizzie.rules.Board;
@@ -10,6 +11,7 @@ import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.rules.BoardHistoryNode;
 import featurecat.lizzie.rules.Stone;
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.net.BindException;
 import java.net.Inet4Address;
 import java.net.InetAddress;
@@ -87,7 +89,13 @@ public class WebBoardManager {
       this.boardWidth = Board.boardWidth;
       this.boardHeight = Board.boardHeight;
       this.sourceBoard = sourceBoard;
-      this.sourceHistory = sourceBoard == null ? null : sourceBoard.getHistory();
+      if (sourceBoard == null) {
+        // API callers may supply a detached branch with its own root rules.
+        this.sourceHistory = new BoardHistoryList(null);
+        this.sourceHistory.setHead(anchor);
+      } else {
+        this.sourceHistory = sourceBoard.getHistory();
+      }
       this.lastActivityMs = System.currentTimeMillis();
     }
   }
@@ -179,18 +187,14 @@ public class WebBoardManager {
         javax.swing.SwingUtilities.invokeLater(() -> Lizzie.frame.refresh());
       };
   private volatile TrialSession activeSession;
+  // Exit/expiry can finish between history publication and the desktop restore notification.
+  private WeakReference<BoardHistoryList> historyAwaitingTrialHandback = new WeakReference<>(null);
 
   private volatile EngineFollowController engineController;
   private volatile java.util.function.BooleanSupplier desktopPlayingProbe = () -> false;
-  private volatile java.util.function.Supplier<BoardHistoryNode> mainlineTailSupplier =
-      () -> {
-        if (Lizzie.board == null) return null;
-        BoardHistoryNode n = Lizzie.board.getHistory().getCurrentHistoryNode();
-        while (n != null && n.getData() != null && n.getData().dummy) {
-          n = n.previous().orElse(null);
-        }
-        return n;
-      };
+  // The acknowledgement belongs to the selected node. GTP replay omits dummy moves itself.
+  private volatile Supplier<BoardHistoryNode> desktopCursor =
+      () -> Lizzie.board == null ? null : Lizzie.board.getHistory().getCurrentHistoryNode();
 
   public void setEngineFollowController(EngineFollowController c) {
     this.engineController = c;
@@ -201,7 +205,7 @@ public class WebBoardManager {
   }
 
   public void setMainlineTailSupplier(java.util.function.Supplier<BoardHistoryNode> s) {
-    if (s != null) this.mainlineTailSupplier = s;
+    if (s != null) this.desktopCursor = s;
   }
 
   public boolean start() {
@@ -389,7 +393,7 @@ public class WebBoardManager {
       transitionTrial(
           session -> currentConnection(source, connection)
               && authorizedCommand(session, source, connection, message)
-              && ("exit_trial".equals(type) || validTrialBoard(session)),
+              && ("exit_trial".equals(type) || validTrialPosition(session)),
           session -> handleTrialCommand(session, message));
       return;
     }
@@ -592,24 +596,11 @@ public class WebBoardManager {
       synchronized (board) {
         BoardHistoryList history = board.getHistory();
         synchronized (history) {
-          if (belongsToHistory(history, anchor)) source = board;
+          if (anchor.isAttachedTo(history.getStart())) source = board;
         }
       }
     }
     return enterTrialWithResult(clientId, anchor, source, null, null);
-  }
-
-  private static boolean belongsToHistory(BoardHistoryList history, BoardHistoryNode anchor) {
-    BoardHistoryNode root = anchor;
-    while (true) {
-      Optional<BoardHistoryNode> previous = root.previous();
-      // addOrGoto(changeMove=true) clears the displaced node's parent to null, not Optional.empty.
-      if (previous == null) return false;
-      if (previous.isEmpty()) return root == history.getStart();
-      BoardHistoryNode parent = previous.orElseThrow();
-      if (!parent.variations.contains(root)) return false;
-      root = parent;
-    }
   }
 
   TrialEnterResult enterTrialWithResult(
@@ -633,7 +624,7 @@ public class WebBoardManager {
     if (capturedEngine == null) {
       return TrialEnterResult.ENGINE_BUSY;
     }
-    Leelaz.EngineModeReservation reservation = capturedEngine.beginEngineModeReservation();
+    Leelaz.EngineModeReservation reservation = capturedEngine.beginWebTrialReservation();
     if (reservation == null) {
       return TrialEnterResult.ENGINE_BUSY;
     }
@@ -656,7 +647,8 @@ public class WebBoardManager {
               || (capturedBoard != null
                   && (Lizzie.board != capturedBoard
                       || capturedBoard.getHistory() != session.sourceHistory
-                      || !belongsToHistory(session.sourceHistory, anchor)
+                      || (!EngineManager.isEmpty && capturedBoard.isEngineAlignmentPending())
+                      || !anchor.isAttachedTo(session.sourceHistory.getStart())
                       || (capturedServer != null
                           && session.sourceHistory.getCurrentHistoryNode() != anchor)))) {
             return TrialEnterResult.ENGINE_BUSY;
@@ -664,7 +656,7 @@ public class WebBoardManager {
           // Reserve variations[0] for the real mainline. ReadBoard replaces this terminal dummy
           // when that line advances; trial moves remain variations[1+] after trial exit and save.
           if (anchor.variations.isEmpty()) {
-            BoardHistoryNode dummy = new BoardHistoryNode(mainlinePlaceholder(anchor.getData()));
+            BoardHistoryNode dummy = new BoardHistoryNode(anchor.getData().mainlinePlaceholder());
             anchor.variations.add(dummy);
             anchor.setPreviousForChild(dummy);
             session.mainlineDummy = dummy;
@@ -690,20 +682,6 @@ public class WebBoardManager {
     }
   }
 
-  private static BoardData mainlinePlaceholder(BoardData anchor) {
-    // Clearing a cloned MOVE's coordinates violates BoardData's MOVE invariant and makes every
-    // later SGF snapshot fail. A dummy is an explicit PASS with no coordinates; it neither plays
-    // a move nor changes the anchor's turn/number, and does not inherit its comment or analysis.
-    BoardData dummy = BoardData.pass(
-        anchor.stones.clone(), anchor.blackToPlay ? Stone.WHITE : Stone.BLACK, anchor.blackToPlay,
-        anchor.zobrist.clone(), anchor.moveNumber,
-        anchor.moveNumberList == null ? null : anchor.moveNumberList.clone(),
-        anchor.blackCaptures, anchor.whiteCaptures, 0, 0);
-    dummy.moveMNNumber = anchor.moveMNNumber;
-    dummy.dummy = true;
-    return dummy;
-  }
-
   private static boolean sameTrialOwner(
       TrialSession session, String clientId, WebBoardServer server, WebSocket connection) {
     return session.ownerClientId.equals(clientId) && session.ownerServer == server
@@ -723,8 +701,48 @@ public class WebBoardManager {
     transitionTrial(session -> true, this::endTrial);
   }
 
+  /** A live record can resize the board or remove the trial path within the same history. */
+  public void retireInvalidTrial(Board board) {
+    if (activeSession != null) {
+      transitionTrial(s -> s.sourceBoard == board && !validTrialPosition(s), this::endTrial);
+    }
+  }
+
+  // Read child links under the trial's board/history locks, including for queued commands.
+  private static boolean hasAttachedTrialPath(TrialSession s) {
+    return s.sourceBoard == null || (s.displayNode.isAttachedTo(s.anchorNode)
+        && s.anchorNode.isAttachedTo(s.sourceHistory.getStart()));
+  }
+
+  /** Called under the source history monitor when copying a game that will outlive this trial. */
+  public BoardHistoryNode unusedTrialPlaceholder(BoardHistoryList history) {
+    TrialSession s = activeSession;
+    if (s == null || s.sourceHistory != history || s.mainlineDummy == null) return null;
+    BoardHistoryNode dummy = s.mainlineDummy;
+    return s.anchorNode.variations.size() == 1 && s.anchorNode.variations.get(0) == dummy
+        && dummy.isEndDummay() && history.getCurrentHistoryNode() != dummy ? dummy : null;
+  }
+
+  /** Release the old display and order the desktop restore after any in-flight trial commands. */
+  public boolean deferRestoreUntilTrialExit(BoardHistoryList history, Runnable restoreOnEdt) {
+    synchronized (trialTransitionLock) {
+      transitionTrial(
+          session -> session.sourceBoard != null && !validTrialBoard(session),
+          this::endTrial);
+      boolean replaced = history != null && historyAwaitingTrialHandback.get() == history;
+      historyAwaitingTrialHandback.clear();
+      EngineFollowController controller = engineController;
+      if (activeSession == null && controller != null
+          && (replaced || controller.isTrialActive())) {
+        controller.afterPendingCommands(() -> javax.swing.SwingUtilities.invokeLater(restoreOnEdt));
+        return true;
+      }
+      return false;
+    }
+  }
+
   private enum TrialChange {
-    NONE, ACTIVITY, DISPLAY, EXIT
+    NONE, ACTIVITY, DISPLAY, EXIT, REPLACED
   }
 
   private void transitionTrial(
@@ -736,13 +754,13 @@ public class WebBoardManager {
           () -> activeSession == session && authorized.test(session)
               ? update.apply(session) : TrialChange.NONE);
       // Keep callbacks in transition order, but never let them retain Board/history or manager.
-      if (change == TrialChange.EXIT) {
+      if (change == TrialChange.EXIT || change == TrialChange.REPLACED) {
         cancelIdleTimer(session);
         applyOverrideAndRefresh(null);
         EngineFollowController controller = engineController;
         if (controller != null) {
-          BoardHistoryNode tail = mainlineTailSupplier.get();
-          if (tail != null) controller.onTrialExit(tail);
+          // On history restore, the desktop coordinator owns the final rules, position and ponder.
+          controller.onTrialExit(change == TrialChange.REPLACED ? null : desktopCursor.get());
         }
         publishTrialState();
       } else {
@@ -781,6 +799,13 @@ public class WebBoardManager {
   private TrialChange endTrial(TrialSession session) {
     cleanupMainlineDummy(session);
     activeSession = null;
+    // Exit or idle expiry may win after a replacement or resize, before its GUI notification.
+    Board board = session.sourceBoard;
+    if (board != null && board == Lizzie.board && board.isEngineAlignmentPending()
+        && !validTrialBoard(session)) {
+      historyAwaitingTrialHandback = new WeakReference<>(board.getHistory());
+      return TrialChange.REPLACED;
+    }
     return TrialChange.EXIT;
   }
 
@@ -815,8 +840,7 @@ public class WebBoardManager {
   }
 
   public void applyTrialMove(String clientId, int x, int y) {
-    transitionTrial(session -> session.ownerClientId.equals(clientId),
-        session -> applyTrialMove(session, x, y));
+    editTrial(clientId, session -> applyTrialMove(session, x, y));
   }
 
   private TrialChange applyTrialMove(TrialSession session, int x, int y) {
@@ -825,7 +849,11 @@ public class WebBoardManager {
   }
 
   private static boolean validTrialCoordinates(TrialSession s, int x, int y) {
-    return x >= 0 && y >= 0 && x < s.boardWidth && y < s.boardHeight && validTrialBoard(s);
+    return x >= 0 && y >= 0 && x < s.boardWidth && y < s.boardHeight;
+  }
+
+  private static boolean validTrialPosition(TrialSession session) {
+    return validTrialBoard(session) && hasAttachedTrialPath(session);
   }
 
   private static boolean validTrialBoard(TrialSession s) {
@@ -841,8 +869,12 @@ public class WebBoardManager {
   }
 
   public void trialNavigate(String clientId, String direction) {
-    transitionTrial(session -> session.ownerClientId.equals(clientId),
+    editTrial(clientId,
         session -> trialNavigate(session, direction));
+  }
+
+  private void editTrial(String clientId, Function<TrialSession, TrialChange> update) {
+    transitionTrial(session -> session.ownerClientId.equals(clientId) && validTrialPosition(session), update);
   }
 
   private TrialChange trialNavigate(TrialSession s, String direction) {
@@ -869,7 +901,7 @@ public class WebBoardManager {
   }
 
   public void trialNavigateForward(String clientId, int childIndex) {
-    transitionTrial(session -> session.ownerClientId.equals(clientId),
+    editTrial(clientId,
         session -> trialNavigateForward(session, childIndex));
   }
 
@@ -882,7 +914,7 @@ public class WebBoardManager {
   }
 
   public void trialReset(String clientId) {
-    transitionTrial(session -> session.ownerClientId.equals(clientId), WebBoardManager::trialReset);
+    editTrial(clientId, WebBoardManager::trialReset);
   }
 
   private static TrialChange trialReset(TrialSession s) {
@@ -916,64 +948,36 @@ public class WebBoardManager {
 
     Stone color = parentData.blackToPlay ? Stone.BLACK : Stone.WHITE;
 
-    // 用 BoardData.move(...) 工厂构造，保证 nodeKind=MOVE、moveNumberList、zobrist 等渲染必须字段齐全
-    Stone[] newStones = parentData.stones.clone();
-    newStones[idx] = color;
-    featurecat.lizzie.rules.Zobrist newZobrist =
-        parentData.zobrist == null ? null : parentData.zobrist.clone();
-    if (newZobrist != null) newZobrist.toggleStone(x, y, color);
-
-    // 提子：移除四邻方向上对方的死子链（与 Board.place 主流程一致）
-    int capturedStones = 0;
-    Stone opp = color.opposite();
-    capturedStones += Board.removeDeadChain(x + 1, y, opp, newStones, newZobrist);
-    capturedStones += Board.removeDeadChain(x, y + 1, opp, newStones, newZobrist);
-    capturedStones += Board.removeDeadChain(x - 1, y, opp, newStones, newZobrist);
-    capturedStones += Board.removeDeadChain(x, y - 1, opp, newStones, newZobrist);
-    // 自杀手禁手：上面提子后，如果新落子链自身仍无气，拒绝该落子
-    int suicidalStones = Board.removeDeadChain(x, y, color, newStones, newZobrist);
-    boolean canSuicidal = Lizzie.leelaz != null && Lizzie.leelaz.canSuicidal;
-    if (suicidalStones > 0 && (!canSuicidal || suicidalStones == 1)) return false;
-
     int newMoveNumber = parentData.moveNumber + 1;
-    int[] newMoveNumberList =
-        parentData.moveNumberList == null ? null : parentData.moveNumberList.clone();
-    if (newMoveNumberList != null) {
-      newMoveNumberList[idx] = newMoveNumber;
-      // 提子位置上的旧编号要清掉
-      for (int i = 0; i < newStones.length; i++) {
-        if (newStones[i] == Stone.EMPTY) newMoveNumberList[i] = 0;
-      }
-    }
-
-    int newBlackCaptures = parentData.blackCaptures + (color.isBlack() ? capturedStones : 0);
-    int newWhiteCaptures = parentData.whiteCaptures + (color.isWhite() ? capturedStones : 0);
-
     BoardData newData =
         BoardData.move(
-            newStones,
+            parentData.stones,
             new int[] {x, y},
             color,
             !parentData.blackToPlay,
-            newZobrist,
+            parentData.zobrist,
             newMoveNumber,
-            newMoveNumberList,
-            newBlackCaptures,
-            newWhiteCaptures,
+            parentData.moveNumberList,
+            parentData.blackCaptures,
+            parentData.whiteCaptures,
             0,
             0);
+    parent.initializePlayedMoveNumber(newData, !parent.variations.isEmpty());
+    int suicidalStones = newData.applyMoveToPosition(false);
+    if (s.sourceHistory.violatesSuicideRule(suicidalStones)) return false;
+    if (newData.moveNumberList != null) {
+      for (int i = 0; i < newData.stones.length; i++) {
+        if (newData.stones[i] == Stone.EMPTY) newData.moveNumberList[i] = 0;
+      }
+    }
     // 试下分支没有引擎分析（默认 bestMoves 即空、playouts=0）
 
     if (BoardHistoryList.violatesKoRule(parent, newData)) return false;
 
-    // 复用同位置子节点（跳过 dummy 占位）
-    for (BoardHistoryNode existing : parent.variations) {
-      BoardData ed = existing.getData();
-      if (ed.dummy || !ed.isMoveNode() || ed.lastMoveColor != color) continue;
-      if (ed.lastMove.isPresent() && ed.lastMove.get()[0] == x && ed.lastMove.get()[1] == y) {
-        s.displayNode = existing;
-        return true;
-      }
+    Optional<BoardHistoryNode> existing = parent.findDirectChildByMoveIdentity(newData);
+    if (existing.isPresent()) {
+      s.displayNode = existing.get();
+      return true;
     }
 
     BoardHistoryNode child = new BoardHistoryNode(newData);

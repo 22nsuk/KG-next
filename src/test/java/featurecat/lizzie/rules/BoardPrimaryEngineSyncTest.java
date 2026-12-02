@@ -2,6 +2,7 @@ package featurecat.lizzie.rules;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import featurecat.lizzie.Config;
@@ -18,6 +19,7 @@ import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import javax.swing.SwingUtilities;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -270,6 +272,67 @@ class BoardPrimaryEngineSyncTest {
     }
   }
 
+  @ParameterizedTest
+  @CsvSource({"19, 19, 9, 9", "9, 13, 13, 9"})
+  void mergedOnlineRecordPublishesGeometryBeforeEngineRestore(
+      int oldWidth, int oldHeight, int width, int height) throws Exception {
+    try (TestHarness harness = TestHarness.open()) {
+      Board board = Lizzie.board;
+      BoardHistoryList displayed =
+          SGFParser.parseSgf("(;SZ[%d:%d];B[ii])".formatted(oldWidth, oldHeight), true);
+      displayed.setHead(displayed.getMainEnd());
+      board.setHistory(displayed);
+      BoardHistoryList incoming =
+          SGFParser.parseOnlineSgf("(;SZ[%d:%d];B[ii])".formatted(width, height), true, null, null)
+              .history();
+
+      Leelaz engine = new Leelaz("");
+      engine.useRemoteCompute = true;
+      engine.isLoaded = true;
+      engine.width = oldWidth;
+      engine.height = oldHeight;
+      setStarted(engine, true);
+      ExactSnapshotRestoreProtocolFixture.Transport transport = recordingTransport(engine);
+      Lizzie.leelaz = engine;
+
+      assertEquals(0, board.syncOnlineHistory(incoming, current -> null));
+      SwingUtilities.invokeAndWait(() -> {});
+
+      assertSame(displayed, board.getHistory());
+      assertEquals(width, Board.boardWidth);
+      assertEquals(height, Board.boardHeight);
+      assertEquals(width, displayed.getStart().getData().zobrist.width());
+      assertEquals(height, displayed.getStart().getData().zobrist.height());
+      assertEquals(width * height, board.getData().stones.length);
+      assertEquals(width * height, board.getData().moveNumberList.length);
+      assertEquals(Stone.BLACK, board.getData().stones[Board.getIndex(8, 8)]);
+      assertEquals(1, board.getData().moveNumberList[Board.getIndex(8, 8)]);
+      Zobrist liveHash = new Zobrist();
+      liveHash.toggleStone(8, 8, Stone.BLACK);
+      assertEquals(board.getData().zobrist, liveHash);
+      assertTrue(board.isForceRefresh());
+      assertTrue(board.isForceRefresh2());
+      assertTrue(LizzieFrame.forceRecreate);
+
+      assertTrue(board.isEngineAlignmentPending());
+      assertTrue(((SilentFrame) Lizzie.frame).restoreRequested);
+      Board.FrozenPrimaryPosition frozen =
+          board.freezeCurrentPositionForPrimaryEngineExactRestore().orElseThrow();
+      assertTrue(frozen.execute());
+      assertTrue(frozen.completeEngineAlignment());
+      assertFalse(board.isEngineAlignmentPending());
+      assertEquals(width, engine.width);
+      assertEquals(height, engine.height);
+      String resize = width == height
+          ? "boardsize " + width : "rectangular_boardsize " + width + " " + height;
+      assertEquals(
+          List.of(resize, "play B J" + (height - 8)),
+          transport.commands().stream()
+              .filter(command -> command.contains("boardsize ") || command.startsWith("play "))
+              .toList());
+    }
+  }
+
   @Test
   void updateIsBestToleratesCurveOnlyPreviousNodeWithoutBestMoves() throws Exception {
     try (TestHarness harness = TestHarness.open()) {
@@ -365,29 +428,50 @@ class BoardPrimaryEngineSyncTest {
         BoardHistoryList history = SGFParser.parseSgf(sgf, true);
         while (history.next().isPresent()) {}
         Lizzie.board.setHistory(history);
-        Leelaz engine = new Leelaz("");
-        engine.useJavaSSH = true;
-        engine.isLoaded = true;
-        setStarted(engine, true);
-        ExactSnapshotRestoreProtocolFixture.Transport transport =
-            ExactSnapshotRestoreProtocolFixture.install(engine,
-                command -> ExactSnapshotRestoreProtocolFixture.Response.success());
-        java.lang.reflect.Method advertise = Leelaz.class.getDeclaredMethod(
-            "advertiseCommandsForTest", List.class);
-        advertise.setAccessible(true);
-        advertise.invoke(engine, List.of("set_free_handicap"));
-        Lizzie.leelaz = engine;
-        Board.FrozenPrimaryPosition frozen =
-            Lizzie.board.freezeCurrentPositionForPrimaryEngineExactRestore().orElseThrow();
-        assertTrue(frozen.execute());
-        assertTrue(frozen.matchesCurrentBoardAndPrimary());
-        assertEquals(List.of("play W B2"), transport.commands().stream()
-            .filter(command -> command.startsWith("play ")).toList());
-        assertEquals(1, transport.commands().stream()
-            .filter(command -> command.startsWith("set_free_handicap ")).count());
-        assertFalse(transport.commands().stream().anyMatch(command -> command.startsWith("loadsgf ")));
+        assertHandicapAndWhiteTailRestored();
       }
     }
+  }
+
+  @Test
+  void editedHandicapRestoresThroughHandicapOnlyTransportBeforeSaving() throws Exception {
+    BoardHistoryList edited;
+    try (var fixture = RulesLayerTestHarness.open(3)) {
+      assertTrue(SGFParser.loadFromStringforedit("(;SZ[3]HA[2]PL[W]AB[aa][cc]AW[ac];W[bb])"));
+      Board board = fixture.board();
+      board.moveToAnyPosition(board.getHistory().getEnd());
+      board.editMove(new int[] {0, 2}, false, true);
+      edited = board.getHistory();
+      assertEquals(Stone.EMPTY, edited.getStart().getData().stones[Board.getIndex(0, 2)]);
+    }
+    try (TestHarness harness = TestHarness.open()) {
+      Lizzie.board.setHistory(edited);
+      assertHandicapAndWhiteTailRestored();
+    }
+  }
+
+  private static void assertHandicapAndWhiteTailRestored() throws Exception {
+    Leelaz engine = new Leelaz("");
+    engine.useJavaSSH = true;
+    engine.isLoaded = true;
+    setStarted(engine, true);
+    ExactSnapshotRestoreProtocolFixture.Transport transport =
+        ExactSnapshotRestoreProtocolFixture.install(engine,
+            command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+    java.lang.reflect.Method advertise = Leelaz.class.getDeclaredMethod(
+        "advertiseCommandsForTest", List.class);
+    advertise.setAccessible(true);
+    advertise.invoke(engine, List.of("set_free_handicap"));
+    Lizzie.leelaz = engine;
+    Board.FrozenPrimaryPosition frozen =
+        Lizzie.board.freezeCurrentPositionForPrimaryEngineExactRestore().orElseThrow();
+    assertTrue(frozen.execute());
+    assertTrue(frozen.matchesCurrentBoardAndPrimary());
+    assertEquals(List.of("play W B2"), transport.commands().stream()
+        .filter(command -> command.startsWith("play ")).toList());
+    assertEquals(1, transport.commands().stream()
+        .filter(command -> command.startsWith("set_free_handicap ")).count());
+    assertFalse(transport.commands().stream().anyMatch(command -> command.startsWith("loadsgf ")));
   }
 
   @Test
@@ -488,6 +572,8 @@ class BoardPrimaryEngineSyncTest {
 
 
   private static final class SilentFrame extends LizzieFrame {
+    private boolean restoreRequested;
+
     private SilentFrame() {
       super();
     }
@@ -497,6 +583,11 @@ class BoardPrimaryEngineSyncTest {
 
     @Override
     public void redrawBoardrendererBackground() {}
+
+    @Override
+    public void synchronizeRestoredGame(Board.PonderResume owner) {
+      restoreRequested = true;
+    }
   }
 
   private static final class SilentGtpConsole extends GtpConsolePane {
@@ -527,6 +618,7 @@ class BoardPrimaryEngineSyncTest {
     private final GtpConsolePane previousGtpConsole;
     private final Leelaz previousLeelaz;
     private final boolean previousEngineEmpty;
+    private final boolean previousForceRecreate;
     private final int previousBoardWidth;
     private final int previousBoardHeight;
 
@@ -537,6 +629,7 @@ class BoardPrimaryEngineSyncTest {
       previousGtpConsole = Lizzie.gtpConsole;
       previousLeelaz = Lizzie.leelaz;
       previousEngineEmpty = EngineManager.isEmpty;
+      previousForceRecreate = LizzieFrame.forceRecreate;
       previousBoardWidth = Board.boardWidth;
       previousBoardHeight = Board.boardHeight;
     }
@@ -553,6 +646,7 @@ class BoardPrimaryEngineSyncTest {
       Lizzie.frame = allocate(SilentFrame.class);
       Lizzie.gtpConsole = allocate(SilentGtpConsole.class);
       Lizzie.leelaz = null;
+      LizzieFrame.forceRecreate = false;
       EngineManager.isEmpty = false;
       return harness;
     }
@@ -568,6 +662,7 @@ class BoardPrimaryEngineSyncTest {
       Lizzie.gtpConsole = previousGtpConsole;
       Lizzie.leelaz = previousLeelaz;
       EngineManager.isEmpty = previousEngineEmpty;
+      LizzieFrame.forceRecreate = previousForceRecreate;
     }
   }
 

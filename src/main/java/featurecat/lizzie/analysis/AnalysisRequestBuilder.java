@@ -4,6 +4,7 @@ import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardHistoryNode;
 import java.util.ArrayList;
+import java.util.List;
 import org.json.JSONObject;
 
 public class AnalysisRequestBuilder {
@@ -15,36 +16,46 @@ public class AnalysisRequestBuilder {
       boolean includePVVisits,
       boolean includeOwnership,
       boolean includeMovesOwnership) {
+    BoardHistoryNode snapshotAnchor = AnalysisEngine.jsonAnalysisAnchor(analyzeNode);
+    if (AnalysisEngine.isUnplayableAnchor(snapshotAnchor)) {
+      throw new IllegalArgumentException(ExactSnapshotEngineRestore.ZERO_LIBERTY_POSITION_DETAIL);
+    }
     JSONObject request = new JSONObject();
     request.put("id", id);
     request.put("maxVisits", maxVisits);
     request.put("includePVVisits", includePVVisits);
     request.put("includeOwnership", includeOwnership);
     request.put("includeMovesOwnership", includeMovesOwnership);
-    BoardHistoryNode snapshotAnchor = AnalysisEngine.findSnapshotAnchor(analyzeNode);
+    addRules(request);
+    var scoring = SnapshotScoring.at(snapshotAnchor, Lizzie.board.getHistory().getGameInfo().getHandicap());
+    var conflict = scoring.afterReplay(snapshotAnchor, analyzeNode).requestConflict(request.get("rules"));
+    if (conflict != null) throw new IllegalArgumentException(conflict.detail);
+    request.put("komi", Lizzie.board.getHistory().getGameInfo().getKomi());
+    request.put("boardXSize", Board.boardWidth);
+    request.put("boardYSize", Board.boardHeight);
+    addAnalysisPosition(request, analyzeNode, snapshotAnchor);
+    return request;
+  }
+
+  static void addAnalysisPosition(
+      JSONObject request, BoardHistoryNode analyzeNode, BoardHistoryNode snapshotAnchor) {
     BoardHistoryNode initialStateAnchor = AnalysisEngine.resolveInitialStateAnchor(snapshotAnchor);
     ArrayList<String[]> initialStoneList = AnalysisEngine.collectInitialStones(initialStateAnchor);
     if (!initialStoneList.isEmpty()) {
       request.put("initialStones", initialStoneList);
     }
+    ArrayList<String[]> moveList =
+        AnalysisEngine.collectHistoryActions(analyzeNode, snapshotAnchor);
     String initialPlayer = AnalysisEngine.collectInitialPlayer(initialStateAnchor);
+    if (moveList.isEmpty() && (initialPlayer != null || !analyzeNode.getData().blackToPlay)) {
+      initialPlayer = analyzeNode.getData().blackToPlay ? "B" : "W";
+    }
     if (initialPlayer != null) {
       request.put("initialPlayer", initialPlayer);
     }
-    addRules(request);
-    request.put("komi", Lizzie.board.getHistory().getGameInfo().getKomi());
-    request.put("boardXSize", Board.boardWidth);
-    request.put("boardYSize", Board.boardHeight);
-    ArrayList<String[]> moveList =
-        AnalysisEngine.collectHistoryActions(analyzeNode, snapshotAnchor);
-    ArrayList<Integer> moveTurns = new ArrayList<Integer>();
-    moveTurns.add(moveList.size());
     request.put("moves", moveList);
-    request.put("analyzeTurns", moveTurns);
-    JSONObject overrideSettings = new JSONObject();
-    overrideSettings.put("reportAnalysisWinratesAs", "SIDETOMOVE");
-    request.put("overrideSettings", overrideSettings);
-    return request;
+    request.put("analyzeTurns", List.of(moveList.size()));
+    request.put("overrideSettings", new JSONObject().put("reportAnalysisWinratesAs", "SIDETOMOVE"));
   }
 
   static void addRules(JSONObject request) {

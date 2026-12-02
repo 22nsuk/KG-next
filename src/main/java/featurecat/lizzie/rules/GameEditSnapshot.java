@@ -49,7 +49,9 @@ public final class GameEditSnapshot {
       }
     }
     nodes = new NodeState[structure.size()];
-    for (int i = 0; i < structure.size(); i++) nodes[i] = NodeState.capture(structure.get(i));
+    for (int i = 0; i < structure.size(); i++) {
+      nodes[i] = NodeState.capture(structure.get(i), i == 0);
+    }
   }
 
   public static GameEditSnapshot capture(Board board) {
@@ -92,11 +94,6 @@ public final class GameEditSnapshot {
     return !requireContextRevision || board.getContextRevision() == revision;
   }
 
-  private static boolean isAnalysisProperty(String key) {
-    return "KGP".equals(key) || "LZ".equals(key) || "LZ2".equals(key)
-        || "LZOP".equals(key) || "LZOP2".equals(key);
-  }
-
   private static void requireEventThread() {
     if (!SwingUtilities.isEventDispatchThread()) {
       throw new IllegalStateException("Game edit snapshots belong to the event thread");
@@ -128,13 +125,34 @@ public final class GameEditSnapshot {
 
   private record ExtraStone(int x, int y, boolean black) {}
 
+  /** The KGRP fields that are not covered by the ordinary node comparison. */
+  private record RootPositionState(int blackCaptures, int whiteCaptures, int[] stoneNumbers) {
+    static RootPositionState capture(BoardData data) {
+      int[] numbers = SgfRootPosition.stoneNumbersForSave(data);
+      return new RootPositionState(
+          data.blackCaptures, data.whiteCaptures, numbers == null ? null : numbers.clone());
+    }
+
+    boolean matches(BoardData data) {
+      if (blackCaptures != data.blackCaptures || whiteCaptures != data.whiteCaptures) return false;
+      int[] numbers = SgfRootPosition.stoneNumbersForSave(data);
+      if (data.stones == null || (stoneNumbers == null && numbers == null)) return true;
+      for (int i = 0; i < data.stones.length; i++) {
+        Stone stone = data.stones[i];
+        if (SgfRootPosition.savedStoneNumber(stoneNumbers, i, stone)
+            != SgfRootPosition.savedStoneNumber(numbers, i, stone)) return false;
+      }
+      return true;
+    }
+  }
+
   private record NodeState(
       BoardHistoryNode node, List<BoardHistoryNode> children,
       BoardNodeKind kind, Stone[] stones, int[] move,
-      Stone color, boolean blackToPlay, boolean dummy, int moveNumber, int moveMNNumber,
+      Stone color, boolean blackToPlay, boolean dummy, boolean playedWithoutCaptures, int moveNumber, int moveMNNumber,
       String comment, Map<String, List<String>> properties, long analysisEditRevision,
-      boolean removedStone, List<ExtraStone> extraStones) {
-    static NodeState capture(NodeStructure structure) {
+      boolean removedStone, List<ExtraStone> extraStones, RootPositionState rootPosition) {
+    static NodeState capture(NodeStructure structure, boolean root) {
       BoardHistoryNode node = structure.node();
       BoardData data = node.getData();
       List<ExtraStone> extra = new ArrayList<>();
@@ -151,9 +169,11 @@ public final class GameEditSnapshot {
         int[] move = currentMove == null || currentMove.length == 0 ? null : currentMove.clone();
         Stone[] stones = data.stones == null ? null : data.stones.clone();
         return new NodeState(node, structure.children(), data.getNodeKind(), stones, move,
-            data.lastMoveColor, data.blackToPlay, data.dummy, data.moveNumber, data.moveMNNumber,
+            data.lastMoveColor, data.blackToPlay, data.dummy, data.playedWithoutCaptures,
+            data.moveNumber, data.moveMNNumber,
             data.authoredComment(), properties, data.analysisEditRevision(),
-            node.hasRemovedStone(), List.copyOf(extra));
+            node.hasRemovedStone(), List.copyOf(extra),
+            root && data.isSnapshotNode() ? RootPositionState.capture(data) : null);
       }
     }
 
@@ -162,7 +182,7 @@ public final class GameEditSnapshot {
       for (Map.Entry<String, List<String>> entry : current.entrySet()) {
         // Normal engine adoption removes imported KGP; these properties describe analysis.
         // Filter before copying their values, and share the empty map for unannotated nodes.
-        if (isAnalysisProperty(entry.getKey())) continue;
+        if (SGFParser.isAnalysisTag(entry.getKey())) continue;
         if (captured == null) captured = new LinkedHashMap<>();
         List<String> values = entry.getValue();
         captured.put(entry.getKey(), values == null ? null : List.copyOf(values));
@@ -187,11 +207,13 @@ public final class GameEditSnapshot {
       synchronized (data) {
         return kind == data.getNodeKind() && color == data.lastMoveColor
             && blackToPlay == data.blackToPlay && dummy == data.dummy
+            && playedWithoutCaptures == data.playedWithoutCaptures
             && moveNumber == data.moveNumber && moveMNNumber == data.moveMNNumber
             && Objects.equals(comment, data.authoredComment())
             && analysisEditRevision == data.analysisEditRevision()
             && removedStone == node.hasRemovedStone()
             && Arrays.equals(stones, data.stones) && matchesMove(data)
+            && (rootPosition == null || rootPosition.matches(data))
             && matchesProperties(data.getProperties());
       }
     }
@@ -205,7 +227,7 @@ public final class GameEditSnapshot {
       if (current.isEmpty()) return properties.isEmpty();
       int count = 0;
       for (Map.Entry<String, List<String>> entry : current.entrySet()) {
-        if (isAnalysisProperty(entry.getKey())) continue;
+        if (SGFParser.isAnalysisTag(entry.getKey())) continue;
         if (!properties.containsKey(entry.getKey())
             || !Objects.equals(properties.get(entry.getKey()), entry.getValue())) return false;
         count++;

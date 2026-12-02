@@ -2,9 +2,14 @@ package featurecat.lizzie.rules;
 
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.Leelaz;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -24,7 +29,7 @@ public class BoardHistoryNode {
   public ArrayList<ExtraStones> extraStones;
   private boolean hasRemovedStone = false;
 
-  private BoardData data;
+  private volatile BoardData data;
 
   // Save the children for restore to branch
   private int fromBackChildren;
@@ -46,6 +51,12 @@ public class BoardHistoryNode {
 
   static boolean suppressGlobalMoveSideEffects() {
     return DETACHED_BRANCH_NUMBERING.get() != null;
+  }
+
+  static boolean startsBranchNumberingAtOne() {
+    Boolean detachedBranchNumbering = DETACHED_BRANCH_NUMBERING.get();
+    return detachedBranchNumbering != null
+        ? detachedBranchNumbering : Lizzie.config != null && Lizzie.config.newMoveNumberInBranch;
   }
 
   /** Initializes a new list node */
@@ -97,19 +108,39 @@ public class BoardHistoryNode {
     extraStones.add(stone);
   }
 
-  public synchronized void undoExtraStones() {
-    if (extraStones == null || Lizzie.board.isLoadingFile) return;
-    for (ExtraStones stone : extraStones) {
-      Lizzie.leelaz.undo(true, Lizzie.board.getHistory().getPrevious().get().blackToPlay);
-    }
+  void clearAnalysisAfterSetupEdit() {
+    data.setAuthoredComment(data.authoredComment());
+    data.clearAnalysisPayloadState();
+    nodeInfo = new NodeInfo();
+    nodeInfoMain = new NodeInfo();
+    nodeInfo2 = new NodeInfo();
+    nodeInfoMain2 = new NodeInfo();
+    analyzed = false;
+    diffAnalyzed = false;
+    isBest = false;
   }
 
-  public void placeExtraStones() {
-    if (extraStones == null || Lizzie.board.isLoadingFile) return;
-    for (ExtraStones stone : extraStones) {
-      Lizzie.leelaz.playMove(
-          stone.isBlack ? Stone.BLACK : Stone.WHITE,
-          Board.convertCoordinatesToName(stone.x, stone.y));
+  /** Keep SGF declarations and legacy engine navigation metadata aligned with this snapshot. */
+  void updateSetupMetadata(BoardData parent, BitSet points) {
+    // A snapshot's last move is an observation about a stone, not an action to replay.
+    data.lastMove = data.lastMoveOnBoard(data.zobrist.width(), data.zobrist.height());
+    if (data.lastMove.isEmpty()) data.lastMoveColor = Stone.EMPTY;
+    var props = data.getProperties();
+    props.remove("AB");
+    props.remove("AW");
+    props.remove("AE");
+    props.putAll(SnapshotSetup.properties(data, points, data.zobrist.width(), data.zobrist.height()));
+    props.put("PL", List.of(data.blackToPlay ? "B" : "W"));
+
+    extraStones = null;
+    hasRemovedStone = false;
+    int height = data.zobrist.height();
+    for (int i = points.nextSetBit(0); i >= 0; i = points.nextSetBit(i + 1)) {
+      Stone inherited = parent == null ? Stone.EMPTY : parent.stones[i];
+      Stone stone = data.stones[i];
+      if (stone == inherited) continue;
+      if (!inherited.isEmpty()) hasRemovedStone = true;
+      if (!stone.isEmpty()) addExtraStones(i / height, i % height, stone.isBlack());
     }
   }
 
@@ -150,16 +181,37 @@ public class BoardHistoryNode {
     child.previous = Optional.of(this);
   }
 
-  public BoardHistoryNode addAtLast(BoardData data) {
-    if (!this.previous.isPresent()) {
-      data.moveMNNumber = 1;
+  private void initializeRootChildNumber(BoardData child, boolean restartNumbering) {
+    if (previous.isPresent()) return;
+    if (data.moveNumber == 0 && !child.isSnapshotNode()) {
+      child.moveMNNumber = 1;
+    } else if (!restartNumbering && child.moveMNNumber == -1) {
+      // An observed midgame root has no preceding action nodes to supply a display number.
+      child.moveMNNumber = child.moveNumber;
     }
-    if (Lizzie.config.newMoveNumberInBranch && !variations.isEmpty()) {
+  }
+
+  /** Number a newly played move before captures remove labels. A reserved main line counts as a fork. */
+  public void initializePlayedMoveNumber(BoardData move, boolean startsVariation) {
+    boolean restart = startsVariation && startsBranchNumberingAtOne();
+    move.moveMNNumber = restart ? 1 : data.nextMoveMNNumber(false);
+    if (restart) move.clearInheritedMoveNumbers();
+    else if (move.moveMNNumber == -1) initializeRootChildNumber(move, false);
+    if (move.moveNumberList != null) {
+      int[] point = move.lastMove.orElseThrow();
+      move.moveNumberList[move.zobrist.index(point[0], point[1])] =
+          move.moveMNNumber >= 0 ? move.moveMNNumber : move.moveNumber;
+    }
+  }
+
+  public BoardHistoryNode addAtLast(BoardData data) {
+    boolean restartNumbering = Lizzie.config.newMoveNumberInBranch && !variations.isEmpty();
+    initializeRootChildNumber(data, restartNumbering);
+    if (restartNumbering) {
       if (data.moveMNNumber == -1) {
-        data.moveMNNumber = data.dummy ? 0 : 1;
+        data.moveMNNumber = data.firstVariationNumber();
       }
-      data.lastMove.ifPresent(
-          m -> data.moveNumberList[Board.getIndex(m[0], m[1])] = data.moveMNNumber);
+      data.labelSurvivingMove();
     }
     BoardHistoryNode node = new BoardHistoryNode(data);
     // Add node
@@ -255,32 +307,25 @@ public class BoardHistoryNode {
       }
     }
 
-    if (!this.previous.isPresent() && !tsumego) {
-      data.moveMNNumber = 1;
-    }
-    if ((suppressSideEffects ? DETACHED_BRANCH_NUMBERING.get() : Lizzie.config.newMoveNumberInBranch)
-        && !variations.isEmpty() && !changeMove) {
+    boolean restartNumbering = startsBranchNumberingAtOne() && !variations.isEmpty() && !changeMove;
+    if (!tsumego) initializeRootChildNumber(data, restartNumbering);
+    if (restartNumbering) {
       if (!newBranch) {
-        data.moveNumberList = new int[data.stones.length];
+        data.clearInheritedMoveNumbers();
         data.moveMNNumber = -1;
       }
       if (data.moveMNNumber == -1) {
-        data.moveMNNumber = data.dummy ? 0 : 1;
+        data.moveMNNumber = data.firstVariationNumber();
       }
-      data.lastMove.ifPresent(
-          m -> data.moveNumberList[data.zobrist.index(m[0], m[1])] = data.moveMNNumber);
+      data.labelSurvivingMove();
     }
     BoardHistoryNode node = new BoardHistoryNode(data);
-    if (changeMove) {
-      //   Optional<BoardHistoryNode> next = next(true);
-      next.ifPresent(
-          n -> {
-            node.variations = n.variations;
-            n.previous = null;
-            n.variations.stream().forEach(v -> v.previous = Optional.of(node));
-            variations.set(0, node);
-          });
-
+    if (changeMove && next.isPresent()) {
+      BoardHistoryNode replaced = next.get();
+      node.variations = replaced.variations;
+      replaced.previous = Optional.empty();
+      node.variations.forEach(child -> child.previous = Optional.of(node));
+      variations.set(0, node);
     } else {
       // Add node
       if (variations.size() == 0 && !tsumego) {
@@ -316,17 +361,12 @@ public class BoardHistoryNode {
         return variation;
       }
     }
-    if (!previous.isPresent()) {
-      data.moveMNNumber = 1;
-    }
-    if (frozenNewMoveNumberInBranch && !variations.isEmpty()) {
-      data.moveNumberList = new int[Board.boardWidth * Board.boardHeight];
-      data.moveMNNumber = -1;
-      if (data.moveNumberList != null && data.lastMove.isPresent()) {
-        int[] move = data.lastMove.get();
-        data.moveNumberList[Board.getIndex(move[0], move[1])] = 1;
-      }
-      data.moveMNNumber = data.dummy ? 0 : 1;
+    boolean restartNumbering = frozenNewMoveNumberInBranch && !variations.isEmpty();
+    initializeRootChildNumber(data, restartNumbering);
+    if (restartNumbering) {
+      data.clearInheritedMoveNumbers();
+      data.moveMNNumber = data.firstVariationNumber();
+      data.labelSurvivingMove();
     }
     if (this.data.blackToPlay != data.lastMoveColor.isBlack()) {
       throw new IllegalStateException("Engine-game parent turn changed before history commit");
@@ -337,12 +377,57 @@ public class BoardHistoryNode {
     return node;
   }
 
-  Optional<BoardHistoryNode> findDirectChildByMoveIdentity(BoardData candidate) {
+  BoardHistoryNode publishOnlineMove(BoardData action) {
+    BoardHistoryNode main = next().orElse(null);
+    if (main != null && main.replaysAction(action)) {
+      // A correction can confirm the same move but retract subsequent moves.
+      if (main.next().isPresent()) main.replaceOnlineContinuation(null);
+      return main;
+    }
+    initializeRootChildNumber(action, false);
+    BoardHistoryNode played = new BoardHistoryNode(action);
+    replaceOnlineContinuation(played);
+    return played;
+  }
+
+  private void replaceOnlineContinuation(BoardHistoryNode replacement) {
+    BoardHistoryNode old = variations.isEmpty() ? null : variations.remove(0);
+    // Keep review content attached to its original position. Unannotated, retracted
+    // moves can be dropped without creating a new variation at every correction.
+    boolean keep = old != null && old.hasReviewContent();
+    if (old != null) {
+      if (keep) variations.add(old); // Existing side variations keep their indices.
+      else old.previous = Optional.empty();
+    }
+    boolean previousTurn = data.blackToPlay;
+    if (replacement != null) {
+      alignParentTurnStateWithFirstActionChild(replacement.data);
+      replacement.reparentAsFirstVariationOf(this);
+    } else {
+      data.blackToPlay = blackToPlayAfterHistory();
+      if (!variations.isEmpty()) {
+        new BoardHistoryNode(data.mainlinePlaceholder()).reparentAsFirstVariationOf(this);
+      }
+    }
+    if (data.blackToPlay != previousTurn) clearAnalysisAfterSetupEdit();
+    if (keep) old.rebuildBranchNumbers();
+  }
+
+  private boolean hasReviewContent() {
+    for (BoardHistoryNode node = this; node != null; node = node.next(true).orElse(null)) {
+      if (node.hasVariations() || node.hasSetupEdits() || !Objects.toString(node.data.comment, "").isEmpty()
+          || !node.data.getProperties().isEmpty() || node.data.hasAnyAnalysisPayload()) return true;
+    }
+    return false;
+  }
+
+  /** Find a recorded action that produces this position and will replay with the same capture policy. */
+  public Optional<BoardHistoryNode> findDirectChildByMoveIdentity(BoardData candidate) {
     if (candidate == null || !candidate.isHistoryActionNode()) {
       return Optional.empty();
     }
     for (BoardHistoryNode variation : variations) {
-      if (matchesMoveIdentity(variation.getData(), candidate)) {
+      if (variation.replaysAction(candidate)) {
         return Optional.of(variation);
       }
     }
@@ -359,18 +444,57 @@ public class BoardHistoryNode {
   public void copyAnalysisPayloadFrom(BoardHistoryNode source) {
     if (source == null) return;
     data.copyAnalysisPayloadFrom(source.data);
+    copyAnalysisMarkersFrom(source);
+  }
+
+  /** Overlay a desktop review onto an unpublished feed node at the same engine position. */
+  public void preserveStrongerAnalysisFrom(BoardHistoryNode local) {
+    synchronized (local.data) {
+      boolean primary = data.shouldAdoptOnlineAnalysis(local.data, false, false);
+      boolean secondary = data.shouldAdoptOnlineAnalysis(local.data, true, false);
+      if (!primary && !secondary) return;
+      setAnalysisProperty(data.getProperties(), data.mergedAnalysisProperty(local.data, primary, secondary));
+      copySelectedAnalysisFrom(local, primary, secondary);
+    }
+  }
+
+  private static void setAnalysisProperty(Map<String, List<String>> properties, List<String> values) {
+    if (values == null) properties.remove("KGP");
+    else properties.put("KGP", List.copyOf(values));
+  }
+
+  private void copySelectedAnalysisFrom(BoardHistoryNode source, boolean primary, boolean secondary) {
+    if (primary) {
+      data.copyPrimaryAnalysisFrom(source.data, false);
+      copyPrimaryAnalysisMarkersFrom(source);
+    }
+    if (secondary) {
+      data.copySecondaryAnalysisFrom(source.data, false);
+      copySecondaryAnalysisMarkersFrom(source);
+    }
+  }
+
+  private void copyAnalysisMarkersFrom(BoardHistoryNode source) {
+    copyPrimaryAnalysisMarkersFrom(source);
+    copySecondaryAnalysisMarkersFrom(source);
+  }
+
+  private void copyPrimaryAnalysisMarkersFrom(BoardHistoryNode source) {
     analyzed = source.analyzed;
     diffAnalyzed = source.diffAnalyzed;
     isBest = source.isBest;
     nodeInfo = copyNodeInfo(source.nodeInfo);
     nodeInfoMain = copyNodeInfo(source.nodeInfoMain);
+  }
+
+  private void copySecondaryAnalysisMarkersFrom(BoardHistoryNode source) {
     nodeInfo2 = copyNodeInfo(source.nodeInfo2);
     nodeInfoMain2 = copyNodeInfo(source.nodeInfoMain2);
   }
 
   /** Detached node for saving; callers reconnect only detached parents/children. */
   BoardHistoryNode copyForSave() {
-    return copyMetadata(data.copyForSave(), false);
+    return copyMetadata(data.copyForSave(previous.isEmpty()), false);
   }
 
   BoardHistoryNode copyForRestore(BoardData copiedData) {
@@ -401,6 +525,21 @@ public class BoardHistoryNode {
     if (nodeInfoMain2 == null) nodeInfoMain2 = new NodeInfo();
   }
 
+  /** Keep copied move analysis aligned with a renumbered child while preserving branch selection. */
+  void renumberCachedChildMove(BoardData move, int originalMoveNumber) {
+    if (!move.isMoveNode() || move.moveNumber == originalMoveNumber) return;
+    renumberMoveInfo(nodeInfo, move, originalMoveNumber);
+    renumberMoveInfo(nodeInfoMain, move, originalMoveNumber);
+    renumberMoveInfo(nodeInfo2, move, originalMoveNumber);
+    renumberMoveInfo(nodeInfoMain2, move, originalMoveNumber);
+  }
+
+  private static void renumberMoveInfo(NodeInfo info, BoardData move, int originalMoveNumber) {
+    if (info != null && info.describesMove(move, originalMoveNumber)) {
+      info.moveNum = move.moveNumber;
+    }
+  }
+
   private static NodeInfo copyNodeInfo(NodeInfo source, boolean deferEmpty) {
     if (deferEmpty && (source == null || isDefaultNodeInfo(source))) return null;
     return copyNodeInfo(source);
@@ -417,11 +556,91 @@ public class BoardHistoryNode {
             | Double.doubleToRawLongBits(info.percentsMatch)) == 0L;
   }
 
-  /**
-   * @return variations for display
-   */
+  /** Capture before a refresh can remove the selected node or replace some of its ancestors. */
+  record OnlineCursor(BoardHistoryNode originalRoot, List<Integer> path, boolean includeDummy) {
+    boolean inVariation() {
+      return path.stream().anyMatch(index -> index != 0);
+    }
+
+    OnlineCursor correspondingTo(BoardHistoryNode updatedRoot) {
+      int forkDepth = 0;
+      while (forkDepth < path.size() && path.get(forkDepth) == 0) forkDepth++;
+      if (forkDepth == path.size()) return this;
+      var fork = new OnlineCursor(updatedRoot, path.subList(0, forkDepth), false);
+      if (originalRoot.data.zobrist.width() != updatedRoot.data.zobrist.width()
+          || originalRoot.data.zobrist.height() != updatedRoot.data.zobrist.height()
+          || !originalRoot.sameRecordedPosition(updatedRoot)) return fork;
+      BoardHistoryNode original = originalRoot;
+      List<BoardHistoryNode> parents = List.of(updatedRoot);
+      for (int depth = 0; depth < path.size(); depth++) {
+        int index = path.get(depth);
+        original = original.variations.get(index);
+        var matches = new ArrayList<BoardHistoryNode>();
+        for (var parent : parents) {
+          if (index < parent.variations.size() && original.sameRecordedPosition(parent.variations.get(index))) {
+            matches.add(parent.variations.get(index));
+          }
+          // A batch can replay the same action on a new main line. Keep following both
+          // candidates until the selected review distinguishes them. Visit each node once.
+          for (int i = parent.variations.size() - 1; i >= 0; i--) {
+            if (i != index && original.sameRecordedPosition(parent.variations.get(i))) {
+              matches.add(parent.variations.get(i));
+            }
+          }
+        }
+        if (matches.isEmpty()) return depth <= forkDepth ? fork : parents.get(0).onlineCursor();
+        parents = matches;
+      }
+      if (parents.size() > 1) {
+        for (var candidate : parents) {
+          if (original.compare(candidate)) return candidate.onlineCursor();
+        }
+      }
+      return parents.get(0).onlineCursor();
+    }
+
+    BoardHistoryNode resolve(BoardHistoryNode root) {
+      for (int index : path) {
+        var child = root.getVariation(index);
+        if (child.isEmpty() || (!includeDummy && child.get().isEndDummay())) break;
+        root = child.get();
+      }
+      return root;
+    }
+  }
+
+  OnlineCursor onlineCursor() {
+    var path = new ArrayDeque<Integer>();
+    BoardHistoryNode node = this;
+    while (node.previous.isPresent()) {
+      var parent = node.previous.get();
+      int index = parent.indexOfNode(node);
+      if (index < 0) path.clear();
+      else path.addFirst(index);
+      node = parent;
+    }
+    return new OnlineCursor(node, List.copyOf(path), isEndDummay());
+  }
+
+  public BoardHistoryNode correspondingOnlineCursor(BoardHistoryNode root) {
+    return onlineCursor().correspondingTo(root).resolve(root);
+  }
+
   public List<BoardHistoryNode> getVariations() {
     return variations;
+  }
+
+  /** True while the path to this ancestor is still linked in both directions. */
+  public boolean isAttachedTo(BoardHistoryNode ancestor) {
+    BoardHistoryNode node = this;
+    while (node != ancestor) {
+      Optional<BoardHistoryNode> previous = node.previous();
+      if (previous == null || previous.isEmpty()) return false;
+      BoardHistoryNode parent = previous.get();
+      if (!parent.variations.contains(node)) return false;
+      node = parent;
+    }
+    return true;
   }
 
   public Optional<BoardHistoryNode> previous() {
@@ -513,44 +732,78 @@ public class BoardHistoryNode {
   }
 
   public void moveChildUp(BoardHistoryNode child) {
-    int index = findDirectChildIndex(child);
+    int index = indexOfNode(child);
     if (index <= 0) {
       return;
     }
-    BoardHistoryNode previousSibling = variations.get(index - 1);
-    variations.set(index - 1, child);
-    variations.set(index, previousSibling);
-    if ((index - 1) == 0) {
-      child.swapMoveNumberList(previousSibling);
-    }
+    swapVariations(index - 1, index);
   }
 
   public void moveChildDown(BoardHistoryNode child) {
-    int index = findDirectChildIndex(child);
-    if (index < 0 || index >= variations.size() - 1) {
-      return;
-    }
-    BoardHistoryNode nextSibling = variations.get(index + 1);
-    variations.set(index + 1, child);
-    variations.set(index, nextSibling);
-    if (index == 0) {
-      nextSibling.swapMoveNumberList(child);
+    int index = indexOfNode(child);
+    if (index >= 0 && index < variations.size() - 1) swapVariations(index, index + 1);
+  }
+
+  boolean promoteChild(BoardHistoryNode child) {
+    int index = indexOfNode(child);
+    if (index <= 0) return false;
+    swapVariations(0, index);
+    return true;
+  }
+
+  private void swapVariations(int first, int second) {
+    Collections.swap(variations, first, second);
+    if (first == 0) {
+      variations.get(first).rebuildBranchNumbers();
+      variations.get(second).rebuildBranchNumbers();
     }
   }
 
-  public void swapMoveNumberList(BoardHistoryNode child) {
-    int childStart = child.getData().moveMNNumber;
-    child.resetMoveNumberListBranch(this.getData().moveMNNumber);
-    this.resetMoveNumberListBranch(childStart);
+  void applyMoveNumber(int moveNumber) {
+    applyMoveNumber(moveNumber, false);
   }
 
-  public void resetMoveNumberListBranch(int start) {
-    this.resetMoveNumberList(start);
-    BoardHistoryNode node = this;
-    while (node.next().isPresent()) {
-      node = node.next().get();
-      start++;
-      node.resetMoveNumberList(start);
+  void reapplyAuthoredMoveNumber() {
+    String authoredNumber = data.getProperty("MN");
+    if (authoredNumber != null) applyMoveNumber(Integer.parseInt(authoredNumber), true);
+  }
+
+  private void applyMoveNumber(int moveNumber, boolean replaySgfOrder) {
+    if (!data.isMoveNode()) return;
+    BitSet laterPlacements = new BitSet(data.stones.length);
+    for (BoardHistoryNode node = this; node != null; node = node.numberingPredecessor(replaySgfOrder)) {
+      node.markSetupChanges(laterPlacements);
+      BoardData played = node.data;
+      if (!played.isMoveNode()) continue;
+      boolean renumber = node == this || played.moveNumber >= moveNumber;
+      if (node != this && renumber) moveNumber = moveNumber > 1 ? moveNumber - 1 : 0;
+      int[] point = played.lastMove.orElseThrow();
+      int index = data.zobrist.index(point[0], point[1]);
+      if (renumber && !laterPlacements.get(index) && data.stones[index] == played.lastMoveColor) {
+        data.moveNumberList[index] = moveNumber;
+      }
+      // An earlier stone cannot take the label of a more recent occupant of the same point.
+      laterPlacements.set(index);
+    }
+  }
+
+  private BoardHistoryNode numberingPredecessor(boolean replaySgfOrder) {
+    BoardHistoryNode parent = previous.orElse(null);
+    if (parent == null || !parent.hasVariations()) return parent;
+    // At the first continuation, SGF has yet to read any later siblings.
+    return replaySgfOrder && parent.variations.get(0) == this ? parent : null;
+  }
+
+  private void markSetupChanges(BitSet laterPlacements) {
+    if (data.isSnapshotNode()) {
+      BoardHistoryNode parent = previous.orElse(null);
+      if (parent == null) return;
+      for (int index = 0; index < data.stones.length; index++) {
+        // A same-color redeclaration leaves the inherited stone in place.
+        if (data.stones[index] != parent.data.stones[index]) laterPlacements.set(index);
+      }
+    } else if (extraStones != null) {
+      for (ExtraStones stone : extraStones) laterPlacements.set(data.zobrist.index(stone.x, stone.y));
     }
   }
 
@@ -558,6 +811,7 @@ public class BoardHistoryNode {
     BoardData data = this.getData();
     int[] moveNumberList = data.moveNumberList;
     data.moveMNNumber = start;
+    data.hidesInheritedMoveNumbers = start <= 1;
     if (data.isMoveNode() && !data.dummy) {
       int[] move = data.lastMove.get();
       moveNumberList[data.zobrist.index(move[0], move[1])] = start;
@@ -702,13 +956,8 @@ public class BoardHistoryNode {
    * @return index of child node, -1 if child node not a child of parent
    */
   public int indexOfNode(BoardHistoryNode childNode) {
-    if (!next(true).isPresent()) {
-      return -1;
-    }
-    for (int i = 0; i < numberOfChildren(); i++) {
-      if (getVariation(i).map(v -> v == childNode).orElse(false)) {
-        return i;
-      }
+    for (int i = 0; i < variations.size(); i++) {
+      if (variations.get(i) == childNode) return i;
     }
     return -1;
   }
@@ -844,62 +1093,205 @@ public class BoardHistoryNode {
     return moves;
   }
 
-  public void sync(BoardHistoryNode node) {
-    if (node == null) return;
+  private record SyncPair(BoardHistoryNode target, BoardHistoryNode source, boolean parentPositionChanged) {}
 
-    BoardHistoryNode cur = this;
-    // Compare
-    while (node != null && cur != null) {
-      if (!cur.compare(node)) {
-        BoardData sData = cur.getData();
-        sData.sync(node.getData());
-        cur.extraStones = cloneExtraStones(node.extraStones);
-        cur.hasRemovedStone = node.hasRemovedStone;
-        if (sData.getPlayouts() > 0 && !sData.isSnapshotNode()) {
-          BoardHistoryNode commentSource = cur;
-          sData.setGeneratedComment(() -> SGFParser.formatComment(commentSource));
+  public void sync(BoardHistoryNode source) {
+    if (source != null) syncSubtree(source, false, false);
+  }
+
+  public boolean matchesOnlineRecord(BoardHistoryNode other) {
+    record Pair(BoardHistoryNode left, BoardHistoryNode right) {}
+    var pending = new ArrayDeque<Pair>();
+    pending.add(new Pair(this, other));
+    while (!pending.isEmpty()) {
+      var pair = pending.removeFirst();
+      if (!pair.left().compare(pair.right())) return false;
+      for (int i = 0; i < pair.left().variations.size(); i++) {
+        pending.addLast(new Pair(pair.left().variations.get(i), pair.right().variations.get(i)));
+      }
+    }
+    return true;
+  }
+
+  /** Recover a feed action that was illegal on an edited setup. Positions shared by the
+   * two records have already received the packet and can keep their desktop review. */
+  public void recoverOnlineRecord(BoardHistoryNode server) {
+    record Pair(BoardHistoryNode edited, BoardHistoryNode server, boolean mainLine) {}
+    var pending = new ArrayDeque<Pair>();
+    pending.add(new Pair(this, server, true));
+    while (!pending.isEmpty()) {
+      var pair = pending.removeFirst();
+      var edited = pair.edited();
+      var confirmed = pair.server();
+      if (!edited.sameEnginePosition(confirmed)) {
+        edited.syncSubtree(confirmed, false, false);
+        continue;
+      }
+      if (confirmed.variations.isEmpty()) {
+        if (pair.mainLine() && edited.next().isPresent()) edited.replaceOnlineContinuation(null);
+        continue;
+      }
+      var main = confirmed.variations.get(0);
+      if (edited.variations.isEmpty()) main.copyOnlineSubtree(true).reparentAsFirstVariationOf(edited);
+      else pending.addLast(new Pair(edited.variations.get(0), main, pair.mainLine()));
+      int next = 1;
+      for (int i = 1; i < confirmed.variations.size(); i++) {
+        var branch = confirmed.variations.get(i);
+        int match = next;
+        while (match < edited.variations.size() && !edited.variations.get(match).sameEnginePosition(branch)) {
+          match++;
+        }
+        if (match < edited.variations.size()) {
+          pending.addLast(new Pair(edited.variations.get(match), branch, false));
+          next = match + 1;
+        } else {
+          var copy = branch.copyOnlineSubtree(true);
+          copy.previous = Optional.of(edited);
+          edited.variations.add(next++, copy);
         }
       }
-      cur.syncVariationsFrom(node);
-      cur = cur.next(true).map(n -> n).orElse(null);
-      node = node.next(true).map(n -> n).orElse(null);
     }
   }
 
-  public void syncVariations(BoardHistoryNode node) {
-    if (node == null) return;
-    syncVariationsFrom(node);
+  int syncSubtree(BoardHistoryNode source, boolean scoringChanged, boolean liveSource) {
+    var pending = new ArrayDeque<SyncPair>();
+    // A scoring correction changes the evaluation context of every descendant, even at equal stones.
+    pending.add(new SyncPair(this, source, scoringChanged));
+    return syncPending(pending, liveSource);
+  }
+
+  public void syncVariations(BoardHistoryNode source) {
+    if (source == null) return;
+    var pending = new ArrayDeque<SyncPair>();
+    enqueueVariations(source, pending, false);
+    syncPending(pending, false);
+  }
+
+  // Detect and apply each change on the same visit so callers can act on descendant changes.
+  private static int syncPending(ArrayDeque<SyncPair> pending, boolean liveSource) {
+    int firstChangedMove = -1;
+    while (!pending.isEmpty()) {
+      SyncPair pair = pending.removeFirst();
+      BoardHistoryNode target = pair.target();
+      BoardHistoryNode source = pair.source();
+      // A corrected sequence can transpose to the same stones with different ko history.
+      boolean positionChanged = pair.parentPositionChanged() || !target.sameEnginePosition(source);
+      if (target.syncNode(source, positionChanged, liveSource)) {
+        int move = source.data.moveNumber;
+        if (firstChangedMove < 0 || move < firstChangedMove) firstChangedMove = move;
+      }
+      target.enqueueVariations(source, pending, positionChanged);
+    }
+    return firstChangedMove;
+  }
+
+  /** Position and replay semantics of this one node; callers compare the path from the root. */
+  public boolean sameEnginePosition(BoardHistoryNode source) {
+    return data.blackToPlay == source.data.blackToPlay && sameRecordedPosition(source);
+  }
+
+  /** A corrected continuation can change its parent's next player while retaining the reviewed path. */
+  public boolean sameRecordedPosition(BoardHistoryNode source) {
+    return data.moveNumber == source.data.moveNumber
+        && sameBoardAndLastAction(data, source.data)
+        && (data.playedWithoutCaptures == source.data.playedWithoutCaptures
+            || data.retainsUncapturedStones() == source.data.retainsUncapturedStones())
+        && Objects.equals(data.getProperty("PL"), source.data.getProperty("PL"))
+        && hasDeclaredSetupPoints() == source.hasDeclaredSetupPoints()
+        && hasSetupEdits() == source.hasSetupEdits();
+  }
+
+  private boolean syncNode(BoardHistoryNode source, boolean positionChanged, boolean liveSource) {
+    if (positionChanged) {
+      extraStones = cloneExtraStones(source.extraStones);
+      hasRemovedStone = source.hasRemovedStone;
+      copyAnalysisMarkersFrom(source);
+      data = source.data.clone();
+    } else {
+      // The other record is detached. Lock the live payload for both comparison and publication.
+      synchronized (liveSource ? source.data : data) {
+        boolean primary = data.shouldAdoptOnlineAnalysis(source.data, false, true);
+        boolean secondary = data.shouldAdoptOnlineAnalysis(source.data, true, true);
+        var props = source.data.getProperties();
+        var analysisProperty = data.mergedAnalysisProperty(source.data, primary, secondary);
+        if (!Objects.equals(analysisProperty, props.get("KGP"))) {
+          props = new LinkedHashMap<>(props);
+          setAnalysisProperty(props, analysisProperty);
+        }
+        boolean metadataChanged = !matchesMetadata(source, props);
+        copySelectedAnalysisFrom(source, primary, secondary);
+        if (metadataChanged) {
+          extraStones = cloneExtraStones(source.extraStones);
+          hasRemovedStone = source.hasRemovedStone;
+          data.syncOnlineMetadataFrom(source.data, props);
+        } else if (!data.hasSameReplayMetadata(source.data)) {
+          data.copyReplayMetadataFrom(source.data);
+          if (!primary && !secondary) return true;
+        } else if (!primary && !secondary) return false;
+      }
+    }
+    if (data.getPlayouts() > 0 && !data.isSnapshotNode()) {
+      data.setGeneratedComment(() -> SGFParser.formatComment(this));
+    }
+    return true;
   }
 
   public boolean compare(BoardHistoryNode node) {
-    BoardData sData = this.getData();
-    BoardData dData = node.getData();
-    return matchesChildState(sData, dData)
-        && hasEquivalentMetadata(node)
-        && this.numberOfChildren() == node.numberOfChildren();
+    return data.moveNumber == node.data.moveNumber && matchesNodePosition(data, node.data)
+        && matchesMetadata(node, node.data.getProperties()) && data.hasSameReplayMetadata(node.data);
   }
 
-  public void resetMoveNumberList() {
-    // TODO Auto-generated method stub
-    if (!this.previous.isPresent()) return;
-    boolean isNewBranch =
-        this.previous.get().variations.get(0) != this && Lizzie.config.newMoveNumberInBranch;
-    BoardHistoryNode preNode = this.previous().get();
-    this.getData().moveNumber = preNode.getData().moveNumber + 1;
-    this.getData().moveMNNumber =
-        preNode.getData().moveMNNumber > -1 && !isNewBranch
-            ? preNode.getData().moveMNNumber + 1
-            : 1;
-    this.getData().moveNumberList =
-        isNewBranch
-            ? new int[Board.boardWidth * Board.boardHeight]
-            : this.previous.get().getData().moveNumberList.clone();
-    if (getData().isMoveNode())
-      this.getData()
-              .moveNumberList[
-              Board.getIndex(this.getData().lastMove.get()[0], this.getData().lastMove.get()[1])] =
-          isNewBranch ? 1 : this.getData().moveMNNumber;
-    if (this.numberOfChildren() >= 1) this.variations.get(0).resetMoveNumberList();
+  private boolean matchesMetadata(BoardHistoryNode node, Map<String, List<String>> properties) {
+    return Objects.equals(data.authoredComment(), node.data.authoredComment())
+        && hasSameSnapshotMetadataSignature(data, hasRemovedStone, extraStones,
+            properties, node.hasRemovedStone, node.extraStones)
+        && numberOfChildren() == node.numberOfChildren();
+  }
+
+  private void rebuildBranchNumbers() {
+    ArrayDeque<BoardHistoryNode> pending = new ArrayDeque<>();
+    pending.add(this);
+    while (!pending.isEmpty()) {
+      BoardHistoryNode node = pending.removeFirst();
+      node.rebuildNumbersFromParent();
+      pending.addAll(node.variations);
+    }
+  }
+
+  private void rebuildNumbersFromParent() {
+    BoardHistoryNode parent = previous.orElseThrow();
+    BoardData inherited = parent.data;
+    boolean side = parent.variations.get(0) != this;
+    boolean restart = side && startsBranchNumberingAtOne();
+    // Reordering siblings keeps absolute move counts, including setup nodes and web placeholders.
+    boolean countedDummy = data.dummy && data.moveNumber != inherited.moveNumber;
+    if (data.dummy && !countedDummy) {
+      // A web trial reservation represents the anchor itself, even at an observed root.
+      data.moveMNNumber = restart ? 0 : inherited.moveMNNumber;
+    } else {
+      // A recorded DD is appended as an explicit dummy pass, even on the main line.
+      data.moveMNNumber = data.isSnapshotNode() && !restart
+          ? inherited.moveMNNumber : inherited.nextMoveMNNumber(restart || countedDummy);
+      parent.initializeRootChildNumber(data, restart);
+      if (restart && data.moveMNNumber == -1) data.moveMNNumber = data.firstVariationNumber();
+    }
+
+    data.hidesInheritedMoveNumbers = restart || (side && countedDummy);
+    for (int i = 0; i < data.stones.length; i++) {
+      data.moveNumberList[i] = !data.hidesInheritedMoveNumbers && data.stones[i] != Stone.EMPTY
+          && data.stones[i] == inherited.stones[i] ? inherited.moveNumberList[i] : 0;
+    }
+    data.labelSurvivingMove();
+    if (!data.isSnapshotNode() && extraStones != null) {
+      for (ExtraStones stone : extraStones) {
+        data.moveNumberList[data.zobrist.index(stone.x, stone.y)] = 0;
+      }
+    }
+    String authoredNumber = data.getProperty("MN");
+    if (authoredNumber != null) {
+      data.moveMNNumber = Integer.parseInt(authoredNumber);
+      applyMoveNumber(data.moveMNNumber, true);
+    }
   }
 
   public void setRemovedStone() {
@@ -908,6 +1300,89 @@ public class BoardHistoryNode {
 
   public boolean hasRemovedStone() {
     return hasRemovedStone;
+  }
+
+  /** A diagram defines an opening; a PL-only edit still derives its score from the game.
+   * Older editable histories attach setup stones and removals directly to moves or passes. */
+  public boolean startsIndependentSetup() {
+    return previous.isEmpty() || hasSetupEdits()
+        || (data.isSnapshotNode() && (data.getProperty("PL") == null || hasDeclaredSetupPoints()));
+  }
+
+  private boolean hasDeclaredSetupPoints() {
+    var properties = data.getProperties();
+    return properties.containsKey("AB") || properties.containsKey("AW") || properties.containsKey("AE");
+  }
+
+  /** SGF can retain a node for its comment or markup after its last setup point was erased. */
+  boolean isRedundantPlayerSnapshot() {
+    if (!data.isSnapshotNode() || previous.isEmpty() || hasSetupEdits()) return false;
+    BoardHistoryNode parent = previous.get();
+    // An externally observed snapshot may have an unknown intervening history, even when its
+    // stones match. Only an explicit, unchanged PL with no setup declaration is transparent.
+    return (data.blackToPlay ? "B" : "W").equalsIgnoreCase(data.getProperty("PL"))
+        && data.blackToPlay == parent.blackToPlayAfterHistory()
+        && data.blackCaptures == parent.data.blackCaptures
+        && data.whiteCaptures == parent.data.whiteCaptures
+        && !hasDeclaredSetupPoints()
+        && data.stones != null && Arrays.equals(data.stones, parent.data.stones);
+  }
+
+  boolean isUnplayedPlaceholder() {
+    return data.isPassNode() && data.dummy && previous.isPresent()
+        && !hasSetupEdits() && !changesPlayerAfterAction();
+  }
+
+  /** An explicit PL can change the turn that replaying this move, pass or placeholder would leave. */
+  private boolean changesPlayerAfterAction() {
+    String player = data.getProperty("PL");
+    if (!("B".equalsIgnoreCase(player) || "W".equalsIgnoreCase(player))) return false;
+    boolean blackAfter = data.isPassNode() && data.dummy
+        ? previous.orElseThrow().blackToPlayAfterHistory() : data.lastMoveColor == Stone.WHITE;
+    return "B".equalsIgnoreCase(player) != blackAfter;
+  }
+
+  /** Side to play after this path, independent of the first child's preferred display turn. */
+  public boolean blackToPlayAfterHistory() {
+    BoardHistoryNode node = this;
+    while (node.previous.isPresent() && node.data.isHistoryActionNode()) {
+      String player = node.data.getProperty("PL");
+      if ("B".equalsIgnoreCase(player)) return true;
+      if ("W".equalsIgnoreCase(player)) return false;
+      if (!node.data.isPassNode() || !node.data.dummy) {
+        return node.data.lastMoveColor == Stone.WHITE;
+      }
+      // An annotation placeholder has no played action of its own.
+      node = node.previous.get();
+    }
+    return node.data.blackToPlay;
+  }
+
+  /** A stored position that requires a new engine history instead of incremental navigation. */
+  public boolean requiresEngineSnapshot() {
+    return data != null
+        && ((data.isSnapshotNode() && !isRedundantPlayerSnapshot())
+            || (data.isHistoryActionNode() && previous.isPresent() && changesPlayerAfterAction())
+            || hasSetupEdits() || data.retainsUncapturedStones());
+  }
+
+  public BoardHistoryNode findEngineSnapshotAnchor() {
+    for (BoardHistoryNode node = this; node != null; node = node.previous().orElse(null)) {
+      if (!node.requiresEngineSnapshot()) continue;
+      BoardData position = node.getData();
+      if (node.previous().isEmpty() && !node.hasRemovedStone() && position.moveNumber == 0
+          && !position.hasUnequalCaptures()
+          && position.lastMove.isEmpty() && position.blackToPlay
+          && Arrays.stream(position.stones).allMatch(Stone::isEmpty)) {
+        return null;
+      }
+      return node;
+    }
+    return null;
+  }
+
+  boolean hasSetupEdits() {
+    return hasRemovedStone() || (extraStones != null && !extraStones.isEmpty());
   }
 
   public void clearAndSyncBoard(boolean stepIn) {
@@ -975,54 +1450,38 @@ public class BoardHistoryNode {
     return Arrays.equals(leftMove.get(), rightMove.get());
   }
 
-  private static boolean matchesChildState(BoardData existing, BoardData candidate) {
-    return Arrays.equals(existing.stones, candidate.stones)
-        && sameLastMove(existing.lastMove, candidate.lastMove)
-        && existing.getNodeKind() == candidate.getNodeKind()
-        && existing.dummy == candidate.dummy
-        && existing.moveNumber == candidate.moveNumber
-        && existing.blackToPlay == candidate.blackToPlay
-        && existing.lastMoveColor == candidate.lastMoveColor
-        && Objects.equals(existing.comment, candidate.comment);
+  /** Match a played action using its resulting turn, even if a continuation changes the display turn. */
+  boolean replaysAction(BoardData candidate) {
+    return candidate.isHistoryActionNode() && !candidate.dummy
+        && data.playedWithoutCaptures == candidate.playedWithoutCaptures
+        && sameBoardAndLastAction(data, candidate)
+        && blackToPlayAfterHistory() == candidate.blackToPlay;
   }
 
-  private static boolean matchesVariationIdentity(
-      BoardHistoryNode existingChild, BoardData candidate) {
-    return matchesVariationIdentity(existingChild, candidate, false, null);
+  private static boolean matchesNodePosition(BoardData existing, BoardData candidate) {
+    return existing.blackToPlay == candidate.blackToPlay && sameBoardAndLastAction(existing, candidate);
   }
 
-  private static boolean matchesMoveIdentity(BoardData existing, BoardData candidate) {
-    return existing.isHistoryActionNode()
-        && candidate.isHistoryActionNode()
-        && existing.getNodeKind() == candidate.getNodeKind()
+  private static boolean sameBoardAndLastAction(BoardData existing, BoardData candidate) {
+    return existing.getNodeKind() == candidate.getNodeKind()
         && existing.dummy == candidate.dummy
         && sameLastMove(existing.lastMove, candidate.lastMove)
-        && existing.blackToPlay == candidate.blackToPlay
         && existing.lastMoveColor == candidate.lastMoveColor
         && existing.blackCaptures == candidate.blackCaptures
         && existing.whiteCaptures == candidate.whiteCaptures
         && Arrays.equals(existing.stones, candidate.stones);
   }
 
-  private static boolean matchesVariationIdentity(
-      BoardHistoryNode existingChild,
-      BoardData candidate,
-      boolean candidateHasRemovedStone,
-      ArrayList<ExtraStones> candidateExtraStones) {
-    BoardData existingData = existingChild.data;
-    if (!matchesChildState(existingData, candidate)) {
-      return false;
-    }
-    if (!existingData.isSnapshotNode() || !candidate.isSnapshotNode()) {
-      return true;
+  private static boolean matchesVariationIdentity(BoardHistoryNode child, BoardData candidate) {
+    BoardData existing = child.data;
+    if (existing.moveNumber != candidate.moveNumber
+        || !Objects.equals(existing.comment, candidate.comment)) return false;
+    if (!matchesNodePosition(existing, candidate)) return false;
+    if (!candidate.isSnapshotNode()) {
+      return existing.playedWithoutCaptures == candidate.playedWithoutCaptures;
     }
     return hasSameSnapshotMetadataSignature(
-        existingData,
-        existingChild.hasRemovedStone,
-        existingChild.extraStones,
-        candidate,
-        candidateHasRemovedStone,
-        candidateExtraStones);
+        existing, child.hasRemovedStone, child.extraStones, candidate.getProperties(), false, null);
   }
 
   private void alignParentTurnStateWithFirstActionChild(BoardData childData) {
@@ -1040,33 +1499,52 @@ public class BoardHistoryNode {
     }
   }
 
-  private int findDirectChildIndex(BoardHistoryNode child) {
-    for (int i = 0; i < variations.size(); i++) {
-      if (variations.get(i) == child) {
-        return i;
-      }
-    }
-    return -1;
-  }
-
   private BoardHistoryNode ensureVariation(int index, BoardHistoryNode sourceChild) {
     if (variations.size() > index) {
       return variations.get(index);
     }
-    return addOrGoto(sourceChild.getData().clone(), index > 0);
+    // This is an existing recorded position, already numbered and aligned to its next action.
+    // Ordinary move insertion changes its parent turn and calls the live engine and GUI.
+    var copy = sourceChild.copyMetadata(sourceChild.data.clone(), false);
+    copy.reparentAsLastVariationOf(this);
+    return copy;
   }
 
-  private void syncVariationsFrom(BoardHistoryNode sourceNode) {
-    int sourceChildren = sourceNode.numberOfChildren();
-    for (int i = 0; i < sourceChildren; i++) {
-      Optional<BoardHistoryNode> sourceChild = sourceNode.getVariation(i);
-      if (!sourceChild.isPresent()) {
-        continue;
-      }
-      BoardHistoryNode child = ensureVariation(i, sourceChild.get());
-      child.sync(sourceChild.get());
+  /** Retain review branches of an equivalent position without sharing nodes with its old tree. */
+  public void copySideVariationsFrom(BoardHistoryNode source, boolean keepAnalysis) {
+    if (!source.hasVariations()) return;
+    if (variations.isEmpty()) {
+      new BoardHistoryNode(data.mainlinePlaceholder()).reparentAsLastVariationOf(this);
     }
-    trimVariationsToSize(sourceChildren);
+    for (int i = 1; i < source.variations.size(); i++) {
+      source.variations.get(i).copyOnlineSubtree(keepAnalysis).reparentAsLastVariationOf(this);
+    }
+  }
+
+  /** Copy authored positions without running move or sync side effects. */
+  BoardHistoryNode copyOnlineSubtree(boolean keepAnalysis) {
+    record Pair(BoardHistoryNode original, BoardHistoryNode copy) {}
+    var root = copyMetadata(data.clone(), false);
+    var pending = new ArrayDeque<Pair>();
+    pending.add(new Pair(this, root));
+    while (!pending.isEmpty()) {
+      var entry = pending.removeFirst();
+      if (!keepAnalysis) entry.copy().clearAnalysisAfterSetupEdit();
+      for (var original : entry.original().variations) {
+        var copy = entry.copy().ensureVariation(entry.copy().variations.size(), original);
+        pending.addLast(new Pair(original, copy));
+      }
+    }
+    return root;
+  }
+
+  private void enqueueVariations(
+      BoardHistoryNode source, ArrayDeque<SyncPair> pending, boolean positionChanged) {
+    for (int i = 0; i < source.variations.size(); i++) {
+      BoardHistoryNode child = source.variations.get(i);
+      pending.addLast(new SyncPair(ensureVariation(i, child), child, positionChanged));
+    }
+    trimVariationsToSize(source.variations.size());
   }
 
   private void trimVariationsToSize(int expectedSize) {
@@ -1075,20 +1553,15 @@ public class BoardHistoryNode {
     }
   }
 
-  private boolean hasEquivalentMetadata(BoardHistoryNode node) {
-    return hasSameSnapshotMetadataSignature(
-        data, hasRemovedStone, extraStones, node.data, node.hasRemovedStone, node.extraStones);
-  }
-
   private static boolean hasSameSnapshotMetadataSignature(
       BoardData leftData,
       boolean leftHasRemovedStone,
       ArrayList<ExtraStones> leftExtraStones,
-      BoardData rightData,
+      Map<String, List<String>> rightProperties,
       boolean rightHasRemovedStone,
       ArrayList<ExtraStones> rightExtraStones) {
     return leftHasRemovedStone == rightHasRemovedStone
-        && Objects.equals(leftData.getProperties(), rightData.getProperties())
+        && Objects.equals(leftData.getProperties(), rightProperties)
         && sameExtraStones(leftExtraStones, rightExtraStones);
   }
 

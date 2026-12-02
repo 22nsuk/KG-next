@@ -1026,6 +1026,8 @@ class ReadBoardEngineResumeTest {
       assertTrue(
           waitForSentCommandPrefix(harness.leelaz, "loadsgf "),
           "deferred single-move restore should use the recovered authoritative node.");
+      assertTrue(waitForSentCommand(harness.leelaz, "play B " + Board.convertCoordinatesToName(1, 2)),
+          "the engine must replay the move that captured the white stone");
     }
   }
 

@@ -2151,13 +2151,13 @@ class LeelazAutomaticRestartConvergenceTest {
 
     private ConvergingRestartLeelaz() throws Exception {
       super("controlled-engine");
-      installProtocol();
+      installProtocol(false);
     }
 
-    private void installProtocol() {
+    private void installProtocol(boolean freshReader) {
       transport =
           ExactSnapshotRestoreProtocolFixture.install(
-              this,
+              this, freshReader,
               command -> {
                 if (beforeCommand != null) {
                   beforeCommand.onCommand(command);
@@ -2244,8 +2244,9 @@ class LeelazAutomaticRestartConvergenceTest {
       isCheckingName = delayReadyAfterStart;
       isNormalEnd = false;
       isDownWithError = false;
-      installProtocol();
-      if (freshReaderOnStart) installFreshCommandOutputForTest(transport);
+      // A synchronous thread-parameter reply can start the restart before the old flush returns.
+      // Bind the new transport directly so reader replacement waits for that writer.
+      installProtocol(freshReaderOnStart);
       // A replacement reader must discover its own capabilities, just like a real restart.
       advertiseCommandsForTest(List.of("protocol_version", "loadsgf", "kata-analyze"));
       startCompleted.countDown();

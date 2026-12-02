@@ -30,15 +30,36 @@ public record GtpCommandText(String payload, int id, String wireId) {
     };
   }
 
-  public boolean isAnalyze() {
-    return isOrdinaryAnalysis() || switch (verb()) {
+  public boolean isAnalyzeStyleGenmove() {
+    return switch (verb()) {
       case "kata-genmove_analyze", "lz-genmove_analyze", "genmove_analyze" -> true;
       default -> false;
     };
   }
 
+  public boolean isAnalyze() {
+    return isOrdinaryAnalysis() || isAnalyzeStyleGenmove();
+  }
+
+  /** These searches apply their chosen move to the engine position. */
+  public boolean playsGeneratedMove() {
+    return switch (verb()) {
+      case "genmove", "genmove_debug", "kgs-genmove_cleanup", "genmove_black", "genmove_white" -> true;
+      default -> isAnalyzeStyleGenmove();
+    };
+  }
+
   public boolean startsAnalysisPayload() {
     return isAnalyze() || verb().equals("genmove");
+  }
+
+  boolean evaluatesPosition() {
+    return isOrdinaryAnalysis() || playsGeneratedMove() || switch (verb()) {
+      case "final_score", "final_status_list", "kata-raw-nn", "kata-raw-human-nn", "heatmap", "heat",
+          "kata-search", "kata-search_debug", "kata-search_cancellable",
+          "kata-search_analyze", "kata-search_analyze_cancellable" -> true;
+      default -> false;
+    };
   }
 
   public String withPayload(String original, String replacement) {

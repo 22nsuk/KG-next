@@ -118,6 +118,10 @@ public class GameInfo {
     return handicap;
   }
 
+  public boolean hasSameKomiAndHandicap(GameInfo other) {
+    return Double.compare(getKomi(), other.getKomi()) == 0 && getHandicap() == other.getHandicap();
+  }
+
   public synchronized void setHandicap(int handicap) {
     if (this.handicap != handicap) {
       this.handicap = handicap;

@@ -33,6 +33,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.BitSet;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -59,7 +60,6 @@ import org.json.JSONTokener;
 public class SGFParser {
   // The same ASCII whitespace set as the legacy regex \s, including vertical tab.
   private static final String SGF_WHITESPACE = " \t\n\r\f\u000B";
-  private static final String alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
   private static final String[] markupProps = new String[] {"LB", "CR", "SQ", "MA", "TR"};
 
   // static boolean oriEmpty = false;
@@ -307,10 +307,11 @@ public class SGFParser {
     if (history == null || history.getStart() == null || history.getStart().getData() == null) {
       throw new IllegalStateException("Cannot adopt rules without a parsed SGF history");
     }
-    Map<String, List<String>> properties = history.getStart().getData().getProperties();
-    String rawRules =
-        properties.containsKey("RU") ? history.getStart().getData().getProperty("RU") : null;
-    return history.publishExternalRules(rawRules);
+    return adoptExternalRules(history);
+  }
+
+  private static BoardHistoryList.SessionRulesTarget adoptExternalRules(BoardHistoryList history) {
+    return history.publishExternalRules(history.getStart().getData().getProperty("RU"));
   }
 
   private static boolean isSetupOrHandicapGame(BoardHistoryList history) {
@@ -360,7 +361,7 @@ public class SGFParser {
     if (komi == null) {
       return Optional.empty();
     }
-    if (rootKomi != null && isKgNextSgf(rootProperties)) {
+    if (rootKomi != null && isKgNextSgf(getOrDefault(rootProperties, "AP", null))) {
       // Our writer stores KM in points. A retained legacy KO must not override it.
       komi = rootKomi;
     } else {
@@ -402,8 +403,7 @@ public class SGFParser {
     return rootPropertyContains(rootProperties, "AP", "foxwq");
   }
 
-  private static boolean isKgNextSgf(Map<String, List<String>> rootProperties) {
-    String application = getOrDefault(rootProperties, "AP", null);
+  private static boolean isKgNextSgf(String application) {
     return application != null
         && (application.equals("KG-next") || application.startsWith("KG-next:"));
   }
@@ -443,10 +443,6 @@ public class SGFParser {
 
   public static String passPos() {
     return "";
-    //    (Board.boardWidth <= 51 && Board.boardHeight <= 51)
-    //        ? String.format(
-    //            "%c%c", alphabet.charAt(Board.boardWidth), alphabet.charAt(Board.boardHeight))
-    //        : "";
   }
 
   public static boolean isPassPos(String pos) {
@@ -486,6 +482,12 @@ public class SGFParser {
     return SgfDocument.convertSgfPosToCoord(pos, width, height);
   }
 
+  private static int[] decodeMove(String value, int width, int height) {
+    // Historical SGF uses tt for a pass on boards up to 19x19.
+    if (SgfDocument.isPassPoint(value, width, height)) return null;
+    return convertSgfPosToCoord(value, width, height);
+  }
+
   private static PreparedGame parse(String value) {
     PreparedGame prepared = prepareFileGame(parseLoadDocument(value), ParseOptions.capture());
     if (prepared != null) applyPreparedGame(prepared);
@@ -502,6 +504,15 @@ public class SGFParser {
     private boolean kataBoard;
     private boolean pkBoardKataB;
     private boolean pkBoardKataW;
+
+    private void readBoardMode(String value) {
+      switch (value) {
+        case "Y" -> pkBoard = true;
+        case "KB" -> { pkBoard = true; kataBoard = true; pkBoardKataB = true; }
+        case "KW" -> { pkBoard = true; kataBoard = true; pkBoardKataW = true; }
+        case "G" -> kataBoard = true;
+      }
+    }
 
     private PreparedGame(SgfDocument document, ParseOptions options) {
       // Match Board.reopen's file-loader fallback before allocating a private position.
@@ -533,7 +544,7 @@ public class SGFParser {
     try (var phase = new SgfPhase("parse-build-tree")) {
       PreparedGame prepared = new PreparedGame(document, options);
       BoardHistoryNode.runWithoutGlobalMoveSideEffects(options.newMoveNumberInBranch(),
-          () -> buildFileHistory(document, prepared, options, cancellation));
+          () -> readGameTree(document, prepared.history, prepared, true, options, cancellation, null));
       cancellation.check();
       return prepared;
     }
@@ -571,70 +582,56 @@ public class SGFParser {
     return document;
   }
 
-  // Keep the file import's KO/DZ/FIT and hint policy separate from standalone parseSgf imports.
-  private static void buildFileHistory(
-      SgfDocument document, PreparedGame prepared, ParseOptions options,
-      SgfCancellation cancellation) {
-    BoardHistoryList history = prepared.history;
+  /** Both full-game imports build the same nodes. File-only game flags stay with the prepared game. */
+  private static void readGameTree(
+      SgfDocument document, BoardHistoryList history, PreparedGame file, boolean readKomiTag,
+      ParseOptions options, SgfCancellation cancellation, GameInfo serverScoring) {
     int width = history.getData().zobrist.width();
     int height = history.getData().zobrist.height();
-
+    ImportMoves importMoves = options.importMoves(document, cancellation);
+    var gameFields = file == null ? Set.of("PB", "PW", "RE", "KM", "HA")
+        : Set.of("PB", "PW", "RE", "KM", "KO", "DZ");
+    var events = importMoves.eventsForBuild(document, gameFields, cancellation);
     int subTreeDepth = 0;
-    // Save the variation step count
-    Map<Integer, BoardHistoryNode> subTreeStepMap = new HashMap<Integer, BoardHistoryNode>();
-    // Game properties
-    Map<String, List<String>> gameProperties = new HashMap<String, List<String>>();
-    Map<String, List<String>> pendingProps = new HashMap<String, List<String>>();
+    Map<Integer, BoardHistoryNode> variationParents = new HashMap<>();
+    Map<String, List<String>> gameProperties = new HashMap<>();
+    Map<String, List<String>> pendingProps = new HashMap<>();
     AnalysisImport analysisImport = new AnalysisImport(options, cancellation);
     PendingNodeMetadata pendingNodeMetadata = new PendingNodeMetadata(analysisImport);
-    boolean isMultiGo = false,
-        moveStart = false,
-        currentNodeHasMove = false,
-        addPassForMove = true,
-        currentNodeHasSetupSnapshot = false;
+    boolean isMultiGo = document.multiGo();
+    boolean moveStart = false, currentNodeHasMove = false, currentNodeHasSetupSnapshot = false;
     int topLevelNodeCount = 0;
     boolean allowRootSetupOnCurrentNode = false;
-
-    // MultiGo 's branch: (Main Branch (Main Branch) (Branch) )
-    // Other 's branch: (Main Branch (Branch) Main Branch)
-    isMultiGo = document.multiGo();
-
-    String blackPlayer = "", whitePlayer = "";
-    String result = "";
-    // boolean isChineseRule = true;
-    // boolean hasHandicap = false;
-    Double komi = history.getGameInfo().getKomi();
+    GameInfo gameInfo = history.getGameInfo();
+    Double komi = null;
     Double rootKomi = null;
-    boolean parsedKomiTag = false;
-    // Support unicode characters (UTF-8)
     boolean currentNodeHasDummy = false;
-    for (SgfDocument.Event event : document.events()) {
+    ImportedNodeStart nodeStart = null;
+    SgfDocument.Event actionTurn = null;
+    boolean skippedRootMove = false;
+    for (int eventIndex = 0; eventIndex < events.size(); eventIndex++) {
+      SgfDocument.Event event = events.get(eventIndex);
       cancellation.check();
       switch (event.kind()) {
         case '(':
           flushPendingNodeMetadataToCurrentNode(history, pendingNodeMetadata);
           currentNodeHasDummy = false;
+          skippedRootMove = false;
           subTreeDepth += 1;
-          // Initialize the step count
-          subTreeStepMap.put(subTreeDepth, history.getCurrentHistoryNode());
-          addPassForMove = true;
+          variationParents.put(subTreeDepth, history.getCurrentHistoryNode());
           currentNodeHasSetupSnapshot = false;
           currentNodeHasMove = false;
-          pendingProps = new HashMap<String, List<String>>();
+          pendingProps = new HashMap<>();
           break;
         case ')':
           flushPendingNodeMetadataToCurrentNode(history, pendingNodeMetadata);
           currentNodeHasDummy = false;
           if (isMultiGo) {
-            // Restore to the variation node
-            // int varStep = subTreeStepMap.get(subTreeDepth);
-            BoardHistoryNode node = subTreeStepMap.get(subTreeDepth);
-            //  for (int s = 0; s < varStep; s++)
+            BoardHistoryNode node = variationParents.get(subTreeDepth);
             while (history.getCurrentHistoryNode() != node) {
               cancellation.check();
               if (!history.previous().isPresent()) break;
             }
-            //  System.out.println(subTreeDepth+" | "+varStep);
           }
           subTreeDepth -= 1;
           break;
@@ -642,258 +639,139 @@ public class SGFParser {
           if (subTreeDepth > 1 && !isMultiGo) {
             break;
           }
+          if (events.get(eventIndex - 1).kind() != 'P') {
+            nodeStart = new ImportedNodeStart(history, moveStart, analysisImport);
+            actionTurn = importMoves.savedByKgNext() && !allowRootSetupOnCurrentNode
+                ? savedActionTurn(events, eventIndex, cancellation) : null;
+          }
           String tag = event.name();
+          if (skippedRootMove && !isRootGameProperty(tag) && !isSetupProperty(tag)) break;
           String tagContent = event.legacyValue(cancellation);
-          // We got tag, we can parse this tag now.
+          if (importMoves.consumePrivateProperty(
+              event, allowRootSetupOnCurrentNode, history, pendingNodeMetadata)) break;
           if (tag.equals("DD") && "true".equals(tagContent)) {
             appendDummyPlaceholder(history);
             currentNodeHasDummy = true;
+            currentNodeHasMove = false;
+            currentNodeHasSetupSnapshot = false;
           } else if (tag.equals("B") || tag.equals("W")) {
             if (currentNodeHasDummy) {
               history.previous();
               currentNodeHasDummy = false;
             }
-            moveStart = true;
-            addPassForMove = !currentNodeHasSetupSnapshot;
-            int[] move = convertSgfPosToCoord(tagContent, width, height);
-            // Save the step count
-            //  subTreeStepMap.put(subTreeDepth, subTreeStepMap.get(subTreeDepth) + 1);
-            Stone color = tag.equals("B") ? Stone.BLACK : Stone.WHITE;
             BoardHistoryNode parent = history.getCurrentHistoryNode();
-            boolean newBranch =
-                parent.hasVariations()
-                    || parent.next(true).map(BoardHistoryNode::isEndDummay).orElse(false);
-            if (move == null) {
-              history.pass(color, newBranch, false);
-            } else {
-              history.place(move[0], move[1], color, newBranch, false, false,
-                  options.noCapture(), options.canSuicidal());
+            boolean newBranch = importMoves.startsActionVariation(parent);
+            // A later move in the same source node can still reject this candidate and its payload.
+            boolean keepSeparate = !newBranch && parent.numberOfChildren() > 0
+                && hasLaterMove(events, eventIndex, cancellation);
+            MoveImportResult result =
+                importMoves.play(history, event, tagContent, newBranch, keepSeparate);
+            if (result != MoveImportResult.ACCEPTED) {
+              nodeStart.discard(history, pendingNodeMetadata);
+              if (allowRootSetupOnCurrentNode && result == MoveImportResult.REJECTED) {
+                // Full readers apply start stones in place before playing a root action.
+                history.setHead(new BoardHistoryNode(BoardData.empty(width, height)));
+                gameProperties.clear();
+              }
+              moveStart = nodeStart.movesStarted();
+              currentNodeHasMove = false;
+              currentNodeHasSetupSnapshot = false;
+              pendingProps.clear();
+              if (result == MoveImportResult.REJECTED) {
+                eventIndex = endOfRejectedVariation(events, eventIndex, cancellation) - 1;
+              } else if (allowRootSetupOnCurrentNode) {
+                // The legacy off-board tolerance keeps the root's game declarations and setup.
+                skippedRootMove = true;
+              } else {
+                eventIndex = endOfNode(events, eventIndex, cancellation) - 1;
+              }
+              break;
             }
+            moveStart = true;
+            // A later setup starts a new snapshot after this action.
+            currentNodeHasSetupSnapshot = false;
             currentNodeHasMove = true;
-            if (newBranch) {
-              processPendingPros(history, pendingProps);
-            }
+            if (newBranch) processPendingPros(history, pendingProps);
             flushPendingNodeMetadataToCurrentNode(history, pendingNodeMetadata);
           } else if (tag.equals("C")) {
-            // Support comment
             if (shouldBufferNodeMetadata(currentNodeHasMove, currentNodeHasSetupSnapshot)) {
               bufferNodeMetadata(pendingNodeMetadata, tag, tagContent);
             } else {
-              BoardHistoryNode target =
-                  getSetupPropertyTargetNode(
-                      history, currentNodeHasSetupSnapshot);
-              target.getData().comment = tagContent;
+              history.getData().comment = tagContent;
             }
           } else if (isAnalysisTag(tag)) {
-            if (isSecondaryEngineAnalysisTag(tag)) {
-              prepared.extraMode2 = true;
-            }
             if (shouldBufferNodeMetadata(currentNodeHasMove, currentNodeHasSetupSnapshot)) {
               bufferNodeAnalysis(pendingNodeMetadata, tag, tagContent);
             } else {
-              BoardHistoryNode target =
-                  getSetupPropertyTargetNode(
-                      history, currentNodeHasSetupSnapshot);
-              analysisImport.applyTag(target.getData(), tag, tagContent);
+              analysisImport.applyTag(history.getData(), tag, tagContent);
             }
-          } else if (tag.equals("AB") || tag.equals("AW")) {
-            int[] move = convertSgfPosToCoord(tagContent, width, height);
-            Stone color = tag.equals("AB") ? Stone.BLACK : Stone.WHITE;
-            if (isRootSetupContext(
-                history, moveStart, allowRootSetupOnCurrentNode)) {
-              applyRootSetupProperty(history, tag, tagContent, move, color, false);
-            } else {
-              if (addPassForMove) {
+          } else if (event == actionTurn) {
+            applyCurrentPlayerProperty(history, tagContent);
+          } else if (isSetupProperty(tag)) {
+            currentNodeHasDummy = false;
+            boolean rootSetup = isRootSetupContext(history, moveStart, allowRootSetupOnCurrentNode);
+            if (!rootSetup) {
+              if (!currentNodeHasSetupSnapshot) {
                 boolean newBranch =
-                    history.getCurrentHistoryNode().hasVariations();
-                appendSetupSnapshot(
-                    history, newBranch, pendingProps,
-                    currentNodeHasMove, analysisImport);
-                addPassForMove = false;
+                    importMoves.startsSetupVariation(history.getCurrentHistoryNode());
+                appendSetupSnapshot(history, newBranch, pendingProps, currentNodeHasMove, analysisImport);
                 currentNodeHasSetupSnapshot = true;
               }
-              BoardHistoryNode target =
-                  getSetupPropertyTargetNode(
-                      history, currentNodeHasSetupSnapshot);
-              movePendingNodeMetadataToTarget(
-                  history, target, pendingNodeMetadata);
-              addNodePropertyOnNode(history, target, tag, tagContent);
-              if (move != null) {
-                addExtraStoneOnNode(history, target, move[0], move[1], color);
-              }
+              flushPendingNodeMetadataToCurrentNode(history, pendingNodeMetadata);
             }
-          } else if (tag.equals("PL")) {
-            if (isRootSetupContext(
-                history, moveStart, allowRootSetupOnCurrentNode)) {
-              applyRootPlayerProperty(history, tagContent);
-            } else {
-              if (addPassForMove) {
-                boolean newBranch =
-                    history.getCurrentHistoryNode().hasVariations();
-                appendSetupSnapshot(
-                    history, newBranch, pendingProps,
-                    currentNodeHasMove, analysisImport);
-                addPassForMove = false;
-                currentNodeHasSetupSnapshot = true;
-              }
-              BoardHistoryNode target =
-                  getSetupPropertyTargetNode(
-                      history, currentNodeHasSetupSnapshot);
-              movePendingNodeMetadataToTarget(
-                  history, target, pendingNodeMetadata);
-              applyCurrentPlayerPropertyOnNode(history, target, tagContent);
-            }
+            applySetupProperty(history, tag, tagContent, rootSetup, false);
           } else if (tag.equals("PB")) {
-            blackPlayer = decodeGameInfoText(tagContent, cancellation);
+            gameInfo.setPlayerBlack(decodeGameInfoText(tagContent, cancellation));
           } else if (tag.equals("PW")) {
-            whitePlayer = decodeGameInfoText(tagContent, cancellation);
+            gameInfo.setPlayerWhite(decodeGameInfoText(tagContent, cancellation));
           } else if (tag.equals("RE")) {
-            result = decodeGameInfoText(tagContent, cancellation);
-          } else if (tag.equals("DZ")) {
-            if (tagContent.equals("Y")) {
-              prepared.pkBoard = true;
-            }
-            if (tagContent.equals("KB")) {
-              prepared.pkBoard = true;
-              prepared.kataBoard = true;
-              prepared.pkBoardKataB = true;
-            }
-            if (tagContent.equals("KW")) {
-              prepared.pkBoard = true;
-              prepared.kataBoard = true;
-              prepared.pkBoardKataW = true;
-            }
-            if (tagContent.equals("G")) {
-              prepared.kataBoard = true;
-            }
-          } else if (tag.equals("KM")
-              || tag.equals("KO")) { // Cyberoro and some site uses komi tag as KO.
+            gameInfo.setResultNoUI(decodeGameInfoText(tagContent, cancellation));
+          } else if (file != null && tag.equals("DZ")) {
+            file.readBoardMode(tagContent);
+          } else if (file == null && tag.equals("HA")) {
+            // A malformed later HA must not overwrite a previously imported handicap.
             try {
-              if (!tagContent.trim().isEmpty()) {
-                komi = Double.parseDouble(tagContent);
-                if (tag.equals("KM") && allowRootSetupOnCurrentNode) {
-                  rootKomi = komi;
-                }
-                parsedKomiTag = true;
-              }
+              int handicap = tagContent.isBlank() ? 0 : Integer.parseInt(tagContent.trim());
+              gameInfo.setHandicap(handicap);
+              if (serverScoring != null) serverScoring.setHandicap(handicap);
             } catch (NumberFormatException e) {
               e.printStackTrace();
             }
-          }
-          //          else if (tag.equals("HA")) {
-          //            try {
-          //              if (!tagContent.trim().isEmpty()) {
-          //                if (Integer.parseInt(tagContent.trim()) > 0) hasHandicap = true;
-          //              }
-          //            } catch (NumberFormatException e) {
-          //              e.printStackTrace();
-          //            }
-          //          }
-          //          else if (tag.equals("RU")) {
-          //            if (!tagContent.trim().isEmpty()) {
-          //              String rules = tagContent.toLowerCase();
-          //              if (rules.contains("japanese")
-          //                  || rules.contains("jp")
-          //                  || rules.contains("korean")
-          //                  || rules.contains("kr")) isChineseRule = false;
-          //            }
-          //          }
-          else {
-            if (allowRootSetupOnCurrentNode && isRootGameProperty(tag)) {
-              addProperty(gameProperties, tag, tagContent);
-            } else if (moveStart) {
-              // Other SGF node properties
-              if ("AE".equals(tag)) {
-                // remove a stone
-                if (addPassForMove) {
-                  boolean newBranch =
-                      history.getCurrentHistoryNode().hasVariations();
-                  appendSetupSnapshot(
-                      history, newBranch, pendingProps,
-                      currentNodeHasMove, analysisImport);
-                  addPassForMove = false;
-                  currentNodeHasSetupSnapshot = true;
-                }
-                BoardHistoryNode target =
-                    getSetupPropertyTargetNode(
-                        history, currentNodeHasSetupSnapshot);
-                movePendingNodeMetadataToTarget(
-                    history, target, pendingNodeMetadata);
-                addNodePropertyOnNode(history, target, tag, tagContent);
-                int[] move = convertSgfPosToCoord(tagContent, width, height);
-                if (move != null) {
-                  removeStoneOnNode(
-                      history, target, move[0], move[1], Stone.EMPTY, false);
-                }
-              } else if (currentNodeHasSetupSnapshot) {
-                BoardHistoryNode target =
-                    getSetupPropertyTargetNode(
-                        history, currentNodeHasSetupSnapshot);
-                addNodePropertyOnNode(history, target, tag, tagContent);
-              } else if (!"FIT".equals(tag)
-                  && shouldBufferNodeMetadata(currentNodeHasMove, currentNodeHasSetupSnapshot)) {
-                bufferNodeMetadata(pendingNodeMetadata, tag, tagContent);
-              } else if (!"FIT".equals(tag)) {
-                boolean firstProp =
-                    history.getCurrentHistoryNode().hasVariations();
-                // (subTreeStepMap.get(subTreeDepth).hasVariations());
-                if (firstProp) {
-                  addProperty(pendingProps, tag, tagContent);
-                } else {
-                  addNodePropertyOnNode(
-                      history,
-                      history.getCurrentHistoryNode(),
-                      tag,
-                      tagContent);
-                }
-              }
-            } else {
-              boolean rootSetupContext =
-                  isRootSetupContext(
-                      history, moveStart, allowRootSetupOnCurrentNode);
-              if ("AE".equals(tag) && rootSetupContext) {
-                int[] move = convertSgfPosToCoord(tagContent, width, height);
-                applyRootSetupProperty(
-                    history, tag, tagContent, move, Stone.EMPTY, false);
-              } else if ("AE".equals(tag)) {
-                if (addPassForMove) {
-                  boolean newBranch =
-                      history.getCurrentHistoryNode().hasVariations();
-                  appendSetupSnapshot(
-                      history, newBranch, pendingProps,
-                      currentNodeHasMove, analysisImport);
-                  addPassForMove = false;
-                  currentNodeHasSetupSnapshot = true;
-                }
-                BoardHistoryNode target =
-                    getSetupPropertyTargetNode(
-                        history, currentNodeHasSetupSnapshot);
-                movePendingNodeMetadataToTarget(
-                    history, target, pendingNodeMetadata);
-                addNodePropertyOnNode(history, target, tag, tagContent);
-                int[] move = convertSgfPosToCoord(tagContent, width, height);
-                if (move != null) {
-                  removeStoneOnNode(
-                      history, target, move[0], move[1], Stone.EMPTY, false);
-                }
-              } else if (shouldBufferNodeMetadata(currentNodeHasMove, currentNodeHasSetupSnapshot)) {
-                bufferNodeMetadata(pendingNodeMetadata, tag, tagContent);
-              } else {
-                BoardHistoryNode target =
-                    getSetupPropertyTargetNode(
-                        history, currentNodeHasSetupSnapshot);
-                addNodePropertyOnNode(history, target, tag, tagContent);
+          } else if (tag.equals("KM") || (file != null && tag.equals("KO"))) {
+            // Cyberoro and some other file producers use KO as a komi alias.
+            if ((readKomiTag || serverScoring != null) && !tagContent.isBlank()) {
+              try {
+                komi = Double.parseDouble(tagContent);
+                if (tag.equals("KM") && allowRootSetupOnCurrentNode) rootKomi = komi;
+              } catch (NumberFormatException e) {
+                e.printStackTrace();
               }
             }
+          } else if (allowRootSetupOnCurrentNode && isRootGameProperty(tag)) {
+            addProperty(gameProperties, tag, tagContent);
+          } else if (file != null && moveStart && !currentNodeHasSetupSnapshot && tag.equals("FIT")) {
+            // Live files recompute move matching; standalone imports retain the original property.
+            break;
+          } else if (shouldBufferNodeMetadata(currentNodeHasMove, currentNodeHasSetupSnapshot)) {
+            bufferNodeMetadata(pendingNodeMetadata, tag, tagContent);
+          } else if (moveStart && !currentNodeHasSetupSnapshot
+              && history.getCurrentHistoryNode().hasVariations()) {
+            addProperty(pendingProps, tag, tagContent);
+          } else {
+            history.addNodeProperty(tag, tagContent);
           }
           break;
         case ';':
           if (!(subTreeDepth > 1 && !isMultiGo)) {
             flushPendingNodeMetadataToCurrentNode(history, pendingNodeMetadata);
             currentNodeHasDummy = false;
+            skippedRootMove = false;
             topLevelNodeCount += 1;
             allowRootSetupOnCurrentNode = topLevelNodeCount == 1;
-            addPassForMove = true;
+            if (allowRootSetupOnCurrentNode) {
+              pendingNodeMetadata.rootPosition =
+                  importMoves.rootPosition(events, eventIndex + 1, cancellation);
+            }
             currentNodeHasSetupSnapshot = false;
             currentNodeHasMove = false;
           }
@@ -903,36 +781,27 @@ public class SGFParser {
       }
     }
     flushPendingNodeMetadataToCurrentNode(history, pendingNodeMetadata);
-    Optional<Double> parsedKomi =
-        parsedKomiTag
-            ? normalizeSgfKomi(
-                komi, rootKomi, gameProperties, width * height)
-            : Optional.empty();
-    if (parsedKomi.isPresent()
-        && (options.readKomi()
-            || isSetupOrHandicapGame(history)
-            || parseHandicapProperty(getOrDefault(gameProperties, "HA", null)) > 0)) {
-      //      if (!hasHandicap && komi == 0) {
-      //        if (isChineseRule) komi = 7.5;
-      //        else komi = 6.5;
-      //      }
-      prepared.importedKomi = true;
-      history.getGameInfo().setKomiNoMenu(parsedKomi.get());
+    if (file != null) {
+      gameInfo.setHandicap(parseHandicapProperty(getOrDefault(gameProperties, "HA", null)));
+      file.extraMode2 = analysisImport.hasSecondaryTag;
+      file.rewindStart = history.getCurrentHistoryNode();
     }
-    GameInfo gameInfo = history.getGameInfo();
-    gameInfo.setPlayerBlack(blackPlayer);
-    gameInfo.setPlayerWhite(whitePlayer);
-    gameInfo.setResultNoUI(result);
-    gameInfo.setDate(decodeGameInfoText(getOrDefault(gameProperties, "DT", null), cancellation));
-    gameInfo.setHandicap(parseHandicapProperty(getOrDefault(gameProperties, "HA", null)));
-    prepared.rewindStart = history.getCurrentHistoryNode();
-    // Preserve the live rewind's move markers without navigation or engine/UI side effects.
     do {
       cancellation.check();
-      history.getCurrentHistoryNode().next().ifPresent(BoardHistoryNode::updateIsBest);
+      if (file != null) history.getCurrentHistoryNode().next().ifPresent(BoardHistoryNode::updateIsBest);
     } while (history.previous().isPresent());
-    if (gameProperties.size() > 0) {
-      history.getData().addProperties(gameProperties);
+    history.getData().addProperties(gameProperties);
+    gameInfo.setDate(decodeGameInfoText(getOrDefault(gameProperties, "DT", null), cancellation));
+    if (file == null) stabilizeRootSetupSideToPlay(history);
+    boolean importKomi = readKomiTag && (options.readKomi() || isSetupOrHandicapGame(history));
+    if (komi != null && (importKomi || serverScoring != null)) {
+      normalizeSgfKomi(komi, rootKomi, gameProperties, width * height).ifPresent(value -> {
+        if (serverScoring != null) serverScoring.setKomiNoMenu(value);
+        if (importKomi) {
+          gameInfo.setKomiNoMenu(value);
+          if (file != null) file.importedKomi = true;
+        }
+      });
     }
   }
 
@@ -1016,29 +885,9 @@ public class SGFParser {
   }
 
   public static String saveMainTrunkRawToString() throws IOException {
-    boolean originalSavingRaw = LizzieFrame.isSavingRaw;
-    boolean originalSavingRawComment = LizzieFrame.isSavingRawComment;
-    GameInfo originalGameInfo = copyGameInfo(Lizzie.board.getHistory().getGameInfo());
-    int startMoveNumber = 0;
-    boolean blackToPlay = Lizzie.board.getHistory().getStart().getData().blackToPlay;
-    if (Lizzie.board.hasStartStone) {
-      startMoveNumber += Lizzie.board.startStonelist.size();
-    }
-    try {
-      Lizzie.board.saveListForEdit();
-      Lizzie.board.clearforedit();
-      Lizzie.board.getHistory().setGameInfo(originalGameInfo);
-      Lizzie.board.setMoveListWithFlatten(
-          Lizzie.board.tempallmovelist, startMoveNumber, blackToPlay);
-      Lizzie.board.getHistory().getStart().getData().comment = "";
-      LizzieFrame.isSavingRaw = true;
-      LizzieFrame.isSavingRawComment = false;
-      return saveToString(false);
-    } finally {
-      LizzieFrame.isSavingRaw = originalSavingRaw;
-      LizzieFrame.isSavingRawComment = originalSavingRawComment;
-      Lizzie.board.clearEditStuff();
-    }
+    Board board = Lizzie.board;
+    return prepareSave(board, board.getHistory(), false, false, true, true, true, true, false)
+        .serialize();
   }
 
   private static GameInfo copyGameInfo(GameInfo original) {
@@ -1239,20 +1088,8 @@ public class SGFParser {
       return data.komi == -999 ? komi : data.komi;
     }
 
-    String asCoord(int index) {
-      return SGFParser.asCoord(index / boardHeight, index % boardHeight, boardWidth, boardHeight);
-    }
-
     String asCoord(int[] coord) {
-      return SGFParser.asCoord(coord[0], coord[1], boardWidth, boardHeight);
-    }
-
-    int[] parseCoord(String value) {
-      return convertSgfPosToCoord(value, boardWidth, boardHeight);
-    }
-
-    boolean isOnBoard(int[] coord) {
-      return coord[0] >= 0 && coord[0] < boardWidth && coord[1] >= 0 && coord[1] < boardHeight;
+      return SgfDocument.asCoord(coord[0], coord[1], boardWidth, boardHeight);
     }
 
     void clearLoadingAfterSerializationFailure() {
@@ -1631,8 +1468,9 @@ public class SGFParser {
       // }
 
       // move to the first move
-      Map<BoardHistoryNode, BoardHistoryNode> selectedBranch = new IdentityHashMap<>();
+      Map<BoardHistoryNode, BoardHistoryNode> selectedBranch = null;
       if (mainTrunkOnly && !captureBranchOnly) {
+        selectedBranch = new IdentityHashMap<>();
         BoardHistoryNode selected = history.getCurrentHistoryNode();
         while (selected.previous().isPresent()) {
           BoardHistoryNode parent = selected.previous().get();
@@ -1665,43 +1503,7 @@ public class SGFParser {
       rootData.setProperty("RE", Escaping(result));
       rootData.setProperty("SZ", boardSizeTag);
       rootData.setProperty("CA", "UTF-8");
-      if (rootData.isSnapshotNode()) {
-        builder.append(materializedRootSnapshotProperties(rootData, history.getStones(), saveContext));
-      } else {
-        builder.append(rootData.propertiesString());
-        if (handicap != 0) {
-          builder.append("AB");
-          Stone[] stones = history.getStones();
-          for (int i = 0; i < stones.length; i++) {
-            Stone stone = stones[i];
-            if (stone.isBlack()) {
-              // i = x * Board.BOARD_SIZE + y;
-              builder.append('[').append(saveContext.asCoord(i)).append(']');
-            }
-          }
-        } else {
-          // Process the AW/AB stone
-          Stone[] stones = history.getStones();
-          StringBuilder abStone = new StringBuilder();
-          StringBuilder awStone = new StringBuilder();
-          for (int i = 0; i < stones.length; i++) {
-            Stone stone = stones[i];
-            if (stone.isBlack() || stone.isWhite()) {
-              if (stone.isBlack()) {
-                abStone.append('[').append(saveContext.asCoord(i)).append(']');
-              } else {
-                awStone.append('[').append(saveContext.asCoord(i)).append(']');
-              }
-            }
-          }
-          if (abStone.length() > 0) {
-            builder.append("AB").append(abStone);
-          }
-          if (awStone.length() > 0) {
-            builder.append("AW").append(awStone);
-          }
-        }
-      }
+      builder.append(materializedRootSetupProperties(rootData, saveContext));
 
       // The AW/AB Comment
       if (!stripRootMetadata && !history.getData().comment.isEmpty()) {
@@ -1751,23 +1553,23 @@ public class SGFParser {
         if (cur != rootNode) {
           builder = generateNode(saveContext, cur, forUpload, builder);
         }
-        if (mainTrunkOnly && !captureBranchOnly) {
-          BoardHistoryNode next = selectedBranch.getOrDefault(cur, cur.next().orElse(null));
-          if (next != null) stack.push(next);
-        } else {
-          boolean hasBrothers = (cur.numberOfChildren() > 1);
-          if (cur.numberOfChildren() >= 1) {
-            for (int i = cur.numberOfChildren() - 1; i >= 0; i--) {
-              if (hasBrothers) stack.push(makerEnd);
-              stack.push(cur.getVariations().get(i));
-              if (hasBrothers) stack.push(makerBeg);
-            }
-          }
+        var children = childrenForSave(cur, selectedBranch);
+        for (int i = children.size() - 1; i >= 0; i--) {
+          if (children.size() > 1) stack.push(makerEnd);
+          stack.push(children.get(i));
+          if (children.size() > 1) stack.push(makerBeg);
         }
       }
       builder.append(')');
       return builder.toString();
     }
+  }
+
+  private static List<BoardHistoryNode> childrenForSave(BoardHistoryNode node,
+      Map<BoardHistoryNode, BoardHistoryNode> selectedBranch) {
+    if (selectedBranch == null) return node.getVariations();
+    var next = selectedBranch.getOrDefault(node, node.next().orElse(null));
+    return next == null ? List.of() : List.of(next);
   }
 
   /** Generate node with variations */
@@ -1887,15 +1689,8 @@ public class SGFParser {
       return builder;
     }
     BoardData data = node.getData();
-    if (data.isSnapshotNode() && node.previous().isPresent()) {
-      builder.append(";");
-      builder.append(materializedSetupProperties(node, saveContext));
-      appendSerializedComment(builder, node, forUpload, true, saveContext);
-      return builder;
-    }
-    if (shouldSerializeSetupSnapshot(data)) {
-      builder.append(";");
-      builder.append(data.propertiesString());
+    if (data.isSnapshotNode() && (node.previous().isPresent() || hasRootSetupStoneProperties(data))) {
+      builder.append(';').append(materializedSetupProperties(node, saveContext));
       appendSerializedComment(builder, node, forUpload, true, saveContext);
       return builder;
     }
@@ -1918,7 +1713,7 @@ public class SGFParser {
       }
 
       // Node properties
-      builder.append(data.propertiesString());
+      builder.append(propertiesString(SgfCaptureModes.propertiesForAction(data)));
 
       if (forUpload) {
         builder.append(String.format(Locale.ENGLISH, "FIT[%s]", getMatchValue(node)));
@@ -1929,27 +1724,19 @@ public class SGFParser {
     return builder;
   }
 
-  private static boolean shouldSerializeSetupSnapshot(BoardData data) {
-    if (!data.isSnapshotNode()) {
-      return false;
-    }
-    Map<String, List<String>> properties = data.getProperties();
-    return properties.containsKey("AB")
-        || properties.containsKey("AW")
-        || properties.containsKey("AE");
-  }
-
-  private static String materializedRootSnapshotProperties(
-      BoardData rootData, Stone[] stones, SaveContext saveContext) {
-    Map<String, List<String>> properties = new LinkedHashMap<String, List<String>>();
-    Map<String, List<String>> rootSetup =
-        collectCurrentRootSetup(stones, rootData.blackToPlay, saveContext);
+  private static String materializedRootSetupProperties(BoardData rootData, SaveContext saveContext) {
+    int width = saveContext.boardWidth();
+    int height = saveContext.boardHeight();
+    BitSet points = SnapshotSetup.points(rootData, null, width, height);
+    Map<String, List<String>> rootSetup = SnapshotSetup.properties(rootData, points, width, height);
+    addProperty(rootSetup, "PL", rootData.blackToPlay ? "B" : "W");
+    Map<String, List<String>> properties = new LinkedHashMap<>();
     boolean setupInserted = false;
     for (Map.Entry<String, List<String>> entry : rootData.getProperties().entrySet()) {
       String key = entry.getKey();
-      if (isRootSetupSerializationProperty(key)) {
+      if (isSetupProperty(key)) {
         if (!setupInserted) {
-          addProperties(properties, rootSetup);
+          properties.putAll(rootSetup);
           setupInserted = true;
         }
         continue;
@@ -1957,130 +1744,39 @@ public class SGFParser {
       addPropertyValues(properties, key, entry.getValue());
     }
     if (!setupInserted) {
-      addProperties(properties, rootSetup);
+      properties.putAll(rootSetup);
     }
+    SgfRootPosition.appendTo(properties, rootData, width, height);
+    SgfCaptureModes.markRoot(properties);
     return propertiesString(properties);
   }
 
-  private static Map<String, List<String>> collectCurrentRootSetup(
-      Stone[] stones, boolean blackToPlay, SaveContext saveContext) {
-    Map<String, List<String>> setup = new LinkedHashMap<String, List<String>>();
-    for (int index = 0; index < stones.length; index++) {
-      Stone stone = stones[index];
-      if (stone.isBlack()) {
-        addSetupProperty(setup, "AB", saveContext.asCoord(index));
-      } else if (stone.isWhite()) {
-        addSetupProperty(setup, "AW", saveContext.asCoord(index));
-      }
-    }
-    addProperty(setup, "PL", blackToPlay ? "B" : "W");
-    return setup;
-  }
-
-  private static boolean isRootSetupSerializationProperty(String key) {
+  private static boolean isSetupProperty(String key) {
     return "AB".equals(key) || "AW".equals(key) || "AE".equals(key) || "PL".equals(key);
   }
 
   private static String materializedSetupProperties(BoardHistoryNode node, SaveContext saveContext) {
-    Map<String, List<String>> properties = new LinkedHashMap<String, List<String>>();
     BoardData data = node.getData();
+    BoardData parent = node.previous().map(BoardHistoryNode::getData).orElse(null);
+    int width = saveContext.boardWidth();
+    int height = saveContext.boardHeight();
+    BitSet points = parent == null
+        ? SnapshotSetup.declaredPoints(data, width, height)
+        : SnapshotSetup.points(data, parent, width, height);
+    Map<String, List<String>> properties = new LinkedHashMap<>();
     addProperty(properties, "PL", data.blackToPlay ? "B" : "W");
-    appendSetupStoneDelta(properties, node, saveContext);
+    // FF[4] AB and AW overwrite the inherited stone. Each point has one final declaration.
+    properties.putAll(SnapshotSetup.properties(data, points, width, height));
     data.getProperties()
         .forEach(
             (key, value) -> {
-              if ("PL".equals(key)) {
-                return;
+              if (!isSetupProperty(key)) {
+                addPropertyValues(properties, key, value);
               }
-              if (isSetupStoneProperty(key)) {
-                addSemanticallyMatchingSetupValues(properties, node, key, value, saveContext);
-                return;
-              }
-              addPropertyValues(properties, key, value);
             });
-    return propertiesString(properties);
-  }
-
-  private static void appendSetupStoneDelta(
-      Map<String, List<String>> properties, BoardHistoryNode node, SaveContext saveContext) {
-    Stone[] currentStones = node.getData().stones;
-    Stone[] previousStones = node.previous().get().getData().stones;
-    for (int index = 0; index < currentStones.length; index++) {
-      Stone currentStone = currentStones[index];
-      Stone previousStone = previousStones[index];
-      if (currentStone == previousStone) {
-        continue;
-      }
-      if (!previousStone.isEmpty()) {
-        addSetupProperty(properties, "AE", saveContext.asCoord(index));
-      }
-      if (currentStone.isBlack()) {
-        addSetupProperty(properties, "AB", saveContext.asCoord(index));
-      } else if (currentStone.isWhite()) {
-        addSetupProperty(properties, "AW", saveContext.asCoord(index));
-      }
-    }
-  }
-
-  private static void addSemanticallyMatchingSetupValues(
-      Map<String, List<String>> properties, BoardHistoryNode node, String key, List<String> rawValues,
-      SaveContext saveContext) {
-    if (rawValues == null || rawValues.isEmpty()) {
-      return;
-    }
-    Stone[] currentStones = node.getData().stones;
-    Stone[] previousStones = node.previous().get().getData().stones;
-    boolean keepExplicitRemovedStoneMetadata = node.hasRemovedStone();
-    for (String value : rawValues) {
-      String normalizedValue = value.trim();
-      int[] coord = saveContext.parseCoord(normalizedValue);
-      if (!matchesMaterializedSetupSemantics(
-          key, coord, currentStones, previousStones, keepExplicitRemovedStoneMetadata, saveContext)) {
-        continue;
-      }
-      addSetupProperty(properties, key, normalizedValue);
-    }
-  }
-
-  private static boolean matchesMaterializedSetupSemantics(
-      String key,
-      int[] coord,
-      Stone[] currentStones,
-      Stone[] previousStones,
-      boolean keepExplicitRemovedStoneMetadata,
-      SaveContext saveContext) {
-    if (coord == null || !saveContext.isOnBoard(coord)) {
-      return false;
-    }
-    int index = coord[0] * saveContext.boardHeight() + coord[1];
-    Stone currentStone = currentStones[index];
-    Stone previousStone = previousStones[index];
-    if ("AB".equals(key)) {
-      return currentStone != previousStone && currentStone.isBlack();
-    }
-    if ("AW".equals(key)) {
-      return currentStone != previousStone && currentStone.isWhite();
-    }
-    if (!"AE".equals(key) || !currentStone.isEmpty()) {
-      return false;
-    }
-    if (currentStone != previousStone) {
-      return true;
-    }
-    return keepExplicitRemovedStoneMetadata;
-  }
-
-  private static void addSetupProperty(Map<String, List<String>> properties, String key, String value) {
-    if (value == null || value.isEmpty()) {
-      return;
-    }
-    if (!properties.getOrDefault(key, List.of()).contains(value)) {
-      addProperty(properties, key, value);
-    }
-  }
-
-  private static boolean isSetupStoneProperty(String key) {
-    return "AB".equals(key) || "AW".equals(key) || "AE".equals(key);
+    String setup = propertiesString(properties);
+    return parent == null ? setup
+        : SgfSetupRecolor.removalStage(data, parent, points, width, height) + setup;
   }
 
   private static void appendSerializedComment(
@@ -3601,6 +3297,7 @@ public class SGFParser {
 
   private static final class PendingNodeMetadata {
     private final AnalysisImport analysisImport;
+    private SgfRootPosition rootPosition;
     private String comment;
     private final Map<String, List<String>> properties = new LinkedHashMap<String, List<String>>();
     private final List<PendingAnalysisPayload> analysisPayloads =
@@ -3611,10 +3308,19 @@ public class SGFParser {
     }
 
     private boolean isEmpty() {
-      return comment == null && properties.isEmpty() && analysisPayloads.isEmpty();
+      return rootPosition == null && comment == null && properties.isEmpty() && analysisPayloads.isEmpty();
+    }
+
+    private void restoreRootPosition(BoardHistoryNode node) {
+      if (rootPosition == null) return;
+      if (node.previous().isEmpty() && node.getData().isSnapshotNode()) {
+        rootPosition.restore(node.getData(), analysisImport.cancellation);
+      }
+      rootPosition = null;
     }
 
     private void clear() {
+      rootPosition = null;
       comment = null;
       properties.clear();
       analysisPayloads.clear();
@@ -3638,7 +3344,7 @@ public class SGFParser {
       case "AP", "CA", "FF", "GM", "ST", "SZ",
           "AN", "BR", "BT", "CP", "DT", "EV", "GN", "GC", "ON", "OT", "PB", "PC",
           "PW", "RE", "RO", "RU", "SO", "TM", "US", "WR", "WT", "HA", "KM",
-          "DZ", "KO" -> true;
+          "DZ", "KO", SgfCaptureModes.ROOT_FLAG, SgfRootPosition.PROPERTY -> true;
       default -> false;
     };
   }
@@ -3675,21 +3381,14 @@ public class SGFParser {
 
   private static void flushPendingNodeMetadataToCurrentNode(
       BoardHistoryList history, PendingNodeMetadata pendingNodeMetadata) {
-    movePendingNodeMetadataToTarget(history, history.getCurrentHistoryNode(), pendingNodeMetadata);
-  }
-
-  private static void movePendingNodeMetadataToTarget(
-      BoardHistoryList history,
-      BoardHistoryNode target,
-      PendingNodeMetadata pendingNodeMetadata) {
-    if (pendingNodeMetadata == null || pendingNodeMetadata.isEmpty()) {
-      return;
-    }
+    if (pendingNodeMetadata.isEmpty()) return;
+    var target = history.getCurrentHistoryNode();
+    pendingNodeMetadata.restoreRootPosition(target);
     if (pendingNodeMetadata.comment != null) {
       target.getData().comment = pendingNodeMetadata.comment;
     }
     pendingNodeMetadata.properties.forEach(
-        (key, values) -> values.forEach(value -> addNodePropertyOnNode(history, target, key, value)));
+        (key, values) -> values.forEach(value -> history.addNodeProperty(key, value)));
     applyPendingAnalysisPayloads(target.getData(), pendingNodeMetadata);
     pendingNodeMetadata.clear();
   }
@@ -3866,99 +3565,6 @@ public class SGFParser {
         && !history.getCurrentHistoryNode().previous().isPresent();
   }
 
-  private static boolean isRootSetupContext(BoardHistoryList history, boolean moveStart) {
-    return isRootSetupContext(history, moveStart, true);
-  }
-
-  private static BoardHistoryNode getSetupPropertyTargetNode(
-      BoardHistoryList history, boolean currentNodeHasSetupSnapshot) {
-    BoardHistoryNode current = history.getCurrentHistoryNode();
-    if (!currentNodeHasSetupSnapshot || !current.getData().isHistoryActionNode()) {
-      return current;
-    }
-    if (!current.previous().isPresent()) {
-      return current;
-    }
-    BoardHistoryNode previous = current.previous().get();
-    if (!previous.getData().isSnapshotNode()) {
-      return current;
-    }
-    return previous;
-  }
-
-  private static void runOnNode(
-      BoardHistoryList history, BoardHistoryNode target, Runnable action) {
-    BoardHistoryNode original = history.getCurrentHistoryNode();
-    if (original == target) {
-      action.run();
-      return;
-    }
-    history.setHead(target);
-    try {
-      action.run();
-    } finally {
-      history.setHead(original);
-    }
-  }
-
-  private static void addNodePropertyOnNode(
-      BoardHistoryList history, BoardHistoryNode target, String key, String value) {
-    runOnNode(history, target, () -> history.addNodeProperty(key, value));
-  }
-
-  private static void addExtraStoneOnNode(
-      BoardHistoryList history, BoardHistoryNode target, int x, int y, Stone color) {
-    runOnNode(history, target, () -> history.addExtraStone(x, y, color));
-  }
-
-  private static void removeStoneOnNode(
-      BoardHistoryList history, BoardHistoryNode target, int x, int y, Stone color) {
-    removeStoneOnNode(history, target, x, y, color, true);
-  }
-
-  private static void removeStoneOnNode(
-      BoardHistoryList history,
-      BoardHistoryNode target,
-      int x,
-      int y,
-      Stone color,
-      boolean refreshUi) {
-    runOnNode(history, target, () -> removeStone(history, x, y, color, refreshUi));
-  }
-
-  private static void removeStone(
-      BoardHistoryList history, int x, int y, Stone color, boolean refreshUi) {
-    if (refreshUi) {
-      history.removeStone(x, y, color);
-      return;
-    }
-    removeStoneWithoutRefresh(history, x, y);
-  }
-
-  private static void removeStoneWithoutRefresh(BoardHistoryList history, int x, int y) {
-    synchronized (history) {
-      if (!history.isValid(x, y)) {
-        return;
-      }
-      int index = history.getIndex(x, y);
-      Stone[] stones = history.getStones();
-      if (stones[index] == Stone.EMPTY) {
-        return;
-      }
-      BoardData data = history.getData();
-      Stone oriColor = stones[index];
-      stones[index] = Stone.EMPTY;
-      data.zobrist.toggleStone(x, y, oriColor);
-      data.moveNumberList[index] = 0;
-      history.getCurrentHistoryNode().setRemovedStone();
-    }
-  }
-
-  private static void applyCurrentPlayerPropertyOnNode(
-      BoardHistoryList history, BoardHistoryNode target, String tagContent) {
-    runOnNode(history, target, () -> applyCurrentPlayerProperty(history, tagContent));
-  }
-
   private static void clearStartStoneState(BoardHistoryList targetHistory) {
     if (!isCurrentBoardHistory(targetHistory)) {
       return;
@@ -3975,35 +3581,29 @@ public class SGFParser {
     return Lizzie.board != null && history != null && Lizzie.board.getHistory() == history;
   }
 
-  private static void applyRootSetupProperty(
-      BoardHistoryList history, String tag, String tagContent, int[] move, Stone color) {
-    applyRootSetupProperty(history, tag, tagContent, move, color, isCurrentBoardHistory(history));
-  }
-
-  private static void applyRootSetupProperty(
-      BoardHistoryList history,
-      String tag,
-      String tagContent,
-      int[] move,
-      Stone color,
-      boolean refreshUi) {
-    clearStartStoneState(history);
-    history.addNodeProperty(tag, tagContent);
-    if (move == null) {
+  private static void applySetupProperty(BoardHistoryList history, String tag, String value,
+      boolean root, boolean refreshUi) {
+    if (root) clearStartStoneState(history);
+    if ("PL".equals(tag)) {
+      applyCurrentPlayerProperty(history, value);
       return;
     }
+    history.addNodeProperty(tag, value);
+    var board = history.getData().zobrist;
+    int[] point = convertSgfPosToCoord(value, board.width(), board.height());
+    if (point == null || !history.isValid(point[0], point[1])) return;
+    int x = point[0], y = point[1];
     if ("AE".equals(tag)) {
-      removeStone(history, move[0], move[1], color, refreshUi);
+      if (refreshUi) history.removeStone(x, y, Stone.EMPTY);
+      else history.removeSetupStone(x, y);
       return;
     }
-    if (history.getStones()[history.getIndex(move[0], move[1])] == Stone.EMPTY) {
-      history.addExtraStone(move[0], move[1], color);
-    }
-  }
-
-  private static void applyRootPlayerProperty(BoardHistoryList history, String tagContent) {
-    clearStartStoneState(history);
-    applyCurrentPlayerProperty(history, tagContent);
+    Stone color = "AB".equals(tag) ? Stone.BLACK : Stone.WHITE;
+    Stone previous = history.getStones()[history.getIndex(x, y)];
+    // The legacy root reader keeps the first stone at an overlapping setup point.
+    if (previous == color || (root && previous != Stone.EMPTY)) return;
+    if (previous != Stone.EMPTY) history.removeSetupStone(x, y);
+    history.addExtraStone(x, y, color);
   }
 
   private static void applyCurrentPlayerProperty(BoardHistoryList history, String tagContent) {
@@ -4140,28 +3740,7 @@ public class SGFParser {
       Map<String, List<String>> pendingProps,
       boolean transferLeadingMoveMetadata,
       AnalysisImport analysisImport) {
-    BoardData current = history.getData();
-    int snapshotPlayouts = transferLeadingMoveMetadata ? current.getPlayouts() : 0;
-    double snapshotWinrate = transferLeadingMoveMetadata ? current.winrate : 50;
-    BoardData snapshot =
-        BoardData.snapshot(
-            current.stones.clone(),
-            Optional.empty(),
-            Stone.EMPTY,
-            current.blackToPlay,
-            current.zobrist.clone(),
-            current.moveNumber,
-            current.moveNumberList.clone(),
-            current.blackCaptures,
-            current.whiteCaptures,
-            snapshotWinrate,
-            snapshotPlayouts);
-    if (!transferLeadingMoveMetadata) {
-      clearPrimaryAnalysisPayload(snapshot);
-      clearSecondaryAnalysisPayload(snapshot);
-    }
-    snapshot.moveMNNumber = current.moveMNNumber;
-    history.addOrGoto(snapshot, newBranch);
+    history.addSgfNode(history.newSetupSnapshot(transferLeadingMoveMetadata), newBranch);
     if (transferLeadingMoveMetadata) {
       moveLeadingSetupMetadataToSnapshot(history, analysisImport);
     }
@@ -4179,10 +3758,6 @@ public class SGFParser {
   }
 
   /** Decode GameInfo's SimpleText fields without changing the raw node-property representation. */
-  private static String decodeGameInfoText(String value) {
-    return decodeGameInfoText(value, SgfCancellation.NONE);
-  }
-
   private static String decodeGameInfoText(String value, SgfCancellation cancellation) {
     if (value == null) return null;
     StringBuilder text = new StringBuilder(value.length());
@@ -4205,10 +3780,257 @@ public class SGFParser {
     return text.toString();
   }
 
+  // Leave the closing event for the normal parser to restore the variation's original parent.
+  private static int endOfRejectedVariation(
+      List<SgfDocument.Event> events, int moveIndex, SgfCancellation cancellation) {
+    int nested = 0;
+    for (int i = moveIndex + 1; i < events.size(); i++) {
+      cancellation.checkEvery(i);
+      char kind = events.get(i).kind();
+      if (kind == '(') nested++;
+      if (kind == ')') {
+        if (nested == 0) return i;
+        nested--;
+      }
+    }
+    return events.size();
+  }
+
+  private static int endOfNode(
+      List<SgfDocument.Event> events, int moveIndex, SgfCancellation cancellation) {
+    int next = moveIndex + 1;
+    while (next < events.size() && events.get(next).kind() == 'P') {
+      cancellation.checkEvery(next);
+      next++;
+    }
+    return next;
+  }
+
+  private static boolean hasLaterMove(
+      List<SgfDocument.Event> events, int moveIndex, SgfCancellation cancellation) {
+    for (int i = moveIndex + 1; i < events.size() && events.get(i).kind() == 'P'; i++) {
+      cancellation.checkEvery(i);
+      String tag = events.get(i).name();
+      if (tag.equals("B") || tag.equals("W")) return true;
+    }
+    return false;
+  }
+
+  /** Our writer puts an edited turn on the action itself. Mixed setup nodes keep their SGF order. */
+  private static SgfDocument.Event savedActionTurn(
+      List<SgfDocument.Event> events, int first, SgfCancellation cancellation) {
+    var action = events.get(first);
+    if (!action.name().equals("B") && !action.name().equals("W")
+        && !(action.name().equals("DD") && action.rawValue().equals("true"))) return null;
+    SgfDocument.Event turn = null;
+    for (int i = first + 1; i < events.size() && events.get(i).kind() == 'P'; i++) {
+      cancellation.checkEvery(i);
+      var property = events.get(i);
+      switch (property.name()) {
+        case "PL" -> {
+          if (turn != null || validPlayer(property.rawValue()) == null) return null;
+          turn = property;
+        }
+        case "B", "W", "AB", "AW", "AE" -> { return null; }
+        case "DD" -> { if (property.rawValue().equals("true")) return null; }
+      }
+    }
+    return turn;
+  }
+
+  /** An SGF node can append several history nodes before its final move is checked. */
+  private record ImportedNodeStart(BoardHistoryNode parent, int childCount, BoardHistoryNode firstChild,
+      boolean blackToPlay, boolean movesStarted, boolean hadSecondaryAnalysis) {
+    ImportedNodeStart(BoardHistoryList history, boolean movesStarted, AnalysisImport analysis) {
+      this(history.getCurrentHistoryNode(), history.getCurrentHistoryNode().numberOfChildren(),
+          history.getCurrentHistoryNode().getVariation(0).orElse(null), history.getData().blackToPlay,
+          movesStarted, analysis.hasSecondaryTag);
+    }
+
+    void discard(BoardHistoryList history, PendingNodeMetadata pending) {
+      AnalysisImport analysis = pending.analysisImport;
+      analysis.hasSecondaryTag = hadSecondaryAnalysis;
+      List<BoardHistoryNode> appended =
+          parent.getVariations().subList(childCount, parent.numberOfChildren());
+      analysis.forgetDiscarded(appended);
+      appended.clear();
+      // A setup snapshot can provisionally replace the terminal dummy at the start of a line.
+      if (firstChild != null && parent.getVariations().get(0) != firstChild) {
+        analysis.forgetDiscarded(List.of(parent.getVariations().set(0, firstChild)));
+        parent.setPreviousForChild(firstChild);
+      }
+      // A first action can also change its parent's display turn.
+      parent.getData().blackToPlay = blackToPlay;
+      history.setHead(parent);
+      pending.clear();
+    }
+  }
+
+  private enum RecordFormat { EXTERNAL, LEGACY_KG_NEXT, KG_NEXT }
+
+  private enum MoveImportResult { ACCEPTED, SKIPPED_POINT, REJECTED }
+
+  private record ImportMoves(boolean defaultNoCapture, boolean canSuicidal, RecordFormat format,
+      SgfCaptureModes captureModes, SgfDocument.Event rootPositionProperty) {
+    boolean savedByKgNext() {
+      return format != RecordFormat.EXTERNAL;
+    }
+
+    // Defer game-wide metadata until its node's move is accepted. KG-next records additionally
+    // reject malformed move coordinates before applying any properties from that node.
+    List<SgfDocument.Event> eventsForBuild(
+        SgfDocument document, Set<String> gameFields, SgfCancellation cancellation) {
+      var source = document.events();
+      List<SgfDocument.Event> result = null;
+      int copied = 0;
+      for (int i = 0; i < source.size();) {
+        cancellation.checkEvery(i);
+        if (source.get(i).kind() != 'P') {
+          i++;
+          continue;
+        }
+        int nodeStart = i;
+        int firstField = -1;
+        int move = -1;
+        boolean malformed = false;
+        while (i < source.size() && source.get(i).kind() == 'P') {
+          cancellation.checkEvery(i);
+          var event = source.get(i++);
+          if (gameFields.contains(event.name()) && firstField < 0) firstField = i - 1;
+          if ("B".equals(event.name()) || "W".equals(event.name())) {
+            move = i - 1;
+            if (savedByKgNext()) {
+              String point = event.legacyValue(cancellation);
+              if (!SgfDocument.isPassPoint(point, document.width(), document.height())
+                  && SgfDocument.parseBoardPoint(point, document.width(), document.height()) == null) {
+                malformed = true;
+                break;
+              }
+            }
+          }
+        }
+        if (captureModes.recorded() && SgfSetupRecolor.isRemovalStage(document, nodeStart, i, cancellation)) {
+          if (result == null) result = new ArrayList<>();
+          result.addAll(source.subList(copied, nodeStart - 1));
+          copied = i;
+        } else if (malformed) {
+          if (result == null) result = new ArrayList<>();
+          result.addAll(source.subList(copied, nodeStart));
+          i = endOfRejectedVariation(source, move, cancellation);
+          copied = i;
+        } else if (firstField >= 0 && firstField < move) {
+          // Delay game-wide metadata until the move passes the board's legality check.
+          if (result == null) result = new ArrayList<>(source.size());
+          result.addAll(source.subList(copied, firstField));
+          for (int p = firstField; p <= move; p++) {
+            cancellation.checkEvery(p);
+            if (!gameFields.contains(source.get(p).name())) result.add(source.get(p));
+          }
+          for (int p = firstField; p < move; p++) {
+            cancellation.checkEvery(p);
+            if (gameFields.contains(source.get(p).name())) result.add(source.get(p));
+          }
+          copied = move + 1;
+        }
+      }
+      if (result == null) return source;
+      result.addAll(source.subList(copied, source.size()));
+      return result;
+    }
+
+    boolean startsActionVariation(BoardHistoryNode parent) {
+      // KG-next writes sibling variations as separate subtrees. Reusing a child by move identity
+      // would overwrite its metadata and attach the next subtree's continuation to it.
+      if (savedByKgNext()) return parent.numberOfChildren() > 0;
+      return startsLegacyActionVariation(parent);
+    }
+
+    private static boolean startsLegacyActionVariation(BoardHistoryNode parent) {
+      return parent.hasVariations() || hasTerminalDummy(parent);
+    }
+
+    boolean startsSetupVariation(BoardHistoryNode parent) {
+      return savedByKgNext() ? parent.numberOfChildren() > 0 : parent.hasVariations();
+    }
+
+    private static boolean hasTerminalDummy(BoardHistoryNode parent) {
+      return parent.next(true).filter(BoardHistoryNode::isEndDummay).isPresent();
+    }
+
+    SgfRootPosition rootPosition(
+        List<SgfDocument.Event> events, int firstProperty, SgfCancellation cancellation) {
+      if (rootPositionProperty == null) return null;
+      // A rejected root is removed during preparation; none of its counters may survive.
+      for (int i = firstProperty; i < events.size() && events.get(i).kind() == 'P'; i++) {
+        cancellation.checkEvery(i);
+        if (events.get(i) == rootPositionProperty) {
+          return new SgfRootPosition(rootPositionProperty.rawValue(), events.size());
+        }
+      }
+      return null;
+    }
+
+    boolean consumePrivateProperty(SgfDocument.Event event, boolean root, BoardHistoryList history,
+        PendingNodeMetadata pending) {
+      if (pending.rootPosition != null && (event.name().equals("B") || event.name().equals("W")
+          || (event.name().equals("DD") && event.rawValue().equals("true")))) {
+        // Game-wide counters belong to the starting setup even when its first move shares the node.
+        pending.restoreRootPosition(history.getCurrentHistoryNode());
+      }
+      return (root && event == rootPositionProperty) || captureModes.ownedProperties().contains(event);
+    }
+
+    MoveImportResult play(
+        BoardHistoryList history, SgfDocument.Event event, String point, boolean newBranch,
+        boolean keepSeparate) {
+      var board = history.getData().zobrist;
+      int[] move = decodeMove(point, board.width(), board.height());
+      boolean noCapture =
+          captureModes.recorded() ? captureModes.noCaptureMoves().contains(event) : defaultNoCapture;
+      // Older writers saved overwrites without AE. Recover only branches their reader accepted.
+      boolean allowOverwrite = !keepSeparate && (format == RecordFormat.EXTERNAL
+          || (format == RecordFormat.LEGACY_KG_NEXT
+              && startsLegacyActionVariation(history.getCurrentHistoryNode())));
+      return play(history, event.name(), move, newBranch || keepSeparate, noCapture, allowOverwrite);
+    }
+
+    MoveImportResult play(
+        BoardHistoryList history, String tag, int[] move, boolean newBranch, boolean noCapture,
+        boolean allowOverwrite) {
+      Stone color = tag.equals("B") ? Stone.BLACK : Stone.WHITE;
+      if (move == null) {
+        history.passFromRecord(color, newBranch);
+        return MoveImportResult.ACCEPTED;
+      }
+      // External records historically skip off-board coordinates and continue from the parent.
+      if (format == RecordFormat.EXTERNAL && !history.isValid(move[0], move[1])) {
+        return MoveImportResult.SKIPPED_POINT;
+      }
+      return history.placeRecordedMove(
+              move[0], move[1], color, newBranch, noCapture, canSuicidal, allowOverwrite)
+          ? MoveImportResult.ACCEPTED : MoveImportResult.REJECTED;
+    }
+  }
+
   /** Options captured by the requester; a detached import never consults changing UI settings. */
   public record ParseOptions(
       boolean readKomi, boolean noCapture, boolean canSuicidal, boolean newMoveNumberInBranch,
       int limitBranchLength, int maxSuggestions, double defaultKomi) {
+    private ImportMoves importMoves(SgfDocument document, SgfCancellation cancellation) {
+      // Our saves preserve the original RU even when manual rules allowed a recorded self-capture.
+      String application = document.rootProperty("AP", cancellation);
+      if (isKgNextSgf(application)) {
+        var modes = SgfCaptureModes.read(document, cancellation);
+        var format = application.startsWith("KG-next: ") && !modes.recorded()
+            ? RecordFormat.LEGACY_KG_NEXT : RecordFormat.KG_NEXT;
+        return new ImportMoves(noCapture, true, format, modes,
+            SgfRootPosition.lastPayload(document, cancellation));
+      }
+      boolean suicide = BoardHistoryList.parseDeclaredRules(document.rootProperty("RU", cancellation))
+          .map(rules -> rules.bool(KataGoRules.SUICIDE)).orElse(canSuicidal);
+      return new ImportMoves(noCapture, suicide, RecordFormat.EXTERNAL, SgfCaptureModes.UNMARKED, null);
+    }
+
     public static ParseOptions capture() {
       var config = Lizzie.config;
       return capture(config == null || config.readKomi);
@@ -4217,9 +4039,10 @@ public class SGFParser {
     /** Captures a per-import komi choice without temporarily changing the live preference. */
     public static ParseOptions capture(boolean readKomi) {
       var config = Lizzie.config;
+      var engine = Lizzie.leelaz;
       return new ParseOptions(
           readKomi, config != null && config.noCapture,
-          Lizzie.leelaz != null && Lizzie.leelaz.canSuicidal,
+          engine != null && engine.canSuicidal,
           config != null && config.newMoveNumberInBranch,
           config == null ? 0 : config.limitBranchLength,
           config != null && config.limitMaxSuggestion > 0 && !config.showNoSuggCircle
@@ -4240,14 +4063,35 @@ public class SGFParser {
 
   /** Applies captured import policy to immutable syntax; publishing the result is the caller's job. */
   public static BoardHistoryList buildHistory(SgfDocument document, boolean first, ParseOptions options) {
+    return buildHistory(document, first, options, null);
+  }
+
+  /** Embedded evaluations use SGF scoring, falling back to the feed envelope for omitted values. */
+  public record OnlineSgf(BoardHistoryList history, double analysisKomi, int analysisHandicap) {}
+
+  public static OnlineSgf parseOnlineSgf(String value, boolean first, Double envelopeKomi, Integer envelopeHandicap) {
+    SgfDocument document = SgfDocument.parse(value);
+    if (document == null) return null;
+    GameInfo serverScoring = new GameInfo();
+    if (envelopeKomi != null) serverScoring.setKomiNoMenu(envelopeKomi);
+    if (envelopeHandicap != null) serverScoring.setHandicap(envelopeHandicap);
+    var history = buildHistory(document, first, ParseOptions.capture(), serverScoring);
+    adoptExternalRules(history);
+    // The feed can correct HA without rewriting the SGF or its embedded evaluations.
+    if (envelopeHandicap != null) history.getGameInfo().setHandicap(envelopeHandicap);
+    return new OnlineSgf(history, serverScoring.getKomi(), serverScoring.getHandicap());
+  }
+
+  private static BoardHistoryList buildHistory(SgfDocument document, boolean first, ParseOptions options,
+      GameInfo serverScoring) {
     BoardHistoryList history = new BoardHistoryList(BoardData.empty(document.width(), document.height()));
     history.getGameInfo().setKomiNoMenu(options.defaultKomi());
     BoardHistoryNode.runWithoutGlobalMoveSideEffects(options.newMoveNumberInBranch(),
-        () -> parseValue(document, history, false, first, options));
+        () -> readGameTree(document, history, null, first, options, SgfCancellation.NONE, serverScoring));
     return history;
   }
 
-  static int[] resolveHistoryBoardSize(BoardHistoryList history) {
+  public static int[] resolveHistoryBoardSize(BoardHistoryList history) {
     if (history == null) {
       return new int[] {Board.boardWidth, Board.boardHeight};
     }
@@ -4311,302 +4155,6 @@ public class SGFParser {
     history.pass(history.isBlacksTurn() ? Stone.BLACK : Stone.WHITE, true, true);
   }
 
-  private static BoardHistoryList parseValue(
-      SgfDocument document, BoardHistoryList history, boolean isBranch, boolean firstTime, ParseOptions options) {
-
-    BoardHistoryNode importParent = history.getCurrentHistoryNode();
-    int existingChildren = importParent.numberOfChildren();
-    int subTreeDepth = 0;
-    // Save the variation step count
-    Map<Integer, BoardHistoryNode> subTreeStepMap = new HashMap<Integer, BoardHistoryNode>();
-    // Game properties
-    Map<String, List<String>> gameProperties = new HashMap<String, List<String>>();
-    Map<String, List<String>> pendingProps = new HashMap<String, List<String>>();
-    AnalysisImport analysisImport = new AnalysisImport(options);
-    PendingNodeMetadata pendingNodeMetadata = new PendingNodeMetadata(analysisImport);
-    boolean isMultiGo = false,
-        moveStart = false,
-        currentNodeHasMove = false,
-        addPassForMove = true,
-        currentNodeHasSetupSnapshot = false;
-    int topLevelNodeCount = 0;
-    boolean allowRootSetupOnCurrentNode = false;
-    // MultiGo 's branch: (Main Branch (Main Branch) (Branch) )
-    // Other 's branch: (Main Branch (Branch) Main Branch)
-    isMultiGo = document.multiGo();
-    if (isBranch) {
-      subTreeDepth += 1;
-      // Initialize the step count
-      subTreeStepMap.put(subTreeDepth, history.getCurrentHistoryNode());
-    }
-
-    String blackPlayer = "", whitePlayer = "";
-    Double komi = null;
-    Double rootKomi = null;
-    boolean parsedKomiTag = false;
-    boolean currentNodeHasDummy = false;
-    // Support unicode characters (UTF-8)
-    for (SgfDocument.Event event : document.events()) {
-      switch (event.kind()) {
-        case '(':
-          flushPendingNodeMetadataToCurrentNode(history, pendingNodeMetadata);
-          currentNodeHasDummy = false;
-          subTreeDepth += 1;
-          // Initialize the step count
-          subTreeStepMap.put(subTreeDepth, history.getCurrentHistoryNode());
-          addPassForMove = true;
-          currentNodeHasSetupSnapshot = false;
-          currentNodeHasMove = false;
-          pendingProps = new HashMap<String, List<String>>();
-          break;
-        case ')':
-          flushPendingNodeMetadataToCurrentNode(history, pendingNodeMetadata);
-          currentNodeHasDummy = false;
-          if (isMultiGo) {
-            // Restore to the variation node
-            // int varStep = subTreeStepMap.get(subTreeDepth);
-            //   for (int s = 0; s < varStep; s++)
-            while (history.getCurrentHistoryNode() != subTreeStepMap.get(subTreeDepth)) {
-              if (!history.previous().isPresent()) break;
-            }
-          }
-          subTreeDepth -= 1;
-          break;
-        case 'P':
-          if (subTreeDepth > 1 && !isMultiGo) {
-            break;
-          }
-          String tag = event.name();
-          String tagContent = event.legacyValue();
-          // We got tag, we can parse this tag now.
-          if (tag.equals("DD") && "true".equals(tagContent)) {
-            appendDummyPlaceholder(history);
-            currentNodeHasDummy = true;
-          } else if (tag.equals("B") || tag.equals("W")) {
-            if (currentNodeHasDummy) {
-              history.previous();
-              currentNodeHasDummy = false;
-            }
-            moveStart = true;
-            addPassForMove = !currentNodeHasSetupSnapshot;
-            int[] move = convertSgfPosToCoord(tagContent, history.getData().zobrist.width(), history.getData().zobrist.height());
-            // Save the step count
-            //  subTreeStepMap.put(subTreeDepth, subTreeStepMap.get(subTreeDepth) + 1);
-            Stone color = tag.equals("B") ? Stone.BLACK : Stone.WHITE;
-            BoardHistoryNode parent = history.getCurrentHistoryNode();
-            boolean newBranch =
-                parent.hasVariations()
-                    || parent.next(true).map(BoardHistoryNode::isEndDummay).orElse(false);
-            if (move == null) {
-              history.pass(color, newBranch, false);
-
-            } else {
-              history.place(move[0], move[1], color, newBranch, false, false, options.noCapture(), options.canSuicidal());
-            }
-            currentNodeHasMove = true;
-            if (newBranch) {
-              processPendingPros(history, pendingProps);
-            }
-            flushPendingNodeMetadataToCurrentNode(history, pendingNodeMetadata);
-          } else if (tag.equals("C")) {
-            // Support comment
-            if (shouldBufferNodeMetadata(currentNodeHasMove, currentNodeHasSetupSnapshot)) {
-              bufferNodeMetadata(pendingNodeMetadata, tag, tagContent);
-            } else {
-              BoardHistoryNode target =
-                  getSetupPropertyTargetNode(history, currentNodeHasSetupSnapshot);
-              target.getData().comment = tagContent;
-            }
-          } else if (isAnalysisTag(tag)) {
-            if (shouldBufferNodeMetadata(currentNodeHasMove, currentNodeHasSetupSnapshot)) {
-              bufferNodeAnalysis(pendingNodeMetadata, tag, tagContent);
-            } else {
-              BoardHistoryNode target =
-                  getSetupPropertyTargetNode(history, currentNodeHasSetupSnapshot);
-              analysisImport.applyTag(target.getData(), tag, tagContent);
-            }
-          } else if (tag.equals("AB") || tag.equals("AW")) {
-            int[] move = convertSgfPosToCoord(tagContent, history.getData().zobrist.width(), history.getData().zobrist.height());
-            Stone color = tag.equals("AB") ? Stone.BLACK : Stone.WHITE;
-            if (isRootSetupContext(history, moveStart, allowRootSetupOnCurrentNode)) {
-              applyRootSetupProperty(history, tag, tagContent, move, color);
-            } else {
-              if (addPassForMove) {
-                boolean newBranch = history.getCurrentHistoryNode().hasVariations();
-                appendSetupSnapshot(
-                    history, newBranch, pendingProps, currentNodeHasMove, analysisImport);
-                addPassForMove = false;
-                currentNodeHasSetupSnapshot = true;
-              }
-              BoardHistoryNode target =
-                  getSetupPropertyTargetNode(history, currentNodeHasSetupSnapshot);
-              movePendingNodeMetadataToTarget(history, target, pendingNodeMetadata);
-              addNodePropertyOnNode(history, target, tag, tagContent);
-              if (move != null) {
-                addExtraStoneOnNode(history, target, move[0], move[1], color);
-              }
-            }
-          } else if (tag.equals("PL")) {
-            if (isRootSetupContext(history, moveStart, allowRootSetupOnCurrentNode)) {
-              applyRootPlayerProperty(history, tagContent);
-            } else {
-              if (addPassForMove) {
-                boolean newBranch = history.getCurrentHistoryNode().hasVariations();
-                appendSetupSnapshot(
-                    history, newBranch, pendingProps, currentNodeHasMove, analysisImport);
-                addPassForMove = false;
-                currentNodeHasSetupSnapshot = true;
-              }
-              BoardHistoryNode target =
-                  getSetupPropertyTargetNode(history, currentNodeHasSetupSnapshot);
-              movePendingNodeMetadataToTarget(history, target, pendingNodeMetadata);
-              applyCurrentPlayerPropertyOnNode(history, target, tagContent);
-            }
-          } else if (tag.equals("PB")) {
-            blackPlayer = decodeGameInfoText(tagContent);
-            history.getGameInfo().setPlayerBlack(blackPlayer);
-          } else if (tag.equals("PW")) {
-            whitePlayer = decodeGameInfoText(tagContent);
-            history.getGameInfo().setPlayerWhite(whitePlayer);
-          } else if (tag.equals("RE")) {
-            history.getGameInfo().setResultNoUI(decodeGameInfoText(tagContent));
-          } else if (tag.equals("KM")) {
-            if (firstTime) {
-              try {
-                if (!tagContent.trim().isEmpty()) {
-                  komi = Double.parseDouble(tagContent);
-                  if (allowRootSetupOnCurrentNode) {
-                    rootKomi = komi;
-                  }
-                  parsedKomiTag = true;
-                }
-              } catch (NumberFormatException e) {
-                e.printStackTrace();
-              }
-            }
-          } else if (tag.equals("HA")) {
-            try {
-              if (tagContent.trim().isEmpty()) {
-                tagContent = "0";
-              }
-              int handicap = Integer.parseInt(tagContent);
-              history.getGameInfo().setHandicap(handicap);
-            } catch (NumberFormatException e) {
-              e.printStackTrace();
-            }
-          } else {
-            if (allowRootSetupOnCurrentNode && isRootGameProperty(tag)) {
-              addProperty(gameProperties, tag, tagContent);
-            } else if (moveStart) {
-              // Other SGF node properties
-              if ("AE".equals(tag)) {
-                // remove a stone
-                if (addPassForMove) {
-                  boolean newBranch = history.getCurrentHistoryNode().hasVariations();
-                  appendSetupSnapshot(
-                      history, newBranch, pendingProps, currentNodeHasMove, analysisImport);
-                  addPassForMove = false;
-                  currentNodeHasSetupSnapshot = true;
-                }
-                BoardHistoryNode target =
-                    getSetupPropertyTargetNode(history, currentNodeHasSetupSnapshot);
-                movePendingNodeMetadataToTarget(history, target, pendingNodeMetadata);
-                addNodePropertyOnNode(history, target, tag, tagContent);
-                int[] move = convertSgfPosToCoord(tagContent, history.getData().zobrist.width(), history.getData().zobrist.height());
-                if (move != null) {
-                  removeStoneOnNode(history, target, move[0], move[1], Stone.EMPTY, false);
-                }
-              } else if (currentNodeHasSetupSnapshot) {
-                BoardHistoryNode target =
-                    getSetupPropertyTargetNode(history, currentNodeHasSetupSnapshot);
-                addNodePropertyOnNode(history, target, tag, tagContent);
-              } else if (shouldBufferNodeMetadata(currentNodeHasMove, currentNodeHasSetupSnapshot)) {
-                bufferNodeMetadata(pendingNodeMetadata, tag, tagContent);
-              } else {
-                boolean firstProp = history.getCurrentHistoryNode().hasVariations();
-                if (firstProp) {
-                  addProperty(pendingProps, tag, tagContent);
-                } else {
-                  history.addNodeProperty(tag, tagContent);
-                }
-              }
-            } else {
-              boolean rootSetupContext =
-                  isRootSetupContext(history, moveStart, allowRootSetupOnCurrentNode);
-              if ("AE".equals(tag) && rootSetupContext) {
-                int[] move = convertSgfPosToCoord(tagContent, history.getData().zobrist.width(), history.getData().zobrist.height());
-                applyRootSetupProperty(history, tag, tagContent, move, Stone.EMPTY, false);
-              } else if ("AE".equals(tag)) {
-                if (addPassForMove) {
-                  boolean newBranch = history.getCurrentHistoryNode().hasVariations();
-                  appendSetupSnapshot(
-                      history, newBranch, pendingProps, currentNodeHasMove, analysisImport);
-                  addPassForMove = false;
-                  currentNodeHasSetupSnapshot = true;
-                }
-                BoardHistoryNode target =
-                    getSetupPropertyTargetNode(history, currentNodeHasSetupSnapshot);
-                movePendingNodeMetadataToTarget(history, target, pendingNodeMetadata);
-                addNodePropertyOnNode(history, target, tag, tagContent);
-                int[] move = convertSgfPosToCoord(tagContent, history.getData().zobrist.width(), history.getData().zobrist.height());
-                if (move != null) {
-                  removeStoneOnNode(history, target, move[0], move[1], Stone.EMPTY, false);
-                }
-              } else if (shouldBufferNodeMetadata(currentNodeHasMove, currentNodeHasSetupSnapshot)) {
-                bufferNodeMetadata(pendingNodeMetadata, tag, tagContent);
-              } else {
-                BoardHistoryNode target =
-                    getSetupPropertyTargetNode(history, currentNodeHasSetupSnapshot);
-                addNodePropertyOnNode(history, target, tag, tagContent);
-              }
-            }
-          }
-          break;
-        case ';':
-          if (!(subTreeDepth > 1 && !isMultiGo)) {
-            flushPendingNodeMetadataToCurrentNode(history, pendingNodeMetadata);
-            currentNodeHasDummy = false;
-            topLevelNodeCount += 1;
-            allowRootSetupOnCurrentNode = !isBranch && topLevelNodeCount == 1;
-            addPassForMove = true;
-            currentNodeHasSetupSnapshot = false;
-            currentNodeHasMove = false;
-          }
-          break;
-        default:
-          throw new IllegalArgumentException("Unknown SGF event: " + event.kind());
-      }
-    }
-    flushPendingNodeMetadataToCurrentNode(history, pendingNodeMetadata);
-
-    if (isBranch) {
-      resolveImportedInitialBranches(history, importParent, existingChildren);
-      history.toBranchTop();
-    } else {
-      // Rewind to game start
-      while (history.previous().isPresent())
-        ;
-
-      if (gameProperties.size() > 0) {
-        history.getData().addProperties(gameProperties);
-      }
-      history.getGameInfo().setDate(decodeGameInfoText(getOrDefault(gameProperties, "DT", null)));
-      stabilizeRootSetupSideToPlay(history);
-      Optional<Double> parsedKomi =
-          parsedKomiTag
-              ? normalizeSgfKomi(
-                  komi, rootKomi, gameProperties, history.getData().stones.length)
-              : Optional.empty();
-      if (parsedKomi.isPresent()
-          && (options.readKomi()
-              || isSetupOrHandicapGame(history)
-              || parseHandicapProperty(getOrDefault(gameProperties, "HA", null)) > 0)) {
-        history.getGameInfo().setKomiNoMenu(parsedKomi.get());
-      }
-    }
-    return history;
-  }
-
   public static void addStartList(boolean isBlack, int x, int y) {
     Movelist move = new Movelist();
     move.x = x;
@@ -4623,9 +4171,11 @@ public class SGFParser {
     if (value == null) return -1;
     BoardHistoryNode importParent = history.getCurrentHistoryNode();
     int existingChildren = importParent.numberOfChildren();
+    boolean noCapture = Lizzie.config.noCapture;
+    var importMoves = new ImportMoves(noCapture, history.allowsSuicideForReplay(),
+        RecordFormat.EXTERNAL, SgfCaptureModes.UNMARKED, null);
     int subTreeDepth = 0;
-    // Save the variation step count
-    Map<Integer, Integer> subTreeStepMap = new HashMap<Integer, Integer>();
+    Map<Integer, BoardHistoryNode> variationParents = new HashMap<>();
     // Game properties
     Map<String, List<String>> pendingProps = new HashMap<String, List<String>>();
     AnalysisImport analysisImport = new AnalysisImport();
@@ -4635,11 +4185,12 @@ public class SGFParser {
         escaping = false,
         moveStart = false,
         currentNodeHasMove = false,
-        addPassForMove = true,
         currentNodeHasSetupSnapshot = false;
     boolean inProp = false;
     boolean currentNodeHasDummy = false;
-    boolean allowRootSetupOnCurrentNode = false;
+    boolean actionDiscarded = false;
+    ImportedNodeStart nodeStart = null;
+    Double nodeKomi = null;
     String tag = "";
     StringBuilder tagBuilder = new StringBuilder();
     StringBuilder tagContentBuilder = new StringBuilder();
@@ -4647,8 +4198,7 @@ public class SGFParser {
     // Other 's branch: (Main Branch (Branch) Main Branch)
     isMultiGo = hasMultiGoBranchSuffix(value);
     subTreeDepth += 1;
-    // Initialize the step count
-    subTreeStepMap.put(subTreeDepth, 0);
+    variationParents.put(subTreeDepth, importParent);
 
     for (int i = 0; i < value.length(); i++) {
       char c = value.charAt(i);
@@ -4657,15 +4207,18 @@ public class SGFParser {
         escaping = false;
         continue;
       }
+      if (!inTag && (c == '(' || c == ')' || (c == ';' && !inProp))) {
+        if (nodeKomi != null) history.getGameInfo().setKomi(nodeKomi);
+        nodeKomi = null;
+        nodeStart = null;
+      }
       switch (c) {
         case '(':
           if (!inTag) {
             flushPendingNodeMetadataToCurrentNode(history, pendingNodeMetadata);
             currentNodeHasDummy = false;
             subTreeDepth += 1;
-            // Initialize the step count
-            subTreeStepMap.put(subTreeDepth, 0);
-            addPassForMove = true;
+            variationParents.put(subTreeDepth, history.getCurrentHistoryNode());
             currentNodeHasSetupSnapshot = false;
             currentNodeHasMove = false;
             pendingProps = new HashMap<String, List<String>>();
@@ -4681,11 +4234,8 @@ public class SGFParser {
             flushPendingNodeMetadataToCurrentNode(history, pendingNodeMetadata);
             currentNodeHasDummy = false;
             if (isMultiGo) {
-              // Restore to the variation node
-              int varStep = subTreeStepMap.get(subTreeDepth);
-              for (int s = 0; s < varStep; s++) {
-                history.previous();
-              }
+              // Setup snapshots and rejected moves do not advance by one step per SGF action.
+              history.setHead(variationParents.get(subTreeDepth));
             }
             subTreeDepth -= 1;
           } else {
@@ -4717,88 +4267,64 @@ public class SGFParser {
           inProp = false;
           tagBuilder = new StringBuilder();
           String tagContent = tagContentBuilder.toString();
+          if (nodeStart == null) {
+            nodeStart = new ImportedNodeStart(history, moveStart, analysisImport);
+          }
           // We got tag, we can parse this tag now.
           if (tag.equals("DD") && "true".equals(tagContent)) {
             appendDummyPlaceholder(history);
-            subTreeStepMap.put(subTreeDepth, subTreeStepMap.get(subTreeDepth) + 1);
             currentNodeHasDummy = true;
+            currentNodeHasMove = false;
+            currentNodeHasSetupSnapshot = false;
           } else if (tag.equals("B") || tag.equals("W")) {
             if (currentNodeHasDummy) {
               history.previous();
-              subTreeStepMap.put(subTreeDepth, subTreeStepMap.get(subTreeDepth) - 1);
               currentNodeHasDummy = false;
             }
+            int[] move = decodeMove(tagContent, size[0], size[1]);
+            var parent = history.getCurrentHistoryNode();
+            boolean newBranch =
+                parent == variationParents.get(subTreeDepth) || ImportMoves.hasTerminalDummy(parent);
+            MoveImportResult result = importMoves.play(history, tag, move, newBranch, noCapture, true);
+            if (result != MoveImportResult.ACCEPTED) {
+              nodeStart.discard(history, pendingNodeMetadata);
+              moveStart = nodeStart.movesStarted();
+              currentNodeHasMove = false;
+              currentNodeHasSetupSnapshot = false;
+              pendingProps.clear();
+              nodeKomi = null;
+              actionDiscarded = true;
+              i = SgfDocument.endOfSkippedBranchAction(
+                  value, i, result == MoveImportResult.SKIPPED_POINT) - 1;
+              break;
+            }
             moveStart = true;
-            addPassForMove = !currentNodeHasSetupSnapshot;
-            int[] move = convertSgfPosToCoord(tagContent);
-            // Save the step count
-            subTreeStepMap.put(subTreeDepth, subTreeStepMap.get(subTreeDepth) + 1);
-            Stone color = tag.equals("B") ? Stone.BLACK : Stone.WHITE;
-            boolean newBranch = (subTreeStepMap.get(subTreeDepth) == 1);
-            if (move == null) {
-              history.pass(color, newBranch, false);
-            } else {
-              history.place(move[0], move[1], color, newBranch);
-            }
+            currentNodeHasSetupSnapshot = false;
             currentNodeHasMove = true;
-            if (newBranch) {
-              processPendingPros(history, pendingProps);
-            }
+            if (newBranch) processPendingPros(history, pendingProps);
             flushPendingNodeMetadataToCurrentNode(history, pendingNodeMetadata);
           } else if (tag.equals("C")) {
             // Support comment
             if (shouldBufferNodeMetadata(currentNodeHasMove, currentNodeHasSetupSnapshot)) {
               bufferNodeMetadata(pendingNodeMetadata, tag, tagContent);
             } else {
-              BoardHistoryNode target =
-                  getSetupPropertyTargetNode(history, currentNodeHasSetupSnapshot);
-              target.getData().comment = tagContent;
+              history.getData().comment = tagContent;
             }
           } else if (isAnalysisTag(tag)) {
             if (shouldBufferNodeMetadata(currentNodeHasMove, currentNodeHasSetupSnapshot)) {
               bufferNodeAnalysis(pendingNodeMetadata, tag, tagContent);
             } else {
-              BoardHistoryNode target =
-                  getSetupPropertyTargetNode(history, currentNodeHasSetupSnapshot);
-              analysisImport.applyTag(target.getData(), tag, tagContent);
+              analysisImport.applyTag(history.getData(), tag, tagContent);
             }
-          } else if (tag.equals("AB") || tag.equals("AW")) {
-            int[] move = convertSgfPosToCoord(tagContent);
-            Stone color = tag.equals("AB") ? Stone.BLACK : Stone.WHITE;
-            if (isRootSetupContext(history, moveStart, allowRootSetupOnCurrentNode)) {
-              applyRootSetupProperty(history, tag, tagContent, move, color);
-            } else {
-              if (addPassForMove) {
-                boolean newBranch = (subTreeStepMap.get(subTreeDepth) <= 1);
-                appendSetupSnapshot(
-                    history, newBranch, pendingProps, currentNodeHasMove, analysisImport);
-                addPassForMove = false;
-                currentNodeHasSetupSnapshot = true;
-              }
-              BoardHistoryNode target =
-                  getSetupPropertyTargetNode(history, currentNodeHasSetupSnapshot);
-              movePendingNodeMetadataToTarget(history, target, pendingNodeMetadata);
-              addNodePropertyOnNode(history, target, tag, tagContent);
-              if (move != null) {
-                addExtraStoneOnNode(history, target, move[0], move[1], color);
-              }
+          } else if (isSetupProperty(tag)) {
+            currentNodeHasDummy = false;
+            if (!currentNodeHasSetupSnapshot) {
+              boolean newBranch = history.getCurrentHistoryNode() == variationParents.get(subTreeDepth);
+              appendSetupSnapshot(history, newBranch, pendingProps, currentNodeHasMove, analysisImport);
+              currentNodeHasSetupSnapshot = true;
             }
-          } else if (tag.equals("PL")) {
-            if (isRootSetupContext(history, moveStart, allowRootSetupOnCurrentNode)) {
-              applyRootPlayerProperty(history, tagContent);
-            } else {
-              if (addPassForMove) {
-                boolean newBranch = (subTreeStepMap.get(subTreeDepth) <= 1);
-                appendSetupSnapshot(
-                    history, newBranch, pendingProps, currentNodeHasMove, analysisImport);
-                addPassForMove = false;
-                currentNodeHasSetupSnapshot = true;
-              }
-              BoardHistoryNode target =
-                  getSetupPropertyTargetNode(history, currentNodeHasSetupSnapshot);
-              movePendingNodeMetadataToTarget(history, target, pendingNodeMetadata);
-              applyCurrentPlayerPropertyOnNode(history, target, tagContent);
-            }
+            flushPendingNodeMetadataToCurrentNode(history, pendingNodeMetadata);
+            applySetupProperty(history, tag, tagContent, false, true);
           } else if (tag.equals("PB")) {
           } else if (tag.equals("PW")) {
           } else if (tag.equals("KM") && Lizzie.config.readKomi) {
@@ -4812,7 +4338,7 @@ public class SGFParser {
                 if (komi.toString().endsWith(".75") || komi.toString().endsWith(".25"))
                   komi = komi * 2;
                 if (Math.abs(komi) < Board.boardWidth * Board.boardHeight) {
-                  history.getGameInfo().setKomi(komi);
+                  nodeKomi = komi;
                 }
               }
             } catch (NumberFormatException e) {
@@ -4821,31 +4347,12 @@ public class SGFParser {
           } else {
             if (moveStart) {
               // Other SGF node properties
-              if ("AE".equals(tag)) {
-                // remove a stone
-                if (addPassForMove) {
-                  boolean newBranch = (subTreeStepMap.get(subTreeDepth) <= 1);
-                  appendSetupSnapshot(
-                      history, newBranch, pendingProps, currentNodeHasMove, analysisImport);
-                  addPassForMove = false;
-                  currentNodeHasSetupSnapshot = true;
-                }
-                BoardHistoryNode target =
-                    getSetupPropertyTargetNode(history, currentNodeHasSetupSnapshot);
-                movePendingNodeMetadataToTarget(history, target, pendingNodeMetadata);
-                addNodePropertyOnNode(history, target, tag, tagContent);
-                int[] move = convertSgfPosToCoord(tagContent);
-                if (move != null) {
-                  removeStoneOnNode(history, target, move[0], move[1], Stone.EMPTY);
-                }
-              } else if (currentNodeHasSetupSnapshot) {
-                BoardHistoryNode target =
-                    getSetupPropertyTargetNode(history, currentNodeHasSetupSnapshot);
-                addNodePropertyOnNode(history, target, tag, tagContent);
+              if (currentNodeHasSetupSnapshot) {
+                history.addNodeProperty(tag, tagContent);
               } else if (shouldBufferNodeMetadata(currentNodeHasMove, currentNodeHasSetupSnapshot)) {
                 bufferNodeMetadata(pendingNodeMetadata, tag, tagContent);
               } else {
-                boolean firstProp = (subTreeStepMap.get(subTreeDepth) == 0);
+                boolean firstProp = history.getCurrentHistoryNode() == variationParents.get(subTreeDepth);
                 if (firstProp) {
                   addProperty(pendingProps, tag, tagContent);
                 } else {
@@ -4853,33 +4360,10 @@ public class SGFParser {
                 }
               }
             } else {
-              boolean rootSetupContext =
-                  isRootSetupContext(history, moveStart, allowRootSetupOnCurrentNode);
-              if ("AE".equals(tag) && rootSetupContext) {
-                int[] move = convertSgfPosToCoord(tagContent);
-                applyRootSetupProperty(history, tag, tagContent, move, Stone.EMPTY);
-              } else if ("AE".equals(tag)) {
-                if (addPassForMove) {
-                  boolean newBranch = (subTreeStepMap.get(subTreeDepth) <= 1);
-                  appendSetupSnapshot(
-                      history, newBranch, pendingProps, currentNodeHasMove, analysisImport);
-                  addPassForMove = false;
-                  currentNodeHasSetupSnapshot = true;
-                }
-                BoardHistoryNode target =
-                    getSetupPropertyTargetNode(history, currentNodeHasSetupSnapshot);
-                movePendingNodeMetadataToTarget(history, target, pendingNodeMetadata);
-                addNodePropertyOnNode(history, target, tag, tagContent);
-                int[] move = convertSgfPosToCoord(tagContent);
-                if (move != null) {
-                  removeStoneOnNode(history, target, move[0], move[1], Stone.EMPTY);
-                }
-              } else if (shouldBufferNodeMetadata(currentNodeHasMove, currentNodeHasSetupSnapshot)) {
+              if (shouldBufferNodeMetadata(currentNodeHasMove, currentNodeHasSetupSnapshot)) {
                 bufferNodeMetadata(pendingNodeMetadata, tag, tagContent);
               } else {
-                BoardHistoryNode target =
-                    getSetupPropertyTargetNode(history, currentNodeHasSetupSnapshot);
-                addNodePropertyOnNode(history, target, tag, tagContent);
+                history.addNodeProperty(tag, tagContent);
               }
             }
           }
@@ -4891,7 +4375,6 @@ public class SGFParser {
           } else if (!(subTreeDepth > 1 && !isMultiGo)) {
             flushPendingNodeMetadataToCurrentNode(history, pendingNodeMetadata);
             currentNodeHasDummy = false;
-            addPassForMove = true;
             currentNodeHasSetupSnapshot = false;
             currentNodeHasMove = false;
           }
@@ -4914,13 +4397,18 @@ public class SGFParser {
           }
       }
     }
+    if (nodeKomi != null) history.getGameInfo().setKomi(nodeKomi);
     flushPendingNodeMetadataToCurrentNode(history, pendingNodeMetadata);
+    if (actionDiscarded && importParent.numberOfChildren() == existingChildren) {
+      history.setHead(importParent);
+      return -1;
+    }
     resolveImportedInitialBranches(history, importParent, existingChildren);
     history.toBranchTop();
     return history.getCurrentHistoryNode().numberOfChildren() - 1;
   }
 
-  private static boolean isAnalysisTag(String tag) {
+  static boolean isAnalysisTag(String tag) {
     return isAnalysisPayloadTag(tag) || "KGP".equals(tag);
   }
 
@@ -4950,10 +4438,9 @@ public class SGFParser {
     private final ParseOptions options;
     private final SgfCancellation cancellation;
     private final BoardData.AnalysisStrings analysisStrings = new BoardData.AnalysisStrings();
+    private boolean hasSecondaryTag;
 
-    private AnalysisImport() { this(ParseOptions.capture()); }
-
-    private AnalysisImport(ParseOptions options) { this(options, SgfCancellation.NONE); }
+    private AnalysisImport() { this(ParseOptions.capture(), SgfCancellation.NONE); }
 
     private AnalysisImport(ParseOptions options, SgfCancellation cancellation) {
       this.options = options;
@@ -4967,6 +4454,18 @@ public class SGFParser {
     private final Set<BoardData> secondaryReplacements =
         Collections.newSetFromMap(new IdentityHashMap<>());
 
+    private void forgetDiscarded(List<BoardHistoryNode> nodes) {
+      if (nodes.isEmpty() || (primaryReplacements.isEmpty() && secondaryReplacements.isEmpty())) return;
+      ArrayDeque<BoardHistoryNode> pending = new ArrayDeque<>(nodes);
+      while (!pending.isEmpty()) {
+        cancellation.check();
+        BoardHistoryNode node = pending.removeLast();
+        primaryReplacements.remove(node.getData());
+        secondaryReplacements.remove(node.getData());
+        pending.addAll(node.getVariations());
+      }
+    }
+
     private void moveToSnapshot(BoardData source, BoardData snapshot) {
       if (primaryReplacements.remove(source)) primaryReplacements.add(snapshot);
       if (secondaryReplacements.remove(source)) secondaryReplacements.add(snapshot);
@@ -4977,6 +4476,7 @@ public class SGFParser {
       if (target == null) {
         return;
       }
+      if (isSecondaryEngineAnalysisTag(tag)) hasSecondaryTag = true;
       if ("KGP".equals(tag)) {
         target.addProperty(tag, tagContent);
         restoreAnalysisMetadata(target,
@@ -5482,15 +4982,7 @@ public class SGFParser {
   }
 
   public static String asCoord(int[] c) {
-    return asCoord(c[0], c[1], Board.boardWidth, Board.boardHeight);
-  }
-
-  private static String asCoord(int x, int y, int boardWidth, int boardHeight) {
-    if (boardHeight >= 52 || boardWidth >= 52) {
-      return x + "_" + y;
-    } else {
-      return new String(new char[] {alphabet.charAt(x), alphabet.charAt(y)});
-    }
+    return SgfDocument.asCoord(c[0], c[1], Board.boardWidth, Board.boardHeight);
   }
 }
 

@@ -390,7 +390,7 @@ public class Leelaz {
   public boolean isSettingHandicap = false;
 
   // genmove
-  public boolean isThinking = false;
+  public volatile boolean isThinking = false;
   public boolean isInputCommand = false;
 
   private final Object parameterReadLock = new Object();
@@ -538,6 +538,10 @@ public class Leelaz {
   public double heatScore;
   private KataRawNnResponse kataRawNnResponse;
   private volatile ManualGenmoveRequest manualGenmoveRequestOwner;
+  private static final Object WEB_TRIAL_GENMOVE_ADMISSION = new Object();
+  // Only new desktop requests consult this claim, never commands already admitted to the queue.
+  private static Leelaz enteringWebTrialEngine;
+  private volatile boolean admittingDesktopGenmove;
 
   public ArrayList<Double> heatPolicy = new ArrayList<Double>();
   public ArrayList<Double> heatOwnership = new ArrayList<Double>();
@@ -782,8 +786,8 @@ public class Leelaz {
             && isCurrentAnalysisInfoTarget(analysisInfoPayloadTarget)
             && analysisInfoPayloadTarget.displayNode == target.displayNode
             && currentRootVisits >= 0 && !bestMoves.isEmpty()
-            && AnalysisCandidateValidator.allCandidatesOnEmptyPoints(bestMoves, target.displayNode.getData())) {
-          target.displayNode.getData().adoptOrdinaryAnalysis(new ArrayList<>(bestMoves),
+            && AnalysisCandidateValidator.allCandidatesOnEmptyPoints(bestMoves, target.displayData)) {
+          target.displayData.adoptOrdinaryAnalysis(new ArrayList<>(bestMoves),
               bestMovesEnginename, this, currentRootVisits, currentRootVisits,
               currentOrdinaryPayload.estimateArray,
               state.treeSource, target.secondarySlot, true);
@@ -1788,6 +1792,15 @@ public class Leelaz {
 
   private record AnalysisConditionObservation(Object commandToken, Double value) {}
 
+  /** Readers installed by the same restore share its scoring state through the final tail ACK. */
+  private static final class ScoringRestriction {
+    private volatile SnapshotScoring current;
+
+    private ScoringRestriction(SnapshotScoring scoring) {
+      current = scoring;
+    }
+  }
+
   /** Forget a prior observation before the first byte of a potentially changing command. */
   private void recordAnalysisConditionWrite(
       PendingResponseHandler command, ReaderStreamBinding binding) {
@@ -1811,10 +1824,25 @@ public class Leelaz {
     // Admitted exact snapshots contain position/komi, never RU. Their physical write still
     // fences readbacks, but cannot revoke rules confirmation or retained analysis provenance.
     boolean rulesMayChange = rulesWrite || (loadSgf && command.queuedCommand.restoreAdmission == null);
-    if (condition == null && !parameterWrite && !rulesWrite && !loadSgf) return;
+    ExactSnapshotRestoreAdmission restore = command.queuedCommand.restoreAdmission;
+    SnapshotScoring nextScoring = restore == null ? SnapshotScoring.NONE : restore.scoring.current;
+    ScoringRestriction previousScoring = binding.scoringRestriction.get();
+    boolean replacesScoring = (nextScoring.restricted() || previousScoring != null)
+        && startsFreshAnalysisStateLineage(command.command);
+    if (condition == null && !parameterWrite && !rulesWrite && !loadSgf && !replacesScoring) return;
     command.provenanceBinding = binding;
     command.provenanceCondition = condition;
     command.provenanceToken = new Object();
+    // Keep the restriction through a failed replacement. Only its own successful response may
+    // clear it, and a later static position can supersede that response on the same reader.
+    if (replacesScoring) {
+      // A unique instance ties the successful reply to this particular write. While it is
+      // pending or rejected, either the previous position or its replacement may be installed.
+      SnapshotScoring previous =
+          previousScoring == null ? SnapshotScoring.NONE : previousScoring.current;
+      command.pendingScoring = new ScoringRestriction(previous.untilReplacementSucceeds(nextScoring));
+      binding.scoringRestriction.set(command.pendingScoring);
+    }
     synchronized (binding) {
       // A lease handback restores its borrowed settings even when loadsgf cleared observations.
       // Ordinary edits and parameter writes still retire a paused reassessment's settings token.
@@ -1880,7 +1908,14 @@ public class Leelaz {
   private void recordAnalysisConditionResponse(PendingResponseHandler command, String line) {
     ReaderStreamBinding binding = command.provenanceBinding;
     AnalysisCondition condition = command.provenanceCondition;
-    if (binding == null || condition == null || line == null || !line.startsWith("=")) return;
+    if (binding == null || line == null || !line.startsWith("=")) return;
+    ExactSnapshotRestoreAdmission restore = command.queuedCommand.restoreAdmission;
+    if (command.pendingScoring != null) {
+      ScoringRestriction next = restore == null ? null : restore.scoring;
+      binding.scoringRestriction.compareAndSet(command.pendingScoring,
+          next != null && next.current.restricted() ? next : null);
+    }
+    if (condition == null) return;
     Double value = null;
     try {
       String[] parts = GtpCommandText.parse(command.command).payload().split("\\s+");
@@ -4633,6 +4668,7 @@ public class Leelaz {
     BufferedOutputStream nextOutputStream = createCommandOutputStream(stdin);
     BufferedReader nextErrorStream = new BufferedReader(new InputStreamReader(stderr));
     GtpCommandStateReset rebindCommandStateReset = null;
+    ReaderStreamBinding retiredBinding = null;
     boolean interrupted = false;
     boolean rebindCommandStateCutover = false;
     synchronized (engineArbitrationLock()) {
@@ -4665,7 +4701,8 @@ public class Leelaz {
               interrupted = true;
             }
           }
-          retireAnalysisOutputBindingLocked(readerStreamBinding);
+          retiredBinding = readerStreamBinding;
+          retireAnalysisOutputBindingLocked(retiredBinding);
           if (!readerStreamBinding.engineGameCommandStateRetired) {
             rebindCommandStateReset =
                 resetGtpCommandStateForReaderRebindLocked(
@@ -4768,6 +4805,13 @@ public class Leelaz {
       } catch (RuntimeException ex) {
         ex.printStackTrace();
       }
+    }
+    if (retiredBinding != null) {
+      // A retired reader cannot answer an outstanding position fence. Wake its owners after
+      // publishing the replacement and releasing the endpoint locks.
+      retiredBinding.analysisStateLineage.fail();
+      AnalysisStateLineage queued = retiredBinding.queuedAnalysisStateLineage;
+      if (queued != null && queued != retiredBinding.analysisStateLineage) queued.fail();
     }
     if (interrupted) {
       Thread.currentThread().interrupt();
@@ -5259,6 +5303,7 @@ public class Leelaz {
     private volatile String reportedEngineName = "";
     private volatile String reportedEngineVersion = "";
     private volatile String reportedRules = "";
+    private final AtomicReference<ScoringRestriction> scoringRestriction = new AtomicReference<>();
     // Advanced before every potentially changing rules write, including rejected/partial writes.
     private volatile long rulesWriteSequence;
     // Exact snapshot restoration owns its rules contract; arbitrary writers do not.
@@ -5710,6 +5755,7 @@ public class Leelaz {
     private final Board board;
     private final long boardRevision;
     private final BoardHistoryNode displayNode;
+    private final BoardData displayData;
     private final boolean primarySlot;
     private final boolean secondarySlot;
 
@@ -5718,6 +5764,7 @@ public class Leelaz {
       this.board = board;
       this.boardRevision = boardRevision;
       this.displayNode = displayNode;
+      this.displayData = displayNode == null ? null : displayNode.getData();
       this.primarySlot = source == Lizzie.leelaz;
       this.secondarySlot =
           !primarySlot
@@ -5749,8 +5796,10 @@ public class Leelaz {
         && expected.board == Lizzie.board
         && (!expected.primarySlot || this == Lizzie.leelaz)
         && (!expected.secondarySlot || this == Lizzie.leelaz2)
+        && EngineFollowController.permitsForegroundAnalysis(this)
         && expected.board.getContextRevision() == expected.boardRevision
         && expected.displayNode != null
+        && expected.displayNode.getData() == expected.displayData
         && Lizzie.frame != null
         && Lizzie.frame.getDisplayNode() == expected.displayNode;
   }
@@ -5803,7 +5852,7 @@ public class Leelaz {
         || !isCurrentAnalysisInfoTarget(target)) {
       return;
     }
-    BoardData displayData = target.displayNode.getData();
+    BoardData displayData = target.displayData;
     if (!AnalysisCandidateValidator.allCandidatesOnEmptyPoints(parsed.moves, displayData)) {
       return;
     }
@@ -5882,7 +5931,7 @@ public class Leelaz {
     currentOrdinaryPayloadSource = source;
     MoveFocusState focus = moveFocusState;
     if (focus != null && focus.current() && parsed.rootVisits >= 0
-        && AnalysisCandidateValidator.allCandidatesOnEmptyPoints(parsed.moves, target.displayNode.getData())) {
+        && AnalysisCandidateValidator.allCandidatesOnEmptyPoints(parsed.moves, target.displayData)) {
       if (focus.pendingAdoption) {
         focus.adopted = true;
         focus.pendingAdoption = false;
@@ -12404,6 +12453,8 @@ public class Leelaz {
         && ((this != consoleTarget.owner && this != consoleTarget.mirror)
             || !consoleTarget.isCurrentSelection())) return false;
     return hasGtpCapability()
+        && !webTrialRejectsGeneratedMove(command)
+        && scoringConflictForCommand(readerStreamBinding, command) == null
         && !shouldDropStaleForegroundRestoreCommand()
         && !shouldSuppressNormalCommandForForegroundAnalysis()
         && !shouldDropCommandDuringInitialBoardSynchronizationAtAdmission(command)
@@ -12512,6 +12563,10 @@ public class Leelaz {
     command.foregroundRestoreCommand = targetQueue == foregroundRestoreCommandQueue();
     ReaderStreamBinding binding = currentReaderStreamBinding();
     boolean positionMutation = analysisStateMutation(command.command) != AnalysisStateMutation.NONE;
+    if (binding != null && (positionMutation || isUntrackedRulesWrite(command))) {
+      EngineFollowController follow = Lizzie.engineFollowController;
+      if (follow != null) follow.onPositionCommand(this);
+    }
     if (binding != null
         && (positionMutation || startsNewAnalysisInfoPayload(command.command))) {
       AnalysisStateLineage capturedRestoreLineage = positionRestoreLineageContext.get();
@@ -13672,6 +13727,19 @@ public class Leelaz {
     boolean analysisOutputBindingLocked = false;
     boolean physicalWriteCompleted = false;
     if (currentOutputStream != null) {
+      var scoringConflict = scoringConflictForCommand(outputBinding, command);
+      if (scoringConflict != null) {
+        queuedCommand.cancelBeforeOutputWrite(new IllegalStateException(scoringConflict.detail));
+        finishRejectedCommandBeforeOutputWrite(queuedCommand, pendingHandler);
+        return null;
+      }
+      // An unowned console command may have queued before trial entry and waited for a response.
+      if (webTrialRejectsGeneratedMove(command)) {
+        queuedCommand.cancelBeforeOutputWrite(
+            new IllegalStateException("Web trial owns the engine position"));
+        finishRejectedCommandBeforeOutputWrite(queuedCommand, pendingHandler);
+        return null;
+      }
       if (queuedCommand.restartBootstrapReceipt != null) {
         beforeRestartBootstrapOutputWriteClaim();
       }
@@ -14912,13 +14980,6 @@ public class Leelaz {
         || trimmed.startsWith("play ");
   }
 
-  private static boolean isAnalyzeStyleEngineGameGenmove(String command) {
-    if (command == null) {
-      return false;
-    }
-    return command.trim().toLowerCase(Locale.ROOT).contains("genmove_analyze");
-  }
-
   private EngineGameResponseHandler analyzeStreamHandlerForUnnumberedPlay(
       String line, ReaderStreamBinding binding) {
     if (binding == null) {
@@ -15307,6 +15368,15 @@ public class Leelaz {
   }
 
 
+  private boolean webTrialOwnsGeneratedMoveEndpoint() {
+    if (!isWebTrialEngineBusy()) return false;
+    return this == Lizzie.leelaz || this == selectedComparisonEngineForGenmove();
+  }
+
+  private boolean webTrialRejectsGeneratedMove(String command) {
+    return webTrialOwnsGeneratedMoveEndpoint() && GtpCommandText.parse(command).playsGeneratedMove();
+  }
+
   private void recordForegroundAnalysisLeaseFailure(
       ExclusiveGtpSession session, ForegroundAnalysisLeaseFailure failure) {
     if (session != null && session.owner instanceof ForegroundAnalysisLease) {
@@ -15609,6 +15679,29 @@ public class Leelaz {
     return new ExclusiveGtpLifecycleReservation(this, owner);
   }
 
+
+  public EngineModeReservation beginWebTrialReservation() {
+    synchronized (WEB_TRIAL_GENMOVE_ADMISSION) {
+      Leelaz mirror = selectedComparisonEngineForGenmove();
+      if (enteringWebTrialEngine != null || hasPendingDesktopGenmove()
+          || (mirror != null && mirror.hasPendingDesktopGenmove())) return null;
+      enteringWebTrialEngine = this;
+    }
+    EngineModeReservation reservation = null;
+    try {
+      reservation = beginEngineModeReservation();
+      if (reservation != null) reservation.webTrialEntry = true;
+      return reservation;
+    } finally {
+      if (reservation == null) releaseWebTrialEntry();
+    }
+  }
+
+  private static void releaseWebTrialEntry() {
+    synchronized (WEB_TRIAL_GENMOVE_ADMISSION) {
+      enteringWebTrialEngine = null;
+    }
+  }
 
   public EngineModeReservation beginEngineModeReservation() {
     synchronized (engineArbitrationLock()) {
@@ -17314,6 +17407,7 @@ public class Leelaz {
     private volatile ReaderStreamBinding provenanceBinding;
     private volatile AnalysisCondition provenanceCondition;
     private volatile Object provenanceToken;
+    private ScoringRestriction pendingScoring;
 
     private PendingResponseHandler(
         String command,
@@ -17731,6 +17825,7 @@ public class Leelaz {
 
   public static class EngineModeReservation implements AutoCloseable {
     private Leelaz engine;
+    private boolean webTrialEntry;
     private final Object owner;
 
     private EngineModeReservation(Leelaz engine, Object owner) {
@@ -17752,7 +17847,11 @@ public class Leelaz {
         engine = null;
       }
       if (reservedEngine != null) {
-        reservedEngine.endExclusiveGtpLifecycleTransition(owner);
+        try {
+          reservedEngine.endExclusiveGtpLifecycleTransition(owner);
+        } finally {
+          if (webTrialEntry) releaseWebTrialEntry();
+        }
       }
     }
   }
@@ -17816,6 +17915,8 @@ public class Leelaz {
   }
 
   public static final class ExactSnapshotRestoreAdmission {
+    private final ScoringRestriction scoring = new ScoringRestriction(SnapshotScoring.NONE);
+
     private final Leelaz authority;
     private final Leelaz mirror;
     private final ExactSnapshotRestoreOwner owner;
@@ -17855,6 +17956,10 @@ public class Leelaz {
 
     Leelaz authority() {
       return authority;
+    }
+
+    void setScoring(SnapshotScoring value) {
+      scoring.current = value;
     }
 
     Leelaz mirror() {
@@ -20396,12 +20501,37 @@ public class Leelaz {
             : "");
   }
 
+  private static Leelaz selectedComparisonEngineForGenmove() {
+    return Lizzie.config != null && Lizzie.config.isDoubleEngineMode() ? Lizzie.leelaz2 : null;
+  }
+
+  private boolean reserveDesktopGenmove(ManualGenmoveRequest manual) {
+    synchronized (WEB_TRIAL_GENMOVE_ADMISSION) {
+      if (webTrialOwnsGeneratedMoveEndpoint() || (enteringWebTrialEngine != null
+          && (this == enteringWebTrialEngine || this == selectedComparisonEngineForGenmove()))) {
+        return false;
+      }
+      if (manual == null) {
+        admittingDesktopGenmove = true;
+      } else {
+        manualGenmoveRequestOwner = manual;
+        isThinking = true;
+      }
+      return true;
+    }
+  }
+
+  private boolean hasPendingDesktopGenmove() {
+    return admittingDesktopGenmove || manualGenmoveRequestOwner != null || isThinking;
+  }
+
   public void genmove(String color) {
     genmove(color, false);
   }
 
   public boolean genmove(String color, boolean inputCommand) {
-    if (rejectNewExclusiveWorkDuringGtpLease()) return false;
+    if (webTrialOwnsGeneratedMoveEndpoint() || rejectNewExclusiveWorkDuringGtpLease()) return false;
+    if (currentScoringConflict(readerStreamBinding) != null) return false;
     String command =
         (this.isKatago
             ? ("kata-genmove_analyze " + color + " " + getInterval() + addKataTag())
@@ -20419,9 +20549,9 @@ public class Leelaz {
           || board.isEngineAlignmentPending()) return false;
       ManualGenmoveRequest request = new ManualGenmoveRequest(board, requestedColor, command);
       synchronized (this) {
-        if (manualGenmoveRequestOwner != null || isThinking) return false;
-        manualGenmoveRequestOwner = request;
-        isThinking = true;
+        if (manualGenmoveRequestOwner != null || isThinking || !reserveDesktopGenmove(request)) {
+          return false;
+        }
       }
       boolean accepted = false;
       try {
@@ -20433,12 +20563,16 @@ public class Leelaz {
       }
     }
     synchronized (this) {
-      if (manualGenmoveRequestOwner != null) return false;
-      sendPlayingAgainstHumanTimeLeftBeforeGenmove();
-      sendCommand(command);
-      isThinking = true;
-      LizzieFrame.menu.toggleEngineMenuStatus(false, true);
-      return true;
+      if (manualGenmoveRequestOwner != null || !reserveDesktopGenmove(null)) return false;
+      try {
+        sendPlayingAgainstHumanTimeLeftBeforeGenmove();
+        if (!sendCommandWithAdmission(command, false)) return false;
+        isThinking = true;
+        LizzieFrame.menu.toggleEngineMenuStatus(false, true);
+        return true;
+      } finally {
+        admittingDesktopGenmove = false;
+      }
     }
   }
 
@@ -20466,7 +20600,7 @@ public class Leelaz {
       this.mirror = activeComparisonEngine();
       this.mirrorBinding = mirror == null ? null : mirror.currentReaderStreamBinding();
       this.primaryGeneration = Lizzie.capturePrimaryEngineGeneration(Leelaz.this);
-      this.analyzeStream = isAnalyzeStyleEngineGameGenmove(command);
+      this.analyzeStream = GtpCommandText.parse(command).isAnalyzeStyleGenmove();
       synchronized (board) {
         this.node = board.getHistory().getCurrentHistoryNode();
         this.revision = board.getContextRevision();
@@ -22216,30 +22350,33 @@ public class Leelaz {
    * Captures one immutable response lineage and reader identity for a compound position restore.
    */
   public PositionRestore capturePositionRestore(Leelaz capturedMirror) {
-    return capturePositionRestore(capturedMirror, true);
+    return capturePositionRestore(capturedMirror, true, () -> true);
   }
 
   /** Captures an incremental transition, retaining the source position's required responses. */
   public PositionRestore capturePositionTransition(Leelaz capturedMirror) {
-    return capturePositionRestore(capturedMirror, false);
+    return capturePositionRestore(capturedMirror, false, () -> true);
   }
 
-  private PositionRestore capturePositionRestore(Leelaz capturedMirror, boolean replacesPosition) {
+  PositionRestore capturePositionRestoreIfCurrent(
+      Leelaz mirror, java.util.function.BooleanSupplier current) {
+    return capturePositionRestore(mirror, true, current);
+  }
+
+  private PositionRestore capturePositionRestore(
+      Leelaz capturedMirror, boolean replacesPosition, java.util.function.BooleanSupplier current) {
     Leelaz mirror = gtpCapableRestoreMirror(this, capturedMirror);
-    if (mirror == null) {
-      synchronized (engineArbitrationLock()) {
-        synchronized (commandQueue()) {
-          return new PositionRestore(captureRestoreDependencyLocked(replacesPosition), null);
-        }
+    // Validate the queued request under the same locks that bind its commands to these readers.
+    Supplier<PositionRestore> capture = () -> current.getAsBoolean()
+        ? new PositionRestore(captureRestoreDependencyLocked(replacesPosition),
+            mirror == null ? null : mirror.captureRestoreDependencyLocked(replacesPosition))
+        : null;
+    if (mirror != null) return withOrderedEngineArbitrationAndQueueLocks(this, mirror, capture);
+    synchronized (engineArbitrationLock()) {
+      synchronized (commandQueue()) {
+        return capture.get();
       }
     }
-    return withOrderedEngineArbitrationAndQueueLocks(
-        this,
-        mirror,
-        () ->
-            new PositionRestore(
-                captureRestoreDependencyLocked(replacesPosition),
-                mirror.captureRestoreDependencyLocked(replacesPosition)));
   }
 
   private RestoreEndpointDependency captureRestoreDependencyLocked(boolean replacesPosition) {
@@ -22394,6 +22531,27 @@ public class Leelaz {
     }
 
     public void confirm(Runnable onSuccess, Consumer<String> onFailure) {
+      startConfirmation(() -> finishConfirmation(onSuccess), onFailure);
+    }
+
+    /** Publish the acknowledged board on the restore worker before waking lifecycle waiters. */
+    public boolean confirmAndPublish(java.util.function.BooleanSupplier publish) {
+      CompletableFuture<Void> acknowledged = new CompletableFuture<>();
+      startConfirmation(
+          () -> acknowledged.complete(null),
+          detail -> acknowledged.completeExceptionally(new IllegalStateException(detail)));
+      acknowledged.join();
+      try {
+        return publish.getAsBoolean();
+      } catch (RuntimeException | Error failure) {
+        failLineages();
+        throw failure;
+      } finally {
+        finishConfirmation(null);
+      }
+    }
+
+    private void startConfirmation(Runnable onConfirmed, Consumer<String> onFailure) {
       if (!executed.get()) {
         throw new IllegalStateException("Position restore has not been executed");
       }
@@ -22405,7 +22563,7 @@ public class Leelaz {
               authority,
               mirror,
               false,
-              () -> finishConfirmation(onSuccess),
+              onConfirmed,
               detail -> {
                 failLineages();
                 if (onFailure != null) onFailure.accept(detail);
@@ -23327,7 +23485,7 @@ public class Leelaz {
     // canGetGenmoveInfo = true;
     EngineGameResponseHandler responseHandler =
         new EngineGameResponseHandler(
-            this, responseContext, binding, isAnalyzeStyleEngineGameGenmove(command));
+            this, responseContext, binding, GtpCommandText.parse(command).isAnalyzeStyleGenmove());
     boolean accepted =
         sendCommand(
             command,
@@ -23468,6 +23626,11 @@ public class Leelaz {
   }
 
   public void ponder(boolean addPlayer, boolean blackToPlay) {
+    if (currentScoringConflict(readerStreamBinding) != null) {
+      notPondering();
+      return;
+    }
+    if (!EngineFollowController.permitsForegroundAnalysis(this)) return;
     if (moveFocusCapability() == MoveFocusCapability.PROBING) return;
     if (moveFocusProbeRequestedBinding == currentReaderStreamBinding()
         && !noAnalyze && !isInitialBoardSynchronizationActive()
@@ -24934,6 +25097,18 @@ public class Leelaz {
   public KataGoRules currentConfirmedRules() {
     EngineRulesResult result = confirmedSessionRulesResult();
     return result == null ? null : result.observed();
+  }
+
+  private SnapshotScoring.Conflict currentScoringConflict(ReaderStreamBinding binding) {
+    ScoringRestriction restriction = binding == null ? null : binding.scoringRestriction.get();
+    SnapshotScoring scoring = restriction == null ? SnapshotScoring.NONE : restriction.current;
+    return scoring.restricted()
+        ? scoring.conflict(hasPendingRulesWrite() ? null : currentConfirmedRules(), false) : null;
+  }
+
+  private SnapshotScoring.Conflict scoringConflictForCommand(ReaderStreamBinding binding, String command) {
+    return binding != null && binding.scoringRestriction.get() != null
+        && GtpCommandText.parse(command).evaluatesPosition() ? currentScoringConflict(binding) : null;
   }
 
   /**

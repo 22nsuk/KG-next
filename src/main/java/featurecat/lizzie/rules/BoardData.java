@@ -21,6 +21,10 @@ public class BoardData implements Cloneable {
   private Boolean secondaryAnalysisBlackToPlay;
 
   public synchronized boolean analysisBlackToPlay(boolean secondary) {
+    return storedAnalysisTurn(secondary);
+  }
+
+  private boolean storedAnalysisTurn(boolean secondary) {
     Boolean turn = secondary ? secondaryAnalysisBlackToPlay : primaryAnalysisBlackToPlay;
     return turn == null ? blackToPlay : turn;
   }
@@ -250,6 +254,7 @@ public class BoardData implements Cloneable {
   // Explicit analysis edits survive a later normal result clearing isChanged/isChanged2.
   private long analysisEditRevision;
   public String comment = "";
+  private OnlineReviewAnnotations onlineReviewBase;
   private boolean hasGeneratedComment;
   private String lastGeneratedComment;
   private String commentBeforeGeneration;
@@ -277,6 +282,20 @@ public class BoardData implements Cloneable {
   //	public boolean commented2=true;
 
   private BoardNodeKind nodeKind;
+  // A move keeps the capture policy used when it was played, even if the UI option changes.
+  boolean playedWithoutCaptures;
+  // A branch numbering reset also applies to inherited stones exposed by an edit.
+  boolean hidesInheritedMoveNumbers;
+
+  void inheritMoveNumber(BoardData parent, int index) {
+    moveNumberList[index] = hidesInheritedMoveNumbers ? 0 : parent.moveNumberList[index];
+  }
+
+  void clearInheritedMoveNumbers() {
+    if (moveNumberList == null) moveNumberList = new int[stones.length];
+    else Arrays.fill(moveNumberList, 0);
+    hidesInheritedMoveNumbers = true;
+  }
 
   // Ordered raw SGF values. Replace lists on updates so captured values stay stable.
   private Map<String, List<String>> properties = new LinkedHashMap<String, List<String>>();
@@ -386,6 +405,15 @@ public class BoardData implements Cloneable {
         playouts);
   }
 
+  /** Terminal mainline slot for side variations when the recorded game ends at this position. */
+  public BoardData mainlinePlaceholder() {
+    BoardData placeholder = pass(stones, blackToPlay ? Stone.WHITE : Stone.BLACK, blackToPlay,
+        zobrist, moveNumber, moveNumberList, blackCaptures, whiteCaptures, 0, 0);
+    placeholder.moveMNNumber = moveMNNumber;
+    placeholder.dummy = true;
+    return placeholder;
+  }
+
   /**
    * Creates an explicit snapshot node.
    *
@@ -432,6 +460,27 @@ public class BoardData implements Cloneable {
     return getNodeKind() == BoardNodeKind.PASS;
   }
 
+  /** Coordinate that can be marked on this position, including an observed snapshot marker. */
+  public Optional<int[]> lastMoveOnBoard(int width, int height) {
+    return lastMove.filter(p -> p.length == 2 && p[0] >= 0 && p[0] < width && p[1] >= 0 && p[1] < height
+        && (lastMoveColor == Stone.BLACK || lastMoveColor == Stone.WHITE)
+        && stones[p[0] * height + p[1]] == lastMoveColor);
+  }
+
+  /** Apply the display counter after captures, when the played stone may already be gone. */
+  void labelSurvivingMove() {
+    if (!isMoveNode() || moveNumberList == null) return;
+    int[] move = lastMove.orElseThrow();
+    int index = zobrist.index(move[0], move[1]);
+    if (stones[index] == lastMoveColor) {
+      moveNumberList[index] = moveMNNumber >= 0 ? moveMNNumber : moveNumber;
+    }
+  }
+
+  int firstVariationNumber() {
+    return isHistoryActionNode() && !dummy ? 1 : 0;
+  }
+
   /** The next move or pass inherits this variation's number unless it starts a new branch. */
   int nextMoveMNNumber(boolean newBranch) {
     return moveMNNumber > -1 && !newBranch ? moveMNNumber + 1 : -1;
@@ -439,6 +488,10 @@ public class BoardData implements Cloneable {
 
   public boolean isSnapshotNode() {
     return getNodeKind() == BoardNodeKind.SNAPSHOT;
+  }
+
+  public boolean hasUnequalCaptures() {
+    return blackCaptures != whiteCaptures;
   }
 
   public boolean isHistoryActionNode() {
@@ -572,6 +625,40 @@ public class BoardData implements Cloneable {
     hasGeneratedComment = false;
     lastGeneratedComment = null;
     commentBeforeGeneration = null;
+  }
+
+  /** Append a feed comment to the note that will survive a change of position. */
+  public synchronized void appendOnlineComment(String text) {
+    String note = Objects.toString(authoredComment(), "");
+    String separator = note.isEmpty() || note.endsWith("\n") ? "" : "\n";
+    setAuthoredComment(note + separator + text + "\n");
+  }
+
+  /** Repeated game-over packets must not duplicate the result or commit generated analysis as a note. */
+  public synchronized void prependOnlineResult(String result) {
+    String note = Objects.toString(authoredComment(), "");
+    if (!result.equals(note) && !note.startsWith(result + "\n")) {
+      setAuthoredComment(result + "\n" + note);
+    }
+  }
+
+  public synchronized void rememberOnlineAnnotations(String result) {
+    onlineReviewBase = OnlineReviewAnnotations.capture(this, result);
+  }
+
+  /** Desktop trial and edit restores copy the node, retaining its original online publication. */
+  public boolean sharesOnlinePublicationWith(BoardData published) {
+    return onlineReviewBase != null && onlineReviewBase == published.onlineReviewBase;
+  }
+
+  /** Called on an unpublished incoming node at the same position in the same online game. */
+  public void preserveOnlineAnnotationsFrom(BoardData previous) {
+    if (onlineReviewBase == null) return;
+    synchronized (previous) {
+      if (previous.onlineReviewBase != null) {
+        previous.onlineReviewBase.mergeLocalEdits(previous, onlineReviewBase, this);
+      }
+    }
   }
 
   /** Captures the authored origin, formats and publishes under one payload monitor. */
@@ -1223,9 +1310,52 @@ public class BoardData implements Cloneable {
   }
 
   public void sync(BoardData data) {
+    syncOnlineMetadataFrom(data, data.properties);
+    copyAnalysisStateFrom(data, false);
+  }
+
+  void syncOnlineMetadataFrom(BoardData data, Map<String, List<String>> incomingProperties) {
     copyCoreStateFrom(data);
-    copyAnalysisStateFrom(data, true);
-    this.properties = copyProperties(data.properties);
+    copyCommentFrom(data);
+    onlineReviewBase = data.onlineReviewBase;
+    this.properties = copyProperties(incomingProperties);
+  }
+
+  List<String> mergedAnalysisProperty(BoardData from, boolean primary, boolean secondary) {
+    if (!properties.containsKey("KGP") && !from.properties.containsKey("KGP")) return null;
+    boolean keepPrimary = !primary && hasPrimaryAnalysisPayload() && !sameImportedPayload(from, false);
+    boolean keepSecondary = !secondary && hasSecondaryAnalysisPayload() && !sameImportedPayload(from, true);
+    if (!keepPrimary && !keepSecondary) return from.properties.get("KGP");
+    // Opaque metadata can follow one complete payload set. Known per-slot provenance is saved
+    // from the selected slots themselves, including when the two sources are mixed.
+    return primary || secondary ? null : properties.get("KGP");
+  }
+
+  private boolean sameImportedPayload(BoardData other, boolean secondary) {
+    String digest = importedAnalysisDigest(secondary);
+    return digest != null && digest.equals(other.importedAnalysisDigest(secondary));
+  }
+
+  boolean shouldAdoptOnlineAnalysis(BoardData from, boolean secondary, boolean incomingRecord) {
+    if (!(secondary ? from.hasSecondaryAnalysisPayload() : from.hasPrimaryAnalysisPayload())) return false;
+    if (!(secondary ? hasSecondaryAnalysisPayload() : hasPrimaryAnalysisPayload())) return true;
+    int visits = secondary ? playouts2 : playouts;
+    int incomingVisits = secondary ? from.playouts2 : from.playouts;
+    if (visits != incomingVisits) return incomingVisits > visits;
+    // A feed may correct an LZ without changing its visit count. A matching digest also lets
+    // reparsed, identical polls leave live work and its run token alone.
+    String digest = importedAnalysisDigest(secondary);
+    String incomingDigest = from.importedAnalysisDigest(secondary);
+    if (!incomingRecord || digest == null || incomingDigest == null) return false;
+    if (!digest.equals(incomingDigest)) return true;
+    return !Objects.equals(getProperty("KGP"), from.getProperty("KGP"))
+        && (secondary
+            ? isChanged2 != from.isChanged2
+                || !Objects.equals(secondaryAnalysisProvenance, from.secondaryAnalysisProvenance)
+                || !Objects.equals(secondaryOwnershipProvenance, from.secondaryOwnershipProvenance)
+            : isChanged != from.isChanged
+                || !Objects.equals(primaryAnalysisProvenance, from.primaryAnalysisProvenance)
+                || !Objects.equals(primaryOwnershipProvenance, from.primaryOwnershipProvenance));
   }
 
   public void copyAnalysisPayloadFrom(BoardData data) {
@@ -1244,19 +1374,25 @@ public class BoardData implements Cloneable {
         nodeKind, stones, lastMove, lastMoveColor, blackToPlay, forSave ? null : zobrist, moveNumber,
         forSave ? null : moveNumberList, blackCaptures, whiteCaptures, winrate, playouts);
     data.moveMNNumber = moveMNNumber;
+    data.playedWithoutCaptures = playedWithoutCaptures;
+    data.hidesInheritedMoveNumbers = hidesInheritedMoveNumbers;
     data.dummy = dummy;
     data.verify = verify;
     data.copyAnalysisStateFrom(this, true, forSave);
+    if (!forSave) data.onlineReviewBase = onlineReviewBase;
     data.properties = copyProperties(this.properties);
     return data;
   }
 
   /**
-   * Private serialization input, never a playable position: omit the display move-number grid and
-   * position hash. Keep stones for root/setup deltas and detach candidates still edited by renderers.
+   * Private serialization input. Only an observed root needs its stone numbers persisted;
+   * other nodes rebuild theirs during replay. Keep stones for setup deltas and omit the hash.
    */
-  synchronized BoardData copyForSave() {
+  synchronized BoardData copyForSave(boolean root) {
     BoardData copy = copy(true);
+    if (root) {
+      copy.moveNumberList = copyIntArray(SgfRootPosition.stoneNumbersForSave(this));
+    }
     detachSaveMoves(copy.bestMoves);
     detachSaveMoves(copy.bestMoves2);
     return copy;
@@ -1449,6 +1585,63 @@ public class BoardData implements Cloneable {
     return this.lastMove.map(m -> (m[0] == coord[0] && m[1] == coord[1])).orElse(false);
   }
 
+  /** Apply this move to its private copy of the parent position. Returns the self-capture count. */
+  public int applyMoveToPosition(boolean noCapture) {
+    int[] move = lastMove.orElseThrow();
+    int x = move[0];
+    int y = move[1];
+    stones[zobrist.index(x, y)] = lastMoveColor;
+    zobrist.toggleStone(x, y, lastMoveColor);
+    playedWithoutCaptures = noCapture;
+    if (noCapture) return 0;
+    int captured = removeAdjacentDeadChains(x, y, lastMoveColor.opposite(), stones, zobrist);
+    int selfCaptured = Board.removeDeadChain(x, y, lastMoveColor, stones, zobrist);
+    blackCaptures += lastMoveColor.isBlack() ? captured : selfCaptured;
+    whiteCaptures += lastMoveColor.isBlack() ? selfCaptured : captured;
+    return selfCaptured;
+  }
+
+  /** Would a Go play at this coordinate remove stones that the recorded move retained? */
+  public boolean retainsUncapturedStones() {
+    if (!playedWithoutCaptures || !isMoveNode()) return false;
+    int[] move = lastMove.orElseThrow();
+    int x = move[0];
+    int y = move[1];
+    Stone opponent = lastMoveColor.opposite();
+    return hasDeadChainAt(x + 1, y, opponent) || hasDeadChainAt(x, y + 1, opponent)
+        || hasDeadChainAt(x - 1, y, opponent) || hasDeadChainAt(x, y - 1, opponent)
+        || hasDeadChainAt(x, y, lastMoveColor);
+  }
+
+  private boolean hasDeadChainAt(int x, int y, Stone color) {
+    return !Board.deadChainAt(x, y, color, stones, zobrist).isEmpty();
+  }
+
+  private static int removeAdjacentDeadChains(
+      int x, int y, Stone opponent, Stone[] stones, Zobrist zobrist) {
+    return Board.removeDeadChain(x + 1, y, opponent, stones, zobrist)
+        + Board.removeDeadChain(x, y + 1, opponent, stones, zobrist)
+        + Board.removeDeadChain(x - 1, y, opponent, stones, zobrist)
+        + Board.removeDeadChain(x, y - 1, opponent, stones, zobrist);
+  }
+
+  boolean capturedSingleOpponentSince(BoardData parent) {
+    int captures = lastMoveColor.isBlack()
+        ? blackCaptures - parent.blackCaptures : whiteCaptures - parent.whiteCaptures;
+    return captures == 1;
+  }
+
+  void replaceSetupStone(int index, Stone replacement) {
+    Stone previous = stones[index];
+    if (previous == replacement) return;
+    int x = index / zobrist.height();
+    int y = index % zobrist.height();
+    if (previous != Stone.EMPTY) zobrist.toggleStone(x, y, previous);
+    if (replacement != Stone.EMPTY) zobrist.toggleStone(x, y, replacement);
+    stones[index] = replacement;
+    moveNumberList[index] = 0;
+  }
+
   public void tryToClearBestMoves() {
     clearAnalysisPayloadState();
   }
@@ -1597,12 +1790,25 @@ public class BoardData implements Cloneable {
     }
   }
 
+  boolean hasSameReplayMetadata(BoardData other) {
+    return playedWithoutCaptures == other.playedWithoutCaptures
+        && hidesInheritedMoveNumbers == other.hidesInheritedMoveNumbers
+        && moveMNNumber == other.moveMNNumber
+        && Arrays.equals(moveNumberList, other.moveNumberList);
+  }
+
+  void copyReplayMetadataFrom(BoardData other) {
+    playedWithoutCaptures = other.playedWithoutCaptures;
+    hidesInheritedMoveNumbers = other.hidesInheritedMoveNumbers;
+    moveMNNumber = other.moveMNNumber;
+    moveNumberList = copyIntArray(other.moveNumberList);
+  }
+
   private void copyCoreStateFrom(BoardData data) {
     this.nodeKind = data.getNodeKind();
-    this.moveMNNumber = data.moveMNNumber;
+    copyReplayMetadataFrom(data);
     this.moveNumber = data.moveNumber;
     this.lastMove = copyLastMove(data.lastMove);
-    this.moveNumberList = copyIntArray(data.moveNumberList);
     this.blackToPlay = data.blackToPlay;
     this.dummy = data.dummy;
     this.lastMoveColor = data.lastMoveColor;
@@ -1618,61 +1824,70 @@ public class BoardData implements Cloneable {
   }
 
   private void copyAnalysisStateFrom(BoardData data, boolean includeComment, boolean forSave) {
-    this.primaryAnalysisBlackToPlay = data.analysisBlackToPlay(false);
-    this.secondaryAnalysisBlackToPlay = data.analysisBlackToPlay(true);
-    this.winrate = data.winrate;
-    this.winrate2 = data.winrate2;
-    this.playouts = data.playouts;
-    this.playouts2 = data.playouts2;
-    this.rootVisits = data.rootVisits;
-    this.rootVisits2 = data.rootVisits2;
-    // Copies preserve saved analysis, not permission to refresh it from a live stream.
-    this.analysisSource = null;
-    this.analysisSource2 = null;
-    this.primaryAnalysisRun = null;
-    this.primaryAnalysisProvenance = data.primaryAnalysisProvenance;
-    this.primaryOwnershipProvenance = data.primaryOwnershipProvenance;
-    this.secondaryAnalysisProvenance = data.secondaryAnalysisProvenance;
-    this.secondaryOwnershipProvenance = data.secondaryOwnershipProvenance;
-    this.importedPrimaryAnalysis = data.importedPrimaryAnalysis;
-    this.importedSecondaryAnalysis = data.importedSecondaryAnalysis;
+    copyPrimaryAnalysisFrom(data, forSave);
+    copySecondaryAnalysisFrom(data, forSave);
     if (data.properties.containsKey("KGP")) {
       List<String> provenance = data.properties.get("KGP");
       properties.put("KGP", provenance == null ? null : List.copyOf(provenance));
     } else properties.remove("KGP");
+    if (includeComment) copyCommentFrom(data);
+  }
+
+  private void copyCommentFrom(BoardData data) {
+    this.comment = data.comment;
+    this.hasGeneratedComment = data.hasGeneratedComment;
+    this.lastGeneratedComment = data.lastGeneratedComment;
+    this.commentBeforeGeneration = data.commentBeforeGeneration;
+  }
+
+  void copyPrimaryAnalysisFrom(BoardData data, boolean forSave) {
+    this.primaryAnalysisBlackToPlay = data.storedAnalysisTurn(false);
+    this.winrate = data.winrate;
+    this.playouts = data.playouts;
+    this.rootVisits = data.rootVisits;
+    this.analysisSource = null;
+    this.primaryAnalysisRun = null;
+    this.primaryAnalysisProvenance = data.primaryAnalysisProvenance;
+    this.primaryOwnershipProvenance = data.primaryOwnershipProvenance;
+    this.importedPrimaryAnalysis = data.importedPrimaryAnalysis;
     this.scoreMean = data.scoreMean;
-    this.scoreMean2 = data.scoreMean2;
     this.scoreStdev = data.scoreStdev;
-    this.scoreStdev2 = data.scoreStdev2;
     this.bestMoves = copyMoveDataList(data.bestMoves);
     this.bestMovesOutOfRange = forSave ? List.of() : copyMoveDataList(data.bestMovesOutOfRange);
-    this.bestMoves2 = copyMoveDataList(data.bestMoves2);
-    this.bestMoves2OutOfRange = forSave ? List.of() : copyMoveDataList(data.bestMoves2OutOfRange);
     this.isChanged = data.isChanged;
-    this.isChanged2 = data.isChanged2;
-    if (includeComment) {
-      this.comment = data.comment;
-      this.hasGeneratedComment = data.hasGeneratedComment;
-      this.lastGeneratedComment = data.lastGeneratedComment;
-      this.commentBeforeGeneration = data.commentBeforeGeneration;
-    }
     this.engineName = data.engineName;
-    this.engineName2 = data.engineName2;
     this.isSaiData = data.isSaiData;
-    this.isSaiData2 = data.isSaiData2;
     this.scoreMeanIsBlackPerspective = data.scoreMeanIsBlackPerspective;
-    this.scoreMeanIsBlackPerspective2 = data.scoreMeanIsBlackPerspective2;
     this.isKataData = data.isKataData;
-    this.isKataData2 = data.isKataData2;
     this.analysisHeaderSlots = data.analysisHeaderSlots;
-    this.analysisHeaderSlots2 = data.analysisHeaderSlots2;
     this.pda = data.pda;
-    this.pda2 = data.pda2;
     this.komi = data.komi;
     this.estimateArray = copyOwnership(data.estimateArray, forSave);
-    this.estimateArray2 = copyOwnership(data.estimateArray2, forSave);
     this.playoutsChanged = data.playoutsChanged;
     this.lastMoveMatchCandidteNo = data.lastMoveMatchCandidteNo;
+  }
+
+  void copySecondaryAnalysisFrom(BoardData data, boolean forSave) {
+    this.secondaryAnalysisBlackToPlay = data.storedAnalysisTurn(true);
+    this.winrate2 = data.winrate2;
+    this.playouts2 = data.playouts2;
+    this.rootVisits2 = data.rootVisits2;
+    this.analysisSource2 = null;
+    this.secondaryAnalysisProvenance = data.secondaryAnalysisProvenance;
+    this.secondaryOwnershipProvenance = data.secondaryOwnershipProvenance;
+    this.importedSecondaryAnalysis = data.importedSecondaryAnalysis;
+    this.scoreMean2 = data.scoreMean2;
+    this.scoreStdev2 = data.scoreStdev2;
+    this.bestMoves2 = copyMoveDataList(data.bestMoves2);
+    this.bestMoves2OutOfRange = forSave ? List.of() : copyMoveDataList(data.bestMoves2OutOfRange);
+    this.isChanged2 = data.isChanged2;
+    this.engineName2 = data.engineName2;
+    this.isSaiData2 = data.isSaiData2;
+    this.scoreMeanIsBlackPerspective2 = data.scoreMeanIsBlackPerspective2;
+    this.isKataData2 = data.isKataData2;
+    this.analysisHeaderSlots2 = data.analysisHeaderSlots2;
+    this.pda2 = data.pda2;
+    this.estimateArray2 = copyOwnership(data.estimateArray2, forSave);
   }
 
   private static Optional<int[]> copyLastMove(Optional<int[]> move) {

@@ -60,10 +60,9 @@ than interrupting an active parser; a retired read skips subsequent preparation.
 
 Detached `parseSgf` also builds a private history from captured import options and
 history-owned geometry without replacing the live board dimensions or Zobrist
-tables. File opening reuses its own event builder against a private history rather
-than substituting `buildHistory`: the standalone parser's komi aliases, flags and
-property policy are not interchangeable with file import. String imports reuse
-the file-import builder, then retain their own synchronous final navigation and
+tables. File opening and standalone parsing share one game-tree reader. File
+imports apply their komi aliases, board flags and property handling while building
+that history. String imports use the file policy and retain their synchronous final navigation and
 secondary-analysis hint policy on the EDT. Their text, parse preferences (including
 the caller's komi choice) and last-move option are frozen when requested. They do
 not adopt the file queue's publication-time preference rebuild policy.

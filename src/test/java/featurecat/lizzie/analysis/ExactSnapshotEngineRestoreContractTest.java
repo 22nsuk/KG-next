@@ -34,6 +34,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
@@ -42,6 +43,247 @@ class ExactSnapshotEngineRestoreContractTest {
   private static final int BOARD_SIZE = 3;
   private static final int BOARD_AREA = BOARD_SIZE * BOARD_SIZE;
   private static final String AUTO_ID_RESPONSE = "__auto-id-response__";
+
+  @Test
+  void observedPositionReplaysClaimedButtonAndRulesChangesCannotReviveIt() throws Exception {
+    try (TestHarness harness = TestHarness.open(false)) {
+      var history = SGFParser.parseSgf("(;SZ[3];B[aa];W[bb];B[];W[cc])", true);
+      Lizzie.board.setHistory(history);
+      var end = history.getEnd();
+      var engine = new Leelaz("");
+      engine.useJavaSSH = true;
+      var transport = ExactSnapshotRestoreProtocolFixture.install(engine,
+          command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+      engine.advertiseCommandsForTest(List.of("set_position"));
+      engine.started = true;
+      engine.canAddPlayer = true;
+      Lizzie.leelaz = engine;
+      engine.enableAutoSettleMatchRulesForTest();
+      var buttonRules = KataGoRules.parse("aga-button").orElseThrow();
+      assertTrue(engine.applyEngineRules(buttonRules));
+      ExactSnapshotEngineRestore.prepareObservedPosition(
+          engine.captureBoardSyncExactSnapshotRestoreAdmission(), end, false).execute();
+      assertEquals(List.of("play B A3", "play W B2", "play B pass", "play W C1"),
+          collectPlayCommands(transport.commands()));
+
+      end.getData().togglePlayerToMove();
+      var frozen = ExactSnapshotEngineRestore.freezeHistoryPosition(end, 0, 6.5);
+      var prepared = frozen.prepare(engine.captureBoardSyncExactSnapshotRestoreAdmission());
+      var failure = assertThrows(ExactSnapshotEngineRestore.Failure.class, prepared::execute);
+      assertTrue(failure.getMessage().contains("button"), failure::getMessage);
+      assertTrue(engine.applyEngineRules(KataGoRules.parse("aga").orElseThrow()));
+      frozen.prepare(engine.captureBoardSyncExactSnapshotRestoreAdmission()).execute();
+      assertTrue(engine.applyEngineRules(buttonRules));
+      engine.sendCommand("final_score");
+      assertFalse(transport.commands().contains("final_score"));
+
+      // KataGo resets the button before the second consecutive White action.
+      var reset = SGFParser.parseSgf("(;SZ[3];B[aa];W[];W[bb];B[cc]PL[B])", true);
+      Lizzie.board.setHistory(reset);
+      ExactSnapshotEngineRestore.freezeHistoryPosition(reset.getEnd(), 0, 6.5)
+          .prepare(engine.captureBoardSyncExactSnapshotRestoreAdmission()).execute();
+      engine.sendCommand("final_score");
+      assertTrue(transport.commands().contains("final_score"));
+    }
+  }
+
+  @Test
+  void replayedButtonResetRequiresTheEntireTailOnBothReaders() throws Exception {
+    try (TestHarness harness = TestHarness.open(true)) {
+      var history = SGFParser.parseSgf(
+          "(;AP[KG-next]SZ[5]RU[aga-button];B[aa];W[bb];B[];W[cc]PL[W];W[dd];W[ee])", true);
+      Lizzie.board.setHistory(history);
+      var frozen = ExactSnapshotEngineRestore.freezeHistoryPosition(history.getEnd(), 0, 6.5);
+      var local = new Leelaz("");
+      var ssh = new Leelaz("");
+      ssh.useJavaSSH = true;
+      var reject = new AtomicBoolean(true);
+      var localTransport = ExactSnapshotRestoreProtocolFixture.install(local, command ->
+          reject.get() && command.equals("play W E1")
+              ? ExactSnapshotRestoreProtocolFixture.Response.error("last move rejected")
+              : ExactSnapshotRestoreProtocolFixture.Response.success());
+      var sshTransport = ExactSnapshotRestoreProtocolFixture.install(ssh,
+          command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+      ssh.advertiseCommandsForTest(List.of("set_position"));
+      Lizzie.leelaz = local;
+      Lizzie.leelaz2 = ssh;
+      var buttonRules = KataGoRules.parse("aga-button").orElseThrow();
+      for (var engine : List.of(local, ssh)) {
+        engine.started = true;
+        engine.canAddPlayer = true;
+        engine.enableAutoSettleMatchRulesForTest();
+        assertTrue(engine.applyEngineRules(buttonRules));
+      }
+      var failed = frozen.prepare(local.captureBoardSyncExactSnapshotRestoreAdmission());
+      var failure = assertThrows(ExactSnapshotEngineRestore.Failure.class, failed::execute);
+      assertEquals(ExactSnapshotEngineRestore.FailureCategory.GTP_ERROR, failure.category());
+      for (var transport : List.of(localTransport, sshTransport)) {
+        assertEquals(List.of("play W D2", "play W E1"), collectPlayCommands(transport.commands()));
+      }
+      local.sendCommand("final_score");
+      ssh.sendCommand("final_score");
+      assertFalse(localTransport.commands().contains("final_score"));
+      assertFalse(sshTransport.commands().contains("final_score"));
+
+      reject.set(false);
+      for (var engine : List.of(local, ssh)) {
+        assertTrue(engine.applyEngineRules(KataGoRules.parse("aga").orElseThrow()));
+      }
+      frozen.prepare(local.captureBoardSyncExactSnapshotRestoreAdmission()).execute();
+      for (var engine : List.of(local, ssh)) {
+        assertTrue(engine.applyEngineRules(buttonRules));
+        engine.sendCommand("final_score");
+      }
+      assertTrue(localTransport.commands().contains("final_score"));
+      assertTrue(sshTransport.commands().contains("final_score"));
+    }
+  }
+
+  @Test
+  void restoringEditedTurnKeepsTheOriginalHandicapBonusOnEveryReader() throws Exception {
+    try (TestHarness harness = TestHarness.open(false)) {
+      BoardHistoryList history = SGFParser.parseSgf("(;SZ[3]HA[2]AB[aa][cc]PL[W];W[bb])", true);
+      BoardHistoryNode end = history.getEnd();
+      end.getData().togglePlayerToMove();
+      Leelaz engine = new Leelaz("");
+      engine.useJavaSSH = true;
+      var transport = ExactSnapshotRestoreProtocolFixture.install(engine,
+          command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+      engine.advertiseCommandsForTest(List.of("set_position"));
+      engine.canAddPlayer = true;
+      engine.started = true;
+      Lizzie.leelaz = engine;
+      engine.enableAutoSettleMatchRulesForTest();
+      var frozen = ExactSnapshotEngineRestore.freezeHistoryPosition(end, 2, 6.5);
+      for (String name : List.of("", "chinese", "aga")) {
+        if (!name.isEmpty()) assertTrue(engine.applyEngineRules(KataGoRules.parse(name).orElseThrow()));
+        var prepared = frozen.prepare(engine.captureBoardSyncExactSnapshotRestoreAdmission());
+        var failure = assertThrows(ExactSnapshotEngineRestore.Failure.class, prepared::execute);
+        assertTrue(failure.getMessage().contains("handicap"), failure::getMessage);
+        assertTrue(transport.commands().isEmpty());
+      }
+      assertTrue(engine.applyEngineRules(KataGoRules.parse("tromp-taylor").orElseThrow()));
+      frozen.prepare(engine.captureBoardSyncExactSnapshotRestoreAdmission()).execute();
+      assertTrue(transport.commands().stream().anyMatch(c -> c.startsWith("set_position ")));
+      assertTrue(engine.applyEngineRules(KataGoRules.parse("chinese").orElseThrow()));
+      engine.sendCommand("final_score");
+      assertFalse(transport.commands().contains("final_score"));
+      engine.sendCommand("clear_board");
+      engine.sendCommand("final_score");
+      assertTrue(transport.commands().contains("final_score"));
+
+      // Free-placement records can declare HA before their opening Black plays. Replaying
+      // those moves from their own empty root preserves the engine's handicap inference.
+      var free = SGFParser.parseSgf("(;SZ[3]HA[2];B[aa];B[cc];W[bb])", true);
+      ExactSnapshotEngineRestore.freezeHistoryPosition(free.getEnd(), 2, 6.5)
+          .prepare(engine.captureBoardSyncExactSnapshotRestoreAdmission()).execute();
+      assertTrue(transport.commands().containsAll(List.of("play B A3", "play B C1", "play W B2")));
+    }
+  }
+
+  @Test
+  void snapshotRestoreRequiresAreaScoringOnBothReadersWhenPrisonersCannotBeReplayed() throws Exception {
+    try (TestHarness harness = TestHarness.open(true)) {
+      BoardHistoryList history = SGFParser.parseSgf(
+          "(;SZ[3]AP[KG-next]RU[Japanese]AB[ba]AW[aa]KGRP[KG-next/1 20 4 0 -];B[ab])", true);
+      Leelaz local = new Leelaz("");
+      Leelaz ssh = new Leelaz("");
+      ssh.useJavaSSH = true;
+      var localTransport = ExactSnapshotRestoreProtocolFixture.install(
+          local, command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+      var sshTransport = ExactSnapshotRestoreProtocolFixture.install(
+          ssh, command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+      ssh.advertiseCommandsForTest(List.of("set_position"));
+      Lizzie.leelaz = local;
+      Lizzie.leelaz2 = ssh;
+      local.started = ssh.started = true;
+      local.enableAutoSettleMatchRulesForTest();
+      ssh.enableAutoSettleMatchRulesForTest();
+      var japanese = KataGoRules.parse("japanese").orElseThrow();
+      var chinese = KataGoRules.parse("chinese").orElseThrow();
+      assertTrue(local.applyEngineRules(chinese));
+      var frozen = ExactSnapshotEngineRestore.freezeHistoryPosition(history.getEnd(), 0, 6.5);
+      for (boolean known : List.of(false, true)) {
+        if (known) assertTrue(ssh.applyEngineRules(japanese));
+        var prepared = frozen.prepare(local.captureBoardSyncExactSnapshotRestoreAdmission());
+        var failure = assertThrows(ExactSnapshotEngineRestore.Failure.class, prepared::execute);
+        assertTrue(failure.getMessage().contains("prisoner"));
+        assertTrue(ExactSnapshotEngineRestore.isPermanentPositionRestoreFailure(failure));
+        assertTrue(localTransport.commands().isEmpty());
+        assertTrue(sshTransport.commands().isEmpty());
+      }
+      assertTrue(ssh.applyEngineRules(chinese));
+      frozen.prepare(local.captureBoardSyncExactSnapshotRestoreAdmission()).execute();
+      assertTrue(localTransport.commands().stream().anyMatch(c -> c.startsWith("loadsgf ")));
+      assertTrue(sshTransport.commands().contains("komi 6.5"));
+      assertTrue(sshTransport.commands().contains("play B A2"));
+      assertTrue(local.applyEngineRules(japanese));
+      local.ponder();
+      assertFalse(local.isPondering());
+      assertFalse(local.genmove("W", true));
+      assertFalse(local.isThinking);
+      local.sendCommand("final_score");
+      assertFalse(localTransport.commands().contains("final_score"));
+      local.sendCommand("clear_board");
+      local.sendCommand("final_score");
+      assertTrue(localTransport.commands().contains("final_score"));
+    }
+  }
+
+  @Test
+  void retainedCaptureBlocksRestoreUntilAnIndependentSetup() throws Exception {
+    try (TestHarness harness = TestHarness.open(false)) {
+      BoardHistoryList history = SGFParser.parseSgf(
+          "(;SZ[3]AP[KG-next]KGCM[1]AB[ba]AW[aa][bb];B[ab]KGNC[1];W[ca];AE[ab]PL[B];B[cc])",
+          true);
+      BoardHistoryNode retained = history.getStart().next().orElseThrow();
+      BoardHistoryNode later = retained.next().orElseThrow();
+      assertEquals(Stone.WHITE, retained.getData().stones[Board.getIndex(0, 0)]);
+      // White then captures ba, giving aa a liberty. Its move history is still unplayable.
+      assertEquals(Stone.EMPTY, later.getData().stones[Board.getIndex(1, 0)]);
+      Leelaz engine = new Leelaz("");
+      engine.useJavaSSH = true;
+      ExactSnapshotRestoreProtocolFixture.Transport transport =
+          ExactSnapshotRestoreProtocolFixture.install(
+              engine, command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+      engine.advertiseCommandsForTest(List.of("set_position"));
+      engine.started = true;
+      engine.enableAutoSettleMatchRulesForTest();
+      assertTrue(engine.applyEngineRules(KataGoRules.parse("chinese").orElseThrow()));
+      for (BoardHistoryNode target : List.of(retained, later)) {
+        ExactSnapshotEngineRestore.PreparedRestore prepared = ExactSnapshotEngineRestore.prepare(
+            engine.captureBoardSyncExactSnapshotRestoreAdmission(), target).orElseThrow();
+        ExactSnapshotEngineRestore.Failure failure =
+            assertThrows(ExactSnapshotEngineRestore.Failure.class, prepared::execute);
+        assertTrue(ExactSnapshotEngineRestore.isPermanentPositionRestoreFailure(failure));
+        assertTrue(transport.commands().isEmpty());
+      }
+      ExactSnapshotEngineRestore.freezeHistoryPosition(history.getEnd(), 0, 7.5)
+          .prepare(engine.captureBoardSyncExactSnapshotRestoreAdmission()).execute();
+      assertEquals(List.of("clear_board", "boardsize 3", "komi 7.5",
+              "set_position W A3 W B2 W C3", "play B C1"), transport.commands());
+    }
+  }
+
+  @Test
+  void inBandRestoreRejectsUnrepresentableSetupBeforeSendingAnyPartOfItsTail() throws Exception {
+    try (TestHarness harness = TestHarness.open(false)) {
+      BoardHistoryList history = SGFParser.parseSgf(
+          "(;SZ[3]AP[KG-next]KGCM[1]AB[ba][ab]AW[aa];B[cc]KGNC[1])", true);
+      Leelaz engine = new Leelaz("");
+      engine.useJavaSSH = true;
+      var transport = ExactSnapshotRestoreProtocolFixture.install(
+          engine, command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+      engine.advertiseCommandsForTest(List.of("set_position"));
+      var prepared = ExactSnapshotEngineRestore.freezeHistoryPosition(history.getEnd(), 0, 7.5)
+          .prepare(engine.captureBoardSyncExactSnapshotRestoreAdmission());
+      assertFalse(history.getEnd().getData().retainsUncapturedStones(),
+          "the ordinary tail is playable on its own");
+      var failure = assertThrows(ExactSnapshotEngineRestore.Failure.class, prepared::execute);
+      assertTrue(ExactSnapshotEngineRestore.isPermanentPositionRestoreFailure(failure));
+      assertTrue(transport.commands().isEmpty());
+    }
+  }
 
   @Test
   void frozenHistoryKeepsCapturedRectangularDimensions() throws Exception {
@@ -3013,6 +3255,17 @@ class ExactSnapshotEngineRestoreContractTest {
         0,
         50,
         0);
+  }
+
+  @Test
+  void rootReplayRetainsItsOwnRectangularDimensionsAfterTheDesktopRotates() throws Exception {
+    try (TestHarness harness = TestHarness.open(false)) {
+      var root = new BoardHistoryList(BoardData.empty(4, 3)).getStart();
+      Board.boardWidth = 3;
+      Board.boardHeight = 4;
+      var commands = ExactSnapshotEngineRestore.captureRootReplayCommands(root, new Leelaz(""));
+      assertEquals("rectangular_boardsize 4 3", commands.get(0));
+    }
   }
 
   private static BoardData rectangularSnapshot(int width, int height) {

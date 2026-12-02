@@ -146,6 +146,10 @@ public final class KataGoRules {
     return fields.containsKey(name);
   }
 
+  boolean usesAreaScoring() {
+    return "AREA".equals(string(hasField(SCORING) ? SCORING : "score"));
+  }
+
   public String string(String name) {
     Object value = fields.get(name);
     return value == null ? "" : String.valueOf(value);

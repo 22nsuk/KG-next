@@ -60,10 +60,9 @@ public class BrowserFrame extends JFrame {
   private String baseTitle = "";
   private String lastSyncStatus = null;
   private String lastAutoYikeSyncUrl = "";
-  private long pendingYikeRoomId = 0;
-  private int pendingYikeIntervalMs = 1000;
-  private String pendingYikeInfoUrl = "";
-  private boolean isYike;
+  private String yikeUnitePollerScript;
+  private long yikeUniteInjectionId;
+  private volatile boolean isYike;
   private volatile boolean yikeBrowserSyncEnabled = false;
   private volatile String lastObservedYikePageUrl = "";
   private volatile long lastObservedYikePageUrlMillis = 0L;
@@ -152,21 +151,17 @@ public class BrowserFrame extends JFrame {
           public void onLoadStart(
               CefBrowser browser, CefFrame frame, org.cef.network.CefRequest.TransitionType t) {
             // 在页面 DOM 刚开始构建时就装 hook，赶在弈客网页主动调 game/info 之前
-            if (frame != null && frame.isMain() && pendingYikeRoomId > 0) {
-              installYikeUnitePoller(pendingYikeRoomId, pendingYikeIntervalMs, pendingYikeInfoUrl);
-            }
-            if (frame != null && frame.isMain() && isYike) {
-              installYikeGeometryProbe();
+            if (frame != null && frame.isMain()) {
+              applyYikeUnitePoller();
+              if (isYike) installYikeGeometryProbe();
             }
           }
 
           @Override
           public void onLoadEnd(CefBrowser browser, CefFrame frame, int httpStatusCode) {
-            if (frame != null && frame.isMain() && pendingYikeRoomId > 0) {
-              installYikeUnitePoller(pendingYikeRoomId, pendingYikeIntervalMs, pendingYikeInfoUrl);
-            }
-            if (frame != null && frame.isMain() && isYike) {
-              installYikeGeometryProbe();
+            if (frame != null && frame.isMain()) {
+              applyYikeUnitePoller();
+              if (isYike) installYikeGeometryProbe();
             }
           }
 
@@ -611,18 +606,14 @@ public class BrowserFrame extends JFrame {
   }
 
   public void openURL(String url, String title, boolean yike) {
-    // TODO Auto-generated method stub
+    isYike = yike;
+    if (!yike) stopYikeUnitePoller();
     browser_.loadURL(url);
     SwingUtilities.invokeLater(
         new Runnable() {
           public void run() {
-            isYike = yike;
             baseTitle = title == null ? "" : title;
             lastSyncStatus = null;
-            if (!yike) {
-              pendingYikeRoomId = 0;
-              pendingYikeInfoUrl = "";
-            }
             setTitle(baseTitle);
             setVisible(true);
             toolbar.setVisible(isYike);
@@ -1103,47 +1094,48 @@ public class BrowserFrame extends JFrame {
   }
 
   public void setSyncStatus(String text) {
+    if (!SwingUtilities.isEventDispatchThread()) {
+      SwingUtilities.invokeLater(() -> setSyncStatus(text));
+      return;
+    }
     String normalized = Utils.isBlank(text) ? "" : text;
     if (java.util.Objects.equals(normalized, lastSyncStatus)) return;
     lastSyncStatus = normalized;
-    SwingUtilities.invokeLater(
-        () -> {
-          if (normalized.isEmpty()) {
-            setTitle(baseTitle);
-          } else {
-            setTitle(baseTitle + "  —  " + normalized);
-          }
-        });
+    setTitle(normalized.isEmpty() ? baseTitle : baseTitle + "  —  " + normalized);
   }
 
   /** 在弈客对弈页面里 hook fetch/XHR，复用网页自己的 game/info 请求形状和登录态。 */
-  public void installYikeUnitePoller(long roomId, int intervalMs, String infoUrl) {
+  synchronized void installYikeUnitePoller(long roomId, int sessionId, int intervalMs) {
     YikeSyncDebugLog.log(
         "BrowserFrame installYikeUnitePoller roomId="
             + roomId
             + " intervalMs="
             + intervalMs
-            + " infoUrl="
-            + infoUrl
+            + " sessionId="
+            + sessionId
             + " url="
             + (browser_ == null ? "" : browser_.getURL()));
-    pendingYikeRoomId = roomId;
-    pendingYikeIntervalMs = intervalMs;
-    pendingYikeInfoUrl = infoUrl == null ? "" : infoUrl;
     int periodMs = Math.max(500, intervalMs);
-    String js =
-        "(function(){"
+    yikeUnitePollerScript =
+        "(function(pageId){"
             + "var ROOM='"
             + roomId
-            + "';"
+            + "', SESSION="
+            + sessionId
+            + ";"
             + "var PERIOD="
             + periodMs
             + ";"
-            + "var send=function(tag,body){try{window.cefQuery({request:'yikeUnite:'+"
-            + "JSON.stringify({tag:tag,body:body}),persistent:false,"
+            + "var session=window.__yikeUniteSession;"
+            + "if(!session||session.room!==ROOM||session.id!==SESSION){"
+            + "session=window.__yikeUniteSession={room:ROOM,id:SESSION,pageId:pageId,requestId:0};}"
+            + "var active=function(){return window.__yikeUniteSession===session;};"
+            + "var send=function(tag,body,id){if(!active())return;try{window.cefQuery({request:'yikeUnite:'+"
+            + "JSON.stringify({roomId:ROOM,sessionId:SESSION,pageId:session.pageId,requestId:id,tag:tag,body:body}),persistent:false,"
             + "onSuccess:function(){},onFailure:function(){}});}catch(e){}};"
             + "var matchHttp=function(u){return typeof u==='string' && u.indexOf('game-server.yikeweiqi.com/game/info')>=0;};"
-            + "var matchRoom=function(u){return matchHttp(u) && String(u).indexOf('id='+ROOM)>=0;};"
+            + "var matchRoom=function(u){if(!active()||!matchHttp(u))return false;"
+            + "try{return new URL(u,location.href).searchParams.get('id')===ROOM;}catch(e){return false;}};"
             + "if(window.__yikeUnitePoller){clearInterval(window.__yikeUnitePoller);window.__yikeUnitePoller=null;}"
             + "var origFetch=window.__yikeUniteOrigFetch||window.fetch;"
             + "window.__yikeUniteOrigFetch=origFetch;"
@@ -1153,51 +1145,54 @@ public class BrowserFrame extends JFrame {
             + "var origXSetHdr=window.__yikeUniteOrigXSetHdr||(XO&&XO.prototype.setRequestHeader);"
             + "window.__yikeUniteOrigXOpen=origXOpen;window.__yikeUniteOrigXSend=origXSend;"
             + "window.__yikeUniteOrigXSetHdr=origXSetHdr;"
-            + "var deliverResp=function(url,status,text){"
-            + "send('resp',{url:url,status:status,len:text.length,body:text.substring(0,500000)});};"
+            + "var deliverResp=function(id,url,status,text){"
+            + "send('resp',{url:url,status:status,len:text.length,body:text.substring(0,500000)},id);};"
             + "var poll=function(){"
-            + "var saved=window.__yikeUniteSaved;if(!saved)return;"
+            + "var saved=window.__yikeUniteSaved;if(!active()||!saved)return;"
             + "if(!matchRoom(saved.url)){window.__yikeUniteSaved=null;send('ping','cleared stale request '+saved.url);return;}"
+            + "var id=++session.requestId;"
             + "if(saved.kind==='fetch'){try{"
             + "var req=saved.req.clone();"
             + "origFetch(req).then(function(r){return r.clone().text().then(function(t){"
-            + "deliverResp(saved.url,r.status,t);});}).catch(function(e){send('error','poll fetch: '+e);});"
-            + "}catch(e){send('error','poll fetch throw: '+e);}}"
+            + "deliverResp(id,saved.url,r.status,t);});}).catch(function(e){send('error','poll fetch: '+e,id);});"
+            + "}catch(e){send('error','poll fetch throw: '+e,id);}}"
             + "else if(saved.kind==='xhr'){try{"
             + "var x=new XO();"
             + "origXOpen.call(x,saved.method||'GET',saved.url,true);"
             + "if(saved.headers){for(var k in saved.headers){try{origXSetHdr.call(x,k,saved.headers[k]);}catch(e){}}}"
-            + "x.addEventListener('load',function(){deliverResp(saved.url,x.status,x.responseText||'');});"
-            + "x.addEventListener('error',function(){send('error','poll xhr: network');});"
+            + "x.addEventListener('load',function(){deliverResp(id,saved.url,x.status,x.responseText||'');});"
+            + "x.addEventListener('error',function(){send('error','poll xhr: network',id);});"
             + "origXSend.call(x,saved.body||null);"
-            + "}catch(e){send('error','poll xhr throw: '+e);}}"
+            + "}catch(e){send('error','poll xhr throw: '+e,id);}}"
             + "};"
             + "var startPolling=function(){"
-            + "if(window.__yikeUnitePoller)return;"
+            + "if(!active()||window.__yikeUnitePoller)return;"
             + "var saved=window.__yikeUniteSaved;"
             + "send('ping','start polling kind='+(saved?saved.kind:'waiting')+' url='+(saved?saved.url:'')+' period='+PERIOD);"
             + "window.__yikeUnitePoller=setInterval(poll,PERIOD);"
             + "};"
             + "if(window.__yikeUniteSaved&&!matchRoom(window.__yikeUniteSaved.url)){"
             + "send('ping','cleared stale request '+window.__yikeUniteSaved.url);window.__yikeUniteSaved=null;}"
-            + "if(window.__yikeUniteHookInstalled){"
+            + "if(window.__yikeUniteHookInstalled===session){"
             + "send('ping','hook already installed');"
             + "startPolling();poll();"
             + "return;}"
-            + "window.__yikeUniteHookInstalled=true;"
+            + "window.__yikeUniteHookInstalled=session;"
             + "send('ping','installing hook for room='+ROOM);"
             + "window.fetch=function(input,init){"
             + "var url=typeof input==='string'?input:(input&&input.url);"
+            + "var id=matchRoom(url)?++session.requestId:0;"
             + "var p=origFetch.apply(this,arguments);"
-            + "if(matchRoom(url)){"
+            + "if(id){"
             + "p.then(function(r){r.clone().text().then(function(t){"
-            + "deliverResp(url,r.status,t);"
+            + "if(!active())return;"
+            + "deliverResp(id,url,r.status,t);"
             + "if(!window.__yikeUniteSaved){"
             + "try{var req;"
             + "if(input&&typeof input!=='string'&&typeof input.clone==='function'){req=input.clone();}"
             + "else if(typeof Request!=='undefined'){req=new Request(url,init||{});}"
             + "if(req){window.__yikeUniteSaved={kind:'fetch',url:url,req:req};startPolling();}"
-            + "}catch(e){send('error','save fetch: '+e);}"
+            + "}catch(e){send('error','save fetch: '+e,id);}"
             + "}"
             + "}).catch(function(){});}).catch(function(){});}"
             + "return p;};"
@@ -1205,24 +1200,27 @@ public class BrowserFrame extends JFrame {
             + "XO.prototype.open=function(m,u){this.__yikeUrl=u;this.__yikeMethod=m;this.__yikeHdrs={};return origXOpen.apply(this,arguments);};"
             + "XO.prototype.setRequestHeader=function(k,v){try{this.__yikeHdrs=this.__yikeHdrs||{};this.__yikeHdrs[k]=v;}catch(e){}return origXSetHdr.apply(this,arguments);};"
             + "XO.prototype.send=function(body){var x=this;x.__yikeBody=body;"
-            + "x.addEventListener('load',function(){try{if(matchRoom(x.__yikeUrl)){"
-            + "deliverResp(x.__yikeUrl,x.status,x.responseText||'');"
+            + "if(x.__yikeOnLoad)x.removeEventListener('load',x.__yikeOnLoad);"
+            + "if(matchRoom(x.__yikeUrl)){var id=++session.requestId;"
+            + "x.__yikeOnLoad=function(){try{if(active()){"
+            + "deliverResp(id,x.__yikeUrl,x.status,x.responseText||'');"
             + "if(!window.__yikeUniteSaved){"
             + "window.__yikeUniteSaved={kind:'xhr',url:x.__yikeUrl,method:x.__yikeMethod||'GET',"
             + "headers:x.__yikeHdrs||{},body:x.__yikeBody};"
-            + "startPolling();}}}catch(e){}});"
+            + "startPolling();}}}catch(e){}};"
+            + "x.addEventListener('load',x.__yikeOnLoad,{once:true});}"
             + "return origXSend.apply(this,arguments);};}"
             // -- WebSocket hook: 弈客通过 WS 推送落子，收到任何消息立刻触发一次 fetch
             + "var WSO=window.__yikeUniteOrigWS||window.WebSocket;"
             + "window.__yikeUniteOrigWS=WSO;"
-            + "if(WSO && !window.__yikeUniteWSHook){window.__yikeUniteWSHook=true;"
+            + "if(WSO && window.__yikeUniteWSHook!==session){window.__yikeUniteWSHook=session;"
             + "var WSP=function(url,protocols){"
             + "var ws=protocols?new WSO(url,protocols):new WSO(url);"
             + "var u=String(url);"
             + "if(u.indexOf('yikeweiqi.com')>=0){"
             + "send('ping','ws-open '+u);"
             + "ws.addEventListener('message',function(){"
-            + "if(window.__yikeUniteSaved){"
+            + "if(active()&&window.__yikeUniteSaved){"
             + "if(window.__yikeUniteWsDebounce)clearTimeout(window.__yikeUniteWsDebounce);"
             + "window.__yikeUniteWsDebounce=setTimeout(function(){poll();},80);"
             + "}});}"
@@ -1232,16 +1230,24 @@ public class BrowserFrame extends JFrame {
             + "window.WebSocket=WSP;"
             + "}"
             + "startPolling();poll();"
-            + "})();";
-    browser_.executeJavaScript(js, browser_.getURL(), 0);
+            + "})";
+    applyYikeUnitePoller();
   }
 
-  public void stopYikeUnitePoller() {
+  private synchronized void applyYikeUnitePoller() {
+    if (yikeUnitePollerScript != null) {
+      // A reload creates a new JS request counter within the same desktop sync session.
+      browser_.executeJavaScript(
+          yikeUnitePollerScript + "(" + ++yikeUniteInjectionId + ");", browser_.getURL(), 0);
+    }
+  }
+
+  public synchronized void stopYikeUnitePoller() {
     YikeSyncDebugLog.log("BrowserFrame stopYikeUnitePoller");
-    pendingYikeRoomId = 0;
-    pendingYikeInfoUrl = "";
+    yikeUnitePollerScript = null;
     String js =
-        "if(window.__yikeUnitePoller){clearInterval(window.__yikeUnitePoller);"
+        "window.__yikeUniteSession=null;"
+            + "if(window.__yikeUnitePoller){clearInterval(window.__yikeUnitePoller);"
             + "window.__yikeUnitePoller=null;}"
             + "if(window.__yikeUniteWsDebounce){clearTimeout(window.__yikeUniteWsDebounce);"
             + "window.__yikeUniteWsDebounce=null;}"
