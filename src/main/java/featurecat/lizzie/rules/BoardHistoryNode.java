@@ -385,7 +385,6 @@ public class BoardHistoryNode {
       return main;
     }
     initializeRootChildNumber(action, false);
-    alignParentTurnStateWithFirstActionChild(action);
     BoardHistoryNode played = new BoardHistoryNode(action);
     replaceOnlineContinuation(played);
     return played;
@@ -400,10 +399,17 @@ public class BoardHistoryNode {
       if (keep) variations.add(old); // Existing side variations keep their indices.
       else old.previous = Optional.empty();
     }
-    if (replacement != null) replacement.reparentAsFirstVariationOf(this);
-    else if (!variations.isEmpty()) {
-      new BoardHistoryNode(data.mainlinePlaceholder()).reparentAsFirstVariationOf(this);
+    boolean previousTurn = data.blackToPlay;
+    if (replacement != null) {
+      alignParentTurnStateWithFirstActionChild(replacement.data);
+      replacement.reparentAsFirstVariationOf(this);
+    } else {
+      data.blackToPlay = blackToPlayAfterHistory();
+      if (!variations.isEmpty()) {
+        new BoardHistoryNode(data.mainlinePlaceholder()).reparentAsFirstVariationOf(this);
+      }
     }
+    if (data.blackToPlay != previousTurn) clearAnalysisAfterSetupEdit();
     if (keep) old.rebuildBranchNumbers();
   }
 

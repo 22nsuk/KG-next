@@ -168,12 +168,12 @@ public class AnalysisEngine {
   private int remoteGtpNextAnalyzeCommandId = REMOTE_GTP_ANALYZE_COMMAND_ID_BASE;
   private int remoteGtpExpectedRulesCommandId;
   private int remoteGtpExpectedSetupCommandId;
+  private int remoteGtpLastSetupCommandId;
   private int remoteGtpNextSetupCommandId = REMOTE_GTP_SETUP_COMMAND_ID_BASE;
   private long remoteGtpSetupAckGeneration;
   private ScheduledExecutorService remoteGtpSetupAckTimeoutExecutor;
   private ScheduledFuture<?> remoteGtpSetupAckTimeout;
-  private ArrayDeque<String> remoteGtpPendingSetupCommands;
-  private String remoteGtpPendingAnalyzeCommand;
+  private ArrayDeque<String> remoteGtpPendingCommands;
   private String sharedForegroundOriginalRules;
   private boolean remoteGtpAnalyzeResponseStarted;
   private boolean remoteGtpAnalyzeCompletionReceived;
@@ -1215,12 +1215,16 @@ public class AnalysisEngine {
     if (!isExpectedRemoteGtpSuccessResponse(line, commandId)) {
       return line.isEmpty() || line.startsWith("=") || line.startsWith("?");
     }
+    if (commandId < remoteGtpLastSetupCommandId) {
+      scheduleRemoteGtpSetupAckTimeout(++remoteGtpExpectedSetupCommandId);
+      return true;
+    }
     remoteGtpExpectedSetupCommandId = 0;
     cancelRemoteGtpSetupAckTimeout();
     if (startupDiagnosticAttempt != null) {
       startupDiagnosticAttempt.ready();
     }
-    if (!sendNextSharedForegroundSetupCommand()) {
+    if (!sendRemoteGtpCommands()) {
       failRemoteGtpSetup();
     }
     return true;
@@ -2066,7 +2070,7 @@ public class AnalysisEngine {
   }
 
   private record RequestPosition(BoardHistoryNode node, BoardData data, BoardHistoryNode anchor,
-      Object rules, SnapshotScoring scoring, boolean requiresSetupAck) {}
+      Object rules, SnapshotScoring scoring) {}
 
   private boolean stillOwnsPosition(RequestPosition position) {
     BoardHistoryNode node = position.node();
@@ -2075,7 +2079,8 @@ public class AnalysisEngine {
 
   private RequestPosition prepareRequestPosition(BoardHistoryNode node, Object rules) {
     BoardData data = node.getData();
-    BoardHistoryNode anchor = useRemoteCompute ? node.findEngineSnapshotAnchor() : jsonAnalysisAnchor(node);
+    BoardHistoryNode anchor =
+        usesJsonAnalysisPosition() ? jsonAnalysisAnchor(node) : node.findEngineSnapshotAnchor();
     if (shutdownRequested || isUnplayableAnchor(anchor)) {
       requestDispatchFailed = true;
       return null;
@@ -2089,8 +2094,12 @@ public class AnalysisEngine {
             KataGoRules.parse(sharedForegroundOriginalRules).orElse(null), false))) return null;
       } else if (rejectScoring(scoring.requestConflict(rules))) return null;
     }
-    // A tail can restore scoring only if the engine actually accepts the replay commands.
-    return new RequestPosition(node, data, anchor, rules, scoring, anchorScoring.restricted());
+    return new RequestPosition(node, data, anchor, rules, scoring);
+  }
+
+  private boolean usesJsonAnalysisPosition() {
+    return !useRemoteCompute || RemoteComputeConfig.isCustomWebSocketEngineCommand(
+        sharedForegroundEngine == null ? engineCommand : sharedForegroundEngine.engineCommand());
   }
 
   private Object selectedRequestRules() {
@@ -2212,6 +2221,7 @@ public class AnalysisEngine {
   private void enqueueRemoteGtpRequests(List<BoardHistoryNode> orderedNodes, int targetVisits) {
     RequestPosition previous = null;
     String rules = remoteGtpRules();
+    boolean jsonPosition = usesJsonAnalysisPosition();
     for (BoardHistoryNode selectedNode : orderedNodes) {
       BoardData data = selectedNode.getData();
       if (!requestStillTargetsCurrentGame() || (previous != null && !stillOwnsPosition(previous))) {
@@ -2219,16 +2229,18 @@ public class AnalysisEngine {
         return;
       }
       RequestPosition position;
+      // A turn-zero JSON query is specific to its selected node. Its child needs real history again.
+      boolean restart = previous == null || (jsonPosition
+          && (needsJsonTurnSnapshot(selectedNode) || needsJsonTurnSnapshot(previous.node())));
       List<String> commands =
-          buildRemoteGtpIncrementalCommands(previous == null ? null : previous.node(), selectedNode);
+          restart ? null : buildRemoteGtpIncrementalCommands(previous.node(), selectedNode);
       if (commands == null) {
         position = prepareRequestPosition(selectedNode, rules);
         if (position == null) return;
         commands = buildRemoteGtpSetupCommands(position);
       } else {
         var scoring = previous.scoring().afterReplay(previous.node(), selectedNode);
-        position = new RequestPosition(selectedNode, data, previous.anchor(), previous.rules(),
-            scoring, previous.requiresSetupAck());
+        position = new RequestPosition(selectedNode, data, previous.anchor(), previous.rules(), scoring);
       }
       captureRequestPosition(selectedNode);
       enqueueRemoteGtpRequest(position, Math.max(1, targetVisits), commands);
@@ -2282,7 +2294,7 @@ public class AnalysisEngine {
     return requestId;
   }
 
-  private boolean startNextRemoteGtpJob() {
+  private synchronized boolean startNextRemoteGtpJob() {
     if (shutdownRequested
         || (selectedCurrentEngine != null && !selectedCurrentEngine.matchesCurrentEngine())) {
       requestDispatchFailed = true;
@@ -2308,81 +2320,32 @@ public class AnalysisEngine {
     remoteGtpAnalyzeResponseStarted = false;
     remoteGtpAnalyzeCompletionReceived = false;
     remoteGtpStopAckReceived = false;
-    if (sharedForegroundEngine != null || position.requiresSetupAck()) {
-      return startAcknowledgedGtpJob(job);
-    }
-    int analyzeCommandId = nextRemoteGtpAnalyzeCommandId();
-    remoteGtpExpectedAnalyzeCommandId = analyzeCommandId;
-    boolean analyzeCommandSent = false;
-    for (String command : job.commands) {
-      String commandToSend = command;
-      if (command.startsWith("kata-analyze ")) {
-        if (analyzeCommandSent) {
-          remoteGtpActiveJob = null;
-          remoteGtpExpectedAnalyzeCommandId = 0;
-          requestDispatchFailed = true;
-          return false;
-        }
-        analyzeCommandSent = true;
-        captureRemoteRequestProvenance(job);
-        commandToSend = analyzeCommandId + " " + command;
-      }
-      if (!sendCommand(commandToSend)) {
-        remoteGtpActiveJob = null;
-        remoteGtpExpectedAnalyzeCommandId = 0;
-        requestDispatchFailed = true;
-        return false;
-      }
-    }
-    if (!analyzeCommandSent) {
-      remoteGtpActiveJob = null;
-      remoteGtpExpectedAnalyzeCommandId = 0;
-      requestDispatchFailed = true;
-      return false;
-    }
-    return true;
+    remoteGtpPendingCommands = new ArrayDeque<>(job.commands);
+    if (sendRemoteGtpCommands()) return true;
+    remoteGtpActiveJob = null;
+    remoteGtpExpectedAnalyzeCommandId = 0;
+    resetRemoteGtpSetupState();
+    requestProvenance().remove(job.id);
+    return false;
   }
 
-  private boolean startAcknowledgedGtpJob(RemoteGtpAnalyzeJob job) {
-    ArrayDeque<String> setupCommands = new ArrayDeque<String>();
-    String analyzeCommand = null;
-    for (String command : job.commands) {
-      if (command.startsWith("kata-analyze ")) {
-        if (analyzeCommand != null) {
-          return false;
-        }
-        analyzeCommand = command;
-      } else {
-        setupCommands.addLast(command);
-      }
-    }
-    if (analyzeCommand == null) {
-      return false;
-    }
-    remoteGtpPendingSetupCommands = setupCommands;
-    remoteGtpPendingAnalyzeCommand = analyzeCommand;
-    return sendNextSharedForegroundSetupCommand();
-  }
-
-  private boolean sendNextSharedForegroundSetupCommand() {
-    if (remoteGtpPendingSetupCommands != null && !remoteGtpPendingSetupCommands.isEmpty()) {
-      String command =
-          resolveSharedForegroundSetupCommand(remoteGtpPendingSetupCommands.removeFirst());
-      int commandId = nextRemoteGtpSetupCommandId();
-      remoteGtpExpectedSetupCommandId = commandId;
-      if (!sendCommand(commandId + " " + command)) {
-        remoteGtpExpectedSetupCommandId = 0;
-        return false;
-      }
-      scheduleRemoteGtpSetupAckTimeout(commandId);
+  private boolean sendRemoteGtpCommands() {
+    if (shutdownRequested) return false;
+    // Pipeline a dedicated engine's ordered GTP writes to avoid a network round trip per move.
+    // A shared foreground lease stages each mutation individually for safe handback on failure.
+    if (remoteGtpPendingCommands.size() > 1) {
+      do {
+        String command = resolveSharedForegroundSetupCommand(remoteGtpPendingCommands.removeFirst());
+        int id = nextRemoteGtpSetupCommandId();
+        if (remoteGtpExpectedSetupCommandId == 0) remoteGtpExpectedSetupCommandId = id;
+        remoteGtpLastSetupCommandId = id;
+        if (!sendCommand(id + " " + command)) return false;
+      } while (sharedForegroundEngine == null && remoteGtpPendingCommands.size() > 1);
+      scheduleRemoteGtpSetupAckTimeout(remoteGtpExpectedSetupCommandId);
       return true;
     }
-    String analyzeCommand = remoteGtpPendingAnalyzeCommand;
-    remoteGtpPendingAnalyzeCommand = null;
-    remoteGtpPendingSetupCommands = null;
-    if (analyzeCommand == null) {
-      return false;
-    }
+    String analyzeCommand = remoteGtpPendingCommands.removeFirst();
+    remoteGtpPendingCommands = null;
     int commandId = nextRemoteGtpAnalyzeCommandId();
     remoteGtpExpectedAnalyzeCommandId = commandId;
     captureRemoteRequestProvenance(remoteGtpActiveJob);
@@ -2791,11 +2754,7 @@ public class AnalysisEngine {
     remoteGtpExpectedRulesCommandId = 0;
     remoteGtpExpectedSetupCommandId = 0;
     cancelRemoteGtpSetupAckTimeout();
-    if (remoteGtpPendingSetupCommands != null) {
-      remoteGtpPendingSetupCommands.clear();
-    }
-    remoteGtpPendingSetupCommands = null;
-    remoteGtpPendingAnalyzeCommand = null;
+    remoteGtpPendingCommands = null;
     sharedForegroundOriginalRules = null;
   }
 
@@ -2822,17 +2781,20 @@ public class AnalysisEngine {
   }
 
   static BoardHistoryNode jsonAnalysisAnchor(BoardHistoryNode target) {
-    BoardHistoryNode anchor = target.findEngineSnapshotAnchor();
-    for (BoardHistoryNode node = target; node != anchor && node.previous().isPresent();
+    return needsJsonTurnSnapshot(target) ? target : target.findEngineSnapshotAnchor();
+  }
+
+  private static boolean needsJsonTurnSnapshot(BoardHistoryNode target) {
+    for (BoardHistoryNode node = target; node.previous().isPresent() && !node.requiresEngineSnapshot();
         node = node.previous().get()) {
       BoardData data = node.getData();
       if (isRealHistoryAction(data)) {
         // KataGo analyzes the opponent of the last replayed move, even if the next move
         // has the same color. Only the selected position needs to restart at turn zero.
-        return data.lastMoveColor.isBlack() == target.getData().blackToPlay ? target : anchor;
+        return data.lastMoveColor.isBlack() == target.getData().blackToPlay;
       }
     }
-    return anchor;
+    return false;
   }
 
   private static boolean shouldAnalyzeTurn(int moveNum, int startMove, int endMove) {

@@ -12,6 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import featurecat.lizzie.Config;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.analysis.remote.KataGoAnalysisWebSocketTransportTest.TransportHarness;
 import featurecat.lizzie.analysis.remote.RemoteComputeConfig;
 import featurecat.lizzie.enginegame.EngineGamePlans;
 import featurecat.lizzie.gui.AnalysisUiRefreshTestSupport;
@@ -3061,7 +3062,7 @@ class AnalysisEngineRequestTest {
 
       assertEquals(1, engine.startWholeGameRequest(List.of(history.getStart()), 500, false));
       int analyzeCommandId =
-          numberedCommandIdStartingWith(lastCommand(engine.sentCommands), "kata-analyze ");
+          numberedCommandIdStartingWith(acknowledgedAnalyzeCommand(engine), "kata-analyze ");
       invokeAnalysisEngineParseLine(engine, "=" + analyzeCommandId);
       String resultLine = remoteGtpInfoLine(120, 500, 62.0, 1.5);
       invokeAnalysisEngineParseLine(engine, resultLine);
@@ -3092,7 +3093,7 @@ class AnalysisEngineRequestTest {
       assertEquals(1, engine.startWholeGameRequest(List.of(history.getStart()), 16, false));
 
       int analyzeCommandId =
-          numberedCommandIdStartingWith(lastCommand(engine.sentCommands), "kata-analyze ");
+          numberedCommandIdStartingWith(acknowledgedAnalyzeCommand(engine), "kata-analyze ");
       invokeAnalysisEngineParseLine(engine, "=" + analyzeCommandId);
       String resultLine = remoteGtpInfoLineWithoutPv(16, 62.0, 1.5);
       invokeAnalysisEngineParseLine(engine, resultLine);
@@ -3539,12 +3540,12 @@ class AnalysisEngineRequestTest {
 
       engine.sendRequest(node);
 
-      assertTrue(engine.sentCommands.contains("boardsize 3"));
-      assertTrue(engine.sentCommands.contains("komi 7.5"));
-      assertTrue(engine.sentCommands.contains("kata-set-rules tromp-taylor"));
-      assertTrue(engine.sentCommands.contains("set_position"));
-      assertTrue(engine.sentCommands.contains("play B A3"));
-      assertNumberedAnalyzeCommand(lastCommand(engine.sentCommands), "kata-analyze W 50");
+      assertEquals(1, countCommand(engine.sentCommands, "boardsize 3"));
+      assertEquals(1, countCommand(engine.sentCommands, "komi 7.5"));
+      assertEquals(1, countCommand(engine.sentCommands, "kata-set-rules tromp-taylor"));
+      assertEquals(1, countCommand(engine.sentCommands, "set_position"));
+      assertEquals(1, countCommand(engine.sentCommands, "play B A3"));
+      assertNumberedAnalyzeCommand(acknowledgedAnalyzeCommand(engine), "kata-analyze W 50");
       assertEquals(1, engine.pendingRequestCount());
     }
   }
@@ -3582,6 +3583,102 @@ class AnalysisEngineRequestTest {
   }
 
   @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void customWebSocketAnalyzesTheSelectedTurnAndRestoresHistoryForTheNextNode(boolean wholeLine)
+      throws Exception {
+    try (TestEnvironment env = TestEnvironment.open(); TransportHarness socket = TransportHarness.open()) {
+      var history = SGFParser.parseSgf("(;SZ[19];B[aa];W[bb];W[cc];B[dd])", true);
+      boardWithHistory(history);
+      var first = history.getStart().next().orElseThrow();
+      var selected = first.next().orElseThrow();
+      var child = selected.next().orElseThrow();
+      var engine = TrackingAnalysisEngine.create();
+      engine.useRemoteCompute = true;
+      setField(AnalysisEngine.class, engine, "engineCommand", RemoteComputeConfig.COMMAND_CUSTOM_WS);
+      var nodes = wholeLine ? List.of(first, selected, child, history.getEnd()) : List.of(selected);
+      assertEquals(nodes.size(), engine.startWholeGameRequest(nodes, 16, false));
+      int written = 0;
+      for (int i = 0; i < nodes.size(); i++) {
+        written = exchangeAdapterCommands(engine, socket, written);
+        var query = socket.sentQuery(i);
+        var node = nodes.get(i);
+        if (node == selected) {
+          assertEquals(Set.of(List.of("B", "A19"), List.of("W", "B18")),
+              Set.copyOf(query.getJSONArray("initialStones").toList()));
+          assertEquals("W", query.getString("initialPlayer"));
+          assertEquals(List.of(), query.getJSONArray("moves").toList());
+          assertEquals(List.of(0), query.getJSONArray("analyzeTurns").toList());
+        } else {
+          var historyMoves = List.of(List.of("B", "A19"), List.of("W", "B18"),
+              List.of("W", "C17"), List.of("B", "D16"));
+          assertTrue(query.getJSONArray("initialStones").isEmpty());
+          int turn = node.getData().moveNumber;
+          assertEquals(historyMoves.subList(0, turn), query.getJSONArray("moves").toList());
+          assertEquals(List.of(turn), query.getJSONArray("analyzeTurns").toList());
+        }
+        socket.emitAnalysis(i, false, 16);
+      }
+      exchangeAdapterCommands(engine, socket, written);
+      assertFalse(engine.hasRequestLifecycleInProgress());
+      for (var node : nodes) assertEquals(16, node.getData().getPlayouts());
+    }
+  }
+
+  @Test
+  void rejectedDedicatedSetupAbortsTheBatchDespiteLaterSuccessfulPlayAndInfo() throws Exception {
+    var previousConsole = Lizzie.gtpConsole;
+    try (TestEnvironment env = TestEnvironment.open()) {
+      Lizzie.gtpConsole = allocate(SilentGtpConsole.class);
+      var history = SGFParser.parseSgf("(;SZ[19]AB[dd];W[aa];B[bb])", true);
+      boardWithHistory(history);
+      var engine = TrackingAnalysisEngine.create();
+      engine.useRemoteCompute = true;
+      AtomicInteger failures = new AtomicInteger();
+      engine.setFailureCallback(restore -> failures.incrementAndGet());
+      var first = history.getStart().next().orElseThrow();
+      assertEquals(2, engine.startWholeGameRequest(List.of(first, history.getEnd()), 16, false));
+      assertEquals(1, countCommand(engine.sentCommands, "set_position B D16"));
+      assertEquals("play W A19", GtpCommandText.parse(lastCommand(engine.sentCommands)).payload());
+      for (String wire : List.copyOf(engine.sentCommands)) {
+        var command = GtpCommandText.parse(wire);
+        assertTrue(command.id() > 0, wire);
+        invokeAnalysisEngineParseLine(engine, command.verb().equals("set_position")
+            ? "?" + command.id() + " rejected setup" : "=" + command.id());
+      }
+      invokeAnalysisEngineParseLine(engine, remoteGtpInfoLine(16, 62.0, 1.5));
+      SwingUtilities.invokeAndWait(() -> {});
+      assertEquals(1, failures.get());
+      assertEquals(0, countCommandStartingWith(engine.sentCommands, "kata-analyze "));
+      assertEquals(0, first.getData().getPlayouts());
+      assertEquals(0, history.getEnd().getData().getPlayouts());
+      assertFalse(engine.hasRequestLifecycleInProgress());
+    } finally {
+      Lizzie.gtpConsole = previousConsole;
+    }
+  }
+
+  private static int exchangeAdapterCommands(TrackingAnalysisEngine engine, TransportHarness socket,
+      int written) throws Exception {
+    GtpConsolePane previousConsole = Lizzie.gtpConsole;
+    Lizzie.gtpConsole = allocate(SilentGtpConsole.class);
+    try {
+      var input = socket.transport().stdout();
+      var output = socket.transport().stdin();
+      while (written < engine.sentCommands.size() || input.available() > 0) {
+        while (written < engine.sentCommands.size()) {
+          output.write((engine.sentCommands.get(written++) + "\n").getBytes(StandardCharsets.UTF_8));
+          output.flush();
+        }
+        String replies = new String(input.readNBytes(input.available()), StandardCharsets.UTF_8);
+        for (var line : replies.lines().toList()) invokeAnalysisEngineParseLine(engine, line);
+      }
+      return written;
+    } finally {
+      Lizzie.gtpConsole = previousConsole;
+    }
+  }
+
+  @ParameterizedTest
   @CsvSource({"japanese,prisoner", "chinese,handicap", "aga-button,button"})
   void jsonRequestsCheckScoringBeforeRestartingAtTheSelectedTurn(String rules, String lost)
       throws Exception {
@@ -3596,6 +3693,11 @@ class AnalysisEngineRequestTest {
       var engine = TrackingAnalysisEngine.create();
       assertFalse(engine.sendRequest(parent));
       assertTrue(engine.sentCommands.isEmpty());
+      engine.useRemoteCompute = true;
+      setField(AnalysisEngine.class, engine, "engineCommand", RemoteComputeConfig.COMMAND_CUSTOM_WS);
+      assertFalse(engine.sendRequest(parent));
+      assertTrue(engine.sentCommands.isEmpty());
+      assertEquals(-1, engine.startWholeGameRequest(List.of(parent), 16, false));
       var error = assertThrows(IllegalArgumentException.class, () ->
           AnalysisRequestBuilder.buildRequest("human", parent, 1, false, false, false));
       assertTrue(error.getMessage().contains(lost), error::getMessage);
@@ -4132,7 +4234,7 @@ class AnalysisEngineRequestTest {
       int visits = AnalysisEngine.targetAnalysisVisits();
       if (remote) {
         assertNumberedAnalyzeCommand(
-            lastCommand(engine.sentCommands), "kata-analyze B 1 maxmoves 1 rootInfo true");
+            acknowledgedAnalyzeCommand(engine), "kata-analyze B 1 maxmoves 1 rootInfo true");
         completeRemoteGtpSearch(engine, visits, 60.0, 1.0);
       } else {
         JSONObject request = engine.singleRequest();
@@ -4157,10 +4259,10 @@ class AnalysisEngineRequestTest {
 
       engine.sendRequest(history.getCurrentHistoryNode());
 
-      assertTrue(engine.sentCommands.contains("set_position B A3 W C3"));
-      assertTrue(engine.sentCommands.contains("play W pass"));
-      assertFalse(engine.sentCommands.contains("play B A3"));
-      assertFalse(engine.sentCommands.contains("play W C3"));
+      assertEquals(1, countCommand(engine.sentCommands, "set_position B A3 W C3"));
+      assertEquals(1, countCommand(engine.sentCommands, "play W pass"));
+      assertEquals(0, countCommand(engine.sentCommands, "play B A3"));
+      assertEquals(0, countCommand(engine.sentCommands, "play W C3"));
     }
   }
 
@@ -4173,7 +4275,7 @@ class AnalysisEngineRequestTest {
       engine.setKeepAliveAfterCurrentRequest(true);
       engine.sendRequest(node);
       int analyzeCommandId =
-          assertNumberedAnalyzeCommand(lastCommand(engine.sentCommands), "kata-analyze W 50");
+          assertNumberedAnalyzeCommand(acknowledgedAnalyzeCommand(engine), "kata-analyze W 50");
       invokeAnalysisEngineParseLine(engine, "=" + analyzeCommandId);
 
       invokeAnalysisEngineParseLine(engine, remoteGtpInfoLine(33, 62.0, 1.5));
@@ -4235,9 +4337,9 @@ class AnalysisEngineRequestTest {
       engine.startRequest(-1, -1, false);
 
       assertEquals(1, countCommand(engine.sentCommands, "set_position"));
-      assertTrue(engine.sentCommands.contains("play B A3"));
+      assertEquals(1, countCommand(engine.sentCommands, "play B A3"));
       assertNumberedAnalyzeCommand(
-          lastCommand(engine.sentCommands), "kata-analyze W 1 maxmoves 1 rootInfo true");
+          acknowledgedAnalyzeCommand(engine), "kata-analyze W 1 maxmoves 1 rootInfo true");
 
       completeRemoteGtpSearch(engine, 16, 62.0, 1.5);
 
@@ -4246,15 +4348,15 @@ class AnalysisEngineRequestTest {
           countCommand(engine.sentCommands, "set_position"),
           "remote mainline analysis should keep the board and avoid O(n^2) replay.");
       assertNumberedAnalyzeCommand(
-          lastCommand(engine.sentCommands), "kata-analyze B 1 maxmoves 1 rootInfo true");
-      assertTrue(engine.sentCommands.contains("play W B3"));
+          acknowledgedAnalyzeCommand(engine), "kata-analyze B 1 maxmoves 1 rootInfo true");
+      assertEquals(1, countCommand(engine.sentCommands, "play W B3"));
 
       completeRemoteGtpSearch(engine, 16, 58.0, 0.7);
 
       assertEquals(1, countCommand(engine.sentCommands, "set_position"));
       assertNumberedAnalyzeCommand(
-          lastCommand(engine.sentCommands), "kata-analyze W 1 maxmoves 1 rootInfo true");
-      assertTrue(engine.sentCommands.contains("play B C3"));
+          acknowledgedAnalyzeCommand(engine), "kata-analyze W 1 maxmoves 1 rootInfo true");
+      assertEquals(1, countCommand(engine.sentCommands, "play B C3"));
 
       completeRemoteGtpSearch(engine, 16, 54.0, 0.3);
 
@@ -4304,17 +4406,17 @@ class AnalysisEngineRequestTest {
 
       assertEquals(2, requested);
       assertEquals(1, countCommand(engine.sentCommands, "set_position"));
-      assertTrue(engine.sentCommands.contains("play B A3"));
-      assertTrue(engine.sentCommands.contains("play W B3"));
+      assertEquals(1, countCommand(engine.sentCommands, "play B A3"));
+      assertEquals(1, countCommand(engine.sentCommands, "play W B3"));
 
       assertNumberedAnalyzeCommand(
-          lastCommand(engine.sentCommands), "kata-analyze B 1 maxmoves 1 rootInfo true");
+          acknowledgedAnalyzeCommand(engine), "kata-analyze B 1 maxmoves 1 rootInfo true");
       completeRemoteGtpSearch(engine, 16, 58.0, 0.7);
 
       assertEquals(1, countCommand(engine.sentCommands, "set_position"));
       assertNumberedAnalyzeCommand(
-          lastCommand(engine.sentCommands), "kata-analyze W 1 maxmoves 1 rootInfo true");
-      assertTrue(engine.sentCommands.contains("play B C3"));
+          acknowledgedAnalyzeCommand(engine), "kata-analyze W 1 maxmoves 1 rootInfo true");
+      assertEquals(1, countCommand(engine.sentCommands, "play B C3"));
 
       completeRemoteGtpSearch(engine, 16, 54.0, 0.3);
 
@@ -4335,7 +4437,7 @@ class AnalysisEngineRequestTest {
 
       engine.startRequest(-1, -1, false);
 
-      String analyzeCommand = lastCommand(engine.sentCommands);
+      String analyzeCommand = acknowledgedAnalyzeCommand(engine);
       int analyzeCommandId =
           assertNumberedAnalyzeCommand(analyzeCommand, "kata-analyze W 1 maxmoves 1 rootInfo true");
       invokeAnalysisEngineParseLine(engine, "=" + analyzeCommandId);
@@ -4371,7 +4473,7 @@ class AnalysisEngineRequestTest {
 
       int analyzeCommandId =
           assertNumberedAnalyzeCommand(
-              lastCommand(engine.sentCommands), "kata-analyze W 1 maxmoves 1 rootInfo true");
+              acknowledgedAnalyzeCommand(engine), "kata-analyze W 1 maxmoves 1 rootInfo true");
       invokeAnalysisEngineParseLine(engine, "=" + analyzeCommandId);
       invokeAnalysisEngineParseLine(engine, remoteGtpInfoLine(16, 62.0, 1.5));
       int stopCommandId = assertNumberedStopCommand(lastCommand(engine.sentCommands));
@@ -4406,7 +4508,7 @@ class AnalysisEngineRequestTest {
 
       int firstAnalyzeCommandId =
           assertNumberedAnalyzeCommand(
-              lastCommand(engine.sentCommands), "kata-analyze W 1 maxmoves 1 rootInfo true");
+              acknowledgedAnalyzeCommand(engine), "kata-analyze W 1 maxmoves 1 rootInfo true");
       invokeAnalysisEngineParseLine(engine, "=" + firstAnalyzeCommandId);
       invokeAnalysisEngineParseLine(engine, remoteGtpInfoLine(16, 62.0, 1.5));
       int firstStopCommandId = assertNumberedStopCommand(lastCommand(engine.sentCommands));
@@ -4443,7 +4545,7 @@ class AnalysisEngineRequestTest {
 
       engine.startRequest(-1, -1, false);
       int analyzeCommandId =
-          assertNumberedAnalyzeCommand(lastCommand(engine.sentCommands), "kata-analyze W 1");
+          assertNumberedAnalyzeCommand(acknowledgedAnalyzeCommand(engine), "kata-analyze W 1");
       invokeAnalysisEngineParseLine(engine, "=" + analyzeCommandId);
       invokeAnalysisEngineParseLine(engine, remoteGtpInfoLine(64, 62.0, 1.5));
       int stopCommandId = assertNumberedStopCommand(lastCommand(engine.sentCommands));
@@ -4471,7 +4573,7 @@ class AnalysisEngineRequestTest {
       engine.startRequest(-1, -1, false);
 
       int analyzeCommandId =
-          assertNumberedAnalyzeCommand(lastCommand(engine.sentCommands), "kata-analyze W 1");
+          assertNumberedAnalyzeCommand(acknowledgedAnalyzeCommand(engine), "kata-analyze W 1");
       invokeAnalysisEngineParseLine(engine, "=" + analyzeCommandId);
       invokeAnalysisEngineParseLine(engine, remoteGtpInfoLine(64, 62.0, 1.5));
       int stopCommandId = assertNumberedStopCommand(lastCommand(engine.sentCommands));
@@ -4501,7 +4603,7 @@ class AnalysisEngineRequestTest {
       engine.startRequest(-1, -1, false);
 
       assertNumberedAnalyzeCommand(
-          lastCommand(engine.sentCommands), "kata-analyze W 1 maxmoves 1 rootInfo true");
+          acknowledgedAnalyzeCommand(engine), "kata-analyze W 1 maxmoves 1 rootInfo true");
       assertEquals(1, countCommandStartingWith(engine.sentCommands, "play "));
 
       completeRemoteGtpSearch(engine, 16, 62.0, 1.5);
@@ -4510,7 +4612,7 @@ class AnalysisEngineRequestTest {
           8,
           countCommandStartingWith(engine.sentCommands, "play "),
           "long remote quick curves should jump to sparse overview points first so users see a graph quickly.");
-      assertTrue(lastCommand(engine.sentCommands).endsWith("maxmoves 1 rootInfo true"));
+      assertTrue(acknowledgedAnalyzeCommand(engine).endsWith("maxmoves 1 rootInfo true"));
       waitForMovelistRefreshThreads();
     }
   }
@@ -5702,7 +5804,7 @@ class AnalysisEngineRequestTest {
       double scoreLead)
       throws Exception {
     int analyzeCommandId =
-        numberedCommandIdStartingWith(lastCommand(engine.sentCommands), "kata-analyze ");
+        numberedCommandIdStartingWith(acknowledgedAnalyzeCommand(engine), "kata-analyze ");
     invokeAnalysisEngineParseLine(engine, "=" + analyzeCommandId);
     invokeAnalysisEngineParseLine(
         engine, remoteGtpInfoLine(moveVisits, rootVisits, winrate, scoreLead));
@@ -5733,6 +5835,22 @@ class AnalysisEngineRequestTest {
     assertTrue(stopId > 0);
     assertTrue(dispatchExclusiveLine(foreground, ""));
     assertTrue(dispatchExclusiveLine(foreground, "=" + stopId));
+  }
+
+  private static String acknowledgedAnalyzeCommand(TrackingAnalysisEngine engine) throws Exception {
+    List<String> commands = engine.sentCommands;
+    int start = commands.size();
+    while (start > 0) {
+      String verb = GtpCommandText.parse(commands.get(start - 1)).verb();
+      if (verb.equals("kata-analyze") || verb.equals("stop")) break;
+      start--;
+    }
+    for (String setup : List.copyOf(commands.subList(start, commands.size()))) {
+      int id = GtpCommandText.parse(setup).id();
+      assertTrue(id > 0, setup);
+      invokeAnalysisEngineParseLine(engine, "=" + id);
+    }
+    return lastCommand(commands);
   }
 
   private static int assertNumberedStopCommand(String command) {
@@ -5796,7 +5914,7 @@ class AnalysisEngineRequestTest {
   private static int countCommand(List<String> commands, String expected) {
     int count = 0;
     for (String command : commands) {
-      if (expected.equals(command)) {
+      if (expected.equals(GtpCommandText.parse(command).payload())) {
         count++;
       }
     }
@@ -5810,7 +5928,7 @@ class AnalysisEngineRequestTest {
   private static int countCommandStartingWith(List<String> commands, String prefix) {
     int count = 0;
     for (String command : commands) {
-      if (command.startsWith(prefix)) {
+      if (GtpCommandText.parse(command).payload().startsWith(prefix)) {
         count++;
       }
     }
@@ -5923,7 +6041,7 @@ class AnalysisEngineRequestTest {
   }
 
   private static final class TestEnvironment implements AutoCloseable {
-    private final LizzieFrame ownedFrame;
+    private final TrackingLizzieFrame ownedFrame;
     private final int previousBoardWidth;
     private final int previousBoardHeight;
     private final Config previousConfig;
@@ -5939,7 +6057,7 @@ class AnalysisEngineRequestTest {
         Board previousBoard,
         LizzieFrame previousFrame,
         Leelaz previousLeelaz,
-        LizzieFrame ownedFrame) {
+        TrackingLizzieFrame ownedFrame) {
       this.ownedFrame = ownedFrame;
       this.previousBoardWidth = previousBoardWidth;
       this.previousBoardHeight = previousBoardHeight;
@@ -5977,6 +6095,7 @@ class AnalysisEngineRequestTest {
       Lizzie.config = config;
 
       TrackingLizzieFrame frame = allocate(TrackingLizzieFrame.class);
+      frame.trackingWorkers = new ArrayList<>();
       frame.isBatchAnalysisMode = false;
       frame.priorityMoveCoords = new ArrayList<>();
       frame.clickOrder = -1;
@@ -6006,6 +6125,9 @@ class AnalysisEngineRequestTest {
       Throwable failure = null;
       boolean interrupted = Thread.interrupted();
       try {
+        for (TrackingAnalysisEngine worker : ownedFrame.trackingWorkers) {
+          if (worker.useRemoteCompute && !worker.usesSharedForegroundEngine()) worker.shutdown();
+        }
         closeExclusiveSessionForTest(Lizzie.leelaz);
       } catch (Exception | Error error) {
         if (error instanceof InterruptedException) interrupted = true;
@@ -6057,6 +6179,7 @@ class AnalysisEngineRequestTest {
   }
 
   private static final class TrackingLizzieFrame extends LizzieFrame {
+    private List<TrackingAnalysisEngine> trackingWorkers;
     private int foregroundReservationConflictCount;
     private int contributionStarts;
     private int contributeBenchmarkConflictCount;
@@ -6278,6 +6401,7 @@ class AnalysisEngineRequestTest {
 
     private static TrackingAnalysisEngine create() throws Exception {
       TrackingAnalysisEngine engine = allocate(TrackingAnalysisEngine.class);
+      if (Lizzie.frame instanceof TrackingLizzieFrame frame) frame.trackingWorkers.add(engine);
       engine.sentCommands = new CopyOnWriteArrayList<>();
       setField(
           AnalysisEngine.class, engine, "analyzeMap", new java.util.HashMap<Integer, Object>());

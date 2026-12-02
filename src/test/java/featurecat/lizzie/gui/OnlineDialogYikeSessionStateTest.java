@@ -720,6 +720,33 @@ class OnlineDialogYikeSessionStateTest {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void onlineTakebackRestoresTheRecordedTurnAndKeepsTheReview(boolean sameColorReply) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      String sgf = "(;SZ[5];B[aa]C[note];" + (sameColorReply ? "B" : "W") + "[bb]C[reply])";
+      invoke(dialog, "initData", JSONObject.class, new JSONObject().put("game_info",
+          new JSONObject().put("boardSize", 5).put("sgf", sgf)));
+      var first = Lizzie.board.getHistory().getStart().next().orElseThrow().getData();
+      assertEquals(sameColorReply, first.blackToPlay);
+      first.setPlayoutsForce(100);
+      receiveMove(dialog, true, 1, false, 0, 0);
+
+      var tree = Lizzie.board.getHistory();
+      assertFalse(tree.getMainEnd().getData().blackToPlay);
+      assertEquals(sameColorReply ? 0 : 100, tree.getMainEnd().getData().getPlayouts());
+      var reopened = SGFParser.parseSgf(SGFParser.saveToString(false), true);
+      for (var history : List.of(tree, reopened)) {
+        var tip = history.getMainEnd();
+        assertTrue(tip.getData().isSameCoord(new int[] {0, 0}));
+        assertFalse(tip.getData().blackToPlay);
+        assertTrue(tip.getData().comment.contains("note"));
+        assertEquals("reply", tip.getVariation(1).orElseThrow().getData().comment);
+      }
+    }
+  }
+
   @Test
   void rejectedCorrectionKeepsFeedIntactAndAcceptedCorrectionDropsPlainTail() throws Exception {
     try (var fixture = RulesLayerTestHarness.open()) {
