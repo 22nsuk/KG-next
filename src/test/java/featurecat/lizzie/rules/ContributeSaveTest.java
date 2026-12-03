@@ -6,6 +6,7 @@ import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.ContributeEngine;
 import featurecat.lizzie.analysis.ContributeGameInfo;
 import featurecat.lizzie.analysis.ContributeMoveInfo;
+import featurecat.lizzie.analysis.MoveData;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.SgfSaveCoordinator;
 import featurecat.lizzie.gui.SgfSaveTestSupport;
@@ -111,6 +112,56 @@ class ContributeSaveTest {
     try (var children = Files.list(outputDirectory)) {
       assertEquals(List.of(target), children.toList());
     }
+  }
+
+  @Test
+  void detachedRatingGameStoresTheModelThatAnalyzedEachMove() throws Exception {
+    var game = game(0, true);
+    game.isRatingGame = true;
+    games.add(game);
+    for (var move : game.moveList) {
+      var candidate = new MoveData();
+      candidate.coordinate = move.isBlack ? "A5" : "B4";
+      candidate.variation = List.of(candidate.coordinate);
+      candidate.playouts = 24;
+      candidate.isKataData = true;
+      move.candidates = new ArrayList<>(List.of(candidate));
+    }
+    SwingUtilities.invokeAndWait(() -> saveOne(game));
+    SgfSaveTestSupport.awaitPending();
+    String saved = Files.readString(target(game));
+    assertTrue(saved.contains("LZOP[" + game.blackPlayer + " "), saved);
+    assertTrue(saved.contains("LZ[" + game.whitePlayer + " "), saved);
+    var root = SGFParser.parseSgf(saved, true).getStart();
+    assertEquals(game.blackPlayer, root.getData().engineName);
+    assertEquals(game.whitePlayer, root.next().orElseThrow().getData().engineName);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void detachedGameReplaysSelfCaptureUnderItsOwnRules(boolean editorNoCapture) throws Exception {
+    var game = game(0, true);
+    games.add(game);
+    game.rules.put("suicide", true);
+    game.moveList.clear();
+    // Black B5 connects to A5, removing both black stones from the top left.
+    int[][] points = {{0, 0}, {0, 1}, {4, 4}, {1, 1}, {4, 3}, {2, 0}, {1, 0}};
+    for (int i = 0; i < points.length; i++) {
+      var move = new ContributeMoveInfo();
+      move.isBlack = i % 2 == 0;
+      move.pos = points[i];
+      game.moveList.add(move);
+    }
+    Lizzie.config.noCapture = editorNoCapture;
+    SwingUtilities.invokeAndWait(() -> saveOne(game));
+    SgfSaveTestSupport.awaitPending();
+    String saved = Files.readString(target(game));
+    assertTrue(saved.contains(";B[ba]"), saved);
+    var finalPosition = SGFParser.parseSgf(saved, true).getMainEnd().getData();
+    assertEquals(points.length, finalPosition.moveNumber);
+    assertEquals(2, finalPosition.whiteCaptures);
+    assertEquals(Stone.EMPTY, finalPosition.stones[finalPosition.zobrist.index(0, 0)]);
+    assertEquals(Stone.EMPTY, finalPosition.stones[finalPosition.zobrist.index(1, 0)]);
   }
 
   @Test
@@ -401,7 +452,7 @@ class ContributeSaveTest {
 
     SwingUtilities.invokeAndWait(() -> {
       FutureTask<Void> request = new FutureTask<>(() -> {
-        // The real watch thread can request an automatic save while holding this monitor.
+        // A background request must release the engine monitor before the EDT captures.
         synchronized (engine) {
           if (batch) engine.saveAllGames();
           else saveOne(games.get(1));

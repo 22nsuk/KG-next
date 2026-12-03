@@ -96,6 +96,11 @@ public class ContributeStartupDesktopTest {
   }
 
   @Test
+  void liveMovesAndCompletionPreserveAnOpenedSgfUntilWatchIsSelected() throws Exception {
+    probe("live-after-open");
+  }
+
+  @Test
   void stalledSharedReadsLeaveLocalResultsAvailable() throws Exception {
     probe("stalled-share");
   }
@@ -108,6 +113,11 @@ public class ContributeStartupDesktopTest {
   @Test
   void stdoutCompletionAutomaticallySavesWithoutSwitchingGames() throws Exception {
     probe("complete-stdout");
+  }
+
+  @Test
+  void watchedGameCompletesWithALegalSelfCapture() throws Exception {
+    probe("complete-self-capture");
   }
 
   @Test
@@ -142,6 +152,8 @@ public class ContributeStartupDesktopTest {
         verifyResultReadDisclosure(work);
       } else if (args[0].equals("stalled-share")) {
         verifyStalledShare(work);
+      } else if (args[0].equals("live-after-open")) {
+        verifyLiveAfterOpen(work);
       } else if (args[0].equals("save-after-open")) {
         verifySaveAfterOpen(work);
       } else if (args[0].equals("result-restart")) {
@@ -536,9 +548,26 @@ public class ContributeStartupDesktopTest {
         StandardOpenOption.CREATE,
         StandardOpenOption.APPEND);
     switch (mode) {
-      case "complete-stdout", "complete-stderr", "complete-crossed" -> {
+      case "live-after-open" -> {
+        JSONObject game = gameOutput().put("gameId", "played");
+        System.out.println(game);
+        waitFile(run.resolve("release"));
+        game.getJSONArray("moves").put(game.getJSONArray("move"));
+        System.out.println(game.put("move", new org.json.JSONArray(List.of("B", "C3"))));
+        Path result = Files.writeString(run.resolve("played.sgf"), "(;RE[B+R])");
+        System.out.println("Finished game 1 (rating), uploaded sgf " + result);
+        System.out.println(gameOutput().put("gameId", "next"));
+        System.in.read();
+      }
+      case "complete-stdout", "complete-stderr", "complete-crossed", "complete-self-capture" -> {
         boolean crossed = mode.equals("complete-crossed");
         JSONObject game = gameOutput().put("gameId", "played");
+        if (mode.equals("complete-self-capture")) {
+          game.getJSONObject("rules").put("suicide", true);
+          game.put("moves", new org.json.JSONArray(List.of(List.of("B", "A19"), List.of("W", "A18"),
+              List.of("B", "E15"), List.of("W", "B18"), List.of("B", "E16"), List.of("W", "C19"))));
+          game.put("move", new org.json.JSONArray(List.of("B", "B19")));
+        }
         Path sgf = Files.writeString(run.resolve("played.sgf"), "(;RE[W+2.5])");
         String finished = "Finished game 1 (rating), uploaded sgf " + sgf;
         if (crossed) {
@@ -914,7 +943,14 @@ public class ContributeStartupDesktopTest {
     assertEquals("W+2.5", game.gameResult);
     String saved = Files.readString(target);
     assertEquals("W+2.5", SGFParser.parseResult(saved));
-    assertTrue(saved.contains(";B[dp]") && saved.contains(";W[pd]"), saved);
+    if (mode.equals("complete-self-capture")) {
+      assertTrue(saved.contains(";B[ba]"), saved);
+      var position = SGFParser.parseSgf(saved, true).getMainEnd().getData();
+      assertEquals(7, position.moveNumber);
+      assertEquals(2, position.whiteCaptures);
+    } else {
+      assertTrue(saved.contains(";B[dp]") && saved.contains(";W[pd]"), saved);
+    }
     if (crossed) {
       assertTrue(saved.contains(";B[cq]"), saved);
       assertEquals(0, engine.watchingGameIndex);
@@ -923,6 +959,48 @@ public class ContributeStartupDesktopTest {
       }
     }
     assertEquals(before + (crossed ? 2 : 1), SgfSaveCoordinator.acceptedSaveRevision());
+  }
+
+  private static void verifyLiveAfterOpen(Path work) throws Exception {
+    SwingUtilities.invokeAndWait(() -> {
+      Lizzie.config.contributeAutoSave = true;
+      Lizzie.config.contributeWatchAutoPlay = true;
+      Lizzie.config.contributeWatchAutoPlayNextGame = true;
+      Lizzie.config.contributeWatchAutoPlayInterval = 0.05;
+    });
+    Path run = start(work, "live-after-open", true);
+    var engine = Lizzie.frame.contributeEngine;
+    await(() -> {
+      synchronized (engine) { return engine.watchingGameIndex == 0; }
+    });
+    // Same size and first move as the contribution. Only the opened document owns our edit.
+    Path other = Files.writeString(run.resolve("other.sgf"), "(;SZ[19]PB[Other];B[dp];W[aa])");
+    assertTrue(Lizzie.frame.openFileAsync(other.toFile(), true, false).get(10, TimeUnit.SECONDS));
+    var opened = Lizzie.board.getHistory();
+    SwingUtilities.invokeAndWait(() -> {
+      Lizzie.board.goToMoveNumber(1);
+      opened.getData().comment = "unsaved edit";
+    });
+    Files.createFile(run.resolve("release"));
+    Path saved = work.resolve("ContributeGames").resolve((String) field(engine, "timeStamp"))
+        .resolve("1_played_game_VS_game(B+R).sgf");
+    await(() -> Files.isRegularFile(saved));
+    String record = Files.readString(saved);
+    assertTrue(record.contains(";W[pd]") && record.contains(";B[cq]"), record);
+    assertFalse(record.contains("unsaved edit"), record);
+    SwingUtilities.invokeAndWait(() -> {
+      assertSame(opened, Lizzie.board.getHistory());
+      assertEquals(1, opened.getData().moveNumber);
+      assertEquals("unsaved edit", opened.getData().comment);
+      assertFalse(engine.isShowingGame());
+      engine.setWatchGame(0);
+      assertTrue(engine.isShowingGame());
+      assertEquals(3, Lizzie.board.getHistory().getMainEnd().getData().moveNumber);
+    });
+    // Explicit selection resumes autoplay, including advance to the next game.
+    await(() -> {
+      synchronized (engine) { return engine.watchingGameIndex == 1; }
+    });
   }
 
   private static void verifySaveAfterOpen(Path work) throws Exception {

@@ -762,11 +762,12 @@ public class BoardData implements Cloneable {
 
   public void tryToSetContributedBestMoves(
       List<MoveData> moves,
+      String playerName,
       BoardHistoryList history,
       EngineCommandVisibility gameVisibility,
       List<Double> ownership) {
     tryToSetBestMovesWithStatusFromEngine(
-        moves, history.getCurrentTurnPlayerShortName(), null, MoveData.getPlayouts(moves), ownership,
+        moves, playerName, null, MoveData.getPlayouts(moves), ownership,
         false, gameVisibility, history);
   }
 

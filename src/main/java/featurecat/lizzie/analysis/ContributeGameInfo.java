@@ -23,4 +23,9 @@ public class ContributeGameInfo {
   public boolean saved = false;
   /** Whether any metadata for this game came from an SSH connection. */
   public boolean sshSource;
+
+  String analysisPlayer(boolean isBlack) {
+    String name = (isBlack ? blackPlayer : whitePlayer).replace(" ", "");
+    return name.length() > 21 ? name.substring(0, 20) : name;
+  }
 }

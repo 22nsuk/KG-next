@@ -45,6 +45,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import javax.swing.SwingUtilities;
+import javax.swing.Timer;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -75,8 +76,9 @@ public class ContributeEngine {
   private ArrayList<ContributeGameInfo> contributeGames;
   private ArrayList<ContributeUnParseGameInfo> unParseGameInfos;
   public int watchingGameIndex = -1;
-  private int changeWatchingGameIndex = -1;
-  private Thread watchGameThread;
+  private Timer watchTimer;
+  private BoardHistoryNode lastAutoPlayNode;
+  private long lastAutoPlayNanos;
   private ContributeGameInfo currentWatchGame;
   private BoardHistoryList watchedHistory;
   private Map<ContributeGameInfo, PendingGameSave> pendingGameSaves;
@@ -469,7 +471,9 @@ public class ContributeEngine {
       if (watchingGameIndex == -1) {
         watchingGameIndex = 0;
         setGameToBoard(contributeGames.get(0), watchingGameIndex, false);
-        startWatchingGameThread();
+        resetAutoPlay();
+        watchTimer = new Timer(50, event -> advanceWatchedGame());
+        watchTimer.start();
       }
       ContributeGameInfo game = contributeGames.get(index);
       String finishedPath = launch.finishesBeforeMoves.remove(game.gameId);
@@ -674,7 +678,12 @@ public class ContributeEngine {
   private void completeGame(Launch launch, int index, String path) {
     ContributeGameInfo game = contributeGames.get(index);
     game.complete = true;
-    if (isWatchedHistory(game)) maybePlayLastMove(game);
+    if (isWatchedHistory(game) && !game.moveList.isEmpty()) {
+      var last = game.moveList.get(game.moveList.size() - 1);
+      if (!last.isPass || watchedHistory.getMainEnd().getData().lastMoveColor.isBlack() != last.isBlack) {
+        appendMove(watchedHistory, game, last);
+      }
+    }
     var result = launch.readGameResult(path);
     game.pendingResult = result;
     LizzieFrame owner = Lizzie.frame;
@@ -703,7 +712,11 @@ public class ContributeEngine {
   }
 
   private boolean isWatchedHistory(ContributeGameInfo game) {
-    return currentWatchGame == game && watchedHistory == Lizzie.board.getHistory();
+    return currentWatchGame == game && isShowingGame();
+  }
+
+  public boolean isShowingGame() {
+    return !stopped && watchedHistory != null && watchedHistory == Lizzie.board.getHistory();
   }
 
   private void setViewGames() {
@@ -885,12 +898,11 @@ public class ContributeEngine {
       terminate(active);
     }
     lifecycle.shutdownNow();
-    if (watchGameThread != null) watchGameThread.interrupt();
+    if (watchTimer != null) watchTimer.stop();
     Runnable update =
         () -> {
           if (Lizzie.frame.contributeEngine != null && Lizzie.frame.contributeEngine != this)
             return;
-          Lizzie.frame.isShowingContributeGame = false;
           Lizzie.frame.isContributing = false;
           Menu.engineMenu.setText(Lizzie.resourceBundle.getString("Menu.noEngine"));
           if (Lizzie.frame.contributeView != null) Lizzie.frame.contributeView.exitedAfterSignal();
@@ -941,7 +953,7 @@ public class ContributeEngine {
           tryToUseUnParseGameInfos(currentGame, unParseInfos);
           // A finish on stderr can precede the last move updates on stdout.
           currentGame.saved = false;
-          if (currentGame == currentWatchGame) {
+          if (isWatchedHistory(currentGame)) {
             setGameToBoard(currentGame, watchingGameIndex, false);
             if (Lizzie.config.contributeWatchAlwaysLastMove)
               if (Lizzie.board.getHistory().getCurrentHistoryNode().next().isPresent()
@@ -1128,7 +1140,6 @@ public class ContributeEngine {
         Lizzie.board.isPkBoard = true;
         Lizzie.board.isPkBoardKataB = true;
       }
-      Lizzie.frame.isShowingContributeGame = true;
       String rules = populateGameHistory(watchedHistory, game);
       watchedHistory.getGameInfo().refreshKomiDisplay();
       if (game.complete) Lizzie.frame.setResult(game.gameResult);
@@ -1216,7 +1227,7 @@ public class ContributeEngine {
   private void saveGame(ContributeGameInfo game, int index) {
     LizzieFrame owner = Lizzie.frame;
     if (!SwingUtilities.isEventDispatchThread()) {
-      // The watch thread owns the engine monitor; never wait for the EDT while holding it.
+      // Capture the displayed history and save options on the EDT.
       SwingUtilities.invokeLater(() -> saveGameOnEdt(game, index, owner));
       return;
     }
@@ -1309,26 +1320,14 @@ public class ContributeEngine {
     else return name;
   }
 
-  private void maybePlayLastMove(ContributeGameInfo game) {
-    // TODO Auto-generated method stub
-    if (game.moveList != null && game.moveList.size() > 0) {
-      ContributeMoveInfo move = game.moveList.get(game.moveList.size() - 1);
-      BoardHistoryNode lastNode = Lizzie.board.getHistory().getMainEnd();
-      if (move.isPass) {
-        if (lastNode.getData().lastMoveColor.isBlack() != move.isBlack)
-          Lizzie.board
-              .getHistory()
-              .pass(move.isBlack ? Stone.BLACK : Stone.WHITE, false, false, false, true);
-      } else
-        Lizzie.board
-            .getHistory()
-            .place(
-                move.pos[0],
-                move.pos[1],
-                move.isBlack ? Stone.BLACK : Stone.WHITE,
-                false,
-                false,
-                true);
+  private static void appendMove(BoardHistoryList history, ContributeGameInfo game,
+      ContributeMoveInfo move) {
+    Stone color = move.isBlack ? Stone.BLACK : Stone.WHITE;
+    if (move.isPass) {
+      history.pass(color, false, false, false, true);
+    } else {
+      history.place(move.pos[0], move.pos[1], color, false, false, true,
+          false, game.rules.optBoolean(KataGoRules.SUICIDE, false));
     }
   }
 
@@ -1340,18 +1339,14 @@ public class ContributeEngine {
       if (move.candidates != null) {
         var node = history.getMainEnd();
         node.getData().tryToSetContributedBestMoves(
-            move.candidates, history,
+            move.candidates, game.analysisPlayer(move.isBlack), history,
             game.sshSource ? EngineCommandVisibility.HIDDEN : EngineCommandVisibility.VISIBLE,
             move.hasOwnership ? move.ownershipArray : null);
         if (node.getData().getPlayouts() > 0) {
           node.getData().setGeneratedComment(() -> SGFParser.formatCommentPk(node, history));
         }
       }
-      if (!holdLastMove || i < moves.size() - 1) {
-        Stone color = move.isBlack ? Stone.BLACK : Stone.WHITE;
-        if (move.isPass) history.pass(color, false, false, false, true);
-        else history.place(move.pos[0], move.pos[1], color, false, false, true);
-      }
+      if (!holdLastMove || i < moves.size() - 1) appendMove(history, game, move);
     }
   }
 
@@ -1485,77 +1480,43 @@ public class ContributeEngine {
         });
   }
 
-  private void startWatchingGameThread() {
-    Runnable runnable =
-        new Runnable() {
-          public void run() {
-            int timeCount = 0;
-            BoardHistoryNode node = Lizzie.board.getHistory().getCurrentHistoryNode();
-            while (true) {
-              try {
-                Thread.sleep(50);
-                timeCount++;
-              } catch (InterruptedException e) {
-                // TODO Auto-generated catch block
-                break;
-              }
-              if (changeWatchingGameIndex >= 0) {
-                if (changeWatchingGameIndex > contributeGames.size() - 1)
-                  changeWatchingGameIndex = contributeGames.size() - 1;
-                if (changeWatchingGameIndex != watchingGameIndex) {
-                  watchingGameIndex = changeWatchingGameIndex;
-                  changeWatchingGameIndex = -1;
-                  changeGame(watchingGameIndex);
-                  node = Lizzie.board.getHistory().getCurrentHistoryNode();
-                  timeCount = 0;
-                }
-              }
-              if (Lizzie.config.contributeWatchAutoPlay) {
-                if (timeCount * 50.0 / 1000.0 >= Lizzie.config.contributeWatchAutoPlayInterval) {
-                  if (node == Lizzie.board.getHistory().getCurrentHistoryNode()) {
-                    if (!Lizzie.board.nextMove(true)) {
-                      boolean shouldGoToNextGame = Lizzie.config.contributeWatchAutoPlayNextGame;
-                      if (shouldGoToNextGame && currentWatchGame.complete) {
-                        boolean needChange = false;
-                        while (shouldGoToNextGame
-                            && contributeGames.size() > watchingGameIndex + 1) {
-                          watchingGameIndex++;
-                          needChange = true;
-                          shouldGoToNextGame = false;
-                          if (Lizzie.config.contributeWatchSkipNone19) {
-                            if (contributeGames.get(watchingGameIndex).sizeX != 19
-                                || contributeGames.get(watchingGameIndex).sizeY != 19)
-                              shouldGoToNextGame = true;
-                          }
-                        }
-                        if (needChange) {
-                          changeGame(watchingGameIndex);
-                          node = Lizzie.board.getHistory().getCurrentHistoryNode();
-                          timeCount = 0;
-                        }
-                      }
-                    }
-                  }
-                  node = Lizzie.board.getHistory().getCurrentHistoryNode();
-                  timeCount = 0;
-                }
-              }
-            }
-          }
+  private void resetAutoPlay() {
+    lastAutoPlayNode = watchedHistory.getCurrentHistoryNode();
+    lastAutoPlayNanos = System.nanoTime();
+  }
 
-          private void changeGame(int index) {
-            // TODO Auto-generated method stub
-            setGameToBoard(contributeGames.get(watchingGameIndex), watchingGameIndex, false);
-            if (Lizzie.config.contributeWatchAlwaysLastMove) Lizzie.frame.lastMove();
-          }
-        };
-    watchGameThread = new Thread(runnable);
-    watchGameThread.start();
+  // Timer ticks, file opens and incoming moves all decide board ownership on the EDT.
+  private void advanceWatchedGame() {
+    if (!Lizzie.config.contributeWatchAutoPlay || Lizzie.frame.contributeEngine != this
+        || !isShowingGame()) return;
+    if (System.nanoTime() - lastAutoPlayNanos < Lizzie.config.contributeWatchAutoPlayInterval * 1e9) {
+      return;
+    }
+    if (lastAutoPlayNode == watchedHistory.getCurrentHistoryNode()) {
+      boolean advanced = Lizzie.board.nextMove(true);
+      if (!advanced && currentWatchGame.complete && Lizzie.config.contributeWatchAutoPlayNextGame
+          && watchingGameIndex < getGameMaxIndex()) {
+        int next = watchingGameIndex + 1;
+        while (next < getGameMaxIndex() && Lizzie.config.contributeWatchSkipNone19
+            && (contributeGames.get(next).sizeX != 19 || contributeGames.get(next).sizeY != 19)) {
+          next++;
+        }
+        setWatchGame(next);
+        return;
+      }
+    }
+    resetAutoPlay();
   }
 
   public void setWatchGame(int index) {
-    // TODO Auto-generated method stub
-    changeWatchingGameIndex = index;
+    if (stopped || index < 0 || contributeGames == null || contributeGames.isEmpty()) return;
+    int selected = Math.min(index, getGameMaxIndex());
+    var game = contributeGames.get(selected);
+    if (selected == watchingGameIndex && isWatchedHistory(game)) return;
+    watchingGameIndex = selected;
+    setGameToBoard(game, selected, false);
+    if (Lizzie.config.contributeWatchAlwaysLastMove) Lizzie.frame.lastMove();
+    resetAutoPlay();
   }
 
   public int getGameMaxIndex() {
