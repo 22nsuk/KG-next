@@ -4663,8 +4663,7 @@ public final class KataGoRuntimeHelper {
                           }
                         },
                         session);
-                System.out.println(
-                    "Apple Silicon KataGo tuning applied: " + formatBenchmarkResult(result));
+                reportAutomaticBenchmarkSuccess("Apple Silicon KataGo tuning", target, result);
               } catch (DownloadCancelledException e) {
                 rememberStartupBenchmarkDismissal(snapshot);
                 System.out.println("Apple Silicon KataGo auto benchmark cancelled by user.");
@@ -4707,6 +4706,15 @@ public final class KataGoRuntimeHelper {
             .replace(">", "&gt;")
             .replace("\n", "<br/>")
         + "</div>";
+  }
+
+  static void reportAutomaticBenchmarkSuccess(
+      String label, BenchmarkTarget target, BenchmarkResult result) {
+    // A successful benchmark can echo private launch details even in its parsed display fields.
+    String detail = target.snapshot.commandVisibility().isHidden()
+        ? "numSearchThreads=" + result.recommendedThreads
+        : formatBenchmarkResult(result);
+    System.out.println(label + " applied: " + detail);
   }
 
   static void reportAutomaticBenchmarkFailure(String label, SetupSnapshot target, Exception error) {
@@ -5190,8 +5198,7 @@ public final class KataGoRuntimeHelper {
                         (statusText, downloadedBytes, totalBytes) ->
                             updateBenchmarkNotice(notice, statusText, downloadedBytes, totalBytes),
                         benchmarkSession);
-                System.out.println(
-                    "First-run KataGo benchmark applied: " + formatBenchmarkResult(result));
+                reportAutomaticBenchmarkSuccess("First-run KataGo benchmark", target, result);
               } catch (DownloadCancelledException e) {
                 rememberStartupBenchmarkDismissal(snapshot);
                 System.out.println("First-run KataGo benchmark cancelled by user.");

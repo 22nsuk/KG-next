@@ -436,6 +436,36 @@ class EngineThreadPolicyPersistenceTest {
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
   @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
+  void automaticBenchmarkSuccessRespectsSavedVisibility(boolean hidden) throws Exception {
+    try (BenchmarkEnvironment env = new BenchmarkEnvironment()) {
+      EngineData entry = env.entry("Benchmark");
+      if (hidden) entry.commands = "encryption||" + Utils.doEncrypt2(entry.commands);
+      Utils.saveEngineSettings(new ArrayList<>(List.of(entry)));
+      var target = env.capture(entry);
+      String backend = "custom/private-model.bin.gz";
+      Files.writeString(root.resolve("benchmark-output"),
+          "You are currently using the " + backend + " version of KataGo.\n"
+              + "numSearchThreads = 8: (baseline) (recommended)\n");
+      var result = KataGoRuntimeHelper.runBenchmarkAndApply(target, null, null);
+      assertEquals(backend, result.backendLabel);
+      var output = new java.io.ByteArrayOutputStream();
+      var previous = System.out;
+      try (var console = new java.io.PrintStream(output, true, java.nio.charset.StandardCharsets.UTF_8)) {
+        System.setOut(console);
+        KataGoRuntimeHelper.reportAutomaticBenchmarkSuccess("First-run KataGo benchmark", target, result);
+      } finally {
+        System.setOut(previous);
+      }
+      String log = output.toString(java.nio.charset.StandardCharsets.UTF_8);
+      assertTrue(log.contains(hidden ? "numSearchThreads=8"
+          : KataGoRuntimeHelper.formatBenchmarkRecommendedSettings(result)), log);
+      assertEquals(!hidden, log.contains(backend), log);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
   void automaticBenchmarkFailureRespectsSavedVisibilityInLogAndBundle(boolean hidden)
       throws Exception {
     try (BenchmarkEnvironment env = new BenchmarkEnvironment()) {
