@@ -189,7 +189,10 @@ public final class EngineThreadPolicy {
   }
 
   public static boolean isExternalSshCommand(String command) {
-    List<String> tokens = Utils.splitCommand(decodedCommand(command));
+    return isExternalSshCommand(Utils.splitCommand(decodedCommand(command)));
+  }
+
+  public static boolean isExternalSshCommand(List<String> tokens) {
     return tokens != null && !tokens.isEmpty() && isExternalSshExecutable(tokens.get(0));
   }
 

@@ -8,6 +8,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import featurecat.lizzie.Config;
 import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.logging.DiagnosticModule;
+import featurecat.lizzie.logging.LoggingRuntime;
+import featurecat.lizzie.logging.LoggingSettings;
+import featurecat.lizzie.logging.SharedDiagnosticLogs;
+import featurecat.lizzie.logging.WorkDirectoryResolution;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardData;
 import featurecat.lizzie.rules.BoardHistoryList;
@@ -30,6 +35,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Properties;
 import java.util.concurrent.CountDownLatch;
@@ -76,6 +82,56 @@ class HumanSlAnalysisRunnerTest {
     assertEquals("4", effective.getProperty("numAnalysisThreads"));
     assertEquals("1", effective.getProperty("numSearchThreadsPerAnalysisThread"));
     assertEquals("32", effective.getProperty("nnMaxBatchSize"));
+  }
+
+  @ParameterizedTest
+  @CsvSource({"ssh,true", "plink.exe,true", "local-engine,false"})
+  void coachLaunchSharesCommandDetailsOnlyForLocalEngines(String launcher, boolean ssh)
+      throws Exception {
+    Path tools = Files.createDirectory(launchDirectory.resolve("coach tools"));
+    Path executable = Files.createFile(tools.resolve(launcher));
+    String account = "CoachAccount7Q@coach.example.invalid";
+    String argument = "CoachArgument8R";
+    String model = "CoachModel9S.bin.gz";
+    String error = "CoachOutput4V";
+    List<String> parts =
+        HumanSlAnalysisRunner.buildHumanSlCommand(
+            "\"" + executable + "\" " + account + " " + argument + " katago gtp -model " + model,
+            launchDirectory.resolve("human.bin.gz"));
+    LoggingRuntime.resetForTests();
+    try (TestEnvironment env = TestEnvironment.open()) {
+      LoggingRuntime runtime =
+          LoggingRuntime.initialize(new WorkDirectoryResolution(launchDirectory, List.of()));
+      runtime.applySettings(
+          LoggingSettings.defaults()
+              .withDiagnosticsEnabled(true)
+              .withDiagnosticModules(EnumSet.of(DiagnosticModule.ENGINE)));
+      BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
+      boardWithHistory(history);
+      try (HumanSlAnalysisRunner runner =
+          new HumanSlAnalysisRunner(
+              parts,
+              builder -> {
+                assertTrue(
+                    builder.command().containsAll(List.of(account, argument, "analysis", model)));
+                return new FakeProcess(
+                    request ->
+                        new JSONObject().put("id", request.getString("id")).put("error", error));
+              })) {
+        assertTrue(runner.start(), runner::getUnavailableReason);
+        assertFalse(
+            runner.verifyReady(history.getCurrentHistoryNode(), "rank_3k", Duration.ofSeconds(5)));
+        assertTrue(runner.getUnavailableReason().contains(error), runner::getUnavailableReason);
+      }
+      if (ssh) {
+        SharedDiagnosticLogs.assertAppAndBundle(
+            runtime, "engine event=process-started", account, argument, model, error);
+      } else {
+        SharedDiagnosticLogs.assertAppAndBundle(runtime, argument, error);
+      }
+    } finally {
+      LoggingRuntime.resetForTests();
+    }
   }
 
   @Test

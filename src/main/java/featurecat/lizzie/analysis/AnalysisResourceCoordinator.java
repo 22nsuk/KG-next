@@ -4,6 +4,7 @@ import featurecat.lizzie.logging.EngineBootstrapFacts;
 import featurecat.lizzie.logging.EngineObservation;
 import featurecat.lizzie.logging.PersistenceSanitizer;
 import featurecat.lizzie.util.CommandLaunchHelper.LaunchSpec;
+import featurecat.lizzie.util.EngineThreadPolicy;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -118,6 +119,11 @@ public final class AnalysisResourceCoordinator {
     }
     String purposeName = normalizedPurpose(purpose).name();
     try {
+      // Even a visible local profile can launch SSH. Use argv before bootstrap and event logging:
+      // the display command may have lost quoting around the executable path.
+      if (launch != null && EngineThreadPolicy.isExternalSshCommand(launch.getCommandParts())) {
+        visibility = EngineCommandVisibility.HIDDEN;
+      }
       boolean reuseStartup = startupObserved || process == null;
       String engineId = reuseStartup ? EngineObservation.identityFor(owner) : null;
       if (engineId == null) {
