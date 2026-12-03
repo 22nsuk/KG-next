@@ -233,6 +233,51 @@ class ContributeSaveTest {
   }
 
   @Test
+  @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
+  void savingThroughShortNamePreservesManualEditAndLongFileName() throws Exception {
+    var game = game(0, true);
+    games.add(game);
+    watch(game);
+    Path file = target(game);
+    Files.createDirectories(file.getParent());
+    Files.writeString(file, "(;C[existing])");
+    char[] buffer = new char[32768];
+    int length = com.sun.jna.platform.win32.Kernel32.INSTANCE.GetShortPathName(
+        file.toString(), buffer, buffer.length);
+    assertTrue(length > 0 && length < buffer.length);
+    Path shortName = file.resolveSibling(Path.of(new String(buffer, 0, length)).getFileName());
+    org.junit.jupiter.api.Assumptions.assumeFalse(shortName.equals(file), "volume has no short filename");
+    assertTrue(Files.isSameFile(file, shortName));
+
+    var previous = LizzieFrame.curFile;
+    var lookup = holdResult(game);
+    try {
+      Lizzie.config.persisted = new JSONObject().put("filesystem", new JSONObject());
+      Lizzie.config.showReplaceFileHint = false;
+      SwingUtilities.invokeAndWait(() -> {
+        engine.saveAllGames();
+        Lizzie.board.getHistory().getStart().getData().comment = "later manual edit";
+        LizzieFrame.curFile = shortName.toFile();
+        Lizzie.frame.saveOriFile();
+      });
+      SgfSaveCoordinator.saveCaptured(directory.resolve("independent.sgf"), "(;)", () -> true,
+          path -> {}, error -> {}).get(3, TimeUnit.SECONDS);
+      assertFalse(batchCompletion().isDone());
+      lookup.complete(game.gameResult);
+      SgfSaveTestSupport.awaitPending();
+      assertTrue(Files.readString(file).contains("C[later manual edit]"));
+      assertEquals(file.toFile(), LizzieFrame.curFile);
+      try (var files = Files.list(file.getParent())) {
+        assertEquals(List.of(file), files.toList());
+      }
+    } finally {
+      lookup.complete(game.gameResult);
+      SgfSaveTestSupport.awaitPending();
+      LizzieFrame.curFile = previous;
+    }
+  }
+
+  @Test
   void saveThroughDirectoryAliasPreservesManualEditAndNewerFileSelection() throws Exception {
     var game = game(0, true);
     games.add(game);

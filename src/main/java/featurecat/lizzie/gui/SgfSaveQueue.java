@@ -1,6 +1,9 @@
 package featurecat.lizzie.gui;
 
+import featurecat.lizzie.util.OsPlatform;
 import java.io.IOException;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.text.Normalizer;
 import java.util.ArrayDeque;
@@ -31,18 +34,54 @@ final class SgfSaveQueue {
     IOOperation<T> prepare() throws IOException;
   }
 
+  @FunctionalInterface
+  interface FileOperation<T> {
+    T run(Path destination) throws IOException;
+  }
+
+  /** Use the same directory entry for the queue reservation, atomic replacement and publication. */
+  private static final class Destination {
+    Path path;
+    String nameKey;
+    boolean needsLookup;
+
+    Destination(Path path, String name) {
+      this.path = path;
+      nameKey = Normalizer.normalize(name, Normalizer.Form.NFD);
+      // A DOS 8.3 alternate name has at most twelve characters, including the dot.
+      needsLookup = path != null && path.getFileName() != null && OsPlatform.isWindows()
+          && name.length() <= 12;
+    }
+
+    Path resolve() throws IOException {
+      if (needsLookup) {
+        try {
+          // Expand the leaf only: replacement addresses the entry, including a symlink itself.
+          Path leaf = path.toRealPath(LinkOption.NOFOLLOW_LINKS).getFileName();
+          path = path.resolveSibling(leaf);
+          nameKey = Normalizer.normalize(leaf.toString(), Normalizer.Form.NFD);
+        } catch (NoSuchFileException missing) {
+          // For a new file the requested spelling creates the directory entry.
+        }
+        needsLookup = false;
+      }
+      return path;
+    }
+  }
+
   private final Executor worker;
   private final Executor owner;
   private final Writer writer;
   private final Set<CompletableFuture<?>> inFlight = new HashSet<>();
   private final ArrayDeque<Request<?>> waiting = new ArrayDeque<>();
   private Request<?> active;
+  private boolean resolvingName;
   private int contributionCount;
   private boolean lastWasContribution;
   private long acceptedRevision;
 
   private record Request<T>(
-      String targetName,
+      Destination target,
       CompletableFuture<?> contributionReady,
       Preparation<T> preparation,
       BooleanSupplier stillCurrent,
@@ -56,15 +95,15 @@ final class SgfSaveQueue {
 
     boolean overlaps(Request<?> other) {
       // Directory paths may alias each other. Comparing names keeps filesystem I/O off the EDT.
-      return targetName != null && other.targetName != null
-          && (reserves(other.targetName) || other.reserves(targetName));
+      return target != null && other.target != null
+          && (reserves(other.target.nameKey) || other.reserves(target.nameKey));
     }
 
     private boolean reserves(String name) {
       // A contribution reserves a filename prefix until the result supplies its suffix.
       return isContribution()
-          ? name.regionMatches(true, 0, targetName, 0, targetName.length())
-          : name.equalsIgnoreCase(targetName);
+          ? name.regionMatches(true, 0, target.nameKey, 0, target.nameKey.length())
+          : name.equalsIgnoreCase(target.nameKey);
     }
   }
 
@@ -80,23 +119,19 @@ final class SgfSaveQueue {
       BooleanSupplier stillCurrent,
       Runnable success,
       Consumer<Throwable> failure) {
-    return submit(path, () -> snapshot, stillCurrent, success, failure);
+    return submitFile(path, destination -> {
+      writer.write(destination, snapshot);
+      return null;
+    }, stillCurrent, ignored -> success.run(), failure);
   }
 
-  CompletableFuture<Void> submit(
-      Path path,
-      IOOperation<String> snapshot,
-      BooleanSupplier stillCurrent,
-      Runnable success,
-      Consumer<Throwable> failure) {
-    return submitFile(
-        path.toAbsolutePath().normalize(), () -> {
-          writer.write(path, snapshot.run());
-          return null;
-        },
-        stillCurrent,
-        ignored -> success.run(),
-        failure);
+  CompletableFuture<Path> submit(
+      Path path, IOOperation<String> snapshot, BooleanSupplier stillCurrent,
+      Consumer<Path> success, Consumer<Throwable> failure) {
+    return submitFile(path, destination -> {
+      writer.write(destination, snapshot.run());
+      return destination;
+    }, stillCurrent, success, failure);
   }
 
   <T> CompletableFuture<T> submit(
@@ -108,16 +143,18 @@ final class SgfSaveQueue {
   }
 
   <T> CompletableFuture<T> submitFile(
-      Path target, IOOperation<T> operation, BooleanSupplier stillCurrent,
+      Path target, FileOperation<T> operation, BooleanSupplier stillCurrent,
       Consumer<T> success, Consumer<Throwable> failure) {
-    return admit(Objects.toString(target.getFileName(), null), null, () -> operation,
+    Destination file = new Destination(target, Objects.toString(target.getFileName(), ""));
+    return admit(file, null, () -> () -> operation.run(file.resolve()),
         stillCurrent, success, failure);
   }
 
   <T> CompletableFuture<T> submitContribution(
       String namePrefix, CompletableFuture<?> ready, IOOperation<T> operation,
       BooleanSupplier stillCurrent, Consumer<T> success, Consumer<Throwable> failure) {
-    return admit(namePrefix, ready, () -> operation, stillCurrent, success, failure);
+    return admit(new Destination(null, namePrefix), ready, () -> operation,
+        stillCurrent, success, failure);
   }
 
   /** Owner-thread submissions for replaceable work; disk saves continue to use submit. */
@@ -145,15 +182,14 @@ final class SgfSaveQueue {
   }
 
   private synchronized <T> CompletableFuture<T> admit(
-      String targetName,
+      Destination target,
       CompletableFuture<?> contributionReady,
       Preparation<T> preparation,
       BooleanSupplier stillCurrent,
       Consumer<T> success,
       Consumer<Throwable> failure) {
-    String nameKey = targetName == null ? null : Normalizer.normalize(targetName, Normalizer.Form.NFD);
     Request<T> request =
-        new Request<>(nameKey, contributionReady, preparation, stillCurrent, success, failure,
+        new Request<>(target, contributionReady, preparation, stillCurrent, success, failure,
             new CompletableFuture<>());
     inFlight.add(request.completion());
     // A contribution batch can exceed the queue capacity. Its frozen records share one slot,
@@ -194,7 +230,15 @@ final class SgfSaveQueue {
   }
 
   private synchronized void startNext() {
-    if (active != null) return;
+    if (active != null || resolvingName) return;
+    if (contributionCount > 0 && waiting.size() > contributionCount) {
+      for (Request<?> request : waiting) {
+        if (request.target != null && request.target.needsLookup) {
+          resolveBeforeScheduling(request);
+          return;
+        }
+      }
+    }
     // A ready batch must also yield the worker to independent interactive saves.
     Request<?> ordinary = lastWasContribution && waiting.size() > contributionCount
         ? firstRunnable(true) : null;
@@ -204,6 +248,36 @@ final class SgfSaveQueue {
     active = next;
     lastWasContribution = next.isContribution();
     owner.execute(() -> prepare(next));
+  }
+
+  // Reordering is safe only after the disk worker identifies any possible alternate names.
+  // Leave the request in place so submissions and renewed reservations keep their order.
+  private void resolveBeforeScheduling(Request<?> request) {
+    resolvingName = true;
+    try {
+      worker.execute(() -> {
+        try {
+          request.target.resolve();
+        } catch (IOException | RuntimeException failure) {
+          finishLookup(request, failure);
+          return;
+        }
+        finishLookup(request, null);
+      });
+    } catch (RuntimeException failure) {
+      finishLookup(request, failure);
+    }
+  }
+
+  private synchronized void finishLookup(Request<?> request, Throwable failure) {
+    resolvingName = false;
+    if (failure != null) {
+      waiting.remove(request);
+      active = request;
+      owner.execute(() -> finish(request, null, failure));
+    } else {
+      startNext();
+    }
   }
 
   private Request<?> firstRunnable(boolean ordinaryOnly) {

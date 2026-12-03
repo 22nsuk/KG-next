@@ -109,7 +109,7 @@ public final class SgfSaveCoordinator {
       Consumer<Path> success, Consumer<Throwable> failure) {
     Path destination = target.toAbsolutePath().normalize();
     return SAVES.submitFile(
-        destination, () -> writeCaptured(destination, snapshot.run()),
+        destination, path -> writeCaptured(path, snapshot.run()),
         stillCurrent, success, failure);
   }
 
@@ -282,9 +282,9 @@ public final class SgfSaveCoordinator {
           snapshot::serialize,
           () ->
               Lizzie.board == board && board.getHistory() == history && history.getStart() == root,
-          () -> {
+          destination -> {
             if (mode.updateCurrentFile && sequence > publishedFileSequence) {
-              LizzieFrame.curFile = target;
+              LizzieFrame.curFile = destination.toFile();
               publishedFileSequence = sequence;
             }
             if (target.getParent() != null && sequence > publishedFolderSequence) {
