@@ -32,6 +32,17 @@ public class ContributeStartupDesktopTest {
   private static final String INVALID_RULE = "OpaqueRule6H";
 
   @Test
+  void lateFirstAnalysisSurvivesPendingWatchedAndDetachedSaves() throws Exception {
+    probe("late-first-analysis");
+  }
+
+  @Test
+  @org.junit.jupiter.api.condition.DisabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
+  void fifoResultsLeaveWorkersAvailableForFollowingGames() throws Exception {
+    probe("fifo-results");
+  }
+
+  @Test
   void completedGameAutosavesEveryMoveAfterOutOfOrderReports() throws Exception {
     probe("reordered-moves");
   }
@@ -203,6 +214,10 @@ public class ContributeStartupDesktopTest {
         verifyUnwatchedCandidates(work);
       } else if (args[0].equals("save-after-open")) {
         verifySaveAfterOpen(work);
+      } else if (args[0].equals("late-first-analysis")) {
+        verifyLateFirstAnalysis(work);
+      } else if (args[0].equals("fifo-results")) {
+        verifyFifoResults(work);
       } else if (args[0].equals("reordered-moves")) {
         verifyReorderedMoves(work);
       } else if (args[0].equals("starting-stones")) {
@@ -1079,6 +1094,75 @@ public class ContributeStartupDesktopTest {
     await(() -> {
       synchronized (engine) { return engine.watchingGameIndex == 1; }
     });
+  }
+
+  private static void verifyLateFirstAnalysis(Path work) throws Exception {
+    Path run = Files.createTempDirectory(work, "late-analysis-");
+    var ids = List.of("watched", "detached");
+    var lines = new java.util.ArrayList<String>();
+    for (String id : ids) {
+      Files.writeString(run.resolve(id + ".sgf"), "(;RE[W+R])");
+      lines.add(gameOutput().put("gameId", id)
+          .put("moveInfos", List.of(candidate(0, "Q16", 7))).toString());
+      lines.add("Finished game 1 (rating), uploaded sgf " + id + ".sgf");
+    }
+    for (String id : ids) {
+      var first = gameOutput().put("gameId", id).put("moves", List.of())
+          .put("ownership", java.util.Collections.nCopies(19 * 19, 0.25))
+          .put("moveInfos", List.of(candidate(0, "D4", 21), candidate(1, "C3", 13)));
+      lines.add(first.put("move", List.of("B", "A1")).toString()); // Conflicting history.
+      lines.add(first.put("move", List.of("B", "D4")).toString());
+      lines.add(first.put("moveInfos", List.of(candidate(0, "D4", 1))).toString()); // Duplicate.
+    }
+    lines.add("All cleaned up, quitting");
+    SwingUtilities.invokeAndWait(() -> Lizzie.config.contributeAutoSave = true);
+    try (var held = SgfSaveTestSupport.blockWorker()) {
+      startResultRead(replayCommand(run, false, lines));
+      await(() -> !Lizzie.frame.isContributing);
+    }
+    var engine = Lizzie.frame.contributeEngine;
+    Path directory = work.resolve("ContributeGames").resolve((String) field(engine, "timeStamp"));
+    assertEquals(0, engine.watchingGameIndex);
+    for (int i = 0; i < ids.size(); i++) {
+      assertTrue(games(engine).get(i).saved);
+      var file = directory.resolve((i + 1) + "_" + ids.get(i) + "_game_VS_game(W+R).sgf");
+      var history = SGFParser.parseSgf(Files.readString(file), true);
+      var first = history.getStart().getData();
+      assertEquals(34, first.getPlayouts(), ids.get(i));
+      assertEquals(List.of("D4", "C3"), first.bestMoves.stream().map(m -> m.coordinate).toList());
+      assertEquals(java.util.Collections.nCopies(19 * 19, 0.25), first.estimateArray);
+      var afterFirst = history.getStart().next().orElseThrow().getData();
+      assertArrayEquals(new int[] {3, 15}, afterFirst.lastMove.orElseThrow());
+      assertEquals(7, afterFirst.getPlayouts());
+      assertArrayEquals(new int[] {15, 3}, history.getMainEnd().getData().lastMove.orElseThrow());
+      assertEquals(2, history.getMainEnd().getData().moveNumber);
+    }
+  }
+
+  private static void verifyFifoResults(Path work) throws Exception {
+    Path run = Files.createTempDirectory(work, "fifo-results-");
+    var lines = new java.util.ArrayList<String>();
+    for (String id : List.of("one", "two", "healthy")) {
+      Path result = Files.writeString(run.resolve(id + ".sgf"), "(;RE[B+R])");
+      if (!id.equals("healthy")) {
+        Path pipe = run.resolve(id + ".fifo");
+        assertEquals(0, new ProcessBuilder("mkfifo", pipe.toString()).start().waitFor());
+        Files.move(pipe, result, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+      }
+      lines.add(gameOutput().put("gameId", id).toString());
+      lines.add("Finished game 1 (rating), uploaded sgf " + id + ".sgf");
+    }
+    lines.add("All cleaned up, quitting");
+    SwingUtilities.invokeAndWait(() -> Lizzie.config.contributeAutoSave = true);
+    startResultRead(replayCommand(run, true, lines));
+    var engine = Lizzie.frame.contributeEngine;
+    await(() -> !Lizzie.frame.isContributing);
+    SgfSaveTestSupport.awaitPending();
+    assertEquals(List.of("", "", "B+R"), games(engine).stream().map(g -> g.gameResult).toList());
+    Path target = work.resolve("ContributeGames").resolve((String) field(engine, "timeStamp"))
+        .resolve("3_healthy_game_VS_game(B+R).sgf");
+    assertEquals("B+R", SGFParser.parseResult(Files.readString(target)));
   }
 
   private static void verifyReorderedMoves(Path work) throws Exception {

@@ -4,9 +4,14 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import featurecat.lizzie.util.OsPlatform;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.List;
+import jnr.constants.platform.Fcntl;
+import jnr.constants.platform.OpenFlags;
+import jnr.posix.POSIXFactory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -14,6 +19,32 @@ import org.junit.jupiter.api.io.TempDir;
 
 class ContributionResultFileTest {
   @TempDir Path temp;
+
+  @Test
+  @EnabledOnOs({OS.LINUX, OS.MAC})
+  void validatesAndReadsTheNonblockingDescriptorAcrossPathReplacement() throws Exception {
+    var system = POSIXFactory.getPOSIX();
+    var name = Path.of("game.sgf");
+    Files.writeString(temp.resolve(name), "(;RE[B+R])");
+    int parent = system.open(temp.toString(), OpenFlags.O_DIRECTORY.intValue(), 0);
+    assertTrue(parent >= 0);
+    try {
+      int fd = UnixContributionResult.openChild(parent, name, false);
+      try {
+        int flags = system.fcntl(fd, Fcntl.F_GETFL);
+        assertTrue(flags >= 0 && (flags & OpenFlags.O_NONBLOCK.intValue()) != 0);
+        var replacement = Files.writeString(temp.resolve("replacement.sgf"), "(;RE[W+R])");
+        Files.move(replacement, temp.resolve(name), StandardCopyOption.REPLACE_EXISTING);
+        assertArrayEquals("(;RE[B+R])".getBytes(StandardCharsets.UTF_8),
+            UnixContributionResult.readRegularPrefix(fd));
+      } finally {
+        system.close(fd);
+      }
+    } finally {
+      system.close(parent);
+    }
+    assertEquals("(;RE[W+R])", ContributionResultFile.readSharedPrefix(temp, name.toString()));
+  }
 
   @Test
   void sharedResultCannotExceedTheReadBudget() throws Exception {

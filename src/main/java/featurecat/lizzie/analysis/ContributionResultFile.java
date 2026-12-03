@@ -9,17 +9,12 @@ import featurecat.lizzie.util.SgfFileReader;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.channels.Channels;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.nio.file.SecureDirectoryStream;
-import java.nio.file.StandardOpenOption;
-import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayDeque;
-import java.util.Set;
 import java.util.regex.Pattern;
 
 /** Reads shared results beneath the launch directory of an external SSH command. */
@@ -35,7 +30,13 @@ final class ContributionResultFile {
   static String readSharedPrefix(Path directory, String reportedPath) throws IOException {
     Path root = directory.toAbsolutePath().normalize();
     Path relative = relativeResult(root, Path.of(reportedPath));
-    byte[] bytes = OsPlatform.isWindows() ? readWindows(root, relative) : readUnix(root, relative);
+    byte[] bytes;
+    try {
+      bytes = OsPlatform.isWindows()
+          ? readWindows(root, relative) : UnixContributionResult.read(root, relative);
+    } catch (LinkageError unavailable) {
+      throw new IOException("Native contribution file access unavailable", unavailable);
+    }
     return SgfFileReader.decode(bytes);
   }
 
@@ -60,30 +61,6 @@ final class ContributionResultFile {
 
   private static IOException unmappedResult() {
     return new IOException("Unmapped contribution result");
-  }
-
-  private static byte[] readUnix(Path root, Path relative) throws IOException {
-    try (var directory = Files.newDirectoryStream(root)) {
-      if (!(directory instanceof SecureDirectoryStream<Path> secure)) throw unmappedResult();
-      return readChild(secure, relative, 0);
-    }
-  }
-
-  private static byte[] readChild(SecureDirectoryStream<Path> directory, Path relative, int index)
-      throws IOException {
-    Path name = relative.getName(index);
-    if (index + 1 < relative.getNameCount()) {
-      try (var child = directory.newDirectoryStream(name, NO_FOLLOW)) {
-        return readChild(child, relative, index + 1);
-      }
-    }
-    var attributes = directory.getFileAttributeView(name, BasicFileAttributeView.class, NO_FOLLOW);
-    if (!attributes.readAttributes().isRegularFile()) {
-      throw new FileNotFoundException("Not a regular contribution result file");
-    }
-    try (var channel = directory.newByteChannel(name, Set.of(StandardOpenOption.READ, NO_FOLLOW))) {
-      return readBytes(Channels.newInputStream(channel));
-    }
   }
 
   private static byte[] readBytes(InputStream input) throws IOException {

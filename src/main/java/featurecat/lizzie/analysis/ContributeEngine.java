@@ -90,7 +90,7 @@ public class ContributeEngine {
   private record GameSaveVersion(
       boolean complete, CompletableFuture<String> result,
       List<ContributeMoveInfo> initial, List<ContributeMoveInfo> moves, int moveCount) {
-    // Accepted move reports append to the same list. A revised setup publishes a new list.
+    // Appends change the count. Historical analysis and setup corrections publish new lists.
     static GameSaveVersion capture(ContributeGameInfo game, CompletableFuture<String> result) {
       return new GameSaveVersion(game.complete, result, game.initMoveList, game.moveList,
           game.moveList == null ? 0 : game.moveList.size());
@@ -964,12 +964,18 @@ public class ContributeEngine {
       game.sshSource |= sshSource;
       if (!newGame && !Lizzie.config.contributeAutoSave) flushAutomaticFollowUp(game, index);
       var previousSetup = game.initMoveList;
-      if (!game.acceptMove(readMoveReport(jsonInfo, game))) return -1;
+      var previousMoves = game.moveList;
+      var report = readMoveReport(jsonInfo, game);
+      if (!game.acceptMove(report)) return -1;
       if (newGame) {
         games.add(game);
         return games.size() - 1;
       }
       if (isWatchedHistory(game)) {
+        if (game.moveList != previousMoves) {
+          updateWatchedAnalysis(game, report.history().size());
+          return index;
+        }
         if (game.initMoveList != previousSetup) watchedHistory = null;
         setGameToBoard(game, watchingGameIndex, false);
         if (Lizzie.config.contributeWatchAlwaysLastMove) {
@@ -1314,16 +1320,37 @@ public class ContributeEngine {
     for (int i = 0; i < moves.size(); i++) {
       ContributeMoveInfo move = moves.get(i);
       if (move.candidates != null) {
-        var node = history.getMainEnd();
-        node.getData().tryToSetContributedBestMoves(
-            move.candidates, game.analysisPlayer(move.isBlack), history,
-            game.sshSource ? EngineCommandVisibility.HIDDEN : EngineCommandVisibility.VISIBLE,
-            move.hasOwnership ? move.ownershipArray : null);
-        if (node.getData().getPlayouts() > 0) {
-          node.getData().setGeneratedComment(() -> SGFParser.formatCommentPk(node, history));
-        }
+        applyMoveAnalysis(history, history.getMainEnd(), game, move, true);
       }
       if (!holdLastMove || i < moves.size() - 1) appendMove(history, game, move);
+    }
+  }
+
+  private static void applyMoveAnalysis(BoardHistoryList history, BoardHistoryNode node,
+      ContributeGameInfo game, ContributeMoveInfo move, boolean generateComment) {
+    var data = node.getData();
+    data.tryToSetContributedBestMoves(
+        move.candidates, game.analysisPlayer(move.isBlack), history,
+        game.sshSource ? EngineCommandVisibility.HIDDEN : EngineCommandVisibility.VISIBLE,
+        move.hasOwnership ? move.ownershipArray : null);
+    if (data.getPlayouts() > 0 && generateComment) {
+      data.setGeneratedComment(() -> SGFParser.formatCommentPk(node, history));
+    }
+  }
+
+  private void updateWatchedAnalysis(ContributeGameInfo game, int turn) {
+    var node = watchedHistory.getStart();
+    for (int i = 0; i <= turn; i++) {
+      var next = nextHistoryActionNode(node);
+      if (next.isEmpty() || !nodeMatchesMove(next.get().getData(), game.moveList.get(i))) return;
+      if (i == turn) {
+        // Augment this position in place; the displayed board may contain authored comments.
+        applyMoveAnalysis(watchedHistory, node, game, game.moveList.get(i),
+            node.getData().comment.isEmpty());
+        Lizzie.frame.refresh();
+        return;
+      }
+      node = next.get();
     }
   }
 

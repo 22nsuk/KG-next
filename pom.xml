@@ -154,6 +154,13 @@
 
 	<dependencies>
 
+		<!-- openat flags and fstat layouts must match the host Unix ABI. -->
+		<dependency>
+			<groupId>com.github.jnr</groupId>
+			<artifactId>jnr-posix</artifactId>
+			<version>3.2.9</version>
+		</dependency>
+
 		<dependency>
 			<groupId>net.java.dev.jna</groupId>
 			<artifactId>jna-platform</artifactId>
