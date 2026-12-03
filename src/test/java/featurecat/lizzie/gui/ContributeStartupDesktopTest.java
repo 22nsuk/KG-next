@@ -39,7 +39,8 @@ public class ContributeStartupDesktopTest {
   @Test
   @org.junit.jupiter.api.condition.DisabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
   void fifoResultsLeaveWorkersAvailableForFollowingGames() throws Exception {
-    probe("fifo-results");
+    probe("fifo-results-ssh");
+    probe("fifo-results-local");
   }
 
   @Test
@@ -216,8 +217,8 @@ public class ContributeStartupDesktopTest {
         verifySaveAfterOpen(work);
       } else if (args[0].equals("late-first-analysis")) {
         verifyLateFirstAnalysis(work);
-      } else if (args[0].equals("fifo-results")) {
-        verifyFifoResults(work);
+      } else if (args[0].startsWith("fifo-results-")) {
+        verifyFifoResults(work, args[0].equals("fifo-results-ssh"));
       } else if (args[0].equals("reordered-moves")) {
         verifyReorderedMoves(work);
       } else if (args[0].equals("starting-stones")) {
@@ -901,11 +902,7 @@ public class ContributeStartupDesktopTest {
         startResultRead(command);
         var engine = Lizzie.frame.contributeEngine;
         await(() -> !Lizzie.frame.isContributing);
-        await(() -> {
-          synchronized (engine) {
-            return games(engine).stream().allMatch(game -> field(game, "pendingResult") == null);
-          }
-        });
+        awaitResultUpdates(engine);
         SwingUtilities.invokeAndWait(() -> {
           assertEquals(4, games(engine).size());
           assertTrue(games(engine).get(3).complete);
@@ -986,6 +983,15 @@ public class ContributeStartupDesktopTest {
       }
     }
     verifyDelayedResult(work, DelayedResult.STOP);
+  }
+
+  private static void awaitResultUpdates(featurecat.lizzie.analysis.ContributeEngine engine)
+      throws Exception {
+    await(() -> {
+      synchronized (engine) {
+        return games(engine).stream().allMatch(game -> field(game, "pendingResult") == null);
+      }
+    });
   }
 
   private static void startResultRead(String command) throws Exception {
@@ -1139,7 +1145,7 @@ public class ContributeStartupDesktopTest {
     }
   }
 
-  private static void verifyFifoResults(Path work) throws Exception {
+  private static void verifyFifoResults(Path work, boolean ssh) throws Exception {
     Path run = Files.createTempDirectory(work, "fifo-results-");
     var lines = new java.util.ArrayList<String>();
     for (String id : List.of("one", "two", "healthy")) {
@@ -1155,7 +1161,7 @@ public class ContributeStartupDesktopTest {
     }
     lines.add("All cleaned up, quitting");
     SwingUtilities.invokeAndWait(() -> Lizzie.config.contributeAutoSave = true);
-    startResultRead(replayCommand(run, true, lines));
+    startResultRead(replayCommand(run, ssh, lines));
     var engine = Lizzie.frame.contributeEngine;
     await(() -> !Lizzie.frame.isContributing);
     SgfSaveTestSupport.awaitPending();
@@ -1212,10 +1218,12 @@ public class ContributeStartupDesktopTest {
     game.getJSONObject("rules").put("komi", 0.5);
     var lines = new java.util.ArrayList<String>();
     for (String id : List.of("watched", "detached")) {
-      game.put("gameId", id).put("moves", List.of()).put("move", List.of("W", "Q16"));
+      game.put("gameId", id).put("moves", List.of()).put("move", List.of("W", "Q16"))
+          .put("moveInfos", List.of(candidate(0, "Q16", 21)));
       if (id.equals("detached")) game.getJSONArray("initialStones").put(List.of("W", "C3"));
       lines.add(game.toString());
-      lines.add(game.put("moves", List.of(List.of("W", "Q16"))).put("move", List.of("B", "C4")).toString());
+      lines.add(game.put("moves", List.of(List.of("W", "Q16"))).put("move", List.of("B", "C4"))
+          .put("moveInfos", List.of(candidate(0, "C4", 7))).toString());
       Files.writeString(run.resolve(id + ".sgf"), "(;RE[W+R])");
       lines.add("Finished game 1 (rating), uploaded sgf " + id + ".sgf");
     }
@@ -1230,6 +1238,15 @@ public class ContributeStartupDesktopTest {
     SgfSaveTestSupport.awaitPending();
     assertEquals(0, engine.watchingGameIndex);
     Path dir = work.resolve("ContributeGames").resolve((String) field(engine, "timeStamp"));
+    String rules = featurecat.lizzie.util.Utils.getRuleString(game.getJSONObject("rules"));
+    String expectedComment = rules + "\r\n" + Lizzie.resourceBundle.getString("ContributeView.lblKomi") + "0.5";
+    assertStartingStonesSgfs(dir, expectedComment);
+    SwingUtilities.invokeAndWait(engine::saveAllGames);
+    ((java.util.concurrent.CompletableFuture<?>) field(engine, "allGamesSave")).get(10, TimeUnit.SECONDS);
+    assertStartingStonesSgfs(dir, expectedComment);
+  }
+
+  private static void assertStartingStonesSgfs(Path dir, String expectedComment) throws Exception {
     for (String prefix : List.of("1_watched", "2_detached")) {
       String sgf = Files.readString(dir.resolve(prefix + "_game_VS_game(W+R).sgf"));
       var history = SGFParser.parseSgf(sgf, true);
@@ -1238,6 +1255,9 @@ public class ContributeStartupDesktopTest {
           root.getProperties().getOrDefault("AB", List.of())), sgf);
       assertEquals(prefix.startsWith("2") ? List.of("cq") : List.of(),
           root.getProperties().getOrDefault("AW", List.of()), sgf);
+      assertEquals(expectedComment.lines().toList(), root.comment.lines().toList(), prefix);
+      assertEquals(21, root.getPlayouts(), prefix);
+      assertEquals(7, history.getStart().next().orElseThrow().getData().getPlayouts(), prefix);
       assertFalse(root.blackToPlay, sgf);
       assertEquals(0.5, history.getGameInfo().getKomi(), sgf);
       assertEquals(2, history.getMainEnd().getData().moveNumber, sgf);
@@ -1349,6 +1369,8 @@ public class ContributeStartupDesktopTest {
     startResultRead(resultReadCommand(run, false, "first", "Contributed", false, source));
     var engine = Lizzie.frame.contributeEngine;
     await(() -> !Lizzie.frame.isContributing);
+    // An in-flight metadata change intentionally retires an interactive open of another file.
+    awaitResultUpdates(engine);
     Path other = Files.writeString(run.resolve("other.sgf"),
         "(;SZ[9]PB[Another]PW[Player]KM[3.5]RE[B+R]C[unrelated];B[aa];W[bb])");
     assertTrue(Lizzie.frame.openFileAsync(other.toFile(), true, false).get(10, TimeUnit.SECONDS));

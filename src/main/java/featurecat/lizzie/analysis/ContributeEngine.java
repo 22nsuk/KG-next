@@ -222,7 +222,7 @@ public class ContributeEngine {
           result.complete(SGFParser.parseResult(sgf));
         } catch (NoSuchFileException absent) {
           result.complete("");
-        } catch (IOException | RuntimeException failure) {
+        } catch (IOException | RuntimeException | LinkageError failure) {
           result.completeExceptionally(failure);
         }
       }, null);
@@ -1333,7 +1333,8 @@ public class ContributeEngine {
         move.candidates, game.analysisPlayer(move.isBlack), history,
         game.sshSource ? EngineCommandVisibility.HIDDEN : EngineCommandVisibility.VISIBLE,
         move.hasOwnership ? move.ownershipArray : null);
-    if (data.getPlayouts() > 0 && generateComment) {
+    // The root comment describes the game rules; move summaries belong to played moves.
+    if (generateComment && node.previous().isPresent() && data.getPlayouts() > 0) {
       data.setGeneratedComment(() -> SGFParser.formatCommentPk(node, history));
     }
   }

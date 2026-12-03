@@ -70,7 +70,8 @@ class ContributionResultFileTest {
     assertEquals(contents, ContributionResultFile.readSharedPrefix(root, root.relativize(sgf).toString()));
 
     Path other = Files.createDirectory(temp.resolve("other"));
-    Files.writeString(other.resolve("game.sgf"), "(;SZ[19]RE[W+R])");
+    String otherGame = "(;SZ[19]RE[W+R])";
+    Files.writeString(other.resolve("game.sgf"), otherGame);
     Path link = root.resolve("linked");
     if (OsPlatform.isWindows()) {
       // Creating a directory junction does not require symlink privileges on Windows.
@@ -80,9 +81,11 @@ class ContributionResultFileTest {
     } else {
       Files.createSymbolicLink(link, other);
       Path leaf = Files.createSymbolicLink(games.resolve("link.sgf"), other.resolve("game.sgf"));
+      assertEquals(otherGame, ContributionResultFile.readLocalPrefix(root, leaf.toString()));
       assertThrows(IOException.class, () -> ContributionResultFile.readSharedPrefix(root, leaf.toString()));
     }
     try {
+      assertEquals(otherGame, ContributionResultFile.readLocalPrefix(root, "linked/game.sgf"));
       assertThrows(IOException.class, () -> ContributionResultFile.readSharedPrefix(root, "linked/game.sgf"));
     } finally {
       Files.delete(link);

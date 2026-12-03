@@ -17,7 +17,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayDeque;
 import java.util.regex.Pattern;
 
-/** Reads shared results beneath the launch directory of an external SSH command. */
+/** Reads bounded SGF prefixes and confines external SSH results to the launch directory. */
 final class ContributionResultFile {
   // Only root metadata is needed. Long move trees may continue beyond this prefix.
   static final int MAX_PREFIX_BYTES = 8 * 1024 * 1024;
@@ -30,20 +30,16 @@ final class ContributionResultFile {
   static String readSharedPrefix(Path directory, String reportedPath) throws IOException {
     Path root = directory.toAbsolutePath().normalize();
     Path relative = relativeResult(root, Path.of(reportedPath));
-    byte[] bytes;
-    try {
-      bytes = OsPlatform.isWindows()
-          ? readWindows(root, relative) : UnixContributionResult.read(root, relative);
-    } catch (LinkageError unavailable) {
-      throw new IOException("Native contribution file access unavailable", unavailable);
-    }
+    byte[] bytes = OsPlatform.isWindows()
+        ? readWindows(root, relative) : UnixContributionResult.readShared(root, relative);
     return SgfFileReader.decode(bytes);
   }
 
   static String readLocalPrefix(Path directory, String reportedPath) throws IOException {
-    var file = directory.resolve(reportedPath).toFile();
-    if (!file.exists() || !file.canRead()) return "";
-    try (var input = new java.io.FileInputStream(file)) {
+    Path file = directory.resolve(reportedPath);
+    if (!Files.isReadable(file)) return "";
+    if (!OsPlatform.isWindows()) return SgfFileReader.decode(UnixContributionResult.readLocal(file));
+    try (var input = new java.io.FileInputStream(file.toFile())) {
       return SgfFileReader.decode(readBytes(input));
     }
   }
