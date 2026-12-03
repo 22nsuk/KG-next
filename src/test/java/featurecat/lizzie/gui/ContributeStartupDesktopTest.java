@@ -90,6 +90,16 @@ public class ContributeStartupDesktopTest {
     probe("result-replaced-history");
   }
 
+  @Test
+  void saveAllAfterOpeningAnotherSgfPreservesBothGames() throws Exception {
+    probe("save-after-open");
+  }
+
+  @Test
+  void stalledSharedReadsLeaveLocalResultsAvailable() throws Exception {
+    probe("stalled-share");
+  }
+
   private void probe(String suite) throws Exception {
     DesktopProbeProcess.requireDisplay();
     Path result =
@@ -113,6 +123,10 @@ public class ContributeStartupDesktopTest {
       await(() -> Lizzie.frame != null && Lizzie.frame.isShowing());
       if (args[0].equals("result-disclosure")) {
         verifyResultReadDisclosure(work);
+      } else if (args[0].equals("stalled-share")) {
+        verifyStalledShare(work);
+      } else if (args[0].equals("save-after-open")) {
+        verifySaveAfterOpen(work);
       } else if (args[0].equals("result-restart")) {
         verifyDelayedResult(work, DelayedResult.RESTART);
       } else if (args[0].equals("result-replaced-history")) {
@@ -826,13 +840,78 @@ public class ContributeStartupDesktopTest {
     });
   }
 
+  private static void verifySaveAfterOpen(Path work) throws Exception {
+    Path run = Files.createTempDirectory(work, "save-after-open-");
+    Path source = Files.writeString(run.resolve("first.sgf"), "(;RE[W+2.5])");
+    startResultRead(resultReadCommand(run, false, "first", "Contributed", false, source));
+    var engine = Lizzie.frame.contributeEngine;
+    await(() -> !Lizzie.frame.isContributing);
+    Path other = Files.writeString(run.resolve("other.sgf"),
+        "(;SZ[9]PB[Another]PW[Player]KM[3.5]RE[B+R]C[unrelated];B[aa];W[bb])");
+    assertTrue(Lizzie.frame.openFileAsync(other.toFile(), true, false).get(10, TimeUnit.SECONDS));
+    SwingUtilities.invokeAndWait(() -> {
+      Lizzie.board.goToMoveNumber(1);
+      var history = Lizzie.board.getHistory();
+      var selected = history.getCurrentHistoryNode();
+      engine.saveAllGames();
+      assertSame(history, Lizzie.board.getHistory());
+      assertSame(selected, history.getCurrentHistoryNode());
+      assertEquals(9, featurecat.lizzie.rules.Board.boardWidth);
+      assertEquals("B+R", history.getGameInfo().getResult());
+    });
+    ((java.util.concurrent.CompletableFuture<?>) field(engine, "allGamesSave")).get(10, TimeUnit.SECONDS);
+    Path dir = work.resolve("ContributeGames").resolve((String) field(engine, "timeStamp"));
+    String saved = Files.readString(dir.resolve("1_first_Contributed_VS_Contributed(W+2.5).sgf"));
+    for (String property : List.of("SZ[19]", "PB[Contributed]", "PW[Contributed]", "KM[7.5]",
+        "RE[W+2.5]", ";B[dp]", ";W[pd]")) assertTrue(saved.contains(property), saved);
+    assertFalse(saved.contains("unrelated"));
+    assertTrue(games(engine).get(0).saved);
+  }
+
+  private static void verifyStalledShare(Path work) throws Exception {
+    var workers = resultWorkers("SHARED_RESULT_READS");
+    var occupied = new CountDownLatch(workers.getCorePoolSize());
+    var release = new CountDownLatch(1);
+    try {
+      for (int i = 0; i < workers.getCorePoolSize(); i++) {
+        workers.submit(() -> {
+          occupied.countDown();
+          return release.await(60, TimeUnit.SECONDS);
+        });
+      }
+      assertTrue(occupied.await(10, TimeUnit.SECONDS));
+      // Confirm that the blocked pool actually serves external SSH before starting a local engine.
+      Path share = Files.createTempDirectory(work, "blocked-share-");
+      Path remote = Files.writeString(share.resolve("remote.sgf"), "(;RE[B+R])");
+      startResultRead(resultReadCommand(share, true, "remote", "Remote", false, remote));
+      await(() -> !Lizzie.frame.isContributing && !workers.getQueue().isEmpty());
+      Path local = Files.createTempDirectory(work, "healthy-local-");
+      Path result = Files.writeString(local.resolve("local.sgf"), "(;RE[W+R])");
+      startResultRead(resultReadCommand(local, false, "local", "Local", false, result));
+      var engine = Lizzie.frame.contributeEngine;
+      await(() -> !Lizzie.frame.isContributing);
+      SwingUtilities.invokeAndWait(engine::saveAllGames);
+      ((java.util.concurrent.CompletableFuture<?>) field(engine, "allGamesSave")).get(20, TimeUnit.SECONDS);
+      Path dir = work.resolve("ContributeGames").resolve((String) field(engine, "timeStamp"));
+      assertEquals("W+R", games(engine).get(0).gameResult);
+      assertEquals("W+R", SGFParser.parseResult(Files.readString(dir.resolve("1_local_Local_VS_Local(W+R).sgf"))));
+    } finally {
+      release.countDown();
+    }
+  }
+
+  private static java.util.concurrent.ThreadPoolExecutor resultWorkers(String name) throws Exception {
+    var field = featurecat.lizzie.analysis.ContributeEngine.class.getDeclaredField(name);
+    field.setAccessible(true);
+    return (java.util.concurrent.ThreadPoolExecutor) field.get(null);
+  }
+
   private enum DelayedResult { RESTART, STOP, REPLACE_HISTORY, EDIT_RESULT }
 
   private static void verifyDelayedResult(Path work, DelayedResult scenario) throws Exception {
     // Occupy the actual result workers to hold a lookup without depending on network timing.
-    var poolField = featurecat.lizzie.analysis.ContributeEngine.class.getDeclaredField("RESULT_READS");
-    poolField.setAccessible(true);
-    var workers = (java.util.concurrent.ThreadPoolExecutor) poolField.get(null);
+    var workers = resultWorkers(
+        scenario == DelayedResult.RESTART ? "LOCAL_RESULT_READS" : "SHARED_RESULT_READS");
     var entered = new CountDownLatch(workers.getCorePoolSize());
     var release = new CountDownLatch(1);
     Path run = Files.createTempDirectory(work, "delayed-read-");

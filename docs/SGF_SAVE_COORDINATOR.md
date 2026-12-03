@@ -188,11 +188,13 @@ record the failure type because the output name can contain player or model name
 Batch analysis retains one frozen save input and its serialized SGF through a failed-save retry and advances
 only after disk success. Duplicate starts/retries during a pending write are
 ignored; stop, game replacement or frame replacement prevents a late completion
-from advancing the current batch. Contribution batches capture the games and
-restore the watched position before I/O, then submit one write at a time so a
+from advancing the current batch. Contribution batches capture the displayed history only when it belongs to the requested
+game. Other games are replayed into detached histories, preserving the open board and
+its selected move. The batch then submits one write at a time so a
 large batch cannot exhaust the bounded queue. A completed contribution game is
 marked saved only if the written version still matches it. Contribution result
-lookups run on background workers and read at most the first 8 MiB of the SGF.
+lookups read at most the first 8 MiB of the SGF. Local and external SSH lookups have
+separate bounded worker pools so stalled shared mounts leave local capacity available.
 If the root node has no complete `RE` in that prefix, or the lookup exceeds ten seconds,
 the result stays empty. Each completed game retains its pending lookup across
 automatic contribution engine restarts. A save requested during the lookup freezes

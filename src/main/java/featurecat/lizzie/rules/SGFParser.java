@@ -831,11 +831,18 @@ public class SGFParser {
   /** Freezes the tree and export settings on the EDT, without formatting SGF. */
   public static SaveSnapshot captureSnapshot(
       Board board, boolean raw, boolean comments, boolean currentBranch) throws IOException {
+    return captureSnapshot(board, board.getHistory(), raw, comments, currentBranch);
+  }
+
+  /** Capture the specified history without installing it on the displayed board. */
+  public static SaveSnapshot captureSnapshot(
+      Board board, BoardHistoryList history, boolean raw, boolean comments, boolean currentBranch)
+      throws IOException {
     if (!SwingUtilities.isEventDispatchThread()) {
       throw new IllegalStateException("SGF save snapshots must be captured on the event thread");
     }
     return prepareSave(
-        board, board.getHistory(), false, false, currentBranch, currentBranch, true, raw, comments);
+        board, history, false, false, currentBranch, currentBranch, true, raw, comments);
   }
 
   /**
@@ -2422,6 +2429,10 @@ public class SGFParser {
 
   public static String formatCommentPk(BoardHistoryNode node) {
     return formatCommentPk(node, SaveContext.current());
+  }
+
+  public static String formatCommentPk(BoardHistoryNode node, BoardHistoryList history) {
+    return formatCommentPk(node, SaveContext.capture(Lizzie.board, history, history));
   }
 
   private static String formatCommentPk(BoardHistoryNode node, SaveContext saveContext) {

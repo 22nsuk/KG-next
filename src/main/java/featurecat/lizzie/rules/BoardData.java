@@ -757,16 +757,17 @@ public class BoardData implements Cloneable {
       List<Double> estimateArray,
       boolean forceOverride) {
     return tryToSetBestMovesWithStatusFromEngine(
-        moves, engName, sourceEngine, totalplayouts, estimateArray, forceOverride, null);
+        moves, engName, sourceEngine, totalplayouts, estimateArray, forceOverride, null, null);
   }
 
   public void tryToSetContributedBestMoves(
       List<MoveData> moves,
-      String playerName,
+      BoardHistoryList history,
       EngineCommandVisibility gameVisibility,
       List<Double> ownership) {
     tryToSetBestMovesWithStatusFromEngine(
-        moves, playerName, null, MoveData.getPlayouts(moves), ownership, false, gameVisibility);
+        moves, history.getCurrentTurnPlayerShortName(), null, MoveData.getPlayouts(moves), ownership,
+        false, gameVisibility, history);
   }
 
   private synchronized boolean tryToSetBestMovesWithStatusFromEngine(
@@ -776,7 +777,7 @@ public class BoardData implements Cloneable {
       int totalplayouts,
       List<Double> estimateArray,
       boolean forceOverride,
-      EngineCommandVisibility contributionVisibility) {
+      EngineCommandVisibility contributionVisibility, BoardHistoryList contributionHistory) {
     Leelaz metadataEngine = sourceEngine != null ? sourceEngine : Lizzie.leelaz;
     Leelaz traceOwner = contributionVisibility == null ? metadataEngine : null;
     String traceName = contributionVisibility == null ? engName : contributionVisibility.engineOutput(engName);
@@ -861,7 +862,8 @@ public class BoardData implements Cloneable {
     isSaiData = moves.get(0).isSaiData;
     scoreMeanIsBlackPerspective = moves.get(0).scoreMeanIsBlackPerspective;
     engineName = engName;
-    komi = Lizzie.board.getHistory().getGameInfo().getKomi();
+    komi = (contributionHistory != null ? contributionHistory : Lizzie.board.getHistory())
+        .getGameInfo().getKomi();
     if (sourceEngine != null) {
       if (sourceEngine.isDymPda || sourceEngine.pda != 0) {
         pda = sourceEngine.pda;

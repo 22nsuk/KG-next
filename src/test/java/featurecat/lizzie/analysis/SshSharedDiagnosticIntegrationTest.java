@@ -12,9 +12,11 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 import featurecat.lizzie.Config;
 import featurecat.lizzie.ConfigTestHelper;
+import featurecat.lizzie.EngineStartupStatus;
 import featurecat.lizzie.ExtraMode;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.remote.SshCredentialTestStore;
+import featurecat.lizzie.analysis.ssh.SshKnownHosts;
 import featurecat.lizzie.gui.EngineData;
 import featurecat.lizzie.gui.EngineFailedMessage;
 import featurecat.lizzie.gui.GtpConsolePane;
@@ -192,6 +194,48 @@ class SshSharedDiagnosticIntegrationTest {
       EngineManager.currentEngineNo = oldIndex;
       EngineManager.currentEngineNo2 = oldIndex2;
       EngineManager.isEmpty = oldEmpty;
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void javaSshConnectionExceptionUsesProfileVisibilityInStatusAndLocalWindow(boolean hidden)
+      throws Exception {
+    String command = "remote-wrapper " + POSITIONAL;
+    loadSavedEngine(true, command, hidden);
+    engine.bindCurrentPrimaryEngineGeneration();
+    setField(Lizzie.class, null, "firstLaunchSession", false);
+    SSHController controller =
+        new SSHController(engine, "synthetic.invalid", "22") {
+          @Override
+          SshKnownHosts knownHosts() {
+            // Inject the same untrusted detail as a transport that quotes the failed exec request.
+            throw new IllegalStateException("SSH exec refused: " + command);
+          }
+
+          @Override
+          protected void onConnectionFailed(String message) {
+            // Present the real failure window without blocking on the subsequent settings editor.
+            engine.tryToDignostic(message, false);
+          }
+        };
+    try {
+      assertFalse(controller.login(command, "player", Utils.doEncrypt(PASSWORD)));
+    } finally {
+      controller.close();
+    }
+    var status = Lizzie.engineStartupStatus.snapshot();
+    assertEquals(EngineStartupStatus.State.START_FAILED, status.state);
+    assertEquals(!hidden, status.detail.contains(POSITIONAL), status.detail);
+    if (hidden) assertTrue(status.detail.contains(EngineCommandVisibility.HIDDEN_VALUE));
+    if (!GraphicsEnvironment.isHeadless()) {
+      EngineFailedMessage dialog =
+          (EngineFailedMessage) field(Leelaz.class, engine, "engineFailedMessage");
+      assertNotNull(dialog);
+      dialogs.add(dialog);
+      JTextArea local = (JTextArea) field(EngineFailedMessage.class, dialog, "messageArea");
+      assertEquals(status.detail, local.getText());
+      assertEquals(!hidden, dialogText(dialog).contains(POSITIONAL));
     }
   }
 
@@ -416,9 +460,13 @@ class SshSharedDiagnosticIntegrationTest {
   }
 
   private void loadSavedEngine(boolean javaSsh, String command) throws Exception {
+    loadSavedEngine(javaSsh, command, false);
+  }
+
+  private void loadSavedEngine(boolean javaSsh, String command, boolean hidden) throws Exception {
     EngineData settings = new EngineData();
     settings.name = "Synthetic diagnostic engine";
-    settings.commands = command;
+    settings.commands = hidden ? "encryption||" + Utils.doEncrypt2(command) : command;
     settings.width = settings.height = 19;
     settings.useJavaSSH = javaSsh;
     settings.ip = "synthetic.invalid";

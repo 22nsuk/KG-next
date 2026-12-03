@@ -29,11 +29,17 @@ abstract class SshEngineController {
 
   private final String host;
   private final int port;
+  private final EngineCommandVisibility commandVisibility;
   private volatile SshCommandSession session;
   private SshCommandSession.ConnectionAttempt connecting;
   private boolean closed;
 
   SshEngineController(String ip, String port) {
+    this(ip, port, EngineCommandVisibility.VISIBLE);
+  }
+
+  SshEngineController(String ip, String port, EngineCommandVisibility commandVisibility) {
+    this.commandVisibility = commandVisibility;
     this.host = ip == null ? "" : ip.trim();
     this.port = SshTarget.parsePort(port);
   }
@@ -145,10 +151,12 @@ abstract class SshEngineController {
   /** The connection could not be established or the command could not be started. */
   protected abstract void onConnectionFailed(String message);
 
-  static String describeFailure(Exception failure) {
-    if (failure instanceof SshHostKeyMismatchException mismatch
-        && Lizzie.resourceBundle != null
-        && Lizzie.resourceBundle.containsKey("SSHController.hostKeyChanged")) {
+  private String describeFailure(Exception failure) {
+    if (failure instanceof SshHostKeyMismatchException mismatch) {
+      if (Lizzie.resourceBundle == null
+          || !Lizzie.resourceBundle.containsKey("SSHController.hostKeyChanged")) {
+        return mismatch.getMessage();
+      }
       return MessageFormat.format(
           Lizzie.resourceBundle.getString("SSHController.hostKeyChanged"),
           mismatch.hostName(),
@@ -156,6 +164,8 @@ abstract class SshEngineController {
           mismatch.presentedFingerprint(),
           String.valueOf(mismatch.knownHostsFile()));
     }
+    // Transport or server error text can quote the command submitted for execution.
+    if (commandVisibility.isHidden()) return EngineCommandVisibility.HIDDEN_VALUE;
     String message = failure.getLocalizedMessage();
     if (message != null && !message.isBlank()) {
       return message;

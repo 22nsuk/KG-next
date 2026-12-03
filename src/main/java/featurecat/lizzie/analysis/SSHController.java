@@ -9,7 +9,7 @@ public class SSHController extends SshEngineController {
   private final Leelaz owner;
 
   public SSHController(Leelaz owner, String ip, String port) {
-    super(ip, port);
+    super(ip, port, owner.engineCommandVisibility());
     this.owner = owner;
   }
 

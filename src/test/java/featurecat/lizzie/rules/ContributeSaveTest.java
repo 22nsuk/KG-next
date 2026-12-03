@@ -39,18 +39,18 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-/** Real contribution capture/write/completion; only watched-game rendering is substituted. */
+/** Exercises contribution history capture, queued writes and completion on the EDT. */
 class ContributeSaveTest {
   @TempDir Path directory;
   private RulesLayerTestHarness rules;
-  private ProjectionEngine engine;
+  private ContributeEngine engine;
   private ArrayList<ContributeGameInfo> games;
   private Path outputDirectory;
 
   @BeforeEach
   void prepare() throws Exception {
     rules = RulesLayerTestHarness.open();
-    engine = RulesLayerTestHarness.allocate(ProjectionEngine.class);
+    engine = RulesLayerTestHarness.allocate(ContributeEngine.class);
     games = new ArrayList<>();
     set(engine, "contributeGames", games);
     String stamp = directory.getFileName().toString();
@@ -142,7 +142,9 @@ class ContributeSaveTest {
       assertEquals(20, saved.size(), "batch size must not overflow the bounded worker queue");
       for (ContributeGameInfo game : games) {
         String sgf = Files.readString(target(game));
-        assertTrue(sgf.contains("C[" + game.gameId + "]"), sgf);
+        assertTrue(sgf.contains("PB[" + game.blackPlayer + "]"), sgf);
+        assertTrue(sgf.contains(";B[aa]") && sgf.contains(";W[bb]"), sgf);
+        if (game == games.get(0)) assertTrue(sgf.contains("C[" + game.gameId + "]"), sgf);
         assertFalse(sgf.contains("edited after capture"), sgf);
         assertTrue(game.saved);
       }
@@ -422,7 +424,15 @@ class ContributeSaveTest {
   }
 
   private void watch(ContributeGameInfo game) throws Exception {
-    SwingUtilities.invokeAndWait(() -> engine.setGameToBoard(game, 0, true));
+    SwingUtilities.invokeAndWait(() -> {
+      // Install an already watched position; desktop tests exercise rendering and opening files.
+      String sgf = "(;SZ[5]PB[" + game.blackPlayer + "]PW[" + game.whitePlayer + "]RE["
+          + game.gameResult + "]C[" + game.gameId + "];B[aa]" + (game.complete ? ";W[bb]" : "") + ")";
+      BoardHistoryList history = SGFParser.parseSgf(sgf, true);
+      Lizzie.board.setHistory(history);
+      set(engine, "currentWatchGame", game);
+      set(engine, "watchedHistory", history);
+    });
   }
 
   private static ContributeGameInfo game(int index, boolean complete) {
@@ -435,7 +445,12 @@ class ContributeSaveTest {
     game.sizeX = game.sizeY = 5;
     game.rules = new JSONObject();
     game.initMoveList = new ArrayList<>();
-    game.moveList = new ArrayList<>(List.of(new ContributeMoveInfo(), new ContributeMoveInfo()));
+    var black = new ContributeMoveInfo();
+    black.isBlack = true;
+    black.pos = new int[] {0, 0};
+    var white = new ContributeMoveInfo();
+    white.pos = new int[] {1, 1};
+    game.moveList = new ArrayList<>(List.of(black, white));
     return game;
   }
 
@@ -477,18 +492,6 @@ class ContributeSaveTest {
       field.set(target, value);
     } catch (ReflectiveOperationException failure) {
       throw new AssertionError(failure);
-    }
-  }
-
-  private static final class ProjectionEngine extends ContributeEngine {
-    @Override
-    public synchronized void setGameToBoard(ContributeGameInfo game, int index, boolean saveGame) {
-      assertTrue(SwingUtilities.isEventDispatchThread());
-      set(this, "currentWatchGame", game);
-      String sgf = "(;SZ[5]PB[" + game.blackPlayer + "]PW[" + game.whitePlayer + "]RE["
-          + game.gameResult + "]C[" + game.gameId + "];B[aa]"
-          + (game.complete ? ";W[bb]" : "") + ")";
-      Lizzie.board.setHistory(SGFParser.parseSgf(sgf, true));
     }
   }
 }
