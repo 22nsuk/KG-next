@@ -269,6 +269,13 @@ class AnalysisRequestBuilderTest {
             "specific-rules",
             RuleConfig.specific("{\"koRule\":\"SIMPLE\",\"scoringRule\":\"AREA\"}"),
             new JSONObject("{\"koRule\":\"SIMPLE\",\"scoringRule\":\"AREA\"}")),
+        Arguments.of("absent specific rules", RuleConfig.specific(null), "tromp-taylor"),
+        Arguments.of("fallback after empty readback", RuleConfig.currentEngine("="), "tromp-taylor"),
+        Arguments.of("unprefixed object", RuleConfig.currentEngine("{\"scoringRule\":\"AREA\"}"),
+            new JSONObject("{\"scoringRule\":\"AREA\"}")),
+        Arguments.of("configured preset", RuleConfig.specific("japanese"), "japanese"),
+        Arguments.of("autoload preset alias", RuleConfig.autoLoad("jp"), "japanese"),
+        Arguments.of("observed preset", RuleConfig.currentEngine("= japanese"), "japanese"),
         Arguments.of("specific-rules-blank", RuleConfig.specific(""), "tromp-taylor"),
         Arguments.of(
             "current-engine-rules",
@@ -378,61 +385,13 @@ class AnalysisRequestBuilderTest {
     }
   }
 
-  @Test
-  void nullSpecificRulesNpeWhenNotUsingCurrentEngineRules() throws Exception {
-    try (TestEnvironment env = TestEnvironment.open()) {
-      Lizzie.config.analysisUseCurrentRules = false;
-      Lizzie.config.analysisSpecificRules = null;
-
-      assertThrows(
-          NullPointerException.class,
-          () ->
-              AnalysisRequestBuilder.buildRequest(
-                  "null-rules", emptyHistoryRoot(), 1, false, false, false));
-    }
-  }
-
   @ParameterizedTest
-  @ValueSource(strings = {"", "=", "x", "=x"})
-  void currentEngineRulesThatAreTooShortOrNotJsonFailAsToday(String currentRules) throws Exception {
+  @ValueSource(strings = {"x", "=x"})
+  void unknownCurrentRulesAreRejected(String currentRules) throws Exception {
     try (TestEnvironment env = TestEnvironment.open()) {
-      Lizzie.config.analysisUseCurrentRules = true;
-      Lizzie.config.recordCurrentKataGoRules(currentRules, false);
-      Lizzie.config.autoLoadKataRules = false;
-      Lizzie.config.kataRules = "";
-
-      if (currentRules.isEmpty()) {
-        JSONObject request =
-            payload(
-                AnalysisRequestBuilder.buildRequest(
-                    "short-rules", emptyHistoryRoot(), 1, false, false, false));
-        assertEquals("tromp-taylor", request.get("rules"));
-        return;
-      }
-
-      Class<? extends Exception> expected =
-          currentRules.length() < 2 ? StringIndexOutOfBoundsException.class : JSONException.class;
-      assertThrows(
-          expected,
-          () ->
-              AnalysisRequestBuilder.buildRequest(
-                  "short-rules", emptyHistoryRoot(), 1, false, false, false));
-    }
-  }
-
-  @Test
-  void currentEngineRulesWithoutTheEqualsSpacePrefixAreParsedFromTheThirdCharacter()
-      throws Exception {
-    try (TestEnvironment env = TestEnvironment.open()) {
-      Lizzie.config.analysisUseCurrentRules = true;
-      Lizzie.config.recordCurrentKataGoRules("{\"scoringRule\":\"AREA\"}", false);
-
-      assertThrows(
-          JSONException.class,
-          () ->
-              AnalysisRequestBuilder.buildRequest(
-                  "unprefixed", emptyHistoryRoot(), 1, false, false, false),
-          "addRules uses substring(2), so a raw JSON object is not accepted");
+      RuleConfig.currentEngine(currentRules).apply();
+      assertThrows(JSONException.class, () -> AnalysisRequestBuilder.buildRequest(
+          "bad-rules", emptyHistoryRoot(), 1, false, false, false));
     }
   }
 

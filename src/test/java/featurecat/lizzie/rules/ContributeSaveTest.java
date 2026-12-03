@@ -497,7 +497,7 @@ class ContributeSaveTest {
         var fourth = new JSONObject().put("gameId", game.gameId).put("initialStones", new JSONArray())
             .put("moves", new JSONArray(List.of(List.of("B", "A5"), List.of("W", "B4"), List.of("B", "C3"))))
             .put("move", new JSONArray(List.of("W", "D2"))).put("moveInfos", new JSONArray());
-        assertTrue(engine.getJsonGameInfo(fourth, games, new ArrayList<>()));
+        assertTrue(engine.getJsonGameInfo(fourth, games));
       });
     }
     assertEquals(4, game.moveList.size());
@@ -615,7 +615,7 @@ class ContributeSaveTest {
           .put("moves", new JSONArray())
           .put("move", new JSONArray(List.of("B", "A5")))
           .put("moveInfos", new JSONArray());
-      assertTrue(engine.getJsonGameInfo(response, games, new ArrayList<>()));
+      assertTrue(engine.getJsonGameInfo(response, games));
       ContributeGameInfo game = games.get(0);
       assertEquals(ssh, game.sshSource);
       game.complete = true;

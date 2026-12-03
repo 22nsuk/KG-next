@@ -1,10 +1,12 @@
 package featurecat.lizzie.analysis;
 
+import featurecat.lizzie.Config;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardHistoryNode;
 import java.util.ArrayList;
 import java.util.List;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 public class AnalysisRequestBuilder {
@@ -26,7 +28,7 @@ public class AnalysisRequestBuilder {
     request.put("includePVVisits", includePVVisits);
     request.put("includeOwnership", includeOwnership);
     request.put("includeMovesOwnership", includeMovesOwnership);
-    addRules(request);
+    request.put("rules", RequestRules.fromConfig(Lizzie.config, false).value());
     var scoring = SnapshotScoring.at(snapshotAnchor, Lizzie.board.getHistory().getGameInfo().getHandicap());
     var conflict = scoring.afterReplay(snapshotAnchor, analyzeNode).requestConflict(request.get("rules"));
     if (conflict != null) throw new IllegalArgumentException(conflict.detail);
@@ -58,20 +60,29 @@ public class AnalysisRequestBuilder {
     request.put("overrideSettings", new JSONObject().put("reportAnalysisWinratesAs", "SIDETOMOVE"));
   }
 
-  static void addRules(JSONObject request) {
-    JSONObject ruleSettings;
-    String currentRules = Lizzie.config.currentRulesReadback().line();
-    if (!Lizzie.config.analysisUseCurrentRules) {
-      if (!Lizzie.config.analysisSpecificRules.equals("")) {
-        ruleSettings = new JSONObject(Lizzie.config.analysisSpecificRules);
-        request.put("rules", ruleSettings);
-      } else request.put("rules", "tromp-taylor");
-    } else if (!currentRules.equals("")) {
-      ruleSettings = new JSONObject(currentRules.substring(2));
-      request.put("rules", ruleSettings);
-    } else if (Lizzie.config.autoLoadKataRules && !Lizzie.config.kataRules.equals("")) {
-      ruleSettings = new JSONObject(Lizzie.config.kataRules);
-      request.put("rules", ruleSettings);
-    } else request.put("rules", "tromp-taylor");
+  /** Keep a selected rules value paired with the disclosure policy of its source. */
+  record RequestRules(Object value, boolean protectedOutput) {
+    static RequestRules fromConfig(Config config, boolean remoteGtp) {
+      if (config == null) return new RequestRules("tromp-taylor", false);
+      String configured = config.analysisSpecificRules;
+      if (config.analysisUseCurrentRules) {
+        var observed = config.currentRulesReadback();
+        String line = observed.line() == null ? "" : observed.line().trim();
+        if (line.startsWith("=")) line = KataGoRules.stripGtpPrefix(line);
+        if (!line.isEmpty()) return encode(line, observed.protectedOutput(), remoteGtp);
+        configured = config.autoLoadKataRules ? config.kataRules : null;
+      }
+      return encode(configured, false, remoteGtp);
+    }
+
+    private static RequestRules encode(String rules, boolean protectedOutput, boolean remoteGtp) {
+      if (rules == null || rules.isBlank()) return new RequestRules("tromp-taylor", false);
+      rules = rules.trim();
+      if (remoteGtp) return new RequestRules(rules, protectedOutput);
+      if (rules.startsWith("{")) return new RequestRules(new JSONObject(rules), protectedOutput);
+      String preset = KataGoRules.presetName(rules)
+          .orElseThrow(() -> new JSONException("Unrecognized KataGo rules preset"));
+      return new RequestRules(preset, protectedOutput);
+    }
   }
 }

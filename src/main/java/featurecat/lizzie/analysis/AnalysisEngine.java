@@ -2,6 +2,7 @@ package featurecat.lizzie.analysis;
 
 import featurecat.lizzie.Config;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.analysis.AnalysisRequestBuilder.RequestRules;
 import featurecat.lizzie.analysis.remote.EngineTransport;
 import featurecat.lizzie.analysis.remote.RemoteComputeConfig;
 import featurecat.lizzie.analysis.remote.ZhiziGtpTransport;
@@ -2157,12 +2158,6 @@ public class AnalysisEngine {
     return true;
   }
 
-  private record RequestRules(Object value, boolean protectedOutput) {
-    private RequestRules(Object value) {
-      this(value, false);
-    }
-  }
-
   private record RequestPosition(BoardHistoryNode node, BoardData data, BoardHistoryNode anchor,
       RequestRules rules, SnapshotScoring scoring) {}
 
@@ -2771,27 +2766,11 @@ public class AnalysisEngine {
 
   private RequestRules resolveAnalysisRules() {
     Config config = Lizzie.config;
-    if (selectedCurrentEngine != null) return new RequestRules(CURRENT_FOREGROUND_RULES);
-    if (config == null) return new RequestRules("tromp-taylor");
-    if (!config.analysisUseCurrentRules) return configuredRules(config.analysisSpecificRules);
-    if (sharedForegroundEngine != null) return new RequestRules(CURRENT_FOREGROUND_RULES);
-    Config.RulesReadback observed = config.currentRulesReadback();
-    if (observed.line() != null && !observed.line().isEmpty()) {
-      String rules = observed.line().trim();
-      if (rules.startsWith("=")) rules = rules.substring(1).trim();
-      if (!rules.isEmpty()) {
-        return new RequestRules(
-            useRemoteCompute ? rules : new JSONObject(rules), observed.protectedOutput());
-      }
-      if (!useRemoteCompute) return new RequestRules("tromp-taylor");
+    if (selectedCurrentEngine != null
+        || (sharedForegroundEngine != null && config != null && config.analysisUseCurrentRules)) {
+      return new RequestRules(CURRENT_FOREGROUND_RULES, false);
     }
-    return configuredRules(config.autoLoadKataRules ? config.kataRules : null);
-  }
-
-  private RequestRules configuredRules(String rules) {
-    if (useRemoteCompute && rules != null) rules = rules.trim();
-    if (rules == null || rules.isEmpty()) return new RequestRules("tromp-taylor");
-    return new RequestRules(useRemoteCompute ? rules : new JSONObject(rules));
+    return RequestRules.fromConfig(config, useRemoteCompute);
   }
 
   static String currentAnalysisRulesSignature() {

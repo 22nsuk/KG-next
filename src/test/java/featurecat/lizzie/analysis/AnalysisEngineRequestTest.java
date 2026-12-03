@@ -122,9 +122,9 @@ class AnalysisEngineRequestTest {
   }
 
   @ParameterizedTest
-  @CsvSource({"true,true", "false,true", "true,false"})
+  @CsvSource({"true,true,false", "false,true,false", "true,false,false", "true,true,true"})
   void localProcessSharesEchoedRulesAccordingToTheirOriginalReader(
-      boolean protectedForeground, boolean useCurrentRules, @TempDir Path logDirectory) throws Exception {
+      boolean protectedForeground, boolean useCurrentRules, boolean preset, @TempDir Path logDirectory) throws Exception {
     try (TestEnvironment env = TestEnvironment.open()) {
       var history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
       boardWithHistory(history);
@@ -132,7 +132,7 @@ class AnalysisEngineRequestTest {
       source.useJavaSSH = protectedForeground;
       source.installFreshCommandOutputForTest(new ByteArrayOutputStream());
       reusableForegroundEngine(source, true);
-      String observedRules = new JSONObject().put("extension", "UpstreamRuleDetail").toString();
+      String observedRules = preset ? "japanese" : new JSONObject().put("extension", "UpstreamRuleDetail").toString();
       var originalFrame = Lizzie.frame;
       Lizzie.leelaz = source;
       Lizzie.frame = null;
@@ -149,7 +149,7 @@ class AnalysisEngineRequestTest {
       Lizzie.leelaz.useJavaSSH = !protectedForeground;
       Lizzie.config.analysisUseCurrentRules = useCurrentRules;
       Lizzie.config.analysisSpecificRules = new JSONObject().put("extension", "UserRuleDetail").toString();
-      String sentDetail = useCurrentRules ? "UpstreamRuleDetail" : "UserRuleDetail";
+      String sentDetail = preset ? "japanese" : useCurrentRules ? "UpstreamRuleDetail" : "UserRuleDetail";
       boolean share = !protectedForeground || !useCurrentRules;
       LoggingRuntime.current().ifPresent(LoggingRuntime::shutdown);
       var runtime = LoggingRuntime.initialize(new WorkDirectoryResolution(logDirectory, List.of()));
@@ -165,7 +165,11 @@ class AnalysisEngineRequestTest {
         session.process.getOutputStream().write('\n');
         session.process.getOutputStream().flush();
         waitUntil(() -> console.collected.stream().anyMatch(s -> s.contains("Local startup banner")));
-        assertTrue(session.engine.sendRequest(history.getStart()));
+        if (preset) {
+          assertEquals(1, session.engine.startWholeGameRequest(List.of(history.getStart()), 500, false));
+        } else {
+          assertTrue(session.engine.sendRequest(history.getStart()));
+        }
         // Change settings before the child can report either a numbered or an unnumbered error.
         Lizzie.config.analysisUseCurrentRules = !useCurrentRules;
         session.process.getOutputStream().write('\n');
@@ -528,7 +532,8 @@ class AnalysisEngineRequestTest {
         System.err.println("Local startup banner");
         var request = new JSONObject(input.readLine());
         if (input.readLine() == null) return;
-        String detail = request.getJSONObject("rules").getString("extension");
+        String detail = request.get("rules") instanceof JSONObject rules
+            ? rules.getString("extension") : request.getString("rules");
         System.out.println(new JSONObject().put("id", request.getString("id")).put("warning", "warning " + detail));
         System.out.println(new JSONObject().put("error", "error " + detail));
         System.err.println("stderr " + detail);

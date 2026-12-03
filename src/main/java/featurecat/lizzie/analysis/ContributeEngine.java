@@ -77,7 +77,6 @@ public class ContributeEngine {
   }
 
   private ArrayList<ContributeGameInfo> contributeGames;
-  private ArrayList<ContributeUnParseGameInfo> unParseGameInfos;
   public int watchingGameIndex = -1;
   private GameEditSnapshot startupBoard;
   private Timer watchTimer;
@@ -123,7 +122,9 @@ public class ContributeEngine {
       sshSource = game.sshSource;
       completion = SgfSaveCoordinator.reserveContribution(prefix, file, () -> ownsSaveUi(owner),
           path -> {
-            if (this.version.complete() && this.version.matches(game)) game.saved = true;
+            if (this.version.complete() && this.version.matches(game) && !game.hasPendingMoves()) {
+              game.saved = true;
+            }
           }, failure -> logSaveFailure(directory, failure, sshSource));
     }
   }
@@ -299,7 +300,6 @@ public class ContributeEngine {
     }
 
     contributeGames = new ArrayList<ContributeGameInfo>();
-    unParseGameInfos = new ArrayList<ContributeUnParseGameInfo>();
     timeStamp = new SimpleDateFormat("yyyy-MM-dd-HH").format(new Date());
     Lizzie.frame.isContributing = true;
     Lizzie.board.clearWithoutPrimaryEngineForwarding();
@@ -480,7 +480,7 @@ public class ContributeEngine {
       }
       if (!json.has("gameId") || !json.has("initialStones") || !json.has("moves")
           || !json.has("move") || !json.has("moveInfos")) return null;
-      int index = applyGameUpdate(json, contributeGames, unParseGameInfos);
+      int index = applyGameUpdate(json, contributeGames);
       if (index < 0) return null;
       // A live game's moves remain usable even if the terminal evidence window has closed.
       if (timely) launch.diagnostic.ready();
@@ -939,12 +939,8 @@ public class ContributeEngine {
     }
   }
 
-
-  public boolean getJsonGameInfo(
-      JSONObject jsonInfo,
-      ArrayList<ContributeGameInfo> games,
-      ArrayList<ContributeUnParseGameInfo> unParseInfos) {
-    return applyGameUpdate(jsonInfo, games, unParseInfos) >= 0;
+  public boolean getJsonGameInfo(JSONObject jsonInfo, ArrayList<ContributeGameInfo> games) {
+    return applyGameUpdate(jsonInfo, games) >= 0;
   }
 
   private static int gameIndex(List<ContributeGameInfo> games, String id) {
@@ -954,8 +950,7 @@ public class ContributeEngine {
     return -1;
   }
 
-  private int applyGameUpdate(JSONObject jsonInfo, ArrayList<ContributeGameInfo> games,
-      ArrayList<ContributeUnParseGameInfo> unParseInfos) {
+  private int applyGameUpdate(JSONObject jsonInfo, ArrayList<ContributeGameInfo> games) {
     if (jsonInfo == null) return -1;
     try {
       boolean sshSource =
@@ -964,135 +959,73 @@ public class ContributeEngine {
               : useJavaSSH || EngineThreadPolicy.isExternalSshCommand(engineCommand);
       String gameId = jsonInfo.getString("gameId");
       int index = gameIndex(games, gameId);
-      if (index >= 0) {
-        ContributeGameInfo currentGame = games.get(index);
-        // An update received after autosave was disabled belongs to a later, unsaved version.
-        if (!Lizzie.config.contributeAutoSave) flushAutomaticFollowUp(currentGame, index);
-        currentGame.sshSource |= sshSource;
-        var previousSetup = currentGame.initMoveList;
-        if (tryToParseJsonGame(currentGame, false, jsonInfo, unParseInfos, false)) {
-          tryToUseUnParseGameInfos(currentGame, unParseInfos);
-          // A finish on stderr can precede the last move updates on stdout.
-          currentGame.saved = false;
-          if (isWatchedHistory(currentGame)) {
-            if (currentGame.initMoveList != previousSetup) watchedHistory = null;
-            setGameToBoard(currentGame, watchingGameIndex, false);
-            if (Lizzie.config.contributeWatchAlwaysLastMove)
-              if (Lizzie.board.getHistory().getCurrentHistoryNode().next().isPresent()
-                  && !Lizzie.board
-                      .getHistory()
-                      .getCurrentHistoryNode()
-                      .next()
-                      .get()
-                      .next()
-                      .isPresent()) Lizzie.board.nextMove(true);
-          }
-        } else return -1;
-        return index;
+      boolean newGame = index < 0;
+      ContributeGameInfo game = newGame ? readGame(jsonInfo, gameId) : games.get(index);
+      game.sshSource |= sshSource;
+      if (!newGame && !Lizzie.config.contributeAutoSave) flushAutomaticFollowUp(game, index);
+      var previousSetup = game.initMoveList;
+      if (!game.acceptMove(readMoveReport(jsonInfo, game))) return -1;
+      if (newGame) {
+        games.add(game);
+        return games.size() - 1;
       }
-      ContributeGameInfo currentGame = new ContributeGameInfo();
-      currentGame.sshSource = sshSource;
-      if (!tryToParseJsonGame(currentGame, true, jsonInfo, unParseInfos, false)) return -1;
-      games.add(currentGame);
-      return games.size() - 1;
+      if (isWatchedHistory(game)) {
+        if (game.initMoveList != previousSetup) watchedHistory = null;
+        setGameToBoard(game, watchingGameIndex, false);
+        if (Lizzie.config.contributeWatchAlwaysLastMove) {
+          var next = Lizzie.board.getHistory().getCurrentHistoryNode().next();
+          if (next.isPresent() && next.get().next().isEmpty()) Lizzie.board.nextMove(true);
+        }
+      }
+      return index;
     } catch (Exception e) {
       return -1;
     }
   }
 
-  private void tryToUseUnParseGameInfos(
-      ContributeGameInfo currentGame, ArrayList<ContributeUnParseGameInfo> unParseInfos) {
-    ContributeUnParseGameInfo unUsedParseInfo = null;
-    if (!unParseInfos.isEmpty()) {
-      for (ContributeUnParseGameInfo unParseInfo : unParseInfos) {
-        if (unParseInfo.gameId.equals(currentGame.gameId)
-            && !unParseInfo.used
-            && !unParseInfo.skip) {
-          unUsedParseInfo = unParseInfo;
-          break;
-        }
-      }
-    }
-    if (unUsedParseInfo == null) return;
-    if (tryToParseJsonGame(currentGame, false, unUsedParseInfo.gameInfo, unParseInfos, true)) {
-      unUsedParseInfo.used = true;
-      unParseInfos.remove(unUsedParseInfo);
-      for (ContributeUnParseGameInfo info : unParseInfos) {
-        if (info.gameId.equals(currentGame.gameId)) info.skip = false;
-      }
-    } else {
-      unUsedParseInfo.skip = true;
-      tryToUseUnParseGameInfos(currentGame, unParseInfos);
-    }
+  private ContributeGameInfo readGame(JSONObject json, String id) {
+    var game = new ContributeGameInfo();
+    game.gameId = id;
+    game.blackPlayer = getModelName(json.getString("blackPlayer"));
+    game.whitePlayer = getModelName(json.getString("whitePlayer"));
+    game.sizeX = json.getInt("boardXSize");
+    game.sizeY = json.getInt("boardYSize");
+    game.rules = json.getJSONObject("rules");
+    game.komi = game.rules.getDouble("komi");
+    game.isRatingGame = !game.blackPlayer.equals(game.whitePlayer);
+    return game;
   }
 
-  private boolean tryToParseJsonGame(
-      ContributeGameInfo currentGame,
-      boolean newGame,
-      JSONObject jsonInfo,
-      ArrayList<ContributeUnParseGameInfo> unParseInfos,
-      boolean fromUnParsedInfo) {
-    boolean success = true;
-    // 从jsonInfo中解析已有的一局,更新currentGame,如果isWatching,更新到界面上
-    if (newGame) {
-      currentGame.gameId = jsonInfo.getString("gameId");
-      currentGame.blackPlayer = getModelName(jsonInfo.getString("blackPlayer"));
-      currentGame.whitePlayer = getModelName(jsonInfo.getString("whitePlayer"));
-      currentGame.sizeX = jsonInfo.getInt("boardXSize");
-      currentGame.sizeY = jsonInfo.getInt("boardYSize");
-      currentGame.rules = jsonInfo.getJSONObject("rules");
-      currentGame.komi = currentGame.rules.getDouble("komi");
-      currentGame.isRatingGame = !currentGame.blackPlayer.equals(currentGame.whitePlayer);
+  private static ContributeGameInfo.MoveReport readMoveReport(
+      JSONObject json, ContributeGameInfo game) {
+    var move = readPosition(json.getJSONArray("move"), game.sizeY);
+    move.candidates =
+        Utils.getBestMovesFromJsonArray(json.getJSONArray("moveInfos"), false, move.isBlack);
+    if (json.has("ownership")) {
+      move.ownershipArray = Utils.getOwnershipArrayFromJsonArray(
+          json.getJSONArray("ownership"), move.isBlack,
+          failure -> logFailure(game.sshSource, "Invalid contribution ownership", failure));
+      move.hasOwnership = move.ownershipArray != null;
     }
-    JSONArray historyMoves = jsonInfo.getJSONArray("moves");
-    var historyMoveList = readPositions(historyMoves, currentGame.sizeY);
-    if (newGame) {
-      currentGame.moveList = historyMoveList;
-    }
-    if (newGame || (compareMoveList(historyMoveList, currentGame.moveList))) {
-      // 成功,获取最后一手和bestmoves
-      ContributeMoveInfo move = new ContributeMoveInfo();
-      List<Object> lastMove = jsonInfo.getJSONArray("move").toList();
-      move.isBlack = lastMove.get(0).toString().equals("B");
-      move.pos = Board.convertNameToCoordinates(lastMove.get(1).toString(), currentGame.sizeY);
-      move.isPass = move.pos[0] < 0;
-      JSONArray moveInfos = jsonInfo.getJSONArray("moveInfos");
-      move.candidates = Utils.getBestMovesFromJsonArray(moveInfos, false, move.isBlack);
-      if (jsonInfo.has("ownership")) {
-        JSONArray ownershipInfos = jsonInfo.getJSONArray("ownership");
-        ArrayList<Double> ownershipArray =
-            Utils.getOwnershipArrayFromJsonArray(
-                ownershipInfos, move.isBlack, failure ->
-                    logFailure(currentGame.sshSource, "Invalid contribution ownership", failure));
-        if (ownershipArray != null) {
-          move.hasOwnership = true;
-          move.ownershipArray = ownershipArray;
-        } else move.hasOwnership = false;
-      }
-      var setup = readPositions(jsonInfo.getJSONArray("initialStones"), currentGame.sizeY);
-      if (!compareMoveList(setup, currentGame.initMoveList)) currentGame.initMoveList = setup;
-      currentGame.moveList.add(move);
-    } else if (!fromUnParsedInfo) {
-      ContributeUnParseGameInfo unParseInfo = new ContributeUnParseGameInfo();
-      unParseInfo.gameId = jsonInfo.getString("gameId");
-      unParseInfo.gameInfo = jsonInfo;
-      unParseInfos.add(unParseInfo);
-      success = false;
-    }
-    return success;
+    return new ContributeGameInfo.MoveReport(
+        readPositions(json.getJSONArray("moves"), game.sizeY),
+        readPositions(json.getJSONArray("initialStones"), game.sizeY), move);
   }
 
   private static ArrayList<ContributeMoveInfo> readPositions(JSONArray positions, int height) {
     var moves = new ArrayList<ContributeMoveInfo>(positions.length());
     for (int i = 0; i < positions.length(); i++) {
-      JSONArray entry = positions.getJSONArray(i);
-      var move = new ContributeMoveInfo();
-      move.isBlack = "B".equals(entry.getString(0));
-      move.pos = Board.convertNameToCoordinates(entry.getString(1), height);
-      move.isPass = move.pos[0] < 0;
-      moves.add(move);
+      moves.add(readPosition(positions.getJSONArray(i), height));
     }
     return moves;
+  }
+
+  private static ContributeMoveInfo readPosition(JSONArray entry, int height) {
+    var move = new ContributeMoveInfo();
+    move.isBlack = "B".equals(entry.getString(0));
+    move.pos = Board.convertNameToCoordinates(entry.getString(1), height);
+    move.isPass = move.pos[0] < 0;
+    return move;
   }
 
   private String getModelName(String string) {
@@ -1105,25 +1038,6 @@ public class ContributeEngine {
       e.printStackTrace();
     }
     return reulst;
-  }
-
-  private boolean compareMoveList(
-      ArrayList<ContributeMoveInfo> list1, ArrayList<ContributeMoveInfo> list2) {
-    if (list1 == null && list2 == null) return true;
-    if (list1 == null && list2 != null && list2.isEmpty()) return true;
-    if (list1 != null && list1.isEmpty() && list2 == null) return true;
-    if (list1 != null && list1.isEmpty() && list2 != null && list2.isEmpty()) return true;
-    if (list1 == null && list2 != null || list1 != null && list2 == null) return false;
-    if (list1.size() != list2.size()) return false;
-    for (int i = 0; i < list1.size(); i++) {
-      ContributeMoveInfo move1 = list1.get(i);
-      ContributeMoveInfo move2 = list2.get(i);
-      if (move1.isBlack != move2.isBlack
-          || move1.isPass != move2.isPass
-          || move1.pos[0] != move2.pos[0]
-          || move1.pos[1] != move2.pos[1]) return false;
-    }
-    return true;
   }
 
   public synchronized void setGameToBoard(ContributeGameInfo game, int index, boolean saveGame) {

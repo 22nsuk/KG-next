@@ -32,6 +32,11 @@ public class ContributeStartupDesktopTest {
   private static final String INVALID_RULE = "OpaqueRule6H";
 
   @Test
+  void completedGameAutosavesEveryMoveAfterOutOfOrderReports() throws Exception {
+    probe("reordered-moves");
+  }
+
+  @Test
   void startingStonesSurviveWatchedAndDetachedSaves() throws Exception {
     probe("starting-stones");
   }
@@ -198,6 +203,8 @@ public class ContributeStartupDesktopTest {
         verifyUnwatchedCandidates(work);
       } else if (args[0].equals("save-after-open")) {
         verifySaveAfterOpen(work);
+      } else if (args[0].equals("reordered-moves")) {
+        verifyReorderedMoves(work);
       } else if (args[0].equals("starting-stones")) {
         verifyStartingStones(work);
       } else if (args[0].equals("result-rejection")) {
@@ -1072,6 +1079,44 @@ public class ContributeStartupDesktopTest {
     await(() -> {
       synchronized (engine) { return engine.watchingGameIndex == 1; }
     });
+  }
+
+  private static void verifyReorderedMoves(Path work) throws Exception {
+    Path run = Files.createTempDirectory(work, "reordered-");
+    Files.writeString(run.resolve("played.sgf"), "(;RE[W+R])");
+    Files.writeString(run.resolve("waiting.sgf"), "(;RE[B+R])");
+    var game = gameOutput();
+    var moves = List.of(List.of("B", "A19"), List.of("W", "B19"), List.of("B", "C19"),
+        List.of("W", "D19"), List.of("B", "E19"));
+    var lines = new java.util.ArrayList<String>();
+    for (int turn : List.of(1, 5, 4, 2, 3)) {
+      game.put("moves", moves.subList(0, turn - 1)).put("move", moves.get(turn - 1));
+      lines.add(game.put("gameId", "played").toString());
+      if (turn == 1 || turn == 4) lines.add(game.put("gameId", "waiting").toString());
+      if (turn == 4) {
+        lines.add("Finished game 1 (rating), uploaded sgf played.sgf");
+        lines.add("Finished game 2 (rating), uploaded sgf waiting.sgf");
+      }
+    }
+    lines.add("All cleaned up, quitting");
+    SwingUtilities.invokeAndWait(() -> Lizzie.config.contributeAutoSave = true);
+    startResultRead(replayCommand(run, false, lines));
+    var engine = Lizzie.frame.contributeEngine;
+    await(() -> !Lizzie.frame.isContributing);
+    SgfSaveTestSupport.awaitPending();
+    assertTrue(games(engine).get(0).saved);
+    assertFalse(games(engine).get(1).saved, "a partial write cannot confirm the other game's missing moves");
+    Path target = work.resolve("ContributeGames").resolve((String) field(engine, "timeStamp"))
+        .resolve("1_played_game_VS_game(W+R).sgf");
+    var history = SGFParser.parseSgf(Files.readString(target), true);
+    var node = history.getStart();
+    for (int i = 0; i < moves.size(); i++) {
+      node = node.next().orElseThrow();
+      assertEquals(i % 2 == 0, node.getData().lastMoveColor.isBlack());
+      assertArrayEquals(new int[] {i, 0}, node.getData().lastMove.orElseThrow());
+    }
+    assertTrue(node.next().isEmpty());
+    assertEquals("W+R", history.getGameInfo().getResult());
   }
 
   private static void verifyStartingStones(Path work) throws Exception {

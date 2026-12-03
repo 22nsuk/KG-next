@@ -113,8 +113,13 @@ public final class KataGoRules {
         return Optional.empty();
       }
     }
-    String name = normalizePresetName(trimmed);
-    return Optional.ofNullable(PRESETS.get(ALIASES.getOrDefault(name, name)));
+    return presetName(trimmed).map(PRESETS::get);
+  }
+
+  static Optional<String> presetName(String raw) {
+    String name = normalizePresetName(raw);
+    String canonical = ALIASES.getOrDefault(name, name);
+    return PRESETS.containsKey(canonical) ? Optional.of(canonical) : Optional.empty();
   }
 
   public static KataGoRules fromJson(JSONObject json) {
@@ -293,7 +298,7 @@ public final class KataGoRules {
     return semanticallyEquals(preset);
   }
 
-  private static String stripGtpPrefix(String raw) {
+  static String stripGtpPrefix(String raw) {
     if (raw.isEmpty() || (raw.charAt(0) != '=' && raw.charAt(0) != '?')) {
       return raw;
     }
