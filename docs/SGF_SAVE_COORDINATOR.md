@@ -42,10 +42,13 @@ replaying, navigating or pruning the live tree. Other export modes retain every
 variation. Snapshot export modes are explicit values and never change the shared
 raw/comment flags.
 
-A single worker writes ready requests in submission order, with capacity for 17
-outstanding requests including the active write. Each request includes event-thread
-preparation, worker I/O and event-thread publication. The next request cannot prepare its metadata until
-the previous publication finishes. Rejection and write failure complete the
+A single worker serializes disk operations and their event-thread publication.
+The queue has 17 admission slots. Each ordinary request occupies one slot, and
+the stream of frozen contribution records occupies one while any of its records
+are outstanding. Independent ready requests can pass a blocked write. Writes
+whose target paths may overlap retain their submission order. Each manual save
+updates the current file and recent directory only if a later successful save
+has not already updated that field. Rejection and write failure complete the
 request exceptionally and do not stop subsequent requests.
 
 SGF replacement flushes a temporary UTF-8 file in the destination directory,
@@ -199,8 +202,9 @@ on stdout or stderr start one result lookup per game. With automatic saving enab
 or detached record immediately. Move updates delivered later on the other pipe
 request a follow-up save. While a write is pending, one follow-up keeps the latest
 game, its history and its result lookup. The EDT captures that record when the
-preceding write finishes, or when stopping releases the watched board for editing. Captured contribution writes enter the
-shared queue one at a time, including when several games finish together. A completed contribution game is
+preceding write finishes, or when stopping releases the watched board for editing. Each captured contribution immediately registers its target and completion with the
+shared queue, including every game in Save All. The writer yields between records
+to ready independent saves. A completed contribution game is
 marked saved only if the written version still matches it. Contribution result
 lookups read at most the first 8 MiB of the SGF. Local and external SSH lookups have
 separate bounded worker pools so stalled shared mounts leave local capacity available.
@@ -214,9 +218,9 @@ pending contribution filename keeps its place after the contribution write.
 When the lookup completes, the watched board also receives the result for ordinary
 SGF saves if the same game history is displayed and its result has not been edited.
 The filename stays a single component beneath the session's save directory.
-Explicit contribution captures wait behind an earlier pending capture instead of
-comparing rendered SGF strings on the event thread. This may write identical
-captures twice; it preserves changes to comments, analysis and export settings
+Explicit contribution captures for the same output retain their request order.
+The event thread can submit identical captures twice, preserving changes to
+comments, analysis and export settings
 which the contribution move-list version alone cannot identify. The existing
 in-flight automatic-save gate still combines duplicate automatic requests.
 

@@ -67,6 +67,12 @@ public final class SgfSaveCoordinator {
           SwingUtilities::invokeLater,
           AtomicSgfFileWriter::write);
 
+  // EDT-owned. Independent files can commit out of order; each UI field follows its latest
+  // successful save that still belongs to the displayed game.
+  private static long manualSaveSequence;
+  private static long publishedFileSequence;
+  private static long publishedFolderSequence;
+
   private SgfSaveCoordinator() {}
 
   static <T> CompletableFuture<T> submitSave(
@@ -102,8 +108,8 @@ public final class SgfSaveCoordinator {
       Path target, SgfSaveQueue.IOOperation<String> snapshot, BooleanSupplier stillCurrent,
       Consumer<Path> success, Consumer<Throwable> failure) {
     Path destination = target.toAbsolutePath().normalize();
-    return SAVES.submit(
-        destination, null, () -> writeCaptured(destination, snapshot.run()),
+    return SAVES.submitFile(
+        destination, () -> writeCaptured(destination, snapshot.run()),
         stillCurrent, success, failure);
   }
 
@@ -115,7 +121,7 @@ public final class SgfSaveCoordinator {
     // Every possible filename retains this part of the prefix, even after UTF-8 shortening.
     String prefix = safeFileName(namePrefix + "(");
     Path targetPrefix = directory.toAbsolutePath().normalize().resolve(shortenContributionStem(prefix));
-    return SAVES.submit(targetPrefix, result, () -> {
+    return SAVES.submitContribution(targetPrefix, result, () -> {
       String resolved = result.join(); // The queue dispatches only after this result settles.
       String stem = prefix + safeFileName(resolved + ")");
       // Preserve normal filenames; four bytes per code point still leave room for ".sgf".
@@ -258,14 +264,21 @@ public final class SgfSaveCoordinator {
     try {
       SGFParser.SaveSnapshot snapshot =
           SGFParser.captureSnapshot(board, mode.raw, mode.comments, mode.branch);
+      long sequence = ++manualSaveSequence;
       SAVES.submit(
           target.toPath(),
           snapshot::serialize,
           () ->
               Lizzie.board == board && board.getHistory() == history && history.getStart() == root,
           () -> {
-            if (mode.updateCurrentFile) LizzieFrame.curFile = target;
-            if (target.getParent() != null) filesystem.put("last-folder", target.getParent());
+            if (mode.updateCurrentFile && sequence > publishedFileSequence) {
+              LizzieFrame.curFile = target;
+              publishedFileSequence = sequence;
+            }
+            if (target.getParent() != null && sequence > publishedFolderSequence) {
+              filesystem.put("last-folder", target.getParent());
+              publishedFolderSequence = sequence;
+            }
           },
           failure -> showFailure());
     } catch (IOException | RuntimeException failure) {

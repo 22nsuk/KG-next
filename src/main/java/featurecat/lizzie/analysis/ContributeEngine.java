@@ -85,7 +85,6 @@ public class ContributeEngine {
   private BoardHistoryList watchedHistory;
   private Map<ContributeGameInfo, PendingGameSave> pendingGameSaves;
   private CompletableFuture<Void> allGamesSave;
-  private CompletableFuture<Path> lastGameWrite;
 
   private record GameSaveVersion(
       boolean complete, CompletableFuture<String> result,
@@ -1310,17 +1309,10 @@ public class ContributeEngine {
 
   private CompletableFuture<Path> submitCapturedGame(CapturedGameSave save, LizzieFrame owner) {
     if (pendingGameSaves == null) pendingGameSaves = new IdentityHashMap<>();
-    // A burst of finished games can exceed the shared writer's queue. Submit the next
-    // frozen capture on completion, including after an earlier game's write failed.
-    CompletableFuture<Path> completion = lastGameWrite == null
-        ? writeCapturedGame(save, owner)
-        : lastGameWrite.handle((ignored, failure) -> null)
-            .thenCompose(ignored -> writeCapturedGame(save, owner));
-    lastGameWrite = completion;
+    CompletableFuture<Path> completion = writeCapturedGame(save, owner);
     PendingGameSave pending = new PendingGameSave(save.version());
     pendingGameSaves.put(save.game(), pending);
     completion.whenComplete((ignored, failure) -> {
-      if (lastGameWrite == completion) lastGameWrite = null;
       if (!pendingGameSaves.remove(save.game(), pending)) return;
       if (pending.followUp != null) {
         // Only the latest automatic update gets a snapshot. Its game and result outlive the session.

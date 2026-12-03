@@ -171,10 +171,7 @@ class ContributeSaveTest {
       throws Exception {
     var game = game(0, true);
     games.add(game);
-    var lookup = new CompletableFuture<String>();
-    Field pendingResult = ContributeGameInfo.class.getDeclaredField("pendingResult");
-    pendingResult.setAccessible(true);
-    pendingResult.set(game, lookup);
+    var lookup = holdResult(game);
     Path unrelated = outputDirectory.resolve("local.sgf");
     String edited = "(;SZ[5]C[later explicit save])";
     CompletableFuture<Void> shutdown;
@@ -185,11 +182,11 @@ class ContributeSaveTest {
       });
       shutdown = SgfSaveCoordinator.pendingSaves();
       assertFalse(shutdown.isDone());
+      // A same-file overwrite must wait, but it cannot block later writes to other files.
+      SgfSaveCoordinator.saveCaptured(target(game), edited, () -> true, path -> {}, error -> {});
       var local = SgfSaveCoordinator.saveCaptured(unrelated, edited,
           () -> true, path -> {}, error -> {});
       assertEquals(edited, Files.readString(local.get(3, TimeUnit.SECONDS)));
-      // The later explicit overwrite targets the filename this lookup will resolve to.
-      SgfSaveCoordinator.saveCaptured(target(game), edited, () -> true, path -> {}, error -> {});
       assertFalse(shutdown.isDone());
       assertFalse(Files.exists(target(game)));
     } finally {
@@ -199,6 +196,75 @@ class ContributeSaveTest {
     SgfSaveTestSupport.awaitPending();
     assertTrue(game.saved);
     assertEquals(edited, Files.readString(target(game)));
+  }
+
+  @Test
+  void laterEditSurvivesAnUnresolvedFirstGameInSaveAll() throws Exception {
+    var first = game(0, true);
+    var second = game(1, true);
+    games.add(first);
+    games.add(second);
+    var lookup = holdResult(first);
+    String edited = "(;SZ[5]C[edited after Save All])";
+    CompletableFuture<Void> batch;
+    try {
+      SwingUtilities.invokeAndWait(engine::saveAllGames);
+      batch = batchCompletion();
+      var manual = SgfSaveCoordinator.saveCaptured(target(second), edited,
+          () -> true, path -> {}, error -> {});
+      assertEquals(edited, Files.readString(manual.get(3, TimeUnit.SECONDS)));
+      assertFalse(batch.isDone());
+    } finally {
+      lookup.complete(first.gameResult);
+    }
+    batch.get(5, TimeUnit.SECONDS);
+    assertEquals(first.gameResult, SGFParser.parseResult(Files.readString(target(first))));
+    assertEquals(edited, Files.readString(target(second)));
+  }
+
+  @Test
+  void lateInteractiveCompletionKeepsTheNewerCurrentFileAndFolder() throws Exception {
+    var game = game(0, true);
+    games.add(game);
+    watch(game);
+    var lookup = holdResult(game);
+    Path first = target(game);
+    Path second = directory.resolve("current.sgf");
+    var previousFile = LizzieFrame.curFile;
+    var filesystem = new JSONObject();
+    Lizzie.config.persisted = new JSONObject().put("filesystem", filesystem);
+    Lizzie.config.showReplaceFileHint = false;
+    try {
+      SwingUtilities.invokeAndWait(() -> {
+        saveOne(game);
+        LizzieFrame.curFile = first.toFile();
+        Lizzie.frame.saveOriFile();
+        LizzieFrame.curFile = second.toFile();
+        Lizzie.frame.saveOriFile();
+      });
+      // This ready write completes after the independent interactive save's UI publication.
+      SgfSaveCoordinator.saveCaptured(directory.resolve("next.sgf"), "(;)", () -> true,
+          path -> {}, error -> {}).get(3, TimeUnit.SECONDS);
+      assertTrue(Files.isRegularFile(second));
+      assertFalse(Files.exists(first));
+      lookup.complete(game.gameResult);
+      SgfSaveTestSupport.awaitPending();
+      assertTrue(Files.isRegularFile(first));
+      assertEquals(second.toFile(), LizzieFrame.curFile);
+      assertEquals(directory.toString(), filesystem.getString("last-folder"));
+    } finally {
+      lookup.complete(game.gameResult);
+      SgfSaveTestSupport.awaitPending();
+      LizzieFrame.curFile = previousFile;
+    }
+  }
+
+  private static CompletableFuture<String> holdResult(ContributeGameInfo game) throws Exception {
+    var lookup = new CompletableFuture<String>();
+    Field pendingResult = ContributeGameInfo.class.getDeclaredField("pendingResult");
+    pendingResult.setAccessible(true);
+    pendingResult.set(game, lookup);
+    return lookup;
   }
 
   @Test
@@ -221,7 +287,13 @@ class ContributeSaveTest {
       assertFalse(SgfSaveCoordinator.pendingSaves().isDone());
       assertFalse(Files.exists(outputDirectory), "directory creation belongs to the save worker");
       assertTrue(games.stream().noneMatch(game -> game.saved));
+      // Even a batch larger than the queue must leave capacity and disk time for other saves.
+      var batchStillWriting = new CompletableFuture<Boolean>();
+      var independent = SgfSaveCoordinator.saveCaptured(directory.resolve("other.sgf"), "(;)",
+          () -> true, path -> batchStillWriting.complete(!batch.isDone()), error -> {});
       blocked.release();
+      assertEquals("(;)", Files.readString(independent.get(5, TimeUnit.SECONDS)));
+      assertTrue(batchStillWriting.get(5, TimeUnit.SECONDS));
       batch.get(10, TimeUnit.SECONDS);
     }
 
