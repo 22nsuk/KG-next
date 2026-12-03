@@ -41,7 +41,7 @@ final class SgfSaveQueue {
   private long acceptedRevision;
 
   private record Request<T>(
-      Path target,
+      String targetName,
       CompletableFuture<String> contributionResult,
       Preparation<T> preparation,
       BooleanSupplier stillCurrent,
@@ -54,14 +54,16 @@ final class SgfSaveQueue {
     }
 
     boolean overlaps(Request<?> other) {
-      if (target == null || other.target == null) return false;
-      if (!isContribution() && !other.isContribution()) return target.equals(other.target);
-      if (!Objects.equals(target.getParent(), other.target.getParent())) return false;
+      // Directory paths may alias each other. Comparing names keeps filesystem I/O off the EDT.
+      return targetName != null && other.targetName != null
+          && (reserves(other.targetName) || other.reserves(targetName));
+    }
+
+    private boolean reserves(String name) {
       // A contribution reserves a filename prefix until the result supplies its suffix.
-      String left = target.getFileName().toString();
-      String right = other.target.getFileName().toString();
-      return (isContribution() && right.regionMatches(true, 0, left, 0, left.length()))
-          || (other.isContribution() && left.regionMatches(true, 0, right, 0, right.length()));
+      return isContribution()
+          ? name.regionMatches(true, 0, targetName, 0, targetName.length())
+          : name.equalsIgnoreCase(targetName);
     }
   }
 
@@ -107,13 +109,14 @@ final class SgfSaveQueue {
   <T> CompletableFuture<T> submitFile(
       Path target, IOOperation<T> operation, BooleanSupplier stillCurrent,
       Consumer<T> success, Consumer<Throwable> failure) {
-    return admit(target, null, () -> operation, stillCurrent, success, failure);
+    return admit(Objects.toString(target.getFileName(), null), null, () -> operation,
+        stillCurrent, success, failure);
   }
 
   <T> CompletableFuture<T> submitContribution(
-      Path targetPrefix, CompletableFuture<String> result, IOOperation<T> operation,
+      String namePrefix, CompletableFuture<String> result, IOOperation<T> operation,
       BooleanSupplier stillCurrent, Consumer<T> success, Consumer<Throwable> failure) {
-    return admit(targetPrefix, result, () -> operation, stillCurrent, success, failure);
+    return admit(namePrefix, result, () -> operation, stillCurrent, success, failure);
   }
 
   /** Owner-thread submissions for replaceable work; disk saves continue to use submit. */
@@ -141,14 +144,14 @@ final class SgfSaveQueue {
   }
 
   private synchronized <T> CompletableFuture<T> admit(
-      Path target,
+      String targetName,
       CompletableFuture<String> contributionResult,
       Preparation<T> preparation,
       BooleanSupplier stillCurrent,
       Consumer<T> success,
       Consumer<Throwable> failure) {
     Request<T> request =
-        new Request<>(target, contributionResult, preparation, stillCurrent, success, failure,
+        new Request<>(targetName, contributionResult, preparation, stillCurrent, success, failure,
             new CompletableFuture<>());
     inFlight.add(request.completion());
     // A contribution batch can exceed the queue capacity. Its frozen records share one slot,

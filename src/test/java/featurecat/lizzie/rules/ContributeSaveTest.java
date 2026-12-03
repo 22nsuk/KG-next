@@ -16,6 +16,7 @@ import featurecat.lizzie.logging.DiagnosticBundleRequest;
 import featurecat.lizzie.logging.LoggingLimits;
 import featurecat.lizzie.logging.LoggingRuntime;
 import featurecat.lizzie.logging.WorkDirectoryResolution;
+import featurecat.lizzie.util.OsPlatform;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.file.FileSystemException;
@@ -223,12 +224,21 @@ class ContributeSaveTest {
   }
 
   @Test
-  void lateInteractiveCompletionKeepsTheNewerCurrentFileAndFolder() throws Exception {
+  void saveThroughDirectoryAliasPreservesManualEditAndNewerFileSelection() throws Exception {
     var game = game(0, true);
     games.add(game);
     watch(game);
     var lookup = holdResult(game);
     Path first = target(game);
+    Files.createDirectories(outputDirectory);
+    Path alias = directory.resolve("linked-games");
+    if (OsPlatform.isWindows()) {
+      Process junction = new ProcessBuilder("cmd.exe", "/d", "/c", "mklink", "/J",
+          alias.toString(), outputDirectory.toString()).start();
+      assertEquals(0, junction.waitFor());
+    } else {
+      Files.createSymbolicLink(alias, outputDirectory);
+    }
     Path second = directory.resolve("current.sgf");
     var previousFile = LizzieFrame.curFile;
     var filesystem = new JSONObject();
@@ -237,7 +247,8 @@ class ContributeSaveTest {
     try {
       SwingUtilities.invokeAndWait(() -> {
         saveOne(game);
-        LizzieFrame.curFile = first.toFile();
+        Lizzie.board.getHistory().getStart().getData().comment = "later manual edit";
+        LizzieFrame.curFile = alias.resolve(first.getFileName()).toFile();
         Lizzie.frame.saveOriFile();
         LizzieFrame.curFile = second.toFile();
         Lizzie.frame.saveOriFile();
@@ -249,13 +260,14 @@ class ContributeSaveTest {
       assertFalse(Files.exists(first));
       lookup.complete(game.gameResult);
       SgfSaveTestSupport.awaitPending();
-      assertTrue(Files.isRegularFile(first));
+      assertTrue(Files.readString(first).contains("C[later manual edit]"));
       assertEquals(second.toFile(), LizzieFrame.curFile);
       assertEquals(directory.toString(), filesystem.getString("last-folder"));
     } finally {
       lookup.complete(game.gameResult);
       SgfSaveTestSupport.awaitPending();
       LizzieFrame.curFile = previousFile;
+      Files.delete(alias);
     }
   }
 

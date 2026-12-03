@@ -38,13 +38,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
 import org.json.JSONArray;
@@ -61,13 +62,13 @@ public class ContributeEngine {
       java.util.regex.Pattern.compile(
           "\\bFinished game \\d+ .*?\\bsgf (.+?\\.sgf)(?= and training data | since it's an empty game|$)");
 
-  // A native open on a stalled shared mount can outlive cancellation. Reserve local capacity
-  // across launches and bound the outstanding work for each source independently.
+  // A native open on a stalled shared mount can outlive cancellation. Reserve local workers
+  // across launches. Each finished game's lookup can wait in its source queue until its deadline.
   private static final ThreadPoolExecutor SHARED_RESULT_READS = resultWorkers("shared");
   private static final ThreadPoolExecutor LOCAL_RESULT_READS = resultWorkers("local");
 
   private static ThreadPoolExecutor resultWorkers(String source) {
-    return new ThreadPoolExecutor(2, 2, 30, TimeUnit.SECONDS, new ArrayBlockingQueue<>(64), task -> {
+    return new ThreadPoolExecutor(2, 2, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), task -> {
       Thread worker = new Thread(task, "contribution-result-" + source);
       worker.setDaemon(true);
       return worker;
@@ -204,31 +205,27 @@ public class ContributeEngine {
       if (ssh != null) return CompletableFuture.completedFuture("");
       var result = new CompletableFuture<String>();
       var workers = diagnostic.isSsh() ? SHARED_RESULT_READS : LOCAL_RESULT_READS;
-      try {
-        var read = workers.submit(() -> {
-          try {
-            Path root = workingDirectory == null ? Path.of("") : workingDirectory.toPath();
-            String sgf = diagnostic.isSsh() ? ContributionResultFile.readSharedPrefix(root, reportedPath)
-                : ContributionResultFile.readLocalPrefix(root, reportedPath);
-            result.complete(SGFParser.parseResult(sgf));
-          } catch (NoSuchFileException absent) {
-            result.complete("");
-          } catch (IOException | RuntimeException failure) {
-            result.completeExceptionally(failure);
-          }
-        });
-        return result.orTimeout(10, TimeUnit.SECONDS).exceptionally(failure -> {
-          if (failure instanceof java.util.concurrent.TimeoutException) {
-            read.cancel(true);
-            workers.purge();
-          }
-          logFailure(diagnostic.isSsh(), "Could not read contribution result", failure);
-          return "";
-        });
-      } catch (RejectedExecutionException busy) {
-        logFailure(diagnostic.isSsh(), "Contribution result lookup queue is full", busy);
-        return CompletableFuture.completedFuture("");
-      }
+      var read = new FutureTask<>(() -> {
+        try {
+          Path root = workingDirectory == null ? Path.of("") : workingDirectory.toPath();
+          String sgf = diagnostic.isSsh() ? ContributionResultFile.readSharedPrefix(root, reportedPath)
+              : ContributionResultFile.readLocalPrefix(root, reportedPath);
+          result.complete(SGFParser.parseResult(sgf));
+        } catch (NoSuchFileException absent) {
+          result.complete("");
+        } catch (IOException | RuntimeException failure) {
+          result.completeExceptionally(failure);
+        }
+      }, null);
+      workers.execute(read);
+      return result.orTimeout(10, TimeUnit.SECONDS).exceptionally(failure -> {
+        if (failure instanceof TimeoutException) {
+          read.cancel(true);
+          workers.remove(read);
+        }
+        logFailure(diagnostic.isSsh(), "Could not read contribution result", failure);
+        return "";
+      });
     }
 
     boolean permanent() {

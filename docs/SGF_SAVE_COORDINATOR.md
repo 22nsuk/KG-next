@@ -46,7 +46,9 @@ A single worker serializes disk operations and their event-thread publication.
 The queue has 17 admission slots. Each ordinary request occupies one slot, and
 the stream of frozen contribution records occupies one while any of its records
 are outstanding. Independent ready requests can pass a blocked write. Writes
-whose target paths may overlap retain their submission order. Each manual save
+with potentially matching filenames retain their submission order even across
+different directory paths, which may be aliases. Queue admission compares names
+without querying the filesystem on the event thread. Each manual save
 updates the current file and recent directory only if a later successful save
 has not already updated that field. Rejection and write failure complete the
 request exceptionally and do not stop subsequent requests.
@@ -206,10 +208,11 @@ preceding write finishes, or when stopping releases the watched board for editin
 shared queue, including every game in Save All. The writer yields between records
 to ready independent saves. A completed contribution game is
 marked saved only if the written version still matches it. Contribution result
-lookups read at most the first 8 MiB of the SGF. Local and external SSH lookups have
-separate bounded worker pools so stalled shared mounts leave local capacity available.
-If the root node has no complete `RE` in that prefix, or the lookup exceeds ten seconds,
-the result stays empty. Each completed game retains its pending lookup across
+lookups read at most the first 8 MiB of the SGF. Local and external SSH each run at
+most two reads at a time so stalled shared mounts leave local capacity available.
+Each finished game queues one lookup. Its ten-second deadline includes time spent
+waiting for a worker. If the deadline expires or the prefix has no complete root
+`RE`, the result stays empty. Each completed game retains its pending lookup across
 automatic contribution engine restarts. An explicit save requested during the lookup freezes
 the board immediately and uses that game's resolved result in both the SGF and its filename.
 The shutdown wait includes this request immediately. Until the result is ready,

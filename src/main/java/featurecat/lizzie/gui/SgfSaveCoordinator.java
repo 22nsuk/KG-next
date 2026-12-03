@@ -120,8 +120,7 @@ public final class SgfSaveCoordinator {
       Consumer<Throwable> failure) {
     // Every possible filename retains this part of the prefix, even after UTF-8 shortening.
     String prefix = safeFileName(namePrefix + "(");
-    Path targetPrefix = directory.toAbsolutePath().normalize().resolve(shortenContributionStem(prefix));
-    return SAVES.submitContribution(targetPrefix, result, () -> {
+    return SAVES.submitContribution(shortenContributionStem(prefix), result, () -> {
       String resolved = result.join(); // The queue dispatches only after this result settles.
       String stem = prefix + safeFileName(resolved + ")");
       // Preserve normal filenames; four bytes per code point still leave room for ".sgf".

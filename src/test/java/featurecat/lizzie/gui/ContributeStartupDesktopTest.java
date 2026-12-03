@@ -16,6 +16,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import javax.swing.JDialog;
@@ -116,6 +117,16 @@ public class ContributeStartupDesktopTest {
   }
 
   @Test
+  void burstOfCompletedGamesKeepsEveryAutosavedResult() throws Exception {
+    probe("result-burst");
+  }
+
+  @Test
+  void stalledPoolRemovesTimedOutResultBeforeWorkersResume() throws Exception {
+    probe("result-timeout");
+  }
+
+  @Test
   void stderrCompletionIncludesTheLastMoveAndResultInSaveAll() throws Exception {
     probe("complete-stderr");
   }
@@ -162,6 +173,10 @@ public class ContributeStartupDesktopTest {
         verifyResultReadDisclosure(work);
       } else if (args[0].equals("stalled-share")) {
         verifyStalledShare(work);
+      } else if (args[0].equals("result-burst")) {
+        verifyResultBurst(work);
+      } else if (args[0].equals("result-timeout")) {
+        verifyResultTimeout(work);
       } else if (args[0].equals("live-after-open") || args[0].endsWith("-before-first")) {
         verifyLiveAfterOpen(work, args[0]);
       } else if (args[0].equals("save-after-open")) {
@@ -613,6 +628,18 @@ public class ContributeStartupDesktopTest {
           System.in.read();
         }
       }
+      case "result-burst" -> {
+        JSONObject game = gameOutput();
+        // The engine reader uses the default charset. A Windows console may use a different one.
+        var output = new java.io.PrintWriter(System.out, true, java.nio.charset.Charset.defaultCharset());
+        for (int i = 0; i < RESULT_BURST_GAMES; i++) {
+          String id = "burst" + i;
+          output.println(game.put("gameId", id));
+          Path result = Files.writeString(run.resolve(id + ".sgf"), "(;RE[W+" + i + ".5])");
+          output.println("Finished game " + i + " (rating), uploaded sgf " + result);
+        }
+        output.println("All cleaned up, quitting");
+      }
       case "late-tail" -> {
         if (Files.exists(run.resolve("release"))) {
           System.err.println("ERROR controlled retry failure");
@@ -1048,18 +1075,11 @@ public class ContributeStartupDesktopTest {
 
   private static void verifyStalledShare(Path work) throws Exception {
     var workers = resultWorkers("SHARED_RESULT_READS");
-    var occupied = new CountDownLatch(workers.getCorePoolSize());
     var release = new CountDownLatch(1);
     java.util.concurrent.CompletableFuture<?> remoteBatch;
     Path remoteTarget;
     try {
-      for (int i = 0; i < workers.getCorePoolSize(); i++) {
-        workers.submit(() -> {
-          occupied.countDown();
-          return release.await(60, TimeUnit.SECONDS);
-        });
-      }
-      assertTrue(occupied.await(10, TimeUnit.SECONDS));
+      occupyResultWorkers(workers, release);
       // Confirm that the blocked pool actually serves external SSH before starting a local engine.
       Path share = Files.createTempDirectory(work, "blocked-share-");
       Path remote = Files.writeString(share.resolve("remote.sgf"), "(;RE[B+R])");
@@ -1088,10 +1108,74 @@ public class ContributeStartupDesktopTest {
     assertEquals("B+R", SGFParser.parseResult(Files.readString(remoteTarget)));
   }
 
-  private static java.util.concurrent.ThreadPoolExecutor resultWorkers(String name) throws Exception {
+  private static ThreadPoolExecutor resultWorkers(String name) throws Exception {
     var field = featurecat.lizzie.analysis.ContributeEngine.class.getDeclaredField(name);
     field.setAccessible(true);
-    return (java.util.concurrent.ThreadPoolExecutor) field.get(null);
+    return (ThreadPoolExecutor) field.get(null);
+  }
+
+  private static void occupyResultWorkers(ThreadPoolExecutor workers, CountDownLatch release)
+      throws InterruptedException {
+    var entered = new CountDownLatch(workers.getCorePoolSize());
+    for (int i = 0; i < workers.getCorePoolSize(); i++) {
+      workers.submit(() -> {
+        entered.countDown();
+        return release.await(30, TimeUnit.SECONDS);
+      });
+    }
+    assertTrue(entered.await(10, TimeUnit.SECONDS));
+  }
+
+  // One more finish than the former two running and 64 queued reads.
+  private static final int RESULT_BURST_GAMES = 67;
+
+  private static void verifyResultTimeout(Path work) throws Exception {
+    Path run = start(work, "complete-stdout", true);
+    var engine = Lizzie.frame.contributeEngine;
+    var workers = resultWorkers("LOCAL_RESULT_READS");
+    var release = new CountDownLatch(1);
+    try {
+      occupyResultWorkers(workers, release);
+      Files.createFile(run.resolve("release"));
+      await(() -> !workers.getQueue().isEmpty());
+      java.util.concurrent.CompletableFuture<?> result;
+      synchronized (engine) {
+        result = (java.util.concurrent.CompletableFuture<?>) field(games(engine).get(0), "pendingResult");
+      }
+      assertEquals("", result.get(15, TimeUnit.SECONDS));
+      assertTrue(workers.getQueue().isEmpty(), "expired read must be removed while workers are held");
+    } finally {
+      release.countDown();
+    }
+  }
+
+  private static void verifyResultBurst(Path work) throws Exception {
+    var workers = resultWorkers("LOCAL_RESULT_READS");
+    var release = new CountDownLatch(1);
+    featurecat.lizzie.analysis.ContributeEngine engine;
+    try {
+      occupyResultWorkers(workers, release);
+      SwingUtilities.invokeAndWait(() -> Lizzie.config.contributeAutoSave = true);
+      start(work, "result-burst", true);
+      engine = Lizzie.frame.contributeEngine;
+      await(() -> {
+        synchronized (engine) {
+          return games(engine).size() == RESULT_BURST_GAMES
+              && games(engine).get(RESULT_BURST_GAMES - 1).complete;
+        }
+      });
+    } finally {
+      release.countDown();
+    }
+    SgfSaveTestSupport.awaitPending();
+    Path directory = work.resolve("ContributeGames").resolve((String) field(engine, "timeStamp"));
+    for (int i = 0; i < RESULT_BURST_GAMES; i++) {
+      String result = "W+" + i + ".5";
+      String prefix = (i + 1) + "_burst" + i + "_game_VS_game";
+      Path saved = directory.resolve(prefix + "(" + result + ").sgf");
+      assertFalse(Files.exists(directory.resolve(prefix + "().sgf")), prefix);
+      assertEquals(result, SGFParser.parseResult(Files.readString(saved)));
+    }
   }
 
   private enum DelayedResult { RESTART, STOP, REPLACE_HISTORY, EDIT_RESULT }
@@ -1100,7 +1184,6 @@ public class ContributeStartupDesktopTest {
     // Occupy the actual result workers to hold a lookup without depending on network timing.
     var workers = resultWorkers(
         scenario == DelayedResult.RESTART ? "LOCAL_RESULT_READS" : "SHARED_RESULT_READS");
-    var entered = new CountDownLatch(workers.getCorePoolSize());
     var release = new CountDownLatch(1);
     Path run = Files.createTempDirectory(work, "delayed-read-");
     Path sgf = Files.writeString(run.resolve("delayed.sgf"), "(;SZ[19]RE[W+2.5])");
@@ -1109,13 +1192,7 @@ public class ContributeStartupDesktopTest {
     featurecat.lizzie.analysis.ContributeEngine engine;
     java.util.concurrent.CompletableFuture<?> batch;
     try {
-      for (int i = 0; i < workers.getCorePoolSize(); i++) {
-        workers.submit(() -> {
-          entered.countDown();
-          return release.await(30, TimeUnit.SECONDS);
-        });
-      }
-      assertTrue(entered.await(10, TimeUnit.SECONDS));
+      occupyResultWorkers(workers, release);
       startResultRead(command);
       engine = Lizzie.frame.contributeEngine;
       if (scenario == DelayedResult.RESTART) {
