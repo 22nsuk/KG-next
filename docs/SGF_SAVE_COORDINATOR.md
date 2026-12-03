@@ -190,20 +190,23 @@ only after disk success. Duplicate starts/retries during a pending write are
 ignored; stop, game replacement or frame replacement prevents a late completion
 from advancing the current batch. Contribution batches capture the displayed history only when it belongs to the requested
 game. Other games are replayed into detached histories, preserving the open board and
-its selected move. Incoming moves and autoplay update the board only while the watched
+its selected move. The first game starts displaying automatically only if the empty
+startup board is still open with its original contents. Incoming moves and autoplay update the board only while the watched
 history is displayed. Selecting the game again restores its updated move list. Both
 watched and detached records replay moves with the contribution game's capture rules
 and label analysis with the model that played the move. Finished-game notifications
 on stdout or stderr start one result lookup per game. With automatic saving enabled, completion captures the watched
 or detached record immediately. Move updates delivered later on the other pipe
-produce a new save of the revised game. Captured contribution writes enter the
+request a follow-up save. While a write is pending, one follow-up keeps the latest
+game, its history and its result lookup. The EDT captures that record when the
+preceding write finishes, or when stopping releases the watched board for editing. Captured contribution writes enter the
 shared queue one at a time, including when several games finish together. A completed contribution game is
 marked saved only if the written version still matches it. Contribution result
 lookups read at most the first 8 MiB of the SGF. Local and external SSH lookups have
 separate bounded worker pools so stalled shared mounts leave local capacity available.
 If the root node has no complete `RE` in that prefix, or the lookup exceeds ten seconds,
 the result stays empty. Each completed game retains its pending lookup across
-automatic contribution engine restarts. A save requested during the lookup freezes
+automatic contribution engine restarts. An explicit save requested during the lookup freezes
 the board immediately and uses that game's resolved result in both the SGF and its filename.
 When the lookup completes, the watched board also receives the result for ordinary
 SGF saves if the same game history is displayed and its result has not been edited.

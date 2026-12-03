@@ -6,6 +6,7 @@ import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.ContributeEngine;
 import featurecat.lizzie.analysis.ContributeGameInfo;
 import featurecat.lizzie.analysis.ContributeMoveInfo;
+import featurecat.lizzie.analysis.GameInfo;
 import featurecat.lizzie.analysis.MoveData;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.SgfSaveCoordinator;
@@ -221,6 +222,105 @@ class ContributeSaveTest {
     }
     assertTrue(Files.readString(target(updated)).contains(";B[cc]"));
     assertFalse(updated.saved, "the retired session must not publish UI state");
+  }
+
+  @Test
+  void automaticSaveCapturesOnlyTheLatestFollowUpDuringABlockedWrite() throws Exception {
+    var game = game(0, true);
+    games.add(game);
+    watch(game);
+    var history = Lizzie.board.getHistory();
+    var captures = new java.util.concurrent.atomic.AtomicInteger();
+    var info = new GameInfo() {
+      @Override
+      public GameInfo copyForSave() {
+        captures.incrementAndGet();
+        return super.copyForSave();
+      }
+    };
+    info.setPlayerBlack(game.blackPlayer);
+    info.setPlayerWhite(game.whitePlayer);
+    info.setResultNoUI(game.gameResult);
+    history.setGameInfo(info);
+    long before = SgfSaveTestSupport.acceptedSaveRevision();
+    try (var blocked = SgfSaveTestSupport.blockWorker()) {
+      SwingUtilities.invokeAndWait(() -> {
+        saveOne(game);
+        for (int i = 0; i < 20; i++) {
+          var pass = new ContributeMoveInfo();
+          pass.isBlack = i % 2 == 0;
+          pass.isPass = true;
+          game.moveList.add(pass);
+          history.pass(pass.isBlack ? Stone.BLACK : Stone.WHITE, false, false, false, true);
+          saveOne(game);
+        }
+        assertEquals(1, captures.get(), "the blocked writer needs only its admitted snapshot");
+        // Retire the engine with the watched board still open, then edit it.
+        Lizzie.frame.contributeEngine = RulesLayerTestHarness.allocate(ContributeEngine.class);
+        set(engine, "lifecycle", java.util.concurrent.Executors.newSingleThreadScheduledExecutor());
+        engine.normalQuit();
+        history.getStart().getData().comment = "edit after stop";
+      });
+    }
+    // One worker blocker, the original write and one follow-up.
+    assertEquals(before + 3, SgfSaveTestSupport.acceptedSaveRevision());
+    assertEquals(2, captures.get());
+    var saved = SGFParser.parseSgf(Files.readString(target(game)), true);
+    assertEquals(22, saved.getMainEnd().getData().moveNumber);
+    assertEquals(game.gameId, saved.getStart().getData().comment);
+    assertFalse(game.saved);
+  }
+
+  @Test
+  void disablingAutosavePreservesOnlyThePreviouslyRequestedMoves() throws Exception {
+    var game = game(0, true);
+    games.add(game);
+    Lizzie.config.contributeAutoSave = true;
+    try (var blocked = SgfSaveTestSupport.blockWorker()) {
+      SwingUtilities.invokeAndWait(() -> {
+        saveOne(game);
+        var third = new ContributeMoveInfo();
+        third.isBlack = true;
+        third.pos = new int[] {2, 2};
+        game.moveList.add(third);
+        saveOne(game);
+        Lizzie.config.contributeAutoSave = false;
+        var fourth = new JSONObject().put("gameId", game.gameId).put("initialStones", new JSONArray())
+            .put("moves", new JSONArray(List.of(List.of("B", "A5"), List.of("W", "B4"), List.of("B", "C3"))))
+            .put("move", new JSONArray(List.of("W", "D2"))).put("moveInfos", new JSONArray());
+        assertTrue(engine.getJsonGameInfo(fourth, games, new ArrayList<>()));
+      });
+    }
+    assertEquals(4, game.moveList.size());
+    var saved = SGFParser.parseSgf(Files.readString(target(game)), true);
+    assertEquals(3, saved.getMainEnd().getData().moveNumber);
+    assertFalse(game.saved);
+  }
+
+  @Test
+  void explicitBatchSupersedesDeferredAutoCaptureEvenIfTheOldWriteFails() throws Exception {
+    var game = game(0, true);
+    games.add(game);
+    watch(game);
+    var history = Lizzie.board.getHistory();
+    Files.createDirectories(target(game)); // First target cannot be replaced by a file.
+    long before = SgfSaveTestSupport.acceptedSaveRevision();
+    try (var blocked = SgfSaveTestSupport.blockWorker()) {
+      SwingUtilities.invokeAndWait(() -> {
+        saveOne(game);
+        game.gameResult = "B+R";
+        saveOne(game);
+        history.getStart().getData().comment = "explicit batch";
+        engine.saveAllGames();
+        history.getStart().getData().comment = "later edit";
+      });
+    }
+    assertEquals(before + 3, SgfSaveTestSupport.acceptedSaveRevision());
+    assertTrue(game.saved);
+    String saved = Files.readString(target(game));
+    assertEquals("B+R", SGFParser.parseResult(saved));
+    assertTrue(saved.contains("C[explicit batch]"), saved);
+    assertFalse(saved.contains("later edit"), saved);
   }
 
   @Test

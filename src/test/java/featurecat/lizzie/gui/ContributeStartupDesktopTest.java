@@ -96,6 +96,16 @@ public class ContributeStartupDesktopTest {
   }
 
   @Test
+  void firstGamePreservesAnSgfOpenedDuringStartup() throws Exception {
+    probe("open-before-first");
+  }
+
+  @Test
+  void firstGamePreservesAnEditOnTheStartupBoard() throws Exception {
+    probe("edit-before-first");
+  }
+
+  @Test
   void liveMovesAndCompletionPreserveAnOpenedSgfUntilWatchIsSelected() throws Exception {
     probe("live-after-open");
   }
@@ -152,8 +162,8 @@ public class ContributeStartupDesktopTest {
         verifyResultReadDisclosure(work);
       } else if (args[0].equals("stalled-share")) {
         verifyStalledShare(work);
-      } else if (args[0].equals("live-after-open")) {
-        verifyLiveAfterOpen(work);
+      } else if (args[0].equals("live-after-open") || args[0].endsWith("-before-first")) {
+        verifyLiveAfterOpen(work, args[0]);
       } else if (args[0].equals("save-after-open")) {
         verifySaveAfterOpen(work);
       } else if (args[0].equals("result-restart")) {
@@ -548,10 +558,11 @@ public class ContributeStartupDesktopTest {
         StandardOpenOption.CREATE,
         StandardOpenOption.APPEND);
     switch (mode) {
-      case "live-after-open" -> {
+      case "live-after-open", "open-before-first", "edit-before-first" -> {
+        if (mode.endsWith("-before-first")) waitFile(run.resolve("release"));
         JSONObject game = gameOutput().put("gameId", "played");
         System.out.println(game);
-        waitFile(run.resolve("release"));
+        if (mode.equals("live-after-open")) waitFile(run.resolve("release"));
         game.getJSONArray("moves").put(game.getJSONArray("move"));
         System.out.println(game.put("move", new org.json.JSONArray(List.of("B", "C3"))));
         Path result = Files.writeString(run.resolve("played.sgf"), "(;RE[B+R])");
@@ -961,24 +972,28 @@ public class ContributeStartupDesktopTest {
     assertEquals(before + (crossed ? 2 : 1), SgfSaveCoordinator.acceptedSaveRevision());
   }
 
-  private static void verifyLiveAfterOpen(Path work) throws Exception {
+  private static void verifyLiveAfterOpen(Path work, String mode) throws Exception {
     SwingUtilities.invokeAndWait(() -> {
       Lizzie.config.contributeAutoSave = true;
       Lizzie.config.contributeWatchAutoPlay = true;
       Lizzie.config.contributeWatchAutoPlayNextGame = true;
       Lizzie.config.contributeWatchAutoPlayInterval = 0.05;
     });
-    Path run = start(work, "live-after-open", true);
+    Path run = start(work, mode, true);
     var engine = Lizzie.frame.contributeEngine;
-    await(() -> {
-      synchronized (engine) { return engine.watchingGameIndex == 0; }
-    });
-    // Same size and first move as the contribution. Only the opened document owns our edit.
-    Path other = Files.writeString(run.resolve("other.sgf"), "(;SZ[19]PB[Other];B[dp];W[aa])");
-    assertTrue(Lizzie.frame.openFileAsync(other.toFile(), true, false).get(10, TimeUnit.SECONDS));
+    if (mode.equals("live-after-open")) {
+      await(() -> {
+        synchronized (engine) { return engine.watchingGameIndex == 0; }
+      });
+    }
+    boolean originalBoard = mode.equals("edit-before-first");
+    if (!originalBoard) {
+      Path other = Files.writeString(run.resolve("other.sgf"), "(;SZ[19]PB[Other];B[dp];W[aa])");
+      assertTrue(Lizzie.frame.openFileAsync(other.toFile(), true, false).get(10, TimeUnit.SECONDS));
+    }
     var opened = Lizzie.board.getHistory();
     SwingUtilities.invokeAndWait(() -> {
-      Lizzie.board.goToMoveNumber(1);
+      if (!originalBoard) Lizzie.board.goToMoveNumber(1);
       opened.getData().comment = "unsaved edit";
     });
     Files.createFile(run.resolve("release"));
@@ -990,7 +1005,7 @@ public class ContributeStartupDesktopTest {
     assertFalse(record.contains("unsaved edit"), record);
     SwingUtilities.invokeAndWait(() -> {
       assertSame(opened, Lizzie.board.getHistory());
-      assertEquals(1, opened.getData().moveNumber);
+      assertEquals(originalBoard ? 0 : 1, opened.getData().moveNumber);
       assertEquals("unsaved edit", opened.getData().comment);
       assertFalse(engine.isShowingGame());
       engine.setWatchGame(0);
