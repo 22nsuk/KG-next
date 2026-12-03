@@ -766,8 +766,12 @@ public class BoardData implements Cloneable {
       BoardHistoryList history,
       EngineCommandVisibility gameVisibility,
       List<Double> ownership) {
+    // The game replays these candidates for every save. Sorting, display limits and renderer
+    // annotations belong to the board history that receives them.
+    List<MoveData> historyMoves = new ArrayList<>(moves.size());
+    for (MoveData move : moves) historyMoves.add(move.copyForHistory());
     tryToSetBestMovesWithStatusFromEngine(
-        moves, playerName, null, MoveData.getPlayouts(moves), ownership,
+        historyMoves, playerName, null, MoveData.getPlayouts(moves), ownership,
         false, gameVisibility, history);
   }
 

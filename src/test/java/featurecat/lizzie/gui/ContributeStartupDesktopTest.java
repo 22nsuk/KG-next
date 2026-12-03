@@ -97,6 +97,11 @@ public class ContributeStartupDesktopTest {
   }
 
   @Test
+  void unwatchedGameRetainsCandidatesAndVisitsAcrossAutosaveAndSaveAll() throws Exception {
+    probe("unwatched-candidates");
+  }
+
+  @Test
   void firstGamePreservesAnSgfOpenedDuringStartup() throws Exception {
     probe("open-before-first");
   }
@@ -179,6 +184,8 @@ public class ContributeStartupDesktopTest {
         verifyResultTimeout(work);
       } else if (args[0].equals("live-after-open") || args[0].endsWith("-before-first")) {
         verifyLiveAfterOpen(work, args[0]);
+      } else if (args[0].equals("unwatched-candidates")) {
+        verifyUnwatchedCandidates(work);
       } else if (args[0].equals("save-after-open")) {
         verifySaveAfterOpen(work);
       } else if (args[0].equals("result-restart")) {
@@ -1045,6 +1052,69 @@ public class ContributeStartupDesktopTest {
     });
   }
 
+  private static void verifyUnwatchedCandidates(Path work) throws Exception {
+    Path run = Files.createTempDirectory(work, "unwatched-");
+    Files.writeString(run.resolve("other.sgf"), "(;RE[W+R])");
+    var other = gameOutput().put("gameId", "other");
+    var expected = new java.util.ArrayList<String>();
+    // Emit in reverse rank order so sorting the source is also observable.
+    for (int rank = 10; rank >= 0; rank--) {
+      String point = "A" + (rank + 1);
+      expected.add(point);
+      var move = candidate(rank, point, 5);
+      if (rank == 0) {
+        var ownership = new org.json.JSONArray(java.util.Collections.nCopies(19 * 19, 0));
+        move.put("ownership", ownership.put(0, 0.25));
+      }
+      other.getJSONArray("moveInfos").put(move);
+    }
+    SwingUtilities.invokeAndWait(() -> {
+      Lizzie.config.contributeAutoSave = true;
+      Lizzie.config.limitMaxSuggestion = 10;
+      Lizzie.config.showNoSuggCircle = false;
+    });
+    startResultRead(replayCommand(run, false, List.of(
+        gameOutput().put("gameId", "watched").toString(), other.toString(),
+        "Finished game 2 (rating), uploaded sgf other.sgf", "All cleaned up, quitting")));
+    var engine = Lizzie.frame.contributeEngine;
+    await(() -> !Lizzie.frame.isContributing);
+    SgfSaveTestSupport.awaitPending();
+    assertEquals(0, engine.watchingGameIndex);
+    var game = games(engine).get(1);
+    assertTrue(game.saved);
+    Path file = work.resolve("ContributeGames").resolve((String) field(engine, "timeStamp"))
+        .resolve("2_other_game_VS_game(W+R).sgf");
+    var analyzedMove = game.moveList.get(1);
+    var originalAfterAuto = analyzedMove.candidates.stream().map(m -> m.coordinate).toList();
+    var auto = SGFParser.parseSgf(Files.readString(file), true).getStart().next().orElseThrow().getData();
+
+    SwingUtilities.invokeAndWait(engine::saveAllGames);
+    ((java.util.concurrent.CompletableFuture<?>) field(engine, "allGamesSave")).get(10, TimeUnit.SECONDS);
+    var batch = SGFParser.parseSgf(Files.readString(file), true).getStart().next().orElseThrow().getData();
+    assertAll(
+        () -> assertEquals(expected, originalAfterAuto, "source candidates after autosave"),
+        () -> assertEquals(expected, analyzedMove.candidates.stream().map(m -> m.coordinate).toList(),
+            "source candidates after Save All"),
+        () -> assertEquals(55, auto.getPlayouts(), "visits in autosaved SGF"),
+        () -> assertEquals(55, batch.getPlayouts(), "visits in overwritten SGF"),
+        () -> assertEquals(10, auto.bestMoves.size(), "autosaved candidate display limit"),
+        () -> assertEquals(10, batch.bestMoves.size(), "Save All candidate display limit"));
+
+    SwingUtilities.invokeAndWait(() -> {
+      Lizzie.config.limitMaxSuggestion = 11;
+      engine.setWatchGame(1);
+      var displayed = Lizzie.board.getHistory().getStart().next().orElseThrow().getData().bestMoves;
+      assertEquals(11, displayed.size());
+      var best = displayed.get(0);
+      assertEquals("A1", best.coordinate);
+      assertEquals(0.25, best.movesEstimateArray.get(0));
+      assertEquals(0.0, best.movesEstimateArray.get(1));
+      best.playouts = 1;
+      assertEquals(5, analyzedMove.candidates.get(10).playouts,
+          "editing a displayed candidate must not change the replay source");
+    });
+  }
+
   private static void verifySaveAfterOpen(Path work) throws Exception {
     Path run = Files.createTempDirectory(work, "save-after-open-");
     Path source = Files.writeString(run.resolve("first.sgf"), "(;RE[W+2.5])");
@@ -1342,13 +1412,17 @@ public class ContributeStartupDesktopTest {
     verifyFailure(run, 4, null);
   }
 
+  private static JSONObject candidate(int order, String point, int visits) {
+    return new JSONObject()
+        .put("order", order).put("move", point).put("visits", visits).put("winrate", 0.5)
+        .put("lcb", 0.4).put("prior", 0.1).put("scoreLead", 1.0).put("scoreStdev", 2.0)
+        .put("pv", new org.json.JSONArray(List.of(point)));
+  }
+
   private static String resultReadCommand(
       Path run, boolean ssh, String gameId, String player, boolean malformed, Path reportedSgf)
       throws IOException {
-    JSONObject candidate = new JSONObject()
-        .put("order", 0).put("move", "Q16").put("visits", 24).put("winrate", 0.5)
-        .put("lcb", 0.4).put("prior", 0.1).put("scoreLead", 1.0).put("scoreStdev", 2.0)
-        .put("pv", new org.json.JSONArray(List.of("Q16")));
+    JSONObject candidate = candidate(0, "Q16", 24);
     JSONObject game = gameOutput().put("gameId", gameId).put("blackPlayer", player)
         .put("whitePlayer", player).put("moveInfos", new org.json.JSONArray().put(candidate))
         .put("ownership", new org.json.JSONArray(malformed
@@ -1369,6 +1443,10 @@ public class ContributeStartupDesktopTest {
     lines.add(game.put("gameId", "unfinished").toString());
     lines.add("Finished game 9 (rating), uploaded sgf " + noResult);
     lines.add("All cleaned up, quitting");
+    return replayCommand(run, ssh, lines);
+  }
+
+  private static String replayCommand(Path run, boolean ssh, List<String> lines) throws IOException {
     Files.write(run.resolve("engine-output.txt"), lines);
     // The executable name selects the real disclosure policy. Its only job is to replay stdout.
     String name = ssh ? "ssh" : "local-engine";
