@@ -23,6 +23,7 @@ import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.charset.StandardCharsets;
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -40,6 +41,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /** Exercises contribution history capture, queued writes and completion on the EDT. */
@@ -167,12 +169,17 @@ class ContributeSaveTest {
   }
 
   @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void unresolvedContributionLeavesTheWriterAvailableAndPreservesOverwriteOrder(boolean batch)
-      throws Exception {
+  @CsvSource({"false,false", "true,false", "true,true"})
+  void unresolvedContributionLeavesTheWriterAvailableAndPreservesOverwriteOrder(
+      boolean batch, boolean normalizeName) throws Exception {
     var game = game(0, true);
+    // The 60-code-point reservation limit falls between marks that reorder under normalization.
+    if (normalizeName) game.gameId = "a".repeat(56) + "e\u0315\u0300";
     games.add(game);
     var lookup = holdResult(game);
+    Path original = target(game);
+    Path manual = normalizeName ? original.resolveSibling(
+        Normalizer.normalize(original.getFileName().toString(), Normalizer.Form.NFC)) : original;
     Path unrelated = outputDirectory.resolve("local.sgf");
     String edited = "(;SZ[5]C[later explicit save])";
     CompletableFuture<Void> shutdown;
@@ -184,19 +191,21 @@ class ContributeSaveTest {
       shutdown = SgfSaveCoordinator.pendingSaves();
       assertFalse(shutdown.isDone());
       // A same-file overwrite must wait, but it cannot block later writes to other files.
-      SgfSaveCoordinator.saveCaptured(target(game), edited, () -> true, path -> {}, error -> {});
+      var overwrite = SgfSaveCoordinator.saveCaptured(manual, edited, () -> true, path -> {}, error -> {});
       var local = SgfSaveCoordinator.saveCaptured(unrelated, edited,
           () -> true, path -> {}, error -> {});
       assertEquals(edited, Files.readString(local.get(3, TimeUnit.SECONDS)));
       assertFalse(shutdown.isDone());
-      assertFalse(Files.exists(target(game)));
+      assertFalse(overwrite.isDone());
+      assertFalse(Files.exists(original));
     } finally {
       lookup.complete(game.gameResult);
     }
     shutdown.get(5, TimeUnit.SECONDS);
     SgfSaveTestSupport.awaitPending();
     assertTrue(game.saved);
-    assertEquals(edited, Files.readString(target(game)));
+    assertEquals(edited, Files.readString(manual));
+    assertTrue(Files.isRegularFile(original));
   }
 
   @Test
@@ -342,6 +351,41 @@ class ContributeSaveTest {
     }
     assertTrue(Files.readString(target(updated)).contains(";B[cc]"));
     assertFalse(updated.saved, "the retired session must not publish UI state");
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void deferredAutomaticSaveKeepsRequestOrderWithManualEdits(boolean anotherMoveAfterManual)
+      throws Exception {
+    var game = game(0, true);
+    games.add(game);
+    var previousFile = LizzieFrame.curFile;
+    Lizzie.config.persisted = new JSONObject().put("filesystem", new JSONObject());
+    Lizzie.config.showReplaceFileHint = false;
+    try (var blocked = SgfSaveTestSupport.blockWorker()) {
+      SwingUtilities.invokeAndWait(() -> {
+        saveOne(game);
+        var third = new ContributeMoveInfo();
+        third.isBlack = true;
+        third.pos = new int[] {2, 2};
+        game.moveList.add(third);
+        saveOne(game);
+        Lizzie.board.setHistory(SGFParser.parseSgf("(;SZ[5]C[manual edit on another board])", true));
+        LizzieFrame.curFile = target(game).toFile();
+        Lizzie.frame.saveOriFile();
+        if (anotherMoveAfterManual) {
+          var fourth = new ContributeMoveInfo();
+          fourth.pos = new int[] {3, 3};
+          game.moveList.add(fourth);
+          saveOne(game);
+        }
+      });
+    } finally {
+      LizzieFrame.curFile = previousFile;
+    }
+    String saved = Files.readString(target(game));
+    if (anotherMoveAfterManual) assertTrue(saved.contains(";W[dd]"), saved);
+    else assertTrue(saved.contains("C[manual edit on another board]"), saved);
   }
 
   @Test

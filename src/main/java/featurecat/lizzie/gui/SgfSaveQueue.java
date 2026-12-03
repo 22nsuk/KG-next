@@ -2,6 +2,7 @@ package featurecat.lizzie.gui;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.text.Normalizer;
 import java.util.ArrayDeque;
 import java.util.HashSet;
 import java.util.Objects;
@@ -42,7 +43,7 @@ final class SgfSaveQueue {
 
   private record Request<T>(
       String targetName,
-      CompletableFuture<String> contributionResult,
+      CompletableFuture<?> contributionReady,
       Preparation<T> preparation,
       BooleanSupplier stillCurrent,
       Consumer<T> success,
@@ -50,7 +51,7 @@ final class SgfSaveQueue {
       CompletableFuture<T> completion) {
 
     boolean isContribution() {
-      return contributionResult != null;
+      return contributionReady != null;
     }
 
     boolean overlaps(Request<?> other) {
@@ -114,9 +115,9 @@ final class SgfSaveQueue {
   }
 
   <T> CompletableFuture<T> submitContribution(
-      String namePrefix, CompletableFuture<String> result, IOOperation<T> operation,
+      String namePrefix, CompletableFuture<?> ready, IOOperation<T> operation,
       BooleanSupplier stillCurrent, Consumer<T> success, Consumer<Throwable> failure) {
-    return admit(namePrefix, result, () -> operation, stillCurrent, success, failure);
+    return admit(namePrefix, ready, () -> operation, stillCurrent, success, failure);
   }
 
   /** Owner-thread submissions for replaceable work; disk saves continue to use submit. */
@@ -145,13 +146,14 @@ final class SgfSaveQueue {
 
   private synchronized <T> CompletableFuture<T> admit(
       String targetName,
-      CompletableFuture<String> contributionResult,
+      CompletableFuture<?> contributionReady,
       Preparation<T> preparation,
       BooleanSupplier stillCurrent,
       Consumer<T> success,
       Consumer<Throwable> failure) {
+    String nameKey = targetName == null ? null : Normalizer.normalize(targetName, Normalizer.Form.NFD);
     Request<T> request =
-        new Request<>(targetName, contributionResult, preparation, stillCurrent, success, failure,
+        new Request<>(nameKey, contributionReady, preparation, stillCurrent, success, failure,
             new CompletableFuture<>());
     inFlight.add(request.completion());
     // A contribution batch can exceed the queue capacity. Its frozen records share one slot,
@@ -163,8 +165,8 @@ final class SgfSaveQueue {
       acceptedRevision++;
       if (request.isContribution()) contributionCount++;
       waiting.add(request);
-      if (contributionResult != null && !contributionResult.isDone()) {
-        contributionResult.whenComplete((value, error) -> startNext());
+      if (contributionReady != null && !contributionReady.isDone()) {
+        contributionReady.whenComplete((value, error) -> startNext());
       } else {
         startNext();
       }
@@ -174,6 +176,21 @@ final class SgfSaveQueue {
               new java.util.concurrent.RejectedExecutionException("SGF save queue is full")));
     }
     return request.completion();
+  }
+
+  /** A newer logical save is now using this still-unfrozen contribution reservation. */
+  synchronized void renewContribution(CompletableFuture<?> completion) {
+    if (waiting.isEmpty() || waiting.getLast().completion() == completion) return;
+    for (var iterator = waiting.iterator(); iterator.hasNext(); ) {
+      Request<?> request = iterator.next();
+      if (request.completion() == completion) {
+        iterator.remove();
+        waiting.addLast(request);
+        acceptedRevision++;
+        startNext();
+        return;
+      }
+    }
   }
 
   private synchronized void startNext() {
@@ -192,7 +209,7 @@ final class SgfSaveQueue {
   private Request<?> firstRunnable(boolean ordinaryOnly) {
     candidates:
     for (Request<?> candidate : waiting) {
-      if (candidate.isContribution() && (ordinaryOnly || !candidate.contributionResult().isDone())) {
+      if (candidate.isContribution() && (ordinaryOnly || !candidate.contributionReady().isDone())) {
         continue;
       }
       for (Request<?> earlier : waiting) {

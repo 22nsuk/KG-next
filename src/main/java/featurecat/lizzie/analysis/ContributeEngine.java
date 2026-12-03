@@ -6,6 +6,7 @@ import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.Menu;
 import featurecat.lizzie.gui.RemoteEngineData;
 import featurecat.lizzie.gui.SgfSaveCoordinator;
+import featurecat.lizzie.gui.SgfSaveCoordinator.ContributionFile;
 import featurecat.lizzie.logging.EngineBootstrapFacts;
 import featurecat.lizzie.logging.EngineObservation;
 import featurecat.lizzie.logging.ExportSanitizer;
@@ -105,18 +106,25 @@ public class ContributeEngine {
     }
   }
 
-  private record CapturedGameSave(
-      ContributeGameInfo game, int index, Path directory, String namePrefix, CompletableFuture<String> result,
-      SGFParser.SaveSnapshot snapshot, GameSaveVersion version, boolean sshSource) {}
-
   private record SaveSource(BoardHistoryList displayed, CompletableFuture<String> result) {}
 
-  private static final class PendingGameSave {
-    final GameSaveVersion version;
-    SaveSource followUp;
+  /** A queue reservation owns its position from request to publication, including deferred capture. */
+  private final class PendingGameSave {
+    final CompletableFuture<ContributionFile> file = new CompletableFuture<>();
+    final CompletableFuture<Path> completion;
+    GameSaveVersion version;
+    SaveSource deferred;
+    boolean sshSource;
 
-    PendingGameSave(GameSaveVersion version) {
+    PendingGameSave(ContributeGameInfo game, LizzieFrame owner, String prefix,
+        GameSaveVersion version) {
       this.version = version;
+      Path directory = contributionSaveDirectory();
+      sshSource = game.sshSource;
+      completion = SgfSaveCoordinator.reserveContribution(prefix, file, () -> ownsSaveUi(owner),
+          path -> {
+            if (this.version.complete() && this.version.matches(game)) game.saved = true;
+          }, failure -> logSaveFailure(directory, failure, sshSource));
     }
   }
 
@@ -1219,7 +1227,7 @@ public class ContributeEngine {
     for (int i = 0; i < contributeGames.size(); i++) {
       ContributeGameInfo game = contributeGames.get(i);
       try {
-        writes.add(submitCapturedGame(captureGameSave(game, i, saveSource(game)), owner));
+        writes.add(submitCapturedGame(game, i, saveSource(game), owner));
       } catch (IOException | RuntimeException failure) {
         logSaveFailure(directory, failure, game.sshSource);
         writes.add(CompletableFuture.failedFuture(failure));
@@ -1248,27 +1256,46 @@ public class ContributeEngine {
 
   private synchronized void saveGameOnEdt(ContributeGameInfo game, int index, LizzieFrame owner) {
     if (!ownsSaveUi(owner)) return;
-    PendingGameSave pending = pendingGameSaves == null ? null : pendingGameSaves.get(game);
-    if (pending != null) {
-      if (!pending.version.matches(game)) pending.followUp = saveSource(game);
+    PendingGameSave previous = pendingGameSaves == null ? null : pendingGameSaves.get(game);
+    if (previous == null) {
+      try {
+        submitCapturedGame(game, index, saveSource(game), owner);
+      } catch (IOException | RuntimeException failure) {
+        logSaveFailure(contributionSaveDirectory(), failure, game.sshSource);
+      }
       return;
     }
-    captureAutomaticSave(game, index, saveSource(game), owner);
+    if (previous.version.matches(game)) return;
+
+    SaveSource source = saveSource(game);
+    GameSaveVersion version = GameSaveVersion.capture(game, source.result());
+    if (previous.deferred != null) {
+      SgfSaveCoordinator.renewContribution(previous.completion);
+      previous.version = version;
+      previous.deferred = source;
+      return;
+    }
+    // Player names may change before capture. The game number and ID are already fixed.
+    PendingGameSave next = reserveGameSave(game, index, owner, gameFilePrefix(game, index), version);
+    next.deferred = source;
+    previous.completion.whenComplete((path, failure) -> freezeFollowUp(game, index, next));
   }
 
   private void flushAutomaticFollowUp(ContributeGameInfo game, int index) {
-    PendingGameSave pending = pendingGameSaves == null ? null : pendingGameSaves.get(game);
-    if (pending != null && pending.followUp != null) {
-      captureAutomaticSave(game, index, pending.followUp, Lizzie.frame);
-    }
+    if (pendingGameSaves != null) freezeFollowUp(game, index, pendingGameSaves.get(game));
   }
 
-  private void captureAutomaticSave(ContributeGameInfo game, int index, SaveSource source,
-      LizzieFrame owner) {
+  private void freezeFollowUp(ContributeGameInfo game, int index, PendingGameSave pending) {
+    if (pending == null || pending.deferred == null) return;
+    SaveSource source = pending.deferred;
+    pending.deferred = null;
     try {
-      submitCapturedGame(captureGameSave(game, index, source), owner);
+      pending.sshSource |= game.sshSource;
+      ContributionFile file = captureGameSave(game, index, source);
+      pending.version = GameSaveVersion.capture(game, source.result());
+      pending.file.complete(file);
     } catch (IOException | RuntimeException failure) {
-      logSaveFailure(contributionSaveDirectory(), failure, game.sshSource);
+      pending.file.completeExceptionally(failure);
     }
   }
 
@@ -1278,7 +1305,7 @@ public class ContributeEngine {
     return new SaveSource(isWatchedHistory(game) ? watchedHistory : null, result);
   }
 
-  private CapturedGameSave captureGameSave(ContributeGameInfo game, int index, SaveSource source)
+  private ContributionFile captureGameSave(ContributeGameInfo game, int index, SaveSource source)
       throws IOException {
     BoardHistoryList history = source.displayed();
     if (history == null) {
@@ -1287,12 +1314,15 @@ public class ContributeEngine {
     }
     var info = history.getGameInfo();
     var result = source.result();
-    String prefix = (index + 1) + "_" + game.gameId + "_" + getShortName(info.getPlayerBlack())
+    String prefix = gameFilePrefix(game, index) + getShortName(info.getPlayerBlack())
         + "_VS_" + getShortName(info.getPlayerWhite());
-    return new CapturedGameSave(game, index, contributionSaveDirectory(), prefix,
+    return new ContributionFile(contributionSaveDirectory(), prefix,
         game.complete ? result : CompletableFuture.completedFuture(info.getResult()),
-        SGFParser.captureSnapshot(Lizzie.board, history, false, false, false),
-        GameSaveVersion.capture(game, result), game.sshSource);
+        SGFParser.captureSnapshot(Lizzie.board, history, false, false, false));
+  }
+
+  private static String gameFilePrefix(ContributeGameInfo game, int index) {
+    return (index + 1) + "_" + game.gameId + "_";
   }
 
   private Path contributionSaveDirectory() {
@@ -1304,34 +1334,39 @@ public class ContributeEngine {
     return !stopped && Lizzie.frame == owner && owner != null && owner.contributeEngine == this;
   }
 
-  private CompletableFuture<Path> submitCapturedGame(CapturedGameSave save, LizzieFrame owner) {
-    if (pendingGameSaves == null) pendingGameSaves = new IdentityHashMap<>();
-    CompletableFuture<Path> completion = writeCapturedGame(save, owner);
-    PendingGameSave pending = new PendingGameSave(save.version());
-    pendingGameSaves.put(save.game(), pending);
-    completion.whenComplete((ignored, failure) -> {
-      if (!pendingGameSaves.remove(save.game(), pending)) return;
-      if (pending.followUp != null) {
-        // Only the latest automatic update gets a snapshot. Its game and result outlive the session.
-        captureAutomaticSave(save.game(), save.index(), pending.followUp, owner);
-      } else if (failure == null && ownsSaveUi(owner) && Lizzie.config.contributeAutoSave
-          && save.game().complete && !save.game().saved
-          && !save.version().matches(save.game())) {
-        // A completed game must not inherit the saved flag from an older partial snapshot.
-        saveGame(save.game(), save.index());
-      }
-    });
-    return completion;
+  private CompletableFuture<Path> submitCapturedGame(ContributeGameInfo game, int index,
+      SaveSource source, LizzieFrame owner) throws IOException {
+    ContributionFile file = captureGameSave(game, index, source);
+    GameSaveVersion version = GameSaveVersion.capture(game, source.result());
+    PendingGameSave pending = pendingGameSaves == null ? null : pendingGameSaves.get(game);
+    if (pending != null && pending.deferred != null) {
+      // Save All replaces an unfrozen automatic request at the explicit request's position.
+      SgfSaveCoordinator.renewContribution(pending.completion);
+      pending.deferred = null;
+      pending.sshSource |= game.sshSource;
+      pending.version = version;
+    } else {
+      pending = reserveGameSave(game, index, owner, file.namePrefix() + "(", version);
+    }
+    pending.file.complete(file);
+    return pending.completion;
   }
 
-  private CompletableFuture<Path> writeCapturedGame(CapturedGameSave save, LizzieFrame owner) {
-    return SgfSaveCoordinator.saveContribution(
-        save.directory(), save.namePrefix(), save.result(), save.snapshot(), () -> ownsSaveUi(owner),
-        path -> {
-          if (save.version().complete() && save.version().matches(save.game())) {
-            save.game().saved = true;
-          }
-        }, failure -> logSaveFailure(save.directory(), failure, save.sshSource()));
+  private PendingGameSave reserveGameSave(ContributeGameInfo game, int index, LizzieFrame owner,
+      String prefix, GameSaveVersion version) {
+    if (pendingGameSaves == null) pendingGameSaves = new IdentityHashMap<>();
+    var pending = new PendingGameSave(game, owner, prefix, version);
+    pendingGameSaves.put(game, pending);
+    pending.completion.whenComplete((ignored, failure) -> {
+      pending.deferred = null;
+      if (!pendingGameSaves.remove(game, pending)) return;
+      if (failure == null && ownsSaveUi(owner) && Lizzie.config.contributeAutoSave
+          && game.complete && !game.saved && !pending.version.matches(game)) {
+        // A completed game must not inherit the saved flag from an older partial snapshot.
+        saveGame(game, index);
+      }
+    });
+    return pending;
   }
 
   private static void logSaveFailure(Path target, Throwable failure, boolean sshSource) {

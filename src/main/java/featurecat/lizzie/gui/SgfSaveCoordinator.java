@@ -113,17 +113,11 @@ public final class SgfSaveCoordinator {
         stillCurrent, success, failure);
   }
 
-  /** Admit the frozen board now, even if its contribution result is still being read. */
-  public static CompletableFuture<Path> saveContribution(
-      Path directory, String namePrefix, CompletableFuture<String> result,
-      SGFParser.SaveSnapshot snapshot, BooleanSupplier stillCurrent, Consumer<Path> success,
-      Consumer<Throwable> failure) {
-    // Every possible filename retains this part of the prefix, even after UTF-8 shortening.
-    String prefix = safeFileName(namePrefix + "(");
-    return SAVES.submitContribution(shortenContributionStem(prefix), result, () -> {
-      String resolved = result.join(); // The queue dispatches only after this result settles.
-      String stem = prefix + safeFileName(resolved + ")");
-      // Preserve normal filenames; four bytes per code point still leave room for ".sgf".
+  /** A detached board and its destination, frozen on the contribution owner's thread. */
+  public record ContributionFile(Path directory, String namePrefix, CompletableFuture<String> result,
+      SGFParser.SaveSnapshot snapshot) {
+    private Path write(String resolved) throws IOException {
+      String stem = safeFileName(namePrefix + "(" + resolved + ")");
       if (stem.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 250) {
         stem = shortenContributionStem(stem);
       }
@@ -132,7 +126,26 @@ public final class SgfSaveCoordinator {
         throw new IOException("Invalid contribution filename");
       }
       return writeCaptured(destination, snapshot.serializeWithResult(resolved));
-    }, stillCurrent, success, failure);
+    }
+  }
+
+  /** Register the write order now. Neither a deferred capture nor its result occupies the worker. */
+  public static CompletableFuture<Path> reserveContribution(String prefix,
+      CompletableFuture<ContributionFile> capture, BooleanSupplier stillCurrent,
+      Consumer<Path> success, Consumer<Throwable> failure) {
+    String safePrefix = safeFileName(prefix);
+    String reserved = shortenContributionStem(safePrefix);
+    if (reserved.length() < safePrefix.length()) {
+      // A shortened prefix could end inside a combining sequence. Reserve through a stable separator.
+      reserved = reserved.substring(0, reserved.lastIndexOf('_') + 1);
+    }
+    var result = capture.thenCompose(ContributionFile::result);
+    return SAVES.submitContribution(reserved, result, () -> capture.join().write(result.join()),
+        stillCurrent, success, failure);
+  }
+
+  public static void renewContribution(CompletableFuture<Path> reservation) {
+    SAVES.renewContribution(reservation);
   }
 
   private static String shortenContributionStem(String stem) {

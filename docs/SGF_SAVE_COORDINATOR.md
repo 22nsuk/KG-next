@@ -47,8 +47,9 @@ The queue has 17 admission slots. Each ordinary request occupies one slot, and
 the stream of frozen contribution records occupies one while any of its records
 are outstanding. Independent ready requests can pass a blocked write. Writes
 with potentially matching filenames retain their submission order even across
-different directory paths, which may be aliases. Queue admission compares names
-without querying the filesystem on the event thread. Each manual save
+different directory paths, which may be aliases. The queue compares canonically
+decomposed names without querying the filesystem on the event thread. The writer
+uses the original filename. Each manual save
 updates the current file and recent directory only if a later successful save
 has not already updated that field. Rejection and write failure complete the
 request exceptionally and do not stop subsequent requests.
@@ -202,10 +203,12 @@ watched and detached records replay moves with the contribution game's capture r
 and label analysis with the model that played the move. Finished-game notifications
 on stdout or stderr start one result lookup per game. With automatic saving enabled, completion captures the watched
 or detached record immediately. Move updates delivered later on the other pipe
-request a follow-up save. While a write is pending, one follow-up keeps the latest
-game, its history and its result lookup. The EDT captures that record when the
-preceding write finishes, or when stopping releases the watched board for editing. Each captured contribution immediately registers its target and completion with the
-shared queue, including every game in Save All. The writer yields between records
+request a follow-up save. The first such request reserves its position and completion
+in the shared queue using the game number and ID. Further moves share that reservation
+and move it behind intervening saves. The EDT freezes the latest requested history
+when the preceding write finishes, before stopping releases the board, or before
+applying a move with autosave disabled. Save All freezes each game immediately and
+can use its outstanding reservation at the explicit request's position. The writer yields between records
 to ready independent saves. A completed contribution game is
 marked saved only if the written version still matches it. Contribution result
 lookups read at most the first 8 MiB of the SGF. Local and external SSH each run at
