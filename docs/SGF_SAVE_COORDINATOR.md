@@ -42,9 +42,9 @@ replaying, navigating or pruning the live tree. Other export modes retain every
 variation. Snapshot export modes are explicit values and never change the shared
 raw/comment flags.
 
-A single worker writes accepted requests in order (one active request and at most
-16 waiting requests). Each request includes event-thread preparation, worker I/O
-and event-thread publication. The next request cannot prepare its metadata until
+A single worker writes ready requests in submission order, with capacity for 17
+outstanding requests including the active write. Each request includes event-thread
+preparation, worker I/O and event-thread publication. The next request cannot prepare its metadata until
 the previous publication finishes. Rejection and write failure complete the
 request exceptionally and do not stop subsequent requests.
 
@@ -208,6 +208,9 @@ If the root node has no complete `RE` in that prefix, or the lookup exceeds ten 
 the result stays empty. Each completed game retains its pending lookup across
 automatic contribution engine restarts. An explicit save requested during the lookup freezes
 the board immediately and uses that game's resolved result in both the SGF and its filename.
+The shutdown wait includes this request immediately. Until the result is ready,
+independent SGF saves may use the writer. An overwrite whose path could match the
+pending contribution filename keeps its place after the contribution write.
 When the lookup completes, the watched board also receives the result for ordinary
 SGF saves if the same game history is displayed and its result has not been edited.
 The filename stays a single component beneath the session's save directory.

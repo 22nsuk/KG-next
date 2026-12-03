@@ -1050,6 +1050,8 @@ public class ContributeStartupDesktopTest {
     var workers = resultWorkers("SHARED_RESULT_READS");
     var occupied = new CountDownLatch(workers.getCorePoolSize());
     var release = new CountDownLatch(1);
+    java.util.concurrent.CompletableFuture<?> remoteBatch;
+    Path remoteTarget;
     try {
       for (int i = 0; i < workers.getCorePoolSize(); i++) {
         workers.submit(() -> {
@@ -1063,6 +1065,11 @@ public class ContributeStartupDesktopTest {
       Path remote = Files.writeString(share.resolve("remote.sgf"), "(;RE[B+R])");
       startResultRead(resultReadCommand(share, true, "remote", "Remote", false, remote));
       await(() -> !Lizzie.frame.isContributing && !workers.getQueue().isEmpty());
+      var remoteEngine = Lizzie.frame.contributeEngine;
+      SwingUtilities.invokeAndWait(remoteEngine::saveAllGames);
+      remoteBatch = (java.util.concurrent.CompletableFuture<?>) field(remoteEngine, "allGamesSave");
+      remoteTarget = work.resolve("ContributeGames").resolve((String) field(remoteEngine, "timeStamp"))
+          .resolve("1_remote_Remote_VS_Remote(B+R).sgf");
       Path local = Files.createTempDirectory(work, "healthy-local-");
       Path result = Files.writeString(local.resolve("local.sgf"), "(;RE[W+R])");
       startResultRead(resultReadCommand(local, false, "local", "Local", false, result));
@@ -1071,11 +1078,14 @@ public class ContributeStartupDesktopTest {
       SwingUtilities.invokeAndWait(engine::saveAllGames);
       ((java.util.concurrent.CompletableFuture<?>) field(engine, "allGamesSave")).get(20, TimeUnit.SECONDS);
       Path dir = work.resolve("ContributeGames").resolve((String) field(engine, "timeStamp"));
+      assertFalse(remoteBatch.isDone(), "a stalled SSH save must leave the local writer available");
       assertEquals("W+R", games(engine).get(0).gameResult);
       assertEquals("W+R", SGFParser.parseResult(Files.readString(dir.resolve("1_local_Local_VS_Local(W+R).sgf"))));
     } finally {
       release.countDown();
     }
+    remoteBatch.get(10, TimeUnit.SECONDS);
+    assertEquals("B+R", SGFParser.parseResult(Files.readString(remoteTarget)));
   }
 
   private static java.util.concurrent.ThreadPoolExecutor resultWorkers(String name) throws Exception {
@@ -1134,6 +1144,17 @@ public class ContributeStartupDesktopTest {
           Lizzie.board.getHistory().getGameInfo().setResult("B+R");
       });
       batch = (java.util.concurrent.CompletableFuture<?>) field(engine, "allGamesSave");
+      if (scenario == DelayedResult.STOP) {
+        Path local = run.resolve("while-share-is-pending.sgf");
+        SwingUtilities.invokeAndWait(() -> {
+          LizzieFrame.curFile = local.toFile();
+          Lizzie.config.showReplaceFileHint = false;
+          Lizzie.frame.saveOriFile();
+        });
+        await(() -> Files.isRegularFile(local));
+        assertTrue(Files.readString(local).contains("Edited after capture"));
+        assertFalse(batch.isDone(), "the independent save must commit before the lookup settles");
+      }
     } finally {
       release.countDown();
     }

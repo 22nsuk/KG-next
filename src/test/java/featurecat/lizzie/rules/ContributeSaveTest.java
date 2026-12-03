@@ -165,6 +165,42 @@ class ContributeSaveTest {
     assertEquals(Stone.EMPTY, finalPosition.stones[finalPosition.zobrist.index(1, 0)]);
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void unresolvedContributionLeavesTheWriterAvailableAndPreservesOverwriteOrder(boolean batch)
+      throws Exception {
+    var game = game(0, true);
+    games.add(game);
+    var lookup = new CompletableFuture<String>();
+    Field pendingResult = ContributeGameInfo.class.getDeclaredField("pendingResult");
+    pendingResult.setAccessible(true);
+    pendingResult.set(game, lookup);
+    Path unrelated = outputDirectory.resolve("local.sgf");
+    String edited = "(;SZ[5]C[later explicit save])";
+    CompletableFuture<Void> shutdown;
+    try {
+      SwingUtilities.invokeAndWait(() -> {
+        if (batch) engine.saveAllGames();
+        else saveOne(game);
+      });
+      shutdown = SgfSaveCoordinator.pendingSaves();
+      assertFalse(shutdown.isDone());
+      var local = SgfSaveCoordinator.saveCaptured(unrelated, edited,
+          () -> true, path -> {}, error -> {});
+      assertEquals(edited, Files.readString(local.get(3, TimeUnit.SECONDS)));
+      // The later explicit overwrite targets the filename this lookup will resolve to.
+      SgfSaveCoordinator.saveCaptured(target(game), edited, () -> true, path -> {}, error -> {});
+      assertFalse(shutdown.isDone());
+      assertFalse(Files.exists(target(game)));
+    } finally {
+      lookup.complete(game.gameResult);
+    }
+    shutdown.get(5, TimeUnit.SECONDS);
+    SgfSaveTestSupport.awaitPending();
+    assertTrue(game.saved);
+    assertEquals(edited, Files.readString(target(game)));
+  }
+
   @Test
   void largeBatchWaitsForDiskAndRestoresTheWatchedGameWhileSavingFrozenSnapshots() throws Exception {
     for (int i = 0; i < 20; i++) games.add(game(i, true));

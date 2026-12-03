@@ -102,8 +102,8 @@ public final class SgfSaveCoordinator {
       Path target, SgfSaveQueue.IOOperation<String> snapshot, BooleanSupplier stillCurrent,
       Consumer<Path> success, Consumer<Throwable> failure) {
     Path destination = target.toAbsolutePath().normalize();
-    return submitSave(
-        () -> writeCaptured(destination, snapshot.run()),
+    return SAVES.submit(
+        destination, null, () -> writeCaptured(destination, snapshot.run()),
         stillCurrent, success, failure);
   }
 
@@ -112,13 +112,15 @@ public final class SgfSaveCoordinator {
       Path directory, String namePrefix, CompletableFuture<String> result,
       SGFParser.SaveSnapshot snapshot, BooleanSupplier stillCurrent, Consumer<Path> success,
       Consumer<Throwable> failure) {
-    return submitSave(() -> {
-      // The lookup has its own deadline and worker. The EDT never waits on the file.
-      String resolved = result.join();
-      String stem = safeFileName(namePrefix + "(" + resolved + ")");
+    // Every possible filename retains this part of the prefix, even after UTF-8 shortening.
+    String prefix = safeFileName(namePrefix + "(");
+    Path targetPrefix = directory.toAbsolutePath().normalize().resolve(shortenContributionStem(prefix));
+    return SAVES.submit(targetPrefix, result, () -> {
+      String resolved = result.join(); // The queue dispatches only after this result settles.
+      String stem = prefix + safeFileName(resolved + ")");
       // Preserve normal filenames; four bytes per code point still leave room for ".sgf".
       if (stem.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 250) {
-        stem = stem.substring(0, stem.offsetByCodePoints(0, 60));
+        stem = shortenContributionStem(stem);
       }
       Path destination = directory.resolve(stem + ".sgf").normalize();
       if (!directory.equals(destination.getParent())) {
@@ -126,6 +128,11 @@ public final class SgfSaveCoordinator {
       }
       return writeCaptured(destination, snapshot.serializeWithResult(resolved));
     }, stillCurrent, success, failure);
+  }
+
+  private static String shortenContributionStem(String stem) {
+    int length = Math.min(60, stem.codePointCount(0, stem.length()));
+    return stem.substring(0, stem.offsetByCodePoints(0, length));
   }
 
   private static Path writeCaptured(Path destination, String sgf) throws IOException {
