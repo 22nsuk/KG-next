@@ -37,6 +37,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 /**
  * A user-hidden ({@code encryption||}) engine command must not reach the engine log, the startup
@@ -155,6 +157,50 @@ class HiddenEngineCommandLogTest {
                 + " model=secret-net-b40.bin.gz config=host-token-q9.cfg"),
         app);
     assertTrue(Lizzie.engineStartupStatus.snapshot().detail.contains("PrivateVault-31"));
+  }
+
+  @ParameterizedTest
+  @CsvSource({"true,true", "true,false", "false,true", "false,false"})
+  void bundledOpenClCacheDiagnosticsFollowSavedCommandVisibility(boolean hidden, boolean migrate)
+      throws Exception {
+    Path engineDir = Files.createDirectories(tempDir.resolve("engines/katago/windows-x64"));
+    Files.writeString(engineDir.resolve("lizzieyzy-next-engine-backend.txt"), "opencl");
+    String privateName = "private-cache-41";
+    Path cache = Files.createDirectory(tempDir.resolve(privateName));
+    Path generationMarker = cache.resolve("lizzie-opencl-tuning-generation.txt");
+    if (migrate) {
+      Files.createDirectories(cache.resolve("opencltuning"));
+    } else {
+      // An existing directory makes the marker write fail on Windows and POSIX.
+      Files.createDirectory(generationMarker);
+    }
+    String command =
+        "\"" + engineDir.resolve("katago.exe") + "\" gtp -override-config \"homeDataDir=" + cache + "\"";
+    Leelaz engine = engineFor(hidden, command);
+    runtime.captureStandardError();
+    String os = System.getProperty("os.name");
+    String driver = System.getProperty("lizzie.opencl.nvidiaDriverVersion");
+    try {
+      System.setProperty("os.name", "Windows 11");
+      System.setProperty("lizzie.opencl.nvidiaDriverVersion", "none");
+      engine.startEngine(0);
+    } finally {
+      System.setProperty("os.name", os);
+      if (driver == null) System.clearProperty("lizzie.opencl.nvidiaDriverVersion");
+      else System.setProperty("lizzie.opencl.nvidiaDriverVersion", driver);
+    }
+
+    String app = awaitApp();
+    String diagnostic = migrate
+        ? "stderr: Moved legacy KataGo OpenCL tuning cache"
+        : "stderr: Unable to prepare KataGo OpenCL tuning cache";
+    String line = app.lines().filter(text -> text.contains(diagnostic)).findFirst().orElseThrow();
+    assertEquals(!hidden, line.contains(privateName), line);
+    if (hidden) assertNoFragment(app, List.of(privateName));
+    if (migrate) {
+      assertTrue(Files.isDirectory(cache.resolve("opencltuning-legacy")));
+      assertEquals("serialized-launch-v1", Files.readString(generationMarker));
+    }
   }
 
   @Test

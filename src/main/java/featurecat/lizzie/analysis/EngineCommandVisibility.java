@@ -85,6 +85,11 @@ public enum EngineCommandVisibility {
           .collect(
               Collectors.toUnmodifiableMap(name -> name.toLowerCase(Locale.ROOT), name -> name));
 
+  /** Read only the saved command format, before its arguments are decoded for launch. */
+  public static EngineCommandVisibility fromSavedCommand(String command) {
+    return command != null && command.startsWith("encryption||") ? HIDDEN : VISIBLE;
+  }
+
   public boolean isHidden() {
     return this == HIDDEN;
   }

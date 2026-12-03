@@ -1182,10 +1182,7 @@ public class Leelaz {
 
   public void setEngineCommand(String commandString) {
     oriEngineCommand = commandString;
-    engineCommandVisibility =
-        commandString.startsWith("encryption||")
-            ? EngineCommandVisibility.HIDDEN
-            : EngineCommandVisibility.VISIBLE;
+    engineCommandVisibility = EngineCommandVisibility.fromSavedCommand(commandString);
     if (engineCommandVisibility.isHidden()) {
       commandString = commandString.substring(12);
       commandString = Utils.doDecrypt2(commandString);
@@ -1607,7 +1604,11 @@ public class Leelaz {
                 : "First launch may take a little longer.");
       }
       List<String> launchCommands =
-          KataGoRuntimeHelper.prepareBundledLaunchCommand(commands, engineExecutable);
+          KataGoRuntimeHelper.prepareBundledLaunchCommand(
+              commands,
+              engineExecutable,
+              KataGoRuntimeHelper.LaunchPurpose.MAIN_GTP,
+              sharedDiagnosticVisibility());
       launchCommands =
           KataGoRuntimeHelper.applyEntryLaunchPolicy(
               launchCommands, engineExecutable, threadPolicyAtStart);
@@ -10747,7 +10748,8 @@ public class Leelaz {
     AutomaticRestartAttempt attempt = beginAutomaticEngineRestartAttempt();
     if (attempt == null
         || !openClCompatibilityRecoveryAttempted.compareAndSet(false, true)
-        || !KataGoRuntimeHelper.rememberOpenClFp32Compatibility(commands, engineExecutable)) {
+        || !KataGoRuntimeHelper.rememberOpenClFp32Compatibility(
+            commands, engineExecutable, sharedDiagnosticVisibility(failedIncarnation))) {
       if (attempt != null) {
         attempt.close();
       }
@@ -10853,7 +10855,8 @@ public class Leelaz {
       Path engineExecutable = bundledOpenClNativeRecoveryExecutable(binding.process);
       return engineExecutable != null
           && openClCompatibilityRecoveryAttempted.compareAndSet(false, true)
-          && KataGoRuntimeHelper.rememberOpenClFp32Compatibility(commands, engineExecutable);
+          && KataGoRuntimeHelper.rememberOpenClFp32Compatibility(
+              commands, engineExecutable, binding.diagnosticVisibility);
     }
   }
 

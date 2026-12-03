@@ -11,6 +11,7 @@ import featurecat.lizzie.Config;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.AnalysisEngine;
 import featurecat.lizzie.analysis.AnalysisResourceCoordinator;
+import featurecat.lizzie.analysis.EngineCommandVisibility;
 import featurecat.lizzie.analysis.EngineManager;
 import featurecat.lizzie.analysis.Leelaz;
 import featurecat.lizzie.gui.EngineData;
@@ -1762,6 +1763,15 @@ public final class KataGoRuntimeHelper {
 
   public static List<String> prepareBundledLaunchCommand(
       List<String> originalCommand, Path enginePath, LaunchPurpose purpose) {
+    return prepareBundledLaunchCommand(
+        originalCommand, enginePath, purpose, EngineCommandVisibility.VISIBLE);
+  }
+
+  public static List<String> prepareBundledLaunchCommand(
+      List<String> originalCommand,
+      Path enginePath,
+      LaunchPurpose purpose,
+      EngineCommandVisibility visibility) {
     if (originalCommand == null) {
       return null;
     }
@@ -1800,7 +1810,12 @@ public final class KataGoRuntimeHelper {
     try {
       Files.createDirectories(homeDataDir);
     } catch (IOException e) {
-      e.printStackTrace();
+      if (visibility.isHidden()) {
+        System.err.println(
+            "Unable to prepare KataGo home data directory: " + visibility.errorText(e));
+      } else {
+        e.printStackTrace();
+      }
       return launchCommand;
     }
 
@@ -1810,7 +1825,7 @@ public final class KataGoRuntimeHelper {
     } else {
       appendOverrideConfig(launchCommand, "homeDataDir=" + homeDataDir.toString());
       prepareBundledOpenClTuningCache(
-          enginePath, resolveEffectiveHomeDataDir(launchCommand, homeDataDir));
+          enginePath, resolveEffectiveHomeDataDir(launchCommand, homeDataDir), visibility);
     }
     appendAnalysisPvLenOverride(launchCommand);
     if (purpose == LaunchPurpose.HUMAN_SL) {
@@ -2170,6 +2185,12 @@ public final class KataGoRuntimeHelper {
 
   public static boolean rememberOpenClFp32Compatibility(
       List<String> originalCommand, Path enginePath) {
+    return rememberOpenClFp32Compatibility(
+        originalCommand, enginePath, EngineCommandVisibility.VISIBLE);
+  }
+
+  public static boolean rememberOpenClFp32Compatibility(
+      List<String> originalCommand, Path enginePath, EngineCommandVisibility visibility) {
     if (!isBundledOpenClPath(enginePath)) {
       return false;
     }
@@ -2192,7 +2213,7 @@ public final class KataGoRuntimeHelper {
       return true;
     } catch (IOException e) {
       System.err.println(
-          "Unable to remember KataGo OpenCL FP32 compatibility mode: " + e.getLocalizedMessage());
+          "Unable to remember KataGo OpenCL FP32 compatibility mode: " + visibility.errorMessage(e));
       return false;
     }
   }
@@ -3377,7 +3398,8 @@ public final class KataGoRuntimeHelper {
                     "logToStderr", "false",
                     "logAllGTPCommunication", "false",
                     "logSearchInfo", "false"));
-    return prepareBundledLaunchCommand(command, snapshot.enginePath, LaunchPurpose.BENCHMARK);
+    return prepareBundledLaunchCommand(
+        command, snapshot.enginePath, LaunchPurpose.BENCHMARK, snapshot.commandVisibility());
   }
 
   private static Map<String, String> inheritedOfficialBenchmarkOverrides(SetupSnapshot snapshot) {
@@ -3438,7 +3460,8 @@ public final class KataGoRuntimeHelper {
     forcedOverrides.put("logAllGTPCommunication", "false");
     forcedOverrides.put("logSearchInfo", "false");
     command = KataGoCommandSpec.parse(command).withForcedOverrides(forcedOverrides);
-    return prepareBundledLaunchCommand(command, snapshot.enginePath, LaunchPurpose.BENCHMARK);
+    return prepareBundledLaunchCommand(
+        command, snapshot.enginePath, LaunchPurpose.BENCHMARK, snapshot.commandVisibility());
   }
 
   private static Map<String, String> inheritedBenchmarkOverrides(SetupSnapshot snapshot) {
@@ -5621,7 +5644,8 @@ public final class KataGoRuntimeHelper {
     }
   }
 
-  private static void prepareBundledOpenClTuningCache(Path enginePath, Path homeDataDir) {
+  private static void prepareBundledOpenClTuningCache(
+      Path enginePath, Path homeDataDir, EngineCommandVisibility visibility) {
     if (!isBundledOpenClPath(enginePath) || homeDataDir == null) {
       return;
     }
@@ -5639,7 +5663,8 @@ public final class KataGoRuntimeHelper {
           Path quarantine = availableOpenClTuningQuarantinePath(homeDataDir);
           Files.move(tuningDir, quarantine);
           System.err.println(
-              "Moved legacy KataGo OpenCL tuning cache to " + quarantine.toAbsolutePath());
+              "Moved legacy KataGo OpenCL tuning cache to "
+                  + visibility.engineOutput(quarantine.toAbsolutePath().toString()));
         }
         Files.writeString(
             generationMarker,
@@ -5650,7 +5675,7 @@ public final class KataGoRuntimeHelper {
             StandardOpenOption.WRITE);
       } catch (IOException e) {
         System.err.println(
-            "Unable to prepare KataGo OpenCL tuning cache: " + e.getLocalizedMessage());
+            "Unable to prepare KataGo OpenCL tuning cache: " + visibility.errorMessage(e));
       }
     }
   }
