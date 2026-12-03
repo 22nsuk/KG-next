@@ -3322,9 +3322,10 @@ class LizzieFrameRegressionTest {
       try {
         setDeclaredField(AnalysisEngine.class, worker, "sharedForegroundRestoreInProgress", true);
         Method release =
-            LizzieFrame.class.getDeclaredMethod("releaseCompletedYikeCurveEngine", AnalysisEngine.class);
+            LizzieFrame.class.getDeclaredMethod(
+                "releaseCompletedYikeCurveEngine", AnalysisEngine.class, boolean.class);
         release.setAccessible(true);
-        SwingUtilities.invokeAndWait(() -> invokeReflectiveResult(release, frame, worker));
+        SwingUtilities.invokeAndWait(() -> invokeReflectiveResult(release, frame, worker, false));
         assertSame(worker, frame.analysisEngine);
         assertFalse(worker.isNormalEnd, "the foreground engine still belongs to the pending restore");
 
@@ -3683,6 +3684,7 @@ class LizzieFrameRegressionTest {
               frame.presentUnrestoredForegroundEngine(leelaz);
               engine.failureCallback.accept(ForegroundRestoreResult.FAILED);
             });
+        assertTrue(engine.closedAfterFailure);
         assertNotNull(engine.exitFailureContinuation);
         SwingUtilities.invokeAndWait(engine::failExit);
         drainEdt();
@@ -5326,6 +5328,7 @@ class LizzieFrameRegressionTest {
     private boolean requestLifecycleInProgress;
     private CountDownLatch manualRequestStarted;
     private int normalQuitCount;
+    private boolean closedAfterFailure;
     private Runnable exitContinuation;
     private Runnable exitFailureContinuation;
     private Consumer<ForegroundRestoreResult> completionCallback;
@@ -5435,6 +5438,12 @@ class LizzieFrameRegressionTest {
       normalQuitCount++;
       exitContinuation = afterRestore;
       exitFailureContinuation = afterRestoreFailure;
+    }
+
+    @Override
+    public void closeAfterFailure(Consumer<ForegroundRestoreResult> finished) {
+      closedAfterFailure = true;
+      normalQuitWithRestoreResult(finished);
     }
 
     @Override

@@ -12742,7 +12742,7 @@ public class LizzieFrame extends JFrame {
                         return;
                       }
                       if (!newAnalysisEngine.isLoaded()) {
-                        newAnalysisEngine.normalQuit();
+                        newAnalysisEngine.closeAfterFailure(null);
                         updateYikeLiveSyncStatus(
                             statusUrl,
                             text("YikeLiveDialog.curveFailed", "Failed to start graph completion"));
@@ -12845,7 +12845,7 @@ public class LizzieFrame extends JFrame {
                   ? text("YikeLiveDialog.curveUpdated", "Graph updated.")
                   : text("YikeLiveDialog.curveUpToDate", "Graph is up to date.")));
     }
-    releaseCompletedYikeCurveEngine(targetEngine);
+    releaseCompletedYikeCurveEngine(targetEngine, current && failed);
     if (current) {
       if (!failed) {
         refreshCompletedAnalysisProgress();
@@ -12860,7 +12860,7 @@ public class LizzieFrame extends JFrame {
         && root == currentHistoryRoot();
   }
 
-  private void releaseCompletedYikeCurveEngine(AnalysisEngine targetEngine) {
+  private void releaseCompletedYikeCurveEngine(AnalysisEngine targetEngine, boolean afterFailure) {
     if (targetEngine == null
         || !targetEngine.isAutomaticBackgroundTask()
         || (targetEngine.usesSharedForegroundEngine()
@@ -12869,7 +12869,8 @@ public class LizzieFrame extends JFrame {
       return;
     }
     targetEngine.clearRequestCallbacks();
-    targetEngine.normalQuit();
+    if (afterFailure) targetEngine.closeAfterFailure(null);
+    else targetEngine.normalQuit();
     if (analysisEngine == targetEngine) {
       analysisEngine = null;
     }

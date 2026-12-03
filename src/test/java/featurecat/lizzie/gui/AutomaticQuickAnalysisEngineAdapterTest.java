@@ -496,6 +496,7 @@ class AutomaticQuickAnalysisEngineAdapterTest {
           assertTrue(client.releases.isEmpty());
         });
     executor.run(CLOSE);
+    assertTrue(worker.closedAfterFailure);
     onEdt(() -> assertTrue(client.releases.isEmpty(), "Release must await physical handback"));
     worker.finishClose(closeRestore);
     flushEdt();
@@ -705,6 +706,14 @@ class AutomaticQuickAnalysisEngineAdapterTest {
       admissionClosed = true;
       live = false;
       lifecycle = false;
+    }
+
+    private boolean closedAfterFailure;
+
+    @Override
+    public void closeAfterFailure(Consumer<ForegroundRestoreResult> finished) {
+      closedAfterFailure = true;
+      normalQuitWithRestoreResult(finished);
     }
 
     @Override

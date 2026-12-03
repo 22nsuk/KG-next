@@ -748,7 +748,7 @@ public class AnalysisEngine {
       // Do not interrupt or await the reader that may itself be completing an analysis.
       executor.shutdown();
       executorErr.shutdown();
-      // A failure callback may close us again. Keep the first bounded drain policy intact.
+      // A failure callback may close us again. Explicit retirement uses cancel().
       if (cleanup != null) return;
       if (!preserveOutputTail && attempt != null) attempt.cancel();
       cleanup = new Thread(() -> finishCleanup(preserveOutputTail), "analysis-engine-cleanup");
@@ -756,11 +756,17 @@ public class AnalysisEngine {
       cleanup.start();
     }
 
+    // Explicit retirement supersedes an SSH drain already claimed by the stdout reader.
+    private synchronized void cancel() {
+      if (cleanup != null && attempt != null && attempt.isSsh()) attempt.cancel();
+      close(false);
+    }
+
     private void closeForExit() {
       requestShutdown();
       isNormalEnd = true;
       isLoaded = false;
-      close(false);
+      cancel();
     }
 
     private void finishCleanup(boolean preserveOutputTail) {
@@ -837,10 +843,11 @@ public class AnalysisEngine {
     if (transport != null) transport.close();
   }
 
-  private void closeReaderResources() {
+  private void closeReaderResources(boolean afterFailure) {
     ReaderResources resources = readerResources;
     if (resources != null) {
-      resources.close(false);
+      if (afterFailure) resources.close(false);
+      else resources.cancel();
     } else {
       // A failed connection may have a transport but no reader tasks yet.
       closeBackend(process, javaSSH, remoteTransport, startupDiagnosticAttempt);
@@ -854,8 +861,8 @@ public class AnalysisEngine {
     try {
       while ((line = resources.stderr.readLine()) != null) {
         if (attempt != null) {
-          attempt.output("stderr", line, resources.localOutput);
-          if (attempt != startupDiagnosticAttempt) continue;
+          boolean accepted = attempt.output("stderr", line, resources.localOutput);
+          if (attempt != startupDiagnosticAttempt || (!accepted && attempt.isSsh())) continue;
         }
         try {
           parseLineForError(line);
@@ -886,8 +893,8 @@ public class AnalysisEngine {
       String line = "";
       while ((line = resources.stdout.readLine()) != null) {
         if (attempt != null) {
-          attempt.output("stdout", line, resources.localOutput);
-          if (attempt != startupDiagnosticAttempt) continue;
+          boolean accepted = attempt.output("stdout", line, resources.localOutput);
+          if (attempt != startupDiagnosticAttempt || (!accepted && attempt.isSsh())) continue;
         }
         try {
           parseLine(line.toString());
@@ -1631,9 +1638,18 @@ public class AnalysisEngine {
    * Stops this worker and reports the actual handback result, including an earlier restore failure.
    */
   public void normalQuitWithRestoreResult(Consumer<ForegroundRestoreResult> finished) {
-    Runnable afterRestore =
-        finished == null ? null : () -> finished.accept(foregroundRestoreResult);
+    Runnable afterRestore = restoreCallback(finished);
     normalQuit(afterRestore, afterRestore);
+  }
+
+  /** A failure callback can release the worker while its EOF diagnostic still owns the readers. */
+  public void closeAfterFailure(Consumer<ForegroundRestoreResult> finished) {
+    Runnable afterRestore = restoreCallback(finished);
+    normalQuit(afterRestore, afterRestore, true);
+  }
+
+  private Runnable restoreCallback(Consumer<ForegroundRestoreResult> finished) {
+    return finished == null ? null : () -> finished.accept(foregroundRestoreResult);
   }
 
   /**
@@ -1641,11 +1657,16 @@ public class AnalysisEngine {
    * restore failure remains a failure; dedicated workers use {@code afterRestore}.
    */
   public void normalQuit(Runnable afterRestore, Runnable afterRestoreFailure) {
+    normalQuit(afterRestore, afterRestoreFailure, false);
+  }
+
+  private void normalQuit(
+      Runnable afterRestore, Runnable afterRestoreFailure, boolean afterFailure) {
     requestShutdown();
     isNormalEnd = true;
     isLoaded = false;
     AnalysisResourceCoordinator.processStopped(this, purpose, process);
-    closeReaderResources();
+    closeReaderResources(afterFailure);
     shutdownRemoteGtpSetupAckTimeoutExecutor();
     if (sharedForegroundEngine != null) {
       requestDispatchFailed = true;
@@ -3038,7 +3059,7 @@ public class AnalysisEngine {
     isNormalEnd = true;
     isLoaded = false;
     AnalysisResourceCoordinator.processStopped(this, purpose, process);
-    closeReaderResources();
+    closeReaderResources(false);
     shutdownRemoteGtpSetupAckTimeoutExecutor();
     releaseSharedForegroundLease();
   }

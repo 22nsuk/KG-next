@@ -100,6 +100,7 @@ class WholeGameAnalysisSessionTest {
       assertTrue(fixture.engine.shutdownRequested);
       assertTrue(fixture.engine.callbacksCleared);
       assertTrue(fixture.engine.quitCalled.await(2, TimeUnit.SECONDS));
+      assertTrue(fixture.engine.closedAfterFailure);
       drainEdt();
     }
   }
@@ -1416,6 +1417,14 @@ class WholeGameAnalysisSessionTest {
     @Override
     public void clearRequestCallbacks() {
       callbacksCleared = true;
+    }
+
+    private boolean closedAfterFailure;
+
+    @Override
+    public void closeAfterFailure(Consumer<ForegroundRestoreResult> finished) {
+      closedAfterFailure = true;
+      normalQuitWithRestoreResult(finished);
     }
 
     @Override

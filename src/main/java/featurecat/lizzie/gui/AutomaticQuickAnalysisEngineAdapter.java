@@ -186,7 +186,11 @@ final class AutomaticQuickAnalysisEngineAdapter implements AutomaticQuickAnalysi
       return;
     }
     if (!frame.isAnalysisEngineReusable(warmed)) {
-      closeUnclaimed(warmed);
+      if (warmed != null && !warmed.isLoaded()) {
+        background("quick-analysis-unclaimed-close", () -> warmed.closeAfterFailure(null));
+      } else {
+        closeUnclaimed(warmed);
+      }
       failWaiting();
       return;
     }
@@ -381,7 +385,7 @@ final class AutomaticQuickAnalysisEngineAdapter implements AutomaticQuickAnalysi
           () -> {
             synchronized (dispatchLock) {
               engine.clearRequestCallbacks();
-              engine.normalQuitWithRestoreResult(
+              Consumer<ForegroundRestoreResult> afterRestore =
                   restore ->
                       onEdt(
                           () -> {
@@ -394,7 +398,9 @@ final class AutomaticQuickAnalysisEngineAdapter implements AutomaticQuickAnalysi
                                         : restore;
                             finished.accept(outcome);
                             ensureWorker();
-                          }));
+                          });
+              if (requestFailed) engine.closeAfterFailure(afterRestore);
+              else engine.normalQuitWithRestoreResult(afterRestore);
             }
           });
     }

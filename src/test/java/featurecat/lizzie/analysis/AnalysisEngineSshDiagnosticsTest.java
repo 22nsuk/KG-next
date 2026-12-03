@@ -9,6 +9,7 @@ import ch.qos.logback.core.read.ListAppender;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.gui.EngineFailedMessage.DiagnosticActionResult;
 import featurecat.lizzie.gui.GtpConsolePane;
+import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.logging.LogCategories;
 import featurecat.lizzie.util.KataGoRuntimeHelper.TensorRtRepairContext;
 import java.io.ByteArrayOutputStream;
@@ -33,6 +34,7 @@ import javax.swing.SwingUtilities;
 import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 
@@ -42,7 +44,11 @@ class AnalysisEngineSshDiagnosticsTest {
   @Test
   void sshStdoutEofKeepsTheSameConnectionsLateStderrForTheLocalWindow() throws Exception {
     try (var session = new RemoteSession()) {
+      var failureHandled = new CountDownLatch(1);
+      session.engine.setFailureCallback(
+          result -> session.engine.closeAfterFailure(restore -> failureHandled.countDown()));
       session.stdout.close();
+      assertTrue(failureHandled.await(2, TimeUnit.SECONDS));
       session.awaitCollectingTail();
       assertTrue(session.attempt.collectingOutput());
       assertEquals(1, session.backendClosed.getCount());
@@ -59,6 +65,36 @@ class AnalysisEngineSshDiagnosticsTest {
       assertEquals("WHOLE_GAME_ANALYSIS", diagnostic.toJson().getString("launchPurpose"));
       assertFalse(diagnostic.toJson().getJSONObject("launch").has("readerIncarnation"));
       session.assertNoSharedSecret();
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"shutdown,false", "replacement,false", "applicationExit,false", "shutdown,true"})
+  void explicitRetirementStopsAnActiveSshDrain(String retirement, boolean ready) throws Exception {
+    try (var session = new RemoteSession()) {
+      if (ready) session.attempt.ready();
+      session.stdout.close();
+      session.awaitOutputDrain();
+      synchronized (session.stderr) {
+        switch (retirement) {
+          case "replacement" -> session.engine.normalQuitWithRestoreResult(null);
+          case "applicationExit" -> AnalysisEngine.shutdownAllResources();
+          default -> session.engine.shutdown();
+        }
+        // Bytes already in the pipe can still arrive while the transport closes.
+        session.stderr.writeLine(SECRET);
+        assertFalse(session.attempt.collectingOutput());
+      }
+      session.assertStopped(); // The fixture clock stays frozen before the drain deadline.
+      assertFalse(session.localText().contains(SECRET));
+      assertTrue(
+          ((RecordingConsole) Lizzie.gtpConsole).lines.stream().noneMatch(line -> line.contains(SECRET)));
+      if (ready) assertNull(session.attempt.snapshot());
+      else {
+        var tail =
+            session.attempt.snapshot().toJson().getJSONObject("sources").getJSONObject("process-tail");
+        assertEquals("cancelled", tail.getString("terminalReason"));
+      }
     }
   }
 
@@ -244,8 +280,11 @@ class AnalysisEngineSshDiagnosticsTest {
     private final RecordingEngine engine;
     private final Object resources;
     private final GtpConsolePane previousConsole;
+    private final LizzieFrame previousFrame;
 
     private RemoteSession() throws Exception {
+      previousFrame = Lizzie.frame;
+      Lizzie.frame = allocate(RecordingFrame.class);
       previousConsole = Lizzie.gtpConsole;
       RecordingConsole console = allocate(RecordingConsole.class);
       console.lines = new CopyOnWriteArrayList<>();
@@ -326,6 +365,7 @@ class AnalysisEngineSshDiagnosticsTest {
       } finally {
         diagnostics.close();
         Lizzie.gtpConsole = previousConsole;
+        Lizzie.frame = previousFrame;
       }
     }
   }
@@ -382,6 +422,11 @@ class AnalysisEngineSshDiagnosticsTest {
       ended = true;
       notifyAll();
     }
+  }
+
+  private static final class RecordingFrame extends LizzieFrame {
+    @Override
+    public void requestProblemListRefresh() {}
   }
 
   private static final class RecordingConsole extends GtpConsolePane {
