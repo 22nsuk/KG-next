@@ -77,9 +77,12 @@ final class SanitizingEncoder extends EncoderBase<ILoggingEvent> {
   @Override
   public byte[] encode(ILoggingEvent event) {
     try {
-      String formatted = layout.doLayout(event);
-      byte[] encoded =
-          frameContinuations(sanitizer.sanitize(formatted)).getBytes(StandardCharsets.UTF_8);
+      String record = frameContinuations(sanitizer.sanitize(layout.doLayout(event)));
+      // Redacting a terminal credential can consume the layout's newline along with the value.
+      if (!record.endsWith("\n")) {
+        record += System.lineSeparator();
+      }
+      byte[] encoded = record.getBytes(StandardCharsets.UTF_8);
       if (encoded.length <= LoggingLimits.MAX_PERSISTED_EVENT_BYTES) {
         return encoded;
       }

@@ -410,6 +410,36 @@ class DiagnosticBundleExporterTest {
   }
 
   @Test
+  void terminalCommandPasswordKeepsAdjacentWritersInSeparateRecords() throws Exception {
+    LoggingRuntime first = start();
+    var crash = LoggerFactory.getLogger(LogCategories.CRASH);
+    crash.error(
+        "first-writer-evidence plink -pw {}",
+        "PasswordCanary\r\nPasswordContinuationCanary");
+    assertTrue(first.awaitIdle(10, TimeUnit.SECONDS));
+
+    LoggingRuntime second = start();
+    crash.error("SecondWriterCanary");
+    assertTrue(second.awaitIdle(10, TimeUnit.SECONDS));
+
+    Map<String, byte[]> entries = unzipEntries(exportDefault(first));
+    assertNoCanaries(entries, "PasswordCanary", "PasswordContinuationCanary", "SecondWriterCanary");
+    assertTrue(
+        text(entries, "logs/lizzie/crash.log").contains("first-writer-evidence plink -pw <redacted>"));
+    assertEquals(
+        1,
+        source(manifest(entries), "lizzie-crash").getJSONObject("sessionRecordsExcluded")
+            .getInt("otherSession"));
+
+    String persisted = Files.readString(first.logsDirectory().resolve("crash.log"));
+    List<String> lines = persisted.lines().toList();
+    assertEquals(2, lines.size(), persisted);
+    assertTrue(lines.get(0).endsWith("first-writer-evidence plink -pw <redacted>"), persisted);
+    assertTrue(lines.get(1).contains("session=" + second.applicationLogSessionId()), persisted);
+    assertTrue(lines.get(1).endsWith("SecondWriterCanary"), persisted);
+  }
+
+  @Test
   void recordsLoggedOffTheStartingThreadCarryTheWriterSessionDespiteMdc() throws Exception {
     LoggingRuntime runtime = start();
     String running = runtime.applicationLogSessionId();

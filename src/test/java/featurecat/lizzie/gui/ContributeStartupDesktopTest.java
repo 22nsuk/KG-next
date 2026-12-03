@@ -100,6 +100,21 @@ public class ContributeStartupDesktopTest {
     probe("stalled-share");
   }
 
+  @Test
+  void stderrCompletionIncludesTheLastMoveAndResultInSaveAll() throws Exception {
+    probe("complete-stderr");
+  }
+
+  @Test
+  void stdoutCompletionAutomaticallySavesWithoutSwitchingGames() throws Exception {
+    probe("complete-stdout");
+  }
+
+  @Test
+  void crossedStreamsPreserveLateMovesAndIgnoreDuplicateCompletion() throws Exception {
+    probe("complete-crossed");
+  }
+
   private void probe(String suite) throws Exception {
     DesktopProbeProcess.requireDisplay();
     Path result =
@@ -121,7 +136,9 @@ public class ContributeStartupDesktopTest {
       System.setProperty("lizzie.work.dir", work.toString());
       Lizzie.main(new String[0]);
       await(() -> Lizzie.frame != null && Lizzie.frame.isShowing());
-      if (args[0].equals("result-disclosure")) {
+      if (args[0].startsWith("complete-")) {
+        verifyCompletion(work, args[0]);
+      } else if (args[0].equals("result-disclosure")) {
         verifyResultReadDisclosure(work);
       } else if (args[0].equals("stalled-share")) {
         verifyStalledShare(work);
@@ -519,6 +536,31 @@ public class ContributeStartupDesktopTest {
         StandardOpenOption.CREATE,
         StandardOpenOption.APPEND);
     switch (mode) {
+      case "complete-stdout", "complete-stderr", "complete-crossed" -> {
+        boolean crossed = mode.equals("complete-crossed");
+        JSONObject game = gameOutput().put("gameId", "played");
+        Path sgf = Files.writeString(run.resolve("played.sgf"), "(;RE[W+2.5])");
+        String finished = "Finished game 1 (rating), uploaded sgf " + sgf;
+        if (crossed) {
+          System.err.println(finished);
+          // Delivery of this second stderr record acknowledges that the first was processed.
+          System.err.println(gameOutput().put("gameId", "watched"));
+        } else {
+          System.out.println(game);
+        }
+        waitFile(run.resolve("release"));
+        if (crossed) {
+          System.out.println(game);
+          waitFile(run.resolve("next"));
+          game.getJSONArray("moves").put(game.getJSONArray("move"));
+          System.out.println(game.put("move", new org.json.JSONArray(List.of("B", "C3"))));
+          System.out.println(finished);
+        } else {
+          (mode.equals("complete-stdout") ? System.out : System.err).println(finished);
+        }
+        System.out.println("All cleaned up, quitting");
+        return;
+      }
       case "result-restart" -> {
         if (launches(run).size() == 1) {
           System.out.println(gameOutput().put("gameId", "delayed")
@@ -838,6 +880,49 @@ public class ContributeStartupDesktopTest {
       Lizzie.config.contributeCommand = command;
       Lizzie.frame.startContributeEngine();
     });
+  }
+
+  private static void verifyCompletion(Path work, String mode) throws Exception {
+    boolean autoSave = !mode.equals("complete-stderr");
+    boolean crossed = mode.equals("complete-crossed");
+    SwingUtilities.invokeAndWait(() -> Lizzie.config.contributeAutoSave = autoSave);
+    Path run = start(work, mode, true);
+    var engine = Lizzie.frame.contributeEngine;
+    await(() -> {
+      synchronized (engine) { return games(engine).size() == 1 && engine.watchingGameIndex == 0; }
+    });
+    Path dir = work.resolve("ContributeGames").resolve((String) field(engine, "timeStamp"));
+    Path target = dir.resolve((crossed ? 2 : 1) + "_played_game_VS_game(W+2.5).sgf");
+    long before = SgfSaveCoordinator.acceptedSaveRevision();
+    Files.createFile(run.resolve("release"));
+    if (crossed) {
+      await(() -> Files.isRegularFile(target));
+      SgfSaveTestSupport.awaitPending();
+      // A repeated finish on the other stream must not start a second lookup.
+      Files.writeString(run.resolve("played.sgf"), "(;RE[B+R])");
+      Files.createFile(run.resolve("next"));
+    }
+    await(() -> !Lizzie.frame.isContributing);
+    if (!autoSave) {
+      assertEquals(before, SgfSaveCoordinator.acceptedSaveRevision());
+      SwingUtilities.invokeAndWait(engine::saveAllGames);
+    }
+    SgfSaveTestSupport.awaitPending();
+    var game = games(engine).get(crossed ? 1 : 0);
+    assertTrue(game.complete, "the finish event must reach the completed game");
+    assertTrue(game.saved, "a successful write must mark the final game version saved");
+    assertEquals("W+2.5", game.gameResult);
+    String saved = Files.readString(target);
+    assertEquals("W+2.5", SGFParser.parseResult(saved));
+    assertTrue(saved.contains(";B[dp]") && saved.contains(";W[pd]"), saved);
+    if (crossed) {
+      assertTrue(saved.contains(";B[cq]"), saved);
+      assertEquals(0, engine.watchingGameIndex);
+      try (var files = Files.list(dir)) {
+        assertEquals(List.of(target), files.toList());
+      }
+    }
+    assertEquals(before + (crossed ? 2 : 1), SgfSaveCoordinator.acceptedSaveRevision());
   }
 
   private static void verifySaveAfterOpen(Path work) throws Exception {

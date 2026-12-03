@@ -31,6 +31,7 @@ import java.nio.file.Path;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -80,6 +81,7 @@ public class ContributeEngine {
   private BoardHistoryList watchedHistory;
   private Map<ContributeGameInfo, PendingGameSave> pendingGameSaves;
   private CompletableFuture<Void> allGamesSave;
+  private CompletableFuture<Path> lastGameWrite;
 
   private record GameSaveVersion(
       boolean complete, CompletableFuture<String> result,
@@ -138,6 +140,12 @@ public class ContributeEngine {
     final EngineStartupDiagnostics.Attempt diagnostic;
     final LocalEngineFailureOutput localFailureOutput;
     final File workingDirectory;
+    // The two pipe readers can deliver a finish before the first move for its game.
+    // Text-only launches never supply move records. Bound their unmatched IDs by KataGo's
+    // maximum supported number of simultaneous contribution games.
+    private static final int MAX_UNMATCHED_FINISHES = 16_000;
+    final LinkedHashMap<String, String> finishesBeforeMoves = new LinkedHashMap<>();
+
     Process process;
     ContributeSSHController ssh;
     OutputStream stdin;
@@ -159,6 +167,13 @@ public class ContributeEngine {
       this.diagnostic = diagnostic;
       localFailureOutput =
           diagnostic.isSsh() ? new LocalEngineFailureOutput(EngineCommandVisibility.VISIBLE) : null;
+    }
+
+    void rememberFinish(String id, String path) {
+      finishesBeforeMoves.putIfAbsent(id, path);
+      if (finishesBeforeMoves.size() > MAX_UNMATCHED_FINISHES) {
+        finishesBeforeMoves.remove(finishesBeforeMoves.keySet().iterator().next());
+      }
     }
 
     boolean sendControlCommand(String command) {
@@ -445,27 +460,25 @@ public class ContributeEngine {
         Lizzie.frame.addContributeLine(sanitizer.sanitize(line), !stderr);
         return null;
       }
-      if (json.has("gameId")
-          && json.has("initialStones")
-          && json.has("moves")
-          && json.has("move")
-          && json.has("moveInfos")
-          && getJsonGameInfo(json, contributeGames, unParseGameInfos)) {
-        // A live game's moves remain usable even if the terminal evidence window has closed.
-        if (timely) launch.diagnostic.ready();
-        setViewGames();
-        if (watchingGameIndex == -1 && !contributeGames.isEmpty()) {
-          watchingGameIndex = 0;
-          setGameToBoard(contributeGames.get(0), watchingGameIndex, false);
-          startWatchingGameThread();
-        }
+      if (!json.has("gameId") || !json.has("initialStones") || !json.has("moves")
+          || !json.has("move") || !json.has("moveInfos")) return null;
+      int index = applyGameUpdate(json, contributeGames, unParseGameInfos);
+      if (index < 0) return null;
+      // A live game's moves remain usable even if the terminal evidence window has closed.
+      if (timely) launch.diagnostic.ready();
+      if (watchingGameIndex == -1) {
+        watchingGameIndex = 0;
+        setGameToBoard(contributeGames.get(0), watchingGameIndex, false);
+        startWatchingGameThread();
       }
+      ContributeGameInfo game = contributeGames.get(index);
+      String finishedPath = launch.finishesBeforeMoves.remove(game.gameId);
+      if (finishedPath != null) completeGame(launch, index, finishedPath);
+      else autoSaveCompletedGame(game, index);
+      setViewGames();
       return null;
     }
-    if (stderr) {
-      Lizzie.frame.addContributeLine(sanitizer.sanitize(line), false);
-      return timely ? parseTips(line, launch) : null;
-    } else return parseLine(line, launch, timely);
+    return parseLine(line, launch, stderr, timely);
   }
 
   private void classify(Launch launch, String line, boolean jsonError) {
@@ -609,10 +622,10 @@ public class ContributeEngine {
     };
   }
 
-  private Runnable parseLine(String line, Launch launch, boolean timely) {
+  private Runnable parseLine(String line, Launch launch, boolean stderr, boolean timely) {
     Runnable notification = null;
     // 2022-03-14 09:00:41+0800: KataGo v1.10.0
-    if (timely && !getVersion && line.contains("KataGo")) {
+    if (!stderr && timely && !getVersion && line.contains("KataGo")) {
       String params[] = line.split(" ");
       if (params.length == 4 && params[3].startsWith("v")) {
         String version[] = params[3].split("\\.");
@@ -642,30 +655,37 @@ public class ContributeEngine {
         }
       }
     }
-    Lizzie.frame.addContributeLine(sanitizer.sanitize(line), true);
+    Lizzie.frame.addContributeLine(sanitizer.sanitize(line), !stderr);
     var finished = FINISHED_GAME_SGF.matcher(line);
     if (finished.find()) {
-      String sgfPath = finished.group(1);
-      String gameId =
-          sgfPath.substring(getLastIndexOfFileSep(sgfPath) + 1, sgfPath.lastIndexOf("."));
-      if (contributeGames != null) {
-        for (ContributeGameInfo game : contributeGames) {
-          if (game.gameId.equals(gameId)) {
-            game.complete = true;
-            if (isWatchedHistory(game)) maybePlayLastMove(game);
-            var result = launch.readGameResult(sgfPath);
-            game.pendingResult = result;
-            game.saved = false;
-            LizzieFrame owner = Lizzie.frame;
-            result.thenAcceptAsync(value -> finishGameResult(owner, launch, game, result, value),
-                SwingUtilities::invokeLater);
-          }
-        }
+      String path = finished.group(1);
+      String id = path.substring(getLastIndexOfFileSep(path) + 1, path.lastIndexOf("."));
+      int index = gameIndex(contributeGames, id);
+      if (index < 0) launch.rememberFinish(id, path);
+      else if (!contributeGames.get(index).complete) {
+        completeGame(launch, index, path);
         setViewGames();
       }
     }
     Runnable tipNotification = timely ? parseTips(line, launch) : null;
     return notification == null ? tipNotification : notification;
+  }
+
+  private void completeGame(Launch launch, int index, String path) {
+    ContributeGameInfo game = contributeGames.get(index);
+    game.complete = true;
+    if (isWatchedHistory(game)) maybePlayLastMove(game);
+    var result = launch.readGameResult(path);
+    game.pendingResult = result;
+    LizzieFrame owner = Lizzie.frame;
+    result.thenAcceptAsync(value -> finishGameResult(owner, launch, game, result, value),
+        SwingUtilities::invokeLater);
+    game.saved = false;
+    autoSaveCompletedGame(game, index);
+  }
+
+  private void autoSaveCompletedGame(ContributeGameInfo game, int index) {
+    if (Lizzie.config.contributeAutoSave && game.complete && !game.saved) saveGame(game, index);
   }
 
   private synchronized void finishGameResult(LizzieFrame owner, Launch launch, ContributeGameInfo game,
@@ -894,28 +914,33 @@ public class ContributeEngine {
       JSONObject jsonInfo,
       ArrayList<ContributeGameInfo> games,
       ArrayList<ContributeUnParseGameInfo> unParseInfos) {
-    if (jsonInfo == null) return false;
+    return applyGameUpdate(jsonInfo, games, unParseInfos) >= 0;
+  }
+
+  private static int gameIndex(List<ContributeGameInfo> games, String id) {
+    for (int i = 0; i < games.size(); i++) {
+      if (id.equals(games.get(i).gameId)) return i;
+    }
+    return -1;
+  }
+
+  private int applyGameUpdate(JSONObject jsonInfo, ArrayList<ContributeGameInfo> games,
+      ArrayList<ContributeUnParseGameInfo> unParseInfos) {
+    if (jsonInfo == null) return -1;
     try {
       boolean sshSource =
           active != null
               ? active.diagnostic.isSsh()
               : useJavaSSH || EngineThreadPolicy.isExternalSshCommand(engineCommand);
       String gameId = jsonInfo.getString("gameId");
-      ContributeGameInfo currentGame = null;
-      boolean isExistGame = false;
-      if (!games.isEmpty()) {
-        for (ContributeGameInfo game : games) {
-          if (game.gameId.equals(gameId)) {
-            currentGame = game;
-            isExistGame = true;
-            break;
-          }
-        }
-      }
-      if (isExistGame) {
+      int index = gameIndex(games, gameId);
+      if (index >= 0) {
+        ContributeGameInfo currentGame = games.get(index);
         currentGame.sshSource |= sshSource;
         if (tryToParseJsonGame(currentGame, false, jsonInfo, unParseInfos, false)) {
           tryToUseUnParseGameInfos(currentGame, unParseInfos);
+          // A finish on stderr can precede the last move updates on stdout.
+          currentGame.saved = false;
           if (currentGame == currentWatchGame) {
             setGameToBoard(currentGame, watchingGameIndex, false);
             if (Lizzie.config.contributeWatchAlwaysLastMove)
@@ -928,17 +953,17 @@ public class ContributeEngine {
                       .next()
                       .isPresent()) Lizzie.board.nextMove(true);
           }
-        } else return false;
-      } else {
-        currentGame = new ContributeGameInfo();
-        currentGame.sshSource = sshSource;
-        if (!tryToParseJsonGame(currentGame, true, jsonInfo, unParseInfos, false)) return false;
-        games.add(currentGame);
+        } else return -1;
+        return index;
       }
+      ContributeGameInfo currentGame = new ContributeGameInfo();
+      currentGame.sshSource = sshSource;
+      if (!tryToParseJsonGame(currentGame, true, jsonInfo, unParseInfos, false)) return -1;
+      games.add(currentGame);
+      return games.size() - 1;
     } catch (Exception e) {
-      return false;
+      return -1;
     }
-    return true;
   }
 
   private void tryToUseUnParseGameInfos(
@@ -1131,12 +1156,7 @@ public class ContributeEngine {
           }
         }.start();
       }
-      if (!saveGame
-          && Lizzie.config.contributeAutoSave
-          && currentWatchGame.complete
-          && !currentWatchGame.saved) {
-        saveGame(game, index);
-      }
+      if (!saveGame) autoSaveCompletedGame(game, index);
     }
   }
 
@@ -1172,28 +1192,25 @@ public class ContributeEngine {
       return;
     }
     Path directory = contributionSaveDirectory();
-    CompletableFuture<Void> completion = new CompletableFuture<>();
-    allGamesSave = completion;
-    completion.whenComplete((ignored, failure) -> {
+    List<CompletableFuture<Path>> writes = new ArrayList<>();
+    for (int i = 0; i < contributeGames.size(); i++) {
+      ContributeGameInfo game = contributeGames.get(i);
+      try {
+        writes.add(submitCapturedGame(captureGameSave(game, i), owner));
+      } catch (IOException | RuntimeException failure) {
+        logSaveFailure(directory, failure, game.sshSource);
+        writes.add(CompletableFuture.failedFuture(failure));
+        break;
+      }
+    }
+    allGamesSave = CompletableFuture.allOf(writes.toArray(CompletableFuture<?>[]::new));
+    // Let write completions and shutdown waiters settle before opening the modal dialog.
+    allGamesSave.whenCompleteAsync((ignored, failure) -> {
       if (!ownsSaveUi(owner)) return;
       Utils.showMsg(failure == null
           ? Lizzie.resourceBundle.getString("EngineGameInfo.engineGameEndHintKifuPos") + directory
           : Lizzie.resourceBundle.getString("LizzieFrame.saveFileFailed"));
-    });
-    List<CapturedGameSave> saves = new ArrayList<>();
-    Throwable failure = null;
-    boolean captureSshSource = false;
-    try {
-      for (int i = 0; i < contributeGames.size(); i++) {
-        ContributeGameInfo game = contributeGames.get(i);
-        captureSshSource = game.sshSource;
-        saves.add(captureGameSave(game, i));
-      }
-    } catch (IOException | RuntimeException caught) {
-      failure = caught;
-      logSaveFailure(directory, caught, captureSshSource);
-    }
-    saveNextCapturedGame(saves, 0, owner, completion, failure);
+    }, SwingUtilities::invokeLater);
   }
 
   private void saveGame(ContributeGameInfo game, int index) {
@@ -1209,7 +1226,8 @@ public class ContributeEngine {
   private synchronized void saveGameOnEdt(ContributeGameInfo game, int index, LizzieFrame owner) {
     if (!ownsSaveUi(owner)) return;
     PendingGameSave pending = pendingGameSaves == null ? null : pendingGameSaves.get(game);
-    if (pending != null && !pending.completion().isDone()) return;
+    if (pending != null && !pending.completion().isDone()
+        && pending.request().version().matches(game)) return;
     try {
       submitCapturedGame(captureGameSave(game, index), owner);
     } catch (IOException | RuntimeException failure) {
@@ -1246,23 +1264,17 @@ public class ContributeEngine {
 
   private CompletableFuture<Path> submitCapturedGame(CapturedGameSave save, LizzieFrame owner) {
     if (pendingGameSaves == null) pendingGameSaves = new IdentityHashMap<>();
-    PendingGameSave existing = pendingGameSaves.get(save.game());
-    if (existing != null && !existing.completion().isDone()) {
-      // Equal move lists do not imply equal comments, analysis or export settings. Preserve
-      // each explicit capture without rendering either snapshot on the event thread to compare it.
-      return existing.completion().handle((ignored, failure) -> null)
-          .thenCompose(ignored -> submitCapturedGame(save, owner));
-    }
-    CompletableFuture<Path> completion = SgfSaveCoordinator.saveContribution(
-        save.directory(), save.namePrefix(), save.result(), save.snapshot(), () -> ownsSaveUi(owner),
-        path -> {
-          if (save.version().complete() && save.version().matches(save.game())) {
-            save.game().saved = true;
-          }
-        }, failure -> logSaveFailure(save.directory(), failure, save.sshSource()));
+    // A burst of finished games can exceed the shared writer's queue. Submit the next
+    // frozen capture on completion, including after an earlier game's write failed.
+    CompletableFuture<Path> completion = lastGameWrite == null
+        ? writeCapturedGame(save, owner)
+        : lastGameWrite.handle((ignored, failure) -> null)
+            .thenCompose(ignored -> writeCapturedGame(save, owner));
+    lastGameWrite = completion;
     PendingGameSave pending = new PendingGameSave(save, completion);
     pendingGameSaves.put(save.game(), pending);
     completion.whenComplete((ignored, failure) -> {
+      if (lastGameWrite == completion) lastGameWrite = null;
       if (pendingGameSaves.remove(save.game(), pending) && failure == null && ownsSaveUi(owner)
           && Lizzie.config.contributeAutoSave && save.game().complete && !save.game().saved
           && !save.version().matches(save.game())) {
@@ -1273,19 +1285,14 @@ public class ContributeEngine {
     return completion;
   }
 
-  private void saveNextCapturedGame(
-      List<CapturedGameSave> saves, int index, LizzieFrame owner,
-      CompletableFuture<Void> completion, Throwable failure) {
-    if (index == saves.size()) {
-      if (failure == null) completion.complete(null);
-      else completion.completeExceptionally(failure);
-      return;
-    }
-    // Submit the next write synchronously from completion, before shutdown can miss it.
-    // One write at a time also keeps arbitrarily large batches within the bounded save queue.
-    submitCapturedGame(saves.get(index), owner).whenComplete((ignored, writeFailure) ->
-        saveNextCapturedGame(saves, index + 1, owner, completion,
-            failure == null ? writeFailure : failure));
+  private CompletableFuture<Path> writeCapturedGame(CapturedGameSave save, LizzieFrame owner) {
+    return SgfSaveCoordinator.saveContribution(
+        save.directory(), save.namePrefix(), save.result(), save.snapshot(), () -> ownsSaveUi(owner),
+        path -> {
+          if (save.version().complete() && save.version().matches(save.game())) {
+            save.game().saved = true;
+          }
+        }, failure -> logSaveFailure(save.directory(), failure, save.sshSource()));
   }
 
   private static void logSaveFailure(Path target, Throwable failure, boolean sshSource) {

@@ -152,6 +152,41 @@ class ContributeSaveTest {
   }
 
   @Test
+  void lateMoveCapturedAfterSaveAllIsTheLastVersionOnDiskEvenAfterStop() throws Exception {
+    games.add(game(0, true));
+    var updated = game(1, true);
+    games.add(updated);
+    Lizzie.config.contributeAutoSave = true;
+    try (var blocked = SgfSaveTestSupport.blockWorker()) {
+      SwingUtilities.invokeAndWait(() -> {
+        engine.saveAllGames();
+        var lateMove = new ContributeMoveInfo();
+        lateMove.isBlack = true;
+        lateMove.pos = new int[] {2, 2};
+        updated.moveList.add(lateMove);
+        saveOne(updated);
+        Lizzie.frame.contributeEngine = null;
+      });
+    }
+    assertTrue(Files.readString(target(updated)).contains(";B[cc]"));
+    assertFalse(updated.saved, "the retired session must not publish UI state");
+  }
+
+  @Test
+  void simultaneousAutomaticSavesSurviveABusyWriterAndAnotherGamesFailure() throws Exception {
+    for (int i = 0; i < 20; i++) games.add(game(i, true));
+    Files.createDirectories(target(games.get(0))); // Force the first replacement to fail.
+    try (var blocked = SgfSaveTestSupport.blockWorker()) {
+      SwingUtilities.invokeAndWait(() -> games.forEach(this::saveOne));
+    }
+    assertFalse(games.get(0).saved);
+    for (var game : games.subList(1, games.size())) {
+      assertTrue(game.saved, game.gameId);
+      assertEquals(game.gameResult, SGFParser.parseResult(Files.readString(target(game))));
+    }
+  }
+
+  @Test
   void automaticSaveCoalescesPendingWritesAndPublishesSavedOnlyAfterCommit() throws Exception {
     ContributeGameInfo game = game(0, true);
     games.add(game);
