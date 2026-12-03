@@ -694,14 +694,14 @@ public class ContributeEngine {
     game.complete = true;
     if (isWatchedHistory(game) && !game.moveList.isEmpty()) {
       var last = game.moveList.get(game.moveList.size() - 1);
-      if (!last.isPass || watchedHistory.getMainEnd().getData().lastMoveColor.isBlack() != last.isBlack) {
+      if (!last.isPass || !nodeMatchesMove(watchedHistory.getMainEnd().getData(), last)) {
         appendMove(watchedHistory, game, last);
       }
     }
     var result = launch.readGameResult(path);
     game.pendingResult = result;
     LizzieFrame owner = Lizzie.frame;
-    result.thenAcceptAsync(value -> finishGameResult(owner, launch, game, result, value),
+    result.thenAcceptAsync(value -> finishGameResult(owner, game, result, value),
         SwingUtilities::invokeLater);
     game.saved = false;
     autoSaveCompletedGame(game, index);
@@ -711,17 +711,18 @@ public class ContributeEngine {
     if (Lizzie.config.contributeAutoSave && game.complete && !game.saved) saveGame(game, index);
   }
 
-  private synchronized void finishGameResult(LizzieFrame owner, Launch launch, ContributeGameInfo game,
+  private synchronized void finishGameResult(LizzieFrame owner, ContributeGameInfo game,
       CompletableFuture<String> result, String value) {
     if (game.pendingResult != result) return;
     game.pendingResult = null;
-    if (!ownsSaveUi(owner) || launch.permanent()) return;
+    if (!ownsSaveUi(owner)) return;
+    String previousResult = game.gameResult;
+    game.gameResult = value;
     if (isWatchedHistory(game)) {
       GameInfo info = watchedHistory.getGameInfo();
       // Preserve a result edited on the board while the engine's lookup was pending.
-      if (Objects.equals(info.getResult(), game.gameResult)) info.setResult(value);
+      if (Objects.equals(info.getResult(), previousResult)) info.setResult(value);
     }
-    game.gameResult = value;
     if (game == currentWatchGame) setResultToView(value);
   }
 
@@ -968,11 +969,13 @@ public class ContributeEngine {
         // An update received after autosave was disabled belongs to a later, unsaved version.
         if (!Lizzie.config.contributeAutoSave) flushAutomaticFollowUp(currentGame, index);
         currentGame.sshSource |= sshSource;
+        var previousSetup = currentGame.initMoveList;
         if (tryToParseJsonGame(currentGame, false, jsonInfo, unParseInfos, false)) {
           tryToUseUnParseGameInfos(currentGame, unParseInfos);
           // A finish on stderr can precede the last move updates on stdout.
           currentGame.saved = false;
           if (isWatchedHistory(currentGame)) {
+            if (currentGame.initMoveList != previousSetup) watchedHistory = null;
             setGameToBoard(currentGame, watchingGameIndex, false);
             if (Lizzie.config.contributeWatchAlwaysLastMove)
               if (Lizzie.board.getHistory().getCurrentHistoryNode().next().isPresent()
@@ -1041,31 +1044,8 @@ public class ContributeEngine {
       currentGame.komi = currentGame.rules.getDouble("komi");
       currentGame.isRatingGame = !currentGame.blackPlayer.equals(currentGame.whitePlayer);
     }
-    JSONArray initStones = jsonInfo.getJSONArray("initialStones");
-    if (initStones.length() > 0) {
-      ArrayList<ContributeMoveInfo> initStoneList = new ArrayList<ContributeMoveInfo>();
-      for (int i = 0; i < initStones.length(); i++) {
-        ContributeMoveInfo move = new ContributeMoveInfo();
-        List<Object> moveInfo = initStones.getJSONArray(i).toList();
-        move.isBlack = moveInfo.get(0).toString().equals("B");
-        move.pos = Board.convertNameToCoordinates(moveInfo.get(1).toString(), currentGame.sizeY);
-        move.isPass = move.pos[0] < 0;
-        initStoneList.add(move);
-      }
-      currentGame.initMoveList = initStoneList;
-    }
     JSONArray historyMoves = jsonInfo.getJSONArray("moves");
-    ArrayList<ContributeMoveInfo> historyMoveList = new ArrayList<ContributeMoveInfo>();
-    if (historyMoves.length() > 0) {
-      for (int i = 0; i < historyMoves.length(); i++) {
-        ContributeMoveInfo move = new ContributeMoveInfo();
-        List<Object> moveInfo = historyMoves.getJSONArray(i).toList();
-        move.isBlack = moveInfo.get(0).toString().equals("B");
-        move.pos = Board.convertNameToCoordinates(moveInfo.get(1).toString(), currentGame.sizeY);
-        move.isPass = move.pos[0] < 0;
-        historyMoveList.add(move);
-      }
-    }
+    var historyMoveList = readPositions(historyMoves, currentGame.sizeY);
     if (newGame) {
       currentGame.moveList = historyMoveList;
     }
@@ -1089,6 +1069,8 @@ public class ContributeEngine {
           move.ownershipArray = ownershipArray;
         } else move.hasOwnership = false;
       }
+      var setup = readPositions(jsonInfo.getJSONArray("initialStones"), currentGame.sizeY);
+      if (!compareMoveList(setup, currentGame.initMoveList)) currentGame.initMoveList = setup;
       currentGame.moveList.add(move);
     } else if (!fromUnParsedInfo) {
       ContributeUnParseGameInfo unParseInfo = new ContributeUnParseGameInfo();
@@ -1098,6 +1080,19 @@ public class ContributeEngine {
       success = false;
     }
     return success;
+  }
+
+  private static ArrayList<ContributeMoveInfo> readPositions(JSONArray positions, int height) {
+    var moves = new ArrayList<ContributeMoveInfo>(positions.length());
+    for (int i = 0; i < positions.length(); i++) {
+      JSONArray entry = positions.getJSONArray(i);
+      var move = new ContributeMoveInfo();
+      move.isBlack = "B".equals(entry.getString(0));
+      move.pos = Board.convertNameToCoordinates(entry.getString(1), height);
+      move.isPass = move.pos[0] < 0;
+      moves.add(move);
+    }
+    return moves;
   }
 
   private String getModelName(String string) {
@@ -1201,7 +1196,12 @@ public class ContributeEngine {
         logFailure(game.sshSource, "Invalid contribution rules", failure));
     history.getStart().getData().comment =
         rules + "\r\n" + Lizzie.resourceBundle.getString("ContributeView.lblKomi") + game.komi;
-    appendMoves(history, game, game.initMoveList, false);
+    if (game.initMoveList != null && !game.initMoveList.isEmpty()) {
+      for (var stone : game.initMoveList) {
+        history.addExtraStone(stone.pos[0], stone.pos[1], stone.isBlack ? Stone.BLACK : Stone.WHITE);
+      }
+      if (!game.moveList.isEmpty()) history.getData().blackToPlay = game.moveList.get(0).isBlack;
+    }
     appendMoves(history, game, game.moveList, !game.complete);
     return rules;
   }
@@ -1413,57 +1413,18 @@ public class ContributeEngine {
     }
   }
 
-  class sameStatus {
-    boolean isSame;
-    boolean historyExhausted;
-    BoardHistoryNode startNode;
-  }
-
   private boolean isContributeGameAndCurrentBoardSame(
-      ContributeGameInfo watchGame, ArrayList<ContributeMoveInfo> remainList) {
-    sameStatus status = new sameStatus();
-    status.isSame = true;
-    status.startNode = skipStaticSnapshotAnchors(Lizzie.board.getHistory().getStart());
-    if (watchGame.initMoveList != null && watchGame.initMoveList.size() > 0) {
-      status = compareListAndNode(watchGame.initMoveList, status, remainList);
-    }
-    if (watchGame.moveList != null && watchGame.moveList.size() > 0) {
-      status = compareListAndNode(watchGame.moveList, status, remainList);
-    }
-    return status.isSame;
-  }
-
-  private sameStatus compareListAndNode(
-      ArrayList<ContributeMoveInfo> list,
-      sameStatus status,
-      ArrayList<ContributeMoveInfo> remainList) {
-    if (status.historyExhausted) {
-      getRemainList(list, remainList, 0);
-      return status;
-    }
-    for (int i = 0; i < list.size(); i++) {
-      ContributeMoveInfo move = list.get(i);
-      status.startNode = skipStaticSnapshotAnchors(status.startNode);
-      BoardData nodeData = status.startNode.getData();
-      if (!isReplayableHistoryAction(nodeData)) {
-        getRemainList(list, remainList, i);
-        return status;
+      ContributeGameInfo game, ArrayList<ContributeMoveInfo> remainList) {
+    var node = nextHistoryActionNode(Lizzie.board.getHistory().getStart());
+    for (int i = 0; game.moveList != null && i < game.moveList.size(); i++) {
+      if (node.isEmpty()) {
+        remainList.addAll(game.moveList.subList(i, game.moveList.size()));
+        break;
       }
-      if (nodeMatchesMove(nodeData, move)) {
-        Optional<BoardHistoryNode> nextNode = nextHistoryActionNode(status.startNode);
-        if (nextNode.isPresent()) {
-          status.startNode = nextNode.get();
-        } else {
-          status.historyExhausted = true;
-          getRemainList(list, remainList, i + 1);
-          return status;
-        }
-        continue;
-      }
-      status.isSame = false;
-      return status;
+      if (!nodeMatchesMove(node.get().getData(), game.moveList.get(i))) return false;
+      node = nextHistoryActionNode(node.get());
     }
-    return status;
+    return true;
   }
 
   private boolean nodeMatchesMove(BoardData nodeData, ContributeMoveInfo move) {
@@ -1478,14 +1439,6 @@ public class ContributeEngine {
     return nodeData.isPassNode() && move.isPass && nodeData.lastMoveColor.isBlack() == move.isBlack;
   }
 
-  private BoardHistoryNode skipStaticSnapshotAnchors(BoardHistoryNode startNode) {
-    BoardHistoryNode node = startNode;
-    while (node.next().isPresent() && !isReplayableHistoryAction(node.getData())) {
-      node = node.next().get();
-    }
-    return node;
-  }
-
   private Optional<BoardHistoryNode> nextHistoryActionNode(BoardHistoryNode startNode) {
     Optional<BoardHistoryNode> nextNode = startNode.next();
     while (nextNode.isPresent() && !isReplayableHistoryAction(nextNode.get().getData())) {
@@ -1496,13 +1449,6 @@ public class ContributeEngine {
 
   private boolean isReplayableHistoryAction(BoardData nodeData) {
     return nodeData.isMoveNode() || (nodeData.isPassNode() && !nodeData.dummy);
-  }
-
-  private void getRemainList(
-      ArrayList<ContributeMoveInfo> list, ArrayList<ContributeMoveInfo> remainList, int i) {
-    for (; i < list.size(); i++) {
-      remainList.add(list.get(i));
-    }
   }
 
   public void tryToDignostic(String message) {

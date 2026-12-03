@@ -32,6 +32,16 @@ public class ContributeStartupDesktopTest {
   private static final String INVALID_RULE = "OpaqueRule6H";
 
   @Test
+  void startingStonesSurviveWatchedAndDetachedSaves() throws Exception {
+    probe("starting-stones");
+  }
+
+  @Test
+  void saveAllRetainsCompletedResultAfterBuildRejection() throws Exception {
+    probe("result-rejection");
+  }
+
+  @Test
   void serverRejectionUsesOneLaunchAndRetainsFailure() throws Exception {
     probe("permanent");
   }
@@ -188,6 +198,10 @@ public class ContributeStartupDesktopTest {
         verifyUnwatchedCandidates(work);
       } else if (args[0].equals("save-after-open")) {
         verifySaveAfterOpen(work);
+      } else if (args[0].equals("starting-stones")) {
+        verifyStartingStones(work);
+      } else if (args[0].equals("result-rejection")) {
+        verifyResultAfterRejection(work);
       } else if (args[0].equals("result-restart")) {
         verifyDelayedResult(work, DelayedResult.RESTART);
       } else if (args[0].equals("result-replaced-history")) {
@@ -623,6 +637,14 @@ public class ContributeStartupDesktopTest {
         System.out.println("All cleaned up, quitting");
         return;
       }
+      case "result-rejection" -> {
+        System.out.println(gameOutput().put("gameId", "finished"));
+        Path result = Files.writeString(run.resolve("finished.sgf"), "(;RE[W+2.5])");
+        var output = new java.io.PrintWriter(System.out, true, java.nio.charset.Charset.defaultCharset());
+        output.println("Finished game 1 (rating), uploaded sgf " + result);
+        waitFile(run.resolve("release"));
+        output.println(new JSONObject().put("error", REJECTION));
+      }
       case "result-restart" -> {
         if (launches(run).size() == 1) {
           System.out.println(gameOutput().put("gameId", "delayed")
@@ -1050,6 +1072,83 @@ public class ContributeStartupDesktopTest {
     await(() -> {
       synchronized (engine) { return engine.watchingGameIndex == 1; }
     });
+  }
+
+  private static void verifyStartingStones(Path work) throws Exception {
+    Path run = Files.createTempDirectory(work, "starting-stones-");
+    var game = gameOutput()
+        .put("initialStones", List.of(List.of("B", "D4"), List.of("B", "Q4")))
+        .put("moves", List.of())
+        .put("move", List.of("W", "Q16"));
+    game.getJSONObject("rules").put("komi", 0.5);
+    var lines = new java.util.ArrayList<String>();
+    for (String id : List.of("watched", "detached")) {
+      game.put("gameId", id).put("moves", List.of()).put("move", List.of("W", "Q16"));
+      if (id.equals("detached")) game.getJSONArray("initialStones").put(List.of("W", "C3"));
+      lines.add(game.toString());
+      lines.add(game.put("moves", List.of(List.of("W", "Q16"))).put("move", List.of("B", "C4")).toString());
+      Files.writeString(run.resolve(id + ".sgf"), "(;RE[W+R])");
+      lines.add("Finished game 1 (rating), uploaded sgf " + id + ".sgf");
+    }
+    lines.add("All cleaned up, quitting");
+    SwingUtilities.invokeAndWait(() -> {
+      Lizzie.config.contributeAutoSave = true;
+      Lizzie.config.readKomi = false;
+    });
+    startResultRead(replayCommand(run, false, lines));
+    var engine = Lizzie.frame.contributeEngine;
+    await(() -> !Lizzie.frame.isContributing);
+    SgfSaveTestSupport.awaitPending();
+    assertEquals(0, engine.watchingGameIndex);
+    Path dir = work.resolve("ContributeGames").resolve((String) field(engine, "timeStamp"));
+    for (String prefix : List.of("1_watched", "2_detached")) {
+      String sgf = Files.readString(dir.resolve(prefix + "_game_VS_game(W+R).sgf"));
+      var history = SGFParser.parseSgf(sgf, true);
+      var root = history.getStart().getData();
+      assertEquals(java.util.Set.of("dp", "pp"), java.util.Set.copyOf(
+          root.getProperties().getOrDefault("AB", List.of())), sgf);
+      assertEquals(prefix.startsWith("2") ? List.of("cq") : List.of(),
+          root.getProperties().getOrDefault("AW", List.of()), sgf);
+      assertFalse(root.blackToPlay, sgf);
+      assertEquals(0.5, history.getGameInfo().getKomi(), sgf);
+      assertEquals(2, history.getMainEnd().getData().moveNumber, sgf);
+      assertTrue(sgf.contains(";W[pd]") && sgf.contains(";B[cp]"), sgf);
+    }
+  }
+
+  private static void verifyResultAfterRejection(Path work) throws Exception {
+    SwingUtilities.invokeAndWait(() -> Lizzie.config.contributeAutoSave = false);
+    var workers = resultWorkers("LOCAL_RESULT_READS");
+    var release = new CountDownLatch(1);
+    featurecat.lizzie.analysis.ContributeEngine engine;
+    java.util.concurrent.CompletableFuture<?> lookup;
+    try {
+      occupyResultWorkers(workers, release);
+      Path run = start(work, "result-rejection", true);
+      engine = Lizzie.frame.contributeEngine;
+      await(() -> !workers.getQueue().isEmpty());
+      synchronized (engine) {
+        lookup = (java.util.concurrent.CompletableFuture<?>) field(games(engine).get(0), "pendingResult");
+      }
+      Files.createFile(run.resolve("release"));
+      await(() -> failureWindow() != null && !Lizzie.frame.isContributing);
+    } finally {
+      release.countDown();
+    }
+    assertEquals("W+2.5", lookup.get(10, TimeUnit.SECONDS));
+    SwingUtilities.invokeAndWait(() -> failureWindow().dispose());
+    await(() -> {
+      synchronized (engine) { return field(games(engine).get(0), "pendingResult") == null; }
+    });
+    SwingUtilities.invokeAndWait(engine::saveAllGames);
+    ((java.util.concurrent.CompletableFuture<?>) field(engine, "allGamesSave")).get(10, TimeUnit.SECONDS);
+    Path dir = work.resolve("ContributeGames").resolve((String) field(engine, "timeStamp"));
+    try (var files = Files.list(dir)) {
+      Path saved = files.findFirst().orElseThrow();
+      assertAll(
+          () -> assertEquals("1_finished_game_VS_game(W+2.5).sgf", saved.getFileName().toString()),
+          () -> assertEquals("W+2.5", SGFParser.parseResult(Files.readString(saved))));
+    }
   }
 
   private static void verifyUnwatchedCandidates(Path work) throws Exception {
