@@ -1,11 +1,13 @@
 package featurecat.lizzie.analysis;
 
+import featurecat.lizzie.logging.EngineObservation;
 import featurecat.lizzie.logging.ObservationText;
 import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import org.slf4j.Logger;
 
 /**
  * Whether an engine's launch command may be shown to the user.
@@ -116,6 +118,40 @@ public enum EngineCommandVisibility {
   public String engineOutput(String text) {
     if (!isHidden() || text == null || text.isEmpty()) return text;
     return HIDDEN_VALUE;
+  }
+
+  /**
+   * Logs a failure whose message or stack can carry the command or its engine's text. For a
+   * hidden command the line keeps only the description and the exception's class name; otherwise
+   * the whole failure follows the description.
+   */
+  public void logFailure(Logger logger, String description, Throwable failure) {
+    logFailure(logger, description, null, failure);
+  }
+
+  /** As {@link #logFailure(Logger, String, Throwable)}, adding {@code detail} only when visible. */
+  public void logFailure(Logger logger, String description, Object detail, Throwable failure) {
+    if (isHidden()) {
+      logger.warn("{}: error={}", description, failure.getClass().getSimpleName());
+    } else if (detail == null) {
+      logger.warn("{}", description, failure);
+    } else {
+      logger.warn("{}: {}", description, detail, failure);
+    }
+  }
+
+  /**
+   * Reports a failure on one of an engine's streams. For a hidden command the engine log records
+   * only the stream, the reason and a coarse exception type, in that engine's context; otherwise
+   * the whole failure goes to standard error, which the logging runtime captures.
+   */
+  public void reportTransportFailure(
+      String engineId, String stream, String reason, Throwable failure) {
+    if (isHidden()) {
+      EngineObservation.recordTransportFailure(engineId, stream, reason, failure);
+    } else {
+      failure.printStackTrace();
+    }
   }
 
   /** A protected engine may use a private verb as well as private arguments. */

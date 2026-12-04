@@ -939,12 +939,13 @@ public class AnalysisEngine {
     finishAbortedAnalysis();
   }
 
+  /** A reader reports for the attempt it was started with, not the engine's current one. */
   private static void reportReaderFailure(
       EngineStartupDiagnostics.Attempt attempt, String stream, String reason, Throwable error) {
-    if (attempt != null && attempt.protectsProtocolOutput()) {
-      EngineObservation.recordTransportFailure(attempt.engineId(), stream, reason, error);
+    if (attempt == null) {
+      EngineCommandVisibility.VISIBLE.reportTransportFailure(null, stream, reason, error);
     } else {
-      error.printStackTrace();
+      attempt.sharedVisibility().reportTransportFailure(attempt.engineId(), stream, reason, error);
     }
   }
 
@@ -963,26 +964,18 @@ public class AnalysisEngine {
 
   private EngineCommandVisibility sharedDiagnosticVisibility() {
     if (sharedForegroundEngine != null) return sharedForegroundEngine.connectedDiagnosticVisibility();
-    if (startupDiagnosticAttempt != null) {
-      return startupDiagnosticAttempt.protectsProtocolOutput()
-          ? EngineCommandVisibility.HIDDEN : EngineCommandVisibility.VISIBLE;
-    }
+    if (startupDiagnosticAttempt != null) return startupDiagnosticAttempt.sharedVisibility();
     return launchTransport().sharedVisibility(EngineCommandVisibility.VISIBLE);
   }
 
+  /** A response is reported for the engine that answers it, which may be a shared foreground. */
   private void reportResponseFailure(String stream, String reason, Throwable error) {
-    if (sharedDiagnosticVisibility().isHidden()) {
-      EngineStartupDiagnostics.Attempt attempt = startupDiagnosticAttempt;
-      EngineObservation.recordTransportFailure(
-          sharedForegroundEngine != null
-              ? EngineObservation.identityFor(sharedForegroundEngine)
-              : attempt == null ? EngineObservation.identityFor(this) : attempt.engineId(),
-          stream,
-          reason,
-          error);
-    } else {
-      error.printStackTrace();
-    }
+    EngineStartupDiagnostics.Attempt attempt = startupDiagnosticAttempt;
+    String engineId =
+        sharedForegroundEngine != null
+            ? EngineObservation.identityFor(sharedForegroundEngine)
+            : attempt == null ? EngineObservation.identityFor(this) : attempt.engineId();
+    sharedDiagnosticVisibility().reportTransportFailure(engineId, stream, reason, error);
   }
 
   private void parseLine(String line) {

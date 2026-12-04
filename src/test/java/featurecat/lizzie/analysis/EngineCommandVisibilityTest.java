@@ -7,14 +7,24 @@ import static featurecat.lizzie.analysis.HiddenCommandFixture.COMMAND;
 import static featurecat.lizzie.analysis.HiddenCommandFixture.assertNoCanary;
 import static featurecat.lizzie.analysis.HiddenCommandFixture.assertNoFragment;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.util.Utils;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 class EngineCommandVisibilityTest {
   /** The OS reason in each JDK wording: Windows, older POSIX JDKs, current POSIX JDKs. */
@@ -180,5 +190,82 @@ class EngineCommandVisibilityTest {
     Leelaz visible = new Leelaz(shellCommand);
     assertTrue(
         visible.engineExitDiagnosticForTest("Engine ended", lines).contains("PrivateEngineCanary"));
+  }
+
+  @Test
+  void hiddenFailureLogKeepsOnlyTheDescriptionAndTheExceptionType() {
+    List<ILoggingEvent> events =
+        failureLog(
+            logger -> {
+              HIDDEN.logFailure(
+                  logger, "Could not save", COMMAND, new IllegalStateException(COMMAND));
+              HIDDEN.logFailure(logger, "Invalid rules", new IOException(COMMAND));
+            });
+
+    assertEquals(2, events.size());
+    assertEquals(
+        "Could not save: error=IllegalStateException", events.get(0).getFormattedMessage());
+    assertEquals("Invalid rules: error=IOException", events.get(1).getFormattedMessage());
+    for (ILoggingEvent event : events) {
+      assertEquals(Level.WARN, event.getLevel());
+      assertNull(event.getThrowableProxy(), "a hidden failure keeps no message or stack");
+    }
+  }
+
+  @Test
+  void visibleFailureLogKeepsTheDetailAndTheWholeFailure() {
+    IllegalStateException failure = new IllegalStateException("visible reason");
+    List<ILoggingEvent> events =
+        failureLog(
+            logger -> {
+              VISIBLE.logFailure(logger, "Could not save", "games/1.sgf", failure);
+              VISIBLE.logFailure(logger, "Invalid {} rules", failure);
+            });
+
+    assertEquals(2, events.size());
+    assertEquals("Could not save: games/1.sgf", events.get(0).getFormattedMessage());
+    assertEquals("Invalid {} rules", events.get(1).getFormattedMessage());
+    for (ILoggingEvent event : events) {
+      assertEquals(Level.WARN, event.getLevel());
+      assertEquals(IllegalStateException.class.getName(), event.getThrowableProxy().getClassName());
+      assertEquals("visible reason", event.getThrowableProxy().getMessage());
+    }
+  }
+
+  @Test
+  void transportFailurePrintsTheStackOnlyForAVisibleCommand() {
+    PrintStream previous = System.err;
+    var capture = new ByteArrayOutputStream();
+    try (var stderr = new PrintStream(capture, true, StandardCharsets.UTF_8)) {
+      System.setErr(stderr);
+      HIDDEN.reportTransportFailure("engine-1", "stdout", "reader-error", new IOException(COMMAND));
+      String hidden = capture.toString(StandardCharsets.UTF_8);
+      assertNoCanary(hidden);
+      assertFalse(hidden.contains("java.io.IOException"), hidden);
+
+      VISIBLE.reportTransportFailure(
+          "engine-1", "stdout", "reader-error", new IOException("visible reason"));
+      String visible = capture.toString(StandardCharsets.UTF_8);
+      assertTrue(visible.contains("java.io.IOException: visible reason"), visible);
+      assertTrue(visible.contains("\tat "), "a visible failure keeps its stack");
+    } finally {
+      System.setErr(previous);
+    }
+  }
+
+  private static List<ILoggingEvent> failureLog(Consumer<org.slf4j.Logger> body) {
+    Logger logger = (Logger) LoggerFactory.getLogger("test.engine-command-visibility.failure");
+    Level previousLevel = logger.getLevel();
+    var events = new ListAppender<ILoggingEvent>();
+    events.start();
+    logger.addAppender(events);
+    logger.setLevel(Level.WARN);
+    try {
+      body.accept(logger);
+      return List.copyOf(events.list);
+    } finally {
+      logger.detachAppender(events);
+      logger.setLevel(previousLevel);
+    }
   }
 }

@@ -228,6 +228,13 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
       return transport != Transport.OTHER || receivedProtectedInput;
     }
 
+    /** How this attempt's protocol output and failures may be shared. */
+    EngineCommandVisibility sharedVisibility() {
+      return protectsProtocolOutput()
+          ? EngineCommandVisibility.HIDDEN
+          : EngineCommandVisibility.VISIBLE;
+    }
+
     public synchronized EngineStartupDiagnostic snapshot() {
       return published;
     }
