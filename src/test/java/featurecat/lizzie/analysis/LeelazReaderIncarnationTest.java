@@ -905,7 +905,8 @@ class LeelazReaderIncarnationTest {
       assertTrue(local.contains("EarlierPublicLineK2"), local);
       assertTrue(local.contains("PrivateCudaFailureZ4: out of memory"), local);
       assertEquals(1, local.split("Recent stderr:", -1).length - 1, local);
-      assertFalse(local.contains(EngineCommandVisibility.HIDDEN_VALUE), local);
+      // An application note may name a command by its placeholder; no line stands in for output.
+      assertTrue(local.lines().noneMatch(EngineCommandVisibility.HIDDEN_VALUE::equals), local);
 
       assertNull(attempt.snapshot(), "a runtime failure publishes no startup record");
       ArrayDeque<String> recent = recentLines(engine, "recentStderrLines");

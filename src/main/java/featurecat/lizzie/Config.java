@@ -1176,11 +1176,17 @@ public class Config {
       return protectedOutput ? rules.map(KataGoRules::withProtectedOutput) : rules;
     }
 
-    /** Older writers can replace the value without updating its disclosure information. */
+    /**
+     * Older writers can replace the value without updating its disclosure information, so a value
+     * without its marker is protected. One that spells only an official preset has nothing to
+     * protect, whoever wrote it.
+     */
     public static RulesReadback fromPreference(JSONObject ui, String key, String value) {
       String publicDigest = ui == null ? "" : ui.optString(key + "-public-sha256", "");
       boolean shareable =
-          value != null && !publicDigest.isEmpty() && publicDigest.equals(digest(value));
+          value != null
+              && (KataGoRules.spellsOfficialPreset(value)
+                  || (!publicDigest.isEmpty() && publicDigest.equals(digest(value))));
       return new RulesReadback(value, !shareable);
     }
 
