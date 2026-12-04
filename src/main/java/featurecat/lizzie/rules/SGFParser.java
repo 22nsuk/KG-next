@@ -898,6 +898,21 @@ public class SGFParser {
     }
   }
 
+  /** Freeze the SGF settings now; the replay supplies its privately owned history later. */
+  public static final class ContributionSaveFormat {
+    private final SaveOptions options = SaveOptions.capture(false, false);
+
+    public String moveComment(BoardHistoryNode node, BoardHistoryList history) {
+      return formatCommentPk(node, SaveContext.capture(null, history, history, options));
+    }
+
+    /** No other owner may retain or mutate this history after transfer. */
+    public SaveSnapshot takeHistory(BoardHistoryList history) {
+      var context = SaveContext.capture(null, history, history, options).detached();
+      return new SaveSnapshot(history, context, false, false, false, false, false);
+    }
+  }
+
   public static String saveMainTrunkRawToString() throws IOException {
     Board board = Lizzie.board;
     return prepareSave(board, board.getHistory(), false, false, true, true, true, true, false)

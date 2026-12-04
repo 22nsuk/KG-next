@@ -103,4 +103,23 @@ public class ContributeGameInfo {
     String name = (isBlack ? blackPlayer : whitePlayer).replace(" ", "");
     return name.length() > 21 ? name.substring(0, 20) : name;
   }
+
+  /** Reports and setup stones are published once. Backfills replace a report and appends extend
+   * the live list, so a save only needs its own prefix of references. */
+  ContributeGameInfo copyForReplay() {
+    var copy = new ContributeGameInfo();
+    copy.blackPlayer = blackPlayer;
+    copy.whitePlayer = whitePlayer;
+    copy.sizeX = sizeX;
+    copy.sizeY = sizeY;
+    copy.komi = komi;
+    copy.rules = new JSONObject().put(KataGoRules.SUICIDE, rules.optBoolean(KataGoRules.SUICIDE));
+    copy.initMoveList = initMoveList == null ? null : new ArrayList<>(initMoveList);
+    copy.moveList = moveList == null ? null : new ArrayList<>(moveList);
+    copy.complete = complete;
+    copy.gameResult = gameResult;
+    copy.isRatingGame = isRatingGame;
+    copy.sshSource = sshSource;
+    return copy;
+  }
 }

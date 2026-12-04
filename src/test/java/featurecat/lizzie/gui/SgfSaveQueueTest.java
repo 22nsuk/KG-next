@@ -38,7 +38,7 @@ class SgfSaveQueueTest {
         (path, contents) -> Files.writeString(directory.resolve(
             Normalizer.normalize(path.getFileName().toString(), Normalizer.Form.NFC)), contents));
     var result = new CompletableFuture<String>();
-    var first = queue.submitContribution(prefix, result, () -> Files.writeString(file, "(;RE[W+R])"),
+    var first = queue.submitContribution(prefix, result, () -> () -> Files.writeString(file, "(;RE[W+R])"),
         () -> true, ignored -> {}, error -> fail(error));
     String edited = "(;RE[W+R]C[manual edit])";
     var last = queue.submit(directory.resolve(manualName), edited, () -> true, () -> {}, error -> fail(error));

@@ -8,6 +8,7 @@ import featurecat.lizzie.analysis.ContributeGameInfo;
 import featurecat.lizzie.analysis.ContributeMoveInfo;
 import featurecat.lizzie.analysis.GameInfo;
 import featurecat.lizzie.analysis.MoveData;
+import featurecat.lizzie.gui.ContributeView;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.SgfSaveCoordinator;
 import featurecat.lizzie.gui.SgfSaveTestSupport;
@@ -33,6 +34,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.swing.SwingUtilities;
 import org.json.JSONObject;
 import org.json.JSONArray;
@@ -534,16 +536,122 @@ class ContributeSaveTest {
 
   @Test
   void simultaneousAutomaticSavesSurviveABusyWriterAndAnotherGamesFailure() throws Exception {
-    for (int i = 0; i < 20; i++) games.add(game(i, true));
+    AtomicInteger historyCopies = new AtomicInteger();
+    Lizzie.config.showKataGoScoreLeadWithKomi = true;
+    for (int i = 0; i < 21; i++) {
+      var game = game(i, true);
+      game.komi = 6.5;
+      var candidate = new MoveData() {
+        @Override
+        public MoveData copyForHistory() {
+          historyCopies.incrementAndGet();
+          return super.copyForHistory();
+        }
+      };
+      candidate.coordinate = "B4";
+      candidate.variation = List.of("B4", "C3");
+      candidate.playouts = 25 + i;
+      candidate.isKataData = true;
+      game.moveList.get(1).candidates = List.of(candidate);
+      games.add(game);
+    }
+
     Files.createDirectories(target(games.get(0))); // Force the first replacement to fail.
     try (var blocked = SgfSaveTestSupport.blockWorker()) {
-      SwingUtilities.invokeAndWait(() -> games.forEach(this::saveOne));
+      SwingUtilities.invokeAndWait(() -> {
+        games.forEach(this::saveOne);
+        assertEquals(0, historyCopies.get(), "queued reports must not expand into board histories");
+        Lizzie.config.showKataGoScoreLeadWithKomi = false;
+        // Keep one current game to check success publication. The others receive a new revision.
+        for (var game : games.subList(2, games.size())) {
+          game.komi = 0.5;
+          var changed = new ContributeMoveInfo();
+          changed.pos = new int[] {4, 3};
+          changed.candidates = List.of();
+          game.moveList = new ArrayList<>(List.of(game.moveList.get(0), changed));
+        }
+      });
     }
+    assertTrue(historyCopies.get() >= games.size() - 1, "the writer consumed the captured reports");
     assertFalse(games.get(0).saved);
-    for (var game : games.subList(1, games.size())) {
-      assertTrue(game.saved, game.gameId);
-      assertEquals(game.gameResult, SGFParser.parseResult(Files.readString(target(game))));
+    for (int i = 1; i < games.size(); i++) {
+      var game = games.get(i);
+      String saved = Files.readString(target(game));
+      assertEquals(game.gameResult, SGFParser.parseResult(saved));
+      assertTrue(saved.contains(";B[aa]") && saved.contains(";W[bb]"), saved);
+      assertFalse(saved.contains(";W[ed]"), saved);
+      var history = SGFParser.parseSgf(saved, true);
+      assertEquals(6.5, history.getGameInfo().getKomi());
+      var analyzed = history.getStart().next().orElseThrow().getData();
+      assertTrue(analyzed.comment.contains(Lizzie.resourceBundle.getString("SGFParse.leadWithKomi")),
+          analyzed.comment);
+      var stored = analyzed.bestMoves.get(0);
+      assertEquals("B4", stored.coordinate);
+      assertEquals(25 + i, stored.playouts);
+      assertEquals(List.of("B4", "C3"), stored.variation);
+      assertEquals(i == 1, game.saved, "only the current revision may publish saved");
     }
+  }
+
+  @Test
+  void watchedSaveOverflowLeavesRoomForRetryAfterTheWriterFinishes() throws Exception {
+    class NoticeView extends ContributeView {
+      String tip;
+
+      @Override
+      public boolean isShowing() {
+        return true;
+      }
+
+      @Override
+      public void setTip(String message) {
+        tip = message;
+      }
+    }
+    var view = RulesLayerTestHarness.allocate(NoticeView.class);
+    Lizzie.frame.contributeView = view;
+    var captures = new AtomicInteger();
+    for (int i = 0; i < 17; i++) games.add(game(i, true));
+    try (var blocked = SgfSaveTestSupport.blockWorker()) {
+      for (int i = 0; i < games.size(); i++) {
+        var game = games.get(i);
+        watch(game);
+        SwingUtilities.invokeAndWait(() -> {
+          var history = Lizzie.board.getHistory();
+          var info = new GameInfo() {
+            @Override
+            public GameInfo copyForSave() {
+              captures.incrementAndGet();
+              return super.copyForSave();
+            }
+          };
+          info.setPlayerBlack(game.blackPlayer);
+          info.setPlayerWhite(game.whitePlayer);
+          info.setResultNoUI(game.gameResult);
+          history.setGameInfo(info);
+          history.getStart().getData().comment = "saved while watching " + game.gameId;
+          saveOne(game);
+          history.getStart().getData().comment = "later edit " + game.gameId;
+        });
+        assertEquals(Math.min(i + 1, 16), captures.get(), game.gameId);
+        if (i < 16) assertNull(view.tip);
+      }
+      assertEquals(Lizzie.resourceBundle.getString("Contribute.tips.watchedSaveBusy"), view.tip);
+      assertTrue(games.stream().noneMatch(game -> game.saved));
+    }
+    for (var game : games.subList(0, 16)) {
+      String saved = Files.readString(target(game));
+      assertTrue(saved.contains("C[saved while watching " + game.gameId + "]"), saved);
+      assertTrue(game.saved, game.gameId);
+    }
+    var overflow = games.get(16);
+    assertFalse(overflow.saved);
+    assertFalse(Files.exists(target(overflow)));
+    SwingUtilities.invokeAndWait(() -> saveOne(overflow));
+    SgfSaveTestSupport.awaitPending();
+    assertEquals(17, captures.get());
+    assertTrue(overflow.saved);
+    assertTrue(Files.readString(target(overflow)).contains("C[later edit " + overflow.gameId + "]"));
   }
 
   @Test

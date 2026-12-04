@@ -44,8 +44,12 @@ raw/comment flags.
 
 A single worker serializes disk operations and their event-thread publication.
 The queue has 17 admission slots. Each ordinary request occupies one slot, and
-the stream of frozen contribution records occupies one while any of its records
-are outstanding. Independent ready requests can pass a blocked write. Writes
+contribution reservations share one scheduling slot. An unwatched reservation
+retains its original move reports and export settings. Only the runnable save expands
+those reports into a board tree. Watched records can contain arbitrary edits, so at
+most 16 watched captures or deferred watched histories can be held across sessions.
+A request exceeding this limit reports a retryable save failure. Independent ready requests can pass a blocked write.
+Writes
 with potentially matching filenames retain their submission order even across
 different directory paths, which may be aliases. The queue compares canonically
 decomposed names without querying the filesystem on the event thread. The writer
@@ -201,11 +205,12 @@ startup board is still open with its original contents. Incoming moves and autop
 history is displayed. Selecting the game again restores its updated move list. Both
 watched and detached records replay moves with the contribution game's capture rules
 and label analysis with the model that played the move. Finished-game notifications
-on stdout or stderr start one result lookup per game. With automatic saving enabled, completion captures the watched
-or detached record immediately. Move updates delivered later on the other pipe
+on stdout or stderr start one result lookup per game. With automatic saving enabled,
+completion freezes the watched tree or reserves the unwatched game's move reports
+and settings immediately. Move updates delivered later on the other pipe
 request a follow-up save. The first such request reserves its position and completion
 in the shared queue using the game number and ID. Further moves share that reservation
-and move it behind intervening saves. The EDT freezes the latest requested history
+and move it behind intervening saves. The EDT freezes the latest requested watched history
 when the preceding write finishes, before stopping releases the board, or before
 applying a move with autosave disabled. Save All freezes each game immediately and
 can use its outstanding reservation at the explicit request's position. The writer yields between records
@@ -217,7 +222,7 @@ Each finished game queues one lookup. Its ten-second deadline includes time spen
 waiting for a worker. If the deadline expires or the prefix has no complete root
 `RE`, the result stays empty. Each completed game retains its pending lookup across
 automatic contribution engine restarts. An explicit save requested during the lookup freezes
-the board immediately and uses that game's resolved result in both the SGF and its filename.
+the save inputs immediately and uses that game's resolved result in both the SGF and its filename.
 The shutdown wait includes this request immediately. Until the result is ready,
 independent SGF saves may use the writer. An overwrite whose path could match the
 pending contribution filename keeps its place after the contribution write.

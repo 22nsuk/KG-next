@@ -623,6 +623,11 @@ public class ContributeStartupDesktopTest {
   }
 
   private static void child(String[] args) throws Exception {
+    // The contribution reader decodes both pipes with the default charset. Windows console
+    // encoding can differ, including for a fixture printing its absolute SGF path to a pipe.
+    var charset = java.nio.charset.Charset.defaultCharset();
+    System.setOut(new java.io.PrintStream(System.out, true, charset));
+    System.setErr(new java.io.PrintStream(System.err, true, charset));
     Path run = Path.of(args[1]);
     String mode = args[2];
     Files.writeString(
@@ -692,15 +697,13 @@ public class ContributeStartupDesktopTest {
       }
       case "result-burst" -> {
         JSONObject game = gameOutput();
-        // The engine reader uses the default charset. A Windows console may use a different one.
-        var output = new java.io.PrintWriter(System.out, true, java.nio.charset.Charset.defaultCharset());
         for (int i = 0; i < RESULT_BURST_GAMES; i++) {
           String id = "burst" + i;
-          output.println(game.put("gameId", id));
+          System.out.println(game.put("gameId", id));
           Path result = Files.writeString(run.resolve(id + ".sgf"), "(;RE[W+" + i + ".5])");
-          output.println("Finished game " + i + " (rating), uploaded sgf " + result);
+          System.out.println("Finished game " + i + " (rating), uploaded sgf " + result);
         }
-        output.println("All cleaned up, quitting");
+        System.out.println("All cleaned up, quitting");
       }
       case "late-tail" -> {
         if (Files.exists(run.resolve("release"))) {
@@ -849,11 +852,9 @@ public class ContributeStartupDesktopTest {
 
   private static void finishThenReject(Path run, boolean waitForResultLookup) throws Exception {
     Path sgf = Files.writeString(run.resolve("finished.sgf"), "(;RE[W+2.5])");
-    // Match the engine reader's charset even when Windows uses another console encoding.
-    var output = new java.io.PrintWriter(System.out, true, java.nio.charset.Charset.defaultCharset());
-    output.println("Finished game 1 (rating), uploaded sgf " + sgf);
+    System.out.println("Finished game 1 (rating), uploaded sgf " + sgf);
     if (waitForResultLookup) waitFile(run.resolve("release"));
-    output.println(new JSONObject().put("error", REJECTION));
+    System.out.println(new JSONObject().put("error", REJECTION));
   }
 
   private static JSONObject gameOutput() {

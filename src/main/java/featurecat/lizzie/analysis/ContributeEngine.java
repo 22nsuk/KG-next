@@ -16,7 +16,6 @@ import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.rules.BoardHistoryNode;
 import featurecat.lizzie.rules.GameEditSnapshot;
 import featurecat.lizzie.rules.SGFParser;
-import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.util.CommandLaunchHelper;
 import featurecat.lizzie.util.EngineThreadPolicy;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
@@ -33,6 +32,8 @@ import java.nio.file.Path;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.LinkedHashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -43,6 +44,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -106,7 +108,13 @@ public class ContributeEngine {
     }
   }
 
-  private record SaveSource(BoardHistoryList displayed, CompletableFuture<String> result) {}
+  // EDT-owned across sessions. Include deferred watched histories until disk publication.
+  private static final int MAX_WATCHED_CAPTURES = 16;
+  private static final Set<CompletableFuture<Path>> watchedCaptures =
+      new HashSet<>();
+
+  private record SaveSource(BoardHistoryList displayed, CompletableFuture<String> result,
+      ContributionFile replay) {}
 
   /** A queue reservation owns its position from request to publication, including deferred capture. */
   private final class PendingGameSave {
@@ -702,7 +710,7 @@ public class ContributeEngine {
     if (isWatchedHistory(game) && !game.moveList.isEmpty()) {
       var last = game.moveList.get(game.moveList.size() - 1);
       if (!last.isPass || !nodeMatchesMove(watchedHistory.getMainEnd().getData(), last)) {
-        appendMove(watchedHistory, game, last);
+        ContributionReplay.appendMove(watchedHistory, game, last);
       }
     }
     var result = launch.readGameResult(path);
@@ -1081,7 +1089,7 @@ public class ContributeEngine {
         && Board.boardHeight == currentWatchGame.sizeY
         && isContributeGameAndCurrentBoardSame(game, remainList)) {
       if (remainList != null && remainList.size() > 0) {
-        appendMoves(watchedHistory, game, remainList, !game.complete);
+        ContributionReplay.appendMoves(watchedHistory, game, remainList);
         if (Lizzie.config.contributeWatchAlwaysLastMove) {
           Lizzie.frame.lastMove();
           Lizzie.frame.renderVarTree(0, 0, true, true);
@@ -1102,7 +1110,8 @@ public class ContributeEngine {
         Lizzie.board.isPkBoard = true;
         Lizzie.board.isPkBoardKataB = true;
       }
-      String rules = populateGameHistory(watchedHistory, game);
+      String rules = rulesText(game);
+      ContributionReplay.populateWatchedHistory(watchedHistory, game, rules);
       watchedHistory.getGameInfo().refreshKomiDisplay();
       if (game.complete) Lizzie.frame.setResult(game.gameResult);
       setTypeAndKomiToView(game.isRatingGame, game.komi);
@@ -1133,25 +1142,9 @@ public class ContributeEngine {
     }
   }
 
-  private String populateGameHistory(BoardHistoryList history, ContributeGameInfo game) {
-    history.getStart().getData().addProperty("DZ", game.isRatingGame ? "KB" : "G");
-    var info = history.getGameInfo();
-    info.setPlayerBlack(game.blackPlayer.replace(" ", ""));
-    info.setPlayerWhite(game.whitePlayer.replace(" ", ""));
-    info.setKomiNoMenu(game.komi);
-    if (game.complete) info.setResultNoUI(game.gameResult);
-    String rules = Utils.getRuleString(game.rules, failure ->
+  private static String rulesText(ContributeGameInfo game) {
+    return Utils.getRuleString(game.rules, failure ->
         logFailure(game.sshSource, "Invalid contribution rules", failure));
-    history.getStart().getData().comment =
-        rules + "\r\n" + Lizzie.resourceBundle.getString("ContributeView.lblKomi") + game.komi;
-    if (game.initMoveList != null && !game.initMoveList.isEmpty()) {
-      for (var stone : game.initMoveList) {
-        history.addExtraStone(stone.pos[0], stone.pos[1], stone.isBlack ? Stone.BLACK : Stone.WHITE);
-      }
-      if (!game.moveList.isEmpty()) history.getData().blackToPlay = game.moveList.get(0).isBlack;
-    }
-    appendMoves(history, game, game.moveList, !game.complete);
-    return rules;
   }
 
   public void saveAllGames() {
@@ -1175,11 +1168,11 @@ public class ContributeEngine {
     for (int i = 0; i < contributeGames.size(); i++) {
       ContributeGameInfo game = contributeGames.get(i);
       try {
-        writes.add(submitCapturedGame(game, i, saveSource(game), owner));
+        writes.add(submitCapturedGame(game, i, saveSource(game, i), owner));
       } catch (IOException | RuntimeException failure) {
         logSaveFailure(directory, failure, game.sshSource);
         writes.add(CompletableFuture.failedFuture(failure));
-        break;
+        if (failure instanceof RejectedExecutionException) showWatchedSaveBusy();
       }
     }
     allGamesSave = CompletableFuture.allOf(writes.toArray(CompletableFuture<?>[]::new));
@@ -1204,20 +1197,28 @@ public class ContributeEngine {
 
   private synchronized void saveGameOnEdt(ContributeGameInfo game, int index, LizzieFrame owner) {
     if (!ownsSaveUi(owner)) return;
+    try {
+      requestAutomaticSave(game, index, owner);
+    } catch (IOException | RuntimeException failure) {
+      logSaveFailure(contributionSaveDirectory(), failure, game.sshSource);
+      if (failure instanceof RejectedExecutionException) showWatchedSaveBusy();
+    }
+  }
+
+  private void requestAutomaticSave(ContributeGameInfo game, int index, LizzieFrame owner)
+      throws IOException {
     PendingGameSave previous = pendingGameSaves == null ? null : pendingGameSaves.get(game);
     if (previous == null) {
-      try {
-        submitCapturedGame(game, index, saveSource(game), owner);
-      } catch (IOException | RuntimeException failure) {
-        logSaveFailure(contributionSaveDirectory(), failure, game.sshSource);
-      }
+      submitCapturedGame(game, index, saveSource(game, index), owner);
       return;
     }
     if (previous.version.matches(game)) return;
 
-    SaveSource source = saveSource(game);
+    SaveSource source = saveSource(game, index);
     GameSaveVersion version = GameSaveVersion.capture(game, source.result());
+    checkWatchedCapacity(source, previous.deferred == null ? null : previous);
     if (previous.deferred != null) {
+      trackWatchedCapture(previous, source);
       SgfSaveCoordinator.renewContribution(previous.completion);
       previous.version = version;
       previous.deferred = source;
@@ -1225,6 +1226,7 @@ public class ContributeEngine {
     }
     // Player names may change before capture. The game number and ID are already fixed.
     PendingGameSave next = reserveGameSave(game, index, owner, gameFilePrefix(game, index), version);
+    trackWatchedCapture(next, source);
     next.deferred = source;
     previous.completion.whenComplete((path, failure) -> freezeFollowUp(game, index, next));
   }
@@ -1240,33 +1242,59 @@ public class ContributeEngine {
     try {
       pending.sshSource |= game.sshSource;
       ContributionFile file = captureGameSave(game, index, source);
-      pending.version = GameSaveVersion.capture(game, source.result());
+      if (source.displayed() != null) pending.version = GameSaveVersion.capture(game, source.result());
       pending.file.complete(file);
     } catch (IOException | RuntimeException failure) {
       pending.file.completeExceptionally(failure);
     }
   }
 
-  private SaveSource saveSource(ContributeGameInfo game) {
+  private SaveSource saveSource(ContributeGameInfo game, int index) {
     var result = game.pendingResult;
     if (result == null) result = CompletableFuture.completedFuture(game.gameResult);
-    return new SaveSource(isWatchedHistory(game) ? watchedHistory : null, result);
+    if (isWatchedHistory(game)) return new SaveSource(watchedHistory, result, null);
+    var replay = new ContributionReplay(game, rulesText(game));
+    String prefix = gameFileName(game, index, game.blackPlayer.replace(" ", ""),
+        game.whitePlayer.replace(" ", ""));
+    return new SaveSource(null, result, new ContributionFile(contributionSaveDirectory(), prefix,
+        game.complete ? result : CompletableFuture.completedFuture(""), replay::prepare));
   }
 
   private ContributionFile captureGameSave(ContributeGameInfo game, int index, SaveSource source)
       throws IOException {
-    BoardHistoryList history = source.displayed();
-    if (history == null) {
-      history = new BoardHistoryList(BoardData.empty(game.sizeX, game.sizeY));
-      populateGameHistory(history, game);
-    }
+    if (source.replay() != null) return source.replay();
+    var history = source.displayed();
     var info = history.getGameInfo();
-    var result = source.result();
-    String prefix = gameFilePrefix(game, index) + getShortName(info.getPlayerBlack())
-        + "_VS_" + getShortName(info.getPlayerWhite());
+    String prefix = gameFileName(game, index, info.getPlayerBlack(), info.getPlayerWhite());
+    var frozen = SGFParser.captureSnapshot(Lizzie.board, history, false, false, false);
     return new ContributionFile(contributionSaveDirectory(), prefix,
-        game.complete ? result : CompletableFuture.completedFuture(info.getResult()),
-        SGFParser.captureSnapshot(Lizzie.board, history, false, false, false));
+        game.complete ? source.result() : CompletableFuture.completedFuture(info.getResult()),
+        () -> frozen);
+  }
+
+  private String gameFileName(ContributeGameInfo game, int index, String black, String white) {
+    return gameFilePrefix(game, index) + getShortName(black) + "_VS_" + getShortName(white);
+  }
+
+  private static void checkWatchedCapacity(SaveSource source, PendingGameSave reuse) {
+    if (source.displayed() != null && watchedCaptures.size() >= MAX_WATCHED_CAPTURES
+        && (reuse == null || !watchedCaptures.contains(reuse.completion))) {
+      throw new RejectedExecutionException("Watched SGF save queue is full");
+    }
+  }
+
+  private static void trackWatchedCapture(PendingGameSave pending, SaveSource source) {
+    if (source.displayed() == null) watchedCaptures.remove(pending.completion);
+    else watchedCaptures.add(pending.completion);
+  }
+
+  private void showWatchedSaveBusy() {
+    String message = Lizzie.resourceBundle.getString("Contribute.tips.watchedSaveBusy");
+    if (Lizzie.frame.contributeView != null && Lizzie.frame.contributeView.isShowing()) {
+      Lizzie.frame.contributeView.setTip(message);
+    } else {
+      Utils.showMsgNoModal(message);
+    }
   }
 
   private static String gameFilePrefix(ContributeGameInfo game, int index) {
@@ -1284,9 +1312,10 @@ public class ContributeEngine {
 
   private CompletableFuture<Path> submitCapturedGame(ContributeGameInfo game, int index,
       SaveSource source, LizzieFrame owner) throws IOException {
-    ContributionFile file = captureGameSave(game, index, source);
     GameSaveVersion version = GameSaveVersion.capture(game, source.result());
     PendingGameSave pending = pendingGameSaves == null ? null : pendingGameSaves.get(game);
+    checkWatchedCapacity(source, pending != null && pending.deferred != null ? pending : null);
+    ContributionFile file = captureGameSave(game, index, source);
     if (pending != null && pending.deferred != null) {
       // Save All replaces an unfrozen automatic request at the explicit request's position.
       SgfSaveCoordinator.renewContribution(pending.completion);
@@ -1296,6 +1325,7 @@ public class ContributeEngine {
     } else {
       pending = reserveGameSave(game, index, owner, file.namePrefix() + "(", version);
     }
+    trackWatchedCapture(pending, source);
     pending.file.complete(file);
     return pending.completion;
   }
@@ -1306,6 +1336,7 @@ public class ContributeEngine {
     var pending = new PendingGameSave(game, owner, prefix, version);
     pendingGameSaves.put(game, pending);
     pending.completion.whenComplete((ignored, failure) -> {
+      watchedCaptures.remove(pending.completion);
       pending.deferred = null;
       if (!pendingGameSaves.remove(game, pending)) return;
       if (failure == null && ownsSaveUi(owner) && Lizzie.config.contributeAutoSave
@@ -1331,42 +1362,6 @@ public class ContributeEngine {
     else return name;
   }
 
-  private static void appendMove(BoardHistoryList history, ContributeGameInfo game,
-      ContributeMoveInfo move) {
-    Stone color = move.isBlack ? Stone.BLACK : Stone.WHITE;
-    if (move.isPass) {
-      history.pass(color, false, false, false, true);
-    } else {
-      history.place(move.pos[0], move.pos[1], color, false, false, true,
-          false, game.rules.optBoolean(KataGoRules.SUICIDE, false));
-    }
-  }
-
-  private void appendMoves(BoardHistoryList history, ContributeGameInfo game,
-      List<ContributeMoveInfo> moves, boolean holdLastMove) {
-    if (moves == null) return;
-    for (int i = 0; i < moves.size(); i++) {
-      ContributeMoveInfo move = moves.get(i);
-      if (move.candidates != null) {
-        applyMoveAnalysis(history, history.getMainEnd(), game, move, true);
-      }
-      if (!holdLastMove || i < moves.size() - 1) appendMove(history, game, move);
-    }
-  }
-
-  private static void applyMoveAnalysis(BoardHistoryList history, BoardHistoryNode node,
-      ContributeGameInfo game, ContributeMoveInfo move, boolean generateComment) {
-    var data = node.getData();
-    data.tryToSetContributedBestMoves(
-        move.candidates, game.analysisPlayer(move.isBlack), history,
-        game.sshSource ? EngineCommandVisibility.HIDDEN : EngineCommandVisibility.VISIBLE,
-        move.hasOwnership ? move.ownershipArray : null);
-    // The root comment describes the game rules; move summaries belong to played moves.
-    if (generateComment && node.previous().isPresent() && data.getPlayouts() > 0) {
-      data.setGeneratedComment(() -> SGFParser.formatCommentPk(node, history));
-    }
-  }
-
   private void updateWatchedAnalysis(ContributeGameInfo game, int turn) {
     var node = watchedHistory.getStart();
     for (int i = 0; i <= turn; i++) {
@@ -1374,7 +1369,7 @@ public class ContributeEngine {
       if (next.isEmpty() || !nodeMatchesMove(next.get().getData(), game.moveList.get(i))) return;
       if (i == turn) {
         // Augment this position in place; the displayed board may contain authored comments.
-        applyMoveAnalysis(watchedHistory, node, game, game.moveList.get(i),
+        ContributionReplay.applyMoveAnalysis(watchedHistory, node, game, game.moveList.get(i),
             node.getData().comment.isEmpty());
         Lizzie.frame.refresh();
         return;

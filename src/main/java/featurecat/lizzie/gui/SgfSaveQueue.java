@@ -151,9 +151,9 @@ final class SgfSaveQueue {
   }
 
   <T> CompletableFuture<T> submitContribution(
-      String namePrefix, CompletableFuture<?> ready, IOOperation<T> operation,
+      String namePrefix, CompletableFuture<?> ready, Preparation<T> preparation,
       BooleanSupplier stillCurrent, Consumer<T> success, Consumer<Throwable> failure) {
-    return admit(new Destination(null, namePrefix), ready, () -> operation,
+    return admit(new Destination(null, namePrefix), ready, preparation,
         stillCurrent, success, failure);
   }
 
@@ -192,7 +192,7 @@ final class SgfSaveQueue {
         new Request<>(target, contributionReady, preparation, stillCurrent, success, failure,
             new CompletableFuture<>());
     inFlight.add(request.completion());
-    // A contribution batch can exceed the queue capacity. Its frozen records share one slot,
+    // Contribution reservations can exceed the queue capacity. They share one scheduling slot,
     // but each reserves its own target and belongs to the shutdown barrier immediately.
     int ordinaryCount = waiting.size() + (active == null ? 0 : 1) - contributionCount;
     boolean contributionSlotInUse = contributionCount > 0;

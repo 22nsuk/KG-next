@@ -113,10 +113,15 @@ public final class SgfSaveCoordinator {
         stillCurrent, success, failure);
   }
 
-  /** A detached board and its destination, frozen on the contribution owner's thread. */
+  /** Prepare one contribution on the owner thread when its destination is ready to write. */
   public record ContributionFile(Path directory, String namePrefix, CompletableFuture<String> result,
-      SGFParser.SaveSnapshot snapshot) {
-    private Path write(String resolved) throws IOException {
+      java.util.function.Supplier<SGFParser.SaveSnapshot> snapshot) {
+    private SgfSaveQueue.IOOperation<Path> prepareWrite(String resolved) {
+      SGFParser.SaveSnapshot prepared = snapshot.get();
+      return () -> write(resolved, prepared);
+    }
+
+    private Path write(String resolved, SGFParser.SaveSnapshot prepared) throws IOException {
       String stem = safeFileName(namePrefix + "(" + resolved + ")");
       if (stem.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 250) {
         stem = shortenContributionStem(stem);
@@ -125,7 +130,7 @@ public final class SgfSaveCoordinator {
       if (!directory.equals(destination.getParent())) {
         throw new IOException("Invalid contribution filename");
       }
-      return writeCaptured(destination, snapshot.serializeWithResult(resolved));
+      return writeCaptured(destination, prepared.serializeWithResult(resolved));
     }
   }
 
@@ -140,7 +145,7 @@ public final class SgfSaveCoordinator {
       reserved = reserved.substring(0, reserved.lastIndexOf('_') + 1);
     }
     var result = capture.thenCompose(ContributionFile::result);
-    return SAVES.submitContribution(reserved, result, () -> capture.join().write(result.join()),
+    return SAVES.submitContribution(reserved, result, () -> capture.join().prepareWrite(result.join()),
         stillCurrent, success, failure);
   }
 
