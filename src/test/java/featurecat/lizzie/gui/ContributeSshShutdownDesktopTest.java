@@ -81,7 +81,7 @@ public class ContributeSshShutdownDesktopTest {
       runtime.applySettings(runtime.settings().withDiagnosticsEnabled(true)
           .withDiagnosticModules(EnumSet.of(DiagnosticModule.ENGINE)));
       runtime.captureStandardError();
-      for (String mode : List.of("stop", "graceful", "clean", "fatal", "retry")) {
+      for (String mode : List.of("stop", "graceful", "reconnect", "clean", "fatal", "retry")) {
         int first = server.children.size();
         start(server, mode);
         ContributeStartupDesktopTest.await(() -> server.children.size() > first);
@@ -106,12 +106,44 @@ public class ContributeSshShutdownDesktopTest {
           var engine = Lizzie.frame.contributeEngine;
           for (String command : List.of("pause", "resume")) {
             SwingUtilities.invokeAndWait(engine::togglePause);
-            ContributeStartupDesktopTest.await(() -> Files.exists(child.work.resolve(command)));
-            assertEquals(command.equals("pause"), engine.paused);
+            ContributeStartupDesktopTest.await(() -> Files.exists(child.work.resolve(command))
+                && engine.paused == command.equals("pause"));
           }
           SwingUtilities.invokeAndWait(engine::slowQuit);
           assertTrue(child.process.waitFor(10, TimeUnit.SECONDS));
           assertEquals("quit", Files.readString(child.work.resolve("command")));
+          ContributeStartupDesktopTest.await(() -> !Lizzie.frame.isContributing);
+          assertNull(ContributeStartupDesktopTest.failureWindow());
+        } else if (mode.equals("reconnect")) {
+          CountDownLatch authenticating = new CountDownLatch(1);
+          CountDownLatch release = new CountDownLatch(1);
+          server.beforeAuthentication = () -> {
+            authenticating.countDown();
+            try {
+              return release.await(15, TimeUnit.SECONDS);
+            } catch (InterruptedException interrupted) {
+              Thread.currentThread().interrupt();
+              return false;
+            }
+          };
+          try {
+            child.process.destroyForcibly();
+            assertTrue(authenticating.await(10, TimeUnit.SECONDS));
+            CountDownLatch responsive = new CountDownLatch(1);
+            SwingUtilities.invokeLater(() -> {
+              for (String key : List.of("ContributeView.btnPause", "ContributeView.btnSlowShutdown"))
+                ContributeStartupDesktopTest.button(Lizzie.frame.contributeView, key).doClick(0);
+            });
+            SwingUtilities.invokeLater(responsive::countDown);
+            assertTrue(responsive.await(3, TimeUnit.SECONDS), "controls must return during authentication");
+          } finally {
+            release.countDown();
+          }
+          ContributeStartupDesktopTest.await(() -> server.children.size() == first + 2);
+          Child replacement = server.children.get(first + 1);
+          assertTrue(replacement.process.waitFor(10, TimeUnit.SECONDS));
+          assertEquals(List.of("pause", "resume", "quit"),
+              Files.readAllLines(replacement.work.resolve("controls")));
           ContributeStartupDesktopTest.await(() -> !Lizzie.frame.isContributing);
           assertNull(ContributeStartupDesktopTest.failureWindow());
         } else if (mode.equals("clean")) {
@@ -122,6 +154,13 @@ public class ContributeSshShutdownDesktopTest {
           assertNull(ContributeStartupDesktopTest.failureWindow());
           // The peer has closed its SSH channel. Exercise the same command as the finish button.
           SwingUtilities.invokeAndWait(Lizzie.frame.contributeEngine::slowQuit);
+          ContributeStartupDesktopTest.await(() -> {
+            try {
+              return Files.readString(work.resolve("logs/app.log")).contains("Could not send contribution quit: error=");
+            } catch (IOException failure) {
+              throw new java.io.UncheckedIOException(failure);
+            }
+          });
         } else {
           ContributeStartupDesktopTest.await(
               () -> ContributeStartupDesktopTest.failureWindow() != null);
@@ -197,10 +236,14 @@ public class ContributeSshShutdownDesktopTest {
     var input = new BufferedReader(new InputStreamReader(System.in));
     String line;
     while ((line = input.readLine()) != null) {
+      if (mode.equals("reconnect")) {
+        Files.writeString(work.resolve("controls"), line + "\n",
+            java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+      }
       if (mode.equals("graceful") && (line.equals("pause") || line.equals("resume"))) {
         Files.writeString(work.resolve(line), line);
       }
-      if (line.equals("forcequit") || (mode.equals("graceful") && line.equals("quit"))) {
+      if (line.equals("forcequit") || ((mode.equals("graceful") || mode.equals("reconnect")) && line.equals("quit"))) {
         Files.writeString(work.resolve("command"), line);
         System.exit(0);
       }
@@ -335,6 +378,7 @@ public class ContributeSshShutdownDesktopTest {
               thread.setDaemon(true);
               return thread;
             });
+    volatile java.util.function.BooleanSupplier beforeAuthentication = () -> true;
     final Path work;
 
     SshFixture(Path work) throws IOException {
@@ -344,7 +388,7 @@ public class ContributeSshShutdownDesktopTest {
       server.setKeyPairProvider(KeyPairProvider.wrap(TestSshServer.ecKeyPair()));
       server.setPasswordAuthenticator(
           (user, password, session) ->
-              user.equals(SSH_LOGIN) && password.equals("fixture-password"));
+              user.equals(SSH_LOGIN) && password.equals("fixture-password") && beforeAuthentication.getAsBoolean());
       server.setCommandFactory((channel, command) -> new RemoteCommand(command));
       server.start();
     }
@@ -383,7 +427,7 @@ public class ContributeSshShutdownDesktopTest {
         try {
           String[] arguments = command.split(" ", 2);
           if (arguments.length != 2 || !COMMAND_CANARY.equals(arguments[1])
-              || !List.of("stop", "graceful", "clean", "fatal", "retry").contains(arguments[0]))
+              || !List.of("stop", "graceful", "reconnect", "clean", "fatal", "retry").contains(arguments[0]))
             throw new IOException("Unexpected fixture command");
           error.write((STDERR_CANARY + "\n").getBytes(StandardCharsets.UTF_8));
           error.flush();

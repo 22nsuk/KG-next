@@ -47,6 +47,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
 import org.json.JSONArray;
@@ -129,11 +130,7 @@ public class ContributeEngine {
     }
   }
 
-  private Process process;
   private boolean isNormalEnd = false;
-
-  private BufferedReader inputStream;
-  private BufferedReader errorStream;
 
   private String engineCommand;
   private final ScheduledExecutorService lifecycle =
@@ -146,7 +143,7 @@ public class ContributeEngine {
   private List<String> commands;
 
   private volatile EngineStartupDiagnostics.Attempt currentAttempt;
-  private Launch active;
+  private volatile Launch active;
   private volatile boolean stopped;
   private int launches;
   private final ExportSanitizer sanitizer = new ExportSanitizer();
@@ -171,13 +168,16 @@ public class ContributeEngine {
     Process process;
     ContributeSSHController ssh;
     OutputStream stdin;
+    final CompletableFuture<Void> inputReady = new CompletableFuture<>();
+    private CompletableFuture<Void> controlTail = inputReady;
+    boolean paused; // Owned by this launch's ordered control commands.
     volatile boolean slowQuitting;
     BufferedReader stdout;
     BufferedReader stderr;
     boolean stdoutEnded;
     boolean stderrEnded;
     boolean draining;
-    boolean terminal;
+    volatile boolean terminal;
     boolean terminated;
     boolean presented;
     int pendingUi;
@@ -243,7 +243,6 @@ public class ContributeEngine {
   }
 
   private boolean useJavaSSH = false;
-  private ContributeSSHController javaSSH;
   private String ip;
   private String port;
   private String userName;
@@ -258,7 +257,7 @@ public class ContributeEngine {
   // private boolean useProcessHandler = false;
   private boolean getVersion = false;
 
-  public boolean paused = false;
+  public volatile boolean paused;
   private long lastPauseResumeTime;
 
   public ContributeEngine() {
@@ -314,7 +313,6 @@ public class ContributeEngine {
     launches++;
     hasEternalTip = false;
     getVersion = false;
-    paused = false;
     CommandLaunchHelper.LaunchSpec launchSpec =
         CommandLaunchHelper.prepare(Utils.splitCommand(engineCommand));
     commands = launchSpec.getCommandParts();
@@ -338,65 +336,72 @@ public class ContributeEngine {
     Launch launch = new Launch(attempt, launchSpec.getWorkingDirectory());
     active = launch;
     if (this.useJavaSSH) {
-      this.javaSSH = new ContributeSSHController(this, this.ip, this.port);
-      launch.ssh = this.javaSSH;
-      boolean loginStatus = false;
-      if (this.useKeyGen) {
-        loginStatus =
-            this.javaSSH
-                .loginByFileKey(this.engineCommand, this.userName, new File(this.keyGenPath))
-                .booleanValue();
-      } else {
-        loginStatus =
-            this.javaSSH.login(this.engineCommand, this.userName, this.password).booleanValue();
-      }
-      if (loginStatus) {
-        this.inputStream = new BufferedReader(new InputStreamReader(this.javaSSH.getStdout()));
-        launch.stdin = this.javaSSH.getStdin();
-        this.errorStream = new BufferedReader(new InputStreamReader(this.javaSSH.getSterr()));
-        attempt.attachRemoteStreams(launches);
-        javaSSHClosed = false;
-      } else {
-        javaSSHClosed = true;
-        launch.error = "SSH login failed";
-        attempt.fail("process-create", launch.error);
-        beginDrain(launch);
-        return;
-      }
-    } else {
-      ProcessBuilder processBuilder = new ProcessBuilder(commands);
-      CommandLaunchHelper.configureProcessBuilder(processBuilder, launchSpec);
-      processBuilder.redirectErrorStream(false);
-      attempt.capture(processBuilder);
-      try {
-        process = processBuilder.start();
-        launch.process = process;
-        attempt.attachProcess(process);
-        AnalysisResourceCoordinator.processStarted(
-            this,
-            AnalysisResourceCoordinator.Purpose.OTHER,
-            engineCommand,
-            process,
-            true,
-            sharedVisibility,
-            launchSpec);
-      } catch (IOException e) {
-        launch.error = e.toString();
-        attempt.fail("process-create", launch.error);
-        beginDrain(launch);
-        return;
-      }
-      inputStream = new BufferedReader(new InputStreamReader(process.getInputStream()));
-      launch.stdin = process.getOutputStream();
-      errorStream = new BufferedReader(new InputStreamReader(process.getErrorStream()));
+      launch.ssh = new ContributeSSHController(this, ip, port);
+      lifecycle.execute(() -> connectSsh(launch));
+      return;
     }
-    launch.stdout = inputStream;
-    launch.stderr = errorStream;
+    ProcessBuilder processBuilder = new ProcessBuilder(commands);
+    CommandLaunchHelper.configureProcessBuilder(processBuilder, launchSpec);
+    processBuilder.redirectErrorStream(false);
+    attempt.capture(processBuilder);
+    try {
+      Process process = processBuilder.start();
+      launch.process = process;
+      attempt.attachProcess(process);
+      AnalysisResourceCoordinator.processStarted(
+          this,
+          AnalysisResourceCoordinator.Purpose.OTHER,
+          engineCommand,
+          process,
+          true,
+          sharedVisibility,
+          launchSpec);
+    } catch (IOException e) {
+      launch.error = e.toString();
+      attempt.fail("process-create", launch.error);
+      beginDrain(launch);
+      return;
+    }
+    launch.stdout = new BufferedReader(new InputStreamReader(launch.process.getInputStream()));
+    launch.stdin = launch.process.getOutputStream();
+    launch.stderr = new BufferedReader(new InputStreamReader(launch.process.getErrorStream()));
+    startReaders(launch);
+  }
+
+  private void connectSsh(Launch launch) {
+    // The controller owns cancellation while authentication or channel setup is in flight.
+    boolean connected = useKeyGen
+        ? launch.ssh.loginByFileKey(engineCommand, userName, new File(keyGenPath))
+        : launch.ssh.login(engineCommand, userName, password);
+    synchronized (this) {
+      if (stopped || active != launch || launch.terminated) return;
+      javaSSHClosed = !connected;
+      if (!connected) {
+        launch.error = "SSH login failed";
+        launch.diagnostic.fail("process-create", launch.error);
+        beginDrain(launch);
+        return;
+      }
+      launch.stdout = new BufferedReader(new InputStreamReader(launch.ssh.getStdout()));
+      launch.stdin = launch.ssh.getStdin();
+      launch.stderr = new BufferedReader(new InputStreamReader(launch.ssh.getSterr()));
+      launch.diagnostic.attachRemoteStreams(launches);
+      startReaders(launch);
+    }
+  }
+
+  private void startReaders(Launch launch) {
     isNormalEnd = false;
     reader(launch, launch.stdout, false);
     reader(launch, launch.stderr, true);
     if (launch.process != null) launch.process.onExit().thenRun(() -> beginDrain(launch));
-    publish(launch, () -> setTip(Lizzie.resourceBundle.getString("ContributeView.lblTip")));
+    publish(launch, () -> {
+      if (!launch.terminal) {
+        showPaused(false);
+        setTip(Lizzie.resourceBundle.getString("ContributeView.lblTip"));
+      }
+    });
+    launch.inputReady.complete(null);
   }
 
   private void reader(Launch launch, BufferedReader reader, boolean stderr) {
@@ -459,10 +464,11 @@ public class ContributeEngine {
           Runnable notification = null;
           synchronized (ContributeEngine.this) {
             try {
-              // Process cleanup can finish before EDT dispatch; collected output still belongs
-              // to this launch until stop/replacement or a permanent failure invalidates it.
-              if (ownsOutput(launch) && !launch.permanent())
-                notification = consumeUiOutput(launch, line, stderr, outputJson, timely);
+              // Records accepted before rejection still belong to this game. A rejected
+              // launch may no longer become ready or publish live status from those lines.
+              if (ownsOutput(launch))
+                notification = consumeUiOutput(launch, line, stderr, outputJson,
+                    timely && !launch.permanent());
             } finally {
               launch.pendingUi--;
             }
@@ -596,6 +602,7 @@ public class ContributeEngine {
   private synchronized void terminate(Launch launch) {
     if (launch.terminated) return;
     launch.terminated = true;
+    launch.inputReady.complete(null);
     launch.diagnostic.beforeTermination();
     AnalysisResourceCoordinator.processStopped(
         this, AnalysisResourceCoordinator.Purpose.OTHER, launch.process);
@@ -865,35 +872,55 @@ public class ContributeEngine {
     return Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
   }
 
-  private synchronized Launch activeLaunch() {
-    return active;
+  private void enqueueControl(Consumer<Launch> command) {
+    Launch launch = active;
+    if (launch == null || stopped) return;
+    // A click during login belongs to that launch. Serialize writes after its streams open.
+    synchronized (launch) {
+      launch.controlTail = launch.controlTail.thenRunAsync(() -> {
+        if (active == launch && !stopped) command.accept(launch);
+      }).exceptionally(failure -> {
+        logFailure(launch.diagnostic.isSsh(), "Could not process contribution control", failure);
+        return null;
+      });
+    }
   }
 
   public void slowQuit() {
-    Launch launch = activeLaunch();
-    if (launch == null) return;
-    if (launch.slowQuitting) {
-      Utils.showMsg(Lizzie.resourceBundle.getString("Contribute.slowQuit.repeatedly"));
-    } else {
+    enqueueControl(launch -> {
+      if (launch.slowQuitting) {
+        SwingUtilities.invokeLater(() -> {
+          if (ownsOutput(launch) && !launch.terminal)
+            Utils.showMsg(Lizzie.resourceBundle.getString("Contribute.slowQuit.repeatedly"));
+        });
+        return;
+      }
+      if (launch.paused) togglePause(launch);
       launch.slowQuitting = launch.sendControlCommand("quit");
-    }
+    });
   }
 
   public void togglePause() {
-    Launch launch = activeLaunch();
-    if (launch == null || !launch.sendControlCommand(paused ? "resume" : "pause")) return;
-    if (paused) {
-      paused = false;
-      Lizzie.frame.isContributing = true;
-      Menu.engineMenu.setText(
-          Lizzie.resourceBundle.getString("Contribute.engineMenu.contributing"));
-    } else {
-      paused = true;
-      Lizzie.frame.isContributing = false;
-      Menu.engineMenu.setText(Lizzie.resourceBundle.getString("Menu.noEngine"));
-    }
+    enqueueControl(launch -> {
+      if (!launch.slowQuitting) togglePause(launch);
+    });
+  }
 
-    if (Lizzie.frame.contributeView != null) Lizzie.frame.contributeView.setBtnPauseResume(paused);
+  private void togglePause(Launch launch) {
+    boolean pause = !launch.paused;
+    if (!launch.sendControlCommand(pause ? "pause" : "resume")) return;
+    launch.paused = pause;
+    publish(launch, () -> {
+      if (!launch.terminal) showPaused(pause);
+    });
+  }
+
+  private void showPaused(boolean pause) {
+    paused = pause;
+    Lizzie.frame.isContributing = !pause;
+    Menu.engineMenu.setText(Lizzie.resourceBundle.getString(
+        pause ? "Menu.noEngine" : "Contribute.engineMenu.contributing"));
+    if (Lizzie.frame.contributeView != null) Lizzie.frame.contributeView.setBtnPauseResume(pause);
   }
 
   public void pauseAndResume() {
@@ -912,7 +939,8 @@ public class ContributeEngine {
       active.diagnostic.cancel();
       terminate(active);
     }
-    lifecycle.shutdownNow();
+    // terminate() cancels SSH login. Let an exec already sent finish its owned remote cleanup.
+    lifecycle.shutdown();
     if (watchTimer != null) watchTimer.stop();
     Runnable update =
         () -> {

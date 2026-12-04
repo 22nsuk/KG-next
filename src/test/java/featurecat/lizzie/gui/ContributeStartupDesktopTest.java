@@ -428,7 +428,9 @@ public class ContributeStartupDesktopTest {
           }
         }
       } else if (args[0].equals("paused-games")) {
-        for (String mode : List.of("queued-first", "queued-final", "queued-replaced")) {
+        for (String mode : List.of("queued-first", "queued-final", "queued-replaced", "queued-rejection")) {
+          if (mode.equals("queued-rejection"))
+            SwingUtilities.invokeAndWait(() -> Lizzie.config.contributeAutoSave = true);
           Path run = start(work, mode, true);
           var engine = Lizzie.frame.contributeEngine;
           await(() -> Files.exists(run.resolve("ready")));
@@ -485,6 +487,18 @@ public class ContributeStartupDesktopTest {
                   assertNull(failureWindow());
                 });
             assertEquals(1, launches(successor).size());
+          } else if (mode.equals("queued-rejection")) {
+            verifyFailure(run, 1, "Contribute.tips.buildRejected");
+            SgfSaveTestSupport.awaitPending();
+            Path saved = work.resolve("ContributeGames").resolve((String) field(engine, "timeStamp"))
+                .resolve("1_finished_game_VS_game(W+2.5).sgf");
+            assertTrue(Files.isRegularFile(saved), "accepted finish must autosave despite rejection");
+            assertEquals("W+2.5", SGFParser.parseResult(Files.readString(saved)));
+            SwingUtilities.invokeAndWait(engine::saveAllGames);
+            ((java.util.concurrent.CompletableFuture<?>) field(engine, "allGamesSave")).get(10, TimeUnit.SECONDS);
+            var history = SGFParser.parseSgf(Files.readString(saved), true);
+            assertEquals(3, history.getMainEnd().getData().moveNumber);
+            assertEquals("W+2.5", history.getGameInfo().getResult());
           } else {
             await(() -> !Lizzie.frame.isContributing);
             SwingUtilities.invokeAndWait(
@@ -662,11 +676,7 @@ public class ContributeStartupDesktopTest {
       }
       case "result-rejection" -> {
         System.out.println(gameOutput().put("gameId", "finished"));
-        Path result = Files.writeString(run.resolve("finished.sgf"), "(;RE[W+2.5])");
-        var output = new java.io.PrintWriter(System.out, true, java.nio.charset.Charset.defaultCharset());
-        output.println("Finished game 1 (rating), uploaded sgf " + result);
-        waitFile(run.resolve("release"));
-        output.println(new JSONObject().put("error", REJECTION));
+        finishThenReject(run, true);
       }
       case "result-restart" -> {
         if (launches(run).size() == 1) {
@@ -706,7 +716,7 @@ public class ContributeStartupDesktopTest {
         System.err.println("All cleaned up, quitting");
         System.err.println(gameOutput());
       }
-      case "queued-first", "queued-final", "queued-replaced" -> {
+      case "queued-first", "queued-final", "queued-replaced", "queued-rejection" -> {
         Files.writeString(run.resolve("pid"), Long.toString(ProcessHandle.current().pid()));
         JSONObject game = gameOutput();
         if (mode.equals("queued-final")) System.out.println(game);
@@ -714,8 +724,13 @@ public class ContributeStartupDesktopTest {
         waitFile(run.resolve("release"));
         game.getJSONArray("moves").put(new org.json.JSONArray(List.of("W", "Q16")));
         game.put("move", new org.json.JSONArray(List.of("B", "C3")));
-        System.out.println(game);
-        System.out.println("All cleaned up, quitting");
+        if (mode.equals("queued-rejection")) {
+          System.out.println(game.put("gameId", "finished"));
+          finishThenReject(run, false);
+        } else {
+          System.out.println(game);
+          System.out.println("All cleaned up, quitting");
+        }
         System.exit(0);
       }
       case "paused-clean-out", "paused-clean-err", "paused-signal-out", "paused-signal-err",
@@ -830,6 +845,15 @@ public class ContributeStartupDesktopTest {
               "ERROR controlled failure password=fixture-password token=fixture-token username=fixture-user");
     }
     System.exit(1);
+  }
+
+  private static void finishThenReject(Path run, boolean waitForResultLookup) throws Exception {
+    Path sgf = Files.writeString(run.resolve("finished.sgf"), "(;RE[W+2.5])");
+    // Match the engine reader's charset even when Windows uses another console encoding.
+    var output = new java.io.PrintWriter(System.out, true, java.nio.charset.Charset.defaultCharset());
+    output.println("Finished game 1 (rating), uploaded sgf " + sgf);
+    if (waitForResultLookup) waitFile(run.resolve("release"));
+    output.println(new JSONObject().put("error", REJECTION));
   }
 
   private static JSONObject gameOutput() {
@@ -1825,7 +1849,7 @@ public class ContributeStartupDesktopTest {
     Files.writeString(run.resolve("diagnostic.json"), shared);
   }
 
-  private static javax.swing.JButton button(java.awt.Container root, String key) {
+  static javax.swing.JButton button(java.awt.Container root, String key) {
     String label = Lizzie.resourceBundle.getString(key);
     var pending = new java.util.ArrayDeque<java.awt.Component>();
     pending.add(root);
