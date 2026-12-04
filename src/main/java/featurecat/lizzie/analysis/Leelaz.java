@@ -1378,12 +1378,10 @@ public class Leelaz {
         ? binding.diagnosticVisibility : sharedDiagnosticVisibility();
   }
 
+  /** A reader reports with the visibility of the incarnation it reads, not the current one. */
   private void reportReaderFailure(ReaderStreamBinding binding, String stream, Throwable failure) {
-    if (binding.diagnosticVisibility.isHidden()) {
-      EngineObservation.recordTransportFailure(currentObservationIdentity(), stream, "reader-error", failure);
-    } else {
-      failure.printStackTrace();
-    }
+    binding.diagnosticVisibility.reportTransportFailure(
+        currentObservationIdentity(), stream, "reader-error", failure);
   }
 
   private void startEngineOwned(int index) throws IOException {

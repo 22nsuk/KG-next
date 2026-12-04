@@ -45,6 +45,9 @@ public class ContributeEngine {
   private static final java.util.regex.Pattern STARTING_GAME =
       java.util.regex.Pattern.compile(
           "(?:\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}[^ ]*: )?Starting game \\d+.*");
+  private static final org.slf4j.Logger LOG =
+      org.slf4j.LoggerFactory.getLogger(ContributeEngine.class);
+  private static final String SAVE_FAILURE = "Could not save contribution SGF";
 
   private ArrayList<ContributeGameInfo> contributeGames;
   private ArrayList<ContributeUnParseGameInfo> unParseGameInfos;
@@ -610,8 +613,8 @@ public class ContributeEngine {
                 game.gameResult =
                     SGFParser.getResult(
                         courseFile + File.separator + sgfPath,
-                        failure -> logReadFailure(
-                            launch.diagnostic.isSsh(), "Could not read contribution result", failure));
+                        failure -> sharedVisibility(launch.diagnostic.isSsh())
+                            .logFailure(LOG, "Could not read contribution result", failure));
                 if (game == currentWatchGame) setReultToView(game.gameResult);
               }
             }
@@ -836,13 +839,9 @@ public class ContributeEngine {
     errorStream = new BufferedReader(new InputStreamReader(process.getErrorStream()));
   }
 
-  private static void logReadFailure(boolean sshSource, String description, Exception failure) {
-    if (sshSource) {
-      org.slf4j.LoggerFactory.getLogger(ContributeEngine.class)
-          .warn("{}: error={}", description, failure.getClass().getSimpleName());
-    } else {
-      failure.printStackTrace();
-    }
+  /** What a game took from an SSH contribution engine is shared only as structure. */
+  private static EngineCommandVisibility sharedVisibility(boolean sshSource) {
+    return sshSource ? EngineCommandVisibility.HIDDEN : EngineCommandVisibility.VISIBLE;
   }
 
 
@@ -982,8 +981,8 @@ public class ContributeEngine {
         JSONArray ownershipInfos = jsonInfo.getJSONArray("ownership");
         ArrayList<Double> ownershipArray =
             Utils.getOwnershipArrayFromJsonArray(
-                ownershipInfos, move.isBlack, failure ->
-                    logReadFailure(currentGame.sshSource, "Invalid contribution ownership", failure));
+                ownershipInfos, move.isBlack, failure -> sharedVisibility(currentGame.sshSource)
+                    .logFailure(LOG, "Invalid contribution ownership", failure));
         if (ownershipArray != null) {
           move.hasOwnership = true;
           move.ownershipArray = ownershipArray;
@@ -1069,7 +1068,7 @@ public class ContributeEngine {
           .setPlayerWhite(currentWatchGame.whitePlayer.replaceAll(" ", ""));
       Lizzie.board.getHistory().getGameInfo().setKomi(currentWatchGame.komi);
       String rules = Utils.getRuleString(game.rules, failure ->
-          logReadFailure(game.sshSource, "Invalid contribution rules", failure));
+          sharedVisibility(game.sshSource).logFailure(LOG, "Invalid contribution rules", failure));
       Lizzie.board.getHistory().getStart().getData().comment =
           rules
               + "\r\n"
@@ -1154,7 +1153,7 @@ public class ContributeEngine {
       }
     } catch (IOException | RuntimeException caught) {
       failure = caught;
-      logSaveFailure(directory, caught, captureSshSource);
+      sharedVisibility(captureSshSource).logFailure(LOG, SAVE_FAILURE, directory, caught);
     } finally {
       restoreWatchedGame(watched, watchedIndex, moveNumber);
     }
@@ -1181,7 +1180,8 @@ public class ContributeEngine {
     try {
       submitCapturedGame(captureGameSave(game, index), owner);
     } catch (IOException | RuntimeException failure) {
-      logSaveFailure(contributionSaveDirectory(), failure, game.sshSource);
+      sharedVisibility(game.sshSource)
+          .logFailure(LOG, SAVE_FAILURE, contributionSaveDirectory(), failure);
     } finally {
       restoreWatchedGame(watched, watchedIndex, moveNumber);
     }
@@ -1229,7 +1229,8 @@ public class ContributeEngine {
           if (save.version().complete() && save.version().matches(save.game())) {
             save.game().saved = true;
           }
-        }, failure -> logSaveFailure(save.target(), failure, save.sshSource()));
+        }, failure -> sharedVisibility(save.sshSource())
+            .logFailure(LOG, SAVE_FAILURE, save.target(), failure));
     PendingGameSave pending = new PendingGameSave(save, completion);
     pendingGameSaves.put(save.game(), pending);
     completion.whenComplete((ignored, failure) -> {
@@ -1256,15 +1257,6 @@ public class ContributeEngine {
     submitCapturedGame(saves.get(index), owner).whenComplete((ignored, writeFailure) ->
         saveNextCapturedGame(saves, index + 1, owner, completion,
             failure == null ? writeFailure : failure));
-  }
-
-  private static void logSaveFailure(Path target, Throwable failure, boolean sshSource) {
-    var logger = org.slf4j.LoggerFactory.getLogger(ContributeEngine.class);
-    if (sshSource) {
-      logger.warn("Could not save contribution SGF: error={}", failure.getClass().getSimpleName());
-    } else {
-      logger.warn("Could not save contribution SGF: {}", target, failure);
-    }
   }
 
   private String getShortName(String name) {
@@ -1304,8 +1296,7 @@ public class ContributeEngine {
         var node = history.getMainEnd();
         node.getData().tryToSetContributedBestMoves(
             move.candidates, history.getCurrentTurnPlayerShortName(),
-            currentWatchGame.sshSource
-                ? EngineCommandVisibility.HIDDEN : EngineCommandVisibility.VISIBLE,
+            sharedVisibility(currentWatchGame.sshSource),
             move.hasOwnership ? move.ownershipArray : null);
         if (node.getData().getPlayouts() > 0) {
           node.getData().setGeneratedComment(() -> SGFParser.formatCommentPk(node));
