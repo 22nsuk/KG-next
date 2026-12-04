@@ -47,8 +47,8 @@ class ContributeEngineCompareListAndNodeTest {
 
       ContributeGameInfo watchGame = new ContributeGameInfo();
       watchGame.initMoveList = new ArrayList<>();
+      watchGame.initMoveList.add(move(false, true, 0, 0));
       watchGame.moveList = new ArrayList<>();
-      watchGame.moveList.add(move(false, true, 0, 0));
       watchGame.moveList.add(move(true, false, 0, 0));
       watchGame.moveList.add(move(false, true, 1, 0));
 
@@ -108,7 +108,7 @@ class ContributeEngineCompareListAndNodeTest {
   }
 
   @Test
-  void startingPositionLeavesFirstRealActionToAppend() throws Exception {
+  void moveListStartsFromNextRealActionAfterInitPrefixConsumesLocalHistory() throws Exception {
     Board previousBoard = Lizzie.board;
     int previousBoardWidth = Board.boardWidth;
     int previousBoardHeight = Board.boardHeight;
@@ -117,8 +117,9 @@ class ContributeEngineCompareListAndNodeTest {
     Board.boardHeight = BOARD_SIZE;
     try {
       BoardHistoryList history =
-          new BoardHistoryList(snapshotNode(stones(placement(0, 0, Stone.BLACK)),
-              Optional.empty(), Stone.EMPTY, false, 0));
+          new BoardHistoryList(snapshotNode(emptyStones(), Optional.empty(), Stone.EMPTY, true, 0));
+      history.add(
+          moveNode(stones(placement(0, 0, Stone.BLACK)), new int[] {0, 0}, Stone.BLACK, false, 1));
       Lizzie.board = createBoard(history);
 
       ContributeGameInfo watchGame = new ContributeGameInfo();
@@ -133,10 +134,10 @@ class ContributeEngineCompareListAndNodeTest {
           invokeIsContributeGameAndCurrentBoardSame(
               allocate(ContributeEngine.class), watchGame, remainList);
 
-      assertTrue(same, "the root setup is already present.");
+      assertTrue(same, "fully matched initMoveList should keep the local prefix accepted.");
       assertTrue(
           remainList.size() == 1 && !remainList.get(0).isPass && !remainList.get(0).isBlack,
-          "only the first white move should remain.");
+          "moveList should start from the next real action after the matched init prefix.");
     } finally {
       Lizzie.board = previousBoard;
       Board.boardWidth = previousBoardWidth;

@@ -3,9 +3,7 @@ package featurecat.lizzie.gui;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.text.Normalizer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
@@ -19,34 +17,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.swing.SwingUtilities;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class SgfSaveQueueTest {
-  @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void canonicalFilenameVariantsKeepTheLaterEdit(boolean composedContribution,
-      @TempDir Path directory) throws Exception {
-    String composed = "1_game_Caf\u00e9(";
-    String decomposed = "1_game_Cafe\u0301(";
-    String prefix = composedContribution ? composed : decomposed;
-    String manualName = (composedContribution ? decomposed : composed) + "W+R).sgf";
-    Path file = directory.resolve(composed + "W+R).sgf");
-    // Model a normalization-insensitive volume on every test host.
-    SgfSaveQueue queue = new SgfSaveQueue(Runnable::run, Runnable::run,
-        (path, contents) -> Files.writeString(directory.resolve(
-            Normalizer.normalize(path.getFileName().toString(), Normalizer.Form.NFC)), contents));
-    var result = new CompletableFuture<String>();
-    var first = queue.submitContribution(prefix, result, () -> () -> Files.writeString(file, "(;RE[W+R])"),
-        () -> true, ignored -> {}, error -> fail(error));
-    String edited = "(;RE[W+R]C[manual edit])";
-    var last = queue.submit(directory.resolve(manualName), edited, () -> true, () -> {}, error -> fail(error));
-    result.complete("W+R");
-    CompletableFuture.allOf(first, last).get(5, TimeUnit.SECONDS);
-    assertEquals(edited, Files.readString(file));
-  }
-
   @Test
   void busyWriterDoesNotBlockEventThreadAndOnlyReceivesFrozenSnapshot() throws Exception {
     var worker = Executors.newSingleThreadExecutor();

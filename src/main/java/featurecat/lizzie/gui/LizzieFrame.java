@@ -656,6 +656,7 @@ public class LizzieFrame extends JFrame {
   public ContributeEngine contributeEngine;
   public boolean isContributing = false;
   public ContributeView contributeView;
+  public boolean isShowingContributeGame = false;
 
   private TsumeGoFrame tsumeGoFrame;
   private CaptureTsumeGoFrame captureTsumeGoFrame;

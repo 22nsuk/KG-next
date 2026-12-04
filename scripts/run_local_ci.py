@@ -376,13 +376,6 @@ ENGINE_PROCESS_TESTS = {
     "featurecat.lizzie.gui.ContributeSshShutdownDesktopTest": TestSelection((
         "stopsRemoteChildrenOnUserStopFatalErrorAndRetry",
     )),
-    # FIFO result files need mkfifo. Windows hosts never select this class, so its OS condition
-    # cannot leave a skipped case inside a required class there.
-    **({} if sys.platform == "win32" else {
-        "featurecat.lizzie.gui.ContributeFifoResultDesktopTest": TestSelection((
-            "fifoResultsLeaveWorkersAvailableForFollowingGames",
-        )),
-    }),
 }
 
 TENSORRT_UI_TESTS = {

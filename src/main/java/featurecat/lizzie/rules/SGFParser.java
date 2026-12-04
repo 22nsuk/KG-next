@@ -19,6 +19,7 @@ import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.logging.SgfObservation;
 import featurecat.lizzie.logging.SgfPhase;
 import featurecat.lizzie.util.AtomicSgfFileWriter;
+import featurecat.lizzie.util.EncodingDetector;
 import featurecat.lizzie.util.SgfFileReader;
 import featurecat.lizzie.util.Utils;
 import java.io.*;
@@ -47,6 +48,7 @@ import java.util.Set;
 import java.util.Stack;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.swing.JOptionPane;
@@ -829,18 +831,11 @@ public class SGFParser {
   /** Freezes the tree and export settings on the EDT, without formatting SGF. */
   public static SaveSnapshot captureSnapshot(
       Board board, boolean raw, boolean comments, boolean currentBranch) throws IOException {
-    return captureSnapshot(board, board.getHistory(), raw, comments, currentBranch);
-  }
-
-  /** Capture the specified history without installing it on the displayed board. */
-  public static SaveSnapshot captureSnapshot(
-      Board board, BoardHistoryList history, boolean raw, boolean comments, boolean currentBranch)
-      throws IOException {
     if (!SwingUtilities.isEventDispatchThread()) {
       throw new IllegalStateException("SGF save snapshots must be captured on the event thread");
     }
     return prepareSave(
-        board, history, false, false, currentBranch, currentBranch, true, raw, comments);
+        board, board.getHistory(), false, false, currentBranch, currentBranch, true, raw, comments);
   }
 
   /**
@@ -870,12 +865,6 @@ public class SGFParser {
       this.captureBranchOnly = captureBranchOnly;
     }
 
-    /** Complete a detached contribution record with the result of its own pending file read. */
-    public synchronized String serializeWithResult(String result) throws IOException {
-      if (history != null) history.getGameInfo().setResultNoUI(result);
-      return serialize();
-    }
-
     public synchronized String serialize() throws IOException {
       if (serialized != null) return serialized;
       if (failure instanceof IOException io) throw io;
@@ -893,21 +882,6 @@ public class SGFParser {
       } finally {
         history = null;
       }
-    }
-  }
-
-  /** Freeze the SGF settings now; the replay supplies its privately owned history later. */
-  public static final class ContributionSaveFormat {
-    private final SaveOptions options = SaveOptions.capture(false, false);
-
-    public String moveComment(BoardHistoryNode node, BoardHistoryList history) {
-      return formatCommentPk(node, SaveContext.capture(null, history, history, options));
-    }
-
-    /** No other owner may retain or mutate this history after transfer. */
-    public SaveSnapshot takeHistory(BoardHistoryList history) {
-      var context = SaveContext.capture(null, history, history, options).detached();
-      return new SaveSnapshot(history, context, false, false, false, false, false);
     }
   }
 
@@ -2444,10 +2418,6 @@ public class SGFParser {
     return formatCommentPk(node, SaveContext.current());
   }
 
-  public static String formatCommentPk(BoardHistoryNode node, BoardHistoryList history) {
-    return formatCommentPk(node, SaveContext.capture(Lizzie.board, history, history));
-  }
-
   private static String formatCommentPk(BoardHistoryNode node, SaveContext saveContext) {
     if (!saveContext.engineGameHistory() && !node.previous().isPresent()) return "";
     BoardData data = node.getData();
@@ -3258,9 +3228,36 @@ public class SGFParser {
     }
   }
 
-  public static String parseResult(String value) {
-    String raw = SgfDocument.firstRootProperty(value, "RE");
-    return raw == null ? "" : decodeGameInfoText(raw, SgfCancellation.NONE);
+  /** The caller owns disclosure when the filename comes from protected engine output. */
+  public static String getResult(String filename, Consumer<Exception> onFailure) {
+    File file = new File(filename);
+    if (!file.exists() || !file.canRead()) {
+      return "";
+    }
+    String encoding = EncodingDetector.detect(filename);
+    try (FileInputStream fp = new FileInputStream(file);
+        InputStreamReader reader =
+            new InputStreamReader(fp, encoding.equals("WINDOWS-1252") ? "GB18030" : encoding)) {
+      StringBuilder builder = new StringBuilder();
+      while (reader.ready()) {
+        builder.append((char) reader.read());
+      }
+      String value = builder.toString();
+      if (value.isEmpty()) {
+        Lizzie.board.isLoadingFile = false;
+        return "";
+      }
+      return parseResult(value);
+    } catch (Exception e) {
+      onFailure.accept(e);
+    }
+    return "";
+  }
+
+  private static String parseResult(String value) {
+    int tempIndex = value.indexOf("RE[") + 3;
+    String temp = value.substring(tempIndex, Math.min(value.length(), tempIndex + 20));
+    return temp.substring(0, temp.indexOf("]"));
   }
 
   /**

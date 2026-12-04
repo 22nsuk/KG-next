@@ -3321,8 +3321,7 @@ public class MoveListFrame extends JFrame {
 
     if (selectedIndex != 0) g.fillRect(posx, posy, width + 5, height);
     else g.fillRect(posx, posy, width + 2, height);
-    var contribution = Lizzie.frame.contributeEngine;
-    if (Lizzie.board.isPkBoard && (contribution == null || !contribution.isShowingGame())) {
+    if (Lizzie.board.isPkBoard && !Lizzie.frame.isShowingContributeGame) {
       g.setColor(new Color(0, 0, 0, 180));
       drawString(
           g,

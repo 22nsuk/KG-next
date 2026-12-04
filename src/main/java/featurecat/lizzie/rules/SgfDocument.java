@@ -80,11 +80,6 @@ public final class SgfDocument {
   }
 
   Event rootPropertyEvent(String name, Predicate<String> acceptsValue, SgfCancellation cancellation) {
-    return rootPropertyEvent(events, name, acceptsValue, cancellation);
-  }
-
-  private static Event rootPropertyEvent(List<Event> events, String name,
-      Predicate<String> acceptsValue, SgfCancellation cancellation) {
     if (events.size() < 2 || events.get(1) != NODE) return null;
     Event match = null;
     for (int i = 2; i < events.size() && events.get(i).kind() == 'P'; i++) {
@@ -115,26 +110,10 @@ public final class SgfDocument {
     if (start < 0 || endOfTree <= start) return null;
     value = value.substring(start, endOfTree + 1);
     int[] size = parseBoardSize(value, cancellation);
-    List<Event> events = parseEvents(value, 0, false, cancellation);
-    return new SgfDocument(events, size[0], size[1], hasMultiGoBranchSuffix(value, cancellation));
-  }
-
-  /** Read metadata without constructing events for moves, variations or setup ranges. */
-  static String firstRootProperty(String input, String name) {
-    int start = input == null ? -1 : input.indexOf('(');
-    if (start < 0) return null;
-    var cancellation = SgfCancellation.NONE;
-    var events = parseEvents(input, start, true, cancellation);
-    Event event = rootPropertyEvent(events, name, value -> true, cancellation);
-    return event == null ? null : event.legacyValue(cancellation);
-  }
-
-  private static List<Event> parseEvents(String value, int start, boolean rootOnly,
-      SgfCancellation cancellation) {
     List<Event> events = new ArrayList<>();
     StringBuilder name = new StringBuilder();
     String tag = "";
-    for (int i = start; i < value.length(); i++) {
+    for (int i = 0; i < value.length(); i++) {
       cancellation.checkEvery(i);
       char c = value.charAt(i);
       if (c == '[') {
@@ -150,7 +129,6 @@ public final class SgfDocument {
         // Tolerate stray closing brackets without making them part of the next property name.
         name.setLength(0);
       } else if (c == '(' || c == ')' || c == ';') {
-        if (rootOnly && events.size() >= 2) break;
         name.setLength(0);
         if (c == '(') events.add(OPEN);
         else if (c == ')') events.add(CLOSE);
@@ -158,7 +136,7 @@ public final class SgfDocument {
       } else if (c != '\n' && c != '\r' && c != '\t' && c != ' ') name.append(c);
     }
     cancellation.check();
-    return events;
+    return new SgfDocument(events, size[0], size[1], hasMultiGoBranchSuffix(value, cancellation));
   }
 
   /** A bracket closes a value only after an even number of consecutive escape characters. */

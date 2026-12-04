@@ -5,7 +5,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 from functools import partial
@@ -305,14 +304,12 @@ class RunLocalCiTest(unittest.TestCase):
                         if arg.startswith("-Dtest="))
         selected = selector.split(",")
         self.assertEqual(len(selected), len(set(selected)))
-        expected = {
-            "EngineProcessSmokeTest", "EngineProcessFailureTest", "ContributeStartupDesktopTest",
-            "ContributionLocalClearDesktopTest", "ContributeCertificateRecoveryTest",
-            "ContributeSavedEngineSelectionDesktopTest", "ContributeSshShutdownDesktopTest",
-        }
-        if sys.platform != "win32":
-            expected.add("ContributeFifoResultDesktopTest")
-        self.assertEqual(expected, {item.partition("#")[0] for item in selected})
+        self.assertEqual(
+            {"EngineProcessSmokeTest", "EngineProcessFailureTest", "ContributeStartupDesktopTest",
+             "ContributionLocalClearDesktopTest", "ContributeCertificateRecoveryTest",
+             "ContributeSavedEngineSelectionDesktopTest", "ContributeSshShutdownDesktopTest"},
+            {item.partition("#")[0] for item in selected},
+        )
         self.assertEqual(
             {"EngineProcessSmokeTest", "EngineProcessFailureTest"},
             {item.partition("#")[0] for item in selected if "#" in item},
