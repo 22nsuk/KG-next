@@ -122,9 +122,11 @@ class AnalysisEngineRequestTest {
   }
 
   @ParameterizedTest
-  @CsvSource({"true,true,false", "false,true,false", "true,false,false", "true,true,true"})
+  @CsvSource({"true,true,false,false", "false,true,false,false", "true,false,false,false",
+      "true,true,true,false", "true,true,false,true", "false,true,false,true"})
   void localProcessSharesEchoedRulesAccordingToTheirOriginalReader(
-      boolean protectedForeground, boolean useCurrentRules, boolean preset, @TempDir Path logDirectory) throws Exception {
+      boolean protectedForeground, boolean useCurrentRules, boolean preset, boolean persisted,
+      @TempDir Path logDirectory) throws Exception {
     try (TestEnvironment env = TestEnvironment.open()) {
       var history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
       boardWithHistory(history);
@@ -147,6 +149,16 @@ class AnalysisEngineRequestTest {
       // Switching the primary engine must not relabel the previously observed rules.
       Lizzie.leelaz = reusableForegroundEngine(true);
       Lizzie.leelaz.useJavaSSH = !protectedForeground;
+      if (persisted) {
+        KataGoRules observed = source.currentConfirmedRules();
+        String saved = observed.toGtpArgument();
+        Lizzie.config.uiConfig = new JSONObject();
+        new Config.RulesReadback(saved, observed.protectedOutput())
+            .writePreference(Lizzie.config.uiConfig, "kata-rules");
+        Lizzie.config.autoLoadKataRules = true;
+        Lizzie.config.kataRules = saved;
+        Lizzie.config.recordCurrentKataGoRules("", false);
+      }
       Lizzie.config.analysisUseCurrentRules = useCurrentRules;
       Lizzie.config.analysisSpecificRules = new JSONObject().put("extension", "UserRuleDetail").toString();
       String sentDetail = preset ? "japanese" : useCurrentRules ? "UpstreamRuleDetail" : "UserRuleDetail";

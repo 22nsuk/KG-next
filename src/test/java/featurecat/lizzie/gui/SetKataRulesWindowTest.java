@@ -41,6 +41,8 @@ import javax.swing.border.Border;
 import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class SetKataRulesWindowTest {
   @BeforeEach
@@ -89,9 +91,10 @@ class SetKataRulesWindowTest {
     }
   }
 
-  @Test
-  void startupPreferenceOnlyChangeSavesWithoutInvalidatingCurrentAnalysis() throws Exception {
-    try (Fixture fixture = Fixture.ordinary()) {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void startupPreferenceOnlyChangeSavesWithoutInvalidatingCurrentAnalysis(boolean privateSource) throws Exception {
+    try (Fixture fixture = new Fixture(privateSource)) {
       HeadlessRulesDialog dialog = headlessDialog(fixture, POSITIONAL_CHINESE);
       try {
         BoardData data = seedAnalysis();
@@ -104,6 +107,8 @@ class SetKataRulesWindowTest {
         JSONObject saved = new JSONObject(Files.readString(Path.of(Lizzie.config.getConfigFilePath())))
             .getJSONObject("ui");
         assertTrue(saved.getBoolean("auto-load-kata-rules"));
+        assertEquals(privateSource, Config.RulesReadback.fromPreference(
+            saved, "kata-rules", saved.getString("kata-rules")).protectedOutput());
         assertTrue(KataGoRules.parse(saved.getString("kata-rules")).orElseThrow()
             .semanticallyEquals(KataGoRules.parse(POSITIONAL_CHINESE).orElseThrow()));
         assertFalse(fixture.output.toString().contains("kata-set-rules"));
@@ -921,7 +926,7 @@ class SetKataRulesWindowTest {
     final Leelaz engine;
     final ByteArrayOutputStream output;
 
-    private Fixture() throws Exception {
+    private Fixture(boolean javaSsh) throws Exception {
       previousConfig = Lizzie.config;
       previousLeelaz = Lizzie.leelaz;
       previousSecondary = Lizzie.leelaz2;
@@ -940,17 +945,18 @@ class SetKataRulesWindowTest {
       Lizzie.frame = null;
       resetEngineGame();
       output = new ByteArrayOutputStream();
-      engine = liveEngine(output);
+      engine = liveEngine(output, javaSsh);
       Lizzie.setPrimaryEngine(engine);
       Lizzie.board = new Board();
     }
 
     static Fixture ordinary() throws Exception {
-      return new Fixture();
+      return new Fixture(false);
     }
 
-    private static Leelaz liveEngine(ByteArrayOutputStream stream) throws Exception {
+    private static Leelaz liveEngine(ByteArrayOutputStream stream, boolean javaSsh) throws Exception {
       Leelaz created = new Leelaz("");
+      created.useJavaSSH = javaSsh;
       installOutput(created, stream);
       created.started = true;
       created.isLoaded = true;

@@ -1,6 +1,7 @@
 package featurecat.lizzie;
 
 import featurecat.lizzie.analysis.EngineManager;
+import featurecat.lizzie.analysis.KataGoRules;
 import featurecat.lizzie.analysis.MoveRankEvaluationMode;
 import featurecat.lizzie.analysis.WholeGameAnalysisOptions;
 import featurecat.lizzie.gui.LizzieFrame;
@@ -30,6 +31,8 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.*;
 import java.util.function.BiConsumer;
 import javax.swing.*;
@@ -1167,6 +1170,38 @@ public class Config {
 
   public record RulesReadback(String line, boolean protectedOutput) {
     private static final RulesReadback EMPTY = new RulesReadback("", false);
+
+    public Optional<KataGoRules> parse() {
+      var rules = KataGoRules.parse(line);
+      return protectedOutput ? rules.map(KataGoRules::withProtectedOutput) : rules;
+    }
+
+    /** Older writers can replace the value without updating its disclosure information. */
+    public static RulesReadback fromPreference(JSONObject ui, String key, String value) {
+      String publicDigest = ui == null ? "" : ui.optString(key + "-public-sha256", "");
+      boolean shareable =
+          value != null && !publicDigest.isEmpty() && publicDigest.equals(digest(value));
+      return new RulesReadback(value, !shareable);
+    }
+
+    public void writePreference(JSONObject ui, String key) {
+      ui.put(key, line);
+      if (protectedOutput) ui.remove(key + "-public-sha256");
+      else ui.put(key + "-public-sha256", digest(line));
+    }
+
+    private static String digest(String value) {
+      try {
+        return HexFormat.of().formatHex(
+            MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));
+      } catch (NoSuchAlgorithmException unavailable) {
+        throw new IllegalStateException(unavailable);
+      }
+    }
+  }
+
+  public synchronized RulesReadback startupRulesPreference() {
+    return RulesReadback.fromPreference(uiConfig, "kata-rules", kataRules);
   }
 
   /** Publish the foreground reader's rules and their disclosure policy together. */

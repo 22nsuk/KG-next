@@ -125,6 +125,40 @@ class ProtectedGtpCommandLogTest {
   }
 
   @ParameterizedTest
+  @ValueSource(strings = {"legacy", "public", "older-writer"})
+  void startupRulesAndTheirReadbackUseTheSavedSourcesVisibility(String source) throws Exception {
+    RecordingOutput output = prepare(Mode.VISIBLE_LOCAL, false);
+    engine.commandLists.addAll(List.of("kata-set-rules", "kata-get-rules"));
+    Lizzie.frame = null;
+    String rules = new JSONObject().put("extension", REPLY_CANARY).toString();
+    Config config = Lizzie.config;
+    config.uiConfig = new JSONObject();
+    config.autoLoadKataRules = true;
+    config.kataRules = rules;
+    if (!source.equals("legacy")) {
+      // An older app may replace kata-rules while leaving a previous public value's marker.
+      String previous = source.equals("public") ? rules : "japanese";
+      new Config.RulesReadback(previous, false).writePreference(config.uiConfig, "kata-rules");
+    }
+    config.uiConfig.put("kata-rules", rules);
+    engine.confirmKataRulesAfterStartup(false);
+    respond(output, "kata-set-rules " + rules, "");
+    respond(output, "kata-get-rules", rules);
+    assertEquals(REPLY_CANARY, engine.currentConfirmedRules().string("extension"));
+    boolean protect = !source.equals("public");
+    var bundle = exportBundle();
+    if (protect) {
+      assertNoCanaries(bundle);
+      assertTrue(trace(bundle).contains("gtp raw command=<hidden-command>"), trace(bundle));
+    } else {
+      assertTrue(trace(bundle).contains("kata-set-rules " + rules), trace(bundle));
+      assertTrue(trace(bundle).lines().anyMatch(line -> line.contains("gtp raw response=")
+          && line.contains(REPLY_CANARY)), trace(bundle));
+    }
+    assertEquals(protect, config.currentRulesReadback().protectedOutput());
+  }
+
+  @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void webSocketRulesAndEchoesStayOutOfGtpLogsAndBundle(boolean hiddenLaunch) throws Exception {
     String command = RemoteComputeConfig.COMMAND_CUSTOM_WS;

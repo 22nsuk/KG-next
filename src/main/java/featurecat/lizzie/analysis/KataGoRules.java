@@ -76,9 +76,20 @@ public final class KataGoRules {
           Map.entry("ing", "goe"));
 
   private final Map<String, Object> fields;
+  private final boolean protectedOutput;
 
-  private KataGoRules(Map<String, Object> fields) {
+  private KataGoRules(Map<String, Object> fields, boolean protectedOutput) {
     this.fields = Collections.unmodifiableMap(new TreeMap<>(fields));
+    this.protectedOutput = protectedOutput;
+  }
+
+  /** Disclosure follows the source through edits, independently of protocol identity. */
+  public boolean protectedOutput() {
+    return protectedOutput;
+  }
+
+  public KataGoRules withProtectedOutput() {
+    return protectedOutput ? this : new KataGoRules(fields, true);
   }
 
   public static List<String> officialPresetNames() {
@@ -128,7 +139,7 @@ public final class KataGoRules {
     for (String key : json.keySet()) {
       fields.put(key, normalizeValue(json.get(key)));
     }
-    return new KataGoRules(fields);
+    return new KataGoRules(fields, false);
   }
 
   /**
@@ -204,7 +215,7 @@ public final class KataGoRules {
     next.put(WHITE_HANDICAP_BONUS, whiteHandicapBonus);
     next.put(HAS_BUTTON, hasButton);
     next.put(FRIENDLY_PASS_OK, friendlyPassOk);
-    return new KataGoRules(next);
+    return new KataGoRules(next, protectedOutput);
   }
 
   public Summary summary() {
@@ -403,6 +414,6 @@ public final class KataGoRules {
     fields.put(HAS_BUTTON, hasButton);
     fields.put(WHITE_HANDICAP_BONUS, whiteHandicapBonus);
     fields.put(FRIENDLY_PASS_OK, friendlyPassOk);
-    return new KataGoRules(fields);
+    return new KataGoRules(fields, false);
   }
 }

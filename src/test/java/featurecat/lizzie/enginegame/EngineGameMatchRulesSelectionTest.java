@@ -8,6 +8,7 @@ import featurecat.lizzie.Config;
 import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.analysis.KataGoRules;
 import java.nio.file.Files;
+import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
 
 class EngineGameMatchRulesSelectionTest {
@@ -33,6 +34,9 @@ class EngineGameMatchRulesSelectionTest {
     KataGoRules prefill = EngineGameMatchRulesSelection.prefill(config);
 
     assertTrue(prefill.semanticallyEquals(KataGoRules.parse("japanese").orElseThrow()));
+    assertTrue(prefill.protectedOutput());
+    EngineGameMatchRulesSelection.persist(config, prefill);
+    assertTrue(EngineGameMatchRulesSelection.stored(config).orElseThrow().protectedOutput());
   }
 
   @Test
@@ -47,6 +51,7 @@ class EngineGameMatchRulesSelectionTest {
     assertTrue(
         EngineGameMatchRulesSelection.stored(config).orElseThrow().semanticallyEquals(selected));
     assertTrue(EngineGameMatchRulesSelection.prefill(config).semanticallyEquals(selected));
+    assertFalse(EngineGameMatchRulesSelection.prefill(config).protectedOutput());
     assertEquals(KataGoRules.parse("chinese").orElseThrow().toGtpArgument(), config.kataRules);
     assertTrue(config.autoLoadKataRules);
   }
@@ -86,6 +91,7 @@ class EngineGameMatchRulesSelectionTest {
 
   private static Config emptyConfig() throws Exception {
     Config config = ConfigTestHelper.createForTests(Files.createTempDirectory("match-rules"));
+    config.uiConfig = new JSONObject();
     config.engineGameMatchRules = "";
     config.kataRules = "";
     config.autoLoadKataRules = false;

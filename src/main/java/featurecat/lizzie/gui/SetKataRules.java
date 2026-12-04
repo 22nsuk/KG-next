@@ -276,17 +276,20 @@ public class SetKataRules extends JDialog {
     Config config = Lizzie.config;
     try {
       synchronized (config) {
+        var stored = config.startupRulesPreference();
+        var preference =
+            new Config.RulesReadback(requested.toGtpArgument(), requested.protectedOutput());
         boolean preferencesChanged = config.autoLoadKataRules != autoLoad
-            || (autoLoad && KataGoRules.parse(config.kataRules)
-                .filter(rules -> rules.semanticallyEquals(requested)).isEmpty());
+            || (autoLoad && (stored.protectedOutput() != preference.protectedOutput()
+                || stored.parse().filter(rules -> rules.semanticallyEquals(requested)).isEmpty()));
         if (preferencesChanged) {
           config.updateConfigSections(
               (ui, leelaz) -> {
                 ui.put("auto-load-kata-rules", autoLoad);
-                if (autoLoad) ui.put("kata-rules", requested.toGtpArgument());
+                if (autoLoad) preference.writePreference(ui, "kata-rules");
               });
           config.autoLoadKataRules = autoLoad;
-          if (autoLoad) config.kataRules = requested.toGtpArgument();
+          if (autoLoad) config.kataRules = preference.line();
         }
       }
     } catch (IOException failure) {

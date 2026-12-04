@@ -64,22 +64,31 @@ public class AnalysisRequestBuilder {
   record RequestRules(Object value, boolean protectedOutput) {
     static RequestRules fromConfig(Config config, boolean remoteGtp) {
       if (config == null) return new RequestRules("tromp-taylor", false);
-      String configured = config.analysisSpecificRules;
       if (config.analysisUseCurrentRules) {
         var observed = config.currentRulesReadback();
         String line = observed.line() == null ? "" : observed.line().trim();
         if (line.startsWith("=")) line = KataGoRules.stripGtpPrefix(line);
         if (!line.isEmpty()) return encode(line, observed.protectedOutput(), remoteGtp);
-        configured = config.autoLoadKataRules ? config.kataRules : null;
+        if (!config.autoLoadKataRules) return new RequestRules("tromp-taylor", false);
+        var stored = config.startupRulesPreference();
+        return encode(stored.line(), stored.protectedOutput(), remoteGtp);
       }
-      return encode(configured, false, remoteGtp);
+      return encode(config.analysisSpecificRules, false, remoteGtp);
     }
 
     private static RequestRules encode(String rules, boolean protectedOutput, boolean remoteGtp) {
       if (rules == null || rules.isBlank()) return new RequestRules("tromp-taylor", false);
       rules = rules.trim();
       if (remoteGtp) return new RequestRules(rules, protectedOutput);
-      if (rules.startsWith("{")) return new RequestRules(new JSONObject(rules), protectedOutput);
+      if (rules.startsWith("{")) {
+        try {
+          return new RequestRules(new JSONObject(rules), protectedOutput);
+        } catch (JSONException invalidJson) {
+          // The parser can quote a private key from a malformed legacy preference.
+          if (protectedOutput) throw new JSONException("Invalid KataGo rules JSON");
+          throw invalidJson;
+        }
+      }
       String preset = KataGoRules.presetName(rules)
           .orElseThrow(() -> new JSONException("Unrecognized KataGo rules preset"));
       return new RequestRules(preset, protectedOutput);

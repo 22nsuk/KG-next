@@ -1370,7 +1370,7 @@ public class Leelaz {
 
   /** Metadata derived from this engine follows the same policy as its shared output. */
   public String sharedDiagnosticOutput(String text) {
-    return sharedDiagnosticVisibility().engineOutput(text);
+    return connectedDiagnosticVisibility().engineOutput(text);
   }
 
   private EngineCommandVisibility sharedDiagnosticVisibility(Object incarnation) {
@@ -5364,7 +5364,7 @@ public class Leelaz {
     private final long startupStartedNanos = System.nanoTime();
     private volatile EngineStartupProgress startupProgress;
     private EngineStartupDiagnostics.Attempt startupDiagnostic;
-    private EngineCommandVisibility diagnosticVisibility = EngineCommandVisibility.VISIBLE;
+    private volatile EngineCommandVisibility diagnosticVisibility = EngineCommandVisibility.VISIBLE;
     private LocalEngineFailureOutput localFailureOutput;
     private final Path processWorkingDirectory;
     private final SnapshotFileAccessKind snapshotFileAccessKind;
@@ -14374,7 +14374,7 @@ public class Leelaz {
   }
 
   private RuntimeException buildCommandSendFailure(String command, String detail, Throwable cause) {
-    return buildCommandSendFailure(command, detail, cause, sharedDiagnosticVisibility());
+    return buildCommandSendFailure(command, detail, cause, commandDiagnosticVisibility());
   }
 
   private static RuntimeException buildCommandSendFailure(
@@ -25559,10 +25559,7 @@ public class Leelaz {
   }
 
   private KataGoRules requestedStartupRules() {
-    if (Lizzie.config == null || Lizzie.config.kataRules == null || Lizzie.config.kataRules.isEmpty()) {
-      return null;
-    }
-    return KataGoRules.parse(Lizzie.config.kataRules).orElse(null);
+    return Lizzie.config == null ? null : Lizzie.config.startupRulesPreference().parse().orElse(null);
   }
   private ReaderStreamBinding captureStartupCommandBinding() {
     Object startupContext = startupPostActionCommandContext.get();
@@ -25681,6 +25678,12 @@ public class Leelaz {
     synchronized (engineRulesLock) {
       if (!isCurrentEngineRulesOperationLocked(operation)) {
         return false;
+      }
+      if (setCommand && operation.snapshot.requested().protectedOutput()) {
+        // Either pipe can echo these rules after the set/query exchange, until this peer exits.
+        ReaderStreamBinding binding = operation.readerBinding;
+        binding.diagnosticVisibility = EngineCommandVisibility.HIDDEN;
+        if (binding.startupDiagnostic != null) binding.startupDiagnostic.protectSubsequentOutput();
       }
       handler = new EngineRulesResponseHandler(operation, setCommand);
       operation.installHandlerLocked(handler, setCommand);
@@ -25886,6 +25889,9 @@ public class Leelaz {
           completed = engineRulesResult.failed(
               EngineRulesResult.Status.QUERY_FAILED, EngineRulesResult.Reason.INVALID_READBACK);
         } else {
+          if (sharedDiagnosticVisibility(operation.readerBinding).isHidden()) {
+            observed = observed.withProtectedOutput();
+          }
           completed = engineRulesResult.confirmed(observed);
           recentRulesLine = observedRulesLine;
           if (operation.readerBinding != null) {
@@ -25895,7 +25901,7 @@ public class Leelaz {
           getSuicidalAndRules();
           if (!isolated && this == Lizzie.leelaz && Lizzie.config != null) {
             Lizzie.config.recordCurrentKataGoRules(
-                recentRulesLine, sharedDiagnosticVisibility(operation.readerBinding).isHidden());
+                recentRulesLine, observed.protectedOutput());
           }
         }
         publishEngineRulesResultLocked(operation, completed);

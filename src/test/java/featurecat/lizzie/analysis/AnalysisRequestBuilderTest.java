@@ -2,6 +2,7 @@ package featurecat.lizzie.analysis;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -382,6 +383,17 @@ class AnalysisRequestBuilderTest {
           () ->
               AnalysisRequestBuilder.buildRequest(
                   "bad-rules", emptyHistoryRoot(), 1, false, false, false));
+    }
+  }
+
+  @Test
+  void malformedLegacyStartupRulesKeepPrivateFieldsOutOfParserErrors() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      RuleConfig.autoLoad("{\"PrivateField\":1,\"PrivateField\":2}").apply();
+      var failure = assertThrows(JSONException.class, () -> AnalysisRequestBuilder.buildRequest(
+          "bad-startup-rules", emptyHistoryRoot(), 1, false, false, false));
+      assertFalse(failure.toString().contains("PrivateField"));
+      assertNull(failure.getCause());
     }
   }
 
