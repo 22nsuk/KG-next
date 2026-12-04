@@ -51,8 +51,9 @@ public class ContributeSshShutdownDesktopTest {
   private static final String STDOUT_CANARY = "OpaqueContributionOutput8S";
   private static final String STDERR_CANARY = "OpaqueContributionError9T";
   private static final String VERSION_CANARY = "OpaqueContributionVersion4U";
+  private static final String SSH_LOGIN = "OpaqueContributionLogin3V";
   private static final List<String> PRIVATE_TEXT =
-      List.of(COMMAND_CANARY, STDOUT_CANARY, STDERR_CANARY, VERSION_CANARY);
+      List.of(COMMAND_CANARY, STDOUT_CANARY, STDERR_CANARY, VERSION_CANARY, SSH_LOGIN);
 
   @Test
   void stopsRemoteChildrenOnUserStopFatalErrorAndRetry() throws Exception {
@@ -80,7 +81,7 @@ public class ContributeSshShutdownDesktopTest {
       runtime.applySettings(runtime.settings().withDiagnosticsEnabled(true)
           .withDiagnosticModules(EnumSet.of(DiagnosticModule.ENGINE)));
       runtime.captureStandardError();
-      for (String mode : List.of("stop", "clean", "fatal", "retry")) {
+      for (String mode : List.of("stop", "graceful", "reconnect", "clean", "fatal", "retry")) {
         int first = server.children.size();
         start(server, mode);
         ContributeStartupDesktopTest.await(() -> server.children.size() > first);
@@ -101,12 +102,65 @@ public class ContributeSshShutdownDesktopTest {
           SwingUtilities.invokeAndWait(() -> Lizzie.frame.closeContributeEngine());
           verifyStopped(successor);
           assertEquals(first + 2, server.children.size());
+        } else if (mode.equals("graceful")) {
+          var engine = Lizzie.frame.contributeEngine;
+          for (String command : List.of("pause", "resume")) {
+            SwingUtilities.invokeAndWait(engine::togglePause);
+            ContributeStartupDesktopTest.await(() -> Files.exists(child.work.resolve(command))
+                && engine.paused == command.equals("pause"));
+          }
+          SwingUtilities.invokeAndWait(engine::slowQuit);
+          assertTrue(child.process.waitFor(10, TimeUnit.SECONDS));
+          assertEquals("quit", Files.readString(child.work.resolve("command")));
+          ContributeStartupDesktopTest.await(() -> !Lizzie.frame.isContributing);
+          assertNull(ContributeStartupDesktopTest.failureWindow());
+        } else if (mode.equals("reconnect")) {
+          CountDownLatch authenticating = new CountDownLatch(1);
+          CountDownLatch release = new CountDownLatch(1);
+          server.beforeAuthentication = () -> {
+            authenticating.countDown();
+            try {
+              return release.await(15, TimeUnit.SECONDS);
+            } catch (InterruptedException interrupted) {
+              Thread.currentThread().interrupt();
+              return false;
+            }
+          };
+          try {
+            child.process.destroyForcibly();
+            assertTrue(authenticating.await(10, TimeUnit.SECONDS));
+            CountDownLatch responsive = new CountDownLatch(1);
+            SwingUtilities.invokeLater(() -> {
+              for (String key : List.of("ContributeView.btnPause", "ContributeView.btnSlowShutdown"))
+                ContributeStartupDesktopTest.button(Lizzie.frame.contributeView, key).doClick(0);
+            });
+            SwingUtilities.invokeLater(responsive::countDown);
+            assertTrue(responsive.await(3, TimeUnit.SECONDS), "controls must return during authentication");
+          } finally {
+            release.countDown();
+          }
+          ContributeStartupDesktopTest.await(() -> server.children.size() == first + 2);
+          Child replacement = server.children.get(first + 1);
+          assertTrue(replacement.process.waitFor(10, TimeUnit.SECONDS));
+          assertEquals(List.of("pause", "resume", "quit"),
+              Files.readAllLines(replacement.work.resolve("controls")));
+          ContributeStartupDesktopTest.await(() -> !Lizzie.frame.isContributing);
+          assertNull(ContributeStartupDesktopTest.failureWindow());
         } else if (mode.equals("clean")) {
           ContributeStartupDesktopTest.await(() -> !Lizzie.frame.isContributing);
           assertTrue(child.process.waitFor(10, TimeUnit.SECONDS));
           assertEquals(0, child.process.exitValue());
           assertEquals(first + 1, server.children.size(), "Clean SSH exit must not retry");
           assertNull(ContributeStartupDesktopTest.failureWindow());
+          // The peer has closed its SSH channel. Exercise the same command as the finish button.
+          SwingUtilities.invokeAndWait(Lizzie.frame.contributeEngine::slowQuit);
+          ContributeStartupDesktopTest.await(() -> {
+            try {
+              return Files.readString(work.resolve("logs/app.log")).contains("Could not send contribution quit: error=");
+            } catch (IOException failure) {
+              throw new java.io.UncheckedIOException(failure);
+            }
+          });
         } else {
           ContributeStartupDesktopTest.await(
               () -> ContributeStartupDesktopTest.failureWindow() != null);
@@ -149,7 +203,7 @@ public class ContributeSshShutdownDesktopTest {
                   .put("useJavaSSH", true)
                   .put("ip", "127.0.0.1")
                   .put("port", Integer.toString(server.server.getPort()))
-                  .put("userName", "fixture")
+                  .put("userName", SSH_LOGIN)
                   .put("password", Utils.doEncrypt("fixture-password")));
           Lizzie.frame.startContributeEngine();
         });
@@ -182,7 +236,14 @@ public class ContributeSshShutdownDesktopTest {
     var input = new BufferedReader(new InputStreamReader(System.in));
     String line;
     while ((line = input.readLine()) != null) {
-      if (line.equals("forcequit")) {
+      if (mode.equals("reconnect")) {
+        Files.writeString(work.resolve("controls"), line + "\n",
+            java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+      }
+      if (mode.equals("graceful") && (line.equals("pause") || line.equals("resume"))) {
+        Files.writeString(work.resolve(line), line);
+      }
+      if (line.equals("forcequit") || ((mode.equals("graceful") || mode.equals("reconnect")) && line.equals("quit"))) {
         Files.writeString(work.resolve("command"), line);
         System.exit(0);
       }
@@ -239,7 +300,12 @@ public class ContributeSshShutdownDesktopTest {
         LoggingRuntime.current().orElseThrow(), java.util.Set.of(), false, false,
         Lizzie.config.config, null, null, "test", "unknown", diagnostic);
     Path zip = new DiagnosticBundleExporter(work.resolve("diagnostic-exports")).export(request);
+    // Export drains the asynchronous appender. Check persisted output after that barrier.
+    String log = Files.readString(work.resolve("logs/app.log"));
+    assertTrue(log.contains("Could not send contribution quit: error="));
+    assertFalse(log.contains(SSH_LOGIN), "closed-channel details reached app.log");
     boolean recorded = false;
+    boolean quitFailure = false;
     try (var archive = new java.util.zip.ZipFile(zip.toFile())) {
       var entries = archive.entries();
       while (entries.hasMoreElements()) {
@@ -253,10 +319,13 @@ public class ContributeSshShutdownDesktopTest {
           assertEquals(expected.getString("collectionState"), exported.getString("collectionState"));
           assertEquals(expected.getString("stderr"), exported.getString("stderr"));
         }
+        quitFailure |= entry.getName().startsWith("logs/")
+            && content.contains("Could not send contribution quit: error=");
         recorded |= entry.getName().startsWith("logs/")
             && content.contains("startup-failed") && content.contains(diagnostic.attemptId());
       }
     }
+    assertTrue(quitFailure, "the protected quit failure must remain diagnosable in the ZIP");
     assertTrue(recorded, "the exported WARN must belong to the displayed contribution attempt");
   }
 
@@ -309,6 +378,7 @@ public class ContributeSshShutdownDesktopTest {
               thread.setDaemon(true);
               return thread;
             });
+    volatile java.util.function.BooleanSupplier beforeAuthentication = () -> true;
     final Path work;
 
     SshFixture(Path work) throws IOException {
@@ -318,7 +388,7 @@ public class ContributeSshShutdownDesktopTest {
       server.setKeyPairProvider(KeyPairProvider.wrap(TestSshServer.ecKeyPair()));
       server.setPasswordAuthenticator(
           (user, password, session) ->
-              user.equals("fixture") && password.equals("fixture-password"));
+              user.equals(SSH_LOGIN) && password.equals("fixture-password") && beforeAuthentication.getAsBoolean());
       server.setCommandFactory((channel, command) -> new RemoteCommand(command));
       server.start();
     }
@@ -357,7 +427,7 @@ public class ContributeSshShutdownDesktopTest {
         try {
           String[] arguments = command.split(" ", 2);
           if (arguments.length != 2 || !COMMAND_CANARY.equals(arguments[1])
-              || !List.of("stop", "clean", "fatal", "retry").contains(arguments[0]))
+              || !List.of("stop", "graceful", "reconnect", "clean", "fatal", "retry").contains(arguments[0]))
             throw new IOException("Unexpected fixture command");
           error.write((STDERR_CANARY + "\n").getBytes(StandardCharsets.UTF_8));
           error.flush();
