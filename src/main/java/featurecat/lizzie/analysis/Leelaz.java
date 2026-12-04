@@ -32,6 +32,7 @@ import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.util.B11ModelNotice;
 import featurecat.lizzie.util.CommandLaunchHelper;
 import featurecat.lizzie.util.EngineThreadPolicy;
+import featurecat.lizzie.util.HiddenEngineCommand;
 import featurecat.lizzie.util.KataGoAutoSetupHelper;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
 import featurecat.lizzie.util.KataGoRuntimeHelper.TensorRtRepairContext;
@@ -1183,10 +1184,7 @@ public class Leelaz {
   public void setEngineCommand(String commandString) {
     oriEngineCommand = commandString;
     engineCommandVisibility = EngineCommandVisibility.fromSavedCommand(commandString);
-    if (engineCommandVisibility.isHidden()) {
-      commandString = commandString.substring(12);
-      commandString = Utils.doDecrypt2(commandString);
-    }
+    commandString = HiddenEngineCommand.decode(commandString);
     this.engineCommand = commandString == null ? oriEngineCommand : commandString;
     if (this.engineCommand.toLowerCase().contains("katajigo")) {
       this.noAnalyze = true;

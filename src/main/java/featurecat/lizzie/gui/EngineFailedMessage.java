@@ -11,6 +11,7 @@ import featurecat.lizzie.logging.ObservationText;
 import featurecat.lizzie.logging.PersistenceSanitizer;
 import featurecat.lizzie.util.CommandLaunchHelper;
 import featurecat.lizzie.util.EngineThreadPolicy;
+import featurecat.lizzie.util.HiddenEngineCommand;
 import featurecat.lizzie.util.KataGoRuntimeHelper.TensorRtRepairContext;
 import featurecat.lizzie.util.Utils;
 import java.awt.BorderLayout;
@@ -920,7 +921,7 @@ public class EngineFailedMessage extends JDialog {
       boolean allowedByCaller) {
     if (!allowedByCaller
         || visibility.isHidden()
-        || (fallbackCommand != null && fallbackCommand.startsWith("encryption||"))) {
+        || HiddenEngineCommand.isHidden(fallbackCommand)) {
       return null;
     }
     List<String> configured = Utils.splitCommand(fallbackCommand);

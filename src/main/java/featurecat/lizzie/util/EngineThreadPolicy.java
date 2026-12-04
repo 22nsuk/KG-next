@@ -220,6 +220,6 @@ public final class EngineThreadPolicy {
     if (command == null) {
       return "";
     }
-    return command.startsWith("encryption||") ? Utils.doDecrypt2(command.substring(12)) : command;
+    return HiddenEngineCommand.decode(command);
   }
 }

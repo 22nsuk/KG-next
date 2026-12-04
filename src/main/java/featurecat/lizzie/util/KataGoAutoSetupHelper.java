@@ -861,10 +861,7 @@ public final class KataGoAutoSetupHelper {
         || !EngineThreadPolicy.isLocalKataGoCommand(entry.commands, entry.useJavaSSH)) {
       return null;
     }
-    String command =
-        EngineCommandVisibility.fromSavedCommand(entry.commands).isHidden()
-            ? Utils.doDecrypt2(entry.commands.substring(12))
-            : entry.commands;
+    String command = HiddenEngineCommand.decode(entry.commands);
     List<String> tokens = Utils.splitCommand(command);
     if (tokens == null || tokens.isEmpty()) return null;
     List<String> normalized = new ArrayList<>();

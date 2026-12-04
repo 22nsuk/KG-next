@@ -7,6 +7,7 @@ import featurecat.lizzie.analysis.gtpconfig.GtpConfigurationProbe;
 import featurecat.lizzie.analysis.gtpconfig.GtpConfigurationSchema;
 import featurecat.lizzie.analysis.remote.SshEnginePasswords;
 import featurecat.lizzie.util.EngineThreadPolicy;
+import featurecat.lizzie.util.HiddenEngineCommand;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
 import featurecat.lizzie.util.Utils;
 import java.awt.BorderLayout;
@@ -551,8 +552,8 @@ public class MoreEngines extends JPanel {
     btnEncrypt.addActionListener(
         new ActionListener() {
           public void actionPerformed(ActionEvent e) {
-            if (command.getText().startsWith("encryption||")) return;
-            command.setText("encryption||" + Utils.doEncrypt2(command.getText().trim()));
+            if (HiddenEngineCommand.isHidden(command.getText())) return;
+            command.setText(HiddenEngineCommand.encode(command.getText().trim()));
           }
         });
     ButtonGroup startGroup = new ButtonGroup();
@@ -1099,8 +1100,7 @@ public class MoreEngines extends JPanel {
 
   private boolean isUnknownThreadTarget(String rawCommand, boolean remote, boolean local) {
     if (remote || local || rawCommand == null || rawCommand.isBlank()) return false;
-    String decoded = rawCommand == null ? "" : rawCommand.trim();
-    if (decoded.startsWith("encryption||")) decoded = Utils.doDecrypt2(decoded.substring(12));
+    String decoded = HiddenEngineCommand.decode(rawCommand.trim());
     java.util.List<String> tokens = Utils.splitCommand(decoded);
     return decoded.isBlank()
         || tokens == null
@@ -1110,10 +1110,7 @@ public class MoreEngines extends JPanel {
   }
 
   private boolean hasExplicitThreadOverride(String rawCommand) {
-    String decoded = rawCommand == null ? "" : rawCommand;
-    if (decoded.startsWith("encryption||")) {
-      decoded = Utils.doDecrypt2(decoded.substring(12));
-    }
+    String decoded = HiddenEngineCommand.decode(rawCommand == null ? "" : rawCommand);
     return KataGoRuntimeHelper.hasEffectiveNumSearchThreadsOverride(Utils.splitCommand(decoded));
   }
 

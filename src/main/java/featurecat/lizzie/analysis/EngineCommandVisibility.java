@@ -2,6 +2,7 @@ package featurecat.lizzie.analysis;
 
 import featurecat.lizzie.logging.EngineObservation;
 import featurecat.lizzie.logging.ObservationText;
+import featurecat.lizzie.util.HiddenEngineCommand;
 import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -12,8 +13,8 @@ import org.slf4j.Logger;
 /**
  * Whether an engine's launch command may be shown to the user.
  *
- * <p>The engine editor saves a command the user chose to hide as {@code encryption||<blob>}. The
- * owner that decodes the blob records {@link #HIDDEN} at that point and hands it to diagnostics
+ * <p>The engine editor saves a command the user chose to hide in the {@link HiddenEngineCommand}
+ * form. The owner that decodes it records {@link #HIDDEN} at that point and hands it to diagnostics
  * and the failure dialog, which never try to recognise a hidden command from its text.
  *
  * <p>A hidden command's text cannot be removed from what other programs print about it: a shell
@@ -89,7 +90,7 @@ public enum EngineCommandVisibility {
 
   /** Read only the saved command format, before its arguments are decoded for launch. */
   public static EngineCommandVisibility fromSavedCommand(String command) {
-    return command != null && command.startsWith("encryption||") ? HIDDEN : VISIBLE;
+    return HiddenEngineCommand.isHidden(command) ? HIDDEN : VISIBLE;
   }
 
   public boolean isHidden() {
