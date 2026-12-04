@@ -37,13 +37,6 @@ public class ContributeStartupDesktopTest {
   }
 
   @Test
-  @org.junit.jupiter.api.condition.DisabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
-  void fifoResultsLeaveWorkersAvailableForFollowingGames() throws Exception {
-    probe("fifo-results-ssh");
-    probe("fifo-results-local");
-  }
-
-  @Test
   void completedGameAutosavesEveryMoveAfterOutOfOrderReports() throws Exception {
     probe("reordered-moves");
   }
@@ -178,10 +171,15 @@ public class ContributeStartupDesktopTest {
     probe("complete-crossed");
   }
 
-  private void probe(String suite) throws Exception {
+  static void probe(String suite) throws Exception {
     DesktopProbeProcess.requireDisplay();
     Path result =
-        DesktopProbeProcess.run(getClass(), "contribute-" + suite, List.of(), List.of(suite), 120);
+        DesktopProbeProcess.run(
+            ContributeStartupDesktopTest.class,
+            "contribute-" + suite,
+            List.of(),
+            List.of(suite),
+            120);
     assertEquals("passed", new JSONObject(Files.readString(result)).getString("result"));
   }
 
