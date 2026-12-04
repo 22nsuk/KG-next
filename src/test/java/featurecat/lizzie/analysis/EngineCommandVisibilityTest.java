@@ -163,7 +163,7 @@ class EngineCommandVisibilityTest {
     assertEquals("fallback", Leelaz.startupFailureMessage(HIDDEN, null, detail, "fallback"));
     assertEquals(detail, Leelaz.startupFailureMessage(VISIBLE, null, detail, "fallback"));
     EngineStartupDiagnostic recorded =
-        EngineStartupDiagnostic.basic(List.of("u7x"), "u7x", "recorded", HIDDEN);
+        EngineStartupDiagnostic.basic(List.of("u7x"), "u7x", "recorded", HIDDEN, false);
     assertEquals("recorded", Leelaz.startupFailureMessage(HIDDEN, recorded, detail, "fallback"));
   }
 

@@ -370,6 +370,27 @@ class LeelazReaderIncarnationTest {
     }
   }
 
+  /** A reader binding whose launch owner stated no visibility starts protected. */
+  @Test
+  void readerBindingWithoutAStatedVisibilityStartsHidden() throws Exception {
+    Class<?> type = Class.forName(Leelaz.class.getName() + "$ReaderStreamBinding");
+    var constructor =
+        type.getDeclaredConstructor(
+            BufferedReader.class,
+            BufferedReader.class,
+            java.io.BufferedOutputStream.class,
+            Process.class,
+            EngineTransport.class,
+            SSHController.class,
+            long.class,
+            long.class);
+    constructor.setAccessible(true);
+    Object binding = constructor.newInstance(null, null, null, null, null, null, 1L, -1L);
+    Field visibility = type.getDeclaredField("diagnosticVisibility");
+    visibility.setAccessible(true);
+    assertEquals(EngineCommandVisibility.HIDDEN, visibility.get(binding));
+  }
+
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
   void externalSshRetainsLateStderrDuringStartupAndRuntime(boolean ready) throws Exception {
@@ -378,7 +399,7 @@ class LeelazReaderIncarnationTest {
       assertTrue(engine.isSSH);
       var attempt = EngineStartupDiagnostics.getDefault().begin(
           "external-ssh", "MAIN_BOARD", List.of("plink", "host", "katago", "gtp"), true,
-          EngineCommandVisibility.VISIBLE, true);
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.SSH);
       var exited = new AtomicBoolean();
       var process = new RecordingProcess() {
         @Override public int exitValue() {

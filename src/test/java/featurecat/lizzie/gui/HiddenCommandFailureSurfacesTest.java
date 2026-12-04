@@ -104,7 +104,8 @@ class HiddenCommandFailureSurfacesTest {
             EngineObservation::recordStartupDiagnostic)) {
       List<String> argv = HiddenCommandFixture.ARGV;
       EngineStartupDiagnostics.Attempt attempt =
-          diagnostics.begin("eng-" + visibility, "MAIN_BOARD", argv, true, visibility);
+          diagnostics.begin("eng-" + visibility, "MAIN_BOARD", argv, true, visibility,
+              EngineStartupDiagnostics.Transport.OTHER);
       attempt.capture(
           new ProcessBuilder(argv).directory(new File(HiddenCommandFixture.WORKING_DIRECTORY)));
       attempt.output("stderr", HiddenCommandFixture.DLL_FAILURE_LINE);

@@ -3038,7 +3038,8 @@ class AnalysisEngineRequestTest {
             new EngineStartupDiagnostics(EngineStartupDiagnostics.Policy.production(), null)) {
       TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
       var attempt =
-          diagnostics.begin("analysis-invalid", "WHOLE_GAME_ANALYSIS", List.of("engine"), true);
+          diagnostics.begin("analysis-invalid", "WHOLE_GAME_ANALYSIS", List.of("engine"), true,
+              EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       setField(AnalysisEngine.class, engine, "startupDiagnosticAttempt", attempt);
 
       invokeAnalysisEngineParseLine(engine, "{not-json");
@@ -3059,7 +3060,8 @@ class AnalysisEngineRequestTest {
       boardWithHistory(history);
       TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
       var attempt =
-          diagnostics.begin("analysis-bad-moves", "WHOLE_GAME_ANALYSIS", List.of("engine"), true);
+          diagnostics.begin("analysis-bad-moves", "WHOLE_GAME_ANALYSIS", List.of("engine"), true,
+              EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       setField(AnalysisEngine.class, engine, "startupDiagnosticAttempt", attempt);
       engine.synchronousEngineLine = "{\"id\":\"1\",\"moveInfos\":[{}]}";
 

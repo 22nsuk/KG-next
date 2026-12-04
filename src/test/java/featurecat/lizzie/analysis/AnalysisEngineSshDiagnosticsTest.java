@@ -288,7 +288,7 @@ class AnalysisEngineSshDiagnosticsTest {
             List.of("remote-engine", SECRET),
             false,
             EngineCommandVisibility.VISIBLE,
-            true);
+            EngineStartupDiagnostics.Transport.SSH);
     private final ControlledInput stdout = new ControlledInput();
     private final ControlledInput stderr = new ControlledInput();
     private final CountDownLatch backendClosed = new CountDownLatch(1);
