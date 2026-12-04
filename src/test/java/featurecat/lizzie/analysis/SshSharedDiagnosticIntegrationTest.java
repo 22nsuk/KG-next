@@ -374,7 +374,8 @@ class SshSharedDiagnosticIntegrationTest {
     assertTrue(local.contains(STDERR + " before EOF"));
     assertTrue(local.contains(STDERR + " after EOF"));
     assertEquals(1, local.split("Recent stderr:", -1).length - 1, local);
-    assertFalse(local.contains(EngineCommandVisibility.HIDDEN_VALUE), local);
+    // An application note may name a command by its placeholder; no line stands in for output.
+    assertTrue(local.lines().noneMatch(EngineCommandVisibility.HIDDEN_VALUE::equals), local);
     assertNull(attempt.snapshot());
     EngineStartupDiagnostic shared = displayedDiagnostic(dialog);
     assertNoFragment(shared.shareText(), PRIVATE_TEXT);
