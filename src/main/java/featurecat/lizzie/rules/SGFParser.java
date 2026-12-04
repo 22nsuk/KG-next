@@ -19,7 +19,6 @@ import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.logging.SgfObservation;
 import featurecat.lizzie.logging.SgfPhase;
 import featurecat.lizzie.util.AtomicSgfFileWriter;
-import featurecat.lizzie.util.EncodingDetector;
 import featurecat.lizzie.util.SgfFileReader;
 import featurecat.lizzie.util.Utils;
 import java.io.*;
@@ -48,7 +47,6 @@ import java.util.Set;
 import java.util.Stack;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
-import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.swing.JOptionPane;
@@ -3258,31 +3256,6 @@ public class SGFParser {
           }
       }
     }
-  }
-
-  public static String getResult(String filename) {
-    return getResult(filename, Exception::printStackTrace);
-  }
-
-  /** The caller owns disclosure when the filename comes from protected engine output. */
-  public static String getResult(String filename, Consumer<Exception> onFailure) {
-    File file = new File(filename);
-    if (!file.exists() || !file.canRead()) {
-      return "";
-    }
-    String encoding = EncodingDetector.detect(filename);
-    try (FileInputStream fp = new FileInputStream(file);
-        InputStreamReader reader =
-            new InputStreamReader(fp, encoding.equals("WINDOWS-1252") ? "GB18030" : encoding)) {
-      StringBuilder builder = new StringBuilder();
-      while (reader.ready()) {
-        builder.append((char) reader.read());
-      }
-      return parseResult(builder.toString());
-    } catch (Exception e) {
-      onFailure.accept(e);
-    }
-    return "";
   }
 
   public static String parseResult(String value) {

@@ -780,15 +780,6 @@ public class BoardData implements Cloneable {
       String playerName,
       BoardHistoryList history,
       EngineCommandVisibility gameVisibility,
-      List<Double> ownership) {
-    tryToSetContributedBestMoves(moves, playerName, history, gameVisibility, ownership, null);
-  }
-
-  public void tryToSetContributedBestMoves(
-      List<MoveData> moves,
-      String playerName,
-      BoardHistoryList history,
-      EngineCommandVisibility gameVisibility,
       List<Double> ownership,
       ContributionSaveSettings saveSettings) {
     // The game replays these candidates for every save. Sorting, display limits and renderer

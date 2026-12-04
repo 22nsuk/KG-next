@@ -2190,12 +2190,6 @@ public final class KataGoRuntimeHelper {
   }
 
   public static boolean rememberOpenClFp32Compatibility(
-      List<String> originalCommand, Path enginePath) {
-    return rememberOpenClFp32Compatibility(
-        originalCommand, enginePath, EngineCommandVisibility.VISIBLE);
-  }
-
-  public static boolean rememberOpenClFp32Compatibility(
       List<String> originalCommand, Path enginePath, EngineCommandVisibility visibility) {
     if (!isBundledOpenClPath(enginePath)) {
       return false;

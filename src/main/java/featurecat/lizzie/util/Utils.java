@@ -1377,11 +1377,6 @@ public class Utils {
   }
 
   public static ArrayList<Double> getOwnershipArrayFromJsonArray(
-      JSONArray ownerShipInfos, boolean isBlack) {
-    return getOwnershipArrayFromJsonArray(ownerShipInfos, isBlack, Exception::printStackTrace);
-  }
-
-  public static ArrayList<Double> getOwnershipArrayFromJsonArray(
       JSONArray ownerShipInfos, boolean isBlack, Consumer<RuntimeException> onFailure) {
     try {
       List<Object> objectArray = ownerShipInfos.toList();

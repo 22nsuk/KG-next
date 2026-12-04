@@ -13,6 +13,7 @@ import com.sun.net.httpserver.HttpServer;
 import featurecat.lizzie.Config;
 import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.analysis.EngineCommandVisibility;
 import featurecat.lizzie.analysis.remote.RemoteComputeConfig;
 import featurecat.lizzie.gui.EngineData;
 import featurecat.lizzie.logging.LogCategories;
@@ -3146,7 +3147,7 @@ public class KataGoRuntimeHelperTest {
                           originalCommand, enginePath, (int) 0xC0000409L, true));
                   assertTrue(
                       KataGoRuntimeHelper.rememberOpenClFp32Compatibility(
-                          originalCommand, enginePath));
+                          originalCommand, enginePath, EngineCommandVisibility.VISIBLE));
 
                   List<String> recovered =
                       KataGoRuntimeHelper.prepareBundledLaunchCommand(originalCommand, enginePath);

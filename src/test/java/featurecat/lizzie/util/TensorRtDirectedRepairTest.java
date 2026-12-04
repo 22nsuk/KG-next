@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import featurecat.lizzie.Config;
 import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.analysis.EngineCommandVisibility;
 import featurecat.lizzie.analysis.Leelaz;
 import featurecat.lizzie.gui.EngineFailedMessage;
 import featurecat.lizzie.gui.KataGoAutoSetupDialog;
@@ -574,6 +575,8 @@ public class TensorRtDirectedRepairTest {
                       new EngineFailedMessage(
                           List.of(enginePath.toString(), "analysis"),
                           analysisCommand(enginePath),
+                          EngineCommandVisibility.VISIBLE,
+                          false,
                           context.displayMessage,
                           false,
                           false,
@@ -589,10 +592,13 @@ public class TensorRtDirectedRepairTest {
                       new EngineFailedMessage(
                           List.of("engine.exe"),
                           "engine.exe gtp",
+                          EngineCommandVisibility.VISIBLE,
+                          false,
                           "ordinary startup error",
                           false,
                           false,
-                          false);
+                          false,
+                          null);
                   assertFalse(ordinary.offersTensorRtRepair());
                   assertNull(ordinary.repairContext());
                   assertNull(ordinary.tensorRtRepairButton());
@@ -717,6 +723,8 @@ public class TensorRtDirectedRepairTest {
                       new EngineFailedMessage(
                           List.of(enginePath.toString(), "gtp"),
                           gtp,
+                          EngineCommandVisibility.VISIBLE,
+                          false,
                           context.displayMessage,
                           true,
                           true,
@@ -797,10 +805,13 @@ public class TensorRtDirectedRepairTest {
                       new EngineFailedMessage(
                           List.of("contribute.exe"),
                           "contribute.exe",
+                          EngineCommandVisibility.VISIBLE,
+                          false,
                           "ordinary contribute failure",
                           false,
                           false,
-                          true);
+                          true,
+                          null);
                   assertFalse(contributeStyle.offersTensorRtRepair());
                   assertNull(contributeStyle.repairContext());
 
@@ -808,10 +819,13 @@ public class TensorRtDirectedRepairTest {
                       new EngineFailedMessage(
                           List.of("engine.exe"),
                           "engine.exe gtp",
+                          EngineCommandVisibility.VISIBLE,
+                          false,
                           "ordinary process failure",
                           true,
                           true,
-                          false);
+                          false,
+                          null);
                   assertFalse(ordinary.offersTensorRtRepair());
                   assertNull(ordinary.tensorRtRepairButton());
                 }

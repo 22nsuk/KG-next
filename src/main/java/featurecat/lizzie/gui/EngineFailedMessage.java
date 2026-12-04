@@ -179,24 +179,11 @@ public class EngineFailedMessage extends JDialog {
   /**
    * @param commandVisibility stated by the engine owner that decoded {@code command}; a hidden
    *     command is never shown, copied, exported or written to {@code dignostic.bat}
+   * @param ssh stated by the same owner from its launch; an SSH connection never offers a local
+   *     {@code dignostic.bat}
    * @param message failure text composed by that owner, which for a hidden command takes exception
    *     and engine text only through {@link EngineCommandVisibility}
    */
-  public static void showDialog(
-      List<String> commands,
-      String command,
-      EngineCommandVisibility commandVisibility,
-      String message,
-      boolean canUseCmdDignostic,
-      boolean isGtpEngine,
-      boolean restartContribute,
-      boolean modal,
-      TensorRtRepairContext repairContext,
-      Consumer<EngineFailedMessage> onCreated) {
-    showDialog(commands, command, commandVisibility, externalSshDiagnostic(command), message,
-        canUseCmdDignostic, isGtpEngine, restartContribute, modal, repairContext, onCreated);
-  }
-
   public static void showDialog(
       List<String> commands, String command, EngineCommandVisibility commandVisibility,
       boolean ssh, String message, boolean canUseCmdDignostic, boolean isGtpEngine,
@@ -206,17 +193,6 @@ public class EngineFailedMessage extends JDialog {
         () -> new EngineFailedMessage(commands, command, commandVisibility, ssh, message,
             canUseCmdDignostic, isGtpEngine, restartContribute, repairContext),
         modal, onCreated);
-  }
-
-  private static boolean externalSshDiagnostic(String command) {
-    return command != null && featurecat.lizzie.util.EngineThreadPolicy.isExternalSshCommand(command);
-  }
-
-  public static void showContributionFailure(
-      List<String> commands, String configuredCommand, String message, ExportSanitizer sanitizer,
-      boolean allowCmd, Consumer<EngineFailedMessage> onCreated) {
-    showContributionFailure(commands, configuredCommand, message, sanitizer,
-        externalSshDiagnostic(configuredCommand), allowCmd, onCreated);
   }
 
   public static void showContributionFailure(
@@ -244,49 +220,6 @@ public class EngineFailedMessage extends JDialog {
           dialog.setModal(modal);
           dialog.setVisible(true);
         });
-  }
-
-  public EngineFailedMessage(
-      List<String> commands,
-      String command,
-      String message,
-      boolean canUseCmdDignostic,
-      boolean isGtpEngine,
-      boolean restartContribute) {
-    this(commands, command, message, canUseCmdDignostic, isGtpEngine, restartContribute, null);
-  }
-
-  /** For a command that was never hidden by the user. */
-  public EngineFailedMessage(
-      List<String> commands,
-      String command,
-      String message,
-      boolean canUseCmdDignostic,
-      boolean isGtpEngine,
-      boolean restartContribute,
-      TensorRtRepairContext repairContext) {
-    this(
-        commands,
-        command,
-        EngineCommandVisibility.VISIBLE,
-        message,
-        canUseCmdDignostic,
-        isGtpEngine,
-        restartContribute,
-        repairContext);
-  }
-
-  public EngineFailedMessage(
-      List<String> commands,
-      String command,
-      EngineCommandVisibility commandVisibility,
-      String message,
-      boolean canUseCmdDignostic,
-      boolean isGtpEngine,
-      boolean restartContribute,
-      TensorRtRepairContext repairContext) {
-    this(commands, command, commandVisibility, externalSshDiagnostic(command), message,
-        canUseCmdDignostic, isGtpEngine, restartContribute, repairContext);
   }
 
   public EngineFailedMessage(

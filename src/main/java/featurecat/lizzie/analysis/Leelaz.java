@@ -1341,10 +1341,6 @@ public class Leelaz {
   }
 
   /** Preserve the I/O failure contract without passing protected text through a printed cause. */
-  IOException disclosedStartupFailure(IOException failure) {
-    return disclosedStartupFailure(failure, sharedDiagnosticVisibility());
-  }
-
   private static IOException disclosedStartupFailure(
       IOException failure, EngineCommandVisibility visibility) {
     return visibility.isHidden() ? new IOException(visibility.errorMessage(failure)) : failure;
