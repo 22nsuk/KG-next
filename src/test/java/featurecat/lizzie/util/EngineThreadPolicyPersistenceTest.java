@@ -468,6 +468,9 @@ class EngineThreadPolicyPersistenceTest {
   @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
   void automaticBenchmarkFailureRespectsSavedVisibilityInLogAndBundle(boolean hidden)
       throws Exception {
+    var hardwareCache = KataGoRuntimeHelper.class.getDeclaredField("cachedAppleHardwareProfile");
+    hardwareCache.setAccessible(true);
+    Object previousHardware = hardwareCache.get(null);
     try (BenchmarkEnvironment env = new BenchmarkEnvironment()) {
       EngineData entry = env.entry("Benchmark");
       String privateModel = "PrivateBenchmarkModel.bin.gz";
@@ -532,6 +535,9 @@ class EngineThreadPolicyPersistenceTest {
       } finally {
         runtime.shutdown();
       }
+    } finally {
+      // The layered benchmark caches this host's probe; later tests simulate other hosts.
+      hardwareCache.set(null, previousHardware);
     }
   }
 
