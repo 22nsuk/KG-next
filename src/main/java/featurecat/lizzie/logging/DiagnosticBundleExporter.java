@@ -348,8 +348,10 @@ public final class DiagnosticBundleExporter {
     String processAlias =
         processSession == null ? null : sanitizer.alias("session", processSession);
     // Earlier writers can expose engine text through any logger, including app exceptions.
-    RunningSessionRecords appRecords = new RunningSessionRecords(hostSession);
-    RunningSessionRecords crashRecords = new RunningSessionRecords(hostSession);
+    RunningSessionRecords appRecords =
+        new RunningSessionRecords(hostSession, request.runtime().recordAuthenticator(LogStream.APP));
+    RunningSessionRecords crashRecords =
+        new RunningSessionRecords(hostSession, request.runtime().recordAuthenticator(LogStream.CRASH));
     String stage = "collection";
     long stageStarted = System.nanoTime();
     // Pin each source before emitting progress events: the first log after midnight can roll it.
@@ -1531,7 +1533,8 @@ public final class DiagnosticBundleExporter {
         Matcher header = RECORD_HEADER.matcher(line.text());
         if (header.lookingAt()) {
           if (current != null) {
-            truncated |= finishRecord(current, records, requiredSession, sanitizer, budget);
+            truncated |=
+                finishRecord(current, records, requiredSession, sanitizer, sessionRecords, budget);
           }
           Instant timestamp = parseTimestamp(header.group(1));
           if (timestamp == null) {
@@ -1549,7 +1552,8 @@ public final class DiagnosticBundleExporter {
         }
       }
       if (current != null) {
-        truncated |= finishRecord(current, records, requiredSession, sanitizer, budget);
+        truncated |=
+            finishRecord(current, records, requiredSession, sanitizer, sessionRecords, budget);
       }
     }
     return new ReadFileResult(
@@ -1630,11 +1634,16 @@ public final class DiagnosticBundleExporter {
       RecordTail records,
       String requiredSession,
       ExportSanitizer sanitizer,
+      RunningSessionRecords sessionRecords,
       ReadBudget budget) {
     if (!record.eligible()) {
       return record.truncated();
     }
     String raw = record.text();
+    if (sessionRecords != null) {
+      raw = sessionRecords.verifiedText(raw);
+      if (raw == null) return record.truncated();
+    }
     if (requiredSession != null
         && !requiredSession.isEmpty()
         && !hasTraceSession(raw, requiredSession)) {

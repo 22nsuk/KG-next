@@ -44,6 +44,8 @@ public final class LoggingRuntime {
   private final String applicationLogSessionId;
   private final LoggerContext context;
   private final PersistenceSanitizer sanitizer;
+  private final Map<LogStream, LogRecordAuthenticator> recordAuthenticators =
+      new EnumMap<>(LogStream.class);
   private final Map<LogStream, StreamState> streams = new EnumMap<>(LogStream.class);
   private final Map<LogStream, BoundedAsyncAppender> appenders = new EnumMap<>(LogStream.class);
   private final List<SanitizingEncoder> encoders = new ArrayList<>();
@@ -163,6 +165,10 @@ public final class LoggingRuntime {
 
   public String applicationLogSessionId() {
     return applicationLogSessionId;
+  }
+
+  LogRecordAuthenticator recordAuthenticator(LogStream stream) {
+    return recordAuthenticators.get(stream);
   }
 
   public Path logsDirectory() {
@@ -628,6 +634,8 @@ public final class LoggingRuntime {
       configureProjectLoggers();
       CorrelationContext.installAppSession(applicationLogSessionId);
       Files.createDirectories(logsDirectory.resolve("archive"));
+      recordAuthenticators.put(LogStream.APP, new LogRecordAuthenticator());
+      recordAuthenticators.put(LogStream.CRASH, new LogRecordAuthenticator());
       startFileStream(LogStream.APP, "app.log", true);
       startFileStream(LogStream.CRASH, "crash.log", true);
       attachCrashLogger();
@@ -766,6 +774,7 @@ public final class LoggingRuntime {
     encoder.setSanitizer(sanitizer);
     encoder.setLogStream(stream);
     encoder.setWriterSession(applicationLogSessionId);
+    encoder.setRecordAuthenticator(recordAuthenticator(stream));
     encoder.start();
     encoders.add(encoder);
     file.setEncoder(encoder);

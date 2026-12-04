@@ -20,7 +20,8 @@ final class SanitizingEncoder extends EncoderBase<ILoggingEvent> {
   private PersistenceSanitizer sanitizer = new PersistenceSanitizer();
   private LogStream stream = LogStream.APP;
   private String writerSession;
-  // The writer's session precedes the logger, where a legacy message cannot supply it.
+  private LogRecordAuthenticator authenticator;
+  // Keep correlation metadata separate from the logger and formatted message.
   private String pattern = "%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level %corr [%logger] %msg%n%ex";
 
   void setPattern(String pattern) {
@@ -46,6 +47,10 @@ final class SanitizingEncoder extends EncoderBase<ILoggingEvent> {
    */
   void setWriterSession(String session) {
     this.writerSession = session == null || session.isEmpty() ? null : session;
+  }
+
+  void setRecordAuthenticator(LogRecordAuthenticator authenticator) {
+    this.authenticator = authenticator;
   }
 
   @Override
@@ -83,23 +88,22 @@ final class SanitizingEncoder extends EncoderBase<ILoggingEvent> {
         record += System.lineSeparator();
       }
       byte[] encoded = record.getBytes(StandardCharsets.UTF_8);
-      if (encoded.length <= LoggingLimits.MAX_PERSISTED_EVENT_BYTES) {
+      int limit =
+          LoggingLimits.MAX_PERSISTED_EVENT_BYTES
+              - (authenticator == null ? 0 : LogRecordAuthenticator.FIELD_BYTES);
+      if (encoded.length > limit) {
+        int prefixLength = limit - TRUNCATION_MARKER_BYTES.length;
+        while (prefixLength > 0 && (encoded[prefixLength] & 0xc0) == 0x80) {
+          prefixLength--;
+        }
+        record = new String(encoded, 0, prefixLength, StandardCharsets.UTF_8) + TRUNCATION_MARKER;
+      } else if (authenticator == null) {
         return encoded;
       }
-      int prefixLength =
-          LoggingLimits.MAX_PERSISTED_EVENT_BYTES - TRUNCATION_MARKER_BYTES.length;
-      while (prefixLength > 0 && (encoded[prefixLength] & 0xc0) == 0x80) {
-        prefixLength--;
+      if (authenticator != null) {
+        record = authenticator.sign(record);
       }
-      byte[] bounded = new byte[prefixLength + TRUNCATION_MARKER_BYTES.length];
-      System.arraycopy(encoded, 0, bounded, 0, prefixLength);
-      System.arraycopy(
-          TRUNCATION_MARKER_BYTES,
-          0,
-          bounded,
-          prefixLength,
-          TRUNCATION_MARKER_BYTES.length);
-      return bounded;
+      return record.getBytes(StandardCharsets.UTF_8);
     } catch (RuntimeException e) {
       addError("encoder redaction failed", e);
       return (PersistenceSanitizer.FAILURE_MARKER + System.lineSeparator())

@@ -11,21 +11,25 @@ import org.json.JSONObject;
  *
  * <p>The encoder places the writer session before the logger. Legacy correlation fields followed
  * the logger without a message delimiter, so a message beginning with {@code session=...} cannot
- * establish attribution. Original log files remain untouched; only the exported copy is filtered.
+ * establish attribution. A multiline legacy event can also contain a complete current-looking
+ * header. Verify the whole record with the runtime's stream key before exporting it.
  */
 final class RunningSessionRecords {
-  /** Only the encoder-owned header, never correlation-looking message text, is authoritative. */
+  /** Classify candidate records before verifying the complete content. */
   private static final Pattern HEADER =
       Pattern.compile(
-          "^\\S+\\s+\\S+\\s+(?:TRACE|DEBUG|INFO|WARN|ERROR)\\s+session=([^\\s\\[\\]]+)"
+          "^\\S+\\s+\\S+\\s+(?:TRACE|DEBUG|INFO|WARN|ERROR)(?: proof=\\S+)?\\s+session=([^\\s\\[\\]]+)"
               + "(?:\\s+(?:engine|command|request|gma|yike|trace)=[^\\s\\[\\]]+)*"
               + "\\s+\\[[^\\]\\s]+\\](?:\\s|$)");
 
   private final String runningSession;
+  private final LogRecordAuthenticator authenticator;
   private int otherSession;
+  private int unverified;
   private int noSession;
 
-  RunningSessionRecords(String runningSession) {
+  RunningSessionRecords(String runningSession, LogRecordAuthenticator authenticator) {
+    this.authenticator = authenticator;
     this.runningSession = runningSession == null || runningSession.isEmpty() ? null : runningSession;
   }
 
@@ -44,8 +48,15 @@ final class RunningSessionRecords {
     return false;
   }
 
+  String verifiedText(String record) {
+    String verified = authenticator == null ? null : authenticator.verify(record);
+    if (verified == null) unverified++;
+    return verified;
+  }
+
   /** The manifest's account of the records left out, by reason. */
   JSONObject excluded() {
-    return new JSONObject().put("otherSession", otherSession).put("noSession", noSession);
+    return new JSONObject().put("otherSession", otherSession).put("noSession", noSession)
+        .put("unverified", unverified);
   }
 }
