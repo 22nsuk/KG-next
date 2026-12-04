@@ -2,10 +2,10 @@ package featurecat.lizzie.analysis.gtpconfig;
 
 import featurecat.lizzie.analysis.AnalysisResourceCoordinator;
 import featurecat.lizzie.analysis.EngineCommandVisibility;
+import featurecat.lizzie.analysis.EngineStartupDiagnostics;
 import featurecat.lizzie.logging.EngineObservation;
 import featurecat.lizzie.logging.ObservationText;
 import featurecat.lizzie.util.CommandLaunchHelper;
-import featurecat.lizzie.util.EngineThreadPolicy;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
 import featurecat.lizzie.util.Utils;
 import java.io.BufferedReader;
@@ -427,9 +427,9 @@ public final class GtpConfigurationProbe {
       if (visibility.isHidden()) {
         engineCommand = Utils.doDecrypt2(engineCommand.substring("encryption||".length()));
       }
-      if (EngineThreadPolicy.isExternalSshCommand(engineCommand)) {
-        visibility = EngineCommandVisibility.HIDDEN;
-      }
+      visibility =
+          EngineStartupDiagnostics.Transport.forLaunch(engineCommand, false)
+              .sharedVisibility(visibility);
       CommandLaunchHelper.LaunchSpec launchSpec =
           CommandLaunchHelper.prepare(Utils.splitCommand(engineCommand));
       if (launchSpec.getCommandParts().isEmpty()) {

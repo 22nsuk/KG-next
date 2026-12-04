@@ -226,18 +226,33 @@ class AnalysisEngineSshDiagnosticsTest {
     Lizzie.gtpConsole = console;
     try {
       for (String carrier :
-          List.of("java-ssh", "external-ssh", "shared-ssh", "shared-hidden", "public-local")) {
+          List.of(
+              "java-ssh",
+              "external-ssh",
+              "shared-ssh",
+              "shared-external-ssh",
+              "shared-hidden",
+              "public-local")) {
         AnalysisEngine engine = bareEngine();
         if (carrier.equals("java-ssh")) engine.useJavaSSH = true;
         if (carrier.equals("external-ssh")) set(engine, "engineCommand", "plink " + SECRET);
-        if (carrier.equals("shared-ssh") || carrier.equals("shared-hidden")) {
+        if (carrier.startsWith("shared-")) {
           Leelaz foreground = allocate(Leelaz.class);
           foreground.useJavaSSH = carrier.equals("shared-ssh");
+          // The foreground owner's own saved command, shown to the user, still launches SSH.
+          if (carrier.equals("shared-external-ssh")) foreground.engineCommand = "ssh " + SECRET;
           Field visibility = Leelaz.class.getDeclaredField("engineCommandVisibility");
           visibility.setAccessible(true);
-          visibility.set(foreground, EngineCommandVisibility.HIDDEN);
+          visibility.set(
+              foreground,
+              carrier.equals("shared-external-ssh")
+                  ? EngineCommandVisibility.VISIBLE
+                  : EngineCommandVisibility.HIDDEN);
           set(engine, "sharedForegroundEngine", foreground);
         }
+        Method sshDialog = AnalysisEngine.class.getDeclaredMethod("usesSshDiagnostics");
+        sshDialog.setAccessible(true);
+        assertEquals(carrier.endsWith("ssh"), sshDialog.invoke(engine), carrier);
         Method report =
             AnalysisEngine.class.getDeclaredMethod("reportJsonDiagnostic", JSONObject.class);
         report.setAccessible(true);

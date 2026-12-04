@@ -409,8 +409,7 @@ public class AnalysisEngine {
       this.useJavaSSH = false;
     }
     boolean isLocal = !remoteCompute && !useJavaSSH;
-    boolean sshDiagnostic = useJavaSSH || EngineThreadPolicy.isExternalSshCommand(engineCommand);
-    var diagnosticTransport = EngineStartupDiagnostics.Transport.forLaunch(engineCommand, sshDiagnostic);
+    var diagnosticTransport = launchTransport();
     EngineCommandVisibility sharedVisibility =
         diagnosticTransport.sharedVisibility(EngineCommandVisibility.VISIBLE);
     if (isLocal && KataGoRuntimeHelper.isBenchmarkEngineSyncSuppressed()) {
@@ -949,14 +948,17 @@ public class AnalysisEngine {
     }
   }
 
+  /** The analysis command shows every transport except this engine's own Java SSH session. */
+  private EngineStartupDiagnostics.Transport launchTransport() {
+    return EngineStartupDiagnostics.Transport.forLaunch(engineCommand, useJavaSSH);
+  }
+
   private boolean usesSshDiagnostics() {
-    if (sharedForegroundEngine != null) {
-      return sharedForegroundEngine.useJavaSSH
-          || EngineThreadPolicy.isExternalSshCommand(sharedForegroundEngine.engineCommand());
-    }
+    // A shared foreground engine owns the connection, so it alone knows its transport.
+    if (sharedForegroundEngine != null) return sharedForegroundEngine.isSshDiagnostic();
     return startupDiagnosticAttempt != null
         ? startupDiagnosticAttempt.isSsh()
-        : useJavaSSH || EngineThreadPolicy.isExternalSshCommand(engineCommand);
+        : launchTransport().isSsh();
   }
 
   private EngineCommandVisibility sharedDiagnosticVisibility() {
@@ -965,8 +967,7 @@ public class AnalysisEngine {
       return startupDiagnosticAttempt.protectsProtocolOutput()
           ? EngineCommandVisibility.HIDDEN : EngineCommandVisibility.VISIBLE;
     }
-    return EngineStartupDiagnostics.Transport.forLaunch(engineCommand, usesSshDiagnostics())
-        .sharedVisibility(EngineCommandVisibility.VISIBLE);
+    return launchTransport().sharedVisibility(EngineCommandVisibility.VISIBLE);
   }
 
   private void reportResponseFailure(String stream, String reason, Throwable error) {
