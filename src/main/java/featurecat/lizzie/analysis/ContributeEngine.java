@@ -17,7 +17,6 @@ import featurecat.lizzie.rules.BoardHistoryNode;
 import featurecat.lizzie.rules.GameEditSnapshot;
 import featurecat.lizzie.rules.SGFParser;
 import featurecat.lizzie.util.CommandLaunchHelper;
-import featurecat.lizzie.util.EngineThreadPolicy;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
 import featurecat.lizzie.util.OsPlatform;
 import featurecat.lizzie.util.Utils;
@@ -316,6 +315,11 @@ public class ContributeEngine {
     startEngine();
   }
 
+  /** The contribution command shows every transport except this engine's own Java SSH session. */
+  private EngineStartupDiagnostics.Transport launchTransport() {
+    return EngineStartupDiagnostics.Transport.forLaunch(engineCommand, useJavaSSH);
+  }
+
   private synchronized void startEngine() {
     if (stopped) return;
     launches++;
@@ -327,9 +331,9 @@ public class ContributeEngine {
     if (!this.useJavaSSH && KataGoRuntimeHelper.isBenchmarkEngineSyncSuppressed()) {
       return;
     }
-    boolean ssh = useJavaSSH || EngineThreadPolicy.isExternalSshCommand(engineCommand);
+    var transport = launchTransport();
     EngineCommandVisibility sharedVisibility =
-        ssh ? EngineCommandVisibility.HIDDEN : EngineCommandVisibility.VISIBLE;
+        transport.sharedVisibility(EngineCommandVisibility.VISIBLE);
     String engineId =
         EngineObservation.restartInstance(
             this,
@@ -339,7 +343,12 @@ public class ContributeEngine {
     EngineStartupDiagnostics.Attempt attempt =
         EngineStartupDiagnostics.getDefault()
             .begin(
-                engineId, "CONTRIBUTE", commands, !useJavaSSH, EngineCommandVisibility.VISIBLE, ssh);
+                engineId,
+                "CONTRIBUTE",
+                commands,
+                !useJavaSSH,
+                EngineCommandVisibility.VISIBLE,
+                transport);
     this.currentAttempt = attempt;
     Launch launch = new Launch(attempt, launchSpec.getWorkingDirectory());
     active = launch;
@@ -992,7 +1001,7 @@ public class ContributeEngine {
       boolean sshSource =
           active != null
               ? active.diagnostic.isSsh()
-              : useJavaSSH || EngineThreadPolicy.isExternalSshCommand(engineCommand);
+              : launchTransport().isSsh();
       String gameId = jsonInfo.getString("gameId");
       int index = gameIndex(games, gameId);
       boolean newGame = index < 0;

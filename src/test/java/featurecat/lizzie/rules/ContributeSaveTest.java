@@ -698,6 +698,39 @@ class ContributeSaveTest {
     assertTrue(Files.readString(target(game)).contains("C[game-0]"));
   }
 
+  /** With no launch to ask, the saved command decides the source as for every engine owner. */
+  @Test
+  void gameSourceWithoutALaunchFollowsTheSharedTransportRule() {
+    record Source(boolean javaSsh, String command, boolean ssh) {}
+    List<Source> sources =
+        List.of(
+            new Source(false, "katago contribute", false),
+            new Source(true, "katago contribute", true),
+            new Source(false, "ssh synthetic.invalid katago contribute", true),
+            new Source(
+                false,
+                "\"C:\\Program Files\\PuTTY\\plink.exe\" synthetic.invalid katago contribute",
+                true));
+    for (int i = 0; i < sources.size(); i++) {
+      Source source = sources.get(i);
+      set(engine, "useJavaSSH", source.javaSsh());
+      set(engine, "engineCommand", source.command());
+      JSONObject response = new JSONObject()
+          .put("gameId", "SourceGame" + i)
+          .put("blackPlayer", "black")
+          .put("whitePlayer", "white")
+          .put("boardXSize", 5)
+          .put("boardYSize", 5)
+          .put("rules", new JSONObject().put("komi", 7.5))
+          .put("initialStones", new JSONArray())
+          .put("moves", new JSONArray())
+          .put("move", new JSONArray(List.of("B", "A5")))
+          .put("moveInfos", new JSONArray());
+      assertTrue(engine.getJsonGameInfo(response, games), source.toString());
+      assertEquals(source.ssh(), games.get(games.size() - 1).sshSource, source.toString());
+    }
+  }
+
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void saveFailureDisclosureUsesTheGameSourceCapturedBeforeTheWrite(boolean ssh) throws Exception {
