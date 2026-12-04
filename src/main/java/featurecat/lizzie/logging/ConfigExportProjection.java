@@ -1,5 +1,6 @@
 package featurecat.lizzie.logging;
 
+import featurecat.lizzie.util.HiddenEngineCommand;
 import featurecat.lizzie.util.NetworkProxy;
 import java.math.BigDecimal;
 import java.util.List;
@@ -23,13 +24,6 @@ public final class ConfigExportProjection {
   private static final int MAX_UI_TEXT_LENGTH = 255;
   private static final int MAX_ENGINE_NAME_LENGTH = 255;
   private static final int MAX_EXECUTABLE_BASENAME_LENGTH = 255;
-  /**
-   * The engine editor saves a command the user chose to hide as {@code encryption||<blob>}. The
-   * blob is the command under a key every copy of the application holds, so neither it nor any
-   * part of it is a summary of the command.
-   */
-  private static final String HIDDEN_COMMAND_PREFIX = "encryption||";
-
   private ConfigExportProjection() {}
 
   public static JSONObject project(JSONObject config) {
@@ -159,7 +153,8 @@ public final class ConfigExportProjection {
   }
 
   private static void putEngineSummary(JSONObject target, String command, boolean useJavaSsh) {
-    if (command.startsWith(HIDDEN_COMMAND_PREFIX)) {
+    // Neither a hidden command's blob nor any part of it is a summary of the command.
+    if (HiddenEngineCommand.isHidden(command)) {
       target.put("kind", EngineBootstrapFacts.HIDDEN);
       target.put("executable", EngineBootstrapFacts.HIDDEN);
       return;

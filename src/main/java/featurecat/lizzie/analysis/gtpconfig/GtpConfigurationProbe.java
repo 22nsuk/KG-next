@@ -6,6 +6,7 @@ import featurecat.lizzie.analysis.EngineStartupDiagnostics;
 import featurecat.lizzie.logging.EngineObservation;
 import featurecat.lizzie.logging.ObservationText;
 import featurecat.lizzie.util.CommandLaunchHelper;
+import featurecat.lizzie.util.HiddenEngineCommand;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
 import featurecat.lizzie.util.Utils;
 import java.io.BufferedReader;
@@ -420,13 +421,8 @@ public final class GtpConfigurationProbe {
         throw new IOException("KataGo tuning is using the local compute device");
       }
       // This probe decodes the saved command itself, so it decides visibility at that point.
-      EngineCommandVisibility visibility =
-          engineCommand.startsWith("encryption||")
-              ? EngineCommandVisibility.HIDDEN
-              : EngineCommandVisibility.VISIBLE;
-      if (visibility.isHidden()) {
-        engineCommand = Utils.doDecrypt2(engineCommand.substring("encryption||".length()));
-      }
+      EngineCommandVisibility visibility = EngineCommandVisibility.fromSavedCommand(engineCommand);
+      engineCommand = HiddenEngineCommand.decode(engineCommand);
       visibility =
           EngineStartupDiagnostics.Transport.forLaunch(engineCommand, false)
               .sharedVisibility(visibility);
