@@ -52,6 +52,7 @@ import javax.swing.SwingUtilities;
 import org.json.JSONObject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -156,6 +157,33 @@ class ProtectedGtpCommandLogTest {
           && line.contains(REPLY_CANARY)), trace(bundle));
     }
     assertEquals(protect, config.currentRulesReadback().protectedOutput());
+  }
+
+  /** Rules saved before disclosure markers existed are public when they only spell a preset. */
+  @Test
+  void legacyRulesThatSpellAnOfficialPresetLeaveALocalEngineVisible() throws Exception {
+    RecordingOutput output = prepare(Mode.VISIBLE_LOCAL, false);
+    engine.commandLists.addAll(List.of("kata-set-rules", "kata-get-rules"));
+    Lizzie.frame = null;
+    String rules = KataGoRules.parse("chinese").orElseThrow().toGtpArgument();
+    Config config = Lizzie.config;
+    config.uiConfig = new JSONObject().put("kata-rules", rules);
+    config.autoLoadKataRules = true;
+    config.kataRules = rules;
+    assertFalse(config.startupRulesPreference().protectedOutput());
+    engine.confirmKataRulesAfterStartup(false);
+    respond(output, "kata-set-rules " + rules, "");
+    respond(output, "kata-get-rules", rules);
+    assertFalse(engine.currentConfirmedRules().protectedOutput());
+    assertFalse(config.currentRulesReadback().protectedOutput());
+    var bundle = exportBundle();
+    assertTrue(trace(bundle).contains("kata-set-rules " + rules), trace(bundle));
+
+    // The same fields with one value no preset has are still of unknown origin.
+    String custom = new JSONObject(rules).put("ko", "SITUATIONAL").toString();
+    config.uiConfig.put("kata-rules", custom);
+    config.kataRules = custom;
+    assertTrue(config.startupRulesPreference().protectedOutput());
   }
 
   @ParameterizedTest

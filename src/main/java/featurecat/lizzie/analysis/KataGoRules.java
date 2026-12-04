@@ -9,6 +9,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.TreeMap;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -29,6 +30,14 @@ public final class KataGoRules {
 
   private static final List<String> REQUIRED_FIELDS =
       List.of(KO, SCORING, TAX, SUICIDE, HAS_BUTTON, WHITE_HANDICAP_BONUS, FRIENDLY_PASS_OK);
+
+  private static final Pattern WHITESPACE = Pattern.compile("\\s+");
+  private static final String PLAIN_FIELD = "\"[A-Za-z]+\":(?:true|false|\"[A-Za-z0-9-]*\")";
+
+  /** Strict JSON of as many plain fields as a preset has, with no room for any other text. */
+  private static final Pattern PRESET_SHAPED_JSON =
+      Pattern.compile(
+          "\\{" + PLAIN_FIELD + "(?:," + PLAIN_FIELD + "){" + (REQUIRED_FIELDS.size() - 1) + "}\\}");
 
   /** Named preset family, ignoring only a boolean friendlyPassOk value under territory scoring. */
   public enum Summary {
@@ -107,6 +116,24 @@ public final class KataGoRules {
       }
     }
     return Optional.empty();
+  }
+
+  /**
+   * Whether {@code raw} spells an official preset and nothing else: a preset's name, or strict JSON
+   * of exactly that preset's fields. Every word of such a value is this application's own, so it
+   * holds no text of whichever engine or file it was read from.
+   */
+  public static boolean spellsOfficialPreset(String raw) {
+    if (raw == null) {
+      return false;
+    }
+    String text = raw.trim();
+    if (!text.startsWith("{")) {
+      return presetName(text).isPresent();
+    }
+    // The JSON parser accepts more than this shape, and anything more could carry other text.
+    return PRESET_SHAPED_JSON.matcher(WHITESPACE.matcher(text).replaceAll("")).matches()
+        && parse(text).flatMap(KataGoRules::officialNameOf).isPresent();
   }
 
   public static Optional<KataGoRules> parse(String raw) {
