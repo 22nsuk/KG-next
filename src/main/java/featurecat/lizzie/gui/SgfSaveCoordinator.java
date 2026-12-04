@@ -145,12 +145,13 @@ public final class SgfSaveCoordinator {
       reserved = reserved.substring(0, reserved.lastIndexOf('_') + 1);
     }
     var result = capture.thenCompose(ContributionFile::result);
-    return SAVES.submitContribution(reserved, result, () -> capture.join().prepareWrite(result.join()),
+    return SAVES.submitReservation(
+        reserved, result, () -> capture.join().prepareWrite(result.join()),
         stillCurrent, success, failure);
   }
 
   public static void renewContribution(CompletableFuture<Path> reservation) {
-    SAVES.renewContribution(reservation);
+    SAVES.renewReservation(reservation);
   }
 
   private static String shortenContributionStem(String stem) {

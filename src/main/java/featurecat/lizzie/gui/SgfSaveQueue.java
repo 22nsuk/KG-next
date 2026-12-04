@@ -1,11 +1,7 @@
 package featurecat.lizzie.gui;
 
-import featurecat.lizzie.util.OsPlatform;
 import java.io.IOException;
-import java.nio.file.LinkOption;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.text.Normalizer;
 import java.util.ArrayDeque;
 import java.util.HashSet;
 import java.util.Objects;
@@ -15,8 +11,15 @@ import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
-/** Serial saves, including owner preparation/publication before the next disk operation. */
+/**
+ * Serial saves, including owner preparation/publication before the next disk operation.
+ *
+ * <p>Requests run in submission order, except that a reservation waits until it is ready and a
+ * later request may run first when its {@link SgfSaveDestination destination} cannot conflict
+ * with that of any request before it.
+ */
 final class SgfSaveQueue {
+  /** The running request and sixteen waiting ones; all reservations together use one slot. */
   private static final int MAX_SLOTS = 17;
 
   @FunctionalInterface
@@ -39,36 +42,6 @@ final class SgfSaveQueue {
     T run(Path destination) throws IOException;
   }
 
-  /** Use the same directory entry for the queue reservation, atomic replacement and publication. */
-  private static final class Destination {
-    Path path;
-    String nameKey;
-    boolean needsLookup;
-
-    Destination(Path path, String name) {
-      this.path = path;
-      nameKey = Normalizer.normalize(name, Normalizer.Form.NFD);
-      // A DOS 8.3 alternate name has at most twelve characters, including the dot.
-      needsLookup = path != null && path.getFileName() != null && OsPlatform.isWindows()
-          && name.length() <= 12;
-    }
-
-    Path resolve() throws IOException {
-      if (needsLookup) {
-        try {
-          // Expand the leaf only: replacement addresses the entry, including a symlink itself.
-          Path leaf = path.toRealPath(LinkOption.NOFOLLOW_LINKS).getFileName();
-          path = path.resolveSibling(leaf);
-          nameKey = Normalizer.normalize(leaf.toString(), Normalizer.Form.NFD);
-        } catch (NoSuchFileException missing) {
-          // For a new file the requested spelling creates the directory entry.
-        }
-        needsLookup = false;
-      }
-      return path;
-    }
-  }
-
   private final Executor worker;
   private final Executor owner;
   private final Writer writer;
@@ -76,34 +49,25 @@ final class SgfSaveQueue {
   private final ArrayDeque<Request<?>> waiting = new ArrayDeque<>();
   private Request<?> active;
   private boolean resolvingName;
-  private int contributionCount;
-  private boolean lastWasContribution;
+  private int reservationCount;
+  private boolean lastWasReservation;
   private long acceptedRevision;
 
   private record Request<T>(
-      Destination target,
-      CompletableFuture<?> contributionReady,
+      SgfSaveDestination target,
+      CompletableFuture<?> ready,
       Preparation<T> preparation,
       BooleanSupplier stillCurrent,
       Consumer<T> success,
       Consumer<Throwable> failure,
       CompletableFuture<T> completion) {
 
-    boolean isContribution() {
-      return contributionReady != null;
+    boolean isReservation() {
+      return ready != null;
     }
 
     boolean overlaps(Request<?> other) {
-      // Directory paths may alias each other. Comparing names keeps filesystem I/O off the EDT.
-      return target != null && other.target != null
-          && (reserves(other.target.nameKey) || other.reserves(target.nameKey));
-    }
-
-    private boolean reserves(String name) {
-      // A contribution reserves a filename prefix until the result supplies its suffix.
-      return isContribution()
-          ? name.regionMatches(true, 0, target.nameKey, 0, target.nameKey.length())
-          : name.equalsIgnoreCase(target.nameKey);
+      return target != null && other.target != null && target.conflictsWith(other.target);
     }
   }
 
@@ -145,16 +109,20 @@ final class SgfSaveQueue {
   <T> CompletableFuture<T> submitFile(
       Path target, FileOperation<T> operation, BooleanSupplier stillCurrent,
       Consumer<T> success, Consumer<Throwable> failure) {
-    Destination file = new Destination(target, Objects.toString(target.getFileName(), ""));
+    SgfSaveDestination file = SgfSaveDestination.file(target);
     return admit(file, null, () -> () -> operation.run(file.resolve()),
         stillCurrent, success, failure);
   }
 
-  <T> CompletableFuture<T> submitContribution(
+  /**
+   * Hold this place in the write order for a file whose full name is not known yet. The request
+   * runs once {@code ready} completes; until then independent saves may pass it.
+   */
+  <T> CompletableFuture<T> submitReservation(
       String namePrefix, CompletableFuture<?> ready, Preparation<T> preparation,
       BooleanSupplier stillCurrent, Consumer<T> success, Consumer<Throwable> failure) {
-    return admit(new Destination(null, namePrefix), ready, preparation,
-        stillCurrent, success, failure);
+    return admit(SgfSaveDestination.reservation(namePrefix), Objects.requireNonNull(ready),
+        preparation, stillCurrent, success, failure);
   }
 
   /** Owner-thread submissions for replaceable work; disk saves continue to use submit. */
@@ -165,7 +133,7 @@ final class SgfSaveQueue {
       Consumer<Throwable> failure) {
     Request<?> replaced;
     while ((replaced = waiting.poll()) != null) {
-      if (replaced.isContribution()) contributionCount--;
+      if (replaced.isReservation()) reservationCount--;
       inFlight.remove(replaced.completion());
       // Settle cancellation so the caller can release its snapshot/clipboard watch immediately.
       replaced.completion().cancel(false);
@@ -182,27 +150,27 @@ final class SgfSaveQueue {
   }
 
   private synchronized <T> CompletableFuture<T> admit(
-      Destination target,
-      CompletableFuture<?> contributionReady,
+      SgfSaveDestination target,
+      CompletableFuture<?> ready,
       Preparation<T> preparation,
       BooleanSupplier stillCurrent,
       Consumer<T> success,
       Consumer<Throwable> failure) {
     Request<T> request =
-        new Request<>(target, contributionReady, preparation, stillCurrent, success, failure,
+        new Request<>(target, ready, preparation, stillCurrent, success, failure,
             new CompletableFuture<>());
     inFlight.add(request.completion());
-    // Contribution reservations can exceed the queue capacity. They share one scheduling slot,
-    // but each reserves its own target and belongs to the shutdown barrier immediately.
-    int ordinaryCount = waiting.size() + (active == null ? 0 : 1) - contributionCount;
-    boolean contributionSlotInUse = contributionCount > 0;
-    int slots = ordinaryCount + (contributionSlotInUse ? 1 : 0);
-    if (slots < MAX_SLOTS || (request.isContribution() && contributionSlotInUse)) {
+    // Reservations can exceed the queue capacity. They share one scheduling slot, but each
+    // reserves its own target and belongs to the shutdown barrier immediately.
+    int ordinaryCount = waiting.size() + (active == null ? 0 : 1) - reservationCount;
+    boolean reservationSlotInUse = reservationCount > 0;
+    int slots = ordinaryCount + (reservationSlotInUse ? 1 : 0);
+    if (slots < MAX_SLOTS || (request.isReservation() && reservationSlotInUse)) {
       acceptedRevision++;
-      if (request.isContribution()) contributionCount++;
+      if (request.isReservation()) reservationCount++;
       waiting.add(request);
-      if (contributionReady != null && !contributionReady.isDone()) {
-        contributionReady.whenComplete((value, error) -> startNext());
+      if (ready != null && !ready.isDone()) {
+        ready.whenComplete((value, error) -> startNext());
       } else {
         startNext();
       }
@@ -214,8 +182,8 @@ final class SgfSaveQueue {
     return request.completion();
   }
 
-  /** A newer logical save is now using this still-unfrozen contribution reservation. */
-  synchronized void renewContribution(CompletableFuture<?> completion) {
+  /** A newer logical save is now using this reservation, which has not started yet. */
+  synchronized void renewReservation(CompletableFuture<?> completion) {
     if (waiting.isEmpty() || waiting.getLast().completion() == completion) return;
     for (var iterator = waiting.iterator(); iterator.hasNext(); ) {
       Request<?> request = iterator.next();
@@ -231,22 +199,22 @@ final class SgfSaveQueue {
 
   private synchronized void startNext() {
     if (active != null || resolvingName) return;
-    if (contributionCount > 0 && waiting.size() > contributionCount) {
+    if (reservationCount > 0 && waiting.size() > reservationCount) {
       for (Request<?> request : waiting) {
-        if (request.target != null && request.target.needsLookup) {
+        if (request.target != null && request.target.needsLookup()) {
           resolveBeforeScheduling(request);
           return;
         }
       }
     }
-    // A ready batch must also yield the worker to independent interactive saves.
-    Request<?> ordinary = lastWasContribution && waiting.size() > contributionCount
+    // A ready batch of reservations must also yield the worker to independent interactive saves.
+    Request<?> ordinary = lastWasReservation && waiting.size() > reservationCount
         ? firstRunnable(true) : null;
     Request<?> next = ordinary != null ? ordinary : firstRunnable(false);
     if (next == null) return;
     waiting.remove(next);
     active = next;
-    lastWasContribution = next.isContribution();
+    lastWasReservation = next.isReservation();
     owner.execute(() -> prepare(next));
   }
 
@@ -283,7 +251,7 @@ final class SgfSaveQueue {
   private Request<?> firstRunnable(boolean ordinaryOnly) {
     candidates:
     for (Request<?> candidate : waiting) {
-      if (candidate.isContribution() && (ordinaryOnly || !candidate.contributionReady().isDone())) {
+      if (candidate.isReservation() && (ordinaryOnly || !candidate.ready().isDone())) {
         continue;
       }
       for (Request<?> earlier : waiting) {
@@ -329,7 +297,7 @@ final class SgfSaveQueue {
     synchronized (this) {
       inFlight.remove(request.completion());
       if (active == request) {
-        if (request.isContribution()) contributionCount--;
+        if (request.isReservation()) reservationCount--;
         active = null;
       }
     }
