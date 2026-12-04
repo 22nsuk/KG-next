@@ -22,6 +22,7 @@ import featurecat.lizzie.logging.DiagnosticModule;
 import featurecat.lizzie.logging.LoggingLimits;
 import featurecat.lizzie.logging.LoggingRuntime;
 import featurecat.lizzie.logging.LoggingSettings;
+import featurecat.lizzie.logging.SharedDiagnosticLogs;
 import featurecat.lizzie.logging.WorkDirectoryResolution;
 import featurecat.lizzie.rules.Board;
 import java.awt.Window;
@@ -32,6 +33,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
@@ -45,7 +48,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import javax.swing.SwingUtilities;
+import org.json.JSONObject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -821,6 +826,182 @@ class LeelazReaderIncarnationTest {
       assertEquals("D4", reboundReader.readLine());
       assertEquals("not-a-coordinate", capturedReader.readLine());
     }
+  }
+
+  /**
+   * Rules of unknown origin protect whatever the engine prints afterwards. A local engine's crash
+   * text must still reach its own failure window, once, and nothing that is shared.
+   */
+  @Test
+  void protectedRulesLeaveALocalEnginesOutputToItsOwnFailureWindow() throws Exception {
+    LoggingRuntime runtime = startEngineDiagnostics();
+    try (GlobalState ignored = GlobalState.install()) {
+      Leelaz engine = new Leelaz("katago gtp");
+      var attempt = EngineStartupDiagnostics.getDefault().begin(
+          "local-engine", "MAIN_BOARD", List.of("katago", "gtp"), true,
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
+      var stdout = new PipedOutputStream();
+      var stderr = new PipedOutputStream();
+      setField(engine, "process", new RecordingProcess());
+      setField(engine, "startupDiagnosticAttempt", attempt);
+      initializeStreams(engine, new PipedInputStream(stdout), new PipedInputStream(stderr));
+      Method loaded = Leelaz.class.getDeclaredMethod("markEngineLoaded");
+      loaded.setAccessible(true);
+      loaded.invoke(engine);
+      Object binding = engine.currentEngineIncarnation();
+      Field visibility = binding.getClass().getDeclaredField("diagnosticVisibility");
+      visibility.setAccessible(true);
+      assertEquals(EngineCommandVisibility.VISIBLE, visibility.get(binding));
+      Lizzie.leelaz = engine;
+      engine.started = true;
+      engine.isKatago = true;
+      var stderrFailure = new AtomicReference<Throwable>();
+      var stdoutFailure = new AtomicReference<Throwable>();
+      Thread stderrThread = invokeInThread(engine, "readError", stderrFailure);
+      Thread stdoutThread = invokeInThread(engine, "read", stdoutFailure);
+      try {
+        writeLine(stderr, "EarlierPublicLineK2");
+        awaitRecentStderr(engine, "EarlierPublicLineK2");
+        // An ordinary local engine shares its lines, so its window shows the shared text as it is.
+        assertNull(localFailureText(engine, attempt, binding, "Engine ended"));
+        assertTrue(exitDiagnostic(engine, "Engine ended").contains("EarlierPublicLineK2"));
+
+        String rules = new JSONObject().put("extension", "LegacyRulesQ5").toString();
+        Config config = Lizzie.config;
+        config.uiConfig = new JSONObject();
+        config.autoLoadKataRules = true;
+        config.kataRules = rules;
+        config.uiConfig.put("kata-rules", rules);
+        engine.commandLists.addAll(List.of("kata-set-rules", "kata-get-rules"));
+        setField(engine, "endGetCommandList", true);
+        engine.confirmKataRulesAfterStartup(false);
+        assertEquals(EngineCommandVisibility.HIDDEN, visibility.get(binding));
+
+        writeLine(stderr, "PrivateCudaFailureZ4: out of memory");
+        awaitRecentStderr(engine, EngineCommandVisibility.HIDDEN_VALUE);
+        stdout.close();
+        stdoutThread.join(3000);
+      } finally {
+        stdout.close();
+        stderr.close();
+        stderrThread.join(3000);
+        stdoutThread.join(3000);
+      }
+      assertFalse(stderrThread.isAlive());
+      assertFalse(stdoutThread.isAlive());
+      assertNull(stderrFailure.get());
+      assertNull(stdoutFailure.get());
+      assertFalse(engine.isStarted());
+
+      String shared = exitDiagnostic(engine, "Engine ended");
+      assertTrue(shared.startsWith("Engine ended"), shared);
+      assertFalse(shared.contains("PrivateCudaFailureZ4"), shared);
+      assertFalse(shared.contains("Recent stderr"), shared);
+      assertFalse(shared.contains(EngineCommandVisibility.HIDDEN_VALUE), shared);
+      Supplier<String> window = localFailureText(engine, attempt, binding, shared);
+      assertNotNull(window, "a protected connection shows the window its own tail");
+      String local = window.get();
+      assertTrue(local.startsWith(shared), local);
+      assertTrue(local.contains("EarlierPublicLineK2"), local);
+      assertTrue(local.contains("PrivateCudaFailureZ4: out of memory"), local);
+      assertEquals(1, local.split("Recent stderr:", -1).length - 1, local);
+      assertFalse(local.contains(EngineCommandVisibility.HIDDEN_VALUE), local);
+
+      assertNull(attempt.snapshot(), "a runtime failure publishes no startup record");
+      ArrayDeque<String> recent = recentLines(engine, "recentStderrLines");
+      synchronized (recent) {
+        assertFalse(String.join("\n", recent).contains("PrivateCudaFailureZ4"), recent.toString());
+      }
+      SharedDiagnosticLogs.assertAppAndBundle(
+          runtime, "reason=unexpected-eof", "PrivateCudaFailureZ4");
+    }
+  }
+
+  /** A restart during the SSH drain gives the engine a new id; the old reader's close keeps its own. */
+  @Test
+  void closeFailureAfterAnSshDrainIsRecordedForTheEngineThatEnded() throws Exception {
+    LoggingRuntime runtime = startEngineDiagnostics();
+    try (GlobalState ignored = GlobalState.install()) {
+      Leelaz engine = new Leelaz("plink host katago gtp");
+      var attempt = EngineStartupDiagnostics.getDefault().begin(
+          "external-ssh", "MAIN_BOARD", List.of("plink", "host", "katago", "gtp"), true,
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.SSH);
+      var stderr = new BlockingInputStream("late line\n");
+      setField(engine, "process", new ThrowingProcess());
+      setField(engine, "startupDiagnosticAttempt", attempt);
+      initializeStreams(engine, bytes(""), stderr);
+      Method loaded = Leelaz.class.getDeclaredMethod("markEngineLoaded");
+      loaded.setAccessible(true);
+      loaded.invoke(engine);
+      Object binding = engine.currentEngineIncarnation();
+      Field shutdown = binding.getClass().getDeclaredField("readerShutdownRequested");
+      shutdown.setAccessible(true);
+      engine.started = true;
+      setField(engine, "loggingEngineId", "eng-ended");
+      var stderrFailure = new AtomicReference<Throwable>();
+      var stdoutFailure = new AtomicReference<Throwable>();
+      Thread stderrThread = invokeInThread(engine, "readError", stderrFailure);
+      assertTrue(stderr.awaitRead());
+      Thread stdoutThread = invokeInThread(engine, "read", stdoutFailure);
+      try {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (!shutdown.getBoolean(binding) && System.nanoTime() < deadline) Thread.sleep(2);
+        assertTrue(shutdown.getBoolean(binding), "stdout EOF must claim transport cleanup first");
+        assertTrue(attempt.collectingOutput(), "the close must still be waiting for stderr");
+        setField(engine, "loggingEngineId", "eng-restarted");
+      } finally {
+        stderr.release();
+        stderrThread.join(3000);
+        stdoutThread.join(3000);
+        // Rebinding waits for the claimed terminal cleanup, including its physical close.
+        setField(engine, "startupDiagnosticAttempt", null);
+        initializeStreams(engine, bytes(""), bytes(""));
+      }
+      assertNull(stderrFailure.get());
+      assertNull(stdoutFailure.get());
+      awaitLogs(runtime);
+      String app = Files.readString(loggingDirectory.resolve("logs/app.log"));
+      String closeFailure = app.lines().filter(line -> line.contains("reason=shutdown-error"))
+          .findFirst().orElseThrow(() -> new AssertionError(app));
+      assertTrue(closeFailure.contains("eng-ended"), closeFailure);
+      assertFalse(closeFailure.contains("eng-restarted"), closeFailure);
+    }
+  }
+
+  private static void writeLine(OutputStream stream, String line) throws IOException {
+    stream.write((line + "\n").getBytes(StandardCharsets.UTF_8));
+    stream.flush();
+  }
+
+  private static void awaitRecentStderr(Leelaz engine, String text) throws Exception {
+    ArrayDeque<String> lines = recentLines(engine, "recentStderrLines");
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (System.nanoTime() < deadline) {
+      synchronized (lines) {
+        if (lines.contains(text)) return;
+      }
+      Thread.sleep(5);
+    }
+    throw new AssertionError("stderr line was not read: " + text);
+  }
+
+  /** The text of an engine exit as the engine composes it for whatever may be shared. */
+  private static String exitDiagnostic(Leelaz engine, String baseMessage) throws Exception {
+    Method method = Leelaz.class.getDeclaredMethod("buildEngineExitDiagnostic", String.class);
+    method.setAccessible(true);
+    return (String) method.invoke(engine, baseMessage);
+  }
+
+  /** The supplier the failure window is bound to, or null when it shows the message as it is. */
+  @SuppressWarnings("unchecked")
+  private static Supplier<String> localFailureText(
+      Leelaz engine, EngineStartupDiagnostics.Attempt attempt, Object binding, String message)
+      throws Exception {
+    Method method = Leelaz.class.getDeclaredMethod(
+        "localStartupFailureText",
+        EngineStartupDiagnostics.Attempt.class, Object.class, String.class);
+    method.setAccessible(true);
+    return (Supplier<String>) method.invoke(engine, attempt, binding, message);
   }
 
   private static Thread invokeInThread(

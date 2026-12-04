@@ -193,6 +193,22 @@ class EngineCommandVisibilityTest {
   }
 
   @Test
+  void failureWindowTailOfAHiddenLaunchSaysOnlyThatThereWasOutput() {
+    var tail = new LocalEngineFailureOutput(HIDDEN);
+    tail.output("stderr", "PrivateEngineCanary: first");
+    tail.output("stderr", "PrivateEngineCanary: second");
+    tail.output("stdout", "= PrivateEngineCanary");
+    assertEquals(
+        "Engine ended\nRecent stderr:\n" + HIDDEN_VALUE + "\n\nRecent stdout:\n" + HIDDEN_VALUE + "\n",
+        tail.appendTo("Engine ended"));
+
+    var visible = new LocalEngineFailureOutput(EngineCommandVisibility.VISIBLE);
+    visible.output("stderr", "same line");
+    visible.output("stderr", "same line");
+    assertEquals("\nRecent stderr:\nsame line\nsame line\n", visible.appendTo(""));
+  }
+
+  @Test
   void hiddenFailureLogKeepsOnlyTheDescriptionAndTheExceptionType() {
     List<ILoggingEvent> events =
         failureLog(

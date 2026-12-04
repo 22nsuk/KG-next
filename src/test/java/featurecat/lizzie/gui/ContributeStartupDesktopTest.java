@@ -1261,7 +1261,8 @@ public class ContributeStartupDesktopTest {
     SgfSaveTestSupport.awaitPending();
     assertEquals(0, engine.watchingGameIndex);
     Path dir = work.resolve("ContributeGames").resolve((String) field(engine, "timeStamp"));
-    String rules = featurecat.lizzie.util.Utils.getRuleString(game.getJSONObject("rules"));
+    String rules = featurecat.lizzie.util.Utils.getRuleString(
+        game.getJSONObject("rules"), failure -> { throw new AssertionError(failure); });
     String expectedComment = rules + "\r\n" + Lizzie.resourceBundle.getString("ContributeView.lblKomi") + "0.5";
     assertStartingStonesSgfs(dir, expectedComment);
     SwingUtilities.invokeAndWait(engine::saveAllGames);
