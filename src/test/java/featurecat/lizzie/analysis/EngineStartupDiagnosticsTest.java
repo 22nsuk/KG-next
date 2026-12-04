@@ -28,6 +28,41 @@ class EngineStartupDiagnosticsTest {
     }
   }
 
+  /** Every launch owner asks this rule, so it must see SSH in the command without being told. */
+  @Test
+  void transportRuleFindsRemoteLaunchesInTheCommandItself() {
+    var ssh = EngineStartupDiagnostics.Transport.SSH;
+    var other = EngineStartupDiagnostics.Transport.OTHER;
+    for (String command :
+        List.of(
+            "ssh user@host katago gtp",
+            "plink.exe -batch host katago",
+            "\"C:\\Program Files\\OpenSSH\\ssh.exe\" host katago",
+            "/usr/bin/ssh host katago",
+            "encryption||" + featurecat.lizzie.util.Utils.doEncrypt2("ssh host katago"))) {
+      assertEquals(ssh, EngineStartupDiagnostics.Transport.forLaunch(command, false), command);
+    }
+    // Java SSH leaves no trace in the command, so only its owner can state it.
+    assertEquals(ssh, EngineStartupDiagnostics.Transport.forLaunch("katago gtp", true));
+    assertEquals(other, EngineStartupDiagnostics.Transport.forLaunch("katago gtp -model ssh", false));
+    assertEquals(other, EngineStartupDiagnostics.Transport.forLaunch(null, false));
+    assertEquals(
+        EngineStartupDiagnostics.Transport.CUSTOM_WEBSOCKET,
+        EngineStartupDiagnostics.Transport.forLaunch(
+            featurecat.lizzie.analysis.remote.RemoteComputeConfig.COMMAND_CUSTOM_WS, false));
+    assertEquals(
+        ssh,
+        EngineStartupDiagnostics.Transport.forArgv(
+            List.of("C:\\Program Files\\OpenSSH\\ssh.exe", "host", "katago")));
+    assertEquals(other, EngineStartupDiagnostics.Transport.forArgv(List.of("katago", "gtp")));
+    for (var visibility : EngineCommandVisibility.values()) {
+      assertEquals(visibility, other.sharedVisibility(visibility));
+      for (var remote : List.of(ssh, EngineStartupDiagnostics.Transport.CUSTOM_WEBSOCKET)) {
+        assertEquals(EngineCommandVisibility.HIDDEN, remote.sharedVisibility(visibility));
+      }
+    }
+  }
+
   @Test
   void basicFailureRetainsCredentialArgumentBoundaries() {
     for (String secret : List.of("CANARY space&suffix;end", "CANARY\"quote suffix", "CANARY\\path suffix")) {

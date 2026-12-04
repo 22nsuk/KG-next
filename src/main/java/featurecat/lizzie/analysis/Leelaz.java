@@ -1346,13 +1346,17 @@ public class Leelaz {
     return visibility.isHidden() ? new IOException(visibility.errorMessage(failure)) : failure;
   }
 
+  /** The saved command shows every transport except this engine's own Java SSH session. */
+  private EngineStartupDiagnostics.Transport launchTransport() {
+    return EngineStartupDiagnostics.Transport.forLaunch(engineCommand, useJavaSSH);
+  }
+
   boolean isSshDiagnostic() {
-    return useJavaSSH || isSSH;
+    return launchTransport().isSsh();
   }
 
   private EngineCommandVisibility sharedDiagnosticVisibility() {
-    return EngineStartupDiagnostics.Transport.forLaunch(engineCommand, isSshDiagnostic())
-        .sharedVisibility(engineCommandVisibility);
+    return launchTransport().sharedVisibility(engineCommandVisibility);
   }
 
   EngineCommandVisibility connectedDiagnosticVisibility() {
@@ -1444,7 +1448,7 @@ public class Leelaz {
                   commands,
                   isLocal,
                   engineCommandVisibility,
-                  EngineStartupDiagnostics.Transport.forLaunch(engineCommand, isSshDiagnostic()));
+                  launchTransport());
     }
     rememberKataGoThreadLaunchOverride(commands);
     threadPolicyAtStart = EngineThreadPolicy.findSavedEntry(savedEntryId);

@@ -2,6 +2,7 @@ package featurecat.lizzie.analysis;
 
 import featurecat.lizzie.analysis.remote.RemoteComputeConfig;
 import featurecat.lizzie.logging.EngineObservation;
+import featurecat.lizzie.util.EngineThreadPolicy;
 import featurecat.lizzie.util.KataGoRuntimeHelper.NvidiaRuntimeStatus;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -24,15 +25,33 @@ import org.json.JSONObject;
 
 /** Captures one user-facing startup failure without taking ownership of the engine process. */
 public final class EngineStartupDiagnostics implements AutoCloseable {
-  enum Transport {
+  /**
+   * The one rule for which launches keep remote text out of shared diagnostics. Launch owners
+   * pass the command and only what the command cannot show, so a new launch path cannot forget
+   * the external SSH or WebSocket case.
+   */
+  public enum Transport {
     OTHER, SSH, CUSTOM_WEBSOCKET;
 
-    static Transport forLaunch(String command, boolean ssh) {
-      if (ssh) return SSH;
+    /**
+     * @param command the decoded saved command
+     * @param ownerSsh SSH the command does not show, such as the owner's Java SSH session
+     */
+    public static Transport forLaunch(String command, boolean ownerSsh) {
+      if (ownerSsh || EngineThreadPolicy.isExternalSshCommand(command)) return SSH;
       return RemoteComputeConfig.isCustomWebSocketEngineCommand(command) ? CUSTOM_WEBSOCKET : OTHER;
     }
 
-    EngineCommandVisibility sharedVisibility(EngineCommandVisibility launchVisibility) {
+    /** For a prepared argv, whose executable path may contain spaces the display command lost. */
+    public static Transport forArgv(List<String> argv) {
+      return EngineThreadPolicy.isExternalSshCommand(argv) ? SSH : OTHER;
+    }
+
+    public boolean isSsh() {
+      return this == SSH;
+    }
+
+    public EngineCommandVisibility sharedVisibility(EngineCommandVisibility launchVisibility) {
       // A custom WebSocket can carry current rules read from a different, protected engine.
       return this == OTHER ? launchVisibility : EngineCommandVisibility.HIDDEN;
     }
