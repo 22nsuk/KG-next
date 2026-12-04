@@ -629,8 +629,16 @@ public final class LoggingRuntime {
       root.setLevel(Level.WARN);
       root.setAdditive(true);
       // SSHD formats session identities and remote messages even at WARN. The SSH adapter
-      // reports shareable outcomes through lizzie.remote; keep library events off the root appender.
-      context.getLogger("org.apache.sshd").setAdditive(false);
+      // reports shareable outcomes through lizzie.remote; library warnings and errors reach the
+      // shared log only as their level, logger and exception class names.
+      Logger sshd = context.getLogger(SshLibraryEventAppender.LIBRARY_LOGGER);
+      sshd.setAdditive(false);
+      SshLibraryEventAppender sshdEvents =
+          new SshLibraryEventAppender(context.getLogger(LogCategories.REMOTE));
+      sshdEvents.setContext(context);
+      sshdEvents.setName("SSH-LIBRARY");
+      sshdEvents.start();
+      sshd.addAppender(sshdEvents);
       configureProjectLoggers();
       CorrelationContext.installAppSession(applicationLogSessionId);
       Files.createDirectories(logsDirectory.resolve("archive"));
