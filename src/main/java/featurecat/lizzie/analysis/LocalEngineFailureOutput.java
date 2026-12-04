@@ -4,7 +4,10 @@ import featurecat.lizzie.logging.ObservationText;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 
-/** Bounded, connection-owned SSH output for the local failure window, never a shared snapshot. */
+/**
+ * Bounded output of one engine connection for the local failure window, never a shared snapshot.
+ * Lines are kept as the launch's own visibility allows, whatever the connection later protects.
+ */
 final class LocalEngineFailureOutput {
   private final EngineCommandVisibility visibility;
   private final Tail stdout = new Tail();
@@ -33,6 +36,8 @@ final class LocalEngineFailureOutput {
 
     private void add(String line) {
       if (line == null || line.isEmpty()) return;
+      // A hidden launch shows that there was output, not how many lines of it.
+      if (line.equals(EngineCommandVisibility.HIDDEN_VALUE) && line.equals(lines.peekLast())) return;
       String bounded = ObservationText.boundedUtf8(line, LIMITS.tailBytes() - 1, 1);
       int size = bounded.getBytes(StandardCharsets.UTF_8).length + 1;
       while (!lines.isEmpty()

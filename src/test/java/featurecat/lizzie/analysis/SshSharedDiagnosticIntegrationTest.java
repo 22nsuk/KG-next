@@ -373,6 +373,8 @@ class SshSharedDiagnosticIntegrationTest {
     String local = dialogText(dialog);
     assertTrue(local.contains(STDERR + " before EOF"));
     assertTrue(local.contains(STDERR + " after EOF"));
+    assertEquals(1, local.split("Recent stderr:", -1).length - 1, local);
+    assertFalse(local.contains(EngineCommandVisibility.HIDDEN_VALUE), local);
     assertNull(attempt.snapshot());
     EngineStartupDiagnostic shared = displayedDiagnostic(dialog);
     assertNoFragment(shared.shareText(), PRIVATE_TEXT);

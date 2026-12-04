@@ -4894,10 +4894,10 @@ public class Leelaz {
     EngineStartupDiagnostics.Attempt attempt = startupDiagnosticAttempt;
     if (attempt != null) {
       binding.startupDiagnostic = attempt;
-      if (attempt.isSsh()) {
-        binding.localFailureOutput = new LocalEngineFailureOutput(engineCommandVisibility);
-        if (binding.process == null) attempt.attachRemoteStreams(binding.incarnation);
-        else attempt.attach(binding.process, binding.incarnation);
+      // The failure window reads this tail; what is shared keeps the binding's own visibility.
+      binding.localFailureOutput = new LocalEngineFailureOutput(engineCommandVisibility);
+      if (attempt.isSsh() && binding.process == null) {
+        attempt.attachRemoteStreams(binding.incarnation);
       } else {
         attempt.attach(binding.process, binding.incarnation);
       }
@@ -5480,6 +5480,11 @@ public class Leelaz {
       // An owner that cannot say whether its launch may be shared gets the protected default.
       this.diagnosticVisibility =
           Objects.requireNonNullElse(diagnosticVisibility, EngineCommandVisibility.HIDDEN);
+    }
+
+    /** An SSH connection can still deliver stderr after its stdout has closed. */
+    private boolean drainsOutputAfterStdoutEnds() {
+      return startupDiagnostic != null && startupDiagnostic.isSsh();
     }
 
     private void closeAnalysisModelLookup() {
@@ -9500,7 +9505,7 @@ public class Leelaz {
           if (TrialDiag.ENABLED && !sharedLine.isEmpty()) {
             System.out.println("[katago-stderr] " + sharedLine);
           }
-          rememberRecentLine(recentStderrLines, sharedLine);
+          rememberSharedLine(recentStderrLines, sharedLine);
           try {
             parseLineForError(line, binding);
           } catch (Exception e) {
@@ -10409,7 +10414,7 @@ public class Leelaz {
           return;
         }
         lineInProgress = true;
-        rememberRecentLine(recentStdoutLines, binding.diagnosticVisibility.engineOutput(line));
+        rememberSharedLine(recentStdoutLines, binding.diagnosticVisibility.engineOutput(line));
         if (dispatchMoveFocusLine(binding, line)) {
           lineInProgress = false;
           endReaderLine(binding);
@@ -10529,7 +10534,7 @@ public class Leelaz {
         return;
       }
       // Admit the connection's stderr tail before retiring it from the parser.
-      if (!binding.normalExitRequested && binding.localFailureOutput != null)
+      if (!binding.normalExitRequested && binding.drainsOutputAfterStdoutEnds())
         binding.startupDiagnostic.beginOutputDrain();
       retireAnalysisOutputBindingLocked(binding);
       binding.terminalFailure = failure;
@@ -10581,27 +10586,32 @@ public class Leelaz {
         }
       }
     } finally {
-      if (binding.localFailureOutput != null && binding.startupDiagnostic.collectingOutput()) {
+      // A restart during the drain replaces the engine's id; this close belongs to the old one.
+      String engineId = loggingEngineId;
+      if (binding.drainsOutputAfterStdoutEnds() && binding.startupDiagnostic.collectingOutput()) {
         // Either reader can release the last parser line. Keep both free to drain SSH output.
-        Thread cleanup = new Thread(() -> closeTerminatedReader(binding, terminalUiFence),
+        Thread cleanup = new Thread(
+            () -> closeTerminatedReader(binding, terminalUiFence, engineId),
             "lizzie-ssh-reader-cleanup");
         cleanup.setDaemon(true);
         cleanup.start();
       } else {
-        closeTerminatedReader(binding, terminalUiFence);
+        closeTerminatedReader(binding, terminalUiFence, engineId);
       }
     }
   }
 
   private void closeTerminatedReader(
-      ReaderStreamBinding binding, EngineManager.EngineRuntimeUiFence terminalUiFence) {
+      ReaderStreamBinding binding,
+      EngineManager.EngineRuntimeUiFence terminalUiFence,
+      String engineId) {
     String deferredNonModalDiagnostic = null;
     try {
       try {
         shutdownReaderTransport(binding);
       } catch (RuntimeException shutdownFailure) {
         EngineObservation.recordTransportFailure(
-            loggingEngineId, "stdout", "shutdown-error", shutdownFailure);
+            engineId, "stdout", "shutdown-error", shutdownFailure);
       }
       markReaderBindingTerminatedIfCurrent(binding);
       deferredNonModalDiagnostic = finishTerminatedReaderIncarnation(binding);
@@ -10696,7 +10706,7 @@ public class Leelaz {
     ReaderExecutorSnapshot executors = requestReaderShutdown(binding);
     try {
       if (executors.ownsTransportClose) {
-        if (binding.localFailureOutput != null && binding.startupDiagnostic != null) {
+        if (binding.drainsOutputAfterStdoutEnds()) {
           try {
             binding.startupDiagnostic.awaitOutputCompletion();
           } catch (InterruptedException interrupted) {
@@ -20262,7 +20272,20 @@ public class Leelaz {
   }
 
 
+  /**
+   * A note this application wrote about the engine. It is shared as written and also joins the
+   * current connection's own tail, which is what the failure window shows.
+   */
   private void rememberRecentLine(ArrayDeque<String> lines, String line) {
+    rememberSharedLine(lines, line);
+    ReaderStreamBinding binding = readerStreamBinding;
+    if (binding != null && binding.localFailureOutput != null) {
+      binding.localFailureOutput.output(lines == recentStdoutLines ? "stdout" : "stderr", line);
+    }
+  }
+
+  /** A line in the form the shared records may carry; engine output reaches the tail unreduced. */
+  private void rememberSharedLine(ArrayDeque<String> lines, String line) {
     if (lines == null || line == null) {
       return;
     }
@@ -20290,6 +20313,8 @@ public class Leelaz {
             : binding.startupDiagnostic.snapshot();
     if (diagnostic != null) return builder.append('\n').append(diagnostic.shareText()).toString();
     appendExitCode(builder);
+    // Reduced lines say nothing here: the failure window appends the connection's own tail.
+    if (windowOutput(startupDiagnosticAttempt, binding) != null) return builder.toString();
     appendRecentLines(builder, "Recent stderr", recentStderrLines);
     appendRecentLines(builder, "Recent stdout", recentStdoutLines);
     return builder.toString();
@@ -24657,11 +24682,21 @@ public class Leelaz {
 
   private Supplier<String> localStartupFailureText(
       EngineStartupDiagnostics.Attempt attempt, Object incarnation, String message) {
-    if (incarnation instanceof ReaderStreamBinding binding
-        && binding.startupDiagnostic == attempt && binding.localFailureOutput != null) {
-      return () -> binding.localFailureOutput.appendTo(message);
-    }
-    return null;
+    LocalEngineFailureOutput output = windowOutput(attempt, incarnation);
+    return output == null ? null : () -> output.appendTo(message);
+  }
+
+  /**
+   * The tail the failure window shows for the connection {@code attempt} launched. Only a
+   * connection whose shared lines are reduced needs it; any other already shows them in full.
+   */
+  private static LocalEngineFailureOutput windowOutput(
+      EngineStartupDiagnostics.Attempt attempt, Object incarnation) {
+    return attempt != null
+            && incarnation instanceof ReaderStreamBinding binding
+            && binding.startupDiagnostic == attempt
+            && binding.diagnosticVisibility.isHidden()
+        ? binding.localFailureOutput : null;
   }
 
   private boolean shouldOpenInteractiveDiagnostic() {

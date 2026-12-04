@@ -43,7 +43,6 @@ import javax.swing.text.BadLocationException;
 import javax.swing.text.Document;
 import javax.swing.text.SimpleAttributeSet;
 import javax.swing.text.StyleConstants;
-import org.json.JSONObject;
 
 public class ContributeView extends JFrame {
   private JTextField txtGameIndex;
@@ -733,17 +732,6 @@ public class ContributeView extends JFrame {
 
   public void setTip(String text) {
     lblTip.setText(text);
-  }
-
-  public void setRules(JSONObject jsonRules) {
-    //	  txtRules.setText(
-    //	    		"胜负判断:数子\r\n"
-    //	            + "打劫:严格禁全同\r\n"
-    //	            + "允许棋块自杀:是\r\n"
-    //	            + "还棋头:否\r\n"
-    //	            + "让子贴还(让N子): 贴还N目\r\n"
-    //	            + "收后贴还0.5目: 否");
-    setRulesText(Utils.getRuleString(jsonRules));
   }
 
   public void setRulesText(String rules) {

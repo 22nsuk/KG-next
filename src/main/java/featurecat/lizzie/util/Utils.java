@@ -418,10 +418,6 @@ public class Utils {
     extraStones.add(stone);
   }
 
-  public static String getRuleString(JSONObject jsonRules) {
-    return getRuleString(jsonRules, Exception::printStackTrace);
-  }
-
   public static String getRuleString(JSONObject jsonRules, Consumer<JSONException> onFailure) {
     String rules = "";
     try {
