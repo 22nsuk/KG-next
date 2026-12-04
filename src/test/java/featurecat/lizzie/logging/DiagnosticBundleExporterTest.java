@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import featurecat.lizzie.analysis.EngineCommandVisibility;
 import featurecat.lizzie.analysis.EngineStartupDiagnostics;
 import featurecat.lizzie.analysis.ReadBoardLoggingControl;
 import featurecat.lizzie.analysis.ReadBoardLoggingProtocol;
@@ -88,7 +89,8 @@ class DiagnosticBundleExporterTest {
     runtime.applySettings(LoggingSettings.defaults().withDiagnosticsEnabled(true));
     try (var service = new EngineStartupDiagnostics(
         EngineStartupDiagnostics.Policy.production(), EngineObservation::recordStartupDiagnostic)) {
-      var attempt = service.begin("contribution", "CONTRIBUTE", List.of("katago"), true);
+      var attempt = service.begin("contribution", "CONTRIBUTE", List.of("katago"), true,
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       var diagnostic = attempt.fail("startup-output", "Compile with -DBUILD_DISTRIBUTED");
       assertTrue(runtime.awaitWritten(LogStream.APP, 10, TimeUnit.SECONDS));
       var request = new DiagnosticBundleRequest(runtime, Set.of(), false, false,
@@ -652,7 +654,8 @@ class DiagnosticBundleExporterTest {
     try (var service = new EngineStartupDiagnostics(EngineStartupDiagnostics.Policy.production(), null)) {
       var parts = featurecat.lizzie.util.Utils.splitCommand(command);
       var builder = new ProcessBuilder(parts);
-      var attempt = service.begin("contribution", "CONTRIBUTE", parts, true);
+      var attempt = service.begin("contribution", "CONTRIBUTE", parts, true,
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       attempt.capture(builder);
       var diagnostic = attempt.fail("process-create", "fixture failure");
       assertFalse(diagnostic.shareText().contains("suffix;end"));
@@ -3169,7 +3172,8 @@ class DiagnosticBundleExporterTest {
               CANARY_TOKEN,
               "--secret=" + CANARY_PASSWORD,
               "C:\\Users\\alice\\model.bin");
-      var attempt1 = service.begin("eng-first-test", "MAIN_BOARD", builder.command(), true);
+      var attempt1 = service.begin("eng-first-test", "MAIN_BOARD", builder.command(), true,
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       attempt1.capture(builder);
       attempt1.output("stderr", "Could not load library cudnn64_9.dll. Error code 126");
       var diag1 = attempt1.fail("process-create", "login failed password=" + CANARY_PASSWORD);
@@ -3188,7 +3192,8 @@ class DiagnosticBundleExporterTest {
               diag1);
       assertEquals(attempt1.id(), capturedRequest.startupFailure().attemptId());
 
-      var attempt2 = service.begin("eng-second-test", "MAIN_BOARD", List.of("leelaz.exe"), true);
+      var attempt2 = service.begin("eng-second-test", "MAIN_BOARD", List.of("leelaz.exe"), true,
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       attempt2.fail("runtime-preflight", "missing runtime");
 
       Path exportedZip =

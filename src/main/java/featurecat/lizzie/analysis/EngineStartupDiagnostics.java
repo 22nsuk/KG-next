@@ -10,6 +10,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -121,35 +122,23 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
     tails.setRemoveOnCancelPolicy(true);
   }
 
-  public Attempt begin(String engineId, String purpose, List<String> command, boolean local) {
-    return begin(engineId, purpose, command, local, EngineCommandVisibility.VISIBLE);
-  }
-
-  /** The owner that decoded the command states whether its launch may appear in the record. */
-  public Attempt begin(
-      String engineId,
-      String purpose,
-      List<String> command,
-      boolean local,
-      EngineCommandVisibility visibility) {
-    return begin(engineId, purpose, command, local, visibility, false);
-  }
-
-  /** SSH provenance belongs to the launch owner, independently of local process ownership. */
+  /**
+   * The owner that decoded the command states whether its launch may appear in the record, and
+   * its transport, independently of local process ownership. Neither has a default, because a
+   * launch path that left one out would publish the command and its output. An argv that runs ssh
+   * or plink is recorded as SSH whatever the owner stated.
+   */
   public Attempt begin(
       String engineId,
       String purpose,
       List<String> command,
       boolean local,
       EngineCommandVisibility visibility,
-      boolean ssh) {
-    return begin(engineId, purpose, command, local, visibility, ssh ? Transport.SSH : Transport.OTHER);
-  }
-
-  Attempt begin(
-      String engineId, String purpose, List<String> command, boolean local,
-      EngineCommandVisibility visibility, Transport transport) {
-    return new Attempt(engineId, purpose, command, local, visibility, transport);
+      Transport transport) {
+    Objects.requireNonNull(visibility, "visibility");
+    Objects.requireNonNull(transport, "transport");
+    Transport recorded = Transport.forArgv(command).isSsh() ? Transport.SSH : transport;
+    return new Attempt(engineId, purpose, command, local, visibility, recorded);
   }
 
   public final class Attempt {

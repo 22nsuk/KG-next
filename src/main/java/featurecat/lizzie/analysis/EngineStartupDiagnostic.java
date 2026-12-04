@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.UUID;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -19,28 +20,30 @@ public final class EngineStartupDiagnostic {
   private final boolean ssh;
   private static final int DEFAULT_MAX_BYTES = 256 * 1024;
 
-  public static EngineStartupDiagnostic basic(
-      List<String> commands, String command, String detail) {
-    return basic(commands, command, detail, EngineCommandVisibility.VISIBLE);
-  }
-
   /**
-   * A hidden command keeps only a marker. {@code detail} is the failure text its owner composed,
+   * A record without an attempt, composed from what the owner that decoded the command states. A
+   * hidden command keeps only a marker. {@code detail} is the failure text its owner composed,
    * which for a hidden command carries exception and engine text only through {@link
-   * EngineCommandVisibility}; every other field is the application's own vocabulary.
+   * EngineCommandVisibility}; every other field is the application's own vocabulary. An SSH
+   * launch, whether its owner states it or the command shows it, keeps neither.
+   *
+   * @param ownerSsh SSH the command does not show, such as the owner's Java SSH session
    */
-  public static EngineStartupDiagnostic basic(
-      List<String> commands, String command, String detail, EngineCommandVisibility visibility) {
-    return basic(commands, command, detail, visibility, false);
-  }
-
-  /** Only the owner can distinguish an SSH launch from another remote transport. */
   public static EngineStartupDiagnostic basic(
       List<String> commands,
       String command,
       String detail,
       EngineCommandVisibility visibility,
-      boolean ssh) {
+      boolean ownerSsh) {
+    Objects.requireNonNull(visibility, "visibility");
+    String launchCommand = command != null && !command.isBlank() ? command
+        : commands == null || commands.isEmpty() ? "" : commands.get(0);
+    // The argv keeps an executable path with spaces whole; the display command may have lost it.
+    EngineStartupDiagnostics.Transport transport =
+        EngineStartupDiagnostics.Transport.forLaunch(
+            launchCommand,
+            ownerSsh || EngineStartupDiagnostics.Transport.forArgv(commands).isSsh());
+    boolean ssh = transport.isSsh();
     String resolvedCommand = "";
     // Even temporary basic snapshots must not retain remote arguments or exception text.
     if (!ssh) {
@@ -52,10 +55,7 @@ public final class EngineStartupDiagnostic {
         resolvedCommand = renderCommand(commands);
       }
     }
-    String launchCommand = command != null && !command.isBlank() ? command
-        : commands == null || commands.isEmpty() ? "" : commands.get(0);
-    boolean protectedTransport = EngineStartupDiagnostics.Transport.forLaunch(launchCommand, ssh)
-        != EngineStartupDiagnostics.Transport.OTHER;
+    boolean protectedTransport = transport != EngineStartupDiagnostics.Transport.OTHER;
     String resolvedDetail = protectedTransport || detail == null ? "" : detail;
     boolean windows =
         System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");

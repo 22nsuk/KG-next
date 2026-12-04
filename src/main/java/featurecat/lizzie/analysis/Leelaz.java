@@ -4802,7 +4802,8 @@ public class Leelaz {
                 isDeferredEngineGameRecoveryStartup(),
                 analysisOutputRecoveryTokenContext.get(),
                 processWorkingDirectory,
-                snapshotFileAccessKind);
+                snapshotFileAccessKind,
+                sharedDiagnosticVisibility());
         nextBinding.rawOutput = stdin;
         attachStartupDiagnostic(nextBinding);
         nextBinding.suppressGlobalEnginePresentation =
@@ -4849,7 +4850,8 @@ public class Leelaz {
                 isDeferredEngineGameRecoveryStartup(),
                 analysisOutputRecoveryTokenContext.get(),
                 processWorkingDirectory,
-                snapshotFileAccessKind);
+                snapshotFileAccessKind,
+                sharedDiagnosticVisibility());
         nextBinding.rawOutput = stdin;
         attachStartupDiagnostic(nextBinding);
         nextBinding.suppressGlobalEnginePresentation =
@@ -4893,7 +4895,6 @@ public class Leelaz {
   }
 
   private void attachStartupDiagnostic(ReaderStreamBinding binding) {
-    binding.diagnosticVisibility = sharedDiagnosticVisibility();
     EngineStartupDiagnostics.Attempt attempt = startupDiagnosticAttempt;
     if (attempt != null) {
       binding.startupDiagnostic = attempt;
@@ -5004,8 +5005,8 @@ public class Leelaz {
                 null,
                 useRemoteCompute || useJavaSSH || isSSH
                     ? SnapshotFileAccessKind.UNSUPPORTED
-                    : SnapshotFileAccessKind.DIRECT_LOCAL);
-        nextBinding.diagnosticVisibility = sharedDiagnosticVisibility();
+                    : SnapshotFileAccessKind.DIRECT_LOCAL,
+                sharedDiagnosticVisibility());
         nextBinding.suppressGlobalEnginePresentation =
             nextBinding.suppressGlobalEnginePresentation
                 || suppressGlobalEnginePresentationUntilOwned;
@@ -5364,7 +5365,11 @@ public class Leelaz {
     private final long startupStartedNanos = System.nanoTime();
     private volatile EngineStartupProgress startupProgress;
     private EngineStartupDiagnostics.Attempt startupDiagnostic;
-    private volatile EngineCommandVisibility diagnosticVisibility = EngineCommandVisibility.VISIBLE;
+    /**
+     * Set at construction, before any output can arrive, from the launch owner's choice. Protected
+     * rules may later raise it to HIDDEN; nothing lowers it.
+     */
+    private volatile EngineCommandVisibility diagnosticVisibility;
     private LocalEngineFailureOutput localFailureOutput;
     private final Path processWorkingDirectory;
     private final SnapshotFileAccessKind snapshotFileAccessKind;
@@ -5441,7 +5446,8 @@ public class Leelaz {
           false,
           null,
           null,
-          SnapshotFileAccessKind.DIRECT_LOCAL);
+          SnapshotFileAccessKind.DIRECT_LOCAL,
+          null);
     }
 
     private ReaderStreamBinding(
@@ -5456,7 +5462,8 @@ public class Leelaz {
         boolean deferredEngineGameRecoveryPresentationSuppressed,
         Object analysisOutputRecoveryToken,
         Path processWorkingDirectory,
-        SnapshotFileAccessKind snapshotFileAccessKind) {
+        SnapshotFileAccessKind snapshotFileAccessKind,
+        EngineCommandVisibility diagnosticVisibility) {
       this.stdout = stdout;
       this.stderr = stderr;
       this.rawOutput = output;
@@ -5474,6 +5481,9 @@ public class Leelaz {
               ? null
               : processWorkingDirectory.toAbsolutePath().normalize();
       this.snapshotFileAccessKind = Objects.requireNonNull(snapshotFileAccessKind);
+      // An owner that cannot say whether its launch may be shared gets the protected default.
+      this.diagnosticVisibility =
+          Objects.requireNonNullElse(diagnosticVisibility, EngineCommandVisibility.HIDDEN);
     }
 
     private void closeAnalysisModelLookup() {

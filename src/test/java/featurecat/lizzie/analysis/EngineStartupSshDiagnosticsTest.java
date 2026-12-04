@@ -345,7 +345,8 @@ class EngineStartupSshDiagnosticsTest {
         new EngineStartupDiagnostics(EngineStartupDiagnostics.Policy.production(), null)) {
       var command = List.of("plink", COMMAND_SECRET);
       for (var visibility : EngineCommandVisibility.values()) {
-        var attempt = service.begin("eng-plink", "ANALYSIS", command, true, visibility, true);
+        var attempt = service.begin("eng-plink", "ANALYSIS", command, true, visibility,
+            EngineStartupDiagnostics.Transport.SSH);
         attempt.capture(new ProcessBuilder(command).directory(new java.io.File(COMMAND_SECRET)));
         attempt.output("stderr", OUTPUT_SECRET);
         var failure = attempt.fail("process-create", new IllegalStateException(ERROR_SECRET));
@@ -380,7 +381,8 @@ class EngineStartupSshDiagnosticsTest {
         new EngineStartupDiagnostics(EngineStartupDiagnostics.Policy.production(), null)) {
       var attempt = sshAttempt(service, "eng-existing", "ANALYSIS");
       attempt.attachRemoteStreams(7);
-      var basic = EngineStartupDiagnostic.basic(COMMAND, COMMAND_SECRET, ERROR_SECRET);
+      var basic = EngineStartupDiagnostic.basic(COMMAND, COMMAND_SECRET, ERROR_SECRET,
+          EngineCommandVisibility.VISIBLE, false);
       var first = attempt.snapshotOrFallback(basic);
       var second = attempt.snapshotOrFallback(basic);
       for (var snapshot : List.of(first, second)) {
@@ -399,7 +401,8 @@ class EngineStartupSshDiagnosticsTest {
 
   @Test
   void sharedSshSnapshotRejectsFutureLocalDetailFields() {
-    var local = EngineStartupDiagnostic.basic(COMMAND, COMMAND_SECRET, ERROR_SECRET).toJson();
+    var local = EngineStartupDiagnostic.basic(COMMAND, COMMAND_SECRET, ERROR_SECRET,
+        EngineCommandVisibility.VISIBLE, false).toJson();
     local.put("futureDebugDetail", OUTPUT_SECRET);
     local.put("phase", ERROR_SECRET);
     local.put("stdout", OUTPUT_SECRET);
@@ -426,9 +429,11 @@ class EngineStartupSshDiagnosticsTest {
     try (var service =
         new EngineStartupDiagnostics(EngineStartupDiagnostics.Policy.production(), null)) {
       for (boolean local : List.of(true, false)) {
-        // Neither executable spelling nor local=false is sufficient SSH provenance.
-        var command = List.of("ssh", "public-positional-value");
-        var attempt = service.begin("eng-public", "ANALYSIS", command, local);
+        // local=false alone is not SSH provenance; an ssh or plink argv is (see
+        // EngineStartupDiagnosticsTest.sshArgvStaysPrivateWithoutTheOwnersWord).
+        var command = List.of("remote-engine", "public-positional-value");
+        var attempt = service.begin("eng-public", "ANALYSIS", command, local,
+            EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
         attempt.capture(new ProcessBuilder(command));
         attempt.output("stderr", "public engine detail");
         var failure = attempt.fail("process-create", "public failure");
@@ -436,14 +441,16 @@ class EngineStartupSshDiagnosticsTest {
         assertEquals("public engine detail", failure.toJson().getString("stderr"));
         assertEquals("public failure", failure.toJson().getString("originalError"));
         assertTrue(failure.shareText().contains("public-positional-value"));
-        assertEquals("ssh", failure.toJson().getJSONObject("launch").getString("executable"));
+        assertEquals(
+            "remote-engine", failure.toJson().getJSONObject("launch").getString("executable"));
       }
     }
   }
 
   private static EngineStartupDiagnostics.Attempt sshAttempt(
       EngineStartupDiagnostics service, String engineId, String purpose) {
-    return service.begin(engineId, purpose, COMMAND, false, EngineCommandVisibility.VISIBLE, true);
+    return service.begin(engineId, purpose, COMMAND, false, EngineCommandVisibility.VISIBLE,
+        EngineStartupDiagnostics.Transport.SSH);
   }
 
   private static String reason(EngineStartupDiagnostic diagnostic) {

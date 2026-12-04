@@ -722,7 +722,8 @@ class EngineFailedMessageLayoutTest {
           try (EngineStartupDiagnostics diagnostics =
               new EngineStartupDiagnostics(EngineStartupDiagnostics.Policy.production(), null)) {
             EngineStartupDiagnostics.Attempt attempt1 =
-                diagnostics.begin("engine-test-1", "play", List.of("katago.exe", "gtp"), true);
+                diagnostics.begin("engine-test-1", "play", List.of("katago.exe", "gtp"), true,
+                    EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
             attempt1.fail("startup", "process failed to start");
 
             EngineFailedMessage dialog =
@@ -754,7 +755,8 @@ class EngineFailedMessageLayoutTest {
 
               // Attempt 2 fails independently
               EngineStartupDiagnostics.Attempt attempt2 =
-                  diagnostics.begin("engine-test-2", "play", List.of("leelaz.exe"), true);
+                  diagnostics.begin("engine-test-2", "play", List.of("leelaz.exe"), true,
+                      EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
               attempt2.fail("startup", "different failure");
 
               // Dialog remains isolated to attempt 1
@@ -776,7 +778,8 @@ class EngineFailedMessageLayoutTest {
     try (EngineStartupDiagnostics diagnostics =
         new EngineStartupDiagnostics(EngineStartupDiagnostics.Policy.production(), null)) {
       EngineStartupDiagnostics.Attempt attempt =
-          diagnostics.begin("toggle-engine", "play", List.of("engine.exe"), true);
+          diagnostics.begin("toggle-engine", "play", List.of("engine.exe"), true,
+              EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       attempt.fail("startup", "test toggle");
 
       EngineFailedMessage dialog =
@@ -817,7 +820,8 @@ class EngineFailedMessageLayoutTest {
     try (EngineStartupDiagnostics diagnostics =
         new EngineStartupDiagnostics(EngineStartupDiagnostics.Policy.production(), null)) {
       EngineStartupDiagnostics.Attempt attempt =
-          diagnostics.begin("eng-1-a893feda428170a", "MAIN_BOARD", List.of("engine.exe"), true);
+          diagnostics.begin("eng-1-a893feda428170a", "MAIN_BOARD", List.of("engine.exe"), true,
+              EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       attempt.fail("runtime-preflight", "Runtime unavailable");
 
       AtomicReference<Throwable> failure = new AtomicReference<>();
@@ -904,7 +908,7 @@ class EngineFailedMessageLayoutTest {
         EngineStartupDiagnostic.basic(
             List.of("controlled-engine.exe", "--password", secretPassword, "--mode", "gtp"),
             command,
-            detail);
+            detail, EngineCommandVisibility.VISIBLE, false);
     assertNotNull(diagnostic);
     assertNotNull(diagnostic.attemptId());
     assertTrue(diagnostic.attemptId().startsWith("failure-"));
@@ -960,14 +964,16 @@ class EngineFailedMessageLayoutTest {
     try (EngineStartupDiagnostics diagnostics =
         new EngineStartupDiagnostics(EngineStartupDiagnostics.Policy.production(), null)) {
       EngineStartupDiagnostics.Attempt attempt =
-          diagnostics.begin("eng-hidden", "MAIN_BOARD", argv, true, hidden);
+          diagnostics.begin("eng-hidden", "MAIN_BOARD", argv, true, hidden,
+              EngineStartupDiagnostics.Transport.OTHER);
       attempt.capture(
           new ProcessBuilder(argv)
               .directory(new java.io.File(HiddenCommandFixture.WORKING_DIRECTORY)));
       attempt.output("stderr", HiddenCommandFixture.DLL_FAILURE_LINE);
       attempt.fail("process-create", launchFailure);
       EngineStartupDiagnostic bound = attempt.snapshot();
-      EngineStartupDiagnostic basic = EngineStartupDiagnostic.basic(argv, command, failure, hidden);
+      EngineStartupDiagnostic basic = EngineStartupDiagnostic.basic(argv, command, failure, hidden,
+          false);
 
       String boundSummary = EngineFailedMessage.formatSummaryText(bound);
       assertTrue(boundSummary.contains("cudnn64_9.dll"), boundSummary);
@@ -1011,7 +1017,8 @@ class EngineFailedMessageLayoutTest {
     try (EngineStartupDiagnostics diagnostics =
         new EngineStartupDiagnostics(EngineStartupDiagnostics.Policy.production(), null)) {
       EngineStartupDiagnostics.Attempt attempt =
-          diagnostics.begin("eng-hidden", "MAIN_BOARD", argv, true, EngineCommandVisibility.HIDDEN);
+          diagnostics.begin("eng-hidden", "MAIN_BOARD", argv, true, EngineCommandVisibility.HIDDEN,
+              EngineStartupDiagnostics.Transport.OTHER);
       attempt.output("stderr", HiddenCommandFixture.DLL_FAILURE_LINE);
       for (String line : HiddenCommandFixture.UNCONFIRMED_LIBRARY_LINES)
         attempt.output("stderr", line);
