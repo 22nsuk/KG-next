@@ -1,22 +1,22 @@
 name: Save this job's Maven repository
 description: >-
-  List the artifacts this job downloaded into ~/.m2/repository after maven-cache-restore, and
-  save the repository under the job's key unless that exact key was restored. A download after
-  an exact hit means the key misses something the job resolves, and is reported as a warning.
+  List the artifacts this job added to ~/.m2/repository after maven-cache-restore, and save the
+  repository under the job's key unless that exact key was restored. A download after an exact
+  hit means the key misses something the job resolves, and is reported as a warning.
 runs:
   using: composite
   steps:
     - name: Report downloaded artifacts
       shell: bash
       run: |
-        if [ -z "${MAVEN_CACHE_MARKER:-}" ]; then
+        if [ -z "${MAVEN_CACHE_RESTORED:-}" ] || [ ! -f "$MAVEN_CACHE_RESTORED" ]; then
           echo "::error::maven-cache-save needs maven-cache-restore earlier in the job"
           exit 1
         fi
-        repository=~/.m2/repository
         list="$RUNNER_TEMP/maven-downloads.txt"
-        find "$repository" -type f \( -name '*.jar' -o -name '*.pom' \) -newer "$MAVEN_CACHE_MARKER" \
-          | sed "s|^$repository/||" | sort > "$list"
+        cd ~/.m2/repository
+        find . -type f \( -name '*.jar' -o -name '*.pom' \) | LC_ALL=C sort \
+          | LC_ALL=C comm -13 "$MAVEN_CACHE_RESTORED" - > "$list"
         count=$(wc -l < "$list" | tr -d ' ')
         echo "Maven artifacts downloaded in this job: $count"
         head -n 100 "$list"
@@ -24,10 +24,10 @@ runs:
           echo "::warning title=Maven cache misses artifacts::$MAVEN_CACHE_KEY was restored exactly, but this job still downloaded $count artifacts. Change the key or pin the plugin versions so the cache covers them."
         fi
         # A failed transfer leaves *.lastUpdated files that stop Maven retrying; never cache them.
-        find "$repository" -name '*.lastUpdated' -type f -delete
+        find . -name '*.lastUpdated' -type f -delete
     - name: Save the job's cache
       if: env.MAVEN_CACHE_HIT != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ~/.m2/repository
+        path: ${{ env.MAVEN_CACHE_PATH }}
         key: ${{ env.MAVEN_CACHE_KEY }}
