@@ -54,6 +54,45 @@ class LoggingRuntimeTest {
     assertFalse(Files.exists(tempDir.resolve("logs/engine-trace.log")));
   }
 
+  /** SSHD warnings and errors survive as library vocabulary; their text reaches no shared log. */
+  @Test
+  void sshLibraryEventsKeepOnlyTheirLevelSourceAndErrorType() throws Exception {
+    LoggingRuntime runtime = start();
+    String user = "PrivateSshUser5K";
+    String address = "10.9.8.7:2222";
+    String remote = "RemoteDisconnectText3M";
+    var session = LoggerFactory.getLogger("org.apache.sshd.client.session.ClientSessionImpl");
+    session.info("ClientSessionImpl[{}@/{}] authenticated", user, address);
+    session.warn(
+        "exceptionCaught(ClientSessionImpl[{}@/{}]) {}",
+        user,
+        address,
+        remote,
+        new org.apache.sshd.common.SshException("Disconnected: " + remote));
+    LoggerFactory.getLogger("org.apache.sshd.common.io.nio2.Nio2Session")
+        .error("Session {}@{} failed: {}", user, address, remote);
+    // Not a library class name, so it is not repeated either.
+    LoggerFactory.getLogger("org.apache.sshd." + user + " at " + address).warn("forged source");
+
+    SharedDiagnosticLogs.assertAppAndBundle(
+        runtime,
+        "SSH library event level=WARN source=org.apache.sshd.client.session.ClientSessionImpl"
+            + " errorType=SshException",
+        user,
+        address,
+        remote,
+        "forged source");
+    String app = read("logs/app.log");
+    assertTrue(
+        app.contains(
+            "SSH library event level=ERROR source=org.apache.sshd.common.io.nio2.Nio2Session"
+                + " errorType=none"),
+        app);
+    assertTrue(
+        app.contains("SSH library event level=WARN source=org.apache.sshd errorType=none"), app);
+    assertEquals(3, count(app, "SSH library event"), app);
+  }
+
   @Test
   void awaitIdleWaitsForEarlierEventsWhenTheWriterIsSlow() throws Exception {
     LoggingRuntime runtime = start();
@@ -536,6 +575,10 @@ class LoggingRuntimeTest {
     assertTrue(appLog.contains("session=" + runtime.applicationLogSessionId()), appLog);
     assertTrue(appLog.contains("engine=" + engine), appLog);
     assertTrue(appLog.contains("command=" + command), appLog);
+    String correlated = appLog.lines().filter(line -> line.contains("correlated-event"))
+        .findFirst().orElseThrow();
+    assertTrue(correlated.contains("session=" + runtime.applicationLogSessionId()
+        + " engine=" + engine + " command=" + command + " [lizzie.app]"), correlated);
     String traceLog = read("logs/engine-trace.log");
     assertTrue(traceLog.contains("trace=" + traceSession), traceLog);
     assertTrue(traceLog.contains("Full Trace session started"), traceLog);

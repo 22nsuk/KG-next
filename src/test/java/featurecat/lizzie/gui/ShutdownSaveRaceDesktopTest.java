@@ -79,6 +79,14 @@ class ShutdownSaveRaceDesktopTest {
     assertEquals("PASS", Files.readString(result));
   }
 
+  @Test
+  void pendingSaveFailureKeepsItsContractAndProtectsSecondaryDiagnosticSinks() throws Exception {
+    DesktopProbeProcess.requireDisplay();
+    Path result = DesktopProbeProcess.run(getClass(), "shutdown-save-disclosure",
+        List.of(), List.of("save-disclosure"));
+    assertEquals("PASS", Files.readString(result));
+  }
+
   public static void main(String[] args) throws Exception {
     String change = args[0];
     Path work = Path.of(args[1]);
@@ -102,6 +110,12 @@ class ShutdownSaveRaceDesktopTest {
         return null;
       });
       SgfSaveTestSupport.awaitPending();
+      if (change.equals("save-disclosure")) {
+        verifyPendingSaveFailureDisclosure(work);
+        Files.writeString(result, "PASS");
+        System.exit(0);
+        return;
+      }
       if (change.equals("unchanged-comment-analysis-update")) {
         verifyUnchangedEditorDuringAnalysis(work);
         Files.writeString(result, "PASS");
@@ -195,6 +209,89 @@ class ShutdownSaveRaceDesktopTest {
       failure.printStackTrace();
       System.exit(1);
     }
+  }
+
+  private static void verifyPendingSaveFailureDisclosure(Path work) throws Exception {
+    String opaque = "OpaquePendingSave9M";
+    var failure = new java.io.IOException(opaque);
+    var delivered = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+    var localDetailSeen = new java.util.concurrent.atomic.AtomicBoolean();
+    var exited = new CompletableFuture<Integer>();
+    var runtime = featurecat.lizzie.logging.LoggingRuntime.current().orElseThrow();
+    Path openedFile = Files.writeString(work.resolve("ordinary-open.sgf"), "(;SZ[19]PB[NEW])");
+    BoardHistoryList original = onEdt(() -> Lizzie.board.getHistory());
+    CompletableFuture<Path> failedSave;
+    CompletableFuture<Void> barrier;
+    CompletableFuture<Boolean> opened;
+    try (var blocked = SgfSaveTestSupport.blockWorker()) {
+      failedSave = onEdt(() -> SgfSaveCoordinator.<Path>submitSave(
+          () -> { throw failure; }, () -> true, ignored -> fail("save must fail"), error -> {
+            // Exercise the real saved-edit diagnostic consumer with the worker's original error.
+            delivered.set(error);
+            Lizzie.frame.savedGameEditFailed((java.io.IOException) error);
+          }));
+      barrier = SgfSaveCoordinator.pendingSaves();
+      onEdt(() -> { shutdown(exited::complete); return null; });
+      opened = onEdt(() -> Lizzie.frame.openFileAsync(openedFile.toFile(), true, false));
+      assertFalse(barrier.isDone());
+      assertFalse(opened.isDone());
+      assertTrue(shutdownWaiting());
+      blocked.release();
+      awaitEdt(() -> {
+        for (Window window : Window.getWindows()) {
+          if (window instanceof JDialog && window.isShowing()) {
+            localDetailSeen.set(localDetailSeen.get() || containsText(window, opaque));
+            window.dispose();
+          }
+        }
+        return barrier.isDone() && opened.isDone() && !shutdownWaiting();
+      });
+    }
+    var savedError = assertThrows(java.util.concurrent.ExecutionException.class,
+        () -> failedSave.get(5, TimeUnit.SECONDS));
+    var barrierError = assertThrows(java.util.concurrent.ExecutionException.class,
+        () -> barrier.get(5, TimeUnit.SECONDS));
+    assertSame(failure, savedError.getCause());
+    assertSame(failure, barrierError.getCause());
+    assertSame(failure, delivered.get());
+    assertTrue(localDetailSeen.get(), "the local saved-edit dialog retains the original message");
+    assertFalse(exited.isDone(), "a failed save must still cancel shutdown");
+    assertFalse(opened.get(5, TimeUnit.SECONDS));
+    assertSame(original, onEdt(() -> Lizzie.board.getHistory()));
+
+    var request = new featurecat.lizzie.logging.DiagnosticBundleRequest(
+        runtime, java.util.Set.of(), new org.json.JSONObject(), null, "test");
+    Path zip = new featurecat.lizzie.logging.DiagnosticBundleExporter(work.resolve("exports"))
+        .export(request);
+    String persisted = Files.readString(work.resolve("logs/app.log"));
+    assertFalse(persisted.contains(opaque), persisted);
+    assertTrue(persisted.contains("Shutdown cancelled because saving game data failed errorType="));
+    assertTrue(persisted.contains("Could not persist saved-game edit errorType=IOException"));
+    assertTrue(persisted.contains("sgf operation=open outcome=failed errorType="));
+    try (var archive = new java.util.zip.ZipFile(zip.toFile())) {
+      var entries = archive.entries();
+      boolean recorded = false;
+      while (entries.hasMoreElements()) {
+        var entry = entries.nextElement();
+        String content = new String(archive.getInputStream(entry).readAllBytes(),
+            java.nio.charset.StandardCharsets.UTF_8);
+        assertFalse(content.contains(opaque), entry.getName());
+        recorded |= content.contains("Shutdown cancelled because saving game data failed errorType=")
+            && content.contains("Could not persist saved-game edit errorType=IOException")
+            && content.contains("sgf operation=open outcome=failed errorType=");
+      }
+      assertTrue(recorded, "the shared bundle retains all three safe failure events");
+    }
+    onEdt(() -> { dismissDialogs(); return null; });
+  }
+
+  private static boolean containsText(java.awt.Component component, String text) {
+    if (component instanceof JTextComponent value && value.getText().contains(text)) return true;
+    if (component instanceof java.awt.Container container) {
+      for (java.awt.Component child : container.getComponents())
+        if (containsText(child, text)) return true;
+    }
+    return false;
   }
 
   @Test

@@ -48,6 +48,7 @@ import java.util.Set;
 import java.util.Stack;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.swing.JOptionPane;
@@ -71,7 +72,7 @@ public class SGFParser {
   public static boolean load(String filename, boolean showHint, boolean syncPrimaryEngine)
       throws IOException {
     if (!java.nio.file.Files.isReadable(Path.of(filename))) {
-      SgfObservation.record("open", "unreadable", filename, null);
+      SgfObservation.record("open", "unreadable", null, null);
       return false;
     }
     return loadFileContent(SgfFileReader.read(Path.of(filename)), showHint, syncPrimaryEngine);
@@ -1330,7 +1331,7 @@ public class SGFParser {
     try {
       snapshot = captureSave(board, isAutoSave);
     } catch (IOException | RuntimeException failure) {
-      SgfObservation.record("save", "failed", filename, failure);
+      SgfObservation.recordSave(failure);
       throw failure;
     }
     AtomicSgfFileWriter.write(Path.of(filename), snapshot);
@@ -3227,7 +3228,8 @@ public class SGFParser {
     }
   }
 
-  public static String getResult(String filename) {
+  /** The caller owns disclosure when the filename comes from protected engine output. */
+  public static String getResult(String filename, Consumer<Exception> onFailure) {
     File file = new File(filename);
     if (!file.exists() || !file.canRead()) {
       return "";
@@ -3247,7 +3249,7 @@ public class SGFParser {
       }
       return parseResult(value);
     } catch (Exception e) {
-      e.printStackTrace();
+      onFailure.accept(e);
     }
     return "";
   }

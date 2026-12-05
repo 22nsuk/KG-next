@@ -83,8 +83,7 @@ public final class DiagnosticBundleExporter {
   private static final DateTimeFormatter LOG_TIMESTAMP =
       DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss.SSS")
           .withResolverStyle(ResolverStyle.STRICT);
-  private static final Pattern RECORD_HEADER =
-      Pattern.compile("^(\\S{10}\\s+\\S{12})\\s+(?:TRACE|DEBUG|INFO|WARN|ERROR)\\b");
+  private static final Pattern RECORD_HEADER = SanitizingEncoder.RECORD_HEADER;
   private static final Pattern TRACE_SESSION_TOKEN = Pattern.compile("(?:^|\\s)trace=([^\\s]+)");
   private static final Pattern SAFE_CAPTURE_SEGMENT = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]*");
 
@@ -348,6 +347,11 @@ public final class DiagnosticBundleExporter {
     String processSession = processSession(request);
     String processAlias =
         processSession == null ? null : sanitizer.alias("session", processSession);
+    // Earlier writers can expose engine text through any logger, including app exceptions.
+    RunningSessionRecords appRecords =
+        new RunningSessionRecords(hostSession, request.runtime().recordAuthenticator(LogStream.APP));
+    RunningSessionRecords crashRecords =
+        new RunningSessionRecords(hostSession, request.runtime().recordAuthenticator(LogStream.CRASH));
     String stage = "collection";
     long stageStarted = System.nanoTime();
     // Pin each source before emitting progress events: the first log after midnight can roll it.
@@ -376,6 +380,7 @@ public final class DiagnosticBundleExporter {
               true,
               hostSession,
               "no-active-session",
+              appRecords,
               cancel);
           throwIfCancelled(cancel);
           copyLogSource(
@@ -398,6 +403,7 @@ public final class DiagnosticBundleExporter {
               true,
               hostSession,
               "no-active-session",
+              crashRecords,
               cancel);
           throwIfCancelled(cancel);
           copyRawTraces(out, request, trace, sanitizer, sources, captureTime, cancel);
@@ -422,6 +428,7 @@ public final class DiagnosticBundleExporter {
               true,
               processAlias,
               "no-current-session",
+              null,
               cancel);
           throwIfCancelled(cancel);
           copyLogSource(
@@ -444,6 +451,7 @@ public final class DiagnosticBundleExporter {
               true,
               processAlias,
               "no-current-session",
+              null,
               cancel);
           throwIfCancelled(cancel);
           copyReadBoardTrace(
@@ -581,6 +589,7 @@ public final class DiagnosticBundleExporter {
           true,
           request.applicationLogSessionId(),
           "no-active-session",
+          null,
           cancel);
     }
   }
@@ -646,6 +655,7 @@ public final class DiagnosticBundleExporter {
         true,
         processAlias,
         "no-current-session",
+        null,
         cancel);
   }
 
@@ -1321,6 +1331,7 @@ public final class DiagnosticBundleExporter {
       boolean requested,
       String sessionForManifest,
       String emptyReason,
+      RunningSessionRecords sessionRecords,
       BooleanSupplier cancel)
       throws IOException {
     JSONObject source =
@@ -1416,6 +1427,7 @@ public final class DiagnosticBundleExporter {
                       captureTime,
                       requiredSession,
                       sanitizer,
+                      sessionRecords,
                       cancel);
           malformedRecords += result.malformedRecords();
           truncated |= result.truncated();
@@ -1445,6 +1457,9 @@ public final class DiagnosticBundleExporter {
       }
 
       source.put("readFilterSanitizeNanos", System.nanoTime() - readingStarted);
+      if (sessionRecords != null) {
+        source.put("sessionRecordsExcluded", sessionRecords.excluded());
+      }
       source.put("sanitizerNanos", budget.sanitizerNanos);
       LOG.info(
           "diagnostic source={} stage=read-filter-sanitize state=completed elapsedNanos={}",
@@ -1501,6 +1516,7 @@ public final class DiagnosticBundleExporter {
       Instant captureTime,
       String requiredSession,
       ExportSanitizer sanitizer,
+      RunningSessionRecords sessionRecords,
       BooleanSupplier cancel)
       throws IOException {
     RecordTail records = new RecordTail(capBytes);
@@ -1515,9 +1531,10 @@ public final class DiagnosticBundleExporter {
       LogLine line;
       while ((line = reader.readLine()) != null) {
         Matcher header = RECORD_HEADER.matcher(line.text());
-        if (header.find()) {
+        if (header.lookingAt()) {
           if (current != null) {
-            truncated |= finishRecord(current, records, requiredSession, sanitizer, budget);
+            truncated |=
+                finishRecord(current, records, requiredSession, sanitizer, sessionRecords, budget);
           }
           Instant timestamp = parseTimestamp(header.group(1));
           if (timestamp == null) {
@@ -1526,7 +1543,8 @@ public final class DiagnosticBundleExporter {
           boolean eligible =
               timestamp != null
                   && (cutoff == null || !timestamp.isBefore(cutoff))
-                  && (captureTime == null || !timestamp.isAfter(captureTime));
+                  && (captureTime == null || !timestamp.isAfter(captureTime))
+                  && (sessionRecords == null || !sessionRecords.omits(line.text()));
           current = new RecordAccumulator(eligible);
           current.append(line);
         } else if (current != null) {
@@ -1534,7 +1552,8 @@ public final class DiagnosticBundleExporter {
         }
       }
       if (current != null) {
-        truncated |= finishRecord(current, records, requiredSession, sanitizer, budget);
+        truncated |=
+            finishRecord(current, records, requiredSession, sanitizer, sessionRecords, budget);
       }
     }
     return new ReadFileResult(
@@ -1615,15 +1634,25 @@ public final class DiagnosticBundleExporter {
       RecordTail records,
       String requiredSession,
       ExportSanitizer sanitizer,
+      RunningSessionRecords sessionRecords,
       ReadBudget budget) {
     if (!record.eligible()) {
       return record.truncated();
     }
     String raw = record.text();
+    if (sessionRecords != null) {
+      raw = sessionRecords.verifiedText(raw);
+      if (raw == null) return record.truncated();
+    }
     if (requiredSession != null
         && !requiredSession.isEmpty()
         && !hasTraceSession(raw, requiredSession)) {
       return record.truncated();
+    }
+    // Attribute the original record first. Keep the existing CR-free input to secret redaction,
+    // and mark any continuation that now resembles a header in the exported log.
+    if (raw.indexOf('\r') >= 0) {
+      raw = SanitizingEncoder.frameContinuations(raw.replace("\r", ""));
     }
     long sanitizerStarted = System.nanoTime();
     String sanitized = sanitizer.sanitizeText(raw);
@@ -2686,29 +2715,20 @@ public final class DiagnosticBundleExporter {
     }
 
     private LogLine readLine() throws IOException {
+      int current = readByte();
+      if (current < 0) return null;
       ByteArrayOutputStream line = new ByteArrayOutputStream(256);
-      boolean sawInput = false;
       boolean truncated = false;
-      while (true) {
+      while (current >= 0 && current != '\n') {
         int next = readByte();
-        if (next < 0) {
-          if (!sawInput) {
-            return null;
-          }
-          break;
-        }
-        sawInput = true;
-        if (next == '\n') {
-          break;
-        }
-        if (next == '\r') {
-          continue;
-        }
+        // Consume a CR only as part of CRLF. An interior CR affects record attribution.
+        if (current == '\r' && next == '\n') break;
         if (line.size() < MAX_LINE_BYTES) {
-          line.write(next);
+          line.write(current);
         } else {
           truncated = true;
         }
+        current = next;
       }
       String text = line.toString(StandardCharsets.UTF_8);
       if (truncated) {

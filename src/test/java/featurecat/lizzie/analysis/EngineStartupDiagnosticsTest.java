@@ -8,11 +8,70 @@ import org.junit.jupiter.api.Test;
 
 class EngineStartupDiagnosticsTest {
   @Test
+  void customWebSocketStartupSharesActivityWithoutReplayableEngineOutput() {
+    String command = featurecat.lizzie.analysis.remote.RemoteComputeConfig.COMMAND_CUSTOM_WS;
+    String canary = "ImportedRulesProviderB7";
+    try (var service = new EngineStartupDiagnostics(EngineStartupDiagnostics.Policy.production(), null)) {
+      var attempt = service.begin("eng-websocket", "ANALYSIS", List.of(command), false,
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.forLaunch(command, false));
+      assertFalse(EngineStartupDiagnostic.basic(List.of(command), command, canary,
+          EngineCommandVisibility.VISIBLE, false).shareText().contains(canary));
+      var publicFallback = EngineStartupDiagnostic.basic(List.of("katago"), "katago", canary,
+          EngineCommandVisibility.VISIBLE, false);
+      assertFalse(attempt.snapshotOrFallback(publicFallback).shareText().contains(canary));
+      attempt.output("stdout", "=7 " + canary);
+      attempt.output("stderr", "Remote error: " + canary);
+      var snapshot = attempt.fail("startup-exit", new java.io.IOException(canary));
+      assertEquals("observed", snapshot.toJson().getString("stdout").trim());
+      assertEquals("observed", snapshot.toJson().getString("stderr").trim());
+      assertFalse(snapshot.toJson().toString().contains(canary));
+      assertFalse(snapshot.shareText().contains(canary));
+      assertTrue(snapshot.toJson().getJSONObject("launch").getString("configuredCommand").contains(command));
+    }
+  }
+
+  /** Every launch owner asks this rule, so it must see SSH in the command without being told. */
+  @Test
+  void transportRuleFindsRemoteLaunchesInTheCommandItself() {
+    var ssh = EngineStartupDiagnostics.Transport.SSH;
+    var other = EngineStartupDiagnostics.Transport.OTHER;
+    for (String command :
+        List.of(
+            "ssh user@host katago gtp",
+            "plink.exe -batch host katago",
+            "\"C:\\Program Files\\OpenSSH\\ssh.exe\" host katago",
+            "/usr/bin/ssh host katago",
+            "encryption||" + featurecat.lizzie.util.Utils.doEncrypt2("ssh host katago"))) {
+      assertEquals(ssh, EngineStartupDiagnostics.Transport.forLaunch(command, false), command);
+    }
+    // Java SSH leaves no trace in the command, so only its owner can state it.
+    assertEquals(ssh, EngineStartupDiagnostics.Transport.forLaunch("katago gtp", true));
+    assertEquals(other, EngineStartupDiagnostics.Transport.forLaunch("katago gtp -model ssh", false));
+    assertEquals(other, EngineStartupDiagnostics.Transport.forLaunch(null, false));
+    assertEquals(
+        EngineStartupDiagnostics.Transport.CUSTOM_WEBSOCKET,
+        EngineStartupDiagnostics.Transport.forLaunch(
+            featurecat.lizzie.analysis.remote.RemoteComputeConfig.COMMAND_CUSTOM_WS, false));
+    assertEquals(
+        ssh,
+        EngineStartupDiagnostics.Transport.forArgv(
+            List.of("C:\\Program Files\\OpenSSH\\ssh.exe", "host", "katago")));
+    assertEquals(other, EngineStartupDiagnostics.Transport.forArgv(List.of("katago", "gtp")));
+    for (var visibility : EngineCommandVisibility.values()) {
+      assertEquals(visibility, other.sharedVisibility(visibility));
+      for (var remote : List.of(ssh, EngineStartupDiagnostics.Transport.CUSTOM_WEBSOCKET)) {
+        assertEquals(EngineCommandVisibility.HIDDEN, remote.sharedVisibility(visibility));
+      }
+    }
+  }
+
+  @Test
   void basicFailureRetainsCredentialArgumentBoundaries() {
     for (String secret : List.of("CANARY space&suffix;end", "CANARY\"quote suffix", "CANARY\\path suffix")) {
-      var command = List.of("plink", "-pw", secret, "remote-engine");
+      var command = List.of("engine-wrapper", "-pw", secret, "remote-engine");
       for (String missingCommand : new String[] {null, "", "   "}) {
-        String shared = EngineStartupDiagnostic.basic(command, missingCommand, "fixture failure").shareText();
+        String shared = EngineStartupDiagnostic.basic(command, missingCommand, "fixture failure",
+            EngineCommandVisibility.VISIBLE, false).shareText();
         assertFalse(shared.contains("CANARY"), shared);
         assertFalse(shared.contains("suffix"), shared);
         assertTrue(shared.contains("remote-engine"), shared);
@@ -26,15 +85,46 @@ class EngineStartupDiagnosticsTest {
     for (String secret : List.of("CANARY space&suffix;end", "CANARY\"quote suffix", "CANARY\\path suffix")) {
       try (var service =
           new EngineStartupDiagnostics(EngineStartupDiagnostics.Policy.production(), null)) {
-        var command = List.of("plink", "-pw", secret, "remote-engine");
+        var command = List.of("engine-wrapper", "-pw", secret, "remote-engine");
         var builder = new ProcessBuilder(command);
-        var attempt = service.begin("eng-secret", "MAIN_BOARD", command, true);
+        var attempt = service.begin("eng-secret", "MAIN_BOARD", command, true,
+            EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
         attempt.capture(builder);
         String shared = attempt.fail("startup-exit", "fixture failure").shareText();
         assertFalse(shared.contains("CANARY"), shared);
         assertFalse(shared.contains("suffix"), shared);
         assertTrue(shared.contains("remote-engine"), shared);
         assertEquals(command, builder.command());
+      }
+    }
+  }
+
+  /** Neither record keeps an argv that runs ssh or plink public, whatever its owner stated. */
+  @Test
+  void sshArgvStaysPrivateWithoutTheOwnersWord() {
+    String secret = "CANARY remote-host";
+    for (List<String> command :
+        List.of(
+            List.of("plink", "-batch", secret, "remote-engine"),
+            List.of("C:\\Program Files\\OpenSSH\\ssh.exe", secret, "remote-engine"))) {
+      String basic =
+          EngineStartupDiagnostic.basic(
+                  command, null, "fixture " + secret, EngineCommandVisibility.VISIBLE, false)
+              .toJson()
+              .toString();
+      assertFalse(basic.contains("CANARY"), basic);
+      assertFalse(basic.contains("remote-engine"), basic);
+      try (var service =
+          new EngineStartupDiagnostics(EngineStartupDiagnostics.Policy.production(), null)) {
+        var attempt = service.begin("eng-ssh-argv", "MAIN_BOARD", command, true,
+            EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
+        assertTrue(attempt.isSsh(), command.toString());
+        attempt.capture(new ProcessBuilder(command));
+        attempt.output("stderr", "remote said " + secret);
+        var failure = attempt.fail("startup-exit", "fixture " + secret);
+        String shared = failure.toJson().toString() + failure.shareText();
+        assertFalse(shared.contains("CANARY"), shared);
+        assertFalse(shared.contains("remote-engine"), shared);
       }
     }
   }
@@ -56,7 +146,8 @@ class EngineStartupDiagnosticsTest {
     var policy = new EngineStartupDiagnostics.Policy(1, 150, 2, 128, 4096);
     try (EngineStartupDiagnostics service = new EngineStartupDiagnostics(policy, null)) {
       var attempt =
-          service.begin("eng-bounded", "MAIN_BOARD", List.of("engine", "x".repeat(50000)), true);
+          service.begin("eng-bounded", "MAIN_BOARD", List.of("engine", "x".repeat(50000)), true,
+              EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       attempt.output("stderr", "old line");
       attempt.output("stderr", "long".repeat(50000));
       attempt.output("stdout", "\u001b".repeat(50000));
@@ -85,7 +176,8 @@ class EngineStartupDiagnosticsTest {
               "/bin/sh",
               "-c",
               "exec 1>&-; sleep 0.2; printf 'late original output\\n' >&2; exit 17");
-      var attempt = service.begin("eng-original", "MAIN_BOARD", builder.command(), true);
+      var attempt = service.begin("eng-original", "MAIN_BOARD", builder.command(), true,
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       attempt.capture(builder);
       Process process = builder.start();
       builder.command("replacement-engine");
@@ -119,7 +211,8 @@ class EngineStartupDiagnosticsTest {
     try (EngineStartupDiagnostics service =
         new EngineStartupDiagnostics(EngineStartupDiagnostics.Policy.production(), null)) {
       ProcessBuilder builder = new ProcessBuilder("/bin/sh", "-c", "sleep 5");
-      var attempt = service.begin("eng-cancel", "MAIN_BOARD", builder.command(), true);
+      var attempt = service.begin("eng-cancel", "MAIN_BOARD", builder.command(), true,
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       attempt.capture(builder);
       Process process = builder.start();
       attempt.attach(process, 8);
@@ -142,7 +235,8 @@ class EngineStartupDiagnosticsTest {
   void runtimeInformationDoesNotInventSpecificDll() {
     try (var service =
         new EngineStartupDiagnostics(EngineStartupDiagnostics.Policy.production(), null)) {
-      var attempt = service.begin("custom", "MAIN_BOARD", List.of("custom.exe"), true);
+      var attempt = service.begin("custom", "MAIN_BOARD", List.of("custom.exe"), true,
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       attempt.runtimePreflight(
           featurecat.lizzie.util.KataGoRuntimeHelper.inspectNvidiaRuntime(
               java.nio.file.Path.of("custom.exe")));
@@ -161,7 +255,8 @@ class EngineStartupDiagnosticsTest {
             new EngineStartupDiagnostics.Policy(1, 100, 2, 128, 4096), null)) {
       Process process = new ProcessBuilder("/bin/sh", "-c", "exec sleep 5").start();
       try {
-        var attempt = service.begin("stalled", "MAIN_BOARD", List.of("engine"), true);
+        var attempt = service.begin("stalled", "MAIN_BOARD", List.of("engine"), true,
+            EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
         attempt.attachProcess(process);
         attempt.fail("startup-exit", "stdout EOF before ready");
         var failure = awaitTerminal(attempt);
@@ -182,8 +277,10 @@ class EngineStartupDiagnosticsTest {
   void concurrentAttemptsMaintainStrictOutputIsolation() {
     var policy = new EngineStartupDiagnostics.Policy(4, 1000, 5, 512, 4096);
     try (EngineStartupDiagnostics service = new EngineStartupDiagnostics(policy, null)) {
-      var attemptA = service.begin("eng-A", "MAIN_BOARD", List.of("engine-a"), true);
-      var attemptB = service.begin("eng-B", "COMPARE", List.of("engine-b"), true);
+      var attemptA = service.begin("eng-A", "MAIN_BOARD", List.of("engine-a"), true,
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
+      var attemptB = service.begin("eng-B", "COMPARE", List.of("engine-b"), true,
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
 
       attemptA.output("stdout", "stdout-line-A1");
       attemptA.output("stderr", "stderr-line-A1");
@@ -220,7 +317,8 @@ class EngineStartupDiagnosticsTest {
       ProcessBuilder builder =
           new ProcessBuilder("/bin/sh", "-c", "printf 'missing x.dll\\n' >&2; exit 17");
       builder.redirectErrorStream(true);
-      var attempt = service.begin("eng-merged", "PROBE", builder.command(), true);
+      var attempt = service.begin("eng-merged", "PROBE", builder.command(), true,
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       attempt.capture(builder);
       Process process = builder.start();
       attempt.attachProcess(process);
@@ -251,7 +349,7 @@ class EngineStartupDiagnosticsTest {
               "MAIN_BOARD",
               HiddenCommandFixture.ARGV,
               true,
-              EngineCommandVisibility.HIDDEN);
+              EngineCommandVisibility.HIDDEN, EngineStartupDiagnostics.Transport.OTHER);
       var builder =
           new ProcessBuilder(HiddenCommandFixture.ARGV)
               .directory(new java.io.File(HiddenCommandFixture.WORKING_DIRECTORY));
@@ -293,7 +391,8 @@ class EngineStartupDiagnosticsTest {
     try (var service =
         new EngineStartupDiagnostics(EngineStartupDiagnostics.Policy.production(), null)) {
       var attempt =
-          service.begin("eng-shell", "MAIN_BOARD", argv, true, EngineCommandVisibility.HIDDEN);
+          service.begin("eng-shell", "MAIN_BOARD", argv, true, EngineCommandVisibility.HIDDEN,
+              EngineStartupDiagnostics.Transport.OTHER);
       attempt.capture(new ProcessBuilder(argv));
       attempt.output("stderr", "sh: 1: exec: PrivateEngineCanary: not found");
       attempt.output("stdout", "PrivateEngineCanary starting");
@@ -314,7 +413,8 @@ class EngineStartupDiagnosticsTest {
     for (var visibility : EngineCommandVisibility.values()) {
       try (var service =
           new EngineStartupDiagnostics(EngineStartupDiagnostics.Policy.production(), null)) {
-        var attempt = service.begin("eng-shell", "MAIN_BOARD", argv, true, visibility);
+        var attempt = service.begin("eng-shell", "MAIN_BOARD", argv, true, visibility,
+            EngineStartupDiagnostics.Transport.OTHER);
         ProcessBuilder builder = new ProcessBuilder(argv);
         attempt.capture(builder);
         Process process = builder.start();
@@ -349,7 +449,8 @@ class EngineStartupDiagnosticsTest {
     try (var service =
         new EngineStartupDiagnostics(EngineStartupDiagnostics.Policy.production(), null)) {
       var attempt =
-          service.begin("eng-short", "MAIN_BOARD", argv, true, EngineCommandVisibility.HIDDEN);
+          service.begin("eng-short", "MAIN_BOARD", argv, true, EngineCommandVisibility.HIDDEN,
+              EngineStartupDiagnostics.Transport.OTHER);
       ProcessBuilder builder = new ProcessBuilder(argv);
       attempt.capture(builder);
       var failure =
@@ -373,7 +474,8 @@ class EngineStartupDiagnosticsTest {
     List<String> argv = List.of("x".repeat(16378) + secret, "gtp");
     try (var service = new EngineStartupDiagnostics(policy, null)) {
       var attempt =
-          service.begin("eng-long", "MAIN_BOARD", argv, true, EngineCommandVisibility.HIDDEN);
+          service.begin("eng-long", "MAIN_BOARD", argv, true, EngineCommandVisibility.HIDDEN,
+              EngineStartupDiagnostics.Transport.OTHER);
       attempt.capture(new ProcessBuilder(argv));
       attempt.output("stderr", "y".repeat(1010) + " " + secret + " loaded");
       attempt.output(
@@ -391,7 +493,7 @@ class EngineStartupDiagnosticsTest {
                 HiddenCommandFixture.launchFailure(argv, null));
     var basic =
         EngineStartupDiagnostic.basic(
-            argv, String.join(" ", argv), composed, EngineCommandVisibility.HIDDEN);
+            argv, String.join(" ", argv), composed, EngineCommandVisibility.HIDDEN, false);
     HiddenCommandFixture.assertNoFragment(
         basic.toJson().toString() + basic.shareText(), List.of(prefix));
   }
@@ -451,9 +553,10 @@ class EngineStartupDiagnosticsTest {
 
     var basic =
         EngineStartupDiagnostic.basic(
-            argv, String.join(" ", argv), "Engine failed", EngineCommandVisibility.HIDDEN);
+            argv, String.join(" ", argv), "Engine failed", EngineCommandVisibility.HIDDEN, false);
     var basicVisible =
-        EngineStartupDiagnostic.basic(argv, String.join(" ", argv), "Engine failed");
+        EngineStartupDiagnostic.basic(argv, String.join(" ", argv), "Engine failed",
+            EngineCommandVisibility.VISIBLE, false);
     for (String field : List.of("platform", "environmentState", "engineId")) {
       assertEquals(
           basicVisible.toJson().getJSONObject("launch").get(field),
@@ -467,7 +570,8 @@ class EngineStartupDiagnosticsTest {
       List<String> argv, EngineCommandVisibility visibility) {
     try (var service =
         new EngineStartupDiagnostics(EngineStartupDiagnostics.Policy.production(), null)) {
-      var attempt = service.begin("eng-vocab", "MAIN_BOARD", argv, true, visibility);
+      var attempt = service.begin("eng-vocab", "MAIN_BOARD", argv, true, visibility,
+          EngineStartupDiagnostics.Transport.OTHER);
       attempt.capture(new ProcessBuilder(argv));
       attempt.output("stderr", "Could not find cudnn64_9.dll");
       return attempt.fail("process-create", "Engine failed");
@@ -485,7 +589,7 @@ class EngineStartupDiagnosticsTest {
             HiddenCommandFixture.ARGV,
             HiddenCommandFixture.COMMAND,
             composed,
-            EngineCommandVisibility.HIDDEN);
+            EngineCommandVisibility.HIDDEN, false);
     var json = basic.toJson();
     assertEquals(
         EngineCommandVisibility.HIDDEN_VALUE,
@@ -497,7 +601,8 @@ class EngineStartupDiagnosticsTest {
 
     var visible =
         EngineStartupDiagnostic.basic(
-            HiddenCommandFixture.ARGV, HiddenCommandFixture.COMMAND, "Engine failed");
+            HiddenCommandFixture.ARGV, HiddenCommandFixture.COMMAND, "Engine failed",
+            EngineCommandVisibility.VISIBLE, false);
     assertEquals(
         HiddenCommandFixture.COMMAND,
         visible.toJson().getJSONObject("launch").getString("configuredCommand"));

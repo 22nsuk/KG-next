@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import featurecat.lizzie.analysis.EngineCommandVisibility;
 import featurecat.lizzie.analysis.EngineStartupDiagnostics;
 import featurecat.lizzie.analysis.ReadBoardLoggingControl;
 import featurecat.lizzie.analysis.ReadBoardLoggingProtocol;
@@ -88,7 +89,8 @@ class DiagnosticBundleExporterTest {
     runtime.applySettings(LoggingSettings.defaults().withDiagnosticsEnabled(true));
     try (var service = new EngineStartupDiagnostics(
         EngineStartupDiagnostics.Policy.production(), EngineObservation::recordStartupDiagnostic)) {
-      var attempt = service.begin("contribution", "CONTRIBUTE", List.of("katago"), true);
+      var attempt = service.begin("contribution", "CONTRIBUTE", List.of("katago"), true,
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       var diagnostic = attempt.fail("startup-output", "Compile with -DBUILD_DISTRIBUTED");
       assertTrue(runtime.awaitWritten(LogStream.APP, 10, TimeUnit.SECONDS));
       var request = new DiagnosticBundleRequest(runtime, Set.of(), false, false,
@@ -255,10 +257,11 @@ class DiagnosticBundleExporterTest {
     runtime.awaitIdle();
     Path archive = runtime.logsDirectory().resolve("archive/app.foreign.log.gz");
     String record =
-        LocalDateTime.now().minusSeconds(1).format(LOG_TIMESTAMP)
-            + " WARN [lizzie.app] completed-foreign-gzip password=CANARY_FOREIGN_GZIP\n";
+        currentHeader(runtime, LocalDateTime.now().minusSeconds(1).format(LOG_TIMESTAMP),
+                "WARN", LogCategories.APP)
+            + "completed-foreign-gzip password=CANARY_FOREIGN_GZIP\n";
     try (var gzip = new GZIPOutputStream(Files.newOutputStream(archive))) {
-      gzip.write(record.getBytes(StandardCharsets.UTF_8));
+      gzip.write(signedApp(runtime, record).getBytes(StandardCharsets.UTF_8));
       var exporter = new DiagnosticBundleExporter(tempDir.resolve("foreign-gzip-export"));
       exporter.setLogSourceObserverForTests(
           (source, inputs) -> {
@@ -280,7 +283,7 @@ class DiagnosticBundleExporterTest {
     LoggingRuntime runtime = start();
     runtime.awaitIdle();
     Path archive = runtime.logsDirectory().resolve("archive/app.fixture.log.gz");
-    writeGzipRecords(archive, 2, "captured-archive-", 10);
+    writeGzipRecords(runtime, archive, 2, "captured-archive-", 10);
     var captured = new java.util.ArrayList<java.nio.channels.FileChannel>();
     var cancelled = new AtomicBoolean();
     var exporter = new DiagnosticBundleExporter(tempDir.resolve("capture-failure-export"));
@@ -307,11 +310,12 @@ class DiagnosticBundleExporterTest {
     runtime.shutdown();
     Path active = runtime.logsDirectory().resolve("app.log");
     String timestamp = LocalDateTime.now().minusSeconds(1).format(LOG_TIMESTAMP);
-    Files.writeString(active, timestamp + " WARN [lizzie.engine] before-capture\n");
+    String header = currentHeader(runtime, timestamp, "WARN", LogCategories.APP);
+    Files.writeString(active, signedApp(runtime, header + "before-capture\n"));
     var exporter = new DiagnosticBundleExporter(tempDir.resolve("capture-length-export"));
     exporter.setLogSourceObserverForTests((source, inputs) -> {
       if (source.equals("lizzie-app")) {
-        Files.writeString(active, timestamp + " WARN [lizzie.engine] after-capture\n",
+        Files.writeString(active, signedApp(runtime, header + "after-capture\n"),
             StandardOpenOption.APPEND);
       }
     });
@@ -322,7 +326,279 @@ class DiagnosticBundleExporterTest {
   }
 
   @Test
-  void plinkPasswordsAreRedactedOnDiskAndWhenReexportingLegacyLogs() throws Exception {
+  void appAndCrashRecordsAreSharedOnlyFromTheRunningWriterSession() throws Exception {
+    LoggingRuntime runtime = start();
+    runtime.awaitIdle();
+    String running = runtime.applicationLogSessionId();
+    runtime.shutdown();
+    Path logs = runtime.logsDirectory();
+    String at = LocalDateTime.now().minusSeconds(30).format(LOG_TIMESTAMP);
+    String previous = at + " WARN  session=earlier ";
+    String current = at + " WARN  session=" + running + " ";
+    String legacy = at + " WARN  ";
+    String originalApp =
+        String.join(
+                "\n",
+                previous + "[lizzie.engine] OtherSessionEngineCanary",
+                legacy + "[lizzie.app.stderr] java.io.IOException: NoSessionStackCanary",
+                "\tat featurecat.lizzie.analysis.Leelaz.startEngine(Leelaz.java:1)",
+                legacy + "UnnamedLoggerCanary without a logger",
+                previous + "[lizzie.engine.startup] ChildLoggerCanary",
+                previous + "[lizzie.app] PreviousApplicationCanary",
+                legacy + "[lizzie.app] LegacyApplicationCanary",
+                legacy + "[lizzie.gtp] LegacyGtpCanary",
+                signedAppLine(runtime, current + "[lizzie.app] current-application-evidence"),
+                signedAppLine(runtime, current + "[lizzie.gtp] gtp command=name outcome=ok"),
+                signedAppLine(runtime, current + "engine=engine-1 [lizzie.engine] current-engine-evidence"),
+                signedAppLine(runtime, current + "[lizzie.engine.startup] current-child-evidence"),
+                signedAppLine(runtime, current + "[lizzie.app.stderr] current-stderr-evidence"),
+                // Old formats cannot distinguish correlation fields from a message's first word.
+                legacy + "[lizzie.engine] session=" + running + " ForgedMessageSessionCanary",
+                legacy + "[lizzie.engine] session=" + running
+                    + " engine=engine-1 [lizzie.app] ForgedCorrelationCanary",
+                legacy + "[third.party.logger] UnknownLoggerCanary",
+                previous + "[third.party.logger] OldUnknownLoggerCanary",
+                signedAppLine(runtime, current + "[third.party.logger] current-other-logger-evidence"),
+                previous + "[lizzie.remote] RemoteFailureCanary",
+                signedAppLine(runtime, current + "[lizzie.remote] current-remote-evidence"),
+                legacy + "[lizzie.app.stderr.child] StderrDescendantCanary")
+            + "\n";
+    Files.writeString(logs.resolve("app.log"), originalApp);
+    Files.writeString(
+        logs.resolve("crash.log"),
+        previous + "[lizzie.crash] uncaught exception thread=main\n"
+            + "java.lang.IllegalStateException: OtherSessionCrashCanary\n"
+            + legacy + "[lizzie.crash] session=" + running + " LegacyCrashCanary\n"
+            + runtime.recordAuthenticator(LogStream.CRASH).sign(current + "[lizzie.crash] current-crash-evidence\n"));
+
+    Map<String, byte[]> entries = unzipEntries(exportDefault(runtime));
+    String log = text(entries, "logs/lizzie/app.log");
+    String crash = text(entries, "logs/lizzie/crash.log");
+
+    assertNoCanaries(
+        entries,
+        "OtherSessionEngineCanary",
+        "NoSessionStackCanary",
+        "Leelaz.startEngine",
+        "UnnamedLoggerCanary",
+        "ChildLoggerCanary",
+        "PreviousApplicationCanary",
+        "LegacyApplicationCanary",
+        "LegacyGtpCanary",
+        "ForgedMessageSessionCanary",
+        "ForgedCorrelationCanary",
+        "UnknownLoggerCanary",
+        "OldUnknownLoggerCanary",
+        "RemoteFailureCanary",
+        "StderrDescendantCanary",
+        "OtherSessionCrashCanary",
+        "LegacyCrashCanary");
+    for (String retained : List.of("current-application-evidence", "gtp command=name outcome=ok",
+        "current-engine-evidence", "current-child-evidence", "current-stderr-evidence",
+        "current-other-logger-evidence", "current-remote-evidence")) {
+      assertTrue(log.contains(retained), log);
+    }
+    assertTrue(crash.contains("current-crash-evidence"), crash);
+    assertEquals(originalApp, Files.readString(logs.resolve("app.log")));
+    JSONObject manifest = manifest(entries);
+    JSONObject app = source(manifest, "lizzie-app").getJSONObject("sessionRecordsExcluded");
+    assertEquals(5, app.getInt("otherSession"), app.toString());
+    assertEquals(8, app.getInt("noSession"), app.toString());
+    JSONObject crashExcluded =
+        source(manifest, "lizzie-crash").getJSONObject("sessionRecordsExcluded");
+    assertEquals(1, crashExcluded.getInt("otherSession"), crashExcluded.toString());
+    assertEquals(1, crashExcluded.getInt("noSession"), crashExcluded.toString());
+    assertFalse(source(manifest, "readboard-app").has("sessionRecordsExcluded"));
+  }
+
+  @Test
+  void overlappingLegacyWriterCannotSupplyCurrentRecordsThroughUnescapedContinuations()
+      throws Exception {
+    Path logs = Files.createDirectories(tempDir.resolve("logs"));
+    Path appFile = logs.resolve("app.log");
+    Path crashFile = logs.resolve("crash.log");
+    // The legacy process already owns append handles when the current runtime starts.
+    try (var legacyApp = Files.newOutputStream(appFile, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        var legacyCrash = Files.newOutputStream(crashFile, StandardOpenOption.CREATE, StandardOpenOption.APPEND)) {
+      LoggingRuntime runtime = start();
+      var app = LoggerFactory.getLogger(LogCategories.APP);
+      var crash = LoggerFactory.getLogger(LogCategories.CRASH);
+      app.warn("genuine-app-only");
+      crash.error("genuine-crash-before-overlap");
+      assertTrue(runtime.awaitIdle(5, TimeUnit.SECONDS));
+      String signedApp = Files.readAllLines(appFile).stream()
+          .filter(line -> line.endsWith("genuine-app-only")).findFirst().orElseThrow();
+      String signedCrash = Files.readAllLines(crashFile).stream()
+          .filter(line -> line.endsWith("genuine-crash-before-overlap")).findFirst().orElseThrow();
+
+      String at = LocalDateTime.now().minusSeconds(1).format(LOG_TIMESTAMP);
+      String oldEvent = at + " WARN  [lizzie.engine] session=older LegacyOuterCanary\n"
+          + currentHeader(runtime, at, "WARN", LogCategories.APP) + "LegacyContinuationCanary\n";
+      // Old writers append multiline messages and exceptions verbatim. Exercise copied valid
+      // headers with modified payloads, appended continuations, and a replay across streams.
+      legacyApp.write((oldEvent + signedApp.replace("genuine-app-only", "CopiedTagCanary") + "\n")
+          .getBytes(StandardCharsets.UTF_8));
+      legacyCrash.write((oldEvent + signedCrash + "\nLegacyExceptionCanary\n" + signedApp + "\n")
+          .getBytes(StandardCharsets.UTF_8));
+      app.warn("genuine-app-after-overlap");
+      crash.error("genuine-crash-after-overlap");
+      assertTrue(runtime.awaitIdle(5, TimeUnit.SECONDS));
+
+      Map<String, byte[]> entries = unzipEntries(exportDefault(runtime));
+      assertNoCanaries(entries, "LegacyOuterCanary", "LegacyContinuationCanary",
+          "CopiedTagCanary", "LegacyExceptionCanary", " proof=");
+      String appExport = text(entries, "logs/lizzie/app.log");
+      String crashExport = text(entries, "logs/lizzie/crash.log");
+      assertTrue(appExport.contains("genuine-app-only"), appExport);
+      assertTrue(appExport.contains("genuine-app-after-overlap"), appExport);
+      assertTrue(crashExport.contains("genuine-crash-before-overlap"), crashExport);
+      assertTrue(crashExport.contains("genuine-crash-after-overlap"), crashExport);
+      assertFalse(crashExport.contains("genuine-app-only"), crashExport);
+      JSONObject sources = manifest(entries).getJSONObject("sources");
+      assertEquals(2, sources.getJSONObject("lizzie-app").getJSONObject("sessionRecordsExcluded")
+          .getInt("unverified"));
+      assertEquals(3, sources.getJSONObject("lizzie-crash").getJSONObject("sessionRecordsExcluded")
+          .getInt("unverified"));
+    }
+  }
+
+  @Test
+  void boundedMultibyteCrashRecordRetainsItsProofAndTruncationMarker() throws Exception {
+    LoggingRuntime runtime = start();
+    LoggerFactory.getLogger(LogCategories.CRASH).error(
+        "long-crash-evidence {}", "棋".repeat(LoggingLimits.MAX_PERSISTED_EVENT_BYTES / 2));
+    assertTrue(runtime.awaitIdle(10, TimeUnit.SECONDS));
+    Path crashFile = runtime.logsDirectory().resolve("crash.log");
+    assertTrue(Files.size(crashFile) <= LoggingLimits.MAX_PERSISTED_EVENT_BYTES);
+    String log = text(unzipEntries(exportDefault(runtime)), "logs/lizzie/crash.log");
+    assertTrue(log.contains("long-crash-evidence 棋"));
+    assertFalse(log.contains("\uFFFD"));
+    assertTrue(log.endsWith(SanitizingEncoder.TRUNCATION_MARKER));
+  }
+
+  @Test
+  void terminalCommandPasswordKeepsAdjacentWritersInSeparateRecords() throws Exception {
+    LoggingRuntime first = start();
+    var crash = LoggerFactory.getLogger(LogCategories.CRASH);
+    crash.error(
+        "first-writer-evidence plink -pw {}",
+        "PasswordCanary\r\nPasswordContinuationCanary");
+    assertTrue(first.awaitIdle(10, TimeUnit.SECONDS));
+
+    LoggingRuntime second = start();
+    crash.error("SecondWriterCanary");
+    assertTrue(second.awaitIdle(10, TimeUnit.SECONDS));
+
+    Map<String, byte[]> entries = unzipEntries(exportDefault(first));
+    assertNoCanaries(entries, "PasswordCanary", "PasswordContinuationCanary", "SecondWriterCanary");
+    assertTrue(
+        text(entries, "logs/lizzie/crash.log").contains("first-writer-evidence plink -pw <redacted>"));
+    assertEquals(
+        1,
+        source(manifest(entries), "lizzie-crash").getJSONObject("sessionRecordsExcluded")
+            .getInt("otherSession"));
+
+    String persisted = Files.readString(first.logsDirectory().resolve("crash.log"));
+    List<String> lines = persisted.lines().toList();
+    assertEquals(2, lines.size(), persisted);
+    assertTrue(lines.get(0).endsWith("first-writer-evidence plink -pw <redacted>"), persisted);
+    assertTrue(lines.get(1).contains("session=" + second.applicationLogSessionId()), persisted);
+    assertTrue(lines.get(1).endsWith("SecondWriterCanary"), persisted);
+  }
+
+  @Test
+  void recordsLoggedOffTheStartingThreadCarryTheWriterSessionDespiteMdc() throws Exception {
+    LoggingRuntime runtime = start();
+    String running = runtime.applicationLogSessionId();
+    // Writer identity must survive missing or stale thread-local correlation state.
+    Thread reader =
+        new Thread(
+            () -> {
+              org.slf4j.MDC.clear();
+              LoggerFactory.getLogger(LogCategories.ENGINE).warn("reader-thread-engine-evidence");
+              org.slf4j.MDC.put(CorrelationContext.APP_SESSION, "untrusted-thread-session");
+              LoggerFactory.getLogger(LogCategories.CRASH).error("reader-thread-crash-evidence");
+              org.slf4j.MDC.clear();
+            });
+    reader.start();
+    reader.join(5_000);
+    assertFalse(reader.isAlive());
+    runtime.awaitIdle();
+
+    for (String file : List.of("app.log", "crash.log")) {
+      String persisted = Files.readString(runtime.logsDirectory().resolve(file));
+      List<String> lines = persisted.lines().filter(text -> text.contains("reader-thread-")).toList();
+      assertFalse(lines.isEmpty(), persisted);
+      for (String line : lines) {
+        assertTrue(line.contains("session=" + running + " [lizzie."), file + ": " + persisted);
+        assertFalse(line.contains("untrusted-thread-session"), persisted);
+      }
+    }
+    Map<String, byte[]> entries = unzipEntries(exportDefault(runtime));
+    assertTrue(text(entries, "logs/lizzie/app.log").contains("reader-thread-engine-evidence"));
+    assertTrue(text(entries, "logs/lizzie/crash.log").contains("reader-thread-crash-evidence"));
+  }
+
+  @Test
+  void embeddedCarriageReturnKeepsContinuationInCurrentRecord() throws Exception {
+    LoggingRuntime runtime = start();
+    runtime.awaitIdle();
+    runtime.shutdown();
+    String at = LocalDateTime.now().minusSeconds(1).format(LOG_TIMESTAMP);
+    String continuation = at + " IN\rFO progress update";
+    Files.writeString(runtime.logsDirectory().resolve("app.log"),
+        signedApp(runtime, currentHeader(runtime, at, "INFO", LogCategories.APP) + "progress started\r\n"
+            + continuation + "\r\nprogress complete\r\n"));
+
+    String exported = text(unzipEntries(exportDefault(runtime)), "logs/lizzie/app.log");
+    assertTrue(exported.contains("progress started\n " + at + " INFO progress update\nprogress complete\n"),
+        exported);
+  }
+
+  @Test
+  void timestampShapedMessagesCannotEscapeTheirWriterRecord() throws Exception {
+    LoggingRuntime runtime = start();
+    runtime.awaitIdle();
+    runtime.shutdown();
+    String at = LocalDateTime.now().minusSeconds(1).format(LOG_TIMESTAMP);
+    String forged = at + " WARN  session=" + runtime.applicationLogSessionId()
+        + " [lizzie.app] ForgedRecordCanary";
+    var context = new ch.qos.logback.classic.LoggerContext();
+    var encoder = new SanitizingEncoder();
+    encoder.setContext(context);
+    encoder.setWriterSession("earlier-writer");
+    encoder.start();
+    var event = new ch.qos.logback.classic.spi.LoggingEvent();
+    event.setLoggerName(LogCategories.ENGINE);
+    event.setLevel(ch.qos.logback.classic.Level.WARN);
+    event.setTimeStamp(System.currentTimeMillis() - 1_000);
+    event.setMDCPropertyMap(Map.of());
+    event.setMessage("OldMessageCanary\n" + forged + "\r\n" + forged + "\r" + forged);
+    event.setThrowableProxy(new ch.qos.logback.classic.spi.ThrowableProxy(
+        new IllegalStateException("OldExceptionCanary\n" + forged)));
+    String encoded;
+    try {
+      encoded = new String(encoder.encode(event), StandardCharsets.UTF_8);
+    } finally {
+      encoder.stop();
+      context.stop();
+    }
+    assertEquals(1, SanitizingEncoder.RECORD_HEADER.matcher(encoded).results().count(), encoded);
+    assertTrue(encoded.contains("\n " + forged), encoded);
+    assertTrue(encoded.contains("\r\n " + forged), encoded);
+    assertTrue(encoded.contains("\r " + forged), encoded);
+    Files.writeString(runtime.logsDirectory().resolve("app.log"), encoded
+        + signedApp(runtime, currentHeader(runtime, at, "INFO", LogCategories.APP) + "retained-current-evidence\n"));
+
+    Map<String, byte[]> entries = unzipEntries(exportDefault(runtime));
+    assertNoCanaries(entries, "OldMessageCanary", "OldExceptionCanary", "ForgedRecordCanary");
+    assertTrue(text(entries, "logs/lizzie/app.log").contains("retained-current-evidence"));
+    assertEquals(1, source(manifest(entries), "lizzie-app")
+        .getJSONObject("sessionRecordsExcluded").getInt("otherSession"));
+  }
+
+  @Test
+  void plinkPasswordsAreRedactedOnDiskAndInAuthenticatedBundleSources() throws Exception {
     LoggingRuntime runtime = start();
     runtime.applySettings(LoggingSettings.defaults().withDiagnosticsEnabled(true));
     List<String> values = List.of("CANARY_PLINK_SIMPLE", "\"CANARY_PLINK_SPACE suffix\"",
@@ -338,9 +614,9 @@ class DiagnosticBundleExporterTest {
     assertFalse(persisted.contains("suffix"));
     assertTrue(persisted.contains("-pw <redacted> ./start-engine.sh"));
     String template = persisted.lines().filter(line -> line.contains("process-started"))
-        .findFirst().orElseThrow();
+        .findFirst().orElseThrow().replaceFirst(" proof=\\S+", "");
     for (String value : values) {
-      Files.writeString(log, template.replace("-pw <redacted>", "-pw " + value) + "\n",
+      Files.writeString(log, signedApp(runtime, template.replace("-pw <redacted>", "-pw " + value) + "\n"),
           StandardOpenOption.APPEND);
     }
     assertTrue(Files.readString(log).contains("CANARY_PLINK"));
@@ -372,13 +648,14 @@ class DiagnosticBundleExporterTest {
     assertFalse(persisted.contains("suffix;end"));
     if (withNeighbor) assertTrue(persisted.contains("maxSimultaneousGames=1"));
     String template = persisted.lines().filter(line -> line.contains("process-started"))
-        .findFirst().orElseThrow();
-    Files.writeString(log, template.substring(0, template.indexOf("command="))
-        + "command=" + command + "\n", StandardOpenOption.APPEND);
+        .findFirst().orElseThrow().replaceFirst(" proof=\\S+", "");
+    Files.writeString(log, signedApp(runtime, template.substring(0, template.indexOf("command="))
+        + "command=" + command + "\n"), StandardOpenOption.APPEND);
     try (var service = new EngineStartupDiagnostics(EngineStartupDiagnostics.Policy.production(), null)) {
       var parts = featurecat.lizzie.util.Utils.splitCommand(command);
       var builder = new ProcessBuilder(parts);
-      var attempt = service.begin("contribution", "CONTRIBUTE", parts, true);
+      var attempt = service.begin("contribution", "CONTRIBUTE", parts, true,
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       attempt.capture(builder);
       var diagnostic = attempt.fail("process-create", "fixture failure");
       assertFalse(diagnostic.shareText().contains("suffix;end"));
@@ -720,7 +997,13 @@ class DiagnosticBundleExporterTest {
                 new JSONObject()
                     .put("name", "Remote engine")
                     .put("useJavaSSH", true)
-                    .put("command", "/srv/remote/OPAQUE_SSH_EXECUTABLE_7f92 gtp")));
+                    .put("command", "/srv/remote/OPAQUE_SSH_EXECUTABLE_7f92 gtp"))
+            .put(
+                new JSONObject()
+                    .put("name", "Hidden engine")
+                    // The saved form of a hidden command. Read as a command line, the blob's tail
+                    // after a slash would pass as an executable name and "katago" as its kind.
+                    .put("command", "encryption||KataGoBlob/HiddenBlobTail9")));
     config.put("leelaz", leelaz);
 
     Path diagnostics = DiagnosticBundleExporter.defaultOutputDirectory(tempDir);
@@ -745,7 +1028,7 @@ class DiagnosticBundleExporterTest {
     assertEquals("katago.exe", projected.getString("executable"));
 
     JSONArray engines = projected.getJSONArray("engine-settings-list");
-    assertEquals(6, engines.length());
+    assertEquals(7, engines.length());
     JSONObject first = engines.getJSONObject(0);
     JSONObject second = engines.getJSONObject(1);
     JSONObject wrongTypes = engines.getJSONObject(2);
@@ -776,6 +1059,11 @@ class DiagnosticBundleExporterTest {
     assertEquals("Remote engine", remoteEngine.getString("name"));
     assertEquals("other", remoteEngine.getString("kind"));
     assertEquals("unknown", remoteEngine.getString("executable"));
+    JSONObject hidden = engines.getJSONObject(6);
+    assertEquals(Set.of("name", "kind", "executable"), hidden.keySet());
+    assertEquals("hidden-command", hidden.getString("kind"));
+    assertEquals("hidden-command", hidden.getString("executable"));
+    assertFalse(text(entries, "snapshots/config.json").contains("HiddenBlobTail9"));
 
     for (JSONObject engine : new JSONObject[] {first, second}) {
       for (String forbidden :
@@ -796,6 +1084,8 @@ class DiagnosticBundleExporterTest {
         "CANARY_SECOND_TOKEN",
         "CANARY_SECOND_PASSWORD",
         "CANARY_SECOND_COOKIE",
+        "KataGoBlob",
+        "HiddenBlobTail9",
         "UI_THEME_OBJECT_CANARY",
         "UI_COORD_ARRAY_CANARY",
         "UI_PROXY_OBJECT_CANARY",
@@ -804,6 +1094,37 @@ class DiagnosticBundleExporterTest {
         "ENGINE_COMMAND_STRING_CANARY",
         "OPAQUE_SSH_MODEL_82c1",
         "OPAQUE_SSH_EXECUTABLE_7f92");
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void hiddenSavedCommandsAreOpaqueInLegacyAndConfiguredEngineSummaries(boolean remote)
+      throws Exception {
+    LoggingRuntime runtime = start();
+    String hiddenCommand = "encryption||KataGoCiphertextCanary/HiddenExecutableCanary";
+    JSONObject engine = new JSONObject()
+        .put("name", "Configured engine")
+        .put("useJavaSSH", remote)
+        .put("command", hiddenCommand);
+    JSONObject legacy = new JSONObject()
+        .put("command", hiddenCommand)
+        .put("engine-settings-list", new JSONArray().put(engine));
+    JSONObject config = new JSONObject().put("leelaz", legacy);
+    Map<String, byte[]> entries = unzipEntries(
+        new DiagnosticBundleExporter(tempDir.resolve("hidden-config-export"))
+            .export(new DiagnosticBundleRequest(runtime, Set.of(), config, emptySnapshot(), "next-dev")));
+
+    JSONObject exported = new JSONObject(text(entries, "snapshots/config.json"))
+        .getJSONObject("leelaz");
+    JSONObject configured = exported.getJSONArray("engine-settings-list").getJSONObject(0);
+    for (JSONObject summary : List.of(exported, configured)) {
+      assertEquals("hidden-command", summary.getString("kind"));
+      assertEquals("hidden-command", summary.getString("executable"));
+    }
+    assertEquals("Configured engine", configured.getString("name"));
+    assertNoCanaries(entries, "KataGoCiphertextCanary", "HiddenExecutableCanary", "encryption||");
+    assertEquals(hiddenCommand, legacy.getString("command"));
+    assertEquals(hiddenCommand, engine.getString("command"));
   }
 
   @Test
@@ -1258,14 +1579,12 @@ class DiagnosticBundleExporterTest {
     String deepOrdinaryPercent = "opaque=%2525252541";
     StringBuilder injected = new StringBuilder();
     for (String payload : payloads) {
-      injected.append(timestamp).append(" ERROR [lizzie.app] ").append(payload).append('\n');
+      injected.append(signedApp(runtime, currentHeader(runtime, timestamp, "ERROR", LogCategories.APP)
+          + payload + "\n"));
     }
-    injected.append(timestamp).append(" INFO [lizzie.app] ").append(ordinaryPercent).append('\n');
-    injected
-        .append(timestamp)
-        .append(" INFO [lizzie.app] ")
-        .append(deepOrdinaryPercent)
-        .append('\n');
+    String infoHeader = currentHeader(runtime, timestamp, "INFO", LogCategories.APP);
+    injected.append(signedApp(runtime, infoHeader + ordinaryPercent + "\n"));
+    injected.append(signedApp(runtime, infoHeader + deepOrdinaryPercent + "\n"));
     Files.writeString(
         tempDir.resolve("logs/app.log"),
         injected,
@@ -1391,7 +1710,8 @@ class DiagnosticBundleExporterTest {
     Path appLog = tempDir.resolve("logs/app.log");
     Files.writeString(
         appLog,
-        "2020-01-01 00:00:00.000 INFO  [lizzie.app] old-evidence\n",
+        signedApp(runtime, currentHeader(runtime, "2020-01-01 00:00:00.000", "INFO", LogCategories.APP)
+            + "old-evidence\n"),
         java.nio.file.StandardOpenOption.APPEND);
     Map<String, byte[]> entries = unzipEntries(exportDefault(runtime));
     assertFalse(text(entries, "logs/lizzie/app.log").contains("old-evidence"));
@@ -1404,7 +1724,7 @@ class DiagnosticBundleExporterTest {
     runtime.shutdown();
     Files.deleteIfExists(tempDir.resolve("logs/app.log"));
     Path bomb = tempDir.resolve("logs/archive/app.2099-01-01.0.log.gz");
-    writeGzipRecords(bomb, 20_000, "GZIP_BOMB_CANARY_", 96);
+    writeGzipRecords(runtime, bomb, 20_000, "GZIP_BOMB_CANARY_", 96);
     Files.setLastModifiedTime(bomb, FileTime.from(Instant.now().plusSeconds(60)));
 
     DiagnosticBundleLimits limits = new DiagnosticBundleLimits(24, 256, 24, 1024, 256);
@@ -1488,7 +1808,7 @@ class DiagnosticBundleExporterTest {
     Path newest = archive.resolve("app." + java.time.LocalDate.now() + ".1.log.gz");
     Files.createDirectories(archive);
     Files.writeString(older, "CORRUPT_OLDER_ARCHIVE_CANARY", StandardCharsets.UTF_8);
-    writeGzipRecords(newest, 80, "NEWEST_ARCHIVE_CANARY_", 16);
+    writeGzipRecords(runtime, newest, 80, "NEWEST_ARCHIVE_CANARY_", 16);
     Files.setLastModifiedTime(older, FileTime.from(Instant.now().plusSeconds(60)));
     Files.setLastModifiedTime(newest, FileTime.from(Instant.now().plusSeconds(120)));
 
@@ -1517,36 +1837,29 @@ class DiagnosticBundleExporterTest {
     runtime.awaitIdle();
     runtime.shutdown();
     String timestamp = LocalDateTime.now().minusSeconds(1).format(LOG_TIMESTAMP);
+    String appHeader = currentHeader(runtime, timestamp, "INFO", LogCategories.APP);
+    String crashHeader = currentHeader(runtime, timestamp, "ERROR", LogCategories.CRASH);
     Files.writeString(
         tempDir.resolve("logs/app.log"),
-        timestamp
-            + " INFO  [lizzie.app] first password=CANARY_LOG_BOUNDARY\r\n\r\n"
-            + timestamp
-            + " INFO  [lizzie.app] second\r\n",
+        signedApp(runtime, appHeader + "first password=CANARY_LOG_BOUNDARY\r\n\r\n")
+            + signedApp(runtime, appHeader + "second\r\n"),
         StandardCharsets.UTF_8);
     Files.writeString(
         tempDir.resolve("logs/crash.log"),
-        timestamp
-            + " ERROR [lizzie.crash] java.lang.IllegalStateException: failed\n"
-            + "\tat Example.run(Example.java:1)\n\n"
-            + timestamp
-            + " ERROR [lizzie.crash] next failure",
+        runtime.recordAuthenticator(LogStream.CRASH).sign(crashHeader + "java.lang.IllegalStateException: failed\n"
+            + "\tat Example.run(Example.java:1)\n\n")
+            + runtime.recordAuthenticator(LogStream.CRASH).sign(crashHeader + "next failure\n").stripTrailing(),
         StandardCharsets.UTF_8);
 
     Map<String, String> entries = unzipTextEntries(exportDefault(runtime));
 
     assertEquals(
-        timestamp
-            + " INFO  [lizzie.app] first password=<redacted>\n\n"
-            + timestamp
-            + " INFO  [lizzie.app] second\n",
+        appHeader + "first password=<redacted>\n\n" + appHeader + "second\n",
         entries.get("logs/lizzie/app.log"));
     assertEquals(
-        timestamp
-            + " ERROR [lizzie.crash] java.lang.IllegalStateException: failed\n"
+        crashHeader + "java.lang.IllegalStateException: failed\n"
             + "\tat Example.run(Example.java:1)\n\n"
-            + timestamp
-            + " ERROR [lizzie.crash] next failure\n",
+            + crashHeader + "next failure\n",
         entries.get("logs/lizzie/crash.log"));
   }
 
@@ -1556,16 +1869,15 @@ class DiagnosticBundleExporterTest {
     runtime.awaitIdle();
     runtime.shutdown();
     String timestamp = LocalDateTime.now().minusSeconds(1).format(LOG_TIMESTAMP);
+    String header = currentHeader(runtime, timestamp, "INFO", LogCategories.APP);
     Files.writeString(
         tempDir.resolve("logs/app.log"),
-        timestamp
-            + " INFO  [lizzie.app] password=\"CANARY_UNCLOSED_CREDENTIAL\n"
-            + "CANARY_CREDENTIAL_CONTINUATION\n"
-            + timestamp
-            + " INFO  [lizzie.app] 下一条\n",
+        signedApp(runtime, header + "password=\"CANARY_UNCLOSED_CREDENTIAL\n"
+            + "CANARY_CREDENTIAL_CONTINUATION\n")
+            + signedApp(runtime, header + "下一条\n"),
         StandardCharsets.UTF_8);
-    String nextRecord = timestamp + " INFO  [lizzie.app] 下一条\n";
-    String expected = timestamp + " INFO  [lizzie.app] password=\"<redacted>\"\n" + nextRecord;
+    String nextRecord = header + "下一条\n";
+    String expected = header + "password=\"<redacted>\"\n" + nextRecord;
 
     assertEquals(expected, unzipTextEntries(exportDefault(runtime)).get("logs/lizzie/app.log"));
 
@@ -1585,14 +1897,13 @@ class DiagnosticBundleExporterTest {
     runtime.shutdown();
     Path app = tempDir.resolve("logs/app.log");
     String validTimestamp = LocalDateTime.now().format(LOG_TIMESTAMP);
+    String header = currentHeader(runtime, validTimestamp, "INFO", LogCategories.APP);
     Files.writeString(
         app,
-        validTimestamp
-            + " INFO  [lizzie.app] VALID_BEFORE_MALFORMED\n"
-            + "2026-02-30 25:61:61.999 INFO  [lizzie.app] MALFORMED_TIMESTAMP_CANARY\n"
-            + "MALFORMED_CONTINUATION_CANARY\n"
-            + validTimestamp
-            + " INFO  [lizzie.app] VALID_AFTER_MALFORMED\n",
+        signedApp(runtime, header + "VALID_BEFORE_MALFORMED\n")
+            + signedApp(runtime, currentHeader(runtime, "2026-02-30 25:61:61.999", "INFO", LogCategories.APP)
+                + "MALFORMED_TIMESTAMP_CANARY\nMALFORMED_CONTINUATION_CANARY\n")
+            + signedApp(runtime, header + "VALID_AFTER_MALFORMED\n"),
         StandardCharsets.UTF_8,
         java.nio.file.StandardOpenOption.APPEND);
 
@@ -1704,7 +2015,8 @@ class DiagnosticBundleExporterTest {
         String timestamp = cutoff.plusSeconds(60).atZone(zone).format(LOG_TIMESTAMP);
         try (var gzip = new GZIPOutputStream(Files.newOutputStream(file))) {
           gzip.write(
-              (timestamp + " INFO [lizzie.app] timezone-overlap-evidence\n")
+              signedApp(runtime, currentHeader(runtime, timestamp, "INFO", LogCategories.APP)
+                      + "timezone-overlap-evidence\n")
                   .getBytes(StandardCharsets.UTF_8));
         }
       }
@@ -1995,7 +2307,7 @@ class DiagnosticBundleExporterTest {
     runtime.shutdown();
     Files.deleteIfExists(tempDir.resolve("logs/app.log"));
     Path source = tempDir.resolve("logs/archive/app.2099-01-01.0.log.gz");
-    writeGzipRecords(source, 5_000, "CANCEL_STREAM_CANARY_", 64);
+    writeGzipRecords(runtime, source, 5_000, "CANCEL_STREAM_CANARY_", 64);
     Files.setLastModifiedTime(source, FileTime.from(Instant.now().plusSeconds(60)));
     Path diagnostics = DiagnosticBundleExporter.defaultOutputDirectory(tempDir);
     AtomicInteger checks = new AtomicInteger();
@@ -2130,7 +2442,8 @@ class DiagnosticBundleExporterTest {
     Path outside = tempDir.resolve("outside-source.log");
     Files.writeString(
         outside,
-        LocalDateTime.now().format(LOG_TIMESTAMP) + " ERROR [lizzie.app] SOURCE_SYMLINK_CANARY\n",
+        signedApp(runtime, currentHeader(runtime, LocalDateTime.now().format(LOG_TIMESTAMP), "ERROR", LogCategories.APP)
+            + "SOURCE_SYMLINK_CANARY\n"),
         StandardCharsets.UTF_8);
     Files.createSymbolicLink(appLog, outside.toAbsolutePath());
 
@@ -2210,7 +2523,8 @@ class DiagnosticBundleExporterTest {
     }
     Files.writeString(
         tempDir.resolve("logs/app.log"),
-        padding.toString(),
+        signedApp(runtime, currentHeader(runtime, LocalDateTime.now().format(LOG_TIMESTAMP), "INFO", LogCategories.APP)
+            + padding),
         java.nio.file.StandardOpenOption.APPEND);
     Files.writeString(
         rb.resolve("app.log"), padding.toString(), java.nio.file.StandardOpenOption.APPEND);
@@ -2858,7 +3172,8 @@ class DiagnosticBundleExporterTest {
               CANARY_TOKEN,
               "--secret=" + CANARY_PASSWORD,
               "C:\\Users\\alice\\model.bin");
-      var attempt1 = service.begin("eng-first-test", "MAIN_BOARD", builder.command(), true);
+      var attempt1 = service.begin("eng-first-test", "MAIN_BOARD", builder.command(), true,
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       attempt1.capture(builder);
       attempt1.output("stderr", "Could not load library cudnn64_9.dll. Error code 126");
       var diag1 = attempt1.fail("process-create", "login failed password=" + CANARY_PASSWORD);
@@ -2877,7 +3192,8 @@ class DiagnosticBundleExporterTest {
               diag1);
       assertEquals(attempt1.id(), capturedRequest.startupFailure().attemptId());
 
-      var attempt2 = service.begin("eng-second-test", "MAIN_BOARD", List.of("leelaz.exe"), true);
+      var attempt2 = service.begin("eng-second-test", "MAIN_BOARD", List.of("leelaz.exe"), true,
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       attempt2.fail("runtime-preflight", "missing runtime");
 
       Path exportedZip =
@@ -3142,7 +3458,22 @@ class DiagnosticBundleExporterTest {
     }
   }
 
-  private static void writeGzipRecords(Path path, int count, String prefix, int payloadLength)
+  private static String signedApp(LoggingRuntime runtime, String record) {
+    return runtime.recordAuthenticator(LogStream.APP).sign(record);
+  }
+
+  private static String signedAppLine(LoggingRuntime runtime, String line) {
+    return signedApp(runtime, line + "\n").stripTrailing();
+  }
+
+  private static String currentHeader(
+      LoggingRuntime runtime, String timestamp, String level, String logger) {
+    return timestamp + " " + level + " session=" + runtime.applicationLogSessionId()
+        + " [" + logger + "] ";
+  }
+
+  private static void writeGzipRecords(
+      LoggingRuntime runtime, Path path, int count, String prefix, int payloadLength)
       throws IOException {
     Files.createDirectories(path.getParent());
     String timestamp = LocalDateTime.now().format(LOG_TIMESTAMP);
@@ -3150,8 +3481,9 @@ class DiagnosticBundleExporterTest {
     try (OutputStream file = Files.newOutputStream(path);
         GZIPOutputStream gzip = new GZIPOutputStream(file)) {
       for (int i = 0; i < count; i++) {
-        String record = timestamp + " INFO  [lizzie.app] " + prefix + i + " " + payload + '\n';
-        gzip.write(record.getBytes(StandardCharsets.UTF_8));
+        String record = currentHeader(runtime, timestamp, "INFO", LogCategories.APP)
+            + prefix + i + " " + payload + '\n';
+        gzip.write(signedApp(runtime, record).getBytes(StandardCharsets.UTF_8));
       }
     }
   }

@@ -19,12 +19,14 @@ import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.rules.Movelist;
 import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.rules.Zobrist;
+import featurecat.lizzie.util.Utils;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.PrintStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
@@ -39,6 +41,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class LeelazExclusiveRemoteGtpSessionTest {
   @Test
@@ -1298,6 +1302,35 @@ class LeelazExclusiveRemoteGtpSessionTest {
         invokeSendCommandWithResponse(engine, "kata-set-param analysisWideRootNoise 0.25", () -> {});
         assertFalse(context.matchesCurrentEngine(), "a subsequent ordinary edit retires the run");
       }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void restoreRejectionLogsOnlyWhatTheRespondingReaderCanShare(boolean hidden) throws Exception {
+    String command = "katago gtp";
+    if (hidden) command = "encryption||" + Utils.doEncrypt2(command);
+    try (ProductionForegroundRestoreHarness harness =
+        ProductionForegroundRestoreHarness.open(true, null, command)) {
+      harness.releaseThroughNameCommand();
+      harness.output.awaitNameWriteFinished();
+      // Editing the saved command does not change the policy of the reader already running.
+      harness.engine.setEngineCommand("katago gtp");
+      String reply = "? private restore reply";
+      PrintStream previous = System.err;
+      var bytes = new ByteArrayOutputStream();
+      try (var capture = new PrintStream(bytes, true, StandardCharsets.UTF_8)) {
+        System.setErr(capture);
+        processCommandResponse(harness.engine, reply);
+      } finally {
+        System.setErr(previous);
+      }
+      String logged = bytes.toString(StandardCharsets.UTF_8);
+      String expected = hidden ? EngineCommandVisibility.HIDDEN_VALUE : reply;
+      assertTrue(logged.contains("restore command failed: " + expected), logged);
+      assertEquals(!hidden, logged.contains(reply), logged);
+      assertEquals(0, harness.completions.get());
+      assertFalse(harness.engine.isLoaded());
     }
   }
 
@@ -2837,7 +2870,13 @@ class LeelazExclusiveRemoteGtpSessionTest {
 
     private static ProductionForegroundRestoreHarness open(
         boolean automatic, String rejectedCommand) throws Exception {
+      return open(automatic, rejectedCommand, "");
+    }
+
+    private static ProductionForegroundRestoreHarness open(
+        boolean automatic, String rejectedCommand, String command) throws Exception {
       ProductionBoundaryRestoreLeelaz engine = new ProductionBoundaryRestoreLeelaz();
+      engine.setEngineCommand(command);
       ForegroundLeaseGlobalState globalState = ForegroundLeaseGlobalState.install(engine);
       int previousBoardWidth = Board.boardWidth;
       int previousBoardHeight = Board.boardHeight;

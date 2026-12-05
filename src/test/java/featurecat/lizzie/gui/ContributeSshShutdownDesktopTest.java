@@ -3,23 +3,36 @@ package featurecat.lizzie.gui;
 import static org.junit.jupiter.api.Assertions.*;
 
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.analysis.EngineStartupDiagnostic;
 import featurecat.lizzie.analysis.ssh.TestSshServer;
+import featurecat.lizzie.logging.DiagnosticBundleExporter;
+import featurecat.lizzie.logging.DiagnosticBundleRequest;
+import featurecat.lizzie.logging.DiagnosticModule;
+import featurecat.lizzie.logging.LoggingRuntime;
 import featurecat.lizzie.util.Utils;
+import java.awt.Component;
+import java.awt.Container;
+import java.awt.Toolkit;
 import java.awt.Window;
+import java.awt.datatransfer.DataFlavor;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.EnumSet;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import javax.swing.JButton;
 import javax.swing.JDialog;
+import javax.swing.JTextArea;
 import javax.swing.SwingUtilities;
 import org.apache.sshd.common.SshConstants;
 import org.apache.sshd.common.channel.ChannelOutputStream;
@@ -34,6 +47,13 @@ import org.slf4j.LoggerFactory;
 
 /** Real GUI/SSH transport and children that deliberately survive stdin EOF, as KataGo does. */
 public class ContributeSshShutdownDesktopTest {
+  private static final String COMMAND_CANARY = "OpaqueContributionLaunch7R";
+  private static final String STDOUT_CANARY = "OpaqueContributionOutput8S";
+  private static final String STDERR_CANARY = "OpaqueContributionError9T";
+  private static final String VERSION_CANARY = "OpaqueContributionVersion4U";
+  private static final List<String> PRIVATE_TEXT =
+      List.of(COMMAND_CANARY, STDOUT_CANARY, STDERR_CANARY, VERSION_CANARY);
+
   @Test
   void stopsRemoteChildrenOnUserStopFatalErrorAndRetry() throws Exception {
     DesktopProbeProcess.requireDisplay();
@@ -56,6 +76,10 @@ public class ContributeSshShutdownDesktopTest {
       System.setProperty("lizzie.work.dir", work.toString());
       Lizzie.main(new String[0]);
       ContributeStartupDesktopTest.await(() -> Lizzie.frame != null && Lizzie.frame.isShowing());
+      LoggingRuntime runtime = LoggingRuntime.current().orElseThrow();
+      runtime.applySettings(runtime.settings().withDiagnosticsEnabled(true)
+          .withDiagnosticModules(EnumSet.of(DiagnosticModule.ENGINE)));
+      runtime.captureStandardError();
       for (String mode : List.of("stop", "clean", "fatal", "retry")) {
         int first = server.children.size();
         start(server, mode);
@@ -90,6 +114,7 @@ public class ContributeSshShutdownDesktopTest {
           for (Child remote : server.children.subList(first, server.children.size()))
             verifyStopped(remote);
           assertFalse(Lizzie.frame.isContributing);
+          verifySharedFailure(work);
         }
         assertNull(server.failure.get(), "SSH fixture must not fail");
       }
@@ -117,7 +142,7 @@ public class ContributeSshShutdownDesktopTest {
           Lizzie.config.contributeUseCommand = true;
           Lizzie.config.contributeUsePureCommand = true;
           Lizzie.config.contributeUserName = "fixture-user";
-          Lizzie.config.contributeCommand = mode;
+          Lizzie.config.contributeCommand = mode + " " + COMMAND_CANARY;
           Lizzie.config.leelazConfig.put(
               "contribute-engine-ssh-info",
               new JSONObject()
@@ -141,6 +166,10 @@ public class ContributeSshShutdownDesktopTest {
 
   private static void remoteChild(Path work, String mode) throws Exception {
     Files.writeString(work.resolve("ready"), "ready");
+    if (mode.equals("fatal") || mode.equals("retry")) {
+      System.out.println(STDOUT_CANARY);
+      System.out.println("2026-12-02 00:00:00: KataGo v" + VERSION_CANARY + ".11.0");
+    }
     if (mode.equals("clean")) {
       System.out.println("All cleaned up, quitting");
       System.exit(0);
@@ -164,6 +193,110 @@ public class ContributeSshShutdownDesktopTest {
   }
 
   private record Child(Process process, Path work) {}
+
+  /** The real contribution failure window may show remote output; its shared snapshot may not. */
+  private static void verifySharedFailure(Path work) throws Exception {
+    EngineFailedMessage dialog = ContributeStartupDesktopTest.failureWindow();
+    assertNotNull(dialog);
+    ContributeStartupDesktopTest.await(() -> localFailureText(dialog).contains(STDERR_CANARY));
+    assertTrue(localFailureText(dialog).contains(STDOUT_CANARY));
+    var field = EngineFailedMessage.class.getDeclaredField("displayedDiagnostic");
+    field.setAccessible(true);
+    AtomicReference<EngineStartupDiagnostic> displayed = new AtomicReference<>();
+    SwingUtilities.invokeAndWait(() -> {
+      try {
+        displayed.set((EngineStartupDiagnostic) field.get(dialog));
+      } catch (IllegalAccessException error) {
+        throw new AssertionError(error);
+      }
+    });
+    EngineStartupDiagnostic diagnostic = displayed.get();
+    JSONObject expected = diagnostic.toJson();
+    assertEquals("CONTRIBUTE", expected.getString("launchPurpose"));
+    assertEquals("ssh", expected.getJSONObject("launch").getString("transport"));
+    assertFalse(expected.getString("stdout").isBlank());
+    assertFalse(expected.getString("stderr").isBlank());
+    assertNoPrivateText(diagnostic.shareText());
+    SwingUtilities.invokeAndWait(() -> {
+      JButton detailsButton = button(dialog, "EngineFailedMessage.details");
+      assertNotNull(detailsButton);
+      detailsButton.doClick();
+      Window details = java.util.Arrays.stream(dialog.getOwnedWindows())
+          .filter(window -> "EngineFailedMessage.diagnosticWindow".equals(window.getName()))
+          .findFirst().orElseThrow();
+      assertTrue(details.isShowing());
+      JButton copyButton = button(details, "EngineFailedMessage.copyError");
+      assertNotNull(copyButton);
+      copyButton.doClick();
+    });
+    String copied = (String) Toolkit.getDefaultToolkit().getSystemClipboard()
+        .getData(DataFlavor.stringFlavor);
+    assertNoPrivateText(copied);
+    JSONObject copy = new JSONObject(copied);
+    assertEquals(diagnostic.attemptId(), copy.getString("attemptId"));
+    assertEquals(diagnostic.engineId(), copy.getString("engineId"));
+    var request = new DiagnosticBundleRequest(
+        LoggingRuntime.current().orElseThrow(), java.util.Set.of(), false, false,
+        Lizzie.config.config, null, null, "test", "unknown", diagnostic);
+    Path zip = new DiagnosticBundleExporter(work.resolve("diagnostic-exports")).export(request);
+    boolean recorded = false;
+    try (var archive = new java.util.zip.ZipFile(zip.toFile())) {
+      var entries = archive.entries();
+      while (entries.hasMoreElements()) {
+        var entry = entries.nextElement();
+        String content = new String(archive.getInputStream(entry).readAllBytes(), StandardCharsets.UTF_8);
+        assertNoPrivateText(content);
+        if (entry.getName().equals("snapshots/engine-startup-failure.json")) {
+          JSONObject exported = new JSONObject(content).getJSONObject("failure");
+          assertEquals(diagnostic.attemptId(), exported.getString("attemptId"));
+          assertEquals(diagnostic.engineId(), exported.getString("engineId"));
+          assertEquals(expected.getString("collectionState"), exported.getString("collectionState"));
+          assertEquals(expected.getString("stderr"), exported.getString("stderr"));
+        }
+        recorded |= entry.getName().startsWith("logs/")
+            && content.contains("startup-failed") && content.contains(diagnostic.attemptId());
+      }
+    }
+    assertTrue(recorded, "the exported WARN must belong to the displayed contribution attempt");
+  }
+
+  private static void assertNoPrivateText(String text) {
+    for (String value : PRIVATE_TEXT) assertFalse(text.contains(value), value + " in " + text);
+  }
+
+  private static String localFailureText(EngineFailedMessage dialog) {
+    AtomicReference<String> text = new AtomicReference<>();
+    try {
+      SwingUtilities.invokeAndWait(() -> text.set(localText(dialog)));
+    } catch (Exception error) {
+      throw new AssertionError(error);
+    }
+    return text.get();
+  }
+
+  private static String localText(Component component) {
+    if (component instanceof JTextArea area
+        && "EngineFailedMessage.localFailure".equals(area.getName())) return area.getText();
+    if (component instanceof Container container) {
+      for (Component child : container.getComponents()) {
+        String text = localText(child);
+        if (!text.isEmpty()) return text;
+      }
+    }
+    return "";
+  }
+
+  private static JButton button(Component component, String name) {
+    if (component instanceof JButton button
+        && name.equals(button.getName())) return button;
+    if (component instanceof Container container) {
+      for (Component child : container.getComponents()) {
+        JButton found = button(child, name);
+        if (found != null) return found;
+      }
+    }
+    return null;
+  }
 
   private static final class SshFixture implements AutoCloseable {
     final SshServer server = SshServer.setUpDefaultServer();
@@ -193,6 +326,7 @@ public class ContributeSshShutdownDesktopTest {
     private final class RemoteCommand implements Command {
       private final String command;
       private InputStream input;
+      private OutputStream error;
       private ExitCallback exit;
 
       private RemoteCommand(String command) {
@@ -210,7 +344,7 @@ public class ContributeSshShutdownDesktopTest {
       }
 
       @Override
-      public void setErrorStream(OutputStream error) {}
+      public void setErrorStream(OutputStream error) { this.error = error; }
 
       @Override
       public void setExitCallback(ExitCallback exit) {
@@ -221,8 +355,12 @@ public class ContributeSshShutdownDesktopTest {
       public void start(ChannelSession channel, org.apache.sshd.server.Environment environment)
           throws IOException {
         try {
-          if (!List.of("stop", "clean", "fatal", "retry").contains(command))
+          String[] arguments = command.split(" ", 2);
+          if (arguments.length != 2 || !COMMAND_CANARY.equals(arguments[1])
+              || !List.of("stop", "clean", "fatal", "retry").contains(arguments[0]))
             throw new IOException("Unexpected fixture command");
+          error.write((STDERR_CANARY + "\n").getBytes(StandardCharsets.UTF_8));
+          error.flush();
           Path run = Files.createTempDirectory(work, "ssh-child-");
           List<String> args =
               List.of(
@@ -236,7 +374,7 @@ public class ContributeSshShutdownDesktopTest {
                   ContributeSshShutdownDesktopTest.class.getName(),
                   "child",
                   run.toString(),
-                  command);
+                  arguments[0]);
           Process process =
               new ProcessBuilder(args).redirectError(run.resolve("stderr.log").toFile()).start();
           children.add(new Child(process, run));

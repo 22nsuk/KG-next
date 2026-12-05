@@ -3,8 +3,13 @@ package featurecat.lizzie.gui;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import featurecat.lizzie.logging.LoggingRuntime;
+import featurecat.lizzie.logging.SharedDiagnosticLogs;
+import featurecat.lizzie.logging.WorkDirectoryResolution;
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.nio.file.Path;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
@@ -15,6 +20,16 @@ import javax.swing.SwingUtilities;
 /** Controls the real shared save worker while callers retain their production save paths. */
 public final class SgfSaveTestSupport {
   private SgfSaveTestSupport() {}
+
+  public static LoggingRuntime startLogging(Path directory) {
+    LoggingRuntime.current().ifPresent(LoggingRuntime::shutdown);
+    return LoggingRuntime.initialize(new WorkDirectoryResolution(directory, List.of()));
+  }
+
+  public static void assertPrivateSaveDiagnostics(
+      LoggingRuntime runtime, String... privateNames) throws Exception {
+    SharedDiagnosticLogs.assertAppAndBundle(runtime, "sgf operation=save outcome=ok", privateNames);
+  }
 
   public static BlockedWriter blockWorker() throws Exception {
     return new BlockedWriter();

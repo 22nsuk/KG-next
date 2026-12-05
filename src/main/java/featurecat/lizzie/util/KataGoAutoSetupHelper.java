@@ -2,6 +2,7 @@ package featurecat.lizzie.util;
 
 import featurecat.lizzie.Config;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.analysis.EngineCommandVisibility;
 import featurecat.lizzie.analysis.EngineManager;
 import featurecat.lizzie.gui.EngineData;
 import featurecat.lizzie.logging.MaintenanceObservation;
@@ -463,6 +464,11 @@ public final class KataGoAutoSetupHelper {
                   : Lizzie.config.getRuntimeWorkDirectory().toPath().toAbsolutePath().normalize();
     }
 
+    EngineCommandVisibility commandVisibility() {
+      return EngineCommandVisibility.fromSavedCommand(
+          discovery == null ? null : discovery.sourceCommand);
+    }
+
     public boolean hasEngine() {
       return enginePath != null && Files.isRegularFile(enginePath);
     }
@@ -855,10 +861,7 @@ public final class KataGoAutoSetupHelper {
         || !EngineThreadPolicy.isLocalKataGoCommand(entry.commands, entry.useJavaSSH)) {
       return null;
     }
-    String command =
-        entry.commands.startsWith("encryption||")
-            ? Utils.doDecrypt2(entry.commands.substring(12))
-            : entry.commands;
+    String command = HiddenEngineCommand.decode(entry.commands);
     List<String> tokens = Utils.splitCommand(command);
     if (tokens == null || tokens.isEmpty()) return null;
     List<String> normalized = new ArrayList<>();

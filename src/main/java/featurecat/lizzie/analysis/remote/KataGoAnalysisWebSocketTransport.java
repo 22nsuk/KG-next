@@ -388,7 +388,7 @@ public class KataGoAnalysisWebSocketTransport implements EngineTransport {
             queryId, genmove, ownership, intervalCentisec, player, queryContext.parameterSnapshot);
     try {
       String payload = query.toString();
-      NetworkObservation.tracePayload(NetworkEndpointCategory.PROTOCOL, "send", () -> payload);
+      NetworkObservation.traceWebSocketFrame(true, payload.length());
       current
           .sendText(payload, true)
           .whenComplete((ignored, failure) -> completeAnalysisSend(queryContext, failure));
@@ -942,7 +942,7 @@ public class KataGoAnalysisWebSocketTransport implements EngineTransport {
       terminate.put("terminateId", query.queryId);
       try {
         String payload = terminate.toString();
-        NetworkObservation.tracePayload(NetworkEndpointCategory.PROTOCOL, "send", () -> payload);
+        NetworkObservation.traceWebSocketFrame(true, payload.length());
         current
             .sendText(payload, true)
             .whenComplete((ignored, failure) -> completeTerminateSend(query, failure));
@@ -1281,7 +1281,7 @@ public class KataGoAnalysisWebSocketTransport implements EngineTransport {
         if (last) {
           String message = incomingText.toString();
           incomingText.setLength(0);
-          NetworkObservation.tracePayload(NetworkEndpointCategory.PROTOCOL, "recv", () -> message);
+          NetworkObservation.traceWebSocketFrame(false, message.length());
           handleWebSocketMessage(message);
         }
       }

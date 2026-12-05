@@ -1,5 +1,6 @@
 package featurecat.lizzie.logging;
 
+import featurecat.lizzie.util.HiddenEngineCommand;
 import featurecat.lizzie.util.NetworkProxy;
 import java.math.BigDecimal;
 import java.util.List;
@@ -23,7 +24,6 @@ public final class ConfigExportProjection {
   private static final int MAX_UI_TEXT_LENGTH = 255;
   private static final int MAX_ENGINE_NAME_LENGTH = 255;
   private static final int MAX_EXECUTABLE_BASENAME_LENGTH = 255;
-
   private ConfigExportProjection() {}
 
   public static JSONObject project(JSONObject config) {
@@ -153,6 +153,12 @@ public final class ConfigExportProjection {
   }
 
   private static void putEngineSummary(JSONObject target, String command, boolean useJavaSsh) {
+    // Neither a hidden command's blob nor any part of it is a summary of the command.
+    if (HiddenEngineCommand.isHidden(command)) {
+      target.put("kind", EngineBootstrapFacts.HIDDEN);
+      target.put("executable", EngineBootstrapFacts.HIDDEN);
+      return;
+    }
     target.put("kind", engineKind(command));
     // A remote shell command may start with a secret-bearing assignment instead of an executable.
     target.put("executable", useJavaSsh ? "unknown" : executableBasename(command));

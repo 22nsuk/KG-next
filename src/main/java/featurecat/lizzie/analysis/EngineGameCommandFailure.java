@@ -20,15 +20,22 @@ final class EngineGameCommandFailure {
   }
 
   /** The command could not be queued or written; {@code command} null means the stop fence. */
-  static String notSent(String command) {
-    return EngineGameParameterSession.text(
-        "EngineGameCommand.notSent", command == null ? FENCE : command);
+  static String notSent(String command, EngineCommandVisibility visibility) {
+    return notSent(command, null, visibility);
   }
 
-  /** As {@link #notSent(String)}, keeping the send failure itself in the log. */
-  static String notSent(String command, RuntimeException cause) {
-    LOG.warn("Engine-game command {} could not be sent", command == null ? FENCE : command, cause);
-    return notSent(command);
+  /** A protected engine can echo its command in either the exception or its cause. */
+  static String notSent(String command, RuntimeException cause, EngineCommandVisibility visibility) {
+    String sharedCommand = command == null ? FENCE : visibility.engineOutput(command);
+    if (cause != null) {
+      if (visibility.isHidden()) {
+        LOG.warn(
+            "Engine-game command {} could not be sent: {}", sharedCommand, cause.getClass().getName());
+      } else {
+        LOG.warn("Engine-game command {} could not be sent", sharedCommand, cause);
+      }
+    }
+    return EngineGameParameterSession.text("EngineGameCommand.notSent", sharedCommand);
   }
 
   static String rejected(String command, String response) {

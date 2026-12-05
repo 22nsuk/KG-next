@@ -17,6 +17,49 @@ class KataGoRulesTest {
           + "\"whiteHandicapBonus\":\"0\"}";
 
   @Test
+  void onlyAValueMadeOfAPresetsOwnWordsSpellsAnOfficialPreset() {
+    for (String name : KataGoRules.officialPresetNames()) {
+      assertTrue(KataGoRules.spellsOfficialPreset(name), name);
+      assertTrue(
+          KataGoRules.spellsOfficialPreset(KataGoRules.parse(name).orElseThrow().toGtpArgument()),
+          name);
+    }
+    assertTrue(KataGoRules.spellsOfficialPreset(" New_Zealand "));
+    // Another writer's key order and spacing still say nothing but the preset.
+    assertTrue(
+        KataGoRules.spellsOfficialPreset(
+            "{ \"ko\": \"SIMPLE\", \"scoring\": \"AREA\", \"tax\": \"NONE\",\n"
+                + "  \"suicide\": false, \"hasButton\": false,\n"
+                + "  \"whiteHandicapBonus\": \"N\", \"friendlyPassOk\": true }"));
+
+    String chinese = KataGoRules.parse("chinese").orElseThrow().toGtpArgument();
+    String[] others = {
+      null,
+      "",
+      "PrivateRulesText",
+      // A reply line is not a saved value.
+      "= " + chinese,
+      // Valid rules that match no preset.
+      chinese.replace("\"SIMPLE\"", "\"SITUATIONAL\""),
+      // An engine that reports no friendlyPassOk does not prove the preset.
+      "{\"hasButton\":false,\"ko\":\"SIMPLE\",\"scoring\":\"AREA\",\"suicide\":false,"
+          + "\"tax\":\"NONE\",\"whiteHandicapBonus\":\"N\"}",
+      chinese.replace("}", ",\"extension\":\"PrivateRulesText\"}"),
+      chinese + " PrivateRulesText",
+      chinese.replace("{", "{/*PrivateRulesText*/"),
+      chinese.replace("\"ko\"", "ko"),
+      // As many fields as a preset, one of them said twice.
+      "{\"ko\":\"PrivateRulesText\",\"ko\":\"SIMPLE\",\"scoring\":\"AREA\",\"tax\":\"NONE\","
+          + "\"suicide\":false,\"hasButton\":false,\"whiteHandicapBonus\":\"N\"}",
+      // As many fields as a preset, one of them not a rules field.
+      chinese.replace("\"friendlyPassOk\":true", "\"extension\":\"PrivateRulesText\""),
+    };
+    for (String other : others) {
+      assertFalse(KataGoRules.spellsOfficialPreset(other), String.valueOf(other));
+    }
+  }
+
+  @Test
   void chineseSimpleAndPositionalShareChineseSummaryButAreNotEquivalent() {
     KataGoRules simple = KataGoRules.parse("chinese").orElseThrow();
     KataGoRules positional = KataGoRules.parse("chinese-ogs").orElseThrow();

@@ -3,6 +3,7 @@ package featurecat.lizzie.gui;
 import static org.junit.jupiter.api.Assertions.*;
 
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.analysis.EngineCommandVisibility;
 import featurecat.lizzie.analysis.EngineManager;
 import featurecat.lizzie.analysis.EngineStartupDiagnostics;
 import featurecat.lizzie.analysis.Leelaz;
@@ -59,7 +60,8 @@ class EngineSynchronizationFailureDesktopTest {
         Object reason = ready ? DETAIL : new IllegalStateException(DETAIL);
         Leelaz engine = new Leelaz(COMMAND);
         if (ready) {
-          var attempt = EngineStartupDiagnostics.getDefault().begin("controlled", "MAIN_BOARD", List.of("controlled-engine", "--gtp"), true);
+          var attempt = EngineStartupDiagnostics.getDefault().begin("controlled", "MAIN_BOARD", List.of("controlled-engine", "--gtp"), true,
+              EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
           attempt.ready();
           attempt.fail("board-sync", DETAIL);
           assertNull(attempt.snapshot());

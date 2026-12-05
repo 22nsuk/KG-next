@@ -13,6 +13,8 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 import java.text.MessageFormat;
 import javax.swing.SwingUtilities;
 import org.slf4j.Logger;
@@ -27,11 +29,17 @@ abstract class SshEngineController {
 
   private final String host;
   private final int port;
+  private final EngineCommandVisibility commandVisibility;
   private volatile SshCommandSession session;
   private SshCommandSession.ConnectionAttempt connecting;
   private boolean closed;
 
   SshEngineController(String ip, String port) {
+    this(ip, port, EngineCommandVisibility.VISIBLE);
+  }
+
+  SshEngineController(String ip, String port, EngineCommandVisibility commandVisibility) {
+    this.commandVisibility = commandVisibility;
     this.host = ip == null ? "" : ip.trim();
     this.port = SshTarget.parsePort(port);
   }
@@ -43,7 +51,7 @@ abstract class SshEngineController {
     try {
       plaintext = SshEnginePasswords.reveal(password);
     } catch (IOException e) {
-      LOG.warn("Saved SSH password for {}:{} is unavailable", host, port, e);
+      LOG.warn("Saved SSH password is unavailable errorType={}", e.getClass().getSimpleName());
       if (!isClosed()) onConnectionFailed(savedPasswordUnavailableMessage(e));
       return Boolean.FALSE;
     }
@@ -65,7 +73,14 @@ abstract class SshEngineController {
       onConnectionFailed("SSH private key file is not set.");
       return Boolean.FALSE;
     }
-    return start(command, userName, SshCredential.privateKeyFile(keyFile.toPath()));
+    Path path;
+    try {
+      path = keyFile.toPath();
+    } catch (InvalidPathException invalidPath) {
+      if (!isClosed()) onConnectionFailed("SSH private key path is invalid.");
+      return Boolean.FALSE;
+    }
+    return start(command, userName, SshCredential.privateKeyFile(path));
   }
 
   private Boolean start(String command, String userName, SshCredential credential) {
@@ -86,14 +101,14 @@ abstract class SshEngineController {
         connecting = null;
         published = true;
       }
-      LOG.info("Started remote engine over SSH on {}", target.knownHostsName());
+      LOG.info("Started remote engine over SSH");
       return Boolean.TRUE;
     } catch (SshAuthenticationException e) {
-      LOG.warn("Remote SSH engine login rejected for {}:{}", host, port);
+      LOG.warn("Remote SSH engine login rejected");
       if (!isClosed()) onAuthenticationRejected();
       return Boolean.FALSE;
     } catch (IOException | RuntimeException e) {
-      LOG.warn("Remote SSH engine connection to {}:{} failed", host, port, e);
+      LOG.warn("Remote SSH engine connection failed errorType={}", e.getClass().getSimpleName());
       if (!isClosed()) onConnectionFailed(describeFailure(e));
       return Boolean.FALSE;
     } finally {
@@ -119,7 +134,7 @@ abstract class SshEngineController {
           try {
             action.run();
           } catch (org.json.JSONException failure) {
-            LOG.warn("Unable to display SSH connection failure", failure);
+            LOG.warn("Unable to display SSH connection failure errorType={}", failure.getClass().getSimpleName());
           }
         };
     if (SwingUtilities.isEventDispatchThread()) publish.run();
@@ -136,10 +151,12 @@ abstract class SshEngineController {
   /** The connection could not be established or the command could not be started. */
   protected abstract void onConnectionFailed(String message);
 
-  static String describeFailure(Exception failure) {
-    if (failure instanceof SshHostKeyMismatchException mismatch
-        && Lizzie.resourceBundle != null
-        && Lizzie.resourceBundle.containsKey("SSHController.hostKeyChanged")) {
+  private String describeFailure(Exception failure) {
+    if (failure instanceof SshHostKeyMismatchException mismatch) {
+      if (Lizzie.resourceBundle == null
+          || !Lizzie.resourceBundle.containsKey("SSHController.hostKeyChanged")) {
+        return mismatch.getMessage();
+      }
       return MessageFormat.format(
           Lizzie.resourceBundle.getString("SSHController.hostKeyChanged"),
           mismatch.hostName(),
@@ -147,6 +164,8 @@ abstract class SshEngineController {
           mismatch.presentedFingerprint(),
           String.valueOf(mismatch.knownHostsFile()));
     }
+    // Transport or server error text can quote the command submitted for execution.
+    if (commandVisibility.isHidden()) return EngineCommandVisibility.HIDDEN_VALUE;
     String message = failure.getLocalizedMessage();
     if (message != null && !message.isBlank()) {
       return message;

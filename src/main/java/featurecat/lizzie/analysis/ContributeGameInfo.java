@@ -18,4 +18,6 @@ public class ContributeGameInfo {
   public String gameResult = "";
   public boolean isRatingGame = false;
   public boolean saved = false;
+  /** Whether any metadata for this game came from an SSH connection. */
+  public boolean sshSource;
 }

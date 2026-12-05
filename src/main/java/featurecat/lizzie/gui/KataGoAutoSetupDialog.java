@@ -4562,12 +4562,6 @@ public class KataGoAutoSetupDialog extends JDialog {
                       snapshot = target.snapshot;
                       updateBenchmarkInfo();
                     });
-                SetupSnapshot currentSnapshot = target.snapshot;
-                KataGoRuntimeHelper.NvidiaRuntimeStatus runtimeStatus =
-                    KataGoRuntimeHelper.inspectNvidiaRuntime(currentSnapshot);
-                if (runtimeStatus.applicable && !runtimeStatus.ready) {
-                  KataGoRuntimeHelper.ensureBundledRuntimeReady(currentSnapshot.enginePath, this);
-                }
                 KataGoAutoSetupHelper.ProgressListener progressListener =
                     (statusText, downloadedBytes, totalBytes) ->
                         SwingUtilities.invokeLater(

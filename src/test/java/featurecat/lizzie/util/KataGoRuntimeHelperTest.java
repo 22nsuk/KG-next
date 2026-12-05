@@ -13,6 +13,7 @@ import com.sun.net.httpserver.HttpServer;
 import featurecat.lizzie.Config;
 import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.analysis.EngineCommandVisibility;
 import featurecat.lizzie.analysis.remote.RemoteComputeConfig;
 import featurecat.lizzie.gui.EngineData;
 import featurecat.lizzie.logging.LogCategories;
@@ -25,12 +26,15 @@ import featurecat.lizzie.util.KataGoAutoSetupHelper.DownloadSession;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.SetupResult;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.SetupSnapshot;
 import featurecat.lizzie.util.katago.tuning.KataGoCommandSpec;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.PrintStream;
 import java.lang.reflect.Constructor;
 import java.net.InetSocketAddress;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -52,6 +56,7 @@ import org.json.JSONObject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -2922,6 +2927,36 @@ public class KataGoRuntimeHelperTest {
   }
 
   @Test
+  void savedBenchmarkProtectsTheDecodedOpenClCacheDirectory(@TempDir Path root) throws Exception {
+    Path engine = createOpenClEngine(root);
+    String privateName = "private-benchmark-cache";
+    Path cache = root.resolve(privateName);
+    Files.createDirectories(cache.resolve("opencltuning"));
+    String command = "\"" + engine + "\" gtp -config gtp.cfg -model model.bin -override-config "
+        + "\"homeDataDir=" + cache + "\"";
+    EngineData entry = new EngineData();
+    entry.commands = "encryption||" + Utils.doEncrypt2(command);
+    withConfig(root, () -> {
+      SetupSnapshot snapshot = KataGoAutoSetupHelper.inspectSavedEngine(entry);
+      PrintStream previous = System.err;
+      String driver = System.getProperty("lizzie.opencl.nvidiaDriverVersion");
+      ByteArrayOutputStream output = new ByteArrayOutputStream();
+      try (PrintStream captured = new PrintStream(output, true, StandardCharsets.UTF_8)) {
+        System.setErr(captured);
+        System.setProperty("lizzie.opencl.nvidiaDriverVersion", "none");
+        withOsName(WINDOWS_OS_NAME, () -> KataGoRuntimeHelper.buildBenchmarkCommand(snapshot));
+      } finally {
+        System.setErr(previous);
+        restoreProperty("lizzie.opencl.nvidiaDriverVersion", driver);
+      }
+      assertTrue(Files.isDirectory(cache.resolve("opencltuning-legacy")));
+      String diagnostic = output.toString(StandardCharsets.UTF_8);
+      assertTrue(diagnostic.contains("Moved legacy KataGo OpenCL tuning cache"), diagnostic);
+      assertFalse(diagnostic.contains(privateName), diagnostic);
+    });
+  }
+
+  @Test
   void legacyOpenClTuningCacheIsQuarantinedBeforeFreshFp16Tuning() throws Exception {
     withOsName(
         WINDOWS_OS_NAME,
@@ -3112,7 +3147,7 @@ public class KataGoRuntimeHelperTest {
                           originalCommand, enginePath, (int) 0xC0000409L, true));
                   assertTrue(
                       KataGoRuntimeHelper.rememberOpenClFp32Compatibility(
-                          originalCommand, enginePath));
+                          originalCommand, enginePath, EngineCommandVisibility.VISIBLE));
 
                   List<String> recovered =
                       KataGoRuntimeHelper.prepareBundledLaunchCommand(originalCommand, enginePath);

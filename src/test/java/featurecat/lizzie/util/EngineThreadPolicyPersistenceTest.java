@@ -6,7 +6,11 @@ import featurecat.lizzie.Config;
 import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.gui.EngineData;
+import featurecat.lizzie.logging.LoggingRuntime;
+import featurecat.lizzie.logging.SharedDiagnosticLogs;
+import featurecat.lizzie.logging.WorkDirectoryResolution;
 import featurecat.lizzie.util.katago.tuning.KataGoBenchmarkSettings;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -426,6 +430,114 @@ class EngineThreadPolicyPersistenceTest {
                   },
                   null));
       assertTrue(Utils.getEngineData().isEmpty());
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
+  void automaticBenchmarkSuccessRespectsSavedVisibility(boolean hidden) throws Exception {
+    try (BenchmarkEnvironment env = new BenchmarkEnvironment()) {
+      EngineData entry = env.entry("Benchmark");
+      if (hidden) entry.commands = "encryption||" + Utils.doEncrypt2(entry.commands);
+      Utils.saveEngineSettings(new ArrayList<>(List.of(entry)));
+      var target = env.capture(entry);
+      String backend = "custom/private-model.bin.gz";
+      Files.writeString(root.resolve("benchmark-output"),
+          "You are currently using the " + backend + " version of KataGo.\n"
+              + "numSearchThreads = 8: (baseline) (recommended)\n");
+      var result = KataGoRuntimeHelper.runBenchmarkAndApply(target, null, null);
+      assertEquals(backend, result.backendLabel);
+      var output = new java.io.ByteArrayOutputStream();
+      var previous = System.out;
+      try (var console = new java.io.PrintStream(output, true, java.nio.charset.StandardCharsets.UTF_8)) {
+        System.setOut(console);
+        KataGoRuntimeHelper.reportAutomaticBenchmarkSuccess("First-run KataGo benchmark", target, result);
+      } finally {
+        System.setOut(previous);
+      }
+      String log = output.toString(java.nio.charset.StandardCharsets.UTF_8);
+      assertTrue(log.contains(hidden ? "numSearchThreads=8"
+          : KataGoRuntimeHelper.formatBenchmarkRecommendedSettings(result)), log);
+      assertEquals(!hidden, log.contains(backend), log);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
+  void automaticBenchmarkFailureRespectsSavedVisibilityInLogAndBundle(boolean hidden)
+      throws Exception {
+    var hardwareCache = KataGoRuntimeHelper.class.getDeclaredField("cachedAppleHardwareProfile");
+    hardwareCache.setAccessible(true);
+    Object previousHardware = hardwareCache.get(null);
+    try (BenchmarkEnvironment env = new BenchmarkEnvironment()) {
+      EngineData entry = env.entry("Benchmark");
+      String privateModel = "PrivateBenchmarkModel.bin.gz";
+      String privateDirectory = "PrivateBenchmarkEngine";
+      Path executable = Files.createDirectories(root.resolve(privateDirectory)).resolve("katago");
+      Files.move(env.engine, executable);
+      Files.move(root.resolve("model.bin.gz"), root.resolve(privateModel));
+      entry.commands =
+          entry.commands.replace(env.engine.toString(), executable.toString())
+              .replace("model.bin.gz", privateModel);
+      if (hidden) entry.commands = "encryption||" + Utils.doEncrypt2(entry.commands);
+      Utils.saveEngineSettings(new ArrayList<>(List.of(entry)));
+      var target = env.capture(entry);
+      String privateText = "PrivateBenchmarkOutput";
+      Files.writeString(
+          executable, "#!/bin/sh\necho \"$@\"\necho " + privateText + " >&2\nexit 7\n");
+      IOException error =
+          assertThrows(
+              IOException.class, () -> KataGoRuntimeHelper.runBenchmarkAndApply(target, null, null));
+      assertTrue(error.getMessage().contains("(exit 7)"), error.getMessage());
+      assertEquals(!hidden, error.getMessage().contains(privateModel), error.getMessage());
+      assertEquals(!hidden, error.getMessage().contains(privateText), error.getMessage());
+
+      LoggingRuntime runtime =
+          LoggingRuntime.initialize(new WorkDirectoryResolution(root, List.of()));
+      try {
+        runtime.captureStandardError();
+        KataGoRuntimeHelper.reportAutomaticBenchmarkFailure(
+            "First-run KataGo benchmark", target.snapshot, error);
+        assertThrows(
+            IOException.class,
+            () -> KataGoRuntimeHelper.runLayeredAppleSiliconBenchmark(target.snapshot, null, null));
+
+        Files.writeString(executable, "#!/bin/sh\necho " + privateText + "\n");
+        IOException malformed =
+            assertThrows(IOException.class,
+                () -> KataGoRuntimeHelper.runBenchmark(target.snapshot, null, null));
+        assertEquals(!hidden, malformed.getMessage().contains(privateText), malformed.getMessage());
+
+        assertTrue(executable.toFile().setExecutable(false));
+        IOException launch =
+            assertThrows(IOException.class,
+                () -> KataGoRuntimeHelper.runBenchmark(target.snapshot, null, null));
+        assertEquals(!hidden, launch.getMessage().contains(privateDirectory), launch.getMessage());
+        assertEquals(hidden, launch.getCause() == null, launch.toString());
+        if (hidden) assertTrue(launch.getMessage().contains("java.io.IOException"));
+        KataGoRuntimeHelper.reportAutomaticBenchmarkFailure(
+            "First-run KataGo benchmark", target.snapshot, launch);
+        Files.delete(root.resolve(privateModel));
+        String unavailable = KataGoRuntimeHelper.benchmarkUnavailableReason(target.snapshot);
+        assertFalse(unavailable.isBlank());
+        assertEquals(!hidden, unavailable.contains(privateModel), unavailable);
+        if (hidden) {
+          SharedDiagnosticLogs.assertAppAndBundle(
+              runtime, "(exit 7): <hidden-command>", privateText, privateModel, privateDirectory);
+        } else {
+          SharedDiagnosticLogs.assertAppAndBundle(runtime, privateText);
+        }
+        String log = Files.readString(runtime.logsDirectory().resolve("app.log"));
+        assertTrue(log.contains("First-run KataGo benchmark failed:"), log);
+        assertTrue(log.contains("Skipping KataGo Metal candidate"), log);
+      } finally {
+        runtime.shutdown();
+      }
+    } finally {
+      // The layered benchmark caches this host's probe; later tests simulate other hosts.
+      hardwareCache.set(null, previousHardware);
     }
   }
 

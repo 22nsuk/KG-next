@@ -3,11 +3,18 @@ package featurecat.lizzie.gui;
 import static org.junit.jupiter.api.Assertions.*;
 
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.analysis.EngineCommandVisibility;
+import featurecat.lizzie.analysis.EngineStartupDiagnostics;
+import featurecat.lizzie.logging.TraceScope;
+import featurecat.lizzie.util.OsPlatform;
 import java.awt.Window;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import javax.swing.JDialog;
@@ -19,6 +26,8 @@ import org.junit.jupiter.api.Test;
 public class ContributeStartupDesktopTest {
   static final String REJECTION =
       "This version of KataGo is not enabled for distributed. If this exact version was working previously, then changes in the run require a newer version - please update KataGo to the latest version or release. But if this is already the official newest version of KataGo, or you think that not enabling this version is an oversight, please ask server admins to enable the following version hash: 4b8de63bea2bd8790db96cd6f8daf86dc87be6f7-eigen";
+  private static final String INVALID_OWNERSHIP = "OpaqueOwnership6J";
+  private static final String INVALID_RULE = "OpaqueRule6H";
 
   @Test
   void serverRejectionUsesOneLaunchAndRetainsFailure() throws Exception {
@@ -33,6 +42,11 @@ public class ContributeStartupDesktopTest {
   @Test
   void stderrEofKeepsProcessAliveUntilExitOrFatalError() throws Exception {
     probe("stderr-eof");
+  }
+
+  @Test
+  void stderrAfterDrainDeadlineCannotBeatDelayedLifecyclePoll() throws Exception {
+    probe("late-tail");
   }
 
   @Test
@@ -60,6 +74,11 @@ public class ContributeStartupDesktopTest {
     probe("modal");
   }
 
+  @Test
+  void externalSshResultReadKeepsSuccessfulResultsAndProtectsReadFailures() throws Exception {
+    probe("result-disclosure");
+  }
+
   private void probe(String suite) throws Exception {
     DesktopProbeProcess.requireDisplay();
     Path result =
@@ -81,7 +100,11 @@ public class ContributeStartupDesktopTest {
       System.setProperty("lizzie.work.dir", work.toString());
       Lizzie.main(new String[0]);
       await(() -> Lizzie.frame != null && Lizzie.frame.isShowing());
-      if (args[0].equals("permanent")) {
+      if (args[0].equals("result-disclosure")) {
+        verifyResultReadDisclosure(work);
+      } else if (args[0].equals("late-tail")) {
+        verifyLateTail(work);
+      } else if (args[0].equals("permanent")) {
         for (String mode :
             List.of(
                 "reject-json", "reject-text", "unsupported-out", "unsupported-err", "duplicate")) {
@@ -466,6 +489,20 @@ public class ContributeStartupDesktopTest {
         StandardOpenOption.CREATE,
         StandardOpenOption.APPEND);
     switch (mode) {
+      case "late-tail" -> {
+        if (Files.exists(run.resolve("release"))) {
+          System.err.println("ERROR controlled retry failure");
+          break;
+        }
+        System.out.println("early contribution stdout");
+        waitFile(run.resolve("close-stdout"));
+        System.out.close();
+        waitFile(run.resolve("release"));
+        System.err.println("ERROR late contribution stderr");
+        System.err.println("Starting game 1");
+        System.err.println("All cleaned up, quitting");
+        System.err.println(gameOutput());
+      }
       case "queued-first", "queued-final", "queued-replaced" -> {
         Files.writeString(run.resolve("pid"), Long.toString(ProcessHandle.current().pid()));
         JSONObject game = gameOutput();
@@ -643,6 +680,215 @@ public class ContributeStartupDesktopTest {
     return run;
   }
 
+  private static void verifyResultReadDisclosure(Path work) throws Exception {
+    var runtime = featurecat.lizzie.logging.LoggingRuntime.current().orElseThrow();
+    runtime.captureStandardError();
+    var scopes = java.util.EnumSet.of(TraceScope.ENGINE_GTP);
+    runtime.startFullTrace(scopes);
+    String privateFilename = "OpaqueResultFile3P";
+    // Run protected sources first so ordinary local diagnostics cannot pollute their bundle.
+    for (boolean ssh : List.of(true, false)) {
+      for (boolean readFailure : List.of(true, false)) {
+        Path run = Files.createTempDirectory(work, "result-read-");
+        Path sgf = run.resolve(privateFilename + ".sgf");
+        if (readFailure) Files.createDirectory(sgf);
+        else Files.writeString(sgf, "(;SZ[19]RE[B+R])");
+        String player = ssh ? "OpaqueSshPlayer6V" : "PublicLocalPlayer";
+        String command = resultReadCommand(run, ssh, privateFilename, player, readFailure);
+        SwingUtilities.invokeAndWait(() -> {
+          Lizzie.frame.closeContributeEngine();
+          Lizzie.config.contributeUseCommand = true;
+          Lizzie.config.contributeUsePureCommand = true;
+          Lizzie.config.contributeUserName = "fixture-user";
+          Lizzie.config.contributePassword = "fixture-password";
+          Lizzie.config.contributeCommand = command;
+          Lizzie.frame.startContributeEngine();
+          try {
+            var base = featurecat.lizzie.analysis.ContributeEngine.class.getDeclaredField("courseFile");
+            base.setAccessible(true);
+            base.set(Lizzie.frame.contributeEngine, run.toString());
+          } catch (ReflectiveOperationException failure) {
+            throw new AssertionError(failure);
+          }
+        });
+        var engine = Lizzie.frame.contributeEngine;
+        await(() -> !Lizzie.frame.isContributing);
+        SwingUtilities.invokeAndWait(() -> {
+          assertEquals(1, games(engine).size());
+          var game = games(engine).get(0);
+          assertTrue(game.complete);
+          assertEquals(ssh, game.sshSource);
+          assertEquals(readFailure ? "" : "B+R", game.gameResult);
+          var move = game.moveList.get(game.moveList.size() - 1);
+          assertEquals(!readFailure, move.hasOwnership);
+          if (!readFailure) assertEquals(-0.25, move.ownershipArray.get(0));
+          var firstMove = Lizzie.board.getHistory().getStart().next().orElseThrow().getData();
+          assertEquals(24, firstMove.getPlayouts());
+          assertEquals(player, firstMove.engineName);
+          assertNull(failureWindow(), "a result-file error must not become a startup failure");
+        });
+        if (ssh && !readFailure) verifyMissingContributionFile(work, engine, privateFilename, player);
+        var request = new featurecat.lizzie.logging.DiagnosticBundleRequest(
+            runtime, scopes, new JSONObject(), null, "test");
+        Path zip = new featurecat.lizzie.logging.DiagnosticBundleExporter(run.resolve("exports"))
+            .export(request);
+        String persisted = Files.readString(work.resolve("logs/app.log"));
+        if (ssh) {
+          assertFalse(persisted.contains(privateFilename));
+          assertFalse(persisted.contains(player));
+          if (!readFailure) assertTrue(
+              persisted.contains("sgf operation=open outcome=failed errorType=NoSuchFileException"),
+              "the missing SGF must reach the file reader");
+          assertFalse(persisted.contains(INVALID_OWNERSHIP));
+          assertFalse(persisted.contains(INVALID_RULE));
+          if (readFailure) {
+            assertTrue(persisted.contains("Invalid contribution ownership: error=NumberFormatException"));
+            assertTrue(persisted.contains("Invalid contribution rules: error=JSONException"));
+          }
+        } else if (readFailure) assertTrue(persisted.contains(privateFilename),
+            "visible local read errors keep their path before normal ZIP path redaction");
+        boolean event = false;
+        boolean localException = false;
+        boolean cacheDecision = false;
+        boolean ownershipDiagnostic = false;
+        boolean rulesDiagnostic = false;
+        boolean missingSgf = false;
+        try (var archive = new java.util.zip.ZipFile(zip.toFile())) {
+          var entries = archive.entries();
+          while (entries.hasMoreElements()) {
+            var entry = entries.nextElement();
+            String content = new String(archive.getInputStream(entry).readAllBytes(),
+                java.nio.charset.StandardCharsets.UTF_8);
+            if (ssh) {
+              assertFalse(content.contains(privateFilename), entry.getName());
+              assertFalse(content.contains(player), entry.getName());
+              assertFalse(content.contains(INVALID_OWNERSHIP), entry.getName());
+              assertFalse(content.contains(INVALID_RULE), entry.getName());
+            }
+            ownershipDiagnostic |= content.contains(ssh
+                ? "Invalid contribution ownership: error=NumberFormatException" : INVALID_OWNERSHIP);
+            rulesDiagnostic |= content.contains(ssh
+                ? "Invalid contribution rules: error=JSONException" : INVALID_RULE);
+            String traceName = ssh ? EngineCommandVisibility.HIDDEN_VALUE : player;
+            cacheDecision |= content.lines().anyMatch(
+                line -> line.contains("analysis-cache ") && line.contains("engine=" + traceName));
+            event |= content.contains("Could not read contribution result: error=FileNotFoundException");
+            localException |= content.contains("java.io.FileNotFoundException:");
+            missingSgf |= content.contains("sgf operation=open outcome=failed errorType=NoSuchFileException");
+          }
+        }
+        assertTrue(cacheDecision, "the cache trace uses the contributing game's disclosure policy");
+        if (readFailure) assertTrue(ownershipDiagnostic, "the ownership error is diagnosable");
+        if (readFailure) assertTrue(rulesDiagnostic, "the rules error is diagnosable");
+        if (ssh && readFailure) assertTrue(event, "the protected failure keeps its exception type");
+        if (ssh && !readFailure) assertTrue(missingSgf, "the failed reopen must survive export");
+        if (!ssh && readFailure) assertTrue(localException, "visible local read errors keep useful detail");
+      }
+    }
+  }
+
+  private static void verifyMissingContributionFile(
+      Path work, featurecat.lizzie.analysis.ContributeEngine engine, String gameId, String player)
+      throws Exception {
+    SwingUtilities.invokeAndWait(engine::saveAllGames);
+    await(() -> notification() != null);
+    SwingUtilities.invokeAndWait(() -> notification().dispose());
+    SgfSaveTestSupport.awaitPending();
+    Path saved;
+    try (var files = Files.walk(work.resolve("ContributeGames"))) {
+      saved = files.filter(Files::isRegularFile).filter(path -> {
+        String name = path.getFileName().toString();
+        return name.contains(gameId) && name.contains(player) && name.endsWith(".sgf");
+      }).findFirst().orElseThrow();
+    }
+    assertTrue(Files.readString(saved).contains("PB[" + player + "]"));
+    SwingUtilities.invokeAndWait(() -> Lizzie.frame.closeContributeEngine());
+    Files.delete(saved);
+    assertFalse(Lizzie.frame.openFileAsync(saved.toFile(), true, false).get(5, TimeUnit.SECONDS));
+    SwingUtilities.invokeAndWait(() -> {
+      for (Window window : Window.getWindows()) if (window instanceof JDialog) window.dispose();
+    });
+  }
+
+  private static void verifyLateTail(Path work) throws Exception {
+    Path run = start(work, "late-tail", true);
+    var engine = Lizzie.frame.contributeEngine;
+    var launch = field(engine, "active");
+    var attempt = (EngineStartupDiagnostics.Attempt) field(launch, "diagnostic");
+    var lifecycle = (ScheduledExecutorService) field(engine, "lifecycle");
+    var entered = new CountDownLatch(1);
+    var resume = new CountDownLatch(1);
+    var poll = lifecycle.submit(() -> {
+      entered.countDown();
+      return resume.await(20, TimeUnit.SECONDS);
+    });
+    try {
+      assertTrue(entered.await(10, TimeUnit.SECONDS));
+      Files.writeString(run.resolve("close-stdout"), "");
+      await(() -> {
+        synchronized (engine) { return (boolean) field(launch, "stdoutEnded"); }
+      });
+      // Both reader threads run while the owner's first finishWhenDrained is still queued.
+      assertFalse(resume.await(EngineStartupDiagnostics.Policy.production().deadlineMillis() + 100,
+          TimeUnit.MILLISECONDS));
+      Files.writeString(run.resolve("release"), "");
+      await(() -> {
+        synchronized (engine) { return (boolean) field(launch, "stderrEnded"); }
+      });
+      SwingUtilities.invokeAndWait(() -> {
+        assertEquals(0, engine.watchingGameIndex, "the active owner still displays late game data");
+        assertEquals(2, games(engine).get(0).moveList.size());
+        assertNull(notification(), "late exit text cannot announce success");
+      });
+      assertNull(attempt.snapshot());
+    } finally {
+      resume.countDown();
+    }
+    assertTrue(poll.get(10, TimeUnit.SECONDS));
+    await(() -> {
+      synchronized (engine) { return (boolean) field(launch, "terminal"); }
+    });
+    assertNotNull(attempt.snapshot(), "late startup or clean-exit text cannot suppress the failure");
+    var record = attempt.snapshot().toJson();
+    assertEquals("partial", record.getString("collectionState"));
+    assertEquals("timeout", record.getJSONObject("sources").getJSONObject("process-tail")
+        .getString("terminalReason"));
+    assertEquals("early contribution stdout", record.getString("stdout"));
+    assertEquals("", record.getString("stderr"));
+    assertFalse(record.getString("originalError").contains("late contribution"));
+    verifyFailure(run, 4, null);
+  }
+
+  private static String resultReadCommand(
+      Path run, boolean ssh, String gameId, String player, boolean malformed)
+      throws IOException {
+    JSONObject candidate = new JSONObject()
+        .put("order", 0).put("move", "Q16").put("visits", 24).put("winrate", 0.5)
+        .put("lcb", 0.4).put("prior", 0.1).put("scoreLead", 1.0).put("scoreStdev", 2.0)
+        .put("pv", new org.json.JSONArray(List.of("Q16")));
+    JSONObject game = gameOutput().put("gameId", gameId).put("blackPlayer", player)
+        .put("whitePlayer", player).put("moveInfos", new org.json.JSONArray().put(candidate))
+        .put("ownership", new org.json.JSONArray(malformed
+            ? List.of(0.25, INVALID_OWNERSHIP) : java.util.Collections.nCopies(19 * 19, 0.25)));
+    if (malformed) game.getJSONObject("rules").put("suicide", INVALID_RULE);
+    Path transcript = Files.write(run.resolve("engine-output.txt"), List.of(
+        game.toString(),
+        "2026-12-02 00:00:00+0000: Finished game 7 (training), uploaded sgf "
+            + gameId + ".sgf and training data fixture.npz",
+        "All cleaned up, quitting"));
+    // The executable name selects the real disclosure policy. Its only job is to replay stdout.
+    String name = ssh ? "ssh" : "local-engine";
+    if (OsPlatform.isWindows()) {
+      Path launcher = Files.copy(Path.of(System.getenv("SystemRoot"), "System32", "cmd.exe"),
+          run.resolve(name + ".exe"));
+      return quote(launcher.toString()) + " /d /c type engine-output.txt";
+    }
+    // A multicall cat selects its operation from argv[0], so invoke it under its own name.
+    Path launcher = Files.writeString(run.resolve(name), "#!/bin/sh\nexec /bin/cat \"$1\"\n");
+    assertTrue(launcher.toFile().setExecutable(true));
+    return quote(launcher.toString()) + " " + quote(transcript.toString());
+  }
+
   private static String command(Path run, String mode) {
     return quote(
             Path.of(
@@ -790,11 +1036,11 @@ public class ContributeStartupDesktopTest {
         field(dialog, "displayedDiagnostic");
   }
 
-  private static Object field(EngineFailedMessage dialog, String name) {
+  private static Object field(Object owner, String name) {
     try {
-      var field = EngineFailedMessage.class.getDeclaredField(name);
+      var field = owner.getClass().getDeclaredField(name);
       field.setAccessible(true);
-      return field.get(dialog);
+      return field.get(owner);
     } catch (Exception error) {
       throw new AssertionError(error);
     }

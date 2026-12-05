@@ -346,7 +346,8 @@ class EngineOutputDiagnosticTest {
   void attemptRetainsExplicitErrorBeyondChar4096WithinTailLimit() {
     try (EngineStartupDiagnostics service =
         new EngineStartupDiagnostics(EngineStartupDiagnostics.Policy.production(), null)) {
-      var attempt = service.begin("eng-long-line", "MAIN_BOARD", List.of("engine.exe"), true);
+      var attempt = service.begin("eng-long-line", "MAIN_BOARD", List.of("engine.exe"), true,
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       String longLine = "x".repeat(4500) + "; Could not load library cudnn64_9.dll. Error code 126";
       attempt.output("stderr", longLine);
       var failure = attempt.fail("startup-exit", "process failed");
@@ -377,7 +378,8 @@ class EngineOutputDiagnosticTest {
   void attemptRetainsSeventeenDistinctShortErrorsOrMarksPartial() {
     try (EngineStartupDiagnostics service =
         new EngineStartupDiagnostics(EngineStartupDiagnostics.Policy.production(), null)) {
-      var attempt = service.begin("eng-17-errors", "MAIN_BOARD", List.of("engine.exe"), true);
+      var attempt = service.begin("eng-17-errors", "MAIN_BOARD", List.of("engine.exe"), true,
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       for (int i = 0; i < 17; i++) {
         attempt.output("stderr", "foo_" + i + ".dll was not found");
       }

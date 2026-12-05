@@ -2,6 +2,7 @@ package featurecat.lizzie.analysis;
 
 import featurecat.lizzie.Config;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.analysis.AnalysisRequestBuilder.RequestRules;
 import featurecat.lizzie.analysis.remote.EngineTransport;
 import featurecat.lizzie.analysis.remote.RemoteComputeConfig;
 import featurecat.lizzie.analysis.remote.ZhiziGtpTransport;
@@ -146,8 +147,7 @@ public class AnalysisEngine {
   private volatile int requestBoardWidth = -1;
   private volatile int requestBoardHeight = -1;
   private volatile double requestKomi = Double.NaN;
-  private volatile Object requestRules;
-  private volatile String requestRemoteGtpRules;
+  private volatile RequestRules requestRules;
   private volatile String requestRulesSignature;
   private Map<BoardHistoryNode, WholeGameAnalysisPlan.PositionFingerprint>
       requestPositionFingerprints;
@@ -409,6 +409,9 @@ public class AnalysisEngine {
       this.useJavaSSH = false;
     }
     boolean isLocal = !remoteCompute && !useJavaSSH;
+    var diagnosticTransport = launchTransport();
+    EngineCommandVisibility sharedVisibility =
+        diagnosticTransport.sharedVisibility(EngineCommandVisibility.VISIBLE);
     if (isLocal && KataGoRuntimeHelper.isBenchmarkEngineSyncSuppressed()) {
       process = null;
       isLoaded = false;
@@ -429,14 +432,16 @@ public class AnalysisEngine {
             this,
             launchPurpose,
             EngineBootstrapFacts.fromLaunch(
-                engineCommand, launchPurpose, EngineCommandVisibility.VISIBLE, isLocal, observedLaunch));
+                engineCommand, launchPurpose, sharedVisibility, isLocal, observedLaunch));
     startupDiagnosticAttempt =
         EngineStartupDiagnostics.getDefault()
             .begin(
                 engineId,
                 launchPurpose,
                 commands,
-                isLocal);
+                isLocal,
+                EngineCommandVisibility.VISIBLE,
+                diagnosticTransport);
     if (remoteCompute) {
       this.useJavaSSH = false;
       process = null;
@@ -451,7 +456,7 @@ public class AnalysisEngine {
         isLoaded = true;
       } catch (IOException e) {
         if (startupDiagnosticAttempt != null) {
-          startupDiagnosticAttempt.fail("remote-connect", e.toString());
+          startupDiagnosticAttempt.fail("remote-connect", e);
         }
         showErrMsg(
             resourceBundle.getString("Leelaz.engineFailed")
@@ -547,7 +552,9 @@ public class AnalysisEngine {
       readerResources.modelIdentity =
           AnalysisModelIdentity.local(
               launchCommands,
-              processBuilder.directory() == null ? Path.of("") : processBuilder.directory().toPath());
+              processBuilder.directory() == null
+                  ? Path.of("")
+                  : processBuilder.directory().toPath());
     }
     isNormalEnd = false;
     AnalysisResourceCoordinator.processStarted(
@@ -556,7 +563,7 @@ public class AnalysisEngine {
         engineCommand,
         process,
         startupDiagnosticAttempt != null,
-        EngineCommandVisibility.VISIBLE,
+        sharedVisibility,
         observedLaunch);
     readerResources.start();
   }
@@ -609,12 +616,14 @@ public class AnalysisEngine {
       diagnosticAttempt.fail(
           !useJavaSSH && !useRemoteCompute ? "startup-exit" : "remote-connect", message);
     }
+    ReaderResources diagnosticResources = readerResources;
     AtomicReference<EngineFailedMessage> dialog = new AtomicReference<>();
     EngineFailedMessage.showDialog(
         commands,
         engineCommand,
         // Analysis commands come from analysis settings, which never decode a hidden command.
         EngineCommandVisibility.VISIBLE,
+        diagnosticAttempt != null ? diagnosticAttempt.isSsh() : usesSshDiagnostics(),
         message,
         !useJavaSSH && !useRemoteCompute && OsPlatform.isWindows(),
         false,
@@ -625,8 +634,14 @@ public class AnalysisEngine {
           engineFailedMessage = createdDialog;
           presentedStartupDiagnosticAttempt = diagnosticAttempt;
           dialog.set(createdDialog);
-          if (diagnosticAttempt != null && diagnosticAttempt.snapshot() != null) {
-            createdDialog.bindStartupDiagnostic(diagnosticAttempt);
+          if (diagnosticAttempt != null) {
+            createdDialog.bindStartupDiagnostic(
+                diagnosticAttempt,
+                diagnosticResources != null
+                        && diagnosticResources.attempt == diagnosticAttempt
+                        && diagnosticResources.localOutput != null
+                    ? () -> diagnosticResources.localOutput.appendTo(message)
+                    : null);
           }
         });
     return DiagnosticActionResult.of(dialog.get());
@@ -647,6 +662,7 @@ public class AnalysisEngine {
             stdout,
             stdin,
             stderr);
+    if (useJavaSSH && resources.attempt != null) resources.attempt.attachRemoteStreams();
     readerResources = resources;
     outputStream = resources.stdin;
     synchronized (ACTIVE_READER_RESOURCES) {
@@ -674,6 +690,7 @@ public class AnalysisEngine {
     private final AnalysisEngineSSHController ssh;
     private final EngineTransport transport;
     private final EngineStartupDiagnostics.Attempt attempt;
+    private final LocalEngineFailureOutput localOutput;
     private final BufferedReader stdout;
     private final BufferedOutputStream stdin;
     private final BufferedReader stderr;
@@ -695,6 +712,10 @@ public class AnalysisEngine {
       this.ssh = ssh;
       this.transport = transport;
       this.attempt = attempt;
+      this.localOutput =
+          attempt != null && attempt.isSsh()
+              ? new LocalEngineFailureOutput(EngineCommandVisibility.VISIBLE)
+              : null;
       this.stdout = new BufferedReader(new InputStreamReader(stdout));
       this.stdin = new BufferedOutputStream(stdin);
       this.stderr = new BufferedReader(new InputStreamReader(stderr));
@@ -722,28 +743,35 @@ public class AnalysisEngine {
       }
     }
 
-    private synchronized void close(boolean preserveStartupTail) {
+    private synchronized void close(boolean preserveOutputTail) {
       if (modelIdentity != null) modelIdentity.close();
       // Do not interrupt or await the reader that may itself be completing an analysis.
       executor.shutdown();
       executorErr.shutdown();
-      // A failure callback may close us again. Keep the first bounded drain policy intact.
+      // A failure callback may close us again. Explicit retirement uses cancel().
       if (cleanup != null) return;
-      cleanup = new Thread(() -> finishCleanup(preserveStartupTail), "analysis-engine-cleanup");
+      if (!preserveOutputTail && attempt != null) attempt.cancel();
+      cleanup = new Thread(() -> finishCleanup(preserveOutputTail), "analysis-engine-cleanup");
       cleanup.setDaemon(true);
       cleanup.start();
+    }
+
+    // Explicit retirement supersedes an SSH drain already claimed by the stdout reader.
+    private synchronized void cancel() {
+      if (cleanup != null && attempt != null && attempt.isSsh()) attempt.cancel();
+      close(false);
     }
 
     private void closeForExit() {
       requestShutdown();
       isNormalEnd = true;
       isLoaded = false;
-      close(false);
+      cancel();
     }
 
-    private void finishCleanup(boolean preserveStartupTail) {
+    private void finishCleanup(boolean preserveOutputTail) {
       try {
-        closeResources(preserveStartupTail);
+        closeResources(preserveOutputTail);
         // destroyForcibly requests termination; application exit must also observe its completion.
         if (process != null) process.waitFor();
       } catch (InterruptedException interrupted) {
@@ -761,9 +789,14 @@ public class AnalysisEngine {
       closed.complete(null);
     }
 
-    private void closeResources(boolean preserveStartupTail) {
+    private void closeResources(boolean preserveOutputTail) {
       try {
-        if (preserveStartupTail && process != null && attempt != null && attempt.collectingOutput()) {
+        if (preserveOutputTail && attempt != null && attempt.isSsh()) {
+          attempt.awaitOutputCompletion();
+        } else if (preserveOutputTail
+            && process != null
+            && attempt != null
+            && attempt.collectingOutput()) {
           long budget =
               TimeUnit.MILLISECONDS.toNanos(
                   EngineStartupDiagnostics.Policy.production().deadlineMillis());
@@ -782,19 +815,20 @@ public class AnalysisEngine {
         } finally {
           // Reader.close and the stdin flush can wait for I/O locks. Keep them off the EDT
           // and outside the AnalysisEngine monitor used by response parsing and handback.
-          closeStream(stdin);
-          closeStream(stdout);
-          closeStream(stderr);
+          closeStream(stdin, attempt, "stdin");
+          closeStream(stdout, attempt, "stdout");
+          closeStream(stderr, attempt, "stderr");
         }
       }
     }
   }
 
-  private static void closeStream(Closeable stream) {
+  private static void closeStream(
+      Closeable stream, EngineStartupDiagnostics.Attempt attempt, String streamName) {
     try {
       stream.close();
     } catch (IOException failure) {
-      failure.printStackTrace();
+      reportReaderFailure(attempt, streamName, "shutdown-error", failure);
     }
   }
 
@@ -809,10 +843,11 @@ public class AnalysisEngine {
     if (transport != null) transport.close();
   }
 
-  private void closeReaderResources() {
+  private void closeReaderResources(boolean afterFailure) {
     ReaderResources resources = readerResources;
     if (resources != null) {
-      resources.close(false);
+      if (afterFailure) resources.close(false);
+      else resources.cancel();
     } else {
       // A failed connection may have a transport but no reader tasks yet.
       closeBackend(process, javaSSH, remoteTransport, startupDiagnosticAttempt);
@@ -826,17 +861,18 @@ public class AnalysisEngine {
     try {
       while ((line = resources.stderr.readLine()) != null) {
         if (attempt != null) {
-          attempt.output("stderr", line);
+          boolean accepted = attempt.output("stderr", line, resources.localOutput);
+          if (attempt != startupDiagnosticAttempt || (!accepted && attempt.isSsh())) continue;
         }
         try {
           parseLineForError(line);
         } catch (Exception e) {
-          e.printStackTrace();
+          reportReaderFailure(attempt, "stderr", "reader-error", e);
         }
       }
     } catch (IOException e) {
       error = e;
-      e.printStackTrace();
+      reportReaderFailure(attempt, "stderr", "io-error", e);
     } finally {
       if (attempt != null) {
         attempt.streamEnded("stderr", error == null ? null : error.toString());
@@ -857,13 +893,13 @@ public class AnalysisEngine {
       String line = "";
       while ((line = resources.stdout.readLine()) != null) {
         if (attempt != null) {
-          attempt.output("stdout", line);
-          if (attempt != startupDiagnosticAttempt) continue;
+          boolean accepted = attempt.output("stdout", line, resources.localOutput);
+          if (attempt != startupDiagnosticAttempt || (!accepted && attempt.isSsh())) continue;
         }
         try {
           parseLine(line.toString());
         } catch (Exception ex) {
-          ex.printStackTrace();
+          reportReaderFailure(attempt, "stdout", "reader-error", ex);
         }
       }
       System.out.println("Flash analyze process ended.");
@@ -884,14 +920,10 @@ public class AnalysisEngine {
   private void readerEnded(ReaderResources resources, Throwable error) {
     if (readerResources != resources) return;
     EngineStartupDiagnostics.Attempt attempt = resources.attempt;
-    if (!isNormalEnd) {
-      if (attempt != null) {
-        attempt.fail(
-            "startup-exit",
-            error != null
-                ? error.toString()
-                : resourceBundle.getString("Leelaz.engineEndUnormalHint"));
-      }
+    if (!isNormalEnd && attempt != null) {
+      if (attempt.isSsh()) attempt.beginOutputDrain();
+      if (error != null) attempt.fail("startup-exit", error);
+      else attempt.fail("startup-exit", resourceBundle.getString("Leelaz.engineEndUnormalHint"));
     }
     // Claim EOF cleanup before publishing failure: callers can immediately normalQuit() again.
     resources.close(!isNormalEnd);
@@ -907,6 +939,45 @@ public class AnalysisEngine {
     finishAbortedAnalysis();
   }
 
+  /** A reader reports for the attempt it was started with, not the engine's current one. */
+  private static void reportReaderFailure(
+      EngineStartupDiagnostics.Attempt attempt, String stream, String reason, Throwable error) {
+    if (attempt == null) {
+      EngineCommandVisibility.VISIBLE.reportTransportFailure(null, stream, reason, error);
+    } else {
+      attempt.sharedVisibility().reportTransportFailure(attempt.engineId(), stream, reason, error);
+    }
+  }
+
+  /** The analysis command shows every transport except this engine's own Java SSH session. */
+  private EngineStartupDiagnostics.Transport launchTransport() {
+    return EngineStartupDiagnostics.Transport.forLaunch(engineCommand, useJavaSSH);
+  }
+
+  private boolean usesSshDiagnostics() {
+    // A shared foreground engine owns the connection, so it alone knows its transport.
+    if (sharedForegroundEngine != null) return sharedForegroundEngine.isSshDiagnostic();
+    return startupDiagnosticAttempt != null
+        ? startupDiagnosticAttempt.isSsh()
+        : launchTransport().isSsh();
+  }
+
+  private EngineCommandVisibility sharedDiagnosticVisibility() {
+    if (sharedForegroundEngine != null) return sharedForegroundEngine.connectedDiagnosticVisibility();
+    if (startupDiagnosticAttempt != null) return startupDiagnosticAttempt.sharedVisibility();
+    return launchTransport().sharedVisibility(EngineCommandVisibility.VISIBLE);
+  }
+
+  /** A response is reported for the engine that answers it, which may be a shared foreground. */
+  private void reportResponseFailure(String stream, String reason, Throwable error) {
+    EngineStartupDiagnostics.Attempt attempt = startupDiagnosticAttempt;
+    String engineId =
+        sharedForegroundEngine != null
+            ? EngineObservation.identityFor(sharedForegroundEngine)
+            : attempt == null ? EngineObservation.identityFor(this) : attempt.engineId();
+    sharedDiagnosticVisibility().reportTransportFailure(engineId, stream, reason, error);
+  }
+
   private void parseLine(String line) {
     synchronized (this) {
       if (useRemoteCompute && handleRemoteGtpLine(line)) {
@@ -916,7 +987,7 @@ public class AnalysisEngine {
         try {
           parseResult(line);
         } catch (Exception e) {
-          e.printStackTrace();
+          reportResponseFailure("stdout", "reader-error", e);
           requestDispatchFailed = true;
           finishFailedRequestDispatch(!silentProgress);
         }
@@ -981,7 +1052,7 @@ public class AnalysisEngine {
 
   private void reportJsonDiagnostic(JSONObject response) {
     String diagnostic = KataGoAnalysisResponse.diagnostic(response);
-    LOG.warn("{}", diagnostic);
+    LOG.warn("{}", sharedDiagnosticVisibility().engineOutput(diagnostic));
     if (Lizzie.gtpConsole != null) Lizzie.gtpConsole.addErrorLine(diagnostic);
   }
 
@@ -1562,9 +1633,18 @@ public class AnalysisEngine {
    * Stops this worker and reports the actual handback result, including an earlier restore failure.
    */
   public void normalQuitWithRestoreResult(Consumer<ForegroundRestoreResult> finished) {
-    Runnable afterRestore =
-        finished == null ? null : () -> finished.accept(foregroundRestoreResult);
+    Runnable afterRestore = restoreCallback(finished);
     normalQuit(afterRestore, afterRestore);
+  }
+
+  /** A failure callback can release the worker while its EOF diagnostic still owns the readers. */
+  public void closeAfterFailure(Consumer<ForegroundRestoreResult> finished) {
+    Runnable afterRestore = restoreCallback(finished);
+    normalQuit(afterRestore, afterRestore, true);
+  }
+
+  private Runnable restoreCallback(Consumer<ForegroundRestoreResult> finished) {
+    return finished == null ? null : () -> finished.accept(foregroundRestoreResult);
   }
 
   /**
@@ -1572,11 +1652,16 @@ public class AnalysisEngine {
    * restore failure remains a failure; dedicated workers use {@code afterRestore}.
    */
   public void normalQuit(Runnable afterRestore, Runnable afterRestoreFailure) {
+    normalQuit(afterRestore, afterRestoreFailure, false);
+  }
+
+  private void normalQuit(
+      Runnable afterRestore, Runnable afterRestoreFailure, boolean afterFailure) {
     requestShutdown();
     isNormalEnd = true;
     isLoaded = false;
     AnalysisResourceCoordinator.processStopped(this, purpose, process);
-    closeReaderResources();
+    closeReaderResources(afterFailure);
     shutdownRemoteGtpSetupAckTimeoutExecutor();
     if (sharedForegroundEngine != null) {
       requestDispatchFailed = true;
@@ -1785,8 +1870,7 @@ public class AnalysisEngine {
     explicitRequestOwnershipRequested = includeOwnership && supportsWholeGameOwnershipRequests();
     requiredAnalysisRun = requiredRunToken;
     captureCurrentGameIdentity();
-    requestRules = useRemoteCompute ? null : resolveLocalAnalysisRules();
-    requestRemoteGtpRules = useRemoteCompute ? resolveRemoteGtpRules() : null;
+    requestRules = resolveAnalysisRules();
 
     List<BoardHistoryNode> selected = collectWholeGameRequestNodes(
         requestedNodes, explicitRequestTargetVisits, explicitRequestOwnershipRequested, requiredAnalysisRun);
@@ -1865,7 +1949,6 @@ public class AnalysisEngine {
     requestBoardHeight = -1;
     requestKomi = Double.NaN;
     requestRules = null;
-    requestRemoteGtpRules = null;
     requestRulesSignature = null;
     requestPositionFingerprints().clear();
     requestProvenance().clear();
@@ -2070,14 +2153,14 @@ public class AnalysisEngine {
   }
 
   private record RequestPosition(BoardHistoryNode node, BoardData data, BoardHistoryNode anchor,
-      Object rules, SnapshotScoring scoring) {}
+      RequestRules rules, SnapshotScoring scoring) {}
 
   private boolean stillOwnsPosition(RequestPosition position) {
     BoardHistoryNode node = position.node();
     return node.getData() == position.data() && node.isAttachedTo(requestHistoryRoot);
   }
 
-  private RequestPosition prepareRequestPosition(BoardHistoryNode node, Object rules) {
+  private RequestPosition prepareRequestPosition(BoardHistoryNode node, RequestRules rules) {
     BoardData data = node.getData();
     BoardHistoryNode anchor =
         usesJsonAnalysisPosition() ? jsonAnalysisAnchor(node) : node.findEngineSnapshotAnchor();
@@ -2089,10 +2172,10 @@ public class AnalysisEngine {
     var scoring = anchorScoring.afterReplay(anchor, node);
     if (scoring.restricted()) {
       // Foreground reuse reads the physical rules after acquiring its exclusive lease.
-      if (CURRENT_FOREGROUND_RULES.equals(rules)) {
+      if (CURRENT_FOREGROUND_RULES.equals(rules.value())) {
         if (sharedForegroundOriginalRules != null && rejectScoring(scoring.conflict(
             KataGoRules.parse(sharedForegroundOriginalRules).orElse(null), false))) return null;
-      } else if (rejectScoring(scoring.requestConflict(rules))) return null;
+      } else if (rejectScoring(scoring.requestConflict(rules.value()))) return null;
     }
     return new RequestPosition(node, data, anchor, rules, scoring);
   }
@@ -2102,10 +2185,16 @@ public class AnalysisEngine {
         sharedForegroundEngine == null ? engineCommand : sharedForegroundEngine.engineCommand());
   }
 
-  private Object selectedRequestRules() {
-    if (useRemoteCompute) return remoteGtpRules();
+  private RequestRules selectedRequestRules() {
     return explicitRequestTargetVisits > 0 && requestRules != null
-        ? requestRules : resolveLocalAnalysisRules();
+        ? requestRules : resolveAnalysisRules();
+  }
+
+  private void protectOutputBeforeSending(RequestRules rules) {
+    ReaderResources resources = readerResources;
+    if (rules.protectedOutput() && resources != null && resources.attempt != null) {
+      resources.attempt.protectSubsequentOutput();
+    }
   }
 
   private boolean rejectScoring(SnapshotScoring.Conflict conflict) {
@@ -2120,7 +2209,7 @@ public class AnalysisEngine {
       List<BoardHistoryNode> nodes, int maxVisits, boolean includeOwnership) {
     // JSON writes start searches immediately. Validate the entire selection before sending any.
     List<RequestPosition> positions = new ArrayList<>(nodes.size());
-    Object rules = selectedRequestRules();
+    RequestRules rules = selectedRequestRules();
     for (BoardHistoryNode node : nodes) {
       RequestPosition position = prepareRequestPosition(node, rules);
       if (position == null) return;
@@ -2151,7 +2240,7 @@ public class AnalysisEngine {
     request.put("includeOwnership", includeOwnership);
     request.put("includeMovesOwnership", includeOwnership && Lizzie.config.useMovesOwnership);
     AnalysisRequestBuilder.addAnalysisPosition(request, analyzeNode, snapshotAnchor);
-    request.put("rules", position.rules());
+    request.put("rules", position.rules().value());
     request.put(
         "komi",
         explicitRequestTargetVisits > 0 && !Double.isNaN(requestKomi)
@@ -2176,6 +2265,7 @@ public class AnalysisEngine {
         .put(
             requestId,
             captureRequestProvenance(request.get("rules").toString(), request.getDouble("komi")));
+    protectOutputBeforeSending(position.rules());
     if (!shutdownRequested && sendCommand(request.toString()) && !requestDispatchFailed) {
       return requestId;
     }
@@ -2220,7 +2310,7 @@ public class AnalysisEngine {
 
   private void enqueueRemoteGtpRequests(List<BoardHistoryNode> orderedNodes, int targetVisits) {
     RequestPosition previous = null;
-    String rules = remoteGtpRules();
+    RequestRules rules = selectedRequestRules();
     boolean jsonPosition = usesJsonAnalysisPosition();
     for (BoardHistoryNode selectedNode : orderedNodes) {
       BoardData data = selectedNode.getData();
@@ -2286,7 +2376,7 @@ public class AnalysisEngine {
                 requestId,
                 Math.max(1, targetVisits),
                 commands,
-                position.rules().toString(),
+                position.rules().value().toString(),
                 position.scoring(),
                 explicitRequestTargetVisits > 0 && !Double.isNaN(requestKomi)
                     ? requestKomi
@@ -2321,6 +2411,7 @@ public class AnalysisEngine {
     remoteGtpAnalyzeCompletionReceived = false;
     remoteGtpStopAckReceived = false;
     remoteGtpPendingCommands = new ArrayDeque<>(job.commands);
+    protectOutputBeforeSending(position.rules());
     if (sendRemoteGtpCommands()) return true;
     remoteGtpActiveJob = null;
     remoteGtpExpectedAnalyzeCommandId = 0;
@@ -2591,7 +2682,7 @@ public class AnalysisEngine {
       commands.add("rectangular_boardsize " + boardWidth + " " + boardHeight);
     }
     commands.add("komi " + komi);
-    commands.add("kata-set-rules " + request.rules());
+    commands.add("kata-set-rules " + request.rules().value());
     BoardHistoryNode initialStateAnchor = resolveInitialStateAnchor(snapshotAnchor);
     StringBuilder position = new StringBuilder("set_position");
     for (String[] stone : collectInitialStones(initialStateAnchor)) {
@@ -2667,64 +2758,13 @@ public class AnalysisEngine {
     return interval > 0 ? interval : 50;
   }
 
-  private String remoteGtpRules() {
-    if (explicitRequestTargetVisits > 0 && requestRemoteGtpRules != null) {
-      return requestRemoteGtpRules;
+  private RequestRules resolveAnalysisRules() {
+    Config config = Lizzie.config;
+    if (selectedCurrentEngine != null
+        || (sharedForegroundEngine != null && config != null && config.analysisUseCurrentRules)) {
+      return new RequestRules(CURRENT_FOREGROUND_RULES, false);
     }
-    return resolveRemoteGtpRules();
-  }
-
-  private Object resolveLocalAnalysisRules() {
-    if (Lizzie.config == null) {
-      return "tromp-taylor";
-    }
-    if (!Lizzie.config.analysisUseCurrentRules) {
-      String rules = Lizzie.config.analysisSpecificRules;
-      return rules == null || rules.isEmpty() ? "tromp-taylor" : new JSONObject(rules);
-    }
-    String currentRules = Lizzie.config.currentKataGoRules;
-    if (currentRules != null && !currentRules.isEmpty()) {
-      String trimmed = currentRules.trim();
-      if (trimmed.startsWith("=")) {
-        trimmed = trimmed.substring(1).trim();
-      }
-      return trimmed.isEmpty() ? "tromp-taylor" : new JSONObject(trimmed);
-    }
-    String autoRules = Lizzie.config.kataRules;
-    if (Lizzie.config.autoLoadKataRules && autoRules != null && !autoRules.isEmpty()) {
-      return new JSONObject(autoRules);
-    }
-    return "tromp-taylor";
-  }
-
-  private String resolveRemoteGtpRules() {
-    if (selectedCurrentEngine != null) return CURRENT_FOREGROUND_RULES;
-    if (Lizzie.config == null) {
-      return "tromp-taylor";
-    }
-    if (!Lizzie.config.analysisUseCurrentRules) {
-      String rules = Lizzie.config.analysisSpecificRules;
-      return rules == null || rules.trim().isEmpty() ? "tromp-taylor" : rules.trim();
-    }
-    if (sharedForegroundEngine != null) {
-      return CURRENT_FOREGROUND_RULES;
-    }
-    String currentRules = Lizzie.config.currentKataGoRules;
-    if (currentRules != null && !currentRules.trim().isEmpty()) {
-      String trimmed = currentRules.trim();
-      if (trimmed.startsWith("=")) {
-        trimmed = trimmed.substring(1).trim();
-      }
-      if (!trimmed.isEmpty()) {
-        return trimmed;
-      }
-    }
-    if (Lizzie.config.autoLoadKataRules
-        && Lizzie.config.kataRules != null
-        && !Lizzie.config.kataRules.trim().isEmpty()) {
-      return Lizzie.config.kataRules.trim();
-    }
-    return "tromp-taylor";
+    return RequestRules.fromConfig(config, useRemoteCompute);
   }
 
   static String currentAnalysisRulesSignature() {
@@ -2736,7 +2776,7 @@ public class AnalysisEngine {
         + "\u001f"
         + String.valueOf(config.analysisSpecificRules)
         + "\u001f"
-        + String.valueOf(config.currentKataGoRules)
+        + String.valueOf(config.currentRulesReadback().line())
         + "\u001f"
         + config.autoLoadKataRules
         + "\u001f"
@@ -2989,9 +3029,10 @@ public class AnalysisEngine {
 
   public void shutdown() {
     requestShutdown();
+    isNormalEnd = true;
     isLoaded = false;
     AnalysisResourceCoordinator.processStopped(this, purpose, process);
-    closeReaderResources();
+    closeReaderResources(false);
     shutdownRemoteGtpSetupAckTimeoutExecutor();
     releaseSharedForegroundLease();
   }
@@ -3013,7 +3054,9 @@ public class AnalysisEngine {
   }
 
   public boolean sendCommand(String command) {
-    AnalysisResourceCoordinator.commandSent(this, purpose, command);
+    if (EngineObservation.engineDiagnosticsEnabled()) {
+      AnalysisResourceCoordinator.commandSent(this, purpose, command, sharedDiagnosticVisibility());
+    }
     if (sharedForegroundEngine != null) {
       return sharedForegroundEngine.sendExclusiveGtpCommand(command);
     }
@@ -3022,7 +3065,7 @@ public class AnalysisEngine {
       outputStream.flush();
       return true;
     } catch (Exception e) {
-      e.printStackTrace();
+      reportResponseFailure("stdin", "io-error", e);
       return false;
     }
   }

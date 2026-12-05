@@ -745,7 +745,7 @@ class TrackingProductionCutoverTest {
             () -> Lizzie.board.getHistory().getData().blackToPlay = false,
             () -> Board.boardWidth = 3,
             () -> Board.boardHeight = 3,
-            () -> Lizzie.config.currentKataGoRules = "japanese",
+            () -> Lizzie.config.recordCurrentKataGoRules("japanese", false),
             () -> Lizzie.board.getHistory().getGameInfo().setKomi(0.5),
             () ->
                 Lizzie.board.setHistory(new BoardHistoryList(Lizzie.board.getHistory().getData())),
@@ -1157,7 +1157,7 @@ class TrackingProductionCutoverTest {
     List<Runnable> mutations =
         List.of(
             () -> Lizzie.board.setHistory(new BoardHistoryList(BoardData.empty(2, 2))),
-            () -> Lizzie.config.currentKataGoRules = "japanese",
+            () -> Lizzie.config.recordCurrentKataGoRules("japanese", false),
             () -> Lizzie.board.getHistory().getGameInfo().setKomi(0.5),
             () -> Lizzie.config.trackingAnalysisMaxVisits++);
     for (Runnable mutation : mutations) {
@@ -1586,7 +1586,7 @@ class TrackingProductionCutoverTest {
       config.trackingAnalysisMaxVisits = 100;
       config.showTrackingPointOutline = true;
       config.trackingPointOutlineOpacityPercent = 92;
-      config.currentKataGoRules = "chinese";
+      config.recordCurrentKataGoRules("chinese", false);
       config.extraMode = ExtraMode.Normal;
       config.boardStyle = Config.BOARD_STYLE_JAPANESE;
       config.usePureBoard = true;

@@ -11,6 +11,7 @@ import featurecat.lizzie.logging.ObservationText;
 import featurecat.lizzie.logging.PersistenceSanitizer;
 import featurecat.lizzie.util.CommandLaunchHelper;
 import featurecat.lizzie.util.EngineThreadPolicy;
+import featurecat.lizzie.util.HiddenEngineCommand;
 import featurecat.lizzie.util.KataGoRuntimeHelper.TensorRtRepairContext;
 import featurecat.lizzie.util.Utils;
 import java.awt.BorderLayout;
@@ -109,6 +110,8 @@ public class EngineFailedMessage extends JDialog {
   private boolean tensorRtRepairInvoked;
   private final JDialog diagnosticWindow;
   private final JTextArea summaryArea;
+  private final JTextArea messageArea;
+  private Supplier<String> localFailureText;
   private final JScrollPane detailsPane;
   private final JTextArea detailsArea;
   private final JButton btnDetails;
@@ -177,36 +180,32 @@ public class EngineFailedMessage extends JDialog {
   /**
    * @param commandVisibility stated by the engine owner that decoded {@code command}; a hidden
    *     command is never shown, copied, exported or written to {@code dignostic.bat}
+   * @param ssh stated by the same owner from its launch; an SSH connection never offers a local
+   *     {@code dignostic.bat}
    * @param message failure text composed by that owner, which for a hidden command takes exception
    *     and engine text only through {@link EngineCommandVisibility}
    */
   public static void showDialog(
-      List<String> commands,
-      String command,
-      EngineCommandVisibility commandVisibility,
-      String message,
-      boolean canUseCmdDignostic,
-      boolean isGtpEngine,
-      boolean restartContribute,
-      boolean modal,
-      TensorRtRepairContext repairContext,
+      List<String> commands, String command, EngineCommandVisibility commandVisibility,
+      boolean ssh, String message, boolean canUseCmdDignostic, boolean isGtpEngine,
+      boolean restartContribute, boolean modal, TensorRtRepairContext repairContext,
       Consumer<EngineFailedMessage> onCreated) {
     showDialog(
-        () -> new EngineFailedMessage(commands, command, commandVisibility, message,
+        () -> new EngineFailedMessage(commands, command, commandVisibility, ssh, message,
             canUseCmdDignostic, isGtpEngine, restartContribute, repairContext),
         modal, onCreated);
   }
 
   public static void showContributionFailure(
       List<String> commands, String configuredCommand, String message, ExportSanitizer sanitizer,
-      boolean allowCmd, Consumer<EngineFailedMessage> onCreated) {
-    // Contribution settings never decode a hidden command. Keep the export-sanitized presentation
-    // separate from the configured executable used to decide whether CMD replay is supported.
+      boolean ssh, boolean allowCmd, Consumer<EngineFailedMessage> onCreated) {
+    // Contribution settings never decode a hidden command. Keep local presentation separate
+    // from the metadata-only shared snapshot of an SSH connection.
     showDialog(
         () -> new EngineFailedMessage(
             commands, sanitizer.sanitize(configuredCommand), EngineCommandVisibility.VISIBLE,
-            sanitizer.sanitize(message),
-            cmdDiagnosticBatchLine(commands, configuredCommand, EngineCommandVisibility.VISIBLE, allowCmd),
+            ssh, sanitizer.sanitize(message),
+            cmdDiagnosticBatchLine(commands, configuredCommand, EngineCommandVisibility.VISIBLE, allowCmd && !ssh),
             false, true, null),
         true, onCreated);
   }
@@ -225,56 +224,21 @@ public class EngineFailedMessage extends JDialog {
   }
 
   public EngineFailedMessage(
-      List<String> commands,
-      String command,
-      String message,
-      boolean canUseCmdDignostic,
-      boolean isGtpEngine,
-      boolean restartContribute) {
-    this(commands, command, message, canUseCmdDignostic, isGtpEngine, restartContribute, null);
-  }
-
-  /** For a command that was never hidden by the user. */
-  public EngineFailedMessage(
-      List<String> commands,
-      String command,
-      String message,
-      boolean canUseCmdDignostic,
-      boolean isGtpEngine,
-      boolean restartContribute,
-      TensorRtRepairContext repairContext) {
-    this(
-        commands,
-        command,
-        EngineCommandVisibility.VISIBLE,
-        message,
-        canUseCmdDignostic,
-        isGtpEngine,
-        restartContribute,
-        repairContext);
-  }
-
-  public EngineFailedMessage(
-      List<String> commands,
-      String command,
-      EngineCommandVisibility commandVisibility,
-      String message,
-      boolean canUseCmdDignostic,
-      boolean isGtpEngine,
-      boolean restartContribute,
-      TensorRtRepairContext repairContext) {
-    this(commands, command, commandVisibility, message,
-        cmdDiagnosticBatchLine(commands, command, commandVisibility, canUseCmdDignostic),
+      List<String> commands, String command, EngineCommandVisibility commandVisibility,
+      boolean ssh, String message, boolean canUseCmdDignostic, boolean isGtpEngine,
+      boolean restartContribute, TensorRtRepairContext repairContext) {
+    this(commands, command, commandVisibility, ssh, message,
+        cmdDiagnosticBatchLine(commands, command, commandVisibility, canUseCmdDignostic && !ssh),
         isGtpEngine, restartContribute, repairContext);
   }
 
   private EngineFailedMessage(
       List<String> commands, String command, EngineCommandVisibility commandVisibility,
-      String message, String cmdDiagnosticCommand, boolean isGtpEngine, boolean restartContribute,
+      boolean ssh, String message, String cmdDiagnosticCommand, boolean isGtpEngine, boolean restartContribute,
       TensorRtRepairContext repairContext) {
     String displayedCommand = displayedCommand(command, commandVisibility);
     this.basicDiagnostic =
-        EngineStartupDiagnostic.basic(commands, command, message, commandVisibility);
+        EngineStartupDiagnostic.basic(commands, command, message, commandVisibility, ssh);
     setTitle(Lizzie.resourceBundle.getString("Leelaz.engineFailed")); // "消息提醒");
     setAlwaysOnTop(true);
     try {
@@ -287,6 +251,8 @@ public class EngineFailedMessage extends JDialog {
 
     Font textFont = new Font(Config.sysDefaultFontName, Font.PLAIN, Config.frameFontSize);
     JScrollPane messagePane = createScrollableText(message, textFont);
+    messageArea = (JTextArea) messagePane.getViewport().getView();
+    messageArea.setName("EngineFailedMessage.localFailure");
     messagePane.setPreferredSize(new Dimension(1, 92));
     messagePane
         .getAccessibleContext()
@@ -548,20 +514,26 @@ public class EngineFailedMessage extends JDialog {
   }
 
   public void bindStartupDiagnostic(EngineStartupDiagnostics.Attempt attempt) {
+    bindStartupDiagnostic(attempt, null);
+  }
+
+  /** Local text belongs to this exact connection; copy, log and export use only its snapshot. */
+  public void bindStartupDiagnostic(
+      EngineStartupDiagnostics.Attempt attempt, Supplier<String> localFailureText) {
     if (!SwingUtilities.isEventDispatchThread()) {
-      SwingUtilities.invokeLater(() -> bindStartupDiagnostic(attempt));
+      SwingUtilities.invokeLater(() -> bindStartupDiagnostic(attempt, localFailureText));
       return;
     }
     this.boundAttempt = attempt;
+    this.localFailureText = localFailureText;
     stopRefreshTimer();
-    if (attempt != null) {
-      setDisplayedDiagnostic(attempt.snapshot());
-      if (attempt.collectingOutput()) {
-        refreshTimer = new Timer(150, e -> refreshFromBoundAttempt());
-        refreshTimer.start();
-      }
-    } else {
-      setDisplayedDiagnostic(null);
+    // Read the completion flag first so a final snapshot cannot be missed while stopping the timer.
+    boolean collecting = attempt != null && attempt.collectingOutput();
+    setDisplayedDiagnostic(attempt == null ? null : attempt.snapshotOrFallback(basicDiagnostic));
+    refreshLocalFailureText();
+    if (collecting) {
+      refreshTimer = new Timer(150, e -> refreshFromBoundAttempt());
+      refreshTimer.start();
     }
   }
 
@@ -570,11 +542,20 @@ public class EngineFailedMessage extends JDialog {
       stopRefreshTimer();
       return;
     }
-    EngineStartupDiagnostic latest = boundAttempt.snapshot();
-    if (latest != null && latest != displayedDiagnostic) {
-      setDisplayedDiagnostic(latest);
+    boolean collecting = boundAttempt.collectingOutput();
+    EngineStartupDiagnostic latest = boundAttempt.snapshotOrFallback(basicDiagnostic);
+    if (latest != displayedDiagnostic) setDisplayedDiagnostic(latest);
+    refreshLocalFailureText();
+    if (!collecting) stopRefreshTimer();
+  }
+
+  private void refreshLocalFailureText() {
+    if (localFailureText == null) return;
+    String text = redactSensitiveText(localFailureText.get());
+    if (text != null && !text.equals(messageArea.getText())) {
+      messageArea.setText(text);
+      messageArea.setCaretPosition(0);
     }
-    if (!boundAttempt.collectingOutput()) stopRefreshTimer();
   }
 
   private void setDisplayedDiagnostic(EngineStartupDiagnostic diagnostic) {
@@ -612,6 +593,7 @@ public class EngineFailedMessage extends JDialog {
   }
 
   private void copyErrorAction() {
+    refreshFromBoundAttempt();
     String copyText = this.displayedDiagnostic.shareText();
     try {
       ClipboardCopy.setContents(new StringSelection(copyText));
@@ -622,6 +604,7 @@ public class EngineFailedMessage extends JDialog {
   }
 
   private void exportDiagnosticsAction() {
+    refreshFromBoundAttempt();
     EngineStartupDiagnostic failure = this.displayedDiagnostic;
     LoggingRuntime.current()
         .ifPresent(
@@ -938,7 +921,7 @@ public class EngineFailedMessage extends JDialog {
       boolean allowedByCaller) {
     if (!allowedByCaller
         || visibility.isHidden()
-        || (fallbackCommand != null && fallbackCommand.startsWith("encryption||"))) {
+        || HiddenEngineCommand.isHidden(fallbackCommand)) {
       return null;
     }
     List<String> configured = Utils.splitCommand(fallbackCommand);

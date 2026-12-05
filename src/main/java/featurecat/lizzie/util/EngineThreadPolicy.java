@@ -189,7 +189,10 @@ public final class EngineThreadPolicy {
   }
 
   public static boolean isExternalSshCommand(String command) {
-    List<String> tokens = Utils.splitCommand(decodedCommand(command));
+    return isExternalSshCommand(Utils.splitCommand(decodedCommand(command)));
+  }
+
+  public static boolean isExternalSshCommand(List<String> tokens) {
     return tokens != null && !tokens.isEmpty() && isExternalSshExecutable(tokens.get(0));
   }
 
@@ -217,6 +220,6 @@ public final class EngineThreadPolicy {
     if (command == null) {
       return "";
     }
-    return command.startsWith("encryption||") ? Utils.doDecrypt2(command.substring(12)) : command;
+    return HiddenEngineCommand.decode(command);
   }
 }

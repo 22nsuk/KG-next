@@ -933,7 +933,7 @@ public class WebBoardManager {
         double topWR = -1;
         if (parentData.bestMoves != null && !parentData.bestMoves.isEmpty()) {
           featurecat.lizzie.analysis.MoveData top = parentData.bestMoves.get(0);
-          topEng = top.coordinate;
+          topEng = featurecat.lizzie.analysis.TrialDiag.boardMove(top.coordinate);
           topWR = top.winrate;
         }
         System.out.printf(
