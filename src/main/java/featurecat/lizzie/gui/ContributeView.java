@@ -494,7 +494,6 @@ public class ContributeView extends JFrame {
         new ActionListener() {
           public void actionPerformed(ActionEvent e) {
             if (Lizzie.frame.contributeEngine != null) {
-              if (Lizzie.frame.contributeEngine.paused) Lizzie.frame.contributeEngine.togglePause();
               Lizzie.frame.contributeEngine.slowQuit();
             }
           }

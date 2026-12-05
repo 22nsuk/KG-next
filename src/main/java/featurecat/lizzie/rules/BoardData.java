@@ -757,16 +757,38 @@ public class BoardData implements Cloneable {
       List<Double> estimateArray,
       boolean forceOverride) {
     return tryToSetBestMovesWithStatusFromEngine(
-        moves, engName, sourceEngine, totalplayouts, estimateArray, forceOverride, null);
+        moves, engName, sourceEngine, totalplayouts, estimateArray, forceOverride, null, null, null);
+  }
+
+  /** Inputs to analysis acceptance and candidate filtering for a privately replayed game. */
+  public record ContributionSaveSettings(
+      boolean cacheEnabled, boolean autoAnalysis, boolean engineGame, Double foregroundPda,
+      int suggestionLimit, List<String> priorityMoves) {
+    public static ContributionSaveSettings capture() {
+      var config = Lizzie.config;
+      return new ContributionSaveSettings(
+          config.enableLizzieCache, config.isAutoAna, Lizzie.engineGame.current().playing(),
+          Lizzie.leelaz == null ? null : Lizzie.leelaz.pda,
+          config.showNoSuggCircle ? 0 : config.limitMaxSuggestion,
+          Lizzie.frame == null || Lizzie.frame.priorityMoveCoords == null ? List.of()
+              : List.copyOf(Lizzie.frame.priorityMoveCoords));
+    }
   }
 
   public void tryToSetContributedBestMoves(
       List<MoveData> moves,
       String playerName,
+      BoardHistoryList history,
       EngineCommandVisibility gameVisibility,
-      List<Double> ownership) {
+      List<Double> ownership,
+      ContributionSaveSettings saveSettings) {
+    // The game replays these candidates for every save. Sorting, display limits and renderer
+    // annotations belong to the board history that receives them.
+    List<MoveData> historyMoves = new ArrayList<>(moves.size());
+    for (MoveData move : moves) historyMoves.add(move.copyForHistory());
     tryToSetBestMovesWithStatusFromEngine(
-        moves, playerName, null, MoveData.getPlayouts(moves), ownership, false, gameVisibility);
+        historyMoves, playerName, null, MoveData.getPlayouts(moves), ownership,
+        false, gameVisibility, history, saveSettings);
   }
 
   private synchronized boolean tryToSetBestMovesWithStatusFromEngine(
@@ -776,7 +798,8 @@ public class BoardData implements Cloneable {
       int totalplayouts,
       List<Double> estimateArray,
       boolean forceOverride,
-      EngineCommandVisibility contributionVisibility) {
+      EngineCommandVisibility contributionVisibility, BoardHistoryList contributionHistory,
+      ContributionSaveSettings saveSettings) {
     Leelaz metadataEngine = sourceEngine != null ? sourceEngine : Lizzie.leelaz;
     Leelaz traceOwner = contributionVisibility == null ? metadataEngine : null;
     String traceName = contributionVisibility == null ? engName : contributionVisibility.engineOutput(engName);
@@ -785,14 +808,19 @@ public class BoardData implements Cloneable {
     }
     AnalysisProvenance provenance =
         sourceEngine == null ? null : sourceEngine.captureAnalysisProvenance();
-    if (!forceOverride
-        && Lizzie.config.enableLizzieCache
-        && !Lizzie.config.isAutoAna
-        && !Lizzie.engineGame.current().playing()) {
+    boolean cacheEnabled =
+        saveSettings == null ? Lizzie.config.enableLizzieCache : saveSettings.cacheEnabled();
+    boolean autoAnalysis =
+        saveSettings == null ? Lizzie.config.isAutoAna : saveSettings.autoAnalysis();
+    boolean engineGame = !forceOverride && cacheEnabled && !autoAnalysis
+        && (saveSettings == null ? Lizzie.engineGame.current().playing() : saveSettings.engineGame());
+    boolean pdaChanged = saveSettings == null ? metadataEngine != null && pda != metadataEngine.pda
+        : saveSettings.foregroundPda() != null && pda != saveSettings.foregroundPda();
+    if (!forceOverride && cacheEnabled && !autoAnalysis && !engineGame) {
       if (!(totalplayouts > playouts
           || isChanged
           || differentMoveRestrictions(primaryAnalysisProvenance, provenance)
-          || (metadataEngine != null && pda != metadataEngine.pda))) {
+          || pdaChanged)) {
         if (totalplayouts < playouts) {
           // Requesting ownership restarts KataGo's stream at low visits. Backfill only the map.
           if (estimateArray == null || estimateArray.isEmpty()) {
@@ -847,7 +875,8 @@ public class BoardData implements Cloneable {
         winrate,
         scoreMean,
         "ACCEPT",
-        primaryFullAcceptReason(forceOverride, totalplayouts, metadataEngine));
+        primaryFullAcceptReason(
+            forceOverride, totalplayouts, cacheEnabled, autoAnalysis, engineGame, pdaChanged));
     setPlayouts(totalplayouts);
     playoutsChanged = true;
     this.estimateArray = compactEstimateArray(estimateArray);
@@ -861,7 +890,8 @@ public class BoardData implements Cloneable {
     isSaiData = moves.get(0).isSaiData;
     scoreMeanIsBlackPerspective = moves.get(0).scoreMeanIsBlackPerspective;
     engineName = engName;
-    komi = Lizzie.board.getHistory().getGameInfo().getKomi();
+    komi = (contributionHistory != null ? contributionHistory : Lizzie.board.getHistory())
+        .getGameInfo().getKomi();
     if (sourceEngine != null) {
       if (sourceEngine.isDymPda || sourceEngine.pda != 0) {
         pda = sourceEngine.pda;
@@ -882,7 +912,9 @@ public class BoardData implements Cloneable {
           }
         });
 
-    tryToLimitMoves(moves, bestMoves, true);
+    if (saveSettings == null) tryToLimitMoves(moves, bestMoves, true);
+    else tryToLimitMoves(moves, bestMoves, true, saveSettings.suggestionLimit(), Set.of(),
+        saveSettings.priorityMoves());
     bestMoves = moves;
     isChanged = false;
     primaryAnalysisProvenance = provenance;
@@ -911,23 +943,28 @@ public class BoardData implements Cloneable {
   }
 
   private void tryToLimitMoves(List<MoveData> moves, List<MoveData> lastMoves, boolean isMain) {
-    // TODO Auto-generated method stub
-    List<MoveData> outOfRangeMoves = new ArrayList<>();
     featurecat.lizzie.analysis.TrackingAnalysisController.DisplaySnapshot focus =
         isMain && Lizzie.frame != null ? Lizzie.frame.trackingDisplaySnapshot() : null;
     Set<String> attended = focus != null && Lizzie.frame.isTrackingDisplayCurrent(focus)
         && Lizzie.frame.getDisplayNode().getData() == this ? focus.selectedPoints() : Set.of();
-    if (Lizzie.config.limitMaxSuggestion > 0
-        && !Lizzie.config.showNoSuggCircle
-        && (moves.size() > Lizzie.config.limitMaxSuggestion)) {
-      for (int n = Lizzie.config.limitMaxSuggestion; n < moves.size(); n++) {
+    tryToLimitMoves(moves, lastMoves, isMain,
+        Lizzie.config.showNoSuggCircle ? 0 : Lizzie.config.limitMaxSuggestion, attended,
+        Lizzie.frame == null || Lizzie.frame.priorityMoveCoords == null
+            ? List.of() : Lizzie.frame.priorityMoveCoords);
+  }
+
+  private void tryToLimitMoves(List<MoveData> moves, List<MoveData> lastMoves, boolean isMain,
+      int limit, Set<String> attended, List<String> priorityMoves) {
+    List<MoveData> outOfRangeMoves = new ArrayList<>();
+    if (limit > 0 && moves.size() > limit) {
+      for (int n = limit; n < moves.size(); n++) {
         MoveData move = moves.get(n);
         boolean needSkip = attended.contains(move.coordinate);
-        int absoluteMaxSuggestionOrder = Lizzie.config.limitMaxSuggestion + 1;
+        int absoluteMaxSuggestionOrder = limit + 1;
         if (move.order < absoluteMaxSuggestionOrder) {
           for (int s = 0; s < absoluteMaxSuggestionOrder && s < lastMoves.size(); s++) {
             MoveData lastBestMove = lastMoves.get(s);
-            if (s >= Lizzie.config.limitMaxSuggestion) {
+            if (s >= limit) {
               if (!lastBestMove.lastTimeUnlimited) continue;
             }
             if (move.coordinate.equals(lastBestMove.coordinate)) {
@@ -943,14 +980,7 @@ public class BoardData implements Cloneable {
             }
           }
         }
-        if (Lizzie.frame.priorityMoveCoords.size() > 0 && !needSkip) {
-          for (String coords : Lizzie.frame.priorityMoveCoords) {
-            if (move.coordinate.equals(coords)) {
-              needSkip = true;
-              continue;
-            }
-          }
-        }
+        if (!needSkip && !priorityMoves.isEmpty()) needSkip = priorityMoves.contains(move.coordinate);
         if (!needSkip) {
           outOfRangeMoves.add(move);
           moves.remove(move);
@@ -1149,17 +1179,18 @@ public class BoardData implements Cloneable {
   }
 
   private String primaryFullAcceptReason(
-      boolean forceOverride, int totalplayouts, Leelaz metadataEngine) {
+      boolean forceOverride, int totalplayouts, boolean cacheEnabled, boolean autoAnalysis,
+      boolean engineGame, boolean pdaChanged) {
     if (forceOverride) {
       return "FORCE_OVERRIDE";
     }
-    if (!Lizzie.config.enableLizzieCache) {
+    if (!cacheEnabled) {
       return "CACHE_DISABLED";
     }
-    if (Lizzie.config.isAutoAna) {
+    if (autoAnalysis) {
       return "AUTO_ANA";
     }
-    if (Lizzie.engineGame.current().playing()) {
+    if (engineGame) {
       return "ENGINE_GAME";
     }
     if (totalplayouts > playouts) {
@@ -1168,7 +1199,7 @@ public class BoardData implements Cloneable {
     if (isChanged) {
       return "IS_CHANGED";
     }
-    if (metadataEngine != null && pda != metadataEngine.pda) {
+    if (pdaChanged) {
       return "PDA_CHANGED";
     }
     return "OWNERSHIP_FILL";

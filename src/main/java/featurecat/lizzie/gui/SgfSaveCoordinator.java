@@ -67,6 +67,12 @@ public final class SgfSaveCoordinator {
           SwingUtilities::invokeLater,
           AtomicSgfFileWriter::write);
 
+  // EDT-owned. Independent files can commit out of order; each UI field follows its latest
+  // successful save that still belongs to the displayed game.
+  private static long manualSaveSequence;
+  private static long publishedFileSequence;
+  private static long publishedFolderSequence;
+
   private SgfSaveCoordinator() {}
 
   static <T> CompletableFuture<T> submitSave(
@@ -102,14 +108,65 @@ public final class SgfSaveCoordinator {
       Path target, SgfSaveQueue.IOOperation<String> snapshot, BooleanSupplier stillCurrent,
       Consumer<Path> success, Consumer<Throwable> failure) {
     Path destination = target.toAbsolutePath().normalize();
-    return submitSave(
-        () -> {
-          String sgf = snapshot.run();
-          Files.createDirectories(destination.getParent());
-          AtomicSgfFileWriter.write(destination, sgf);
-          return destination;
-        },
+    return SAVES.submitFile(
+        destination, path -> writeCaptured(path, snapshot.run()),
         stillCurrent, success, failure);
+  }
+
+  /** Prepare one contribution on the owner thread when its destination is ready to write. */
+  public record ContributionFile(Path directory, String namePrefix, CompletableFuture<String> result,
+      java.util.function.Supplier<SGFParser.SaveSnapshot> snapshot) {
+    private SgfSaveQueue.IOOperation<Path> prepareWrite(String resolved) {
+      SGFParser.SaveSnapshot prepared = snapshot.get();
+      return () -> write(resolved, prepared);
+    }
+
+    private Path write(String resolved, SGFParser.SaveSnapshot prepared) throws IOException {
+      String stem = safeFileName(namePrefix + "(" + resolved + ")");
+      if (stem.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 250) {
+        stem = shortenContributionStem(stem);
+      }
+      Path destination = directory.resolve(stem + ".sgf").normalize();
+      if (!directory.equals(destination.getParent())) {
+        throw new IOException("Invalid contribution filename");
+      }
+      return writeCaptured(destination, prepared.serializeWithResult(resolved));
+    }
+  }
+
+  /** Register the write order now. Neither a deferred capture nor its result occupies the worker. */
+  public static CompletableFuture<Path> reserveContribution(String prefix,
+      CompletableFuture<ContributionFile> capture, BooleanSupplier stillCurrent,
+      Consumer<Path> success, Consumer<Throwable> failure) {
+    String safePrefix = safeFileName(prefix);
+    String reserved = shortenContributionStem(safePrefix);
+    if (reserved.length() < safePrefix.length()) {
+      // A shortened prefix could end inside a combining sequence. Reserve through a stable separator.
+      reserved = reserved.substring(0, reserved.lastIndexOf('_') + 1);
+    }
+    var result = capture.thenCompose(ContributionFile::result);
+    return SAVES.submitReservation(
+        reserved, result, () -> capture.join().prepareWrite(result.join()),
+        stillCurrent, success, failure);
+  }
+
+  public static void renewContribution(CompletableFuture<Path> reservation) {
+    SAVES.renewReservation(reservation);
+  }
+
+  private static String shortenContributionStem(String stem) {
+    int length = Math.min(60, stem.codePointCount(0, stem.length()));
+    return stem.substring(0, stem.offsetByCodePoints(0, length));
+  }
+
+  private static Path writeCaptured(Path destination, String sgf) throws IOException {
+    Files.createDirectories(destination.getParent());
+    AtomicSgfFileWriter.write(destination, sgf);
+    return destination;
+  }
+
+  private static String safeFileName(String name) {
+    return name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}\\p{Cs}]", "_");
   }
 
   static void chooseAndSave(Mode mode) {
@@ -128,7 +185,7 @@ public final class SgfSaveCoordinator {
       chooser.setMultiSelectionEnabled(false);
       String name = Lizzie.board.getHistory().getGameInfo().getSaveFileName();
       String timestamp = new SimpleDateFormat("yyyyMMddHHmmss").format(new Date());
-      chooser.setSelectedFile(new File(name.isEmpty() ? timestamp : name + "_" + timestamp));
+      chooser.setSelectedFile(new File(name.isEmpty() ? timestamp : safeFileName(name) + "_" + timestamp));
       if (chooser.showSaveDialog(Lizzie.frame) != JFileChooser.APPROVE_OPTION) return;
       File target = LizzieFrame.sgfSaveTarget(chooser.getSelectedFile());
       if (target.exists()
@@ -164,7 +221,7 @@ public final class SgfSaveCoordinator {
       requireCurrentGame(board, history, root);
       String timestamp = new SimpleDateFormat("yyyy-MM-dd-HH-mmss").format(new Date());
       // Player names are display text, not paths (including on Windows).
-      String safeName = name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_");
+      String safeName = safeFileName(name);
       // Leave room for the timestamp and unique suffix even with four-byte UTF-8 characters.
       int nameLength = Math.min(48, safeName.codePointCount(0, safeName.length()));
       safeName = safeName.substring(0, safeName.offsetByCodePoints(0, nameLength));
@@ -225,14 +282,21 @@ public final class SgfSaveCoordinator {
     try {
       SGFParser.SaveSnapshot snapshot =
           SGFParser.captureSnapshot(board, mode.raw, mode.comments, mode.branch);
+      long sequence = ++manualSaveSequence;
       SAVES.submit(
           target.toPath(),
           snapshot::serialize,
           () ->
               Lizzie.board == board && board.getHistory() == history && history.getStart() == root,
-          () -> {
-            if (mode.updateCurrentFile) LizzieFrame.curFile = target;
-            if (target.getParent() != null) filesystem.put("last-folder", target.getParent());
+          destination -> {
+            if (mode.updateCurrentFile && sequence > publishedFileSequence) {
+              LizzieFrame.curFile = destination.toFile();
+              publishedFileSequence = sequence;
+            }
+            if (target.getParent() != null && sequence > publishedFolderSequence) {
+              filesystem.put("last-folder", target.getParent());
+              publishedFolderSequence = sequence;
+            }
           },
           failure -> showFailure());
     } catch (IOException | RuntimeException failure) {

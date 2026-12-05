@@ -31,6 +31,10 @@ public final class SgfSaveTestSupport {
     SharedDiagnosticLogs.assertAppAndBundle(runtime, "sgf operation=save outcome=ok", privateNames);
   }
 
+  public static long acceptedSaveRevision() {
+    return SgfSaveCoordinator.acceptedSaveRevision();
+  }
+
   public static BlockedWriter blockWorker() throws Exception {
     return new BlockedWriter();
   }
