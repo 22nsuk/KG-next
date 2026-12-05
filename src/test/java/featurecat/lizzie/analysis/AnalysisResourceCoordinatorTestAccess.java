@@ -1,7 +1,8 @@
 package featurecat.lizzie.analysis;
 
 /**
- * Test-only access to registry state that must be observed without triggering dead-process pruning.
+ * Test-only access to the local-compute process registry. The two {@code raw} methods read it
+ * without dropping exited entries; {@link #pruneExitedLocalComputeProcesses()} drops them.
  */
 public final class AnalysisResourceCoordinatorTestAccess {
   private AnalysisResourceCoordinatorTestAccess() {}
@@ -18,7 +19,10 @@ public final class AnalysisResourceCoordinatorTestAccess {
     AnalysisResourceCoordinator.activeLocalComputeProcessCount();
   }
 
-  /** Names what is still registered, so a baseline that is not empty says which test left it. */
+  /**
+   * One line per registered process: its class and whether it is still running. It does not say
+   * which test started the process.
+   */
   public static java.util.List<String> rawLocalComputeProcessDescriptions() {
     try {
       java.lang.reflect.Field field =

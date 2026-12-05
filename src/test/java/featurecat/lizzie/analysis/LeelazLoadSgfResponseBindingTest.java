@@ -289,7 +289,6 @@ class LeelazLoadSgfResponseBindingTest {
   @Test
   void loadSgfNoResponseTimeoutAutoSendsAlreadyQueuedCommand() throws Exception {
     try (TestHarness harness = TestHarness.open()) {
-      harness.shortenLoadSgfTimeouts();
       Leelaz engine = new Leelaz("");
       Lizzie.setPrimaryEngine(engine);
       engine.requireResponseBeforeSend = true;
@@ -992,7 +991,11 @@ class LeelazLoadSgfResponseBindingTest {
       return harness;
     }
 
-    /** For an engine that stays silent on purpose: the same failure path after a shorter wait. */
+    /**
+     * For a test that only waits for a silent engine to be given up on: the same failure path after
+     * a shorter wait. A test that acts before the limit passes keeps the production limits, and so
+     * keeps them from growing unnoticed.
+     */
     private void shortenLoadSgfTimeouts() {
       Leelaz.setLoadSgfTimeoutsForTest(200L, 1000L);
     }
