@@ -51,6 +51,8 @@ class KataGoRulesTest {
       // As many fields as a preset, one of them said twice.
       "{\"ko\":\"PrivateRulesText\",\"ko\":\"SIMPLE\",\"scoring\":\"AREA\",\"tax\":\"NONE\","
           + "\"suicide\":false,\"hasButton\":false,\"whiteHandicapBonus\":\"N\"}",
+      // As many fields as a preset, one of them not a rules field.
+      chinese.replace("\"friendlyPassOk\":true", "\"extension\":\"PrivateRulesText\""),
     };
     for (String other : others) {
       assertFalse(KataGoRules.spellsOfficialPreset(other), String.valueOf(other));

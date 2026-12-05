@@ -918,6 +918,72 @@ class LeelazReaderIncarnationTest {
     }
   }
 
+  /**
+   * An SSH engine's own lines are reduced wherever they are shared. A note this application wrote
+   * about it is not engine output: the shared exit text keeps it, and the window shows it once.
+   */
+  @Test
+  void applicationNotesStayInTheSharedExitTextOfAnSshEngine() throws Exception {
+    try (GlobalState ignored = GlobalState.install()) {
+      Leelaz engine = new Leelaz("plink host katago gtp");
+      var attempt = EngineStartupDiagnostics.getDefault().begin(
+          "external-ssh", "MAIN_BOARD", List.of("plink", "host", "katago", "gtp"), true,
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.SSH);
+      var stdout = new PipedOutputStream();
+      var stderr = new PipedOutputStream();
+      setField(engine, "process", new RecordingProcess());
+      setField(engine, "startupDiagnosticAttempt", attempt);
+      initializeStreams(engine, new PipedInputStream(stdout), new PipedInputStream(stderr));
+      Method loaded = Leelaz.class.getDeclaredMethod("markEngineLoaded");
+      loaded.setAccessible(true);
+      loaded.invoke(engine);
+      Object binding = engine.currentEngineIncarnation();
+      engine.started = true;
+      var stderrFailure = new AtomicReference<Throwable>();
+      var stdoutFailure = new AtomicReference<Throwable>();
+      Thread stderrThread = invokeInThread(engine, "readError", stderrFailure);
+      Thread stdoutThread = invokeInThread(engine, "read", stdoutFailure);
+      String note = "Failed to send GTP command 'name': NoteAboutTheEngineV3";
+      try {
+        try {
+          writeLine(stderr, "PrivateRemoteFailureT7: out of memory");
+          awaitRecentStderr(engine, EngineCommandVisibility.HIDDEN_VALUE);
+          Method remember =
+              Leelaz.class.getDeclaredMethod("rememberRecentLine", ArrayDeque.class, String.class);
+          remember.setAccessible(true);
+          remember.invoke(engine, recentLines(engine, "recentStderrLines"), note);
+        } finally {
+          stdout.close();
+          stderr.close();
+          stderrThread.join(3000);
+          stdoutThread.join(3000);
+        }
+        assertNull(stderrFailure.get());
+        assertNull(stdoutFailure.get());
+
+        String shared = exitDiagnostic(engine, "Engine ended");
+        assertTrue(shared.contains("Application notes:\n"), shared);
+        assertTrue(shared.lines().anyMatch(note::equals), shared);
+        assertFalse(shared.contains("PrivateRemoteFailureT7"), shared);
+        assertFalse(shared.contains("Recent stderr"), shared);
+        // Another note may name a command by its placeholder; no line stands in for output.
+        assertTrue(shared.lines().noneMatch(EngineCommandVisibility.HIDDEN_VALUE::equals), shared);
+        Supplier<String> window = localFailureText(engine, attempt, binding, shared);
+        assertNotNull(window, "an SSH connection shows the window its own tail");
+        String local = window.get();
+        assertTrue(local.startsWith(shared), local);
+        assertTrue(local.contains("PrivateRemoteFailureT7: out of memory"), local);
+        assertEquals(1, local.split("NoteAboutTheEngineV3", -1).length - 1, local);
+        assertEquals(1, local.split("Recent stderr:", -1).length - 1, local);
+        assertTrue(local.lines().noneMatch(EngineCommandVisibility.HIDDEN_VALUE::equals), local);
+      } finally {
+        // Rebinding waits for the drain's cleanup thread, so it cannot outlive this test's state.
+        setField(engine, "startupDiagnosticAttempt", null);
+        initializeStreams(engine, bytes(""), bytes(""));
+      }
+    }
+  }
+
   /** A restart during the SSH drain gives the engine a new id; the old reader's close keeps its own. */
   @Test
   void closeFailureAfterAnSshDrainIsRecordedForTheEngineThatEnded() throws Exception {
