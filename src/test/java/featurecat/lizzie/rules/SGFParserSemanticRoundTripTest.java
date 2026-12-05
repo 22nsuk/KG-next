@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -29,6 +30,241 @@ import org.junit.jupiter.params.provider.ValueSource;
 class SGFParserSemanticRoundTripTest {
   private static final int SIZE = 5;
   @TempDir Path tempDirectory;
+
+  @ParameterizedTest
+  @ValueSource(strings = {"AP[Other];B[aa]PL[B]", "AP[KG-next];B[aa]PL[B]AW[bb]"})
+  void mixedSetupKeepsItsOwnPosition(String nodes) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String record = "(;SZ[5]" + nodes + "C[setup];B[cc])";
+      assertTrue(SGFParser.loadFromStringforedit(record));
+      for (var history : List.of(fixture.board().getHistory(), SGFParser.parseSgf(record, true))) {
+        var move = history.getStart().next().orElseThrow();
+        assertNull(move.getData().getProperty("PL"));
+        var setup = move.next().orElseThrow();
+        assertTrue(setup.getData().isSnapshotNode());
+        assertEquals("B", setup.getData().getProperty("PL"));
+        assertEquals("setup", setup.getData().comment);
+      }
+    }
+  }
+
+  @Test
+  void editedPlaceholderKeepsItsTurnAndContinuationOnReopen() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      var board = fixture.board();
+      board.place(0, 0, Stone.BLACK);
+      board.getHistory().pass(Stone.WHITE, true, true);
+      Lizzie.leelaz.canAddPlayer = true;
+      board.changeNextTurn();
+      var placeholder = board.getData();
+      board.place(1, 1, placeholder.blackToPlay ? Stone.BLACK : Stone.WHITE);
+      String record = SGFParser.saveToString(false);
+      assertTrue(SGFParser.loadFromStringforedit(record));
+      for (var history : List.of(board.getHistory(), SGFParser.parseSgf(record, true))) {
+        var restored = history.getStart().next().orElseThrow().getVariation(0).orElseThrow();
+        assertTrue(restored.getData().dummy);
+        assertEquals(placeholder.getProperty("PL"), restored.getData().getProperty("PL"));
+        assertEquals(placeholder.blackToPlay, restored.getData().blackToPlay);
+        assertArrayEquals(new int[] {1, 1}, restored.next().orElseThrow().getData().lastMove.orElseThrow());
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void replaySelectsTheSameSiblingAfterSavingAnEditedTurn(boolean pass) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      Board board = fixture.board();
+      Lizzie.leelaz.canAddPlayer = true;
+      if (pass) board.pass(Stone.BLACK);
+      else board.place(0, 0, Stone.BLACK);
+      board.changeNextTurn();
+      board.getData().comment = "edited";
+      board.place(1, 1, Stone.BLACK);
+      board.moveToAnyPosition(board.getHistory().getStart());
+      if (pass) board.pass(Stone.BLACK);
+      else board.place(0, 0, Stone.BLACK);
+      board.place(2, 2, Stone.WHITE);
+
+      String saved = SGFParser.saveToString(false);
+      var detached = SGFParser.parseSgf(saved, true);
+      assertTrue(SGFParser.loadFromStringforedit(saved));
+      for (var history : List.of(detached, board.getHistory())) {
+        var root = history.getStart();
+        assertEquals(2, root.numberOfChildren());
+        history.toStart();
+        if (pass) history.pass(Stone.BLACK);
+        else history.place(0, 0, Stone.BLACK);
+        assertSame(root.getVariation(1).orElseThrow(), history.getCurrentHistoryNode());
+        assertArrayEquals(new int[] {2, 2}, history.getCurrentHistoryNode().next().orElseThrow()
+            .getData().lastMove.orElseThrow());
+        var edited = root.getVariation(0).orElseThrow();
+        assertTrue(edited.requiresEngineSnapshot());
+        assertTrue(edited.getData().blackToPlay);
+        assertEquals("edited", edited.getData().comment);
+        assertArrayEquals(new int[] {1, 1}, edited.next().orElseThrow().getData().lastMove.orElseThrow());
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void observedRootKeepsCountsMarkerAndNumberedStonesAcrossSetupEdit(boolean deleteMarker)
+      throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      Board board = fixture.board();
+      assertTrue(SGFParser.loadFromStringforedit("(;SZ[5]AB[aa][bb]AW[ee]PL[W]LB[ee:note])"));
+      BoardData observed = board.getData();
+      observed.moveNumber = 42;
+      observed.blackCaptures = 4;
+      observed.whiteCaptures = 3;
+      observed.lastMove = Optional.of(new int[] {1, 1});
+      observed.lastMoveColor = Stone.BLACK;
+      int aa = Board.getIndex(0, 0), bb = Board.getIndex(1, 1), ee = Board.getIndex(4, 4);
+      observed.moveNumberList[aa] = 12;
+      observed.moveNumberList[bb] = 42;
+      observed.moveNumberList[ee] = 20;
+      // Reopen the unedited record first to catch a stale serialized payload after a later edit.
+      assertTrue(SGFParser.loadFromStringforedit(SGFParser.saveToString(false)));
+      board.editMove(deleteMarker ? new int[] {1, 1} : new int[] {0, 0}, false, true);
+      board.place(2, 2, Stone.WHITE);
+      board.pass(Stone.BLACK);
+      board.moveToAnyPosition(board.getHistory().getStart());
+      board.getHistory().pass(Stone.WHITE, true);
+
+      for (int round = 0; round < 2; round++) {
+        String saved = SGFParser.saveToString(false);
+        BoardHistoryList detached = SGFParser.parseSgf(saved, true);
+        assertTrue(SGFParser.loadFromStringforedit(saved));
+        for (var history : List.of(detached, board.getHistory())) {
+          BoardHistoryNode root = history.getStart();
+          BoardData data = root.getData();
+          assertTrue(data.isSnapshotNode());
+          assertFalse(data.blackToPlay);
+          assertEquals(42, data.moveNumber);
+          assertEquals(4, data.blackCaptures);
+          assertEquals(3, data.whiteCaptures);
+          assertEquals("ee:note", data.getProperty("LB"));
+          assertEquals(deleteMarker ? 12 : 0, data.moveNumberList[aa]);
+          assertEquals(deleteMarker ? 0 : 42, data.moveNumberList[bb]);
+          assertEquals(20, data.moveNumberList[ee]);
+          if (deleteMarker) {
+            assertTrue(data.lastMove.isEmpty());
+            assertEquals(Stone.EMPTY, data.lastMoveColor);
+          } else {
+            assertArrayEquals(new int[] {1, 1}, data.lastMove.orElseThrow());
+            assertEquals(Stone.BLACK, data.lastMoveColor);
+          }
+          assertEquals(2, root.numberOfChildren());
+          BoardHistoryNode move = root.getVariation(0).orElseThrow();
+          assertEquals(43, move.getData().moveNumber);
+          assertEquals(43, move.getData().moveNumberList[Board.getIndex(2, 2)]);
+          assertEquals(20, move.getData().moveNumberList[ee]);
+          assertEquals(44, move.next().orElseThrow().getData().moveNumber);
+          BoardData pass = root.getVariation(1).orElseThrow().getData();
+          assertTrue(pass.isPassNode());
+          assertEquals(43, pass.moveNumber);
+          assertEquals(4, pass.blackCaptures);
+          assertEquals(3, pass.whiteCaptures);
+        }
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"false, false", "true, false", "true, true"})
+  void foreignRootPositionValuesSurviveRepeatedSaves(boolean edit, boolean observed) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String lookalike = "KG-next/1 42 3 2 Bbb Bbb:42";
+      List<String> original = edit
+          ? List.of("first", lookalike, "KG-next/1 plain", lookalike, "last")
+          : List.of(lookalike);
+      String sgf = "(;SZ[5]AP[Other]AB[bb][ee]KGRP[" + String.join("][", original)
+          + "]" + (observed ? ")" : ";W[cc]KGRP[" + lookalike + "])");
+      assertTrue(SGFParser.loadFromStringforedit(sgf));
+      Board board = fixture.board();
+      if (edit) board.editMove(new int[] {4, 4}, false, true);
+      if (observed) {
+        BoardData root = board.getHistory().getStart().getData();
+        root.moveNumber = 10;
+        root.blackCaptures = 1;
+        root.moveNumberList[Board.getIndex(1, 1)] = 8;
+        board.place(2, 2, Stone.WHITE);
+        board.getData().addProperty("KGRP", lookalike);
+      }
+      for (int round = 0; round < 2; round++) {
+        String saved = SGFParser.saveToString(false);
+        assertTrue(SGFParser.loadFromStringforedit(saved));
+        for (var history : List.of(board.getHistory(), SGFParser.parseSgf(saved, true))) {
+          BoardData root = history.getStart().getData();
+          assertEquals(original, root.getPropertyValues("KGRP"));
+          assertEquals(observed ? 10 : 0, root.moveNumber);
+          assertEquals(observed ? 1 : 0, root.blackCaptures);
+          assertEquals(observed ? 8 : 0, root.moveNumberList[Board.getIndex(1, 1)]);
+          assertTrue(root.lastMove.isEmpty());
+          assertEquals(edit ? Stone.EMPTY : Stone.BLACK, root.stones[Board.getIndex(4, 4)]);
+          BoardData move = history.getEnd().getData();
+          assertEquals(observed ? 11 : 1, move.moveNumber);
+          assertEquals(List.of(lookalike), move.getPropertyValues("KGRP"));
+        }
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"false, KG-next", "true, KG-next", "false, Other", "true, Other"})
+  void mixedRootKeepsOpaquePositionValues(boolean detached, String producer) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String payload = "KG-next/1 42 4 3 Baa Baa:42";
+      boolean owned = producer.equals("KG-next");
+      List<String> opaque = owned ? List.of("left", "right") : List.of("left", payload, "right");
+      String game = "(;AP[" + producer + "]SZ[5]AB[aa]KGRP[left][" + payload
+          + "]W[bb]KGRP[right];B[cc]KGRP[child])";
+      for (int round = 0; round < 2; round++) {
+        var root = openForRoundTrip(fixture.board(), game, detached).getStart();
+        assertEquals(opaque, root.getData().getPropertyValues("KGRP"));
+        assertEquals(owned ? 42 : 0, root.getData().moveNumber);
+        var move = root.next().orElseThrow();
+        assertEquals(owned ? 43 : 1, move.getData().moveNumber);
+        assertEquals(owned ? 4 : 0, move.getData().blackCaptures);
+        assertEquals(owned ? 3 : 0, move.getData().whiteCaptures);
+        assertTrue(move.getData().getPropertyValues("KGRP").isEmpty());
+        assertEquals(List.of("child"), move.next().orElseThrow().getData().getPropertyValues("KGRP"));
+        if (round == 0) game = SGFParser.saveToString(false);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {
+      "AP[other]KGRP[KG-next/1 42 3 2 Bbb Bbb:42]",
+      "AP[KG-next]KGRP[KG-next/1 2147483647 3 2 Bbb Bbb:42]",
+      "AP[KG-next]KGRP[KG-next/1 42 2147483648 2 Bbb Bbb:42]",
+      "AP[KG-next]KGRP[KG-next/1 42 3 2 Bbb Bbb:42 Waa:1]",
+      "AP[KG-next]KGRP[KG-next/1 42 3 2 Bbb Bbb:42 Bbb:2]"
+  })
+  void foreignOrDamagedRootPayloadCannotPartiallyOverrideStandardSetup(String extension)
+      throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String sgf = "(;SZ[5]" + extension + "AB[bb]PL[W];W[cc])";
+      for (int round = 0; round < 2; round++) {
+        BoardHistoryList detached = SGFParser.parseSgf(sgf, true);
+        assertTrue(SGFParser.loadFromStringforedit(sgf));
+        for (var history : List.of(detached, fixture.board().getHistory())) {
+          BoardData root = history.getStart().getData();
+          assertEquals(0, root.moveNumber);
+          assertEquals(0, root.blackCaptures);
+          assertEquals(0, root.whiteCaptures);
+          assertTrue(root.lastMove.isEmpty());
+          assertEquals(Stone.BLACK, root.stones[Board.getIndex(1, 1)]);
+          assertEquals(0, root.moveNumberList[Board.getIndex(1, 1)]);
+          assertFalse(root.blackToPlay);
+          assertEquals(1, history.getEnd().getData().moveNumber);
+        }
+        sgf = SGFParser.saveToString(false);
+      }
+    }
+  }
 
   @Test
   void editUndoRedoAtRootPreservesAnalyzedMoveMetadataImmediately() throws Exception {
@@ -130,6 +366,1491 @@ class SGFParserSemanticRoundTripTest {
         assertTreeSemanticsEqual(expected, reopened);
         board.setHistory(reopened);
       }
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"false,false", "false,true", "true,false", "true,true"})
+  void singleStartingStoneEditPreservesPositionUndoAndSavedSgf(
+      boolean convertedPosition, boolean recolor) throws Exception {
+    try (RulesLayerTestHarness ignored = RulesLayerTestHarness.open(SIZE)) {
+      String metadata =
+          "SZ[5]KM[6.5]RU[Japanese]PB[Black player]PW[White player]RE[W+R]"
+              + "C[starting position]XX[keep me]";
+      String setup =
+          "AB[aa]" + (convertedPosition ? "" : "[ad]") + "[cc][ee]AW[bc][cb][cd][dc]";
+      assertTrue(SGFParser.loadFromStringforedit(
+          "(;" + metadata + (convertedPosition ? "PL[B]" : "PL[W]") + setup
+              + (convertedPosition ? ";B[ad]" : "") + ")"));
+      Board board = Lizzie.board;
+      if (convertedPosition) {
+        board.nextMove(false);
+        assertTrue(board.convertCurrentPositionToStartingPosition());
+      }
+      assertFalse(board.isSetupMode(), "ordinary context-menu editing remains available");
+      BoardHistoryList before = SGFParser.parseSgf(SGFParser.saveToString(false), true);
+      BoardHistoryList expected = SGFParser.parseSgf(
+          "(;" + metadata + "PL[W]AB[ad][cc][ee]AW[bc][cb][cd][dc]"
+              + (recolor ? "[aa]" : "") + ")", true);
+
+      board.editMove(new int[] {0, 0}, recolor, !recolor);
+
+      assertTreeSemanticsEqual(expected, board.getHistory());
+      assertEquals(expected.getData().zobrist, board.getData().zobrist);
+      assertEquals(Stone.BLACK, board.getData().stones[Board.getIndex(2, 2)],
+          "a setup stone with no liberties must not be captured while reconstructing the position");
+      assertStartingPositionMetadata(board);
+      board.cleanedit();
+      assertTreeSemanticsEqual(before, board.getHistory());
+      assertStartingPositionMetadata(board);
+      board.reedit();
+      assertTreeSemanticsEqual(expected, board.getHistory());
+      assertStartingPositionMetadata(board);
+
+      Path saved = tempDirectory.resolve("starting-position.sgf");
+      SGFParser.save(board, saved.toString());
+      assertTrue(SGFParser.load(saved.toString(), false, false));
+      javax.swing.SwingUtilities.invokeAndWait(() -> {});
+      assertTreeSemanticsEqual(expected, board.getHistory());
+      assertStartingPositionMetadata(board);
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+      "AW[cc],AB[cc],false,BLACK",
+      "AB[cc],AW[aa][cc],true,WHITE",
+      "AB[cc],AB[aa][cc],true,BLACK"
+  })
+  void startingEditPreservesDeclaredSetupColorThroughSave(
+      String root, String setup, boolean recolor, Stone expected) throws Exception {
+    try (RulesLayerTestHarness ignored = RulesLayerTestHarness.open(SIZE)) {
+      assertTrue(SGFParser.loadFromStringforedit("(;SZ[5]" + root + ";B[ee];" + setup + ")"));
+      Board board = Lizzie.board;
+      int cc = Board.getIndex(2, 2);
+      board.editMove(new int[] {2, 2}, recolor, !recolor);
+      Stone editedRoot = recolor ? Stone.WHITE : Stone.EMPTY;
+      assertEquals(editedRoot, board.getHistory().getStart().getData().stones[cc]);
+      assertEquals(expected, board.getHistory().getEnd().getData().stones[cc]);
+      BoardHistoryList reopened = SGFParser.parseSgf(SGFParser.saveToString(false), true);
+      assertEquals(editedRoot, reopened.getStart().getData().stones[cc]);
+      assertArrayEquals(
+          board.getHistory().getEnd().getData().stones, reopened.getEnd().getData().stones);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void editsSetupOnItsOwnVariationAndRetainsRootAndSiblings(boolean recolor) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String sgf = "(;SZ[5]C[game](;AB[aa][cc]AW[ee]C[setup];W[bd])(;AB[aa];W[bc]))";
+      assertTrue(SGFParser.loadFromStringforedit(sgf));
+      Board board = fixture.board();
+      BoardHistoryNode root = board.getHistory().getStart();
+      root.getVariation(1).orElseThrow().getData().setPlayouts(100);
+      board.moveToAnyPosition(root.getVariation(0).orElseThrow().next().orElseThrow());
+
+      board.editMove(new int[] {0, 0}, recolor, !recolor);
+
+      String setup = recolor ? "AB[cc]AW[aa][ee]" : "AB[cc]AW[ee]";
+      BoardHistoryList expected = SGFParser.parseSgf(sgf.replace("AB[aa][cc]AW[ee]", setup), true);
+      assertTreeSemanticsEqual(expected, board.getHistory());
+      assertEquals(100, board.getHistory().getStart().getVariation(1).orElseThrow()
+          .getData().getPlayouts());
+      assertArrayEquals(new int[] {1, 3}, board.getData().lastMove.orElseThrow());
+      assertTreeSemanticsEqual(expected, SGFParser.parseSgf(SGFParser.saveToString(false), true));
+      board.cleanedit();
+      assertTreeSemanticsEqual(SGFParser.parseSgf(sgf, true), board.getHistory());
+      board.reedit();
+      assertTreeSemanticsEqual(expected, board.getHistory());
+    }
+  }
+
+  @Test
+  void editingALaterSetupDeclarationAtAMoveCoordinateKeepsOriginalMove() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      assertTrue(SGFParser.loadFromStringforedit("(;SZ[5];B[cc];AB[cc]C[diagram])"));
+      Board board = fixture.board();
+      board.moveToAnyPosition(board.getHistory().getEnd());
+      board.editMove(new int[] {2, 2}, true, false);
+      int cc = Board.getIndex(2, 2);
+      assertEquals(Stone.WHITE, board.getData().stones[cc]);
+      assertEquals(0, board.getData().moveNumberList[cc]);
+      BoardData move = board.getHistory().getEnd().previous().orElseThrow().getData();
+      assertEquals(Stone.BLACK, move.stones[cc]);
+      assertEquals(1, move.moveNumberList[cc]);
+      assertEquals("diagram", board.getData().comment);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"HA[2]PL[W]AB[aa][cc]AW[ee]", "HA[2];PL[W]AB[aa][cc]AW[ee]"})
+  void editedHandicapIsRecognizedBeforeAndAfterSave(String setup) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      assertTrue(SGFParser.loadFromStringforedit("(;SZ[5]" + setup + ";W[bd])"));
+      Board board = fixture.board();
+      board.moveToAnyPosition(board.getHistory().getEnd());
+      board.editMove(new int[] {4, 4}, false, true);
+      for (BoardHistoryList history : List.of(board.getHistory(),
+          SGFParser.parseSgf(SGFParser.saveToString(false), true))) {
+        BoardHistoryNode handicap = history.getEnd().previous().orElseThrow();
+        assertTrue(InitialHandicapSetup.isInitialHandicap(handicap, 2, SIZE, SIZE));
+        assertEquals(Stone.EMPTY, handicap.getData().stones[Board.getIndex(4, 4)]);
+      }
+    }
+  }
+
+  @Test
+  void repeatedStartingEditsKeepDescendantSetupAcrossReopen() throws Exception {
+    try (RulesLayerTestHarness ignored = RulesLayerTestHarness.open(SIZE)) {
+      assertTrue(SGFParser.loadFromStringforedit("(;SZ[5]AB[aa][cc];B[ee];AB[cc])"));
+      Board board = Lizzie.board;
+      board.editMove(new int[] {0, 0}, false, true);
+      assertTrue(SGFParser.loadFromStringforedit(SGFParser.saveToString(false)));
+      board.editMove(new int[] {2, 2}, false, true);
+      int cc = Board.getIndex(2, 2);
+      assertEquals(Stone.EMPTY, board.getHistory().getStart().getData().stones[cc]);
+      assertEquals(Stone.BLACK, board.getHistory().getEnd().getData().stones[cc]);
+    }
+  }
+
+  @Test
+  void startingEditSavesOnlyAuthoredCommentFromAnalyzedNode() throws Exception {
+    try (RulesLayerTestHarness ignored = RulesLayerTestHarness.open(SIZE)) {
+      assertTrue(SGFParser.loadFromStringforedit("(;SZ[5]AB[aa];B[ee]C[author note])"));
+      Board board = Lizzie.board;
+      board.getHistory().getEnd().getData().setGeneratedComment(() -> "old analysis + author note");
+      board.editMove(new int[] {0, 0}, false, true);
+      BoardHistoryList reopened = SGFParser.parseSgf(SGFParser.saveToString(false), true);
+      assertEquals("author note", reopened.getEnd().getData().comment);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void startingStoneEditRetainsLegalContinuationsAndSelectedVariation(boolean recolor)
+      throws Exception {
+    try (RulesLayerTestHarness ignored = RulesLayerTestHarness.open(SIZE)) {
+      String continuations =
+          "(;W[cc]C[main]TR[cc];C[note]XX[transparent];B[]C[pass])"
+              + "(;W[dd]C[side]LB[dd:S];AB[cd]AW[bd]AE[ee]PL[B]C[setup];B[ed]C[tail])";
+      String prefix = "(;SZ[5]PL[W]KM[6.5]C[starting position]XX[keep me]";
+      assertTrue(SGFParser.loadFromStringforedit(
+          prefix + "AB[aa][ee]AW[bb]" + continuations + ")"));
+      Board board = Lizzie.board;
+      board.moveToAnyPosition(board.getHistory().getStart().getVariation(1).orElseThrow()
+          .next().orElseThrow().next().orElseThrow());
+      BoardHistoryList before = SGFParser.parseSgf(SGFParser.saveToString(false), true);
+      BoardHistoryList expected = SGFParser.parseSgf(
+          prefix + "AB[ee]AW[bb]" + (recolor ? "[aa]" : "")
+              + continuations + ")", true);
+
+      board.editMove(new int[] {0, 0}, recolor, !recolor);
+
+      assertTreeSemanticsEqual(expected, board.getHistory());
+      assertSame(board.getHistory().getStart().getVariation(1).orElseThrow()
+          .next().orElseThrow().next().orElseThrow(), board.getHistory().getCurrentHistoryNode());
+      assertEquals("cc", board.getHistory().getStart().getVariation(0).orElseThrow()
+          .getData().getProperty("TR"));
+      assertEquals("dd:S", board.getHistory().getStart().getVariation(1).orElseThrow()
+          .getData().getProperty("LB"));
+      assertEquals("B", board.getHistory().getStart().getVariation(1).orElseThrow()
+          .next().orElseThrow().getData().getProperty("PL"));
+      board.cleanedit();
+      assertTreeSemanticsEqual(before, board.getHistory());
+      assertSame(board.getHistory().getStart().getVariation(1).orElseThrow()
+          .next().orElseThrow().next().orElseThrow(), board.getHistory().getCurrentHistoryNode());
+      board.reedit();
+      assertTreeSemanticsEqual(expected, board.getHistory());
+      assertSame(board.getHistory().getStart().getVariation(1).orElseThrow()
+          .next().orElseThrow().next().orElseThrow(), board.getHistory().getCurrentHistoryNode());
+      assertTreeSemanticsEqual(expected, SGFParser.parseSgf(SGFParser.saveToString(false), true));
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void startingStoneEditRecalculatesCapturesInFollowingMoves(boolean recolor) throws Exception {
+    try (RulesLayerTestHarness ignored = RulesLayerTestHarness.open(SIZE)) {
+      assertTrue(SGFParser.loadFromStringforedit(
+          "(;SZ[5]PL[B]AB[ba]AW[aa];B[ab];W[ee])"));
+      Board board = Lizzie.board;
+      board.nextMove(false);
+      board.nextMove(false);
+      assertEquals(Stone.EMPTY, board.getData().stones[Board.getIndex(0, 0)]);
+      assertEquals(1, board.getData().blackCaptures);
+      BoardHistoryList expected = SGFParser.parseSgf(
+          "(;SZ[5]PL[B]AW[aa]" + (recolor ? "[ba]" : "") + ";B[ab];W[ee])", true);
+
+      board.editMove(new int[] {1, 0}, recolor, !recolor);
+
+      assertTreeSemanticsEqual(expected, board.getHistory());
+      assertEquals(Stone.WHITE, board.getData().stones[Board.getIndex(0, 0)],
+          "the old capture no longer occurs after the surrounding setup stone changes");
+      assertEquals(0, board.getData().blackCaptures);
+      assertEquals(2, board.getData().moveNumber);
+      assertTreeSemanticsEqual(expected, SGFParser.parseSgf(SGFParser.saveToString(false), true));
+    }
+  }
+
+  @Test
+  void analysisSurvivesOnlyOnTheVariationWithTheSameIndependentSetup() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String analysis = "LZ[KataGo 45 4000]LZ2[Second 55 2000]";
+      assertTrue(SGFParser.loadFromStringforedit("(;SZ[5]AB[aa];B[ee]" + analysis
+          + "(;AB[aa][bc]C[anchor]" + analysis + ";W[dd]" + analysis + ")"
+          + "(;AB[bc]" + analysis + ";W[dd]" + analysis + "))"));
+      Board board = fixture.board();
+      BoardData anchor = board.getHistory().getStart().next().orElseThrow()
+          .getVariation(0).orElseThrow().getData();
+      assertEquals(4000, anchor.getPlayouts());
+      anchor.setGeneratedComment(() -> "difference from old parent");
+      board.editMove(new int[] {0, 0}, false, true);
+      for (BoardHistoryList history : List.of(board.getHistory(),
+          SGFParser.parseSgf(SGFParser.saveToString(false), true))) {
+        BoardHistoryNode root = history.getStart();
+        assertEquals(Stone.EMPTY, root.getData().stones[Board.getIndex(0, 0)]);
+        BoardHistoryNode split = root.next().orElseThrow();
+        assertEquals(0, split.getData().getPlayouts());
+        for (int variation = 0; variation < 2; variation++) {
+          BoardHistoryNode setup = split.getVariation(variation).orElseThrow();
+          if (variation == 0) assertEquals("anchor", setup.getData().authoredComment());
+          for (var node : List.of(setup, setup.next().orElseThrow())) {
+            assertEquals(variation == 0 ? 4000 : 0, node.getData().getPlayouts());
+            assertEquals(variation == 0 ? 2000 : 0, node.getData().getPlayouts2());
+          }
+        }
+      }
+    }
+  }
+
+  @Test
+  void matchingSetupStonesWithDifferentPrisonersStillInvalidateAnalysis() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      assertTrue(SGFParser.loadFromStringforedit(
+          "(;SZ[5]AB[ba]AW[aa];B[ab];AE[aa][ba]AB[cc];W[dd]LZ[KataGo 45 4000])"));
+      Board board = fixture.board();
+      BoardData before = board.getHistory().getEnd().getData();
+      assertEquals(4000, before.getPlayouts());
+      assertEquals(1, before.blackCaptures);
+      board.editMove(new int[] {1, 0}, false, true);
+      BoardData after = board.getHistory().getEnd().getData();
+      assertArrayEquals(before.stones, after.stones);
+      assertEquals(0, after.blackCaptures);
+      assertEquals(0, after.getPlayouts());
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void ordinarySaveReopensWithThePlayedCaptureModeAfterThePreferenceChanges(boolean noCapture)
+      throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      Lizzie.config.noCapture = noCapture;
+      String game = "(;SZ[5]PL[B]AB[ba][cb][bc]AW[bb];B[ab];W[ee];B["
+          + (noCapture ? "cc" : "bb") + "];W[dd]C[final note])";
+      assertTrue(SGFParser.loadFromStringforedit(game));
+      Board board = fixture.board();
+      BoardHistoryList original = board.getHistory();
+      assertEquals(4, original.getEnd().getData().moveNumber);
+      assertEquals(noCapture ? 0 : 1, original.getEnd().getData().blackCaptures);
+      String saved = SGFParser.captureSave(board, false);
+
+      Lizzie.config.noCapture = !noCapture;
+      assertTrue(SGFParser.loadFromStringforedit(saved));
+      for (var reopened : List.of(board.getHistory(), SGFParser.parseSgf(saved, true))) {
+        assertEquals("final note", reopened.getEnd().getData().comment);
+        assertTreeSemanticsEqual(original, reopened);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void ordinarySavePreservesMixedCaptureModesAndTheContinuation(boolean branch) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      Board board = fixture.board();
+      assertTrue(SGFParser.loadFromStringforedit(
+          "(;SZ[5]AP[Other]KGCM[1]AB[ba][cb][bc]AW[bb];B[ab]KGNC[1]"
+              + (branch ? ";W[cc]" : "") + ")"));
+      var capture = board.getHistory().getStart().next().orElseThrow();
+      assertEquals(1, capture.getData().blackCaptures);
+      board.moveToAnyPosition(capture);
+      Lizzie.config.noCapture = true;
+      board.place(4, 4, Stone.WHITE, branch);
+      board.place(1, 1, Stone.BLACK);
+      board.place(3, 3, Stone.WHITE);
+      board.getData().comment = "continuation";
+      assertEquals(4, board.getData().moveNumber);
+
+      BoardHistoryList original = board.getHistory();
+      String saved = SGFParser.captureSave(board, false);
+      for (boolean preference : List.of(true, false)) {
+        Lizzie.config.noCapture = preference;
+        assertTrue(SGFParser.loadFromStringforedit(saved));
+        for (var reopened : List.of(board.getHistory(), SGFParser.parseSgf(saved, true))) {
+          assertTreeSemanticsEqual(original, reopened);
+          var root = reopened.getStart();
+          assertEquals(List.of("1"), root.getData().getPropertyValues("KGCM"));
+          var first = root.next().orElseThrow();
+          assertEquals(List.of("1"), first.getData().getPropertyValues("KGNC"));
+          var last = first.getVariation(branch ? 1 : 0).orElseThrow()
+              .next().orElseThrow().next().orElseThrow().getData();
+          assertEquals("continuation", last.comment);
+        }
+        saved = SGFParser.saveToString(false);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void branchExportRecordsOnlyTheCaptureModesOnTheSelectedLine(boolean mixed)
+      throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      Board board = fixture.board();
+      assertTrue(SGFParser.loadFromStringforedit(
+          "(;SZ[5]AB[ba]AW[aa]C[private root];B[ab]C[private move]LZ[KataGo 50 100];W[cc])"));
+      var capture = board.getHistory().getStart().next().orElseThrow();
+      board.moveToAnyPosition(capture);
+      Lizzie.config.noCapture = true;
+      board.place(4, 4, Stone.WHITE, true);
+      if (!mixed) board.moveToAnyPosition(capture.getVariation(0).orElseThrow());
+      var selected = board.getHistory().getCurrentHistoryNode();
+      Lizzie.config.noCapture = false;
+      for (String mode : List.of("standard", "raw", "legacy raw")) {
+        var export = new java.util.concurrent.FutureTask<>(() -> mode.equals("legacy raw")
+            ? SGFParser.saveMainTrunkRawToString()
+            : SGFParser.saveSnapshot(board, mode.equals("raw"), false, true));
+        javax.swing.SwingUtilities.invokeAndWait(export);
+        String saved = export.get();
+        assertSame(selected, board.getHistory().getCurrentHistoryNode());
+        assertTrue(saved.contains("KGCM[KG-next/1][1]"));
+        assertEquals(mixed, saved.contains("KGNC[1]"));
+        if (!mode.equals("standard")) {
+          assertFalse(saved.contains("private"));
+          assertFalse(saved.contains("LZ["));
+        }
+        Lizzie.config.noCapture = true;
+        var reopened = SGFParser.parseSgf(saved, true);
+        assertEquals(1, reopened.getStart().next().orElseThrow().numberOfChildren());
+        assertArrayEquals(selected.getData().lastMove.orElseThrow(),
+            reopened.getEnd().getData().lastMove.orElseThrow());
+        assertEquals(Stone.EMPTY, reopened.getEnd().getData().stones[Board.getIndex(0, 0)]);
+        assertEquals(mixed, reopened.getEnd().getData().playedWithoutCaptures);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void deferredSaveUsesTheCaptureModeOfThePlayedMove(boolean noCapture) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      Board board = fixture.board();
+      Lizzie.config.noCapture = noCapture;
+      assertTrue(SGFParser.loadFromStringforedit("(;SZ[5]AB[ba]AW[aa];B[ab])"));
+      Lizzie.config.noCapture = !noCapture;
+      var snapshot = SGFParser.captureSaveSnapshot(board, board.getHistory(), false);
+      Lizzie.config.noCapture = noCapture;
+      String saved = snapshot.serialize();
+      assertTrue(saved.contains("KGCM[KG-next/1][1]"));
+      assertEquals(noCapture, saved.contains("KGNC[1]"));
+      Lizzie.config.noCapture = !noCapture;
+      var reopened = SGFParser.parseSgf(saved, true).getEnd().getData();
+      assertEquals(noCapture ? Stone.WHITE : Stone.EMPTY, reopened.stones[Board.getIndex(0, 0)]);
+      assertEquals(noCapture ? 0 : 1, reopened.blackCaptures);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void setupReplayKeepsEachMovesCaptureModeAfterTheOptionChanges(boolean firstNoCapture)
+      throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      Lizzie.config.noCapture = firstNoCapture;
+      assertTrue(SGFParser.loadFromStringforedit("(;SZ[5]AB[ba][ed][cc]AW[aa][ee];B[ab])"));
+      Board board = fixture.board();
+      board.moveToAnyPosition(board.getHistory().getEnd());
+      Lizzie.config.noCapture = !firstNoCapture;
+      board.place(3, 4, Stone.BLACK);
+      BoardData recorded = board.getData();
+      assertEquals(2, recorded.moveNumber);
+      assertEquals(firstNoCapture ? Stone.WHITE : Stone.EMPTY, recorded.stones[Board.getIndex(0, 0)]);
+      assertEquals(firstNoCapture ? Stone.EMPTY : Stone.WHITE, recorded.stones[Board.getIndex(4, 4)]);
+      assertEquals(1, recorded.blackCaptures);
+      board.editMove(new int[] {2, 2}, false, true);
+      String saved = SGFParser.saveToString(false);
+      BoardHistoryList reopened = SGFParser.parseSgf(saved, true);
+      assertTreeSemanticsEqual(board.getHistory(), reopened);
+      assertEquals(recorded.stones[Board.getIndex(4, 4)],
+          reopened.getEnd().getData().stones[Board.getIndex(4, 4)]);
+      board.cleanedit();
+      board.reedit();
+      // A second edit after undo/redo exercises the independent history copies as well.
+      Lizzie.config.noCapture = firstNoCapture;
+      board.editMove(new int[] {1, 0}, true, false);
+      BoardData edited = board.getData();
+      assertEquals(Stone.EMPTY, edited.stones[Board.getIndex(2, 2)]);
+      assertEquals(Stone.WHITE, edited.stones[Board.getIndex(1, 0)]);
+      assertEquals(Stone.WHITE, edited.stones[Board.getIndex(0, 0)]);
+      assertEquals(recorded.stones[Board.getIndex(4, 4)], edited.stones[Board.getIndex(4, 4)]);
+      assertEquals(firstNoCapture ? 1 : 0, edited.blackCaptures);
+      Path file = tempDirectory.resolve("mixed-captures.sgf");
+      SGFParser.save(board, file.toString());
+      assertTrue(SGFParser.load(file.toString(), false, false));
+      javax.swing.SwingUtilities.invokeAndWait(() -> {});
+      BoardData loaded = board.getHistory().getEnd().getData();
+      assertArrayEquals(edited.stones, loaded.stones);
+      assertEquals(edited.blackCaptures, loaded.blackCaptures);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void unrelatedRootEditPreservesCapturedStonesAndPrisonersOnReopen(boolean noCapture)
+      throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      Lizzie.config.noCapture = noCapture;
+      assertTrue(SGFParser.loadFromStringforedit("(;SZ[5]AB[ba][ee]AW[aa];B[ab])"));
+      Board board = fixture.board();
+      Lizzie.config.noCapture = !noCapture;
+      board.editMove(new int[] {4, 4}, false, true);
+      for (var history : List.of(board.getHistory(),
+          SGFParser.parseSgf(SGFParser.saveToString(false), true))) {
+        BoardData end = history.getEnd().getData();
+        assertEquals(Stone.EMPTY, end.stones[Board.getIndex(4, 4)]);
+        assertEquals(noCapture ? Stone.WHITE : Stone.EMPTY, end.stones[Board.getIndex(0, 0)]);
+        assertEquals(noCapture ? 0 : 1, end.blackCaptures);
+      }
+    }
+  }
+
+  @Test
+  void changedHandicapRestoreInvalidatesAnalysisEvenWithTheSameSetupStones() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      assertTrue(SGFParser.loadFromStringforedit(
+          "(;SZ[5]HA[2]PL[W]AB[aa];AB[aa][cc]PL[W];W[dd]LZ[KataGo 45 4000])"));
+      Board board = fixture.board();
+      BoardHistoryNode before = board.getHistory().getStart().next().orElseThrow();
+      assertFalse(InitialHandicapSetup.isInitialHandicap(before, 2, SIZE, SIZE));
+      assertEquals(4000, before.next().orElseThrow().getData().getPlayouts());
+      board.editMove(new int[] {0, 0}, false, true);
+      BoardHistoryNode after = board.getHistory().getStart().next().orElseThrow();
+      assertTrue(InitialHandicapSetup.isInitialHandicap(after, 2, SIZE, SIZE));
+      assertArrayEquals(before.getData().stones, after.getData().stones);
+      assertEquals(0, after.next().orElseThrow().getData().getPlayouts());
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"false, true", "true, false"})
+  void syncReportsCaptureModeChangesAndReplaysTheUpdatedMove(boolean sideBranch, boolean noCapture)
+      throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String trunk = "(;SZ[5]AP[KG-next]KGCM[1]AW[aa][ba]";
+      String game = trunk + (sideBranch ? "(;B[ee])(;B[ab]%s))" : ";B[ab]%s)");
+      Board board = fixture.board();
+      BoardHistoryList local = SGFParser.parseSgf(game.formatted(noCapture ? "" : "KGNC[1]"), true);
+      BoardHistoryList incoming =
+          SGFParser.parseSgf(game.formatted(noCapture ? "KGNC[1]" : ""), true);
+      board.setHistory(local);
+      assertEquals(1, local.sync(incoming));
+      assertEquals(-1, local.sync(incoming));
+      String saved = SGFParser.saveToString(false);
+      assertEquals(noCapture, saved.contains("KGNC[1]"));
+      for (BoardHistoryList history : List.of(local, SGFParser.parseSgf(saved, true))) {
+        board.setHistory(history);
+        board.moveToAnyPosition(history.getStart().getVariation(sideBranch ? 1 : 0).orElseThrow());
+        board.editMove(new int[] {1, 0}, true, false);
+        assertEquals(Stone.BLACK, board.getData().stones[Board.getIndex(1, 0)]);
+        assertEquals(noCapture ? Stone.WHITE : Stone.EMPTY,
+            board.getData().stones[Board.getIndex(0, 0)]);
+        assertEquals(noCapture ? 0 : 1, board.getData().blackCaptures);
+      }
+    }
+  }
+
+  @Test
+  void syncUpdatesPrisonersWhenLaterSetupMakesTheStonesMatch() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String game = "(;SZ[5]AP[KG-next]KGCM[1]AB[ba]AW[aa];B[ab]%s;AE[aa];W[ee])";
+      var current = SGFParser.parseSgf(game.formatted("KGNC[1]"), true);
+      var incoming = SGFParser.parseSgf(game.formatted(""), true);
+      current.toStart();
+      var end = current.getEnd();
+      assertEquals(0, end.getData().blackCaptures);
+      assertEquals(1, current.sync(incoming));
+      assertEquals(1, end.getData().blackCaptures);
+    }
+  }
+
+  @Test
+  void ambiguousTrialCaptureFlagsUpgradeWithoutChangingThePosition() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String game = "(;SZ[5]AP[KG-next: next-dev]KGCM[1]AB[ba]AW[aa];B[ab]KGNC[1])";
+      for (int round = 0; round < 2; round++) {
+        assertTrue(SGFParser.loadFromStringforedit(game));
+        for (var history : List.of(fixture.board().getHistory(), SGFParser.parseSgf(game, true))) {
+          assertEquals(Stone.WHITE, history.getEnd().getData().stones[Board.getIndex(0, 0)]);
+          assertEquals(0, history.getEnd().getData().blackCaptures);
+          assertTrue(history.getStart().getData().getPropertyValues("KGCM").isEmpty());
+        }
+        game = SGFParser.saveToString(false);
+        assertTrue(game.contains("KGCM[KG-next/1][1]"), game);
+        assertTrue(game.contains("KGNC[1]"), game);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"", ";W[]KGNC[1]"})
+  void gamesWithoutStoneMovesKeepForeignCaptureProperties(String tail) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String game = "(;SZ[5]AP[Other]KGCM[opaque][KG-next/plain]" + tail + ")";
+      assertTrue(SGFParser.loadFromStringforedit(game));
+      String saved = SGFParser.captureSave(fixture.board(), false);
+      var reopened = SGFParser.parseSgf(saved, true);
+      assertEquals(List.of("opaque", "KG-next/plain"),
+          reopened.getStart().getData().getPropertyValues("KGCM"));
+      if (tail.isEmpty()) {
+        assertEquals(0, reopened.getStart().numberOfChildren());
+      } else {
+        assertTrue(reopened.getEnd().getData().isPassNode());
+        assertEquals(List.of("1"), reopened.getEnd().getData().getPropertyValues("KGNC"));
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"", "KGCM[1][KG-next/plain]"})
+  void unmarkedKgNextFilesUseTheImportPreferenceUntilSaved(String marker) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String game = "(;SZ[5]AP[KG-next]" + marker + "AB[ba]AW[aa];B[ab]KGNC[1])";
+      for (boolean noCapture : List.of(false, true)) {
+        Lizzie.config.noCapture = noCapture;
+        assertTrue(SGFParser.loadFromStringforedit(game));
+        Board board = fixture.board();
+        String saved = SGFParser.captureSave(board, false);
+        Lizzie.config.noCapture = !noCapture;
+        for (var history : List.of(board.getHistory(), SGFParser.parseSgf(saved, true))) {
+          var end = history.getEnd().getData();
+          assertEquals(noCapture ? 0 : 1, end.blackCaptures);
+          assertEquals(List.of("1"), end.getPropertyValues("KGNC"));
+          assertEquals(marker.isEmpty() ? List.of() : List.of("1"),
+              history.getStart().getData().getPropertyValues("KGCM"));
+        }
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"custom, false", "1, false", "1, true", "KG-next/plain, true"})
+  void foreignCapturePropertiesSurviveSavingAndEditing(String value, boolean noCapture) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String game = "(;SZ[5]AP[Other]KGCM[1][KG-next/1][1]AB[ba][ee]AW[aa]"
+          + ";B[ab]KGNC[first][1][" + value + "])";
+      Board board = fixture.board();
+      for (boolean edited : List.of(false, true)) {
+        Lizzie.config.noCapture = noCapture;
+        assertTrue(SGFParser.loadFromStringforedit(game));
+        if (edited) board.editMove(new int[] {4, 4}, false, true);
+        String saved = SGFParser.saveToString(false);
+        Lizzie.config.noCapture = !noCapture;
+        for (int round = 0; round < 2; round++) {
+          assertTrue(SGFParser.loadFromStringforedit(saved));
+          for (var reopened : List.of(board.getHistory(), SGFParser.parseSgf(saved, true))) {
+            var root = reopened.getStart().getData();
+            assertEquals(List.of("1", "KG-next/1", "1"), root.getPropertyValues("KGCM"));
+            assertEquals(edited ? Stone.EMPTY : Stone.BLACK, root.stones[Board.getIndex(4, 4)]);
+            var move = reopened.getEnd().getData();
+            assertEquals(List.of("first", "1", value), move.getPropertyValues("KGNC"));
+            assertEquals(noCapture ? Stone.WHITE : Stone.EMPTY, move.stones[Board.getIndex(0, 0)]);
+            assertEquals(noCapture ? 0 : 1, move.blackCaptures);
+          }
+          saved = SGFParser.saveToString(false);
+        }
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"KGRP[KG-next/1 42 4 3 Baa Baa:42]W[bb]",
+      "W[bb]KGRP[KG-next/1 42 4 3 Baa Baa:42]"})
+  void mixedRootActionUsesObservedSetupCountersRegardlessOfPropertyOrder(String tail) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String game = "(;AP[KG-next]SZ[5]AB[aa]" + tail + "C[first])";
+      for (int round = 0; round < 2; round++) {
+        assertTrue(SGFParser.loadFromStringforedit(game));
+        for (var history : List.of(fixture.board().getHistory(), SGFParser.parseSgf(game, true))) {
+          BoardData root = history.getStart().getData();
+          assertEquals(42, root.moveNumber);
+          assertEquals(4, root.blackCaptures);
+          assertEquals(3, root.whiteCaptures);
+          assertEquals(42, root.moveNumberList[Board.getIndex(0, 0)]);
+          assertArrayEquals(new int[] {0, 0}, root.lastMove.orElseThrow());
+          BoardData move = history.getEnd().getData();
+          assertEquals(43, move.moveNumber);
+          assertEquals(4, move.blackCaptures);
+          assertEquals(3, move.whiteCaptures);
+          assertEquals("first", move.comment);
+        }
+        game = SGFParser.saveToString(false);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void legacySavedOverwriteSurvivesSaveAndReopen(boolean detached) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      // Produced and reopened by the pre-KGCM writer at 25a01b1d.
+      String game = "(;CA[UTF-8]AB[aa]PL[W]SZ[5]KM[7.5]PW[]PB[]AP[KG-next: next-dev]RE[]"
+          + "(;W[bb])(;W[cc])(;W[aa]C[keep];B[dd]))";
+      for (int round = 0; round < 2; round++) {
+        var root = openForRoundTrip(fixture.board(), game, detached).getStart();
+        assertEquals(3, root.numberOfChildren());
+        assertArrayEquals(new int[] {1, 1}, root.getVariation(0).orElseThrow().getData().lastMove.orElseThrow());
+        assertArrayEquals(new int[] {2, 2}, root.getVariation(1).orElseThrow().getData().lastMove.orElseThrow());
+        assertEquals(Stone.BLACK, root.getData().stones[0]);
+        var removal = root.getVariation(2).orElseThrow();
+        assertTrue(removal.getData().isSnapshotNode());
+        assertEquals(Stone.EMPTY, removal.getData().stones[0]);
+        var move = removal.next().orElseThrow();
+        assertEquals(Stone.WHITE, move.getData().stones[0]);
+        assertEquals(1, move.getData().moveNumber);
+        assertEquals(0, move.getData().whiteCaptures);
+        assertEquals("keep", move.getData().comment);
+        assertArrayEquals(new int[] {3, 3}, move.next().orElseThrow().getData().lastMove.orElseThrow());
+        if (round == 0) {
+          game = SGFParser.saveToString(false);
+          assertTrue(game.contains("AE[aa]"), game);
+        }
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void implicitRootRestoresCountersBeforeTheNextMove(boolean detached) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String game = "(SZ[5]AP[KG-next]KGRP[KG-next/1 42 4 3 -];B[aa])";
+      for (int round = 0; round < 2; round++) {
+        var root = openForRoundTrip(fixture.board(), game, detached).getStart();
+        var move = root.next().orElseThrow().getData();
+        assertEquals(43, move.moveNumber);
+        assertEquals(4, move.blackCaptures);
+        assertEquals(3, move.whiteCaptures);
+        assertEquals(42, root.getData().moveNumber);
+        if (round == 0) game = SGFParser.saveToString(false);
+      }
+    }
+  }
+
+  private static BoardHistoryList openForRoundTrip(Board board, String game, boolean detached) {
+    if (detached) board.setHistory(SGFParser.parseSgf(game, true));
+    else assertTrue(SGFParser.loadFromStringforedit(game));
+    return board.getHistory();
+  }
+
+  @Test
+  void acceptedForeignOverwriteAndItsSharedSiblingSurviveRepeatedSaves() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String branches = "(;W[bb];B[ee])(;W[bb];B[dd])(;W[cc])(;C[replace]W[aa];B[bc])";
+      String game = "(;SZ[5]AB[aa]" + branches + ")";
+      for (int round = 0; round < 3; round++) {
+        assertTrue(SGFParser.loadFromStringforedit(game));
+        for (var history : List.of(fixture.board().getHistory(), SGFParser.parseSgf(game, true))) {
+          var root = history.getStart();
+          assertEquals(3, root.numberOfChildren());
+          assertEquals(2, root.getVariation(0).orElseThrow().numberOfChildren());
+          var setup = root.getVariation(2).orElseThrow();
+          assertTrue(setup.getData().isSnapshotNode());
+          assertEquals(0, setup.getData().moveNumber);
+          assertEquals(Stone.BLACK, root.getData().stones[0]);
+          assertEquals(Stone.EMPTY, setup.getData().stones[0]);
+          var move = setup.next().orElseThrow();
+          assertEquals("replace", move.getData().comment);
+          assertEquals(1, move.getData().moveNumber);
+          assertEquals(Stone.WHITE, move.getData().stones[0]);
+          assertEquals(0, move.getData().whiteCaptures);
+          var hash = root.getData().zobrist.clone();
+          hash.toggleStone(0, 0, Stone.BLACK);
+          assertEquals(hash, setup.getData().zobrist);
+          hash.toggleStone(0, 0, Stone.WHITE);
+          assertEquals(hash, move.getData().zobrist);
+          assertArrayEquals(new int[] {1, 2}, move.next().orElseThrow().getData().lastMove.orElseThrow());
+        }
+        String saved = SGFParser.saveToString(false);
+        if (round > 0) assertEquals(game.substring(game.indexOf("](")), saved.substring(saved.indexOf("](")));
+        game = saved;
+      }
+    }
+  }
+
+  @Test
+  void recolorStageLetsOldReadersClearStonesWithoutAddingModernHistoryNodes() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String game = "(;SZ[5]AB[aa]AW[bb](;AW[aa]AB[bb]C[recolored];B[cc])(;W[dd]))";
+      assertTrue(SGFParser.loadFromStringforedit(game));
+      String saved = SGFParser.saveToString(false);
+      assertTrue(saved.contains(";KGRC[KG-next/1]AE[aa][bb];PL["), saved);
+      for (int round = 0; round < 2; round++) {
+        for (var history : List.of(fixture.board().getHistory(), SGFParser.parseSgf(saved, true))) {
+          var root = history.getStart();
+          assertEquals(2, root.numberOfChildren());
+          assertEquals(Stone.BLACK, root.getData().stones[0]);
+          var colored = root.getVariation(0).orElseThrow();
+          assertEquals("recolored", colored.getData().comment);
+          assertEquals(Stone.WHITE, colored.getData().stones[0]);
+          assertEquals(Stone.BLACK, colored.getData().stones[Board.getIndex(1, 1)]);
+          assertArrayEquals(new int[] {2, 2}, colored.next().orElseThrow().getData().lastMove.orElseThrow());
+        }
+        assertTrue(SGFParser.loadFromStringforedit(saved));
+        String next = SGFParser.saveToString(false);
+        assertEquals(saved.substring(saved.indexOf("](")), next.substring(next.indexOf("](")));
+        saved = next;
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {
+      "AP[other];KGRC[KG-next/1]AE[aa];PL[W]AW[aa]",
+      "AP[KG-next];KGRC[KG-next/1]AE[aa]C[keep];PL[W]AW[aa]",
+      "AP[KG-next];KGRC[KG-next/1]AE[aa];PL[W]AW[bb]",
+      "AP[KG-next];KGRC[KG-next/1]AE[aa](;PL[W]AW[aa])(;B[cc])"})
+  void authoredOrModifiedRecolorLookalikesRemainInTheTree(String tail) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String game = "(;SZ[5]AB[aa]" + tail + ")";
+      for (int round = 0; round < 2; round++) {
+        assertTrue(SGFParser.loadFromStringforedit(game));
+        for (var history : List.of(fixture.board().getHistory(), SGFParser.parseSgf(game, true))) {
+          var stage = history.getStart().next().orElseThrow();
+          assertEquals("KG-next/1", stage.getData().getProperty("KGRC"));
+          assertEquals(Stone.EMPTY, stage.getData().stones[0]);
+          assertTrue(stage.numberOfChildren() > 0);
+        }
+        game = SGFParser.saveToString(false);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+      "5, a, dd, ''", "5, aaa, dd, ''", "5, zz, dd, PL[W]", "5, a, dd, AB[bb]C[before]",
+      "52, bogus, 3_3, ''", "52, 0_0_, 3_3, PL[W]"
+  })
+  void malformedRecordedCoordinatesDiscardOnlyTheirVariation(
+      int size, String bad, String good, String leadingProperties) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(size)) {
+      String game = "(;AP[KG-next]SZ[" + size + "](;" + leadingProperties
+          + "B[" + bad + "]C[invalid];W[" + good
+          + "])(;B[" + good + "]C[valid]))";
+      assertTrue(SGFParser.loadFromStringforedit(game));
+      for (var history : List.of(fixture.board().getHistory(), SGFParser.parseSgf(game, true))) {
+        var root = history.getStart();
+        assertEquals(1, root.numberOfChildren());
+        var child = root.getVariation(0).orElseThrow();
+        assertEquals("valid", child.getData().comment);
+        assertArrayEquals(new int[] {3, 3}, child.getData().lastMove.orElseThrow());
+      }
+      assertFalse(SGFParser.saveToString(false).contains("invalid"));
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"KG-next, KGCM[1], WHITE, 2", "KG-next, '', EMPTY, 2", "Other, KGCM[1], EMPTY, 1"})
+  void onlyMarkedKgNextGamesReadCaptureOverridesOnTheirOwnVariation(
+      String producer, String marker, Stone expected, int variationCount) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String sgf = "(;SZ[5]AP[" + producer + "]" + marker + "AB[ba]AW[aa]"
+          + "(;KGNC[1]B[ab])(;B[ab]C[KGNC]))";
+      assertTrue(SGFParser.loadFromString(sgf, false));
+      for (var history : List.of(fixture.board().getHistory(), SGFParser.parseSgf(sgf, true))) {
+        BoardHistoryNode root = history.getStart();
+        int aa = Board.getIndex(0, 0);
+        assertEquals(variationCount, root.numberOfChildren());
+        assertEquals(expected, root.getVariation(0).orElseThrow().getData().stones[aa]);
+        if (variationCount == 2) {
+          assertEquals(Stone.EMPTY, root.getVariation(1).orElseThrow().getData().stones[aa]);
+        }
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void editedRecordKeepsSeparateBranchesWithTheSameMoveOrPass(boolean pass) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      assertTrue(SGFParser.loadFromStringforedit("(;SZ[5]AB[ee];B[aa])"));
+      Board board = fixture.board();
+      BoardHistoryList live = board.getHistory();
+      BoardHistoryNode fork = live.getEnd();
+      for (int i = 0; i < 2; i++) {
+        live.setHead(fork);
+        if (pass) live.pass(Stone.WHITE, i > 0);
+        else live.place(1, 1, Stone.WHITE, i > 0);
+        live.getData().comment = i == 0 ? "first" : "second";
+        live.place(2 + i, 2 + i, Stone.BLACK);
+      }
+
+      board.editMove(new int[] {4, 4}, false, true);
+      BoardHistoryList edited = board.getHistory();
+      BoardHistoryNode editedFork = edited.getStart().next().orElseThrow();
+      assertEquals(Stone.EMPTY, edited.getStart().getData().stones[Board.getIndex(4, 4)]);
+      assertEquals(2, editedFork.numberOfChildren());
+      assertEquals("first", editedFork.getVariation(0).orElseThrow().getData().comment);
+      assertEquals("second", editedFork.getVariation(1).orElseThrow().getData().comment);
+
+      String saved = SGFParser.saveToString(false);
+      assertTreeSemanticsEqual(edited, SGFParser.parseSgf(saved, true));
+      assertTrue(SGFParser.loadFromStringforedit(saved));
+      assertTreeSemanticsEqual(edited, board.getHistory());
+
+      Path file = Files.writeString(tempDirectory.resolve("identical-siblings.sgf"), saved);
+      assertTrue(SGFParser.load(file.toString(), false, false));
+      javax.swing.SwingUtilities.invokeAndWait(() -> {});
+      assertTreeSemanticsEqual(edited, board.getHistory());
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"B[aa]", "B[]"})
+  void externalCommonActionKeepsBothContinuationsAfterSameColorMove(String action) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String sgf = "(;SZ[5](;" + action + ";B[bb])(;" + action + ";W[cc]))";
+      assertTrue(SGFParser.loadFromStringforedit(sgf));
+      for (var record : List.of(fixture.board().getHistory(), SGFParser.parseSgf(sgf, true),
+          SGFParser.parseSgf(SGFParser.saveToString(false), true))) {
+        var root = record.getStart();
+        assertEquals(1, root.numberOfChildren(), "shared first action");
+        var shared = root.next().orElseThrow();
+        assertTrue(shared.getData().blackToPlay);
+        assertEquals(2, shared.numberOfChildren());
+        assertArrayEquals(new int[] {1, 1},
+            shared.getVariation(0).orElseThrow().getData().lastMove.orElseThrow());
+        assertArrayEquals(new int[] {2, 2},
+            shared.getVariation(1).orElseThrow().getData().lastMove.orElseThrow());
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"W[dd],false", "W[],false", "W[dd],true", "W[],true"})
+  void allImportedSiblingsUseTheSameNumberingPreference(String action, boolean restart) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      Lizzie.config.newMoveNumberInBranch = restart;
+      String prefix = "(;SZ[5]AB[ee];B[aa]MN[20]";
+      String branches = "(;W[bb])(;W[cc])(;" + action + ";B[de]))";
+      assertTrue(SGFParser.loadFromStringforedit(prefix + branches));
+      BoardHistoryList fragment = SGFParser.parseSgf(prefix + ")", true);
+      fragment.setHead(fragment.getEnd());
+      SGFParser.parseBranch(fragment, branches);
+      for (var record : List.of(fixture.board().getHistory(), SGFParser.parseSgf(prefix + branches, true),
+          SGFParser.parseSgf(SGFParser.saveToString(false), true), fragment)) {
+        var fork = record.getStart().next().orElseThrow();
+        assertEquals(21, fork.getVariation(0).orElseThrow().getData().moveMNNumber);
+        assertEquals(restart ? 1 : 21, fork.getVariation(1).orElseThrow().getData().moveMNNumber);
+        var third = fork.getVariation(2).orElseThrow();
+        BoardData data = third.getData();
+        assertEquals(restart ? 0 : 20, data.moveNumberList[Board.getIndex(0, 0)]);
+        assertEquals(restart ? 1 : 21, data.moveMNNumber);
+        if (data.isMoveNode()) {
+          assertEquals(restart ? 1 : 21, data.moveNumberList[Board.getIndex(3, 3)]);
+        }
+        assertEquals(restart ? 2 : 22,
+            third.next().orElseThrow().getData().moveNumberList[Board.getIndex(3, 4)]);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"'',1,2", "';PL[W]',1,2", "MN[30],31,31"})
+  void setupDoesNotConsumeTheFirstNumberOfAVariation(String setupSuffix, int sideNumber, int mainNumber)
+      throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      Lizzie.config.newMoveNumberInBranch = true;
+      String sgf = "(;AP[KG-next]SZ[5];B[aa](;W[bb])(;AW[dd]" + setupSuffix + ";W[cc]))";
+      assertTrue(SGFParser.loadFromStringforedit(sgf));
+      for (var record : List.of(fixture.board().getHistory(), SGFParser.parseSgf(sgf, true))) {
+        var fork = record.getStart().next().orElseThrow();
+        var setup = fork.getVariation(1).orElseThrow();
+        var first = setup;
+        while (first.getData().isSnapshotNode()) first = first.next().orElseThrow();
+        assertEquals(sideNumber, first.getData().moveNumberList[Board.getIndex(2, 2)]);
+        setup.moveUp();
+        assertEquals(mainNumber, first.getData().moveNumberList[Board.getIndex(2, 2)]);
+        setup.moveDown();
+        assertEquals(sideNumber, first.getData().moveNumberList[Board.getIndex(2, 2)]);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void setupAtAnObservedRootKeepsItsAbsoluteMoveCount(boolean restart) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      Lizzie.config.newMoveNumberInBranch = restart;
+      String sgf = "(;AP[KG-next]SZ[5]AB[ee]KGRP[KG-next/1 42 0 0 -](;B[aa])(;AW[dd];W[cc]))";
+      assertTrue(SGFParser.loadFromStringforedit(sgf));
+      for (var record : List.of(fixture.board().getHistory(),
+          SGFParser.parseSgf(SGFParser.saveToString(false), true))) {
+        var setup = record.getStart().getVariation(1).orElseThrow();
+        var move = setup.next().orElseThrow().getData();
+        assertEquals(42, setup.getData().moveNumber);
+        assertEquals(43, move.moveNumber);
+        assertEquals(restart ? 1 : 43, move.moveMNNumber);
+        setup.moveUp();
+        assertEquals(43, move.moveMNNumber);
+        assertEquals(43, move.moveNumberList[Board.getIndex(2, 2)]);
+      }
+    }
+  }
+
+  @Test
+  void renumberingASuicidalVariationLabelsOnlySurvivingStones() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(3)) {
+      Lizzie.config.newMoveNumberInBranch = true;
+      Lizzie.leelaz.canSuicidal = true;
+      String sgf = "(;SZ[3]PL[B]AB[bb]AW[ba][ab][cb][ac][cc](;B[])(;B[bc]))";
+      assertTrue(SGFParser.loadFromStringforedit(sgf));
+      for (var record : List.of(fixture.board().getHistory(),
+          SGFParser.parseSgf(SGFParser.saveToString(false), true))) {
+        var branch = record.getStart().getVariation(1).orElseThrow();
+        var data = branch.getData();
+        int point = Board.getIndex(1, 2);
+        assertEquals(Stone.EMPTY, data.stones[point]);
+        assertEquals(1, data.moveMNNumber);
+        assertEquals(0, data.moveNumberList[point]);
+        branch.moveUp();
+        branch.moveDown();
+        assertEquals(0, data.moveNumberList[point]);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+      "W[cc], false, 3", "W[], false, 3", "PL[B]AB[cc], false, 2",
+      "W[cc], true, 2", "W[], true, 2", "PL[B]AB[cc], true, 1"
+  })
+  void reopeningKgNextRespectsBranchNumbering(
+      String branchStart, boolean startFromOne, int continuationNumber) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      Lizzie.config.newMoveNumberInBranch = startFromOne;
+      assertTrue(SGFParser.loadFromStringforedit(
+          "(;SZ[5];B[aa](;W[bb])(;" + branchStart + ";B[dd]))"));
+      BoardHistoryList source = fixture.board().getHistory();
+      String saved = SGFParser.saveToString(false);
+      assertTrue(SGFParser.loadFromStringforedit(saved));
+      var options = SGFParser.ParseOptions.capture();
+      Lizzie.config.newMoveNumberInBranch = !startFromOne;
+      BoardHistoryList detached = SGFParser.parseSgf(saved, true, options);
+
+      for (var history : List.of(source, fixture.board().getHistory(), detached)) {
+        BoardData continuation = history.getStart().next().orElseThrow()
+            .getVariation(1).orElseThrow().next().orElseThrow().getData();
+        assertEquals(startFromOne ? 0 : 1, continuation.moveNumberList[Board.getIndex(0, 0)]);
+        assertEquals(continuationNumber, continuation.moveNumberList[Board.getIndex(3, 3)]);
+      }
+    }
+  }
+
+  @Test
+  void kgNextSetupVariationKeepsAnEarlierDummy() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String saved = "(;SZ[5]AP[KG-next];B[aa](;DD[true]C[dummy])"
+          + "(;PL[W]AB[bb]C[setup];W[cc]))";
+      assertTrue(SGFParser.loadFromStringforedit(saved));
+      BoardHistoryList live = fixture.board().getHistory();
+      BoardHistoryNode fork = live.getStart().next().orElseThrow();
+      assertEquals(2, fork.numberOfChildren());
+      BoardData dummy = fork.getVariation(0).orElseThrow().getData();
+      assertTrue(dummy.dummy);
+      assertEquals("dummy", dummy.comment);
+      BoardData setup = fork.getVariation(1).orElseThrow().getData();
+      assertTrue(setup.isSnapshotNode());
+      assertEquals("setup", setup.comment);
+      assertTreeSemanticsEqual(live, SGFParser.parseSgf(SGFParser.saveToString(false), true));
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+      "1, false, AP[KG-next]", "1, true, AP[KG-next]",
+      "2, false, AP[KG-next]", "2, true, AP[KG-next]",
+      "1, false, AP[KG-next: next-dev]", "2, true, AP[KG-next: next-dev]KGCM[1]",
+      "2, false, AP[KG-next: next-dev]KGCM[KG-next/1][1]"
+  })
+  void rejectedRecordedMoveDiscardsItsPayloadAndDescendants(
+      int earlierSiblings, boolean payloadBeforeMove, String header)
+      throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String rejected = "C[rejected\\];(;W[ee\\])]LB[dd:bad]LZ[KataGo 25 900]"
+          + "LZ2[Second 45 500]PB[bad]KM[40]";
+      String action = payloadBeforeMove ? rejected + "W[aa]" : "W[aa]" + rejected;
+      String siblings = earlierSiblings == 1 ? "(;W[bb])" : "(;W[bb])(;W[bc])";
+      String saved = "(;SZ[5]" + header + ";PB[Black]KM[6.5]B[aa]C[parent]LB[aa:keep]LZ[KataGo 50 100]"
+          + siblings + "(;" + action + ";B[cc](;W[dd])(;W[de]))"
+          + "(;W[bd]C[sibling];B[ee]))";
+      assertTrue(SGFParser.loadFromStringforedit(saved));
+      for (var history : List.of(fixture.board().getHistory(), SGFParser.parseSgf(saved, true))) {
+        assertEquals("Black", history.getGameInfo().getPlayerBlack());
+        assertEquals(6.5, history.getGameInfo().getKomi());
+        BoardHistoryNode fork = history.getStart().next().orElseThrow();
+        assertEquals("parent", fork.getData().comment);
+        assertEquals(List.of("aa:keep"), fork.getData().getProperties().get("LB"));
+        assertEquals(100, fork.getData().getPlayouts());
+        assertEquals(0, fork.getData().getPlayouts2());
+        assertEquals(earlierSiblings + 1, fork.numberOfChildren());
+        for (int i = 0; i < earlierSiblings; i++) {
+          var child = fork.getVariation(i).orElseThrow();
+          assertArrayEquals(new int[] {1, i + 1}, child.getData().lastMove.orElseThrow());
+          assertEquals(Stone.BLACK, child.getData().stones[Board.getIndex(0, 0)]);
+          assertEquals(0, child.numberOfChildren());
+        }
+        var sibling = fork.getVariation(earlierSiblings).orElseThrow();
+        assertArrayEquals(new int[] {1, 3}, sibling.getData().lastMove.orElseThrow());
+        assertEquals(1, sibling.numberOfChildren());
+        assertEquals("sibling", sibling.getData().comment);
+        assertArrayEquals(
+            new int[] {4, 4}, sibling.next().orElseThrow().getData().lastMove.orElseThrow());
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource(delimiter = '|', value = {
+      "PL[B]|''", "AB[cc]PL[B]|(;PL[W]C[keep])", "DD[true]|(;DD[true]C[keep])",
+      "B[dd]PL[B]|(;W[ee]C[keep])"
+  })
+  void rejectedMixedNodeDiscardsOnlyItsOwnChanges(String prefix, String earlier)
+      throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String game = "(;AP[KG-next]SZ[5];B[aa]C[parent]" + earlier + "(;" + prefix
+          + "C[rejected]LB[cc:bad]LZ2[Second 45 500]W[aa];B[cd])(;W[bb]C[valid]))";
+      assertTrue(SGFParser.loadFromStringforedit(game));
+      for (var history : List.of(fixture.board().getHistory(), SGFParser.parseSgf(game, true))) {
+        var parent = history.getStart().next().orElseThrow();
+        assertEquals("parent", parent.getData().comment);
+        assertEquals(earlier.isEmpty() ? 1 : 2, parent.numberOfChildren());
+        if (!earlier.isEmpty()) assertEquals("keep", parent.getVariation(0).orElseThrow().getData().comment);
+        var valid = parent.getVariation(parent.numberOfChildren() - 1).orElseThrow();
+        assertEquals("valid", valid.getData().comment);
+        assertEquals(Stone.EMPTY, valid.getData().stones[Board.getIndex(2, 2)]);
+        assertEquals(0, valid.numberOfChildren());
+      }
+    }
+  }
+
+  @Test
+  void rejectedFirstChildRestoresTheParentsDisplayedTurn() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String game = "(;AP[KG-next]SZ[5];B[aa](;B[dd]W[aa])(;PL[W]C[valid]))";
+      assertTrue(SGFParser.loadFromStringforedit(game));
+      for (var history : List.of(fixture.board().getHistory(), SGFParser.parseSgf(game, true))) {
+        var parent = history.getStart().next().orElseThrow();
+        assertFalse(parent.getData().blackToPlay);
+        assertEquals(1, parent.numberOfChildren());
+        assertEquals("valid", parent.next().orElseThrow().getData().comment);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"", "DD[true]"})
+  void setupAfterAMoveKeepsBothSidesOfTheMoveAcrossReaders(String dummy) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String mixed = ";PL[B]C[before]" + dummy + "B[bb]AW[aa]AE[ee]PL[W]C[after]LB[bb:label];W[dd]";
+      String variations = "(" + mixed + ")(;B[cc]C[sibling]))";
+      String sgf = "(;AP[KG-next]SZ[5]AB[aa][ee]" + variations;
+      BoardHistoryList branch = SGFParser.parseSgf("(;SZ[5]AB[aa][ee])", true);
+      SGFParser.parseBranch(branch, variations);
+      for (int round = 0; round < 2; round++) {
+        assertTrue(SGFParser.loadFromStringforedit(sgf));
+        for (var history : List.of(fixture.board().getHistory(), SGFParser.parseSgf(sgf, true), branch)) {
+          var root = history.getStart();
+          assertEquals(2, root.numberOfChildren());
+          assertEquals("sibling", root.getVariation(1).orElseThrow().getData().comment);
+          var before = root.next().orElseThrow();
+          assertEquals("before", before.getData().comment);
+          assertEquals(Stone.BLACK, before.getData().stones[Board.getIndex(0, 0)]);
+          if (!dummy.isEmpty()) assertTrue(before.getVariation(0).orElseThrow().getData().dummy);
+          var move = before.getVariation(dummy.isEmpty() ? 0 : 1).orElseThrow();
+          assertTrue(move.getData().isMoveNode());
+          assertEquals(Stone.BLACK, move.getData().stones[Board.getIndex(0, 0)]);
+          assertEquals(Stone.BLACK, move.getData().stones[Board.getIndex(1, 1)]);
+          var after = move.next().orElseThrow();
+          assertTrue(after.getData().isSnapshotNode());
+          assertEquals("after", after.getData().comment);
+          assertEquals("bb:label", after.getData().getProperty("LB"));
+          assertEquals(Stone.WHITE, after.getData().stones[Board.getIndex(0, 0)]);
+          assertEquals(Stone.EMPTY, after.getData().stones[Board.getIndex(4, 4)]);
+          assertFalse(after.getData().blackToPlay);
+          assertEquals(2, after.next().orElseThrow().getData().moveNumber);
+        }
+        sgf = SGFParser.saveToString(false);
+      }
+    }
+  }
+
+  @Test
+  void setupAfterADummyKeepsTheDummyPositionAndTheNextMove() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String sgf = "(;AP[KG-next]SZ[5]AB[aa];PL[B]DD[true]C[setup]AW[aa]B[bb]C[move])";
+      for (int round = 0; round < 2; round++) {
+        assertTrue(SGFParser.loadFromStringforedit(sgf));
+        for (var history : List.of(fixture.board().getHistory(), SGFParser.parseSgf(sgf, true))) {
+          var leading = history.getStart().next().orElseThrow();
+          var dummy = leading.getVariation(0).orElseThrow();
+          assertTrue(dummy.getData().dummy);
+          assertEquals(Stone.BLACK, dummy.getData().stones[Board.getIndex(0, 0)]);
+          var setup = dummy.next().orElseThrow();
+          assertTrue(setup.getData().isSnapshotNode());
+          assertEquals("setup", setup.getData().comment);
+          assertEquals(Stone.WHITE, setup.getData().stones[Board.getIndex(0, 0)]);
+          var move = setup.next().orElseThrow();
+          assertEquals("move", move.getData().comment);
+          assertEquals(Stone.BLACK, move.getData().stones[Board.getIndex(1, 1)]);
+        }
+        sgf = SGFParser.saveToString(false);
+      }
+    }
+  }
+
+  @Test
+  void acceptedMoveUsesSetupEarlierInItsNode() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String game = "(;AP[KG-next]SZ[5];B[aa](;AE[aa]W[aa]C[valid])(;W[bb]))";
+      assertTrue(SGFParser.loadFromStringforedit(game));
+      for (var history : List.of(fixture.board().getHistory(), SGFParser.parseSgf(game, true))) {
+        var parent = history.getStart().next().orElseThrow();
+        assertEquals(2, parent.numberOfChildren());
+        var setup = parent.getVariation(0).orElseThrow();
+        assertEquals(Stone.EMPTY, setup.getData().stones[Board.getIndex(0, 0)]);
+        var move = setup.next().orElseThrow().getData();
+        assertEquals(Stone.WHITE, move.stones[Board.getIndex(0, 0)]);
+        assertEquals(Stone.BLACK, parent.getVariation(1).orElseThrow().getData().stones[Board.getIndex(0, 0)]);
+      }
+    }
+  }
+
+  @Test
+  void rejectedRootMoveDiscardsItsSetupAndGameFields() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String game = "(;AP[KG-next]SZ[5]DT[2020-01-01]AB[aa]PL[W]C[bad]PB[bad]W[aa];B[bb])";
+      assertTrue(SGFParser.loadFromStringforedit(game));
+      for (var history : List.of(fixture.board().getHistory(), SGFParser.parseSgf(game, true))) {
+        var root = history.getStart();
+        assertEquals(0, root.numberOfChildren());
+        assertEquals(Stone.EMPTY, root.getData().stones[Board.getIndex(0, 0)]);
+        assertNull(root.getData().getProperty("DT"));
+        assertNull(root.getData().getProperty("PL"));
+        assertTrue(root.getData().blackToPlay);
+        assertNotEquals("bad", history.getGameInfo().getPlayerBlack());
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"false, 1", "true, 1", "false, 2", "true, 2"})
+  void recoloringSetupToParentColorRespectsBranchNumbering(boolean restart, int branch) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      Lizzie.config.newMoveNumberInBranch = restart;
+      String siblings = branch == 1 ? "(;W[bb])" : "(;W[bb])(;W[dd])";
+      assertTrue(SGFParser.loadFromStringforedit("(;SZ[5];B[aa]" + siblings + "(;AW[aa];W[cc]))"));
+      Board board = fixture.board();
+      board.moveToAnyPosition(board.getHistory().getStart().next().orElseThrow()
+          .getVariation(branch).orElseThrow());
+      board.editMove(new int[] {0, 0}, true, false);
+      for (var history : List.of(board.getHistory(),
+          SGFParser.parseSgf(SGFParser.saveToString(false), true))) {
+        var setup = history.getStart().next().orElseThrow().getVariation(branch).orElseThrow();
+        for (var node : List.of(setup, setup.next().orElseThrow())) {
+          assertEquals(Stone.BLACK, node.getData().stones[Board.getIndex(0, 0)]);
+          assertEquals(restart ? 0 : 1, node.getData().moveNumberList[Board.getIndex(0, 0)]);
+        }
+      }
+    }
+  }
+
+  @Test
+  void recoloringAfterSyncRestoresTheUpdatedAncestorLabel() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      String game = "(;SZ[5];B[aa]MN[%d];W[bb];AW[aa];W[cc])";
+      Board board = fixture.board();
+      BoardHistoryList local = SGFParser.parseSgf(game.formatted(7), true);
+      board.setHistory(local);
+      BoardData continuation = local.getStart().next().orElseThrow().next().orElseThrow().getData();
+      continuation.setPlayouts(4000);
+      local.sync(SGFParser.parseSgf(game.formatted(9), true));
+      assertEquals(4000, continuation.getPlayouts(), "renumbering preserves local position analysis");
+      local.toStart();
+      board.moveToAnyPosition(local.getEnd());
+      board.editMove(new int[] {0, 0}, true, false);
+      assertEquals(Stone.BLACK, board.getData().stones[Board.getIndex(0, 0)]);
+      assertEquals(9, board.getData().moveNumberList[Board.getIndex(0, 0)]);
+    }
+  }
+
+  @Test
+  void survivingMoveKeepsItsNumberThroughRedundantSetupAndLaterActions() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      assertTrue(SGFParser.loadFromStringforedit(
+          "(;SZ[5]AW[ba];B[aa]MN[7];W[ab];AB[aa];W[];B[ee])"));
+      Board board = fixture.board();
+      board.moveToAnyPosition(board.getHistory().getEnd());
+      board.editMove(new int[] {1, 0}, false, true);
+
+      int aa = Board.getIndex(0, 0);
+      BoardHistoryList reopened = SGFParser.parseSgf(SGFParser.saveToString(false), true);
+      for (BoardHistoryList history : List.of(board.getHistory(), reopened)) {
+        BoardHistoryNode node = history.getStart();
+        assertEquals(Stone.EMPTY, node.getData().stones[Board.getIndex(1, 0)]);
+        for (int i = 0; i < 5; i++) {
+          node = node.next().orElseThrow();
+          assertEquals(Stone.BLACK, node.getData().stones[aa]);
+          assertEquals(7, node.getData().moveNumberList[aa], "lost move number at node " + i);
+        }
+      }
+    }
+  }
+
+  @Test
+  void startingStoneEditUsesExplicitMoveNumberForRestoredStones() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      assertTrue(SGFParser.loadFromStringforedit(
+          "(;SZ[5]AB[aa][bb][bc];B[ee];W[ac];B[de];W[ab];B[ad]MN[2])"));
+      Board board = fixture.board();
+      board.moveToAnyPosition(board.getHistory().getEnd());
+      int ab = Board.getIndex(0, 1);
+      int ac = Board.getIndex(0, 2);
+      int ad = Board.getIndex(0, 3);
+      assertEquals(Stone.EMPTY, board.getData().stones[ab]);
+      assertEquals(Stone.EMPTY, board.getData().stones[ac]);
+
+      board.editMove(new int[] {0, 0}, false, true);
+
+      BoardData edited = board.getData();
+      BoardData reopened = SGFParser.parseSgf(SGFParser.saveToString(false), true).getEnd().getData();
+      assertEquals(Stone.WHITE, edited.stones[ab]);
+      assertEquals(Stone.WHITE, edited.stones[ac]);
+      assertEquals(1, reopened.moveNumberList[ab]);
+      assertEquals(0, reopened.moveNumberList[ac]);
+      assertEquals(2, edited.moveNumberList[ad]);
+      assertArrayEquals(reopened.moveNumberList, edited.moveNumberList);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void startingStoneEditUsesExplicitNumbersWithinTheirVariations(boolean restart) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      Lizzie.config.newMoveNumberInBranch = restart;
+      assertTrue(SGFParser.loadFromStringforedit(
+          "(;SZ[5]AP[KG-next]AB[aa][bb][bc];B[ee];W[ac];B[de]"
+              + "(;W[ab];B[ad]MN[2];W[ce])(;W[ab];B[ad]MN[2];W[ce])(;W[ed]))"));
+      Board board = fixture.board();
+      board.moveToAnyPosition(board.getHistory().getEnd());
+      board.editMove(new int[] {0, 0}, false, true);
+
+      int ab = Board.getIndex(0, 1);
+      int ac = Board.getIndex(0, 2);
+      int ad = Board.getIndex(0, 3);
+      int ce = Board.getIndex(2, 4);
+      int de = Board.getIndex(3, 4);
+      int ed = Board.getIndex(4, 3);
+      BoardHistoryList reopened = SGFParser.parseSgf(SGFParser.saveToString(false), true);
+      for (BoardHistoryList history : List.of(board.getHistory(), reopened)) {
+        BoardHistoryNode fork = history.getStart().next().orElseThrow()
+            .next().orElseThrow().next().orElseThrow();
+        assertEquals(2, fork.getData().moveNumberList[ac]);
+        assertEquals(3, fork.getData().moveNumberList[de]);
+        assertEquals(3, fork.numberOfChildren());
+        for (int branch = 0; branch < 2; branch++) {
+          BoardHistoryNode numbered = fork.getVariation(branch).orElseThrow().next().orElseThrow();
+          boolean keepPrefix = branch == 1 && !restart;
+          for (BoardHistoryNode node : List.of(numbered, numbered.next().orElseThrow())) {
+            BoardData data = node.getData();
+            assertEquals(Stone.WHITE, data.stones[ab]);
+            assertEquals(Stone.WHITE, data.stones[ac]);
+            assertEquals(1, data.moveNumberList[ab]);
+            assertEquals(keepPrefix ? 2 : 0, data.moveNumberList[ac]);
+            assertEquals(2, data.moveNumberList[ad]);
+            assertEquals(keepPrefix ? 3 : 0, data.moveNumberList[de]);
+          }
+          assertEquals(3, numbered.next().orElseThrow().getData().moveNumberList[ce]);
+        }
+        BoardData unnumbered = fork.getVariation(2).orElseThrow().getData();
+        assertEquals(restart ? 0 : 2, unnumbered.moveNumberList[ac]);
+        assertEquals(restart ? 0 : 3, unnumbered.moveNumberList[de]);
+        assertEquals(restart ? 1 : 4, unnumbered.moveNumberList[ed]);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+      "W[ab]MN[2], WHITE, 2",
+      "W[ab];B[ed]MN[3], WHITE, 2",
+      "AW[ab];W[ed]MN[3], WHITE, 0",
+      "W[ed]MN[3], EMPTY, 0"
+  })
+  void explicitMoveNumberLabelsOnlyTheSurvivingMove(
+      String continuation, Stone abStone, int abNumber) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      assertTrue(SGFParser.loadFromStringforedit(
+          "(;SZ[5]AB[aa][bb][bc][ca];B[ee];W[ac];B[de];W[ab];B[ad];" + continuation + ")"));
+      Board board = fixture.board();
+      board.moveToAnyPosition(board.getHistory().getEnd());
+      BoardData before = board.getData();
+      board.editMove(new int[] {2, 0}, false, true);
+      BoardData edited = board.getData();
+      BoardData reopened = SGFParser.parseSgf(SGFParser.saveToString(false), true).getEnd().getData();
+
+      int ab = Board.getIndex(0, 1);
+      int ca = Board.getIndex(2, 0);
+      assertEquals(Stone.BLACK, before.stones[ca]);
+      assertEquals(Stone.EMPTY, edited.stones[ca]);
+      for (BoardData data : List.of(before, edited, reopened)) {
+        assertEquals(abStone, data.stones[ab]);
+        assertEquals(abNumber, data.moveNumberList[ab]);
+      }
+    }
+  }
+
+  @Test
+  void explicitMoveNumberIsRemovedWhenAnEditedCaptureMakesASetupActive() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      assertTrue(SGFParser.loadFromStringforedit(
+          "(;SZ[5]AW[aa]AB[bb][bc];B[ee];W[ac];B[de];W[ab];B[ad];AW[ab];W[ed]MN[3])"));
+      Board board = fixture.board();
+      board.moveToAnyPosition(board.getHistory().getEnd());
+      int ab = Board.getIndex(0, 1);
+      int ed = Board.getIndex(4, 3);
+      assertEquals(1, board.getData().moveNumberList[ab]);
+
+      board.editMove(new int[] {0, 0}, true, false);
+
+      BoardData reopened = SGFParser.parseSgf(SGFParser.saveToString(false), true).getEnd().getData();
+      for (BoardData data : List.of(board.getData(), reopened)) {
+        assertEquals(Stone.WHITE, data.stones[ab]);
+        assertEquals(0, data.moveNumberList[ab]);
+        assertEquals(3, data.moveNumberList[ed]);
+      }
+    }
+  }
+
+  @Test
+  void manualMoveNumberStopsAtAnExistingMainLineFork() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open(SIZE)) {
+      BoardHistoryList history =
+          SGFParser.parseSgf("(;SZ[5]AP[KG-next];B[ee];W[ac](;B[de];W[ab])(;B[ed]))", true);
+      history.setHead(history.getEnd());
+      history.moveNumber(2);
+
+      int[] numbers = history.getMoveNumberList();
+      assertEquals(2, numbers[Board.getIndex(0, 1)]);
+      assertEquals(1, numbers[Board.getIndex(3, 4)]);
+      assertEquals(2, numbers[Board.getIndex(0, 2)]);
+      assertEquals(1, numbers[Board.getIndex(4, 4)]);
+    }
+  }
+
+  @Test
+  void startingStoneEditNumbersARecordedMoveThatNoLongerSelfCaptures() throws Exception {
+    try (RulesLayerTestHarness ignored = RulesLayerTestHarness.open(3)) {
+      Lizzie.leelaz.canSuicidal = true;
+      assertTrue(SGFParser.loadFromStringforedit(
+          "(;SZ[3]PL[B]AB[bb]AW[ba][ab][cb][ac][cc];B[bc])"));
+      Board board = Lizzie.board;
+      board.nextMove(false);
+      assertEquals(Stone.EMPTY, board.getData().stones[Board.getIndex(1, 1)]);
+      assertEquals(Stone.EMPTY, board.getData().stones[Board.getIndex(1, 2)]);
+      BoardHistoryList expected = SGFParser.parseSgf(
+          "(;SZ[3]PL[B]AB[bb]AW[ba][ab][cb][cc];B[bc])", true);
+
+      board.editMove(new int[] {0, 2}, false, true);
+
+      assertTreeSemanticsEqual(expected, board.getHistory());
+      assertEquals(Stone.BLACK, board.getData().stones[Board.getIndex(1, 1)]);
+      assertEquals(Stone.BLACK, board.getData().stones[Board.getIndex(1, 2)]);
+      assertEquals(0, board.getData().whiteCaptures);
+      assertEquals(0, board.getData().moveNumberList[Board.getIndex(1, 1)]);
+      assertEquals(1, board.getData().moveNumberList[Board.getIndex(1, 2)]);
+      assertEquals(1, board.moveNumberByCoord(new int[] {1, 2}),
+          "the surviving recorded move must remain editable as move 1, not as a setup stone");
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"false, false", "true, false", "true, true"})
+  void startingStoneEditKeepsBranchNumberingAfterReopen(boolean startFromOne, boolean promote)
+      throws Exception {
+    try (RulesLayerTestHarness ignored = RulesLayerTestHarness.open(SIZE)) {
+      Lizzie.config.newMoveNumberInBranch = startFromOne;
+      assertTrue(SGFParser.loadFromStringforedit(
+          "(;SZ[5]AW[ba][dd];B[aa](;W[ee])(;W[ab]))"));
+      Board board = Lizzie.board;
+      board.editMove(new int[] {3, 3}, false, true);
+      assertTrue(SGFParser.loadFromStringforedit(SGFParser.saveToString(false)));
+      BoardHistoryNode fork = board.getHistory().getStart().next().orElseThrow();
+      BoardHistoryNode variation = fork.getVariation(1).orElseThrow();
+      if (promote) fork.moveChildUp(variation);
+      boolean restart = startFromOne && !promote;
+      board.moveToAnyPosition(variation);
+      assertEquals(Stone.EMPTY, board.getData().stones[Board.getIndex(0, 0)]);
+      assertEquals(restart ? 1 : 2, board.getData().moveNumberList[Board.getIndex(0, 1)]);
+      BoardHistoryList expected = SGFParser.parseSgf(
+          promote ? "(;SZ[5];B[aa](;W[ab])(;W[ee]))" : "(;SZ[5];B[aa](;W[ee])(;W[ab]))", true);
+
+      board.editMove(new int[] {1, 0}, false, true);
+
+      assertTreeSemanticsEqual(expected, board.getHistory());
+      assertEquals(Stone.BLACK, board.getData().stones[Board.getIndex(0, 0)]);
+      assertEquals(restart ? 0 : 1, board.getData().moveNumberList[Board.getIndex(0, 0)],
+          "the surviving ancestor's label follows the opened variation's numbering");
+      assertEquals(restart ? 1 : 2, board.getData().moveNumberList[Board.getIndex(0, 1)]);
+      assertEquals(1, board.moveNumberByCoord(new int[] {0, 0}),
+          "editing the surviving ancestor stone must still target its original move");
+    }
+  }
+
+  private static void assertStartingPositionMetadata(Board board) {
+    assertEquals("Black player", board.getHistory().getGameInfo().getPlayerBlack());
+    assertEquals("White player", board.getHistory().getGameInfo().getPlayerWhite());
+    assertEquals("W+R", board.getHistory().getGameInfo().getResult());
+    assertEquals("Japanese", board.getHistory().getStart().getData().getProperty("RU"));
+    assertEquals("keep me", board.getHistory().getStart().getData().getProperty("XX"));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void illegalStartingStoneEditPreservesTreeAndPreviousUndoOrRedo(boolean hasRedo)
+      throws Exception {
+    try (RulesLayerTestHarness ignored = RulesLayerTestHarness.open(SIZE)) {
+      assertTrue(SGFParser.loadFromStringforedit(
+          "(;SZ[5]PL[B]AB[ba]AW[ab];B[aa]C[original])"));
+      Board board = Lizzie.board;
+      board.nextMove(false);
+      board.saveListForEdit();
+      board.getData().comment = "previous edit";
+      if (hasRedo) board.cleanedit();
+      BoardHistoryList before = board.getHistory();
+      BoardHistoryNode selected = before.getCurrentHistoryNode();
+      String saved = SGFParser.saveToString(false);
+
+      // Turning ba white would make the retained black aa move suicidal.
+      board.editMove(new int[] {1, 0}, true, false);
+
+      assertSame(before, board.getHistory());
+      assertSame(selected, board.getHistory().getCurrentHistoryNode());
+      assertEquals(saved, SGFParser.saveToString(false));
+      assertEquals(!hasRedo, board.canUndoEdit());
+      assertEquals(hasRedo, board.canRedoEdit());
+      if (hasRedo) board.reedit();
+      else board.cleanedit();
+      assertEquals(hasRedo ? "previous edit" : "original", board.getData().comment);
     }
   }
 

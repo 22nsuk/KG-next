@@ -15,11 +15,12 @@ public final class EngineGameMatchRulesSelection {
   private EngineGameMatchRulesSelection() {}
 
   public static Optional<KataGoRules> stored(Config config) {
-    String raw = rawStored(config);
-    if (raw.isEmpty()) {
-      return Optional.empty();
+    if (config == null) return Optional.empty();
+    synchronized (config) {
+      return Config.RulesReadback.fromPreference(
+              config.uiConfig, CONFIG_KEY, config.engineGameMatchRules)
+          .parse();
     }
-    return KataGoRules.parse(raw);
   }
 
   public static boolean storedIsCorrupt(Config config) {
@@ -33,7 +34,7 @@ public final class EngineGameMatchRulesSelection {
       return stored.get();
     }
     if (config != null && config.autoLoadKataRules) {
-      KataGoRules startup = KataGoRules.parse(config.kataRules).orElse(null);
+      KataGoRules startup = config.startupRulesPreference().parse().orElse(null);
       if (startup != null) {
         return startup;
       }
@@ -44,12 +45,15 @@ public final class EngineGameMatchRulesSelection {
   public static void persist(Config config, KataGoRules rules) {
     Objects.requireNonNull(config, "config");
     Objects.requireNonNull(rules, "rules");
-    KataGoRules previous = stored(config).orElse(null);
-    if (!rules.semanticallyEquals(previous)) {
-      config.engineGameMatchRules = rules.toGtpArgument();
-    }
-    if (config.uiConfig != null) {
-      config.uiConfig.put(CONFIG_KEY, config.engineGameMatchRules);
+    synchronized (config) {
+      KataGoRules previous = stored(config).orElse(null);
+      if (!rules.semanticallyEquals(previous)) {
+        config.engineGameMatchRules = rules.toGtpArgument();
+      }
+      if (config.uiConfig != null) {
+        new Config.RulesReadback(config.engineGameMatchRules, rules.protectedOutput())
+            .writePreference(config.uiConfig, CONFIG_KEY);
+      }
     }
   }
 

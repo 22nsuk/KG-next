@@ -19,7 +19,6 @@ import featurecat.lizzie.rules.BoardHistoryNode;
 import featurecat.lizzie.rules.Movelist;
 import featurecat.lizzie.rules.SGFParser;
 import featurecat.lizzie.theme.MorandiPalette;
-import featurecat.lizzie.util.AtomicSgfFileWriter;
 import featurecat.lizzie.util.OsPlatform;
 import featurecat.lizzie.util.Utils;
 import java.awt.Color;
@@ -39,14 +38,9 @@ import java.awt.event.KeyEvent;
 import java.awt.event.KeyListener;
 import java.awt.event.MouseEvent;
 import java.awt.event.MouseListener;
-import java.io.File;
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.text.NumberFormat;
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
-import java.util.Date;
 import java.util.List;
 import java.util.Random;
 import java.util.ResourceBundle;
@@ -2791,11 +2785,7 @@ public class BottomToolbar extends JPanel {
         }
         return;
       }
-      if (LizzieFrame.curFile != null) {
-        saveAutoAnalyzeResult(completed, LizzieFrame.curFile);
-      } else {
-        saveAutoAnalyzeResult(completed, null);
-      }
+      saveAutoAnalyzeResult(completed);
       if (Lizzie.config.analyzeAllBranch)
         if (threadAnalyzeAllNode != null) threadAnalyzeAllNode.interrupt();
       return;
@@ -2823,74 +2813,26 @@ public class BottomToolbar extends JPanel {
     }
   }
 
-  private void saveAutoAnalyzeResult(boolean completed, File sourceFile) {
+  private void saveAutoAnalyzeResult(boolean completed) {
     LizzieFrame frame = Lizzie.frame;
     Board board = Lizzie.board;
     BoardHistoryList history = board.getHistory();
     BoardHistoryNode root = history.getStart();
-    File workDirectory = Lizzie.config.getWorkDirectory();
-    String analyzedLabel = resourceBundle.getString("Leelaz.analyzed");
-    String timestamp = new SimpleDateFormat("yyyyMMddHHmmss").format(new Date());
     BooleanSupplier current =
         () -> Lizzie.frame == frame && LizzieFrame.toolbar == this && Lizzie.board == board
             && board.getHistory() == history && history.getStart() == root;
-    try {
-      SGFParser.SaveSnapshot snapshot = SGFParser.captureSaveSnapshot(board, history, false);
-      SgfSaveCoordinator.submitSave(
-          () -> {
-            String sgf = snapshot.serialize();
-            Path output = resolveAutoAnalyzeOutput(sourceFile, workDirectory, analyzedLabel, timestamp);
-            AtomicSgfFileWriter.write(output, sgf);
-            return output;
-          },
-          current,
-          output -> {
-            if (msg == null || !msg.isVisible()) {
-              msg = new Message();
-              msg.setMessageNoModal(
-                  resourceBundle.getString(autoAnalyzeSavedStatusKey(completed)) + output.getParent());
-            }
-          },
-          failure -> {
-            if (current.getAsBoolean()) autoAnalyzeSaveFailed(failure);
-          });
-    } catch (IOException | RuntimeException failure) {
-      autoAnalyzeSaveFailed(failure);
-    }
-  }
-
-  private void autoAnalyzeSaveFailed(Throwable failure) {
-    failure.printStackTrace();
-    Utils.showMsgNoModal(resourceBundle.getString("LizzieFrame.saveFileFailed"));
-  }
-
-  static Path resolveAutoAnalyzeOutput(
-      File sourceFile, File workDirectory, String analyzedLabel, String timestamp)
-      throws IOException {
-    if (workDirectory == null) {
-      throw new IOException("Application work directory is unavailable");
-    }
-    Path directory;
-    String filename;
-    if (sourceFile == null) {
-      directory = workDirectory.toPath().toAbsolutePath().normalize().resolve("AnalyzedGames");
-      filename = timestamp + ".sgf";
-    } else {
-      Path source = sourceFile.toPath().toAbsolutePath().normalize();
-      directory = source.getParent();
-      if (directory == null) {
-        directory = workDirectory.toPath().toAbsolutePath().normalize();
-      }
-      String name = sourceFile.getName();
-      int extension = name.lastIndexOf('.');
-      String stem = extension > 0 ? name.substring(0, extension) : name;
-      filename = stem + "_" + analyzedLabel + "_" + timestamp + ".sgf";
-    }
-    Files.createDirectories(directory);
-    if (!Files.isDirectory(directory) || !Files.isWritable(directory)) {
-      throw new IOException("Auto-analysis directory is not writable: " + directory);
-    }
-    return directory.resolve(filename);
+    new AnalysisResultSave(LizzieFrame.curFile).submit(board, history, current,
+        output -> {
+          if (msg == null || !msg.isVisible()) {
+            msg = new Message();
+            msg.setMessageNoModal(
+                resourceBundle.getString(autoAnalyzeSavedStatusKey(completed)) + output.getParent());
+          }
+        },
+        failure -> {
+          if (current.getAsBoolean())
+            Utils.showMsgNoModal(resourceBundle.getString("LizzieFrame.saveFileFailed"));
+        });
   }
 
   private void finishBatchAutoAnalysis(boolean completed) {

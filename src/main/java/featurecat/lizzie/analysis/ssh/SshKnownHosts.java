@@ -147,11 +147,7 @@ public final class SshKnownHosts {
                       + " "
                       + PublicKeyEntry.toString(presented)
                       + "\n");
-              LOG.info(
-                  "Recorded SSH host key for {} on first connection: {} {}",
-                  target.knownHostsName(),
-                  KeyUtils.getKeyType(presented),
-                  fingerprint(presented));
+              LOG.info("Recorded SSH host key on first connection");
               return true;
             }
           }
@@ -161,9 +157,8 @@ public final class SshKnownHosts {
                   ? io
                   : new IOException("Unable to verify SSH known_hosts " + file, error);
           LOG.warn(
-              "Refused SSH connection because host-key verification failed for {}",
-              target.knownHostsName(),
-              failure);
+              "Refused SSH connection because host-key verification failed errorType={}",
+              error.getClass().getSimpleName());
           return false;
         }
       };

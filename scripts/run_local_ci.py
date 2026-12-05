@@ -61,6 +61,10 @@ def surefire_test_selection(selections: Mapping[str, TestSelection]) -> str:
 # Declare each selected class once. Whole-class selections also run non-required cases;
 # method selections derive their Maven selector from the required invocation names.
 DESKTOP_TESTS = {
+    "featurecat.lizzie.analysis.SshSharedDiagnosticIntegrationTest": TestSelection((
+        "savedJavaSshFailureWindowKeepsLocalOutputSeparateFromCopyAndZip",
+        "runtimeSshFailureShowsTheLastErrorLocallyAndOmitsItFromTheBundle",
+    ), whole_class=False),
     "featurecat.lizzie.rules.ManualScoreResultTest": TestSelection((
         "drawsDisplayConfirmAndReopenAcrossRulesLanguagesAndThemes",
         "winsRetainMarginsColorsAndRuleToggleRecalculatesTheConfirmedResult",
@@ -175,6 +179,10 @@ DESKTOP_TESTS = {
     "featurecat.lizzie.gui.RulesDialogLayoutTest": TestSelection((
         "bothEditorsFitTranslationsAndFontSizes",
     )),
+    "featurecat.lizzie.gui.EngineFailedMessageLayoutTest": TestSelection((
+        "cmdDiagnosticButtonRejectsSshCommandsAtDialogBoundary",
+        "contributionDialogKeepsLocalCmdWithoutDisplayingTheExecutablePath",
+    ), whole_class=False),
     "featurecat.lizzie.gui.VariationPreviewVisibilityTest": TestSelection((
         "candidateMarkersRemainUntilCompletePreviewAndCancellationRejectsOldImages",
     )),
@@ -249,6 +257,7 @@ DESKTOP_TESTS = {
         "pendingSaveKeepsTheListResponsiveAndPublishesAfterDiskCompletion",
     )),
     "featurecat.lizzie.gui.ShutdownSaveRaceDesktopTest": TestSelection((
+        "pendingSaveFailureKeepsItsContractAndProtectsSecondaryDiagnosticSinks",
         *tuple(
             f"editsDuringExitSaveCancelShutdownAndRetrySavesCurrentGame(String)[{invocation}]"
             for invocation in range(1, 6)
@@ -340,6 +349,7 @@ ENGINE_PROCESS_TESTS = {
         "cleansUpPeerThatRefusesQuit",
     ), whole_class=False),
     "featurecat.lizzie.gui.ContributeStartupDesktopTest": TestSelection((
+        "externalSshResultReadKeepsSuccessfulResultsAndProtectsReadFailures",
         "serverRejectionUsesOneLaunchAndRetainsFailure",
         "outputOrderingReadinessAndRetryBudget",
         "stderrEofKeepsProcessAliveUntilExitOrFatalError",

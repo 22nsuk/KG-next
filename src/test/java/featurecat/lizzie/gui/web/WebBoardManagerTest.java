@@ -192,7 +192,6 @@ public class WebBoardManagerTest {
     BoardHistoryNode anchor = anyNode();
     RecordingEngineCommandSink sink = new RecordingEngineCommandSink();
     EngineFollowController c = new EngineFollowController(sink);
-    c.setCurrentEngineNode(anchor);
 
     WebBoardManager m = new WebBoardManager();
     m.setOverrideSinkForTest(n -> {});
@@ -215,7 +214,6 @@ public class WebBoardManagerTest {
     BoardHistoryNode anchor = anyNode();
     RecordingEngineCommandSink sink = new RecordingEngineCommandSink();
     EngineFollowController c = new EngineFollowController(sink);
-    c.setCurrentEngineNode(anchor);
 
     WebBoardManager m = new WebBoardManager();
     m.setOverrideSinkForTest(n -> {});

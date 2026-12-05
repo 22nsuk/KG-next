@@ -5,6 +5,7 @@ import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.EngineManager;
 import featurecat.lizzie.analysis.Leelaz;
 import featurecat.lizzie.gui.BoardRenderer;
+import featurecat.lizzie.gui.BottomToolbar;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.Menu;
 import featurecat.lizzie.gui.WinrateGraph;
@@ -20,7 +21,7 @@ import java.util.concurrent.TimeUnit;
  * Minimal headless fixture for Board / SGFParser rules tests. Stubs GUI and engine callbacks so
  * play, capture, history jumps, parse, and save can run without a window, network, or KataGo.
  */
-final class RulesLayerTestHarness implements AutoCloseable {
+public final class RulesLayerTestHarness implements AutoCloseable {
   private final TrackingBoard ownedBoard;
   private final int previousBoardWidth;
   private final int previousBoardHeight;
@@ -73,11 +74,11 @@ final class RulesLayerTestHarness implements AutoCloseable {
     this.previousEngineFollowController = previousEngineFollowController;
   }
 
-  static RulesLayerTestHarness open() throws Exception {
+  public static RulesLayerTestHarness open() throws Exception {
     return open(5);
   }
 
-  static RulesLayerTestHarness open(int boardSize) throws Exception {
+  public static RulesLayerTestHarness open(int boardSize) throws Exception {
     int previousBoardWidth = Board.boardWidth;
     int previousBoardHeight = Board.boardHeight;
     Board previousBoard = Lizzie.board;
@@ -108,7 +109,7 @@ final class RulesLayerTestHarness implements AutoCloseable {
 
     TrackingFrame frame = allocate(TrackingFrame.class);
     Lizzie.frame = frame;
-    LizzieFrame.menu = allocate(Menu.class);
+    LizzieFrame.menu = allocate(HeadlessMenu.class);
     LizzieFrame.menu.txtKomi = new javax.swing.JTextField();
     LizzieFrame.winrateGraph = allocate(WinrateGraph.class);
     // The renderer is headless-safe; construct it so its image surfaces and other final
@@ -234,6 +235,17 @@ final class RulesLayerTestHarness implements AutoCloseable {
     public void clearAfterMove() {}
   }
 
+  private static final class HeadlessMenu extends Menu {
+    @Override
+    public void toggleDoubleMenuGameStatus() {}
+  }
+
+  public AutoCloseable installIdleToolbar() {
+    BottomToolbar previous = LizzieFrame.toolbar;
+    LizzieFrame.toolbar = allocate(BottomToolbar.class);
+    return () -> LizzieFrame.toolbar = previous;
+  }
+
   static final class TrackingFrame extends LizzieFrame {
     int resultPublications;
     @Override
@@ -241,6 +253,9 @@ final class RulesLayerTestHarness implements AutoCloseable {
 
     @Override
     public void refresh(int mode) {}
+
+    @Override
+    public void requestAnalysisRefresh() {}
 
     @Override
     public void onMainEnginePonder() {}

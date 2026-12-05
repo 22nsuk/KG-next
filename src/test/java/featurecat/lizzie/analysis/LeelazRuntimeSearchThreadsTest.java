@@ -83,8 +83,26 @@ class LeelazRuntimeSearchThreadsTest {
       CompletableFuture<Integer> rejected = target.apply(6);
       env.engine.processCommandResponseLineForTest(
           "?" + env.awaitCommand("kata-set-param numSearchThreads 6") + " unknown parameter");
-      assertThrows(ExecutionException.class, () -> rejected.get(2, TimeUnit.SECONDS));
+      var rejection = assertThrows(
+          ExecutionException.class, () -> rejected.get(2, TimeUnit.SECONDS));
+      assertEquals(
+          "KataGo rejected numSearchThreads: " + EngineCommandVisibility.HIDDEN_VALUE,
+          rejection.getCause().getMessage());
       assertEquals(5, target.lastConfirmedValue());
+
+      CompletableFuture<Integer> query = target.query();
+      env.engine.processCommandResponseLineForTest(
+          "=" + env.awaitCommand("kata-get-param numSearchThreads") + " 17");
+      assertEquals(17, query.get(2, TimeUnit.SECONDS));
+      env.output.reset();
+      CompletableFuture<Integer> malformed = target.query();
+      env.engine.processCommandResponseLineForTest(
+          "=" + env.awaitCommand("kata-get-param numSearchThreads") + " PrivateThreadCanary");
+      var invalid = assertThrows(
+          ExecutionException.class, () -> malformed.get(2, TimeUnit.SECONDS));
+      assertEquals(
+          "Invalid KataGo numSearchThreads response: " + EngineCommandVisibility.HIDDEN_VALUE,
+          invalid.getCause().getMessage());
     }
   }
 
@@ -126,6 +144,8 @@ class LeelazRuntimeSearchThreadsTest {
   @Test
   void selectionAndReaderReplacementCannotReceiveOrPublishOldCommands() throws Exception {
     try (Environment env = new Environment()) {
+      // The query below can only end by timing out; the default would hold this test for 8s.
+      env.engine.setRuntimeSearchThreadsTimeoutForTest(1000);
       Leelaz.RuntimeSearchThreads old = env.engine.captureRuntimeSearchThreads();
       CompletableFuture<Integer> pending = old.query();
       int queryId = env.awaitCommand("kata-get-param numSearchThreads");

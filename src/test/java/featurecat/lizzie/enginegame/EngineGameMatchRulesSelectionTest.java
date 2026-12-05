@@ -8,6 +8,7 @@ import featurecat.lizzie.Config;
 import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.analysis.KataGoRules;
 import java.nio.file.Files;
+import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
 
 class EngineGameMatchRulesSelectionTest {
@@ -33,6 +34,29 @@ class EngineGameMatchRulesSelectionTest {
     KataGoRules prefill = EngineGameMatchRulesSelection.prefill(config);
 
     assertTrue(prefill.semanticallyEquals(KataGoRules.parse("japanese").orElseThrow()));
+    // A startup default saved without a disclosure marker is public when it only spells a preset.
+    assertFalse(prefill.protectedOutput());
+    EngineGameMatchRulesSelection.persist(config, prefill);
+    assertFalse(EngineGameMatchRulesSelection.stored(config).orElseThrow().protectedOutput());
+  }
+
+  @Test
+  void prefillKeepsAnUnmarkedCustomStartupDefaultProtected() throws Exception {
+    Config config = emptyConfig();
+    config.autoLoadKataRules = true;
+    KataGoRules custom =
+        KataGoRules.parse("japanese")
+            .orElseThrow()
+            .overlayEditor("TERRITORY", "SIMPLE", false, "NONE", "0", false, false);
+    assertTrue(KataGoRules.officialNameOf(custom).isEmpty());
+    config.kataRules = custom.toGtpArgument();
+
+    KataGoRules prefill = EngineGameMatchRulesSelection.prefill(config);
+
+    assertTrue(prefill.semanticallyEquals(custom));
+    assertTrue(prefill.protectedOutput());
+    EngineGameMatchRulesSelection.persist(config, prefill);
+    assertTrue(EngineGameMatchRulesSelection.stored(config).orElseThrow().protectedOutput());
   }
 
   @Test
@@ -47,6 +71,7 @@ class EngineGameMatchRulesSelectionTest {
     assertTrue(
         EngineGameMatchRulesSelection.stored(config).orElseThrow().semanticallyEquals(selected));
     assertTrue(EngineGameMatchRulesSelection.prefill(config).semanticallyEquals(selected));
+    assertFalse(EngineGameMatchRulesSelection.prefill(config).protectedOutput());
     assertEquals(KataGoRules.parse("chinese").orElseThrow().toGtpArgument(), config.kataRules);
     assertTrue(config.autoLoadKataRules);
   }
@@ -86,6 +111,7 @@ class EngineGameMatchRulesSelectionTest {
 
   private static Config emptyConfig() throws Exception {
     Config config = ConfigTestHelper.createForTests(Files.createTempDirectory("match-rules"));
+    config.uiConfig = new JSONObject();
     config.engineGameMatchRules = "";
     config.kataRules = "";
     config.autoLoadKataRules = false;

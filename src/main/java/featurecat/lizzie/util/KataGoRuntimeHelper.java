@@ -1,9 +1,17 @@
 package featurecat.lizzie.util;
 
+import static featurecat.lizzie.util.KataGoEngineLocation.ENGINE_BACKEND_MARKER_NAME;
+import static featurecat.lizzie.util.KataGoEngineLocation.NVIDIA50_CUDA_ENGINE_DIR;
+import static featurecat.lizzie.util.KataGoEngineLocation.NVIDIA50_TRT_ENGINE_DIR;
+import static featurecat.lizzie.util.KataGoEngineLocation.NVIDIA_CUDA13_ENGINE_DIR;
+import static featurecat.lizzie.util.KataGoEngineLocation.NVIDIA_ENGINE_DIR;
+import static featurecat.lizzie.util.KataGoEngineLocation.NVIDIA_TRT_ENGINE_DIR;
+
 import featurecat.lizzie.Config;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.AnalysisEngine;
 import featurecat.lizzie.analysis.AnalysisResourceCoordinator;
+import featurecat.lizzie.analysis.EngineCommandVisibility;
 import featurecat.lizzie.analysis.EngineManager;
 import featurecat.lizzie.analysis.Leelaz;
 import featurecat.lizzie.gui.EngineData;
@@ -99,11 +107,6 @@ public final class KataGoRuntimeHelper {
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
           + "(KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36";
   private static final int HTTP_RANGE_NOT_SATISFIABLE = 416;
-  private static final String NVIDIA_ENGINE_DIR = "windows-x64-nvidia";
-  private static final String NVIDIA50_CUDA_ENGINE_DIR = "windows-x64-nvidia50-cuda";
-  private static final String NVIDIA_CUDA13_ENGINE_DIR = "windows-x64-nvidia-cuda13";
-  private static final String NVIDIA_TRT_ENGINE_DIR = "windows-x64-nvidia-tensorrt";
-  private static final String NVIDIA50_TRT_ENGINE_DIR = "windows-x64-nvidia50-trt";
   private static final String NVIDIA_BACKEND = "nvidia";
   private static final String NVIDIA50_CUDA_BACKEND = "nvidia50-cuda";
   private static final String NVIDIA_TRT_BACKEND = "nvidia-tensorrt";
@@ -113,10 +116,10 @@ public final class KataGoRuntimeHelper {
       KATAGO_ASSETS.asset("windows-nvidia");
   private static final KataGoAssetCatalog.Asset TENSORRT_KATAGO_ASSET_INFO =
       KATAGO_ASSETS.asset("windows-tensorrt");
-  static final String HUMAN_SL_CUDA_COMPANION_NAME = "katago-human-sl-cuda.exe";
+  static final String HUMAN_SL_CUDA_COMPANION_NAME =
+      KataGoEngineLocation.HUMAN_SL_CUDA_COMPANION_NAME;
   static final String HUMAN_SL_CUDA_COMPANION_SHA256 = NVIDIA_CUDA_ASSET.executableSha256();
   private static final String OPENCL_BACKEND = "opencl";
-  private static final String ENGINE_BACKEND_MARKER_NAME = "lizzieyzy-next-engine-backend.txt";
   private static final String NVIDIA_RUNTIME_ROOT = "nvidia-runtime";
   private static final String NVIDIA_RUNTIME_MANIFEST_NAME =
       "lizzieyzy-next-nvidia-runtime-manifest.txt";
@@ -863,7 +866,11 @@ public final class KataGoRuntimeHelper {
           || !java.util.Objects.equals(saved.activeWeightPath, snapshot.activeWeightPath)) {
         throw new IOException(EngineThreadPolicy.message("selectTarget"));
       }
-      return new BenchmarkTarget(target, saved, initialSetup);
+      try {
+        return new BenchmarkTarget(target, saved, initialSetup);
+      } catch (IOException failure) {
+        throw protectBenchmarkFailure(saved, failure);
+      }
     }
   }
 
@@ -1022,26 +1029,9 @@ public final class KataGoRuntimeHelper {
   }
 
   public static Path resolveCommandExecutable(List<String> commands) {
-    if (commands == null || commands.isEmpty()) {
-      return null;
-    }
-    String executable = commands.get(0);
-    if (executable == null || executable.trim().isEmpty()) {
-      return null;
-    }
-    Path resolved = Utils.resolveExistingExecutable(executable);
-    if (resolved != null) {
-      return resolved.toAbsolutePath().normalize();
-    }
-    try {
-      Path direct = Paths.get(executable);
-      if (!direct.isAbsolute()) {
-        direct = direct.toAbsolutePath();
-      }
-      return direct.normalize();
-    } catch (Exception e) {
-      return null;
-    }
+    return commands == null || commands.isEmpty()
+        ? null
+        : KataGoEngineLocation.configuredExecutable(commands.get(0));
   }
 
   public static boolean isNvidiaBundledPath(Path enginePath) {
@@ -1089,63 +1079,14 @@ public final class KataGoRuntimeHelper {
   }
 
   public static String resolveNvidiaBackend(Path enginePath) {
-    if (enginePath == null) {
-      return null;
-    }
-    Path fileName = enginePath.getFileName();
-    if (fileName != null && HUMAN_SL_CUDA_COMPANION_NAME.equalsIgnoreCase(fileName.toString())) {
-      return NVIDIA50_CUDA_BACKEND;
-    }
-    String normalized = enginePath.toAbsolutePath().normalize().toString().replace('\\', '/');
-    String normalizedLower = normalized.toLowerCase(Locale.ROOT);
-    if (normalizedLower.contains("/" + NVIDIA_TRT_ENGINE_DIR + "/")) {
-      return NVIDIA_TRT_BACKEND;
-    }
-    if (normalizedLower.contains("/" + NVIDIA50_TRT_ENGINE_DIR + "/")) {
-      return NVIDIA_TRT_BACKEND;
-    }
-    if (normalizedLower.contains("/" + NVIDIA50_CUDA_ENGINE_DIR + "/")) {
-      return NVIDIA50_CUDA_BACKEND;
-    }
-    if (normalizedLower.contains("/" + NVIDIA_ENGINE_DIR + "/")
-        || normalizedLower.contains("/" + NVIDIA_CUDA13_ENGINE_DIR + "/")) {
-      return NVIDIA_BACKEND;
-    }
-    String backendLower = readEngineBackendMarker(enginePath);
-    if (!backendLower.isEmpty()) {
-      if (NVIDIA_TRT_BACKEND.equals(backendLower) || NVIDIA50_TRT_BACKEND.equals(backendLower)) {
-        return NVIDIA_TRT_BACKEND;
-      }
-      if (NVIDIA50_CUDA_BACKEND.equals(backendLower)) {
-        return NVIDIA50_CUDA_BACKEND;
-      }
-      if (NVIDIA_BACKEND.equals(backendLower)) {
-        return NVIDIA_BACKEND;
-      }
-      if (backendLower.startsWith("nvidia")) {
-        return backendLower;
-      }
-    }
-    return null;
+    String backend = KataGoEngineLocation.nvidiaBackendFromPath(enginePath);
+    return backend != null
+        ? backend
+        : KataGoEngineLocation.nvidiaBackendFromMarker(readEngineBackendMarker(enginePath));
   }
 
   public static String readEngineBackendMarker(Path enginePath) {
-    if (enginePath == null) {
-      return "";
-    }
-    Path engineDir = enginePath.toAbsolutePath().normalize().getParent();
-    if (engineDir == null) {
-      return "";
-    }
-    Path markerPath = engineDir.resolve(ENGINE_BACKEND_MARKER_NAME);
-    if (!Files.isRegularFile(markerPath)) {
-      return "";
-    }
-    try {
-      return Files.readString(markerPath, StandardCharsets.UTF_8).trim().toLowerCase(Locale.ROOT);
-    } catch (IOException e) {
-      return "";
-    }
+    return KataGoEngineLocation.readBackendMarker(enginePath);
   }
 
   public static void ensureBundledRuntimeReady(Path enginePath, Window owner) throws IOException {
@@ -1774,17 +1715,37 @@ public final class KataGoRuntimeHelper {
     }
   }
 
+  /** Fix the child directory before bootstrap and keep this builder through process creation. */
+  public static ProcessBuilder prepareEngineProcessBuilder(
+      CommandLaunchHelper.LaunchSpec launch, Path enginePath) {
+    ProcessBuilder builder = new ProcessBuilder(launch.getCommandParts());
+    builder.directory(launch.getWorkingDirectory());
+    configureBundledWorkingDirectory(builder, enginePath);
+    return builder;
+  }
+
+  /** Apply registry and runtime environment settings after engine preflight. */
+  public static void configureEngineEnvironment(
+      ProcessBuilder builder, CommandLaunchHelper.LaunchSpec launch, Path enginePath) {
+    CommandLaunchHelper.configureProcessEnvironment(builder, launch);
+    configureBundledEnvironment(builder, enginePath);
+  }
+
   public static void configureBundledProcessBuilder(
       ProcessBuilder processBuilder, Path enginePath) {
-    if (processBuilder == null || enginePath == null) {
-      return;
+    if (processBuilder == null) return;
+    configureBundledWorkingDirectory(processBuilder, enginePath);
+    configureBundledEnvironment(processBuilder, enginePath);
+  }
+
+  private static void configureBundledWorkingDirectory(ProcessBuilder builder, Path enginePath) {
+    if (Lizzie.config != null && Config.isBundledKataGoExecutable(enginePath)) {
+      builder.directory(Lizzie.config.getRuntimeWorkDirectory());
     }
-    if (!Config.isBundledKataGoExecutable(enginePath)) {
-      return;
-    }
-    if (Lizzie.config != null) {
-      processBuilder.directory(Lizzie.config.getRuntimeWorkDirectory());
-    }
+  }
+
+  private static void configureBundledEnvironment(ProcessBuilder processBuilder, Path enginePath) {
+    if (!Config.isBundledKataGoExecutable(enginePath)) return;
     Path engineDir = enginePath.getParent();
     if (engineDir == null) {
       return;
@@ -1806,6 +1767,15 @@ public final class KataGoRuntimeHelper {
 
   public static List<String> prepareBundledLaunchCommand(
       List<String> originalCommand, Path enginePath, LaunchPurpose purpose) {
+    return prepareBundledLaunchCommand(
+        originalCommand, enginePath, purpose, EngineCommandVisibility.VISIBLE);
+  }
+
+  public static List<String> prepareBundledLaunchCommand(
+      List<String> originalCommand,
+      Path enginePath,
+      LaunchPurpose purpose,
+      EngineCommandVisibility visibility) {
     if (originalCommand == null) {
       return null;
     }
@@ -1844,7 +1814,12 @@ public final class KataGoRuntimeHelper {
     try {
       Files.createDirectories(homeDataDir);
     } catch (IOException e) {
-      e.printStackTrace();
+      if (visibility.isHidden()) {
+        System.err.println(
+            "Unable to prepare KataGo home data directory: " + visibility.errorText(e));
+      } else {
+        e.printStackTrace();
+      }
       return launchCommand;
     }
 
@@ -1854,7 +1829,7 @@ public final class KataGoRuntimeHelper {
     } else {
       appendOverrideConfig(launchCommand, "homeDataDir=" + homeDataDir.toString());
       prepareBundledOpenClTuningCache(
-          enginePath, resolveEffectiveHomeDataDir(launchCommand, homeDataDir));
+          enginePath, resolveEffectiveHomeDataDir(launchCommand, homeDataDir), visibility);
     }
     appendAnalysisPvLenOverride(launchCommand);
     if (purpose == LaunchPurpose.HUMAN_SL) {
@@ -2120,7 +2095,9 @@ public final class KataGoRuntimeHelper {
           new KataGoTuningCandidate("stored", profile.devices(), profile.batch());
       return mergeStoredAppleTuningProfile(command, candidate, profile.threads());
     } catch (IOException | RuntimeException e) {
-      System.err.println("Ignoring stale KataGo tuning profile: " + e.getLocalizedMessage());
+      System.err.println(
+          "Ignoring stale KataGo tuning profile: "
+              + EngineCommandVisibility.fromSavedCommand(entry.commands).errorMessage(e));
       return command;
     }
   }
@@ -2213,7 +2190,7 @@ public final class KataGoRuntimeHelper {
   }
 
   public static boolean rememberOpenClFp32Compatibility(
-      List<String> originalCommand, Path enginePath) {
+      List<String> originalCommand, Path enginePath, EngineCommandVisibility visibility) {
     if (!isBundledOpenClPath(enginePath)) {
       return false;
     }
@@ -2236,7 +2213,7 @@ public final class KataGoRuntimeHelper {
       return true;
     } catch (IOException e) {
       System.err.println(
-          "Unable to remember KataGo OpenCL FP32 compatibility mode: " + e.getLocalizedMessage());
+          "Unable to remember KataGo OpenCL FP32 compatibility mode: " + visibility.errorMessage(e));
       return false;
     }
   }
@@ -3119,14 +3096,16 @@ public final class KataGoRuntimeHelper {
     if (snapshot == null) {
       snapshot = KataGoAutoSetupHelper.inspectLocalSetup();
     }
-    validateBenchmarkSnapshot(snapshot);
-    String output =
-        runBenchmarkProcess(snapshot, buildBenchmarkCommand(snapshot), listener, session, 0, false);
-    BenchmarkResult result = parseBenchmarkOutput(output);
-    if (result == null) {
-      throw benchmarkFailedException(output);
+    try {
+      validateBenchmarkSnapshot(snapshot);
+      String output =
+          runBenchmarkProcess(snapshot, buildBenchmarkCommand(snapshot), listener, session, 0, false);
+      BenchmarkResult result = parseBenchmarkOutput(output);
+      if (result == null) throw benchmarkOutputFailure(snapshot, output, null);
+      return withResolvedBenchmarkBackend(result, snapshot);
+    } catch (IOException failure) {
+      throw protectBenchmarkFailure(snapshot, failure);
     }
-    return withResolvedBenchmarkBackend(result, snapshot);
   }
 
   private static BenchmarkResult withResolvedBenchmarkBackend(
@@ -3212,19 +3191,23 @@ public final class KataGoRuntimeHelper {
       List<String> inputArguments = benchmarkInputArguments(snapshot);
       if (!Files.isRegularFile(snapshot.enginePath)) {
         return String.format(
-            EngineThreadPolicy.message("benchmarkInputUnavailable"), snapshot.enginePath);
+            EngineThreadPolicy.message("benchmarkInputUnavailable"),
+            snapshot.commandVisibility().engineOutput(snapshot.enginePath.toString()));
       }
       for (int i = 2; i + 1 < inputArguments.size(); i++) {
         String option = inputArguments.get(i);
         String value = inputArguments.get(++i);
         if (("-config".equals(option) || "-model".equals(option))
             && !Files.isRegularFile(Path.of(value))) {
-          return String.format(EngineThreadPolicy.message("benchmarkInputUnavailable"), value);
+          return String.format(
+              EngineThreadPolicy.message("benchmarkInputUnavailable"),
+              snapshot.commandVisibility().engineOutput(value));
         }
       }
     } catch (IllegalArgumentException invalid) {
       return String.format(
-          EngineThreadPolicy.message("invalidBenchmarkCommand"), invalid.getMessage());
+          EngineThreadPolicy.message("invalidBenchmarkCommand"),
+          snapshot.commandVisibility().errorMessage(invalid));
     }
     return "";
   }
@@ -3232,7 +3215,9 @@ public final class KataGoRuntimeHelper {
   private static void validateBenchmarkSnapshot(SetupSnapshot snapshot) throws IOException {
     String unavailableReason = benchmarkUnavailableReason(snapshot);
     if (!unavailableReason.isEmpty()) {
-      throw new IOException(unavailableReason);
+      throw snapshot != null && snapshot.commandVisibility().isHidden()
+          ? new ProtectedBenchmarkFailure(unavailableReason)
+          : new IOException(unavailableReason);
     }
   }
 
@@ -3268,26 +3253,27 @@ public final class KataGoRuntimeHelper {
     Process process;
     try {
       process = processBuilder.start();
-      if (activeSession.isCancelled()) {
-        process.destroyForcibly();
-        activeSession.throwIfCancelled();
-      }
-      if (requireComputeIsolation && !isLayeredBenchmarkComputeIsolated()) {
-        process.destroyForcibly();
-        throw benchmarkIsolationLostException();
-      }
-      notifyProgress(
-          listener,
-          resource("AutoSetup.benchmarkRunning", "KataGo benchmark is running..."),
-          90L,
-          1000L);
     } catch (IOException e) {
+      if (snapshot.commandVisibility().isHidden()) throw protectBenchmarkFailure(snapshot, e);
       throw new IOException(
           resource("AutoSetup.benchmarkFailed", "Unable to run KataGo benchmark right now.")
               + " "
               + e.getLocalizedMessage(),
           e);
     }
+    if (activeSession.isCancelled()) {
+      process.destroyForcibly();
+      activeSession.throwIfCancelled();
+    }
+    if (requireComputeIsolation && !isLayeredBenchmarkComputeIsolated()) {
+      process.destroyForcibly();
+      throw benchmarkIsolationLostException();
+    }
+    notifyProgress(
+        listener,
+        resource("AutoSetup.benchmarkRunning", "KataGo benchmark is running..."),
+        90L,
+        1000L);
 
     StringBuilder output = new StringBuilder();
     BenchmarkProgressTracker progressTracker = new BenchmarkProgressTracker(expectedThreadTests);
@@ -3347,12 +3333,7 @@ public final class KataGoRuntimeHelper {
         requireLayeredBenchmarkComputeIsolation();
       }
       if (exitCode != 0) {
-        throw new IOException(
-            resource("AutoSetup.benchmarkFailed", "Unable to run KataGo benchmark right now.")
-                + " (exit "
-                + exitCode
-                + "): "
-                + output.substring(Math.max(0, output.length() - 2000)).trim());
+        throw benchmarkOutputFailure(snapshot, output, exitCode);
       }
     } catch (InterruptedException e) {
       process.destroyForcibly();
@@ -3369,11 +3350,37 @@ public final class KataGoRuntimeHelper {
         resource("AutoSetup.benchmarkFailed", "Unable to run KataGo benchmark right now."));
   }
 
-  private static IOException benchmarkFailedException(String output) {
-    return new IOException(
+  /** Only KG-next-composed details may pass through an enclosing hidden benchmark unchanged. */
+  private static final class ProtectedBenchmarkFailure extends IOException {
+    ProtectedBenchmarkFailure(String detail) {
+      super(detail);
+    }
+  }
+
+  private static IOException protectBenchmarkFailure(SetupSnapshot snapshot, IOException failure) {
+    if (failure instanceof ProtectedBenchmarkFailure
+        || failure instanceof DownloadCancelledException
+        || failure instanceof BenchmarkPreemptedException
+        || (snapshot != null && !snapshot.commandVisibility().isHidden())) return failure;
+    // A cause or suppressed exception can contain the same paths as the top-level message.
+    String detail = EngineCommandVisibility.HIDDEN.errorText(failure);
+    if (failure instanceof InterruptedIOException interrupted) {
+      InterruptedIOException safe = new InterruptedIOException(detail);
+      safe.bytesTransferred = interrupted.bytesTransferred;
+      return safe;
+    }
+    return new ProtectedBenchmarkFailure(detail);
+  }
+
+  private static IOException benchmarkOutputFailure(
+      SetupSnapshot snapshot, CharSequence output, Integer exitCode) {
+    String prefix =
         resource("AutoSetup.benchmarkFailed", "Unable to run KataGo benchmark right now.")
-            + "\n"
-            + output.substring(Math.max(0, output.length() - 2000)).trim());
+            + (exitCode == null ? "\n" : " (exit " + exitCode + "): ");
+    if (snapshot.commandVisibility().isHidden())
+      return new ProtectedBenchmarkFailure(prefix + EngineCommandVisibility.HIDDEN_VALUE);
+    String tail = output.subSequence(Math.max(0, output.length() - 2000), output.length()).toString();
+    return new IOException(prefix + tail.trim());
   }
 
   private static final class BenchmarkPreemptedException extends IOException {
@@ -3421,7 +3428,8 @@ public final class KataGoRuntimeHelper {
                     "logToStderr", "false",
                     "logAllGTPCommunication", "false",
                     "logSearchInfo", "false"));
-    return prepareBundledLaunchCommand(command, snapshot.enginePath, LaunchPurpose.BENCHMARK);
+    return prepareBundledLaunchCommand(
+        command, snapshot.enginePath, LaunchPurpose.BENCHMARK, snapshot.commandVisibility());
   }
 
   private static Map<String, String> inheritedOfficialBenchmarkOverrides(SetupSnapshot snapshot) {
@@ -3482,7 +3490,8 @@ public final class KataGoRuntimeHelper {
     forcedOverrides.put("logAllGTPCommunication", "false");
     forcedOverrides.put("logSearchInfo", "false");
     command = KataGoCommandSpec.parse(command).withForcedOverrides(forcedOverrides);
-    return prepareBundledLaunchCommand(command, snapshot.enginePath, LaunchPurpose.BENCHMARK);
+    return prepareBundledLaunchCommand(
+        command, snapshot.enginePath, LaunchPurpose.BENCHMARK, snapshot.commandVisibility());
   }
 
   private static Map<String, String> inheritedBenchmarkOverrides(SetupSnapshot snapshot) {
@@ -3582,9 +3591,13 @@ public final class KataGoRuntimeHelper {
       throws IOException {
     List<String> command =
         buildLayeredBenchmarkCommand(snapshot, candidate, explicitThreads, positions, visits);
-    String output =
-        runBenchmarkProcess(
-            snapshot, command, listener, session, explicitThreads > 0 ? 1 : 0, true);
+    String output;
+    try {
+      output = runBenchmarkProcess(
+          snapshot, command, listener, session, explicitThreads > 0 ? 1 : 0, true);
+    } catch (IOException failure) {
+      throw protectBenchmarkFailure(snapshot, failure);
+    }
     KataGoBenchmarkObservation observation = KataGoBenchmarkParser.parse(output, explicitThreads);
     if (observation.failureDetected()
         || observation.recommendedThreads() <= 0
@@ -3592,7 +3605,7 @@ public final class KataGoRuntimeHelper {
             .recommendedMetric()
             .filter(KataGoBenchmarkObservation.ThreadMetrics::validForThroughputSelection)
             .isEmpty()) {
-      throw benchmarkFailedException(output);
+      throw benchmarkOutputFailure(snapshot, output, null);
     }
     if (candidate.devices().contains(KataGoTuningCandidate.METAL_GPU)
         && !observation.mpsGraphInitialized()) {
@@ -3856,7 +3869,9 @@ public final class KataGoRuntimeHelper {
       commitBenchmarkResult(target, result, activeSession);
       return result;
     } catch (java.io.UncheckedIOException failure) {
-      throw failure.getCause();
+      throw protectBenchmarkFailure(target.snapshot, failure.getCause());
+    } catch (IOException failure) {
+      throw protectBenchmarkFailure(target.snapshot, failure);
     } finally {
       activeEntryBenchmark.compareAndSet(target, null);
     }
@@ -3890,11 +3905,11 @@ public final class KataGoRuntimeHelper {
             snapshot, buildBenchmarkCommand(snapshot), listener, activeSession, 0, true);
     BenchmarkResult parsed = parseBenchmarkOutput(output);
     if (parsed == null) {
-      throw benchmarkFailedException(output);
+      throw benchmarkOutputFailure(snapshot, output, null);
     }
     KataGoBenchmarkObservation observation = KataGoBenchmarkParser.parse(output, 0);
     if (observation.failureDetected()) {
-      throw benchmarkFailedException(output);
+      throw benchmarkOutputFailure(snapshot, output, null);
     }
     KataGoTuningProfile.Metrics metrics =
         observation
@@ -3945,7 +3960,7 @@ public final class KataGoRuntimeHelper {
     return isAppleSiliconOptimizationEligible(snapshot);
   }
 
-  private static BenchmarkResult runLayeredAppleSiliconBenchmark(
+  static BenchmarkResult runLayeredAppleSiliconBenchmark(
       SetupSnapshot snapshot, ProgressListener listener, DownloadSession session)
       throws IOException {
     validateBenchmarkSnapshot(snapshot);
@@ -4591,6 +4606,7 @@ public final class KataGoRuntimeHelper {
               boolean pausedAnalysis = false;
               boolean benchmarkPauseAccepted = false;
               SetupSnapshot snapshot = null;
+              BenchmarkTarget target = null;
               try {
                 try {
                   Thread.sleep(APPLE_AUTO_OPTIMIZE_DELAY_MILLIS);
@@ -4612,7 +4628,7 @@ public final class KataGoRuntimeHelper {
                     || !isCurrentPrimaryEngineEligibleForAutomaticBenchmark()) {
                   return;
                 }
-                BenchmarkTarget target = captureBenchmarkTarget(snapshot, true);
+                target = captureBenchmarkTarget(snapshot, true);
 
                 DownloadSession session = new DownloadSession();
                 notice =
@@ -4641,13 +4657,15 @@ public final class KataGoRuntimeHelper {
                           }
                         },
                         session);
-                System.out.println(
-                    "Apple Silicon KataGo tuning applied: " + formatBenchmarkResult(result));
+                reportAutomaticBenchmarkSuccess("Apple Silicon KataGo tuning", target, result);
               } catch (DownloadCancelledException e) {
                 rememberStartupBenchmarkDismissal(snapshot);
                 System.out.println("Apple Silicon KataGo auto benchmark cancelled by user.");
               } catch (Exception e) {
-                reportAutomaticBenchmarkFailure("Apple Silicon KataGo auto benchmark", e);
+                reportAutomaticBenchmarkFailure(
+                    "Apple Silicon KataGo auto benchmark",
+                    target == null ? null : target.snapshot,
+                    e);
               } finally {
                 if (notice != null) {
                   disposeBenchmarkNotice(notice);
@@ -4684,21 +4702,38 @@ public final class KataGoRuntimeHelper {
         + "</div>";
   }
 
-  private static void reportAutomaticBenchmarkFailure(String label, Exception error) {
+  static void reportAutomaticBenchmarkSuccess(
+      String label, BenchmarkTarget target, BenchmarkResult result) {
+    // A successful benchmark can echo private launch details even in its parsed display fields.
+    String detail = target.snapshot.commandVisibility().isHidden()
+        ? "numSearchThreads=" + result.recommendedThreads
+        : formatBenchmarkResult(result);
+    System.out.println(label + " applied: " + detail);
+  }
+
+  static void reportAutomaticBenchmarkFailure(String label, SetupSnapshot target, Exception error) {
     // Losing compute ownership is normal when the user resumes analysis, not an engine failure.
     if (isBenchmarkPreempted(error)) {
       System.out.println(label + " yielded to active analysis; previous tuning is unchanged.");
       return;
     }
-    System.err.println(label + " failed: " + error.getLocalizedMessage());
-    error.printStackTrace();
+    // stderr is copied to the shareable log. The frozen target owns visibility; setup discovery
+    // can still resolve to a different saved entry until target capture has completed.
+    EngineCommandVisibility visibility =
+        target == null ? EngineCommandVisibility.HIDDEN : target.commandVisibility();
+    String detail =
+        error instanceof IOException failure
+            ? protectBenchmarkFailure(target, failure).getLocalizedMessage()
+            : visibility.isHidden() ? visibility.errorText(error) : error.getLocalizedMessage();
+    System.err.println(label + " failed: " + detail);
+    if (!visibility.isHidden()) error.printStackTrace();
     if (Lizzie.frame != null)
       SwingUtilities.invokeLater(
           () ->
               Utils.showMsg(
                   resource("AutoSetup.benchmarkFailed", "Benchmark failed")
                       + "\n"
-                      + error.getLocalizedMessage(),
+                      + detail,
                   Lizzie.frame));
   }
 
@@ -5157,13 +5192,12 @@ public final class KataGoRuntimeHelper {
                         (statusText, downloadedBytes, totalBytes) ->
                             updateBenchmarkNotice(notice, statusText, downloadedBytes, totalBytes),
                         benchmarkSession);
-                System.out.println(
-                    "First-run KataGo benchmark applied: " + formatBenchmarkResult(result));
+                reportAutomaticBenchmarkSuccess("First-run KataGo benchmark", target, result);
               } catch (DownloadCancelledException e) {
                 rememberStartupBenchmarkDismissal(snapshot);
                 System.out.println("First-run KataGo benchmark cancelled by user.");
               } catch (Exception e) {
-                reportAutomaticBenchmarkFailure("First-run KataGo benchmark", e);
+                reportAutomaticBenchmarkFailure("First-run KataGo benchmark", target.snapshot, e);
               } finally {
                 if (notice != null) {
                   disposeBenchmarkNotice(notice);
@@ -5665,7 +5699,8 @@ public final class KataGoRuntimeHelper {
     }
   }
 
-  private static void prepareBundledOpenClTuningCache(Path enginePath, Path homeDataDir) {
+  private static void prepareBundledOpenClTuningCache(
+      Path enginePath, Path homeDataDir, EngineCommandVisibility visibility) {
     if (!isBundledOpenClPath(enginePath) || homeDataDir == null) {
       return;
     }
@@ -5683,7 +5718,8 @@ public final class KataGoRuntimeHelper {
           Path quarantine = availableOpenClTuningQuarantinePath(homeDataDir);
           Files.move(tuningDir, quarantine);
           System.err.println(
-              "Moved legacy KataGo OpenCL tuning cache to " + quarantine.toAbsolutePath());
+              "Moved legacy KataGo OpenCL tuning cache to "
+                  + visibility.engineOutput(quarantine.toAbsolutePath().toString()));
         }
         Files.writeString(
             generationMarker,
@@ -5694,7 +5730,7 @@ public final class KataGoRuntimeHelper {
             StandardOpenOption.WRITE);
       } catch (IOException e) {
         System.err.println(
-            "Unable to prepare KataGo OpenCL tuning cache: " + e.getLocalizedMessage());
+            "Unable to prepare KataGo OpenCL tuning cache: " + visibility.errorMessage(e));
       }
     }
   }

@@ -8,9 +8,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import featurecat.lizzie.Config;
 import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.logging.DiagnosticModule;
+import featurecat.lizzie.logging.LoggingRuntime;
+import featurecat.lizzie.logging.LoggingSettings;
+import featurecat.lizzie.logging.SharedDiagnosticLogs;
+import featurecat.lizzie.logging.WorkDirectoryResolution;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardData;
 import featurecat.lizzie.rules.BoardHistoryList;
+import featurecat.lizzie.rules.BoardHistoryNode;
+import featurecat.lizzie.rules.RulesLayerTestHarness;
+import featurecat.lizzie.rules.SGFParser;
 import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.rules.Zobrist;
 import featurecat.lizzie.util.katago.tuning.KataGoCommandSpec;
@@ -27,6 +35,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Properties;
 import java.util.concurrent.CountDownLatch;
@@ -43,6 +52,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class HumanSlAnalysisRunnerTest {
@@ -72,6 +82,56 @@ class HumanSlAnalysisRunnerTest {
     assertEquals("4", effective.getProperty("numAnalysisThreads"));
     assertEquals("1", effective.getProperty("numSearchThreadsPerAnalysisThread"));
     assertEquals("32", effective.getProperty("nnMaxBatchSize"));
+  }
+
+  @ParameterizedTest
+  @CsvSource({"ssh,true", "plink.exe,true", "local-engine,false"})
+  void coachLaunchSharesCommandDetailsOnlyForLocalEngines(String launcher, boolean ssh)
+      throws Exception {
+    Path tools = Files.createDirectory(launchDirectory.resolve("coach tools"));
+    Path executable = Files.createFile(tools.resolve(launcher));
+    String account = "CoachAccount7Q@coach.example.invalid";
+    String argument = "CoachArgument8R";
+    String model = "CoachModel9S.bin.gz";
+    String error = "CoachOutput4V";
+    List<String> parts =
+        HumanSlAnalysisRunner.buildHumanSlCommand(
+            "\"" + executable + "\" " + account + " " + argument + " katago gtp -model " + model,
+            launchDirectory.resolve("human.bin.gz"));
+    LoggingRuntime.resetForTests();
+    try (TestEnvironment env = TestEnvironment.open()) {
+      LoggingRuntime runtime =
+          LoggingRuntime.initialize(new WorkDirectoryResolution(launchDirectory, List.of()));
+      runtime.applySettings(
+          LoggingSettings.defaults()
+              .withDiagnosticsEnabled(true)
+              .withDiagnosticModules(EnumSet.of(DiagnosticModule.ENGINE)));
+      BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
+      boardWithHistory(history);
+      try (HumanSlAnalysisRunner runner =
+          new HumanSlAnalysisRunner(
+              parts,
+              builder -> {
+                assertTrue(
+                    builder.command().containsAll(List.of(account, argument, "analysis", model)));
+                return new FakeProcess(
+                    request ->
+                        new JSONObject().put("id", request.getString("id")).put("error", error));
+              })) {
+        assertTrue(runner.start(), runner::getUnavailableReason);
+        assertFalse(
+            runner.verifyReady(history.getCurrentHistoryNode(), "rank_3k", Duration.ofSeconds(5)));
+        assertTrue(runner.getUnavailableReason().contains(error), runner::getUnavailableReason);
+      }
+      if (ssh) {
+        SharedDiagnosticLogs.assertAppAndBundle(
+            runtime, "engine event=process-started", account, argument, model, error);
+      } else {
+        SharedDiagnosticLogs.assertAppAndBundle(runtime, argument, error);
+      }
+    } finally {
+      LoggingRuntime.resetForTests();
+    }
   }
 
   @Test
@@ -217,6 +277,46 @@ class HumanSlAnalysisRunnerTest {
           0.0001);
       assertEquals(BOARD_SIZE, request.getInt("boardXSize"));
       assertEquals(BOARD_SIZE, request.getInt("boardYSize"));
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"B,aa", "W,''"})
+  void coachReviewUsesEditedPlayerAtAnnotatedContinuation(String color, String point)
+      throws Exception {
+    try (var env = RulesLayerTestHarness.open()) {
+      Lizzie.config.analysisSpecificRules = "";
+      assertTrue(SGFParser.loadFromStringforedit(
+          "(;SZ[5];" + color + "[" + point + "];PL[" + color + "]C[note])"));
+      Board board = Lizzie.board;
+      BoardHistoryNode move = board.getHistory().getStart().next().orElseThrow();
+      board.moveToAnyPosition(move);
+      assertEquals(color.equals("W"), move.getData().blackToPlay);
+      Lizzie.leelaz.canAddPlayer = true;
+      board.changeNextTurn();
+      board.moveToAnyPosition(move.next().orElseThrow());
+      BoardHistoryNode selected = board.getHistory().getCurrentHistoryNode();
+      assertEquals("note", selected.getData().comment);
+      assertEquals(color.equals("B"), selected.getData().blackToPlay);
+
+      FakeProcess process = new FakeProcess(request -> new JSONObject()
+          .put("id", request.getString("id"))
+          .put("humanPolicy", new JSONObject().put("C3", 1.0))
+          .put("moveInfos", new JSONArray().put(
+              new JSONObject().put("move", "C3").put("order", 0).put("utility", 0.5))));
+      try (var runner = new HumanSlAnalysisRunner(fakeCommand, ignored -> process)) {
+        assertEquals("C3", runner.bestHumanMove(selected, "rank_3k", 10, 1, Duration.ofSeconds(5))
+            .orElseThrow());
+        assertEquals(color, process.sentRequests.get(1).getJSONArray("allowMoves")
+            .getJSONObject(0).getString("player"));
+        for (JSONObject sent : process.sentRequests) {
+          assertEquals(List.of(), sent.getJSONArray("moves").toList(), sent::toString);
+          assertEquals(color, sent.getString("initialPlayer"));
+          if (point.isEmpty()) assertFalse(sent.has("initialStones"));
+          else assertEquals(List.of(List.of(color, "A5")), sent.getJSONArray("initialStones").toList());
+          assertEquals(List.of(0), sent.getJSONArray("analyzeTurns").toList());
+        }
+      }
     }
   }
 
@@ -1516,7 +1616,7 @@ class HumanSlAnalysisRunnerTest {
       Config config = allocate(Config.class);
       config.analysisUseCurrentRules = false;
       config.analysisSpecificRules = "";
-      config.currentKataGoRules = "";
+      config.recordCurrentKataGoRules("", false);
       config.autoLoadKataRules = false;
       config.kataRules = "";
       config.readKomi = true;

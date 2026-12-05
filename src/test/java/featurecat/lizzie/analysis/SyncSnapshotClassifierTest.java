@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import featurecat.lizzie.rules.BoardData;
+import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.rules.Stone;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -14,10 +16,8 @@ class SyncSnapshotClassifierTest {
 
   @Test
   void recognizesSingleOrdinaryMoveAsLegalSingleStep() {
-    SyncSnapshotClassifier classifier = new SyncSnapshotClassifier(BOARD_SIZE, BOARD_SIZE);
-
     Optional<SyncSnapshotClassifier.SingleMove> move =
-        classifier.findSingleMoveCapture(
+        findSingleMoveCapture(
             emptyStones(),
             snapshot(stones(placement(1, 1, Stone.BLACK)), placement(1, 1, Stone.BLACK)));
 
@@ -29,7 +29,6 @@ class SyncSnapshotClassifierTest {
 
   @Test
   void recognizesSingleLegalCaptureAsLegalSingleStep() {
-    SyncSnapshotClassifier classifier = new SyncSnapshotClassifier(BOARD_SIZE, BOARD_SIZE);
     Stone[] beforeCapture =
         stones(
             placement(0, 0, Stone.WHITE),
@@ -46,7 +45,7 @@ class SyncSnapshotClassifierTest {
             placement(2, 1, Stone.BLACK));
 
     Optional<SyncSnapshotClassifier.SingleMove> move =
-        classifier.findSingleMoveCapture(
+        findSingleMoveCapture(
             beforeCapture, snapshot(afterCapture, placement(1, 2, Stone.BLACK)));
 
     assertTrue(move.isPresent());
@@ -57,7 +56,6 @@ class SyncSnapshotClassifierTest {
 
   @Test
   void rejectsSingleCaptureWhenMarkerPointsToExistingOpponentStone() {
-    SyncSnapshotClassifier classifier = new SyncSnapshotClassifier(BOARD_SIZE, BOARD_SIZE);
     Stone[] beforeCapture =
         stones(
             placement(0, 0, Stone.WHITE),
@@ -74,7 +72,7 @@ class SyncSnapshotClassifierTest {
             placement(2, 1, Stone.BLACK));
 
     Optional<SyncSnapshotClassifier.SingleMove> move =
-        classifier.findSingleMoveCapture(
+        findSingleMoveCapture(
             beforeCapture, snapshotWithMarkers(afterCapture, placement(0, 0, Stone.WHITE)));
 
     assertFalse(move.isPresent());
@@ -82,7 +80,6 @@ class SyncSnapshotClassifierTest {
 
   @Test
   void rejectsSingleCaptureWhenMarkerPointsToDifferentFriendlyStone() {
-    SyncSnapshotClassifier classifier = new SyncSnapshotClassifier(BOARD_SIZE, BOARD_SIZE);
     Stone[] beforeCapture =
         stones(
             placement(0, 0, Stone.WHITE),
@@ -99,7 +96,7 @@ class SyncSnapshotClassifierTest {
             placement(2, 1, Stone.BLACK));
 
     Optional<SyncSnapshotClassifier.SingleMove> move =
-        classifier.findSingleMoveCapture(
+        findSingleMoveCapture(
             beforeCapture, snapshotWithMarkers(afterCapture, placement(0, 1, Stone.BLACK)));
 
     assertFalse(move.isPresent());
@@ -107,7 +104,6 @@ class SyncSnapshotClassifierTest {
 
   @Test
   void rejectsSingleCaptureWhenSnapshotContainsMultipleMarkers() {
-    SyncSnapshotClassifier classifier = new SyncSnapshotClassifier(BOARD_SIZE, BOARD_SIZE);
     Stone[] beforeCapture =
         stones(
             placement(0, 0, Stone.WHITE),
@@ -124,7 +120,7 @@ class SyncSnapshotClassifierTest {
             placement(2, 1, Stone.BLACK));
 
     Optional<SyncSnapshotClassifier.SingleMove> move =
-        classifier.findSingleMoveCapture(
+        findSingleMoveCapture(
             beforeCapture,
             snapshotWithMarkers(
                 afterCapture, placement(1, 2, Stone.BLACK), placement(0, 1, Stone.BLACK)));
@@ -134,10 +130,8 @@ class SyncSnapshotClassifierTest {
 
   @Test
   void rejectsMultipleAddedStonesAsSingleStep() {
-    SyncSnapshotClassifier classifier = new SyncSnapshotClassifier(BOARD_SIZE, BOARD_SIZE);
-
     Optional<SyncSnapshotClassifier.SingleMove> move =
-        classifier.findSingleMoveCapture(
+        findSingleMoveCapture(
             emptyStones(),
             snapshot(
                 stones(placement(0, 0, Stone.BLACK), placement(2, 2, Stone.BLACK)),
@@ -148,7 +142,6 @@ class SyncSnapshotClassifierTest {
 
   @Test
   void rejectsMultipleRemovedStonesAsSingleStep() {
-    SyncSnapshotClassifier classifier = new SyncSnapshotClassifier(BOARD_SIZE, BOARD_SIZE);
     Stone[] before =
         stones(
             placement(0, 0, Stone.WHITE),
@@ -156,14 +149,13 @@ class SyncSnapshotClassifierTest {
             placement(1, 1, Stone.BLACK));
 
     Optional<SyncSnapshotClassifier.SingleMove> move =
-        classifier.findSingleMoveCapture(before, snapshot(stones(placement(1, 1, Stone.BLACK))));
+        findSingleMoveCapture(before, snapshot(stones(placement(1, 1, Stone.BLACK))));
 
     assertFalse(move.isPresent());
   }
 
   @Test
   void rejectsMixedAdditionsAndRemovalsWhenTheyDoNotFormLegalCapture() {
-    SyncSnapshotClassifier classifier = new SyncSnapshotClassifier(BOARD_SIZE, BOARD_SIZE);
     Stone[] before =
         stones(
             placement(0, 0, Stone.BLACK),
@@ -179,7 +171,7 @@ class SyncSnapshotClassifierTest {
             placement(1, 2, Stone.BLACK));
 
     Optional<SyncSnapshotClassifier.SingleMove> move =
-        classifier.findSingleMoveCapture(
+        findSingleMoveCapture(
             before, snapshot(impossibleSnapshot, placement(1, 2, Stone.BLACK)));
 
     assertFalse(move.isPresent());
@@ -203,6 +195,19 @@ class SyncSnapshotClassifierTest {
     assertTrue(
         markedDelta.allowsIncrementalSync(),
         "a real marker still authorizes incremental MOVE sync for the added stone.");
+  }
+
+  private static Optional<SyncSnapshotClassifier.SingleMove> findSingleMoveCapture(
+      Stone[] stones, int[] snapshot) {
+    SyncSnapshotClassifier classifier = new SyncSnapshotClassifier(BOARD_SIZE, BOARD_SIZE);
+    BoardData root = BoardData.empty(BOARD_SIZE, BOARD_SIZE);
+    for (int i = 0; i < stones.length; i++) {
+      root.stones[i] = stones[i];
+      root.zobrist.toggleStone(i / BOARD_SIZE, i % BOARD_SIZE, stones[i]);
+    }
+    BoardHistoryList history = new BoardHistoryList(root);
+    return classifier.summarizeDelta(stones, snapshot)
+        .findSingleMoveCapture(history, history.getCurrentHistoryNode(), snapshot, false);
   }
 
   private static Stone[] emptyStones() {

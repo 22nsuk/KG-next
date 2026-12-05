@@ -193,7 +193,10 @@ public final class MeasuredKataGoTuning {
       throw new IOException("A single measured NVIDIA GPU is required");
     List<String> effectiveCommand =
         KataGoRuntimeHelper.prepareBundledLaunchCommand(
-            snapshot.sourceArguments, snapshot.enginePath);
+            snapshot.sourceArguments,
+            snapshot.enginePath,
+            KataGoRuntimeHelper.LaunchPurpose.MAIN_GTP,
+            snapshot.commandVisibility());
     if (report.scene() == Scene.LIVE) {
       EngineData withoutMeasured =
           Utils.engineDataFromJson(Utils.engineDataToJson(entry), entry.index);
@@ -207,7 +210,11 @@ public final class MeasuredKataGoTuning {
               KataGoRuntimeHelper.optimizeAnalysisEngineCommand(
                   command, report.budget(), false, false));
       effectiveCommand =
-          KataGoRuntimeHelper.prepareBundledLaunchCommand(effectiveCommand, snapshot.enginePath);
+          KataGoRuntimeHelper.prepareBundledLaunchCommand(
+              effectiveCommand,
+              snapshot.enginePath,
+              KataGoRuntimeHelper.LaunchPurpose.ANALYSIS,
+              snapshot.commandVisibility());
     }
     JSONObject current =
         KataGoMeasuredFingerprint.capture(snapshot, hardware.bestGpu, effectiveCommand);

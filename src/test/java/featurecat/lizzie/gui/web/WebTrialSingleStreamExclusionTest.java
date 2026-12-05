@@ -106,7 +106,6 @@ class WebTrialSingleStreamExclusionTest {
   void trialWinnerExcludesLaterSingleStreamOwners() throws Exception {
     BoardHistoryNode anchor = anyNode();
     EngineFollowController controller = new EngineFollowController(new NoOpEngineCommandSink());
-    controller.setCurrentEngineNode(anchor);
     manager.setEngineFollowController(controller);
 
     assertEquals(
@@ -131,7 +130,6 @@ class WebTrialSingleStreamExclusionTest {
     BoardHistoryNode anchor = anyNode();
     BlockingEngineCommandSink sink = new BlockingEngineCommandSink();
     EngineFollowController controller = new EngineFollowController(sink);
-    controller.setCurrentEngineNode(anchor);
     manager.setEngineFollowController(controller);
     manager.setMainlineTailSupplier(() -> anchor);
     try (BreadthControls controls = new BreadthControls(true)) {
@@ -141,6 +139,7 @@ class WebTrialSingleStreamExclusionTest {
       controller.awaitIdle();
       controls.assertEnabled(false);
 
+      sink.block = true;
       manager.exitTrial("trial-owner");
       assertTrue(sink.resyncStarted.await(1, TimeUnit.SECONDS));
       try {
@@ -443,11 +442,13 @@ class WebTrialSingleStreamExclusionTest {
   }
 
   private static final class BlockingEngineCommandSink extends NoOpEngineCommandSink {
+    private volatile boolean block;
     private final CountDownLatch resyncStarted = new CountDownLatch(1);
     private final CountDownLatch allowResync = new CountDownLatch(1);
 
     @Override
     public void resyncFromCurrentHistory(BoardHistoryNode target) {
+      if (!block) return;
       resyncStarted.countDown();
       try {
         assertTrue(allowResync.await(1, TimeUnit.SECONDS));

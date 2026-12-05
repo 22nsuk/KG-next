@@ -6,22 +6,32 @@ import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.ContributeEngine;
 import featurecat.lizzie.analysis.ContributeGameInfo;
 import featurecat.lizzie.analysis.ContributeMoveInfo;
+import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.SgfSaveCoordinator;
 import featurecat.lizzie.gui.SgfSaveTestSupport;
+import featurecat.lizzie.logging.DiagnosticBundleExporter;
+import featurecat.lizzie.logging.DiagnosticBundleRequest;
+import featurecat.lizzie.logging.LoggingLimits;
+import featurecat.lizzie.logging.LoggingRuntime;
+import featurecat.lizzie.logging.WorkDirectoryResolution;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import javax.swing.SwingUtilities;
 import org.json.JSONObject;
+import org.json.JSONArray;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -145,6 +155,148 @@ class ContributeSaveTest {
     batchCompletion().get(5, TimeUnit.SECONDS);
     assertTrue(game.saved);
     assertTrue(Files.readString(target(game)).contains("C[game-0]"));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void saveFailureDisclosureUsesTheGameSourceCapturedBeforeTheWrite(boolean ssh) throws Exception {
+    String gameId = "OpaqueGame7R";
+    String black = "OpaqueBlack8S";
+    String white = "OpaqueWhite9T";
+    List<String> remoteText = List.of(gameId, black, white);
+    LoggingRuntime.current().ifPresent(LoggingRuntime::shutdown);
+    LoggingRuntime runtime = LoggingRuntime.initialize(
+        new WorkDirectoryResolution(directory, List.of()),
+        new LoggingLimits(64, 32, 32, 32, 7, 1_000_000, 256_000));
+    try {
+      set(engine, "useJavaSSH", ssh);
+      set(engine, "engineCommand", "katago contribute");
+      JSONObject response = new JSONObject()
+          .put("gameId", gameId)
+          .put("blackPlayer", black)
+          .put("whitePlayer", white)
+          .put("boardXSize", 5)
+          .put("boardYSize", 5)
+          .put("rules", new JSONObject().put("komi", 7.5))
+          .put("initialStones", new JSONArray())
+          .put("moves", new JSONArray())
+          .put("move", new JSONArray(List.of("B", "A5")))
+          .put("moveInfos", new JSONArray());
+      assertTrue(engine.getJsonGameInfo(response, games, new ArrayList<>()));
+      ContributeGameInfo game = games.get(0);
+      assertEquals(ssh, game.sshSource);
+      game.complete = true;
+      game.gameResult = "B+R";
+      watch(game);
+      // A real filesystem conflict makes the writer's exception quote the captured target.
+      Files.createDirectories(target(game));
+      FileSystemException writeFailure;
+      try (var blocked = SgfSaveTestSupport.blockWorker()) {
+        SwingUtilities.invokeAndWait(engine::saveAllGames);
+        CompletableFuture<Void> completion = batchCompletion();
+        SwingUtilities.invokeAndWait(() -> {
+          // A later connection policy cannot change disclosure for an admitted disk operation.
+          set(engine, "useJavaSSH", !ssh);
+          set(engine, "engineCommand", ssh ? "local-engine contribute" : "ssh synthetic.invalid command");
+        });
+        blocked.release();
+        ExecutionException failure =
+            assertThrows(ExecutionException.class, () -> completion.get(5, TimeUnit.SECONDS));
+        writeFailure = assertInstanceOf(FileSystemException.class, failure.getCause());
+      }
+      SgfSaveTestSupport.awaitPending();
+      assertFalse(game.saved);
+      assertTrue(Files.isDirectory(target(game)), "the unrelated target directory must survive");
+      Files.delete(target(game));
+      SwingUtilities.invokeAndWait(engine::saveAllGames);
+      batchCompletion().get(5, TimeUnit.SECONDS);
+      assertTrue(game.saved);
+      String saved = Files.readString(target(game));
+      for (String value : remoteText) assertTrue(saved.contains(value), "the SGF itself is unchanged");
+      var request = new DiagnosticBundleRequest(runtime, Set.of(), new JSONObject(), null, "test");
+      Path zip = new DiagnosticBundleExporter(directory.resolve("exports")).export(request);
+      String persisted = Files.readString(directory.resolve("logs/app.log"));
+      for (String value : remoteText) {
+        if (ssh) assertFalse(persisted.contains(value), "the writer must protect SSH-derived paths");
+        else assertTrue(persisted.contains(value), "visible local diagnostics retain the path");
+      }
+      boolean recorded = false;
+      try (var archive = new java.util.zip.ZipFile(zip.toFile())) {
+        var entries = archive.entries();
+        while (entries.hasMoreElements()) {
+          var entry = entries.nextElement();
+          String content = new String(archive.getInputStream(entry).readAllBytes(), StandardCharsets.UTF_8);
+          if (ssh) {
+            for (String value : remoteText) assertFalse(content.contains(value), entry.getName());
+          }
+          if (entry.getName().equals("logs/lizzie/app.log")) {
+            recorded = content.contains("Could not save contribution SGF:");
+            if (ssh) {
+              assertTrue(content.contains("Could not save contribution SGF: error="
+                  + writeFailure.getClass().getSimpleName()), content);
+            } else {
+              String stackHeader = content.lines()
+                  .dropWhile(line -> !line.contains("Could not save contribution SGF:"))
+                  .skip(1).findFirst().orElse("");
+              assertTrue(stackHeader.startsWith(writeFailure.getClass().getName() + ":"), content);
+            }
+          }
+        }
+      }
+      assertTrue(recorded, "the failure event must survive export in both disclosure modes");
+    } finally {
+      runtime.shutdown();
+    }
+  }
+
+  @Test
+  void interactiveSaveOfWatchedGameKeepsPlayerNamesInSgfAndOutOfSaveDiagnostics()
+      throws Exception {
+    ContributeGameInfo game = game(0, false);
+    game.blackPlayer = "WatchBlack7Q";
+    game.whitePlayer = "WatchWhite8R";
+    game.moveList.clear();
+    game.sshSource = true;
+    var watched = RulesLayerTestHarness.allocate(ContributeEngine.class);
+    var previousFile = LizzieFrame.curFile;
+    LoggingRuntime.current().ifPresent(LoggingRuntime::shutdown);
+    LoggingRuntime runtime = LoggingRuntime.initialize(
+        new WorkDirectoryResolution(directory, List.of()),
+        new LoggingLimits(64, 32, 32, 32, 7, 1_000_000, 256_000));
+    try {
+      SwingUtilities.invokeAndWait(() -> watched.setGameToBoard(game, 0, true));
+      String name = Lizzie.board.getHistory().getGameInfo().getSaveFileName();
+      assertEquals(game.blackPlayer + "_Vs_" + game.whitePlayer, name);
+      Path target = directory.resolve(name + "_20261202120000.sgf");
+      Lizzie.config.persisted =
+          new JSONObject().put("filesystem", new JSONObject().put("last-folder", directory.toString()));
+      Lizzie.config.showReplaceFileHint = false;
+      // Both interactive save commands submit the chosen target through captureAndSave.
+      LizzieFrame.curFile = target.toFile();
+      SwingUtilities.invokeAndWait(Lizzie.frame::saveOriFile);
+      SgfSaveTestSupport.awaitPending();
+      String saved = Files.readString(target);
+      assertTrue(saved.contains("PB[" + game.blackPlayer + "]"), saved);
+      assertTrue(saved.contains("PW[" + game.whitePlayer + "]"), saved);
+
+      // The chosen filename can outlive its original board and a failed replacement quotes it.
+      Files.delete(target);
+      Files.createDirectory(target);
+      SwingUtilities.invokeAndWait(() -> {
+        Lizzie.board.setHistory(SGFParser.parseSgf("(;SZ[5])", true));
+        Lizzie.frame.saveOriFile();
+      });
+      SgfSaveTestSupport.awaitPending();
+      assertTrue(Files.isDirectory(target));
+    } finally {
+      LizzieFrame.curFile = previousFile;
+      runtime.shutdown();
+    }
+    String persisted = Files.readString(directory.resolve("logs/app.log"));
+    assertTrue(persisted.contains("sgf operation=save outcome=ok"), persisted);
+    assertTrue(persisted.contains("sgf operation=save outcome=failed"), persisted);
+    assertFalse(persisted.contains(game.blackPlayer), persisted);
+    assertFalse(persisted.contains(game.whitePlayer), persisted);
   }
 
   @Test

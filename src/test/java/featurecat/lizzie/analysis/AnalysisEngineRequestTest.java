@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -11,6 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import featurecat.lizzie.Config;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.analysis.remote.KataGoAnalysisWebSocketTransportTest.TransportHarness;
 import featurecat.lizzie.analysis.remote.RemoteComputeConfig;
 import featurecat.lizzie.enginegame.EngineGamePlans;
 import featurecat.lizzie.gui.AnalysisUiRefreshTestSupport;
@@ -21,6 +23,12 @@ import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.ProblemListSideFilter;
 import featurecat.lizzie.gui.ProblemListSnapshot;
 import featurecat.lizzie.gui.WaitForAnalysis;
+import featurecat.lizzie.logging.DiagnosticModule;
+import featurecat.lizzie.logging.LoggingRuntime;
+import featurecat.lizzie.logging.LoggingSettings;
+import featurecat.lizzie.logging.SharedDiagnosticLogs;
+import featurecat.lizzie.logging.TraceScope;
+import featurecat.lizzie.logging.WorkDirectoryResolution;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardData;
 import featurecat.lizzie.rules.BoardHistoryList;
@@ -42,6 +50,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
@@ -108,6 +117,93 @@ class AnalysisEngineRequestTest {
         assertEquals(200, history.getStart().getData().getPlayouts());
         session.engine.normalQuit();
         session.assertStopped();
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"true,true,false,false", "false,true,false,false", "true,false,false,false",
+      "true,true,true,false", "true,true,false,true", "false,true,false,true"})
+  void localProcessSharesEchoedRulesAccordingToTheirOriginalReader(
+      boolean protectedForeground, boolean useCurrentRules, boolean preset, boolean persisted,
+      @TempDir Path logDirectory) throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      var history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
+      boardWithHistory(history);
+      Leelaz source = new Leelaz("");
+      source.useJavaSSH = protectedForeground;
+      source.installFreshCommandOutputForTest(new ByteArrayOutputStream());
+      reusableForegroundEngine(source, true);
+      String observedRules = preset ? "japanese" : new JSONObject().put("extension", "UpstreamRuleDetail").toString();
+      var originalFrame = Lizzie.frame;
+      Lizzie.leelaz = source;
+      Lizzie.frame = null;
+      try {
+        var query = source.queryEngineRulesOperation(TimeUnit.SECONDS.toMillis(5));
+        assertTrue(query.accepted());
+        source.dispatchReaderLineForTest("=" + query.snapshot().queryCommandId() + " " + observedRules);
+        assertTrue(query.result().isConfirmed());
+      } finally {
+        Lizzie.frame = originalFrame;
+      }
+      // Switching the primary engine must not relabel the previously observed rules.
+      Lizzie.leelaz = reusableForegroundEngine(true);
+      Lizzie.leelaz.useJavaSSH = !protectedForeground;
+      if (persisted) {
+        KataGoRules observed = source.currentConfirmedRules();
+        String saved = observed.toGtpArgument();
+        Lizzie.config.uiConfig = new JSONObject();
+        new Config.RulesReadback(saved, observed.protectedOutput())
+            .writePreference(Lizzie.config.uiConfig, "kata-rules");
+        Lizzie.config.autoLoadKataRules = true;
+        Lizzie.config.kataRules = saved;
+        Lizzie.config.recordCurrentKataGoRules("", false);
+      }
+      Lizzie.config.analysisUseCurrentRules = useCurrentRules;
+      Lizzie.config.analysisSpecificRules = new JSONObject().put("extension", "UserRuleDetail").toString();
+      String sentDetail = preset ? "japanese" : useCurrentRules ? "UpstreamRuleDetail" : "UserRuleDetail";
+      boolean share = !protectedForeground || !useCurrentRules;
+      LoggingRuntime.current().ifPresent(LoggingRuntime::shutdown);
+      var runtime = LoggingRuntime.initialize(new WorkDirectoryResolution(logDirectory, List.of()));
+      try (LocalAnalysisSession session = LocalAnalysisSession.open(true, "echo-rules-and-exit")) {
+        runtime.applySettings(LoggingSettings.defaults().withDiagnosticsEnabled(true)
+            .withDiagnosticModules(EnumSet.of(DiagnosticModule.ENGINE)));
+        runtime.startFullTrace(EnumSet.of(TraceScope.ENGINE_GTP));
+        runtime.captureStandardError();
+        SilentGtpConsole console = (SilentGtpConsole) Lizzie.gtpConsole;
+        console.collected = new CopyOnWriteArrayList<>();
+        setField(AnalysisEngine.class, session.engine, "silentProgress", true);
+        // The local startup banner must arrive before the first request.
+        session.process.getOutputStream().write('\n');
+        session.process.getOutputStream().flush();
+        waitUntil(() -> console.collected.stream().anyMatch(s -> s.contains("Local startup banner")));
+        if (preset) {
+          assertEquals(1, session.engine.startWholeGameRequest(List.of(history.getStart()), 500, false));
+        } else {
+          assertTrue(session.engine.sendRequest(history.getStart()));
+        }
+        // Change settings before the child can report either a numbered or an unnumbered error.
+        Lizzie.config.analysisUseCurrentRules = !useCurrentRules;
+        session.process.getOutputStream().write('\n');
+        session.process.getOutputStream().flush();
+        session.assertStopped();
+        var diagnostic = session.engine.startupDiagnosticAttempt().snapshot();
+        assertNotNull(diagnostic);
+        String shared = diagnostic.toJson() + diagnostic.shareText();
+        assertTrue(shared.contains("Local startup banner"));
+        assertTrue(console.collected.stream().anyMatch(s -> s.contains("warning " + sentDetail)));
+        assertTrue(console.collected.stream().anyMatch(s -> s.contains("error " + sentDetail)));
+        assertTrue(console.collected.stream().anyMatch(s -> s.contains("stderr " + sentDetail)));
+        if (share) {
+          SharedDiagnosticLogs.assertAppAndBundle(runtime, "error: error " + sentDetail);
+          assertTrue(Files.readString(runtime.logsDirectory().resolve("app.log"))
+              .contains("warning " + sentDetail));
+        } else {
+          SharedDiagnosticLogs.assertAppAndBundle(runtime, EngineCommandVisibility.HIDDEN_VALUE, sentDetail);
+        }
+        assertEquals(share, shared.contains(sentDetail), shared);
+      } finally {
+        runtime.shutdown();
       }
     }
   }
@@ -443,6 +539,18 @@ class AnalysisEngineRequestTest {
       var input = new java.io.BufferedReader(new java.io.InputStreamReader(System.in));
       String mode = args.length == 0 ? "respond" : args[0];
       if ("immediate-exit".equals(mode)) return;
+      if ("echo-rules-and-exit".equals(mode)) {
+        if (input.readLine() == null) return;
+        System.err.println("Local startup banner");
+        var request = new JSONObject(input.readLine());
+        if (input.readLine() == null) return;
+        String detail = request.get("rules") instanceof JSONObject rules
+            ? rules.getString("extension") : request.getString("rules");
+        System.out.println(new JSONObject().put("id", request.getString("id")).put("warning", "warning " + detail));
+        System.out.println(new JSONObject().put("error", "error " + detail));
+        System.err.println("stderr " + detail);
+        return;
+      }
       String request;
       while ((request = input.readLine()) != null) {
         if ("late-stderr-exit".equals(mode)) {
@@ -1103,12 +1211,7 @@ class AnalysisEngineRequestTest {
       setField(AnalysisEngine.class, engine, "waitFrame", waitFrame);
       setIntField(AnalysisEngine.class, engine, "resultCount", 1);
       setIntField(AnalysisEngine.class, engine, "responseCount", 1);
-      setField(
-          AnalysisEngine.class,
-          engine,
-          "analyzeMap",
-          new java.util.HashMap<Integer, BoardHistoryNode>(
-              java.util.Map.of(1, Lizzie.board.getHistory().getCurrentHistoryNode())));
+      engine.trackPending(Lizzie.board.getHistory().getCurrentHistoryNode());
       List<ForegroundRestoreResult> restores = new CopyOnWriteArrayList<>();
       engine.setCompletionCallback(
           restore -> {
@@ -1162,12 +1265,7 @@ class AnalysisEngineRequestTest {
       setField(AnalysisEngine.class, engine, "sharedForegroundLease", foregroundLease(foreground));
       setField(AnalysisEngine.class, engine, "waitFrame", waitFrame);
       setIntField(AnalysisEngine.class, engine, "resultCount", 1);
-      setField(
-          AnalysisEngine.class,
-          engine,
-          "analyzeMap",
-          new java.util.HashMap<Integer, BoardHistoryNode>(
-              java.util.Map.of(1, Lizzie.board.getHistory().getCurrentHistoryNode())));
+      engine.trackPending(Lizzie.board.getHistory().getCurrentHistoryNode());
       engine.setCompletionCallback(restore -> completions.incrementAndGet());
       List<ForegroundRestoreResult> failures = new CopyOnWriteArrayList<>();
       engine.setFailureCallback(failures::add);
@@ -1355,12 +1453,7 @@ class AnalysisEngineRequestTest {
       AtomicInteger continuations = new AtomicInteger();
       setField(AnalysisEngine.class, engine, "sharedForegroundEngine", foreground);
       setField(AnalysisEngine.class, engine, "sharedForegroundLease", foregroundLease(foreground));
-      setField(
-          AnalysisEngine.class,
-          engine,
-          "analyzeMap",
-          new java.util.HashMap<Integer, BoardHistoryNode>(
-              java.util.Map.of(1, Lizzie.board.getHistory().getCurrentHistoryNode())));
+      engine.trackPending(Lizzie.board.getHistory().getCurrentHistoryNode());
 
       invokeAnalysisEngineSetResult(engine);
       engine.normalQuit(continuations::incrementAndGet);
@@ -1381,12 +1474,7 @@ class AnalysisEngineRequestTest {
       AtomicInteger failures = new AtomicInteger();
       setField(AnalysisEngine.class, engine, "sharedForegroundEngine", foreground);
       setField(AnalysisEngine.class, engine, "sharedForegroundLease", foregroundLease(foreground));
-      setField(
-          AnalysisEngine.class,
-          engine,
-          "analyzeMap",
-          new java.util.HashMap<Integer, BoardHistoryNode>(
-              java.util.Map.of(1, Lizzie.board.getHistory().getCurrentHistoryNode())));
+      engine.trackPending(Lizzie.board.getHistory().getCurrentHistoryNode());
 
       invokeAnalysisEngineSetResult(engine);
       engine.normalQuit(completions::incrementAndGet, failures::incrementAndGet);
@@ -1525,6 +1613,31 @@ class AnalysisEngineRequestTest {
       assertFalse(Lizzie.frame.isBatchAnalysisMode);
       assertEquals(
           Leelaz.ExclusiveGtpLeaseAvailability.AVAILABLE, engine.getForegroundLeaseAvailability());
+    }
+  }
+
+  @Test
+  void borrowedRulesRejectTheWholeBatchBeforeSearchingAnEarlierSupportedTurn() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      var history = SGFParser.parseSgf("(;SZ[3]AP[KG-next]AB[ba]AW[aa];B[ab];AW[cc];W[bc])", true);
+      boardWithHistory(history);
+      DeferredRestoreLeelaz foreground = reusableForegroundEngine(new DeferredRestoreLeelaz(), true);
+      ByteArrayOutputStream output = installLeelazOutput(foreground);
+      Lizzie.leelaz = foreground;
+      Lizzie.config.analysisReuseCurrentEngine = true;
+      Lizzie.config.analysisUseCurrentRules = true;
+      AnalysisEngine engine = new AnalysisEngine(false);
+      engine.startRequest(1, -1, false);
+      int stop = getExclusiveStopCommandId(foreground);
+      dispatchExclusiveLine(foreground, "=" + stop);
+      dispatchExclusiveLine(foreground, "");
+      String japanese = KataGoRules.parse("japanese").orElseThrow().toGtpArgument();
+      assertTrue(dispatchExclusiveLine(foreground, "=830000000 " + japanese));
+      String wire = output.toString(StandardCharsets.UTF_8);
+      assertTrue(wire.contains("kata-get-rules"));
+      assertFalse(wire.contains("boardsize"), wire);
+      assertFalse(wire.contains("kata-analyze"), wire);
+      assertFalse(engine.isAnalysisInProgress());
     }
   }
 
@@ -2925,7 +3038,8 @@ class AnalysisEngineRequestTest {
             new EngineStartupDiagnostics(EngineStartupDiagnostics.Policy.production(), null)) {
       TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
       var attempt =
-          diagnostics.begin("analysis-invalid", "WHOLE_GAME_ANALYSIS", List.of("engine"), true);
+          diagnostics.begin("analysis-invalid", "WHOLE_GAME_ANALYSIS", List.of("engine"), true,
+              EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       setField(AnalysisEngine.class, engine, "startupDiagnosticAttempt", attempt);
 
       invokeAnalysisEngineParseLine(engine, "{not-json");
@@ -2946,7 +3060,8 @@ class AnalysisEngineRequestTest {
       boardWithHistory(history);
       TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
       var attempt =
-          diagnostics.begin("analysis-bad-moves", "WHOLE_GAME_ANALYSIS", List.of("engine"), true);
+          diagnostics.begin("analysis-bad-moves", "WHOLE_GAME_ANALYSIS", List.of("engine"), true,
+              EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       setField(AnalysisEngine.class, engine, "startupDiagnosticAttempt", attempt);
       engine.synchronousEngineLine = "{\"id\":\"1\",\"moveInfos\":[{}]}";
 
@@ -3055,7 +3170,7 @@ class AnalysisEngineRequestTest {
 
       assertEquals(1, engine.startWholeGameRequest(List.of(history.getStart()), 500, false));
       int analyzeCommandId =
-          numberedCommandIdStartingWith(lastCommand(engine.sentCommands), "kata-analyze ");
+          numberedCommandIdStartingWith(acknowledgedAnalyzeCommand(engine), "kata-analyze ");
       invokeAnalysisEngineParseLine(engine, "=" + analyzeCommandId);
       String resultLine = remoteGtpInfoLine(120, 500, 62.0, 1.5);
       invokeAnalysisEngineParseLine(engine, resultLine);
@@ -3086,7 +3201,7 @@ class AnalysisEngineRequestTest {
       assertEquals(1, engine.startWholeGameRequest(List.of(history.getStart()), 16, false));
 
       int analyzeCommandId =
-          numberedCommandIdStartingWith(lastCommand(engine.sentCommands), "kata-analyze ");
+          numberedCommandIdStartingWith(acknowledgedAnalyzeCommand(engine), "kata-analyze ");
       invokeAnalysisEngineParseLine(engine, "=" + analyzeCommandId);
       String resultLine = remoteGtpInfoLineWithoutPv(16, 62.0, 1.5);
       invokeAnalysisEngineParseLine(engine, resultLine);
@@ -3315,8 +3430,8 @@ class AnalysisEngineRequestTest {
       BoardHistoryNode analyzedNode = history.getCurrentHistoryNode();
       boardWithHistory(history);
       TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
-      engine.trackPending(1, analyzedNode);
-      engine.trackPending(2, analyzedNode);
+      engine.trackPending(analyzedNode);
+      engine.trackPending(analyzedNode);
 
       engine.parseResult(analysisResponse(1, 1, 0.77).toString());
 
@@ -3335,7 +3450,7 @@ class AnalysisEngineRequestTest {
       Lizzie.config.analysisAutoQuit = true;
       BoardHistoryNode node = singleUnanalyzedMoveNode();
       TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
-      engine.trackPending(1, node);
+      engine.trackPending(node);
 
       engine.parseResult(analysisResult(1, 200, 62.0));
 
@@ -3352,7 +3467,7 @@ class AnalysisEngineRequestTest {
       TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
       setField(AnalysisEngine.class, engine, "isPreLoad", true);
       setField(AnalysisEngine.class, engine, "persistentPreload", true);
-      engine.trackPending(1, node);
+      engine.trackPending(node);
 
       engine.parseResult(analysisResult(1, 200, 62.0));
 
@@ -3368,7 +3483,7 @@ class AnalysisEngineRequestTest {
       BoardHistoryNode node = singleUnanalyzedMoveNode();
       TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
       engine.setKeepAliveAfterCurrentRequest(true);
-      engine.trackPending(1, node);
+      engine.trackPending(node);
 
       engine.parseResult(analysisResult(1, 200, 62.0));
 
@@ -3533,13 +3648,714 @@ class AnalysisEngineRequestTest {
 
       engine.sendRequest(node);
 
-      assertTrue(engine.sentCommands.contains("boardsize 3"));
-      assertTrue(engine.sentCommands.contains("komi 7.5"));
-      assertTrue(engine.sentCommands.contains("kata-set-rules tromp-taylor"));
-      assertTrue(engine.sentCommands.contains("set_position"));
-      assertTrue(engine.sentCommands.contains("play B A3"));
-      assertNumberedAnalyzeCommand(lastCommand(engine.sentCommands), "kata-analyze W 50");
+      assertEquals(1, countCommand(engine.sentCommands, "boardsize 3"));
+      assertEquals(1, countCommand(engine.sentCommands, "komi 7.5"));
+      assertEquals(1, countCommand(engine.sentCommands, "kata-set-rules tromp-taylor"));
+      assertEquals(1, countCommand(engine.sentCommands, "set_position"));
+      assertEquals(1, countCommand(engine.sentCommands, "play B A3"));
+      assertNumberedAnalyzeCommand(acknowledgedAnalyzeCommand(engine), "kata-analyze W 50");
       assertEquals(1, engine.pendingRequestCount());
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"B,W", "W,B"})
+  void jsonRequestsUseTheCorrectedParentTurnAndKeepTheChildsMoveHistory(String first, String reply)
+      throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      String opening = "(;SZ[3];" + first + "[aa];";
+      var history = SGFParser.parseSgf(opening + reply + "[bb])", true);
+      boardWithHistory(history);
+      var parent = history.getStart().next().orElseThrow();
+      var engine = TrackingAnalysisEngine.create();
+      assertTrue(engine.sendRequest(parent));
+      assertEquals(List.of(List.of(first, "A3")), engine.singleRequest().getJSONArray("moves").toList());
+
+      history.sync(SGFParser.parseSgf(opening + first + "[cc])", true));
+      parent = history.getStart().next().orElseThrow();
+      assertEquals(first.equals("B"), parent.getData().blackToPlay);
+      engine = TrackingAnalysisEngine.create();
+      assertTrue(engine.sendRequest(parent));
+      for (var request : List.of(engine.singleRequest(),
+          AnalysisRequestBuilder.buildRequest("human", parent, 1, false, false, false))) {
+        assertEquals(List.of(List.of(first, "A3")), request.getJSONArray("initialStones").toList());
+        assertEquals(first, request.getString("initialPlayer"));
+        assertEquals(List.of(), request.getJSONArray("moves").toList());
+        assertEquals(List.of(0), request.getJSONArray("analyzeTurns").toList());
+      }
+      var child = AnalysisRequestBuilder.buildRequest("child", history.getEnd(), 1, false, false, false);
+      assertEquals(List.of(List.of(first, "A3"), List.of(first, "C1")),
+          child.getJSONArray("moves").toList());
+      assertEquals(List.of(2), child.getJSONArray("analyzeTurns").toList());
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void customWebSocketAnalyzesTheSelectedTurnAndRestoresHistoryForTheNextNode(boolean wholeLine)
+      throws Exception {
+    try (TestEnvironment env = TestEnvironment.open(); TransportHarness socket = TransportHarness.open()) {
+      var history = SGFParser.parseSgf("(;SZ[19];B[aa];W[bb];W[cc];B[dd])", true);
+      boardWithHistory(history);
+      var first = history.getStart().next().orElseThrow();
+      var selected = first.next().orElseThrow();
+      var child = selected.next().orElseThrow();
+      var engine = TrackingAnalysisEngine.create();
+      engine.useRemoteCompute = true;
+      setField(AnalysisEngine.class, engine, "engineCommand", RemoteComputeConfig.COMMAND_CUSTOM_WS);
+      // Current rules are the last primary readback, including extensions supplied by SSH engines.
+      Lizzie.leelaz.useJavaSSH = true;
+      Lizzie.config.analysisUseCurrentRules = true;
+      Lizzie.config.recordCurrentKataGoRules(
+          "= " + new JSONObject().put("upstream", "CurrentRulesB7"), true);
+      var nodes = wholeLine ? List.of(first, selected, child, history.getEnd()) : List.of(selected);
+      assertEquals(nodes.size(), engine.startWholeGameRequest(nodes, 16, false));
+      int written = 0;
+      for (int i = 0; i < nodes.size(); i++) {
+        written = exchangeAdapterCommands(engine, socket, written);
+        var query = socket.sentQuery(i);
+        assertEquals("CurrentRulesB7", query.getJSONObject("rules").getString("upstream"));
+        var node = nodes.get(i);
+        if (node == selected) {
+          assertEquals(Set.of(List.of("B", "A19"), List.of("W", "B18")),
+              Set.copyOf(query.getJSONArray("initialStones").toList()));
+          assertEquals("W", query.getString("initialPlayer"));
+          assertEquals(List.of(), query.getJSONArray("moves").toList());
+          assertEquals(List.of(0), query.getJSONArray("analyzeTurns").toList());
+        } else {
+          var historyMoves = List.of(List.of("B", "A19"), List.of("W", "B18"),
+              List.of("W", "C17"), List.of("B", "D16"));
+          assertTrue(query.getJSONArray("initialStones").isEmpty());
+          int turn = node.getData().moveNumber;
+          assertEquals(historyMoves.subList(0, turn), query.getJSONArray("moves").toList());
+          assertEquals(List.of(turn), query.getJSONArray("analyzeTurns").toList());
+        }
+        socket.emitAnalysis(i, false, 16);
+      }
+      exchangeAdapterCommands(engine, socket, written);
+      assertFalse(engine.hasRequestLifecycleInProgress());
+      for (var node : nodes) assertEquals(16, node.getData().getPlayouts());
+    }
+  }
+
+  @Test
+  void rejectedDedicatedSetupAbortsTheBatchDespiteLaterSuccessfulPlayAndInfo() throws Exception {
+    var previousConsole = Lizzie.gtpConsole;
+    try (TestEnvironment env = TestEnvironment.open()) {
+      Lizzie.gtpConsole = allocate(SilentGtpConsole.class);
+      var history = SGFParser.parseSgf("(;SZ[19]AB[dd];W[aa];B[bb])", true);
+      boardWithHistory(history);
+      var engine = TrackingAnalysisEngine.create();
+      engine.useRemoteCompute = true;
+      AtomicInteger failures = new AtomicInteger();
+      engine.setFailureCallback(restore -> failures.incrementAndGet());
+      var first = history.getStart().next().orElseThrow();
+      assertEquals(2, engine.startWholeGameRequest(List.of(first, history.getEnd()), 16, false));
+      assertEquals(1, countCommand(engine.sentCommands, "set_position B D16"));
+      assertEquals("play W A19", GtpCommandText.parse(lastCommand(engine.sentCommands)).payload());
+      for (String wire : List.copyOf(engine.sentCommands)) {
+        var command = GtpCommandText.parse(wire);
+        assertTrue(command.id() > 0, wire);
+        invokeAnalysisEngineParseLine(engine, command.verb().equals("set_position")
+            ? "?" + command.id() + " rejected setup" : "=" + command.id());
+      }
+      invokeAnalysisEngineParseLine(engine, remoteGtpInfoLine(16, 62.0, 1.5));
+      SwingUtilities.invokeAndWait(() -> {});
+      assertEquals(1, failures.get());
+      assertEquals(0, countCommandStartingWith(engine.sentCommands, "kata-analyze "));
+      assertEquals(0, first.getData().getPlayouts());
+      assertEquals(0, history.getEnd().getData().getPlayouts());
+      assertFalse(engine.hasRequestLifecycleInProgress());
+    } finally {
+      Lizzie.gtpConsole = previousConsole;
+    }
+  }
+
+  private static int exchangeAdapterCommands(TrackingAnalysisEngine engine, TransportHarness socket,
+      int written) throws Exception {
+    GtpConsolePane previousConsole = Lizzie.gtpConsole;
+    Lizzie.gtpConsole = allocate(SilentGtpConsole.class);
+    try {
+      var input = socket.transport().stdout();
+      var output = socket.transport().stdin();
+      while (written < engine.sentCommands.size() || input.available() > 0) {
+        while (written < engine.sentCommands.size()) {
+          output.write((engine.sentCommands.get(written++) + "\n").getBytes(StandardCharsets.UTF_8));
+          output.flush();
+        }
+        String replies = new String(input.readNBytes(input.available()), StandardCharsets.UTF_8);
+        for (var line : replies.lines().toList()) invokeAnalysisEngineParseLine(engine, line);
+      }
+      return written;
+    } finally {
+      Lizzie.gtpConsole = previousConsole;
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"japanese,prisoner", "chinese,handicap", "aga-button,button"})
+  void jsonRequestsCheckScoringBeforeRestartingAtTheSelectedTurn(String rules, String lost)
+      throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      String moves = lost.equals("button") ? ";B[aa];W[bb];B[];B[cc]" : ";B[ba];W[aa];B[ab];B[cc]";
+      var history = SGFParser.parseSgf("(;SZ[3]" + moves + ")", true);
+      boardWithHistory(history);
+      Lizzie.config.analysisUseCurrentRules = false;
+      Lizzie.config.analysisSpecificRules = KataGoRules.parse(rules).orElseThrow().toGtpArgument();
+      var parent = history.getEnd().previous().orElseThrow();
+      assertTrue(parent.getData().blackToPlay);
+      var engine = TrackingAnalysisEngine.create();
+      assertFalse(engine.sendRequest(parent));
+      assertTrue(engine.sentCommands.isEmpty());
+      engine.useRemoteCompute = true;
+      setField(AnalysisEngine.class, engine, "engineCommand", RemoteComputeConfig.COMMAND_CUSTOM_WS);
+      assertFalse(engine.sendRequest(parent));
+      assertTrue(engine.sentCommands.isEmpty());
+      assertEquals(-1, engine.startWholeGameRequest(List.of(parent), 16, false));
+      var error = assertThrows(IllegalArgumentException.class, () ->
+          AnalysisRequestBuilder.buildRequest("human", parent, 1, false, false, false));
+      assertTrue(error.getMessage().contains(lost), error::getMessage);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void observedEvenGameCannotTurnCapturedStonesIntoAnOpeningHandicap(boolean remote) throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      Lizzie.config.analysisUseCurrentRules = false;
+      String observed = "(;SZ[5]AP[KG-next]HA[0]RU[Chinese]PL[W]AB[ba][ab]"
+          + "KGRP[KG-next/1 3 %d 0 Bab Bba:1 Bab:3]%s)";
+      var history = SGFParser.parseSgf(observed.formatted(1, ""), true);
+      boardWithHistory(history);
+      var root = history.getStart();
+      assertEquals(3, root.getData().moveNumber);
+      assertEquals(1, root.getData().blackCaptures);
+      for (String name : List.of("chinese", "aga", "tromp-taylor")) {
+        Lizzie.config.analysisSpecificRules = KataGoRules.parse(name).orElseThrow().toGtpArgument();
+        var engine = TrackingAnalysisEngine.create();
+        engine.useRemoteCompute = remote;
+        if (name.equals("tromp-taylor")) {
+          assertTrue(engine.sendRequest(root));
+        } else {
+          assertFalse(engine.sendRequest(root), name);
+          assertTrue(engine.sentCommands.isEmpty());
+          var failure = assertThrows(IllegalArgumentException.class,
+              () -> AnalysisRequestBuilder.buildRequest("observed", root, 1, false, false, false));
+          assertTrue(failure.getMessage().contains("handicap"), failure::getMessage);
+        }
+      }
+      Lizzie.config.analysisSpecificRules = KataGoRules.parse("chinese").orElseThrow().toGtpArgument();
+      for (String observation : List.of(observed.formatted(1, ";PL[B]"), observed.formatted(0, ""))) {
+        var recorded = SGFParser.parseSgf(observation, true);
+        boardWithHistory(recorded);
+        var end = recorded.getEnd();
+        assertSame(end, end.findEngineSnapshotAnchor());
+        var engine = TrackingAnalysisEngine.create();
+        engine.useRemoteCompute = remote;
+        assertFalse(engine.sendRequest(end), observation);
+      }
+      for (String setup : List.of("(;SZ[5]PL[W]AB[ba][ab])",
+          "(;SZ[5]AP[KG-next]HA[2]PL[W]AB[ba][ab]KGRP[KG-next/1 2 0 0 Bab Bba:1 Bab:2])",
+          "(;SZ[5];B[ba];W[aa];B[ab];AB[cc])")) {
+        var original = SGFParser.parseSgf(setup, true);
+        boardWithHistory(original);
+        var engine = TrackingAnalysisEngine.create();
+        engine.useRemoteCompute = remote;
+        assertTrue(engine.sendRequest(original.getEnd()), setup);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+      // White was already on the board when KataGo reset before the last White action.
+      ";B[aa];B[bb];W[cc];W[dd], true",
+      ";B[aa];B[bb];W[cc];W[], true",
+      // Only Black remained before the repeated action, so the original earns a bonus.
+      ";B[aa];B[bb];W[];W[cc], false",
+      ";B[ba];W[aa];B[ab];B[cc];W[dd], false"
+  })
+  void editedTurnUsesTheBoardBeforeTheLastOutOfTurnActionForHandicap(String moves, boolean allowed)
+      throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      Lizzie.config.analysisUseCurrentRules = false;
+      Lizzie.config.analysisSpecificRules = KataGoRules.parse("chinese").orElseThrow().toGtpArgument();
+      var history = SGFParser.parseSgf("(;SZ[5]RU[Chinese]" + moves + ")", true);
+      boardWithHistory(history);
+      var end = history.getEnd();
+      end.getData().togglePlayerToMove();
+      assertSame(end, end.findEngineSnapshotAnchor());
+      for (boolean remote : List.of(false, true)) {
+        var engine = TrackingAnalysisEngine.create();
+        engine.useRemoteCompute = remote;
+        assertEquals(allowed, engine.sendRequest(end), moves);
+        if (allowed) {
+          assertTrue(AnalysisRequestBuilder.buildRequest("edited", end, 1, false, false, false)
+              .getJSONArray("moves").isEmpty());
+        } else {
+          assertTrue(engine.sentCommands.isEmpty());
+          assertThrows(IllegalArgumentException.class,
+              () -> AnalysisRequestBuilder.buildRequest("edited", end, 1, false, false, false));
+        }
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void flattenedPositionPreservesTheGamesHandicapBonus(boolean remote) throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      Lizzie.config.analysisUseCurrentRules = false;
+      for (String game : List.of(
+          "(;SZ[3];B[ba];W[aa];B[ab])",
+          "(;SZ[3]HA[2]AB[aa][cc]PL[W];W[bb])")) {
+        BoardHistoryList history = SGFParser.parseSgf(game, true);
+        boardWithHistory(history);
+        BoardHistoryNode end = history.getEnd();
+        end.getData().togglePlayerToMove();
+        for (String name : List.of("chinese", "aga", "tromp-taylor")) {
+          Lizzie.config.analysisSpecificRules = KataGoRules.parse(name).orElseThrow().toGtpArgument();
+          TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
+          engine.useRemoteCompute = remote;
+          if (name.equals("tromp-taylor")) {
+            assertTrue(engine.sendRequest(end));
+            assertTrue(AnalysisRequestBuilder.buildRequest("ok", end, 1, false, false, false)
+                .getJSONArray("moves").isEmpty());
+          } else {
+            assertFalse(engine.sendRequest(end), name + " " + game);
+            assertTrue(engine.sentCommands.isEmpty());
+            assertThrows(IllegalArgumentException.class,
+                () -> AnalysisRequestBuilder.buildRequest("blocked", end, 1, false, false, false));
+          }
+        }
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void buttonRuleAnalysisRequiresTheFirstRealPassInTheRequest(boolean remote) throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      Lizzie.config.analysisUseCurrentRules = false;
+      for (String passAndReply : List.of(";B[];W[cc]", ";B[bc];W[];B[cc]")) {
+        var history = SGFParser.parseSgf("(;SZ[3];B[aa];W[bb]" + passAndReply + ")", true);
+        boardWithHistory(history);
+        var end = history.getEnd();
+        Lizzie.config.analysisSpecificRules = KataGoRules.parse("aga-button").orElseThrow().toGtpArgument();
+        var request = AnalysisRequestBuilder.buildRequest("full", end, 1, false, false, false);
+        String passer = passAndReply.startsWith(";B[]") ? "B" : "W";
+        assertTrue(request.getJSONArray("moves").toList().contains(List.of(passer, "pass")));
+        end.getData().togglePlayerToMove();
+        TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
+        engine.useRemoteCompute = remote;
+        assertFalse(engine.sendRequest(end), "the flattened diagram cannot carry the claimed button");
+        assertTrue(engine.sentCommands.isEmpty());
+        var failure = assertThrows(IllegalArgumentException.class,
+            () -> AnalysisRequestBuilder.buildRequest("edited", end, 1, false, false, false));
+        assertTrue(failure.getMessage().contains("button"), failure::getMessage);
+        Lizzie.config.analysisSpecificRules = KataGoRules.parse("aga").orElseThrow().toGtpArgument();
+        var ordinary = TrackingAnalysisEngine.create();
+        ordinary.useRemoteCompute = remote;
+        assertTrue(ordinary.sendRequest(end));
+        assertFalse(ordinary.sentCommands.isEmpty());
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+      ";B[aa];W[];W[bb];B[cc]PL[B], true",
+      ";B[aa];W[bb];B[];W[dd];W[ee];B[cc]PL[B], true",
+      ";B[aa];W[bb];W[];B[cc]PL[B], false",
+      ";B[aa];W[bb];W[dd];B[];W[cc]PL[W], false"
+  })
+  void flattenedButtonPositionUsesPassesSinceTheLastOutOfTurnAction(String moves, boolean allowed)
+      throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      Lizzie.config.analysisUseCurrentRules = false;
+      Lizzie.config.analysisSpecificRules = KataGoRules.parse("aga-button").orElseThrow().toGtpArgument();
+      var history = SGFParser.parseSgf("(;SZ[5]RU[AGA-button]" + moves + ")", true);
+      boardWithHistory(history);
+      var end = history.getEnd();
+      assertSame(end, end.findEngineSnapshotAnchor());
+      for (boolean remote : List.of(false, true)) {
+        var engine = TrackingAnalysisEngine.create();
+        engine.useRemoteCompute = remote;
+        assertEquals(allowed, engine.sendRequest(end));
+      }
+      if (allowed) {
+        assertTrue(AnalysisRequestBuilder.buildRequest("reset", end, 1, false, false, false)
+            .getJSONArray("moves").isEmpty());
+      } else {
+        var failure = assertThrows(IllegalArgumentException.class, () ->
+            AnalysisRequestBuilder.buildRequest("claimed", end, 1, false, false, false));
+        assertTrue(failure.getMessage().contains("button"), failure::getMessage);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+      "';W[dd];W[ee]', true",
+      "';W[dd];DD[true];W[]', true",
+      "';B[dd];W[ee]', true",
+      "';W[dd];B[ee]', false"
+  })
+  void buttonRuleAtAnalysisTargetAccountsForTheReplayedTail(String tail, boolean allowed)
+      throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      Lizzie.config.analysisUseCurrentRules = false;
+      Lizzie.config.analysisSpecificRules = KataGoRules.parse("aga-button").orElseThrow().toGtpArgument();
+      var history = SGFParser.parseSgf(
+          "(;AP[KG-next]SZ[5]RU[aga-button];B[aa];W[bb];B[];W[cc]PL[W]" + tail + ")", true);
+      boardWithHistory(history);
+      var target = history.getEnd();
+      for (boolean remote : List.of(false, true)) {
+        var engine = TrackingAnalysisEngine.create();
+        engine.useRemoteCompute = remote;
+        assertEquals(allowed ? 1 : -1, engine.startWholeGameRequest(List.of(target), 100, false));
+        if (!allowed) {
+          assertTrue(engine.sentCommands.isEmpty());
+        } else if (remote) {
+          // The static anchor alone is insufficient: acknowledge setup and both plays first.
+          for (int i = 0; i < 6; i++) {
+            String command = engine.sentCommands.get(i);
+            assertFalse(command.contains("kata-analyze"), command);
+            invokeAnalysisEngineParseLine(engine, "=" + command.split(" ")[0]);
+          }
+          assertTrue(lastCommand(engine.sentCommands).contains("kata-analyze"));
+        }
+      }
+      if (allowed) {
+        var moves = AnalysisRequestBuilder.buildRequest("tail", target, 1, false, false, false)
+            .getJSONArray("moves").toList();
+        assertEquals(List.of(List.of(tail.startsWith(";B") ? "B" : "W", "D2"),
+            List.of("W", tail.endsWith("[]") ? "pass" : "E1")), moves);
+      } else {
+        assertThrows(IllegalArgumentException.class, () ->
+            AnalysisRequestBuilder.buildRequest("tail", target, 1, false, false, false));
+      }
+    }
+  }
+
+  @Test
+  void outOfTurnReplayRetainsTheMissingPrisonerRestriction() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      Lizzie.config.analysisUseCurrentRules = false;
+      Lizzie.config.analysisSpecificRules = KataGoRules.parse("japanese").orElseThrow().toGtpArgument();
+      var history = SGFParser.parseSgf(
+          "(;SZ[5]AP[KG-next]AB[aa]AW[bb]KGRP[KG-next/1 20 3 1 -];B[];W[cc]PL[W];W[dd];W[ee])", true);
+      boardWithHistory(history);
+      var target = history.getEnd();
+      var failure = assertThrows(IllegalArgumentException.class, () ->
+          AnalysisRequestBuilder.buildRequest("prisoners", target, 1, false, false, false));
+      assertTrue(failure.getMessage().contains("prisoner"), failure::getMessage);
+      for (boolean remote : List.of(false, true)) {
+        var engine = TrackingAnalysisEngine.create();
+        engine.useRemoteCompute = remote;
+        assertFalse(engine.sendRequest(target));
+        assertTrue(engine.sentCommands.isEmpty());
+      }
+    }
+  }
+
+  @Test
+  void buttonRuleAllowsDiagramsBeforeTheFirstRealPass() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      Lizzie.config.analysisUseCurrentRules = false;
+      Lizzie.config.analysisSpecificRules = KataGoRules.parse("aga-button").orElseThrow().toGtpArgument();
+      for (String prefix : List.of("", ";DD[true]", ";B[];AW[ca]")) {
+        // An authored setup starts an independent position, including its button.
+        var history = SGFParser.parseSgf("(;AP[KG-next]SZ[3];B[aa];W[bb]" + prefix + ";B[cc]PL[B])", true);
+        boardWithHistory(history);
+        var end = history.getEnd();
+        assertSame(end, end.findEngineSnapshotAnchor());
+        assertTrue(AnalysisRequestBuilder.buildRequest("button", end, 1, false, false, false)
+            .getJSONArray("moves").isEmpty(), prefix);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void restartingTheOpeningCannotAwardHandicapForLaterBlackMoves(boolean remote) throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      Lizzie.config.analysisUseCurrentRules = false;
+      Lizzie.config.analysisSpecificRules = KataGoRules.parse("chinese").orElseThrow().toGtpArgument();
+      for (String game : List.of(
+          "(;AP[KG-next]SZ[3]AW[aa][ab][ac][ba][bc][ca][cb][cc];B[bb]PL[B];B[aa])",
+          "(;AP[KG-next]SZ[3]HA[2];B[ba];W[aa];B[ab]PL[B];B[aa])")) {
+        BoardHistoryList history = SGFParser.parseSgf(game, true);
+        boardWithHistory(history);
+        var end = history.getEnd();
+        assertSame(end.previous().orElseThrow(), end.findEngineSnapshotAnchor());
+        TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
+        engine.useRemoteCompute = remote;
+        assertFalse(engine.sendRequest(history.getEnd()), game);
+        assertTrue(engine.sentCommands.isEmpty());
+      }
+      // Replaying from the real opening retains both the setup and the first White move.
+      BoardHistoryList handicap = SGFParser.parseSgf("(;SZ[3]HA[2]AB[aa][cc]PL[W];W[bb])", true);
+      boardWithHistory(handicap);
+      TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
+      engine.useRemoteCompute = remote;
+      assertTrue(engine.sendRequest(handicap.getEnd()));
+      assertEquals(List.of(List.of("W", "B2")), AnalysisRequestBuilder.buildRequest(
+          "handicap", handicap.getEnd(), 1, false, false, false).getJSONArray("moves").toList());
+
+      BoardHistoryList mixed = SGFParser.parseSgf("(;SZ[3];B[aa];W[bb])", true);
+      boardWithHistory(mixed);
+      mixed.getEnd().getData().togglePlayerToMove();
+      engine = TrackingAnalysisEngine.create();
+      engine.useRemoteCompute = remote;
+      assertTrue(engine.sendRequest(mixed.getEnd()), "an ordinary mixed diagram keeps zero bonus");
+      assertTrue(AnalysisRequestBuilder.buildRequest("mixed", mixed.getEnd(), 1, false, false, false)
+          .getJSONArray("moves").isEmpty());
+
+      boardWithHistory(handicap);
+      handicap.getEnd().getData().togglePlayerToMove();
+      Lizzie.config.analysisSpecificRules = "{\"scoring\":\"AREA\"}";
+      assertTrue(AnalysisRequestBuilder.buildRequest("defaults", handicap.getEnd(), 1, false, false, false)
+          .getJSONArray("moves").isEmpty(), "omitted request fields use KataGo's zero handicap bonus");
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void territoryAnalysisRejectsOnlyUnreplayedPrisonerBalance(boolean remote) throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      Lizzie.config.analysisUseCurrentRules = false;
+      Lizzie.config.analysisSpecificRules = KataGoRules.parse("japanese").orElseThrow().toGtpArgument();
+      for (int whiteCaptures : List.of(0, 4)) {
+        String sgf = "(;SZ[3]AP[KG-next]RU[Japanese]KM[6.5]AB[ba]AW[aa]"
+            + "KGRP[KG-next/1 20 4 " + whiteCaptures + " -];B[ab];AW[cc])";
+        BoardHistoryList history = SGFParser.parseSgf(sgf, true);
+        boardWithHistory(history);
+        BoardHistoryNode capture = history.getStart().next().orElseThrow();
+        assertEquals(5, capture.getData().blackCaptures);
+        TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
+        engine.useRemoteCompute = remote;
+        if (whiteCaptures == 4) {
+          assertTrue(engine.sendRequest(capture));
+          var request = AnalysisRequestBuilder.buildRequest("test", capture, 1, false, false, false);
+          assertEquals(List.of(List.of("B", "A2")), request.getJSONArray("moves").toList());
+          assertEquals(6.5, request.getDouble("komi"));
+        } else {
+          assertFalse(engine.sendRequest(capture), "the four prisoners at the root are missing");
+          assertThrows(IllegalArgumentException.class,
+              () -> AnalysisRequestBuilder.buildRequest("test", capture, 1, false, false, false));
+          assertTrue(engine.sentCommands.isEmpty());
+        }
+        // A fresh setup after the capture discards even the previously replayable capture.
+        engine = TrackingAnalysisEngine.create();
+        engine.useRemoteCompute = remote;
+        assertFalse(engine.sendRequest(history.getEnd()));
+        assertTrue(engine.sentCommands.isEmpty());
+
+        Lizzie.config.analysisSpecificRules = KataGoRules.parse("chinese").orElseThrow().toGtpArgument();
+        engine = TrackingAnalysisEngine.create();
+        engine.useRemoteCompute = remote;
+        assertTrue(engine.sendRequest(history.getEnd()));
+        var area = AnalysisRequestBuilder.buildRequest("area", history.getEnd(), 1, false, false, false);
+        assertEquals(6.5, area.getDouble("komi"));
+        assertTrue(area.getJSONArray("moves").isEmpty());
+        if (remote) {
+          for (int i = 0; i < 4; i++) {
+            String setup = engine.sentCommands.get(i);
+            assertFalse(setup.contains("kata-analyze"));
+            if (setup.contains("kata-set-rules")) assertTrue(setup.contains("AREA"));
+            invokeAnalysisEngineParseLine(engine, "=" + setup.split(" ")[0]);
+          }
+          assertTrue(lastCommand(engine.sentCommands).contains("kata-analyze"));
+        } else {
+          assertEquals(area.getJSONArray("initialStones").toList(),
+              engine.singleRequest().getJSONArray("initialStones").toList());
+        }
+        Lizzie.config.analysisSpecificRules = KataGoRules.parse("japanese").orElseThrow().toGtpArgument();
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void analysisRejectsDescendantsOfAnUnreplayableCapture(boolean remote) throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      BoardHistoryList history = SGFParser.parseSgf(
+          "(;SZ[3]AP[KG-next]KGCM[1]AB[ba]AW[aa][bb];B[ab]KGNC[1];W[ca])", true);
+      boardWithHistory(history);
+      TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
+      setField(AnalysisEngine.class, engine, "useRemoteCompute", remote);
+      BoardHistoryNode end = history.getEnd();
+      assertEquals(Stone.EMPTY, end.getData().stones[Board.getIndex(1, 0)]);
+      assertFalse(engine.sendRequest(end));
+      assertTrue(engine.sentCommands.isEmpty());
+      assertEquals(0, engine.pendingRequestCount());
+      assertThrows(IllegalArgumentException.class,
+          () -> AnalysisRequestBuilder.buildRequest("test", end, 1, false, false, false));
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+      "range, false", "missing, false", "wholeGame, false", "branches, false",
+      "range, true", "missing, true", "wholeGame, true", "branches, true"
+  })
+  void analysisResponseAfterOnlinePrisonerCorrectionIsDiscarded(String batch, boolean remote)
+      throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      Lizzie.config.analysisUseCurrentRules = false;
+      Lizzie.config.analysisSpecificRules = KataGoRules.parse("japanese").orElseThrow().toGtpArgument();
+      String sgf = "(;SZ[3]AP[KG-next]RU[Japanese]KM[6.5]AB[ba]AW[aa]"
+          + "KGRP[KG-next/1 20 4 %d -];B[ab])";
+      BoardHistoryList history = SGFParser.parseSgf(sgf.formatted(4), true);
+      BoardHistoryNode move = history.getEnd();
+      BoardData original = move.getData();
+      history.setHead(move);
+      boardWithHistory(history);
+      TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
+      engine.useRemoteCompute = remote;
+      AtomicInteger failures = new AtomicInteger();
+      AtomicInteger completions = new AtomicInteger();
+      engine.setFailureCallback(restore -> failures.incrementAndGet());
+      engine.setCompletionCallback(restore -> completions.incrementAndGet());
+      int visits = AnalysisEngine.targetAnalysisVisits();
+      switch (batch) {
+        case "range" -> engine.startRequest(1, -1, false);
+        case "missing" -> assertEquals(1, engine.startRequestMissingMainline(false));
+        case "wholeGame" -> assertEquals(1, engine.startWholeGameRequest(List.of(move), visits, false));
+        case "branches" -> engine.startRequestAllBranches(false);
+        default -> throw new AssertionError(batch);
+      }
+      assertEquals(1, engine.pendingRequestCount());
+      Lizzie.board.syncOnlineHistory(SGFParser.parseSgf(sgf.formatted(0), true), current -> null);
+      assertSame(move, history.getEnd());
+      assertNotSame(original, move.getData());
+      assertEquals(0, move.getData().whiteCaptures);
+
+      if (remote) completeRemoteGtpSearch(engine, visits, 62.0, 1.5);
+      else engine.parseResult(analysisResult(engine.singleRequest().getInt("id"), visits, 62.0));
+      javax.swing.SwingUtilities.invokeAndWait(() -> {});
+
+      assertEquals(0, move.getData().getPlayouts());
+      assertEquals(0, original.getPlayouts());
+      assertEquals(0, history.getStart().nodeInfoMain.playouts);
+      assertEquals(1, failures.get());
+      assertEquals(0, completions.get());
+      assertFalse(engine.hasRequestLifecycleInProgress());
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"0, false", "4, false", "4, true"})
+  void retractingPendingMoveWhileReplyArrivesLeavesMoveListClean(int prisoners, boolean remote)
+      throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      String root = "(;SZ[3]AP[KG-next]AB[ba]AW[aa]KGRP[KG-next/1 20 4 %d -]";
+      BoardHistoryList history = SGFParser.parseSgf(root.formatted(4) + ";B[ab])", true);
+      BoardHistoryList correction = SGFParser.parseSgf(root.formatted(prisoners) + ")", true);
+      BoardHistoryNode move = history.getEnd();
+      Board board = boardWithHistory(history);
+      TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
+      engine.useRemoteCompute = remote;
+      AtomicInteger failures = new AtomicInteger();
+      engine.setFailureCallback(restore -> failures.incrementAndGet());
+      engine.startRequest(1, -1, false);
+      FutureTask<Void> reply = new FutureTask<>(() -> {
+        if (remote) completeRemoteGtpSearch(engine, 200, 62.0, 1.5);
+        else engine.parseResult(analysisResult(engine.singleRequest().getInt("id"), 200, 62.0));
+        return null;
+      });
+      Thread reader = new Thread(reply);
+      synchronized (board) {
+        reader.start();
+        waitUntil(() -> reply.isDone() || reader.getState() == Thread.State.BLOCKED);
+        board.syncOnlineHistory(correction, current -> null);
+      }
+      reply.get(2, TimeUnit.SECONDS);
+      javax.swing.SwingUtilities.invokeAndWait(() -> {});
+      assertSame(history.getStart(), history.getEnd());
+      assertEquals(0, move.getData().getPlayouts());
+      assertEquals(0, history.getStart().nodeInfo.playouts);
+      assertEquals(1, failures.get());
+      assertFalse(engine.hasRequestLifecycleInProgress());
+    }
+  }
+
+  @Test
+  void correctedCompletedBranchDoesNotCountTowardBatchSuccess() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      String sgf = "(;SZ[3](;B[%s])(;B[bb]))";
+      BoardHistoryList history = SGFParser.parseSgf(sgf.formatted("aa"), true);
+      history.setHead(history.getEnd());
+      Board board = boardWithHistory(history);
+      TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
+      AtomicInteger failures = new AtomicInteger();
+      engine.setFailureCallback(restore -> failures.incrementAndGet());
+      engine.startRequestAllBranches(false);
+      assertEquals(2, engine.pendingRequestCount());
+      engine.parseResult(analysisResult(engine.requestAt(0).getInt("id"), 200, 62.0));
+      BoardHistoryNode first = history.getStart().getVariation(0).orElseThrow();
+      assertEquals(200, first.getData().getPlayouts());
+      board.syncOnlineHistory(SGFParser.parseSgf(sgf.formatted("cc"), true), current -> null);
+      engine.parseResult(analysisResult(engine.requestAt(1).getInt("id"), 200, 67.0));
+      javax.swing.SwingUtilities.invokeAndWait(() -> {});
+      assertEquals(0, first.getData().getPlayouts());
+      assertEquals(200, history.getStart().getVariation(1).orElseThrow().getData().getPlayouts());
+      assertEquals(1, failures.get());
+      assertFalse(engine.hasRequestLifecycleInProgress());
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+      "range, false", "missing, false", "wholeGame, false", "branches, false",
+      "range, true", "missing, true", "wholeGame, true", "branches, true"
+  })
+  void batchWithALaterUnplayablePositionFailsBeforeStartingASearch(String batch, boolean remote)
+      throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      BoardHistoryList history =
+          SGFParser.parseSgf(
+              "(;SZ[3]AP[KG-next]KGCM[1]AB[ba]AW[aa][bb];W[cc];B[ab]KGNC[1])", true);
+      BoardHistoryNode firstMove = history.getStart().next().get();
+      history.setHead(firstMove);
+      boardWithHistory(history);
+      TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
+      engine.useRemoteCompute = remote;
+      AtomicInteger failures = new AtomicInteger();
+      AtomicInteger completions = new AtomicInteger();
+      engine.setFailureCallback(restore -> failures.incrementAndGet());
+      engine.setCompletionCallback(restore -> completions.incrementAndGet());
+      switch (batch) {
+        case "range" -> engine.startRequest(1, -1, false);
+        case "missing" -> assertEquals(-1, engine.startRequestMissingMainline(false));
+        case "wholeGame" -> assertEquals(
+            -1, engine.startWholeGameRequest(List.of(firstMove, history.getEnd()), 1, false));
+        case "branches" -> engine.startRequestAllBranches(false);
+        default -> throw new AssertionError(batch);
+      }
+      javax.swing.SwingUtilities.invokeAndWait(() -> {});
+
+      assertTrue(engine.sentCommands.isEmpty(), engine.sentCommands::toString);
+      assertEquals(0, engine.pendingRequestCount());
+      assertFalse(engine.hasRequestLifecycleInProgress());
+      assertEquals(1, failures.get());
+      assertEquals(0, completions.get());
+
+      history.getEnd().getData().setPlayouts(AnalysisEngine.targetAnalysisVisits());
+      engine.startRequestAllBranches(false);
+      assertEquals(1, engine.pendingRequestCount());
+      int visits = AnalysisEngine.targetAnalysisVisits();
+      if (remote) {
+        assertNumberedAnalyzeCommand(
+            acknowledgedAnalyzeCommand(engine), "kata-analyze B 1 maxmoves 1 rootInfo true");
+        completeRemoteGtpSearch(engine, visits, 60.0, 1.0);
+      } else {
+        JSONObject request = engine.singleRequest();
+        assertEquals(List.of(List.of("W", "C1")), request.getJSONArray("moves").toList());
+        engine.parseResult(analysisResult(request.getInt("id"), visits, 60.0));
+      }
+      assertFalse(engine.hasRequestLifecycleInProgress());
     }
   }
 
@@ -3557,10 +4373,10 @@ class AnalysisEngineRequestTest {
 
       engine.sendRequest(history.getCurrentHistoryNode());
 
-      assertTrue(engine.sentCommands.contains("set_position B A3 W C3"));
-      assertTrue(engine.sentCommands.contains("play W pass"));
-      assertFalse(engine.sentCommands.contains("play B A3"));
-      assertFalse(engine.sentCommands.contains("play W C3"));
+      assertEquals(1, countCommand(engine.sentCommands, "set_position B A3 W C3"));
+      assertEquals(1, countCommand(engine.sentCommands, "play W pass"));
+      assertEquals(0, countCommand(engine.sentCommands, "play B A3"));
+      assertEquals(0, countCommand(engine.sentCommands, "play W C3"));
     }
   }
 
@@ -3573,7 +4389,7 @@ class AnalysisEngineRequestTest {
       engine.setKeepAliveAfterCurrentRequest(true);
       engine.sendRequest(node);
       int analyzeCommandId =
-          assertNumberedAnalyzeCommand(lastCommand(engine.sentCommands), "kata-analyze W 50");
+          assertNumberedAnalyzeCommand(acknowledgedAnalyzeCommand(engine), "kata-analyze W 50");
       invokeAnalysisEngineParseLine(engine, "=" + analyzeCommandId);
 
       invokeAnalysisEngineParseLine(engine, remoteGtpInfoLine(33, 62.0, 1.5));
@@ -3635,9 +4451,9 @@ class AnalysisEngineRequestTest {
       engine.startRequest(-1, -1, false);
 
       assertEquals(1, countCommand(engine.sentCommands, "set_position"));
-      assertTrue(engine.sentCommands.contains("play B A3"));
+      assertEquals(1, countCommand(engine.sentCommands, "play B A3"));
       assertNumberedAnalyzeCommand(
-          lastCommand(engine.sentCommands), "kata-analyze W 1 maxmoves 1 rootInfo true");
+          acknowledgedAnalyzeCommand(engine), "kata-analyze W 1 maxmoves 1 rootInfo true");
 
       completeRemoteGtpSearch(engine, 16, 62.0, 1.5);
 
@@ -3646,15 +4462,15 @@ class AnalysisEngineRequestTest {
           countCommand(engine.sentCommands, "set_position"),
           "remote mainline analysis should keep the board and avoid O(n^2) replay.");
       assertNumberedAnalyzeCommand(
-          lastCommand(engine.sentCommands), "kata-analyze B 1 maxmoves 1 rootInfo true");
-      assertTrue(engine.sentCommands.contains("play W B3"));
+          acknowledgedAnalyzeCommand(engine), "kata-analyze B 1 maxmoves 1 rootInfo true");
+      assertEquals(1, countCommand(engine.sentCommands, "play W B3"));
 
       completeRemoteGtpSearch(engine, 16, 58.0, 0.7);
 
       assertEquals(1, countCommand(engine.sentCommands, "set_position"));
       assertNumberedAnalyzeCommand(
-          lastCommand(engine.sentCommands), "kata-analyze W 1 maxmoves 1 rootInfo true");
-      assertTrue(engine.sentCommands.contains("play B C3"));
+          acknowledgedAnalyzeCommand(engine), "kata-analyze W 1 maxmoves 1 rootInfo true");
+      assertEquals(1, countCommand(engine.sentCommands, "play B C3"));
 
       completeRemoteGtpSearch(engine, 16, 54.0, 0.3);
 
@@ -3704,17 +4520,17 @@ class AnalysisEngineRequestTest {
 
       assertEquals(2, requested);
       assertEquals(1, countCommand(engine.sentCommands, "set_position"));
-      assertTrue(engine.sentCommands.contains("play B A3"));
-      assertTrue(engine.sentCommands.contains("play W B3"));
+      assertEquals(1, countCommand(engine.sentCommands, "play B A3"));
+      assertEquals(1, countCommand(engine.sentCommands, "play W B3"));
 
       assertNumberedAnalyzeCommand(
-          lastCommand(engine.sentCommands), "kata-analyze B 1 maxmoves 1 rootInfo true");
+          acknowledgedAnalyzeCommand(engine), "kata-analyze B 1 maxmoves 1 rootInfo true");
       completeRemoteGtpSearch(engine, 16, 58.0, 0.7);
 
       assertEquals(1, countCommand(engine.sentCommands, "set_position"));
       assertNumberedAnalyzeCommand(
-          lastCommand(engine.sentCommands), "kata-analyze W 1 maxmoves 1 rootInfo true");
-      assertTrue(engine.sentCommands.contains("play B C3"));
+          acknowledgedAnalyzeCommand(engine), "kata-analyze W 1 maxmoves 1 rootInfo true");
+      assertEquals(1, countCommand(engine.sentCommands, "play B C3"));
 
       completeRemoteGtpSearch(engine, 16, 54.0, 0.3);
 
@@ -3735,7 +4551,7 @@ class AnalysisEngineRequestTest {
 
       engine.startRequest(-1, -1, false);
 
-      String analyzeCommand = lastCommand(engine.sentCommands);
+      String analyzeCommand = acknowledgedAnalyzeCommand(engine);
       int analyzeCommandId =
           assertNumberedAnalyzeCommand(analyzeCommand, "kata-analyze W 1 maxmoves 1 rootInfo true");
       invokeAnalysisEngineParseLine(engine, "=" + analyzeCommandId);
@@ -3771,7 +4587,7 @@ class AnalysisEngineRequestTest {
 
       int analyzeCommandId =
           assertNumberedAnalyzeCommand(
-              lastCommand(engine.sentCommands), "kata-analyze W 1 maxmoves 1 rootInfo true");
+              acknowledgedAnalyzeCommand(engine), "kata-analyze W 1 maxmoves 1 rootInfo true");
       invokeAnalysisEngineParseLine(engine, "=" + analyzeCommandId);
       invokeAnalysisEngineParseLine(engine, remoteGtpInfoLine(16, 62.0, 1.5));
       int stopCommandId = assertNumberedStopCommand(lastCommand(engine.sentCommands));
@@ -3806,7 +4622,7 @@ class AnalysisEngineRequestTest {
 
       int firstAnalyzeCommandId =
           assertNumberedAnalyzeCommand(
-              lastCommand(engine.sentCommands), "kata-analyze W 1 maxmoves 1 rootInfo true");
+              acknowledgedAnalyzeCommand(engine), "kata-analyze W 1 maxmoves 1 rootInfo true");
       invokeAnalysisEngineParseLine(engine, "=" + firstAnalyzeCommandId);
       invokeAnalysisEngineParseLine(engine, remoteGtpInfoLine(16, 62.0, 1.5));
       int firstStopCommandId = assertNumberedStopCommand(lastCommand(engine.sentCommands));
@@ -3843,7 +4659,7 @@ class AnalysisEngineRequestTest {
 
       engine.startRequest(-1, -1, false);
       int analyzeCommandId =
-          assertNumberedAnalyzeCommand(lastCommand(engine.sentCommands), "kata-analyze W 1");
+          assertNumberedAnalyzeCommand(acknowledgedAnalyzeCommand(engine), "kata-analyze W 1");
       invokeAnalysisEngineParseLine(engine, "=" + analyzeCommandId);
       invokeAnalysisEngineParseLine(engine, remoteGtpInfoLine(64, 62.0, 1.5));
       int stopCommandId = assertNumberedStopCommand(lastCommand(engine.sentCommands));
@@ -3871,7 +4687,7 @@ class AnalysisEngineRequestTest {
       engine.startRequest(-1, -1, false);
 
       int analyzeCommandId =
-          assertNumberedAnalyzeCommand(lastCommand(engine.sentCommands), "kata-analyze W 1");
+          assertNumberedAnalyzeCommand(acknowledgedAnalyzeCommand(engine), "kata-analyze W 1");
       invokeAnalysisEngineParseLine(engine, "=" + analyzeCommandId);
       invokeAnalysisEngineParseLine(engine, remoteGtpInfoLine(64, 62.0, 1.5));
       int stopCommandId = assertNumberedStopCommand(lastCommand(engine.sentCommands));
@@ -3901,7 +4717,7 @@ class AnalysisEngineRequestTest {
       engine.startRequest(-1, -1, false);
 
       assertNumberedAnalyzeCommand(
-          lastCommand(engine.sentCommands), "kata-analyze W 1 maxmoves 1 rootInfo true");
+          acknowledgedAnalyzeCommand(engine), "kata-analyze W 1 maxmoves 1 rootInfo true");
       assertEquals(1, countCommandStartingWith(engine.sentCommands, "play "));
 
       completeRemoteGtpSearch(engine, 16, 62.0, 1.5);
@@ -3910,7 +4726,7 @@ class AnalysisEngineRequestTest {
           8,
           countCommandStartingWith(engine.sentCommands, "play "),
           "long remote quick curves should jump to sparse overview points first so users see a graph quickly.");
-      assertTrue(lastCommand(engine.sentCommands).endsWith("maxmoves 1 rootInfo true"));
+      assertTrue(acknowledgedAnalyzeCommand(engine).endsWith("maxmoves 1 rootInfo true"));
       waitForMovelistRefreshThreads();
     }
   }
@@ -5102,7 +5918,7 @@ class AnalysisEngineRequestTest {
       double scoreLead)
       throws Exception {
     int analyzeCommandId =
-        numberedCommandIdStartingWith(lastCommand(engine.sentCommands), "kata-analyze ");
+        numberedCommandIdStartingWith(acknowledgedAnalyzeCommand(engine), "kata-analyze ");
     invokeAnalysisEngineParseLine(engine, "=" + analyzeCommandId);
     invokeAnalysisEngineParseLine(
         engine, remoteGtpInfoLine(moveVisits, rootVisits, winrate, scoreLead));
@@ -5133,6 +5949,22 @@ class AnalysisEngineRequestTest {
     assertTrue(stopId > 0);
     assertTrue(dispatchExclusiveLine(foreground, ""));
     assertTrue(dispatchExclusiveLine(foreground, "=" + stopId));
+  }
+
+  private static String acknowledgedAnalyzeCommand(TrackingAnalysisEngine engine) throws Exception {
+    List<String> commands = engine.sentCommands;
+    int start = commands.size();
+    while (start > 0) {
+      String verb = GtpCommandText.parse(commands.get(start - 1)).verb();
+      if (verb.equals("kata-analyze") || verb.equals("stop")) break;
+      start--;
+    }
+    for (String setup : List.copyOf(commands.subList(start, commands.size()))) {
+      int id = GtpCommandText.parse(setup).id();
+      assertTrue(id > 0, setup);
+      invokeAnalysisEngineParseLine(engine, "=" + id);
+    }
+    return lastCommand(commands);
   }
 
   private static int assertNumberedStopCommand(String command) {
@@ -5196,7 +6028,7 @@ class AnalysisEngineRequestTest {
   private static int countCommand(List<String> commands, String expected) {
     int count = 0;
     for (String command : commands) {
-      if (expected.equals(command)) {
+      if (expected.equals(GtpCommandText.parse(command).payload())) {
         count++;
       }
     }
@@ -5210,7 +6042,7 @@ class AnalysisEngineRequestTest {
   private static int countCommandStartingWith(List<String> commands, String prefix) {
     int count = 0;
     for (String command : commands) {
-      if (command.startsWith(prefix)) {
+      if (GtpCommandText.parse(command).payload().startsWith(prefix)) {
         count++;
       }
     }
@@ -5323,7 +6155,7 @@ class AnalysisEngineRequestTest {
   }
 
   private static final class TestEnvironment implements AutoCloseable {
-    private final LizzieFrame ownedFrame;
+    private final TrackingLizzieFrame ownedFrame;
     private final int previousBoardWidth;
     private final int previousBoardHeight;
     private final Config previousConfig;
@@ -5339,7 +6171,7 @@ class AnalysisEngineRequestTest {
         Board previousBoard,
         LizzieFrame previousFrame,
         Leelaz previousLeelaz,
-        LizzieFrame ownedFrame) {
+        TrackingLizzieFrame ownedFrame) {
       this.ownedFrame = ownedFrame;
       this.previousBoardWidth = previousBoardWidth;
       this.previousBoardHeight = previousBoardHeight;
@@ -5369,7 +6201,6 @@ class AnalysisEngineRequestTest {
       config.useMovesOwnership = false;
       config.analysisUseCurrentRules = false;
       config.analysisSpecificRules = "";
-      config.currentKataGoRules = "";
       config.autoLoadKataRules = false;
       config.kataRules = "";
       config.analysisEnginePreLoad = false;
@@ -5377,6 +6208,7 @@ class AnalysisEngineRequestTest {
       Lizzie.config = config;
 
       TrackingLizzieFrame frame = allocate(TrackingLizzieFrame.class);
+      frame.trackingWorkers = new ArrayList<>();
       frame.isBatchAnalysisMode = false;
       frame.priorityMoveCoords = new ArrayList<>();
       frame.clickOrder = -1;
@@ -5406,6 +6238,9 @@ class AnalysisEngineRequestTest {
       Throwable failure = null;
       boolean interrupted = Thread.interrupted();
       try {
+        for (TrackingAnalysisEngine worker : ownedFrame.trackingWorkers) {
+          if (worker.useRemoteCompute && !worker.usesSharedForegroundEngine()) worker.shutdown();
+        }
         closeExclusiveSessionForTest(Lizzie.leelaz);
       } catch (Exception | Error error) {
         if (error instanceof InterruptedException) interrupted = true;
@@ -5457,6 +6292,7 @@ class AnalysisEngineRequestTest {
   }
 
   private static final class TrackingLizzieFrame extends LizzieFrame {
+    private List<TrackingAnalysisEngine> trackingWorkers;
     private int foregroundReservationConflictCount;
     private int contributionStarts;
     private int contributeBenchmarkConflictCount;
@@ -5543,6 +6379,7 @@ class AnalysisEngineRequestTest {
   private static final class SilentGtpConsole extends GtpConsolePane {
     private volatile CountDownLatch errorEntered;
     private volatile CountDownLatch releaseError;
+    private volatile List<String> collected;
 
     private SilentGtpConsole() {
       super(null);
@@ -5556,6 +6393,7 @@ class AnalysisEngineRequestTest {
 
     @Override
     public void addErrorLine(String line) {
+      if (collected != null) collected.add(line);
       if (errorEntered == null) return;
       errorEntered.countDown();
       boolean interrupted = false;
@@ -5678,10 +6516,14 @@ class AnalysisEngineRequestTest {
 
     private static TrackingAnalysisEngine create() throws Exception {
       TrackingAnalysisEngine engine = allocate(TrackingAnalysisEngine.class);
+      if (Lizzie.frame instanceof TrackingLizzieFrame frame) frame.trackingWorkers.add(engine);
       engine.sentCommands = new CopyOnWriteArrayList<>();
       setField(
           AnalysisEngine.class, engine, "analyzeMap", new java.util.HashMap<Integer, Object>());
       setIntField(AnalysisEngine.class, engine, "globalID", 1);
+      setIntField(AnalysisEngine.class, engine, "requestBoardWidth", -1);
+      setIntField(AnalysisEngine.class, engine, "requestBoardHeight", -1);
+      setField(AnalysisEngine.class, engine, "requestKomi", Double.NaN);
       setField(AnalysisEngine.class, engine, "waitFrame", null);
       setField(AnalysisEngine.class, engine, "silentProgress", false);
       setField(AnalysisEngine.class, engine, "shouldRePonder", false);
@@ -5736,11 +6578,8 @@ class AnalysisEngineRequestTest {
       return new JSONObject(sentCommands.get(index));
     }
 
-    @SuppressWarnings("unchecked")
-    private void trackPending(int id, BoardHistoryNode node) throws Exception {
-      Field field = AnalysisEngine.class.getDeclaredField("analyzeMap");
-      field.setAccessible(true);
-      ((java.util.Map<Integer, BoardHistoryNode>) field.get(this)).put(id, node);
+    private void trackPending(BoardHistoryNode node) throws Exception {
+      assertTrue(sendRequest(node));
       setField(AnalysisEngine.class, this, "requestDispatchComplete", true);
     }
 

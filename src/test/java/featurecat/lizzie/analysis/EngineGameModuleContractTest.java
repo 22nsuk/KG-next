@@ -48,6 +48,7 @@ import featurecat.lizzie.gui.GtpConsolePane;
 import featurecat.lizzie.gui.JFontMenu;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.Menu;
+import featurecat.lizzie.gui.SgfSaveTestSupport;
 import featurecat.lizzie.gui.WinrateGraph;
 import featurecat.lizzie.gui.SgfWinLossList;
 import featurecat.lizzie.rules.Board;
@@ -659,6 +660,27 @@ class EngineGameModuleContractTest {
     assertEquals(1, manager.successorStarts, "a settled retry must not start another game");
     assertFalse(Lizzie.engineGame.complete(new GameOutcome.DoublePass(), owner, 0));
     assertTotals(completed);
+  }
+
+  @Test
+  void completedGameAutosaveKeepsEngineNamesOutOfDiagnostics() throws Exception {
+    playWithRealSave(false, 1, false);
+    String first = "MatchModel2L";
+    String second = "MatchModel3P";
+    black.currentEnginename = first;
+    white.currentEnginename = second;
+    var runtime = SgfSaveTestSupport.startLogging(directory);
+    try {
+      completeForSave(new GameOutcome.Resign(EngineGameSide.BLACK));
+      List<Path> files = savedFiles(".sgf");
+      assertEquals(1, files.size());
+      String filename = files.get(0).getFileName().toString();
+      assertTrue(filename.contains(first) && filename.contains(second), filename);
+      assertCompletedSgf(files.get(0));
+      SgfSaveTestSupport.assertPrivateSaveDiagnostics(runtime, first, second);
+    } finally {
+      runtime.shutdown();
+    }
   }
 
   @Test
@@ -1416,6 +1438,7 @@ class EngineGameModuleContractTest {
   @Test
   void optionalPngWriteFailureDoesNotFailRequiredFiles() throws Exception {
     playWithRealSave(true, 2, true);
+    black.currentEnginename = "GraphModel4J";
     manager.saveWriter = (path, text, sgf) -> {
       CompletedEngineGameFiles.ATOMIC_WRITER.write(path, text, sgf);
       if (sgf) {
@@ -1424,11 +1447,20 @@ class EngineGameModuleContractTest {
         Files.writeString(image.resolve("keep"), "not an image destination");
       }
     };
-    completeForSave(new GameOutcome.Resign(EngineGameSide.BLACK));
-    assertEquals(1, savedFiles(".sgf").size());
-    assertEquals(1, savedFiles(".txt").size());
-    assertEquals(1, manager.successorStarts);
-    assertTrue(manager.saveFailures.isEmpty());
+    var runtime = SgfSaveTestSupport.startLogging(directory);
+    try {
+      runtime.captureStandardError();
+      completeForSave(new GameOutcome.Resign(EngineGameSide.BLACK));
+      assertEquals(1, savedFiles(".sgf").size());
+      assertEquals(1, savedFiles(".txt").size());
+      assertEquals(1, manager.successorStarts);
+      assertTrue(manager.saveFailures.isEmpty());
+      SgfSaveTestSupport.assertPrivateSaveDiagnostics(runtime, "GraphModel4J");
+      assertTrue(Files.readString(directory.resolve("logs/app.log"))
+          .contains("Engine-game graph image could not be saved errorType="));
+    } finally {
+      runtime.shutdown();
+    }
   }
 
   @Test

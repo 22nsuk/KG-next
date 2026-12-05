@@ -7,6 +7,7 @@ import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.EngineManager;
 import featurecat.lizzie.analysis.Leelaz;
+import featurecat.lizzie.logging.SharedDiagnosticLogs;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.rules.SGFParser;
@@ -160,6 +161,52 @@ class BatchAnalysisSaveTest {
       assertTrue(sgf.contains(";W[bb]"), sgf);
       assertTrue(sgf.contains(";W[dd]"), sgf);
       assertTrue(saved.get(0).getFileName().toString().startsWith(index == 0 ? "first_" : "second_"));
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"false,false", "false,true", "true,false", "true,true"})
+  void analyzedFileSaveFailuresKeepPathsInLocalErrorsOnly(boolean batch, boolean failAtWrite)
+      throws Exception {
+    String privateName = "PrivateModel,PrivatePlayer";
+    Path source = failAtWrite
+        ? sourceDirectory.resolve(privateName + "x".repeat(222) + ".sgf")
+        : sourceDirectory.resolve(privateName).resolve("game.sgf");
+    if (!failAtWrite) Files.createDirectories(source.getParent());
+    Files.writeString(source, "(;SZ[5])");
+    if (!failAtWrite) {
+      Files.delete(source);
+      Files.delete(source.getParent());
+      Files.createFile(source.getParent());
+    }
+    LizzieFrame.curFile = source.toFile();
+    frame.Batchfiles.set(0, LizzieFrame.curFile);
+    frame.isBatchAna = batch;
+    frame.useProductionSaveNotice = true;
+    if (!batch) set(BottomToolbar.class, toolbar, "autoAnalysisBatch", null);
+    toolbar.chkAnaAutoSave.setSelected(true);
+    Lizzie.leelaz.autoAnalysed = true;
+    Lizzie.config.isAutoAna = true;
+
+    var runtime = SgfSaveTestSupport.startLogging(directory);
+    try {
+      runtime.captureStandardError();
+      CompletableFuture<Void> pending;
+      try (BlockedSave blocked = new BlockedSave()) {
+        SwingUtilities.invokeAndWait(() -> toolbar.stopAutoAna(false, false));
+        pending = SgfSaveCoordinator.pendingSaves();
+      }
+      var error = assertThrows(java.util.concurrent.ExecutionException.class,
+          () -> pending.get(5, TimeUnit.SECONDS)).getCause();
+      assertInstanceOf(IOException.class, error);
+      assertTrue(error.getMessage().contains(privateName), error.toString());
+      assertEquals(batch, frame.hasPendingBatchAnalysisSave());
+      String event = "sgf operation=save outcome=failed errorType=" + error.getClass().getSimpleName();
+      SharedDiagnosticLogs.assertAppAndBundle(runtime, event, "PrivateModel", "PrivatePlayer");
+      assertEquals(1, Files.readAllLines(runtime.logsDirectory().resolve("app.log")).stream()
+          .filter(line -> line.contains(event)).count());
+    } finally {
+      runtime.shutdown();
     }
   }
 
@@ -470,6 +517,7 @@ class BatchAnalysisSaveTest {
     private int nextLoads;
     private int finishes;
     private int saveFailures;
+    private boolean useProductionSaveNotice;
 
     @Override
     void loadNextBatchAutoAnalysis(BatchAutoAnalysis batch, Runnable loaded) {
@@ -485,6 +533,7 @@ class BatchAnalysisSaveTest {
     @Override
     void showBatchAnalysisSaveFailure(File source, Exception failure) {
       saveFailures++;
+      if (useProductionSaveNotice) super.showBatchAnalysisSaveFailure(source, failure);
     }
 
     @Override

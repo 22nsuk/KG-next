@@ -2,6 +2,7 @@ package featurecat.lizzie.analysis;
 
 import featurecat.lizzie.Config;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.analysis.AnalysisRequestBuilder.RequestRules;
 import featurecat.lizzie.analysis.remote.EngineTransport;
 import featurecat.lizzie.analysis.remote.RemoteComputeConfig;
 import featurecat.lizzie.analysis.remote.ZhiziGtpTransport;
@@ -10,6 +11,7 @@ import featurecat.lizzie.gui.EngineFailedMessage;
 import featurecat.lizzie.gui.EngineFailedMessage.DiagnosticActionResult;
 import featurecat.lizzie.gui.RemoteEngineData;
 import featurecat.lizzie.gui.WaitForAnalysis;
+import featurecat.lizzie.logging.EngineBootstrapFacts;
 import featurecat.lizzie.logging.EngineObservation;
 import featurecat.lizzie.logging.LogCategories;
 import featurecat.lizzie.rules.Board;
@@ -96,8 +98,7 @@ public class AnalysisEngine {
   private List<String> commands;
   private boolean isPreLoad;
   // private HashMap<Integer, List<MoveData>> resultMap = new HashMap<Integer, List<MoveData>>();
-  private Map<Integer, BoardHistoryNode> analyzeMap =
-      new ConcurrentHashMap<Integer, BoardHistoryNode>();
+  private Map<Integer, RequestPosition> analyzeMap = new ConcurrentHashMap<>();
   private int globalID;
   private volatile int resultCount;
   private volatile int responseCount;
@@ -126,6 +127,7 @@ public class AnalysisEngine {
   private volatile boolean isLoaded = false;
   private boolean silentProgress = false;
   private volatile boolean requestDispatchFailed = false;
+  private String requestFailureMessageKey;
   private volatile boolean requestDispatchComplete = false;
   private volatile boolean shutdownRequested = false;
   private volatile Consumer<ForegroundRestoreResult> completionCallback;
@@ -141,11 +143,11 @@ public class AnalysisEngine {
   private volatile boolean explicitRequestOwnershipRequested;
   private volatile Object requiredAnalysisRun;
   private volatile BoardHistoryNode requestHistoryRoot;
+  private volatile BoardData requestRootData;
   private volatile int requestBoardWidth = -1;
   private volatile int requestBoardHeight = -1;
   private volatile double requestKomi = Double.NaN;
-  private volatile Object requestRules;
-  private volatile String requestRemoteGtpRules;
+  private volatile RequestRules requestRules;
   private volatile String requestRulesSignature;
   private Map<BoardHistoryNode, WholeGameAnalysisPlan.PositionFingerprint>
       requestPositionFingerprints;
@@ -166,19 +168,19 @@ public class AnalysisEngine {
   private int remoteGtpNextAnalyzeCommandId = REMOTE_GTP_ANALYZE_COMMAND_ID_BASE;
   private int remoteGtpExpectedRulesCommandId;
   private int remoteGtpExpectedSetupCommandId;
+  private int remoteGtpLastSetupCommandId;
   private int remoteGtpNextSetupCommandId = REMOTE_GTP_SETUP_COMMAND_ID_BASE;
   private long remoteGtpSetupAckGeneration;
   private ScheduledExecutorService remoteGtpSetupAckTimeoutExecutor;
   private ScheduledFuture<?> remoteGtpSetupAckTimeout;
-  private ArrayDeque<String> remoteGtpPendingSetupCommands;
-  private String remoteGtpPendingAnalyzeCommand;
+  private ArrayDeque<String> remoteGtpPendingCommands;
   private String sharedForegroundOriginalRules;
   private boolean remoteGtpAnalyzeResponseStarted;
   private boolean remoteGtpAnalyzeCompletionReceived;
   private boolean remoteGtpStopAckReceived;
   private RemoteGtpAnalyzeJob remoteGtpStoppingJob;
   private List<MoveData> remoteGtpStoppingMoves;
-  private RemoteGtpRootInfo remoteGtpStoppingRootInfo;
+  private AnalysisRootInfo remoteGtpStoppingRootInfo;
   private long remoteGtpStopAckGeneration;
   private long remoteGtpLastCompletionActivityMillis;
   private Leelaz sharedForegroundEngine;
@@ -401,15 +403,27 @@ public class AnalysisEngine {
     CommandLaunchHelper.LaunchSpec launchSpec =
         CommandLaunchHelper.prepare(Utils.splitCommand(engineCommand));
     commands = launchSpec.getCommandParts();
-    this.useRemoteCompute = RemoteComputeConfig.isRemoteComputeEngineCommand(engineCommand);
-    if (this.useRemoteCompute) {
+    boolean remoteCompute = RemoteComputeConfig.isRemoteComputeEngineCommand(engineCommand);
+    this.useRemoteCompute = remoteCompute;
+    if (remoteCompute) {
       this.useJavaSSH = false;
     }
-    boolean isLocal = !this.useRemoteCompute && !this.useJavaSSH;
+    boolean isLocal = !remoteCompute && !useJavaSSH;
+    var diagnosticTransport = launchTransport();
+    EngineCommandVisibility sharedVisibility =
+        diagnosticTransport.sharedVisibility(EngineCommandVisibility.VISIBLE);
     if (isLocal && KataGoRuntimeHelper.isBenchmarkEngineSyncSuppressed()) {
       process = null;
       isLoaded = false;
       return;
+    }
+    Path engineExecutable = null;
+    ProcessBuilder processBuilder = null;
+    CommandLaunchHelper.LaunchSpec observedLaunch = launchSpec;
+    if (isLocal) {
+      engineExecutable = KataGoRuntimeHelper.resolveCommandExecutable(commands);
+      processBuilder = KataGoRuntimeHelper.prepareEngineProcessBuilder(launchSpec, engineExecutable);
+      observedLaunch = CommandLaunchHelper.LaunchSpec.fromProcessBuilder(processBuilder);
     }
     startupDiagnosticAttempt = null;
     String launchPurpose = purpose == null ? "OTHER" : purpose.name();
@@ -417,15 +431,18 @@ public class AnalysisEngine {
         EngineObservation.restartInstance(
             this,
             launchPurpose,
-            EngineStartupBootstrap.factsFor(engineCommand, launchPurpose));
+            EngineBootstrapFacts.fromLaunch(
+                engineCommand, launchPurpose, sharedVisibility, isLocal, observedLaunch));
     startupDiagnosticAttempt =
         EngineStartupDiagnostics.getDefault()
             .begin(
                 engineId,
                 launchPurpose,
                 commands,
-                isLocal);
-    if (this.useRemoteCompute) {
+                isLocal,
+                EngineCommandVisibility.VISIBLE,
+                diagnosticTransport);
+    if (remoteCompute) {
       this.useJavaSSH = false;
       process = null;
       try {
@@ -439,7 +456,7 @@ public class AnalysisEngine {
         isLoaded = true;
       } catch (IOException e) {
         if (startupDiagnosticAttempt != null) {
-          startupDiagnosticAttempt.fail("remote-connect", e.toString());
+          startupDiagnosticAttempt.fail("remote-connect", e);
         }
         showErrMsg(
             resourceBundle.getString("Leelaz.engineFailed")
@@ -448,7 +465,7 @@ public class AnalysisEngine {
         isLoaded = false;
         return;
       }
-    } else if (this.useJavaSSH) {
+    } else if (!isLocal) {
       this.javaSSH = new AnalysisEngineSSHController(this, this.ip, this.port, this.isPreLoad);
       boolean loginStatus = false;
       if (this.useKeyGen) {
@@ -479,7 +496,6 @@ public class AnalysisEngine {
         isLoaded = false;
         return;
       }
-      Path engineExecutable = KataGoRuntimeHelper.resolveCommandExecutable(commands);
       if (Config.isBundledKataGoCommand(engineCommand)) {
         try {
           KataGoRuntimeHelper.ensureBundledRuntimeReady(
@@ -507,9 +523,8 @@ public class AnalysisEngine {
       List<String> launchCommands =
           KataGoRuntimeHelper.prepareBundledLaunchCommand(
               commands, engineExecutable, KataGoRuntimeHelper.LaunchPurpose.ANALYSIS);
-      ProcessBuilder processBuilder = new ProcessBuilder(launchCommands);
-      CommandLaunchHelper.configureProcessBuilder(processBuilder, launchSpec);
-      KataGoRuntimeHelper.configureBundledProcessBuilder(processBuilder, engineExecutable);
+      processBuilder.command(launchCommands);
+      KataGoRuntimeHelper.configureEngineEnvironment(processBuilder, launchSpec, engineExecutable);
       // KataGo can write diagnostic fragments while another thread emits a JSON result.
       // Merging these pipes can prefix/corrupt a response and leave the curve waiting forever.
       processBuilder.redirectErrorStream(false);
@@ -532,15 +547,24 @@ public class AnalysisEngine {
         isLoaded = false;
         return;
       }
+      observedLaunch = CommandLaunchHelper.LaunchSpec.fromProcessBuilder(processBuilder);
       initializeStreams();
       readerResources.modelIdentity =
           AnalysisModelIdentity.local(
               launchCommands,
-              processBuilder.directory() == null ? Path.of("") : processBuilder.directory().toPath());
+              processBuilder.directory() == null
+                  ? Path.of("")
+                  : processBuilder.directory().toPath());
     }
     isNormalEnd = false;
     AnalysisResourceCoordinator.processStarted(
-        this, purpose, engineCommand, process, startupDiagnosticAttempt != null);
+        this,
+        purpose,
+        engineCommand,
+        process,
+        startupDiagnosticAttempt != null,
+        sharedVisibility,
+        observedLaunch);
     readerResources.start();
   }
 
@@ -592,12 +616,14 @@ public class AnalysisEngine {
       diagnosticAttempt.fail(
           !useJavaSSH && !useRemoteCompute ? "startup-exit" : "remote-connect", message);
     }
+    ReaderResources diagnosticResources = readerResources;
     AtomicReference<EngineFailedMessage> dialog = new AtomicReference<>();
     EngineFailedMessage.showDialog(
         commands,
         engineCommand,
         // Analysis commands come from analysis settings, which never decode a hidden command.
         EngineCommandVisibility.VISIBLE,
+        diagnosticAttempt != null ? diagnosticAttempt.isSsh() : usesSshDiagnostics(),
         message,
         !useJavaSSH && !useRemoteCompute && OsPlatform.isWindows(),
         false,
@@ -608,8 +634,14 @@ public class AnalysisEngine {
           engineFailedMessage = createdDialog;
           presentedStartupDiagnosticAttempt = diagnosticAttempt;
           dialog.set(createdDialog);
-          if (diagnosticAttempt != null && diagnosticAttempt.snapshot() != null) {
-            createdDialog.bindStartupDiagnostic(diagnosticAttempt);
+          if (diagnosticAttempt != null) {
+            createdDialog.bindStartupDiagnostic(
+                diagnosticAttempt,
+                diagnosticResources != null
+                        && diagnosticResources.attempt == diagnosticAttempt
+                        && diagnosticResources.localOutput != null
+                    ? () -> diagnosticResources.localOutput.appendTo(message)
+                    : null);
           }
         });
     return DiagnosticActionResult.of(dialog.get());
@@ -630,6 +662,7 @@ public class AnalysisEngine {
             stdout,
             stdin,
             stderr);
+    if (useJavaSSH && resources.attempt != null) resources.attempt.attachRemoteStreams();
     readerResources = resources;
     outputStream = resources.stdin;
     synchronized (ACTIVE_READER_RESOURCES) {
@@ -657,6 +690,7 @@ public class AnalysisEngine {
     private final AnalysisEngineSSHController ssh;
     private final EngineTransport transport;
     private final EngineStartupDiagnostics.Attempt attempt;
+    private final LocalEngineFailureOutput localOutput;
     private final BufferedReader stdout;
     private final BufferedOutputStream stdin;
     private final BufferedReader stderr;
@@ -678,6 +712,10 @@ public class AnalysisEngine {
       this.ssh = ssh;
       this.transport = transport;
       this.attempt = attempt;
+      this.localOutput =
+          attempt != null && attempt.isSsh()
+              ? new LocalEngineFailureOutput(EngineCommandVisibility.VISIBLE)
+              : null;
       this.stdout = new BufferedReader(new InputStreamReader(stdout));
       this.stdin = new BufferedOutputStream(stdin);
       this.stderr = new BufferedReader(new InputStreamReader(stderr));
@@ -705,28 +743,35 @@ public class AnalysisEngine {
       }
     }
 
-    private synchronized void close(boolean preserveStartupTail) {
+    private synchronized void close(boolean preserveOutputTail) {
       if (modelIdentity != null) modelIdentity.close();
       // Do not interrupt or await the reader that may itself be completing an analysis.
       executor.shutdown();
       executorErr.shutdown();
-      // A failure callback may close us again. Keep the first bounded drain policy intact.
+      // A failure callback may close us again. Explicit retirement uses cancel().
       if (cleanup != null) return;
-      cleanup = new Thread(() -> finishCleanup(preserveStartupTail), "analysis-engine-cleanup");
+      if (!preserveOutputTail && attempt != null) attempt.cancel();
+      cleanup = new Thread(() -> finishCleanup(preserveOutputTail), "analysis-engine-cleanup");
       cleanup.setDaemon(true);
       cleanup.start();
+    }
+
+    // Explicit retirement supersedes an SSH drain already claimed by the stdout reader.
+    private synchronized void cancel() {
+      if (cleanup != null && attempt != null && attempt.isSsh()) attempt.cancel();
+      close(false);
     }
 
     private void closeForExit() {
       requestShutdown();
       isNormalEnd = true;
       isLoaded = false;
-      close(false);
+      cancel();
     }
 
-    private void finishCleanup(boolean preserveStartupTail) {
+    private void finishCleanup(boolean preserveOutputTail) {
       try {
-        closeResources(preserveStartupTail);
+        closeResources(preserveOutputTail);
         // destroyForcibly requests termination; application exit must also observe its completion.
         if (process != null) process.waitFor();
       } catch (InterruptedException interrupted) {
@@ -744,9 +789,14 @@ public class AnalysisEngine {
       closed.complete(null);
     }
 
-    private void closeResources(boolean preserveStartupTail) {
+    private void closeResources(boolean preserveOutputTail) {
       try {
-        if (preserveStartupTail && process != null && attempt != null && attempt.collectingOutput()) {
+        if (preserveOutputTail && attempt != null && attempt.isSsh()) {
+          attempt.awaitOutputCompletion();
+        } else if (preserveOutputTail
+            && process != null
+            && attempt != null
+            && attempt.collectingOutput()) {
           long budget =
               TimeUnit.MILLISECONDS.toNanos(
                   EngineStartupDiagnostics.Policy.production().deadlineMillis());
@@ -765,19 +815,20 @@ public class AnalysisEngine {
         } finally {
           // Reader.close and the stdin flush can wait for I/O locks. Keep them off the EDT
           // and outside the AnalysisEngine monitor used by response parsing and handback.
-          closeStream(stdin);
-          closeStream(stdout);
-          closeStream(stderr);
+          closeStream(stdin, attempt, "stdin");
+          closeStream(stdout, attempt, "stdout");
+          closeStream(stderr, attempt, "stderr");
         }
       }
     }
   }
 
-  private static void closeStream(Closeable stream) {
+  private static void closeStream(
+      Closeable stream, EngineStartupDiagnostics.Attempt attempt, String streamName) {
     try {
       stream.close();
     } catch (IOException failure) {
-      failure.printStackTrace();
+      reportReaderFailure(attempt, streamName, "shutdown-error", failure);
     }
   }
 
@@ -792,10 +843,11 @@ public class AnalysisEngine {
     if (transport != null) transport.close();
   }
 
-  private void closeReaderResources() {
+  private void closeReaderResources(boolean afterFailure) {
     ReaderResources resources = readerResources;
     if (resources != null) {
-      resources.close(false);
+      if (afterFailure) resources.close(false);
+      else resources.cancel();
     } else {
       // A failed connection may have a transport but no reader tasks yet.
       closeBackend(process, javaSSH, remoteTransport, startupDiagnosticAttempt);
@@ -809,17 +861,18 @@ public class AnalysisEngine {
     try {
       while ((line = resources.stderr.readLine()) != null) {
         if (attempt != null) {
-          attempt.output("stderr", line);
+          boolean accepted = attempt.output("stderr", line, resources.localOutput);
+          if (attempt != startupDiagnosticAttempt || (!accepted && attempt.isSsh())) continue;
         }
         try {
           parseLineForError(line);
         } catch (Exception e) {
-          e.printStackTrace();
+          reportReaderFailure(attempt, "stderr", "reader-error", e);
         }
       }
     } catch (IOException e) {
       error = e;
-      e.printStackTrace();
+      reportReaderFailure(attempt, "stderr", "io-error", e);
     } finally {
       if (attempt != null) {
         attempt.streamEnded("stderr", error == null ? null : error.toString());
@@ -840,13 +893,13 @@ public class AnalysisEngine {
       String line = "";
       while ((line = resources.stdout.readLine()) != null) {
         if (attempt != null) {
-          attempt.output("stdout", line);
-          if (attempt != startupDiagnosticAttempt) continue;
+          boolean accepted = attempt.output("stdout", line, resources.localOutput);
+          if (attempt != startupDiagnosticAttempt || (!accepted && attempt.isSsh())) continue;
         }
         try {
           parseLine(line.toString());
         } catch (Exception ex) {
-          ex.printStackTrace();
+          reportReaderFailure(attempt, "stdout", "reader-error", ex);
         }
       }
       System.out.println("Flash analyze process ended.");
@@ -867,14 +920,10 @@ public class AnalysisEngine {
   private void readerEnded(ReaderResources resources, Throwable error) {
     if (readerResources != resources) return;
     EngineStartupDiagnostics.Attempt attempt = resources.attempt;
-    if (!isNormalEnd) {
-      if (attempt != null) {
-        attempt.fail(
-            "startup-exit",
-            error != null
-                ? error.toString()
-                : resourceBundle.getString("Leelaz.engineEndUnormalHint"));
-      }
+    if (!isNormalEnd && attempt != null) {
+      if (attempt.isSsh()) attempt.beginOutputDrain();
+      if (error != null) attempt.fail("startup-exit", error);
+      else attempt.fail("startup-exit", resourceBundle.getString("Leelaz.engineEndUnormalHint"));
     }
     // Claim EOF cleanup before publishing failure: callers can immediately normalQuit() again.
     resources.close(!isNormalEnd);
@@ -890,6 +939,45 @@ public class AnalysisEngine {
     finishAbortedAnalysis();
   }
 
+  /** A reader reports for the attempt it was started with, not the engine's current one. */
+  private static void reportReaderFailure(
+      EngineStartupDiagnostics.Attempt attempt, String stream, String reason, Throwable error) {
+    if (attempt == null) {
+      EngineCommandVisibility.VISIBLE.reportTransportFailure(null, stream, reason, error);
+    } else {
+      attempt.sharedVisibility().reportTransportFailure(attempt.engineId(), stream, reason, error);
+    }
+  }
+
+  /** The analysis command shows every transport except this engine's own Java SSH session. */
+  private EngineStartupDiagnostics.Transport launchTransport() {
+    return EngineStartupDiagnostics.Transport.forLaunch(engineCommand, useJavaSSH);
+  }
+
+  private boolean usesSshDiagnostics() {
+    // A shared foreground engine owns the connection, so it alone knows its transport.
+    if (sharedForegroundEngine != null) return sharedForegroundEngine.isSshDiagnostic();
+    return startupDiagnosticAttempt != null
+        ? startupDiagnosticAttempt.isSsh()
+        : launchTransport().isSsh();
+  }
+
+  private EngineCommandVisibility sharedDiagnosticVisibility() {
+    if (sharedForegroundEngine != null) return sharedForegroundEngine.connectedDiagnosticVisibility();
+    if (startupDiagnosticAttempt != null) return startupDiagnosticAttempt.sharedVisibility();
+    return launchTransport().sharedVisibility(EngineCommandVisibility.VISIBLE);
+  }
+
+  /** A response is reported for the engine that answers it, which may be a shared foreground. */
+  private void reportResponseFailure(String stream, String reason, Throwable error) {
+    EngineStartupDiagnostics.Attempt attempt = startupDiagnosticAttempt;
+    String engineId =
+        sharedForegroundEngine != null
+            ? EngineObservation.identityFor(sharedForegroundEngine)
+            : attempt == null ? EngineObservation.identityFor(this) : attempt.engineId();
+    sharedDiagnosticVisibility().reportTransportFailure(engineId, stream, reason, error);
+  }
+
   private void parseLine(String line) {
     synchronized (this) {
       if (useRemoteCompute && handleRemoteGtpLine(line)) {
@@ -899,7 +987,7 @@ public class AnalysisEngine {
         try {
           parseResult(line);
         } catch (Exception e) {
-          e.printStackTrace();
+          reportResponseFailure("stdout", "reader-error", e);
           requestDispatchFailed = true;
           finishFailedRequestDispatch(!silentProgress);
         }
@@ -921,8 +1009,8 @@ public class AnalysisEngine {
       }
       return;
     }
-    BoardHistoryNode node = analyzeMap.get(id);
-    if (node == null) return;
+    RequestPosition position = analyzeMap.get(id);
+    if (position == null) return;
     KataGoAnalysisResponse.Kind kind = KataGoAnalysisResponse.kind(result);
     if (kind == KataGoAnalysisResponse.Kind.ACTION || kind == KataGoAnalysisResponse.Kind.PARTIAL) {
       return;
@@ -938,11 +1026,6 @@ public class AnalysisEngine {
       }
       return;
     }
-    if (!requestStillTargetsCurrentGame()) {
-      requestDispatchFailed = true;
-      finishFailedRequestDispatch(false);
-      return;
-    }
     JSONArray moveInfos = result.getJSONArray("moveInfos");
     List<MoveData> moves = Utils.getBestMovesFromJsonArray(moveInfos, true, true);
     List<Double> ownershipArray = null;
@@ -953,45 +1036,23 @@ public class AnalysisEngine {
         ownershipArray.add(ownership.getDouble(index));
       }
     }
-    int reportedPlayouts = MoveData.getPlayouts(moves);
     JSONObject rootInfo = result.optJSONObject("rootInfo");
-    if (rootInfo != null && rootInfo.has("visits")) {
-      reportedPlayouts = rootInfo.getInt("visits");
-    }
+    AnalysisRootInfo root = rootInfo != null && rootInfo.has("visits")
+        ? new AnalysisRootInfo(rootInfo.getInt("visits"), Double.NaN, Double.NaN) : null;
     if (startupDiagnosticAttempt != null) {
       startupDiagnosticAttempt.ready();
     }
-    if (shouldKeepForegroundAnalysis(node)) {
-      responseCount++;
-      resultCount++;
-      notifyProgress();
-      if (canFinalizeCurrentRequest() && responseCount == analyzeMap.size()) setResult();
+    if (!publishAnalysisResult(position, id, moves, ownershipArray, root)) {
+      requestDispatchFailed = true;
+      finishFailedRequestDispatch(false);
       return;
     }
-    boolean payloadApplied;
-    BoardData data = node.getData();
-    synchronized (data) {
-      payloadApplied =
-          applyAnalysisPayload(
-              node, moves, ownershipArray, reportedPlayouts, requestProvenance().get(id));
-      if (payloadApplied && data.bestMoves == moves
-          && rootInfo != null && rootInfo.has("visits")) {
-        data.rootVisits = reportedPlayouts;
-      }
-    }
-    responseCount++;
-    if (payloadApplied) {
-      resultCount++;
-    }
-    notifyProgress();
-    Lizzie.frame.requestAnalysisSidebarRefresh();
-    showProgress(true);
     if (canFinalizeCurrentRequest() && responseCount == analyzeMap.size()) setResult();
   }
 
   private void reportJsonDiagnostic(JSONObject response) {
     String diagnostic = KataGoAnalysisResponse.diagnostic(response);
-    LOG.warn("{}", diagnostic);
+    LOG.warn("{}", sharedDiagnosticVisibility().engineOutput(diagnostic));
     if (Lizzie.gtpConsole != null) Lizzie.gtpConsole.addErrorLine(diagnostic);
   }
 
@@ -1059,7 +1120,7 @@ public class AnalysisEngine {
     }
     KataGoAnalysisPayload payload = KataGoAnalysisPayload.parse(trimmed);
     List<MoveData> moves = remoteGtpMoves(payload);
-    RemoteGtpRootInfo rootInfo = remoteGtpRootInfo(payload);
+    AnalysisRootInfo rootInfo = remoteGtpRootInfo(payload);
     int playouts = payload.totalVisits();
     if (moves.isEmpty() || playouts <= 0) {
       return true;
@@ -1082,14 +1143,14 @@ public class AnalysisEngine {
     return payload.moves;
   }
 
-  private RemoteGtpRootInfo remoteGtpRootInfo(KataGoAnalysisPayload payload) {
+  private AnalysisRootInfo remoteGtpRootInfo(KataGoAnalysisPayload payload) {
     if (payload.rootVisits < 0) return null;
-    return new RemoteGtpRootInfo(
+    return new AnalysisRootInfo(
         payload.rootVisits, payload.rootWinrate, payload.rootScoreMean);
   }
 
   private void completeRemoteGtpJob(
-      RemoteGtpAnalyzeJob job, List<MoveData> moves, RemoteGtpRootInfo rootInfo) {
+      RemoteGtpAnalyzeJob job, List<MoveData> moves, AnalysisRootInfo rootInfo) {
     if (remoteGtpStopSent) {
       return;
     }
@@ -1200,6 +1261,13 @@ public class AnalysisEngine {
     remoteGtpExpectedRulesCommandId = 0;
     cancelRemoteGtpSetupAckTimeout();
     sharedForegroundOriginalRules = payload;
+    KataGoRules observed = KataGoRules.parse(payload).orElse(null);
+    for (var job : remoteGtpQueue()) {
+      if (CURRENT_FOREGROUND_RULES.equals(job.rules) && rejectScoring(job.scoring.conflict(observed, false))) {
+        failRemoteGtpSetup();
+        return true;
+      }
+    }
     if (startupDiagnosticAttempt != null) {
       startupDiagnosticAttempt.ready();
     }
@@ -1218,12 +1286,16 @@ public class AnalysisEngine {
     if (!isExpectedRemoteGtpSuccessResponse(line, commandId)) {
       return line.isEmpty() || line.startsWith("=") || line.startsWith("?");
     }
+    if (commandId < remoteGtpLastSetupCommandId) {
+      scheduleRemoteGtpSetupAckTimeout(++remoteGtpExpectedSetupCommandId);
+      return true;
+    }
     remoteGtpExpectedSetupCommandId = 0;
     cancelRemoteGtpSetupAckTimeout();
     if (startupDiagnosticAttempt != null) {
       startupDiagnosticAttempt.ready();
     }
-    if (!sendNextSharedForegroundSetupCommand()) {
+    if (!sendRemoteGtpCommands()) {
       failRemoteGtpSetup();
     }
     return true;
@@ -1274,41 +1346,43 @@ public class AnalysisEngine {
   }
 
   private boolean commitRemoteGtpStoppingResult() {
-    if (!requestStillTargetsCurrentGame()) {
-      return false;
-    }
     RemoteGtpAnalyzeJob job = remoteGtpStoppingJob;
     List<MoveData> moves = remoteGtpStoppingMoves;
-    RemoteGtpRootInfo rootInfo = remoteGtpStoppingRootInfo;
+    AnalysisRootInfo rootInfo = remoteGtpStoppingRootInfo;
     remoteGtpStoppingJob = null;
     remoteGtpStoppingMoves = null;
     remoteGtpStoppingRootInfo = null;
     if (job == null || moves == null || moves.isEmpty()) {
       return false;
     }
-    int reportedPlayouts = rootInfo != null ? rootInfo.visits : MoveData.getPlayouts(moves);
-    boolean payloadApplied;
-    BoardData data = job.node.getData();
-    synchronized (data) {
-      payloadApplied =
-          applyAnalysisPayload(
-              job.node, moves, null, reportedPlayouts, requestProvenance().get(job.id));
-      if (payloadApplied && data.bestMoves == moves && rootInfo != null) {
-        if (Double.isFinite(rootInfo.winrate)) data.winrate = rootInfo.winrate;
-        if (Double.isFinite(rootInfo.scoreLead)) data.scoreMean = rootInfo.scoreLead;
-        data.setPlayouts(rootInfo.visits);
-        data.rootVisits = rootInfo.visits;
-        data.setGeneratedComment(() -> SGFParser.formatComment(job.node));
-        Lizzie.board.updateMovelist(job.node);
+    return publishAnalysisResult(analyzeMap.get(job.id), job.id, moves, null, rootInfo);
+  }
+
+  private boolean publishAnalysisResult(
+      RequestPosition position, int id, List<MoveData> moves, List<Double> ownership,
+      AnalysisRootInfo rootInfo) {
+    Board board = Lizzie.board;
+    if (board == null || position == null) return false;
+    boolean keepForeground;
+    // Online history sync replaces BoardData and the move-list markers under this same lock.
+    synchronized (board) {
+      BoardHistoryNode node = position.node();
+      BoardData data = position.data();
+      if (board != Lizzie.board || !stillOwnsPosition(position) || !requestStillTargetsCurrentGame()) {
+        return false;
+      }
+      keepForeground = !useRemoteCompute && shouldKeepForegroundAnalysis(node);
+      if (keepForeground || applyAnalysisPayload(
+          node, data, moves, ownership, rootInfo, requestProvenance().get(id))) {
+        resultCount++;
       }
     }
     responseCount++;
-    if (payloadApplied) {
-      resultCount++;
-    }
     notifyProgress();
-    Lizzie.frame.requestAnalysisSidebarRefresh();
-    showProgress(sharedForegroundEngine == null || resultCount < analyzeMap.size());
+    if (!keepForeground) {
+      Lizzie.frame.requestAnalysisSidebarRefresh();
+      showProgress(sharedForegroundEngine == null || resultCount < analyzeMap.size());
+    }
     return true;
   }
 
@@ -1358,15 +1432,16 @@ public class AnalysisEngine {
 
   private boolean applyAnalysisPayload(
       BoardHistoryNode node,
+      BoardData data,
       List<MoveData> moves,
       List<Double> ownershipArray,
-      int reportedPlayouts,
+      AnalysisRootInfo rootInfo,
       AnalysisProvenance provenance) {
-    if (node == null || node.getData() == null || moves == null || moves.isEmpty()) {
+    if (moves == null || moves.isEmpty()) {
       return false;
     }
     MoveData firstMove = moves.get(0);
-    int incomingPlayouts = Math.max(0, reportedPlayouts);
+    int incomingPlayouts = rootInfo == null ? MoveData.getPlayouts(moves) : rootInfo.visits;
     if (firstMove == null
         || firstMove.coordinate == null
         || firstMove.coordinate.trim().isEmpty()
@@ -1376,7 +1451,6 @@ public class AnalysisEngine {
         || (explicitRequestTargetVisits > 0 && incomingPlayouts < explicitRequestTargetVisits)) {
       return false;
     }
-    BoardData data = node.getData();
     synchronized (data) {
       WholeGameAnalysisPlan.PositionFingerprint fingerprint =
           requestPositionFingerprints().get(node);
@@ -1439,11 +1513,17 @@ public class AnalysisEngine {
       }
       data.setPrimaryOwnershipProvenance(
           ownershipToApply == null || ownershipToApply.isEmpty() ? null : ownershipProvenance);
-      data.setGeneratedComment(() -> SGFParser.formatComment(node));
-      Lizzie.board.updateMovelist(node);
-      return explicitRequestTargetVisits <= 0
+      boolean complete = explicitRequestTargetVisits <= 0
           || data.hasReusablePrimaryAnalysis(
               explicitRequestTargetVisits, ownershipRequired, requiredAnalysisRun);
+      if (complete && data.bestMoves == moves && rootInfo != null) {
+        data.rootVisits = rootInfo.visits;
+        if (Double.isFinite(rootInfo.winrate)) data.winrate = rootInfo.winrate;
+        if (Double.isFinite(rootInfo.scoreLead)) data.scoreMean = rootInfo.scoreLead;
+      }
+      data.setGeneratedComment(() -> SGFParser.formatComment(node));
+      Lizzie.board.updateMovelist(node);
+      return complete;
     }
   }
 
@@ -1485,7 +1565,8 @@ public class AnalysisEngine {
   }
 
   private void setResult() {
-    if (!requestStillTargetsCurrentGame()) {
+    if (!requestStillTargetsCurrentGame()
+        || analyzeMap.values().stream().anyMatch(position -> !stillOwnsPosition(position))) {
       requestDispatchFailed = true;
       finishFailedRequestDispatch(false);
       return;
@@ -1552,9 +1633,18 @@ public class AnalysisEngine {
    * Stops this worker and reports the actual handback result, including an earlier restore failure.
    */
   public void normalQuitWithRestoreResult(Consumer<ForegroundRestoreResult> finished) {
-    Runnable afterRestore =
-        finished == null ? null : () -> finished.accept(foregroundRestoreResult);
+    Runnable afterRestore = restoreCallback(finished);
     normalQuit(afterRestore, afterRestore);
+  }
+
+  /** A failure callback can release the worker while its EOF diagnostic still owns the readers. */
+  public void closeAfterFailure(Consumer<ForegroundRestoreResult> finished) {
+    Runnable afterRestore = restoreCallback(finished);
+    normalQuit(afterRestore, afterRestore, true);
+  }
+
+  private Runnable restoreCallback(Consumer<ForegroundRestoreResult> finished) {
+    return finished == null ? null : () -> finished.accept(foregroundRestoreResult);
   }
 
   /**
@@ -1562,11 +1652,16 @@ public class AnalysisEngine {
    * restore failure remains a failure; dedicated workers use {@code afterRestore}.
    */
   public void normalQuit(Runnable afterRestore, Runnable afterRestoreFailure) {
+    normalQuit(afterRestore, afterRestoreFailure, false);
+  }
+
+  private void normalQuit(
+      Runnable afterRestore, Runnable afterRestoreFailure, boolean afterFailure) {
     requestShutdown();
     isNormalEnd = true;
     isLoaded = false;
     AnalysisResourceCoordinator.processStopped(this, purpose, process);
-    closeReaderResources();
+    closeReaderResources(afterFailure);
     shutdownRemoteGtpSetupAckTimeoutExecutor();
     if (sharedForegroundEngine != null) {
       requestDispatchFailed = true;
@@ -1625,18 +1720,18 @@ public class AnalysisEngine {
     prepareRequestState(showProgressDialog);
     captureCurrentGameIdentity();
     BoardHistoryNode node = Lizzie.board.getHistory().getStart();
+    List<BoardHistoryNode> selected = new ArrayList<>();
     Stack<BoardHistoryNode> stack = new Stack<>();
     stack.push(node);
     while (!stack.isEmpty()) {
       BoardHistoryNode cur = stack.pop();
-      if (shouldAnalyzeBranchNode(cur)) {
-        if (!sendRequest(cur)) break;
-      }
+      if (shouldAnalyzeBranchNode(cur)) selected.add(cur);
       if (cur.numberOfChildren() >= 1) {
         for (int i = cur.numberOfChildren() - 1; i >= 0; i--)
           stack.push(cur.getVariations().get(i));
       }
     }
+    dispatchPositionBatch(selected, targetAnalysisVisits(), Lizzie.config.showKataGoEstimate);
     showRequestProgressOrContinueBatch(showProgressDialog);
   }
 
@@ -1654,24 +1749,10 @@ public class AnalysisEngine {
     prepareRequestState(showProgressDialog);
     captureCurrentGameIdentity();
     int targetVisits = targetAnalysisVisitsForCurrentRequest(showProgressDialog);
-    if (useRemoteCompute) {
-      enqueueRemoteGtpMainlineRequests(
-          targetVisits,
-          (node, moveNum) ->
-              shouldAnalyzeTurn(moveNum, startMove, endMove)
-                  && shouldAnalyzeNode(node, targetVisits));
-      showRequestProgressOrContinueBatch(showProgressDialog);
-      return;
-    }
-    BoardHistoryNode node = firstHistoryActionNode(Lizzie.board.getHistory().getStart());
-    int moveNum = 1;
-    while (node != null) {
-      if (shouldAnalyzeTurn(moveNum, startMove, endMove) && shouldAnalyzeNode(node, targetVisits)) {
-        if (!sendRequest(node)) break;
-      }
-      node = nextHistoryActionNode(node);
-      moveNum++;
-    }
+    List<BoardHistoryNode> selected = selectMainlineNodes(
+        (node, moveNum) -> shouldAnalyzeTurn(moveNum, startMove, endMove)
+            && shouldAnalyzeNode(node, targetVisits));
+    dispatchMainlineRequests(selected, targetVisits, Lizzie.config.showKataGoEstimate);
     showRequestProgressOrContinueBatch(showProgressDialog);
   }
 
@@ -1720,20 +1801,11 @@ public class AnalysisEngine {
     // Background completion also runs on reusable preloaded workers, not just AUTO_QUICK_ANALYSIS.
     preserveBoardPositionOnCompletion = true;
     captureCurrentGameIdentity();
-    if (useRemoteCompute) {
-      enqueueRemoteGtpMainlineRequests(
-          targetAnalysisVisitsForCurrentRequest(showProgressDialog),
-          (node, moveNum) -> shouldAnalyzeMissingNode(node));
-    } else {
-      BoardHistoryNode node = firstHistoryActionNode(Lizzie.board.getHistory().getStart());
-      while (node != null) {
-        if (shouldAnalyzeMissingNode(node)) {
-          captureRequestPosition(node);
-          if (!sendRequest(node)) break;
-        }
-        node = nextHistoryActionNode(node);
-      }
-    }
+    List<BoardHistoryNode> selected =
+        selectMainlineNodes((node, moveNum) -> shouldAnalyzeMissingNode(node));
+    if (!useRemoteCompute) selected.forEach(this::captureRequestPosition);
+    dispatchMainlineRequests(selected, targetAnalysisVisitsForCurrentRequest(showProgressDialog),
+        Lizzie.config.showKataGoEstimate);
     int requestCount = analyzeMap.size();
     boolean dispatchFailed = requestDispatchFailed;
     showRequestProgressOrContinueBatch(showProgressDialog);
@@ -1797,61 +1869,16 @@ public class AnalysisEngine {
     explicitRequestTargetVisits = Math.max(1, targetVisits);
     explicitRequestOwnershipRequested = includeOwnership && supportsWholeGameOwnershipRequests();
     requiredAnalysisRun = requiredRunToken;
-    requestHistoryRoot =
-        Lizzie.board == null || Lizzie.board.getHistory() == null
-            ? null
-            : Lizzie.board.getHistory().getStart();
-    requestBoardWidth = Board.boardWidth;
-    requestBoardHeight = Board.boardHeight;
-    requestKomi =
-        Lizzie.board == null
-                || Lizzie.board.getHistory() == null
-                || Lizzie.board.getHistory().getGameInfo() == null
-            ? Double.NaN
-            : Lizzie.board.getHistory().getGameInfo().getKomi();
-    requestRules = useRemoteCompute ? null : resolveLocalAnalysisRules();
-    requestRemoteGtpRules = useRemoteCompute ? resolveRemoteGtpRules() : null;
-    requestRulesSignature = selectedCurrentEngine == null ? currentAnalysisRulesSignature() : null;
+    captureCurrentGameIdentity();
+    requestRules = resolveAnalysisRules();
 
-    Set<BoardHistoryNode> uniqueNodes = new LinkedHashSet<BoardHistoryNode>();
-    if (requestedNodes != null) {
-      for (BoardHistoryNode node : requestedNodes) {
-        if (node != null
-            && node.getData() != null
-            && !node.getData()
-                .hasReusablePrimaryAnalysis(
-                    explicitRequestTargetVisits,
-                    explicitRequestOwnershipRequested,
-                    requiredAnalysisRun)) {
-          uniqueNodes.add(node);
-        }
-      }
-    }
-    for (BoardHistoryNode node : uniqueNodes) {
-      captureRequestPosition(node);
-    }
-
-    if (useRemoteCompute) {
-      if (!shutdownRequested && requestStillTargetsCurrentGame()) {
-        enqueueRemoteGtpRequests(
-            orderRemoteGtpMainlineNodes(new ArrayList<BoardHistoryNode>(uniqueNodes)),
-            explicitRequestTargetVisits);
-      } else {
-        requestDispatchFailed = true;
-      }
+    List<BoardHistoryNode> selected = collectWholeGameRequestNodes(
+        requestedNodes, explicitRequestTargetVisits, explicitRequestOwnershipRequested, requiredAnalysisRun);
+    selected.forEach(this::captureRequestPosition);
+    if (requestStillTargetsCurrentGame()) {
+      dispatchMainlineRequests(selected, explicitRequestTargetVisits, explicitRequestOwnershipRequested);
     } else {
-      for (BoardHistoryNode node : uniqueNodes) {
-        if (requestDispatchFailed || shutdownRequested) {
-          requestDispatchFailed = true;
-          break;
-        }
-        if (!requestStillTargetsCurrentGame()) {
-          requestDispatchFailed = true;
-          break;
-        }
-        if (!sendRequest(node, explicitRequestTargetVisits, explicitRequestOwnershipRequested))
-          break;
-      }
+      requestDispatchFailed = true;
     }
     int requestCount = analyzeMap.size();
     boolean dispatchFailed = requestDispatchFailed;
@@ -1907,6 +1934,7 @@ public class AnalysisEngine {
     resultCount = 0;
     responseCount = 0;
     requestDispatchFailed = false;
+    requestFailureMessageKey = null;
     requestDispatchComplete = false;
     silentProgress = !showProgressDialog;
     preserveExistingAnalysis = false;
@@ -1916,11 +1944,11 @@ public class AnalysisEngine {
     explicitRequestOwnershipRequested = false;
     requiredAnalysisRun = null;
     requestHistoryRoot = null;
+    requestRootData = null;
     requestBoardWidth = -1;
     requestBoardHeight = -1;
     requestKomi = Double.NaN;
     requestRules = null;
-    requestRemoteGtpRules = null;
     requestRulesSignature = null;
     requestPositionFingerprints().clear();
     requestProvenance().clear();
@@ -1928,11 +1956,16 @@ public class AnalysisEngine {
     pauseForegroundAnalysisForRequest(showProgressDialog);
   }
 
-  private void captureCurrentGameIdentity() {
+  private void captureRequestRoot() {
     requestHistoryRoot =
         Lizzie.board == null || Lizzie.board.getHistory() == null
             ? null
             : Lizzie.board.getHistory().getStart();
+    requestRootData = requestHistoryRoot == null ? null : requestHistoryRoot.getData();
+  }
+
+  private void captureCurrentGameIdentity() {
+    captureRequestRoot();
     requestBoardWidth = Board.boardWidth;
     requestBoardHeight = Board.boardHeight;
     requestKomi =
@@ -1941,7 +1974,8 @@ public class AnalysisEngine {
                 || Lizzie.board.getHistory().getGameInfo() == null
             ? Double.NaN
             : Lizzie.board.getHistory().getGameInfo().getKomi();
-    requestRulesSignature = currentAnalysisRulesSignature();
+    requestRulesSignature = explicitRequestTargetVisits > 0 && selectedCurrentEngine != null
+        ? null : currentAnalysisRulesSignature();
   }
 
   private void captureRequestPosition(BoardHistoryNode node) {
@@ -2048,6 +2082,7 @@ public class AnalysisEngine {
     if (Lizzie.frame.analysisEngine == this && Lizzie.frame.isBatchAnalysisMode) {
       Lizzie.frame.isBatchAnalysisMode = false;
     }
+    String failureKey = requestFailureMessageKey;
     if (waitFrame != null || showProgressDialog) {
       javax.swing.SwingUtilities.invokeLater(
           () -> {
@@ -2061,6 +2096,8 @@ public class AnalysisEngine {
                     resourceBundle.getString(
                         "AnalysisSettings.reuseStatus."
                             + foregroundLeaseAvailability.name().toLowerCase()));
+              } else if (failureKey != null) {
+                Utils.showMsg(resourceBundle.getString(failureKey));
               } else {
                 Utils.showMsg(resourceBundle.getString("AnalysisEngine.requestDispatchFailed"));
               }
@@ -2099,17 +2136,101 @@ public class AnalysisEngine {
   }
 
   public boolean sendRequest(BoardHistoryNode analyzeNode) {
-    return sendRequest(analyzeNode, targetAnalysisVisits(), Lizzie.config.showKataGoEstimate);
-  }
-
-  private boolean sendRequest(
-      BoardHistoryNode analyzeNode, int maxVisits, boolean includeOwnership) {
-    if (shutdownRequested) {
+    if (requestHistoryRoot == null) captureRequestRoot();
+    RequestPosition position = prepareRequestPosition(analyzeNode, selectedRequestRules());
+    if (position == null) return false;
+    int requestId = queueRequest(position, targetAnalysisVisits(), Lizzie.config.showKataGoEstimate);
+    if (requestId < 0) return false;
+    if (useRemoteCompute
+        && remoteGtpActiveJob == null
+        && !remoteGtpWaitingForStopAck
+        && !startNextRemoteGtpJob()) {
+      analyzeMap.remove(requestId);
       requestDispatchFailed = true;
       return false;
     }
+    return true;
+  }
+
+  private record RequestPosition(BoardHistoryNode node, BoardData data, BoardHistoryNode anchor,
+      RequestRules rules, SnapshotScoring scoring) {}
+
+  private boolean stillOwnsPosition(RequestPosition position) {
+    BoardHistoryNode node = position.node();
+    return node.getData() == position.data() && node.isAttachedTo(requestHistoryRoot);
+  }
+
+  private RequestPosition prepareRequestPosition(BoardHistoryNode node, RequestRules rules) {
+    BoardData data = node.getData();
+    BoardHistoryNode anchor =
+        usesJsonAnalysisPosition() ? jsonAnalysisAnchor(node) : node.findEngineSnapshotAnchor();
+    if (shutdownRequested || isUnplayableAnchor(anchor)) {
+      requestDispatchFailed = true;
+      return null;
+    }
+    var anchorScoring = SnapshotScoring.at(anchor, Lizzie.board.getHistory().getGameInfo().getHandicap());
+    var scoring = anchorScoring.afterReplay(anchor, node);
+    if (scoring.restricted()) {
+      // Foreground reuse reads the physical rules after acquiring its exclusive lease.
+      if (CURRENT_FOREGROUND_RULES.equals(rules.value())) {
+        if (sharedForegroundOriginalRules != null && rejectScoring(scoring.conflict(
+            KataGoRules.parse(sharedForegroundOriginalRules).orElse(null), false))) return null;
+      } else if (rejectScoring(scoring.requestConflict(rules.value()))) return null;
+    }
+    return new RequestPosition(node, data, anchor, rules, scoring);
+  }
+
+  private boolean usesJsonAnalysisPosition() {
+    return !useRemoteCompute || RemoteComputeConfig.isCustomWebSocketEngineCommand(
+        sharedForegroundEngine == null ? engineCommand : sharedForegroundEngine.engineCommand());
+  }
+
+  private RequestRules selectedRequestRules() {
+    return explicitRequestTargetVisits > 0 && requestRules != null
+        ? requestRules : resolveAnalysisRules();
+  }
+
+  private void protectOutputBeforeSending(RequestRules rules) {
+    ReaderResources resources = readerResources;
+    if (rules.protectedOutput() && resources != null && resources.attempt != null) {
+      resources.attempt.protectSubsequentOutput();
+    }
+  }
+
+  private boolean rejectScoring(SnapshotScoring.Conflict conflict) {
+    if (conflict == null) return false;
+    requestDispatchFailed = true;
+    requestFailureMessageKey = conflict.messageKey;
+    LOG.warn("{}", conflict.detail);
+    return true;
+  }
+
+  private void dispatchPositionBatch(
+      List<BoardHistoryNode> nodes, int maxVisits, boolean includeOwnership) {
+    // JSON writes start searches immediately. Validate the entire selection before sending any.
+    List<RequestPosition> positions = new ArrayList<>(nodes.size());
+    RequestRules rules = selectedRequestRules();
+    for (BoardHistoryNode node : nodes) {
+      RequestPosition position = prepareRequestPosition(node, rules);
+      if (position == null) return;
+      positions.add(position);
+    }
+    for (RequestPosition position : positions) {
+      if (requestDispatchFailed || shutdownRequested || !stillOwnsPosition(position)
+          || (explicitRequestTargetVisits > 0 && !requestStillTargetsCurrentGame())) {
+        requestDispatchFailed = true;
+        return;
+      }
+      if (queueRequest(position, maxVisits, includeOwnership) < 0) return;
+    }
+    if (useRemoteCompute) startQueuedRemoteGtpBatch();
+  }
+
+  private int queueRequest(RequestPosition position, int maxVisits, boolean includeOwnership) {
+    BoardHistoryNode analyzeNode = position.node();
+    BoardHistoryNode snapshotAnchor = position.anchor();
     if (useRemoteCompute) {
-      return sendRemoteGtpRequest(analyzeNode, maxVisits);
+      return enqueueRemoteGtpRequest(position, maxVisits, buildRemoteGtpSetupCommands(position));
     }
     JSONObject request = new JSONObject();
     int requestId = globalID++;
@@ -2118,22 +2239,8 @@ public class AnalysisEngine {
     request.put("includePVVisits", Lizzie.config.showPvVisits);
     request.put("includeOwnership", includeOwnership);
     request.put("includeMovesOwnership", includeOwnership && Lizzie.config.useMovesOwnership);
-    BoardHistoryNode snapshotAnchor = findSnapshotAnchor(analyzeNode);
-    BoardHistoryNode initialStateAnchor = resolveInitialStateAnchor(snapshotAnchor);
-    ArrayList<String[]> moveList = collectHistoryActions(analyzeNode, snapshotAnchor);
-    ArrayList<String[]> initialStoneList = collectInitialStones(initialStateAnchor);
-    if (!initialStoneList.isEmpty()) {
-      request.put("initialStones", initialStoneList);
-    }
-    String initialPlayer = collectInitialPlayer(initialStateAnchor);
-    if (initialPlayer != null) {
-      request.put("initialPlayer", initialPlayer);
-    }
-    request.put(
-        "rules",
-        explicitRequestTargetVisits > 0 && requestRules != null
-            ? requestRules
-            : resolveLocalAnalysisRules());
+    AnalysisRequestBuilder.addAnalysisPosition(request, analyzeNode, snapshotAnchor);
+    request.put("rules", position.rules().value());
     request.put(
         "komi",
         explicitRequestTargetVisits > 0 && !Double.isNaN(requestKomi)
@@ -2149,51 +2256,39 @@ public class AnalysisEngine {
         explicitRequestTargetVisits > 0 && requestBoardHeight > 0
             ? requestBoardHeight
             : Board.boardHeight);
-    ArrayList<Integer> moveTurns = new ArrayList<Integer>();
-    moveTurns.add(moveList.size());
-    request.put("moves", moveList);
-    request.put("analyzeTurns", moveTurns);
-    JSONObject overrideSettings = new JSONObject();
-    overrideSettings.put("reportAnalysisWinratesAs", "SIDETOMOVE");
-    request.put("overrideSettings", overrideSettings);
     if (shutdownRequested) {
       requestDispatchFailed = true;
-      return false;
+      return -1;
     }
-    analyzeMap.put(requestId, analyzeNode);
+    analyzeMap.put(requestId, position);
     requestProvenance()
         .put(
             requestId,
             captureRequestProvenance(request.get("rules").toString(), request.getDouble("komi")));
+    protectOutputBeforeSending(position.rules());
     if (!shutdownRequested && sendCommand(request.toString()) && !requestDispatchFailed) {
-      return true;
+      return requestId;
     }
     analyzeMap.remove(requestId);
     requestProvenance().remove(requestId);
     requestDispatchFailed = true;
-    return false;
+    return -1;
   }
 
-  private boolean sendRemoteGtpRequest(BoardHistoryNode analyzeNode) {
-    return sendRemoteGtpRequest(analyzeNode, targetAnalysisVisits());
-  }
-
-  private boolean sendRemoteGtpRequest(BoardHistoryNode analyzeNode, int targetVisits) {
-    int requestId =
-        enqueueRemoteGtpRequest(
-            analyzeNode, Math.max(1, targetVisits), buildRemoteGtpSetupCommands(analyzeNode));
-    if (remoteGtpActiveJob == null && !remoteGtpWaitingForStopAck) {
-      if (!startNextRemoteGtpJob()) {
-        analyzeMap.remove(requestId);
-        requestDispatchFailed = true;
-        return false;
-      }
+  static boolean isUnplayableAnchor(BoardHistoryNode anchor) {
+    BoardHistoryNode initial = resolveInitialStateAnchor(anchor);
+    if (initial != null) {
+      return EngineSetup.hasGroupWithoutLiberty(initial.getData().stones, Board.boardWidth, Board.boardHeight);
     }
-    return true;
+    if (!Lizzie.board.hasStartStone) return false;
+    EngineSetup setup = new EngineSetup(Board.boardWidth, Board.boardHeight);
+    for (Movelist move : Lizzie.board.startStonelist) {
+      if (!move.ispass && !setup.add(move.x, move.y, move.isblack)) return true;
+    }
+    return setup.hasGroupWithoutLiberty();
   }
 
-  private void enqueueRemoteGtpMainlineRequests(
-      int targetVisits, RemoteGtpMainlineSelector selector) {
+  private static List<BoardHistoryNode> selectMainlineNodes(MainlineSelector selector) {
     List<BoardHistoryNode> selectedNodes = new ArrayList<BoardHistoryNode>();
     BoardHistoryNode node = firstHistoryActionNode(Lizzie.board.getHistory().getStart());
     int moveNum = 1;
@@ -2204,28 +2299,48 @@ public class AnalysisEngine {
       node = nextHistoryActionNode(node);
       moveNum++;
     }
-    List<BoardHistoryNode> orderedNodes = orderRemoteGtpMainlineNodes(selectedNodes);
-    enqueueRemoteGtpRequests(orderedNodes, targetVisits);
+    return selectedNodes;
+  }
+
+  private void dispatchMainlineRequests(
+      List<BoardHistoryNode> nodes, int targetVisits, boolean includeOwnership) {
+    if (useRemoteCompute) enqueueRemoteGtpRequests(orderRemoteGtpMainlineNodes(nodes), targetVisits);
+    else dispatchPositionBatch(nodes, targetVisits, includeOwnership);
   }
 
   private void enqueueRemoteGtpRequests(List<BoardHistoryNode> orderedNodes, int targetVisits) {
-    BoardHistoryNode previousQueuedNode = null;
+    RequestPosition previous = null;
+    RequestRules rules = selectedRequestRules();
+    boolean jsonPosition = usesJsonAnalysisPosition();
     for (BoardHistoryNode selectedNode : orderedNodes) {
-      if (shutdownRequested || !requestStillTargetsCurrentGame()) {
+      BoardData data = selectedNode.getData();
+      if (!requestStillTargetsCurrentGame() || (previous != null && !stillOwnsPosition(previous))) {
         requestDispatchFailed = true;
-        break;
+        return;
       }
+      RequestPosition position;
+      // A turn-zero JSON query is specific to its selected node. Its child needs real history again.
+      boolean restart = previous == null || (jsonPosition
+          && (needsJsonTurnSnapshot(selectedNode) || needsJsonTurnSnapshot(previous.node())));
       List<String> commands =
-          previousQueuedNode == null
-              ? buildRemoteGtpSetupCommands(selectedNode)
-              : buildRemoteGtpIncrementalCommands(previousQueuedNode, selectedNode);
+          restart ? null : buildRemoteGtpIncrementalCommands(previous.node(), selectedNode);
       if (commands == null) {
-        commands = buildRemoteGtpSetupCommands(selectedNode);
+        position = prepareRequestPosition(selectedNode, rules);
+        if (position == null) return;
+        commands = buildRemoteGtpSetupCommands(position);
+      } else {
+        var scoring = previous.scoring().afterReplay(previous.node(), selectedNode);
+        position = new RequestPosition(selectedNode, data, previous.anchor(), previous.rules(), scoring);
       }
       captureRequestPosition(selectedNode);
-      enqueueRemoteGtpRequest(selectedNode, Math.max(1, targetVisits), commands);
-      previousQueuedNode = selectedNode;
+      enqueueRemoteGtpRequest(position, Math.max(1, targetVisits), commands);
+      previous = position;
     }
+    startQueuedRemoteGtpBatch();
+  }
+
+  private void startQueuedRemoteGtpBatch() {
+    if (requestDispatchFailed) return;
     if (shutdownRequested
         || (!remoteGtpQueue().isEmpty() && !startNextRemoteGtpJob())) {
       requestDispatchFailed = true;
@@ -2252,24 +2367,24 @@ public class AnalysisEngine {
   }
 
   private int enqueueRemoteGtpRequest(
-      BoardHistoryNode analyzeNode, int targetVisits, List<String> commands) {
+      RequestPosition position, int targetVisits, List<String> commands) {
     int requestId = globalID++;
-    analyzeMap.put(requestId, analyzeNode);
+    analyzeMap.put(requestId, position);
     remoteGtpQueue()
         .addLast(
             new RemoteGtpAnalyzeJob(
                 requestId,
-                analyzeNode,
                 Math.max(1, targetVisits),
                 commands,
-                remoteGtpRules(),
+                position.rules().value().toString(),
+                position.scoring(),
                 explicitRequestTargetVisits > 0 && !Double.isNaN(requestKomi)
                     ? requestKomi
                     : Lizzie.board.getHistory().getGameInfo().getKomi()));
     return requestId;
   }
 
-  private boolean startNextRemoteGtpJob() {
+  private synchronized boolean startNextRemoteGtpJob() {
     if (shutdownRequested
         || (selectedCurrentEngine != null && !selectedCurrentEngine.matchesCurrentEngine())) {
       requestDispatchFailed = true;
@@ -2288,86 +2403,40 @@ public class AnalysisEngine {
     if (job == null) {
       return true;
     }
+    RequestPosition position = analyzeMap.get(job.id);
+    if (position == null || !stillOwnsPosition(position) || !requestStillTargetsCurrentGame()) return false;
     remoteGtpActiveJob = job;
     remoteGtpStopSent = false;
     remoteGtpAnalyzeResponseStarted = false;
     remoteGtpAnalyzeCompletionReceived = false;
     remoteGtpStopAckReceived = false;
-    if (sharedForegroundEngine != null) {
-      return startSharedForegroundGtpJob(job);
-    }
-    int analyzeCommandId = nextRemoteGtpAnalyzeCommandId();
-    remoteGtpExpectedAnalyzeCommandId = analyzeCommandId;
-    boolean analyzeCommandSent = false;
-    for (String command : job.commands) {
-      String commandToSend = command;
-      if (command.startsWith("kata-analyze ")) {
-        if (analyzeCommandSent) {
-          remoteGtpActiveJob = null;
-          remoteGtpExpectedAnalyzeCommandId = 0;
-          requestDispatchFailed = true;
-          return false;
-        }
-        analyzeCommandSent = true;
-        captureRemoteRequestProvenance(job);
-        commandToSend = analyzeCommandId + " " + command;
-      }
-      if (!sendCommand(commandToSend)) {
-        remoteGtpActiveJob = null;
-        remoteGtpExpectedAnalyzeCommandId = 0;
-        requestDispatchFailed = true;
-        return false;
-      }
-    }
-    if (!analyzeCommandSent) {
-      remoteGtpActiveJob = null;
-      remoteGtpExpectedAnalyzeCommandId = 0;
-      requestDispatchFailed = true;
-      return false;
-    }
-    return true;
+    remoteGtpPendingCommands = new ArrayDeque<>(job.commands);
+    protectOutputBeforeSending(position.rules());
+    if (sendRemoteGtpCommands()) return true;
+    remoteGtpActiveJob = null;
+    remoteGtpExpectedAnalyzeCommandId = 0;
+    resetRemoteGtpSetupState();
+    requestProvenance().remove(job.id);
+    return false;
   }
 
-  private boolean startSharedForegroundGtpJob(RemoteGtpAnalyzeJob job) {
-    ArrayDeque<String> setupCommands = new ArrayDeque<String>();
-    String analyzeCommand = null;
-    for (String command : job.commands) {
-      if (command.startsWith("kata-analyze ")) {
-        if (analyzeCommand != null) {
-          return false;
-        }
-        analyzeCommand = command;
-      } else {
-        setupCommands.addLast(command);
-      }
-    }
-    if (analyzeCommand == null) {
-      return false;
-    }
-    remoteGtpPendingSetupCommands = setupCommands;
-    remoteGtpPendingAnalyzeCommand = analyzeCommand;
-    return sendNextSharedForegroundSetupCommand();
-  }
-
-  private boolean sendNextSharedForegroundSetupCommand() {
-    if (remoteGtpPendingSetupCommands != null && !remoteGtpPendingSetupCommands.isEmpty()) {
-      String command =
-          resolveSharedForegroundSetupCommand(remoteGtpPendingSetupCommands.removeFirst());
-      int commandId = nextRemoteGtpSetupCommandId();
-      remoteGtpExpectedSetupCommandId = commandId;
-      if (!sendCommand(commandId + " " + command)) {
-        remoteGtpExpectedSetupCommandId = 0;
-        return false;
-      }
-      scheduleRemoteGtpSetupAckTimeout(commandId);
+  private boolean sendRemoteGtpCommands() {
+    if (shutdownRequested) return false;
+    // Pipeline a dedicated engine's ordered GTP writes to avoid a network round trip per move.
+    // A shared foreground lease stages each mutation individually for safe handback on failure.
+    if (remoteGtpPendingCommands.size() > 1) {
+      do {
+        String command = resolveSharedForegroundSetupCommand(remoteGtpPendingCommands.removeFirst());
+        int id = nextRemoteGtpSetupCommandId();
+        if (remoteGtpExpectedSetupCommandId == 0) remoteGtpExpectedSetupCommandId = id;
+        remoteGtpLastSetupCommandId = id;
+        if (!sendCommand(id + " " + command)) return false;
+      } while (sharedForegroundEngine == null && remoteGtpPendingCommands.size() > 1);
+      scheduleRemoteGtpSetupAckTimeout(remoteGtpExpectedSetupCommandId);
       return true;
     }
-    String analyzeCommand = remoteGtpPendingAnalyzeCommand;
-    remoteGtpPendingAnalyzeCommand = null;
-    remoteGtpPendingSetupCommands = null;
-    if (analyzeCommand == null) {
-      return false;
-    }
+    String analyzeCommand = remoteGtpPendingCommands.removeFirst();
+    remoteGtpPendingCommands = null;
     int commandId = nextRemoteGtpAnalyzeCommandId();
     remoteGtpExpectedAnalyzeCommandId = commandId;
     captureRemoteRequestProvenance(remoteGtpActiveJob);
@@ -2591,7 +2660,9 @@ public class AnalysisEngine {
     finishFailedRequestDispatch(!silentProgress);
   }
 
-  private List<String> buildRemoteGtpSetupCommands(BoardHistoryNode analyzeNode) {
+  private List<String> buildRemoteGtpSetupCommands(RequestPosition request) {
+    BoardHistoryNode analyzeNode = request.node();
+    BoardHistoryNode snapshotAnchor = request.anchor();
     List<String> commands = new ArrayList<String>();
     int boardWidth =
         explicitRequestTargetVisits > 0 && requestBoardWidth > 0
@@ -2611,8 +2682,7 @@ public class AnalysisEngine {
       commands.add("rectangular_boardsize " + boardWidth + " " + boardHeight);
     }
     commands.add("komi " + komi);
-    commands.add("kata-set-rules " + remoteGtpRules());
-    BoardHistoryNode snapshotAnchor = findSnapshotAnchor(analyzeNode);
+    commands.add("kata-set-rules " + request.rules().value());
     BoardHistoryNode initialStateAnchor = resolveInitialStateAnchor(snapshotAnchor);
     StringBuilder position = new StringBuilder("set_position");
     for (String[] stone : collectInitialStones(initialStateAnchor)) {
@@ -2662,7 +2732,7 @@ public class AnalysisEngine {
         return null;
       }
       current = current.next().get();
-      if (isSnapshotAnchor(current)) {
+      if (current.requiresEngineSnapshot()) {
         return null;
       }
       BoardData data = current.getData();
@@ -2688,64 +2758,13 @@ public class AnalysisEngine {
     return interval > 0 ? interval : 50;
   }
 
-  private String remoteGtpRules() {
-    if (explicitRequestTargetVisits > 0 && requestRemoteGtpRules != null) {
-      return requestRemoteGtpRules;
+  private RequestRules resolveAnalysisRules() {
+    Config config = Lizzie.config;
+    if (selectedCurrentEngine != null
+        || (sharedForegroundEngine != null && config != null && config.analysisUseCurrentRules)) {
+      return new RequestRules(CURRENT_FOREGROUND_RULES, false);
     }
-    return resolveRemoteGtpRules();
-  }
-
-  private Object resolveLocalAnalysisRules() {
-    if (Lizzie.config == null) {
-      return "tromp-taylor";
-    }
-    if (!Lizzie.config.analysisUseCurrentRules) {
-      String rules = Lizzie.config.analysisSpecificRules;
-      return rules == null || rules.isEmpty() ? "tromp-taylor" : new JSONObject(rules);
-    }
-    String currentRules = Lizzie.config.currentKataGoRules;
-    if (currentRules != null && !currentRules.isEmpty()) {
-      String trimmed = currentRules.trim();
-      if (trimmed.startsWith("=")) {
-        trimmed = trimmed.substring(1).trim();
-      }
-      return trimmed.isEmpty() ? "tromp-taylor" : new JSONObject(trimmed);
-    }
-    String autoRules = Lizzie.config.kataRules;
-    if (Lizzie.config.autoLoadKataRules && autoRules != null && !autoRules.isEmpty()) {
-      return new JSONObject(autoRules);
-    }
-    return "tromp-taylor";
-  }
-
-  private String resolveRemoteGtpRules() {
-    if (selectedCurrentEngine != null) return CURRENT_FOREGROUND_RULES;
-    if (Lizzie.config == null) {
-      return "tromp-taylor";
-    }
-    if (!Lizzie.config.analysisUseCurrentRules) {
-      String rules = Lizzie.config.analysisSpecificRules;
-      return rules == null || rules.trim().isEmpty() ? "tromp-taylor" : rules.trim();
-    }
-    if (sharedForegroundEngine != null) {
-      return CURRENT_FOREGROUND_RULES;
-    }
-    String currentRules = Lizzie.config.currentKataGoRules;
-    if (currentRules != null && !currentRules.trim().isEmpty()) {
-      String trimmed = currentRules.trim();
-      if (trimmed.startsWith("=")) {
-        trimmed = trimmed.substring(1).trim();
-      }
-      if (!trimmed.isEmpty()) {
-        return trimmed;
-      }
-    }
-    if (Lizzie.config.autoLoadKataRules
-        && Lizzie.config.kataRules != null
-        && !Lizzie.config.kataRules.trim().isEmpty()) {
-      return Lizzie.config.kataRules.trim();
-    }
-    return "tromp-taylor";
+    return RequestRules.fromConfig(config, useRemoteCompute);
   }
 
   static String currentAnalysisRulesSignature() {
@@ -2757,7 +2776,7 @@ public class AnalysisEngine {
         + "\u001f"
         + String.valueOf(config.analysisSpecificRules)
         + "\u001f"
-        + String.valueOf(config.currentKataGoRules)
+        + String.valueOf(config.currentRulesReadback().line())
         + "\u001f"
         + config.autoLoadKataRules
         + "\u001f"
@@ -2775,11 +2794,7 @@ public class AnalysisEngine {
     remoteGtpExpectedRulesCommandId = 0;
     remoteGtpExpectedSetupCommandId = 0;
     cancelRemoteGtpSetupAckTimeout();
-    if (remoteGtpPendingSetupCommands != null) {
-      remoteGtpPendingSetupCommands.clear();
-    }
-    remoteGtpPendingSetupCommands = null;
-    remoteGtpPendingAnalyzeCommand = null;
+    remoteGtpPendingCommands = null;
     sharedForegroundOriginalRules = null;
   }
 
@@ -2803,6 +2818,23 @@ public class AnalysisEngine {
 
   private static boolean isRealHistoryAction(BoardData data) {
     return data != null && (data.isMoveNode() || (data.isPassNode() && !data.dummy));
+  }
+
+  static BoardHistoryNode jsonAnalysisAnchor(BoardHistoryNode target) {
+    return needsJsonTurnSnapshot(target) ? target : target.findEngineSnapshotAnchor();
+  }
+
+  private static boolean needsJsonTurnSnapshot(BoardHistoryNode target) {
+    for (BoardHistoryNode node = target; node.previous().isPresent() && !node.requiresEngineSnapshot();
+        node = node.previous().get()) {
+      BoardData data = node.getData();
+      if (isRealHistoryAction(data)) {
+        // KataGo analyzes the opponent of the last replayed move, even if the next move
+        // has the same color. Only the selected position needs to restart at turn zero.
+        return data.lastMoveColor.isBlack() == target.getData().blackToPlay;
+      }
+    }
+    return false;
   }
 
   private static boolean shouldAnalyzeTurn(int moveNum, int startMove, int endMove) {
@@ -2874,45 +2906,6 @@ public class AnalysisEngine {
       return root.getData().blackToPlay ? "B" : "W";
     }
     return null;
-  }
-
-  static BoardHistoryNode findSnapshotAnchor(BoardHistoryNode analyzeNode) {
-    BoardHistoryNode current = analyzeNode;
-    while (true) {
-      if (isSnapshotAnchor(current)) {
-        return current;
-      }
-      if (!current.previous().isPresent()) {
-        return null;
-      }
-      current = current.previous().get();
-    }
-  }
-
-  private static boolean isSnapshotAnchor(BoardHistoryNode node) {
-    if (!node.getData().isSnapshotNode()) {
-      return false;
-    }
-    if (node.previous().isPresent()) {
-      return true;
-    }
-    BoardData data = node.getData();
-    if (data.moveNumber > 0 || data.lastMove.isPresent()) {
-      return true;
-    }
-    if (!data.blackToPlay) {
-      return true;
-    }
-    for (Stone stone : data.stones) {
-      if (stone.isBlack() || stone.isWhite()) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  private static ArrayList<String[]> collectHistoryActions(BoardHistoryNode analyzeNode) {
-    return collectHistoryActions(analyzeNode, findSnapshotAnchor(analyzeNode));
   }
 
   static ArrayList<String[]> collectHistoryActions(
@@ -3036,9 +3029,10 @@ public class AnalysisEngine {
 
   public void shutdown() {
     requestShutdown();
+    isNormalEnd = true;
     isLoaded = false;
     AnalysisResourceCoordinator.processStopped(this, purpose, process);
-    closeReaderResources();
+    closeReaderResources(false);
     shutdownRemoteGtpSetupAckTimeoutExecutor();
     releaseSharedForegroundLease();
   }
@@ -3060,7 +3054,9 @@ public class AnalysisEngine {
   }
 
   public boolean sendCommand(String command) {
-    AnalysisResourceCoordinator.commandSent(this, purpose, command);
+    if (EngineObservation.engineDiagnosticsEnabled()) {
+      AnalysisResourceCoordinator.commandSent(this, purpose, command, sharedDiagnosticVisibility());
+    }
     if (sharedForegroundEngine != null) {
       return sharedForegroundEngine.sendExclusiveGtpCommand(command);
     }
@@ -3069,7 +3065,7 @@ public class AnalysisEngine {
       outputStream.flush();
       return true;
     } catch (Exception e) {
-      e.printStackTrace();
+      reportResponseFailure("stdin", "io-error", e);
       return false;
     }
   }
@@ -3144,6 +3140,7 @@ public class AnalysisEngine {
             || (Lizzie.board != null
                 && Lizzie.board.getHistory() != null
                 && Lizzie.board.getHistory().getStart() == requestHistoryRoot
+                && requestHistoryRoot.getData() == requestRootData
                 && (requestBoardWidth < 0 || Board.boardWidth == requestBoardWidth)
                 && (requestBoardHeight < 0 || Board.boardHeight == requestBoardHeight)
                 && (Double.isNaN(requestKomi)
@@ -3207,41 +3204,31 @@ public class AnalysisEngine {
 
   private static final class RemoteGtpAnalyzeJob {
     private final int id;
-    private final BoardHistoryNode node;
     private final int targetVisits;
     private final List<String> commands;
     private final String rules;
+    private final SnapshotScoring scoring;
     private final double komi;
 
     private RemoteGtpAnalyzeJob(
         int id,
-        BoardHistoryNode node,
         int targetVisits,
         List<String> commands,
         String rules,
+        SnapshotScoring scoring,
         double komi) {
       this.id = id;
-      this.node = node;
       this.targetVisits = targetVisits;
       this.commands = commands;
       this.rules = rules;
+      this.scoring = scoring;
       this.komi = komi;
     }
   }
 
-  private static final class RemoteGtpRootInfo {
-    private final int visits;
-    private final double winrate;
-    private final double scoreLead;
+  private record AnalysisRootInfo(int visits, double winrate, double scoreLead) {}
 
-    private RemoteGtpRootInfo(int visits, double winrate, double scoreLead) {
-      this.visits = visits;
-      this.winrate = winrate;
-      this.scoreLead = scoreLead;
-    }
-  }
-
-  private interface RemoteGtpMainlineSelector {
+  private interface MainlineSelector {
     boolean shouldAnalyze(BoardHistoryNode node, int moveNum);
   }
 }

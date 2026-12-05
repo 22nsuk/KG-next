@@ -75,7 +75,7 @@ class BottomToolbarAutoAnalyzeStopTest {
     Path workDirectory = Files.createDirectories(tempDir.resolve("portable user-data"));
 
     Path output =
-        BottomToolbar.resolveAutoAnalyzeOutput(
+        AnalysisResultSave.resolveOutput(
             null, workDirectory.toFile(), "analyzed", "20260831143000");
 
     assertEquals(
@@ -89,7 +89,7 @@ class BottomToolbarAutoAnalyzeStopTest {
     Path source = sourceDirectory.resolve("training-game");
 
     Path output =
-        BottomToolbar.resolveAutoAnalyzeOutput(
+        AnalysisResultSave.resolveOutput(
             source.toFile(), tempDir.toFile(), "analyzed", "20260831143100");
 
     assertEquals(sourceDirectory.resolve("training-game_analyzed_20260831143100.sgf"), output);

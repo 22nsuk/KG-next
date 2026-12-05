@@ -42,6 +42,8 @@ public final class ExactSnapshotEngineRestore {
   static final String UNSUPPORTED_WHITE_TO_PLAY_DETAIL =
       "Remote exact snapshot restore cannot represent a white-to-play position with an "
           + "empty real tail.";
+  static final String ZERO_LIBERTY_POSITION_DETAIL =
+      "The recorded position contains a group with no liberties. Go analysis cannot replay this history.";
   private static final ScheduledExecutorService DELETE_EXECUTOR =
       Executors.newSingleThreadScheduledExecutor(ExactSnapshotEngineRestore::newCleanupThread);
 
@@ -50,6 +52,7 @@ public final class ExactSnapshotEngineRestore {
   enum FailureCategory {
     ADMISSION_STALE,
     SNAPSHOT_PREPARATION,
+    INCOMPATIBLE_SCORING,
     UNSUPPORTED_REMOTE_POSITION,
     SEND_FAILED,
     GTP_ERROR,
@@ -75,11 +78,18 @@ public final class ExactSnapshotEngineRestore {
     }
   }
 
-  /** These preflight failures need a different engine, launcher or location, not a retry. */
+  /** An unchanged engine, position and rules cannot succeed on an automatic retry. */
   public static boolean isPermanentPositionRestoreFailure(Throwable failure) {
     return failure instanceof Failure exactFailure
         && (exactFailure.category() == FailureCategory.SNAPSHOT_PREPARATION
+            || exactFailure.category() == FailureCategory.INCOMPATIBLE_SCORING
             || exactFailure.category() == FailureCategory.UNSUPPORTED_REMOTE_POSITION);
+  }
+
+  static boolean canRetryPositionRestoreManually(Throwable failure) {
+    return !isPermanentPositionRestoreFailure(failure)
+        || (failure instanceof Failure exactFailure
+            && exactFailure.category() == FailureCategory.INCOMPATIBLE_SCORING);
   }
 
   public static Optional<PreparedRestore> prepare(
@@ -99,8 +109,23 @@ public final class ExactSnapshotEngineRestore {
 
   public static PreparedRestore prepareCurrentPosition(
       Leelaz.ExactSnapshotRestoreAdmission admission, BoardData positionData) {
+    return prepareDiagram(admission, positionData, null);
+  }
+
+  /** Keep the observed diagram shortcut when replay and flattening have the same scoring inputs. */
+  static PreparedRestore prepareObservedPosition(Leelaz.ExactSnapshotRestoreAdmission admission,
+      BoardHistoryNode node, boolean preserveAnchoredTail) {
+    var scoring = SnapshotScoring.at(node, Lizzie.board.getHistory().getGameInfo().getHandicap());
+    if (scoring.restricted() || (preserveAnchoredTail && node.findEngineSnapshotAnchor() != null)) {
+      return prepareCurrentHistoryPosition(admission, node);
+    }
+    return prepareDiagram(admission, node.getData(), scoring);
+  }
+
+  private static PreparedRestore prepareDiagram(Leelaz.ExactSnapshotRestoreAdmission admission,
+      BoardData positionData, SnapshotScoring scoring) {
     try {
-      return new PreparedRestore(RestorePlan.capture(admission, positionData));
+      return new PreparedRestore(RestorePlan.capture(admission, positionData, scoring));
     } catch (RuntimeException | Error failure) {
       admission.completeBoardSync();
       throw failure;
@@ -125,6 +150,22 @@ public final class ExactSnapshotEngineRestore {
     }
   }
 
+  /** Freeze the complete GTP position for a history with no setup snapshot. */
+  static List<String> captureRootReplayCommands(BoardHistoryNode target, Leelaz engine) {
+    BoardData root = RestorePlan.findHistoryOrigin(target).getData();
+    int[] size = resolveSnapshotBoardSize(root);
+    Double komi = captureHistoryKomi();
+    if (komi == null) komi = captureKomi(engine, root);
+    List<String> commands = new ArrayList<>();
+    commands.add(buildBoardSizeCommand(size[0], size[1]));
+    commands.add("clear_board");
+    if (komi != null) commands.add("komi " + komi);
+    for (TailAction action : RestorePlan.captureTail(target, null, size[0], size[1])) {
+      commands.add(action.command);
+    }
+    return commands;
+  }
+
   /** Board evidence frozen before admission; contains no engine or mutable history references. */
   public static final class FrozenHistoryPosition {
     private final BoardData snapshot;
@@ -132,21 +173,21 @@ public final class ExactSnapshotEngineRestore {
     private final Double komi;
     private final boolean initialHandicap;
     private final boolean emptyOrigin;
+    private final SnapshotScoring anchorScoring;
+    private final SnapshotScoring targetScoring;
 
-    private FrozenHistoryPosition(BoardHistoryNode target, int handicap, Double komi) {
-      SnapshotAnchor anchor = RestorePlan.findSnapshotAnchor(target);
-      if (anchor == null) {
-        BoardHistoryNode root = RestorePlan.findHistoryOrigin(target);
-        anchor = new SnapshotAnchor(root, root.getData());
-      }
-      snapshot = anchor.data.clone();
+    private FrozenHistoryPosition(
+        BoardHistoryNode target, BoardHistoryNode anchor, int handicap, Double komi) {
+      snapshot = anchor.getData().clone();
       int[] size = resolveSnapshotBoardSize(snapshot);
       snapshot.setProperty("SZ", formatBoardSizeTag(size[0], size[1]));
-      tail = List.copyOf(RestorePlan.captureTail(target, anchor.node, size[0], size[1]));
+      tail = List.copyOf(RestorePlan.captureTail(target, anchor, size[0], size[1]));
       this.komi = komi;
-      initialHandicap = InitialHandicapSetup.isInitialHandicap(anchor.node, handicap, size[0], size[1])
+      anchorScoring = SnapshotScoring.at(anchor, handicap);
+      targetScoring = anchorScoring.afterReplay(anchor, target);
+      initialHandicap = InitialHandicapSetup.isInitialHandicap(anchor, handicap, size[0], size[1])
           && !snapshot.blackToPlay;
-      boolean empty = !anchor.node.previous().isPresent() && snapshot.blackToPlay;
+      boolean empty = !anchor.previous().isPresent() && snapshot.blackToPlay;
       if (snapshot.stones == null) {
         empty = false;
       } else {
@@ -157,11 +198,15 @@ public final class ExactSnapshotEngineRestore {
       emptyOrigin = empty;
     }
 
+    private RestorePlan planFor(Leelaz.ExactSnapshotRestoreAdmission admission) {
+      return new RestorePlan(admission, snapshot, tail, komi, initialHandicap, emptyOrigin,
+          anchorScoring, targetScoring);
+    }
+
     public PreparedRestore prepare(Leelaz.ExactSnapshotRestoreAdmission admission) {
       try {
         admission.authority().requireExactSnapshotRestoreAdmission(admission);
-        return new PreparedRestore(new RestorePlan(admission.authority(), admission.mirror(),
-            snapshot, tail, komi, admission, initialHandicap, emptyOrigin));
+        return new PreparedRestore(planFor(admission));
       } catch (RuntimeException | Error failure) {
         admission.completeBoardSync();
         throw failure;
@@ -172,7 +217,9 @@ public final class ExactSnapshotEngineRestore {
   public static FrozenHistoryPosition freezeHistoryPosition(
       BoardHistoryNode target, int handicap, Double komi) {
     if (target == null) throw new IllegalArgumentException("target");
-    return new FrozenHistoryPosition(target, handicap, komi);
+    BoardHistoryNode anchor = target.findEngineSnapshotAnchor();
+    if (anchor == null) anchor = RestorePlan.findHistoryOrigin(target);
+    return new FrozenHistoryPosition(target, anchor, handicap, komi);
   }
 
   private static void validateCurrentPosition(BoardData sourceData) {
@@ -216,6 +263,11 @@ public final class ExactSnapshotEngineRestore {
   private static Completion execute(RestorePlan plan) {
     RestoreLifecycle lifecycle = null;
     try {
+      if (plan.unsupportedSetup) {
+        throw new Failure(FailureCategory.SNAPSHOT_PREPARATION, ZERO_LIBERTY_POSITION_DETAIL);
+      }
+      requireCompatibleScoring(plan);
+      plan.admission.setScoring(plan.anchorScoring);
       List<Leelaz> remoteTargets = new ArrayList<>();
       List<Leelaz> localTargets = new ArrayList<>();
       for (Leelaz target : plan.targetEngines) {
@@ -275,12 +327,23 @@ public final class ExactSnapshotEngineRestore {
           targetEngine.komi = plan.komi.floatValue();
         }
       }
+      requireCompatibleScoring(plan);
+      // Only the complete, acknowledged tail establishes the final scoring state on every reader.
+      plan.admission.setScoring(plan.targetScoring);
       return new Completion();
     } finally {
       if (lifecycle != null) {
         lifecycle.finishTailReplay();
       }
       plan.admission.completeBoardSync();
+    }
+  }
+
+  private static void requireCompatibleScoring(RestorePlan plan) {
+    if (!plan.targetScoring.restricted()) return;
+    for (Leelaz target : plan.targetEngines) {
+      var conflict = plan.targetScoring.conflict(target.currentConfirmedRules(), false);
+      if (conflict != null) throw new Failure(FailureCategory.INCOMPATIBLE_SCORING, conflict.detail);
     }
   }
 
@@ -301,7 +364,7 @@ public final class ExactSnapshotEngineRestore {
   }
 
   private static void restoreRemoteSnapshotInBand(RestorePlan plan, List<Leelaz> remoteTargets) {
-    restoreCommandWithResponse(plan, remoteTargets, buildBoardSizeCommand(plan));
+    restoreCommandWithResponse(plan, remoteTargets, buildBoardSizeCommand(plan.boardWidth, plan.boardHeight));
     if ((plan.initialHandicap || plan.emptyOrigin) && !plan.preclear) {
       restoreCommandWithResponse(plan, remoteTargets, "clear_board");
     }
@@ -343,10 +406,8 @@ public final class ExactSnapshotEngineRestore {
                 commands, loadMirror, plan.admission, () -> {}, null));
   }
 
-  private static String buildBoardSizeCommand(RestorePlan plan) {
-    return plan.boardWidth == plan.boardHeight
-        ? "boardsize " + plan.boardWidth
-        : "rectangular_boardsize " + plan.boardWidth + " " + plan.boardHeight;
+  private static String buildBoardSizeCommand(int width, int height) {
+    return width == height ? "boardsize " + width : "rectangular_boardsize " + width + " " + height;
   }
 
   private static void restoreLocalSnapshotSgf(
@@ -709,6 +770,10 @@ public final class ExactSnapshotEngineRestore {
     if (boardArea <= 0) {
       throw new IllegalStateException("Snapshot data does not contain board stones.");
     }
+    if (snapshotData.zobrist != null
+        && snapshotData.zobrist.width() * snapshotData.zobrist.height() == boardArea) {
+      return new int[] {snapshotData.zobrist.width(), snapshotData.zobrist.height()};
+    }
     int[] boardSizeFromCurrentBoard = resolveBoardSizeFromCurrentBoard(boardArea);
     if (boardSizeFromCurrentBoard != null) {
       return boardSizeFromCurrentBoard;
@@ -823,6 +888,11 @@ public final class ExactSnapshotEngineRestore {
       this.plan = plan;
     }
 
+    /** The owner must keep ordinary forwarding gated even if navigation supersedes this restore. */
+    public boolean hasUnsupportedSetup() {
+      return plan.unsupportedSetup;
+    }
+
     public Completion execute() {
       if (!executed.compareAndSet(false, true)) {
         throw new IllegalStateException("Exact snapshot restore has already been executed");
@@ -839,8 +909,6 @@ public final class ExactSnapshotEngineRestore {
   }
 
   private static final class RestorePlan {
-    private final Leelaz engine;
-    private final Leelaz mirrorEngine;
     private final List<Leelaz> targetEngines;
     private final BoardData snapshotData;
     private final int boardWidth;
@@ -851,18 +919,21 @@ public final class ExactSnapshotEngineRestore {
     private final Leelaz.ExactSnapshotRestoreAdmission admission;
     private final boolean initialHandicap;
     private final boolean emptyOrigin;
+    private final boolean unsupportedSetup;
+    private final SnapshotScoring anchorScoring;
+    private final SnapshotScoring targetScoring;
 
     private RestorePlan(
-        Leelaz engine,
-        Leelaz mirrorEngine,
+        Leelaz.ExactSnapshotRestoreAdmission admission,
         BoardData snapshotData,
         List<TailAction> tail,
         Double restoreKomi,
-        Leelaz.ExactSnapshotRestoreAdmission admission,
         boolean initialHandicap,
-        boolean emptyOrigin) {
-      this.engine = engine;
-      this.mirrorEngine = mirrorEngine;
+        boolean emptyOrigin,
+        SnapshotScoring anchorScoring,
+        SnapshotScoring targetScoring) {
+      Leelaz engine = admission.authority();
+      Leelaz mirrorEngine = admission.mirror();
       this.targetEngines = mirrorEngine == null ? List.of(engine) : List.of(engine, mirrorEngine);
       this.snapshotData = snapshotData.clone();
       int[] boardSize = resolveSnapshotBoardSize(this.snapshotData);
@@ -874,6 +945,14 @@ public final class ExactSnapshotEngineRestore {
       this.preclear = admission.preclear();
       this.initialHandicap = initialHandicap;
       this.emptyOrigin = emptyOrigin;
+      this.anchorScoring = anchorScoring;
+      this.targetScoring = targetScoring;
+      // Native loadsgf can install a static diagram on engines that support it. KataGo and
+      // set_position require liberties; a suppressed capture also loses the original move history.
+      this.unsupportedSetup = this.snapshotData.stones != null
+          && EngineSetup.hasGroupWithoutLiberty(this.snapshotData.stones, boardWidth, boardHeight)
+          && (this.snapshotData.retainsUncapturedStones() || targetEngines.stream()
+              .anyMatch(target -> target.isKatago || target.requiresInBandSnapshotRestore(admission)));
     }
 
     private static Optional<RestorePlan> capture(
@@ -896,29 +975,24 @@ public final class ExactSnapshotEngineRestore {
         throw new IllegalArgumentException("admission");
       }
       Leelaz engine = admission.authority();
-      Leelaz mirrorEngine = admission.mirror();
       requireEngine(engine);
       engine.requireExactSnapshotRestoreAdmission(admission);
       if (target == null) {
         throw new IllegalArgumentException("target");
       }
-      SnapshotAnchor anchor = findSnapshotAnchor(target);
-      if (anchor == null && allowHistoryOrigin) {
-        BoardHistoryNode origin = findHistoryOrigin(target);
-        BoardData originData = origin.getData();
-        validateCurrentPosition(originData);
-        anchor = new SnapshotAnchor(origin, originData);
-      }
+      BoardHistoryNode anchor = target.findEngineSnapshotAnchor();
+      if (anchor == null && !allowHistoryOrigin) return Optional.empty();
+      BoardHistoryNode origin = findHistoryOrigin(target);
       if (anchor == null) {
-        return Optional.empty();
+        validateCurrentPosition(origin.getData());
+        anchor = origin;
       }
       BoardHistoryList history = Lizzie.board == null ? null : Lizzie.board.getHistory();
       int handicap = history == null || history.getGameInfo() == null
-          || history.getStart() != findHistoryOrigin(target)
-          ? 0 : history.getGameInfo().getHandicap();
-      FrozenHistoryPosition frozen = freezeHistoryPosition(target, handicap, captureHistoryKomi());
-      return Optional.of(new RestorePlan(engine, mirrorEngine, frozen.snapshot, frozen.tail,
-          frozen.komi, admission, frozen.initialHandicap, frozen.emptyOrigin));
+          || history.getStart() != origin ? 0 : history.getGameInfo().getHandicap();
+      FrozenHistoryPosition frozen =
+          new FrozenHistoryPosition(target, anchor, handicap, captureHistoryKomi());
+      return Optional.of(frozen.planFor(admission));
     }
 
     private static BoardHistoryNode findHistoryOrigin(BoardHistoryNode target) {
@@ -931,58 +1005,28 @@ public final class ExactSnapshotEngineRestore {
 
     private static RestorePlan capture(
         Leelaz.ExactSnapshotRestoreAdmission admission,
-        BoardData sourceData) {
+        BoardData sourceData, SnapshotScoring scoring) {
       if (admission == null) {
         throw new IllegalArgumentException("admission");
-    }
+      }
       Leelaz engine = admission.authority();
-      Leelaz mirrorEngine = admission.mirror();
       requireEngine(engine);
       engine.requireExactSnapshotRestoreAdmission(admission);
       validateCurrentPosition(sourceData);
+      if (sourceData.retainsUncapturedStones()) {
+        throw new Failure(FailureCategory.SNAPSHOT_PREPARATION, ZERO_LIBERTY_POSITION_DETAIL);
+      }
       BoardData snapshotData =
           sourceData.isSnapshotNode() ? sourceData : materializeCurrentPosition(sourceData);
-      return new RestorePlan(
-          engine,
-          mirrorEngine,
-          snapshotData,
-          Collections.emptyList(),
-          null,
-          admission, false, false);
+      SnapshotScoring diagramScoring = scoring != null ? scoring : SnapshotScoring.forDiagram(sourceData);
+      return new RestorePlan(admission, snapshotData, Collections.emptyList(), null,
+          false, false, diagramScoring, diagramScoring);
     }
 
     private static void requireEngine(Leelaz engine) {
       if (engine == null) {
         throw new IllegalArgumentException("engine");
       }
-    }
-
-    private static SnapshotAnchor findSnapshotAnchor(BoardHistoryNode target) {
-      for (BoardHistoryNode node = target; node != null; node = node.previous().orElse(null)) {
-        BoardData data = node.getData();
-        if (data != null && (node.hasRemovedStone() || isUsableSnapshotAnchor(node, data))) {
-          return new SnapshotAnchor(node, data);
-        }
-      }
-      return null;
-    }
-
-    private static boolean isUsableSnapshotAnchor(BoardHistoryNode node, BoardData data) {
-      if (!data.isSnapshotNode()) {
-        return false;
-      }
-      if (node.previous().isPresent()
-          || data.moveNumber > 0
-          || data.lastMove.isPresent()
-          || !data.blackToPlay) {
-        return true;
-      }
-      for (Stone stone : data.stones) {
-        if (stone.isBlack() || stone.isWhite()) {
-          return true;
-        }
-      }
-      return false;
     }
 
     private static List<TailAction> captureTail(
@@ -998,16 +1042,6 @@ public final class ExactSnapshotEngineRestore {
       }
       Collections.reverse(reversedTail);
       return reversedTail;
-    }
-  }
-
-  private static final class SnapshotAnchor {
-    private final BoardHistoryNode node;
-    private final BoardData data;
-
-    private SnapshotAnchor(BoardHistoryNode node, BoardData data) {
-      this.node = node;
-      this.data = data;
     }
   }
 

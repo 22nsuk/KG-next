@@ -1,6 +1,8 @@
 package featurecat.lizzie.analysis;
 
+import featurecat.lizzie.analysis.remote.RemoteComputeConfig;
 import featurecat.lizzie.logging.EngineObservation;
+import featurecat.lizzie.util.EngineThreadPolicy;
 import featurecat.lizzie.util.KataGoRuntimeHelper.NvidiaRuntimeStatus;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -8,6 +10,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -17,11 +20,44 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** Captures one user-facing startup failure without taking ownership of the engine process. */
 public final class EngineStartupDiagnostics implements AutoCloseable {
+  /**
+   * The one rule for which launches keep remote text out of shared diagnostics. Launch owners
+   * pass the command and only what the command cannot show, so a new launch path cannot forget
+   * the external SSH or WebSocket case.
+   */
+  public enum Transport {
+    OTHER, SSH, CUSTOM_WEBSOCKET;
+
+    /**
+     * @param command the decoded saved command
+     * @param ownerSsh SSH the command does not show, such as the owner's Java SSH session
+     */
+    public static Transport forLaunch(String command, boolean ownerSsh) {
+      if (ownerSsh || EngineThreadPolicy.isExternalSshCommand(command)) return SSH;
+      return RemoteComputeConfig.isCustomWebSocketEngineCommand(command) ? CUSTOM_WEBSOCKET : OTHER;
+    }
+
+    /** For a prepared argv, whose executable path may contain spaces the display command lost. */
+    public static Transport forArgv(List<String> argv) {
+      return EngineThreadPolicy.isExternalSshCommand(argv) ? SSH : OTHER;
+    }
+
+    public boolean isSsh() {
+      return this == SSH;
+    }
+
+    public EngineCommandVisibility sharedVisibility(EngineCommandVisibility launchVisibility) {
+      // A custom WebSocket can carry current rules read from a different, protected engine.
+      return this == OTHER ? launchVisibility : EngineCommandVisibility.HIDDEN;
+    }
+  }
+
   public record Policy(
       int pendingFailures, long deadlineMillis, int tailLines, int tailBytes, int diagnosticBytes) {
     public Policy {
@@ -60,13 +96,20 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
 
   private final Policy policy;
   private final Consumer<EngineStartupDiagnostic> publisher;
+  private final LongSupplier nanoTime;
   private final ScheduledThreadPoolExecutor tails;
   private final Semaphore slots;
   private final Set<Attempt> pending = ConcurrentHashMap.newKeySet();
 
   public EngineStartupDiagnostics(Policy policy, Consumer<EngineStartupDiagnostic> publisher) {
+    this(policy, publisher, System::nanoTime);
+  }
+
+  EngineStartupDiagnostics(
+      Policy policy, Consumer<EngineStartupDiagnostic> publisher, LongSupplier nanoTime) {
     this.policy = policy;
     this.publisher = publisher;
+    this.nanoTime = nanoTime;
     slots = new Semaphore(policy.pendingFailures());
     tails =
         new ScheduledThreadPoolExecutor(
@@ -79,34 +122,45 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
     tails.setRemoveOnCancelPolicy(true);
   }
 
-  public Attempt begin(String engineId, String purpose, List<String> command, boolean local) {
-    return begin(engineId, purpose, command, local, EngineCommandVisibility.VISIBLE);
-  }
-
-  /** The owner that decoded the command states whether its launch may appear in the record. */
+  /**
+   * The owner that decoded the command states whether its launch may appear in the record, and
+   * its transport, independently of local process ownership. Neither has a default, because a
+   * launch path that left one out would publish the command and its output. An argv that runs ssh
+   * or plink is recorded as SSH whatever the owner stated.
+   */
   public Attempt begin(
       String engineId,
       String purpose,
       List<String> command,
       boolean local,
-      EngineCommandVisibility visibility) {
-    return new Attempt(engineId, purpose, command, local, visibility);
+      EngineCommandVisibility visibility,
+      Transport transport) {
+    Objects.requireNonNull(visibility, "visibility");
+    Objects.requireNonNull(transport, "transport");
+    Transport recorded = Transport.forArgv(command).isSsh() ? Transport.SSH : transport;
+    return new Attempt(engineId, purpose, command, local, visibility, recorded);
   }
 
   public final class Attempt {
     private final String id = UUID.randomUUID().toString();
     private final boolean windows = System.getProperty("os.name", "").startsWith("Windows");
+
     /**
      * For a hidden command the record is composed field by field: the application's own values are
      * kept as they are, and nothing that came from the command or the engine's output is copied.
      */
     private final EngineCommandVisibility visibility;
+
+    private final boolean ssh;
+    private final Transport transport;
+    private volatile boolean receivedProtectedInput;
     private final JSONObject launch = new JSONObject();
     private final JSONObject sources = new JSONObject();
     private final List<Finding> preflight = new ArrayList<>();
     private final Tail stdout = new Tail();
     private final Tail stderr = new Tail();
     private Process process;
+    private boolean remoteStreamsAttached;
     private boolean ready;
     private boolean terminatedByOwner;
     private boolean stdoutEnded;
@@ -114,11 +168,12 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
     private boolean stdoutMerged;
     private boolean launchTruncated;
     private boolean finished;
-    private String outputError;
+    private boolean outputReadFailed;
     private Integer naturalExit;
     private String phase;
     private String originalError;
     private Instant failedAt;
+    private boolean drainingOutput;
     private long deadlineNanos;
     private ScheduledFuture<?> tailTask;
     private EngineStartupDiagnostic published;
@@ -128,8 +183,11 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
         String purpose,
         List<String> command,
         boolean local,
-        EngineCommandVisibility visibility) {
+        EngineCommandVisibility visibility,
+        Transport transport) {
       this.visibility = visibility;
+      this.transport = transport;
+      this.ssh = transport == Transport.SSH;
       launch
           .put("engineId", limited(engineId, 128))
           .put("launchPurpose", limited(purpose, 128))
@@ -137,7 +195,9 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
           .put("environmentState", "not-formed")
           .put("local", local)
           .put("platform", windows ? "windows" : "non-windows");
-      if (visibility.isHidden()) {
+      if (ssh) {
+        launch.put("transport", "ssh");
+      } else if (visibility.isHidden()) {
         launch
             .put("configuredCommand", EngineCommandVisibility.HIDDEN_VALUE)
             .put("commandHidden", true);
@@ -151,8 +211,40 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
       return id;
     }
 
+    public synchronized String engineId() {
+      return launch.getString("engineId");
+    }
+
+    public boolean isSsh() {
+      return ssh;
+    }
+
+    /** Unnumbered errors and either pipe can echo a prior request until this process exits. */
+    void protectSubsequentOutput() {
+      receivedProtectedInput = true;
+    }
+
+    boolean protectsProtocolOutput() {
+      return transport != Transport.OTHER || receivedProtectedInput;
+    }
+
+    /** How this attempt's protocol output and failures may be shared. */
+    EngineCommandVisibility sharedVisibility() {
+      return protectsProtocolOutput()
+          ? EngineCommandVisibility.HIDDEN
+          : EngineCommandVisibility.VISIBLE;
+    }
+
     public synchronized EngineStartupDiagnostic snapshot() {
       return published;
+    }
+
+    /** A window with no failure snapshot still belongs to this exact startup attempt. */
+    public synchronized EngineStartupDiagnostic snapshotOrFallback(
+        EngineStartupDiagnostic fallback) {
+      return published != null
+          ? published
+          : fallback.forAttempt(id, launch, policy.diagnosticBytes(), transport, protectsProtocolOutput());
     }
 
     /**
@@ -161,6 +253,10 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
     public synchronized void capture(ProcessBuilder builder) {
       if (process != null || !"not-formed".equals(launch.getString("environmentState")))
         throw new IllegalStateException("Launch context already frozen");
+      if (ssh) {
+        launch.put("environmentState", "final");
+        return;
+      }
       Path cwd =
           builder.directory() == null
               ? Path.of("").toAbsolutePath()
@@ -205,6 +301,7 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
     public synchronized void runtimePreflight(NvidiaRuntimeStatus status) {
       if (failedAt != null || !"not-formed".equals(launch.getString("environmentState")))
         throw new IllegalStateException("Preflight observation must precede final environment");
+      if (ssh) return;
       preflight.clear();
       // The checked scope and the ready detail name the directories searched next to the engine.
       sources.put(
@@ -238,6 +335,8 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
     }
 
     public synchronized void attachProcess(Process original) {
+      if (remoteStreamsAttached && original != null)
+        throw new IllegalStateException("Attempt already owns remote streams");
       if (process != null && process != original)
         throw new IllegalStateException("Attempt process replaced");
       process = original;
@@ -254,30 +353,87 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
       launch.put("readerIncarnation", readerIncarnation);
     }
 
+    /** Marks live remote readers; a failure before connection has no output tail to await. */
+    public synchronized void attachRemoteStreams(long readerIncarnation) {
+      attachRemoteStreams();
+      launch.put("readerIncarnation", readerIncarnation);
+    }
+
+    /** Owners without a numbered reader incarnation retain the existing attempt identity. */
+    public synchronized void attachRemoteStreams() {
+      if (process != null) throw new IllegalStateException("Attempt already owns a process");
+      remoteStreamsAttached = true;
+    }
+
     public synchronized void ready() {
       if (failedAt == null) ready = true;
+      notifyAll();
     }
 
     public synchronized boolean collectingOutput() {
-      return !ready && !finished;
+      // A ready SSH engine can still have local stderr in flight after its stdout closes.
+      return !finished
+          && (!ready || (ssh && drainingOutput && !stderrEnded))
+          && !expireOutputIfDue();
     }
 
-    public synchronized void output(String stream, String line) {
-      if (!collectingOutput()) return;
+    /** Starts this launch's single output deadline, independently of startup failure publication. */
+    synchronized void beginOutputDrain() {
+      if (!drainingOutput) {
+        deadlineNanos =
+            nanoTime.getAsLong() + TimeUnit.MILLISECONDS.toNanos(policy.deadlineMillis());
+        drainingOutput = true;
+      }
+      if (!outputDeadlineReached()) observeExit();
+    }
+
+    synchronized boolean outputDeadlineReached() {
+      return drainingOutput && nanoTime.getAsLong() - deadlineNanos >= 0;
+    }
+
+    /** Cleanup uses the owner's existing deadline for both startup and local runtime output. */
+    synchronized void awaitOutputCompletion() throws InterruptedException {
+      while (drainingOutput && collectingOutput()) {
+        long remaining = deadlineNanos - nanoTime.getAsLong();
+        if (remaining > 0) TimeUnit.NANOSECONDS.timedWait(this, remaining);
+      }
+    }
+
+    public void output(String stream, String line) {
+      output(stream, line, null);
+    }
+
+    /** Returns whether this line arrived within the attempt's output window, even after readiness. */
+    synchronized boolean output(String stream, String line, LocalEngineFailureOutput localOutput) {
+      if (finished || expireOutputIfDue()) return false;
+      if (localOutput != null) localOutput.output(stream, line);
+      if (ready) return true;
       if ("merged".equals(stream)) stdoutMerged = true;
-      ("stderr".equals(stream) ? stderr : stdout).add(line);
+      Tail target = "stderr".equals(stream) ? stderr : stdout;
+      if (transport != Transport.OTHER) {
+        // Shared evidence records activity even when the remote stream may echo private input.
+        if (line != null && target.lines.isEmpty()) target.add("observed");
+      } else {
+        target.add(receivedProtectedInput ? EngineCommandVisibility.HIDDEN.engineOutput(line) : line);
+      }
+      return true;
     }
 
     public synchronized void streamEnded(String stream, String error) {
+      if (finished || expireOutputIfDue()) return;
       if ("stderr".equals(stream)) stderrEnded = true;
       else stdoutEnded = true;
-      if (error != null) outputError = limited(error, 1024);
+      if (error != null) outputReadFailed = true;
+      if (drainingOutput) observeExit();
+      if (failedAt != null && tailComplete()) finishTail();
+      notifyAll();
     }
 
     /** Observe before destroy: an owner-induced exit is not evidence of a Loader failure. */
     public synchronized void beforeTermination() {
-      observeExit();
+      if (!outputDeadlineReached()) observeExit();
       if (naturalExit == null) terminatedByOwner = true;
+      if (ready) finished = true;
     }
 
     /**
@@ -285,7 +441,7 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
      * bounded, so a limit can never leave the beginning of a hidden value behind.
      */
     public EngineStartupDiagnostic fail(String stage, Throwable error) {
-      return fail(stage, visibility.errorText(error));
+      return fail(stage, protectsProtocolOutput() ? "" : visibility.errorText(error));
     }
 
     /**
@@ -293,17 +449,15 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
      *     Throwable)} and engine output through {@link #output(String, String)}
      */
     public synchronized EngineStartupDiagnostic fail(String stage, String error) {
-      if (ready || failedAt != null) return published;
-      phase = limited(stage, 128);
-      originalError = limited(error, 16384);
+      if (ready || finished || failedAt != null) return published;
+      phase = ssh ? EngineStartupDiagnostic.sshPhase(stage) : limited(stage, 128);
+      originalError = protectsProtocolOutput() ? "" : limited(error, 16384);
       failedAt = Instant.now();
-      deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(policy.deadlineMillis());
-      observeExit();
-      if (process == null || tailComplete()) {
-        finish(
-            outputError != null
-                ? "read-error"
-                : terminatedByOwner && naturalExit == null ? "exit-unavailable" : "");
+      beginOutputDrain();
+      if ((process == null && !remoteStreamsAttached) || tailComplete()) {
+        finishTail();
+      } else if (outputDeadlineReached()) {
+        finish("timeout");
       } else if (!slots.tryAcquire()) {
         finish("queue-full");
       } else {
@@ -320,20 +474,30 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
     }
 
     private boolean tailComplete() {
-      return (naturalExit != null || terminatedByOwner) && stdoutEnded && stderrEnded;
+      return (remoteStreamsAttached || naturalExit != null || terminatedByOwner)
+          && stdoutEnded
+          && stderrEnded;
     }
 
     private synchronized void checkTail() {
-      if (finished) return;
+      if (finished || expireOutputIfDue()) return;
       observeExit();
-      if (tailComplete()) {
-        finish(
-            outputError != null
-                ? "read-error"
-                : terminatedByOwner && naturalExit == null ? "exit-unavailable" : "");
-      } else if (System.nanoTime() >= deadlineNanos) {
-        finish("timeout");
-      }
+      if (tailComplete()) finishTail();
+    }
+
+    private void finishTail() {
+      finish(
+          outputReadFailed
+              ? "read-error"
+              : terminatedByOwner && !remoteStreamsAttached && naturalExit == null
+                  ? "exit-unavailable"
+                  : "");
+    }
+
+    private boolean expireOutputIfDue() {
+      if (!outputDeadlineReached()) return false;
+      if (failedAt != null && !finished) finish("timeout");
+      return true;
     }
 
     private void observeExit() {
@@ -347,6 +511,8 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
     public synchronized void cancel() {
       beforeTermination();
       if (failedAt != null && !finished) finish("cancelled");
+      else if (failedAt == null) finished = true;
+      notifyAll();
     }
 
     private void finish(String reason) {
@@ -357,6 +523,7 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
       String collection = reason.isEmpty() ? "completed" : "partial";
       sources.put("process-tail", state(collection, reason, "Original process exit and output"));
       publish(collection);
+      notifyAll();
     }
 
     private void publish(String collection) {
@@ -423,7 +590,7 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
                       ? "collecting"
                       : identified ? "evidence-available" : "no-specific-dll-identified")
               .put("truncated", truncated);
-      published = new EngineStartupDiagnostic(value, policy.diagnosticBytes());
+      published = new EngineStartupDiagnostic(value, policy.diagnosticBytes(), ssh);
       if (publisher != null) {
         try {
           publisher.accept(published);

@@ -22,6 +22,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -30,8 +31,27 @@ import org.junit.jupiter.api.Test;
 
 class LeelazLoadSgfResponseBindingTest {
 
-
-
+  @Test
+  void nestedRepliesKeepTheirOwnPayloadOnTheReaderThread() throws Exception {
+    try (TestHarness harness = TestHarness.open()) {
+      Leelaz engine = new Leelaz("");
+      setOutputStream(engine, new PassiveOutputStream());
+      List<String> observed = new ArrayList<>();
+      engine.sendCommandWithResponseForTest(
+          "name", () -> {
+            observed.add(engine.rawCommandResponseLine());
+            observed.add(CompletableFuture.supplyAsync(engine::rawCommandResponseLine)
+                .orTimeout(2, TimeUnit.SECONDS).join());
+            engine.sendCommandWithResponseForTest(
+                "version", () -> observed.add(engine.rawCommandResponseLine()));
+            engine.processCommandResponseLineForTest("= nested");
+            observed.add(engine.rawCommandResponseLine());
+          });
+      engine.processCommandResponseLineForTest("= outer");
+      assertEquals(List.of("= outer", "", "= nested", "= outer"), observed);
+      assertEquals("", engine.rawCommandResponseLine());
+    }
+  }
 
   @Test
   void mirroredLoadSgfErrorWaitsForAlreadyDispatchedPeerBeforeCleanup() throws Exception {
@@ -156,6 +176,7 @@ class LeelazLoadSgfResponseBindingTest {
   @Test
   void queuedLoadSgfTimedOutBeforeSendIsDroppedAndNeverSentLater() throws Exception {
     try (TestHarness harness = TestHarness.open()) {
+      harness.shortenLoadSgfTimeouts();
       Leelaz engine = new Leelaz("");
       Lizzie.setPrimaryEngine(engine);
       engine.requireResponseBeforeSend = true;
@@ -223,6 +244,7 @@ class LeelazLoadSgfResponseBindingTest {
   @Test
   void loadSgfNoResponseTimeoutRetiresOutstandingAndIsolatesLateResponse() throws Exception {
     try (TestHarness harness = TestHarness.open()) {
+      harness.shortenLoadSgfTimeouts();
       Leelaz engine = new Leelaz("");
       Lizzie.setPrimaryEngine(engine);
       engine.isKatago = false;
@@ -969,8 +991,18 @@ class LeelazLoadSgfResponseBindingTest {
       return harness;
     }
 
+    /**
+     * For a test that only waits for a silent engine to be given up on: the same failure path after
+     * a shorter wait. A test that acts before the limit passes keeps the production limits, and so
+     * keeps them from growing unnoticed.
+     */
+    private void shortenLoadSgfTimeouts() {
+      Leelaz.setLoadSgfTimeoutsForTest(200L, 1000L);
+    }
+
     @Override
     public void close() {
+      Leelaz.resetLoadSgfTimeoutsForTest();
       Lizzie.config = previousConfig;
       Lizzie.frame = previousFrame;
       Lizzie.gtpConsole = previousGtpConsole;

@@ -65,7 +65,6 @@ final class WebTrialTestFixture implements AutoCloseable {
     anchor = board.getHistory().getCurrentHistoryNode();
     manager.setOverrideSinkForTest(display::set);
     manager.setDesktopRefresherForTest(() -> {});
-    manager.setMainlineTailSupplier(() -> anchor);
     manager.attachWebSocketServer(server);
     if (enter) enter();
   }

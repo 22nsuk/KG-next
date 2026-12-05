@@ -180,6 +180,11 @@ version ignores a pending intent and does not provide this recovery guarantee.
 The tests cover abrupt JVM termination between replacements, not power loss,
 filesystem crash durability, or a transaction across all record files.
 
+Single and batch automatic analysis use the same save operation. It reports each
+attempt once through `SgfObservation`, including failures before file creation.
+The local failure callback receives the original exception. Shared diagnostics
+record the failure type because the output name can contain player or model names.
+
 Batch analysis retains one frozen save input and its serialized SGF through a failed-save retry and advances
 only after disk success. Duplicate starts/retries during a pending write are
 ignored; stop, game replacement or frame replacement prevents a late completion
@@ -268,8 +273,9 @@ No throughput improvement is claimed. File-save serialization and disk I/O run
 on the worker; tree capture remains on its requesting owner. The detached save
 input carries the board, rules and formatting values needed after capture.
 
-Save-only `BoardData` copies omit the move-number display grid, ko-detection
-hash and out-of-range display candidates. They are private serialization inputs,
+Save-only nodes omit the ko-detection hash and out-of-range display candidates.
+Only a numbered snapshot root retains a detached move-number grid so the reader
+can recover the known numbers of its starting stones. These copies are private serialization inputs,
 not playable positions; ordinary `clone`, `sync` and analysis-adoption copies
 retain their existing semantics. Stones remain detached at every node because
 root setup and mid-tree setup deltas read both the node and its parent.

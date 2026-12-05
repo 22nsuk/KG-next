@@ -251,8 +251,13 @@ class RunLocalCiTest(unittest.TestCase):
             run_local_ci.DESKTOP_REQUIRED_TESTS,
         )
         self.assertEqual(
-            ["AutomaticSaveSafetyTest#closingOverwriteDialogPreservesSavedGame+"
-             "decliningOverwritePreservesSavedGame+confirmingOverwriteReplacesSavedGame"],
+            ["SshSharedDiagnosticIntegrationTest#"
+             "savedJavaSshFailureWindowKeepsLocalOutputSeparateFromCopyAndZip+"
+             "runtimeSshFailureShowsTheLastErrorLocallyAndOmitsItFromTheBundle",
+             "AutomaticSaveSafetyTest#closingOverwriteDialogPreservesSavedGame+"
+             "decliningOverwritePreservesSavedGame+confirmingOverwriteReplacesSavedGame",
+             "EngineFailedMessageLayoutTest#cmdDiagnosticButtonRejectsSshCommandsAtDialogBoundary+"
+             "contributionDialogKeepsLocalCmdWithoutDisplayingTheExecutablePath"],
             [item for item in selected if "#" in item],
         )
         # These whole classes include cases outside the required-success list.

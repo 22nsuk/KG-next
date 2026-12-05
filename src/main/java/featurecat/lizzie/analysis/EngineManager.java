@@ -1855,7 +1855,8 @@ public class EngineManager {
   }
 
   void showEngineGameSaveFailure(Path target, Exception failure) {
-    ENGINE_LOG.warn("Completed engine game could not be saved to {}", target, failure);
+    ENGINE_LOG.warn("Completed engine game could not be saved errorType={}",
+        failure.getClass().getSimpleName());
     Utils.showMsgNoModal(
         resourceBundle.getString("EngineGameInfo.saveFailedDetail")
             + "\n" + target + "\n" + failure.getLocalizedMessage());

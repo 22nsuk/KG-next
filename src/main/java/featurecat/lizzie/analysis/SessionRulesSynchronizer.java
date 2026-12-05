@@ -119,7 +119,7 @@ public final class SessionRulesSynchronizer {
       Leelaz engine) {
     if (engine == primary || engine == mirror) {
       Board board = Lizzie.board;
-      if (history.hasPendingManualRulesIntent()
+      if (!EngineFollowController.permitsForegroundAnalysis(engine) || history.hasPendingManualRulesIntent()
           || (board != null && board.isEngineAlignmentPendingForHistory(history))) return false;
     }
     if (target.kind() == BoardHistoryList.SessionRulesKind.UNSPECIFIED) {
@@ -142,7 +142,7 @@ public final class SessionRulesSynchronizer {
   }
 
   private static boolean hasConfirmedRules(Leelaz engine, KataGoRules requested) {
-    EngineRulesResult current = engine == null ? null : engine.engineRulesResult();
+    EngineRulesResult current = engine == null ? null : engine.confirmedSessionRulesResult();
     return current != null
         && current.isConfirmed()
         && current.observed() != null

@@ -35,8 +35,6 @@ import org.slf4j.LoggerFactory;
 public final class LoggingRuntime {
   private static final long AWAIT_IDLE_SECONDS = 10;
   public static final String STDERR_PREFIX = "LizzieYzy logging: ";
-  private static final String PATTERN =
-      "%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%logger] %corr %msg%n%ex";
   private static final Object LOCK = new Object();
   private static LoggingRuntime instance;
 
@@ -46,6 +44,8 @@ public final class LoggingRuntime {
   private final String applicationLogSessionId;
   private final LoggerContext context;
   private final PersistenceSanitizer sanitizer;
+  private final Map<LogStream, LogRecordAuthenticator> recordAuthenticators =
+      new EnumMap<>(LogStream.class);
   private final Map<LogStream, StreamState> streams = new EnumMap<>(LogStream.class);
   private final Map<LogStream, BoundedAsyncAppender> appenders = new EnumMap<>(LogStream.class);
   private final List<SanitizingEncoder> encoders = new ArrayList<>();
@@ -165,6 +165,10 @@ public final class LoggingRuntime {
 
   public String applicationLogSessionId() {
     return applicationLogSessionId;
+  }
+
+  LogRecordAuthenticator recordAuthenticator(LogStream stream) {
+    return recordAuthenticators.get(stream);
   }
 
   public Path logsDirectory() {
@@ -624,9 +628,22 @@ public final class LoggingRuntime {
       Logger root = context.getLogger(Logger.ROOT_LOGGER_NAME);
       root.setLevel(Level.WARN);
       root.setAdditive(true);
+      // SSHD formats session identities and remote messages even at WARN. The SSH adapter
+      // reports shareable outcomes through lizzie.remote; library warnings and errors reach the
+      // shared log only as their level, logger and exception class names.
+      Logger sshd = context.getLogger(SshLibraryEventAppender.LIBRARY_LOGGER);
+      sshd.setAdditive(false);
+      SshLibraryEventAppender sshdEvents =
+          new SshLibraryEventAppender(context.getLogger(LogCategories.REMOTE));
+      sshdEvents.setContext(context);
+      sshdEvents.setName("SSH-LIBRARY");
+      sshdEvents.start();
+      sshd.addAppender(sshdEvents);
       configureProjectLoggers();
       CorrelationContext.installAppSession(applicationLogSessionId);
       Files.createDirectories(logsDirectory.resolve("archive"));
+      recordAuthenticators.put(LogStream.APP, new LogRecordAuthenticator());
+      recordAuthenticators.put(LogStream.CRASH, new LogRecordAuthenticator());
       startFileStream(LogStream.APP, "app.log", true);
       startFileStream(LogStream.CRASH, "crash.log", true);
       attachCrashLogger();
@@ -762,9 +779,10 @@ public final class LoggingRuntime {
     file.setImmediateFlush(true);
     SanitizingEncoder encoder = new SanitizingEncoder();
     encoder.setContext(context);
-    encoder.setPattern(PATTERN);
     encoder.setSanitizer(sanitizer);
     encoder.setLogStream(stream);
+    encoder.setWriterSession(applicationLogSessionId);
+    encoder.setRecordAuthenticator(recordAuthenticator(stream));
     encoder.start();
     encoders.add(encoder);
     file.setEncoder(encoder);

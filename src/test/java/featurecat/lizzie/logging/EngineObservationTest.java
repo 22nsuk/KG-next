@@ -11,6 +11,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import featurecat.lizzie.analysis.EngineCommandVisibility;
 import featurecat.lizzie.analysis.EngineStartupDiagnostic;
 import featurecat.lizzie.analysis.EngineStartupDiagnostics;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
@@ -357,7 +358,8 @@ class EngineObservationTest {
 
       // 1. not-applicable / immediate preflight completion before process creation
       events.list.clear();
-      var naAttempt = service.begin("eng-na", "MAIN_BOARD", List.of("engine"), true);
+      var naAttempt = service.begin("eng-na", "MAIN_BOARD", List.of("engine"), true,
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       naAttempt.fail("runtime-preflight", "missing executable");
       assertEquals(1, events.list.size());
       ILoggingEvent naEvent = events.list.get(0);
@@ -383,7 +385,8 @@ class EngineObservationTest {
 
       // 2. normal completion with process tail and no findings
       events.list.clear();
-      var normAttempt = service.begin("eng-norm", "MAIN_BOARD", List.of("engine"), true);
+      var normAttempt = service.begin("eng-norm", "MAIN_BOARD", List.of("engine"), true,
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       ControllableProcess normProc = new ControllableProcess();
       normAttempt.attachProcess(normProc);
       normAttempt.output("stdout", "clean exit");
@@ -425,7 +428,8 @@ class EngineObservationTest {
 
       // 3. timeout: tail times out against deadline
       events.list.clear();
-      var timeoutAttempt = service.begin("eng-timeout", "MAIN_BOARD", List.of("engine"), true);
+      var timeoutAttempt = service.begin("eng-timeout", "MAIN_BOARD", List.of("engine"), true,
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       ControllableProcess timeoutProc = new ControllableProcess();
       timeoutAttempt.attachProcess(timeoutProc);
       timeoutAttempt.fail("startup-exit", "exit code 1");
@@ -451,12 +455,14 @@ class EngineObservationTest {
 
       // 4. queue-full: pending failure slots exhausted
       events.list.clear();
-      var occupier = service.begin("eng-occ", "MAIN_BOARD", List.of("engine"), true);
+      var occupier = service.begin("eng-occ", "MAIN_BOARD", List.of("engine"), true,
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       ControllableProcess occProc = new ControllableProcess();
       occupier.attachProcess(occProc);
       occupier.fail("runtime-preflight", "busy");
 
-      var qfullAttempt = service.begin("eng-qfull", "MAIN_BOARD", List.of("engine"), true);
+      var qfullAttempt = service.begin("eng-qfull", "MAIN_BOARD", List.of("engine"), true,
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       ControllableProcess qfullProc = new ControllableProcess();
       qfullAttempt.attachProcess(qfullProc);
       qfullAttempt.fail("process-create", "fail-qfull");
@@ -485,7 +491,8 @@ class EngineObservationTest {
 
       // 5. cancelled: attempt is cancelled before completion
       events.list.clear();
-      var cancelAttempt = service.begin("eng-cancel", "MAIN_BOARD", List.of("engine"), true);
+      var cancelAttempt = service.begin("eng-cancel", "MAIN_BOARD", List.of("engine"), true,
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       ControllableProcess cancelProc = new ControllableProcess();
       cancelAttempt.attachProcess(cancelProc);
       cancelAttempt.fail("startup-exit", "cancelled exit");
@@ -512,7 +519,8 @@ class EngineObservationTest {
 
       // 6. read-error: stream error observed on process tail
       events.list.clear();
-      var errorAttempt = service.begin("eng-err", "MAIN_BOARD", List.of("engine"), true);
+      var errorAttempt = service.begin("eng-err", "MAIN_BOARD", List.of("engine"), true,
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       ControllableProcess errProc = new ControllableProcess();
       errorAttempt.attachProcess(errProc);
       errorAttempt.streamEnded("stderr", "simulated read error");
@@ -555,7 +563,8 @@ class EngineObservationTest {
     try (EngineStartupDiagnostics service =
         new EngineStartupDiagnostics(policy, EngineObservation::recordStartupDiagnostic)) {
       events.list.clear();
-      var attempt1 = service.begin("eng-first", "MAIN_BOARD", List.of("engine-1"), true);
+      var attempt1 = service.begin("eng-first", "MAIN_BOARD", List.of("engine-1"), true,
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       ControllableProcess proc1 = new ControllableProcess();
       attempt1.attachProcess(proc1);
       attempt1.output("stdout", "eng-first starting...");
@@ -569,7 +578,8 @@ class EngineObservationTest {
       assertEquals("collecting", initCore1.getString("collectionState"));
 
       // Subsequent attempt starts and fails while attempt 1 is still collecting
-      var attempt2 = service.begin("eng-second", "MAIN_BOARD", List.of("engine-2"), true);
+      var attempt2 = service.begin("eng-second", "MAIN_BOARD", List.of("engine-2"), true,
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       attempt2.fail("process-create", "second failure immediate");
 
       ILoggingEvent event2 = lastEventWithAttemptId(events, attempt2.id());
@@ -627,7 +637,7 @@ class EngineObservationTest {
                 "eng-ntstatus",
                 "MAIN_BOARD",
                 List.of("C:\\Users\\admin\\AppData\\engine.exe", "--key=secret-key"),
-                true);
+                true, EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
         ControllableProcess proc = new ControllableProcess();
         attempt.attachProcess(proc);
         attempt.output(
@@ -692,7 +702,8 @@ class EngineObservationTest {
     try (EngineStartupDiagnostics service =
         new EngineStartupDiagnostics(policy, EngineObservation::recordStartupDiagnostic)) {
       var attempt =
-          service.begin("eng-huge", "MAIN_BOARD", List.of("engine.exe", "x".repeat(10_000)), true);
+          service.begin("eng-huge", "MAIN_BOARD", List.of("engine.exe", "x".repeat(10_000)), true,
+              EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       attempt.output("stdout", "long-stdout-line-".repeat(1000));
       attempt.output("stderr", "long-stderr-line-".repeat(1000));
       attempt.fail("startup-exit", "massive-error-text-".repeat(1000));
@@ -737,7 +748,8 @@ class EngineObservationTest {
         new EngineStartupDiagnostics(
             EngineStartupDiagnostics.Policy.production(),
             EngineObservation::recordStartupDiagnostic)) {
-      var attempt = service.begin("scope-privacy", "MAIN_BOARD", List.of("engine"), true);
+      var attempt = service.begin("scope-privacy", "MAIN_BOARD", List.of("engine"), true,
+          EngineCommandVisibility.VISIBLE, EngineStartupDiagnostics.Transport.OTHER);
       attempt.runtimePreflight(
           createPreflightStatus(
               "cudnn64_9.dll",

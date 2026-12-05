@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.UUID;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -16,27 +17,46 @@ public final class EngineStartupDiagnostic {
   private final String attemptId;
   private final String engineId;
   private final int sizeBytes;
+  private final boolean ssh;
   private static final int DEFAULT_MAX_BYTES = 256 * 1024;
-  public static EngineStartupDiagnostic basic(List<String> commands, String command, String detail) {
-    return basic(commands, command, detail, EngineCommandVisibility.VISIBLE);
-  }
 
   /**
-   * A hidden command keeps only a marker. {@code detail} is the failure text its owner composed,
+   * A record without an attempt, composed from what the owner that decoded the command states. A
+   * hidden command keeps only a marker. {@code detail} is the failure text its owner composed,
    * which for a hidden command carries exception and engine text only through {@link
-   * EngineCommandVisibility}; every other field is the application's own vocabulary.
+   * EngineCommandVisibility}; every other field is the application's own vocabulary. An SSH
+   * launch, whether its owner states it or the command shows it, keeps neither.
+   *
+   * @param ownerSsh SSH the command does not show, such as the owner's Java SSH session
    */
   public static EngineStartupDiagnostic basic(
-      List<String> commands, String command, String detail, EngineCommandVisibility visibility) {
+      List<String> commands,
+      String command,
+      String detail,
+      EngineCommandVisibility visibility,
+      boolean ownerSsh) {
+    Objects.requireNonNull(visibility, "visibility");
+    String launchCommand = command != null && !command.isBlank() ? command
+        : commands == null || commands.isEmpty() ? "" : commands.get(0);
+    // The argv keeps an executable path with spaces whole; the display command may have lost it.
+    EngineStartupDiagnostics.Transport transport =
+        EngineStartupDiagnostics.Transport.forLaunch(
+            launchCommand,
+            ownerSsh || EngineStartupDiagnostics.Transport.forArgv(commands).isSsh());
+    boolean ssh = transport.isSsh();
     String resolvedCommand = "";
-    if (visibility.isHidden()) {
-      resolvedCommand = EngineCommandVisibility.HIDDEN_VALUE;
-    } else if (command != null && !command.isBlank()) {
-      resolvedCommand = command.trim();
-    } else if (commands != null && !commands.isEmpty()) {
-      resolvedCommand = renderCommand(commands);
+    // Even temporary basic snapshots must not retain remote arguments or exception text.
+    if (!ssh) {
+      if (visibility.isHidden()) {
+        resolvedCommand = EngineCommandVisibility.HIDDEN_VALUE;
+      } else if (command != null && !command.isBlank()) {
+        resolvedCommand = command.trim();
+      } else if (commands != null && !commands.isEmpty()) {
+        resolvedCommand = renderCommand(commands);
+      }
     }
-    String resolvedDetail = detail == null ? "" : detail;
+    boolean protectedTransport = transport != EngineStartupDiagnostics.Transport.OTHER;
+    String resolvedDetail = protectedTransport || detail == null ? "" : detail;
     boolean windows =
         System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
 
@@ -83,7 +103,20 @@ public final class EngineStartupDiagnostic {
             .put("outcome", "unavailable")
             .put("truncated", false);
 
-    return new EngineStartupDiagnostic(value, DEFAULT_MAX_BYTES);
+    return new EngineStartupDiagnostic(value, DEFAULT_MAX_BYTES, ssh);
+  }
+
+  EngineStartupDiagnostic forAttempt(
+      String id, JSONObject launch, int maxBytes, EngineStartupDiagnostics.Transport transport,
+      boolean protectOutput) {
+    JSONObject value = toJson();
+    value
+        .put("attemptId", id)
+        .put("engineId", launch.getString("engineId"))
+        .put("launchPurpose", launch.getString("launchPurpose"))
+        .put("launch", launch);
+    if (protectOutput) value.put("originalError", "");
+    return new EngineStartupDiagnostic(value, maxBytes, ssh || transport == EngineStartupDiagnostics.Transport.SSH);
   }
 
   static String renderCommand(List<String> command) {
@@ -91,15 +124,86 @@ public final class EngineStartupDiagnostic {
     StringBuilder text = new StringBuilder();
     for (String argument : command) {
       if (text.length() > 0) text.append(' ');
-      text.append('"')
-          .append(argument.replace("\\", "\\\\").replace("\"", "\\\""))
-          .append('"');
+      text.append('"').append(argument.replace("\\", "\\\\").replace("\"", "\\\"")).append('"');
     }
     return text.toString();
   }
 
   EngineStartupDiagnostic(JSONObject value, int maxBytes) {
-    JSONObject bounded = new JSONObject(value.toString());
+    this(value, maxBytes, false);
+  }
+
+  /**
+   * Every shared consumer reads this snapshot. SSH is an allow-list projection, so a future local
+   * detail field cannot silently copy remote command or output text into a log or attachment.
+   */
+  private static JSONObject sshMetadata(JSONObject value) {
+    JSONObject result =
+        new JSONObject(
+            value,
+            "attemptId",
+            "engineId",
+            "launchPurpose",
+            "failedAt",
+            "checkedAt",
+            "exitCode",
+            "exitHex",
+            "statusName",
+            "errorDomain",
+            "exitObservation",
+            "collectionState",
+            "stdoutOrigin",
+            "stdoutTruncated",
+            "stderrTruncated",
+            "truncated");
+    JSONObject launch =
+        new JSONObject(
+            value.getJSONObject("launch"),
+            "engineId",
+            "launchPurpose",
+            "startedAt",
+            "environmentState",
+            "local",
+            "platform",
+            "pid",
+            "readerIncarnation");
+    JSONObject sources = new JSONObject();
+    for (String name : List.of("basic", "process-tail")) {
+      JSONObject source = value.getJSONObject("sources").optJSONObject(name);
+      if (source != null)
+        sources.put(name, new JSONObject(source, "collectionState", "terminalReason"));
+    }
+    return result
+        .put("phase", sshPhase(value.optString("phase")))
+        .put("launch", launch.put("transport", "ssh"))
+        .put("sources", sources)
+        .put("findings", new JSONArray())
+        .put(
+            "outcome",
+            "collecting".equals(value.optString("collectionState")) ? "collecting" : "unavailable")
+        .put("originalError", "")
+        .put("stdout", value.optString("stdout").isEmpty() ? "" : "[SSH stdout omitted]")
+        .put("stderr", value.optString("stderr").isEmpty() ? "" : "[SSH stderr omitted]");
+  }
+
+  static String sshPhase(String phase) {
+    if (phase == null) return "unknown";
+    return switch (phase) {
+      case "remote-connect",
+          "process-create",
+          "runtime-preflight",
+          "startup-exit",
+          "startup-handshake",
+          "startup-output",
+          "startup-timeout" ->
+          phase;
+      default -> "unknown";
+    };
+  }
+
+  EngineStartupDiagnostic(JSONObject value, int maxBytes, boolean ssh) {
+    this.ssh = ssh;
+    JSONObject bounded = ssh ? sshMetadata(value) : new JSONObject(value.toString());
     // Identity and original status outrank optional detail when a policy limit is reached.
     for (String field : List.of("findings", "stdout", "stderr", "launch", "originalError")) {
       if (bytes(bounded.toString()) <= maxBytes) break;

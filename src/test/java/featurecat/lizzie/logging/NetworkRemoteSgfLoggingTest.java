@@ -199,7 +199,7 @@ class NetworkRemoteSgfLoggingTest {
   void sgfEventsRecordOutcomeWithoutGameContent() throws Exception {
     LoggingRuntime runtime = startRuntime();
     SgfObservation.record("open", "ok", "/tmp/game.sgf", null);
-    SgfObservation.record("save", "failed", "/home/dev/game.sgf", new java.io.IOException("disk"));
+    SgfObservation.record("save", "failed", "/home/dev/game.sgf", new java.io.IOException(SGF_CANARY));
     SgfObservation.record("import", "ok", null, null);
     SgfObservation.record("export", "ok", "clipboard", null);
     runtime.awaitIdle();
@@ -209,7 +209,8 @@ class NetworkRemoteSgfLoggingTest {
     assertTrue(app.contains("sgf operation=save outcome=failed"), app);
     assertTrue(app.contains("sgf operation=import outcome=ok"), app);
     assertTrue(app.contains("sgf operation=export outcome=ok"), app);
-    assertTrue(app.contains("/home/dev/game.sgf"), app);
+    assertTrue(app.contains("errorType=IOException"), app);
+    assertFalse(app.contains("game.sgf"), app);
     assertFalse(app.contains(SGF_CANARY), app);
     assertFalse(app.contains("C[secret-game]"), app);
     assertFalse(app.contains("B[pd]"), app);

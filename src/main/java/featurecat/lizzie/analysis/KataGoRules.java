@@ -9,6 +9,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.TreeMap;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -29,6 +30,14 @@ public final class KataGoRules {
 
   private static final List<String> REQUIRED_FIELDS =
       List.of(KO, SCORING, TAX, SUICIDE, HAS_BUTTON, WHITE_HANDICAP_BONUS, FRIENDLY_PASS_OK);
+
+  private static final Pattern WHITESPACE = Pattern.compile("\\s+");
+  private static final String PLAIN_FIELD = "\"[A-Za-z]+\":(?:true|false|\"[A-Za-z0-9-]*\")";
+
+  /** Strict JSON of as many plain fields as a preset has, with no room for any other text. */
+  private static final Pattern PRESET_SHAPED_JSON =
+      Pattern.compile(
+          "\\{" + PLAIN_FIELD + "(?:," + PLAIN_FIELD + "){" + (REQUIRED_FIELDS.size() - 1) + "}\\}");
 
   /** Named preset family, ignoring only a boolean friendlyPassOk value under territory scoring. */
   public enum Summary {
@@ -76,9 +85,20 @@ public final class KataGoRules {
           Map.entry("ing", "goe"));
 
   private final Map<String, Object> fields;
+  private final boolean protectedOutput;
 
-  private KataGoRules(Map<String, Object> fields) {
+  private KataGoRules(Map<String, Object> fields, boolean protectedOutput) {
     this.fields = Collections.unmodifiableMap(new TreeMap<>(fields));
+    this.protectedOutput = protectedOutput;
+  }
+
+  /** Disclosure follows the source through edits, independently of protocol identity. */
+  public boolean protectedOutput() {
+    return protectedOutput;
+  }
+
+  public KataGoRules withProtectedOutput() {
+    return protectedOutput ? this : new KataGoRules(fields, true);
   }
 
   public static List<String> officialPresetNames() {
@@ -98,6 +118,24 @@ public final class KataGoRules {
     return Optional.empty();
   }
 
+  /**
+   * Whether {@code raw} spells an official preset and nothing else: a preset's name, or strict JSON
+   * of exactly that preset's fields. Every word of such a value is this application's own, so it
+   * holds no text of whichever engine or file it was read from.
+   */
+  public static boolean spellsOfficialPreset(String raw) {
+    if (raw == null) {
+      return false;
+    }
+    String text = raw.trim();
+    if (!text.startsWith("{")) {
+      return presetName(text).isPresent();
+    }
+    // The JSON parser accepts more than this shape, and anything more could carry other text.
+    return PRESET_SHAPED_JSON.matcher(WHITESPACE.matcher(text).replaceAll("")).matches()
+        && parse(text).flatMap(KataGoRules::officialNameOf).isPresent();
+  }
+
   public static Optional<KataGoRules> parse(String raw) {
     if (raw == null) {
       return Optional.empty();
@@ -113,8 +151,13 @@ public final class KataGoRules {
         return Optional.empty();
       }
     }
-    String name = normalizePresetName(trimmed);
-    return Optional.ofNullable(PRESETS.get(ALIASES.getOrDefault(name, name)));
+    return presetName(trimmed).map(PRESETS::get);
+  }
+
+  static Optional<String> presetName(String raw) {
+    String name = normalizePresetName(raw);
+    String canonical = ALIASES.getOrDefault(name, name);
+    return PRESETS.containsKey(canonical) ? Optional.of(canonical) : Optional.empty();
   }
 
   public static KataGoRules fromJson(JSONObject json) {
@@ -123,7 +166,7 @@ public final class KataGoRules {
     for (String key : json.keySet()) {
       fields.put(key, normalizeValue(json.get(key)));
     }
-    return new KataGoRules(fields);
+    return new KataGoRules(fields, false);
   }
 
   /**
@@ -144,6 +187,10 @@ public final class KataGoRules {
 
   public boolean hasField(String name) {
     return fields.containsKey(name);
+  }
+
+  boolean usesAreaScoring() {
+    return "AREA".equals(string(hasField(SCORING) ? SCORING : "score"));
   }
 
   public String string(String name) {
@@ -195,7 +242,7 @@ public final class KataGoRules {
     next.put(WHITE_HANDICAP_BONUS, whiteHandicapBonus);
     next.put(HAS_BUTTON, hasButton);
     next.put(FRIENDLY_PASS_OK, friendlyPassOk);
-    return new KataGoRules(next);
+    return new KataGoRules(next, protectedOutput);
   }
 
   public Summary summary() {
@@ -289,7 +336,7 @@ public final class KataGoRules {
     return semanticallyEquals(preset);
   }
 
-  private static String stripGtpPrefix(String raw) {
+  static String stripGtpPrefix(String raw) {
     if (raw.isEmpty() || (raw.charAt(0) != '=' && raw.charAt(0) != '?')) {
       return raw;
     }
@@ -394,6 +441,6 @@ public final class KataGoRules {
     fields.put(HAS_BUTTON, hasButton);
     fields.put(WHITE_HANDICAP_BONUS, whiteHandicapBonus);
     fields.put(FRIENDLY_PASS_OK, friendlyPassOk);
-    return new KataGoRules(fields);
+    return new KataGoRules(fields, false);
   }
 }

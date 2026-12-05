@@ -293,6 +293,7 @@ public final class WholeGameAnalysisSession {
     engineToClose.clearRequestCallbacks();
     closeActiveEngine(
         engineToClose,
+        false,
         restore -> {
           if (restore == ForegroundRestoreResult.FAILED) {
             fail("WholeGameAnalysis.error.request");
@@ -342,7 +343,7 @@ public final class WholeGameAnalysisSession {
       return;
     }
     if (!created.isLoaded()) {
-      closeEngine(created);
+      closeEngine(created, true, null);
       fail("WholeGameAnalysis.error.engine");
       return;
     }
@@ -525,7 +526,7 @@ public final class WholeGameAnalysisSession {
     if (!currentGameMatches()) {
       fail("WholeGameAnalysis.error.gameChanged");
     } else {
-      fail("WholeGameAnalysis.error.request");
+      finish(State.FAILED, "WholeGameAnalysis.error.request", true);
     }
   }
 
@@ -545,6 +546,10 @@ public final class WholeGameAnalysisSession {
   }
 
   private void finish(State terminalState, String detailKey) {
+    finish(terminalState, detailKey, false);
+  }
+
+  private void finish(State terminalState, String detailKey, boolean afterEngineFailure) {
     AnalysisEngine engineToClose;
     boolean shouldResume;
     State previousState;
@@ -567,7 +572,7 @@ public final class WholeGameAnalysisSession {
     if (engineToClose != null) {
       engineToClose.requestShutdown();
       engineToClose.clearRequestCallbacks();
-      closeActiveEngine(engineToClose, completion);
+      closeActiveEngine(engineToClose, afterEngineFailure, completion);
     }
     if (engineToClose == null || !engineToClose.usesSharedForegroundEngine()) {
       completion.accept(ForegroundRestoreResult.NOT_REQUIRED);
@@ -616,7 +621,9 @@ public final class WholeGameAnalysisSession {
   }
 
   private void closeActiveEngine(
-      AnalysisEngine engineToClose, Consumer<ForegroundRestoreResult> completion) {
+      AnalysisEngine engineToClose,
+      boolean afterFailure,
+      Consumer<ForegroundRestoreResult> completion) {
     synchronized (this) {
       engineCloseCompletion = completion;
       if (closingEngine == engineToClose) {
@@ -626,6 +633,7 @@ public final class WholeGameAnalysisSession {
     }
     closeEngine(
         engineToClose,
+        afterFailure,
         restore -> {
           Consumer<ForegroundRestoreResult> finished;
           synchronized (this) {
@@ -642,11 +650,13 @@ public final class WholeGameAnalysisSession {
   }
 
   private void closeEngine(AnalysisEngine engineToClose) {
-    closeEngine(engineToClose, null);
+    closeEngine(engineToClose, false, null);
   }
 
   private void closeEngine(
-      AnalysisEngine engineToClose, Consumer<ForegroundRestoreResult> completion) {
+      AnalysisEngine engineToClose,
+      boolean afterFailure,
+      Consumer<ForegroundRestoreResult> completion) {
     if (engineToClose == null) {
       if (completion != null) {
         completion.accept(ForegroundRestoreResult.NOT_REQUIRED);
@@ -657,12 +667,14 @@ public final class WholeGameAnalysisSession {
         new Thread(
             () -> {
               try {
-                engineToClose.normalQuitWithRestoreResult(
+                Consumer<ForegroundRestoreResult> finished =
                     restore -> {
                       if (completion != null) {
                         SwingUtilities.invokeLater(() -> completion.accept(restore));
                       }
-                    });
+                    };
+                if (afterFailure) engineToClose.closeAfterFailure(finished);
+                else engineToClose.normalQuitWithRestoreResult(finished);
               } catch (RuntimeException ex) {
                 ex.printStackTrace();
                 if (completion != null) {

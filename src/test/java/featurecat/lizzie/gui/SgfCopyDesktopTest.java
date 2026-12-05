@@ -388,6 +388,15 @@ class SgfCopyDesktopTest {
     try {
       String text = "native clipboard text";
       writeNative(input, output, text);
+      // The writer's stdout acknowledges setContents in its JVM. Wait for this JVM to
+      // observe the initial change of ownership before testing subsequent same-owner copies.
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+      String initial = clipboard();
+      while (!text.equals(initial) && System.nanoTime() < deadline) {
+        Thread.sleep(10);
+        initial = clipboard();
+      }
+      assertEquals(text, initial, "the external writer must own the clipboard before the copy race");
       // Repeated identical copies by the same OS owner must also retire SGF publication.
       for (int attempt = 0; attempt < 2; attempt++) {
         try (var blocked = new WorkerBlock(worker)) {

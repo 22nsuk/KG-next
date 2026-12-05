@@ -1,6 +1,7 @@
 package featurecat.lizzie.analysis;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import featurecat.lizzie.AppLocale;
@@ -25,43 +26,35 @@ public class EngineFollowControllerTest {
   /** 测试用 sink：把所有调用记成字符串列表；可注入一次性异常。 */
   private static final class RecordingEngineCommandSink implements EngineCommandSink {
     final List<String> calls = new ArrayList<>();
-    RuntimeException nextThrow;
-
-    private void maybeThrow() {
-      if (nextThrow != null) {
-        RuntimeException ex = nextThrow;
-        nextThrow = null;
-        throw ex;
-      }
-    }
+    boolean failNextRestore;
 
     @Override
     public void playMove(Stone color, String coord) {
       calls.add("play " + (color == Stone.BLACK ? "B" : "W") + " " + coord);
-      maybeThrow();
     }
 
     @Override
     public void undo() {
       calls.add("undo");
-      maybeThrow();
     }
 
     @Override
     public void clear() {
       calls.add("clear");
-      maybeThrow();
     }
 
     @Override
     public void clearBestMoves() {
       calls.add("clearBestMoves");
-      // clearBestMoves 不抛，避免 forceResync 兜底 path 也被打断
     }
 
     @Override
     public void resyncFromCurrentHistory(BoardHistoryNode target) {
       calls.add("resync");
+      if (failNextRestore) {
+        failNextRestore = false;
+        throw new IllegalStateException("injected restore failure");
+      }
     }
   }
 
@@ -74,14 +67,14 @@ public class EngineFollowControllerTest {
 
     RecordingEngineCommandSink sink = new RecordingEngineCommandSink();
     EngineFollowController c = new EngineFollowController(sink);
-    c.setCurrentEngineNode(anchor);
     c.onTrialEnter(anchor);
+    c.awaitIdle();
     c.onTrialDisplayNodeChanged(child);
     c.awaitIdle();
 
     // 试下切 displayNode 一律 forceResync，避免 sync 旁路改写引擎位置后 applySwitch 用错位游标
     // 算出错误 path（重复 play / 漏 undo）导致吞子。
-    assertEquals(Arrays.asList("resync", "clearBestMoves"), sink.calls);
+    assertEquals(Arrays.asList("resync", "clearBestMoves", "resync", "clearBestMoves"), sink.calls);
   }
 
   @Test
@@ -93,12 +86,12 @@ public class EngineFollowControllerTest {
 
     RecordingEngineCommandSink sink = new RecordingEngineCommandSink();
     EngineFollowController c = new EngineFollowController(sink);
-    c.setCurrentEngineNode(child);
     c.onTrialEnter(child);
+    c.awaitIdle();
     c.onTrialDisplayNodeChanged(anchor);
     c.awaitIdle();
 
-    assertEquals(Arrays.asList("resync", "clearBestMoves"), sink.calls);
+    assertEquals(Arrays.asList("resync", "clearBestMoves", "resync", "clearBestMoves"), sink.calls);
   }
 
   @Test
@@ -113,74 +106,37 @@ public class EngineFollowControllerTest {
 
     RecordingEngineCommandSink sink = new RecordingEngineCommandSink();
     EngineFollowController c = new EngineFollowController(sink);
-    c.setCurrentEngineNode(left);
     c.onTrialEnter(left);
+    c.awaitIdle();
     c.onTrialDisplayNodeChanged(right);
     c.awaitIdle();
 
-    assertEquals(Arrays.asList("resync", "clearBestMoves"), sink.calls);
+    assertEquals(Arrays.asList("resync", "clearBestMoves", "resync", "clearBestMoves"), sink.calls);
   }
 
   @Test
-  public void mainlineAdvance_duringTrial_doesNotEmitGtp() throws Exception {
-    BoardHistoryNode anchor = new BoardHistoryNode(mkMove(0, 0, Stone.BLACK));
-    BoardHistoryNode newTail = new BoardHistoryNode(mkMove(3, 3, Stone.WHITE));
-    anchor.variations.add(newTail);
-    anchor.setPreviousForChild(newTail);
-
-    RecordingEngineCommandSink sink = new RecordingEngineCommandSink();
-    EngineFollowController c = new EngineFollowController(sink);
-    c.setCurrentEngineNode(anchor);
-    c.onTrialEnter(anchor);
-    c.onMainlineAdvance(newTail);
-    c.awaitIdle();
-
-    // trial 激活时 mainline 推进忽略，且 onTrialEnter(anchor==current) 也不发命令
-    assertTrue(sink.calls.isEmpty(), "expected no calls but got " + sink.calls);
-  }
-
-  @Test
-  public void mainlineAdvance_outsideTrial_updatesCursorWithoutGtp() throws Exception {
-    BoardHistoryNode root = new BoardHistoryNode(mkMove(0, 0, Stone.BLACK));
-    BoardHistoryNode child = new BoardHistoryNode(mkMove(3, 3, Stone.WHITE));
-    root.variations.add(child);
-    root.setPreviousForChild(child);
-
-    RecordingEngineCommandSink sink = new RecordingEngineCommandSink();
-    EngineFollowController c = new EngineFollowController(sink);
-    c.setCurrentEngineNode(root);
-    c.onMainlineAdvance(child);
-    c.awaitIdle();
-
-    // Board.place 已在 sync 路径上 play 过；controller 仅对账游标，不再发命令避免双发。
-    assertTrue(sink.calls.isEmpty(), "expected no calls but got " + sink.calls);
-
-    // 游标已对齐到 child：进入 trial 时不应触发 forceResync。
-    c.onTrialEnter(child);
-    c.awaitIdle();
-    assertTrue(sink.calls.isEmpty(), "expected no calls but got " + sink.calls);
-  }
-
-  @Test
-  public void sinkException_triggersForceResync() throws Exception {
+  public void failedRestoreBlocksAnalysisUntilTheNextPositionIsConfirmed() throws Exception {
     BoardHistoryNode anchor = new BoardHistoryNode(mkMove(0, 0, Stone.BLACK));
     BoardHistoryNode child = new BoardHistoryNode(mkMove(3, 3, Stone.WHITE));
     anchor.variations.add(child);
     anchor.setPreviousForChild(child);
 
     RecordingEngineCommandSink sink = new RecordingEngineCommandSink();
-    sink.nextThrow = new RuntimeException("boom");
+    sink.failNextRestore = true;
     EngineFollowController c = new EngineFollowController(sink);
-    c.setCurrentEngineNode(anchor);
     c.onTrialEnter(anchor);
+    c.awaitIdle();
+    assertFalse(c.permitsDisplayedPosition(anchor));
+    assertEquals(List.of("resync"), sink.calls);
+
     c.onTrialDisplayNodeChanged(child);
     c.awaitIdle();
-
-    assertTrue(sink.calls.contains("resync"), "expected resync in " + sink.calls);
+    assertTrue(c.permitsDisplayedPosition(child));
+    assertEquals(List.of("resync", "resync", "clearBestMoves"), sink.calls);
   }
 
   @Test
-  public void enter_whenEngineNodeMismatch_forceResyncs() throws Exception {
+  public void enterRestoresTheRequestedAnchor() throws Exception {
     BoardHistoryNode root = new BoardHistoryNode(mkMove(0, 0, Stone.BLACK));
     BoardHistoryNode child = new BoardHistoryNode(mkMove(3, 3, Stone.WHITE));
     root.variations.add(child);
@@ -188,7 +144,6 @@ public class EngineFollowControllerTest {
 
     RecordingEngineCommandSink sink = new RecordingEngineCommandSink();
     EngineFollowController c = new EngineFollowController(sink);
-    c.setCurrentEngineNode(root);
     c.onTrialEnter(child);
     c.awaitIdle();
 

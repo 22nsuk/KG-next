@@ -8,11 +8,13 @@ import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import javax.imageio.ImageIO;
+import javax.imageio.stream.FileImageOutputStream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -65,12 +67,11 @@ final class CompletedEngineGameFiles {
         if (request.image() != null) {
           Path image = sgf.resolveSibling(sgf.getFileName().toString().replaceFirst("\\.sgf$", ".png"));
           try {
-            if (!ImageIO.write(request.image(), "png", image.toFile())) {
-              throw new IOException("No PNG writer is available");
-            }
+            writeGraph(request.image(), image);
           } catch (IOException | RuntimeException failure) {
             // The graph is best effort; an image failure cannot undo a committed SGF.
-            LOG.warn("Engine-game graph image could not be saved", failure);
+            LOG.warn("Engine-game graph image could not be saved errorType={}",
+                failure.getClass().getSimpleName());
           }
         }
       }
@@ -80,6 +81,20 @@ final class CompletedEngineGameFiles {
       return new Result(sgf, summary, target[0], null);
     } catch (IOException | RuntimeException failure) {
       return new Result(sgf, summary, target[0], failure);
+    }
+  }
+
+  private static void writeGraph(BufferedImage graph, Path target) throws IOException {
+    // ImageIO's File provider prints open failures to stderr, including the game filename.
+    // Stage the image so that replacing an existing file also avoids following its symlink.
+    Path staged = Files.createTempFile(target.getParent(), ".lizzie-graph-", ".tmp");
+    try {
+      try (var output = new FileImageOutputStream(staged.toFile())) {
+        if (!ImageIO.write(graph, "png", output)) throw new IOException("No PNG writer is available");
+      }
+      Files.move(staged, target, StandardCopyOption.REPLACE_EXISTING);
+    } finally {
+      Files.deleteIfExists(staged);
     }
   }
 

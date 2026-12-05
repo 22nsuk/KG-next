@@ -18,12 +18,11 @@ public final class AtomicSgfFileWriter {
   }
 
   static void write(Path target, String sgf, Replacement replacement) throws IOException {
-    Path destination = target.toAbsolutePath().normalize();
     try {
-      AtomicTextFileWriter.write(destination, sgf, replacement::replace);
-      SgfObservation.record("save", "ok", destination.toString(), null);
+      AtomicTextFileWriter.write(target, sgf, replacement::replace);
+      SgfObservation.recordSave(null);
     } catch (IOException | RuntimeException failure) {
-      SgfObservation.record("save", "failed", destination.toString(), failure);
+      SgfObservation.recordSave(failure);
       throw failure;
     }
   }

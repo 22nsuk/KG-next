@@ -275,19 +275,15 @@ public class LizzieFrame extends JFrame {
     private final BoardHistoryNode root = history.getStart();
     private final ArrayList<File> files;
     private final int index;
-    private final File source;
-    private final File workDirectory = Lizzie.config.getWorkDirectory();
-    private final String analyzedLabel = Lizzie.resourceBundle.getString("Leelaz.analyzed");
-    private final String timestamp = new SimpleDateFormat("yyyyMMddHHmmss").format(new Date());
+    private final AnalysisResultSave result;
     private boolean quickMode;
-    private SGFParser.SaveSnapshot snapshot;
     private boolean inFlight;
     private final Runnable saved;
 
     private PendingBatchAnalysisSave(LizzieFrame frame, Runnable saved) {
       files = frame.Batchfiles;
       index = frame.BatchAnaNum;
-      source = files.get(index);
+      result = new AnalysisResultSave(files.get(index));
       quickMode = frame.isBatchAnalysisMode;
       this.saved = saved;
     }
@@ -298,7 +294,7 @@ public class LizzieFrame extends JFrame {
           && frame.Batchfiles == files
           && frame.BatchAnaNum == index
           && index < files.size()
-          && source.equals(files.get(index))
+          && result.source.equals(files.get(index))
           && Lizzie.board == board
           && board.getHistory() == history
           && history.getStart() == root;
@@ -3462,26 +3458,8 @@ public class LizzieFrame extends JFrame {
       return false;
     }
     if (pending.inFlight) return true;
-    try {
-      if (pending.snapshot == null) {
-        pending.snapshot = SGFParser.captureSaveSnapshot(pending.board, pending.history, false);
-      }
-    } catch (IOException | RuntimeException failure) {
-      batchAnalysisSaveFailed(pending, failure);
-      return true;
-    }
-    SGFParser.SaveSnapshot snapshot = pending.snapshot;
     pending.inFlight = true;
-    SgfSaveCoordinator.submitSave(
-        () -> {
-          String sgf = snapshot.serialize();
-          Path output =
-              BottomToolbar.resolveAutoAnalyzeOutput(
-                  pending.source, pending.workDirectory, pending.analyzedLabel, pending.timestamp);
-          AtomicSgfFileWriter.write(output, sgf);
-          return output;
-        },
-        () -> true,
+    pending.result.submit(pending.board, pending.history, () -> true,
         output -> {
           pending.inFlight = false;
           if (pendingBatchAnalysisSave != pending || !pending.isCurrent(this)) return;
@@ -3499,7 +3477,7 @@ public class LizzieFrame extends JFrame {
     isBatchAnalysisMode = false;
     if (analysisTable != null) analysisTable.resetAnalysisMode();
     showBatchAnalysisSaveFailure(
-        pending.source,
+        pending.result.source,
         failure instanceof Exception
             ? (Exception) failure
             : new IOException("Could not save the batch analysis", failure));
@@ -3517,7 +3495,6 @@ public class LizzieFrame extends JFrame {
   }
 
   void showBatchAnalysisSaveFailure(File source, Exception failure) {
-    failure.printStackTrace();
     Utils.showMsgNoModal(
         Lizzie.resourceBundle.getString("BatchAnalysis.saveFailed")
             + "\n"
@@ -4964,7 +4941,7 @@ public class LizzieFrame extends JFrame {
     prepareCurrentRecordOpen(requestCurrent, result, current ->
         prepareInteractiveFileOpen(
             file, fromTemp, showHint, afterSuccessfulLoad, current, result), failure -> {
-          SgfObservation.record("open", "failed", file.getPath(), failure);
+          SgfObservation.record("open", "failed", null, failure);
           showOpenFileFailedMessageLater();
         });
   }
@@ -5061,7 +5038,7 @@ public class LizzieFrame extends JFrame {
       }
       // Rejected input must not enter applyFile's synchronous fallback and reread on the EDT.
       if (failure != null || prepared == null) {
-        SgfObservation.record("open", "failed", file.getPath(), failure);
+        SgfObservation.record("open", "failed", null, failure);
         showOpenFileFailedMessageLater();
         result.complete(false);
         return;
@@ -5084,7 +5061,7 @@ public class LizzieFrame extends JFrame {
           && !primary.isPondering()) primary.ponder();
       result.complete(loaded);
     } catch (RuntimeException failureDuringApply) {
-      SgfObservation.record("open", "failed", file.getPath(), failureDuringApply);
+      SgfObservation.record("open", "failed", null, failureDuringApply);
       result.complete(false);
       showOpenFileFailedMessageLater();
     }
@@ -5312,24 +5289,60 @@ public class LizzieFrame extends JFrame {
 
   /** Internal history restoration keeps the pause policy and never starts file-open analysis. */
   public void synchronizeRestoredGame(boolean resumeAnalysis) {
-    scheduleEngineSyncAndResumeAfterKifuLoad(
-        0,
-        resumeAnalysis
-            ? new HistoryRestoreResumeAction(this::resumeForegroundAnalysisForConfirmedPosition)
-            : null,
-        false);
+    // Trial return explicitly requests analysis even when a startup must first select the engine.
+    synchronizeRestoredGame(resumeAnalysis ? new HistoryRestoreResumeAction(
+        null, true, this::resumeForegroundAnalysisForConfirmedPosition) : null);
   }
 
-  private record HistoryRestoreResumeAction(Runnable continuation) implements Runnable {
+  public void synchronizeRestoredGame(Board.PonderResume owner) {
+    synchronizeRestoredGame(historyRestoreResumeAction(owner, true));
+  }
+
+  private void synchronizeRestoredGame(HistoryRestoreResumeAction resume) {
+    Board board = Lizzie.board;
+    BoardHistoryList history = board == null ? null : board.getHistory();
+    Leelaz engine = Lizzie.leelaz;
+    if (Lizzie.webBoardManager != null
+        && Lizzie.webBoardManager.deferRestoreUntilTrialExit(history, () -> {
+          if (Lizzie.board != board || (board != null && board.getHistory() != history)) return;
+          // A trial replay can temporarily stop ponder while the desktop captures its edit.
+          boolean handbackPonder = (resume == null || !resume.canResume())
+              && engine != null && engine == Lizzie.leelaz && (engine.isPondering()
+                  || (Lizzie.engineFollowController != null
+                      && Lizzie.engineFollowController.resumeAfterDesktopHandback(engine)));
+          scheduleEngineSyncAndResumeAfterKifuLoad(0, handbackPonder
+              ? historyRestoreResumeAction(Board.PonderResume.forPrimary(engine), true) : resume, false);
+        })) {
+      return;
+    }
+    scheduleEngineSyncAndResumeAfterKifuLoad(0, resume, false);
+  }
+
+  private HistoryRestoreResumeAction historyRestoreResumeAction(
+      Board.PonderResume resume, boolean immediate) {
+    return resume == null ? null : new HistoryRestoreResumeAction(
+        resume, immediate, this::resumeForegroundAnalysisForConfirmedPosition);
+  }
+
+  private record HistoryRestoreResumeAction(Board.PonderResume owner, boolean immediate,
+      Runnable continuation) implements Runnable {
+    boolean canResume() {
+      return owner == null || owner.isCurrent();
+    }
+
     @Override
     public void run() {
-      continuation.run();
+      if (canResume()) continuation.run();
     }
+  }
+
+  public boolean isAwaitingRestoredGamePosition(BoardHistoryNode root) {
+    return pendingKifuEngineSyncRoot == root && pendingKifuRulesConsent == null;
   }
 
   private void resumeAfterKifuEngineSync(
       int delayMillis, Runnable action, Runnable confirmedResume) {
-    if (action instanceof HistoryRestoreResumeAction) {
+    if (action instanceof HistoryRestoreResumeAction restore && restore.immediate()) {
       // The coordinator already completes on the EDT. Keep notPondering and the confirmed
       // resume in this turn: another undo/redo must not observe a temporary stopped state
       // and discard the running analysis intent. Retire older delayed resumes as usual.
@@ -5360,7 +5373,8 @@ public class LizzieFrame extends JFrame {
     // coordinator worker. Analysis remains gated until rules and position are both confirmed.
     canGoAfterload = false;
     pendingKifuEngineSyncRoot = root;
-    Lizzie.board.requireEngineAlignment();
+    Lizzie.board.requireEngineAlignment(
+        action instanceof HistoryRestoreResumeAction restore ? restore.owner() : null);
     cancelAutomaticQuickAnalysis(AutomaticQuickAnalysisTask.CancelReason.GAME_CHANGED);
     if (newAnalysisContext) startNewKifuAnalysisContextAfterSuccessfulLoad();
     if (deferKifuSyncUntilEngineSwitchSettles(root, rulesTarget, delayMillis, action)) {
@@ -9544,13 +9558,13 @@ public class LizzieFrame extends JFrame {
     if (Lizzie.board.hasRealMoveOrPassHistory() && !confirmStartingPositionConversion()) {
       return false;
     }
-    boolean resumeAnalysis = Lizzie.leelaz != null && Lizzie.leelaz.isPondering();
+    Board.PonderResume resume = Lizzie.board.capturePonderForHistoryReplacement();
     boolean converted = Lizzie.board.convertCurrentPositionToStartingPosition();
     if (converted) {
       clearSetupOverlayState();
       if (Lizzie.leelaz != null && !EngineManager.isEmpty) {
         scheduleEngineSyncAndResumeAfterKifuLoad(
-            0, resumeAnalysis ? this::resumeForegroundAnalysisForConfirmedPosition : null, false);
+            0, historyRestoreResumeAction(resume, false), false);
       }
     }
     return converted;
@@ -12729,7 +12743,7 @@ public class LizzieFrame extends JFrame {
                         return;
                       }
                       if (!newAnalysisEngine.isLoaded()) {
-                        newAnalysisEngine.normalQuit();
+                        newAnalysisEngine.closeAfterFailure(null);
                         updateYikeLiveSyncStatus(
                             statusUrl,
                             text("YikeLiveDialog.curveFailed", "Failed to start graph completion"));
@@ -12832,7 +12846,7 @@ public class LizzieFrame extends JFrame {
                   ? text("YikeLiveDialog.curveUpdated", "Graph updated.")
                   : text("YikeLiveDialog.curveUpToDate", "Graph is up to date.")));
     }
-    releaseCompletedYikeCurveEngine(targetEngine);
+    releaseCompletedYikeCurveEngine(targetEngine, current && failed);
     if (current) {
       if (!failed) {
         refreshCompletedAnalysisProgress();
@@ -12847,7 +12861,7 @@ public class LizzieFrame extends JFrame {
         && root == currentHistoryRoot();
   }
 
-  private void releaseCompletedYikeCurveEngine(AnalysisEngine targetEngine) {
+  private void releaseCompletedYikeCurveEngine(AnalysisEngine targetEngine, boolean afterFailure) {
     if (targetEngine == null
         || !targetEngine.isAutomaticBackgroundTask()
         || (targetEngine.usesSharedForegroundEngine()
@@ -12856,7 +12870,8 @@ public class LizzieFrame extends JFrame {
       return;
     }
     targetEngine.clearRequestCallbacks();
-    targetEngine.normalQuit();
+    if (afterFailure) targetEngine.closeAfterFailure(null);
+    else targetEngine.normalQuit();
     if (analysisEngine == targetEngine) {
       analysisEngine = null;
     }
@@ -13862,6 +13877,9 @@ public class LizzieFrame extends JFrame {
 
   private boolean shouldPauseFromAnalysisControl() {
     return (Lizzie.leelaz != null && Lizzie.leelaz.isPondering())
+        || (!isUserAnalysisPaused() && Lizzie.board != null && Lizzie.board.hasPendingRestorePonder())
+        || (Lizzie.engineFollowController != null
+            && Lizzie.engineFollowController.willResumePonderAfterConfirmation())
         || hasActiveAutomaticQuickAnalysis();
   }
 
@@ -13890,11 +13908,17 @@ public class LizzieFrame extends JFrame {
 
   private void resumeFromAnalysisControl() {
     userAnalysisPaused = false;
+    EngineFollowController follow = Lizzie.engineFollowController;
+    if (follow != null && (follow.isTrialActive() || isTrialActive())) {
+      follow.resumeDisplayedPosition(getDisplayNode());
+      return;
+    }
     if (analysisControlCleanupInProgress) {
       pendingForegroundResumeAfterCleanup = true;
       return;
     }
     pendingForegroundResumeAfterCleanup = false;
+    if (Lizzie.board != null && Lizzie.board.hasPendingRestorePonder()) return;
     if (Lizzie.board != null && Lizzie.board.getHistory().hasPendingManualRulesIntent()) {
       // Its completion owns rules publication and position convergence. Do not supersede it.
       return;
@@ -15117,7 +15141,7 @@ public class LizzieFrame extends JFrame {
 
   protected void savedGameEditFailed(IOException failure) {
     org.slf4j.LoggerFactory.getLogger(LizzieFrame.class)
-        .warn("Could not persist saved-game edit", failure);
+        .warn("Could not persist saved-game edit errorType={}", failure.getClass().getSimpleName());
     if (!GraphicsEnvironment.isHeadless()) {
       Utils.showMsg(
           Lizzie.resourceBundle.getString("LizzieFrame.saveFileFailed")
@@ -16936,7 +16960,7 @@ public class LizzieFrame extends JFrame {
         Board.boardHeight,
         java.util.Arrays.toString(data.stones),
         data.blackToPlay,
-        Lizzie.config.currentKataGoRules == null ? "" : Lizzie.config.currentKataGoRules,
+        java.util.Objects.toString(Lizzie.config.currentRulesReadback().line(), ""),
         history.getGameInfo().getKomi(),
         Lizzie.leelaz,
         Lizzie.leelaz.trackingStreamIncarnation(),
@@ -21490,6 +21514,10 @@ public class LizzieFrame extends JFrame {
   }
 
   private boolean syncCurrentPositionToPrimaryEngineForAnalysis() {
+    EngineFollowController follow = Lizzie.engineFollowController;
+    if (follow != null && (follow.isTrialActive() || isTrialActive())) {
+      return follow.permitsDisplayedPosition(getDisplayNode());
+    }
     if (Lizzie.board == null) {
       return false;
     }

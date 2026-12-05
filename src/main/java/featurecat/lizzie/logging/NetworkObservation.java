@@ -67,6 +67,14 @@ public final class NetworkObservation {
     record(REMOTE, "remote", method, host, category, status, latencyMs, outcome, requestId);
   }
 
+  /** A custom engine frame can carry arbitrary rules from another engine, or their echo. */
+  public static void traceWebSocketFrame(boolean sent, int characters) {
+    if (traceEnabled()) {
+      inContext(null, () -> TRACE.info("websocket frame direction={} characters={}",
+          sent ? "send" : "recv", characters));
+    }
+  }
+
   public static void tracePayload(
       NetworkEndpointCategory category, String direction, Supplier<String> payload) {
     if (category == null || category.prohibitsBodies() || payload == null) {
