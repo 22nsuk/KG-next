@@ -6,6 +6,7 @@ import featurecat.lizzie.analysis.SyncDiagnosticsExportSnapshot;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.EnumSet;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import org.json.JSONObject;
@@ -16,6 +17,7 @@ public final class DiagnosticBundleRequest {
   private final Path workDirectory;
   private final String applicationLogSessionId;
   private final LoggingRuntime.TraceSessionSnapshot traceSession;
+  private final Map<LogStream, Long> submittedMarks;
   private final LoggingSettings settings;
   private final Set<TraceScope> rawScopes;
   private final boolean includeReadBoardTrace;
@@ -87,6 +89,8 @@ public final class DiagnosticBundleRequest {
       this.logsDirectory = runtime.logsDirectory();
       this.workDirectory = runtime.workDirectory();
     }
+    // Taken after the capture time, so every record the bundle may include is counted.
+    this.submittedMarks = runtime.submittedMarks();
     this.rawScopes =
         rawScopes == null || rawScopes.isEmpty()
             ? EnumSet.noneOf(TraceScope.class)
@@ -100,6 +104,11 @@ public final class DiagnosticBundleRequest {
     this.appVersion = appVersion == null ? "unknown" : appVersion;
     this.readBoardVersion = readBoardVersion == null ? "unknown" : readBoardVersion;
     this.startupFailure = startupFailure;
+  }
+
+  /** The writers' queue positions when this request was made. */
+  Map<LogStream, Long> submittedMarks() {
+    return submittedMarks;
   }
 
   LoggingRuntime runtime() {
