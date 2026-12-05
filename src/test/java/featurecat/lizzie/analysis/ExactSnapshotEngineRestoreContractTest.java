@@ -3014,16 +3014,14 @@ class ExactSnapshotEngineRestoreContractTest {
   }
 
   @Test
-  void lateLoadSgfResponseAfterFailureCleanupDoesNotConsumeNextCommandHandler() throws Exception {
+  void lateLoadSgfResponseAfterNoResponseTimeoutDoesNotConsumeNextCommandHandler()
+      throws Exception {
     try (TestHarness harness = TestHarness.open(true)) {
       harness.shortenLoadSgfTimeouts();
       Leelaz primary = new Leelaz("");
-      Leelaz secondary = new Leelaz("");
       Lizzie.leelaz = primary;
       RecordingOutputStream primaryOutput = new RecordingOutputStream(null);
-      RecordingOutputStream secondaryOutput = new RecordingOutputStream("loadsgf ");
       setOutputStream(primary, primaryOutput);
-      setOutputStream(secondary, secondaryOutput);
 
       assertThrows(
           IllegalStateException.class, () -> executePositionRestore(primary, snapshotRoot()));
@@ -3043,6 +3041,58 @@ class ExactSnapshotEngineRestoreContractTest {
           0,
           callbackCount.get(),
           "late numbered loadsgf response should not consume next command handler.");
+
+      invokeResponseHandlerForLine(
+          primary, buildSuccessResponseLine(primaryOutput.commands().get(1)));
+      assertEquals(1, callbackCount.get(), "next command handler should run on its own response.");
+    }
+  }
+
+  @Test
+  void lateLoadSgfResponseAfterMirrorSendFailureCleanupDoesNotConsumeNextCommandHandler()
+      throws Exception {
+    try (TestHarness harness = TestHarness.open(true)) {
+      harness.shortenLoadSgfTimeouts();
+      Leelaz primary = new Leelaz("");
+      Leelaz secondary = new Leelaz("");
+      Lizzie.leelaz = primary;
+      Lizzie.leelaz2 = secondary;
+      RecordingOutputStream primaryOutput = new RecordingOutputStream(null);
+      RecordingOutputStream secondaryOutput = new RecordingOutputStream("loadsgf ");
+      setOutputStream(primary, primaryOutput);
+      setOutputStream(secondary, secondaryOutput);
+
+      assertThrows(
+          IllegalStateException.class, () -> executePositionRestore(primary, snapshotRoot()));
+      assertEquals(
+          1,
+          secondaryOutput.loadSgfCommandCount(),
+          "the restore should mirror loadsgf to the secondary engine, whose send fails.");
+
+      // The send failure is thrown at once; the primary's pending loadsgf is cleaned up later by
+      // the fallback timer, which deletes the temporary SGF only after retiring that handler.
+      String loadSgfCommand = primaryOutput.commands().get(0);
+      Path tempSgf = extractLoadSgfPath(loadSgfCommand);
+      assertTrue(Files.exists(tempSgf), "temporary SGF should exist before fallback cleanup.");
+      assertEventuallyDeleted(tempSgf);
+
+      AtomicInteger callbackCount = new AtomicInteger(0);
+      sendCommandWithResponse(primary, "name", callbackCount::incrementAndGet);
+
+      // The numbered reply goes first so that it cannot stand in for the cleanup: a loadsgf
+      // handler the cleanup left pending would be settled by it, and the unnumbered reply after it
+      // would then reach the next command's handler.
+      invokeResponseHandlerForLine(primary, buildSuccessResponseLine(loadSgfCommand));
+      assertEquals(
+          0,
+          callbackCount.get(),
+          "late numbered loadsgf response should not consume next command handler.");
+
+      invokeResponseHandlerForLine(primary, "? late loadsgf response");
+      assertEquals(
+          0,
+          callbackCount.get(),
+          "late unnumbered loadsgf response should not consume next command handler.");
 
       invokeResponseHandlerForLine(
           primary, buildSuccessResponseLine(primaryOutput.commands().get(1)));
