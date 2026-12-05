@@ -795,6 +795,7 @@ class ExactSnapshotEngineRestoreContractTest {
   @Test
   void remoteComputeTailResponseTimeoutFailsRestoreInsteadOfReportingSuccess() throws Exception {
     try (TestHarness harness = TestHarness.open(false)) {
+      harness.shortenLoadSgfTimeouts();
       BoardHistoryList history = new BoardHistoryList(snapshotRoot());
       history.add(moveNode(2, 2, Stone.BLACK, true, 4));
       String tailCommand = "play B " + Board.convertCoordinatesToName(2, 2);
@@ -937,6 +938,7 @@ class ExactSnapshotEngineRestoreContractTest {
   @Test
   void remoteComputeKomiTimeoutFailsClosedAndReleasesBoardSyncLease() throws Exception {
     try (TestHarness harness = TestHarness.open(false)) {
+      harness.shortenLoadSgfTimeouts();
       BoardData position = snapshotRoot(true);
       position.komi = 6.5;
       Leelaz engine = new Leelaz("");
@@ -1142,6 +1144,7 @@ class ExactSnapshotEngineRestoreContractTest {
   @Test
   void localTailTimeoutFailsClosedAndReleasesBoardSyncLease() throws Exception {
     try (TestHarness harness = TestHarness.open(false)) {
+      harness.shortenLoadSgfTimeouts();
       BoardHistoryList history = new BoardHistoryList(snapshotRoot());
       history.getGameInfo().setKomiNoMenu(6.5);
       history.add(moveNode(2, 2, Stone.BLACK, true, 4));
@@ -2895,6 +2898,7 @@ class ExactSnapshotEngineRestoreContractTest {
   void exactSnapshotRestoreStillDispatchesMirrorWhenPrimaryReturnsImmediateError()
       throws Exception {
     try (TestHarness harness = TestHarness.open(true)) {
+      harness.shortenLoadSgfTimeouts();
       Leelaz primary = new Leelaz("");
       Leelaz secondary = new Leelaz("");
       Lizzie.leelaz = primary;
@@ -2930,6 +2934,7 @@ class ExactSnapshotEngineRestoreContractTest {
   @Test
   void exactSnapshotRestoreFailsAndCleansWhenAllDispatchedEnginesStaySilent() throws Exception {
     try (TestHarness harness = TestHarness.open(true)) {
+      harness.shortenLoadSgfTimeouts();
       Leelaz primary = new Leelaz("");
       Leelaz secondary = new Leelaz("");
       Lizzie.leelaz = primary;
@@ -3011,6 +3016,7 @@ class ExactSnapshotEngineRestoreContractTest {
   @Test
   void lateLoadSgfResponseAfterFailureCleanupDoesNotConsumeNextCommandHandler() throws Exception {
     try (TestHarness harness = TestHarness.open(true)) {
+      harness.shortenLoadSgfTimeouts();
       Leelaz primary = new Leelaz("");
       Leelaz secondary = new Leelaz("");
       Lizzie.leelaz = primary;
@@ -4094,8 +4100,18 @@ class ExactSnapshotEngineRestoreContractTest {
       return harness;
     }
 
+    /**
+     * For a test that only waits for a silent engine to be given up on: the same failure path after
+     * a shorter wait. A test that acts before the limit passes keeps the production limits, and so
+     * keeps them from growing unnoticed.
+     */
+    private void shortenLoadSgfTimeouts() {
+      Leelaz.setLoadSgfTimeoutsForTest(200L, 1000L);
+    }
+
     @Override
     public void close() {
+      Leelaz.resetLoadSgfTimeoutsForTest();
       Board.boardWidth = previousBoardWidth;
       Board.boardHeight = previousBoardHeight;
       Zobrist.init();

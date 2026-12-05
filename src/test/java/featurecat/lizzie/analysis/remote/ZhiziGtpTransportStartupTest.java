@@ -262,7 +262,13 @@ class ZhiziGtpTransportStartupTest {
                   throw new IOException("temporary network failure");
                 }),
             "local-test",
-            "")) {
+            "") {
+          // The schedule has its own test; here only the number of attempts matters.
+          @Override
+          long retryDelayMillis(int completedAttempt) {
+            return 20L;
+          }
+        }) {
       assertThrows(IOException.class, transport::start);
       assertEquals(3, requests.get());
       assertTerminal(transport);

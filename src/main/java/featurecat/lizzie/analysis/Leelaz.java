@@ -481,6 +481,23 @@ public class Leelaz {
   private static final long LOAD_SGF_NO_RESPONSE_EXTRA_TIMEOUT_MILLIS = 2000L;
   private static final long LOAD_SGF_NO_RESPONSE_TIMEOUT_MILLIS =
       LOAD_SGF_PENDING_RESPONSE_GRACE_TIMEOUT_MILLIS + LOAD_SGF_NO_RESPONSE_EXTRA_TIMEOUT_MILLIS;
+
+  /** How often a failed send rechecks its peers, and how long a loadsgf may stay unanswered. */
+  private record LoadSgfTimeouts(long sendFailureCleanupMillis, long noResponseMillis) {}
+
+  private static final LoadSgfTimeouts DEFAULT_LOAD_SGF_TIMEOUTS =
+      new LoadSgfTimeouts(
+          LOAD_SGF_SEND_FAILURE_CLEANUP_TIMEOUT_MILLIS, LOAD_SGF_NO_RESPONSE_TIMEOUT_MILLIS);
+  private static volatile LoadSgfTimeouts loadSgfTimeouts = DEFAULT_LOAD_SGF_TIMEOUTS;
+
+  /** For a test whose engine stays silent on purpose; a dispatch keeps the pair it started with. */
+  static void setLoadSgfTimeoutsForTest(long sendFailureCleanupMillis, long noResponseMillis) {
+    loadSgfTimeouts = new LoadSgfTimeouts(sendFailureCleanupMillis, noResponseMillis);
+  }
+
+  static void resetLoadSgfTimeoutsForTest() {
+    loadSgfTimeouts = DEFAULT_LOAD_SGF_TIMEOUTS;
+  }
   private static final int ENGINE_DIAGNOSTIC_TAIL_LINES = 40;
   private static final ScheduledExecutorService LOAD_SGF_CLEANUP_EXECUTOR =
       Executors.newSingleThreadScheduledExecutor(Leelaz::newLoadSgfCleanupThread);
@@ -19257,9 +19274,7 @@ public class Leelaz {
   }
 
   private static final class LoadSgfDispatch {
-    private static final long PENDING_RESPONSE_TIMEOUT_NANOS =
-        TimeUnit.MILLISECONDS.toNanos(LOAD_SGF_NO_RESPONSE_TIMEOUT_MILLIS);
-
+    private final LoadSgfTimeouts timeouts = loadSgfTimeouts;
     private final Runnable afterConsumed;
     private final String responseDescription;
     private final AtomicInteger pendingConsumers = new AtomicInteger(0);
@@ -19325,7 +19340,7 @@ public class Leelaz {
       }
       LOAD_SGF_CLEANUP_EXECUTOR.schedule(
           this::runSendFailureFallbackCleanup,
-          LOAD_SGF_SEND_FAILURE_CLEANUP_TIMEOUT_MILLIS,
+          timeouts.sendFailureCleanupMillis(),
           TimeUnit.MILLISECONDS);
     }
 
@@ -19370,12 +19385,13 @@ public class Leelaz {
       if (finishedAtNanos < 0L) {
         return false;
       }
-      return nowNanos - finishedAtNanos >= PENDING_RESPONSE_TIMEOUT_NANOS;
+      return nowNanos - finishedAtNanos
+          >= TimeUnit.MILLISECONDS.toNanos(timeouts.noResponseMillis());
     }
 
     private void awaitCompletion() {
       try {
-        if (completion.await(LOAD_SGF_NO_RESPONSE_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) {
+        if (completion.await(timeouts.noResponseMillis(), TimeUnit.MILLISECONDS)) {
           return;
         }
         recordFailureAndCancelPendingConsumers(
@@ -19384,7 +19400,7 @@ public class Leelaz {
                 "Timed out while waiting for "
                     + responseDescription
                     + " response after "
-                    + LOAD_SGF_NO_RESPONSE_TIMEOUT_MILLIS
+                    + timeouts.noResponseMillis()
                     + " ms"));
         completion.await();
       } catch (InterruptedException ex) {

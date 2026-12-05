@@ -443,9 +443,14 @@ class GtpConfigurationProbeTest {
 
   @Test
   void realProbeChildParticipatesInLocalComputeIsolationRegistry() throws Exception {
+    // Exited processes of earlier tests cannot disturb this one; a live one still fails below.
+    AnalysisResourceCoordinatorTestAccess.pruneExitedLocalComputeProcesses();
     assertTrue(
         awaitRawRegistryEmpty(REAL_PROCESS_HANDSHAKE_TIMEOUT_SECONDS, TimeUnit.SECONDS),
-        "the real-process registry test requires an isolated raw zero-process baseline");
+        () ->
+            "the real-process registry test requires an isolated raw zero-process baseline;"
+                + " earlier tests left: "
+                + AnalysisResourceCoordinatorTestAccess.rawLocalComputeProcessDescriptions());
     Path schemaGate = tempDir.resolve("probe-registry-schema-gate");
     Path childPid = childPidPath(schemaGate);
     AtomicReference<OwnedProbeChild> ownedChild = new AtomicReference<>();
