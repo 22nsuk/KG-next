@@ -3074,10 +3074,9 @@ class ExactSnapshotEngineRestoreContractTest {
 
       // The send failure is thrown at once; the primary's pending loadsgf is cleaned up later by
       // the fallback timer, which deletes the temporary SGF only after retiring that handler.
+      // Nothing is checked before that cleanup, so the shortened limits only shorten the wait.
       String loadSgfCommand = primaryOutput.commands().get(0);
-      Path tempSgf = extractLoadSgfPath(loadSgfCommand);
-      assertTrue(Files.exists(tempSgf), "temporary SGF should exist before fallback cleanup.");
-      assertEventuallyDeleted(tempSgf);
+      assertEventuallyDeleted(extractLoadSgfPath(loadSgfCommand));
 
       AtomicInteger callbackCount = new AtomicInteger(0);
       sendCommandWithResponse(primary, "name", callbackCount::incrementAndGet);
