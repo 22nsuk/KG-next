@@ -20,6 +20,14 @@
 
 	<build>
 		<plugins>
+			<!-- Pin every plugin the build runs. Without a version Maven takes the one bundled with
+				the runner image (3.4.0 on ubuntu-26.04 and Windows, 3.5.0 on ubuntu-24.04 and macOS
+				in December 2026), and a CI cache made on one image then misses it on another. -->
+			<plugin>
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-resources-plugin</artifactId>
+				<version>3.4.0</version>
+			</plugin>
 			<plugin>
 				<groupId>org.apache.maven.plugins</groupId>
 				<artifactId>maven-compiler-plugin</artifactId>
