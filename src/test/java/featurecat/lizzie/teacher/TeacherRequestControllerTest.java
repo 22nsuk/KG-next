@@ -195,8 +195,9 @@ class TeacherRequestControllerTest {
     assertFalse(controller.isRunning());
     release.countDown();
     assertTrue(handlerFinished.await(2, TimeUnit.SECONDS));
-    assertFalse(listener.completed.await(2, TimeUnit.SECONDS));
-    assertFalse(listener.failed.await(2, TimeUnit.SECONDS));
+    // The server has already answered; a late callback would arrive well inside this window.
+    assertFalse(listener.completed.await(300, TimeUnit.MILLISECONDS));
+    assertFalse(listener.failed.await(300, TimeUnit.MILLISECONDS));
 
     assertEquals(List.of("first"), listener.texts);
     assertTrue(listener.completes.isEmpty());

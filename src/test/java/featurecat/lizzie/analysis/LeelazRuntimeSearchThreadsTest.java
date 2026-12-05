@@ -144,6 +144,8 @@ class LeelazRuntimeSearchThreadsTest {
   @Test
   void selectionAndReaderReplacementCannotReceiveOrPublishOldCommands() throws Exception {
     try (Environment env = new Environment()) {
+      // The query below can only end by timing out; the default would hold this test for 8s.
+      env.engine.setRuntimeSearchThreadsTimeoutForTest(1000);
       Leelaz.RuntimeSearchThreads old = env.engine.captureRuntimeSearchThreads();
       CompletableFuture<Integer> pending = old.query();
       int queryId = env.awaitCommand("kata-get-param numSearchThreads");

@@ -176,6 +176,7 @@ class LeelazLoadSgfResponseBindingTest {
   @Test
   void queuedLoadSgfTimedOutBeforeSendIsDroppedAndNeverSentLater() throws Exception {
     try (TestHarness harness = TestHarness.open()) {
+      harness.shortenLoadSgfTimeouts();
       Leelaz engine = new Leelaz("");
       Lizzie.setPrimaryEngine(engine);
       engine.requireResponseBeforeSend = true;
@@ -243,6 +244,7 @@ class LeelazLoadSgfResponseBindingTest {
   @Test
   void loadSgfNoResponseTimeoutRetiresOutstandingAndIsolatesLateResponse() throws Exception {
     try (TestHarness harness = TestHarness.open()) {
+      harness.shortenLoadSgfTimeouts();
       Leelaz engine = new Leelaz("");
       Lizzie.setPrimaryEngine(engine);
       engine.isKatago = false;
@@ -287,6 +289,7 @@ class LeelazLoadSgfResponseBindingTest {
   @Test
   void loadSgfNoResponseTimeoutAutoSendsAlreadyQueuedCommand() throws Exception {
     try (TestHarness harness = TestHarness.open()) {
+      harness.shortenLoadSgfTimeouts();
       Leelaz engine = new Leelaz("");
       Lizzie.setPrimaryEngine(engine);
       engine.requireResponseBeforeSend = true;
@@ -989,8 +992,14 @@ class LeelazLoadSgfResponseBindingTest {
       return harness;
     }
 
+    /** For an engine that stays silent on purpose: the same failure path after a shorter wait. */
+    private void shortenLoadSgfTimeouts() {
+      Leelaz.setLoadSgfTimeoutsForTest(200L, 1000L);
+    }
+
     @Override
     public void close() {
+      Leelaz.resetLoadSgfTimeoutsForTest();
       Lizzie.config = previousConfig;
       Lizzie.frame = previousFrame;
       Lizzie.gtpConsole = previousGtpConsole;
