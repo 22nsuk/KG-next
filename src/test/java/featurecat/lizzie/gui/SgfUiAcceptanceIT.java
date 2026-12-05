@@ -38,6 +38,7 @@ import java.awt.event.KeyEvent;
 import java.awt.event.MouseEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
+import java.beans.PropertyChangeListener;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.IOException;
@@ -884,24 +885,34 @@ public final class SgfUiAcceptanceIT {
     Deadline deadline = Deadline.after(Duration.ofSeconds(20));
     AtomicReference<Point> pointRef = new AtomicReference<>();
     List<Point> clicks = new ArrayList<>();
-    // Retries alone did not fix this flake: no click in the 20 s budget selected the row. Record
-    // where the presses went so the next failure shows lost input versus a reverted selection.
-    Deque<String> presses = new ConcurrentLinkedDeque<>();
+    // Retries alone did not fix this flake: no click in the 20 s budget selected the row. Keep one
+    // timeline of the clicks, the presses AWT delivered and the chooser's own selection and
+    // directory changes, so a failure shows whether input was lost or the row was selected and
+    // then cleared again. Recording only reads events; it does not change what the test does.
+    ChooserTimeline timeline = new ChooserTimeline();
     AWTEventListener pressRecorder =
         event -> {
           if (event.getID() == MouseEvent.MOUSE_PRESSED && event instanceof MouseEvent mouse) {
-            presses.add(
-                describe(mouse.getComponent())
+            timeline.add(
+                "press "
+                    + describe(mouse.getComponent())
                     + "@"
                     + mouse.getXOnScreen()
                     + ","
                     + mouse.getYOnScreen());
-            while (presses.size() > 8) {
-              presses.poll();
-            }
           }
         };
+    PropertyChangeListener chooserRecorder =
+        event ->
+            timeline.add(
+                event.getPropertyName()
+                    + " "
+                    + fileLabel(event.getOldValue())
+                    + " -> "
+                    + fileLabel(event.getNewValue()));
     Toolkit.getDefaultToolkit().addAWTEventListener(pressRecorder, AWTEvent.MOUSE_EVENT_MASK);
+    chooser.addPropertyChangeListener(JFileChooser.SELECTED_FILE_CHANGED_PROPERTY, chooserRecorder);
+    chooser.addPropertyChangeListener(JFileChooser.DIRECTORY_CHANGED_PROPERTY, chooserRecorder);
     try {
       boolean clicked = false;
       while (true) {
@@ -917,6 +928,7 @@ public final class SgfUiAcceptanceIT {
           return;
         }
         Point point = pointRef.get();
+        timeline.add("click " + point.x + "," + point.y);
         click(robot, point.x, point.y);
         clicks.add(point);
         clicked = true;
@@ -928,20 +940,68 @@ public final class SgfUiAcceptanceIT {
           TimeUnit.MILLISECONDS.sleep(25);
         } while (settle.hasTime());
         if (!deadline.hasTime()) {
-          throw new AssertionError(
-              "Timed out awaiting chooser row selection of "
-                  + fileName
-                  + "; "
-                  + chooserClickDiagnostics(chooser, clicks, presses));
+          throw chooserSelectionTimeout(fileName, chooser, clicks, timeline);
         }
       }
     } finally {
+      chooser.removePropertyChangeListener(
+          JFileChooser.DIRECTORY_CHANGED_PROPERTY, chooserRecorder);
+      chooser.removePropertyChangeListener(
+          JFileChooser.SELECTED_FILE_CHANGED_PROPERTY, chooserRecorder);
       Toolkit.getDefaultToolkit().removeAWTEventListener(pressRecorder);
     }
   }
 
+  /** Bounded, thread-safe event log with times relative to its creation. */
+  private static final class ChooserTimeline {
+    private static final int LIMIT = 64;
+    private final long startNanos = System.nanoTime();
+    private final Deque<String> entries = new ConcurrentLinkedDeque<>();
+
+    void add(String entry) {
+      entries.add(
+          "+" + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos) + "ms " + entry);
+      while (entries.size() > LIMIT) {
+        entries.poll();
+      }
+    }
+
+    @Override
+    public String toString() {
+      return entries.isEmpty() ? "none" : entries.toString();
+    }
+  }
+
+  private static String fileLabel(Object value) {
+    return value instanceof java.io.File file ? file.getName() : String.valueOf(value);
+  }
+
+  // The timeout is the failure; diagnostics only add detail. If collecting them fails (the EDT is
+  // stuck, or a window hides while it is measured), keep the timeout and attach that failure.
+  private static AssertionError chooserSelectionTimeout(
+      String fileName, JFileChooser chooser, List<Point> clicks, ChooserTimeline timeline) {
+    String detail;
+    Throwable diagnosticsFailure = null;
+    try {
+      detail = chooserClickDiagnostics(chooser, clicks, timeline);
+    } catch (Exception | Error failure) {
+      if (failure instanceof InterruptedException) {
+        Thread.currentThread().interrupt();
+      }
+      diagnosticsFailure = failure;
+      detail = "events=" + timeline + ", diagnostics failed: " + failure;
+    }
+    AssertionError timeout =
+        new AssertionError(
+            "Timed out awaiting chooser row selection of " + fileName + "; " + detail);
+    if (diagnosticsFailure != null) {
+      timeout.addSuppressed(diagnosticsFailure);
+    }
+    return timeout;
+  }
+
   private static String chooserClickDiagnostics(
-      JFileChooser chooser, List<Point> clicks, Deque<String> presses) throws Exception {
+      JFileChooser chooser, List<Point> clicks, ChooserTimeline timeline) throws Exception {
     return edt(
         () -> {
           Point last = clicks.get(clicks.size() - 1);
@@ -968,8 +1028,8 @@ public final class SgfUiAcceptanceIT {
               + last.x
               + ","
               + last.y
-              + ", awtPresses="
-              + (presses.isEmpty() ? "none" : presses)
+              + ", events="
+              + timeline
               + ", componentsUnderLastClick="
               + underLastClick
               + ", list="
