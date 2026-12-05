@@ -62,6 +62,18 @@ import org.junit.jupiter.api.Test;
  * board fence and the captured ponder disposition complete.
  */
 class LeelazAutomaticRestartConvergenceTest {
+  // Liveness bound for every wait here that expects a step on another thread: the restart
+  // thread reaching startEngine, a loadsgf or a board fence, a restore thread finishing, a
+  // completion callback or a future settling. Such a wait returns as soon as the step happens,
+  // so the bound only matters when the step never comes. The steps take milliseconds once the
+  // JVM is warm; the first restart in a fresh JVM also loads and compiles the restart path,
+  // which took about 2 s on a CPU-starved machine, so a 2 s bound had no margin on a loaded CI
+  // runner. The assertions after each wait still check what the step did.
+  private static final long ASYNC_STEP_SECONDS = 10;
+
+  // Waits for something that must not happen always run to the end, so they stay short: this
+  // window only gives a wrongly dispatched command time to show up.
+  private static final long ABSENCE_WINDOW_MILLIS = 200;
 
   @Test
   void localAutomaticRestartConvergesWithNavigationDuringRestore() throws Exception {
@@ -93,7 +105,7 @@ class LeelazAutomaticRestartConvergenceTest {
       invokeCheckEngineAlive(manager);
 
       assertTrue(
-          firstLoadSgfReceived.await(2, TimeUnit.SECONDS),
+          firstLoadSgfReceived.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the frozen restore route must reach the engine first");
       engine.sendCommand("play B Q4");
       assertFalse(
@@ -106,16 +118,16 @@ class LeelazAutomaticRestartConvergenceTest {
       invokeLoadSgfResponse(engine);
 
       assertTrue(
-          waitForLoadSgfCount(engine, 2, 2, TimeUnit.SECONDS),
+          waitForLoadSgfCount(engine, 2, ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "frozen route plus one catch-up route must both execute");
       assertTrue(
-          waitForLoadSgfCount(mirror, 2, 2, TimeUnit.SECONDS),
+          waitForLoadSgfCount(mirror, 2, ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the captured mirror must execute the frozen and catch-up routes");
       assertTrue(
-          waitForRawCommandPrefix(engine.transport, "name", 2, TimeUnit.SECONDS),
+          waitForRawCommandPrefix(engine.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the board fence must follow the stable convergence");
       assertTrue(
-          waitForRawCommandPrefix(mirror.transport, "name", 2, TimeUnit.SECONDS),
+          waitForRawCommandPrefix(mirror.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the captured mirror must receive the final board fence");
       assertEquals(0, engine.analyzeCount.get(), "no analysis before both board fences");
       assertEquals(0, engine.resumeCount.get(), "no ponder resume before both board fences");
@@ -141,7 +153,7 @@ class LeelazAutomaticRestartConvergenceTest {
       invokeFenceResponse(mirror);
 
       assertTrue(
-          waitForCount(engine.readyCount, 1, 1, TimeUnit.SECONDS),
+          waitForCount(engine.readyCount, 1, ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the production restart callback must publish ready after both fences");
       assertEquals(1, engine.resumeCount.get(), "ponder must resume exactly once");
       assertEquals(
@@ -182,17 +194,17 @@ class LeelazAutomaticRestartConvergenceTest {
       manager.restartUnresponsiveRemoteEngine(engine, 0);
 
       assertTrue(
-          engine.startCompleted.await(2, TimeUnit.SECONDS),
+          engine.startCompleted.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the remote engine restart must reach the startup phase");
       assertTrue(
           board.previousMove(false), "navigation during delayed readiness must stay available");
       engine.publishReady();
 
       assertTrue(
-          waitForLoadSgfCount(engine, 2, 2, TimeUnit.SECONDS),
+          waitForLoadSgfCount(engine, 2, ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the stale frozen route must be followed by one catch-up route");
       assertTrue(
-          waitForRawCommandPrefix(engine.transport, "name", 2, TimeUnit.SECONDS),
+          waitForRawCommandPrefix(engine.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the board fence must follow the remote convergence");
       assertEquals(0, engine.analyzeCount.get(), "no analysis before the remote board fence");
       assertEquals(0, engine.readyCount.get(), "ready must wait for the remote board fence");
@@ -218,7 +230,8 @@ class LeelazAutomaticRestartConvergenceTest {
               "remote-navigation-position-restore");
       navigationRestore.start();
       assertTrue(
-          waitForRawCommandPrefixCount(engine.transport, "name", 2, 2, TimeUnit.SECONDS),
+          waitForRawCommandPrefixCount(
+              engine.transport, "name", 2, ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the navigation restore must reach its own final board fence");
       assertTrue(navigationRestore.isAlive(), "navigation must wait for its final board fence");
       assertEquals(
@@ -227,7 +240,7 @@ class LeelazAutomaticRestartConvergenceTest {
           "SNAPSHOT navigation must not start analysis before either final fence");
 
       invokeFenceResponse(engine);
-      navigationRestore.join(2_000L);
+      navigationRestore.join(TimeUnit.SECONDS.toMillis(ASYNC_STEP_SECONDS));
       assertFalse(navigationRestore.isAlive(), "confirmed navigation restore must finish");
       assertEquals(null, navigationFailure.get());
       assertEquals(
@@ -238,7 +251,7 @@ class LeelazAutomaticRestartConvergenceTest {
       engine.processCommandResponseLineForTest(lifecycleFenceResponse);
 
       assertTrue(
-          waitForCount(engine.readyCount, 1, 1, TimeUnit.SECONDS),
+          waitForCount(engine.readyCount, 1, ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the production remote restart must publish ready after both confirmed fences");
       assertEquals(1, engine.resumeCount.get(), "remote ponder must resume exactly once");
       assertEquals(
@@ -275,11 +288,12 @@ class LeelazAutomaticRestartConvergenceTest {
 
       EngineManager manager = new EngineManager(List.of(engine));
       manager.restartUnresponsiveRemoteEngine(engine, 0);
-      assertTrue(engine.startCompleted.await(2, TimeUnit.SECONDS));
+      assertTrue(engine.startCompleted.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       assertTrue(board.previousMove(false));
       engine.publishReady();
-      assertTrue(waitForLoadSgfCount(engine, 2, 2, TimeUnit.SECONDS));
-      assertTrue(waitForRawCommandPrefix(engine.transport, "name", 2, TimeUnit.SECONDS));
+      assertTrue(waitForLoadSgfCount(engine, 2, ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
+      assertTrue(
+          waitForRawCommandPrefix(engine.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       String lifecycleFenceResponse = numberedResponseFor(engine.transport.rawCommands(), "name");
 
       engine.blockThirdLoadSgf = true;
@@ -296,22 +310,23 @@ class LeelazAutomaticRestartConvergenceTest {
               },
               "snapshot-tail-navigation-restore");
       restore.start();
-      assertTrue(waitForLoadSgfCount(engine, 3, 2, TimeUnit.SECONDS));
+      assertTrue(waitForLoadSgfCount(engine, 3, ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
 
       engine.processCommandResponseLineForTest(lifecycleFenceResponse);
       assertEquals(0, engine.analyzeCount.get(), "fence success must wait for the tail restore");
 
       invokeLoadSgfResponse(engine);
       assertTrue(
-          waitForRawCommandPrefixCount(engine.transport, "name", 2, 2, TimeUnit.SECONDS),
+          waitForRawCommandPrefixCount(
+              engine.transport, "name", 2, ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the tail restore must reach its final name confirmation");
       assertEquals(
           0, engine.analyzeCount.get(), "analysis must wait for the tail restore final name ACK");
       invokeFenceResponse(engine);
-      restore.join(2_000L);
+      restore.join(TimeUnit.SECONDS.toMillis(ASYNC_STEP_SECONDS));
       assertFalse(restore.isAlive(), "snapshot tail restore must finish");
       assertEquals(null, restoreFailure.get());
-      assertTrue(waitForCount(engine.analyzeCount, 1, 2, TimeUnit.SECONDS));
+      assertTrue(waitForCount(engine.analyzeCount, 1, ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       assertEngineMatchesBoard(engine, board, 19, 19);
     }
   }
@@ -324,7 +339,7 @@ class LeelazAutomaticRestartConvergenceTest {
       engine.started = engine.isLoaded = engine.isKatago = true;
       Leelaz.RuntimeSearchThreads original = engine.captureRuntimeSearchThreads();
       var set = original.apply(10);
-      assertEquals(10, set.get(2, TimeUnit.SECONDS));
+      assertEquals(10, set.get(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       assertEquals(Leelaz.RuntimeThreadOverrideState.ON, original.overrideState());
       engine.Pondering();
       CompletableFuture<Void> continuation = new CompletableFuture<>();
@@ -340,19 +355,24 @@ class LeelazAutomaticRestartConvergenceTest {
         return continuation;
       });
       assertThrows(java.util.concurrent.ExecutionException.class,
-          () -> prepared.execute(successor -> CompletableFuture.completedFuture(null)).get(2, TimeUnit.SECONDS));
-      assertTrue(engine.startCompleted.await(2, TimeUnit.SECONDS));
-      assertTrue(waitForRawCommandPrefix(engine.transport, "name", 2, TimeUnit.SECONDS));
+          () ->
+              prepared
+                  .execute(successor -> CompletableFuture.completedFuture(null))
+                  .get(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
+      assertTrue(engine.startCompleted.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
+          () -> "replacement engine did not start; restore " + restored);
+      assertTrue(
+          waitForRawCommandPrefix(engine.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       assertFalse(restored.isDone());
       invokeFenceResponse(engine);
-      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(ASYNC_STEP_SECONDS);
       while (callbacks.get() == 0 && System.nanoTime() < deadline) Thread.sleep(5);
-      if (restored.isCompletedExceptionally()) restored.get(2, TimeUnit.SECONDS);
+      if (restored.isCompletedExceptionally()) restored.get(ASYNC_STEP_SECONDS, TimeUnit.SECONDS);
       assertEquals(1, callbacks.get());
       assertFalse(restored.isDone());
       continuation.complete(null);
       assertEquals(Leelaz.RuntimeThreadOverrideState.OFF,
-          restored.get(2, TimeUnit.SECONDS).overrideState());
+          restored.get(ASYNC_STEP_SECONDS, TimeUnit.SECONDS).overrideState());
       assertEquals(1, engine.resumeCount.get(), "captured ponder intent resumes only after handback");
       assertEquals(1, callbacks.get());
     }
@@ -367,14 +387,14 @@ class LeelazAutomaticRestartConvergenceTest {
       engine.started = engine.isLoaded = engine.isKatago = true;
       engine.failFence = true;
       Leelaz.RuntimeSearchThreads original = engine.captureRuntimeSearchThreads();
-      assertEquals(10, original.apply(10).get(2, TimeUnit.SECONDS));
+      assertEquals(10, original.apply(10).get(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       AtomicInteger callbacks = new AtomicInteger();
       var restored = original.prepareRestore().execute(successor -> {
         callbacks.incrementAndGet();
         return CompletableFuture.completedFuture(null);
       });
       assertThrows(java.util.concurrent.ExecutionException.class,
-          () -> restored.get(3, TimeUnit.SECONDS));
+          () -> restored.get(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       assertEquals(0, callbacks.get());
       assertEquals(0, engine.resumeCount.get());
       assertEquals(Leelaz.RuntimeThreadOverrideState.UNKNOWN, original.overrideState());
@@ -389,18 +409,18 @@ class LeelazAutomaticRestartConvergenceTest {
       env.publish(engine, boardWithHistory(snapshotHistoryWithTail(false)));
       engine.started = engine.isLoaded = engine.isKatago = true;
       var original = engine.captureRuntimeSearchThreads();
-      assertEquals(10, original.apply(10).get(2, TimeUnit.SECONDS));
+      assertEquals(10, original.apply(10).get(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       CountDownLatch reserved = new CountDownLatch(1);
       CountDownLatch proceed = new CountDownLatch(1);
       AtomicReference<Thread> worker = new AtomicReference<>();
       engine.onRestartAttempt = attempt -> {
         worker.set(Thread.currentThread());
         reserved.countDown();
-        try { assertTrue(proceed.await(2, TimeUnit.SECONDS)); }
+        try { assertTrue(proceed.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS)); }
         catch (InterruptedException failure) { throw new AssertionError(failure); }
       };
       var restored = original.prepareRestore().execute(next -> CompletableFuture.completedFuture(null));
-      assertTrue(reserved.await(2, TimeUnit.SECONDS));
+      assertTrue(reserved.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       var primary = (java.util.concurrent.locks.ReentrantLock)
           privateField(Lizzie.class, null, "PRIMARY_ENGINE_LOCK");
       Object arbitration = privateField(Leelaz.class, engine, "engineArbitrationLock");
@@ -408,7 +428,7 @@ class LeelazAutomaticRestartConvergenceTest {
       primary.lock();
       try {
         proceed.countDown();
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(ASYNC_STEP_SECONDS);
         while (!primary.hasQueuedThread(worker.get()) && System.nanoTime() < deadline) Thread.sleep(5);
         assertTrue(primary.hasQueuedThread(worker.get()));
         var info = java.lang.management.ManagementFactory.getThreadMXBean()
@@ -419,10 +439,12 @@ class LeelazAutomaticRestartConvergenceTest {
       } finally {
         primary.unlock();
       }
-      assertTrue(engine.startCompleted.await(2, TimeUnit.SECONDS));
-      assertTrue(waitForRawCommandPrefix(engine.transport, "name", 2, TimeUnit.SECONDS));
+      assertTrue(engine.startCompleted.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
+          () -> "replacement engine did not start; restore " + restored);
+      assertTrue(
+          waitForRawCommandPrefix(engine.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       invokeFenceResponse(engine);
-      restored.get(3, TimeUnit.SECONDS);
+      restored.get(ASYNC_STEP_SECONDS, TimeUnit.SECONDS);
       assertFalse(holdsEngine, "restore must not invert the primary-before-engine lock order");
     }
   }
@@ -435,7 +457,7 @@ class LeelazAutomaticRestartConvergenceTest {
       env.publish(engine, boardWithHistory(snapshotHistoryWithTail(false)));
       engine.started = engine.isLoaded = engine.isKatago = true;
       var original = engine.captureRuntimeSearchThreads();
-      assertEquals(10, original.apply(10).get(2, TimeUnit.SECONDS));
+      assertEquals(10, original.apply(10).get(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       engine.onRestartAttempt = attempt -> {
         try {
           Object operation = privateField(attempt.getClass(), attempt, "operation");
@@ -450,10 +472,14 @@ class LeelazAutomaticRestartConvergenceTest {
         callbacks.incrementAndGet();
         return CompletableFuture.completedFuture(null);
       });
-      assertTrue(engine.startCompleted.await(2, TimeUnit.SECONDS));
-      assertTrue(waitForRawCommandPrefix(engine.transport, "name", 2, TimeUnit.SECONDS));
+      assertTrue(engine.startCompleted.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
+          () -> "replacement engine did not start; restore " + restored);
+      assertTrue(
+          waitForRawCommandPrefix(engine.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       invokeFenceResponse(engine);
-      assertThrows(java.util.concurrent.ExecutionException.class, () -> restored.get(3, TimeUnit.SECONDS));
+      assertThrows(
+          java.util.concurrent.ExecutionException.class,
+          () -> restored.get(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       assertEquals(0, callbacks.get());
       assertEquals(0, engine.resumeCount.get());
     }
@@ -473,15 +499,19 @@ class LeelazAutomaticRestartConvergenceTest {
           new org.json.JSONArray().put(new org.json.JSONObject().put("id", engine.savedEntryId)
               .put("command", "controlled-engine").put("threadPolicy", policy)));
       var original = engine.captureRuntimeSearchThreads();
-      assertEquals(10, original.apply(10).get(2, TimeUnit.SECONDS));
+      assertEquals(10, original.apply(10).get(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       var restored = original.prepareRestore().execute(next -> {
         policy.put("source", "BENCHMARK").put("katago-benchmark-threads", 6);
         return CompletableFuture.completedFuture(null);
       });
-      assertTrue(engine.startCompleted.await(2, TimeUnit.SECONDS));
-      assertTrue(waitForRawCommandPrefix(engine.transport, "name", 2, TimeUnit.SECONDS));
+      assertTrue(engine.startCompleted.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
+          () -> "replacement engine did not start; restore " + restored);
+      assertTrue(
+          waitForRawCommandPrefix(engine.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       invokeFenceResponse(engine);
-      assertThrows(java.util.concurrent.ExecutionException.class, () -> restored.get(3, TimeUnit.SECONDS));
+      assertThrows(
+          java.util.concurrent.ExecutionException.class,
+          () -> restored.get(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       assertEquals(true, privateField(Leelaz.class, engine, "threadPolicyReloadPending"));
       assertEquals(0, engine.resumeCount.get());
     }
@@ -512,7 +542,8 @@ class LeelazAutomaticRestartConvergenceTest {
       CountDownLatch completed = new CountDownLatch(1);
       attempt.restartClosedEngine(0, completed::countDown);
 
-      assertTrue(waitForRawCommandPrefix(engine.transport, "name", 2, TimeUnit.SECONDS));
+      assertTrue(
+          waitForRawCommandPrefix(engine.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       assertEquals(0, engine.readyCount.get(), "ready must wait for the board fence");
       assertNull(
           engine.beginEngineModeReservation(),
@@ -520,7 +551,7 @@ class LeelazAutomaticRestartConvergenceTest {
       invokeFenceResponse(engine);
       SwingUtilities.invokeAndWait(() -> {});
 
-      assertTrue(completed.await(1, TimeUnit.SECONDS));
+      assertTrue(completed.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       assertEquals(1, engine.readyCount.get(), "the real production handoff must publish ready");
       assertEquals(
           EngineStartupStatus.State.READY,
@@ -558,7 +589,8 @@ class LeelazAutomaticRestartConvergenceTest {
             throw new IllegalStateException("controlled completion observer failure");
           });
 
-      assertTrue(waitForRawCommandPrefix(engine.transport, "name", 5, TimeUnit.SECONDS));
+      assertTrue(
+          waitForRawCommandPrefix(engine.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       assertDoesNotThrow(() -> invokeFenceResponse(engine));
       assertEquals(1, completionCount.get(), "the failing observer must remain one-shot");
       assertTrue(engine.isLoaded(), "an observer failure must not retire a ready engine");
@@ -593,10 +625,11 @@ class LeelazAutomaticRestartConvergenceTest {
           },
           detail -> failureCount.incrementAndGet());
 
-      assertTrue(waitForRawCommandPrefix(engine.transport, "name", 2, TimeUnit.SECONDS));
+      assertTrue(
+          waitForRawCommandPrefix(engine.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       assertDoesNotThrow(() -> invokeFenceResponse(engine));
 
-      assertTrue(completed.await(1, TimeUnit.SECONDS));
+      assertTrue(completed.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       assertEquals(1, failureCount.get());
       assertEquals(1, completionCount.get());
       assertFalse(engine.isLoaded(), "failed final initialization must retire the runtime");
@@ -673,8 +706,10 @@ class LeelazAutomaticRestartConvergenceTest {
           },
           detail -> failureCount.incrementAndGet());
 
-      assertTrue(waitForRawCommandPrefix(engine.transport, "name", 2, TimeUnit.SECONDS));
-      assertTrue(waitForRawCommandPrefix(mirror.transport, "name", 2, TimeUnit.SECONDS));
+      assertTrue(
+          waitForRawCommandPrefix(engine.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
+      assertTrue(
+          waitForRawCommandPrefix(mirror.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       assertDoesNotThrow(() -> invokeFenceResponse(engine));
       enqueueTrackedCommandWithoutSending(
           engine,
@@ -686,7 +721,7 @@ class LeelazAutomaticRestartConvergenceTest {
 
       assertDoesNotThrow(() -> invokeFenceResponse(mirror));
 
-      assertTrue(completed.await(1, TimeUnit.SECONDS));
+      assertTrue(completed.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       assertEquals(1, commandFailureObserverCount.get());
       assertEquals(1, failureCount.get());
       assertEquals(1, completionCount.get());
@@ -729,7 +764,7 @@ class LeelazAutomaticRestartConvergenceTest {
             },
             detail -> failureCount.incrementAndGet());
 
-        assertTrue(completed.await(5, TimeUnit.SECONDS));
+        assertTrue(completed.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
         assertEquals(1, completionCount.get(), "the no-fence completion must remain one-shot");
         assertEquals(0, failureCount.get(), "the no-fence restart must complete successfully");
         assertTrue(engine.isLoaded(), "the no-fence restart must leave the engine loaded");
@@ -737,7 +772,8 @@ class LeelazAutomaticRestartConvergenceTest {
             admissionOpenInCompletion.get(),
             "the no-fence completion must observe endpoint admission reopened");
         assertFalse(
-            waitForNumberedRawCommandPrefix(engine.transport, "name", 200, TimeUnit.MILLISECONDS),
+            waitForNumberedRawCommandPrefix(
+                engine.transport, "name", ABSENCE_WINDOW_MILLIS, TimeUnit.MILLISECONDS),
             "benchmark suppression must bypass the final board fence");
         assertEquals(
             0, engine.readyCount.get(), "the no-fence branch must not publish fence ready");
@@ -797,17 +833,17 @@ class LeelazAutomaticRestartConvergenceTest {
 
       assertTrue(invokeOpenClRecovery(engine));
       assertTrue(
-          firstLoadSgfReceived.await(2, TimeUnit.SECONDS),
+          firstLoadSgfReceived.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the frozen OpenCL recovery route must reach the engine first");
       assertTrue(
           board.previousMove(false), "navigation during OpenCL recovery must stay available");
       invokeLoadSgfResponse(engine);
 
       assertTrue(
-          waitForLoadSgfCount(engine, 2, 2, TimeUnit.SECONDS),
+          waitForLoadSgfCount(engine, 2, ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "frozen route plus one catch-up route must both execute");
       assertTrue(
-          waitForRawCommandPrefix(engine.transport, "name", 2, TimeUnit.SECONDS),
+          waitForRawCommandPrefix(engine.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the board fence must follow the OpenCL convergence");
       assertEquals(0, engine.analyzeCount.get(), "no analysis before the OpenCL board fence");
       assertEquals(0, engine.readyCount.get(), "ready must wait for the OpenCL board fence");
@@ -821,7 +857,7 @@ class LeelazAutomaticRestartConvergenceTest {
 
       invokeFenceResponse(engine);
 
-      assertTrue(waitForCount(engine.readyCount, 1, 1, TimeUnit.SECONDS));
+      assertTrue(waitForCount(engine.readyCount, 1, ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       assertTrue(engine.isLoaded(), "the recovered engine must stay available");
       assertEngineMatchesBoard(engine, board, 19, 19);
       Leelaz.EngineModeReservation afterFence = engine.beginEngineModeReservation();
@@ -867,13 +903,13 @@ class LeelazAutomaticRestartConvergenceTest {
       attempt.restartClosedEngine(0, completed::countDown);
 
       assertTrue(
-          firstLoadSgfReceived.await(2, TimeUnit.SECONDS),
+          firstLoadSgfReceived.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the frozen restore route must reach the engine first");
       assertTrue(board.previousMove(false));
       invokeLoadSgfResponse(engine);
 
       assertTrue(
-          completed.await(2, TimeUnit.SECONDS),
+          completed.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "a failed catch-up must release the reservation and settle the callback");
       assertFalse(engine.isLoaded(), "the failed catch-up target must remain unavailable");
       assertFalse(mirror.isLoaded(), "the captured mirror must fail closed with the authority");
@@ -920,10 +956,10 @@ class LeelazAutomaticRestartConvergenceTest {
       attempt.restartClosedEngine(0, completed::countDown);
 
       assertTrue(
-          firstLoadSgfReceived.await(2, TimeUnit.SECONDS),
+          firstLoadSgfReceived.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the frozen restore route must reach the engine first");
       assertTrue(
-          completed.await(2, TimeUnit.SECONDS),
+          completed.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "a frozen restore failure must settle the completion callback");
       assertEquals(
           1, engine.loadSgfCount.get(), "the frozen route fails before any catch-up route");
@@ -963,7 +999,7 @@ class LeelazAutomaticRestartConvergenceTest {
       CountDownLatch completed = new CountDownLatch(1);
       attempt.restartClosedEngine(0, completed::countDown);
 
-      assertTrue(completed.await(2, TimeUnit.SECONDS));
+      assertTrue(completed.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       assertFalse(engine.isLoaded(), "the authority must fail closed after readiness timeout");
       assertFalse(
           mirror.isLoaded(), "the captured mirror must fail closed after readiness timeout");
@@ -1005,7 +1041,7 @@ class LeelazAutomaticRestartConvergenceTest {
       attempt.restartClosedEngine(0, completed::countDown);
 
       assertTrue(
-          firstLoadSgfReceived.await(2, TimeUnit.SECONDS),
+          firstLoadSgfReceived.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the frozen restore route must reach the engine first");
       assertTrue(
           board.previousMove(false),
@@ -1016,7 +1052,7 @@ class LeelazAutomaticRestartConvergenceTest {
       invokeLoadSgfResponse(engine);
 
       assertTrue(
-          completed.await(2, TimeUnit.SECONDS),
+          completed.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "a rejected round reservation reacquire must settle the completion callback");
       assertEquals(
           1,
@@ -1075,24 +1111,24 @@ class LeelazAutomaticRestartConvergenceTest {
       attempt.restartClosedEngine(0, completed::countDown);
 
       assertTrue(
-          firstLoadSgfReceived.await(2, TimeUnit.SECONDS),
+          firstLoadSgfReceived.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the frozen route must reach the engine first");
       assertTrue(
           board.previousMove(false), "navigation during the frozen restore must stay available");
       invokeLoadSgfResponse(engine);
 
       assertTrue(
-          secondLoadSgfReceived.await(2, TimeUnit.SECONDS),
+          secondLoadSgfReceived.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the first catch-up route must reach the engine");
       assertTrue(
           board.previousMove(false), "navigation during the catch-up restore must stay available");
       invokeLoadSgfResponse(engine);
 
       assertTrue(
-          waitForLoadSgfCount(engine, 3, 2, TimeUnit.SECONDS),
+          waitForLoadSgfCount(engine, 3, ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "a third round must execute before the board fence");
       assertTrue(
-          waitForRawCommandPrefix(engine.transport, "name", 2, TimeUnit.SECONDS),
+          waitForRawCommandPrefix(engine.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the board fence must follow the third convergent round");
       assertEquals(0, engine.readyCount.get(), "ready must wait for the board fence");
       assertEquals(0, engine.analyzeCount.get(), "no analysis before the board fence");
@@ -1106,7 +1142,7 @@ class LeelazAutomaticRestartConvergenceTest {
       invokeFenceResponse(engine);
 
       assertTrue(
-          waitForCount(engine.readyCount, 1, 1, TimeUnit.SECONDS),
+          waitForCount(engine.readyCount, 1, ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "ready must publish after the final board fence");
       assertEquals(3, engine.loadSgfCount.get(), "frozen route plus two catch-up rounds");
       assertEquals(1, engine.resumeCount.get(), "ponder must resume exactly once");
@@ -1149,10 +1185,10 @@ class LeelazAutomaticRestartConvergenceTest {
       attempt.restartClosedEngine(0, completed::countDown);
 
       assertTrue(
-          firstLoadSgfReceived.await(2, TimeUnit.SECONDS),
+          firstLoadSgfReceived.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the frozen route must reach the captured engine first");
       assertTrue(
-          waitForLoadSgfCount(mirror, 1, 2, TimeUnit.SECONDS),
+          waitForLoadSgfCount(mirror, 1, ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the initially captured mirror must receive the frozen route");
       assertTrue(
           board.previousMove(false), "navigation must stay available before the catch-up round");
@@ -1160,16 +1196,16 @@ class LeelazAutomaticRestartConvergenceTest {
       invokeLoadSgfResponse(engine);
 
       assertTrue(
-          waitForLoadSgfCount(engine, 2, 2, TimeUnit.SECONDS),
+          waitForLoadSgfCount(engine, 2, ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the catch-up round must execute on the authority");
       assertTrue(
-          waitForLoadSgfCount(mirror, 2, 2, TimeUnit.SECONDS),
+          waitForLoadSgfCount(mirror, 2, ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the catch-up must stay on the originally captured mirror");
       assertTrue(
-          waitForRawCommandPrefix(engine.transport, "name", 2, TimeUnit.SECONDS),
+          waitForRawCommandPrefix(engine.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the board fence must follow the convergence");
       assertTrue(
-          waitForRawCommandPrefix(mirror.transport, "name", 2, TimeUnit.SECONDS),
+          waitForRawCommandPrefix(mirror.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the board fence must reach the originally captured mirror");
       assertEquals(
           0,
@@ -1189,7 +1225,7 @@ class LeelazAutomaticRestartConvergenceTest {
       invokeFenceResponse(mirror);
 
       assertTrue(
-          waitForCount(engine.readyCount, 1, 1, TimeUnit.SECONDS),
+          waitForCount(engine.readyCount, 1, ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "ready must publish after the captured authority and mirror fences");
       assertEquals(2, engine.loadSgfCount.get(), "frozen route plus one catch-up route");
       assertEquals(2, mirror.loadSgfCount.get(), "the captured mirror executes both rounds");
@@ -1236,22 +1272,22 @@ class LeelazAutomaticRestartConvergenceTest {
       attempt.restartClosedEngine(0, completed::countDown);
 
       assertTrue(
-          firstLoadSgfReceived.await(2, TimeUnit.SECONDS),
+          firstLoadSgfReceived.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the frozen route must reach the captured engine first");
       assertTrue(
-          waitForLoadSgfCount(mirror, 1, 2, TimeUnit.SECONDS),
+          waitForLoadSgfCount(mirror, 1, ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the captured mirror must receive the frozen route");
       assertTrue(board.previousMove(false));
       invokeLoadSgfResponse(engine);
       assertTrue(
-          waitForLoadSgfCount(engine, 2, 2, TimeUnit.SECONDS),
+          waitForLoadSgfCount(engine, 2, ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the catch-up round must execute on the authority");
       assertTrue(
-          waitForLoadSgfCount(mirror, 2, 2, TimeUnit.SECONDS),
+          waitForLoadSgfCount(mirror, 2, ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the catch-up must stay on the captured mirror");
 
       assertTrue(
-          completed.await(2, TimeUnit.SECONDS),
+          completed.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "a failed mirror fence must settle the completion callback");
       assertEquals(0, engine.readyCount.get(), "no ready after a mirror fence failure");
       assertEquals(0, engine.resumeCount.get(), "no ponder resume after a mirror fence failure");
@@ -1296,7 +1332,7 @@ class LeelazAutomaticRestartConvergenceTest {
       attempt.restartClosedEngine(0, completed::countDown);
 
       assertTrue(
-          engine.startCompleted.await(2, TimeUnit.SECONDS),
+          engine.startCompleted.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the root-replay restart must reach the startup phase");
       assertTrue(
           board.previousMove(false),
@@ -1304,14 +1340,14 @@ class LeelazAutomaticRestartConvergenceTest {
       engine.publishReady();
 
       assertTrue(
-          waitForCount(engine.clearBoardCount, 2, 2, TimeUnit.SECONDS),
+          waitForCount(engine.clearBoardCount, 2, ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the frozen root replay must be followed by one catch-up root replay");
       assertEquals(
           0,
           engine.loadSgfCount.get(),
           "the root route must not use loadsgf for the frozen or catch-up rounds");
       assertTrue(
-          waitForRawCommandPrefix(engine.transport, "name", 2, TimeUnit.SECONDS),
+          waitForRawCommandPrefix(engine.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the board fence must follow the root convergence");
       assertEquals(0, engine.readyCount.get(), "ready must wait for the board fence");
       assertEquals(0, engine.analyzeCount.get(), "no analysis before the board fence");
@@ -1325,7 +1361,7 @@ class LeelazAutomaticRestartConvergenceTest {
       invokeFenceResponse(engine);
 
       assertTrue(
-          waitForCount(engine.readyCount, 1, 1, TimeUnit.SECONDS),
+          waitForCount(engine.readyCount, 1, ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "ready must publish after the root-replay board fence");
       assertEquals(2, engine.clearBoardCount.get(), "frozen root replay plus one catch-up replay");
       assertEquals(1, engine.resumeCount.get(), "ponder must resume exactly once");
@@ -1361,17 +1397,19 @@ class LeelazAutomaticRestartConvergenceTest {
       attempt.restartClosedEngine(0, completed::countDown);
 
       assertTrue(
-          waitForRawCommandPrefix(engine.transport, "boardsize 13", 2, TimeUnit.SECONDS),
+          waitForRawCommandPrefix(
+              engine.transport, "boardsize 13", ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the captured 13x13 frame must be reconciled on the authority before the root replay");
       assertTrue(
-          waitForRawCommandPrefix(mirror.transport, "boardsize 13", 2, TimeUnit.SECONDS),
+          waitForRawCommandPrefix(
+              mirror.transport, "boardsize 13", ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the captured 13x13 frame must be reconciled on the captured mirror before the root"
               + " replay");
       assertTrue(
-          waitForRawCommandPrefix(engine.transport, "name", 2, TimeUnit.SECONDS),
+          waitForRawCommandPrefix(engine.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the board fence must follow the root replay convergence");
       assertTrue(
-          waitForRawCommandPrefix(mirror.transport, "name", 2, TimeUnit.SECONDS),
+          waitForRawCommandPrefix(mirror.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the captured mirror must receive the final board fence");
       assertEquals(0, engine.readyCount.get(), "ready must wait for the board fence");
 
@@ -1382,9 +1420,9 @@ class LeelazAutomaticRestartConvergenceTest {
           "the authority fence alone must not complete while the mirror fence is pending");
       invokeFenceResponse(mirror);
 
-      assertTrue(completed.await(1, TimeUnit.SECONDS));
+      assertTrue(completed.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       assertTrue(
-          waitForCount(engine.readyCount, 1, 1, TimeUnit.SECONDS),
+          waitForCount(engine.readyCount, 1, ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "ready must publish after the root replay board fence");
       assertEquals(1, engine.resumeCount.get(), "ponder must resume exactly once");
       assertEquals(1, engine.analyzeCount.get(), "one analysis starts after the convergence");
@@ -1431,7 +1469,7 @@ class LeelazAutomaticRestartConvergenceTest {
           });
 
       assertTrue(
-          firstLoadSgfReceived.await(2, TimeUnit.SECONDS),
+          firstLoadSgfReceived.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the frozen restore route must reach the engine first");
 
       assertThrows(
@@ -1452,13 +1490,13 @@ class LeelazAutomaticRestartConvergenceTest {
       invokeLoadSgfResponse(engine);
 
       assertTrue(
-          waitForLoadSgfCount(engine, 2, 2, TimeUnit.SECONDS),
+          waitForLoadSgfCount(engine, 2, ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the first owner must still converge with one catch-up route");
       assertTrue(
-          waitForRawCommandPrefix(engine.transport, "name", 2, TimeUnit.SECONDS),
+          waitForRawCommandPrefix(engine.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the board fence must follow the first owner's convergence");
       assertTrue(
-          waitForRawCommandPrefix(mirror.transport, "name", 2, TimeUnit.SECONDS),
+          waitForRawCommandPrefix(mirror.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the captured mirror must receive the final board fence");
       invokeFenceResponse(engine);
       assertEquals(
@@ -1468,9 +1506,9 @@ class LeelazAutomaticRestartConvergenceTest {
       invokeFenceResponse(mirror);
 
       assertTrue(
-          waitForCount(engine.readyCount, 1, 1, TimeUnit.SECONDS),
+          waitForCount(engine.readyCount, 1, ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the first owner must publish ready after both fences");
-      assertTrue(completed.await(1, TimeUnit.SECONDS));
+      assertTrue(completed.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       assertEquals(1, engine.resumeCount.get(), "ponder must resume exactly once");
       assertEquals(1, engine.analyzeCount.get(), "one analysis starts after the convergence");
       assertTrue(engine.isLoaded());
@@ -1510,10 +1548,10 @@ class LeelazAutomaticRestartConvergenceTest {
       successorAttempt.restartClosedEngine(0, completed::countDown);
 
       assertTrue(
-          waitForRawCommandPrefix(engine.transport, "name", 2, TimeUnit.SECONDS),
+          waitForRawCommandPrefix(engine.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the successor attempt must reach the final board fence");
       assertTrue(
-          waitForRawCommandPrefix(mirror.transport, "name", 2, TimeUnit.SECONDS),
+          waitForRawCommandPrefix(mirror.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the successor attempt must reach the captured mirror fence");
       assertNull(
           engine.beginEngineModeReservation(),
@@ -1535,7 +1573,7 @@ class LeelazAutomaticRestartConvergenceTest {
       // The successor owner completes its own fence exactly once, then admission reopens.
       invokeFenceResponse(engine);
       invokeFenceResponse(mirror);
-      assertTrue(completed.await(1, TimeUnit.SECONDS));
+      assertTrue(completed.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       Leelaz.EngineModeReservation afterClear = engine.beginEngineModeReservation();
       assertNotNull(afterClear, "the successor owner's completion must reopen admission");
       afterClear.close();
@@ -1578,22 +1616,23 @@ class LeelazAutomaticRestartConvergenceTest {
       attempt.restartClosedEngine(0, completed::countDown);
 
       assertTrue(
-          firstLoadSgfReceived.await(2, TimeUnit.SECONDS),
+          firstLoadSgfReceived.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the frozen restore route must reach the engine first");
       assertTrue(board.previousMove(false));
       invokeLoadSgfResponse(engine);
 
       assertTrue(
-          waitForLoadSgfCount(engine, 2, 2, TimeUnit.SECONDS),
+          waitForLoadSgfCount(engine, 2, ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the catch-up round must execute before the authority fence");
       assertTrue(
-          waitForLoadSgfCount(mirror, 2, 2, TimeUnit.SECONDS),
+          waitForLoadSgfCount(mirror, 2, ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the captured mirror must execute the catch-up round");
       assertTrue(
-          completed.await(2, TimeUnit.SECONDS),
+          completed.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "a synchronous authority fence error must settle the completion callback");
       assertFalse(
-          waitForNumberedRawCommandPrefix(mirror.transport, "name", 200, TimeUnit.MILLISECONDS),
+          waitForNumberedRawCommandPrefix(
+              mirror.transport, "name", ABSENCE_WINDOW_MILLIS, TimeUnit.MILLISECONDS),
           "a synchronous authority fence error must not dispatch a mirror fence: "
               + mirror.transport.rawCommands());
       assertEquals(0, engine.readyCount.get(), "no ready after an authority fence error");
@@ -1639,7 +1678,7 @@ class LeelazAutomaticRestartConvergenceTest {
             completed.countDown();
           });
 
-      assertTrue(completed.await(5, TimeUnit.SECONDS));
+      assertTrue(completed.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       assertFalse(engine.isLoaded());
       assertFalse(mirror.isLoaded());
       assertTrue(
@@ -1692,26 +1731,28 @@ class LeelazAutomaticRestartConvergenceTest {
           });
 
       assertTrue(
-          firstLoadSgfReceived.await(2, TimeUnit.SECONDS),
+          firstLoadSgfReceived.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the frozen restore route must reach the engine first");
       assertTrue(board.previousMove(false));
       invokeLoadSgfResponse(engine);
 
       assertTrue(
-          waitForLoadSgfCount(engine, 2, 2, TimeUnit.SECONDS),
+          waitForLoadSgfCount(engine, 2, ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the catch-up round must execute before the fences");
       assertTrue(
-          waitForLoadSgfCount(mirror, 2, 2, TimeUnit.SECONDS),
+          waitForLoadSgfCount(mirror, 2, ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the captured mirror must execute the catch-up round");
       assertTrue(
-          waitForNumberedRawCommandPrefix(engine.transport, "name", 2, TimeUnit.SECONDS),
+          waitForNumberedRawCommandPrefix(
+              engine.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the authority fence must be dispatched");
       assertTrue(
-          waitForNumberedRawCommandPrefix(mirror.transport, "name", 2, TimeUnit.SECONDS),
+          waitForNumberedRawCommandPrefix(
+              mirror.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "the mirror fence must be dispatched");
 
       assertTrue(
-          completed.await(2, TimeUnit.SECONDS),
+          completed.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
           "a fence timeout must settle the completion callback");
       assertTrue(
           handlersRetiredInCallback.get(),
