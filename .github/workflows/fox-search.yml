@@ -28,7 +28,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: maven
+      - name: Restore this job's Maven repository
+        uses: ./.github/actions/maven-cache-restore
+        with:
+          name: fox-search-${{ matrix.os }}
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
@@ -61,6 +64,8 @@ jobs:
           '-Dlizzie.desktop.required=true'
           '-Dlizzie.desktop.evidence.dir=target/fox-search/probes'
           '-Dtest=GetFoxRequestTest,FoxKifuDownload*Test,LocalizationResourceParityTest' test
+      - name: Save this job's Maven repository
+        uses: ./.github/actions/maven-cache-save
       - name: Require executed keyboard traversal probe
         shell: python
         run: |

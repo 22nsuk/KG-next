@@ -1,0 +1,40 @@
+name: Restore this job's Maven repository
+description: >-
+  Restore ~/.m2/repository from a cache that belongs to one job. A cache shared by every job
+  holds only what the first job to save it resolved, so the others download the rest from
+  Maven Central on every run. Call maven-cache-save after the job's last Maven command.
+inputs:
+  name:
+    description: Cache name unique to the calling job and matrix leg, such as ci-java-linux.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Restore the job's cache
+      id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.m2/repository
+        key: maven-${{ runner.os }}-${{ runner.arch }}-${{ inputs.name }}-${{ hashFiles('pom.xml') }}
+        # After a pom.xml change, start from this job's previous repository. The setup-java
+        # prefix only seeds a job's first run while those older shared caches still exist.
+        restore-keys: |
+          maven-${{ runner.os }}-${{ runner.arch }}-${{ inputs.name }}-
+          setup-java-${{ runner.os }}-
+    - name: Mark the restored state
+      shell: bash
+      env:
+        KEY: maven-${{ runner.os }}-${{ runner.arch }}-${{ inputs.name }}-${{ hashFiles('pom.xml') }}
+        HIT: ${{ steps.restore.outputs.cache-hit }}
+        MATCHED: ${{ steps.restore.outputs.cache-matched-key }}
+      run: |
+        mkdir -p ~/.m2/repository
+        marker="$RUNNER_TEMP/maven-cache-restored"
+        touch "$marker"
+        echo "Maven cache key: $KEY"
+        echo "Restored: ${MATCHED:-nothing} (exact hit: ${HIT:-false})"
+        {
+          echo "MAVEN_CACHE_KEY=$KEY"
+          echo "MAVEN_CACHE_HIT=${HIT:-false}"
+          echo "MAVEN_CACHE_MARKER=$marker"
+        } >> "$GITHUB_ENV"
