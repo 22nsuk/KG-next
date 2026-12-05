@@ -126,7 +126,7 @@ public class ZhiziGtpTransport implements EngineTransport {
           close();
           throw failure;
         }
-        long retryDelayMillis = startupRetryDelayMillis(attempt);
+        long retryDelayMillis = retryDelayMillis(attempt);
         writeStderrLine(
             "智子云算力本次未准备好，"
                 + Math.max(1L, (retryDelayMillis + 999L) / 1000L)
@@ -534,6 +534,11 @@ public class ZhiziGtpTransport implements EngineTransport {
         || normalized.contains("额度")
         || normalized.contains("余额")
         || normalized.contains("套餐");
+  }
+
+  /** The pause actually taken; a test that only counts attempts overrides it. */
+  long retryDelayMillis(int completedAttempt) {
+    return startupRetryDelayMillis(completedAttempt);
   }
 
   static long startupRetryDelayMillis(int completedAttempt) {
