@@ -388,15 +388,6 @@ class SgfCopyDesktopTest {
     try {
       String text = "native clipboard text";
       writeNative(input, output, text);
-      // The writer's stdout acknowledges setContents in its JVM. Wait for this JVM to
-      // observe the initial change of ownership before testing subsequent same-owner copies.
-      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-      String initial = clipboard();
-      while (!text.equals(initial) && System.nanoTime() < deadline) {
-        Thread.sleep(10);
-        initial = clipboard();
-      }
-      assertEquals(text, initial, "the external writer must own the clipboard before the copy race");
       // Repeated identical copies by the same OS owner must also retire SGF publication.
       for (int attempt = 0; attempt < 2; attempt++) {
         try (var blocked = new WorkerBlock(worker)) {
@@ -416,9 +407,13 @@ class SgfCopyDesktopTest {
     }
   }
 
-  // Returns once this JVM reads the other process's text. X11 tells the previous owner about a
-  // new clipboard owner asynchronously; until AWT handles that SelectionClear it still serves
-  // its own old contents, so an immediate read can see the previous SGF copy.
+  // The only place that waits for an ownership change: returns once this JVM reads the other
+  // process's text. The writer's "written" only acknowledges setContents in its own JVM. X11
+  // tells the previous owner about a new clipboard owner asynchronously, and until AWT handles
+  // that SelectionClear this JVM still serves its own old contents, so an immediate read can see
+  // the previous SGF copy. When the writer already owns the clipboard with the same text, the
+  // first read matches and this proves nothing about the new acquisition; detecting that is the
+  // product's job, which the caller checks after releasing the SGF publication.
   private static void writeNative(PrintWriter input, BufferedReader output, String text)
       throws Exception {
     input.println(text);
@@ -429,7 +424,7 @@ class SgfCopyDesktopTest {
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
     String observed = clipboard();
     while (!text.equals(observed) && System.nanoTime() < deadline) {
-      Thread.sleep(20);
+      Thread.sleep(10);
       observed = clipboard();
     }
     assertEquals(text, observed, "this JVM did not observe the native clipboard owner");
