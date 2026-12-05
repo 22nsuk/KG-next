@@ -3032,15 +3032,18 @@ class ExactSnapshotEngineRestoreContractTest {
       AtomicInteger callbackCount = new AtomicInteger(0);
       sendCommandWithResponse(primary, "name", callbackCount::incrementAndGet);
 
-      invokeResponseHandlerForLine(primary, "? late loadsgf response");
-      assertEquals(
-          0, callbackCount.get(), "late loadsgf response should not consume next command handler.");
-
+      // The numbered reply goes first so that it cannot stand in for the timeout cleanup: a loadsgf
+      // handler the cleanup left pending would be settled by it, and the unnumbered reply after it
+      // would then reach the next command's handler.
       invokeResponseHandlerForLine(primary, lateLoadSgfResponse);
       assertEquals(
           0,
           callbackCount.get(),
           "late numbered loadsgf response should not consume next command handler.");
+
+      invokeResponseHandlerForLine(primary, "? late loadsgf response");
+      assertEquals(
+          0, callbackCount.get(), "late loadsgf response should not consume next command handler.");
 
       invokeResponseHandlerForLine(
           primary, buildSuccessResponseLine(primaryOutput.commands().get(1)));
