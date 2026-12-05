@@ -370,7 +370,6 @@ public class Leelaz {
       new IdentityHashMap<>();
   private final ArrayDeque<String> recentStdoutLines = new ArrayDeque<String>();
   private final ArrayDeque<String> recentStderrLines = new ArrayDeque<String>();
-  private final ArrayDeque<String> recentNotes = new ArrayDeque<String>();
   private volatile String loggingEngineId;
   private volatile EngineStartupDiagnostics.Attempt startupDiagnosticAttempt;
   private EngineStartupDiagnostics.Attempt presentedStartupDiagnosticAttempt;
@@ -4905,7 +4904,6 @@ public class Leelaz {
     }
     synchronized (recentStdoutLines) { recentStdoutLines.clear(); }
     synchronized (recentStderrLines) { recentStderrLines.clear(); }
-    synchronized (recentNotes) { recentNotes.clear(); }
   }
 
 
@@ -20275,12 +20273,15 @@ public class Leelaz {
 
 
   /**
-   * A note this application wrote about the engine. It is shared as written, and is kept apart so
-   * that an exit text can still carry it where the engine's own lines are reduced.
+   * A note this application wrote about the engine. It is shared as written and also joins the
+   * current connection's own tail, which is what the failure window shows.
    */
   private void rememberRecentLine(ArrayDeque<String> lines, String line) {
     rememberSharedLine(lines, line);
-    if (lines != null && line != null) keepRecent(recentNotes, line);
+    ReaderStreamBinding binding = readerStreamBinding;
+    if (binding != null && binding.localFailureOutput != null) {
+      binding.localFailureOutput.output(lines == recentStdoutLines ? "stdout" : "stderr", line);
+    }
   }
 
   /** A line in the form the shared records may carry; engine output reaches the tail unreduced. */
@@ -20288,7 +20289,12 @@ public class Leelaz {
     if (lines == null || line == null) {
       return;
     }
-    keepRecent(lines, line);
+    synchronized (lines) {
+      while (lines.size() >= ENGINE_DIAGNOSTIC_TAIL_LINES) {
+        lines.removeFirst();
+      }
+      lines.addLast(line);
+    }
     if (lines == recentStderrLines) {
       try {
         EngineObservation.markStartupStage(
@@ -20307,23 +20313,11 @@ public class Leelaz {
             : binding.startupDiagnostic.snapshot();
     if (diagnostic != null) return builder.append('\n').append(diagnostic.shareText()).toString();
     appendExitCode(builder);
-    if (windowOutput(startupDiagnosticAttempt, binding) != null) {
-      // Reduced engine lines say nothing here: the failure window appends the connection's own tail.
-      appendRecentLines(builder, "Application notes", recentNotes);
-      return builder.toString();
-    }
+    // Reduced lines say nothing here: the failure window appends the connection's own tail.
+    if (windowOutput(startupDiagnosticAttempt, binding) != null) return builder.toString();
     appendRecentLines(builder, "Recent stderr", recentStderrLines);
     appendRecentLines(builder, "Recent stdout", recentStdoutLines);
     return builder.toString();
-  }
-
-  private static void keepRecent(ArrayDeque<String> lines, String line) {
-    synchronized (lines) {
-      while (lines.size() >= ENGINE_DIAGNOSTIC_TAIL_LINES) {
-        lines.removeFirst();
-      }
-      lines.addLast(line);
-    }
   }
 
   private void appendExitCode(StringBuilder builder) {
