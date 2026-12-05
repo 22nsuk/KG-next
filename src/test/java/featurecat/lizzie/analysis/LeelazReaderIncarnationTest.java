@@ -919,11 +919,12 @@ class LeelazReaderIncarnationTest {
   }
 
   /**
-   * An SSH engine's own lines are reduced wherever they are shared. A note this application wrote
-   * about it is not engine output: the shared exit text keeps it, and the window shows it once.
+   * A note this application writes about an engine can quote what it tried to send. On an SSH
+   * engine such a note belongs to the failure window alone: the exit text also feeds the status
+   * tooltip, and it stays free of the command and of the transport's own words.
    */
   @Test
-  void applicationNotesStayInTheSharedExitTextOfAnSshEngine() throws Exception {
+  void sendFailureNoteOfAnSshEngineStaysInItsOwnFailureWindow() throws Exception {
     try (GlobalState ignored = GlobalState.install()) {
       Leelaz engine = new Leelaz("plink host katago gtp");
       var attempt = EngineStartupDiagnostics.getDefault().begin(
@@ -938,20 +939,35 @@ class LeelazReaderIncarnationTest {
       loaded.setAccessible(true);
       loaded.invoke(engine);
       Object binding = engine.currentEngineIncarnation();
+      Lizzie.leelaz = engine;
       engine.started = true;
+      engine.isKatago = true;
+      setField(engine, "endGetCommandList", true);
       var stderrFailure = new AtomicReference<Throwable>();
       var stdoutFailure = new AtomicReference<Throwable>();
       Thread stderrThread = invokeInThread(engine, "readError", stderrFailure);
       Thread stdoutThread = invokeInThread(engine, "read", stdoutFailure);
-      String note = "Failed to send GTP command 'name': NoteAboutTheEngineV3";
       try {
         try {
           writeLine(stderr, "PrivateRemoteFailureT7: out of memory");
           awaitRecentStderr(engine, EngineCommandVisibility.HIDDEN_VALUE);
-          Method remember =
-              Leelaz.class.getDeclaredMethod("rememberRecentLine", ArrayDeque.class, String.class);
-          remember.setAccessible(true);
-          remember.invoke(engine, recentLines(engine, "recentStderrLines"), note);
+
+          // An analysis that borrows this engine restores the rules the engine reported.
+          engine.installCommandOutputForTest(new RejectingOutput("PrivateRulesQ1"));
+          engine.commandLists.addAll(List.of("stop", "boardsize", "rectangular_boardsize", "komi",
+              "kata-get-rules", "kata-set-rules", "clear_board", "play", "set_position",
+              "kata-analyze"));
+          var acquisition =
+              engine.acquireForegroundAnalysisLease(line -> {}, lease -> {}, lease -> {}, false);
+          assertEquals(
+              Leelaz.ExclusiveGtpLeaseAvailability.AVAILABLE, acquisition.availability());
+          Method dispatch = Leelaz.class.getDeclaredMethod("dispatchExclusiveGtpLine", String.class);
+          dispatch.setAccessible(true);
+          assertEquals(true, dispatch.invoke(engine, "=800000000"));
+          assertEquals(true, dispatch.invoke(engine, ""));
+          assertFalse(
+              engine.sendExclusiveGtpCommand(
+                  "800000001 kata-set-rules {\"ko\":\"SIMPLE\",\"source\":\"PrivateRulesQ1\"}"));
         } finally {
           stdout.close();
           stderr.close();
@@ -962,18 +978,17 @@ class LeelazReaderIncarnationTest {
         assertNull(stdoutFailure.get());
 
         String shared = exitDiagnostic(engine, "Engine ended");
-        assertTrue(shared.contains("Application notes:\n"), shared);
-        assertTrue(shared.lines().anyMatch(note::equals), shared);
+        assertFalse(shared.contains("PrivateRulesQ1"), shared);
+        assertFalse(shared.contains("PrivateTransportW2"), shared);
         assertFalse(shared.contains("PrivateRemoteFailureT7"), shared);
         assertFalse(shared.contains("Recent stderr"), shared);
-        // Another note may name a command by its placeholder; no line stands in for output.
-        assertTrue(shared.lines().noneMatch(EngineCommandVisibility.HIDDEN_VALUE::equals), shared);
         Supplier<String> window = localFailureText(engine, attempt, binding, shared);
         assertNotNull(window, "an SSH connection shows the window its own tail");
         String local = window.get();
         assertTrue(local.startsWith(shared), local);
         assertTrue(local.contains("PrivateRemoteFailureT7: out of memory"), local);
-        assertEquals(1, local.split("NoteAboutTheEngineV3", -1).length - 1, local);
+        assertEquals(
+            1, local.split("Failed to send exclusive remote GTP command", -1).length - 1, local);
         assertEquals(1, local.split("Recent stderr:", -1).length - 1, local);
         assertTrue(local.lines().noneMatch(EngineCommandVisibility.HIDDEN_VALUE::equals), local);
       } finally {
@@ -1553,6 +1568,30 @@ class LeelazReaderIncarnationTest {
     @Override
     public boolean isAlive() {
       return true;
+    }
+  }
+
+  /** A command pipe that fails, in the transport's own words, on a command carrying {@code text}. */
+  private static final class RejectingOutput extends OutputStream {
+    private final String text;
+    private final ByteArrayOutputStream pending = new ByteArrayOutputStream();
+
+    private RejectingOutput(String text) {
+      this.text = text;
+    }
+
+    @Override
+    public synchronized void write(int value) {
+      pending.write(value);
+    }
+
+    @Override
+    public synchronized void flush() throws IOException {
+      String command = pending.toString(StandardCharsets.UTF_8);
+      pending.reset();
+      if (command.contains(text)) {
+        throw new IOException("ChannelExec[user@203.0.113.5:22] closed: PrivateTransportW2");
+      }
     }
   }
 
