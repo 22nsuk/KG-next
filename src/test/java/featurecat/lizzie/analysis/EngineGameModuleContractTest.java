@@ -49,6 +49,7 @@ import featurecat.lizzie.gui.JFontMenu;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.Menu;
 import featurecat.lizzie.gui.SgfSaveTestSupport;
+import featurecat.lizzie.logging.SharedDiagnosticLogs;
 import featurecat.lizzie.gui.WinrateGraph;
 import featurecat.lizzie.gui.SgfWinLossList;
 import featurecat.lizzie.rules.Board;
@@ -1435,8 +1436,41 @@ class EngineGameModuleContractTest {
     assertTrue(manager.saveFailures.isEmpty());
   }
 
-  @Test
-  void optionalPngWriteFailureDoesNotFailRequiredFiles() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void failedSaveIsLoggedByWhatItsParticipantsMayShare(boolean protectedParticipant)
+      throws Exception {
+    if (protectedParticipant) connectWithHiddenCommand(white);
+    playWithRealSave(true, 2, false);
+    black.currentEnginename = "SaveModel5K";
+    Files.writeString(manager.outputDirectory, "blocked output");
+    var runtime = SgfSaveTestSupport.startLogging(directory);
+    try {
+      completeForSave(new GameOutcome.Resign(EngineGameSide.BLACK));
+      assertEquals(1, manager.saveFailures.size());
+      String event = "Completed engine game could not be saved: ";
+      if (protectedParticipant) {
+        // One hidden engine is enough: the names of both are in the path.
+        SharedDiagnosticLogs.assertAppAndBundle(
+            runtime, event + "error=", "SaveModel5K", manager.outputDirectory.toString());
+      } else {
+        SharedDiagnosticLogs.assertAppAndBundle(runtime, event);
+        String log = Files.readString(directory.resolve("logs/app.log"));
+        assertFalse(log.contains(event + "error="), log);
+        String cause =
+            log.lines().dropWhile(line -> !line.contains(event)).skip(1).findFirst().orElse("");
+        assertTrue(cause.startsWith("java."), log);
+      }
+    } finally {
+      runtime.shutdown();
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void optionalPngWriteFailureDoesNotFailRequiredFiles(boolean protectedParticipant)
+      throws Exception {
+    if (protectedParticipant) connectWithHiddenCommand(white);
     playWithRealSave(true, 2, true);
     black.currentEnginename = "GraphModel4J";
     manager.saveWriter = (path, text, sgf) -> {
@@ -1455,9 +1489,17 @@ class EngineGameModuleContractTest {
       assertEquals(1, savedFiles(".txt").size());
       assertEquals(1, manager.successorStarts);
       assertTrue(manager.saveFailures.isEmpty());
-      SgfSaveTestSupport.assertPrivateSaveDiagnostics(runtime, "GraphModel4J");
-      assertTrue(Files.readString(directory.resolve("logs/app.log"))
-          .contains("Engine-game graph image could not be saved errorType="));
+      String event = "Engine-game graph image could not be saved: ";
+      if (protectedParticipant) {
+        SgfSaveTestSupport.assertPrivateSaveDiagnostics(runtime, "GraphModel4J");
+        assertTrue(Files.readString(directory.resolve("logs/app.log")).contains(event + "error="));
+      } else {
+        // The path of a game between local engines is theirs to share, name included.
+        SharedDiagnosticLogs.assertAppAndBundle(runtime, event);
+        String log = Files.readString(directory.resolve("logs/app.log"));
+        assertFalse(log.contains(event + "error="), log);
+        assertTrue(log.contains("GraphModel4J"), log);
+      }
     } finally {
       runtime.shutdown();
     }
@@ -2226,6 +2268,18 @@ class EngineGameModuleContractTest {
     black.pkMoveTimeGame = 1100;
     white.pkMoveTimeGame = 2200;
     return transaction;
+  }
+
+  /**
+   * A connected engine keeps the visibility it started with, so it is started under a hidden
+   * command. The fixture looks participants up by the plain command, which it gets back.
+   */
+  private static void connectWithHiddenCommand(OccupancyLeelaz participant) {
+    String plain = participant.oriEngineCommand;
+    participant.setEngineCommand(
+        "encryption||" + featurecat.lizzie.util.Utils.doEncrypt2(plain));
+    participant.bindLiveRuntime();
+    participant.setEngineCommand(plain);
   }
 
   private void completeForSave(GameOutcome outcome) throws Exception {

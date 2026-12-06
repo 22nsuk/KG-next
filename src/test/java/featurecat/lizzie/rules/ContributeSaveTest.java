@@ -229,6 +229,8 @@ class ContributeSaveTest {
       Path zip = new DiagnosticBundleExporter(directory.resolve("exports")).export(request);
       clock.add(ClockMark.now("exported"));
       String persisted = Files.readString(directory.resolve("logs/app.log"));
+      // The export waited for this event; without it the SSH checks below would prove nothing.
+      assertTrue(persisted.contains("Could not save contribution SGF:"), persisted);
       for (String value : remoteText) {
         if (ssh) assertFalse(persisted.contains(value), "the writer must protect SSH-derived paths");
         else assertTrue(persisted.contains(value), "visible local diagnostics retain the path");

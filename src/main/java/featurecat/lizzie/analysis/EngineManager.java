@@ -199,6 +199,7 @@ public class EngineManager {
     final String summaryName;
     final String summaryText;
     final String completionMessage;
+    final EngineCommandVisibility diagnosticVisibility;
     CompletableFuture<Boolean> attempt;
     final AtomicBoolean continuationScheduled = new AtomicBoolean();
     SGFParser.SaveSnapshot sgf;
@@ -230,6 +231,17 @@ public class EngineManager {
       summaryName = manager.resourceBundle.getString("Leelaz.result") + batchTimestamp + ".txt";
       summaryText = plan.batch() ? manager.captureEngineGameSummary(owner, summary) : null;
       completionMessage = manager.engineGameCompletionMessage(plan, resignIndex, summary);
+      // The files are named after both engines, so one protected participant protects the save.
+      diagnosticVisibility = sharedSaveVisibility(owner.blackEngine, owner.whiteEngine);
+    }
+
+    private static EngineCommandVisibility sharedSaveVisibility(Leelaz... participants) {
+      for (Leelaz participant : participants) {
+        if (participant == null || participant.connectedDiagnosticVisibility().isHidden()) {
+          return EngineCommandVisibility.HIDDEN;
+        }
+      }
+      return EngineCommandVisibility.VISIBLE;
     }
 
     boolean ownsCurrentHistory() {
@@ -1785,7 +1797,8 @@ public class EngineManager {
         new CompletedEngineGameFiles.Request(
             save.directory, save.stopClaim.plan.batch() ? save.batchName : "",
             save.stopClaim.plan.batch() ? save.batchTimestamp : "", save.sgfName, save.sgf,
-            save.summaryName, save.summaryText, save.sgfPath, save.summaryPath, save.image);
+            save.summaryName, save.summaryText, save.sgfPath, save.summaryPath, save.image,
+            save.diagnosticVisibility);
     if (!request.hasWrites()) {
       finishEngineGameSaveOnEdt(save, attempt,
           new CompletedEngineGameFiles.Result(save.sgfPath, save.summaryPath, save.lastTarget, null));
@@ -1848,6 +1861,8 @@ public class EngineManager {
             Lizzie.frame.addInput(true);
             changeEngIcoForEndPk();
           }
+          save.diagnosticVisibility.logFailure(
+              ENGINE_LOG, "Completed engine game could not be saved", save.lastTarget, failure);
           showEngineGameSaveFailure(save.lastTarget, failure);
         };
     if (SwingUtilities.isEventDispatchThread()) present.run();
@@ -1855,8 +1870,6 @@ public class EngineManager {
   }
 
   void showEngineGameSaveFailure(Path target, Exception failure) {
-    ENGINE_LOG.warn("Completed engine game could not be saved errorType={}",
-        failure.getClass().getSimpleName());
     Utils.showMsgNoModal(
         resourceBundle.getString("EngineGameInfo.saveFailedDetail")
             + "\n" + target + "\n" + failure.getLocalizedMessage());
