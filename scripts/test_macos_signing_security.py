@@ -194,11 +194,8 @@ class MacOSSigningSecurityTest(unittest.TestCase):
             retry.index('sleep "$attempt"'),
         )
 
-    def test_signing_failure_blocks_both_macos_release_uploads(self) -> None:
-        for workflow_name in (
-            "build-macos-amd64-release.yml",
-            "build-macos-arm64-release.yml",
-        ):
+    def test_signing_failure_blocks_the_macos_release_upload(self) -> None:
+        for workflow_name in ("build-macos-arm64-release.yml",):
             with self.subTest(workflow=workflow_name):
                 workflow = (ROOT / ".github" / "workflows" / workflow_name).read_text(
                     encoding="utf-8"

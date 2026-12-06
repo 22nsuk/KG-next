@@ -111,21 +111,17 @@ if [[ ! -f "$MACOS_BUNDLE_VERSION_SCRIPT" ]]; then
 fi
 
 ARCH="$(uname -m)"
-if [[ "$ARCH" == "arm64" ]]; then
-  ARCH_TAG="mac-arm64"
-  PUBLIC_ARCH_TAG="mac-apple-silicon"
-  DMG_ARCH_LABEL="Apple Silicon"
-  ENGINE_PLATFORM_DIR="macos-arm64"
-  JCEF_PLATFORM="macosx-arm64"
-  JCEF_ASSET_SHA256="685b27b3dc7f6899a7d4a3a3d58978c95c36ebd1afd571c7027a66fe6f1252a0"
-else
-  ARCH_TAG="mac-amd64"
-  PUBLIC_ARCH_TAG="mac-intel"
-  DMG_ARCH_LABEL="Intel"
-  ENGINE_PLATFORM_DIR="macos-amd64"
-  JCEF_PLATFORM="macosx-amd64"
-  JCEF_ASSET_SHA256="0a49f85ebc8f942fae81bc0120950ce83a629696352338f000856ee72580908a"
+if [[ "$ARCH" != "arm64" ]]; then
+  echo "KG-next builds macOS DMGs for Apple Silicon (arm64) only; this host reports $ARCH." >&2
+  echo "Intel Mac DMGs are no longer built or released." >&2
+  exit 1
 fi
+ARCH_TAG="mac-arm64"
+PUBLIC_ARCH_TAG="mac-apple-silicon"
+DMG_ARCH_LABEL="Apple Silicon"
+ENGINE_PLATFORM_DIR="macos-arm64"
+JCEF_PLATFORM="macosx-arm64"
+JCEF_ASSET_SHA256="685b27b3dc7f6899a7d4a3a3d58978c95c36ebd1afd571c7027a66fe6f1252a0"
 
 has_bundled_katago() {
   [[ -f "$ROOT_DIR/weights/default.bin.gz" ]] \
@@ -335,7 +331,7 @@ Bundled browser runtime:
 
 Notes:
 - This package is unsigned and not notarized.
-- For Intel/Apple Silicon dual-native support, build once on each architecture.
+- Built for Apple Silicon (arm64) only; KG-next does not provide an Intel Mac DMG.
 - Board sync uses the native readboard tool in Windows release packages; the retired Java helper is not bundled.
 EOF
 

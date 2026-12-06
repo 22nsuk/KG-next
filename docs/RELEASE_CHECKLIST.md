@@ -82,7 +82,6 @@ Draft 身份。上传步骤整体超过 90 分钟也必须失败，不能跳过�
 - `windows64.nvidia.tensorrt.portable.manifest.json`
 - `windows64.nvidia.tensorrt.portable.sha256.txt`
 - `mac-apple-silicon.with-katago.dmg`
-- `mac-intel.with-katago.dmg`
 - `linux64.with-katago.zip`
 - `linux64.opencl.zip`
 - `linux64.nvidia.zip`
@@ -91,7 +90,7 @@ Draft 身份。上传步骤整体超过 90 分钟也必须失败，不能跳过�
 用户，普通用户仍应从软件内按需安装；实验后端也必须明确标注未覆盖全部真实硬件。但在当前 fail-closed 预发布链路中，分卷及其 README、
 manifest、SHA-256 文件仍是缺一不可的强制资产。
 
-`windows64-install.txt`、`mac-apple-silicon-install.txt`、`mac-intel-install.txt` 等安装说明
+`windows64-install.txt`、`mac-apple-silicon-install.txt` 等安装说明
 属于构建元数据，不在当前 GitHub Release 公开上传白名单中，不要把它们写成公开资产。
 
 签名 v2 清单 `lizzieyzy-next-update-envelope.json` 不是打包 provenance。测试通道指针任务
@@ -103,6 +102,7 @@ manifest、SHA-256 文件仍是缺一不可的强制资产。
 - `windows64.with-katago.zip`
 - `windows64.without.engine.zip`
 - `windows32.without.engine.zip`
+- `mac-intel.with-katago.dmg`（Intel Mac DMG 已退出发布；发布器会把它当作预期外资产，保持 draft）
 - `Macosx.amd64.Linux.amd64.without.engine.zip`
 - macOS `.app.zip`
 - 含义模糊的 `other-systems` 旧包
@@ -129,7 +129,6 @@ GitHub Actions：
 - `.github/workflows/build-windows-release.yml`
 - `.github/workflows/build-linux-release.yml`
 - `.github/workflows/build-macos-arm64-release.yml`
-- `.github/workflows/build-macos-amd64-release.yml`
 - `.github/workflows/update-release-notes.yml`
 - `.github/workflows/promote-stable-release.yml`
 - `.github/workflows/publish-test-channel-pointer.yml`
@@ -221,7 +220,7 @@ LEGACY_WINDOWS32_ZIP=1 LEGACY_OTHER_SYSTEMS_ZIP=1 ./scripts/package_release.sh 2
 
 ### 7. 构建 macOS dmg
 
-在对应芯片机器上运行：
+在 Apple Silicon 机器上运行。打包脚本在 Intel（x86_64）主机上直接退出，KG-next 不再构建 Intel Mac DMG：
 
 ```bash
 ./scripts/package_macos_dmg.sh 2026-04-24 1.0.0 target/lizzie-yzy2.5.3-shaded.jar next-2026-04-24.2
@@ -317,7 +316,7 @@ R2 只保留当前正式版且设有 `9,000,000,000` 字节硬门禁。完整配
 - Windows 无引擎包已经是 `.portable.zip`
 - `windows64.core-update.zip` 已生成
 - TensorRT `.7z.001`、`.7z.002`、README、manifest、SHA-256 文件全部存在，分卷连续且校验值正确
-- macOS 同时有 `arm64` 与 `amd64` 的 `.dmg`
+- macOS 只有 Apple Silicon（`arm64`）的 `.dmg`，没有 Intel 版
 - Linux 同时有 `with-katago`、`opencl` 与 `nvidia` 三个 zip
 - 除 TensorRT README、manifest 和 SHA-256 文件外，没有把安装说明 `.txt`、其他校验辅助文件或历史兼容包混进公开资产
 - 没把历史兼容包重新混进主 release 页面
