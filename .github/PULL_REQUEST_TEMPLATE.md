@@ -1,27 +1,74 @@
-## Summary
+<!-- 이 저장소의 PR은 pr-risk-gate가 경로와 크기로 등급을 붙입니다(.github/pr-risk-gate/config.toml).
 
-- What changed?
-- Why was it needed?
+     auto      사람 눈 없이 머지될 수 있는 PR. 아래를 모두 채워야 합니다.
+               · 민감 경로와 "항상 사람이 보는 파일"을 건드리지 않는다
+               · 테스트가 함께 늘었다
+               · 테스트를 뺀 코드가 120줄 이하이고 전체가 300줄 이하다
+     review    그 밖의 PR. 사람이 훑어봅니다.
+     critical  민감 경로를 하나라도 건드린 PR. 사람이 꼼꼼히 봅니다.
+               .github, scripts(CI와 릴리스), pom.xml, packaging, katago-assets.json,
+               SSH·원격 엔진·자격 증명, 업데이트와 엔진 설치, logging(지원 ZIP과 진단 로그)
 
-## Type Of Change
+     PR을 작게 유지하는 방법
+     · 한 PR에 한 가지 문제만 담습니다.
+     · scripts/run_local_ci.py에 테스트를 등록하는 변경은 critical입니다. 등록이 필요 없는 수정과 섞지 않습니다.
+     · LizzieFrame.java, Leelaz.java처럼 항상 사람이 보는 파일의 변경은 다른 변경과 나눠 올립니다.
 
-- [ ] Bug fix
-- [ ] Feature
-- [ ] Packaging / release update
-- [ ] Docs / translation
-- [ ] Refactor
+     줄 끝에 주석이 달린 줄은 게이트와 백테스트가 읽습니다. 그 주석은 지우지 마세요. -->
 
-## Testing
+## 문제
 
-- [ ] Tested locally
-- [ ] Verified package contents if packaging changed
-- [ ] Verified Fox sync flow if related
-- [ ] Added screenshots if UI changed
-- [ ] Updated README / docs if user-facing behavior changed
-- [ ] Noted affected platforms if the change is platform-specific
-- [ ] Verified there is no unrelated formatting or line-ending churn
-- [ ] Ran `python3 scripts/check_line_endings.py` (or equivalent `python` on Windows)
+<!-- 사용자가 겪는 현상과 원인. 재현 조건이 있으면 적습니다. -->
 
-## Notes
+## 변경
 
-Anything reviewers should pay special attention to?
+<!-- 무엇을 어떻게 바꿨는지. 일부러 바꾸지 않은 것(범위 밖)도 한 줄 적습니다.
+     upstream PR을 옮긴 것이면 링크를 적습니다(wimi321/lizzieyzy-next#번호 형식). -->
+
+- 종류: <!-- 버그 수정 / 기능 / 성능 / 리팩터링 / 테스트 / 문서·번역 / 패키징·릴리스·CI 중 하나 -->
+
+## 검증
+
+<!-- 실제로 돌린 명령과 결과만 적습니다. 돌리지 않은 것은 적지 않습니다.
+     · 고치기 전 main에서 새 테스트가 실패하는 것을 확인했다면 가장 먼저 적습니다.
+     · 통과·실패·건너뜀 수를 적습니다. 건너뛴 테스트가 늘었다면 이유를 적습니다.
+     · 화면이 바뀌면 스크린샷을 붙입니다. -->
+
+- [ ] `python3 scripts/check_line_endings.py` (Windows는 `python`)
+- [ ] 패키징을 바꿨다면 패키지 내용을 확인했다
+- [ ] Fox 동기화와 관련 있다면 그 흐름을 확인했다
+- [ ] 사용자에게 보이는 동작이 바뀌었다면 README·문서를 고쳤다
+- [ ] 특정 OS에만 해당하면 그 OS를 적었다
+
+## 위험과 되돌리는 법
+
+<!-- 잘못됐을 때 어디가 깨지는지. 이 PR을 revert하면 되는지, 저장된 설정이나 파일을 되돌리는 조치가 따로 필요한지. -->
+
+## 이어지는 PR
+
+<!-- 앞서 머지된 이 저장소의 PR이 만든 문제를 고치거나 그 리뷰에서 나온 후속 작업이면 "없음"을 그 PR 번호로 바꿉니다(예: #198, #200).
+     주제가 같거나 의존할 뿐인 PR은 여기 말고 "변경"에 적습니다.
+     백테스트가 이 줄로 "어느 등급으로 지나간 PR이 나중에 고쳐졌는지"를 셉니다. 등급 설정을 고칠 때 가장 믿을 만한 근거입니다. -->
+- 후속 수정 대상: 없음 <!-- gate:follows -->
+
+## 민감한 곳
+
+<!-- 해당하는 줄을 체크합니다. 하나라도 체크하면 자동 머지 대상에서 빠지고 사람이 봅니다.
+     게이트는 파일 이름만 봅니다. 평범한 이름의 파일에서 이런 것을 건드리면 알지 못하고, 그걸 아는 사람은 작성자입니다.
+     체크한 PR이 건드린 파일은 백테스트에 "민감 경로에 넣을 후보"로 나옵니다. -->
+- [ ] SSH 접속, 자격 증명 저장, 비밀번호·API 키·토큰을 다룬다 <!-- gate:sensitive -->
+- [ ] 엔진이나 외부 프로그램을 띄우는 명령줄, 내려받기, 압축 풀기, 업데이트 설치를 다룬다 <!-- gate:sensitive -->
+- [ ] 지원용 ZIP·진단 로그·네트워크 요청에 무엇이 담기는지를 바꾼다(가리기, 허용 목록 포함) <!-- gate:sensitive -->
+- [ ] 저장되는 설정·기보 파일의 형식이나 저장·삭제 시점을 바꾼다 <!-- gate:sensitive -->
+- [ ] CI가 돌릴 테스트 목록이나 건너뛰는 조건, 릴리스·패키징에 들어가는 것을 바꾼다 <!-- gate:sensitive -->
+- [ ] 해당 없음
+
+## 다음에도 지킬 것
+
+<!-- 이 작업에서 알게 된, 다음 PR에도 적용할 규칙이 있으면 아래 줄의 주석 앞에 한 문장으로 적습니다.
+     예: 엔진 명령에서 값을 뽑아 내보낼 때는 Java SSH 명령을 따로 처리한다
+     여러 개면 줄을 복사합니다. 없으면 그대로 둡니다. 모아서 REVIEW.md에 넣을 후보로 씁니다. -->
+-  <!-- gate:lesson -->
+
+<!-- 리뷰하는 사람에게: 게이트가 붙인 등급이 맞지 않았다면 gate:too-strict(필요 이상으로 엄격) 또는
+     gate:too-loose(더 엄격했어야 함) 라벨을 붙이고 이유를 코멘트로 한 줄 남겨 주세요. 등급은 바뀌지 않고 다음 설정 조정의 근거로 모입니다. -->
