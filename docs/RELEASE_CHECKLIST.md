@@ -164,7 +164,7 @@ GitHub Actions：
 ### 1. 构建主程序
 
 ```bash
-mvn -DskipTests package
+./mvnw -DskipTests package
 ```
 
 ### 2. 准备 bundled runtime

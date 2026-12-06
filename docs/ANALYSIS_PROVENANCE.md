@@ -372,15 +372,15 @@ any particular checkout has passed them.
 
 ```sh
 # Payload ownership, source preservation, SGF parser/setup/legacy compatibility
-mvn -B -Dfmt.skip=true -Djava.awt.headless=true \
+./mvnw -B -Dfmt.skip=true -Djava.awt.headless=true \
   -Dtest=AnalysisWrnSgfTest,AnalysisInvalidationSgfTest,AnalysisProvenanceSgfTest,BoardDataAnalysisProvenanceTest,SGFParserSemanticRoundTripTest,BoardNodeKindHistoryPipelineTest,BoardDataAnalysisCacheTraceTest test
 
 # Reuse/reassessment planning, request publication, identity capture and display
-mvn -B -Dfmt.skip=true -Djava.awt.headless=true \
+./mvnw -B -Dfmt.skip=true -Djava.awt.headless=true \
   -Dtest=WholeGameAnalysisOptionsTest,WholeGameAnalysisPlanTest,WholeGameAnalysisSessionTest,AnalysisEngineRequestTest,AnalysisModelIdentityTest,LeelazOrdinaryResponseSettlementTest,AnalysisProvenanceDisplayTest test
 
 # Project-wide unit/integration checks and package validation
-mvn -B -Djava.awt.headless=true verify
+./mvnw -B -Djava.awt.headless=true verify
 ```
 
 `AnalysisProvenanceSgfTest` covers separate evaluation/ownership sources,

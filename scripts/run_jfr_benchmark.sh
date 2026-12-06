@@ -13,7 +13,7 @@ JFR_NAME="LizzieYzyNextBenchmark"
 
 if [[ ! -f "$JAR_PATH" ]]; then
   echo "Jar not found: $JAR_PATH"
-  echo "Build first: mvn -Dfmt.skip=true -DskipTests package"
+  echo "Build first: ./mvnw -Dfmt.skip=true -DskipTests package"
   exit 1
 fi
 

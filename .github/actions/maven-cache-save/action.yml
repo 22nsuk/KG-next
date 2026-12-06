@@ -1,8 +1,9 @@
 name: Save this job's Maven repository
 description: >-
-  List the artifacts this job added to ~/.m2/repository after maven-cache-restore, and save the
+  List the artifacts this job added to ~/.m2/repository after maven-setup, and save the
   repository under the job's key unless that exact key was restored. A download after an exact
-  hit means the key misses something the job resolves, and is reported as a warning.
+  hit means the key misses something the job resolves, and is reported as a warning. The Maven
+  distribution is saved by maven-setup itself.
 runs:
   using: composite
   steps:
@@ -10,7 +11,7 @@ runs:
       shell: bash
       run: |
         if [ -z "${MAVEN_CACHE_RESTORED:-}" ] || [ ! -f "$MAVEN_CACHE_RESTORED" ]; then
-          echo "::error::maven-cache-save needs maven-cache-restore earlier in the job"
+          echo "::error::maven-cache-save needs maven-setup earlier in the job"
           exit 1
         fi
         list="$RUNNER_TEMP/maven-downloads.txt"

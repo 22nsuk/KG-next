@@ -138,8 +138,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Restore this job's Maven repository
-        uses: ./.github/actions/maven-cache-restore
+      - name: Set up Maven for this job
+        uses: ./.github/actions/maven-setup
         with:
           name: ci-java-linux
       - name: Run Linux Java verification
@@ -176,13 +176,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Restore this job's Maven repository
-        uses: ./.github/actions/maven-cache-restore
+      - name: Set up Maven for this job
+        uses: ./.github/actions/maven-setup
         with:
           name: ci-java17-web
       - name: Verify web message and commentary HTTP boundaries on Java 17
         run: >-
-          mvn -B -Djava.awt.headless=true -Djacoco.skip=true
+          ./mvnw -B -Djava.awt.headless=true -Djacoco.skip=true
           -Dtest=WebBoardHttpServerLifecycleTest,WebTrialMessageLifecycleTest,TeacherLlmClientTest,TeacherLlmStreamLimitsTest,TeacherResponseBudgetTest,GroundedCommentaryClientTest,TeacherRequestControllerTest
           test
       - name: Save this job's Maven repository
@@ -217,8 +217,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Restore this job's Maven repository
-        uses: ./.github/actions/maven-cache-restore
+      - name: Set up Maven for this job
+        uses: ./.github/actions/maven-setup
         with:
           name: ci-java-windows
       - name: Run Windows Java verification
@@ -268,8 +268,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Restore this job's Maven repository
-        uses: ./.github/actions/maven-cache-restore
+      - name: Set up Maven for this job
+        uses: ./.github/actions/maven-setup
         with:
           name: ci-desktop-smoke
       - name: Install display and font dependencies
@@ -278,7 +278,7 @@ jobs:
       - name: Compile desktop smoke tests
         # Keep cold compilation outside the full pass and focused race repeats' budget.
         timeout-minutes: 5
-        run: mvn -B -Dfmt.skip=true test-compile
+        run: ./mvnw -B -Dfmt.skip=true test-compile
       - name: Run Linux desktop smoke verification
         # Run every desktop feature once, then repeat worker/EDT and window-lifecycle races.
         timeout-minutes: 20
@@ -357,8 +357,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Restore this job's Maven repository
-        uses: ./.github/actions/maven-cache-restore
+      - name: Set up Maven for this job
+        uses: ./.github/actions/maven-setup
         with:
           name: ci-native-clipboard-macos
       - name: Verify native pasteboard ownership and cross-process copying
@@ -366,7 +366,7 @@ jobs:
           python3 scripts/run_local_ci.py --profile portable --group native-clipboard
           --require-clean --summary-dir target/local-ci/native-clipboard
       - name: Verify engine startup logging on macOS
-        run: mvn -B -ntp -Dtest=EngineBootstrapFactsTest,EngineGtpLoggingTest#bundledBootstrapUsesFinalDirectoryForRelativePath test
+        run: ./mvnw -B -ntp -Dtest=EngineBootstrapFactsTest,EngineGtpLoggingTest#bundledBootstrapUsesFinalDirectoryForRelativePath test
       - name: Save this job's Maven repository
         uses: ./.github/actions/maven-cache-save
       - name: Upload clipboard evidence
@@ -410,8 +410,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Restore this job's Maven repository
-        uses: ./.github/actions/maven-cache-restore
+      - name: Set up Maven for this job
+        uses: ./.github/actions/maven-setup
         with:
           name: ci-engine-process-${{ matrix.name }}
       - name: Install Linux display dependencies
