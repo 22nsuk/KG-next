@@ -20717,7 +20717,10 @@ public class Leelaz {
         && reportsVersionAtLeast(binding.reportedEngineVersion, 1, 17, 0);
   }
 
-  /** Compares a {@code version} reply such as {@code 1.18.2} or {@code 1.18.2 CUDA}. */
+  /**
+   * Compares a {@code version} reply. KataGo answers {@code 1.18.2+<model>[+<human model>]}, or
+   * whatever {@code -override-version} says; an unreadable reply counts as too old.
+   */
   static boolean reportsVersionAtLeast(String reported, int major, int minor, int patch) {
     if (reported == null) return false;
     String[] parts = reported.trim().split("\\s+", 2)[0].split("\\.");

@@ -143,8 +143,10 @@ class LeelazKataRawNnColorTest {
   @CsvSource({
     "1.17.0, kata-raw-nn W",
     "1.18.2 CUDA, kata-raw-nn W",
+    "1.18.2+g170-b6c96-s175M, kata-raw-nn W",
     "1.16.5, kata-raw-nn",
     "1.16.4, kata-raw-nn",
+    "1.16.4+g170-b6c96-s175M, kata-raw-nn",
     "custom, kata-raw-nn",
     "'', kata-raw-nn"
   })
@@ -226,7 +228,10 @@ class LeelazKataRawNnColorTest {
     "1.17.0, true",
     "1.17, true",
     "1.18.2 CUDA, true",
+    "1.18.2+g170-b6c96-s175M, true",
+    "1.17.0+b18c384nbt-s9996604416+b18c384nbt-humanv0, true",
     "1.17.0-rc1, true",
+    "1.16.5+kata1-b18c384nbt-s9996604416-d4316597426, false",
     "2.0.0, true",
     "1.16.5, false",
     "1.9.9, false",
