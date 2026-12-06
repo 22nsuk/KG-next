@@ -94,6 +94,8 @@ GPU 백엔드는 장치·드라이버·런타임에 맞춰 선택하세요. 같�
 
 KG-next 릴리스에서 운영체제와 백엔드에 맞는 패키지를 선택합니다. 엔진이 없는 패키지나 직접 빌드한 앱은 엔진 실행 파일, 모델, 설정 파일을 별도로 지정해야 합니다. 모든 패키지가 KG-next 패치 엔진을 포함한다고 가정하지 마세요.
 
+**Intel Mac용 패키지는 제공하지 않습니다.** macOS 패키지는 Apple Silicon(M 시리즈)용 `mac-apple-silicon.with-katago.dmg`만 만들며, Intel(x86_64) Mac용 `mac-intel.with-katago.dmg`는 빌드하거나 릴리스에 올리지 않습니다. CI에 Intel Mac 검사가 없고, 릴리스 빌드에 쓰던 GitHub의 Intel macOS 러너도 2027년에 퇴역하기 때문입니다. Intel Mac에서는 아래 **소스 빌드** 절차로 JAR를 실행할 수 있지만 KG-next는 이 환경을 검증하지 않으며, 앱 내 웹 브라우저용 런타임도 제공하지 않습니다. 원본 LizzieYzy Next의 Intel Mac DMG에는 KG-next의 변경이 들어 있지 않습니다.
+
 Windows 설치 제품명은 `KG-next`이며 NVIDIA·OpenCL 등 변형에는 백엔드 이름이 붙습니다. 원본 제품을 업그레이드 대상으로 오인하지 않도록 설치 식별자를 분리합니다. macOS 앱 이름도 `KG-next.app`입니다. 내부 Java 패키지명과 기존 SGF 분석 속성은 기보 호환성을 위해 유지합니다.
 
 앱 내 웹 브라우저는 **JCEF 152.0.6 / Chromium 152.0.7977.83**을 사용하며, Windows 10 이상 또는 macOS 13 이상이 필요합니다. Windows·macOS 전체 패키지에는 운영체제와 CPU에 맞는 브라우저 런타임을 포함합니다. 지원 기준은 [CEF 플랫폼 표](https://github.com/chromiumembedded/cef/blob/master/docs/branches_and_building.md)와 [의존성 안내](docs/DEPENDENCY_UPGRADE.md)를 참고하세요.
@@ -106,12 +108,12 @@ Windows 전체 패키지에는 **ReadBoard 3.2.0**과 한국어 화면·.NET 실
 
 ### 소스 빌드
 
-JDK 17 이상과 Maven이 필요합니다. 저장소의 CI는 JDK 21 환경도 사용합니다.
+JDK 17 이상이 필요하며, 저장소의 CI는 JDK 21 환경도 사용합니다. Maven은 따로 설치하지 않습니다. 저장소의 Maven Wrapper(`./mvnw`, Windows PowerShell에서는 `.\mvnw.cmd`)가 `.mvn/wrapper/maven-wrapper.properties`에 고정된 Maven을 처음 실행할 때 내려받아 SHA-256을 확인하며, CI와 릴리스 빌드도 같은 버전을 씁니다. Linux·macOS에서는 `unzip`이 필요합니다.
 
 ```sh
 git clone https://github.com/22nsuk/KG-next.git
 cd KG-next
-mvn -B verify
+./mvnw -B verify
 java -jar target/lizzie-yzy2.5.3-shaded.jar
 ```
 
@@ -135,7 +137,7 @@ Windows에서 이전 설치의 설정을 가져오는 중 현재 설정을 읽�
 
 ```sh
 # Java 단위·통합 검사 및 패키지 빌드
-mvn -B -Djava.awt.headless=true verify
+./mvnw -B -Djava.awt.headless=true verify
 
 # 텍스트 줄바꿈과 모델·README 일치 검사
 python3 scripts/check_line_endings.py

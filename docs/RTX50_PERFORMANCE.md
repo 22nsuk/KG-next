@@ -58,7 +58,7 @@ python scripts/measure_analysis.py --engine "D:\KataGo\katago.exe" `
 应用内对照复用生产 Swing 窗口、`Leelaz` 和 `AnalysisEngine`，不修改生产分析入口：
 
 ```powershell
-mvn -DskipTests test-compile dependency:build-classpath -Dmdep.outputFile=target/performance-classpath.txt
+.\mvnw.cmd -DskipTests test-compile dependency:build-classpath -Dmdep.outputFile=target/performance-classpath.txt
 $measurementClasspath = (Join-Path $PWD 'target/test-classes') + ';' + `
   (Join-Path $PWD 'target/classes') + ';' + (Get-Content target/performance-classpath.txt -Raw).Trim()
 # 在同一上方命令中改用新的 --output，并追加：

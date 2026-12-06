@@ -250,6 +250,73 @@ class DiagnosticBundleExporterTest {
     }
   }
 
+  @Test
+  void recordQueuedBeforeTheRequestReachesTheBundle() throws Exception {
+    LoggingRuntime runtime = start();
+    runtime.awaitIdle();
+    // The writer is still busy with this record when the request is made and exported.
+    runtime.delayNestedAppendForTests(LogStream.APP, 300L);
+    LoggerFactory.getLogger(LogCategories.APP).warn("queued-before-request");
+    var exporter = new DiagnosticBundleExporter(tempDir.resolve("queued-export"));
+    // Room for a slow runner. The delay above still keeps the record out of an export that
+    // does not wait, so the test keeps proving the wait.
+    exporter.setQueuedRecordWaitForTests(30_000L);
+    Path zip = exporter.export(request(runtime, Set.of()));
+    // The export logs records of its own; teardown need not drain them 300ms apiece.
+    runtime.delayNestedAppendForTests(LogStream.APP, 0L);
+    var entries = unzipEntries(zip);
+    String log = text(entries, "logs/lizzie/app.log");
+    assertTrue(log.contains("queued-before-request"), log);
+    assertFalse(manifest(entries).has("unwrittenRecords"));
+  }
+
+  @Test
+  void writerThatStaysBlockedIsReportedInsteadOfAwaited() throws Exception {
+    LoggingRuntime runtime = start();
+    runtime.awaitIdle();
+    CountDownLatch gate = new CountDownLatch(1);
+    runtime.blockPersistenceForTests(LogStream.APP, gate);
+    try {
+      LoggerFactory.getLogger(LogCategories.APP).warn("blocked-before-request");
+      var exporter = new DiagnosticBundleExporter(tempDir.resolve("blocked-export"));
+      exporter.setQueuedRecordWaitForTests(200L);
+      var entries = unzipEntries(exporter.export(request(runtime, Set.of())));
+      assertFalse(text(entries, "logs/lizzie/app.log").contains("blocked-before-request"));
+      JSONObject unwritten = manifest(entries).getJSONObject("unwrittenRecords");
+      assertEquals(Set.of("app"), unwritten.keySet());
+      assertEquals(1, unwritten.getInt("app"));
+    } finally {
+      gate.countDown();
+    }
+  }
+
+  @Test
+  void cancellingWhileTheWriterIsBlockedLeavesNothingBehind() throws Exception {
+    LoggingRuntime runtime = start();
+    runtime.awaitIdle();
+    CountDownLatch gate = new CountDownLatch(1);
+    runtime.blockPersistenceForTests(LogStream.APP, gate);
+    Path output = tempDir.resolve("cancelled-while-waiting");
+    try {
+      LoggerFactory.getLogger(LogCategories.APP).warn("blocked-before-cancel");
+      var exporter = new DiagnosticBundleExporter(output);
+      exporter.setQueuedRecordWaitForTests(TimeUnit.MINUTES.toMillis(1));
+      AtomicInteger checks = new AtomicInteger();
+      long started = System.nanoTime();
+      IOException failure =
+          assertThrows(
+              IOException.class,
+              () ->
+                  exporter.export(
+                      request(runtime, Set.of()), () -> checks.incrementAndGet() > 1));
+      assertTrue(failure.getMessage().contains("cancelled"), failure.toString());
+      assertTrue(System.nanoTime() - started < TimeUnit.SECONDS.toNanos(10));
+      assertFalse(Files.exists(output));
+    } finally {
+      gate.countDown();
+    }
+  }
+
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
   void foreignGzipCompletionAndFailureRemainBounded(boolean complete) throws Exception {

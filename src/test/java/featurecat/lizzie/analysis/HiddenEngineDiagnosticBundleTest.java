@@ -4,6 +4,7 @@ import static featurecat.lizzie.analysis.HiddenCommandFixture.assertNoFragment;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import featurecat.lizzie.Config;
 import featurecat.lizzie.ConfigTestHelper;
@@ -40,12 +41,14 @@ import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import javax.swing.SwingUtilities;
@@ -212,13 +215,17 @@ class HiddenEngineDiagnosticBundleTest {
     EngineManager manager = new EngineManager(new ArrayList<>(List.of(engine)));
     Lizzie.setEngineManager(manager);
     assertTrue(manager.switchEngineIfAvailable(0, true));
-    await(engine::isLoaded);
-    await(() -> appLog().contains("engine event=version-unparsed"));
+    // isLoaded is true only briefly here: once the board is synchronized the switch resumes
+    // pondering, which needs the board renderer this test does not create, so the switch fails
+    // and stops the engine tens of milliseconds after ready. A first look after that would wait
+    // out the deadline, so the ready record, which stays in the log, also counts.
+    await(() -> engine.isLoaded() || appLog().contains("engine event=ready"), "engine ready");
+    await(() -> appLog().contains("engine event=version-unparsed"), "version-unparsed logged");
     String unparsed =
         appLog().lines().filter(line -> line.contains("version-unparsed")).findFirst().orElse("");
     assertTrue(unparsed.contains("session=" + runtime.applicationLogSessionId()), unparsed);
     engine.forceQuit();
-    await(() -> !engine.isStarted());
+    await(() -> !engine.isStarted(), "engine stopped");
     awaitIdle();
     return saved;
   }
@@ -367,10 +374,52 @@ class HiddenEngineDiagnosticBundleTest {
     assertTrue((Boolean) awaitIdle.invoke(runtime, 10L, TimeUnit.SECONDS));
   }
 
-  private static void await(BooleanSupplier condition) throws Exception {
+  private void await(BooleanSupplier condition, String point) throws Exception {
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
     while (!condition.getAsBoolean() && System.nanoTime() < deadline) Thread.sleep(10);
-    assertTrue(condition.getAsBoolean(), "the session did not reach the expected point");
+    if (!condition.getAsBoolean()) fail("the session did not reach: " + point + "\n" + sessionState());
+  }
+
+  /**
+   * Where a stalled session stands: the engine's flags, the tail of every log it wrote (the raw GTP
+   * trace shows which reply startup still waits for) and the stacks of the threads running KG-next
+   * code or the event queue.
+   */
+  private String sessionState() {
+    StringBuilder state = new StringBuilder();
+    if (engine != null)
+      state.append("engine started=").append(engine.isStarted())
+          .append(" loaded=").append(engine.isLoaded())
+          .append(" checkingName=").append(engine.isCheckingName)
+          .append(" downWithError=").append(engine.isDownWithError).append('\n');
+    try {
+      Method awaitIdle =
+          LoggingRuntime.class.getDeclaredMethod("awaitIdle", long.class, TimeUnit.class);
+      awaitIdle.setAccessible(true);
+      state.append("logging idle=").append(awaitIdle.invoke(runtime, 2L, TimeUnit.SECONDS))
+          .append('\n');
+    } catch (ReflectiveOperationException | RuntimeException e) {
+      state.append("logging idle unknown: ").append(e).append('\n');
+    }
+    try (Stream<Path> files = Files.walk(tempDir.resolve("logs"))) {
+      for (Path file : files.filter(Files::isRegularFile).sorted().toList()) {
+        String text = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+        state.append("--- ").append(tempDir.relativize(file)).append('\n')
+            .append(text, Math.max(0, text.length() - 8_000), text.length()).append('\n');
+      }
+    } catch (IOException | RuntimeException e) {
+      state.append("logs unavailable: ").append(e).append('\n');
+    }
+    Thread.getAllStackTraces().forEach((thread, stack) -> {
+      if (thread == Thread.currentThread()
+          || !(thread.getName().startsWith("AWT-EventQueue")
+              || Arrays.stream(stack)
+                  .anyMatch(frame -> frame.getClassName().startsWith("featurecat.lizzie.")))) return;
+      state.append("--- thread ").append(thread.getName()).append(' ').append(thread.getState())
+          .append('\n');
+      for (StackTraceElement frame : stack) state.append("\tat ").append(frame).append('\n');
+    });
+    return state.toString();
   }
 
   @SuppressWarnings("unchecked")

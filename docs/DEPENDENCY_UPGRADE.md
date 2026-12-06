@@ -66,12 +66,12 @@
 
 ### JCEF 152 的运行环境与升级边界
 
-KG-next 使用 [jcefmaven 152.0.6](https://github.com/jcefmaven/jcefmaven/releases/tag/152.0.6)，并固定 Windows x64、macOS arm64 和 macOS x64 原生包的 SHA-256。`prepare_bundled_jcef.py`、平台打包脚本、发布工作流及 `BrowserFrame` 必须使用同一版本；`test_prepare_bundled_jcef.py` 检查这些固定值的一致性。
+KG-next 使用 [jcefmaven 152.0.6](https://github.com/jcefmaven/jcefmaven/releases/tag/152.0.6)，并固定 Windows x64 和 macOS arm64 原生包的 SHA-256。`prepare_bundled_jcef.py`、平台打包脚本、发布工作流及 `BrowserFrame` 必须使用同一版本；`test_prepare_bundled_jcef.py` 检查这些固定值的一致性。
 
 - **运行系统：Windows 10+、macOS 13+。** [CEF 官方构建与部署表](https://github.com/chromiumembedded/cef/blob/master/docs/branches_and_building.md)的 152 / 7977 行给出了这两个下限；[Chrome 151 发布说明](https://developer.chrome.com/release-notes/151#chrome-151-removes-support-for-macos-12)也记录了 macOS 12 支持的结束。不要把上游 #631 中的 macOS 12+ 描述当作本次支持承诺。
 - **旧包升级：使用完整包。** `windows64.core-update.zip` 保留旧 JCEF，不能把 JCEF 127 安装升级为 152；它只适用于已具有匹配浏览器运行时的目录。应用 JAR 与原生包必须配套回滚，不能单独降级其中一项。
 - **离线运行时：保持现有边界。** KG-next 只查找与版本、平台匹配的本地 `jcef-bundle`，缺失或不匹配时拒绝打开浏览器。此次不启用 jcefmaven 的运行时自动下载，也不增加 Linux 原生包的发布支持。
-- **发布验收：分别记录。** 依赖解析、编译、原生包摘要和内容检查不能替代 Windows、Apple Silicon、Intel Mac 上的真实浏览器运行及 macOS 签名、公证验收。发布前仍需验证弈客同步、网页加载和窗口退出。
+- **发布验收：分别记录。** 依赖解析、编译、原生包摘要和内容检查不能替代 Windows、Apple Silicon 上的真实浏览器运行及 macOS 签名、公证验收。发布前仍需验证弈客同步、网页加载和窗口退出。
 
 ### 不升级的依赖
 
@@ -198,6 +198,88 @@ java --add-opens java.desktop/sun.awt=ALL-UNNAMED \
 - [ ] WebSocket 连接正常（需手动验证）
 - [ ] SSH 连接正常（需手动验证）
 - [ ] 跨平台测试 (Windows/macOS/Linux)（需手动验证）
+
+---
+
+## Maven Wrapper 升级
+
+构建所用的 Maven 版本只在 `.mvn/wrapper/maven-wrapper.properties` 中确定。本地构建、
+`scripts/run_local_ci.py`、`scripts/run_acceptance.py`、CI 和发布工作流都通过 `./mvnw`（Windows 为
+`mvnw.cmd`）运行这个版本。`pom.xml` 中 enforcer 的 `requireMavenVersion` 以这个版本为下限，
+直接用更旧的 `mvn` 构建时会失败。Dependabot 的 `maven` 检查只更新 `pom.xml`，不会更新 Wrapper，
+因此 Maven 版本按下面的步骤手动升级。
+
+当前为 Maven Wrapper 3.3.4（`only-script`，仓库中没有 jar）和 Maven 3.9.16。
+
+### 1. 选定版本
+
+阅读目标版本的发布说明和该版本线的支持状态，确认 `pom.xml` 中固定的插件版本支持它。
+Maven 4 在正式版（GA）发布前不作为升级目标。
+
+### 2. 核对发行包并计算 SHA-256
+
+Wrapper 只核对 SHA-256，而 Maven 发布的是 `.sha512` 和 `.asc` 签名。先在一个空目录中用这两者
+核对 zip，再计算 SHA-256：
+
+```bash
+V=3.9.16
+base=https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/$V
+for f in apache-maven-$V-bin.zip apache-maven-$V-bin.zip.sha512 apache-maven-$V-bin.zip.asc; do
+  curl -fsSL --retry 3 -o "$f" "$base/$f"
+done
+curl -fsSL --retry 3 -o KEYS https://downloads.apache.org/maven/KEYS
+[ "$(awk '{print $1}' apache-maven-$V-bin.zip.sha512)" = "$(sha512sum apache-maven-$V-bin.zip | awk '{print $1}')" ] && echo "sha512 OK"
+export GNUPGHOME="$(mktemp -d)"
+gpg --batch --import KEYS
+gpg --batch --verify apache-maven-$V-bin.zip.asc apache-maven-$V-bin.zip
+sha256sum apache-maven-$V-bin.zip
+```
+
+`gpg --verify` 应报告 `Good signature`，签名者应在 `KEYS` 中。临时密钥环中的密钥没有信任链，
+gpg 会提示无法确认签名者身份；这只说明签名与 Apache Maven 公布的密钥一致。
+
+### 3. 生成 Wrapper
+
+在仓库根目录用官方插件重写三个文件。需要升级 Wrapper 本身时，同时改插件版本：
+
+```bash
+./mvnw -B -N org.apache.maven.plugins:maven-wrapper-plugin:3.3.4:wrapper \
+  -Dtype=only-script -Dmaven=$V -DdistributionSha256Sum=<上一步的 sha256>
+```
+
+再把 `pom.xml` 中 `requireMavenVersion` 的下限改成 `[$V,)`。`git diff` 中应只有这一行和
+`maven-wrapper.properties` 的版本、地址和校验和（升级 Wrapper 时还有 `mvnw`、`mvnw.cmd`）。`mvnw` 须保持可执行（`git ls-files -s mvnw` 为 `100755`），`mvnw.cmd`
+保持 CRLF；`python3 scripts/check_line_endings.py` 会检查换行。
+
+### 4. 用新下载交叉核对
+
+删除本机已解压的副本后再运行一次，Wrapper 会重新下载并用 `distributionSha256Sum` 核对：
+
+```bash
+rm -rf ~/.m2/wrapper/dists/apache-maven-$V
+./mvnw --version
+```
+
+Windows 上在 PowerShell 中运行 `.\mvnw.cmd --version`，它用 `Get-FileHash` 再核对一次。
+Linux/macOS 的 `mvnw` 需要 `unzip`：没有它时会改下 `.tar.gz`，与 zip 的校验和不符而失败。
+
+### 5. 验证与 CI 缓存
+
+运行完整构建和 `python3 -m unittest scripts.test_maven_build_policy`。该测试检查 Wrapper 的地址与
+校验和格式、各工作流的 Maven 用法，并要求 `requireMavenVersion` 的下限等于 Wrapper 的版本。
+
+CI 的 `maven-setup` 把 `maven-wrapper.properties` 计入两种缓存的键：
+
+- 每个 job 的 Maven 本地仓库缓存：升级后的首次运行按前缀恢复该 job 之前的缓存，结束时以新键保存。
+- Maven 发行包缓存：每个 job 首次运行时先按前缀找同一版本的副本，没有时从 Maven Central 下载
+  （失败时重试三次），解压后立即保存。
+
+发布工作流在发布标签上运行。缓存只在同一 ref 和默认分支之间共享，所以下一次发布读不到上一次
+发布保存的缓存。发布 job 用 `maven-setup` 的 `seed` 指定同一 OS 和架构的 CI job，在没有自己的
+缓存时从 main 上那个 job 的本地仓库开始：Linux 用 `ci-java-linux`，Windows 用 `ci-java-windows`，
+Apple Silicon 用 `ci-native-clipboard-macos`。
+
+旧版本的缓存 7 天未使用后由 GitHub 自动清除，不需要手动删除。
 
 ---
 

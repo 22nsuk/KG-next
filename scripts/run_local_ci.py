@@ -548,6 +548,7 @@ UNITTEST_MODULES = (
     "scripts.test_release_asset_provenance",
     "scripts.test_release_asset_topology",
     "scripts.test_run_local_ci",
+    "scripts.test_maven_build_policy",
     "scripts.test_validate_release_notes",
     "scripts.test_r2_release",
     "scripts.test_validate_windows_release_assets",
@@ -631,24 +632,21 @@ def executable_from_env_or_path(env_name: str, names: Iterable[str]) -> str | No
 
 
 def resolve_maven() -> str:
-    resolved = executable_from_env_or_path(
-        "LIZZIE_MAVEN", ("mvn.cmd", "mvn.exe", "mvn")
-    )
-    if resolved:
-        return resolved
-    patterns = (
-        REPO_ROOT / ".tools" / "apache-maven-*" / "bin" / "mvn.cmd",
-        REPO_ROOT / ".tools" / "apache-maven-*" / "bin" / "mvn",
-    )
-    if os.name == "nt":
-        patterns += (Path("C:/tools/apache-maven-*/bin/mvn.cmd"),)
-    for pattern in patterns:
-        matches = sorted(pattern.parent.parent.parent.glob(pattern.parent.parent.name + "/bin/" + pattern.name))
-        if matches:
-            return str(matches[-1])
-    raise RuntimeError(
-        "Maven was not found. Set LIZZIE_MAVEN or add mvn to PATH."
-    )
+    """Return LIZZIE_MAVEN when it is set, otherwise the repository's Maven Wrapper.
+
+    The wrapper runs the Maven version that .mvn/wrapper/maven-wrapper.properties pins, the
+    same one CI and the release builds use. A Maven on PATH is never picked up silently.
+    """
+    configured = os.environ.get("LIZZIE_MAVEN", "").strip()
+    if configured:
+        return configured
+    wrapper = REPO_ROOT / ("mvnw.cmd" if os.name == "nt" else "mvnw")
+    if not wrapper.is_file():
+        raise RuntimeError(
+            f"The Maven Wrapper {wrapper} is missing. Restore it from git, "
+            "or set LIZZIE_MAVEN to the Maven to run."
+        )
+    return str(wrapper)
 
 
 def resolve_bash() -> str:
@@ -1165,7 +1163,7 @@ def run(args: argparse.Namespace) -> int:
                 )
             reset_junit_reports(report_root)
             junit_executed = True
-        maven = (args.maven or ("mvn" if args.dry_run else resolve_maven())) if needs_java else "mvn"
+        maven = (args.maven or resolve_maven()) if needs_java else "mvn"
         bash = None
         powershell = None
         if scripts_selected and args.profile in {"portable", "all"}:

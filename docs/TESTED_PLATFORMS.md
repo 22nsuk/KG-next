@@ -16,7 +16,7 @@
 - `Build verified`：资产命名、内容结构、工作流和公开 release 已验证，但还缺少真实机器反馈
 - `Needs report`：目前仍缺少足够反馈
 
-当前主推荐列表覆盖 13 个稳定用户向资产，另有 6 个 Windows 实验便携包；历史兼容包不再放进主推荐区。
+当前主推荐列表覆盖 12 个稳定用户向资产，另有 6 个 Windows 实验便携包；历史兼容包不再放进主推荐区。Intel Mac 的 `mac-intel.with-katago.dmg` 已退出发布，KG-next 不构建也不上传。
 
 ## 当前状态
 
@@ -31,7 +31,6 @@
 | `windows64.without.engine.portable.zip` | Windows x64 | `Build verified` | 无引擎便携包已纳入正式发布矩阵 | 面向进阶用户 |
 | `windows64.without.engine.installer.exe` | Windows x64 | `Build verified` | 无引擎安装器已纳入正式发布矩阵 | 面向想安装但自己配引擎的用户 |
 | `mac-apple-silicon.with-katago.dmg` | macOS Apple Silicon | `Maintainer tested` | 安装、启动、界面打开、野狐昵称抓谱入口可见 | 当前最完整的实机验证链路 |
-| `mac-intel.with-katago.dmg` | macOS Intel | `Build verified` | 已纳入独立发布流程 | 需要真实 Intel Mac 反馈 |
 | `linux64.with-katago.zip` | Linux x64 | `Build verified` | 整合包继续提供 | 需要真实 Linux 桌面反馈 |
 | `linux64.opencl.zip` | Linux x64 + OpenCL | `Build verified` | OpenCL 包继续提供 | 需要真实 Linux OpenCL 反馈 |
 | `linux64.nvidia.zip` | Linux x64 + NVIDIA | `Build verified` | NVIDIA CUDA 包继续提供 | 需要真实 Linux NVIDIA 反馈 |

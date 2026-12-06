@@ -139,7 +139,7 @@ or personal configuration.
 Compile the test classes and resolve their classpath:
 
 ```sh
-mvn -B -Dfmt.skip=true -DskipTests test-compile dependency:build-classpath \
+./mvnw -B -Dfmt.skip=true -DskipTests test-compile dependency:build-classpath \
   -Dmdep.outputFile=target/sgf-probe-classpath.txt -Dmdep.includeScope=test
 ```
 

@@ -149,6 +149,8 @@ major 업데이트는 개별 PR로 남기며, 이 그룹 설정은 보안 업데
 JCEF는 POM뿐 아니라 네이티브 번들·릴리스 핀·체크섬을 함께 갱신해야 하므로,
 다른 의존성 업데이트와 분리해 [기존 업그레이드 절차](DEPENDENCY_UPGRADE.md)를 따른다.
 KataGo 소스 SHA와 사용자 정의 SDK JSON·번들 체크섬은 이 설정의 자동 갱신 대상이 아니다.
+Maven 생태계 검사는 `pom.xml`만 갱신하므로 Maven Wrapper가 고정한 Maven 버전과 체크섬도 마찬가지다.
+[Maven Wrapper 업그레이드 절차](DEPENDENCY_UPGRADE.md#maven-wrapper-升级)에 따라 수동으로 올린다.
 
 포크에서는 설정 파일 존재와 실제 Dependabot 활성화가 별개다.
 관리자는 GitHub의 Dependabot version updates 활성화 상태와 최근 업데이트 작업을

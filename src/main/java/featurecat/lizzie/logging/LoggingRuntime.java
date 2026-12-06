@@ -29,6 +29,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import org.slf4j.ILoggerFactory;
 import org.slf4j.LoggerFactory;
 
@@ -612,6 +613,47 @@ public final class LoggingRuntime {
       }
     }
     return true;
+  }
+
+  /** How far each stream's queue had been filled; see {@link #awaitWritten(Map, long, BooleanSupplier)}. */
+  Map<LogStream, Long> submittedMarks() {
+    Map<LogStream, Long> marks = new EnumMap<>(LogStream.class);
+    for (BoundedAsyncAppender appender : new ArrayList<>(appenders.values())) {
+      marks.put(appender.stream(), appender.submittedCount());
+    }
+    return marks;
+  }
+
+  /**
+   * Waits until the writers have reached {@code marks}, the deadline passes or the caller cancels.
+   * Returns, by stream, how many of those records were still unwritten.
+   */
+  Map<LogStream, Long> awaitWritten(
+      Map<LogStream, Long> marks, long deadlineNanos, BooleanSupplier cancelled) {
+    Map<LogStream, Long> unwritten = new EnumMap<>(LogStream.class);
+    for (Map.Entry<LogStream, Long> entry : marks.entrySet()) {
+      BoundedAsyncAppender appender = appenders.get(entry.getKey());
+      if (appender == null) {
+        continue;
+      }
+      long mark = entry.getValue();
+      // Short slices keep a cancelled export from sitting out the whole budget. The caller is
+      // asked only while there is something to wait for.
+      while (true) {
+        long remaining = deadlineNanos - System.nanoTime();
+        long slice = Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(50));
+        if (appender.awaitSubmitted(mark, System.nanoTime() + slice)
+            || remaining <= 0
+            || cancelled.getAsBoolean()) {
+          break;
+        }
+      }
+      long pending = mark - appender.completedCount();
+      if (pending > 0) {
+        unwritten.put(entry.getKey(), pending);
+      }
+    }
+    return unwritten;
   }
 
   private void bootstrap(WorkDirectoryResolution resolution) {

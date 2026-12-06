@@ -77,11 +77,6 @@ PLATFORM_PACKAGES = {
         "sha256": "685b27b3dc7f6899a7d4a3a3d58978c95c36ebd1afd571c7027a66fe6f1252a0",
         "required": MACOS_REQUIRED_FILES,
     },
-    "macosx-amd64": {
-        "artifact": "jcef-natives-macosx-amd64",
-        "sha256": "0a49f85ebc8f942fae81bc0120950ce83a629696352338f000856ee72580908a",
-        "required": MACOS_REQUIRED_FILES,
-    },
 }
 
 

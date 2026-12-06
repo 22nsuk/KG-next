@@ -36,7 +36,6 @@ Windows full packages also include **ReadBoard 3.2.0** and its self-contained .N
 | Windows x64 | `<date>-windows64.without.engine.portable.zip` | Yes | No | Custom engine setup without installation |
 | Windows x64 | `<date>-windows64.without.engine.installer.exe` | Yes | No | Installer flow with your own engine |
 | macOS Apple Silicon | `<date>-mac-apple-silicon.with-katago.dmg` | App runtime | Yes | M-series Macs |
-| macOS Intel | `<date>-mac-intel.with-katago.dmg` | App runtime | Yes | Intel Macs |
 | Linux x64 | `<date>-linux64.with-katago.zip` | Yes | Yes | Linux desktop users |
 | Linux x64 | `<date>-linux64.opencl.zip` | Yes | Yes | Linux users with AMD/Intel GPUs |
 | Linux x64 | `<date>-linux64.nvidia.zip` | Yes | Yes | Linux users with NVIDIA GPUs |
@@ -145,14 +144,14 @@ If you prefer the installer flow:
 ### Pick the correct chip build
 
 - Apple Silicon: `mac-apple-silicon.with-katago.dmg`
-- Intel: `mac-intel.with-katago.dmg`
+- Intel: KG-next does not provide an Intel Mac package; see [README.md](../README.md)
 
 ### Installation steps
 
 1. Open the correct `.dmg`.
 2. Confirm that the chip label in the top-right corner matches your Mac.
 3. Follow the arrow and drag `KG-next.app` onto the `Applications` folder.
-4. Wait for the copy to finish, then eject the `KG-next - Apple Silicon` or `KG-next - Intel` installer disk in Finder.
+4. Wait for the copy to finish, then eject the `KG-next - Apple Silicon` installer disk in Finder.
 5. Open Finder's `Applications` folder and launch `KG-next` from there.
 
 Do not launch the app directly from the installer disk. That only runs the temporary

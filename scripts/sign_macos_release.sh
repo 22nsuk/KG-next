@@ -14,7 +14,7 @@
 #
 # Usage: sign_macos_release.sh <release-dir> <mac-arch> [release-tag]
 #        release-dir contains the public *.dmg asset
-#        mac-arch is either "mac-arm64" or "mac-amd64"
+#        mac-arch must be "mac-arm64"; KG-next no longer releases Intel Mac DMGs
 set -euo pipefail
 
 release_dir="${1:-dist/release}"
@@ -370,10 +370,6 @@ case "$mac_arch" in
   mac-arm64)
     dmg_pattern="*mac-apple-silicon*.dmg"
     dmg_arch_label="Apple Silicon"
-    ;;
-  mac-amd64)
-    dmg_pattern="*mac-intel*.dmg"
-    dmg_arch_label="Intel"
     ;;
   *)
     echo "Unsupported macOS release architecture: $mac_arch" >&2

@@ -56,7 +56,7 @@ fixture's 386.0, 401.0 and 420.0 values are test data, not hardware performance 
 Run the production Swing card checks on an operational desktop with:
 
 ```sh
-mvn -B -Dfmt.skip=true -Djava.awt.headless=false -Dlizzie.desktop.required=true \
+./mvnw -B -Dfmt.skip=true -Djava.awt.headless=false -Dlizzie.desktop.required=true \
   -Dtest=BenchmarkMeasurementDesktopTest test
 ```
 

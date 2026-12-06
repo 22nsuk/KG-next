@@ -35,7 +35,7 @@
 在仓库根目录运行（WSL 先 `unset DISPLAY`；PowerShell 不执行这一行）：
 
 ```bash
-mvn -B -Dfmt.skip=true -Djava.awt.headless=true -Dtest=KataGoAccelerationLayoutTest,KataGoAutoSetupDialogLayoutTest,TensorRtAccelerationViewTest,TensorRtComponentRepairTest,WholeGameAnalysisDialogLayoutTest test
+./mvnw -B -Dfmt.skip=true -Djava.awt.headless=true -Dtest=KataGoAccelerationLayoutTest,KataGoAutoSetupDialogLayoutTest,TensorRtAccelerationViewTest,TensorRtComponentRepairTest,WholeGameAnalysisDialogLayoutTest test
 ```
 
 若需要隔离应用工作目录，增加 `-Dlizzie.work.dir=<独立目录>`。同一 checkout 不并行运行写入 `target` 的 Maven 调用。完整平台入口和分组使用方式见 [开发指南](DEVELOPMENT.md)，不要用上述聚焦命令替换完整 Java gate。
@@ -100,20 +100,20 @@ GPU 记录每行包含：场景 ID、SHA/构建身份、硬件/驱动/KataGo/bac
 | --- | --- | --- |
 | Windows | [build-windows-release.yml](../.github/workflows/build-windows-release.yml) | [package_windows_exe.sh](../scripts/package_windows_exe.sh)、[validate_release_assets.sh](../scripts/validate_release_assets.sh)；最终产品用 [windows_product_acceptance.ps1](../scripts/windows_product_acceptance.ps1)，低层 smoke 与生成 MSI 回归分别保留 [windows_smoke_test.ps1](../scripts/windows_smoke_test.ps1)、[windows_upgrade_smoke.ps1](../scripts/windows_upgrade_smoke.ps1) |
 | Linux | [build-linux-release.yml](../.github/workflows/build-linux-release.yml) | [package_release.sh](../scripts/package_release.sh)、资产内容审计与目标桌面启动 |
-| macOS | [arm64](../.github/workflows/build-macos-arm64-release.yml) / [amd64](../.github/workflows/build-macos-amd64-release.yml) | [package_macos_dmg.sh](../scripts/package_macos_dmg.sh)、[sign_macos_release_with_retry.sh](../scripts/sign_macos_release_with_retry.sh)、资产审计和原生安装/启动 |
+| macOS | [arm64](../.github/workflows/build-macos-arm64-release.yml) | [package_macos_dmg.sh](../scripts/package_macos_dmg.sh)、[sign_macos_release_with_retry.sh](../scripts/sign_macos_release_with_retry.sh)、资产审计和原生安装/启动 |
 
 先检查目标平台工具和 workflow 声明的下载/签名/发布条件。平台 smoke 使用可丢弃的配置；执行前检查其配置清理选项。签名是否执行、为何跳过、验证结果按 [macOS 签名说明](MACOS_SIGNING.md)单独记录，不用打包成功推断签名成功。
 
 ### 成品交接与验收
 
-平台产品验收直接消费由发布构建（如 [build-windows-release.yml](../.github/workflows/build-windows-release.yml)、[build-linux-release.yml](../.github/workflows/build-linux-release.yml)、macOS [arm64](../.github/workflows/build-macos-arm64-release.yml) / [amd64](../.github/workflows/build-macos-amd64-release.yml)）或授权打包负责人生成的最终成品与对应构建的 `release-asset-provenance.json`。
+平台产品验收直接消费由发布构建（如 [build-windows-release.yml](../.github/workflows/build-windows-release.yml)、[build-linux-release.yml](../.github/workflows/build-linux-release.yml)、macOS [arm64](../.github/workflows/build-macos-arm64-release.yml)）或授权打包负责人生成的最终成品与对应构建的 `release-asset-provenance.json`。
 
 构建端在完成前台打包后，运行 `release_asset_provenance.py` 生成绑定运行身份与资产 SHA-256 的清单：
 
 ```bash
 python3 scripts/release_asset_provenance.py \
   --release-dir <dist/release> \
-  --platform <windows|linux|mac-amd64|mac-arm64> \
+  --platform <windows|linux|mac-arm64> \
   --date-tag <YYYY-MM-DD> \
   --release-tag <next-YYYY-MM-DD.N> \
   --target-sha <40-lowercase-hex> \
@@ -132,7 +132,7 @@ python3 scripts/release_asset_provenance.py \
 ```bash
 python3 scripts/release_asset_provenance.py verify-candidate \
   --manifest <release-asset-provenance.json> \
-  --platform <windows|linux|mac-amd64|mac-arm64> \
+  --platform <windows|linux|mac-arm64> \
   --date-tag <YYYY-MM-DD> --release-tag <next-YYYY-MM-DD.N> \
   --target-sha <40-lowercase-hex> --run-id <positive-int> --run-attempt <positive-int> \
   --asset-name <exact-public-filename> --asset-file <local-final-asset> \
@@ -189,7 +189,7 @@ CPU 深验收还需把 `LIZZIE_LINUX_ACCEPTANCE_ENGINE_ORACLE` 设置为本次�
 
 `LIZZIE_LINUX_ACCEPTANCE_FIXTURE_MODE=1` 仅供 `test_linux_product_acceptance.py` 的受控脚本 fixture 使用；其记录带 `observed.host.fixtureMode=true`，不能替代最终 ZIP、真实窗口或真实引擎/GPU 验收。脚本不上传、不发布，也不访问签名或发布凭据。
 
-macOS 最终 DMG 只消费对应物理架构主机本地生成的 `candidate.json`。Apple Silicon 主机运行 `mac-arm64`，Intel 主机运行 `mac-amd64`；runner 同时记录进程架构、`sysctl hw.optional.arm64` 对应的物理架构和 `sysctl.proc_translated`，Rosetta 或其他模拟执行只作诊断，不能替代另一条 native 记录。每个候选使用新的证据目录，并把本次运行专用、尚不存在的 engine-sgf envelope 路径设为 `LIZZIE_MACOS_ACCEPTANCE_ENGINE_ORACLE`：
+macOS 最终 DMG 只消费对应物理架构主机本地生成的 `candidate.json`。Apple Silicon 主机运行 `mac-arm64`；Intel Mac DMG 已退出发布，没有 `mac-amd64` 候选；runner 同时记录进程架构、`sysctl hw.optional.arm64` 对应的物理架构和 `sysctl.proc_translated`，Rosetta 或其他模拟执行只作诊断，不能替代另一条 native 记录。每个候选使用新的证据目录，并把本次运行专用、尚不存在的 engine-sgf envelope 路径设为 `LIZZIE_MACOS_ACCEPTANCE_ENGINE_ORACLE`：
 
 ```bash
 LIZZIE_MACOS_ACCEPTANCE_ENGINE_ORACLE=<new-evidence-dir>/engine-oracle.json \
