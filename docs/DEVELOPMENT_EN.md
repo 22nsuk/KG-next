@@ -12,29 +12,28 @@ If you only want to use the app, start with the [Installation Guide](INSTALL_EN.
 
 ## Building Locally
 
-### Option 1: Use your system Java and Maven
-
-If you already have a working Java + Maven environment, you can build directly:
+Build with the repository's Maven Wrapper. It runs the Maven version pinned in
+`.mvn/wrapper/maven-wrapper.properties`, the same one CI and the release builds use. On first use it
+downloads that version, checks its SHA-256 and keeps it under `~/.m2/wrapper/dists`. You only need a JDK:
 
 ```bash
-mvn -B -DskipTests package
+./mvnw -B -DskipTests package
 ```
+
+In Windows PowerShell or cmd, run `.\mvnw.cmd`. On Linux and macOS the wrapper needs `unzip`; without it,
+`mvnw` downloads the `.tar.gz`, which does not match the zip's checksum, and stops. Set your IDE to use
+the Maven Wrapper rather than its bundled Maven. The repository scripts never pick up a `mvn` from `PATH`:
+`scripts/run_local_ci.py` and `scripts/run_acceptance.py` run the wrapper unless `LIZZIE_MAVEN` names
+another Maven. To move to a newer Maven, see
+[Maven Wrapper 升级](DEPENDENCY_UPGRADE.md#maven-wrapper-升级).
 
 The source/API baseline and standalone shaded-JAR runtime target are Java 17. Maintained release workflows build on JDK 21, and final platform packages include a Java 21 runtime. Use JDK 21 for normal builds. Final-product acceptance consumes the supplied release artifacts and their build provenance as described in [Specialized Acceptance](SPECIALIZED_ACCEPTANCE.md#成品交接与验收).
 
-### Option 2: Use the bundled tool cache in the repo
-
-Maintainers often use the toolchain already stored in this repository:
-
-- JDK: `.tools/jdk-21/jdk-21.0.10.jdk/Contents/Home`
-- Maven: `.tools/apache-maven-3.9.10/bin/mvn`
-
-Example:
+Maintainers on macOS often use the JDK stored in this repository's tool cache:
 
 ```bash
 export JAVA_HOME="$PWD/.tools/jdk-21/jdk-21.0.10.jdk/Contents/Home"
-export PATH="$PWD/.tools/apache-maven-3.9.10/bin:$JAVA_HOME/bin:$PATH"
-mvn -B -DskipTests package
+./mvnw -B -DskipTests package
 ```
 
 Common build outputs include:
@@ -54,7 +53,7 @@ git diff --check
 If you changed Java code, run another build:
 
 ```bash
-mvn -B -DskipTests package
+./mvnw -B -DskipTests package
 ```
 
 If you changed packaging, engine paths, first-launch behavior, or the Fox fetch flow, do the relevant manual verification too.

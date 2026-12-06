@@ -164,7 +164,7 @@ Generate the baseline's renamed class directly from the fixed Git revision.
 Both implementations then use the same classpath and node objects.
 
 ```sh
-mvn -B -ntp -DskipTests test-compile dependency:build-classpath \
+./mvnw -B -ntp -DskipTests test-compile dependency:build-classpath \
   -Dmdep.outputFile=target/graph-probe-classpath.txt -Dmdep.includeScope=test
 
 graph_probe_cp="target/test-classes:target/classes:$(cat target/graph-probe-classpath.txt)"

@@ -27,7 +27,7 @@ The goal of `LizzieYzy Next` is not a one-off patch. It is a maintained continua
 
 接下来一段时间会持续推进的方向：
 
-- 更多真实机器安装反馈，尤其是 Windows 和 Intel Mac
+- 更多真实机器安装反馈，尤其是 Windows
 - 更清楚的发布页和 release notes
 - 更稳定的野狐抓谱提示、错误反馈和结果展示
 - 更完整的官方权重选择、下载、停止、恢复体验
@@ -39,7 +39,7 @@ The goal of `LizzieYzy Next` is not a one-off patch. It is a maintained continua
 如果你想帮忙，这几类反馈最有价值：
 
 - Windows 64 位安装器和便携包的真实安装反馈
-- Intel Mac 和 Linux 桌面环境的实际运行反馈
+- Linux 桌面环境的实际运行反馈
 - 野狐昵称抓谱的可用性反馈
 - 官方权重下载体验反馈
 - README、安装文档、发布页文案优化

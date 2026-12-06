@@ -36,7 +36,6 @@ Windows 完整包同时内置 **ReadBoard 3.2.0** 和独立的 .NET 运行环境
 | Windows 64 位 | `<date>-windows64.without.engine.portable.zip` | 是 | 否 | 想自己配引擎，也不想安装 |
 | Windows 64 位 | `<date>-windows64.without.engine.installer.exe` | 是 | 否 | 想保留安装流程，但自己配引擎 |
 | macOS Apple Silicon | `<date>-mac-apple-silicon.with-katago.dmg` | App 自带运行时 | 是 | M 系列 Mac |
-| macOS Intel | `<date>-mac-intel.with-katago.dmg` | App 自带运行时 | 是 | Intel Mac |
 | Linux 64 位 | `<date>-linux64.with-katago.zip` | 是 | 是 | Linux 桌面用户 |
 | Linux 64 位 | `<date>-linux64.opencl.zip` | 是 | 是 | Linux + AMD/Intel GPU 用户 |
 | Linux 64 位 | `<date>-linux64.nvidia.zip` | 是 | 是 | Linux + NVIDIA GPU 用户 |
@@ -148,14 +147,14 @@ TensorRT 不再作为普通用户优先下载的巨大单文件包。RTX 30 系�
 ### 先确认你的芯片
 
 - `Apple 菜单 -> 关于本机` 中显示 Apple M 系列：下载 `mac-apple-silicon.with-katago.dmg`
-- 显示 Intel：下载 `mac-intel.with-katago.dmg`
+- 显示 Intel：KG-next 不提供 Intel Mac 安装包，详见 [README.md](../README.md)
 
 ### 安装步骤
 
 1. 下载对应的 `.dmg`。
 2. 打开 `.dmg`，确认安装画面右上角显示的芯片类型与你的 Mac 一致。
 3. 按画面箭头，把 `KG-next.app` 拖到右侧的“应用程序”文件夹。
-4. 等待复制完成，然后在 Finder 侧边栏弹出 `KG-next - Apple Silicon` 或 `KG-next - Intel` 安装磁盘。
+4. 等待复制完成，然后在 Finder 侧边栏弹出 `KG-next - Apple Silicon` 安装磁盘。
 5. 打开 Finder 的“应用程序”，从这里启动 `KG-next`。
 
 不要直接双击安装磁盘里的 App。这样只是从临时挂载的 DMG 运行，并没有完成安装，

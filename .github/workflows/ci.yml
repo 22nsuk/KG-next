@@ -138,9 +138,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: maven
+      - name: Set up Maven for this job
+        uses: ./.github/actions/maven-setup
+        with:
+          name: ci-java-linux
       - name: Run Linux Java verification
         run: python3 scripts/run_local_ci.py --profile portable --group java --require-clean --summary-dir target/local-ci/portable-java
+      - name: Save this job's Maven repository
+        uses: ./.github/actions/maven-cache-save
       - name: Upload local CI summary
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -171,12 +176,17 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          cache: maven
+      - name: Set up Maven for this job
+        uses: ./.github/actions/maven-setup
+        with:
+          name: ci-java17-web
       - name: Verify web message and commentary HTTP boundaries on Java 17
         run: >-
-          mvn -B -Djava.awt.headless=true -Djacoco.skip=true
+          ./mvnw -B -Djava.awt.headless=true -Djacoco.skip=true
           -Dtest=WebBoardHttpServerLifecycleTest,WebTrialMessageLifecycleTest,TeacherLlmClientTest,TeacherLlmStreamLimitsTest,TeacherResponseBudgetTest,GroundedCommentaryClientTest,TeacherRequestControllerTest
           test
+      - name: Save this job's Maven repository
+        uses: ./.github/actions/maven-cache-save
       - name: Upload Java 17 test reports
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -207,11 +217,23 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: maven
+      - name: Set up Maven for this job
+        uses: ./.github/actions/maven-setup
+        with:
+          name: ci-java-windows
+      # build-windows-release.yml calls ./mvnw.cmd from Git Bash, and nothing else in CI does.
+      # A release builds the commit its tag points to, so a failure there needs a new release
+      # number. validate passes the release's arguments and runs the enforcer, using only plugins
+      # the verification below needs too. test_maven_build_policy keeps this step.
+      - name: Run the Maven Wrapper from Git Bash as the Windows release does
+        shell: bash
+        run: ./mvnw.cmd -B -DskipTests validate
       - name: Run Windows Java verification
         shell: pwsh
         timeout-minutes: 25
         run: ./scripts/run_windows_ci_diagnostics.ps1
+      - name: Save this job's Maven repository
+        uses: ./.github/actions/maven-cache-save
       - name: Upload Windows Java diagnostics
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -253,14 +275,17 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: maven
+      - name: Set up Maven for this job
+        uses: ./.github/actions/maven-setup
+        with:
+          name: ci-desktop-smoke
       - name: Install display and font dependencies
         run: |
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,RUNNER_OS,RUNNER_ARCH python3 scripts/prefer_ubuntu_apt_mirror.py --install xvfb xauth openbox x11-utils fonts-dejavu-core fonts-noto-cjk fonts-thai-tlwg
       - name: Compile desktop smoke tests
         # Keep cold compilation outside the full pass and focused race repeats' budget.
         timeout-minutes: 5
-        run: mvn -B -Dfmt.skip=true test-compile
+        run: ./mvnw -B -Dfmt.skip=true test-compile
       - name: Run Linux desktop smoke verification
         # Run every desktop feature once, then repeat worker/EDT and window-lifecycle races.
         timeout-minutes: 20
@@ -299,6 +324,8 @@ jobs:
               mv target/desktop-smoke/races "target/desktop-smoke/races-$attempt"
             done
           '
+      - name: Save this job's Maven repository
+        uses: ./.github/actions/maven-cache-save
       - name: Upload desktop smoke artifacts
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -337,13 +364,18 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: maven
+      - name: Set up Maven for this job
+        uses: ./.github/actions/maven-setup
+        with:
+          name: ci-native-clipboard-macos
       - name: Verify native pasteboard ownership and cross-process copying
         run: >-
           python3 scripts/run_local_ci.py --profile portable --group native-clipboard
           --require-clean --summary-dir target/local-ci/native-clipboard
       - name: Verify engine startup logging on macOS
-        run: mvn -B -ntp -Dtest=EngineBootstrapFactsTest,EngineGtpLoggingTest#bundledBootstrapUsesFinalDirectoryForRelativePath test
+        run: ./mvnw -B -ntp -Dtest=EngineBootstrapFactsTest,EngineGtpLoggingTest#bundledBootstrapUsesFinalDirectoryForRelativePath test
+      - name: Save this job's Maven repository
+        uses: ./.github/actions/maven-cache-save
       - name: Upload clipboard evidence
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -385,7 +417,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: maven
+      - name: Set up Maven for this job
+        uses: ./.github/actions/maven-setup
+        with:
+          name: ci-engine-process-${{ matrix.name }}
       - name: Install Linux display dependencies
         if: ${{ runner.os == 'Linux' }}
         run: |
@@ -403,6 +438,8 @@ jobs:
         shell: pwsh
         timeout-minutes: 10
         run: python scripts/run_local_ci.py --profile ${{ matrix.profile }} --group engine-process --require-clean --summary-dir target/local-ci/${{ matrix.summary }}
+      - name: Save this job's Maven repository
+        uses: ./.github/actions/maven-cache-save
       - name: Upload engine process artifacts
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

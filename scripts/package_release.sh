@@ -25,7 +25,7 @@ PYTHON_BIN=""
 
 if [[ ! -f "$JAR_PATH" ]]; then
   echo "Jar not found: $JAR_PATH"
-  echo "Build first: mvn -DskipTests package"
+  echo "Build first: ./mvnw -DskipTests package"
   exit 1
 fi
 

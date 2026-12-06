@@ -142,7 +142,6 @@ class ReleaseWorkflowIdentityWiringTest(unittest.TestCase):
     build_workflows = (
         "build-windows-release.yml",
         "build-linux-release.yml",
-        "build-macos-amd64-release.yml",
         "build-macos-arm64-release.yml",
     )
 
@@ -237,13 +236,11 @@ class ReleaseWorkflowIdentityWiringTest(unittest.TestCase):
         platforms = {
             "build-windows-release.yml": "windows",
             "build-linux-release.yml": "linux",
-            "build-macos-amd64-release.yml": "mac-amd64",
             "build-macos-arm64-release.yml": "mac-arm64",
         }
         validation_steps = {
             "build-windows-release.yml": "Validate public Windows assets",
             "build-linux-release.yml": "Validate public Linux assets",
-            "build-macos-amd64-release.yml": "Validate public macOS amd64 assets",
             "build-macos-arm64-release.yml": "Validate public macOS arm64 assets",
         }
         for name, platform in platforms.items():

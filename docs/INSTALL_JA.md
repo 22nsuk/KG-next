@@ -31,7 +31,6 @@
 | Windows x64、自分でエンジン設定 | `<date>-windows64.without.engine.portable.zip` |
 | Windows x64、自分でエンジン設定、インストーラあり | `<date>-windows64.without.engine.installer.exe` |
 | macOS Apple Silicon | `<date>-mac-apple-silicon.with-katago.dmg` |
-| macOS Intel | `<date>-mac-intel.with-katago.dmg` |
 | Linux x64 | `<date>-linux64.with-katago.zip` |
 
 ## Windows
@@ -62,8 +61,8 @@ NVIDIA GPU かどうかわからない場合は、通常の `windows64.opencl.po
 
 ## macOS
 
-1. Apple Silicon か Intel かを確認します。
-2. 対応する `.dmg` を開きます。
+1. Apple Silicon の Mac であることを確認します。Intel Mac 向けのパッケージは提供していません。
+2. `.dmg` を開きます。
 3. `KG-next.app` を `Applications` にドラッグします。
 4. 初回にブロックされた場合は、`システム設定 -> プライバシーとセキュリティ` から `このまま開く` を選びます。
 

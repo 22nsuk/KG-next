@@ -718,6 +718,52 @@ class RunLocalCiTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Set LIZZIE_BASH or add Git Bash"):
                 run_local_ci.resolve_bash()
 
+    def test_resolve_maven_prefers_the_explicit_override(self):
+        with patch.dict(os.environ, {"LIZZIE_MAVEN": "  /opt/maven/bin/mvn  "}):
+            self.assertEqual("/opt/maven/bin/mvn", run_local_ci.resolve_maven())
+
+    def test_resolve_maven_runs_the_wrapper_and_never_maven_on_path(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name in ("mvnw", "mvnw.cmd"):
+                (root / name).write_text("", encoding="utf-8")
+            for os_name, script in (("posix", "mvnw"), ("nt", "mvnw.cmd")):
+                with (
+                    self.subTest(os_name=os_name),
+                    patch.dict(os.environ, {"LIZZIE_MAVEN": ""}),
+                    patch.object(run_local_ci, "REPO_ROOT", root),
+                    patch.object(run_local_ci.os, "name", os_name),
+                    patch.object(run_local_ci.shutil, "which", return_value="/usr/bin/mvn") as which,
+                ):
+                    self.assertEqual(str(root / script), run_local_ci.resolve_maven())
+                    which.assert_not_called()
+
+    def test_resolve_maven_names_the_missing_wrapper_and_the_override(self):
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            patch.dict(os.environ, {"LIZZIE_MAVEN": ""}),
+            patch.object(run_local_ci, "REPO_ROOT", Path(temporary)),
+        ):
+            with self.assertRaisesRegex(RuntimeError, r"Maven Wrapper .*mvnw.* LIZZIE_MAVEN"):
+                run_local_ci.resolve_maven()
+
+    def test_dry_run_plans_the_maven_that_a_real_run_uses(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            args = run_local_ci.parse_args([
+                "--profile", "portable", "--group", "java", "--dry-run", "--summary-dir", temporary,
+            ])
+            with (
+                patch.dict(os.environ, {"LIZZIE_MAVEN": "/opt/maven/bin/mvn"}),
+                patch.object(run_local_ci, "java_major_version") as java_version,
+            ):
+                self.assertEqual(0, run_local_ci.run(args))
+                java_version.assert_not_called()
+            summary = json.loads((Path(temporary) / "local-ci-summary.json").read_text(encoding="utf-8"))
+            maven_steps = [step["command"] for step in summary["steps"]
+                           if step["command"][0] != "git"]
+            self.assertTrue(maven_steps)
+            self.assertTrue(all(command[0] == "/opt/maven/bin/mvn" for command in maven_steps))
+
 
     def test_desktop_fails_closed_without_display_on_linux_and_dry_run_remains_planning(self):
         with tempfile.TemporaryDirectory() as temporary:

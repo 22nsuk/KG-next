@@ -31,7 +31,7 @@
 
 ## Workflow 行为
 
-`build-macos-arm64-release.yml` 和 `build-macos-amd64-release.yml` 在 jpackage 生成 DMG 之后，如果 `APPLE_CERT_P12`、`APPLE_ID`、`APPLE_APP_PASSWORD`、`APPLE_TEAM_ID` 四个必需 secret 都已配置，会调用 `scripts/sign_macos_release.sh`：
+`build-macos-arm64-release.yml` 在 jpackage 生成 DMG 之后，如果 `APPLE_CERT_P12`、`APPLE_ID`、`APPLE_APP_PASSWORD`、`APPLE_TEAM_ID` 四个必需 secret 都已配置，会调用 `scripts/sign_macos_release.sh`：
 
 - 在导入证书前安装清理 trap；证书写入随机 `0700` 临时目录中的 `certificate.p12`（文件权限 `0600`），并通过 `security import -f pkcs12` 显式按 PKCS#12 格式导入；同时创建仅本次运行使用的随机临时 keychain
 - 把 DMG 里的 `.app` 解出，按“内层原生库/辅助程序 → framework → 主程序 → 外层 `.app`”逐层执行 `codesign --options runtime --timestamp`；`--deep` 只用于签名后的递归验证，不用于签名

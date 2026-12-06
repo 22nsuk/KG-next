@@ -79,7 +79,6 @@
 | Windows，自己設定引擎，免安裝 | `*windows64.without.engine.portable.zip` |
 | Windows，自己設定引擎，想安裝 | `*windows64.without.engine.installer.exe` |
 | macOS Apple Silicon | `*mac-apple-silicon.with-katago.dmg` |
-| macOS Intel | `*mac-intel.with-katago.dmg` |
 | Linux | `*linux64.with-katago.zip` |
 
 完整套件的 CPU、OpenCL、CUDA、TensorRT、Metal 後端及 Linux 套件均使用 KataGo `v1.18.2`。Linux NVIDIA 仍使用 CUDA 12.1，以兼顧執行環境相容性。

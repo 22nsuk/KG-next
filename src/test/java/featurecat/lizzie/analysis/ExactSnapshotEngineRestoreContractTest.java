@@ -795,6 +795,7 @@ class ExactSnapshotEngineRestoreContractTest {
   @Test
   void remoteComputeTailResponseTimeoutFailsRestoreInsteadOfReportingSuccess() throws Exception {
     try (TestHarness harness = TestHarness.open(false)) {
+      harness.shortenLoadSgfTimeouts();
       BoardHistoryList history = new BoardHistoryList(snapshotRoot());
       history.add(moveNode(2, 2, Stone.BLACK, true, 4));
       String tailCommand = "play B " + Board.convertCoordinatesToName(2, 2);
@@ -937,6 +938,7 @@ class ExactSnapshotEngineRestoreContractTest {
   @Test
   void remoteComputeKomiTimeoutFailsClosedAndReleasesBoardSyncLease() throws Exception {
     try (TestHarness harness = TestHarness.open(false)) {
+      harness.shortenLoadSgfTimeouts();
       BoardData position = snapshotRoot(true);
       position.komi = 6.5;
       Leelaz engine = new Leelaz("");
@@ -1142,6 +1144,7 @@ class ExactSnapshotEngineRestoreContractTest {
   @Test
   void localTailTimeoutFailsClosedAndReleasesBoardSyncLease() throws Exception {
     try (TestHarness harness = TestHarness.open(false)) {
+      harness.shortenLoadSgfTimeouts();
       BoardHistoryList history = new BoardHistoryList(snapshotRoot());
       history.getGameInfo().setKomiNoMenu(6.5);
       history.add(moveNode(2, 2, Stone.BLACK, true, 4));
@@ -2895,6 +2898,7 @@ class ExactSnapshotEngineRestoreContractTest {
   void exactSnapshotRestoreStillDispatchesMirrorWhenPrimaryReturnsImmediateError()
       throws Exception {
     try (TestHarness harness = TestHarness.open(true)) {
+      harness.shortenLoadSgfTimeouts();
       Leelaz primary = new Leelaz("");
       Leelaz secondary = new Leelaz("");
       Lizzie.leelaz = primary;
@@ -2930,6 +2934,7 @@ class ExactSnapshotEngineRestoreContractTest {
   @Test
   void exactSnapshotRestoreFailsAndCleansWhenAllDispatchedEnginesStaySilent() throws Exception {
     try (TestHarness harness = TestHarness.open(true)) {
+      harness.shortenLoadSgfTimeouts();
       Leelaz primary = new Leelaz("");
       Leelaz secondary = new Leelaz("");
       Lizzie.leelaz = primary;
@@ -3009,15 +3014,14 @@ class ExactSnapshotEngineRestoreContractTest {
   }
 
   @Test
-  void lateLoadSgfResponseAfterFailureCleanupDoesNotConsumeNextCommandHandler() throws Exception {
+  void lateLoadSgfResponseAfterNoResponseTimeoutDoesNotConsumeNextCommandHandler()
+      throws Exception {
     try (TestHarness harness = TestHarness.open(true)) {
+      harness.shortenLoadSgfTimeouts();
       Leelaz primary = new Leelaz("");
-      Leelaz secondary = new Leelaz("");
       Lizzie.leelaz = primary;
       RecordingOutputStream primaryOutput = new RecordingOutputStream(null);
-      RecordingOutputStream secondaryOutput = new RecordingOutputStream("loadsgf ");
       setOutputStream(primary, primaryOutput);
-      setOutputStream(secondary, secondaryOutput);
 
       assertThrows(
           IllegalStateException.class, () -> executePositionRestore(primary, snapshotRoot()));
@@ -3028,15 +3032,69 @@ class ExactSnapshotEngineRestoreContractTest {
       AtomicInteger callbackCount = new AtomicInteger(0);
       sendCommandWithResponse(primary, "name", callbackCount::incrementAndGet);
 
-      invokeResponseHandlerForLine(primary, "? late loadsgf response");
-      assertEquals(
-          0, callbackCount.get(), "late loadsgf response should not consume next command handler.");
-
+      // The numbered reply goes first so that it cannot stand in for the timeout cleanup: a loadsgf
+      // handler the cleanup left pending would be settled by it, and the unnumbered reply after it
+      // would then reach the next command's handler.
       invokeResponseHandlerForLine(primary, lateLoadSgfResponse);
       assertEquals(
           0,
           callbackCount.get(),
           "late numbered loadsgf response should not consume next command handler.");
+
+      invokeResponseHandlerForLine(primary, "? late loadsgf response");
+      assertEquals(
+          0, callbackCount.get(), "late loadsgf response should not consume next command handler.");
+
+      invokeResponseHandlerForLine(
+          primary, buildSuccessResponseLine(primaryOutput.commands().get(1)));
+      assertEquals(1, callbackCount.get(), "next command handler should run on its own response.");
+    }
+  }
+
+  @Test
+  void lateLoadSgfResponseAfterMirrorSendFailureCleanupDoesNotConsumeNextCommandHandler()
+      throws Exception {
+    try (TestHarness harness = TestHarness.open(true)) {
+      harness.shortenLoadSgfTimeouts();
+      Leelaz primary = new Leelaz("");
+      Leelaz secondary = new Leelaz("");
+      Lizzie.leelaz = primary;
+      Lizzie.leelaz2 = secondary;
+      RecordingOutputStream primaryOutput = new RecordingOutputStream(null);
+      RecordingOutputStream secondaryOutput = new RecordingOutputStream("loadsgf ");
+      setOutputStream(primary, primaryOutput);
+      setOutputStream(secondary, secondaryOutput);
+
+      assertThrows(
+          IllegalStateException.class, () -> executePositionRestore(primary, snapshotRoot()));
+      assertEquals(
+          1,
+          secondaryOutput.loadSgfCommandCount(),
+          "the restore should mirror loadsgf to the secondary engine, whose send fails.");
+
+      // The send failure is thrown at once; the primary's pending loadsgf is cleaned up later by
+      // the fallback timer, which deletes the temporary SGF only after retiring that handler.
+      // Nothing is checked before that cleanup, so the shortened limits only shorten the wait.
+      String loadSgfCommand = primaryOutput.commands().get(0);
+      assertEventuallyDeleted(extractLoadSgfPath(loadSgfCommand));
+
+      AtomicInteger callbackCount = new AtomicInteger(0);
+      sendCommandWithResponse(primary, "name", callbackCount::incrementAndGet);
+
+      // The numbered reply goes first so that it cannot stand in for the cleanup: a loadsgf
+      // handler the cleanup left pending would be settled by it, and the unnumbered reply after it
+      // would then reach the next command's handler.
+      invokeResponseHandlerForLine(primary, buildSuccessResponseLine(loadSgfCommand));
+      assertEquals(
+          0,
+          callbackCount.get(),
+          "late numbered loadsgf response should not consume next command handler.");
+
+      invokeResponseHandlerForLine(primary, "? late loadsgf response");
+      assertEquals(
+          0,
+          callbackCount.get(),
+          "late unnumbered loadsgf response should not consume next command handler.");
 
       invokeResponseHandlerForLine(
           primary, buildSuccessResponseLine(primaryOutput.commands().get(1)));
@@ -4094,8 +4152,18 @@ class ExactSnapshotEngineRestoreContractTest {
       return harness;
     }
 
+    /**
+     * For a test that only waits for a silent engine to be given up on: the same failure path after
+     * a shorter wait. A test that acts before the limit passes keeps the production limits, and so
+     * keeps them from growing unnoticed.
+     */
+    private void shortenLoadSgfTimeouts() {
+      Leelaz.setLoadSgfTimeoutsForTest(200L, 1000L);
+    }
+
     @Override
     public void close() {
+      Leelaz.resetLoadSgfTimeoutsForTest();
       Board.boardWidth = previousBoardWidth;
       Board.boardHeight = previousBoardHeight;
       Zobrist.init();
