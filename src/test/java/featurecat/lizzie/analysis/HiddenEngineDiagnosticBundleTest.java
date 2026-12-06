@@ -215,7 +215,11 @@ class HiddenEngineDiagnosticBundleTest {
     EngineManager manager = new EngineManager(new ArrayList<>(List.of(engine)));
     Lizzie.setEngineManager(manager);
     assertTrue(manager.switchEngineIfAvailable(0, true));
-    await(engine::isLoaded, "engine loaded");
+    // isLoaded is true only briefly here: once the board is synchronized the switch resumes
+    // pondering, which needs the board renderer this test does not create, so the switch fails
+    // and stops the engine tens of milliseconds after ready. A first look after that would wait
+    // out the deadline, so the ready record, which stays in the log, also counts.
+    await(() -> engine.isLoaded() || appLog().contains("engine event=ready"), "engine ready");
     await(() -> appLog().contains("engine event=version-unparsed"), "version-unparsed logged");
     String unparsed =
         appLog().lines().filter(line -> line.contains("version-unparsed")).findFirst().orElse("");
