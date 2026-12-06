@@ -58,8 +58,7 @@ WINDOWS_AMD_ROCM = re.compile(
     r"\.portable\.zip$"
 )
 MAC_DMG = re.compile(
-    r"^(?P<date>\d{4}-\d{2}-\d{2})-mac-"
-    r"(?P<chip>apple-silicon|intel)\.with-katago\.dmg$"
+    r"^(?P<date>\d{4}-\d{2}-\d{2})-mac-apple-silicon\.with-katago\.dmg$"
 )
 LINUX_PACKAGE = re.compile(
     r"^(?P<date>\d{4}-\d{2}-\d{2})-linux64\."
@@ -164,12 +163,7 @@ def select_r2_assets(
                     match = MAC_DMG.fullmatch(name)
                     if match:
                         category = "macos-dmg"
-                        kwargs = {
-                            "flavor": "with-katago",
-                            "arch": (
-                                "arm64" if match.group("chip") == "apple-silicon" else "x64"
-                            ),
-                        }
+                        kwargs = {"flavor": "with-katago", "arch": "arm64"}
                         counts["mac"] += 1
                     else:
                         match = TENSORRT_ASSET.fullmatch(name)
@@ -182,7 +176,7 @@ def select_r2_assets(
         asset = Asset.from_github(raw, category, **kwargs)
         selected.append(dataclasses.replace(asset, r2_key=f"releases/{tag}/{name}"))
 
-    expected = {"windows": 4, "core": 1, "amd_rocm": 1, "mac": 2, "tensorrt": 5}
+    expected = {"windows": 4, "core": 1, "amd_rocm": 1, "mac": 1, "tensorrt": 5}
     if counts != expected:
         raise ReleaseError(f"R2 asset whitelist mismatch: expected {expected}, found {counts}")
     if cuda13_count > 1:
@@ -388,11 +382,7 @@ def catalog_label(asset: Asset) -> tuple[str, str, bool]:
         "rocm-gfx120x": ("AMD RX 9000 ROCm 实验版", "AMD RX 9000 ROCm experimental", True),
     }
     if asset.category == "macos-dmg":
-        return (
-            ("macOS Apple Silicon", "macOS Apple Silicon", False)
-            if asset.arch == "arm64"
-            else ("macOS Intel", "macOS Intel", False)
-        )
+        return ("macOS Apple Silicon", "macOS Apple Silicon", False)
     if asset.category == "windows-core-update":
         return ("Windows 主程序小更新", "Windows core update", False)
     return labels[asset.flavor]
@@ -562,7 +552,6 @@ def render_index(catalog: dict[str, Any], *, maintenance: bool = False) -> str:
         if cuda13_entries else ""
     )
     mac_arm = find_entry("macos-dmg", arch="arm64")
-    mac_intel = find_entry("macos-dmg", arch="x64")
     core = find_entry("windows-core-update")
     trt_parts = sorted(
         (
@@ -623,17 +612,12 @@ def render_index(catalog: dict[str, Any], *, maintenance: bool = False) -> str:
             ),
         ]
     )
-    mac_rows = "".join(
-        [
-            download_row(
-                mac_arm,
-                "Apple 芯片",
-                "M1 / M2 / M3 / M4 / M5",
-                "apple",
-                recommended=True,
-            ),
-            download_row(mac_intel, "Intel 芯片", "旧款 Intel Mac", "cpu"),
-        ]
+    mac_rows = download_row(
+        mac_arm,
+        "Apple 芯片",
+        "M1 / M2 / M3 / M4 / M5",
+        "apple",
+        recommended=True,
     )
     maintenance_notice = (
         '<div class="maintenance-notice" role="status">下载页面正在更新，当前下载仍可正常使用。</div>'
@@ -735,7 +719,7 @@ def render_index(catalog: dict[str, Any], *, maintenance: bool = False) -> str:
       <ul class="download-list">{windows_rows}</ul>
     </section>
     <section class="platform-panel mac-panel" aria-labelledby="mac-heading">
-      <div class="platform-heading"><div class="platform-title">{decorative_icon("apple", "platform-icon")}<h2 id="mac-heading">macOS</h2></div><p>选择与你 Mac 芯片匹配的版本</p></div>
+      <div class="platform-heading"><div class="platform-title">{decorative_icon("apple", "platform-icon")}<h2 id="mac-heading">macOS</h2></div><p>仅提供 Apple 芯片版本，不提供 Intel Mac 版本</p></div>
       <ul class="download-list">{mac_rows}</ul>
       <p class="install-tip">下载后拖到“应用程序”即可安装</p>
     </section>

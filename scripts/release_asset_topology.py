@@ -267,9 +267,6 @@ _LINUX_ASSETS = (
     _asset("linux64", "linux64.with-katago.zip", "linux", "x86_64", CandidateClass.LINUX_PRODUCT, True, public=2, notes_table=16, direct=19),
 )
 
-_MAC_AMD64_ASSETS = (
-    _asset("mac_amd64", "mac-intel.with-katago.dmg", "mac-amd64", "x86_64", CandidateClass.DMG_PRODUCT, True, public=0, notes_table=15, direct=18),
-)
 _MAC_ARM64_ASSETS = (
     _asset("mac_arm64", "mac-apple-silicon.with-katago.dmg", "mac-arm64", "arm64", CandidateClass.DMG_PRODUCT, True, public=0, notes_table=14, direct=17),
 )
@@ -292,14 +289,6 @@ _UNITS = (
         "Linux release {release_tag} | {date_tag} | prerelease={prerelease}",
         _DISPATCH_INPUTS,
         _LINUX_ASSETS,
-    ),
-    ReleaseUnit(
-        "mac-amd64",
-        "macOS Intel",
-        "build-macos-amd64-release.yml",
-        "macOS Intel release {release_tag} | {date_tag} | prerelease={prerelease}",
-        _DISPATCH_INPUTS,
-        _MAC_AMD64_ASSETS,
     ),
     ReleaseUnit(
         "mac-arm64",

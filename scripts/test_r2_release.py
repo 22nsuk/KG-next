@@ -33,7 +33,6 @@ def release():
         f"{DATE}-windows64.core-update.zip",
         f"{DATE}-windows64.experimental.rocm.gfx120x.portable.zip",
         f"{DATE}-mac-apple-silicon.with-katago.dmg",
-        f"{DATE}-mac-intel.with-katago.dmg",
         f"{DATE}-windows64.nvidia.tensorrt.portable.7z.001",
         f"{DATE}-windows64.nvidia.tensorrt.portable.7z.002",
         f"{DATE}-windows64.nvidia.tensorrt.portable.README.txt",
@@ -143,8 +142,8 @@ class R2ReleaseTest(unittest.TestCase):
     def test_whitelist_is_exact_and_excludes_installers_linux_and_older_amd(self):
         selected = r2_release.select_r2_assets(release(), r2_release.DEFAULT_PUBLIC_BASE)
 
-        self.assertEqual(13, len(selected))
-        self.assertEqual(13_000, sum(entry.size for entry in selected))
+        self.assertEqual(12, len(selected))
+        self.assertEqual(12_000, sum(entry.size for entry in selected))
         self.assertFalse(any(entry.name.endswith("installer.exe") for entry in selected))
         self.assertFalse(any("linux64" in entry.name for entry in selected))
         self.assertEqual(
@@ -157,6 +156,22 @@ class R2ReleaseTest(unittest.TestCase):
                 for entry in selected
                 for family in ("gfx103x", "gfx110x", "gfx1151")
             )
+        )
+
+    def test_retired_intel_mac_dmg_is_not_mirrored_or_listed(self):
+        source = release()
+        source["assets"].append(asset(f"{DATE}-mac-intel.with-katago.dmg"))
+
+        selected = r2_release.select_r2_assets(source, r2_release.DEFAULT_PUBLIC_BASE)
+        manifest = r2_release.build_manifest(source, selected, r2_release.DEFAULT_PUBLIC_BASE)
+
+        self.assertEqual(
+            [f"{DATE}-mac-apple-silicon.with-katago.dmg"],
+            [entry.name for entry in selected if entry.category == "macos-dmg"],
+        )
+        self.assertEqual(
+            ["arm64"],
+            [package["arch"] for package in manifest["packages"] if package["platform"] == "macos"],
         )
 
     def test_missing_asset_and_size_limit_fail_closed(self):
@@ -184,7 +199,7 @@ class R2ReleaseTest(unittest.TestCase):
         name = f"{DATE}-windows64.nvidia.cuda13.portable.zip"
         source["assets"].append(asset(name))
         selected = r2_release.select_r2_assets(source, r2_release.DEFAULT_PUBLIC_BASE)
-        self.assertEqual(14, len(selected))
+        self.assertEqual(13, len(selected))
         self.assertEqual({"nvidia", "nvidia-cuda13"}, {
             entry.flavor for entry in selected if entry.flavor in {"nvidia", "nvidia-cuda13"}
         })
