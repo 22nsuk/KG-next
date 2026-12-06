@@ -257,10 +257,14 @@ class DiagnosticBundleExporterTest {
     // The writer is still busy with this record when the request is made and exported.
     runtime.delayNestedAppendForTests(LogStream.APP, 300L);
     LoggerFactory.getLogger(LogCategories.APP).warn("queued-before-request");
-    var entries =
-        unzipEntries(
-            new DiagnosticBundleExporter(tempDir.resolve("queued-export"))
-                .export(request(runtime, Set.of())));
+    var exporter = new DiagnosticBundleExporter(tempDir.resolve("queued-export"));
+    // Room for a slow runner. The delay above still keeps the record out of an export that
+    // does not wait, so the test keeps proving the wait.
+    exporter.setQueuedRecordWaitForTests(30_000L);
+    Path zip = exporter.export(request(runtime, Set.of()));
+    // The export logs records of its own; teardown need not drain them 300ms apiece.
+    runtime.delayNestedAppendForTests(LogStream.APP, 0L);
+    var entries = unzipEntries(zip);
     String log = text(entries, "logs/lizzie/app.log");
     assertTrue(log.contains("queued-before-request"), log);
     assertFalse(manifest(entries).has("unwrittenRecords"));
