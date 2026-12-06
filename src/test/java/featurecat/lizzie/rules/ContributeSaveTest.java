@@ -13,15 +13,21 @@ import featurecat.lizzie.logging.DiagnosticBundleExporter;
 import featurecat.lizzie.logging.DiagnosticBundleRequest;
 import featurecat.lizzie.logging.LoggingLimits;
 import featurecat.lizzie.logging.LoggingRuntime;
+import featurecat.lizzie.logging.LoggingStatus;
 import featurecat.lizzie.logging.WorkDirectoryResolution;
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -29,6 +35,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
+import java.util.stream.Stream;
 import javax.swing.SwingUtilities;
 import org.json.JSONObject;
 import org.json.JSONArray;
@@ -168,6 +176,7 @@ class ContributeSaveTest {
     LoggingRuntime runtime = LoggingRuntime.initialize(
         new WorkDirectoryResolution(directory, List.of()),
         new LoggingLimits(64, 32, 32, 32, 7, 1_000_000, 256_000));
+    List<ClockMark> clock = new ArrayList<>(List.of(ClockMark.now("runtime-started")));
     try {
       set(engine, "useJavaSSH", ssh);
       set(engine, "engineCommand", "katago contribute");
@@ -213,37 +222,53 @@ class ContributeSaveTest {
       assertTrue(game.saved);
       String saved = Files.readString(target(game));
       for (String value : remoteText) assertTrue(saved.contains(value), "the SGF itself is unchanged");
+      clock.add(ClockMark.now("request"));
+      // How much the queued writer had put on disk: the export copies only what it can read.
+      long appLogBytesAtRequest = sizeOrMinusOne(directory.resolve("logs/app.log"));
       var request = new DiagnosticBundleRequest(runtime, Set.of(), new JSONObject(), null, "test");
       Path zip = new DiagnosticBundleExporter(directory.resolve("exports")).export(request);
+      clock.add(ClockMark.now("exported"));
       String persisted = Files.readString(directory.resolve("logs/app.log"));
       for (String value : remoteText) {
         if (ssh) assertFalse(persisted.contains(value), "the writer must protect SSH-derived paths");
         else assertTrue(persisted.contains(value), "visible local diagnostics retain the path");
       }
-      boolean recorded = false;
+      Map<String, byte[]> bundle = new LinkedHashMap<>();
       try (var archive = new java.util.zip.ZipFile(zip.toFile())) {
         var entries = archive.entries();
         while (entries.hasMoreElements()) {
           var entry = entries.nextElement();
-          String content = new String(archive.getInputStream(entry).readAllBytes(), StandardCharsets.UTF_8);
-          if (ssh) {
-            for (String value : remoteText) assertFalse(content.contains(value), entry.getName());
-          }
-          if (entry.getName().equals("logs/lizzie/app.log")) {
-            recorded = content.contains("Could not save contribution SGF:");
-            if (ssh) {
-              assertTrue(content.contains("Could not save contribution SGF: error="
-                  + writeFailure.getClass().getSimpleName()), content);
-            } else {
-              String stackHeader = content.lines()
-                  .dropWhile(line -> !line.contains("Could not save contribution SGF:"))
-                  .skip(1).findFirst().orElse("");
-              assertTrue(stackHeader.startsWith(writeFailure.getClass().getName() + ":"), content);
-            }
+          try (var input = archive.getInputStream(entry)) {
+            bundle.put(entry.getName(), input.readAllBytes());
           }
         }
       }
-      assertTrue(recorded, "the failure event must survive export in both disclosure modes");
+      Supplier<String> exportState =
+          () -> exportState(runtime, clock, appLogBytesAtRequest, bundle);
+      boolean recorded = false;
+      for (var entry : bundle.entrySet()) {
+        String content = new String(entry.getValue(), StandardCharsets.UTF_8);
+        if (ssh) {
+          for (String value : remoteText) {
+            assertFalse(content.contains(value), () -> entry.getKey() + "\n" + exportState.get());
+          }
+        }
+        if (entry.getKey().equals("logs/lizzie/app.log")) {
+          recorded = content.contains("Could not save contribution SGF:");
+          if (ssh) {
+            assertTrue(content.contains("Could not save contribution SGF: error="
+                + writeFailure.getClass().getSimpleName()), () -> content + "\n" + exportState.get());
+          } else {
+            String stackHeader = content.lines()
+                .dropWhile(line -> !line.contains("Could not save contribution SGF:"))
+                .skip(1).findFirst().orElse("");
+            assertTrue(stackHeader.startsWith(writeFailure.getClass().getName() + ":"),
+                () -> content + "\n" + exportState.get());
+          }
+        }
+      }
+      assertTrue(recorded, () -> "the failure event must survive export in both disclosure modes\n"
+          + exportState.get());
     } finally {
       runtime.shutdown();
     }
@@ -421,6 +446,86 @@ class ContributeSaveTest {
       save.invoke(engine, game, games.indexOf(game));
     } catch (ReflectiveOperationException failure) {
       throw new AssertionError(failure);
+    }
+  }
+
+  /** A wall-clock reading paired with the monotonic clock, so a step of the wall clock shows. */
+  private record ClockMark(String point, Instant wall, long nanos) {
+    static ClockMark now(String point) {
+      return new ClockMark(point, Instant.now(), System.nanoTime());
+    }
+  }
+
+  /**
+   * Why the bundle's copy of the application log differs from the disk. The exporter writes an
+   * empty entry both when it cannot read the log and when every record is filtered out, so this
+   * reports what tells those apart: the clock at each step (records stamped after the manifest's
+   * captureTime are left out), the manifest's account of the source (bytes scanned, read errors,
+   * records excluded by session or proof), the bundle's entries and the log files as they are now.
+   */
+  private String exportState(
+      LoggingRuntime runtime, List<ClockMark> clock, long appLogBytesAtRequest,
+      Map<String, byte[]> bundle) {
+    StringBuilder state = new StringBuilder("--- export state, zone ")
+        .append(ZoneId.systemDefault()).append('\n');
+    ClockMark first = clock.get(0);
+    for (ClockMark mark : clock) {
+      state.append(mark.point()).append(" wall=").append(mark.wall())
+          .append(" wallSinceStart=").append(Duration.between(first.wall(), mark.wall()).toMillis())
+          .append("ms monotonicSinceStart=")
+          .append(TimeUnit.NANOSECONDS.toMillis(mark.nanos() - first.nanos())).append("ms\n");
+    }
+    state.append("logs/app.log size before the request=").append(appLogBytesAtRequest).append('\n');
+    LoggingStatus status = runtime.status();
+    state.append("logging persistenceEnabled=").append(status.persistenceEnabled());
+    for (LoggingStatus.StreamStatus stream : status.streams()) {
+      state.append(' ').append(stream.stream()).append("(reason=").append(stream.reason())
+          .append(" dropped=").append(stream.droppedCount())
+          .append(" recovered=").append(stream.recovered()).append(')');
+    }
+    state.append('\n');
+    byte[] manifest = bundle.get("manifest.json");
+    if (manifest == null) {
+      state.append("manifest.json missing\n");
+    } else {
+      try {
+        JSONObject json = new JSONObject(new String(manifest, StandardCharsets.UTF_8));
+        JSONObject sources = json.optJSONObject("sources");
+        // The other sources are other files; keep the one this test reads.
+        json.put("sources", new JSONObject().put("lizzie-app",
+            sources == null ? JSONObject.NULL : sources.opt("lizzie-app")));
+        state.append("manifest ").append(json).append('\n');
+      } catch (RuntimeException e) {
+        state.append("manifest unreadable: ").append(e).append('\n');
+      }
+    }
+    state.append("bundle entries:\n");
+    bundle.forEach((name, bytes) ->
+        state.append("  ").append(name).append(' ').append(bytes.length).append('\n'));
+    try (Stream<Path> files = Files.walk(directory.resolve("logs"))) {
+      for (Path file : files.filter(Files::isRegularFile).sorted().toList()) {
+        byte[] bytes = Files.readAllBytes(file);
+        String text = new String(bytes, StandardCharsets.UTF_8);
+        int failure = text.indexOf("Could not save contribution SGF:");
+        state.append("--- ").append(directory.relativize(file))
+            .append(" read=").append(bytes.length)
+            .append(" attributeSize=").append(sizeOrMinusOne(file))
+            .append(" saveFailureAtByte=").append(failure < 0 ? -1
+                : text.substring(0, failure).getBytes(StandardCharsets.UTF_8).length)
+            .append('\n')
+            .append(text, Math.max(0, text.length() - 8_000), text.length()).append('\n');
+      }
+    } catch (IOException | RuntimeException e) {
+      state.append("logs unavailable: ").append(e).append('\n');
+    }
+    return state.toString();
+  }
+
+  private static long sizeOrMinusOne(Path file) {
+    try {
+      return Files.size(file);
+    } catch (IOException e) {
+      return -1;
     }
   }
 
