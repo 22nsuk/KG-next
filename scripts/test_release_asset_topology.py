@@ -50,7 +50,6 @@ LINUX_PUBLIC = (
     f"{DATE_TAG}-linux64.with-katago.zip",
 )
 MAC_ARM64_PUBLIC = (f"{DATE_TAG}-mac-apple-silicon.with-katago.dmg",)
-MAC_AMD64_PUBLIC = (f"{DATE_TAG}-mac-intel.with-katago.dmg",)
 DIRECT_DOWNLOAD = (
     f"{DATE_TAG}-windows64.opencl.portable.zip",
     f"{DATE_TAG}-windows64.core-update.zip",
@@ -70,7 +69,6 @@ DIRECT_DOWNLOAD = (
     f"{DATE_TAG}-windows64.without.engine.portable.zip",
     f"{DATE_TAG}-windows64.without.engine.installer.exe",
     f"{DATE_TAG}-mac-apple-silicon.with-katago.dmg",
-    f"{DATE_TAG}-mac-intel.with-katago.dmg",
     f"{DATE_TAG}-linux64.with-katago.zip",
     f"{DATE_TAG}-linux64.opencl.zip",
     f"{DATE_TAG}-linux64.nvidia.zip",
@@ -92,7 +90,6 @@ NOTES_TABLE_KEYS = (
     "windows_no_engine_portable",
     "windows_no_engine_installer",
     "mac_arm64",
-    "mac_amd64",
     "linux64",
     "linux64_opencl",
     "linux64_nvidia",
@@ -112,12 +109,6 @@ WORKFLOW_UNITS = (
         "Linux release {release_tag} | {date_tag} | prerelease={prerelease}",
     ),
     (
-        "mac-amd64",
-        "macOS Intel",
-        "build-macos-amd64-release.yml",
-        "macOS Intel release {release_tag} | {date_tag} | prerelease={prerelease}",
-    ),
-    (
         "mac-arm64",
         "macOS Apple Silicon",
         "build-macos-arm64-release.yml",
@@ -127,14 +118,14 @@ WORKFLOW_UNITS = (
 
 
 class ReleaseAssetTopologyContractTest(unittest.TestCase):
-    def test_universe_has_exactly_the_current_26_public_assets(self) -> None:
+    def test_universe_has_exactly_the_current_25_public_assets(self) -> None:
         keys = tuple(asset.key for asset in topology.assets())
         names = tuple(asset.filename.render(DATE_TAG) for asset in topology.assets())
 
-        self.assertEqual(26, len(keys))
-        self.assertEqual(26, len(set(keys)))
+        self.assertEqual(25, len(keys))
+        self.assertEqual(25, len(set(keys)))
         self.assertEqual(
-            WINDOWS_PUBLIC + LINUX_PUBLIC + MAC_AMD64_PUBLIC + MAC_ARM64_PUBLIC,
+            WINDOWS_PUBLIC + LINUX_PUBLIC + MAC_ARM64_PUBLIC,
             names,
         )
         self.assertEqual(
@@ -156,7 +147,18 @@ class ReleaseAssetTopologyContractTest(unittest.TestCase):
         self.assertEqual(WINDOWS_PUBLIC, topology.public_inventory("windows", DATE_TAG))
         self.assertEqual(LINUX_PUBLIC, topology.public_inventory("linux", DATE_TAG))
         self.assertEqual(MAC_ARM64_PUBLIC, topology.public_inventory("mac-arm64", DATE_TAG))
-        self.assertEqual(MAC_AMD64_PUBLIC, topology.public_inventory("mac-amd64", DATE_TAG))
+
+    def test_intel_mac_is_not_a_release_unit(self) -> None:
+        self.assertEqual(("windows", "linux", "mac-arm64"), topology.platforms())
+        with self.assertRaisesRegex(topology.TopologyError, "Unsupported platform"):
+            topology.release_unit("mac-amd64")
+        with self.assertRaisesRegex(topology.TopologyError, "Unknown release asset"):
+            topology.asset("mac_amd64")
+        names = {asset.filename.render(DATE_TAG) for asset in topology.assets()}
+        self.assertNotIn(f"{DATE_TAG}-mac-intel.with-katago.dmg", names)
+        self.assertFalse(
+            (SCRIPT.parents[1] / ".github" / "workflows" / "build-macos-amd64-release.yml").exists()
+        )
 
     def test_cuda13_portable_is_a_separate_runnable_release_candidate(self) -> None:
         name = f"{DATE_TAG}-windows64.nvidia.cuda13.portable.zip"
@@ -208,14 +210,6 @@ class ReleaseAssetTopologyContractTest(unittest.TestCase):
                 "linux64",
                 "x86_64",
                 topology.CandidateClass.LINUX_PRODUCT,
-                True,
-            ),
-            (
-                "mac-amd64",
-                MAC_AMD64_PUBLIC[0],
-                "mac_amd64",
-                "x86_64",
-                topology.CandidateClass.DMG_PRODUCT,
                 True,
             ),
             (

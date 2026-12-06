@@ -70,10 +70,10 @@ class MacosProductAcceptanceFixtureTest(unittest.TestCase):
     ) -> Path:
         artifact_name = provenance.expected_asset_names(platform_name, DATE_TAG)[0]
         artifact_path = self.root / artifact_name
-        architecture = "arm64" if platform_name == "mac-arm64" else "x86_64"
-        engine_directory = "macos-arm64" if architecture == "arm64" else "macos-amd64"
+        architecture = "arm64"
+        engine_directory = "macos-arm64"
         packaged_architecture = binary_architecture or architecture
-        jcef_platform = "macosx-arm64" if architecture == "arm64" else "macosx-amd64"
+        jcef_platform = "macosx-arm64"
         if populated:
             app = "KG-next.app"
             launcher = f"{app}/Contents/MacOS/KG-next"
@@ -434,11 +434,11 @@ while :; do sleep 1; done
         self.assertTrue((evidence / "cleanup-summary.json").is_file())
 
     def test_unsigned_candidate_requires_and_records_open_anyway(self) -> None:
-        candidate = self.candidate("mac-amd64", populated=True, signing="unsigned")
+        candidate = self.candidate("mac-arm64", populated=True, signing="unsigned")
 
         result, _, record = self.run_acceptance(
             candidate,
-            host_architecture="x86_64",
+            host_architecture="arm64",
             produce_oracle=True,
             open_anyway=True,
         )
@@ -564,8 +564,8 @@ while :; do sleep 1; done
         self.assertIn("production catalog/manager ownership", record["failure"]["summary"])
         self.assertTrue(record["cleanup"]["complete"])
 
-    def test_rosetta_process_cannot_accept_intel_candidate(self) -> None:
-        candidate = self.candidate("mac-amd64")
+    def test_rosetta_process_cannot_accept_apple_silicon_candidate(self) -> None:
+        candidate = self.candidate("mac-arm64")
 
         result, _, record = self.run_acceptance(
             candidate,
@@ -578,6 +578,7 @@ while :; do sleep 1; done
         provenance.validate_acceptance_record(record)
         self.assertEqual("BLOCKED", record["status"])
         self.assertTrue(record["observed"]["host"]["translated"])
+        self.assertIn("process=x86_64", record["reason"])
         self.assertIn("physical=arm64", record["reason"])
 
     def test_packaged_binary_wrong_architecture_fails(self) -> None:
@@ -859,7 +860,7 @@ while :; do sleep 1; done
         self.assertFalse(record["assertions"]["cleaned"])
 
     def test_non_darwin_host_writes_schema_valid_blocked_record(self) -> None:
-        candidate = self.candidate("mac-amd64")
+        candidate = self.candidate("mac-arm64")
         evidence = self.root / "native unavailable evidence"
         environment = os.environ.copy()
         for name in list(environment):
