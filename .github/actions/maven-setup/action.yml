@@ -8,6 +8,13 @@ inputs:
   name:
     description: Cache name unique to the calling job and matrix leg, such as ci-java-linux.
     required: true
+  seed:
+    description: >-
+      Cache name of a job on the same OS and architecture to start from when this job has no
+      repository cache of its own, such as ci-java-linux for a release job whose runs never
+      share a ref. Leave it empty to start such a job from Maven Central.
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
@@ -25,6 +32,8 @@ runs:
         # same time fail the reservation with a warning. Each job saves its own key instead.
         WRAPPER_PREFIX: maven-wrapper-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}-
         NAME: ${{ inputs.name }}
+        SEED: ${{ inputs.seed }}
+        SEED_PREFIX: maven-${{ runner.os }}-${{ runner.arch }}-${{ inputs.seed }}-
       run: |
         if ! command -v node > /dev/null; then
           echo "::error::node is needed to name the Maven directories the way setup-java does"
@@ -40,6 +49,9 @@ runs:
           echo "repository-key=$REPOSITORY_KEY"
           echo "wrapper-prefix=$WRAPPER_PREFIX"
           echo "wrapper-key=$WRAPPER_PREFIX$NAME"
+          if [ -n "$SEED" ]; then
+            echo "seed-prefix=$SEED_PREFIX"
+          fi
         } >> "$GITHUB_OUTPUT"
     - name: Restore the job's Maven repository
       id: restore
@@ -47,11 +59,12 @@ runs:
       with:
         path: ${{ steps.locate.outputs.repository }}
         key: ${{ steps.locate.outputs.repository-key }}
-        # After a pom.xml or Maven change, start from this job's previous repository. The
-        # setup-java prefix seeds a job's first run while those older shared caches still exist.
+        # After a pom.xml or Maven change, start from this job's previous repository, or from
+        # the seed job's when this job has none. actions/cache drops the empty line of a job
+        # without a seed.
         restore-keys: |
           maven-${{ runner.os }}-${{ runner.arch }}-${{ inputs.name }}-
-          setup-java-${{ runner.os }}-
+          ${{ steps.locate.outputs.seed-prefix }}
     - name: List the restored artifacts
       shell: bash
       env:
