@@ -10742,6 +10742,13 @@ public class Leelaz {
         }
       }
     } finally {
+      if (executors.ownsTransportClose) {
+        // This claim closes an engine that ended by itself, so a later quit no longer owns the
+        // close and reports nothing. Release only the exact child here: processStopped would also
+        // settle owner-keyed state, and a restart publishes its new identity in processStarted
+        // before initializeStreams waits for this cleanup, so it could close the replacement's.
+        AnalysisResourceCoordinator.releaseLocalComputeProcess(binding.process);
+      }
       shutdownReaderExecutors(executors);
     }
   }
