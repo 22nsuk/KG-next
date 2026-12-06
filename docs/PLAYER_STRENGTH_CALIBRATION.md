@@ -330,8 +330,8 @@ xgboost_selected_strength_feature_importance.csv
 Java 侧验证：
 
 ```bash
-mvn -Dtest=GaussianProcessStrengthModelTest,HighEndStrengthCalibratorTest,XGBoostStrengthModelTest,PlayerStrengthEstimatorTest test
-mvn -DskipTests package
+./mvnw -Dtest=GaussianProcessStrengthModelTest,HighEndStrengthCalibratorTest,XGBoostStrengthModelTest,PlayerStrengthEstimatorTest test
+./mvnw -DskipTests package
 ```
 
 结果：

@@ -46,7 +46,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: maven
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -69,7 +68,7 @@ jobs:
       - name: Install build tools
         run: |
           brew update
-          brew install maven cmake ninja protobuf abseil libzip
+          brew install cmake ninja protobuf abseil libzip
 
       - name: Generate app icons
         run: |
@@ -80,8 +79,17 @@ jobs:
       - name: Verify macOS KataGo dependency bundler
         run: python3 scripts/test_macos_katago_bundle.py
 
+      - name: Set up Maven for this job
+        uses: ./.github/actions/maven-setup
+        with:
+          name: release-macos-arm64
+          seed: ci-native-clipboard-macos
+
       - name: Build shaded jar
-        run: mvn -DskipTests package
+        run: ./mvnw -B -DskipTests package
+
+      - name: Save this job's Maven repository
+        uses: ./.github/actions/maven-cache-save
 
       - name: Prepare bundled KataGo assets
         env:

@@ -146,7 +146,7 @@ or the private training corpus.
 ## Verification
 
 ```sh
-mvn -Dfmt.skip -Dtest='*Strength*Test,HumanSlAnalysisRunnerTest,AnalysisRequestBuilderTest' test
+./mvnw -Dfmt.skip -Dtest='*Strength*Test,HumanSlAnalysisRunnerTest,AnalysisRequestBuilderTest' test
 ```
 
 `HumanSlStrengthReuseSessionTest` covers policy-only budgets, zero ordinary
@@ -191,7 +191,7 @@ new output directory for each run; existing output is rejected so old cache
 entries cannot disguise whether the first pass executed the real engine.
 
 ```sh
-mvn -B -DskipTests test-compile dependency:build-classpath \
+./mvnw -B -DskipTests test-compile dependency:build-classpath \
   -Dmdep.outputFile=target/test-classpath.txt
 java -Djava.awt.headless=true \
   -cp "target/test-classes:target/classes:$(cat target/test-classpath.txt)" \

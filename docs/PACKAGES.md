@@ -209,7 +209,7 @@ ReadBoard 的 WebView2 Evergreen Runtime 是系统级前置条件，需按上节
 维护者本地常用命令：
 
 ```bash
-mvn -Dfmt.skip=true -DskipTests package
+./mvnw -Dfmt.skip=true -DskipTests package
 python3 scripts/package_runtime_tools.py audit-sizes \
   --root . \
   --output dist/release-meta/local-package-size-audit.md
