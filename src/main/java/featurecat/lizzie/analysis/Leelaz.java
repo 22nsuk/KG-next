@@ -1004,6 +1004,8 @@ public class Leelaz {
     }
     MoveFocusResponse probe = new MoveFocusResponse(null, true, true);
     moveFocusBoundary = probe;
+    // No color needed: dispatchMoveFocusLine swallows the probe's info lines, and finish() re-sends
+    // ordinary analysis that names the side. An uncolored search changes no engine turn.
     Runnable send = () -> sendMoveFocusCommand(
         "kata-analyze " + getInterval() + " rootInfo true focus pass 0", probe);
     // Physical write admission must never wait while holding the user-pause monitor.
@@ -12129,8 +12131,9 @@ public class Leelaz {
     }
     if (isKatago && !Lizzie.leelaz.isKatago) {
       if (adapted.startsWith("lz-")) adapted = "kata-" + adapted.substring(3);
-      if (adapted.startsWith("heat")) adapted = "kata-raw-nn " + new Random().nextInt(8);
+      if (adapted.startsWith("heat")) adapted = kataRawNnCommand(false, false);
     }
+    if (isKatago) adapted = withoutUnsupportedRawNnPlayer(adapted);
     if (!isKatago && Lizzie.leelaz.isKatago) {
       if (adapted.startsWith("kata-raw")) adapted = "heatmap";
       if (adapted.startsWith("kata-")) adapted = "lz-" + adapted.substring(5);
@@ -12140,6 +12143,29 @@ public class Leelaz {
       }
     }
     return parsed.withPayload(command, adapted);
+  }
+
+  /**
+   * Drops a leading kata-raw-nn color this receiver would reject with the whole command (KataGo
+   * before 1.17.0). The primary names a color only when its own engine takes one.
+   */
+  private String withoutUnsupportedRawNnPlayer(String payload) {
+    String[] words = payload.split("\\s+", 3);
+    if (words.length < 2
+        || !words[0].equals("kata-raw-nn")
+        || !isGtpPlayerColor(words[1])
+        || supportsRawNnPlayerColor()) {
+      return payload;
+    }
+    return words.length == 2 ? words[0] : words[0] + " " + words[2];
+  }
+
+  /** The player words KataGo's PlayerIO::tryParsePlayer accepts. */
+  private static boolean isGtpPlayerColor(String word) {
+    return switch (word.toLowerCase(Locale.ROOT)) {
+      case "b", "w", "black", "white" -> true;
+      default -> false;
+    };
   }
 
   String adaptRootTreeReuseForReceiver(String command) {
@@ -20596,6 +20622,8 @@ public class Leelaz {
     if (!ponderAfterPlay) {
       return nameCmdfornoponder(turn);
     }
+    // No color needed: the play just queued on this binding hands the engine the turn the board
+    // shows after the move (the opposite of colorString).
     String analyzeCommand =
         isKatago
             ? "kata-analyze " + getInterval() + addKataTag()
@@ -20674,6 +20702,39 @@ public class Leelaz {
           && endGetCommandList
           && commandListBinding == binding
           && commandLists.contains("kg-reuse-root-tree");
+    }
+  }
+
+  /**
+   * Whether this live reader binding's engine takes kata-raw-nn's leading color. KataGo added it in
+   * 1.17.0 (upstream 186fa9b2) and rejects the whole command before that; list_commands cannot
+   * tell, so the binding's own {@code version} reply decides.
+   */
+  boolean supportsRawNnPlayerColor() {
+    ReaderStreamBinding binding = currentReaderStreamBinding();
+    return isKatago
+        && !binding.terminated
+        && reportsVersionAtLeast(binding.reportedEngineVersion, 1, 17, 0);
+  }
+
+  /** Compares a {@code version} reply such as {@code 1.18.2} or {@code 1.18.2 CUDA}. */
+  static boolean reportsVersionAtLeast(String reported, int major, int minor, int patch) {
+    if (reported == null) return false;
+    String[] parts = reported.trim().split("\\s+", 2)[0].split("\\.");
+    if (parts.length < 2) return false;
+    try {
+      int[] actual = {
+        Integer.parseInt(parts[0]),
+        Integer.parseInt(parts[1]),
+        parts.length > 2 ? Integer.parseInt(parts[2].split("[^0-9]", 2)[0]) : 0
+      };
+      int[] wanted = {major, minor, patch};
+      for (int i = 0; i < actual.length; i++) {
+        if (actual[i] != wanted[i]) return actual[i] > wanted[i];
+      }
+      return true;
+    } catch (NumberFormatException unparsable) {
+      return false;
     }
   }
 
@@ -23864,7 +23925,7 @@ public class Leelaz {
     }
     if (isheatmap) {
       heatcount = new ArrayList<Integer>();
-      sendHeatCommand();
+      sendHeatCommand(addPlayer, blackToPlay);
       return;
     }
     if (this == Lizzie.leelaz && Lizzie.frame != null) {
@@ -23945,6 +24006,10 @@ public class Leelaz {
     else return Lizzie.config.analyzeUpdateIntervalCentisec;
   }
 
+  /**
+   * Callers queue {@code play C m} just before this, which hands the engine the turn the board shows
+   * after the move, so the analysis needs no color.
+   */
   public void pkponder() {
     isPondering = true;
     startPonderTime = System.currentTimeMillis();
@@ -25222,9 +25287,22 @@ public class Leelaz {
   }
 
   private void sendHeatCommand() {
+    sendHeatCommand(false, false);
+  }
+
+  private void sendHeatCommand(boolean addPlayer, boolean blackToPlay) {
     if (isKatago) {
-      sendCommand("kata-raw-nn " + new Random().nextInt(8));
+      sendCommand(kataRawNnCommand(addPlayer, blackToPlay));
     } else sendCommand("heatmap");
+  }
+
+  /**
+   * Names the analysed side as ordinary analysis does: without a color, kata-raw-nn evaluates the
+   * engine's game turn, which need not be the displayed turn.
+   */
+  private String kataRawNnCommand(boolean addPlayer, boolean blackToPlay) {
+    String player = supportsRawNnPlayerColor() ? maybeAddPlayer(addPlayer, blackToPlay) : "";
+    return "kata-raw-nn " + player + new Random().nextInt(8);
   }
 
   public EngineRulesResult engineRulesResult() {
