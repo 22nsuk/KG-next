@@ -8,7 +8,7 @@ RELEASE_TAG="${4:-}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 if [[ -z "$PLATFORM" || -z "$DATE_TAG" ]]; then
-  echo "Usage: $0 <windows|mac-arm64|mac-amd64|linux> [release_dir] <date_tag> [release_tag]"
+  echo "Usage: $0 <windows|mac-arm64|linux> [release_dir] <date_tag> [release_tag]"
   exit 1
 fi
 
@@ -114,7 +114,7 @@ case "$PLATFORM" in
       "$DATE_TAG" \
       "$RELEASE_TAG"
     ;;
-  mac-arm64|mac-amd64)
+  mac-arm64)
     if command -v hdiutil >/dev/null 2>&1; then
       "$SCRIPT_DIR/validate_macos_dmg_layout.sh" \
         "$RELEASE_DIR/${expected[0]}" \

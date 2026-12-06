@@ -1163,7 +1163,6 @@ class ReleaseWorkflowResilienceTest(unittest.TestCase):
         for workflow_name in (
             "build-windows-release.yml",
             "build-linux-release.yml",
-            "build-macos-amd64-release.yml",
             "build-macos-arm64-release.yml",
         ):
             with self.subTest(workflow=workflow_name):
@@ -1850,6 +1849,20 @@ class ReleasePublisherTest(unittest.TestCase):
 
         assert client.release is not None
         self.assertTrue(client.release["draft"])
+
+    def test_retired_intel_mac_dmg_keeps_the_release_as_draft(self) -> None:
+        client = FakeClient()
+        client.assets = all_asset_names() + [f"{DATE_TAG}-mac-intel.with-katago.dmg"]
+        self.seed_successful_workflows(client)
+
+        with self.assertRaisesRegex(
+            PUBLISH.PublishError, r"unexpected assets: .*mac-intel\.with-katago\.dmg"
+        ):
+            self.publisher(client).publish()
+
+        assert client.release is not None
+        self.assertTrue(client.release["draft"])
+        self.assertNotIn("build-macos-amd64-release.yml", client.dispatched)
 
     def test_signed_update_envelope_is_ignored_by_public_asset_inventory(self) -> None:
         client = FakeClient()

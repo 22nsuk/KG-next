@@ -45,13 +45,6 @@ PRODUCTS = {
         "jcefPlatform": "macosx-arm64",
         "layoutLabel": "Apple Silicon",
     },
-    "mac_amd64": {
-        "platform": "mac-amd64",
-        "architecture": "x86_64",
-        "engineDirectory": "macos-amd64",
-        "jcefPlatform": "macosx-amd64",
-        "layoutLabel": "Intel",
-    },
 }
 FIXTURE_MODE = os.environ.get("LIZZIE_MACOS_ACCEPTANCE_FIXTURE_MODE") == "1"
 
@@ -1530,11 +1523,11 @@ def run(
         host_architecture = observed["host"]["architecture"]
         physical_architecture = observed["host"]["physicalArchitecture"]
         translated = observed["host"]["translated"]
+        if not FIXTURE_MODE and platform.system() != "Darwin":
+            raise BlockedError("content", f"macOS product acceptance requires a Darwin host, found {platform.system()}")
         if translated or host_architecture != product["architecture"] or physical_architecture != product["architecture"]:
             raise BlockedError("content", f"macOS acceptance requires a physical native {product['architecture']} host; process={host_architecture}, physical={physical_architecture}, translated={translated}")
         if not FIXTURE_MODE:
-            if platform.system() != "Darwin":
-                raise BlockedError("content", f"macOS product acceptance requires a Darwin host, found {platform.system()}")
             for command in ("hdiutil", "diskutil", "lipo", "xattr", "codesign", "xcrun", "spctl", "sandbox-exec", "screencapture", "osascript", "open", "log"):
                 if not shutil.which(command):
                     raise BlockedError("content", f"Required macOS acceptance command is unavailable: {command}")

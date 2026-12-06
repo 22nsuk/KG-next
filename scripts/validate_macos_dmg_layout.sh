@@ -18,9 +18,6 @@ if [[ -z "$EXPECTED_ARCHITECTURE_LABEL" ]]; then
     *mac-apple-silicon*)
       EXPECTED_ARCHITECTURE_LABEL="Apple Silicon"
       ;;
-    *mac-intel*)
-      EXPECTED_ARCHITECTURE_LABEL="Intel"
-      ;;
   esac
 fi
 

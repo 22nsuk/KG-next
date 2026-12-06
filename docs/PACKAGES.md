@@ -52,7 +52,6 @@
 | Windows 64 位无引擎便携包 | `<date>-windows64.without.engine.portable.zip` | 想自己配置分析引擎 |
 | Windows 64 位无引擎安装器 | `<date>-windows64.without.engine.installer.exe` | 想保留安装流程，但自己配置分析引擎 |
 | macOS Apple Silicon 整合包 | `<date>-mac-apple-silicon.with-katago.dmg` | M 系列 Mac |
-| macOS Intel 整合包 | `<date>-mac-intel.with-katago.dmg` | Intel Mac |
 | Linux 64 位整合包 | `<date>-linux64.with-katago.zip` | Linux 桌面用户 |
 | Linux 64 位 OpenCL 包 | `<date>-linux64.opencl.zip` | Linux + AMD/Intel GPU 用户 |
 | Linux 64 位 NVIDIA CUDA 包 | `<date>-linux64.nvidia.zip` | Linux + NVIDIA GPU 用户 |
@@ -98,7 +97,6 @@
 | `windows64.without.engine.portable.zip` | 是 | 否 | 解压后运行 `LizzieYzy Next.exe` |
 | `windows64.without.engine.installer.exe` | 是 | 否 | 安装后从开始菜单或桌面打开 |
 | `mac-apple-silicon.with-katago.dmg` | App 自带 | 是 | 按安装画面拖到 Applications，弹出 DMG 后启动 |
-| `mac-intel.with-katago.dmg` | App 自带 | 是 | 按安装画面拖到 Applications，弹出 DMG 后启动 |
 | `linux64.with-katago.zip` | 是 | 是 | 运行 `start-linux64.sh` |
 | `linux64.opencl.zip` | 是 | 是 | 运行 `start-linux64.sh` |
 | `linux64.nvidia.zip` | 是 | 是 | 运行 `start-linux64.sh` |
