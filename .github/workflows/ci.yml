@@ -221,6 +221,13 @@ jobs:
         uses: ./.github/actions/maven-setup
         with:
           name: ci-java-windows
+      # build-windows-release.yml calls ./mvnw.cmd from Git Bash, and nothing else in CI does.
+      # A release builds the commit its tag points to, so a failure there needs a new release
+      # number. validate passes the release's arguments and runs the enforcer, using only plugins
+      # the verification below needs too. test_maven_build_policy keeps this step.
+      - name: Run the Maven Wrapper from Git Bash as the Windows release does
+        shell: bash
+        run: ./mvnw.cmd -B -DskipTests validate
       - name: Run Windows Java verification
         shell: pwsh
         timeout-minutes: 25

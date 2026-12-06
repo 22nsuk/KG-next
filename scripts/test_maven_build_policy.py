@@ -27,6 +27,7 @@ WRAPPER_CALL = re.compile(r"(?<![\w-])mvnw(\.cmd)?(?![\w-])")
 RUNS_ON = re.compile(r"(?m)^    runs-on: (\S+)")
 STEP_OS_CONDITION = re.compile(r"(?m)^        if: .*runner\.os (==|!=) '(\w+)'")
 RUNNER_OS_BY_LABEL = (("ubuntu-", "Linux"), ("windows-", "Windows"), ("macos-", "macOS"))
+RELEASE_WORKFLOW = re.compile(r"^build-.+-release\.ya?ml$")
 
 
 def read(path: Path) -> str:
@@ -80,14 +81,37 @@ def job_runner_os(job: str) -> str | None:
     return next((name for prefix, name in RUNNER_OS_BY_LABEL if label.startswith(prefix)), None)
 
 
+def step_runner_os(job: str, step: str) -> str | None:
+    """Return runner.os for a step from its runner.os == condition or its job's runs-on."""
+    condition = STEP_OS_CONDITION.search(step)
+    if condition and condition.group(1) == "==":
+        return condition.group(2)
+    return job_runner_os(job)
+
+
 def step_runs_on_windows(job: str, step: str) -> bool | None:
     """Tell from runs-on or the step's runner.os condition whether a step runs on Windows."""
+    runner_os = step_runner_os(job, step)
+    if runner_os is not None:
+        return runner_os == "Windows"
     condition = STEP_OS_CONDITION.search(step)
-    if condition:
-        operator, name = condition.groups()
-        return (name == "Windows") == (operator == "==")
-    runner_os = job_runner_os(job)
-    return None if runner_os is None else runner_os == "Windows"
+    return False if condition and condition.groups() == ("!=", "Windows") else None
+
+
+def wrapper_call_shells(paths) -> dict[tuple[str | None, str], str]:
+    """Map each (runner.os, shell) pair that calls the wrapper to the first job that does."""
+    shells: dict[tuple[str | None, str], str] = {}
+    for path in paths:
+        for job_name, job in workflow_jobs(read(path)).items():
+            for step in job_steps(job):
+                if not WRAPPER_CALL.search(code_lines(step)):
+                    continue
+                runner_os = step_runner_os(job, step)
+                explicit = re.search(r"(?m)^        shell: (\S+)", step)
+                # GitHub runs steps without a shell in pwsh on Windows and in bash elsewhere.
+                shell = explicit.group(1) if explicit else ("pwsh" if runner_os == "Windows" else "bash")
+                shells.setdefault((runner_os, shell), f"{path.name}:{job_name}")
+    return shells
 
 
 def maven_setup_inputs(step: str) -> dict[str, str]:
@@ -199,6 +223,17 @@ class WorkflowMavenTest(unittest.TestCase):
                         self.assertIsNotNone(
                             windows, "give a matrix step an if: on runner.os to pick its wrapper")
                         self.assertEqual({"mvnw.cmd"} if windows else {"mvnw"}, calls)
+
+    def test_ci_calls_the_wrapper_the_way_each_release_does(self):
+        # A release builds the commit its tag points to, so a wrapper call that first fails on
+        # release day needs a new release number. PR CI runs each OS and shell pair first.
+        files = workflow_files()
+        releases = wrapper_call_shells(p for p in files if RELEASE_WORKFLOW.match(p.name))
+        ci = wrapper_call_shells(p for p in files if not RELEASE_WORKFLOW.match(p.name))
+        self.assertTrue(releases, "release workflows run the wrapper")
+        for (runner_os, shell), where in releases.items():
+            with self.subTest(release=where, runner_os=runner_os, shell=shell):
+                self.assertIn((runner_os, shell), ci, "call the wrapper this way in a CI job too")
 
     def test_maven_setup_keys_follow_the_wrapper(self):
         action = read(ROOT / ".github" / "actions" / "maven-setup" / "action.yml")
