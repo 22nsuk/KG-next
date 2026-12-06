@@ -204,8 +204,9 @@ java --add-opens java.desktop/sun.awt=ALL-UNNAMED \
 ## Maven Wrapper 升级
 
 构建所用的 Maven 版本只在 `.mvn/wrapper/maven-wrapper.properties` 中确定。本地构建、
-`scripts/run_local_ci.py`、`scripts/run_acceptance.py` 和 CI 都通过 `./mvnw`（Windows 为
-`mvnw.cmd`）运行这个版本。Dependabot 的 `maven` 检查只更新 `pom.xml`，不会更新 Wrapper，
+`scripts/run_local_ci.py`、`scripts/run_acceptance.py`、CI 和发布工作流都通过 `./mvnw`（Windows 为
+`mvnw.cmd`）运行这个版本。`pom.xml` 中 enforcer 的 `requireMavenVersion` 以这个版本为下限，
+直接用更旧的 `mvn` 构建时会失败。Dependabot 的 `maven` 检查只更新 `pom.xml`，不会更新 Wrapper，
 因此 Maven 版本按下面的步骤手动升级。
 
 当前为 Maven Wrapper 3.3.4（`only-script`，仓库中没有 jar）和 Maven 3.9.16。
@@ -246,8 +247,8 @@ gpg 会提示无法确认签名者身份；这只说明签名与 Apache Maven �
   -Dtype=only-script -Dmaven=$V -DdistributionSha256Sum=<上一步的 sha256>
 ```
 
-`git diff` 中应只有 `maven-wrapper.properties` 的版本、地址和校验和（升级 Wrapper 时还有
-`mvnw`、`mvnw.cmd`）。`mvnw` 须保持可执行（`git ls-files -s mvnw` 为 `100755`），`mvnw.cmd`
+再把 `pom.xml` 中 `requireMavenVersion` 的下限改成 `[$V,)`。`git diff` 中应只有这一行和
+`maven-wrapper.properties` 的版本、地址和校验和（升级 Wrapper 时还有 `mvnw`、`mvnw.cmd`）。`mvnw` 须保持可执行（`git ls-files -s mvnw` 为 `100755`），`mvnw.cmd`
 保持 CRLF；`python3 scripts/check_line_endings.py` 会检查换行。
 
 ### 4. 用新下载交叉核对
@@ -265,14 +266,19 @@ Linux/macOS 的 `mvnw` 需要 `unzip`：没有它时会改下 `.tar.gz`，与 zi
 ### 5. 验证与 CI 缓存
 
 运行完整构建和 `python3 -m unittest scripts.test_maven_build_policy`。该测试检查 Wrapper 的地址与
-校验和格式、各工作流的 Maven 用法；`pom.xml` 配置了 `requireMavenVersion` 时，还要求它的下限等于
-Wrapper 的版本。
+校验和格式、各工作流的 Maven 用法，并要求 `requireMavenVersion` 的下限等于 Wrapper 的版本。
 
 CI 的 `maven-setup` 把 `maven-wrapper.properties` 计入两种缓存的键：
 
 - 每个 job 的 Maven 本地仓库缓存：升级后的首次运行按前缀恢复该 job 之前的缓存，结束时以新键保存。
 - Maven 发行包缓存：每个 job 首次运行时先按前缀找同一版本的副本，没有时从 Maven Central 下载
   （失败时重试三次），解压后立即保存。
+
+发布工作流在发布标签上运行。缓存只在同一 ref 和默认分支之间共享，所以下一次发布读不到上一次
+发布保存的缓存。发布 job 用 `maven-setup` 的 `seed` 指定同一 OS 和架构的 CI job，在没有自己的
+缓存时从 main 上那个 job 的本地仓库开始：Linux 用 `ci-java-linux`，Windows 用 `ci-java-windows`，
+Apple Silicon 用 `ci-native-clipboard-macos`。CI 没有 Intel Mac 的 job，Intel Mac 发布从 Maven
+Central 下载。
 
 旧版本的缓存 7 天未使用后由 GitHub 自动清除，不需要手动删除。
 
