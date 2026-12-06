@@ -119,7 +119,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: maven
+      - name: Set up Maven for this job
+        uses: ./.github/actions/maven-setup
+        with:
+          name: acceptance-linux-sgf-cpu
       - name: Install isolated display dependencies
         run: |
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,RUNNER_OS,RUNNER_ARCH python3 scripts/prefer_ubuntu_apt_mirror.py --install xvfb xauth fonts-dejavu-core fonts-noto-cjk
@@ -151,6 +154,8 @@ jobs:
               '--output', 'target/acceptance-integration', '--timeout', '900',
           ], check=True)
           PY
+      - name: Save this job's Maven repository
+        uses: ./.github/actions/maven-cache-save
       - name: Verify clean checkout
         run: |
           git diff --exit-code

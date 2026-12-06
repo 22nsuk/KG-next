@@ -35,7 +35,7 @@
 在仓库根目录运行（WSL 先 `unset DISPLAY`；PowerShell 不执行这一行）：
 
 ```bash
-mvn -B -Dfmt.skip=true -Djava.awt.headless=true -Dtest=KataGoAccelerationLayoutTest,KataGoAutoSetupDialogLayoutTest,TensorRtAccelerationViewTest,TensorRtComponentRepairTest,WholeGameAnalysisDialogLayoutTest test
+./mvnw -B -Dfmt.skip=true -Djava.awt.headless=true -Dtest=KataGoAccelerationLayoutTest,KataGoAutoSetupDialogLayoutTest,TensorRtAccelerationViewTest,TensorRtComponentRepairTest,WholeGameAnalysisDialogLayoutTest test
 ```
 
 若需要隔离应用工作目录，增加 `-Dlizzie.work.dir=<独立目录>`。同一 checkout 不并行运行写入 `target` 的 Maven 调用。完整平台入口和分组使用方式见 [开发指南](DEVELOPMENT.md)，不要用上述聚焦命令替换完整 Java gate。

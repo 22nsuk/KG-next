@@ -77,7 +77,7 @@ rules protocol, existing position coordinator and handicap behavior with a deter
 transport. It requires a display; it does not use a real KataGo model or GPU.
 
 ```bash
-mvn -B -Dfmt.skip=true -Djava.awt.headless=false -Dlizzie.desktop.required=true \
+./mvnw -B -Dfmt.skip=true -Djava.awt.headless=false -Dlizzie.desktop.required=true \
   -Dtest=RulesQuickSwitchDesktopTest,SetKataRulesWindowTest,RulesDialogLayoutTest test
 ```
 

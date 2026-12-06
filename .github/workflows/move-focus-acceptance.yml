@@ -33,7 +33,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: maven
+      - name: Set up Maven for this job
+        uses: ./.github/actions/maven-setup
+        with:
+          name: native-focus
       - name: Select MSVC 14.44 x64 toolchain
         shell: pwsh
         run: |
@@ -121,7 +124,7 @@ jobs:
         shell: pwsh
         run: |
           $model = "$env:GITHUB_WORKSPACE/upstream-katago/cpp/tests/models/g170-b6c96-s175395328-d26788732.bin.gz"
-          mvn -B '-Dfmt.skip=true' '-Djacoco.skip=true' '-Djava.awt.headless=false' '-Dlizzie.desktop.required=true' '-Dlizzie.focus.acceptance=true' "-Dlizzie.focus.engine=$env:RUNNER_TEMP/focus-engine/katago.exe" "-Dlizzie.focus.model=$model" '-Dlizzie.acceptance.engineGameParameters=true' "-Dlizzie.acceptance.engine=$env:RUNNER_TEMP/focus-engine/katago.exe" "-Dlizzie.acceptance.model=$model" '-Dtest=MoveFocusNativeAcceptanceIT,EngineGameParametersAcceptanceIT' test
+          ./mvnw.cmd -B '-Dfmt.skip=true' '-Djacoco.skip=true' '-Djava.awt.headless=false' '-Dlizzie.desktop.required=true' '-Dlizzie.focus.acceptance=true' "-Dlizzie.focus.engine=$env:RUNNER_TEMP/focus-engine/katago.exe" "-Dlizzie.focus.model=$model" '-Dlizzie.acceptance.engineGameParameters=true' "-Dlizzie.acceptance.engine=$env:RUNNER_TEMP/focus-engine/katago.exe" "-Dlizzie.acceptance.model=$model" '-Dtest=MoveFocusNativeAcceptanceIT,EngineGameParametersAcceptanceIT' test
           if ($LASTEXITCODE -ne 0) { throw 'Native engine acceptance failed' }
           [xml]$report = Get-Content 'target/surefire-reports/TEST-featurecat.lizzie.gui.MoveFocusNativeAcceptanceIT.xml'
           if ([int]$report.testsuite.tests -ne 1 -or [int]$report.testsuite.failures -ne 0 -or [int]$report.testsuite.errors -ne 0 -or [int]$report.testsuite.skipped -ne 0) {
@@ -131,6 +134,8 @@ jobs:
           if ([int]$parameters.testsuite.tests -ne 2 -or [int]$parameters.testsuite.failures -ne 0 -or [int]$parameters.testsuite.errors -ne 0 -or [int]$parameters.testsuite.skipped -ne 0) {
             throw 'Required dual-engine parameter cases were missing, skipped, or failed'
           }
+      - name: Save this job's Maven repository
+        uses: ./.github/actions/maven-cache-save
       - name: Keep native evidence without claiming GPU acceptance
         if: always()
         uses: actions/upload-artifact@v4
