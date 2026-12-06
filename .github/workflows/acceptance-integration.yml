@@ -119,8 +119,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Restore this job's Maven repository
-        uses: ./.github/actions/maven-cache-restore
+      - name: Set up Maven for this job
+        uses: ./.github/actions/maven-setup
         with:
           name: acceptance-linux-sgf-cpu
       - name: Install isolated display dependencies

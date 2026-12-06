@@ -1,0 +1,129 @@
+name: Set up Maven for this job
+description: >-
+  Restore ~/.m2/repository from a cache that belongs to one job, restore the Maven distribution
+  that .mvn/wrapper/maven-wrapper.properties pins, and run the Maven Wrapper once, retrying a
+  failed download. Run Maven afterwards with ./mvnw, or with ./mvnw.cmd in Windows steps, and
+  call maven-cache-save after the job's last Maven command.
+inputs:
+  name:
+    description: Cache name unique to the calling job and matrix leg, such as ci-java-linux.
+    required: true
+runs:
+  using: composite
+  steps:
+    # actions/cache hashes the path string into each cache's version, and a restore only finds
+    # caches of the same version. setup-java saved its caches under this absolute path
+    # (path.join(os.homedir(), '.m2', 'repository')); with "~/.m2/repository" they never match.
+    - name: Locate the Maven directories and name the caches
+      id: locate
+      shell: bash
+      env:
+        # The pinned Maven version is part of the repository key: another Maven can bind other
+        # default plugin versions.
+        REPOSITORY_KEY: maven-${{ runner.os }}-${{ runner.arch }}-${{ inputs.name }}-${{ hashFiles('pom.xml', '.mvn/wrapper/maven-wrapper.properties') }}
+        # Every job on one OS unpacks the same distribution, but jobs that save one key at the
+        # same time fail the reservation with a warning. Each job saves its own key instead.
+        WRAPPER_PREFIX: maven-wrapper-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}-
+        NAME: ${{ inputs.name }}
+      run: |
+        if ! command -v node > /dev/null; then
+          echo "::error::node is needed to name the Maven directories the way setup-java does"
+          exit 1
+        fi
+        if [ ! -f .mvn/wrapper/maven-wrapper.properties ]; then
+          echo "::error::maven-setup runs from the repository root, which holds the Maven Wrapper"
+          exit 1
+        fi
+        {
+          echo "repository=$(node -p "require('path').join(require('os').homedir(), '.m2', 'repository')")"
+          echo "wrapper=$(node -p "require('path').join(require('os').homedir(), '.m2', 'wrapper')")"
+          echo "repository-key=$REPOSITORY_KEY"
+          echo "wrapper-prefix=$WRAPPER_PREFIX"
+          echo "wrapper-key=$WRAPPER_PREFIX$NAME"
+        } >> "$GITHUB_OUTPUT"
+    - name: Restore the job's Maven repository
+      id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.locate.outputs.repository }}
+        key: ${{ steps.locate.outputs.repository-key }}
+        # After a pom.xml or Maven change, start from this job's previous repository. The
+        # setup-java prefix seeds a job's first run while those older shared caches still exist.
+        restore-keys: |
+          maven-${{ runner.os }}-${{ runner.arch }}-${{ inputs.name }}-
+          setup-java-${{ runner.os }}-
+    - name: List the restored artifacts
+      shell: bash
+      env:
+        CACHE_PATH: ${{ steps.locate.outputs.repository }}
+        KEY: ${{ steps.locate.outputs.repository-key }}
+        HIT: ${{ steps.restore.outputs.cache-hit }}
+        MATCHED: ${{ steps.restore.outputs.cache-matched-key }}
+      # Maven sets a downloaded file's modification time to the server's Last-Modified, so
+      # times cannot tell downloads from restored files. maven-cache-save compares this list.
+      # ~ and CACHE_PATH name the same directory; bash only reads it in its own path form.
+      run: |
+        mkdir -p ~/.m2/repository
+        restored="$RUNNER_TEMP/maven-restored-artifacts.txt"
+        (cd ~/.m2/repository && find . -type f \( -name '*.jar' -o -name '*.pom' \) | LC_ALL=C sort) > "$restored"
+        echo "Maven cache key: $KEY"
+        echo "Restored: ${MATCHED:-nothing} (exact hit: ${HIT:-false}), $(wc -l < "$restored" | tr -d ' ') artifacts"
+        {
+          echo "MAVEN_CACHE_PATH=$CACHE_PATH"
+          echo "MAVEN_CACHE_KEY=$KEY"
+          echo "MAVEN_CACHE_HIT=${HIT:-false}"
+          echo "MAVEN_CACHE_RESTORED=$restored"
+        } >> "$GITHUB_ENV"
+    # The Wrapper keeps the unpacked distribution under ~/.m2/wrapper/dists. The folder name is
+    # a hash that mvnw and mvnw.cmd compute differently, so prepare it with the script that the
+    # job's own steps use on that OS.
+    - name: Restore the pinned Maven distribution
+      id: restore-wrapper
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.locate.outputs.wrapper }}
+        key: ${{ steps.locate.outputs.wrapper-key }}
+        # Another job's copy of the same distribution seeds a job's first run.
+        restore-keys: ${{ steps.locate.outputs.wrapper-prefix }}
+    # Neither script retries a download. Retry here, before the job's own Maven commands, so a
+    # brief refusal from Maven Central (such as HTTP 429) does not fail the job.
+    - name: Prepare the pinned Maven
+      if: runner.os != 'Windows'
+      shell: bash
+      run: |
+        if ! command -v unzip > /dev/null; then
+          echo "::error::mvnw needs unzip; without it, it fetches the .tar.gz, which fails the zip's distributionSha256Sum"
+          exit 1
+        fi
+        for attempt in 1 2 3; do
+          if ./mvnw --version; then
+            exit 0
+          fi
+          if [ "$attempt" -lt 3 ]; then
+            echo "Maven Wrapper attempt $attempt failed; retrying in $((attempt * 20)) seconds"
+            sleep $((attempt * 20))
+          fi
+        done
+        echo "::error title=Maven Wrapper failed::./mvnw --version failed 3 times"
+        exit 1
+    - name: Prepare the pinned Maven on Windows
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        foreach ($attempt in 1..3) {
+          ./mvnw.cmd --version
+          if ($LASTEXITCODE -eq 0) { exit 0 }
+          if ($attempt -lt 3) {
+            Write-Output "Maven Wrapper attempt $attempt failed; retrying in $($attempt * 20) seconds"
+            Start-Sleep -Seconds ($attempt * 20)
+          }
+        }
+        Write-Output '::error title=Maven Wrapper failed::./mvnw.cmd --version failed 3 times'
+        exit 1
+    # Save the distribution as soon as it is complete. It does not depend on how the job ends.
+    - name: Save the pinned Maven distribution
+      if: steps.restore-wrapper.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.locate.outputs.wrapper }}
+        key: ${{ steps.locate.outputs.wrapper-key }}
