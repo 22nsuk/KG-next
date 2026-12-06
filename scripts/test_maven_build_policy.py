@@ -21,18 +21,12 @@ WRAPPER_PROPERTIES = ROOT / ".mvn" / "wrapper" / "maven-wrapper.properties"
 SETUP_ACTION = "./.github/actions/maven-setup"
 SAVE_ACTION = "./.github/actions/maven-cache-save"
 
-# Release builds still install Maven and use setup-java's shared cache. Remove each file from
-# this set when its workflow moves to the wrapper; the test fails if an entry is no longer needed.
-RELEASE_WORKFLOWS_NOT_YET_ON_WRAPPER = frozenset({
-    "build-linux-release.yml",
-    "build-macos-amd64-release.yml",
-    "build-macos-arm64-release.yml",
-    "build-windows-release.yml",
-})
-
 BARE_MVN = re.compile(r"(?<![\w./\\-])mvn(?![\w.-])")
+MAVEN_PACKAGE_INSTALL = re.compile(r"(?m)^\s*(sudo )?(apt-get|apt|brew|choco) install\b.*\bmaven\b")
 WRAPPER_CALL = re.compile(r"(?<![\w-])mvnw(\.cmd)?(?![\w-])")
-WINDOWS_SHELL = re.compile(r"(?m)^        shell: (pwsh|powershell|cmd)\s*$")
+RUNS_ON = re.compile(r"(?m)^    runs-on: (\S+)")
+STEP_OS_CONDITION = re.compile(r"(?m)^        if: .*runner\.os (==|!=) '(\w+)'")
+RUNNER_OS_BY_LABEL = (("ubuntu-", "Linux"), ("windows-", "Windows"), ("macos-", "macOS"))
 
 
 def read(path: Path) -> str:
@@ -79,6 +73,27 @@ def workflow_files() -> list[Path]:
     return sorted(WORKFLOWS.glob("*.yml")) + sorted(WORKFLOWS.glob("*.yaml"))
 
 
+def job_runner_os(job: str) -> str | None:
+    """Return runner.os for a job whose runs-on names one OS, or None for a matrix of them."""
+    match = RUNS_ON.search(job)
+    label = match.group(1) if match else ""
+    return next((name for prefix, name in RUNNER_OS_BY_LABEL if label.startswith(prefix)), None)
+
+
+def step_runs_on_windows(job: str, step: str) -> bool | None:
+    """Tell from runs-on or the step's runner.os condition whether a step runs on Windows."""
+    condition = STEP_OS_CONDITION.search(step)
+    if condition:
+        operator, name = condition.groups()
+        return (name == "Windows") == (operator == "==")
+    runner_os = job_runner_os(job)
+    return None if runner_os is None else runner_os == "Windows"
+
+
+def maven_setup_inputs(step: str) -> dict[str, str]:
+    return dict(re.findall(r"(?m)^          (name|seed): (.+?)\s*$", step))
+
+
 class MavenWrapperTest(unittest.TestCase):
     def test_wrapper_pins_a_checked_maven_distribution(self):
         properties = wrapper_properties()
@@ -99,15 +114,8 @@ class MavenWrapperTest(unittest.TestCase):
 
 
 class WorkflowMavenTest(unittest.TestCase):
-    def test_release_exemptions_are_still_needed(self):
-        for name in sorted(RELEASE_WORKFLOWS_NOT_YET_ON_WRAPPER):
-            with self.subTest(workflow=name):
-                self.assertRegex(read(WORKFLOWS / name), r"(?m)^\s+cache: '?maven'?\s*$")
-
     def test_java_jobs_set_up_maven_once_and_save_after_their_last_maven_command(self):
         for path in workflow_files():
-            if path.name in RELEASE_WORKFLOWS_NOT_YET_ON_WRAPPER:
-                continue
             for job_name, job in workflow_jobs(read(path)).items():
                 if "actions/setup-java@" not in job:
                     continue
@@ -132,43 +140,65 @@ class WorkflowMavenTest(unittest.TestCase):
                         continue
                     where = f"{path.name}:{job_name}"
                     with self.subTest(job=where):
-                        match = re.search(r"(?m)^          name: (.+?)\s*$", step)
-                        self.assertIsNotNone(match, "give maven-setup a cache name")
-                        name = match.group(1)
+                        name = maven_setup_inputs(step).get("name")
+                        self.assertIsNotNone(name, "give maven-setup a cache name")
                         self.assertNotIn(name, seen, f"cache name also used by {seen.get(name)}")
                         seen[name] = where
                         if re.search(r"(?m)^    strategy:\n", job):
                             self.assertIn("${{ matrix.", name, "give each matrix leg its own cache")
 
+    def test_seeds_name_another_job_on_the_same_os(self):
+        # A seed that names no cache restores nothing, so a renamed CI job would silently send
+        # release builds back to Maven Central.
+        cache_os: dict[str, str | None] = {}
+        seeded: list[tuple[str, str, str | None]] = []
+        for path in workflow_files():
+            for job_name, job in workflow_jobs(read(path)).items():
+                for step in job_steps(job):
+                    if f"uses: {SETUP_ACTION}\n" not in step:
+                        continue
+                    inputs = maven_setup_inputs(step)
+                    cache_os[inputs.get("name", "")] = job_runner_os(job)
+                    if "seed" in inputs:
+                        seeded.append((f"{path.name}:{job_name}", inputs["seed"], job_runner_os(job)))
+        self.assertTrue(seeded, "release builds start from a CI job's repository")
+        for where, seed, runner_os in seeded:
+            with self.subTest(job=where, seed=seed):
+                self.assertIn(seed, cache_os, "seed with the cache name of another job")
+                self.assertIsNotNone(runner_os, "seed only a job whose runs-on names its OS")
+                self.assertEqual(runner_os, cache_os[seed], "seed from a job on the same OS")
+
     def test_no_job_uses_the_shared_setup_java_maven_cache(self):
         for path in workflow_files():
-            if path.name in RELEASE_WORKFLOWS_NOT_YET_ON_WRAPPER:
-                continue
             with self.subTest(workflow=path.name):
                 self.assertNotRegex(code_lines(read(path)), r"(?m)^\s+cache: '?maven'?\s*$")
 
     def test_workflows_run_maven_only_through_the_wrapper(self):
         for path in workflow_files():
-            if path.name in RELEASE_WORKFLOWS_NOT_YET_ON_WRAPPER:
-                continue
-            for number, line in enumerate(code_lines(read(path)).splitlines(), start=1):
+            code = code_lines(read(path))
+            for line in code.splitlines():
                 if BARE_MVN.search(line):
                     self.fail(f"{path.name}: run ./mvnw or ./mvnw.cmd, not mvn: {line.strip()}")
+            install = MAVEN_PACKAGE_INSTALL.search(code)
+            if install:
+                self.fail(f"{path.name}: the wrapper brings Maven; do not install it: "
+                          f"{install.group(0).strip()}")
 
-    def test_windows_shells_run_mvnw_cmd_and_other_shells_run_mvnw(self):
+    def test_windows_steps_run_mvnw_cmd_and_other_steps_run_mvnw(self):
         # mvnw and mvnw.cmd unpack Maven into differently named folders, and maven-setup prepares
-        # the one that fits the OS: mvnw.cmd on Windows, mvnw elsewhere.
+        # the one that fits the OS: mvnw.cmd on Windows, mvnw elsewhere. The OS decides, not the
+        # shell: a Git Bash step on Windows that ran ./mvnw would download Maven again.
         for path in workflow_files():
             for job_name, job in workflow_jobs(read(path)).items():
-                windows_job = re.search(r"(?m)^    runs-on: windows", job) is not None
                 for step in job_steps(job):
                     calls = {match.group(0) for match in WRAPPER_CALL.finditer(code_lines(step))}
                     if not calls:
                         continue
-                    windows_shell = WINDOWS_SHELL.search(step) is not None or (
-                        windows_job and "\n        shell: bash" not in step)
+                    windows = step_runs_on_windows(job, step)
                     with self.subTest(workflow=path.name, job=job_name, step=step.splitlines()[0]):
-                        self.assertEqual({"mvnw.cmd"} if windows_shell else {"mvnw"}, calls)
+                        self.assertIsNotNone(
+                            windows, "give a matrix step an if: on runner.os to pick its wrapper")
+                        self.assertEqual({"mvnw.cmd"} if windows else {"mvnw"}, calls)
 
     def test_maven_setup_keys_follow_the_wrapper(self):
         action = read(ROOT / ".github" / "actions" / "maven-setup" / "action.yml")
@@ -188,9 +218,8 @@ class PomMavenTest(unittest.TestCase):
     def test_required_maven_version_starts_at_the_wrapper_version(self):
         pom = read(ROOT / "pom.xml")
         rule = re.search(r"(?s)<requireMavenVersion>.*?<version>\s*([^<]+?)\s*</version>", pom)
-        if rule is None:
-            self.skipTest("requireMavenVersion waits until the release workflows use the wrapper")
-        self.assertRegex(rule.group(1), rf"^\[{re.escape(wrapper_maven_version())},")
+        self.assertIsNotNone(rule, "require the wrapper's Maven version in the enforcer rules")
+        self.assertEqual(f"[{wrapper_maven_version()},)", rule.group(1))
 
 
 if __name__ == "__main__":

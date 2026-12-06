@@ -130,12 +130,17 @@
 				<version>3.7.0</version>
 				<executions>
 					<execution>
-						<id>enforce-pinned-plugins</id>
+						<id>enforce-maven-and-plugin-versions</id>
 						<goals>
 							<goal>enforce</goal>
 						</goals>
 						<configuration>
 							<rules>
+								<!-- Keep the lower bound equal to the version .mvn/wrapper/maven-wrapper.properties pins. -->
+								<requireMavenVersion>
+									<version>[3.9.16,)</version>
+									<message>Run Maven through ./mvnw, or mvnw.cmd on Windows, which runs the version .mvn/wrapper/maven-wrapper.properties pins.</message>
+								</requireMavenVersion>
 								<requirePluginVersions>
 									<message>Give every Maven plugin a version in pom.xml; docs/DEPENDENCY_UPGRADE.md explains why.</message>
 								</requirePluginVersions>
