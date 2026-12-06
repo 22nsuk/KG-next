@@ -46,7 +46,8 @@ final class CompletedEngineGameFiles {
   record Request(
       Path directory, String primaryFolder, String fallbackFolder,
       String sgfName, SGFParser.SaveSnapshot sgf, String summaryName, String summary,
-      Path savedSgf, Path savedSummary, BufferedImage image) {
+      Path savedSgf, Path savedSummary, BufferedImage image,
+      EngineCommandVisibility diagnosticVisibility) {
     boolean hasWrites() {
       return (sgf != null && savedSgf == null) || (summary != null && savedSummary == null);
     }
@@ -70,8 +71,8 @@ final class CompletedEngineGameFiles {
             writeGraph(request.image(), image);
           } catch (IOException | RuntimeException failure) {
             // The graph is best effort; an image failure cannot undo a committed SGF.
-            LOG.warn("Engine-game graph image could not be saved errorType={}",
-                failure.getClass().getSimpleName());
+            request.diagnosticVisibility().logFailure(
+                LOG, "Engine-game graph image could not be saved", image, failure);
           }
         }
       }
