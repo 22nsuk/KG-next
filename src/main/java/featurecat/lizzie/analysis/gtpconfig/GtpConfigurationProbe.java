@@ -581,15 +581,18 @@ public final class GtpConfigurationProbe {
       } catch (IOException ignored) {
         // The process may already have exited after reporting an error.
       }
-      process.destroy();
+      // On Unix, Process.destroy() also closes the engine's streams, which throws away any stderr
+      // the drainer has not read yet: often the only line saying why the engine failed. Signal
+      // through the handle, and let destroy() release the streams once the drainer has had its turn.
+      signal(false);
       try {
         if (!process.waitFor(500, TimeUnit.MILLISECONDS)) {
-          process.destroyForcibly();
+          signal(true);
           process.waitFor(500, TimeUnit.MILLISECONDS);
         }
       } catch (InterruptedException error) {
         Thread.currentThread().interrupt();
-        process.destroyForcibly();
+        signal(true);
       }
       readerExecutor.shutdownNow();
       try {
@@ -597,11 +600,24 @@ public final class GtpConfigurationProbe {
       } catch (InterruptedException error) {
         Thread.currentThread().interrupt();
       }
+      process.destroy();
       try {
         emitPendingFailureDiagnostics();
       } finally {
         AnalysisResourceCoordinator.processStopped(
             this, AnalysisResourceCoordinator.Purpose.OTHER, process);
+      }
+    }
+
+    /** Stops the engine like {@link Process#destroy()}, leaving its streams open. */
+    private void signal(boolean force) {
+      if (!process.isAlive()) {
+        return;
+      }
+      if (force) {
+        process.toHandle().destroyForcibly();
+      } else {
+        process.toHandle().destroy();
       }
     }
   }
