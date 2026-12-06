@@ -21,7 +21,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: maven
+      - name: Restore this job's Maven repository
+        uses: ./.github/actions/maven-cache-restore
+        with:
+          name: b11-windows-layout
       - name: Check actual Swing windows at four scales and all supported locales
         shell: pwsh
         run: |
@@ -31,6 +34,8 @@ jobs:
           if ([int]$report.testsuite.tests -ne 4 -or [int]$report.testsuite.failures -ne 0 -or [int]$report.testsuite.errors -ne 0 -or [int]$report.testsuite.skipped -ne 0) {
             throw 'A required desktop scale was missing, skipped or failed'
           }
+      - name: Save this job's Maven repository
+        uses: ./.github/actions/maven-cache-save
       - name: Preserve window screenshots and assertions, not performance claims
         if: always()
         uses: actions/upload-artifact@v6

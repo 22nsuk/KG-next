@@ -138,9 +138,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: maven
+      - name: Restore this job's Maven repository
+        uses: ./.github/actions/maven-cache-restore
+        with:
+          name: ci-java-linux
       - name: Run Linux Java verification
         run: python3 scripts/run_local_ci.py --profile portable --group java --require-clean --summary-dir target/local-ci/portable-java
+      - name: Save this job's Maven repository
+        uses: ./.github/actions/maven-cache-save
       - name: Upload local CI summary
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -171,12 +176,17 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          cache: maven
+      - name: Restore this job's Maven repository
+        uses: ./.github/actions/maven-cache-restore
+        with:
+          name: ci-java17-web
       - name: Verify web message and commentary HTTP boundaries on Java 17
         run: >-
           mvn -B -Djava.awt.headless=true -Djacoco.skip=true
           -Dtest=WebBoardHttpServerLifecycleTest,WebTrialMessageLifecycleTest,TeacherLlmClientTest,TeacherLlmStreamLimitsTest,TeacherResponseBudgetTest,GroundedCommentaryClientTest,TeacherRequestControllerTest
           test
+      - name: Save this job's Maven repository
+        uses: ./.github/actions/maven-cache-save
       - name: Upload Java 17 test reports
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -207,11 +217,16 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: maven
+      - name: Restore this job's Maven repository
+        uses: ./.github/actions/maven-cache-restore
+        with:
+          name: ci-java-windows
       - name: Run Windows Java verification
         shell: pwsh
         timeout-minutes: 25
         run: ./scripts/run_windows_ci_diagnostics.ps1
+      - name: Save this job's Maven repository
+        uses: ./.github/actions/maven-cache-save
       - name: Upload Windows Java diagnostics
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -253,7 +268,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: maven
+      - name: Restore this job's Maven repository
+        uses: ./.github/actions/maven-cache-restore
+        with:
+          name: ci-desktop-smoke
       - name: Install display and font dependencies
         run: |
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,RUNNER_OS,RUNNER_ARCH python3 scripts/prefer_ubuntu_apt_mirror.py --install xvfb xauth openbox x11-utils fonts-dejavu-core fonts-noto-cjk fonts-thai-tlwg
@@ -299,6 +317,8 @@ jobs:
               mv target/desktop-smoke/races "target/desktop-smoke/races-$attempt"
             done
           '
+      - name: Save this job's Maven repository
+        uses: ./.github/actions/maven-cache-save
       - name: Upload desktop smoke artifacts
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -337,13 +357,18 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: maven
+      - name: Restore this job's Maven repository
+        uses: ./.github/actions/maven-cache-restore
+        with:
+          name: ci-native-clipboard-macos
       - name: Verify native pasteboard ownership and cross-process copying
         run: >-
           python3 scripts/run_local_ci.py --profile portable --group native-clipboard
           --require-clean --summary-dir target/local-ci/native-clipboard
       - name: Verify engine startup logging on macOS
         run: mvn -B -ntp -Dtest=EngineBootstrapFactsTest,EngineGtpLoggingTest#bundledBootstrapUsesFinalDirectoryForRelativePath test
+      - name: Save this job's Maven repository
+        uses: ./.github/actions/maven-cache-save
       - name: Upload clipboard evidence
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -385,7 +410,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: maven
+      - name: Restore this job's Maven repository
+        uses: ./.github/actions/maven-cache-restore
+        with:
+          name: ci-engine-process-${{ matrix.name }}
       - name: Install Linux display dependencies
         if: ${{ runner.os == 'Linux' }}
         run: |
@@ -403,6 +431,8 @@ jobs:
         shell: pwsh
         timeout-minutes: 10
         run: python scripts/run_local_ci.py --profile ${{ matrix.profile }} --group engine-process --require-clean --summary-dir target/local-ci/${{ matrix.summary }}
+      - name: Save this job's Maven repository
+        uses: ./.github/actions/maven-cache-save
       - name: Upload engine process artifacts
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
