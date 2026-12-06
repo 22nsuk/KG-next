@@ -106,12 +106,12 @@ Windows 전체 패키지에는 **ReadBoard 3.2.0**과 한국어 화면·.NET 실
 
 ### 소스 빌드
 
-JDK 17 이상과 Maven이 필요합니다. 저장소의 CI는 JDK 21 환경도 사용합니다.
+JDK 17 이상이 필요하며, 저장소의 CI는 JDK 21 환경도 사용합니다. Maven은 따로 설치하지 않습니다. 저장소의 Maven Wrapper(`./mvnw`, Windows PowerShell에서는 `.\mvnw.cmd`)가 `.mvn/wrapper/maven-wrapper.properties`에 고정된 Maven을 처음 실행할 때 내려받아 SHA-256을 확인하며, CI와 릴리스 빌드도 같은 버전을 씁니다. Linux·macOS에서는 `unzip`이 필요합니다.
 
 ```sh
 git clone https://github.com/22nsuk/KG-next.git
 cd KG-next
-mvn -B verify
+./mvnw -B verify
 java -jar target/lizzie-yzy2.5.3-shaded.jar
 ```
 
@@ -135,7 +135,7 @@ Windows에서 이전 설치의 설정을 가져오는 중 현재 설정을 읽�
 
 ```sh
 # Java 단위·통합 검사 및 패키지 빌드
-mvn -B -Djava.awt.headless=true verify
+./mvnw -B -Djava.awt.headless=true verify
 
 # 텍스트 줄바꿈과 모델·README 일치 검사
 python3 scripts/check_line_endings.py

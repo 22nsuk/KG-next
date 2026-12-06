@@ -54,7 +54,7 @@ parameter ownership paths used by both layouts.
 Run the real Swing-window checks on an operational desktop:
 
 ```sh
-mvn -B -Dfmt.skip=true -Djava.awt.headless=false -Dlizzie.desktop.required=true \
+./mvnw -B -Dfmt.skip=true -Djava.awt.headless=false -Dlizzie.desktop.required=true \
   -Dtest=ToolbarSettingsDesktopTest,FunctionSearchNavigationTest,ConfigDialog2NavigationTest test
 ```
 
