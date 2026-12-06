@@ -42,7 +42,6 @@ class PrepareBundledJcefTest(unittest.TestCase):
             "src/main/java/featurecat/lizzie/gui/BrowserFrame.java",
             "scripts/package_macos_dmg.sh",
             "scripts/package_windows_exe.sh",
-            ".github/workflows/build-macos-amd64-release.yml",
             ".github/workflows/build-macos-arm64-release.yml",
             ".github/workflows/build-windows-release.yml",
         ]
@@ -58,10 +57,9 @@ class PrepareBundledJcefTest(unittest.TestCase):
                 self.assertEqual({tag}, tags)
 
         pinned_checksums = {
-            "scripts/package_macos_dmg.sh": ["macosx-arm64", "macosx-amd64"],
+            "scripts/package_macos_dmg.sh": ["macosx-arm64"],
             "scripts/package_windows_exe.sh": ["windows-amd64"],
             ".github/workflows/build-macos-arm64-release.yml": ["macosx-arm64"],
-            ".github/workflows/build-macos-amd64-release.yml": ["macosx-amd64"],
             ".github/workflows/build-windows-release.yml": ["windows-amd64"],
         }
         for relative, platforms in pinned_checksums.items():
@@ -165,7 +163,7 @@ class PrepareBundledJcefTest(unittest.TestCase):
                 {path.name for path in resources.iterdir()},
             )
 
-    def test_macos_bundles_are_pinned_for_both_chip_families(self) -> None:
+    def test_macos_bundle_is_pinned_for_apple_silicon_only(self) -> None:
         self.assertEqual(
             "jcef-natives-macosx-arm64",
             JCEF.PLATFORM_PACKAGES["macosx-arm64"]["artifact"],
@@ -174,14 +172,7 @@ class PrepareBundledJcefTest(unittest.TestCase):
             "685b27b3dc7f6899a7d4a3a3d58978c95c36ebd1afd571c7027a66fe6f1252a0",
             JCEF.PLATFORM_PACKAGES["macosx-arm64"]["sha256"],
         )
-        self.assertEqual(
-            "jcef-natives-macosx-amd64",
-            JCEF.PLATFORM_PACKAGES["macosx-amd64"]["artifact"],
-        )
-        self.assertEqual(
-            "0a49f85ebc8f942fae81bc0120950ce83a629696352338f000856ee72580908a",
-            JCEF.PLATFORM_PACKAGES["macosx-amd64"]["sha256"],
-        )
+        self.assertNotIn("macosx-amd64", JCEF.PLATFORM_PACKAGES)
 
     def test_validate_macos_bundle_accepts_required_runtime(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

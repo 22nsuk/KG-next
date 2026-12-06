@@ -7,6 +7,8 @@ All notable maintenance updates to this fork are documented here.
 - Extract KataGo `kata-raw-nn` heat-map parsing from `Leelaz`, exclude pass probability from board rows, and keep in-flight responses connected to the current display lists across heat-map resets.
 ### KG-next
 
+- Stop building and publishing the Intel Mac (`mac-intel.with-katago.dmg`) package. macOS releases now cover Apple Silicon only: the release topology, publisher, release notes, R2 mirror, DMG packaging, signing and validation scripts no longer have an Intel unit, and an Intel DMG found in a draft release keeps it unpublished. The KataGo engine catalog entry for Intel Macs and its source-build job are unchanged. See [README](README.md).
+
 - Preserve the rest of a starting position when deleting or recoloring one setup stone. Recalculate later moves and variations, retain comments and SGF metadata through undo, redo and save/reopen, and reject edits that would make a continuation illegal without changing the game. Confirm the edited position with the engine before resuming analysis.
 
 - Expose independent PDA and search breadth (WRN) visibility controls in toolbar customization, add an optional candidate display limit to both toolbar layouts, and make these settings reachable through function search. Correct Korean and Japanese WRN labels and retain existing analysis when display preferences change. See [Toolbar settings](docs/TOOLBAR_SETTINGS.md).

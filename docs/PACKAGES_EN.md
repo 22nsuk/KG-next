@@ -43,7 +43,6 @@ Use a full package when moving from JCEF 127 to 152. `windows64.core-update.zip`
 | Windows x64 no-engine portable | `<date>-windows64.without.engine.portable.zip` | Custom KataGo setup |
 | Windows x64 no-engine installer | `<date>-windows64.without.engine.installer.exe` | Users who want installer flow with their own engine |
 | macOS Apple Silicon bundle | `<date>-mac-apple-silicon.with-katago.dmg` | M-series Macs |
-| macOS Intel bundle | `<date>-mac-intel.with-katago.dmg` | Intel Macs |
 | Linux x64 bundle | `<date>-linux64.with-katago.zip` | Linux desktop users |
 | Linux x64 OpenCL bundle | `<date>-linux64.opencl.zip` | Linux users with AMD/Intel GPUs |
 | Linux x64 NVIDIA CUDA bundle | `<date>-linux64.nvidia.zip` | Linux users with NVIDIA GPUs |
@@ -83,7 +82,6 @@ Each experimental package contains project-built KataGo v1.18.2, the B11 default
 | `windows64.without.engine.portable.zip` | Bundled | Not bundled | Not bundled | Unzip and run `LizzieYzy Next.exe` |
 | `windows64.without.engine.installer.exe` | Bundled | Not bundled | Not bundled | Install, then launch from Start Menu or desktop |
 | `mac-apple-silicon.with-katago.dmg` | App runtime | Bundled | Bundled | Follow the installer artwork, drag to Applications, then eject the DMG |
-| `mac-intel.with-katago.dmg` | App runtime | Bundled | Bundled | Follow the installer artwork, drag to Applications, then eject the DMG |
 | `linux64.with-katago.zip` | Bundled | Bundled | Bundled | Run `start-linux64.sh` |
 | `linux64.opencl.zip` | Bundled | Bundled | Bundled | Run `start-linux64.sh` |
 | `linux64.nvidia.zip` | Bundled | Bundled | Bundled | Run `start-linux64.sh` |

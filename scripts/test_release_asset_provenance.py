@@ -231,7 +231,7 @@ class ReleaseAssetProvenanceTest(unittest.TestCase):
     def test_rejects_wrong_name_platform_run_and_source_sha(self) -> None:
         cases = (
             ({"asset_name": "not-a-release-asset.zip"}, "does not belong"),
-            ({"platform": "mac-amd64"}, "platform"),
+            ({"platform": "mac-arm64"}, "platform"),
             ({"run_id": RUN_ID + 1}, "workflowRunId"),
             ({"run_attempt": RUN_ATTEMPT + 1}, "workflowRunAttempt"),
             ({"target_sha": "b" * 40}, "targetSha"),
