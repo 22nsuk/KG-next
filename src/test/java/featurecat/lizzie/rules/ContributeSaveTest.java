@@ -14,6 +14,7 @@ import featurecat.lizzie.logging.DiagnosticBundleRequest;
 import featurecat.lizzie.logging.LoggingLimits;
 import featurecat.lizzie.logging.LoggingRuntime;
 import featurecat.lizzie.logging.LoggingStatus;
+import featurecat.lizzie.logging.SharedDiagnosticLogs;
 import featurecat.lizzie.logging.WorkDirectoryResolution;
 import java.io.IOException;
 import java.lang.reflect.Field;
@@ -222,6 +223,11 @@ class ContributeSaveTest {
       assertTrue(game.saved);
       String saved = Files.readString(target(game));
       for (String value : remoteText) assertTrue(saved.contains(value), "the SGF itself is unchanged");
+      // The export copies only what the writer has put on disk. Its own short wait is covered by
+      // DiagnosticBundleExporterTest; here a slow writer gets the shared 10 seconds. A writer
+      // still busy after that is not a failure yet: the export reports it as unwrittenRecords.
+      boolean writerIdle = SharedDiagnosticLogs.awaitWriters(runtime);
+      clock.add(ClockMark.now(writerIdle ? "writer-idle" : "writer-still-busy"));
       clock.add(ClockMark.now("request"));
       // How much the queued writer had put on disk: the export copies only what it can read.
       long appLogBytesAtRequest = sizeOrMinusOne(directory.resolve("logs/app.log"));
@@ -229,12 +235,6 @@ class ContributeSaveTest {
       Path zip = new DiagnosticBundleExporter(directory.resolve("exports")).export(request);
       clock.add(ClockMark.now("exported"));
       String persisted = Files.readString(directory.resolve("logs/app.log"));
-      // The export waited for this event; without it the SSH checks below would prove nothing.
-      assertTrue(persisted.contains("Could not save contribution SGF:"), persisted);
-      for (String value : remoteText) {
-        if (ssh) assertFalse(persisted.contains(value), "the writer must protect SSH-derived paths");
-        else assertTrue(persisted.contains(value), "visible local diagnostics retain the path");
-      }
       Map<String, byte[]> bundle = new LinkedHashMap<>();
       try (var archive = new java.util.zip.ZipFile(zip.toFile())) {
         var entries = archive.entries();
@@ -247,6 +247,15 @@ class ContributeSaveTest {
       }
       Supplier<String> exportState =
           () -> exportState(runtime, clock, appLogBytesAtRequest, bundle);
+      // Without this event on disk the SSH checks below would prove nothing.
+      assertTrue(persisted.contains("Could not save contribution SGF:"),
+          () -> "the save failure must be on disk after the export; read "
+              + persisted.getBytes(StandardCharsets.UTF_8).length + " bytes then\n"
+              + exportState.get());
+      for (String value : remoteText) {
+        if (ssh) assertFalse(persisted.contains(value), "the writer must protect SSH-derived paths");
+        else assertTrue(persisted.contains(value), "visible local diagnostics retain the path");
+      }
       boolean recorded = false;
       for (var entry : bundle.entrySet()) {
         String content = new String(entry.getValue(), StandardCharsets.UTF_8);

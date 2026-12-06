@@ -16,9 +16,18 @@ import org.json.JSONObject;
 public final class SharedDiagnosticLogs {
   private SharedDiagnosticLogs() {}
 
+  /**
+   * Waits up to 10 seconds for the records already handed to the log writers to reach the disk,
+   * and says whether they did. An export copies only what is on disk; tests that check a bundle
+   * wait here first instead of leaning on the exporter's own shorter wait.
+   */
+  public static boolean awaitWriters(LoggingRuntime runtime) {
+    return runtime.awaitIdle(10, TimeUnit.SECONDS);
+  }
+
   public static Path assertAppAndBundle(
       LoggingRuntime runtime, String requiredEvent, String... privateText) throws Exception {
-    assertTrue(runtime.awaitIdle(10, TimeUnit.SECONDS), "log writer did not drain");
+    assertTrue(awaitWriters(runtime), "log writer did not drain");
     var request =
         new DiagnosticBundleRequest(
             runtime, runtime.traceSessionSnapshot().scopes(), new JSONObject(), null, "test");
