@@ -1500,7 +1500,7 @@ public class Leelaz {
         initializeStreams(
             this.remoteTransport.stdout(),
             this.remoteTransport.stdin(),
-            this.remoteTransport.stderr());
+            this.remoteTransport.stderr(), true);
         bindCurrentEngineGameStartupIncarnation(engineGameStartupTransaction);
       } catch (IOException e) {
         isDownWithError = true;
@@ -1538,7 +1538,7 @@ public class Leelaz {
         this.javaSSHClosed = false;
         requireCurrentEngineGameStartupTransaction(engineGameStartupTransaction);
         initializeStreams(
-            this.javaSSH.getStdout(), this.javaSSH.getStdin(), this.javaSSH.getSterr());
+            this.javaSSH.getStdout(), this.javaSSH.getStdin(), this.javaSSH.getSterr(), true);
         bindCurrentEngineGameStartupIncarnation(engineGameStartupTransaction);
       } else {
         isDownWithError = true;
@@ -1684,7 +1684,8 @@ public class Leelaz {
           process.getOutputStream(),
           process.getErrorStream(),
           processBuilder.directory() == null ? null : processBuilder.directory().toPath(),
-          classifySnapshotFileAccess(launchCommands));
+          classifySnapshotFileAccess(launchCommands),
+          true);
       bindCurrentEngineGameStartupIncarnation(engineGameStartupTransaction);
       if (bundledCommand) {
         updateBundledStartupStage(
@@ -4736,6 +4737,11 @@ public class Leelaz {
   }
 
   private void initializeStreams(InputStream stdout, OutputStream stdin, InputStream stderr) {
+    initializeStreams(stdout, stdin, stderr, false);
+  }
+
+  private void initializeStreams(
+      InputStream stdout, OutputStream stdin, InputStream stderr, boolean newEngineLaunch) {
     initializeStreams(
         stdout,
         stdin,
@@ -4743,7 +4749,8 @@ public class Leelaz {
         null,
         useRemoteCompute || useJavaSSH || isSSH
             ? SnapshotFileAccessKind.UNSUPPORTED
-            : SnapshotFileAccessKind.DIRECT_LOCAL);
+            : SnapshotFileAccessKind.DIRECT_LOCAL,
+        newEngineLaunch);
   }
 
   private void initializeStreams(
@@ -4752,6 +4759,16 @@ public class Leelaz {
       InputStream stderr,
       Path processWorkingDirectory,
       SnapshotFileAccessKind snapshotFileAccessKind) {
+    initializeStreams(stdout, stdin, stderr, processWorkingDirectory, snapshotFileAccessKind, false);
+  }
+
+  private void initializeStreams(
+      InputStream stdout,
+      OutputStream stdin,
+      InputStream stderr,
+      Path processWorkingDirectory,
+      SnapshotFileAccessKind snapshotFileAccessKind,
+      boolean newEngineLaunch) {
     BufferedReader nextInputStream = new BufferedReader(new InputStreamReader(stdout));
     BufferedOutputStream nextOutputStream = createCommandOutputStream(stdin);
     BufferedReader nextErrorStream = new BufferedReader(new InputStreamReader(stderr));
@@ -4825,6 +4842,9 @@ public class Leelaz {
             nextBinding.suppressGlobalEnginePresentation
                 || suppressGlobalEnginePresentationUntilOwned;
         beforeReaderBindingPublicationForTest();
+        // Old terminal cleanup may have set the shared error after the early launch reset.
+        // Only a successful new launch owns a fresh error state at this cutover.
+        if (newEngineLaunch) isDownWithError = false;
         readerStreamBinding = nextBinding;
         isTuning = false;
         startGetCommandList = false;
@@ -4873,6 +4893,9 @@ public class Leelaz {
             nextBinding.suppressGlobalEnginePresentation
                 || suppressGlobalEnginePresentationUntilOwned;
         beforeReaderBindingPublicationForTest();
+        // Old terminal cleanup may have set the shared error after the early launch reset.
+        // Only a successful new launch owns a fresh error state at this cutover.
+        if (newEngineLaunch) isDownWithError = false;
         readerStreamBinding = nextBinding;
         isTuning = false;
         startGetCommandList = false;
