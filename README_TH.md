@@ -79,12 +79,11 @@
 | Windows, ตั้งค่าเอนจินเอง, portable | `*windows64.without.engine.portable.zip` |
 | Windows, ตั้งค่าเอนจินเอง, ต้องการตัวติดตั้ง | `*windows64.without.engine.installer.exe` |
 | macOS Apple Silicon | `*mac-apple-silicon.with-katago.dmg` |
-| macOS Intel | `*mac-intel.with-katago.dmg` |
 | Linux | `*linux64.with-katago.zip` |
 
 แพ็กเกจฉบับเต็มสำหรับแบ็กเอนด์ CPU, OpenCL, CUDA, TensorRT และ Metal รวมถึงแพ็กเกจ Linux ใช้ KataGo `v1.18.2` ส่วน Linux NVIDIA ยังคงใช้ CUDA 12.1 เพื่อความเข้ากันได้ของสภาพแวดล้อม
 
-โมเดลเริ่มต้นคือ `kata1-tf3-b11c768-s11003M-d5973M-7gres.bin.gz` ดูรายละเอียดใน `src/main/resources/katago-assets.json` การเปลี่ยนแปลงนี้ยังไม่ได้ทดสอบประสิทธิภาพ GPU ของโมเดลนี้
+โมเดลเริ่มต้นคือ `kata1-tf3-b11c768-s12382M-d6533M.bin.gz` ดูรายละเอียดใน `src/main/resources/katago-assets.json` การเปลี่ยนแปลงนี้ยังไม่ได้ทดสอบประสิทธิภาพ GPU ของโมเดลนี้
 
 หมายเหตุ NVIDIA และ TensorRT:
 

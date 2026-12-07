@@ -1,0 +1,162 @@
+# pr-risk-gate 설정 — KG-next (머지된 PR 205건으로 백테스트한 넓은 후보, 2026-12-06)
+#
+# 적용되는 것은 기본 브랜치에 올라간 이 파일뿐이에요. PR이 이 파일을 고쳐도 그 PR에는 적용되지 않고,
+# 이 파일을 고치는 PR은 언제나 critical이에요(.github/** 규칙).
+#
+# 등급은 세 가지예요.
+#   critical  민감한 파일이 하나라도 있다           → 사람이 꼼꼼히
+#   auto      모든 파일이 safe이고 크기 한도 안이다  → 자동 머지 가능
+#   review    그 밖의 전부                         → 사람이 훑어봄
+# 어느 목록에도 없는 파일은 review예요. 자동으로 보내고 싶은 것만 safe에 적으세요.
+
+version = 1
+
+# observe: 라벨과 코멘트만 남겨요. 처음에는 이걸로 몇 주 지켜보세요.
+# enforce: auto 등급 PR에 GitHub 자동 머지를 켜요. 바꿀 때는 install.py --enforce on을 쓰세요(워크플로 권한도 같이 바뀌어요).
+mode = "observe"
+
+[paths]
+# 하나라도 맞으면 critical. safe보다 먼저 봐요.
+# 문법: ** 여러 폴더, * 한 구간, ? 한 글자. 저장소 루트 기준이고 대소문자는 구분하지 않아요.
+critical = [
+  ".github/**", ".claude/**", "REVIEW.md", "**/CODEOWNERS", ".gitattributes", ".gitmodules",
+  "**/.mcp.json", "**/*.sql", "**/Dockerfile*", "**/*.tf", "**/.env*",
+  "**/package.json", "**/package-lock.json", "**/pnpm-lock.yaml", "**/yarn.lock",
+  "**/requirements*.txt", "**/pyproject.toml", "**/poetry.lock", "**/uv.lock",
+  "**/go.mod", "**/go.sum", "**/Cargo.toml", "**/Cargo.lock", "**/Gemfile*",
+  "**/Pipfile*", "**/setup.py", "**/pom.xml", "**/build.gradle*", "**/*.csproj",
+  "**/composer.json", "**/composer.lock", "**/CMakeLists.txt", "**/*.cmake",
+  # --- KG-next ---
+  # PR의 CI가 하는 일을 정하는 것은 ci.yml이 부르는 scripts/run_local_ci.py와 scripts/ci_acceptance.py예요.
+  # 릴리스 워크플로도 scripts/의 패키징·서명·업로드 스크립트를 불러요. .github 밖에 있는 CI예요.
+  "scripts/**",
+  # 릴리스 입력(entitlements, 아이콘)과 저장소에 든 실행 파일. jar는 줄 수가 0으로 잡혀 크기 한도에 안 걸려요.
+  "packaging/**", "clockHelper/**", "**/*.jar",
+  # 내려받을 엔진의 주소와 해시를 정하는 파일.
+  "src/main/resources/katago-assets.json",
+  # SSH 접속, 자격 증명 저장, 원격 엔진 통신.
+  "src/*/java/featurecat/lizzie/analysis/ssh/**", "src/*/java/featurecat/lizzie/analysis/remote/**",
+  # 업데이트, 엔진 내려받기·압축 풀기·실행, 외부 프로세스 실행.
+  "src/*/java/featurecat/lizzie/update/**", "src/*/java/featurecat/lizzie/analysis/ReadBoardUpdate*",
+  "src/*/java/featurecat/lizzie/util/KataGo*", "src/*/java/featurecat/lizzie/util/CommandLaunchHelper*",
+  # 자격 증명 암호화에 쓰는 키가 든 파일과 그 암호화 코드, analysis/ssh 밖에 있는 SSH 엔진 제어.
+  "src/*/java/featurecat/lizzie/util/Utils*", "src/*/java/featurecat/lizzie/util/Base64Aes*",
+  "src/*/java/featurecat/lizzie/analysis/SshEngineController*",
+  # 진단 로그와 지원용 ZIP. 무엇을 가리고 무엇을 내보낼지 정하는 코드예요(ExportSanitizer, ConfigExportProjection 등).
+  "src/*/java/featurecat/lizzie/logging/**",
+]
+
+# 경로를 낱말로 쪼갠 뒤(AuthService.ts → auth, service) 이 말로 시작하는 낱말이 있으면 critical.
+# 저장소에서 쓰는 도메인 말(예: "ledger", "payroll")을 더하세요.
+critical_keywords = [
+  "auth", "oauth", "login", "signin", "signup", "sso", "saml", "jwt", "password",
+  "passwd", "credential", "secret", "token", "crypto", "security", "csrf", "cors",
+  "permission", "rbac", "acl", "admin", "payment", "billing", "checkout", "refund",
+  "invoice", "payout", "subscription", "migrat", "schema", "deploy", "infra", "terraform",
+  "helm", "k8s", "kube", "docker", "webhook",
+]
+# KG-next: 기본값에서 session을 뺐어요. 이 저장소에서는 "분석 세션"이라는 뜻이고(WholeGameAnalysisSession 등),
+# SSH 쪽 세션은 위 경로 규칙(analysis/ssh/**)이 잡아요.
+# 키워드에 걸리지만 민감하지 않은 낱말.
+# KG-next: InFrameLayout(창 안 배치)은 infra가 아니고, EngineAuthority(엔진 소유권)는 auth가 아니에요.
+ignore_tokens = ["author", "authors", "authored", "tokenize", "tokenizer", "tokenizers",
+  "authority", "inframelayout", "inframelayouttest", "inframeleftoverdraghandles", "inframeleftoverdraghandlestest"]
+# 키워드 검사를 하지 않는 파일. 실행되지 않는 글과 그림 형식만 넣으세요(docs/security.md 같은 문서가 critical이 되지 않게).
+keyword_exempt = ["**/*.md", "**/*.mdx", "**/*.rst", "**/*.png", "**/*.jpg", "**/*.jpeg", "**/*.gif", "**/*.webp"]
+
+# 자동 머지하지 않고 언제나 사람이 훑어볼 파일. critical 다음, safe보다 먼저 봐요.
+# 기본값은 에이전트가 읽고 따르는 글이에요. 형식은 문서지만 바뀌면 에이전트의 동작이 바뀌어요.
+# 이 저장소의 제품이 글이라면(스킬, 프롬프트, 약관, 가격표 등) 그 폴더를 여기에 더하세요.
+review = [
+  "**/CLAUDE.md", "**/AGENTS.md", "**/SKILL.md", "**/skills/**", "**/prompts/**",
+  ".agents/**", ".codex/**", ".cursor/**",
+  # --- KG-next --- 2만 줄이 넘는 파일이에요. 업데이트 설치와 외부 jar 실행이 이 안에 섞여 있어 경로로 가를 수 없어요.
+  "src/main/java/featurecat/lizzie/gui/LizzieFrame.java",
+  # --- KG-next --- 아래는 `gate.py paths`가 통로 안에서 찾아낸 파일이에요. 이름은 평범하지만 작은 변경도 사람이 봐야 해요.
+  # 새 파일이 이런 일을 하게 되면 `gate.py paths`를 다시 돌려 이 목록에 더하세요.
+  # 엔진 프로세스를 띄우거나 명령줄을 만드는 코드.
+  "src/main/java/featurecat/lizzie/Lizzie.java", "src/main/java/featurecat/lizzie/analysis/Leelaz.java",
+  "src/main/java/featurecat/lizzie/analysis/AnalysisEngine.java",
+  "src/main/java/featurecat/lizzie/analysis/ContributeEngine.java",
+  "src/main/java/featurecat/lizzie/analysis/ReadBoard.java",
+  "src/main/java/featurecat/lizzie/analysis/HumanSlAnalysisRunner.java",
+  "src/main/java/featurecat/lizzie/analysis/BenchmarkExecution.java",
+  "src/main/java/featurecat/lizzie/analysis/EngineStartupDiagnostics.java",
+  "src/main/java/featurecat/lizzie/analysis/EngineCommandVisibility.java",
+  "src/main/java/featurecat/lizzie/analysis/FastLink.java",
+  "src/main/java/featurecat/lizzie/analysis/gtpconfig/GtpConfigurationProbe.java",
+  "src/main/java/featurecat/lizzie/gui/GetEngineLine.java",
+  "src/main/java/featurecat/lizzie/gui/EngineFailedMessage.java",
+  "src/main/java/featurecat/lizzie/util/AnalysisEngineCommandHelper.java",
+  "src/main/java/featurecat/lizzie/util/NvidiaGpuDetector.java",
+  "src/main/java/featurecat/lizzie/util/GraphicsDriverDiagnostics.java",
+  "src/main/java/featurecat/lizzie/util/katago/tuning/AppleSiliconHardwareProbe.java",
+  # 밖으로 요청을 보내거나 포트를 여는 코드.
+  "src/main/java/featurecat/lizzie/util/NetworkProxy.java",
+  "src/main/java/featurecat/lizzie/util/AjaxHttpRequest.java", "src/main/java/featurecat/lizzie/gui/web/**",
+  "src/main/java/featurecat/lizzie/gui/OnlineDialog.java", "src/main/java/featurecat/lizzie/gui/YikeApiClient.java",
+  "src/main/java/featurecat/lizzie/gui/BrowserFrame.java",
+  "src/main/java/featurecat/lizzie/teacher/TeacherLlmClient.java",
+  "src/main/java/featurecat/lizzie/teacher/TeacherResponseBudget.java",
+  "src/main/java/featurecat/lizzie/analysis/GetFoxRequest.java",
+  "src/main/java/featurecat/lizzie/analysis/GetTencentRequest.java", "src/main/java/featurecat/lizzie/gui/HumanSlStrengthDialog.java",
+  # 비밀번호·API 키를 입력받는 화면.
+  "src/main/java/featurecat/lizzie/gui/RemoteComputeDialog.java",
+  "src/main/java/featurecat/lizzie/gui/RemoteEngineSettings.java",
+  "src/main/java/featurecat/lizzie/gui/MoreEngines.java",
+  "src/main/java/featurecat/lizzie/gui/ContributeSettings.java",
+  "src/main/java/featurecat/lizzie/teacher/TeacherSettingsDialog.java",
+]
+
+# 자동 머지해도 되는 파일. 폴더 통째(tests/**)보다 확장자까지 적는 쪽이 안전해요.
+# 넓히기 전에 learn.py audit으로 과거 PR에 적용해 보세요.
+safe = [
+  "**/*.md", "**/*.mdx", "**/*.rst",
+  "docs/**/*.png", "docs/**/*.jpg", "docs/**/*.jpeg", "docs/**/*.gif", "docs/**/*.webp",
+  # --- KG-next --- 측정 기록. 저장소의 CI도 문서로 취급해요(scripts/ci_acceptance.py의 documentation_only).
+  "docs/performance/**/*.csv", "docs/performance/**/*.json",
+]
+
+# 조건부 허용: 여기 맞는 코드는 아래 조건을 모두 채울 때만 auto예요.
+#   테스트 파일에 추가된 줄이 있다 · 테스트가 줄지 않았다 · 전체 변경이 with_tests_max_lines 이하다 ·
+#   "먼저 볼 곳"에 걸린 임시 처리(except: pass, TODO, 건너뛴 테스트 등)가 없다
+# 함께 바뀐 테스트 파일은 이 통로의 일부로 봐요. 비워 두면 쓰지 않아요.
+# 폴더 통째보다 확장자까지 적으세요(예: ["src/utils/**/*.ts"]). 바이너리 파일은 줄 수가 0으로 잡혀 크기 한도에 걸리지 않아요.
+# CI가 실제로 테스트를 돌리는 코드만 넣으세요. CI가 못 돌리는 코드(GPU, 외부 서비스, 특정 기기)는 review에 두세요.
+# 넓히기 전에 learn.py audit --compare로 과거 PR에 적용해 보세요.
+# --- KG-next --- 위 민감 경로와 LizzieFrame.java를 뺀 Java 코드 전부, 번역 문자열, 테스트만 더하는 PR.
+safe_with_tests = ["src/main/java/**/*.java", "src/test/java/**/*.java", "src/main/resources/l10n/*.properties"]
+
+# 봇 업데이트 통로: authors.auto_bots에 적은 봇이 올린 PR에서만 safe로 보는 파일. critical보다 먼저 봐요.
+# 의존성 봇이 고치는 파일(잠금 파일, 워크플로의 액션 버전)은 민감 경로라, 이걸 적지 않으면 봇 PR은 전부 critical이에요.
+# PR의 커밋이 전부 그 봇의 것(GitHub이 서명)일 때만 열려요. 봇 브랜치에 사람이 커밋을 얹으면 닫혀요.
+# 예: ["**/uv.lock", ".github/workflows/*.yml"]. 큰 버전 올림을 빼려면 dependabot.yml의 update-types로 거르세요.
+bot_updates = []
+
+# 최근에 되돌리거나 급히 고친 파일. 걸리면 auto가 되지 않고 "먼저 볼 곳"에 나와요. learn.py learn이 후보를 뽑아 줘요.
+hotspots = []
+
+[limits]
+auto_max_lines = 300   # 이보다 크면 safe 파일뿐이어도 auto가 아니에요
+auto_max_files = 15
+with_tests_max_lines = 120   # 조건부 허용(safe_with_tests)의 크기 한도
+large_lines = 600      # 이보다 크면 "큰 변경"으로 표시해요
+large_files = 25
+
+[authors]
+# GitHub의 author_association 값. 여기 없는 작성자와 포크 PR은 auto가 되지 않아요.
+trusted = ["OWNER", "MEMBER", "COLLABORATOR"]
+# 신뢰 목록 밖이어도 auto를 허용할 봇 계정(예: "dependabot[bot]"). 그래도 파일이 safe이거나 paths.bot_updates 안이어야 해요.
+auto_bots = []
+
+[checks]
+# 로컬 preflight가 돌리는 검사 명령. 예: ["npm test", "npm run lint"]
+commands = []
+timeout_seconds = 900
+
+[merge]
+method = "squash"         # squash, merge, rebase
+hold_label = "gate:hold"  # 이 라벨이 붙은 PR은 critical로 봐요. 사람이든 리뷰 봇이든 붙일 수 있어요.
+
+[notes]
+content = true   # 추가된 줄에서 except: pass, TODO, 건너뛴 테스트 같은 임시 처리를 찾아 "먼저 볼 곳"에 적어요

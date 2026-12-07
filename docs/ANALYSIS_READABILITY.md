@@ -98,7 +98,7 @@ and missing measured-zero scores. Both images use the current platform's fonts. 
 coordinate and analysis-provenance regression tests remain applicable.
 
 ```bash
-mvn -B -Dfmt.skip=true -Djava.awt.headless=true \
+./mvnw -B -Dfmt.skip=true -Djava.awt.headless=true \
   -Dtest=BoardAnalysisTurnTest,LizzieFrameRegressionTest,WinrateReadingTest,MoveStatusLineTest,BoardNamePlateTest,MoveStatusTextTest,BoardRendererKoreanNameTest,BoardCoordinateStyleTest,MainWindowTitleTest,AnalysisProvenanceDisplayTest,BoardDataAnalysisProvenanceTest,FunctionSearchTest,LocalizationResourceParityTest test
 ```
 
@@ -118,7 +118,7 @@ The request/session regression suites cover JSON/GTP sidebar throttling, immedia
 updates, and preparing/paused/resumed/terminal state publication without analysis responses.
 
 ```bash
-mvn -B -Dfmt.skip=true -Djava.awt.headless=false -Dlizzie.desktop.required=true \
+./mvnw -B -Dfmt.skip=true -Djava.awt.headless=false -Dlizzie.desktop.required=true \
   -Dtest=AnalysisReadabilityDesktopTest,AnalysisProgressDesktopTest test
 ```
 

@@ -288,7 +288,8 @@ public final class ExactSnapshotEngineRestore {
           localTargets.add(target);
         }
       }
-      requireSupportedRemotePosition(plan, remoteTargets);
+      boolean namesPlayerToMove = namesPlayerToMoveInBand(plan, remoteTargets);
+      requireSupportedRemotePosition(plan, remoteTargets, namesPlayerToMove);
       try {
         if (!localTargets.isEmpty()) {
           StagedSnapshot stagedSnapshot = stageSnapshotSgf(plan, localTargets);
@@ -301,7 +302,7 @@ public final class ExactSnapshotEngineRestore {
               plan, lifecycle == null ? null : lifecycle.stagedSnapshot, remoteTargets);
         }
         if (!remoteTargets.isEmpty()) {
-          restoreRemoteSnapshotInBand(plan, remoteTargets);
+          restoreRemoteSnapshotInBand(plan, remoteTargets, namesPlayerToMove);
         }
         if (!localTargets.isEmpty()) {
           restoreLocalSnapshotSgf(plan, localTargets, lifecycle);
@@ -347,14 +348,34 @@ public final class ExactSnapshotEngineRestore {
     }
   }
 
+  /**
+   * Whether the in-band setup ends with {@code kg-set-player-to-move}. {@code set_position}, with or
+   * without stones, leaves Black to play and {@code set_free_handicap} leaves White, so only a
+   * White-to-play anchor restored by {@code set_position} needs it. Every remote target receives
+   * the same commands, so each must advertise it; otherwise the restore keeps the byte-identical
+   * path of engines without the command.
+   */
+  private static boolean namesPlayerToMoveInBand(RestorePlan plan, List<Leelaz> remoteTargets) {
+    if (remoteTargets.isEmpty() || plan.initialHandicap || plan.snapshotData.blackToPlay) {
+      return false;
+    }
+    for (Leelaz target : remoteTargets) {
+      if (!target.supportsPlayerToMoveSnapshotRestore(plan.admission)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   private static void requireSupportedRemotePosition(
-      RestorePlan plan, List<Leelaz> remoteTargets) {
-    if (remoteTargets.isEmpty() || plan.initialHandicap
+      RestorePlan plan, List<Leelaz> remoteTargets, boolean namesPlayerToMove) {
+    if (remoteTargets.isEmpty() || plan.initialHandicap || namesPlayerToMove
         || plan.snapshotData.blackToPlay || !plan.tail.isEmpty()) {
       return;
     }
-    // set_position leaves Black to play. With no real tail, the next analysis or move command
-    // must name the intended side rather than relying on the engine's default turn.
+    // set_position leaves Black to play. With no real tail and no kg-set-player-to-move, the next
+    // analysis or move command must name the intended side rather than relying on the engine's
+    // default turn.
     for (Leelaz target : remoteTargets) {
       if (!target.namesSideToPlayInCommands()) {
         throw new Failure(
@@ -363,7 +384,8 @@ public final class ExactSnapshotEngineRestore {
     }
   }
 
-  private static void restoreRemoteSnapshotInBand(RestorePlan plan, List<Leelaz> remoteTargets) {
+  private static void restoreRemoteSnapshotInBand(
+      RestorePlan plan, List<Leelaz> remoteTargets, boolean namesPlayerToMove) {
     restoreCommandWithResponse(plan, remoteTargets, buildBoardSizeCommand(plan.boardWidth, plan.boardHeight));
     if ((plan.initialHandicap || plan.emptyOrigin) && !plan.preclear) {
       restoreCommandWithResponse(plan, remoteTargets, "clear_board");
@@ -384,6 +406,11 @@ public final class ExactSnapshotEngineRestore {
       commands.add(handicap.toString());
     } else if (!plan.emptyOrigin) {
       commands.add(buildSetPositionCommand(plan));
+    }
+    if (namesPlayerToMove) {
+      // Before the tail: the engine accepts it only while no move has been played. The anchor's
+      // side then also survives an undo back to it.
+      commands.add("kg-set-player-to-move " + (plan.snapshotData.blackToPlay ? "B" : "W"));
     }
     if (!commands.isEmpty()) {
       restoreCommandsWithResponse(plan, remoteTargets, commands);

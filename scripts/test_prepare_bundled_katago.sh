@@ -8,11 +8,11 @@ source "$ROOT_DIR/scripts/prepare_bundled_katago.sh"
 [[ "$KATAGO_TAG" == "v1.18.2" ]]
 [[ "$(catalog_get katagoSourceCommit)" == "47aadc08518b3e121f22539796c911002f699584" ]]
 [[ "$KATAGO_RELEASE_BASE" == "https://github.com/wimi321/lizzieyzy-next/releases/download/"* ]]
-[[ "$PREFERRED_MODEL_NAME" == "kata1-tf3-b11c768-s11003M-d5973M-7gres.bin.gz" ]]
-[[ "$PREFERRED_MODEL_SIZE_BYTES" == "262039869" ]]
+[[ "$PREFERRED_MODEL_NAME" == "kata1-tf3-b11c768-s12382M-d6533M.bin.gz" ]]
+[[ "$PREFERRED_MODEL_SIZE_BYTES" == "262041254" ]]
 [[ "$MODEL_URL" == "https://media.katagotraining.org/uploaded/networks/models/kata1/$PREFERRED_MODEL_NAME" ]]
 [[ "$PREFERRED_MODEL_SHA256" == \
-  "93bdb63a3bfae4a70db0cb5265287495ecfc10b1ba1cc6814feeba1cdf055871" ]]
+  "956c98c653825131233ca63ffe39f2a2270db957faf8650cddc8a60165b438a1" ]]
 [[ "$HUMAN_SL_CUDA_COMPANION_SHA256" == \
   "$(catalog_get assets.windows-nvidia.executableSha256)" ]]
 for pair in "windows-cpu|$WINDOWS_ASSET" "windows-opencl|$WINDOWS_OPENCL_ASSET" \

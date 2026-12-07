@@ -81,12 +81,13 @@ If you have a Linux x86_64 NVIDIA GPU server but no `WSS` link yet, use [KataGo 
 | Windows, bring your own engine, no installer | `*windows64.without.engine.portable.zip` |
 | Windows, bring your own engine, installer option | `*windows64.without.engine.installer.exe` |
 | macOS Apple Silicon, then drag the app to Applications | `*mac-apple-silicon.with-katago.dmg` |
-| macOS Intel, then drag the app to Applications | `*mac-intel.with-katago.dmg` |
 | Linux | `*linux64.with-katago.zip` |
+
+There is no Intel Mac package. See [README.md](README.md) for the alternatives.
 
 Full packages for CPU, OpenCL, CUDA, TensorRT, and Metal backends, along with the Linux packages, use KataGo `v1.18.2`. Linux NVIDIA remains on CUDA 12.1 for runtime compatibility.
 
-The default model is `kata1-tf3-b11c768-s11003M-d5973M-7gres.bin.gz`. Engine and model pins come from `src/main/resources/katago-assets.json`; this change does not claim GPU performance measurements for this model.
+The default model is `kata1-tf3-b11c768-s12382M-d6533M.bin.gz`. Engine and model pins come from `src/main/resources/katago-assets.json`; this change does not claim GPU performance measurements for this model.
 
 NVIDIA and TensorRT notes:
 

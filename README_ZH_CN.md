@@ -83,7 +83,6 @@ Leela（包括 0.11.0）、Leela Zero/leelaz 和 SAI 引擎已停止支持。启
 | Windows，自己配引擎，免安装 | `*windows64.without.engine.portable.zip` |
 | Windows，自己配引擎，想安装 | `*windows64.without.engine.installer.exe` |
 | macOS Apple Silicon，打开后拖到“应用程序” | `*mac-apple-silicon.with-katago.dmg` |
-| macOS Intel，打开后拖到“应用程序” | `*mac-intel.with-katago.dmg` |
 | Linux | `*linux64.with-katago.zip` |
 
 Windows `portable.zip` 把配置、日志、棋谱、权重和软件内安装的 TensorRT 文件保存在解压目录，主要位于 `user-data/`。删除整个目录即可卸载；换目录升级时，复制 `user-data/` 可保留设置。
@@ -94,7 +93,7 @@ Windows `portable.zip` 把配置、日志、棋谱、权重和软件内安装的
 
 完整包的 CPU、OpenCL、CUDA、TensorRT、Metal 后端和 Linux 包均使用 KataGo `v1.18.2`。Linux NVIDIA 仍使用 CUDA 12.1，以兼顾系统运行环境。
 
-默认模型为 `kata1-tf3-b11c768-s11003M-d5973M-7gres.bin.gz`。引擎与模型以 `src/main/resources/katago-assets.json` 为准；此模型未在本次工作中进行 GPU 性能对比。
+默认模型为 `kata1-tf3-b11c768-s12382M-d6533M.bin.gz`。引擎与模型以 `src/main/resources/katago-assets.json` 为准；此模型未在本次工作中进行 GPU 性能对比。
 
 NVIDIA 和 TensorRT 说明：
 

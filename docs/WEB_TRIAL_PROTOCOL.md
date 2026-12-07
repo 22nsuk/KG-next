@@ -62,7 +62,7 @@ Java 회귀 테스트는 기존 Maven CI에서 실행합니다. 별도 의존성
 실제 JavaScript를 실행하는 프로토콜 검사는 Node 22에서 실행합니다.
 
 ```sh
-mvn -B -Djava.awt.headless=true '-Dtest=featurecat.lizzie.gui.web.*Test' test
+./mvnw -B -Djava.awt.headless=true '-Dtest=featurecat.lizzie.gui.web.*Test' test
 node --test scripts/test_web_trial_protocol.mjs
 ```
 

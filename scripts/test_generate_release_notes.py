@@ -78,7 +78,7 @@ class GenerateReleaseNotesTest(unittest.TestCase):
 
         self.assertEqual("v1.18.2", metadata["katago_version"])
         self.assertEqual(
-            "kata1-tf3-b11c768-s11003M-d5973M-7gres.bin.gz", metadata["model_source"]
+            "kata1-tf3-b11c768-s12382M-d6533M.bin.gz", metadata["model_source"]
         )
         self.assertEqual(
             json.loads((Path(__file__).resolve().parents[1] / "src/main/resources/katago-assets.json").read_text())["assets"]["windows-nvidia"]["assetName"],
@@ -107,6 +107,20 @@ class GenerateReleaseNotesTest(unittest.TestCase):
             self.assertIn("CUDA 12.8", section)
             self.assertIn("windows64.nvidia.portable.zip", section)
             self.assertIn("windows64.nvidia.tensorrt.portable.7z.001", section)
+
+    def test_future_notes_offer_only_the_apple_silicon_dmg(self) -> None:
+        notes = NOTES.build_release_notes(
+            self.asset_map, NOTES.load_bundle_metadata(), "22nsuk/KG-next", "next-2099-01-01.1"
+        )
+        for language in NOTES.RELEASE_LANGUAGES:
+            with self.subTest(language=language):
+                start = notes.index(f"## {language}\n")
+                next_heading = notes.find("\n## ", start + 1)
+                section = notes[start:] if next_heading < 0 else notes[start:next_heading]
+                self.assertIn("mac-apple-silicon.with-katago.dmg", section)
+                self.assertIn("Intel Mac", section)
+        self.assertNotIn("mac-intel", notes)
+        self.assertNotIn("macOS Intel", notes)
 
     def test_future_notes_only_offer_cuda13_when_published(self) -> None:
         asset_map = dict(self.asset_map, windows_nvidia_cuda13_portable=None)

@@ -481,6 +481,23 @@ public class Leelaz {
   private static final long LOAD_SGF_NO_RESPONSE_EXTRA_TIMEOUT_MILLIS = 2000L;
   private static final long LOAD_SGF_NO_RESPONSE_TIMEOUT_MILLIS =
       LOAD_SGF_PENDING_RESPONSE_GRACE_TIMEOUT_MILLIS + LOAD_SGF_NO_RESPONSE_EXTRA_TIMEOUT_MILLIS;
+
+  /** How often a failed send rechecks its peers, and how long a loadsgf may stay unanswered. */
+  private record LoadSgfTimeouts(long sendFailureCleanupMillis, long noResponseMillis) {}
+
+  private static final LoadSgfTimeouts DEFAULT_LOAD_SGF_TIMEOUTS =
+      new LoadSgfTimeouts(
+          LOAD_SGF_SEND_FAILURE_CLEANUP_TIMEOUT_MILLIS, LOAD_SGF_NO_RESPONSE_TIMEOUT_MILLIS);
+  private static volatile LoadSgfTimeouts loadSgfTimeouts = DEFAULT_LOAD_SGF_TIMEOUTS;
+
+  /** For a test whose engine stays silent on purpose; a dispatch keeps the pair it started with. */
+  static void setLoadSgfTimeoutsForTest(long sendFailureCleanupMillis, long noResponseMillis) {
+    loadSgfTimeouts = new LoadSgfTimeouts(sendFailureCleanupMillis, noResponseMillis);
+  }
+
+  static void resetLoadSgfTimeoutsForTest() {
+    loadSgfTimeouts = DEFAULT_LOAD_SGF_TIMEOUTS;
+  }
   private static final int ENGINE_DIAGNOSTIC_TAIL_LINES = 40;
   private static final ScheduledExecutorService LOAD_SGF_CLEANUP_EXECUTOR =
       Executors.newSingleThreadScheduledExecutor(Leelaz::newLoadSgfCleanupThread);
@@ -987,6 +1004,8 @@ public class Leelaz {
     }
     MoveFocusResponse probe = new MoveFocusResponse(null, true, true);
     moveFocusBoundary = probe;
+    // No color needed: dispatchMoveFocusLine swallows the probe's info lines, and finish() re-sends
+    // ordinary analysis that names the side. An uncolored search changes no engine turn.
     Runnable send = () -> sendMoveFocusCommand(
         "kata-analyze " + getInterval() + " rootInfo true focus pass 0", probe);
     // Physical write admission must never wait while holding the user-pause monitor.
@@ -7242,6 +7261,7 @@ public class Leelaz {
         || normalized.startsWith("loadsgf ")
         || normalized.equals("set_position")
         || normalized.startsWith("set_position ")
+        || normalized.startsWith("kg-set-player-to-move ")
         || normalized.startsWith("boardsize ")
         || normalized.startsWith("rectangular_boardsize ")
         || normalized.startsWith("fixed_handicap ")
@@ -10725,6 +10745,15 @@ public class Leelaz {
         }
       }
     } finally {
+      if (executors.ownsTransportClose) {
+        // The reader claimed this close, for an engine that ended by itself or for a live one it
+        // retired (the Zen GTP update notice), so a later quit no longer owns the close and
+        // reports nothing. Release only the exact child here, now if it has exited or else when
+        // it exits. processStopped would also settle owner-keyed state, and a restart opens its
+        // new identity before initializeStreams waits for this cleanup, so it could close the
+        // replacement's.
+        AnalysisResourceCoordinator.releaseLocalComputeProcess(binding.process);
+      }
       shutdownReaderExecutors(executors);
     }
   }
@@ -12105,8 +12134,9 @@ public class Leelaz {
     }
     if (isKatago && !Lizzie.leelaz.isKatago) {
       if (adapted.startsWith("lz-")) adapted = "kata-" + adapted.substring(3);
-      if (adapted.startsWith("heat")) adapted = "kata-raw-nn " + new Random().nextInt(8);
+      if (adapted.startsWith("heat")) adapted = kataRawNnCommand(false, false);
     }
+    if (isKatago) adapted = withoutUnsupportedRawNnPlayer(adapted);
     if (!isKatago && Lizzie.leelaz.isKatago) {
       if (adapted.startsWith("kata-raw")) adapted = "heatmap";
       if (adapted.startsWith("kata-")) adapted = "lz-" + adapted.substring(5);
@@ -12116,6 +12146,29 @@ public class Leelaz {
       }
     }
     return parsed.withPayload(command, adapted);
+  }
+
+  /**
+   * Drops a leading kata-raw-nn color this receiver would reject with the whole command (KataGo
+   * before 1.17.0). The primary names a color only when its own engine takes one.
+   */
+  private String withoutUnsupportedRawNnPlayer(String payload) {
+    String[] words = payload.split("\\s+", 3);
+    if (words.length < 2
+        || !words[0].equals("kata-raw-nn")
+        || !isGtpPlayerColor(words[1])
+        || supportsRawNnPlayerColor()) {
+      return payload;
+    }
+    return words.length == 2 ? words[0] : words[0] + " " + words[2];
+  }
+
+  /** The player words KataGo's PlayerIO::tryParsePlayer accepts. */
+  private static boolean isGtpPlayerColor(String word) {
+    return switch (word.toLowerCase(Locale.ROOT)) {
+      case "b", "w", "black", "white" -> true;
+      default -> false;
+    };
   }
 
   String adaptRootTreeReuseForReceiver(String command) {
@@ -12866,6 +12919,21 @@ public class Leelaz {
    * arbitrary static position in-band when the engine cannot read host snapshot files.
    */
   final boolean supportsSetPositionSnapshotRestore(ExactSnapshotRestoreAdmission admission) {
+    return advertisesInBandRestoreCommand(admission, "set_position");
+  }
+
+  /**
+   * Whether the current reader advertised {@code kg-set-player-to-move}, which names the player to
+   * move in a position without moves. {@code set_position} always leaves Black to play; this is how
+   * an in-band restore gives the engine White's turn. Only KG's KataGo fork has the command.
+   */
+  final boolean supportsPlayerToMoveSnapshotRestore(ExactSnapshotRestoreAdmission admission) {
+    return advertisesInBandRestoreCommand(admission, "kg-set-player-to-move");
+  }
+
+  /** Binds an advertised capability to the admission, so a later reader cannot inherit it. */
+  private boolean advertisesInBandRestoreCommand(
+      ExactSnapshotRestoreAdmission admission, String command) {
     requireExactSnapshotRestoreAdmission(admission);
     ReaderStreamBinding binding = currentReaderStreamBinding();
     if (binding.terminated) {
@@ -12877,7 +12945,7 @@ public class Leelaz {
       boolean supported =
           endGetCommandList
               && commandListBinding == binding
-              && commandLists.contains("set_position");
+              && commandLists.contains(command);
       if (supported) {
         if (this == admission.authority) admission.authorityInBandBinding = binding;
         else admission.mirrorInBandBinding = binding;
@@ -14647,6 +14715,7 @@ public class Leelaz {
         && (command.startsWith("loadsgf ")
             || command.equals("set_position")
             || command.startsWith("set_position ")
+            || command.startsWith("kg-set-player-to-move ")
             || command.startsWith("play ")
             || command.startsWith("komi ")
             || command.startsWith("boardsize ")
@@ -19257,9 +19326,7 @@ public class Leelaz {
   }
 
   private static final class LoadSgfDispatch {
-    private static final long PENDING_RESPONSE_TIMEOUT_NANOS =
-        TimeUnit.MILLISECONDS.toNanos(LOAD_SGF_NO_RESPONSE_TIMEOUT_MILLIS);
-
+    private final LoadSgfTimeouts timeouts = loadSgfTimeouts;
     private final Runnable afterConsumed;
     private final String responseDescription;
     private final AtomicInteger pendingConsumers = new AtomicInteger(0);
@@ -19325,7 +19392,7 @@ public class Leelaz {
       }
       LOAD_SGF_CLEANUP_EXECUTOR.schedule(
           this::runSendFailureFallbackCleanup,
-          LOAD_SGF_SEND_FAILURE_CLEANUP_TIMEOUT_MILLIS,
+          timeouts.sendFailureCleanupMillis(),
           TimeUnit.MILLISECONDS);
     }
 
@@ -19370,12 +19437,13 @@ public class Leelaz {
       if (finishedAtNanos < 0L) {
         return false;
       }
-      return nowNanos - finishedAtNanos >= PENDING_RESPONSE_TIMEOUT_NANOS;
+      return nowNanos - finishedAtNanos
+          >= TimeUnit.MILLISECONDS.toNanos(timeouts.noResponseMillis());
     }
 
     private void awaitCompletion() {
       try {
-        if (completion.await(LOAD_SGF_NO_RESPONSE_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) {
+        if (completion.await(timeouts.noResponseMillis(), TimeUnit.MILLISECONDS)) {
           return;
         }
         recordFailureAndCancelPendingConsumers(
@@ -19384,7 +19452,7 @@ public class Leelaz {
                 "Timed out while waiting for "
                     + responseDescription
                     + " response after "
-                    + LOAD_SGF_NO_RESPONSE_TIMEOUT_MILLIS
+                    + timeouts.noResponseMillis()
                     + " ms"));
         completion.await();
       } catch (InterruptedException ex) {
@@ -20573,6 +20641,8 @@ public class Leelaz {
     if (!ponderAfterPlay) {
       return nameCmdfornoponder(turn);
     }
+    // No color needed: the play just queued on this binding hands the engine the turn the board
+    // shows after the move (the opposite of colorString).
     String analyzeCommand =
         isKatago
             ? "kata-analyze " + getInterval() + addKataTag()
@@ -20651,6 +20721,42 @@ public class Leelaz {
           && endGetCommandList
           && commandListBinding == binding
           && commandLists.contains("kg-reuse-root-tree");
+    }
+  }
+
+  /**
+   * Whether this live reader binding's engine takes kata-raw-nn's leading color. KataGo added it in
+   * 1.17.0 (upstream 186fa9b2) and rejects the whole command before that; list_commands cannot
+   * tell, so the binding's own {@code version} reply decides.
+   */
+  boolean supportsRawNnPlayerColor() {
+    ReaderStreamBinding binding = currentReaderStreamBinding();
+    return isKatago
+        && !binding.terminated
+        && reportsVersionAtLeast(binding.reportedEngineVersion, 1, 17, 0);
+  }
+
+  /**
+   * Compares a {@code version} reply. KataGo answers {@code 1.18.2+<model>[+<human model>]}, or
+   * whatever {@code -override-version} says; an unreadable reply counts as too old.
+   */
+  static boolean reportsVersionAtLeast(String reported, int major, int minor, int patch) {
+    if (reported == null) return false;
+    String[] parts = reported.trim().split("\\s+", 2)[0].split("\\.");
+    if (parts.length < 2) return false;
+    try {
+      int[] actual = {
+        Integer.parseInt(parts[0]),
+        Integer.parseInt(parts[1]),
+        parts.length > 2 ? Integer.parseInt(parts[2].split("[^0-9]", 2)[0]) : 0
+      };
+      int[] wanted = {major, minor, patch};
+      for (int i = 0; i < actual.length; i++) {
+        if (actual[i] != wanted[i]) return actual[i] > wanted[i];
+      }
+      return true;
+    } catch (NumberFormatException unparsable) {
+      return false;
     }
   }
 
@@ -23841,7 +23947,7 @@ public class Leelaz {
     }
     if (isheatmap) {
       heatcount = new ArrayList<Integer>();
-      sendHeatCommand();
+      sendHeatCommand(addPlayer, blackToPlay);
       return;
     }
     if (this == Lizzie.leelaz && Lizzie.frame != null) {
@@ -23922,6 +24028,10 @@ public class Leelaz {
     else return Lizzie.config.analyzeUpdateIntervalCentisec;
   }
 
+  /**
+   * Callers queue {@code play C m} just before this, which hands the engine the turn the board shows
+   * after the move, so the analysis needs no color.
+   */
   public void pkponder() {
     isPondering = true;
     startPonderTime = System.currentTimeMillis();
@@ -25199,9 +25309,22 @@ public class Leelaz {
   }
 
   private void sendHeatCommand() {
+    sendHeatCommand(false, false);
+  }
+
+  private void sendHeatCommand(boolean addPlayer, boolean blackToPlay) {
     if (isKatago) {
-      sendCommand("kata-raw-nn " + new Random().nextInt(8));
+      sendCommand(kataRawNnCommand(addPlayer, blackToPlay));
     } else sendCommand("heatmap");
+  }
+
+  /**
+   * Names the analysed side as ordinary analysis does: without a color, kata-raw-nn evaluates the
+   * engine's game turn, which need not be the displayed turn.
+   */
+  private String kataRawNnCommand(boolean addPlayer, boolean blackToPlay) {
+    String player = supportsRawNnPlayerColor() ? maybeAddPlayer(addPlayer, blackToPlay) : "";
+    return "kata-raw-nn " + player + new Random().nextInt(8);
   }
 
   public EngineRulesResult engineRulesResult() {

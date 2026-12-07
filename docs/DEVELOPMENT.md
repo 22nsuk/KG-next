@@ -12,27 +12,24 @@
 
 ## 本地构建
 
-### 方案一：使用系统自带 Java / Maven
-
-只要你本机有可用的 Java 和 Maven，就可以直接构建：
+用仓库自带的 Maven Wrapper 构建。它运行 `.mvn/wrapper/maven-wrapper.properties` 固定的 Maven 版本，
+与 CI 和发布构建相同；首次运行时下载该版本、核对 SHA-256，并保存在 `~/.m2/wrapper/dists`。
+本机只需要 JDK：
 
 ```bash
-mvn -B -DskipTests package
+./mvnw -B -DskipTests package
 ```
 
-### 方案二：使用仓库里的工具缓存
+Windows 的 PowerShell 或 cmd 中使用 `.\mvnw.cmd`。Linux/macOS 上 Wrapper 需要 `unzip`：没有它时
+`mvnw` 会改下 `.tar.gz`，与 zip 的校验和不符而停止。IDE 请设置为使用 Maven Wrapper，而不是 IDE
+自带的 Maven。仓库脚本不会自动使用 `PATH` 上的 `mvn`；升级 Maven 版本见
+[Maven Wrapper 升级](DEPENDENCY_UPGRADE.md#maven-wrapper-升级)。
 
-维护这个仓库时，通常优先使用仓库内已经准备好的工具：
-
-- JDK: `.tools/jdk-21/jdk-21.0.10.jdk/Contents/Home`
-- Maven: `.tools/apache-maven-3.9.10/bin/mvn`
-
-示例：
+维护者在 macOS 上常用仓库内的 JDK 缓存：
 
 ```bash
 export JAVA_HOME="$PWD/.tools/jdk-21/jdk-21.0.10.jdk/Contents/Home"
-export PATH="$PWD/.tools/apache-maven-3.9.10/bin:$JAVA_HOME/bin:$PATH"
-mvn -B -DskipTests package
+./mvnw -B -DskipTests package
 ```
 
 构建完成后，当前常用输出包括：
@@ -139,7 +136,7 @@ powershell -ExecutionPolicy Bypass -File scripts/run_local_ci.ps1 -Profile All -
 
 可用 profile 为 `Windows`、`Portable` 和 `All`；加 `-DryRun` / `--dry-run`
 可只查看计划执行的步骤。`LIZZIE_PYTHON`、`LIZZIE_MAVEN`、`LIZZIE_BASH`
-和 `LIZZIE_POWERSHELL` 可用于指定工具路径。
+和 `LIZZIE_POWERSHELL` 可用于指定工具路径；未设置 `LIZZIE_MAVEN` 时使用仓库的 Maven Wrapper。
 
 按职责选择 `--group all|repository|scripts|java|desktop|desktop-races|engine-process|native-clipboard`（PowerShell 为
 `-Group All|Repository|Scripts|Java|Desktop|DesktopRaces|EngineProcess`），默认 `all` 保持原完整 headless 调用，
@@ -214,7 +211,7 @@ Windows 使用临时文件的 ACL 并在测试后恢复。Linux 容器中以 roo
 
 ```bash
 setpriv --bounding-set=-dac_override,-dac_read_search --no-new-privs \
-  mvn -B -Djava.awt.headless=true \
+  ./mvnw -B -Djava.awt.headless=true \
   -Dtest=ConfigReadFailurePreservationTest,WorkDirectoryReadFailurePreservationTest test
 ```
 

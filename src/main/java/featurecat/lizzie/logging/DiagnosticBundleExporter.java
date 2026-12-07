@@ -37,10 +37,12 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -106,6 +108,13 @@ public final class DiagnosticBundleExporter {
 
   void setLogSourceObserverForTests(LogSourceObserver observer) {
     logSourceObserver = observer;
+  }
+
+  // Long enough for a writer behind a slow disk, short enough that a stuck one cannot hold a bundle.
+  private long queuedRecordWaitNanos = TimeUnit.SECONDS.toNanos(2);
+
+  void setQueuedRecordWaitForTests(long millis) {
+    queuedRecordWaitNanos = TimeUnit.MILLISECONDS.toNanos(millis);
   }
 
   private final Path outputDirectory;
@@ -337,6 +346,16 @@ public final class DiagnosticBundleExporter {
     LoggingSettings settings = request.settings();
     Instant captureTime = trace.capturedAt();
     throwIfCancelled(cancel);
+    // The writers work behind a queue: what was logged just before the request may not be on disk.
+    Map<LogStream, Long> unwritten =
+        request
+            .runtime()
+            .awaitWritten(
+                request.submittedMarks(), System.nanoTime() + queuedRecordWaitNanos, cancel);
+    if (!unwritten.isEmpty()) {
+      // The wait may have ended because the caller gave up; leave before creating anything.
+      throwIfCancelled(cancel);
+    }
     OutputRoot outputRoot = prepareOutputDirectory();
     CreatedPartial partial = createPartial(outputRoot);
     ExportSanitizer sanitizer = new ExportSanitizer();
@@ -464,7 +483,14 @@ public final class DiagnosticBundleExporter {
           throwIfCancelled(cancel);
           JSONObject manifest =
               renderManifest(
-                  request, trace, settings, captureTime, sanitizer, sources, processAlias);
+                  request,
+                  trace,
+                  settings,
+                  captureTime,
+                  sanitizer,
+                  sources,
+                  processAlias,
+                  unwritten);
           writeTextEntry(out, "manifest.json", manifest.toString(2));
           LOG.info(
               "diagnostic stage={} state=completed elapsedNanos={}",
@@ -1897,7 +1923,8 @@ public final class DiagnosticBundleExporter {
       Instant captureTime,
       ExportSanitizer sanitizer,
       JSONObject sources,
-      String processAlias) {
+      String processAlias,
+      Map<LogStream, Long> unwritten) {
     JSONObject manifest = new JSONObject();
     manifest.put("applicationSession", request.applicationLogSessionId());
     manifest.put("traceSession", trace.active() ? trace.sessionId() : JSONObject.NULL);
@@ -1916,6 +1943,14 @@ public final class DiagnosticBundleExporter {
     }
     manifest.put("aliases", aliases);
     manifest.put("sources", sources);
+    if (!unwritten.isEmpty()) {
+      // These were accepted before the request and are missing from the copied logs.
+      JSONObject pending = new JSONObject();
+      unwritten.forEach(
+          (stream, count) ->
+              pending.put(stream.name().toLowerCase(Locale.ROOT).replace('_', '-'), count));
+      manifest.put("unwrittenRecords", pending);
+    }
     return manifest;
   }
 

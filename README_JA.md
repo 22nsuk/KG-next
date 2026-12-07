@@ -79,12 +79,11 @@ Linux x86_64 の NVIDIA GPU サーバーがあり、まだ `WSS` リンクがな
 | Windows、自分のエンジンを使う、非インストール | `*windows64.without.engine.portable.zip` |
 | Windows、自分のエンジンを使う、インストーラあり | `*windows64.without.engine.installer.exe` |
 | macOS Apple Silicon | `*mac-apple-silicon.with-katago.dmg` |
-| macOS Intel | `*mac-intel.with-katago.dmg` |
 | Linux | `*linux64.with-katago.zip` |
 
 CPU、OpenCL、CUDA、TensorRT、Metal の各バックエンド向けフルパッケージと Linux パッケージは KataGo `v1.18.2` を使用します。Linux NVIDIA 版は実行環境との互換性のため CUDA 12.1 を維持しています。
 
-既定モデルは `kata1-tf3-b11c768-s11003M-d5973M-7gres.bin.gz` です。エンジンとモデルは `src/main/resources/katago-assets.json` を参照してください。このモデルの GPU 性能比較は今回実施していません。
+既定モデルは `kata1-tf3-b11c768-s12382M-d6533M.bin.gz` です。エンジンとモデルは `src/main/resources/katago-assets.json` を参照してください。このモデルの GPU 性能比較は今回実施していません。
 
 NVIDIA と TensorRT:
 

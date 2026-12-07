@@ -116,7 +116,7 @@ Use the same probe source in both checkouts, with JDK 21 on Linux. Build each
 checkout's own production and test classes and its dependency classpath:
 
 ```sh
-mvn -B -ntp -DskipTests test-compile dependency:build-classpath \
+./mvnw -B -ntp -DskipTests test-compile dependency:build-classpath \
   -Dmdep.outputFile=target/probe-classpath.txt -Dmdep.includeScope=test
 
 movelist_probe_source="/path/to/candidate/docs/performance/2026-11-12/MovelistRefreshProbe.java"

@@ -31,7 +31,6 @@
 | Windows x64, 직접 엔진 설정 | `<date>-windows64.without.engine.portable.zip` |
 | Windows x64, 내 엔진 사용 + 설치형 | `<date>-windows64.without.engine.installer.exe` |
 | macOS Apple Silicon | `<date>-mac-apple-silicon.with-katago.dmg` |
-| macOS Intel | `<date>-mac-intel.with-katago.dmg` |
 | Linux x64 | `<date>-linux64.with-katago.zip` |
 
 ## Windows
@@ -61,8 +60,8 @@ NVIDIA 그래픽카드인지 확실하지 않다면 일반 `windows64.opencl.por
 
 ## macOS
 
-1. Apple Silicon 인지 Intel 인지 확인합니다.
-2. 맞는 `.dmg` 를 엽니다.
+1. Apple Silicon Mac 인지 확인합니다. Intel Mac 용 패키지는 제공하지 않습니다([README.md](../README.md) 참고).
+2. `.dmg` 를 엽니다.
 3. `KG-next.app` 을 `Applications` 로 드래그합니다.
 4. 처음 막히면 `시스템 설정 -> 개인정보 보호 및 보안` 에서 `그래도 열기` 를 선택합니다.
 

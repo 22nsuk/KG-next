@@ -181,21 +181,7 @@ public final class AnalysisResourceCoordinator {
       String claimedEngineId,
       boolean identityAlreadyClaimed,
       Object expectedForegroundSample) {
-    // Shutdown requests are asynchronous. Keep a still-alive child registered so benchmark
-    // isolation cannot race ahead while Metal/CoreML work is winding down. The next registry
-    // query can prune it, and the exit callback prevents dead Process objects accumulating when no
-    // benchmark is requested later.
-    if (process != null) {
-      if (!isProcessAlive(process)) {
-        removeTrackedLocalProcess(process);
-      } else {
-        try {
-          process.onExit().whenComplete((ignored, failure) -> removeTrackedLocalProcess(process));
-        } catch (RuntimeException unsupportedExitNotification) {
-          // activeLocalComputeProcessCount() remains a safe pruning fallback.
-        }
-      }
-    }
+    releaseLocalComputeProcess(process);
     if (process == null) {
       String purposeName = normalizedPurpose(purpose).name();
       String engineId =
@@ -230,6 +216,36 @@ public final class AnalysisResourceCoordinator {
       EngineObservation.ensureStopped(owner, "stopped");
     }
     removeForegroundSample(owner, identityAlreadyClaimed, expectedForegroundSample);
+  }
+
+  /**
+   * Releases the exact child from the local compute registry once it has exited. processStopped
+   * does this for every reported stop. A reader that claims its engine's close, whether the engine
+   * ended by itself or the reader retired it while it still ran, calls only this: it cannot settle
+   * owner-keyed accounting or the observation identity without fencing a restart of the same owner.
+   */
+  static void releaseLocalComputeProcess(Process process) {
+    if (process == null) {
+      return;
+    }
+    synchronized (ACTIVE_LOCAL_COMPUTE_PROCESSES) {
+      if (!ACTIVE_LOCAL_COMPUTE_PROCESSES.contains(process)) {
+        return;
+      }
+      if (!isProcessAlive(process)) {
+        ACTIVE_LOCAL_COMPUTE_PROCESSES.remove(process);
+        return;
+      }
+    }
+    // Shutdown requests are asynchronous. Keep a still-alive child registered so benchmark
+    // isolation cannot race ahead while Metal/CoreML work is winding down. The next registry
+    // query can prune it, and the exit callback prevents dead Process objects accumulating when no
+    // benchmark is requested later.
+    try {
+      process.onExit().whenComplete((ignored, failure) -> removeTrackedLocalProcess(process));
+    } catch (RuntimeException unsupportedExitNotification) {
+      // activeLocalComputeProcessCount() remains a safe pruning fallback.
+    }
   }
 
   static Object captureForegroundSampleIdentity(Object owner) {
@@ -305,6 +321,12 @@ public final class AnalysisResourceCoordinator {
   static int rawLocalComputeProcessCountForTesting() {
     synchronized (ACTIVE_LOCAL_COMPUTE_PROCESSES) {
       return ACTIVE_LOCAL_COMPUTE_PROCESSES.size();
+    }
+  }
+
+  static boolean isLocalComputeProcessTrackedForTesting(Process process) {
+    synchronized (ACTIVE_LOCAL_COMPUTE_PROCESSES) {
+      return ACTIVE_LOCAL_COMPUTE_PROCESSES.contains(process);
     }
   }
 

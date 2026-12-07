@@ -20,6 +20,7 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -139,6 +140,103 @@ class AnalysisResourceCoordinatorTest {
 
     process.destroy();
     assertEquals(baseline, AnalysisResourceCoordinator.activeLocalComputeProcessCount());
+  }
+
+  // releaseLocalComputeProcess has three outcomes. A real child picks between the last two by a
+  // race with the JDK reaper, so each is pinned here with a process the test controls. The
+  // tracked-for-testing query never prunes, so only the release itself can change what it sees.
+
+  @Test
+  void releaseLeavesAnUnregisteredProcessAloneWithoutAskingForItsExit() {
+    Object owner = new Object();
+    ControllableProcess registered = new ControllableProcess();
+    ControllableProcess unregistered = new ControllableProcess();
+    try {
+      AnalysisResourceCoordinator.processStarted(
+          owner, AnalysisResourceCoordinator.Purpose.OTHER, "katago analysis", registered);
+
+      AnalysisResourceCoordinator.releaseLocalComputeProcess(unregistered);
+
+      assertFalse(AnalysisResourceCoordinator.isLocalComputeProcessTrackedForTesting(unregistered));
+      assertTrue(AnalysisResourceCoordinator.isLocalComputeProcessTrackedForTesting(registered));
+      assertEquals(
+          0,
+          unregistered.exitNotificationRequests(),
+          "a child the registry does not hold needs no exit callback");
+    } finally {
+      registered.destroy();
+      unregistered.destroy();
+      AnalysisResourceCoordinator.activeLocalComputeProcessCount();
+    }
+  }
+
+  @Test
+  void releaseDropsAnExitedRegisteredProcessAtOnce() {
+    Object owner = new Object();
+    ControllableProcess exited = new ControllableProcess();
+    try {
+      AnalysisResourceCoordinator.processStarted(
+          owner, AnalysisResourceCoordinator.Purpose.OTHER, "katago analysis", exited);
+      exited.exitBeforeNotifying();
+
+      AnalysisResourceCoordinator.releaseLocalComputeProcess(exited);
+
+      assertFalse(
+          AnalysisResourceCoordinator.isLocalComputeProcessTrackedForTesting(exited),
+          "an exited child must leave without waiting for its exit notification");
+    } finally {
+      exited.destroy();
+      AnalysisResourceCoordinator.activeLocalComputeProcessCount();
+    }
+  }
+
+  @Test
+  void releaseKeepsALiveRegisteredProcessUntilItsExitNotification() {
+    Object owner = new Object();
+    ControllableProcess running = new ControllableProcess();
+    try {
+      AnalysisResourceCoordinator.processStarted(
+          owner, AnalysisResourceCoordinator.Purpose.OTHER, "katago analysis", running);
+
+      AnalysisResourceCoordinator.releaseLocalComputeProcess(running);
+      assertTrue(
+          AnalysisResourceCoordinator.isLocalComputeProcessTrackedForTesting(running),
+          "a child that is still winding down must stay registered");
+
+      running.destroy();
+      assertFalse(
+          AnalysisResourceCoordinator.isLocalComputeProcessTrackedForTesting(running),
+          "the exit notification itself must release the child");
+    } finally {
+      running.destroy();
+      AnalysisResourceCoordinator.activeLocalComputeProcessCount();
+    }
+  }
+
+  @Test
+  void releaseSurvivesAFailedExitNotificationAndLeavesTheChildToQueries() {
+    Object owner = new Object();
+    ControllableProcess running = new ControllableProcess();
+    running.failExitNotification(new UnsupportedOperationException("no exit notification"));
+    try {
+      AnalysisResourceCoordinator.processStarted(
+          owner, AnalysisResourceCoordinator.Purpose.OTHER, "katago analysis", running);
+
+      // The reader calls this from a finally block, so the failure must not escape.
+      AnalysisResourceCoordinator.releaseLocalComputeProcess(running);
+      assertEquals(1, running.exitNotificationRequests());
+      assertTrue(AnalysisResourceCoordinator.isLocalComputeProcessTrackedForTesting(running));
+
+      running.destroy();
+      assertTrue(
+          AnalysisResourceCoordinator.isLocalComputeProcessTrackedForTesting(running),
+          "with no exit callback the exited child waits for the next registry query");
+      AnalysisResourceCoordinator.activeLocalComputeProcessCount();
+      assertFalse(AnalysisResourceCoordinator.isLocalComputeProcessTrackedForTesting(running));
+    } finally {
+      running.destroy();
+      AnalysisResourceCoordinator.activeLocalComputeProcessCount();
+    }
   }
 
   @Test
@@ -343,6 +441,8 @@ class AnalysisResourceCoordinatorTest {
   private static final class ControllableProcess extends Process {
     private volatile boolean alive = true;
     private final CompletableFuture<Process> exit = new CompletableFuture<>();
+    private final AtomicInteger exitNotificationRequests = new AtomicInteger();
+    private volatile RuntimeException exitNotificationFailure;
     private final long pid;
 
     private ControllableProcess() {
@@ -351,6 +451,19 @@ class AnalysisResourceCoordinatorTest {
 
     private ControllableProcess(long pid) {
       this.pid = pid;
+    }
+
+    /** Reports the exit through isAlive while onExit is still pending, as the JDK can. */
+    void exitBeforeNotifying() {
+      alive = false;
+    }
+
+    void failExitNotification(RuntimeException failure) {
+      exitNotificationFailure = failure;
+    }
+
+    int exitNotificationRequests() {
+      return exitNotificationRequests.get();
     }
 
     @Override
@@ -396,6 +509,11 @@ class AnalysisResourceCoordinatorTest {
 
     @Override
     public CompletableFuture<Process> onExit() {
+      exitNotificationRequests.incrementAndGet();
+      RuntimeException failure = exitNotificationFailure;
+      if (failure != null) {
+        throw failure;
+      }
       return exit;
     }
 

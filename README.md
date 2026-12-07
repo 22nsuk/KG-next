@@ -73,12 +73,12 @@ Leela(0.11.0 포함), Leela Zero/leelaz 및 SAI 엔진 지원은 종료되었습
 | 기본 엔진 소스 버전 | **KataGo v1.18.2** |
 | 기존 14개 자산의 고정 엔진 소스 커밋 | `47aadc08518b3e121f22539796c911002f699584` |
 | Windows CUDA12·CUDA13 엔진 소스 | [22nsuk/KataGo](https://github.com/22nsuk/KataGo), 자산별 커밋·릴리스·해시는 [자산 목록](src/main/resources/katago-assets.json)에 고정 |
-| 지정 모델의 압축 전 파일명 | **`kata1-tf3-b11c768-s11003M-d5973M-7gres.bin`** |
-| 공식 다운로드·패키지 형식 | `kata1-tf3-b11c768-s11003M-d5973M-7gres.bin.gz` |
-| 압축 파일 크기 | `262039869` 바이트(약 250 MiB) |
-| 압축 파일 SHA-256 | `93bdb63a3bfae4a70db0cb5265287495ecfc10b1ba1cc6814feeba1cdf055871` |
-| 압축 해제 후 크기 | `281905904` 바이트 |
-| 압축 해제 후 SHA-256 | `0a2042694a8f956e15fb7d8e6a310b2441c63aad3e6bc2c092e65c9d2ee7f064` |
+| 지정 모델의 압축 전 파일명 | **`kata1-tf3-b11c768-s12382M-d6533M.bin`** |
+| 공식 다운로드·패키지 형식 | `kata1-tf3-b11c768-s12382M-d6533M.bin.gz` |
+| 압축 파일 크기 | `262041254` 바이트(약 250 MiB) |
+| 압축 파일 SHA-256 | `956c98c653825131233ca63ffe39f2a2270db957faf8650cddc8a60165b438a1` |
+| 압축 해제 후 크기 | `281905898` 바이트 |
+| 압축 해제 후 SHA-256 | `02414bafe38a5c91d3cb5aa266ae28978d5b0bd5d32bb4817b1ad68b6ce196d5` |
 
 다운로드·패키징의 기준은 [자산 목록](src/main/resources/katago-assets.json)입니다. 공식 `.bin.gz`를 받아 압축 전 내용까지 확인한 [검증 기록](docs/KG_MODEL_VERIFICATION.json)을 포함합니다. KataGo는 gzip 모델을 직접 읽으므로 불필요한 압축 해제는 하지 않습니다. 패키지 내부의 `weights/default.bin.gz`는 기존 실행 설정과의 호환을 위한 별칭이며, 다른 모델을 뜻하지 않습니다.
 
@@ -94,6 +94,8 @@ GPU 백엔드는 장치·드라이버·런타임에 맞춰 선택하세요. 같�
 
 KG-next 릴리스에서 운영체제와 백엔드에 맞는 패키지를 선택합니다. 엔진이 없는 패키지나 직접 빌드한 앱은 엔진 실행 파일, 모델, 설정 파일을 별도로 지정해야 합니다. 모든 패키지가 KG-next 패치 엔진을 포함한다고 가정하지 마세요.
 
+**Intel Mac용 패키지는 제공하지 않습니다.** macOS 패키지는 Apple Silicon(M 시리즈)용 `mac-apple-silicon.with-katago.dmg`만 만들며, Intel(x86_64) Mac용 `mac-intel.with-katago.dmg`는 빌드하거나 릴리스에 올리지 않습니다. CI에 Intel Mac 검사가 없고, 릴리스 빌드에 쓰던 GitHub의 Intel macOS 러너도 2027년에 퇴역하기 때문입니다. Intel Mac에서는 아래 **소스 빌드** 절차로 JAR를 실행할 수 있지만 KG-next는 이 환경을 검증하지 않으며, 앱 내 웹 브라우저용 런타임도 제공하지 않습니다. 원본 LizzieYzy Next의 Intel Mac DMG에는 KG-next의 변경이 들어 있지 않습니다.
+
 Windows 설치 제품명은 `KG-next`이며 NVIDIA·OpenCL 등 변형에는 백엔드 이름이 붙습니다. 원본 제품을 업그레이드 대상으로 오인하지 않도록 설치 식별자를 분리합니다. macOS 앱 이름도 `KG-next.app`입니다. 내부 Java 패키지명과 기존 SGF 분석 속성은 기보 호환성을 위해 유지합니다.
 
 앱 내 웹 브라우저는 **JCEF 152.0.6 / Chromium 152.0.7977.83**을 사용하며, Windows 10 이상 또는 macOS 13 이상이 필요합니다. Windows·macOS 전체 패키지에는 운영체제와 CPU에 맞는 브라우저 런타임을 포함합니다. 지원 기준은 [CEF 플랫폼 표](https://github.com/chromiumembedded/cef/blob/master/docs/branches_and_building.md)와 [의존성 안내](docs/DEPENDENCY_UPGRADE.md)를 참고하세요.
@@ -106,12 +108,12 @@ Windows 전체 패키지에는 **ReadBoard 3.2.0**과 한국어 화면·.NET 실
 
 ### 소스 빌드
 
-JDK 17 이상과 Maven이 필요합니다. 저장소의 CI는 JDK 21 환경도 사용합니다.
+JDK 17 이상이 필요하며, 저장소의 CI는 JDK 21 환경도 사용합니다. Maven은 따로 설치하지 않습니다. 저장소의 Maven Wrapper(`./mvnw`, Windows PowerShell에서는 `.\mvnw.cmd`)가 `.mvn/wrapper/maven-wrapper.properties`에 고정된 Maven을 처음 실행할 때 내려받아 SHA-256을 확인하며, CI와 릴리스 빌드도 같은 버전을 씁니다. Linux·macOS에서는 `unzip`이 필요합니다.
 
 ```sh
 git clone https://github.com/22nsuk/KG-next.git
 cd KG-next
-mvn -B verify
+./mvnw -B verify
 java -jar target/lizzie-yzy2.5.3-shaded.jar
 ```
 
@@ -135,7 +137,7 @@ Windows에서 이전 설치의 설정을 가져오는 중 현재 설정을 읽�
 
 ```sh
 # Java 단위·통합 검사 및 패키지 빌드
-mvn -B -Djava.awt.headless=true verify
+./mvnw -B -Djava.awt.headless=true verify
 
 # 텍스트 줄바꿈과 모델·README 일치 검사
 python3 scripts/check_line_endings.py

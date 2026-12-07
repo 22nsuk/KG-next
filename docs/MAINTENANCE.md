@@ -40,7 +40,6 @@
 - Windows 64 位：`without.engine.portable.zip`
 - Windows 64 位：`without.engine.installer.exe`
 - macOS Apple Silicon：`.dmg`
-- macOS Intel：`.dmg`
 - Linux 64 位：`with-katago.zip`
 - Linux 64 位：`opencl.zip`
 - Linux 64 位：`nvidia.zip`
