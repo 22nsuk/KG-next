@@ -291,6 +291,57 @@ class DiagnosticBundleExporterTest {
   }
 
   @Test
+  void recordStampedBeforeTheClockSteppedBackReachesTheBundle() throws Exception {
+    LoggingRuntime runtime = start();
+    runtime.awaitIdle();
+    // The clock stepped back after stamping this record: it was accepted and written before the
+    // request, yet carries a later time than the request's capture time.
+    Instant stampedAt = Instant.now().plusSeconds(5);
+    logStampedAt(stampedAt, "stamped-before-step");
+    assertTrue(runtime.awaitWritten(LogStream.APP, 5, TimeUnit.SECONDS));
+    assertTrue(
+        Files.readString(runtime.logsDirectory().resolve("app.log"))
+            .contains(localLogTime(stampedAt) + " WARN"),
+        "Fixture must write the later stamp");
+    var exporter = new DiagnosticBundleExporter(tempDir.resolve("step-back-export"));
+    String log = text(unzipEntries(exporter.export(request(runtime, Set.of()))),
+        "logs/lizzie/app.log");
+    assertTrue(log.contains("stamped-before-step"), log);
+  }
+
+  @Test
+  void recordAcceptedAfterTheRequestStaysOutOnceWritten() throws Exception {
+    LoggingRuntime runtime = start();
+    runtime.awaitIdle();
+    DiagnosticBundleRequest request = request(runtime, Set.of());
+    logStampedAt(Instant.now().plusSeconds(5), "stamped-after-request");
+    // On disk before the export pins the log, so only the request's bound can keep it out.
+    assertTrue(runtime.awaitWritten(LogStream.APP, 5, TimeUnit.SECONDS));
+    var exporter = new DiagnosticBundleExporter(tempDir.resolve("after-request-export"));
+    String log = text(unzipEntries(exporter.export(request)), "logs/lizzie/app.log");
+    assertFalse(log.contains("stamped-after-request"), log);
+  }
+
+  /** Logs through the real writer with the time a clock gave before it stepped back. */
+  private static void logStampedAt(Instant stampedAt, String message) {
+    var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(LogCategories.APP);
+    var event =
+        new ch.qos.logback.classic.spi.LoggingEvent(
+            ch.qos.logback.classic.Logger.FQCN,
+            logger,
+            ch.qos.logback.classic.Level.WARN,
+            message,
+            null,
+            null);
+    event.setTimeStamp(stampedAt.toEpochMilli());
+    logger.callAppenders(event);
+  }
+
+  private static String localLogTime(Instant instant) {
+    return LocalDateTime.ofInstant(instant, java.time.ZoneId.systemDefault()).format(LOG_TIMESTAMP);
+  }
+
+  @Test
   void cancellingWhileTheWriterIsBlockedLeavesNothingBehind() throws Exception {
     LoggingRuntime runtime = start();
     runtime.awaitIdle();

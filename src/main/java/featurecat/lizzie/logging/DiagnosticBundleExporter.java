@@ -345,6 +345,9 @@ public final class DiagnosticBundleExporter {
     LoggingRuntime.TraceSessionSnapshot trace = request.traceSession();
     LoggingSettings settings = request.settings();
     Instant captureTime = trace.capturedAt();
+    // The host's writers accepted every record up to the request's marks, whatever its stamp.
+    // Helper logs have no such marks and stay bounded by the capture time.
+    Instant hostRecordsUpTo = request.hostRecordsUpTo();
     throwIfCancelled(cancel);
     // The writers work behind a queue: what was logged just before the request may not be on disk.
     Map<LogStream, Long> unwritten =
@@ -389,7 +392,7 @@ public final class DiagnosticBundleExporter {
               "app",
               captureTime.minusSeconds(limits.appWindowHours() * 3600),
               LogArchiveBoundary.empty(),
-              captureTime,
+              hostRecordsUpTo,
               limits.appWindowHours(),
               limits.appCapBytes(),
               sanitizer,
@@ -412,7 +415,7 @@ public final class DiagnosticBundleExporter {
               "crash",
               captureTime.minusSeconds(limits.crashWindowHours() * 3600),
               LogArchiveBoundary.empty(),
-              captureTime,
+              hostRecordsUpTo,
               limits.crashWindowHours(),
               limits.crashCapBytes(),
               sanitizer,
@@ -425,7 +428,7 @@ public final class DiagnosticBundleExporter {
               crashRecords,
               cancel);
           throwIfCancelled(cancel);
-          copyRawTraces(out, request, trace, sanitizer, sources, captureTime, cancel);
+          copyRawTraces(out, request, trace, sanitizer, sources, hostRecordsUpTo, cancel);
           throwIfCancelled(cancel);
           copyLogSource(
               request.runtime(),
@@ -543,7 +546,7 @@ public final class DiagnosticBundleExporter {
       LoggingRuntime.TraceSessionSnapshot trace,
       ExportSanitizer sanitizer,
       JSONObject sources,
-      Instant captureTime,
+      Instant recordsUpTo,
       BooleanSupplier cancel)
       throws IOException {
     Set<TraceScope> requestedScopes = request.rawScopes();
@@ -605,7 +608,7 @@ public final class DiagnosticBundleExporter {
           stem(scope.fileName()),
           trace.startedAt().truncatedTo(java.time.temporal.ChronoUnit.MILLIS),
           trace.archiveBoundary(),
-          captureTime,
+          recordsUpTo,
           0,
           limits.rawCapBytes(),
           sanitizer,
@@ -1347,7 +1350,7 @@ public final class DiagnosticBundleExporter {
       String stem,
       Instant cutoff,
       LogArchiveBoundary archiveBoundary,
-      Instant captureTime,
+      Instant recordsUpTo,
       long windowHours,
       long capBytes,
       ExportSanitizer sanitizer,
@@ -1440,7 +1443,7 @@ public final class DiagnosticBundleExporter {
                       budget,
                       compressedBudget,
                       cutoff,
-                      captureTime,
+                      recordsUpTo,
                       requiredSession,
                       sanitizer,
                       cancel)
@@ -1450,7 +1453,7 @@ public final class DiagnosticBundleExporter {
                       budget,
                       compressedBudget,
                       cutoff,
-                      captureTime,
+                      recordsUpTo,
                       requiredSession,
                       sanitizer,
                       sessionRecords,

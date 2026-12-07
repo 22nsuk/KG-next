@@ -625,6 +625,18 @@ public final class LoggingRuntime {
   }
 
   /**
+   * The latest time stamped on a record the writers have accepted, or null before the first.
+   * Read after {@link #submittedMarks()}, it is no earlier than any record those marks count.
+   */
+  Instant latestAcceptedRecordTime() {
+    long latest = Long.MIN_VALUE;
+    for (BoundedAsyncAppender appender : new ArrayList<>(appenders.values())) {
+      latest = Math.max(latest, appender.latestAcceptedTimeStamp());
+    }
+    return latest == Long.MIN_VALUE ? null : Instant.ofEpochMilli(latest);
+  }
+
+  /**
    * Waits until the writers have reached {@code marks}, the deadline passes or the caller cancels.
    * Returns, by stream, how many of those records were still unwritten.
    */
