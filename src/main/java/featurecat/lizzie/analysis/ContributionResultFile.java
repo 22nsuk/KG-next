@@ -15,6 +15,7 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayDeque;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /** Reads bounded SGF prefixes and confines external SSH results to the launch directory. */
@@ -64,8 +65,16 @@ final class ContributionResultFile {
   }
 
   private static byte[] readWindows(Path root, Path relative) throws IOException {
+    return readWindows(root, relative, component -> {});
+  }
+
+  /** {@code held} sees each component once its handle is open and checked; tests use it. */
+  static byte[] readWindows(Path root, Path relative, Consumer<Path> held) throws IOException {
     // Windows has no SecureDirectoryStream. Keep each component open without write/delete
-    // sharing so it cannot be replaced or redirected between inspection and the final read.
+    // sharing so it cannot be renamed, deleted or replaced before the final read. Windows enforces
+    // share modes only for handles with data or delete access, so each handle also asks for
+    // FILE_READ_DATA (FILE_LIST_DIRECTORY on a directory). An attribute-only handle would let a
+    // directory be renamed and replaced by a junction before its child is opened.
     var handles = new ArrayDeque<WinNT.HANDLE>();
     Kernel32 kernel = Kernel32.INSTANCE;
     Path current = root;
@@ -79,7 +88,8 @@ final class ContributionResultFile {
         String path = current.toString();
         String nativePath = path.startsWith("\\\\")
             ? "\\\\?\\UNC\\" + path.substring(2) : "\\\\?\\" + path;
-        var handle = kernel.CreateFile(nativePath, WinNT.FILE_READ_ATTRIBUTES,
+        var handle = kernel.CreateFile(nativePath,
+            WinNT.FILE_READ_ATTRIBUTES | WinNT.FILE_READ_DATA,
             WinNT.FILE_SHARE_READ, null, WinNT.OPEN_EXISTING,
             WinNT.FILE_FLAG_OPEN_REPARSE_POINT | WinNT.FILE_FLAG_BACKUP_SEMANTICS, null);
         if (WinBase.INVALID_HANDLE_VALUE.equals(handle)) {
@@ -92,6 +102,7 @@ final class ContributionResultFile {
         handles.push(handle);
         var attributes = Files.readAttributes(current, BasicFileAttributes.class, NO_FOLLOW);
         if (attributes.isSymbolicLink() || attributes.isOther()) throw unmappedResult();
+        held.accept(current);
       }
       if (!Files.isRegularFile(current, NO_FOLLOW)) {
         throw new FileNotFoundException("Not a regular contribution result file");

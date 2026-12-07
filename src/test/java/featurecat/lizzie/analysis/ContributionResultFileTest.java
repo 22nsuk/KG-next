@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
 import java.util.List;
 import jnr.constants.platform.Fcntl;
 import jnr.constants.platform.OpenFlags;
@@ -90,6 +91,32 @@ class ContributionResultFileTest {
     } finally {
       Files.delete(link);
     }
+  }
+
+  @Test
+  @EnabledOnOs(OS.WINDOWS)
+  void heldWindowsComponentsCannotBeRenamedOrReplacedBeforeTheRead() throws Exception {
+    Path root = Files.createDirectory(temp.resolve("launch"));
+    Path games = Files.createDirectory(root.resolve("games"));
+    Path sgf = Files.writeString(games.resolve("game.sgf"), "(;RE[B+R])");
+    Path replacement = Files.writeString(root.resolve("replacement.sgf"), "(;RE[W+R])");
+    var held = new ArrayList<Path>();
+    Path relative = Path.of("games", "game.sgf");
+    byte[] read = ContributionResultFile.readWindows(root, relative, component -> {
+      held.add(component);
+      if (component.equals(games)) {
+        // game.sgf is not open yet, so only this handle keeps the directory from becoming a
+        // junction to another record. An attribute-only handle would allow this rename.
+        assertThrows(IOException.class, () -> Files.move(games, root.resolve("moved")));
+      } else {
+        assertThrows(IOException.class,
+            () -> Files.move(replacement, sgf, StandardCopyOption.REPLACE_EXISTING));
+      }
+    });
+    assertEquals(List.of(games, sgf), held);
+    assertArrayEquals("(;RE[B+R])".getBytes(StandardCharsets.UTF_8), read);
+    // Closing the handles releases the directory.
+    Files.move(games, root.resolve("moved"));
   }
 
   @Test
