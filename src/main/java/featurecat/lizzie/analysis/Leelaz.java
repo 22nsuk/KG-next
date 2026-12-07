@@ -7261,6 +7261,7 @@ public class Leelaz {
         || normalized.startsWith("loadsgf ")
         || normalized.equals("set_position")
         || normalized.startsWith("set_position ")
+        || normalized.startsWith("kg-set-player-to-move ")
         || normalized.startsWith("boardsize ")
         || normalized.startsWith("rectangular_boardsize ")
         || normalized.startsWith("fixed_handicap ")
@@ -12916,6 +12917,21 @@ public class Leelaz {
    * arbitrary static position in-band when the engine cannot read host snapshot files.
    */
   final boolean supportsSetPositionSnapshotRestore(ExactSnapshotRestoreAdmission admission) {
+    return advertisesInBandRestoreCommand(admission, "set_position");
+  }
+
+  /**
+   * Whether the current reader advertised {@code kg-set-player-to-move}, which names the player to
+   * move in a position without moves. {@code set_position} always leaves Black to play; this is how
+   * an in-band restore gives the engine White's turn. Only KG's KataGo fork has the command.
+   */
+  final boolean supportsPlayerToMoveSnapshotRestore(ExactSnapshotRestoreAdmission admission) {
+    return advertisesInBandRestoreCommand(admission, "kg-set-player-to-move");
+  }
+
+  /** Binds an advertised capability to the admission, so a later reader cannot inherit it. */
+  private boolean advertisesInBandRestoreCommand(
+      ExactSnapshotRestoreAdmission admission, String command) {
     requireExactSnapshotRestoreAdmission(admission);
     ReaderStreamBinding binding = currentReaderStreamBinding();
     if (binding.terminated) {
@@ -12927,7 +12943,7 @@ public class Leelaz {
       boolean supported =
           endGetCommandList
               && commandListBinding == binding
-              && commandLists.contains("set_position");
+              && commandLists.contains(command);
       if (supported) {
         if (this == admission.authority) admission.authorityInBandBinding = binding;
         else admission.mirrorInBandBinding = binding;
@@ -14697,6 +14713,7 @@ public class Leelaz {
         && (command.startsWith("loadsgf ")
             || command.equals("set_position")
             || command.startsWith("set_position ")
+            || command.startsWith("kg-set-player-to-move ")
             || command.startsWith("play ")
             || command.startsWith("komi ")
             || command.startsWith("boardsize ")
