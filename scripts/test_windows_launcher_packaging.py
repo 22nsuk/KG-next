@@ -90,6 +90,39 @@ copy_bundle_engine_assets "$ROOT_DIR/input" windows-x64-opencl windows-x64
             raise AssertionError(f"Repeated staging nested or duplicated the engine: {actual}")
 
 
+def verify_release_asset_limit(package_script: str) -> None:
+    # next-2026-12-07.1 stopped on a 2,009,311,667-byte zip that GitHub would have accepted.
+    limit_line = 'MAX_RELEASE_ASSET_BYTES="${WINDOWS_RELEASE_ASSET_MAX_BYTES:-2147483647}"'
+    require(package_script, limit_line, "GitHub release asset limit")
+    if os.name == "nt" or shutil.which("bash") is None:
+        return  # The shell fixture runs in the POSIX script gate.
+    start = package_script.index("assert_release_artifacts_within_limit() {")
+    end = package_script.index("\n}\n", start) + len("\n}\n")
+    script = ("set -euo pipefail\n" + limit_line + "\n" + package_script[start:end]
+              + 'cd "$1"; shift; artifacts=("$@"); assert_release_artifacts_within_limit\n')
+    env = {k: v for k, v in os.environ.items() if k != "WINDOWS_RELEASE_ASSET_MAX_BYTES"}
+    with tempfile.TemporaryDirectory(prefix="asset limit ") as temporary:
+        root = Path(temporary)
+        for name, size in {"largest.zip": 2**31 - 1, "over.zip": 2**31,
+                           "over.exe": 2**31 + 1, "small.zip": 1}.items():
+            with open(root / name, "wb") as file:
+                file.truncate(size)  # Sparse, so no disk space is used.
+
+        def run(*names: str) -> subprocess.CompletedProcess:
+            return subprocess.run(["bash", "-c", script, "fixture", str(root), *names],
+                                  env=env, capture_output=True, text=True)
+
+        accepted = run("largest.zip", "small.zip", "missing.zip")
+        if accepted.returncode != 0:
+            raise AssertionError(f"Files under 2 GiB were refused: {accepted.stderr}")
+        refused = run("small.zip", "over.zip", "largest.zip", "over.exe")
+        reported = refused.stderr.splitlines()
+        if (refused.returncode == 0 or len(reported) != 2
+                or not reported[0].endswith(": over.zip (2147483648 bytes)")
+                or not reported[1].endswith(": over.exe (2147483649 bytes)")):
+            raise AssertionError(f"Every oversized file must be named: {refused.stderr}")
+
+
 def require(text: str, value: str, source: str) -> None:
     if value not in text:
         raise AssertionError(f"{source} is missing required launcher guard: {value}")
@@ -137,6 +170,7 @@ def main() -> None:
     package_script = (ROOT / "scripts/package_windows_exe.sh").read_text(encoding="utf-8")
     verify_manual_core_update(package_script)
     verify_engine_staging(package_script)
+    verify_release_asset_limit(package_script)
     runtime_tools = (ROOT / "scripts/package_runtime_tools.py").read_text(encoding="utf-8")
     smoke_script = (ROOT / "scripts/windows_smoke_test.ps1").read_text(encoding="utf-8")
     lizzie_source = (ROOT / "src/main/java/featurecat/lizzie/Lizzie.java").read_text(
