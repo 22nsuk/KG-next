@@ -446,6 +446,10 @@ class SshSharedDiagnosticIntegrationTest {
     engine.restartProbe = probe;
     RestartGtpPeer peer = new RestartGtpPeer(replacement.stdout, !replacementFails);
     replacement.stdin = peer;
+    CountDownLatch completed = new CountDownLatch(1);
+    // A loaded runner can preempt the fence's sender after its reply is already readable.
+    // Make that order deterministic: completion runs while the fence send is in progress.
+    if (!replacementFails) peer.holdFinalFenceUntil(completed);
 
     // One real move, not just an empty diagram, must be replayed before the final fence.
     BoardHistoryList history = Lizzie.board.getHistory();
@@ -468,7 +472,6 @@ class SshSharedDiagnosticIntegrationTest {
     engine.advertiseCommandsForTest(List.of("protocol_version", "play", "kata-analyze"));
     engine.Pondering();
 
-    CountDownLatch completed = new CountDownLatch(1);
     AtomicReference<String> failure = new AtomicReference<>();
     FutureTask<Void> start = null;
     Thread starter = null;
@@ -522,6 +525,9 @@ class SshSharedDiagnosticIntegrationTest {
               "the replacement must discover individual GTP commands");
           assertFalse(engine.isDownWithError);
           assertEquals(Boolean.TRUE, probe.resumedPonder);
+          assertTrue(peer.finalFenceHeldThroughCompletion(),
+              () -> "completion must run while the final fence send is still in progress; "
+                  + peer.finalFenceState() + "; commands=" + peer.commands());
           String move = "play B " + Board.convertCoordinatesToName(5, 5);
           await(() -> peer.commands().contains("kata-analyze 10"));
           List<String> commands = peer.commands();
@@ -920,6 +926,10 @@ class SshSharedDiagnosticIntegrationTest {
     private final boolean respond;
     private final List<String> commands = new ArrayList<>();
     private final List<String> moves = new ArrayList<>();
+    private CountDownLatch finalFenceRelease;
+    private final CountDownLatch finalFenceHoldEnded = new CountDownLatch(1);
+    private volatile boolean finalFenceHeld;
+    private volatile boolean finalFenceReleasedByCompletion;
 
     RestartGtpPeer(ControlledInput stdout, boolean respond) {
       this.stdout = stdout;
@@ -929,6 +939,36 @@ class SshSharedDiagnosticIntegrationTest {
     synchronized List<String> commands() { return List.copyOf(commands); }
 
     synchronized List<String> position() { return List.copyOf(moves); }
+
+    synchronized void holdFinalFenceUntil(CountDownLatch release) { finalFenceRelease = release; }
+
+    /** True once the final fence's write stayed in progress until the release, not a timeout. */
+    boolean finalFenceHeldThroughCompletion() throws InterruptedException {
+      return finalFenceHeld
+          && finalFenceHoldEnded.await(10, TimeUnit.SECONDS)
+          && finalFenceReleasedByCompletion;
+    }
+
+    String finalFenceState() {
+      return "held=" + finalFenceHeld + ", releasedByCompletion=" + finalFenceReleasedByCompletion;
+    }
+
+    private boolean holdsFinalFence(String command) {
+      // The bootstrap name probe precedes the restored move; the final fence follows it.
+      return finalFenceRelease != null && !finalFenceHeld && command.equals("name")
+          && !moves.isEmpty();
+    }
+
+    /** Keeps the final fence's write in progress, with its reply readable, until release. */
+    private void holdFinalFence() {
+      try {
+        finalFenceReleasedByCompletion = finalFenceRelease.await(10, TimeUnit.SECONDS);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+      } finally {
+        finalFenceHoldEnded.countDown();
+      }
+    }
 
     @Override
     public synchronized void flush() {
@@ -947,6 +987,9 @@ class SshSharedDiagnosticIntegrationTest {
         if (!respond) continue;
         if (command.equals("clear_board") || command.startsWith("boardsize ")) moves.clear();
         if (command.startsWith("play ")) moves.add(command);
+        // Decide before the reply is readable: completion may run as soon as it is.
+        boolean holdFence = holdsFinalFence(command);
+        if (holdFence) finalFenceHeld = true;
         String payload = switch (command) {
           case "name" -> "KataGo";
           case "version" -> "1.18.2";
@@ -962,6 +1005,7 @@ class SshSharedDiagnosticIntegrationTest {
           stdout.line("=" + id + (payload.isEmpty() ? "" : " " + payload));
         }
         stdout.line("");
+        if (holdFence) holdFinalFence();
       }
     }
   }

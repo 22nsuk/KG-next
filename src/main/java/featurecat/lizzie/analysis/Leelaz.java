@@ -14339,8 +14339,13 @@ public class Leelaz {
     if (queuedCommand.restoreAdmission != null) {
       return isExactSnapshotRestoreAdmissionValid(queuedCommand.restoreAdmission);
     }
-    if (queuedCommand.completionOwner != null) {
-      return queuedCommand.completionOwner == lifecycleCompletionClaim;
+    LifecycleCompletionClaim completionOwner = queuedCommand.completionOwner;
+    if (completionOwner != null) {
+      LifecycleCompletionClaim currentClaim = lifecycleCompletionClaim;
+      // A successful owner's continuation becomes ordinary work once it releases the endpoint.
+      // Commands of a failed or abandoned owner, or while another owner holds it, stay unsent.
+      return completionOwner == currentClaim
+          || (currentClaim == null && completionOwner.ownerSucceeded);
     }
     RestartBootstrapReceipt receipt = queuedCommand.restartBootstrapReceipt;
     if (receipt == null) {
@@ -18980,6 +18985,8 @@ public class Leelaz {
     private Runnable deferredSuccess;
     private Consumer<String> deferredFailure;
     private final AtomicBoolean endpointsReleased = new AtomicBoolean(false);
+    /** Set before release once the owner's success callback returned normally. */
+    private volatile boolean ownerSucceeded;
     private final List<Runnable> afterEndpointRelease = new ArrayList<>();
     private ReaderStreamBinding deferredInitializationAnalysisBinding;
 
@@ -19199,6 +19206,9 @@ public class Leelaz {
         if (onSuccess != null) {
           runAsCompletionFenceOwner(onSuccess);
         }
+        // Commands the callback queued (resumed analysis) may still wait behind a send in
+        // progress, such as the fence's own write. Release hands them over; it must not drop them.
+        ownerSucceeded = true;
       } catch (RuntimeException | Error failure) {
         authority.isLoaded = false;
         if (onFailure != null) {
