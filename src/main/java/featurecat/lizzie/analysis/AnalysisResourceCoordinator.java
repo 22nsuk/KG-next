@@ -220,9 +220,9 @@ public final class AnalysisResourceCoordinator {
 
   /**
    * Releases the exact child from the local compute registry once it has exited. processStopped
-   * does this for every reported stop. The reader that closes an engine which ended by itself calls
-   * only this: it cannot settle owner-keyed accounting or the observation identity without fencing
-   * a restart of the same owner.
+   * does this for every reported stop. A reader that claims its engine's close, whether the engine
+   * ended by itself or the reader retired it while it still ran, calls only this: it cannot settle
+   * owner-keyed accounting or the observation identity without fencing a restart of the same owner.
    */
   static void releaseLocalComputeProcess(Process process) {
     if (process == null) {
