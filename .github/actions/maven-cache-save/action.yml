@@ -22,7 +22,7 @@ runs:
         echo "Maven artifacts downloaded in this job: $count"
         head -n 100 "$list"
         if [ "$MAVEN_CACHE_HIT" = true ] && [ "$count" -gt 0 ]; then
-          echo "::warning title=Maven cache misses artifacts::$MAVEN_CACHE_KEY was restored exactly, but this job still downloaded $count artifacts. Change the key or pin the plugin versions so the cache covers them."
+          echo "::warning title=Maven cache misses artifacts::$MAVEN_CACHE_KEY was restored exactly, but this job still downloaded $count artifacts. Pin the plugin versions, or change cache-version in this job's maven-setup step so the job saves them."
         fi
         # A failed transfer leaves *.lastUpdated files that stop Maven retrying; never cache them.
         find . -name '*.lastUpdated' -type f -delete
