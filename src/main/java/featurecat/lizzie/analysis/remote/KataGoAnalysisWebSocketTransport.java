@@ -268,7 +268,8 @@ public class KataGoAnalysisWebSocketTransport implements EngineTransport {
             "protocol_version\nname\nversion\nlist_commands\nboardsize\nrectangular_boardsize\n"
                 + "komi\nkata-get-rules\nkata-get-param\nkata-get-param-state\n"
                 + "kata-set-param\nkata-set-params\nkata-set-rules\n"
-                + "clear_board\nset_position\nloadsgf\nplay\nundo\nkata-analyze\n"
+                + "clear_board\nset_position\nkg-set-player-to-move\nloadsgf\nplay\nundo\n"
+                + "kata-analyze\n"
                 + "kata-genmove_analyze\n"
                 + "genmove\nkata-list_time_settings\nkata-time_settings\nstop\nquit");
       } else if (lower.equals("kata-list_time_settings")) {
@@ -324,6 +325,8 @@ public class KataGoAnalysisWebSocketTransport implements EngineTransport {
         moves.clear();
         snapshotInitialPlayer = "";
         writeOk(responseId, "");
+      } else if (parsed.verb().equals("kg-set-player-to-move")) {
+        setPlayerToMove(responseId, line);
       } else if (parsed.verb().equalsIgnoreCase("loadsgf")) {
         // This adapter opens a local file, not an ASCII GTP engine path. Preserve Unicode and
         // '#' in existing snapshot paths while sharing the ID/verb interpretation above.
@@ -1042,8 +1045,35 @@ public class KataGoAnalysisWebSocketTransport implements EngineTransport {
     }
   }
 
+  /**
+   * KG's KataGo fork command: names the first player of a position without moves, which
+   * set_position leaves to Black. Its arguments, errors and same-color no-op follow the fork's
+   * kg-set-player-to-move and PlayerIO::tryParsePlayer, not this adapter's lenient color reader.
+   */
+  private void setPlayerToMove(String responseId, String line) {
+    int separator = line.indexOf(' ');
+    String arguments = separator < 0 ? "" : line.substring(separator + 1);
+    String[] pieces = arguments.isEmpty() ? new String[0] : arguments.split(" ", -1);
+    String player = pieces.length == 1 ? parseGtpPlayer(pieces[0]) : "";
+    if (player.isEmpty()) {
+      writeError(
+          responseId, "Expected one argument, the color to move, but got '" + arguments + "'");
+    } else if (!moves.isEmpty()) {
+      writeError(responseId, "cannot set the player to move after a move has been played");
+    } else {
+      if (!player.equals(firstPlayer())) {
+        snapshotInitialPlayer = player;
+      }
+      writeOk(responseId, "");
+    }
+  }
+
+  private String firstPlayer() {
+    return snapshotInitialPlayer.isEmpty() ? "B" : snapshotInitialPlayer;
+  }
+
   private String nextPlayer() {
-    String firstPlayer = snapshotInitialPlayer.isEmpty() ? "B" : snapshotInitialPlayer;
+    String firstPlayer = firstPlayer();
     return moves.size() % 2 == 0 ? firstPlayer : ("B".equals(firstPlayer) ? "W" : "B");
   }
 
@@ -1114,6 +1144,15 @@ public class KataGoAnalysisWebSocketTransport implements EngineTransport {
     }
     String[] tokens = command.trim().split("\\s+");
     return index >= 0 && index < tokens.length ? tokens[index] : fallback;
+  }
+
+  /** PlayerIO::tryParsePlayer: b, black, w or white in any case; anything else is not a player. */
+  private static String parseGtpPlayer(String token) {
+    return switch (token.toLowerCase(Locale.ROOT)) {
+      case "b", "black" -> "B";
+      case "w", "white" -> "W";
+      default -> "";
+    };
   }
 
   private static String normalizeColor(String color) {

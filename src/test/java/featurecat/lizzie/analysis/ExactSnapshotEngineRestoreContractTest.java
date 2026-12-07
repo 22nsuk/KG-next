@@ -9,6 +9,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import featurecat.lizzie.Config;
 import featurecat.lizzie.ExtraMode;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.analysis.remote.KataGoAnalysisWebSocketTransport;
+import featurecat.lizzie.analysis.remote.KataGoAnalysisWebSocketTransportTest;
 import featurecat.lizzie.gui.GtpConsolePane;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.rules.Board;
@@ -23,6 +25,7 @@ import java.awt.Window;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.lang.reflect.Field;
@@ -38,6 +41,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
 
 class ExactSnapshotEngineRestoreContractTest {
@@ -765,6 +769,66 @@ class ExactSnapshotEngineRestoreContractTest {
               "kg-set-player-to-move W"),
           transport.commands());
     }
+  }
+
+  @Test
+  void remoteComputeWebSocketAdapterTakesAWhiteToPlayRestoreAndSearchesForWhite()
+      throws Exception {
+    try (TestHarness harness = TestHarness.open(false);
+        KataGoAnalysisWebSocketTransportTest.TransportHarness adapter =
+            KataGoAnalysisWebSocketTransportTest.TransportHarness.open()) {
+      BoardHistoryList history = SGFParser.parseSgf("(;SZ[3]KM[7.5]AB[aa][bb]AW[cc]PL[W])", true);
+      Leelaz engine = new Leelaz("");
+      engine.useRemoteCompute = true;
+      List<String> adapterReplies = new ArrayList<>();
+      ExactSnapshotRestoreProtocolFixture.Transport transport =
+          ExactSnapshotRestoreProtocolFixture.install(
+              engine,
+              command -> {
+                String reply = askAdapter(adapter.transport(), command);
+                adapterReplies.add(reply);
+                String detail = reply.substring(1).trim();
+                return reply.startsWith("=")
+                    ? ExactSnapshotRestoreProtocolFixture.Response.success(detail)
+                    : ExactSnapshotRestoreProtocolFixture.Response.error(detail);
+              });
+      // The reader takes the adapter's own list_commands answer, as a Remote Compute session does.
+      String listed = askAdapter(adapter.transport(), "list_commands");
+      engine.advertiseCommandsForTest(
+          List.of(listed.substring(1).trim().split("\n")).stream().map(String::trim).toList());
+
+      ExactSnapshotEngineRestore.freezeHistoryPosition(history.getStart(), 0, 7.5)
+          .prepare(engine.captureBoardSyncExactSnapshotRestoreAdmission())
+          .execute();
+
+      assertEquals(
+          List.of(
+              "clear_board", "boardsize 3", "komi 7.5", "set_position B A3 B B2 W C1",
+              "kg-set-player-to-move W"),
+          transport.commands());
+      assertEquals(List.of("=\n\n", "=\n\n", "=\n\n", "=\n\n", "=\n\n"), adapterReplies);
+
+      // A search that names no color now goes to White, the player the restored position names.
+      askAdapter(adapter.transport(), "kata-analyze 10");
+      JSONObject query = adapter.sentQuery(0);
+      assertEquals("W", query.getString("initialPlayer"));
+      assertEquals(
+          List.of(List.of("B", "A3"), List.of("B", "B2"), List.of("W", "C1")),
+          query.getJSONArray("initialStones").toList());
+      assertTrue(query.getJSONArray("moves").isEmpty());
+    }
+  }
+
+  /** The adapter answers a GTP line while it is written; returns that whole reply. */
+  private static String askAdapter(KataGoAnalysisWebSocketTransport adapter, String command)
+      throws IOException {
+    OutputStream stdin = adapter.stdin();
+    stdin.write((command + "\n").getBytes(StandardCharsets.UTF_8));
+    stdin.flush();
+    InputStream stdout = adapter.stdout();
+    byte[] reply = new byte[stdout.available()];
+    int read = stdout.read(reply, 0, reply.length);
+    return new String(reply, 0, Math.max(0, read), StandardCharsets.UTF_8);
   }
 
   @Test
