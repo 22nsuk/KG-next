@@ -78,7 +78,7 @@ class GenerateReleaseNotesTest(unittest.TestCase):
 
         self.assertEqual("v1.18.2", metadata["katago_version"])
         self.assertEqual(
-            "kata1-tf3-b11c768-s11003M-d5973M-7gres.bin.gz", metadata["model_source"]
+            "kata1-tf3-b11c768-s12382M-d6533M.bin.gz", metadata["model_source"]
         )
         self.assertEqual(
             json.loads((Path(__file__).resolve().parents[1] / "src/main/resources/katago-assets.json").read_text())["assets"]["windows-nvidia"]["assetName"],

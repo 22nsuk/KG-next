@@ -190,13 +190,13 @@ class KataGoAssetCatalogTest {
     assertEquals("v1.18.2", catalog.katagoReleaseTag());
     assertEquals(
         "katago-source-47aadc08518b-windows-cpu.zip", catalog.asset("windows-cpu").assetName());
-    assertEquals("kata1-tf3-b11c768-s11003M-d5973M-7gres.bin.gz", model.fileName());
-    assertEquals(262_039_869L, model.sizeBytes());
+    assertEquals("kata1-tf3-b11c768-s12382M-d6533M.bin.gz", model.fileName());
+    assertEquals(262_041_254L, model.sizeBytes());
     assertEquals(
-        "93bdb63a3bfae4a70db0cb5265287495ecfc10b1ba1cc6814feeba1cdf055871", model.sha256());
+        "956c98c653825131233ca63ffe39f2a2270db957faf8650cddc8a60165b438a1", model.sha256());
     assertTrue(model.bundled());
     assertFalse(catalog.model("b10-balanced").bundled());
-    assertEquals("2026-09-25", model.publishedAt());
+    assertEquals("2026-11-01", model.publishedAt());
     assertEquals(
         "https://media.katagotraining.org/uploaded/networks/models/kata1/" + model.fileName(),
         catalog.modelDownloadUrl(model));
