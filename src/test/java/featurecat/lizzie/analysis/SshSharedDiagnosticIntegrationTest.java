@@ -513,9 +513,13 @@ class SshSharedDiagnosticIntegrationTest {
           assertNull(probe.resumedPonder);
           assertFalse(peer.commands().contains("clear_board"));
         } else {
-          assertNull(failure.get(), failure.get());
+          assertNull(failure.get(), () -> failure.get() + "; commands=" + peer.commands()
+              + "; loaded=" + engine.isLoaded()
+              + "; commandListReady=" + engine.isRulesCapabilityDiscoveryComplete());
           assertTrue(engine.isLoaded(), "replacement must remain ready");
           assertTrue(engine.isRulesCapabilityDiscoveryComplete());
+          assertTrue(engine.commandLists.containsAll(List.of("name", "play", "kata-analyze")),
+              "the replacement must discover individual GTP commands");
           assertFalse(engine.isDownWithError);
           assertEquals(Boolean.TRUE, probe.resumedPonder);
           String move = "play B " + Board.convertCoordinatesToName(5, 5);
@@ -947,8 +951,9 @@ class SshSharedDiagnosticIntegrationTest {
           case "name" -> "KataGo";
           case "version" -> "1.18.2";
           case "protocol_version" -> "2";
-          case "list_commands" -> "protocol_version\\nname\\nversion\\nlist_commands"
-              + "\\nboardsize\\nkomi\\nclear_board\\nplay\\nstop\\nkata-analyze";
+          case "list_commands" ->
+              String.join("\n", "protocol_version", "name", "version", "list_commands",
+                  "boardsize", "komi", "clear_board", "play", "stop", "kata-analyze");
           default -> "";
         };
         if (command.startsWith("kata-get-param ") || command.equals("kata-get-rules")) {
