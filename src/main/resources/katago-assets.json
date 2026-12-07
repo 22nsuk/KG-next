@@ -7,15 +7,15 @@
   "defaultModelId": "b11-flagship",
   "models": {
     "b11-flagship": {
-      "fileName": "kata1-tf3-b11c768-s11003M-d5973M-7gres.bin.gz",
-      "downloadUrl": "https://media.katagotraining.org/uploaded/networks/models/kata1/kata1-tf3-b11c768-s11003M-d5973M-7gres.bin.gz",
-      "publishedAt": "2026-09-25",
+      "fileName": "kata1-tf3-b11c768-s12382M-d6533M.bin.gz",
+      "downloadUrl": "https://media.katagotraining.org/uploaded/networks/models/kata1/kata1-tf3-b11c768-s12382M-d6533M.bin.gz",
+      "publishedAt": "2026-11-01",
       "displayFamily": "11B",
       "tier": "strongest",
       "architecture": "transformer",
       "minimumKataGoVersion": "1.17.0",
-      "sizeBytes": 262039869,
-      "sha256": "93bdb63a3bfae4a70db0cb5265287495ecfc10b1ba1cc6814feeba1cdf055871",
+      "sizeBytes": 262041254,
+      "sha256": "956c98c653825131233ca63ffe39f2a2270db957faf8650cddc8a60165b438a1",
       "bundled": true
     },
     "b10-balanced": {
