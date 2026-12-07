@@ -33,6 +33,7 @@ import featurecat.lizzie.logging.WorkDirectoryResolution;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardData;
 import featurecat.lizzie.rules.BoardHistoryList;
+import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.rules.Zobrist;
 import featurecat.lizzie.util.Utils;
 import java.awt.Component;
@@ -61,7 +62,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.zip.ZipEntry;
@@ -430,6 +434,120 @@ class SshSharedDiagnosticIntegrationTest {
     assertAllSharedSurfaces(expected);
   }
 
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void automaticRestartDoesNotInheritRetiredReaderError(boolean replacementFails)
+      throws Exception {
+    Connection old = connection();
+    Connection replacement = connection();
+    loadSavedEngine(true, "remote-wrapper " + POSITIONAL);
+    RestartProbe probe = new RestartProbe();
+    engine.restartProbe = probe;
+    RestartGtpPeer peer = new RestartGtpPeer(replacement.stdout, !replacementFails);
+    replacement.stdin = peer;
+
+    // One real move, not just an empty diagram, must be replayed before the final fence.
+    BoardHistoryList history = Lizzie.board.getHistory();
+    history.getGameInfo().setKomiNoMenu(6.5);
+    Stone[] stones = history.getData().stones.clone();
+    stones[Board.getIndex(5, 5)] = Stone.BLACK;
+    history.add(
+        BoardData.move(
+            stones, new int[] {5, 5}, Stone.BLACK, false, new Zobrist(55L), 1,
+            new int[19 * 19], 0, 0, 50, 0));
+
+    engine.startEngine(0);
+    old.binding = engine.currentEngineIncarnation();
+    assertTrue(probe.bootstrapFinished.await(10, TimeUnit.SECONDS));
+    // Establish the old, previously ready engine without requiring a second GTP peer.
+    Method loaded = Leelaz.class.getDeclaredMethod("markEngineLoaded");
+    loaded.setAccessible(true);
+    loaded.invoke(engine);
+    engine.isCheckingName = false;
+    engine.advertiseCommandsForTest(List.of("protocol_version", "play", "kata-analyze"));
+    engine.Pondering();
+
+    CountDownLatch completed = new CountDownLatch(1);
+    AtomicReference<String> failure = new AtomicReference<>();
+    FutureTask<Void> start = null;
+    Thread starter = null;
+    try {
+      old.finish();
+      // This is after the old Java SSH connection is marked closed, but before its
+      // terminal cleanup sets the error flag. The normal automatic restart is admissible.
+      assertTrue(probe.cleanupReached.await(10, TimeUnit.SECONDS));
+      assertTrue(engine.javaSSHClosed);
+      assertTrue(engine.isLoaded());
+      try (Leelaz.AutomaticRestartAttempt attempt = engine.beginAutomaticEngineRestartAttempt()) {
+        assertNotNull(attempt);
+        probe.bootstrapFinished = new CountDownLatch(1);
+        start = new FutureTask<>(() -> {
+          attempt.restartClosedEngine(0, completed::countDown, failure::set);
+          return null;
+        });
+        starter = new Thread(start, "test-ssh-automatic-restart");
+        starter.setDaemon(true);
+        starter.start();
+        await(() -> replacement.connected);
+        // login() is downstream of startEngineOwned's early error reset.
+        assertFalse(engine.isDownWithError);
+        assertSame(old.binding, engine.currentEngineIncarnation());
+        probe.releaseCleanup.countDown();
+        start.get(10, TimeUnit.SECONDS);
+        replacement.binding = engine.currentEngineIncarnation();
+        assertNotEquals(old.binding, replacement.binding);
+        assertTrue(probe.errorAtPublication, "the old terminal error must precede the new binding");
+        assertFalse(engine.isDownWithError, "the replacement must not inherit the old error");
+
+        assertTrue(probe.bootstrapFinished.await(10, TimeUnit.SECONDS));
+        if (replacementFails) {
+          // An actual EOF on the newly published connection must still fail the restart.
+          replacement.finish();
+        }
+        assertTrue(completed.await(15, TimeUnit.SECONDS), "restart must settle");
+        if (replacementFails) {
+          assertNotNull(failure.get(), "new startup failure must not report success");
+          await(() -> !engine.isStarted() && engine.isDownWithError);
+          assertFalse(engine.isLoaded());
+          assertNull(probe.resumedPonder);
+          assertFalse(peer.commands().contains("clear_board"));
+        } else {
+          assertNull(failure.get(), () -> failure.get() + "; commands=" + peer.commands()
+              + "; loaded=" + engine.isLoaded()
+              + "; commandListReady=" + engine.isRulesCapabilityDiscoveryComplete());
+          assertTrue(engine.isLoaded(), "replacement must remain ready");
+          assertTrue(engine.isRulesCapabilityDiscoveryComplete());
+          assertTrue(engine.commandLists.containsAll(List.of("name", "play", "kata-analyze")),
+              "the replacement must discover individual GTP commands");
+          assertFalse(engine.isDownWithError);
+          assertEquals(Boolean.TRUE, probe.resumedPonder);
+          String move = "play B " + Board.convertCoordinatesToName(5, 5);
+          await(() -> peer.commands().contains("kata-analyze 10"));
+          List<String> commands = peer.commands();
+          int clear = commands.lastIndexOf("clear_board");
+          int play = commands.lastIndexOf(move);
+          int fence = commands.lastIndexOf("name");
+          assertTrue(clear >= 0 && clear < play && play < fence
+              && fence < commands.indexOf("kata-analyze 10"), commands.toString());
+          assertEquals(List.of(move), peer.position(), "peer must have the restored move");
+        }
+      }
+    } finally {
+      probe.releaseCleanup.countDown();
+      // Unblock a failed test before the fixture restores the application globals.
+      if (starter != null) {
+        replacement.finish();
+        starter.join(TimeUnit.SECONDS.toMillis(15));
+        assertFalse(starter.isAlive(), "restart caller must terminate");
+        if (replacement.connected && replacement.binding == null) {
+          replacement.binding = engine.currentEngineIncarnation();
+        }
+        assertTrue(completed.await(15, TimeUnit.SECONDS), "restart worker must settle");
+      }
+    }
+  }
+
   @ParameterizedTest
   @ValueSource(strings = {"ssh", "plink"})
   @EnabledOnOs({OS.LINUX, OS.MAC})
@@ -695,6 +813,7 @@ class SshSharedDiagnosticIntegrationTest {
   private static final class TestEngine extends Leelaz {
     private final ArrayDeque<Connection> pending;
     private final CountDownLatch terminalDiagnosticPresented = new CountDownLatch(1);
+    private RestartProbe restartProbe;
 
     TestEngine(String command, List<Connection> connections) throws IOException {
       super(command);
@@ -704,8 +823,52 @@ class SshSharedDiagnosticIntegrationTest {
     @Override
     void tryToDignosticForTerminalReader(
         String message, boolean primaryEngine, long primaryGeneration, Object incarnation) {
-      super.tryToDignosticForTerminalReader(message, primaryEngine, primaryGeneration, incarnation);
+      if (restartProbe == null) {
+        super.tryToDignosticForTerminalReader(message, primaryEngine, primaryGeneration, incarnation);
+      }
       terminalDiagnosticPresented.countDown();
+    }
+
+    @Override
+    void afterEngineGameBootstrapWorkerForTest(EngineManager.EngineGameOwnerTransaction transaction) {
+      if (restartProbe != null) restartProbe.bootstrapFinished.countDown();
+    }
+
+    @Override
+    void beforeReaderBindingPublicationForTest() {
+      if (restartProbe != null) restartProbe.errorAtPublication = isDownWithError;
+    }
+
+    @Override
+    public void failReadBoardGmaEngineRestore(String detail) {
+      if (restartProbe != null && restartProbe.blockCleanup.compareAndSet(true, false)) {
+        restartProbe.cleanupReached.countDown();
+        try {
+          assertTrue(restartProbe.releaseCleanup.await(15, TimeUnit.SECONDS));
+        } catch (InterruptedException interrupted) {
+          Thread.currentThread().interrupt();
+          throw new AssertionError(interrupted);
+        }
+      }
+      super.failReadBoardGmaEngineRestore(detail);
+    }
+
+    @Override
+    long engineStartupSynchronizationTimeoutMillis() {
+      return restartProbe == null
+          ? super.engineStartupSynchronizationTimeoutMillis() : TimeUnit.SECONDS.toMillis(10);
+    }
+
+    @Override
+    void resumeClosedEngineAfterBoardSynchronization(boolean resumePonder) {
+      if (restartProbe == null) {
+        super.resumeClosedEngineAfterBoardSynchronization(resumePonder);
+        return;
+      }
+      // Avoid the synthetic frame's missing Swing renderers. Exercise the command handoff
+      // after the real restore fence, as in LeelazAutomaticRestartConvergenceTest.
+      restartProbe.resumedPonder = resumePonder;
+      if (resumePonder) sendCommand("kata-analyze 10");
     }
 
     @Override
@@ -742,10 +905,71 @@ class SshSharedDiagnosticIntegrationTest {
     }
   }
 
+  private static final class RestartProbe {
+    final AtomicBoolean blockCleanup = new AtomicBoolean(true);
+    final CountDownLatch cleanupReached = new CountDownLatch(1);
+    final CountDownLatch releaseCleanup = new CountDownLatch(1);
+    volatile CountDownLatch bootstrapFinished = new CountDownLatch(1);
+    volatile boolean errorAtPublication;
+    volatile Boolean resumedPonder;
+  }
+
+  /** A GTP peer on the existing controlled SSH streams, including numbered fence replies. */
+  private static final class RestartGtpPeer extends ByteArrayOutputStream {
+    private final ControlledInput stdout;
+    private final boolean respond;
+    private final List<String> commands = new ArrayList<>();
+    private final List<String> moves = new ArrayList<>();
+
+    RestartGtpPeer(ControlledInput stdout, boolean respond) {
+      this.stdout = stdout;
+      this.respond = respond;
+    }
+
+    synchronized List<String> commands() { return List.copyOf(commands); }
+
+    synchronized List<String> position() { return List.copyOf(moves); }
+
+    @Override
+    public synchronized void flush() {
+      String batch = toString(StandardCharsets.UTF_8);
+      reset();
+      for (String raw : batch.split("\\R")) {
+        String command = raw.trim();
+        if (command.isEmpty()) continue;
+        String id = "";
+        int separator = command.indexOf(' ');
+        if (separator > 0 && command.substring(0, separator).chars().allMatch(Character::isDigit)) {
+          id = command.substring(0, separator);
+          command = command.substring(separator + 1);
+        }
+        commands.add(command);
+        if (!respond) continue;
+        if (command.equals("clear_board") || command.startsWith("boardsize ")) moves.clear();
+        if (command.startsWith("play ")) moves.add(command);
+        String payload = switch (command) {
+          case "name" -> "KataGo";
+          case "version" -> "1.18.2";
+          case "protocol_version" -> "2";
+          case "list_commands" ->
+              String.join("\n", "protocol_version", "name", "version", "list_commands",
+                  "boardsize", "komi", "clear_board", "play", "stop", "kata-analyze");
+          default -> "";
+        };
+        if (command.startsWith("kata-get-param ") || command.equals("kata-get-rules")) {
+          stdout.line("?" + id + " unsupported");
+        } else {
+          stdout.line("=" + id + (payload.isEmpty() ? "" : " " + payload));
+        }
+        stdout.line("");
+      }
+    }
+  }
+
   private static final class Connection {
     final ControlledInput stdout = new ControlledInput();
     final ControlledInput stderr = new ControlledInput();
-    final OutputStream stdin = new ByteArrayOutputStream();
+    OutputStream stdin = new ByteArrayOutputStream();
     volatile boolean connected;
     volatile String command;
     Object binding;
