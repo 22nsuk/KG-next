@@ -75,11 +75,13 @@ class BottomToolbarAutoAnalyzeStopTest {
     Path workDirectory = Files.createDirectories(tempDir.resolve("portable user-data"));
 
     Path output =
-        AnalysisResultSave.resolveOutput(
+        AnalysisResultSave.outputPath(
             null, workDirectory.toFile(), "analyzed", "20260831143000");
 
     assertEquals(
         workDirectory.resolve("AnalyzedGames").resolve("20260831143000.sgf"), output);
+    assertFalse(Files.exists(output.getParent()), "the path is computed without disk access");
+    AnalysisResultSave.prepareDirectory(output.getParent());
     assertTrue(Files.isDirectory(output.getParent()));
   }
 
@@ -89,7 +91,7 @@ class BottomToolbarAutoAnalyzeStopTest {
     Path source = sourceDirectory.resolve("training-game");
 
     Path output =
-        AnalysisResultSave.resolveOutput(
+        AnalysisResultSave.outputPath(
             source.toFile(), tempDir.toFile(), "analyzed", "20260831143100");
 
     assertEquals(sourceDirectory.resolve("training-game_analyzed_20260831143100.sgf"), output);

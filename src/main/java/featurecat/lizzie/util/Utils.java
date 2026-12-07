@@ -1351,8 +1351,10 @@ public class Utils {
       }
       if (moveInfo.has("ownership")) {
         JSONArray ownership = moveInfo.getJSONArray("ownership");
-        List<Object> list = ownership.toList();
-        mv.movesEstimateArray = (ArrayList<Double>) (List) list;
+        mv.movesEstimateArray = new ArrayList<>(ownership.length());
+        for (int j = 0; j < ownership.length(); j++) {
+          mv.movesEstimateArray.add(ownership.optDoubleObject(j, null));
+        }
       }
       JSONArray pv = moveInfo.getJSONArray("pv");
       List<Object> list = pv.toList();

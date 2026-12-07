@@ -6,6 +6,7 @@ import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.EngineCommandVisibility;
 import featurecat.lizzie.analysis.EngineStartupDiagnostics;
 import featurecat.lizzie.logging.TraceScope;
+import featurecat.lizzie.rules.SGFParser;
 import featurecat.lizzie.util.OsPlatform;
 import java.awt.Window;
 import java.io.IOException;
@@ -15,6 +16,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import javax.swing.JDialog;
@@ -28,6 +30,26 @@ public class ContributeStartupDesktopTest {
       "This version of KataGo is not enabled for distributed. If this exact version was working previously, then changes in the run require a newer version - please update KataGo to the latest version or release. But if this is already the official newest version of KataGo, or you think that not enabling this version is an oversight, please ask server admins to enable the following version hash: 4b8de63bea2bd8790db96cd6f8daf86dc87be6f7-eigen";
   private static final String INVALID_OWNERSHIP = "OpaqueOwnership6J";
   private static final String INVALID_RULE = "OpaqueRule6H";
+
+  @Test
+  void lateFirstAnalysisSurvivesPendingWatchedAndDetachedSaves() throws Exception {
+    probe("late-first-analysis");
+  }
+
+  @Test
+  void completedGameAutosavesEveryMoveAfterOutOfOrderReports() throws Exception {
+    probe("reordered-moves");
+  }
+
+  @Test
+  void startingStonesSurviveWatchedAndDetachedSaves() throws Exception {
+    probe("starting-stones");
+  }
+
+  @Test
+  void saveAllRetainsCompletedResultAfterBuildRejection() throws Exception {
+    probe("result-rejection");
+  }
 
   @Test
   void serverRejectionUsesOneLaunchAndRetainsFailure() throws Exception {
@@ -79,10 +101,85 @@ public class ContributeStartupDesktopTest {
     probe("result-disclosure");
   }
 
-  private void probe(String suite) throws Exception {
+  @Test
+  void saveAllRetainsFinishedGameResultAcrossAutomaticRestart() throws Exception {
+    probe("result-restart");
+  }
+
+  @Test
+  void delayedResultLeavesReplacementBoardHistoryAlone() throws Exception {
+    probe("result-replaced-history");
+  }
+
+  @Test
+  void saveAllAfterOpeningAnotherSgfPreservesBothGames() throws Exception {
+    probe("save-after-open");
+  }
+
+  @Test
+  void unwatchedGameRetainsCandidatesAndVisitsAcrossAutosaveAndSaveAll() throws Exception {
+    probe("unwatched-candidates");
+  }
+
+  @Test
+  void firstGamePreservesAnSgfOpenedDuringStartup() throws Exception {
+    probe("open-before-first");
+  }
+
+  @Test
+  void firstGamePreservesAnEditOnTheStartupBoard() throws Exception {
+    probe("edit-before-first");
+  }
+
+  @Test
+  void liveMovesAndCompletionPreserveAnOpenedSgfUntilWatchIsSelected() throws Exception {
+    probe("live-after-open");
+  }
+
+  @Test
+  void stalledSharedReadsLeaveLocalResultsAvailable() throws Exception {
+    probe("stalled-share");
+  }
+
+  @Test
+  void burstOfCompletedGamesKeepsEveryAutosavedResult() throws Exception {
+    probe("result-burst");
+  }
+
+  @Test
+  void stalledPoolRemovesTimedOutResultBeforeWorkersResume() throws Exception {
+    probe("result-timeout");
+  }
+
+  @Test
+  void stderrCompletionIncludesTheLastMoveAndResultInSaveAll() throws Exception {
+    probe("complete-stderr");
+  }
+
+  @Test
+  void stdoutCompletionAutomaticallySavesWithoutSwitchingGames() throws Exception {
+    probe("complete-stdout");
+  }
+
+  @Test
+  void watchedGameCompletesWithALegalSelfCapture() throws Exception {
+    probe("complete-self-capture");
+  }
+
+  @Test
+  void crossedStreamsPreserveLateMovesAndIgnoreDuplicateCompletion() throws Exception {
+    probe("complete-crossed");
+  }
+
+  static void probe(String suite) throws Exception {
     DesktopProbeProcess.requireDisplay();
     Path result =
-        DesktopProbeProcess.run(getClass(), "contribute-" + suite, List.of(), List.of(suite), 120);
+        DesktopProbeProcess.run(
+            ContributeStartupDesktopTest.class,
+            "contribute-" + suite,
+            List.of(),
+            List.of(suite),
+            120);
     assertEquals("passed", new JSONObject(Files.readString(result)).getString("result"));
   }
 
@@ -100,8 +197,37 @@ public class ContributeStartupDesktopTest {
       System.setProperty("lizzie.work.dir", work.toString());
       Lizzie.main(new String[0]);
       await(() -> Lizzie.frame != null && Lizzie.frame.isShowing());
-      if (args[0].equals("result-disclosure")) {
+      if (args[0].startsWith("complete-")) {
+        verifyCompletion(work, args[0]);
+      } else if (args[0].equals("result-disclosure")) {
         verifyResultReadDisclosure(work);
+      } else if (args[0].equals("stalled-share")) {
+        verifyStalledShare(work);
+      } else if (args[0].equals("result-burst")) {
+        verifyResultBurst(work);
+      } else if (args[0].equals("result-timeout")) {
+        verifyResultTimeout(work);
+      } else if (args[0].equals("live-after-open") || args[0].endsWith("-before-first")) {
+        verifyLiveAfterOpen(work, args[0]);
+      } else if (args[0].equals("unwatched-candidates")) {
+        verifyUnwatchedCandidates(work);
+      } else if (args[0].equals("save-after-open")) {
+        verifySaveAfterOpen(work);
+      } else if (args[0].equals("late-first-analysis")) {
+        verifyLateFirstAnalysis(work);
+      } else if (args[0].startsWith("fifo-results-")) {
+        verifyFifoResults(work, args[0].equals("fifo-results-ssh"));
+      } else if (args[0].equals("reordered-moves")) {
+        verifyReorderedMoves(work);
+      } else if (args[0].equals("starting-stones")) {
+        verifyStartingStones(work);
+      } else if (args[0].equals("result-rejection")) {
+        verifyResultAfterRejection(work);
+      } else if (args[0].equals("result-restart")) {
+        verifyDelayedResult(work, DelayedResult.RESTART);
+      } else if (args[0].equals("result-replaced-history")) {
+        verifyDelayedResult(work, DelayedResult.REPLACE_HISTORY);
+        verifyDelayedResult(work, DelayedResult.EDIT_RESULT);
       } else if (args[0].equals("late-tail")) {
         verifyLateTail(work);
       } else if (args[0].equals("permanent")) {
@@ -300,7 +426,9 @@ public class ContributeStartupDesktopTest {
           }
         }
       } else if (args[0].equals("paused-games")) {
-        for (String mode : List.of("queued-first", "queued-final", "queued-replaced")) {
+        for (String mode : List.of("queued-first", "queued-final", "queued-replaced", "queued-rejection")) {
+          if (mode.equals("queued-rejection"))
+            SwingUtilities.invokeAndWait(() -> Lizzie.config.contributeAutoSave = true);
           Path run = start(work, mode, true);
           var engine = Lizzie.frame.contributeEngine;
           await(() -> Files.exists(run.resolve("ready")));
@@ -357,6 +485,18 @@ public class ContributeStartupDesktopTest {
                   assertNull(failureWindow());
                 });
             assertEquals(1, launches(successor).size());
+          } else if (mode.equals("queued-rejection")) {
+            verifyFailure(run, 1, "Contribute.tips.buildRejected");
+            SgfSaveTestSupport.awaitPending();
+            Path saved = work.resolve("ContributeGames").resolve((String) field(engine, "timeStamp"))
+                .resolve("1_finished_game_VS_game(W+2.5).sgf");
+            assertTrue(Files.isRegularFile(saved), "accepted finish must autosave despite rejection");
+            assertEquals("W+2.5", SGFParser.parseResult(Files.readString(saved)));
+            SwingUtilities.invokeAndWait(engine::saveAllGames);
+            ((java.util.concurrent.CompletableFuture<?>) field(engine, "allGamesSave")).get(10, TimeUnit.SECONDS);
+            var history = SGFParser.parseSgf(Files.readString(saved), true);
+            assertEquals(3, history.getMainEnd().getData().moveNumber);
+            assertEquals("W+2.5", history.getGameInfo().getResult());
           } else {
             await(() -> !Lizzie.frame.isContributing);
             SwingUtilities.invokeAndWait(
@@ -481,6 +621,11 @@ public class ContributeStartupDesktopTest {
   }
 
   private static void child(String[] args) throws Exception {
+    // The contribution reader decodes both pipes with the default charset. Windows console
+    // encoding can differ, including for a fixture printing its absolute SGF path to a pipe.
+    var charset = java.nio.charset.Charset.defaultCharset();
+    System.setOut(new java.io.PrintStream(System.out, true, charset));
+    System.setErr(new java.io.PrintStream(System.err, true, charset));
     Path run = Path.of(args[1]);
     String mode = args[2];
     Files.writeString(
@@ -489,6 +634,75 @@ public class ContributeStartupDesktopTest {
         StandardOpenOption.CREATE,
         StandardOpenOption.APPEND);
     switch (mode) {
+      case "live-after-open", "open-before-first", "edit-before-first" -> {
+        if (mode.endsWith("-before-first")) waitFile(run.resolve("release"));
+        JSONObject game = gameOutput().put("gameId", "played");
+        System.out.println(game);
+        if (mode.equals("live-after-open")) waitFile(run.resolve("release"));
+        game.getJSONArray("moves").put(game.getJSONArray("move"));
+        System.out.println(game.put("move", new org.json.JSONArray(List.of("B", "C3"))));
+        Path result = Files.writeString(run.resolve("played.sgf"), "(;RE[B+R])");
+        System.out.println("Finished game 1 (rating), uploaded sgf " + result);
+        System.out.println(gameOutput().put("gameId", "next"));
+        System.in.read();
+      }
+      case "complete-stdout", "complete-stderr", "complete-crossed", "complete-self-capture" -> {
+        boolean crossed = mode.equals("complete-crossed");
+        JSONObject game = gameOutput().put("gameId", "played");
+        if (mode.equals("complete-self-capture")) {
+          game.getJSONObject("rules").put("suicide", true);
+          game.put("moves", new org.json.JSONArray(List.of(List.of("B", "A19"), List.of("W", "A18"),
+              List.of("B", "E15"), List.of("W", "B18"), List.of("B", "E16"), List.of("W", "C19"))));
+          game.put("move", new org.json.JSONArray(List.of("B", "B19")));
+        }
+        Path sgf = Files.writeString(run.resolve("played.sgf"), "(;RE[W+2.5])");
+        String finished = "Finished game 1 (rating), uploaded sgf " + sgf;
+        if (crossed) {
+          System.err.println(finished);
+          // Delivery of this second stderr record acknowledges that the first was processed.
+          System.err.println(gameOutput().put("gameId", "watched"));
+        } else {
+          System.out.println(game);
+        }
+        waitFile(run.resolve("release"));
+        if (crossed) {
+          System.out.println(game);
+          waitFile(run.resolve("next"));
+          game.getJSONArray("moves").put(game.getJSONArray("move"));
+          System.out.println(game.put("move", new org.json.JSONArray(List.of("B", "C3"))));
+          System.out.println(finished);
+        } else {
+          (mode.equals("complete-stdout") ? System.out : System.err).println(finished);
+        }
+        System.out.println("All cleaned up, quitting");
+        return;
+      }
+      case "result-rejection" -> {
+        System.out.println(gameOutput().put("gameId", "finished"));
+        finishThenReject(run, true);
+      }
+      case "result-restart" -> {
+        if (launches(run).size() == 1) {
+          System.out.println(gameOutput().put("gameId", "delayed")
+              .put("blackPlayer", "Fixture").put("whitePlayer", "Fixture"));
+          System.out.println(gameOutput().put("gameId", "other"));
+          System.out.println("Finished game 1 (rating), uploaded sgf " + run.resolve("delayed.sgf"));
+          waitFile(run.resolve("release"));
+        } else {
+          Files.createFile(run.resolve("restarted"));
+          System.in.read();
+        }
+      }
+      case "result-burst" -> {
+        JSONObject game = gameOutput();
+        for (int i = 0; i < RESULT_BURST_GAMES; i++) {
+          String id = "burst" + i;
+          System.out.println(game.put("gameId", id));
+          Path result = Files.writeString(run.resolve(id + ".sgf"), "(;RE[W+" + i + ".5])");
+          System.out.println("Finished game " + i + " (rating), uploaded sgf " + result);
+        }
+        System.out.println("All cleaned up, quitting");
+      }
       case "late-tail" -> {
         if (Files.exists(run.resolve("release"))) {
           System.err.println("ERROR controlled retry failure");
@@ -503,7 +717,7 @@ public class ContributeStartupDesktopTest {
         System.err.println("All cleaned up, quitting");
         System.err.println(gameOutput());
       }
-      case "queued-first", "queued-final", "queued-replaced" -> {
+      case "queued-first", "queued-final", "queued-replaced", "queued-rejection" -> {
         Files.writeString(run.resolve("pid"), Long.toString(ProcessHandle.current().pid()));
         JSONObject game = gameOutput();
         if (mode.equals("queued-final")) System.out.println(game);
@@ -511,8 +725,13 @@ public class ContributeStartupDesktopTest {
         waitFile(run.resolve("release"));
         game.getJSONArray("moves").put(new org.json.JSONArray(List.of("W", "Q16")));
         game.put("move", new org.json.JSONArray(List.of("B", "C3")));
-        System.out.println(game);
-        System.out.println("All cleaned up, quitting");
+        if (mode.equals("queued-rejection")) {
+          System.out.println(game.put("gameId", "finished"));
+          finishThenReject(run, false);
+        } else {
+          System.out.println(game);
+          System.out.println("All cleaned up, quitting");
+        }
         System.exit(0);
       }
       case "paused-clean-out", "paused-clean-err", "paused-signal-out", "paused-signal-err",
@@ -629,6 +848,13 @@ public class ContributeStartupDesktopTest {
     System.exit(1);
   }
 
+  private static void finishThenReject(Path run, boolean waitForResultLookup) throws Exception {
+    Path sgf = Files.writeString(run.resolve("finished.sgf"), "(;RE[W+2.5])");
+    System.out.println("Finished game 1 (rating), uploaded sgf " + sgf);
+    if (waitForResultLookup) waitFile(run.resolve("release"));
+    System.out.println(new JSONObject().put("error", REJECTION));
+  }
+
   private static JSONObject gameOutput() {
     return new JSONObject()
         .put("gameId", "fixture-" + ProcessHandle.current().pid())
@@ -688,33 +914,27 @@ public class ContributeStartupDesktopTest {
     String privateFilename = "OpaqueResultFile3P";
     // Run protected sources first so ordinary local diagnostics cannot pollute their bundle.
     for (boolean ssh : List.of(true, false)) {
-      for (boolean readFailure : List.of(true, false)) {
+      for (boolean readFailure : List.of(false, true)) {
         Path run = Files.createTempDirectory(work, "result-read-");
-        Path sgf = run.resolve(privateFilename + ".sgf");
+        Path sgf = Files.createDirectory(run.resolve("training games")).resolve(privateFilename + ".sgf");
         if (readFailure) Files.createDirectory(sgf);
         else Files.writeString(sgf, "(;SZ[19]RE[B+R])");
         String player = ssh ? "OpaqueSshPlayer6V" : "PublicLocalPlayer";
-        String command = resultReadCommand(run, ssh, privateFilename, player, readFailure);
-        SwingUtilities.invokeAndWait(() -> {
-          Lizzie.frame.closeContributeEngine();
-          Lizzie.config.contributeUseCommand = true;
-          Lizzie.config.contributeUsePureCommand = true;
-          Lizzie.config.contributeUserName = "fixture-user";
-          Lizzie.config.contributePassword = "fixture-password";
-          Lizzie.config.contributeCommand = command;
-          Lizzie.frame.startContributeEngine();
-          try {
-            var base = featurecat.lizzie.analysis.ContributeEngine.class.getDeclaredField("courseFile");
-            base.setAccessible(true);
-            base.set(Lizzie.frame.contributeEngine, run.toString());
-          } catch (ReflectiveOperationException failure) {
-            throw new AssertionError(failure);
-          }
-        });
+        String command = resultReadCommand(run, ssh, privateFilename, player, readFailure,
+            readFailure ? sgf : run.relativize(sgf));
+        startResultRead(command);
         var engine = Lizzie.frame.contributeEngine;
         await(() -> !Lizzie.frame.isContributing);
+        awaitResultUpdates(engine);
         SwingUtilities.invokeAndWait(() -> {
-          assertEquals(1, games(engine).size());
+          assertEquals(4, games(engine).size());
+          assertTrue(games(engine).get(3).complete);
+          assertEquals("", games(engine).get(3).gameResult);
+          for (var outside : games(engine).subList(1, 3)) {
+            assertTrue(outside.complete);
+            assertEquals(ssh ? "" : "W+R", outside.gameResult,
+                "Only a local engine can report results outside its launch directory");
+          }
           var game = games(engine).get(0);
           assertTrue(game.complete);
           assertEquals(ssh, game.sshSource);
@@ -727,7 +947,7 @@ public class ContributeStartupDesktopTest {
           assertEquals(player, firstMove.engineName);
           assertNull(failureWindow(), "a result-file error must not become a startup failure");
         });
-        if (ssh && !readFailure) verifyMissingContributionFile(work, engine, privateFilename, player);
+        if (!readFailure) verifyMissingContributionFile(work, engine, privateFilename, player);
         var request = new featurecat.lizzie.logging.DiagnosticBundleRequest(
             runtime, scopes, new JSONObject(), null, "test");
         Path zip = new featurecat.lizzie.logging.DiagnosticBundleExporter(run.resolve("exports"))
@@ -785,6 +1005,608 @@ public class ContributeStartupDesktopTest {
         if (!ssh && readFailure) assertTrue(localException, "visible local read errors keep useful detail");
       }
     }
+    verifyDelayedResult(work, DelayedResult.STOP);
+  }
+
+  private static void awaitResultUpdates(featurecat.lizzie.analysis.ContributeEngine engine)
+      throws Exception {
+    await(() -> {
+      synchronized (engine) {
+        return games(engine).stream().allMatch(game -> field(game, "pendingResult") == null);
+      }
+    });
+  }
+
+  private static void startResultRead(String command) throws Exception {
+    SwingUtilities.invokeAndWait(() -> {
+      Lizzie.frame.closeContributeEngine();
+      Lizzie.config.contributeUseCommand = true;
+      Lizzie.config.contributeUsePureCommand = true;
+      Lizzie.config.contributeUserName = "fixture-user";
+      Lizzie.config.contributePassword = "fixture-password";
+      Lizzie.config.contributeCommand = command;
+      Lizzie.frame.startContributeEngine();
+    });
+  }
+
+  private static void verifyCompletion(Path work, String mode) throws Exception {
+    boolean autoSave = !mode.equals("complete-stderr");
+    boolean crossed = mode.equals("complete-crossed");
+    SwingUtilities.invokeAndWait(() -> Lizzie.config.contributeAutoSave = autoSave);
+    Path run = start(work, mode, true);
+    var engine = Lizzie.frame.contributeEngine;
+    await(() -> {
+      synchronized (engine) { return games(engine).size() == 1 && engine.watchingGameIndex == 0; }
+    });
+    Path dir = work.resolve("ContributeGames").resolve((String) field(engine, "timeStamp"));
+    Path target = dir.resolve((crossed ? 2 : 1) + "_played_game_VS_game(W+2.5).sgf");
+    long before = SgfSaveCoordinator.acceptedSaveRevision();
+    Files.createFile(run.resolve("release"));
+    if (crossed) {
+      await(() -> Files.isRegularFile(target));
+      SgfSaveTestSupport.awaitPending();
+      // A repeated finish on the other stream must not start a second lookup.
+      Files.writeString(run.resolve("played.sgf"), "(;RE[B+R])");
+      Files.createFile(run.resolve("next"));
+    }
+    await(() -> !Lizzie.frame.isContributing);
+    if (!autoSave) {
+      assertEquals(before, SgfSaveCoordinator.acceptedSaveRevision());
+      SwingUtilities.invokeAndWait(engine::saveAllGames);
+    }
+    SgfSaveTestSupport.awaitPending();
+    var game = games(engine).get(crossed ? 1 : 0);
+    assertTrue(game.complete, "the finish event must reach the completed game");
+    assertTrue(game.saved, "a successful write must mark the final game version saved");
+    assertEquals("W+2.5", game.gameResult);
+    String saved = Files.readString(target);
+    assertEquals("W+2.5", SGFParser.parseResult(saved));
+    if (mode.equals("complete-self-capture")) {
+      assertTrue(saved.contains(";B[ba]"), saved);
+      var position = SGFParser.parseSgf(saved, true).getMainEnd().getData();
+      assertEquals(7, position.moveNumber);
+      assertEquals(2, position.whiteCaptures);
+    } else {
+      assertTrue(saved.contains(";B[dp]") && saved.contains(";W[pd]"), saved);
+    }
+    if (crossed) {
+      assertTrue(saved.contains(";B[cq]"), saved);
+      assertEquals(0, engine.watchingGameIndex);
+      try (var files = Files.list(dir)) {
+        assertEquals(List.of(target), files.toList());
+      }
+    }
+    assertEquals(before + (crossed ? 2 : 1), SgfSaveCoordinator.acceptedSaveRevision());
+  }
+
+  private static void verifyLiveAfterOpen(Path work, String mode) throws Exception {
+    SwingUtilities.invokeAndWait(() -> {
+      Lizzie.config.contributeAutoSave = true;
+      Lizzie.config.contributeWatchAutoPlay = true;
+      Lizzie.config.contributeWatchAutoPlayNextGame = true;
+      Lizzie.config.contributeWatchAutoPlayInterval = 0.05;
+    });
+    Path run = start(work, mode, true);
+    var engine = Lizzie.frame.contributeEngine;
+    if (mode.equals("live-after-open")) {
+      await(() -> {
+        synchronized (engine) { return engine.watchingGameIndex == 0; }
+      });
+    }
+    boolean originalBoard = mode.equals("edit-before-first");
+    if (!originalBoard) {
+      Path other = Files.writeString(run.resolve("other.sgf"), "(;SZ[19]PB[Other];B[dp];W[aa])");
+      assertTrue(Lizzie.frame.openFileAsync(other.toFile(), true, false).get(10, TimeUnit.SECONDS));
+    }
+    var opened = Lizzie.board.getHistory();
+    SwingUtilities.invokeAndWait(() -> {
+      if (!originalBoard) Lizzie.board.goToMoveNumber(1);
+      opened.getData().comment = "unsaved edit";
+    });
+    Files.createFile(run.resolve("release"));
+    Path saved = work.resolve("ContributeGames").resolve((String) field(engine, "timeStamp"))
+        .resolve("1_played_game_VS_game(B+R).sgf");
+    await(() -> Files.isRegularFile(saved));
+    String record = Files.readString(saved);
+    assertTrue(record.contains(";W[pd]") && record.contains(";B[cq]"), record);
+    assertFalse(record.contains("unsaved edit"), record);
+    SwingUtilities.invokeAndWait(() -> {
+      assertSame(opened, Lizzie.board.getHistory());
+      assertEquals(originalBoard ? 0 : 1, opened.getData().moveNumber);
+      assertEquals("unsaved edit", opened.getData().comment);
+      assertFalse(engine.isShowingGame());
+      engine.setWatchGame(0);
+      assertTrue(engine.isShowingGame());
+      assertEquals(3, Lizzie.board.getHistory().getMainEnd().getData().moveNumber);
+    });
+    // Explicit selection resumes autoplay, including advance to the next game.
+    await(() -> {
+      synchronized (engine) { return engine.watchingGameIndex == 1; }
+    });
+  }
+
+  private static void verifyLateFirstAnalysis(Path work) throws Exception {
+    Path run = Files.createTempDirectory(work, "late-analysis-");
+    var ids = List.of("watched", "detached");
+    var lines = new java.util.ArrayList<String>();
+    for (String id : ids) {
+      Files.writeString(run.resolve(id + ".sgf"), "(;RE[W+R])");
+      lines.add(gameOutput().put("gameId", id)
+          .put("moveInfos", List.of(candidate(0, "Q16", 7))).toString());
+      lines.add("Finished game 1 (rating), uploaded sgf " + id + ".sgf");
+    }
+    for (String id : ids) {
+      var first = gameOutput().put("gameId", id).put("moves", List.of())
+          .put("ownership", java.util.Collections.nCopies(19 * 19, 0.25))
+          .put("moveInfos", List.of(candidate(0, "D4", 21), candidate(1, "C3", 13)));
+      lines.add(first.put("move", List.of("B", "A1")).toString()); // Conflicting history.
+      lines.add(first.put("move", List.of("B", "D4")).toString());
+      lines.add(first.put("moveInfos", List.of(candidate(0, "D4", 1))).toString()); // Duplicate.
+    }
+    lines.add("All cleaned up, quitting");
+    SwingUtilities.invokeAndWait(() -> Lizzie.config.contributeAutoSave = true);
+    try (var held = SgfSaveTestSupport.blockWorker()) {
+      startResultRead(replayCommand(run, false, lines));
+      await(() -> !Lizzie.frame.isContributing);
+    }
+    var engine = Lizzie.frame.contributeEngine;
+    Path directory = work.resolve("ContributeGames").resolve((String) field(engine, "timeStamp"));
+    assertEquals(0, engine.watchingGameIndex);
+    for (int i = 0; i < ids.size(); i++) {
+      assertTrue(games(engine).get(i).saved);
+      var file = directory.resolve((i + 1) + "_" + ids.get(i) + "_game_VS_game(W+R).sgf");
+      var history = SGFParser.parseSgf(Files.readString(file), true);
+      var first = history.getStart().getData();
+      assertEquals(34, first.getPlayouts(), ids.get(i));
+      assertEquals(List.of("D4", "C3"), first.bestMoves.stream().map(m -> m.coordinate).toList());
+      assertEquals(java.util.Collections.nCopies(19 * 19, 0.25), first.estimateArray);
+      var afterFirst = history.getStart().next().orElseThrow().getData();
+      assertArrayEquals(new int[] {3, 15}, afterFirst.lastMove.orElseThrow());
+      assertEquals(7, afterFirst.getPlayouts());
+      assertArrayEquals(new int[] {15, 3}, history.getMainEnd().getData().lastMove.orElseThrow());
+      assertEquals(2, history.getMainEnd().getData().moveNumber);
+    }
+  }
+
+  private static void verifyFifoResults(Path work, boolean ssh) throws Exception {
+    Path run = Files.createTempDirectory(work, "fifo-results-");
+    var lines = new java.util.ArrayList<String>();
+    for (String id : List.of("one", "two", "healthy")) {
+      Path result = Files.writeString(run.resolve(id + ".sgf"), "(;RE[B+R])");
+      if (!id.equals("healthy")) {
+        Path pipe = run.resolve(id + ".fifo");
+        assertEquals(0, new ProcessBuilder("mkfifo", pipe.toString()).start().waitFor());
+        Files.move(pipe, result, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+      }
+      lines.add(gameOutput().put("gameId", id).toString());
+      lines.add("Finished game 1 (rating), uploaded sgf " + id + ".sgf");
+    }
+    lines.add("All cleaned up, quitting");
+    SwingUtilities.invokeAndWait(() -> Lizzie.config.contributeAutoSave = true);
+    startResultRead(replayCommand(run, ssh, lines));
+    var engine = Lizzie.frame.contributeEngine;
+    await(() -> !Lizzie.frame.isContributing);
+    SgfSaveTestSupport.awaitPending();
+    assertEquals(List.of("", "", "B+R"), games(engine).stream().map(g -> g.gameResult).toList());
+    Path target = work.resolve("ContributeGames").resolve((String) field(engine, "timeStamp"))
+        .resolve("3_healthy_game_VS_game(B+R).sgf");
+    assertEquals("B+R", SGFParser.parseResult(Files.readString(target)));
+  }
+
+  private static void verifyReorderedMoves(Path work) throws Exception {
+    Path run = Files.createTempDirectory(work, "reordered-");
+    Files.writeString(run.resolve("played.sgf"), "(;RE[W+R])");
+    Files.writeString(run.resolve("waiting.sgf"), "(;RE[B+R])");
+    var game = gameOutput();
+    var moves = List.of(List.of("B", "A19"), List.of("W", "B19"), List.of("B", "C19"),
+        List.of("W", "D19"), List.of("B", "E19"));
+    var lines = new java.util.ArrayList<String>();
+    for (int turn : List.of(1, 5, 4, 2, 3)) {
+      game.put("moves", moves.subList(0, turn - 1)).put("move", moves.get(turn - 1));
+      lines.add(game.put("gameId", "played").toString());
+      if (turn == 1 || turn == 4) lines.add(game.put("gameId", "waiting").toString());
+      if (turn == 4) {
+        lines.add("Finished game 1 (rating), uploaded sgf played.sgf");
+        lines.add("Finished game 2 (rating), uploaded sgf waiting.sgf");
+      }
+    }
+    lines.add("All cleaned up, quitting");
+    SwingUtilities.invokeAndWait(() -> Lizzie.config.contributeAutoSave = true);
+    startResultRead(replayCommand(run, false, lines));
+    var engine = Lizzie.frame.contributeEngine;
+    await(() -> !Lizzie.frame.isContributing);
+    SgfSaveTestSupport.awaitPending();
+    assertTrue(games(engine).get(0).saved);
+    assertFalse(games(engine).get(1).saved, "a partial write cannot confirm the other game's missing moves");
+    Path target = work.resolve("ContributeGames").resolve((String) field(engine, "timeStamp"))
+        .resolve("1_played_game_VS_game(W+R).sgf");
+    var history = SGFParser.parseSgf(Files.readString(target), true);
+    var node = history.getStart();
+    for (int i = 0; i < moves.size(); i++) {
+      node = node.next().orElseThrow();
+      assertEquals(i % 2 == 0, node.getData().lastMoveColor.isBlack());
+      assertArrayEquals(new int[] {i, 0}, node.getData().lastMove.orElseThrow());
+    }
+    assertTrue(node.next().isEmpty());
+    assertEquals("W+R", history.getGameInfo().getResult());
+  }
+
+  private static void verifyStartingStones(Path work) throws Exception {
+    Path run = Files.createTempDirectory(work, "starting-stones-");
+    var game = gameOutput()
+        .put("initialStones", List.of(List.of("B", "D4"), List.of("B", "Q4")))
+        .put("moves", List.of())
+        .put("move", List.of("W", "Q16"));
+    game.getJSONObject("rules").put("komi", 0.5);
+    var lines = new java.util.ArrayList<String>();
+    for (String id : List.of("watched", "detached")) {
+      game.put("gameId", id).put("moves", List.of()).put("move", List.of("W", "Q16"))
+          .put("moveInfos", List.of(candidate(0, "Q16", 21)));
+      if (id.equals("detached")) game.getJSONArray("initialStones").put(List.of("W", "C3"));
+      lines.add(game.toString());
+      lines.add(game.put("moves", List.of(List.of("W", "Q16"))).put("move", List.of("B", "C4"))
+          .put("moveInfos", List.of(candidate(0, "C4", 7))).toString());
+      Files.writeString(run.resolve(id + ".sgf"), "(;RE[W+R])");
+      lines.add("Finished game 1 (rating), uploaded sgf " + id + ".sgf");
+    }
+    lines.add("All cleaned up, quitting");
+    SwingUtilities.invokeAndWait(() -> {
+      Lizzie.config.contributeAutoSave = true;
+      Lizzie.config.readKomi = false;
+    });
+    startResultRead(replayCommand(run, false, lines));
+    var engine = Lizzie.frame.contributeEngine;
+    await(() -> !Lizzie.frame.isContributing);
+    SgfSaveTestSupport.awaitPending();
+    assertEquals(0, engine.watchingGameIndex);
+    Path dir = work.resolve("ContributeGames").resolve((String) field(engine, "timeStamp"));
+    String rules = featurecat.lizzie.util.Utils.getRuleString(
+        game.getJSONObject("rules"), failure -> { throw new AssertionError(failure); });
+    String expectedComment = rules + "\r\n" + Lizzie.resourceBundle.getString("ContributeView.lblKomi") + "0.5";
+    assertStartingStonesSgfs(dir, expectedComment);
+    SwingUtilities.invokeAndWait(engine::saveAllGames);
+    ((java.util.concurrent.CompletableFuture<?>) field(engine, "allGamesSave")).get(10, TimeUnit.SECONDS);
+    assertStartingStonesSgfs(dir, expectedComment);
+  }
+
+  private static void assertStartingStonesSgfs(Path dir, String expectedComment) throws Exception {
+    for (String prefix : List.of("1_watched", "2_detached")) {
+      String sgf = Files.readString(dir.resolve(prefix + "_game_VS_game(W+R).sgf"));
+      var history = SGFParser.parseSgf(sgf, true);
+      var root = history.getStart().getData();
+      assertEquals(java.util.Set.of("dp", "pp"), java.util.Set.copyOf(
+          root.getProperties().getOrDefault("AB", List.of())), sgf);
+      assertEquals(prefix.startsWith("2") ? List.of("cq") : List.of(),
+          root.getProperties().getOrDefault("AW", List.of()), sgf);
+      assertEquals(expectedComment.lines().toList(), root.comment.lines().toList(), prefix);
+      assertEquals(21, root.getPlayouts(), prefix);
+      assertEquals(7, history.getStart().next().orElseThrow().getData().getPlayouts(), prefix);
+      assertFalse(root.blackToPlay, sgf);
+      assertEquals(0.5, history.getGameInfo().getKomi(), sgf);
+      assertEquals(2, history.getMainEnd().getData().moveNumber, sgf);
+      assertTrue(sgf.contains(";W[pd]") && sgf.contains(";B[cp]"), sgf);
+    }
+  }
+
+  private static void verifyResultAfterRejection(Path work) throws Exception {
+    SwingUtilities.invokeAndWait(() -> Lizzie.config.contributeAutoSave = false);
+    var workers = resultWorkers("LOCAL_RESULT_READS");
+    var release = new CountDownLatch(1);
+    featurecat.lizzie.analysis.ContributeEngine engine;
+    java.util.concurrent.CompletableFuture<?> lookup;
+    try {
+      occupyResultWorkers(workers, release);
+      Path run = start(work, "result-rejection", true);
+      engine = Lizzie.frame.contributeEngine;
+      await(() -> !workers.getQueue().isEmpty());
+      synchronized (engine) {
+        lookup = (java.util.concurrent.CompletableFuture<?>) field(games(engine).get(0), "pendingResult");
+      }
+      Files.createFile(run.resolve("release"));
+      await(() -> failureWindow() != null && !Lizzie.frame.isContributing);
+    } finally {
+      release.countDown();
+    }
+    assertEquals("W+2.5", lookup.get(10, TimeUnit.SECONDS));
+    SwingUtilities.invokeAndWait(() -> failureWindow().dispose());
+    await(() -> {
+      synchronized (engine) { return field(games(engine).get(0), "pendingResult") == null; }
+    });
+    SwingUtilities.invokeAndWait(engine::saveAllGames);
+    ((java.util.concurrent.CompletableFuture<?>) field(engine, "allGamesSave")).get(10, TimeUnit.SECONDS);
+    Path dir = work.resolve("ContributeGames").resolve((String) field(engine, "timeStamp"));
+    try (var files = Files.list(dir)) {
+      Path saved = files.findFirst().orElseThrow();
+      assertAll(
+          () -> assertEquals("1_finished_game_VS_game(W+2.5).sgf", saved.getFileName().toString()),
+          () -> assertEquals("W+2.5", SGFParser.parseResult(Files.readString(saved))));
+    }
+  }
+
+  private static void verifyUnwatchedCandidates(Path work) throws Exception {
+    Path run = Files.createTempDirectory(work, "unwatched-");
+    Files.writeString(run.resolve("other.sgf"), "(;RE[W+R])");
+    var other = gameOutput().put("gameId", "other");
+    var expected = new java.util.ArrayList<String>();
+    // Emit in reverse rank order so sorting the source is also observable.
+    for (int rank = 10; rank >= 0; rank--) {
+      String point = "A" + (rank + 1);
+      expected.add(point);
+      var move = candidate(rank, point, 5);
+      if (rank == 0) {
+        var ownership = new org.json.JSONArray(java.util.Collections.nCopies(19 * 19, 0));
+        move.put("ownership", ownership.put(0, 0.25));
+      }
+      other.getJSONArray("moveInfos").put(move);
+    }
+    SwingUtilities.invokeAndWait(() -> {
+      Lizzie.config.contributeAutoSave = true;
+      Lizzie.config.limitMaxSuggestion = 10;
+      Lizzie.config.showNoSuggCircle = false;
+    });
+    startResultRead(replayCommand(run, false, List.of(
+        gameOutput().put("gameId", "watched").toString(), other.toString(),
+        "Finished game 2 (rating), uploaded sgf other.sgf", "All cleaned up, quitting")));
+    var engine = Lizzie.frame.contributeEngine;
+    await(() -> !Lizzie.frame.isContributing);
+    SgfSaveTestSupport.awaitPending();
+    assertEquals(0, engine.watchingGameIndex);
+    var game = games(engine).get(1);
+    assertTrue(game.saved);
+    Path file = work.resolve("ContributeGames").resolve((String) field(engine, "timeStamp"))
+        .resolve("2_other_game_VS_game(W+R).sgf");
+    var analyzedMove = game.moveList.get(1);
+    var originalAfterAuto = analyzedMove.candidates.stream().map(m -> m.coordinate).toList();
+    var auto = SGFParser.parseSgf(Files.readString(file), true).getStart().next().orElseThrow().getData();
+
+    SwingUtilities.invokeAndWait(engine::saveAllGames);
+    ((java.util.concurrent.CompletableFuture<?>) field(engine, "allGamesSave")).get(10, TimeUnit.SECONDS);
+    var batch = SGFParser.parseSgf(Files.readString(file), true).getStart().next().orElseThrow().getData();
+    assertAll(
+        () -> assertEquals(expected, originalAfterAuto, "source candidates after autosave"),
+        () -> assertEquals(expected, analyzedMove.candidates.stream().map(m -> m.coordinate).toList(),
+            "source candidates after Save All"),
+        () -> assertEquals(55, auto.getPlayouts(), "visits in autosaved SGF"),
+        () -> assertEquals(55, batch.getPlayouts(), "visits in overwritten SGF"),
+        () -> assertEquals(10, auto.bestMoves.size(), "autosaved candidate display limit"),
+        () -> assertEquals(10, batch.bestMoves.size(), "Save All candidate display limit"));
+
+    SwingUtilities.invokeAndWait(() -> {
+      Lizzie.config.limitMaxSuggestion = 11;
+      engine.setWatchGame(1);
+      var displayed = Lizzie.board.getHistory().getStart().next().orElseThrow().getData().bestMoves;
+      assertEquals(11, displayed.size());
+      var best = displayed.get(0);
+      assertEquals("A1", best.coordinate);
+      assertEquals(0.25, best.movesEstimateArray.get(0));
+      assertEquals(0.0, best.movesEstimateArray.get(1));
+      best.playouts = 1;
+      assertEquals(5, analyzedMove.candidates.get(10).playouts,
+          "editing a displayed candidate must not change the replay source");
+    });
+  }
+
+  private static void verifySaveAfterOpen(Path work) throws Exception {
+    Path run = Files.createTempDirectory(work, "save-after-open-");
+    Path source = Files.writeString(run.resolve("first.sgf"), "(;RE[W+2.5])");
+    startResultRead(resultReadCommand(run, false, "first", "Contributed", false, source));
+    var engine = Lizzie.frame.contributeEngine;
+    await(() -> !Lizzie.frame.isContributing);
+    // An in-flight metadata change intentionally retires an interactive open of another file.
+    awaitResultUpdates(engine);
+    Path other = Files.writeString(run.resolve("other.sgf"),
+        "(;SZ[9]PB[Another]PW[Player]KM[3.5]RE[B+R]C[unrelated];B[aa];W[bb])");
+    assertTrue(Lizzie.frame.openFileAsync(other.toFile(), true, false).get(10, TimeUnit.SECONDS));
+    SwingUtilities.invokeAndWait(() -> {
+      Lizzie.board.goToMoveNumber(1);
+      var history = Lizzie.board.getHistory();
+      var selected = history.getCurrentHistoryNode();
+      engine.saveAllGames();
+      assertSame(history, Lizzie.board.getHistory());
+      assertSame(selected, history.getCurrentHistoryNode());
+      assertEquals(9, featurecat.lizzie.rules.Board.boardWidth);
+      assertEquals("B+R", history.getGameInfo().getResult());
+    });
+    ((java.util.concurrent.CompletableFuture<?>) field(engine, "allGamesSave")).get(10, TimeUnit.SECONDS);
+    Path dir = work.resolve("ContributeGames").resolve((String) field(engine, "timeStamp"));
+    String saved = Files.readString(dir.resolve("1_first_Contributed_VS_Contributed(W+2.5).sgf"));
+    for (String property : List.of("SZ[19]", "PB[Contributed]", "PW[Contributed]", "KM[7.5]",
+        "RE[W+2.5]", ";B[dp]", ";W[pd]")) assertTrue(saved.contains(property), saved);
+    assertFalse(saved.contains("unrelated"));
+    assertTrue(games(engine).get(0).saved);
+  }
+
+  private static void verifyStalledShare(Path work) throws Exception {
+    var workers = resultWorkers("SHARED_RESULT_READS");
+    var release = new CountDownLatch(1);
+    java.util.concurrent.CompletableFuture<?> remoteBatch;
+    Path remoteTarget;
+    try {
+      occupyResultWorkers(workers, release);
+      // Confirm that the blocked pool actually serves external SSH before starting a local engine.
+      Path share = Files.createTempDirectory(work, "blocked-share-");
+      Path remote = Files.writeString(share.resolve("remote.sgf"), "(;RE[B+R])");
+      startResultRead(resultReadCommand(share, true, "remote", "Remote", false, remote));
+      await(() -> !Lizzie.frame.isContributing && !workers.getQueue().isEmpty());
+      var remoteEngine = Lizzie.frame.contributeEngine;
+      SwingUtilities.invokeAndWait(remoteEngine::saveAllGames);
+      remoteBatch = (java.util.concurrent.CompletableFuture<?>) field(remoteEngine, "allGamesSave");
+      remoteTarget = work.resolve("ContributeGames").resolve((String) field(remoteEngine, "timeStamp"))
+          .resolve("1_remote_Remote_VS_Remote(B+R).sgf");
+      Path local = Files.createTempDirectory(work, "healthy-local-");
+      Path result = Files.writeString(local.resolve("local.sgf"), "(;RE[W+R])");
+      startResultRead(resultReadCommand(local, false, "local", "Local", false, result));
+      var engine = Lizzie.frame.contributeEngine;
+      await(() -> !Lizzie.frame.isContributing);
+      SwingUtilities.invokeAndWait(engine::saveAllGames);
+      ((java.util.concurrent.CompletableFuture<?>) field(engine, "allGamesSave")).get(20, TimeUnit.SECONDS);
+      Path dir = work.resolve("ContributeGames").resolve((String) field(engine, "timeStamp"));
+      assertFalse(remoteBatch.isDone(), "a stalled SSH save must leave the local writer available");
+      assertEquals("W+R", games(engine).get(0).gameResult);
+      assertEquals("W+R", SGFParser.parseResult(Files.readString(dir.resolve("1_local_Local_VS_Local(W+R).sgf"))));
+    } finally {
+      release.countDown();
+    }
+    remoteBatch.get(10, TimeUnit.SECONDS);
+    assertEquals("B+R", SGFParser.parseResult(Files.readString(remoteTarget)));
+  }
+
+  private static ThreadPoolExecutor resultWorkers(String name) throws Exception {
+    var field = featurecat.lizzie.analysis.ContributeEngine.class.getDeclaredField(name);
+    field.setAccessible(true);
+    return (ThreadPoolExecutor) field.get(null);
+  }
+
+  private static void occupyResultWorkers(ThreadPoolExecutor workers, CountDownLatch release)
+      throws InterruptedException {
+    var entered = new CountDownLatch(workers.getCorePoolSize());
+    for (int i = 0; i < workers.getCorePoolSize(); i++) {
+      workers.submit(() -> {
+        entered.countDown();
+        return release.await(30, TimeUnit.SECONDS);
+      });
+    }
+    assertTrue(entered.await(10, TimeUnit.SECONDS));
+  }
+
+  // One more finish than the former two running and 64 queued reads.
+  private static final int RESULT_BURST_GAMES = 67;
+
+  private static void verifyResultTimeout(Path work) throws Exception {
+    Path run = start(work, "complete-stdout", true);
+    var engine = Lizzie.frame.contributeEngine;
+    var workers = resultWorkers("LOCAL_RESULT_READS");
+    var release = new CountDownLatch(1);
+    try {
+      occupyResultWorkers(workers, release);
+      Files.createFile(run.resolve("release"));
+      await(() -> !workers.getQueue().isEmpty());
+      java.util.concurrent.CompletableFuture<?> result;
+      synchronized (engine) {
+        result = (java.util.concurrent.CompletableFuture<?>) field(games(engine).get(0), "pendingResult");
+      }
+      assertEquals("", result.get(15, TimeUnit.SECONDS));
+      assertTrue(workers.getQueue().isEmpty(), "expired read must be removed while workers are held");
+    } finally {
+      release.countDown();
+    }
+  }
+
+  private static void verifyResultBurst(Path work) throws Exception {
+    var workers = resultWorkers("LOCAL_RESULT_READS");
+    var release = new CountDownLatch(1);
+    featurecat.lizzie.analysis.ContributeEngine engine;
+    try {
+      occupyResultWorkers(workers, release);
+      SwingUtilities.invokeAndWait(() -> Lizzie.config.contributeAutoSave = true);
+      start(work, "result-burst", true);
+      engine = Lizzie.frame.contributeEngine;
+      await(() -> {
+        synchronized (engine) {
+          return games(engine).size() == RESULT_BURST_GAMES
+              && games(engine).get(RESULT_BURST_GAMES - 1).complete;
+        }
+      });
+    } finally {
+      release.countDown();
+    }
+    SgfSaveTestSupport.awaitPending();
+    Path directory = work.resolve("ContributeGames").resolve((String) field(engine, "timeStamp"));
+    for (int i = 0; i < RESULT_BURST_GAMES; i++) {
+      String result = "W+" + i + ".5";
+      String prefix = (i + 1) + "_burst" + i + "_game_VS_game";
+      Path saved = directory.resolve(prefix + "(" + result + ").sgf");
+      assertFalse(Files.exists(directory.resolve(prefix + "().sgf")), prefix);
+      assertEquals(result, SGFParser.parseResult(Files.readString(saved)));
+    }
+  }
+
+  private enum DelayedResult { RESTART, STOP, REPLACE_HISTORY, EDIT_RESULT }
+
+  private static void verifyDelayedResult(Path work, DelayedResult scenario) throws Exception {
+    // Occupy the actual result workers to hold a lookup without depending on network timing.
+    var workers = resultWorkers(
+        scenario == DelayedResult.RESTART ? "LOCAL_RESULT_READS" : "SHARED_RESULT_READS");
+    var release = new CountDownLatch(1);
+    Path run = Files.createTempDirectory(work, "delayed-read-");
+    Path sgf = Files.writeString(run.resolve("delayed.sgf"), "(;SZ[19]RE[W+2.5])");
+    String command = scenario == DelayedResult.RESTART ? command(run, "result-restart")
+        : resultReadCommand(run, true, "delayed", "Fixture", false, sgf);
+    featurecat.lizzie.analysis.ContributeEngine engine;
+    java.util.concurrent.CompletableFuture<?> batch;
+    try {
+      occupyResultWorkers(workers, release);
+      startResultRead(command);
+      engine = Lizzie.frame.contributeEngine;
+      if (scenario == DelayedResult.RESTART) {
+        await(() -> !workers.getQueue().isEmpty());
+        Files.createFile(run.resolve("release"));
+        waitFile(run.resolve("restarted"));
+        assertEquals(2, launches(run).size());
+      } else {
+        await(() -> !Lizzie.frame.isContributing);
+      }
+      SwingUtilities.invokeAndWait(() -> {
+        assertTrue(games(engine).get(0).complete);
+        assertFalse(workers.getQueue().isEmpty(), "lookup should still be queued");
+        if (scenario == DelayedResult.RESTART) {
+          engine.setGameToBoard(games(engine).get(1), 1, false);
+          engine.setGameToBoard(games(engine).get(0), 0, false);
+        }
+        Lizzie.board.getHistory().getStart().getData().comment = "Captured before result";
+        engine.saveAllGames();
+        Lizzie.board.getHistory().getStart().getData().comment = "Edited after capture";
+        assertFalse(SgfSaveCoordinator.pendingSaves().isDone());
+        if (scenario == DelayedResult.STOP) Lizzie.frame.closeContributeEngine();
+        if (scenario == DelayedResult.REPLACE_HISTORY)
+          Lizzie.board.setHistory(SGFParser.parseSgf("(;SZ[19])", true));
+        if (scenario == DelayedResult.EDIT_RESULT)
+          Lizzie.board.getHistory().getGameInfo().setResult("B+R");
+      });
+      batch = (java.util.concurrent.CompletableFuture<?>) field(engine, "allGamesSave");
+      if (scenario == DelayedResult.STOP) {
+        Path local = run.resolve("while-share-is-pending.sgf");
+        SwingUtilities.invokeAndWait(() -> {
+          LizzieFrame.curFile = local.toFile();
+          Lizzie.config.showReplaceFileHint = false;
+          Lizzie.frame.saveOriFile();
+        });
+        await(() -> Files.isRegularFile(local));
+        assertTrue(Files.readString(local).contains("Edited after capture"));
+        assertFalse(batch.isDone(), "the independent save must commit before the lookup settles");
+      }
+    } finally {
+      release.countDown();
+    }
+    batch.get(10, TimeUnit.SECONDS);
+    Path saved = work.resolve("ContributeGames").resolve((String) field(engine, "timeStamp"))
+        .resolve("1_delayed_Fixture_VS_Fixture(W+2.5).sgf");
+    String sgfText = Files.readString(saved);
+    assertEquals("W+2.5", SGFParser.parseResult(sgfText));
+    assertTrue(sgfText.contains("Captured before result"));
+    assertFalse(sgfText.contains("Edited after capture"));
+    SwingUtilities.invokeAndWait(() -> {
+      var game = games(engine).get(0);
+      assertEquals(scenario == DelayedResult.STOP ? "" : "W+2.5", game.gameResult);
+      assertEquals(scenario != DelayedResult.STOP, game.saved);
+    });
+    if (scenario != DelayedResult.STOP) {
+      Path regularSave = run.resolve("main-window.sgf");
+      SwingUtilities.invokeAndWait(() -> {
+        LizzieFrame.curFile = regularSave.toFile();
+        Lizzie.config.showReplaceFileHint = false;
+        Lizzie.frame.saveOriFile();
+      });
+      SgfSaveTestSupport.awaitPending();
+      String expected = switch (scenario) {
+        case RESTART -> "W+2.5";
+        case REPLACE_HISTORY -> "";
+        case EDIT_RESULT -> "B+R";
+        case STOP -> throw new AssertionError();
+      };
+      assertEquals(expected, SGFParser.parseResult(Files.readString(regularSave)));
+    }
   }
 
   private static void verifyMissingContributionFile(
@@ -801,7 +1623,12 @@ public class ContributeStartupDesktopTest {
         return name.contains(gameId) && name.contains(player) && name.endsWith(".sgf");
       }).findFirst().orElseThrow();
     }
-    assertTrue(Files.readString(saved).contains("PB[" + player + "]"));
+    Path unresolved = saved.resolveSibling("4_unfinished_" + player + "_VS_" + player + "().sgf");
+    String unresolvedSgf = Files.readString(unresolved);
+    assertEquals("", featurecat.lizzie.rules.SGFParser.parseResult(unresolvedSgf));
+    String savedSgf = Files.readString(saved);
+    assertTrue(savedSgf.contains("PB[" + player + "]"));
+    assertTrue(savedSgf.contains("RE[B+R]"), savedSgf);
     SwingUtilities.invokeAndWait(() -> Lizzie.frame.closeContributeEngine());
     Files.delete(saved);
     assertFalse(Lizzie.frame.openFileAsync(saved.toFile(), true, false).get(5, TimeUnit.SECONDS));
@@ -859,23 +1686,42 @@ public class ContributeStartupDesktopTest {
     verifyFailure(run, 4, null);
   }
 
-  private static String resultReadCommand(
-      Path run, boolean ssh, String gameId, String player, boolean malformed)
-      throws IOException {
-    JSONObject candidate = new JSONObject()
-        .put("order", 0).put("move", "Q16").put("visits", 24).put("winrate", 0.5)
+  private static JSONObject candidate(int order, String point, int visits) {
+    return new JSONObject()
+        .put("order", order).put("move", point).put("visits", visits).put("winrate", 0.5)
         .put("lcb", 0.4).put("prior", 0.1).put("scoreLead", 1.0).put("scoreStdev", 2.0)
-        .put("pv", new org.json.JSONArray(List.of("Q16")));
+        .put("pv", new org.json.JSONArray(List.of(point)));
+  }
+
+  private static String resultReadCommand(
+      Path run, boolean ssh, String gameId, String player, boolean malformed, Path reportedSgf)
+      throws IOException {
+    JSONObject candidate = candidate(0, "Q16", 24);
     JSONObject game = gameOutput().put("gameId", gameId).put("blackPlayer", player)
         .put("whitePlayer", player).put("moveInfos", new org.json.JSONArray().put(candidate))
         .put("ownership", new org.json.JSONArray(malformed
             ? List.of(0.25, INVALID_OWNERSHIP) : java.util.Collections.nCopies(19 * 19, 0.25)));
     if (malformed) game.getJSONObject("rules").put("suicide", INVALID_RULE);
-    Path transcript = Files.write(run.resolve("engine-output.txt"), List.of(
+    var lines = new java.util.ArrayList<>(List.of(
         game.toString(),
-        "2026-12-02 00:00:00+0000: Finished game 7 (training), uploaded sgf "
-            + gameId + ".sgf and training data fixture.npz",
-        "All cleaned up, quitting"));
+        "2026-12-02 00:00:00+0000: Finished game 7 " + (ssh ? "(training)" : "(rating)")
+            + ", uploaded sgf " + reportedSgf + (ssh ? " and training data fixture.npz" : "")));
+    Path outside = Files.createTempDirectory(run.getParent(), "other games ");
+    for (boolean absolute : List.of(true, false)) {
+      String outsideId = absolute ? "absolute" : "relative";
+      Path sgf = Files.writeString(outside.resolve(outsideId + ".sgf"), "(;SZ[19]RE[W+R])");
+      lines.add(game.put("gameId", outsideId).toString());
+      lines.add("Finished game 8 (rating), uploaded sgf " + (absolute ? sgf : run.relativize(sgf)));
+    }
+    Path noResult = Files.writeString(run.resolve("unfinished.sgf"), "(;GM[1]C[text RE[B+R\\]])");
+    lines.add(game.put("gameId", "unfinished").toString());
+    lines.add("Finished game 9 (rating), uploaded sgf " + noResult);
+    lines.add("All cleaned up, quitting");
+    return replayCommand(run, ssh, lines);
+  }
+
+  private static String replayCommand(Path run, boolean ssh, List<String> lines) throws IOException {
+    Files.write(run.resolve("engine-output.txt"), lines);
     // The executable name selects the real disclosure policy. Its only job is to replay stdout.
     String name = ssh ? "ssh" : "local-engine";
     if (OsPlatform.isWindows()) {
@@ -884,9 +1730,9 @@ public class ContributeStartupDesktopTest {
       return quote(launcher.toString()) + " /d /c type engine-output.txt";
     }
     // A multicall cat selects its operation from argv[0], so invoke it under its own name.
-    Path launcher = Files.writeString(run.resolve(name), "#!/bin/sh\nexec /bin/cat \"$1\"\n");
+    Path launcher = Files.writeString(run.resolve(name), "#!/bin/sh\nexec /bin/cat engine-output.txt\n");
     assertTrue(launcher.toFile().setExecutable(true));
-    return quote(launcher.toString()) + " " + quote(transcript.toString());
+    return quote(launcher.toString());
   }
 
   private static String command(Path run, String mode) {
@@ -1003,7 +1849,7 @@ public class ContributeStartupDesktopTest {
     Files.writeString(run.resolve("diagnostic.json"), shared);
   }
 
-  private static javax.swing.JButton button(java.awt.Container root, String key) {
+  static javax.swing.JButton button(java.awt.Container root, String key) {
     String label = Lizzie.resourceBundle.getString(key);
     var pending = new java.util.ArrayDeque<java.awt.Component>();
     pending.add(root);
