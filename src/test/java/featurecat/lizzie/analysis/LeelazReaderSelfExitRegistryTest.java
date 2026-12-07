@@ -22,7 +22,6 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -32,8 +31,6 @@ import org.json.JSONObject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledOnOs;
-import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
@@ -125,7 +122,6 @@ class LeelazReaderSelfExitRegistryTest {
   }
 
   @Test
-  @EnabledOnOs({OS.LINUX, OS.MAC})
   void readerCloseOfSelfExitedLocalEngineReleasesLocalComputeRegistration() throws Exception {
     // Settle dead entries left by earlier tests so they neither hide nor fake this release.
     int baseline = AnalysisResourceCoordinator.activeLocalComputeProcessCount();
@@ -175,25 +171,23 @@ class LeelazReaderSelfExitRegistryTest {
     EngineManager.isEmpty = false;
   }
 
-  private String selfExitFixtureCommand() throws IOException {
-    Path launcher = tempDir.resolve("self-exit-engine");
-    String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-    String classes = Path.of("target", "test-classes").toAbsolutePath().toString();
-    Files.writeString(
-        launcher,
-        "#!/bin/sh\nexec "
-            + shellQuote(java)
-            + " -cp "
-            + shellQuote(classes)
-            + " "
-            + shellQuote(SelfExitEngine.class.getName())
-            + "\n");
-    assertTrue(launcher.toFile().setExecutable(true));
-    return "\"" + launcher + "\"";
-  }
-
-  private static String shellQuote(String text) {
-    return "'" + text.replace("'", "'\\''") + "'";
+  /**
+   * The child JVM itself, with no shell launcher, so the engine is a direct child on every OS.
+   * Double quotes keep paths with spaces whole when Leelaz splits the command.
+   */
+  private static String selfExitFixtureCommand() {
+    String java =
+        Path.of(
+                System.getProperty("java.home"),
+                "bin",
+                System.getProperty("os.name", "").startsWith("Windows") ? "java.exe" : "java")
+            .toString();
+    return "\""
+        + java
+        + "\" -cp \""
+        + Path.of("target", "test-classes").toAbsolutePath()
+        + "\" "
+        + SelfExitEngine.class.getName();
   }
 
   private static void await(BooleanSupplier condition, String message) throws Exception {

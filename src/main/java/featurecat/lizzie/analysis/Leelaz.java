@@ -10746,10 +10746,12 @@ public class Leelaz {
       }
     } finally {
       if (executors.ownsTransportClose) {
-        // This claim closes an engine that ended by itself, so a later quit no longer owns the
-        // close and reports nothing. Release only the exact child here: processStopped would also
-        // settle owner-keyed state, and a restart publishes its new identity in processStarted
-        // before initializeStreams waits for this cleanup, so it could close the replacement's.
+        // The reader claimed this close, for an engine that ended by itself or for a live one it
+        // retired (the Zen GTP update notice), so a later quit no longer owns the close and
+        // reports nothing. Release only the exact child here, now if it has exited or else when
+        // it exits. processStopped would also settle owner-keyed state, and a restart opens its
+        // new identity before initializeStreams waits for this cleanup, so it could close the
+        // replacement's.
         AnalysisResourceCoordinator.releaseLocalComputeProcess(binding.process);
       }
       shutdownReaderExecutors(executors);
