@@ -26,6 +26,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -429,6 +430,322 @@ class ExactSnapshotEngineRestoreContractTest {
           assertTrue(transport.commands().isEmpty(), transport.commands().toString());
         }
       }
+    }
+  }
+
+  @Test
+  void whiteToPlaySetupNamesWhiteRightAfterSetPositionOnEnginesThatTakeIt() throws Exception {
+    try (TestHarness harness = TestHarness.open(false)) {
+      BoardHistoryList history = SGFParser.parseSgf("(;SZ[3]KM[7.5]AB[aa][bb]AW[cc]PL[W])", true);
+      // The restore itself now gives the engine White's turn, so side-naming commands are optional.
+      for (boolean canAddPlayer : List.of(true, false)) {
+        Leelaz engine = new Leelaz("");
+        engine.useJavaSSH = true;
+        engine.canAddPlayer = canAddPlayer;
+        ExactSnapshotRestoreProtocolFixture.Transport transport =
+            ExactSnapshotRestoreProtocolFixture.install(
+                engine, command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+        engine.advertiseCommandsForTest(List.of("set_position", "kg-set-player-to-move"));
+
+        ExactSnapshotEngineRestore.freezeHistoryPosition(history.getStart(), 0, 7.5)
+            .prepare(engine.captureBoardSyncExactSnapshotRestoreAdmission())
+            .execute();
+
+        assertEquals(
+            List.of(
+                "clear_board", "boardsize 3", "komi 7.5", "set_position B A3 B B2 W C1",
+                "kg-set-player-to-move W"),
+            transport.commands(),
+            "canAddPlayer=" + canAddPlayer);
+        // The next ID of set_position's tracked restore sequence: a late reply cannot settle
+        // another command.
+        List<String> raw = transport.rawCommands();
+        assertEquals(
+            Integer.parseInt(commandId(raw.get(3))) + 1,
+            Integer.parseInt(commandId(raw.get(4))),
+            raw.toString());
+      }
+    }
+  }
+
+  @Test
+  void emptyBoardWithWhiteToPlayNamesWhiteAfterTheBareSetPosition() throws Exception {
+    try (TestHarness harness = TestHarness.open(false)) {
+      BoardHistoryList history = SGFParser.parseSgf("(;SZ[3]KM[7.5]PL[W])", true);
+      for (boolean takesPlayerToMove : List.of(true, false)) {
+        Leelaz engine = new Leelaz("");
+        engine.useJavaSSH = true;
+        ExactSnapshotRestoreProtocolFixture.Transport transport =
+            ExactSnapshotRestoreProtocolFixture.install(
+                engine, command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+        engine.advertiseCommandsForTest(
+            takesPlayerToMove
+                ? List.of("set_position", "kg-set-player-to-move")
+                : List.of("set_position"));
+
+        ExactSnapshotEngineRestore.freezeHistoryPosition(history.getStart(), 0, 7.5)
+            .prepare(engine.captureBoardSyncExactSnapshotRestoreAdmission())
+            .execute();
+
+        List<String> expected =
+            new ArrayList<>(List.of("clear_board", "boardsize 3", "komi 7.5", "set_position"));
+        if (takesPlayerToMove) expected.add("kg-set-player-to-move W");
+        assertEquals(expected, transport.commands(), "takesPlayerToMove=" + takesPlayerToMove);
+      }
+    }
+  }
+
+  @Test
+  void whiteToPlaySetupNamesWhiteBeforeItsRealTail() throws Exception {
+    try (TestHarness harness = TestHarness.open(false)) {
+      BoardHistoryList history = SGFParser.parseSgf("(;SZ[3]KM[7.5]AB[aa]AW[cc]PL[W];W[bb])", true);
+      BoardHistoryNode target = history.getStart().next().orElseThrow();
+      for (boolean takesPlayerToMove : List.of(true, false)) {
+        Leelaz engine = new Leelaz("");
+        engine.useJavaSSH = true;
+        ExactSnapshotRestoreProtocolFixture.Transport transport =
+            ExactSnapshotRestoreProtocolFixture.install(
+                engine, command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+        engine.advertiseCommandsForTest(
+            takesPlayerToMove
+                ? List.of("set_position", "kg-set-player-to-move")
+                : List.of("set_position"));
+
+        ExactSnapshotEngineRestore.freezeHistoryPosition(target, 0, 7.5)
+            .prepare(engine.captureBoardSyncExactSnapshotRestoreAdmission())
+            .execute();
+
+        List<String> expected =
+            new ArrayList<>(
+                List.of("clear_board", "boardsize 3", "komi 7.5", "set_position B A3 W C1"));
+        if (takesPlayerToMove) expected.add("kg-set-player-to-move W");
+        expected.add("play W B2");
+        assertEquals(expected, transport.commands(), "takesPlayerToMove=" + takesPlayerToMove);
+      }
+    }
+  }
+
+  @Test
+  void playerToMoveIsNotNamedWhereTheSetupAlreadyLeavesTheAnchorsSide() throws Exception {
+    record Case(String sgf, int handicap, double komi, List<String> expected) {}
+    List<Case> cases =
+        List.of(
+            new Case(
+                "(;SZ[3]KM[7.5]AB[aa][bb]AW[cc]PL[B])", 0, 7.5,
+                List.of("clear_board", "boardsize 3", "komi 7.5", "set_position B A3 B B2 W C1")),
+            new Case(
+                "(;SZ[3]KM[7.5])", 0, 7.5, List.of("clear_board", "boardsize 3", "komi 7.5")),
+            new Case(
+                "(;SZ[3]HA[2]KM[0.5]AB[aa][cc]PL[W])", 2, 0.5,
+                List.of("clear_board", "boardsize 3", "komi 0.5", "set_free_handicap A3 C1")));
+    try (TestHarness harness = TestHarness.open(false)) {
+      for (Case restore : cases) {
+        BoardHistoryList history = SGFParser.parseSgf(restore.sgf(), true);
+        Leelaz engine = new Leelaz("");
+        engine.useJavaSSH = true;
+        ExactSnapshotRestoreProtocolFixture.Transport transport =
+            ExactSnapshotRestoreProtocolFixture.install(
+                engine, command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+        engine.advertiseCommandsForTest(
+            List.of("set_position", "set_free_handicap", "kg-set-player-to-move"));
+
+        ExactSnapshotEngineRestore.freezeHistoryPosition(
+                history.getStart(), restore.handicap(), restore.komi())
+            .prepare(engine.captureBoardSyncExactSnapshotRestoreAdmission())
+            .execute();
+
+        assertEquals(restore.expected(), transport.commands(), restore.sgf());
+      }
+    }
+  }
+
+  @Test
+  void playerToMoveIsNamedOnlyWhenEveryInBandTargetTakesIt() throws Exception {
+    try (TestHarness harness = TestHarness.open(true)) {
+      BoardHistoryList history = SGFParser.parseSgf("(;SZ[3]KM[7.5]AB[aa][bb]AW[cc]PL[W])", true);
+      List<String> setPositionOnly =
+          List.of("clear_board", "boardsize 3", "komi 7.5", "set_position B A3 B B2 W C1");
+      List<String> namingWhite = new ArrayList<>(setPositionOnly);
+      namingWhite.add("kg-set-player-to-move W");
+      for (boolean primaryTakesIt : List.of(true, false)) {
+        for (boolean mirrorTakesIt : List.of(true, false)) {
+          Leelaz primary = new Leelaz("");
+          Leelaz mirror = new Leelaz("");
+          primary.useJavaSSH = true;
+          mirror.useJavaSSH = true;
+          ExactSnapshotRestoreProtocolFixture.Transport primaryTransport =
+              ExactSnapshotRestoreProtocolFixture.install(
+                  primary, command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+          ExactSnapshotRestoreProtocolFixture.Transport mirrorTransport =
+              ExactSnapshotRestoreProtocolFixture.install(
+                  mirror, command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+          primary.advertiseCommandsForTest(
+              primaryTakesIt
+                  ? List.of("set_position", "kg-set-player-to-move")
+                  : List.of("set_position"));
+          mirror.advertiseCommandsForTest(
+              mirrorTakesIt
+                  ? List.of("set_position", "kg-set-player-to-move")
+                  : List.of("set_position"));
+          Lizzie.leelaz = primary;
+          Lizzie.leelaz2 = mirror;
+
+          ExactSnapshotEngineRestore.freezeHistoryPosition(history.getStart(), 0, 7.5)
+              .prepare(primary.captureBoardSyncExactSnapshotRestoreAdmission())
+              .execute();
+
+          // The mirror receives the primary's exact commands; one unknown command fails both.
+          List<String> expected = primaryTakesIt && mirrorTakesIt ? namingWhite : setPositionOnly;
+          String label = "primary=" + primaryTakesIt + " mirror=" + mirrorTakesIt;
+          assertEquals(expected, primaryTransport.commands(), label);
+          assertEquals(expected, mirrorTransport.commands(), label);
+        }
+      }
+    }
+  }
+
+  @Test
+  void localTargetDoesNotKeepTheInBandTargetFromNamingWhite() throws Exception {
+    try (TestHarness harness = TestHarness.open(true)) {
+      BoardHistoryList history = SGFParser.parseSgf("(;SZ[3]KM[7.5]AB[aa][bb]AW[cc]PL[W])", true);
+      for (boolean localIsPrimary : List.of(true, false)) {
+        Leelaz local = new Leelaz("");
+        Leelaz inBand = new Leelaz("");
+        inBand.useJavaSSH = true;
+        inBand.canAddPlayer = false;
+        ExactSnapshotRestoreProtocolFixture.Transport localTransport =
+            ExactSnapshotRestoreProtocolFixture.install(
+                local, command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+        ExactSnapshotRestoreProtocolFixture.Transport inBandTransport =
+            ExactSnapshotRestoreProtocolFixture.install(
+                inBand, command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+        inBand.advertiseCommandsForTest(List.of("set_position", "kg-set-player-to-move"));
+        Leelaz primary = localIsPrimary ? local : inBand;
+        Lizzie.leelaz = primary;
+        Lizzie.leelaz2 = localIsPrimary ? inBand : local;
+
+        ExactSnapshotEngineRestore.freezeHistoryPosition(history.getStart(), 0, 7.5)
+            .prepare(primary.captureBoardSyncExactSnapshotRestoreAdmission())
+            .execute();
+
+        // The local target loads an SGF whose PL names White; only in-band targets need the command.
+        assertEquals(2, localTransport.commands().size(), localTransport.commands().toString());
+        assertEquals("clear_board", localTransport.commands().get(0));
+        assertTrue(isLoadSgfCommand(localTransport.commands().get(1)));
+        assertEventuallyDeleted(extractLoadSgfPath(localTransport.commands().get(1)));
+        assertEquals(
+            List.of(
+                "clear_board", "boardsize 3", "komi 7.5", "set_position B A3 B B2 W C1",
+                "kg-set-player-to-move W"),
+            inBandTransport.commands(),
+            "localIsPrimary=" + localIsPrimary);
+      }
+    }
+  }
+
+  @Test
+  void remoteComputeWhiteToPlaySetupRestoresOnlyOnAReaderThatTakesPlayerToMove() throws Exception {
+    try (TestHarness harness = TestHarness.open(false)) {
+      BoardHistoryList history = SGFParser.parseSgf("(;SZ[3]KM[7.5]AB[aa][bb]AW[cc]PL[W])", true);
+      for (boolean takesPlayerToMove : List.of(true, false)) {
+        Leelaz engine = new Leelaz("");
+        engine.useRemoteCompute = true;
+        ExactSnapshotRestoreProtocolFixture.Transport transport =
+            ExactSnapshotRestoreProtocolFixture.install(
+                engine, command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+        engine.advertiseCommandsForTest(
+            takesPlayerToMove
+                ? List.of("set_position", "kg-set-player-to-move")
+                : List.of("set_position"));
+        ExactSnapshotEngineRestore.PreparedRestore prepared =
+            ExactSnapshotEngineRestore.freezeHistoryPosition(history.getStart(), 0, 7.5)
+                .prepare(engine.captureBoardSyncExactSnapshotRestoreAdmission());
+
+        if (takesPlayerToMove) {
+          prepared.execute();
+          assertEquals(
+              List.of(
+                  "clear_board", "boardsize 3", "komi 7.5", "set_position B A3 B B2 W C1",
+                  "kg-set-player-to-move W"),
+              transport.commands());
+        } else {
+          ExactSnapshotEngineRestore.Failure failure =
+              assertThrows(ExactSnapshotEngineRestore.Failure.class, prepared::execute);
+          assertEquals(
+              ExactSnapshotEngineRestore.FailureCategory.UNSUPPORTED_REMOTE_POSITION,
+              failure.category());
+          assertEquals(
+              ExactSnapshotEngineRestore.UNSUPPORTED_WHITE_TO_PLAY_DETAIL, failure.getMessage());
+          assertTrue(transport.commands().isEmpty(), transport.commands().toString());
+        }
+      }
+    }
+  }
+
+  @Test
+  void remoteComputeWhiteToPlayDiagramRestoreNamesWhiteAfterSetPosition() throws Exception {
+    try (TestHarness harness = TestHarness.open(false)) {
+      Leelaz engine = new Leelaz("");
+      engine.useRemoteCompute = true;
+      ExactSnapshotRestoreProtocolFixture.Transport transport =
+          ExactSnapshotRestoreProtocolFixture.install(
+              engine, command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+      engine.advertiseCommandsForTest(List.of("set_position", "kg-set-player-to-move"));
+
+      ExactSnapshotEngineRestore.prepareCurrentPosition(
+              engine.captureBoardSyncExactSnapshotRestoreAdmission(), snapshotRoot(false))
+          .execute();
+
+      List<String> commands = transport.commands();
+      assertTrue(
+          isSetPositionCommand(commands.get(commands.size() - 2)), commands.toString());
+      assertEquals("kg-set-player-to-move W", commands.get(commands.size() - 1));
+    }
+  }
+
+  @Test
+  void remoteComputeReplacementReaderDoesNotInheritPlayerToMove() throws Exception {
+    try (TestHarness harness = TestHarness.open(false)) {
+      BoardHistoryList history = SGFParser.parseSgf("(;SZ[3]KM[7.5]AB[aa][bb]AW[cc]PL[W])", true);
+      Leelaz engine = new Leelaz("");
+      engine.useRemoteCompute = true;
+      ExactSnapshotRestoreProtocolFixture.Transport original =
+          ExactSnapshotRestoreProtocolFixture.install(
+              engine, command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+      engine.advertiseCommandsForTest(List.of("set_position", "kg-set-player-to-move"));
+      ExactSnapshotEngineRestore.PreparedRestore prepared =
+          ExactSnapshotEngineRestore.freezeHistoryPosition(history.getStart(), 0, 7.5)
+              .prepare(engine.captureBoardSyncExactSnapshotRestoreAdmission());
+      ExactSnapshotRestoreProtocolFixture.Transport replacement =
+          ExactSnapshotRestoreProtocolFixture.install(
+              engine, true, command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+
+      ExactSnapshotEngineRestore.Failure failure =
+          assertThrows(ExactSnapshotEngineRestore.Failure.class, prepared::execute);
+
+      assertEquals(
+          ExactSnapshotEngineRestore.FailureCategory.UNSUPPORTED_REMOTE_POSITION,
+          failure.category());
+      assertTrue(original.commands().isEmpty(), original.commands().toString());
+      assertTrue(replacement.commands().isEmpty(), replacement.commands().toString());
+    }
+  }
+
+  @Test
+  void playerToMoveIsAPositionWriteInsideTheSetPositionLineage() throws Exception {
+    try (TestHarness harness = TestHarness.open(false)) {
+      Method mutation = Leelaz.class.getDeclaredMethod("analysisStateMutation", String.class);
+      mutation.setAccessible(true);
+      Method freshLineage =
+          Leelaz.class.getDeclaredMethod("startsFreshAnalysisStateLineage", String.class);
+      freshLineage.setAccessible(true);
+      Leelaz engine = new Leelaz("");
+      for (String command : List.of("kg-set-player-to-move W", "12 KG-SET-PLAYER-TO-MOVE white")) {
+        // Like play: it invalidates analysis of the old turn but keeps set_position's lineage.
+        assertEquals("RESET_PAYLOAD", String.valueOf(mutation.invoke(null, command)), command);
+        assertFalse((Boolean) freshLineage.invoke(engine, command), command);
+      }
+      assertTrue((Boolean) freshLineage.invoke(engine, "set_position B A3"));
     }
   }
 
