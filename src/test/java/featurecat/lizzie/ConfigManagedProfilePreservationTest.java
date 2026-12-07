@@ -15,6 +15,8 @@ import java.util.List;
 import java.util.Locale;
 import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -284,6 +286,9 @@ class ConfigManagedProfilePreservationTest {
   }
 
   @Test
+  // OsPlatform.isWindows() is fixed at JVM start, so a Windows JVM still looks for katago.exe
+  // after os.name is switched; only a POSIX JVM can stand in for an Intel Mac here.
+  @EnabledOnOs({OS.LINUX, OS.MAC})
   void intelMacKeepsInstalledEngineAndSavedProfilesAfterItsEngineTargetRetired() throws Exception {
     String previousOs = System.getProperty("os.name");
     String previousArch = System.getProperty("os.arch");
