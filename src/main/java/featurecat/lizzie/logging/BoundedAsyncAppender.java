@@ -38,6 +38,8 @@ final class BoundedAsyncAppender extends UnsynchronizedAppenderBase<ILoggingEven
   private final AtomicLong inFlight = new AtomicLong();
   private final AtomicLong nextSequence = new AtomicLong();
   private final AtomicLong published = new AtomicLong();
+  // The maximum, not the last: stamps go backwards when the system clock is stepped back.
+  private final AtomicLong latestAcceptedTimeStamp = new AtomicLong(Long.MIN_VALUE);
   private final AtomicLong consecutiveCompleted = new AtomicLong();
   private final Set<Long> completedOutOfOrder = new HashSet<>();
   private final AtomicBoolean accepting = new AtomicBoolean(true);
@@ -303,6 +305,9 @@ final class BoundedAsyncAppender extends UnsynchronizedAppenderBase<ILoggingEven
           }
           rejected = true;
         } else {
+          // Before publication, so a reader that sees this sequence in a mark and then reads the
+          // latest stamp gets one no earlier than this record's.
+          latestAcceptedTimeStamp.accumulateAndGet(event.getTimeStamp(), Math::max);
           nextSequence.set(sequence);
           publishSequence(sequence);
         }
@@ -395,6 +400,11 @@ final class BoundedAsyncAppender extends UnsynchronizedAppenderBase<ILoggingEven
 
   long completedCount() {
     return consecutiveCompleted.get();
+  }
+
+  /** The latest stamp among accepted records in epoch millis, or {@link Long#MIN_VALUE}. */
+  long latestAcceptedTimeStamp() {
+    return latestAcceptedTimeStamp.get();
   }
 
   boolean awaitSubmitted(long mark, long deadlineNanos) {

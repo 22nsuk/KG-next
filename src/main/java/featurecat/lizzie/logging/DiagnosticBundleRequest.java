@@ -4,6 +4,7 @@ import featurecat.lizzie.analysis.EngineStartupDiagnostic;
 import featurecat.lizzie.analysis.ReadBoardLoggingSnapshot;
 import featurecat.lizzie.analysis.SyncDiagnosticsExportSnapshot;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.Map;
@@ -18,6 +19,7 @@ public final class DiagnosticBundleRequest {
   private final String applicationLogSessionId;
   private final LoggingRuntime.TraceSessionSnapshot traceSession;
   private final Map<LogStream, Long> submittedMarks;
+  private final Instant hostRecordsUpTo;
   private final LoggingSettings settings;
   private final Set<TraceScope> rawScopes;
   private final boolean includeReadBoardTrace;
@@ -91,6 +93,12 @@ public final class DiagnosticBundleRequest {
     }
     // Taken after the capture time, so every record the bundle may include is counted.
     this.submittedMarks = runtime.submittedMarks();
+    // Read after the marks, so every record they count is stamped no later than this. A record
+    // stamped before the clock stepped back can carry a later time than the capture time.
+    Instant latestAccepted = runtime.latestAcceptedRecordTime();
+    Instant capturedAt = traceSession.capturedAt();
+    this.hostRecordsUpTo =
+        latestAccepted != null && latestAccepted.isAfter(capturedAt) ? latestAccepted : capturedAt;
     this.rawScopes =
         rawScopes == null || rawScopes.isEmpty()
             ? EnumSet.noneOf(TraceScope.class)
@@ -109,6 +117,11 @@ public final class DiagnosticBundleRequest {
   /** The writers' queue positions when this request was made. */
   Map<LogStream, Long> submittedMarks() {
     return submittedMarks;
+  }
+
+  /** The latest record time the host's own logs contribute: never before the capture time. */
+  Instant hostRecordsUpTo() {
+    return hostRecordsUpTo;
   }
 
   LoggingRuntime runtime() {
