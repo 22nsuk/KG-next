@@ -148,7 +148,7 @@ def build_sdk(output: Path, arch: str, jobs: int) -> Path:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--arch", choices=("arm64", "x86_64"), required=True)
+    parser.add_argument("--arch", choices=("arm64",), required=True)
     parser.add_argument("--jobs", type=int, default=4)
     args = parser.parse_args()
     print(build_sdk(args.output, args.arch, args.jobs))

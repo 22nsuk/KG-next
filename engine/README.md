@@ -17,7 +17,7 @@ GUI는 실제 엔진이 GTP `list_commands`에 `kg-reuse-root-tree`를 광고할
 - 기본 `windows-nvidia`: CUDA 12.8.0 / cuDNN 9.8.0.87, 저장된 런타임 프로필 이름 `cuda12.8-cudnn9`를 유지합니다.
 - 추가 `windows-nvidia-cuda13`: CUDA 13.2.2 / cuDNN 9.24.0.43 CUDA13, 런타임 프로필 `cuda13.2-cudnn9.24`.
 
-두 CUDA 번들은 `22nsuk/KataGo`의 자산별 고정 소스 커밋에서 빌드하며 탐색 재사용 확장을 포함합니다. CUDA12와 CUDA13은 서로 다른 소스 커밋과 릴리스를 사용할 수 있습니다. 각 자산에는 소스 저장소·커밋, 커밋 앞 12자리로 고정한 `kg-next-<SHA12>` 릴리스, 압축 파일·실행 파일·`source-release.json` 해시를 기록합니다. 다운로드와 패키징은 자산별 출처를 사용하고, 다른 14개 엔진 자산의 기존 출처를 유지합니다. TensorRT 패키지의 HumanSL 보조 실행 파일은 이 기본 CUDA12 실행 파일로 복사하고 그 해시에 연결합니다.
+두 CUDA 번들은 `22nsuk/KataGo`의 자산별 고정 소스 커밋에서 빌드하며 탐색 재사용 확장을 포함합니다. CUDA12와 CUDA13은 서로 다른 소스 커밋과 릴리스를 사용할 수 있습니다. 각 자산에는 소스 저장소·커밋, 커밋 앞 12자리로 고정한 `kg-next-<SHA12>` 릴리스, 압축 파일·실행 파일·`source-release.json` 해시를 기록합니다. 다운로드와 패키징은 자산별 출처를 사용하고, 다른 13개 엔진 자산의 기존 출처를 유지합니다. TensorRT 패키지의 HumanSL 보조 실행 파일은 이 기본 CUDA12 실행 파일로 복사하고 그 해시에 연결합니다.
 
 CUDA13 런타임의 `cudart`, cuBLAS, NVRTC, nvJitLink는 CUDA13 세트를 사용하고 cuDNN은 CUDA13용 9.24.0.43의 전체 DLL 세트를 함께 준비합니다. CUDA12 DLL을 이름만 바꾸거나 CUDA12의 manifest를 재사용하지 않습니다. 두 포크 엔진은 zlib 1.3.1을 정적으로 링크합니다. GUI는 신뢰한 자산의 실행 파일과 출처 매니페스트가 모두 일치할 때 동적 zlib 파일 검사를 생략합니다.
 

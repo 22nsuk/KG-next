@@ -115,7 +115,7 @@ def audit_official_cuda13(catalog: dict, target: str, engine: Path) -> None:
 
 def restore_after_jpackage(catalog: dict, target: str, source: Path, engine: Path) -> None:
     """Undo jpackage's implicit ad-hoc signing, before our platform signing stage."""
-    if catalog.get("origin") != "project-source-build" or target not in ("macos-arm64", "macos-amd64"):
+    if catalog.get("origin") != "project-source-build" or target != "macos-arm64":
         raise ValueError("restoration is only for reviewed macOS source bundles")
     if (engine.is_symlink() or not engine.is_dir() or engine.name != target
             or engine.resolve() == source.resolve()

@@ -13,6 +13,7 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.sun.net.httpserver.HttpServer;
+import featurecat.lizzie.AppLocale;
 import featurecat.lizzie.Config;
 import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.Lizzie;
@@ -31,6 +32,7 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -3155,6 +3157,42 @@ public class KataGoAutoSetupHelperTest {
   private static Path writeModel(Path path, byte[] bytes) throws Exception {
     Files.createDirectories(path.getParent());
     return Files.write(path, bytes).toAbsolutePath().normalize();
+  }
+
+  @Test
+  void platformsWithoutCatalogEnginesExplainWhyNoEngineCanBeSetUp() {
+    assertTrue(
+        KataGoAssetCatalog.get().assets().values().stream()
+            .noneMatch(asset -> asset.platform().equals("macos-amd64")),
+        "Intel Macs must not keep a downloadable engine after their retirement");
+    var previousResourceBundle = Lizzie.resourceBundle;
+    try {
+      Lizzie.resourceBundle = AppLocale.ENGLISH.loadBundle();
+      for (String supported : List.of("windows-x64", "linux-x64", "macos-arm64")) {
+        assertEquals(
+            Optional.empty(),
+            KataGoAutoSetupHelper.unsupportedEnginePlatformMessage(supported),
+            supported);
+      }
+      assertEquals(
+          Optional.of(Lizzie.resourceBundle.getString("AutoSetup.engineUnsupportedIntelMac")),
+          KataGoAutoSetupHelper.unsupportedEnginePlatformMessage("macos-amd64"));
+      String intel =
+          KataGoAutoSetupHelper.unsupportedEnginePlatformMessage("macos-amd64").orElseThrow();
+      assertTrue(intel.contains("Intel (x86_64) Macs") && intel.contains("Rosetta"), intel);
+      assertEquals(
+          Optional.of(
+              "KG-next does not provide a KataGo engine for this platform (windows-x86). Choose"
+                  + " an existing KataGo to continue."),
+          KataGoAutoSetupHelper.unsupportedEnginePlatformMessage("windows-x86"));
+
+      Lizzie.resourceBundle = AppLocale.KOREAN.loadBundle();
+      assertEquals(
+          Optional.of("KG-next는 이 플랫폼(linux-x86)용 KataGo 엔진을 제공하지 않습니다. 기존 KataGo를 선택해 주세요."),
+          KataGoAutoSetupHelper.unsupportedEnginePlatformMessage("linux-x86"));
+    } finally {
+      Lizzie.resourceBundle = previousResourceBundle;
+    }
   }
 
   private static byte[] repeatedBytes(int size, byte value) {

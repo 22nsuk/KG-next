@@ -155,6 +155,13 @@ class PrepareSourceAssetsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate"):
             self.prepare(["windows-cpu", "windows-cpu"])
 
+    def test_retired_intel_mac_target_is_rejected_before_download(self):
+        self.assertNotIn("macos-amd64", json.loads(DEFAULT_CATALOG.read_text())["assets"])
+        with mock.patch("prepare_katago_source_assets.download") as fetch:
+            with self.assertRaisesRegex(ValueError, "invalid or duplicate"):
+                prepare(self.catalog_path, ["macos-amd64"], self.root / "cache", self.engines)
+            fetch.assert_not_called()
+
     def test_archive_cannot_be_used_for_another_backend(self):
         with self.assertRaisesRegex(ValueError, "different source or target"):
             unpack(self.archive("windows-cpu"), self.root / "wrong", "windows-opencl",

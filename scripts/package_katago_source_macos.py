@@ -17,7 +17,7 @@ from macos_katago_bundle import audit_bundle, build_bundle
 def validate_build(build: Path, sdk: Path) -> dict:
     receipt = json.loads((build / "source-build.json").read_text(encoding="utf-8"))
     target = receipt.get("target")
-    if (target not in {"macos-arm64", "macos-amd64"} or receipt.get("buildStatus") != "PASS"
+    if (target != "macos-arm64" or receipt.get("buildStatus") != "PASS"
             or receipt.get("sourceCommit") != SOURCE_COMMIT or receipt.get("backend") != "METAL"
             or receipt.get("origin") != "project-source-build"):
         raise ValueError("Not a verified pinned macOS source build")

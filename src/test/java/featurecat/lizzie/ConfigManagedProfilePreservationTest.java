@@ -15,6 +15,8 @@ import java.util.List;
 import java.util.Locale;
 import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -281,6 +283,67 @@ class ConfigManagedProfilePreservationTest {
           saved.commands);
       assertTrue(saved.commands.contains(selected.toString()));
     });
+  }
+
+  @Test
+  // OsPlatform.isWindows() is fixed at JVM start, so a Windows JVM still looks for katago.exe
+  // after os.name is switched; only a POSIX JVM can stand in for an Intel Mac here.
+  @EnabledOnOs({OS.LINUX, OS.MAC})
+  void intelMacKeepsInstalledEngineAndSavedProfilesAfterItsEngineTargetRetired() throws Exception {
+    String previousOs = System.getProperty("os.name");
+    String previousArch = System.getProperty("os.arch");
+    try {
+      System.setProperty("os.name", "Mac OS X");
+      System.setProperty("os.arch", "x86_64");
+      Path app = createBundle(temp.resolve("intel mac package"), false);
+      Path installed = executable(app);
+      assertEquals(app.resolve("engines/katago/macos-amd64/katago"), installed);
+      Path ownBuild = touch(temp.resolve("own build/katago"));
+      Path weight = app.resolve("weights/default.bin.gz");
+      Path config = app.resolve("engines/katago/configs/gtp.cfg");
+      withConfig(app, app, () -> {
+        // The catalog no longer offers an Intel engine, yet the one already on disk is still used.
+        assertTrue(KataGoAutoSetupHelper.unsupportedEnginePlatformMessage().isPresent());
+        assertEquals(
+            installed.toAbsolutePath().normalize(),
+            KataGoAutoSetupHelper.inspectLocalSetup().enginePath);
+
+        EngineData own = new EngineData();
+        own.name = "Own KataGo";
+        own.commands =
+            quote(ownBuild) + " gtp -model " + quote(weight) + " -config " + quote(config);
+        own.width = 19;
+        own.height = 19;
+        own.komi = 7.5F;
+        Utils.saveEngineSettings(
+            new ArrayList<>(List.of(profile("Bundled", installed, weight, config, true), own)));
+        Lizzie.config.save();
+        ArrayList<EngineData> saved = Utils.getEngineData();
+
+        for (int restart = 0; restart < 2; restart++) {
+          Lizzie.config = ConfigTestHelper.createBootstrapped(app);
+          Utils.applyMaintainedDefaultSettings();
+          KataGoAutoSetupHelper.repairBrokenBundledCommandsIfNeeded();
+          KataGoAutoSetupHelper.repairBrokenStartupEngineIfNeeded();
+          ArrayList<EngineData> actual = Utils.getEngineData();
+          assertEquals(saved.size(), actual.size());
+          for (int i = 0; i < saved.size(); i++) {
+            assertEquals(saved.get(i).name, actual.get(i).name);
+            assertEquals(saved.get(i).commands, actual.get(i).commands);
+            assertEquals(i == 0, BundledKataGoProfile.isManaged(actual.get(i)));
+          }
+          Lizzie.config.save();
+        }
+      });
+    } finally {
+      restoreProperty("os.name", previousOs);
+      restoreProperty("os.arch", previousArch);
+    }
+  }
+
+  private static void restoreProperty(String key, String value) {
+    if (value == null) System.clearProperty(key);
+    else System.setProperty(key, value);
   }
 
   private Path createBundle(Path packageRoot, boolean portableLayout) throws Exception {

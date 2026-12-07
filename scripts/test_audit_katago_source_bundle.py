@@ -155,15 +155,16 @@ class InstalledSourceTest(unittest.TestCase):
         (engine / "katago").write_bytes(b"jpackage ad-hoc signature")
         return source, engine
 
-    def test_restores_original_bytes_and_licenses_for_both_macos_architectures(self):
-        for target in ("macos-arm64", "macos-amd64"):
-            with self.subTest(target=target):
-                source, engine = self.mac_bundle(target)
-                (engine / "licenses/LICENSE").unlink()
-                restore_after_jpackage(self.catalog, target, source, engine)
-                audit(self.catalog, target, engine)
-                audit(self.catalog, target, source)
-                self.assertEqual((source / "katago").read_bytes(), (engine / "katago").read_bytes())
+    def test_restores_original_bytes_and_licenses_for_the_apple_silicon_bundle(self):
+        source, engine = self.mac_bundle()
+        (engine / "licenses/LICENSE").unlink()
+        restore_after_jpackage(self.catalog, "macos-arm64", source, engine)
+        audit(self.catalog, "macos-arm64", engine)
+        audit(self.catalog, "macos-arm64", source)
+        self.assertEqual((source / "katago").read_bytes(), (engine / "katago").read_bytes())
+        # Intel Macs no longer have an engine target to restore.
+        with self.assertRaisesRegex(ValueError, "only for reviewed macOS source bundles"):
+            restore_after_jpackage(self.catalog, "macos-amd64", source, engine)
 
     def test_corrupted_input_does_not_replace_existing_app(self):
         source, engine = self.mac_bundle()

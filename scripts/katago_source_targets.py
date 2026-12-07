@@ -17,5 +17,4 @@ TARGETS = {
     "linux-opencl": ("Linux", "x86_64", "OPENCL", False),
     "linux-nvidia": ("Linux", "x86_64", "CUDA", False),
     "macos-arm64": ("Darwin", "arm64", "METAL", False),
-    "macos-amd64": ("Darwin", "x86_64", "METAL", False),
 }

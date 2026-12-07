@@ -1331,7 +1331,7 @@ class ReleasePublisherTest(unittest.TestCase):
         publisher, rows = self.fork_source_publisher(client)
         self.assertEqual({}, publisher.source_assets)
         self.assertEqual({"wimi321/lizzieyzy-next", "22nsuk/KataGo"}, {repo for repo, tag in rows})
-        self.assertEqual(16, sum(len(assets) for assets in rows.values()))
+        self.assertEqual(15, sum(len(assets) for assets in rows.values()))
         release = publisher.publish()
         self.assertFalse(release["draft"])
         self.assertCountEqual(all_asset_names(), client.assets)
@@ -1436,7 +1436,7 @@ class ReleasePublisherTest(unittest.TestCase):
                               "digest": "sha256:" + value["sha256"]}
                              for name, value in publisher.source_assets.items())
         runs = publisher._require_successful_target_runs()
-        self.assertEqual(len(all_asset_names()) + 15, len(publisher._verify_platform_assets(7, runs)))
+        self.assertEqual(len(all_asset_names()) + 14, len(publisher._verify_platform_assets(7, runs)))
         client.assets.pop()
         with self.assertRaisesRegex(PUBLISH.PublishError, "missing assets"):
             publisher._verify_platform_assets(7, runs)

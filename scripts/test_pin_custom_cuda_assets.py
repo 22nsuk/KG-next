@@ -93,7 +93,7 @@ class CustomCudaAssetsTest(unittest.TestCase):
             self.assertEqual(hashlib.sha256(self.archives[target].read_bytes()).hexdigest(), asset["sha256"])
             self.assertEqual(f"https://github.com/22nsuk/KataGo/releases/download/kg-next-{COMMIT[:12]}/"
                              + asset["assetName"], asset_download_url(generated, target))
-        self.assertEqual(16, len(generated["assets"]))
+        self.assertEqual(15, len(generated["assets"]))
 
     def test_prepare_and_audit_both_custom_profiles_without_dynamic_zlib(self):
         catalog = self.pin()

@@ -3172,7 +3172,7 @@ public final class KataGoRuntimeHelper {
 
   public static String benchmarkUnavailableReason(SetupSnapshot snapshot) {
     if (snapshot == null || snapshot.enginePath == null) {
-      return resource("AutoSetup.missingEngine", "No local KataGo binary was found.");
+      return KataGoAutoSetupHelper.missingEngineMessage();
     }
     String source = snapshot.discovery == null ? "" : snapshot.discovery.sourceCommand;
     List<String> executable = List.of(snapshot.enginePath.toString());

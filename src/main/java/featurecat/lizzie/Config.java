@@ -380,6 +380,7 @@ public class Config {
       return is64 ? "windows-x64" : "windows-x86";
     }
     if (osName.contains("mac") || osName.contains("darwin")) {
+      // Keep the Intel directory name: engines installed before its retirement still live there.
       return isArm ? "macos-arm64" : "macos-amd64";
     }
     return is64 ? "linux-x64" : "linux-x86";

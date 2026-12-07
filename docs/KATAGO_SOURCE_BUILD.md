@@ -101,7 +101,7 @@ the production package catalog.
 - This source reports **KataGo v1.18.2**. Preserve its real version output; a version string alone
 cannot identify focus support.
 
-Both macOS targets explicitly use deployment target `15.0`, matching the current release's
+The macOS target explicitly uses deployment target `15.0`, matching the current release's
 Mach-O load command. The builder checks the actual executable, rather than relying on the CMake
 argument. Building on macOS 26 must not silently raise the release's minimum system version.
 The bundle auditor checks every non-system dylib too. A library requiring macOS 15.1 or 26
@@ -141,8 +141,10 @@ its runtime libraries must not leak into the artifact.
 
 The dependency lock keeps the protobuf/abseil/libzip versions found in the reference package.
 It additionally pins previously floating optional compression dependencies. This does not
-upgrade CUDA, cuDNN, TensorRT or the bundled model. Intel builds use `--arch x86_64` and
-`--target macos-amd64` on a native Intel host.
+upgrade CUDA, cuDNN, TensorRT or the bundled model. Intel (x86_64) Macs are no longer a
+target: the former `macos-amd64` engine was retired with the Intel Mac package, and
+`prepare_bundled_katago.sh` stops on an Intel host (or a Rosetta shell) with that notice
+instead of downloading an engine. Intel Mac users choose a KataGo they built themselves.
 
 Package a build with its pinned SDK and upstream/third-party licenses:
 
@@ -155,10 +157,10 @@ python3 scripts/package_katago_source_macos.py \
 
 This verifies the compiled executable's hash before copying, rewrites and verifies the entire
 dylib closure, checks minimum macOS versions and records the final rewritten file hashes.
-Linkers reserve Mach-O header space for portable dependency paths. Both architectures build in
-`katago-source-macos.yml`; these are CI artifacts, not public releases. Hardware acceptance
-remains `NOT_RUN` until separately tested. Developer ID signing, notarization and all 15 final
-application packages remain separate release gates.
+Linkers reserve Mach-O header space for portable dependency paths. The Apple Silicon target
+builds in `katago-source-macos.yml`; these are CI artifacts, not public releases. Hardware
+acceptance remains `NOT_RUN` until separately tested. Developer ID signing, notarization and all
+14 final engine packages remain separate release gates.
 
 ## Linux CPU and OpenCL evidence builds
 
@@ -273,9 +275,9 @@ and external-runtime audit. The four experimental ROCm targets use the sealed SD
 | Windows x64 | Eigen, OpenCL, CUDA, TensorRT, DirectML, OpenVINO |
 | Windows x64 experimental ROCm | gfx103x, gfx110x, gfx1151, gfx120x |
 | Linux x64 | Eigen, OpenCL, CUDA |
-| macOS | Apple Silicon Metal, Intel Metal |
+| macOS | Apple Silicon Metal |
 
-All **15** targets require compilation, packaging and dependency-closure audit. Hardware acceptance
+All **14** targets require compilation, packaging and dependency-closure audit. Hardware acceptance
 may be `PENDING_HARDWARE` only when corresponding hardware is unavailable, never after an actual
 test failure, and must include an explicit reason. Eigen CPU targets must execute, not claim a
 missing GPU. Receipts must identify the correct backend and executable size/digest. A receipt
@@ -367,7 +369,7 @@ evidence does not certify DirectML or Intel GPU/NPU hardware. Linux additionally
 `linux-compatibility.json`, recording the reference executable digest, symbol ceilings
 and passing distribution checks. Do not synthesize these records from a green compile.
 
-All 15 deterministic archives and the catalog are staged atomically. CUDA and TensorRT
+All deterministic archives and the catalog are staged atomically. CUDA and TensorRT
 repair archives keep the compiled engine and notices, reusing the existing separately
 locked runtime installers instead of duplicating gigabytes. Other targets retain their
 full audited dependency closure. `source-release.json` describes the exact archive
@@ -380,7 +382,7 @@ source matrix uses the reviewed `wimi321/lizzieyzy-next` immutable release URL. 
 CUDA12 and CUDA13 may independently use `22nsuk/KataGo`, with all four per-asset fields
 `katagoSourceCommit`, `katagoSourceRepository`, `engineReleaseRepository` and
 `engineReleaseTag` required together. Only those two targets may override their source,
-and the tag must equal `kg-next-<SHA12>`. Models and the other fourteen engines keep their
+and the tag must equal `kg-next-<SHA12>`. Models and the other thirteen engines keep their
 existing identities. Runtime repair, CUDA companions,
 experimental installation and TensorRT packaging use the same source-aware URL resolver.
 Catalog schema 2 records `zlibLinkage: static` only for the pinned Windows CUDA12, CUDA13 and
@@ -412,10 +414,10 @@ runtime separately, and records both source identities in the installed manifest
 It shares the CUDA12 bundle's GTP/analysis templates; assembly does not certify equal
 engine capabilities or GPU acceptance. Source archive metadata itself is
 hash-pinned so an installed receipt cannot change the recorded static-link evidence.
-The legacy fifteen-target staging process preserves independent overrides instead of
+The legacy fourteen-target staging process preserves independent overrides instead of
 promoting an upstream CUDA12 build over the fork. Release asset transfer copies only
 archives whose catalog repository and tag match the destination. In the current
-`22nsuk/KG-next` catalog, all fourteen inherited engines remain in the pinned upstream
+`22nsuk/KG-next` catalog, all thirteen inherited engines remain in the pinned upstream
 release and both custom CUDA engines remain in `22nsuk/KataGo`, so no engine archives
 are copied to the GUI release.
 
@@ -452,7 +454,7 @@ as well. Final platform signing may legitimately change macOS executable hashes 
 the final signed assets are bound to their workflow by the existing release provenance.
 
 The GUI release destination is independent of each engine's catalog-bound repository
-and immutable tag. For `22nsuk/KG-next`, the publisher verifies the fourteen inherited
+and immutable tag. For `22nsuk/KG-next`, the publisher verifies the thirteen inherited
 upstream engines and both custom CUDA engines in their existing public releases.
 It requires public source repositories, public releases at the exact catalog tags,
 and uploaded archives with the committed sizes and GitHub SHA-256 digests. Missing,

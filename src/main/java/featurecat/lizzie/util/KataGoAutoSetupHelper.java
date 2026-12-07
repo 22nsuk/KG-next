@@ -2280,8 +2280,7 @@ public final class KataGoAutoSetupHelper {
       throws IOException {
     if (snapshot == null) snapshot = inspectLocalSetup();
     if (!snapshot.hasEngine()) {
-      throw new IOException(
-          resource("AutoSetup.missingEngine", "No local KataGo binary was found."));
+      throw new IOException(missingEngineMessage());
     }
     if (snapshot.gtpConfigPath == null || !Files.isRegularFile(snapshot.gtpConfigPath)) {
       throw new IOException(
@@ -4152,9 +4151,50 @@ public final class KataGoAutoSetupHelper {
       return is64 ? "windows-x64" : "windows-x86";
     }
     if (osName.contains("mac") || osName.contains("darwin")) {
+      // Keep the Intel directory name: engines installed before its retirement still live there.
       return isArm ? "macos-arm64" : "macos-amd64";
     }
     return is64 ? "linux-x64" : "linux-x86";
+  }
+
+  /**
+   * Why this computer has no KG-next engine to set up, or empty when the catalog targets it.
+   *
+   * <p>Reinstalling KG-next cannot add an engine for these platforms; only a user-chosen KataGo
+   * can. Intel Macs (retired {@code macos-amd64}) also see this from a Rosetta JVM, so their text
+   * names the Apple Silicon remedy.
+   */
+  public static Optional<String> unsupportedEnginePlatformMessage() {
+    return unsupportedEnginePlatformMessage(detectPlatformDir());
+  }
+
+  static Optional<String> unsupportedEnginePlatformMessage(String platformDir) {
+    for (KataGoAssetCatalog.Asset asset : ASSET_CATALOG.assets().values()) {
+      if (asset.platform().equals(platformDir)) {
+        return Optional.empty();
+      }
+    }
+    if ("macos-amd64".equals(platformDir)) {
+      return Optional.of(
+          resource(
+              "AutoSetup.engineUnsupportedIntelMac",
+              "KG-next no longer provides a KataGo engine for Intel (x86_64) Macs. Choose an"
+                  + " existing KataGo you built or installed yourself. If this Mac has Apple"
+                  + " Silicon, Java is running under Rosetta; start KG-next with an Apple Silicon"
+                  + " (arm64) Java instead."));
+    }
+    return Optional.of(
+        String.format(
+            resource(
+                "AutoSetup.engineUnsupportedPlatform",
+                "KG-next does not provide a KataGo engine for this platform (%s). Choose an"
+                    + " existing KataGo to continue."),
+            platformDir));
+  }
+
+  static String missingEngineMessage() {
+    return unsupportedEnginePlatformMessage()
+        .orElseGet(() -> resource("AutoSetup.missingEngine", "No local KataGo binary was found."));
   }
 
   private static String quoteCommandPath(Path workingDir, Path path) {

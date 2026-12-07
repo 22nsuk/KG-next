@@ -30,10 +30,11 @@ class SourceBuildTest(unittest.TestCase):
         ]
 
     def test_exact_matrix(self):
-        self.assertEqual(15, len(TARGETS))
+        self.assertEqual(14, len(TARGETS))
         self.assertEqual(10, sum(key.startswith("windows-") for key in TARGETS))
         self.assertEqual(3, sum(key.startswith("linux-") for key in TARGETS))
-        self.assertEqual(2, sum(key.startswith("macos-") for key in TARGETS))
+        # Intel Macs (macos-amd64) were retired; Apple Silicon is the only macOS engine.
+        self.assertEqual(["macos-arm64"], [key for key in TARGETS if key.startswith("macos-")])
 
     def test_file_record_uses_actual_size_and_digest(self):
         with tempfile.TemporaryDirectory() as root:
@@ -56,15 +57,14 @@ class SourceBuildTest(unittest.TestCase):
                 configuration("windows-cpu", [setting])
 
     def test_macos_deployment_target_does_not_follow_build_host(self):
-        for target in ("macos-arm64", "macos-amd64"):
-            self.assertIn("-DCMAKE_OSX_DEPLOYMENT_TARGET=15.0", configuration(target, []))
-            self.assertIn(
-                f"-DCMAKE_Swift_FLAGS=-target {TARGETS[target][1]}-apple-macosx15.0 "
-                "-Xlinker -headerpad_max_install_names",
-                configuration(target, []),
-            )
-            with self.assertRaises(ValueError):
-                configuration(target, ["CMAKE_OSX_DEPLOYMENT_TARGET=26.0"])
+        self.assertIn("-DCMAKE_OSX_DEPLOYMENT_TARGET=15.0", configuration("macos-arm64", []))
+        self.assertIn(
+            "-DCMAKE_Swift_FLAGS=-target arm64-apple-macosx15.0 "
+            "-Xlinker -headerpad_max_install_names",
+            configuration("macos-arm64", []),
+        )
+        with self.assertRaises(ValueError):
+            configuration("macos-arm64", ["CMAKE_OSX_DEPLOYMENT_TARGET=26.0"])
         self.assertEqual("15.0", macos_minimum_version("    minos 15.0\n      sdk 26.5\n"))
 
     def test_macos_actual_load_commands_must_keep_compatibility(self):

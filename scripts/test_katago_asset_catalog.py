@@ -16,7 +16,7 @@ class KataGoAssetCatalogTest(unittest.TestCase):
         self.assertEqual("1.18.2", catalog["katagoVersion"])
         self.assertEqual("project-source-build", catalog["origin"])
         self.assertEqual("47aadc08518b3e121f22539796c911002f699584", catalog["katagoSourceCommit"])
-        self.assertEqual(16, len(catalog["assets"]))
+        self.assertEqual(15, len(catalog["assets"]))
         self.assertEqual("kata1-tf3-b11c768-s12382M-d6533M.bin.gz", default_model["fileName"])
         self.assertEqual(262041254, default_model["sizeBytes"])
         self.assertEqual("2026-11-01", default_model["publishedAt"])
