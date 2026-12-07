@@ -12942,16 +12942,21 @@ public class Leelaz {
           "Exact snapshot restore engine process is no longer current.");
     }
     synchronized (engineArbitrationLock()) {
-      boolean supported =
-          endGetCommandList
-              && commandListBinding == binding
-              && commandLists.contains(command);
+      boolean supported = advertisedBy(binding, command);
       if (supported) {
         if (this == admission.authority) admission.authorityInBandBinding = binding;
         else admission.mirrorInBandBinding = binding;
       }
       return supported;
     }
+  }
+
+  /**
+   * Whether this reader binding itself finished {@code list_commands} naming the command. A reader
+   * still listing, or one published later, has its own answer. Callers hold the arbitration lock.
+   */
+  private boolean advertisedBy(ReaderStreamBinding binding, String command) {
+    return endGetCommandList && commandListBinding == binding && commandLists.contains(command);
   }
 
   /**
@@ -15841,6 +15846,26 @@ public class Leelaz {
     }
   }
 
+  /**
+   * Whether the reader this lease borrowed advertised {@code kg-set-player-to-move}. It is asked
+   * whenever an analysis job starts and is never stored, so a later lease, a replacement reader or
+   * a reader still listing its commands cannot inherit an earlier answer.
+   */
+  boolean foregroundAnalysisLeaseSupportsPlayerToMove(Object owner) {
+    synchronized (engineArbitrationLock()) {
+      ExclusiveGtpSession session = exclusiveGtpSession;
+      ReaderStreamBinding binding = session == null ? null : session.readerBinding;
+      return session != null
+          && session.owner == owner
+          && session.active
+          && !session.closing
+          && binding != null
+          && binding == readerStreamBinding
+          && !binding.terminated
+          && advertisedBy(binding, "kg-set-player-to-move");
+    }
+  }
+
   public boolean beginExclusiveGtpLifecycleTransition() {
     synchronized (engineArbitrationLock()) {
       if (isWebTrialEngineBusy() || engineStateUnrestored || readBoardGmaReservation != null) {
@@ -18031,6 +18056,11 @@ public class Leelaz {
 
     public boolean setRestoreRules(String rules) {
       return engine.setForegroundAnalysisLeaseRestoreRules(this, rules);
+    }
+
+    /** Whether the reader this lease borrowed takes {@code kg-set-player-to-move}. */
+    public boolean supportsPlayerToMove() {
+      return engine.foregroundAnalysisLeaseSupportsPlayerToMove(this);
     }
 
     public boolean release(Runnable afterRestore, Runnable afterRestoreFailure) {
@@ -20716,11 +20746,7 @@ public class Leelaz {
   public boolean supportsRootTreeReuse() {
     synchronized (engineArbitrationLock()) {
       ReaderStreamBinding binding = currentReaderStreamBinding();
-      return isKatago
-          && !binding.terminated
-          && endGetCommandList
-          && commandListBinding == binding
-          && commandLists.contains("kg-reuse-root-tree");
+      return isKatago && !binding.terminated && advertisedBy(binding, "kg-reuse-root-tree");
     }
   }
 

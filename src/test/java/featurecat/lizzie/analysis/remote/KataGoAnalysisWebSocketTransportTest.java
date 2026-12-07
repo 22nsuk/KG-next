@@ -1188,6 +1188,139 @@ public class KataGoAnalysisWebSocketTransportTest {
     assertEquals("B", query.getString("initialPlayer"));
   }
 
+  @Test
+  void advertisesPlayerToMoveNextToSetPosition() throws Exception {
+    KataGoAnalysisWebSocketTransport transport =
+        new KataGoAnalysisWebSocketTransport("ws://127.0.0.1:1");
+
+    String commands = sendGtp(transport, "list_commands");
+
+    assertTrue(commands.contains("\nset_position\nkg-set-player-to-move\nloadsgf\n"), commands);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"W", "w", "white", "WHITE", "White"})
+  void playerToMoveGivesWhiteTheFirstSearchOfAStaticPosition(String color) throws Exception {
+    KataGoAnalysisWebSocketTransport transport =
+        new KataGoAnalysisWebSocketTransport("ws://127.0.0.1:1");
+
+    assertEquals("=\n\n", sendGtp(transport, "set_position B A3 W C3"));
+    assertEquals("=7\n\n", sendGtp(transport, "7 kg-set-player-to-move " + color));
+
+    JSONObject query = transport.buildAnalysisQuery("test", false, false, 50, "B");
+    assertEquals(
+        java.util.List.of(java.util.List.of("B", "A3"), java.util.List.of("W", "C3")),
+        query.getJSONArray("initialStones").toList());
+    assertEquals(java.util.List.of(), query.getJSONArray("moves").toList());
+    assertEquals("W", query.getString("initialPlayer"));
+  }
+
+  @Test
+  void colorlessAnalysisAfterPlayerToMoveSearchesForWhite() throws Exception {
+    try (TransportHarness harness = TransportHarness.open()) {
+      assertEquals("=\n\n", sendGtp(harness.transport, "set_position B A3 W C3"));
+      assertEquals("=\n\n", sendGtp(harness.transport, "kg-set-player-to-move W"));
+
+      writeGtp(harness.transport, "8 kata-analyze 10");
+      assertEquals("=8\n", readAvailable(harness.transport.stdout()));
+
+      JSONObject query = harness.webSocket.sentJson(0);
+      assertEquals("W", query.getString("initialPlayer"));
+      assertEquals(java.util.List.of(), query.getJSONArray("moves").toList());
+      assertEquals(
+          "WHITE", query.getJSONObject("overrideSettings").getString("reportAnalysisWinratesAs"));
+    }
+  }
+
+  @Test
+  void playerToMoveThatNamesTheCurrentPlayerChangesNothing() throws Exception {
+    KataGoAnalysisWebSocketTransport transport =
+        new KataGoAnalysisWebSocketTransport("ws://127.0.0.1:1");
+
+    assertEquals("=\n\n", sendGtp(transport, "set_position B A3 W C3"));
+    assertEquals("=\n\n", sendGtp(transport, "kg-set-player-to-move black"));
+
+    // Black already moves first after set_position, so the search color still decides the turn as
+    // it did before the command; the fork likewise leaves its state untouched.
+    assertEquals(
+        "W", transport.buildAnalysisQuery("test", false, false, 50, "W").getString("initialPlayer"));
+  }
+
+  @Test
+  void playerToMoveReplacesTheTurnALoadedSnapshotNamed() throws Exception {
+    KataGoAnalysisWebSocketTransport transport =
+        new KataGoAnalysisWebSocketTransport("ws://127.0.0.1:1");
+    Path snapshot = Files.createTempFile("remote-player-to-move-", ".sgf");
+    try {
+      Files.writeString(snapshot, "(;FF[4]GM[1]CA[UTF-8]SZ[9]KM[6.5]PL[W]AB[aa]AW[cb])");
+      assertEquals("=\n\n", sendGtp(transport, "loadsgf " + snapshot));
+
+      assertEquals("=\n\n", sendGtp(transport, "kg-set-player-to-move B"));
+
+      assertEquals(
+          "B",
+          transport.buildAnalysisQuery("test", false, false, 50, "W").getString("initialPlayer"));
+    } finally {
+      Files.deleteIfExists(snapshot);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"", "bogus", "bl", "pass", "B W", " W", "W  B"})
+  void playerToMoveRejectsWhatTheForkRejectsAndKeepsTheTurn(String arguments) throws Exception {
+    KataGoAnalysisWebSocketTransport transport =
+        new KataGoAnalysisWebSocketTransport("ws://127.0.0.1:1");
+    assertEquals("=\n\n", sendGtp(transport, "set_position B A3 W C3"));
+
+    String command = "kg-set-player-to-move" + (arguments.isEmpty() ? "" : " " + arguments);
+    assertEquals(
+        "?9 Expected one argument, the color to move, but got '" + arguments + "'\n\n",
+        sendGtp(transport, "9 " + command));
+
+    assertEquals(
+        "B", transport.buildAnalysisQuery("test", false, false, 50, "B").getString("initialPlayer"));
+  }
+
+  @Test
+  void playerToMoveIsRefusedOnceAMoveHasBeenPlayed() throws Exception {
+    KataGoAnalysisWebSocketTransport transport =
+        new KataGoAnalysisWebSocketTransport("ws://127.0.0.1:1");
+    assertEquals("=\n\n", sendGtp(transport, "set_position B A3 W C3"));
+    assertEquals("=\n\n", sendGtp(transport, "play B C1"));
+
+    assertEquals(
+        "? cannot set the player to move after a move has been played\n\n",
+        sendGtp(transport, "kg-set-player-to-move W"));
+    // As in the fork, a malformed argument is reported before the move history is looked at.
+    assertEquals(
+        "? Expected one argument, the color to move, but got 'X'\n\n",
+        sendGtp(transport, "kg-set-player-to-move X"));
+
+    JSONObject query = transport.buildAnalysisQuery("test", false, false, 50, "W");
+    assertEquals("B", query.getString("initialPlayer"));
+    assertEquals(
+        java.util.List.of(java.util.List.of("B", "C1")), query.getJSONArray("moves").toList());
+
+    assertEquals("=\n\n", sendGtp(transport, "undo"));
+    assertEquals("=\n\n", sendGtp(transport, "kg-set-player-to-move W"));
+    assertEquals(
+        "W", transport.buildAnalysisQuery("test", false, false, 50, "B").getString("initialPlayer"));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"clear_board", "boardsize 9", "set_position B A3"})
+  void positionResetsForgetThePlayerToMove(String reset) throws Exception {
+    KataGoAnalysisWebSocketTransport transport =
+        new KataGoAnalysisWebSocketTransport("ws://127.0.0.1:1");
+    assertEquals("=\n\n", sendGtp(transport, "set_position B A3 W C3"));
+    assertEquals("=\n\n", sendGtp(transport, "kg-set-player-to-move W"));
+
+    assertEquals("=\n\n", sendGtp(transport, reset));
+
+    assertEquals(
+        "B", transport.buildAnalysisQuery("test", false, false, 50, "B").getString("initialPlayer"));
+  }
+
   @ParameterizedTest
   @ValueSource(strings = {"", "7 ", "7\t", "7"})
   void loadSgfRestoresGeneratedSnapshotIntoAnalysisQuery(String prefix) throws Exception {
