@@ -57,7 +57,9 @@ OPENCL_ARCH_TAG="${ARCH_TAG}.opencl"
 NVIDIA_ARCH_TAG="${ARCH_TAG}.nvidia"
 NVIDIA_CUDA13_ARCH_TAG="${ARCH_TAG}.nvidia.cuda13"
 NVIDIA_TRT_ARCH_TAG="${ARCH_TAG}.nvidia.tensorrt"
-MAX_RELEASE_ASSET_BYTES="${WINDOWS_RELEASE_ASSET_MAX_BYTES:-2000000000}"
+# GitHub accepts release files under 2 GiB, so the largest allowed size is 2^31 - 1 bytes:
+# https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases
+MAX_RELEASE_ASSET_BYTES="${WINDOWS_RELEASE_ASSET_MAX_BYTES:-2147483647}"
 TENSORRT_SPLIT_VOLUME_SIZE="${WINDOWS_TENSORRT_SPLIT_VOLUME_SIZE:-1800m}"
 DIST_DIR="$ROOT_DIR/dist/windows"
 RELEASE_DIR="$ROOT_DIR/dist/release"
@@ -1370,21 +1372,22 @@ PY
 }
 
 assert_release_artifacts_within_limit() {
-  local artifact
+  # Name every oversized file so one failed release run shows all the slimming work.
+  local artifact size oversized=0
   for artifact in "${artifacts[@]}"; do
     if [[ ! -f "$artifact" ]]; then
       continue
     fi
 
-    local size
     size="$(stat -c '%s' "$artifact")"
     if (( size <= MAX_RELEASE_ASSET_BYTES )); then
       continue
     fi
 
-    echo "Release asset exceeds GitHub's 2 GiB limit and must be slimmed instead of split: $artifact (${size} bytes)" >&2
-    return 1
+    echo "Release asset exceeds the ${MAX_RELEASE_ASSET_BYTES}-byte limit and must be slimmed instead of split: $artifact (${size} bytes)" >&2
+    oversized=$((oversized + 1))
   done
+  (( oversized == 0 ))
 }
 
 build_release_variant() {
