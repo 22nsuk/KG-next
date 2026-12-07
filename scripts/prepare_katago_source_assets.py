@@ -25,7 +25,7 @@ DESTINATIONS = {
     **{f"windows-rocm-{family}": f"windows-x64-rocm-{family}"
        for family in ("gfx103x", "gfx110x", "gfx1151", "gfx120x")},
     "linux-cpu": "linux-x64", "linux-opencl": "linux-x64-opencl", "linux-nvidia": "linux-x64-nvidia",
-    "macos-arm64": "macos-arm64", "macos-amd64": "macos-amd64",
+    "macos-arm64": "macos-arm64",
 }
 OFFICIAL_RECEIPT = "official-package.json"
 

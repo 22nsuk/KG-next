@@ -197,15 +197,6 @@
       "sha256": "a16693856fddbd8ec1780e703df3953321f1480bb0ec552e26364da4f2fd61c2",
       "sizeBytes": 5789858,
       "executableSha256": "9dbf925cd267191218f4de1e510ee8bc72b9496c82c8635952717f357406096b"
-    },
-    "macos-amd64": {
-      "platform": "macos-amd64",
-      "backend": "metal",
-      "releaseTier": "stable",
-      "assetName": "katago-source-47aadc08518b-macos-amd64.zip",
-      "sha256": "3ecedeec7aec4b45e482790feb6e87b1cc29eca545ab9b40de745f5fa9e1511f",
-      "sizeBytes": 6210715,
-      "executableSha256": "d1082662496d9994b2d626a990242d90dcc892b47cf2f07892379c4336aa833b"
     }
   },
   "origin": "project-source-build",

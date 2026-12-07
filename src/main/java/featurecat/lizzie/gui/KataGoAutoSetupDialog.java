@@ -2482,6 +2482,10 @@ public class KataGoAutoSetupDialog extends JDialog {
         snapshot == null || snapshot.discovery == null
             ? PackageFlavor.UNKNOWN
             : snapshot.discovery.packageFlavor;
+    String unsupportedPlatform =
+        snapshot == null || snapshot.hasEngine()
+            ? null
+            : KataGoAutoSetupHelper.unsupportedEnginePlatformMessage().orElse(null);
     if (flavor == PackageFlavor.WITHOUT_ENGINE) {
       lblStatus.setText(text("AutoSetup.withoutEnginePackage"));
       lblStatus.setForeground(WARN_COLOR());
@@ -2491,6 +2495,11 @@ public class KataGoAutoSetupDialog extends JDialog {
     } else if (flavor == PackageFlavor.INCOMPLETE_BUNDLE) {
       lblStatus.setText(text("AutoSetup.incompletePackage"));
       lblStatus.setForeground(ERROR_COLOR());
+    } else if (unsupportedPlatform != null) {
+      // Weight or setup hints cannot help without an engine KG-next could provide here.
+      lblStatus.setText(unsupportedPlatform);
+      lblStatus.setToolTipText(unsupportedPlatform);
+      lblStatus.setForeground(WARN_COLOR());
     } else if (snapshot != null
         && snapshot.hasEngine()
         && snapshot.hasConfigs()

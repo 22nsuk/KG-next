@@ -56,4 +56,43 @@ if ! is_macos_host; then
   exit 1
 fi
 
+mac_machine="arm64"
+uname() {
+  if [[ "${1:-}" == "-m" ]]; then
+    printf '%s\n' "$mac_machine"
+  else
+    printf '%s\n' "Darwin"
+  fi
+}
+
+[[ "$(detect_macos_platform_dir)" == "macos-arm64" ]]
+
+# Intel Macs, including a Rosetta shell, are told why before any engine download starts.
+mac_machine="x86_64"
+if intel_output="$(detect_macos_platform_dir 2>&1)"; then
+  echo "Intel Macs must not resolve a KataGo engine target: $intel_output" >&2
+  exit 1
+fi
+grep -Fq "does not provide a KataGo engine for Intel (x86_64) Macs" <<<"$intel_output"
+grep -Fq "MACOS_KATAGO_ARCH=arm64" <<<"$intel_output"
+[[ "$(MACOS_KATAGO_ARCH=arm64 detect_macos_platform_dir)" == "macos-arm64" ]]
+
+reader_log="$(mktemp)"
+record_reader() {
+  printf '%s\n' "$*" >>"$reader_log"
+}
+if (CATEGORY_READER=record_reader; prepare_source_bundle) 2>/dev/null; then
+  echo "Intel source bundle preparation must fail" >&2
+  exit 1
+fi
+if [[ -s "$reader_log" ]]; then
+  echo "Intel source bundle preparation must not request engine assets" >&2
+  exit 1
+fi
+if (prepare_macos_bundle) 2>/dev/null; then
+  echo "Intel macOS bundle preparation must fail" >&2
+  exit 1
+fi
+rm -f "$reader_log"
+
 echo "prepare_bundled_katago host gating tests passed"

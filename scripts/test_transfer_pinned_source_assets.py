@@ -32,7 +32,7 @@ class TransferTests(unittest.TestCase):
 
     def test_full_pinned_matrix_accepted(self):
         independent = {key for key, value in self.catalog["assets"].items() if "katagoSourceCommit" in value}
-        self.assertEqual(len(self.validate(self.catalog)), 15 - len(independent & {"windows-nvidia"}))
+        self.assertEqual(len(self.validate(self.catalog)), 14 - len(independent & {"windows-nvidia"}))
         self.assertNotIn('windows-nvidia-cuda13', self.validate(self.catalog))
 
     def test_custom_cuda_override_is_not_copied_into_the_inherited_gui_release(self):
@@ -42,7 +42,7 @@ class TransferTests(unittest.TestCase):
                      engineReleaseTag="kg-next-aaaaaaaaaaaa", sourceMetadataSha256="b" * 64,
                      assetName="katago-source-aaaaaaaaaaaa-windows-nvidia.zip")
         records = self.validate(self.catalog)
-        self.assertEqual(14, len(records))
+        self.assertEqual(13, len(records))
         self.assertNotIn("windows-nvidia", records)
 
     def test_official_override_cannot_replace_a_required_source_target(self):

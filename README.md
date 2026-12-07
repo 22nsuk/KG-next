@@ -71,7 +71,7 @@ Leela(0.11.0 포함), Leela Zero/leelaz 및 SAI 엔진 지원은 종료되었습
 | 항목 | 기준값 |
 |---|---|
 | 기본 엔진 소스 버전 | **KataGo v1.18.2** |
-| 기존 14개 자산의 고정 엔진 소스 커밋 | `47aadc08518b3e121f22539796c911002f699584` |
+| 기존 13개 자산의 고정 엔진 소스 커밋 | `47aadc08518b3e121f22539796c911002f699584` |
 | Windows CUDA12·CUDA13 엔진 소스 | [22nsuk/KataGo](https://github.com/22nsuk/KataGo), 자산별 커밋·릴리스·해시는 [자산 목록](src/main/resources/katago-assets.json)에 고정 |
 | 지정 모델의 압축 전 파일명 | **`kata1-tf3-b11c768-s12382M-d6533M.bin`** |
 | 공식 다운로드·패키지 형식 | `kata1-tf3-b11c768-s12382M-d6533M.bin.gz` |
@@ -82,7 +82,7 @@ Leela(0.11.0 포함), Leela Zero/leelaz 및 SAI 엔진 지원은 종료되었습
 
 다운로드·패키징의 기준은 [자산 목록](src/main/resources/katago-assets.json)입니다. 공식 `.bin.gz`를 받아 압축 전 내용까지 확인한 [검증 기록](docs/KG_MODEL_VERIFICATION.json)을 포함합니다. KataGo는 gzip 모델을 직접 읽으므로 불필요한 압축 해제는 하지 않습니다. 패키지 내부의 `weights/default.bin.gz`는 기존 실행 설정과의 호환을 위한 별칭이며, 다른 모델을 뜻하지 않습니다.
 
-Windows CUDA12·CUDA13 두 자산만 검증한 포크 엔진 릴리스로 연결합니다. 나머지 14개 자산의 기존 출처와 해시는 유지합니다. **앱 업데이트, 엔진 교체, 모델 교체는 별도 작업**이며 사용자가 직접 지정한 엔진과 모델을 자동으로 덮어쓰지 않습니다.
+Windows CUDA12·CUDA13 두 자산만 검증한 포크 엔진 릴리스로 연결합니다. 나머지 13개 자산의 기존 출처와 해시는 유지합니다. **앱 업데이트, 엔진 교체, 모델 교체는 별도 작업**이며 사용자가 직접 지정한 엔진과 모델을 자동으로 덮어쓰지 않습니다.
 
 Windows NVIDIA의 기본 패키지는 **CUDA 12.8 / cuDNN 9.8.0.87**이며 **CUDA 13.2 / cuDNN 9.24.0.43** 선택 패키지도 제공합니다. 프로필별 필수 DLL·manifest와 실제 추론 호환성을 검사하며 CUDA12와 CUDA13을 혼용하지 않습니다. [런타임 및 패키징 안내](engine/README.md)를 참고하세요.
 
@@ -94,7 +94,7 @@ GPU 백엔드는 장치·드라이버·런타임에 맞춰 선택하세요. 같�
 
 KG-next 릴리스에서 운영체제와 백엔드에 맞는 패키지를 선택합니다. 엔진이 없는 패키지나 직접 빌드한 앱은 엔진 실행 파일, 모델, 설정 파일을 별도로 지정해야 합니다. 모든 패키지가 KG-next 패치 엔진을 포함한다고 가정하지 마세요.
 
-**Intel Mac용 패키지는 제공하지 않습니다.** macOS 패키지는 Apple Silicon(M 시리즈)용 `mac-apple-silicon.with-katago.dmg`만 만들며, Intel(x86_64) Mac용 `mac-intel.with-katago.dmg`는 빌드하거나 릴리스에 올리지 않습니다. CI에 Intel Mac 검사가 없고, 릴리스 빌드에 쓰던 GitHub의 Intel macOS 러너도 2027년에 퇴역하기 때문입니다. Intel Mac에서는 아래 **소스 빌드** 절차로 JAR를 실행할 수 있지만 KG-next는 이 환경을 검증하지 않으며, 앱 내 웹 브라우저용 런타임도 제공하지 않습니다. 원본 LizzieYzy Next의 Intel Mac DMG에는 KG-next의 변경이 들어 있지 않습니다.
+**Intel Mac용 패키지는 제공하지 않습니다.** macOS 패키지는 Apple Silicon(M 시리즈)용 `mac-apple-silicon.with-katago.dmg`만 만들며, Intel(x86_64) Mac용 `mac-intel.with-katago.dmg`는 빌드하거나 릴리스에 올리지 않습니다. CI에 Intel Mac 검사가 없고, 릴리스 빌드에 쓰던 GitHub의 Intel macOS 러너도 2027년에 퇴역하기 때문입니다. Intel Mac에서는 아래 **소스 빌드** 절차로 JAR를 실행할 수 있지만 KG-next는 이 환경을 검증하지 않으며, 앱 내 웹 브라우저용 런타임도 제공하지 않습니다. Intel Mac용 KataGo 엔진도 제공하지 않습니다. 소스 빌드에서 엔진을 준비하는 `scripts/prepare_bundled_katago.sh`는 Intel Mac(Rosetta 셸 포함)에서 엔진을 받지 않고 안내를 출력한 뒤 멈추며, 앱의 KataGo 자동 설정도 엔진을 찾지 못하면 이 환경을 지원하지 않는다고 안내합니다. 직접 빌드하거나 설치한 KataGo를 **기존 KataGo 선택**으로 지정하세요. 이미 설치된 엔진과 저장한 엔진 설정은 그대로 동작합니다. 원본 LizzieYzy Next의 Intel Mac DMG에는 KG-next의 변경이 들어 있지 않습니다.
 
 Windows 설치 제품명은 `KG-next`이며 NVIDIA·OpenCL 등 변형에는 백엔드 이름이 붙습니다. 원본 제품을 업그레이드 대상으로 오인하지 않도록 설치 식별자를 분리합니다. macOS 앱 이름도 `KG-next.app`입니다. 내부 Java 패키지명과 기존 SGF 분석 속성은 기보 호환성을 위해 유지합니다.
 

@@ -61,9 +61,16 @@ detect_macos_platform_dir() {
   arch="${MACOS_KATAGO_ARCH:-$(uname -m)}"
   if [[ "$arch" == "arm64" || "$arch" == "aarch64" ]]; then
     echo "macos-arm64"
-  else
-    echo "macos-amd64"
+    return 0
   fi
+  # Intel Macs have no KataGo engine target; a Rosetta shell also reports x86_64.
+  cat >&2 <<EOF
+KG-next does not provide a KataGo engine for Intel (x86_64) Macs (detected: $arch).
+Build or install KataGo yourself, then choose it in KG-next's KataGo setup.
+On an Apple Silicon Mac, run this script from a native arm64 shell instead of Rosetta,
+or set MACOS_KATAGO_ARCH=arm64.
+EOF
+  return 1
 }
 
 brew_prefix_for() {
@@ -328,7 +335,7 @@ prepare_macos_bundle() {
   local version_output
 
   katago_prefix="$(brew_prefix_for katago)"
-  platform_dir="$(detect_macos_platform_dir)"
+  platform_dir="$(detect_macos_platform_dir)" || return 1
 
   local macos_root="$ENGINES_ROOT/$platform_dir"
   local katago_bin="${MACOS_KATAGO_BIN:-${katago_prefix:+$katago_prefix/bin/katago}}"
@@ -393,8 +400,12 @@ EOF
 
 prepare_source_bundle() {
   local targets=()
+  local macos_target
   case "$(uname -s)" in
-    Darwin) targets=("$(detect_macos_platform_dir)") ;;
+    Darwin)
+      macos_target="$(detect_macos_platform_dir)" || return 1
+      targets=("$macos_target")
+      ;;
     Linux) targets=(linux-cpu linux-opencl linux-nvidia) ;;
     MINGW*|MSYS*|CYGWIN*)
       targets=(windows-cpu windows-opencl windows-nvidia)
