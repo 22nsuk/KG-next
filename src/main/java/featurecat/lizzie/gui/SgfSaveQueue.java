@@ -15,8 +15,9 @@ import java.util.function.Consumer;
  * Serial saves, including owner preparation/publication before the next disk operation.
  *
  * <p>Requests run in submission order, except that a reservation waits until it is ready and a
- * later request may run first when its {@link SgfSaveDestination destination} cannot conflict
- * with that of any request before it.
+ * later request may run first when its {@link SgfSaveDestination destination} is known and cannot
+ * conflict with that of any request before it. A request without a destination may write any
+ * file, so it never runs before an earlier request and no later request runs before it.
  */
 final class SgfSaveQueue {
   /** The running request and sixteen waiting ones; all reservations together use one slot. */
@@ -67,7 +68,7 @@ final class SgfSaveQueue {
     }
 
     boolean overlaps(Request<?> other) {
-      return target != null && other.target != null && target.conflictsWith(other.target);
+      return target == null || other.target == null || target.conflictsWith(other.target);
     }
   }
 
@@ -116,7 +117,7 @@ final class SgfSaveQueue {
 
   /**
    * Hold this place in the write order for a file whose full name is not known yet. The request
-   * runs once {@code ready} completes; until then independent saves may pass it.
+   * runs once {@code ready} completes; until then saves to other known files may pass it.
    */
   <T> CompletableFuture<T> submitReservation(
       String namePrefix, CompletableFuture<?> ready, Preparation<T> preparation,

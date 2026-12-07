@@ -75,12 +75,23 @@ public final class SgfSaveCoordinator {
 
   private SgfSaveCoordinator() {}
 
+  /**
+   * A save whose files the queue cannot see. It waits for every earlier request, including a
+   * contribution whose result is still being read. Use {@link #submitFileSave} for one known file.
+   */
   static <T> CompletableFuture<T> submitSave(
       SgfSaveQueue.IOOperation<T> operation,
       BooleanSupplier stillCurrent,
       Consumer<T> success,
       Consumer<Throwable> failure) {
     return SAVES.submit(operation, stillCurrent, success, failure);
+  }
+
+  /** A save to one known file; it may run before earlier requests that cannot name that file. */
+  static <T> CompletableFuture<T> submitFileSave(
+      Path target, SgfSaveQueue.FileOperation<T> operation, BooleanSupplier stillCurrent,
+      Consumer<T> success, Consumer<Throwable> failure) {
+    return SAVES.submitFile(target, operation, stillCurrent, success, failure);
   }
 
   static <T> CompletableFuture<T> submitPreparedSave(

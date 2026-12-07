@@ -3,11 +3,13 @@ package featurecat.lizzie.analysis;
 import static org.junit.jupiter.api.Assertions.*;
 
 import featurecat.lizzie.util.OsPlatform;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import jnr.constants.platform.Fcntl;
@@ -45,6 +47,25 @@ class ContributionResultFileTest {
       system.close(parent);
     }
     assertEquals("(;RE[W+R])", ContributionResultFile.readSharedPrefix(temp, name.toString()));
+  }
+
+  @Test
+  @EnabledOnOs({OS.LINUX, OS.MAC})
+  void fifoResultIsRejectedWithoutWaitingForAWriter() throws Exception {
+    Path root = Files.createDirectory(temp.resolve("launch"));
+    Path fifo = root.resolve("game.sgf");
+    Process mkfifo = new ProcessBuilder("mkfifo", fifo.toString()).redirectErrorStream(true).start();
+    String output = new String(mkfifo.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+    assertEquals(0, mkfifo.waitFor(), output);
+    // A plain read-only open of a FIFO waits for a writer. The native reader must not, and it
+    // reports "not a regular file" rather than "native access unavailable".
+    assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
+      assertThrows(FileNotFoundException.class,
+          () -> ContributionResultFile.readSharedPrefix(root, "game.sgf"));
+      IOException local = assertThrows(IOException.class,
+          () -> ContributionResultFile.readLocalPrefix(root, fifo.toString()));
+      assertInstanceOf(FileNotFoundException.class, local.getCause());
+    });
   }
 
   @Test

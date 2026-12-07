@@ -49,6 +49,61 @@ class SgfSaveQueueTest {
   }
 
   @Test
+  void saveWithoutADestinationCannotPassTheReservationOrTheSaveItBlocks(@TempDir Path directory)
+      throws Exception {
+    Path file = directory.resolve("1_game_B_VS_W(W+R).sgf");
+    List<String> order = new ArrayList<>();
+    SgfSaveQueue queue = new SgfSaveQueue(Runnable::run, Runnable::run,
+        (path, contents) -> Files.writeString(path, contents));
+    var result = new CompletableFuture<String>();
+    var reserved = queue.submitReservation("1_game_", result, () -> () -> {
+      order.add("reservation");
+      return Files.writeString(file, "(;RE[W+R])");
+    }, () -> true, ignored -> {}, error -> fail(error));
+    var blocked = queue.submit(file, "(;C[named save])", () -> true,
+        () -> order.add("named file"), error -> fail(error));
+    var unnamed = queue.submit(() -> {
+      order.add("no destination");
+      return Files.writeString(file, "(;C[latest save])");
+    }, () -> true, ignored -> {}, error -> fail(error));
+
+    // The last save may write any file, including the one the named save is waiting to write.
+    assertEquals(List.of(), order);
+    assertFalse(Files.exists(file));
+    result.complete("W+R");
+    CompletableFuture.allOf(reserved, blocked, unnamed).get(5, TimeUnit.SECONDS);
+    assertEquals(List.of("reservation", "named file", "no destination"), order);
+    assertEquals("(;C[latest save])", Files.readString(file));
+  }
+
+  @Test
+  void namedSaveCannotPassASaveWithoutADestinationThatWaitsForAReservation(
+      @TempDir Path directory) throws Exception {
+    List<String> order = new ArrayList<>();
+    SgfSaveQueue queue = new SgfSaveQueue(Runnable::run, Runnable::run,
+        (path, contents) -> order.add(path.getFileName().toString()));
+    var result = new CompletableFuture<String>();
+    var reserved = queue.submitReservation("1_game_", result,
+        () -> () -> order.add("reservation"), () -> true, ignored -> {}, error -> fail(error));
+    var before = queue.submit(directory.resolve("independent-before.sgf"), "(;)", () -> true,
+        () -> {}, error -> fail(error));
+    var unnamed = queue.submit(() -> order.add("no destination"), () -> true, ignored -> {},
+        error -> fail(error));
+    var after = queue.submit(directory.resolve("independent-after.sgf"), "(;)", () -> true,
+        () -> {}, error -> fail(error));
+
+    // A save to another known file still passes the reservation.
+    before.get(5, TimeUnit.SECONDS);
+    assertEquals(List.of("independent-before.sgf"), order);
+    assertFalse(unnamed.isDone());
+    assertFalse(after.isDone());
+    result.complete("W+R");
+    CompletableFuture.allOf(reserved, unnamed, after).get(5, TimeUnit.SECONDS);
+    assertEquals(List.of("independent-before.sgf", "reservation", "no destination",
+        "independent-after.sgf"), order);
+  }
+
+  @Test
   void busyWriterDoesNotBlockEventThreadAndOnlyReceivesFrozenSnapshot() throws Exception {
     var worker = Executors.newSingleThreadExecutor();
     CountDownLatch writing = new CountDownLatch(1);
