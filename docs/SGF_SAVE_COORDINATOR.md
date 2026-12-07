@@ -42,10 +42,20 @@ replaying, navigating or pruning the live tree. Other export modes retain every
 variation. Snapshot export modes are explicit values and never change the shared
 raw/comment flags.
 
-A single worker writes accepted requests in order (one active request and at most
-16 waiting requests). Each request includes event-thread preparation, worker I/O
-and event-thread publication. The next request cannot prepare its metadata until
-the previous publication finishes. Rejection and write failure complete the
+A single worker serializes disk operations and their event-thread publication.
+The queue has 17 admission slots. Each ordinary request occupies one slot, and
+contribution reservations share one scheduling slot. An unwatched reservation
+retains its original move reports and export settings. Only the runnable save expands
+those reports into a board tree. Watched records can contain arbitrary edits, so at
+most 16 watched captures or deferred watched histories can be held across sessions.
+A request exceeding this limit reports a retryable save failure. Independent ready requests can pass a blocked write.
+Writes
+with potentially matching filenames retain their submission order even across
+different directory paths, which may be aliases. The queue compares canonically
+decomposed names without querying the filesystem on the event thread. The writer
+uses the original filename. Each manual save
+updates the current file and recent directory only if a later successful save
+has not already updated that field. Rejection and write failure complete the
 request exceptionally and do not stop subsequent requests.
 
 SGF replacement flushes a temporary UTF-8 file in the destination directory,
@@ -188,13 +198,40 @@ record the failure type because the output name can contain player or model name
 Batch analysis retains one frozen save input and its serialized SGF through a failed-save retry and advances
 only after disk success. Duplicate starts/retries during a pending write are
 ignored; stop, game replacement or frame replacement prevents a late completion
-from advancing the current batch. Contribution batches capture the games and
-restore the watched position before I/O, then submit one write at a time so a
-large batch cannot exhaust the bounded queue. A completed contribution game is
-marked saved only if the written version still matches it.
-Explicit contribution captures wait behind an earlier pending capture instead of
-comparing rendered SGF strings on the event thread. This may write identical
-captures twice; it preserves changes to comments, analysis and export settings
+from advancing the current batch. Contribution batches capture the displayed history only when it belongs to the requested
+game. Other games are replayed into detached histories, preserving the open board and
+its selected move. The first game starts displaying automatically only if the empty
+startup board is still open with its original contents. Incoming moves and autoplay update the board only while the watched
+history is displayed. Selecting the game again restores its updated move list. Both
+watched and detached records replay moves with the contribution game's capture rules
+and label analysis with the model that played the move. Finished-game notifications
+on stdout or stderr start one result lookup per game. With automatic saving enabled,
+completion freezes the watched tree or reserves the unwatched game's move reports
+and settings immediately. Move updates delivered later on the other pipe
+request a follow-up save. The first such request reserves its position and completion
+in the shared queue using the game number and ID. Further moves share that reservation
+and move it behind intervening saves. The EDT freezes the latest requested watched history
+when the preceding write finishes, before stopping releases the board, or before
+applying a move with autosave disabled. Save All freezes each game immediately and
+can use its outstanding reservation at the explicit request's position. The writer yields between records
+to ready independent saves. A completed contribution game is
+marked saved only if the written version still matches it. Contribution result
+lookups read at most the first 8 MiB of the SGF. Local and external SSH each run at
+most two reads at a time so stalled shared mounts leave local capacity available.
+Each finished game queues one lookup. Its ten-second deadline includes time spent
+waiting for a worker. If the deadline expires or the prefix has no complete root
+`RE`, the result stays empty. Each completed game retains its pending lookup across
+automatic contribution engine restarts. An explicit save requested during the lookup freezes
+the save inputs immediately and uses that game's resolved result in both the SGF and its filename.
+The shutdown wait includes this request immediately. Until the result is ready,
+independent SGF saves may use the writer. An overwrite whose path could match the
+pending contribution filename keeps its place after the contribution write.
+When the lookup completes, the watched board also receives the result for ordinary
+SGF saves if the same game history is displayed and its result has not been edited.
+The filename stays a single component beneath the session's save directory.
+Explicit contribution captures for the same output retain their request order.
+The event thread can submit identical captures twice, preserving changes to
+comments, analysis and export settings
 which the contribution move-list version alone cannot identify. The existing
 in-flight automatic-save gate still combines duplicate automatic requests.
 

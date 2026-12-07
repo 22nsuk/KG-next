@@ -16,6 +16,10 @@ public final class SgfFileReader {
     try (var phase = new SgfPhase("file-read")) {
       bytes = Files.readAllBytes(path);
     }
+    return decode(bytes);
+  }
+
+  public static String decode(byte[] bytes) {
     try (var phase = new SgfPhase("detect-decode")) {
       UniversalDetector detector = new UniversalDetector(null);
       for (int offset = 0; offset < bytes.length && !detector.isDone(); offset += 4096) {
