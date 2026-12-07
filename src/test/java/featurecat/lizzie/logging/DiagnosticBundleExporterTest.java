@@ -322,9 +322,42 @@ class DiagnosticBundleExporterTest {
     assertFalse(log.contains("stamped-after-request"), log);
   }
 
-  /** Logs through the real writer with the time a clock gave before it stepped back. */
+  @Test
+  void traceSessionTokenDecidesMembershipWhenTheClockStepsBack() throws Exception {
+    LoggingRuntime runtime = start();
+    runtime.startFullTrace(EnumSet.of(TraceScope.ENGINE_GTP));
+    // Stamped later than the next session's start, but it belongs to this session.
+    logStampedAt(
+        LogCategories.ENGINE_TRACE, Instant.now().plusSeconds(5), "earlier-session-record");
+    runtime.stopFullTrace();
+    runtime.startFullTrace(EnumSet.of(TraceScope.ENGINE_GTP));
+    // The clock stepped back after this session began.
+    logStampedAt(
+        LogCategories.ENGINE_TRACE,
+        runtime.fullTraceStartedAt().minusSeconds(5),
+        "stamped-after-step-record");
+    runtime.awaitIdle();
+    String written = Files.readString(runtime.logsDirectory().resolve("engine-trace.log"));
+    assertTrue(
+        written.contains("earlier-session-record") && written.contains("stamped-after-step-record"),
+        "Fixture must keep both sessions in one trace file");
+    String trace =
+        text(
+            unzipEntries(
+                new DiagnosticBundleExporter(tempDir.resolve("trace-step-export"))
+                    .export(request(runtime, Set.of(TraceScope.ENGINE_GTP)))),
+            "logs/lizzie/engine-trace.log");
+    assertTrue(trace.contains("stamped-after-step-record"), trace);
+    assertFalse(trace.contains("earlier-session-record"), trace);
+  }
+
   private static void logStampedAt(Instant stampedAt, String message) {
-    var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(LogCategories.APP);
+    logStampedAt(LogCategories.APP, stampedAt, message);
+  }
+
+  /** Logs through the real writer with the time a clock gave before it stepped back. */
+  private static void logStampedAt(String loggerName, Instant stampedAt, String message) {
+    var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(loggerName);
     var event =
         new ch.qos.logback.classic.spi.LoggingEvent(
             ch.qos.logback.classic.Logger.FQCN,

@@ -598,6 +598,9 @@ public final class DiagnosticBundleExporter {
         continue;
       }
       throwIfCancelled(cancel);
+      // The session's token, not its start time, decides which records belong to it: once the
+      // clock steps back, records stamped later in the session carry earlier times. The archive
+      // boundary leaves out archives from before the session.
       copyLogSource(
           request.runtime(),
           out,
@@ -606,7 +609,7 @@ public final class DiagnosticBundleExporter {
           NS_LIZZIE,
           request.logsDirectory(),
           stem(scope.fileName()),
-          trace.startedAt().truncatedTo(java.time.temporal.ChronoUnit.MILLIS),
+          Instant.EPOCH,
           trace.archiveBoundary(),
           recordsUpTo,
           0,
