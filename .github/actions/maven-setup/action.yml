@@ -15,6 +15,15 @@ inputs:
       share a ref. Leave it empty to start such a job from Maven Central.
     required: false
     default: ''
+  cache-version:
+    description: >-
+      Added to the end of the repository cache key, which otherwise changes only with pom.xml and
+      the Maven Wrapper. After an exact hit a job never saves again, so when its own Maven
+      commands start resolving more, such as a step that starts packaging, it would download the
+      new artifacts on every run. Change this value then: the job starts from its previous cache,
+      downloads only what is new and saves the result under the new key.
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
@@ -28,6 +37,7 @@ runs:
         # The pinned Maven version is part of the repository key: another Maven can bind other
         # default plugin versions.
         REPOSITORY_KEY: maven-${{ runner.os }}-${{ runner.arch }}-${{ inputs.name }}-${{ hashFiles('pom.xml', '.mvn/wrapper/maven-wrapper.properties') }}
+        CACHE_VERSION: ${{ inputs.cache-version }}
         # Every job on one OS unpacks the same distribution, but jobs that save one key at the
         # same time fail the reservation with a warning. Each job saves its own key instead.
         WRAPPER_PREFIX: maven-wrapper-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}-
@@ -46,7 +56,8 @@ runs:
         {
           echo "repository=$(node -p "require('path').join(require('os').homedir(), '.m2', 'repository')")"
           echo "wrapper=$(node -p "require('path').join(require('os').homedir(), '.m2', 'wrapper')")"
-          echo "repository-key=$REPOSITORY_KEY"
+          # After the hash, so the restore keys below still find the caches saved before a change.
+          echo "repository-key=$REPOSITORY_KEY${CACHE_VERSION:+-$CACHE_VERSION}"
           echo "wrapper-prefix=$WRAPPER_PREFIX"
           echo "wrapper-key=$WRAPPER_PREFIX$NAME"
           if [ -n "$SEED" ]; then

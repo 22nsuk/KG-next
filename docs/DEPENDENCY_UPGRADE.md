@@ -279,6 +279,17 @@ CI 的 `maven-setup` 把 `maven-wrapper.properties` 计入两种缓存的键：
 缓存时从 main 上那个 job 的本地仓库开始：Linux 用 `ci-java-linux`，Windows 用 `ci-java-windows`，
 Apple Silicon 用 `ci-native-clipboard-macos`。
 
+种子 job 须用到发布构建的全部插件，否则每次发布都要从 Maven Central 下载缺少的部分。
+`ci-java-linux` 和 `ci-java-windows` 运行到 `verify`，已经用到 `package` 阶段的 jar 和 shade 插件；
+`ci-native-clipboard-macos` 只运行选定的测试，所以最后再按发布的参数运行一次
+`./mvnw -B -DskipTests package`。
+
+仓库缓存的键只随 `pom.xml`、Wrapper 和 `maven-setup` 的输入 `cache-version` 变化，精确命中后
+不再保存。所以当 job 的 Maven 命令开始解析新的插件（例如新增 `package`）而键不变时，
+`maven-cache-save` 每次都会报告下载并发出 `Maven cache misses artifacts` 警告。这时修改该 job 的
+`cache-version`：新键没有精确命中，job 按前缀从自己之前的缓存开始，只下载新增的文件，结束时以
+新键保存。
+
 旧版本的缓存 7 天未使用后由 GitHub 自动清除，不需要手动删除。
 
 ---
