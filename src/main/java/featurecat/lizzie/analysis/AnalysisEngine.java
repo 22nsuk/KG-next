@@ -85,6 +85,8 @@ public class AnalysisEngine {
   private static final long REMOTE_GTP_ANALYZE_STALL_TIMEOUT_MILLIS = 8000L;
   private static final long REMOTE_GTP_SETUP_ACK_TIMEOUT_MILLIS = 8000L;
   private static final String CURRENT_FOREGROUND_RULES = "__current_foreground_rules__";
+  /** Gives White the turn after set_position; only a session that advertised it receives it. */
+  private static final String REMOTE_GTP_WHITE_TO_MOVE = "kg-set-player-to-move W";
   private static final Set<ReaderResources> ACTIVE_READER_RESOURCES = new LinkedHashSet<>();
   public Process process;
   public volatile boolean isNormalEnd = false;
@@ -2410,7 +2412,7 @@ public class AnalysisEngine {
     remoteGtpAnalyzeResponseStarted = false;
     remoteGtpAnalyzeCompletionReceived = false;
     remoteGtpStopAckReceived = false;
-    remoteGtpPendingCommands = new ArrayDeque<>(job.commands);
+    remoteGtpPendingCommands = new ArrayDeque<>(remoteGtpCommandsForSession(job.commands));
     protectOutputBeforeSending(position.rules());
     if (sendRemoteGtpCommands()) return true;
     remoteGtpActiveJob = null;
@@ -2418,6 +2420,22 @@ public class AnalysisEngine {
     resetRemoteGtpSetupState();
     requestProvenance().remove(job.id);
     return false;
+  }
+
+  /**
+   * The job's commands as the session that receives them takes them. The job was built before its
+   * session existed; only a foreground lease whose own reader advertised kg-set-player-to-move gets
+   * that line. A dedicated transport never reads list_commands, so its bytes stay as they were.
+   */
+  private List<String> remoteGtpCommandsForSession(List<String> commands) {
+    if (!commands.contains(REMOTE_GTP_WHITE_TO_MOVE)) return commands;
+    Leelaz.ForegroundAnalysisLease lease = sharedForegroundLease;
+    if (sharedForegroundEngine != null && lease != null && lease.supportsPlayerToMove()) {
+      return commands;
+    }
+    List<String> withoutPlayerToMove = new ArrayList<>(commands);
+    withoutPlayerToMove.remove(REMOTE_GTP_WHITE_TO_MOVE);
+    return withoutPlayerToMove;
   }
 
   private boolean sendRemoteGtpCommands() {
@@ -2689,6 +2707,11 @@ public class AnalysisEngine {
       position.append(" ").append(stone[0]).append(" ").append(stone[1]);
     }
     commands.add(position.toString());
+    // set_position leaves Black to play. Naming White before the moves keeps a first search in turn,
+    // so the next node can reuse its tree. The turn is that of the position whose stones were sent.
+    if ("W".equals(collectInitialPlayer(initialStateAnchor))) {
+      commands.add(REMOTE_GTP_WHITE_TO_MOVE);
+    }
     for (String[] move : collectHistoryActions(analyzeNode, snapshotAnchor)) {
       commands.add("play " + move[0] + " " + move[1]);
     }

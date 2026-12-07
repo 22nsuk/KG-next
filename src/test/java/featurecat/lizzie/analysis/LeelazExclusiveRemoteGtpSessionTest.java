@@ -300,6 +300,79 @@ class LeelazExclusiveRemoteGtpSessionTest {
   }
 
   @Test
+  void foregroundLeaseNamesPlayerToMoveOnlyWhileItsSessionIsActive() throws Exception {
+    Leelaz engine = reusableKatagoEngine(true, false);
+    installOutput(engine);
+    engine.advertiseCommandsForTest(withPlayerToMove(engine));
+    try (ForegroundLeaseGlobalState ignored = ForegroundLeaseGlobalState.install(engine)) {
+      Leelaz.ForegroundAnalysisLeaseAcquisition acquisition =
+          engine.acquireForegroundAnalysisLease(line -> {}, lease -> {}, lease -> {});
+      assertEquals(Leelaz.ExclusiveGtpLeaseAvailability.AVAILABLE, acquisition.availability());
+      Leelaz.ForegroundAnalysisLease lease = acquisition.lease();
+      assertFalse(lease.supportsPlayerToMove(), "the lease is not active before its stop returns");
+
+      dispatch(engine, "=800000000");
+      assertTrue(dispatch(engine, ""));
+
+      assertTrue(lease.supportsPlayerToMove());
+      assertFalse(
+          engine.foregroundAnalysisLeaseSupportsPlayerToMove(new Object()),
+          "only the lease that owns the session gets the answer");
+
+      engine.endExclusiveGtpSession();
+      assertFalse(lease.supportsPlayerToMove(), "an ended session names no player");
+    }
+  }
+
+  @Test
+  void foregroundLeaseOnAReaderThatDidNotAdvertisePlayerToMoveNeverNamesIt() throws Exception {
+    Leelaz engine = reusableKatagoEngine(true, false);
+    installOutput(engine);
+    engine.advertiseCommandsForTest(List.copyOf(engine.commandLists));
+    try (ForegroundLeaseGlobalState ignored = ForegroundLeaseGlobalState.install(engine)) {
+      Leelaz.ForegroundAnalysisLease lease = activeForegroundLease(engine);
+
+      assertFalse(lease.supportsPlayerToMove());
+    }
+  }
+
+  @Test
+  void foregroundLeaseDoesNotInheritPlayerToMoveAcrossAReaderReplacement() throws Exception {
+    Leelaz engine = reusableKatagoEngine(true, false);
+    installOutput(engine);
+    List<String> advertised = withPlayerToMove(engine);
+    engine.advertiseCommandsForTest(advertised);
+    try (ForegroundLeaseGlobalState ignored = ForegroundLeaseGlobalState.install(engine)) {
+      Leelaz.ForegroundAnalysisLease lease = activeForegroundLease(engine);
+      assertTrue(lease.supportsPlayerToMove());
+
+      engine.installFreshCommandOutputForTest(new ByteArrayOutputStream());
+      assertFalse(lease.supportsPlayerToMove(), "the new reader has not listed its commands");
+
+      engine.advertiseCommandsForTest(advertised);
+      assertFalse(
+          lease.supportsPlayerToMove(),
+          "the lease borrowed the earlier reader; the new reader's list is not its answer");
+    }
+  }
+
+  private static List<String> withPlayerToMove(Leelaz engine) {
+    List<String> commands = new ArrayList<>(engine.commandLists);
+    commands.add("kg-set-player-to-move");
+    return commands;
+  }
+
+  private static Leelaz.ForegroundAnalysisLease activeForegroundLease(Leelaz engine)
+      throws Exception {
+    Leelaz.ForegroundAnalysisLeaseAcquisition acquisition =
+        engine.acquireForegroundAnalysisLease(line -> {}, lease -> {}, lease -> {});
+    assertEquals(Leelaz.ExclusiveGtpLeaseAvailability.AVAILABLE, acquisition.availability());
+    dispatch(engine, "=800000000");
+    assertTrue(dispatch(engine, ""));
+    return acquisition.lease();
+  }
+
+  @Test
   void foregroundLeaseInitialStopHeaderWithoutBoundaryTimesOut() throws Exception {
     RecordingRestoreLeelaz engine = recordingRestoreEngine();
     engine.initialStopTimeoutMillis = 25L;
