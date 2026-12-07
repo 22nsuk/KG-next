@@ -10,6 +10,7 @@ import tempfile
 import unittest
 import zipfile
 
+from scripts import release_asset_topology as topology
 from scripts import validate_windows_release_assets as validator
 
 
@@ -22,12 +23,15 @@ class WindowsReleaseAssetValidationTest(unittest.TestCase):
         self.temporary_directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary_directory.cleanup)
         self.release_dir = Path(self.temporary_directory.name)
-        self.core_name = f"{DATE_TAG}-windows64.core-update.zip"
-        self.prefix = f"{DATE_TAG}-windows64.nvidia.tensorrt.portable.7z"
-        self.part_names = [f"{self.prefix}.001", f"{self.prefix}.002"]
-        self.readme_name = f"{DATE_TAG}-windows64.nvidia.tensorrt.portable.README.txt"
-        self.manifest_name = f"{DATE_TAG}-windows64.nvidia.tensorrt.portable.manifest.json"
-        self.checksum_name = f"{DATE_TAG}-windows64.nvidia.tensorrt.portable.sha256.txt"
+        def name(key: str) -> str:
+            return topology.asset_name(key, DATE_TAG, RELEASE_TAG)
+
+        self.core_name = name("windows_core_update")
+        self.part_names = [name("windows_tensorrt_split_001"), name("windows_tensorrt_split_002")]
+        self.prefix = self.part_names[0].removesuffix(".001")
+        self.readme_name = name("windows_tensorrt_split_readme")
+        self.manifest_name = name("windows_tensorrt_split_manifest")
+        self.checksum_name = name("windows_tensorrt_split_sha256")
         self.create_valid_fixture()
 
     def write_json(self, name: str, value: dict[str, object]) -> None:

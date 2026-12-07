@@ -53,6 +53,24 @@ resolve_python_bin() {
   exit 1
 }
 
+# Public asset filenames come only from the release asset topology.
+release_topology() {
+  local output
+  resolve_python_bin
+  output="$("$PYTHON_BIN" "$ROOT_DIR/scripts/release_asset_topology.py" "$1" \
+    --date-tag "$DATE_TAG" --release-tag "$APP_DISPLAY_VERSION" "${@:2}")" || return 1
+  printf '%s\n' "${output%$'\r'}"
+}
+
+release_asset_name() {
+  release_topology name "$1"
+}
+
+LINUX_CPU_ASSET_NAME="$(release_asset_name linux64)"
+LINUX_OPENCL_ASSET_NAME="$(release_asset_name linux64_opencl)"
+LINUX_NVIDIA_ASSET_NAME="$(release_asset_name linux64_nvidia)"
+RELEASE_ASSET_PREFIX="$(release_topology prefix)"
+
 has_default_weight() {
   [[ -f "$ROOT_DIR/weights/default.bin.gz" ]]
 }
@@ -471,19 +489,19 @@ if exist \"Lizzieyzy\\runtime\\windows-x64\\bin\\java.exe\" set \"JAVA_CMD=Lizzi
 fi
 
 make_linux_bundle \
-  "$DATE_TAG-linux64.with-katago" \
+  "${LINUX_CPU_ASSET_NAME%.zip}" \
   "$LINUX_STANDARD_ENGINE_PLATFORM_DIR" \
   "cpu" \
   "$LINUX64_RUNTIME_NOTE"
 
 make_linux_bundle \
-  "$DATE_TAG-linux64.opencl" \
+  "${LINUX_OPENCL_ASSET_NAME%.zip}" \
   "$LINUX_OPENCL_ENGINE_PLATFORM_DIR" \
   "opencl" \
   "$LINUX64_OPENCL_RUNTIME_NOTE"
 
 make_linux_bundle \
-  "$DATE_TAG-linux64.nvidia" \
+  "${LINUX_NVIDIA_ASSET_NAME%.zip}" \
   "$LINUX_NVIDIA_ENGINE_PLATFORM_DIR" \
   "nvidia" \
   "$LINUX64_NVIDIA_RUNTIME_NOTE"
@@ -542,9 +560,9 @@ for d in "$STAGE_DIR"/*; do
   )
 done
 
-LINUX_CPU_ASSET="$OUT_DIR/${DATE_TAG}-linux64.with-katago.zip"
-LINUX_OPENCL_ASSET="$OUT_DIR/${DATE_TAG}-linux64.opencl.zip"
-LINUX_NVIDIA_ASSET="$OUT_DIR/${DATE_TAG}-linux64.nvidia.zip"
+LINUX_CPU_ASSET="$OUT_DIR/$LINUX_CPU_ASSET_NAME"
+LINUX_OPENCL_ASSET="$OUT_DIR/$LINUX_OPENCL_ASSET_NAME"
+LINUX_NVIDIA_ASSET="$OUT_DIR/$LINUX_NVIDIA_ASSET_NAME"
 LINUX_INSTALL_NOTE="$META_DIR/${DATE_TAG}-linux64-install.txt"
 LINUX_SHA256_FILE="$META_DIR/${DATE_TAG}-linux64-sha256.txt"
 if [[ -f "$LINUX_CPU_ASSET" && -f "$LINUX_OPENCL_ASSET" && -f "$LINUX_NVIDIA_ASSET" ]]; then
@@ -562,7 +580,7 @@ resolve_python_bin
   --root "$ROOT_DIR" \
   --output "$META_DIR/${DATE_TAG}-linux64-package-size-audit.md" \
   --json-output "$META_DIR/${DATE_TAG}-linux64-package-size-audit.json" \
-  --release-prefix "$DATE_TAG" \
+  --release-prefix "$RELEASE_ASSET_PREFIX" \
   --custom-runtime "$CUSTOM_LINUX_RUNTIME_DIR"
 
 echo "Built release zips:"

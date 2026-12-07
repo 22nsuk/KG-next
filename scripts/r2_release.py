@@ -18,6 +18,11 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, Iterable
 
+try:
+    from scripts import release_asset_topology as topology
+except ModuleNotFoundError:  # Direct execution: python scripts/r2_release.py
+    import release_asset_topology as topology  # type: ignore[no-redef]
+
 
 R2_SIZE_LIMIT = 9_000_000_000
 HUMAN_SL_SIZE_BYTES = 99_066_230
@@ -42,36 +47,40 @@ PUBLIC_VERIFY_ATTEMPTS = 5
 PUBLIC_VERIFY_BACKOFF_SECONDS = (2, 4, 8, 16)
 MAX_PUBLIC_METADATA_BYTES = 2 * 1024 * 1024
 
-WINDOWS_PORTABLE = re.compile(
-    r"^(?P<date>\d{4}-\d{2}-\d{2})-windows64\."
-    r"(?P<flavor>opencl|with-katago|nvidia|without\.engine)"
-    r"\.portable\.zip$"
-)
-WINDOWS_CUDA13_PORTABLE = re.compile(
-    r"^(?P<date>\d{4}-\d{2}-\d{2})-windows64\.nvidia\.cuda13\.portable\.zip$"
-)
-WINDOWS_CORE = re.compile(
-    r"^(?P<date>\d{4}-\d{2}-\d{2})-windows64\.core-update\.zip$"
-)
-WINDOWS_AMD_ROCM = re.compile(
-    r"^(?P<date>\d{4}-\d{2}-\d{2})-windows64\.experimental\.rocm\.gfx120x"
-    r"\.portable\.zip$"
-)
-MAC_DMG = re.compile(
-    r"^(?P<date>\d{4}-\d{2}-\d{2})-mac-apple-silicon\.with-katago\.dmg$"
-)
-LINUX_PACKAGE = re.compile(
-    r"^(?P<date>\d{4}-\d{2}-\d{2})-linux64\."
-    r"(?P<flavor>opencl|nvidia|with-katago|without\.engine)\.zip$"
-)
-TENSORRT_ASSET = re.compile(
-    r"^(?P<date>\d{4}-\d{2}-\d{2})-windows64\.nvidia\.tensorrt\.portable\."
-    r"(?P<part>7z\.\d{3}|README\.txt|manifest\.json|sha256\.txt)$"
-)
+# R2 whitelist by release asset key: (category, catalog flavor, arch, whitelist count bucket).
+# The flavor strings are download-catalog values, not filename fragments.
+R2_ASSETS = {
+    "windows_opencl_portable": ("windows-portable", "opencl", "x64", "windows"),
+    "windows_portable": ("windows-portable", "with-katago", "x64", "windows"),
+    "windows_nvidia_portable": ("windows-portable", "nvidia", "x64", "windows"),
+    "windows_no_engine_portable": ("windows-portable", "without.engine", "x64", "windows"),
+    "windows_nvidia_cuda13_portable": ("windows-portable", "nvidia-cuda13", "x64", "cuda13"),
+    "windows_core_update": ("windows-core-update", "all", "x64", "core"),
+    "windows_rocm_gfx120x_experimental": ("amd-rocm-experimental", "rocm-gfx120x", "x64", "amd_rocm"),
+    "mac_arm64": ("macos-dmg", "with-katago", "arm64", "mac"),
+    "windows_tensorrt_split_001": ("tensorrt-optional", "nvidia-tensorrt", "x64", "tensorrt"),
+    "windows_tensorrt_split_002": ("tensorrt-optional", "nvidia-tensorrt", "x64", "tensorrt"),
+    "windows_tensorrt_split_readme": ("tensorrt-optional", "nvidia-tensorrt", "x64", "tensorrt"),
+    "windows_tensorrt_split_manifest": ("tensorrt-optional", "nvidia-tensorrt", "x64", "tensorrt"),
+    "windows_tensorrt_split_sha256": ("tensorrt-optional", "nvidia-tensorrt", "x64", "tensorrt"),
+}
+LINUX_PACKAGE_FLAVORS = {
+    "linux64_opencl": "opencl",
+    "linux64_nvidia": "nvidia",
+    "linux64": "with-katago",
+}
 
 
 class ReleaseError(RuntimeError):
     pass
+
+
+def release_asset_key(name: str, release_tag: str, keys: Iterable[str]) -> str | None:
+    """Return the key among keys whose public filename in release_tag is name."""
+    for key in keys:
+        if topology.asset(key).filename.matches(name, release_tag=release_tag):
+            return key
+    return None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -136,44 +145,15 @@ def select_r2_assets(
     cuda13_count = 0
     for raw in release_assets(release):
         name = str(raw.get("name") or "")
-        match = WINDOWS_PORTABLE.fullmatch(name)
-        category = ""
-        kwargs: dict[str, str] = {}
-        if WINDOWS_CUDA13_PORTABLE.fullmatch(name):
-            category = "windows-portable"
-            kwargs = {"flavor": "nvidia-cuda13", "arch": "x64"}
-            cuda13_count += 1
-        elif match:
-            category = "windows-portable"
-            kwargs = {"flavor": match.group("flavor"), "arch": "x64"}
-            counts["windows"] += 1
-        else:
-            match = WINDOWS_CORE.fullmatch(name)
-            if match:
-                category = "windows-core-update"
-                kwargs = {"flavor": "all", "arch": "x64"}
-                counts["core"] += 1
-            else:
-                match = WINDOWS_AMD_ROCM.fullmatch(name)
-                if match:
-                    category = "amd-rocm-experimental"
-                    kwargs = {"flavor": "rocm-gfx120x", "arch": "x64"}
-                    counts["amd_rocm"] += 1
-                else:
-                    match = MAC_DMG.fullmatch(name)
-                    if match:
-                        category = "macos-dmg"
-                        kwargs = {"flavor": "with-katago", "arch": "arm64"}
-                        counts["mac"] += 1
-                    else:
-                        match = TENSORRT_ASSET.fullmatch(name)
-                        if match:
-                            category = "tensorrt-optional"
-                            kwargs = {"flavor": "nvidia-tensorrt", "arch": "x64"}
-                            counts["tensorrt"] += 1
-        if not category:
+        key = release_asset_key(name, tag, R2_ASSETS)
+        if key is None:
             continue
-        asset = Asset.from_github(raw, category, **kwargs)
+        category, flavor, arch, bucket = R2_ASSETS[key]
+        if bucket == "cuda13":
+            cuda13_count += 1
+        else:
+            counts[bucket] += 1
+        asset = Asset.from_github(raw, category, flavor=flavor, arch=arch)
         selected.append(dataclasses.replace(asset, r2_key=f"releases/{tag}/{name}"))
 
     expected = {"windows": 4, "core": 1, "amd_rocm": 1, "mac": 1, "tensorrt": 5}
@@ -194,15 +174,16 @@ def select_r2_assets(
 
 
 def select_linux_assets(release: dict[str, Any]) -> list[Asset]:
+    tag = str(release.get("tag_name") or "").strip()
     selected: list[Asset] = []
     for raw in release_assets(release):
-        match = LINUX_PACKAGE.fullmatch(str(raw.get("name") or ""))
-        if match:
+        key = release_asset_key(str(raw.get("name") or ""), tag, LINUX_PACKAGE_FLAVORS)
+        if key is not None:
             selected.append(
                 Asset.from_github(
                     raw,
                     "linux-package",
-                    flavor=match.group("flavor"),
+                    flavor=LINUX_PACKAGE_FLAVORS[key],
                     arch="x64",
                 )
             )

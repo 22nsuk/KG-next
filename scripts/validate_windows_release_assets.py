@@ -11,6 +11,11 @@ import re
 import sys
 import zipfile
 
+try:
+    from scripts import release_asset_topology as topology
+except ModuleNotFoundError:  # Direct execution: python scripts/validate_windows_release_assets.py
+    import release_asset_topology as topology  # type: ignore[no-redef]
+
 
 class ValidationError(RuntimeError):
     """A Windows release asset invariant failed."""
@@ -55,7 +60,7 @@ def parse_sha256_file(path: Path) -> dict[str, str]:
 
 
 def validate_core_update_archive(release_dir: Path, date_tag: str, release_tag: str) -> None:
-    expected_asset = f"{date_tag}-windows64.core-update.zip"
+    expected_asset = topology.asset_name("windows_core_update", date_tag, release_tag)
     core_path = release_dir / expected_asset
     require(core_path.is_file(), f"Missing core update asset: {expected_asset}")
 
@@ -146,8 +151,15 @@ def validate_tensorrt_split(
     date_tag: str,
     release_tag: str,
 ) -> None:
-    prefix = f"{date_tag}-windows64.nvidia.tensorrt.portable.7z"
-    expected_names = [f"{prefix}.001", f"{prefix}.002"]
+    expected_names = [
+        topology.asset_name("windows_tensorrt_split_001", date_tag, release_tag),
+        topology.asset_name("windows_tensorrt_split_002", date_tag, release_tag),
+    ]
+    prefix = expected_names[0].removesuffix(".001")
+    require(
+        expected_names == [f"{prefix}.001", f"{prefix}.002"],
+        "TensorRT split volume names must share one archive prefix",
+    )
     actual_names = sorted(
         path.name
         for path in release_dir.glob(f"{prefix}.[0-9][0-9][0-9]")
@@ -158,9 +170,9 @@ def validate_tensorrt_split(
         f"found {actual_names or '<none>'}",
     )
 
-    manifest_name = f"{date_tag}-windows64.nvidia.tensorrt.portable.manifest.json"
-    readme_name = f"{date_tag}-windows64.nvidia.tensorrt.portable.README.txt"
-    checksum_name = f"{date_tag}-windows64.nvidia.tensorrt.portable.sha256.txt"
+    manifest_name = topology.asset_name("windows_tensorrt_split_manifest", date_tag, release_tag)
+    readme_name = topology.asset_name("windows_tensorrt_split_readme", date_tag, release_tag)
+    checksum_name = topology.asset_name("windows_tensorrt_split_sha256", date_tag, release_tag)
     manifest_path = release_dir / manifest_name
     readme_path = release_dir / readme_name
     checksum_path = release_dir / checksum_name

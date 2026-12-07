@@ -7,18 +7,12 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
 fi
 
 DMG_PATH="${1:-}"
-if [[ -z "$DMG_PATH" || ! -f "$DMG_PATH" ]]; then
-  echo "Usage: $0 <path-to.dmg> [expected-architecture-label] [release-tag]" >&2
-  exit 1
-fi
 EXPECTED_ARCHITECTURE_LABEL="${2:-}"
 EXPECTED_RELEASE_TAG="${3:-}"
-if [[ -z "$EXPECTED_ARCHITECTURE_LABEL" ]]; then
-  case "$(basename "$DMG_PATH")" in
-    *mac-apple-silicon*)
-      EXPECTED_ARCHITECTURE_LABEL="Apple Silicon"
-      ;;
-  esac
+# The caller names the architecture; the DMG filename is not read for it.
+if [[ -z "$DMG_PATH" || ! -f "$DMG_PATH" || -z "$EXPECTED_ARCHITECTURE_LABEL" ]]; then
+  echo "Usage: $0 <path-to.dmg> <expected-architecture-label> [release-tag]" >&2
+  exit 1
 fi
 
 WORK_DIR="$(mktemp -d -t lizzieyzy-dmg-validate.XXXXXX)"

@@ -11,6 +11,7 @@ import tempfile
 import unittest
 
 from scripts import release_asset_provenance as provenance
+from scripts import release_asset_topology as topology
 
 
 DATE_TAG = "2026-08-19"
@@ -28,10 +29,10 @@ class ReleaseAssetProvenanceTest(unittest.TestCase):
         self.addCleanup(self.temporary_directory.cleanup)
         self.release_dir = Path(self.temporary_directory.name)
         for index, name in enumerate(
-            provenance.expected_asset_names("linux", DATE_TAG), 1
+            provenance.expected_asset_names("linux", DATE_TAG, RELEASE_TAG), 1
         ):
             (self.release_dir / name).write_bytes(f"asset-{index}".encode("ascii"))
-        self.asset_name = provenance.expected_asset_names("linux", DATE_TAG)[-1]
+        self.asset_name = provenance.expected_asset_names("linux", DATE_TAG, RELEASE_TAG)[-1]
         self.asset_file = self.release_dir / self.asset_name
         self.manifest_file = self.release_dir / provenance.PROVENANCE_FILENAME
         self.write_manifest(self.payload())
@@ -122,13 +123,13 @@ class ReleaseAssetProvenanceTest(unittest.TestCase):
         records = self.validate(json.loads(json.dumps(payload)))
 
         self.assertEqual(
-            list(provenance.expected_asset_names("linux", DATE_TAG)),
+            list(provenance.expected_asset_names("linux", DATE_TAG, RELEASE_TAG)),
             list(records),
         )
         self.assertTrue(all(record["sizeBytes"] > 0 for record in records.values()))
 
     def test_rejects_missing_empty_or_changed_local_asset(self) -> None:
-        name = provenance.expected_asset_names("linux", DATE_TAG)[0]
+        name = provenance.expected_asset_names("linux", DATE_TAG, RELEASE_TAG)[0]
         (self.release_dir / name).unlink()
         with self.assertRaisesRegex(provenance.ProvenanceError, "Missing"):
             self.payload()
@@ -261,7 +262,7 @@ class ReleaseAssetProvenanceTest(unittest.TestCase):
         windows_dir = self.release_dir / "windows"
         windows_dir.mkdir()
         for index, name in enumerate(
-            provenance.expected_asset_names("windows", DATE_TAG), 1
+            provenance.expected_asset_names("windows", DATE_TAG, RELEASE_TAG), 1
         ):
             (windows_dir / name).write_bytes(f"windows-{index}".encode("ascii"))
         manifest = provenance.build_provenance(
@@ -283,7 +284,7 @@ class ReleaseAssetProvenanceTest(unittest.TestCase):
             "run_id": RUN_ID,
             "run_attempt": RUN_ATTEMPT,
         }
-        support_name = f"{DATE_TAG}-windows64.nvidia.tensorrt.portable.sha256.txt"
+        support_name = topology.asset_name("windows_tensorrt_split_sha256", DATE_TAG, RELEASE_TAG)
         with self.assertRaisesRegex(provenance.ProvenanceError, "not an acceptance candidate"):
             provenance.verify_candidate(
                 **common,
@@ -291,7 +292,7 @@ class ReleaseAssetProvenanceTest(unittest.TestCase):
                 asset_file=windows_dir / support_name,
             )
 
-        core_name = f"{DATE_TAG}-windows64.core-update.zip"
+        core_name = topology.asset_name("windows_core_update", DATE_TAG, RELEASE_TAG)
         candidate = provenance.verify_candidate(
             **common,
             asset_name=core_name,
@@ -388,7 +389,7 @@ class AcceptanceRecordTest(unittest.TestCase):
                 "architecture": "x86_64",
                 "artifact": {
                     "key": "linux64",
-                    "name": f"{DATE_TAG}-linux64.with-katago.zip",
+                    "name": topology.asset_name("linux64", DATE_TAG, RELEASE_TAG),
                     "class": "linux-product",
                 },
                 "scenario": "linux-cpu-offline-first-run",

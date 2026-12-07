@@ -4,6 +4,11 @@
 The topology describes a version's release results: each asset's stable identity,
 filename rule, owning platform, publishing roles, and workflow unit. It does not
 package, hash, or publish those assets.
+
+It is the only definition of public asset filenames. Packaging, validation,
+publishing, and tests refer to an asset by its key (its role, for example
+``windows_portable``) and ask this module, or its ``name`` and
+``expected-names`` commands, for the filename of a given release.
 """
 
 from __future__ import annotations
@@ -16,6 +21,9 @@ import sys
 
 
 DATE_TAG_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}")
+RELEASE_TAG_PATTERN = re.compile(r"next-(?P<date>\d{4}-\d{2}-\d{2})\.(?P<serial>[1-9][0-9]*)")
+# Packaging scripts default to this display version for a local build without a release tag.
+DEVELOPMENT_RELEASE_TAG = "next-dev"
 
 
 class TopologyError(RuntimeError):
@@ -47,11 +55,35 @@ class FilenameRule:
     kind: FilenameKind
     value: str
 
-    def render(self, date_tag: str) -> str:
-        require_date_tag(date_tag)
+    def render(self, date_tag: str, release_tag: str) -> str:
+        prefix = release_prefix(date_tag, release_tag)
         if self.kind is FilenameKind.LITERAL:
             return self.value
-        return f"{date_tag}-{self.value}"
+        return f"{prefix}{self.value}"
+
+    def matches(
+        self,
+        name: str,
+        *,
+        date_tag: str | None = None,
+        release_tag: str | None = None,
+    ) -> bool:
+        """Whether a numbered release renders this rule as name.
+
+        date_tag and release_tag, when given, narrow the match to that release.
+        """
+        if self.kind is FilenameKind.LITERAL:
+            return name == self.value
+        match = re.fullmatch(RELEASE_PREFIX_PATTERN + re.escape(self.value), name)
+        if match is None:
+            return False
+        if date_tag is not None and match.group("date") != date_tag:
+            return False
+        if release_tag is not None:
+            tag = RELEASE_TAG_PATTERN.fullmatch(release_tag)
+            if tag is None or tag.group("date") != match.group("date"):
+                return False
+        return True
 
 
 @dataclass(frozen=True)
@@ -81,6 +113,28 @@ class ReleaseUnit:
 def require_date_tag(date_tag: str) -> None:
     if DATE_TAG_PATTERN.fullmatch(date_tag) is None:
         raise TopologyError("date-tag must use YYYY-MM-DD")
+
+
+def require_release_tag(date_tag: str, release_tag: str) -> None:
+    """Accept a numbered release of date_tag, or the local development build."""
+    require_date_tag(date_tag)
+    if release_tag == DEVELOPMENT_RELEASE_TAG:
+        return
+    match = RELEASE_TAG_PATTERN.fullmatch(release_tag)
+    if match is None or match.group("date") != date_tag:
+        raise TopologyError(
+            f"release-tag must be next-{date_tag}.N or {DEVELOPMENT_RELEASE_TAG}"
+        )
+
+
+# The prefix every date-prefixed public filename of one release shares, and the
+# pattern that recognizes it in a numbered release's filename.
+RELEASE_PREFIX_PATTERN = r"(?P<date>\d{4}-\d{2}-\d{2})-"
+
+
+def release_prefix(date_tag: str, release_tag: str) -> str:
+    require_release_tag(date_tag, release_tag)
+    return f"{date_tag}-"
 
 
 def _asset(
@@ -327,30 +381,34 @@ def asset(key: str) -> ReleaseAsset:
     raise TopologyError(f"Unknown release asset: {key}")
 
 
-def asset_for_name(platform: str, date_tag: str, name: str) -> ReleaseAsset:
+def asset_name(key: str, date_tag: str, release_tag: str) -> str:
+    return asset(key).filename.render(date_tag, release_tag)
+
+
+def asset_for_name(platform: str, date_tag: str, release_tag: str, name: str) -> ReleaseAsset:
     unit = release_unit(platform)
-    require_date_tag(date_tag)
+    require_release_tag(date_tag, release_tag)
     for item in unit.assets:
-        if item.filename.render(date_tag) == name:
+        if item.filename.render(date_tag, release_tag) == name:
             return item
     raise TopologyError(f"Release asset {name!r} does not belong to platform {platform!r}")
 
 
-def public_inventory(platform: str, date_tag: str) -> tuple[str, ...]:
+def public_inventory(platform: str, date_tag: str, release_tag: str) -> tuple[str, ...]:
     unit = release_unit(platform)
-    return tuple(item.filename.render(date_tag) for item in unit.assets)
+    return tuple(item.filename.render(date_tag, release_tag) for item in unit.assets)
 
 
-def provenance_names(platform: str, date_tag: str) -> tuple[str, ...]:
-    return tuple(sorted(public_inventory(platform, date_tag)))
+def provenance_names(platform: str, date_tag: str, release_tag: str) -> tuple[str, ...]:
+    return tuple(sorted(public_inventory(platform, date_tag, release_tag)))
 
 
-def direct_download_names(date_tag: str) -> tuple[str, ...]:
+def direct_download_names(date_tag: str, release_tag: str) -> tuple[str, ...]:
     ordered = sorted(
         (item for item in assets() if Role.DIRECT_DOWNLOAD in item.roles),
         key=lambda item: item.direct_download_order or 0,
     )
-    return tuple(item.filename.render(date_tag) for item in ordered)
+    return tuple(item.filename.render(date_tag, release_tag) for item in ordered)
 
 
 def release_notes_table_assets() -> tuple[ReleaseAsset, ...]:
@@ -381,13 +439,35 @@ def main(argv: list[str] | None = None) -> int:
     )
     expected.add_argument("--platform", required=True)
     expected.add_argument("--date-tag", required=True)
+    expected.add_argument("--release-tag", required=True)
+    named = subparsers.add_parser(
+        "name",
+        help="Print the filename of each asset key, one per line, in argument order",
+    )
+    named.add_argument("--date-tag", required=True)
+    named.add_argument("--release-tag", required=True)
+    named.add_argument("keys", nargs="+", metavar="KEY")
+    prefixed = subparsers.add_parser(
+        "prefix",
+        help="Print the filename prefix shared by the release's public assets",
+    )
+    prefixed.add_argument("--date-tag", required=True)
+    prefixed.add_argument("--release-tag", required=True)
     args = parser.parse_args(argv)
     try:
-        for name in public_inventory(args.platform, args.date_tag):
-            print(name)
+        if args.command == "name":
+            names = tuple(
+                asset_name(key, args.date_tag, args.release_tag) for key in args.keys
+            )
+        elif args.command == "prefix":
+            names = (release_prefix(args.date_tag, args.release_tag),)
+        else:
+            names = public_inventory(args.platform, args.date_tag, args.release_tag)
     except TopologyError as exc:
         print(str(exc), file=sys.stderr)
         return 1
+    for name in names:
+        print(name)
     return 0
 
 

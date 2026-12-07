@@ -7,8 +7,8 @@ DATE_TAG="${3:-}"
 RELEASE_TAG="${4:-}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-if [[ -z "$PLATFORM" || -z "$DATE_TAG" ]]; then
-  echo "Usage: $0 <windows|mac-arm64|linux> [release_dir] <date_tag> [release_tag]"
+if [[ -z "$PLATFORM" || -z "$DATE_TAG" || -z "$RELEASE_TAG" ]]; then
+  echo "Usage: $0 <windows|mac-arm64|linux> <release_dir> <date_tag> <release_tag>"
   exit 1
 fi
 
@@ -22,7 +22,8 @@ if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
   PYTHON_BIN="python"
 fi
 
-expected_output="$("$PYTHON_BIN" "$SCRIPT_DIR/release_asset_topology.py" expected-names --platform "$PLATFORM" --date-tag "$DATE_TAG")"
+expected_output="$("$PYTHON_BIN" "$SCRIPT_DIR/release_asset_topology.py" expected-names \
+  --platform "$PLATFORM" --date-tag "$DATE_TAG" --release-tag "$RELEASE_TAG")"
 expected=()
 while IFS= read -r expected_name; do
   # Keep macOS Bash 3.2 compatibility and strip CR from native Windows Python.
@@ -101,10 +102,6 @@ done
 
 case "$PLATFORM" in
   windows)
-    if [[ -z "$RELEASE_TAG" ]]; then
-      echo "Windows validation requires the exact release tag" >&2
-      exit 1
-    fi
     PYTHON_BIN="python3"
     if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
       PYTHON_BIN="python"
@@ -118,7 +115,7 @@ case "$PLATFORM" in
     if command -v hdiutil >/dev/null 2>&1; then
       "$SCRIPT_DIR/validate_macos_dmg_layout.sh" \
         "$RELEASE_DIR/${expected[0]}" \
-        "" \
+        "Apple Silicon" \
         "$RELEASE_TAG"
     else
       echo "Skipping macOS DMG layout validation because hdiutil is unavailable."

@@ -56,8 +56,12 @@ def request_payload(**overrides: object) -> dict[str, object]:
 def all_asset_names() -> list[str]:
     names: list[str] = []
     for unit in topology.release_units():
-        names.extend(topology.public_inventory(unit.platform, DATE_TAG))
+        names.extend(topology.public_inventory(unit.platform, DATE_TAG, RELEASE_TAG))
     return names
+
+
+def asset_name(key: str) -> str:
+    return topology.asset_name(key, DATE_TAG, RELEASE_TAG)
 
 
 def fake_asset_bytes(name: str) -> bytes:
@@ -226,7 +230,9 @@ class FakeClient:
             for spec in PUBLISH.WORKFLOWS:
                 if spec.workflow_file == workflow_file:
                     names = list(
-                        topology.public_inventory(spec.provenance_platform, DATE_TAG)
+                        topology.public_inventory(
+                            spec.provenance_platform, DATE_TAG, RELEASE_TAG
+                        )
                     )
                     replace_names = set(names)
                     self.assets = [
@@ -291,7 +297,9 @@ class FakeClient:
             item for item in PUBLISH.WORKFLOWS if item.workflow_file == workflow_file
         )
         run = self.runs[run_id]
-        names = provenance.expected_asset_names(spec.provenance_platform, DATE_TAG)
+        names = provenance.expected_asset_names(
+            spec.provenance_platform, DATE_TAG, RELEASE_TAG
+        )
         return {
             "schemaVersion": provenance.SCHEMA_VERSION,
             "platform": spec.provenance_platform,
@@ -835,21 +843,21 @@ class WorkflowSpecTest(unittest.TestCase):
         assets = all_asset_names()
 
         for spec in PUBLISH.WORKFLOWS:
-            self.assertEqual([], spec.missing_assets(assets, DATE_TAG), spec.platform)
+            self.assertEqual(
+                [], spec.missing_assets(assets, DATE_TAG, RELEASE_TAG), spec.platform
+            )
 
     def test_windows_requires_both_fixed_tensorrt_volumes(self) -> None:
-        for suffix in (".001", ".002"):
-            with self.subTest(suffix=suffix):
-                assets = [
-                    name
-                    for name in all_asset_names()
-                    if not name.endswith(f"portable.7z{suffix}")
-                ]
+        for key in ("windows_tensorrt_split_001", "windows_tensorrt_split_002"):
+            with self.subTest(key=key):
+                volume = asset_name(key)
+                assets = [name for name in all_asset_names() if name != volume]
 
-                missing = PUBLISH.WORKFLOWS[0].missing_assets(assets, DATE_TAG)
+                missing = PUBLISH.WORKFLOWS[0].missing_assets(
+                    assets, DATE_TAG, RELEASE_TAG
+                )
 
-                self.assertEqual(1, len(missing))
-                self.assertTrue(missing[0].endswith(suffix))
+                self.assertEqual([volume], missing)
 
 
 class ReviewedReleaseNotesTest(unittest.TestCase):
@@ -1239,7 +1247,7 @@ class ReleasePublisherTest(unittest.TestCase):
                     f"(https://github.com/wimi321/lizzieyzy-next/releases/download/"
                     f"{RELEASE_TAG}/{name}) |"
                 )
-                for name in PUBLISH.direct_download_names(DATE_TAG)
+                for name in PUBLISH.direct_download_names(DATE_TAG, RELEASE_TAG)
             ]
             blocks.append(
                 "\n".join(
@@ -1881,7 +1889,7 @@ class ReleasePublisherTest(unittest.TestCase):
         client.assets = [
             name
             for name in all_asset_names()
-            if name != f"{DATE_TAG}-windows64.core-update.zip"
+            if name != asset_name("windows_core_update")
         ]
         self.seed_successful_workflows(client)
 
@@ -2250,10 +2258,11 @@ class ReleasePublisherTest(unittest.TestCase):
 
     def test_rejects_reference_style_download_labels(self) -> None:
         client = FakeClient()
+        portable = asset_name("windows_opencl_portable")
         notes = self.release_notes().replace(
-            f"[`{DATE_TAG}-windows64.opencl.portable.zip`]"
+            f"[`{portable}`]"
             f"(https://github.com/wimi321/lizzieyzy-next/releases/download/"
-            f"{RELEASE_TAG}/{DATE_TAG}-windows64.opencl.portable.zip)",
+            f"{RELEASE_TAG}/{portable})",
             "[portable][win-opencl-portable]",
         )
 
@@ -2270,15 +2279,17 @@ class ReleasePublisherTest(unittest.TestCase):
 
     def test_rejects_two_regular_assets_on_one_row(self) -> None:
         client = FakeClient()
+        portable = asset_name("windows_opencl_portable")
+        core_update = asset_name("windows_core_update")
         first = (
-            f"[`{DATE_TAG}-windows64.opencl.portable.zip`]"
+            f"[`{portable}`]"
             f"(https://github.com/wimi321/lizzieyzy-next/releases/download/"
-            f"{RELEASE_TAG}/{DATE_TAG}-windows64.opencl.portable.zip)"
+            f"{RELEASE_TAG}/{portable})"
         )
         second = (
-            f"[`{DATE_TAG}-windows64.core-update.zip`]"
+            f"[`{core_update}`]"
             f"(https://github.com/wimi321/lizzieyzy-next/releases/download/"
-            f"{RELEASE_TAG}/{DATE_TAG}-windows64.core-update.zip)"
+            f"{RELEASE_TAG}/{core_update})"
         )
         notes = self.release_notes().replace(
             f"| Test platform | {first} |\n| Test platform | {second} |",

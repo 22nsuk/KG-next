@@ -53,10 +53,6 @@ ROCM_GFX103X_ENGINE_PLATFORM_DIR="windows-x64-rocm-gfx103x"
 ROCM_GFX110X_ENGINE_PLATFORM_DIR="windows-x64-rocm-gfx110x"
 ROCM_GFX1151_ENGINE_PLATFORM_DIR="windows-x64-rocm-gfx1151"
 ROCM_GFX120X_ENGINE_PLATFORM_DIR="windows-x64-rocm-gfx120x"
-OPENCL_ARCH_TAG="${ARCH_TAG}.opencl"
-NVIDIA_ARCH_TAG="${ARCH_TAG}.nvidia"
-NVIDIA_CUDA13_ARCH_TAG="${ARCH_TAG}.nvidia.cuda13"
-NVIDIA_TRT_ARCH_TAG="${ARCH_TAG}.nvidia.tensorrt"
 # GitHub accepts release files under 2 GiB, so the largest allowed size is 2^31 - 1 bytes:
 # https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases
 MAX_RELEASE_ASSET_BYTES="${WINDOWS_RELEASE_ASSET_MAX_BYTES:-2147483647}"
@@ -113,6 +109,20 @@ resolve_python_bin() {
   fi
   echo "Python not found. Install Python 3 to prepare the Windows NVIDIA runtime."
   exit 1
+}
+
+# Public release asset filenames are defined only by scripts/release_asset_topology.py.
+# Refer to an asset by its topology key, for example windows_portable.
+release_topology() {
+  local output
+  resolve_python_bin
+  output="$("$PYTHON_BIN" "$ROOT_DIR/scripts/release_asset_topology.py" "$1" \
+    --date-tag "$DATE_TAG" --release-tag "$APP_DISPLAY_VERSION" "${@:2}")" || return 1
+  printf '%s\n' "${output%$'\r'}"
+}
+
+release_asset_name() {
+  release_topology name "$1"
 }
 
 resolve_7z_bin() {
@@ -403,6 +413,7 @@ PY
 }
 
 WINDOWS_APP_VERSION="$(derive_windows_app_version "$DATE_TAG")"
+RELEASE_ASSET_PREFIX="$(release_topology prefix)"
 
 has_bundled_katago() {
   local engine_platform_dir="${1:-$STANDARD_ENGINE_PLATFORM_DIR}"
@@ -926,6 +937,22 @@ write_windows_install_note() {
   local has_tensorrt_split="$5"
   local has_nvidia_cuda13="${6:-false}"
   local note_file="$META_DIR/${DATE_TAG}-${ARCH_TAG}-install.txt"
+  local core_update_asset cpu_installer_asset cpu_portable_asset
+  local opencl_installer_asset opencl_portable_asset nvidia_installer_asset nvidia_portable_asset
+  local tensorrt_split_001_asset tensorrt_readme_asset nvidia_cuda13_asset
+  local no_engine_portable_asset no_engine_installer_asset
+  core_update_asset="$(release_asset_name windows_core_update)"
+  cpu_installer_asset="$(release_asset_name windows_installer)"
+  cpu_portable_asset="$(release_asset_name windows_portable)"
+  opencl_installer_asset="$(release_asset_name windows_opencl_installer)"
+  opencl_portable_asset="$(release_asset_name windows_opencl_portable)"
+  nvidia_installer_asset="$(release_asset_name windows_nvidia_installer)"
+  nvidia_portable_asset="$(release_asset_name windows_nvidia_portable)"
+  tensorrt_split_001_asset="$(release_asset_name windows_tensorrt_split_001)"
+  tensorrt_readme_asset="$(release_asset_name windows_tensorrt_split_readme)"
+  nvidia_cuda13_asset="$(release_asset_name windows_nvidia_cuda13_portable)"
+  no_engine_portable_asset="$(release_asset_name windows_no_engine_portable)"
+  no_engine_installer_asset="$(release_asset_name windows_no_engine_installer)"
 
   cat >"$note_file" <<EOF
 Package type: Windows x64 release assets
@@ -934,7 +961,7 @@ Generated on: $DATE_TAG
 Release display version: $APP_DISPLAY_VERSION
 
 How to pick the right file:
-- ${DATE_TAG}-${ARCH_TAG}.core-update.zip
+- ${core_update_asset}
   Lightweight update for existing Windows portable users whose app/jcef-bundle/lizzieyzy-next-jcef-manifest.txt already has release-tag=${JCEF_RELEASE_TAG}.
   For the JCEF 127-to-152 upgrade, or if the installed browser version is unknown or different, use a full package instead.
   Close the app, extract this zip into the folder that contains KG-next*.exe and app/, and allow overwriting app/${MAIN_JAR}.
@@ -944,27 +971,27 @@ EOF
 
   if [[ "$has_with_katago" == "true" ]]; then
     cat >>"$note_file" <<EOF
-- ${DATE_TAG}-${ARCH_TAG}.with-katago.installer.exe
+- ${cpu_installer_asset}
   CPU compatibility build. Use this when the PC has no suitable GPU, or when both CUDA and OpenCL are unavailable.
-- ${DATE_TAG}-${ARCH_TAG}.with-katago.portable.zip
+- ${cpu_portable_asset}
   CPU compatibility portable build. Unzip it when you need the no-install CPU fallback.
 EOF
   fi
 
   if [[ "$has_opencl_katago" == "true" ]]; then
     cat >>"$note_file" <<EOF
-- ${DATE_TAG}-${OPENCL_ARCH_TAG}.installer.exe
+- ${opencl_installer_asset}
   OpenCL compatibility build for AMD, Intel, and older NVIDIA GPUs.
-- ${DATE_TAG}-${OPENCL_ARCH_TAG}.portable.zip
+- ${opencl_portable_asset}
   OpenCL compatibility portable build. Unzip it and open ${OPENCL_APP_NAME}.exe.
 EOF
   fi
 
   if [[ "$has_nvidia_katago" == "true" ]]; then
     cat >>"$note_file" <<EOF
-- ${DATE_TAG}-${NVIDIA_ARCH_TAG}.installer.exe
+- ${nvidia_installer_asset}
   Recommended CUDA 12.8 package for RTX 20/30/40/50 series.
-- ${DATE_TAG}-${NVIDIA_ARCH_TAG}.portable.zip
+- ${nvidia_portable_asset}
   Recommended NVIDIA portable build. Unzip it and open ${NVIDIA_APP_NAME}.exe.
   RTX 40/50 users should stay on CUDA. RTX 30 series and earlier may optionally try TensorRT.
 EOF
@@ -972,30 +999,30 @@ EOF
 
   if [[ "$has_tensorrt_split" == "true" ]]; then
     cat >>"$note_file" <<EOF
-- ${DATE_TAG}-${NVIDIA_TRT_ARCH_TAG}.portable.7z.001, .002, ...
+- ${tensorrt_split_001_asset}, .002, ...
   Optional TensorRT split package for RTX 30 series and earlier. Download every .7z.00N volume, install 7-Zip, then extract from .7z.001.
   RTX 40/50 users should use the normal NVIDIA/CUDA package. GTX 16 users may test TensorRT, while GTX 10 is unsupported.
-- ${DATE_TAG}-${NVIDIA_TRT_ARCH_TAG}.portable.README.txt
+- ${tensorrt_readme_asset}
   Read this first before using the RTX 30 series and earlier optional TensorRT split package.
 EOF
   fi
 
   if [[ "$has_nvidia_cuda13" == "true" ]]; then
     cat >>"$note_file" <<EOF
-- ${DATE_TAG}-${NVIDIA_CUDA13_ARCH_TAG}.portable.zip
+- ${nvidia_cuda13_asset}
   Optional CUDA 13.2 / cuDNN 9.24 portable build with its own matching runtime.
   Unzip it and open ${NVIDIA_CUDA13_APP_NAME}.exe on a GPU and driver supported by CUDA 13.2.
 EOF
   fi
 
   cat >>"$note_file" <<EOF
-- ${DATE_TAG}-${ARCH_TAG}.without.engine.portable.zip
+- ${no_engine_portable_asset}
   Use this if you want to keep the packaged Java runtime but configure your own engine.
 EOF
 
   if [[ "$has_no_engine_installer" == "true" ]]; then
     cat >>"$note_file" <<EOF
-- ${DATE_TAG}-${ARCH_TAG}.without.engine.installer.exe
+- ${no_engine_installer_asset}
   Use this if you want the installer but prefer configuring your own engine.
 EOF
   fi
@@ -1075,9 +1102,9 @@ EOF
 }
 
 create_portable_zip() {
-  local release_basename="$1"
+  local portable_asset="$1"
   local app_image_root="$2"
-  local portable_zip="$RELEASE_DIR/${DATE_TAG}-${release_basename}.portable.zip"
+  local portable_zip="$RELEASE_DIR/$portable_asset"
   local native_root
   local native_zip
 
@@ -1095,6 +1122,7 @@ create_portable_zip() {
 
 write_tensorrt_split_readme() {
   local readme_file="$1"
+  local split_001_asset="$2"
   cat >"$readme_file" <<EOF
 RTX 30 系及以下可选：TensorRT 预装分卷包
 ================================
@@ -1104,10 +1132,10 @@ RTX 30 系及以下可选：TensorRT 预装分卷包
 RTX 40/50 用户默认使用 CUDA，不推荐改用 TensorRT。GTX 16 用户可以尝试，GTX 10 不支持。
 
 解压方法：
-1. 下载本次 release 里的 ${DATE_TAG}-${NVIDIA_TRT_ARCH_TAG}.portable.7z.001 和 .002。
+1. 下载本次 release 里的 ${split_001_asset} 和 .002。
 2. 只下载 .7z.001 没有用，必须把 .001、.002 两个分卷放在同一个文件夹。
 3. 安装 7-Zip。
-4. 右键 ${DATE_TAG}-${NVIDIA_TRT_ARCH_TAG}.portable.7z.001，选择 7-Zip 解压。
+4. 右键 ${split_001_asset}，选择 7-Zip 解压。
 5. 解压后打开 ${NVIDIA_TRT_APP_NAME}.exe。
 
 注意：
@@ -1123,24 +1151,25 @@ Most users should download the regular NVIDIA/CUDA package and install TensorRT 
 RTX 40/50 users should stay on CUDA. GTX 16 users may try TensorRT, while GTX 10 is unsupported.
 
 How to extract:
-1. Download ${DATE_TAG}-${NVIDIA_TRT_ARCH_TAG}.portable.7z.001 and .002 from this release.
+1. Download ${split_001_asset} and .002 from this release.
 2. Downloading only .7z.001 is not enough. Put both .001 and .002 volumes in the same folder.
 3. Install 7-Zip.
-4. Right-click ${DATE_TAG}-${NVIDIA_TRT_ARCH_TAG}.portable.7z.001 and extract with 7-Zip.
+4. Right-click ${split_001_asset} and extract with 7-Zip.
 5. Launch ${NVIDIA_TRT_APP_NAME}.exe.
 EOF
 }
 
 write_tensorrt_split_manifest() {
   local manifest_file="$1"
-  shift
+  local archive_prefix="$2"
+  shift 2
   resolve_python_bin
   "$PYTHON_BIN" - \
     "$manifest_file" \
     "$DATE_TAG" \
     "$APP_DISPLAY_VERSION" \
     "$TENSORRT_SPLIT_VOLUME_SIZE" \
-    "$NVIDIA_TRT_ARCH_TAG" \
+    "$archive_prefix" \
     "$NVIDIA_TRT_ENGINE_PLATFORM_DIR" \
     "$TENSORRT_KATAGO_ASSET" \
     "$TENSORRT_KATAGO_SHA256" \
@@ -1155,7 +1184,7 @@ import sys
     date_tag,
     app_display_version,
     volume_size,
-    arch_tag,
+    archive_prefix,
     engine_dir,
     katago_asset,
     katago_sha256,
@@ -1184,7 +1213,7 @@ payload = {
     "dateTag": date_tag,
     "releaseDisplayVersion": app_display_version,
     "assetKind": "optional-tensorrt-split-package",
-    "archivePrefix": f"{date_tag}-{arch_tag}.portable.7z",
+    "archivePrefix": archive_prefix,
     "volumeSize": volume_size,
     "extractWith": "7-Zip",
     "engineBackend": "nvidia-tensorrt",
@@ -1207,10 +1236,22 @@ PY
 
 create_tensorrt_split_package() {
   local app_image_root="$1"
-  local archive_base="$RELEASE_DIR/${DATE_TAG}-${NVIDIA_TRT_ARCH_TAG}.portable"
-  local readme_file="$RELEASE_DIR/${DATE_TAG}-${NVIDIA_TRT_ARCH_TAG}.portable.README.txt"
-  local manifest_file="$RELEASE_DIR/${DATE_TAG}-${NVIDIA_TRT_ARCH_TAG}.portable.manifest.json"
-  local checksum_file="$RELEASE_DIR/${DATE_TAG}-${NVIDIA_TRT_ARCH_TAG}.portable.sha256.txt"
+  local split_001_asset split_002_asset readme_asset manifest_asset checksum_asset
+  split_001_asset="$(release_asset_name windows_tensorrt_split_001)"
+  split_002_asset="$(release_asset_name windows_tensorrt_split_002)"
+  readme_asset="$(release_asset_name windows_tensorrt_split_readme)"
+  manifest_asset="$(release_asset_name windows_tensorrt_split_manifest)"
+  checksum_asset="$(release_asset_name windows_tensorrt_split_sha256)"
+  # 7-Zip names the volumes <archive>.7z.001, .002, ...
+  local archive_base="$RELEASE_DIR/${split_001_asset%.7z.001}"
+  if [[ "$(basename "$archive_base").7z.001" != "$split_001_asset" \
+    || "$(basename "$archive_base").7z.002" != "$split_002_asset" ]]; then
+    echo "TensorRT split volume names must be <archive>.7z.001 and .002: $split_001_asset, $split_002_asset" >&2
+    return 1
+  fi
+  local readme_file="$RELEASE_DIR/$readme_asset"
+  local manifest_file="$RELEASE_DIR/$manifest_asset"
+  local checksum_file="$RELEASE_DIR/$checksum_asset"
   local seven_zip
   local native_root
   local native_archive
@@ -1240,8 +1281,8 @@ create_tensorrt_split_package() {
     return 1
   fi
 
-  write_tensorrt_split_readme "$readme_file"
-  write_tensorrt_split_manifest "$manifest_file" "${split_parts[@]}"
+  write_tensorrt_split_readme "$readme_file" "$split_001_asset"
+  write_tensorrt_split_manifest "$manifest_file" "$(basename "$archive_base").7z" "${split_parts[@]}"
   write_sha256_file "$checksum_file" "${split_parts[@]}" "$readme_file" "$manifest_file"
 
   artifacts+=("${split_parts[@]}" "$readme_file" "$manifest_file" "$checksum_file")
@@ -1250,7 +1291,8 @@ create_tensorrt_split_package() {
 
 create_core_update_asset() {
   local core_dir="$DIST_DIR/core-update"
-  local core_zip="$RELEASE_DIR/${DATE_TAG}-${ARCH_TAG}.core-update.zip"
+  local core_zip
+  core_zip="$RELEASE_DIR/$(release_asset_name windows_core_update)"
   local native_core_dir
   local native_core_zip
   local copied_cfg_count=0
@@ -1398,16 +1440,22 @@ build_release_variant() {
   local engine_source_dir="$5"
   local engine_target_dir="$6"
   local engine_backend="$7"
-  local release_basename="$8"
+  local portable_asset_key="$8"
   local upgrade_uuid="$9"
   local runtime_stage_dir="${10:-}"
-  local build_installer_asset="${11:-true}"
+  local installer_asset_key="${11:-}"
+  local portable_asset
+  local installer_asset=""
+  portable_asset="$(release_asset_name "$portable_asset_key")"
+  if [[ -n "$installer_asset_key" ]]; then
+    installer_asset="$(release_asset_name "$installer_asset_key")"
+  fi
 
   local app_root
   local installer_path
   local final_installer
 
-  log_step "Starting Windows release variant: $release_basename"
+  log_step "Starting Windows release variant: $flavor"
   app_root="$(build_app_image \
     "$flavor" \
     "$include_katago" \
@@ -1417,9 +1465,9 @@ build_release_variant() {
     "$engine_target_dir" \
     "$engine_backend" \
     "$runtime_stage_dir")"
-  create_portable_zip "$release_basename" "$app_root"
-  artifacts+=("$RELEASE_DIR/${DATE_TAG}-${release_basename}.portable.zip")
-  if [[ "$build_installer_asset" == "true" ]]; then
+  create_portable_zip "$portable_asset" "$app_root"
+  artifacts+=("$RELEASE_DIR/$portable_asset")
+  if [[ -n "$installer_asset" ]]; then
     installer_path="$(build_installer \
       "$flavor" \
       "$include_katago" \
@@ -1431,22 +1479,22 @@ build_release_variant() {
       "$runtime_stage_dir" \
       "$upgrade_uuid")"
     if [[ -z "$installer_path" || ! -f "$installer_path" ]]; then
-      echo "Windows installer was not produced for $release_basename" >&2
+      echo "Windows installer was not produced for $flavor" >&2
       return 1
     fi
-    final_installer="$RELEASE_DIR/${DATE_TAG}-${release_basename}.installer.exe"
+    final_installer="$RELEASE_DIR/$installer_asset"
     cp "$installer_path" "$final_installer"
     artifacts+=("$final_installer")
   else
-    log_step "Skipping Windows installer for $release_basename"
+    log_step "Skipping Windows installer for $flavor"
   fi
-  log_step "Finished Windows release variant: $release_basename"
+  log_step "Finished Windows release variant: $flavor"
 }
 
 build_release_tensorrt_split_variant() {
   local app_root
 
-  log_step "Starting optional Windows TensorRT split variant: $NVIDIA_TRT_ARCH_TAG"
+  log_step "Starting optional Windows TensorRT split variant: nvidia.tensorrt"
   app_root="$(build_app_image \
     "nvidia.tensorrt" \
     "true" \
@@ -1457,7 +1505,7 @@ build_release_tensorrt_split_variant() {
     "nvidia-tensorrt" \
     "$NVIDIA_TRT_RUNTIME_STAGE_DIR")"
   create_tensorrt_split_package "$app_root"
-  log_step "Finished optional Windows TensorRT split variant: $NVIDIA_TRT_ARCH_TAG"
+  log_step "Finished optional Windows TensorRT split variant: nvidia.tensorrt"
 }
 
 artifacts=()
@@ -1482,8 +1530,10 @@ if has_bundled_katago "$STANDARD_ENGINE_PLATFORM_DIR"; then
     "$STANDARD_ENGINE_PLATFORM_DIR" \
     "$STANDARD_ENGINE_PLATFORM_DIR" \
     "cpu" \
-    "${ARCH_TAG}.with-katago" \
-    "$WINDOWS_UPGRADE_UUID"
+    windows_portable \
+    "$WINDOWS_UPGRADE_UUID" \
+    "" \
+    windows_installer
 else
   has_with_katago_assets="false"
 fi
@@ -1498,8 +1548,10 @@ if has_bundled_katago "$OPENCL_ENGINE_PLATFORM_DIR"; then
     "$OPENCL_ENGINE_PLATFORM_DIR" \
     "$STANDARD_ENGINE_PLATFORM_DIR" \
     "opencl" \
-    "$OPENCL_ARCH_TAG" \
-    "$WINDOWS_UPGRADE_UUID_OPENCL"
+    windows_opencl_portable \
+    "$WINDOWS_UPGRADE_UUID_OPENCL" \
+    "" \
+    windows_opencl_installer
 else
   has_opencl_katago_assets="false"
 fi
@@ -1515,9 +1567,10 @@ if has_bundled_katago "$NVIDIA_ENGINE_PLATFORM_DIR"; then
     "$NVIDIA_ENGINE_PLATFORM_DIR" \
     "$STANDARD_ENGINE_PLATFORM_DIR" \
     "nvidia" \
-    "$NVIDIA_ARCH_TAG" \
+    windows_nvidia_portable \
     "$WINDOWS_UPGRADE_UUID_NVIDIA" \
-    "$NVIDIA_RUNTIME_STAGE_DIR"
+    "$NVIDIA_RUNTIME_STAGE_DIR" \
+    windows_nvidia_installer
 else
   has_nvidia_katago_assets="false"
 fi
@@ -1532,8 +1585,8 @@ if [[ "${WINDOWS_BUILD_CUDA13:-false}" == "true" ]]; then
   build_release_variant \
     "nvidia.cuda13" "true" "$NVIDIA_CUDA13_APP_NAME" "$NVIDIA_CUDA13_APP_DESCRIPTION" \
     "$NVIDIA_CUDA13_ENGINE_PLATFORM_DIR" "$STANDARD_ENGINE_PLATFORM_DIR" "nvidia" \
-    "$NVIDIA_CUDA13_ARCH_TAG" "$WINDOWS_UPGRADE_UUID_NVIDIA" \
-    "$NVIDIA_CUDA13_RUNTIME_STAGE_DIR" "false"
+    windows_nvidia_cuda13_portable "$WINDOWS_UPGRADE_UUID_NVIDIA" \
+    "$NVIDIA_CUDA13_RUNTIME_STAGE_DIR"
 fi
 
 if [[ "${WINDOWS_BUILD_EXPERIMENTAL_PORTABLES:-true}" == "true" ]]; then
@@ -1541,13 +1594,13 @@ if [[ "${WINDOWS_BUILD_EXPERIMENTAL_PORTABLES:-true}" == "true" ]]; then
     build_release_variant \
       "experimental.directml" "true" "$DIRECTML_APP_NAME" "$DIRECTML_APP_DESCRIPTION" \
       "$DIRECTML_ENGINE_PLATFORM_DIR" "$STANDARD_ENGINE_PLATFORM_DIR" "directml" \
-      "${ARCH_TAG}.experimental.directml" "$WINDOWS_UPGRADE_UUID" "" "false"
+      windows_directml_experimental "$WINDOWS_UPGRADE_UUID"
   fi
   if has_bundled_katago "$OPENVINO_ENGINE_PLATFORM_DIR"; then
     build_release_variant \
       "experimental.openvino" "true" "$OPENVINO_APP_NAME" "$OPENVINO_APP_DESCRIPTION" \
       "$OPENVINO_ENGINE_PLATFORM_DIR" "$STANDARD_ENGINE_PLATFORM_DIR" "openvino" \
-      "${ARCH_TAG}.experimental.openvino" "$WINDOWS_UPGRADE_UUID" "" "false"
+      windows_openvino_experimental "$WINDOWS_UPGRADE_UUID"
   fi
   for rocm_spec in \
     "gfx103x|$ROCM_GFX103X_ENGINE_PLATFORM_DIR|RX 6000 / RDNA2" \
@@ -1561,7 +1614,7 @@ if [[ "${WINDOWS_BUILD_EXPERIMENTAL_PORTABLES:-true}" == "true" ]]; then
         "KG-next ROCm $rocm_family Experimental" \
         "Experimental self-contained ROCm KataGo build for $rocm_hardware" \
         "$rocm_engine_dir" "$STANDARD_ENGINE_PLATFORM_DIR" "rocm-$rocm_family" \
-        "${ARCH_TAG}.experimental.rocm.$rocm_family" "$WINDOWS_UPGRADE_UUID" "" "false"
+        "windows_rocm_${rocm_family}_experimental" "$WINDOWS_UPGRADE_UUID"
     fi
   done
 fi
@@ -1585,8 +1638,10 @@ build_release_variant \
   "$STANDARD_ENGINE_PLATFORM_DIR" \
   "$STANDARD_ENGINE_PLATFORM_DIR" \
   "" \
-  "${ARCH_TAG}.without.engine" \
-  "$WINDOWS_UPGRADE_UUID"
+  windows_no_engine_portable \
+  "$WINDOWS_UPGRADE_UUID" \
+  "" \
+  windows_no_engine_installer
 
 create_core_update_asset
 
@@ -1608,7 +1663,7 @@ resolve_python_bin
   --root "$ROOT_DIR" \
   --output "$META_DIR/${DATE_TAG}-${ARCH_TAG}-package-size-audit.md" \
   --json-output "$META_DIR/${DATE_TAG}-${ARCH_TAG}-package-size-audit.json" \
-  --release-prefix "$DATE_TAG" \
+  --release-prefix "$RELEASE_ASSET_PREFIX" \
   --custom-runtime "$CUSTOM_RUNTIME_DIR"
 
 echo "Artifacts:"

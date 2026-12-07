@@ -173,13 +173,24 @@ def asset_names_from_gh(repo: str, release_tag: str) -> list[str]:
     return [asset['name'] for asset in data.get('assets', [])]
 
 
-def asset_names_from_dir(release_dir: str, date_tag: str | None) -> list[str]:
+def asset_names_from_dir(
+    release_dir: str,
+    date_tag: str | None,
+    release_tag: str | None = None,
+) -> list[str]:
     path = Path(release_dir)
     if not path.is_dir():
         raise SystemExit(f'Release directory not found: {path}')
     names = [item.name for item in path.iterdir() if item.is_file()]
     if date_tag:
-        dated = [name for name in names if name.startswith(f'{date_tag}-')]
+        dated = [
+            name
+            for name in names
+            if any(
+                asset.filename.matches(name, date_tag=date_tag, release_tag=release_tag)
+                for asset in topology.assets()
+            )
+        ]
         if dated:
             return dated
     return names
@@ -189,23 +200,23 @@ def resolve_published_name(
     asset_names: list[str],
     asset: topology.ReleaseAsset,
     date_tag: str | None,
+    release_tag: str | None = None,
 ) -> str | None:
-    names = set(asset_names)
-    if date_tag:
-        rendered = asset.filename.render(date_tag)
-        return rendered if rendered in names else None
-    if asset.filename.kind is topology.FilenameKind.LITERAL:
-        return asset.filename.value if asset.filename.value in names else None
-    matches = [name for name in asset_names if name.endswith(asset.filename.value)]
+    matches = [
+        name
+        for name in asset_names
+        if asset.filename.matches(name, date_tag=date_tag, release_tag=release_tag)
+    ]
     return sorted(matches)[-1] if matches else None
 
 
 def build_asset_map(
     asset_names: list[str],
     date_tag: str | None,
+    release_tag: str | None = None,
 ) -> dict[str, str | list[str] | None]:
     asset_map: dict[str, str | list[str] | None] = {
-        asset.key: resolve_published_name(asset_names, asset, date_tag)
+        asset.key: resolve_published_name(asset_names, asset, date_tag, release_tag)
         for asset in topology.assets()
     }
     parts = [
@@ -334,10 +345,12 @@ def add_windows_core_update_download_row(
         assert isinstance(download, dict)
         rows = download['rows']
         assert isinstance(rows, list)
-        if not any('core-update' in str(row[1]) for row in rows if isinstance(row, tuple)):
+        core_name = topology.asset('windows_core_update').filename.value
+        opencl_portable_name = topology.asset('windows_opencl_portable').filename.value
+        if not any(core_name in str(row[1]) for row in rows if isinstance(row, tuple)):
             insert_at = 1
             for index, row in enumerate(rows):
-                if isinstance(row, tuple) and 'windows64.opencl.portable' in str(row[1]):
+                if isinstance(row, tuple) and opencl_portable_name in str(row[1]):
                     insert_at = index + 1
                     break
             rows.insert(
@@ -8701,10 +8714,10 @@ def main() -> int:
     if args.from_gh:
         asset_names = asset_names_from_gh(args.repo, args.release_tag)
     else:
-        asset_names = asset_names_from_dir(args.release_dir, args.date_tag)
+        asset_names = asset_names_from_dir(args.release_dir, args.date_tag, args.release_tag)
 
     try:
-        asset_map = build_asset_map(asset_names, args.date_tag)
+        asset_map = build_asset_map(asset_names, args.date_tag, args.release_tag)
     except topology.TopologyError as exc:
         raise SystemExit(str(exc)) from exc
     bundle = load_bundle_metadata()

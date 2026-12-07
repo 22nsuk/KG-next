@@ -16,6 +16,11 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
+try:
+    from scripts import release_asset_topology as topology
+except ModuleNotFoundError:  # Direct execution: python scripts/sync_baidu_pan.py
+    import release_asset_topology as topology  # type: ignore[no-redef]
+
 TOKEN_URL = 'https://openapi.baidu.com/oauth/2.0/token'
 GITHUB_API_URL = 'https://api.github.com'
 XPAN_FILE_URL = 'https://pan.baidu.com/rest/2.0/xpan/file'
@@ -23,11 +28,11 @@ SLICE_SIZE = 4 * 1024 * 1024
 HTTP_TIMEOUT = 180
 MAX_NETWORK_RETRIES = 5
 CURRENT_VERSION_FILENAME = '当前版本.txt'
-EXPECTED_ASSET_SUFFIXES = (
-    'windows64.opencl.portable.zip',
-    'windows64.nvidia.portable.zip',
+EXPECTED_ASSET_KEYS = (
+    'windows_opencl_portable',
+    'windows_nvidia_portable',
 )
-OPTIONAL_ASSET_SUFFIXES = ('windows64.nvidia.cuda13.portable.zip',)
+OPTIONAL_ASSET_KEYS = ('windows_nvidia_cuda13_portable',)
 
 
 def parse_args() -> argparse.Namespace:
@@ -516,23 +521,26 @@ def parent_dir(path: str) -> str:
     return '/'.join(parts[:-1]) or '/'
 
 
+def release_assets_for(assets: list[ReleaseAsset], key: str, date_tag: str | None = None) -> list[ReleaseAsset]:
+    rule = topology.asset(key).filename
+    return [item for item in assets if rule.matches(item.name, date_tag=date_tag)]
+
+
 def pick_expected_assets(assets: list[ReleaseAsset], date_tag: str) -> list[ReleaseAsset]:
     matched: list[ReleaseAsset] = []
-    for suffix in EXPECTED_ASSET_SUFFIXES:
-        candidates = [item for item in assets if item.name.endswith(suffix)]
+    for key in EXPECTED_ASSET_KEYS:
+        candidates = release_assets_for(assets, key)
         if date_tag:
-            dated = [item for item in candidates if item.name.startswith(f'{date_tag}-')]
+            dated = release_assets_for(candidates, key, date_tag)
             if dated:
                 candidates = dated
         if not candidates:
-            raise SystemExit(f'Missing expected release asset ending with: {suffix}')
+            raise SystemExit(f'Missing expected release asset: {key}')
         matched.append(sorted(candidates, key=lambda item: item.name)[-1])
-    for suffix in OPTIONAL_ASSET_SUFFIXES:
-        candidates = [item for item in assets if item.name.endswith(suffix)]
-        if date_tag:
-            candidates = [item for item in candidates if item.name.startswith(f'{date_tag}-')]
+    for key in OPTIONAL_ASSET_KEYS:
+        candidates = release_assets_for(assets, key, date_tag or None)
         if len(candidates) > 1:
-            raise SystemExit(f'Ambiguous optional release asset ending with: {suffix}')
+            raise SystemExit(f'Ambiguous optional release asset: {key}')
         matched.extend(candidates)
     return matched
 

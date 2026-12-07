@@ -83,8 +83,14 @@ def _localized_note_sections(body: str) -> dict[str, str]:
     return sections
 
 
-def direct_download_names(date_tag: str) -> tuple[str, ...]:
-    return topology.direct_download_names(date_tag)
+def direct_download_names(date_tag: str, release_tag: str) -> tuple[str, ...]:
+    return topology.direct_download_names(date_tag, release_tag)
+
+
+# TensorRT split volumes share one download row; every other direct download has its own.
+SHARED_ROW_ASSET_KEYS = frozenset(
+    {"windows_tensorrt_split_001", "windows_tensorrt_split_002"}
+)
 
 
 def validate_direct_download_tables(
@@ -105,7 +111,11 @@ def validate_direct_download_tables(
         download_end = subsections[3].start()
         download_section = section[download_start:download_end]
         lines = download_section.splitlines()
-        expected_names = list(direct_download_names(date_tag))
+        expected_names = list(direct_download_names(date_tag, release_tag))
+        shared_row_names = {
+            topology.asset_name(key, date_tag, release_tag)
+            for key in SHARED_ROW_ASSET_KEYS
+        }
 
         for filename in expected_names:
             url = (
@@ -121,7 +131,7 @@ def validate_direct_download_tables(
                     f"{language} download guide must directly link the full filename {filename}"
                 )
 
-            if ".tensorrt.portable.7z." not in filename:
+            if filename not in shared_row_names:
                 linked_assets = sum(
                     expected_name in matching_lines[0]
                     for expected_name in expected_names
@@ -210,11 +220,15 @@ class WorkflowSpec:
             prerelease=prerelease,
         )
 
-    def missing_assets(self, asset_names: Iterable[str], date_tag: str) -> list[str]:
+    def missing_assets(
+        self, asset_names: Iterable[str], date_tag: str, release_tag: str
+    ) -> list[str]:
         names = set(asset_names)
         return [
             expected
-            for expected in topology.public_inventory(self.provenance_platform, date_tag)
+            for expected in topology.public_inventory(
+                self.provenance_platform, date_tag, release_tag
+            )
             if expected not in names
         ]
 
@@ -1206,7 +1220,11 @@ class ReleasePublisher:
             ) from exc
 
         publisher_names = set(
-            topology.public_inventory(spec.provenance_platform, self.request.date_tag)
+            topology.public_inventory(
+                spec.provenance_platform,
+                self.request.date_tag,
+                self.request.release_tag,
+            )
         )
         if set(records) != publisher_names:
             raise PublishError(

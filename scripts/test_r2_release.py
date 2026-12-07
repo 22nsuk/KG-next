@@ -7,11 +7,16 @@ import unittest
 from unittest import mock
 
 from scripts import r2_release
+from scripts import release_asset_topology as topology
 
 
 TAG = "next-2026-08-03.1"
 DATE = "2026-08-03"
 SHA = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+
+def name(key):
+    return topology.asset_name(key, DATE, TAG)
 
 
 def asset(name, size=1000):
@@ -26,25 +31,25 @@ def asset(name, size=1000):
 
 def release():
     names = [
-        f"{DATE}-windows64.opencl.portable.zip",
-        f"{DATE}-windows64.with-katago.portable.zip",
-        f"{DATE}-windows64.nvidia.portable.zip",
-        f"{DATE}-windows64.without.engine.portable.zip",
-        f"{DATE}-windows64.core-update.zip",
-        f"{DATE}-windows64.experimental.rocm.gfx120x.portable.zip",
-        f"{DATE}-mac-apple-silicon.with-katago.dmg",
-        f"{DATE}-windows64.nvidia.tensorrt.portable.7z.001",
-        f"{DATE}-windows64.nvidia.tensorrt.portable.7z.002",
-        f"{DATE}-windows64.nvidia.tensorrt.portable.README.txt",
-        f"{DATE}-windows64.nvidia.tensorrt.portable.manifest.json",
-        f"{DATE}-windows64.nvidia.tensorrt.portable.sha256.txt",
-        f"{DATE}-linux64.with-katago.zip",
-        f"{DATE}-linux64.opencl.zip",
-        f"{DATE}-linux64.nvidia.zip",
-        f"{DATE}-windows64.opencl.installer.exe",
-        f"{DATE}-windows64.experimental.rocm.gfx103x.portable.zip",
-        f"{DATE}-windows64.experimental.rocm.gfx110x.portable.zip",
-        f"{DATE}-windows64.experimental.rocm.gfx1151.portable.zip",
+        name("windows_opencl_portable"),
+        name("windows_portable"),
+        name("windows_nvidia_portable"),
+        name("windows_no_engine_portable"),
+        name("windows_core_update"),
+        name("windows_rocm_gfx120x_experimental"),
+        name("mac_arm64"),
+        name("windows_tensorrt_split_001"),
+        name("windows_tensorrt_split_002"),
+        name("windows_tensorrt_split_readme"),
+        name("windows_tensorrt_split_manifest"),
+        name("windows_tensorrt_split_sha256"),
+        name("linux64"),
+        name("linux64_opencl"),
+        name("linux64_nvidia"),
+        name("windows_opencl_installer"),
+        name("windows_rocm_gfx103x_experimental"),
+        name("windows_rocm_gfx110x_experimental"),
+        name("windows_rocm_gfx1151_experimental"),
     ]
     return {
         "tag_name": TAG,
@@ -145,9 +150,10 @@ class R2ReleaseTest(unittest.TestCase):
         self.assertEqual(12, len(selected))
         self.assertEqual(12_000, sum(entry.size for entry in selected))
         self.assertFalse(any(entry.name.endswith("installer.exe") for entry in selected))
-        self.assertFalse(any("linux64" in entry.name for entry in selected))
+        linux_names = {name(key) for key in ("linux64", "linux64_opencl", "linux64_nvidia")}
+        self.assertFalse(any(entry.name in linux_names for entry in selected))
         self.assertEqual(
-            [f"{DATE}-windows64.experimental.rocm.gfx120x.portable.zip"],
+            [name("windows_rocm_gfx120x_experimental")],
             [entry.name for entry in selected if entry.category == "amd-rocm-experimental"],
         )
         self.assertFalse(
@@ -166,7 +172,7 @@ class R2ReleaseTest(unittest.TestCase):
         manifest = r2_release.build_manifest(source, selected, r2_release.DEFAULT_PUBLIC_BASE)
 
         self.assertEqual(
-            [f"{DATE}-mac-apple-silicon.with-katago.dmg"],
+            [name("mac_arm64")],
             [entry.name for entry in selected if entry.category == "macos-dmg"],
         )
         self.assertEqual(
@@ -177,14 +183,16 @@ class R2ReleaseTest(unittest.TestCase):
     def test_missing_asset_and_size_limit_fail_closed(self):
         missing = release()
         missing["assets"] = [
-            entry for entry in missing["assets"] if not entry["name"].endswith(".7z.002")
+            entry for entry in missing["assets"]
+            if entry["name"] != name("windows_tensorrt_split_002")
         ]
         with self.assertRaises(r2_release.ReleaseError):
             r2_release.select_r2_assets(missing, r2_release.DEFAULT_PUBLIC_BASE)
 
         missing_amd = release()
         missing_amd["assets"] = [
-            entry for entry in missing_amd["assets"] if "rocm.gfx120x" not in entry["name"]
+            entry for entry in missing_amd["assets"]
+            if entry["name"] != name("windows_rocm_gfx120x_experimental")
         ]
         with self.assertRaises(r2_release.ReleaseError):
             r2_release.select_r2_assets(missing_amd, r2_release.DEFAULT_PUBLIC_BASE)
@@ -196,8 +204,8 @@ class R2ReleaseTest(unittest.TestCase):
 
     def test_optional_cuda13_is_mirrored_and_keeps_the_standard_nvidia_package(self):
         source = release()
-        name = f"{DATE}-windows64.nvidia.cuda13.portable.zip"
-        source["assets"].append(asset(name))
+        cuda13 = name("windows_nvidia_cuda13_portable")
+        source["assets"].append(asset(cuda13))
         selected = r2_release.select_r2_assets(source, r2_release.DEFAULT_PUBLIC_BASE)
         self.assertEqual(13, len(selected))
         self.assertEqual({"nvidia", "nvidia-cuda13"}, {
@@ -205,7 +213,7 @@ class R2ReleaseTest(unittest.TestCase):
         })
         manifest = r2_release.build_manifest(source, selected, r2_release.DEFAULT_PUBLIC_BASE)
         package = next(entry for entry in manifest["packages"] if entry["flavor"] == "nvidia-cuda13")
-        self.assertEqual(name, package["assetName"])
+        self.assertEqual(cuda13, package["assetName"])
         self.assertEqual("download-archive", package["installMode"])
         self.assertEqual(1, len(manifest["components"]))
         catalog = r2_release.build_catalog(source, selected, r2_release.DEFAULT_PUBLIC_BASE)
@@ -220,11 +228,11 @@ class R2ReleaseTest(unittest.TestCase):
     def test_optional_cuda13_cannot_replace_standard_assets_or_bypass_integrity_and_size(self):
         for failure in ("missing-nvidia", "duplicate", "digest", "size"):
             source = release()
-            optional = asset(f"{DATE}-windows64.nvidia.cuda13.portable.zip")
+            optional = asset(name("windows_nvidia_cuda13_portable"))
             source["assets"].append(optional)
             if failure == "missing-nvidia":
                 source["assets"] = [entry for entry in source["assets"]
-                                    if entry["name"] != f"{DATE}-windows64.nvidia.portable.zip"]
+                                    if entry["name"] != name("windows_nvidia_portable")]
             elif failure == "duplicate":
                 source["assets"].append(dict(optional))
             elif failure == "digest":
@@ -236,8 +244,8 @@ class R2ReleaseTest(unittest.TestCase):
 
     def test_stale_release_keys_require_an_exact_inventory(self):
         keep = {
-            f"releases/{TAG}/{DATE}-windows64.core-update.zip",
-            f"releases/{TAG}/{DATE}-mac-apple-silicon.with-katago.dmg",
+            f"releases/{TAG}/{name('windows_core_update')}",
+            f"releases/{TAG}/{name('mac_arm64')}",
         }
         existing = [
             *keep,
@@ -801,12 +809,12 @@ class R2ReleaseTest(unittest.TestCase):
         pointer = {
             "assets": [
                 asset(r2_release.UPDATE_ENVELOPE_ASSET),
-                asset(f"{DATE}-windows64.opencl.installer.exe"),
+                asset(name("windows_opencl_installer")),
             ]
         }
 
         self.assertEqual(
-            [f"{DATE}-windows64.opencl.installer.exe"],
+            [name("windows_opencl_installer")],
             r2_release.unexpected_pointer_assets(pointer),
         )
 

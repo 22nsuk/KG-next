@@ -18,7 +18,7 @@ def complete_notes() -> str:
     blocks: list[str] = []
     for heading in publisher.LOCALIZED_NOTE_HEADINGS:
         links = []
-        for name in publisher.direct_download_names(DATE_TAG):
+        for name in publisher.direct_download_names(DATE_TAG, RELEASE_TAG):
             url = (
                 f"https://github.com/{REPOSITORY}/releases/download/"
                 f"{RELEASE_TAG}/{name}"
@@ -88,7 +88,7 @@ class GeneratedReleaseNotesValidationTest(unittest.TestCase):
             self.validate(repository="https://github.com/wimi321/lizzieyzy-next")
 
     def test_rejects_missing_direct_download_link(self) -> None:
-        name = publisher.direct_download_names(DATE_TAG)[0]
+        name = publisher.direct_download_names(DATE_TAG, RELEASE_TAG)[0]
         url = (
             f"https://github.com/{REPOSITORY}/releases/download/"
             f"{RELEASE_TAG}/{name}"

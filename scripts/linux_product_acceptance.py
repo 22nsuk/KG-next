@@ -23,8 +23,10 @@ import zipfile
 
 try:
     from scripts import release_asset_provenance as provenance
+    from scripts import release_asset_topology as topology
 except ModuleNotFoundError:
     import release_asset_provenance as provenance  # type: ignore[no-redef]
+    import release_asset_topology as topology  # type: ignore[no-redef]
 
 
 SCENARIOS = ("cpu-offline-first-run", "variant-launch")
@@ -32,11 +34,6 @@ BACKENDS = {
     "linux64": "cpu",
     "linux64_opencl": "opencl",
     "linux64_nvidia": "nvidia",
-}
-ARTIFACT_SUFFIXES = {
-    "linux64": "linux64.with-katago.zip",
-    "linux64_opencl": "linux64.opencl.zip",
-    "linux64_nvidia": "linux64.nvidia.zip",
 }
 PHASES = ("identity", "extraction", "launch", "verify", "cleanup")
 FIXTURE_MODE = os.environ.get("LIZZIE_LINUX_ACCEPTANCE_FIXTURE_MODE") == "1"
@@ -119,13 +116,9 @@ def requested_candidate_identity(
     if artifact_class is not None:
         require(artifact_class == "linux-product", "--expected-artifact-class must be linux-product")
     if artifact_name is not None:
-        suffixes = (
-            (ARTIFACT_SUFFIXES[artifact_key],)
-            if artifact_key in ARTIFACT_SUFFIXES
-            else tuple(ARTIFACT_SUFFIXES.values())
-        )
+        keys = (artifact_key,) if artifact_key in BACKENDS else tuple(BACKENDS)
         require(
-            any(re.fullmatch(rf"\d{{4}}-\d{{2}}-\d{{2}}-{re.escape(suffix)}", artifact_name) for suffix in suffixes),
+            any(topology.asset(key).filename.matches(artifact_name) for key in keys),
             "--expected-artifact-name does not match the canonical Linux product topology",
         )
     if not all(value is not None for value in supplied):
@@ -171,7 +164,7 @@ def canonical_candidate(path: Path) -> dict[str, Any]:
 def expected_backend(candidate: dict[str, Any], scenario: str) -> str:
     backend = BACKENDS[str(candidate["artifact"]["key"])]
     if scenario == "cpu-offline-first-run":
-        require(backend == "cpu", "cpu-offline-first-run requires the linux64.with-katago candidate")
+        require(backend == "cpu", "cpu-offline-first-run requires the Linux CPU (linux64) candidate")
     else:
         require(backend in {"opencl", "nvidia"}, "variant-launch requires the Linux OpenCL or NVIDIA candidate")
     return backend

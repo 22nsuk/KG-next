@@ -158,7 +158,7 @@ def main():
         require(1 <= args.attempts <= 5 and 30 <= args.timeout <= 1800, 'Invalid retry bounds')
         client = UploadClient(args)
         client.guard()
-        paths = [Path(args.directory) / name for name in public_inventory(args.platform, args.date_tag)]
+        paths = [Path(args.directory) / name for name in public_inventory(args.platform, args.date_tag, args.release_tag)]
         for path in paths:
             fingerprint(path)
         for path in sorted(paths, key=lambda item: (item.stat().st_size, item.name)):

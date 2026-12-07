@@ -19,11 +19,13 @@ from unittest import mock
 
 from scripts import linux_product_acceptance as acceptance
 from scripts import release_asset_provenance as provenance
+from scripts import release_asset_topology as topology
 
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "linux_product_acceptance.sh"
 DATE_TAG = "2026-09-18"
+RELEASE_TAG = f"next-{DATE_TAG}.1"
 TARGET_SHA = "a" * 40
 
 
@@ -64,14 +66,10 @@ class LinuxProductAcceptanceFixtureTest(unittest.TestCase):
         launcher_mode: str = "correct",
         java_architecture: str = "amd64",
     ) -> Path:
-        suffix = {
-            "cpu": "linux64.with-katago.zip",
-            "opencl": "linux64.opencl.zip",
-            "nvidia": "linux64.nvidia.zip",
-        }[backend]
         key = {"cpu": "linux64", "opencl": "linux64_opencl", "nvidia": "linux64_nvidia"}[backend]
-        archive_path = self.root / f"{DATE_TAG}-{suffix}"
-        product_root = f"{DATE_TAG}-{suffix.removesuffix('.zip')}"
+        archive_path = self.root / topology.asset_name(key, DATE_TAG, RELEASE_TAG)
+        # The zip holds one folder named like the asset without .zip.
+        product_root = archive_path.name.removesuffix(".zip")
         java_script = f"""#!/usr/bin/env bash
 set -euo pipefail
 for arg in "$@"; do
@@ -147,7 +145,7 @@ JAVA_ARGS=(-Xshare:auto -Dlizzie.next.version=fixture)
                 b"fixture weight",
             )
 
-        for name in provenance.expected_asset_names("linux", DATE_TAG):
+        for name in provenance.expected_asset_names("linux", DATE_TAG, RELEASE_TAG):
             other = self.root / name
             if other != archive_path:
                 other.write_bytes(f"fixture {name}\n".encode())
@@ -156,7 +154,7 @@ JAVA_ARGS=(-Xshare:auto -Dlizzie.next.version=fixture)
             self.root,
             "linux",
             DATE_TAG,
-            f"next-{DATE_TAG}.1",
+            RELEASE_TAG,
             TARGET_SHA,
             123,
             1,
@@ -166,7 +164,7 @@ JAVA_ARGS=(-Xshare:auto -Dlizzie.next.version=fixture)
             provenance_path,
             "linux",
             DATE_TAG,
-            f"next-{DATE_TAG}.1",
+            RELEASE_TAG,
             TARGET_SHA,
             123,
             1,
@@ -183,7 +181,7 @@ JAVA_ARGS=(-Xshare:auto -Dlizzie.next.version=fixture)
             self.root,
             "linux",
             DATE_TAG,
-            f"next-{DATE_TAG}.1",
+            RELEASE_TAG,
             TARGET_SHA,
             123,
             1,
@@ -193,7 +191,7 @@ JAVA_ARGS=(-Xshare:auto -Dlizzie.next.version=fixture)
             manifest_path,
             "linux",
             DATE_TAG,
-            f"next-{DATE_TAG}.1",
+            RELEASE_TAG,
             TARGET_SHA,
             123,
             1,
@@ -703,7 +701,7 @@ JAVA_ARGS=(-Xshare:auto -Dlizzie.next.version=fixture)
     def test_missing_candidate_writes_schema_valid_identity_blocked_with_expected_inputs(self) -> None:
         candidate = self.root / "missing-candidate.json"
         evidence = self.root / "missing-candidate-evidence"
-        artifact_name = f"{DATE_TAG}-linux64.opencl.zip"
+        artifact_name = topology.asset_name("linux64_opencl", DATE_TAG, RELEASE_TAG)
 
         result = subprocess.run(
             [

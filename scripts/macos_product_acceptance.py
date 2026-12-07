@@ -173,17 +173,10 @@ def validate_canonical_macos_topology(key: str, name: str, artifact_class: str) 
         asset_identity.platform == product["platform"] and asset_identity.architecture == product["architecture"],
         "Expected artifact topology does not match product platform/architecture",
     )
-    if asset_identity.filename.kind is topology.FilenameKind.LITERAL:
-        canonical_name = asset_identity.filename.value
-    else:
-        suffix = f"-{asset_identity.filename.value}"
-        require(name.endswith(suffix), f"Expected artifact name {name} does not match expected suffix {suffix}")
-        date_tag = name[:-len(suffix)]
-        try:
-            canonical_name = asset_identity.filename.render(date_tag)
-        except topology.TopologyError as exc:
-            raise AcceptanceError(f"Expected artifact name does not match canonical topology: {exc}") from exc
-    require(name == canonical_name, f"Expected artifact name {name} does not match canonical name {canonical_name}")
+    require(
+        asset_identity.filename.matches(name),
+        f"Expected artifact name {name} does not match the canonical {key} name",
+    )
 
 
 def tree_metadata_identity(path: Path) -> dict[str, Any]:

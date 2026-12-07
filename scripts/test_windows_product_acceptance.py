@@ -338,7 +338,7 @@ namespace FixtureLauncher {
         run_attempt: int = RUN_ATTEMPT,
     ) -> Path:
         records = []
-        for name in topology.provenance_names("windows", date_tag):
+        for name in topology.provenance_names("windows", date_tag, release_tag):
             if name == asset.name:
                 records.append({"name": name, "sizeBytes": asset.stat().st_size, "sha256": sha256(asset)})
             else:
@@ -375,8 +375,10 @@ namespace FixtureLauncher {
         release_tag: str = RELEASE_TAG,
         target_sha: str = TARGET_SHA,
     ) -> tuple[Path, Path]:
+        # The manifest flavor string stays as it was; only the asset name comes from the topology.
         flavor = "without.engine" if no_engine else "with-katago"
-        asset = self.root / f"{date_tag}-windows64.{flavor}.portable.zip"
+        key = "windows_no_engine_portable" if no_engine else "windows_portable"
+        asset = self.root / topology.asset_name(key, date_tag, release_tag)
         product = "KG-next"
         files: dict[str, bytes] = {
             f"{product}/.lizzie-portable": b"portable fixture\n",
@@ -418,7 +420,7 @@ namespace FixtureLauncher {
         release_tag: str = RELEASE_TAG,
         target_sha: str = TARGET_SHA,
     ) -> tuple[Path, Path]:
-        asset = self.root / f"{date_tag}-windows64.core-update.zip"
+        asset = self.root / topology.asset_name("windows_core_update", date_tag, release_tag)
         payloads = {
             "app/lizzie-yzy2.5.3-shaded.jar": b"candidate core jar",
             "app/KG-next.cfg": b"candidate launcher cfg",
@@ -820,7 +822,7 @@ namespace FixtureLauncher {
             "-CandidateJson", windows_path(evidence / "missing-candidate.json"),
             "-TargetSha", TARGET_SHA,
             "-ExpectedArtifactKey", "windows_portable",
-            "-ExpectedArtifactName", f"{DATE_TAG}-windows64.with-katago.portable.zip",
+            "-ExpectedArtifactName", topology.asset_name("windows_portable", DATE_TAG, RELEASE_TAG),
             "-ExpectedArtifactClass", "portable-product",
             "-Scenario", "variant-launch",
             "-EvidenceDir", windows_path(evidence),
@@ -1066,7 +1068,11 @@ if (-not $script:rolledBack -or $script:fixtureEntry) {{ throw 'owned installer 
             json.dumps({
                 "targetSha": TARGET_SHA,
                 "releaseTag": RELEASE_TAG,
-                "artifact": {"key": "windows_installer", "name": f"{DATE_TAG}-windows64.with-katago.installer.exe", "class": "installer-product"},
+                "artifact": {
+                    "key": "windows_installer",
+                    "name": topology.asset_name("windows_installer", DATE_TAG, RELEASE_TAG),
+                    "class": "installer-product",
+                },
                 "provenance": {"path": "fixture-provenance.json", "sha256": "1" * 64},
             }),
             encoding="utf-8",

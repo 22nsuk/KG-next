@@ -80,9 +80,9 @@ def _require_supported_platform(platform: str) -> None:
         raise ProvenanceError(str(exc)) from exc
 
 
-def expected_asset_names(platform: str, date_tag: str) -> tuple[str, ...]:
+def expected_asset_names(platform: str, date_tag: str, release_tag: str) -> tuple[str, ...]:
     try:
-        return topology.provenance_names(platform, date_tag)
+        return topology.provenance_names(platform, date_tag, release_tag)
     except topology.TopologyError as exc:
         raise ProvenanceError(str(exc)) from exc
 
@@ -185,7 +185,7 @@ def build_provenance(
 ) -> dict[str, object]:
     validate_identity(platform, date_tag, release_tag, target_sha, run_id, run_attempt)
     assets: list[dict[str, object]] = []
-    for name in expected_asset_names(platform, date_tag):
+    for name in expected_asset_names(platform, date_tag, release_tag):
         path = release_dir / name
         require(path.is_file(), f"Missing release asset for provenance: {name}")
         size = path.stat().st_size
@@ -272,7 +272,7 @@ def validate_provenance(
         records[name] = {"name": name, "sizeBytes": size, "sha256": digest}
         ordered_names.append(name)
 
-    expected_names = list(expected_asset_names(platform, date_tag))
+    expected_names = list(expected_asset_names(platform, date_tag, release_tag))
     require(ordered_names == expected_names, "Provenance asset inventory is not exact and sorted")
     return records
 
@@ -300,7 +300,7 @@ def verify_candidate(
         run_attempt=run_attempt,
     )
     try:
-        asset_identity = topology.asset_for_name(platform, date_tag, asset_name)
+        asset_identity = topology.asset_for_name(platform, date_tag, release_tag, asset_name)
     except topology.TopologyError as exc:
         raise ProvenanceError(str(exc)) from exc
     require(
@@ -551,23 +551,8 @@ def _validate_expected_artifact_identity(expected: dict[str, object]) -> None:
         and asset_identity.candidate_class.value == candidate_class,
         "Expected artifact identity does not match canonical topology",
     )
-    if asset_identity.filename.kind is topology.FilenameKind.LITERAL:
-        canonical_name = asset_identity.filename.value
-    else:
-        suffix = f"-{asset_identity.filename.value}"
-        require(
-            name.endswith(suffix),
-            "Expected artifact identity name does not match canonical topology",
-        )
-        date_tag = name[: -len(suffix)]
-        try:
-            canonical_name = asset_identity.filename.render(date_tag)
-        except topology.TopologyError as exc:
-            raise ProvenanceError(
-                "Expected artifact identity name does not match canonical topology"
-            ) from exc
     require(
-        name == canonical_name,
+        asset_identity.filename.matches(name),
         "Expected artifact identity name does not match canonical topology",
     )
 
