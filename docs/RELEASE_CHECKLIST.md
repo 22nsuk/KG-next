@@ -214,6 +214,7 @@ Draft 身份。上传步骤整体超过 90 分钟也必须失败，不能跳过�
 - `windows64.with-katago.installer.exe`
 - `windows64.nvidia.portable.zip`
 - `windows64.nvidia.installer.exe`
+- `windows64.nvidia.cuda13.portable.zip`
 - `windows64.without.engine.portable.zip`
 - `windows64.without.engine.installer.exe`
 - `windows64.experimental.directml.portable.zip`
@@ -285,7 +286,8 @@ GitHub Actions：
 - `README.md` 和 `README_EN.md` 的包名与计划上传的文件完全一致
 - 安装文档里的 Windows 主路径仍然是 `portable.zip`
 - 如果提供 NVIDIA 极速包，要同时核对 `nvidia.installer.exe` 和 `nvidia.portable.zip`
-- 必须确认不再生成 `nvidia50.cuda.*`，统一 `nvidia.*` 内为 CUDA 12.8 + cuDNN 9.8，并在发布说明里写清 TensorRT 是 RTX 30 系及以下的可选项；离线分卷仍是当前发布链路的强制资产
+- 必须核对 `nvidia.cuda13.portable.zip`：引擎与 CUDA 13.2 + cuDNN 9.24 运行库配套，只有便携包，没有安装器
+- 必须确认不再生成 `nvidia50.cuda.*`，普通 `nvidia.*` 包（不含 `nvidia.cuda13.*`）内为 CUDA 12.8 + cuDNN 9.8，并在发布说明里写清 TensorRT 是 RTX 30 系及以下的可选项；离线分卷仍是当前发布链路的强制资产
 - 必须核对 6 个 `windows64.experimental.*.portable.zip`，其中 ROCm 包的架构目录和完整 `rocblas` / `hipblaslt` 数据不能被扁平化或漏包
 - 如果提供 OpenCL 包，要同时核对 `opencl.installer.exe` 和 `opencl.portable.zip`
 - 如果提供 Windows 无引擎包，要同时核对 `without.engine.installer.exe` 和 `without.engine.portable.zip`
@@ -329,15 +331,22 @@ python3 scripts/generate_app_icons.py
 ./scripts/prepare_bundled_katago.sh
 ```
 
-当前默认：
+当前默认如下。这些值来自 `src/main/resources/katago-assets.json`；两者不一致时以目录为准，并更新本节。
 
-- KataGo 版本输出：`v1.18.2`；15 个目标必须全都来自官方已合并提交 `47aadc08518b3e121f22539796c911002f699584` 的项目自编译产物，来源不得混用
-- 默认模型：`kata1-tf3-b11c768-s12002M-d6304M.bin.gz`
-- 默认模型 SHA-256：`4a6312e80faadee7b7dd28689a2e87a1efb4640c10132f16290da7a17b4c6d9e`
-- 默认模型大小：`262,017,809` 字节；架构：`transformer`；最低 KataGo：`1.17.0`
-- Windows NVIDIA 包：自编译 `cuda12.8-cudnn9.8.0` 引擎，运行库和 GPU 架构范围不变
+- KataGo 版本输出：所有内置引擎都是 `v1.18.2`（目录的 `katagoVersion`）。Windows 工作流用 `audit_katago_binary_version.py` 核对。
+- 引擎来源：目录中的 16 个引擎归档只能来自下面两处，不得混用其他来源。
+  - 14 个来自官方已合并提交 `47aadc08518b3e121f22539796c911002f699584` 的项目自编译产物，归档在 `wimi321/lizzieyzy-next` 的 release `next-2026-10-01.1`。
+  - Windows NVIDIA 的 2 个（`windows-nvidia`、`windows-nvidia-cuda13`）来自 `22nsuk/KataGo` 的提交 `c8cf2c3d565753a640cdaf55dd48a74699ed4804`，归档在该仓库的 release `kg-next-c8cf2c3d5657`。
+  - `scripts/katago_asset_catalog.py` 只允许这两个目标（`CUSTOM_CUDA_TARGETS`）改用 `22nsuk/KataGo`，release tag 必须是 `kg-next-<提交前 12 位>`。
+- 默认模型：`kata1-tf3-b11c768-s12382M-d6533M.bin.gz`（#234）
+- 默认模型 SHA-256：`956c98c653825131233ca63ffe39f2a2270db957faf8650cddc8a60165b438a1`
+- 默认模型大小：`262,041,254` 字节；架构：`transformer`；最低 KataGo：`1.17.0`
+- Windows NVIDIA 包：上述 `22nsuk/KataGo` 提交的 CUDA 12.8 引擎（目录的 `runtimeProfile` 为 `cuda12.8-cudnn9`），运行库是 CUDA 12.8 + cuDNN 9.8.0。
+- Windows NVIDIA CUDA 13 可选包 `windows64.nvidia.cuda13.portable.zip`：
+  - 同一提交的 CUDA 13.2 引擎（`cuda13.2-cudnn9.24`），自带 CUDA 13.2 + cuDNN 9.24 运行库。
+  - 只提供便携包，需要支持 CUDA 13.2 的 NVIDIA 驱动。普通 NVIDIA 包仍是主推荐。
 - Linux NVIDIA 包：自编译 CUDA `12.1` 引擎，必须通过既有 ABI 上限与 Ubuntu 22.04/24.04 加载审计
-- Windows TensorRT：不内嵌到普通 Windows 主推荐包；按需安装也使用同一批自编译 `trt10.9.0-cuda12.8` 引擎，运行库不变。RTX 30/40/50 优先使用 CUDA；TensorRT 是 RTX 20、GTX 16 的可选项。预发布仍强制生成离线 TensorRT 分卷及其 README、manifest、SHA-256 文件，缺少任一项不能公开
+- Windows TensorRT：不内嵌到普通 Windows 主推荐包；按需安装使用 `47aadc08` 自编译的 `trt10.9.0-cuda12.8` 引擎，运行库不变。RTX 30/40/50 优先使用 CUDA；TensorRT 是 RTX 20、GTX 16 的可选项。每次发布仍强制生成离线 TensorRT 分卷及其 README、manifest、SHA-256 文件，缺少任一项不能公开
 - Windows 实验后端：DirectML、OpenVINO、ROCm `gfx103x/gfx110x/gfx1151/gfx120x` 只提供便携包；没有对应硬件时只能标记构建验证，不能冒充真机通过
 - `core-update.zip` 必须确认不含 `engines/`、`weights/`、NVIDIA runtime 或 TensorRT
 
