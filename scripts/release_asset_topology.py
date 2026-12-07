@@ -37,7 +37,7 @@ class Role(Enum):
 
 
 class FilenameKind(Enum):
-    DATE_PREFIXED = "date_prefixed"
+    RELEASE_PREFIXED = "release_prefixed"
     LITERAL = "literal"
 
 
@@ -81,7 +81,7 @@ class FilenameRule:
             return False
         if release_tag is not None:
             tag = RELEASE_TAG_PATTERN.fullmatch(release_tag)
-            if tag is None or tag.group("date") != match.group("date"):
+            if tag is None or tag.group("date", "serial") != match.group("date", "serial"):
                 return False
         return True
 
@@ -127,14 +127,18 @@ def require_release_tag(date_tag: str, release_tag: str) -> None:
         )
 
 
-# The prefix every date-prefixed public filename of one release shares, and the
-# pattern that recognizes it in a numbered release's filename.
-RELEASE_PREFIX_PATTERN = r"(?P<date>\d{4}-\d{2}-\d{2})-"
+# The prefix every release-prefixed public filename of one release shares, and the
+# pattern that recognizes it in a numbered release's filename. The label is the
+# release tag without "next-": 2026-12-07.2 for next-2026-12-07.2, dev for next-dev.
+PRODUCT_PREFIX = "KG-next-"
+RELEASE_PREFIX_PATTERN = (
+    re.escape(PRODUCT_PREFIX) + r"(?P<date>\d{4}-\d{2}-\d{2})\.(?P<serial>[1-9][0-9]*)-"
+)
 
 
 def release_prefix(date_tag: str, release_tag: str) -> str:
     require_release_tag(date_tag, release_tag)
-    return f"{date_tag}-"
+    return f"{PRODUCT_PREFIX}{release_tag[len('next-'):]}-"
 
 
 def _asset(
@@ -159,7 +163,7 @@ def _asset(
     return ReleaseAsset(
         key=key,
         filename=FilenameRule(
-            FilenameKind.LITERAL if literal else FilenameKind.DATE_PREFIXED,
+            FilenameKind.LITERAL if literal else FilenameKind.RELEASE_PREFIXED,
             name,
         ),
         platform=platform,
@@ -174,13 +178,13 @@ def _asset(
 
 
 _WINDOWS_ASSETS = (
-    _asset("windows_opencl_installer", "windows64.opencl.installer.exe", "windows", "x86_64", CandidateClass.INSTALLER_PRODUCT, True, public=0, notes_table=1, direct=2),
-    _asset("windows_opencl_portable", "windows64.opencl.portable.zip", "windows", "x86_64", CandidateClass.PORTABLE_PRODUCT, True, public=1, notes_table=0, direct=0),
-    _asset("windows_nvidia_installer", "windows64.nvidia.installer.exe", "windows", "x86_64", CandidateClass.INSTALLER_PRODUCT, True, public=2, notes_table=5, direct=6),
-    _asset("windows_nvidia_portable", "windows64.nvidia.portable.zip", "windows", "x86_64", CandidateClass.PORTABLE_PRODUCT, True, public=3, notes_table=4, direct=5),
+    _asset("windows_opencl_installer", "windows-x64-opencl-installer.exe", "windows", "x86_64", CandidateClass.INSTALLER_PRODUCT, True, public=0, notes_table=1, direct=2),
+    _asset("windows_opencl_portable", "windows-x64-opencl-portable.zip", "windows", "x86_64", CandidateClass.PORTABLE_PRODUCT, True, public=1, notes_table=0, direct=0),
+    _asset("windows_nvidia_installer", "windows-x64-nvidia-cuda12-installer.exe", "windows", "x86_64", CandidateClass.INSTALLER_PRODUCT, True, public=2, notes_table=5, direct=6),
+    _asset("windows_nvidia_portable", "windows-x64-nvidia-cuda12-portable.zip", "windows", "x86_64", CandidateClass.PORTABLE_PRODUCT, True, public=3, notes_table=4, direct=5),
     _asset(
         "windows_directml_experimental",
-        "windows64.experimental.directml.portable.zip",
+        "windows-x64-experimental-directml-portable.zip",
         "windows",
         "x86_64",
         CandidateClass.PORTABLE_PRODUCT,
@@ -191,7 +195,7 @@ _WINDOWS_ASSETS = (
     ),
     _asset(
         "windows_openvino_experimental",
-        "windows64.experimental.openvino.portable.zip",
+        "windows-x64-experimental-openvino-portable.zip",
         "windows",
         "x86_64",
         CandidateClass.PORTABLE_PRODUCT,
@@ -202,7 +206,7 @@ _WINDOWS_ASSETS = (
     ),
     _asset(
         "windows_rocm_gfx103x_experimental",
-        "windows64.experimental.rocm.gfx103x.portable.zip",
+        "windows-x64-experimental-rocm-gfx103x-portable.zip",
         "windows",
         "x86_64",
         CandidateClass.PORTABLE_PRODUCT,
@@ -213,7 +217,7 @@ _WINDOWS_ASSETS = (
     ),
     _asset(
         "windows_rocm_gfx110x_experimental",
-        "windows64.experimental.rocm.gfx110x.portable.zip",
+        "windows-x64-experimental-rocm-gfx110x-portable.zip",
         "windows",
         "x86_64",
         CandidateClass.PORTABLE_PRODUCT,
@@ -224,7 +228,7 @@ _WINDOWS_ASSETS = (
     ),
     _asset(
         "windows_rocm_gfx1151_experimental",
-        "windows64.experimental.rocm.gfx1151.portable.zip",
+        "windows-x64-experimental-rocm-gfx1151-portable.zip",
         "windows",
         "x86_64",
         CandidateClass.PORTABLE_PRODUCT,
@@ -235,7 +239,7 @@ _WINDOWS_ASSETS = (
     ),
     _asset(
         "windows_rocm_gfx120x_experimental",
-        "windows64.experimental.rocm.gfx120x.portable.zip",
+        "windows-x64-experimental-rocm-gfx120x-portable.zip",
         "windows",
         "x86_64",
         CandidateClass.PORTABLE_PRODUCT,
@@ -244,11 +248,11 @@ _WINDOWS_ASSETS = (
         notes_table=11,
         direct=12,
     ),
-    _asset("windows_installer", "windows64.with-katago.installer.exe", "windows", "x86_64", CandidateClass.INSTALLER_PRODUCT, True, public=10, notes_table=3, direct=4),
-    _asset("windows_portable", "windows64.with-katago.portable.zip", "windows", "x86_64", CandidateClass.PORTABLE_PRODUCT, True, public=11, notes_table=2, direct=3),
+    _asset("windows_installer", "windows-x64-cpu-installer.exe", "windows", "x86_64", CandidateClass.INSTALLER_PRODUCT, True, public=10, notes_table=3, direct=4),
+    _asset("windows_portable", "windows-x64-cpu-portable.zip", "windows", "x86_64", CandidateClass.PORTABLE_PRODUCT, True, public=11, notes_table=2, direct=3),
     _asset(
         "windows_no_engine_installer",
-        "windows64.without.engine.installer.exe",
+        "windows-x64-without-engine-installer.exe",
         "windows",
         "x86_64",
         CandidateClass.INSTALLER_PRODUCT,
@@ -259,7 +263,7 @@ _WINDOWS_ASSETS = (
     ),
     _asset(
         "windows_no_engine_portable",
-        "windows64.without.engine.portable.zip",
+        "windows-x64-without-engine-portable.zip",
         "windows",
         "x86_64",
         CandidateClass.PORTABLE_PRODUCT,
@@ -268,10 +272,10 @@ _WINDOWS_ASSETS = (
         notes_table=12,
         direct=15,
     ),
-    _asset("windows_core_update", "windows64.core-update.zip", "windows", "x86_64", CandidateClass.CORE_UPDATE, False, public=14, notes=True, direct=1),
+    _asset("windows_core_update", "windows-x64-app-update.zip", "windows", "x86_64", CandidateClass.CORE_UPDATE, False, public=14, notes=True, direct=1),
     _asset(
         "windows_tensorrt_split_001",
-        "windows64.nvidia.tensorrt.portable.7z.001",
+        "windows-x64-nvidia-tensorrt-portable.7z.001",
         "windows",
         "x86_64",
         CandidateClass.SUPPORT,
@@ -282,7 +286,7 @@ _WINDOWS_ASSETS = (
     ),
     _asset(
         "windows_tensorrt_split_002",
-        "windows64.nvidia.tensorrt.portable.7z.002",
+        "windows-x64-nvidia-tensorrt-portable.7z.002",
         "windows",
         "x86_64",
         CandidateClass.SUPPORT,
@@ -291,20 +295,20 @@ _WINDOWS_ASSETS = (
         notes=True,
         direct=14,
     ),
-    _asset("windows_tensorrt_split_readme", "windows64.nvidia.tensorrt.portable.README.txt", "windows", "x86_64", CandidateClass.SUPPORT, False, public=18),
+    _asset("windows_tensorrt_split_readme", "windows-x64-nvidia-tensorrt-portable.README.txt", "windows", "x86_64", CandidateClass.SUPPORT, False, public=18),
     _asset(
         "windows_tensorrt_split_manifest",
-        "windows64.nvidia.tensorrt.portable.manifest.json",
+        "windows-x64-nvidia-tensorrt-portable.manifest.json",
         "windows",
         "x86_64",
         CandidateClass.SUPPORT,
         False,
         public=19,
     ),
-    _asset("windows_tensorrt_split_sha256", "windows64.nvidia.tensorrt.portable.sha256.txt", "windows", "x86_64", CandidateClass.SUPPORT, False, public=20),
+    _asset("windows_tensorrt_split_sha256", "windows-x64-nvidia-tensorrt-portable.sha256.txt", "windows", "x86_64", CandidateClass.SUPPORT, False, public=20),
     _asset(
         "windows_nvidia_cuda13_portable",
-        "windows64.nvidia.cuda13.portable.zip",
+        "windows-x64-nvidia-cuda13-portable.zip",
         "windows",
         "x86_64",
         CandidateClass.PORTABLE_PRODUCT,
@@ -316,13 +320,13 @@ _WINDOWS_ASSETS = (
 )
 
 _LINUX_ASSETS = (
-    _asset("linux64_opencl", "linux64.opencl.zip", "linux", "x86_64", CandidateClass.LINUX_PRODUCT, True, public=0, notes_table=17, direct=20),
-    _asset("linux64_nvidia", "linux64.nvidia.zip", "linux", "x86_64", CandidateClass.LINUX_PRODUCT, True, public=1, notes_table=18, direct=21),
-    _asset("linux64", "linux64.with-katago.zip", "linux", "x86_64", CandidateClass.LINUX_PRODUCT, True, public=2, notes_table=16, direct=19),
+    _asset("linux64_opencl", "linux-x64-opencl.zip", "linux", "x86_64", CandidateClass.LINUX_PRODUCT, True, public=0, notes_table=17, direct=20),
+    _asset("linux64_nvidia", "linux-x64-nvidia-cuda12.zip", "linux", "x86_64", CandidateClass.LINUX_PRODUCT, True, public=1, notes_table=18, direct=21),
+    _asset("linux64", "linux-x64-cpu.zip", "linux", "x86_64", CandidateClass.LINUX_PRODUCT, True, public=2, notes_table=16, direct=19),
 )
 
 _MAC_ARM64_ASSETS = (
-    _asset("mac_arm64", "mac-apple-silicon.with-katago.dmg", "mac-arm64", "arm64", CandidateClass.DMG_PRODUCT, True, public=0, notes_table=14, direct=17),
+    _asset("mac_arm64", "macos-arm64-metal.dmg", "mac-arm64", "arm64", CandidateClass.DMG_PRODUCT, True, public=0, notes_table=14, direct=17),
 )
 
 _DISPATCH_INPUTS = (("release_prerelease", "true"),)

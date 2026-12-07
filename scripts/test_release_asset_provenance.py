@@ -32,7 +32,7 @@ class ReleaseAssetProvenanceTest(unittest.TestCase):
             provenance.expected_asset_names("linux", DATE_TAG, RELEASE_TAG), 1
         ):
             (self.release_dir / name).write_bytes(f"asset-{index}".encode("ascii"))
-        self.asset_name = provenance.expected_asset_names("linux", DATE_TAG, RELEASE_TAG)[-1]
+        self.asset_name = topology.asset_name("linux64", DATE_TAG, RELEASE_TAG)
         self.asset_file = self.release_dir / self.asset_name
         self.manifest_file = self.release_dir / provenance.PROVENANCE_FILENAME
         self.write_manifest(self.payload())

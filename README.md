@@ -94,17 +94,17 @@ GPU 백엔드는 장치·드라이버·런타임에 맞춰 선택하세요. 같�
 
 KG-next 릴리스에서 운영체제와 백엔드에 맞는 패키지를 선택합니다. 엔진이 없는 패키지나 직접 빌드한 앱은 엔진 실행 파일, 모델, 설정 파일을 별도로 지정해야 합니다. 모든 패키지가 KG-next 패치 엔진을 포함한다고 가정하지 마세요.
 
-**Intel Mac용 패키지는 제공하지 않습니다.** macOS 패키지는 Apple Silicon(M 시리즈)용 `mac-apple-silicon.with-katago.dmg`만 만들며, Intel(x86_64) Mac용 `mac-intel.with-katago.dmg`는 빌드하거나 릴리스에 올리지 않습니다. CI에 Intel Mac 검사가 없고, 릴리스 빌드에 쓰던 GitHub의 Intel macOS 러너도 2027년에 퇴역하기 때문입니다. Intel Mac에서는 아래 **소스 빌드** 절차로 JAR를 실행할 수 있지만 KG-next는 이 환경을 검증하지 않으며, 앱 내 웹 브라우저용 런타임도 제공하지 않습니다. Intel Mac용 KataGo 엔진도 제공하지 않습니다. 소스 빌드에서 엔진을 준비하는 `scripts/prepare_bundled_katago.sh`는 Intel Mac(Rosetta 셸 포함)에서 엔진을 받지 않고 안내를 출력한 뒤 멈추며, 앱의 KataGo 자동 설정도 엔진을 찾지 못하면 이 환경을 지원하지 않는다고 안내합니다. 직접 빌드하거나 설치한 KataGo를 **기존 KataGo 선택**으로 지정하세요. 이미 설치된 엔진과 저장한 엔진 설정은 그대로 동작합니다. 원본 LizzieYzy Next의 Intel Mac DMG에는 KG-next의 변경이 들어 있지 않습니다.
+**Intel Mac용 패키지는 제공하지 않습니다.** macOS 패키지는 Apple Silicon(M 시리즈)용 `macos-arm64-metal.dmg`만 만들며, Intel(x86_64) Mac용 `mac-intel.with-katago.dmg`는 빌드하거나 릴리스에 올리지 않습니다. CI에 Intel Mac 검사가 없고, 릴리스 빌드에 쓰던 GitHub의 Intel macOS 러너도 2027년에 퇴역하기 때문입니다. Intel Mac에서는 아래 **소스 빌드** 절차로 JAR를 실행할 수 있지만 KG-next는 이 환경을 검증하지 않으며, 앱 내 웹 브라우저용 런타임도 제공하지 않습니다. Intel Mac용 KataGo 엔진도 제공하지 않습니다. 소스 빌드에서 엔진을 준비하는 `scripts/prepare_bundled_katago.sh`는 Intel Mac(Rosetta 셸 포함)에서 엔진을 받지 않고 안내를 출력한 뒤 멈추며, 앱의 KataGo 자동 설정도 엔진을 찾지 못하면 이 환경을 지원하지 않는다고 안내합니다. 직접 빌드하거나 설치한 KataGo를 **기존 KataGo 선택**으로 지정하세요. 이미 설치된 엔진과 저장한 엔진 설정은 그대로 동작합니다. 원본 LizzieYzy Next의 Intel Mac DMG에는 KG-next의 변경이 들어 있지 않습니다.
 
 Windows 설치 제품명은 `KG-next`이며 NVIDIA·OpenCL 등 변형에는 백엔드 이름이 붙습니다. 원본 제품을 업그레이드 대상으로 오인하지 않도록 설치 식별자를 분리합니다. macOS 앱 이름도 `KG-next.app`입니다. 내부 Java 패키지명과 기존 SGF 분석 속성은 기보 호환성을 위해 유지합니다.
 
 앱 내 웹 브라우저는 **JCEF 152.0.6 / Chromium 152.0.7977.83**을 사용하며, Windows 10 이상 또는 macOS 13 이상이 필요합니다. Windows·macOS 전체 패키지에는 운영체제와 CPU에 맞는 브라우저 런타임을 포함합니다. 지원 기준은 [CEF 플랫폼 표](https://github.com/chromiumembedded/cef/blob/master/docs/branches_and_building.md)와 [의존성 안내](docs/DEPENDENCY_UPGRADE.md)를 참고하세요.
 
-**기존 JCEF 127 패키지에서 전환할 때는 새 전체 패키지를 사용하세요.** `windows64.core-update.zip`은 앱 JAR와 실행 설정만 갱신하고 JCEF를 교체하지 않으므로 이 전환에 사용할 수 없습니다. 앱과 같은 JCEF 버전의 런타임이 이미 설치된 경우에만 소형 업데이트를 사용하세요. JAR만 바꾸거나 구 런타임과 섞으면 앱 내 웹 브라우저를 열 수 없습니다. KG-next는 누락된 브라우저 런타임을 자동으로 내려받지 않습니다.
+**기존 JCEF 127 패키지에서 전환할 때는 새 전체 패키지를 사용하세요.** `windows-x64-app-update.zip`은 앱 JAR와 실행 설정만 갱신하고 JCEF를 교체하지 않으므로 이 전환에 사용할 수 없습니다. 앱과 같은 JCEF 버전의 런타임이 이미 설치된 경우에만 소형 업데이트를 사용하세요. JAR만 바꾸거나 구 런타임과 섞으면 앱 내 웹 브라우저를 열 수 없습니다. KG-next는 누락된 브라우저 런타임을 자동으로 내려받지 않습니다.
 
 Windows 전체 패키지에는 **ReadBoard 3.2.0**과 한국어 화면·.NET 실행 환경을 포함합니다. ReadBoard는 **Windows 10 1809(빌드 17763) 이상 또는 Windows 11**, **Microsoft Edge WebView2 Evergreen Runtime 123.0.2420.47 이상**이 필요합니다. WebView2는 시스템에 별도로 설치하는 런타임입니다. 없거나 버전이 낮으면 ReadBoard에서 공식 다운로드와 다시 시도를 안내합니다. 오프라인 PC는 미리 [Microsoft 공식 페이지](https://developer.microsoft.com/microsoft-edge/webview2/#download)의 **Evergreen Standalone Installer(x64)**로 설치하세요. [공식 3.2.0 변경 사항](https://github.com/qiyi71w/readboard/releases/tag/v3.2.0)에는 브라우저 보드 캡처 개선과 미니 모드가 포함됩니다.
 
-`core-update.zip`은 기존 ReadBoard를 교체하지 않습니다. **3.0.6에서 전환할 때는 새 전체 패키지를 사용하세요.** 3.0.6의 자체 업데이터는 새 WebView2 패키지를 자동 설치하지 못해 수동 다운로드로 연결합니다. KG-next와 ReadBoard를 모두 종료한 뒤, 기존 `app/readboard/`(구형 배치는 `readboard/`)에 있는 `config.readboard.json`, `config_readboard.txt`, `config_readboard_others.txt` 중 존재하는 파일을 백업하고 새 패키지의 `app/readboard/`에 복원하세요. 설정 형식 변환은 새 ReadBoard가 담당합니다. WebView2 패키지의 호스트 설치를 지원하는 버전부터는 KG-next가 종료 확인 후 이 세 설정 파일을 보존하여 업데이트합니다.
+`windows-x64-app-update.zip`은 기존 ReadBoard를 교체하지 않습니다. **3.0.6에서 전환할 때는 새 전체 패키지를 사용하세요.** 3.0.6의 자체 업데이터는 새 WebView2 패키지를 자동 설치하지 못해 수동 다운로드로 연결합니다. KG-next와 ReadBoard를 모두 종료한 뒤, 기존 `app/readboard/`(구형 배치는 `readboard/`)에 있는 `config.readboard.json`, `config_readboard.txt`, `config_readboard_others.txt` 중 존재하는 파일을 백업하고 새 패키지의 `app/readboard/`에 복원하세요. 설정 형식 변환은 새 ReadBoard가 담당합니다. WebView2 패키지의 호스트 설치를 지원하는 버전부터는 KG-next가 종료 확인 후 이 세 설정 파일을 보존하여 업데이트합니다.
 
 ### 소스 빌드
 

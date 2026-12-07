@@ -31,14 +31,14 @@
 
   <rect x="118" y="238" width="130" height="36" rx="18" fill="#1B4D3E"/>
   <text x="183" y="261" text-anchor="middle" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="18" font-weight="700" fill="#F7F0DF">MOST USERS</text>
-  <text x="118" y="322" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="34" font-weight="800" fill="#171513">with-katago</text>
+  <text x="118" y="322" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="34" font-weight="800" fill="#171513">Windows portable</text>
   <text x="118" y="360" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="21" font-weight="700" fill="#715B33">Bundled KataGo</text>
   <text x="118" y="402" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="18" font-weight="500" fill="#6F5A33">Fastest path from download</text>
   <text x="118" y="428" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="18" font-weight="500" fill="#6F5A33">to Fox sync and analysis.</text>
 
   <rect x="498" y="238" width="162" height="36" rx="18" fill="#2F4858"/>
   <text x="579" y="261" text-anchor="middle" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="18" font-weight="700" fill="#F5F7FA">CUSTOM SETUP</text>
-  <text x="498" y="322" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="34" font-weight="800" fill="#171513">without.engine</text>
+  <text x="498" y="322" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="34" font-weight="800" fill="#171513">without-engine</text>
   <text x="498" y="360" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="21" font-weight="700" fill="#715B33">Use your own engine</text>
   <text x="498" y="402" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="18" font-weight="500" fill="#6F5A33">Keep your existing KataGo,</text>
   <text x="498" y="428" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="18" font-weight="500" fill="#6F5A33">Leela, or remote setup.</text>
@@ -47,7 +47,7 @@
   <text x="940" y="261" text-anchor="middle" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="18" font-weight="700" fill="#FFF7E8">macOS</text>
   <text x="878" y="322" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="34" font-weight="800" fill="#171513">Apple Silicon dmg</text>
   <text x="878" y="360" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="21" font-weight="700" fill="#715B33">M-series Macs only</text>
-  <text x="878" y="402" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="18" font-weight="500" fill="#6F5A33">mac-arm64 for M-series.</text>
+  <text x="878" y="402" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="18" font-weight="500" fill="#6F5A33">macos-arm64 for M-series.</text>
   <text x="878" y="428" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="18" font-weight="500" fill="#6F5A33">No Intel Mac package.</text>
 
   <g>
@@ -59,9 +59,9 @@
     <text x="270" y="584" text-anchor="middle" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="16" font-weight="600" fill="#23201C">cpu / opencl / nvidia / installer</text>
 
     <text x="640" y="554" text-anchor="middle" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="18" font-weight="700" fill="#7A5926">macOS Apple Silicon</text>
-    <text x="640" y="584" text-anchor="middle" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="17" font-weight="600" fill="#23201C">mac-arm64.dmg</text>
+    <text x="640" y="584" text-anchor="middle" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="17" font-weight="600" fill="#23201C">macos-arm64-metal.dmg</text>
 
     <text x="1010" y="554" text-anchor="middle" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="18" font-weight="700" fill="#7A5926">Linux x64</text>
-    <text x="1010" y="584" text-anchor="middle" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="17" font-weight="600" fill="#23201C">linux64.with-katago</text>
+    <text x="1010" y="584" text-anchor="middle" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="17" font-weight="600" fill="#23201C">linux-x64-cpu.zip</text>
   </g>
 </svg>

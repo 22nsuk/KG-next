@@ -21,61 +21,61 @@ from scripts import sync_baidu_pan as baidu
 DATE_TAG = "2026-08-19"
 RELEASE_TAG = f"next-{DATE_TAG}.2"
 # Every public filename of RELEASE_TAG starts with this prefix.
-PREFIX = f"{DATE_TAG}-"
+PREFIX = f"KG-next-{DATE_TAG}.2-"
 SCRIPT = Path(__file__).with_name("release_asset_topology.py")
 
 WINDOWS_PUBLIC = (
-    f"{PREFIX}windows64.opencl.installer.exe",
-    f"{PREFIX}windows64.opencl.portable.zip",
-    f"{PREFIX}windows64.nvidia.installer.exe",
-    f"{PREFIX}windows64.nvidia.portable.zip",
-    f"{PREFIX}windows64.experimental.directml.portable.zip",
-    f"{PREFIX}windows64.experimental.openvino.portable.zip",
-    f"{PREFIX}windows64.experimental.rocm.gfx103x.portable.zip",
-    f"{PREFIX}windows64.experimental.rocm.gfx110x.portable.zip",
-    f"{PREFIX}windows64.experimental.rocm.gfx1151.portable.zip",
-    f"{PREFIX}windows64.experimental.rocm.gfx120x.portable.zip",
-    f"{PREFIX}windows64.with-katago.installer.exe",
-    f"{PREFIX}windows64.with-katago.portable.zip",
-    f"{PREFIX}windows64.without.engine.installer.exe",
-    f"{PREFIX}windows64.without.engine.portable.zip",
-    f"{PREFIX}windows64.core-update.zip",
-    f"{PREFIX}windows64.nvidia.tensorrt.portable.7z.001",
-    f"{PREFIX}windows64.nvidia.tensorrt.portable.7z.002",
-    f"{PREFIX}windows64.nvidia.tensorrt.portable.README.txt",
-    f"{PREFIX}windows64.nvidia.tensorrt.portable.manifest.json",
-    f"{PREFIX}windows64.nvidia.tensorrt.portable.sha256.txt",
-    f"{PREFIX}windows64.nvidia.cuda13.portable.zip",
+    f"{PREFIX}windows-x64-opencl-installer.exe",
+    f"{PREFIX}windows-x64-opencl-portable.zip",
+    f"{PREFIX}windows-x64-nvidia-cuda12-installer.exe",
+    f"{PREFIX}windows-x64-nvidia-cuda12-portable.zip",
+    f"{PREFIX}windows-x64-experimental-directml-portable.zip",
+    f"{PREFIX}windows-x64-experimental-openvino-portable.zip",
+    f"{PREFIX}windows-x64-experimental-rocm-gfx103x-portable.zip",
+    f"{PREFIX}windows-x64-experimental-rocm-gfx110x-portable.zip",
+    f"{PREFIX}windows-x64-experimental-rocm-gfx1151-portable.zip",
+    f"{PREFIX}windows-x64-experimental-rocm-gfx120x-portable.zip",
+    f"{PREFIX}windows-x64-cpu-installer.exe",
+    f"{PREFIX}windows-x64-cpu-portable.zip",
+    f"{PREFIX}windows-x64-without-engine-installer.exe",
+    f"{PREFIX}windows-x64-without-engine-portable.zip",
+    f"{PREFIX}windows-x64-app-update.zip",
+    f"{PREFIX}windows-x64-nvidia-tensorrt-portable.7z.001",
+    f"{PREFIX}windows-x64-nvidia-tensorrt-portable.7z.002",
+    f"{PREFIX}windows-x64-nvidia-tensorrt-portable.README.txt",
+    f"{PREFIX}windows-x64-nvidia-tensorrt-portable.manifest.json",
+    f"{PREFIX}windows-x64-nvidia-tensorrt-portable.sha256.txt",
+    f"{PREFIX}windows-x64-nvidia-cuda13-portable.zip",
 )
 LINUX_PUBLIC = (
-    f"{PREFIX}linux64.opencl.zip",
-    f"{PREFIX}linux64.nvidia.zip",
-    f"{PREFIX}linux64.with-katago.zip",
+    f"{PREFIX}linux-x64-opencl.zip",
+    f"{PREFIX}linux-x64-nvidia-cuda12.zip",
+    f"{PREFIX}linux-x64-cpu.zip",
 )
-MAC_ARM64_PUBLIC = (f"{PREFIX}mac-apple-silicon.with-katago.dmg",)
+MAC_ARM64_PUBLIC = (f"{PREFIX}macos-arm64-metal.dmg",)
 DIRECT_DOWNLOAD = (
-    f"{PREFIX}windows64.opencl.portable.zip",
-    f"{PREFIX}windows64.core-update.zip",
-    f"{PREFIX}windows64.opencl.installer.exe",
-    f"{PREFIX}windows64.with-katago.portable.zip",
-    f"{PREFIX}windows64.with-katago.installer.exe",
-    f"{PREFIX}windows64.nvidia.portable.zip",
-    f"{PREFIX}windows64.nvidia.installer.exe",
-    f"{PREFIX}windows64.experimental.directml.portable.zip",
-    f"{PREFIX}windows64.experimental.openvino.portable.zip",
-    f"{PREFIX}windows64.experimental.rocm.gfx103x.portable.zip",
-    f"{PREFIX}windows64.experimental.rocm.gfx110x.portable.zip",
-    f"{PREFIX}windows64.experimental.rocm.gfx1151.portable.zip",
-    f"{PREFIX}windows64.experimental.rocm.gfx120x.portable.zip",
-    f"{PREFIX}windows64.nvidia.tensorrt.portable.7z.001",
-    f"{PREFIX}windows64.nvidia.tensorrt.portable.7z.002",
-    f"{PREFIX}windows64.without.engine.portable.zip",
-    f"{PREFIX}windows64.without.engine.installer.exe",
-    f"{PREFIX}mac-apple-silicon.with-katago.dmg",
-    f"{PREFIX}linux64.with-katago.zip",
-    f"{PREFIX}linux64.opencl.zip",
-    f"{PREFIX}linux64.nvidia.zip",
-    f"{PREFIX}windows64.nvidia.cuda13.portable.zip",
+    f"{PREFIX}windows-x64-opencl-portable.zip",
+    f"{PREFIX}windows-x64-app-update.zip",
+    f"{PREFIX}windows-x64-opencl-installer.exe",
+    f"{PREFIX}windows-x64-cpu-portable.zip",
+    f"{PREFIX}windows-x64-cpu-installer.exe",
+    f"{PREFIX}windows-x64-nvidia-cuda12-portable.zip",
+    f"{PREFIX}windows-x64-nvidia-cuda12-installer.exe",
+    f"{PREFIX}windows-x64-experimental-directml-portable.zip",
+    f"{PREFIX}windows-x64-experimental-openvino-portable.zip",
+    f"{PREFIX}windows-x64-experimental-rocm-gfx103x-portable.zip",
+    f"{PREFIX}windows-x64-experimental-rocm-gfx110x-portable.zip",
+    f"{PREFIX}windows-x64-experimental-rocm-gfx1151-portable.zip",
+    f"{PREFIX}windows-x64-experimental-rocm-gfx120x-portable.zip",
+    f"{PREFIX}windows-x64-nvidia-tensorrt-portable.7z.001",
+    f"{PREFIX}windows-x64-nvidia-tensorrt-portable.7z.002",
+    f"{PREFIX}windows-x64-without-engine-portable.zip",
+    f"{PREFIX}windows-x64-without-engine-installer.exe",
+    f"{PREFIX}macos-arm64-metal.dmg",
+    f"{PREFIX}linux-x64-cpu.zip",
+    f"{PREFIX}linux-x64-opencl.zip",
+    f"{PREFIX}linux-x64-nvidia-cuda12.zip",
+    f"{PREFIX}windows-x64-nvidia-cuda13-portable.zip",
 )
 NOTES_TABLE_KEYS = (
     "windows_opencl_portable",
@@ -137,8 +137,8 @@ class ReleaseAssetTopologyContractTest(unittest.TestCase):
         )
         self.assertEqual(
             (
-                f"{PREFIX}windows64.nvidia.tensorrt.portable.7z.001",
-                f"{PREFIX}windows64.nvidia.tensorrt.portable.7z.002",
+                f"{PREFIX}windows-x64-nvidia-tensorrt-portable.7z.001",
+                f"{PREFIX}windows-x64-nvidia-tensorrt-portable.7z.002",
             ),
             (
                 topology.asset_name("windows_tensorrt_split_001", DATE_TAG, RELEASE_TAG),
@@ -322,7 +322,8 @@ class ReleaseAssetTopologyContractTest(unittest.TestCase):
         self.assertTrue(rule.matches(name))
         self.assertTrue(rule.matches(name, date_tag=DATE_TAG))
         self.assertTrue(rule.matches(name, release_tag=RELEASE_TAG))
-        self.assertTrue(rule.matches(name, release_tag=f"next-{DATE_TAG}.1"))
+        self.assertFalse(rule.matches(name, release_tag=f"next-{DATE_TAG}.1"))
+        self.assertFalse(rule.matches(name, release_tag=f"next-{DATE_TAG}.12"))
         self.assertFalse(rule.matches(name, date_tag="2026-08-18"))
         self.assertFalse(rule.matches(name, release_tag="next-2026-08-18.2"))
         self.assertFalse(rule.matches(name, release_tag="not-a-tag"))
@@ -333,6 +334,9 @@ class ReleaseAssetTopologyContractTest(unittest.TestCase):
             "linux64",
             topology.asset_for_name("linux", DATE_TAG, RELEASE_TAG, name).key,
         )
+        development = rule.render(DATE_TAG, topology.DEVELOPMENT_RELEASE_TAG)
+        self.assertEqual("KG-next-dev-linux-x64-cpu.zip", development)
+        self.assertFalse(rule.matches(development))
 
 
 class ExpectedNamesCliTest(unittest.TestCase):
@@ -562,7 +566,7 @@ class LinuxValidatorSmokeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             release_dir = Path(temp)
             self.write_linux_inventory(release_dir, LINUX_PUBLIC)
-            (release_dir / f"{PREFIX}linux64-sha256.txt").write_text("deadbeef\n")
+            (release_dir / f"{PREFIX}linux-x64-sha256.txt").write_text("deadbeef\n")
             result = self.run_validator(release_dir)
             self.assertNotEqual(0, result.returncode)
             combined = result.stdout + result.stderr

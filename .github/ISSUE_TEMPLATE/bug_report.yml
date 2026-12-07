@@ -17,7 +17,7 @@ body:
     attributes:
       label: Package Name
       description: 你下载的安装包文件名 / Which release asset did you use?
-      placeholder: 2026-03-16-windows64.with-katago.zip
+      placeholder: KG-next-2026-12-07.2-windows-x64-cpu-portable.zip
     validations:
       required: true
   - type: dropdown

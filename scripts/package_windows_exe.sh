@@ -1030,7 +1030,7 @@ EOF
   cat >>"$note_file" <<EOF
 
 Download verification:
-- Compare the file hash with ${DATE_TAG}-${ARCH_TAG}-sha256.txt
+- Compare the file hash with the sha256 digest GitHub shows for the asset on the release page
 - PowerShell:
   Get-FileHash <filename> -Algorithm SHA256
 - Command Prompt:
@@ -1042,7 +1042,7 @@ What is bundled:
 - Native Windows readboard is pinned to qiyi71w/readboard ${READBOARD_RELEASE_TAG} (${READBOARD_ASSET_NAME}, SHA256 ${READBOARD_ASSET_SHA256}).
 - ReadBoard requires Windows 10 version 1809 (build 17763) or later and Microsoft Edge WebView2 Evergreen Runtime 123.0.2420.47 or later. Its .NET runtime is bundled; the shared WebView2 browser runtime is not.
 - If WebView2 is missing or outdated, ReadBoard offers the official download page and Retry. For offline machines, install Microsoft's Evergreen Standalone Installer (x64) first: https://developer.microsoft.com/microsoft-edge/webview2/#download
-- core-update.zip preserves the installed ReadBoard version. Moving from 3.0.6 requires a new full package; its old updater only offers manual download for WebView2 assets. Exit KG-next and ReadBoard, back up config.readboard.json, config_readboard.txt and config_readboard_others.txt if present in the old readboard directory, then restore them into the new app/readboard directory.
+- app-update.zip preserves the installed ReadBoard version. Moving from 3.0.6 requires a new full package; its old updater only offers manual download for WebView2 assets. Exit KG-next and ReadBoard, back up config.readboard.json, config_readboard.txt and config_readboard_others.txt if present in the old readboard directory, then restore them into the new app/readboard directory.
 - For helper versions supporting hosted WebView2 updates, the host waits for exit and preserves those settings before directory replacement. Directory replacement failures attempt rollback; later helper startup failures are reported without automatic rollback.
 - The retired Java readboard helper is not bundled; the app keeps a single native readboard sync entry.
 - The JCEF browser runtime for Yike web page and Yike hall is included in 'jcef-bundle/' (${JCEF_RELEASE_TAG}, SHA256 ${JCEF_ASSET_SHA256}), so these entries do not download browser components on first use.
@@ -1050,7 +1050,7 @@ EOF
 
   if [[ "$has_with_katago" == "true" ]]; then
     cat >>"$note_file" <<'EOF'
-- The with-katago assets also include bundled KataGo and a default weight.
+- The cpu, opencl and nvidia assets also include bundled KataGo and a default weight.
 - First launch should auto-configure the bundled engine for most users.
 - The CPU assets use the official KataGo CPU build as a compatibility fallback when OpenCL is not suitable.
 - The CPU assets also support Smart Optimize and can save a better thread setting automatically after benchmarking.

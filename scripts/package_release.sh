@@ -249,7 +249,7 @@ How to use:
    ./start-linux64.sh
 
 How to verify the download:
-- Compare the file hash with ${DATE_TAG}-linux64-sha256.txt
+- Compare the file hash with the sha256 digest GitHub shows for the asset on the release page
 - Example commands:
   shasum -a 256 $(basename "$cpu_asset_path")
   sha256sum $(basename "$opencl_asset_path")

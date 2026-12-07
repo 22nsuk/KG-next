@@ -22,24 +22,24 @@
 
 | 包 | 平台 | 当前状态 | 已确认内容 | 备注 |
 | --- | --- | --- | --- | --- |
-| `windows64.opencl.portable.zip` | Windows x64 | `Build verified` | 默认推荐免安装包已纳入正式发布矩阵 | 当前面向大多数 Windows 用户的首推下载 |
-| `windows64.opencl.installer.exe` | Windows x64 | `Build verified` | OpenCL 安装器已纳入正式发布矩阵 | 面向更偏好安装流程的 Windows 用户 |
-| `windows64.with-katago.portable.zip` | Windows x64 | `Build verified` | CPU 兜底便携包工作流和公开 release 资产已验证 | OpenCL 不稳定时的兼容兜底 |
-| `windows64.with-katago.installer.exe` | Windows x64 | `Build verified` | CPU 兜底安装器工作流和公开 release 资产已验证 | 面向想安装的 CPU 兜底用户 |
-| `windows64.nvidia.portable.zip` | Windows x64 + RTX 20/30/40/50 | `Maintainer tested` | RTX 3070 已完成统一 CUDA 12.8/cuDNN 9.8 便携包、B11 首次启动、测速、快速曲线和模型切换实测 | RTX 40/50 仍需社区反馈 |
-| `windows64.nvidia.installer.exe` | Windows x64 + RTX 20/30/40/50 | `Build verified` | 统一 NVIDIA CUDA 安装器已纳入发布矩阵 | 安装器和更多显卡型号需要真实反馈 |
-| `windows64.without.engine.portable.zip` | Windows x64 | `Build verified` | 无引擎便携包已纳入正式发布矩阵 | 面向进阶用户 |
-| `windows64.without.engine.installer.exe` | Windows x64 | `Build verified` | 无引擎安装器已纳入正式发布矩阵 | 面向想安装但自己配引擎的用户 |
-| `mac-apple-silicon.with-katago.dmg` | macOS Apple Silicon | `Maintainer tested` | 安装、启动、界面打开、野狐昵称抓谱入口可见 | 当前最完整的实机验证链路 |
-| `linux64.with-katago.zip` | Linux x64 | `Build verified` | 整合包继续提供 | 需要真实 Linux 桌面反馈 |
-| `linux64.opencl.zip` | Linux x64 + OpenCL | `Build verified` | OpenCL 包继续提供 | 需要真实 Linux OpenCL 反馈 |
-| `linux64.nvidia.zip` | Linux x64 + NVIDIA | `Build verified` | NVIDIA CUDA 包继续提供 | 需要真实 Linux NVIDIA 反馈 |
-| `windows64.experimental.directml.portable.zip` | Windows x64 + DirectX 12 GPU | `Needs report` | 官方资产、包结构和启动器纳入 CI | 需要匹配 GPU 真机反馈 |
-| `windows64.experimental.openvino.portable.zip` | Windows x64 + Intel | `Needs report` | 官方资产、包结构和启动器纳入 CI | 需要 Intel CPU/iGPU/NPU 真机反馈 |
-| `windows64.experimental.rocm.gfx103x.portable.zip` | Windows x64 + AMD RDNA2 | `Needs report` | ROCm 架构包及数据目录纳入 CI | 需要 RDNA2 真机反馈 |
-| `windows64.experimental.rocm.gfx110x.portable.zip` | Windows x64 + AMD RDNA3 | `Needs report` | ROCm 架构包及数据目录纳入 CI | 需要 RDNA3 桌面显卡反馈 |
-| `windows64.experimental.rocm.gfx1151.portable.zip` | Windows x64 + AMD RDNA3.5 | `Needs report` | ROCm 架构包及数据目录纳入 CI | 需要对应 APU/NPU 真机反馈 |
-| `windows64.experimental.rocm.gfx120x.portable.zip` | Windows x64 + AMD RDNA4 | `Needs report` | ROCm 架构包及数据目录纳入 CI | 需要 RDNA4 真机反馈 |
+| `windows-x64-opencl-portable.zip` | Windows x64 | `Build verified` | 默认推荐免安装包已纳入正式发布矩阵 | 当前面向大多数 Windows 用户的首推下载 |
+| `windows-x64-opencl-installer.exe` | Windows x64 | `Build verified` | OpenCL 安装器已纳入正式发布矩阵 | 面向更偏好安装流程的 Windows 用户 |
+| `windows-x64-cpu-portable.zip` | Windows x64 | `Build verified` | CPU 兜底便携包工作流和公开 release 资产已验证 | OpenCL 不稳定时的兼容兜底 |
+| `windows-x64-cpu-installer.exe` | Windows x64 | `Build verified` | CPU 兜底安装器工作流和公开 release 资产已验证 | 面向想安装的 CPU 兜底用户 |
+| `windows-x64-nvidia-cuda12-portable.zip` | Windows x64 + RTX 20/30/40/50 | `Maintainer tested` | RTX 3070 已完成统一 CUDA 12.8/cuDNN 9.8 便携包、B11 首次启动、测速、快速曲线和模型切换实测 | RTX 40/50 仍需社区反馈 |
+| `windows-x64-nvidia-cuda12-installer.exe` | Windows x64 + RTX 20/30/40/50 | `Build verified` | 统一 NVIDIA CUDA 安装器已纳入发布矩阵 | 安装器和更多显卡型号需要真实反馈 |
+| `windows-x64-without-engine-portable.zip` | Windows x64 | `Build verified` | 无引擎便携包已纳入正式发布矩阵 | 面向进阶用户 |
+| `windows-x64-without-engine-installer.exe` | Windows x64 | `Build verified` | 无引擎安装器已纳入正式发布矩阵 | 面向想安装但自己配引擎的用户 |
+| `macos-arm64-metal.dmg` | macOS Apple Silicon | `Maintainer tested` | 安装、启动、界面打开、野狐昵称抓谱入口可见 | 当前最完整的实机验证链路 |
+| `linux-x64-cpu.zip` | Linux x64 | `Build verified` | 整合包继续提供 | 需要真实 Linux 桌面反馈 |
+| `linux-x64-opencl.zip` | Linux x64 + OpenCL | `Build verified` | OpenCL 包继续提供 | 需要真实 Linux OpenCL 反馈 |
+| `linux-x64-nvidia-cuda12.zip` | Linux x64 + NVIDIA | `Build verified` | NVIDIA CUDA 包继续提供 | 需要真实 Linux NVIDIA 反馈 |
+| `windows-x64-experimental-directml-portable.zip` | Windows x64 + DirectX 12 GPU | `Needs report` | 官方资产、包结构和启动器纳入 CI | 需要匹配 GPU 真机反馈 |
+| `windows-x64-experimental-openvino-portable.zip` | Windows x64 + Intel | `Needs report` | 官方资产、包结构和启动器纳入 CI | 需要 Intel CPU/iGPU/NPU 真机反馈 |
+| `windows-x64-experimental-rocm-gfx103x-portable.zip` | Windows x64 + AMD RDNA2 | `Needs report` | ROCm 架构包及数据目录纳入 CI | 需要 RDNA2 真机反馈 |
+| `windows-x64-experimental-rocm-gfx110x-portable.zip` | Windows x64 + AMD RDNA3 | `Needs report` | ROCm 架构包及数据目录纳入 CI | 需要 RDNA3 桌面显卡反馈 |
+| `windows-x64-experimental-rocm-gfx1151-portable.zip` | Windows x64 + AMD RDNA3.5 | `Needs report` | ROCm 架构包及数据目录纳入 CI | 需要对应 APU/NPU 真机反馈 |
+| `windows-x64-experimental-rocm-gfx120x-portable.zip` | Windows x64 + AMD RDNA4 | `Needs report` | ROCm 架构包及数据目录纳入 CI | 需要 RDNA4 真机反馈 |
 
 说明：TensorRT 是 RTX 30 系及以下 NVIDIA 显卡的可选方案，普通用户从软件内按需安装；RTX 40/50 默认推荐统一 CUDA 包。GitHub Release 同时保留可选离线分卷并校验数量、清单、大小和 SHA-256。没有对应设备的 DirectML/OpenVINO/ROCm 项目只记录构建验证，不标记实机通过。
 
@@ -67,7 +67,7 @@
 - 包能不能正常下载、安装、解压或挂载
 - 首次启动是否被系统安全策略拦截
 - 程序能不能进入主界面
-- `with-katago` 包里引擎是否正常加载
+- 内置引擎包里引擎是否正常加载
 - “野狐棋谱（输入野狐昵称获取）”是否能抓到公开棋谱
 
 ## 如何补充反馈

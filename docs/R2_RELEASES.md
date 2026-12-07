@@ -24,7 +24,7 @@ R2 桶名固定为 `lizzieyzy-next-downloads`，安装包只保留一个正式�
 包含以下 12 个镜像对象，数量或名称不一致会直接停止：
 
 - 4 个 Windows 免安装包：OpenCL、CPU、统一 NVIDIA CUDA、无引擎
-- `windows64.core-update.zip`
+- `windows-x64-app-update.zip`
 - macOS Apple Silicon DMG（Intel Mac DMG 已退出发布，不再镜像）
 - Windows AMD RX 9000 / RDNA4 `gfx120x` ROCm 实验免安装包
 - TensorRT `.7z.001`、`.7z.002`、README、manifest、SHA-256 文件
@@ -120,7 +120,7 @@ Ed25519 私钥只能存在于 GitHub Secret；应用内只包含公钥。更换�
 签名、通道、版本、大小或 SHA-256 不正确时拒绝安装。
 通道选择写入 `update-channel`，缺省为正式；切换通道不改已安装文件，也不自动降级。
 
-- Windows 使用 `core-update` 原位更新并保留用户数据、引擎和权重。
+- Windows 使用 `app-update` 包原位更新并保留用户数据、引擎和权重。
 - macOS 按 CPU 架构下载并校验 DMG，随后打开 DMG，不直接修改已签名 App。
 - Linux 从 GitHub 下载匹配 flavor 的 zip，完成后打开下载目录。
 - 下载使用 `.part` 断点续传，支持暂停、继续、取消和重试；R2 失败会带着已有进度切换

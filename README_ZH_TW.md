@@ -66,20 +66,20 @@
 
 | 你的情況 | 到 Releases 裡找包含這個關鍵字的檔案 |
 | --- | --- |
-| Windows，RTX 20/30/40/50 NVIDIA 顯示卡，推薦，免安裝 | `*windows64.nvidia.portable.zip` |
-| Windows，RTX 20/30/40/50 NVIDIA 顯示卡，想安裝 | `*windows64.nvidia.installer.exe` |
-| Windows，AMD / Intel / 較舊 NVIDIA 顯示卡，免安裝 | `*windows64.opencl.portable.zip` |
-| Windows，AMD / Intel / 較舊 NVIDIA 顯示卡，想安裝 | `*windows64.opencl.installer.exe` |
-| Windows，沒有合適 GPU 或 GPU 版本無法啟動，CPU 相容版 | `*windows64.with-katago.portable.zip` |
-| Windows，CPU 相容版，想安裝 | `*windows64.with-katago.installer.exe` |
+| Windows，RTX 20/30/40/50 NVIDIA 顯示卡，推薦，免安裝 | `*windows-x64-nvidia-cuda12-portable.zip` |
+| Windows，RTX 20/30/40/50 NVIDIA 顯示卡，想安裝 | `*windows-x64-nvidia-cuda12-installer.exe` |
+| Windows，AMD / Intel / 較舊 NVIDIA 顯示卡，免安裝 | `*windows-x64-opencl-portable.zip` |
+| Windows，AMD / Intel / 較舊 NVIDIA 顯示卡，想安裝 | `*windows-x64-opencl-installer.exe` |
+| Windows，沒有合適 GPU 或 GPU 版本無法啟動，CPU 相容版 | `*windows-x64-cpu-portable.zip` |
+| Windows，CPU 相容版，想安裝 | `*windows-x64-cpu-installer.exe` |
 | Windows，RTX 30 系及以下，選裝 TensorRT | 先使用 NVIDIA 套件，再從 `KataGo 自動設定` 安裝 TensorRT |
-| Windows，DirectX 12 GPU，測試 DirectML | `*windows64.experimental.directml.portable.zip` |
-| Windows，Intel GPU/NPU，測試 OpenVINO | `*windows64.experimental.openvino.portable.zip` |
-| Windows，支援的 AMD GPU，測試 ROCm | 選擇對應的 `*windows64.experimental.rocm.*.portable.zip` |
-| Windows，自己設定引擎，免安裝 | `*windows64.without.engine.portable.zip` |
-| Windows，自己設定引擎，想安裝 | `*windows64.without.engine.installer.exe` |
-| macOS Apple Silicon | `*mac-apple-silicon.with-katago.dmg` |
-| Linux | `*linux64.with-katago.zip` |
+| Windows，DirectX 12 GPU，測試 DirectML | `*windows-x64-experimental-directml-portable.zip` |
+| Windows，Intel GPU/NPU，測試 OpenVINO | `*windows-x64-experimental-openvino-portable.zip` |
+| Windows，支援的 AMD GPU，測試 ROCm | 選擇對應的 `*windows-x64-experimental-rocm-*-portable.zip` |
+| Windows，自己設定引擎，免安裝 | `*windows-x64-without-engine-portable.zip` |
+| Windows，自己設定引擎，想安裝 | `*windows-x64-without-engine-installer.exe` |
+| macOS Apple Silicon | `*macos-arm64-metal.dmg` |
+| Linux | `*linux-x64-cpu.zip` |
 
 完整套件的 CPU、OpenCL、CUDA、TensorRT、Metal 後端及 Linux 套件均使用 KataGo `v1.18.2`。Linux NVIDIA 仍使用 CUDA 12.1，以兼顧執行環境相容性。
 
@@ -90,7 +90,7 @@ NVIDIA 和 TensorRT 說明：
 - `KataGo 自動設定` 會偵測 NVIDIA GPU 和 Compute Capability，並提示是否適合 TensorRT；偵測失敗時仍可手動繼續。
 - RTX 40/50 預設使用 CUDA。TensorRT 是 RTX 30 系及以下的選用方案。
 - NVIDIA 驅動 `570.65` 及以上可直接載入；`528.33–570.64` 首次啟動時會執行一次輕量推論測試；更舊的驅動會顯示修復狀態。
-- GTX 10 系及更舊的顯示卡應使用 OpenCL。OpenCL 不穩定時，改用 `*windows64.with-katago.portable.zip`。
+- GTX 10 系及更舊的顯示卡應使用 OpenCL。OpenCL 不穩定時，改用 `*windows-x64-cpu-portable.zip`。
 
 ## 三步開始
 

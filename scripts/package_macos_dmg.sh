@@ -149,7 +149,7 @@ else
   PACKAGE_FLAVOR="without.engine"
   PACKAGE_NOTE="No bundled KataGo in this macOS package."
   # Local-only build: no public release asset has this name.
-  DMG_NAME="${RELEASE_ASSET_PREFIX}${PUBLIC_ARCH_TAG}.without.engine.dmg"
+  DMG_NAME="${RELEASE_ASSET_PREFIX}macos-arm64-without-engine.dmg"
 fi
 
 copy_bundle_engine_assets() {
@@ -325,7 +325,7 @@ Install:
 3. Launch it from Applications.
 
 Download verification:
-- Compare the file hash with $(basename "$SHA256_FILE")
+- Compare the file hash with the sha256 digest GitHub shows for the asset on the release page
 - Example:
   shasum -a 256 $(basename "$FINAL_DMG")
 
