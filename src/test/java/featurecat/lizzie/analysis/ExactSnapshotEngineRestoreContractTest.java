@@ -732,6 +732,42 @@ class ExactSnapshotEngineRestoreContractTest {
   }
 
   @Test
+  void remoteComputeReaderStillListingItsCommandsDoesNotNamePlayerToMoveYet() throws Exception {
+    try (TestHarness harness = TestHarness.open(false)) {
+      BoardHistoryList history = SGFParser.parseSgf("(;SZ[3]KM[7.5]AB[aa][bb]AW[cc]PL[W])", true);
+      Leelaz engine = new Leelaz("");
+      engine.useRemoteCompute = true;
+      ExactSnapshotRestoreProtocolFixture.Transport transport =
+          ExactSnapshotRestoreProtocolFixture.install(
+              engine, command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+      // The reader collects list_commands lines as they arrive and binds the list to itself only
+      // at the blank line that ends the response.
+      engine.commandLists.addAll(List.of("set_position", "kg-set-player-to-move"));
+      ExactSnapshotEngineRestore.PreparedRestore whileListing =
+          ExactSnapshotEngineRestore.freezeHistoryPosition(history.getStart(), 0, 7.5)
+              .prepare(engine.captureBoardSyncExactSnapshotRestoreAdmission());
+
+      ExactSnapshotEngineRestore.Failure failure =
+          assertThrows(ExactSnapshotEngineRestore.Failure.class, whileListing::execute);
+      assertEquals(
+          ExactSnapshotEngineRestore.FailureCategory.UNSUPPORTED_REMOTE_POSITION,
+          failure.category());
+      assertTrue(transport.commands().isEmpty(), transport.commands().toString());
+
+      engine.advertiseCommandsForTest(List.of("set_position", "kg-set-player-to-move"));
+      ExactSnapshotEngineRestore.freezeHistoryPosition(history.getStart(), 0, 7.5)
+          .prepare(engine.captureBoardSyncExactSnapshotRestoreAdmission())
+          .execute();
+
+      assertEquals(
+          List.of(
+              "clear_board", "boardsize 3", "komi 7.5", "set_position B A3 B B2 W C1",
+              "kg-set-player-to-move W"),
+          transport.commands());
+    }
+  }
+
+  @Test
   void playerToMoveIsAPositionWriteInsideTheSetPositionLineage() throws Exception {
     try (TestHarness harness = TestHarness.open(false)) {
       Method mutation = Leelaz.class.getDeclaredMethod("analysisStateMutation", String.class);
