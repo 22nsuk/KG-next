@@ -83,6 +83,19 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 class AnalysisEngineRequestTest {
   private static final int BOARD_SIZE = 3;
+  private static final List<String> FOREGROUND_COMMANDS =
+      List.of(
+          "stop",
+          "boardsize",
+          "komi",
+          "kata-get-rules",
+          "kata-set-rules",
+          "clear_board",
+          "play",
+          "set_position",
+          "kata-analyze");
+  private static final String FOREGROUND_RULES =
+      "{\"koRule\":\"POSITIONAL\",\"scoringRule\":\"AREA\",\"taxRule\":\"NONE\"}";
   private final List<Leelaz> createdForegroundEngines = new ArrayList<>();
 
   @AfterEach
@@ -1673,6 +1686,217 @@ class AnalysisEngineRequestTest {
           output
               .toString(StandardCharsets.UTF_8)
               .endsWith("830000003 kata-set-rules " + originalRules + "\n"));
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void foregroundLeaseNamesWhiteToPlayOnlyWhenItsReaderAdvertisedIt(boolean advertised)
+      throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      BoardHistoryList history = whiteToPlaySnapshotWithWhiteMove();
+      Leelaz foreground = reusableForegroundEngine(true);
+      ByteArrayOutputStream output = installLeelazOutput(foreground);
+      advertiseForegroundCommands(foreground, advertised);
+
+      boardWithHistory(history);
+      List<String> commands = foregroundLeaseCommands(foreground, output);
+
+      List<String> expected =
+          new ArrayList<>(
+              List.of(
+                  "boardsize 3",
+                  "komi 7.5",
+                  "kata-set-rules " + FOREGROUND_RULES,
+                  "set_position B A3 W C3"));
+      if (advertised) expected.add("kg-set-player-to-move W");
+      expected.add("play W B2");
+      assertEquals(expected, commands.subList(0, commands.size() - 1));
+      assertTrue(lastCommand(commands).startsWith("kata-analyze B "), commands::toString);
+    }
+  }
+
+  @Test
+  void foregroundLeaseLeavesABlackToPlayPositionAsSetPositionLeftIt() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      Stone[] snapshotStones = stones(placement(0, 0, Stone.BLACK), placement(2, 0, Stone.WHITE));
+      BoardHistoryList history =
+          new BoardHistoryList(
+              snapshotNode(snapshotStones, Optional.empty(), Stone.EMPTY, true, 58));
+      history.add(
+          moveNode(
+              stones(
+                  placement(0, 0, Stone.BLACK),
+                  placement(2, 0, Stone.WHITE),
+                  placement(1, 1, Stone.BLACK)),
+              new int[] {1, 1},
+              Stone.BLACK,
+              false,
+              59));
+      Leelaz foreground = reusableForegroundEngine(true);
+      ByteArrayOutputStream output = installLeelazOutput(foreground);
+      advertiseForegroundCommands(foreground, true);
+
+      boardWithHistory(history);
+      List<String> commands = foregroundLeaseCommands(foreground, output);
+
+      assertEquals(
+          List.of(
+              "boardsize 3",
+              "komi 7.5",
+              "kata-set-rules " + FOREGROUND_RULES,
+              "set_position B A3 W C3",
+              "play B B2"),
+          commands.subList(0, commands.size() - 1));
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void foregroundLeaseTakesTheTurnOfAnEmptyStartingPosition(boolean whiteFirst)
+      throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      // A black-first empty root needs no anchor at all; a white-first one is an anchor without
+      // stones, and set_position alone would hand its first move to Black.
+      BoardHistoryList history =
+          new BoardHistoryList(
+              snapshotNode(emptyStones(), Optional.empty(), Stone.EMPTY, !whiteFirst, 0));
+      Stone firstColor = whiteFirst ? Stone.WHITE : Stone.BLACK;
+      history.add(
+          moveNode(
+              stones(placement(1, 1, firstColor)), new int[] {1, 1}, firstColor, whiteFirst, 1));
+      Leelaz foreground = reusableForegroundEngine(true);
+      ByteArrayOutputStream output = installLeelazOutput(foreground);
+      advertiseForegroundCommands(foreground, true);
+
+      boardWithHistory(history);
+      List<String> commands = foregroundLeaseCommands(foreground, output);
+
+      List<String> expected =
+          new ArrayList<>(
+              List.of(
+                  "boardsize 3", "komi 7.5", "kata-set-rules " + FOREGROUND_RULES, "set_position"));
+      if (whiteFirst) expected.add("kg-set-player-to-move W");
+      expected.add(whiteFirst ? "play W B2" : "play B B2");
+      assertEquals(expected, commands.subList(0, commands.size() - 1));
+    }
+  }
+
+  @Test
+  void foregroundLeaseGivesWhiteTheFirstMoveAfterConfiguredHandicapStones() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
+      history.add(
+          moveNode(
+              stones(
+                  placement(0, 0, Stone.BLACK),
+                  placement(1, 0, Stone.BLACK),
+                  placement(1, 1, Stone.WHITE)),
+              new int[] {1, 1},
+              Stone.WHITE,
+              true,
+              1));
+      boardWithHistory(history);
+      // The handicap stones live in the board's start list; the empty root only says who moves.
+      Lizzie.board.hasStartStone = true;
+      Lizzie.board.startStonelist = new ArrayList<>();
+      Lizzie.board.startStonelist.add(startStone(0, 0, true));
+      Lizzie.board.startStonelist.add(startStone(1, 0, true));
+      history.getStart().getData().blackToPlay = false;
+      Leelaz foreground = reusableForegroundEngine(true);
+      ByteArrayOutputStream output = installLeelazOutput(foreground);
+      advertiseForegroundCommands(foreground, true);
+
+      List<String> commands = foregroundLeaseCommands(foreground, output);
+
+      assertEquals(
+          List.of(
+              "boardsize 3",
+              "komi 7.5",
+              "kata-set-rules " + FOREGROUND_RULES,
+              "set_position B A3 B B3",
+              "kg-set-player-to-move W",
+              "play W B2"),
+          commands.subList(0, commands.size() - 1));
+    }
+  }
+
+  @Test
+  void laterForegroundLeaseAsksItsOwnReaderAboutPlayerToMove() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      BoardHistoryList history = whiteToPlaySnapshotWithWhiteMove();
+      history.add(
+          moveNode(
+              stones(
+                  placement(0, 0, Stone.BLACK),
+                  placement(2, 0, Stone.WHITE),
+                  placement(1, 1, Stone.WHITE),
+                  placement(0, 2, Stone.BLACK)),
+              new int[] {0, 2},
+              Stone.BLACK,
+              false,
+              60));
+      boardWithHistory(history);
+      HandbackLeelaz foreground = reusableForegroundEngine(new HandbackLeelaz(), true);
+      ByteArrayOutputStream firstOutput = installLeelazOutput(foreground);
+      advertiseForegroundCommands(foreground, true);
+      AnalysisEngine engine = foregroundReuseEngine(foreground);
+      int visits = AnalysisEngine.targetAnalysisVisits();
+
+      engine.startRequest(1, 2, false);
+      acknowledgeForegroundLeaseAndRules(engine, foreground);
+      acknowledgeSharedSetup(engine, foreground);
+      List<String> first = leaseCommands(firstOutput);
+      assertEquals(
+          "kg-set-player-to-move W",
+          first.get(first.indexOf("set_position B A3 W C3") + 1),
+          first::toString);
+      completeSharedSearch(engine, foreground, visits, visits);
+      javax.swing.SwingUtilities.invokeAndWait(() -> {});
+      assertFalse(foreground.hasExclusiveGtpLease(), "the first request handed its lease back");
+
+      // The same engine is restarted by a reader that never offered the command.
+      ByteArrayOutputStream secondOutput = new ByteArrayOutputStream();
+      foreground.installFreshCommandOutputForTest(secondOutput);
+      advertiseForegroundCommands(foreground, false);
+
+      engine.startRequest(2, -1, false);
+      acknowledgeForegroundLeaseAndRules(engine, foreground);
+      acknowledgeSharedSetup(engine, foreground);
+
+      List<String> second = leaseCommands(secondOutput);
+      assertFalse(second.contains("kg-set-player-to-move W"), second::toString);
+      assertEquals(
+          List.of("set_position B A3 W C3", "play W B2", "play B A1"),
+          second.subList(second.indexOf("set_position B A3 W C3"), second.size() - 1));
+    }
+  }
+
+  @Test
+  void dedicatedRemoteGtpTransportNeverReceivesPlayerToMove() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      Stone[] snapshotStones = stones(placement(0, 0, Stone.BLACK), placement(2, 0, Stone.WHITE));
+      BoardHistoryList history =
+          new BoardHistoryList(
+              snapshotNode(snapshotStones, Optional.empty(), Stone.EMPTY, false, 58));
+      boardWithHistory(history);
+      TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
+      setField(AnalysisEngine.class, engine, "useRemoteCompute", true);
+
+      engine.sendRequest(history.getCurrentHistoryNode());
+      acknowledgedAnalyzeCommand(engine);
+
+      // Zhizi and custom WebSocket engines are never asked list_commands by this engine, so their
+      // bytes stay what they were: the search command alone names White.
+      List<String> payloads =
+          engine.sentCommands.stream()
+              .map(command -> GtpCommandText.parse(command).payload())
+              .toList();
+      assertEquals(5, payloads.size(), payloads::toString);
+      assertEquals(List.of("boardsize 3", "komi 7.5"), payloads.subList(0, 2));
+      assertTrue(payloads.get(2).startsWith("kata-set-rules "), payloads::toString);
+      assertEquals("set_position B A3 W C3", payloads.get(3));
+      assertTrue(payloads.get(4).startsWith("kata-analyze W "), payloads::toString);
     }
   }
 
@@ -6079,17 +6303,7 @@ class AnalysisEngineRequestTest {
     engine.isLoaded = true;
     engine.started = true;
     engine.isKatago = katago;
-    engine.commandLists.addAll(
-        List.of(
-            "stop",
-            "boardsize",
-            "komi",
-            "kata-get-rules",
-            "kata-set-rules",
-            "clear_board",
-            "play",
-            "set_position",
-            "kata-analyze"));
+    engine.commandLists.addAll(FOREGROUND_COMMANDS);
     engine.installCommandOutputForTest(new ByteArrayOutputStream());
     Field capabilityDiscovery = Leelaz.class.getDeclaredField("endGetCommandList");
     capabilityDiscovery.setAccessible(true);
@@ -6102,6 +6316,70 @@ class AnalysisEngineRequestTest {
     ByteArrayOutputStream output = new ByteArrayOutputStream();
     engine.installCommandOutputForTest(output);
     return output;
+  }
+
+  /** Has the current reader finish list_commands, with or without kg-set-player-to-move. */
+  private static void advertiseForegroundCommands(Leelaz foreground, boolean playerToMove) {
+    List<String> commands = new ArrayList<>(FOREGROUND_COMMANDS);
+    if (playerToMove) commands.add("kg-set-player-to-move");
+    foreground.advertiseCommandsForTest(commands);
+  }
+
+  private static AnalysisEngine foregroundReuseEngine(Leelaz foreground) throws Exception {
+    Lizzie.leelaz = foreground;
+    Lizzie.config.analysisReuseCurrentEngine = true;
+    Lizzie.config.analysisUseCurrentRules = true;
+    return new AnalysisEngine(false);
+  }
+
+  /** Analyzes the board's mainline through a foreground lease; returns what the lease sent. */
+  private static List<String> foregroundLeaseCommands(
+      Leelaz foreground, ByteArrayOutputStream output) throws Exception {
+    AnalysisEngine engine = foregroundReuseEngine(foreground);
+    engine.startRequest(-1, -1, false);
+    acknowledgeForegroundLeaseAndRules(engine, foreground);
+    acknowledgeSharedSetup(engine, foreground);
+    return leaseCommands(output);
+  }
+
+  private static void acknowledgeForegroundLeaseAndRules(AnalysisEngine engine, Leelaz foreground)
+      throws Exception {
+    dispatchExclusiveLine(foreground, "=" + getExclusiveStopCommandId(foreground));
+    assertTrue(dispatchExclusiveLine(foreground, ""));
+    int rulesId = (int) getField(AnalysisEngine.class, engine, "remoteGtpExpectedRulesCommandId");
+    if (rulesId > 0) {
+      assertTrue(dispatchExclusiveLine(foreground, "=" + rulesId + " " + FOREGROUND_RULES));
+    }
+  }
+
+  /** The payloads written since the lease last read the foreground rules, in order. */
+  private static List<String> leaseCommands(ByteArrayOutputStream output) {
+    List<String> commands = new ArrayList<>();
+    for (String line : output.toString(StandardCharsets.UTF_8).split("\n")) {
+      String payload = GtpCommandText.parse(line).payload();
+      if (payload.equals("kata-get-rules")) commands.clear();
+      else if (!payload.isEmpty()) commands.add(payload);
+    }
+    return commands;
+  }
+
+  /** B A3 and W C3 stored with White to play, then White's move at B2. */
+  private static BoardHistoryList whiteToPlaySnapshotWithWhiteMove() {
+    Stone[] snapshotStones = stones(placement(0, 0, Stone.BLACK), placement(2, 0, Stone.WHITE));
+    BoardHistoryList history =
+        new BoardHistoryList(
+            snapshotNode(snapshotStones, Optional.empty(), Stone.EMPTY, false, 58));
+    history.add(
+        moveNode(
+            stones(
+                placement(0, 0, Stone.BLACK),
+                placement(2, 0, Stone.WHITE),
+                placement(1, 1, Stone.WHITE)),
+            new int[] {1, 1},
+            Stone.WHITE,
+            true,
+            59));
+    return history;
   }
 
   private static void closeExclusiveSessionForTest(Leelaz engine) throws Exception {
@@ -6469,6 +6747,19 @@ class AnalysisEngineRequestTest {
       afterRestore = null;
       afterRestoreFailure = null;
       failure.run();
+    }
+  }
+
+  /** Ends the lease's session at once, as a handback with nothing to restore does. */
+  private static final class HandbackLeelaz extends Leelaz {
+    private HandbackLeelaz() throws IOException {
+      super("");
+    }
+
+    @Override
+    public boolean endForegroundAnalysisLease(Object owner, Runnable completion, Runnable failure) {
+      endExclusiveGtpSession();
+      return false;
     }
   }
 
