@@ -264,6 +264,17 @@ class LeelazReaderIncarnationTest {
   }
 
   @Test
+  void streamOnlyRebindPreservesExistingError() throws Exception {
+    try (GlobalState ignored = GlobalState.install()) {
+      Leelaz engine = new Leelaz("");
+      initializeStreams(engine, bytes(""), bytes(""));
+      engine.isDownWithError = true;
+      initializeStreams(engine, bytes(""), bytes(""));
+      assertTrue(engine.isDownWithError, "stream-only replacement must not clear a failure");
+    }
+  }
+
+  @Test
   void staleReadersDoNotConsumeOrTerminateReboundStreams() throws Exception {
     try (GlobalState ignored = GlobalState.install()) {
       Leelaz engine = new Leelaz("");
