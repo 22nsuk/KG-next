@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from scripts import release_asset_provenance as provenance
 from scripts import release_asset_topology as topology
@@ -74,26 +75,31 @@ DIRECT_DOWNLOAD = (
     f"{PREFIX}linux-x64-nvidia-cuda12.zip",
     f"{PREFIX}windows-x64-nvidia-cuda13-portable.zip",
 )
-NOTES_TABLE_KEYS = (
+# The release notes download table, in row order. The TensorRT README, manifest and
+# SHA-256 files are verification metadata of the split, not downloads of their own.
+NOTES_KEYS = (
+    "windows_nvidia_portable",
+    "windows_nvidia_installer",
+    "windows_nvidia_cuda13_portable",
     "windows_opencl_portable",
     "windows_opencl_installer",
     "windows_portable",
     "windows_installer",
-    "windows_nvidia_portable",
-    "windows_nvidia_installer",
+    "windows_tensorrt_split_001",
+    "windows_tensorrt_split_002",
+    "windows_no_engine_portable",
+    "windows_no_engine_installer",
     "windows_directml_experimental",
     "windows_openvino_experimental",
     "windows_rocm_gfx103x_experimental",
     "windows_rocm_gfx110x_experimental",
     "windows_rocm_gfx1151_experimental",
     "windows_rocm_gfx120x_experimental",
-    "windows_no_engine_portable",
-    "windows_no_engine_installer",
+    "windows_core_update",
     "mac_arm64",
     "linux64",
-    "linux64_opencl",
     "linux64_nvidia",
-    "windows_nvidia_cuda13_portable",
+    "linux64_opencl",
 )
 WORKFLOW_UNITS = (
     (
@@ -250,16 +256,16 @@ class ReleaseAssetTopologyContractTest(unittest.TestCase):
     def test_role_queries_preserve_current_subsets_and_order(self) -> None:
         self.assertEqual(DIRECT_DOWNLOAD, topology.direct_download_names(DATE_TAG, RELEASE_TAG))
         self.assertEqual(
-            NOTES_TABLE_KEYS,
-            tuple(asset.key for asset in topology.release_notes_table_assets()),
+            NOTES_KEYS,
+            tuple(asset.key for asset in topology.release_notes_assets()),
         )
-        notes_keys = {asset.key for asset in topology.release_notes_assets()}
-        self.assertTrue(
+        self.assertEqual(
             {
-                "windows_core_update",
-                "windows_tensorrt_split_001",
-                "windows_tensorrt_split_002",
-            }.issubset(notes_keys)
+                "windows_tensorrt_split_readme",
+                "windows_tensorrt_split_manifest",
+                "windows_tensorrt_split_sha256",
+            },
+            {asset.key for asset in topology.assets()} - set(NOTES_KEYS),
         )
         self.assertEqual(
             tuple(sorted(WINDOWS_PUBLIC)),
@@ -354,6 +360,7 @@ class ExpectedNamesCliTest(unittest.TestCase):
             check=False,
             capture_output=True,
             text=True,
+            encoding="utf-8",
         )
 
     def test_prints_one_filename_per_line_in_public_order(self) -> None:
@@ -430,6 +437,105 @@ class ExpectedNamesCliTest(unittest.TestCase):
         missing = self.run_cli("expected-names", "--platform", "linux", "--date-tag", DATE_TAG)
         self.assertNotEqual(0, missing.returncode)
         self.assertEqual("", missing.stdout)
+
+    def test_prints_the_release_notes_table_of_a_release(self) -> None:
+        result = self.run_cli("notes-table", "--language", "ko", "--release-tag", RELEASE_TAG)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(topology.release_notes_table("ko", RELEASE_TAG), result.stdout)
+        self.assertIn(f"`{PREFIX}windows-x64-nvidia-cuda12-portable.zip`", result.stdout)
+        development = self.run_cli("notes-table", "--language", "ko", "--release-tag", "next-dev")
+        self.assertNotEqual(0, development.returncode)
+        self.assertIn("next-YYYY-MM-DD.N", development.stderr)
+        self.assertEqual("", development.stdout)
+        unsupported = self.run_cli("notes-table", "--language", "th")
+        self.assertNotEqual(0, unsupported.returncode)
+        self.assertEqual("", unsupported.stdout)
+
+    def test_notes_template_checks_and_refreshes_generated_tables(self) -> None:
+        begin = "<!-- BEGIN generated notes-table en: generated -->\n"
+        end = "<!-- END generated notes-table en -->\n"
+        with tempfile.TemporaryDirectory() as directory:
+            template = Path(directory) / "notes.md"
+            stale = f"# Notes\n\n{begin}\n| old |\n\n{end}\nprose\n"
+            template.write_bytes(stale.encode("utf-8"))
+
+            check = self.run_cli("notes-template", str(template))
+            self.assertEqual(1, check.returncode)
+            self.assertIn("notes-template --write", check.stderr)
+            self.assertEqual(stale.encode("utf-8"), template.read_bytes())
+
+            write = self.run_cli("notes-template", "--write", str(template))
+            self.assertEqual(0, write.returncode, write.stderr)
+            self.assertEqual(
+                f"# Notes\n\n{begin}\n{topology.release_notes_table('en')}\n{end}\nprose\n".encode("utf-8"),
+                template.read_bytes(),
+            )
+            self.assertEqual(0, self.run_cli("notes-template", str(template)).returncode)
+
+            for text, message in (
+                ("# Notes\n", "no generated notes-table block"),
+                (f"{begin}| old |\n", "unmatched"),
+            ):
+                with self.subTest(message=message):
+                    template.write_bytes(text.encode("utf-8"))
+                    result = self.run_cli("notes-template", "--write", str(template))
+                    self.assertEqual(1, result.returncode)
+                    self.assertIn(message, result.stderr)
+                    self.assertEqual(text.encode("utf-8"), template.read_bytes())
+
+
+class ReleaseNotesTableTest(unittest.TestCase):
+    @staticmethod
+    def rows(table: str) -> list[list[str]]:
+        lines = table.splitlines()
+        return [line[len("| "):-len(" |")].split(" | ") for line in lines[2:]]
+
+    def test_each_language_lists_every_release_notes_asset_exactly_once(self) -> None:
+        table_assets = topology.release_notes_assets()
+        left_out = [asset for asset in topology.assets() if asset not in table_assets]
+        self.assertEqual(("zh", "en", "ko"), topology.notes_table_languages())
+        for language in topology.notes_table_languages():
+            for release_tag in (RELEASE_TAG, None):
+                with self.subTest(language=language, release_tag=release_tag):
+                    table = topology.release_notes_table(language, release_tag)
+                    rows = self.rows(table)
+                    self.assertTrue(all(len(row) == 3 and all(row) for row in rows), rows)
+                    if release_tag is None:
+                        expected = [asset.filename.render_placeholder() for asset in table_assets]
+                        hidden = [asset.filename.render_placeholder() for asset in left_out]
+                    else:
+                        expected = [asset.filename.render(DATE_TAG, RELEASE_TAG) for asset in table_assets]
+                        hidden = [asset.filename.render(DATE_TAG, RELEASE_TAG) for asset in left_out]
+                    self.assertEqual(expected, [row[1].strip("`") for row in rows])
+                    for name in expected:
+                        self.assertEqual(1, table.count(name), name)
+                    for name in hidden:
+                        self.assertNotIn(name, table)
+        self.assertEqual(
+            f"{PREFIX}windows-x64-nvidia-cuda12-portable.zip",
+            self.rows(topology.release_notes_table("en", RELEASE_TAG))[0][1].strip("`"),
+        )
+        self.assertEqual(
+            "KG-next-<date>.<N>-linux-x64-opencl.zip",
+            self.rows(topology.release_notes_table("en"))[-1][1].strip("`"),
+        )
+
+    def test_labels_must_cover_exactly_the_release_notes_assets(self) -> None:
+        labels = topology._NOTES_TABLE_LABELS["en"]
+        missing = {key: value for key, value in labels.items() if key != "mac_arm64"}
+        extra = {**labels, "windows_tensorrt_split_readme": ("Windows x64", "README")}
+        for changed in (missing, extra):
+            with self.subTest(keys=len(changed)), patch.dict(topology._NOTES_TABLE_LABELS, {"en": changed}):
+                with self.assertRaisesRegex(topology.TopologyError, "cover exactly"):
+                    topology.release_notes_table("en", RELEASE_TAG)
+
+    def test_rejects_unknown_language_and_non_release_tags(self) -> None:
+        with self.assertRaisesRegex(topology.TopologyError, "Unsupported release notes language"):
+            topology.release_notes_table("ja")
+        for release_tag in ("next-dev", DATE_TAG, f"next-{DATE_TAG}.01", f"next-{DATE_TAG}"):
+            with self.subTest(release_tag=release_tag):
+                with self.assertRaisesRegex(topology.TopologyError, "next-YYYY-MM-DD.N"):
+                    topology.release_notes_table("en", release_tag)
 
 
 class TopologyDeletionTest(unittest.TestCase):

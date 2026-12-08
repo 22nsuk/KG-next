@@ -4,10 +4,22 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import unittest
+
+from scripts import release_asset_topology as topology
 
 
 ROOT = Path(__file__).resolve().parents[1]
+NOTES_TEMPLATE = ROOT / "docs" / "RELEASE_NOTES_TEMPLATE.md"
+RELEASE_TAG = "next-2099-01-01.1"
+# Words that call a build recommended, in each release notes language.
+RECOMMENDED = ("推荐", "推薦", "recommend", "권장", "추천", "推奨")
+
+
+def table_rows(table: str) -> list[list[str]]:
+    lines = table.splitlines()
+    return [line[len("| "):-len(" |")].split(" | ") for line in lines[2:]]
 
 
 class WindowsDownloadGuidanceTest(unittest.TestCase):
@@ -17,7 +29,7 @@ class WindowsDownloadGuidanceTest(unittest.TestCase):
             ROOT / "docs" / "INSTALL.md",
             ROOT / "docs" / "PACKAGES.md",
             ROOT / "docs" / "PACKAGES_EN.md",
-            ROOT / "docs" / "RELEASE_NOTES_TEMPLATE.md",
+            NOTES_TEMPLATE,
             ROOT / "assets" / "package-guide-zh.svg",
             ROOT / "scripts" / "package_windows_exe.sh",
         )
@@ -47,6 +59,46 @@ class WindowsDownloadGuidanceTest(unittest.TestCase):
         install_note_fragment = "NVIDIA CUDA package for RTX 20/30/40/50"
         self.assertIn(install_note_fragment, combined)
         self.assertIn(install_note_fragment, workflow)
+
+    def test_release_notes_download_tables_put_nvidia_before_opencl(self) -> None:
+        for language in topology.notes_table_languages():
+            with self.subTest(language=language):
+                names = [
+                    row[1] for row in table_rows(topology.release_notes_table(language, RELEASE_TAG))
+                ]
+                for platform in ("windows", "linux"):
+                    nvidia = next(
+                        index for index, name in enumerate(names) if f"-{platform}-x64-nvidia-cuda12" in name
+                    )
+                    opencl = next(
+                        index for index, name in enumerate(names) if f"-{platform}-x64-opencl" in name
+                    )
+                    self.assertLess(nvidia, opencl, platform)
+
+    def test_release_notes_download_tables_never_recommend_opencl(self) -> None:
+        for language in topology.notes_table_languages():
+            rows = table_rows(topology.release_notes_table(language, RELEASE_TAG))
+            opencl_rows = [row for row in rows if "-opencl" in row[1]]
+            self.assertEqual(3, len(opencl_rows), language)
+            for system, name, note in opencl_rows:
+                with self.subTest(language=language, name=name):
+                    for word in RECOMMENDED:
+                        self.assertNotIn(word, f"{system} {note}".lower())
+
+    def test_release_notes_template_tables_are_generated_from_the_topology(self) -> None:
+        text = NOTES_TEMPLATE.read_text(encoding="utf-8")
+        self.assertEqual(("zh", "en"), topology.notes_template_languages(text))
+        self.assertEqual(
+            topology.render_notes_template(text),
+            text,
+            "the download tables in docs/RELEASE_NOTES_TEMPLATE.md are out of date; run "
+            "python3 scripts/release_asset_topology.py notes-template --write",
+        )
+        # Prose outside the generated tables may name assets too; each must exist.
+        named = set(re.findall(r"`(KG-next-<date>\.<N>-[a-z0-9.-]+)`", text))
+        published = {asset.filename.render_placeholder() for asset in topology.assets()}
+        self.assertTrue(named)
+        self.assertEqual(set(), named - published)
 
 
 if __name__ == "__main__":
