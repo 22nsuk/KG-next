@@ -667,9 +667,10 @@ def main(argv: list[str] | None = None) -> int:
     notes_template.add_argument("template", nargs="?", type=Path, default=NOTES_TEMPLATE)
     notes_template.add_argument("--write", action="store_true")
     args = parser.parse_args(argv)
+    # The notes table goes into files compared byte for byte: UTF-8 with LF everywhere.
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8")
+            stream.reconfigure(encoding="utf-8", newline="\n")
     try:
         if args.command == "notes-template":
             if sync_notes_template(args.template, write=args.write):

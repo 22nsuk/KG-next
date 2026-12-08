@@ -439,10 +439,16 @@ class ExpectedNamesCliTest(unittest.TestCase):
         self.assertEqual("", missing.stdout)
 
     def test_prints_the_release_notes_table_of_a_release(self) -> None:
-        result = self.run_cli("notes-table", "--language", "ko", "--release-tag", RELEASE_TAG)
+        # Raw bytes: the table is pasted into a notes file compared byte for byte,
+        # so it is UTF-8 with LF line ends on every platform.
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "notes-table", "--language", "ko", "--release-tag", RELEASE_TAG],
+            check=False,
+            capture_output=True,
+        )
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(topology.release_notes_table("ko", RELEASE_TAG), result.stdout)
-        self.assertIn(f"`{PREFIX}windows-x64-nvidia-cuda12-portable.zip`", result.stdout)
+        self.assertEqual(topology.release_notes_table("ko", RELEASE_TAG).encode("utf-8"), result.stdout)
+        self.assertIn(f"`{PREFIX}windows-x64-nvidia-cuda12-portable.zip`".encode("utf-8"), result.stdout)
         development = self.run_cli("notes-table", "--language", "ko", "--release-tag", "next-dev")
         self.assertNotEqual(0, development.returncode)
         self.assertIn("next-YYYY-MM-DD.N", development.stderr)
