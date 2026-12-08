@@ -512,12 +512,13 @@ python3 scripts/generate_release_notes.py \
   --output dist/release-meta/2026-04-24-release-notes.md
 ```
 
-如果资产已经上传到 GitHub release，可以直接用工作流更新发布页正文：
+下例仅说明上游调用方式，不是 KG-next 的发版步骤。手工流程会在查询 GitHub 或生成正文之前拒绝
+`next-2026-12-07.2` 及更早的标签；这些版本已公开的正文和资产应保持不变。
 
 ```bash
 gh workflow run update-release-notes.yml \
-  -f date_tag=2026-04-24 \
-  -f release_tag=next-2026-04-24.2 \
+  -f date_tag=YYYY-MM-DD \
+  -f release_tag=next-YYYY-MM-DD.N \
   -f release_prerelease=true
 ```
 

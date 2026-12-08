@@ -369,31 +369,25 @@ class ReleaseWorkflowIdentityWiringTest(unittest.TestCase):
         self.assertLess(notes_guard, edit)
         self.assertIn('--notes-file "$RELEASE_NOTES_PATH"', workflow[notes_guard:])
 
-    def test_notes_update_shares_publish_lock_and_protects_audited_tag(self) -> None:
+    def test_notes_update_shares_publish_lock_and_checks_target_before_remote_work(self) -> None:
         workflow = self.workflow("update-release-notes.yml")
         self.assertIn(
             "concurrency:\n  group: publish-requested-pre-release\n"
             "  cancel-in-progress: false",
             workflow,
         )
-        audited_guard = (
-            'if [[ "$RELEASE_TAG" == "next-2026-08-19.1" || '
-            '"$RELEASE_TAG" == "next-2026-08-19.2" || '
-            '"$RELEASE_TAG" == "next-2026-08-19.3" || '
-            '"$RELEASE_TAG" == "next-2026-08-19.4" ]]; then'
-        )
-        self.assertEqual(workflow.count(audited_guard), 2)
-        generate_step = workflow.index("Generate release notes")
-        first_guard = workflow.index(audited_guard)
-        first_guard_end = workflow.index("          fi", first_guard)
-        self.assertLess(first_guard, generate_step)
-        self.assertIn("exit 1", workflow[first_guard:first_guard_end])
-
-        update_step = workflow.index("Update GitHub release body")
-        second_guard = workflow.index(audited_guard, update_step)
-        second_guard_end = workflow.index("          fi", second_guard)
-        self.assertLess(second_guard, workflow.index("gh release edit", update_step))
-        self.assertIn("exit 1", workflow[second_guard:second_guard_end])
+        preflight_start = workflow.index("      - name: Validate release notes update target")
+        identity_step = workflow.index("      - name: Validate release edit identity")
+        generate_step = workflow.index("      - name: Generate release notes")
+        self.assertLess(preflight_start, identity_step)
+        self.assertLess(identity_step, generate_step)
+        preflight = workflow[preflight_start:identity_step]
+        self.assertIn("python3 scripts/validate_release_notes.py", preflight)
+        for flag in ("--preflight", '--date-tag "$RELEASE_DATE_TAG"',
+                     '--release-tag "$RELEASE_TAG"', '--repository "$RELEASE_REPOSITORY"'):
+            self.assertIn(flag, preflight)
+        self.assertNotIn("continue-on-error", preflight)
+        self.assertNotIn("if:", preflight)
 
     def test_release_checklist_requires_explicit_notes_prerelease_identity(self) -> None:
         checklist = (self.root / "docs/RELEASE_CHECKLIST.md").read_text(
