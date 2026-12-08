@@ -13,9 +13,10 @@ import sys
 from typing import Any, Mapping, Sequence
 
 
+# The jobs ci-required waits for. native-clipboard-macos also runs but is not gated (see ci.yml).
 EXECUTION_JOBS = (
     "script-tests", "windows-script-tests", "java-linux", "java17-web", "java-windows",
-    "desktop-smoke", "native-clipboard-macos", "engine-process",
+    "desktop-smoke", "engine-process",
     "fox-search", "b11-speed-notice", "native-windows", "sgf-cpu-acceptance",
 )
 

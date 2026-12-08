@@ -352,6 +352,9 @@ jobs:
           if-no-files-found: warn
 
   native-clipboard-macos:
+    # Not in ci-required: macOS runners often go unassigned, and that failed the gate of PRs
+    # that had passed everywhere else. The job still runs and seeds the macOS release cache;
+    # a release checks its result on main instead (docs/CI_MERGE_POLICY.md).
     needs: repository-checks
     if: ${{ needs.repository-checks.outputs.acceptance_required == 'true' }}
     runs-on: macos-latest
@@ -489,7 +492,7 @@ jobs:
   # Server-side enforcement is configured separately; see docs/CI_MERGE_POLICY.md.
   ci-required:
     if: ${{ always() }}
-    needs: [repository-checks, script-tests, windows-script-tests, java-linux, java17-web, java-windows, desktop-smoke, native-clipboard-macos, engine-process, fox-search, b11-speed-notice, native-windows, sgf-cpu-acceptance]
+    needs: [repository-checks, script-tests, windows-script-tests, java-linux, java17-web, java-windows, desktop-smoke, engine-process, fox-search, b11-speed-notice, native-windows, sgf-cpu-acceptance]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

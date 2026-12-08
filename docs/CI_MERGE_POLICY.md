@@ -9,8 +9,9 @@ PR을 병합하는 것만으로 GitHub의 보호 설정이 활성화되지는 �
 
 main의 필수 상태 검사는 **`ci-required`** 하나로 유지한다. 모든 PR에서
 `repository-checks`의 성공을 요구한다. 문서 전용으로 판정된 PR을 제외하면
-script, Linux/Windows Java, Java 17, desktop, macOS ARM64 클립보드와
-engine-process matrix도 모두 성공해야 한다.
+script, Linux/Windows Java, Java 17, desktop과
+engine-process matrix도 모두 성공해야 한다. macOS ARM64 클립보드 검사도 같은 조건으로
+실행하지만 `ci-required`는 그 결과를 기다리지 않는다(아래 "macOS 클립보드 검사는 릴리스 전에 확인").
 
 Fox Search Regression, B11 Speed Notice UI, Native Windows Engine Acceptance,
 Acceptance integration(SGF UI·Linux CPU)은
@@ -26,6 +27,24 @@ Acceptance integration(SGF UI·Linux CPU)은
 특히 Native Windows 검사는 고정 소스에서 빌드한 CPU 엔진을 쓰며 모든 배포
 카탈로그 엔진이나 GPU 패키지의 수용 검사를 대신하지 않는다.
 
+### macOS 클립보드 검사는 릴리스 전에 확인
+
+`native-clipboard-macos`는 `ci-required`의 `needs`에도, `ci_acceptance.py`의 판정 목록에도
+없다. macOS ARM64 runner 미배정이 되풀이되어, 다른 검사를 모두 통과한 PR도 필수 판정이
+실패했다. 그래서 서버의 필수 검사 규칙을 꺼야 했고, 그동안은 다른 job의 실패도 병합을
+막지 못했다. macOS job 하나를 빼고 나머지 job의 병합 차단을 되살린다.
+
+- job은 그대로 실행한다. 실제 macOS 호스트에서 필수 사례의 누락·skip·실패·오류를 거부하는
+  기준과 증거 업로드도 그대로다. `continue-on-error`를 쓰지 않으므로 이 job이 실패하거나
+  취소되면 CI 실행 전체가 실패로 남는다.
+- main push에서는 macOS 릴리스가 시작하는 Maven 캐시(seed)를 계속 만든다.
+- 대가: macOS에서만 나는 회귀는 PR 단계에서 병합을 막지 못한다.
+- 보완: 릴리스 전에 릴리스 커밋의 main CI에서 이 job이 성공했는지 확인한다.
+  runner를 받지 못해 취소됐으면 이 job을 다시 실행하고, 성공한 결과 없이 릴리스하지 않는다.
+  [릴리스 체크리스트](RELEASE_CHECKLIST.md)의 "1. 发布前"에 적었다.
+- 다른 job은 같은 이유로 빼지 않는다. 빼야 한다면 이 절처럼 이유·대가·보완을 적고
+  CI·`ci_acceptance.py`·테스트·문서를 함께 고친다.
+
 ## 선택과 생략
 
 ### 기본 검사의 실행 횟수와 책임
@@ -34,7 +53,8 @@ Acceptance integration(SGF UI·Linux CPU)은
   복사를 검사한다. `SgfCopyDesktopTest`는 디스플레이를 필수로 요구하며,
   `ClipboardCopyTest`와 함께 `native-clipboard` 그룹에서 실행한다. 실제 macOS 호스트와
   두 클래스의 필수 사례 성공을 요구하며 누락·skip·실패·오류는 통과시키지 않는다.
-  ARM64 runner 미배정은 시험 실패와 구분하되 필수 검증 성공으로 대체하지 않는다.
+  이 job은 `ci-required`에 들지 않는다(위 절). ARM64 runner 미배정은 시험 실패와
+  구분하되 성공으로 대체하지 않으며, 릴리스 전 확인에서 다시 실행해 성공을 받는다.
 - 분석 출처 UI의 `WholeGameAnalysisDialogLayoutTest` 여섯 사례는 같은 Java·폰트·화면을
   사용하는 desktop 전체 검사에 포함한다. 별도 runner와 컴파일은 제거하고, 필수 사례와
   `target/provenance-ui`의 화면 증거는 유지한다. 경쟁 조건 반복 목록에는 추가하지 않는다.
@@ -91,12 +111,12 @@ Python 검사도 실행한다. 이 모듈은 portable scripts 그룹에서 repos
 문서 PR에서는 native Windows·Java·desktop 실행을 생략하므로 플랫폼 검증을
 문서 PR마다 반복하지 않으며, 문서 소비 검사와 병합 후 main 전체 검사가 그 범위를 맡는다.
 
-`ci_acceptance.py`가 모든 실행 job의 결과를 한 곳에서 판정한다. repository 검사가
-성공하고 전체 실행 필요 출력(`acceptance_required`)이 정확히 `false`일 때만
+`ci_acceptance.py`가 `native-clipboard-macos`를 뺀 모든 실행 job의 결과를 한 곳에서
+판정한다. repository 검사가 성공하고 전체 실행 필요 출력(`acceptance_required`)이 정확히 `false`일 때만
 선택 job의 `skipped`를 허용한다.
 문서 PR도 실패·취소·결과 누락·알 수 없는 결과는 거부하며, dependency 목록이 정책과
 달라도 실패한다. 선택 출력이 없거나 잘못되면 생략을 허용하지 않는다.
-`ci-required`는 `always()`와 모든 job에 대한 `needs`를 유지한다.
+`ci-required`는 `always()`와, `native-clipboard-macos`를 뺀 모든 job에 대한 `needs`를 유지한다.
 생략 가능한 job을 별도의 필수 검사로 등록하거나 workflow 자체에 경로 필터를
 걸지 않는다. 필수 검사 결과가 보고되지 않아 PR이 계속 대기하는 상황을 피하기 위해서다.
 
@@ -231,4 +251,6 @@ GitHub Actions 실행이나 서버 규칙 활성화의 증거가 아니다.
   선택적 GUI skip과 명시한 필수 사례의 skip은 구별한다.
 - Runner 배정 실패는 실패 작업만 간격을 두고 재시도한다. 실제 테스트 실패는 먼저
   진단하며, 반복 재실행으로 성공 결과만 남기지 않는다. 외부 용량 부족을 숨기기 위한
-  timeout 확대·필수 검사 제외·Intel 대체·무제한 자동 재시도는 도입하지 않는다.
+  timeout 확대·Intel 대체·무제한 자동 재시도는 도입하지 않는다. 필수 검사에서 뺀 것은
+  macOS 클립보드 검사 하나다. 실패를 숨긴 것이 아니라 확인 시점을 릴리스 전으로 옮겼다
+  ("macOS 클립보드 검사는 릴리스 전에 확인").
