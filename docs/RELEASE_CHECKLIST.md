@@ -12,7 +12,9 @@
 更早的 KG-next 版本是本地组装的 Windows CUDA 12 单包，同样是手工公开的。
 2026-12-07 核对时，仓库的 Actions Secrets、environment 和 variable 都是 0 个。
 
-下面的示例都使用 tag `next-2026-12-07.2` 和日期 `2026-12-07`，实际执行时请替换。
+下面的命令不写具体的 tag，而是使用第 1 步设定的 shell 变量 `TAG` 和 `DATE`，所以要在同一个 shell 里执行。
+命令里写成 `${TAG:?}`、`${DATE:?}`：变量没有设定或为空时，shell 直接报错，不执行这条命令。
+这层保护不能省：`gh release view` 不带 tag 时会读取当前的 Latest release，`gh workflow run` 的 `--ref` 为空时会使用默认分支。
 
 ### 1. 发布前
 
@@ -23,13 +25,21 @@
     用 `gh run rerun <run-id> --failed` 重跑，成功后再发布。
 - 确定 tag `next-<date>.<n>`。`<date>` 是 `YYYY-MM-DD`，`<n>` 是从 1 开始、没有前导零的整数。
   `validate_release_workflow_identity.py` 会检查这个格式和日期。已经用过的编号不再使用。
+- 在之后执行命令的 shell 里设定 tag。只改第一行；`DATE` 从 `TAG` 中取出，两者不会对不上：
+
+  ```bash
+  TAG=next-<YYYY-MM-DD>.<n>
+  DATE="${TAG#next-}"
+  DATE="${DATE%.*}"
+  ```
+
 - 对照下面的“四、构建前检查”。
 
 ### 2. 推送轻量 tag
 
 ```bash
-git tag next-2026-12-07.2 <完整提交 SHA>
-git push origin refs/tags/next-2026-12-07.2
+git tag "${TAG:?}" <完整提交 SHA>
+git push origin "refs/tags/${TAG:?}"
 ```
 
 - 只能用轻量 tag。守卫脚本要求 `git/ref/tags/<tag>` 直接指向 commit 对象，所以附注 tag 会被拒绝。
@@ -38,9 +48,9 @@ git push origin refs/tags/next-2026-12-07.2
 ### 3. 创建 draft
 
 ```bash
-gh release create next-2026-12-07.2 --repo 22nsuk/KG-next \
+gh release create "${TAG:?}" --repo 22nsuk/KG-next \
   --draft --prerelease --verify-tag --target <完整提交 SHA> \
-  --title "KG-next next-2026-12-07.2"
+  --title "KG-next ${TAG:?}"
 ```
 
 - `--target` 必须是 40 位完整 SHA，不能写 `main`。守卫要求 draft 的 `target_commitish` 与 tag 指向的提交完全相同。
@@ -52,8 +62,8 @@ gh release create next-2026-12-07.2 --repo 22nsuk/KG-next \
 
 ```bash
 for wf in build-windows-release.yml build-linux-release.yml build-macos-arm64-release.yml; do
-  gh workflow run "$wf" --repo 22nsuk/KG-next --ref next-2026-12-07.2 \
-    -f date_tag=2026-12-07 -f release_tag=next-2026-12-07.2 -f release_prerelease=true
+  gh workflow run "$wf" --repo 22nsuk/KG-next --ref "${TAG:?}" \
+    -f date_tag="${DATE:?}" -f release_tag="${TAG:?}" -f release_prerelease=true
 done
 ```
 
@@ -72,9 +82,9 @@ done
 
   ```bash
   GITHUB_TOKEN="$(gh auth token)" python3 scripts/validate_release_workflow_identity.py \
-    --date-tag 2026-12-07 --release-tag next-2026-12-07.2 --prerelease true \
+    --date-tag "${DATE:?}" --release-tag "${TAG:?}" --prerelease true \
     --repository 22nsuk/KG-next --target-sha <完整提交 SHA> \
-    --github-ref refs/tags/next-2026-12-07.2 --require-draft
+    --github-ref "refs/tags/${TAG:?}" --require-draft
   ```
 
 - 三个工作流一共上传 25 个资产：Windows 21 个，Linux 3 个，macOS 1 个。
@@ -116,7 +126,7 @@ done
 ### 7. 写发布说明
 
 - 发布说明用韩文写在文件里，结构见“六、发布说明怎么写”。
-- 用 `gh release edit next-2026-12-07.2 --repo 22nsuk/KG-next --notes-file <说明文件>` 写入正文。
+- 用 `gh release edit "${TAG:?}" --repo 22nsuk/KG-next --notes-file <说明文件>` 写入正文。
   写入后再读回正文，与文件逐字节比对。
 
 ### 8. 公开
@@ -124,17 +134,22 @@ done
 - 公开前，由维护者确认两件事：
   - 发布说明全文
   - 以 pre-release 还是以正式版（Latest）公开
-- `<release id>` 可以用 `gh release view next-2026-12-07.2 --repo 22nsuk/KG-next --json databaseId --jq .databaseId` 查到。
+- 查出这个 draft 的 release id：
+
+  ```bash
+  RELEASE_ID="$(gh release view "${TAG:?}" --repo 22nsuk/KG-next --json databaseId --jq .databaseId)"
+  ```
+
 - 公开为 pre-release：
 
   ```bash
-  gh api -X PATCH repos/22nsuk/KG-next/releases/<release id> -F draft=false
+  gh api -X PATCH "repos/22nsuk/KG-next/releases/${RELEASE_ID:?}" -F draft=false
   ```
 
 - 公开为正式版并设为 Latest：
 
   ```bash
-  gh api -X PATCH repos/22nsuk/KG-next/releases/<release id> \
+  gh api -X PATCH "repos/22nsuk/KG-next/releases/${RELEASE_ID:?}" \
     -F draft=false -F prerelease=false -f make_latest=true
   ```
 
@@ -345,24 +360,24 @@ python3 scripts/generate_app_icons.py
 
 ### 5. 构建 Windows 安装器和便携包
 
-以下三个平台均使用命名切换后的示例标签 `next-2026-12-08.1`。实际操作时，把构建和校验命令中的日期与完整标签一起替换为本次发布的值。
+以下三个平台的命令使用“KG-next 发布流程”第 1 步设定的 `TAG` 和 `DATE`，执行前先在同一个 shell 里设定。
 
 ```bash
-./scripts/package_windows_exe.sh 2026-12-08 1.0.0 target/lizzie-yzy2.5.3-shaded.jar next-2026-12-08.1
-bash ./scripts/validate_release_assets.sh windows dist/release 2026-12-08 next-2026-12-08.1
+./scripts/package_windows_exe.sh "${DATE:?}" 1.0.0 target/lizzie-yzy2.5.3-shaded.jar "${TAG:?}"
+bash ./scripts/validate_release_assets.sh windows dist/release "${DATE:?}" "${TAG:?}"
 ```
 
 ### 6. 构建 Linux 主整合包
 
 ```bash
-./scripts/package_release.sh 2026-12-08 target/lizzie-yzy2.5.3-shaded.jar next-2026-12-08.1
-bash ./scripts/validate_release_assets.sh linux dist/release 2026-12-08 next-2026-12-08.1
+./scripts/package_release.sh "${DATE:?}" target/lizzie-yzy2.5.3-shaded.jar "${TAG:?}"
+bash ./scripts/validate_release_assets.sh linux dist/release "${DATE:?}" "${TAG:?}"
 ```
 
 如果确实需要历史兼容 zip，额外显式打开：
 
 ```bash
-LEGACY_WINDOWS32_ZIP=1 LEGACY_OTHER_SYSTEMS_ZIP=1 ./scripts/package_release.sh 2026-12-08 target/lizzie-yzy2.5.3-shaded.jar next-2026-12-08.1
+LEGACY_WINDOWS32_ZIP=1 LEGACY_OTHER_SYSTEMS_ZIP=1 ./scripts/package_release.sh "${DATE:?}" target/lizzie-yzy2.5.3-shaded.jar "${TAG:?}"
 ```
 
 ### 7. 构建 macOS dmg
@@ -370,8 +385,8 @@ LEGACY_WINDOWS32_ZIP=1 LEGACY_OTHER_SYSTEMS_ZIP=1 ./scripts/package_release.sh 2
 在 Apple Silicon 机器上运行。打包脚本在 Intel（x86_64）主机上直接退出，KG-next 不再构建 Intel Mac DMG：
 
 ```bash
-./scripts/package_macos_dmg.sh 2026-12-08 1.0.0 target/lizzie-yzy2.5.3-shaded.jar next-2026-12-08.1
-bash ./scripts/validate_release_assets.sh mac-arm64 dist/release 2026-12-08 next-2026-12-08.1
+./scripts/package_macos_dmg.sh "${DATE:?}" 1.0.0 target/lizzie-yzy2.5.3-shaded.jar "${TAG:?}"
+bash ./scripts/validate_release_assets.sh mac-arm64 dist/release "${DATE:?}" "${TAG:?}"
 ```
 
 macOS 校验不是只看 DMG 布局：打包脚本会在 App image 中运行内置 KataGo，
