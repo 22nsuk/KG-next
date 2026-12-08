@@ -12,6 +12,7 @@ from scripts import release_asset_topology as topology
 
 ROOT = Path(__file__).resolve().parents[1]
 NOTES_TEMPLATE = ROOT / "docs" / "RELEASE_NOTES_TEMPLATE.md"
+ISSUE_TEMPLATES = ROOT / ".github" / "ISSUE_TEMPLATE"
 RELEASE_TAG = "next-2099-01-01.1"
 # Words that call a build recommended, in each release notes language.
 RECOMMENDED = ("推荐", "推薦", "recommend", "권장", "추천", "推奨")
@@ -99,6 +100,17 @@ class WindowsDownloadGuidanceTest(unittest.TestCase):
         published = {asset.filename.render_placeholder() for asset in topology.assets()}
         self.assertTrue(named)
         self.assertEqual(set(), named - published)
+
+    def test_issue_template_examples_use_the_asset_name_format(self) -> None:
+        # A dated example points at one release, and the old ones named files that release never had.
+        published = {asset.filename.render_placeholder() for asset in topology.assets()}
+        named = {
+            (path.name, name)
+            for path in ISSUE_TEMPLATES.glob("*.yml")
+            for name in re.findall(r"KG-next-[^\s'\"]+", path.read_text(encoding="utf-8"))
+        }
+        self.assertTrue(named)
+        self.assertEqual(set(), {item for item in named if item[1] not in published})
 
 
 if __name__ == "__main__":

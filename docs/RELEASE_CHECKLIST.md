@@ -143,11 +143,18 @@ done
 - 公开前，由维护者确认两件事：
   - 发布说明全文
   - 以 pre-release 还是以正式版（Latest）公开
-- 查出这个 draft 的 release id：
+- 查出这个 draft 的 release id。只有 release 仍是 draft 时才会得到 id：
 
   ```bash
-  RELEASE_ID="$(gh release view "${TAG:?}" --repo 22nsuk/KG-next --json databaseId --jq .databaseId)"
+  RELEASE_ID="$(gh release view "${TAG:?}" --repo 22nsuk/KG-next \
+    --json databaseId,isDraft --jq 'select(.isDraft) | .databaseId')"
+  echo "draft release id: ${RELEASE_ID:?${TAG} 的 release 不是 draft，停止}"
   ```
+
+  - 第二行报错就停止。`TAG` 指向已经公开的 release 时，`RELEASE_ID` 是空的。
+    下面的 PATCH 也会因 `${RELEASE_ID:?}` 停下，不会把旧 release 改成 Latest。
+  - 不要换用别的 id 继续。先确认 `TAG` 是第 1 步设的新标签，而且第 3 步建的 draft 还在。
+  - 构建工作流的 `--require-draft` 检查只管工作流本身，不管这里手动执行的命令。
 
 - 公开为 pre-release：
 
