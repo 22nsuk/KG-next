@@ -351,8 +351,8 @@ python3 scripts/generate_app_icons.py
 当前默认如下。这些值来自 `src/main/resources/katago-assets.json`；两者不一致时以目录为准，并更新本节。
 
 - KataGo 版本输出：所有内置引擎都是 `v1.18.2`（目录的 `katagoVersion`）。Windows 工作流用 `audit_katago_binary_version.py` 核对。
-- 引擎来源：目录中的 16 个引擎归档只能来自下面两处，不得混用其他来源。
-  - 14 个来自官方已合并提交 `47aadc08518b3e121f22539796c911002f699584` 的项目自编译产物，归档在 `wimi321/lizzieyzy-next` 的 release `next-2026-10-01.1`。
+- 引擎来源：目录中的 15 个引擎归档只能来自下面两处，不得混用其他来源。
+  - 13 个来自官方已合并提交 `47aadc08518b3e121f22539796c911002f699584` 的项目自编译产物，归档在 `wimi321/lizzieyzy-next` 的 release `next-2026-10-01.1`。
   - Windows NVIDIA 的 2 个（`windows-nvidia`、`windows-nvidia-cuda13`）来自 `22nsuk/KataGo` 的提交 `c8cf2c3d565753a640cdaf55dd48a74699ed4804`，归档在该仓库的 release `kg-next-c8cf2c3d5657`。
   - `scripts/katago_asset_catalog.py` 只允许这两个目标（`CUSTOM_CUDA_TARGETS`）改用 `22nsuk/KataGo`，release tag 必须是 `kg-next-<提交前 12 位>`。
 - 默认模型：`kata1-tf3-b11c768-s12382M-d6533M.bin.gz`（#234）

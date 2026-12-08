@@ -1,13 +1,26 @@
+from contextlib import contextmanager
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
-from validate_kg_metadata import validate
+from validate_kg_metadata import CATALOG, DOCUMENTS, PROOF, documented_values, validate
 
 ROOT = Path(__file__).resolve().parents[1]
+FORK_COMMIT = 'c8cf2c3d565753a640cdaf55dd48a74699ed4804'
+# Documents that say which commit each engine is built from (the README links the catalog instead).
+SOURCE_DOCUMENTS = tuple(name for name in DOCUMENTS if name != 'README.md')
+# What INSTALL and PACKAGES still said before R2a (#248), current value -> stale value.
+BEFORE_R2A = {
+    'kata1-tf3-b11c768-s12382M-d6533M.bin.gz': 'kata1-tf3-b11c768-s12002M-d6304M.bin.gz',
+    '262,041,254': '262,017,809',
+    '· 2026-11-01': '· 2026-09-25',
+    '956c98c653825131233ca63ffe39f2a2270db957faf8650cddc8a60165b438a1':
+        '4a6312e80faadee7b7dd28689a2e87a1efb4640c10132f16290da7a17b4c6d9e',
+}
 
 
 class MetadataTests(unittest.TestCase):
@@ -15,13 +28,66 @@ class MetadataTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        for name in ('README.md', 'src/main/resources/katago-assets.json', 'docs/KG_MODEL_VERIFICATION.json'):
+        for name in (CATALOG, PROOF, *DOCUMENTS):
             dst = self.root / name
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, dst)
 
+    @contextmanager
+    def replaced(self, name, old, new):
+        path = self.root / name
+        text = path.read_text(encoding='utf-8')
+        self.assertIn(old, text)
+        path.write_text(text.replace(old, new), encoding='utf-8')
+        try:
+            yield
+        finally:
+            path.write_text(text, encoding='utf-8')
+
+    def assert_outdated(self, name, value):
+        message = f'^{re.escape(name)} metadata missing or outdated: {re.escape(value)}$'
+        with self.assertRaisesRegex(ValueError, message):
+            validate(self.root)
+
     def test_current_metadata_matches_verified_model(self):
         validate(self.root)
+
+    def test_every_document_but_the_readme_names_both_engine_sources(self):
+        catalog = json.loads((ROOT / CATALOG).read_text(encoding='utf-8'))
+        proof = json.loads((ROOT / PROOF).read_text(encoding='utf-8'))[0]
+        values = documented_values(catalog, proof)
+        self.assertEqual(DOCUMENTS, tuple(values))
+        for name in SOURCE_DOCUMENTS:
+            with self.subTest(document=name):
+                self.assertIn(catalog['katagoSourceCommit'], values[name])
+                self.assertIn(FORK_COMMIT, values[name])
+
+    def test_rejects_the_default_weight_installation_docs_had_before_r2a(self):
+        for name in ('docs/INSTALL.md', 'docs/INSTALL_EN.md', 'docs/PACKAGES.md', 'docs/PACKAGES_EN.md'):
+            text = (self.root / name).read_text(encoding='utf-8')
+            for current, stale in BEFORE_R2A.items():
+                if current in text:
+                    with self.subTest(document=name, value=current), self.replaced(name, current, stale):
+                        self.assert_outdated(name, current)
+
+    def test_rejects_engine_sources_without_the_fork_commit(self):
+        for name in SOURCE_DOCUMENTS:
+            with self.subTest(document=name), self.replaced(name, FORK_COMMIT, FORK_COMMIT[:8]):
+                self.assert_outdated(name, FORK_COMMIT)
+
+    def test_engine_counts_follow_the_catalog(self):
+        with self.replaced('docs/RELEASE_CHECKLIST.md', '目录中的 15 个引擎归档', '目录中的 16 个引擎归档'):
+            self.assert_outdated('docs/RELEASE_CHECKLIST.md', '目录中的 15 个引擎归档')
+        # One engine fewer in the catalog makes every sentence that counts engines stale.
+        path = self.root / CATALOG
+        catalog = json.loads(path.read_text(encoding='utf-8'))
+        del catalog['assets']['windows-rocm-gfx1151']
+        path.write_text(json.dumps(catalog), encoding='utf-8')
+        self.assert_outdated('README.md', '12개 자산')
+        stale = documented_values(catalog, json.loads((self.root / PROOF).read_text(encoding='utf-8'))[0])
+        self.assertIn('全部 14 个平台/后端', stale['docs/PACKAGES.md'])
+        self.assertIn('12 from merged upstream commit', stale['docs/PACKAGES_EN.md'])
+        self.assertIn('目录中的 14 个引擎归档', stale['docs/RELEASE_CHECKLIST.md'])
 
     def test_rejects_a_different_default_model_hash(self):
         p = self.root / 'src/main/resources/katago-assets.json'
