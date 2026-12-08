@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from scripts import generate_release_notes as notes
 from scripts import publish_release_request as publisher
@@ -453,28 +455,105 @@ class BaiduMirrorInventoryTest(unittest.TestCase):
         ]
         if cuda13_date:
             name = topology.asset_name(
-                "windows_nvidia_cuda13_portable", cuda13_date, f"next-{cuda13_date}.1"
+                "windows_nvidia_cuda13_portable", cuda13_date, f"next-{cuda13_date}.2"
             )
             assets.append(baidu.ReleaseAsset(name, 1))
         return assets
 
-    def test_cuda13_is_optional_and_mirrored_when_present_for_the_date(self) -> None:
+    def test_cuda13_is_optional_and_mirrored_when_present_for_the_release(self) -> None:
         baseline = self.fixture()
-        self.assertEqual(baseline, baidu.pick_expected_assets(baseline, DATE_TAG))
+        self.assertEqual(baseline, baidu.pick_expected_assets(baseline, DATE_TAG, RELEASE_TAG))
         complete = self.fixture(DATE_TAG)
-        self.assertEqual(complete, baidu.pick_expected_assets(complete, DATE_TAG))
+        self.assertEqual(complete, baidu.pick_expected_assets(complete, DATE_TAG, RELEASE_TAG))
 
     def test_does_not_pick_a_stale_optional_cuda13_package(self) -> None:
-        self.assertEqual(self.fixture(), baidu.pick_expected_assets(self.fixture("2026-08-18"), DATE_TAG))
+        self.assertEqual(self.fixture(), baidu.pick_expected_assets(self.fixture("2026-08-18"), DATE_TAG, RELEASE_TAG))
 
     def test_cuda13_does_not_replace_a_required_nvidia_package(self) -> None:
         with self.assertRaisesRegex(SystemExit, "Missing expected"):
-            baidu.pick_expected_assets(self.fixture(DATE_TAG)[::2], DATE_TAG)
+            baidu.pick_expected_assets(self.fixture(DATE_TAG)[::2], DATE_TAG, RELEASE_TAG)
 
     def test_duplicate_optional_cuda13_package_is_rejected(self) -> None:
         assets = self.fixture(DATE_TAG)
         with self.assertRaisesRegex(SystemExit, "Ambiguous optional"):
-            baidu.pick_expected_assets([*assets, assets[-1]], DATE_TAG)
+            baidu.pick_expected_assets([*assets, assets[-1]], DATE_TAG, RELEASE_TAG)
+
+
+    def test_duplicate_required_package_is_rejected(self) -> None:
+        assets = self.fixture()
+        with self.assertRaisesRegex(SystemExit, "Ambiguous required"):
+            baidu.pick_expected_assets([*assets, assets[0]], DATE_TAG, RELEASE_TAG)
+
+    def test_github_release_inventory_uses_the_same_exact_tag(self) -> None:
+        expected = [asset.name for asset in self.fixture(DATE_TAG)]
+        other = topology.asset_name("windows_nvidia_portable", DATE_TAG, f"next-{DATE_TAG}.9")
+        inventory = {
+            "assets": [
+                {"name": name, "size": 1, "browser_download_url": f"https://example.invalid/{name}"}
+                for name in [*expected, other]
+            ]
+        }
+        with patch.object(baidu, "github_token", return_value=""), patch.object(
+            baidu, "request_json", return_value=inventory
+        ) as request:
+            assets = baidu.collect_github_release_assets("22nsuk/KG-next", RELEASE_TAG, DATE_TAG)
+        self.assertEqual([asset.name for asset in assets], expected)
+        self.assertTrue(request.call_args.args[0].endswith(f"/releases/tags/{RELEASE_TAG}"))
+
+    def run_local_dry_run(self, work: Path, assets: list[str]) -> subprocess.CompletedProcess[str]:
+        local = work / "assets"
+        local.mkdir()
+        for filename in assets:
+            (local / filename).write_bytes(b"fixture")
+        env = {key: value for key, value in os.environ.items() if not key.startswith("BAIDU_")}
+        env.update(
+            BAIDU_APP_KEY="unused",
+            BAIDU_APP_SECRET="unused",
+            BAIDU_REFRESH_TOKEN="unused",
+            PYTHONIOENCODING="utf-8",
+            TMPDIR=str(work),
+            TEMP=str(work),
+            TMP=str(work),
+        )
+        return subprocess.run(
+            [
+                sys.executable, str(SCRIPT.with_name("sync_baidu_pan.py")), "--dry-run",
+                "--local-release-dir", str(local), "--release-tag", RELEASE_TAG, "--date-tag", DATE_TAG,
+            ],
+            env=env, capture_output=True, encoding="utf-8", timeout=30, check=False,
+        )
+
+    def test_local_cli_selects_only_assets_for_requested_serial(self) -> None:
+        expected = [asset.name for asset in self.fixture()]
+        other_tag = f"next-{DATE_TAG}.9"
+        others = [
+            topology.asset_name("windows_nvidia_portable", DATE_TAG, other_tag),
+            topology.asset_name("windows_nvidia_cuda13_portable", DATE_TAG, other_tag),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            result = self.run_local_dry_run(work, [*expected, *others])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            version_note, = work.rglob(baidu.CURRENT_VERSION_FILENAME)
+            self.assertIn(f"release_tag={RELEASE_TAG}\n", version_note.read_text(encoding="utf-8"))
+        inventory, _ = json.JSONDecoder().raw_decode(
+            result.stdout.split("[dry-run] release assets: ", 1)[1]
+        )
+        self.assertEqual([item["name"] for item in inventory], expected)
+
+    def test_local_cli_rejects_missing_exact_asset_before_creating_version_note(self) -> None:
+        opencl = self.fixture()[0].name
+        for other_date, serial in ((DATE_TAG, ".9"), ("2026-08-18", ".2")):
+            with self.subTest(other_date=other_date), tempfile.TemporaryDirectory() as directory:
+                work = Path(directory)
+                other = topology.asset_name(
+                    "windows_nvidia_portable", other_date, f"next-{other_date}{serial}"
+                )
+                result = self.run_local_dry_run(work, [opencl, other])
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(RELEASE_TAG, result.stderr)
+                self.assertIn("windows_nvidia_portable", result.stderr)
+                self.assertFalse(list(work.rglob(baidu.CURRENT_VERSION_FILENAME)))
 
 
 class LinuxValidatorSmokeTest(unittest.TestCase):

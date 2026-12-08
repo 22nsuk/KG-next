@@ -51,7 +51,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         '--release-tag',
         required=True,
-        help='Release tag, for example 2.5.3-next-2026-04-17.1.',
+        help='Release tag, for example next-2026-12-07.2.',
     )
     parser.add_argument('--date-tag', required=True, help='Release date tag, for example 2026-04-17.')
     parser.add_argument(
@@ -521,37 +521,44 @@ def parent_dir(path: str) -> str:
     return '/'.join(parts[:-1]) or '/'
 
 
-def release_assets_for(assets: list[ReleaseAsset], key: str, date_tag: str | None = None) -> list[ReleaseAsset]:
+def release_assets_for(
+    assets: list[ReleaseAsset], key: str, date_tag: str, release_tag: str
+) -> list[ReleaseAsset]:
     rule = topology.asset(key).filename
-    return [item for item in assets if rule.matches(item.name, date_tag=date_tag)]
+    return [
+        item for item in assets
+        if rule.matches(item.name, date_tag=date_tag, release_tag=release_tag)
+    ]
 
 
-def pick_expected_assets(assets: list[ReleaseAsset], date_tag: str) -> list[ReleaseAsset]:
+def pick_expected_assets(
+    assets: list[ReleaseAsset], date_tag: str, release_tag: str
+) -> list[ReleaseAsset]:
     matched: list[ReleaseAsset] = []
     for key in EXPECTED_ASSET_KEYS:
-        candidates = release_assets_for(assets, key)
-        if date_tag:
-            dated = release_assets_for(candidates, key, date_tag)
-            if dated:
-                candidates = dated
+        candidates = release_assets_for(assets, key, date_tag, release_tag)
         if not candidates:
-            raise SystemExit(f'Missing expected release asset: {key}')
-        matched.append(sorted(candidates, key=lambda item: item.name)[-1])
-    for key in OPTIONAL_ASSET_KEYS:
-        candidates = release_assets_for(assets, key, date_tag or None)
+            raise SystemExit(f'Missing expected release asset for {release_tag}: {key}')
         if len(candidates) > 1:
-            raise SystemExit(f'Ambiguous optional release asset: {key}')
+            raise SystemExit(f'Ambiguous required release asset for {release_tag}: {key}')
+        matched.append(candidates[0])
+    for key in OPTIONAL_ASSET_KEYS:
+        candidates = release_assets_for(assets, key, date_tag, release_tag)
+        if len(candidates) > 1:
+            raise SystemExit(f'Ambiguous optional release asset for {release_tag}: {key}')
         matched.extend(candidates)
     return matched
 
 
-def collect_local_release_assets(local_release_dir: Path, date_tag: str) -> list[ReleaseAsset]:
+def collect_local_release_assets(
+    local_release_dir: Path, date_tag: str, release_tag: str
+) -> list[ReleaseAsset]:
     files = [
         ReleaseAsset(name=item.name, size=item.stat().st_size, local_path=item)
         for item in local_release_dir.iterdir()
         if item.is_file()
     ]
-    return pick_expected_assets(files, date_tag)
+    return pick_expected_assets(files, date_tag, release_tag)
 
 
 def collect_github_release_assets(repo: str, release_tag: str, date_tag: str) -> list[ReleaseAsset]:
@@ -573,7 +580,7 @@ def collect_github_release_assets(repo: str, release_tag: str, date_tag: str) ->
         for item in payload.get('assets', [])
         if (token and item.get('url')) or item.get('browser_download_url')
     ]
-    return pick_expected_assets(assets, date_tag)
+    return pick_expected_assets(assets, date_tag, release_tag)
 
 
 def write_current_version_file(
@@ -644,7 +651,7 @@ def main() -> int:
         local_release_dir = Path(args.local_release_dir)
         if not local_release_dir.is_dir():
             raise SystemExit(f'Local release directory not found: {local_release_dir}')
-        assets = collect_local_release_assets(local_release_dir, args.date_tag)
+        assets = collect_local_release_assets(local_release_dir, args.date_tag, args.release_tag)
 
     app_key = require_env('BAIDU_APP_KEY')
     app_secret = require_env('BAIDU_APP_SECRET')
