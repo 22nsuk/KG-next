@@ -10,8 +10,8 @@ Check these first:
 
 ### Windows
 
-- Installer build: rerun `windows64.with-katago.installer.exe`
-- NVIDIA CUDA bundle: RTX 20/30/40/50 all use the unified `windows64.nvidia.installer.exe` or `windows64.nvidia.portable.zip`; do not use the separate `nvidia50` package from an old tag
+- Installer build: rerun `windows-x64-cpu-installer.exe`
+- NVIDIA CUDA bundle: RTX 20/30/40/50 all use the unified `windows-x64-nvidia-cuda12-installer.exe` or `windows-x64-nvidia-cuda12-portable.zip`; do not use the separate `nvidia50` package from an old tag
 - Driver `570.65` or newer loads directly; `528.33–570.64` runs one lightweight real-inference probe; older drivers show a repair state. RTX 40/50 default to CUDA, while RTX 30 series and earlier may optionally install TensorRT in `KataGo Auto Setup`
 - Portable build: make sure you are launching `KG-next.exe`
 - The current public release should not require `.bat` launchers for the main Windows path
@@ -46,7 +46,7 @@ The maintained fork tries to auto-detect:
 
 If auto setup fails:
 
-1. confirm you downloaded a `with-katago` package
+1. confirm you downloaded a bundled-engine package (`cpu`, `opencl`, or `nvidia` in the file name, not `without-engine`)
 2. confirm `weights/default.bin.gz` is still present
 3. confirm `engines/katago/` was not removed
 4. relaunch the app once
@@ -74,7 +74,7 @@ You can replace the default weight file directly, but keep the filename and loca
 Default locations:
 
 - Windows / Linux: `Lizzieyzy/weights/default.bin.gz`
-- macOS: `LizzieYzy Next.app/Contents/app/weights/default.bin.gz`
+- macOS: `KG-next.app/Contents/app/weights/default.bin.gz`
 
 The main window and Auto Setup read the internal model name from the current weight header. Native KataGo `.bin`, `.bin.gz`, `.txt`, and `.txt.gz` files are supported, including files renamed to `default.bin.gz`. Unlisted Transformer versions keep their full internal names; unreadable headers fall back to the filename. The name supplies display metadata and compatibility hints for recognized naming conventions, not an integrity check. KataGo still determines whether the model can load. Download SHA-256 verification is unchanged.
 
@@ -84,7 +84,7 @@ If the app stops starting after the change, restore the original weight first to
 
 Recommended path:
 
-- Windows: choose `windows64.without.engine.portable.zip`
+- Windows: choose `windows-x64-without-engine-portable.zip`
 - macOS / Linux: keep using the current main bundle and point the app to your own KataGo in settings
 
 If you only want to replace the weight, you can usually keep the bundled KataGo.
@@ -103,7 +103,7 @@ The most useful items are:
 
 - the release asset filename
 - your OS and version
-- whether you used the regular `with-katago`, `nvidia`, or `without.engine` package
+- whether you used a bundled-engine package such as `cpu`, `opencl`, or `nvidia-cuda12`, or the `without-engine` package
 - a full screenshot or exact reproduction steps
 
 If the app can start, open **Help → Diagnostics and Logs → Export package** and attach the ZIP to the issue. The package is privacy-sanitized. If the app cannot start, attach `logs/app.log`, and `logs/crash.log` if present.

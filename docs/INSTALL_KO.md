@@ -6,55 +6,55 @@
 
 이 가이드는 지금도 유지보수 중인 `KG-next` 용입니다. 많은 사용자가 찾는 `lizzieyzy 유지보수판 / 대체판` 이라고 보면 됩니다.
 
-1. Windows 용 `KataGo 복기 프로그램` 무설치 패키지를 찾는다면 먼저 `windows64.opencl.portable.zip` 을 선택하면 됩니다.
+1. Windows 용 `KataGo 복기 프로그램` 무설치 패키지를 찾는다면 먼저 `windows-x64-opencl-portable.zip` 을 선택하면 됩니다.
 2. `아직 쓸 수 있는 lizzieyzy 유지보수판` 을 찾고 있다면 이 프로젝트를 우선 보면 됩니다.
 3. `Fox 닉네임` 을 입력해 기보를 가져오고 바로 복기하는 흐름을 이미 지원합니다.
 4. 추천 통합 패키지에는 KataGo 와 기본 가중치가 이미 포함되어 있습니다.
 
 ## 먼저 기억할 것
 
-1. 대부분의 Windows 사용자는 `windows64.opencl.portable.zip` 를 선택하면 됩니다.
-2. NVIDIA 그래픽카드가 있고 더 빠른 분석을 원하면 `windows64.nvidia.portable.zip` 를 선택할 수 있습니다.
-3. `with-katago` 패키지는 KataGo 와 기본 가중치를 포함합니다.
+1. 대부분의 Windows 사용자는 `windows-x64-opencl-portable.zip` 를 선택하면 됩니다.
+2. NVIDIA 그래픽카드가 있고 더 빠른 분석을 원하면 `windows-x64-nvidia-cuda12-portable.zip` 를 선택할 수 있습니다.
+3. 엔진 포함 패키지(`cpu`, `opencl`, `nvidia-cuda12` 등)는 KataGo 와 기본 가중치를 포함합니다.
 4. Fox 기보를 가져올 때는 이제 **Fox 닉네임** 을 입력합니다.
 
 ## 무엇을 다운로드하나요
 
 | 환경 | 추천 패키지 |
 | --- | --- |
-| Windows x64 | `<date>-windows64.opencl.portable.zip` |
-| Windows x64, OpenCL 설치형 | `<date>-windows64.opencl.installer.exe` |
-| Windows x64, CPU 대안 | `<date>-windows64.with-katago.portable.zip` |
-| Windows x64, CPU 대안 설치형 | `<date>-windows64.with-katago.installer.exe` |
-| Windows x64, NVIDIA GPU, 더 빠른 분석 | `<date>-windows64.nvidia.portable.zip` |
-| Windows x64, NVIDIA GPU, 설치형 | `<date>-windows64.nvidia.installer.exe` |
-| Windows x64, 직접 엔진 설정 | `<date>-windows64.without.engine.portable.zip` |
-| Windows x64, 내 엔진 사용 + 설치형 | `<date>-windows64.without.engine.installer.exe` |
-| macOS Apple Silicon | `<date>-mac-apple-silicon.with-katago.dmg` |
-| Linux x64 | `<date>-linux64.with-katago.zip` |
+| Windows x64 | `KG-next-<date>.<N>-windows-x64-opencl-portable.zip` |
+| Windows x64, OpenCL 설치형 | `KG-next-<date>.<N>-windows-x64-opencl-installer.exe` |
+| Windows x64, CPU 대안 | `KG-next-<date>.<N>-windows-x64-cpu-portable.zip` |
+| Windows x64, CPU 대안 설치형 | `KG-next-<date>.<N>-windows-x64-cpu-installer.exe` |
+| Windows x64, NVIDIA GPU, 더 빠른 분석 | `KG-next-<date>.<N>-windows-x64-nvidia-cuda12-portable.zip` |
+| Windows x64, NVIDIA GPU, 설치형 | `KG-next-<date>.<N>-windows-x64-nvidia-cuda12-installer.exe` |
+| Windows x64, 직접 엔진 설정 | `KG-next-<date>.<N>-windows-x64-without-engine-portable.zip` |
+| Windows x64, 내 엔진 사용 + 설치형 | `KG-next-<date>.<N>-windows-x64-without-engine-installer.exe` |
+| macOS Apple Silicon | `KG-next-<date>.<N>-macos-arm64-metal.dmg` |
+| Linux x64 | `KG-next-<date>.<N>-linux-x64-cpu.zip` |
 
 ## Windows
 
-1. 먼저 `windows64.opencl.portable.zip` 를 다운로드합니다.
+1. 먼저 `windows-x64-opencl-portable.zip` 를 다운로드합니다.
 2. 압축을 풀고 `KG-next OpenCL.exe` 를 실행합니다.
-3. 설치형 흐름이 필요하면 `windows64.opencl.installer.exe` 를 선택할 수 있습니다.
+3. 설치형 흐름이 필요하면 `windows-x64-opencl-installer.exe` 를 선택할 수 있습니다.
 
 일반 Windows 패키지도 `KataGo Auto Setup` 에서 `Smart Optimize` 를 한 번 실행하면 더 잘 맞는 스레드 수를 자동으로 저장할 수 있습니다.
 
 NVIDIA 그래픽카드가 있고 속도를 더 원한다면:
 
-1. `windows64.nvidia.portable.zip` 를 다운로드합니다.
+1. `windows-x64-nvidia-cuda12-portable.zip` 를 다운로드합니다.
 2. 압축을 푼 뒤 `KG-next NVIDIA.exe` 를 실행합니다.
 3. 처음 실행할 때 필요한 공식 NVIDIA 런타임을 사용자 폴더에 자동으로 준비합니다.
-4. 설치형이 필요하면 `windows64.nvidia.installer.exe` 를 선택할 수 있습니다.
+4. 설치형이 필요하면 `windows-x64-nvidia-cuda12-installer.exe` 를 선택할 수 있습니다.
 
-OpenCL 이 잘 맞지 않다면 `windows64.with-katago.portable.zip` 를 쓰고, 설치형이 필요하면 `windows64.with-katago.installer.exe` 를 고르면 됩니다.
+OpenCL 이 잘 맞지 않다면 `windows-x64-cpu-portable.zip` 를 쓰고, 설치형이 필요하면 `windows-x64-cpu-installer.exe` 를 고르면 됩니다.
 
-NVIDIA 그래픽카드인지 확실하지 않다면 일반 `windows64.opencl.portable.zip` 를 선택하면 됩니다.
+NVIDIA 그래픽카드인지 확실하지 않다면 일반 `windows-x64-opencl-portable.zip` 를 선택하면 됩니다.
 
 직접 엔진을 쓰고 싶다면:
 
-1. `windows64.without.engine.portable.zip` 또는 `windows64.without.engine.installer.exe` 를 선택합니다.
+1. `windows-x64-without-engine-portable.zip` 또는 `windows-x64-without-engine-installer.exe` 를 선택합니다.
 2. portable 이면 압축을 푼 뒤 `KG-next.exe` 를 실행하고, 설치형이면 설치를 완료합니다.
 3. 실행 후 자신의 엔진을 설정합니다.
 

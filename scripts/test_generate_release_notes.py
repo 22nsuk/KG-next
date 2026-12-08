@@ -20,19 +20,25 @@ SPEC.loader.exec_module(NOTES)
 topology = NOTES.topology
 
 
+def release_asset_map(date_tag: str, release_tag: str) -> dict[str, object]:
+    asset_map: dict[str, object] = {
+        asset.key: asset.filename.render(date_tag, release_tag)
+        for asset in topology.assets()
+    }
+    asset_map["windows_tensorrt_split_parts"] = [
+        topology.asset_name("windows_tensorrt_split_001", date_tag, release_tag),
+        topology.asset_name("windows_tensorrt_split_002", date_tag, release_tag),
+    ]
+    return asset_map
+
+
 class GenerateReleaseNotesTest(unittest.TestCase):
     def setUp(self) -> None:
-        date_tag = "2026-07-13"
-        self.asset_map = {
-            asset.key: asset.filename.render(date_tag)
-            for asset in topology.assets()
-        }
-        self.asset_map["windows_tensorrt_split_parts"] = [
-            topology.asset("windows_tensorrt_split_001").filename.render(date_tag),
-            topology.asset("windows_tensorrt_split_002").filename.render(date_tag),
-        ]
+        self.asset_map = release_asset_map("2099-01-01", "next-2099-01-01.1")
 
     def build_notes(self, release_tag: str) -> str:
+        date_tag = topology.RELEASE_TAG_PATTERN.fullmatch(release_tag).group("date")
+        self.asset_map = release_asset_map(date_tag, release_tag)
         return NOTES.build_release_notes(
             self.asset_map,
             {
@@ -50,10 +56,10 @@ class GenerateReleaseNotesTest(unittest.TestCase):
         self.assertIn("智子云算力", notes)
         self.assertIn("Zhizi Cloud", notes)
         self.assertIn("100% / 150% / 200%", notes)
-        self.assertIn("windows64.nvidia.portable.zip", notes)
-        self.assertIn("windows64.experimental.directml.portable.zip", notes)
+        self.assertIn(self.asset_map["windows_nvidia_portable"], notes)
+        self.assertIn(self.asset_map["windows_directml_experimental"], notes)
         self.assertNotIn("windows64.nvidia50.cuda.portable.zip", notes)
-        self.assertIn("windows64.nvidia.tensorrt.portable.7z.001", notes)
+        self.assertIn(self.asset_map["windows_tensorrt_split_001"], notes)
         self.assertNotIn("知子", notes)
         self.assertNotIn("新增“腾讯棋谱”入口", notes)
         self.assertNotIn("新增“騰訊棋譜”入口", notes)
@@ -102,11 +108,11 @@ class GenerateReleaseNotesTest(unittest.TestCase):
             start = notes.index(f"## {language}\n")
             next_heading = notes.find("\n## ", start + 1)
             section = notes[start:] if next_heading < 0 else notes[start:next_heading]
-            self.assertIn("windows64.nvidia.cuda13.portable.zip", section)
+            self.assertIn(self.asset_map["windows_nvidia_cuda13_portable"], section)
             self.assertIn("CUDA 13.2 / cuDNN 9.24", section)
             self.assertIn("CUDA 12.8", section)
-            self.assertIn("windows64.nvidia.portable.zip", section)
-            self.assertIn("windows64.nvidia.tensorrt.portable.7z.001", section)
+            self.assertIn(self.asset_map["windows_nvidia_portable"], section)
+            self.assertIn(self.asset_map["windows_tensorrt_split_001"], section)
 
     def test_future_notes_offer_only_the_apple_silicon_dmg(self) -> None:
         notes = NOTES.build_release_notes(
@@ -117,17 +123,18 @@ class GenerateReleaseNotesTest(unittest.TestCase):
                 start = notes.index(f"## {language}\n")
                 next_heading = notes.find("\n## ", start + 1)
                 section = notes[start:] if next_heading < 0 else notes[start:next_heading]
-                self.assertIn("mac-apple-silicon.with-katago.dmg", section)
+                self.assertIn(self.asset_map["mac_arm64"], section)
                 self.assertIn("Intel Mac", section)
         self.assertNotIn("mac-intel", notes)
         self.assertNotIn("macOS Intel", notes)
 
     def test_future_notes_only_offer_cuda13_when_published(self) -> None:
+        cuda13_name = self.asset_map["windows_nvidia_cuda13_portable"]
         asset_map = dict(self.asset_map, windows_nvidia_cuda13_portable=None)
         notes = NOTES.build_release_notes(
             asset_map, NOTES.load_bundle_metadata(), "22nsuk/KG-next", "next-2099-01-01.1"
         )
-        self.assertNotIn("windows64.nvidia.cuda13.portable.zip", notes)
+        self.assertNotIn(cuda13_name, notes)
         self.assertNotIn("requires a CUDA 13 compatible", notes)
 
     def test_future_notes_explain_browser_runtime_upgrade_in_every_language(self) -> None:

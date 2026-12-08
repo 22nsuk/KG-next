@@ -53,6 +53,18 @@ resolve_python_bin() {
   exit 1
 }
 
+# Public asset filenames come only from the release asset topology.
+release_topology() {
+  local output
+  resolve_python_bin
+  output="$("$PYTHON_BIN" "$ROOT_DIR/scripts/release_asset_topology.py" "$1" \
+    --date-tag "$DATE_TAG" --release-tag "$APP_DISPLAY_VERSION" "${@:2}")" || return 1
+  printf '%s\n' "${output%$'\r'}"
+}
+
+RELEASE_ASSET_PREFIX="$(release_topology prefix)"
+PUBLIC_DMG_NAME="$(release_topology name mac_arm64)"
+
 DRAG_DMG_SCRIPT="$ROOT_DIR/scripts/create_macos_drag_dmg.sh"
 if [[ ! -x "$DRAG_DMG_SCRIPT" ]]; then
   echo "Missing executable DMG layout helper: $DRAG_DMG_SCRIPT"
@@ -132,9 +144,12 @@ has_bundled_katago() {
 if has_bundled_katago; then
   PACKAGE_FLAVOR="with-katago"
   PACKAGE_NOTE="Bundled KataGo included for this macOS package."
+  DMG_NAME="$PUBLIC_DMG_NAME"
 else
   PACKAGE_FLAVOR="without.engine"
   PACKAGE_NOTE="No bundled KataGo in this macOS package."
+  # Local-only build: no public release asset has this name.
+  DMG_NAME="${RELEASE_ASSET_PREFIX}macos-arm64-without-engine.dmg"
 fi
 
 copy_bundle_engine_assets() {
@@ -281,7 +296,7 @@ if [[ "$PACKAGE_FLAVOR" == "with-katago" ]]; then
     --bundle "$APP_IMAGE_DIR/$APP_NAME.app/Contents/app/engines/katago/$ENGINE_PLATFORM_DIR"
 fi
 
-FINAL_DMG="$ROOT_DIR/dist/release/${DATE_TAG}-${PUBLIC_ARCH_TAG}.${PACKAGE_FLAVOR}.dmg"
+FINAL_DMG="$ROOT_DIR/dist/release/$DMG_NAME"
 INSTALL_NOTE="$META_DIR/${DATE_TAG}-${PUBLIC_ARCH_TAG}-install.txt"
 SHA256_FILE="$META_DIR/${DATE_TAG}-${PUBLIC_ARCH_TAG}-sha256.txt"
 
@@ -310,7 +325,7 @@ Install:
 3. Launch it from Applications.
 
 Download verification:
-- Compare the file hash with $(basename "$SHA256_FILE")
+- Compare the file hash with the sha256 digest GitHub shows for the asset on the release page
 - Example:
   shasum -a 256 $(basename "$FINAL_DMG")
 
@@ -342,7 +357,7 @@ resolve_python_bin
   --root "$ROOT_DIR" \
   --output "$META_DIR/${DATE_TAG}-${PUBLIC_ARCH_TAG}-package-size-audit.md" \
   --json-output "$META_DIR/${DATE_TAG}-${PUBLIC_ARCH_TAG}-package-size-audit.json" \
-  --release-prefix "$DATE_TAG" \
+  --release-prefix "$RELEASE_ASSET_PREFIX" \
   --custom-runtime "$CUSTOM_RUNTIME_DIR"
 
 echo "Artifacts:"

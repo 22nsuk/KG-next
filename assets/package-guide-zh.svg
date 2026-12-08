@@ -38,7 +38,7 @@
 
   <rect x="498" y="238" width="144" height="36" rx="18" fill="#2F4858"/>
   <text x="570" y="261" text-anchor="middle" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Segoe UI, Arial, sans-serif" font-size="18" font-weight="700" fill="#F5F7FA">自己配置</text>
-  <text x="498" y="322" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="34" font-weight="800" fill="#171513">without.engine</text>
+  <text x="498" y="322" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="34" font-weight="800" fill="#171513">without-engine</text>
   <text x="498" y="360" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Segoe UI, Arial, sans-serif" font-size="21" font-weight="700" fill="#715B33">自己决定分析引擎</text>
   <text x="498" y="402" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Segoe UI, Arial, sans-serif" font-size="18" font-weight="500" fill="#6F5A33">适合已经熟悉自定义设置的人，</text>
   <text x="498" y="428" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Segoe UI, Arial, sans-serif" font-size="18" font-weight="500" fill="#6F5A33">不是给第一次来的普通用户。</text>
@@ -47,7 +47,7 @@
   <text x="940" y="261" text-anchor="middle" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Segoe UI, Arial, sans-serif" font-size="18" font-weight="700" fill="#FFF7E8">macOS</text>
   <text x="878" y="322" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Segoe UI, Arial, sans-serif" font-size="34" font-weight="800" fill="#171513">Apple 芯片 dmg</text>
   <text x="878" y="360" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Segoe UI, Arial, sans-serif" font-size="21" font-weight="700" fill="#715B33">仅限 M 系列 Mac</text>
-  <text x="878" y="402" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Segoe UI, Arial, sans-serif" font-size="18" font-weight="500" fill="#6F5A33">M 系列选 mac-arm64，</text>
+  <text x="878" y="402" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Segoe UI, Arial, sans-serif" font-size="18" font-weight="500" fill="#6F5A33">M 系列选 macos-arm64，</text>
   <text x="878" y="428" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Segoe UI, Arial, sans-serif" font-size="18" font-weight="500" fill="#6F5A33">不提供 Intel Mac 版。</text>
 
   <g>
@@ -59,9 +59,9 @@
     <text x="270" y="584" text-anchor="middle" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="16" font-weight="600" fill="#23201C">nvidia / opencl / cpu portable</text>
 
     <text x="640" y="554" text-anchor="middle" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Segoe UI, Arial, sans-serif" font-size="18" font-weight="700" fill="#7A5926">macOS Apple Silicon</text>
-    <text x="640" y="584" text-anchor="middle" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="17" font-weight="600" fill="#23201C">mac-arm64.dmg</text>
+    <text x="640" y="584" text-anchor="middle" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="17" font-weight="600" fill="#23201C">macos-arm64-metal.dmg</text>
 
     <text x="1010" y="554" text-anchor="middle" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Segoe UI, Arial, sans-serif" font-size="18" font-weight="700" fill="#7A5926">Linux 64 位</text>
-    <text x="1010" y="584" text-anchor="middle" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="17" font-weight="600" fill="#23201C">linux64.with-katago.zip</text>
+    <text x="1010" y="584" text-anchor="middle" font-family="Avenir Next, Segoe UI, Arial, sans-serif" font-size="17" font-weight="600" fill="#23201C">linux-x64-cpu.zip</text>
   </g>
 </svg>

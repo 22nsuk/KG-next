@@ -68,28 +68,28 @@ Leela（包括 0.11.0）、Leela Zero/leelaz 和 SAI 引擎已停止支持。启
 
 | 你的情况 | 到 Releases 里找包含这个关键词的文件 |
 | --- | --- |
-| Windows，RTX 20/30/40/50 NVIDIA 显卡，推荐，免安装 | `*windows64.nvidia.portable.zip` |
-| Windows，RTX 20/30/40/50 NVIDIA 显卡，想安装 | `*windows64.nvidia.installer.exe` |
-| Windows，AMD / Intel / 较老 NVIDIA 显卡，免安装 | `*windows64.opencl.portable.zip` |
-| Windows，AMD / Intel / 较老 NVIDIA 显卡，想安装 | `*windows64.opencl.installer.exe` |
-| Windows，没有合适 GPU 或 GPU 版本无法启动，CPU 兼容版 | `*windows64.with-katago.portable.zip` |
-| Windows，CPU 兼容版，想安装 | `*windows64.with-katago.installer.exe` |
-| 已经有 Windows 免安装版，且 JCEF 运行时版本一致 | `*windows64.core-update.zip`，解压到旧目录覆盖 |
+| Windows，RTX 20/30/40/50 NVIDIA 显卡，推荐，免安装 | `*windows-x64-nvidia-cuda12-portable.zip` |
+| Windows，RTX 20/30/40/50 NVIDIA 显卡，想安装 | `*windows-x64-nvidia-cuda12-installer.exe` |
+| Windows，AMD / Intel / 较老 NVIDIA 显卡，免安装 | `*windows-x64-opencl-portable.zip` |
+| Windows，AMD / Intel / 较老 NVIDIA 显卡，想安装 | `*windows-x64-opencl-installer.exe` |
+| Windows，没有合适 GPU 或 GPU 版本无法启动，CPU 兼容版 | `*windows-x64-cpu-portable.zip` |
+| Windows，CPU 兼容版，想安装 | `*windows-x64-cpu-installer.exe` |
+| 已经有 Windows 免安装版，且 JCEF 运行时版本一致 | `*windows-x64-app-update.zip`，解压到旧目录覆盖 |
 | Windows，RTX 30 系及以下，想测试 TensorRT | 先下载统一 NVIDIA 包，再在 `KataGo 一键设置` 里选装 |
-| Windows，RTX 30 系及以下，想离线测试 TensorRT | `*windows64.nvidia.tensorrt.portable.7z.001` 起的全部分卷，先看同名 `README.txt` |
-| Windows，DirectX 12 GPU，参与 DirectML 测试 | `*windows64.experimental.directml.portable.zip` |
-| Windows，Intel GPU/NPU，参与 OpenVINO 测试 | `*windows64.experimental.openvino.portable.zip` |
-| Windows，AMD RX 6000/7000/9000 或 Ryzen AI Max，参与 ROCm 测试 | 选择对应 `*windows64.experimental.rocm.*.portable.zip` |
-| Windows，自己配引擎，免安装 | `*windows64.without.engine.portable.zip` |
-| Windows，自己配引擎，想安装 | `*windows64.without.engine.installer.exe` |
-| macOS Apple Silicon，打开后拖到“应用程序” | `*mac-apple-silicon.with-katago.dmg` |
-| Linux | `*linux64.with-katago.zip` |
+| Windows，RTX 30 系及以下，想离线测试 TensorRT | `*windows-x64-nvidia-tensorrt-portable.7z.001` 起的全部分卷，先看同名 `README.txt` |
+| Windows，DirectX 12 GPU，参与 DirectML 测试 | `*windows-x64-experimental-directml-portable.zip` |
+| Windows，Intel GPU/NPU，参与 OpenVINO 测试 | `*windows-x64-experimental-openvino-portable.zip` |
+| Windows，AMD RX 6000/7000/9000 或 Ryzen AI Max，参与 ROCm 测试 | 选择对应 `*windows-x64-experimental-rocm-*-portable.zip` |
+| Windows，自己配引擎，免安装 | `*windows-x64-without-engine-portable.zip` |
+| Windows，自己配引擎，想安装 | `*windows-x64-without-engine-installer.exe` |
+| macOS Apple Silicon，打开后拖到“应用程序” | `*macos-arm64-metal.dmg` |
+| Linux | `*linux-x64-cpu.zip` |
 
 Windows `portable.zip` 把配置、日志、棋谱、权重和软件内安装的 TensorRT 文件保存在解压目录，主要位于 `user-data/`。删除整个目录即可卸载；换目录升级时，复制 `user-data/` 可保留设置。
 
-已有 Windows 免安装版时，小版本升级可下载 `*windows64.core-update.zip`。关闭软件后，把 zip 内容解压到原目录并覆盖旧文件。该包只更新 `app/lizzie-yzy2.5.3-shaded.jar` 和 `app/KG-next*.cfg`，不会覆盖 `weights/`、`engines/`、`runtime/`、`jcef-bundle/`、`readboard/` 或 `user-data/`。如果 release 说明包含 KataGo、权重或运行环境升级，请改用完整包或对应资源包。
+已有 Windows 免安装版时，小版本升级可下载 `*windows-x64-app-update.zip`。关闭软件后，把 zip 内容解压到原目录并覆盖旧文件。该包只更新 `app/lizzie-yzy2.5.3-shaded.jar` 和 `app/KG-next*.cfg`，不会覆盖 `weights/`、`engines/`、`runtime/`、`jcef-bundle/`、`readboard/` 或 `user-data/`。如果 release 说明包含 KataGo、权重或运行环境升级，请改用完整包或对应资源包。
 
-本次内嵌浏览器升级至 JCEF 152.0.6 / Chromium 152.0.7977.83，需要 Windows 10+ 或 macOS 13+。**从 JCEF 127 旧包升级请使用新完整包，不能只覆盖 `core-update.zip`。** 新版 JAR 不会加载旧版浏览器运行时，也不会自动下载替代运行时；参见[安装说明](docs/INSTALL.md)。
+本次内嵌浏览器升级至 JCEF 152.0.6 / Chromium 152.0.7977.83，需要 Windows 10+ 或 macOS 13+。**从 JCEF 127 旧包升级请使用新完整包，不能只覆盖 `windows-x64-app-update.zip`。** 新版 JAR 不会加载旧版浏览器运行时，也不会自动下载替代运行时；参见[安装说明](docs/INSTALL.md)。
 
 完整包的 CPU、OpenCL、CUDA、TensorRT、Metal 后端和 Linux 包均使用 KataGo `v1.18.2`。Linux NVIDIA 仍使用 CUDA 12.1，以兼顾系统运行环境。
 
@@ -100,8 +100,8 @@ NVIDIA 和 TensorRT 说明：
 - `KataGo 一键设置` 会检测 NVIDIA GPU 和 Compute Capability，并提示是否推荐 TensorRT；检测失败时仍可手动继续。
 - RTX 40/50 默认使用 CUDA。TensorRT 是 RTX 30 系及以下的可选方案；安装完成后会自动删除下载包，旧缓存可在一键设置中清理。
 - NVIDIA 驱动 `570.65` 及以上可直接加载；`528.33–570.64` 首次运行会做一次轻量推理探测；更旧驱动会显示修复状态。
-- 离线安装 TensorRT 时，下载 `*windows64.nvidia.tensorrt.portable.7z.001/.002/...` 全部分卷，并使用 7-Zip 从 `.001` 解压。先阅读同名 `README.txt`。
-- GTX 10 系以前的显卡优先使用 OpenCL 包。OpenCL 不稳定时，改用 `*windows64.with-katago.portable.zip`。
+- 离线安装 TensorRT 时，下载 `*windows-x64-nvidia-tensorrt-portable.7z.001/.002/...` 全部分卷，并使用 7-Zip 从 `.001` 解压。先阅读同名 `README.txt`。
+- GTX 10 系以前的显卡优先使用 OpenCL 包。OpenCL 不稳定时，改用 `*windows-x64-cpu-portable.zip`。
 
 ## 三步开始
 

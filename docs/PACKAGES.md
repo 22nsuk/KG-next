@@ -13,14 +13,14 @@
 
 这份文档讲的是当前维护版 `LizzieYzy Next` 的公开发布格式，不是旧 `lizzieyzy` 的历史发布布局。
 
-- 当前维护版公开主推 13 个首次下载稳定资产，另有 6 个 Windows 实验便携包和 1 个 Windows 免安装小更新包
+- 当前维护版公开主推 12 个首次下载稳定资产，另有 6 个 Windows 实验便携包和 1 个 Windows 免安装小更新包
 - Windows 默认优先推荐 `portable.zip`
-- RTX 20/30/40/50 NVIDIA 用户优先下载 `windows64.nvidia.portable.zip`
-- AMD、Intel 或较老 NVIDIA 显卡用户下载 `windows64.opencl.portable.zip`
-- 没有合适 GPU，或 GPU 版本无法正常启动时，使用 `windows64.with-katago.portable.zip` CPU 兼容版
-- 已有 Windows 免安装版且 JCEF 运行时与新版一致时，可用 `windows64.core-update.zip` 只更新主程序和启动器配置；从 JCEF 127 升到 152 必须改用完整包
-- OpenCL 表现不好时改用 `windows64.with-katago.portable.zip`
-- RTX 20/30/40/50 NVIDIA 显卡统一使用 CUDA 12.8 的 `windows64.nvidia.portable.zip`
+- RTX 20/30/40/50 NVIDIA 用户优先下载 `windows-x64-nvidia-cuda12-portable.zip`
+- AMD、Intel 或较老 NVIDIA 显卡用户下载 `windows-x64-opencl-portable.zip`
+- 没有合适 GPU，或 GPU 版本无法正常启动时，使用 `windows-x64-cpu-portable.zip` CPU 兼容版
+- 已有 Windows 免安装版且 JCEF 运行时与新版一致时，可用 `windows-x64-app-update.zip` 只更新主程序和启动器配置；从 JCEF 127 升到 152 必须改用完整包
+- OpenCL 表现不好时改用 `windows-x64-cpu-portable.zip`
+- RTX 20/30/40/50 NVIDIA 显卡统一使用 CUDA 12.8 的 `windows-x64-nvidia-cuda12-portable.zip`
 - RTX 40/50 默认推荐 CUDA；TensorRT 是 RTX 30 系及以下 NVIDIA 显卡的可选方案，可在软件内按需安装
 - NVIDIA 驱动 `570.65` 及以上直接加载；`528.33–570.64` 首次执行轻量真实推理探测；更旧驱动显示明确修复状态
 - `KataGo 一键设置` 会检测本机 NVIDIA GPU / Compute Capability，并在安装 TensorRT 前显示推荐、可尝试、不推荐或未知状态
@@ -41,79 +41,81 @@
 
 | 包类型 | 典型文件名 | 适合谁 |
 | --- | --- | --- |
-| Windows 64 位 NVIDIA CUDA 免安装包 | `<date>-windows64.nvidia.portable.zip` | RTX 20/30/40/50 NVIDIA 显卡，推荐，解压即用 |
-| Windows 64 位 NVIDIA CUDA 安装器 | `<date>-windows64.nvidia.installer.exe` | RTX 20/30/40/50 NVIDIA 显卡，想保留安装流程 |
-| Windows 64 位 OpenCL 免安装包 | `<date>-windows64.opencl.portable.zip` | AMD、Intel 或较老 NVIDIA 显卡，解压后直接运行 |
-| Windows 64 位 OpenCL 安装器 | `<date>-windows64.opencl.installer.exe` | 想保留安装流程的 OpenCL 用户 |
-| Windows 64 位 CPU 兜底免安装包 | `<date>-windows64.with-katago.portable.zip` | 没有合适 GPU 或 GPU 版本无法启动时使用 |
-| Windows 64 位 CPU 兜底安装器 | `<date>-windows64.with-katago.installer.exe` | 想安装的 CPU 兜底用户 |
-| Windows 免安装小更新包 | `<date>-windows64.core-update.zip` | 已有兼容 JCEF 运行时的免安装目录，只更新主程序的用户 |
-| Windows 64 位 TensorRT 可选分卷包 | `<date>-windows64.nvidia.tensorrt.portable.7z.001` 等全部分卷 | 熟悉 7-Zip、想离线使用 TensorRT 的 RTX 30 系及以下用户 |
-| Windows 64 位无引擎便携包 | `<date>-windows64.without.engine.portable.zip` | 想自己配置分析引擎 |
-| Windows 64 位无引擎安装器 | `<date>-windows64.without.engine.installer.exe` | 想保留安装流程，但自己配置分析引擎 |
-| macOS Apple Silicon 整合包 | `<date>-mac-apple-silicon.with-katago.dmg` | M 系列 Mac |
-| Linux 64 位整合包 | `<date>-linux64.with-katago.zip` | Linux 桌面用户 |
-| Linux 64 位 OpenCL 包 | `<date>-linux64.opencl.zip` | Linux + AMD/Intel GPU 用户 |
-| Linux 64 位 NVIDIA CUDA 包 | `<date>-linux64.nvidia.zip` | Linux + NVIDIA GPU 用户 |
+| Windows 64 位 NVIDIA CUDA 免安装包 | `KG-next-<date>.<N>-windows-x64-nvidia-cuda12-portable.zip` | RTX 20/30/40/50 NVIDIA 显卡，推荐，解压即用 |
+| Windows 64 位 NVIDIA CUDA 安装器 | `KG-next-<date>.<N>-windows-x64-nvidia-cuda12-installer.exe` | RTX 20/30/40/50 NVIDIA 显卡，想保留安装流程 |
+| Windows 64 位 OpenCL 免安装包 | `KG-next-<date>.<N>-windows-x64-opencl-portable.zip` | AMD、Intel 或较老 NVIDIA 显卡，解压后直接运行 |
+| Windows 64 位 OpenCL 安装器 | `KG-next-<date>.<N>-windows-x64-opencl-installer.exe` | 想保留安装流程的 OpenCL 用户 |
+| Windows 64 位 CPU 兜底免安装包 | `KG-next-<date>.<N>-windows-x64-cpu-portable.zip` | 没有合适 GPU 或 GPU 版本无法启动时使用 |
+| Windows 64 位 CPU 兜底安装器 | `KG-next-<date>.<N>-windows-x64-cpu-installer.exe` | 想安装的 CPU 兜底用户 |
+| Windows 免安装小更新包 | `KG-next-<date>.<N>-windows-x64-app-update.zip` | 已有兼容 JCEF 运行时的免安装目录，只更新主程序的用户 |
+| Windows 64 位 TensorRT 可选分卷包 | `KG-next-<date>.<N>-windows-x64-nvidia-tensorrt-portable.7z.001` 等全部分卷 | 熟悉 7-Zip、想离线使用 TensorRT 的 RTX 30 系及以下用户 |
+| Windows 64 位无引擎便携包 | `KG-next-<date>.<N>-windows-x64-without-engine-portable.zip` | 想自己配置分析引擎 |
+| Windows 64 位无引擎安装器 | `KG-next-<date>.<N>-windows-x64-without-engine-installer.exe` | 想保留安装流程，但自己配置分析引擎 |
+| macOS Apple Silicon 整合包 | `KG-next-<date>.<N>-macos-arm64-metal.dmg` | M 系列 Mac |
+| Linux 64 位整合包 | `KG-next-<date>.<N>-linux-x64-cpu.zip` | Linux 桌面用户 |
+| Linux 64 位 OpenCL 包 | `KG-next-<date>.<N>-linux-x64-opencl.zip` | Linux + AMD/Intel GPU 用户 |
+| Linux 64 位 NVIDIA CUDA 包 | `KG-next-<date>.<N>-linux-x64-nvidia-cuda12.zip` | Linux + NVIDIA GPU 用户 |
 
 说明：
 
-- `<date>` 代表发布日期，例如 `2026-03-21`。
-- 当前维护版公开 release 主列表保留 13 个首次下载稳定资产；`windows64.core-update.zip` 是已有免安装用户的日常小更新资产，不是首次下载包。
+- 新文件名的前缀为 `KG-next-<date>.<N>-`，其中 `<date>.<N>` 是去掉 `next-` 的标签版本号，`<N>` 是当天的发布编号。例如，若发布标签为 `next-2026-12-08.1`，文件名以 `KG-next-2026-12-08.1-` 开头。`next-2026-12-07.2` 及更早的版本保留 `<date>-windows64.…` 等旧文件名。
+- 当前维护版公开 release 主列表保留 12 个首次下载稳定资产；`windows-x64-app-update.zip` 是已有免安装用户的日常小更新资产，不是首次下载包。
 - TensorRT 分卷包是可选资产，不计入普通用户主推荐路径；只下载 `.7z.001` 没用，必须下载全部 `.7z.00N`。
 - Windows 64 位现在优先推荐免安装包，安装器作为可选路径保留。
 - Windows 免安装包会在解压目录内启用便携模式，配置、日志、保存棋谱、下载权重和软件内安装的 TensorRT 文件都随这个文件夹保存，主要位于 `user-data/`。
-- 已有 KG-next Windows 免安装版且 JCEF 运行时版本一致时，关闭软件后可把 `<date>-windows64.core-update.zip` 解压到旧目录覆盖；它更新 `app/lizzie-yzy2.5.3-shaded.jar` 和 `app/KG-next*.cfg`，不会覆盖权重、引擎、运行环境、JCEF、readboard、TensorRT 或 `user-data/`。从 JCEF 127 旧包转到 152 时应使用完整包；只替换 JAR 会让内嵌网页无法打开。
-- KG-next 不发布旧版应用内更新器的 `lizzieyzy-next-update-manifest.json`，也不在 core zip 中保留 `lizzieyzy-next-core.jar` 别名。KG-next 的更新入口只打开本项目的 Release 页面；上游旧客户端读取的是上游发布地址，不能把上游 core zip 当作 KG-next 更新发布。core zip 内的 `lizzieyzy-next-core-update-manifest.json` 仍记录本次构建的版本、文件大小和 SHA-256，供手动覆盖包校验使用。
+- 已有 KG-next Windows 免安装版且 JCEF 运行时版本一致时，关闭软件后可把 `KG-next-<date>.<N>-windows-x64-app-update.zip` 解压到旧目录覆盖；它更新 `app/lizzie-yzy2.5.3-shaded.jar` 和 `app/KG-next*.cfg`，不会覆盖权重、引擎、运行环境、JCEF、readboard、TensorRT 或 `user-data/`。从 JCEF 127 旧包转到 152 时应使用完整包；只替换 JAR 会让内嵌网页无法打开。
+- KG-next 不发布旧版应用内更新器的 `lizzieyzy-next-update-manifest.json`，也不在 `app-update` zip 中保留 `lizzieyzy-next-core.jar` 别名。KG-next 的更新入口只打开本项目的 Release 页面；上游旧客户端读取的是上游发布地址，不能把上游 core zip 当作 KG-next 更新发布。core zip 内的 `lizzieyzy-next-core-update-manifest.json` 仍记录本次构建的版本、文件大小和 SHA-256，供手动覆盖包校验使用。
 - 远程算力不属于发布包资产：`设置 -> 远程算力中心` 只保存非敏感连接配置；勾选记住的智子凭据进入系统安全存储，不写普通配置。智子云算力、KaTrain/SWHub 自建远程服务或任何云端模型都不会打进安装包。
 - 旧 tag 里如果还看到兼容 zip 或历史包，那属于历史发布格式。
 
 ### Windows 实验便携包
 
-这些包不计入 13 个稳定首选资产，只用于匹配硬件的公开验证：
+这些包不计入 12 个稳定首选资产，只用于匹配硬件的公开验证：
 
 | 包 | 目标硬件 |
 | --- | --- |
-| `<date>-windows64.experimental.directml.portable.zip` | Windows 10/11、支持 DirectX 12 的 GPU |
-| `<date>-windows64.experimental.openvino.portable.zip` | Intel CPU、核显或受支持的 Intel NPU |
-| `<date>-windows64.experimental.rocm.gfx103x.portable.zip` | AMD RDNA2 |
-| `<date>-windows64.experimental.rocm.gfx110x.portable.zip` | AMD RDNA3 桌面显卡 |
-| `<date>-windows64.experimental.rocm.gfx1151.portable.zip` | AMD RDNA3.5 |
-| `<date>-windows64.experimental.rocm.gfx120x.portable.zip` | AMD RDNA4 |
+| `KG-next-<date>.<N>-windows-x64-experimental-directml-portable.zip` | Windows 10/11、支持 DirectX 12 的 GPU |
+| `KG-next-<date>.<N>-windows-x64-experimental-openvino-portable.zip` | Intel CPU、核显或受支持的 Intel NPU |
+| `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx103x-portable.zip` | AMD RDNA2 |
+| `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx110x-portable.zip` | AMD RDNA3 桌面显卡 |
+| `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx1151-portable.zip` | AMD RDNA3.5 |
+| `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx120x-portable.zip` | AMD RDNA4 |
 
 实验包内同样包含项目自编译 KataGo v1.18.2、B11 默认权重、Java 和应用组件；界面会清楚标明实验状态。打包和 CI 只证明资产完整与启动链路成立，真实性能和兼容性仍需对应硬件用户反馈。
+
+ROCm 实验包内部路径较长：请先把 zip 移到 `C:\KG` 这类短目录再解压。直接在“下载”文件夹里“全部解压缩”可能超过 Windows 260 个字符的路径上限，导致解压失败。
 
 ## 每个包里内置了什么
 
 | 包 | 是否自带运行环境 | 是否打开后就能分析 | 打开方式 |
 | --- | --- | --- | --- |
-| `windows64.opencl.portable.zip` | 是 | 是 | 解压后运行 `LizzieYzy Next OpenCL.exe` |
-| `windows64.opencl.installer.exe` | 是 | 是 | 安装后从开始菜单或桌面打开 |
-| `windows64.with-katago.portable.zip` | 是 | 是 | 解压后运行 `LizzieYzy Next.exe` |
-| `windows64.with-katago.installer.exe` | 是 | 是 | 安装后从开始菜单或桌面打开 |
-| `windows64.nvidia.portable.zip` | 是 | 是 | 解压后运行 `LizzieYzy Next NVIDIA.exe` |
-| `windows64.nvidia.installer.exe` | 是 | 是 | 安装后从开始菜单或桌面打开 |
-| `windows64.core-update.zip` | 否 | 依赖兼容的旧免安装目录 | JCEF 运行时版本一致时覆盖主程序和启动器配置 |
-| `windows64.without.engine.portable.zip` | 是 | 否 | 解压后运行 `LizzieYzy Next.exe` |
-| `windows64.without.engine.installer.exe` | 是 | 否 | 安装后从开始菜单或桌面打开 |
-| `mac-apple-silicon.with-katago.dmg` | App 自带 | 是 | 按安装画面拖到 Applications，弹出 DMG 后启动 |
-| `linux64.with-katago.zip` | 是 | 是 | 运行 `start-linux64.sh` |
-| `linux64.opencl.zip` | 是 | 是 | 运行 `start-linux64.sh` |
-| `linux64.nvidia.zip` | 是 | 是 | 运行 `start-linux64.sh` |
+| `windows-x64-opencl-portable.zip` | 是 | 是 | 解压后运行 `KG-next OpenCL.exe` |
+| `windows-x64-opencl-installer.exe` | 是 | 是 | 安装后从开始菜单或桌面打开 |
+| `windows-x64-cpu-portable.zip` | 是 | 是 | 解压后运行 `KG-next.exe` |
+| `windows-x64-cpu-installer.exe` | 是 | 是 | 安装后从开始菜单或桌面打开 |
+| `windows-x64-nvidia-cuda12-portable.zip` | 是 | 是 | 解压后运行 `KG-next NVIDIA.exe` |
+| `windows-x64-nvidia-cuda12-installer.exe` | 是 | 是 | 安装后从开始菜单或桌面打开 |
+| `windows-x64-app-update.zip` | 否 | 依赖兼容的旧免安装目录 | JCEF 运行时版本一致时覆盖主程序和启动器配置 |
+| `windows-x64-without-engine-portable.zip` | 是 | 否 | 解压后运行 `KG-next.exe` |
+| `windows-x64-without-engine-installer.exe` | 是 | 否 | 安装后从开始菜单或桌面打开 |
+| `macos-arm64-metal.dmg` | App 自带 | 是 | 按安装画面拖到 Applications，弹出 DMG 后启动 |
+| `linux-x64-cpu.zip` | 是 | 是 | 运行 `start-linux64.sh` |
+| `linux-x64-opencl.zip` | 是 | 是 | 运行 `start-linux64.sh` |
+| `linux-x64-nvidia-cuda12.zip` | 是 | 是 | 运行 `start-linux64.sh` |
 
 ## 给普通用户的选择建议
 
 如果你只想尽快开始：
 
-- Windows + RTX 20/30/40/50 NVIDIA 显卡：统一选 `windows64.nvidia.portable.zip`
-- Windows + AMD、Intel 或较老 NVIDIA 显卡：选 `windows64.opencl.portable.zip`
-- Windows 没有合适 GPU，或 CUDA/OpenCL 无法正常启动：选 `windows64.with-katago.portable.zip`
-- macOS：按芯片选对应的 `with-katago.dmg`
-- Linux：选 `linux64.with-katago.zip`
+- Windows + RTX 20/30/40/50 NVIDIA 显卡：统一选 `windows-x64-nvidia-cuda12-portable.zip`
+- Windows + AMD、Intel 或较老 NVIDIA 显卡：选 `windows-x64-opencl-portable.zip`
+- Windows 没有合适 GPU，或 CUDA/OpenCL 无法正常启动：选 `windows-x64-cpu-portable.zip`
+- macOS：选 `macos-arm64-metal.dmg`（只支持 Apple Silicon）
+- Linux：选 `linux-x64-cpu.zip`
 
 如果你已经熟悉引擎配置：
 
-- Windows：想免安装就选 `windows64.without.engine.portable.zip`，想安装再选 `windows64.without.engine.installer.exe`
+- Windows：想免安装就选 `windows-x64-without-engine-portable.zip`，想安装再选 `windows-x64-without-engine-installer.exe`
 - macOS / Linux：也可以先装对应系统的主包，再在软件里改成你自己的分析引擎
 
 ## 为什么 Windows 现在优先推荐免安装包
@@ -141,19 +143,19 @@
 - Windows NVIDIA 运行时同时携带对应版本的 NVRTC 编译器与 builtins，发布审计会检查精确 DLL、官方资产 SHA 和 manifest 记录，避免解压即引擎启动失败
 - 驱动 `570.65` 及以上直接加载；`528.33–570.64` 首次执行一次轻量真实推理探测；更旧驱动显示明确修复状态，不静默切换后端
 - Transformer 在 CUDA、Metal 上性能更好；OpenCL 仍可离线使用，但通常更慢
-- `core-update.zip` 只更新主程序，不包含新引擎或 B11；同树选点评估需要新完整包或支持 `focus` 的引擎。不支持时保留普通分析，选点评估不可用，不启动第二个引擎或切回旧协议
+- `windows-x64-app-update.zip` 只更新主程序，不包含新引擎或 B11；同树选点评估需要新完整包或支持 `focus` 的引擎。不支持时保留普通分析，选点评估不可用，不启动第二个引擎或切回旧协议
 - 完整包升级只迁移仍使用旧内置 `zhizi 28B` / `default.bin.gz` 的托管引擎；自定义权重、远程算力和启动方式不会被覆盖
 - 快速曲线轻量模型：可在 `KataGo 一键设置 -> 权重管理` 按需下载官方 `b10c384h6nbttflrs.bin.gz`（约 38 MB），不进入完整包或普通引擎列表。它只补齐已加载棋谱的缺失曲线，主棋盘分析、对局或整盘精析开始时会退出并释放显存
 - TensorRT 可选后端：RTX 20、GTX 16 用户可在软件内 `KataGo 一键设置` 中按需安装，支持断点续传；RTX 30/40/50 优先使用 CUDA，速度以本机实测为准。Release 上的 TensorRT 分卷包只是可选离线路径
 - TensorRT runtime 归档固定校验 SHA-256 `c2758eb60191f01a47b24f54700e5463f577ebe129cd18fe835d0aa9f1e1a16d`。预装包保留 TensorRT 作为主分析后端，并内置轻量 CUDA 伴随引擎供 AI 陪练加载 HumanSL；准备陪练时会暂时释放前台持续分析的 GPU 计算资源，退出或失败后通过幂等 lease 仅恢复仍是当前目标的原引擎
-- 旧版 `nvidia50-cuda` 配置继续识别，但新下载统一迁移到 `windows64.nvidia` CUDA 包
+- 旧版 `nvidia50-cuda` 配置继续识别，但新下载统一迁移到 `windows-x64-nvidia-cuda12` CUDA 包
 - TensorRT 安装界面会用 `nvidia-smi` 检测本机 NVIDIA GPU，并在无法读取 Compute Capability 时使用轻量型号映射作为 fallback
 - TensorRT 一键安装完成后会自动删除完整下载包；如果旧版本曾留下缓存，可在 `KataGo 一键设置` 里使用“清理 TensorRT 缓存”
 
 路径说明：
 
 - Windows / Linux 权重：`Lizzieyzy/weights/default.bin.gz`
-- macOS 权重：`LizzieYzy Next.app/Contents/app/weights/default.bin.gz`
+- macOS 权重：`KG-next.app/Contents/app/weights/default.bin.gz`
 - Windows 免安装包的用户下载权重和 TensorRT：解压目录内的 `user-data/`；TensorRT 下载缓存、CUDA/TensorRT 运行缓存会尽量保存在 `user-data/runtime/`
 - Windows 安装器版本为了避免写入 `Program Files`，运行数据可能位于 `C:\Users\Public\Documents\LizzieYzyNext` 或 `C:\ProgramData\LizzieYzyNext`；如果非常在意 C 盘空间，优先使用免安装包并解压到非 C 盘
 
@@ -182,7 +184,7 @@
 - Windows 完整包固定使用 [qiyi71w/readboard v3.2.0](https://github.com/qiyi71w/readboard/releases/tag/v3.2.0)，资产 `readboard-webview2-v3.2.0.zip`，SHA-256 为 `6abb1c2764fe14f72f77a2444d314e037d1d1e95c6c95974cd6c9c67de6e9512`。
 - 完整上游目录位于 `KG-next/app/readboard/`（不同引擎包的应用目录名不同），包括原始 exe、独立 .NET 运行环境、OpenCV、WebView 页面、字体及中英日韩四种语言。exe 保持原始字节，使用普通用户权限（`asInvoker`）。
 - 需要 Windows 10 1809（build 17763）及以上或 Windows 11，以及 WebView2 Evergreen Runtime 123.0.2420.47 及以上。共享浏览器运行时须单独安装，不需要另装 .NET。WebView2 缺失或过旧时 ReadBoard 提供官方下载与重试；离线使用前请安装 Microsoft 的 [Evergreen Standalone Installer（x64）](https://developer.microsoft.com/microsoft-edge/webview2/#download)。
-- `core-update.zip` 保留已安装的 ReadBoard 版本。**从 3.0.6 转换时请使用新完整包。** 3.0.6 的更新器不能托管安装 WebView2 资产，只会打开发布页供手动下载。先退出 KG-next 和 ReadBoard，再备份旧 `app/readboard/`（旧布局为 `readboard/`）中存在的 `config.readboard.json`、`config_readboard.txt`、`config_readboard_others.txt`，并恢复到新包的 `app/readboard/`。配置格式迁移由 ReadBoard 负责。
+- `windows-x64-app-update.zip` 保留已安装的 ReadBoard 版本。**从 3.0.6 转换时请使用新完整包。** 3.0.6 的更新器不能托管安装 WebView2 资产，只会打开发布页供手动下载。先退出 KG-next 和 ReadBoard，再备份旧 `app/readboard/`（旧布局为 `readboard/`）中存在的 `config.readboard.json`、`config_readboard.txt`、`config_readboard_others.txt`，并恢复到新包的 `app/readboard/`。配置格式迁移由 ReadBoard 负责。
 - 对支持 WebView2 包托管更新的工具版本，KG-next 确认退出后保留上述三个配置文件并替换目录；目录替换失败时仍走原有回滚路径。替换后工具启动失败会提示错误，不会自动回滚。
 - 原生同步入口与逐行协议保持不变，不交付或启动旧的 Java 简易同步工具。
 
@@ -231,11 +233,11 @@ OUT_DIR=dist/perf SCENARIO=startup DURATION_SECONDS=45 \
 从新的维护版发布开始：
 
 - Windows 64 位主推荐资产是 `portable.zip`
-- Windows 64 位提供 `opencl`、`with-katago`、统一 `nvidia` 三条内置引擎线的安装器和便携包
-- Windows 64 位无引擎包同时提供安装器和 `.portable.zip`
-- 当前公开 release 主列表固定为 13 个首次下载稳定资产；另有 6 个 DirectML/OpenVINO/ROCm 实验便携包；`windows64.core-update.zip` 是已有 Windows 免安装用户的小更新资产；TensorRT 分卷不替代软件内断点续传安装
+- Windows 64 位提供 `opencl`、`cpu`、统一 `nvidia-cuda12` 三条内置引擎线的安装器和便携包
+- Windows 64 位无引擎包同时提供安装器和 `-portable.zip`
+- 当前公开 release 主列表固定为 12 个首次下载稳定资产；另有 6 个 DirectML/OpenVINO/ROCm 实验便携包；`windows-x64-app-update.zip` 是已有 Windows 免安装用户的小更新资产；TensorRT 分卷不替代软件内断点续传安装
 - 旧的兼容 zip 只作为历史 tag 说明保留，不再放进主推荐区
-- R2 只镜像当前正式版的 Windows 常用免安装包、RX 9000 ROCm 实验包、小更新包、两款 macOS DMG 和 TensorRT 分卷；其他 AMD ROCm 架构继续从 GitHub 下载。完整策略与维护流程见 [Cloudflare R2 正式版下载与升级](R2_RELEASES.md)
+- R2 只镜像当前正式版的 Windows 常用免安装包、RX 9000 ROCm 实验包、小更新包、macOS Apple Silicon DMG 和 TensorRT 分卷；其他 AMD ROCm 架构继续从 GitHub 下载。完整策略与维护流程见 [Cloudflare R2 正式版下载与升级](R2_RELEASES.md)
 
 ## 相关文档
 

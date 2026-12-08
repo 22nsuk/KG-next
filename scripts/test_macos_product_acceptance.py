@@ -25,6 +25,7 @@ from scripts import macos_product_acceptance as acceptance
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "macos_product_acceptance.sh"
 DATE_TAG = "2026-09-19"
+RELEASE_TAG = f"next-{DATE_TAG}.1"
 TARGET_SHA = "a" * 40
 
 
@@ -68,7 +69,7 @@ class MacosProductAcceptanceFixtureTest(unittest.TestCase):
         binary_architecture: str | None = None,
         escaping_model: bool = False,
     ) -> Path:
-        artifact_name = provenance.expected_asset_names(platform_name, DATE_TAG)[0]
+        artifact_name = provenance.expected_asset_names(platform_name, DATE_TAG, RELEASE_TAG)[0]
         artifact_path = self.root / artifact_name
         architecture = "arm64"
         engine_directory = "macos-arm64"
@@ -183,7 +184,7 @@ while :; do sleep 1; done
             self.root,
             platform_name,
             DATE_TAG,
-            f"next-{DATE_TAG}.1",
+            RELEASE_TAG,
             TARGET_SHA,
             123,
             1,
@@ -193,7 +194,7 @@ while :; do sleep 1; done
             provenance_path,
             platform_name,
             DATE_TAG,
-            f"next-{DATE_TAG}.1",
+            RELEASE_TAG,
             TARGET_SHA,
             123,
             1,
@@ -306,7 +307,7 @@ while :; do sleep 1; done
     def test_requested_identity_mismatch_fails_before_mount(self) -> None:
         candidate = self.candidate("mac-arm64")
         requested_sha = "b" * 40
-        artifact_name = provenance.expected_asset_names("mac-arm64", DATE_TAG)[0]
+        artifact_name = provenance.expected_asset_names("mac-arm64", DATE_TAG, RELEASE_TAG)[0]
         result, _, record = self.run_acceptance(
             candidate,
             host_architecture="arm64",
@@ -887,7 +888,7 @@ while :; do sleep 1; done
     def test_missing_candidate_with_expected_identity_writes_blocked_record(self) -> None:
         evidence = self.root / "missing-candidate-evidence"
         missing_candidate = self.root / "does-not-exist-candidate.json"
-        artifact_name = provenance.expected_asset_names("mac-arm64", DATE_TAG)[0]
+        artifact_name = provenance.expected_asset_names("mac-arm64", DATE_TAG, RELEASE_TAG)[0]
 
         result, _, record = self.run_acceptance(
             missing_candidate,
@@ -919,7 +920,7 @@ while :; do sleep 1; done
 
     def test_expected_identity_mismatch_fails_closed(self) -> None:
         candidate = self.candidate("mac-arm64", populated=True)
-        artifact_name = provenance.expected_asset_names("mac-arm64", DATE_TAG)[0]
+        artifact_name = provenance.expected_asset_names("mac-arm64", DATE_TAG, RELEASE_TAG)[0]
 
         # Case 1: Existing candidate but supplied expected target SHA mismatches
         result_mismatch_sha, _, _ = self.run_acceptance(

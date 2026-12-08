@@ -146,6 +146,13 @@ jobs:
         run: |
           # Trace every assertion so a future packaging regression identifies the exact failed check.
           set -euxo pipefail
+          # Public asset filenames come only from the release asset topology.
+          release_asset_name() {
+            local name
+            name="$(python3 scripts/release_asset_topology.py name \
+              --date-tag "$RELEASE_DATE_TAG" --release-tag "$RELEASE_TAG" "$1")"
+            printf '%s\n' "${name%$'\r'}"
+          }
           note_file="dist/release-meta/${RELEASE_DATE_TAG}-windows64-install.txt"
           test -f "$note_file"
           grep -q "Release display version: $RELEASE_TAG" "$note_file"
@@ -273,15 +280,15 @@ jobs:
           test "$(sha256sum "$cuda13_app/app/weights/default.bin.gz" | awk '{print $1}')" = \
             "$(python3 scripts/katago_asset_catalog.py get "models.${default_model_id}.sha256")"
           experimental_specs=(
-            "experimental.directml|KG-next DirectML Experimental|directml|windows-directml"
-            "experimental.openvino|KG-next OpenVINO Experimental|openvino|windows-openvino"
-            "experimental.rocm.gfx103x|KG-next ROCm gfx103x Experimental|rocm-gfx103x|windows-rocm-gfx103x"
-            "experimental.rocm.gfx110x|KG-next ROCm gfx110x Experimental|rocm-gfx110x|windows-rocm-gfx110x"
-            "experimental.rocm.gfx1151|KG-next ROCm gfx1151 Experimental|rocm-gfx1151|windows-rocm-gfx1151"
-            "experimental.rocm.gfx120x|KG-next ROCm gfx120x Experimental|rocm-gfx120x|windows-rocm-gfx120x"
+            "experimental.directml|KG-next DirectML Experimental|directml|windows-directml|windows_directml_experimental"
+            "experimental.openvino|KG-next OpenVINO Experimental|openvino|windows-openvino|windows_openvino_experimental"
+            "experimental.rocm.gfx103x|KG-next ROCm gfx103x Experimental|rocm-gfx103x|windows-rocm-gfx103x|windows_rocm_gfx103x_experimental"
+            "experimental.rocm.gfx110x|KG-next ROCm gfx110x Experimental|rocm-gfx110x|windows-rocm-gfx110x|windows_rocm_gfx110x_experimental"
+            "experimental.rocm.gfx1151|KG-next ROCm gfx1151 Experimental|rocm-gfx1151|windows-rocm-gfx1151|windows_rocm_gfx1151_experimental"
+            "experimental.rocm.gfx120x|KG-next ROCm gfx120x Experimental|rocm-gfx120x|windows-rocm-gfx120x|windows_rocm_gfx120x_experimental"
           )
           for spec in "${experimental_specs[@]}"; do
-            IFS='|' read -r flavor app_name backend catalog_id <<<"$spec"
+            IFS='|' read -r flavor app_name backend catalog_id asset_key <<<"$spec"
             asset_sha="$(python3 scripts/katago_asset_catalog.py get "assets.${catalog_id}.sha256")"
             engine_dir="dist/windows/app-image-${flavor}/${app_name}/app/engines/katago/windows-x64"
             test -f "$engine_dir/katago.exe"
@@ -291,16 +298,21 @@ jobs:
             python3 scripts/audit_katago_source_bundle.py --target "$catalog_id" --engine "$engine_dir"
             grep -qx "Asset SHA-256: $asset_sha" "$engine_dir/lizzieyzy-next-katago-engine-manifest.txt"
             test -f "dist/windows/app-image-${flavor}/${app_name}/${app_name}.exe"
-            test -f "dist/release/${RELEASE_DATE_TAG}-windows64.${flavor}.portable.zip"
+            portable_asset="$(release_asset_name "$asset_key")"
+            test -f "dist/release/$portable_asset"
             test "$(sha256sum "dist/windows/app-image-${flavor}/${app_name}/app/weights/default.bin.gz" | awk '{print $1}')" = \
               "$(python3 scripts/katago_asset_catalog.py get "models.${default_model_id}.sha256")"
           done
           test -d "dist/windows/app-image-experimental.rocm.gfx103x/KG-next ROCm gfx103x Experimental/app/engines/katago/windows-x64/rocblas"
           test -d "dist/windows/app-image-experimental.rocm.gfx103x/KG-next ROCm gfx103x Experimental/app/engines/katago/windows-x64/hipblaslt"
-          test -f "dist/release/${RELEASE_DATE_TAG}-windows64.nvidia.tensorrt.portable.7z.001"
-          test -f "dist/release/${RELEASE_DATE_TAG}-windows64.nvidia.tensorrt.portable.README.txt"
-          test -f "dist/release/${RELEASE_DATE_TAG}-windows64.nvidia.tensorrt.portable.manifest.json"
-          test -f "dist/release/${RELEASE_DATE_TAG}-windows64.nvidia.tensorrt.portable.sha256.txt"
+          trt_first_volume="dist/release/$(release_asset_name windows_tensorrt_split_001)"
+          trt_readme="dist/release/$(release_asset_name windows_tensorrt_split_readme)"
+          trt_manifest="dist/release/$(release_asset_name windows_tensorrt_split_manifest)"
+          trt_checksums="dist/release/$(release_asset_name windows_tensorrt_split_sha256)"
+          test -f "$trt_first_volume"
+          test -f "$trt_readme"
+          test -f "$trt_manifest"
+          test -f "$trt_checksums"
           test -f "engines/katago/windows-x64-nvidia-tensorrt/lizzieyzy-next-katago-engine-manifest.txt"
           test -f "engines/katago/windows-x64-nvidia-tensorrt/katago-human-sl-cuda.exe"
           companion_sha="$(python3 scripts/katago_asset_catalog.py get assets.windows-nvidia.executableSha256)"
@@ -326,8 +338,8 @@ jobs:
             "dist/windows/input-nvidia.tensorrt/engines/katago/VERSION.txt"
           grep -Fqx "Windows TensorRT bundle: $(python3 scripts/katago_asset_catalog.py get assets.windows-tensorrt.assetName)" \
             "dist/windows/input-nvidia.tensorrt/engines/katago/VERSION.txt"
-          grep -q "Optional TensorRT split package for RTX 30 series and earlier" "dist/release/${RELEASE_DATE_TAG}-windows64.nvidia.tensorrt.portable.README.txt"
-          grep -q '"engineBackend": "nvidia-tensorrt"' "dist/release/${RELEASE_DATE_TAG}-windows64.nvidia.tensorrt.portable.manifest.json"
+          grep -q "Optional TensorRT split package for RTX 30 series and earlier" "$trt_readme"
+          grep -q '"engineBackend": "nvidia-tensorrt"' "$trt_manifest"
           test -f "dist/windows/input-without.engine/PROJECT_INFO.txt"
           test -f "dist/windows/input-without.engine/readboard/readboard.exe"
           test -f "dist/windows/input-without.engine/readboard/lizzieyzy-next-readboard-manifest.txt"

@@ -66,20 +66,20 @@ Linux x86_64 の NVIDIA GPU サーバーがあり、まだ `WSS` リンクがな
 
 | あなたの環境 | Releases でこのキーワードを含むファイルを探す |
 | --- | --- |
-| Windows、RTX 20/30/40/50 NVIDIA GPU、推奨、非インストール | `*windows64.nvidia.portable.zip` |
-| Windows、RTX 20/30/40/50 NVIDIA GPU、インストーラあり | `*windows64.nvidia.installer.exe` |
-| Windows、AMD / Intel / 旧世代 NVIDIA GPU、非インストール | `*windows64.opencl.portable.zip` |
-| Windows、AMD / Intel / 旧世代 NVIDIA GPU、インストーラあり | `*windows64.opencl.installer.exe` |
-| Windows、適切な GPU がない、または GPU 版を起動できない、CPU フォールバック | `*windows64.with-katago.portable.zip` |
-| Windows、CPU フォールバック、インストーラあり | `*windows64.with-katago.installer.exe` |
+| Windows、RTX 20/30/40/50 NVIDIA GPU、推奨、非インストール | `*windows-x64-nvidia-cuda12-portable.zip` |
+| Windows、RTX 20/30/40/50 NVIDIA GPU、インストーラあり | `*windows-x64-nvidia-cuda12-installer.exe` |
+| Windows、AMD / Intel / 旧世代 NVIDIA GPU、非インストール | `*windows-x64-opencl-portable.zip` |
+| Windows、AMD / Intel / 旧世代 NVIDIA GPU、インストーラあり | `*windows-x64-opencl-installer.exe` |
+| Windows、適切な GPU がない、または GPU 版を起動できない、CPU フォールバック | `*windows-x64-cpu-portable.zip` |
+| Windows、CPU フォールバック、インストーラあり | `*windows-x64-cpu-installer.exe` |
 | Windows、RTX 30 シリーズ以前、TensorRT を任意導入 | NVIDIA パッケージから開始し、`KataGo 自動セットアップ` で TensorRT をインストール |
-| Windows、DirectX 12 GPU、DirectML テスト | `*windows64.experimental.directml.portable.zip` |
-| Windows、Intel GPU/NPU、OpenVINO テスト | `*windows64.experimental.openvino.portable.zip` |
-| Windows、対応 AMD GPU、ROCm テスト | 対応する `*windows64.experimental.rocm.*.portable.zip` を選択 |
-| Windows、自分のエンジンを使う、非インストール | `*windows64.without.engine.portable.zip` |
-| Windows、自分のエンジンを使う、インストーラあり | `*windows64.without.engine.installer.exe` |
-| macOS Apple Silicon | `*mac-apple-silicon.with-katago.dmg` |
-| Linux | `*linux64.with-katago.zip` |
+| Windows、DirectX 12 GPU、DirectML テスト | `*windows-x64-experimental-directml-portable.zip` |
+| Windows、Intel GPU/NPU、OpenVINO テスト | `*windows-x64-experimental-openvino-portable.zip` |
+| Windows、対応 AMD GPU、ROCm テスト | 対応する `*windows-x64-experimental-rocm-*-portable.zip` を選択 |
+| Windows、自分のエンジンを使う、非インストール | `*windows-x64-without-engine-portable.zip` |
+| Windows、自分のエンジンを使う、インストーラあり | `*windows-x64-without-engine-installer.exe` |
+| macOS Apple Silicon | `*macos-arm64-metal.dmg` |
+| Linux | `*linux-x64-cpu.zip` |
 
 CPU、OpenCL、CUDA、TensorRT、Metal の各バックエンド向けフルパッケージと Linux パッケージは KataGo `v1.18.2` を使用します。Linux NVIDIA 版は実行環境との互換性のため CUDA 12.1 を維持しています。
 
@@ -90,7 +90,7 @@ NVIDIA と TensorRT:
 - `KataGo 自動設定` は NVIDIA GPU と Compute Capability を検出し、TensorRT が適しているかを案内します。検出に失敗しても手動で続行できます。
 - RTX 40/50 は既定で CUDA を使用します。TensorRT は RTX 30 シリーズ以前で選べます。
 - NVIDIA ドライバ `570.65` 以降はそのまま読み込みます。`528.33–570.64` は初回起動時に軽量推論テストを 1 回実行し、それより古いドライバでは修復状態を表示します。
-- GTX 10 シリーズ以前は OpenCL を使用してください。OpenCL が不安定な場合は `*windows64.with-katago.portable.zip` に切り替えます。
+- GTX 10 シリーズ以前は OpenCL を使用してください。OpenCL が不安定な場合は `*windows-x64-cpu-portable.zip` に切り替えます。
 
 ## 3 ステップで開始
 

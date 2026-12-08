@@ -29,22 +29,24 @@
 
 当前发布包策略以“普通用户能快速选对并直接用”为核心。
 
-当前稳定主推荐矩阵固定为 13 个公开资产：
+当前稳定主推荐矩阵固定为 12 个公开资产，文件名都带 `KG-next-<date>.<N>-` 前缀（release tag 去掉 `next-`）：
 
-- Windows 64 位：`opencl.portable.zip`
-- Windows 64 位：`opencl.installer.exe`
-- Windows 64 位：`with-katago.portable.zip`
-- Windows 64 位：`with-katago.installer.exe`
-- Windows 64 位：`nvidia.portable.zip`
-- Windows 64 位：`nvidia.installer.exe`
-- Windows 64 位：`without.engine.portable.zip`
-- Windows 64 位：`without.engine.installer.exe`
-- macOS Apple Silicon：`.dmg`
-- Linux 64 位：`with-katago.zip`
-- Linux 64 位：`opencl.zip`
-- Linux 64 位：`nvidia.zip`
+- Windows 64 位：`windows-x64-opencl-portable.zip`
+- Windows 64 位：`windows-x64-opencl-installer.exe`
+- Windows 64 位：`windows-x64-cpu-portable.zip`
+- Windows 64 位：`windows-x64-cpu-installer.exe`
+- Windows 64 位：`windows-x64-nvidia-cuda12-portable.zip`
+- Windows 64 位：`windows-x64-nvidia-cuda12-installer.exe`
+- Windows 64 位：`windows-x64-without-engine-portable.zip`
+- Windows 64 位：`windows-x64-without-engine-installer.exe`
+- macOS Apple Silicon：`macos-arm64-metal.dmg`
+- Linux 64 位：`linux-x64-cpu.zip`
+- Linux 64 位：`linux-x64-opencl.zip`
+- Linux 64 位：`linux-x64-nvidia-cuda12.zip`
 
-Windows NVIDIA 统一使用 CUDA 12.8 + cuDNN 9.8 的 `nvidia` 包，覆盖 RTX 20/30/40/50，不再发布独立 `nvidia50` 资产。TensorRT 不计入 13 个首次下载稳定资产，定位为 RTX 30 系及以下 NVIDIA 显卡的可选方案；RTX 40/50 默认推荐 CUDA。Release 仍保留可选离线分卷及 README、清单和 SHA-256，并纳入发布白名单与 provenance 校验。
+此外还发布只有便携包的 CUDA 13.2 版 `windows-x64-nvidia-cuda13-portable.zip`，以及已有免安装用户的小更新包 `windows-x64-app-update.zip`。公开资产合计 25 个：Windows 21 个（含 TensorRT 分卷的 5 个文件和下面的 6 个实验包）、macOS 1 个、Linux 3 个。文件名的唯一定义在 `scripts/release_asset_topology.py`。
+
+Windows NVIDIA 统一使用 CUDA 12.8 + cuDNN 9.8 的 `nvidia` 包，覆盖 RTX 20/30/40/50，不再发布独立 `nvidia50` 资产。TensorRT 不计入 12 个首次下载稳定资产，定位为 RTX 30 系及以下 NVIDIA 显卡的可选方案；RTX 40/50 默认推荐 CUDA。Release 仍保留可选离线分卷及 README、清单和 SHA-256，并纳入发布白名单与 provenance 校验。
 
 此外发布 6 个 Windows 实验便携包：DirectML、OpenVINO，以及 ROCm `gfx103x`、`gfx110x`、`gfx1151`、`gfx120x`。它们不冒充稳定硬件验证，发布说明必须明确需要对应设备的社区复测。
 
@@ -66,7 +68,7 @@ Windows NVIDIA 统一使用 CUDA 12.8 + cuDNN 9.8 的 `nvidia` 包，覆盖 RTX 
 
 - 中文：`野狐昵称`
 - 英文：`Fox nickname`
-- 包类型：`with-katago`、`nvidia`、`without.engine`
+- 包类型：`cpu`、`opencl`、`nvidia-cuda12`、`without-engine`
 
 不要再要求用户先理解 UID 或账号数字，再去抓谱。
 
@@ -94,7 +96,7 @@ Windows NVIDIA 统一使用 CUDA 12.8 + cuDNN 9.8 的 `nvidia` 包，覆盖 RTX 
 
 - 原版野狐棋谱同步已失效，这个维护版已修复
 - 输入野狐昵称即可获取最新公开棋谱，程序会自动找到账号
-- Windows 主推荐已经切到免安装 `.portable.zip`
+- Windows 主推荐已经切到免安装 `-portable.zip`
 
 ## 维护者建议遵守的检查项
 

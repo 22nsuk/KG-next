@@ -10,8 +10,8 @@
 
 ### Windows
 
-- 安装器版：重新运行 `windows64.with-katago.installer.exe`
-- NVIDIA CUDA 版：RTX 20/30/40/50 都确认下载的是统一 `windows64.nvidia.installer.exe` 或 `windows64.nvidia.portable.zip`，不要再使用旧 tag 的独立 `nvidia50` 包
+- 安装器版：重新运行 `windows-x64-cpu-installer.exe`
+- NVIDIA CUDA 版：RTX 20/30/40/50 都确认下载的是统一 `windows-x64-nvidia-cuda12-installer.exe` 或 `windows-x64-nvidia-cuda12-portable.zip`，不要再使用旧 tag 的独立 `nvidia50` 包
 - 驱动 `570.65` 及以上会直接加载；`528.33–570.64` 首次执行一次轻量真实推理探测；更旧驱动会显示修复提示。RTX 40/50 默认使用 CUDA，RTX 30 系及以下可在 `KataGo 一键设置` 中选装 TensorRT
 - 便携版：确认你启动的是 `KG-next.exe`
 - 不要再从旧的 `.bat` 路径排查当前主发布版
@@ -46,7 +46,7 @@ chmod +x start-linux64.sh
 
 如果自动配置失败：
 
-1. 确认你下载的是 `with-katago` 包
+1. 确认你下载的是内置引擎的包（文件名含 `cpu`、`opencl` 或 `nvidia`，不含 `without-engine`）
 2. 确认包内 `weights/default.bin.gz` 仍然存在
 3. 确认包内 `engines/katago/` 没被误删
 4. 重新启动一次程序
@@ -80,7 +80,7 @@ chmod +x start-linux64.sh
 默认位置：
 
 - Windows / Linux：`Lizzieyzy/weights/default.bin.gz`
-- macOS：`LizzieYzy Next.app/Contents/app/weights/default.bin.gz`
+- macOS：`KG-next.app/Contents/app/weights/default.bin.gz`
 
 主界面和一键设置从当前权重文件头读取模型内部名称，支持 KataGo 原生 `.bin`、`.bin.gz`、`.txt` 和 `.txt.gz`。保留 `default.bin.gz` 文件名不会影响识别；未收录的 Transformer 版本保留完整内部名称，读取失败时显示文件名。内部名称用于显示和已知命名规则的兼容性提示，不代表模型完整性验证；最终能否加载仍由 KataGo 判断。下载时的 SHA-256 完整性校验保持不变。
 
@@ -90,7 +90,7 @@ chmod +x start-linux64.sh
 
 推荐做法：
 
-- Windows：直接下载 `windows64.without.engine.portable.zip`
+- Windows：直接下载 `windows-x64-without-engine-portable.zip`
 - macOS / Linux：继续用当前主推荐包，在软件里把引擎路径改成你自己的 KataGo
 
 如果你只是想换权重，保留内置 KataGo 即可。
@@ -109,7 +109,7 @@ chmod +x start-linux64.sh
 
 - 安装包文件名
 - 操作系统和版本
-- 是否是普通 `with-katago`、`nvidia`，还是 `without.engine`
+- 是 `cpu`、`opencl`、`nvidia-cuda12` 等内置引擎包，还是 `without-engine`
 - 完整报错截图或复现步骤
 
 如果程序能够正常启动，请打开 **帮助 → 诊断与日志 → 导出诊断包**，并将生成的 ZIP 附加到 Issue 中。诊断包会经过现有隐私脱敏处理。如果程序无法启动，请提供 `logs/app.log`，以及存在时的 `logs/crash.log`。

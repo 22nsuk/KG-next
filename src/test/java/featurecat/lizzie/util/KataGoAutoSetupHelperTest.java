@@ -758,6 +758,89 @@ public class KataGoAutoSetupHelperTest {
   }
 
   @Test
+  void recognizesPackagesExtractedIntoReleaseAssetFolders() throws Exception {
+    // Explorer's "Extract All" puts a portable zip into a folder named after the zip, so the
+    // asset name is part of the engine path. The path wins over the manifest flavor.
+    String prefix = "KG-next-2026-12-07.2-";
+    Object[][] cases = {
+      {prefix + "windows-x64-cpu-portable", "KG-next", "with-katago", "CPU"},
+      {prefix + "windows-x64-opencl-portable", "KG-next OpenCL", "opencl", "OPENCL"},
+      {prefix + "windows-x64-nvidia-cuda12-portable", "KG-next NVIDIA", "nvidia", "NVIDIA"},
+      {
+        prefix + "windows-x64-nvidia-cuda13-portable",
+        "KG-next NVIDIA CUDA13",
+        "nvidia.cuda13",
+        "NVIDIA"
+      },
+      {
+        prefix + "windows-x64-nvidia-tensorrt-portable",
+        "KG-next NVIDIA TensorRT",
+        "nvidia.tensorrt",
+        "TENSORRT"
+      },
+      {
+        prefix + "windows-x64-experimental-directml-portable",
+        "KG-next DirectML Experimental",
+        "experimental.directml",
+        "WITH_KATAGO"
+      },
+      {
+        prefix + "windows-x64-experimental-openvino-portable",
+        "KG-next OpenVINO Experimental",
+        "experimental.openvino",
+        "WITH_KATAGO"
+      },
+      {
+        prefix + "windows-x64-experimental-rocm-gfx1151-portable",
+        "KG-next ROCm gfx1151 Experimental",
+        "experimental.rocm.gfx1151",
+        "WITH_KATAGO"
+      },
+      {
+        prefix + "windows-x64-without-engine-portable", "KG-next", "without.engine", "WITHOUT_ENGINE"
+      },
+      {prefix + "linux-x64-cpu", null, null, "CPU"},
+      {prefix + "linux-x64-opencl", null, null, "OPENCL"},
+      {prefix + "linux-x64-nvidia-cuda12", null, null, "NVIDIA"},
+      // Names used up to next-2026-12-07.2: the CPU packages were reported as WITH_KATAGO.
+      {"2026-12-07-windows64.with-katago.portable", "KG-next", "with-katago", "WITH_KATAGO"},
+      {"2026-12-07-linux64.with-katago", null, null, "WITH_KATAGO"}
+    };
+    Path downloads = Files.createTempDirectory("kg-release-folders");
+    for (Object[] testCase : cases) {
+      String assetFolder = (String) testCase[0];
+      String appFolder = (String) testCase[1];
+      String flavor = (String) testCase[2];
+      Path extracted = Files.createDirectories(downloads.resolve(assetFolder));
+      Path root =
+          appFolder == null ? extracted : Files.createDirectories(extracted.resolve(appFolder));
+      if (flavor != null) {
+        Files.writeString(
+            root.resolve("lizzieyzy-next-installed-manifest.json"),
+            "{\"platform\":\"windows\",\"flavor\":\"" + flavor + "\"}");
+      }
+      if (!"without.engine".equals(flavor)) {
+        touch(
+            root.resolve("engines")
+                .resolve("katago")
+                .resolve(detectTestPlatformDir())
+                .resolve(testKataGoBinaryName()));
+        touch(root.resolve("engines").resolve("katago").resolve("configs").resolve("gtp.cfg"));
+        touch(root.resolve("engines").resolve("katago").resolve("configs").resolve("analysis.cfg"));
+        touch(root.resolve("weights").resolve("default.bin.gz"));
+      }
+
+      withUserDirAndConfig(
+          root,
+          () ->
+              assertEquals(
+                  KataGoAutoSetupHelper.PackageFlavor.valueOf((String) testCase[3]),
+                  KataGoAutoSetupHelper.inspectLocalKataGo().packageFlavor,
+                  assetFolder));
+    }
+  }
+
+  @Test
   void discoversJpackagePortableAssetsInsideAppDirectory() throws Exception {
     Path portableRoot = Files.createTempDirectory("katago-jpackage-portable");
     Path app = Files.createDirectories(portableRoot.resolve("app"));

@@ -66,20 +66,20 @@
 
 | สถานการณ์ของคุณ | คีย์เวิร์ดไฟล์ที่ควรหา |
 | --- | --- |
-| Windows, การ์ดจอ NVIDIA RTX 20/30/40/50, แนะนำ, portable | `*windows64.nvidia.portable.zip` |
-| Windows, การ์ดจอ NVIDIA RTX 20/30/40/50, ต้องการตัวติดตั้ง | `*windows64.nvidia.installer.exe` |
-| Windows, การ์ดจอ AMD / Intel / NVIDIA รุ่นเก่า, portable | `*windows64.opencl.portable.zip` |
-| Windows, การ์ดจอ AMD / Intel / NVIDIA รุ่นเก่า, ต้องการตัวติดตั้ง | `*windows64.opencl.installer.exe` |
-| Windows, ไม่มี GPU ที่เหมาะสมหรือเวอร์ชัน GPU เริ่มไม่ได้, ใช้ CPU | `*windows64.with-katago.portable.zip` |
-| Windows, ใช้ CPU, ต้องการตัวติดตั้ง | `*windows64.with-katago.installer.exe` |
+| Windows, การ์ดจอ NVIDIA RTX 20/30/40/50, แนะนำ, portable | `*windows-x64-nvidia-cuda12-portable.zip` |
+| Windows, การ์ดจอ NVIDIA RTX 20/30/40/50, ต้องการตัวติดตั้ง | `*windows-x64-nvidia-cuda12-installer.exe` |
+| Windows, การ์ดจอ AMD / Intel / NVIDIA รุ่นเก่า, portable | `*windows-x64-opencl-portable.zip` |
+| Windows, การ์ดจอ AMD / Intel / NVIDIA รุ่นเก่า, ต้องการตัวติดตั้ง | `*windows-x64-opencl-installer.exe` |
+| Windows, ไม่มี GPU ที่เหมาะสมหรือเวอร์ชัน GPU เริ่มไม่ได้, ใช้ CPU | `*windows-x64-cpu-portable.zip` |
+| Windows, ใช้ CPU, ต้องการตัวติดตั้ง | `*windows-x64-cpu-installer.exe` |
 | Windows, RTX 30 หรือต่ำกว่า, เลือกติดตั้ง TensorRT | เริ่มจากแพ็กเกจ NVIDIA แล้วติดตั้ง TensorRT ใน `KataGo การตั้งค่าอัตโนมัติ` |
-| Windows, GPU ที่รองรับ DirectX 12, ทดสอบ DirectML | `*windows64.experimental.directml.portable.zip` |
-| Windows, Intel GPU/NPU, ทดสอบ OpenVINO | `*windows64.experimental.openvino.portable.zip` |
-| Windows, AMD GPU ที่รองรับ, ทดสอบ ROCm | เลือก `*windows64.experimental.rocm.*.portable.zip` ที่ตรงกัน |
-| Windows, ตั้งค่าเอนจินเอง, portable | `*windows64.without.engine.portable.zip` |
-| Windows, ตั้งค่าเอนจินเอง, ต้องการตัวติดตั้ง | `*windows64.without.engine.installer.exe` |
-| macOS Apple Silicon | `*mac-apple-silicon.with-katago.dmg` |
-| Linux | `*linux64.with-katago.zip` |
+| Windows, GPU ที่รองรับ DirectX 12, ทดสอบ DirectML | `*windows-x64-experimental-directml-portable.zip` |
+| Windows, Intel GPU/NPU, ทดสอบ OpenVINO | `*windows-x64-experimental-openvino-portable.zip` |
+| Windows, AMD GPU ที่รองรับ, ทดสอบ ROCm | เลือก `*windows-x64-experimental-rocm-*-portable.zip` ที่ตรงกัน |
+| Windows, ตั้งค่าเอนจินเอง, portable | `*windows-x64-without-engine-portable.zip` |
+| Windows, ตั้งค่าเอนจินเอง, ต้องการตัวติดตั้ง | `*windows-x64-without-engine-installer.exe` |
+| macOS Apple Silicon | `*macos-arm64-metal.dmg` |
+| Linux | `*linux-x64-cpu.zip` |
 
 แพ็กเกจฉบับเต็มสำหรับแบ็กเอนด์ CPU, OpenCL, CUDA, TensorRT และ Metal รวมถึงแพ็กเกจ Linux ใช้ KataGo `v1.18.2` ส่วน Linux NVIDIA ยังคงใช้ CUDA 12.1 เพื่อความเข้ากันได้ของสภาพแวดล้อม
 
@@ -90,7 +90,7 @@
 - `KataGo การตั้งค่าอัตโนมัติ` ตรวจหา NVIDIA GPU และ Compute Capability แล้วแนะนำว่า TensorRT เหมาะหรือไม่ หากตรวจหาไม่สำเร็จยังติดตั้งด้วยตนเองได้
 - RTX 40/50 ใช้ CUDA เป็นค่าเริ่มต้น ส่วน TensorRT เป็นตัวเลือกสำหรับ RTX 30 หรือต่ำกว่า
 - ไดรเวอร์ NVIDIA `570.65` ขึ้นไปโหลดได้โดยตรง รุ่น `528.33–570.64` จะทดสอบ inference ขนาดเล็กหนึ่งครั้งเมื่อเปิดครั้งแรก ส่วนรุ่นเก่ากว่าจะแสดงสถานะการแก้ไข
-- การ์ด GTX 10 หรือต่ำกว่าควรใช้ OpenCL หาก OpenCL ไม่เสถียรให้เปลี่ยนเป็น `*windows64.with-katago.portable.zip`
+- การ์ด GTX 10 หรือต่ำกว่าควรใช้ OpenCL หาก OpenCL ไม่เสถียรให้เปลี่ยนเป็น `*windows-x64-cpu-portable.zip`
 
 ## เริ่มต้นใน 3 ขั้นตอน
 

@@ -173,13 +173,24 @@ def asset_names_from_gh(repo: str, release_tag: str) -> list[str]:
     return [asset['name'] for asset in data.get('assets', [])]
 
 
-def asset_names_from_dir(release_dir: str, date_tag: str | None) -> list[str]:
+def asset_names_from_dir(
+    release_dir: str,
+    date_tag: str | None,
+    release_tag: str | None = None,
+) -> list[str]:
     path = Path(release_dir)
     if not path.is_dir():
         raise SystemExit(f'Release directory not found: {path}')
     names = [item.name for item in path.iterdir() if item.is_file()]
     if date_tag:
-        dated = [name for name in names if name.startswith(f'{date_tag}-')]
+        dated = [
+            name
+            for name in names
+            if any(
+                asset.filename.matches(name, date_tag=date_tag, release_tag=release_tag)
+                for asset in topology.assets()
+            )
+        ]
         if dated:
             return dated
     return names
@@ -189,23 +200,23 @@ def resolve_published_name(
     asset_names: list[str],
     asset: topology.ReleaseAsset,
     date_tag: str | None,
+    release_tag: str | None = None,
 ) -> str | None:
-    names = set(asset_names)
-    if date_tag:
-        rendered = asset.filename.render(date_tag)
-        return rendered if rendered in names else None
-    if asset.filename.kind is topology.FilenameKind.LITERAL:
-        return asset.filename.value if asset.filename.value in names else None
-    matches = [name for name in asset_names if name.endswith(asset.filename.value)]
+    matches = [
+        name
+        for name in asset_names
+        if asset.filename.matches(name, date_tag=date_tag, release_tag=release_tag)
+    ]
     return sorted(matches)[-1] if matches else None
 
 
 def build_asset_map(
     asset_names: list[str],
     date_tag: str | None,
+    release_tag: str | None = None,
 ) -> dict[str, str | list[str] | None]:
     asset_map: dict[str, str | list[str] | None] = {
-        asset.key: resolve_published_name(asset_names, asset, date_tag)
+        asset.key: resolve_published_name(asset_names, asset, date_tag, release_tag)
         for asset in topology.assets()
     }
     parts = [
@@ -309,20 +320,20 @@ def add_windows_core_update_download_row(
     assets: dict[str, str],
 ) -> None:
     before_note_by_language = {
-        '中文': '已经有 Windows 免安装版的老用户，日常升级优先下载 `windows64.core-update.zip`，关闭软件后解压到旧目录覆盖；引擎、权重、TensorRT、设置和棋谱都会保留。',
-        '繁體中文': '已經有 Windows 免安裝版的舊使用者，日常升級優先下載 `windows64.core-update.zip`，關閉軟體後解壓到舊目錄覆蓋；引擎、權重、TensorRT、設定和棋譜都會保留。',
-        'English': 'Existing Windows portable users should prefer `windows64.core-update.zip` for routine updates: close the app, extract it over the old folder, and keep engines, weights, TensorRT, settings, and game records in place.',
-        '日本語': '既存の Windows portable ユーザーは、通常更新では `windows64.core-update.zip` を優先してください。アプリを閉じて既存フォルダへ展開すれば、エンジン、重み、TensorRT、設定、棋譜は保持されます。',
-        '한국어': '기존 Windows portable 사용자는 일반 업데이트에서 `windows64.core-update.zip` 을 우선 사용하세요. 앱을 닫고 기존 폴더에 덮어 풀면 엔진, 가중치, TensorRT, 설정, 기보가 유지됩니다.',
-        'ภาษาไทย': 'ผู้ใช้ Windows portable เดิมควรใช้ `windows64.core-update.zip` สำหรับอัปเดตทั่วไป: ปิดแอปแล้วแตกไฟล์ทับโฟลเดอร์เดิม โดย engine, weight, TensorRT, settings และ game records จะยังอยู่',
+        '中文': '已经有 Windows 免安装版的老用户，日常升级优先下载 `windows-x64-app-update.zip`，关闭软件后解压到旧目录覆盖；引擎、权重、TensorRT、设置和棋谱都会保留。',
+        '繁體中文': '已經有 Windows 免安裝版的舊使用者，日常升級優先下載 `windows-x64-app-update.zip`，關閉軟體後解壓到舊目錄覆蓋；引擎、權重、TensorRT、設定和棋譜都會保留。',
+        'English': 'Existing Windows portable users should prefer `windows-x64-app-update.zip` for routine updates: close the app, extract it over the old folder, and keep engines, weights, TensorRT, settings, and game records in place.',
+        '日本語': '既存の Windows portable ユーザーは、通常更新では `windows-x64-app-update.zip` を優先してください。アプリを閉じて既存フォルダへ展開すれば、エンジン、重み、TensorRT、設定、棋譜は保持されます。',
+        '한국어': '기존 Windows portable 사용자는 일반 업데이트에서 `windows-x64-app-update.zip` 을 우선 사용하세요. 앱을 닫고 기존 폴더에 덮어 풀면 엔진, 가중치, TensorRT, 설정, 기보가 유지됩니다.',
+        'ภาษาไทย': 'ผู้ใช้ Windows portable เดิมควรใช้ `windows-x64-app-update.zip` สำหรับอัปเดตทั่วไป: ปิดแอปแล้วแตกไฟล์ทับโฟลเดอร์เดิม โดย engine, weight, TensorRT, settings และ game records จะยังอยู่',
     }
     update_note_by_language = {
-        '中文': 'Windows 免安装版新增更清晰的小更新路径：`core-update` 只替换主程序和启动器配置，不重复打包引擎、权重、JCEF、readboard、Java runtime 或用户数据。',
-        '繁體中文': 'Windows 免安裝版新增更清楚的小更新路徑：`core-update` 只替換主程式和啟動器設定，不重複打包引擎、權重、JCEF、readboard、Java runtime 或使用者資料。',
-        'English': 'Windows portable builds now have a clearer small-update path: `core-update` replaces only the app core and launcher configuration, without rebundling engines, weights, JCEF, readboard, Java runtime, or user data.',
-        '日本語': 'Windows portable 版に分かりやすい小型更新パスを追加しました。`core-update` はアプリ本体とランチャー設定だけを置き換え、エンジン、重み、JCEF、readboard、Java runtime、ユーザーデータを再同梱しません。',
-        '한국어': 'Windows portable 빌드에 더 명확한 소형 업데이트 경로를 추가했습니다. `core-update` 는 앱 핵심과 launcher configuration 만 교체하고 엔진, 가중치, JCEF, readboard, Java runtime, 사용자 데이터를 다시 묶지 않습니다.',
-        'ภาษาไทย': 'Windows portable มีทางอัปเดตเล็กที่ชัดเจนขึ้น: `core-update` เปลี่ยนเฉพาะ app core และ launcher configuration และไม่แพ็ก engine, weight, JCEF, readboard, Java runtime หรือ user data ซ้ำ',
+        '中文': 'Windows 免安装版新增更清晰的小更新路径：`app-update` 只替换主程序和启动器配置，不重复打包引擎、权重、JCEF、readboard、Java runtime 或用户数据。',
+        '繁體中文': 'Windows 免安裝版新增更清楚的小更新路徑：`app-update` 只替換主程式和啟動器設定，不重複打包引擎、權重、JCEF、readboard、Java runtime 或使用者資料。',
+        'English': 'Windows portable builds now have a clearer small-update path: `app-update` replaces only the app core and launcher configuration, without rebundling engines, weights, JCEF, readboard, Java runtime, or user data.',
+        '日本語': 'Windows portable 版に分かりやすい小型更新パスを追加しました。`app-update` はアプリ本体とランチャー設定だけを置き換え、エンジン、重み、JCEF、readboard、Java runtime、ユーザーデータを再同梱しません。',
+        '한국어': 'Windows portable 빌드에 더 명확한 소형 업데이트 경로를 추가했습니다. `app-update` 는 앱 핵심과 launcher configuration 만 교체하고 엔진, 가중치, JCEF, readboard, Java runtime, 사용자 데이터를 다시 묶지 않습니다.',
+        'ภาษาไทย': 'Windows portable มีทางอัปเดตเล็กที่ชัดเจนขึ้น: `app-update` เปลี่ยนเฉพาะ app core และ launcher configuration และไม่แพ็ก engine, weight, JCEF, readboard, Java runtime หรือ user data ซ้ำ',
     }
     for section in sections:
         language = str(section['language'])
@@ -334,10 +345,12 @@ def add_windows_core_update_download_row(
         assert isinstance(download, dict)
         rows = download['rows']
         assert isinstance(rows, list)
-        if not any('core-update' in str(row[1]) for row in rows if isinstance(row, tuple)):
+        core_name = topology.asset('windows_core_update').filename.value
+        opencl_portable_name = topology.asset('windows_opencl_portable').filename.value
+        if not any(core_name in str(row[1]) for row in rows if isinstance(row, tuple)):
             insert_at = 1
             for index, row in enumerate(rows):
-                if isinstance(row, tuple) and 'windows64.opencl.portable' in str(row[1]):
+                if isinstance(row, tuple) and opencl_portable_name in str(row[1]):
                     insert_at = index + 1
                     break
             rows.insert(
@@ -365,28 +378,28 @@ def add_windows_core_update_download_row(
 def remove_windows_core_update_auto_notes(sections: list[dict[str, object]]) -> None:
     notes_by_language = {
         '中文': (
-            'Windows 免安装版新增更清晰的小更新路径：`core-update` 只替换主程序和启动器配置，不重复打包引擎、权重、JCEF、readboard、Java runtime 或用户数据。',
-            '已经有 Windows 免安装版的老用户，日常升级优先下载 `windows64.core-update.zip`，关闭软件后解压到旧目录覆盖；引擎、权重、TensorRT、设置和棋谱都会保留。',
+            'Windows 免安装版新增更清晰的小更新路径：`app-update` 只替换主程序和启动器配置，不重复打包引擎、权重、JCEF、readboard、Java runtime 或用户数据。',
+            '已经有 Windows 免安装版的老用户，日常升级优先下载 `windows-x64-app-update.zip`，关闭软件后解压到旧目录覆盖；引擎、权重、TensorRT、设置和棋谱都会保留。',
         ),
         '繁體中文': (
-            'Windows 免安裝版新增更清楚的小更新路徑：`core-update` 只替換主程式和啟動器設定，不重複打包引擎、權重、JCEF、readboard、Java runtime 或使用者資料。',
-            '已經有 Windows 免安裝版的舊使用者，日常升級優先下載 `windows64.core-update.zip`，關閉軟體後解壓到舊目錄覆蓋；引擎、權重、TensorRT、設定和棋譜都會保留。',
+            'Windows 免安裝版新增更清楚的小更新路徑：`app-update` 只替換主程式和啟動器設定，不重複打包引擎、權重、JCEF、readboard、Java runtime 或使用者資料。',
+            '已經有 Windows 免安裝版的舊使用者，日常升級優先下載 `windows-x64-app-update.zip`，關閉軟體後解壓到舊目錄覆蓋；引擎、權重、TensorRT、設定和棋譜都會保留。',
         ),
         'English': (
-            'Windows portable builds now have a clearer small-update path: `core-update` replaces only the app core and launcher configuration, without rebundling engines, weights, JCEF, readboard, Java runtime, or user data.',
-            'Existing Windows portable users should prefer `windows64.core-update.zip` for routine updates: close the app, extract it over the old folder, and keep engines, weights, TensorRT, settings, and game records in place.',
+            'Windows portable builds now have a clearer small-update path: `app-update` replaces only the app core and launcher configuration, without rebundling engines, weights, JCEF, readboard, Java runtime, or user data.',
+            'Existing Windows portable users should prefer `windows-x64-app-update.zip` for routine updates: close the app, extract it over the old folder, and keep engines, weights, TensorRT, settings, and game records in place.',
         ),
         '日本語': (
-            'Windows portable 版に分かりやすい小型更新パスを追加しました。`core-update` はアプリ本体とランチャー設定だけを置き換え、エンジン、重み、JCEF、readboard、Java runtime、ユーザーデータを再同梱しません。',
-            '既存の Windows portable ユーザーは、通常更新では `windows64.core-update.zip` を優先してください。アプリを閉じて既存フォルダへ展開すれば、エンジン、重み、TensorRT、設定、棋譜は保持されます。',
+            'Windows portable 版に分かりやすい小型更新パスを追加しました。`app-update` はアプリ本体とランチャー設定だけを置き換え、エンジン、重み、JCEF、readboard、Java runtime、ユーザーデータを再同梱しません。',
+            '既存の Windows portable ユーザーは、通常更新では `windows-x64-app-update.zip` を優先してください。アプリを閉じて既存フォルダへ展開すれば、エンジン、重み、TensorRT、設定、棋譜は保持されます。',
         ),
         '한국어': (
-            'Windows portable 빌드에 더 명확한 소형 업데이트 경로를 추가했습니다. `core-update` 는 앱 핵심과 launcher configuration 만 교체하고 엔진, 가중치, JCEF, readboard, Java runtime, 사용자 데이터를 다시 묶지 않습니다.',
-            '기존 Windows portable 사용자는 일반 업데이트에서 `windows64.core-update.zip` 을 우선 사용하세요. 앱을 닫고 기존 폴더에 덮어 풀면 엔진, 가중치, TensorRT, 설정, 기보가 유지됩니다.',
+            'Windows portable 빌드에 더 명확한 소형 업데이트 경로를 추가했습니다. `app-update` 는 앱 핵심과 launcher configuration 만 교체하고 엔진, 가중치, JCEF, readboard, Java runtime, 사용자 데이터를 다시 묶지 않습니다.',
+            '기존 Windows portable 사용자는 일반 업데이트에서 `windows-x64-app-update.zip` 을 우선 사용하세요. 앱을 닫고 기존 폴더에 덮어 풀면 엔진, 가중치, TensorRT, 설정, 기보가 유지됩니다.',
         ),
         'ภาษาไทย': (
-            'Windows portable มีทางอัปเดตเล็กที่ชัดเจนขึ้น: `core-update` เปลี่ยนเฉพาะ app core และ launcher configuration และไม่แพ็ก engine, weight, JCEF, readboard, Java runtime หรือ user data ซ้ำ',
-            'ผู้ใช้ Windows portable เดิมควรใช้ `windows64.core-update.zip` สำหรับอัปเดตทั่วไป: ปิดแอปแล้วแตกไฟล์ทับโฟลเดอร์เดิม โดย engine, weight, TensorRT, settings และ game records จะยังอยู่',
+            'Windows portable มีทางอัปเดตเล็กที่ชัดเจนขึ้น: `app-update` เปลี่ยนเฉพาะ app core และ launcher configuration และไม่แพ็ก engine, weight, JCEF, readboard, Java runtime หรือ user data ซ้ำ',
+            'ผู้ใช้ Windows portable เดิมควรใช้ `windows-x64-app-update.zip` สำหรับอัปเดตทั่วไป: ปิดแอปแล้วแตกไฟล์ทับโฟลเดอร์เดิม โดย engine, weight, TensorRT, settings และ game records จะยังอยู่',
         ),
     }
     for section in sections:
@@ -551,6 +564,7 @@ def apply_current_windows_download_guidance(
             if not any(asset in str(item) for asset in selected_assets)
             and not any(marker in str(item) for marker in legacy_why_markers)
             and 'core-update' not in str(item)
+            and topology.asset('windows_core_update').filename.value not in str(item)
         ]
         guidance = [
             template.format(
@@ -638,7 +652,8 @@ def add_tensorrt_split_download_row(
             for key in TENSORRT_SPLIT_DOWNLOAD_ASSET_KEYS
             if asset_map.get(key)
         )
-        if not any('tensorrt.portable.7z.' in str(row[1]) for row in rows if isinstance(row, tuple)):
+        split_stem = topology.asset('windows_tensorrt_split_001').filename.value.removesuffix('.001')
+        if not any(split_stem in str(row[1]) for row in rows if isinstance(row, tuple)):
             insert_at = min(8, len(rows))
             rows.insert(
                 insert_at,
@@ -8701,10 +8716,10 @@ def main() -> int:
     if args.from_gh:
         asset_names = asset_names_from_gh(args.repo, args.release_tag)
     else:
-        asset_names = asset_names_from_dir(args.release_dir, args.date_tag)
+        asset_names = asset_names_from_dir(args.release_dir, args.date_tag, args.release_tag)
 
     try:
-        asset_map = build_asset_map(asset_names, args.date_tag)
+        asset_map = build_asset_map(asset_names, args.date_tag, args.release_tag)
     except topology.TopologyError as exc:
         raise SystemExit(str(exc)) from exc
     bundle = load_bundle_metadata()

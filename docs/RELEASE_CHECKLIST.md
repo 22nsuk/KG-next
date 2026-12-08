@@ -98,7 +98,7 @@ done
 
 ### 6. 核对 draft
 
-- 25 个资产齐全，`state` 都是 `uploaded`，文件名带同一个 `<date>-` 前缀。
+- 25 个资产齐全，`state` 都是 `uploaded`，文件名带同一个 `KG-next-<date>.<N>-` 前缀（release tag 去掉 `next-`）。
 - 每个文件都必须小于 GitHub Release 的单文件上限 2 GiB。
   - `scripts/package_windows_exe.sh` 中 `MAX_RELEASE_ASSET_BYTES` 的默认值是 2,147,483,647 字节（2^31−1）。
     超过上限时，脚本先列出所有超限文件，然后失败。
@@ -171,7 +171,7 @@ Windows 构建、依赖审计、启动与升级测试通过后，将同一批成
 每次发版至少要做到这四件事：
 
 - 用户进入 release 页面后，第一眼就知道该下载哪个包
-- `with-katago` 包尽量开箱即用
+- 内置引擎包（`cpu`、`opencl`、`nvidia-cuda12` 等）尽量开箱即用
 - 野狐棋谱同步仍然可用，而且明确写成“野狐昵称”
 - 普通 Windows 包支持“智能优化”的信息要写清楚
 - NVIDIA Windows 包“首次自动准备官方运行库”的信息要写清楚
@@ -187,7 +187,7 @@ Windows 构建、依赖审计、启动与升级测试通过后，将同一批成
 - Windows `-ProbeBoardSync` 验收须收到 `ready`，再确认 `version: 220430`，最后发送 `quit`、关闭宿主 stdin 并确认退出码为 0；命令使用无 BOM 的 UTF-8，并在 PowerShell 7 和 Windows PowerShell 5.1 下验证。只看到进程存活不能通过。`220430` 是协议版本，`3.2.0` 是发布版本；这个检查不证明 WebView 页面已完成渲染。
 - 3.2.0 实测在 `quit` 后保持 stdin 打开时可能因 `PipeTransport.ReadMessages` 的 `OperationCanceledException` 以代码 1 退出。不得将代码 1 放宽为成功。管道 smoke 验证的是 `quit` 加 EOF 的完整会话结束；发布前仍须通过实际 KG-next 关闭/更新流程复测，并检查 `%LOCALAPPDATA%/LizzieYzyNext/ReadBoard/logs/crash.log`，不能用此 smoke 代替 Java 调用方的退出验收。
 - 发布前在 Windows 10 1809+ / Windows 11 实机检查 WebView2 已安装时的窗口、韩文、同步、迷你模式和退出；缺失或低于 123.0.2420.47 时应出现官方安装/更新与重试提示。离线机器需预装 Evergreen Runtime。
-- 分别检查 3.0.6 的新完整包迁移（关闭两程序后备份/恢复三个配置文件）与支持 WebView2 托管更新版本的退出后设置保留；3.0.6 的内置更新器只能转到手动下载，`core-update.zip` 不升级 ReadBoard。Linux 上的文件/协议 fixture 不能代替这项 Windows 实机验收。
+- 分别检查 3.0.6 的新完整包迁移（关闭两程序后备份/恢复三个配置文件）与支持 WebView2 托管更新版本的退出后设置保留；3.0.6 的内置更新器只能转到手动下载，`windows-x64-app-update.zip` 不升级 ReadBoard。Linux 上的文件/协议 fixture 不能代替这项 Windows 实机验收。
 
 ## 二、当前 fail-closed 公开资产集合
 
@@ -205,34 +205,35 @@ Draft 身份。上传步骤整体超过 90 分钟也必须失败，不能跳过�
 每个资产都必须小于 GitHub Release 的单文件上限 2 GiB。Windows 打包脚本的检查见
 “KG-next 发布流程”第 6 步；超过上限的资产必须瘦身，不能拆分。
 
-所有带日期的文件都使用 `<date>-` 前缀，例如
-`2026-08-19-windows64.opencl.portable.zip`。当前强制公开集合是：
+所有公开文件都使用 `KG-next-<date>.<N>-` 前缀，`<date>.<N>` 是 release tag 去掉 `next-` 的部分，例如
+`next-2026-08-19.1` 的 `KG-next-2026-08-19.1-windows-x64-opencl-portable.zip`。文件名的唯一定义在
+`scripts/release_asset_topology.py`。当前强制公开集合是：
 
-- `windows64.opencl.portable.zip`
-- `windows64.opencl.installer.exe`
-- `windows64.with-katago.portable.zip`
-- `windows64.with-katago.installer.exe`
-- `windows64.nvidia.portable.zip`
-- `windows64.nvidia.installer.exe`
-- `windows64.nvidia.cuda13.portable.zip`
-- `windows64.without.engine.portable.zip`
-- `windows64.without.engine.installer.exe`
-- `windows64.experimental.directml.portable.zip`
-- `windows64.experimental.openvino.portable.zip`
-- `windows64.experimental.rocm.gfx103x.portable.zip`
-- `windows64.experimental.rocm.gfx110x.portable.zip`
-- `windows64.experimental.rocm.gfx1151.portable.zip`
-- `windows64.experimental.rocm.gfx120x.portable.zip`
-- `windows64.core-update.zip`
-- `windows64.nvidia.tensorrt.portable.7z.001`
-- `windows64.nvidia.tensorrt.portable.7z.002`
-- `windows64.nvidia.tensorrt.portable.README.txt`
-- `windows64.nvidia.tensorrt.portable.manifest.json`
-- `windows64.nvidia.tensorrt.portable.sha256.txt`
-- `mac-apple-silicon.with-katago.dmg`
-- `linux64.with-katago.zip`
-- `linux64.opencl.zip`
-- `linux64.nvidia.zip`
+- `windows-x64-opencl-portable.zip`
+- `windows-x64-opencl-installer.exe`
+- `windows-x64-cpu-portable.zip`
+- `windows-x64-cpu-installer.exe`
+- `windows-x64-nvidia-cuda12-portable.zip`
+- `windows-x64-nvidia-cuda12-installer.exe`
+- `windows-x64-nvidia-cuda13-portable.zip`
+- `windows-x64-without-engine-portable.zip`
+- `windows-x64-without-engine-installer.exe`
+- `windows-x64-experimental-directml-portable.zip`
+- `windows-x64-experimental-openvino-portable.zip`
+- `windows-x64-experimental-rocm-gfx103x-portable.zip`
+- `windows-x64-experimental-rocm-gfx110x-portable.zip`
+- `windows-x64-experimental-rocm-gfx1151-portable.zip`
+- `windows-x64-experimental-rocm-gfx120x-portable.zip`
+- `windows-x64-app-update.zip`
+- `windows-x64-nvidia-tensorrt-portable.7z.001`
+- `windows-x64-nvidia-tensorrt-portable.7z.002`
+- `windows-x64-nvidia-tensorrt-portable.README.txt`
+- `windows-x64-nvidia-tensorrt-portable.manifest.json`
+- `windows-x64-nvidia-tensorrt-portable.sha256.txt`
+- `macos-arm64-metal.dmg`
+- `linux-x64-cpu.zip`
+- `linux-x64-opencl.zip`
+- `linux-x64-nvidia-cuda12.zip`
 
 这里的“强制公开”不等于“普通用户默认推荐”。TensorRT 分卷只面向需要离线预装的
 用户，普通用户仍应从软件内按需安装；实验后端也必须明确标注未覆盖全部真实硬件。但在当前 fail-closed 发布链路中，分卷及其 README、
@@ -243,6 +244,7 @@ manifest、SHA-256 文件仍是缺一不可的强制资产。
 
 不再建议重新上传的旧思路：
 
+- `next-2026-12-07.2` 及更早使用的 `<date>-windows64.…`、`<date>-linux64.…`、`<date>-mac-apple-silicon.…` 文件名
 - `windows64.with-katago.zip`
 - `windows64.without.engine.zip`
 - `windows32.without.engine.zip`
@@ -285,14 +287,14 @@ GitHub Actions：
 
 - `README.md` 和 `README_EN.md` 的包名与计划上传的文件完全一致
 - 安装文档里的 Windows 主路径仍然是 `portable.zip`
-- 如果提供 NVIDIA 极速包，要同时核对 `nvidia.installer.exe` 和 `nvidia.portable.zip`
-- 必须核对 `nvidia.cuda13.portable.zip`：引擎与 CUDA 13.2 + cuDNN 9.24 运行库配套，只有便携包，没有安装器
-- 必须确认不再生成 `nvidia50.cuda.*`，普通 `nvidia.*` 包（不含 `nvidia.cuda13.*`）内为 CUDA 12.8 + cuDNN 9.8，并在发布说明里写清 TensorRT 是 RTX 30 系及以下的可选项；离线分卷仍是当前发布链路的强制资产
-- 必须核对 6 个 `windows64.experimental.*.portable.zip`，其中 ROCm 包的架构目录和完整 `rocblas` / `hipblaslt` 数据不能被扁平化或漏包
-- 如果提供 OpenCL 包，要同时核对 `opencl.installer.exe` 和 `opencl.portable.zip`
-- 如果提供 Windows 无引擎包，要同时核对 `without.engine.installer.exe` 和 `without.engine.portable.zip`
-- 必须核对 `windows64.core-update.zip`：内部清单的 tag、日期、文件集合、大小和 SHA-256 必须与本次构建一致；不得包含旧 updater 的根目录 jar 别名，也不发布指向上游程序的 v1 更新清单
-- Linux 必须同时核对 `linux64.with-katago.zip`、`linux64.opencl.zip` 和 `linux64.nvidia.zip`
+- 如果提供 NVIDIA 极速包，要同时核对 `nvidia-cuda12-installer.exe` 和 `nvidia-cuda12-portable.zip`
+- 必须核对 `nvidia-cuda13-portable.zip`：引擎与 CUDA 13.2 + cuDNN 9.24 运行库配套，只有便携包，没有安装器
+- 必须确认不再生成 `nvidia50.cuda.*`，`nvidia-cuda12-*` 包内为 CUDA 12.8 + cuDNN 9.8，并在发布说明里写清 TensorRT 是 RTX 30 系及以下的可选项；离线分卷仍是当前发布链路的强制资产
+- 必须核对 6 个 `windows-x64-experimental-*-portable.zip`，其中 ROCm 包的架构目录和完整 `rocblas` / `hipblaslt` 数据不能被扁平化或漏包
+- 如果提供 OpenCL 包，要同时核对 `opencl-installer.exe` 和 `opencl-portable.zip`
+- 如果提供 Windows 无引擎包，要同时核对 `without-engine-installer.exe` 和 `without-engine-portable.zip`
+- 必须核对 `windows-x64-app-update.zip`：内部清单的 tag、日期、文件集合、大小和 SHA-256 必须与本次构建一致；不得包含旧 updater 的根目录 jar 别名，也不发布指向上游程序的 v1 更新清单
+- Linux 必须同时核对 `linux-x64-cpu.zip`、`linux-x64-opencl.zip` 和 `linux-x64-nvidia-cuda12.zip`
 - 界面里仍然写的是 `野狐棋谱（输入野狐昵称获取）`
 - 发布说明里要明确写“普通 Windows 包也支持智能优化”
 - 发布说明里要明确写“NVIDIA 包首次会自动准备官方运行库”
@@ -342,32 +344,34 @@ python3 scripts/generate_app_icons.py
 - 默认模型 SHA-256：`956c98c653825131233ca63ffe39f2a2270db957faf8650cddc8a60165b438a1`
 - 默认模型大小：`262,041,254` 字节；架构：`transformer`；最低 KataGo：`1.17.0`
 - Windows NVIDIA 包：上述 `22nsuk/KataGo` 提交的 CUDA 12.8 引擎（目录的 `runtimeProfile` 为 `cuda12.8-cudnn9`），运行库是 CUDA 12.8 + cuDNN 9.8.0。
-- Windows NVIDIA CUDA 13 可选包 `windows64.nvidia.cuda13.portable.zip`：
+- Windows NVIDIA CUDA 13 可选包 `windows-x64-nvidia-cuda13-portable.zip`：
   - 同一提交的 CUDA 13.2 引擎（`cuda13.2-cudnn9.24`），自带 CUDA 13.2 + cuDNN 9.24 运行库。
   - 只提供便携包，需要支持 CUDA 13.2 的 NVIDIA 驱动。普通 NVIDIA 包仍是主推荐。
 - Linux NVIDIA 包：自编译 CUDA `12.1` 引擎，必须通过既有 ABI 上限与 Ubuntu 22.04/24.04 加载审计
 - Windows TensorRT：不内嵌到普通 Windows 主推荐包；按需安装使用 `47aadc08` 自编译的 `trt10.9.0-cuda12.8` 引擎，运行库不变。RTX 30/40/50 优先使用 CUDA；TensorRT 是 RTX 20、GTX 16 的可选项。每次发布仍强制生成离线 TensorRT 分卷及其 README、manifest、SHA-256 文件，缺少任一项不能公开
 - Windows 实验后端：DirectML、OpenVINO、ROCm `gfx103x/gfx110x/gfx1151/gfx120x` 只提供便携包；没有对应硬件时只能标记构建验证，不能冒充真机通过
-- `core-update.zip` 必须确认不含 `engines/`、`weights/`、NVIDIA runtime 或 TensorRT
+- `windows-x64-app-update.zip` 必须确认不含 `engines/`、`weights/`、NVIDIA runtime 或 TensorRT
 
 ### 5. 构建 Windows 安装器和便携包
 
+以下三个平台均使用命名切换后的示例标签 `next-2026-12-08.1`。实际操作时，把构建和校验命令中的日期与完整标签一起替换为本次发布的值。
+
 ```bash
-./scripts/package_windows_exe.sh 2026-04-24 1.0.0 target/lizzie-yzy2.5.3-shaded.jar next-2026-04-24.2
-./scripts/validate_release_assets.sh windows dist/release 2026-04-24 next-2026-04-24.2
+./scripts/package_windows_exe.sh 2026-12-08 1.0.0 target/lizzie-yzy2.5.3-shaded.jar next-2026-12-08.1
+bash ./scripts/validate_release_assets.sh windows dist/release 2026-12-08 next-2026-12-08.1
 ```
 
 ### 6. 构建 Linux 主整合包
 
 ```bash
-./scripts/package_release.sh 2026-04-24 target/lizzie-yzy2.5.3-shaded.jar next-2026-04-24.2
-./scripts/validate_release_assets.sh linux dist/release 2026-04-24
+./scripts/package_release.sh 2026-12-08 target/lizzie-yzy2.5.3-shaded.jar next-2026-12-08.1
+bash ./scripts/validate_release_assets.sh linux dist/release 2026-12-08 next-2026-12-08.1
 ```
 
 如果确实需要历史兼容 zip，额外显式打开：
 
 ```bash
-LEGACY_WINDOWS32_ZIP=1 LEGACY_OTHER_SYSTEMS_ZIP=1 ./scripts/package_release.sh 2026-04-24 target/lizzie-yzy2.5.3-shaded.jar next-2026-04-24.2
+LEGACY_WINDOWS32_ZIP=1 LEGACY_OTHER_SYSTEMS_ZIP=1 ./scripts/package_release.sh 2026-12-08 target/lizzie-yzy2.5.3-shaded.jar next-2026-12-08.1
 ```
 
 ### 7. 构建 macOS dmg
@@ -375,8 +379,8 @@ LEGACY_WINDOWS32_ZIP=1 LEGACY_OTHER_SYSTEMS_ZIP=1 ./scripts/package_release.sh 2
 在 Apple Silicon 机器上运行。打包脚本在 Intel（x86_64）主机上直接退出，KG-next 不再构建 Intel Mac DMG：
 
 ```bash
-./scripts/package_macos_dmg.sh 2026-04-24 1.0.0 target/lizzie-yzy2.5.3-shaded.jar next-2026-04-24.2
-./scripts/validate_release_assets.sh mac-arm64 dist/release 2026-04-24 next-2026-04-24.2
+./scripts/package_macos_dmg.sh 2026-12-08 1.0.0 target/lizzie-yzy2.5.3-shaded.jar next-2026-12-08.1
+bash ./scripts/validate_release_assets.sh mac-arm64 dist/release 2026-12-08 next-2026-12-08.1
 ```
 
 macOS 校验不是只看 DMG 布局：打包脚本会在 App image 中运行内置 KataGo，
@@ -406,7 +410,7 @@ KG-next 的发布说明只用韩文，由维护者手写，不使用生成器。
    - 每个包里的引擎来自哪里（KataGo 포크 엔진，或上游源码构建）
    - 可执行文件和 DMG 没有签名
 3. “다운로드”：按用户的硬件分行，每行写带日期的完整文件名。
-   - Windows 主推荐 `portable.zip`，macOS 下载 `.dmg`，Linux 下载 `with-katago.zip`。
+   - Windows 主推荐 `-portable.zip`，macOS 下载 `macos-arm64-metal.dmg`，Linux 下载 `linux-x64-cpu.zip`。
    - 写明默认模型的名字，以及已经退出发布的平台。
 4. “주요 변경”：按主题分组，每一项注明 PR 编号。
 5. “검증과 출처”：
@@ -425,11 +429,11 @@ KG-next 的发布说明只用韩文，由维护者手写，不使用生成器。
 
 - 文件名日期一致
 - Windows 主推荐资产确实是 `portable.zip`
-- Windows 无引擎包已经是 `.portable.zip`
-- `windows64.core-update.zip` 已生成
+- Windows 无引擎包已经是 `-portable.zip`
+- `windows-x64-app-update.zip` 已生成
 - TensorRT `.7z.001`、`.7z.002`、README、manifest、SHA-256 文件全部存在，分卷连续且校验值正确
 - macOS 只有 Apple Silicon（`arm64`）的 `.dmg`，没有 Intel 版
-- Linux 同时有 `with-katago`、`opencl` 与 `nvidia` 三个 zip
+- Linux 同时有 `cpu`、`opencl` 与 `nvidia-cuda12` 三个 zip
 - 除 TensorRT README、manifest 和 SHA-256 文件外，没有把安装说明 `.txt`、其他校验辅助文件或历史兼容包混进公开资产
 - 没把历史兼容包重新混进主 release 页面
 
@@ -439,7 +443,7 @@ KG-next 的发布说明只用韩文，由维护者手写，不使用生成器。
 
 - release 页面第一屏能不能看懂该下哪个包
 - README 里的推荐包名在 release 页面能不能对上
-- Windows 用户会不会第一眼看到推荐的 `.portable.zip`
+- Windows 用户会不会第一眼看到推荐的 `-portable.zip`
 - 发布说明开头是否先写升级注意事项和下载表，信息是否足够醒目
 - “野狐昵称”和“首启自动配置”有没有被写清楚
 - “普通 Windows 包也支持智能优化”有没有写清楚
@@ -451,8 +455,8 @@ KG-next 的发布说明只用韩文，由维护者手写，不使用生成器。
 
 每次 Windows 新版发布前，至少做下面这些检查：
 
-- 普通 `with-katago.installer.exe` 首次打开后，不应该再弹出 `Cannot run program "java"` 这类错误
-- 普通 `with-katago` 包里应能看到“智能优化 / Smart Optimize”入口
+- `windows-x64-cpu-installer.exe` 首次打开后，不应该再弹出 `Cannot run program "java"` 这类错误
+- CPU 包（`cpu`）里应能看到“智能优化 / Smart Optimize”入口
 - 做完一次智能优化后，推荐线程数要能写回配置，并在重启后继续保留
 - NVIDIA 包首次需要运行库时，应提示正在准备官方运行库，而不是让用户自己研究 CUDA / cuDNN
 - NVIDIA 运行库准备完成后，用户目录下应能看到 `runtime/nvidia-runtime/manifest.txt`
@@ -510,12 +514,13 @@ python3 scripts/generate_release_notes.py \
   --output dist/release-meta/2026-04-24-release-notes.md
 ```
 
-如果资产已经上传到 GitHub release，可以直接用工作流更新发布页正文：
+下例仅说明上游调用方式，不是 KG-next 的发版步骤。手工流程会在查询 GitHub 或生成正文之前拒绝
+`next-2026-12-07.2` 及更早的标签；这些版本已公开的正文和资产应保持不变。
 
 ```bash
 gh workflow run update-release-notes.yml \
-  -f date_tag=2026-04-24 \
-  -f release_tag=next-2026-04-24.2 \
+  -f date_tag=YYYY-MM-DD \
+  -f release_tag=next-YYYY-MM-DD.N \
   -f release_prerelease=true
 ```
 
@@ -527,7 +532,7 @@ gh workflow run update-release-notes.yml \
 
 1. 原版野狐棋谱同步已失效，这个维护版已修复
 2. 现在输入野狐昵称即可获取最新公开棋谱，程序会自动找到账号
-3. Windows 64 位优先下载 `portable.zip`，macOS 下载 `.dmg`，Linux 下载 `with-katago.zip`
+3. Windows 64 位优先下载 `-portable.zip`，macOS 下载 `macos-arm64-metal.dmg`，Linux 下载 `linux-x64-cpu.zip`
 4. 普通 Windows 包也支持智能优化
 5. NVIDIA Windows 包首次需要时会自动准备官方运行库
 

@@ -40,7 +40,7 @@ PREPARE_WINDOWS_CUDA13=true ./scripts/prepare_bundled_katago.sh
 WINDOWS_BUILD_CUDA13=true ./scripts/package_windows_exe.sh YYYY-MM-DD 1.0.0 target/lizzie-yzy2.5.3-shaded.jar next-YYYY-MM-DD.1
 ```
 
-일반 Windows 패키징 도구와 JDK가 필요합니다. 준비와 패키징 모두 옵션을 켜야 합니다. 생성되는 `windows64.nvidia.cuda13.portable.zip`은 별도 제품 폴더 `KG-next NVIDIA CUDA13`을 사용합니다. 기존 사용자의 엔진 폴더를 자동 교체하는 절차가 아닙니다.
+일반 Windows 패키징 도구와 JDK가 필요합니다. 준비와 패키징 모두 옵션을 켜야 합니다. 생성되는 `windows-x64-nvidia-cuda13-portable.zip`은 별도 제품 폴더 `KG-next NVIDIA CUDA13`을 사용합니다. 기존 사용자의 엔진 폴더를 자동 교체하는 절차가 아닙니다.
 
 ## CUDA12·CUDA13 한 폴더에 설치
 

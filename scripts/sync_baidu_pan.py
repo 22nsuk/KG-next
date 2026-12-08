@@ -16,6 +16,11 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
+try:
+    from scripts import release_asset_topology as topology
+except ModuleNotFoundError:  # Direct execution: python scripts/sync_baidu_pan.py
+    import release_asset_topology as topology  # type: ignore[no-redef]
+
 TOKEN_URL = 'https://openapi.baidu.com/oauth/2.0/token'
 GITHUB_API_URL = 'https://api.github.com'
 XPAN_FILE_URL = 'https://pan.baidu.com/rest/2.0/xpan/file'
@@ -23,11 +28,11 @@ SLICE_SIZE = 4 * 1024 * 1024
 HTTP_TIMEOUT = 180
 MAX_NETWORK_RETRIES = 5
 CURRENT_VERSION_FILENAME = '当前版本.txt'
-EXPECTED_ASSET_SUFFIXES = (
-    'windows64.opencl.portable.zip',
-    'windows64.nvidia.portable.zip',
+EXPECTED_ASSET_KEYS = (
+    'windows_opencl_portable',
+    'windows_nvidia_portable',
 )
-OPTIONAL_ASSET_SUFFIXES = ('windows64.nvidia.cuda13.portable.zip',)
+OPTIONAL_ASSET_KEYS = ('windows_nvidia_cuda13_portable',)
 
 
 def parse_args() -> argparse.Namespace:
@@ -46,7 +51,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         '--release-tag',
         required=True,
-        help='Release tag, for example 2.5.3-next-2026-04-17.1.',
+        help='Release tag, for example next-2026-12-07.2.',
     )
     parser.add_argument('--date-tag', required=True, help='Release date tag, for example 2026-04-17.')
     parser.add_argument(
@@ -516,34 +521,44 @@ def parent_dir(path: str) -> str:
     return '/'.join(parts[:-1]) or '/'
 
 
-def pick_expected_assets(assets: list[ReleaseAsset], date_tag: str) -> list[ReleaseAsset]:
+def release_assets_for(
+    assets: list[ReleaseAsset], key: str, date_tag: str, release_tag: str
+) -> list[ReleaseAsset]:
+    rule = topology.asset(key).filename
+    return [
+        item for item in assets
+        if rule.matches(item.name, date_tag=date_tag, release_tag=release_tag)
+    ]
+
+
+def pick_expected_assets(
+    assets: list[ReleaseAsset], date_tag: str, release_tag: str
+) -> list[ReleaseAsset]:
     matched: list[ReleaseAsset] = []
-    for suffix in EXPECTED_ASSET_SUFFIXES:
-        candidates = [item for item in assets if item.name.endswith(suffix)]
-        if date_tag:
-            dated = [item for item in candidates if item.name.startswith(f'{date_tag}-')]
-            if dated:
-                candidates = dated
+    for key in EXPECTED_ASSET_KEYS:
+        candidates = release_assets_for(assets, key, date_tag, release_tag)
         if not candidates:
-            raise SystemExit(f'Missing expected release asset ending with: {suffix}')
-        matched.append(sorted(candidates, key=lambda item: item.name)[-1])
-    for suffix in OPTIONAL_ASSET_SUFFIXES:
-        candidates = [item for item in assets if item.name.endswith(suffix)]
-        if date_tag:
-            candidates = [item for item in candidates if item.name.startswith(f'{date_tag}-')]
+            raise SystemExit(f'Missing expected release asset for {release_tag}: {key}')
         if len(candidates) > 1:
-            raise SystemExit(f'Ambiguous optional release asset ending with: {suffix}')
+            raise SystemExit(f'Ambiguous required release asset for {release_tag}: {key}')
+        matched.append(candidates[0])
+    for key in OPTIONAL_ASSET_KEYS:
+        candidates = release_assets_for(assets, key, date_tag, release_tag)
+        if len(candidates) > 1:
+            raise SystemExit(f'Ambiguous optional release asset for {release_tag}: {key}')
         matched.extend(candidates)
     return matched
 
 
-def collect_local_release_assets(local_release_dir: Path, date_tag: str) -> list[ReleaseAsset]:
+def collect_local_release_assets(
+    local_release_dir: Path, date_tag: str, release_tag: str
+) -> list[ReleaseAsset]:
     files = [
         ReleaseAsset(name=item.name, size=item.stat().st_size, local_path=item)
         for item in local_release_dir.iterdir()
         if item.is_file()
     ]
-    return pick_expected_assets(files, date_tag)
+    return pick_expected_assets(files, date_tag, release_tag)
 
 
 def collect_github_release_assets(repo: str, release_tag: str, date_tag: str) -> list[ReleaseAsset]:
@@ -565,7 +580,7 @@ def collect_github_release_assets(repo: str, release_tag: str, date_tag: str) ->
         for item in payload.get('assets', [])
         if (token and item.get('url')) or item.get('browser_download_url')
     ]
-    return pick_expected_assets(assets, date_tag)
+    return pick_expected_assets(assets, date_tag, release_tag)
 
 
 def write_current_version_file(
@@ -636,7 +651,7 @@ def main() -> int:
         local_release_dir = Path(args.local_release_dir)
         if not local_release_dir.is_dir():
             raise SystemExit(f'Local release directory not found: {local_release_dir}')
-        assets = collect_local_release_assets(local_release_dir, args.date_tag)
+        assets = collect_local_release_assets(local_release_dir, args.date_tag, args.release_tag)
 
     app_key = require_env('BAIDU_APP_KEY')
     app_secret = require_env('BAIDU_APP_SECRET')

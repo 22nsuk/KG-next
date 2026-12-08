@@ -5,10 +5,10 @@ on:
   workflow_dispatch:
     inputs:
       date_tag:
-        description: Release date tag, for example 2026-03-23
+        description: Date component of the release tag
         required: true
       release_tag:
-        description: Existing GitHub release tag to update
+        description: "Existing GitHub release tag after next-2026-12-07.2"
         required: true
       release_prerelease:
         description: Exact pre-release state of the existing release
@@ -44,14 +44,13 @@ jobs:
         with:
           python-version: '3.x'
 
-      - name: Refuse audited release notes overwrite
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "$RELEASE_TAG" == "next-2026-08-19.1" || "$RELEASE_TAG" == "next-2026-08-19.2" || "$RELEASE_TAG" == "next-2026-08-19.3" || "$RELEASE_TAG" == "next-2026-08-19.4" ]]; then
-            echo "The audited release notes for $RELEASE_TAG are immutable." >&2
-            exit 1
-          fi
+      - name: Validate release notes update target
+        run: >-
+          python3 scripts/validate_release_notes.py
+          --preflight
+          --date-tag "$RELEASE_DATE_TAG"
+          --release-tag "$RELEASE_TAG"
+          --repository "$RELEASE_REPOSITORY"
 
       - name: Validate release edit identity
         env:
@@ -87,10 +86,6 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [[ "$RELEASE_TAG" == "next-2026-08-19.1" || "$RELEASE_TAG" == "next-2026-08-19.2" || "$RELEASE_TAG" == "next-2026-08-19.3" || "$RELEASE_TAG" == "next-2026-08-19.4" ]]; then
-            echo "The audited release notes for $RELEASE_TAG are immutable." >&2
-            exit 1
-          fi
           python3 scripts/validate_release_workflow_identity.py \
             --date-tag "$RELEASE_DATE_TAG" \
             --release-tag "$RELEASE_TAG" \
@@ -101,11 +96,7 @@ jobs:
             --date-tag "$RELEASE_DATE_TAG" \
             --release-tag "$RELEASE_TAG" \
             --repository "$RELEASE_REPOSITORY"
-          release_title="KG-next $RELEASE_TAG"
-          if [[ "$RELEASE_TAG" == "next-2026-06-29.1" ]]; then
-            release_title="KG-next 首冠版 $RELEASE_TAG"
-          fi
           gh release edit "$RELEASE_TAG" \
             --repo "$RELEASE_REPOSITORY" \
-            --title "$release_title" \
+            --title "KG-next $RELEASE_TAG" \
             --notes-file "$RELEASE_NOTES_PATH"

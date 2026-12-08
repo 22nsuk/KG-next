@@ -97,7 +97,6 @@ STANDARD_ENGINE_PLATFORM_DIR=windows-x64
 NVIDIA_CUDA13_RUNTIME_STAGE_DIR=runtime13
 NVIDIA_CUDA13_APP_NAME='KG-next NVIDIA CUDA13'
 NVIDIA_CUDA13_APP_DESCRIPTION='Optional CUDA13'
-NVIDIA_CUDA13_ARCH_TAG=windows64.nvidia.cuda13
 WINDOWS_UPGRADE_UUID_NVIDIA=unchanged-default-uuid
 has_bundled_katago() { [[ "$1" == windows-x64-nvidia-cuda13 && "$HAS_ENGINE" == true ]]; }
 prepare_bundled_nvidia_runtime_assets() { printf 'runtime %s %s\\n' "$1" "$2"; }
@@ -114,7 +113,11 @@ build_release_variant() { printf 'variant'; printf ' <%s>' "$@"; printf '\\n'; }
                 elif has_engine == "true":
                     self.assertIn("runtime cuda13.2-cudnn9.24 runtime13", result.stdout)
                     self.assertIn("<windows-x64-nvidia-cuda13> <windows-x64> <nvidia>", result.stdout)
-                    self.assertIn("<windows64.nvidia.cuda13> <unchanged-default-uuid> <runtime13> <false>", result.stdout)
+                    # The portable asset key, then no installer asset key.
+                    self.assertIn(
+                        "<windows_nvidia_cuda13_portable> <unchanged-default-uuid> <runtime13>\n",
+                        result.stdout,
+                    )
                 else:
                     self.assertIn("CUDA13 packaging requires", result.stderr)
 

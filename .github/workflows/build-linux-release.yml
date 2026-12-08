@@ -101,14 +101,20 @@ jobs:
 
       - name: Audit Linux display version
         run: |
-          for flavor in with-katago opencl nvidia; do
-            grep -q -- "-Dlizzie.next.version=\"$RELEASE_TAG\"" \
-              "dist/stage/${RELEASE_DATE_TAG}-linux64.${flavor}/start-linux64.sh"
-            grep -q -- "-Xshare:auto" \
-              "dist/stage/${RELEASE_DATE_TAG}-linux64.${flavor}/start-linux64.sh"
-            ! grep -q -- "SharedArchiveFile" \
-              "dist/stage/${RELEASE_DATE_TAG}-linux64.${flavor}/start-linux64.sh"
-            test ! -f "dist/stage/${RELEASE_DATE_TAG}-linux64.${flavor}/Lizzieyzy/lizzieyzy-next-cds.jsa"
+          set -euo pipefail
+          # Each Linux zip holds one folder named like the public asset without .zip.
+          stage_dir() {
+            local name
+            name="$(python3 scripts/release_asset_topology.py name \
+              --date-tag "$RELEASE_DATE_TAG" --release-tag "$RELEASE_TAG" "$1")"
+            printf 'dist/stage/%s\n' "${name%.zip}"
+          }
+          for key in linux64 linux64_opencl linux64_nvidia; do
+            stage="$(stage_dir "$key")"
+            grep -q -- "-Dlizzie.next.version=\"$RELEASE_TAG\"" "$stage/start-linux64.sh"
+            grep -q -- "-Xshare:auto" "$stage/start-linux64.sh"
+            ! grep -q -- "SharedArchiveFile" "$stage/start-linux64.sh"
+            test ! -f "$stage/Lizzieyzy/lizzieyzy-next-cds.jsa"
           done
           grep -q -- "Release display version: $RELEASE_TAG" \
             "dist/release-meta/${RELEASE_DATE_TAG}-linux64-install.txt"
@@ -119,20 +125,28 @@ jobs:
       - name: Audit Linux KataGo backends
         run: |
           set -euo pipefail
+          # Each Linux zip holds one folder named like the public asset without .zip.
+          stage_dir() {
+            local name
+            name="$(python3 scripts/release_asset_topology.py name \
+              --date-tag "$RELEASE_DATE_TAG" --release-tag "$RELEASE_TAG" "$1")"
+            printf 'dist/stage/%s\n' "${name%.zip}"
+          }
           declare -A expected_backend=(
-            [with-katago]=cpu
-            [opencl]=opencl
-            [nvidia]=nvidia
+            [linux64]=cpu
+            [linux64_opencl]=opencl
+            [linux64_nvidia]=nvidia
           )
-          for flavor in with-katago opencl nvidia; do
-            engine_dir="dist/stage/${RELEASE_DATE_TAG}-linux64.${flavor}/Lizzieyzy/engines/katago/linux-x64"
+          for key in linux64 linux64_opencl linux64_nvidia; do
+            engine_dir="$(stage_dir "$key")/Lizzieyzy/engines/katago/linux-x64"
             test -x "$engine_dir/katago"
             test -f "$engine_dir/lizzieyzy-next-engine-backend.txt"
-            grep -qx "${expected_backend[$flavor]}" "$engine_dir/lizzieyzy-next-engine-backend.txt"
-            target="linux-${expected_backend[$flavor]}"
+            grep -qx "${expected_backend[$key]}" "$engine_dir/lizzieyzy-next-engine-backend.txt"
+            target="linux-${expected_backend[$key]}"
             python3 scripts/audit_katago_source_bundle.py --target "$target" --engine "$engine_dir"
           done
-          manifest="dist/stage/${RELEASE_DATE_TAG}-linux64.with-katago/Lizzieyzy/engines/katago/VERSION.txt"
+          cpu_stage="$(stage_dir linux64)"
+          manifest="$cpu_stage/Lizzieyzy/engines/katago/VERSION.txt"
           grep -Fqx "KataGo release: $(python3 scripts/katago_asset_catalog.py get katagoReleaseTag)" "$manifest"
           grep -Fqx "Linux bundle: $(python3 scripts/katago_asset_catalog.py get assets.linux-cpu.assetName)" "$manifest"
           grep -Fqx "Linux OpenCL bundle: $(python3 scripts/katago_asset_catalog.py get assets.linux-opencl.assetName)" "$manifest"
@@ -141,15 +155,15 @@ jobs:
           grep -Fqx "Model source: $(python3 scripts/katago_asset_catalog.py get "models.${default_model_id}.fileName")" "$manifest"
           grep -Fqx "Model architecture: $(python3 scripts/katago_asset_catalog.py get "models.${default_model_id}.architecture")" "$manifest"
           grep -Fqx "Minimum KataGo version: $(python3 scripts/katago_asset_catalog.py get "models.${default_model_id}.minimumKataGoVersion")" "$manifest"
-          test "$(sha256sum "dist/stage/${RELEASE_DATE_TAG}-linux64.with-katago/Lizzieyzy/weights/default.bin.gz" | awk '{print $1}')" = \
+          test "$(sha256sum "$cpu_stage/Lizzieyzy/weights/default.bin.gz" | awk '{print $1}')" = \
             "$(python3 scripts/katago_asset_catalog.py get "models.${default_model_id}.sha256")"
-          cpu_version="$("dist/stage/${RELEASE_DATE_TAG}-linux64.with-katago/Lizzieyzy/engines/katago/linux-x64/katago" version 2>&1)"
+          cpu_version="$("$cpu_stage/Lizzieyzy/engines/katago/linux-x64/katago" version 2>&1)"
           echo "$cpu_version"
           echo "$cpu_version" | grep -Fq "KataGo $(python3 scripts/katago_asset_catalog.py get katagoReleaseTag)"
           echo "$cpu_version" | grep -q "Using Eigen"
 
       - name: Validate public Linux assets
-        run: bash ./scripts/validate_release_assets.sh linux dist/release "$RELEASE_DATE_TAG"
+        run: bash ./scripts/validate_release_assets.sh linux dist/release "$RELEASE_DATE_TAG" "$RELEASE_TAG"
 
       - name: Summarize Linux package size audit
         if: always()
@@ -166,7 +180,7 @@ jobs:
           compression-level: 0
           retention-days: 7
           path: |
-            dist/release/*linux64*.zip
+            dist/release/*.zip
             dist/release-meta/*linux64*.json
             dist/release-meta/*linux64*.md
 

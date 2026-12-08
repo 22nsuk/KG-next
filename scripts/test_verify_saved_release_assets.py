@@ -14,7 +14,7 @@ class SavedAssetsTests(unittest.TestCase):
         self.directory = Path(temp.name)
         self.identity = dict(platform='windows', date_tag='2026-09-18',
                              release_tag='next-2026-09-18.2', target_sha='a'*40, run_id=123)
-        for name in expected_asset_names('windows', '2026-09-18'):
+        for name in expected_asset_names('windows', '2026-09-18', 'next-2026-09-18.2'):
             (self.directory / name).write_bytes(name.encode())
         self.original = build_provenance(self.directory, **self.identity, run_attempt=1)
 

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from scripts import generate_release_notes as notes
 from scripts import publish_release_request as publisher
@@ -19,60 +21,63 @@ from scripts import sync_baidu_pan as baidu
 
 
 DATE_TAG = "2026-08-19"
+RELEASE_TAG = f"next-{DATE_TAG}.2"
+# Every public filename of RELEASE_TAG starts with this prefix.
+PREFIX = f"KG-next-{DATE_TAG}.2-"
 SCRIPT = Path(__file__).with_name("release_asset_topology.py")
 
 WINDOWS_PUBLIC = (
-    f"{DATE_TAG}-windows64.opencl.installer.exe",
-    f"{DATE_TAG}-windows64.opencl.portable.zip",
-    f"{DATE_TAG}-windows64.nvidia.installer.exe",
-    f"{DATE_TAG}-windows64.nvidia.portable.zip",
-    f"{DATE_TAG}-windows64.experimental.directml.portable.zip",
-    f"{DATE_TAG}-windows64.experimental.openvino.portable.zip",
-    f"{DATE_TAG}-windows64.experimental.rocm.gfx103x.portable.zip",
-    f"{DATE_TAG}-windows64.experimental.rocm.gfx110x.portable.zip",
-    f"{DATE_TAG}-windows64.experimental.rocm.gfx1151.portable.zip",
-    f"{DATE_TAG}-windows64.experimental.rocm.gfx120x.portable.zip",
-    f"{DATE_TAG}-windows64.with-katago.installer.exe",
-    f"{DATE_TAG}-windows64.with-katago.portable.zip",
-    f"{DATE_TAG}-windows64.without.engine.installer.exe",
-    f"{DATE_TAG}-windows64.without.engine.portable.zip",
-    f"{DATE_TAG}-windows64.core-update.zip",
-    f"{DATE_TAG}-windows64.nvidia.tensorrt.portable.7z.001",
-    f"{DATE_TAG}-windows64.nvidia.tensorrt.portable.7z.002",
-    f"{DATE_TAG}-windows64.nvidia.tensorrt.portable.README.txt",
-    f"{DATE_TAG}-windows64.nvidia.tensorrt.portable.manifest.json",
-    f"{DATE_TAG}-windows64.nvidia.tensorrt.portable.sha256.txt",
-    f"{DATE_TAG}-windows64.nvidia.cuda13.portable.zip",
+    f"{PREFIX}windows-x64-opencl-installer.exe",
+    f"{PREFIX}windows-x64-opencl-portable.zip",
+    f"{PREFIX}windows-x64-nvidia-cuda12-installer.exe",
+    f"{PREFIX}windows-x64-nvidia-cuda12-portable.zip",
+    f"{PREFIX}windows-x64-experimental-directml-portable.zip",
+    f"{PREFIX}windows-x64-experimental-openvino-portable.zip",
+    f"{PREFIX}windows-x64-experimental-rocm-gfx103x-portable.zip",
+    f"{PREFIX}windows-x64-experimental-rocm-gfx110x-portable.zip",
+    f"{PREFIX}windows-x64-experimental-rocm-gfx1151-portable.zip",
+    f"{PREFIX}windows-x64-experimental-rocm-gfx120x-portable.zip",
+    f"{PREFIX}windows-x64-cpu-installer.exe",
+    f"{PREFIX}windows-x64-cpu-portable.zip",
+    f"{PREFIX}windows-x64-without-engine-installer.exe",
+    f"{PREFIX}windows-x64-without-engine-portable.zip",
+    f"{PREFIX}windows-x64-app-update.zip",
+    f"{PREFIX}windows-x64-nvidia-tensorrt-portable.7z.001",
+    f"{PREFIX}windows-x64-nvidia-tensorrt-portable.7z.002",
+    f"{PREFIX}windows-x64-nvidia-tensorrt-portable.README.txt",
+    f"{PREFIX}windows-x64-nvidia-tensorrt-portable.manifest.json",
+    f"{PREFIX}windows-x64-nvidia-tensorrt-portable.sha256.txt",
+    f"{PREFIX}windows-x64-nvidia-cuda13-portable.zip",
 )
 LINUX_PUBLIC = (
-    f"{DATE_TAG}-linux64.opencl.zip",
-    f"{DATE_TAG}-linux64.nvidia.zip",
-    f"{DATE_TAG}-linux64.with-katago.zip",
+    f"{PREFIX}linux-x64-opencl.zip",
+    f"{PREFIX}linux-x64-nvidia-cuda12.zip",
+    f"{PREFIX}linux-x64-cpu.zip",
 )
-MAC_ARM64_PUBLIC = (f"{DATE_TAG}-mac-apple-silicon.with-katago.dmg",)
+MAC_ARM64_PUBLIC = (f"{PREFIX}macos-arm64-metal.dmg",)
 DIRECT_DOWNLOAD = (
-    f"{DATE_TAG}-windows64.opencl.portable.zip",
-    f"{DATE_TAG}-windows64.core-update.zip",
-    f"{DATE_TAG}-windows64.opencl.installer.exe",
-    f"{DATE_TAG}-windows64.with-katago.portable.zip",
-    f"{DATE_TAG}-windows64.with-katago.installer.exe",
-    f"{DATE_TAG}-windows64.nvidia.portable.zip",
-    f"{DATE_TAG}-windows64.nvidia.installer.exe",
-    f"{DATE_TAG}-windows64.experimental.directml.portable.zip",
-    f"{DATE_TAG}-windows64.experimental.openvino.portable.zip",
-    f"{DATE_TAG}-windows64.experimental.rocm.gfx103x.portable.zip",
-    f"{DATE_TAG}-windows64.experimental.rocm.gfx110x.portable.zip",
-    f"{DATE_TAG}-windows64.experimental.rocm.gfx1151.portable.zip",
-    f"{DATE_TAG}-windows64.experimental.rocm.gfx120x.portable.zip",
-    f"{DATE_TAG}-windows64.nvidia.tensorrt.portable.7z.001",
-    f"{DATE_TAG}-windows64.nvidia.tensorrt.portable.7z.002",
-    f"{DATE_TAG}-windows64.without.engine.portable.zip",
-    f"{DATE_TAG}-windows64.without.engine.installer.exe",
-    f"{DATE_TAG}-mac-apple-silicon.with-katago.dmg",
-    f"{DATE_TAG}-linux64.with-katago.zip",
-    f"{DATE_TAG}-linux64.opencl.zip",
-    f"{DATE_TAG}-linux64.nvidia.zip",
-    f"{DATE_TAG}-windows64.nvidia.cuda13.portable.zip",
+    f"{PREFIX}windows-x64-opencl-portable.zip",
+    f"{PREFIX}windows-x64-app-update.zip",
+    f"{PREFIX}windows-x64-opencl-installer.exe",
+    f"{PREFIX}windows-x64-cpu-portable.zip",
+    f"{PREFIX}windows-x64-cpu-installer.exe",
+    f"{PREFIX}windows-x64-nvidia-cuda12-portable.zip",
+    f"{PREFIX}windows-x64-nvidia-cuda12-installer.exe",
+    f"{PREFIX}windows-x64-experimental-directml-portable.zip",
+    f"{PREFIX}windows-x64-experimental-openvino-portable.zip",
+    f"{PREFIX}windows-x64-experimental-rocm-gfx103x-portable.zip",
+    f"{PREFIX}windows-x64-experimental-rocm-gfx110x-portable.zip",
+    f"{PREFIX}windows-x64-experimental-rocm-gfx1151-portable.zip",
+    f"{PREFIX}windows-x64-experimental-rocm-gfx120x-portable.zip",
+    f"{PREFIX}windows-x64-nvidia-tensorrt-portable.7z.001",
+    f"{PREFIX}windows-x64-nvidia-tensorrt-portable.7z.002",
+    f"{PREFIX}windows-x64-without-engine-portable.zip",
+    f"{PREFIX}windows-x64-without-engine-installer.exe",
+    f"{PREFIX}macos-arm64-metal.dmg",
+    f"{PREFIX}linux-x64-cpu.zip",
+    f"{PREFIX}linux-x64-opencl.zip",
+    f"{PREFIX}linux-x64-nvidia-cuda12.zip",
+    f"{PREFIX}windows-x64-nvidia-cuda13-portable.zip",
 )
 NOTES_TABLE_KEYS = (
     "windows_opencl_portable",
@@ -120,7 +125,7 @@ WORKFLOW_UNITS = (
 class ReleaseAssetTopologyContractTest(unittest.TestCase):
     def test_universe_has_exactly_the_current_25_public_assets(self) -> None:
         keys = tuple(asset.key for asset in topology.assets())
-        names = tuple(asset.filename.render(DATE_TAG) for asset in topology.assets())
+        names = tuple(asset.filename.render(DATE_TAG, RELEASE_TAG) for asset in topology.assets())
 
         self.assertEqual(25, len(keys))
         self.assertEqual(25, len(set(keys)))
@@ -134,19 +139,21 @@ class ReleaseAssetTopologyContractTest(unittest.TestCase):
         )
         self.assertEqual(
             (
-                f"{DATE_TAG}-windows64.nvidia.tensorrt.portable.7z.001",
-                f"{DATE_TAG}-windows64.nvidia.tensorrt.portable.7z.002",
+                f"{PREFIX}windows-x64-nvidia-tensorrt-portable.7z.001",
+                f"{PREFIX}windows-x64-nvidia-tensorrt-portable.7z.002",
             ),
             (
-                topology.asset("windows_tensorrt_split_001").filename.render(DATE_TAG),
-                topology.asset("windows_tensorrt_split_002").filename.render(DATE_TAG),
+                topology.asset_name("windows_tensorrt_split_001", DATE_TAG, RELEASE_TAG),
+                topology.asset_name("windows_tensorrt_split_002", DATE_TAG, RELEASE_TAG),
             ),
         )
 
     def test_platform_inventories_match_current_public_sets(self) -> None:
-        self.assertEqual(WINDOWS_PUBLIC, topology.public_inventory("windows", DATE_TAG))
-        self.assertEqual(LINUX_PUBLIC, topology.public_inventory("linux", DATE_TAG))
-        self.assertEqual(MAC_ARM64_PUBLIC, topology.public_inventory("mac-arm64", DATE_TAG))
+        self.assertEqual(WINDOWS_PUBLIC, topology.public_inventory("windows", DATE_TAG, RELEASE_TAG))
+        self.assertEqual(LINUX_PUBLIC, topology.public_inventory("linux", DATE_TAG, RELEASE_TAG))
+        self.assertEqual(
+            MAC_ARM64_PUBLIC, topology.public_inventory("mac-arm64", DATE_TAG, RELEASE_TAG)
+        )
 
     def test_intel_mac_is_not_a_release_unit(self) -> None:
         self.assertEqual(("windows", "linux", "mac-arm64"), topology.platforms())
@@ -154,21 +161,21 @@ class ReleaseAssetTopologyContractTest(unittest.TestCase):
             topology.release_unit("mac-amd64")
         with self.assertRaisesRegex(topology.TopologyError, "Unknown release asset"):
             topology.asset("mac_amd64")
-        names = {asset.filename.render(DATE_TAG) for asset in topology.assets()}
-        self.assertNotIn(f"{DATE_TAG}-mac-intel.with-katago.dmg", names)
+        names = {asset.filename.render(DATE_TAG, RELEASE_TAG) for asset in topology.assets()}
+        self.assertFalse(any("intel" in name or "amd64" in name for name in names), names)
         self.assertFalse(
             (SCRIPT.parents[1] / ".github" / "workflows" / "build-macos-amd64-release.yml").exists()
         )
 
     def test_cuda13_portable_is_a_separate_runnable_release_candidate(self) -> None:
-        name = f"{DATE_TAG}-windows64.nvidia.cuda13.portable.zip"
-        item = topology.asset_for_name("windows", DATE_TAG, name)
+        name = WINDOWS_PUBLIC[20]
+        item = topology.asset_for_name("windows", DATE_TAG, RELEASE_TAG, name)
         self.assertEqual("windows_nvidia_cuda13_portable", item.key)
         self.assertIs(topology.CandidateClass.PORTABLE_PRODUCT, item.candidate_class)
         self.assertTrue(item.runnable)
         self.assertEqual(frozenset(topology.Role), item.roles)
-        self.assertIn(name, publisher.direct_download_names(DATE_TAG))
-        self.assertIn(name, provenance.expected_asset_names("windows", DATE_TAG))
+        self.assertIn(name, publisher.direct_download_names(DATE_TAG, RELEASE_TAG))
+        self.assertIn(name, provenance.expected_asset_names("windows", DATE_TAG, RELEASE_TAG))
 
     def test_asset_identity_lookup_round_trips_canonical_metadata(self) -> None:
         cases = (
@@ -224,18 +231,18 @@ class ReleaseAssetTopologyContractTest(unittest.TestCase):
 
         for platform, name, key, architecture, candidate_class, runnable in cases:
             with self.subTest(key=key):
-                item = topology.asset_for_name(platform, DATE_TAG, name)
+                item = topology.asset_for_name(platform, DATE_TAG, RELEASE_TAG, name)
                 self.assertIs(topology.asset(key), item)
                 self.assertEqual(architecture, item.architecture)
                 self.assertIs(candidate_class, item.candidate_class)
                 self.assertIs(runnable, item.runnable)
 
         with self.assertRaisesRegex(topology.TopologyError, "does not belong"):
-            topology.asset_for_name("linux", DATE_TAG, WINDOWS_PUBLIC[11])
+            topology.asset_for_name("linux", DATE_TAG, RELEASE_TAG, WINDOWS_PUBLIC[11])
 
 
     def test_role_queries_preserve_current_subsets_and_order(self) -> None:
-        self.assertEqual(DIRECT_DOWNLOAD, topology.direct_download_names(DATE_TAG))
+        self.assertEqual(DIRECT_DOWNLOAD, topology.direct_download_names(DATE_TAG, RELEASE_TAG))
         self.assertEqual(
             NOTES_TABLE_KEYS,
             tuple(asset.key for asset in topology.release_notes_table_assets()),
@@ -250,11 +257,11 @@ class ReleaseAssetTopologyContractTest(unittest.TestCase):
         )
         self.assertEqual(
             tuple(sorted(WINDOWS_PUBLIC)),
-            topology.provenance_names("windows", DATE_TAG),
+            topology.provenance_names("windows", DATE_TAG, RELEASE_TAG),
         )
         self.assertEqual(
             tuple(sorted(LINUX_PUBLIC)),
-            topology.provenance_names("linux", DATE_TAG),
+            topology.provenance_names("linux", DATE_TAG, RELEASE_TAG),
         )
 
     def test_release_units_own_workflow_and_platform_identity(self) -> None:
@@ -273,18 +280,65 @@ class ReleaseAssetTopologyContractTest(unittest.TestCase):
         )
         self.assertEqual(
             WINDOWS_PUBLIC,
-            tuple(asset.filename.render(DATE_TAG) for asset in topology.release_unit("windows").assets),
+            tuple(
+                asset.filename.render(DATE_TAG, RELEASE_TAG)
+                for asset in topology.release_unit("windows").assets
+            ),
         )
         for unit in units:
             self.assertEqual((("release_prerelease", "true"),), unit.dispatch_inputs)
 
     def test_unsupported_platform_or_invalid_date_tag_fails(self) -> None:
         with self.assertRaisesRegex(topology.TopologyError, "Unsupported platform"):
-            topology.public_inventory("win32", DATE_TAG)
+            topology.public_inventory("win32", DATE_TAG, RELEASE_TAG)
         with self.assertRaisesRegex(topology.TopologyError, "YYYY-MM-DD"):
-            topology.public_inventory("linux", "20260819")
+            topology.public_inventory("linux", "20260819", RELEASE_TAG)
         with self.assertRaisesRegex(topology.TopologyError, "YYYY-MM-DD"):
-            topology.public_inventory("linux", "")
+            topology.public_inventory("linux", "", RELEASE_TAG)
+
+    def test_release_tag_must_be_a_numbered_release_of_the_date_or_dev(self) -> None:
+        for release_tag in (
+            "",
+            "2026-08-19.2",
+            "next-2026-08-18.2",
+            f"next-{DATE_TAG}",
+            f"next-{DATE_TAG}.0",
+            f"next-{DATE_TAG}.02",
+            f"v{DATE_TAG}.2",
+            "dev",
+        ):
+            with self.subTest(release_tag=release_tag):
+                with self.assertRaisesRegex(topology.TopologyError, "release-tag"):
+                    topology.public_inventory("linux", DATE_TAG, release_tag)
+        self.assertEqual(
+            len(LINUX_PUBLIC),
+            len(topology.public_inventory("linux", DATE_TAG, topology.DEVELOPMENT_RELEASE_TAG)),
+        )
+        self.assertEqual(
+            len(LINUX_PUBLIC), len(topology.public_inventory("linux", DATE_TAG, f"next-{DATE_TAG}.12"))
+        )
+
+    def test_filename_rule_matches_only_its_own_rendered_names(self) -> None:
+        rule = topology.asset("linux64").filename
+        name = rule.render(DATE_TAG, RELEASE_TAG)
+        self.assertTrue(rule.matches(name))
+        self.assertTrue(rule.matches(name, date_tag=DATE_TAG))
+        self.assertTrue(rule.matches(name, release_tag=RELEASE_TAG))
+        self.assertFalse(rule.matches(name, release_tag=f"next-{DATE_TAG}.1"))
+        self.assertFalse(rule.matches(name, release_tag=f"next-{DATE_TAG}.12"))
+        self.assertFalse(rule.matches(name, date_tag="2026-08-18"))
+        self.assertFalse(rule.matches(name, release_tag="next-2026-08-18.2"))
+        self.assertFalse(rule.matches(name, release_tag="not-a-tag"))
+        self.assertFalse(rule.matches(topology.asset_name("linux64_opencl", DATE_TAG, RELEASE_TAG)))
+        self.assertFalse(rule.matches("x" + name))
+        self.assertFalse(rule.matches(name + ".sha256"))
+        self.assertEqual(
+            "linux64",
+            topology.asset_for_name("linux", DATE_TAG, RELEASE_TAG, name).key,
+        )
+        development = rule.render(DATE_TAG, topology.DEVELOPMENT_RELEASE_TAG)
+        self.assertEqual("KG-next-dev-linux-x64-cpu.zip", development)
+        self.assertFalse(rule.matches(development))
 
 
 class ExpectedNamesCliTest(unittest.TestCase):
@@ -303,9 +357,36 @@ class ExpectedNamesCliTest(unittest.TestCase):
             "linux",
             "--date-tag",
             DATE_TAG,
+            "--release-tag",
+            RELEASE_TAG,
         )
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual("\n".join(LINUX_PUBLIC) + "\n", result.stdout)
+
+    def test_prints_asset_names_by_key_and_the_release_prefix(self) -> None:
+        names = self.run_cli(
+            "name",
+            "--date-tag",
+            DATE_TAG,
+            "--release-tag",
+            RELEASE_TAG,
+            "windows_core_update",
+            "mac_arm64",
+        )
+        self.assertEqual(0, names.returncode, names.stderr)
+        self.assertEqual(
+            f"{WINDOWS_PUBLIC[14]}\n{MAC_ARM64_PUBLIC[0]}\n",
+            names.stdout,
+        )
+        prefix = self.run_cli("prefix", "--date-tag", DATE_TAG, "--release-tag", RELEASE_TAG)
+        self.assertEqual(0, prefix.returncode, prefix.stderr)
+        self.assertEqual(f"{PREFIX}\n", prefix.stdout)
+        unknown = self.run_cli(
+            "name", "--date-tag", DATE_TAG, "--release-tag", RELEASE_TAG, "windows64"
+        )
+        self.assertNotEqual(0, unknown.returncode)
+        self.assertIn("Unknown release asset", unknown.stderr)
+        self.assertEqual("", unknown.stdout)
 
     def test_rejects_unsupported_platform_and_invalid_date_tag(self) -> None:
         unsupported = self.run_cli(
@@ -314,6 +395,8 @@ class ExpectedNamesCliTest(unittest.TestCase):
             "win32",
             "--date-tag",
             DATE_TAG,
+            "--release-tag",
+            RELEASE_TAG,
         )
         self.assertNotEqual(0, unsupported.returncode)
         self.assertIn("Unsupported platform", unsupported.stderr)
@@ -323,8 +406,24 @@ class ExpectedNamesCliTest(unittest.TestCase):
             "linux",
             "--date-tag",
             "19-08-2026",
+            "--release-tag",
+            RELEASE_TAG,
         )
         self.assertNotEqual(0, invalid.returncode)
+        mismatched = self.run_cli(
+            "expected-names",
+            "--platform",
+            "linux",
+            "--date-tag",
+            DATE_TAG,
+            "--release-tag",
+            "next-2026-08-18.1",
+        )
+        self.assertNotEqual(0, mismatched.returncode)
+        self.assertIn("release-tag", mismatched.stderr)
+        missing = self.run_cli("expected-names", "--platform", "linux", "--date-tag", DATE_TAG)
+        self.assertNotEqual(0, missing.returncode)
+        self.assertEqual("", missing.stdout)
 
 
 class TopologyDeletionTest(unittest.TestCase):
@@ -335,12 +434,12 @@ class TopologyDeletionTest(unittest.TestCase):
         self.assertFalse(hasattr(provenance, "PLATFORM_ASSET_SUFFIXES"))
         self.assertFalse(hasattr(publisher.WORKFLOWS[0], "exact_suffixes"))
         self.assertEqual(
-            topology.direct_download_names(DATE_TAG),
-            publisher.direct_download_names(DATE_TAG),
+            topology.direct_download_names(DATE_TAG, RELEASE_TAG),
+            publisher.direct_download_names(DATE_TAG, RELEASE_TAG),
         )
         self.assertEqual(
-            topology.provenance_names("linux", DATE_TAG),
-            provenance.expected_asset_names("linux", DATE_TAG),
+            topology.provenance_names("linux", DATE_TAG, RELEASE_TAG),
+            provenance.expected_asset_names("linux", DATE_TAG, RELEASE_TAG),
         )
         self.assertEqual(
             [unit.workflow_file for unit in topology.release_units()],
@@ -350,28 +449,111 @@ class TopologyDeletionTest(unittest.TestCase):
 
 class BaiduMirrorInventoryTest(unittest.TestCase):
     def fixture(self, cuda13_date: str | None = None) -> list[baidu.ReleaseAsset]:
-        assets = [baidu.ReleaseAsset(f"{DATE_TAG}-{suffix}", 1) for suffix in baidu.EXPECTED_ASSET_SUFFIXES]
+        assets = [
+            baidu.ReleaseAsset(topology.asset_name(key, DATE_TAG, RELEASE_TAG), 1)
+            for key in baidu.EXPECTED_ASSET_KEYS
+        ]
         if cuda13_date:
-            assets.append(baidu.ReleaseAsset(f"{cuda13_date}-windows64.nvidia.cuda13.portable.zip", 1))
+            name = topology.asset_name(
+                "windows_nvidia_cuda13_portable", cuda13_date, f"next-{cuda13_date}.2"
+            )
+            assets.append(baidu.ReleaseAsset(name, 1))
         return assets
 
-    def test_cuda13_is_optional_and_mirrored_when_present_for_the_date(self) -> None:
+    def test_cuda13_is_optional_and_mirrored_when_present_for_the_release(self) -> None:
         baseline = self.fixture()
-        self.assertEqual(baseline, baidu.pick_expected_assets(baseline, DATE_TAG))
+        self.assertEqual(baseline, baidu.pick_expected_assets(baseline, DATE_TAG, RELEASE_TAG))
         complete = self.fixture(DATE_TAG)
-        self.assertEqual(complete, baidu.pick_expected_assets(complete, DATE_TAG))
+        self.assertEqual(complete, baidu.pick_expected_assets(complete, DATE_TAG, RELEASE_TAG))
 
     def test_does_not_pick_a_stale_optional_cuda13_package(self) -> None:
-        self.assertEqual(self.fixture(), baidu.pick_expected_assets(self.fixture("2026-08-18"), DATE_TAG))
+        self.assertEqual(self.fixture(), baidu.pick_expected_assets(self.fixture("2026-08-18"), DATE_TAG, RELEASE_TAG))
 
     def test_cuda13_does_not_replace_a_required_nvidia_package(self) -> None:
         with self.assertRaisesRegex(SystemExit, "Missing expected"):
-            baidu.pick_expected_assets(self.fixture(DATE_TAG)[::2], DATE_TAG)
+            baidu.pick_expected_assets(self.fixture(DATE_TAG)[::2], DATE_TAG, RELEASE_TAG)
 
     def test_duplicate_optional_cuda13_package_is_rejected(self) -> None:
         assets = self.fixture(DATE_TAG)
         with self.assertRaisesRegex(SystemExit, "Ambiguous optional"):
-            baidu.pick_expected_assets([*assets, assets[-1]], DATE_TAG)
+            baidu.pick_expected_assets([*assets, assets[-1]], DATE_TAG, RELEASE_TAG)
+
+
+    def test_duplicate_required_package_is_rejected(self) -> None:
+        assets = self.fixture()
+        with self.assertRaisesRegex(SystemExit, "Ambiguous required"):
+            baidu.pick_expected_assets([*assets, assets[0]], DATE_TAG, RELEASE_TAG)
+
+    def test_github_release_inventory_uses_the_same_exact_tag(self) -> None:
+        expected = [asset.name for asset in self.fixture(DATE_TAG)]
+        other = topology.asset_name("windows_nvidia_portable", DATE_TAG, f"next-{DATE_TAG}.9")
+        inventory = {
+            "assets": [
+                {"name": name, "size": 1, "browser_download_url": f"https://example.invalid/{name}"}
+                for name in [*expected, other]
+            ]
+        }
+        with patch.object(baidu, "github_token", return_value=""), patch.object(
+            baidu, "request_json", return_value=inventory
+        ) as request:
+            assets = baidu.collect_github_release_assets("22nsuk/KG-next", RELEASE_TAG, DATE_TAG)
+        self.assertEqual([asset.name for asset in assets], expected)
+        self.assertTrue(request.call_args.args[0].endswith(f"/releases/tags/{RELEASE_TAG}"))
+
+    def run_local_dry_run(self, work: Path, assets: list[str]) -> subprocess.CompletedProcess[str]:
+        local = work / "assets"
+        local.mkdir()
+        for filename in assets:
+            (local / filename).write_bytes(b"fixture")
+        env = {key: value for key, value in os.environ.items() if not key.startswith("BAIDU_")}
+        env.update(
+            BAIDU_APP_KEY="unused",
+            BAIDU_APP_SECRET="unused",
+            BAIDU_REFRESH_TOKEN="unused",
+            PYTHONIOENCODING="utf-8",
+            TMPDIR=str(work),
+            TEMP=str(work),
+            TMP=str(work),
+        )
+        return subprocess.run(
+            [
+                sys.executable, str(SCRIPT.with_name("sync_baidu_pan.py")), "--dry-run",
+                "--local-release-dir", str(local), "--release-tag", RELEASE_TAG, "--date-tag", DATE_TAG,
+            ],
+            env=env, capture_output=True, encoding="utf-8", timeout=30, check=False,
+        )
+
+    def test_local_cli_selects_only_assets_for_requested_serial(self) -> None:
+        expected = [asset.name for asset in self.fixture()]
+        other_tag = f"next-{DATE_TAG}.9"
+        others = [
+            topology.asset_name("windows_nvidia_portable", DATE_TAG, other_tag),
+            topology.asset_name("windows_nvidia_cuda13_portable", DATE_TAG, other_tag),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            result = self.run_local_dry_run(work, [*expected, *others])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            version_note, = work.rglob(baidu.CURRENT_VERSION_FILENAME)
+            self.assertIn(f"release_tag={RELEASE_TAG}\n", version_note.read_text(encoding="utf-8"))
+        inventory, _ = json.JSONDecoder().raw_decode(
+            result.stdout.split("[dry-run] release assets: ", 1)[1]
+        )
+        self.assertEqual([item["name"] for item in inventory], expected)
+
+    def test_local_cli_rejects_missing_exact_asset_before_creating_version_note(self) -> None:
+        opencl = self.fixture()[0].name
+        for other_date, serial in ((DATE_TAG, ".9"), ("2026-08-18", ".2")):
+            with self.subTest(other_date=other_date), tempfile.TemporaryDirectory() as directory:
+                work = Path(directory)
+                other = topology.asset_name(
+                    "windows_nvidia_portable", other_date, f"next-{other_date}{serial}"
+                )
+                result = self.run_local_dry_run(work, [opencl, other])
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(RELEASE_TAG, result.stderr)
+                self.assertIn("windows_nvidia_portable", result.stderr)
+                self.assertFalse(list(work.rglob(baidu.CURRENT_VERSION_FILENAME)))
 
 
 class LinuxValidatorSmokeTest(unittest.TestCase):
@@ -381,13 +563,16 @@ class LinuxValidatorSmokeTest(unittest.TestCase):
         validator_text = self.validator.read_text(encoding="utf-8")
         self.assertNotRegex(validator_text, r"\b(?:mapfile|readarray)\b")
 
-    def run_validator(self, release_dir: Path) -> subprocess.CompletedProcess[str]:
+    def run_validator(
+        self, release_dir: Path, release_tag: str = RELEASE_TAG
+    ) -> subprocess.CompletedProcess[str]:
         bash = os.environ.get("LIZZIE_BASH") or shutil.which("bash") or "bash"
         env = os.environ.copy()
         if os.name == "nt" and Path(bash).is_absolute():
             env.update(
                 {
                     "DATE_TAG": DATE_TAG,
+                    "RELEASE_TAG": release_tag,
                     "LIZZIE_PYTHON": os.environ.get("LIZZIE_PYTHON", sys.executable),
                     "RELEASE_DIR_PATH": str(release_dir),
                     "VALIDATOR_PATH": str(self.validator),
@@ -399,7 +584,7 @@ class LinuxValidatorSmokeTest(unittest.TestCase):
                 (
                     'export PYTHON_BIN="$(cygpath -u "$LIZZIE_PYTHON")"; '
                     'bash "$(cygpath -u "$VALIDATOR_PATH")" linux '
-                    '"$(cygpath -u "$RELEASE_DIR_PATH")" "$DATE_TAG"'
+                    '"$(cygpath -u "$RELEASE_DIR_PATH")" "$DATE_TAG" "$RELEASE_TAG"'
                 ),
             ]
         else:
@@ -409,6 +594,7 @@ class LinuxValidatorSmokeTest(unittest.TestCase):
                 "linux",
                 str(release_dir),
                 DATE_TAG,
+                release_tag,
             ]
         return subprocess.run(
             command,
@@ -433,6 +619,16 @@ class LinuxValidatorSmokeTest(unittest.TestCase):
             self.assertEqual(0, result.returncode, result.stderr + result.stdout)
             self.assertIn("Validated public release assets for linux", result.stdout)
 
+    def test_requires_a_release_tag_of_the_date(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            release_dir = Path(temp)
+            self.write_linux_inventory(release_dir, LINUX_PUBLIC)
+            for release_tag in ("", "next-2026-08-18.2"):
+                with self.subTest(release_tag=release_tag):
+                    result = self.run_validator(release_dir, release_tag)
+                    self.assertNotEqual(0, result.returncode, result.stdout)
+                    self.assertNotIn("Validated public release assets", result.stdout)
+
     def test_rejects_missing_expected_linux_asset(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             release_dir = Path(temp)
@@ -449,7 +645,7 @@ class LinuxValidatorSmokeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             release_dir = Path(temp)
             self.write_linux_inventory(release_dir, LINUX_PUBLIC)
-            (release_dir / f"{DATE_TAG}-linux64-sha256.txt").write_text("deadbeef\n")
+            (release_dir / f"{PREFIX}linux-x64-sha256.txt").write_text("deadbeef\n")
             result = self.run_validator(release_dir)
             self.assertNotEqual(0, result.returncode)
             combined = result.stdout + result.stderr

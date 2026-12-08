@@ -68,20 +68,20 @@ If you have a Linux x86_64 NVIDIA GPU server but no `WSS` link yet, use [KataGo 
 
 | Your situation | Find the file that contains this keyword on Releases |
 | --- | --- |
-| Windows, RTX 20/30/40/50 NVIDIA GPU, recommended, no installer | `*windows64.nvidia.portable.zip` |
-| Windows, RTX 20/30/40/50 NVIDIA GPU, installer option | `*windows64.nvidia.installer.exe` |
-| Windows, AMD / Intel / older NVIDIA GPU, no installer | `*windows64.opencl.portable.zip` |
-| Windows, AMD / Intel / older NVIDIA GPU, installer option | `*windows64.opencl.installer.exe` |
-| Windows, no suitable GPU or the GPU build cannot start, CPU fallback | `*windows64.with-katago.portable.zip` |
-| Windows, CPU fallback, installer option | `*windows64.with-katago.installer.exe` |
+| Windows, RTX 20/30/40/50 NVIDIA GPU, recommended, no installer | `*windows-x64-nvidia-cuda12-portable.zip` |
+| Windows, RTX 20/30/40/50 NVIDIA GPU, installer option | `*windows-x64-nvidia-cuda12-installer.exe` |
+| Windows, AMD / Intel / older NVIDIA GPU, no installer | `*windows-x64-opencl-portable.zip` |
+| Windows, AMD / Intel / older NVIDIA GPU, installer option | `*windows-x64-opencl-installer.exe` |
+| Windows, no suitable GPU or the GPU build cannot start, CPU fallback | `*windows-x64-cpu-portable.zip` |
+| Windows, CPU fallback, installer option | `*windows-x64-cpu-installer.exe` |
 | Windows, RTX 30 series and earlier, optional TensorRT | Start with the unified NVIDIA package, then install TensorRT from `KataGo Auto Setup` |
-| Windows, DirectX 12 GPU, DirectML testing | `*windows64.experimental.directml.portable.zip` |
-| Windows, Intel GPU/NPU, OpenVINO testing | `*windows64.experimental.openvino.portable.zip` |
-| Windows, supported AMD GPU, ROCm testing | Pick the matching `*windows64.experimental.rocm.*.portable.zip` |
-| Windows, bring your own engine, no installer | `*windows64.without.engine.portable.zip` |
-| Windows, bring your own engine, installer option | `*windows64.without.engine.installer.exe` |
-| macOS Apple Silicon, then drag the app to Applications | `*mac-apple-silicon.with-katago.dmg` |
-| Linux | `*linux64.with-katago.zip` |
+| Windows, DirectX 12 GPU, DirectML testing | `*windows-x64-experimental-directml-portable.zip` |
+| Windows, Intel GPU/NPU, OpenVINO testing | `*windows-x64-experimental-openvino-portable.zip` |
+| Windows, supported AMD GPU, ROCm testing | Pick the matching `*windows-x64-experimental-rocm-*-portable.zip` |
+| Windows, bring your own engine, no installer | `*windows-x64-without-engine-portable.zip` |
+| Windows, bring your own engine, installer option | `*windows-x64-without-engine-installer.exe` |
+| macOS Apple Silicon, then drag the app to Applications | `*macos-arm64-metal.dmg` |
+| Linux | `*linux-x64-cpu.zip` |
 
 There is no Intel Mac package. See [README.md](README.md) for the alternatives.
 
@@ -94,7 +94,7 @@ NVIDIA and TensorRT notes:
 - `KataGo Auto Setup` detects the NVIDIA GPU and Compute Capability, then recommends whether TensorRT is a good fit. Manual installation remains available if detection fails.
 - RTX 40/50 use CUDA by default. TensorRT is optional for RTX 30 series and earlier.
 - NVIDIA driver `570.65` or newer loads directly. Versions `528.33–570.64` run one lightweight inference probe on first launch; older drivers show a repair state.
-- GTX 10 series and older cards should use OpenCL. If OpenCL is unstable, switch to `*windows64.with-katago.portable.zip`.
+- GTX 10 series and older cards should use OpenCL. If OpenCL is unstable, switch to `*windows-x64-cpu-portable.zip`.
 
 ## Start in 3 steps
 

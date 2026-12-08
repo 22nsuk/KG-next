@@ -26,8 +26,8 @@ The main maintained user flow is:
 To avoid confusion, the project now standardizes on:
 
 - `Fox nickname` instead of ambiguous UID wording
-- `with-katago`
-- `without.engine`
+- bundled-engine package types in file names: `cpu`, `opencl`, `nvidia-cuda12`
+- `without-engine`
 
 ## Release Philosophy
 

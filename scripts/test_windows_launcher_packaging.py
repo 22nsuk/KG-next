@@ -18,10 +18,14 @@ def verify_manual_core_update(package_script: str) -> None:
     if os.name == "nt" or shutil.which("bash") is None:
         return  # Exercise the shell packager in the POSIX script gate.
     from prepare_bundled_jcef import JCEF_RELEASE_TAG
+    from release_asset_topology import asset_name
     from validate_windows_release_assets import validate_core_update_archive
 
     start = package_script.index("create_core_update_asset() {")
     end = package_script.index("\nassert_release_artifacts_within_limit() {", start)
+    # The packager names the archive through the topology helpers.
+    naming_start = package_script.index("release_topology() {")
+    naming_end = package_script.index("\nresolve_7z_bin() {", naming_start)
     with tempfile.TemporaryDirectory(prefix="manual core ") as temporary:
         root = Path(temporary)
         (root / "release").mkdir()
@@ -30,6 +34,7 @@ def verify_manual_core_update(package_script: str) -> None:
         cfg.write_bytes(b"[Application]\napp.version=next-2026-10-13.1\n")
         (root / "gui.jar").write_bytes(b"current KG-next core")
         script = '''set -euo pipefail
+ROOT_DIR="$3"
 DIST_DIR="$1/dist"
 RELEASE_DIR="$1/release"
 JAR_PATH="$1/gui.jar"
@@ -43,17 +48,19 @@ resolve_python_bin() { PYTHON_BIN=python3; }
 to_native_path() { printf '%s' "$1"; }
 log_step() { :; }
 powershell.exe() { :; }
-''' + package_script[start:end] + '\ncreate_core_update_asset\n'
+''' + package_script[naming_start:naming_end] + package_script[start:end] + '\ncreate_core_update_asset\n'
         # Only native ZIP compression is replaced; stage files and the installed
         # manifest are produced by the actual release function above.
         subprocess.run(
-            ["bash", "-c", script, "fixture", str(root), JCEF_RELEASE_TAG], check=True
+            ["bash", "-c", script, "fixture", str(root), JCEF_RELEASE_TAG, str(ROOT)],
+            check=True,
         )
         core_root = root / "dist/core-update"
         readme = (core_root / "README.txt").read_text(encoding="utf-8")
         require(readme, f"release-tag={JCEF_RELEASE_TAG}", "core-update browser prerequisite")
         require(readme, "use a full package instead", "core-update runtime upgrade guidance")
-        with zipfile.ZipFile(root / "release/2026-10-13-windows64.core-update.zip", "w") as archive:
+        core_zip = root / "release" / asset_name("windows_core_update", "2026-10-13", "next-2026-10-13.1")
+        with zipfile.ZipFile(core_zip, "w") as archive:
             for file in core_root.rglob("*"):
                 if file.is_file():
                     archive.write(file, file.relative_to(core_root).as_posix())

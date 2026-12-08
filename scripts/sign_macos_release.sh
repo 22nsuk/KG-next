@@ -368,7 +368,8 @@ submit_for_notarization_with_retry() {
 
 case "$mac_arch" in
   mac-arm64)
-    dmg_pattern="*mac-apple-silicon*.dmg"
+    # The release directory holds only this architecture's public DMG.
+    dmg_pattern="*.dmg"
     dmg_arch_label="Apple Silicon"
     ;;
   *)

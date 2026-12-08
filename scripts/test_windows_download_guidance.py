@@ -56,14 +56,15 @@ class WindowsDownloadGuidanceTest(unittest.TestCase):
         self.assertIn(install_note_fragment, workflow)
 
     def test_future_release_notes_put_cuda_before_opencl(self) -> None:
-        date_tag = "2026-08-27"
+        date_tag = "2099-01-01"
+        release_tag = "next-2099-01-01.1"
         asset_map = {
-            asset.key: asset.filename.render(date_tag)
+            asset.key: asset.filename.render(date_tag, release_tag)
             for asset in NOTES.topology.assets()
         }
         asset_map["windows_tensorrt_split_parts"] = [
-            NOTES.topology.asset("windows_tensorrt_split_001").filename.render(date_tag),
-            NOTES.topology.asset("windows_tensorrt_split_002").filename.render(date_tag),
+            NOTES.topology.asset_name("windows_tensorrt_split_001", date_tag, release_tag),
+            NOTES.topology.asset_name("windows_tensorrt_split_002", date_tag, release_tag),
         ]
         notes = NOTES.build_release_notes(
             asset_map,
@@ -92,8 +93,8 @@ class WindowsDownloadGuidanceTest(unittest.TestCase):
             next_heading = notes.find("\n## ", start + 1)
             section = notes[start:] if next_heading < 0 else notes[start:next_heading]
             self.assertLess(
-                section.index("windows64.nvidia.portable.zip"),
-                section.index("windows64.opencl.portable.zip"),
+                section.index(asset_map["windows_nvidia_portable"]),
+                section.index(asset_map["windows_opencl_portable"]),
             )
 
 

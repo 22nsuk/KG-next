@@ -122,13 +122,15 @@ python3 scripts/baidu_pan_oauth.py refresh-token \
 ```bash
 python3 scripts/sync_baidu_pan.py \
   --local-release-dir dist/release-gh \
-  --release-tag 2.5.3-next-2026-04-17.1 \
-  --date-tag 2026-04-17 \
+  --release-tag next-2026-12-08.1 \
+  --date-tag 2026-12-08 \
   --remote-root "/LizzieYzy Next 国内下载" \
   --dry-run
 ```
 
-如果 dry run 输出的 2 个文件名都对，再去掉 `--dry-run` 真跑。
+把示例里的日期和序号换成要同步的实际 release。文件名必须对应同一个完整标签（包括序号）。
+OpenCL 和 CUDA 12 的免安装包是必需的；缺少任一个就停止，不会借用其他版本的文件。
+有同一标签的 CUDA 13 免安装包时也会同步。确认 dry run 的文件名后，再去掉 `--dry-run`。
 
 如果你不想先把大包下载到自己电脑，也可以直接让脚本从 GitHub release 读取资产信息做 dry run：
 
@@ -136,9 +138,9 @@ python3 scripts/sync_baidu_pan.py \
 GH_TOKEN="<你的 GitHub token>" \
 python3 scripts/sync_baidu_pan.py \
   --from-github-release \
-  --repo wimi321/lizzieyzy-next \
-  --release-tag 2.5.3-next-2026-04-17.1 \
-  --date-tag 2026-04-17 \
+  --repo 22nsuk/KG-next \
+  --release-tag next-2026-12-08.1 \
+  --date-tag 2026-12-08 \
   --dry-run
 ```
 
