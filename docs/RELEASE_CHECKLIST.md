@@ -354,22 +354,24 @@ python3 scripts/generate_app_icons.py
 
 ### 5. 构建 Windows 安装器和便携包
 
+以下三个平台均使用命名切换后的示例标签 `next-2026-12-08.1`。实际操作时，把构建和校验命令中的日期与完整标签一起替换为本次发布的值。
+
 ```bash
-./scripts/package_windows_exe.sh 2026-04-24 1.0.0 target/lizzie-yzy2.5.3-shaded.jar next-2026-04-24.2
-./scripts/validate_release_assets.sh windows dist/release 2026-04-24 next-2026-04-24.2
+./scripts/package_windows_exe.sh 2026-12-08 1.0.0 target/lizzie-yzy2.5.3-shaded.jar next-2026-12-08.1
+bash ./scripts/validate_release_assets.sh windows dist/release 2026-12-08 next-2026-12-08.1
 ```
 
 ### 6. 构建 Linux 主整合包
 
 ```bash
-./scripts/package_release.sh 2026-04-24 target/lizzie-yzy2.5.3-shaded.jar next-2026-04-24.2
-./scripts/validate_release_assets.sh linux dist/release 2026-04-24
+./scripts/package_release.sh 2026-12-08 target/lizzie-yzy2.5.3-shaded.jar next-2026-12-08.1
+bash ./scripts/validate_release_assets.sh linux dist/release 2026-12-08 next-2026-12-08.1
 ```
 
 如果确实需要历史兼容 zip，额外显式打开：
 
 ```bash
-LEGACY_WINDOWS32_ZIP=1 LEGACY_OTHER_SYSTEMS_ZIP=1 ./scripts/package_release.sh 2026-04-24 target/lizzie-yzy2.5.3-shaded.jar next-2026-04-24.2
+LEGACY_WINDOWS32_ZIP=1 LEGACY_OTHER_SYSTEMS_ZIP=1 ./scripts/package_release.sh 2026-12-08 target/lizzie-yzy2.5.3-shaded.jar next-2026-12-08.1
 ```
 
 ### 7. 构建 macOS dmg
@@ -377,8 +379,8 @@ LEGACY_WINDOWS32_ZIP=1 LEGACY_OTHER_SYSTEMS_ZIP=1 ./scripts/package_release.sh 2
 在 Apple Silicon 机器上运行。打包脚本在 Intel（x86_64）主机上直接退出，KG-next 不再构建 Intel Mac DMG：
 
 ```bash
-./scripts/package_macos_dmg.sh 2026-04-24 1.0.0 target/lizzie-yzy2.5.3-shaded.jar next-2026-04-24.2
-./scripts/validate_release_assets.sh mac-arm64 dist/release 2026-04-24 next-2026-04-24.2
+./scripts/package_macos_dmg.sh 2026-12-08 1.0.0 target/lizzie-yzy2.5.3-shaded.jar next-2026-12-08.1
+bash ./scripts/validate_release_assets.sh mac-arm64 dist/release 2026-12-08 next-2026-12-08.1
 ```
 
 macOS 校验不是只看 DMG 布局：打包脚本会在 App image 中运行内置 KataGo，

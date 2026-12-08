@@ -49,7 +49,7 @@ Use a full package when moving from JCEF 127 to 152. `windows-x64-app-update.zip
 
 Notes:
 
-- The `KG-next-<date>.<N>-` prefix is the release tag without `next-`: files of `next-2026-12-07.2` start with `KG-next-2026-12-07.2-`, and `<N>` numbers the releases of one day. `next-2026-12-07.2` and earlier tags keep old names such as `<date>-windows64.…`.
+- New filenames begin with `KG-next-<date>.<N>-`. Take `<date>.<N>` from the release tag by dropping `next-`; `<N>` is the release number for that day. For example, assets for a tag of `next-2026-12-08.1` would begin with `KG-next-2026-12-08.1-`. `next-2026-12-07.2` and earlier releases keep old names such as `<date>-windows64.…`.
 - The maintained public release page keeps these 12 stable user-facing assets as the main list.
 - Windows x64 is portable-first, with matching installers kept as optional alternatives.
 - Older tags may still show compatibility zips, but those are now historical layouts.
