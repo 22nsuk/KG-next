@@ -102,7 +102,6 @@ class LeelazKataGoThreadSettingsTest {
   void remoteInitializationPreservesServerThreadsAndDirectUserCommands() throws Exception {
     for (String command :
         List.of(
-            RemoteComputeConfig.COMMAND_ZHIZI,
             RemoteComputeConfig.COMMAND_CUSTOM_WS,
             "katago gtp",
             "ssh host katago gtp -override-config numSearchThreads=12",

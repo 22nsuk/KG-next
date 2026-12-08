@@ -6,6 +6,8 @@ import java.util.Optional;
 /** Stores application secrets outside the ordinary application configuration. */
 public interface CredentialStore {
   enum Kind {
+    // ACCOUNT_TOKEN and PASSWORD held the retired Zhizi Cloud login. They stay so stored copies
+    // can be deleted (RetiredZhiziSettings); nothing writes them anymore.
     ACCOUNT_TOKEN("account-token"),
     PASSWORD("password"),
     API_KEY("api-key"),

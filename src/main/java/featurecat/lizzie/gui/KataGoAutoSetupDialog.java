@@ -1341,14 +1341,7 @@ public class KataGoAutoSetupDialog extends JDialog {
       Lizzie.frame.openRemoteComputeCenter();
       return;
     }
-    RemoteComputeDialog dialog;
-    try {
-      dialog = new RemoteComputeDialog(JOptionPane.getFrameForComponent(this));
-    } catch (IOException e) {
-      JOptionPane.showMessageDialog(
-          this, e.getMessage(), text("NetworkProxy.settingsTitle"), JOptionPane.WARNING_MESSAGE);
-      return;
-    }
+    RemoteComputeDialog dialog = new RemoteComputeDialog(JOptionPane.getFrameForComponent(this));
     dialog.setVisible(true);
     dialog.toFront();
   }

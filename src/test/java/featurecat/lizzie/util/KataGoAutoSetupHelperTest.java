@@ -495,8 +495,8 @@ public class KataGoAutoSetupHelperTest {
         root,
         () -> {
           EngineData remote = new EngineData();
-          remote.name = "智子云算力";
-          remote.commands = "remote-compute://zhizi/default";
+          remote.name = "Self-hosted";
+          remote.commands = "remote-compute://custom-websocket";
           remote.isDefault = false;
           EngineData localDefault = engineData("KataGo Local", engine, gtp, weight, true);
           Utils.saveEngineSettings(new ArrayList<>(List.of(remote, localDefault)));

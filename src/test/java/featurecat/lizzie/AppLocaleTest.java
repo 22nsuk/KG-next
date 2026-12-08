@@ -58,14 +58,8 @@ class AppLocaleTest {
     assertEquals(
         "\uD55C \uBC88\uC5D0 \uD65C\uC131\uD654", korean.getString("RemoteCompute.oneClickEnable"));
     assertEquals(
-        "Zhizi \uACF5\uC2DD \uC6F9\uC0AC\uC774\uD2B8",
-        korean.getString("RemoteCompute.websiteTitle"));
-    assertEquals(
         "\u0E40\u0E1B\u0E34\u0E14\u0E43\u0E0A\u0E49\u0E07\u0E32\u0E19\u0E43\u0E19\u0E04\u0E25\u0E34\u0E01\u0E40\u0E14\u0E35\u0E22\u0E27",
         thai.getString("RemoteCompute.oneClickEnable"));
-    assertEquals(
-        "\u0E40\u0E27\u0E47\u0E1A\u0E44\u0E0B\u0E15\u0E4C\u0E17\u0E32\u0E07\u0E01\u0E32\u0E23\u0E02\u0E2D\u0E07 Zhizi",
-        thai.getString("RemoteCompute.websiteTitle"));
   }
 
   @Test

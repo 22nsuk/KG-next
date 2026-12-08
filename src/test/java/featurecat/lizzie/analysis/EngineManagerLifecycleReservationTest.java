@@ -15,7 +15,6 @@ import featurecat.lizzie.EngineStartupStatus;
 import featurecat.lizzie.ExtraMode;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.remote.EngineTransport;
-import featurecat.lizzie.analysis.remote.RemoteComputeConfig;
 import featurecat.lizzie.enginegame.EngineGamePlan;
 import featurecat.lizzie.enginegame.EngineGamePlans;
 import featurecat.lizzie.gui.BoardRenderer;
@@ -10250,9 +10249,9 @@ class EngineManagerLifecycleReservationTest {
         JSONObject mirrorConfig =
             new JSONObject(engineConfig.toString()).put("name", "update-mirror");
         if (mirrorStartFails) {
-          // A remote-compute command has no saved credential in tests, so the mirror's
-          // startEngine throws IOException before any process launches.
-          mirrorConfig.put("command", RemoteComputeConfig.COMMAND_ZHIZI);
+          // An unknown remote-compute command has no transport, so the mirror's startEngine
+          // throws IOException before any process launches.
+          mirrorConfig.put("command", "remote-compute://unavailable");
         }
         engines.put(mirrorConfig);
       }

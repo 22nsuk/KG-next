@@ -18,7 +18,7 @@ import org.junit.jupiter.api.Test;
 class AccessibilitySupportTest {
   @Test
   void localizedControlsIncludeRoomForFractionalDpiRounding() {
-    JButton button = new JButton("Open the Zhizi website");
+    JButton button = new JButton("Open the setup guide website");
     JCheckBox checkBox = new JCheckBox("\u0E02\u0E32\u0E27");
 
     assertTrue(
@@ -110,11 +110,11 @@ class AccessibilitySupportTest {
     JLabel label = new JLabel("Account");
     JTextField field = new JTextField();
 
-    AccessibilitySupport.labelFor(label, field, "Zhizi account");
+    AccessibilitySupport.labelFor(label, field, "Remote account");
 
     assertSame(field, label.getLabelFor());
     assertEquals("Account", field.getAccessibleContext().getAccessibleName());
-    assertEquals("Zhizi account", field.getAccessibleContext().getAccessibleDescription());
+    assertEquals("Remote account", field.getAccessibleContext().getAccessibleDescription());
   }
 
   @Test

@@ -50,11 +50,9 @@
 | 少折騰設定 | 推薦整合包已內建 KataGo、預設權重和首次自動設定 |
 | 不想安裝 | Windows 預設優先推薦 `portable.zip` 免安裝包 |
 | 做棋盤同步 | Windows 主發佈包已內建原生 `readboard.exe`，同步入口更清楚 |
-| 本機算力不足 | 從 `設定 -> 遠端計算` 登入智子雲端算力，建立遠端 KataGo 引擎後可像本機引擎一樣使用 |
+| 本機算力不足 | 從 `設定 -> 遠端計算` 貼上自建 KataGo 伺服器的 KaTrain 相容 `ws`/`wss` 連結，或匯入其 QR Code，即可像本機引擎一樣使用 |
 
-遠端計算預設使用「VIP 包月」(`--gpu-type vip-share`)；非 VIP 使用者可在進階設定切換到按量 1x / 3x / 6x。預設方案使用智子 28B 模型；TensorRT 和 CUDA 是雲端引擎後端，不是付費方案名稱。
-
-儲存的登入資料由 Windows DPAPI、macOS Keychain 或 Linux Secret Service 保護，不會寫入一般設定。系統安全儲存無法使用時，認證資料只保留到程式結束。斷線後會自動重連，也可隨時切回本機引擎。
+可隨時在同一視窗切回本機引擎。
 
 若有 Linux x86_64 NVIDIA GPU 伺服器、但還沒有 `WSS` 連結，可使用 [KataGo 遠端算力一鍵部署](https://github.com/wimi321/katago-remote-one-click)。在伺服器執行一條指令即可產生加密連結和 QR Code，再到 `遠端計算 -> 自建算力` 中貼上或匯入；不需要自行開放公網連入連接埠。
 

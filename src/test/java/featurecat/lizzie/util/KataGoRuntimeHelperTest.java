@@ -3439,10 +3439,6 @@ public class KataGoRuntimeHelperTest {
 
     assertFalse(
         KataGoRuntimeHelper.isEngineEligibleForAutomaticStartupBenchmark(
-            RemoteComputeConfig.COMMAND_ZHIZI, false, false, false),
-        "Zhizi must not trigger a local benchmark during application startup.");
-    assertFalse(
-        KataGoRuntimeHelper.isEngineEligibleForAutomaticStartupBenchmark(
             RemoteComputeConfig.COMMAND_CUSTOM_WS, false, false, false),
         "Self-hosted remote compute must not trigger a local startup benchmark.");
     assertFalse(

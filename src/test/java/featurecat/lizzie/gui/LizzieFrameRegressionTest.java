@@ -593,7 +593,7 @@ class LizzieFrameRegressionTest {
     BufferedImage image = new BufferedImage(800, 200, BufferedImage.TYPE_INT_ARGB);
     Graphics2D graphics = image.createGraphics();
     try {
-      Font font = LizzieFrame.fitStatusFontInBox(graphics, "智子云算力", 48, 12, 400, 60);
+      Font font = LizzieFrame.fitStatusFontInBox(graphics, "自建算力", 48, 12, 400, 60);
 
       assertTrue(font.getSize() > 28);
       assertTrue(graphics.getFontMetrics(font).getHeight() <= 58);
@@ -983,7 +983,7 @@ class LizzieFrameRegressionTest {
       Lizzie.board = boardWith(historyWithUnanalyzedMove());
       AtomicBoolean recovery = new AtomicBoolean(true);
       Leelaz primary =
-          new Leelaz(RemoteComputeConfig.COMMAND_ZHIZI) {
+          new Leelaz(RemoteComputeConfig.COMMAND_CUSTOM_WS) {
             @Override
             public boolean isRemoteSessionRecoveryRequested() {
               return recovery.get();
@@ -5717,7 +5717,7 @@ class LizzieFrameRegressionTest {
     private boolean loaded;
 
     private StartingRemoteLeelaz() throws java.io.IOException {
-      engineCommand = "remote-compute://zhizi";
+      engineCommand = RemoteComputeConfig.COMMAND_CUSTOM_WS;
     }
 
     @Override
@@ -5872,7 +5872,7 @@ class LizzieFrameRegressionTest {
     private final CountDownLatch admissionChecked = new CountDownLatch(1);
 
     private RemoteCurveAdmissionLeelaz() throws java.io.IOException {
-      engineCommand = RemoteComputeConfig.COMMAND_ZHIZI;
+      engineCommand = RemoteComputeConfig.COMMAND_CUSTOM_WS;
     }
 
     @Override

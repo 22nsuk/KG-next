@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import featurecat.lizzie.AppLocale;
 import featurecat.lizzie.Lizzie;
-import featurecat.lizzie.analysis.remote.RemoteComputeConfig;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -74,19 +73,6 @@ class LeelazDisplayNameTest {
     String command = commandFor("kata1-zhizi-b28c512nbt-muonfd2", "-model ");
 
     assertEquals("zhizi 28B muonfd2", Leelaz.friendlyEngineName("KataGo TensorRT", command));
-  }
-
-  @Test
-  void remoteComputeNameUsesSavedArgsInsteadOfStaleEngineName() {
-    java.util.ResourceBundle previous = Lizzie.resourceBundle;
-    try {
-      Lizzie.resourceBundle = AppLocale.SIMPLIFIED_CHINESE.loadBundle();
-      assertEquals(
-          "智子云算力 VIP 包月 · Transformer 10B · 均衡版 · TensorRT",
-          Leelaz.friendlyEngineName("智子云算力 28B TensorRT", RemoteComputeConfig.COMMAND_ZHIZI));
-    } finally {
-      Lizzie.resourceBundle = previous;
-    }
   }
 
   @Test

@@ -176,15 +176,6 @@ class B11ModelNoticeTest {
     assertFalse(lookup.isB11());
   }
 
-  @Test
-  void recognizesOnlyExplicitZhiziB11Identifier() {
-    assertTrue(B11ModelNotice.isZhiziB11("11b768t"));
-    for (String other : List.of("", "28bnbt", "10b512t", "fdx", "B11 cloud")) {
-      assertFalse(B11ModelNotice.isZhiziB11(other));
-    }
-    assertFalse(B11ModelNotice.isZhiziB11(null));
-  }
-
   private Path model(String name, String identity) throws Exception {
     Path path = directory.resolve(name);
     try (var stream = new GZIPOutputStream(Files.newOutputStream(path))) {

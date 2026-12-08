@@ -5,7 +5,6 @@ import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.AnalysisRequestBuilder.RequestRules;
 import featurecat.lizzie.analysis.remote.EngineTransport;
 import featurecat.lizzie.analysis.remote.RemoteComputeConfig;
-import featurecat.lizzie.analysis.remote.ZhiziGtpTransport;
 import featurecat.lizzie.gui.AnalysisSettings;
 import featurecat.lizzie.gui.EngineFailedMessage;
 import featurecat.lizzie.gui.EngineFailedMessage.DiagnosticActionResult;
@@ -452,9 +451,6 @@ public class AnalysisEngine {
         remoteTransport.start();
         initializeStreams(
             remoteTransport.stdout(), remoteTransport.stdin(), remoteTransport.stderr());
-        if (remoteTransport instanceof ZhiziGtpTransport zhizi) {
-          readerResources.modelIdentity = AnalysisModelIdentity.knownModel(zhizi.modelIdentifier());
-        }
         isLoaded = true;
       } catch (IOException e) {
         if (startupDiagnosticAttempt != null) {
