@@ -353,10 +353,12 @@ JUnit/探针证据，不生成或合并 coverage 报告，因此这些 Maven 调
 TensorRT UI 也沿用这一设置。各组失败时仍尝试上传本组摘要；两个进程 leg 还始终上传
 `target/engine-process-smoke` 下的报告、日志和探针证据。
 
-`ci-required` 由 `ci_acceptance.py` 统一核验 repository 及所有选中的执行 job。
+`ci-required` 由 `ci_acceptance.py` 统一核验 repository 及除 `native-clipboard-macos` 外所有选中的执行 job。
 repository 及文档消费检查必须成功；只有成功的文档专用判定才允许其余 job 跳过。
 失败、取消、必需执行的跳过、缺失或未知结果均不能通过，dependency 列表不一致也失败。
-workflow 自身保持无路径过滤，汇总 gate 始终依赖所有 job 并使用 `always()`。
+workflow 自身保持无路径过滤，汇总 gate 始终依赖除 `native-clipboard-macos` 外的所有 job 并使用 `always()`。
+macOS runner 经常未分配，所以这个 job 照常运行但 gate 不等它；发布前在该提交的 main CI 中确认它成功
+（见 [CI 合并策略](CI_MERGE_POLICY.md)）。
 Native Windows Engine Acceptance 补齐 Maven 依赖缓存，固定 native CPU 引擎仅在精确缓存未命中时构建，每次仍重新 audit、打包并执行原生用例。
 发布仍仅接受目标 SHA 的完整 `ci.yml` push 成功运行。
 

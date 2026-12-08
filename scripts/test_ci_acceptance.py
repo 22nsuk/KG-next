@@ -24,6 +24,8 @@ WORKFLOW_FILES = {
     "native-windows": "move-focus-acceptance.yml",
     "sgf-cpu-acceptance": "acceptance-integration.yml",
 }
+# Jobs that run on the repository plan like the others but that ci-required does not wait for.
+UNGATED_JOBS = {"native-clipboard-macos"}
 
 
 def results(required="true", result="success"):
@@ -367,7 +369,7 @@ class WorkflowContractTest(unittest.TestCase):
         self.assertIn("bash -euo pipefail", execution)
         self.assertNotIn("continue-on-error", job)
 
-    def test_macos_job_keeps_native_execution_and_named_evidence_required(self):
+    def test_macos_job_keeps_native_execution_evidence_and_release_cache_seed(self):
         text = (WORKFLOWS / "ci.yml").read_text()
         job = text.split("\n  native-clipboard-macos:\n", 1)[1].split("\n  engine-process:\n", 1)[0]
         self.assertIn("runs-on: macos-latest", job)
@@ -375,15 +377,20 @@ class WorkflowContractTest(unittest.TestCase):
         self.assertIn("--require-clean --summary-dir target/local-ci/native-clipboard", job)
         self.assertIn("target/native-clipboard", job)
         self.assertIn("if: always()", job)
+        # Ungated, the job's failure must still fail the run that a release checks.
         self.assertNotIn("continue-on-error", job)
+        # The macOS release starts from this cache, so it is saved after the release's package step.
+        self.assertLess(job.index("./mvnw -B -DskipTests package"),
+                        job.index("uses: ./.github/actions/maven-cache-save"))
 
-    def test_aggregate_is_always_scheduled_and_depends_on_every_job(self):
+    def test_aggregate_is_always_scheduled_and_depends_on_every_gated_job(self):
         text = (WORKFLOWS / "ci.yml").read_text()
         jobs = set(re.findall(r"^  ([a-z0-9-]+):$", text.split("\njobs:\n", 1)[1], re.M))
+        self.assertLessEqual(UNGATED_JOBS, jobs)
         gate = text.split("\n  ci-required:\n", 1)[1]
         self.assertIn("if: ${{ always() }}", gate)
         dependencies = set(re.search(r"needs: \[([^\]]+)\]", gate).group(1).split(", "))
-        self.assertEqual(dependencies, jobs - {"ci-required"})
+        self.assertEqual(dependencies, jobs - {"ci-required", *UNGATED_JOBS})
         self.assertEqual(dependencies, {"repository-checks", *ci.EXECUTION_JOBS})
         self.assertIn("NEEDS_JSON: ${{ toJSON(needs) }}", gate)
         self.assertIn("python3 scripts/ci_acceptance.py check", gate)
@@ -396,7 +403,7 @@ class WorkflowContractTest(unittest.TestCase):
         self.assertNotRegex(repository, r"(?m)^    (?:if|needs):")
         self.assertIn("python3 scripts/ci_acceptance.py plan", repository)
         self.assertIn("--profile portable --group repository --require-clean", repository)
-        for name in ci.EXECUTION_JOBS:
+        for name in (*ci.EXECUTION_JOBS, *sorted(UNGATED_JOBS)):
             with self.subTest(job=name):
                 self.assertRegex(jobs[name], r"(?m)^    needs: repository-checks$")
                 self.assertIn("    if: ${{ needs.repository-checks.outputs.acceptance_required == 'true' }}\n",

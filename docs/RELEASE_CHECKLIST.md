@@ -22,6 +22,9 @@
 
 - 发布提交已经合并到 `main`。
 - 查看该提交的 main CI。如果有失败，先区分是代码问题，还是 runner 未分配、Maven Central 429 这类环境原因，再决定是否发布。
+  - `native-clipboard-macos` 必须在该提交的 main CI 中成功。它不在 `ci-required` 里，PR 合并时不等它，
+    所以只在这里确认（见 [CI 合并策略](CI_MERGE_POLICY.md)）。如果 runner 未分配、job 被取消，
+    用 `gh run rerun <run-id> --failed` 重跑，成功后再发布。
 - 确定 tag `next-<date>.<n>`。`<date>` 是 `YYYY-MM-DD`，`<n>` 是从 1 开始、没有前导零的整数。
   `validate_release_workflow_identity.py` 会检查这个格式和日期。已经用过的编号不再使用。
 - 对照下面的“四、构建前检查”。
