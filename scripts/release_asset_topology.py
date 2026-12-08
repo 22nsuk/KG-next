@@ -540,7 +540,7 @@ _NOTES_TABLE_LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "windows_rocm_gfx120x_experimental": ("Windows, AMD RX 9000 (RDNA4)", "ROCm 실험판(모든 하드웨어에서 확인하지 않음). `C:\\KG`처럼 짧은 폴더로 옮긴 뒤 푸세요"),
         "windows_core_update": (
             "Windows, 기존 무설치판",
-            "앱만 바꾸는 작은 업데이트. 앱 JAR와 실행 설정만 바꿉니다. "
+            "작은 업데이트. 앱 JAR와 실행 설정만 바꿉니다. "
             "맞는 JCEF 런타임이 이미 있어야 하고, 아니면 전체 패키지를 쓰세요",
         ),
         "mac_arm64": ("macOS Apple Silicon", "M1 / M2 / M3 / M4"),
@@ -573,7 +573,7 @@ def release_notes_table(language: str, release_tag: str | None = None) -> str:
     table = release_notes_assets()
     if set(labels) != {item.key for item in table}:
         raise TopologyError(f"{language} release notes labels must cover exactly the release notes assets")
-    rows =[_NOTES_TABLE_HEADERS[language], ("---", "---", "---")]
+    rows = [_NOTES_TABLE_HEADERS[language], ("---", "---", "---")]
     for item in table:
         system, note = labels[item.key]
         if date_tag is None:
@@ -667,7 +667,8 @@ def main(argv: list[str] | None = None) -> int:
     notes_template.add_argument("template", nargs="?", type=Path, default=NOTES_TEMPLATE)
     notes_template.add_argument("--write", action="store_true")
     args = parser.parse_args(argv)
-    # The notes table goes into files compared byte for byte: UTF-8 with LF everywhere.
+    # Every command writes UTF-8 with LF. The notes table goes into files compared byte for byte;
+    # build-windows-release.yml already strips the CR that `name` used to print on Windows.
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", newline="\n")
