@@ -2315,12 +2315,142 @@ class PositionConfirmedRollbackTest {
     }
   }
 
+  /**
+   * The tests above enter the frame directly. This one runs the restart owner's own UI completion
+   * installation, so the pending import also depends on EngineManager handing it the admitted token.
+   */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {"explicit-restart", "ordinary-switch", "other-engine", "remote", "secondary"})
+  void onlyAnExplicitLocalPrimaryRestartOwnerCarriesThePendingImport(String owner)
+      throws Exception {
+    try (Harness harness = Harness.open()) {
+      harness.enableAutomaticResumeAfterLoad();
+      boolean previousCanGo = LizzieFrame.canGoAfterload;
+      try {
+        harness.engine.isLoaded = false;
+        harness.engine.commandLists.add("loadsgf");
+        javax.swing.SwingUtilities.invokeAndWait(
+            harness.frame::synchronizeImportedSgfAfterParserLoad);
+        drainKifuWorker(harness.frame);
+        EngineManager.EngineSwitchUiTracker tracker = new EngineManager.EngineSwitchUiTracker();
+        setField(Lizzie.engineManager, "engineSwitchUiTracker", tracker);
+        boolean main = !owner.equals("secondary");
+        long token =
+            tracker.begin(main, 0, "old", harness.engine, 0, "restart", harness.engine).token();
+        long generationBeforePublication = Lizzie.capturePrimaryEngineGeneration(harness.engine);
+        Leelaz target = harness.engine;
+        Leelaz previous = harness.engine;
+        switch (owner) {
+          case "other-engine" -> previous = new Leelaz("");
+          case "remote" -> {
+            target = new Leelaz("");
+            target.useRemoteCompute = true;
+            previous = target;
+          }
+          case "explicit-restart", "ordinary-switch", "secondary" -> {}
+          default -> throw new AssertionError(owner);
+        }
+
+        installRestartUiCompletion(
+            target, previous, main, !owner.equals("ordinary-switch"), token);
+
+        if (!owner.equals("explicit-restart")) {
+          assertEquals(0, harness.frame.localRestartNotificationCount, owner);
+          return;
+        }
+        assertEquals(1, harness.frame.localRestartNotificationCount);
+        assertSame(harness.engine, harness.frame.localRestartEngine);
+        assertEquals(generationBeforePublication, harness.frame.localRestartGeneration);
+        assertSame(Lizzie.engineManager, harness.frame.localRestartManager);
+        assertEquals(token, harness.frame.localRestartToken);
+
+        ExactSnapshotRestoreProtocolFixture.Transport output =
+            ExactSnapshotRestoreProtocolFixture.install(
+                harness.engine, command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+        harness.engine.installFreshCommandOutputForTest(output);
+        harness.engine.advertiseCommandsForTest(
+            List.of("name", "play", "undo", "stop", "kata-analyze", "loadsgf"));
+        Lizzie.setPrimaryEngine(harness.engine);
+        harness.engine.isLoaded = true;
+        tracker.succeed(token, true, 0, "restarted", harness.engine);
+        awaitKifuResume(harness.frame);
+        assertTrue(LizzieFrame.canGoAfterload);
+        assertEquals(1, payloadCount(output, "loadsgf"));
+        assertEquals(0, payloadCount(output, "kata-analyze"));
+      } finally {
+        harness.frame.shutdownKifuEngineSyncCoordinator();
+        LizzieFrame.canGoAfterload = previousCanGo;
+      }
+    }
+  }
+
   private static long beginKifuRestart(
       Harness harness, EngineManager.EngineSwitchUiTracker tracker) {
     long token = tracker.begin(true, 0, "old", harness.engine, 0, "restart", harness.engine).token();
     harness.frame.continueKifuSyncAfterLocalRestart(
         harness.engine, Lizzie.capturePrimaryEngineGeneration(harness.engine), Lizzie.engineManager, token);
     return token;
+  }
+
+  /**
+   * Runs EngineManager's UI completion installation for an already submitted switch token, as a
+   * restart or switch does before publishing its new primary. The returned completion is not run.
+   * The lifecycle restore is built without an admission so it cannot lease the imported engine.
+   */
+  private static void installRestartUiCompletion(
+      Leelaz target, Leelaz previous, boolean main, boolean explicitRestart, long token)
+      throws Exception {
+    Class<?> restoreType =
+        Class.forName("featurecat.lizzie.analysis.EngineManager$PreparedLifecycleRestore");
+    java.lang.reflect.Constructor<?> restoreConstructor =
+        java.util.Arrays.stream(restoreType.getDeclaredConstructors())
+            .filter(constructor -> constructor.getParameterCount() == 9)
+            .findFirst()
+            .orElseThrow();
+    restoreConstructor.setAccessible(true);
+    Object lifecycleRestore =
+        restoreConstructor.newInstance(
+            previous,
+            target,
+            null,
+            new Object(),
+            null,
+            java.util.Optional.empty(),
+            new ArrayList<>(),
+            null,
+            false);
+    java.lang.reflect.Constructor<?> switchConstructor =
+        java.util.Arrays.stream(EngineManager.PreparedEngineSwitch.class.getDeclaredConstructors())
+            .filter(constructor -> constructor.getParameterCount() == 12)
+            .findFirst()
+            .orElseThrow();
+    switchConstructor.setAccessible(true);
+    Object preparedSwitch =
+        switchConstructor.newInstance(
+            target,
+            previous,
+            lifecycleRestore,
+            null,
+            BOARD_SIZE,
+            BOARD_SIZE,
+            false,
+            false,
+            false,
+            7.5f,
+            explicitRestart,
+            false);
+    Method track =
+        java.util.Arrays.stream(EngineManager.class.getDeclaredMethods())
+            .filter(
+                method ->
+                    method.getName().equals("trackEngineSwitchUiCompletion")
+                        && method.getParameterCount() == 6)
+            .findFirst()
+            .orElseThrow();
+    track.setAccessible(true);
+    track.invoke(
+        Lizzie.engineManager, 0, main, target, preparedSwitch, (Runnable) () -> {}, token);
   }
 
   private static void awaitKifuResume(RecordingFrame frame) throws Exception {
@@ -4155,10 +4285,26 @@ class PositionConfirmedRollbackTest {
     private volatile int rulesFailurePromptCount;
     private int rulesFailureChoice;
     private volatile RuntimeException positionSyncFailure;
+    private volatile int localRestartNotificationCount;
+    private volatile Leelaz localRestartEngine;
+    private volatile long localRestartGeneration;
+    private volatile EngineManager localRestartManager;
+    private volatile long localRestartToken;
 
     @Override
     protected void showPositionSyncFailure(RuntimeException failure) {
       positionSyncFailure = failure;
+    }
+
+    @Override
+    public synchronized void continueKifuSyncAfterLocalRestart(
+        Leelaz primary, long previousGeneration, EngineManager manager, long switchToken) {
+      localRestartNotificationCount++;
+      localRestartEngine = primary;
+      localRestartGeneration = previousGeneration;
+      localRestartManager = manager;
+      localRestartToken = switchToken;
+      super.continueKifuSyncAfterLocalRestart(primary, previousGeneration, manager, switchToken);
     }
 
     @Override
