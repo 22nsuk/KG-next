@@ -3,18 +3,14 @@
 > **KG-next 适用范围：** 本清单继承自上游 LizzieYzy Next（`wimi321/lizzieyzy-next`）。
 > KG-next 的发布方式是：三个平台构建工作流把成品上传到 draft，维护者再手写韩文发布说明并手工公开。
 > 具体步骤见下面的“KG-next 发布流程”。
-> 上游的预发布器、六语发布说明生成器、R2 正式版晋升、测试频道指针和 `goagent.top` 下载入口都不适用于 KG-next。
-> 原因是相关工作流没有在本仓库 Actions 注册，或者依赖本仓库没有的 environment 与 Secrets；生成器还会输出上游文案。
-> 这些内容集中在文末的“附录：上游专用流程（KG-next 不执行）”，只供阅读代码时参考，不要运行。
+> 上游的预发布器、六语发布说明生成器、R2 正式版晋升、测试频道指针、引擎归档传输和百度网盘镜像都不适用于 KG-next，
+> 相关工作流、脚本和文档已从本仓库删除。KG-next 的安装包只通过 GitHub Releases 发布，不使用 `goagent.top` 下载入口。
 
 ## KG-next 发布流程
 
 `next-2026-12-07.2` 按这个流程发布，是第一个由下列工作流构建的 KG-next 版本。
 更早的 KG-next 版本是本地组装的 Windows CUDA 12 单包，同样是手工公开的。
-2026-12-07 的核对结果如下：
-
-- `gh workflow list --all` 中没有预发布器、R2 晋升、测试频道指针和引擎归档传输这几个工作流。
-- 仓库的 Actions Secrets、environment 和 variable 都是 0 个。
+2026-12-07 核对时，仓库的 Actions Secrets、environment 和 variable 都是 0 个。
 
 下面的示例都使用 tag `next-2026-12-07.2` 和日期 `2026-12-07`，实际执行时请替换。
 
@@ -122,10 +118,6 @@ done
 - 发布说明用韩文写在文件里，结构见“六、发布说明怎么写”。
 - 用 `gh release edit next-2026-12-07.2 --repo 22nsuk/KG-next --notes-file <说明文件>` 写入正文。
   写入后再读回正文，与文件逐字节比对。
-- 不要运行 `scripts/generate_release_notes.py`，也不要触发 `update-release-notes.yml`。
-  - 生成器输出的是上游的六语模板，里面有 QQ 群、腾讯/野狐入口和“lizzieyzy 维护版”的介绍。
-  - `update-release-notes.yml` 会用这份输出覆盖 release 正文。
-  - 这个工作流在本仓库 Actions 中是启用状态，可以被触发。
 
 ### 8. 公开
 
@@ -278,10 +270,6 @@ GitHub Actions：
 - `.github/workflows/build-linux-release.yml`
 - `.github/workflows/build-macos-arm64-release.yml`
 
-`generate_release_notes.py`、`publish_release_request.py`、`r2_release.py` 以及
-`publish-requested-pre-release.yml`、`update-release-notes.yml`、`promote-stable-release.yml`、
-`publish-test-channel-pointer.yml` 是上游专用的，KG-next 不运行，见文末附录。
-
 平台成品验收直接消费由上述正式发布构建工作流或打包负责人产出的最终资产与构建端 `release-asset-provenance.json`，不另设独立的候选打包工作流。资产下载后必须在原生消费主机本地重新执行 `release_asset_provenance.py verify-candidate` 生成本机 `candidate.json`，不能把构建端生成的路径记录直接用于启动。完整交接说明、状态语义与批量记录校验见[专项验收契约](SPECIALIZED_ACCEPTANCE.md#成品交接与验收)。
 
 ## 四、构建前检查
@@ -400,7 +388,6 @@ macOS 校验不是只看 DMG 布局：打包脚本会在 App image 中运行内�
 ### 8. 发布说明
 
 KG-next 的发布说明手写，写入方式见“KG-next 发布流程”第 7 步。
-不要用 `generate_release_notes.py` 或 `update-release-notes.yml` 生成，它们的说明见文末附录 C。
 
 ## 六、发布说明怎么写
 
@@ -463,111 +450,3 @@ KG-next 的发布说明只用韩文，由维护者手写，不使用生成器。
 - 做完一次智能优化后，推荐线程数要能写回配置，并在重启后继续保留
 - NVIDIA 包首次需要运行库时，应提示正在准备官方运行库，而不是让用户自己研究 CUDA / cuDNN
 - NVIDIA 运行库准备完成后，用户目录下应能看到 `runtime/nvidia-runtime/manifest.txt`
-
-## 附录：上游专用流程（KG-next 不执行）
-
-下列文件随上游代码保留在仓库中，KG-next 不运行它们。状态是 2026-12-07 的核对结果。
-
-| 文件 | 上游用途 | KG-next 状态 |
-| --- | --- | --- |
-| `publish-requested-pre-release.yml`、`scripts/publish_release_request.py` | 平台工作流全部成功、六语正文校验通过后，自动公开 pre-release，再触发测试频道指针 | 没有在 Actions 注册（API 返回 404） |
-| `update-release-notes.yml`、`scripts/generate_release_notes.py` | 生成六语正文，并覆盖 release 正文 | 已注册且启用，但输出的是上游文案。禁止运行 |
-| `promote-stable-release.yml`、`scripts/r2_release.py` | 把白名单资产镜像到 Cloudflare R2，发布签名更新清单，并把 release 晋升为正式版 | 没有注册。还需要 `stable-release` environment 以及 `CLOUDFLARE_R2_*`、`UPDATE_SIGNING_PRIVATE_KEY` Secrets，本仓库都没有 |
-| `publish-test-channel-pointer.yml` | 签名 schema-v2 envelope，写到版本化 pre-release 和 `channel-beta` | 没有注册。还需要 `stable-release` environment 和签名密钥 |
-| `transfer-pinned-source-assets.yml`、`scripts/transfer_pinned_source_assets.py` | 从已有 release 复制已校验的引擎归档到目标 draft | 没有注册。KG-next 的 `katago-assets.json` 只从 `wimi321/lizzieyzy-next` 的 `next-2026-10-01.1` 和 `22nsuk/KataGo` 的 `kg-next-c8cf2c3d5657` 取引擎归档，没有需要传输的文件 |
-| `https://goagent.top/download/`、`download.goagent.top` | 上游正式版的下载入口和 R2 下载后台 | KG-next 的安装包只通过 GitHub Releases 发布 |
-
-R2 与更新清单的上游说明见 [Cloudflare R2 正式版下载与升级](R2_RELEASES.md)。
-下面保留上游原文，供阅读这些脚本时参考。
-
-### A. 固定源码引擎归档传输恢复
-
-本机上传持续失败时，可手动运行 `Transfer Verified Pinned Source Assets`，
-从已有 Release 复制同一批已校验引擎 ZIP 到目标预发布 Draft。先停止所有正在向
-同名资产写入的上传进程，再填写来源 tag、目标 tag 和目标完整提交 SHA。
-该流程读取目标不可变提交中的目录，验证全部 15 个来源文件的大小和 SHA-256，
-逐个下载并再次校验后上传；不执行归档内程序，不覆盖已完成资产。
-身份不匹配、摘要不一致或传输失败都会停止，不改变 tag、正式频道或发布状态。
-目标应用仍须从原有固定 tag 构建并通过全部发布验收。
-
-### B. 上游预发布器与测试频道
-
-当前预发布器会先保持 GitHub Release 为 draft，只有四个平台工作流全部成功、第二节列出的
-强制资产完整且六语发布正文通过校验后才公开 pre-release。任何一项缺失都必须保持 draft。
-
-签名 v2 清单 `lizzieyzy-next-update-envelope.json` 不是打包 provenance。测试通道指针任务
-可以把它附到版本化 pre-release；预发布器必须忽略它，不能因为多了这份 JSON 而 fail-closed。
-`channel-beta` 只托管这一份 envelope，不进入第二节的公开安装包集合。
-
-测试版发布成功后，`Publish Requested Pre-release` 会再 dispatch `Publish Test Channel Pointer`。
-该任务只在 `stable-release` environment 里用现有 `stable-2026-08` 密钥签名 schema-v2、
-`prerelease: true`、仅 GitHub 下载地址的清单，写到版本化 pre-release 和固定指针
-`channel-beta`。也可对已发布测试 tag 手工 `workflow_dispatch`。不要把测试安装包或测试指针
-上传到 R2，也不要把 `channel-beta` 标成 latest。
-
-### C. 上游六语发布说明
-
-本地先预览 release notes：
-
-```bash
-python3 scripts/generate_release_notes.py \
-  --date-tag 2026-04-24 \
-  --release-tag next-2026-04-24.2 \
-  --release-dir dist/release \
-  --output dist/release-meta/2026-04-24-release-notes.md
-```
-
-下例仅说明上游调用方式，不是 KG-next 的发版步骤。手工流程会在查询 GitHub 或生成正文之前拒绝
-`next-2026-12-07.2` 及更早的标签；这些版本已公开的正文和资产应保持不变。
-
-```bash
-gh workflow run update-release-notes.yml \
-  -f date_tag=YYYY-MM-DD \
-  -f release_tag=next-YYYY-MM-DD.N \
-  -f release_prerelease=true
-```
-
-该工作流要求显式提供 release 的 pre-release 身份，并会再次校验 tag、日期、目标提交、
-占位符和六种语言直链表。已人工审核的 `next-2026-08-19.1`、`next-2026-08-19.2`、
-`next-2026-08-19.3`、`next-2026-08-19.4` 正文被设为不可覆盖；不要用此生成工作流修改它们。
-
-发布页最上面先回答用户最关心的三件事：
-
-1. 原版野狐棋谱同步已失效，这个维护版已修复
-2. 现在输入野狐昵称即可获取最新公开棋谱，程序会自动找到账号
-3. Windows 64 位优先下载 `-portable.zip`，macOS 下载 `macos-arm64-metal.dmg`，Linux 下载 `linux-x64-cpu.zip`
-4. 普通 Windows 包也支持智能优化
-5. NVIDIA Windows 包首次需要时会自动准备官方运行库
-
-推荐顺序：
-
-- 中文放最前面
-- 然后给英文摘要
-- 再给日文、韩文短摘要
-- 最后再写维护细节或技术补充
-
-现在可以直接用 `scripts/generate_release_notes.py` 生成这份多语言正文，再更新到 GitHub release。
-
-六种语言的下载表统一沿用 `next-2026-07-19.1` 的直接格式：
-
-- 每个普通资产单独一行，显示带日期的完整文件名，并直接链接到该 release 的真实下载 URL。
-- 不把免安装包和安装器压缩成同一行，也不使用 `portable / installer` 这类需要用户猜测的短标签。
-- TensorRT 的 `.7z.001` 与 `.7z.002` 是同一套分卷，可以在同一行连续列出，但必须同时显示完整文件名和直链。
-- `publish_release_request.py` 会检查六种语言的下载表；任何语言缺少完整文件名直链都不能发布。
-- TensorRT 的 README、manifest、SHA-256 辅助文件不进入普通用户下载表，但必须作为公开 Release 资产存在并通过发布器校验。
-- pre-release 与 Release 正文中的文件直链都保持 GitHub；正式版正文顶部只额外推荐统一的官网下载页面。
-
-### D. 正式版晋升到 R2
-
-pre-release 经过各平台真机验收后，不要直接在 GitHub 页面手工改成正式版。使用
-`Promote Stable Release to R2` 工作流，输入两次相同 tag。该工作流会先验证并镜像白名单
-资产，最后发布签名更新清单并晋升 GitHub Release；R2 失败时 GitHub 状态不会改变。
-
-R2 只保留当前正式版且设有 `9,000,000,000` 字节硬门禁。完整配置、Secrets、恢复方式和
-发布后验收见 [Cloudflare R2 正式版下载与升级](R2_RELEASES.md)。单独更新 Release notes
-不需要重新上传资产；只有 stable catalog 或签名更新清单需要恢复时才运行 `allow_stable_recovery`。
-
-### E. 上游上传后复查
-
-- 正式版公开入口是否为 `https://goagent.top/download/`，下载后台连接失败时软件是否自动续传到 GitHub
-- GitHub Downloads 徽章只代表 GitHub，不得写成包含 R2 的项目总下载量

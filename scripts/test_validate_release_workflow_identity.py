@@ -3,14 +3,13 @@
 
 from __future__ import annotations
 
-import inspect
 import io
 from pathlib import Path
 import re
 import unittest
 from unittest import mock
 
-from scripts import publish_release_request as publisher
+from scripts import release_asset_topology as topology
 from scripts import validate_release_workflow_identity as identity
 
 
@@ -84,7 +83,7 @@ class ReleaseWorkflowIdentityTest(unittest.TestCase):
         with self.assertRaisesRegex(identity.IdentityError, "exact release tag ref"):
             self.validate(github_ref="refs/heads/main")
 
-    def test_notes_update_can_validate_published_release_without_build_ref(self) -> None:
+    def test_published_release_can_be_validated_without_build_ref(self) -> None:
         validated = self.validate(
             releases=[release(draft=False)],
             require_draft=False,
@@ -171,7 +170,7 @@ class ReleaseWorkflowIdentityWiringTest(unittest.TestCase):
         return tuple(bodies)
 
     def test_release_mutating_workflows_have_no_stale_date_or_tag_defaults(self) -> None:
-        for name in (*self.build_workflows, "update-release-notes.yml"):
+        for name in self.build_workflows:
             with self.subTest(workflow=name):
                 workflow = self.workflow(name)
                 self.assertNotIn("default: 2026-", workflow)
@@ -181,12 +180,12 @@ class ReleaseWorkflowIdentityWiringTest(unittest.TestCase):
 
     def test_build_run_names_attest_exact_dispatch_inputs(self) -> None:
         expected_names = {
-            spec.workflow_file: spec.expected_run_name(
-                "${{ inputs.date_tag }}",
-                "${{ inputs.release_tag }}",
-                "${{ inputs.release_prerelease }}",
+            unit.workflow_file: unit.run_name_template.format(
+                date_tag="${{ inputs.date_tag }}",
+                release_tag="${{ inputs.release_tag }}",
+                prerelease="${{ inputs.release_prerelease }}",
             )
-            for spec in publisher.WORKFLOWS
+            for unit in topology.release_units()
         }
         for name in self.build_workflows:
             with self.subTest(workflow=name):
@@ -199,7 +198,7 @@ class ReleaseWorkflowIdentityWiringTest(unittest.TestCase):
     def test_dispatch_inputs_are_env_isolated_from_every_shell(self) -> None:
         # A payload such as `next-$(touch owned).1` must only become inert env data;
         # GitHub must never splice it into generated Bash or PowerShell source.
-        for name in (*self.build_workflows, "update-release-notes.yml"):
+        for name in self.build_workflows:
             with self.subTest(workflow=name):
                 workflow = self.workflow(name)
                 self.assertIn("RELEASE_DATE_TAG: ${{ inputs.date_tag }}", workflow)
@@ -224,7 +223,7 @@ class ReleaseWorkflowIdentityWiringTest(unittest.TestCase):
                     self.assertNotIn("sh -c", body)
 
     def test_token_bearing_shells_use_quoted_env_identity(self) -> None:
-        for name in (*self.build_workflows, "update-release-notes.yml"):
+        for name in self.build_workflows:
             with self.subTest(workflow=name):
                 workflow = self.workflow(name)
                 self.assertIn('--date-tag "$RELEASE_DATE_TAG"', workflow)
@@ -294,17 +293,13 @@ class ReleaseWorkflowIdentityWiringTest(unittest.TestCase):
         self.assertLess(windows.index("Smoke test Windows upgrade install path"), provenance)
         self.assertLess(windows.index("Upload Windows smoke logs"), provenance)
 
-    def test_windows_build_timeout_fits_publisher_wait_budget(self) -> None:
+    def test_windows_build_job_timeout_stays_bounded(self) -> None:
         workflow = self.workflow("build-windows-release.yml")
         self.assertRegex(
             workflow,
             r"runs-on: windows-latest\s+timeout-minutes: 190",
         )
         self.assertNotIn("timeout-minutes: 300", workflow)
-        publisher_wait = inspect.signature(publisher.ReleasePublisher).parameters[
-            "run_timeout_seconds"
-        ].default
-        self.assertGreater(publisher_wait, (190 + 90) * 60)
 
     def test_windows_katago_version_audit_uses_runtime_checks_when_possible(self) -> None:
         workflow = self.workflow("build-windows-release.yml")
@@ -337,65 +332,6 @@ class ReleaseWorkflowIdentityWiringTest(unittest.TestCase):
             '"${driver_gated_static_engines[@]}"',
             workflow,
         )
-
-    def test_publisher_explicit_waits_leave_job_timeout_margin(self) -> None:
-        workflow = (
-            self.root / ".github/workflows/publish-requested-pre-release.yml"
-        ).read_text(encoding="utf-8")
-        job_timeout_match = re.search(r"timeout-minutes:\s*(\d+)", workflow)
-        self.assertIsNotNone(job_timeout_match)
-        assert job_timeout_match is not None
-        job_timeout_seconds = int(job_timeout_match.group(1)) * 60
-        parameters = inspect.signature(publisher.ReleasePublisher).parameters
-        run_wait = parameters["run_timeout_seconds"].default
-        ci_wait = parameters["ci_timeout_seconds"].default
-        discovery_wait = inspect.signature(
-            publisher.ReleasePublisher._discover_new_run
-        ).parameters["timeout_seconds"].default
-        explicit_worst_case = run_wait + (2 * ci_wait) + (
-            len(publisher.WORKFLOWS) * discovery_wait
-        )
-        self.assertLessEqual(explicit_worst_case, job_timeout_seconds - 25 * 60)
-
-    def test_notes_edit_is_identity_guarded(self) -> None:
-        workflow = self.workflow("update-release-notes.yml")
-        update_step = workflow.index("Update GitHub release body")
-        identity_guard = workflow.index(
-            "validate_release_workflow_identity.py", update_step
-        )
-        notes_guard = workflow.index("validate_release_notes.py", update_step)
-        edit = workflow.index("gh release edit", update_step)
-        self.assertLess(identity_guard, notes_guard)
-        self.assertLess(notes_guard, edit)
-        self.assertIn('--notes-file "$RELEASE_NOTES_PATH"', workflow[notes_guard:])
-
-    def test_notes_update_shares_publish_lock_and_checks_target_before_remote_work(self) -> None:
-        workflow = self.workflow("update-release-notes.yml")
-        self.assertIn(
-            "concurrency:\n  group: publish-requested-pre-release\n"
-            "  cancel-in-progress: false",
-            workflow,
-        )
-        preflight_start = workflow.index("      - name: Validate release notes update target")
-        identity_step = workflow.index("      - name: Validate release edit identity")
-        generate_step = workflow.index("      - name: Generate release notes")
-        self.assertLess(preflight_start, identity_step)
-        self.assertLess(identity_step, generate_step)
-        preflight = workflow[preflight_start:identity_step]
-        self.assertIn("python3 scripts/validate_release_notes.py", preflight)
-        for flag in ("--preflight", '--date-tag "$RELEASE_DATE_TAG"',
-                     '--release-tag "$RELEASE_TAG"', '--repository "$RELEASE_REPOSITORY"'):
-            self.assertIn(flag, preflight)
-        self.assertNotIn("continue-on-error", preflight)
-        self.assertNotIn("if:", preflight)
-
-    def test_release_checklist_requires_explicit_notes_prerelease_identity(self) -> None:
-        checklist = (self.root / "docs/RELEASE_CHECKLIST.md").read_text(
-            encoding="utf-8"
-        )
-        command = checklist[checklist.index("gh workflow run update-release-notes.yml") :]
-        command = command[: command.index("```")]
-        self.assertIn("-f release_prerelease=true", command)
 
 
 if __name__ == "__main__":
