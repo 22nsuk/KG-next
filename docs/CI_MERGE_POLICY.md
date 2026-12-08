@@ -101,7 +101,7 @@ Python 검사도 실행한다. 이 모듈은 portable scripts 그룹에서 repos
 - `test_windows_download_guidance.py`: 하드웨어별 Windows 다운로드 안내
 - `test_validate_release_workflow_identity.py`: 릴리스 workflow와 체크리스트의 식별 정보
 - `test_macos_signing_security.py`: macOS 서명 실패 처리와 문서의 일치
-- `test_publish_release_request.py`: 외부 배포 없는 publisher fixture와 CI workflow 연결 검사.
+- `test_workflow_contracts.py`: CI·릴리스 workflow 연결 검사.
   실제 플랫폼 작업을 시작하기 전에 실행하며 scripts 그룹에서 중복 실행하지 않는다.
 
 측정 기록 예외는 실행 코드나 설정에 적용하지 않는다. `docs/`의 다른 JSON·CSV,

@@ -1,4 +1,4 @@
-"""Dependency-free source identity shared by builds, probes and the release publisher."""
+"""Dependency-free source identity shared by builds, probes and release source checks."""
 
 SOURCE_COMMIT = "47aadc08518b3e121f22539796c911002f699584"
 
