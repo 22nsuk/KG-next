@@ -13,13 +13,19 @@ ROOT = Path(__file__).resolve().parents[1]
 FORK_COMMIT = 'c8cf2c3d565753a640cdaf55dd48a74699ed4804'
 # Documents that say which commit each engine is built from (the README links the catalog instead).
 SOURCE_DOCUMENTS = tuple(name for name in DOCUMENTS if name != 'README.md')
-# What INSTALL and PACKAGES still said before R2a (#248), current value -> stale value.
-BEFORE_R2A = {
-    'kata1-tf3-b11c768-s12382M-d6533M.bin.gz': 'kata1-tf3-b11c768-s12002M-d6304M.bin.gz',
-    '262,041,254': '262,017,809',
-    '· 2026-11-01': '· 2026-09-25',
-    '956c98c653825131233ca63ffe39f2a2270db957faf8650cddc8a60165b438a1':
-        '4a6312e80faadee7b7dd28689a2e87a1efb4640c10132f16290da7a17b4c6d9e',
+# The default weight INSTALL and PACKAGES still described before R2a (#248).
+WEIGHT_BEFORE_R2A = {
+    'fileName': 'kata1-tf3-b11c768-s12002M-d6304M.bin.gz',
+    'size': '262,017,809',
+    'published': '· 2026-09-25',
+    'sha256': '4a6312e80faadee7b7dd28689a2e87a1efb4640c10132f16290da7a17b4c6d9e',
+}
+# The default weight values each installation document states.
+WEIGHT_STATED = {
+    'docs/INSTALL.md': ('fileName', 'size', 'published'),
+    'docs/INSTALL_EN.md': ('fileName', 'size', 'published'),
+    'docs/PACKAGES.md': ('fileName', 'size', 'published', 'sha256'),
+    'docs/PACKAGES_EN.md': ('fileName', 'size', 'published', 'sha256'),
 }
 
 
@@ -63,12 +69,16 @@ class MetadataTests(unittest.TestCase):
                 self.assertIn(FORK_COMMIT, values[name])
 
     def test_rejects_the_default_weight_installation_docs_had_before_r2a(self):
-        for name in ('docs/INSTALL.md', 'docs/INSTALL_EN.md', 'docs/PACKAGES.md', 'docs/PACKAGES_EN.md'):
-            text = (self.root / name).read_text(encoding='utf-8')
-            for current, stale in BEFORE_R2A.items():
-                if current in text:
-                    with self.subTest(document=name, value=current), self.replaced(name, current, stale):
-                        self.assert_outdated(name, current)
+        # Current values come from the catalog, so this keeps checking after the default changes.
+        catalog = json.loads((self.root / CATALOG).read_text(encoding='utf-8'))
+        model = catalog['models'][catalog['defaultModelId']]
+        current = {'fileName': model['fileName'], 'size': f"{model['sizeBytes']:,}",
+                   'published': f"· {model['publishedAt']}", 'sha256': model['sha256']}
+        for name, keys in WEIGHT_STATED.items():
+            for key in keys:
+                with self.subTest(document=name, value=key), \
+                        self.replaced(name, current[key], WEIGHT_BEFORE_R2A[key]):
+                    self.assert_outdated(name, current[key])
 
     def test_rejects_engine_sources_without_the_fork_commit(self):
         for name in SOURCE_DOCUMENTS:
