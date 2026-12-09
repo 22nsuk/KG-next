@@ -5361,6 +5361,44 @@ class EngineManagerInitialStartupSynchronizationTest {
     }
   }
 
+  @ParameterizedTest
+  @CsvSource({
+    "KataGo, true, false, false",
+    "Sayuri, true, false, false",
+    "Golaxy, false, false, true",
+    "Zen, false, true, false",
+    "LLZero, false, false, false",
+    "GNU Go, false, false, false"
+  })
+  void engineNameTurnsOnOnlyItsOwnProtocolFlags(
+      String reportedName,
+      boolean namesSideToPlay,
+      boolean zenProtocol,
+      boolean waitsForEachResponse)
+      throws Exception {
+    try (StartupTestEnvironment env = StartupTestEnvironment.open()) {
+      StartupSyncLeelaz engine = new StartupSyncLeelaz(true);
+      env.publish(engine, boardWithHistory(emptyRootHistory(0)));
+      Lizzie.setPrimaryEngine(engine);
+      engine.bindCurrentPrimaryEngineGeneration();
+      engine.started = true;
+      engine.isLoaded = false;
+      engine.isCheckingName = true;
+      // Starting an engine clears the side-to-play capability; only the name reply grants it.
+      engine.canAddPlayer = false;
+
+      invokeParseLine(engine, "= " + reportedName);
+
+      assertEquals(namesSideToPlay, engine.canAddPlayer, reportedName + " side-to-play capability");
+      assertEquals(namesSideToPlay, engine.namesSideToPlayInCommands(), reportedName);
+      assertEquals(zenProtocol, engine.isZen, reportedName + " Zen protocol");
+      assertEquals(
+          waitsForEachResponse,
+          engine.requireResponseBeforeSend,
+          reportedName + " response-gated sending");
+    }
+  }
+
   @Test
   void pdaPostActionRuntimeFailureReleasesStartupLifecycleWithoutReady() throws Exception {
     try (StartupTestEnvironment env = StartupTestEnvironment.open()) {

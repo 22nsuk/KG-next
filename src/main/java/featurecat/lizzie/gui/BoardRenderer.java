@@ -1579,11 +1579,6 @@ public class BoardRenderer {
     }
     float percentPlayouts = (float) suggestedMove.get().allocationRatio(maxPlayouts);
 
-    //        (Lizzie.config.leelaversion >= 17 && Lizzie.config.showlcbcolor &&
-    // !Lizzie.leelaz.noLcb)
-    //            ? (float) max(suggestedMove.get().playouts, suggestedMove.get().equalplayouts)
-    //                / maxPlayouts
-    //            :
     boolean needShow = false;
     if (Lizzie.frame.priorityMoveCoords.size() > 0) {
       for (String coords : Lizzie.frame.priorityMoveCoords) {

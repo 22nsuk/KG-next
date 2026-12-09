@@ -537,7 +537,6 @@ public class Leelaz {
   public boolean isZen = false;
   public boolean canAddPlayer = true;
   public boolean requireResponseBeforeSend = false;
-  public boolean noLcb = false;
   // private boolean isInfoLine = false;
   // private boolean isNotifying = false;
   public boolean isSSH = false;
@@ -6700,10 +6699,6 @@ public class Leelaz {
       if (params[1].toLowerCase().startsWith("golaxy")) requireResponseBeforeSend = true;
       else requireResponseBeforeSend = false;
       if (params[1].toLowerCase().startsWith("zen")) this.isZen = true;
-      if (params[1].toLowerCase().startsWith("llzero")) {
-        this.noLcb = true;
-        canAddPlayer = true;
-      }
       if (params[1].toLowerCase().startsWith("pachi")) {
         this.isLeela = true;
         canAddPlayer = true;
