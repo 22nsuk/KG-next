@@ -55,10 +55,10 @@ class WindowMenuStripTest {
     JMenuBar menuBar = new JMenuBar();
     menuBar.add(new JMenu("分析"));
     menuBar.add(Box.createHorizontalStrut(6));
-    JButton sourceButton = new JButton("AI 解说");
-    sourceButton.setName("aiCommentaryToolbarButton");
-    sourceButton.getAccessibleContext().setAccessibleName("AI 解说");
-    sourceButton.getAccessibleContext().setAccessibleDescription("生成当前棋局解说");
+    JButton sourceButton = new JButton("AI 陪练");
+    sourceButton.setName("aiCoachToolbarButton");
+    sourceButton.getAccessibleContext().setAccessibleName("AI 陪练");
+    sourceButton.getAccessibleContext().setAccessibleDescription("开始针对性训练");
     AtomicInteger invocationCount = new AtomicInteger();
     sourceButton.addActionListener(event -> invocationCount.incrementAndGet());
     menuBar.add(sourceButton);
@@ -68,10 +68,10 @@ class WindowMenuStripTest {
     assertEquals(2, strip.getComponentCount());
     assertTrue(strip.getComponent(1) instanceof JButton);
     JButton mirroredButton = (JButton) strip.getComponent(1);
-    assertEquals("AI 解说", mirroredButton.getText());
-    assertEquals("aiCommentaryToolbarButton", mirroredButton.getName());
-    assertEquals("AI 解说", mirroredButton.getAccessibleContext().getAccessibleName());
-    assertEquals("生成当前棋局解说", mirroredButton.getAccessibleContext().getAccessibleDescription());
+    assertEquals("AI 陪练", mirroredButton.getText());
+    assertEquals("aiCoachToolbarButton", mirroredButton.getName());
+    assertEquals("AI 陪练", mirroredButton.getAccessibleContext().getAccessibleName());
+    assertEquals("开始针对性训练", mirroredButton.getAccessibleContext().getAccessibleDescription());
 
     mirroredButton.doClick(0);
 

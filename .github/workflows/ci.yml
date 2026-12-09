@@ -162,7 +162,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Keep full verification on Java 21; cover web and commentary HTTP boundaries on Java 17.
+  # Keep full verification on Java 21; cover web HTTP boundaries on Java 17.
   java17-web:
     needs: repository-checks
     if: ${{ needs.repository-checks.outputs.acceptance_required == 'true' }}
@@ -180,10 +180,10 @@ jobs:
         uses: ./.github/actions/maven-setup
         with:
           name: ci-java17-web
-      - name: Verify web message and commentary HTTP boundaries on Java 17
+      - name: Verify web message HTTP boundaries on Java 17
         run: >-
           ./mvnw -B -Djava.awt.headless=true -Djacoco.skip=true
-          -Dtest=WebBoardHttpServerLifecycleTest,WebTrialMessageLifecycleTest,TeacherLlmClientTest,TeacherLlmStreamLimitsTest,TeacherResponseBudgetTest,GroundedCommentaryClientTest,TeacherRequestControllerTest
+          -Dtest=WebBoardHttpServerLifecycleTest,WebTrialMessageLifecycleTest
           test
       - name: Save this job's Maven repository
         uses: ./.github/actions/maven-cache-save

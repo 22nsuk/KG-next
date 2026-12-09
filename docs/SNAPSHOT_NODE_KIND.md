@@ -33,7 +33,7 @@
 ## 引擎支持矩阵（本轮）
 
 - KataGo / 通用 GTP 属于本轮支持与验收范围。
-- Leela Zero / leelaz / Leela 0.11 / Sai / Pachi 已停止运行支持：启动身份握手拒绝这些引擎，保留旧配置和 SGF 数据读取。Sayuri 等其他引擎的共用解析路径及 Pachi 定式资料继续保留。
+- Leela Zero / leelaz / Leela 0.11 / Sai / Pachi 已停止运行支持：启动身份握手拒绝这些引擎，保留旧配置和 SGF 数据读取。Sayuri 等其他引擎的共用解析路径继续保留。
 - 保留既有类名、序列化配置和 SGF 读取兼容；移除已停止支持的 Leela 引擎创建选项和专用参数窗口。
 
 ## PASS 契约

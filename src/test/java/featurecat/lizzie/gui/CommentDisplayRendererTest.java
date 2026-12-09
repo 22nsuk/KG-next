@@ -1,5 +1,6 @@
-package featurecat.lizzie.teacher;
+package featurecat.lizzie.gui;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -19,20 +20,34 @@ class CommentDisplayRendererTest {
   }
 
   @Test
-  void hidesStorageMetadataAndSafelyRendersAiMarkdown() {
+  void hidesSavedCommentaryMarkersAndMetadataAndShowsItsTextAsPlainText() {
     String stored =
-        TeacherCommentCodec.upsert(
-            "User <comment>\n\nSecond line", "# Review\n- **Good** move\n`D4`", "test-model");
+        savedComment(
+            "User <comment>\n\nSecond line",
+            "# Review\n- **Good** move\n`D4` & <img src=x>",
+            "test-model");
 
-    String html = CommentDisplayRenderer.render(stored);
+    String html = renderWithBundle(AppLocale.ENGLISH.loadBundle(), stored, false);
 
     assertTrue(html.contains("User &lt;comment&gt;"));
-    assertTrue(html.contains("<h1>Review</h1>"));
-    assertTrue(html.contains("<ul><li><strong>Good</strong> move</li></ul>"));
-    assertTrue(html.contains("<code>D4</code>"));
-    assertFalse(html.contains("LizzieYzy AI Commentary BEGIN"));
+    assertTrue(html.contains("<div class='ai-commentary-title'><strong>AI Commentary</strong>"));
+    assertTrue(html.contains("<div># Review</div><div>- **Good** move</div>"));
+    assertTrue(html.contains("<div>`D4` &amp; &lt;img src=x&gt;</div>"));
+    assertFalse(html.contains("<img"));
+    assertFalse(html.contains("<h1>"));
+    assertFalse(html.contains("LizzieYzy AI Commentary"));
     assertFalse(html.contains("generatedAt="));
     assertFalse(html.contains("model=test-model"));
+  }
+
+  @Test
+  void titlesSavedCommentaryInTheCurrentLanguage() {
+    String html =
+        renderWithBundle(
+            AppLocale.KOREAN.loadBundle(), savedComment("", "D4가 좋습니다.", "m"), false);
+
+    assertTrue(html.contains("<strong>AI 해설</strong>"));
+    assertTrue(html.contains("<div>D4가 좋습니다.</div>"));
   }
 
   @Test
@@ -43,28 +58,56 @@ class CommentDisplayRendererTest {
   }
 
   @Test
-  void preservesUserWhitespaceAroundStoredAiCommentary() {
-    String stored = TeacherCommentCodec.upsert("User line  \n", "# Review", "test");
+  void preservesUserWhitespaceAroundSavedCommentary() {
+    String stored = savedComment("User line  \n", "# Review", "test");
 
     String html = CommentDisplayRenderer.render(stored);
 
     assertTrue(html.contains("<div>User line &nbsp;</div><div>&nbsp;</div>"));
-    assertTrue(html.contains("<h1>Review</h1>"));
+    assertTrue(html.contains("<div># Review</div>"));
   }
 
   @Test
-  void rendersMarkdownTablesWithoutAllowingEmbeddedHtml() {
-    String stored =
-        TeacherCommentCodec.upsert(
-            "",
-            "| Move | Review |\n| --- | --- |\n| D4 | **Good** & <img src=x> |",
-            "test-model");
+  void readsSavedCommentaryWrittenWithWindowsLineEnds() {
+    String stored = savedComment("note", "first\nsecond", "m").replace("\n", "\r\n");
 
     String html = CommentDisplayRenderer.render(stored);
 
-    assertTrue(html.contains("<table><thead><tr><th>Move</th><th>Review</th></tr></thead>"));
-    assertTrue(html.contains("<td>D4</td><td><strong>Good</strong> &amp; &lt;img src=x&gt;</td>"));
-    assertFalse(html.contains("<img"));
+    assertTrue(html.contains("<div>first</div><div>second</div>"));
+    assertFalse(html.contains("generatedAt="));
+  }
+
+  @Test
+  void unmatchedMarkersStayVisibleAsUserText() {
+    String comment = "Keep this [LizzieYzy AI Commentary BEGIN] fragment";
+
+    String html = CommentDisplayRenderer.render(comment);
+
+    assertTrue(html.contains("Keep this [LizzieYzy AI Commentary BEGIN] fragment"));
+    assertFalse(html.contains("ai-commentary"));
+    assertEquals(comment, CommentDisplayRenderer.withoutSavedCommentary(comment));
+  }
+
+  @Test
+  void showsTheLastCompleteBlockAndHidesEveryBlockFromTheUserText() {
+    String twice = savedComment(savedComment("note", "old answer", "m1"), "new answer", "m2");
+
+    String html = CommentDisplayRenderer.render(twice);
+
+    assertTrue(html.contains("<div>new answer</div>"));
+    assertFalse(html.contains("old answer"));
+    assertEquals("note", CommentDisplayRenderer.withoutSavedCommentary(twice));
+  }
+
+  @Test
+  void showsEscapedMarkersInsideSavedTextLiterally() {
+    String stored =
+        savedComment("note", "Explanation [LizzieYzy AI Commentary END escaped] continues", "m");
+
+    String html = CommentDisplayRenderer.render(stored);
+
+    assertTrue(
+        html.contains("<div>Explanation [LizzieYzy AI Commentary END escaped] continues</div>"));
   }
 
   @Test
@@ -115,23 +158,21 @@ class CommentDisplayRendererTest {
   }
 
   @Test
-  void keepsAiCommentaryAfterPersonalCommentaryAndMatchInfo() {
-    String stored =
-        TeacherCommentCodec.upsert(
-            "My note\n\n" + ENGLISH_KATA_MATCH_INFO, "# Review", "test-model");
+  void keepsSavedCommentaryAfterPersonalCommentaryAndMatchInfo() {
+    String stored = savedComment("My note\n\n" + ENGLISH_KATA_MATCH_INFO, "# Review", "test-model");
 
     String html = renderWithBundle(AppLocale.ENGLISH.loadBundle(), stored);
 
     int personalAt = html.indexOf("My note");
     int dividerAt = html.indexOf("match-info-divider");
     int winRateAt = html.indexOf("win rate");
-    int aiAt = html.indexOf("ai-commentary");
-    int reviewAt = html.indexOf("<h1>Review</h1>");
+    int savedAt = html.indexOf("ai-commentary");
+    int reviewAt = html.indexOf("<div># Review</div>");
     assertTrue(personalAt >= 0);
     assertTrue(dividerAt > personalAt);
     assertTrue(winRateAt > dividerAt);
-    assertTrue(aiAt > winRateAt);
-    assertTrue(reviewAt > aiAt);
+    assertTrue(savedAt > winRateAt);
+    assertTrue(reviewAt > savedAt);
     assertFalse(html.contains("LizzieYzy AI Commentary BEGIN"));
   }
 
@@ -143,6 +184,22 @@ class CommentDisplayRendererTest {
     assertTrue(html.contains("Looks like a fight."));
     assertTrue(html.contains("win rate"));
     assertFalse(html.contains("match-info-divider"));
+  }
+
+  /**
+   * The exact layout the retired AI commentary feature appended to a node comment. Keep it literal:
+   * saved games written by released builds must keep rendering the same way.
+   */
+  static String savedComment(String userComment, String commentary, String model) {
+    String block =
+        "[LizzieYzy AI Commentary BEGIN]\n"
+            + "generatedAt=2026-11-26T09:30:00Z\n"
+            + "model="
+            + model
+            + "\n\n"
+            + commentary
+            + "\n[LizzieYzy AI Commentary END]";
+    return userComment.isEmpty() ? block : userComment + "\n\n" + block;
   }
 
   private static final String ENGLISH_KATA_MATCH_INFO =

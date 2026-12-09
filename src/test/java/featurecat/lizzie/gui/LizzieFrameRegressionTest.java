@@ -31,8 +31,6 @@ import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.rules.BoardHistoryNode;
 import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.rules.Zobrist;
-import featurecat.lizzie.teacher.CommentDisplayRenderer;
-import featurecat.lizzie.teacher.TeacherCommentCodec;
 import featurecat.lizzie.util.KataGoAutoSetupHelper;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
 import java.awt.Canvas;
@@ -610,10 +608,12 @@ class LizzieFrameRegressionTest {
       Lizzie.config.uiFontName = "SansSerif";
       Lizzie.config.commentFontSize = 16;
       String storedComment =
-          TeacherCommentCodec.upsert(
-              "User <comment>\n\nSecond line",
-              "# AI review\n\n| Move | Review |\n| --- | --- |\n| D4 | **Good** |",
-              "test-model");
+          "User <comment>\n\nSecond line\n\n"
+              + "[LizzieYzy AI Commentary BEGIN]\n"
+              + "generatedAt=2026-11-26T09:30:00Z\n"
+              + "model=test-model\n\n"
+              + "AI review\n\nD4 is a good move.\n"
+              + "[LizzieYzy AI Commentary END]";
       AtomicReference<BufferedImage> painted = new AtomicReference<>();
 
       SwingUtilities.invokeAndWait(
@@ -665,7 +665,7 @@ class LizzieFrameRegressionTest {
           }
         }
       }
-      assertTrue(paintedPixels > 100, "comment text and table borders should still be visible");
+      assertTrue(paintedPixels > 100, "comment text should still be visible");
       assertEquals(0, nearWhitePixels, "HTML content must not paint an opaque white background");
     } finally {
       env.close();

@@ -283,7 +283,7 @@ class RunLocalCiTest(unittest.TestCase):
             {"StartupCommentLayoutDesktopTest", "ShutdownSaveRaceDesktopTest",
              "AnalysisWindowLifecycleDesktopTest", "VariationTreePublicationTest",
              "VariationTreeInvalidationTest", "SavedGameSaveDesktopTest",
-             "TeacherDialogRequestOwnershipTest", "HumanSlStrengthDialogTest"},
+             "HumanSlStrengthDialogTest"},
             set(selected),
         )
         required = run_local_ci.DESKTOP_RACE_REQUIRED_TESTS

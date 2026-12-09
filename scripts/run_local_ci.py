@@ -189,52 +189,6 @@ DESKTOP_TESTS = {
     "featurecat.lizzie.gui.VariationPreviewVisibilityTest": TestSelection((
         "candidateMarkersRemainUntilCompletePreviewAndCancellationRejectsOldImages",
     )),
-    "featurecat.lizzie.teacher.TeacherDialogRequestOwnershipTest": TestSelection((
-        "verifiedCompletionWritesOriginalNodeAfterCursorMoves",
-        "followUpRetainsFrozenEvidenceAndOriginalTarget",
-        "savedCommentaryFollowUpUsesSavedNodeAfterNavigation",
-        "ungroundedDraftIsNeverDisplayedOrSavedDuringCorrection",
-        "oversizedCommentPreservesSgfAndAllowsAnotherRequest",
-        "oversizedTransportReplyPreservesSgfAndAllowsAnotherRequest",
-        "cancellationDropsAnAnswerAlreadyQueuedOnEdt",
-        "disposalDropsAnAnswerAlreadyQueuedOnEdt",
-        "gameSwitchDropsAnAnswerAlreadyQueuedOnEdt",
-        "cancelledFollowUpRestoresQuestionAndLastVerifiedAnswer",
-        "frozenOrdinaryEvidenceSurvivesARestrictedLiveReplacement",
-        "analysisInvalidationRejectsAnAnswerAlreadyQueuedOnEdt",
-        *tuple(
-            f"ineligibleInitialEvidenceNeverReachesTheProvider(String, String)[{invocation}]"
-            for invocation in range(1, 9)
-        ),
-        *tuple(
-            f"mixedRangeAndWholeGameSendOnlyEligibleEvidenceIncludingFollowUp(boolean)[{invocation}]"
-            for invocation in range(1, 3)
-        ),
-        *tuple(
-            f"invalidatedDiscussionCannotBeResentEvenAfterOrdinaryReplacement(boolean)[{invocation}]"
-            for invocation in range(1, 3)
-        ),
-        *tuple(
-            f"settingsDialogContextChangeRejectsPreparedRequestBeforeNetwork(boolean)[{invocation}]"
-            for invocation in range(1, 3)
-        ),
-        *tuple(
-            f"replacementDropsOldCompletionOrFailureAlreadyQueuedOnEdt(boolean)[{invocation}]"
-            for invocation in range(1, 3)
-        ),
-        *tuple(
-            f"deletedOrEditedTargetRejectsPendingAnswer(boolean)[{invocation}]"
-            for invocation in range(1, 3)
-        ),
-        *tuple(
-            f"rangeAndWholeGameRejectEditsOutsideSelectedEvidence(boolean)[{invocation}]"
-            for invocation in range(1, 3)
-        ),
-        *tuple(
-            f"recordedContinuationOrRecentHistoryChangeRejectsPendingAnswer(RecordedChange)[{invocation}]"
-            for invocation in range(1, 5)
-        ),
-    )),
     "featurecat.lizzie.gui.OfficialStrongestModelDesktopTest": TestSelection((
         "refreshedStrongestIsOptionalAndNeverReplacesTheActiveUserProfile",
     )),
@@ -323,7 +277,6 @@ DESKTOP_RACE_METHODS = {
     "featurecat.lizzie.gui.VariationTreePublicationTest": (),
     "featurecat.lizzie.gui.VariationTreeInvalidationTest": (),
     "featurecat.lizzie.gui.SavedGameSaveDesktopTest": (),
-    "featurecat.lizzie.teacher.TeacherDialogRequestOwnershipTest": (),
     "featurecat.lizzie.gui.HumanSlStrengthDialogTest": (
         "assetDiscoveryKeepsEdtResponsiveAndRetiresCancelledResults",
         "cancelEscapeAndCloseRetireLateManualCompletion",

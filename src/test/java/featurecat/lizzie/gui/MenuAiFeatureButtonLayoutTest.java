@@ -24,11 +24,8 @@ class MenuAiFeatureButtonLayoutTest {
           engine.putClientProperty("lizzie.engineMenu", Boolean.TRUE);
           bar.add(engine);
           JFontButton coach = new JFontButton("AI Coach");
-          JFontButton commentary = new JFontButton("AI Commentary");
           Menu.configureAiFeatureButton(coach, false, 30);
-          Menu.configureAiFeatureButton(commentary, false, 30);
           bar.add(coach);
-          bar.add(commentary);
           WindowMenuStrip strip = new WindowMenuStrip(bar);
           for (int width : new int[] {1024, 1280, 1700, 1024}) {
             strip.setSize(width, 44);

@@ -1,6 +1,6 @@
 > KG-next fork: [한국어 기본 문서](README.md). Build/install status and engine-patch requirements are documented there; inherited platform claims are not new KG-next acceptance results.
 
-Leela（0.11.0 を含む）、Leela Zero/leelaz、SAI、Pachi エンジンのサポートは終了しました。起動時の識別で接続を終了し、理由を表示して自動再起動を停止します。主エンジン、比較エンジン、事前読み込み、エンジン対局に同じ方針を適用します。保存済みの設定と SGF 解析は保持されるため、KataGo または他の対応エンジンを選択してください。Sayuri などの共通 GTP 経路と Pachi 由来の定石資料は保持します。
+Leela（0.11.0 を含む）、Leela Zero/leelaz、SAI、Pachi エンジンのサポートは終了しました。起動時の識別で接続を終了し、理由を表示して自動再起動を停止します。主エンジン、比較エンジン、事前読み込み、エンジン対局に同じ方針を適用します。保存済みの設定と SGF 解析は保持されるため、KataGo または他の対応エンジンを選択してください。Sayuri などの共通 GTP 経路は保持します。
 
 <p align="center">
   <img src="assets/hero-japanese.svg" alt="KG-next" width="100%" />

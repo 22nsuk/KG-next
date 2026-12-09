@@ -98,8 +98,6 @@ review = [
   "src/main/java/featurecat/lizzie/util/AjaxHttpRequest.java", "src/main/java/featurecat/lizzie/gui/web/**",
   "src/main/java/featurecat/lizzie/gui/OnlineDialog.java", "src/main/java/featurecat/lizzie/gui/YikeApiClient.java",
   "src/main/java/featurecat/lizzie/gui/BrowserFrame.java",
-  "src/main/java/featurecat/lizzie/teacher/TeacherLlmClient.java",
-  "src/main/java/featurecat/lizzie/teacher/TeacherResponseBudget.java",
   "src/main/java/featurecat/lizzie/analysis/GetFoxRequest.java",
   "src/main/java/featurecat/lizzie/analysis/GetTencentRequest.java", "src/main/java/featurecat/lizzie/gui/HumanSlStrengthDialog.java",
   # 비밀번호·API 키를 입력받는 화면.
@@ -107,7 +105,6 @@ review = [
   "src/main/java/featurecat/lizzie/gui/RemoteEngineSettings.java",
   "src/main/java/featurecat/lizzie/gui/MoreEngines.java",
   "src/main/java/featurecat/lizzie/gui/ContributeSettings.java",
-  "src/main/java/featurecat/lizzie/teacher/TeacherSettingsDialog.java",
 ]
 
 # 자동 머지해도 되는 파일. 폴더 통째(tests/**)보다 확장자까지 적는 쪽이 안전해요.

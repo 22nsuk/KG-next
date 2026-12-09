@@ -448,6 +448,43 @@ class SGFSaveSnapshotTest {
 
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
+  void savedAiCommentaryBlockSurvivesReopenAndSaveUnchanged(boolean raw) throws Exception {
+    try (var ignored = RulesLayerTestHarness.open()) {
+      // The layout the retired AI commentary feature appended to a node comment.
+      String comment =
+          "My note\n\n[LizzieYzy AI Commentary BEGIN]\ngeneratedAt=2026-11-26T09:30:00Z\n"
+              + "model=test-model\n\n# Review\n- D4 is **good** ] \\\n"
+              + "[LizzieYzy AI Commentary END]";
+      var history = SGFParser.parseSgf("(;SZ[5];B[aa])", true);
+      Lizzie.board.setHistory(history);
+      history.getStart().next().orElseThrow().getData().comment = comment;
+      String saved = capture(raw, true, false);
+
+      BoardHistoryList reopened = SGFParser.parseSgf(saved, true);
+      assertEquals(comment, reopened.getStart().next().orElseThrow().getData().comment);
+      Lizzie.board.setHistory(reopened);
+      String savedAgain = capture(raw, true, false);
+      assertEquals(commentProperty(saved), commentProperty(savedAgain));
+      assertTrue(commentProperty(saved).contains("[LizzieYzy AI Commentary BEGIN\\]"));
+      assertTrue(commentProperty(saved).contains("[LizzieYzy AI Commentary END\\]"));
+    }
+  }
+
+  private static String commentProperty(String sgf) {
+    int start = sgf.indexOf("C[", sgf.indexOf(";B[aa]"));
+    assertTrue(start >= 0, sgf);
+    for (int index = start + 2; index < sgf.length(); index++) {
+      if (sgf.charAt(index) == '\\') {
+        index++;
+      } else if (sgf.charAt(index) == ']') {
+        return sgf.substring(start, index + 1);
+      }
+    }
+    throw new AssertionError("unterminated comment: " + sgf);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
   void editedGameInfoSurvivesNormalAndRawSnapshotsWithoutChangingLiveState(boolean raw)
       throws Exception {
     try (var ignored = RulesLayerTestHarness.open()) {
