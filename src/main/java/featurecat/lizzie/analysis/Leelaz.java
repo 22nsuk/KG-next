@@ -521,7 +521,6 @@ public class Leelaz {
   public boolean isKatagoCustom = false;
   public boolean noAnalyze = false;
   public boolean isSai = false;
-  private boolean isLeela = false;
   private boolean isSayuri = false;
   public boolean isChanged = false;
   public volatile double scoreMean = 0;
@@ -6687,10 +6686,10 @@ public class Leelaz {
     if (isCheckingName) {
       binding.reportedEngineName = String.join(" ", Arrays.copyOfRange(params, 1, params.length));
       String identity = binding.reportedEngineName.trim().toLowerCase(Locale.ROOT);
-      if (identity.startsWith("leela") || identity.equals("sai")
+      if (identity.startsWith("pachi") || identity.startsWith("leela") || identity.equals("sai")
           || identity.startsWith("sai ") || identity.startsWith("sai-")) {
-        binding.unsupportedEngineReason = text("Leelaz.unsupportedLeela",
-            "Leela, Leela Zero and SAI engines are no longer supported. Select KataGo or another supported engine. Saved engine settings and SGF files have been preserved.");
+        binding.unsupportedEngineReason = text("Leelaz.unsupportedEngine",
+            "Leela, Leela Zero, SAI and Pachi engines are no longer supported. Select KataGo or another supported engine. Saved engine settings and SGF files have been preserved.");
         throw new IllegalStateException(binding.unsupportedEngineReason);
       }
       noAnalyze = false;
@@ -6699,10 +6698,6 @@ public class Leelaz {
       if (params[1].toLowerCase().startsWith("golaxy")) requireResponseBeforeSend = true;
       else requireResponseBeforeSend = false;
       if (params[1].toLowerCase().startsWith("zen")) this.isZen = true;
-      if (params[1].toLowerCase().startsWith("pachi")) {
-        this.isLeela = true;
-        canAddPlayer = true;
-      }
       //						if (params[1].startsWith("KataGoYm"))
       //							sendCommandToLeelazWithOutLog("lizzie_use");
       if (params[1].toLowerCase().startsWith("kata")) {
@@ -9762,7 +9757,7 @@ public class Leelaz {
         }
       }
     }
-    if ((isLeela || isSai) && Lizzie.frame.isPlayingAgainstLeelaz && canGetSummaryInfo) {
+    if (isSai && Lizzie.frame.isPlayingAgainstLeelaz && canGetSummaryInfo) {
       int k =
           (Lizzie.config.limitMaxSuggestion > 0 && !Lizzie.config.showNoSuggCircle
               ? Lizzie.config.limitMaxSuggestion
@@ -20856,7 +20851,7 @@ public class Leelaz {
             ? ("kata-genmove_analyze " + color + " " + getInterval() + addKataTag())
             : (this.isSayuri
                 ? ("genmove_analyze " + color + " " + getInterval())
-                : (this.isSai || this.isLeela
+                : (this.isSai
                     ? ("lz-genmove_analyze " + color + " " + getInterval())
                     : ("genmove " + color))));
     // Console requests keep their explicit color and response owner in every game mode.
@@ -23802,7 +23797,7 @@ public class Leelaz {
             ? ("kata-genmove_analyze " + color + " " + getIntervalForGenmovePk() + addKataTag())
             : (this.isSayuri
                 ? ("genmove_analyze " + color + " " + getInterval())
-                : (this.isSai || this.isLeela
+                : (this.isSai
                     ? ("lz-genmove_analyze " + color + " " + getInterval())
                     : ("genmove " + color))));
     /*
