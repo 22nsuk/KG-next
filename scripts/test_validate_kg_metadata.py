@@ -161,6 +161,29 @@ class DocumentationLinksTests(unittest.TestCase):
                 self.assertNotIn(f'https://github.com/wimi321/lizzieyzy-next/{destination}', text)
                 self.assertNotIn('https://goagent.top/download/', text)
 
+    def test_issue_chooser_and_support_guide_link_to_the_fork(self):
+        # R2t: the issue chooser's links, and the support guide its first link opens, sent a
+        # KG-next reporter to the upstream project's guides, releases, issues and Discussions.
+        # Every link is the fork's and names a file it has; KG-next has Discussions turned off.
+        fork = 'https://github.com/22nsuk/KG-next/'
+        links = {
+            '.github/ISSUE_TEMPLATE/config.yml': r'^\s*url:\s*(\S+)\s*$',
+            'SUPPORT.md': r'\]\((https?://[^)\s]+)\)',
+        }
+        for name, pattern in links.items():
+            urls = re.findall(pattern, (ROOT / name).read_text(encoding='utf-8'), re.MULTILINE)
+            self.assertTrue(urls, name)
+            for url in urls:
+                with self.subTest(document=name, url=url):
+                    self.assertTrue(url.startswith(fork))
+                    path = url[len(fork):]
+                    self.assertFalse(path.startswith('discussions'))
+                    if path.startswith('blob/main/'):
+                        self.assertTrue((ROOT / path[len('blob/main/'):]).is_file())
+                    template = re.fullmatch(r'issues/new\?template=(.+)', path)
+                    if template:
+                        self.assertTrue((ROOT / '.github/ISSUE_TEMPLATE' / template.group(1)).is_file())
+
     def test_markdown_checker_detects_and_accepts_chinese_readme_link(self):
         # Exercise the real checker without modifying repository documentation.
         with tempfile.TemporaryDirectory() as directory:
