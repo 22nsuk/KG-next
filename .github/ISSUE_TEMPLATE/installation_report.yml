@@ -38,16 +38,6 @@ body:
       description: 例如 Windows 11 24H2 / macOS 15.4 / Ubuntu 24.04
       placeholder: Optional
   - type: dropdown
-    id: package_type
-    attributes:
-      label: Package Type
-      options:
-        - with-katago
-        - without.engine
-        - Not sure
-    validations:
-      required: true
-  - type: dropdown
     id: result
     attributes:
       label: Result

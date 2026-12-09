@@ -70,6 +70,30 @@ def dropdown_options(form: str, field_id: str) -> list[str] | None:
     return options
 
 
+def form_fields(form: str) -> list[tuple[str, str | None, str | None, bool]]:
+    """Each field of an issue form: its type, id, label, and whether it is required.
+
+    Option labels and option requirements of checkboxes are not the field's.
+    """
+    fields: list[list] = []
+    section = None
+    for line in (line.strip() for line in form.splitlines()):
+        if line.startswith("- type: "):
+            fields.append([line[len("- type: "):], None, None, False])
+            section = None
+        elif not fields:
+            continue
+        elif line in ("attributes:", "validations:"):
+            section = line[:-1]
+        elif section is None and line.startswith("id: "):
+            fields[-1][1] = line[len("id: "):]
+        elif section == "attributes" and line.startswith("label: "):
+            fields[-1][2] = line[len("label: "):]
+        elif section == "validations" and line == "required: true":
+            fields[-1][3] = True
+    return [tuple(field) for field in fields]
+
+
 def package_overview_counts() -> dict[str, int]:
     """How the package overviews split a release's files, counted from the topology.
 
@@ -215,6 +239,23 @@ class WindowsDownloadGuidanceTest(unittest.TestCase):
         for name, options in forms.items():
             with self.subTest(form=name):
                 self.assertEqual([*ISSUE_FORM_PLATFORMS.values(), "Other"], options)
+
+    def test_issue_forms_ask_for_the_package_only_by_its_file_name(self) -> None:
+        # R2q: the installation form also asked for a Package Type, offering the package names used
+        # before #244 (with-katago, without.engine). The file name says the variant and the form,
+        # and test_issue_template_examples_use_the_asset_name_format checks the example it shows.
+        questions = {
+            path.name: [
+                field for field in form_fields(path.read_text(encoding="utf-8"))
+                if "package" in f"{field[1]} {field[2]}".lower()
+            ]
+            for path in ISSUE_TEMPLATES.glob("*.yml")
+        }
+        questions = {name: fields for name, fields in questions.items() if fields}
+        self.assertEqual({"bug_report.yml", "installation_report.yml"}, set(questions))
+        for name, fields in questions.items():
+            with self.subTest(form=name):
+                self.assertEqual([("input", "package_name", "Package Name", True)], fields)
 
 
 if __name__ == "__main__":

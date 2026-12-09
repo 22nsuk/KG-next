@@ -101,16 +101,15 @@ class MetadataTests(unittest.TestCase):
 
     def test_rejects_a_different_default_model_hash(self):
         p = self.root / 'src/main/resources/katago-assets.json'
-        data = json.loads(p.read_text())
+        data = json.loads(p.read_text(encoding='utf-8'))
         data['models'][data['defaultModelId']]['sha256'] = '0' * 64
-        p.write_text(json.dumps(data))
+        p.write_text(json.dumps(data), encoding='utf-8')
         with self.assertRaisesRegex(ValueError, 'sha256 differs'):
             validate(self.root)
 
     def test_rejects_readme_version_drift(self):
-        p = self.root / 'README.md'
-        p.write_text(p.read_text().replace('KataGo v1.18.2', 'KataGo v1.18.1'))
-        with self.assertRaisesRegex(ValueError, 'metadata missing or outdated'):
+        with self.replaced('README.md', 'KataGo v1.18.2', 'KataGo v1.18.1'), \
+                self.assertRaisesRegex(ValueError, 'metadata missing or outdated'):
             validate(self.root)
 
 
