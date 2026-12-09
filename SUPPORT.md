@@ -21,9 +21,8 @@ If you need help with `LizzieYzy Next`, start with the closest path below. Clear
 请尽量准备这些信息：
 
 - 操作系统和版本
-- 你下载的安装包文件名
-- 机器架构：Windows x64 / macOS Apple Silicon / macOS Intel / Linux x64
-- 是否使用普通 `with-katago`、`nvidia`，还是 `without.engine`
+- 你下载的安装包完整文件名，例如 `KG-next-<date>.<N>-windows-x64-nvidia-cuda12-portable.zip`；文件名已经写明系统、架构和包类型
+- 机器架构：Windows x64 / macOS Apple Silicon / Linux x64
 - 如果问题和野狐抓谱相关，请提供你输入的 **野狐昵称**
 - 错误截图、系统安全提示；如果程序能启动，优先附上 **帮助 → 诊断与日志 → 导出诊断包** 生成的 ZIP（经过隐私脱敏）；无法启动时附 `logs/app.log`，以及存在时的 `logs/crash.log`
 
@@ -53,5 +52,5 @@ If you need help with `LizzieYzy Next`, start with the closest path below. Clear
 - Official public downloads are on [GitHub Releases](https://github.com/wimi321/lizzieyzy-next/releases)
 - For reproducible bugs, use the [Bug Report](https://github.com/wimi321/lizzieyzy-next/issues/new?template=bug_report.yml) form
 - For install success or install failure on real hardware, use the [Installation Report](https://github.com/wimi321/lizzieyzy-next/issues/new?template=installation_report.yml) form
-- For Fox fetch issues, include the **Fox nickname** you entered, the package name, and what happened
+- For Fox fetch issues, include the **Fox nickname** you entered, the full file name of the package you downloaded (for example `KG-next-<date>.<N>-windows-x64-nvidia-cuda12-portable.zip`), and what happened
 - For the current public priorities, check [ROADMAP.md](ROADMAP.md)

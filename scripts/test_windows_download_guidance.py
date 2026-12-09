@@ -45,6 +45,22 @@ ISSUE_FORM_PLATFORMS = {
     ("mac-arm64", "arm64"): "macOS Apple Silicon",
     ("linux", "x86_64"): "Linux x64",
 }
+# The guides outside the issue forms that tell a reporter what to include, and their sections
+# that do.
+REPORT_GUIDES = {
+    "SUPPORT.md": ("Before You Open A Report", "English Notes"),
+    "SECURITY.md": ("Packaging Notes",),
+    "CONTRIBUTING.md": ("Before You Open An Issue", "What Makes A Good Bug Report"),
+}
+# The package names used before #244 (their variants and platform prefixes), and the Intel Mac,
+# whose DMG was retired in #229.
+RETIRED_PACKAGE_NAMES = (
+    r"with[-.]katago",
+    r"without\.engine",
+    r"`nvidia`",
+    r"windows64|windows32|linux64|mac-apple-silicon|mac-intel",
+    r"(?i)macos intel|intel mac|apple silicon\W+(?:\w+\W+)?intel",
+)
 
 
 def table_rows(table: str) -> list[list[str]]:
@@ -92,6 +108,12 @@ def form_fields(form: str) -> list[tuple[str, str | None, str | None, bool]]:
         elif section == "validations" and line == "required: true":
             fields[-1][3] = True
     return [tuple(field) for field in fields]
+
+
+def markdown_sections(text: str) -> dict[str, str]:
+    """Each level-2 section of a Markdown document by its title, up to the next level-2 heading."""
+    parts = re.split(r"^## ", text, flags=re.MULTILINE)[1:]
+    return {part.split("\n", 1)[0].strip(): part for part in parts}
 
 
 def package_overview_counts() -> dict[str, int]:
@@ -256,6 +278,23 @@ class WindowsDownloadGuidanceTest(unittest.TestCase):
         for name, fields in questions.items():
             with self.subTest(form=name):
                 self.assertEqual([("input", "package_name", "Package Name", True)], fields)
+
+    def test_report_guides_ask_for_the_package_only_by_its_file_name(self) -> None:
+        # R2s: SUPPORT, SECURITY and CONTRIBUTING also asked which package a reporter used by the
+        # names before #244 (with-katago, nvidia, without.engine), and whether their Mac was Intel.
+        # Like the issue forms, they ask for the file name, which says the platform and variant;
+        # each guide shows an example, and every example must be a published name.
+        published = {asset.filename.render_placeholder() for asset in topology.assets()}
+        for name, titles in REPORT_GUIDES.items():
+            sections = markdown_sections((ROOT / name).read_text(encoding="utf-8"))
+            with self.subTest(guide=name):
+                self.assertLessEqual(set(titles), set(sections))
+                text = "\n".join(sections[title] for title in titles)
+                examples = set(re.findall(r"`(KG-next-[^`\s]+)`", text))
+                self.assertTrue(examples)
+                self.assertEqual(set(), examples - published)
+                for pattern in RETIRED_PACKAGE_NAMES:
+                    self.assertIsNone(re.search(pattern, text), pattern)
 
 
 if __name__ == "__main__":

@@ -41,9 +41,8 @@
 
 本项目提供带内置 Java 和 KataGo 的发布包。报告安全问题时，请尽量附上：
 
-- 使用的安装包文件名
+- 使用的安装包完整文件名，例如 `KG-next-<date>.<N>-windows-x64-nvidia-cuda12-portable.zip`；文件名已经写明系统、架构和包类型
 - 操作系统和版本
-- 是否是 `with-katago` 或 `without.engine`
 - 复现步骤和影响范围
 
 这些信息会显著提升排查速度。

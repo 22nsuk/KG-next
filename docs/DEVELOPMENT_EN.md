@@ -233,7 +233,7 @@ Start with:
 Also check:
 
 - terminology stays consistent across Chinese and English
-- `with-katago`, `nvidia`, and `without.engine` spelling remains unchanged
+- user-visible text names a release package by the file name `scripts/release_asset_topology.py` defines (`KG-next-<date>.<N>-<os>-<arch>-<variant>[-<form>].<ext>`), not by the names used before #244 such as `with-katago` and `without.engine`
 - user-visible changes are reflected in README or install docs if needed
 
 ### 3. Packaging, bundled engine, or release asset changes
