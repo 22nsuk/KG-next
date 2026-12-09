@@ -4406,7 +4406,7 @@ class EngineManagerEngineGameStateMachineTest {
 
     black.sendEngineGameStartupCommandForTest("name", transaction);
     int nameId = commandIdFor(black.commandText(), "name");
-    black.parseStartupCommandResponseForTest("=" + nameId + " Pachi");
+    black.parseStartupCommandResponseForTest("=" + nameId + " GNU Go");
     assertTrue(black.startupPostWorkerEntered.await(2, TimeUnit.SECONDS));
 
     manager.clearEngineGame();
@@ -4421,8 +4421,8 @@ class EngineManagerEngineGameStateMachineTest {
   }
 
   @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void retiredStartupFailsParticipantWithoutRegisteringRecovery(boolean remote) throws Exception {
+  @CsvSource({"false, Leela Zero", "true, Leela Zero", "false, Pachi", "true, Pachi"})
+  void retiredStartupFailsParticipantWithoutRegisteringRecovery(boolean remote, String reportedName) throws Exception {
     CloseReleasedWriteOutput remoteOutput = new CloseReleasedWriteOutput();
     remoteOutput.releaseWrite.countDown();
     CloseReleasedTransport transport = new CloseReleasedTransport(remoteOutput);
@@ -4449,7 +4449,7 @@ class EngineManagerEngineGameStateMachineTest {
       black.sendEngineGameStartupCommandForTest("name", transaction);
       String writtenCommands = remote ? remoteOutput.toString() : output.toString();
       int nameId = commandIdFor(writtenCommands, "name");
-      response.write(("=" + nameId + " Leela Zero\n").getBytes(StandardCharsets.UTF_8));
+      response.write(("=" + nameId + " " + reportedName + "\n").getBytes(StandardCharsets.UTF_8));
       response.close();
       AtomicReference<Throwable> readerFailure = new AtomicReference<>();
       Thread reader =
@@ -4475,7 +4475,7 @@ class EngineManagerEngineGameStateMachineTest {
         assertEquals(0, transaction.operationsInFlightForTest(), "the startup name permit must settle");
         assertNotNull(transaction.terminalFailure());
         assertTrue(
-            throwableText(transaction.terminalFailure()).contains("Leela Zero"),
+            throwableText(transaction.terminalFailure()).contains(reportedName),
             throwableText(transaction.terminalFailure()));
         if (remote) assertEquals(1, transport.closeCount.get());
 
@@ -4538,7 +4538,7 @@ class EngineManagerEngineGameStateMachineTest {
 
     black.sendEngineGameStartupCommandForTest("name", transaction);
     int nameId = commandIdFor(black.commandText(), "name");
-    black.parseStartupCommandResponseForTest("=" + nameId + " Pachi");
+    black.parseStartupCommandResponseForTest("=" + nameId + " GNU Go");
     assertTrue(black.startupPostCommandsEntered.await(2, TimeUnit.SECONDS));
     assertTrue(black.commandText().contains("lz-setoption"));
     int setOptionId =

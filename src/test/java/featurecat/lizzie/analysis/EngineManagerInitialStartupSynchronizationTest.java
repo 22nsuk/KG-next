@@ -5283,7 +5283,7 @@ class EngineManagerInitialStartupSynchronizationTest {
       int readyBaseline = env.readyTransitions.get();
 
       RuntimeException startupFailure =
-          assertThrows(RuntimeException.class, () -> invokeParseLine(engine, "= Pachi"));
+          assertThrows(RuntimeException.class, () -> invokeParseLine(engine, "= GNU Go"));
 
       assertSame(commandFailure, startupFailure.getCause());
       assertTrue(engine.startupCommandAttempts.contains(failedCommand));
@@ -5295,15 +5295,29 @@ class EngineManagerInitialStartupSynchronizationTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"Leela", "Leela Zero", "LeelaZero", "leelaz", "LEELA ZERO", "Sai", "SAI 0.17", "sai-0.18"})
-  void retiredEngineNameClosesStartupBeforePostCommandsOrReady(String reportedName)
+  @CsvSource({
+    "Leela, primary", "Leela Zero, primary", "LeelaZero, primary", "leelaz, primary",
+    "LEELA ZERO, primary", "Sai, primary", "SAI 0.17, primary", "sai-0.18, primary",
+    "Pachi, primary", "PACHI, primary", "pachi 12.88, primary", "Pachi UCT, primary",
+    "Pachi, comparison", "Pachi, preload"
+  })
+  void retiredEngineNameClosesStartupBeforePostCommandsOrReady(String reportedName, String role)
       throws Exception {
     try (StartupTestEnvironment env = StartupTestEnvironment.open()) {
       StartupSyncLeelaz engine = new StartupSyncLeelaz();
       Board board = boardWithHistory(emptyRootHistory(0));
-      env.publish(engine, board);
-      Lizzie.engineManager = new EngineManager(new ArrayList<>(List.of(engine)));
-      Lizzie.setPrimaryEngine(engine);
+      StartupSyncLeelaz primary = role.equals("primary") ? engine : new StartupSyncLeelaz(true);
+      env.publish(primary, board);
+      Lizzie.setPrimaryEngine(primary);
+      setLeelazField(engine, "currentEngineN", role.equals("primary") ? 0 : 1);
+      engine.preload = role.equals("preload");
+      Lizzie.engineManager = new EngineManager(new ArrayList<>(
+          role.equals("primary") ? List.of(engine) : List.of(primary, engine)));
+      if (role.equals("comparison")) {
+        Lizzie.config.extraMode = featurecat.lizzie.ExtraMode.Double_Engine;
+        Lizzie.leelaz2 = engine;
+        EngineManager.currentEngineNo2 = 1;
+      }
       RetirementProcess process = new RetirementProcess();
       setLeelazField(engine, "process", process);
       engine.installFreshCommandStreamsForTest(
@@ -5331,9 +5345,18 @@ class EngineManagerInitialStartupSynchronizationTest {
       assertTrue(engine.startupCommandAttempts.isEmpty(), "retired engines receive no startup post-work");
       assertEquals(readyBaseline, env.readyTransitions.get());
       assertEquals(readyIconBaseline, ((SilentStartupMenu) LizzieFrame.menu).readyPrimaryIconCount);
-      assertEquals(1, engine.diagnosticCount.get(), "the user must receive the retirement diagnostic");
-      assertNotNull(engine.lastTerminalDiagnostic);
-      assertTrue(engine.lastTerminalDiagnostic.contains("Leela"), engine.lastTerminalDiagnostic);
+      assertEquals(EngineManager.EngineGameRecoveryCause.UNSUPPORTED_ENGINE,
+          engine.classifyEngineGameRecoveryCause(engine.currentEngineIncarnation()));
+      if (role.equals("preload")) {
+        assertEquals(0, engine.diagnosticCount.get(),
+            "an unselected preload must not publish a diagnostic over the active engine");
+      } else {
+        assertEquals(1, engine.diagnosticCount.get(), "the selected engine must report retirement");
+        assertNotNull(engine.lastTerminalDiagnostic);
+        assertTrue(engine.lastTerminalDiagnostic.contains(
+            reportedName.toLowerCase(Locale.ROOT).startsWith("pachi") ? "Pachi" : "Leela"),
+            engine.lastTerminalDiagnostic);
+      }
       assertTrue(Lizzie.config.chkLzsaiEngineMem, "retirement must preserve saved options");
       assertTrue(Lizzie.config.autoLoadLzsaiEngineMem);
       assertEquals("256", Lizzie.config.txtLzsaiEngineMem);
@@ -5341,7 +5364,7 @@ class EngineManagerInitialStartupSynchronizationTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"KataGo", "Sayuri", "Pachi", "LLZero", "Saiyan GTP"})
+  @ValueSource(strings = {"KataGo", "Sayuri", "LLZero", "Saiyan GTP"})
   void unrelatedEngineNameRetainsStartupAdmission(String reportedName) throws Exception {
     try (StartupTestEnvironment env = StartupTestEnvironment.open()) {
       StartupSyncLeelaz engine = new StartupSyncLeelaz(true);
@@ -5358,6 +5381,44 @@ class EngineManagerInitialStartupSynchronizationTest {
       assertTrue(engine.isLoaded, "unrelated engines retain their existing startup contract");
       assertFalse(engine.isDownWithError);
       assertEquals(0, engine.diagnosticCount.get());
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "KataGo, true, false, false",
+    "Sayuri, true, false, false",
+    "Golaxy, false, false, true",
+    "Zen, false, true, false",
+    "LLZero, false, false, false",
+    "GNU Go, false, false, false"
+  })
+  void engineNameTurnsOnOnlyItsOwnProtocolFlags(
+      String reportedName,
+      boolean namesSideToPlay,
+      boolean zenProtocol,
+      boolean waitsForEachResponse)
+      throws Exception {
+    try (StartupTestEnvironment env = StartupTestEnvironment.open()) {
+      StartupSyncLeelaz engine = new StartupSyncLeelaz(true);
+      env.publish(engine, boardWithHistory(emptyRootHistory(0)));
+      Lizzie.setPrimaryEngine(engine);
+      engine.bindCurrentPrimaryEngineGeneration();
+      engine.started = true;
+      engine.isLoaded = false;
+      engine.isCheckingName = true;
+      // Starting an engine clears the side-to-play capability; only the name reply grants it.
+      engine.canAddPlayer = false;
+
+      invokeParseLine(engine, "= " + reportedName);
+
+      assertEquals(namesSideToPlay, engine.canAddPlayer, reportedName + " side-to-play capability");
+      assertEquals(namesSideToPlay, engine.namesSideToPlayInCommands(), reportedName);
+      assertEquals(zenProtocol, engine.isZen, reportedName + " Zen protocol");
+      assertEquals(
+          waitsForEachResponse,
+          engine.requireResponseBeforeSend,
+          reportedName + " response-gated sending");
     }
   }
 

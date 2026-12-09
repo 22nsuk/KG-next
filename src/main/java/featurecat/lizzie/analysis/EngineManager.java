@@ -5533,7 +5533,7 @@ public class EngineManager {
     }
 
     String detail =
-        unsupported ? "Leela, Leela Zero and SAI engines are no longer supported"
+        unsupported ? "Leela, Leela Zero, SAI and Pachi engines are no longer supported"
             : recovery.openClNativeExit
             ? "engine-game OpenCL participant exited"
             : recovery.remoteDisconnect
