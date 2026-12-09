@@ -53,8 +53,10 @@ class RunLocalCiTest(unittest.TestCase):
             for name in ("run_local_ci.py", "check_line_endings.py", "validate_kg_metadata.py",
                          "katago_asset_catalog.py"):
                 shutil.copy2(run_local_ci.REPO_ROOT / "scripts" / name, scripts / name)
+            # Everything validate_kg_metadata.py reads (its CATALOG, PROOF and DOCUMENTS).
             for name in ("README.md", "src/main/resources/katago-assets.json",
-                         "docs/KG_MODEL_VERIFICATION.json"):
+                         "docs/KG_MODEL_VERIFICATION.json", "docs/INSTALL.md", "docs/INSTALL_EN.md",
+                         "docs/PACKAGES.md", "docs/PACKAGES_EN.md", "docs/RELEASE_CHECKLIST.md"):
                 target = root / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(run_local_ci.REPO_ROOT / name, target)

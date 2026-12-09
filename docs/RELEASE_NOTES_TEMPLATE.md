@@ -2,6 +2,8 @@
 
 下面这份模板可以直接作为 GitHub Release 文案的基础版本。建议每次发版时只替换日期、版本号和资产名，不要临时重写结构。资产名格式是 `KG-next-<date>.<N>-<系统>-<架构>-<类型>[-<形态>].<扩展名>`，`<date>.<N>` 是 release tag 去掉 `next-` 的部分；完整列表由 `scripts/release_asset_topology.py expected-names` 给出。
 
+下载表由 `scripts/release_asset_topology.py` 生成，不要手改。某个版本的表用 `notes-table --language <zh|en|ko> --release-tag <tag>` 输出；本模板中 `generated notes-table` 标记之间的表，在资产拓扑变化后用 `notes-template --write` 更新，CI 会检查它们与拓扑一致。
+
 ---
 
 # 中文
@@ -33,19 +35,34 @@
 
 ## 先下载哪个
 
+<!-- BEGIN generated notes-table zh: do not edit, see scripts/release_asset_topology.py -->
+
 | 你的系统 | 直接下载这个 | 说明 |
 | --- | --- | --- |
 | Windows 64 位，RTX 20/30/40/50 NVIDIA | `KG-next-<date>.<N>-windows-x64-nvidia-cuda12-portable.zip` | 推荐 CUDA 12.8 包，免安装 |
 | Windows 64 位，RTX 20/30/40/50 NVIDIA | `KG-next-<date>.<N>-windows-x64-nvidia-cuda12-installer.exe` | 推荐 CUDA 12.8 包，安装器 |
+| Windows 64 位，NVIDIA | `KG-next-<date>.<N>-windows-x64-nvidia-cuda13-portable.zip` | 可选 CUDA 13.2 + cuDNN 9.24 包，免安装 |
 | Windows 64 位，AMD / Intel / 较老 NVIDIA | `KG-next-<date>.<N>-windows-x64-opencl-portable.zip` | OpenCL 兼容版，免安装 |
 | Windows 64 位，AMD / Intel / 较老 NVIDIA | `KG-next-<date>.<N>-windows-x64-opencl-installer.exe` | OpenCL 兼容版，安装器 |
-| Windows 64 位 | `KG-next-<date>.<N>-windows-x64-cpu-portable.zip` | OpenCL 表现不好时的 CPU 兜底免安装版 |
-| Windows 64 位 | `KG-next-<date>.<N>-windows-x64-cpu-installer.exe` | 想安装的 CPU 兜底版 |
-| Windows 64 位，RTX 30 系及以下 TensorRT | 先下载统一 NVIDIA 包 | 打开后在 `KataGo 一键设置` 里按需安装 |
-| Windows 64 位 | `KG-next-<date>.<N>-windows-x64-without-engine-portable.zip` | 想自己决定分析引擎时再选 |
+| Windows 64 位，没有合适 GPU | `KG-next-<date>.<N>-windows-x64-cpu-portable.zip` | CPU 兼容版，GPU 版无法启动时也用它，免安装 |
+| Windows 64 位，没有合适 GPU | `KG-next-<date>.<N>-windows-x64-cpu-installer.exe` | CPU 兼容版，安装器 |
+| Windows 64 位，RTX 30 系及以下 TensorRT | `KG-next-<date>.<N>-windows-x64-nvidia-tensorrt-portable.7z.001` | 可选离线分卷 1/2。一般先用 NVIDIA 包，在 `KataGo 一键设置` 里按需安装；离线预装时下载全部分卷及其 README、manifest、SHA-256 文件，从 `.001` 解压 |
+| Windows 64 位，RTX 30 系及以下 TensorRT | `KG-next-<date>.<N>-windows-x64-nvidia-tensorrt-portable.7z.002` | 可选离线分卷 2/2 |
+| Windows 64 位 | `KG-next-<date>.<N>-windows-x64-without-engine-portable.zip` | 想自己决定分析引擎时再选，免安装 |
 | Windows 64 位 | `KG-next-<date>.<N>-windows-x64-without-engine-installer.exe` | 想保留安装流程，但自己决定分析引擎 |
+| Windows 64 位，支持 DirectX 12 的 GPU | `KG-next-<date>.<N>-windows-x64-experimental-directml-portable.zip` | DirectML 实验版，未在全部真实硬件上验证，免安装 |
+| Windows 64 位，Intel CPU / 核显 / NPU | `KG-next-<date>.<N>-windows-x64-experimental-openvino-portable.zip` | OpenVINO 实验版，未在全部真实硬件上验证，免安装 |
+| Windows 64 位，AMD RX 6000（RDNA2） | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx103x-portable.zip` | ROCm 实验版，未在全部真实硬件上验证；先移到 `C:\KG` 这类短路径再解压 |
+| Windows 64 位，AMD RX 7000（RDNA3） | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx110x-portable.zip` | ROCm 实验版，未在全部真实硬件上验证；先移到 `C:\KG` 这类短路径再解压 |
+| Windows 64 位，AMD Ryzen AI Max（RDNA3.5） | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx1151-portable.zip` | ROCm 实验版，未在全部真实硬件上验证；先移到 `C:\KG` 这类短路径再解压 |
+| Windows 64 位，AMD RX 9000（RDNA4） | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx120x-portable.zip` | ROCm 实验版，未在全部真实硬件上验证；先移到 `C:\KG` 这类短路径再解压 |
+| Windows 64 位，已有免安装版 | `KG-next-<date>.<N>-windows-x64-app-update.zip` | 日常升级小包，只替换程序 JAR 和启动配置；需要已有匹配的 JCEF 运行库，否则请用完整包 |
 | macOS Apple Silicon | `KG-next-<date>.<N>-macos-arm64-metal.dmg` | M1 / M2 / M3 / M4 等机器 |
-| Linux 64 位 | `KG-next-<date>.<N>-linux-x64-cpu.zip` | Linux 64 位整合包 |
+| Linux 64 位 | `KG-next-<date>.<N>-linux-x64-cpu.zip` | CPU 整合包 |
+| Linux 64 位，NVIDIA | `KG-next-<date>.<N>-linux-x64-nvidia-cuda12.zip` | CUDA 12 整合包 |
+| Linux 64 位，AMD / Intel GPU | `KG-next-<date>.<N>-linux-x64-opencl.zip` | OpenCL 整合包 |
+
+<!-- END generated notes-table zh -->
 
 ## 这次你会直接感受到什么
 
@@ -65,17 +82,34 @@
 
 ## Download quick guide
 
-- Windows x64 with RTX 20/30/40/50 NVIDIA GPU: choose `KG-next-<date>.<N>-windows-x64-nvidia-cuda12-portable.zip`
-- Windows x64 NVIDIA installer alternative: choose `KG-next-<date>.<N>-windows-x64-nvidia-cuda12-installer.exe`
-- Windows x64 with AMD, Intel, or older NVIDIA GPU: choose `KG-next-<date>.<N>-windows-x64-opencl-portable.zip`
-- Windows x64 OpenCL installer alternative: choose `KG-next-<date>.<N>-windows-x64-opencl-installer.exe`
-- Windows x64 CPU fallback: choose `KG-next-<date>.<N>-windows-x64-cpu-portable.zip`
-- Windows x64 CPU fallback installer: choose `KG-next-<date>.<N>-windows-x64-cpu-installer.exe`
-- Windows x64 RTX 30 series and earlier TensorRT: start with the unified NVIDIA package, then install TensorRT from KataGo Auto Setup
-- Windows x64 custom engine: choose `KG-next-<date>.<N>-windows-x64-without-engine-portable.zip`
-- Windows x64 custom engine installer: choose `KG-next-<date>.<N>-windows-x64-without-engine-installer.exe`
-- macOS Apple Silicon: choose `KG-next-<date>.<N>-macos-arm64-metal.dmg`
-- Linux x64: choose `KG-next-<date>.<N>-linux-x64-cpu.zip`
+<!-- BEGIN generated notes-table en: do not edit, see scripts/release_asset_topology.py -->
+
+| Your system | Download | Notes |
+| --- | --- | --- |
+| Windows x64, RTX 20/30/40/50 NVIDIA GPU | `KG-next-<date>.<N>-windows-x64-nvidia-cuda12-portable.zip` | Recommended CUDA 12.8 package, no install |
+| Windows x64, RTX 20/30/40/50 NVIDIA GPU | `KG-next-<date>.<N>-windows-x64-nvidia-cuda12-installer.exe` | Recommended CUDA 12.8 package, installer |
+| Windows x64, NVIDIA GPU | `KG-next-<date>.<N>-windows-x64-nvidia-cuda13-portable.zip` | Optional CUDA 13.2 + cuDNN 9.24 package, no install |
+| Windows x64, AMD / Intel / older NVIDIA GPU | `KG-next-<date>.<N>-windows-x64-opencl-portable.zip` | OpenCL compatibility build, no install |
+| Windows x64, AMD / Intel / older NVIDIA GPU | `KG-next-<date>.<N>-windows-x64-opencl-installer.exe` | OpenCL compatibility build, installer |
+| Windows x64, no suitable GPU | `KG-next-<date>.<N>-windows-x64-cpu-portable.zip` | CPU fallback, also when GPU builds cannot start, no install |
+| Windows x64, no suitable GPU | `KG-next-<date>.<N>-windows-x64-cpu-installer.exe` | CPU fallback, installer |
+| Windows x64, RTX 30 series and earlier TensorRT | `KG-next-<date>.<N>-windows-x64-nvidia-tensorrt-portable.7z.001` | Optional offline split, part 1/2. Most users start with the NVIDIA package and install TensorRT from KataGo Auto Setup; for an offline install, download every part with its README, manifest and SHA-256 file and extract from `.001` |
+| Windows x64, RTX 30 series and earlier TensorRT | `KG-next-<date>.<N>-windows-x64-nvidia-tensorrt-portable.7z.002` | Optional offline split, part 2/2 |
+| Windows x64 | `KG-next-<date>.<N>-windows-x64-without-engine-portable.zip` | Configure your own engine, no install |
+| Windows x64 | `KG-next-<date>.<N>-windows-x64-without-engine-installer.exe` | Configure your own engine, installer |
+| Windows x64, DirectX 12 GPU | `KG-next-<date>.<N>-windows-x64-experimental-directml-portable.zip` | DirectML experimental build, not verified on all real hardware, no install |
+| Windows x64, Intel CPU / integrated GPU / NPU | `KG-next-<date>.<N>-windows-x64-experimental-openvino-portable.zip` | OpenVINO experimental build, not verified on all real hardware, no install |
+| Windows x64, AMD RX 6000 (RDNA2) | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx103x-portable.zip` | ROCm experimental build, not verified on all real hardware; move it to a short folder such as `C:\KG` before extracting |
+| Windows x64, AMD RX 7000 (RDNA3) | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx110x-portable.zip` | ROCm experimental build, not verified on all real hardware; move it to a short folder such as `C:\KG` before extracting |
+| Windows x64, AMD Ryzen AI Max (RDNA3.5) | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx1151-portable.zip` | ROCm experimental build, not verified on all real hardware; move it to a short folder such as `C:\KG` before extracting |
+| Windows x64, AMD RX 9000 (RDNA4) | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx120x-portable.zip` | ROCm experimental build, not verified on all real hardware; move it to a short folder such as `C:\KG` before extracting |
+| Windows x64, existing portable install | `KG-next-<date>.<N>-windows-x64-app-update.zip` | Small routine update that replaces only the app JAR and launcher settings; it needs the matching JCEF runtime, otherwise use a full package |
+| macOS Apple Silicon | `KG-next-<date>.<N>-macos-arm64-metal.dmg` | M1 / M2 / M3 / M4 Macs |
+| Linux x64 | `KG-next-<date>.<N>-linux-x64-cpu.zip` | CPU bundle |
+| Linux x64, NVIDIA GPU | `KG-next-<date>.<N>-linux-x64-nvidia-cuda12.zip` | CUDA 12 bundle |
+| Linux x64, AMD / Intel GPU | `KG-next-<date>.<N>-linux-x64-opencl.zip` | OpenCL bundle |
+
+<!-- END generated notes-table en -->
 
 ## Highlights
 

@@ -119,7 +119,7 @@ Installers still exist, but they are now secondary to the portable flow.
 
 Current bundled defaults:
 
-- KataGo reports `v1.18.2`: all 15 platform/backend targets are built by this project from merged upstream commit `47aadc08518b3e121f22539796c911002f699584`, not official release binaries. Linux NVIDIA remains on CUDA `12.1` for runtime compatibility
+- KataGo reports `v1.18.2`. All 15 platform/backend targets are built by this project, not taken from official releases: 13 from merged upstream commit `47aadc08518b3e121f22539796c911002f699584`, and the 2 Windows NVIDIA targets (CUDA 12.8 and CUDA 13.2) from `22nsuk/KataGo` commit `c8cf2c3d565753a640cdaf55dd48a74699ed4804`. Linux NVIDIA remains on CUDA `12.1` for runtime compatibility
 - Downloads, full packages, and on-demand repair use the same SHA-256-pinned artifacts, never an old-engine fallback. See each archive's `source-release.json` and [source-build documentation](KATAGO_SOURCE_BUILD.md) for provenance, compilers, dependencies, and actual hardware acceptance
 - Default weight: official flagship B11 Transformer `kata1-tf3-b11c768-s12382M-d6533M.bin.gz`, shown as “Transformer B11 · 2026-11-01”
 - Default weight size: `262,041,254` bytes (about 250 MiB), SHA-256: `956c98c653825131233ca63ffe39f2a2270db957faf8650cddc8a60165b438a1`

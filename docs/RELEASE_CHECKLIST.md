@@ -126,6 +126,15 @@ done
 ### 7. 写发布说明
 
 - 发布说明用韩文写在文件里，结构见“六、发布说明怎么写”。
+- “다운로드”的表用脚本生成，不手写文件名：
+
+  ```bash
+  python3 scripts/release_asset_topology.py notes-table --language ko --release-tag "${TAG:?}"
+  ```
+
+  - 每个资产一行。哪些资产进表、按什么顺序，由 `scripts/release_asset_topology.py` 里资产的 `notes_table` 决定；
+    TensorRT 分卷的 README、manifest 和 SHA-256 文件不单独成行。
+  - 表以生成结果为准。要改某一行的说明，改同一文件里的标签后重新生成，不要只改发布说明。
 - 用 `gh release edit "${TAG:?}" --repo 22nsuk/KG-next --notes-file <说明文件>` 写入正文。
   写入后再读回正文，与文件逐字节比对。
 
@@ -134,11 +143,18 @@ done
 - 公开前，由维护者确认两件事：
   - 发布说明全文
   - 以 pre-release 还是以正式版（Latest）公开
-- 查出这个 draft 的 release id：
+- 查出这个 draft 的 release id。只有 release 仍是 draft 时才会得到 id：
 
   ```bash
-  RELEASE_ID="$(gh release view "${TAG:?}" --repo 22nsuk/KG-next --json databaseId --jq .databaseId)"
+  RELEASE_ID="$(gh release view "${TAG:?}" --repo 22nsuk/KG-next \
+    --json databaseId,isDraft --jq 'select(.isDraft) | .databaseId')"
+  echo "draft release id: ${RELEASE_ID:?${TAG} 的 release 不是 draft，停止}"
   ```
+
+  - 第二行报错就停止。`TAG` 指向已经公开的 release 时，`RELEASE_ID` 是空的。
+    下面的 PATCH 也会因 `${RELEASE_ID:?}` 停下，不会把旧 release 改成 Latest。
+  - 不要换用别的 id 继续。先确认 `TAG` 是第 1 步设的新标签，而且第 3 步建的 draft 还在。
+  - 构建工作流的 `--require-draft` 检查只管工作流本身，不管这里手动执行的命令。
 
 - 公开为 pre-release：
 
@@ -342,8 +358,8 @@ python3 scripts/generate_app_icons.py
 当前默认如下。这些值来自 `src/main/resources/katago-assets.json`；两者不一致时以目录为准，并更新本节。
 
 - KataGo 版本输出：所有内置引擎都是 `v1.18.2`（目录的 `katagoVersion`）。Windows 工作流用 `audit_katago_binary_version.py` 核对。
-- 引擎来源：目录中的 16 个引擎归档只能来自下面两处，不得混用其他来源。
-  - 14 个来自官方已合并提交 `47aadc08518b3e121f22539796c911002f699584` 的项目自编译产物，归档在 `wimi321/lizzieyzy-next` 的 release `next-2026-10-01.1`。
+- 引擎来源：目录中的 15 个引擎归档只能来自下面两处，不得混用其他来源。
+  - 13 个来自官方已合并提交 `47aadc08518b3e121f22539796c911002f699584` 的项目自编译产物，归档在 `wimi321/lizzieyzy-next` 的 release `next-2026-10-01.1`。
   - Windows NVIDIA 的 2 个（`windows-nvidia`、`windows-nvidia-cuda13`）来自 `22nsuk/KataGo` 的提交 `c8cf2c3d565753a640cdaf55dd48a74699ed4804`，归档在该仓库的 release `kg-next-c8cf2c3d5657`。
   - `scripts/katago_asset_catalog.py` 只允许这两个目标（`CUSTOM_CUDA_TARGETS`）改用 `22nsuk/KataGo`，release tag 必须是 `kg-next-<提交前 12 位>`。
 - 默认模型：`kata1-tf3-b11c768-s12382M-d6533M.bin.gz`（#234）
@@ -406,7 +422,7 @@ KG-next 的发布说明手写，写入方式见“KG-next 发布流程”第 7 �
 
 ## 六、发布说明怎么写
 
-KG-next 的发布说明只用韩文，由维护者手写，不使用生成器。以 `next-2026-12-07.2` 为例，结构如下：
+KG-next 的发布说明只用韩文，由维护者手写，不使用上游的发布说明生成器；只有“다운로드”的表用第 7 步的命令生成。以 `next-2026-12-07.2` 为例，结构如下：
 
 1. 标题 `# KG-next <tag>`。第一段给出上一个正式版的链接，以及这次包含的 PR 范围。
 2. “업그레이드 전에”：
@@ -414,9 +430,9 @@ KG-next 的发布说明只用韩文，由维护者手写，不使用生成器。
    - 解压到新文件夹；覆盖安装前先备份 `user-data`
    - 每个包里的引擎来自哪里（KataGo 포크 엔진，或上游源码构建）
    - 可执行文件和 DMG 没有签名
-3. “다운로드”：按用户的硬件分行，每行写带日期的完整文件名。
+3. “다운로드”：放第 7 步生成的表，每个资产一行，写适用的硬件和带日期的完整文件名。
    - Windows 主推荐 `-portable.zip`，macOS 下载 `macos-arm64-metal.dmg`，Linux 下载 `linux-x64-cpu.zip`。
-   - 写明默认模型的名字，以及已经退出发布的平台。
+   - 在表下面写明默认模型的名字，以及已经退出发布的平台。
 4. “주요 변경”：按主题分组，每一项注明 PR 编号。
 5. “검증과 출처”：
    - 发布的目标提交
