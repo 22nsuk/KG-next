@@ -334,5 +334,142 @@ class ReleaseWorkflowIdentityWiringTest(unittest.TestCase):
         )
 
 
+CHECKLIST = Path(__file__).resolve().parents[1] / "docs" / "RELEASE_CHECKLIST.md"
+# How a checklist step learns which release to write: the id of TAG's release, which gh prints
+# only while that release is a draft. A published, missing or unreadable release leaves it empty.
+DRAFT_ID_LOOKUP = (
+    'RELEASE_ID="$(gh release view "${TAG:?}" --repo 22nsuk/KG-next '
+    "--json databaseId,isDraft --jq 'select(.isDraft) | .databaseId')\""
+)
+DRAFT_RELEASE_PATH = "repos/22nsuk/KG-next/releases/${RELEASE_ID:?}"
+HEADING = re.compile(r"^#{1,6} ", re.MULTILINE)
+
+
+def checklist_commands(text: str) -> list[tuple[str, str]]:
+    """(section heading, command) pairs in document order.
+
+    A command is a line of a fenced block, with backslash continuations joined and spaces
+    collapsed, or an inline code span of the prose; the notes write R2p fixed was a span.
+    """
+    commands: list[tuple[str, str]] = []
+    heading = ""
+    fenced = False
+    pending = ""
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            fenced, pending = not fenced, ""
+        elif fenced and stripped.endswith("\\"):
+            pending += stripped[:-1] + " "
+        elif fenced:
+            commands.append((heading, " ".join((pending + stripped).split())))
+            pending = ""
+        elif HEADING.match(line):
+            heading = stripped
+        else:
+            commands.extend((heading, span) for span in re.findall(r"`([^`\n]+)`", line))
+    return commands
+
+
+def writes_release(command: str) -> bool:
+    # The build workflows that gh workflow run and gh run rerun start check the draft themselves
+    # (--require-draft, see ReleaseWorkflowIdentityWiringTest); only direct writes are counted here.
+    if re.search(r"\bgh release (create|edit|upload|delete|delete-asset)\b", command):
+        return True
+    if not re.search(r"\bgh api\b", command) or "/releases" not in command:
+        return False
+    method = re.search(r"(?:-X|--method)[ =]\"?([A-Za-z]+)", command)
+    if method is not None:
+        return method.group(1).upper() != "GET"
+    # Without a method, gh api sends POST whenever it has parameters.
+    return re.search(r"(?:^| )(?:-[fF]|--field|--raw-field|--input)(?: |=)", command) is not None
+
+
+def release_write_problems(text: str) -> list[str]:
+    """Checklist release writes that do not use a draft id looked up earlier in the same step."""
+    problems: list[str] = []
+    checked: set[str] = set()
+    for heading, command in checklist_commands(text):
+        if re.match(r"(?:export )?RELEASE_ID=", command):
+            if command == DRAFT_ID_LOOKUP:
+                checked.add(heading)
+            else:
+                problems.append(f"{heading}: RELEASE_ID must come from the draft lookup: {command}")
+        elif not writes_release(command):
+            continue
+        elif re.search(r"\bgh release create\b", command):
+            # Creating the draft is the one write that has no draft to check yet.
+            if "--draft" not in command.split():
+                problems.append(f"{heading}: the release must be created as a draft: {command}")
+        elif DRAFT_RELEASE_PATH not in command:
+            problems.append(f"{heading}: write by the checked draft id {DRAFT_RELEASE_PATH}: {command}")
+        elif heading not in checked:
+            problems.append(f"{heading}: look up the draft id in this step before writing: {command}")
+    return problems
+
+
+def replace_in_step(text: str, step: str, old: str, new: str) -> str:
+    start = text.index(f"\n### {step}. ") + 1
+    next_heading = HEADING.search(text, start + 1)
+    end = next_heading.start() if next_heading else len(text)
+    body = text[start:end]
+    if body.count(old) != 1:
+        raise AssertionError(f"step {step} must contain {old!r} exactly once")
+    return text[:start] + body.replace(old, new) + text[end:]
+
+
+class ReleaseChecklistWriteGuardTest(unittest.TestCase):
+    """R2h, R2j and R2p each found a manual checklist command that could write to a release other
+    than the new draft, such as one still named by an old TAG left in the shell."""
+
+    text = CHECKLIST.read_text(encoding="utf-8")
+    lookup = (
+        '  RELEASE_ID="$(gh release view "${TAG:?}" --repo 22nsuk/KG-next \\\n'
+        "    --json databaseId,isDraft --jq 'select(.isDraft) | .databaseId')\"\n"
+    )
+    notes_write = '  gh api -X PATCH "repos/22nsuk/KG-next/releases/${RELEASE_ID:?}" -F body=@<说明文件>\n'
+
+    def test_checklist_writes_releases_only_by_a_draft_id_checked_in_the_same_step(self) -> None:
+        self.assertEqual([], release_write_problems(self.text))
+        writes = [(heading, command) for heading, command in checklist_commands(self.text)
+                  if writes_release(command)]
+        # The notes and both ways of publishing are among the guarded writes.
+        self.assertTrue(any(heading.startswith("### 7.") and "-F body=@" in command
+                            for heading, command in writes))
+        self.assertEqual(2, sum(heading.startswith("### 8.") and "draft=false" in command
+                                for heading, command in writes))
+
+    def test_rejects_release_writes_without_a_prior_draft_lookup(self) -> None:
+        old_notes_write = '- 用 `gh release edit "${TAG:?}" --repo 22nsuk/KG-next --notes-file <说明文件>` 写入正文。\n'
+        mutations = {
+            "lookup removed from step 7": replace_in_step(self.text, "7", self.lookup, ""),
+            "notes written before the lookup": replace_in_step(
+                replace_in_step(self.text, "7", self.notes_write, ""),
+                "7", self.lookup, self.notes_write + self.lookup,
+            ),
+            "notes written by tag, as before R2p": replace_in_step(
+                self.text, "7", self.notes_write, "  ```\n" + old_notes_write + "  ```bash\n",
+            ),
+            "step 8 relying on the lookup of step 7": replace_in_step(self.text, "8", self.lookup, ""),
+            "lookup that also returns published releases": replace_in_step(
+                self.text, "7", "select(.isDraft) | .databaseId", ".databaseId",
+            ),
+            "write by an id set by hand": replace_in_step(
+                self.text, "7", self.notes_write, "  RELEASE_ID=1234\n" + self.notes_write,
+            ),
+            "write without -X, which gh api sends as POST": replace_in_step(
+                replace_in_step(self.text, "7", self.lookup, ""),
+                "7", "gh api -X PATCH ", "gh api ",
+            ),
+            "release created already published": replace_in_step(
+                self.text, "3", "--draft --prerelease", "--prerelease",
+            ),
+        }
+        for name, mutated in mutations.items():
+            with self.subTest(mutation=name):
+                self.assertNotEqual(self.text, mutated)
+                self.assertTrue(release_write_problems(mutated))
+
+
 if __name__ == "__main__":
     unittest.main()
