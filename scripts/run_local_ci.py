@@ -89,6 +89,9 @@ DESKTOP_TESTS = {
     "featurecat.lizzie.gui.RetiredZhiziStartupDesktopTest": TestSelection((
         "startsWithoutTheRetiredEngineAndForgetsItsStoredLogin",
     )),
+    "featurecat.lizzie.gui.RetiredAiCommentaryStartupDesktopTest": TestSelection((
+        "firstStartDeletesTheRememberedKeyAndTheSettingsFile",
+    )),
     "featurecat.lizzie.gui.VariationTreePublicationTest": TestSelection((
         "onlyCurrentTreeCanPublish",
     )),

@@ -64,16 +64,25 @@ class PlatformCredentialStoreTest {
   }
 
   @Test
-  void aiCommentaryUsesAnIndependentMacKeychainService() throws Exception {
-    RecordingRunner runner = new RecordingRunner();
-    CredentialStore store = PlatformCredentialStore.create("Mac OS X", Path.of("unused"), runner);
+  void retiredAiCommentaryKeyIsDeletedFromTheServiceAndAttributesItWasSavedUnder()
+      throws Exception {
+    RecordingRunner mac = new RecordingRunner();
+    PlatformCredentialStore.create("Mac OS X", Path.of("unused"), mac)
+        .delete(CredentialStore.Kind.API_KEY, "provider-account");
+    assertTrue(
+        mac.flattenedCommands()
+            .contains(
+                "delete-generic-password -a provider-account -s"
+                    + " cn.lizzieyzy.next.ai-commentary.api-key"));
 
-    store.write(CredentialStore.Kind.API_KEY, "provider-account", "never-in-argv");
-
-    String commands = runner.flattenedCommands();
-    assertTrue(commands.contains("cn.lizzieyzy.next.ai-commentary.api-key"));
-    assertFalse(commands.contains("cn.lizzieyzy.next.zhizi.api-key"));
-    assertFalse(commands.contains("never-in-argv"));
+    RecordingRunner linux = new RecordingRunner();
+    PlatformCredentialStore.create("Linux", Path.of("unused"), linux)
+        .delete(CredentialStore.Kind.API_KEY, "provider-account");
+    assertTrue(
+        linux.flattenedCommands()
+            .contains(
+                "secret-tool clear application lizzieyzy-next kind api-key account"
+                    + " provider-account"));
   }
 
   @Test

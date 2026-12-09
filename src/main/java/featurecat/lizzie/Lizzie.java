@@ -6,6 +6,7 @@ import featurecat.lizzie.analysis.EngineFollowController;
 import featurecat.lizzie.analysis.EngineManager;
 import featurecat.lizzie.analysis.Leelaz;
 import featurecat.lizzie.analysis.LeelazEngineCommandSink;
+import featurecat.lizzie.analysis.remote.RetiredAiCommentarySettings;
 import featurecat.lizzie.analysis.remote.RetiredZhiziSettings;
 import featurecat.lizzie.analysis.remote.SshEnginePasswords;
 import featurecat.lizzie.enginegame.EngineGameModule;
@@ -393,6 +394,7 @@ public class Lizzie {
     resourceBundle = AppLocale.loadBundle(config.useLanguage);
     moveLegacySshPasswordsToCredentialStore();
     forgetRetiredZhiziLogin();
+    forgetRetiredAiCommentarySettings();
     NetworkProxy.installSystemProxyPropertyFromSavedConfig();
     Utils.applyMaintainedDefaultSettings();
     // -Dsun.java2d.uiScale.enabled=false
@@ -522,6 +524,14 @@ public class Lizzie {
       RetiredZhiziSettings.forgetStoredLogin(config);
     } catch (IOException | RuntimeException failure) {
       APP.warn("Unable to record the retired Zhizi login cleanup; next start retries", failure);
+    }
+  }
+
+  private static void forgetRetiredAiCommentarySettings() {
+    try {
+      RetiredAiCommentarySettings.forgetStoredApiKey();
+    } catch (IOException | RuntimeException failure) {
+      APP.warn("Unable to remove the retired AI commentary settings; next start retries", failure);
     }
   }
 
