@@ -39,9 +39,35 @@ OVERVIEW_COUNTS = {
 }
 
 
+# The issue forms' Platform choice for each (platform, architecture) the topology publishes.
+ISSUE_FORM_PLATFORMS = {
+    ("windows", "x86_64"): "Windows x64",
+    ("mac-arm64", "arm64"): "macOS Apple Silicon",
+    ("linux", "x86_64"): "Linux x64",
+}
+
+
 def table_rows(table: str) -> list[list[str]]:
     lines = table.splitlines()
     return [line[len("| "):-len(" |")].split(" | ") for line in lines[2:]]
+
+
+def dropdown_options(form: str, field_id: str) -> list[str] | None:
+    """The options of an issue form field, or None if the form has no such field."""
+    lines = [line.strip() for line in form.splitlines()]
+    if f"id: {field_id}" not in lines:
+        return None
+    options: list[str] | None = None
+    for line in lines[lines.index(f"id: {field_id}") + 1:]:
+        if line.startswith("- type:"):
+            break
+        if line == "options:":
+            options = []
+        elif options is not None and line.startswith("- "):
+            options.append(line[2:].strip('"'))
+        elif options is not None and line:
+            break
+    return options
 
 
 def package_overview_counts() -> dict[str, int]:
@@ -174,6 +200,21 @@ class WindowsDownloadGuidanceTest(unittest.TestCase):
         }
         self.assertTrue(named)
         self.assertEqual(set(), {item for item in named if item[1] not in published})
+
+    def test_issue_form_platforms_are_the_published_platforms(self) -> None:
+        # R2o: the forms offered Windows x86, which never had an asset, and macOS Intel, whose
+        # DMG was retired in #229.
+        published = {(item.platform, item.architecture) for item in topology.assets()}
+        self.assertEqual(published, set(ISSUE_FORM_PLATFORMS))
+        forms = {
+            path.name: dropdown_options(path.read_text(encoding="utf-8"), "platform")
+            for path in ISSUE_TEMPLATES.glob("*.yml")
+        }
+        forms = {name: options for name, options in forms.items() if options is not None}
+        self.assertEqual({"bug_report.yml", "installation_report.yml"}, set(forms))
+        for name, options in forms.items():
+            with self.subTest(form=name):
+                self.assertEqual([*ISSUE_FORM_PLATFORMS.values(), "Other"], options)
 
 
 if __name__ == "__main__":
