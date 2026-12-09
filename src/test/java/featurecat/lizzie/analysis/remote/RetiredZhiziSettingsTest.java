@@ -86,6 +86,27 @@ class RetiredZhiziSettingsTest {
   }
 
   @Test
+  void aKeptDefaultSelectionStaysTheDefaultWhenTheRemovedEngineCarriedTheFlag() throws Exception {
+    String local = usableKataGoCommand(tempDir);
+    JSONObject profile =
+        profile(
+            engines(
+                engine("Local A", local, false),
+                engine("Zhizi", ZHIZI, true),
+                engine("Local B", "katago-b gtp", false)),
+            2,
+            1);
+
+    assertTrue(RetiredZhiziSettings.removeFromProfile(profile));
+
+    JSONArray engines = profile.getJSONObject("leelaz").getJSONArray("engine-settings-list");
+    assertEquals(List.of("Local A", "Local B"), names(engines));
+    assertEquals(1, profile.getJSONObject("ui").getInt("default-engine"));
+    assertEquals(List.of(false, true), defaultFlags(engines));
+    assertEquals(0, profile.getJSONObject("ui").getInt("last-engine"));
+  }
+
+  @Test
   void withoutAUsableLocalEngineLostSelectionsBecomeNone() {
     JSONObject profile =
         profile(

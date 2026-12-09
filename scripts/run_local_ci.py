@@ -86,6 +86,9 @@ DESKTOP_TESTS = {
     "featurecat.lizzie.gui.OfflineWinrateNavigationAcceptanceTest": TestSelection((
         "opensAndNavigatesSgfBeforeAnyEngineHasStarted",
     )),
+    "featurecat.lizzie.gui.RetiredZhiziStartupDesktopTest": TestSelection((
+        "startsWithoutTheRetiredEngineAndForgetsItsStoredLogin",
+    )),
     "featurecat.lizzie.gui.VariationTreePublicationTest": TestSelection((
         "onlyCurrentTreeCanPublish",
     )),

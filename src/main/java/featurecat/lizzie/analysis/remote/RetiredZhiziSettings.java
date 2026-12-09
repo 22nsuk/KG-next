@@ -153,17 +153,31 @@ public final class RetiredZhiziSettings {
       }
     }
     if (removedDefaultFlag || lostSelections.contains("default-engine")) {
+      int defaultEngine = keptDefaultEngine(ui, lostSelections, engines.length(), localEngine);
       for (int i = 0; i < engines.length(); i++) {
         JSONObject entry = engines.optJSONObject(i);
         if (entry != null) {
-          entry.put("isDefault", i == localEngine);
+          entry.put("isDefault", i == defaultEngine);
         }
       }
       if (ui != null) {
-        ui.put("default-engine", localEngine);
+        ui.put("default-engine", defaultEngine);
       }
     }
     return removed;
+  }
+
+  /**
+   * Startup loads the engine default-engine names, so a kept selection stays the default even when
+   * a hand-edited profile put the default flag on a removed engine.
+   */
+  private static int keptDefaultEngine(
+      JSONObject ui, Set<String> lostSelections, int engineCount, int fallback) {
+    if (ui == null || lostSelections.contains("default-engine")) {
+      return fallback;
+    }
+    int selected = ui.optInt("default-engine", -1);
+    return selected >= 0 && selected < engineCount ? selected : fallback;
   }
 
   private static int firstUsableLocalEngine(JSONArray engines) {

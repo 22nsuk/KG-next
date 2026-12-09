@@ -17,8 +17,8 @@ import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
 
 /**
- * Starts the real application from a profile that still selects the retired Zhizi Cloud engine.
- * The probe JVM uses an in-memory credential store, so no system keychain is read or changed.
+ * Starts the real application from a profile that still selects the retired Zhizi Cloud engine. The
+ * probe JVM uses an in-memory credential store, so no system keychain is read or changed.
  */
 class RetiredZhiziStartupDesktopTest {
   private static final String ACCOUNT = "retired-account";
