@@ -537,7 +537,7 @@ future，但旧任务真正退出并完成 EDT 收尾后才释放执行槽。SGF
 建议同时确认：
 
 - 中文、英文术语一致
-- `with-katago`、`nvidia`、`without.engine` 拼写保持一致
+- 用户可见文案提到发布包时，用 `scripts/release_asset_topology.py` 定义的文件名（`KG-next-<date>.<N>-<os>-<arch>-<variant>[-<form>].<ext>`），不再用 #244 之前的 `with-katago`、`without.engine` 等旧包名
 - 用户可见文案变化是否需要同步 README 或安装文档
 
 ### 3. 改打包、内置引擎、发布资产

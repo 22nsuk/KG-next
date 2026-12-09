@@ -8,12 +8,12 @@ If you need help with `LizzieYzy Next`, start with the closest path below. Clear
 
 | 你想做什么 | 推荐入口 |
 | --- | --- |
-| 想确认官方发布入口 | [Releases](https://github.com/wimi321/lizzieyzy-next/releases) |
-| 问怎么安装、怎么选包、怎么使用 | [GitHub Discussions](https://github.com/wimi321/lizzieyzy-next/discussions) |
+| 想确认官方发布入口 | [Releases](https://github.com/22nsuk/KG-next/releases) |
+| 问怎么安装、怎么选包、怎么使用 | [docs/PACKAGES.md](docs/PACKAGES.md)、[docs/INSTALL.md](docs/INSTALL.md)、[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) |
 | 想直接和中文用户讨论 | QQ 群 `299419120` |
-| 反馈可稳定复现的软件问题 | [Bug Report](https://github.com/wimi321/lizzieyzy-next/issues/new?template=bug_report.yml) |
-| 反馈安装成功 / 安装失败 / 首次启动异常 | [Installation Report](https://github.com/wimi321/lizzieyzy-next/issues/new?template=installation_report.yml) |
-| 查看下载包 | [Releases](https://github.com/wimi321/lizzieyzy-next/releases) |
+| 反馈可稳定复现的软件问题 | [Bug Report](https://github.com/22nsuk/KG-next/issues/new?template=bug_report.yml) |
+| 反馈安装成功 / 安装失败 / 首次启动异常 | [Installation Report](https://github.com/22nsuk/KG-next/issues/new?template=installation_report.yml) |
+| 查看下载包 | [Releases](https://github.com/22nsuk/KG-next/releases) |
 | 处理安全问题 | [SECURITY.md](SECURITY.md) |
 
 ## Before You Open A Report
@@ -21,16 +21,15 @@ If you need help with `LizzieYzy Next`, start with the closest path below. Clear
 请尽量准备这些信息：
 
 - 操作系统和版本
-- 你下载的安装包文件名
-- 机器架构：Windows x64 / macOS Apple Silicon / macOS Intel / Linux x64
-- 是否使用普通 `with-katago`、`nvidia`，还是 `without.engine`
+- 你下载的安装包完整文件名，例如 `KG-next-<date>.<N>-windows-x64-nvidia-cuda12-portable.zip`；文件名已经写明系统、架构和包类型
+- 机器架构：Windows x64 / macOS Apple Silicon / Linux x64
 - 如果问题和野狐抓谱相关，请提供你输入的 **野狐昵称**
 - 错误截图、系统安全提示；如果程序能启动，优先附上 **帮助 → 诊断与日志 → 导出诊断包** 生成的 ZIP（经过隐私脱敏）；无法启动时附 `logs/app.log`，以及存在时的 `logs/crash.log`
 
 ## Fastest Path For Common Cases
 
 - “我不知道该下载哪个包” -> 先看 [docs/PACKAGES.md](docs/PACKAGES.md)
-- “我想确认是不是官方发布包” -> 直接看 [GitHub Releases](https://github.com/wimi321/lizzieyzy-next/releases)
+- “我想确认是不是官方发布包” -> 直接看 [GitHub Releases](https://github.com/22nsuk/KG-next/releases)
 - “我装不上 / 启动不了” -> 先看 [docs/INSTALL.md](docs/INSTALL.md) 和 [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
 - “我想知道某个平台有没有人实测过” -> 看 [docs/TESTED_PLATFORMS.md](docs/TESTED_PLATFORMS.md)
 - “野狐抓谱没反应” -> 先确认你输入的 **野狐昵称** 是否正确，以及该账号最近是否有公开棋谱
@@ -49,9 +48,9 @@ If you need help with `LizzieYzy Next`, start with the closest path below. Clear
 
 ## English Notes
 
-- For usage questions and package selection, start with [GitHub Discussions](https://github.com/wimi321/lizzieyzy-next/discussions)
-- Official public downloads are on [GitHub Releases](https://github.com/wimi321/lizzieyzy-next/releases)
-- For reproducible bugs, use the [Bug Report](https://github.com/wimi321/lizzieyzy-next/issues/new?template=bug_report.yml) form
-- For install success or install failure on real hardware, use the [Installation Report](https://github.com/wimi321/lizzieyzy-next/issues/new?template=installation_report.yml) form
-- For Fox fetch issues, include the **Fox nickname** you entered, the package name, and what happened
+- For usage questions and package selection, start with [docs/PACKAGES_EN.md](docs/PACKAGES_EN.md), [docs/INSTALL_EN.md](docs/INSTALL_EN.md), and [docs/TROUBLESHOOTING_EN.md](docs/TROUBLESHOOTING_EN.md)
+- Official public downloads are on [GitHub Releases](https://github.com/22nsuk/KG-next/releases)
+- For reproducible bugs, use the [Bug Report](https://github.com/22nsuk/KG-next/issues/new?template=bug_report.yml) form
+- For install success or install failure on real hardware, use the [Installation Report](https://github.com/22nsuk/KG-next/issues/new?template=installation_report.yml) form
+- For Fox fetch issues, include the **Fox nickname** you entered, the full file name of the package you downloaded (for example `KG-next-<date>.<N>-windows-x64-nvidia-cuda12-portable.zip`), and what happened
 - For the current public priorities, check [ROADMAP.md](ROADMAP.md)
