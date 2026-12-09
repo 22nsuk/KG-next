@@ -26,9 +26,7 @@ body:
       label: Platform
       options:
         - Windows x64
-        - Windows x86
         - macOS Apple Silicon
-        - macOS Intel
         - Linux x64
         - Other
     validations:

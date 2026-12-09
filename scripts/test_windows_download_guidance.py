@@ -16,11 +16,81 @@ ISSUE_TEMPLATES = ROOT / ".github" / "ISSUE_TEMPLATE"
 RELEASE_TAG = "next-2099-01-01.1"
 # Words that call a build recommended, in each release notes language.
 RECOMMENDED = ("推荐", "推薦", "recommend", "권장", "추천", "推奨")
+PACKAGE_OVERVIEWS = {"zh": ROOT / "docs" / "PACKAGES.md", "en": ROOT / "docs" / "PACKAGES_EN.md"}
+# How each package overview words its split of a release's files, and the numbers in other
+# sentences that must agree with it.
+OVERVIEW_COUNTS = {
+    "zh": (
+        ("每次发布公开 {files} 个文件", "{stable} 个首次下载稳定资产",
+         "{cuda13} 个 Windows NVIDIA CUDA 13.2 可选便携包", "{volumes} 个 TensorRT 可选离线分卷",
+         "共 {volume_files} 个文件", "{experimental} 个 Windows 实验便携包",
+         "{update} 个 Windows 免安装小更新包"),
+        {"stable": r"(\d+) 个(?:首次下载)?稳定", "experimental": r"(\d+) 个 \S+ ?实验便携包"},
+    ),
+    "en": (
+        ("Each release publishes {files} files", "{stable} stable first-download assets",
+         "{cuda13} optional Windows NVIDIA CUDA 13.2 portable package",
+         "{volumes} optional TensorRT offline split volumes",
+         "{volume_files} README, manifest, and SHA-256 files",
+         "{experimental} Windows experimental portable packages",
+         "{update} Windows portable app-update package"),
+        {"stable": r"(?i)(\d+) stable", "experimental": r"(\d+) (?:Windows )?experimental"},
+    ),
+}
+
+
+# The issue forms' Platform choice for each (platform, architecture) the topology publishes.
+ISSUE_FORM_PLATFORMS = {
+    ("windows", "x86_64"): "Windows x64",
+    ("mac-arm64", "arm64"): "macOS Apple Silicon",
+    ("linux", "x86_64"): "Linux x64",
+}
 
 
 def table_rows(table: str) -> list[list[str]]:
     lines = table.splitlines()
     return [line[len("| "):-len(" |")].split(" | ") for line in lines[2:]]
+
+
+def dropdown_options(form: str, field_id: str) -> list[str] | None:
+    """The options of an issue form field, or None if the form has no such field."""
+    lines = [line.strip() for line in form.splitlines()]
+    if f"id: {field_id}" not in lines:
+        return None
+    options: list[str] | None = None
+    for line in lines[lines.index(f"id: {field_id}") + 1:]:
+        if line.startswith("- type:"):
+            break
+        if line == "options:":
+            options = []
+        elif options is not None and line.startswith("- "):
+            options.append(line[2:].strip('"'))
+        elif options is not None and line:
+            break
+    return options
+
+
+def package_overview_counts() -> dict[str, int]:
+    """How the package overviews split a release's files, counted from the topology.
+
+    Each release notes asset is one file a user downloads; the TensorRT README, manifest and
+    SHA-256 files are the published files outside the release notes table.
+    """
+    published = topology.assets()
+    listed = topology.release_notes_assets()
+    names = [item.filename.value for item in listed]
+    counts = {
+        "files": len(published),
+        "cuda13": sum("-nvidia-cuda13-" in name for name in names),
+        "volumes": sum(".7z." in name for name in names),
+        "volume_files": len(published) - len(listed),
+        "experimental": sum("-experimental-" in name for name in names),
+        "update": sum(item.candidate_class is topology.CandidateClass.CORE_UPDATE for item in listed),
+    }
+    counts["stable"] = len(listed) - sum(
+        counts[key] for key in ("cuda13", "volumes", "experimental", "update")
+    )
+    return counts
 
 
 class WindowsDownloadGuidanceTest(unittest.TestCase):
@@ -101,6 +171,25 @@ class WindowsDownloadGuidanceTest(unittest.TestCase):
         self.assertTrue(named)
         self.assertEqual(set(), named - published)
 
+    def test_package_overviews_count_every_published_file(self) -> None:
+        # R2m: they once split the files into 12 + 6 + 1, without the CUDA 13 package and the
+        # TensorRT volumes; a topology change fails here until the sentences are rewritten.
+        counts = package_overview_counts()
+        self.assertEqual(len(topology.release_notes_assets()), sum(
+            counts[key] for key in ("stable", "cuda13", "volumes", "experimental", "update")
+        ))
+        for language, path in PACKAGE_OVERVIEWS.items():
+            text = path.read_text(encoding="utf-8")
+            phrases, numbers = OVERVIEW_COUNTS[language]
+            for phrase in phrases:
+                with self.subTest(document=path.name, phrase=phrase):
+                    self.assertIn(phrase.format(**counts), text)
+            for key, pattern in numbers.items():
+                with self.subTest(document=path.name, count=key):
+                    found = re.findall(pattern, text)
+                    self.assertTrue(found)
+                    self.assertEqual({str(counts[key])}, set(found))
+
     def test_issue_template_examples_use_the_asset_name_format(self) -> None:
         # A dated example points at one release, and the old ones named files that release never had.
         published = {asset.filename.render_placeholder() for asset in topology.assets()}
@@ -111,6 +200,21 @@ class WindowsDownloadGuidanceTest(unittest.TestCase):
         }
         self.assertTrue(named)
         self.assertEqual(set(), {item for item in named if item[1] not in published})
+
+    def test_issue_form_platforms_are_the_published_platforms(self) -> None:
+        # R2o: the forms offered Windows x86, which never had an asset, and macOS Intel, whose
+        # DMG was retired in #229.
+        published = {(item.platform, item.architecture) for item in topology.assets()}
+        self.assertEqual(published, set(ISSUE_FORM_PLATFORMS))
+        forms = {
+            path.name: dropdown_options(path.read_text(encoding="utf-8"), "platform")
+            for path in ISSUE_TEMPLATES.glob("*.yml")
+        }
+        forms = {name: options for name, options in forms.items() if options is not None}
+        self.assertEqual({"bug_report.yml", "installation_report.yml"}, set(forms))
+        for name, options in forms.items():
+            with self.subTest(form=name):
+                self.assertEqual([*ISSUE_FORM_PLATFORMS.values(), "Other"], options)
 
 
 if __name__ == "__main__":

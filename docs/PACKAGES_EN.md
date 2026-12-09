@@ -13,7 +13,7 @@ This document answers three practical questions:
 
 This page describes the public release layout of the maintained `LizzieYzy Next` fork, not the older historical `lizzieyzy` release layout.
 
-- The maintained release page centers on 12 stable first-download assets, plus 6 Windows experimental portable packages
+- Each release publishes 25 files: the release page centers on 12 stable first-download assets, plus 1 optional Windows NVIDIA CUDA 13.2 portable package, 2 optional TensorRT offline split volumes (with 3 README, manifest, and SHA-256 files), 6 Windows experimental portable packages, and 1 Windows portable app-update package
 - On Windows, the default recommendation is now `portable.zip`
 - RTX 20/30/40/50 NVIDIA users should start with `windows-x64-nvidia-cuda12-portable.zip`
 - AMD, Intel, and older NVIDIA users should choose `windows-x64-opencl-portable.zip`
@@ -50,7 +50,8 @@ Use a full package when moving from JCEF 127 to 152. `windows-x64-app-update.zip
 Notes:
 
 - New filenames begin with `KG-next-<date>.<N>-`. Take `<date>.<N>` from the release tag by dropping `next-`; `<N>` is the release number for that day. For example, assets for a tag of `next-2026-12-08.1` would begin with `KG-next-2026-12-08.1-`. `next-2026-12-07.2` and earlier releases keep old names such as `<date>-windows64.…`.
-- The maintained public release page keeps these 12 stable user-facing assets as the main list.
+- The maintained public release page keeps these 12 stable user-facing assets as the main list. The other files are the optional CUDA 13.2 package, the TensorRT split volumes and their verification files, the experimental packages below, and `windows-x64-app-update.zip`.
+- `KG-next-<date>.<N>-windows-x64-nvidia-cuda13-portable.zip` is optional and portable-only. It carries its own CUDA 13.2 + cuDNN 9.24 runtime and needs an NVIDIA driver that supports CUDA 13.2; the CUDA 12.8 package above remains the main NVIDIA choice.
 - Windows x64 is portable-first, with matching installers kept as optional alternatives.
 - Older tags may still show compatibility zips, but those are now historical layouts.
 
@@ -81,6 +82,7 @@ ROCm experimental packages contain long internal paths. Move the zip to a short 
 | `windows-x64-cpu-installer.exe` | Bundled | Bundled | Bundled | Install, then launch from Start Menu or desktop |
 | `windows-x64-nvidia-cuda12-portable.zip` | Bundled | Bundled | Bundled | Unzip and run `KG-next NVIDIA.exe` |
 | `windows-x64-nvidia-cuda12-installer.exe` | Bundled | Bundled | Bundled | Install, then launch `KG-next NVIDIA` |
+| `windows-x64-nvidia-cuda13-portable.zip` | Bundled | Bundled | Bundled | Unzip and run `KG-next NVIDIA CUDA13.exe` |
 | `windows-x64-without-engine-portable.zip` | Bundled | Not bundled | Not bundled | Unzip and run `KG-next.exe` |
 | `windows-x64-without-engine-installer.exe` | Bundled | Not bundled | Not bundled | Install, then launch from Start Menu or desktop |
 | `macos-arm64-metal.dmg` | App runtime | Bundled | Bundled | Follow the installer artwork, drag to Applications, then eject the DMG |
@@ -130,7 +132,7 @@ Current bundled defaults:
 - Transformer performs best through CUDA or Metal; OpenCL remains fully offline-capable but is normally slower
 - `windows-x64-app-update.zip` contains no engine or weight. Same-tree focus requires a new full package or a `focus`-capable engine. Unsupported engines keep ordinary analysis; focus stays unavailable without starting a second engine or switching to the old protocol
 - Full-bundle migration changes only managed engines still using the old bundled `zhizi 28B` / `default.bin.gz`; custom weights, remote compute, and startup modes are preserved
-- Optional TensorRT: RTX 20 and GTX 16 users may install it on demand from `KataGo Auto Setup`; RTX 30/40/50 should prefer CUDA and compare measured local speeds. Offline users may download every Release split plus its README, manifest, and SHA-256 file, then extract from `.001`
+- Optional TensorRT: RTX 30 series and earlier (RTX 20, GTX 16, and RTX 30) users may install it on demand from `KataGo Auto Setup`; RTX 40/50 should prefer CUDA. Compare measured local speeds. Offline users may download every Release split plus its README, manifest, and SHA-256 file, then extract from `.001`
 - The TensorRT runtime archive is pinned to SHA-256 `c2758eb60191f01a47b24f54700e5463f577ebe129cd18fe835d0aa9f1e1a16d`. TensorRT remains the main analysis backend, while a lightweight bundled CUDA companion loads HumanSL for AI Coach; preparation temporarily releases foreground GPU analysis and an idempotent lease restores only the captured engine when it is still current
 - Legacy `nvidia50-cuda` configurations remain recognized, while new downloads use the unified `windows-x64-nvidia-cuda12` CUDA package
 - The TensorRT install UI uses `nvidia-smi` to detect the local NVIDIA GPU, with a lightweight model-name fallback when Compute Capability is unavailable
@@ -156,7 +158,7 @@ From the new maintained releases onward:
 - the main Windows x64 package is `portable.zip`
 - Windows x64 exposes OpenCL, CPU fallback, and unified NVIDIA CUDA variants in both portable and installer forms
 - the Windows x64 no-engine option now has both an installer and a portable `.zip`
-- the public release page keeps the 12 stable first-download assets above as the main list, plus 6 experimental Windows portable packages; TensorRT uses in-app installation by default, while an optional split offline package and its verification metadata remain Release assets
+- the public release page keeps the 12 stable first-download assets above as the main list, plus 1 optional CUDA 13.2 portable package, 6 experimental Windows portable packages, and the Windows app-update zip; TensorRT uses in-app installation by default, while an optional split offline package and its verification metadata remain Release assets
 - older compatibility zips now stay in historical tags instead of the main recommendation area
 
 ## Related Docs

@@ -135,15 +135,28 @@ done
   - 每个资产一行。哪些资产进表、按什么顺序，由 `scripts/release_asset_topology.py` 里资产的 `notes_table` 决定；
     TensorRT 分卷的 README、manifest 和 SHA-256 文件不单独成行。
   - 表以生成结果为准。要改某一行的说明，改同一文件里的标签后重新生成，不要只改发布说明。
-- 用 `gh release edit "${TAG:?}" --repo 22nsuk/KG-next --notes-file <说明文件>` 写入正文。
-  写入后再读回正文，与文件逐字节比对。
+- 写入正文之前，先查出这个 draft 的 release id，再按这个 id 写入。只有 release 仍是 draft 时才会得到 id：
+
+  ```bash
+  RELEASE_ID="$(gh release view "${TAG:?}" --repo 22nsuk/KG-next \
+    --json databaseId,isDraft --jq 'select(.isDraft) | .databaseId')"
+  echo "draft release id: ${RELEASE_ID:?${TAG} 的 release 不是 draft，停止}"
+  gh api -X PATCH "repos/22nsuk/KG-next/releases/${RELEASE_ID:?}" -F body=@<说明文件>
+  ```
+
+  - 第二行报错就停止。release 已经公开、不存在或查询失败时，`RELEASE_ID` 都是空的，
+    写入命令也会因 `${RELEASE_ID:?}` 停下，不会改动已经公开的 release。
+  - `${TAG:?}` 只拦得住空值。shell 里可能还留着上一次发布的旧 tag，所以停下后不要换用别的 id 继续，
+    先确认 `TAG` 是第 1 步设的新标签，而且第 3 步建的 draft 还在。
+  - 按 id 写入，写入的就是刚刚确认为 draft 的那个 release。`-F body=@<说明文件>` 把文件内容原样作为正文。
+  - 写入后再读回正文，与文件逐字节比对。
 
 ### 8. 公开
 
 - 公开前，由维护者确认两件事：
   - 发布说明全文
   - 以 pre-release 还是以正式版（Latest）公开
-- 查出这个 draft 的 release id。只有 release 仍是 draft 时才会得到 id：
+- 公开前再查一次这个 draft 的 release id（命令与第 7 步相同）。只有 release 仍是 draft 时才会得到 id：
 
   ```bash
   RELEASE_ID="$(gh release view "${TAG:?}" --repo 22nsuk/KG-next \
@@ -370,7 +383,7 @@ python3 scripts/generate_app_icons.py
   - 同一提交的 CUDA 13.2 引擎（`cuda13.2-cudnn9.24`），自带 CUDA 13.2 + cuDNN 9.24 运行库。
   - 只提供便携包，需要支持 CUDA 13.2 的 NVIDIA 驱动。普通 NVIDIA 包仍是主推荐。
 - Linux NVIDIA 包：自编译 CUDA `12.1` 引擎，必须通过既有 ABI 上限与 Ubuntu 22.04/24.04 加载审计
-- Windows TensorRT：不内嵌到普通 Windows 主推荐包；按需安装使用 `47aadc08` 自编译的 `trt10.9.0-cuda12.8` 引擎，运行库不变。RTX 30/40/50 优先使用 CUDA；TensorRT 是 RTX 20、GTX 16 的可选项。每次发布仍强制生成离线 TensorRT 分卷及其 README、manifest、SHA-256 文件，缺少任一项不能公开
+- Windows TensorRT：不内嵌到普通 Windows 主推荐包；按需安装使用 `47aadc08` 自编译的 `trt10.9.0-cuda12.8` 引擎，运行库不变。RTX 40/50 优先使用 CUDA；TensorRT 是 RTX 30 系及以下（RTX 20、GTX 16、RTX 30）的可选项。每次发布仍强制生成离线 TensorRT 分卷及其 README、manifest、SHA-256 文件，缺少任一项不能公开
 - Windows 实验后端：DirectML、OpenVINO、ROCm `gfx103x/gfx110x/gfx1151/gfx120x` 只提供便携包；没有对应硬件时只能标记构建验证，不能冒充真机通过
 - `windows-x64-app-update.zip` 必须确认不含 `engines/`、`weights/`、NVIDIA runtime 或 TensorRT
 

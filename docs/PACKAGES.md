@@ -13,7 +13,7 @@
 
 这份文档讲的是当前维护版 `LizzieYzy Next` 的公开发布格式，不是旧 `lizzieyzy` 的历史发布布局。
 
-- 当前维护版公开主推 12 个首次下载稳定资产，另有 6 个 Windows 实验便携包和 1 个 Windows 免安装小更新包
+- 每次发布公开 25 个文件：主推 12 个首次下载稳定资产，另有 1 个 Windows NVIDIA CUDA 13.2 可选便携包、2 个 TensorRT 可选离线分卷（附带 README、manifest、SHA-256 共 3 个文件）、6 个 Windows 实验便携包和 1 个 Windows 免安装小更新包
 - Windows 默认优先推荐 `portable.zip`
 - RTX 20/30/40/50 NVIDIA 用户优先下载 `windows-x64-nvidia-cuda12-portable.zip`
 - AMD、Intel 或较老 NVIDIA 显卡用户下载 `windows-x64-opencl-portable.zip`
@@ -43,6 +43,7 @@
 | --- | --- | --- |
 | Windows 64 位 NVIDIA CUDA 免安装包 | `KG-next-<date>.<N>-windows-x64-nvidia-cuda12-portable.zip` | RTX 20/30/40/50 NVIDIA 显卡，推荐，解压即用 |
 | Windows 64 位 NVIDIA CUDA 安装器 | `KG-next-<date>.<N>-windows-x64-nvidia-cuda12-installer.exe` | RTX 20/30/40/50 NVIDIA 显卡，想保留安装流程 |
+| Windows 64 位 NVIDIA CUDA 13 可选免安装包 | `KG-next-<date>.<N>-windows-x64-nvidia-cuda13-portable.zip` | 驱动支持 CUDA 13.2 的 NVIDIA 显卡，可选；不确定时选上面的 CUDA 12.8 包 |
 | Windows 64 位 OpenCL 免安装包 | `KG-next-<date>.<N>-windows-x64-opencl-portable.zip` | AMD、Intel 或较老 NVIDIA 显卡，解压后直接运行 |
 | Windows 64 位 OpenCL 安装器 | `KG-next-<date>.<N>-windows-x64-opencl-installer.exe` | 想保留安装流程的 OpenCL 用户 |
 | Windows 64 位 CPU 兜底免安装包 | `KG-next-<date>.<N>-windows-x64-cpu-portable.zip` | 没有合适 GPU 或 GPU 版本无法启动时使用 |
@@ -59,7 +60,8 @@
 说明：
 
 - 新文件名的前缀为 `KG-next-<date>.<N>-`，其中 `<date>.<N>` 是去掉 `next-` 的标签版本号，`<N>` 是当天的发布编号。例如，若发布标签为 `next-2026-12-08.1`，文件名以 `KG-next-2026-12-08.1-` 开头。`next-2026-12-07.2` 及更早的版本保留 `<date>-windows64.…` 等旧文件名。
-- 当前维护版公开 release 主列表保留 12 个首次下载稳定资产；`windows-x64-app-update.zip` 是已有免安装用户的日常小更新资产，不是首次下载包。
+- 上表中 CUDA 13 可选包、免安装小更新包和 TensorRT 分卷之外的 12 个是首次下载稳定资产，构成 release 主列表；`windows-x64-app-update.zip` 是已有免安装用户的日常小更新资产，不是首次下载包。
+- `windows-x64-nvidia-cuda13-portable.zip` 自带 CUDA 13.2 + cuDNN 9.24 运行库，只有免安装包，需要支持 CUDA 13.2 的 NVIDIA 驱动；普通 NVIDIA 用户仍以 CUDA 12.8 包为主。
 - TensorRT 分卷包是可选资产，不计入普通用户主推荐路径；只下载 `.7z.001` 没用，必须下载全部 `.7z.00N`。
 - Windows 64 位现在优先推荐免安装包，安装器作为可选路径保留。
 - Windows 免安装包会在解压目录内启用便携模式，配置、日志、保存棋谱、下载权重和软件内安装的 TensorRT 文件都随这个文件夹保存，主要位于 `user-data/`。
@@ -95,6 +97,7 @@ ROCm 实验包内部路径较长：请先把 zip 移到 `C:\KG` 这类短目录�
 | `windows-x64-cpu-installer.exe` | 是 | 是 | 安装后从开始菜单或桌面打开 |
 | `windows-x64-nvidia-cuda12-portable.zip` | 是 | 是 | 解压后运行 `KG-next NVIDIA.exe` |
 | `windows-x64-nvidia-cuda12-installer.exe` | 是 | 是 | 安装后从开始菜单或桌面打开 |
+| `windows-x64-nvidia-cuda13-portable.zip` | 是 | 是 | 解压后运行 `KG-next NVIDIA CUDA13.exe` |
 | `windows-x64-app-update.zip` | 否 | 依赖兼容的旧免安装目录 | JCEF 运行时版本一致时覆盖主程序和启动器配置 |
 | `windows-x64-without-engine-portable.zip` | 是 | 否 | 解压后运行 `KG-next.exe` |
 | `windows-x64-without-engine-installer.exe` | 是 | 否 | 安装后从开始菜单或桌面打开 |
@@ -146,7 +149,7 @@ ROCm 实验包内部路径较长：请先把 zip 移到 `C:\KG` 这类短目录�
 - `windows-x64-app-update.zip` 只更新主程序，不包含新引擎或 B11；同树选点评估需要新完整包或支持 `focus` 的引擎。不支持时保留普通分析，选点评估不可用，不启动第二个引擎或切回旧协议
 - 完整包升级只迁移仍使用旧内置 `zhizi 28B` / `default.bin.gz` 的托管引擎；自定义权重、远程算力和启动方式不会被覆盖
 - 快速曲线轻量模型：可在 `KataGo 一键设置 -> 权重管理` 按需下载官方 `b10c384h6nbttflrs.bin.gz`（约 38 MB），不进入完整包或普通引擎列表。它只补齐已加载棋谱的缺失曲线，主棋盘分析、对局或整盘精析开始时会退出并释放显存
-- TensorRT 可选后端：RTX 20、GTX 16 用户可在软件内 `KataGo 一键设置` 中按需安装，支持断点续传；RTX 30/40/50 优先使用 CUDA，速度以本机实测为准。Release 上的 TensorRT 分卷包只是可选离线路径
+- TensorRT 可选后端：RTX 30 系及以下（RTX 20、GTX 16、RTX 30）用户可在软件内 `KataGo 一键设置` 中按需安装，支持断点续传；RTX 40/50 优先使用 CUDA。速度以本机实测为准。Release 上的 TensorRT 分卷包只是可选离线路径
 - TensorRT runtime 归档固定校验 SHA-256 `c2758eb60191f01a47b24f54700e5463f577ebe129cd18fe835d0aa9f1e1a16d`。预装包保留 TensorRT 作为主分析后端，并内置轻量 CUDA 伴随引擎供 AI 陪练加载 HumanSL；准备陪练时会暂时释放前台持续分析的 GPU 计算资源，退出或失败后通过幂等 lease 仅恢复仍是当前目标的原引擎
 - 旧版 `nvidia50-cuda` 配置继续识别，但新下载统一迁移到 `windows-x64-nvidia-cuda12` CUDA 包
 - TensorRT 安装界面会用 `nvidia-smi` 检测本机 NVIDIA GPU，并在无法读取 Compute Capability 时使用轻量型号映射作为 fallback
@@ -230,7 +233,7 @@ OUT_DIR=dist/perf SCENARIO=startup DURATION_SECONDS=45 \
 - Windows 64 位主推荐资产是 `portable.zip`
 - Windows 64 位提供 `opencl`、`cpu`、统一 `nvidia-cuda12` 三条内置引擎线的安装器和便携包
 - Windows 64 位无引擎包同时提供安装器和 `-portable.zip`
-- 当前公开 release 主列表固定为 12 个首次下载稳定资产；另有 6 个 DirectML/OpenVINO/ROCm 实验便携包；`windows-x64-app-update.zip` 是已有 Windows 免安装用户的小更新资产；TensorRT 分卷不替代软件内断点续传安装
+- 当前公开 release 主列表固定为 12 个首次下载稳定资产；另有 1 个 CUDA 13.2 可选便携包和 6 个 DirectML/OpenVINO/ROCm 实验便携包；`windows-x64-app-update.zip` 是已有 Windows 免安装用户的小更新资产；TensorRT 分卷不替代软件内断点续传安装
 - 旧的兼容 zip 只作为历史 tag 说明保留，不再放进主推荐区
 
 ## 相关文档
