@@ -764,7 +764,7 @@ class AnalysisEngineRequestTest {
       Lizzie.config.leelazConfig.remove("analysis-engine-ssh-info");
       Lizzie.config.analysisEngineCommand = "katago analysis -model custom.bin.gz";
       assertFalse(AnalysisEngine.automaticallyReusesPrimaryForeground(false));
-      Lizzie.config.analysisEngineCommand = RemoteComputeConfig.COMMAND_ZHIZI;
+      Lizzie.config.analysisEngineCommand = RemoteComputeConfig.COMMAND_CUSTOM_WS;
       assertFalse(AnalysisEngine.automaticallyReusesPrimaryForeground(false));
       Lizzie.config.analysisEngineCommand =
           "\"" + Files.createFile(folder.resolve("katago")) + "\" analysis";
@@ -889,7 +889,7 @@ class AnalysisEngineRequestTest {
       throws Exception {
     try (TestEnvironment env = TestEnvironment.open()) {
       Leelaz foreground = reusableForegroundEngine(true);
-      foreground.setEngineCommand(RemoteComputeConfig.COMMAND_ZHIZI);
+      foreground.setEngineCommand(RemoteComputeConfig.COMMAND_CUSTOM_WS);
       Lizzie.leelaz = foreground;
       Lizzie.config.analysisReuseCurrentEngine = false;
       Lizzie.config.quickAnalysisLightweightModelEnabled = false;
@@ -1886,8 +1886,8 @@ class AnalysisEngineRequestTest {
       engine.sendRequest(history.getCurrentHistoryNode());
       acknowledgedAnalyzeCommand(engine);
 
-      // Zhizi and custom WebSocket engines are never asked list_commands by this engine, so their
-      // bytes stay what they were: the search command alone names White.
+      // Custom WebSocket engines are never asked list_commands by this engine, so their bytes
+      // stay what they were: the search command alone names White.
       List<String> payloads =
           engine.sentCommands.stream()
               .map(command -> GtpCommandText.parse(command).payload())

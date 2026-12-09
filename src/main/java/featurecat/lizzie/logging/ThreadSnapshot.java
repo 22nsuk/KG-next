@@ -205,7 +205,6 @@ public final class ThreadSnapshot {
     boolean networkName =
         lower.contains("websocket")
             || lower.contains("webboard")
-            || lower.contains("zhizi")
             || lower.contains("yike")
             || lower.contains("network");
     boolean networkStack = false;

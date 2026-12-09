@@ -6,7 +6,6 @@ import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.gtp.KataRawNnResponse;
 import featurecat.lizzie.analysis.gtpconfig.GtpConfigurationProbe;
 import featurecat.lizzie.analysis.remote.EngineTransport;
-import featurecat.lizzie.analysis.remote.ZhiziGtpTransport;
 import featurecat.lizzie.analysis.remote.RemoteComputeConfig;
 import featurecat.lizzie.enginegame.EngineGamePlayMode;
 import featurecat.lizzie.enginegame.EngineGameSide;
@@ -1251,9 +1250,6 @@ public class Leelaz {
   }
 
   private static String deriveDisplayName(String rawName, String command) {
-    if (RemoteComputeConfig.isZhiziEngineCommand(command)) {
-      return RemoteComputeConfig.displayNameForZhiziArgs(RemoteComputeConfig.load().zhiziArgs);
-    }
     if (RemoteComputeConfig.isCustomWebSocketEngineCommand(command)) {
       return RemoteComputeConfig.displayNameForCustomWebSocketUrl(
           RemoteComputeConfig.load().customRemoteCode);
@@ -1729,11 +1725,7 @@ public class Leelaz {
     // can stop engine for switching weights
     ReaderStreamBinding startedReaderStreamBinding = currentReaderStreamBinding();
     AnalysisModelIdentity.Lookup provenanceLookup;
-    if (startedReaderStreamBinding.remoteTransport instanceof ZhiziGtpTransport zhizi) {
-      startedReaderStreamBinding.speedModelLookup =
-          B11ModelNotice.known(B11ModelNotice.isZhiziB11(zhizi.modelIdentifier()));
-      provenanceLookup = AnalysisModelIdentity.knownModel(zhizi.modelIdentifier());
-    } else if (!useRemoteCompute && !useJavaSSH && !isSSH && !modelLaunchCommands.isEmpty()) {
+    if (!useRemoteCompute && !useJavaSSH && !isSSH && !modelLaunchCommands.isEmpty()) {
       startedReaderStreamBinding.speedModelLookup =
           B11ModelNotice.local(modelLaunchCommands, startedReaderStreamBinding.processWorkingDirectory);
       provenanceLookup =

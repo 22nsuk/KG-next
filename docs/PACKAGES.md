@@ -65,7 +65,7 @@
 - Windows 免安装包会在解压目录内启用便携模式，配置、日志、保存棋谱、下载权重和软件内安装的 TensorRT 文件都随这个文件夹保存，主要位于 `user-data/`。
 - 已有 KG-next Windows 免安装版且 JCEF 运行时版本一致时，关闭软件后可把 `KG-next-<date>.<N>-windows-x64-app-update.zip` 解压到旧目录覆盖；它更新 `app/lizzie-yzy2.5.3-shaded.jar` 和 `app/KG-next*.cfg`，不会覆盖权重、引擎、运行环境、JCEF、readboard、TensorRT 或 `user-data/`。从 JCEF 127 旧包转到 152 时应使用完整包；只替换 JAR 会让内嵌网页无法打开。
 - KG-next 不发布旧版应用内更新器的 `lizzieyzy-next-update-manifest.json`，也不在 `app-update` zip 中保留 `lizzieyzy-next-core.jar` 别名。KG-next 的更新入口只打开本项目的 Release 页面；上游旧客户端读取的是上游发布地址，不能把上游 core zip 当作 KG-next 更新发布。core zip 内的 `lizzieyzy-next-core-update-manifest.json` 仍记录本次构建的版本、文件大小和 SHA-256，供手动覆盖包校验使用。
-- 远程算力不属于发布包资产：`设置 -> 远程算力中心` 只保存非敏感连接配置；勾选记住的智子凭据进入系统安全存储，不写普通配置。智子云算力、KaTrain/SWHub 自建远程服务或任何云端模型都不会打进安装包。
+- 远程算力不属于发布包资产：`设置 -> 远程算力中心` 只保存非敏感连接配置。KaTrain/SWHub 自建远程服务或任何云端模型都不会打进安装包。
 - 旧 tag 里如果还看到兼容 zip 或历史包，那属于历史发布格式。
 
 ### Windows 实验便携包
@@ -170,14 +170,9 @@ ROCm 实验包内部路径较长：请先把 zip 移到 `C:\KG` 这类短目录�
 
 如果本机显卡不够，或者临时想用更强算力，可以在软件内打开 `设置 -> 远程算力中心`：
 
-- `智子云算力`：手机号/邮箱登录后，软件会创建一个虚拟 KataGo 引擎，主引擎、实时分析、AI 对局、引擎对局、Kata形势和闪电分析都走同一类 GTP 桥接体验。
-- 智子算力套餐在软件内可直接选择：普通用户默认使用 `VIP 包月`，对应 `--gpu-type vip-share`；非 VIP 用户可在高级设置切换到 `按量 1x`，也可以按需选择 `3x/6x/12x/24x` 按调用计费档位。
-- 预设名称里的 `智子28B` 是默认模型，`TensorRT / CUDA` 是云端 KataGo 后端；这不是充值套餐名。高级用户仍可在参数里修改 `kata-name` / `kata-weight`，但普通用户不需要理解这些参数。
-- 智子登录凭据使用平台原生安全存储：Windows 为用户级 DPAPI、macOS 为 Keychain、Linux 为 Secret Service。安全存储不可用时不会回退到 Base64 或明文配置，只在当前运行期间保留，并提示下次需要重新登录。
 - `使用本机引擎`：随时切回本机已配置的 KataGo，不改变发布包里的离线引擎和权重。
 - `自建算力`：可直接粘贴兼容 KaTrain 的 `ws://` / `wss://` 分析链接，或导入二维码。还没有链接时，可在 Linux x86_64 NVIDIA GPU 服务器使用 [KataGo 远程算力一键部署](https://github.com/wimi321/katago-remote-one-click)，运行一条命令生成加密 `WSS` 链接和二维码，无需自行开放公网端口。
 - `旧版 SSH 兼容`：已有 SSH 远程引擎仍可通过引擎设置继续使用，不会被自建算力配置覆盖。
-- 密码只用于登录请求，不写入普通配置；用户可分别选择“记住登录”和“记住密码”，勾选的凭据仅保存到操作系统安全存储。远程算力的额度和费用以对应服务账号为准。
 
 ## 当前内置同步工具信息
 

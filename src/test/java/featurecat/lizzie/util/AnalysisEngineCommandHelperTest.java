@@ -154,7 +154,7 @@ class AnalysisEngineCommandHelperTest {
             "   ",
             "katago analysis -model missing-model.bin.gz",
             "katago.exe analysis",
-            "remote-compute://zhizi",
+            "remote-compute://custom-websocket",
             "ssh://example.invalid/katago",
             "ssh example.invalid /missing/katago analysis",
             quote(tempDir.resolve("ssh")) + " example.invalid /missing/katago analysis",

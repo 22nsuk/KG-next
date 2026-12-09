@@ -18,6 +18,7 @@ import featurecat.lizzie.util.LocaleFontSupport;
 import featurecat.lizzie.util.NetworkProxy;
 import featurecat.lizzie.util.OsPlatform;
 import featurecat.lizzie.util.Utils;
+import featurecat.lizzie.analysis.remote.RetiredZhiziSettings;
 import featurecat.lizzie.analysis.remote.SshEnginePasswords;
 import java.awt.Color;
 import java.awt.Frame;
@@ -1518,9 +1519,11 @@ public class Config {
     }
     JSONObject mergedcfg = readJsonObject(path);
     boolean removedRetiredShareSettings = removeRetiredShareSettings(mergedcfg, fileName);
+    boolean removedRetiredZhiziSettings =
+        fileName.equals(configFilename) && RetiredZhiziSettings.removeFromProfile(mergedcfg);
     int added = mergeDefaultKeys(mergedcfg, defaultCfg);
     if (needValidation) checkEmptyBlunderThresholds(mergedcfg);
-    if (added > 0 || removedRetiredShareSettings) {
+    if (added > 0 || removedRetiredShareSettings || removedRetiredZhiziSettings) {
       writeConfig(mergedcfg, file);
     }
     logConfig("load", created ? source + "/created-default" : source, "success", added, null);

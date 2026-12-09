@@ -21,50 +21,17 @@ class RemoteComputeDialogLayoutTest {
   void currentProviderStatusUsesTheActiveEngineInsteadOfSavedPreference() throws Exception {
     RemoteComputeConfig.State state = new RemoteComputeConfig.State();
     state.provider = RemoteComputeConfig.PROVIDER_LOCAL;
-    Leelaz activeZhizi = new Leelaz(RemoteComputeConfig.COMMAND_ZHIZI);
+    Leelaz activeCustom = new Leelaz(RemoteComputeConfig.COMMAND_CUSTOM_WS);
 
     assertEquals(
-        RemoteComputeConfig.PROVIDER_ZHIZI,
-        RemoteComputeDialog.activeProviderForStatus(activeZhizi, state));
+        RemoteComputeConfig.PROVIDER_CUSTOM,
+        RemoteComputeDialog.activeProviderForStatus(activeCustom, state));
 
-    state.provider = RemoteComputeConfig.PROVIDER_ZHIZI;
+    state.provider = RemoteComputeConfig.PROVIDER_CUSTOM;
     Leelaz activeLocal = new Leelaz("katago analysis -config analysis.cfg");
     assertEquals(
         RemoteComputeConfig.PROVIDER_LOCAL,
         RemoteComputeDialog.activeProviderForStatus(activeLocal, state));
-  }
-
-  @Test
-  void localizedButtonIncludesFractionalDpiSafetyPadding() {
-    JButton button = new JButton("Open official website");
-
-    assertTrue(
-        RemoteComputeDialog.localizedButtonWidth(button, 40)
-            >= button.getPreferredSize().width + 12);
-  }
-
-  @Test
-  void localizedTabsExpandPastLegacyFixedWidth() {
-    JButton first = new JButton("Zhizi Cloud");
-    JButton second = new JButton("User-provided remote computing service");
-
-    int width = RemoteComputeDialog.localizedButtonGroupWidth(292, 8, 12, first, second);
-
-    assertTrue(width > 292);
-    assertTrue(width >= first.getPreferredSize().width + second.getPreferredSize().width + 20);
-  }
-
-  @Test
-  void localizedTabsKeepEachButtonsPreferredWidth() {
-    JButton first = new JButton("Zhizi Cloud");
-    JButton second = new JButton("User-provided remote computing service");
-    JPanel group = RemoteComputeDialog.createLocalizedTabGroup(first, second);
-
-    group.setSize(group.getPreferredSize());
-    group.doLayout();
-
-    assertTrue(first.getWidth() >= first.getPreferredSize().width);
-    assertTrue(second.getWidth() >= second.getPreferredSize().width);
   }
 
   @Test
@@ -81,92 +48,6 @@ class RemoteComputeDialogLayoutTest {
     assertTrue(left.getWidth() >= 400);
     assertEquals(520, left.getHeight());
     assertEquals(520, right.getHeight());
-  }
-
-  @Test
-  void signedInAccountCardFillsItsColumnWithoutGrowingVertically() {
-    JPanel accountCard = new JPanel();
-    accountCard.setPreferredSize(new Dimension(240, 280));
-
-    RemoteComputeDialog.stretchHorizontally(accountCard);
-
-    assertEquals(Integer.MAX_VALUE, accountCard.getMaximumSize().width);
-    assertEquals(280, accountCard.getMaximumSize().height);
-  }
-
-  @Test
-  void zhiziWebsiteCardKeepsItsActionCompactAndContentVisible() {
-    JButton button = new JButton("Open official website");
-    JPanel card =
-        RemoteComputeDialog.createZhiziWebsiteCard(
-            button, "Zhizi official website", "www.zhizigo.cn");
-
-    assertTrue(card.getPreferredSize().height <= 96);
-    assertEquals(card.getPreferredSize().height, card.getMaximumSize().height);
-
-    card.setSize(520, card.getPreferredSize().height);
-    layoutTree(card);
-
-    Component title = findByName(card, "zhiziWebsiteTitle");
-    Component url = findByName(card, "zhiziWebsiteUrl");
-    Component action = findByName(card, "zhiziWebsiteAction");
-    assertNotNull(title);
-    assertNotNull(url);
-    assertNotNull(action);
-    assertTrue(button.getHeight() >= 42);
-    assertTrue(title.isVisible());
-    assertTrue(url.isVisible());
-    assertWithinParent(title);
-    assertWithinParent(url);
-    assertWithinParent(action);
-  }
-
-  @Test
-  void zhiziWebsiteCardAdaptsToLargeWindowsFontsWithoutClipping() {
-    JButton button = new JButton("Open official website");
-    button.setFont(button.getFont().deriveFont(22F));
-    JPanel card =
-        RemoteComputeDialog.createZhiziWebsiteCard(
-            button, "Zhizi official website", "www.zhizigo.cn");
-
-    card.setSize(560, card.getPreferredSize().height);
-    layoutTree(card);
-
-    assertTrue(card.getPreferredSize().height >= button.getPreferredSize().height + 26);
-    assertWithinParent(findByName(card, "zhiziWebsiteTitle"));
-    assertWithinParent(findByName(card, "zhiziWebsiteUrl"));
-    assertWithinParent(findByName(card, "zhiziWebsiteAction"));
-  }
-
-  @Test
-  void zhiziActionCardFitsConstrainedWindowsWorkAreaWithoutClippingWebsite() {
-    JPanel plan = new JPanel();
-    plan.setAlignmentX(Component.LEFT_ALIGNMENT);
-    plan.setPreferredSize(new Dimension(400, 169));
-    plan.setMinimumSize(new Dimension(0, 169));
-    plan.setMaximumSize(new Dimension(Integer.MAX_VALUE, 169));
-    JButton useButton = new JButton("Enable Zhizi Cloud");
-    useButton.setName("enableZhizi");
-    JButton localButton = new JButton("Switch to local engine");
-    localButton.setName("switchToLocal");
-    JButton websiteButton = new JButton("Open official website");
-    JPanel websiteCard =
-        RemoteComputeDialog.createZhiziWebsiteCard(
-            websiteButton, "Zhizi official website", "www.zhizigo.cn");
-    JPanel card =
-        RemoteComputeDialog.createZhiziActionCardLayout(
-            plan, useButton, localButton, websiteCard);
-
-    card.setSize(520, 417);
-    layoutTree(card);
-
-    assertWithinParent(plan);
-    assertWithinParent(useButton);
-    assertWithinParent(localButton);
-    assertWithinParent(websiteCard);
-    assertWithinParent(findByName(card, "zhiziWebsiteTitle"));
-    assertWithinParent(findByName(card, "zhiziWebsiteUrl"));
-    assertWithinParent(findByName(card, "zhiziWebsiteAction"));
   }
 
   @Test

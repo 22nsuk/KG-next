@@ -70,13 +70,10 @@ class LocalizationResourceParityTest {
   }
 
   @Test
-  void simplifiedChineseRemoteComputeUsesCanonicalZhiziBrandAndNaturalCopy()
-      throws IOException {
+  void simplifiedChineseRemoteComputeCopyHasNoHalfTranslatedFragments() throws IOException {
     ResourceFile simplified = read(ROOT.resolve("DisplayStrings_zh_CN.properties"));
-    assertEquals("智子云算力", simplified.values.get("RemoteCompute.zhizi"));
 
-    List<String> forbiddenFragments =
-        List.of("知子", "直子", "-click", "顶部-up", "KaTrain-compatible", "VIP worker");
+    List<String> forbiddenFragments = List.of("-click", "顶部-up", "KaTrain-compatible");
     for (Map.Entry<String, String> entry : simplified.values.entrySet()) {
       if (!entry.getKey().startsWith("RemoteCompute.")) {
         continue;
@@ -85,25 +82,6 @@ class LocalizationResourceParityTest {
         assertFalse(
             entry.getValue().contains(fragment),
             entry.getKey() + " contains an invalid Chinese localization fragment: " + fragment);
-      }
-    }
-  }
-
-  @Test
-  void allChineseRemoteComputeBundlesRejectMisspelledZhiziBrand() throws IOException {
-    for (String name :
-        List.of(
-            "DisplayStrings_zh_CN.properties",
-            "DisplayStrings_zh_TW.properties",
-            "DisplayStrings_zh_HK.properties")) {
-      ResourceFile bundle = read(ROOT.resolve(name));
-      for (Map.Entry<String, String> entry : bundle.values.entrySet()) {
-        if (!entry.getKey().startsWith("RemoteCompute.")) {
-          continue;
-        }
-        assertFalse(
-            entry.getValue().contains("知子") || entry.getValue().contains("\\u77E5\\u5B50"),
-            name + " contains the misspelled Zhizi brand at " + entry.getKey());
       }
     }
   }

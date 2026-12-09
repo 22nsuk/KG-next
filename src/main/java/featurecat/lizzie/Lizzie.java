@@ -6,7 +6,7 @@ import featurecat.lizzie.analysis.EngineFollowController;
 import featurecat.lizzie.analysis.EngineManager;
 import featurecat.lizzie.analysis.Leelaz;
 import featurecat.lizzie.analysis.LeelazEngineCommandSink;
-import featurecat.lizzie.analysis.remote.RemoteComputeConfig;
+import featurecat.lizzie.analysis.remote.RetiredZhiziSettings;
 import featurecat.lizzie.analysis.remote.SshEnginePasswords;
 import featurecat.lizzie.enginegame.EngineGameModule;
 import featurecat.lizzie.enginegame.EngineGameSnapshot;
@@ -392,6 +392,7 @@ public class Lizzie {
     firstLaunchSession = config.isNewProfile() || config.firstTimeLoad;
     resourceBundle = AppLocale.loadBundle(config.useLanguage);
     moveLegacySshPasswordsToCredentialStore();
+    forgetRetiredZhiziLogin();
     NetworkProxy.installSystemProxyPropertyFromSavedConfig();
     Utils.applyMaintainedDefaultSettings();
     // -Dsun.java2d.uiScale.enabled=false
@@ -471,10 +472,10 @@ public class Lizzie {
           text("EngineStartup.noBundledEngine", "No complete built-in engine setup was found."));
     }
     if (Lizzie.config.uiConfig.optBoolean("autoload-default", false)) {
-      startConfiguredEngine(-1, true);
+      start(-1, true);
     } else if (Lizzie.config.uiConfig.optBoolean("autoload-last", false)) {
       int lastEngine = Lizzie.config.uiConfig.optInt("last-engine", -1);
-      startConfiguredEngine(lastEngine, false);
+      start(lastEngine, false);
     } else if (Lizzie.config.uiConfig.optBoolean("autoload-empty", false)) {
       start(-1, false);
     } else {
@@ -494,7 +495,7 @@ public class Lizzie {
         if (defaultEngine < 0 || defaultEngine >= engineCount) {
           defaultEngine = 0;
         }
-        startConfiguredEngine(defaultEngine, true);
+        start(defaultEngine, true);
       } else {
         loadEngine = LoadEngine.createDialog();
         APP.info("application startup engine-selection");
@@ -513,6 +514,14 @@ public class Lizzie {
       SshEnginePasswords.migrateLegacyPasswords(config);
     } catch (IOException | RuntimeException failure) {
       APP.warn("Unable to commit SSH credential migration; previous settings remain active", failure);
+    }
+  }
+
+  private static void forgetRetiredZhiziLogin() {
+    try {
+      RetiredZhiziSettings.forgetStoredLogin(config);
+    } catch (IOException | RuntimeException failure) {
+      APP.warn("Unable to record the retired Zhizi login cleanup; next start retries", failure);
     }
   }
 
@@ -1174,12 +1183,6 @@ public class Lizzie {
         UIManager.put(key, f);
       }
     }
-  }
-
-  private static void startConfiguredEngine(int index, boolean loadDefault) {
-    RemoteComputeConfig.StartupSelection selection =
-        RemoteComputeConfig.resolveStartupSelection(index, loadDefault);
-    start(selection.engineIndex, selection.loadDefault);
   }
 
   static void applyOptionPaneLocalization(ResourceBundle bundle) {

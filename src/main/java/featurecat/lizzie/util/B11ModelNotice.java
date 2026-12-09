@@ -30,10 +30,6 @@ public final class B11ModelNotice {
         || name.matches("b11c768h12nbt3tflrs(?:-[a-z0-9-]+)?");
   }
 
-  public static boolean isZhiziB11(String modelIdentifier) {
-    return "11b768t".equalsIgnoreCase(modelIdentifier == null ? "" : modelIdentifier.trim());
-  }
-
   public static Lookup local(List<String> command, Path workingDirectory) {
     if (!hasHostModelPaths(command)) return known(false);
     List<String> frozenCommand = List.copyOf(command);

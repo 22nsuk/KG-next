@@ -52,11 +52,9 @@ Leela (including 0.11.0), Leela Zero/leelaz and SAI engine support has ended. Th
 | Avoid installation | Use the portable Windows packages |
 | Use board sync | Windows release packages include the native `readboard.exe` |
 | Keep quick-curve work off the main engine | Download the optional 38 MB official lightweight model from `KataGo Auto Setup -> Weight management`; it runs only while filling missing game-curve positions and releases the GPU before main analysis |
-| Use more compute than this PC provides | Open `Settings -> Remote Compute`, sign in to Zhizi Cloud Compute, and create a remote KataGo engine |
+| Use more compute than this PC provides | Open `Settings -> Remote Compute` and paste a KaTrain-compatible `ws`/`wss` link from your own KataGo server, or import its QR code |
 
-Remote Compute defaults to “VIP monthly” (`--gpu-type vip-share`). Non-VIP users can choose metered 1x / 3x / 6x tiers in Advanced Settings. The default preset uses the Zhizi 28B model; TensorRT and CUDA identify the cloud engine backend, not the billing plan.
-
-Saved login details are protected by Windows DPAPI, macOS Keychain, or Linux Secret Service and are not written to ordinary configuration. If secure storage is unavailable, credentials remain only until the app exits. The connection retries after interruption, and you can switch back to a local engine at any time.
+You can switch back to a local engine at any time from the same window.
 
 If you have a Linux x86_64 NVIDIA GPU server but no `WSS` link yet, use [KataGo Remote One-Click](https://github.com/wimi321/katago-remote-one-click). Run one command on the server to generate an encrypted link and QR code, then paste or import it under `Remote Compute -> Custom Compute`; no public inbound port is required.
 

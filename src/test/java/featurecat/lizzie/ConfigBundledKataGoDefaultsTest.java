@@ -91,8 +91,9 @@ public class ConfigBundledKataGoDefaultsTest {
     JSONObject migrated = new JSONObject(Files.readString(workDir.resolve("config.txt")));
     JSONArray engines = migrated.getJSONObject("leelaz").getJSONArray("engine-settings-list");
     assertEquals(2, engines.length());
+    // The copy is byte-for-byte; retired Zhizi settings are cleaned when the profile loads.
     assertEquals(
-        RemoteComputeConfig.PROVIDER_ZHIZI,
+        "zhizi",
         migrated
             .getJSONObject("leelaz")
             .getJSONObject(RemoteComputeConfig.CONFIG_KEY)
@@ -533,7 +534,7 @@ public class ConfigBundledKataGoDefaultsTest {
             bundledGtpCommand(other),
             bundledGtpCommand(root) + " -override-config numSearchThreads=2",
             "ssh user@example katago gtp",
-            "remote-compute://zhizi")) {
+            RemoteComputeConfig.COMMAND_CUSTOM_WS)) {
       config.config =
           new JSONObject()
               .put("ui", new JSONObject().put("autoload-empty", true))
@@ -977,7 +978,7 @@ public class ConfigBundledKataGoDefaultsTest {
     String command = switch (kind) {
       case "path" -> "katago analysis -model model.bin.gz";
       case "ssh" -> "ssh user@host " + missingBundle;
-      case "remote" -> RemoteComputeConfig.COMMAND_ZHIZI;
+      case "remote" -> RemoteComputeConfig.COMMAND_CUSTOM_WS;
       case "external" -> quote(root.resolve("external/katago")) + " analysis";
       default -> missingBundle;
     };
@@ -1003,7 +1004,7 @@ public class ConfigBundledKataGoDefaultsTest {
             .put("first-time-load", false)
             .put("autoload-empty", true)
             .put("default-engine", 0)
-            .put("analysis-engine-command", RemoteComputeConfig.COMMAND_ZHIZI)
+            .put("analysis-engine-command", RemoteComputeConfig.COMMAND_CUSTOM_WS)
             .put("analysis-engine-command-customized", false);
     JSONObject sshEngine =
         new JSONObject()
@@ -1014,8 +1015,8 @@ public class ConfigBundledKataGoDefaultsTest {
             .put("isDefault", true);
     JSONObject remoteEngine =
         new JSONObject()
-            .put("name", "Zhizi Cloud")
-            .put("command", RemoteComputeConfig.COMMAND_ZHIZI)
+            .put("name", "Self-hosted")
+            .put("command", RemoteComputeConfig.COMMAND_CUSTOM_WS)
             .put("isDefault", false);
     JSONObject javaSshEngine =
         new JSONObject()
@@ -1035,9 +1036,10 @@ public class ConfigBundledKataGoDefaultsTest {
 
     JSONArray engines = leelaz.getJSONArray("engine-settings-list");
     assertEquals(sshCommand, engines.getJSONObject(0).getString("command"));
-    assertEquals(RemoteComputeConfig.COMMAND_ZHIZI, engines.getJSONObject(1).getString("command"));
+    assertEquals(
+        RemoteComputeConfig.COMMAND_CUSTOM_WS, engines.getJSONObject(1).getString("command"));
     assertEquals(javaSshCommand, engines.getJSONObject(2).getString("command"));
-    assertEquals(RemoteComputeConfig.COMMAND_ZHIZI, ui.getString("analysis-engine-command"));
+    assertEquals(RemoteComputeConfig.COMMAND_CUSTOM_WS, ui.getString("analysis-engine-command"));
     assertTrue(ui.getBoolean("autoload-empty"));
   }
 
@@ -1702,6 +1704,7 @@ public class ConfigBundledKataGoDefaultsTest {
     method.invoke(config);
   }
 
+  /** A profile saved while Zhizi Cloud was built in; portable migration copies it as-is. */
   private static JSONObject richPortableConfig() {
     JSONObject localEngine =
         new JSONObject()
@@ -1711,11 +1714,11 @@ public class ConfigBundledKataGoDefaultsTest {
     JSONObject zhiziEngine =
         new JSONObject()
             .put("name", "Zhizi Cloud")
-            .put("command", RemoteComputeConfig.COMMAND_ZHIZI)
+            .put("command", "remote-compute://zhizi")
             .put("isDefault", true);
     JSONObject remote =
         new JSONObject()
-            .put("provider", RemoteComputeConfig.PROVIDER_ZHIZI)
+            .put("provider", "zhizi")
             .put("zhizi-identifier", "saved-user")
             .put("remember-zhizi-token", true)
             .put("remember-zhizi-password", true);

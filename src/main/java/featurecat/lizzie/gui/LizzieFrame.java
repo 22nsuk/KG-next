@@ -21381,17 +21381,7 @@ public class LizzieFrame extends JFrame {
   }
 
   public void openRemoteComputeCenter() {
-    RemoteComputeDialog dialog;
-    try {
-      dialog = new RemoteComputeDialog(this);
-    } catch (IOException e) {
-      JOptionPane.showMessageDialog(
-          this,
-          e.getMessage(),
-          text("NetworkProxy.settingsTitle", "Network proxy settings"),
-          JOptionPane.WARNING_MESSAGE);
-      return;
-    }
+    RemoteComputeDialog dialog = new RemoteComputeDialog(this);
     dialog.setVisible(true);
     dialog.toFront();
   }

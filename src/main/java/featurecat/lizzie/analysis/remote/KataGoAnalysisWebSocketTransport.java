@@ -57,10 +57,8 @@ public class KataGoAnalysisWebSocketTransport implements EngineTransport {
 
   private final URI remoteUri;
   private final HttpClient httpClient;
-  private final ZhiziGtpTransport.BlockingByteInputStream stdout =
-      new ZhiziGtpTransport.BlockingByteInputStream();
-  private final ZhiziGtpTransport.BlockingByteInputStream stderr =
-      new ZhiziGtpTransport.BlockingByteInputStream();
+  private final BlockingByteInputStream stdout = new BlockingByteInputStream();
+  private final BlockingByteInputStream stderr = new BlockingByteInputStream();
   private final GtpCommandOutputStream stdin = new GtpCommandOutputStream();
   private final AtomicLong queryCounter = new AtomicLong();
   private final AtomicBoolean open = new AtomicBoolean(false);

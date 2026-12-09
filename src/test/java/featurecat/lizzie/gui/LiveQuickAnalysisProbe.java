@@ -3,65 +3,41 @@ package featurecat.lizzie.gui;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.EngineManager;
 import featurecat.lizzie.analysis.Leelaz;
-import featurecat.lizzie.analysis.remote.CredentialStore;
-import featurecat.lizzie.analysis.remote.RemoteComputeConfig;
 import featurecat.lizzie.rules.BoardHistoryNode;
-import io.socket.client.Socket;
 import java.awt.image.BufferedImage;
-import java.io.Console;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.Arrays;
-import java.util.Optional;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.imageio.ImageIO;
-import javax.swing.AbstractButton;
-import javax.swing.JPasswordField;
-import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Explicit, interactive real-service acceptance; never run by CI or with saved credentials. */
+/** Explicit local-engine acceptance with a real KataGo; never run by CI. */
 public final class LiveQuickAnalysisProbe {
   private static Path work;
   private static String stage = "initialization";
-  private static String accountToken = "";
-  private static String password = "";
 
   public static void main(String[] args) throws Exception {
     if (args.length != 4) {
       throw new IllegalArgumentException(
-          "mode(remote/local-shared/local-dedicated) work engine model");
+          "mode(local-shared/local-dedicated) work engine model");
     }
     String mode = args[0];
-    if (!mode.equals("remote") && !mode.equals("local-shared") && !mode.equals("local-dedicated")) {
+    if (!mode.equals("local-shared") && !mode.equals("local-dedicated")) {
       throw new IllegalArgumentException("Unknown mode");
     }
     work = Path.of(args[1]).toAbsolutePath();
     if (Files.exists(work)) throw new IllegalArgumentException("Use a new isolated directory");
     Files.createDirectories(work);
-    String account = "";
-    if (mode.equals("remote")) {
-      Console console = System.console();
-      if (console == null)
-        throw new IllegalStateException("A private interactive terminal is required");
-      char[] identifier = console.readPassword("Account (hidden): ");
-      char[] secret = console.readPassword("Password (hidden): ");
-      account = new String(identifier);
-      password = new String(secret);
-      Arrays.fill(identifier, '\0');
-      Arrays.fill(secret, '\0');
-    }
     int exit = 1;
     try {
-      isolateCredentialStore();
       configure(mode, Path.of(args[2]), Path.of(args[3]));
       System.setProperty("lizzie.work.dir", work.toString());
       Lizzie.main(new String[0]);
@@ -69,10 +45,8 @@ public final class LiveQuickAnalysisProbe {
       featurecat.lizzie.logging.LoggingRuntime.current()
           .orElseThrow()
           .startFullTrace(java.util.Set.of(featurecat.lizzie.logging.TraceScope.ENGINE_GTP));
-      if (mode.equals("remote")) loginThroughDialog(account);
       await(LiveQuickAnalysisProbe::engineActive, 120, "engine-ready");
       Leelaz primary = Lizzie.leelaz;
-      check(!mode.equals("remote") || primary.useRemoteCompute, "Expected real remote engine");
       String game = game(40, "Chinese", "7.5");
       load(game);
       await(LiveQuickAnalysisProbe::curveComplete, 150, "first-curve-and-handback");
@@ -88,21 +62,6 @@ public final class LiveQuickAnalysisProbe {
           "Curve moved the user's selected node");
       assertForegroundGrows(primary);
       record("changed-rules-navigation PASS");
-
-      if (mode.equals("remote")) {
-        Object incarnation = primary.engineIncarnationToken();
-        load(game(38, "Chinese", "7.5"));
-        await(LiveQuickAnalysisProbe::quickRunning, 45, "curve-before-disconnect");
-        Object transport = field(primary, "remoteTransport");
-        Socket socket = (Socket) field(transport, "socket");
-        socket.disconnect();
-        await(
-            () -> !primary.isCurrentEngineIncarnationToken(incarnation), 90, "old-session-retired");
-        await(LiveQuickAnalysisProbe::curveComplete, 180, "reconnected-curve-and-handback");
-        assertForegroundGrows(primary);
-        screenshot("reconnected-curve");
-        record("real-disconnect-reconnect PASS");
-      }
 
       for (int i = 0; i < 3; i++) {
         load(game(41 + i, "Chinese", "7.5"));
@@ -151,20 +110,12 @@ public final class LiveQuickAnalysisProbe {
     } catch (Throwable failure) {
       record("result=FAIL stage=" + stage + " type=" + failure.getClass().getSimpleName());
       diagnostics();
-      // Do not serialize exception messages or login UI pixels from a real account.
       if (Lizzie.frame != null && Lizzie.frame.isShowing()) screenshot("failure-main-window");
     } finally {
       if (Lizzie.frame != null && Lizzie.frame.analysisEngine != null) {
         Lizzie.frame.analysisEngine.normalQuit();
       }
       if (Lizzie.leelaz != null) Lizzie.leelaz.normalQuit();
-      if (mode.equals("remote") && Lizzie.config != null) {
-        RemoteComputeConfig.clearZhiziToken();
-        RemoteComputeConfig.State cleared = RemoteComputeConfig.load();
-        cleared.zhiziIdentifier = "";
-        RemoteComputeConfig.save(cleared);
-      }
-      scanSecrets();
       System.exit(exit);
     }
   }
@@ -172,8 +123,8 @@ public final class LiveQuickAnalysisProbe {
   private static void configure(String mode, Path engine, Path model) throws Exception {
     JSONObject ui =
         new JSONObject()
-            .put("autoload-empty", mode.equals("remote"))
-            .put("autoload-default", !mode.equals("remote"))
+            .put("autoload-empty", false)
+            .put("autoload-default", true)
             .put("first-time-load", false)
             .put("use-language", 1)
             .put("auto-quick-analyze-on-load", true)
@@ -182,87 +133,31 @@ public final class LiveQuickAnalysisProbe {
             .put("analysis-engine-preload", false)
             .put("play-sound", false);
     JSONArray engines = new JSONArray();
-    if (!mode.equals("remote")) {
-      check(
-          Files.isRegularFile(engine) && Files.isRegularFile(model), "Local engine/model missing");
-      Path cfg = work.resolve("gtp.cfg");
-      Files.writeString(
-          cfg,
-          "rules = chinese\nnumSearchThreads = 4\nnnMaxBatchSize = 4\n"
-              + "nnCacheSizePowerOfTwo = 16\nnnMutexPoolSizePowerOfTwo = 12\n"
-              + "logToStderr = true\nlogAllGTPCommunication = true\nlogSearchInfo = true\nlogSearchInfoForChosenMove = false\n"
-              + "ponderingEnabled = false\nallowResignation = true\n"
-              + "resignThreshold = -0.90\nresignConsecTurns = 3\n");
-      String suffix = " -model " + quote(model) + " -config " + quote(cfg);
-      engines.put(
-          new JSONObject()
-              .put("command", quote(engine) + " gtp" + suffix)
-              .put("name", "Local acceptance")
-              .put("isDefault", true)
-              .put("width", 19)
-              .put("height", 19)
-              .put("komi", 7.5));
-      ui.put("analysis-engine-command", quote(engine) + " analysis" + suffix);
-    } else ui.put("analysis-engine-command", "");
+    check(Files.isRegularFile(engine) && Files.isRegularFile(model), "Local engine/model missing");
+    Path cfg = work.resolve("gtp.cfg");
+    Files.writeString(
+        cfg,
+        "rules = chinese\nnumSearchThreads = 4\nnnMaxBatchSize = 4\n"
+            + "nnCacheSizePowerOfTwo = 16\nnnMutexPoolSizePowerOfTwo = 12\n"
+            + "logToStderr = true\nlogAllGTPCommunication = true\nlogSearchInfo = true\nlogSearchInfoForChosenMove = false\n"
+            + "ponderingEnabled = false\nallowResignation = true\n"
+            + "resignThreshold = -0.90\nresignConsecTurns = 3\n");
+    String suffix = " -model " + quote(model) + " -config " + quote(cfg);
+    engines.put(
+        new JSONObject()
+            .put("command", quote(engine) + " gtp" + suffix)
+            .put("name", "Local acceptance")
+            .put("isDefault", true)
+            .put("width", 19)
+            .put("height", 19)
+            .put("komi", 7.5));
+    ui.put("analysis-engine-command", quote(engine) + " analysis" + suffix);
     Files.writeString(
         work.resolve("config.txt"),
         new JSONObject()
             .put("ui", ui)
             .put("leelaz", new JSONObject().put("engine-settings-list", engines))
             .toString());
-  }
-
-  private static void loginThroughDialog(String account) throws Exception {
-    RemoteComputeDialog[] dialog = new RemoteComputeDialog[1];
-    edt(
-        () -> {
-          dialog[0] = new RemoteComputeDialog(Lizzie.frame);
-          dialog[0].setVisible(true);
-          ((AbstractButton) field(dialog[0], "rememberToken")).setSelected(false);
-          ((AbstractButton) field(dialog[0], "rememberPassword")).setSelected(false);
-          ((JTextField) field(dialog[0], "accountField")).setText(account);
-          ((JPasswordField) field(dialog[0], "passwordField")).setText(password);
-          ((AbstractButton) field(dialog[0], "loginButton")).doClick();
-        });
-    await(() -> !RemoteComputeConfig.load().zhiziAccountToken.isBlank(), 45, "real-password-login");
-    accountToken = RemoteComputeConfig.load().zhiziAccountToken;
-    record("real-password-login PASS");
-    edt(
-        () -> {
-          check(
-              ((JPasswordField) field(dialog[0], "passwordField")).getPassword().length == 0,
-              "Login retained password in UI");
-          ((AbstractButton) field(dialog[0], "useZhiziButton")).doClick();
-        });
-    await(LiveQuickAnalysisProbe::engineActive, 120, "real-vip-enable");
-    edt(() -> dialog[0].dispose());
-    record("real-vip-enable PASS");
-  }
-
-  private static void isolateCredentialStore() throws Exception {
-    Field override = RemoteComputeConfig.class.getDeclaredField("credentialStoreOverride");
-    override.setAccessible(true);
-    override.set(
-        null,
-        new CredentialStore() {
-          public String backendName() {
-            return "acceptance-session-only";
-          }
-
-          public boolean isAvailable() {
-            return false;
-          }
-
-          public Optional<String> read(Kind kind, String account) {
-            return Optional.empty();
-          }
-
-          public void write(Kind kind, String account, String secret) {
-            throw new AssertionError("No persistence");
-          }
-
-          public void delete(Kind kind, String account) {}
-        });
   }
 
   private static String game(int moves, String rules, String komi) throws Exception {
@@ -432,19 +327,6 @@ public final class LiveQuickAnalysisProbe {
         text + "\n",
         java.nio.file.StandardOpenOption.CREATE,
         java.nio.file.StandardOpenOption.APPEND);
-  }
-
-  private static void scanSecrets() throws Exception {
-    try (var files = Files.walk(work)) {
-      for (Path file : files.filter(Files::isRegularFile).toList()) {
-        if (file.toString().endsWith(".png")) continue;
-        String content =
-            new String(Files.readAllBytes(file), java.nio.charset.StandardCharsets.UTF_8);
-        check(password.isEmpty() || !content.contains(password), "Password persisted");
-        check(accountToken.isEmpty() || !content.contains(accountToken), "Account token persisted");
-      }
-    }
-    record("credential-scan PASS");
   }
 
   private static String quote(Path path) {

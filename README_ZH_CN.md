@@ -52,11 +52,9 @@ Leela（包括 0.11.0）、Leela Zero/leelaz 和 SAI 引擎已停止支持。启
 | 少折腾配置 | 推荐整合包已内置 KataGo、默认权重和首次自动配置 |
 | 不想安装 | Windows 默认优先推荐 `portable.zip` 免安装包 |
 | 做棋盘同步 | Windows 主发布包已内置原生 `readboard.exe`，同步入口更清晰 |
-| 本机算力不够 | `设置 -> 远程算力中心` 可登录智子云算力，创建远程 KataGo 引擎后像本机引擎一样使用 |
+| 本机算力不够 | `设置 -> 远程算力` 可粘贴自建 KataGo 服务器的兼容 KaTrain 的 `ws`/`wss` 链接，或导入其二维码，然后像本机引擎一样使用 |
 
-远程算力中心默认使用“VIP 包月”（`--gpu-type vip-share`）；非 VIP 用户可在高级设置中切换到“按量 1x / 3x / 6x”等档位。默认预设使用智子28B模型。TensorRT/CUDA 指云端引擎后端，不是充值套餐名。
-
-勾选“记住登录/密码”后，凭据由 Windows DPAPI、macOS Keychain 或 Linux Secret Service 保护，不写入普通配置。系统安全存储不可用时，凭据只保留到程序退出。断线后会自动重连，也可一键切回本机引擎。
+可随时在同一窗口切回本机引擎。
 
 有 Linux x86_64 NVIDIA GPU 服务器、但还没有 `WSS` 链接时，可使用 [KataGo 远程算力一键部署](https://github.com/wimi321/katago-remote-one-click)。在服务器运行一条命令即可生成加密链接和二维码，再到 `远程算力 -> 自建算力` 中粘贴或导入；无需自行开放公网端口。
 
