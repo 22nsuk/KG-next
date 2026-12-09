@@ -149,7 +149,7 @@ ROCm 实验包内部路径较长：请先把 zip 移到 `C:\KG` 这类短目录�
 - `windows-x64-app-update.zip` 只更新主程序，不包含新引擎或 B11；同树选点评估需要新完整包或支持 `focus` 的引擎。不支持时保留普通分析，选点评估不可用，不启动第二个引擎或切回旧协议
 - 完整包升级只迁移仍使用旧内置 `zhizi 28B` / `default.bin.gz` 的托管引擎；自定义权重、远程算力和启动方式不会被覆盖
 - 快速曲线轻量模型：可在 `KataGo 一键设置 -> 权重管理` 按需下载官方 `b10c384h6nbttflrs.bin.gz`（约 38 MB），不进入完整包或普通引擎列表。它只补齐已加载棋谱的缺失曲线，主棋盘分析、对局或整盘精析开始时会退出并释放显存
-- TensorRT 可选后端：RTX 20、GTX 16 用户可在软件内 `KataGo 一键设置` 中按需安装，支持断点续传；RTX 30/40/50 优先使用 CUDA，速度以本机实测为准。Release 上的 TensorRT 分卷包只是可选离线路径
+- TensorRT 可选后端：RTX 30 系及以下（RTX 20、GTX 16、RTX 30）用户可在软件内 `KataGo 一键设置` 中按需安装，支持断点续传；RTX 40/50 优先使用 CUDA。速度以本机实测为准。Release 上的 TensorRT 分卷包只是可选离线路径
 - TensorRT runtime 归档固定校验 SHA-256 `c2758eb60191f01a47b24f54700e5463f577ebe129cd18fe835d0aa9f1e1a16d`。预装包保留 TensorRT 作为主分析后端，并内置轻量 CUDA 伴随引擎供 AI 陪练加载 HumanSL；准备陪练时会暂时释放前台持续分析的 GPU 计算资源，退出或失败后通过幂等 lease 仅恢复仍是当前目标的原引擎
 - 旧版 `nvidia50-cuda` 配置继续识别，但新下载统一迁移到 `windows-x64-nvidia-cuda12` CUDA 包
 - TensorRT 安装界面会用 `nvidia-smi` 检测本机 NVIDIA GPU，并在无法读取 Compute Capability 时使用轻量型号映射作为 fallback
