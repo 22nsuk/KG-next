@@ -1203,13 +1203,6 @@ public final class FunctionCatalog {
               "Menu.analyze",
               "Menu.tsumeGo"),
           menuEntry(
-              "menu.captureTsumeGo",
-              "Menu.captureTsumeGo",
-              "FunctionSearch.category.analysis",
-              TargetType.WINDOW,
-              "Menu.analyze",
-              "Menu.captureTsumeGo"),
-          menuEntry(
               "auto-analysis",
               "Menu.autoAnalyze",
               "FunctionSearch.category.analysis",

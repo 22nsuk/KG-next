@@ -395,6 +395,7 @@ public class Lizzie {
     moveLegacySshPasswordsToCredentialStore();
     forgetRetiredZhiziLogin();
     forgetRetiredAiCommentarySettings();
+    removeRetiredCaptureTsumeGoHelper();
     NetworkProxy.installSystemProxyPropertyFromSavedConfig();
     Utils.applyMaintainedDefaultSettings();
     // -Dsun.java2d.uiScale.enabled=false
@@ -532,6 +533,16 @@ public class Lizzie {
       RetiredAiCommentarySettings.forgetStoredApiKey();
     } catch (IOException | RuntimeException failure) {
       APP.warn("Unable to remove the retired AI commentary settings; next start retries", failure);
+    }
+  }
+
+  private static void removeRetiredCaptureTsumeGoHelper() {
+    try {
+      if (RetiredCaptureTsumeGoHelper.removeExtractedJar(config.getWorkDirectory().toPath())) {
+        APP.info("Removed the retired tsumego capture helper from the work directory");
+      }
+    } catch (IOException | RuntimeException failure) {
+      APP.warn("Unable to remove the retired tsumego capture helper; next start retries", failure);
     }
   }
 

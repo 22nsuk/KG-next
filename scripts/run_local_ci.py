@@ -92,6 +92,9 @@ DESKTOP_TESTS = {
     "featurecat.lizzie.gui.RetiredAiCommentaryStartupDesktopTest": TestSelection((
         "firstStartDeletesTheRememberedKeyAndTheSettingsFile",
     )),
+    "featurecat.lizzie.gui.RetiredCaptureTsumeGoStartupDesktopTest": TestSelection((
+        "firstStartRemovesTheExtractedHelperAndItsSettings",
+    )),
     "featurecat.lizzie.gui.VariationTreePublicationTest": TestSelection((
         "onlyCurrentTreeCanPublish",
     )),

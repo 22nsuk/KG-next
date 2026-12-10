@@ -4228,7 +4228,7 @@ class EngineManagerInitialStartupSynchronizationTest {
         int before = engine.commands.size();
         board.clear(false);
         board.reopen(9, 9);
-        flattenWithExtraStones(board, true);
+        flattenWithExtraStones(board);
         assertEquals(
             before,
             engine.commands.size(),
@@ -4369,7 +4369,7 @@ class EngineManagerInitialStartupSynchronizationTest {
           engine.commands.contains("boardsize 13"),
           "reopen must forward boardsize when idle");
 
-      flattenWithExtraStones(board, true);
+      flattenWithExtraStones(board);
       assertTrue(
           engine.containsCommand(play("B", 3, 3)),
           "flatten extra-stone feeds must reach the engine when idle");
@@ -6941,24 +6941,18 @@ class EngineManagerInitialStartupSynchronizationTest {
         Arguments.of("reopen", (HistoryOverwriteMutation) board -> board.reopen(9, 9)),
         Arguments.of(
             "flattenWithKomi",
-            (HistoryOverwriteMutation) board -> flattenWithExtraStones(board, true)),
-        Arguments.of(
-            "flattenExtraStones",
-            (HistoryOverwriteMutation) board -> flattenWithExtraStones(board, false)));
+            (HistoryOverwriteMutation)
+                EngineManagerInitialStartupSynchronizationTest::flattenWithExtraStones));
   }
 
-  private static void flattenWithExtraStones(Board board, boolean withKomi) {
+  private static void flattenWithExtraStones(Board board) {
     Stone[] stones = board.getHistory().getStones().clone();
     Zobrist zobrist = board.getHistory().getZobrist().clone();
     extraMoveForTsumego extra = new extraMoveForTsumego();
     extra.x = 3;
     extra.y = 3;
     extra.color = Stone.BLACK;
-    if (withKomi) {
-      board.flattenWithCondition(stones, zobrist, true, List.of(extra), 7.5);
-    } else {
-      board.flattenWithCondition(stones, zobrist, true, List.of(extra));
-    }
+    board.flattenWithCondition(stones, zobrist, true, List.of(extra), 7.5);
   }
 
   private static void sendFailOnErrorCommand(Leelaz engine, String command) throws Exception {

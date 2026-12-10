@@ -3379,17 +3379,6 @@ public class Menu extends JMenuBar {
           }
         });
     analyzeMenu.add(tsumeGoMenu);
-
-    final JFontMenuItem captureTsumeGo =
-        new JFontMenuItem(resourceBundle.getString("Menu.captureTsumeGo"));
-    captureTsumeGo.addActionListener(
-        new ActionListener() {
-          @Override
-          public void actionPerformed(ActionEvent e) {
-            Lizzie.frame.openCaptureTsumego();
-          }
-        });
-    analyzeMenu.add(captureTsumeGo);
     analyzeMenu.addSeparator();
 
     final JFontMenuItem autoAnalyze =
@@ -6323,7 +6312,6 @@ public class Menu extends JMenuBar {
     continueLadder.putClientProperty(AutoAnalyzeMenu.ACTION_PROPERTY, "menu.continueLadder");
     togglePonder.putClientProperty(AutoAnalyzeMenu.ACTION_PROPERTY, "analysis.toggle");
     tsumeGoMenu.putClientProperty(AutoAnalyzeMenu.ACTION_PROPERTY, "game.tsumego");
-    captureTsumeGo.putClientProperty(AutoAnalyzeMenu.ACTION_PROPERTY, "menu.captureTsumeGo");
     autoAnalyze.putClientProperty(AutoAnalyzeMenu.ACTION_PROPERTY, "auto-analysis");
     batchAnalyze.putClientProperty(AutoAnalyzeMenu.ACTION_PROPERTY, "batch-analysis");
     batchAnalysisMode.putClientProperty(AutoAnalyzeMenu.ACTION_PROPERTY, "batch-deep-analysis");
