@@ -164,7 +164,7 @@ KG-next 使用 [jcefmaven 152.0.6](https://github.com/jcefmaven/jcefmaven/releas
 
 #### 4. JVM 启动参数添加
 
-在 [CaptureTsumeGo.java](../src/main/java/featurecat/lizzie/analysis/CaptureTsumeGo.java) 和 [ReadBoard.java](../src/main/java/featurecat/lizzie/analysis/ReadBoard.java) 中添加了条件性 JVM 参数：
+在 `CaptureTsumeGo.java`（抓死活棋辅助程序，之后已移除）和 [ReadBoard.java](../src/main/java/featurecat/lizzie/analysis/ReadBoard.java) 中添加了条件性 JVM 参数：
 
 ```java
 if (Lizzie.javaVersion >= 17) {

@@ -1456,12 +1456,6 @@ public class Config {
   public int tsumeGoKoThreat = 1; // 1=双方,2=进攻,3=防守,4=无
   public int tsumeGoWallDistance = 1;
 
-  public int captureBlackOffset = 120;
-  public int captureBlackPercent = 25;
-  public int captureWhiteOffset = 120;
-  public int captureWhitePercent = 15;
-  public int captureGrayOffset = 80;
-
   public boolean exitAutoAnalyzeByPause = true;
   public boolean exitAutoAnalyzeTip = true;
 
@@ -2238,12 +2232,6 @@ public class Config {
     tsumeGoAttaker = uiConfig.optInt("tsume-go-attaker", 1);
     tsumeGoKoThreat = uiConfig.optInt("tsume-go-ko-threat", 1);
     tsumeGoWallDistance = uiConfig.optInt("tsume-go-wall-distance", 1);
-
-    captureBlackOffset = uiConfig.optInt("capture-black-offset", 120);
-    captureBlackPercent = uiConfig.optInt("capture-black-percent", 25);
-    captureWhiteOffset = uiConfig.optInt("capture-white-offset", 120);
-    captureWhitePercent = uiConfig.optInt("capture-white-percent", 15);
-    captureGrayOffset = uiConfig.optInt("capture-gray-percent", 80);
 
     enableClickReview = uiConfig.optBoolean("enable-click-review", false);
     contributeDisableRatingMatches =

@@ -8,8 +8,6 @@ import java.awt.GridLayout;
 import java.awt.Window;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
-import java.awt.event.KeyAdapter;
-import java.awt.event.KeyEvent;
 import javax.swing.Box;
 import javax.swing.ButtonGroup;
 import javax.swing.JDialog;
@@ -32,17 +30,6 @@ public class TsumeGoFrame extends JDialog {
     getContentPane().add(contentPane, BorderLayout.CENTER);
     getContentPane().add(buttonPane, BorderLayout.SOUTH);
     buttonPane.setLayout(new BorderLayout(0, 0));
-    JFontButton btnCapture =
-        new JFontButton(Lizzie.resourceBundle.getString("TsumeGoFrame.btnCapture"));
-    btnCapture.addActionListener(
-        new ActionListener() {
-          public void actionPerformed(ActionEvent e) {
-            Lizzie.frame.openCaptureTsumego();
-            dispose();
-          }
-        });
-    buttonPane.add(btnCapture, BorderLayout.WEST);
-    btnCapture.setFocusable(false);
 
     JPanel panel = new JPanel();
     panel.setBorder(new EmptyBorder(0, 0, 0, 0));
@@ -259,18 +246,6 @@ public class TsumeGoFrame extends JDialog {
             Lizzie.frame.refresh();
             setVisible(false);
             dispose();
-          }
-        });
-
-    addKeyListener(
-        new KeyAdapter() {
-          public void keyPressed(KeyEvent e) {
-            if (e.getKeyCode() == KeyEvent.VK_T) {
-              if (e.isShiftDown()) {
-                setVisible(false);
-                Lizzie.frame.startCaptureTsumeGo();
-              }
-            }
           }
         });
     pack();

@@ -421,7 +421,8 @@ public class InputIndependentMainBoard implements KeyListener {
         } else if (e.isAltDown()) {
           Lizzie.config.toggleShowComment();
         } else if (e.isShiftDown()) {
-          Lizzie.frame.startCaptureTsumeGo();
+          // Shift+T started the retired tsumego screen-capture helper. It stays unassigned so the
+          // old shortcut does not toggle the policy map instead.
         } else {
           Lizzie.frame.togglePolicy();
         }

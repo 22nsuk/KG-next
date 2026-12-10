@@ -13,7 +13,6 @@ import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.AnalysisEngine;
 import featurecat.lizzie.analysis.AnalysisResourceCoordinator;
 import featurecat.lizzie.analysis.AutomaticQuickAnalysisTask;
-import featurecat.lizzie.analysis.CaptureTsumeGo;
 import featurecat.lizzie.analysis.ContributeEngine;
 import featurecat.lizzie.analysis.EngineFollowController;
 import featurecat.lizzie.analysis.EngineManager;
@@ -657,7 +656,6 @@ public class LizzieFrame extends JFrame {
   public ContributeView contributeView;
 
   private TsumeGoFrame tsumeGoFrame;
-  private CaptureTsumeGoFrame captureTsumeGoFrame;
   public Controller ctrl;
 
   /** Creates a window */
@@ -22215,26 +22213,6 @@ public class LizzieFrame extends JFrame {
     }
     tsumeGoFrame = new TsumeGoFrame(this);
     tsumeGoFrame.setVisible(true);
-  }
-
-  public void startCaptureTsumeGo() {
-    setExtendedState(JFrame.ICONIFIED);
-    if (captureTsumeGoFrame != null && captureTsumeGoFrame.isVisible())
-      captureTsumeGoFrame.setVisible(false);
-    try {
-      new CaptureTsumeGo();
-    } catch (Throwable t) {
-      setExtendedState(JFrame.NORMAL);
-      t.printStackTrace();
-    }
-  }
-
-  public void openCaptureTsumego() {
-    if (captureTsumeGoFrame != null && captureTsumeGoFrame.isVisible()) {
-      captureTsumeGoFrame.setVisible(false);
-    }
-    captureTsumeGoFrame = new CaptureTsumeGoFrame();
-    captureTsumeGoFrame.setVisible(true);
   }
 
   public void newEmptyBoard() {
