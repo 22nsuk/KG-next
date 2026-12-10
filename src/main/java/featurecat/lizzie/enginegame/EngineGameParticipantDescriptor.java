@@ -8,7 +8,7 @@ public record EngineGameParticipantDescriptor(
     EngineParticipantIdentity identity,
     String displayName,
     boolean katago,
-    boolean sai,
+    boolean sayuri,
     KataGoRules.Summary rulesSummary) {
   public EngineGameParticipantDescriptor {
     identity = Objects.requireNonNull(identity, "identity");

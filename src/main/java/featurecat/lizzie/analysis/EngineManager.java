@@ -5452,8 +5452,8 @@ public class EngineManager {
     if (manager == null || engine == null || failedIncarnation == null) {
       return EngineGameRecoveryDisposition.NOT_ENGINE_GAME_PARTICIPANT;
     }
-    boolean unsupported = engine.classifyEngineGameRecoveryCause(failedIncarnation)
-        == EngineGameRecoveryCause.UNSUPPORTED_ENGINE;
+    String unsupportedReason = engine.unsupportedEngineReason(failedIncarnation);
+    boolean unsupported = unsupportedReason != null;
     EngineGameOwnerTransaction transaction;
     EngineGameDeferredRecovery recovery;
     EngineGameOperationLease preparationLease;
@@ -5533,7 +5533,7 @@ public class EngineManager {
     }
 
     String detail =
-        unsupported ? "Leela, Leela Zero, SAI and Pachi engines are no longer supported"
+        unsupported ? unsupportedReason
             : recovery.openClNativeExit
             ? "engine-game OpenCL participant exited"
             : recovery.remoteDisconnect
@@ -15906,10 +15906,10 @@ public class EngineManager {
     changeEngIco(1);
     LizzieFrame.menu.setBtnRankMark();
     if (plan != null && engineList != null) {
-      if (engineList.get(plan.whiteIndex()).isKatago || engineList.get(plan.whiteIndex()).isSai)
+      if (engineList.get(plan.whiteIndex()).isKatago || engineList.get(plan.whiteIndex()).isSayuri)
         Lizzie.board.isPkBoardKataW = true;
       else if (engineList.get(plan.blackIndex()).isKatago
-          || engineList.get(plan.blackIndex()).isSai)
+          || engineList.get(plan.blackIndex()).isSayuri)
         Lizzie.board.isPkBoardKataB = true;
       if (plan.genmove()) Lizzie.frame.restoreWRN(true);
     }

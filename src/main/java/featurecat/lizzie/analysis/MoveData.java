@@ -607,49 +607,6 @@ public class MoveData {
     return result;
   }
 
-  /**
-   * Parses a leelaz summary output line. For example:
-   *
-   * <p>0.15 0.16
-   *
-   * <p>P16 -> 4 (V: 50.94%) (N: 5.79%) PV: P16 N18 R5 Q5 D4 -> 1393 (V: 51.16%) (N: 58.90%) PV: D4
-   * D17 Q4 C6 F3 C12 K17 O17 G17 F16 E18 G16 E17 E16 H17 D18 D16 E19 F17 D15 C16 B17 B16 C17
-   *
-   * <p>0.17
-   *
-   * <p>Q4 -> 4348 (V: 43.88%) (LCB: 43.81%) (N: 18.67%) PV: Q4 D16 D4 Q16 R14 R6 C1
-   *
-   * @param summary line of summary output
-   */
-  public static MoveData fromSummary(String summary) {
-    Matcher match = summaryPattern.matcher(summary.trim());
-    if (!match.matches()) {
-      Matcher matchold = summaryPatternold.matcher(summary.trim());
-      if (!matchold.matches()) {
-        Lizzie.gtpConsole.addLine("Summary err");
-        return null;
-        // throw new IllegalArgumentException("Unexpected summary format: " + summary);
-      } else {
-        MoveData result = new MoveData();
-        result.coordinate = matchold.group(1);
-        result.playouts = Integer.parseInt(matchold.group(2));
-        result.winrate = Double.parseDouble(matchold.group(3));
-        result.variation =
-            Arrays.asList(matchold.group(4).split(" ", Lizzie.config.limitBranchLength));
-        // result.variation = Arrays.asList(matchold.group(4).split(" "));
-        return result;
-      }
-    } else {
-      MoveData result = new MoveData();
-      result.coordinate = match.group(1);
-      result.playouts = Integer.parseInt(match.group(2));
-      result.winrate = Double.parseDouble(match.group(3));
-      result.variation = Arrays.asList(match.group(5).split(" ", Lizzie.config.limitBranchLength));
-      // result.variation = Arrays.asList(match.group(5).split(" "));
-      return result;
-    }
-  }
-
   public static MoveData fromSummarySai(String summary) {
     Matcher match = summaryPatternSai.matcher(summary.trim());
     if (match.matches()) {
@@ -690,12 +647,6 @@ public class MoveData {
       return result;
     } else return null;
   }
-
-  private static Pattern summaryPattern =
-      Pattern.compile(
-          "^ *(\\w\\d*) -> *(\\d+) \\(V: ([^%)]+)%\\) \\(LCB: ([^%)]+)%\\) \\([^\\)]+\\) PV: (.+).*$");
-  private static Pattern summaryPatternold =
-      Pattern.compile("^ *(\\w\\d*) -> *(\\d+) \\(V: ([^%)]+)%\\) \\([^\\)]+\\) PV: (.+).*$");
 
   private static Pattern summaryPatternSai =
       Pattern.compile(

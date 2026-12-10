@@ -73,7 +73,7 @@ class EngineGamePresentationTest {
     EngineGameSnapshot liveNextGame = playing(false, 9, 8);
 
     assertTrue(EngineGamePresentation.whiteKatago(info, liveNextGame));
-    assertTrue(EngineGamePresentation.whiteSai(info, liveNextGame));
+    assertTrue(EngineGamePresentation.whiteSayuri(info, liveNextGame));
     assertFalse(EngineGamePresentation.blackKatago(info, liveNextGame));
     assertEquals("OldWhite", EngineGamePresentation.whiteDescriptor(info).displayName());
   }

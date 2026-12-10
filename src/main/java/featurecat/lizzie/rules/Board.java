@@ -5825,7 +5825,7 @@ public class Board {
           && currentData.lastMoveColor != Stone.EMPTY
           && shouldForwardHistoryNavigationToPrimaryEngine()) {
         boolean nopass = false;
-        if (!Lizzie.leelaz.isKatago || Lizzie.leelaz.isSai) {
+        if (!Lizzie.leelaz.isKatago || Lizzie.leelaz.isSayuri) {
           if (isPass && previousCurrentNode.previous().isPresent()) nopass = true;
         }
         if (!nopass) {

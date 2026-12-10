@@ -1472,7 +1472,7 @@ public class WinrateGraph {
           }
         }
       } else if (Lizzie.board.isKataBoard
-          || (Lizzie.leelaz != null && (Lizzie.leelaz.isSai || Lizzie.leelaz.isKatago))) {
+          || (Lizzie.leelaz != null && (Lizzie.leelaz.isSayuri || Lizzie.leelaz.isKatago))) {
         setMaxScoreLead(node);
         double lastscoreMean = -500;
         lastNodeOk = false;
@@ -2438,7 +2438,7 @@ public class WinrateGraph {
     return (snapshot.playing()
             && (EngineGamePresentation.whiteKatago(
                     EngineGamePresentation.currentHistoryInfo(), snapshot)
-                || EngineGamePresentation.whiteSai(
+                || EngineGamePresentation.whiteSayuri(
                     EngineGamePresentation.currentHistoryInfo(), snapshot)))
         || (Lizzie.board != null && Lizzie.board.isPkBoardKataW);
   }
@@ -2448,7 +2448,7 @@ public class WinrateGraph {
     return (snapshot.playing()
             && (EngineGamePresentation.blackKatago(
                     EngineGamePresentation.currentHistoryInfo(), snapshot)
-                || EngineGamePresentation.blackSai(
+                || EngineGamePresentation.blackSayuri(
                     EngineGamePresentation.currentHistoryInfo(), snapshot)))
         || (Lizzie.board != null && Lizzie.board.isPkBoardKataB);
   }
@@ -3085,7 +3085,7 @@ public class WinrateGraph {
     boolean engineOrPkBoard =
         engineGamePlaying() || (Lizzie.board != null && Lizzie.board.isPkBoard);
     boolean saiOrKatago =
-        Lizzie.leelaz != null && (Lizzie.leelaz.isSai || Lizzie.leelaz.isKatago);
+        Lizzie.leelaz != null && (Lizzie.leelaz.isSayuri || Lizzie.leelaz.isKatago);
     boolean kataBoard = Lizzie.board != null && Lizzie.board.isKataBoard;
     return resolveScoreLeadAvailable(
         engineOrPkBoard, whiteKataScoreMode(), blackKataScoreMode(), saiOrKatago, kataBoard);
