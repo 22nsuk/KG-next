@@ -54,7 +54,6 @@ import featurecat.lizzie.rules.Movelist;
 import featurecat.lizzie.rules.NodeInfo;
 import featurecat.lizzie.rules.SGFParser;
 import featurecat.lizzie.rules.Stone;
-import featurecat.lizzie.teacher.CommentDisplayRenderer;
 import featurecat.lizzie.theme.MorandiPalette;
 import featurecat.lizzie.training.HumanSlTrainingSession;
 import featurecat.lizzie.util.AtomicSgfFileWriter;
@@ -11387,9 +11386,6 @@ public class LizzieFrame extends JFrame {
             + " font-size:1px; line-height:1px; background-color:"
             + foreground
             + ";}");
-    styleSheet.addRule("table {border-collapse:collapse; margin:4px 0;}");
-    styleSheet.addRule(
-        "th, td {border:1px solid " + foreground + "; padding:3px 6px; text-align:left;}");
   }
 
   private static void setRenderedComment(JPaintTextPane pane, String rendered) {

@@ -27,7 +27,7 @@ class PlatformCredentialStoreTest {
     assertTrue(mac.flattenedCommands().contains("cn.lizzieyzy.next.ssh-engine.password"));
     assertFalse(mac.flattenedCommands().contains("ssh-secret"));
 
-    RecordingRunner linux = new RecordingRunner();
+    FakeSecretTool linux = new FakeSecretTool();
     PlatformCredentialStore.create("Linux", Path.of("unused"), linux)
         .write(CredentialStore.Kind.SSH_ENGINE_PASSWORD, "reference", "ssh-secret");
     assertTrue(linux.flattenedCommands().contains("kind ssh-engine-password account reference"));
@@ -64,27 +64,83 @@ class PlatformCredentialStoreTest {
   }
 
   @Test
-  void aiCommentaryUsesAnIndependentMacKeychainService() throws Exception {
-    RecordingRunner runner = new RecordingRunner();
-    CredentialStore store = PlatformCredentialStore.create("Mac OS X", Path.of("unused"), runner);
+  void retiredAiCommentaryKeyIsDeletedFromTheServiceAndAttributesItWasSavedUnder()
+      throws Exception {
+    RecordingRunner mac = new RecordingRunner();
+    PlatformCredentialStore.create("Mac OS X", Path.of("unused"), mac)
+        .delete(CredentialStore.Kind.API_KEY, "provider-account");
+    assertTrue(
+        mac.flattenedCommands()
+            .contains(
+                "delete-generic-password -a provider-account -s"
+                    + " cn.lizzieyzy.next.ai-commentary.api-key"));
 
-    store.write(CredentialStore.Kind.API_KEY, "provider-account", "never-in-argv");
+    FakeSecretTool linux =
+        new FakeSecretTool().put(CredentialStore.Kind.API_KEY, "provider-account", "dummy-key");
+    PlatformCredentialStore.create("Linux", Path.of("unused"), linux)
+        .delete(CredentialStore.Kind.API_KEY, "provider-account");
+    assertTrue(
+        linux.flattenedCommands()
+            .contains(
+                "secret-tool clear application lizzieyzy-next kind api-key account"
+                    + " provider-account"));
+    assertTrue(linux.items.isEmpty());
+  }
 
-    String commands = runner.flattenedCommands();
-    assertTrue(commands.contains("cn.lizzieyzy.next.ai-commentary.api-key"));
-    assertFalse(commands.contains("cn.lizzieyzy.next.zhizi.api-key"));
-    assertFalse(commands.contains("never-in-argv"));
+  @Test
+  void linuxStoreIsAvailableOnlyWhenTheSecretServiceAnswers() {
+    FakeSecretTool running = new FakeSecretTool();
+    assertTrue(PlatformCredentialStore.create("Linux", Path.of("unused"), running).isAvailable());
+    assertTrue(running.items.isEmpty(), "The availability probe stores nothing");
+
+    FakeSecretTool unreachable = new FakeSecretTool();
+    unreachable.serviceReachable = false;
+    assertFalse(
+        PlatformCredentialStore.create("Linux", Path.of("unused"), unreachable).isAvailable());
+
+    FakeSecretTool missing = new FakeSecretTool();
+    missing.installed = false;
+    assertFalse(PlatformCredentialStore.create("Linux", Path.of("unused"), missing).isAvailable());
+  }
+
+  @Test
+  void linuxDeleteAcceptsNoMatchingItemButReportsServiceErrors() throws Exception {
+    FakeSecretTool tool =
+        new FakeSecretTool().put(CredentialStore.Kind.API_KEY, "provider-account", "dummy-key");
+    CredentialStore store = PlatformCredentialStore.create("Linux", Path.of("unused"), tool);
+
+    store.delete(CredentialStore.Kind.API_KEY, "provider-account");
+    assertTrue(tool.items.isEmpty());
+    store.delete(CredentialStore.Kind.API_KEY, "provider-account");
+
+    tool.put(CredentialStore.Kind.API_KEY, "provider-account", "dummy-key");
+    tool.serviceReachable = false;
+    assertThrows(
+        IOException.class, () -> store.delete(CredentialStore.Kind.API_KEY, "provider-account"));
+    assertEquals(1, tool.items.size());
+  }
+
+  @Test
+  void linuxReadReportsServiceErrorsInsteadOfAMissingSecret() throws Exception {
+    FakeSecretTool tool = new FakeSecretTool();
+    CredentialStore store = PlatformCredentialStore.create("Linux", Path.of("unused"), tool);
+
+    assertTrue(store.read(CredentialStore.Kind.SSH_ENGINE_PASSWORD, "reference").isEmpty());
+
+    tool.serviceReachable = false;
+    assertThrows(
+        IOException.class,
+        () -> store.read(CredentialStore.Kind.SSH_ENGINE_PASSWORD, "reference"));
   }
 
   @Test
   void linuxSecretServiceReceivesSecretsOnlyThroughStandardInput() throws Exception {
-    RecordingRunner runner = new RecordingRunner();
-    runner.readOutput = "linux-secret\n";
+    FakeSecretTool runner = new FakeSecretTool();
     CredentialStore store = PlatformCredentialStore.create("Linux", Path.of("unused"), runner);
 
     store.write(CredentialStore.Kind.ACCOUNT_TOKEN, "user@example.com", "never-in-argv");
     assertEquals(
-        "linux-secret",
+        "never-in-argv",
         store.read(CredentialStore.Kind.ACCOUNT_TOKEN, "user@example.com").orElseThrow());
 
     assertFalse(runner.flattenedCommands().contains("never-in-argv"));
@@ -178,7 +234,7 @@ class PlatformCredentialStoreTest {
       commands.add(List.copyOf(command));
       inputs.add(input == null ? "" : input);
       String flattened = String.join(" ", command);
-      if (flattened.contains("find-generic-password") || flattened.contains("secret-tool lookup")) {
+      if (flattened.contains("find-generic-password")) {
         return new PlatformCredentialStore.CommandResult(0, readOutput);
       }
       return new PlatformCredentialStore.CommandResult(0, "");

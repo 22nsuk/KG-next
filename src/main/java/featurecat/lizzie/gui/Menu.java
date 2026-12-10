@@ -11,7 +11,6 @@ import featurecat.lizzie.analysis.MoveRankEvaluationMode;
 import featurecat.lizzie.enginegame.EngineGamePresentation;
 import featurecat.lizzie.enginegame.EngineGameSnapshot;
 import featurecat.lizzie.enginegame.EngineGameKomiState;
-import featurecat.lizzie.teacher.TeacherDialog;
 import featurecat.lizzie.theme.MorandiPalette;
 import featurecat.lizzie.theme.Theme;
 import featurecat.lizzie.training.HumanSlTrainingSession;
@@ -69,7 +68,6 @@ public class Menu extends JMenuBar {
   public static JFontMenu quickLinks;
   private JFontMenu contributeMenu;
   private JFontButton aiCoachButton;
-  private JFontButton aiCommentaryButton;
   JFontMenuItem shutdownAllEngine;
   JFontMenuItem shutdownCurrentEngine;
   JFontMenuItem restartCurrentEngine;
@@ -3359,10 +3357,6 @@ public class Menu extends JMenuBar {
         });
     analyzeMenu.add(togglePonder);
 
-    final JFontMenuItem aiCommentary =
-        new JFontMenuItem(resourceBundle.getString("Menu.aiCommentary"));
-    aiCommentary.addActionListener(event -> TeacherDialog.show(Lizzie.frame));
-    analyzeMenu.add(aiCommentary);
     analyzeMenu.addSeparator();
 
     final JFontMenuItem hawkEye2 =
@@ -5618,26 +5612,9 @@ public class Menu extends JMenuBar {
         .setAccessibleDescription(resourceBundle.getString("Menu.aiCoach.tip"));
     aiCoachButton.addActionListener(event -> Lizzie.frame.handleAiCoachToolbarAction());
 
-    aiCommentaryButton = new JFontButton(resourceBundle.getString("Menu.aiCommentary"));
-    aiCommentaryButton.setName("aiCommentaryToolbarButton");
-    aiCommentaryButton.setFont(baseMenuFont.deriveFont(Font.BOLD));
-    aiCommentaryButton.setMargin(new Insets(0, 10, 0, 10));
-    HumanSlTrainingStyle.styleSecondary(aiCommentaryButton);
-    AppleStyleSupport.preserveCustomButtonStyle(aiCommentaryButton);
-    aiCommentaryButton.setToolTipText(resourceBundle.getString("Menu.aiCommentary"));
-    aiCommentaryButton
-        .getAccessibleContext()
-        .setAccessibleName(resourceBundle.getString("Menu.aiCommentary"));
-    aiCommentaryButton
-        .getAccessibleContext()
-        .setAccessibleDescription(resourceBundle.getString("Teacher.subtitle"));
-    aiCommentaryButton.addActionListener(event -> TeacherDialog.show(Lizzie.frame));
     configureAiFeatureButton(aiCoachButton);
-    configureAiFeatureButton(aiCommentaryButton);
     this.add(Box.createHorizontalStrut(6));
     this.add(aiCoachButton);
-    this.add(Box.createHorizontalStrut(6));
-    this.add(aiCommentaryButton);
     this.addComponentListener(
         new ComponentAdapter() {
           @Override
@@ -6345,7 +6322,6 @@ public class Menu extends JMenuBar {
         AutoAnalyzeMenu.ACTION_PROPERTY, "menu.convertCurrentPosition");
     continueLadder.putClientProperty(AutoAnalyzeMenu.ACTION_PROPERTY, "menu.continueLadder");
     togglePonder.putClientProperty(AutoAnalyzeMenu.ACTION_PROPERTY, "analysis.toggle");
-    aiCommentary.putClientProperty(AutoAnalyzeMenu.ACTION_PROPERTY, "analysis.commentary");
     tsumeGoMenu.putClientProperty(AutoAnalyzeMenu.ACTION_PROPERTY, "game.tsumego");
     captureTsumeGo.putClientProperty(AutoAnalyzeMenu.ACTION_PROPERTY, "menu.captureTsumeGo");
     autoAnalyze.putClientProperty(AutoAnalyzeMenu.ACTION_PROPERTY, "auto-analysis");
@@ -6483,7 +6459,6 @@ public class Menu extends JMenuBar {
         AutoAnalyzeMenu.ACTION_PROPERTY, "settings.black-winrate");
     hawkEye2.putClientProperty(AutoAnalyzeMenu.ACTION_PROPERTY, "analysis.bad-moves");
     breakGame.putClientProperty(AutoAnalyzeMenu.ACTION_PROPERTY, "game.stop-human");
-    aiCommentaryButton.putClientProperty(AutoAnalyzeMenu.ACTION_PROPERTY, "analysis.commentary");
   }
 
   /** Resolves the current menu objects; dynamic menu instances are never cached by search. */
@@ -10954,7 +10929,7 @@ public class Menu extends JMenuBar {
   }
 
   private void refreshAiFeatureLabels() {
-    if (aiCoachButton == null || aiCommentaryButton == null) {
+    if (aiCoachButton == null) {
       return;
     }
     boolean compact = getWidth() > 0 && getWidth() < 900;
@@ -10964,8 +10939,6 @@ public class Menu extends JMenuBar {
         && aiCoachButton.getClientProperty("lizzie.aiCoach.dynamicLabel") == null) {
       aiCoachButton.setText(resourceBundle.getString("Menu.aiCoach"));
     }
-    aiCommentaryButton.setText(
-        resourceBundle.getString(compact ? "Menu.aiCommentary.short" : "Menu.aiCommentary"));
   }
 
   public void updateAiCoachState(HumanSlTrainingSession.State state) {

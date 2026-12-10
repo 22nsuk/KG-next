@@ -18,8 +18,14 @@ public final class SshCredentialTestStore implements CredentialStore {
     RemoteComputeConfig.setCredentialStoreForTests(this);
   }
 
+  /** Also stands in for the store the retired AI commentary feature kept beside its settings. */
+  public void installForRetiredAiCommentary() {
+    RetiredAiCommentarySettings.setCredentialStoreForTests(this);
+  }
+
   public static void reset() {
     RemoteComputeConfig.resetCredentialStateForTests();
+    RetiredAiCommentarySettings.setCredentialStoreForTests(null);
   }
 
   @Override

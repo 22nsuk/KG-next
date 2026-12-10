@@ -148,7 +148,7 @@ powershell -ExecutionPolicy Bypass -File scripts/run_local_ci.ps1 -Profile All -
 | `repository` | 换行自测、换行、Markdown 链接、引擎/模型元数据、直接消费文档的 Python 检查 | 换行、引擎/模型元数据 | Portable 的签名清理 fixture 使用 POSIX Bash；不查找 Maven/PowerShell |
 | `scripts` | Python 辅助脚本、KataGo shell、Bash 语法、Linux 主机上的产品 runner fixture | JCEF、NVIDIA、RTX50 PowerShell 语法、原生 CI 进程监督检查 | Portable 需 Bash；Linux x86_64 另需 `unshare`、`ip`、`nft` 和可用的非特权 user/network namespace；Windows 需 PowerShell 7 |
 | `java` | 原完整 Maven verify | 完整 Maven verify（包括凭据测试） | Maven、JDK 21；不查找 Bash/PowerShell |
-| `desktop` | 生产窗口导航 / 搜索输入 / 解说与 SGF 保存测试 | 相同显式测试选择；不代表 Windows 原生 UI 验收 | Maven、JDK 21、可用显示环境；Linux 使用 Xvfb |
+| `desktop` | 生产窗口导航 / 搜索输入 / SGF 保存测试 | 相同显式测试选择；不代表 Windows 原生 UI 验收 | Maven、JDK 21、可用显示环境；Linux 使用 Xvfb |
 | `desktop-races` | 显式声明的 worker/EDT、保存、请求归属和窗口生命周期用例 | 相同显式测试选择 | 同 `desktop` |
 | `engine-process` | `ENGINE_PROCESS_REQUIRED_TESTS` 中的 23 个方法 | 相同 23 个方法的原生 Windows 执行 | Maven、JDK 21、可用显示环境；Linux 使用 Xvfb |
 | `native-clipboard` | 真实 macOS 上的 AppKit 与跨进程剪贴板检查 | 仅允许 dry-run；不替代 macOS | macOS、Maven、JDK 21、可用显示环境 |
@@ -234,7 +234,6 @@ LANG=C.UTF-8 LC_ALL=C.UTF-8 xvfb-run -a -s '-screen 0 3840x2160x24 -nolisten tcp
 - `EngineGameParametersDialogTest` 的韩文输入标签、Tab/Enter/Esc、确认等待与失败重试场景
 - `SetKataEnginesHitTest` 的专用 PDA 字体布局、键盘操作、非有限数拒绝、原配置和引擎状态保留场景
 - `MessageThemeTest` 的韩文、中文、英文和 HTML 提示完整显示及 Esc 关闭场景
-- `TeacherDialogRequestOwnershipTest` 的全部解说请求、修正、取消和 SGF 保存场景
 - `OfficialStrongestModelDesktopTest` 的真实模型目录刷新、手动选择、失效响应回退和已有引擎配置保留场景
 - `HumanSlStrengthDialogTest` 的手动选择、设置重启保留、显式补充、取消和换谱结果隔离场景
 - `SavedGameLoadDesktopTest` 的保存列表按钮、缩略图和放大预览打开失败保留当前棋谱、原位置与注释，并在修复同一文件后成功重试的场景
@@ -269,30 +268,6 @@ HumanSL40 用例在独立子 JVM 中打开实际应用。受控 policy worker �
 取消、Escape、关闭、换谱和自动刷新时保留当前统计页。韩文截图保存在
 `target/desktop-smoke/probes/humansl40-*/`。真实 CPU policy 补充与离线缓存验证的显式入口见
 [HumanSL40 cookbook](cookbook/humansl40-strength.md)；合成输入和受控 worker 均不证明实际棋力精度。
-
-解说用例运行真实 `TeacherDialog` 和 API-key 客户端，以本地 HTTP/SSE 服务代替收费模型。
-它们验证冻结证据、一次有界修正、光标导航后的原节点保存、后续问题的原始上下文，以及
-取消、换谱、节点或实战续走编辑、模态设置和 EDT 排队回调的失效处理。
-一般解说不使用已知的限制分析或已失效的评价。候选、访问数、来源条件与失效代次在
-`BoardData` 的分析发布锁内一起捕获；只有所有权图受限时，未使用该图的解说仍可使用普通评价。
-旧 SGF 没有条件记录时保持兼容，并在提示中说明条件未知，不将其重新标记为已知无限制分析。
-区间和全局解说分别统计受限、失效的排除数，不将它们计入可用分析或低优先级省略数。
-普通分析更新仍保留讨论的冻结证据；明确失效后，即使新分析清除了失效标记，旧讨论也不能恢复。
-实际发送、自动修正、后续问题和完成保存均检查证据的失效代次；已发送的网络请求无法撤回。
-HTTP 用例检查这些入口的请求内容与拒绝行为，SGF 往返用例确认保留的受限评价仍可保存和读取。
-
-着手名称只来自冻结棋盘上每条实战/候选变化的第一个合法重放着手。`MoveShapes` 参考
-上游 #735，限于尖、一间跳、小飞、扳、连接、断和明确的三三侵入，并附相关棋子坐标。
-韩文提示分别使用 마늘모、한 칸 뜀、날일자、젖힘、이음、끊음、삼삼 침입。
-连接/断检查全盘连通组；尖/跳/小飞要求两端矩形内其余点为空。三三命名采用保守策略：
-棋盘两边至少13路，同一6×6角区仅有对手星位一子。复杂形状、提子、pass和未成功重放的
-着手不命名；名称不是着手价值、连接安全、死活、定式或胜负原因的证明。
-所有模式和后续问题继续使用原有冻结证据与坐标校验。形状/回归测试包括旋转反射、黑白交换、
-长方形与边角、已连通棋子、阻挡、非法着手，以及实际 HTTP 请求中的名称和相关棋子。
-这些检查验证提供的几何名称和请求内容；自然语言解说质量的改善仍需独立用户案例比较。
-
-成功与换谱拒绝状态的截图保存在 `target/desktop-smoke/probes/teacher/`。
-该验收验证显示与保存边界；坐标、百分比和数值措辞检查不能证明所有自然语言棋理都正确。
 
 两个搜索输入用例在独立的 zh_CN/native 和 en_US/custom 子 JVM 中，通过真实 Robot 输入覆盖工具栏、
 `Ctrl+K`、查询、方向键、Enter、Escape、文本组件所有权和模态窗口边界。引擎进程用例在独立子 JVM 中

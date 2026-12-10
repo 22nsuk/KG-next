@@ -10,6 +10,8 @@ public interface CredentialStore {
     // can be deleted (RetiredZhiziSettings); nothing writes them anymore.
     ACCOUNT_TOKEN("account-token"),
     PASSWORD("password"),
+    // API_KEY held the retired AI commentary key. It stays so a stored copy can be deleted
+    // (RetiredAiCommentarySettings); nothing writes it anymore.
     API_KEY("api-key"),
     SSH_ENGINE_PASSWORD("ssh-engine-password");
 

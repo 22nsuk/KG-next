@@ -1196,13 +1196,6 @@ public final class FunctionCatalog {
               "Menu.analyze",
               "Menu.togglePonder"),
           menuEntry(
-              "analysis.commentary",
-              "Menu.aiCommentary",
-              "FunctionSearch.category.analysis",
-              TargetType.WINDOW,
-              "Menu.analyze",
-              "Menu.aiCommentary"),
-          menuEntry(
               "game.tsumego",
               "Menu.tsumeGo",
               "FunctionSearch.category.analysis",

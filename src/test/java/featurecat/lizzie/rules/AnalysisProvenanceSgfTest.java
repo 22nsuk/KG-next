@@ -9,7 +9,6 @@ import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.AnalysisProvenance;
 import featurecat.lizzie.analysis.AnalysisMoveRestrictions;
 import featurecat.lizzie.analysis.WholeGameAnalysisPlan;
-import featurecat.lizzie.teacher.TeacherEvidence;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -42,7 +41,7 @@ class AnalysisProvenanceSgfTest {
 
   @ParameterizedTest
   @ValueSource(strings = {"restricted", "invalidated", "ownership-only", "legacy", "ordinary"})
-  void commentaryEligibilitySurvivesSgfRoundTripWithoutRemovingSavedAnalysis(String state)
+  void analysisStateSurvivesSgfRoundTripWithoutRemovingSavedAnalysis(String state)
       throws Exception {
     try (RulesLayerTestHarness ignored = RulesLayerTestHarness.open()) {
       BoardHistoryList history = SGFParser.parseSgf("(;SZ[19]" + legacyTags(true) + ";B[aa])", true);
@@ -58,8 +57,6 @@ class AnalysisProvenanceSgfTest {
 
       String saved = SGFParser.saveToString(false);
       BoardHistoryNode reopened = SGFParser.parseSgf(saved, true).getStart();
-      assertEquals(!state.equals("restricted") && !state.equals("invalidated"),
-          TeacherEvidence.current(reopened).isPresent());
       assertEquals(120, reopened.getData().getPlayouts());
       assertEquals("C3", reopened.getData().bestMoves.get(0).coordinate);
       assertTrue(saved.contains("LZOP["));
