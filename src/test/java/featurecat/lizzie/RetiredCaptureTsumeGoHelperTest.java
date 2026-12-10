@@ -2,6 +2,7 @@ package featurecat.lizzie;
 
 import static featurecat.lizzie.FileAccessTestSupport.denyParentWrite;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -9,11 +10,14 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.IOException;
+import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFileAttributeView;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 class RetiredCaptureTsumeGoHelperTest {
@@ -98,6 +102,35 @@ class RetiredCaptureTsumeGoHelperTest {
     assertFalse(RetiredCaptureTsumeGoHelper.removeExtractedJar(work));
     assertTrue(Files.isSymbolicLink(linkedJar), "A linked jar is not the extracted copy");
     assertArrayEquals(JAR, Files.readAllBytes(target));
+  }
+
+  @Test
+  @EnabledOnOs(OS.WINDOWS)
+  void junctionsAreNotFollowed() throws Exception {
+    Path elsewhere = Files.createDirectory(work.resolve("elsewhere"));
+    Path target = Files.write(elsewhere.resolve("CaptureTsumeGo1.2.jar"), JAR);
+    Path junction = work.resolve("captureTsumeGo");
+    // A directory junction needs no symbolic-link privilege, so it must be created, not skipped.
+    Process mklink =
+        new ProcessBuilder(
+                "cmd.exe", "/d", "/c", "mklink", "/J", junction.toString(), elsewhere.toString())
+            .redirectErrorStream(true)
+            .start();
+    String output = new String(mklink.getInputStream().readAllBytes(), Charset.defaultCharset());
+    assertEquals(0, mklink.waitFor(), output);
+    try {
+      assertTrue(
+          Files.isDirectory(junction, LinkOption.NOFOLLOW_LINKS),
+          "Java reports the junction as a folder, which is why a link check alone let it through");
+
+      assertFalse(RetiredCaptureTsumeGoHelper.removeExtractedJar(work));
+
+      assertTrue(Files.exists(junction, LinkOption.NOFOLLOW_LINKS), "The junction stays");
+      assertArrayEquals(JAR, Files.readAllBytes(target), "The jar behind the junction stays");
+    } finally {
+      // Deleting a junction removes only the junction.
+      Files.deleteIfExists(junction);
+    }
   }
 
   @Test
