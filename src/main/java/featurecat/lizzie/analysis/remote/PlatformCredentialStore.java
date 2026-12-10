@@ -238,7 +238,7 @@ public final class PlatformCredentialStore {
       }
       CommandResult result = run(secretToolCommand("lookup", kind, account), "");
       if (result.exitCode == 0) {
-        return nonEmptySecret(result.output);
+        return storedSecret(result.output);
       }
       if (noMatchingItem(result)) {
         return Optional.empty();
@@ -261,6 +261,7 @@ public final class PlatformCredentialStore {
                   ? "--label=KG-next SSH Engine Password"
               : "--label=KG-next Zhizi " + kind.id());
       command.addAll(secretAttributes(kind, account));
+      // secret-tool keeps everything up to the end of standard input; read() drops this line break.
       CommandResult result = run(command, secret + System.lineSeparator());
       if (result.exitCode != 0) {
         throw failure("write");
@@ -284,6 +285,19 @@ public final class PlatformCredentialStore {
      */
     private static boolean noMatchingItem(CommandResult result) {
       return result.exitCode == 1 && result.output.isBlank();
+    }
+
+    /**
+     * secret-tool stores standard input as it is and, when its output is not a terminal, prints the
+     * stored value as it is. The only change to undo is the line break write appends; whitespace
+     * that belongs to the secret, such as a trailing space in an SSH password, is kept.
+     */
+    private static Optional<String> storedSecret(String output) {
+      String secret =
+          output.endsWith(System.lineSeparator())
+              ? output.substring(0, output.length() - System.lineSeparator().length())
+              : output;
+      return secret.isEmpty() ? Optional.empty() : Optional.of(secret);
     }
 
     private static List<String> secretToolCommand(String operation, Kind kind, String account) {

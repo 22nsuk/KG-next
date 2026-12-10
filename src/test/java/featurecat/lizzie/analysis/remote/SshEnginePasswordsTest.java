@@ -105,6 +105,26 @@ class SshEnginePasswordsTest {
   }
 
   @Test
+  void linuxSecretServiceAdoptsPasswordsThatEndInWhitespace() throws Exception {
+    FakeSecretTool tool = new FakeSecretTool();
+    RemoteComputeConfig.setCredentialStoreForTests(
+        PlatformCredentialStore.create("Linux", Path.of("unused"), tool));
+    Lizzie.config.leelazConfig.put(
+        "analysis-engine-ssh-info", legacy("secret with trailing space "));
+    Lizzie.config.save();
+
+    assertTrue(SshEnginePasswords.migrateLegacyPasswords(Lizzie.config));
+
+    JSONObject analysis =
+        readConfig().getJSONObject("leelaz").getJSONObject("analysis-engine-ssh-info");
+    assertEquals("", analysis.getString("password"));
+    assertEquals(1, tool.items.size());
+    assertEquals(
+        "secret with trailing space ",
+        SshEnginePasswords.reveal(SshEnginePasswords.readFrom(analysis)));
+  }
+
+  @Test
   void failedConfigMigrationPreservesLiveSettingsAndRollsBackOnlyNewVaultEntries()
       throws Exception {
     store.write(CredentialStore.Kind.SSH_ENGINE_PASSWORD, "existing-shared", "existing");
