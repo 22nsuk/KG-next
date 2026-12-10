@@ -5386,18 +5386,19 @@ class EngineManagerInitialStartupSynchronizationTest {
 
   @ParameterizedTest
   @CsvSource({
-    "KataGo, true, false, false",
-    "Sayuri, true, false, false",
-    "Golaxy, false, false, true",
-    "Zen, false, true, false",
-    "LLZero, false, false, false",
-    "GNU Go, false, false, false"
+    "KataGo, true, false, false, false",
+    "Sayuri, true, false, false, true",
+    "Golaxy, false, false, true, false",
+    "Zen, false, true, false, false",
+    "LLZero, false, false, false, false",
+    "GNU Go, false, false, false, false"
   })
   void engineNameTurnsOnOnlyItsOwnProtocolFlags(
       String reportedName,
       boolean namesSideToPlay,
       boolean zenProtocol,
-      boolean waitsForEachResponse)
+      boolean waitsForEachResponse,
+      boolean sayuriProtocol)
       throws Exception {
     try (StartupTestEnvironment env = StartupTestEnvironment.open()) {
       StartupSyncLeelaz engine = new StartupSyncLeelaz(true);
@@ -5419,6 +5420,9 @@ class EngineManagerInitialStartupSynchronizationTest {
           waitsForEachResponse,
           engine.requireResponseBeforeSend,
           reportedName + " response-gated sending");
+      // Only the Sayuri name turns on its analyze and genmove_analyze commands and the SAI-format
+      // parsers.
+      assertEquals(sayuriProtocol, engine.isSayuri, reportedName + " Sayuri protocol");
     }
   }
 

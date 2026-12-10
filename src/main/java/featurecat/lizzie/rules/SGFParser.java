@@ -1067,11 +1067,11 @@ public class SGFParser {
             engineContext == null ? null : engineContext.black();
         boolean whiteKata =
             engineContext != null
-                ? white != null && (white.katago() || white.sai())
+                ? white != null && (white.katago() || white.sayuri())
                 : current ? board.isPkBoardKataW : "KW".equalsIgnoreCase(savedType);
         boolean blackKata =
             engineContext != null
-                ? black != null && (black.katago() || black.sai())
+                ? black != null && (black.katago() || black.sayuri())
                 : current ? board.isPkBoardKataB : "KB".equalsIgnoreCase(savedType);
         dataType = whiteKata ? "KW" : blackKata ? "KB" : "Y";
       } else {

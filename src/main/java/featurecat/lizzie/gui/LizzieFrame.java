@@ -8882,7 +8882,7 @@ public class LizzieFrame extends JFrame {
       if (!text.isEmpty() && Double.isFinite(curData.scoreStdev)) {
         if (Lizzie.config.isThinkingMode() || Lizzie.config.isFourSubMode())
           text += " (±" + String.format(Locale.ENGLISH, "%.1f", curData.scoreStdev) + ")";
-        if (engineGame.playing() && Lizzie.leelaz != null && !Lizzie.leelaz.isSai)
+        if (engineGame.playing() && Lizzie.leelaz != null && !Lizzie.leelaz.isSayuri)
           text +=
               " "
                   + Lizzie.resourceBundle.getString("LizzieFrame.scoreStdev")
@@ -14513,7 +14513,7 @@ public class LizzieFrame extends JFrame {
 
       public int getColumnCount() {
 
-        // if ((Lizzie.leelaz!=null&&(Lizzie.leelaz.isKatago || Lizzie.leelaz.isSai))
+        // if ((Lizzie.leelaz!=null&&(Lizzie.leelaz.isKatago || Lizzie.leelaz.isSayuri))
         //   || Lizzie.board.getData().isKataData) {
         return 6;
         // } else {

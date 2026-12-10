@@ -90,22 +90,22 @@ public final class EngineGamePresentation {
     return engine != null && engine.isKatago;
   }
 
-  public static boolean blackSai(GameInfo info, EngineGameSnapshot live) {
+  public static boolean blackSayuri(GameInfo info, EngineGameSnapshot live) {
     EngineGameParticipantDescriptor descriptor = blackDescriptor(info);
     if (descriptor != null) {
-      return descriptor.sai();
+      return descriptor.sayuri();
     }
     Leelaz engine = blackEngine(live);
-    return engine != null && engine.isSai;
+    return engine != null && engine.isSayuri;
   }
 
-  public static boolean whiteSai(GameInfo info, EngineGameSnapshot live) {
+  public static boolean whiteSayuri(GameInfo info, EngineGameSnapshot live) {
     EngineGameParticipantDescriptor descriptor = whiteDescriptor(info);
     if (descriptor != null) {
-      return descriptor.sai();
+      return descriptor.sayuri();
     }
     Leelaz engine = whiteEngine(live);
-    return engine != null && engine.isSai;
+    return engine != null && engine.isSayuri;
   }
 
   public static Leelaz engine(int index) {

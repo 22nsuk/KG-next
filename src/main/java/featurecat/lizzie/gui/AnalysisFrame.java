@@ -813,7 +813,7 @@ public class AnalysisFrame extends JFrame {
           });
     }
     int columns =
-        engine != null && (engine.isKatago || engine.isSai)
+        engine != null && (engine.isKatago || engine.isSayuri)
                 || (index == 1
                     ? Lizzie.board.isContainsKataData()
                     : Lizzie.board.isContainsKataData2())

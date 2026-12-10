@@ -520,8 +520,7 @@ public class Leelaz {
   public boolean isKatago = false;
   public boolean isKatagoCustom = false;
   public boolean noAnalyze = false;
-  public boolean isSai = false;
-  private boolean isSayuri = false;
+  public boolean isSayuri = false;
   public boolean isChanged = false;
   public volatile double scoreMean = 0;
   public volatile double scoreStdev = 0;
@@ -5930,7 +5929,7 @@ public class Leelaz {
       return new ParsedAnalysisInfo(
           parsed.moves, parsed.totalVisits(),
           Lizzie.config.showKataGoEstimate ? parsed.ownership : null, true, parsed.rootVisits);
-    } else if (isSai) {
+    } else if (isSayuri) {
       parsedMoves = parseInfoSai(payload);
     } else {
       parsedMoves = parseInfo(payload);
@@ -6742,7 +6741,6 @@ public class Leelaz {
       }
       if (params[1].equals("Sayuri")) {
         isSayuri = true;
-        isSai = true;
         canAddPlayer = true;
       }
       isCheckingName = false;
@@ -9757,7 +9755,7 @@ public class Leelaz {
         }
       }
     }
-    if (isSai && Lizzie.frame.isPlayingAgainstLeelaz && canGetSummaryInfo) {
+    if (isSayuri && Lizzie.frame.isPlayingAgainstLeelaz && canGetSummaryInfo) {
       int k =
           (Lizzie.config.limitMaxSuggestion > 0 && !Lizzie.config.showNoSuggCircle
               ? Lizzie.config.limitMaxSuggestion
@@ -9765,7 +9763,7 @@ public class Leelaz {
       MoveData parsedSummary = null;
       if (line.contains("->") && analysisResponseUpToDateAtParse) {
         try {
-          parsedSummary = isSai ? MoveData.fromSummarySai(line) : MoveData.fromSummary(line);
+          parsedSummary = MoveData.fromSummarySai(line);
         } catch (RuntimeException malformedSummary) {
           Lizzie.gtpConsole.addLine("genmovepk summary err");
         }
@@ -20565,7 +20563,7 @@ public class Leelaz {
   }
 
   public void playMove(Stone color, String move, boolean addPlayer, boolean blackToPlay) {
-    if ((!isKatago || isSai)
+    if ((!isKatago || isSayuri)
         && "pass".equals(move)
         && Lizzie.board.getHistory().getCurrentHistoryNode() != Lizzie.board.getHistory().getStart()
         && Lizzie.board.getData().isPassNode()) {
@@ -20858,9 +20856,7 @@ public class Leelaz {
             ? ("kata-genmove_analyze " + color + " " + getInterval() + addKataTag())
             : (this.isSayuri
                 ? ("genmove_analyze " + color + " " + getInterval())
-                : (this.isSai
-                    ? ("lz-genmove_analyze " + color + " " + getInterval())
-                    : ("genmove " + color))));
+                : ("genmove " + color)));
     // Console requests keep their explicit color and response owner in every game mode.
     if (inputCommand) {
       Stone requestedColor = "b".equalsIgnoreCase(color) ? Stone.BLACK
@@ -23804,9 +23800,7 @@ public class Leelaz {
             ? ("kata-genmove_analyze " + color + " " + getIntervalForGenmovePk() + addKataTag())
             : (this.isSayuri
                 ? ("genmove_analyze " + color + " " + getInterval())
-                : (this.isSai
-                    ? ("lz-genmove_analyze " + color + " " + getInterval())
-                    : ("genmove " + color))));
+                : ("genmove " + color)));
     /*
      * We don't support displaying this while playing, so no reason to request it
      * (for now) if (isPondering) { command = "lz-genmove_analyze " + color + " 10";

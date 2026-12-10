@@ -304,14 +304,14 @@ public class MoveListFrame extends JFrame {
                   || EngineGamePresentation.whiteKatago(
                       EngineGamePresentation.currentHistoryInfo(), snapshot));
       if (Lizzie.leelaz.isKatago
-          || Lizzie.leelaz.isSai
+          || Lizzie.leelaz.isSayuri
           || Lizzie.board.isContainsKataData()
           || (Lizzie.board.isPkBoard
               && (engineGameKata
                   || Lizzie.board.isPkBoardKataB
                   || Lizzie.board.isPkBoardKataW))) isKatago = true;
     } else {
-      if (Lizzie.leelaz2 != null && (Lizzie.leelaz2.isKatago || Lizzie.leelaz2.isSai)
+      if (Lizzie.leelaz2 != null && (Lizzie.leelaz2.isKatago || Lizzie.leelaz2.isSayuri)
           || Lizzie.board.isContainsKataData2()) isKatago = true;
     }
     dataModel = getTableModel();

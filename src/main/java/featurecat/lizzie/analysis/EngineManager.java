@@ -15906,10 +15906,10 @@ public class EngineManager {
     changeEngIco(1);
     LizzieFrame.menu.setBtnRankMark();
     if (plan != null && engineList != null) {
-      if (engineList.get(plan.whiteIndex()).isKatago || engineList.get(plan.whiteIndex()).isSai)
+      if (engineList.get(plan.whiteIndex()).isKatago || engineList.get(plan.whiteIndex()).isSayuri)
         Lizzie.board.isPkBoardKataW = true;
       else if (engineList.get(plan.blackIndex()).isKatago
-          || engineList.get(plan.blackIndex()).isSai)
+          || engineList.get(plan.blackIndex()).isSayuri)
         Lizzie.board.isPkBoardKataB = true;
       if (plan.genmove()) Lizzie.frame.restoreWRN(true);
     }

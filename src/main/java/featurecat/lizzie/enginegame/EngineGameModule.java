@@ -1011,7 +1011,7 @@ public final class EngineGameModule implements EngineGameControl, EngineGameStat
     Leelaz engine = engineAt(index);
     String displayName = "";
     boolean katago = false;
-    boolean sai = false;
+    boolean sayuri = false;
     KataGoRules.Summary rules = null;
     if (engine != null) {
       if (engine.oriEnginename != null && !engine.oriEnginename.isEmpty()) {
@@ -1020,13 +1020,13 @@ public final class EngineGameModule implements EngineGameControl, EngineGameStat
         displayName = engine.currentEnginename;
       }
       katago = engine.isKatago;
-      sai = engine.isSai;
+      sayuri = engine.isSayuri;
       rules = engine.rulesSummary;
     }
     if (displayName.isEmpty() && identity != null) {
       displayName = identity.name();
     }
-    return new EngineGameParticipantDescriptor(identity, displayName, katago, sai, rules);
+    return new EngineGameParticipantDescriptor(identity, displayName, katago, sayuri, rules);
   }
 
   private static String displayName(EngineGameParticipantDescriptor descriptor, int index) {
