@@ -121,6 +121,37 @@ class PlatformCredentialStoreTest {
   }
 
   @Test
+  void linuxSecretServicePreservesWhitespaceInSshPasswords() throws Exception {
+    FakeSecretTool tool = new FakeSecretTool();
+    CredentialStore store = PlatformCredentialStore.create("Linux", Path.of("unused"), tool);
+    String secret = "  SSH password \t ";
+
+    store.write(CredentialStore.Kind.SSH_ENGINE_PASSWORD, "reference", secret);
+
+    assertEquals(
+        secret + System.lineSeparator(),
+        tool.items.get(
+            FakeSecretTool.attributes(CredentialStore.Kind.SSH_ENGINE_PASSWORD, "reference")));
+    assertEquals(
+        secret, store.read(CredentialStore.Kind.SSH_ENGINE_PASSWORD, "reference").orElseThrow());
+  }
+
+  @Test
+  void linuxReadDropsOnlyTheLineBreakWriteAppended() throws Exception {
+    // An item stored from a terminal has no trailing line break; its last space is the secret's.
+    FakeSecretTool tool =
+        new FakeSecretTool()
+            .put(CredentialStore.Kind.SSH_ENGINE_PASSWORD, "typed", "typed secret ")
+            .put(CredentialStore.Kind.SSH_ENGINE_PASSWORD, "empty", System.lineSeparator());
+    CredentialStore store = PlatformCredentialStore.create("Linux", Path.of("unused"), tool);
+
+    assertEquals(
+        "typed secret ",
+        store.read(CredentialStore.Kind.SSH_ENGINE_PASSWORD, "typed").orElseThrow());
+    assertTrue(store.read(CredentialStore.Kind.SSH_ENGINE_PASSWORD, "empty").isEmpty());
+  }
+
+  @Test
   void linuxReadReportsServiceErrorsInsteadOfAMissingSecret() throws Exception {
     FakeSecretTool tool = new FakeSecretTool();
     CredentialStore store = PlatformCredentialStore.create("Linux", Path.of("unused"), tool);
