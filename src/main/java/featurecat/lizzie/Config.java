@@ -1512,12 +1512,12 @@ public class Config {
       }
     }
     JSONObject mergedcfg = readJsonObject(path);
-    boolean removedRetiredShareSettings = removeRetiredShareSettings(mergedcfg, fileName);
+    boolean removedRetiredSettings = removeRetiredSettings(mergedcfg, fileName);
     boolean removedRetiredZhiziSettings =
         fileName.equals(configFilename) && RetiredZhiziSettings.removeFromProfile(mergedcfg);
     int added = mergeDefaultKeys(mergedcfg, defaultCfg);
     if (needValidation) checkEmptyBlunderThresholds(mergedcfg);
-    if (added > 0 || removedRetiredShareSettings || removedRetiredZhiziSettings) {
+    if (added > 0 || removedRetiredSettings || removedRetiredZhiziSettings) {
       writeConfig(mergedcfg, file);
     }
     logConfig("load", created ? source + "/created-default" : source, "success", added, null);
@@ -4093,22 +4093,32 @@ public class Config {
     return extraMode == ExtraMode.Normal;
   }
 
-  /** Remove only retired sharing settings after the source JSON has been read successfully. */
-  private boolean removeRetiredShareSettings(JSONObject root, String fileName) {
+  /** Main-profile {@code ui} keys of retired features. Nothing reads them any more. */
+  private static final List<String> RETIRED_UI_KEYS =
+      List.of(
+          // Kifu sharing account.
+          "up-load-user",
+          "up-load-passwd",
+          "share-label-1",
+          "share-label-2",
+          "share-label-3",
+          "share-label-4",
+          "share-label-5",
+          "share-public",
+          "share",
+          // Tsumego screen-capture helper; Lizzie.main also removes its extracted jar.
+          "capture-black-offset",
+          "capture-black-percent",
+          "capture-white-offset",
+          "capture-white-percent",
+          "capture-gray-percent");
+
+  /** Remove only retired settings after the source JSON has been read successfully. */
+  private boolean removeRetiredSettings(JSONObject root, String fileName) {
     boolean changed = false;
     JSONObject ui = fileName.equals(configFilename) ? root.optJSONObject("ui") : null;
     if (ui != null) {
-      for (String key :
-          List.of(
-              "up-load-user",
-              "up-load-passwd",
-              "share-label-1",
-              "share-label-2",
-              "share-label-3",
-              "share-label-4",
-              "share-label-5",
-              "share-public",
-              "share")) {
+      for (String key : RETIRED_UI_KEYS) {
         if (ui.has(key)) {
           ui.remove(key);
           changed = true;
