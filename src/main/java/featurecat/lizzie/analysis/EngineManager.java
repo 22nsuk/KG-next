@@ -5452,8 +5452,8 @@ public class EngineManager {
     if (manager == null || engine == null || failedIncarnation == null) {
       return EngineGameRecoveryDisposition.NOT_ENGINE_GAME_PARTICIPANT;
     }
-    boolean unsupported = engine.classifyEngineGameRecoveryCause(failedIncarnation)
-        == EngineGameRecoveryCause.UNSUPPORTED_ENGINE;
+    String unsupportedReason = engine.unsupportedEngineReason(failedIncarnation);
+    boolean unsupported = unsupportedReason != null;
     EngineGameOwnerTransaction transaction;
     EngineGameDeferredRecovery recovery;
     EngineGameOperationLease preparationLease;
@@ -5533,7 +5533,7 @@ public class EngineManager {
     }
 
     String detail =
-        unsupported ? "Leela, Leela Zero, SAI and Pachi engines are no longer supported"
+        unsupported ? unsupportedReason
             : recovery.openClNativeExit
             ? "engine-game OpenCL participant exited"
             : recovery.remoteDisconnect

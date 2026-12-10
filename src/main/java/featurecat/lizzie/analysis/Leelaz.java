@@ -10869,6 +10869,13 @@ public class Leelaz {
     return true;
   }
 
+  /** The translated reason the name check gave for refusing this incarnation's engine, or null. */
+  String unsupportedEngineReason(Object expectedIncarnation) {
+    return expectedIncarnation instanceof ReaderStreamBinding binding
+        ? binding.unsupportedEngineReason
+        : null;
+  }
+
   EngineManager.EngineGameRecoveryCause classifyEngineGameRecoveryCause(
       Object expectedIncarnation) {
     if (!(expectedIncarnation instanceof ReaderStreamBinding)) {

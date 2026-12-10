@@ -4478,6 +4478,15 @@ class EngineManagerEngineGameStateMachineTest {
             throwableText(transaction.terminalFailure()).contains(reportedName),
             throwableText(transaction.terminalFailure()));
         if (remote) assertEquals(1, transport.closeCount.get());
+        // The participant's pending commands fail with the reason the name check gave, not with a
+        // second list of retired engines kept in EngineManager.
+        String reason = black.unsupportedEngineReason(failedIncarnation);
+        assertNotNull(reason);
+        assertTrue(
+            throwableText(transaction.terminalFailure()).contains(reason),
+            throwableText(transaction.terminalFailure()));
+        assertEquals(
+            List.of(reason), black.retiredCommandStateDetails.stream().distinct().toList());
 
         assertEquals(
             EngineManager.EngineGameRecoveryDisposition.HANDLED,
@@ -4486,6 +4495,8 @@ class EngineManagerEngineGameStateMachineTest {
                 black,
                 failedIncarnation,
                 EngineManager.EngineGameRecoveryCause.REMOTE_DISCONNECT));
+        assertEquals(
+            List.of(reason), black.retiredCommandStateDetails.stream().distinct().toList());
         Field deferred = transaction.getClass().getDeclaredField("deferredRecoveries");
         deferred.setAccessible(true);
         assertTrue(
@@ -7562,6 +7573,7 @@ class EngineManagerEngineGameStateMachineTest {
     private volatile boolean allowDeferredOpenClRecovery;
     private final AtomicInteger deferredRecoveryStartCount = new AtomicInteger();
     private final AtomicInteger deferredOpenClPrepareCount = new AtomicInteger();
+    private final List<String> retiredCommandStateDetails = new CopyOnWriteArrayList<>();
     private volatile ExactSnapshotRestoreProtocolFixture.Transport recoveryTransport;
     private volatile Runnable beforeLiveIncarnationAction;
     private volatile Runnable beforePonder;
@@ -7638,6 +7650,13 @@ class EngineManagerEngineGameStateMachineTest {
       }
       isCheckingName = false;
       isDownWithError = false;
+    }
+
+    @Override
+    boolean retireEngineGameCommandStateForFailedIncarnation(
+        Object expectedIncarnation, String detail) {
+      retiredCommandStateDetails.add(detail);
+      return super.retireEngineGameCommandStateForFailedIncarnation(expectedIncarnation, detail);
     }
 
     @Override
