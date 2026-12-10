@@ -120,6 +120,43 @@ class RetiredAiCommentarySettingsTest {
   }
 
   @Test
+  void linuxSecretServiceErrorKeepsTheSettingsSoTheNextStartRetries() throws Exception {
+    Path settings = writeSettings("baseUrl=https\\://api.example.com/v1\nrememberApiKey=true\n");
+    FakeSecretTool tool =
+        new FakeSecretTool().put(CredentialStore.Kind.API_KEY, EXAMPLE_ACCOUNT, "dummy-key");
+    CredentialStore store = PlatformCredentialStore.create("Linux", null, tool);
+    assertTrue(store.isAvailable());
+    tool.serviceReachable = false;
+
+    assertFalse(RetiredAiCommentarySettings.forgetStoredApiKey(workDirectory, store));
+
+    assertTrue(Files.exists(settings));
+    assertEquals(1, tool.items.size());
+
+    tool.serviceReachable = true;
+    assertTrue(
+        RetiredAiCommentarySettings.forgetStoredApiKey(
+            workDirectory, PlatformCredentialStore.create("Linux", null, tool)));
+    assertFalse(Files.exists(settings));
+    assertTrue(tool.items.isEmpty());
+  }
+
+  @Test
+  void linuxWithoutASecretServiceKeepsARememberedKeyForLater() throws Exception {
+    Path settings = writeSettings("baseUrl=https\\://api.example.com/v1\nrememberApiKey=true\n");
+    FakeSecretTool tool =
+        new FakeSecretTool().put(CredentialStore.Kind.API_KEY, EXAMPLE_ACCOUNT, "dummy-key");
+    tool.serviceReachable = false;
+
+    assertFalse(
+        RetiredAiCommentarySettings.forgetStoredApiKey(
+            workDirectory, PlatformCredentialStore.create("Linux", null, tool)));
+
+    assertTrue(Files.exists(settings));
+    assertFalse(tool.flattenedCommands().contains("secret-tool clear"));
+  }
+
+  @Test
   void withoutTheSettingsFileTheStoreIsNotTouched() throws Exception {
     MemoryStore store = new MemoryStore();
     store.put(CredentialStore.Kind.API_KEY, DEFAULT_ACCOUNT, "unrelated-key");

@@ -195,6 +195,7 @@ public final class PlatformCredentialStore {
   }
 
   private static final class LinuxSecretServiceStore extends CommandCredentialStore {
+    private static final String PROBE_KIND = "availability-probe";
     private volatile Boolean available;
 
     LinuxSecretServiceStore(CredentialCommandRunner runner) {
@@ -214,7 +215,15 @@ public final class PlatformCredentialStore {
       }
       boolean detected;
       try {
-        detected = run(List.of("secret-tool", "--version"), "").exitCode == 0;
+        // secret-tool has no --version: an unknown first argument prints usage and exits with 2.
+        // Looking up an attribute nothing is stored under reaches the Secret Service without
+        // creating anything, so a running service answers "no item" and a missing one an error.
+        CommandResult probe =
+            run(
+                List.of(
+                    "secret-tool", "lookup", "application", APPLICATION_ID, "kind", PROBE_KIND),
+                "");
+        detected = probe.exitCode == 0 || noMatchingItem(probe);
       } catch (IOException e) {
         detected = false;
       }
@@ -231,7 +240,7 @@ public final class PlatformCredentialStore {
       if (result.exitCode == 0) {
         return nonEmptySecret(result.output);
       }
-      if (result.exitCode == 1) {
+      if (noMatchingItem(result)) {
         return Optional.empty();
       }
       throw failure("read");
@@ -264,9 +273,17 @@ public final class PlatformCredentialStore {
         return;
       }
       CommandResult result = run(secretToolCommand("clear", kind, account), "");
-      if (result.exitCode != 0 && result.exitCode != 1) {
+      if (result.exitCode != 0 && !noMatchingItem(result)) {
         throw failure("delete");
       }
+    }
+
+    /**
+     * secret-tool exits with 1 both when nothing matches and when the Secret Service fails; only a
+     * failure prints a "secret-tool: ..." message, which the runner merges into the output.
+     */
+    private static boolean noMatchingItem(CommandResult result) {
+      return result.exitCode == 1 && result.output.isBlank();
     }
 
     private static List<String> secretToolCommand(String operation, Kind kind, String account) {
