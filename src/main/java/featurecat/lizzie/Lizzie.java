@@ -396,6 +396,7 @@ public class Lizzie {
     forgetRetiredZhiziLogin();
     forgetRetiredAiCommentarySettings();
     removeRetiredCaptureTsumeGoHelper();
+    removeRetiredStrengthPolicyCache();
     NetworkProxy.installSystemProxyPropertyFromSavedConfig();
     Utils.applyMaintainedDefaultSettings();
     // -Dsun.java2d.uiScale.enabled=false
@@ -544,6 +545,37 @@ public class Lizzie {
     } catch (IOException | RuntimeException failure) {
       APP.warn("Unable to remove the retired tsumego capture helper; next start retries", failure);
     }
+  }
+
+  private static void removeRetiredStrengthPolicyCache() {
+    Path userHome;
+    try {
+      userHome = Path.of(System.getProperty("user.home", ""));
+    } catch (RuntimeException invalid) {
+      return;
+    }
+    if (!userHome.isAbsolute()) {
+      // Never resolve the cache against the current directory.
+      return;
+    }
+    // The cache can hold many thousands of small files, so startup does not wait for them.
+    Thread cleanup =
+        new Thread(
+            () -> {
+              try {
+                if (RetiredStrengthPolicyCache.removeFrom(userHome)) {
+                  APP.info("Removed the retired strength estimate policy cache");
+                }
+              } catch (IOException | RuntimeException failure) {
+                APP.warn(
+                    "Unable to remove the retired strength estimate policy cache; next start"
+                        + " retries if the cache folder remains",
+                    failure);
+              }
+            },
+            "retired-strength-cache-cleanup");
+    cleanup.setDaemon(true);
+    cleanup.start();
   }
 
   public static WorkDirectoryResolution bootstrapLogging() {
@@ -1609,8 +1641,6 @@ public class Lizzie {
       return;
     }
     logShutdownRequested();
-    java.util.concurrent.CompletableFuture<Void> strengthShutdown =
-        frame.shutdownHumanSlPreparation();
     try {
       frame.closeContributeEngine();
     } catch (Exception e) {
@@ -1654,11 +1684,10 @@ public class Lizzie {
       }
     }
     if (engineManager == null) {
-      java.util.concurrent.CompletableFuture.allOf(strengthShutdown, analysisShutdown)
-          .thenRun(() -> shutdownLoggingThenExit(exit));
+      analysisShutdown.thenRun(() -> shutdownLoggingThenExit(exit));
     } else {
       java.util.concurrent.CompletableFuture.allOf(
-              strengthShutdown, analysisShutdown, engineManager.cancelBenchmarks())
+              analysisShutdown, engineManager.cancelBenchmarks())
           .thenRun(() -> shutdownLoggingThenExit(exit));
     }
   }

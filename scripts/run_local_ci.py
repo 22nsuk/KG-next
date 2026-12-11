@@ -95,6 +95,9 @@ DESKTOP_TESTS = {
     "featurecat.lizzie.gui.RetiredCaptureTsumeGoStartupDesktopTest": TestSelection((
         "firstStartRemovesTheExtractedHelperAndItsSettings",
     )),
+    "featurecat.lizzie.gui.RetiredStrengthStartupDesktopTest": TestSelection((
+        "firstStartRemovesThePolicyCacheAndItsSetting",
+    )),
     "featurecat.lizzie.gui.VariationTreePublicationTest": TestSelection((
         "onlyCurrentTreeCanPublish",
     )),
@@ -198,16 +201,6 @@ DESKTOP_TESTS = {
     "featurecat.lizzie.gui.OfficialStrongestModelDesktopTest": TestSelection((
         "refreshedStrongestIsOptionalAndNeverReplacesTheActiveUserProfile",
     )),
-    "featurecat.lizzie.gui.HumanSlStrengthDialogTest": TestSelection((
-        "modelSelectionIsManualAndBackgroundPreferenceSurvivesRestart",
-        "explicitSupplementReturnsFrozenAnalysisResult",
-        "manualSupplementPreservesCustomHumanSelectionWhenInstallingOrReusingFixedModel",
-        "assetDiscoveryKeepsEdtResponsiveAndRetiresCancelledResults",
-        "decliningOrClosingDownloadConsentPreservesHumanSelection",
-        "downloadFailureAndCancellationPreserveHumanSelection",
-        "cancelEscapeAndCloseRetireLateManualCompletion",
-        "changedGameRejectsLateManualResult",
-    )),
     "featurecat.lizzie.gui.SavedGameLoadDesktopTest": TestSelection((
         "failedSavedListOpensPreserveCurrentGameAndAllowRetry",
         "previewReadsKeepListResponsiveAndRetireStaleImages",
@@ -283,11 +276,6 @@ DESKTOP_RACE_METHODS = {
     "featurecat.lizzie.gui.VariationTreePublicationTest": (),
     "featurecat.lizzie.gui.VariationTreeInvalidationTest": (),
     "featurecat.lizzie.gui.SavedGameSaveDesktopTest": (),
-    "featurecat.lizzie.gui.HumanSlStrengthDialogTest": (
-        "assetDiscoveryKeepsEdtResponsiveAndRetiresCancelledResults",
-        "cancelEscapeAndCloseRetireLateManualCompletion",
-        "changedGameRejectsLateManualResult",
-    ),
 }
 DESKTOP_RACE_TESTS = {
     classname: TestSelection(

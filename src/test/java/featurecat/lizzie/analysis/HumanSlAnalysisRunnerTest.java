@@ -75,15 +75,6 @@ class HumanSlAnalysisRunnerTest {
     assertEquals(0, AnalysisResourceCoordinator.rawLocalComputeProcessCountForTesting());
   }
 
-  @Test
-  void bundledPolicySupplementPreservesFourSingleThreadedPositions() throws Exception {
-    Properties effective =
-        bundledPolicyConfiguration(HumanSlAnalysisRunner.LaunchProfile.POLICY_SUPPLEMENT);
-    assertEquals("4", effective.getProperty("numAnalysisThreads"));
-    assertEquals("1", effective.getProperty("numSearchThreadsPerAnalysisThread"));
-    assertEquals("32", effective.getProperty("nnMaxBatchSize"));
-  }
-
   @ParameterizedTest
   @CsvSource({"ssh,true", "plink.exe,true", "local-engine,false"})
   void coachLaunchSharesCommandDetailsOnlyForLocalEngines(String launcher, boolean ssh)
@@ -135,22 +126,40 @@ class HumanSlAnalysisRunnerTest {
   }
 
   @Test
-  void bundledDefaultStillUsesSingleEightThreadedPosition() throws Exception {
-    Properties effective = bundledPolicyConfiguration(null);
+  void bundledLaunchUsesOneEightThreadedPosition() throws Exception {
+    Properties effective = bundledLaunchConfiguration();
     assertEquals("1", effective.getProperty("numAnalysisThreads"));
     assertEquals("8", effective.getProperty("numSearchThreadsPerAnalysisThread"));
     assertEquals("8", effective.getProperty("nnMaxBatchSize"));
   }
 
-  private Properties bundledPolicyConfiguration(HumanSlAnalysisRunner.LaunchProfile profile)
-      throws Exception {
+  private Properties bundledLaunchConfiguration() throws Exception {
     try (TestEnvironment env = TestEnvironment.open()) {
       Lizzie.config = ConfigTestHelper.createForTests(launchDirectory);
       Path engine = launchDirectory.resolve("engines/katago/linux-x64-eigen/katago");
       Files.createDirectories(engine.getParent());
       Files.write(engine, new byte[0]);
       Path human = launchDirectory.resolve("human.bin.gz");
-      String command = HumanSlStrengthReuseSession.policyCommand(engine, human, launchDirectory);
+      // Values the HumanSL launch profile must override, so the assertions see the overrides.
+      Path config =
+          Files.writeString(
+              launchDirectory.resolve("analysis.cfg"),
+              "numAnalysisThreads = 4\n"
+                  + "numSearchThreads = 6\n"
+                  + "numSearchThreadsPerAnalysisThread = 2\n"
+                  + "nnMaxBatchSize = 32\n"
+                  + "nnCacheSizePowerOfTwo = 18\n");
+      String command =
+          String.join(
+              " ",
+              quoted(engine.toAbsolutePath().toString()),
+              "analysis",
+              "-model",
+              quoted(human.toAbsolutePath().toString()),
+              "-config",
+              quoted(config.toString()),
+              "-override-config",
+              quoted("logDir=" + launchDirectory.resolve("engine-logs")));
       List<String> parts = HumanSlAnalysisRunner.buildHumanSlCommand(command, human);
       java.util.concurrent.atomic.AtomicReference<List<String>> launched =
           new java.util.concurrent.atomic.AtomicReference<>();
@@ -159,10 +168,7 @@ class HumanSlAnalysisRunnerTest {
             launched.set(List.copyOf(builder.command()));
             throw new IOException("controlled launch stop");
           };
-      try (HumanSlAnalysisRunner runner =
-          profile == null
-              ? new HumanSlAnalysisRunner(parts, starter)
-              : new HumanSlAnalysisRunner(parts, starter, profile)) {
+      try (HumanSlAnalysisRunner runner = new HumanSlAnalysisRunner(parts, starter)) {
         assertFalse(runner.start());
         assertTrue(launched.get() != null, runner.getUnavailableReason());
       }
@@ -182,6 +188,10 @@ class HumanSlAnalysisRunnerTest {
           human.toAbsolutePath().toString(), launch.get(launch.indexOf("-human-model") + 1));
       return effective;
     }
+  }
+
+  private static String quoted(String argument) {
+    return "\"" + argument + "\"";
   }
 
   @Test

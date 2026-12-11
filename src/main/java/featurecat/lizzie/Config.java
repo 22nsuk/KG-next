@@ -4111,7 +4111,9 @@ public class Config {
           "capture-black-percent",
           "capture-white-offset",
           "capture-white-percent",
-          "capture-gray-percent");
+          "capture-gray-percent",
+          // Experimental HumanSL 40 strength estimate; Lizzie.main also removes its policy cache.
+          "strength-humansl-background-enabled");
 
   /** Remove only retired settings after the source JSON has been read successfully. */
   private boolean removeRetiredSettings(JSONObject root, String fileName) {

@@ -363,7 +363,6 @@ def audit_sizes(args: argparse.Namespace) -> int:
         ("shaded jar", root / "target" / "lizzie-yzy2.5.3-shaded.jar"),
         ("plain jar", root / "target" / "lizzie-yzy2.5.3.jar"),
         ("source resources", root / "src" / "main" / "resources"),
-        ("strength models resource", root / "src" / "main" / "resources" / "models" / "strength"),
         ("ui image resources", root / "src" / "main" / "resources" / "assets" / "ui"),
         ("weights", root / "weights"),
         ("engines", root / "engines"),

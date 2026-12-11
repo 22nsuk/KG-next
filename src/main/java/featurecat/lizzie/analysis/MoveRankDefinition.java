@@ -21,66 +21,20 @@ public final class MoveRankDefinition {
   private MoveRankDefinition() {}
 
   public enum Rank {
-    BEST(
-        0,
-        "PlayerStrengthEstimate.moveRank.best",
-        true,
-        new Color(0, 180, 0),
-        MorandiPalette.SUGGESTION_BEST,
-        0.10f),
-    GOOD(
-        1,
-        "PlayerStrengthEstimate.moveRank.good",
-        true,
-        new Color(140, 202, 34),
-        MorandiPalette.SUGGESTION_GOOD,
-        0.10f),
-    NORMAL(
-        2,
-        "PlayerStrengthEstimate.moveRank.normal",
-        false,
-        new Color(180, 180, 0),
-        MorandiPalette.SUGGESTION_CAUTION,
-        0.1225f),
-    INACCURACY(
-        3,
-        "PlayerStrengthEstimate.moveRank.inaccuracy",
-        false,
-        new Color(200, 140, 50),
-        MorandiPalette.SUGGESTION_SLOW,
-        0.145f),
-    MISTAKE(
-        4,
-        "PlayerStrengthEstimate.moveRank.mistake",
-        false,
-        new Color(208, 16, 19),
-        MorandiPalette.SUGGESTION_MISTAKE,
-        0.1675f),
-    BLUNDER(
-        5,
-        "PlayerStrengthEstimate.moveRank.blunder",
-        false,
-        new Color(155, 25, 150),
-        MorandiPalette.SUGGESTION_BLUNDER,
-        0.19f);
+    BEST(0, new Color(0, 180, 0), MorandiPalette.SUGGESTION_BEST, 0.10f),
+    GOOD(1, new Color(140, 202, 34), MorandiPalette.SUGGESTION_GOOD, 0.10f),
+    NORMAL(2, new Color(180, 180, 0), MorandiPalette.SUGGESTION_CAUTION, 0.1225f),
+    INACCURACY(3, new Color(200, 140, 50), MorandiPalette.SUGGESTION_SLOW, 0.145f),
+    MISTAKE(4, new Color(208, 16, 19), MorandiPalette.SUGGESTION_MISTAKE, 0.1675f),
+    BLUNDER(5, new Color(155, 25, 150), MorandiPalette.SUGGESTION_BLUNDER, 0.19f);
 
     private final int severityLevel;
-    private final String nameKey;
-    private final boolean goodMove;
     private final Color color;
     private final Color morandiColor;
     private final float boardMarkRadiusFactor;
 
-    Rank(
-        int severityLevel,
-        String nameKey,
-        boolean goodMove,
-        Color color,
-        Color morandiColor,
-        float boardMarkRadiusFactor) {
+    Rank(int severityLevel, Color color, Color morandiColor, float boardMarkRadiusFactor) {
       this.severityLevel = severityLevel;
-      this.nameKey = nameKey;
-      this.goodMove = goodMove;
       this.color = color;
       this.morandiColor = morandiColor;
       this.boardMarkRadiusFactor = boardMarkRadiusFactor;
@@ -88,14 +42,6 @@ public final class MoveRankDefinition {
 
     public int severityLevel() {
       return severityLevel;
-    }
-
-    public String nameKey() {
-      return nameKey;
-    }
-
-    public boolean isGoodMove() {
-      return goodMove;
     }
 
     public Color color(boolean useMorandiColors) {

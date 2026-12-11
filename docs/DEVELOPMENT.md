@@ -235,7 +235,6 @@ LANG=C.UTF-8 LC_ALL=C.UTF-8 xvfb-run -a -s '-screen 0 3840x2160x24 -nolisten tcp
 - `SetKataEnginesHitTest` 的专用 PDA 字体布局、键盘操作、非有限数拒绝、原配置和引擎状态保留场景
 - `MessageThemeTest` 的韩文、中文、英文和 HTML 提示完整显示及 Esc 关闭场景
 - `OfficialStrongestModelDesktopTest` 的真实模型目录刷新、手动选择、失效响应回退和已有引擎配置保留场景
-- `HumanSlStrengthDialogTest` 的手动选择、设置重启保留、显式补充、取消和换谱结果隔离场景
 - `SavedGameLoadDesktopTest` 的保存列表按钮、缩略图和放大预览打开失败保留当前棋谱、原位置与注释，并在修复同一文件后成功重试的场景
 - `SavedGameSaveDesktopTest` 的真实保存按钮在磁盘任务等待期间保持窗口响应、完成后才发布 SGF/缩略图/索引并刷新列表的场景
 - `ThemeSaveDesktopTest` 的主题保存与颜色重置失败保留窗口、编辑值和原文件，并在恢复写入权限后成功重试的场景
@@ -262,12 +261,6 @@ LANG=C.UTF-8 LC_ALL=C.UTF-8 xvfb-run -a -s '-screen 0 3840x2160x24 -nolisten tcp
 官方最强模型用例通过本地 HTTP 服务返回受控元数据，点击生产窗口的刷新按钮并等待真实异步回调。
 它覆盖新增模型和命中已固定模型两种显示，验证当前模型、推荐卡片及配置文件不变；不下载或运行模型。
 韩文窗口截图保存在 `target/desktop-smoke/probes/official-strongest/`。
-
-HumanSL40 用例在独立子 JVM 中打开实际应用。受控 policy worker 只替代计算，仍经过生产准备队列、
-进度窗口和 EDT 完成处理；它验证选择模型不启动计算、后台默认关闭、设置保存与重启，以及
-取消、Escape、关闭、换谱和自动刷新时保留当前统计页。韩文截图保存在
-`target/desktop-smoke/probes/humansl40-*/`。真实 CPU policy 补充与离线缓存验证的显式入口见
-[HumanSL40 cookbook](cookbook/humansl40-strength.md)；合成输入和受控 worker 均不证明实际棋力精度。
 
 两个搜索输入用例在独立的 zh_CN/native 和 en_US/custom 子 JVM 中，通过真实 Robot 输入覆盖工具栏、
 `Ctrl+K`、查询、方向键、Enter、Escape、文本组件所有权和模态窗口边界。引擎进程用例在独立子 JVM 中
