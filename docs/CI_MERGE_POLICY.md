@@ -178,6 +178,27 @@ Maven 생태계 검사는 `pom.xml`만 갱신하므로 Maven Wrapper가 고정�
 공식 기준: [그룹 옵션](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#groups),
 [포크의 버전 업데이트 활성화](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/configure-version-updates#enabling-version-updates-on-forks).
 
+## pr-risk-gate 자동 병합 (시험)
+
+`.github/pr-risk-gate/config.toml`의 `mode`가 `enforce`이고 `pr-risk-gate-merge.yml`이
+main에 있는 동안, 게이트가 `auto`로 분류한 PR은 사람의 병합 없이 main에 들어간다.
+시험 운영이며, 끄는 방법은 이 절의 끝에 있다.
+
+- 대상: 신뢰 작성자의 PR 가운데 문서만 바꾼 것과, 허용된 Java 코드·번역 자원을 테스트와 함께
+  작게 바꾼 것. 기준은 `config.toml`의 `safe`·`safe_with_tests`·`limits`이며 `review`와
+  `critical`은 지금처럼 사람이 병합한다.
+- 조건: 그 커밋의 검사가 모두 끝났고 실패·취소·대기가 하나도 없어야 한다. `ci-required`보다
+  좁다. `native-clipboard-macos`가 runner를 받지 못해 취소된 커밋은 `ci-required`가 통과해도
+  자동 병합하지 않는다. 그 job만 다시 실행하거나 사람이 병합한다.
+- 서버 규칙은 그대로다. `ci-required`와 strict 최신 base 검사를 우회하지 않으므로, base보다
+  뒤처진 PR의 병합 요청은 GitHub이 거절하고 게이트 코멘트에 그 오류가 남는다.
+- 대가: 병합은 워크플로 토큰(`GITHUB_TOKEN`)이 한다. GitHub은 이 토큰이 만든 push로 새
+  워크플로를 시작하지 않으므로, 자동 병합된 커밋에서는 main push CI와 macOS 릴리스 캐시(seed)
+  생성이 돌지 않는다. 그 범위는 다음에 사람이 병합한 커밋의 main CI가 맡는다. 릴리스 전 확인은
+  [릴리스 체크리스트](RELEASE_CHECKLIST.md)대로 릴리스 커밋의 main CI에서 한다.
+- 멈추기: PR 하나는 `gate:hold` 라벨을 붙인다. 전체는 `mode`를 `observe`로 되돌리고
+  `pr-risk-gate-merge.yml`을 지운 PR을 병합한다(스킬의 `install.py --enforce off`).
+
 ## 저장소 보호 적용 순서
 
 1. 수정 PR의 정확한 head/테스트 병합 커밋에서 `ci-required`와 선택된 실행들을
