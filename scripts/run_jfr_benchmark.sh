@@ -44,7 +44,6 @@ For richer profiling, interact with the app during the capture window:
 - startup: wait until the main window appears
 - settings: open comprehensive settings and switch tabs
 - sgf-load: load a representative SGF
-- strength: open 棋力评估
 - browser: open a JCEF-backed kifu/live page
 EOF
 

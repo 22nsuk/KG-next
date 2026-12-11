@@ -2934,8 +2934,9 @@ class EngineGameModuleContractTest {
     private int shutdownCleanupCalls;
     private String lastResult;
 
+    /** Shutdown cleanup starts here; reaching it before the game is saved is a failure. */
     @Override
-    public CompletableFuture<Void> shutdownHumanSlPreparation() {
+    public void closeContributeEngine() {
       shutdownCleanupCalls++;
       throw new AssertionError("shutdown reached cleanup before the completed game was saved");
     }
@@ -3001,13 +3002,9 @@ class EngineGameModuleContractTest {
 
   private static final class ShutdownFrame extends SilentFrame {
     @Override
-    public CompletableFuture<Void> shutdownHumanSlPreparation() {
+    public void closeContributeEngine() {
       ((SilentFrame) this).shutdownCleanupCalls++;
-      return CompletableFuture.completedFuture(null);
     }
-
-    @Override
-    public void closeContributeEngine() {}
 
     @Override
     public void shutdownVariationPreviews() {}

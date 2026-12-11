@@ -3,7 +3,6 @@ package featurecat.lizzie.util;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -116,36 +115,9 @@ class HumanSlFixedModelInstallationTest {
         });
   }
 
-  @ParameterizedTest(name = "custom selected={0}, fixed model={1}")
-  @MethodSource("discoveryCases")
-  void fixedModelDiscoveryPreservesSelectedModels(boolean customSelected, FixedModelState state)
-      throws Exception {
-    Path selectedCustom = selectCustomModel(customSelected);
-    writeFixedModel(state);
-    SavedSelection before = saveSelection();
-
-    try (ModelServer server = ModelServer.start(200, OFFICIAL_BYTES)) {
-      System.setProperty(MODEL_URL_PROPERTY, server.url());
-
-      Path discovered = KataGoAutoSetupHelper.findOfficialHumanSlModel(null);
-
-      assertEquals(state == FixedModelState.VALID ? fixedModel : null, discovered);
-      assertEquals(0, server.requests.get(), "discovery must use local contents only");
-      if (state != FixedModelState.ABSENT) {
-        assertArrayEquals(
-            state == FixedModelState.VALID ? OFFICIAL_BYTES : CORRUPT_BYTES,
-            Files.readAllBytes(fixedModel));
-      } else {
-        assertFalse(Files.exists(fixedModel));
-      }
-      assertFalse(Files.exists(partialModel()));
-      assertSelectionPreserved(before, selectedCustom);
-    }
-  }
-
   @ParameterizedTest(name = "custom selected={0}, acquisition={1}")
   @MethodSource("installationCases")
-  void fixedModelInstallationPreservesSelectedModels(
+  void fixedModelDownloadReusesRepairsAndCleansUpFailures(
       boolean customSelected, InstallationCase operation) throws Exception {
     Path selectedCustom = selectCustomModel(customSelected);
     writeFixedModel(operation.initialState);
@@ -174,15 +146,14 @@ class HumanSlFixedModelInstallationTest {
           };
 
       if (operation.successful) {
-        assertEquals(
-            fixedModel, KataGoAutoSetupHelper.installOfficialHumanSlModel(progress, session));
+        assertEquals(fixedModel, KataGoAutoSetupHelper.downloadHumanSlModel(progress, session));
         assertArrayEquals(OFFICIAL_BYTES, Files.readAllBytes(fixedModel));
-        assertEquals(fixedModel, KataGoAutoSetupHelper.findOfficialHumanSlModel(null));
+        assertDownloadedModelSelected();
       } else {
         IOException failure =
             assertThrows(
                 IOException.class,
-                () -> KataGoAutoSetupHelper.installOfficialHumanSlModel(progress, session));
+                () -> KataGoAutoSetupHelper.downloadHumanSlModel(progress, session));
         if (operation.cancelled()) {
           assertTrue(failure instanceof KataGoAutoSetupHelper.DownloadCancelledException);
           assertTrue(session.isCancelled());
@@ -191,7 +162,7 @@ class HumanSlFixedModelInstallationTest {
           assertTrue(failure.getMessage().contains("HTTP 500"), failure.getMessage());
         }
         assertFalse(Files.exists(fixedModel), "a failed install must not leave a usable target");
-        assertNull(KataGoAutoSetupHelper.findOfficialHumanSlModel(null));
+        assertSelectionPreserved(before, selectedCustom);
       }
 
       if (operation == InstallationCase.MID_DOWNLOAD_CANCELLED) {
@@ -208,7 +179,6 @@ class HumanSlFixedModelInstallationTest {
       }
       assertFalse(Files.exists(partialModel()), "temporary downloads must be removed");
       assertEquals(operation.expectedRequests(), server.requests.get());
-      assertSelectionPreserved(before, selectedCustom);
     }
   }
 
@@ -230,7 +200,7 @@ class HumanSlFixedModelInstallationTest {
       FutureTask<Path> firstAttempt =
           new FutureTask<>(
               () ->
-                  KataGoAutoSetupHelper.installOfficialHumanSlModel(
+                  KataGoAutoSetupHelper.downloadHumanSlModel(
                       (message, count, total) -> {
                         if (count <= 0) {
                           return;
@@ -249,7 +219,7 @@ class HumanSlFixedModelInstallationTest {
                       firstSession));
       FutureTask<Path> retryAttempt =
           new FutureTask<>(
-              () -> KataGoAutoSetupHelper.installOfficialHumanSlModel(null, retrySession));
+              () -> KataGoAutoSetupHelper.downloadHumanSlModel(null, retrySession));
       Thread firstWorker = new Thread(firstAttempt, "humansl-first-install");
       Thread retryWorker = new Thread(retryAttempt, "humansl-retry-install");
       try {
@@ -278,15 +248,14 @@ class HumanSlFixedModelInstallationTest {
           assertEquals(
               1, server.requests.get(), "a cancelled waiting install must not request data");
           assertFalse(Files.exists(fixedModel));
-          assertNull(KataGoAutoSetupHelper.findOfficialHumanSlModel(null));
+          assertSelectionPreserved(before, selectedCustom);
         } else {
           assertEquals(fixedModel, retryAttempt.get(10, TimeUnit.SECONDS));
           assertEquals(2, server.requests.get());
           assertArrayEquals(OFFICIAL_BYTES, Files.readAllBytes(fixedModel));
-          assertEquals(fixedModel, KataGoAutoSetupHelper.findOfficialHumanSlModel(null));
+          assertDownloadedModelSelected();
         }
         assertFalse(Files.exists(partialModel()));
-        assertSelectionPreserved(before, selectedCustom);
       } finally {
         firstSession.cancel();
         retrySession.cancel();
@@ -354,15 +323,11 @@ class HumanSlFixedModelInstallationTest {
       assertTrue(KataGoAutoSetupHelper.inspectHumanSlModel().isInstalled());
       assertArrayEquals(CUSTOM_BYTES, Files.readAllBytes(selectedCustom));
     }
-    KataGoAutoSetupHelper.SetupSnapshot snapshot = KataGoAutoSetupHelper.inspectLocalSetup();
-    assertEquals(ordinaryModel, snapshot.activeWeightPath);
-    assertEquals(gtpConfig, snapshot.gtpConfigPath);
-    assertArrayEquals(ORDINARY_BYTES, Files.readAllBytes(ordinaryModel));
-    assertEquals(GTP_CONFIG, Files.readString(gtpConfig));
+    assertOrdinarySetupPreserved();
     assertArrayEquals(
         before.configBytes,
         Files.readAllBytes(root.resolve("config.txt")),
-        "discovery and installation must not persist a different selection");
+        "a failed or cancelled download must not persist a different selection");
 
     Lizzie.config.save();
     JSONObject persisted = new JSONObject(Files.readString(root.resolve("config.txt")));
@@ -371,15 +336,26 @@ class HumanSlFixedModelInstallationTest {
         "saving after the operation must preserve the selected models on disk");
   }
 
-  private Path partialModel() {
-    return fixedModel.resolveSibling(fixedModel.getFileName() + ".part");
+  /** A completed download selects the fixed network for HumanSL games and leaves engines alone. */
+  private void assertDownloadedModelSelected() throws IOException {
+    assertEquals(
+        fixedModel.toAbsolutePath().normalize().toString(),
+        Lizzie.config.uiConfig.optString(SELECTED_HUMAN_SL_KEY, ""));
+    assertEquals(fixedModel, KataGoAutoSetupHelper.inspectHumanSlModel().modelPath);
+    assertTrue(KataGoAutoSetupHelper.inspectHumanSlModel().isInstalled());
+    assertOrdinarySetupPreserved();
   }
 
-  private static Stream<Arguments> discoveryCases() {
-    return Stream.of(false, true)
-        .flatMap(
-            custom ->
-                Arrays.stream(FixedModelState.values()).map(state -> Arguments.of(custom, state)));
+  private void assertOrdinarySetupPreserved() throws IOException {
+    KataGoAutoSetupHelper.SetupSnapshot snapshot = KataGoAutoSetupHelper.inspectLocalSetup();
+    assertEquals(ordinaryModel, snapshot.activeWeightPath);
+    assertEquals(gtpConfig, snapshot.gtpConfigPath);
+    assertArrayEquals(ORDINARY_BYTES, Files.readAllBytes(ordinaryModel));
+    assertEquals(GTP_CONFIG, Files.readString(gtpConfig));
+  }
+
+  private Path partialModel() {
+    return fixedModel.resolveSibling(fixedModel.getFileName() + ".part");
   }
 
   private static Stream<Arguments> installationCases() {

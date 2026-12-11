@@ -3484,16 +3484,6 @@ public class Menu extends JMenuBar {
           }
         });
 
-    final JFontMenuItem playerStrengthEstimate =
-        new JFontMenuItem(resourceBundle.getString("Menu.playerStrengthEstimate"));
-    analyzeMenu.add(playerStrengthEstimate);
-    playerStrengthEstimate.addActionListener(
-        new ActionListener() {
-          public void actionPerformed(ActionEvent e) {
-            Lizzie.frame.showPlayerStrengthEstimate();
-          }
-        });
-
     analyzeMenu.addSeparator();
     final JFontMenuItem showHeatmap =
         new JFontMenuItem(resourceBundle.getString("Menu.showHeatmap")); // ("纯网络(H)");
@@ -6323,8 +6313,6 @@ public class Menu extends JMenuBar {
         AutoAnalyzeMenu.ACTION_PROPERTY, "all-branches-lightning-analysis");
     flashAnalyzeSettings.putClientProperty(
         AutoAnalyzeMenu.ACTION_PROPERTY, "lightning-analysis-settings");
-    playerStrengthEstimate.putClientProperty(
-        AutoAnalyzeMenu.ACTION_PROPERTY, "menu.playerStrengthEstimate");
     showHeatmap.putClientProperty(AutoAnalyzeMenu.ACTION_PROPERTY, "menu.showHeatmap");
     showPolicy.putClientProperty(AutoAnalyzeMenu.ACTION_PROPERTY, "menu.showPolicy");
     clearAllLizzieCache.putClientProperty(
@@ -8099,26 +8087,6 @@ public class Menu extends JMenuBar {
             }
           });
 
-      JFontButton btnPlayerStrengthEstimate =
-          new JFontButton(resourceBundle.getString("Menu.playerStrengthEstimateButton"));
-      btnPlayerStrengthEstimate.setFocusable(false);
-      btnPlayerStrengthEstimate.setMargin(new Insets(0, 10, 0, 10));
-      AppleStyleSupport.markPrimary(btnPlayerStrengthEstimate);
-      btnPlayerStrengthEstimate.setPreferredSize(
-          new Dimension(
-              Math.max(
-                  Lizzie.config.isChinese ? Config.menuHeight * 4 : Config.menuHeight * 6,
-                  btnPlayerStrengthEstimate.getPreferredSize().width + 12),
-              Config.menuHeight));
-      btnPlayerStrengthEstimate.setToolTipText(
-          resourceBundle.getString("Menu.playerStrengthEstimate"));
-      btnPlayerStrengthEstimate.addActionListener(
-          new ActionListener() {
-            public void actionPerformed(ActionEvent e) {
-              Lizzie.frame.showPlayerStrengthEstimate();
-            }
-          });
-
       JFontButton btnFlashAnalyze = new JFontButton(iconFlash);
       btnFlashAnalyze.setFocusable(false);
       btnFlashAnalyze.setPreferredSize(new Dimension(Config.menuHeight, Config.menuHeight));
@@ -8370,7 +8338,6 @@ public class Menu extends JMenuBar {
       Lizzie.frame.topPanel.leftArea.add(btnSave);
       Lizzie.frame.topPanel.leftArea.add(btnFoxKifu);
       Lizzie.frame.topPanel.leftArea.add(btnTencentKifu);
-      Lizzie.frame.topPanel.leftArea.add(btnPlayerStrengthEstimate);
       Lizzie.frame.topPanel.centerArea.add(btnAutoSetup);
       Lizzie.frame.topPanel.centerArea.add(btnFlashAnalyze);
       String searchFeaturesTitle = resourceBundle.getString("FunctionSearch.title");

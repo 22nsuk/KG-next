@@ -212,7 +212,7 @@ class LizzieShutdownTest {
       assertEquals(1, harness.frame.autoSaveCalls);
       assertFalse(harness.config.persistCalled);
       assertFalse(harness.config.saveCalled);
-      assertEquals(0, harness.frame.strengthShutdownCalls);
+      assertEquals(0, harness.frame.cleanupStartCalls);
       assertEquals(0, harness.engine.forceQuitCount);
       assertEquals(-1, exitCode.get());
     }
@@ -229,7 +229,7 @@ class LizzieShutdownTest {
       assertEquals(1, harness.frame.autoSaveCalls);
       assertFalse(harness.config.persistCalled);
       assertFalse(harness.config.saveCalled);
-      assertEquals(0, harness.frame.strengthShutdownCalls);
+      assertEquals(0, harness.frame.cleanupStartCalls);
       assertEquals(0, harness.engine.forceQuitCount);
       assertEquals(-1, exitCode.get());
 
@@ -239,7 +239,7 @@ class LizzieShutdownTest {
       assertEquals(2, harness.frame.autoSaveCalls);
       assertTrue(harness.config.persistCalled);
       assertTrue(harness.config.saveCalled);
-      assertEquals(1, harness.frame.strengthShutdownCalls);
+      assertEquals(1, harness.frame.cleanupStartCalls);
       assertEquals(1, harness.engine.forceQuitCount);
       assertEquals(0, exitCode.get());
     }
@@ -273,7 +273,7 @@ class LizzieShutdownTest {
         assertEquals(0, exits.get());
         assertFalse(harness.config.persistCalled);
         assertFalse(harness.config.saveCalled);
-        assertEquals(0, harness.frame.strengthShutdownCalls);
+        assertEquals(0, harness.frame.cleanupStartCalls);
         assertEquals(0, harness.engine.forceQuitCount);
 
         SwingUtilities.invokeAndWait(() -> {
@@ -289,7 +289,7 @@ class LizzieShutdownTest {
             "resuming shutdown must not enqueue another final automatic save");
         assertTrue(harness.config.persistCalled);
         assertTrue(harness.config.saveCalled);
-        assertEquals(1, harness.frame.strengthShutdownCalls);
+        assertEquals(1, harness.frame.cleanupStartCalls);
         assertEquals(1, harness.engine.forceQuitCount);
         assertEquals(1, exits.get());
       } finally {
@@ -326,7 +326,7 @@ class LizzieShutdownTest {
         assertEquals(1, harness.frame.autoSaveCalls);
         assertFalse(harness.config.persistCalled);
         assertFalse(harness.config.saveCalled);
-        assertEquals(0, harness.frame.strengthShutdownCalls);
+        assertEquals(0, harness.frame.cleanupStartCalls);
         assertEquals(0, harness.engine.forceQuitCount);
         assertEquals(0, exits.get());
 
@@ -335,7 +335,7 @@ class LizzieShutdownTest {
         assertEquals(2, harness.frame.autoSaveCalls);
         assertTrue(harness.config.persistCalled);
         assertTrue(harness.config.saveCalled);
-        assertEquals(1, harness.frame.strengthShutdownCalls);
+        assertEquals(1, harness.frame.cleanupStartCalls);
         assertEquals(1, harness.engine.forceQuitCount);
         assertEquals(1, exits.get());
       } finally {
@@ -366,7 +366,7 @@ class LizzieShutdownTest {
       assertSame(product, Lizzie.engineGame.transaction());
       assertTrue(Lizzie.engineGame.current().playing());
       assertFalse(product.alreadyCompleted());
-      assertEquals(0, harness.frame.strengthShutdownCalls);
+      assertEquals(0, harness.frame.cleanupStartCalls);
       assertEquals(0, harness.engine.forceQuitCount);
       assertEquals(-1, exitCode.get());
 
@@ -379,7 +379,7 @@ class LizzieShutdownTest {
       assertTrue(harness.config.persistCalled);
       assertTrue(harness.config.saveCalled);
       assertEquals("edited but not saved", Lizzie.config.uiConfig.getString("shutdown-test-setting"));
-      assertEquals(1, harness.frame.strengthShutdownCalls);
+      assertEquals(1, harness.frame.cleanupStartCalls);
       assertEquals(1, harness.engine.forceQuitCount);
       assertEquals(0, exitCode.get());
     }
@@ -422,7 +422,7 @@ class LizzieShutdownTest {
       assertTrue(harness.config.saveCalled);
       assertTrue(product.alreadyCompleted());
       assertEquals(1, Lizzie.engineGame.lastSummary().doublePassGames());
-      assertEquals(0, harness.frame.strengthShutdownCalls);
+      assertEquals(0, harness.frame.cleanupStartCalls);
       assertEquals(0, harness.engine.forceQuitCount);
       assertEquals(-1, exitCode.get());
     }
@@ -442,7 +442,7 @@ class LizzieShutdownTest {
       assertEquals(0, harness.frame.autoSaveCalls);
       assertFalse(harness.config.persistCalled);
       assertFalse(harness.config.saveCalled);
-      assertEquals(0, harness.frame.strengthShutdownCalls);
+      assertEquals(0, harness.frame.cleanupStartCalls);
       assertEquals(0, harness.engine.forceQuitCount);
       assertEquals(-1, exitCode.get());
 
@@ -491,7 +491,7 @@ class LizzieShutdownTest {
         assertEquals(1, harness.manager.retrySaveCalls);
         assertEquals(0, exits.get());
         assertFalse(harness.config.persistCalled);
-        assertEquals(0, harness.frame.strengthShutdownCalls);
+        assertEquals(0, harness.frame.cleanupStartCalls);
         assertEquals(0, harness.engine.forceQuitCount);
 
         // A completed disk write is not sufficient until the owner has published its receipt.
@@ -504,7 +504,7 @@ class LizzieShutdownTest {
         });
         SwingUtilities.invokeAndWait(() -> {});
         assertEquals(1, exits.get());
-        assertEquals(1, harness.frame.strengthShutdownCalls);
+        assertEquals(1, harness.frame.cleanupStartCalls);
         assertEquals(1, harness.engine.forceQuitCount);
       } finally {
         save.complete(false);
@@ -527,7 +527,7 @@ class LizzieShutdownTest {
         assertEquals(0, exits.get());
         assertTrue(harness.manager.engineGameSavePending);
         assertFalse(harness.config.persistCalled);
-        assertEquals(0, harness.frame.strengthShutdownCalls);
+        assertEquals(0, harness.frame.cleanupStartCalls);
         assertEquals(0, harness.engine.forceQuitCount);
 
         harness.manager.saveAttempt = null;
@@ -554,7 +554,7 @@ class LizzieShutdownTest {
       assertEquals(1, harness.manager.retrySaveCalls);
       assertTrue(harness.manager.engineGameSavePending);
       assertEquals(0, harness.frame.autoSaveCalls);
-      assertEquals(0, harness.frame.strengthShutdownCalls);
+      assertEquals(0, harness.frame.cleanupStartCalls);
       assertEquals(0, harness.engine.forceQuitCount);
       assertFalse(harness.config.persistCalled);
       assertEquals(-1, exitCode.get());
@@ -574,7 +574,7 @@ class LizzieShutdownTest {
       assertTrue(Lizzie.engineGame.current().playing());
       assertFalse(product.alreadyCompleted());
       assertEquals(0, harness.engine.forceQuitCount);
-      assertEquals(0, harness.frame.strengthShutdownCalls);
+      assertEquals(0, harness.frame.cleanupStartCalls);
       assertEquals(-1, exitCode.get());
       assertTrue(
           Lizzie.engineGame.complete(
@@ -590,12 +590,12 @@ class LizzieShutdownTest {
       EngineGameTransaction product = harness.startProduct();
       harness.config.autoSaveOnExit = false;
       CompletableFuture<Void> resourceCleanup = new CompletableFuture<>();
-      harness.frame.strengthShutdown = resourceCleanup;
+      harness.manager.benchmarkCleanup = resourceCleanup;
       CompletableFuture<Integer> exited = new CompletableFuture<>();
       try {
         SwingUtilities.invokeAndWait(() -> Lizzie.shutdown(exited::complete));
 
-        assertEquals(1, harness.frame.strengthShutdownCalls);
+        assertEquals(1, harness.frame.cleanupStartCalls);
         assertFalse(exited.isDone());
         assertFalse(
             Lizzie.engineGame.complete(
@@ -644,7 +644,7 @@ class LizzieShutdownTest {
             // The real queue's UI completion cannot run until this EDT action returns.
             Lizzie.shutdown(exitCode::set);
             assertEquals(0, harness.frame.autoSaveCalls);
-            assertEquals(0, harness.frame.strengthShutdownCalls);
+            assertEquals(0, harness.frame.cleanupStartCalls);
             assertEquals(-1, exitCode.get());
           });
       assertThrows(ExecutionException.class, () -> save.get().get(5, TimeUnit.SECONDS));
@@ -655,7 +655,7 @@ class LizzieShutdownTest {
       assertTrue(drained.await(5, TimeUnit.SECONDS));
 
       assertEquals(0, harness.frame.autoSaveCalls);
-      assertEquals(0, harness.frame.strengthShutdownCalls);
+      assertEquals(0, harness.frame.cleanupStartCalls);
       assertFalse(harness.config.persistCalled);
       assertFalse(harness.config.saveCalled);
       assertEquals(0, harness.engine.forceQuitCount);
@@ -838,6 +838,7 @@ class LizzieShutdownTest {
     int retrySaveCalls;
     RuntimeException retrySaveFailure;
     final Object productOwner = new Object();
+    CompletableFuture<Void> benchmarkCleanup;
 
     private RecordingEngineManager(Leelaz engine) {
       super(new ArrayList<>(java.util.List.of(engine)));
@@ -870,6 +871,11 @@ class LizzieShutdownTest {
       return engineGameSavePending;
     }
 
+    @Override
+    public CompletableFuture<Void> cancelBenchmarks() {
+      return benchmarkCleanup == null ? super.cancelBenchmarks() : benchmarkCleanup;
+    }
+
     private CompletableFuture<Boolean> saveAttempt;
 
     @Override
@@ -888,11 +894,10 @@ class LizzieShutdownTest {
 
   private static final class RecordingFrame extends LizzieFrame {
     int autoSaveCalls;
-    int strengthShutdownCalls;
+    int cleanupStartCalls;
     boolean autoSaveResult;
     RuntimeException autoSaveFailure;
     CompletableFuture<Boolean> autoSaveAttempt;
-    CompletableFuture<Void> strengthShutdown;
 
     @Override
     public CompletableFuture<Boolean> saveAutoGameAsync(int index) {
@@ -905,14 +910,11 @@ class LizzieShutdownTest {
           ? CompletableFuture.completedFuture(autoSaveResult) : autoSaveAttempt;
     }
 
+    /** The first resource cleanup step of shutdown; counts how often cleanup started. */
     @Override
-    public CompletableFuture<Void> shutdownHumanSlPreparation() {
-      strengthShutdownCalls++;
-      return strengthShutdown == null ? CompletableFuture.completedFuture(null) : strengthShutdown;
+    public void closeContributeEngine() {
+      cleanupStartCalls++;
     }
-
-    @Override
-    public void closeContributeEngine() {}
 
     @Override
     public void shutdownClockHelper() {}

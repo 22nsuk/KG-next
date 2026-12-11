@@ -1609,8 +1609,6 @@ public class Lizzie {
       return;
     }
     logShutdownRequested();
-    java.util.concurrent.CompletableFuture<Void> strengthShutdown =
-        frame.shutdownHumanSlPreparation();
     try {
       frame.closeContributeEngine();
     } catch (Exception e) {
@@ -1654,11 +1652,10 @@ public class Lizzie {
       }
     }
     if (engineManager == null) {
-      java.util.concurrent.CompletableFuture.allOf(strengthShutdown, analysisShutdown)
-          .thenRun(() -> shutdownLoggingThenExit(exit));
+      analysisShutdown.thenRun(() -> shutdownLoggingThenExit(exit));
     } else {
       java.util.concurrent.CompletableFuture.allOf(
-              strengthShutdown, analysisShutdown, engineManager.cancelBenchmarks())
+              analysisShutdown, engineManager.cancelBenchmarks())
           .thenRun(() -> shutdownLoggingThenExit(exit));
     }
   }

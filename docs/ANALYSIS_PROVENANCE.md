@@ -99,7 +99,7 @@ Graphs and candidates remain available for inspection.
 
 | Result | Ordinary analysis reuse |
 | --- | --- |
-| Evaluation with recorded restrictions | Never satisfies ordinary whole-game/quick analysis, regardless of visits. It is also excluded from ordinary-analysis inputs to player-strength estimation. |
+| Evaluation with recorded restrictions | Never satisfies ordinary whole-game/quick analysis, regardless of visits. |
 | Ordinary evaluation with restricted ownership | Evaluation may be reused when ownership is not required. A task requesting ownership must obtain an ordinary map. Restricted ownership is not carried into a fresh ordinary result. |
 | Legacy result without recorded restrictions | Keeps the previous completeness, visit and invalidation policy; missing historical conditions are not inferred. |
 

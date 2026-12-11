@@ -282,8 +282,7 @@ class RunLocalCiTest(unittest.TestCase):
         self.assertEqual(
             {"StartupCommentLayoutDesktopTest", "ShutdownSaveRaceDesktopTest",
              "AnalysisWindowLifecycleDesktopTest", "VariationTreePublicationTest",
-             "VariationTreeInvalidationTest", "SavedGameSaveDesktopTest",
-             "HumanSlStrengthDialogTest"},
+             "VariationTreeInvalidationTest", "SavedGameSaveDesktopTest"},
             set(selected),
         )
         required = run_local_ci.DESKTOP_RACE_REQUIRED_TESTS

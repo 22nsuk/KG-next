@@ -1259,13 +1259,6 @@ public final class FunctionCatalog {
               "Menu.analyze",
               "Menu.flashAnalyzeSettings"),
           menuEntry(
-              "menu.playerStrengthEstimate",
-              "Menu.playerStrengthEstimate",
-              "FunctionSearch.category.analysis",
-              TargetType.WINDOW,
-              "Menu.analyze",
-              "Menu.playerStrengthEstimate"),
-          menuEntry(
               "menu.showHeatmap",
               "Menu.showHeatmap",
               "FunctionSearch.category.analysis",
