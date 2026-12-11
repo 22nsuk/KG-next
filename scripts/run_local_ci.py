@@ -95,6 +95,9 @@ DESKTOP_TESTS = {
     "featurecat.lizzie.gui.RetiredCaptureTsumeGoStartupDesktopTest": TestSelection((
         "firstStartRemovesTheExtractedHelperAndItsSettings",
     )),
+    "featurecat.lizzie.gui.RetiredStrengthStartupDesktopTest": TestSelection((
+        "firstStartRemovesThePolicyCacheAndItsSetting",
+    )),
     "featurecat.lizzie.gui.VariationTreePublicationTest": TestSelection((
         "onlyCurrentTreeCanPublish",
     )),
