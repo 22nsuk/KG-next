@@ -48,6 +48,16 @@ critical = [
   "src/*/java/featurecat/lizzie/logging/**",
 ]
 
+# 위의 경로 규칙 안에서 빼는 좁은 부분(gate 1.8.0부터). 규칙은 넓게 둔 채 여기 적은 것만 빠져요.
+# 걸린 파일은 경로 규칙만 건너뛰고 키워드부터 나머지 규칙을 그대로 받아요. safe에 넣지 않았으니 review로 남아요.
+# 게이트 자신의 파일과 워크플로는 여기 적어도 빠지지 않아요.
+# --- KG-next ---
+# 이슈 양식: 사용자에게 보이는 글이에요. 워크플로와 릴리스 스크립트는 읽지 않고, 내용은 scripts의 테스트 두 개가 검사해요.
+#   문서 성격의 PR 3건(#252~#254)이 이 양식과 아래 테스트 파일 때문에 critical이었어요.
+# scripts의 테스트 파일: 테스트를 CI에 등록하는 곳은 scripts/run_local_ci.py라 그 파일은 여전히 critical이에요.
+#   테스트 파일만 고친 PR은 review로 내려가고, 테스트 파일을 지우거나 크게 줄이면 "먼저 볼 곳"에 그대로 나와요.
+critical_except = [".github/ISSUE_TEMPLATE/**", "scripts/test_*.py"]
+
 # 경로를 낱말로 쪼갠 뒤(AuthService.ts → auth, service) 이 말로 시작하는 낱말이 있으면 critical.
 # 저장소에서 쓰는 도메인 말(예: "ledger", "payroll")을 더하세요.
 critical_keywords = [
