@@ -2919,6 +2919,23 @@ public class LizzieFrame extends JFrame {
         Lizzie.resourceBundle.getString("DesktopTimeControl.websocketAdvancedUnsupported"));
   }
 
+  /**
+   * Sends the new-game visits and playouts settings. Runs on the game start thread, because
+   * engine-owned time may wait for the engine's maxTime.
+   */
+  static void sendHumanGameSearchLimits(Leelaz engine) {
+    if (!Lizzie.config.kataVisitsPlayoutsSettings) return;
+    for (String command :
+        DesktopTimeControl.searchLimitCommands(
+            configuredTimeControlMode(),
+            Lizzie.config.maxGameThinkingTimeSeconds,
+            Lizzie.config.kataVisits,
+            Lizzie.config.kataPlayouts,
+            engine::readKataGoMaxTimeForGame)) {
+      engine.sendCommand(command);
+    }
+  }
+
   private static DesktopTimeControl.Mode configuredTimeControlMode() {
     return DesktopTimeControl.selectedMode(
         Lizzie.config.advanceTimeSettings,
@@ -3090,15 +3107,7 @@ public class LizzieFrame extends JFrame {
                   Lizzie.config.getMyByoyomiTimes());
             if (!Lizzie.config.genmoveGameNoTime) sendAiTime(true, Lizzie.leelaz, true);
             clearWRNforGame(true);
-            if (Lizzie.config.kataVisitsPlayoutsSettings) {
-              if (Lizzie.config.kataVisits > 0)
-                Lizzie.leelaz.sendCommand("kata-set-param maxVisits " + Lizzie.config.kataVisits);
-              else Lizzie.leelaz.sendCommand("kata-set-param maxVisits 1125899906842624");
-              if (Lizzie.config.kataPlayouts > 0)
-                Lizzie.leelaz.sendCommand(
-                    "kata-set-param maxPlayouts " + Lizzie.config.kataPlayouts);
-              else Lizzie.leelaz.sendCommand("kata-set-param maxPlayouts 1125899906842624");
-            }
+            sendHumanGameSearchLimits(Lizzie.leelaz);
             if (isHandicapGame) {
               Lizzie.board.getHistory().getData().blackToPlay = false;
               if (Lizzie.leelaz.isKatago && Lizzie.config.useFreeHandicap)

@@ -23237,6 +23237,48 @@ public class Leelaz {
         .start();
   }
 
+  /**
+   * Reads this engine's current maxTime for a human game's start thread, waiting at most the
+   * engine-game command timeout. Returns null when the value is unknown: called on the EDT, the
+   * command is not sent or is rejected, no answer arrives in time, the engine process changes, or
+   * ReadBoard GMA is between capturing and restoring maxTime when the answer is processed. GMA
+   * marks maxTime before sending its first maxTime command and clears the mark when its restore is
+   * answered or when it gives the restore up. Answers are processed in engine order, so a value
+   * read without the mark is either not a GMA value or one that no GMA restore will replace.
+   */
+  public String readKataGoMaxTimeForGame() {
+    if (SwingUtilities.isEventDispatchThread()) {
+      return null;
+    }
+    AtomicReference<String> value = new AtomicReference<>();
+    EngineGameParticipantCommands.Leg read =
+        new EngineGameParticipantCommands.Leg(
+            "maxTime",
+            this,
+            captureEngineIncarnationFence(),
+            "kata-get-param maxTime",
+            payload -> {
+              if (hasReadBoardGmaMaxTimeState()) {
+                return "ReadBoard GMA holds maxTime";
+              }
+              value.set(payload);
+              return null;
+            });
+    try {
+      String[] failures = EngineGameParticipantCommands.confirm(null, List.of(read), true);
+      return failures[0] == null ? value.get() : null;
+    } catch (InterruptedException ex) {
+      Thread.currentThread().interrupt();
+      return null;
+    }
+  }
+
+  private boolean hasReadBoardGmaMaxTimeState() {
+    synchronized (readBoardGmaLock()) {
+      return hasReadBoardGmaRuntimeState(readBoardGmaMaxTime);
+    }
+  }
+
   protected long engineGameCommandResponseTimeoutMillis() {
     return readBoardGmaRestoreResponseTimeoutMillis();
   }
