@@ -4,6 +4,7 @@ import featurecat.lizzie.Config;
 import featurecat.lizzie.analysis.Leelaz;
 import featurecat.lizzie.analysis.remote.RemoteComputeConfig;
 import java.util.List;
+import java.util.function.Supplier;
 
 public final class DesktopTimeControl {
   public enum Mode {
@@ -87,6 +88,50 @@ public final class DesktopTimeControl {
 
   static boolean usesFixedMoveSeconds(Mode mode) {
     return mode == Mode.FIXED;
+  }
+
+  /** Sent for a visits or playouts field left at 0 or blank, which the dialog calls unlimited. */
+  static final String UNLIMITED_SEARCH_COUNT = "1125899906842624";
+
+  /** KataGo's maxTime default and the value KG-next sends for an unlimited fixed move time. */
+  private static final double UNLIMITED_MAX_TIME_SECONDS = 1e20;
+
+  /**
+   * Commands for the new-game visits and playouts fields.
+   *
+   * <p>When both fields are unlimited and the move time is unlimited too, these commands would
+   * leave a move with no limit at all, so {@code genmove} would never answer. They are left out
+   * then, and the engine keeps its own visits, playouts and time fallback. With engine-owned time,
+   * {@code engineMaxTime} is asked for the engine's current maxTime, and only in that case; null
+   * means unknown and counts as unlimited.
+   */
+  static List<String> searchLimitCommands(
+      Mode mode, int fixedSeconds, int visits, int playouts, Supplier<String> engineMaxTime) {
+    if (visits <= 0 && playouts <= 0 && !limitsMoveTime(mode, fixedSeconds, engineMaxTime)) {
+      return List.of();
+    }
+    return List.of(
+        "kata-set-param maxVisits " + (visits > 0 ? visits : UNLIMITED_SEARCH_COUNT),
+        "kata-set-param maxPlayouts " + (playouts > 0 ? playouts : UNLIMITED_SEARCH_COUNT));
+  }
+
+  private static boolean limitsMoveTime(
+      Mode mode, int fixedSeconds, Supplier<String> engineMaxTime) {
+    return switch (mode) {
+      case ENGINE_OWNED -> isFiniteMaxTime(engineMaxTime.get());
+      case FIXED -> fixedSeconds > 0;
+      case RAW_ADVANCED, KATAGO_ADVANCED -> true;
+    };
+  }
+
+  /** Reads KataGo's {@code 1e+20} and the WebSocket adapter's {@code 1.0E20} alike. */
+  static boolean isFiniteMaxTime(String value) {
+    if (value == null) return false;
+    try {
+      return Double.parseDouble(value.trim()) < UNLIMITED_MAX_TIME_SECONDS;
+    } catch (NumberFormatException ex) {
+      return false;
+    }
   }
 
   public static boolean shouldSendHumanTimeOnEngineReady(

@@ -1481,6 +1481,132 @@ class LeelazReadBoardGmaTest {
   }
 
   @Test
+  void gameStartMaxTimeReadReturnsTheEnginesAnswer() throws Exception {
+    try (Harness harness = Harness.open()) {
+      Leelaz engine = readyReadBoardGmaEngine();
+      Lizzie.setPrimaryEngine(engine);
+      RecordingOutputStream output = new RecordingOutputStream();
+      setOutputStream(engine, output);
+
+      GameMaxTimeRead read = GameMaxTimeRead.start(engine);
+      awaitGameMaxTimeQueries(output, 1);
+      invokeProcessCommandResponseLine(
+          engine, parameterValueResponseFor(output.rawCommands(), "maxTime", "1e+20"));
+
+      assertEquals("1e+20", read.await());
+      assertEquals(List.of(GAME_MAX_TIME_QUERY), output.commands());
+    }
+  }
+
+  @Test
+  void gameStartMaxTimeReadFailsOnAnErrorAnswer() throws Exception {
+    try (Harness harness = Harness.open()) {
+      Leelaz engine = readyReadBoardGmaEngine();
+      Lizzie.setPrimaryEngine(engine);
+      RecordingOutputStream output = new RecordingOutputStream();
+      setOutputStream(engine, output);
+
+      GameMaxTimeRead read = GameMaxTimeRead.start(engine);
+      awaitGameMaxTimeQueries(output, 1);
+      invokeProcessCommandResponseLine(
+          engine,
+          numberedResponseFor(output.rawCommands(), GAME_MAX_TIME_QUERY).replaceFirst("^=", "?")
+              + " unknown command");
+
+      assertNull(read.await());
+    }
+  }
+
+  @Test
+  void gameStartMaxTimeReadFailsWhenTheEngineDoesNotAnswerInTime() throws Exception {
+    try (Harness harness = Harness.open()) {
+      Leelaz engine =
+          new Leelaz("") {
+            @Override
+            protected long engineGameCommandResponseTimeoutMillis() {
+              return 100L;
+            }
+          };
+      configureReadyReadBoardGmaEngine(engine);
+      Lizzie.setPrimaryEngine(engine);
+      RecordingOutputStream output = new RecordingOutputStream();
+      setOutputStream(engine, output);
+
+      GameMaxTimeRead read = GameMaxTimeRead.start(engine);
+      awaitGameMaxTimeQueries(output, 1);
+
+      assertNull(read.await());
+    }
+  }
+
+  @Test
+  void gameStartMaxTimeReadRefusesTheEventDispatchThread() throws Exception {
+    try (Harness harness = Harness.open()) {
+      Leelaz engine = readyReadBoardGmaEngine();
+      Lizzie.setPrimaryEngine(engine);
+      RecordingOutputStream output = new RecordingOutputStream();
+      setOutputStream(engine, output);
+      AtomicReference<String> value = new AtomicReference<>("not read");
+
+      SwingUtilities.invokeAndWait(() -> value.set(engine.readKataGoMaxTimeForGame()));
+
+      assertNull(value.get());
+      assertEquals(List.of(), output.commands());
+    }
+  }
+
+  @Test
+  void gameStartMaxTimeReadFailsWhileReadBoardGmaHoldsATemporaryMaxTime() throws Exception {
+    try (Harness harness = Harness.open()) {
+      Leelaz engine = readyReadBoardGmaEngine();
+      Lizzie.setPrimaryEngine(engine);
+      RecordingOutputStream output = new RecordingOutputStream();
+      setOutputStream(engine, output);
+      assertTrue(engine.genmoveAnalyzeForReadBoard("B", 5, 1000, true));
+      acknowledgeInitialGmaCommands(engine, output);
+      int gmaSnapshots = gameMaxTimeQueries(output);
+
+      GameMaxTimeRead read = GameMaxTimeRead.start(engine);
+      awaitGameMaxTimeQueries(output, gmaSnapshots + 1);
+      invokeProcessCommandResponseLine(
+          engine, parameterValueResponseFor(output.rawCommands(), "maxTime", "5"));
+
+      assertNull(read.await());
+    }
+  }
+
+  @Test
+  void gameStartMaxTimeReadSeesTheRestoredValueAfterReadBoardGma() throws Exception {
+    try (Harness harness = Harness.open()) {
+      Leelaz engine = readyReadBoardGmaEngine();
+      Lizzie.setPrimaryEngine(engine);
+      RecordingOutputStream output = new RecordingOutputStream();
+      setOutputStream(engine, output);
+      assertTrue(engine.genmoveAnalyzeForReadBoard("B", 5, 1000, true));
+      acknowledgeInitialGmaCommands(engine, output);
+      engine.isThinking = false;
+      engine.restoreReadBoardGmaRuntimeSettingsIfNeeded();
+      invokeProcessCommandResponseLine(
+          engine, successResponseFor(output.rawCommands(), "maxVisits"));
+      invokeProcessCommandResponseLine(
+          engine, successResponseFor(output.rawCommands(), "ponderingEnabled"));
+      invokeProcessCommandResponseLine(
+          engine, successResponseFor(output.rawCommands(), "maxTime"));
+      assertEquals(
+          Leelaz.ExclusiveGtpLeaseAvailability.AVAILABLE,
+          engine.previewForegroundAnalysisLeaseAvailability());
+      int gmaSnapshots = gameMaxTimeQueries(output);
+
+      GameMaxTimeRead read = GameMaxTimeRead.start(engine);
+      awaitGameMaxTimeQueries(output, gmaSnapshots + 1);
+      invokeProcessCommandResponseLine(
+          engine, parameterValueResponseFor(output.rawCommands(), "maxTime", "2"));
+
+      assertEquals("2", read.await());
+    }
+  }
+
+  @Test
   void restoreCannotMissAnOverrideWhileItsSnapshotCommandIsBeingSent() throws Exception {
     try (Harness harness = Harness.open()) {
       Leelaz engine = readyReadBoardGmaEngine();
@@ -4452,6 +4578,46 @@ class LeelazReadBoardGmaTest {
       return "= " + value;
     }
     throw new IllegalArgumentException("Missing snapshot command for " + paramName);
+  }
+
+  private static final String GAME_MAX_TIME_QUERY = "kata-get-param maxTime";
+
+  /** {@link Leelaz#readKataGoMaxTimeForGame} running on a game start thread. */
+  private static final class GameMaxTimeRead {
+    private final CountDownLatch done = new CountDownLatch(1);
+    private final AtomicReference<String> value = new AtomicReference<>();
+
+    private static GameMaxTimeRead start(Leelaz engine) {
+      GameMaxTimeRead read = new GameMaxTimeRead();
+      Thread thread =
+          new Thread(
+              () -> {
+                read.value.set(engine.readKataGoMaxTimeForGame());
+                read.done.countDown();
+              },
+              "game-start-max-time-read");
+      thread.setDaemon(true);
+      thread.start();
+      return read;
+    }
+
+    private String await() throws InterruptedException {
+      assertTrue(done.await(5, TimeUnit.SECONDS), "the game start maxTime read did not finish");
+      return value.get();
+    }
+  }
+
+  private static int gameMaxTimeQueries(RecordingOutputStream output) {
+    return (int) output.commands().stream().filter(GAME_MAX_TIME_QUERY::equals).count();
+  }
+
+  private static void awaitGameMaxTimeQueries(RecordingOutputStream output, int count)
+      throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (gameMaxTimeQueries(output) < count) {
+      assertTrue(System.nanoTime() < deadline, "maxTime query not written: " + output.commands());
+      Thread.sleep(5L);
+    }
   }
 
   private static String errorResponseFor(

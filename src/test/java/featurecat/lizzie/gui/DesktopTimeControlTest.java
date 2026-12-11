@@ -373,8 +373,91 @@ class DesktopTimeControlTest {
     assertEquals(List.of(), black.commands);
   }
 
+  private static final String UNLIMITED_VISITS =
+      "kata-set-param maxVisits " + DesktopTimeControl.UNLIMITED_SEARCH_COUNT;
+  private static final String UNLIMITED_PLAYOUTS =
+      "kata-set-param maxPlayouts " + DesktopTimeControl.UNLIMITED_SEARCH_COUNT;
 
+  @Test
+  void engineOwnedUnlimitedSearchFollowsTheEnginesMaxTime() {
+    for (String unlimited : new String[] {"1e+20", "1.0E20", "1e30", "Infinity", "NaN"}) {
+      AtomicInteger asked = new AtomicInteger();
+      assertEquals(
+          List.of(),
+          searchLimits(DesktopTimeControl.Mode.ENGINE_OWNED, 2, 0, 0, unlimited, asked),
+          unlimited);
+      assertEquals(1, asked.get(), unlimited);
+    }
+    for (String unknown : new String[] {null, "", "unknown"}) {
+      AtomicInteger asked = new AtomicInteger();
+      assertEquals(
+          List.of(),
+          searchLimits(DesktopTimeControl.Mode.ENGINE_OWNED, 2, -1, -1, unknown, asked),
+          String.valueOf(unknown));
+      assertEquals(1, asked.get(), String.valueOf(unknown));
+    }
+    for (String finite : new String[] {"3.0", " 10 ", "9.9e19", "0"}) {
+      AtomicInteger asked = new AtomicInteger();
+      assertEquals(
+          List.of(UNLIMITED_VISITS, UNLIMITED_PLAYOUTS),
+          searchLimits(DesktopTimeControl.Mode.ENGINE_OWNED, 2, 0, -1, finite, asked),
+          finite);
+      assertEquals(1, asked.get(), finite);
+    }
+  }
 
+  @Test
+  void onePositiveSearchFieldLimitsTheMoveWithoutAskingTheEngine() {
+    AtomicInteger asked = new AtomicInteger();
+
+    assertEquals(
+        List.of("kata-set-param maxVisits 200", UNLIMITED_PLAYOUTS),
+        searchLimits(DesktopTimeControl.Mode.ENGINE_OWNED, 2, 200, 0, "1e+20", asked));
+    assertEquals(
+        List.of(UNLIMITED_VISITS, "kata-set-param maxPlayouts 300"),
+        searchLimits(DesktopTimeControl.Mode.ENGINE_OWNED, 2, -1, 300, "1e+20", asked));
+    assertEquals(
+        List.of(UNLIMITED_VISITS, "kata-set-param maxPlayouts 300"),
+        searchLimits(DesktopTimeControl.Mode.FIXED, 0, 0, 300, "1e+20", asked));
+    assertEquals(0, asked.get());
+  }
+
+  @Test
+  void clientMoveTimeDecidesUnlimitedSearchWithoutAskingTheEngine() {
+    AtomicInteger asked = new AtomicInteger();
+
+    assertEquals(
+        List.of(UNLIMITED_VISITS, UNLIMITED_PLAYOUTS),
+        searchLimits(DesktopTimeControl.Mode.FIXED, 5, 0, 0, "1e+20", asked));
+    assertEquals(List.of(), searchLimits(DesktopTimeControl.Mode.FIXED, 0, 0, 0, "3.0", asked));
+    assertEquals(List.of(), searchLimits(DesktopTimeControl.Mode.FIXED, -1, -1, -1, "3.0", asked));
+    for (DesktopTimeControl.Mode advanced :
+        List.of(DesktopTimeControl.Mode.RAW_ADVANCED, DesktopTimeControl.Mode.KATAGO_ADVANCED)) {
+      assertEquals(
+          List.of(UNLIMITED_VISITS, UNLIMITED_PLAYOUTS),
+          searchLimits(advanced, 0, 0, 0, "1e+20", asked),
+          advanced.name());
+    }
+    assertEquals(0, asked.get());
+  }
+
+  private static List<String> searchLimits(
+      DesktopTimeControl.Mode mode,
+      int fixedSeconds,
+      int visits,
+      int playouts,
+      String engineMaxTime,
+      AtomicInteger asked) {
+    return DesktopTimeControl.searchLimitCommands(
+        mode,
+        fixedSeconds,
+        visits,
+        playouts,
+        () -> {
+          asked.incrementAndGet();
+          return engineMaxTime;
+        });
+  }
 
   private static final class RecordingLeelaz extends Leelaz {
     private final List<String> commands = new ArrayList<>();
