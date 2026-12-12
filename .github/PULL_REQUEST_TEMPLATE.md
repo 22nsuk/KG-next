@@ -9,6 +9,7 @@
      critical  민감 경로를 하나라도 건드린 PR. 사람이 꼼꼼히 봅니다.
                .github, scripts(CI와 릴리스), pom.xml, packaging, katago-assets.json,
                SSH·원격 엔진·자격 증명, 업데이트와 엔진 설치, logging(지원 ZIP과 진단 로그)
+               예외: 이슈 양식(.github/ISSUE_TEMPLATE)과 scripts/test_*.py만 고치면 review입니다
 
      PR을 작게 유지하는 방법
      · 한 PR에 한 가지 문제만 담습니다.
@@ -87,7 +88,8 @@
 
 <!-- 이 작업에서 알게 된, 다음 PR에도 적용할 규칙이 있으면 아래 줄의 주석 앞에 한 문장으로 적습니다.
      예: 엔진 명령에서 값을 뽑아 내보낼 때는 Java SSH 명령을 따로 처리한다
-     여러 개면 줄을 복사합니다. 없으면 그대로 둡니다. 모아서 REVIEW.md에 넣을 후보로 씁니다. -->
+     여러 개면 줄을 복사합니다. 없으면 그대로 둡니다. 규칙이 사는 곳은 REVIEW.md입니다. 여기 적은 줄은 머지된 뒤
+     `python .github/pr-risk-gate/learn.py upkeep`으로 모아 보고, 규칙으로 삼을 것만 REVIEW.md로 옮깁니다. -->
 -  <!-- gate:lesson -->
 
 <!-- 리뷰하는 사람에게: 게이트가 붙인 등급이 맞지 않았다면 gate:too-strict(필요 이상으로 엄격) 또는
