@@ -11,7 +11,7 @@ import re
 import subprocess
 import sys
 import tomllib
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 VERSION = "1.8.0"
@@ -23,8 +23,15 @@ BOT = os.environ.get("PR_GATE_BOT", "github-actions[bot]")
 # 분류 워크플로와 병합 워크플로의 job 이름과 파일. CI 통과를 볼 때 게이트 자신은 세지 않는다.
 OWN_CHECKS = ("pr-risk-gate", "pr-risk-gate-merge")
 OWN_WORKFLOWS = (".github/workflows/pr-risk-gate.yml", ".github/workflows/pr-risk-gate-merge.yml")
-# paths.critical_except로도 critical에서 뺄 수 없는 곳: 게이트 자신의 파일과, CI가 무엇을 돌릴지 정하는 워크플로.
-NO_EXCEPTION = (OWN_DIR, ".github/workflows/")
+# paths.critical_except로도 critical에서 뺄 수 없는 곳(소문자로 비교). 게이트 자신의 파일, CI가 무엇을 돌릴지 정하는
+# 워크플로와 워크플로가 부르는 저장소 안 액션(.github/actions/), 리뷰 규칙이 사는 REVIEW.md. 넓은 예외(".github/**")를 적어도 남는다.
+# 에이전트가 읽고 따르는 설정과 글(.claude/, Copilot의 지침·에이전트), 작성자가 표식(gate:sensitive)을 다는 PR 템플릿도 그렇다.
+# 이것들은 형식이 문서라서 예외로 빠지면 문서 허용 목록(**/*.md)으로 auto가 된다. review 목록에 더하지 않고 여기서 막는 것은,
+# 설치된 저장소는 자기 config.toml의 paths.review를 쓰고 그 목록이 기본값을 대신하기 때문이다(merged).
+# 모두 기본 critical 규칙(.github/**, .claude/**) 안이라, 예외를 적지 않은 저장소의 등급은 그대로다.
+NO_EXCEPTION = (OWN_DIR, ".github/workflows/", ".github/actions/", ".claude/",
+                ".github/instructions/", ".github/agents/", ".github/chatmodes/", ".github/pull_request_template/")
+NO_EXCEPTION_FILES = ("review.md", ".github/copilot-instructions.md", ".github/pull_request_template.md")
 REPO_NAME = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 # enforce에서 auto인 PR의 코멘트. 분류 워크플로는 머지하지 않고, 병합 워크플로가 곧 이 자리를 실제 상태로 바꾼다.
 MERGE_PENDING = "CI가 모두 통과하면 머지해요. 병합 워크플로(`pr-risk-gate-merge`)가 CI가 끝날 때마다 다시 분류해서 확인해요."
@@ -51,7 +58,7 @@ DEFAULTS = {
             "**/composer.json", "**/composer.lock", "**/CMakeLists.txt", "**/*.cmake",
         ],
         # critical 경로 규칙 안에서 빼는 좁은 부분(이슈 양식, CI 스크립트의 테스트 등). 걸린 파일은 경로 규칙만 건너뛰고
-        # 키워드부터 나머지 규칙을 그대로 받는다. 허용 목록에 넣지 않았다면 review로 남는다.
+        # 키워드부터 나머지 규칙을 그대로 받는다. 조건부 허용 코드와 함께 온 테스트도 기존 규칙대로 본다.
         "critical_except": [],
         "critical_keywords": [
             "auth", "oauth", "login", "signin", "signup", "sso", "saml", "jwt", "session", "password",
@@ -118,8 +125,14 @@ NEW_FILE = ("added", "renamed", "copied")
 #   - 후속 수정 대상: #12 <!-- gate:follows -->      앞선 PR의 문제를 고치는 PR. 백테스트가 그 PR의 신호로 센다
 #   - 다음에도 지킬 것 <!-- gate:lesson -->          learn이 REVIEW.md에 넣을 후보로 모은다
 MARKED = re.compile(r"^(.*?)<!--\s*gate:(sensitive|follows|lesson)\s*-->", re.MULTILINE)
-# REVIEW.md에 적는 표식. 이 날짜(또는 시각)까지 머지된 PR의 "다음에도 지킬 것"은 규칙으로 넣었든 버렸든 검토를 마쳤다는 뜻이다.
-LESSONS_THROUGH = re.compile(r"<!--\s*gate:lessons-through\s+(\d{4}-\d{2}-\d{2}(?:T[\d:]+Z)?)\s*-->")
+# REVIEW.md에 적는 표식. 이 시각까지 머지된 PR의 "다음에도 지킬 것"은 규칙으로 넣었든 버렸든 검토를 마쳤다는 뜻이다.
+# 시간대가 적힌 시각만 읽는다. upkeep은 한국 시각(+09:00)으로 적고, Z로 끝나는 예전 출력도 읽는다. 비교는 시각으로 바꿔서 한다.
+# 표식은 한 줄 안에서만 읽는다. 같은 줄에서 닫지 않은 표식이 뒤의 표식을 삼키지 않게. 쓰지 않은 표식은 upkeep이 알린다.
+LESSONS_MARK = re.compile(r"<!--[ \t]*gate:lessons-through\b(?:(.*?)-->|(.*))")
+STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})")
+DATE_ONLY = re.compile(r"\d{4}-\d{2}-\d{2}")
+# 표식에 적고 사람에게 보이는 시각의 시간대. GitHub이 주는 시각(merged_at 등)은 UTC다.
+KST = timezone(timedelta(hours=9))
 CHECKED = re.compile(r"^\s*[-*]\s*\[[xX]\]\s*(.+)$")
 ITEM = re.compile(r"^\s*[-*]\s*(?:\[[ xX]\]\s*)?(.*)$")
 # 등급이 틀렸다고 사람이 알리는 라벨. 등급을 바꾸지 않는다. 백테스트(learn.py audit)가 모아서 보여 준다.
@@ -291,7 +304,8 @@ def classify_path(path, cfg, bot=False):
         if pattern.match(path):
             return "safe", f"봇 업데이트 `{glob}`"
     # 예외는 경로 규칙에만 듣는다. 예외로 빠진 파일의 근거에는 어느 예외였는지를 함께 적는다.
-    excepted = "" if path.lower().startswith(NO_EXCEPTION) else next(
+    fixed = path.lower().startswith(NO_EXCEPTION) or path.lower() in NO_EXCEPTION_FILES
+    excepted = "" if fixed else next(
         (f"critical 예외 `{glob}` · " for glob, pattern in cfg.critical_except if pattern.match(path)), "")
     for glob, pattern in cfg.critical:
         if pattern.match(path):
@@ -792,21 +806,61 @@ def run_ci(repo, number, head, cfg, *, post):
     return result
 
 
-def lessons_through(review_text):
-    """REVIEW.md의 표식에 적힌, 교훈 검토를 마친 날짜나 시각(ISO). 표식이 없으면 빈 문자열."""
-    found = LESSONS_THROUGH.findall(review_text or "")
-    return max(found) if found else ""
+def moment(text):
+    """GitHub의 시각(…Z)이나 표식의 시각(…+09:00)."""
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def kst(at):
+    """표식에 적고 사람에게 보이는 꼴. 2026-11-22T19:00:00+09:00"""
+    return at.astimezone(KST).isoformat(timespec="seconds")
+
+
+def lesson_marks(review_text, now=None):
+    """REVIEW.md의 교훈 표식. (쓸 표식의 시각 또는 None, 쓰지 않은 표식들 [{"mark", "why"}]).
+
+    표식이 여럿이면 가장 늦은 것을 쓴다. 시간대가 적힌 시각만 쓴다. 날짜만 적은 표식은 그날 적은 뒤에 머지된 PR까지 덮고,
+    어느 시간대의 하루인지도 알 수 없다. 아직 오지 않은 때의 표식도 쓰지 않는다. 예시로 적은 2099년 표식 하나가 알림을
+    영영 끄지 않게.
+    """
+    now = now or datetime.now(timezone.utc)
+    used, skipped = [], []
+    for match in LESSONS_MARK.finditer(review_text or ""):
+        closed = match.group(1)
+        stamp = (match.group(2) if closed is None else closed).strip()
+        why = None
+        if closed is None:
+            why = "닫는 `-->`가 없어요. 표식은 한 줄 안에서 닫아요"
+        elif DATE_ONLY.fullmatch(stamp):
+            why = "날짜만 적은 표식은 그날 적은 뒤 머지된 PR까지 덮게 돼요. upkeep이 출력한 시각 표식을 적어요"
+        elif not STAMP.fullmatch(stamp):
+            why = "시간대가 적힌 시각(예: 2026-12-11T20:21:36+09:00)이 아니에요"
+        else:
+            try:
+                at = moment(stamp)
+            except ValueError:
+                why = "없는 날짜나 시각이에요"
+            else:
+                if at > now:
+                    why = f"아직 오지 않은 때예요(지금 {kst(now)})"
+                else:
+                    used.append(at)
+        if why:
+            skipped.append({"mark": match.group(0).strip(), "why": why})
+    return max(used, default=None), skipped
+
+
+def lessons_through(review_text, now=None):
+    """REVIEW.md의 표식 가운데 쓸 것의 시각(lesson_marks). 표식이 없거나 쓸 것이 없으면 None."""
+    return lesson_marks(review_text, now)[0]
 
 
 def lessons_after(pulls, through):
-    """through 뒤에 머지된 PR의 본문에 남은 '다음에도 지킬 것' 줄. 오래된 것부터.
-
-    through가 날짜뿐이면 그날 머지된 PR까지 검토한 것으로 본다. 빈 문자열이면 받은 PR 전부를 본다.
-    """
+    """through(시각) 뒤에 머지된 PR의 본문에 남은 '다음에도 지킬 것' 줄. 오래된 것부터. through가 없으면 받은 PR 전부를 본다."""
     rows = []
     for item in pulls:
         merged_at = item.get("merged_at") or ""
-        if not merged_at or (through and merged_at[:len(through)] <= through):
+        if not merged_at or (through and moment(merged_at) <= through):
             continue
         rows += [{"number": item["number"], "title": item.get("title") or "", "merged_at": merged_at, "text": text}
                  for text in marked(item.get("body"), "lesson") if text]
@@ -818,29 +872,38 @@ def recently_closed(repo):
     return gh(f"repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100")
 
 
+def default_review(repo, ref=""):
+    """기본 브랜치(ref를 주면 그 커밋)의 REVIEW.md. 파일이 없으면 빈 문자열이고, 그 밖의 읽기 오류는 그대로 올린다."""
+    try:
+        found = gh(f"repos/{repo}/contents/REVIEW.md" + (f"?ref={ref}" if ref else ""))
+    except GateError as error:
+        if "HTTP 404" not in str(error):
+            raise
+        return ""  # REVIEW.md가 아직 없는 저장소. 교훈은 하나도 옮겨지지 않았다.
+    return base64.b64decode((found or {}).get("content") or "").decode("utf-8", "replace")
+
+
 def upkeep_note(repo, cfg):
     """REVIEW.md로 옮기지 않은 교훈이 쌓였으면 코멘트 꼬리말에 붙일 한 줄, 아니면 None.
 
-    알림일 뿐이다. 읽지 못하면 조용히 건너뛰고 분류는 그대로 간다.
+    알림일 뿐이다. 읽지 못하면 조용히 건너뛰고 분류는 그대로 간다. 교훈의 글은 옮기지 않고 개수만 적는다.
     """
     if cfg.remind_lessons < 1:
         return None
-    ref = os.environ.get("PR_GATE_REF", "")
     try:
-        try:
-            found = gh(f"repos/{repo}/contents/REVIEW.md" + (f"?ref={ref}" if ref else ""))
-            review = base64.b64decode((found or {}).get("content") or "").decode("utf-8", "replace")
-        except GateError as error:
-            if "HTTP 404" not in str(error):
-                return None
-            review = ""  # REVIEW.md가 아직 없는 저장소. 교훈은 하나도 옮겨지지 않았다.
-        rows = lessons_after(recently_closed(repo), lessons_through(review))
-    except (GateError, ValueError):
+        review = default_review(repo, os.environ.get("PR_GATE_REF", ""))
+        through, skipped = lesson_marks(review)
+        rows = lessons_after(recently_closed(repo), through)
+    except Exception:  # 라벨을 단 뒤(병합 워크플로에서는 머지한 뒤)에 돈다. 알림 때문에 실행이 실패해 코멘트가 낡으면 안 된다
         return None
     if len(rows) < cfg.remind_lessons:
         return None
-    return (f"머지된 PR {len({row['number'] for row in rows})}건에 적힌 '다음에도 지킬 것' {len(rows)}줄이 아직 REVIEW.md로 옮겨지지 않았어요. "
-            f"모아 보기: <code>python {OWN_DIR}learn.py upkeep --repo {repo} --git .</code>")
+    # 표식을 쓰지 않은 탓에 줄이 많아 보일 수 있다. 표식의 글은 옮기지 않고 개수만 적는다. 이유는 upkeep이 보인다.
+    unused = f" REVIEW.md의 표식 {len(skipped)}개는 쓰지 않았어요(이유는 upkeep 출력에 나와요)." if skipped else ""
+    # upkeep은 그 폴더의 REVIEW.md와 learn.py를 쓴다. 기능 브랜치나 오래된 체크아웃이면 이 알림과 다른 답이 나온다.
+    return (f"머지된 PR {len({row['number'] for row in rows})}건에 적힌 '다음에도 지킬 것' {len(rows)}줄이 아직 REVIEW.md로 옮겨지지 않았어요.{unused} "
+            f"(최근 갱신된 닫힌 PR 최대 100건 기준) 최신 기본 브랜치를 받은 저장소 루트에서 모아 보기: "
+            f"<code>python {OWN_DIR}learn.py upkeep --repo {repo} --git .</code>")
 
 
 def publish(repo, number, result, labels, *, merge_note=None, cfg=None):
