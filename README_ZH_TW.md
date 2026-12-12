@@ -142,7 +142,7 @@ NVIDIA 和 TensorRT 說明：
 
 ## macOS 首次啟動
 
-選擇符合 Mac 晶片的套件，打開 DMG 後將 `KG-next` 拖到「應用程式」。退出安裝磁碟，再從 Finder 的「應用程式」資料夾啟動。官方 release 已完成簽章和公證；如果 macOS 仍阻擋程式，請依照 [安裝說明](docs/INSTALL.md) 排查。
+選擇符合 Mac 晶片的套件，打開 DMG 後將 `KG-next` 拖到「應用程式」。退出安裝磁碟，再從 Finder 的「應用程式」資料夾啟動。KG-next 的 release 沒有程式碼簽章和公證，第一次開啟時 macOS 可能會阻擋；請依照 [安裝說明](docs/INSTALL.md) 開啟。
 
 ## 文件與參與
 
