@@ -144,7 +144,7 @@ The main graph and quick overview show:
 
 ## First launch on macOS
 
-Choose the package for your Mac, open the DMG, drag `KG-next` to Applications, eject the installer disk, and launch it from Finder's Applications folder. Official releases are signed and notarized; if macOS still blocks the app, follow the [Installation Guide](docs/INSTALL_EN.md).
+Choose the package for your Mac, open the DMG, drag `KG-next` to Applications, eject the installer disk, and launch it from Finder's Applications folder. KG-next releases are not code-signed or notarized, so macOS may block the first launch; to open the app, follow the [Installation Guide](docs/INSTALL_EN.md).
 
 ## Documentation and contribution
 
