@@ -23320,19 +23320,23 @@ public class Leelaz {
   }
 
   private void readSearchLimitsBeforeChange(String command) {
-    // An engine without the parameter commands would answer the reads with errors, which fail an
-    // engine game's start; there is also nothing to restore with.
+    // An engine that cannot read these limits would answer the reads with errors, which fail an
+    // engine game's start; there is also nothing to restore with. KataGo 1.4 to 1.11 list the
+    // parameter commands but read these limits only from 1.12.0 (upstream 6308ac37, 3de6d409).
+    // The WebSocket adapter reports 1.18.2.
+    ReaderStreamBinding binding = currentReaderStreamBinding();
     if (!started
         || !isKatago
         || !endGetCommandList
         || !commandLists.contains("kata-get-param")
-        || !commandLists.contains("kata-set-param")) {
+        || !commandLists.contains("kata-set-param")
+        || !reportsVersionAtLeast(binding.reportedEngineVersion, 1, 12, 0)) {
       return;
     }
     List<String> keys = searchLimitKeys();
     String key = KataGoSearchLimitRestore.writtenLimitKey(command);
     if (key != null && !keys.contains(key)) key = null;
-    KataGoSearchLimitRestore.State state = currentReaderStreamBinding().searchLimitRestore;
+    KataGoSearchLimitRestore.State state = binding.searchLimitRestore;
     long round = state.recordChange(key, KataGoSearchLimitRestore.setsClock(command));
     if (round < 0L) return;
     for (String readKey : keys) {
