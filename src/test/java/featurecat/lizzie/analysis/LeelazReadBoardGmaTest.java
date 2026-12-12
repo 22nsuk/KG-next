@@ -1645,6 +1645,42 @@ class LeelazReadBoardGmaTest {
   }
 
   @Test
+  void aHumanGameReadAheadThatTimesOutReadsAgainBeforeTheFirstChange() throws Exception {
+    try (Harness harness = Harness.open()) {
+      RecordingOutputStream output = new RecordingOutputStream();
+      Leelaz engine =
+          new Leelaz("") {
+            @Override
+            protected long engineGameCommandResponseTimeoutMillis() {
+              return 100L;
+            }
+          };
+      configureReadyReadBoardGmaEngine(engine);
+      Lizzie.setPrimaryEngine(engine);
+      setOutputStream(engine, output);
+      reportEngineVersion(engine, "1.18.2");
+      assertNull(engine.prepareHumanGameSearchLimits(false).get(5, TimeUnit.SECONDS));
+      assertEquals(3, output.commands().size(), "the read-ahead got no answer");
+
+      engine.sendSearchLimitCommand("kata-set-param maxVisits " + UNLIMITED_COUNT);
+      assertEquals(
+          List.of(
+              "kata-get-param maxVisits",
+              "kata-get-param maxPlayouts",
+              "kata-get-param maxTime",
+              "kata-set-param maxVisits " + UNLIMITED_COUNT),
+          commandsAfter(output, 3));
+      answerSearchLimitReads(engine, output, "500", UNLIMITED_COUNT, "1e+20");
+      engine.restoreSearchLimits();
+      assertEquals(List.of("kata-set-param maxVisits 500"), commandsAfter(output, 7));
+
+      var nextGame = engine.prepareHumanGameSearchLimits(false);
+      awaitGameMaxTimeQueries(output, 3);
+      assertNull(nextGame.get(5, TimeUnit.SECONDS), "the next game reads ahead again");
+    }
+  }
+
+  @Test
   void gameLimitsAreReadBeforeTheFirstChangeAndRestoredAfterTheGame() throws Exception {
     try (Harness harness = Harness.open()) {
       RecordingOutputStream output = new RecordingOutputStream();

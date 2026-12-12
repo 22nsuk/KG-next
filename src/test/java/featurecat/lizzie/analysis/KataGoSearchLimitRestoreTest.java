@@ -227,6 +227,55 @@ class KataGoSearchLimitRestoreTest {
   }
 
   @Test
+  void anIncompleteReadAheadIsGivenUpSoTheFirstChangeReadsAgain() {
+    KataGoSearchLimitRestore.State state = new KataGoSearchLimitRestore.State();
+    long ahead = state.beginRead();
+    state.recordBefore(ahead, "maxVisits", "500");
+    state.abandonIncompleteRead(ahead, ALL);
+
+    long reread = state.recordChange("maxVisits", false);
+    assertTrue(reread > ahead, "the first change reads again");
+    state.recordBefore(ahead, "maxVisits", "7");
+    state.recordBefore(reread, "maxVisits", "500");
+    state.recordBefore(reread, "maxPlayouts", BIG);
+    state.recordBefore(reread, "maxTime", "1e+20");
+    assertEquals(
+        List.of("kata-set-param maxVisits 500"),
+        state.takeRestoreCommands(ALL, true, true, NONE_HELD),
+        "a late answer from the abandoned round is ignored");
+  }
+
+  @Test
+  void aCompleteReadAheadOrOneAChangeAlreadyFollowsIsKept() {
+    KataGoSearchLimitRestore.State complete = new KataGoSearchLimitRestore.State();
+    long round = complete.beginRead();
+    readUnlimited(complete, round);
+    complete.abandonIncompleteRead(round, ALL);
+    assertEquals(-1L, complete.recordChange("maxVisits", false), "no second read");
+    assertEquals(
+        List.of("kata-set-param maxVisits"),
+        complete.takeRestoreCommands(ALL, true, true, NONE_HELD));
+
+    KataGoSearchLimitRestore.State webSocket = new KataGoSearchLimitRestore.State();
+    long webSocketRound = webSocket.beginRead();
+    webSocket.recordBefore(webSocketRound, "maxVisits", "256");
+    webSocket.recordBefore(webSocketRound, "maxTime", "1e+20");
+    webSocket.abandonIncompleteRead(
+        webSocketRound, KataGoSearchLimitRestore.WEB_SOCKET_LIMIT_KEYS);
+    assertEquals(-1L, webSocket.recordChange("maxVisits", false), "maxPlayouts is never read");
+
+    KataGoSearchLimitRestore.State changed = new KataGoSearchLimitRestore.State();
+    long early = changed.beginRead();
+    changed.recordBefore(early, "maxVisits", "500");
+    assertEquals(-1L, changed.recordChange("maxVisits", false));
+    changed.abandonIncompleteRead(early, ALL);
+    assertEquals(
+        List.of("kata-set-param maxVisits 500"),
+        changed.takeRestoreCommands(ALL, true, true, NONE_HELD),
+        "values read ahead of a change stay its baseline");
+  }
+
+  @Test
   void oneFiniteEarlierLimitSettlesTheClockBeforeTheOthersAreKnown() {
     KataGoSearchLimitRestore.State state = new KataGoSearchLimitRestore.State();
     long round = state.recordChange("maxTime", true);

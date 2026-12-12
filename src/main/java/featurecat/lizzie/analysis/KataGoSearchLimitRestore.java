@@ -137,6 +137,19 @@ public final class KataGoSearchLimitRestore {
     }
 
     /**
+     * Gives up a read-ahead that left any of {@code keys} unknown, if nothing has changed since.
+     * The next change then reads again, queued ahead of it, so one slow or refused read cannot stop
+     * every later restore of this process. Late answers belong to the abandoned round.
+     */
+    synchronized void abandonIncompleteRead(long readRound, Collection<String> keys) {
+      if (readRound != round || !readRequested || !changed.isEmpty() || clockChanged) return;
+      if (before.keySet().containsAll(keys)) return;
+      before.clear();
+      readRequested = false;
+      round++;
+    }
+
+    /**
      * Records the value read for {@code key} in {@code readRound}. An empty value stays unknown, so
      * that key and the clock are not restored.
      */

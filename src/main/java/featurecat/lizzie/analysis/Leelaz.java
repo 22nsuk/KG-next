@@ -23332,6 +23332,10 @@ public class Leelaz {
     } catch (InterruptedException ex) {
       Thread.currentThread().interrupt();
       return null;
+    } finally {
+      // A timed-out, refused or interrupted read would otherwise leave the round open with
+      // unknown values, and nothing this process changes later would be read or restored.
+      if (round >= 0) binding.searchLimitRestore.abandonIncompleteRead(round, keys);
     }
   }
 
