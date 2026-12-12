@@ -1,0 +1,256 @@
+package featurecat.lizzie.analysis;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+
+class KataGoSearchLimitRestoreTest {
+  private static final String BIG = "1125899906842624";
+  private static final List<String> ALL = KataGoSearchLimitRestore.LIMIT_KEYS;
+  private static final List<String> NONE_HELD = List.of();
+
+  @Test
+  void fallbackClockMatchesKataGosStartupClock() {
+    // gtp.cpp: mainTime 1.0, byoYomiTime 5.0, byoYomiPeriods 5 (upstream 47aadc08 :2238-2246).
+    assertEquals(
+        "kata-time_settings byoyomi 1 5 5", KataGoSearchLimitRestore.FALLBACK_CLOCK_COMMAND);
+    assertEquals("kata-time_settings none", KataGoSearchLimitRestore.NO_CLOCK_COMMAND);
+    assertEquals(List.of("maxVisits", "maxPlayouts", "maxTime"), ALL);
+    assertEquals(List.of("maxVisits", "maxTime"), KataGoSearchLimitRestore.WEB_SOCKET_LIMIT_KEYS);
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "maxVisits, 1125899906842624, true",
+    "maxVisits, 1125899906842625, true",
+    "maxVisits, 1125899906842623, false",
+    "maxVisits, 500, false",
+    "maxPlayouts, 1125899906842624, true",
+    "maxPlayouts, 100, false",
+    "maxTime, 1e+20, true",
+    "maxTime, 1e20, true",
+    "maxTime, 100000000000000000000, true",
+    "maxTime, 1.5e20, true",
+    "maxTime, 9.99e19, false",
+    "maxTime, 5, false",
+    "maxTime, abc, false",
+    "ponderingEnabled, 1e+20, false",
+  })
+  void builtInDefaultIsKataGosOwnValueOrBeyond(String key, String value, boolean expected) {
+    assertEquals(expected, KataGoSearchLimitRestore.isBuiltInDefault(key, value));
+  }
+
+  @Test
+  void blankValuesAreNeverTheDefault() {
+    assertFalse(KataGoSearchLimitRestore.isBuiltInDefault("maxTime", ""));
+    assertFalse(KataGoSearchLimitRestore.isBuiltInDefault("maxTime", null));
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "maxVisits, 1125899906842624, true, kata-set-param maxVisits",
+    "maxVisits, 1125899906842624, false, kata-set-param maxVisits 1125899906842624",
+    "maxVisits, 500, true, kata-set-param maxVisits 500",
+    "maxPlayouts, 1125899906842624, true, kata-set-param maxPlayouts",
+    "maxTime, 1e+20, true, kata-set-param maxTime",
+    "maxTime, 1e+20, false, kata-set-param maxTime 1e+20",
+    "maxTime, 10, true, kata-set-param maxTime 10",
+    "ponderingEnabled, true, true, kata-set-param ponderingEnabled true",
+  })
+  void restoreCommandDeletesOnlyABuiltInDefaultWhenAllowed(
+      String key, String value, boolean delete, String expected) {
+    assertEquals(expected, KataGoSearchLimitRestore.restoreCommand(key, value, delete));
+  }
+
+  @Test
+  void writesAndClocksAreRecognizedWithOrWithoutACommandId() {
+    assertEquals("maxTime", KataGoSearchLimitRestore.writtenLimitKey("kata-set-param maxTime 5"));
+    assertEquals(
+        "maxVisits", KataGoSearchLimitRestore.writtenLimitKey("12 kata-set-param maxVisits 100"));
+    assertEquals(
+        "maxPlayouts", KataGoSearchLimitRestore.writtenLimitKey("kata-set-param maxPlayouts"));
+    assertNull(KataGoSearchLimitRestore.writtenLimitKey("kata-set-param analysisWideRootNoise 0"));
+    assertNull(KataGoSearchLimitRestore.writtenLimitKey("kata-get-param maxTime"));
+    assertNull(KataGoSearchLimitRestore.writtenLimitKey("time_settings 0 5 1"));
+
+    assertTrue(KataGoSearchLimitRestore.setsClock("kata-time_settings none"));
+    assertTrue(KataGoSearchLimitRestore.setsClock("kata-time_settings byoyomi 600 30 3"));
+    assertTrue(KataGoSearchLimitRestore.setsClock("time_settings 10 2 1"));
+    assertTrue(KataGoSearchLimitRestore.setsClock("7 time_settings 0 5 1"));
+    assertTrue(KataGoSearchLimitRestore.setsClock("kgs-time_settings byoyomi 0 5 1"));
+    assertFalse(KataGoSearchLimitRestore.setsClock("kata-set-param maxTime 5"));
+    assertFalse(KataGoSearchLimitRestore.setsClock("kata-list_time_settings"));
+  }
+
+  @Test
+  void fixedTimeGameOnAConfigWithoutLimitsGetsTheKeyDeletedAndTheFallbackClockBack() {
+    KataGoSearchLimitRestore.State state = new KataGoSearchLimitRestore.State();
+    long round = state.recordChange(null, true);
+    assertEquals(-1L, state.recordChange("maxTime", false), "one read per round");
+    readUnlimited(state, round);
+
+    assertEquals(
+        List.of("kata-set-param maxTime", KataGoSearchLimitRestore.FALLBACK_CLOCK_COMMAND),
+        state.takeRestoreCommands(ALL, true, true, NONE_HELD));
+    assertEquals(List.of(), state.takeRestoreCommands(ALL, true, true, NONE_HELD));
+  }
+
+  @Test
+  void bundledConfigGetsItsVisitsWrittenBackAndNoClock() {
+    KataGoSearchLimitRestore.State state = new KataGoSearchLimitRestore.State();
+    long round = state.recordChange(null, true);
+    state.recordChange("maxVisits", false);
+    state.recordChange("maxPlayouts", false);
+    state.recordBefore(round, "maxVisits", "500");
+    state.recordBefore(round, "maxPlayouts", BIG);
+    state.recordBefore(round, "maxTime", "1e+20");
+
+    assertEquals(
+        List.of(
+            "kata-set-param maxVisits 500",
+            "kata-set-param maxPlayouts",
+            KataGoSearchLimitRestore.NO_CLOCK_COMMAND),
+        state.takeRestoreCommands(ALL, true, true, NONE_HELD));
+  }
+
+  @Test
+  void limitsWithoutATimeCommandLeaveTheClockAlone() {
+    KataGoSearchLimitRestore.State state = new KataGoSearchLimitRestore.State();
+    long round = state.recordChange("maxVisits", false);
+    state.recordChange("maxPlayouts", false);
+    readUnlimited(state, round);
+
+    assertEquals(
+        List.of("kata-set-param maxVisits", "kata-set-param maxPlayouts"),
+        state.takeRestoreCommands(ALL, true, true, NONE_HELD));
+  }
+
+  @Test
+  void anEngineWithoutTheValuelessFormGetsTheDefaultsWrittenBack() {
+    KataGoSearchLimitRestore.State state = new KataGoSearchLimitRestore.State();
+    long round = state.recordChange("maxTime", true);
+    readUnlimited(state, round);
+
+    assertEquals(
+        List.of("kata-set-param maxTime 1e+20", KataGoSearchLimitRestore.FALLBACK_CLOCK_COMMAND),
+        state.takeRestoreCommands(ALL, false, true, NONE_HELD));
+  }
+
+  @Test
+  void unknownEarlierValuesWaitForALaterRestore() {
+    KataGoSearchLimitRestore.State state = new KataGoSearchLimitRestore.State();
+    long round = state.recordChange("maxTime", true);
+    state.recordBefore(round, "maxVisits", BIG);
+    state.recordBefore(round, "maxPlayouts", BIG);
+
+    assertEquals(List.of(), state.takeRestoreCommands(ALL, true, true, NONE_HELD));
+    assertEquals(-1L, state.recordChange("maxVisits", false), "the round is still open");
+
+    state.recordBefore(round, "maxTime", "1e+20");
+    assertEquals(
+        List.of(
+            "kata-set-param maxVisits",
+            "kata-set-param maxTime",
+            KataGoSearchLimitRestore.FALLBACK_CLOCK_COMMAND),
+        state.takeRestoreCommands(ALL, true, true, NONE_HELD));
+  }
+
+  @Test
+  void anUnreadableValueKeepsItsLimitAndTheClockButRestoresTheRest() {
+    KataGoSearchLimitRestore.State state = new KataGoSearchLimitRestore.State();
+    long round = state.recordChange("maxTime", true);
+    state.recordChange("maxVisits", false);
+    state.recordBefore(round, "maxVisits", BIG);
+    state.recordBefore(round, "maxPlayouts", BIG);
+    state.recordBefore(round, "maxTime", "");
+
+    assertEquals(
+        List.of("kata-set-param maxVisits"), state.takeRestoreCommands(ALL, true, true, NONE_HELD));
+    assertEquals(List.of(), state.takeRestoreCommands(ALL, true, true, NONE_HELD));
+  }
+
+  @Test
+  void aLimitAnotherOwnerHoldsWaitsUntilItIsReleased() {
+    KataGoSearchLimitRestore.State state = new KataGoSearchLimitRestore.State();
+    long round = state.recordChange("maxTime", true);
+    readUnlimited(state, round);
+
+    assertEquals(
+        List.of(KataGoSearchLimitRestore.FALLBACK_CLOCK_COMMAND),
+        state.takeRestoreCommands(ALL, true, true, List.of("maxTime")));
+    assertEquals(
+        List.of("kata-set-param maxTime"), state.takeRestoreCommands(ALL, true, true, NONE_HELD));
+  }
+
+  @Test
+  void webSocketRestoresItsReadableLimitsExplicitlyAndForgetsTheRest() {
+    KataGoSearchLimitRestore.State state = new KataGoSearchLimitRestore.State();
+    List<String> webSocket = KataGoSearchLimitRestore.WEB_SOCKET_LIMIT_KEYS;
+    long round = state.recordChange("maxTime", true);
+    state.recordChange("maxPlayouts", false);
+    state.recordBefore(round, "maxVisits", "256");
+    state.recordBefore(round, "maxTime", "1e+20");
+
+    assertEquals(
+        List.of("kata-set-param maxTime 1e+20"),
+        state.takeRestoreCommands(webSocket, false, false, NONE_HELD));
+    assertTrue(state.recordChange("maxTime", false) >= 0L, "nothing was left over");
+  }
+
+  @Test
+  void aNewRoundReadsAgainAndIgnoresLateAnswersFromTheOldOne() {
+    KataGoSearchLimitRestore.State state = new KataGoSearchLimitRestore.State();
+    long first = state.recordChange("maxVisits", false);
+    state.recordBefore(first, "maxVisits", BIG);
+    state.recordBefore(first, "maxPlayouts", BIG);
+    assertEquals(
+        List.of("kata-set-param maxVisits"), state.takeRestoreCommands(ALL, true, true, NONE_HELD));
+
+    long second = state.recordChange("maxTime", true);
+    assertTrue(second > first);
+    state.recordBefore(first, "maxTime", "1e+20");
+    state.recordBefore(second, "maxVisits", BIG);
+    state.recordBefore(second, "maxPlayouts", BIG);
+    assertEquals(
+        List.of(), state.takeRestoreCommands(ALL, true, true, NONE_HELD), "first round's answer");
+
+    state.recordBefore(second, "maxTime", "3");
+    assertEquals(
+        List.of("kata-set-param maxTime 3", KataGoSearchLimitRestore.NO_CLOCK_COMMAND),
+        state.takeRestoreCommands(ALL, true, true, NONE_HELD));
+  }
+
+  @Test
+  void oneFiniteEarlierLimitSettlesTheClockBeforeTheOthersAreKnown() {
+    KataGoSearchLimitRestore.State state = new KataGoSearchLimitRestore.State();
+    long round = state.recordChange("maxTime", true);
+    state.recordBefore(round, "maxVisits", "500");
+
+    assertEquals(
+        List.of(KataGoSearchLimitRestore.NO_CLOCK_COMMAND),
+        state.takeRestoreCommands(ALL, true, true, NONE_HELD));
+    state.recordBefore(round, "maxTime", "1e+20");
+    assertEquals(
+        List.of("kata-set-param maxTime"), state.takeRestoreCommands(ALL, true, true, NONE_HELD));
+  }
+
+  @Test
+  void aCommandThatChangesNothingStartsNoRound() {
+    KataGoSearchLimitRestore.State state = new KataGoSearchLimitRestore.State();
+    assertEquals(-1L, state.recordChange(null, false));
+    assertEquals(List.of(), state.takeRestoreCommands(ALL, true, true, NONE_HELD));
+  }
+
+  private static void readUnlimited(KataGoSearchLimitRestore.State state, long round) {
+    assertTrue(round >= 0L);
+    state.recordBefore(round, "maxVisits", BIG);
+    state.recordBefore(round, "maxPlayouts", BIG);
+    state.recordBefore(round, "maxTime", "1e+20");
+  }
+}

@@ -5408,6 +5408,9 @@ public class Leelaz {
     private volatile boolean analysisProvenanceRetired;
     private volatile String reportedEngineName = "";
     private volatile String reportedEngineVersion = "";
+    /** What games changed in this process's search limits and clock, for restoring them. */
+    private final KataGoSearchLimitRestore.State searchLimitRestore =
+        new KataGoSearchLimitRestore.State();
     private volatile String reportedRules = "";
     private final AtomicReference<ScoringRestriction> scoringRestriction = new AtomicReference<>();
     // Advanced before every potentially changing rules write, including rejected/partial writes.
@@ -11045,6 +11048,20 @@ public class Leelaz {
 
   private boolean sendCommandWithAdmission(
       String command, boolean interactive, Double admittedPda) {
+    return sendCommandWithAdmission(command, interactive, admittedPda, null, true);
+  }
+
+  /**
+   * Admits {@code command} the way {@link #sendCommand(String)} does, through a startup action's
+   * lease when one is running. {@code onResponse} runs while the reply is processed; {@code
+   * mirror} lets double-engine mode copy an ordinary command to the secondary engine.
+   */
+  private boolean sendCommandWithAdmission(
+      String command,
+      boolean interactive,
+      Double admittedPda,
+      Runnable onResponse,
+      boolean mirror) {
     if (!hasGtpCapability()) {
       return false;
     }
@@ -11057,20 +11074,20 @@ public class Leelaz {
     }
     Object startupContext = startupPostActionCommandContext.get();
     if (startupContext instanceof StartupPostActionLease) {
-      ((StartupPostActionLease) startupContext).sendCommand(command, null, null, admittedPda);
+      ((StartupPostActionLease) startupContext).sendCommand(command, onResponse, null, admittedPda);
       return true;
     }
     if (startupContext instanceof ReaderStreamBinding) {
       sendStartupPostActionCommand(
-          command, (ReaderStreamBinding) startupContext, null, null, true, admittedPda);
+          command, (ReaderStreamBinding) startupContext, onResponse, null, true, admittedPda);
       return true;
     }
     boolean failClosedStartupCommand = startupContext != null;
     ReaderStreamBinding binding = interactive ? readerStreamBinding : null;
     if (interactive && !isCurrentLiveEngineIncarnation(binding)) return false;
     boolean sent =
-        sendCommand(command, null, null, failClosedStartupCommand, !failClosedStartupCommand,
-            null, interactive, binding, admittedPda);
+        sendCommand(command, onResponse, null, failClosedStartupCommand,
+            mirror && !failClosedStartupCommand, null, interactive, binding, admittedPda);
     if (failClosedStartupCommand && !sent) {
       throw new IllegalStateException("startup command was rejected: " + command);
     }
@@ -21263,7 +21280,9 @@ public class Leelaz {
         boolean overridden,
         Runnable completion) {
       sendPreparationCommand(
-          "kata-set-param " + param.name + " " + value,
+          overridden
+              ? "kata-set-param " + param.name + " " + value
+              : readBoardGmaRestoreCommand(param, value),
           response -> {
             synchronized (readBoardGmaLock()) {
               if (readBoardGmaPreparation != this || engineStateUnrestored) {
@@ -22390,6 +22409,16 @@ public class Leelaz {
     sendCommandNoLeelaz2("kata-set-param " + param.name + " " + value);
   }
 
+  /**
+   * Puts a GMA parameter back to its snapshot. A search limit whose snapshot was KataGo's built-in
+   * default is deleted rather than written, as {@link #restoreSearchLimits()} does: written back,
+   * the key stays present and the KG fork keeps its fallback clock off.
+   */
+  private String readBoardGmaRestoreCommand(ReadBoardGmaRuntimeParam param, String originalValue) {
+    return KataGoSearchLimitRestore.restoreCommand(
+        param.name, originalValue, deletesBuiltInSearchLimitDefaults(readerStreamBinding));
+  }
+
   private void captureReadBoardGmaOriginalParam(ReadBoardGmaRuntimeParam param) {
     sendCommandNoLeelaz2(
         "kata-get-param " + param.name,
@@ -23279,6 +23308,96 @@ public class Leelaz {
     }
   }
 
+  /**
+   * Sends a game's time or search-limit command and records, for this engine process, what it
+   * changes, so that {@link #restoreSearchLimits()} can put it back. Before the first change since
+   * the last restore it reads the current limits, queued ahead of the change so the engine answers
+   * with the earlier values. A value read while ReadBoard GMA holds that limit stays unknown.
+   */
+  public void sendSearchLimitCommand(String command) {
+    readSearchLimitsBeforeChange(command);
+    sendCommand(command);
+  }
+
+  private void readSearchLimitsBeforeChange(String command) {
+    // An engine without the parameter commands would answer the reads with errors, which fail an
+    // engine game's start; there is also nothing to restore with.
+    if (!started
+        || !isKatago
+        || !endGetCommandList
+        || !commandLists.contains("kata-get-param")
+        || !commandLists.contains("kata-set-param")) {
+      return;
+    }
+    List<String> keys = searchLimitKeys();
+    String key = KataGoSearchLimitRestore.writtenLimitKey(command);
+    if (key != null && !keys.contains(key)) key = null;
+    KataGoSearchLimitRestore.State state = currentReaderStreamBinding().searchLimitRestore;
+    long round = state.recordChange(key, KataGoSearchLimitRestore.setsClock(command));
+    if (round < 0L) return;
+    for (String readKey : keys) {
+      sendCommandWithAdmission(
+          "kata-get-param " + readKey,
+          false,
+          null,
+          () -> state.recordBefore(round, readKey, searchLimitValueBeforeChange(readKey)),
+          false);
+    }
+  }
+
+  private String searchLimitValueBeforeChange(String key) {
+    if (readBoardGmaHeldSearchLimits().contains(key)) return "";
+    return parseKataGetParamValue(rawCommandResponseLine());
+  }
+
+  /**
+   * Puts back what {@link #sendSearchLimitCommand} changed in this engine process since the last
+   * restore: each limit as read before, deleted instead when that was KataGo's built-in default
+   * and the engine takes the value-less form, then, after a time command, the clock a fresh
+   * process has. A limit ReadBoard GMA holds, or whose earlier value is unknown, waits for the next
+   * restore. Sends nothing when nothing changed, and never waits for the engine.
+   */
+  public void restoreSearchLimits() {
+    ReaderStreamBinding binding = readerStreamBinding;
+    if (binding == null || binding.terminated) return;
+    List<String> commands =
+        binding.searchLimitRestore.takeRestoreCommands(
+            searchLimitKeys(),
+            deletesBuiltInSearchLimitDefaults(binding),
+            !RemoteComputeConfig.isCustomWebSocketEngineCommand(engineCommand),
+            readBoardGmaHeldSearchLimits());
+    for (String command : commands) {
+      sendCommandWithAdmission(command, false, null, null, false);
+    }
+  }
+
+  private List<String> searchLimitKeys() {
+    return RemoteComputeConfig.isCustomWebSocketEngineCommand(engineCommand)
+        ? KataGoSearchLimitRestore.WEB_SOCKET_LIMIT_KEYS
+        : KataGoSearchLimitRestore.LIMIT_KEYS;
+  }
+
+  /**
+   * Whether a restore may delete a limit with the value-less {@code kata-set-param}: KataGo over
+   * GTP from 1.15.0 (upstream 080ffc79), which then uses its built-in default. Older engines reject
+   * the form, and the WebSocket adapter would use its own default instead.
+   */
+  private boolean deletesBuiltInSearchLimitDefaults(ReaderStreamBinding binding) {
+    return isKatago
+        && binding != null
+        && !RemoteComputeConfig.isCustomWebSocketEngineCommand(engineCommand)
+        && reportsVersionAtLeast(binding.reportedEngineVersion, 1, 15, 0);
+  }
+
+  private List<String> readBoardGmaHeldSearchLimits() {
+    List<String> held = new ArrayList<>(2);
+    synchronized (readBoardGmaLock()) {
+      if (hasReadBoardGmaRuntimeState(readBoardGmaMaxTime)) held.add(readBoardGmaMaxTime.name);
+      if (hasReadBoardGmaRuntimeState(readBoardGmaMaxVisits)) held.add(readBoardGmaMaxVisits.name);
+    }
+    return held;
+  }
+
   protected long engineGameCommandResponseTimeoutMillis() {
     return readBoardGmaRestoreResponseTimeoutMillis();
   }
@@ -23544,7 +23663,7 @@ public class Leelaz {
       try {
         accepted =
             sendCommand(
-                "kata-set-param " + param.name + " " + originalValue,
+                readBoardGmaRestoreCommand(param, originalValue),
                 responseHandler,
                 this::onSendFailure,
                 true,

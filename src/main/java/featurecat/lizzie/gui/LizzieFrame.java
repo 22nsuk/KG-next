@@ -2920,6 +2920,28 @@ public class LizzieFrame extends JFrame {
   }
 
   /**
+   * Sends a new human game's clock, WRN and search limits. What an earlier game left is restored
+   * first, because some ways out of a game skip {@link #stopAiPlayingAndPolicy()}. Runs on the
+   * game start thread, because engine-owned time may wait for the engine's maxTime.
+   */
+  void sendNewGameEngineSettings(Leelaz engine) {
+    engine.restoreSearchLimits();
+    if (!Lizzie.config.genmoveGameNoTime) sendAiTime(true, engine, true);
+    clearWRNforGame(true);
+    sendHumanGameSearchLimits(engine);
+  }
+
+  /**
+   * Sends a continued human game's clock and search limits. Stopping the game before restored
+   * them, so the limits go again even though only a new game used to send them. On the EDT an
+   * engine-owned move time with unlimited visits sends no limits, as an unknown maxTime does.
+   */
+  static void sendContinuedGameEngineSettings(Leelaz engine) {
+    if (!Lizzie.config.genmoveGameNoTime) sendAiTime(true, engine, true);
+    sendHumanGameSearchLimits(engine);
+  }
+
+  /**
    * Sends the new-game visits and playouts settings. Runs on the game start thread, because
    * engine-owned time may wait for the engine's maxTime.
    */
@@ -2932,7 +2954,7 @@ public class LizzieFrame extends JFrame {
             Lizzie.config.kataVisits,
             Lizzie.config.kataPlayouts,
             engine::readKataGoMaxTimeForGame)) {
-      engine.sendCommand(command);
+      engine.sendSearchLimitCommand(command);
     }
   }
 
@@ -2966,7 +2988,7 @@ public class LizzieFrame extends JFrame {
       return;
     }
     if (Lizzie.config.advanceTimeSettings) {
-      engine.sendCommand(Lizzie.config.advanceTimeTxt);
+      engine.sendSearchLimitCommand(Lizzie.config.advanceTimeTxt);
       installPlayingAgainstHumanCountDown(Lizzie.config.advanceTimeTxt, engine, needCountDown);
     } else {
       if (Lizzie.config.kataTimeSettings) {
@@ -2993,7 +3015,7 @@ public class LizzieFrame extends JFrame {
             txtKataTimeSettings += "absolute " + Lizzie.config.kataTimeMainTimeMins * 60;
             break;
         }
-        engine.sendCommand(txtKataTimeSettings);
+        engine.sendSearchLimitCommand(txtKataTimeSettings);
         installPlayingAgainstHumanCountDown(txtKataTimeSettings, engine, needCountDown);
         if (showTimeMsg && !engine.isKatago) {
           Utils.showMsg(
@@ -3003,14 +3025,14 @@ public class LizzieFrame extends JFrame {
       } else {
         int fixedMoveSeconds = Lizzie.config.maxGameThinkingTimeSeconds;
         if (engine.isKatago) {
-          engine.sendCommand("kata-time_settings none");
-          engine.sendCommand(buildKataGoFixedMoveTimeCommand(fixedMoveSeconds));
+          engine.sendSearchLimitCommand("kata-time_settings none");
+          engine.sendSearchLimitCommand(buildKataGoFixedMoveTimeCommand(fixedMoveSeconds));
           if (needCountDown) {
             Lizzie.engineManager.clearPlayingAgainstHumanEngineCountDown();
           }
         } else {
           String defaultTimeSettings = buildDefaultAiMoveTimeSettings(fixedMoveSeconds);
-          engine.sendCommand(defaultTimeSettings);
+          engine.sendSearchLimitCommand(defaultTimeSettings);
           if (fixedMoveSeconds > 0) {
             installPlayingAgainstHumanCountDown(defaultTimeSettings, engine, needCountDown);
           } else if (needCountDown) {
@@ -3105,9 +3127,7 @@ public class LizzieFrame extends JFrame {
                   Lizzie.config.getMySaveTime(),
                   Lizzie.config.getMyByoyomiSeconds(),
                   Lizzie.config.getMyByoyomiTimes());
-            if (!Lizzie.config.genmoveGameNoTime) sendAiTime(true, Lizzie.leelaz, true);
-            clearWRNforGame(true);
-            sendHumanGameSearchLimits(Lizzie.leelaz);
+            sendNewGameEngineSettings(Lizzie.leelaz);
             if (isHandicapGame) {
               Lizzie.board.getHistory().getData().blackToPlay = false;
               if (Lizzie.leelaz.isKatago && Lizzie.config.useFreeHandicap)
@@ -13511,11 +13531,11 @@ public class LizzieFrame extends JFrame {
         isPlayingAgainstLeelaz = true;
         if (continueNow) {
           Lizzie.frame.playerIsBlack = !Lizzie.board.getData().blackToPlay;
-          if (!Lizzie.config.genmoveGameNoTime) sendAiTime(true, Lizzie.leelaz, true);
+          sendContinuedGameEngineSettings(Lizzie.leelaz);
           Lizzie.leelaz.genmove((Lizzie.board.getData().blackToPlay ? "B" : "W"));
         } else {
           playerIsBlack = playerIsB;
-          if (!Lizzie.config.genmoveGameNoTime) sendAiTime(true, Lizzie.leelaz, true);
+          sendContinuedGameEngineSettings(Lizzie.leelaz);
           if (playerIsB) {
             if (Lizzie.board.getData().blackToPlay != playerIsBlack) {
               Lizzie.leelaz.genmove("W");
@@ -14077,6 +14097,9 @@ public class LizzieFrame extends JFrame {
       Lizzie.engineManager.stopCountDown();
       setAsMain();
       restoreWRN(true);
+      // The game's clock and limits would otherwise apply to the next game, the "AI one move"
+      // between games and ReadBoard GMA.
+      Lizzie.leelaz.restoreSearchLimits();
       Lizzie.leelaz.setGameStatus(false);
       if (Lizzie.config.autoSavePlayedGame) autoSavePlayedGame();
       Lizzie.frame.isPlayingAgainstLeelaz = false;
@@ -14095,6 +14118,7 @@ public class LizzieFrame extends JFrame {
       stopTimer();
       setAsMain();
       restoreWRN(false);
+      Lizzie.leelaz.restoreSearchLimits();
       if (Lizzie.leelaz.isheatmap) {
         Lizzie.leelaz.isheatmap = false;
         this.isShowingHeatmap = false;

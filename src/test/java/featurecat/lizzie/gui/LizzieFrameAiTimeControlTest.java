@@ -1,11 +1,14 @@
 package featurecat.lizzie.gui;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import featurecat.lizzie.Config;
 import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.analysis.EngineManager;
 import featurecat.lizzie.analysis.Leelaz;
+import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
@@ -185,8 +188,117 @@ class LizzieFrameAiTimeControlTest {
     }
   }
 
+  @Test
+  void everyHumanGameClockAndLimitCommandIsRecordedForTheRestore() throws Exception {
+    Config previousConfig = Lizzie.config;
+    try {
+      Lizzie.config =
+          ConfigTestHelper.createForTests(Files.createTempDirectory("lizzie-game-recorded"));
+      Lizzie.config.genmoveGameNoTime = false;
+      Lizzie.config.kataVisitsPlayoutsSettings = true;
+      Lizzie.config.kataVisits = 100;
+      Lizzie.config.maxGameThinkingTimeSeconds = 4;
+      Lizzie.config.advanceTimeTxt = "time_settings 10 2 1";
+      List<RecordingLeelaz> engines = new ArrayList<>();
+      for (int clock = 0; clock < 4; clock++) {
+        Lizzie.config.advanceTimeSettings = clock == 0;
+        Lizzie.config.kataTimeSettings = clock == 1;
+        RecordingLeelaz engine = new RecordingLeelaz();
+        engine.isKatago = clock != 3;
+        LizzieFrame.sendAiTime(false, engine, false);
+        LizzieFrame.sendHumanGameSearchLimits(engine);
+        engines.add(engine);
+      }
+
+      for (RecordingLeelaz engine : engines) {
+        assertTrue(engine.commands.size() >= 3, engine.commands.toString());
+        assertEquals(engine.commands, engine.recorded);
+      }
+    } finally {
+      Lizzie.config = previousConfig;
+    }
+  }
+
+  @Test
+  void newGameRestoresTheEarlierGameBeforeSendingItsOwnSettings() throws Exception {
+    assertEquals(
+        List.of(
+            RESTORE,
+            "kata-time_settings none",
+            "kata-set-param maxTime 4",
+            CLEAR_WRN,
+            "kata-set-param maxVisits 100",
+            UNLIMITED_PLAYOUTS),
+        gameSettingsCommands(true));
+  }
+
+  @Test
+  void continuedGameSendsItsSearchLimitsAgainAfterTheStopRestoredThem() throws Exception {
+    assertEquals(
+        List.of(
+            "kata-time_settings none",
+            "kata-set-param maxTime 4",
+            "kata-set-param maxVisits 100",
+            UNLIMITED_PLAYOUTS),
+        gameSettingsCommands(false));
+  }
+
+  private static final String RESTORE = "<restore search limits>";
+  private static final String CLEAR_WRN = "<clear WRN for game>";
+
+  /** What a new game ({@code newGame}) or a continued game sends to the engine, in order. */
+  private static List<String> gameSettingsCommands(boolean newGame) throws Exception {
+    Config previousConfig = Lizzie.config;
+    EngineManager previousManager = Lizzie.engineManager;
+    try {
+      Lizzie.config =
+          ConfigTestHelper.createForTests(Files.createTempDirectory("lizzie-game-settings"));
+      Lizzie.config.advanceTimeSettings = false;
+      Lizzie.config.kataTimeSettings = false;
+      Lizzie.config.genmoveGameNoTime = false;
+      Lizzie.config.maxGameThinkingTimeSeconds = 4;
+      Lizzie.config.kataVisitsPlayoutsSettings = true;
+      Lizzie.config.kataVisits = 100;
+      Lizzie.config.kataPlayouts = 0;
+      Lizzie.engineManager = allocate(EngineManager.class);
+      RecordingLeelaz engine = new RecordingLeelaz();
+      engine.isKatago = true;
+
+      if (newGame) {
+        WrnRecordingFrame frame = allocate(WrnRecordingFrame.class);
+        frame.engine = engine;
+        frame.sendNewGameEngineSettings(engine);
+      } else {
+        LizzieFrame.sendContinuedGameEngineSettings(engine);
+      }
+
+      return engine.commands;
+    } finally {
+      Lizzie.config = previousConfig;
+      Lizzie.engineManager = previousManager;
+    }
+  }
+
+  @SuppressWarnings("unchecked")
+  private static <T> T allocate(Class<T> type) throws Exception {
+    Field field = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+    field.setAccessible(true);
+    return (T) ((sun.misc.Unsafe) field.get(null)).allocateInstance(type);
+  }
+
+  private static final class WrnRecordingFrame extends LizzieFrame {
+    private RecordingLeelaz engine;
+
+    @Override
+    public void clearWRNforGame(boolean isGenmove) {
+      engine.commands.add(CLEAR_WRN);
+    }
+  }
+
   private static final class RecordingLeelaz extends Leelaz {
     private final List<String> commands = new ArrayList<>();
+    /** Commands sent so that the engine records them for the restore after the game. */
+    private final List<String> recorded = new ArrayList<>();
     private String maxTime;
 
     private RecordingLeelaz() throws Exception {
@@ -196,6 +308,17 @@ class LizzieFrameAiTimeControlTest {
     @Override
     public void sendCommand(String command) {
       commands.add(command);
+    }
+
+    @Override
+    public void sendSearchLimitCommand(String command) {
+      recorded.add(command);
+      super.sendSearchLimitCommand(command);
+    }
+
+    @Override
+    public void restoreSearchLimits() {
+      commands.add(RESTORE);
     }
 
     @Override

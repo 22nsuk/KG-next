@@ -174,7 +174,7 @@ public final class DesktopTimeControl {
       sendEngineGameFixedTime(engine, fixedSeconds);
       return;
     }
-    engine.sendCommand(advancedCommand);
+    engine.sendSearchLimitCommand(advancedCommand);
   }
 
   public static int fixedSecondsForToolbar(
@@ -185,10 +185,10 @@ public final class DesktopTimeControl {
   public static void sendEngineGameFixedTime(Leelaz engine, int seconds) {
     if (seconds <= 0) return;
     if (isWebSocket(engine)) {
-      engine.sendCommand("kata-time_settings none");
-      engine.sendCommand(LizzieFrame.buildKataGoFixedMoveTimeCommand(seconds));
+      engine.sendSearchLimitCommand("kata-time_settings none");
+      engine.sendSearchLimitCommand(LizzieFrame.buildKataGoFixedMoveTimeCommand(seconds));
     } else {
-      engine.sendCommand(LizzieFrame.buildDefaultAiMoveTimeSettings(seconds));
+      engine.sendSearchLimitCommand(LizzieFrame.buildDefaultAiMoveTimeSettings(seconds));
     }
   }
 
