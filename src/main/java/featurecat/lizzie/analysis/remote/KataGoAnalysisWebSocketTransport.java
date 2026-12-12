@@ -567,7 +567,6 @@ public class KataGoAnalysisWebSocketTransport implements EngineTransport {
     query.put("priority", genmove ? 2 : 0);
     query.put("analyzeTurns", new JSONArray().put(moves.size()));
     query.put("maxVisits", genmove ? parameterSnapshot.moveMaxVisits() : LIVE_ANALYSIS_MAX_VISITS);
-    query.put("playoutDoublingAdvantage", parameterSnapshot.playoutDoublingAdvantage());
     query.put("komi", komi);
     query.put("boardXSize", boardWidth);
     query.put("boardYSize", boardHeight);
@@ -591,6 +590,9 @@ public class KataGoAnalysisWebSocketTransport implements EngineTransport {
     query.put("moves", jsonMoves);
     JSONObject overrides = new JSONObject();
     overrides.put("reportAnalysisWinratesAs", "B".equals(reportWinrateAs) ? "BLACK" : "WHITE");
+    // The analysis engine reads search parameters only from overrideSettings; a top-level
+    // playoutDoublingAdvantage is reported as an unused field and dropped.
+    overrides.put("playoutDoublingAdvantage", parameterSnapshot.playoutDoublingAdvantage());
     if (genmove) {
       overrides.put("maxTime", parameterSnapshot.moveMaxTime());
     } else {

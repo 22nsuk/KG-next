@@ -2926,6 +2926,87 @@ public class KataGoRuntimeHelperTest {
         });
   }
 
+  @ParameterizedTest
+  @CsvSource({
+    "-3, 100, 0",
+    "0, 100, 0",
+    "1, 100, 1",
+    "100, 100, 100",
+    "101, 100, 100",
+    "1500, 100, 100",
+    "101, 1000, 101",
+    "1000, 1000, 1000",
+    "1001, 1000, 1000"
+  })
+  void pvLengthOverrideStaysInsideTheEngineRange(int limitBranchLength, int maxPvLen, int expected)
+      throws Exception {
+    withConfig(
+        Files.createTempDirectory("katago-helper-pvlen-range"),
+        () -> {
+          Lizzie.config.limitBranchLength = limitBranchLength;
+
+          assertEquals(expected, KataGoRuntimeHelper.resolveAnalysisPvLenOverride(maxPvLen));
+        });
+  }
+
+  @Test
+  void analysisEngineCommandCapsPvLengthAndKeepsTheSetting() throws Exception {
+    withConfig(
+        Files.createTempDirectory("katago-helper-pvlen-analysis-cap"),
+        () -> {
+          Lizzie.config.limitBranchLength = 150;
+          String command =
+              KataGoRuntimeHelper.optimizeAnalysisEngineCommand(
+                  "katago analysis -model model.bin.gz -config analysis.cfg", 100, false);
+
+          assertEquals(
+              "100",
+              KataGoCommandSpec.parse(Utils.splitCommand(command))
+                  .overrideValue("analysisPVLen")
+                  .orElse(null));
+          assertEquals(150, Lizzie.config.limitBranchLength);
+        });
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "MAIN_GTP, gtp, 150, 150",
+    "MAIN_GTP, gtp, 1500, 1000",
+    "ANALYSIS, analysis, 150, 100",
+    "HUMAN_SL, analysis, 150, 100"
+  })
+  void bundledLaunchCapsPvLengthForTheEngineMode(
+      KataGoRuntimeHelper.LaunchPurpose purpose,
+      String subcommand,
+      int limitBranchLength,
+      String expected)
+      throws Exception {
+    Path tempRoot = Files.createTempDirectory("katago-helper-bundled-pvlen");
+    Path enginePath =
+        touch(
+            tempRoot
+                .resolve("engines")
+                .resolve("katago")
+                .resolve("windows-x64")
+                .resolve("katago.exe"));
+    Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
+
+    withConfig(
+        runtimeWorkDirectory,
+        () -> {
+          Lizzie.config.limitBranchLength = limitBranchLength;
+          List<String> command =
+              KataGoRuntimeHelper.prepareBundledLaunchCommand(
+                  Arrays.asList(enginePath.toString(), subcommand, "-config", subcommand + ".cfg"),
+                  enginePath,
+                  purpose);
+
+          assertEquals(
+              expected,
+              KataGoCommandSpec.parse(command).overrideValue("analysisPVLen").orElse(null));
+        });
+  }
+
   @Test
   void savedBenchmarkProtectsTheDecodedOpenClCacheDirectory(@TempDir Path root) throws Exception {
     Path engine = createOpenClEngine(root);
