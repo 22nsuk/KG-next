@@ -161,12 +161,9 @@ copy mounted from the DMG and does not install the app.
 
 ### If Gatekeeper blocks first launch
 
-Current official macOS releases are signed and notarized in the release pipeline.
-
-If you downloaded the current DMG from the official release page, it should usually open normally.
-If macOS still blocks it the first time, the cause is usually a local security cache, policy, or an older app record. Use the steps below:
-
-If macOS blocks the first launch:
+KG-next releases are not code-signed or notarized: the repository has no Apple Developer
+credentials, so the release workflow skips signing. macOS may therefore block the first launch.
+To open the app:
 
 1. try opening the app once
 2. go to `System Settings -> Privacy & Security`
