@@ -467,15 +467,40 @@ class DesktopTimeControlTest {
       int playouts,
       String engineMaxTime,
       AtomicInteger asked) {
-    return DesktopTimeControl.searchLimitCommands(
-        mode,
-        fixedSeconds,
-        visits,
-        playouts,
-        () -> {
-          asked.incrementAndGet();
-          return engineMaxTime;
-        });
+    var limits =
+        new DesktopTimeControl.SearchLimits(
+            mode, fixedSeconds, "kata-time_settings absolute 60", visits, playouts, false);
+    if (limits.needsEngineTime()) asked.incrementAndGet();
+    return limits.commands(engineMaxTime);
+  }
+
+  @Test
+  void noClockCommandsCannotRemoveTheLastSearchLimit() {
+    for (String command : List.of(
+        "kata-time_settings none", "42 kgs-time_settings NONE # no clock",
+        "time_settings 0 5 0", "kata-time_settings canadian 0 5.0 0")) {
+      var limits = new DesktopTimeControl.SearchLimits(
+          DesktopTimeControl.Mode.RAW_ADVANCED, 0, command, 0, 0, false);
+      assertEquals(List.of(), limits.commands(null), command);
+    }
+    for (String command : List.of("time_settings 30 0 0", "kata-time_settings canadian 0 5 1")) {
+      var limits = new DesktopTimeControl.SearchLimits(
+          DesktopTimeControl.Mode.RAW_ADVANCED, 0, command, 0, 0, false);
+      assertEquals(List.of(UNLIMITED_VISITS, UNLIMITED_PLAYOUTS), limits.commands(null), command);
+    }
+  }
+
+  @Test
+  void webSocketCannotRelyOnOrSendPlayoutLimits() {
+    var limits = new DesktopTimeControl.SearchLimits(
+        DesktopTimeControl.Mode.ENGINE_OWNED, 0, "", 0, 300, true);
+    assertTrue(limits.needsEngineTime());
+    assertEquals(List.of(), limits.commands("1.0E20"));
+    assertEquals(List.of(), limits.commands(null));
+    assertEquals(List.of(UNLIMITED_VISITS), limits.commands("5"));
+    assertEquals(List.of("kata-set-param maxVisits 200"),
+        new DesktopTimeControl.SearchLimits(DesktopTimeControl.Mode.FIXED, 0, "", 200, 0, true)
+            .commands(null));
   }
 
   private static final class RecordingLeelaz extends Leelaz {

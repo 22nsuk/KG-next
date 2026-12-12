@@ -1186,6 +1186,11 @@ public class Leelaz {
     setEngineCommand(engineCommand);
   }
 
+  /** Transport capabilities depend on the launch command even when its display text is hidden. */
+  public boolean usesKataGoWebSocket() {
+    return RemoteComputeConfig.isCustomWebSocketEngineCommand(engineCommand);
+  }
+
   public String getEngineCommand() {
     if (engineCommandVisibility.isHidden())
       return Lizzie.resourceBundle.getString("Leelaz.encryption");
@@ -21145,7 +21150,7 @@ public class Leelaz {
     }
 
     private void start() {
-      if (RemoteComputeConfig.isCustomWebSocketEngineCommand(engineCommand)) {
+      if (usesKataGoWebSocket()) {
         prepareMaxTime();
       } else {
         preparePondering();
@@ -21520,7 +21525,7 @@ public class Leelaz {
 
   public boolean supportsReadBoardGmaPondering() {
     return supportsReadBoardGmaFixedLimits()
-        && !RemoteComputeConfig.isCustomWebSocketEngineCommand(engineCommand);
+        && !usesKataGoWebSocket();
   }
 
   public boolean shouldShowReadBoardGmaUnsupportedPrompt() {
@@ -21566,7 +21571,7 @@ public class Leelaz {
       boolean ponder,
       ReadBoardGmaSessionAdmission sessionAdmission) {
     if (isThinking) return false;
-    if (ponder && RemoteComputeConfig.isCustomWebSocketEngineCommand(engineCommand)) return false;
+    if (ponder && usesKataGoWebSocket()) return false;
     if (!beginReadBoardGmaSession()) return false;
     synchronized (readBoardGmaLock()) {
       if (readBoardGmaPreparation != null) {
@@ -21672,7 +21677,7 @@ public class Leelaz {
   }
 
   public void setReadBoardGmaPondering(boolean ponder) {
-    if (RemoteComputeConfig.isCustomWebSocketEngineCommand(engineCommand)) {
+    if (usesKataGoWebSocket()) {
       return;
     }
     prepareReadBoardGmaRuntimeParam(readBoardGmaPondering, ponder ? "true" : "false");
@@ -23279,32 +23284,54 @@ public class Leelaz {
     if (SwingUtilities.isEventDispatchThread()) {
       return null;
     }
-    AtomicReference<String> value = new AtomicReference<>();
-    EngineGameParticipantCommands.Leg read =
-        new EngineGameParticipantCommands.Leg(
-            "maxTime",
-            this,
-            captureEngineIncarnationFence(),
-            "kata-get-param maxTime",
-            payload -> {
-              if (hasReadBoardGmaMaxTimeState()) {
-                return "ReadBoard GMA holds maxTime";
-              }
-              value.set(payload);
-              return null;
-            });
+    ReaderStreamBinding binding = readerStreamBinding;
+    return binding == null ? null : readGameLimits(binding, List.of("maxTime"), -1L);
+  }
+
+  /**
+   * Take the snapshot before a human game changes anything. A stop while the reads are in flight
+   * then has no writes to undo. The same maxTime answer decides whether to lift the visit limit.
+   */
+  public CompletableFuture<String> prepareHumanGameSearchLimits(boolean needsEngineTime) {
+    ReaderStreamBinding binding = readerStreamBinding;
+    if (binding == null || !canReadSearchLimits(binding)) {
+      return needsEngineTime
+          ? CompletableFuture.supplyAsync(this::readKataGoMaxTimeForGame)
+          : CompletableFuture.completedFuture(null);
+    }
+    long round = binding.searchLimitRestore.beginRead();
+    if (round < 0) return CompletableFuture.completedFuture(null);
+    List<String> keys = searchLimitKeys();
+    return CompletableFuture.supplyAsync(() -> readGameLimits(binding, keys, round));
+  }
+
+  private String readGameLimits(ReaderStreamBinding binding, List<String> keys, long round) {
+    List<EngineGameParticipantCommands.Leg> reads = new ArrayList<>();
+    String[] values = new String[keys.size()];
+    for (String key : keys) {
+      int index = reads.size();
+      reads.add(
+          new EngineGameParticipantCommands.Leg(
+              key,
+              this,
+              binding,
+              "kata-get-param " + key,
+              payload -> {
+                if (readBoardGmaHeldSearchLimits().contains(key)) return "ReadBoard GMA holds " + key;
+                values[index] = payload;
+                return null;
+              }));
+    }
     try {
-      String[] failures = EngineGameParticipantCommands.confirm(null, List.of(read), true);
-      return failures[0] == null ? value.get() : null;
+      String[] failures = EngineGameParticipantCommands.confirm(null, reads, false);
+      for (int i = 0; i < keys.size(); i++) {
+        if (failures[i] != null) values[i] = null;
+        else if (round >= 0) binding.searchLimitRestore.recordBefore(round, keys.get(i), values[i]);
+      }
+      return values[keys.indexOf("maxTime")];
     } catch (InterruptedException ex) {
       Thread.currentThread().interrupt();
       return null;
-    }
-  }
-
-  private boolean hasReadBoardGmaMaxTimeState() {
-    synchronized (readBoardGmaLock()) {
-      return hasReadBoardGmaRuntimeState(readBoardGmaMaxTime);
     }
   }
 
@@ -23319,20 +23346,22 @@ public class Leelaz {
     sendCommand(command);
   }
 
-  private void readSearchLimitsBeforeChange(String command) {
+  private boolean canReadSearchLimits(ReaderStreamBinding binding) {
     // An engine that cannot read these limits would answer the reads with errors, which fail an
     // engine game's start; there is also nothing to restore with. KataGo 1.4 to 1.11 list the
     // parameter commands but read these limits only from 1.12.0 (upstream 6308ac37, 3de6d409).
     // The WebSocket adapter reports 1.18.2.
+    return started
+        && isKatago
+        && endGetCommandList
+        && commandLists.contains("kata-get-param")
+        && commandLists.contains("kata-set-param")
+        && reportsVersionAtLeast(binding.reportedEngineVersion, 1, 12, 0);
+  }
+
+  private void readSearchLimitsBeforeChange(String command) {
     ReaderStreamBinding binding = currentReaderStreamBinding();
-    if (!started
-        || !isKatago
-        || !endGetCommandList
-        || !commandLists.contains("kata-get-param")
-        || !commandLists.contains("kata-set-param")
-        || !reportsVersionAtLeast(binding.reportedEngineVersion, 1, 12, 0)) {
-      return;
-    }
+    if (!canReadSearchLimits(binding)) return;
     List<String> keys = searchLimitKeys();
     String key = KataGoSearchLimitRestore.writtenLimitKey(command);
     if (key != null && !keys.contains(key)) key = null;
@@ -23368,7 +23397,7 @@ public class Leelaz {
         binding.searchLimitRestore.takeRestoreCommands(
             searchLimitKeys(),
             deletesBuiltInSearchLimitDefaults(binding),
-            !RemoteComputeConfig.isCustomWebSocketEngineCommand(engineCommand),
+            !usesKataGoWebSocket(),
             readBoardGmaHeldSearchLimits());
     for (String command : commands) {
       sendCommandWithAdmission(command, false, null, null, false);
@@ -23376,7 +23405,7 @@ public class Leelaz {
   }
 
   private List<String> searchLimitKeys() {
-    return RemoteComputeConfig.isCustomWebSocketEngineCommand(engineCommand)
+    return usesKataGoWebSocket()
         ? KataGoSearchLimitRestore.WEB_SOCKET_LIMIT_KEYS
         : KataGoSearchLimitRestore.LIMIT_KEYS;
   }
@@ -23389,7 +23418,7 @@ public class Leelaz {
   private boolean deletesBuiltInSearchLimitDefaults(ReaderStreamBinding binding) {
     return isKatago
         && binding != null
-        && !RemoteComputeConfig.isCustomWebSocketEngineCommand(engineCommand)
+        && !usesKataGoWebSocket()
         && reportsVersionAtLeast(binding.reportedEngineVersion, 1, 15, 0);
   }
 

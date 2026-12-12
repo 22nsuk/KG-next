@@ -1607,6 +1607,44 @@ class LeelazReadBoardGmaTest {
   }
 
   @Test
+  void humanGameUsesOneSnapshotForTheTimeDecisionAndImmediateRestore() throws Exception {
+    try (Harness harness = Harness.open()) {
+      RecordingOutputStream output = new RecordingOutputStream();
+      Leelaz engine = readySearchLimitEngine("", "1.18.2", output);
+      var snapshot = engine.prepareHumanGameSearchLimits(true);
+      awaitGameMaxTimeQueries(output, 1);
+      assertFalse(snapshot.isDone());
+      answerSearchLimitReads(engine, output, "100", UNLIMITED_COUNT, "10");
+      assertEquals("10", snapshot.get(3, TimeUnit.SECONDS));
+
+      engine.sendSearchLimitCommand("kata-set-param maxVisits " + UNLIMITED_COUNT);
+      engine.restoreSearchLimits();
+      assertEquals(
+          List.of("kata-set-param maxVisits " + UNLIMITED_COUNT, "kata-set-param maxVisits 100"),
+          commandsAfter(output, 3));
+    }
+  }
+
+  @Test
+  void stoppedHumanGameCannotSeedTheNextGameWithLateAnswers() throws Exception {
+    try (Harness harness = Harness.open()) {
+      RecordingOutputStream output = new RecordingOutputStream();
+      Leelaz engine = readySearchLimitEngine("", "1.18.2", output);
+      var snapshot = engine.prepareHumanGameSearchLimits(false);
+      awaitGameMaxTimeQueries(output, 1);
+      engine.restoreSearchLimits();
+      answerSearchLimitReads(engine, output, "500", UNLIMITED_COUNT, "10");
+      snapshot.get(3, TimeUnit.SECONDS);
+      engine.sendSearchLimitCommand("kata-set-param maxVisits 100");
+      engine.restoreSearchLimits();
+      assertEquals(
+          List.of("kata-get-param maxVisits", "kata-get-param maxPlayouts",
+              "kata-get-param maxTime", "kata-set-param maxVisits 100"),
+          commandsAfter(output, 3));
+    }
+  }
+
+  @Test
   void gameLimitsAreReadBeforeTheFirstChangeAndRestoredAfterTheGame() throws Exception {
     try (Harness harness = Harness.open()) {
       RecordingOutputStream output = new RecordingOutputStream();

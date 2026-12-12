@@ -126,6 +126,11 @@ public final class KataGoSearchLimitRestore {
       if (key == null && !clock) return -1L;
       if (key != null) changed.add(key);
       clockChanged |= clock;
+      return beginRead();
+    }
+
+    /** A human game can read ahead, before its first write, so even an immediate stop can restore. */
+    synchronized long beginRead() {
       if (readRequested) return -1L;
       readRequested = true;
       return round;

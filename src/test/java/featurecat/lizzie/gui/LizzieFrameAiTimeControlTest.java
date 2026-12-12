@@ -8,10 +8,16 @@ import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.EngineManager;
 import featurecat.lizzie.analysis.Leelaz;
+import featurecat.lizzie.analysis.remote.RemoteComputeConfig;
+import featurecat.lizzie.util.HiddenEngineCommand;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import javax.swing.SwingUtilities;
 import org.junit.jupiter.api.Test;
 
 class LizzieFrameAiTimeControlTest {
@@ -179,10 +185,9 @@ class LizzieFrameAiTimeControlTest {
       engine.isKatago = true;
       engine.maxTime = engineMaxTime;
 
-      if (!Lizzie.config.genmoveGameNoTime) LizzieFrame.sendAiTime(false, engine, false);
-      LizzieFrame.sendHumanGameSearchLimits(engine);
-
-      return engine.commands;
+      runGameStart(false, engine);
+      assertEquals(RESTORE, engine.commands.get(0));
+      return engine.commands.subList(1, engine.commands.size());
     } finally {
       Lizzie.config = previousConfig;
     }
@@ -199,20 +204,14 @@ class LizzieFrameAiTimeControlTest {
       Lizzie.config.kataVisits = 100;
       Lizzie.config.maxGameThinkingTimeSeconds = 4;
       Lizzie.config.advanceTimeTxt = "time_settings 10 2 1";
-      List<RecordingLeelaz> engines = new ArrayList<>();
       for (int clock = 0; clock < 4; clock++) {
         Lizzie.config.advanceTimeSettings = clock == 0;
         Lizzie.config.kataTimeSettings = clock == 1;
         RecordingLeelaz engine = new RecordingLeelaz();
         engine.isKatago = clock != 3;
-        LizzieFrame.sendAiTime(false, engine, false);
-        LizzieFrame.sendHumanGameSearchLimits(engine);
-        engines.add(engine);
-      }
-
-      for (RecordingLeelaz engine : engines) {
-        assertTrue(engine.commands.size() >= 3, engine.commands.toString());
-        assertEquals(engine.commands, engine.recorded);
+        runGameStart(false, engine);
+        assertTrue(engine.recorded.size() >= 3, engine.commands.toString());
+        assertEquals(engine.commands.subList(1, engine.commands.size()), engine.recorded);
       }
     } finally {
       Lizzie.config = previousConfig;
@@ -236,6 +235,7 @@ class LizzieFrameAiTimeControlTest {
   void continuedGameSendsItsSearchLimitsAgainAfterTheStopRestoredThem() throws Exception {
     assertEquals(
         List.of(
+            RESTORE,
             "kata-time_settings none",
             "kata-set-param maxTime 4",
             "kata-set-param maxVisits 100",
@@ -249,7 +249,6 @@ class LizzieFrameAiTimeControlTest {
   /** What a new game ({@code newGame}) or a continued game sends to the engine, in order. */
   private static List<String> gameSettingsCommands(boolean newGame) throws Exception {
     Config previousConfig = Lizzie.config;
-    EngineManager previousManager = Lizzie.engineManager;
     try {
       Lizzie.config =
           ConfigTestHelper.createForTests(Files.createTempDirectory("lizzie-game-settings"));
@@ -260,22 +259,131 @@ class LizzieFrameAiTimeControlTest {
       Lizzie.config.kataVisitsPlayoutsSettings = true;
       Lizzie.config.kataVisits = 100;
       Lizzie.config.kataPlayouts = 0;
-      Lizzie.engineManager = allocate(EngineManager.class);
       RecordingLeelaz engine = new RecordingLeelaz();
       engine.isKatago = true;
 
-      if (newGame) {
-        WrnRecordingFrame frame = allocate(WrnRecordingFrame.class);
-        frame.engine = engine;
-        frame.sendNewGameEngineSettings(engine);
-      } else {
-        LizzieFrame.sendContinuedGameEngineSettings(engine);
-      }
-
+      runGameStart(newGame, engine);
       return engine.commands;
     } finally {
       Lizzie.config = previousConfig;
+    }
+  }
+
+  private static void runGameStart(boolean newGame, RecordingLeelaz engine) throws Exception {
+    Leelaz previous = Lizzie.leelaz;
+    LizzieFrame previousFrame = Lizzie.frame;
+    EngineManager previousManager = Lizzie.engineManager;
+    boolean empty = EngineManager.isEmpty;
+    try {
+      EngineManager.isEmpty = false;
+      Lizzie.engineManager = allocate(NoTimerManager.class);
+      Lizzie.leelaz = engine;
+      engine.isLoaded = true;
+      WrnRecordingFrame frame = allocate(WrnRecordingFrame.class);
+      frame.engine = engine;
+      Lizzie.frame = frame;
+      CountDownLatch firstMove = new CountDownLatch(1);
+      SwingUtilities.invokeAndWait(
+          () -> frame.new HumanGameStart(engine, newGame, firstMove::countDown).start());
+      assertTrue(firstMove.await(5, TimeUnit.SECONDS), () -> engine.commands.toString());
+    } finally {
+      Lizzie.frame = previousFrame;
+      EngineManager.isEmpty = empty;
       Lizzie.engineManager = previousManager;
+      Lizzie.leelaz = previous;
+    }
+  }
+
+  @Test
+  void continuedGameKeepsTheLastEffectiveLimitWithUnsupportedPlayoutsOrNoClock() throws Exception {
+    Config previousConfig = Lizzie.config;
+    try {
+      Lizzie.config = ConfigTestHelper.createForTests(Files.createTempDirectory("game-last-limit"));
+      Lizzie.config.kataVisitsPlayoutsSettings = true;
+      Lizzie.config.kataVisits = 0;
+      Lizzie.config.kataPlayouts = 300;
+      Lizzie.config.genmoveGameNoTime = true;
+      String ws = RemoteComputeConfig.COMMAND_CUSTOM_WS;
+      for (String saved : List.of(ws, HiddenEngineCommand.encode(ws))) {
+        RecordingLeelaz remote = new RecordingLeelaz();
+        remote.setEngineCommand(saved);
+        remote.maxTime = "1.0E20";
+        runGameStart(false, remote);
+        assertEquals(List.of(RESTORE, "kata-get-param maxTime"), remote.commands);
+      }
+
+      Lizzie.config.kataPlayouts = 0;
+      Lizzie.config.genmoveGameNoTime = false;
+      Lizzie.config.advanceTimeSettings = true;
+      Lizzie.config.advanceTimeTxt = "kata-time_settings none";
+      RecordingLeelaz local = new RecordingLeelaz();
+      local.isKatago = true;
+      runGameStart(false, local);
+      assertEquals(List.of(RESTORE, "kata-time_settings none"), local.commands);
+    } finally {
+      Lizzie.config = previousConfig;
+    }
+  }
+
+  @Test
+  void cancellingDuringNewGameDelayLeavesTheEngineUntouchedOnReady() throws Exception {
+    Config previousConfig = Lizzie.config;
+    LizzieFrame previousFrame = Lizzie.frame;
+    Leelaz previous = Lizzie.leelaz;
+    try {
+      Lizzie.config = ConfigTestHelper.createForTests(Files.createTempDirectory("game-ready"));
+      Lizzie.config.genmoveGameNoTime = false;
+      RecordingLeelaz engine = new RecordingLeelaz();
+      engine.isKatago = true;
+      Lizzie.leelaz = engine;
+      WrnRecordingFrame frame = allocate(WrnRecordingFrame.class);
+      Lizzie.frame = frame;
+      SwingUtilities.invokeAndWait(
+          () -> {
+            frame.new HumanGameStart(engine, true, () -> engine.commands.add("move")).start();
+            LizzieFrame.sendAiTime(false, engine, false);
+            assertTrue(frame.cancelPendingHumanGame());
+            assertTrue(frame.allowPlaceStone);
+          });
+      assertEquals(List.of(), engine.commands);
+    } finally {
+      Lizzie.config = previousConfig;
+      Lizzie.frame = previousFrame;
+      Lizzie.leelaz = previous;
+    }
+  }
+
+  @Test
+  void cancelledStartCannotApplyLimitsOrMoveAfterAnotherGameStarts() throws Exception {
+    Config previousConfig = Lizzie.config;
+    Leelaz previous = Lizzie.leelaz;
+    try {
+      Lizzie.config = ConfigTestHelper.createForTests(Files.createTempDirectory("game-cancel"));
+      Lizzie.config.genmoveGameNoTime = true;
+      Lizzie.config.kataVisitsPlayoutsSettings = true;
+      Lizzie.config.kataVisits = 100;
+      RecordingLeelaz engine = new RecordingLeelaz();
+      Lizzie.leelaz = engine;
+      WrnRecordingFrame frame = allocate(WrnRecordingFrame.class);
+      frame.engine = engine;
+      var late = new CompletableFuture<String>();
+      SwingUtilities.invokeAndWait(
+          () -> {
+            engine.pending = late;
+            frame.new HumanGameStart(engine, false, () -> engine.commands.add("stale")).start();
+            assertTrue(frame.cancelPendingHumanGame());
+            assertTrue(frame.allowPlaceStone);
+            engine.pending = CompletableFuture.completedFuture("10");
+            Lizzie.config.kataVisits = 200;
+            frame.new HumanGameStart(engine, false, () -> engine.commands.add("move")).start();
+            late.complete("3");
+          });
+      SwingUtilities.invokeAndWait(() -> {});
+      assertEquals(List.of(RESTORE, RESTORE, "kata-set-param maxVisits 200", UNLIMITED_PLAYOUTS, "move"),
+          engine.commands);
+    } finally {
+      Lizzie.config = previousConfig;
+      Lizzie.leelaz = previous;
     }
   }
 
@@ -284,6 +392,15 @@ class LizzieFrameAiTimeControlTest {
     Field field = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
     field.setAccessible(true);
     return (T) ((sun.misc.Unsafe) field.get(null)).allocateInstance(type);
+  }
+
+  private static final class NoTimerManager extends EngineManager {
+    NoTimerManager() {
+      super(List.of());
+    }
+
+    @Override
+    public void StartCountDown() {}
   }
 
   private static final class WrnRecordingFrame extends LizzieFrame {
@@ -300,6 +417,13 @@ class LizzieFrameAiTimeControlTest {
     /** Commands sent so that the engine records them for the restore after the game. */
     private final List<String> recorded = new ArrayList<>();
     private String maxTime;
+    private CompletableFuture<String> pending;
+
+    @Override
+    public CompletableFuture<String> prepareHumanGameSearchLimits(boolean needsEngineTime) {
+      if (pending != null) return pending;
+      return super.prepareHumanGameSearchLimits(needsEngineTime);
+    }
 
     private RecordingLeelaz() throws Exception {
       super("");
@@ -323,6 +447,7 @@ class LizzieFrameAiTimeControlTest {
 
     @Override
     public String readKataGoMaxTimeForGame() {
+      assertTrue(!SwingUtilities.isEventDispatchThread());
       commands.add("kata-get-param maxTime");
       return maxTime;
     }
