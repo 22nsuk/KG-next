@@ -1831,7 +1831,9 @@ public final class KataGoRuntimeHelper {
       prepareBundledOpenClTuningCache(
           enginePath, resolveEffectiveHomeDataDir(launchCommand, homeDataDir), visibility);
     }
-    appendAnalysisPvLenOverride(launchCommand);
+    appendAnalysisPvLenOverride(
+        launchCommand,
+        purpose == LaunchPurpose.MAIN_GTP ? MAX_GTP_PV_LEN : MAX_ANALYSIS_ENGINE_PV_LEN);
     if (purpose == LaunchPurpose.HUMAN_SL) {
       applyHumanSlLaunchProfile(launchCommand);
     }
@@ -5305,7 +5307,7 @@ public final class KataGoRuntimeHelper {
     boolean hasAnalysisThreadOverride = hasOverrideConfigKey(commandParts, "numAnalysisThreads");
     boolean commandChanged = false;
     if (looksLikeKataGoCommand(engineCommand)) {
-      commandChanged = appendAnalysisPvLenOverride(commandParts);
+      commandChanged = appendAnalysisPvLenOverride(commandParts, MAX_ANALYSIS_ENGINE_PV_LEN);
     }
 
     if (wholeGameThroughput && looksLikeKataGoCommand(engineCommand)) {
@@ -5984,8 +5986,15 @@ public final class KataGoRuntimeHelper {
     command.add(keyValue);
   }
 
-  private static boolean appendAnalysisPvLenOverride(List<String> command) {
-    int pvLen = resolveAnalysisPvLenOverride();
+  // KataGo exits at startup when analysisPVLen is out of range: `katago gtp` takes 1 to 1000, and
+  // `katago analysis` takes 1 to 100 up to the bundled 47aadc08 engine (1 to 1000 only from
+  // upstream 7e780b64). The setting limits how much of a variation the board shows, so only the
+  // value passed to the engine is capped.
+  static final int MAX_GTP_PV_LEN = 1000;
+  static final int MAX_ANALYSIS_ENGINE_PV_LEN = 100;
+
+  private static boolean appendAnalysisPvLenOverride(List<String> command, int maxPvLen) {
+    int pvLen = resolveAnalysisPvLenOverride(maxPvLen);
     if (pvLen <= 0 || hasOverrideConfigKey(command, "analysisPVLen")) {
       return false;
     }
@@ -5993,11 +6002,11 @@ public final class KataGoRuntimeHelper {
     return true;
   }
 
-  static int resolveAnalysisPvLenOverride() {
+  static int resolveAnalysisPvLenOverride(int maxPvLen) {
     if (Lizzie.config == null) {
       return 15;
     }
-    return Math.max(0, Lizzie.config.limitBranchLength);
+    return Math.min(Math.max(0, Lizzie.config.limitBranchLength), maxPvLen);
   }
 
   private static boolean hasOverrideConfigKey(List<String> command, String key) {
