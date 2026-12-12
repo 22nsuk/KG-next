@@ -243,7 +243,7 @@ public class KataGoAnalysisWebSocketTransportTest {
       JSONObject active = harness.webSocket.sentJson(0);
       assertEquals(125L, active.getLong("maxVisits"));
       assertEquals(1.25, active.getJSONObject("overrideSettings").getDouble("maxTime"));
-      assertEquals(-1.0, active.getDouble("playoutDoublingAdvantage"));
+      assertEquals(-1.0, playoutDoublingAdvantage(active));
 
       assertEquals("=211\n\n", sendGtp(harness.transport, "211 kata-set-param maxTime 2.5"));
       assertEquals("=212\n\n", sendGtp(harness.transport, "212 kata-set-param maxVisits 250"));
@@ -254,7 +254,7 @@ public class KataGoAnalysisWebSocketTransportTest {
 
       assertEquals(125L, active.getLong("maxVisits"));
       assertEquals(1.25, active.getJSONObject("overrideSettings").getDouble("maxTime"));
-      assertEquals(-1.0, active.getDouble("playoutDoublingAdvantage"));
+      assertEquals(-1.0, playoutDoublingAdvantage(active));
       assertEquals(1, harness.webSocket.sentTexts.size());
 
       sendResult.complete(harness.webSocket);
@@ -268,7 +268,7 @@ public class KataGoAnalysisWebSocketTransportTest {
       JSONObject nextMove = harness.webSocket.sentJson(1);
       assertEquals(250L, nextMove.getLong("maxVisits"));
       assertEquals(2.5, nextMove.getJSONObject("overrideSettings").getDouble("maxTime"));
-      assertEquals(2.0, nextMove.getDouble("playoutDoublingAdvantage"));
+      assertEquals(2.0, playoutDoublingAdvantage(nextMove));
       harness.webSocket.emit(analysisResponse(nextMove.getString("id"), false, "D4", 250));
       assertEquals(
           "info move D4 visits 250 order 0\n=221 D4\n\n",
@@ -276,7 +276,7 @@ public class KataGoAnalysisWebSocketTransportTest {
 
       writeGtp(harness.transport, "231 kata-analyze B 10");
       JSONObject nextAnalysis = harness.webSocket.sentJson(2);
-      assertEquals(2.0, nextAnalysis.getDouble("playoutDoublingAdvantage"));
+      assertEquals(2.0, playoutDoublingAdvantage(nextAnalysis));
       assertEquals(0.5, nextAnalysis.getJSONObject("overrideSettings").getDouble("wideRootNoise"));
       assertEquals("=231\n", readAvailable(harness.transport.stdout()));
       harness.webSocket.emit(finalWithoutResults(nextAnalysis.getString("id")));
@@ -310,7 +310,7 @@ public class KataGoAnalysisWebSocketTransportTest {
 
       writeGtp(harness.transport, "303 kata-analyze W 10");
       JSONObject next = harness.webSocket.sentJson(2);
-      assertEquals(1.5, next.getDouble("playoutDoublingAdvantage"));
+      assertEquals(1.5, playoutDoublingAdvantage(next));
       assertEquals("=303\n", readAvailable(harness.transport.stdout()));
       harness.webSocket.emit(finalWithoutResults(next.getString("id")));
       assertEquals("\n", readAvailable(harness.transport.stdout()));
@@ -964,7 +964,7 @@ public class KataGoAnalysisWebSocketTransportTest {
 
       writeGtp(harness.transport, "82 kata-analyze B 10");
       JSONObject analysis = harness.webSocket.sentJson(0);
-      assertEquals(originalPda, analysis.getDouble("playoutDoublingAdvantage"));
+      assertEquals(originalPda, playoutDoublingAdvantage(analysis));
       assertEquals(
           originalNoise, analysis.getJSONObject("overrideSettings").getDouble("wideRootNoise"));
     }
@@ -1026,7 +1026,7 @@ public class KataGoAnalysisWebSocketTransportTest {
     JSONObject analysis = transport.buildAnalysisQuery("analysis", false, false, 50, "B");
     assertEquals(0.75, genmove.getJSONObject("overrideSettings").getDouble("maxTime"));
     assertEquals(321, genmove.getInt("maxVisits"));
-    assertEquals(-1.5, genmove.getDouble("playoutDoublingAdvantage"));
+    assertEquals(-1.5, playoutDoublingAdvantage(genmove));
     assertEquals(0.5, analysis.getJSONObject("overrideSettings").getDouble("wideRootNoise"));
 
     JSONObject reset = new JSONObject();
@@ -1116,7 +1116,7 @@ public class KataGoAnalysisWebSocketTransportTest {
       assertEquals(321L, genmove.getLong("maxVisits"));
       assertFalse(genmove.has("maxTime"));
       assertEquals(0.75, genmove.getJSONObject("overrideSettings").getDouble("maxTime"));
-      assertEquals(1.5, genmove.getDouble("playoutDoublingAdvantage"));
+      assertEquals(1.5, playoutDoublingAdvantage(genmove));
       assertFalse(genmove.getJSONObject("overrideSettings").has("wideRootNoise"));
 
       harness.webSocket.emit(
@@ -1128,7 +1128,7 @@ public class KataGoAnalysisWebSocketTransportTest {
       assertEquals(321L, analyzedGenmove.getLong("maxVisits"));
       assertFalse(analyzedGenmove.has("maxTime"));
       assertEquals(0.75, analyzedGenmove.getJSONObject("overrideSettings").getDouble("maxTime"));
-      assertEquals(1.5, analyzedGenmove.getDouble("playoutDoublingAdvantage"));
+      assertEquals(1.5, playoutDoublingAdvantage(analyzedGenmove));
       assertFalse(analyzedGenmove.getJSONObject("overrideSettings").has("wideRootNoise"));
     }
   }
@@ -1148,7 +1148,7 @@ public class KataGoAnalysisWebSocketTransportTest {
       assertEquals(10_000_000, analysis.getInt("maxVisits"));
       assertFalse(analysis.has("maxTime"));
       assertFalse(analysis.getJSONObject("overrideSettings").has("maxTime"));
-      assertEquals(-1.5, analysis.getDouble("playoutDoublingAdvantage"));
+      assertEquals(-1.5, playoutDoublingAdvantage(analysis));
       assertEquals(0.5, analysis.getJSONObject("overrideSettings").getDouble("wideRootNoise"));
     }
   }
@@ -1600,6 +1600,12 @@ public class KataGoAnalysisWebSocketTransportTest {
     String response = sendGtp(transport, "kata-get-param-state " + param);
     assertTrue(response.startsWith("= "), response);
     return new JSONObject(response.substring(2).trim());
+  }
+
+  /** KataGo's analysis engine ignores a top-level PDA, so it must travel in overrideSettings. */
+  private static double playoutDoublingAdvantage(JSONObject query) {
+    assertFalse(query.has("playoutDoublingAdvantage"), query.toString());
+    return query.getJSONObject("overrideSettings").getDouble("playoutDoublingAdvantage");
   }
 
   private static void writeGtp(KataGoAnalysisWebSocketTransport transport, String command)
