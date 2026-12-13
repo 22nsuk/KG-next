@@ -338,7 +338,8 @@ class KataGoSearchLimitRestoreTest {
     assertEquals(List.of(), state.claimRereads(ALL, true, NONE_HELD), "one reread at a time");
     assertEquals(List.of(), state.claimRestoreCommands(ALL, true, true, NONE_HELD), "clock waits");
 
-    assertTrue(state.recordBefore(round, "maxTime", "1e+20"));
+    assertTrue(state.settleReread(
+        reread.get(0), new KataGoSearchLimitRestore.LimitValue("1e+20", null)));
     assertEquals(
         List.of("kata-set-param maxTime", KataGoSearchLimitRestore.FALLBACK_CLOCK_COMMAND),
         acknowledgeRestores(state, ALL, true, true, NONE_HELD));
@@ -362,11 +363,13 @@ class KataGoSearchLimitRestoreTest {
     state.cancelReread(first.get(0));
     var second = state.claimRereads(ALL, true, NONE_HELD);
     assertEquals(first, second, "a reread that was not admitted is sent again");
-    state.recordHeldAtRead(round, "maxVisits");
+    state.cancelReread(second.get(0));
     assertEquals(List.of(), state.claimRereads(ALL, true, List.of("maxVisits")));
-    assertEquals(first, state.claimRereads(ALL, true, NONE_HELD), "held again, read after release");
+    var third = state.claimRereads(ALL, true, NONE_HELD);
+    assertEquals(first, third, "held again, read after release");
 
-    state.recordBefore(round, "maxVisits", "500");
+    assertTrue(state.settleReread(
+        third.get(0), new KataGoSearchLimitRestore.LimitValue("500", null)));
     assertEquals(
         List.of("kata-set-param maxVisits 500"),
         acknowledgeRestores(state, ALL, true, true, NONE_HELD));
@@ -380,7 +383,8 @@ class KataGoSearchLimitRestoreTest {
     state.recordHeldAtRead(round, "maxVisits");
     state.requestRestore();
     var reread = state.claimRereads(ALL, true, NONE_HELD);
-    assertFalse(state.recordBefore(round, "maxVisits", ""));
+    assertFalse(state.settleReread(
+        reread.get(0), new KataGoSearchLimitRestore.LimitValue("", null)));
     assertTrue(state.isRestorePending(), "an unreadable value stays unknown");
     assertEquals(reread, state.claimRereads(ALL, true, NONE_HELD), "a later dispatch tries again");
 
@@ -398,6 +402,43 @@ class KataGoSearchLimitRestoreTest {
     assertEquals(
         List.of("kata-set-param maxVisits 500"),
         acknowledgeRestores(fresh, ALL, true, true, NONE_HELD));
+  }
+
+  @Test
+  void aRetiredRereadCannotSettleTheReplacementForTheSameKey() {
+    var state = new KataGoSearchLimitRestore.State();
+    long round = state.recordChange("maxVisits", false);
+    state.recordHeldAtRead(round, "maxVisits");
+    state.requestRestore();
+    var old = state.claimRereads(ALL, true, NONE_HELD).get(0);
+    state.cancelReread(old);
+    var retry = state.claimRereads(ALL, true, NONE_HELD).get(0);
+    assertFalse(state.settleReread(old, new KataGoSearchLimitRestore.LimitValue("50", true)));
+    state.cancelReread(old);
+    assertEquals(List.of(), state.claimRereads(ALL, true, NONE_HELD));
+    assertTrue(state.isRestorePending());
+    assertTrue(state.settleReread(retry, new KataGoSearchLimitRestore.LimitValue("500", true)));
+    assertEquals(List.of("kata-set-param maxVisits 500"),
+        acknowledgeRestores(state, ALL, true, true, NONE_HELD));
+    assertFalse(state.isRestorePending());
+  }
+
+  @Test
+  void numericDefaultHasDifferentRestoreCommandsWhenPresentAndWhenAbsent() {
+    for (boolean configured : new boolean[] {true, false}) {
+      var state = new KataGoSearchLimitRestore.State();
+      long round = state.recordChange("maxVisits", true);
+      state.recordBefore(round, "maxVisits", new KataGoSearchLimitRestore.LimitValue(BIG, configured));
+      state.recordBefore(round, "maxPlayouts", new KataGoSearchLimitRestore.LimitValue(BIG, false));
+      state.recordBefore(round, "maxTime", new KataGoSearchLimitRestore.LimitValue("1e20", false));
+      state.requestRestore();
+      assertEquals(
+          configured
+              ? List.of("kata-set-param maxVisits " + BIG, KataGoSearchLimitRestore.NO_CLOCK_COMMAND)
+              : List.of("kata-set-param maxVisits", KataGoSearchLimitRestore.FALLBACK_CLOCK_COMMAND),
+          acknowledgeRestores(state, ALL, true, true, NONE_HELD));
+      assertFalse(state.isRestorePending());
+    }
   }
 
   @Test

@@ -1160,8 +1160,8 @@ class LeelazReadBoardGmaTest {
       Leelaz engine = new Leelaz("");
       engine.isKatago = true;
       Lizzie.setPrimaryEngine(engine);
-      setReadBoardGmaParamState(engine, "readBoardGmaMaxTime", "2", true);
-      setReadBoardGmaParamState(engine, "readBoardGmaMaxVisits", "800", true);
+      setReadBoardGmaParamState(engine, "readBoardGmaMaxTime", "kata-set-param maxTime 2", true);
+      setReadBoardGmaParamState(engine, "readBoardGmaMaxVisits", "kata-set-param maxVisits 800", true);
       RecordingOutputStream output = new RecordingOutputStream();
       setOutputStream(engine, output);
 
@@ -1211,8 +1211,8 @@ class LeelazReadBoardGmaTest {
     try (Harness harness = Harness.open()) {
       Leelaz engine = readyReadBoardGmaEngine();
       Lizzie.setPrimaryEngine(engine);
-      setReadBoardGmaParamState(engine, "readBoardGmaMaxTime", "2", true);
-      setReadBoardGmaParamState(engine, "readBoardGmaMaxVisits", "800", true);
+      setReadBoardGmaParamState(engine, "readBoardGmaMaxTime", "kata-set-param maxTime 2", true);
+      setReadBoardGmaParamState(engine, "readBoardGmaMaxVisits", "kata-set-param maxVisits 800", true);
       RecordingOutputStream output = new RecordingOutputStream();
       setOutputStream(engine, output);
 
@@ -1912,6 +1912,99 @@ class LeelazReadBoardGmaTest {
   }
 
   @Test
+  void unansweredGmaRereadCanRetryWithoutAcceptingTheOldNumberedReply() throws Exception {
+    try (Harness harness = Harness.open()) {
+      RecordingOutputStream output = new RecordingOutputStream();
+      var timeout = new java.util.concurrent.atomic.AtomicLong(5000L);
+      var firstFailure = new java.util.concurrent.CompletableFuture<String>();
+      Leelaz engine = new Leelaz("") {
+        @Override
+        protected long engineGameCommandResponseTimeoutMillis() {
+          return timeout.get();
+        }
+
+        @Override
+        void confirmEngineGameCommand(
+            EngineManager.EngineGameOwnerTransaction owner, Object binding, String command,
+            java.util.function.Function<String, String> check, Runnable success,
+            java.util.function.Consumer<String> failure) {
+          super.confirmEngineGameCommand(owner, binding, command, check, success, reason -> {
+            failure.accept(reason);
+            if (command.equals("kata-get-param maxTime")) firstFailure.complete(reason);
+          });
+        }
+      };
+      configureReadyReadBoardGmaEngine(engine);
+      Lizzie.setPrimaryEngine(engine);
+      setOutputStream(engine, output);
+      reportEngineVersion(engine, "1.18.2");
+      assertTrue(engine.genmoveAnalyzeForReadBoard("B", 5, 1000, true));
+      acknowledgeInitialGmaCommands(engine, output);
+      engine.sendSearchLimitCommand("kata-set-param maxTime 3");
+      answerSearchLimitReads(engine, output, "1000", UNLIMITED_COUNT, "5");
+      invokeProcessCommandResponseLine(engine, successResponseFor(output.rawCommands(), "maxTime"));
+      engine.isThinking = false;
+      engine.restoreReadBoardGmaRuntimeSettingsIfNeeded();
+      for (String key : List.of("maxVisits", "ponderingEnabled", "maxTime")) {
+        invokeProcessCommandResponseLine(engine, successResponseFor(output.rawCommands(), key));
+      }
+
+      timeout.set(100L);
+      engine.restoreSearchLimits();
+      String old = numberedResponseFor(output.rawCommands(), "kata-get-param maxTime");
+      assertEquals(EngineGameCommandFailure.timeout(), firstFailure.get(5, TimeUnit.SECONDS));
+      assertTrue(engine.hasPendingSearchLimitRestore());
+
+      timeout.set(5000L);
+      long beforeRestore = commandCount(output, "kata-set-param maxTime 2");
+      engine.restoreSearchLimits();
+      String current = numberedResponseFor(output.rawCommands(), "kata-get-param maxTime");
+      assertFalse(old.equals(current), "a retry must write a new numbered command");
+      long oldValueWrites = commandCount(output, "kata-set-param maxTime 5");
+      invokeProcessCommandResponseLine(engine, old + " 5");
+      assertEquals(oldValueWrites, commandCount(output, "kata-set-param maxTime 5"));
+      assertTrue(engine.hasPendingSearchLimitRestore());
+      invokeProcessCommandResponseLine(engine, current + " 2");
+      awaitSearchLimitCommandCount(output, "kata-set-param maxTime 2", beforeRestore + 1);
+      acknowledgeSearchLimitRestores(engine, output, List.of("kata-set-param maxTime 2"));
+      assertFalse(engine.hasPendingSearchLimitRestore());
+    }
+  }
+
+  @Test
+  void aCapableEngineRestoresExplicitDefaultWithoutEnablingFallbackClock() throws Exception {
+    for (boolean configured : new boolean[] {true, false}) {
+      try (Harness harness = Harness.open()) {
+        RecordingOutputStream output = new RecordingOutputStream();
+        Leelaz engine = readySearchLimitEngine("", "1.18.2", output);
+        engine.commandLists.add("kata-get-search-limit-state");
+        engine.sendSearchLimitCommand("kata-time_settings none");
+        engine.sendSearchLimitCommand("kata-set-param maxVisits 100");
+        for (String key : List.of("maxVisits", "maxPlayouts", "maxTime")) {
+          String value = key.equals("maxTime") ? "1e20" : UNLIMITED_COUNT;
+          Object presence = key.equals("maxVisits") && configured ? value : org.json.JSONObject.NULL;
+          var payload = new org.json.JSONObject()
+              .put("value", new java.math.BigDecimal(value))
+              .put("configuredValue", presence);
+          String reply = numberedResponseFor(output.rawCommands(), "kata-get-search-limit-state " + key);
+          invokeProcessCommandResponseLine(engine, reply + " " + payload);
+        }
+        invokeProcessCommandResponseLine(engine, "=");
+        invokeProcessCommandResponseLine(
+            engine, successResponseFor(output.rawCommands(), "maxVisits"));
+        int beforeRestore = output.commands().size();
+        engine.restoreSearchLimits();
+        List<String> expected = configured
+            ? List.of("kata-set-param maxVisits " + UNLIMITED_COUNT, "kata-time_settings none")
+            : List.of("kata-set-param maxVisits", "kata-time_settings byoyomi 1 5 5");
+        assertEquals(expected, commandsAfter(output, beforeRestore));
+        acknowledgeSearchLimitRestores(engine, output, expected);
+        assertFalse(engine.hasPendingSearchLimitRestore());
+      }
+    }
+  }
+
+  @Test
   void aValueReadWhileReadBoardGmaHoldsTheLimitIsNeverWrittenBack() throws Exception {
     try (Harness harness = Harness.open()) {
       RecordingOutputStream output = new RecordingOutputStream();
@@ -2068,8 +2161,8 @@ class LeelazReadBoardGmaTest {
       Leelaz engine = new Leelaz("");
       engine.isKatago = true;
       Lizzie.setPrimaryEngine(engine);
-      setReadBoardGmaParamState(engine, "readBoardGmaMaxTime", "1e+20", true);
-      setReadBoardGmaParamState(engine, "readBoardGmaMaxVisits", UNLIMITED_COUNT, true);
+      setReadBoardGmaParamState(engine, "readBoardGmaMaxTime", maxTimeRestore, true);
+      setReadBoardGmaParamState(engine, "readBoardGmaMaxVisits", maxVisitsRestore, true);
       RecordingOutputStream output = new RecordingOutputStream();
       setOutputStream(engine, output);
       reportEngineVersion(engine, version);
@@ -2258,14 +2351,14 @@ class LeelazReadBoardGmaTest {
       invokeProcessCommandResponseLine(
           engine, successResponseFor(output.rawCommands(), "ponderingEnabled"));
       assertEquals(
-          "true", getReadBoardGmaParamOriginalValue(engine, "readBoardGmaPondering"));
+          "kata-set-param ponderingEnabled true", getReadBoardGmaParamRestoreCommand(engine, "readBoardGmaPondering"));
       invokeProcessCommandResponseLine(
           engine, errorResponseFor(output.rawCommands(), "maxTime", "restore failed"));
 
-      assertEquals("2", getReadBoardGmaParamOriginalValue(engine, "readBoardGmaMaxTime"));
-      assertEquals("800", getReadBoardGmaParamOriginalValue(engine, "readBoardGmaMaxVisits"));
+      assertEquals("kata-set-param maxTime 2", getReadBoardGmaParamRestoreCommand(engine, "readBoardGmaMaxTime"));
+      assertEquals("kata-set-param maxVisits 800", getReadBoardGmaParamRestoreCommand(engine, "readBoardGmaMaxVisits"));
       assertEquals(
-          "true", getReadBoardGmaParamOriginalValue(engine, "readBoardGmaPondering"));
+          "kata-set-param ponderingEnabled true", getReadBoardGmaParamRestoreCommand(engine, "readBoardGmaPondering"));
     }
   }
 
@@ -3409,8 +3502,8 @@ class LeelazReadBoardGmaTest {
       configureReadyReadBoardGmaEngine(engine);
       Lizzie.setPrimaryEngine(engine);
       engine.requireResponseBeforeSend = true;
-      setReadBoardGmaParamState(engine, "readBoardGmaMaxTime", "2", true);
-      setReadBoardGmaParamState(engine, "readBoardGmaMaxVisits", "800", true);
+      setReadBoardGmaParamState(engine, "readBoardGmaMaxTime", "kata-set-param maxTime 2", true);
+      setReadBoardGmaParamState(engine, "readBoardGmaMaxVisits", "kata-set-param maxVisits 800", true);
       BlockingSecondFlushOutputStream output = new BlockingSecondFlushOutputStream();
       setOutputStream(engine, output);
       invokeBeginReadBoardGmaSession(engine);
@@ -5552,12 +5645,12 @@ class LeelazReadBoardGmaTest {
   }
 
   private static void setReadBoardGmaParamState(
-      Leelaz engine, String paramFieldName, String originalValue, boolean overridden)
+      Leelaz engine, String paramFieldName, String restoreCommand, boolean overridden)
       throws Exception {
     Field field = Leelaz.class.getDeclaredField(paramFieldName);
     field.setAccessible(true);
     Object param = field.get(engine);
-    setStringField(param, "originalValue", originalValue);
+    setStringField(param, "originalRestoreCommand", restoreCommand);
     setBooleanField(param, "overridden", overridden);
     // The acknowledged preparation only reuses a captured original when the snapshot was already
     // requested by an earlier hand; a fresh hand always snapshots first.
@@ -5624,12 +5717,12 @@ class LeelazReadBoardGmaTest {
     return field.getLong(target);
   }
 
-  private static String getReadBoardGmaParamOriginalValue(Leelaz engine, String paramFieldName)
+  private static String getReadBoardGmaParamRestoreCommand(Leelaz engine, String paramFieldName)
       throws Exception {
     Field field = Leelaz.class.getDeclaredField(paramFieldName);
     field.setAccessible(true);
     Object param = field.get(engine);
-    Field originalValue = param.getClass().getDeclaredField("originalValue");
+    Field originalValue = param.getClass().getDeclaredField("originalRestoreCommand");
     originalValue.setAccessible(true);
     return (String) originalValue.get(param);
   }

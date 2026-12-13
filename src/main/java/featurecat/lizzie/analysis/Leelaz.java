@@ -14810,6 +14810,7 @@ public class Leelaz {
     return command != null
         && (command.startsWith("kata-get-param ")
             || command.startsWith("kata-get-param-state ")
+            || command.startsWith("kata-get-search-limit-state ")
             || command.equals("kata-get-params")
             || command.startsWith("kata-set-param ")
             || command.startsWith("kata-set-params ")
@@ -21130,7 +21131,7 @@ public class Leelaz {
 
   private static final class ReadBoardGmaRuntimeParam {
     private final String name;
-    private String originalValue = "";
+    private String originalRestoreCommand = "";
     private boolean snapshotRequested = false;
     private boolean overridden = false;
     private boolean restorePending = false;
@@ -21205,11 +21206,12 @@ public class Leelaz {
         }
       }
       if (requestSnapshot) {
+        String readCommand = searchLimitReadCommand(param.name);
         sendPreparationCommand(
-            "kata-get-param " + param.name,
+            readCommand,
             response -> {
-              String originalValue = parseKataGetParamValue(response);
-              if (originalValue.isEmpty()) {
+              String restoreCommand = readBoardGmaRestoreCommand(param, readCommand, response);
+              if (restoreCommand.isEmpty()) {
                 fail("invalid parameter snapshot response: " + param.name);
                 return;
               }
@@ -21217,7 +21219,7 @@ public class Leelaz {
                 if (readBoardGmaPreparation != this || engineStateUnrestored) {
                   return;
                 }
-                param.originalValue = originalValue;
+                param.originalRestoreCommand = restoreCommand;
               }
               if (finishCancellationIfRequested()) {
                 return;
@@ -21256,11 +21258,12 @@ public class Leelaz {
         setParam(param, value, true, completion);
         return;
       }
+      String readCommand = searchLimitReadCommand(param.name);
       sendPreparationCommand(
-          "kata-get-param " + param.name,
+          readCommand,
           response -> {
-            String originalValue = parseKataGetParamValue(response);
-            if (originalValue.isEmpty()) {
+            String restoreCommand = readBoardGmaRestoreCommand(param, readCommand, response);
+            if (restoreCommand.isEmpty()) {
               fail("invalid parameter snapshot response: " + param.name);
               return;
             }
@@ -21268,7 +21271,7 @@ public class Leelaz {
               if (readBoardGmaPreparation != this || engineStateUnrestored) {
                 return;
               }
-              param.originalValue = originalValue;
+              param.originalRestoreCommand = restoreCommand;
             }
             if (!finishCancellationIfRequested()) {
               setParam(param, value, true, completion);
@@ -21277,26 +21280,26 @@ public class Leelaz {
     }
 
     private void restoreParamForMoveIfNeeded(ReadBoardGmaRuntimeParam param, Runnable completion) {
-      String originalValue;
+      String restoreCommand;
       synchronized (readBoardGmaLock()) {
         if (readBoardGmaPreparation != this || engineStateUnrestored) {
           return;
         }
         if (!param.overridden) {
-          originalValue = null;
+          restoreCommand = null;
         } else {
-          originalValue = param.originalValue;
+          restoreCommand = param.originalRestoreCommand;
         }
       }
-      if (originalValue == null) {
+      if (restoreCommand == null) {
         completion.run();
         return;
       }
-      if (originalValue.isEmpty()) {
+      if (restoreCommand.isEmpty()) {
         fail("missing parameter snapshot: " + param.name);
         return;
       }
-      setParam(param, originalValue, false, completion);
+      setParam(param, restoreCommand, false, completion);
     }
 
     private void setParam(
@@ -21307,7 +21310,7 @@ public class Leelaz {
       sendPreparationCommand(
           overridden
               ? "kata-set-param " + param.name + " " + value
-              : readBoardGmaRestoreCommand(param, value),
+              : value,
           response -> {
             synchronized (readBoardGmaLock()) {
               if (readBoardGmaPreparation != this || engineStateUnrestored) {
@@ -22435,27 +22438,25 @@ public class Leelaz {
     sendCommandNoLeelaz2("kata-set-param " + param.name + " " + value);
   }
 
-  /**
-   * Puts a GMA parameter back to its snapshot. A search limit whose snapshot was KataGo's built-in
-   * default is deleted rather than written, as {@link #restoreSearchLimits()} does: written back,
-   * the key stays present and the KG fork keeps its fallback clock off.
-   */
-  private String readBoardGmaRestoreCommand(ReadBoardGmaRuntimeParam param, String originalValue) {
-    return KataGoSearchLimitRestore.restoreCommand(
-        param.name, originalValue, deletesBuiltInSearchLimitDefaults(readerStreamBinding));
+  private String readBoardGmaRestoreCommand(
+      ReadBoardGmaRuntimeParam param, String readCommand, String response) {
+    var value = searchLimitValue(readCommand, parseKataGetParamValue(response));
+    return value == null ? ""
+        : value.restore(param.name, deletesBuiltInSearchLimitDefaults(readerStreamBinding));
   }
 
   private void captureReadBoardGmaOriginalParam(ReadBoardGmaRuntimeParam param) {
+    String readCommand = searchLimitReadCommand(param.name);
     sendCommandNoLeelaz2(
-        "kata-get-param " + param.name,
+        readCommand,
         () -> {
-          String value = parseKataGetParamValue(rawCommandResponseLine());
+          String value = readBoardGmaRestoreCommand(param, readCommand, rawCommandResponseLine());
           boolean restorePending;
           synchronized (readBoardGmaLock()) {
             if (value.isEmpty() || engineStateUnrestored) {
               return;
             }
-            param.originalValue = value;
+            param.originalRestoreCommand = value;
             restorePending = param.restorePending;
           }
           if (restorePending) {
@@ -22488,14 +22489,14 @@ public class Leelaz {
 
   private void restoreReadBoardGmaRuntimeParamIfNeeded(ReadBoardGmaRuntimeParam param) {
     ReadBoardGmaRestoreBarrier barrier;
-    String originalValue;
+    String restoreCommand;
     long revision;
     synchronized (readBoardGmaLock()) {
       if (engineStateUnrestored || readBoardGmaReservation == null || !param.overridden) {
         param.restorePending = false;
         return;
       }
-      if (param.originalValue.isEmpty()) {
+      if (param.originalRestoreCommand.isEmpty()) {
         param.restorePending = param.snapshotRequested;
         return;
       }
@@ -22512,18 +22513,18 @@ public class Leelaz {
         param.standaloneRestoreRevision = param.revision;
       }
       param.restorePending = false;
-      originalValue = param.originalValue;
+      restoreCommand = param.originalRestoreCommand;
       revision = param.revision;
     }
-    sendAcknowledgedReadBoardGmaRestoreCommand(barrier, param, revision, originalValue);
+    sendAcknowledgedReadBoardGmaRestoreCommand(barrier, param, revision, restoreCommand);
   }
 
   private void sendAcknowledgedReadBoardGmaRestoreCommand(
       ReadBoardGmaRestoreBarrier barrier,
       ReadBoardGmaRuntimeParam param,
       long revision,
-      String originalValue) {
-    new ReadBoardGmaTrackedCommand(barrier, param, revision, originalValue).start();
+      String restoreCommand) {
+    new ReadBoardGmaTrackedCommand(barrier, param, revision, restoreCommand).start();
   }
 
   private void acknowledgeReadBoardGmaRuntimeRestore(ReadBoardGmaRestoreBarrier barrier) {
@@ -23329,21 +23330,50 @@ public class Leelaz {
     return CompletableFuture.supplyAsync(() -> readGameLimits(binding, keys, round));
   }
 
+  // Numeric-only KataGo versions and the WebSocket adapter retain the legacy fallback.
+  private static final String SEARCH_LIMIT_STATE_PREFIX = "kata-get-search-limit-state ";
+
+  private String searchLimitReadCommand(String key) {
+    return !usesKataGoWebSocket() && commandLists.contains("kata-get-search-limit-state")
+            && KataGoSearchLimitRestore.LIMIT_KEYS.contains(key)
+        ? SEARCH_LIMIT_STATE_PREFIX + key : "kata-get-param " + key;
+  }
+
+  private static KataGoSearchLimitRestore.LimitValue searchLimitValue(
+      String command, String payload) {
+    if (payload == null || payload.isBlank()) return null;
+    if (!command.startsWith(SEARCH_LIMIT_STATE_PREFIX)) {
+      return new KataGoSearchLimitRestore.LimitValue(payload.trim(), null);
+    }
+    try {
+      JSONObject reply = new JSONObject(payload);
+      if (!(reply.opt("value") instanceof Number) || !reply.has("configuredValue")) return null;
+      String value = reply.get("value").toString();
+      Object configured = reply.get("configuredValue");
+      if (configured != JSONObject.NULL && !(configured instanceof String)) return null;
+      return new KataGoSearchLimitRestore.LimitValue(value, configured != JSONObject.NULL);
+    } catch (JSONException malformed) {
+      return null;
+    }
+  }
+
   private String readGameLimits(ReaderStreamBinding binding, List<String> keys, long round) {
     List<EngineGameParticipantCommands.Leg> reads = new ArrayList<>();
-    String[] values = new String[keys.size()];
+    KataGoSearchLimitRestore.LimitValue[] values =
+        new KataGoSearchLimitRestore.LimitValue[keys.size()];
     for (String key : keys) {
       int index = reads.size();
+      String command = searchLimitReadCommand(key);
       reads.add(
           new EngineGameParticipantCommands.Leg(
               key,
               this,
               binding,
-              "kata-get-param " + key,
+              command,
               payload -> {
                 if (readBoardGmaHeldSearchLimits().contains(key)) return "ReadBoard GMA holds " + key;
-                values[index] = payload;
-                return null;
+                values[index] = searchLimitValue(command, payload);
+                return values[index] == null ? "Invalid search limit response" : null;
               }));
     }
     try {
@@ -23352,7 +23382,8 @@ public class Leelaz {
         if (failures[i] != null) values[i] = null;
         else if (round >= 0) binding.searchLimitRestore.recordBefore(round, keys.get(i), values[i]);
       }
-      return values[keys.indexOf("maxTime")];
+      var maxTime = values[keys.indexOf("maxTime")];
+      return maxTime == null ? null : maxTime.value();
     } catch (InterruptedException ex) {
       Thread.currentThread().interrupt();
       return null;
@@ -23435,8 +23466,9 @@ public class Leelaz {
 
   private boolean sendSearchLimitRead(
       ReaderStreamBinding binding, KataGoSearchLimitRestore.State state, long round, String key) {
+    String command = searchLimitReadCommand(key);
     return sendCommandWithAdmission(
-        "kata-get-param " + key,
+        command,
         false,
         null,
         () -> {
@@ -23446,7 +23478,7 @@ public class Leelaz {
           if (readBoardGmaHeldSearchLimits().contains(key)) {
             state.recordHeldAtRead(round, key);
           } else if (state.recordBefore(
-              round, key, parseKataGetParamValue(rawCommandResponseLine()))) {
+              round, key, searchLimitValue(command, parseKataGetParamValue(rawCommandResponseLine())))) {
             scheduleSearchLimitRestore(binding);
           }
         },
@@ -23478,15 +23510,29 @@ public class Leelaz {
     boolean restoreClock = !usesKataGoWebSocket();
     List<String> held = readBoardGmaHeldSearchLimits();
     for (var reread : state.claimRereads(keys, restoreClock, held)) {
-      boolean sent;
+      String command = searchLimitReadCommand(reread.key());
+      AtomicReference<KataGoSearchLimitRestore.LimitValue> response = new AtomicReference<>();
       try {
-        sent = sendSearchLimitRead(binding, state, reread.round(), reread.key());
+        confirmEngineGameCommand(
+            null, binding, command,
+            payload -> {
+              if (readBoardGmaHeldSearchLimits().contains(reread.key())) {
+                return "ReadBoard GMA holds " + reread.key();
+              }
+              var value = searchLimitValue(command, payload);
+              if (value == null || KataGoSearchLimitRestore.parseNumber(value.value()) == null) {
+                return "Invalid search limit response";
+              }
+              response.set(value);
+              return null;
+            },
+            () -> {
+              if (state.settleReread(reread, response.get())) scheduleSearchLimitRestore(binding);
+            },
+            failure -> state.cancelReread(reread));
       } catch (RuntimeException failure) {
-        sent = false;
-      }
-      if (!sent) {
         state.cancelReread(reread);
-        rememberRecentLine(recentStderrLines, "Search limit reread was not admitted");
+        rememberRecentLine(recentStderrLines, "Search limit reread dispatch failed");
       }
     }
     List<KataGoSearchLimitRestore.State.Restore> commands =
@@ -23822,7 +23868,7 @@ public class Leelaz {
     private final ReadBoardGmaRestoreBarrier barrier;
     private final ReadBoardGmaRuntimeParam param;
     private final long revision;
-    private final String originalValue;
+    private final String restoreCommand;
     private final AtomicBoolean settled = new AtomicBoolean(false);
     private final Runnable responseHandler = this::onResponse;
     private Timer timeout;
@@ -23831,11 +23877,11 @@ public class Leelaz {
         ReadBoardGmaRestoreBarrier barrier,
         ReadBoardGmaRuntimeParam param,
         long revision,
-        String originalValue) {
+        String restoreCommand) {
       this.barrier = barrier;
       this.param = param;
       this.revision = revision;
-      this.originalValue = originalValue;
+      this.restoreCommand = restoreCommand;
     }
 
     private void start() {
@@ -23843,7 +23889,7 @@ public class Leelaz {
       try {
         accepted =
             sendCommand(
-                readBoardGmaRestoreCommand(param, originalValue),
+                restoreCommand,
                 responseHandler,
                 this::onSendFailure,
                 true,
@@ -24073,7 +24119,7 @@ public class Leelaz {
   }
 
   private void clearReadBoardGmaRuntimeParam(ReadBoardGmaRuntimeParam param) {
-    param.originalValue = "";
+    param.originalRestoreCommand = "";
     param.snapshotRequested = false;
     param.overridden = false;
     param.restorePending = false;

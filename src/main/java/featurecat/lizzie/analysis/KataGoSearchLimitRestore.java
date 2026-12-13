@@ -20,15 +20,13 @@ import java.util.concurrent.TimeUnit;
  * no limit left, never ends. Three rules restore the state the process had before:
  *
  * <ul>
- *   <li>A limit whose earlier value was KataGo's built-in default is deleted with a value-less
- *       {@code kata-set-param}, not written back. Writing 2^50 or 1e20 back makes the key present,
- *       and the KG fork since U7 keeps KataGo's fallback clock only while no limit key is present,
- *       so its moves would stop ending. KataGo before 1.15.0 rejects the value-less form; those
- *       engines get the value written back, and their fallback clock never depended on the keys.
+ *   <li>A previously absent limit is deleted with a value-less {@code kata-set-param} where
+ *       supported. An explicit value is written back even when equal to the built-in default.
+ *       Numeric-only engines cannot distinguish the two; retain the legacy default-value
+ *       heuristic for the usual unconfigured fallback.
  *   <li>Any time command, {@code kata-time_settings none} included, ends KataGo's fallback clock
- *       for the rest of the process. After one, the clock goes back to what a fresh process has:
- *       the fallback clock when no limit was finite, otherwise no clock.
- *   <li>Other values are written back as read.
+ *       for the rest of the process. Restore the fresh-process clock: the fallback when no limit
+ *       key was configured, otherwise no clock. A separately set clock is not recoverable here.
  * </ul>
  */
 public final class KataGoSearchLimitRestore {
@@ -99,7 +97,7 @@ public final class KataGoSearchLimitRestore {
     };
   }
 
-  private static BigDecimal parseNumber(String value) {
+  static BigDecimal parseNumber(String value) {
     if (value == null || value.isBlank()) return null;
     try {
       return new BigDecimal(value.trim());
@@ -108,12 +106,25 @@ public final class KataGoSearchLimitRestore {
     }
   }
 
+  /** A null configured flag denotes an engine that only reports the effective value. */
+  record LimitValue(String value, Boolean configured) {
+    boolean hasLimit(String key) {
+      return configured != null ? configured : !isBuiltInDefault(key, value);
+    }
+
+    String restore(String key, boolean canDelete) {
+      if (canDelete && Boolean.FALSE.equals(configured)) return "kata-set-param " + key;
+      if (configured != null) return "kata-set-param " + key + " " + value;
+      return restoreCommand(key, value, canDelete);
+    }
+  }
+
   /**
    * One engine process's record: the values read before the first change since the last restore,
    * the limits changed, and whether a time command was sent. Every method locks it.
    */
   static final class State {
-    private final Map<String, String> before = new HashMap<>();
+    private final Map<String, LimitValue> before = new HashMap<>();
     private final Set<String> changed = new LinkedHashSet<>();
     private boolean clockChanged;
     private boolean readRequested;
@@ -124,7 +135,7 @@ public final class KataGoSearchLimitRestore {
     private boolean readAheadInProgress;
     private final Map<String, Restore> inFlight = new HashMap<>();
     private final Set<String> heldAtRead = new HashSet<>();
-    private final Set<String> rereading = new HashSet<>();
+    private final Map<String, Reread> rereading = new HashMap<>();
 
     /** An exact dispatch claim, settled only by its own response or failure callback. */
     record Restore(String key, String command) {}
@@ -213,9 +224,12 @@ public final class KataGoSearchLimitRestore {
      * that key and the clock are not restored.
      */
     synchronized boolean recordBefore(long readRound, String key, String value) {
-      if (readRound != round || !readRequested) return false;
-      rereading.remove(key);
-      if (parseNumber(value) == null) return false;
+      return recordBefore(readRound, key, new LimitValue(value, null));
+    }
+
+    synchronized boolean recordBefore(long readRound, String key, LimitValue value) {
+      if (readRound != round || !readRequested || value == null
+          || parseNumber(value.value()) == null) return false;
       return before.putIfAbsent(key, value) == null && restoreRequested;
     }
 
@@ -226,7 +240,6 @@ public final class KataGoSearchLimitRestore {
      */
     synchronized void recordHeldAtRead(long readRound, String key) {
       if (readRound != round || !readRequested || before.containsKey(key)) return;
-      rereading.remove(key);
       heldAtRead.add(key);
     }
 
@@ -241,17 +254,26 @@ public final class KataGoSearchLimitRestore {
       List<Reread> rereads = new ArrayList<>();
       for (String key : LIMIT_KEYS) {
         if (!heldAtRead.contains(key) || before.containsKey(key) || held.contains(key)
-            || rereading.contains(key) || !keys.contains(key)) continue;
+            || rereading.containsKey(key) || !keys.contains(key)) continue;
         if (!changed.contains(key) && !clockNeedsValues) continue;
-        rereading.add(key);
-        rereads.add(new Reread(round, key));
+        Reread reread = new Reread(round, key);
+        rereading.put(key, reread);
+        rereads.add(reread);
       }
       return rereads;
     }
 
-    /** Releases a reread claim whose command was not admitted, so a later dispatch sends it. */
+    /** Settle only this attempt. A retired reply cannot remove the next attempt's claim. */
+    synchronized boolean settleReread(Reread reread, LimitValue value) {
+      if (rereading.get(reread.key()) != reread) return false;
+      rereading.remove(reread.key());
+      return recordBefore(reread.round(), reread.key(), value);
+    }
+
     synchronized void cancelReread(Reread reread) {
-      if (reread.round() == round) rereading.remove(reread.key());
+      if (rereading.get(reread.key()) == reread) {
+        rereading.remove(reread.key());
+      }
     }
 
     /**
@@ -272,14 +294,14 @@ public final class KataGoSearchLimitRestore {
           changed.remove(key);
           continue;
         }
-        String value = before.get(key);
+        LimitValue value = before.get(key);
         if (value == null) continue;
-        claim(commands, key, restoreCommand(key, value, deleteBuiltInDefault));
+        claim(commands, key, value.restore(key, deleteBuiltInDefault));
       }
       if (clockChanged && !restoreClock) {
         clockChanged = false;
       } else if (clockChanged && !inFlight.containsKey("")) {
-        Boolean unlimited = noFiniteLimitBefore();
+        Boolean unlimited = noLimitConfiguredBefore();
         if (unlimited != null) {
           claim(commands, "", unlimited ? FALLBACK_CLOCK_COMMAND : NO_CLOCK_COMMAND);
         }
@@ -327,16 +349,16 @@ public final class KataGoSearchLimitRestore {
     }
 
     /**
-     * Whether no limit was finite before the round: false once any value read is finite, null while
-     * a value still unknown could be.
+     * Whether no limit was configured before the round. Numeric-only engines use the
+     * legacy default-value heuristic; missing replies remain unknown.
      */
-    private Boolean noFiniteLimitBefore() {
+    private Boolean noLimitConfiguredBefore() {
       boolean allKnown = true;
       for (String key : LIMIT_KEYS) {
-        String value = before.get(key);
+        LimitValue value = before.get(key);
         if (value == null) {
           allKnown = false;
-        } else if (!isBuiltInDefault(key, value)) {
+        } else if (value.hasLimit(key)) {
           return false;
         }
       }
