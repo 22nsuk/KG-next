@@ -21,11 +21,16 @@ final class GtpResponseTimeoutScheduler {
   }
 
   static ScheduledThreadPoolExecutor create() {
+    return create("lizzie-gtp-response-timeouts");
+  }
+
+  /** Deadlines wait on System.nanoTime, so wall-clock steps do not move them. */
+  static ScheduledThreadPoolExecutor create(String threadName) {
     ScheduledThreadPoolExecutor scheduler =
         new ScheduledThreadPoolExecutor(
             1,
             runnable -> {
-              Thread thread = new Thread(runnable, "lizzie-gtp-response-timeouts");
+              Thread thread = new Thread(runnable, threadName);
               thread.setDaemon(true);
               return thread;
             });

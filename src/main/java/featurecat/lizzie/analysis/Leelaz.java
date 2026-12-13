@@ -107,6 +107,8 @@ public class Leelaz {
       Executors.newSingleThreadScheduledExecutor(Leelaz::newCommandDispatchThread);
   private static final ScheduledExecutorService POSITION_RESPONSE_TIMEOUT_EXECUTOR =
       GtpResponseTimeoutScheduler.create();
+  private static final ScheduledExecutorService ENGINE_GAME_COMMAND_TIMEOUT_EXECUTOR =
+      GtpResponseTimeoutScheduler.create("lizzie-engine-game-command-timeouts");
 
   public enum ExclusiveGtpLeaseAvailability {
     AVAILABLE,
@@ -23628,6 +23630,14 @@ public class Leelaz {
     return readBoardGmaRestoreResponseTimeoutMillis();
   }
 
+  /**
+   * Engine-game command deadlines wait on a monotonic clock. A java.util.Timer waits on wall-clock
+   * time, so a clock step would hold an unanswered command past its timeout or expire a live one.
+   */
+  ScheduledExecutorService engineGameCommandDeadlineScheduler() {
+    return ENGINE_GAME_COMMAND_TIMEOUT_EXECUTOR;
+  }
+
   private static final class EngineGameCommandConfirmation {
     private final Leelaz engine;
     private final EngineManager.EngineGameOwnerTransaction owner;
@@ -23647,7 +23657,7 @@ public class Leelaz {
     private final Runnable commandResponseHandler = this::onCommandResponse;
     private final Runnable fenceResponseHandler = this::onFenceResponse;
     private final Runnable dependencyChanged = this::tryComplete;
-    private Timer timeout;
+    private volatile ScheduledFuture<?> timeout;
 
     private EngineGameCommandConfirmation(
         Leelaz engine,
@@ -23675,20 +23685,17 @@ public class Leelaz {
       if (settled.get()) {
         return;
       }
-      Timer confirmationTimeout = new Timer("lizzie-engine-game-command-timeout", true);
-      timeout = confirmationTimeout;
-      TimerTask timeoutTask =
-          new TimerTask() {
-            @Override
-            public void run() {
-              settleFailure(EngineGameCommandFailure.timeout());
-            }
-          };
-      scheduleBoardSynchronizationTimeout(
-          confirmationTimeout,
-          timeoutTask,
-          Math.max(1L, engine.engineGameCommandResponseTimeoutMillis()),
-          settled);
+      timeout =
+          GtpResponseTimeoutScheduler.schedule(
+              engine.engineGameCommandDeadlineScheduler(),
+              COMMAND_DISPATCH_EXECUTOR,
+              () -> settleFailure(EngineGameCommandFailure.timeout()),
+              Math.max(1L, engine.engineGameCommandResponseTimeoutMillis()));
+      if (settled.get()) {
+        // Another thread settled before the deadline was published; its cancel may have missed it.
+        cancelTimeout();
+        return;
+      }
 
       if (command != null) {
         dispatchCommand();
@@ -23856,10 +23863,10 @@ public class Leelaz {
 
     private void cancelTimeout() {
       lineage.removeListener(dependencyChanged);
-      Timer currentTimeout = timeout;
+      ScheduledFuture<?> currentTimeout = timeout;
       timeout = null;
       if (currentTimeout != null) {
-        currentTimeout.cancel();
+        currentTimeout.cancel(false);
       }
     }
   }
