@@ -2525,6 +2525,7 @@ public class Board {
   }
 
   public void pass(Stone color, boolean newBranch, boolean dummy, boolean changeMove) {
+    if (Lizzie.frame != null && Lizzie.frame.isHumanGameStartPending()) return;
     synchronized (this) {
       if (setupMode) {
         return;
@@ -2656,6 +2657,7 @@ public class Board {
       boolean forSync,
       boolean forManual,
       boolean sendReadBoardPlaceOnHistoryNext) {
+    if (Lizzie.frame != null && Lizzie.frame.isHumanGameStartPending()) return;
     boolean shouldLogLocalMovePlace = shouldLogLocalMovePlace(forSync);
     if (shouldLogLocalMovePlace) {
       logLocalMovePlace(

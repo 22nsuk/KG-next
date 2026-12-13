@@ -2921,6 +2921,11 @@ public class LizzieFrame extends JFrame {
 
   private transient volatile HumanGameStart pendingHumanGame;
 
+  /** The next game owns no move input until its engine settings have been applied. */
+  public boolean isHumanGameStartPending() {
+    return pendingHumanGame != null;
+  }
+
   boolean cancelPendingHumanGame() {
     if (pendingHumanGame == null) return false;
     pendingHumanGame = null;

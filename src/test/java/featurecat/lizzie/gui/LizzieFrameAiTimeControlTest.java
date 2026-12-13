@@ -1,6 +1,8 @@
 package featurecat.lizzie.gui;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import featurecat.lizzie.Config;
@@ -9,6 +11,7 @@ import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.EngineManager;
 import featurecat.lizzie.analysis.Leelaz;
 import featurecat.lizzie.analysis.remote.RemoteComputeConfig;
+import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.util.HiddenEngineCommand;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
@@ -384,6 +387,59 @@ class LizzieFrameAiTimeControlTest {
     } finally {
       Lizzie.config = previousConfig;
       Lizzie.leelaz = previous;
+    }
+  }
+
+  @Test
+  void pendingContinuedGameRejectsBoardMovesAndGeneratedMovesUntilSettingsAreReady()
+      throws Exception {
+    Config previousConfig = Lizzie.config;
+    LizzieFrame previousFrame = Lizzie.frame;
+    Board previousBoard = Lizzie.board;
+    Leelaz previousEngine = Lizzie.leelaz;
+    try {
+      Lizzie.config = ConfigTestHelper.createForTests(Files.createTempDirectory("game-input-gate"));
+      Lizzie.config.genmoveGameNoTime = true;
+      Lizzie.config.kataVisitsPlayoutsSettings = true;
+      Lizzie.config.kataVisits = 100;
+      Lizzie.config.limitMyTime = false;
+      Lizzie.frame = null;
+      Lizzie.leelaz = null;
+      Board board = new Board();
+      Lizzie.board = board;
+      RecordingLeelaz engine = new RecordingLeelaz();
+      Lizzie.leelaz = engine;
+      WrnRecordingFrame frame = allocate(WrnRecordingFrame.class);
+      frame.engine = engine;
+      Lizzie.frame = frame;
+      var startNode = board.getHistory().getCurrentHistoryNode();
+      var ready = new CompletableFuture<String>();
+      engine.pending = ready;
+      SwingUtilities.invokeAndWait(() -> {
+        frame.new HumanGameStart(engine, false, () -> engine.commands.add("first move")).start();
+        assertTrue(frame.isHumanGameStartPending());
+        // P key and explicit-color console play reach these same Board entry points.
+        board.pass();
+        board.place(0, 0);
+        assertSame(startNode, board.getHistory().getCurrentHistoryNode());
+        assertFalse(engine.genmove("B", true));
+        assertFalse(engine.genmove("B", false));
+        assertFalse(engine.sendRawConsoleCommand("17 kata-genmove_analyze B 10"));
+        assertEquals(List.of(RESTORE), engine.commands);
+        ready.complete("10");
+      });
+      SwingUtilities.invokeAndWait(() -> {
+        assertFalse(frame.isHumanGameStartPending());
+        assertTrue(frame.allowPlaceStone);
+        assertEquals(
+            List.of(RESTORE, "kata-set-param maxVisits 100", UNLIMITED_PLAYOUTS, "first move"),
+            engine.commands);
+      });
+    } finally {
+      Lizzie.frame = previousFrame;
+      Lizzie.board = previousBoard;
+      Lizzie.leelaz = previousEngine;
+      Lizzie.config = previousConfig;
     }
   }
 

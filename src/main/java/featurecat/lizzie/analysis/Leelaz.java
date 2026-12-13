@@ -11916,6 +11916,8 @@ public class Leelaz {
 
   public boolean sendRawConsoleCommand(String command) {
     GtpCommandText parsed = GtpCommandText.parse(command);
+    if (Lizzie.frame != null && Lizzie.frame.isHumanGameStartPending()
+        && (parsed.playsGeneratedMove() || parsed.verb().equals("play"))) return false;
     // One console submission must yield one matchable response. Blank/comment-only input
     // yields none; KataGo rejects an empty payload or an ID longer than nine digits (including
     // leading zeros) without echoing the ID. Use that interoperable limit for console submissions.
@@ -20871,6 +20873,7 @@ public class Leelaz {
   }
 
   public boolean genmove(String color, boolean inputCommand) {
+    if (Lizzie.frame != null && Lizzie.frame.isHumanGameStartPending()) return false;
     if (webTrialOwnsGeneratedMoveEndpoint() || rejectNewExclusiveWorkDuringGtpLease()) return false;
     if (currentScoringConflict(readerStreamBinding) != null) return false;
     String command =
