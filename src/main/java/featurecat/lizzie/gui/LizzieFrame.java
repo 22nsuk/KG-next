@@ -3048,6 +3048,7 @@ public class LizzieFrame extends JFrame {
         }
       } catch (IllegalStateException rejected) {
         // No first move may escape a failed settings admission.
+        if (!current()) return;
         pendingHumanGame = null;
         allowPlaceStone = true;
         stopAiPlayingAndPolicy();

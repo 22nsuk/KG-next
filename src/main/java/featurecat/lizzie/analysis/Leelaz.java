@@ -21581,7 +21581,8 @@ public class Leelaz {
       int maxVisits,
       boolean ponder,
       ReadBoardGmaSessionAdmission sessionAdmission) {
-    if (isThinking) return false;
+    if (isThinking || hasPendingSearchLimitRestore()) return false;
+    if (Lizzie.frame != null && Lizzie.frame.isHumanGameStartPending()) return false;
     if (ponder && usesKataGoWebSocket()) return false;
     if (!beginReadBoardGmaSession()) return false;
     synchronized (readBoardGmaLock()) {
@@ -22327,7 +22328,6 @@ public class Leelaz {
         if (readBoardGmaReservation != null) {
           return true;
         }
-        if (hasPendingSearchLimitRestore()) return false;
         Object owner = Thread.currentThread();
         if (!beginExclusiveGtpLifecycleTransition(owner)) {
           return false;
@@ -23369,11 +23369,22 @@ public class Leelaz {
     }
     KataGoSearchLimitRestore.State state = binding.searchLimitRestore;
     if (!state.beginWrite()) throw new IllegalStateException("Search limit change is not admitted");
+    List<String> keys = searchLimitKeys();
+    String key = KataGoSearchLimitRestore.writtenLimitKey(command);
+    if (key != null && !keys.contains(key)) key = null;
+    boolean clock = KataGoSearchLimitRestore.setsClock(command);
     try {
-      readSearchLimitsBeforeChange(binding, command);
-      if (!sendCommandWithAdmission(command, false, null, null, true, binding)) {
-        throw new IllegalStateException("Search limit command was not admitted");
+      if (key != null || clock) readSearchLimitsBeforeChange(binding, keys);
+      boolean accepted;
+      try {
+        accepted = sendCommandWithAdmission(command, false, null, null, true, binding);
+      } catch (RuntimeException failure) {
+        // A startup delivery exception can follow a physical write. Preserve its baseline.
+        state.recordChange(key, clock);
+        throw failure;
       }
+      if (!accepted) throw new IllegalStateException("Search limit command was not admitted");
+      state.recordChange(key, clock);
     } finally {
       if (state.finishWrite()) scheduleSearchLimitRestore(binding);
     }
@@ -23392,28 +23403,30 @@ public class Leelaz {
         && reportsVersionAtLeast(binding.reportedEngineVersion, 1, 12, 0);
   }
 
-  private void readSearchLimitsBeforeChange(ReaderStreamBinding binding, String command) {
-    List<String> keys = searchLimitKeys();
-    String key = KataGoSearchLimitRestore.writtenLimitKey(command);
-    if (key != null && !keys.contains(key)) key = null;
+  private void readSearchLimitsBeforeChange(ReaderStreamBinding binding, List<String> keys) {
     KataGoSearchLimitRestore.State state = binding.searchLimitRestore;
-    long round = state.recordChange(key, KataGoSearchLimitRestore.setsClock(command));
+    long round = state.beginRead();
     if (round < 0L) return;
-    for (String readKey : keys) {
-      if (!sendCommandWithAdmission(
-          "kata-get-param " + readKey,
-          false,
-          null,
-          () -> {
-            if (state.recordBefore(round, readKey, searchLimitValueBeforeChange(readKey))) {
-              scheduleSearchLimitRestore(binding);
-            }
-          },
-          false,
-          binding)) {
-        // Nothing following this rejected snapshot may overwrite the missing baseline.
-        throw new IllegalStateException("Search limit snapshot was not admitted");
+    try {
+      for (String readKey : keys) {
+        if (!sendCommandWithAdmission(
+            "kata-get-param " + readKey,
+            false,
+            null,
+            () -> {
+              if (state.recordBefore(round, readKey, searchLimitValueBeforeChange(readKey))) {
+                scheduleSearchLimitRestore(binding);
+              }
+            },
+            false,
+            binding)) {
+          // Nothing following this rejected snapshot may overwrite the missing baseline.
+          throw new IllegalStateException("Search limit snapshot was not admitted");
+        }
       }
+    } catch (RuntimeException failure) {
+      state.abandonIncompleteRead(round, keys);
+      throw failure;
     }
   }
 
@@ -23455,7 +23468,8 @@ public class Leelaz {
             failure -> state.settleRestore(restore, false));
       } catch (RuntimeException failure) {
         state.settleRestore(restore, false);
-        throw failure;
+        // Continue settling the other claimed commands; no abandoned in-flight claims.
+        rememberRecentLine(recentStderrLines, "Search limit restore dispatch failed");
       }
     }
   }
@@ -23485,7 +23499,16 @@ public class Leelaz {
   private boolean rejectGeneratedMoveForPendingSearchLimitRestore() {
     if (!hasPendingSearchLimitRestore()) return false;
     restoreSearchLimits();
-    return hasPendingSearchLimitRestore();
+    if (!hasPendingSearchLimitRestore()) return false;
+    if (Lizzie.frame != null && Lizzie.frame.isDisplayable() && Lizzie.resourceBundle != null) {
+      SwingUtilities.invokeLater(() -> {
+        if (this == Lizzie.leelaz && hasPendingSearchLimitRestore()) {
+          Utils.showMsgNoModal(Lizzie.resourceBundle.getString(
+              "AnalysisSettings.reuseStatus.engine_state_unrestored"));
+        }
+      });
+    }
+    return true;
   }
 
   private List<String> searchLimitKeys() {

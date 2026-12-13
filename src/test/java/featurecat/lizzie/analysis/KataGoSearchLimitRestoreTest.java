@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.Collection;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -97,8 +98,8 @@ class KataGoSearchLimitRestoreTest {
 
     assertEquals(
         List.of("kata-set-param maxTime", KataGoSearchLimitRestore.FALLBACK_CLOCK_COMMAND),
-        state.takeRestoreCommands(ALL, true, true, NONE_HELD));
-    assertEquals(List.of(), state.takeRestoreCommands(ALL, true, true, NONE_HELD));
+        acknowledgeRestores(state, ALL, true, true, NONE_HELD));
+    assertEquals(List.of(), acknowledgeRestores(state, ALL, true, true, NONE_HELD));
   }
 
   @Test
@@ -116,7 +117,7 @@ class KataGoSearchLimitRestoreTest {
             "kata-set-param maxVisits 500",
             "kata-set-param maxPlayouts",
             KataGoSearchLimitRestore.NO_CLOCK_COMMAND),
-        state.takeRestoreCommands(ALL, true, true, NONE_HELD));
+        acknowledgeRestores(state, ALL, true, true, NONE_HELD));
   }
 
   @Test
@@ -128,7 +129,7 @@ class KataGoSearchLimitRestoreTest {
 
     assertEquals(
         List.of("kata-set-param maxVisits", "kata-set-param maxPlayouts"),
-        state.takeRestoreCommands(ALL, true, true, NONE_HELD));
+        acknowledgeRestores(state, ALL, true, true, NONE_HELD));
   }
 
   @Test
@@ -139,7 +140,7 @@ class KataGoSearchLimitRestoreTest {
 
     assertEquals(
         List.of("kata-set-param maxTime 1e+20", KataGoSearchLimitRestore.FALLBACK_CLOCK_COMMAND),
-        state.takeRestoreCommands(ALL, false, true, NONE_HELD));
+        acknowledgeRestores(state, ALL, false, true, NONE_HELD));
   }
 
   @Test
@@ -149,16 +150,15 @@ class KataGoSearchLimitRestoreTest {
     state.recordBefore(round, "maxVisits", BIG);
     state.recordBefore(round, "maxPlayouts", BIG);
 
-    assertEquals(List.of(), state.takeRestoreCommands(ALL, true, true, NONE_HELD));
-    assertEquals(-1L, state.recordChange("maxVisits", false), "the round is still open");
+    assertEquals(List.of(), acknowledgeRestores(state, ALL, true, true, NONE_HELD));
+    assertFalse(state.beginWrite(), "a new game must not overwrite the pending baseline");
 
     state.recordBefore(round, "maxTime", "1e+20");
     assertEquals(
         List.of(
-            "kata-set-param maxVisits",
             "kata-set-param maxTime",
             KataGoSearchLimitRestore.FALLBACK_CLOCK_COMMAND),
-        state.takeRestoreCommands(ALL, true, true, NONE_HELD));
+        acknowledgeRestores(state, ALL, true, true, NONE_HELD));
   }
 
   @Test
@@ -171,8 +171,8 @@ class KataGoSearchLimitRestoreTest {
     state.recordBefore(round, "maxTime", "");
 
     assertEquals(
-        List.of("kata-set-param maxVisits"), state.takeRestoreCommands(ALL, true, true, NONE_HELD));
-    assertEquals(List.of(), state.takeRestoreCommands(ALL, true, true, NONE_HELD));
+        List.of("kata-set-param maxVisits"), acknowledgeRestores(state, ALL, true, true, NONE_HELD));
+    assertEquals(List.of(), acknowledgeRestores(state, ALL, true, true, NONE_HELD));
   }
 
   @Test
@@ -183,9 +183,9 @@ class KataGoSearchLimitRestoreTest {
 
     assertEquals(
         List.of(KataGoSearchLimitRestore.FALLBACK_CLOCK_COMMAND),
-        state.takeRestoreCommands(ALL, true, true, List.of("maxTime")));
+        acknowledgeRestores(state, ALL, true, true, List.of("maxTime")));
     assertEquals(
-        List.of("kata-set-param maxTime"), state.takeRestoreCommands(ALL, true, true, NONE_HELD));
+        List.of("kata-set-param maxTime"), acknowledgeRestores(state, ALL, true, true, NONE_HELD));
   }
 
   @Test
@@ -199,7 +199,7 @@ class KataGoSearchLimitRestoreTest {
 
     assertEquals(
         List.of("kata-set-param maxTime 1e+20"),
-        state.takeRestoreCommands(webSocket, false, false, NONE_HELD));
+        acknowledgeRestores(state, webSocket, false, false, NONE_HELD));
     assertTrue(state.recordChange("maxTime", false) >= 0L, "nothing was left over");
   }
 
@@ -210,7 +210,7 @@ class KataGoSearchLimitRestoreTest {
     state.recordBefore(first, "maxVisits", BIG);
     state.recordBefore(first, "maxPlayouts", BIG);
     assertEquals(
-        List.of("kata-set-param maxVisits"), state.takeRestoreCommands(ALL, true, true, NONE_HELD));
+        List.of("kata-set-param maxVisits"), acknowledgeRestores(state, ALL, true, true, NONE_HELD));
 
     long second = state.recordChange("maxTime", true);
     assertTrue(second > first);
@@ -218,12 +218,12 @@ class KataGoSearchLimitRestoreTest {
     state.recordBefore(second, "maxVisits", BIG);
     state.recordBefore(second, "maxPlayouts", BIG);
     assertEquals(
-        List.of(), state.takeRestoreCommands(ALL, true, true, NONE_HELD), "first round's answer");
+        List.of(), acknowledgeRestores(state, ALL, true, true, NONE_HELD), "first round's answer");
 
     state.recordBefore(second, "maxTime", "3");
     assertEquals(
         List.of("kata-set-param maxTime 3", KataGoSearchLimitRestore.NO_CLOCK_COMMAND),
-        state.takeRestoreCommands(ALL, true, true, NONE_HELD));
+        acknowledgeRestores(state, ALL, true, true, NONE_HELD));
   }
 
   @Test
@@ -241,7 +241,7 @@ class KataGoSearchLimitRestoreTest {
     state.recordBefore(reread, "maxTime", "1e+20");
     assertEquals(
         List.of("kata-set-param maxVisits 500"),
-        state.takeRestoreCommands(ALL, true, true, NONE_HELD),
+        acknowledgeRestores(state, ALL, true, true, NONE_HELD),
         "a late answer from the abandoned round is ignored");
   }
 
@@ -254,7 +254,7 @@ class KataGoSearchLimitRestoreTest {
     assertEquals(-1L, complete.recordChange("maxVisits", false), "no second read");
     assertEquals(
         List.of("kata-set-param maxVisits"),
-        complete.takeRestoreCommands(ALL, true, true, NONE_HELD));
+        acknowledgeRestores(complete, ALL, true, true, NONE_HELD));
 
     KataGoSearchLimitRestore.State webSocket = new KataGoSearchLimitRestore.State();
     long webSocketRound = webSocket.beginRead();
@@ -271,7 +271,7 @@ class KataGoSearchLimitRestoreTest {
     changed.abandonIncompleteRead(early, ALL);
     assertEquals(
         List.of("kata-set-param maxVisits 500"),
-        changed.takeRestoreCommands(ALL, true, true, NONE_HELD),
+        acknowledgeRestores(changed, ALL, true, true, NONE_HELD),
         "values read ahead of a change stay its baseline");
   }
 
@@ -283,17 +283,69 @@ class KataGoSearchLimitRestoreTest {
 
     assertEquals(
         List.of(KataGoSearchLimitRestore.NO_CLOCK_COMMAND),
-        state.takeRestoreCommands(ALL, true, true, NONE_HELD));
+        acknowledgeRestores(state, ALL, true, true, NONE_HELD));
     state.recordBefore(round, "maxTime", "1e+20");
     assertEquals(
-        List.of("kata-set-param maxTime"), state.takeRestoreCommands(ALL, true, true, NONE_HELD));
+        List.of("kata-set-param maxTime"), acknowledgeRestores(state, ALL, true, true, NONE_HELD));
   }
 
   @Test
   void aCommandThatChangesNothingStartsNoRound() {
     KataGoSearchLimitRestore.State state = new KataGoSearchLimitRestore.State();
     assertEquals(-1L, state.recordChange(null, false));
-    assertEquals(List.of(), state.takeRestoreCommands(ALL, true, true, NONE_HELD));
+    assertEquals(List.of(), acknowledgeRestores(state, ALL, true, true, NONE_HELD));
+  }
+
+  @Test
+  void restoreFailureRetainsBaselineAndStaleAcknowledgementCannotSettleRetry() {
+    var state = new KataGoSearchLimitRestore.State();
+    long round = state.recordChange("maxVisits", false);
+    state.recordBefore(round, "maxVisits", "500");
+    state.requestRestore();
+    var first = state.claimRestoreCommands(ALL, true, true, NONE_HELD).get(0);
+    assertEquals("kata-set-param maxVisits 500", first.command());
+    assertTrue(state.isRestorePending());
+    assertFalse(state.beginWrite());
+    assertEquals(List.of(), state.claimRestoreCommands(ALL, true, true, NONE_HELD));
+    state.settleRestore(first, false);
+    assertTrue(state.isRestorePending());
+    assertEquals(List.of(), state.claimRestoreCommands(ALL, true, true, NONE_HELD));
+
+    state.requestRestore();
+    var retry = state.claimRestoreCommands(ALL, true, true, NONE_HELD).get(0);
+    assertEquals(first.command(), retry.command());
+    state.settleRestore(first, true);
+    assertTrue(state.isRestorePending(), "only this dispatch's response can settle it");
+    state.settleRestore(retry, true);
+    assertFalse(state.isRestorePending());
+    assertTrue(state.beginWrite());
+    state.finishWrite();
+  }
+
+  @Test
+  void aRestoreRequestedDuringWriteAdmissionCannotOvertakeThatWrite() {
+    var state = new KataGoSearchLimitRestore.State();
+    assertTrue(state.beginWrite());
+    long round = state.beginRead();
+    state.recordBefore(round, "maxVisits", "500");
+    state.requestRestore();
+    assertTrue(state.isRestorePending());
+    assertEquals(List.of(), state.claimRestoreCommands(ALL, true, true, NONE_HELD));
+    state.recordChange("maxVisits", false);
+    assertTrue(state.finishWrite());
+    var restore = state.claimRestoreCommands(ALL, true, true, NONE_HELD).get(0);
+    assertEquals("kata-set-param maxVisits 500", restore.command());
+    state.settleRestore(restore, true);
+    assertFalse(state.isRestorePending());
+  }
+
+  private static List<String> acknowledgeRestores(
+      KataGoSearchLimitRestore.State state, Collection<String> keys,
+      boolean deleteBuiltInDefault, boolean restoreClock, Collection<String> held) {
+    state.requestRestore();
+    var claims = state.claimRestoreCommands(keys, deleteBuiltInDefault, restoreClock, held);
+    for (var claim : claims) state.settleRestore(claim, true);
+    return claims.stream().map(KataGoSearchLimitRestore.State.Restore::command).toList();
   }
 
   private static void readUnlimited(KataGoSearchLimitRestore.State state, long round) {

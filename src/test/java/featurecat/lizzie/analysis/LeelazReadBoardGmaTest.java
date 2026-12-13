@@ -1,6 +1,7 @@
 package featurecat.lizzie.analysis;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -1622,6 +1623,8 @@ class LeelazReadBoardGmaTest {
       assertEquals(
           List.of("kata-set-param maxVisits " + UNLIMITED_COUNT, "kata-set-param maxVisits 100"),
           commandsAfter(output, 3));
+      acknowledgeSearchLimitRestores(engine, output, List.of("kata-set-param maxVisits 100"));
+      assertFalse(engine.hasPendingSearchLimitRestore());
     }
   }
 
@@ -1648,11 +1651,12 @@ class LeelazReadBoardGmaTest {
   void aHumanGameReadAheadThatTimesOutReadsAgainBeforeTheFirstChange() throws Exception {
     try (Harness harness = Harness.open()) {
       RecordingOutputStream output = new RecordingOutputStream();
+      var timeout = new java.util.concurrent.atomic.AtomicLong(100L);
       Leelaz engine =
           new Leelaz("") {
             @Override
             protected long engineGameCommandResponseTimeoutMillis() {
-              return 100L;
+              return timeout.get();
             }
           };
       configureReadyReadBoardGmaEngine(engine);
@@ -1660,6 +1664,7 @@ class LeelazReadBoardGmaTest {
       setOutputStream(engine, output);
       reportEngineVersion(engine, "1.18.2");
       assertNull(engine.prepareHumanGameSearchLimits(false).get(5, TimeUnit.SECONDS));
+      timeout.set(5000L);
       assertEquals(3, output.commands().size(), "the read-ahead got no answer");
 
       engine.sendSearchLimitCommand("kata-set-param maxVisits " + UNLIMITED_COUNT);
@@ -1673,7 +1678,10 @@ class LeelazReadBoardGmaTest {
       answerSearchLimitReads(engine, output, "500", UNLIMITED_COUNT, "1e+20");
       engine.restoreSearchLimits();
       assertEquals(List.of("kata-set-param maxVisits 500"), commandsAfter(output, 7));
+      acknowledgeSearchLimitRestores(engine, output, List.of("kata-set-param maxVisits 500"));
+      assertFalse(engine.hasPendingSearchLimitRestore());
 
+      timeout.set(100L);
       var nextGame = engine.prepareHumanGameSearchLimits(false);
       awaitGameMaxTimeQueries(output, 3);
       assertNull(nextGame.get(5, TimeUnit.SECONDS), "the next game reads ahead again");
@@ -1703,7 +1711,11 @@ class LeelazReadBoardGmaTest {
           List.of("kata-set-param maxTime", "kata-time_settings byoyomi 1 5 5"),
           commandsAfter(output, 5));
       engine.restoreSearchLimits();
-      assertEquals(7, output.commands().size(), "a second restore has nothing left");
+      assertEquals(7, output.commands().size(), "an in-flight restore is not sent twice");
+      assertTrue(engine.hasPendingSearchLimitRestore());
+      acknowledgeSearchLimitRestores(
+          engine, output, List.of("kata-set-param maxTime", "kata-time_settings byoyomi 1 5 5"));
+      assertFalse(engine.hasPendingSearchLimitRestore());
 
       engine.sendSearchLimitCommand("kata-set-param maxVisits 100");
       assertEquals(
@@ -1758,7 +1770,7 @@ class LeelazReadBoardGmaTest {
   }
 
   @Test
-  void aRestoreBeforeTheReadsAreAnsweredWaitsForTheNextOne() throws Exception {
+  void aRestoreBeforeTheReadsAreAnsweredResumesBeforeAnotherMove() throws Exception {
     try (Harness harness = Harness.open()) {
       RecordingOutputStream output = new RecordingOutputStream();
       Leelaz engine = readySearchLimitEngine("", "1.18.2", output);
@@ -1766,10 +1778,66 @@ class LeelazReadBoardGmaTest {
       engine.sendSearchLimitCommand("kata-set-param maxVisits 100");
       engine.restoreSearchLimits();
       assertEquals(4, output.commands().size(), "nothing is known to restore yet");
+      assertTrue(engine.hasPendingSearchLimitRestore());
+      assertFalse(engine.genmove("B", true), "no generated move may overtake restoration");
+      assertEquals(4, output.commands().size());
 
       answerSearchLimitReads(engine, output, "500", UNLIMITED_COUNT, "1e+20");
+      invokeProcessCommandResponseLine(engine, successResponseFor(output.rawCommands(), "maxVisits"));
+      awaitSearchLimitCommandCount(output, "kata-set-param maxVisits 500", 1);
+      assertEquals(List.of("kata-set-param maxVisits 500"), commandsAfter(output, 4));
+      assertTrue(engine.hasPendingSearchLimitRestore());
+      assertFalse(engine.genmove("B", true), "sending a restore is not confirmation");
+      var settled = engine.awaitSearchLimitRestore();
+      acknowledgeSearchLimitRestores(engine, output, List.of("kata-set-param maxVisits 500"));
+      assertTrue(settled.get(5, TimeUnit.SECONDS));
+      assertFalse(engine.hasPendingSearchLimitRestore());
+    }
+  }
+
+  @Test
+  void aRejectedRestoreRetriesTheOriginalValueInsteadOfReadingTheDirtyEngine() throws Exception {
+    try (Harness harness = Harness.open()) {
+      RecordingOutputStream output = new RecordingOutputStream();
+      Leelaz engine = readySearchLimitEngine("", "1.18.2", output);
+      engine.sendSearchLimitCommand("kata-set-param maxVisits 100");
+      answerSearchLimitReads(engine, output, "500", UNLIMITED_COUNT, "1e+20");
+      invokeProcessCommandResponseLine(engine, successResponseFor(output.rawCommands(), "maxVisits"));
+
+      engine.restoreSearchLimits();
+      String first = numberedResponseFor(output.rawCommands(), "kata-set-param maxVisits 500");
+      invokeProcessCommandResponseLine(engine, first.replaceFirst("^=", "?") + " rejected");
+      assertTrue(engine.hasPendingSearchLimitRestore());
+
+      engine.restoreSearchLimits();
+      assertEquals(List.of("kata-set-param maxVisits 500", "kata-set-param maxVisits 500"),
+          commandsAfter(output, 4));
+      String retry = numberedResponseFor(output.rawCommands(), "kata-set-param maxVisits 500");
+      assertNotEquals(first, retry);
+      invokeProcessCommandResponseLine(engine, retry);
+      assertFalse(engine.hasPendingSearchLimitRestore());
+    }
+  }
+
+  @Test
+  void aRestoreRejectedAtAdmissionRetainsTheOriginalValue() throws Exception {
+    try (Harness harness = Harness.open()) {
+      RecordingOutputStream output = new RecordingOutputStream();
+      Leelaz engine = readySearchLimitEngine("", "1.18.2", output);
+      engine.sendSearchLimitCommand("kata-set-param maxVisits 100");
+      answerSearchLimitReads(engine, output, "500", UNLIMITED_COUNT, "1e+20");
+      invokeProcessCommandResponseLine(engine, successResponseFor(output.rawCommands(), "maxVisits"));
+
+      setObjectField(engine, "suppressNormalCommandsForForegroundAnalysis", true);
+      engine.restoreSearchLimits();
+      assertEquals(4, output.commands().size());
+      assertTrue(engine.hasPendingSearchLimitRestore());
+      setObjectField(engine, "suppressNormalCommandsForForegroundAnalysis", false);
+
       engine.restoreSearchLimits();
       assertEquals(List.of("kata-set-param maxVisits 500"), commandsAfter(output, 4));
+      acknowledgeSearchLimitRestores(engine, output, List.of("kata-set-param maxVisits 500"));
+      assertFalse(engine.hasPendingSearchLimitRestore());
     }
   }
 
@@ -1819,6 +1887,7 @@ class LeelazReadBoardGmaTest {
           List.of("kata-time_settings byoyomi 1 5 5"),
           commandsAfter(output, beforeGameRestore),
           "GMA holds maxTime and restores its own snapshot first");
+      acknowledgeSearchLimitRestores(engine, output, List.of("kata-time_settings byoyomi 1 5 5"));
 
       engine.isThinking = false;
       engine.restoreReadBoardGmaRuntimeSettingsIfNeeded();
@@ -1827,10 +1896,9 @@ class LeelazReadBoardGmaTest {
       invokeProcessCommandResponseLine(
           engine, successResponseFor(output.rawCommands(), "ponderingEnabled"));
       invokeProcessCommandResponseLine(engine, successResponseFor(output.rawCommands(), "maxTime"));
-      int afterGma = output.commands().size();
-
-      engine.restoreSearchLimits();
-      assertEquals(List.of("kata-set-param maxTime"), commandsAfter(output, afterGma));
+      awaitSearchLimitCommandCount(output, "kata-set-param maxTime", 1);
+      acknowledgeSearchLimitRestores(engine, output, List.of("kata-set-param maxTime"));
+      assertFalse(engine.hasPendingSearchLimitRestore());
     }
   }
 
@@ -5015,6 +5083,22 @@ class LeelazReadBoardGmaTest {
         engine, parameterValueResponseFor(output.rawCommands(), "maxPlayouts", playouts));
     invokeProcessCommandResponseLine(
         engine, parameterValueResponseFor(output.rawCommands(), "maxTime", time));
+  }
+
+  private static void acknowledgeSearchLimitRestores(
+      Leelaz engine, RecordingOutputStream output, List<String> commands) throws Exception {
+    for (String command : commands) {
+      invokeProcessCommandResponseLine(engine, numberedResponseFor(output.rawCommands(), command));
+    }
+  }
+
+  private static void awaitSearchLimitCommandCount(
+      RecordingOutputStream output, String command, long count) throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (output.commands().stream().filter(command::equals).count() < count) {
+      assertTrue(System.nanoTime() < deadline, "missing " + command + ": " + output.commands());
+      Thread.sleep(5L);
+    }
   }
 
   private static List<String> commandsAfter(RecordingOutputStream output, int index) {
