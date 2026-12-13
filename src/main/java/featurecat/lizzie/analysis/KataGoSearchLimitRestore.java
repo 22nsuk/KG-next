@@ -8,6 +8,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Puts back the search limits and clock that games wrote to one KataGo process.
@@ -116,6 +117,45 @@ public final class KataGoSearchLimitRestore {
     private boolean clockChanged;
     private boolean readRequested;
     private long round;
+    private boolean restoreRequested;
+    private boolean restoreFailed;
+    private boolean writeInProgress;
+    private final Map<String, Restore> inFlight = new HashMap<>();
+
+    /** An exact dispatch claim, settled only by its own response or failure callback. */
+    record Restore(String key, String command) {}
+
+    synchronized boolean beginWrite() {
+      if (restoreRequested || writeInProgress) return false;
+      writeInProgress = true;
+      return true;
+    }
+
+    synchronized boolean finishWrite() {
+      writeInProgress = false;
+      finishIfRestored();
+      return restoreRequested;
+    }
+
+    synchronized void requestRestore() {
+      restoreRequested = true;
+      restoreFailed = false;
+      finishIfRestored();
+    }
+
+    synchronized boolean isRestorePending() {
+      return restoreRequested;
+    }
+
+    synchronized boolean awaitRestored(long timeoutMillis) throws InterruptedException {
+      long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+      while (restoreRequested && !restoreFailed) {
+        long remaining = deadline - System.nanoTime();
+        if (remaining <= 0) return false;
+        TimeUnit.NANOSECONDS.timedWait(this, remaining);
+      }
+      return !restoreRequested;
+    }
 
     /**
      * Records that a command changes {@code key} (null for none) and, with {@code clock}, the
@@ -153,55 +193,74 @@ public final class KataGoSearchLimitRestore {
      * Records the value read for {@code key} in {@code readRound}. An empty value stays unknown, so
      * that key and the clock are not restored.
      */
-    synchronized void recordBefore(long readRound, String key, String value) {
-      if (readRound != round || !readRequested || value == null || value.isEmpty()) return;
-      before.putIfAbsent(key, value);
+    synchronized boolean recordBefore(long readRound, String key, String value) {
+      if (readRound != round || !readRequested || parseNumber(value) == null) return false;
+      return before.putIfAbsent(key, value) == null && restoreRequested;
     }
 
     /**
-     * Takes the commands that put back what changed, and forgets what they cover. A limit whose
-     * earlier value is not known yet, or that {@code held} names, stays recorded for the next
-     * restore. So does the clock until the earlier values show whether any limit was finite. Once
-     * nothing is left the next change starts a new round with fresh reads.
-     *
-     * @param keys the limits this process can read back
-     * @param deleteBuiltInDefault whether this process takes the value-less {@code kata-set-param}
-     * @param restoreClock whether this process gets its clock back; when false a recorded time
-     *     command is forgotten
-     * @param held limits another owner holds a temporary value for
+     * Claims known, unheld restores without forgetting them. Do not issue another claim until
+     * the exact response settles the first. A read or GMA release can make further keys ready.
+     * Never send a restore before the write which caused it has finished admission.
      */
-    synchronized List<String> takeRestoreCommands(
+    synchronized List<Restore> claimRestoreCommands(
         Collection<String> keys,
         boolean deleteBuiltInDefault,
         boolean restoreClock,
         Collection<String> held) {
-      List<String> commands = new ArrayList<>();
+      if (!restoreRequested || writeInProgress || restoreFailed) return List.of();
+      List<Restore> commands = new ArrayList<>();
       for (String key : LIMIT_KEYS) {
-        if (!changed.contains(key) || held.contains(key)) continue;
+        if (!changed.contains(key) || held.contains(key) || inFlight.containsKey(key)) continue;
         if (!keys.contains(key)) {
           changed.remove(key);
           continue;
         }
         String value = before.get(key);
         if (value == null) continue;
-        commands.add(restoreCommand(key, value, deleteBuiltInDefault));
-        changed.remove(key);
+        claim(commands, key, restoreCommand(key, value, deleteBuiltInDefault));
       }
       if (clockChanged && !restoreClock) {
         clockChanged = false;
-      } else if (clockChanged) {
+      } else if (clockChanged && !inFlight.containsKey("")) {
         Boolean unlimited = noFiniteLimitBefore();
         if (unlimited != null) {
-          commands.add(unlimited ? FALLBACK_CLOCK_COMMAND : NO_CLOCK_COMMAND);
-          clockChanged = false;
+          claim(commands, "", unlimited ? FALLBACK_CLOCK_COMMAND : NO_CLOCK_COMMAND);
         }
       }
-      if (changed.isEmpty() && !clockChanged) {
+      finishIfRestored();
+      return commands;
+    }
+
+    private void claim(List<Restore> commands, String key, String command) {
+      Restore restore = new Restore(key, command);
+      inFlight.put(key, restore);
+      commands.add(restore);
+    }
+
+    synchronized void settleRestore(Restore restore, boolean success) {
+      if (inFlight.get(restore.key()) != restore) return;
+      inFlight.remove(restore.key());
+      if (success) {
+        if (restore.key().isEmpty()) clockChanged = false;
+        else changed.remove(restore.key());
+      } else {
+        restoreFailed = true;
+      }
+      finishIfRestored();
+      notifyAll();
+    }
+
+    private void finishIfRestored() {
+      if (restoreRequested && !writeInProgress && changed.isEmpty()
+          && !clockChanged && inFlight.isEmpty()) {
         before.clear();
         readRequested = false;
+        restoreRequested = false;
+        restoreFailed = false;
         round++;
+        notifyAll();
       }
-      return commands;
     }
 
     /**

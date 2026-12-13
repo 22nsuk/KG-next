@@ -11053,7 +11053,7 @@ public class Leelaz {
 
   private boolean sendCommandWithAdmission(
       String command, boolean interactive, Double admittedPda) {
-    return sendCommandWithAdmission(command, interactive, admittedPda, null, true);
+    return sendCommandWithAdmission(command, interactive, admittedPda, null, true, null);
   }
 
   /**
@@ -11066,8 +11066,10 @@ public class Leelaz {
       boolean interactive,
       Double admittedPda,
       Runnable onResponse,
-      boolean mirror) {
-    if (!hasGtpCapability()) {
+      boolean mirror,
+      ReaderStreamBinding expectedBinding) {
+    if (!hasGtpCapability()
+        || (expectedBinding != null && !isCurrentStartupEngineIncarnation(expectedBinding))) {
       return false;
     }
     if (this == Lizzie.leelaz) {
@@ -11079,16 +11081,19 @@ public class Leelaz {
     }
     Object startupContext = startupPostActionCommandContext.get();
     if (startupContext instanceof StartupPostActionLease) {
-      ((StartupPostActionLease) startupContext).sendCommand(command, onResponse, null, admittedPda);
+      StartupPostActionLease lease = (StartupPostActionLease) startupContext;
+      if (expectedBinding != null && lease.binding != expectedBinding) return false;
+      lease.sendCommand(command, onResponse, null, admittedPda);
       return true;
     }
     if (startupContext instanceof ReaderStreamBinding) {
+      if (expectedBinding != null && startupContext != expectedBinding) return false;
       sendStartupPostActionCommand(
           command, (ReaderStreamBinding) startupContext, onResponse, null, true, admittedPda);
       return true;
     }
     boolean failClosedStartupCommand = startupContext != null;
-    ReaderStreamBinding binding = interactive ? readerStreamBinding : null;
+    ReaderStreamBinding binding = expectedBinding != null ? expectedBinding : (interactive ? readerStreamBinding : null);
     if (interactive && !isCurrentLiveEngineIncarnation(binding)) return false;
     boolean sent =
         sendCommand(command, onResponse, null, failClosedStartupCommand,
@@ -11918,6 +11923,7 @@ public class Leelaz {
     GtpCommandText parsed = GtpCommandText.parse(command);
     if (Lizzie.frame != null && Lizzie.frame.isHumanGameStartPending()
         && (parsed.playsGeneratedMove() || parsed.verb().equals("play"))) return false;
+    if (parsed.playsGeneratedMove() && rejectGeneratedMoveForPendingSearchLimitRestore()) return false;
     // One console submission must yield one matchable response. Blank/comment-only input
     // yields none; KataGo rejects an empty payload or an ID longer than nine digits (including
     // leading zeros) without echoing the ID. Use that interoperable limit for console submissions.
@@ -18169,6 +18175,7 @@ public class Leelaz {
       boolean success = restored && !failed && !engineStateUnrestored
           && currentReaderStreamBinding() == binding && !binding.terminated;
       super.close();
+      if (success) scheduleSearchLimitRestore(binding);
       drained.complete(success);
     }
 
@@ -20874,6 +20881,7 @@ public class Leelaz {
 
   public boolean genmove(String color, boolean inputCommand) {
     if (Lizzie.frame != null && Lizzie.frame.isHumanGameStartPending()) return false;
+    if (rejectGeneratedMoveForPendingSearchLimitRestore()) return false;
     if (webTrialOwnsGeneratedMoveEndpoint() || rejectNewExclusiveWorkDuringGtpLease()) return false;
     if (currentScoringConflict(readerStreamBinding) != null) return false;
     String command =
@@ -22319,6 +22327,7 @@ public class Leelaz {
         if (readBoardGmaReservation != null) {
           return true;
         }
+        if (hasPendingSearchLimitRestore()) return false;
         Object owner = Thread.currentThread();
         if (!beginExclusiveGtpLifecycleTransition(owner)) {
           return false;
@@ -23297,6 +23306,9 @@ public class Leelaz {
    */
   public CompletableFuture<String> prepareHumanGameSearchLimits(boolean needsEngineTime) {
     ReaderStreamBinding binding = readerStreamBinding;
+    if (binding != null && binding.searchLimitRestore.isRestorePending()) {
+      return CompletableFuture.failedFuture(new IllegalStateException("Search limits are not restored"));
+    }
     if (binding == null || !canReadSearchLimits(binding)) {
       return needsEngineTime
           ? CompletableFuture.supplyAsync(this::readKataGoMaxTimeForGame)
@@ -23339,6 +23351,7 @@ public class Leelaz {
       // A timed-out, refused or interrupted read would otherwise leave the round open with
       // unknown values, and nothing this process changes later would be read or restored.
       if (round >= 0) binding.searchLimitRestore.abandonIncompleteRead(round, keys);
+      if (binding.searchLimitRestore.isRestorePending()) scheduleSearchLimitRestore(binding);
     }
   }
 
@@ -23349,8 +23362,21 @@ public class Leelaz {
    * with the earlier values. A value read while ReadBoard GMA holds that limit stays unknown.
    */
   public void sendSearchLimitCommand(String command) {
-    readSearchLimitsBeforeChange(command);
-    sendCommand(command);
+    ReaderStreamBinding binding = currentReaderStreamBinding();
+    if (binding == null || !canReadSearchLimits(binding)) {
+      sendCommand(command);
+      return;
+    }
+    KataGoSearchLimitRestore.State state = binding.searchLimitRestore;
+    if (!state.beginWrite()) throw new IllegalStateException("Search limit change is not admitted");
+    try {
+      readSearchLimitsBeforeChange(binding, command);
+      if (!sendCommandWithAdmission(command, false, null, null, true, binding)) {
+        throw new IllegalStateException("Search limit command was not admitted");
+      }
+    } finally {
+      if (state.finishWrite()) scheduleSearchLimitRestore(binding);
+    }
   }
 
   private boolean canReadSearchLimits(ReaderStreamBinding binding) {
@@ -23366,9 +23392,7 @@ public class Leelaz {
         && reportsVersionAtLeast(binding.reportedEngineVersion, 1, 12, 0);
   }
 
-  private void readSearchLimitsBeforeChange(String command) {
-    ReaderStreamBinding binding = currentReaderStreamBinding();
-    if (!canReadSearchLimits(binding)) return;
+  private void readSearchLimitsBeforeChange(ReaderStreamBinding binding, String command) {
     List<String> keys = searchLimitKeys();
     String key = KataGoSearchLimitRestore.writtenLimitKey(command);
     if (key != null && !keys.contains(key)) key = null;
@@ -23376,12 +23400,20 @@ public class Leelaz {
     long round = state.recordChange(key, KataGoSearchLimitRestore.setsClock(command));
     if (round < 0L) return;
     for (String readKey : keys) {
-      sendCommandWithAdmission(
+      if (!sendCommandWithAdmission(
           "kata-get-param " + readKey,
           false,
           null,
-          () -> state.recordBefore(round, readKey, searchLimitValueBeforeChange(readKey)),
-          false);
+          () -> {
+            if (state.recordBefore(round, readKey, searchLimitValueBeforeChange(readKey))) {
+              scheduleSearchLimitRestore(binding);
+            }
+          },
+          false,
+          binding)) {
+        // Nothing following this rejected snapshot may overwrite the missing baseline.
+        throw new IllegalStateException("Search limit snapshot was not admitted");
+      }
     }
   }
 
@@ -23391,24 +23423,69 @@ public class Leelaz {
   }
 
   /**
-   * Puts back what {@link #sendSearchLimitCommand} changed in this engine process since the last
-   * restore: each limit as read before, deleted instead when that was KataGo's built-in default
-   * and the engine takes the value-less form, then, after a time command, the clock a fresh
-   * process has. A limit ReadBoard GMA holds, or whose earlier value is unknown, waits for the next
-   * restore. Sends nothing when nothing changed, and never waits for the engine.
+   * Requests restoration for this process. Late snapshots and a successful GMA drain can resume
+   * it. A rejected or timed-out restore stays dirty; another explicit request may retry it.
    */
   public void restoreSearchLimits() {
     ReaderStreamBinding binding = readerStreamBinding;
     if (binding == null || binding.terminated) return;
-    List<String> commands =
-        binding.searchLimitRestore.takeRestoreCommands(
-            searchLimitKeys(),
-            deletesBuiltInSearchLimitDefaults(binding),
-            !usesKataGoWebSocket(),
-            readBoardGmaHeldSearchLimits());
-    for (String command : commands) {
-      sendCommandWithAdmission(command, false, null, null, false);
+    binding.searchLimitRestore.requestRestore();
+    dispatchSearchLimitRestore(binding);
+  }
+
+  private void scheduleSearchLimitRestore(ReaderStreamBinding binding) {
+    if (binding != null && binding.searchLimitRestore.isRestorePending()) {
+      COMMAND_DISPATCH_EXECUTOR.execute(() -> dispatchSearchLimitRestore(binding));
     }
+  }
+
+  private void dispatchSearchLimitRestore(ReaderStreamBinding binding) {
+    if (!isCurrentLiveEngineIncarnation(binding)) return;
+    KataGoSearchLimitRestore.State state = binding.searchLimitRestore;
+    List<KataGoSearchLimitRestore.State.Restore> commands =
+        state.claimRestoreCommands(
+            searchLimitKeys(), deletesBuiltInSearchLimitDefaults(binding),
+            !usesKataGoWebSocket(), readBoardGmaHeldSearchLimits());
+    for (var restore : commands) {
+      // Use the existing exact-binding, bounded response-confirmation path. Admission, write,
+      // error response and timeout all settle the claim, but only success forgets the baseline.
+      try {
+        confirmEngineGameCommand(null, binding, restore.command(), null,
+            () -> state.settleRestore(restore, true),
+            failure -> state.settleRestore(restore, false));
+      } catch (RuntimeException failure) {
+        state.settleRestore(restore, false);
+        throw failure;
+      }
+    }
+  }
+
+  public boolean hasPendingSearchLimitRestore() {
+    ReaderStreamBinding binding = readerStreamBinding;
+    return binding != null && !binding.terminated && binding.searchLimitRestore.isRestorePending();
+  }
+
+  /** Wait off the EDT, without transferring the old process's completion to its replacement. */
+  public CompletableFuture<Boolean> awaitSearchLimitRestore() {
+    ReaderStreamBinding binding = readerStreamBinding;
+    if (binding == null || !binding.searchLimitRestore.isRestorePending()) {
+      return CompletableFuture.completedFuture(true);
+    }
+    return CompletableFuture.supplyAsync(() -> {
+      try {
+        return binding.searchLimitRestore.awaitRestored(engineGameCommandResponseTimeoutMillis())
+            && isCurrentLiveEngineIncarnation(binding);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        return false;
+      }
+    }, COMMAND_DISPATCH_EXECUTOR);
+  }
+
+  private boolean rejectGeneratedMoveForPendingSearchLimitRestore() {
+    if (!hasPendingSearchLimitRestore()) return false;
+    restoreSearchLimits();
+    return hasPendingSearchLimitRestore();
   }
 
   private List<String> searchLimitKeys() {

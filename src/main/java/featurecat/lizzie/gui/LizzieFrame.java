@@ -2990,6 +2990,27 @@ public class LizzieFrame extends JFrame {
     private void prepare() {
       // Some exits skip stopAiPlayingAndPolicy. Restore before reading the next game's limits.
       engine.restoreSearchLimits();
+      if (engine.hasPendingSearchLimitRestore()) {
+        Object incarnation = engine.engineIncarnationSnapshot();
+        engine.awaitSearchLimitRestore().whenComplete((restored, failure) ->
+            SwingUtilities.invokeLater(() -> {
+              if (!current()) return;
+              if (failure != null || !Boolean.TRUE.equals(restored)
+                  || incarnation != engine.engineIncarnationSnapshot()) {
+                stopAiPlayingAndPolicy();
+                Utils.showMsgNoModal(Lizzie.resourceBundle.getString(
+                    "AnalysisSettings.reuseStatus.engine_state_unrestored"));
+                return;
+              }
+              prepareLimits();
+            }));
+      } else {
+        prepareLimits();
+      }
+    }
+
+    private void prepareLimits() {
+      if (!current()) return;
       var limits = configuredSearchLimits(engine);
       if (limits == null && Lizzie.config.genmoveGameNoTime) {
         finish(null);
@@ -3018,11 +3039,21 @@ public class LizzieFrame extends JFrame {
       var limits = configuredSearchLimits(engine);
       if (newGame) engine.setGameStatus(true);
       if (Lizzie.config.limitMyTime) startHumanCountDown();
-      if (!Lizzie.config.genmoveGameNoTime) sendAiTime(true, engine, true);
-      if (!current()) return;
-      if (newGame) clearWRNforGame(true);
-      if (limits != null) {
-        for (String command : limits.commands(maxTime)) engine.sendSearchLimitCommand(command);
+      try {
+        if (!Lizzie.config.genmoveGameNoTime) sendAiTime(true, engine, true);
+        if (!current()) return;
+        if (newGame) clearWRNforGame(true);
+        if (limits != null) {
+          for (String command : limits.commands(maxTime)) engine.sendSearchLimitCommand(command);
+        }
+      } catch (IllegalStateException rejected) {
+        // No first move may escape a failed settings admission.
+        pendingHumanGame = null;
+        allowPlaceStone = true;
+        stopAiPlayingAndPolicy();
+        Utils.showMsgNoModal(Lizzie.resourceBundle.getString(
+            "AnalysisSettings.reuseStatus.engine_state_unrestored"));
+        return;
       }
       pendingHumanGame = null;
       if (!newGame) allowPlaceStone = true;
