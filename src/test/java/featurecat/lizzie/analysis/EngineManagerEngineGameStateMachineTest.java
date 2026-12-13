@@ -17,6 +17,7 @@ import featurecat.lizzie.enginegame.EngineGamePlan;
 import featurecat.lizzie.enginegame.EngineGamePlans;
 import featurecat.lizzie.analysis.remote.EngineTransport;
 import featurecat.lizzie.gui.BottomToolbar;
+import featurecat.lizzie.gui.DesktopTimeControl;
 import featurecat.lizzie.gui.GtpConsolePane;
 import featurecat.lizzie.gui.JFontMenu;
 import featurecat.lizzie.gui.LizzieFrame;
@@ -4252,6 +4253,39 @@ class EngineManagerEngineGameStateMachineTest {
     assertEquals(EngineManager.EngineGamePhase.FAILED, transaction.phase());
   }
 
+  /**
+   * An engine game's clock first reads the search limits it will put back after the game. KataGo
+   * 1.4 to 1.11 list {@code kata-get-param} but answer these limits with an error, which would fail
+   * the game's start.
+   */
+  @ParameterizedTest
+  @CsvSource({"1.11.0, false", "1.12.0, true", "1.18.2, true"})
+  void engineGameClockReadsTheLimitsOnlyFromEnginesThatAnswerThem(
+      String version, boolean answersLimits) throws Exception {
+    ImmediateUiEngineManager manager = installManager();
+    EngineManager.EngineGameOwnerTransaction transaction = beginPreparing(manager, gameInfo());
+    readyForSearchLimitReads(black, version);
+
+    assertTrue(
+        EngineManager.runEngineGameIoStepForTest(
+            transaction,
+            () ->
+                DesktopTimeControl.applyEngineGameTime(
+                    black, DesktopTimeControl.SideMode.FIXED, 5, "")));
+    for (String key : List.of("maxVisits", "maxPlayouts", "maxTime")) {
+      String read = "kata-get-param " + key;
+      if (!black.commandText().contains(read)) continue;
+      int id = commandIdFor(black.commandText(), read);
+      black.processCommandResponseLineForTest(
+          answersLimits ? "=" + id + " 1125899906842624" : "?" + id + " Invalid parameter");
+    }
+    black.processCommandResponseLineForTest(
+        "=" + commandIdFor(black.commandText(), "time_settings 0 5 1"));
+
+    assertEquals(EngineManager.EngineGamePhase.PREPARING, transaction.phase());
+    assertEquals(answersLimits ? 3 : 0, commandLineCount(black.commandText(), "kata-get-param"));
+  }
+
   @Test
   void engineGameCommandsUseDedicatedIdsOnlyAfterNameRecognition() throws Exception {
     ImmediateUiEngineManager manager = installManager();
@@ -7060,6 +7094,21 @@ class EngineManagerEngineGameStateMachineTest {
   private static int commandLineCount(String output, String command) {
     return (int)
         output.lines().map(String::trim).filter(line -> line.contains(command)).count();
+  }
+
+  /** A KataGo that has listed the parameter commands and answered {@code version}. */
+  private static void readyForSearchLimitReads(Leelaz engine, String version) throws Exception {
+    engine.isKatago = true;
+    engine.commandLists.addAll(List.of("kata-get-param", "kata-set-param"));
+    Field commandListReady = Leelaz.class.getDeclaredField("endGetCommandList");
+    commandListReady.setAccessible(true);
+    commandListReady.setBoolean(engine, true);
+    Method current = Leelaz.class.getDeclaredMethod("currentReaderStreamBinding");
+    current.setAccessible(true);
+    Object binding = current.invoke(engine);
+    Field reported = binding.getClass().getDeclaredField("reportedEngineVersion");
+    reported.setAccessible(true);
+    reported.set(binding, version);
   }
 
   private static EngineCountDown engineClock(
