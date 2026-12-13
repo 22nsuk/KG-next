@@ -1786,8 +1786,11 @@ class LeelazReadBoardGmaTest {
       assertFalse(engine.genmove("B", true), "no generated move may overtake restoration");
       assertEquals(4, output.commands().size());
 
+      // Take the write's reply line now: once the reads are answered the restore may already be
+      // on its way, and the latest maxVisits command would then be the restore, not the write.
+      String writeReply = successResponseFor(output.rawCommands(), "maxVisits");
       answerSearchLimitReads(engine, output, "500", UNLIMITED_COUNT, "1e+20");
-      invokeProcessCommandResponseLine(engine, successResponseFor(output.rawCommands(), "maxVisits"));
+      invokeProcessCommandResponseLine(engine, writeReply);
       awaitSearchLimitCommandCount(output, "kata-set-param maxVisits 500", 1);
       assertEquals(List.of("kata-set-param maxVisits 500"), commandsAfter(output, 4));
       assertTrue(engine.hasPendingSearchLimitRestore());
@@ -1931,9 +1934,61 @@ class LeelazReadBoardGmaTest {
       engine.restoreSearchLimits();
 
       assertEquals(
-          List.of(),
+          List.of("kata-get-param maxTime"),
           commandsAfter(output, afterGma),
-          "5 was GMA's temporary maxTime, not the value before the game");
+          "5 was GMA's temporary maxTime, so maxTime is read again after GMA put its own back");
+      // GMA's own restore already wrote this command; wait for the next one.
+      long gmaWrites = commandCount(output, "kata-set-param maxTime 2");
+      invokeProcessCommandResponseLine(
+          engine, parameterValueResponseFor(output.rawCommands(), "maxTime", "2"));
+      awaitSearchLimitCommandCount(output, "kata-set-param maxTime 2", gmaWrites + 1);
+      assertEquals(
+          List.of("kata-get-param maxTime", "kata-set-param maxTime 2"),
+          commandsAfter(output, afterGma));
+      acknowledgeSearchLimitRestores(engine, output, List.of("kata-set-param maxTime 2"));
+      assertFalse(
+          engine.hasPendingSearchLimitRestore(),
+          "a value GMA held at the read does not leave the engine unrestored for good");
+    }
+  }
+
+  @Test
+  void aRestoreWhileGmaStillHoldsTheLimitReadsItAgainAfterTheRelease() throws Exception {
+    try (Harness harness = Harness.open()) {
+      RecordingOutputStream output = new RecordingOutputStream();
+      Leelaz engine = readySearchLimitEngine("", "1.18.2", output);
+      assertTrue(engine.genmoveAnalyzeForReadBoard("B", 5, 1000, true));
+      acknowledgeInitialGmaCommands(engine, output);
+
+      engine.sendSearchLimitCommand("kata-set-param maxTime 3");
+      answerSearchLimitReads(engine, output, "1000", UNLIMITED_COUNT, "5");
+      invokeProcessCommandResponseLine(engine, successResponseFor(output.rawCommands(), "maxTime"));
+      int held = output.commands().size();
+      long temporaryWrites = commandCount(output, "kata-set-param maxTime 5");
+
+      engine.restoreSearchLimits();
+      assertEquals(List.of(), commandsAfter(output, held), "no read while GMA still holds maxTime");
+      assertTrue(engine.hasPendingSearchLimitRestore());
+      long maxTimeReads = commandCount(output, "kata-get-param maxTime");
+
+      engine.isThinking = false;
+      engine.restoreReadBoardGmaRuntimeSettingsIfNeeded();
+      invokeProcessCommandResponseLine(
+          engine, successResponseFor(output.rawCommands(), "maxVisits"));
+      invokeProcessCommandResponseLine(
+          engine, successResponseFor(output.rawCommands(), "ponderingEnabled"));
+      invokeProcessCommandResponseLine(engine, successResponseFor(output.rawCommands(), "maxTime"));
+      awaitSearchLimitCommandCount(output, "kata-get-param maxTime", maxTimeReads + 1);
+      long gmaWrites = commandCount(output, "kata-set-param maxTime 2");
+      invokeProcessCommandResponseLine(
+          engine, parameterValueResponseFor(output.rawCommands(), "maxTime", "2"));
+      awaitSearchLimitCommandCount(output, "kata-set-param maxTime 2", gmaWrites + 1);
+      acknowledgeSearchLimitRestores(engine, output, List.of("kata-set-param maxTime 2"));
+      assertFalse(engine.hasPendingSearchLimitRestore());
+      assertEquals(
+          temporaryWrites,
+          commandCount(output, "kata-set-param maxTime 5"),
+          "GMA's temporary maxTime is never written back");
     }
   }
 
@@ -5100,10 +5155,14 @@ class LeelazReadBoardGmaTest {
     }
   }
 
+  private static long commandCount(RecordingOutputStream output, String command) {
+    return output.commands().stream().filter(command::equals).count();
+  }
+
   private static void awaitSearchLimitCommandCount(
       RecordingOutputStream output, String command, long count) throws InterruptedException {
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-    while (output.commands().stream().filter(command::equals).count() < count) {
+    while (commandCount(output, command) < count) {
       assertTrue(System.nanoTime() < deadline, "missing " + command + ": " + output.commands());
       Thread.sleep(5L);
     }

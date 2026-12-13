@@ -323,6 +323,84 @@ class KataGoSearchLimitRestoreTest {
   }
 
   @Test
+  void aLimitReadWhileHeldIsReadAgainOnceReleasedAndThenSettlesTheClock() {
+    var state = new KataGoSearchLimitRestore.State();
+    long round = state.recordChange("maxTime", true);
+    state.recordBefore(round, "maxVisits", BIG);
+    state.recordBefore(round, "maxPlayouts", BIG);
+    state.recordHeldAtRead(round, "maxTime");
+    state.requestRestore();
+
+    assertEquals(List.of(), state.claimRereads(ALL, true, List.of("maxTime")), "still held");
+    assertEquals(List.of(), state.claimRestoreCommands(ALL, true, true, List.of("maxTime")));
+    var reread = state.claimRereads(ALL, true, NONE_HELD);
+    assertEquals(List.of(new KataGoSearchLimitRestore.State.Reread(round, "maxTime")), reread);
+    assertEquals(List.of(), state.claimRereads(ALL, true, NONE_HELD), "one reread at a time");
+    assertEquals(List.of(), state.claimRestoreCommands(ALL, true, true, NONE_HELD), "clock waits");
+
+    assertTrue(state.recordBefore(round, "maxTime", "1e+20"));
+    assertEquals(
+        List.of("kata-set-param maxTime", KataGoSearchLimitRestore.FALLBACK_CLOCK_COMMAND),
+        acknowledgeRestores(state, ALL, true, true, NONE_HELD));
+    assertFalse(state.isRestorePending());
+  }
+
+  @Test
+  void aRereadIsSentAgainWhenNotAdmittedOrHeldAgainButNotForAnUnneededLimit() {
+    var state = new KataGoSearchLimitRestore.State();
+    long round = state.recordChange("maxVisits", false);
+    state.recordHeldAtRead(round, "maxVisits");
+    state.recordHeldAtRead(round, "maxTime");
+    state.recordBefore(round, "maxPlayouts", BIG);
+    state.requestRestore();
+
+    var first = state.claimRereads(ALL, true, NONE_HELD);
+    assertEquals(
+        List.of(new KataGoSearchLimitRestore.State.Reread(round, "maxVisits")),
+        first,
+        "maxTime neither changed nor decides a clock");
+    state.cancelReread(first.get(0));
+    var second = state.claimRereads(ALL, true, NONE_HELD);
+    assertEquals(first, second, "a reread that was not admitted is sent again");
+    state.recordHeldAtRead(round, "maxVisits");
+    assertEquals(List.of(), state.claimRereads(ALL, true, List.of("maxVisits")));
+    assertEquals(first, state.claimRereads(ALL, true, NONE_HELD), "held again, read after release");
+
+    state.recordBefore(round, "maxVisits", "500");
+    assertEquals(
+        List.of("kata-set-param maxVisits 500"),
+        acknowledgeRestores(state, ALL, true, true, NONE_HELD));
+    assertFalse(state.isRestorePending());
+  }
+
+  @Test
+  void anErrorAnswerToARereadKeepsTheRestorePendingAndANewRoundForgetsTheHold() {
+    var state = new KataGoSearchLimitRestore.State();
+    long round = state.recordChange("maxVisits", false);
+    state.recordHeldAtRead(round, "maxVisits");
+    state.requestRestore();
+    var reread = state.claimRereads(ALL, true, NONE_HELD);
+    assertFalse(state.recordBefore(round, "maxVisits", ""));
+    assertTrue(state.isRestorePending(), "an unreadable value stays unknown");
+    assertEquals(reread, state.claimRereads(ALL, true, NONE_HELD), "a later dispatch tries again");
+
+    var fresh = new KataGoSearchLimitRestore.State();
+    long read = fresh.beginRead();
+    fresh.recordHeldAtRead(read, "maxVisits");
+    fresh.abandonIncompleteRead(read, ALL);
+    long next = fresh.recordChange("maxVisits", false);
+    assertTrue(next > read);
+    fresh.requestRestore();
+    assertEquals(List.of(), fresh.claimRereads(ALL, true, NONE_HELD), "the old hold is forgotten");
+    fresh.recordHeldAtRead(read, "maxVisits");
+    assertEquals(List.of(), fresh.claimRereads(ALL, true, NONE_HELD), "a late old-round hold");
+    fresh.recordBefore(next, "maxVisits", "500");
+    assertEquals(
+        List.of("kata-set-param maxVisits 500"),
+        acknowledgeRestores(fresh, ALL, true, true, NONE_HELD));
+  }
+
+  @Test
   void readAheadOwnsTheBaselineUntilItSettlesOrIsCancelled() {
     var state = new KataGoSearchLimitRestore.State();
     long first = state.beginReadAhead();

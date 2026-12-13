@@ -14799,17 +14799,21 @@ public class Leelaz {
             && queuedCommand.isEngineGameCommand()
             && !queuedCommand.isOrdinaryEngineGameBootstrap())
         || exactLoadSgf
-        || (handler != NO_OP_RESPONSE_HANDLER && isKataParameterCommand(command));
+        || (handler != NO_OP_RESPONSE_HANDLER && isKataSettingCommand(command));
   }
 
-  /** Parameter replies need IDs even after the game owner has retired and restoration owns them. */
-  private static boolean isKataParameterCommand(String command) {
+  /**
+   * Parameter and clock replies need IDs even after the game owner has retired and restoration
+   * owns them: a search-limit restore, the clock included, is forgotten only on its own reply.
+   */
+  private static boolean isKataSettingCommand(String command) {
     return command != null
         && (command.startsWith("kata-get-param ")
             || command.startsWith("kata-get-param-state ")
             || command.equals("kata-get-params")
             || command.startsWith("kata-set-param ")
-            || command.startsWith("kata-set-params "));
+            || command.startsWith("kata-set-params ")
+            || command.startsWith("kata-time_settings "));
   }
 
   private int nextResponseCommandId(
@@ -14843,7 +14847,7 @@ public class Leelaz {
     if (queuedCommand != null && queuedCommand.isEngineGameCommand()) {
       return engineGameResponseCommandIds.getAndIncrement();
     }
-    if (handler != NO_OP_RESPONSE_HANDLER && isKataParameterCommand(command)) {
+    if (handler != NO_OP_RESPONSE_HANDLER && isKataSettingCommand(command)) {
       return readBoardGmaResponseCommandIds.getAndIncrement();
     }
     return NO_RESPONSE_COMMAND_ID;
@@ -23364,7 +23368,8 @@ public class Leelaz {
    * Sends a game's time or search-limit command and records, for this engine process, what it
    * changes, so that {@link #restoreSearchLimits()} can put it back. Before the first change since
    * the last restore it reads the current limits, queued ahead of the change so the engine answers
-   * with the earlier values. A value read while ReadBoard GMA holds that limit stays unknown.
+   * with the earlier values. A value read while ReadBoard GMA holds that limit is GMA's temporary
+   * one; the restore reads that limit again once GMA has put back its own value and released it.
    */
   public void sendSearchLimitCommand(String command) {
     ReaderStreamBinding binding = currentReaderStreamBinding();
@@ -23417,17 +23422,7 @@ public class Leelaz {
     if (round < 0L) return;
     try {
       for (String readKey : keys) {
-        if (!sendCommandWithAdmission(
-            "kata-get-param " + readKey,
-            false,
-            null,
-            () -> {
-              if (state.recordBefore(round, readKey, searchLimitValueBeforeChange(readKey))) {
-                scheduleSearchLimitRestore(binding);
-              }
-            },
-            false,
-            binding)) {
+        if (!sendSearchLimitRead(binding, state, round, readKey)) {
           // Nothing following this rejected snapshot may overwrite the missing baseline.
           throw new IllegalStateException("Search limit snapshot was not admitted");
         }
@@ -23438,9 +23433,25 @@ public class Leelaz {
     }
   }
 
-  private String searchLimitValueBeforeChange(String key) {
-    if (readBoardGmaHeldSearchLimits().contains(key)) return "";
-    return parseKataGetParamValue(rawCommandResponseLine());
+  private boolean sendSearchLimitRead(
+      ReaderStreamBinding binding, KataGoSearchLimitRestore.State state, long round, String key) {
+    return sendCommandWithAdmission(
+        "kata-get-param " + key,
+        false,
+        null,
+        () -> {
+          // GMA marks a limit before it writes its temporary value and clears the mark when its
+          // own restore is answered. Answers arrive in engine order, so a value read under the
+          // mark is GMA's, and the limit is read again after GMA releases it.
+          if (readBoardGmaHeldSearchLimits().contains(key)) {
+            state.recordHeldAtRead(round, key);
+          } else if (state.recordBefore(
+              round, key, parseKataGetParamValue(rawCommandResponseLine()))) {
+            scheduleSearchLimitRestore(binding);
+          }
+        },
+        false,
+        binding);
   }
 
   /**
@@ -23463,10 +23474,24 @@ public class Leelaz {
   private void dispatchSearchLimitRestore(ReaderStreamBinding binding) {
     if (!isCurrentLiveEngineIncarnation(binding)) return;
     KataGoSearchLimitRestore.State state = binding.searchLimitRestore;
+    List<String> keys = searchLimitKeys();
+    boolean restoreClock = !usesKataGoWebSocket();
+    List<String> held = readBoardGmaHeldSearchLimits();
+    for (var reread : state.claimRereads(keys, restoreClock, held)) {
+      boolean sent;
+      try {
+        sent = sendSearchLimitRead(binding, state, reread.round(), reread.key());
+      } catch (RuntimeException failure) {
+        sent = false;
+      }
+      if (!sent) {
+        state.cancelReread(reread);
+        rememberRecentLine(recentStderrLines, "Search limit reread was not admitted");
+      }
+    }
     List<KataGoSearchLimitRestore.State.Restore> commands =
         state.claimRestoreCommands(
-            searchLimitKeys(), deletesBuiltInSearchLimitDefaults(binding),
-            !usesKataGoWebSocket(), readBoardGmaHeldSearchLimits());
+            keys, deletesBuiltInSearchLimitDefaults(binding), restoreClock, held);
     for (var restore : commands) {
       // Use the existing exact-binding, bounded response-confirmation path. Admission, write,
       // error response and timeout all settle the claim, but only success forgets the baseline.

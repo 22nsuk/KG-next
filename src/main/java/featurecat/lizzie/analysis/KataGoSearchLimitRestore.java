@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -122,9 +123,14 @@ public final class KataGoSearchLimitRestore {
     private boolean writeInProgress;
     private boolean readAheadInProgress;
     private final Map<String, Restore> inFlight = new HashMap<>();
+    private final Set<String> heldAtRead = new HashSet<>();
+    private final Set<String> rereading = new HashSet<>();
 
     /** An exact dispatch claim, settled only by its own response or failure callback. */
     record Restore(String key, String command) {}
+
+    /** A read of {@code key} for {@code round}, sent again after another owner released it. */
+    record Reread(long round, String key) {}
 
     synchronized boolean beginWrite() {
       if (restoreRequested || writeInProgress || readAheadInProgress) return false;
@@ -199,9 +205,7 @@ public final class KataGoSearchLimitRestore {
     synchronized void abandonIncompleteRead(long readRound, Collection<String> keys) {
       if (readRound != round || !readRequested || !changed.isEmpty() || clockChanged) return;
       if (before.keySet().containsAll(keys)) return;
-      before.clear();
-      readRequested = false;
-      round++;
+      clearRound();
     }
 
     /**
@@ -209,8 +213,45 @@ public final class KataGoSearchLimitRestore {
      * that key and the clock are not restored.
      */
     synchronized boolean recordBefore(long readRound, String key, String value) {
-      if (readRound != round || !readRequested || parseNumber(value) == null) return false;
+      if (readRound != round || !readRequested) return false;
+      rereading.remove(key);
+      if (parseNumber(value) == null) return false;
       return before.putIfAbsent(key, value) == null && restoreRequested;
+    }
+
+    /**
+     * Records that {@code key} was read in {@code readRound} while another owner (ReadBoard GMA)
+     * held a temporary value for it. That owner puts back its own earlier value when it releases
+     * the limit, so the value is read again then instead of staying unknown for the process.
+     */
+    synchronized void recordHeldAtRead(long readRound, String key) {
+      if (readRound != round || !readRequested || before.containsKey(key)) return;
+      rereading.remove(key);
+      heldAtRead.add(key);
+    }
+
+    /**
+     * Claims the reads to send again: limits read while held, now released and still unknown, that
+     * the pending restore needs, either to put back or to decide the clock.
+     */
+    synchronized List<Reread> claimRereads(
+        Collection<String> keys, boolean restoreClock, Collection<String> held) {
+      if (!restoreRequested || writeInProgress || restoreFailed) return List.of();
+      boolean clockNeedsValues = clockChanged && restoreClock;
+      List<Reread> rereads = new ArrayList<>();
+      for (String key : LIMIT_KEYS) {
+        if (!heldAtRead.contains(key) || before.containsKey(key) || held.contains(key)
+            || rereading.contains(key) || !keys.contains(key)) continue;
+        if (!changed.contains(key) && !clockNeedsValues) continue;
+        rereading.add(key);
+        rereads.add(new Reread(round, key));
+      }
+      return rereads;
+    }
+
+    /** Releases a reread claim whose command was not admitted, so a later dispatch sends it. */
+    synchronized void cancelReread(Reread reread) {
+      if (reread.round() == round) rereading.remove(reread.key());
     }
 
     /**
@@ -269,14 +310,20 @@ public final class KataGoSearchLimitRestore {
     private void finishIfRestored() {
       if (restoreRequested && !writeInProgress && changed.isEmpty()
           && !clockChanged && inFlight.isEmpty()) {
-        before.clear();
-        readRequested = false;
+        clearRound();
         readAheadInProgress = false;
         restoreRequested = false;
         restoreFailed = false;
-        round++;
         notifyAll();
       }
+    }
+
+    private void clearRound() {
+      before.clear();
+      heldAtRead.clear();
+      rereading.clear();
+      readRequested = false;
+      round++;
     }
 
     /**
