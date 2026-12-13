@@ -323,6 +323,22 @@ class KataGoSearchLimitRestoreTest {
   }
 
   @Test
+  void readAheadOwnsTheBaselineUntilItSettlesOrIsCancelled() {
+    var state = new KataGoSearchLimitRestore.State();
+    long first = state.beginReadAhead();
+    assertFalse(state.beginWrite(), "a different caller cannot write ahead of the snapshot");
+    state.requestRestore();
+    long next = state.beginReadAhead();
+    assertTrue(next > first);
+    state.finishReadAhead(first, ALL);
+    assertFalse(state.beginWrite(), "old read completion must not release the new read");
+    readUnlimited(state, next);
+    state.finishReadAhead(next, ALL);
+    assertTrue(state.beginWrite());
+    state.finishWrite();
+  }
+
+  @Test
   void aRestoreRequestedDuringWriteAdmissionCannotOvertakeThatWrite() {
     var state = new KataGoSearchLimitRestore.State();
     assertTrue(state.beginWrite());

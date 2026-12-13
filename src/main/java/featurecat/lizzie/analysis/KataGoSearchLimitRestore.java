@@ -120,13 +120,14 @@ public final class KataGoSearchLimitRestore {
     private boolean restoreRequested;
     private boolean restoreFailed;
     private boolean writeInProgress;
+    private boolean readAheadInProgress;
     private final Map<String, Restore> inFlight = new HashMap<>();
 
     /** An exact dispatch claim, settled only by its own response or failure callback. */
     record Restore(String key, String command) {}
 
     synchronized boolean beginWrite() {
-      if (restoreRequested || writeInProgress) return false;
+      if (restoreRequested || writeInProgress || readAheadInProgress) return false;
       writeInProgress = true;
       return true;
     }
@@ -158,9 +159,9 @@ public final class KataGoSearchLimitRestore {
     }
 
     /**
-     * Records that a command changes {@code key} (null for none) and, with {@code clock}, the
-     * clock. Returns the round the caller must read the earlier values for, before it sends the
-     * command, or -1 when they are already read or being read.
+     * Records an admitted (or possibly written) command's changes. The caller requests and
+     * admits the baseline reads before the write, and holds the write admission until this
+     * record is published. Returns the new read round, or -1 for an existing round.
      */
     synchronized long recordChange(String key, boolean clock) {
       if (key == null && !clock) return -1L;
@@ -174,6 +175,20 @@ public final class KataGoSearchLimitRestore {
       if (readRequested) return -1L;
       readRequested = true;
       return round;
+    }
+
+    /** A confirmed read-ahead must settle before another caller can write its limits. */
+    synchronized long beginReadAhead() {
+      if (restoreRequested || writeInProgress) return -1L;
+      long readRound = beginRead();
+      if (readRound >= 0) readAheadInProgress = true;
+      return readRound;
+    }
+
+    synchronized void finishReadAhead(long readRound, Collection<String> keys) {
+      if (readRound != round) return;
+      readAheadInProgress = false;
+      abandonIncompleteRead(readRound, keys);
     }
 
     /**
@@ -256,6 +271,7 @@ public final class KataGoSearchLimitRestore {
           && !clockChanged && inFlight.isEmpty()) {
         before.clear();
         readRequested = false;
+        readAheadInProgress = false;
         restoreRequested = false;
         restoreFailed = false;
         round++;

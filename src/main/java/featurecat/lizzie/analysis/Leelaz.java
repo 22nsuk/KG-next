@@ -12023,6 +12023,9 @@ public class Leelaz {
         throw new IllegalStateException(
             "Engine-game startup command has no live reader binding: " + command);
       }
+      if (readBoardGmaResponseBinding != null && readBoardGmaResponseBinding != startupBinding) {
+        throw new IllegalStateException("Engine-game startup command binding changed");
+      }
       boolean ordinaryBootstrap =
           Boolean.TRUE.equals(ordinaryEngineGameBootstrapCommands.get());
       settlement =
@@ -12480,7 +12483,8 @@ public class Leelaz {
        
         && settlement == null
         && readBoardGmaResponseBinding == null) {
-      if (shouldDropStaleForegroundRestoreCommand()
+      if (pendingGameRejectsGeneratedMove(command)
+          || shouldDropStaleForegroundRestoreCommand()
           || shouldSuppressNormalCommandForForegroundAnalysis()
           || shouldDropCommandDuringInitialBoardSynchronizationAtAdmission(command)
           || (exclusiveGtpLifecycleQueueGate
@@ -12669,6 +12673,7 @@ public class Leelaz {
             || !consoleTarget.isCurrentSelection())) return false;
     return hasGtpCapability()
         && !webTrialRejectsGeneratedMove(command)
+        && !pendingGameRejectsGeneratedMove(command)
         && scoringConflictForCommand(readerStreamBinding, command) == null
         && !shouldDropStaleForegroundRestoreCommand()
         && !shouldSuppressNormalCommandForForegroundAnalysis()
@@ -23314,7 +23319,7 @@ public class Leelaz {
           ? CompletableFuture.supplyAsync(this::readKataGoMaxTimeForGame)
           : CompletableFuture.completedFuture(null);
     }
-    long round = binding.searchLimitRestore.beginRead();
+    long round = binding.searchLimitRestore.beginReadAhead();
     if (round < 0) return CompletableFuture.completedFuture(null);
     List<String> keys = searchLimitKeys();
     return CompletableFuture.supplyAsync(() -> readGameLimits(binding, keys, round));
@@ -23350,7 +23355,7 @@ public class Leelaz {
     } finally {
       // A timed-out, refused or interrupted read would otherwise leave the round open with
       // unknown values, and nothing this process changes later would be read or restored.
-      if (round >= 0) binding.searchLimitRestore.abandonIncompleteRead(round, keys);
+      if (round >= 0) binding.searchLimitRestore.finishReadAhead(round, keys);
       if (binding.searchLimitRestore.isRestorePending()) scheduleSearchLimitRestore(binding);
     }
   }
@@ -23363,6 +23368,9 @@ public class Leelaz {
    */
   public void sendSearchLimitCommand(String command) {
     ReaderStreamBinding binding = currentReaderStreamBinding();
+    if (binding != null && binding.searchLimitRestore.isRestorePending()) {
+      throw new IllegalStateException("Search limits are not restored");
+    }
     if (binding == null || !canReadSearchLimits(binding)) {
       sendCommand(command);
       return;
@@ -23494,6 +23502,13 @@ public class Leelaz {
         return false;
       }
     }, COMMAND_DISPATCH_EXECUTOR);
+  }
+
+  private boolean pendingGameRejectsGeneratedMove(String command) {
+    return GtpCommandText.parse(command).playsGeneratedMove()
+        && (hasPendingSearchLimitRestore()
+            || (this == Lizzie.leelaz && Lizzie.frame != null
+                && Lizzie.frame.isHumanGameStartPending()));
   }
 
   private boolean rejectGeneratedMoveForPendingSearchLimitRestore() {

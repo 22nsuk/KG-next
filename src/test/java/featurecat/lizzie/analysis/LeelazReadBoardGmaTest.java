@@ -1749,6 +1749,8 @@ class LeelazReadBoardGmaTest {
               "kata-set-param maxPlayouts",
               "kata-time_settings none"),
           commandsAfter(output, sent));
+      acknowledgeSearchLimitRestores(engine, output, commandsAfter(output, sent));
+      assertFalse(engine.hasPendingSearchLimitRestore());
     }
   }
 
@@ -1766,6 +1768,8 @@ class LeelazReadBoardGmaTest {
       assertEquals(
           List.of("kata-set-param maxTime 1e+20", "kata-time_settings byoyomi 1 5 5"),
           commandsAfter(output, 5));
+      acknowledgeSearchLimitRestores(engine, output, commandsAfter(output, 5));
+      assertFalse(engine.hasPendingSearchLimitRestore());
     }
   }
 
@@ -1864,6 +1868,8 @@ class LeelazReadBoardGmaTest {
       engine.restoreSearchLimits();
 
       assertEquals(List.of("kata-set-param maxVisits"), commandsAfter(output, sent));
+      acknowledgeSearchLimitRestores(engine, output, commandsAfter(output, sent));
+      assertTrue(engine.hasPendingSearchLimitRestore(), "unknown maxTime still prevents completion");
     }
   }
 
@@ -1977,6 +1983,8 @@ class LeelazReadBoardGmaTest {
       assertEquals(
           List.of("kata-set-param maxVisits 256", "kata-set-param maxTime 1e+20"),
           commandsAfter(output, 6));
+      acknowledgeSearchLimitRestores(engine, output, commandsAfter(output, 6));
+      assertFalse(engine.hasPendingSearchLimitRestore());
     }
   }
 
