@@ -2026,6 +2026,119 @@ class AnalysisEngineRequestTest {
     }
   }
 
+  @Test
+  void sharedGtpSessionReusesSavedResultsAcrossMovesAndSetupEdits() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      var history =
+          SGFParser.parseSgf(
+              "(;SZ[9]KM[7.5];B[aa];W[ca];B[ea];W[ga];B[ia];W[ac];B[cc];W[ec];B[gc];W[ic]"
+                  + ";B[ae];W[ce];AB[ii]PL[B];B[ee];W[ge];B[ie];W[ag];B[cg];W[eg];B[gg];W[ig]"
+                  + ";B[ai];W[ci];B[ei];W[gi];B[bb];W[db];B[fb];W[hb])",
+              true);
+      boardWithHistory(history);
+      var plan =
+          WholeGameAnalysisPlan.create(
+              history.getStart(),
+              32,
+              WholeGameAnalysisOptions.of(
+                  500, WholeGameAnalysisOptions.ExistingAnalysisPolicy.REUSE_SAVED));
+      var positions = plan.positions();
+      assertEquals(29, positions.size());
+      var setup = positions.get(12).next().orElseThrow();
+      assertTrue(setup.requiresEngineSnapshot());
+      assertSame(positions.get(13), setup.next().orElseThrow());
+
+      // Move 13 is already complete but the setup edit before it must still reach the engine.
+      var saved = List.of(3, 13, 22);
+      for (int move : saved) {
+        installCompleteAnalysis(positions.get(move).getData(), 900, false);
+      }
+      installCompleteAnalysis(positions.get(8).getData(), 64, false); // Baseline only.
+      assertEquals(25, plan.positionsMissingAnalysis(32, false).size());
+      assertEquals(26, plan.positionsMissingAnalysis(500, false).size());
+
+      var foreground = reusableForegroundEngine(new HandbackLeelaz(), true);
+      var output = installLeelazOutput(foreground);
+      Lizzie.leelaz = foreground;
+      Lizzie.config.analysisReuseCurrentEngine = true;
+      Lizzie.config.analysisUseCurrentRules = true;
+      var engine = new AnalysisEngine(true, AnalysisEngine.Workload.WHOLE_GAME, plan.deepVisits());
+      var session = new WholeGameAnalysisSession(Lizzie.frame, plan, snapshot -> {}, () -> engine);
+      try {
+        session.start();
+        waitUntil(() -> output.toString(StandardCharsets.UTF_8).contains(" stop"));
+        assertEquals(WholeGameAnalysisSession.State.BASELINE, session.state());
+        acknowledgeForegroundLeaseAndRules(engine, foreground);
+        // The first, eighth, sixteenth, twenty-fourth and last pending positions come first.
+        var baselineOrder =
+            List.of(
+                0, 9, 18, 27, 28, 1, 2, 4, 5, 6, 7, 10, 11, 12, 14, 15, 16, 17, 19, 20, 21, 23, 24,
+                25, 26);
+        for (int move : baselineOrder) {
+          completeSharedMove(engine, foreground, output, positions, move, plan.baselineVisits());
+        }
+
+        // The next lease's initial stop follows one stop per baseline search.
+        waitUntil(
+            () ->
+                countCommandStartingWith(leaseCommands(output), "stop") == baselineOrder.size() + 1);
+        assertEquals(WholeGameAnalysisSession.State.DEEP, session.state());
+        assertEquals(4, countCommandStartingWith(leaseCommands(output), "set_position"));
+        assertEquals(64, positions.get(8).getData().getPlayouts());
+        assertEquals(1, foreground.handbacks.get());
+        acknowledgeForegroundLeaseAndRules(engine, foreground);
+        for (int move = 0; move < positions.size(); move++) {
+          if (!saved.contains(move)) {
+            completeSharedMove(engine, foreground, output, positions, move, plan.deepVisits());
+          }
+        }
+        waitUntil(session::isTerminal);
+        assertEquals(WholeGameAnalysisSession.State.COMPLETE, session.state());
+        // DEEP reconstructs the root and the edit exactly once, including plays at saved nodes.
+        assertEquals(2, countCommandStartingWith(leaseCommands(output), "set_position"));
+        assertEquals(28, countCommandStartingWith(leaseCommands(output), "play "));
+        assertEquals(0, setup.getData().getPlayouts());
+        for (int move : saved) {
+          assertEquals(900, positions.get(move).getData().getPlayouts());
+        }
+        assertTrue(plan.positionsMissingAnalysis(500, false).isEmpty());
+        assertEquals(2, foreground.handbacks.get());
+        assertFalse(foreground.hasExclusiveGtpLease());
+      } finally {
+        session.cancel();
+        engine.shutdown();
+      }
+    }
+  }
+
+  private static void completeSharedMove(
+      AnalysisEngine engine,
+      Leelaz foreground,
+      ByteArrayOutputStream output,
+      List<BoardHistoryNode> positions,
+      int move,
+      int visits)
+      throws Exception {
+    acknowledgeSharedSetup(engine, foreground);
+    List<String> commands = leaseCommands(output);
+    int search = commands.size() - 1;
+    if (move == 4) {
+      assertEquals(List.of("play B E9", "play W G9"), commands.subList(search - 2, search));
+    }
+    if (move == 14) {
+      assertEquals(
+          List.of(
+              "set_position B A9 W C9 B E9 W G9 B J9 W A7 B C7 W E7 B G7 W J7 B A5 W C5 B J1",
+              "play B E5",
+              "play W G5"),
+          commands.subList(search - 3, search));
+    }
+    // Distinct root counts expose a reply attached to the wrong node in either stage.
+    completeSharedSearch(engine, foreground, visits, visits + move);
+    assertEquals(
+        visits + move, positions.get(move).getData().rootVisits, "result for move " + move);
+  }
+
   private static BoardHistoryList passHistoryWithPositions(int positions) {
     BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
     for (int move = 1; move < positions; move++) {
@@ -6870,12 +6983,15 @@ class AnalysisEngineRequestTest {
 
   /** Ends the lease's session at once, as a handback with nothing to restore does. */
   private static final class HandbackLeelaz extends Leelaz {
+    private final AtomicInteger handbacks = new AtomicInteger();
+
     private HandbackLeelaz() throws IOException {
       super("");
     }
 
     @Override
     public boolean endForegroundAnalysisLease(Object owner, Runnable completion, Runnable failure) {
+      handbacks.incrementAndGet();
       endExclusiveGtpSession();
       return false;
     }
