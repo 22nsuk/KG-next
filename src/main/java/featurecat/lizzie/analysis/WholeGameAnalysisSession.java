@@ -400,7 +400,12 @@ public final class WholeGameAnalysisSession {
       return;
     }
     baselineAttemptCount++;
-    dispatchStage(pending, plan.baselineVisits(), false, this::continueBaselineStage);
+    dispatchStage(
+        pending,
+        plan.baselineVisits(),
+        false,
+        AnalysisEngine.SharedGtpOrder.OVERVIEW_FIRST,
+        this::continueBaselineStage);
   }
 
   private void beginDeepStage() {
@@ -436,13 +441,20 @@ public final class WholeGameAnalysisSession {
       return;
     }
     deepAttemptCount++;
-    dispatchStage(pending, plan.deepVisits(), deepOwnershipRequested, this::continueDeepStage);
+    // The baseline already covers the game. Avoid replaying it twice on a borrowed GTP engine.
+    dispatchStage(
+        pending,
+        plan.deepVisits(),
+        deepOwnershipRequested,
+        AnalysisEngine.SharedGtpOrder.MAINLINE,
+        this::continueDeepStage);
   }
 
   private void dispatchStage(
       List<BoardHistoryNode> pending,
       int targetVisits,
       boolean includeOwnership,
+      AnalysisEngine.SharedGtpOrder sharedGtpOrder,
       Runnable successfulCompletion) {
     AnalysisEngine activeEngine = engine;
     if (activeEngine == null) {
@@ -471,10 +483,8 @@ public final class WholeGameAnalysisSession {
                 return;
               }
               int count =
-                  plan.reevaluateCurrentEngine()
-                      ? activeEngine.startWholeGameRequest(
-                          pending, targetVisits, includeOwnership, plan.runToken())
-                      : activeEngine.startWholeGameRequest(pending, targetVisits, includeOwnership);
+                  activeEngine.startWholeGameRequest(
+                      pending, targetVisits, includeOwnership, plan.runToken(), sharedGtpOrder);
               if (isTerminal() || dispatchGeneration != activeDispatchGeneration) {
                 return;
               }

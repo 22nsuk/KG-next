@@ -1974,6 +1974,118 @@ class AnalysisEngineRequestTest {
     }
   }
 
+  @ParameterizedTest
+  @CsvSource({"23, 1", "24, 7", "25, 7"})
+  void sharedGtpSessionKeepsOverviewForBaselineButReplaysDeepOnlyOnce(
+      int positions, int firstBaselineAdvance) throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      BoardHistoryList history = passHistoryWithPositions(positions);
+      boardWithHistory(history);
+      Leelaz foreground = reusableForegroundEngine(new HandbackLeelaz(), true);
+      ByteArrayOutputStream output = installLeelazOutput(foreground);
+      Lizzie.leelaz = foreground;
+      WholeGameAnalysisPlan plan =
+          WholeGameAnalysisPlan.create(
+              history.getStart(),
+              32,
+              WholeGameAnalysisOptions.of(
+                  500, WholeGameAnalysisOptions.ExistingAnalysisPolicy.REEVALUATE_CURRENT_ENGINE));
+      AnalysisEngine engine = AnalysisEngine.createCurrentEngineWholeGame(500, foreground);
+      WholeGameAnalysisSession session =
+          new WholeGameAnalysisSession(Lizzie.frame, plan, snapshot -> {}, () -> engine);
+      try {
+        session.start();
+        waitUntil(() -> output.toString(StandardCharsets.UTF_8).contains("stop"));
+        acknowledgeForegroundLeaseAndRules(engine, foreground);
+        for (int i = 0; i < positions; i++) {
+          acknowledgeSharedSetup(engine, foreground);
+          if (i == 1) {
+            assertEquals(
+                firstBaselineAdvance, countCommandStartingWith(leaseCommands(output), "play "));
+          }
+          if (i == positions - 1) output.reset();
+          completeSharedSearch(engine, foreground, 32, 32);
+        }
+
+        waitUntil(() -> output.toString(StandardCharsets.UTF_8).contains("boardsize "));
+        assertEquals(WholeGameAnalysisSession.State.DEEP, session.state());
+        for (int i = 0; i < positions; i++) {
+          acknowledgeSharedSetup(engine, foreground);
+          assertEquals(i, countCommandStartingWith(leaseCommands(output), "play "));
+          completeSharedSearch(engine, foreground, 120, 500);
+        }
+        waitUntil(session::isTerminal);
+        assertEquals(WholeGameAnalysisSession.State.COMPLETE, session.state());
+        assertEquals(1, countCommandStartingWith(leaseCommands(output), "set_position"));
+        assertTrue(plan.positionsMissingAnalysis(500, false).isEmpty());
+        assertFalse(foreground.hasExclusiveGtpLease());
+      } finally {
+        session.cancel();
+        engine.shutdown();
+      }
+    }
+  }
+
+  private static BoardHistoryList passHistoryWithPositions(int positions) {
+    BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
+    for (int move = 1; move < positions; move++) {
+      boolean black = move % 2 == 1;
+      history.add(passNode(emptyStones(), black ? Stone.BLACK : Stone.WHITE, !black, move));
+    }
+    return history;
+  }
+
+  @ParameterizedTest
+  @CsvSource({"false, false, 2", "true, false, 8", "false, true, 8"})
+  void sharedDeepRequestSkipsCachedTargetsWithoutReorderingWebSocketOrLegacyRequests(
+      boolean webSocket, boolean legacy, int firstAdvance) throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      BoardHistoryList history = passHistoryWithPositions(25);
+      boardWithHistory(history);
+      var nodes = WholeGameAnalysisPlan.create(history.getStart(), 32, 500).positions();
+      // Move one is reused, but must still be played when advancing to move two or eight.
+      installCompleteAnalysis(nodes.get(1).getData(), 900, false);
+      Leelaz foreground = reusableForegroundEngine(new HandbackLeelaz(), true);
+      if (webSocket) foreground.setEngineCommand(RemoteComputeConfig.COMMAND_CUSTOM_WS);
+      ByteArrayOutputStream output = installLeelazOutput(foreground);
+      AnalysisEngine engine = foregroundReuseEngine(foreground);
+      try {
+        int requested =
+            legacy
+                ? engine.startWholeGameRequest(nodes, 500, false)
+                : engine.startWholeGameRequest(
+                    nodes, 500, false, null, AnalysisEngine.SharedGtpOrder.MAINLINE);
+        assertEquals(24, requested);
+        acknowledgeForegroundLeaseAndRules(engine, foreground);
+        acknowledgeSharedSetup(engine, foreground);
+        completeSharedSearch(engine, foreground, 120, 500);
+        acknowledgeSharedSetup(engine, foreground);
+        assertEquals(firstAdvance, countCommandStartingWith(leaseCommands(output), "play "));
+      } finally {
+        engine.shutdown();
+      }
+    }
+  }
+
+  @Test
+  void dedicatedRemoteDeepRequestStillStartsWithOverview() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      BoardHistoryList history = passHistoryWithPositions(24);
+      boardWithHistory(history);
+      var nodes = WholeGameAnalysisPlan.create(history.getStart(), 32, 500).positions();
+      TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
+      engine.useRemoteCompute = true;
+      assertEquals(
+          24,
+          engine.startWholeGameRequest(
+              nodes, 500, false, null, AnalysisEngine.SharedGtpOrder.MAINLINE));
+      acknowledgedAnalyzeCommand(engine);
+      completeRemoteGtpSearch(engine, 500, 62.0, 1.5);
+      acknowledgedAnalyzeCommand(engine);
+      assertEquals(7, countCommandStartingWith(engine.sentCommands, "play "));
+    }
+  }
+
   @Test
   void currentEngineConditionChangeRejectsAReevaluationResponseWithoutChangingSavedSource()
       throws Exception {
@@ -6577,6 +6689,12 @@ class AnalysisEngineRequestTest {
     private int retainedModeConflictCount;
 
     private TrackingLizzieFrame() {}
+
+    @Override
+    public void attachWholeGameAnalysisEngine(
+        WholeGameAnalysisSession session, AnalysisEngine engine) {
+      // The test owns the session without opening a whole-game dialog.
+    }
 
     @Override
     public void updateTitle() {}

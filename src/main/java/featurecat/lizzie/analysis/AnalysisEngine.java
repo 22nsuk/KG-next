@@ -68,6 +68,11 @@ public class AnalysisEngine {
     WHOLE_GAME
   }
 
+  enum SharedGtpOrder {
+    OVERVIEW_FIRST,
+    MAINLINE
+  }
+
   @FunctionalInterface
   public interface ProgressListener {
     void onProgress(int completed, int total);
@@ -1750,7 +1755,8 @@ public class AnalysisEngine {
     List<BoardHistoryNode> selected = selectMainlineNodes(
         (node, moveNum) -> shouldAnalyzeTurn(moveNum, startMove, endMove)
             && shouldAnalyzeNode(node, targetVisits));
-    dispatchMainlineRequests(selected, targetVisits, Lizzie.config.showKataGoEstimate);
+    dispatchMainlineRequests(
+        selected, targetVisits, Lizzie.config.showKataGoEstimate, SharedGtpOrder.OVERVIEW_FIRST);
     showRequestProgressOrContinueBatch(showProgressDialog);
   }
 
@@ -1802,8 +1808,11 @@ public class AnalysisEngine {
     List<BoardHistoryNode> selected =
         selectMainlineNodes((node, moveNum) -> shouldAnalyzeMissingNode(node));
     if (!useRemoteCompute) selected.forEach(this::captureRequestPosition);
-    dispatchMainlineRequests(selected, targetAnalysisVisitsForCurrentRequest(showProgressDialog),
-        Lizzie.config.showKataGoEstimate);
+    dispatchMainlineRequests(
+        selected,
+        targetAnalysisVisitsForCurrentRequest(showProgressDialog),
+        Lizzie.config.showKataGoEstimate,
+        SharedGtpOrder.OVERVIEW_FIRST);
     int requestCount = analyzeMap.size();
     boolean dispatchFailed = requestDispatchFailed;
     showRequestProgressOrContinueBatch(showProgressDialog);
@@ -1838,6 +1847,16 @@ public class AnalysisEngine {
       int targetVisits,
       boolean includeOwnership,
       Object requiredRunToken) {
+    return startWholeGameRequest(
+        requestedNodes, targetVisits, includeOwnership, requiredRunToken, SharedGtpOrder.OVERVIEW_FIRST);
+  }
+
+  int startWholeGameRequest(
+      List<BoardHistoryNode> requestedNodes,
+      int targetVisits,
+      boolean includeOwnership,
+      Object requiredRunToken,
+      SharedGtpOrder sharedGtpOrder) {
     if (!isLoaded || shutdownRequested) return -1;
     if (selectedCurrentEngine != null && !selectedCurrentEngine.matchesCurrentEngine()) return -1;
     List<BoardHistoryNode> pendingNodes =
@@ -1847,14 +1866,16 @@ public class AnalysisEngine {
             includeOwnership && supportsWholeGameOwnershipRequests(),
             requiredRunToken);
     if (pendingNodes.isEmpty()) return 0;
-    return startWholeGameRequestNow(pendingNodes, targetVisits, includeOwnership, requiredRunToken);
+    return startWholeGameRequestNow(
+        pendingNodes, targetVisits, includeOwnership, requiredRunToken, sharedGtpOrder);
   }
 
   private int startWholeGameRequestNow(
       List<BoardHistoryNode> requestedNodes,
       int targetVisits,
       boolean includeOwnership,
-      Object requiredRunToken) {
+      Object requiredRunToken,
+      SharedGtpOrder sharedGtpOrder) {
     prepareRequestState(false);
     if (shutdownRequested) {
       requestDispatchFailed = true;
@@ -1874,7 +1895,8 @@ public class AnalysisEngine {
         requestedNodes, explicitRequestTargetVisits, explicitRequestOwnershipRequested, requiredAnalysisRun);
     selected.forEach(this::captureRequestPosition);
     if (requestStillTargetsCurrentGame()) {
-      dispatchMainlineRequests(selected, explicitRequestTargetVisits, explicitRequestOwnershipRequested);
+      dispatchMainlineRequests(
+          selected, explicitRequestTargetVisits, explicitRequestOwnershipRequested, sharedGtpOrder);
     } else {
       requestDispatchFailed = true;
     }
@@ -2301,9 +2323,15 @@ public class AnalysisEngine {
   }
 
   private void dispatchMainlineRequests(
-      List<BoardHistoryNode> nodes, int targetVisits, boolean includeOwnership) {
-    if (useRemoteCompute) enqueueRemoteGtpRequests(orderRemoteGtpMainlineNodes(nodes), targetVisits);
-    else dispatchPositionBatch(nodes, targetVisits, includeOwnership);
+      List<BoardHistoryNode> nodes,
+      int targetVisits,
+      boolean includeOwnership,
+      SharedGtpOrder sharedGtpOrder) {
+    if (useRemoteCompute) {
+      enqueueRemoteGtpRequests(orderRemoteGtpMainlineNodes(nodes, sharedGtpOrder), targetVisits);
+    } else {
+      dispatchPositionBatch(nodes, targetVisits, includeOwnership);
+    }
   }
 
   private void enqueueRemoteGtpRequests(List<BoardHistoryNode> orderedNodes, int targetVisits) {
@@ -2345,10 +2373,13 @@ public class AnalysisEngine {
     }
   }
 
-  private List<BoardHistoryNode> orderRemoteGtpMainlineNodes(List<BoardHistoryNode> selectedNodes) {
+  private List<BoardHistoryNode> orderRemoteGtpMainlineNodes(
+      List<BoardHistoryNode> selectedNodes, SharedGtpOrder sharedGtpOrder) {
     if (!silentProgress
-        || !useRemoteCompute
-        || selectedNodes.size() < REMOTE_GTP_OVERVIEW_THRESHOLD) {
+        || selectedNodes.size() < REMOTE_GTP_OVERVIEW_THRESHOLD
+        || (sharedGtpOrder == SharedGtpOrder.MAINLINE
+            && usesSharedForegroundEngine()
+            && !usesJsonAnalysisPosition())) {
       return selectedNodes;
     }
     Set<BoardHistoryNode> ordered = new LinkedHashSet<BoardHistoryNode>();

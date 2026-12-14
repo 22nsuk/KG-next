@@ -20,6 +20,13 @@ does not erase positions that have not received a replacement, and does not
 roll back fresh results already accepted. A pause/resume within the same plan
 keeps its run identity; starting another reassessment creates a new identity.
 
+When borrowing the foreground GTP engine, automatic quick analysis and the
+baseline stage still prioritize an overview for long games. Once the baseline
+is complete, deep analysis visits the remaining positions in main-line order
+to avoid replaying earlier moves for backfill. This does not change which
+positions qualify for reuse, or the ordering for dedicated engines or the
+custom WebSocket transport.
+
 The **현재 국면의 분석 출처** panel describes the primary analysis of the
 position currently displayed on the board. It follows board navigation and
 payload updates. It is not an assertion that every position in the game has
