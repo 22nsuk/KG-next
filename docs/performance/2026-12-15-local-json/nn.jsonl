@@ -1,0 +1,2 @@
+{"wire":"p01A.jsonl","version":"1.18.2","cpus":[0,1,2,3,4,5],"32Visits":6592,"500Visits":103000,"rows":72404,"batches":71782,"seconds":73.131892,"rowsPerSecond":990.05}
+{"wire":"p01B.jsonl","version":"1.18.2","cpus":[0,1,2,3,4,5],"32Visits":6592,"500Visits":103000,"rows":72382,"batches":71854,"seconds":65.406413,"rowsPerSecond":1106.65}

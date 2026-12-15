@@ -1,0 +1,124 @@
+--- a/src/test/java/featurecat/lizzie/analysis/AnalysisEngineRequestTest.java
++++ b/src/test/java/featurecat/lizzie/analysis/AnalysisEngineRequestTest.java
+@@ -84,2 +84,121 @@
+ class AnalysisEngineRequestTest {
++  private static final class RuleEngine extends AnalysisEngine {
++    final List<String> commands = new CopyOnWriteArrayList<>();
++    final List<String> errors = new CopyOnWriteArrayList<>();
++    final CountDownLatch ready = new CountDownLatch(1);
++    final AtomicInteger replies = new AtomicInteger();
++
++    RuleEngine() throws IOException { super(true, Workload.WHOLE_GAME, 500); }
++
++    @Override public boolean sendCommand(String line) {
++      if (line.contains("\"analyzeTurns\"")) commands.add(line);
++      return super.sendCommand(line);
++    }
++
++    @Override public void parseResult(String line) {
++      var obj = new JSONObject(line);
++      if ("preflight".equals(obj.optString("id"))) {
++        ready.countDown();
++        return;
++      }
++      if (obj.has("error") || obj.has("warning") || obj.optBoolean("noResults")) errors.add(line);
++      if (obj.has("moveInfos") && !obj.optBoolean("isDuringSearch")) replies.incrementAndGet();
++      super.parseResult(line);
++    }
++  }
++
++  public static void main(String[] args) throws Exception {
++    int rc = 1;
++    try {
++      for (var test : List.of("nz", "single", "nocapture", "occupied", "ko",
++                              "synthetic-single", "synthetic-occupied")) {
++        runBoundary(args[0], test);
++      }
++      rc = 0;
++    } catch (Throwable failure) { failure.printStackTrace(); }
++    System.exit(rc);
++  }
++
++  private static void runBoundary(String label, String fixture) throws Exception {
++    String prefix = "(;SZ[9]KM[7.5];B[ii];W[ab];B[ih];W[ba]";
++    String sgf = switch (fixture) {
++      case "nz" -> "(;SZ[9]KM[7.5]RU[New Zealand];B[aa];W[ab];B[ii];W[bb];B[hh];W[ca];B[ba];W[he])";
++      case "occupied" -> prefix + ";B[ab])";
++      case "ko" -> "(;SZ[9]KM[7.5]PL[B]AB[ba][ab][bc]AW[bb][ca][cc][db];B[cb];W[bb])";
++      case "synthetic-single", "synthetic-occupied" -> prefix + ")";
++      default -> prefix + ";B[aa])";
++    };
++    try (TestEnvironment env = TestEnvironment.open()) {
++      Lizzie.config.leelazConfig = new JSONObject().put("engine-settings-list", new JSONArray());
++      Lizzie.config.uiConfig = new JSONObject();
++      Lizzie.config.analysisReuseCurrentEngine = false;
++      Lizzie.config.analysisUseCurrentRules = false;
++      Lizzie.config.analysisSpecificRules = "chinese";
++      Lizzie.config.noCapture = fixture.equals("nocapture");
++      Lizzie.config.analysisEngineCommand = Path.of("katago").toAbsolutePath()
++          + " analysis -model " + Path.of("model.bin.gz").toAbsolutePath()
++          + " -config " + Path.of("analysis.cfg").toAbsolutePath()
++          + " -override-config numAnalysisThreads=4,numSearchThreadsPerAnalysisThread=1";
++      Lizzie.gtpConsole = allocate(SilentGtpConsole.class);
++      Board.boardWidth = Board.boardHeight = 9;
++      Zobrist.init();
++      var history = SGFParser.parseSgf(sgf, true);
++      boardWithHistory(history);
++      if (fixture.startsWith("synthetic-")) {
++        // Deliberately bypass the parser's move checks. Not a normal loaded game.
++        history.goToMoveNumber(4, false);
++        var parent = history.getData();
++        assertEquals(4, parent.moveNumber);
++        int y = fixture.endsWith("single") ? 0 : 1;
++        var data = BoardData.move(parent.stones, new int[]{0, y}, Stone.BLACK, false,
++            parent.zobrist, 5, parent.moveNumberList, 0, 0, 50, 0);
++        data.stones[Board.getIndex(0,y)] = Stone.BLACK;
++        data.zobrist.toggleStone(0,y,Stone.BLACK);
++        history.add(data);
++      }
++      String key = label + "-" + fixture;
++      boolean failed = attempt(key + "-original",history);
++      if (failed) {
++        attempt(key + "-retry",history);
++        var end = history.getMainEnd();
++        history.goToMoveNumber(0,false);
++        end.previous().orElseThrow().deleteChild(0);
++        assertFalse(attempt(key + "-trimmed",history));
++      }
++    }
++  }
++
++  private static boolean attempt(String name, BoardHistoryList history) throws Exception {
++    var plan = WholeGameAnalysisPlan.create(history.getStart(), 32, 500);
++    var engine = new RuleEngine();
++    var done = new CountDownLatch(1);
++    var session = new WholeGameAnalysisSession(Lizzie.frame, plan, snapshot -> {
++      if (snapshot.state == WholeGameAnalysisSession.State.COMPLETE
++          || snapshot.state == WholeGameAnalysisSession.State.FAILED
++          || snapshot.state == WholeGameAnalysisSession.State.CANCELLED) done.countDown();
++    }, () -> engine);
++    try {
++      assertTrue(engine.isLoaded());
++      assertTrue(engine.isLocalDedicatedProcess());
++      assertTrue(engine.sendCommand("{\"action\":\"query_version\",\"id\":\"preflight\"}"));
++      assertTrue(engine.ready.await(15,TimeUnit.SECONDS));
++      session.start();
++      assertTrue(done.await(45, TimeUnit.SECONDS), name);
++      assertTrue(engine.process.waitFor(10, TimeUnit.SECONDS));
++      SwingUtilities.invokeAndWait(() -> {});
++      var row = new JSONObject().put("label",name).put("state",session.state().toString())
++          .put("positions",plan.positionCount()).put("replies",engine.replies.get())
++          .put("visits",plan.positions().stream().map(n->n.getData().rootVisits).toList())
++          .put("requests",engine.commands.stream()
++              .map(s->new JSONObject(s).getJSONArray("analyzeTurns")).toList())
++          .put("diagnostics",engine.errors.stream().map(JSONObject::new).toList());
++      Files.write(Path.of(name + ".jsonl"),engine.commands);
++      System.out.println("BOUNDARY "+row);
++      return session.state() == WholeGameAnalysisSession.State.FAILED;
++    } finally {
++      session.cancel();
++      engine.shutdown();
++    }
++  }
++
+   private static final int BOARD_SIZE = 3;
