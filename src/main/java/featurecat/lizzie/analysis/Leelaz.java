@@ -102,7 +102,7 @@ public class Leelaz {
       Executors.newCachedThreadPool(Leelaz::newCommandDispatchThread);
   // Mark commands during admission so later EDT drains still hand off physical output.
   private static final ThreadLocal<Boolean> DEFER_COMMAND_TRANSPORT = new ThreadLocal<>();
-  private static final ThreadLocal<CustomPdaTarget> CONSOLE_PONDER_TARGET = new ThreadLocal<>();
+  private static final ThreadLocal<DeferredPonder> DEFERRED_PONDER = new ThreadLocal<>();
   private static final ScheduledExecutorService RUNTIME_THREAD_TIMEOUT_EXECUTOR =
       Executors.newSingleThreadScheduledExecutor(Leelaz::newCommandDispatchThread);
   private static final ScheduledExecutorService POSITION_RESPONSE_TIMEOUT_EXECUTOR =
@@ -388,7 +388,7 @@ public class Leelaz {
   // public boolean getGenmoveInfoPrevious= false;
   // private List<LeelazListener> listeners;
 
-  private boolean isPondering;
+  private volatile boolean isPondering;
   long startPonderTime;
   private boolean showStopTips = true;
 
@@ -11761,21 +11761,59 @@ public class Leelaz {
     return java.util.concurrent.CompletableFuture.runAsync(() -> {
       if (target == null || target.owner != this) return;
       DEFER_COMMAND_TRANSPORT.set(true);
-      CONSOLE_PONDER_TARGET.set(target);
       try {
-        // Ponder also consults selection and UI state: never hold PRIMARY around that work.
-        // Its eventual command admission reclaims the captured target below.
-        // The optimistic pondering read is not permission to undo a later user pause.
-        // Reuse the pause/handback gate through command admission, including mirrored analysis.
-        if (target.isCurrentSelection() && isPondering()) ponderIfAnalysisControlAllows();
+        if (target.isCurrentSelection() && isPondering()) ponderForTarget(target, false);
       } finally {
-        CONSOLE_PONDER_TARGET.remove();
         DEFER_COMMAND_TRANSPORT.remove();
       }
     }, COMMAND_DISPATCH_EXECUTOR);
   }
 
-  /** Captured PDA readers; a replacement engine or comparison reader cannot inherit the target. */
+  /** True means the captured idle primary admitted an analysis command, not that I/O finished. */
+  public boolean resumePonderIfCurrent(long generation, Object incarnation) {
+    synchronized (analysisControlPonderLock()) {
+      if (incarnation == null || isPondering()) return false;
+      CustomPdaTarget target = captureConsolePdaTarget(generation, incarnation);
+      return target != null && ponderForTarget(target, true);
+    }
+  }
+
+  private static final class DeferredPonder {
+    final CustomPdaTarget target;
+    final boolean fromIdle;
+    boolean admitted;
+
+    DeferredPonder(CustomPdaTarget target, boolean fromIdle) {
+      this.target = target;
+      this.fromIdle = fromIdle;
+    }
+  }
+
+  private static CustomPdaTarget deferredPonderTarget() {
+    DeferredPonder request = DEFERRED_PONDER.get();
+    return request == null ? null : request.target;
+  }
+
+  private static boolean resumingIdlePonder() {
+    DeferredPonder request = DEFERRED_PONDER.get();
+    return request != null && request.fromIdle;
+  }
+
+  private boolean ponderForTarget(CustomPdaTarget target, boolean fromIdle) {
+    // Ponder consults selection and UI state: never hold PRIMARY around it. Fence queue admission
+    // instead, and retain the idle handback target even if another command delays physical output.
+    DeferredPonder previous = DEFERRED_PONDER.get();
+    DeferredPonder request = new DeferredPonder(target, fromIdle);
+    DEFERRED_PONDER.set(request);
+    try {
+      return ponderIfAnalysisControlAllows() && request.admitted;
+    } finally {
+      if (previous == null) DEFERRED_PONDER.remove();
+      else DEFERRED_PONDER.set(previous);
+    }
+  }
+
+  /** Captured PDA/ponder readers; a replacement engine or comparison reader cannot inherit them. */
   public final class CustomPdaTarget {
     private final Leelaz owner = Leelaz.this;
     private final ReaderStreamBinding binding = readerStreamBinding;
@@ -12235,11 +12273,11 @@ public class Leelaz {
       EngineManager.EngineGameOwnerTransaction startupTransactionAtAdmission,
       boolean defaultMirrorMustRemainAbsent,
       Supplier<Boolean> admission) {
-    CustomPdaTarget consoleTarget = CONSOLE_PONDER_TARGET.get();
-    if (consoleTarget != null) {
-      return consoleTarget.owner == this
-          && consoleTarget.admit(() -> {
-            if ((mirroredEngine != null && mirroredEngine != consoleTarget.mirror)
+    CustomPdaTarget ponderTarget = deferredPonderTarget();
+    if (ponderTarget != null) {
+      return ponderTarget.owner == this
+          && ponderTarget.admit(() -> {
+            if ((mirroredEngine != null && mirroredEngine != ponderTarget.mirror)
                 || (defaultMirrorMustRemainAbsent && resolveDefaultCommandMirrorEngine() != null))
               return -1L;
             boolean analysis = isOrdinaryPositionAnalysisCommand(command)
@@ -12318,7 +12356,7 @@ public class Leelaz {
                 || isOrdinaryPositionAnalysisCommand(mirroredCommand));
     boolean accepted = withOrdinaryPdaAdmission(
         admittedPda, settlement, startupTransactionAtAdmission, () ->
-        (analysisCommand || CONSOLE_PONDER_TARGET.get() != null)
+        (analysisCommand || deferredPonderTarget() != null)
             ? withOrdinaryAnalysisSelectionLocks(
                 command,
                 mirroredEngine,
@@ -12523,7 +12561,7 @@ public class Leelaz {
     OrdinaryEnqueueEffects effects = new OrdinaryEnqueueEffects();
     boolean accepted = withOrdinaryPdaAdmission(
         admittedPda, settlement, startupTransactionAtAdmission, () ->
-        (isOrdinaryPositionAnalysisCommand(command) || CONSOLE_PONDER_TARGET.get() != null)
+        (isOrdinaryPositionAnalysisCommand(command) || deferredPonderTarget() != null)
             ? withOrdinaryAnalysisSelectionLocks(
                 command,
                 null,
@@ -12669,10 +12707,10 @@ public class Leelaz {
       ReaderStreamBinding readBoardGmaResponseBinding,
       RestartBootstrapReceipt bootstrapReceipt,
       EngineManager.EngineGameOwnerTransaction startupTransactionAtAdmission) {
-    CustomPdaTarget consoleTarget = CONSOLE_PONDER_TARGET.get();
-    if (consoleTarget != null
-        && ((this != consoleTarget.owner && this != consoleTarget.mirror)
-            || !consoleTarget.isCurrentSelection())) return false;
+    CustomPdaTarget ponderTarget = deferredPonderTarget();
+    if (ponderTarget != null
+        && ((this != ponderTarget.owner && this != ponderTarget.mirror)
+            || !ponderTarget.isCurrentSelection())) return false;
     return hasGtpCapability()
         && !webTrialRejectsGeneratedMove(command)
         && !pendingGameRejectsGeneratedMove(command)
@@ -12748,6 +12786,11 @@ public class Leelaz {
                 readBoardGmaResponseBinding),
             targetQueue);
     targetQueue.addLast(queuedCommand);
+    DeferredPonder request = DEFERRED_PONDER.get();
+    if (request != null && request.fromIdle && GtpCommandText.parse(command).evaluatesPosition()) {
+      queuedCommand.resumeTarget = request.target;
+      if (this == request.target.owner) request.admitted = true;
+    }
     return queuedCommand;
   }
 
@@ -14000,6 +14043,12 @@ public class Leelaz {
         finishRejectedCommandBeforeOutputWrite(queuedCommand, pendingHandler);
         return null;
       }
+      if (queuedCommand.resumeTarget != null && !queuedCommand.resumeTarget.isCurrentSelection()) {
+        queuedCommand.cancelBeforeOutputWrite(
+            new IllegalStateException("Deferred ponder no longer owns the selected readers"));
+        finishRejectedCommandBeforeOutputWrite(queuedCommand, pendingHandler);
+        return null;
+      }
       if (!isCurrentEngineRulesCommand(queuedCommand)) {
         queuedCommand.cancelBeforeOutputWrite(
             new IllegalStateException("Engine-rules operation is no longer current"));
@@ -14142,6 +14191,13 @@ public class Leelaz {
               exactStateWrite = null;
             }
           }
+          // Queue admission already claimed PRIMARY. Revalidate its immutable selection snapshot
+          // under the writer fence without waiting for PRIMARY (its owner may be awaiting a reply).
+          CustomPdaTarget resume = queuedCommand.resumeTarget;
+          if (resume != null && ((Lizzie.frame != null && Lizzie.frame.isUserAnalysisPaused())
+              || !resume.isCurrentSelection())) {
+            throw new AnalysisOutputAdmissionFailure("Deferred ponder lost its foreground selection");
+          }
           if (publishesAnalysisOutputOwnership) {
             analysisOutputPublication =
                 publishAnalysisOutputOwnershipAtPhysicalWrite(
@@ -14150,6 +14206,7 @@ public class Leelaz {
                     transactionlessAnalysisWrite,
                     exactAnalysisOutputContext);
           }
+          if (resume != null && this == resume.owner) publishPonderStart();
           if (queuedCommand.onResponse instanceof RuntimeSearchThreadsResponse) {
             RuntimeSearchThreadsResponse runtime =
                 (RuntimeSearchThreadsResponse) queuedCommand.onResponse;
@@ -19980,6 +20037,7 @@ public class Leelaz {
     private final boolean countedCommand;
     private final RestartBootstrapReceipt restartBootstrapReceipt;
     private AnalysisInfoTarget ordinaryAnalysisTarget;
+    private CustomPdaTarget resumeTarget;
     private ReaderStreamBinding ordinaryAnalysisBinding;
     private final ReaderStreamBinding readBoardGmaResponseBinding;
     private final ExactSnapshotRestoreAdmission restoreAdmission = exactSnapshotRestoreAdmissionContext.get();
@@ -22739,6 +22797,12 @@ public class Leelaz {
     return capturePositionRestore(capturedMirror, true, () -> true);
   }
 
+  /** Bind a deferred handback to its original reader under restore admission's endpoint locks. */
+  public PositionRestore capturePositionRestoreForPonder(Leelaz mirror, Board.PonderResume resume) {
+    return capturePositionRestoreIfCurrent(
+        mirror, () -> Lizzie.leelaz == this && resume.isCurrent());
+  }
+
   /** Captures an incremental transition, retaining the source position's required responses. */
   public PositionRestore capturePositionTransition(Leelaz capturedMirror) {
     return capturePositionRestore(capturedMirror, false, () -> true);
@@ -24296,7 +24360,7 @@ public class Leelaz {
   public void analyzeAvoid(
       String type, String coordList, int untilMove, boolean addPlayer, boolean blackToPlay) {
     if (shouldRejectCommandDuringLifecycleCompletion()) return;
-    if (!isPondering) {
+    if (!isPondering && !resumingIdlePonder()) {
       isPondering = true;
       startPonderTime = System.currentTimeMillis();
     }
@@ -24339,6 +24403,15 @@ public class Leelaz {
             parameters));
   }
 
+  private void publishPonderStart() {
+    underPonder = false;
+    if (stopByPlayouts) outOfPlayoutsLimit = true;
+    stopByPlayouts = false;
+    stopByLimit = false;
+    startPonderTime = System.currentTimeMillis();
+    isPondering = true;
+  }
+
   /** This initializes leelaz's pondering mode at its current position */
   public void ponder() {
     ponder(false, false);
@@ -24351,7 +24424,8 @@ public class Leelaz {
     }
     if (!EngineFollowController.permitsForegroundAnalysis(this)) return;
     if (moveFocusCapability() == MoveFocusCapability.PROBING) return;
-    if (moveFocusProbeRequestedBinding == currentReaderStreamBinding()
+    // A probe hands off to an asynchronous continuation without this request's reader fence.
+    if (!resumingIdlePonder() && moveFocusProbeRequestedBinding == currentReaderStreamBinding()
         && !noAnalyze && !isInitialBoardSynchronizationActive()
         && startMoveFocusProbeIfAnalysisAllowed(addPlayer, blackToPlay)) return;
     if (moveFocusCapability() == MoveFocusCapability.PROBING) return;
@@ -24371,13 +24445,10 @@ public class Leelaz {
     if (isInitialBoardSynchronizationActive()) {
       return;
     }
-    isPondering = true;
-    underPonder = false;
-    if (stopByPlayouts) outOfPlayoutsLimit = true;
-    stopByPlayouts = false;
-    stopByLimit = false;
-    startPonderTime = System.currentTimeMillis();
-    if (EngineManager.hasPlayingEngineGameTransaction()) pkMoveStartTime = startPonderTime;
+    if (!resumingIdlePonder()) {
+      publishPonderStart();
+      if (EngineManager.hasPlayingEngineGameTransaction()) pkMoveStartTime = startPonderTime;
+    }
     if (!Lizzie.config.playponder && Lizzie.frame.isPlayingAgainstLeelaz) {
       return;
     }
@@ -24398,15 +24469,16 @@ public class Leelaz {
       Lizzie.frame.onMainEnginePonder();
     }
     if (Lizzie.frame.isKeepingForce || LizzieFrame.isKeepForcing) {
+      Leelaz recipient = resumingIdlePonder() ? this : Lizzie.leelaz;
       if (!LizzieFrame.allowcoords.isEmpty()) {
-        Lizzie.leelaz.analyzeAvoid(
+        recipient.analyzeAvoid(
             "allow",
             LizzieFrame.allowcoords,
             Lizzie.config.selectAllowMoves,
             addPlayer,
             blackToPlay);
       } else {
-        Lizzie.leelaz.analyzeAvoid(
+        recipient.analyzeAvoid(
             "avoid",
             LizzieFrame.avoidcoords,
             Lizzie.config.selectAvoidMoves,
@@ -24430,7 +24502,9 @@ public class Leelaz {
         else sendCommand("lz-analyze " + maybeAddPlayer(addPlayer, blackToPlay) + getInterval());
       }
     }
-    LizzieFrame.menu.toggleEngineMenuStatus(true, false);
+    if (!resumingIdlePonder() || DEFERRED_PONDER.get().admitted) {
+      LizzieFrame.menu.toggleEngineMenuStatus(true, false);
+    }
   }
 
   private String maybeAddPlayer() {

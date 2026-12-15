@@ -420,7 +420,9 @@ class WholeGameAnalysisDialogLayoutTest {
   void savedCompletionPreservesForegroundOwnership() throws Exception {
     DesktopProbeProcess.requireDisplay();
     for (String scenario :
-        List.of("offline", "running", "resume", "paused", "replaced", "restore-failed")) {
+        List.of(
+            "offline", "running", "resume", "paused", "replaced", "switch-during-check",
+            "reselect-during-check", "restore-failed")) {
       Path result =
           DesktopProbeProcess.run(
               getClass(), "whole-game-saved-" + scenario, List.of(), List.of(scenario));
@@ -573,6 +575,11 @@ class WholeGameAnalysisDialogLayoutTest {
               field(LizzieFrame.class, "userAnalysisPaused").setBoolean(Lizzie.frame, true);
             } else if ("replaced".equals(scenario)) {
               Lizzie.setPrimaryEngine(new SavedProbeForeground());
+            } else if (scenario.endsWith("-during-check")) {
+              // The selection changes after the first generation check, before the reader returns.
+              SavedProbeForeground next =
+                  "switch-during-check".equals(scenario) ? new SavedProbeForeground() : probe.foreground();
+              probe.foreground().afterReaderCheck = () -> Lizzie.setPrimaryEngine(next);
             }
             AtomicReference<AutomaticQuickAnalysisTask.Settlement> settled =
                 new AtomicReference<>();
@@ -587,7 +594,8 @@ class WholeGameAnalysisDialogLayoutTest {
               assertTrue(settled.get().positionAlreadyConfirmed(), "Fixture must preserve position");
             }
             assertEquals("resume".equals(scenario) ? 1 : 0, probe.foreground().resumeCount);
-            if ("replaced".equals(scenario)) {
+            if (scenario.endsWith("-during-check")) assertNull(probe.foreground().afterReaderCheck);
+            if ("replaced".equals(scenario) || "switch-during-check".equals(scenario)) {
               assertEquals(0, ((SavedProbeForeground) Lizzie.leelaz).resumeCount);
             }
           }
@@ -605,16 +613,23 @@ class WholeGameAnalysisDialogLayoutTest {
       PendingQuickRelease quick) {}
 
   private static final class SavedProbeForeground extends Leelaz {
-    private final Object incarnation = new Object();
+    private Runnable afterReaderCheck;
     private int resumeCount;
 
     private SavedProbeForeground() throws IOException {
       super("");
+      trackingStreamIncarnation(); // Establish a real reader identity without launching a process.
     }
 
     @Override
     public Object engineIncarnationToken() {
-      return incarnation;
+      Object reader = super.engineIncarnationToken();
+      if (afterReaderCheck != null) {
+        Runnable action = afterReaderCheck;
+        afterReaderCheck = null;
+        action.run();
+      }
+      return reader;
     }
 
     @Override

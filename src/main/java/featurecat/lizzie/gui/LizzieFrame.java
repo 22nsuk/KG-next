@@ -16854,24 +16854,33 @@ public class LizzieFrame extends JFrame {
         || (analysisEngine != null && analysisEngine.usesSharedForegroundEngine())) {
       return null;
     }
-    long primaryGeneration = Lizzie.capturePrimaryEngineGenerationSnapshot(primary);
-    Object incarnation = primary.engineIncarnationToken();
-    return () ->
-        task.whenSettled(
-            settlement -> {
-              if (settlement.restore().permitsForegroundAnalysis()
-                  && task == automaticQuickAnalysisTask
-                  && root == currentHistoryRoot()
-                  && primary == Lizzie.leelaz
-                  && primaryGeneration >= 0
-                  && primaryGeneration == Lizzie.capturePrimaryEngineGenerationSnapshot(primary)
-                  && incarnation == primary.engineIncarnationToken()
-                  && analysisEngine == null
-                  && !isWholeGameAnalysisConflict()
-                  && !primary.isPondering()) {
-                resumeForegroundAnalysisForCurrentPosition(settlement.positionAlreadyConfirmed());
-              }
-            });
+    Board board = Lizzie.board;
+    Board.PonderResume owner = new Board.PonderResume(
+        Lizzie.capturePrimaryEngineGenerationSnapshot(primary), primary.engineIncarnationToken());
+    if (board == null || owner.generation() < 0 || owner.reader() == null) return null;
+    BooleanSupplier current = () -> task == automaticQuickAnalysisTask
+        && board == Lizzie.board && root == currentHistoryRoot() && primary == Lizzie.leelaz
+        && analysisEngine == null && !isWholeGameAnalysisConflict()
+        && canResumeForegroundAnalysis() && !primary.isPondering() && owner.isCurrent();
+    Runnable resume = () -> {
+      if (current.getAsBoolean() && primary.resumePonderIfCurrent(owner.generation(), owner.reader())) {
+        refresh();
+      }
+    };
+    return () -> task.whenSettled(settlement -> {
+      if (!settlement.restore().permitsForegroundAnalysis()
+          || owner.reader() != primary.engineIncarnationToken() || !current.getAsBoolean()) return;
+      if (settlement.positionAlreadyConfirmed() || isTrackingStillSearchingCurrentPosition()) {
+        resume.run();
+        return;
+      }
+      EngineFollowController follow = Lizzie.engineFollowController;
+      if (follow != null && (follow.isTrialActive() || isTrialActive())) {
+        if (follow.permitsDisplayedPosition(getDisplayNode())) resume.run();
+        return;
+      }
+      board.restorePositionForPonder(primary, owner, resume);
+    });
   }
 
   public void onWholeGameAnalysisFinished(
@@ -18396,24 +18405,19 @@ public class LizzieFrame extends JFrame {
   }
 
   private boolean resumeForegroundAnalysisForCurrentPosition(boolean positionAlreadyConfirmed) {
-    if (userAnalysisPaused
-        || manualAutoAnalysisStarting
-        || flashAnalysisWaitingForRestore
-        || isWholeGameAnalysisStartingOrRunning()
-        || Lizzie.leelaz == null
-        || EngineManager.isEmpty) {
-      return false;
-    }
-    if (!positionAlreadyConfirmed
-        && !isTrackingStillSearchingCurrentPosition()
-        && !syncCurrentPositionToPrimaryEngineForAnalysis()) {
-      return false;
-    }
+    if (!canResumeForegroundAnalysis()
+        || (!positionAlreadyConfirmed && !isTrackingStillSearchingCurrentPosition()
+            && !syncCurrentPositionToPrimaryEngineForAnalysis())) return false;
     if (!Lizzie.leelaz.isPondering()) {
       Lizzie.leelaz.ponder();
     }
     refresh();
     return true;
+  }
+
+  private boolean canResumeForegroundAnalysis() {
+    return !userAnalysisPaused && !manualAutoAnalysisStarting && !flashAnalysisWaitingForRestore
+        && !isWholeGameAnalysisStartingOrRunning() && Lizzie.leelaz != null && !EngineManager.isEmpty;
   }
 
   private boolean isTrackingStillSearchingCurrentPosition() {

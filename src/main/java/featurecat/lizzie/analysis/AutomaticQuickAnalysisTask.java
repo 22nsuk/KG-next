@@ -173,7 +173,7 @@ public final class AutomaticQuickAnalysisTask {
     environment.onEdt(
         () -> {
           if (settlement == null) observers.add(observer);
-          else observer.accept(settlement);
+          else observer.accept(currentSettlement());
         });
   }
 
@@ -352,7 +352,14 @@ public final class AutomaticQuickAnalysisTask {
     List<Consumer<Settlement>> pending = new ArrayList<>(observers);
     observers.clear();
     if (ending != EndReason.CANCELLED) listener.completed(settlement);
-    for (Consumer<Settlement> observer : pending) observer.accept(settlement);
+    for (Consumer<Settlement> observer : pending) observer.accept(currentSettlement());
+  }
+
+  private Settlement currentSettlement() {
+    // A late handback may follow navigation. The release result is final, not the position.
+    return settlement.positionAlreadyConfirmed() && !positionConfirmed()
+        ? new Settlement(settlement.reason(), settlement.restore(), false)
+        : settlement;
   }
 
   private void invalidateChangedConfirmation() {
