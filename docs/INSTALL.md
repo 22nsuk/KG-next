@@ -164,7 +164,7 @@ TensorRT 不再作为普通用户优先下载的巨大单文件包。RTX 30 系�
 
 ### 第一次被系统拦住怎么办
 
-KG-next 的 release 没有代码签名和公证：仓库里没有 Apple Developer 凭据，发布流程会跳过签名。
+KG-next 的 release 没有 Apple Developer ID 签名和公证：仓库里没有 Apple Developer 凭据，发布流程会跳过这一步，应用只带临时（ad-hoc）签名。
 所以第一次打开时，macOS 可能会拦截。按下面步骤打开：
 
 1. 先尝试打开一次。

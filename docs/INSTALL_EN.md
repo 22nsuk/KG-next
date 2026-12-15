@@ -161,9 +161,9 @@ copy mounted from the DMG and does not install the app.
 
 ### If Gatekeeper blocks first launch
 
-KG-next releases are not code-signed or notarized: the repository has no Apple Developer
-credentials, so the release workflow skips signing. macOS may therefore block the first launch.
-To open the app:
+KG-next releases are not signed with an Apple Developer ID or notarized: the repository has no
+Apple Developer credentials, so the release workflow skips that step and the app carries only an
+ad-hoc signature. macOS may therefore block the first launch. To open the app:
 
 1. try opening the app once
 2. go to `System Settings -> Privacy & Security`
