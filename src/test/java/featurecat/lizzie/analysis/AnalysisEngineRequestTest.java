@@ -64,6 +64,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -5083,6 +5085,178 @@ class AnalysisEngineRequestTest {
       assertEquals(1, countCommandContaining(engine.sentCommands, " kata-analyze "));
       assertEquals(firstStopCommandId, assertNumberedStopCommand(lastCommand(engine.sentCommands)));
     }
+  }
+
+  @Test
+  void remoteGtpInlineSetupAckCannotRearmARetiredPhase() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      var history = passHistoryWithPositions(2);
+      boardWithHistory(history);
+      var engine = TrackingAnalysisEngine.create();
+      engine.useRemoteCompute = true;
+      engine.setKeepAliveAfterCurrentRequest(true);
+      var nodes = WholeGameAnalysisPlan.create(history.getStart(), 32, 500).positions();
+      assertEquals(2, engine.startWholeGameRequest(nodes, 32, false));
+      int analyze = numberedCommandIdStartingWith(acknowledgedAnalyzeCommand(engine), "kata-analyze ");
+      invokeAnalysisEngineParseLine(engine, "=" + analyze);
+      invokeAnalysisEngineParseLine(engine, remoteGtpInfoLine(32, 61.0, 1.0));
+      int stop = assertNumberedStopCommand(lastCommand(engine.sentCommands));
+      invokeAnalysisEngineParseLine(engine, "");
+      // The next position needs just one play. Its ACK can consume the remaining queue
+      // and launch analysis before sendCommand returns to the setup dispatcher.
+      engine.synchronousEngineLine =
+          "=" + getField(AnalysisEngine.class, engine, "remoteGtpNextSetupCommandId");
+      invokeAnalysisEngineParseLine(engine, "=" + stop);
+      assertEquals(2, countCommandContaining(engine.sentCommands, " kata-analyze "));
+      assertEquals(32, nodes.get(0).getData().getPlayouts());
+      assertEquals(0, nodes.get(1).getData().getPlayouts());
+      completeRemoteGtpSearch(engine, 37, 64.0, 1.4);
+      assertEquals(37, nodes.get(1).getData().getPlayouts());
+      assertFalse(engine.isAnalysisInProgress());
+    }
+  }
+
+  @Test
+  void sharedGtpAckTimerDropsRetiredTasksAndIgnoresAnAlreadyRunningTimeout() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      var history = passHistoryWithPositions(2);
+      boardWithHistory(history);
+      var nodes = WholeGameAnalysisPlan.create(history.getStart(), 32, 500).positions();
+      var foreground = reusableForegroundEngine(new HandbackLeelaz(), true);
+      installLeelazOutput(foreground);
+      Lizzie.leelaz = foreground;
+      Lizzie.config.analysisReuseCurrentEngine = true;
+      var engine = new AnalysisEngine(true, AnalysisEngine.Workload.WHOLE_GAME, 500);
+      engine.setKeepAliveAfterCurrentRequest(true);
+      try {
+        assertEquals(2, engine.startWholeGameRequest(nodes, 32, false));
+        acknowledgeForegroundLeaseAndRules(engine, foreground);
+        var scheduler = ackScheduler(engine);
+        assertEquals(1, scheduler.getQueue().size());
+        acknowledgeSharedSetup(engine, foreground);
+        assertTrue(scheduler.getQueue().isEmpty());
+        int first = startSharedStop(engine, foreground);
+        Runnable oldTimer = scheduler.getQueue().element();
+        Thread stale = new Thread(oldTimer);
+        Runnable nextTimer;
+        synchronized (engine) {
+          // Run the first timer past the cancellation boundary. Its callback is now
+          // waiting for the very lock held by the reader processing the two ACKs.
+          stale.start();
+          waitUntil(() -> stale.getState() == Thread.State.BLOCKED);
+          assertTrue(dispatchExclusiveLine(foreground, ""));
+          assertTrue(((Future<?>) oldTimer).isCancelled());
+          assertEquals(1, scheduler.getQueue().size());
+          var shortTimer = (Future<?>) scheduler.getQueue().element();
+          assertEquals(0, nodes.get(0).getData().getPlayouts());
+          assertTrue(dispatchExclusiveLine(foreground, "=" + first));
+          assertTrue(shortTimer.isCancelled());
+          assertEquals(32, nodes.get(0).getData().getPlayouts());
+          acknowledgeSharedSetup(engine, foreground);
+          int second = startSharedStop(engine, foreground);
+          // Reverse the order and allow one last frame before the terminating blank.
+          assertTrue(dispatchExclusiveLine(foreground, "=" + second));
+          assertTrue(dispatchExclusiveLine(foreground, remoteGtpInfoLine(45, 60.0, 1.0)));
+          nextTimer = scheduler.getQueue().element();
+        }
+        stale.join(3000);
+        assertFalse(stale.isAlive());
+        assertSame(scheduler, ackScheduler(engine));
+        assertEquals(1, scheduler.getQueue().size());
+        assertSame(nextTimer, scheduler.getQueue().element());
+        // Simulate a wake-up just after the trailing frame. Recent activity must
+        // re-arm the stall check, not fail the request or publish a partial result.
+        assertTrue(scheduler.getQueue().remove(nextTimer));
+        nextTimer.run();
+        assertEquals(1, scheduler.getQueue().size());
+        assertNotSame(nextTimer, scheduler.getQueue().element());
+        assertEquals(0, nodes.get(1).getData().getPlayouts());
+        assertTrue(dispatchExclusiveLine(foreground, ""));
+        assertEquals(45, nodes.get(1).getData().getPlayouts());
+        assertTrue(scheduler.getQueue().isEmpty());
+        assertEquals(1, foreground.handbacks.get());
+        assertFalse(foreground.hasExclusiveGtpLease());
+      } finally {
+        engine.shutdown();
+      }
+    }
+  }
+
+  @Test
+  void sharedGtpAckTimeoutWaitsForHandbackBeforeReportingFailure() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      var history = passHistoryWithPositions(2);
+      boardWithHistory(history);
+      var foreground = reusableForegroundEngine(new DeferredRestoreLeelaz(), true);
+      installLeelazOutput(foreground);
+      Lizzie.leelaz = foreground;
+      Lizzie.config.analysisReuseCurrentEngine = true;
+      var engine = new AnalysisEngine(true, AnalysisEngine.Workload.WHOLE_GAME, 500);
+      var failures = new AtomicInteger();
+      var completions = new AtomicInteger();
+      engine.setFailureCallback(restore -> failures.incrementAndGet());
+      engine.setCompletionCallback(restore -> completions.incrementAndGet());
+      try {
+        assertEquals(1, engine.startWholeGameRequest(List.of(history.getStart()), 32, false));
+        acknowledgeForegroundLeaseAndRules(engine, foreground);
+        acknowledgeSharedSetup(engine, foreground);
+        startSharedStop(engine, foreground);
+        Future<?> timeout;
+        synchronized (engine) {
+          assertTrue(dispatchExclusiveLine(foreground, ""));
+          timeout = (Future<?>) ackScheduler(engine).getQueue().element();
+        }
+        timeout.get(5, TimeUnit.SECONDS);
+        assertFalse(engine.isAnalysisInProgress());
+        assertNotNull(foreground.afterRestore);
+        assertEquals(0, failures.get());
+        assertEquals(0, history.getStart().getData().getPlayouts());
+        foreground.completeRestore();
+        SwingUtilities.invokeAndWait(() -> {});
+        assertEquals(1, failures.get());
+        assertEquals(0, completions.get());
+        assertTrue(ackScheduler(engine).getQueue().isEmpty());
+      } finally {
+        engine.shutdown();
+      }
+    }
+  }
+
+  @Test
+  void remoteGtpInlineCompletionUsesOneTimerAndShutdownRetiresIt() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      var node = singleUnanalyzedMoveNode();
+      var engine = TrackingAnalysisEngine.create();
+      engine.useRemoteCompute = true;
+      assertEquals(1, engine.startWholeGameRequest(List.of(node), 32, false));
+      int analyze = numberedCommandIdStartingWith(acknowledgedAnalyzeCommand(engine), "kata-analyze ");
+      invokeAnalysisEngineParseLine(engine, "=" + analyze);
+      engine.synchronousEngineLine = ""; // The analyze terminator arrives during the stop write.
+      invokeAnalysisEngineParseLine(engine, remoteGtpInfoLine(32, 60.0, 1.0));
+      var scheduler = ackScheduler(engine);
+      assertEquals(1, scheduler.getQueue().size());
+      var timer = (ScheduledFuture<?>) scheduler.getQueue().element();
+      assertTrue(timer.getDelay(TimeUnit.MILLISECONDS) <= 1200);
+      engine.shutdown();
+      assertTrue(timer.isCancelled());
+      assertTrue(scheduler.getQueue().isEmpty());
+      assertTrue(scheduler.awaitTermination(3, TimeUnit.SECONDS));
+      assertEquals(0, node.getData().getPlayouts());
+    }
+  }
+
+  private static ScheduledThreadPoolExecutor ackScheduler(AnalysisEngine engine) throws Exception {
+    return (ScheduledThreadPoolExecutor)
+        getField(AnalysisEngine.class, engine, "remoteGtpAckTimeoutExecutor");
+  }
+
+  private static int startSharedStop(AnalysisEngine engine, Leelaz foreground) throws Exception {
+    int analyze = (int) getField(AnalysisEngine.class, engine, "remoteGtpExpectedAnalyzeCommandId");
+    assertTrue(dispatchExclusiveLine(foreground, "=" + analyze));
+    assertTrue(dispatchExclusiveLine(foreground, remoteGtpInfoLine(32, 61.0, 1.0)));
+    int stop = (int) getField(AnalysisEngine.class, engine, "remoteGtpExpectedStopCommandId");
+    assertTrue(stop > 0);
+    return stop;
   }
 
   @Test
