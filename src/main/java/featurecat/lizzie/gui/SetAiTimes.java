@@ -528,7 +528,14 @@ public class SetAiTimes extends JDialog {
           "kata-time-fisher-increment-secs", Lizzie.config.kataTimeFisherIncrementSecs);
       Lizzie.config.playponder = getPonder();
       Lizzie.config.leelazConfig.putOpt("play-ponder", Lizzie.config.playponder);
-      LizzieFrame.sendAiTime(true, Lizzie.leelaz, true);
+      try {
+        LizzieFrame.sendAiTime(true, Lizzie.leelaz, true);
+      } catch (IllegalStateException notApplied) {
+        // The engine still owes a search-limit restore, or a game start is reading its limits.
+        // Keep the saved settings and the rest of this dialog, and say the engine did not take them.
+        Utils.showMsgNoModal(
+            Lizzie.resourceBundle.getString("AnalysisSettings.reuseStatus.engine_state_unrestored"));
+      }
 
       DecimalFormat FORMAT_HANDICAP = new DecimalFormat("0");
 

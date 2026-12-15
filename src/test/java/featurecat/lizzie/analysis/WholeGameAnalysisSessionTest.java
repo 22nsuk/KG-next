@@ -340,6 +340,7 @@ class WholeGameAnalysisSessionTest {
       waitForRequest(resumedEngine);
       assertEquals(List.of(second), resumedEngine.requestedNodes);
       assertEquals(500, resumedEngine.requestedVisits);
+      assertEquals(AnalysisEngine.SharedGtpOrder.MAINLINE, resumedEngine.requestedOrder);
       session.cancel();
       drainEdt();
     }
@@ -689,6 +690,7 @@ class WholeGameAnalysisSessionTest {
         assertEquals(List.of(first), resumed.requestedNodes);
         assertEquals(500, resumed.requestedVisits);
         assertSame(run, resumed.requestedRunToken);
+        assertEquals(AnalysisEngine.SharedGtpOrder.MAINLINE, resumed.requestedOrder);
         assertEquals(2, creations.get());
       } finally {
         fixture.session.cancel();
@@ -1398,6 +1400,7 @@ class WholeGameAnalysisSessionTest {
     private List<Integer> requestedTargets;
     private List<Object> requestedTokens;
     private volatile Object requestedRunToken;
+    private volatile SharedGtpOrder requestedOrder;
     private Integer requestResultOverride;
     private boolean loaded = true;
     private boolean shared;
@@ -1455,25 +1458,21 @@ class WholeGameAnalysisSessionTest {
     }
 
     @Override
-    public int startWholeGameRequest(
-        List<BoardHistoryNode> requestedNodes, int targetVisits, boolean includeOwnership) {
-      return startWholeGameRequest(requestedNodes, targetVisits, includeOwnership, null);
-    }
-
-    @Override
-    public int startWholeGameRequest(
+    int startWholeGameRequest(
         List<BoardHistoryNode> requestedNodes,
         int targetVisits,
         boolean includeOwnership,
-        Object runToken) {
+        Object runToken,
+        SharedGtpOrder sharedGtpOrder) {
       requestCount++;
       if (requestedTargets == null) requestedTargets = new ArrayList<>();
       if (requestedTokens == null) requestedTokens = new ArrayList<>();
       requestedTargets.add(targetVisits);
       requestedTokens.add(runToken);
       requestedRunToken = runToken;
-      this.requestedNodes = List.copyOf(requestedNodes);
+      requestedOrder = sharedGtpOrder;
       requestedVisits = targetVisits;
+      this.requestedNodes = List.copyOf(requestedNodes);
       boolean complete = completeByInstallingAnalysis || (completeBaselineOnly && targetVisits == 32);
       if (complete) {
         for (BoardHistoryNode node : requestedNodes) {

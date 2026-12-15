@@ -17,6 +17,7 @@ import featurecat.lizzie.enginegame.EngineGamePlan;
 import featurecat.lizzie.enginegame.EngineGamePlans;
 import featurecat.lizzie.analysis.remote.EngineTransport;
 import featurecat.lizzie.gui.BottomToolbar;
+import featurecat.lizzie.gui.DesktopTimeControl;
 import featurecat.lizzie.gui.GtpConsolePane;
 import featurecat.lizzie.gui.JFontMenu;
 import featurecat.lizzie.gui.LizzieFrame;
@@ -44,6 +45,8 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -355,6 +358,48 @@ class EngineManagerEngineGameStateMachineTest {
     assertEquals(original, Lizzie.board.getHistory().getGameInfo().getKomi());
     assertFalse(black.commandText().contains("analyze"));
     assertFalse(white.commandText().contains("analyze"));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void runtimeKomiDeadlineWaitsOnTheMonotonicScheduler(boolean answered) throws Exception {
+    // java.util.Timer waits on wall-clock time: a backward clock step held a 500 ms deadline for
+    // 2.3 s. The deadline must live on a ScheduledThreadPoolExecutor (System.nanoTime) instead.
+    ScheduledThreadPoolExecutor deadlines =
+        GtpResponseTimeoutScheduler.create("test-engine-game-command-deadlines");
+    white.commandDeadlines = deadlines;
+    try {
+      ImmediateUiEngineManager manager = installManager();
+      EngineManager.EngineGameOwnerTransaction owner =
+          activeTransaction(manager, gameInfo(), black, 0);
+      EngineManager.pauseEngineGame(owner);
+      white.komiTimeoutMillis = 500L;
+      double original = Lizzie.board.getHistory().getGameInfo().getKomi();
+      assertTrue(EngineManager.reviseEngineGameKomi(owner, 8.5, () -> {}));
+      awaitKomiCommands("8.5");
+      assertEquals(1, deadlines.getQueue().size(), "white's komi deadline must be scheduled");
+      settleEngineGameCommands(black);
+      if (answered) {
+        settleEngineGameCommands(white);
+        awaitOperationsReleased(owner);
+        assertEquals(8.5, Lizzie.board.getHistory().getGameInfo().getKomi());
+        assertEquals(0, deadlines.getCompletedTaskCount());
+      } else {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (EngineManager.engineGameKomiState(owner).failure() == null
+            && System.nanoTime() < deadline) Thread.sleep(5L);
+        String failure = EngineManager.engineGameKomiState(owner).failure();
+        assertNotNull(failure);
+        assertTrue(failure.contains(EngineGameCommandFailure.timeout()), failure);
+        awaitOperationsReleased(owner);
+        assertEquals(original, Lizzie.board.getHistory().getGameInfo().getKomi());
+        awaitCondition(() -> deadlines.getCompletedTaskCount() == 1);
+      }
+      assertEquals(0, deadlines.getQueue().size(), "a settled command must leave no deadline");
+    } finally {
+      white.commandDeadlines = null;
+      deadlines.shutdownNow();
+    }
   }
 
   @Test
@@ -4208,6 +4253,39 @@ class EngineManagerEngineGameStateMachineTest {
     assertEquals(EngineManager.EngineGamePhase.FAILED, transaction.phase());
   }
 
+  /**
+   * An engine game's clock first reads the search limits it will put back after the game. KataGo
+   * 1.4 to 1.11 list {@code kata-get-param} but answer these limits with an error, which would fail
+   * the game's start.
+   */
+  @ParameterizedTest
+  @CsvSource({"1.11.0, false", "1.12.0, true", "1.18.2, true"})
+  void engineGameClockReadsTheLimitsOnlyFromEnginesThatAnswerThem(
+      String version, boolean answersLimits) throws Exception {
+    ImmediateUiEngineManager manager = installManager();
+    EngineManager.EngineGameOwnerTransaction transaction = beginPreparing(manager, gameInfo());
+    readyForSearchLimitReads(black, version);
+
+    assertTrue(
+        EngineManager.runEngineGameIoStepForTest(
+            transaction,
+            () ->
+                DesktopTimeControl.applyEngineGameTime(
+                    black, DesktopTimeControl.SideMode.FIXED, 5, "")));
+    for (String key : List.of("maxVisits", "maxPlayouts", "maxTime")) {
+      String read = "kata-get-param " + key;
+      if (!black.commandText().contains(read)) continue;
+      int id = commandIdFor(black.commandText(), read);
+      black.processCommandResponseLineForTest(
+          answersLimits ? "=" + id + " 1125899906842624" : "?" + id + " Invalid parameter");
+    }
+    black.processCommandResponseLineForTest(
+        "=" + commandIdFor(black.commandText(), "time_settings 0 5 1"));
+
+    assertEquals(EngineManager.EngineGamePhase.PREPARING, transaction.phase());
+    assertEquals(answersLimits ? 3 : 0, commandLineCount(black.commandText(), "kata-get-param"));
+  }
+
   @Test
   void engineGameCommandsUseDedicatedIdsOnlyAfterNameRecognition() throws Exception {
     ImmediateUiEngineManager manager = installManager();
@@ -7018,6 +7096,21 @@ class EngineManagerEngineGameStateMachineTest {
         output.lines().map(String::trim).filter(line -> line.contains(command)).count();
   }
 
+  /** A KataGo that has listed the parameter commands and answered {@code version}. */
+  private static void readyForSearchLimitReads(Leelaz engine, String version) throws Exception {
+    engine.isKatago = true;
+    engine.commandLists.addAll(List.of("kata-get-param", "kata-set-param"));
+    Field commandListReady = Leelaz.class.getDeclaredField("endGetCommandList");
+    commandListReady.setAccessible(true);
+    commandListReady.setBoolean(engine, true);
+    Method current = Leelaz.class.getDeclaredMethod("currentReaderStreamBinding");
+    current.setAccessible(true);
+    Object binding = current.invoke(engine);
+    Field reported = binding.getClass().getDeclaredField("reportedEngineVersion");
+    reported.setAccessible(true);
+    reported.set(binding, version);
+  }
+
   private static EngineCountDown engineClock(
       String settings, Leelaz engine, boolean blackToPlay) {
     EngineCountDown clock = new EngineCountDown();
@@ -7522,6 +7615,7 @@ class EngineManagerEngineGameStateMachineTest {
   private static final class StateMachineLeelaz extends Leelaz {
     private long tuningTimeoutMillis = TimeUnit.SECONDS.toMillis(120L);
     private long komiTimeoutMillis = TimeUnit.SECONDS.toMillis(30L);
+    private volatile ScheduledExecutorService commandDeadlines;
     private final AtomicInteger maybeAdjustPdaCalls = new AtomicInteger();
     private final AtomicInteger exactAnalysisActions = new AtomicInteger();
     private final AtomicInteger ordinaryAnalysisActions = new AtomicInteger();
@@ -8013,6 +8107,12 @@ class EngineManagerEngineGameStateMachineTest {
     @Override
     protected long engineGameCommandResponseTimeoutMillis() {
       return komiTimeoutMillis;
+    }
+
+    @Override
+    ScheduledExecutorService engineGameCommandDeadlineScheduler() {
+      ScheduledExecutorService deadlines = commandDeadlines;
+      return deadlines != null ? deadlines : super.engineGameCommandDeadlineScheduler();
     }
   }
 

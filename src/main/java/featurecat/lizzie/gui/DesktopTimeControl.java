@@ -1,10 +1,9 @@
 package featurecat.lizzie.gui;
 
 import featurecat.lizzie.Config;
+import featurecat.lizzie.analysis.GtpCommandText;
 import featurecat.lizzie.analysis.Leelaz;
-import featurecat.lizzie.analysis.remote.RemoteComputeConfig;
 import java.util.List;
-import java.util.function.Supplier;
 
 public final class DesktopTimeControl {
   public enum Mode {
@@ -96,32 +95,58 @@ public final class DesktopTimeControl {
   /** KataGo's maxTime default and the value KG-next sends for an unlimited fixed move time. */
   private static final double UNLIMITED_MAX_TIME_SECONDS = 1e20;
 
-  /**
-   * Commands for the new-game visits and playouts fields.
-   *
-   * <p>When both fields are unlimited and the move time is unlimited too, these commands would
-   * leave a move with no limit at all, so {@code genmove} would never answer. They are left out
-   * then, and the engine keeps its own visits, playouts and time fallback. With engine-owned time,
-   * {@code engineMaxTime} is asked for the engine's current maxTime, and only in that case; null
-   * means unknown and counts as unlimited.
-   */
-  static List<String> searchLimitCommands(
-      Mode mode, int fixedSeconds, int visits, int playouts, Supplier<String> engineMaxTime) {
-    if (visits <= 0 && playouts <= 0 && !limitsMoveTime(mode, fixedSeconds, engineMaxTime)) {
-      return List.of();
+  /** Only count limits the transport can actually apply. WebSocket rejects maxPlayouts. */
+  record SearchLimits(
+      Mode mode, int fixedSeconds, String advancedCommand, int visits, int playouts, boolean webSocket) {
+    private boolean hasCountLimit() {
+      return visits > 0 || (!webSocket && playouts > 0);
     }
-    return List.of(
-        "kata-set-param maxVisits " + (visits > 0 ? visits : UNLIMITED_SEARCH_COUNT),
-        "kata-set-param maxPlayouts " + (playouts > 0 ? playouts : UNLIMITED_SEARCH_COUNT));
+
+    boolean needsEngineTime() {
+      return !hasCountLimit() && mode == Mode.ENGINE_OWNED;
+    }
+
+    List<String> commands(String engineMaxTime) {
+      if (!hasCountLimit() && !limitsMoveTime(engineMaxTime)) return List.of();
+      String visitCommand = "kata-set-param maxVisits " + (visits > 0 ? visits : UNLIMITED_SEARCH_COUNT);
+      if (webSocket) return List.of(visitCommand);
+      return List.of(
+          visitCommand,
+          "kata-set-param maxPlayouts " + (playouts > 0 ? playouts : UNLIMITED_SEARCH_COUNT));
+    }
+
+    private boolean limitsMoveTime(String engineMaxTime) {
+      return switch (mode) {
+        case ENGINE_OWNED -> isFiniteMaxTime(engineMaxTime);
+        case FIXED -> fixedSeconds > 0;
+        case RAW_ADVANCED -> rawClockLimitsMove(advancedCommand);
+        case KATAGO_ADVANCED -> true;
+      };
+    }
   }
 
-  private static boolean limitsMoveTime(
-      Mode mode, int fixedSeconds, Supplier<String> engineMaxTime) {
-    return switch (mode) {
-      case ENGINE_OWNED -> isFiniteMaxTime(engineMaxTime.get());
-      case FIXED -> fixedSeconds > 0;
-      case RAW_ADVANCED, KATAGO_ADVANCED -> true;
+  private static boolean rawClockLimitsMove(String command) {
+    String[] words = GtpCommandText.parse(command).payload().split("\\s+");
+    if (words.length < 2) return false;
+    if (words[0].equals("time_settings")) return canadianClockLimitsMove(words, 1);
+    if (!words[0].equals("kata-time_settings") && !words[0].equals("kgs-time_settings")) {
+      return false;
+    }
+    return switch (words[1].toLowerCase(java.util.Locale.ROOT)) {
+      case "canadian" -> canadianClockLimitsMove(words, 2);
+      case "absolute", "byoyomi", "fischer", "fischer-capped" -> true;
+      default -> false; // Includes "none".
     };
+  }
+
+  // GTP and KataGo treat positive overtime with zero stones as no clock.
+  private static boolean canadianClockLimitsMove(String[] words, int start) {
+    if (words.length < start + 3) return false;
+    try {
+      return Integer.parseInt(words[start + 2]) > 0 || Double.parseDouble(words[start + 1]) == 0;
+    } catch (NumberFormatException invalid) {
+      return false;
+    }
   }
 
   /** Reads KataGo's {@code 1e+20} and the WebSocket adapter's {@code 1.0E20} alike. */
@@ -174,7 +199,7 @@ public final class DesktopTimeControl {
       sendEngineGameFixedTime(engine, fixedSeconds);
       return;
     }
-    engine.sendCommand(advancedCommand);
+    engine.sendSearchLimitCommand(advancedCommand);
   }
 
   public static int fixedSecondsForToolbar(
@@ -185,15 +210,14 @@ public final class DesktopTimeControl {
   public static void sendEngineGameFixedTime(Leelaz engine, int seconds) {
     if (seconds <= 0) return;
     if (isWebSocket(engine)) {
-      engine.sendCommand("kata-time_settings none");
-      engine.sendCommand(LizzieFrame.buildKataGoFixedMoveTimeCommand(seconds));
+      engine.sendSearchLimitCommand("kata-time_settings none");
+      engine.sendSearchLimitCommand(LizzieFrame.buildKataGoFixedMoveTimeCommand(seconds));
     } else {
-      engine.sendCommand(LizzieFrame.buildDefaultAiMoveTimeSettings(seconds));
+      engine.sendSearchLimitCommand(LizzieFrame.buildDefaultAiMoveTimeSettings(seconds));
     }
   }
 
   static boolean isWebSocket(Leelaz engine) {
-    return engine != null
-        && RemoteComputeConfig.isCustomWebSocketEngineCommand(engine.getEngineCommand());
+    return engine != null && engine.usesKataGoWebSocket();
   }
 }

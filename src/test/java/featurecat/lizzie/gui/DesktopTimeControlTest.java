@@ -144,6 +144,25 @@ class DesktopTimeControlTest {
   }
 
   @Test
+  void engineGameClockCommandsAreRecordedForTheRestoreAfterTheGame() throws Exception {
+    RecordingLeelaz websocket = new RecordingLeelaz(RemoteComputeConfig.COMMAND_CUSTOM_WS);
+    RecordingLeelaz local = new RecordingLeelaz("katago gtp");
+    RecordingLeelaz advanced = new RecordingLeelaz("katago gtp");
+
+    DesktopTimeControl.applyEngineGameTime(
+        websocket, DesktopTimeControl.SideMode.FIXED, 4, "time_settings 30 5 1");
+    DesktopTimeControl.applyEngineGameTime(
+        local, DesktopTimeControl.SideMode.FIXED, 4, "time_settings 30 5 1");
+    DesktopTimeControl.applyEngineGameTime(
+        advanced, DesktopTimeControl.SideMode.RAW_ADVANCED, 4, "time_settings 30 5 1");
+
+    for (RecordingLeelaz engine : List.of(websocket, local, advanced)) {
+      assertFalse(engine.commands.isEmpty());
+      assertEquals(engine.commands, engine.recorded);
+    }
+  }
+
+  @Test
   void engineGameWithoutClockSendsNoTimeCommand() throws Exception {
     RecordingLeelaz websocket = new RecordingLeelaz(RemoteComputeConfig.COMMAND_CUSTOM_WS);
 
@@ -448,19 +467,46 @@ class DesktopTimeControlTest {
       int playouts,
       String engineMaxTime,
       AtomicInteger asked) {
-    return DesktopTimeControl.searchLimitCommands(
-        mode,
-        fixedSeconds,
-        visits,
-        playouts,
-        () -> {
-          asked.incrementAndGet();
-          return engineMaxTime;
-        });
+    var limits =
+        new DesktopTimeControl.SearchLimits(
+            mode, fixedSeconds, "kata-time_settings absolute 60", visits, playouts, false);
+    if (limits.needsEngineTime()) asked.incrementAndGet();
+    return limits.commands(engineMaxTime);
+  }
+
+  @Test
+  void noClockCommandsCannotRemoveTheLastSearchLimit() {
+    for (String command : List.of(
+        "kata-time_settings none", "42 kgs-time_settings NONE # no clock",
+        "time_settings 0 5 0", "kata-time_settings canadian 0 5.0 0")) {
+      var limits = new DesktopTimeControl.SearchLimits(
+          DesktopTimeControl.Mode.RAW_ADVANCED, 0, command, 0, 0, false);
+      assertEquals(List.of(), limits.commands(null), command);
+    }
+    for (String command : List.of("time_settings 30 0 0", "kata-time_settings canadian 0 5 1")) {
+      var limits = new DesktopTimeControl.SearchLimits(
+          DesktopTimeControl.Mode.RAW_ADVANCED, 0, command, 0, 0, false);
+      assertEquals(List.of(UNLIMITED_VISITS, UNLIMITED_PLAYOUTS), limits.commands(null), command);
+    }
+  }
+
+  @Test
+  void webSocketCannotRelyOnOrSendPlayoutLimits() {
+    var limits = new DesktopTimeControl.SearchLimits(
+        DesktopTimeControl.Mode.ENGINE_OWNED, 0, "", 0, 300, true);
+    assertTrue(limits.needsEngineTime());
+    assertEquals(List.of(), limits.commands("1.0E20"));
+    assertEquals(List.of(), limits.commands(null));
+    assertEquals(List.of(UNLIMITED_VISITS), limits.commands("5"));
+    assertEquals(List.of("kata-set-param maxVisits 200"),
+        new DesktopTimeControl.SearchLimits(DesktopTimeControl.Mode.FIXED, 0, "", 200, 0, true)
+            .commands(null));
   }
 
   private static final class RecordingLeelaz extends Leelaz {
     private final List<String> commands = new ArrayList<>();
+    /** Commands sent so that the engine records them for the restore after the game. */
+    private final List<String> recorded = new ArrayList<>();
 
     private RecordingLeelaz(String command) throws Exception {
       super(command);
@@ -469,6 +515,12 @@ class DesktopTimeControlTest {
     @Override
     public void sendCommand(String command) {
       commands.add(command);
+    }
+
+    @Override
+    public void sendSearchLimitCommand(String command) {
+      recorded.add(command);
+      super.sendSearchLimitCommand(command);
     }
   }
 }
