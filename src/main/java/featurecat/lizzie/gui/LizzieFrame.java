@@ -583,6 +583,7 @@ public class LizzieFrame extends JFrame {
 
   public AnalysisEngine analysisEngine;
   private WholeGameAnalysisSession wholeGameAnalysisSession;
+  private Runnable wholeGamePreemptedQuickResume;
   private WholeGameAnalysisDialog wholeGameAnalysisDialog;
   private boolean reopenWholeGameAnalysisAfterHandoff;
   private WholeGameAnalysisResultView wholeGameAnalysisResultView;
@@ -16697,6 +16698,7 @@ public class LizzieFrame extends JFrame {
       Utils.showMsg(Lizzie.resourceBundle.getString("WholeGameAnalysis.conflict"));
       return false;
     }
+    Runnable preemptedQuickResume = captureWholeGamePreemptedQuickResume();
     if (analysisEngine != null && analysisEngine.isAnalysisInProgress()) {
       if (!analysisEngine.isSilentAnalysisInProgress()) {
         Utils.showMsg(Lizzie.resourceBundle.getString("WholeGameAnalysis.conflict.analysis"));
@@ -16721,6 +16723,7 @@ public class LizzieFrame extends JFrame {
     }
     WholeGameAnalysisSession session = new WholeGameAnalysisSession(this, plan, dialog);
     wholeGameAnalysisSession = session;
+    wholeGamePreemptedQuickResume = preemptedQuickResume;
     dialog.setSession(session);
     cancelAutomaticQuickAnalysis(AutomaticQuickAnalysisTask.CancelReason.MANUAL_AUTO);
     quickAnalysisAdapter().invalidateStartup();
@@ -16833,6 +16836,44 @@ public class LizzieFrame extends JFrame {
     }
   }
 
+  /**
+   * A cancelled independent quick task no longer calls its ordinary completion listener. If the
+   * whole-game session completes without taking over foreground analysis, preserve that task's
+   * resumption policy after its physical release. A shared lease owns its own restoration.
+   */
+  private Runnable captureWholeGamePreemptedQuickResume() {
+    AutomaticQuickAnalysisTask task = automaticQuickAnalysisTask;
+    BoardHistoryNode root = currentHistoryRoot();
+    Leelaz primary = Lizzie.leelaz;
+    if (task == null
+        || !task.isActive()
+        || automaticQuickAnalysisRoot != root
+        || primary == null
+        || isUserAnalysisPaused()
+        || task.requiresForegroundRestore()
+        || (analysisEngine != null && analysisEngine.usesSharedForegroundEngine())) {
+      return null;
+    }
+    long primaryGeneration = Lizzie.capturePrimaryEngineGenerationSnapshot(primary);
+    Object incarnation = primary.engineIncarnationToken();
+    return () ->
+        task.whenSettled(
+            settlement -> {
+              if (settlement.restore().permitsForegroundAnalysis()
+                  && task == automaticQuickAnalysisTask
+                  && root == currentHistoryRoot()
+                  && primary == Lizzie.leelaz
+                  && primaryGeneration >= 0
+                  && primaryGeneration == Lizzie.capturePrimaryEngineGenerationSnapshot(primary)
+                  && incarnation == primary.engineIncarnationToken()
+                  && analysisEngine == null
+                  && !isWholeGameAnalysisConflict()
+                  && !primary.isPondering()) {
+                resumeForegroundAnalysisForCurrentPosition(settlement.positionAlreadyConfirmed());
+              }
+            });
+  }
+
   public void onWholeGameAnalysisFinished(
       WholeGameAnalysisSession session,
       AnalysisEngine completedEngine,
@@ -16847,10 +16888,15 @@ public class LizzieFrame extends JFrame {
       analysisEngine = null;
     }
     wholeGameAnalysisSession = null;
+    Runnable preemptedQuickResume = wholeGamePreemptedQuickResume;
+    wholeGamePreemptedQuickResume = null;
     if (resumeForegroundAnalysis) {
       resumeForegroundAnalysisAfterQuickAnalysisComplete();
     } else {
       refresh();
+      if (completedEngine == null && preemptedQuickResume != null) {
+        preemptedQuickResume.run();
+      }
     }
     refreshCompletedAnalysisProgress();
     if (complete || reopen) {
