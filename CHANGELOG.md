@@ -4,7 +4,7 @@ All notable maintenance updates to this fork are documented here.
 
 ## Unreleased
 
-## next-2026-12-16.1
+## next-2026-12-16.2
 
 ### KG-next
 
