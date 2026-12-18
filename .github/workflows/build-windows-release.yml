@@ -79,6 +79,8 @@ jobs:
         shell: powershell
         run: |
           choco install wixtoolset --no-progress -y
+          # Git for Windows 2.56.1(2) stopped shipping unzip, which prepare_bundled_katago.sh needs.
+          choco install unzip --no-progress -y
           choco install 7zip --no-progress -y
 
       - name: Set up Maven for this job

@@ -399,6 +399,85 @@ class LeelazEdtCommandDispatchTest {
   }
 
   @ParameterizedTest
+  @ValueSource(strings = {
+      "same", "reselect", "rebind", "force-replace", "force-same",
+      "queued-reselect", "queued-same", "queued-contended-same"
+  })
+  void delayedPonderChecksOwnershipAtCommandAdmission(String change) throws Exception {
+    installGlobals();
+    var previousBoard = Lizzie.board;
+    var previousMenu = LizzieFrame.menu;
+    var previousAllow = LizzieFrame.allowcoords;
+    try {
+      Lizzie.board = new featurecat.lizzie.rules.Board();
+      QuietFrame frame = allocate(QuietFrame.class);
+      Lizzie.frame = frame;
+      LizzieFrame.menu = allocate(QuietMenu.class);
+      Leelaz engine = new Leelaz("");
+      var output = new ByteArrayOutputStream();
+      engine.installCommandOutputForTest(output);
+      engine.started = engine.isLoaded = engine.isKatago = true;
+      Leelaz replacement = new Leelaz("");
+      Lizzie.setPrimaryEngine(engine);
+      frame.isKeepingForce = change.startsWith("force-");
+      if (frame.isKeepingForce) LizzieFrame.allowcoords = "D4";
+      long generation = Lizzie.capturePrimaryEngineGenerationSnapshot(engine);
+      Object reader = engine.engineIncarnationToken();
+      // Ponder has entered, but the command has not reached the engine queue yet.
+      frame.beforeAnalysisCommand = () -> {
+        if ("force-replace".equals(change)) Lizzie.setPrimaryEngine(replacement);
+        if ("reselect".equals(change)) Lizzie.setPrimaryEngine(engine);
+        if ("rebind".equals(change)) engine.installFreshCommandOutputForTest(output);
+      };
+
+      boolean queued = change.startsWith("queued-");
+      boolean expected = change.endsWith("same");
+      Field busy = Leelaz.class.getDeclaredField("normalCommandSendInProgress");
+      busy.setAccessible(true);
+      if (queued) busy.setBoolean(engine, true);
+      assertEquals(expected || queued, engine.resumePonderIfCurrent(generation, reader));
+      assertTrue(frame.commandReached);
+      if (queued) {
+        assertEquals(0, output.size());
+        if (!expected) Lizzie.setPrimaryEngine(engine);
+        busy.setBoolean(engine, false);
+        var drain = Leelaz.class.getDeclaredMethod("trySendCommandFromQueue");
+        drain.setAccessible(true);
+        if ("queued-contended-same".equals(change)) {
+          // A primary owner awaiting a reply must not suppress or deadlock an admitted writer.
+          Field lockField = Lizzie.class.getDeclaredField("PRIMARY_ENGINE_LOCK");
+          lockField.setAccessible(true);
+          var lock = (java.util.concurrent.locks.ReentrantLock) lockField.get(null);
+          lock.lock();
+          try {
+            CompletableFuture.supplyAsync(() -> {
+              try { return drain.invoke(engine); }
+              catch (ReflectiveOperationException e) { throw new AssertionError(e); }
+            }).get(3, TimeUnit.SECONDS);
+          } finally {
+            lock.unlock();
+          }
+        } else {
+          drain.invoke(engine);
+        }
+      }
+      assertEquals(expected, output.toString(StandardCharsets.UTF_8).contains("kata-analyze"));
+      assertEquals(expected, engine.isPondering());
+      assertFalse(replacement.isPondering());
+      if (!expected && Lizzie.leelaz == engine) {
+        frame.beforeAnalysisCommand = null;
+        assertTrue(engine.resumePonderIfCurrent(
+            Lizzie.capturePrimaryEngineGenerationSnapshot(engine), engine.engineIncarnationToken()));
+        assertTrue(output.toString(StandardCharsets.UTF_8).contains("kata-analyze"));
+      }
+    } finally {
+      Lizzie.board = previousBoard;
+      LizzieFrame.menu = previousMenu;
+      LizzieFrame.allowcoords = previousAllow;
+    }
+  }
+
+  @ParameterizedTest
   @CsvSource({"false, false", "true, false", "false, true", "true, true"})
   void consoleReponderPreservesUserPauseInEitherOrder(boolean mirrored, boolean reponderFirst)
       throws Exception {
@@ -523,7 +602,12 @@ class LeelazEdtCommandDispatchTest {
   }
 
   private static final class QuietFrame extends LizzieFrame {
-    @Override public void onMainEnginePonder() {}
+    private Runnable beforeAnalysisCommand;
+    private boolean commandReached;
+    @Override public void onMainEnginePonder() {
+      commandReached = true;
+      if (beforeAnalysisCommand != null) beforeAnalysisCommand.run();
+    }
     @Override public void clearSelectImage() {}
   }
 

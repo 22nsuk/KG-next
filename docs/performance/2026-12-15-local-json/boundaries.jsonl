@@ -1,0 +1,38 @@
+{"mode":"normal","visits":[500,500,500,500,500,500,500,500,500],"diagnostics":[],"replies":18,"positions":9,"label":"A-nz-original","state":"COMPLETE","requests":[[0],[1],[2],[3],[4],[5],[6],[7],[8],[0],[1],[2],[3],[4],[5],[6],[7],[8]]}
+{"mode":"normal","visits":[500,500,500,500,500],"diagnostics":[],"replies":10,"positions":5,"label":"A-single-original","state":"COMPLETE","requests":[[0],[1],[2],[3],[4],[0],[1],[2],[3],[4]]}
+{"mode":"normal","visits":[-1,-1,-1,-1,-1,-1],"diagnostics":[],"replies":0,"positions":6,"label":"A-nocapture-original","state":"FAILED","requests":[]}
+{"mode":"normal","visits":[-1,-1,-1,-1,-1,-1],"diagnostics":[],"replies":0,"positions":6,"label":"A-nocapture-retry","state":"FAILED","requests":[]}
+{"mode":"normal","visits":[500,500,500,500,500],"diagnostics":[],"replies":10,"positions":5,"label":"A-nocapture-trimmed","state":"COMPLETE","requests":[[0],[1],[2],[3],[4],[0],[1],[2],[3],[4]]}
+{"mode":"normal","visits":[500,500,500,500,500],"diagnostics":[],"replies":10,"positions":5,"label":"A-occupied-original","state":"COMPLETE","requests":[[0],[1],[2],[3],[4],[0],[1],[2],[3],[4]]}
+{"mode":"normal","visits":[500,500],"diagnostics":[],"replies":4,"positions":2,"label":"A-ko-original","state":"COMPLETE","requests":[[0],[1],[0],[1]]}
+{"mode":"normal","visits":[-1,-1,-1,-1,-1,-1],"diagnostics":[{"field":"moves","id":"6","error":"Illegal move 4: A9"}],"replies":0,"positions":6,"label":"A-synthetic-single-original","state":"FAILED","requests":[[0],[1],[2],[3],[4],[5]]}
+{"mode":"normal","visits":[-1,-1,-1,-1,-1,-1],"diagnostics":[{"field":"moves","id":"6","error":"Illegal move 4: A9"}],"replies":0,"positions":6,"label":"A-synthetic-single-retry","state":"FAILED","requests":[[0],[1],[2],[3],[4],[5]]}
+{"mode":"normal","visits":[500,500,500,500,500],"diagnostics":[],"replies":10,"positions":5,"label":"A-synthetic-single-trimmed","state":"COMPLETE","requests":[[0],[1],[2],[3],[4],[0],[1],[2],[3],[4]]}
+{"mode":"normal","visits":[-1,-1,-1,-1,-1,-1],"diagnostics":[{"field":"moves","id":"6","error":"Illegal move 4: A8"}],"replies":0,"positions":6,"label":"A-synthetic-occupied-original","state":"FAILED","requests":[[0],[1],[2],[3],[4],[5]]}
+{"mode":"normal","visits":[-1,-1,-1,-1,-1,-1],"diagnostics":[{"field":"moves","id":"6","error":"Illegal move 4: A8"}],"replies":0,"positions":6,"label":"A-synthetic-occupied-retry","state":"FAILED","requests":[[0],[1],[2],[3],[4],[5]]}
+{"mode":"normal","visits":[500,500,500,500,500],"diagnostics":[],"replies":10,"positions":5,"label":"A-synthetic-occupied-trimmed","state":"COMPLETE","requests":[[0],[1],[2],[3],[4],[0],[1],[2],[3],[4]]}
+{"mode":"normal","visits":[500,500,500,500,500,500,500,500,500],"diagnostics":[],"replies":18,"positions":9,"label":"B-nz-original","state":"COMPLETE","requests":[[0],[1,2,3,4,5,6],[7,8],[0],[1,2,3,4,5,6],[7,8]]}
+{"mode":"normal","visits":[500,500,500,500,500],"diagnostics":[],"replies":10,"positions":5,"label":"B-single-original","state":"COMPLETE","requests":[[0],[1,2,3,4],[0],[1,2,3,4]]}
+{"mode":"normal","visits":[-1,-1,-1,-1,-1,-1],"diagnostics":[],"replies":0,"positions":6,"label":"B-nocapture-original","state":"FAILED","requests":[]}
+{"mode":"normal","visits":[-1,-1,-1,-1,-1,-1],"diagnostics":[],"replies":0,"positions":6,"label":"B-nocapture-retry","state":"FAILED","requests":[]}
+{"mode":"normal","visits":[500,500,500,500,500],"diagnostics":[],"replies":10,"positions":5,"label":"B-nocapture-trimmed","state":"COMPLETE","requests":[[0],[1,2,3,4],[0],[1,2,3,4]]}
+{"mode":"normal","visits":[500,500,500,500,500],"diagnostics":[],"replies":10,"positions":5,"label":"B-occupied-original","state":"COMPLETE","requests":[[0],[1,2,3,4],[0],[1,2,3,4]]}
+{"mode":"normal","visits":[500,500],"diagnostics":[],"replies":4,"positions":2,"label":"B-ko-original","state":"COMPLETE","requests":[[0],[1],[0],[1]]}
+{"mode":"normal","visits":[-1,-1,-1,-1,-1,-1],"diagnostics":[{"field":"moves","id":"2","error":"Illegal move 4: A9"}],"replies":0,"positions":6,"label":"B-synthetic-single-original","state":"FAILED","requests":[[0],[1,2,3,4,5]]}
+{"mode":"normal","visits":[-1,-1,-1,-1,-1,-1],"diagnostics":[{"field":"moves","id":"2","error":"Illegal move 4: A9"}],"replies":0,"positions":6,"label":"B-synthetic-single-retry","state":"FAILED","requests":[[0],[1,2,3,4,5]]}
+{"mode":"normal","visits":[500,500,500,500,500],"diagnostics":[],"replies":10,"positions":5,"label":"B-synthetic-single-trimmed","state":"COMPLETE","requests":[[0],[1,2,3,4],[0],[1,2,3,4]]}
+{"mode":"normal","visits":[-1,-1,-1,-1,-1,-1],"diagnostics":[{"field":"moves","id":"6","error":"Illegal move 4: A8"}],"replies":0,"positions":6,"label":"B-synthetic-occupied-original","state":"FAILED","requests":[[0],[1,2,3,4],[5]]}
+{"mode":"normal","visits":[-1,-1,-1,-1,-1,-1],"diagnostics":[{"field":"moves","id":"6","error":"Illegal move 4: A8"}],"replies":0,"positions":6,"label":"B-synthetic-occupied-retry","state":"FAILED","requests":[[0],[1,2,3,4],[5]]}
+{"mode":"normal","visits":[500,500,500,500,500],"diagnostics":[],"replies":10,"positions":5,"label":"B-synthetic-occupied-trimmed","state":"COMPLETE","requests":[[0],[1,2,3,4],[0],[1,2,3,4]]}
+{"mode":"prefix-first","visits":[32,32,32,32,32,-1],"diagnostics":[{"field":"moves","id":"6","error":"Illegal move 4: A9"}],"replies":5,"positions":6,"label":"A-synthetic-single-original","state":"FAILED","requests":[[0],[1],[2],[3],[4],[5]]}
+{"mode":"prefix-first","visits":[32,32,32,32,32,-1],"diagnostics":[{"field":"moves","id":"1","error":"Illegal move 4: A9"}],"replies":0,"positions":6,"label":"A-synthetic-single-retry","state":"FAILED","requests":[[5]]}
+{"mode":"prefix-first","visits":[500,500,500,500,500],"diagnostics":[],"replies":5,"positions":5,"label":"A-synthetic-single-trimmed","state":"COMPLETE","requests":[[0],[1],[2],[3],[4]]}
+{"mode":"prefix-first","visits":[32,32,32,32,32,-1],"diagnostics":[{"field":"moves","id":"6","error":"Illegal move 4: A8"}],"replies":5,"positions":6,"label":"A-synthetic-occupied-original","state":"FAILED","requests":[[0],[1],[2],[3],[4],[5]]}
+{"mode":"prefix-first","visits":[32,32,32,32,32,-1],"diagnostics":[{"field":"moves","id":"1","error":"Illegal move 4: A8"}],"replies":0,"positions":6,"label":"A-synthetic-occupied-retry","state":"FAILED","requests":[[5]]}
+{"mode":"prefix-first","visits":[500,500,500,500,500],"diagnostics":[],"replies":5,"positions":5,"label":"A-synthetic-occupied-trimmed","state":"COMPLETE","requests":[[0],[1],[2],[3],[4]]}
+{"mode":"prefix-first","visits":[32,-1,-1,-1,-1,-1],"diagnostics":[{"field":"moves","id":"2","error":"Illegal move 4: A9"}],"replies":1,"positions":6,"label":"B-synthetic-single-original","state":"FAILED","requests":[[0],[1,2,3,4,5]]}
+{"mode":"prefix-first","visits":[32,-1,-1,-1,-1,-1],"diagnostics":[{"field":"moves","id":"1","error":"Illegal move 4: A9"}],"replies":0,"positions":6,"label":"B-synthetic-single-retry","state":"FAILED","requests":[[1,2,3,4,5]]}
+{"mode":"prefix-first","visits":[500,500,500,500,500],"diagnostics":[],"replies":9,"positions":5,"label":"B-synthetic-single-trimmed","state":"COMPLETE","requests":[[1,2,3,4],[0],[1,2,3,4]]}
+{"mode":"prefix-first","visits":[32,32,32,32,32,-1],"diagnostics":[{"field":"moves","id":"6","error":"Illegal move 4: A8"}],"replies":5,"positions":6,"label":"B-synthetic-occupied-original","state":"FAILED","requests":[[0],[1,2,3,4],[5]]}
+{"mode":"prefix-first","visits":[32,32,32,32,32,-1],"diagnostics":[{"field":"moves","id":"1","error":"Illegal move 4: A8"}],"replies":0,"positions":6,"label":"B-synthetic-occupied-retry","state":"FAILED","requests":[[5]]}
+{"mode":"prefix-first","visits":[500,500,500,500,500],"diagnostics":[],"replies":5,"positions":5,"label":"B-synthetic-occupied-trimmed","state":"COMPLETE","requests":[[0],[1,2,3,4]]}

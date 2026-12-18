@@ -502,7 +502,11 @@ class AnalysisEngineRequestTest {
               + mode;
       GtpConsolePane previousConsole = Lizzie.gtpConsole;
       Lizzie.gtpConsole = allocate(SilentGtpConsole.class);
-      return new LocalAnalysisSession(new AnalysisEngine(preload), previousConsole);
+      AnalysisEngine worker =
+          "partial-turn-eof".equals(mode)
+              ? new AnalysisEngine(preload, AnalysisEngine.Workload.WHOLE_GAME, 500)
+              : new AnalysisEngine(preload);
+      return new LocalAnalysisSession(worker, previousConsole);
     }
 
     private void assertStopped() throws Exception {
@@ -587,6 +591,12 @@ class AnalysisEngineRequestTest {
         if ("stderr-eof".equals(mode)) System.err.close();
         if ("gated-response".equals(mode) && input.readLine() == null) return;
         int id = new JSONObject(request).getInt("id");
+        if ("partial-turn-eof".equals(mode)) {
+          if (new JSONObject(request).getJSONArray("analyzeTurns").length() == 2) {
+            System.out.println(turnResult(id, 2));
+          }
+          return; // Exit without the other turn.
+        }
         System.err.print("diagnostic fragment without newline: ");
         System.err.flush();
         System.out.println(analysisResult(id, 200, 62.0));
@@ -3271,6 +3281,336 @@ class AnalysisEngineRequestTest {
 
       assertEquals(1, requested);
       assertEquals(1, engine.requestCount());
+    }
+  }
+
+  private static TrackingAnalysisEngine localWholeGameWorker() throws Exception {
+    TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
+    setField(AnalysisEngine.class, engine, "workload", AnalysisEngine.Workload.WHOLE_GAME);
+    return engine;
+  }
+
+  private static String turnResult(int id, int turn) {
+    return new JSONObject(analysisResultWithOwnership(id, 500 + turn, 60.0))
+        .put("turnNumber", turn)
+        .put("rootInfo", new JSONObject().put("visits", 500 + turn))
+        .toString();
+  }
+
+  @Test
+  void localWholeGameGroupsOnlyBoundedPrefixesAndKeepsPerTurnResults() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      var history = passHistoryWithPositions(11);
+      boardWithHistory(history);
+      var positions = WholeGameAnalysisPlan.create(history.getStart(), 32, 500).positions();
+      Lizzie.config.showPvVisits = true;
+      Lizzie.config.useMovesOwnership = true;
+      var engine = localWholeGameWorker();
+      var run = new Object();
+      var completed = new AtomicInteger();
+      var progress = new ArrayList<Integer>();
+      engine.setProgressListener(
+          (done, total) -> {
+            assertEquals(11, total);
+            progress.add(done);
+          });
+      engine.setCompletionCallback(restore -> completed.incrementAndGet());
+      assertEquals(11, engine.startWholeGameRequest(positions, 500, true, run));
+      assertEquals(3, engine.requestCount());
+      assertEquals(11, engine.pendingRequestCount());
+      var root = engine.requestAt(0);
+      var first = engine.requestAt(1);
+      var last = engine.requestAt(2);
+      assertEquals(List.of(0), root.getJSONArray("analyzeTurns").toList());
+      assertEquals(List.of(1, 2, 3, 4, 5, 6, 7, 8), first.getJSONArray("analyzeTurns").toList());
+      assertEquals(List.of(9, 10), last.getJSONArray("analyzeTurns").toList());
+      for (var line : List.of(root, first, last)) {
+        var turns = line.getJSONArray("analyzeTurns");
+        int tail = turns.getInt(turns.length() - 1);
+        var single =
+            AnalysisRequestBuilder.buildRequest(
+                line.getString("id"), positions.get(tail), 500, true, true, true);
+        assertTrue(single.put("analyzeTurns", turns).similar(line));
+      }
+
+      int id = first.getInt("id");
+      int lastId = last.getInt("id");
+      engine.parseResult(new JSONObject(turnResult(id, 2)).put("isDuringSearch", true).toString());
+      engine.parseResult(
+          new JSONObject().put("id", first.get("id")).put("action", "terminate").toString());
+      engine.parseResult(turnResult(id + 1, 2)); // A logical slot is not an on-wire id.
+      engine.parseResult(new JSONObject(turnResult(id, 2)).put("id", "0" + id).toString());
+      engine.parseResult(new JSONObject(turnResult(id, 2)).put("id", id).toString());
+      assertEquals(List.of(0), progress);
+      engine.parseResult(turnResult(lastId, 10));
+      engine.parseResult(turnResult(lastId, 9));
+      engine.parseResult(turnResult(lastId, 10));
+      engine.parseResult(turnResult(root.getInt("id"), 0));
+      for (int turn = 8; turn >= 2; turn--) {
+        engine.parseResult(turnResult(id, turn));
+        engine.parseResult(turnResult(id, turn));
+      }
+      assertTrue(engine.isAnalysisInProgress());
+      assertEquals(0, completed.get());
+      assertEquals(0, positions.get(1).getData().getPlayouts());
+      engine.parseResult(turnResult(id, 1));
+      engine.parseResult(turnResult(id, 1));
+      javax.swing.SwingUtilities.invokeAndWait(() -> {});
+      assertEquals(1, completed.get());
+      assertFalse(engine.isAnalysisInProgress());
+      assertEquals(List.of(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11), progress);
+      for (int turn = 0; turn < positions.size(); turn++) {
+        BoardData data = positions.get(turn).getData();
+        assertEquals(500 + turn, data.rootVisits);
+        assertTrue(data.hasReusablePrimaryAnalysis(500, true, run));
+        assertEquals(first.get("rules").toString(), data.primaryAnalysisProvenance().rules());
+        assertEquals(data.primaryAnalysisProvenance(), data.primaryOwnershipProvenance());
+      }
+    }
+  }
+
+  @Test
+  void localWholeGameSplitsAtSavedMovesSetupAndChangedPlayer() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      var history =
+          SGFParser.parseSgf(
+              "(;SZ[9]KM[7.5];B[aa];W[ca];B[ea];W[ga];B[ia];AB[ii]PL[W];W[ac];B[cc]"
+                  + ";W[ec]PL[W];W[gc];B[ic])",
+              true);
+      boardWithHistory(history);
+      var positions = WholeGameAnalysisPlan.create(history.getStart(), 32, 500).positions();
+      installCompleteAnalysis(positions.get(3).getData(), 900, false);
+      var engine = localWholeGameWorker();
+      assertEquals(10, engine.startWholeGameRequest(positions, 500, false));
+      assertEquals(5, engine.requestCount());
+      int[] selected = {0, 1, 2, 4, 5, 6, 7, 8, 9, 10};
+      int slot = 0;
+      for (int i = 0; i < engine.requestCount(); i++) {
+        var line = engine.requestAt(i);
+        for (Object turn : line.getJSONArray("analyzeTurns")) {
+          var node = positions.get(selected[slot++]);
+          var single =
+              AnalysisRequestBuilder.buildRequest(
+                  line.getString("id"), node, 500, Lizzie.config.showPvVisits, false, false);
+          var prefix = new JSONArray(line.getJSONArray("moves").toList().subList(0, (int) turn));
+          var projected =
+              new JSONObject(line.toString())
+                  .put("moves", prefix)
+                  .put("analyzeTurns", List.of(turn));
+          assertTrue(single.similar(projected), "wire prefix for selected position " + slot);
+        }
+      }
+      assertEquals(selected.length, slot);
+      assertEquals("W", engine.requestAt(3).getString("initialPlayer"));
+      // PL[W] starts a new setup boundary after W[ec]; turns restart relative to that board.
+      assertEquals("W", engine.requestAt(4).getString("initialPlayer"));
+      assertEquals(List.of(1, 2), engine.requestAt(4).getJSONArray("analyzeTurns").toList());
+      assertEquals(900, positions.get(3).getData().getPlayouts());
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {
+    "{}", "{\"turnNumber\":-1}", "{\"turnNumber\":3}", "{\"turnNumber\":\"1\"}",
+    "{\"turnNumber\":1.5}", "{\"turnNumber\":2,\"noResults\":true}",
+    "{\"error\":\"Illegal move\",\"field\":\"moves\"}",
+    "{\"warning\":\"unsupported rules\",\"field\":\"rules\"}",
+    "{\"warning\":\"unsupported turns\",\"field\":\"analyzeTurns\"}"
+  })
+  void localWholeGameRejectsUnroutableOrFailedFinalsWithoutCreditingAnotherTurn(String envelope)
+      throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      var history = passHistoryWithPositions(3);
+      boardWithHistory(history);
+      var nodes =
+          WholeGameAnalysisPlan.create(history.getStart(), 32, 500).positions().subList(1, 3);
+      var engine = localWholeGameWorker();
+      var failures = new AtomicInteger();
+      engine.setFailureCallback(restore -> failures.incrementAndGet());
+      assertEquals(2, engine.startWholeGameRequest(nodes, 500, false));
+      int id = engine.singleRequest().getInt("id");
+      var response = new JSONObject(analysisResult(id, 500, 60));
+      var extra = new JSONObject(envelope);
+      for (String key : extra.keySet()) response.put(key, extra.get(key));
+      invokeAnalysisEngineParseLine(engine, response.toString());
+      engine.parseResult(turnResult(id, 1));
+      javax.swing.SwingUtilities.invokeAndWait(() -> {});
+      assertEquals(1, failures.get());
+      assertFalse(engine.isAnalysisInProgress());
+      for (var node : nodes) assertEquals(0, node.getData().getPlayouts());
+    }
+  }
+
+  @Test
+  void localWholeGameIgnoresSupersededTurnsAndRejectsResultsAfterShutdown() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      var history = passHistoryWithPositions(3);
+      boardWithHistory(history);
+      var nodes =
+          WholeGameAnalysisPlan.create(history.getStart(), 32, 500).positions().subList(1, 3);
+      var engine = localWholeGameWorker();
+      assertEquals(2, engine.startWholeGameRequest(nodes, 32, false));
+      int previous = engine.singleRequest().getInt("id");
+      engine.parseResult(turnResult(previous, 2));
+      assertTrue(engine.isAnalysisInProgress());
+      var failures = new AtomicInteger();
+      engine.setFailureCallback(restore -> failures.incrementAndGet());
+      assertEquals(2, engine.startWholeGameRequest(nodes, 500, false, new Object()));
+      int active = engine.requestAt(1).getInt("id");
+      engine.parseResult(turnResult(previous, 1));
+      assertEquals(0, nodes.get(0).getData().getPlayouts());
+      engine.requestShutdown();
+      engine.parseResult(turnResult(active, 1));
+      javax.swing.SwingUtilities.invokeAndWait(() -> {});
+      assertEquals(1, failures.get());
+      assertEquals(0, nodes.get(0).getData().getPlayouts());
+      assertEquals(502, nodes.get(1).getData().rootVisits);
+      assertFalse(engine.isAnalysisInProgress());
+    }
+  }
+
+  @Test
+  void localWholeGameSeparatesEditedTurnsAndOccupiedContinuations() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      var history = passHistoryWithPositions(5);
+      boardWithHistory(history);
+      var nodes = WholeGameAnalysisPlan.create(history.getStart(), 32, 500).positions();
+      nodes.get(2).getData().togglePlayerToMove();
+      var engine = localWholeGameWorker();
+      assertEquals(4, engine.startWholeGameRequest(nodes.subList(1, 5), 500, false));
+      assertEquals(3, engine.requestCount());
+      assertEquals(List.of(1), engine.requestAt(0).getJSONArray("analyzeTurns").toList());
+      assertEquals(List.of(0), engine.requestAt(1).getJSONArray("analyzeTurns").toList());
+      assertEquals("W", engine.requestAt(1).getString("initialPlayer"));
+      assertEquals(List.of(1, 2), engine.requestAt(2).getJSONArray("analyzeTurns").toList());
+
+      var invalid = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
+      invalid.add(
+          moveNode(stones(placement(0, 0, Stone.BLACK)), new int[] {0, 0}, Stone.BLACK, false, 1));
+      invalid.add(
+          moveNode(stones(placement(0, 0, Stone.WHITE)), new int[] {0, 0}, Stone.WHITE, true, 2));
+      boardWithHistory(invalid);
+      var separate = localWholeGameWorker();
+      var two = WholeGameAnalysisPlan.create(invalid.getStart(), 32, 500).positions().subList(1, 3);
+      assertEquals(2, separate.startWholeGameRequest(two, 500, false));
+      assertEquals(2, separate.requestCount());
+    }
+  }
+
+  @Test
+  void localWholeGameDoesNotBatchStandardOrSshRequests() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      var history = passHistoryWithPositions(4);
+      boardWithHistory(history);
+      var nodes = WholeGameAnalysisPlan.create(history.getStart(), 32, 500).positions();
+      var ssh = localWholeGameWorker();
+      ssh.useJavaSSH = true;
+      var external = localWholeGameWorker();
+      setField(AnalysisEngine.class, external, "engineCommand", "ssh example katago analysis");
+      for (var engine : List.of(ssh, external, TrackingAnalysisEngine.create())) {
+        assertEquals(4, engine.startWholeGameRequest(nodes, 500, false));
+        assertEquals(4, engine.requestCount());
+        for (int turn = 0; turn < 4; turn++) {
+          assertEquals(List.of(turn), engine.requestAt(turn).getJSONArray("analyzeTurns").toList());
+        }
+      }
+    }
+  }
+
+  @Test
+  void localWholeGameSessionRetriesOnlyTheIncompleteTurnUnderANewId() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      var history = passHistoryWithPositions(4);
+      boardWithHistory(history);
+      var plan = WholeGameAnalysisPlan.create(history.getStart(), 32, 500);
+      installCompleteAnalysis(plan.positions().get(0).getData(), 900, true);
+      Lizzie.config.showKataGoEstimate = true;
+      var engine = localWholeGameWorker();
+      var session = new WholeGameAnalysisSession(Lizzie.frame, plan, snapshot -> {}, () -> engine);
+      try {
+        session.start();
+        waitUntil(() -> engine.requestCount() == 1);
+        var baseline = engine.requestAt(0);
+        assertEquals(32, baseline.getInt("maxVisits"));
+        assertFalse(baseline.getBoolean("includeOwnership"));
+        for (int turn = 3; turn > 0; turn--) {
+          var result = new JSONObject(analysisResult(baseline.getInt("id"), 32, 60));
+          invokeAnalysisEngineParseLine(engine, result.put("turnNumber", turn).toString());
+        }
+        waitUntil(() -> engine.requestCount() == 2);
+        var deep = engine.requestAt(1);
+        assertEquals(500, deep.getInt("maxVisits"));
+        assertTrue(deep.getBoolean("includeOwnership"));
+        int id = deep.getInt("id");
+        invokeAnalysisEngineParseLine(engine, turnResult(id, 3));
+        invokeAnalysisEngineParseLine(engine, turnResult(id, 1));
+        var shortResult = new JSONObject(analysisResultWithOwnership(id, 120, 60));
+        invokeAnalysisEngineParseLine(engine, shortResult.put("turnNumber", 2).toString());
+
+        waitUntil(() -> engine.requestCount() == 3);
+        var retry = engine.requestAt(2);
+        assertEquals(List.of(2), retry.getJSONArray("analyzeTurns").toList());
+        assertTrue(retry.getInt("id") > id);
+        invokeAnalysisEngineParseLine(engine, turnResult(id, 2));
+        assertFalse(plan.positionsMissingAnalysis(500, true).isEmpty());
+        invokeAnalysisEngineParseLine(engine, turnResult(retry.getInt("id"), 2));
+        waitUntil(session::isTerminal);
+        assertEquals(WholeGameAnalysisSession.State.COMPLETE, session.state());
+        assertEquals(900, plan.positions().get(0).getData().getPlayouts());
+        assertTrue(plan.positionsMissingAnalysis(500, true).isEmpty());
+      } finally {
+        session.cancel();
+        engine.shutdown();
+      }
+    }
+  }
+
+  @Test
+  void localWholeGameEofCannotCompleteWithAMissingTurn() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      var history = passHistoryWithPositions(3);
+      boardWithHistory(history);
+      var nodes =
+          WholeGameAnalysisPlan.create(history.getStart(), 32, 500).positions().subList(1, 3);
+      try (var session = LocalAnalysisSession.open(true, "partial-turn-eof")) {
+        var failed = new CountDownLatch(1);
+        var completed = new AtomicInteger();
+        session.engine.setFailureCallback(restore -> failed.countDown());
+        session.engine.setCompletionCallback(restore -> completed.incrementAndGet());
+        assertEquals(2, session.engine.startWholeGameRequest(nodes, 500, false));
+        assertTrue(failed.await(10, TimeUnit.SECONDS));
+        session.assertStopped();
+        assertEquals(0, completed.get());
+        assertEquals(0, nodes.get(0).getData().getPlayouts());
+        assertEquals(502, nodes.get(1).getData().rootVisits);
+        assertFalse(session.engine.isAnalysisInProgress());
+      }
+    }
+  }
+
+  @Test
+  void localWholeGameRegistersAllTurnsBeforeWritingAndCleansUpFailedWrites() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      var history = passHistoryWithPositions(11);
+      boardWithHistory(history);
+      var nodes =
+          WholeGameAnalysisPlan.create(history.getStart(), 32, 500).positions().subList(1, 11);
+      var engine = localWholeGameWorker();
+      engine.synchronousResponse = turnResult(1, 8);
+      engine.setProgressListener((done, total) -> assertEquals(nodes.size(), total));
+      assertEquals(10, engine.startWholeGameRequest(nodes, 500, false));
+      assertEquals(508, nodes.get(7).getData().rootVisits);
+      assertTrue(engine.isAnalysisInProgress());
+
+      var rejected = localWholeGameWorker();
+      rejected.failSends = true;
+      var failures = new AtomicInteger();
+      rejected.setFailureCallback(restore -> failures.incrementAndGet());
+      assertEquals(-1, rejected.startWholeGameRequest(nodes, 500, false));
+      javax.swing.SwingUtilities.invokeAndWait(() -> {});
+      assertEquals(1, failures.get());
+      assertEquals(0, rejected.pendingRequestCount());
+      assertFalse(rejected.isAnalysisInProgress());
     }
   }
 

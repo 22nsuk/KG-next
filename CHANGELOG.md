@@ -4,7 +4,8 @@ All notable maintenance updates to this fork are documented here.
 
 ## Unreleased
 
-- Extract KataGo `kata-raw-nn` heat-map parsing from `Leelaz`, exclude pass probability from board rows, and keep in-flight responses connected to the current display lists across heat-map resets.
+## next-2026-12-16.2
+
 ### KG-next
 
 - Remove the player strength estimate: `Analyze -> Strength estimate`, the `Strength` button of the top toolbar and its function-search entry, the report window with its bundled XGBoost 20TUN rank models, and the experimental HumanSL 40 estimate with its background policy preparation. The rank models were trained outside this repository; the calibration scripts, sample data and design notes kept here produced only earlier models that are no longer shipped, and are removed with it. AI Coach (HumanSL training) keeps its model download and launch settings, and the move-quality marks on the board are unchanged. On the first start after upgrading, the `strength-humansl-background-enabled` setting leaves `config.txt`, and the HumanSL 40 policy cache in `.lizzie/strength-humansl40-policy-cache` under the user's home folder is deleted in the background: only the policy files, worker configuration and KataGo logs the estimate wrote, then each folder, `.lizzie` included, when nothing else is in it. If the cache cannot be fully deleted, the next start tries again. The log records `Removed the retired strength estimate policy cache`. Models imported for the estimate stay in the `strength-models` folder of the work directory; delete that folder by hand if it is no longer needed.
@@ -23,9 +24,13 @@ All notable maintenance updates to this fork are documented here.
 
 - Rename the public release assets to `KG-next-<date>.<N>-<os>-<arch>-<variant>[-<form>].<ext>`, where `<date>.<N>` is the release tag without `next-`, for example `KG-next-2026-12-07.2-windows-x64-nvidia-cuda12-portable.zip`. The CPU packages are named `cpu` instead of `with-katago`, `core-update` becomes `app-update`, the Linux NVIDIA package names its CUDA major version, and the macOS DMG is `macos-arm64-metal.dmg`. `scripts/release_asset_topology.py` is the only definition of the names; packaging, validation, workflows and tests ask it by asset role. Folder and file names inside the packages, the manifests and the engine assets are unchanged, and releases up to `next-2026-12-07.2` keep their old names. A Windows CPU portable extracted into a folder named after the zip, and the Linux CPU package, now report their package type as CPU instead of the complete KataGo package; nothing else about them changes. Install notes point to the SHA-256 digest GitHub shows for each asset instead of an unpublished checksum file.
 
-- Stop building and publishing the Intel Mac (`mac-intel.with-katago.dmg`) package. macOS releases now cover Apple Silicon only: the release topology, publisher, release notes, R2 mirror, DMG packaging, signing and validation scripts no longer have an Intel unit, and an Intel DMG found in a draft release keeps it unpublished. See [README](README.md).
-
 - Retire the Intel Mac KataGo engine (`macos-amd64`): the engine catalog, source-build matrix and job, packaging and audit scripts now cover 14 targets with Apple Silicon as the only macOS engine. Already published engine archives are untouched. On an Intel Mac (or a Rosetta shell), `prepare_bundled_katago.sh` explains that no engine is provided instead of looking for a missing archive, and KataGo auto setup says the platform is unsupported when no engine is found, also for 32-bit Windows and Linux. Engines already installed under `engines/katago/macos-amd64` and saved engine profiles keep working.
+
+## next-2026-12-07.2
+
+### KG-next
+
+- Stop building and publishing the Intel Mac (`mac-intel.with-katago.dmg`) package. macOS releases now cover Apple Silicon only: the release topology, publisher, release notes, R2 mirror, DMG packaging, signing and validation scripts no longer have an Intel unit, and an Intel DMG found in a draft release keeps it unpublished. See [README](README.md).
 
 - Preserve the rest of a starting position when deleting or recoloring one setup stone. Recalculate later moves and variations, retain comments and SGF metadata through undo, redo and save/reopen, and reject edits that would make a continuation illegal without changing the game. Confirm the edited position with the engine before resuming analysis.
 
@@ -49,9 +54,19 @@ All notable maintenance updates to this fork are documented here.
 
 - Keep variation move numbers continuous through passes, including SGF loading, so coordinate-based move lookup selects the correct move after a pass.
 
+## next-2026-10-31.1
+
+### KG-next
+
 - Preserve ReadBoard's JSON and two legacy user configuration files when activating an update, after confirming the old helper has exited. Abort before replacement if settings cannot be copied; attempt backup restoration independently of staging cleanup and retain all failure details.
 - Route ordinary analysis, tracking attention and background graph progress through the existing bounded Swing refresh queue. Keep current-search reuse checks in their existing owner, merge graph/title requests without losing board work, and serialize candidate visibility changes with analysis cache adoption so deeper results remain intact.
 - Write completed engine-game SGF and result summaries in the background, retaining frozen payloads and per-file retry progress. Keep Stop independent of saving, wait for save-state publication before shutdown, and start a successor only after both saving and engine retirement finish. Capture optional graph images on the UI thread and encode them with the background write.
+
+## next-2026-10-27.1
+
+### KG-next
+
+- Extract KataGo `kata-raw-nn` heat-map parsing from `Leelaz`, exclude pass probability from board rows, and keep in-flight responses connected to the current display lists across heat-map resets.
 - Add per-position breadth (WRN) and aggressiveness (PDA) to analysis-mode engine games, adapting upstream #684. Confirm both participants before play, allow edited-only changes through the game toolbar/menu, pause on failed confirmation, reset each game's opening values, and restore the exact pre-batch processes while preserving failed SGF saves for retry.
 - Adapt upstream #654's title, lead/rounded-zero and played-candidate text fixes. Suppress stale evaluation text on unanalysed positions and require adjacent analysis for previous-move changes; keep retry feedback on its own line even when shortcut hints are hidden. Match Japanese/Korean presets to KataGo readback while preserving legacy territory-rule labels and strict protocol parameter comparison.
 - Keep newer WRN/PDA values and analysis results when an asynchronous thread change or source restore completes without edits to those parameters. Apply explicit parameter edits from the validated submission, while saving menu and auto-load preferences independently.
@@ -71,12 +86,6 @@ All notable maintenance updates to this fork are documented here.
 - Preserve saved handicap analysis, explicit and inferred initial turns, and DD placeholder nodes with their own comments and analysis when opening, editing, saving, and recovering SGF files.
 - Stop background retries when an imported position cannot prepare a readable engine snapshot. Keep the game available and analysis paused; after repairing the launcher or writable directories, use Continue to restore the current position before analysis resumes.
 - Reject console `genmove` while the displayed position still needs engine alignment, including after snapshot preparation failure; preserve explicit move colors and request ownership after recovery.
-- Keep same-position first-ply allow/exclude subtrees with the capability-gated extension maintained in the 22nsuk/KataGo engine repository; preserve legacy behavior for unpatched engines and deeper restrictions.
-- Stop marking unrelated positions stale when changing menu or rectangle restrictions, preserve the other allowed moves when removing one, and default new allow/exclude settings to the first ply without overriding saved depths.
-- Add a separate NVIDIA CUDA 13.2 / cuDNN 9.24.0.43 portable with pinned official engine/runtime assets, complete DLL validation, separate driver inference checks, and release/download integration. Keep CUDA 12.8 and TensorRT companion compatibility.
-- Rebrand visible app/installer identities as KG-next, separate installer identifiers and route manual update checks to this fork's releases while retaining legacy file and credential compatibility.
-- Correct Korean actions and Go terminology, choose installed Korean-capable fonts and preserve usable custom font choices.
-- Pin the requested B11 model to verified compressed/uncompressed digests, make Korean the primary README, and check catalog/documentation consistency in CI.
 
 ### Inherited upstream changes
 
@@ -92,6 +101,28 @@ All notable maintenance updates to this fork are documented here.
 - Accept Yike bridge queries only from the actual main frame of a Yike window on an HTTP(S) yikeweiqi.com domain; reject other sources before acknowledging or dispatching their payloads (#631).
 - Run frame refreshes requested by engine threads on the Swing event thread, coalescing queued bursts while keeping event-thread refreshes synchronous (#633).
 - Wait for the rules operation to complete before consuming its settled status, so the rules editor closes after a matching confirmation even when the confirmed snapshot arrives first (#642).
+
+## next-2026-10-06.1
+
+No entries were recorded here for this release. Its changes (PR #9–#17) are listed in the [release notes](https://github.com/22nsuk/KG-next/releases/tag/next-2026-10-06.1).
+
+## next-2026-10-05.1
+
+No entries were recorded here for this release. Its changes (PR #5–#8) are listed in the [release notes](https://github.com/22nsuk/KG-next/releases/tag/next-2026-10-05.1).
+
+## next-2026-10-04.1
+
+### KG-next
+
+- Keep same-position first-ply allow/exclude subtrees with the capability-gated extension maintained in the 22nsuk/KataGo engine repository; preserve legacy behavior for unpatched engines and deeper restrictions.
+- Stop marking unrelated positions stale when changing menu or rectangle restrictions, preserve the other allowed moves when removing one, and default new allow/exclude settings to the first ply without overriding saved depths.
+- Add a separate NVIDIA CUDA 13.2 / cuDNN 9.24.0.43 portable with pinned official engine/runtime assets, complete DLL validation, separate driver inference checks, and release/download integration. Keep CUDA 12.8 and TensorRT companion compatibility.
+- Rebrand visible app/installer identities as KG-next, separate installer identifiers and route manual update checks to this fork's releases while retaining legacy file and credential compatibility.
+- Correct Korean actions and Go terminology, choose installed Korean-capable fonts and preserve usable custom font choices.
+- Pin the requested B11 model to verified compressed/uncompressed digests, make Korean the primary README, and check catalog/documentation consistency in CI.
+
+### Inherited upstream changes
+
 - Let the Beta channel compare signed GitHub stable and test releases, select the highest valid version without downgrading or falling back to an older package, and retain a non-blocking warning when one candidate cannot be checked; preserve Stable source selection (#578).
 - Show complete suggestion rows within the existing panel, tightening safe cell padding only when it fits one more row; align settled scrolling to row boundaries and preserve browsing position through resizing without changing fonts, candidates, or board sizes (#579).
 - Keep live suggestion values and ordering current while retaining row density and browsing position; clamp the scroll range when candidates shrink or clear, including refreshes during resizing and panel collapse (#579).

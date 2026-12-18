@@ -39,6 +39,7 @@ import java.io.OutputStream;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -78,6 +79,7 @@ public class AnalysisEngine {
     void onProgress(int completed, int total);
   }
 
+  private static final int LOCAL_JSON_GROUP_LIMIT = 8;
   private static final int REMOTE_GTP_SILENT_INTERVAL_CENTISEC = 1;
   private static final int REMOTE_GTP_SILENT_MAX_VISITS = 16;
   private static final int REMOTE_GTP_OVERVIEW_STRIDE = 8;
@@ -105,6 +107,8 @@ public class AnalysisEngine {
   private boolean isPreLoad;
   // private HashMap<Integer, List<MoveData>> resultMap = new HashMap<Integer, List<MoveData>>();
   private Map<Integer, RequestPosition> analyzeMap = new ConcurrentHashMap<>();
+  // Only dedicated whole-game JSON has wire ids that differ from logical position ids.
+  private volatile Map<Integer, LocalJsonTurns> localJsonTurns;
   private int globalID;
   private volatile int resultCount;
   private volatile int responseCount;
@@ -1012,18 +1016,43 @@ public class AnalysisEngine {
       }
       return;
     }
+    // Snapshot the wire table before looking up the slot: a stage reset clears slots first.
+    var groups = localJsonTurns;
     RequestPosition position = analyzeMap.get(id);
     if (position == null) return;
+    var group = groups == null ? null : groups.get(id);
+    if (groups != null
+        && (group == null
+            || group.pending.isEmpty()
+            || !String.valueOf(id).equals(result.opt("id")))) {
+      return;
+    }
     KataGoAnalysisResponse.Kind kind = KataGoAnalysisResponse.kind(result);
     if (kind == KataGoAnalysisResponse.Kind.ACTION || kind == KataGoAnalysisResponse.Kind.PARTIAL) {
       return;
+    }
+    if (group != null
+        && (kind == KataGoAnalysisResponse.Kind.FINAL
+            || kind == KataGoAnalysisResponse.Kind.NO_RESULTS)) {
+      // A malformed final for an active query cannot be credited to an arbitrary pending turn.
+      Object value = result.opt("turnNumber");
+      if (!(value instanceof Integer turn) || turn < group.firstTurn || turn > group.lastTurn) {
+        requestDispatchFailed = true;
+        finishFailedRequestDispatch(!silentProgress);
+        return;
+      }
+      Integer slot = group.pending.remove(turn);
+      if (slot == null) return; // Duplicate, even if another group is still outstanding.
+      id = slot;
+      position = analyzeMap.get(id);
     }
     if (kind == KataGoAnalysisResponse.Kind.WARNING
         || kind == KataGoAnalysisResponse.Kind.ERROR
         || kind == KataGoAnalysisResponse.Kind.NO_RESULTS) {
       reportJsonDiagnostic(result);
       if (kind != KataGoAnalysisResponse.Kind.WARNING
-          || KataGoAnalysisResponse.warningChangesRequest(result)) {
+          || KataGoAnalysisResponse.warningChangesRequest(result)
+          || (group != null && "analyzeTurns".equals(result.optString("field")))) {
         requestDispatchFailed = true;
         finishFailedRequestDispatch(!silentProgress);
       }
@@ -1661,6 +1690,7 @@ public class AnalysisEngine {
       return;
     }
     analyzeMap.clear();
+    localJsonTurns = null;
     remoteGtpQueue().clear();
     remoteGtpActiveJob = null;
     remoteGtpWaitingForStopAck = false;
@@ -1877,6 +1907,17 @@ public class AnalysisEngine {
     } else {
       requestDispatchFailed = true;
     }
+    if (usesLocalWholeGameJson()) {
+      // Serialize the dispatch/last-reply handoff with parseLine, never the blocking pipe writes.
+      synchronized (this) {
+        if (shutdownRequested) requestDispatchFailed = true;
+        return finishWholeGameDispatch();
+      }
+    }
+    return finishWholeGameDispatch();
+  }
+
+  private int finishWholeGameDispatch() {
     int requestCount = analyzeMap.size();
     boolean dispatchFailed = requestDispatchFailed;
     showRequestProgressOrContinueBatch(false);
@@ -1908,6 +1949,7 @@ public class AnalysisEngine {
   private void prepareRequestState(boolean showProgressDialog) {
     foregroundRestoreResult = ForegroundRestoreResult.NOT_REQUIRED;
     analyzeMap.clear();
+    localJsonTurns = null;
     remoteGtpQueue().clear();
     remoteGtpActiveJob = null;
     remoteGtpWaitingForStopAck = false;
@@ -2048,6 +2090,7 @@ public class AnalysisEngine {
       Runnable afterForegroundRestoreFailure) {
     Consumer<ForegroundRestoreResult> failedRequestCallback = failureCallback;
     analyzeMap.clear();
+    localJsonTurns = null;
     remoteGtpQueue().clear();
     remoteGtpActiveJob = null;
     remoteGtpWaitingForStopAck = false;
@@ -2211,6 +2254,10 @@ public class AnalysisEngine {
       if (position == null) return;
       positions.add(position);
     }
+    if (usesLocalWholeGameJson()) {
+      dispatchLocalJsonTurns(positions, maxVisits, includeOwnership);
+      return;
+    }
     for (RequestPosition position : positions) {
       if (requestDispatchFailed || shutdownRequested || !stillOwnsPosition(position)
           || (explicitRequestTargetVisits > 0 && !requestStillTargetsCurrentGame())) {
@@ -2222,20 +2269,105 @@ public class AnalysisEngine {
     if (useRemoteCompute) startQueuedRemoteGtpBatch();
   }
 
+  private boolean usesLocalWholeGameJson() {
+    return workload == Workload.WHOLE_GAME
+        && explicitRequestTargetVisits > 0
+        && !isAutomaticBackgroundTask()
+        && !useRemoteCompute
+        && sharedForegroundEngine == null
+        && !EngineThreadPolicy.isRemoteManaged(engineCommand, useJavaSSH);
+  }
+
+  /** One wire id owns a bounded interval of local turn numbers, each with its own result slot. */
+  private static final class LocalJsonTurns {
+    private final int firstTurn;
+    private final int lastTurn;
+    private final Map<Integer, Integer> pending = new HashMap<>();
+
+    LocalJsonTurns(JSONObject request, int firstId, int count) {
+      lastTurn = request.getJSONArray("moves").length();
+      firstTurn = lastTurn - count + 1;
+      JSONArray turns = new JSONArray();
+      for (int i = 0; i < count; i++) {
+        turns.put(firstTurn + i);
+        pending.put(firstTurn + i, firstId + i);
+      }
+      request.put("analyzeTurns", turns);
+    }
+  }
+
+  private void dispatchLocalJsonTurns(
+      List<RequestPosition> positions, int maxVisits, boolean includeOwnership) {
+    localJsonTurns = new ConcurrentHashMap<>();
+    // Preserve total progress, even if the reader replies before the next write.
+    int baseId = globalID;
+    for (var position : positions) analyzeMap.put(globalID++, position);
+    for (int start = 0; start < positions.size(); ) {
+      int end = start + 1;
+      while (end < positions.size()
+          && end - start < LOCAL_JSON_GROUP_LIMIT
+          && canAppendLocalTurn(positions.get(end - 1), positions.get(end))) {
+        end++;
+      }
+      if (requestDispatchFailed
+          || !requestStillTargetsCurrentGame()
+          || positions.subList(start, end).stream().anyMatch(p -> !stillOwnsPosition(p))) {
+        requestDispatchFailed = true;
+        return;
+      }
+      // Serialize only the longest replay. Earlier targets are exact prefixes of this same path.
+      int id = baseId + start;
+      var tail = positions.get(end - 1);
+      var request = jsonRequest(tail, id, maxVisits, includeOwnership);
+      if (!sendJsonRequest(request, tail, id, end - start)) return;
+      start = end;
+    }
+  }
+
+  private static boolean canAppendLocalTurn(RequestPosition previous, RequestPosition next) {
+    // A turn-zero query can have a different initialPlayer from its descendants. Also split at
+    // saved gaps, siblings, setup edits and out-of-turn moves; moveNumber is not a replay index.
+    if (previous.anchor() != next.anchor()
+        || previous.node() == previous.anchor()
+        || previous.node().previous().isEmpty()
+        || !isRealHistoryAction(previous.data())
+        || next.node().previous().orElse(null) != previous.node()
+        || !isRealHistoryAction(next.data())
+        || previous.data().blackToPlay != next.data().lastMoveColor.isBlack()) {
+      return false;
+    }
+    if (next.data().isPassNode()) return true;
+    // KataGo rejects the entire line for an illegal continuation. Do not fold such a suffix
+    // into an earlier position that was independently playable.
+    int[] move = next.data().lastMove.orElseThrow();
+    if (!Board.isValid(move)) return false;
+    int point = Board.getIndex(move[0], move[1]);
+    return previous.data().stones[point].isEmpty()
+        && next.data().stones[point] == next.data().lastMoveColor;
+  }
+
   private int queueRequest(RequestPosition position, int maxVisits, boolean includeOwnership) {
-    BoardHistoryNode analyzeNode = position.node();
-    BoardHistoryNode snapshotAnchor = position.anchor();
     if (useRemoteCompute) {
       return enqueueRemoteGtpRequest(position, maxVisits, buildRemoteGtpSetupCommands(position));
     }
-    JSONObject request = new JSONObject();
     int requestId = globalID++;
+    JSONObject request = jsonRequest(position, requestId, maxVisits, includeOwnership);
+    analyzeMap.put(requestId, position);
+    if (sendJsonRequest(request, position, requestId, 1)) return requestId;
+    analyzeMap.remove(requestId);
+    requestProvenance().remove(requestId);
+    return -1;
+  }
+
+  private JSONObject jsonRequest(
+      RequestPosition position, int requestId, int maxVisits, boolean includeOwnership) {
+    JSONObject request = new JSONObject();
     request.put("id", String.valueOf(requestId));
     request.put("maxVisits", maxVisits);
     request.put("includePVVisits", Lizzie.config.showPvVisits);
     request.put("includeOwnership", includeOwnership);
     request.put("includeMovesOwnership", includeOwnership && Lizzie.config.useMovesOwnership);
-    AnalysisRequestBuilder.addAnalysisPosition(request, analyzeNode, snapshotAnchor);
+    AnalysisRequestBuilder.addAnalysisPosition(request, position.node(), position.anchor());
     request.put("rules", position.rules().value());
     request.put(
         "komi",
@@ -2252,23 +2384,31 @@ public class AnalysisEngine {
         explicitRequestTargetVisits > 0 && requestBoardHeight > 0
             ? requestBoardHeight
             : Board.boardHeight);
-    if (shutdownRequested) {
+    return request;
+  }
+
+  private boolean sendJsonRequest(
+      JSONObject request, RequestPosition position, int requestId, int count) {
+    if (shutdownRequested || requestDispatchFailed) {
       requestDispatchFailed = true;
-      return -1;
+      return false;
     }
-    analyzeMap.put(requestId, position);
-    requestProvenance()
-        .put(
-            requestId,
-            captureRequestProvenance(request.get("rules").toString(), request.getDouble("komi")));
+    var provenance =
+        captureRequestProvenance(request.get("rules").toString(), request.getDouble("komi"));
+    for (int offset = 0; offset < count; offset++) {
+      requestProvenance().put(requestId + offset, provenance);
+    }
+    var groups = localJsonTurns;
+    if (groups != null) groups.put(requestId, new LocalJsonTurns(request, requestId, count));
     protectOutputBeforeSending(position.rules());
-    if (!shutdownRequested && sendCommand(request.toString()) && !requestDispatchFailed) {
-      return requestId;
+    if (!shutdownRequested
+        && !requestDispatchFailed
+        && sendCommand(request.toString())
+        && !requestDispatchFailed) {
+      return true;
     }
-    analyzeMap.remove(requestId);
-    requestProvenance().remove(requestId);
     requestDispatchFailed = true;
-    return -1;
+    return false;
   }
 
   static boolean isUnplayableAnchor(BoardHistoryNode anchor) {

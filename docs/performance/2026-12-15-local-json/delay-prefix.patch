@@ -1,0 +1,36 @@
+--- a/src/test/java/featurecat/lizzie/analysis/AnalysisEngineRequestTest.java
++++ b/src/test/java/featurecat/lizzie/analysis/AnalysisEngineRequestTest.java
+@@ -89,2 +89,3 @@
+     final AtomicInteger replies = new AtomicInteger();
++    final java.util.concurrent.Semaphore published = new java.util.concurrent.Semaphore(0);
+
+@@ -93,3 +94,18 @@
+     @Override public boolean sendCommand(String line) {
+-      if (line.contains("\"analyzeTurns\"")) commands.add(line);
++      if (line.contains("\"analyzeTurns\"")) {
++        if (new JSONObject(line).getJSONArray("moves").length() == 5) {
++          // Deliberately let all earlier requests publish before the bad line.
++          int earlier = commands.stream()
++              .mapToInt(s -> new JSONObject(s).getJSONArray("analyzeTurns").length()).sum();
++          try {
++            if (!published.tryAcquire(earlier, 15, TimeUnit.SECONDS)) {
++              throw new AssertionError("prefix did not finish");
++            }
++          } catch (InterruptedException error) {
++            Thread.currentThread().interrupt();
++            throw new AssertionError(error);
++          }
++        }
++        commands.add(line);
++      }
+       return super.sendCommand(line);
+@@ -106,2 +122,3 @@
+       super.parseResult(line);
++      if (obj.has("moveInfos") && !obj.optBoolean("isDuringSearch")) published.release();
+     }
+@@ -112,4 +129,3 @@
+     try {
+-      for (var test : List.of("nz", "single", "nocapture", "occupied", "ko",
+-                              "synthetic-single", "synthetic-occupied")) {
++      for (var test : List.of("synthetic-single", "synthetic-occupied")) {
+         runBoundary(args[0], test);
