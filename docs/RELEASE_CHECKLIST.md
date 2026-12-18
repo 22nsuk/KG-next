@@ -20,6 +20,9 @@
 
 - 发布提交已经合并到 `main`。
 - 查看该提交的 main CI。如果有失败，先区分是代码问题，还是 runner 未分配、Maven Central 429 这类环境原因，再决定是否发布。
+  - 自动合并后若没有 main CI，只能在该提交仍为 main 顶端时按[同一提交的完整 CI 恢复步骤](CI_MERGE_POLICY.md)
+    运行 `ci.yml`。核对本仓库该次运行的分支、完整 SHA、整体成功以及 `ci-required` 和
+    `native-clipboard-macos` 均成功。不能用 PR、其他提交或单独的手动任务代替；证据缺失时不要发布。
   - `native-clipboard-macos` 必须在该提交的 main CI 中成功。它不在 `ci-required` 里，PR 合并时不等它，
     所以只在这里确认（见 [CI 合并策略](CI_MERGE_POLICY.md)）。如果 runner 未分配、job 被取消，
     用 `gh run rerun <run-id> --failed` 重跑，成功后再发布。

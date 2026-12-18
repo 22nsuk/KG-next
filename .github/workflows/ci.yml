@@ -6,12 +6,19 @@ on:
       - main
   pull_request:
   merge_group:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Full commit SHA to verify at the tip of main
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # Even a rejected manual request must not cancel a main push or another recovery run.
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:

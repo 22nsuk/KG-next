@@ -55,8 +55,29 @@ def changed_paths(event: Mapping[str, Any], repository: Path) -> list[str]:
             for item in result.stdout.split(b"\0") if item]
 
 
+def require_main_recovery(event: Mapping[str, Any], repository: Path) -> None:
+    """Bind a manual full run to the main commit selected by GitHub, never a user-supplied checkout."""
+    inputs = event.get("inputs") if isinstance(event, dict) else None
+    expected = inputs.get("expected_sha") if isinstance(inputs, dict) else None
+    if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{40}", expected):
+        raise ValueError("Manual CI requires the full 40-character expected_sha")
+    main = "refs/heads/main"
+    repo = os.environ.get("GITHUB_REPOSITORY")
+    if (not repo or os.environ.get("GITHUB_REF") != main or os.environ.get("GITHUB_SHA") != expected
+            or os.environ.get("GITHUB_WORKFLOW_REF") != f"{repo}/.github/workflows/ci.yml@{main}"
+            or os.environ.get("GITHUB_WORKFLOW_SHA") != expected):
+        raise ValueError("Manual CI must use ci.yml and the expected commit on main")
+    head = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=repository, check=True,
+                          capture_output=True, text=True, timeout=60)
+    if head.stdout.strip() != expected:
+        raise ValueError("Manual CI checkout differs from expected_sha")
+
+
 def acceptance_required(event_name: str, event: Mapping[str, Any], repository: Path) -> bool:
     if event_name in {"push", "merge_group"}:
+        return True
+    if event_name == "workflow_dispatch":
+        require_main_recovery(event, repository)
         return True
     if event_name != "pull_request":
         raise ValueError(f"Unsupported CI event: {event_name!r}")

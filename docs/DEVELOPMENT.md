@@ -328,7 +328,8 @@ workflow 自身保持无路径过滤，汇总 gate 始终依赖除 `native-clipb
 macOS runner 经常未分配，所以这个 job 照常运行但 gate 不等它；发布前在该提交的 main CI 中确认它成功
 （见 [CI 合并策略](CI_MERGE_POLICY.md)）。
 Native Windows Engine Acceptance 补齐 Maven 依赖缓存，固定 native CPU 引擎仅在精确缓存未命中时构建，每次仍重新 audit、打包并执行原生用例。
-发布仍仅接受目标 SHA 的完整 `ci.yml` push 成功运行。
+发布只接受目标 SHA 在 main 上同一次完整且成功的 `ci.yml` 运行（通常由 push 触发）；
+自动合并没有触发 push CI 时，只接受[合并策略](CI_MERGE_POLICY.md)限定的同一 SHA 恢复运行。
 
 该检查是否作为合并条件强制执行，取决于目标仓库的分支保护或 ruleset 设置；仅定义 workflow
 不会自动启用分支保护。fork 的设置需要单独确认，不能从上游仓库的保护状态或检查名称推断。
