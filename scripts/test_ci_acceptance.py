@@ -71,9 +71,10 @@ class SelectionTest(unittest.TestCase):
             for event in ("push", "merge_group"):
                 self.assertTrue(ci.acceptance_required(event, {}, ROOT))
 
-    def test_unsupported_event_fails_instead_of_skipping(self):
-        with self.assertRaises(ValueError):
-            ci.acceptance_required("workflow_dispatch", {}, ROOT)
+    def test_unsupported_event_or_unbound_dispatch_fails_instead_of_skipping(self):
+        for event in ("repository_dispatch", "workflow_dispatch"):
+            with self.subTest(event=event), self.assertRaises(ValueError):
+                ci.acceptance_required(event, {}, ROOT)
 
     def test_pull_request_selection_uses_the_complete_diff(self):
         for paths in (["docs/guide.md"], ["docs/performance/2026-11/summary.json"]):
@@ -201,6 +202,37 @@ class GitDiffTest(unittest.TestCase):
 
     def event(self, head, base=None):
         return {"pull_request": {"base": {"sha": base or self.base}, "head": {"sha": head}}}
+
+    def test_recovery_only_runs_full_ci_on_the_exact_main_checkout(self):
+        self.write("docs/guide.md", "documentation\n")
+        sha = self.commit()
+        event = self.repo / "event.json"
+        output = self.repo / "output"
+        env = dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_EVENT_PATH=str(event),
+                   GITHUB_OUTPUT=str(output), GITHUB_REPOSITORY="owner/project",
+                   GITHUB_REF="refs/heads/main", GITHUB_SHA=sha, GITHUB_WORKFLOW_SHA=sha,
+                   GITHUB_WORKFLOW_REF="owner/project/.github/workflows/ci.yml@refs/heads/main")
+
+        def plan(expected, **overrides):
+            event.write_text(json.dumps({"inputs": {"expected_sha": expected}}), encoding="utf-8")
+            return subprocess.run([sys.executable, str(ROOT / "scripts/ci_acceptance.py"), "plan"],
+                                  cwd=self.repo, env=env | overrides, capture_output=True, text=True)
+
+        for expected, overrides in (
+            (None, {}), (sha[:8], {}), (sha + "\n", {}), (self.base, {}),
+            (sha, {"GITHUB_REF": "refs/heads/topic"}), (sha, {"GITHUB_REF": "refs/tags/main"}),
+            (sha, {"GITHUB_REF": "refs/pull/123/merge"}), (sha, {"GITHUB_WORKFLOW_SHA": self.base}),
+            (sha, {"GITHUB_WORKFLOW_REF": "owner/project/.github/workflows/other.yml@refs/heads/main"}),
+            (sha, {"GITHUB_REPOSITORY": "other/fork"}),
+            # The event and workflow agree, but the checked-out tree is a different commit.
+            (self.base, {"GITHUB_SHA": self.base, "GITHUB_WORKFLOW_SHA": self.base}),
+        ):
+            with self.subTest(expected=expected, overrides=overrides):
+                self.assertNotEqual(plan(expected, **overrides).returncode, 0)
+                self.assertFalse(output.exists())
+        result = plan(sha)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output.read_text(), "acceptance_required=true\n")
 
     def test_documentation_commit_skips(self):
         self.write("docs/한국어 문서.md", "documentation\n")
@@ -415,6 +447,11 @@ class WorkflowContractTest(unittest.TestCase):
         triggers = text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
         self.assertIn("  pull_request:\n", triggers)
         self.assertIn("  merge_group:\n", triggers)
+        self.assertIn("  workflow_dispatch:\n    inputs:\n      expected_sha:\n", triggers)
+        dispatch = triggers.split("      expected_sha:\n", 1)[1]
+        self.assertIn("        required: true", dispatch)
+        self.assertIn("        type: string", dispatch)
+        self.assertIn("github.event_name == 'workflow_dispatch' && github.run_id || github.ref", text)
         self.assertNotIn("paths:", triggers)
         self.assertNotIn("paths-ignore:", triggers)
         self.assertNotIn("pull_request_target", triggers)
@@ -437,7 +474,13 @@ class WorkflowContractTest(unittest.TestCase):
                 child = (WORKFLOWS / name).read_text()
                 triggers = child.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
                 self.assertEqual(triggers.strip(), "workflow_call:\n  workflow_dispatch:")
-                self.assertIn("${{ github.event_name }}-${{ github.ref }}", child)
+                # Called jobs inherit the caller's context. Each main CI recovery gets its own
+                # child's group; direct dispatch and other existing events keep their event/ref key.
+                self.assertIn(
+                    "${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' "
+                    "&& github.workflow == 'CI' && github.run_id || github.ref }}",
+                    child,
+                )
                 self.assertIn("contents: read", child)
                 self.assertNotIn("secrets: inherit", text)
                 self.assertNotIn("continue-on-error", child)
