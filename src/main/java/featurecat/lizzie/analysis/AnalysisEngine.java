@@ -1890,7 +1890,6 @@ public class AnalysisEngine {
             includeOwnership && supportsWholeGameOwnershipRequests(),
             requiredRunToken);
     if (pendingNodes.isEmpty()) return 0;
-    if (!awaitTurnReuseProbe()) return -1;
     return startWholeGameRequestNow(
         pendingNodes, targetVisits, includeOwnership, requiredRunToken, sharedGtpOrder);
   }
@@ -1915,10 +1914,12 @@ public class AnalysisEngine {
     requiredAnalysisRun = requiredRunToken;
     captureCurrentGameIdentity();
     requestRules = resolveAnalysisRules();
+    // A slow launch must not make edits or cache invalidations during the probe our new baseline.
+    requestedNodes.forEach(this::captureRequestPosition);
+    if (!awaitTurnReuseProbe()) return -1;
 
     List<BoardHistoryNode> selected = collectWholeGameRequestNodes(
         requestedNodes, explicitRequestTargetVisits, explicitRequestOwnershipRequested, requiredAnalysisRun);
-    selected.forEach(this::captureRequestPosition);
     if (requestStillTargetsCurrentGame()) {
       dispatchMainlineRequests(
           selected, explicitRequestTargetVisits, explicitRequestOwnershipRequested, sharedGtpOrder);
@@ -2309,9 +2310,10 @@ public class AnalysisEngine {
    */
   static final class TurnReuseProbe {
     static final String ID = "kg-turn-reuse-probe";
+    private static final List<Integer> TURNS = List.of(0, 1);
     private final CompletableFuture<Boolean> supported = new CompletableFuture<>();
     private final AtomicBoolean sent = new AtomicBoolean();
-    private int reportedTurns;
+    private final Set<Integer> pendingTurns = new LinkedHashSet<>(TURNS);
 
     TurnReuseProbe() {}
 
@@ -2325,7 +2327,7 @@ public class AnalysisEngine {
           .put("rules", "tromp-taylor")
           .put("komi", 7.5)
           .put("moves", new JSONArray().put(new JSONArray().put("B").put(move)))
-          .put("analyzeTurns", new JSONArray().put(0).put(1))
+          .put("analyzeTurns", new JSONArray(TURNS))
           .put("maxVisits", 2)
           .put("reuseTurnGroupSize", 2)
           .put("overrideSettings", new JSONObject().put("ignorePreRootHistory", false));
@@ -2349,6 +2351,13 @@ public class AnalysisEngine {
           || kind == KataGoAnalysisResponse.Kind.PARTIAL) {
         return;
       }
+      if (kind == KataGoAnalysisResponse.Kind.FINAL) {
+        if (!(response.opt("turnNumber") instanceof Integer turn) || !TURNS.contains(turn)) {
+          resolve(false, "invalid probe turn");
+          return;
+        }
+        if (!pendingTurns.remove(turn)) return;
+      }
       JSONObject rootInfo = response.optJSONObject("rootInfo");
       if (kind != KataGoAnalysisResponse.Kind.FINAL
           || rootInfo == null
@@ -2366,7 +2375,7 @@ public class AnalysisEngine {
             });
         return;
       }
-      if (++reportedTurns == 2) resolve(true, "both turns reported reuse counters");
+      if (pendingTurns.isEmpty()) resolve(true, "both turns reported reuse counters");
     }
 
     void resolve(boolean value, String reason) {
@@ -2390,8 +2399,6 @@ public class AnalysisEngine {
     TurnReuseProbe probe = turnReuseProbe;
     if (probe == null) return true;
     if (probe.sent.compareAndSet(false, true)) {
-      // The probe is part of a whole-game stage, which reports a failure to its owner only.
-      silentProgress = true;
       if (!sendCommand(TurnReuseProbe.request().toString())) {
         probe.resolve(false, "probe was not sent");
       }

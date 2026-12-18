@@ -3738,6 +3738,14 @@ class AnalysisEngineRequestTest {
         + "{\"turnNumber\":1,\"rootInfo\":{\"visits\":2,\"retainedVisits\":0,\"newPlayouts\":2}}]",
     "[{\"turnNumber\":0,\"rootInfo\":{\"visits\":2,\"retainedVisits\":0,\"newPlayouts\":2}},"
         + "{\"turnNumber\":1,\"rootInfo\":{\"visits\":2}}]",
+    // Two replies for one turn cannot establish support for the other turn.
+    "[{\"turnNumber\":0,\"rootInfo\":{\"visits\":2,\"retainedVisits\":0,\"newPlayouts\":2}},"
+        + "{\"turnNumber\":0,\"rootInfo\":{\"visits\":2,\"retainedVisits\":0,\"newPlayouts\":2}},"
+        + "{\"turnNumber\":1,\"noResults\":true}]",
+    "[{\"turnNumber\":0,\"rootInfo\":{\"visits\":2,\"retainedVisits\":0,\"newPlayouts\":2}},"
+        + "{\"turnNumber\":\"1\",\"rootInfo\":{\"visits\":2,\"retainedVisits\":1,\"newPlayouts\":1}}]",
+    "[{\"turnNumber\":2,\"rootInfo\":{\"visits\":2,\"retainedVisits\":0,\"newPlayouts\":2}},"
+        + "{\"turnNumber\":1,\"rootInfo\":{\"visits\":2,\"retainedVisits\":1,\"newPlayouts\":1}}]",
     "[{\"turnNumber\":0,\"rootInfo\":{\"visits\":2,\"retainedVisits\":\"0\",\"newPlayouts\":2}}]",
     "[{\"turnNumber\":0}]",
     "[{\"error\":\"Illegal move\",\"field\":\"moves\"}]",
@@ -3771,6 +3779,44 @@ class AnalysisEngineRequestTest {
   }
 
   @Test
+  void invalidationDuringReuseProbePreventsStaleOwnershipBackfill() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      var data = BoardData.empty(BOARD_SIZE, BOARD_SIZE);
+      installCompleteAnalysis(data, 700, false);
+      var oldMoves = data.bestMoves;
+      var history = new BoardHistoryList(data);
+      var board = boardWithHistory(history);
+      var root = history.getStart();
+      var engine = probedWholeGameWorker();
+      engine.synchronousResponse = turnResult(1, 0);
+      var failures = new AtomicInteger();
+      engine.setFailureCallback(restore -> failures.incrementAndGet());
+      ExecutorService dispatcher = Executors.newSingleThreadExecutor();
+      try {
+        Future<Integer> stage =
+            dispatcher.submit(() -> engine.startWholeGameRequest(List.of(root), 500, true));
+        waitUntil(() -> engine.probeCommands.size() == 1);
+        board.clearBestMovesAfterForFirstEngine(root);
+        invokeAnalysisEngineParseLine(engine, probeFinal(0, true).toString());
+        invokeAnalysisEngineParseLine(engine, probeFinal(1, true).toString());
+        int requested = stage.get(10, TimeUnit.SECONDS);
+        javax.swing.SwingUtilities.invokeAndWait(() -> {});
+
+        assertEquals(700, data.getPlayouts());
+        assertSame(oldMoves, data.bestMoves);
+        assertNull(data.estimateArray);
+        assertTrue(data.isChanged);
+        assertEquals(-1, requested);
+        assertEquals(0, engine.requestCount());
+        assertEquals(0, engine.pendingRequestCount());
+        assertEquals(1, failures.get());
+      } finally {
+        dispatcher.shutdownNow();
+      }
+    }
+  }
+
+  @Test
   void localWholeGameWritesAStageOnlyAfterTheLaunchAnswersTheReuseProbe() throws Exception {
     try (TestEnvironment env = TestEnvironment.open()) {
       var history = passHistoryWithPositions(17);
@@ -3783,10 +3829,11 @@ class AnalysisEngineRequestTest {
         Future<Integer> stage =
             dispatcher.submit(() -> engine.startWholeGameRequest(positions, 500, false));
         waitUntil(() -> engine.probeCommands.size() == 1);
-        invokeAnalysisEngineParseLine(engine, probeFinal(0, true).toString());
+        invokeAnalysisEngineParseLine(engine, probeFinal(1, true).toString());
+        invokeAnalysisEngineParseLine(engine, probeFinal(1, true).toString());
         assertThrows(TimeoutException.class, () -> stage.get(200, TimeUnit.MILLISECONDS));
         assertEquals(0, engine.requestCount());
-        invokeAnalysisEngineParseLine(engine, probeFinal(1, true).toString());
+        invokeAnalysisEngineParseLine(engine, probeFinal(0, true).toString());
         assertEquals(17, (int) stage.get(10, TimeUnit.SECONDS));
         assertEquals(3, engine.requestCount());
         assertEquals(2, engine.requestAt(1).getInt("reuseTurnGroupSize"));
