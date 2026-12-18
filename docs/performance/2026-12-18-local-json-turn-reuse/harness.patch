@@ -1,0 +1,206 @@
+--- a/src/test/java/featurecat/lizzie/analysis/AnalysisEngineRequestTest.java
++++ b/src/test/java/featurecat/lizzie/analysis/AnalysisEngineRequestTest.java
+@@ -84,6 +84,203 @@
+ import org.junit.jupiter.params.provider.ValueSource;
+ 
+ class AnalysisEngineRequestTest {
++  private static final class NativeJsonEngine extends AnalysisEngine {
++    final List<String> commandsSeen = new ArrayList<>();
++    volatile long lastEngineCpu;
++    volatile long lastJvmCpu;
++    final AtomicLong firstReply = new AtomicLong();
++    final AtomicLong firstDeepReply = new AtomicLong();
++    @Override public void normalQuitWithRestoreResult(java.util.function.Consumer<ForegroundRestoreResult> done) {
++      lastEngineCpu = process.info().totalCpuDuration().orElseThrow().toNanos();
++      lastJvmCpu = cpuTime();
++      super.normalQuitWithRestoreResult(done);
++    }
++    final CountDownLatch version = new CountDownLatch(1);
++    final AtomicInteger replies = new AtomicInteger();
++    final AtomicInteger failures = new AtomicInteger();
++    final AtomicLong[] retained = {new AtomicLong(), new AtomicLong()};
++    final AtomicLong[] fresh = {new AtomicLong(), new AtomicLong()};
++    final AtomicInteger[] counted = {new AtomicInteger(), new AtomicInteger()};
++    final AtomicInteger[] promoted = {new AtomicInteger(), new AtomicInteger()};
++    NativeJsonEngine() throws IOException {
++      super(true, Workload.WHOLE_GAME, Integer.getInteger("bench.deep", 500));
++    }
++    @Override public boolean sendCommand(String command) {
++      if(command.contains("kg-turn-reuse-probe")) System.out.println("PROBE-SENT "+command);
++      else if(command.contains("\"analyzeTurns\"")) commandsSeen.add(command);
++      return super.sendCommand(command);
++    }
++    @Override public void parseResult(String line) {
++      var value=new JSONObject(line);
++      if("preflight".equals(value.optString("id"))) {
++        System.out.println("ENGINE "+line);
++        version.countDown();
++        return;
++      }
++      if("kg-turn-reuse-probe".equals(value.optString("id"))) {
++        var compact=new JSONObject(line); compact.remove("moveInfos"); compact.remove("ownership");
++        System.out.println("PROBE-REPLY "+compact);
++        super.parseResult(line);
++        return;
++      }
++      if(value.has("error")||value.has("warning")||value.optBoolean("noResults")){
++        System.out.println("DIAG "+line); failures.incrementAndGet();
++      }
++      if(value.has("moveInfos")&&!value.optBoolean("isDuringSearch")) {
++        int count = replies.incrementAndGet();
++        if(count==1) firstReply.set(System.nanoTime());
++        if(count==207) firstDeepReply.set(System.nanoTime());
++        var root=value.optJSONObject("rootInfo");
++        int stage=count<=206?0:1;
++        if(root!=null&&root.has("retainedVisits")){
++          counted[stage].incrementAndGet();
++          retained[stage].addAndGet(root.getInt("retainedVisits"));
++          fresh[stage].addAndGet(root.getInt("newPlayouts"));
++          if(root.getInt("retainedVisits")>0) promoted[stage].incrementAndGet();
++        }
++      }
++      super.parseResult(line);
++    }
++  }
++
++  private static long cpuTime() {
++    return ProcessHandle.current().info().totalCpuDuration().orElseThrow().toNanos();
++  }
++
++  public static void main(String[] args) throws Exception {
++    int status = 1;
++    var probe = new AnalysisEngineRequestTest();
++    try {
++      probe.measureJson(args[0],args[1]);
++      status=0;
++    } catch(Throwable failure) {failure.printStackTrace();}
++    finally {probe.closeCreatedForegroundSessions();}
++    System.exit(status);
++  }
++
++  private static void dumpPositions(WholeGameAnalysisPlan plan, String file) throws IOException {
++    var rows=new ArrayList<String>();
++    for(int i=0;i<plan.positionCount();i++){
++      BoardData d=plan.positions().get(i).getData();
++      var moves=new JSONArray();
++      if(d.bestMoves!=null) for(var m:d.bestMoves){
++        if(moves.length()==5) break;
++        moves.put(new JSONObject().put("move",m.coordinate).put("visits",m.playouts).put("winrate",m.winrate).put("scoreMean",m.scoreMean).put("lcb",m.lcb).put("policy",m.policy));
++      }
++      rows.add(new JSONObject().put("turn",i).put("blackToPlay",d.blackToPlay).put("rootVisits",d.rootVisits).put("winrate",d.winrate).put("scoreMean",d.scoreMean).put("scoreStdev",d.scoreStdev).put("moves",moves).toString());
++    }
++    Files.write(Path.of(file),rows);
++  }
++
++  private void measureJson(String label,String fixture) throws Exception {
++    try (TestEnvironment env = TestEnvironment.open()) {
++      boolean mixed=fixture.equals("mixed");
++      Lizzie.config.leelazConfig=new JSONObject();
++      Lizzie.config.uiConfig=new JSONObject();
++      Lizzie.config.leelazConfig.put("engine-settings-list",new JSONArray());
++      Lizzie.config.analysisReuseCurrentEngine=false;
++      Lizzie.config.analysisUseCurrentRules=false;
++      Lizzie.config.analysisSpecificRules="chinese";
++      Lizzie.config.showKataGoEstimate=mixed;
++      Lizzie.config.analysisEngineCommand=Path.of("katago").toAbsolutePath()+" analysis -model "+Path.of("model.bin.gz").toAbsolutePath()+" -config "+Path.of("analysis.cfg").toAbsolutePath()+" -override-config numAnalysisThreads=4,numSearchThreadsPerAnalysisThread=1";
++      Lizzie.gtpConsole=allocate(SilentGtpConsole.class);
++      Board.boardWidth=Board.boardHeight=mixed?9:19;
++      Zobrist.init();
++      String sgf=mixed?"(;SZ[9]KM[7.5];B[aa];W[ca];B[ea];W[ga];B[ia];AB[ii]PL[W];W[ac];B[cc];W[ec]PL[W];W[gc];B[ic])":Files.readString(Path.of("game.sgf"));
++      var history=SGFParser.parseSgf(sgf,true);
++      boardWithHistory(history);
++      var plan=WholeGameAnalysisPlan.create(history.getStart(),32,Integer.getInteger("bench.deep", 500));
++      if(mixed)installCompleteAnalysis(plan.positions().get(3).getData(),900,true);
++      assertEquals(mixed?11:206,plan.positionCount());
++      int requested=plan.positionsMissingAnalysis(32,false).size();
++      System.out.println("PLAN "+requested);
++      var engine=new NativeJsonEngine();
++      var finish=new java.util.concurrent.atomic.AtomicLong();
++      var split=new java.util.concurrent.atomic.AtomicLong();
++      var baseLines=new AtomicInteger();
++      var baselineVisits=new AtomicLong();
++      var baselineReplies=new AtomicInteger();
++      var splitEngineCpu=new AtomicLong();
++      var splitJvmCpu=new AtomicLong();
++      var done=new CountDownLatch(1);
++      var session=new WholeGameAnalysisSession(Lizzie.frame,plan,snap->{
++        long t=System.nanoTime();
++        if(snap.state==WholeGameAnalysisSession.State.DEEP && split.compareAndSet(0,t)){
++          splitEngineCpu.set(engine.process.info().totalCpuDuration().orElseThrow().toNanos());
++          splitJvmCpu.set(cpuTime());
++          baseLines.set(engine.commandsSeen.size());
++          baselineReplies.set(engine.replies.get());
++          baselineVisits.set(plan.positions().stream().mapToLong(node -> node.getData().rootVisits).sum());
++          System.out.println("BASE "+baseLines.get()+" lines, "+engine.replies.get()+" replies");
++          try { dumpPositions(plan, label+".baseline.jsonl"); } catch(Exception e) { throw new RuntimeException(e); }
++        }
++        if(snap.state==WholeGameAnalysisSession.State.COMPLETE || snap.state==WholeGameAnalysisSession.State.FAILED || snap.state==WholeGameAnalysisSession.State.CANCELLED) {
++          System.out.println("TERMINAL "+label+" "+snap.state+" "+snap.detailKey);
++          finish.compareAndSet(0,t);done.countDown();
++        }
++      },()->engine);
++      try {
++        assertTrue(engine.isLoaded());assertTrue(engine.isLocalDedicatedProcess());
++        assertFalse(engine.usesSharedForegroundEngine());
++        System.out.println("ARGS "+engine.process.info().commandLine().orElse("unknown"));
++        assertTrue(engine.sendCommand("{\"action\":\"query_version\",\"id\":\"preflight\"}"));
++        assertTrue(engine.version.await(12,TimeUnit.SECONDS));
++        javax.swing.SwingUtilities.invokeAndWait(()->{});
++        long startEngineCpu=engine.process.info().totalCpuDuration().orElseThrow().toNanos();
++        long startJvmCpu=cpuTime();
++        long start=System.nanoTime();
++        session.start();
++        assertTrue(done.await(Integer.getInteger("bench.minutes", 6),TimeUnit.MINUTES),"session timeout");
++        assertEquals(WholeGameAnalysisSession.State.COMPLETE,session.state());
++        assertEquals(0,engine.failures.get());
++        assertTrue(plan.positionsMissingAnalysis(Integer.getInteger("bench.deep", 500),mixed).isEmpty());
++        assertEquals(requested*2,engine.replies.get());
++        assertEquals(requested,baselineReplies.get());
++        if (!mixed) assertTrue(baselineVisits.get()>=32L*requested,"baseline visits "+baselineVisits.get());
++        var rows=engine.commandsSeen;
++        int bytes=0,tokens=0,turns=0,reuseLines=0,historyLines=0;
++        for(var line:rows){
++          var obj=new JSONObject(line);
++          if(obj.has("reuseTurnGroupSize")) reuseLines++;
++          if(obj.getJSONObject("overrideSettings").has("ignorePreRootHistory")) historyLines++;
++          bytes+=line.getBytes(StandardCharsets.UTF_8).length+1;
++          tokens+=obj.getJSONArray("moves").length();
++          turns+=obj.getJSONArray("analyzeTurns").length();
++        }
++        assertEquals(requested*2,turns);
++        long finalVisits=0;
++        for(int i=0;i<plan.positionCount();i++){
++          BoardData d=plan.positions().get(i).getData();
++          if(mixed&&i==3){assertEquals(900,d.getPlayouts());continue;}
++          assertNotNull(d.primaryAnalysisProvenance());
++          assertEquals("chinese",d.primaryAnalysisProvenance().rules());
++          assertTrue(d.rootVisits>=Integer.getInteger("bench.deep", 500), "root visits "+d.rootVisits);
++          finalVisits+=d.rootVisits;
++        }
++        var result=new JSONObject().put("label",label).put("lines",rows.size()).put("baseLines",baseLines.get()).put("turns",turns)
++          .put("bytes",bytes).put("replayMoves",tokens).put("finalVisits",finalVisits).put("replies",engine.replies.get())
++          .put("baselineVisits",baselineVisits.get()).put("baselineReplies",baselineReplies.get())
++          .put("baselineMs",(split.get()-start)/1e6).put("firstBaselineReplyMs",(engine.firstReply.get()-start)/1e6)
++          .put("firstDeepReplyMs",mixed?JSONObject.NULL:(engine.firstDeepReply.get()-split.get())/1e6)
++          .put("engineBaselineCpuMs",(splitEngineCpu.get()-startEngineCpu)/1e6)
++          .put("engineDeepCpuMs",(engine.lastEngineCpu-splitEngineCpu.get())/1e6)
++          .put("jvmBaselineCpuMs",(splitJvmCpu.get()-startJvmCpu)/1e6)
++          .put("jvmDeepCpuMs",(engine.lastJvmCpu-splitJvmCpu.get())/1e6)
++          .put("ms",(finish.get()-start)/1e6).put("deepMs",(finish.get()-split.get())/1e6)
++          .put("reuseLines",reuseLines).put("historyLines",historyLines)
++          .put("countedBaseline",engine.counted[0].get()).put("countedDeep",engine.counted[1].get())
++          .put("promotedBaseline",engine.promoted[0].get()).put("promotedDeep",engine.promoted[1].get())
++          .put("retainedBaseline",engine.retained[0].get()).put("retainedDeep",engine.retained[1].get())
++          .put("newBaseline",engine.fresh[0].get()).put("newDeep",engine.fresh[1].get());
++        dumpPositions(plan, label+".deep.jsonl");
++        Files.writeString(Path.of(label+".json"),result.toString());System.out.println("RESULT "+result);
++      } finally{
++        Files.write(Path.of(label+".jsonl"),engine.commandsSeen);
++        session.cancel();engine.shutdown();
++      }
++    }
++  }
++
+   private static final int BOARD_SIZE = 3;
+   private static final List<String> FOREGROUND_COMMANDS =
+       List.of(
