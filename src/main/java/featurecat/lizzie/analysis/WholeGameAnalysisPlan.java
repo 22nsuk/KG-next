@@ -139,13 +139,28 @@ public final class WholeGameAnalysisPlan {
     return positionsMissingAnalysis(targetVisits, false);
   }
 
+  boolean canCompleteFromSavedAnalysis(boolean ownershipRequested) {
+    if (existingAnalysisPolicy != WholeGameAnalysisOptions.ExistingAnalysisPolicy.REUSE_SAVED) {
+      return false;
+    }
+    int targetVisits = Math.max(baselineVisits, deepVisits);
+    for (BoardHistoryNode node : positions) {
+      if (!hasReusableAnalysis(node, targetVisits, ownershipRequested)) return false;
+    }
+    return true;
+  }
+
+  private boolean hasReusableAnalysis(
+      BoardHistoryNode node, int targetVisits, boolean ownershipRequested) {
+    BoardData data = node.getData();
+    return data != null && data.hasReusablePrimaryAnalysis(targetVisits, ownershipRequested, runToken);
+  }
+
   public List<BoardHistoryNode> positionsMissingAnalysis(
       int targetVisits, boolean ownershipRequested) {
     List<BoardHistoryNode> pending = new ArrayList<BoardHistoryNode>();
     for (BoardHistoryNode node : positions) {
-      BoardData data = node.getData();
-      if (data == null
-          || !data.hasReusablePrimaryAnalysis(targetVisits, ownershipRequested, runToken)) {
+      if (!hasReusableAnalysis(node, targetVisits, ownershipRequested)) {
         pending.add(node);
       }
     }

@@ -71,7 +71,7 @@ gh workflow run ci.yml --repo 22nsuk/KG-next --ref main -f expected_sha="${SHA:?
   두 클래스의 필수 사례 성공을 요구하며 누락·skip·실패·오류는 통과시키지 않는다.
   이 job은 `ci-required`에 들지 않는다(위 절). ARM64 runner 미배정은 시험 실패와
   구분하되 성공으로 대체하지 않으며, 릴리스 전 확인에서 다시 실행해 성공을 받는다.
-- 분석 출처 UI의 `WholeGameAnalysisDialogLayoutTest` 여섯 사례는 같은 Java·폰트·화면을
+- `WholeGameAnalysisDialogLayoutTest`의 레이아웃·분석 출처 UI·저장 결과 완료 사례는 같은 Java·폰트·화면을
   사용하는 desktop 전체 검사에 포함한다. 별도 runner와 컴파일은 제거하고, 필수 사례와
   `target/provenance-ui`의 화면 증거는 유지한다. 경쟁 조건 반복 목록에는 추가하지 않는다.
 

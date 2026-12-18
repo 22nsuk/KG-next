@@ -487,32 +487,172 @@ class WholeGameAnalysisSessionTest {
     }
   }
 
-  @Test
-  void alreadyAnalyzedGameCompletesWithoutDispatchingARequest() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void savedGameCompletesWithoutPreparingAnEngine(boolean ownership) throws Exception {
     try (TestEnvironment env = TestEnvironment.open()) {
       Lizzie.leelaz = null;
-      BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
+      Lizzie.config.showKataGoEstimate = ownership;
+      BoardHistoryList history = analyzedHistory();
       BoardHistoryNode root = history.getStart();
-      BoardHistoryNode first = root.add(new BoardHistoryNode(passData(Stone.BLACK, 1)));
-      installCompleteAnalysis(root.getData(), 500);
+      BoardHistoryNode first = root.next().orElseThrow();
       installCompleteAnalysis(first.getData(), 500);
+      if (ownership) {
+        root.getData().estimateArray = List.of(0.25);
+        first.getData().estimateArray = List.of(0.50);
+      }
+      var saved = first.getData().bestMoves;
+      AtomicInteger creations = new AtomicInteger();
       SessionAnalysisEngine engine = SessionFixture.newEngine();
-      SessionFixture fixture = SessionFixture.createWithHistory(history, () -> engine);
+      SessionFixture fixture =
+          SessionFixture.createWithHistory(
+              history,
+              () -> {
+                creations.incrementAndGet();
+                return engine;
+              });
 
-      fixture.session.start();
-
-      waitUntil(
-          () ->
-              fixture.session.state() == WholeGameAnalysisSession.State.COMPLETE
-                  && !fixture.snapshots.isEmpty()
-                  && lastSnapshot(fixture).state == WholeGameAnalysisSession.State.COMPLETE,
-          "pre-analyzed session should complete");
+      SwingUtilities.invokeAndWait(fixture.session::start);
       waitForFinished(fixture);
 
+      assertEquals(0, creations.get());
+      assertEquals(0, fixture.frame.attachCount);
       assertEquals(0, engine.requestCount);
-      assertEquals(WholeGameAnalysisSession.State.COMPLETE, fixture.session.state());
-      assertEquals(1, fixture.frame.finishedCount);
-      assertTrue(engine.quitCalled.await(2, TimeUnit.SECONDS));
+      assertEquals(0, engine.quitCount);
+      assertNull(fixture.frame.lastFinishedEngine);
+      assertFalse(fixture.frame.resumeForeground);
+      assertSame(saved, first.getData().bestMoves);
+      assertEquals(
+          List.of(WholeGameAnalysisSession.State.PREPARING, WholeGameAnalysisSession.State.COMPLETE),
+          snapshotStates(fixture));
+      var complete = lastSnapshot(fixture);
+      assertEquals("WholeGameAnalysis.reuse.saved", complete.analysisModeKey);
+      assertEquals("WholeGameAnalysis.complete", complete.detailKey);
+      assertEquals(2, complete.completedPositions);
+      assertEquals(complete.totalPositions, complete.completedPositions);
+      assertEquals(500, complete.targetVisits);
+      assertEquals(100, complete.overallPercent);
+      assertEquals(0L, complete.estimatedRemainingMillis);
+      assertTrue(fixture.session.isTerminal());
+      assertFalse(fixture.session.isActive());
+      assertNull(getObjectField(fixture.session, "gameGuardTimer"));
+    }
+  }
+
+  @Test
+  void fullySavedGameDoesNotWaitForTheForegroundLease() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      ReassessmentForeground foreground = reassessmentForeground();
+      foreground.handoffPending = true;
+      Lizzie.config.analysisReuseCurrentEngine = true;
+      SessionFixture fixture =
+          SessionFixture.createWithHistory(analyzedHistory(), SessionFixture::newEngine);
+      try {
+        fixture.session.start();
+        waitUntil(
+            () -> fixture.session.isTerminal() || foreground.previewed.getCount() == 0,
+            "full coverage should not need the foreground engine");
+        assertEquals(1L, foreground.previewed.getCount());
+        waitForFinished(fixture);
+        assertEquals(WholeGameAnalysisSession.State.COMPLETE, fixture.session.state());
+        assertFalse(fixture.frame.resumeForeground);
+      } finally {
+        fixture.session.cancel();
+        foreground.handoffPending = false;
+        waitForFinished(fixture);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"visits", "ownership", "unsupportedOwnership", "enabledWhilePreparing"})
+  void oneIncompletePositionStillUsesTheEngine(String missing) throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      Lizzie.leelaz = null;
+      BoardHistoryList history = analyzedHistory();
+      BoardHistoryNode root = history.getStart();
+      BoardHistoryNode first = root.next().orElseThrow();
+      boolean ownership = !"visits".equals(missing);
+      Lizzie.config.showKataGoEstimate = ownership && !"enabledWhilePreparing".equals(missing);
+      if (ownership) {
+        root.getData().estimateArray = List.of(0.25);
+      } else {
+        installCompleteAnalysis(first.getData(), 499);
+      }
+      SessionAnalysisEngine engine = SessionFixture.newEngine();
+      engine.useRemoteCompute = "unsupportedOwnership".equals(missing);
+      SessionFixture fixture = SessionFixture.createWithHistory(history, () -> engine);
+      try {
+        SwingUtilities.invokeAndWait(
+            () -> {
+              fixture.session.start();
+              Lizzie.config.showKataGoEstimate = ownership;
+            });
+        waitUntil(
+            () -> engine.requestedNodes != null || fixture.session.isTerminal(),
+            "the existing engine path should resolve missing results");
+        assertEquals(1, fixture.frame.attachCount);
+        if (engine.useRemoteCompute) {
+          assertEquals(WholeGameAnalysisSession.State.COMPLETE, fixture.session.state());
+          assertEquals(0, engine.requestCount);
+        } else {
+          assertEquals(WholeGameAnalysisSession.State.DEEP, fixture.session.state());
+          assertEquals(List.of(first), engine.requestedNodes);
+          assertEquals(500, engine.requestedVisits);
+          assertEquals(ownership, engine.requestedOwnership);
+        }
+      } finally {
+        fixture.session.cancel();
+        waitForFinished(fixture);
+        assertTrue(engine.quitCalled.await(2, TimeUnit.SECONDS));
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void queuedSavedCompletionRespectsPauseAndCancellation(boolean cancel) throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      Lizzie.leelaz = null;
+      SessionFixture fixture =
+          SessionFixture.createWithHistory(analyzedHistory(), SessionFixture::newEngine);
+      SwingUtilities.invokeAndWait(
+          () -> {
+            fixture.session.start();
+            fixture.session.pause();
+          });
+      drainEdt();
+      assertTrue(fixture.session.isPaused());
+      assertEquals(0, fixture.frame.finishedCount);
+      SwingUtilities.invokeAndWait(
+          () -> {
+            fixture.session.resume();
+            if (cancel) fixture.session.cancel();
+          });
+      waitForFinished(fixture);
+      assertEquals(
+          cancel ? WholeGameAnalysisSession.State.CANCELLED : WholeGameAnalysisSession.State.COMPLETE,
+          fixture.session.state());
+      assertEquals(0, fixture.frame.attachCount);
+      assertEquals(!cancel, snapshotStates(fixture).contains(WholeGameAnalysisSession.State.COMPLETE));
+    }
+  }
+
+  @Test
+  void savedCompletionRechecksGameIdentityAfterStart() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      Lizzie.leelaz = null;
+      BoardHistoryList history = analyzedHistory();
+      SessionFixture fixture = SessionFixture.createWithHistory(history, SessionFixture::newEngine);
+      SwingUtilities.invokeAndWait(
+          () -> {
+            fixture.session.start();
+            history.getGameInfo().setKomi(history.getGameInfo().getKomi() + 0.5);
+          });
+      waitForFinished(fixture);
+      assertEquals(WholeGameAnalysisSession.State.FAILED, fixture.session.state());
+      assertEquals("WholeGameAnalysis.error.gameChanged", lastSnapshot(fixture).detailKey);
+      assertEquals(0, fixture.frame.attachCount);
     }
   }
 
@@ -1395,6 +1535,7 @@ class WholeGameAnalysisSessionTest {
     private CountDownLatch quitCalled;
     private volatile List<BoardHistoryNode> requestedNodes;
     private volatile int requestedVisits;
+    private boolean requestedOwnership;
     private boolean completeByInstallingAnalysis;
     private boolean completeBaselineOnly;
     private List<Integer> requestedTargets;
@@ -1472,6 +1613,7 @@ class WholeGameAnalysisSessionTest {
       requestedRunToken = runToken;
       requestedOrder = sharedGtpOrder;
       requestedVisits = targetVisits;
+      requestedOwnership = includeOwnership;
       this.requestedNodes = List.copyOf(requestedNodes);
       boolean complete = completeByInstallingAnalysis || (completeBaselineOnly && targetVisits == 32);
       if (complete) {

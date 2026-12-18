@@ -246,6 +246,7 @@ DESKTOP_TESTS = {
         "startCommitsTypedCustomVisitsAndRejectsAnUncommittedOutOfRangeValue",
         "selectedReusePolicyReachesStartAndRejectsAnEstimateForTheOtherPolicy",
         "displayedPositionSourceRefreshesAndItsTimerStopsWhenHiddenOrDisposed",
+        "savedCompletionPreservesForegroundOwnership",
     )),
     "featurecat.lizzie.gui.EngineGameParameterControlsTest": TestSelection((
         "gameMenuOffersThePanelWhileAnAnalysisGameIsRunningOrPaused",

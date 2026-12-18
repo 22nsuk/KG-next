@@ -19,6 +19,10 @@ import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.swing.SwingUtilities;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -61,6 +65,52 @@ class BoardPrimaryEngineSyncTest {
       assertEquals(invalid, data.isChanged);
       board.getHistory().getGameInfo().setKomiNoMenu(6.5);
       assertFalse(frozen.matchesCurrentBoardAndPrimary(), "An acknowledged older komi is stale");
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"current", "replaced", "reselected", "reader", "navigation"})
+  void handbackWaitsForAcknowledgmentOnTheCapturedPosition(String change) throws Exception {
+    Leelaz previous = Lizzie.leelaz;
+    try (TestHarness harness = TestHarness.open()) {
+      Board board = Lizzie.board;
+      Leelaz engine = new Leelaz("");
+      Leelaz replacement = new Leelaz("");
+      engine.isLoaded = replacement.isLoaded = true;
+      setStarted(engine, true);
+      setStarted(replacement, true);
+      CountDownLatch barrierSent = new CountDownLatch(1);
+      var output = ExactSnapshotRestoreProtocolFixture.install(engine, command -> {
+        if ("name".equals(command)) {
+          barrierSent.countDown();
+          return null;
+        }
+        return ExactSnapshotRestoreProtocolFixture.Response.success();
+      });
+      var otherOutput = recordingTransport(replacement);
+      Lizzie.setPrimaryEngine(engine);
+      Board.PonderResume owner = Board.PonderResume.forPrimary(engine);
+      AtomicInteger resumed = new AtomicInteger();
+      if ("replaced".equals(change)) Lizzie.setPrimaryEngine(replacement);
+      if ("reader".equals(change)) output.replaceReader();
+      var restore = CompletableFuture.runAsync(
+          () -> board.restorePositionForPonder(engine, owner, resumed::incrementAndGet));
+      boolean expectedRestore = !"replaced".equals(change) && !"reader".equals(change);
+      if (expectedRestore) {
+        assertTrue(barrierSent.await(3, TimeUnit.SECONDS));
+        assertFalse(restore.isDone());
+        assertEquals(0, resumed.get());
+        if ("reselected".equals(change)) Lizzie.setPrimaryEngine(engine);
+        if ("navigation".equals(change)) board.getHistory().add(moveNode(0, 0, Stone.BLACK, false, 1));
+        output.acknowledgeLastCommand();
+      }
+      restore.get(4, TimeUnit.SECONDS);
+      SwingUtilities.invokeAndWait(() -> {});
+      assertEquals(expectedRestore, output.commands().contains("clear_board"));
+      assertTrue(otherOutput.commands().isEmpty());
+      assertEquals("current".equals(change) ? 1 : 0, resumed.get());
+    } finally {
+      Lizzie.setPrimaryEngine(previous);
     }
   }
 
