@@ -314,6 +314,22 @@ class AutomaticQuickAnalysisTaskTest {
   }
 
   @Test
+  void lateHandbackCannotReusePositionConfirmedBeforeNavigation() {
+    AutomaticQuickAnalysisTask task = task(true);
+    task.start();
+    task.cancel(CancelReason.MANUAL_AUTO);
+    List<Settlement> outcomes = new ArrayList<>();
+    task.whenSettled(outcomes::add);
+    assertTrue(outcomes.get(0).positionAlreadyConfirmed());
+
+    board.getHistory().previous();
+    task.whenSettled(outcomes::add);
+    assertEquals(EndReason.CANCELLED, outcomes.get(1).reason());
+    assertEquals(outcomes.get(0).restore(), outcomes.get(1).restore());
+    assertFalse(outcomes.get(1).positionAlreadyConfirmed());
+  }
+
+  @Test
   void navigationDebouncesIdleRetryAndInvalidatesConfirmationPermanently() {
     AutomaticQuickAnalysisTask task = task(true);
     task.start();

@@ -1839,6 +1839,13 @@ public class Board {
             this::forwardCurrentPositionToPrimaryEngine));
   }
 
+  /** Resume on the EDT only after the original primary confirms this exact displayed position. */
+  public void restorePositionForPonder(Leelaz primary, PonderResume resume, Runnable confirmed) {
+    if (KataGoRuntimeHelper.isBenchmarkEngineSyncSuppressed()
+        || Lizzie.board != this || !isCapturedPrimaryReady(primary) || !resume.isCurrent()) return;
+    restoreEnginePosition(primary, null, false, false, false, resume, confirmed);
+  }
+
   /**
    * Restores one immutable snapshot of the current position and waits for strict GTP completion.
    *
@@ -4310,12 +4317,24 @@ public class Board {
       boolean loadEngine,
       boolean isEngineGame,
       boolean fromRoot) {
+    restoreEnginePosition(engine, fallbackMoves, loadEngine, isEngineGame, fromRoot, null, null);
+  }
+
+  private void restoreEnginePosition(
+      Leelaz engine,
+      ArrayList<Movelist> fallbackMoves,
+      boolean loadEngine,
+      boolean isEngineGame,
+      boolean fromRoot,
+      PonderResume handback,
+      Runnable confirmed) {
     if (engine == null) return;
     Leelaz mirror = captureHistoryNavigationMirrorEngine(engine);
     HistoryNavigationRestore restore;
     synchronized (this) {
       if (!submitOrdinaryEngineForwarding(engine, () -> true)) return;
-      boolean resumePonder = engine.isPondering();
+      if (handback != null && (!handback.isCurrent() || engine != Lizzie.leelaz)) return;
+      boolean resumePonder = handback == null && engine.isPondering();
       Optional<ExactSnapshotEngineRestore.PreparedRestore> exact =
           fromRoot
               ? Optional.empty()
@@ -4334,18 +4353,35 @@ public class Board {
         commands = () -> replayCommandsToFrozenRestoreTargets(engine, mirror, frozenCommands);
         discard = () -> {};
       }
+      Leelaz.PositionRestore position = handback == null
+          ? engine.capturePositionRestore(mirror)
+          : engine.capturePositionRestoreForPonder(mirror, handback);
+      if (position == null) {
+        discard.run();
+        return;
+      }
       Runnable disposition =
           loadEngine
               ? () -> Lizzie.initializeAfterVersionCheck(isEngineGame, engine)
               : resumePonder ? engine::ponder : null;
+      if (handback != null) {
+        BoardHistoryNode node = history.getCurrentHistoryNode();
+        long revision = getContextRevision();
+        disposition = () -> SwingUtilities.invokeLater(() -> {
+          if (Lizzie.board == this && getContextRevision() == revision
+              && history.getCurrentHistoryNode() == node
+              && captureHistoryNavigationMirrorEngine(engine) == mirror && handback.isCurrent())
+            confirmed.run();
+        });
+      }
       restore =
           new HistoryNavigationRestore(
               this,
               engine,
               mirror,
-              engine.capturePositionRestore(mirror),
+              position,
               exact.isEmpty(),
-              Lizzie.capturePrimaryEngineGeneration(engine),
+              handback == null ? Lizzie.capturePrimaryEngineGeneration(engine) : handback.generation(),
               commands,
               discard,
               disposition);

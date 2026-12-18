@@ -180,6 +180,21 @@ substitutes for these admission and completion checks.
 
 ## JSON response admission and HumanSL readiness
 
+The dedicated local whole-game worker sends at most eight consecutive targets
+per JSON request. It sends the longest move prefix once and lists the requested
+turns in `analyzeTurns`. Turn zero stays separate: its `initialPlayer` can
+differ from the one inferred for a non-empty replay. Saved gaps, branch changes,
+setup edits and changes of player start new groups. The worker does not enable
+search-tree reuse or divide the visit budget between targets. Automatic quick
+analysis, standard analysis, SSH, GTP and WebSocket dispatch are unchanged.
+
+For this worker, a final response must identify an outstanding wire `id` and
+integer `turnNumber`. Progress, provenance and completion still belong to each
+position. Out-of-order replies are valid; duplicates do not advance progress.
+An invalid turn for an active group or an `analyzeTurns` warning fails the
+request. A missing final stays pending, not successful; an engine EOF aborts
+unfinished work. A late response cannot complete a subsequent stage.
+
 The JSON readers distinguish protocol envelopes before reading analysis fields:
 
 | Response | Handling |

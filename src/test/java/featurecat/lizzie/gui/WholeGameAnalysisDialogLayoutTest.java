@@ -4,34 +4,48 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.AnalysisProvenance;
 import featurecat.lizzie.analysis.AnalysisMoveRestrictions;
+import featurecat.lizzie.analysis.AutomaticQuickAnalysisTask;
+import featurecat.lizzie.analysis.EngineManager;
+import featurecat.lizzie.analysis.ForegroundRestoreResult;
+import featurecat.lizzie.analysis.Leelaz;
+import featurecat.lizzie.analysis.MoveData;
 import featurecat.lizzie.analysis.WholeGameAnalysisOptions;
+import featurecat.lizzie.analysis.WholeGameAnalysisSession;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardData;
 import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.rules.BoardHistoryNode;
+import featurecat.lizzie.rules.SGFParser;
 import java.awt.Component;
 import java.awt.Container;
 import java.awt.Dimension;
 import java.awt.Font;
 import java.awt.GraphicsEnvironment;
 import java.awt.Robot;
+import java.awt.Window;
 import java.awt.image.BufferedImage;
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
 import java.util.ResourceBundle;
+import java.util.concurrent.Callable;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import javax.imageio.ImageIO;
 import javax.swing.JButton;
 import javax.swing.JComboBox;
+import javax.swing.JDialog;
 import javax.swing.JFormattedTextField;
 import javax.swing.JLabel;
 import javax.swing.JScrollPane;
@@ -39,6 +53,8 @@ import javax.swing.JSpinner;
 import javax.swing.JTextArea;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
+import org.json.JSONArray;
+import org.json.JSONObject;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
@@ -400,6 +416,305 @@ class WholeGameAnalysisDialogLayoutTest {
     }
   }
 
+  @Test
+  void savedCompletionPreservesForegroundOwnership() throws Exception {
+    DesktopProbeProcess.requireDisplay();
+    for (String scenario :
+        List.of(
+            "offline", "running", "resume", "paused", "replaced", "switch-during-check",
+            "reselect-during-check", "restore-failed")) {
+      Path result =
+          DesktopProbeProcess.run(
+              getClass(), "whole-game-saved-" + scenario, List.of(), List.of(scenario));
+      assertEquals("PASS", Files.readString(result), scenario);
+    }
+  }
+
+  public static void main(String[] args) {
+    int exitCode = 1;
+    try {
+      Path result = Path.of(args[2]);
+      runSavedCompletionProbe(args[0], Path.of(args[1]), result);
+      Files.writeString(result, "PASS");
+      exitCode = 0;
+    } catch (Throwable failure) {
+      failure.printStackTrace();
+    } finally {
+      System.exit(exitCode);
+    }
+  }
+
+  private static void runSavedCompletionProbe(String scenario, Path work, Path result)
+      throws Exception {
+    Files.writeString(
+        work.resolve("config.txt"),
+        new JSONObject()
+            .put("leelaz", new JSONObject().put("engine-settings-list", new JSONArray()))
+            .put("logging", new JSONObject().put("diagnostics-enabled", false))
+            .put(
+                "ui",
+                new JSONObject()
+                    .put("autoload-empty", true)
+                    .put("first-time-load", false)
+                    .put("auto-check-engine-alive", false)
+                    .put("auto-quick-analyze-on-load", false)
+                    .put("analysis-engine-preload", false)
+                    .put("analysis-reuse-current-engine", false)
+                    .put("analysis-engine-command-customized", true)
+                    .put("analysis-engine-command", "saved-probe-missing-engine analysis")
+                    .put("play-sound", false)
+                    .put("use-language", 3))
+            .toString());
+    System.setProperty("lizzie.work.dir", work.toString());
+    Lizzie.main(new String[0]);
+    waitOnEdt(() -> Lizzie.frame != null && Lizzie.frame.isShowing(), 30_000);
+    DesktopProbeProcess.phase(result, "application-ready");
+
+    SavedCompletionProbe probe =
+        onEdt(
+            () -> {
+              for (Window window : Window.getWindows()) {
+                if (window instanceof JDialog) window.dispose();
+              }
+              Lizzie.engineManager.autoCheckEngineAlive(false);
+              Lizzie.config.showKataGoEstimate = false;
+              Lizzie.setPrimaryEngine(new Leelaz(""));
+              EngineManager.isEmpty = true;
+              assertTrue(SGFParser.loadFromString("(;FF[4]GM[1]SZ[9]KM[7.5];B[cc];W[ee])", false));
+              Lizzie.board.goToMoveNumber(1);
+              LizzieFrame frame = Lizzie.frame;
+              BoardHistoryNode root = Lizzie.board.getHistory().getStart();
+              BoardHistoryNode browsing = Lizzie.board.getHistory().getCurrentHistoryNode();
+              field(LizzieFrame.class, "userAnalysisPaused").setBoolean(frame, false);
+              assertNull(frame.analysisEngine);
+
+              SavedProbeForeground foreground = null;
+              if (!"offline".equals(scenario)) {
+                foreground = new SavedProbeForeground();
+                Lizzie.setPrimaryEngine(foreground);
+                EngineManager.isEmpty = false;
+              }
+              if ("running".equals(scenario)) foreground.Pondering();
+
+              PendingQuickRelease quick = null;
+              AutomaticQuickAnalysisTask task = null;
+              if (!"offline".equals(scenario) && !"running".equals(scenario)) {
+                quick = new PendingQuickRelease();
+                task =
+                    new AutomaticQuickAnalysisTask(
+                        Lizzie.board,
+                        quick,
+                        new AutomaticQuickAnalysisTask.Listener() {
+                          @Override
+                          public void failedAttempt(AutomaticQuickAnalysisTask.Opportunity event) {
+                            throw new AssertionError("Unexpected failed quick-analysis attempt");
+                          }
+
+                          @Override
+                          public void completed(AutomaticQuickAnalysisTask.Settlement event) {
+                            throw new AssertionError("Cancelled quick task notified completion");
+                          }
+                        },
+                        true);
+                field(LizzieFrame.class, "automaticQuickAnalysisTask").set(frame, task);
+                field(LizzieFrame.class, "automaticQuickAnalysisRoot").set(frame, root);
+                task.start();
+                assertTrue(task.isActive());
+                assertNotNull(quick.requestFinished);
+              }
+
+              for (BoardHistoryNode node = root; node != null; node = node.next().orElse(null)) {
+                BoardData data = node.getData();
+                MoveData move = new MoveData();
+                move.coordinate = "B2";
+                move.playouts = 700;
+                move.winrate = 50.0;
+                move.variation = List.of("B2");
+                data.setPlayouts(700);
+                data.bestMoves = List.of(move);
+                assertTrue(data.hasReusablePrimaryAnalysis(500, false));
+              }
+              if (quick != null) {
+                quick.requestFinished.accept(
+                    new AutomaticQuickAnalysisTask.RequestResult(
+                        false, ForegroundRestoreResult.NOT_REQUIRED));
+                assertTrue(task.isActive(), "The prior task must still own its pending release");
+                assertNotNull(quick.releaseFinished);
+              }
+
+              frame.openWholeGameDeepAnalysis();
+              WholeGameAnalysisDialog dialog =
+                  (WholeGameAnalysisDialog)
+                      field(LizzieFrame.class, "wholeGameAnalysisDialog").get(frame);
+              assertNotNull(dialog);
+              dialog.setSelectedVisits(500);
+              ((JButton) findByName(dialog.getContentPane(), "wholeGameStart")).doClick();
+              WholeGameAnalysisSession session =
+                  (WholeGameAnalysisSession)
+                      field(LizzieFrame.class, "wholeGameAnalysisSession").get(frame);
+              assertNotNull(session);
+              return new SavedCompletionProbe(dialog, session, browsing, foreground, task, quick);
+            });
+
+    waitOnEdt(
+        () ->
+            !Lizzie.frame.isWholeGameAnalysisStartingOrRunning()
+                && !probe.dialog().isDisplayable());
+    onEdt(
+        () -> {
+          assertEquals(WholeGameAnalysisSession.State.COMPLETE, probe.session().state());
+          assertNull(Lizzie.frame.analysisEngine);
+          assertSame(probe.browsing(), Lizzie.board.getHistory().getCurrentHistoryNode());
+          if (probe.foreground() != null) assertEquals(0, probe.foreground().resumeCount);
+          if ("running".equals(scenario)) assertTrue(probe.foreground().isPondering());
+
+          if (probe.quick() != null) {
+            assertFalse(probe.task().isActive(), "Whole-game start must cancel the prior task");
+            assertNotNull(probe.quick().releaseFinished);
+            if ("paused".equals(scenario)) {
+              field(LizzieFrame.class, "userAnalysisPaused").setBoolean(Lizzie.frame, true);
+            } else if ("replaced".equals(scenario)) {
+              Lizzie.setPrimaryEngine(new SavedProbeForeground());
+            } else if (scenario.endsWith("-during-check")) {
+              // The selection changes after the first generation check, before the reader returns.
+              SavedProbeForeground next =
+                  "switch-during-check".equals(scenario) ? new SavedProbeForeground() : probe.foreground();
+              probe.foreground().afterReaderCheck = () -> Lizzie.setPrimaryEngine(next);
+            }
+            AtomicReference<AutomaticQuickAnalysisTask.Settlement> settled =
+                new AtomicReference<>();
+            probe.task().whenSettled(settled::set);
+            assertNull(settled.get());
+            probe.quick().releaseFinished.accept(
+                "restore-failed".equals(scenario)
+                    ? ForegroundRestoreResult.FAILED
+                    : ForegroundRestoreResult.NOT_REQUIRED);
+            assertNotNull(settled.get());
+            if ("resume".equals(scenario)) {
+              assertTrue(settled.get().positionAlreadyConfirmed(), "Fixture must preserve position");
+            }
+            assertEquals("resume".equals(scenario) ? 1 : 0, probe.foreground().resumeCount);
+            if (scenario.endsWith("-during-check")) assertNull(probe.foreground().afterReaderCheck);
+            if ("replaced".equals(scenario) || "switch-during-check".equals(scenario)) {
+              assertEquals(0, ((SavedProbeForeground) Lizzie.leelaz).resumeCount);
+            }
+          }
+          return null;
+        });
+    DesktopProbeProcess.phase(result, "saved-completion-and-handback-verified");
+  }
+
+  private record SavedCompletionProbe(
+      WholeGameAnalysisDialog dialog,
+      WholeGameAnalysisSession session,
+      BoardHistoryNode browsing,
+      SavedProbeForeground foreground,
+      AutomaticQuickAnalysisTask task,
+      PendingQuickRelease quick) {}
+
+  private static final class SavedProbeForeground extends Leelaz {
+    private Runnable afterReaderCheck;
+    private int resumeCount;
+
+    private SavedProbeForeground() throws IOException {
+      super("");
+      trackingStreamIncarnation(); // Establish a real reader identity without launching a process.
+    }
+
+    @Override
+    public Object engineIncarnationToken() {
+      Object reader = super.engineIncarnationToken();
+      if (afterReaderCheck != null) {
+        Runnable action = afterReaderCheck;
+        afterReaderCheck = null;
+        action.run();
+      }
+      return reader;
+    }
+
+    @Override
+    public void ponder() {
+      resumeCount++;
+      Pondering();
+    }
+  }
+
+  /** The real quick task controls cancellation and settlement; only physical I/O is deferred. */
+  private static final class PendingQuickRelease
+      implements AutomaticQuickAnalysisTask.Environment, AutomaticQuickAnalysisTask.Use {
+    private Consumer<AutomaticQuickAnalysisTask.RequestResult> requestFinished;
+    private Consumer<ForegroundRestoreResult> releaseFinished;
+
+    @Override
+    public AutomaticQuickAnalysisTask.Readiness readiness() {
+      return AutomaticQuickAnalysisTask.Readiness.READY;
+    }
+
+    @Override
+    public Object foregroundIdentity() {
+      return Lizzie.leelaz;
+    }
+
+    @Override
+    public AutomaticQuickAnalysisTask.Registration acquire(
+        Consumer<AutomaticQuickAnalysisTask.Use> ready) {
+      ready.accept(this);
+      return new AutomaticQuickAnalysisTask.Registration() {
+        @Override
+        public boolean inProgress() {
+          return false;
+        }
+
+        @Override
+        public void cancel() {}
+      };
+    }
+
+    @Override
+    public AutomaticQuickAnalysisTask.Cancellable schedule(int delayMillis, Runnable action) {
+      return () -> {};
+    }
+
+    @Override
+    public long nowMillis() {
+      return System.nanoTime() / 1_000_000L;
+    }
+
+    @Override
+    public void onEdt(Runnable action) {
+      assertTrue(SwingUtilities.isEventDispatchThread());
+      action.run();
+    }
+
+    @Override
+    public void requestMissing(Consumer<AutomaticQuickAnalysisTask.RequestResult> finished) {
+      requestFinished = finished;
+    }
+
+    @Override
+    public boolean inProgress() {
+      return releaseFinished == null;
+    }
+
+    @Override
+    public boolean requiresForegroundRestore() {
+      return false;
+    }
+
+    @Override
+    public void release(boolean transfer, Consumer<ForegroundRestoreResult> finished) {
+      assertFalse(transfer);
+      assertNull(releaseFinished);
+      releaseFinished = finished;
+    }
+  }
+
+  private static <T> T onEdt(Callable<T> action) throws Exception {
+    FutureTask<T> task = new FutureTask<>(action);
+    SwingUtilities.invokeAndWait(task);
+    return task.get();
+  }
+
   private static BoardData longRecordedAnalysis() {
     BoardData data = BoardData.empty(19, 19);
     data.setPlayouts(700);
@@ -417,7 +732,11 @@ class WholeGameAnalysisDialogLayoutTest {
   }
 
   private static void waitOnEdt(BooleanSupplier condition) throws Exception {
-    long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+    waitOnEdt(condition, 5_000);
+  }
+
+  private static void waitOnEdt(BooleanSupplier condition, long timeoutMillis) throws Exception {
+    long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
     while (System.nanoTime() < deadline) {
       AtomicReference<Boolean> ready = new AtomicReference<>();
       SwingUtilities.invokeAndWait(() -> ready.set(condition.getAsBoolean()));

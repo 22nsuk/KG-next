@@ -1,0 +1,68 @@
+--- a/src/test/java/featurecat/lizzie/analysis/AnalysisEngineRequestTest.java
++++ b/src/test/java/featurecat/lizzie/analysis/AnalysisEngineRequestTest.java
+@@ -170,2 +170,3 @@
+       var done=new CountDownLatch(1);
++      var owner = new java.util.concurrent.atomic.AtomicReference<WholeGameAnalysisSession>();
+       var session=new WholeGameAnalysisSession(Lizzie.frame,plan,snap->{
+@@ -179,2 +180,4 @@
+           System.out.println("BASE "+baseLines.get()+" lines, "+engine.replies.get()+" replies");
++          // The measured interval has ended. Do not search the DEEP stage in this control.
++          owner.get().cancel();
+         }
+@@ -185,2 +188,3 @@
+       },()->engine);
++      owner.set(session);
+       try {
+@@ -197,6 +201,6 @@
+         assertTrue(done.await(6,TimeUnit.MINUTES),"session timeout");
+-        assertEquals(WholeGameAnalysisSession.State.COMPLETE,session.state());
++        assertEquals(WholeGameAnalysisSession.State.CANCELLED,session.state());
+         assertEquals(0,engine.failures.get());
+-        assertTrue(plan.positionsMissingAnalysis(500,mixed).isEmpty());
+-        assertEquals(requested*2,engine.replies.get());
++        assertTrue(plan.positionsMissingAnalysis(32,false).isEmpty());
++        assertEquals(requested,engine.replies.get());
+         assertEquals(requested,baselineReplies.get());
+@@ -208,2 +212,3 @@
+           assertFalse(obj.has("reuseTurnGroupSize"));
++          assertEquals(32, obj.getInt("maxVisits"));
+           bytes+=line.getBytes(StandardCharsets.UTF_8).length+1;
+@@ -212,3 +217,3 @@
+         }
+-        assertEquals(requested*2,turns);
++        assertEquals(requested,turns);
+         long finalVisits=0;
+@@ -219,3 +224,3 @@
+           assertEquals("chinese",d.primaryAnalysisProvenance().rules());
+-          assertEquals(500,d.rootVisits);
++          assertEquals(32,d.rootVisits);
+           finalVisits+=d.rootVisits;
+@@ -226,8 +231,5 @@
+           .put("baselineMs",(split.get()-start)/1e6).put("firstBaselineReplyMs",(engine.firstReply.get()-start)/1e6)
+-          .put("firstDeepReplyMs",mixed?JSONObject.NULL:(engine.firstDeepReply.get()-split.get())/1e6)
+           .put("engineBaselineCpuMs",(splitEngineCpu.get()-startEngineCpu)/1e6)
+-          .put("engineDeepCpuMs",(engine.lastEngineCpu-splitEngineCpu.get())/1e6)
+           .put("jvmBaselineCpuMs",(splitJvmCpu.get()-startJvmCpu)/1e6)
+-          .put("jvmDeepCpuMs",(engine.lastJvmCpu-splitJvmCpu.get())/1e6)
+-          .put("ms",(finish.get()-start)/1e6).put("deepMs",(finish.get()-split.get())/1e6);
++          .put("state",session.state().toString());
+         Files.writeString(Path.of(label+".json"),result.toString());System.out.println("RESULT "+result);
+--- a/run_pairs.py
++++ b/run_pairs.py
+@@ -46,3 +46,3 @@
+     if (record["label"] != label or record["bytes"] != len(wire)
+-            or record["replies"] != 412 or record["finalVisits"] != 103000):
++            or record["replies"] != 206 or record["finalVisits"] != 6592):
+         raise ValueError("inconsistent completion " + label)
+@@ -62,9 +62,5 @@
+ if __name__ == "__main__":
+-    parser = argparse.ArgumentParser()
+-    parser.add_argument("first", type=int)
+-    parser.add_argument("last", type=int)
+-    a = parser.parse_args()
+     cpus = os.sched_getaffinity(0)
+-    for pair in range(a.first, a.last + 1):
+-        for variant in ("AB" if pair % 2 else "BA"):
++    for pair, order in enumerate(("A1248", "8421A", "481A2", "2A184"), 1):
++        for variant in order:
+             run(variant, pair, cpus)

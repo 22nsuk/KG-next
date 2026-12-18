@@ -157,7 +157,7 @@ public final class WholeGameAnalysisSession {
     }
     startGameGuard();
     publish("WholeGameAnalysis.preparing", 0, 0, -1L);
-    startEngineAsync(State.BASELINE);
+    prepareAnalysisAsync(State.BASELINE);
   }
 
   public void publishReady() {
@@ -171,13 +171,25 @@ public final class WholeGameAnalysisSession {
         -1L);
   }
 
-  private void startEngineAsync(State stageToResume) {
+  private void prepareAnalysisAsync(State stageToResume) {
     final int generation;
     synchronized (this) {
       if (terminal || finishPending || state != State.PREPARING) {
         return;
       }
       generation = ++engineStartGeneration;
+    }
+    // Keep the dialog's start action asynchronous, even when no engine is needed.
+    SwingUtilities.invokeLater(() -> prepareAnalysis(generation, stageToResume));
+  }
+
+  private void prepareAnalysis(int generation, State stageToResume) {
+    if (!isEngineStartCurrent(generation)) return;
+    // Until the backend is known, require any requested ownership rather than assuming
+    // the selected engine cannot provide it.
+    if (plan.canCompleteFromSavedAnalysis(ownershipEnabled())) {
+      finish(State.COMPLETE, "WholeGameAnalysis.complete", false, generation);
+      return;
     }
     Thread starter =
         new Thread(
@@ -317,7 +329,7 @@ public final class WholeGameAnalysisSession {
       state = State.PREPARING;
     }
     publish("WholeGameAnalysis.preparing", completedForCurrentStage(), currentTargetVisits(), -1L);
-    startEngineAsync(stageToResume);
+    prepareAnalysisAsync(stageToResume);
   }
 
   private void markPaused() {
@@ -408,14 +420,15 @@ public final class WholeGameAnalysisSession {
         this::continueBaselineStage);
   }
 
+  private static boolean ownershipEnabled() {
+    return Lizzie.config != null && Lizzie.config.showKataGoEstimate;
+  }
+
   private void beginDeepStage() {
     state = State.DEEP;
     deepAttemptCount = 0;
     deepOwnershipRequested =
-        Lizzie.config != null
-            && Lizzie.config.showKataGoEstimate
-            && engine != null
-            && engine.supportsWholeGameOwnershipRequests();
+        ownershipEnabled() && engine != null && engine.supportsWholeGameOwnershipRequests();
     continueDeepStage();
   }
 
@@ -560,12 +573,23 @@ public final class WholeGameAnalysisSession {
   }
 
   private void finish(State terminalState, String detailKey, boolean afterEngineFailure) {
+    finish(terminalState, detailKey, afterEngineFailure, null);
+  }
+
+  private void finish(
+      State terminalState, String detailKey, boolean afterEngineFailure, Integer savedGeneration) {
     AnalysisEngine engineToClose;
     boolean shouldResume;
     State previousState;
     synchronized (this) {
       if (terminal || finishPending) {
         return;
+      }
+      if (savedGeneration != null) {
+        if (!isEngineStartCurrent(savedGeneration)) return;
+        lastTargetVisits = plan.deepVisits();
+        analysisModeKey = "WholeGameAnalysis.reuse.saved";
+        remoteBackend = false;
       }
       finishPending = true;
       engineStartGeneration++;
