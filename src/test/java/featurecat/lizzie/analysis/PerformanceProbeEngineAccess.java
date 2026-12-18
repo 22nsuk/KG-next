@@ -7,6 +7,9 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /** Test-only access to the production command acknowledgement; no polling UI flags as an ACK. */
 public final class PerformanceProbeEngineAccess {
+  /** A reply to the launch's reuse probe is not a result of the measured stage. */
+  public static final String TURN_REUSE_PROBE_ID = AnalysisEngine.TurnReuseProbe.ID;
+
   private PerformanceProbeEngineAccess() {}
 
   public static Process process(Leelaz engine) throws ReflectiveOperationException {

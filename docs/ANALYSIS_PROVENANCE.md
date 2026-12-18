@@ -184,9 +184,40 @@ The dedicated local whole-game worker sends at most eight consecutive targets
 per JSON request. It sends the longest move prefix once and lists the requested
 turns in `analyzeTurns`. Turn zero stays separate: its `initialPlayer` can
 differ from the one inferred for a non-empty replay. Saved gaps, branch changes,
-setup edits and changes of player start new groups. The worker does not enable
-search-tree reuse or divide the visit budget between targets. Automatic quick
-analysis, standard analysis, SSH, GTP and WebSocket dispatch are unchanged.
+setup edits and changes of player start new groups. The worker does not divide
+the visit budget between targets. Automatic quick analysis, standard analysis,
+SSH, GTP and WebSocket dispatch are unchanged.
+
+Each launch of this worker is asked once, before its first stage, whether the
+engine reuses a search tree across a turn group. The probe is a one-move request
+for two turns with `reuseTurnGroupSize` 2 and `ignorePreRootHistory` false,
+under the id `kg-turn-reuse-probe`. Support is decided by behavior and never by
+an engine name or version: both finals must carry integer
+`rootInfo.retainedVisits` and `rootInfo.newPlayouts`, and no warning, error or
+`noResults` may arrive for that id. An engine without the extension ignores the
+field and its finals lack the counters. An engine whose own configuration forces
+independent searches warns. In both cases the launch keeps the independent
+requests described above, unchanged. Probe replies never reach a request slot,
+progress or saved analysis. A launch that fails while the probe is outstanding
+starts no stage.
+
+On a launch that proved support, every request of a stage carries
+`overrideSettings.ignorePreRootHistory=false`, because the engine reuses a tree
+only when the neural-net history does not change as the root moves. The
+engine's analysis default is `true`, so evaluations from such a launch can
+differ from those of a launch without support, whether or not a tree was
+retained. A request of more than one turn also carries `reuseTurnGroupSize`:
+the smaller of its turn count and one eighth of the stage's positions, rounded
+down, and omitted below two. A reuse chain runs on one engine worker, so this
+keeps at least eight chains, the most analysis threads the managed whole-game
+profile starts.
+
+`maxVisits` includes inherited visits. The engine promotes a tree only when its
+retained root visits are at most three quarters of `maxVisits`, so each position
+still receives at least a quarter of the budget as new search, but a reused tree
+is not an independent evaluation of that position. KG-next does not record per
+result whether its tree was reused or which history setting produced it. The
+launch logs the probe's outcome once.
 
 For this worker, a final response must identify an outstanding wire `id` and
 integer `turnNumber`. Progress, provenance and completion still belong to each

@@ -78,6 +78,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -590,9 +591,22 @@ class AnalysisEngineRequestTest {
         if ("crash".equals(mode)) Runtime.getRuntime().halt(17);
         if ("stderr-eof".equals(mode)) System.err.close();
         if ("gated-response".equals(mode) && input.readLine() == null) return;
+        if (request.contains(AnalysisEngine.TurnReuseProbe.ID)) {
+          // Like an engine without the extension: it warns about the field and still answers both
+          // turns, without reuse counters. The stage must follow without tree reuse.
+          System.out.println(
+              probeReply("{\"warning\":\"Unexpected or unused field\"}")
+                  .put("field", "reuseTurnGroupSize"));
+          System.out.println(probeFinal(0, false));
+          System.out.println(probeFinal(1, false));
+          System.out.flush();
+          continue;
+        }
         int id = new JSONObject(request).getInt("id");
         if ("partial-turn-eof".equals(mode)) {
-          if (new JSONObject(request).getJSONArray("analyzeTurns").length() == 2) {
+          var stage = new JSONObject(request);
+          if (stage.getJSONArray("analyzeTurns").length() == 2
+              && !stage.getJSONObject("overrideSettings").has("ignorePreRootHistory")) {
             System.out.println(turnResult(id, 2));
           }
           return; // Exit without the other turn.
@@ -3611,6 +3625,208 @@ class AnalysisEngineRequestTest {
       assertEquals(1, failures.get());
       assertEquals(0, rejected.pendingRequestCount());
       assertFalse(rejected.isAnalysisInProgress());
+    }
+  }
+
+  private static TrackingAnalysisEngine probedWholeGameWorker(Object... probeReplies)
+      throws Exception {
+    TrackingAnalysisEngine engine = localWholeGameWorker();
+    setField(AnalysisEngine.class, engine, "turnReuseProbe", new AnalysisEngine.TurnReuseProbe());
+    engine.probeReplies = java.util.Arrays.stream(probeReplies).map(Object::toString).toList();
+    return engine;
+  }
+
+  private static JSONObject probeReply(String envelope) {
+    return new JSONObject(envelope).put("id", AnalysisEngine.TurnReuseProbe.ID);
+  }
+
+  private static JSONObject probeFinal(int turn, boolean reuseCounters) {
+    var root = new JSONObject().put("visits", 2);
+    if (reuseCounters) root.put("retainedVisits", turn).put("newPlayouts", 2 - turn);
+    return probeReply("{\"isDuringSearch\":false}").put("turnNumber", turn).put("rootInfo", root);
+  }
+
+  @Test
+  @Timeout(30)
+  void localWholeGameRequestsTreeReuseOnlyFromALaunchThatProvedIt() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      var history = passHistoryWithPositions(65);
+      boardWithHistory(history);
+      var positions = WholeGameAnalysisPlan.create(history.getStart(), 32, 500).positions();
+      var plain = localWholeGameWorker();
+      var reusing = probedWholeGameWorker(probeFinal(0, true), probeFinal(1, true));
+      var failures = new AtomicInteger();
+      reusing.setFailureCallback(restore -> failures.incrementAndGet());
+      assertEquals(65, plain.startWholeGameRequest(positions, 500, true));
+      assertEquals(65, reusing.startWholeGameRequest(positions, 500, true));
+
+      var probe = new JSONObject(reusing.probeCommands.get(0));
+      assertEquals(List.of(0, 1), probe.getJSONArray("analyzeTurns").toList());
+      assertEquals(1, probe.getJSONArray("moves").length());
+      assertEquals(2, probe.getInt("reuseTurnGroupSize"));
+      assertFalse(probe.getJSONObject("overrideSettings").getBoolean("ignorePreRootHistory"));
+      assertEquals(9, reusing.requestCount());
+      assertEquals(plain.requestCount(), reusing.requestCount());
+      for (int i = 0; i < reusing.requestCount(); i++) {
+        var request = reusing.requestAt(i);
+        // The root is a single turn and has no chain to reuse.
+        assertEquals(i == 0 ? 1 : 8, request.getJSONArray("analyzeTurns").length());
+        assertEquals(i > 0, request.has("reuseTurnGroupSize"));
+        assertEquals(i == 0 ? 1 : 8, request.optInt("reuseTurnGroupSize", 1));
+        // Apart from these two additions the wire request is the one sent without tree reuse.
+        request.remove("reuseTurnGroupSize");
+        assertEquals(
+            Boolean.FALSE,
+            request.getJSONObject("overrideSettings").remove("ignorePreRootHistory"));
+        assertTrue(plain.requestAt(i).similar(request), "request " + i);
+      }
+
+      // Probe traffic never reaches a position, and one launch is asked only once.
+      reusing.parseResult(probeFinal(1, false).toString());
+      reusing.parseResult(
+          probeReply("{\"warning\":\"late\",\"field\":\"reuseTurnGroupSize\"}").toString());
+      assertEquals(65, reusing.pendingRequestCount());
+      assertEquals(65, reusing.startWholeGameRequest(positions, 32, false, new Object()));
+      assertEquals(1, reusing.probeCommands.size());
+      assertEquals(18, reusing.requestCount());
+      assertEquals(8, reusing.requestAt(10).getInt("reuseTurnGroupSize"));
+      javax.swing.SwingUtilities.invokeAndWait(() -> {});
+      assertEquals(0, failures.get());
+      for (var node : positions) assertEquals(0, node.getData().getPlayouts());
+    }
+  }
+
+  @ParameterizedTest
+  @Timeout(30)
+  @CsvSource({"15, 1", "16, 2", "18, 2", "33, 4", "63, 7", "64, 8", "200, 8"})
+  void localWholeGameKeepsEnoughReuseChainsForTheAnalysisThreads(int positionCount, int chainLimit)
+      throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      var history = passHistoryWithPositions(positionCount);
+      boardWithHistory(history);
+      var positions = WholeGameAnalysisPlan.create(history.getStart(), 32, 500).positions();
+      var engine = probedWholeGameWorker(probeFinal(0, true), probeFinal(1, true));
+      assertEquals(positionCount, engine.startWholeGameRequest(positions, 500, false));
+      int chains = 0;
+      for (int i = 0; i < engine.requestCount(); i++) {
+        var request = engine.requestAt(i);
+        int turns = request.getJSONArray("analyzeTurns").length();
+        int chain = Math.min(turns, chainLimit);
+        assertEquals(chain > 1, request.has("reuseTurnGroupSize"), "request " + i);
+        assertEquals(chain, request.optInt("reuseTurnGroupSize", 1), "request " + i);
+        // One stage uses one NN history setting, even where no chain is requested.
+        assertFalse(request.getJSONObject("overrideSettings").getBoolean("ignorePreRootHistory"));
+        chains += (turns + chain - 1) / chain;
+      }
+      assertTrue(chains >= Math.min(positionCount, 8), chains + " chains");
+    }
+  }
+
+  // The timeout turns a probe verdict that never arrives into a failure instead of a hang.
+  @ParameterizedTest
+  @Timeout(30)
+  @ValueSource(strings = {
+    // An engine without the extension, with and without its unused-field warning.
+    "[{\"warning\":\"Unexpected or unused field\",\"field\":\"reuseTurnGroupSize\"},"
+        + "{\"turnNumber\":0,\"rootInfo\":{\"visits\":2}},"
+        + "{\"turnNumber\":1,\"rootInfo\":{\"visits\":2}}]",
+    "[{\"turnNumber\":0,\"rootInfo\":{\"visits\":2}},"
+        + "{\"turnNumber\":1,\"rootInfo\":{\"visits\":2}}]",
+    // A capable engine whose own configuration forces independent searches.
+    "[{\"warning\":\"Search trees are not reused\",\"field\":\"reuseTurnGroupSize\"},"
+        + "{\"turnNumber\":0,\"rootInfo\":{\"visits\":2,\"retainedVisits\":0,\"newPlayouts\":2}},"
+        + "{\"turnNumber\":1,\"rootInfo\":{\"visits\":2,\"retainedVisits\":0,\"newPlayouts\":2}}]",
+    "[{\"turnNumber\":0,\"rootInfo\":{\"visits\":2,\"retainedVisits\":0,\"newPlayouts\":2}},"
+        + "{\"turnNumber\":1,\"rootInfo\":{\"visits\":2}}]",
+    "[{\"turnNumber\":0,\"rootInfo\":{\"visits\":2,\"retainedVisits\":\"0\",\"newPlayouts\":2}}]",
+    "[{\"turnNumber\":0}]",
+    "[{\"error\":\"Illegal move\",\"field\":\"moves\"}]",
+    "[{\"turnNumber\":0,\"noResults\":true}]",
+    "[{\"turnNumber\":0,\"isDuringSearch\":\"no\"}]"
+  })
+  void localWholeGameKeepsIndependentSearchesUnlessBothProbeTurnsReportReuse(String replies)
+      throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      var history = passHistoryWithPositions(65);
+      boardWithHistory(history);
+      var positions = WholeGameAnalysisPlan.create(history.getStart(), 32, 500).positions();
+      var plain = localWholeGameWorker();
+      var script = new ArrayList<Object>();
+      for (Object reply : new JSONArray(replies)) script.add(probeReply(reply.toString()));
+      var probed = probedWholeGameWorker(script.toArray());
+      var failures = new AtomicInteger();
+      probed.setFailureCallback(restore -> failures.incrementAndGet());
+      assertEquals(65, plain.startWholeGameRequest(positions, 500, true));
+      assertEquals(65, probed.startWholeGameRequest(positions, 500, true));
+      assertEquals(1, probed.probeCommands.size());
+      assertEquals(plain.requestCount(), probed.requestCount());
+      for (int i = 0; i < probed.requestCount(); i++) {
+        assertTrue(plain.requestAt(i).similar(probed.requestAt(i)), "request " + i);
+      }
+      javax.swing.SwingUtilities.invokeAndWait(() -> {});
+      assertEquals(0, failures.get());
+      assertEquals(65, probed.pendingRequestCount());
+      for (var node : positions) assertEquals(0, node.getData().getPlayouts());
+    }
+  }
+
+  @Test
+  void localWholeGameWritesAStageOnlyAfterTheLaunchAnswersTheReuseProbe() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      var history = passHistoryWithPositions(17);
+      boardWithHistory(history);
+      var positions = WholeGameAnalysisPlan.create(history.getStart(), 32, 500).positions();
+      var failures = new AtomicInteger();
+      ExecutorService dispatcher = Executors.newSingleThreadExecutor();
+      try {
+        var engine = probedWholeGameWorker();
+        Future<Integer> stage =
+            dispatcher.submit(() -> engine.startWholeGameRequest(positions, 500, false));
+        waitUntil(() -> engine.probeCommands.size() == 1);
+        invokeAnalysisEngineParseLine(engine, probeFinal(0, true).toString());
+        assertThrows(TimeoutException.class, () -> stage.get(200, TimeUnit.MILLISECONDS));
+        assertEquals(0, engine.requestCount());
+        invokeAnalysisEngineParseLine(engine, probeFinal(1, true).toString());
+        assertEquals(17, (int) stage.get(10, TimeUnit.SECONDS));
+        assertEquals(3, engine.requestCount());
+        assertEquals(2, engine.requestAt(1).getInt("reuseTurnGroupSize"));
+
+        // Cancellation ends the wait; its owner already knows, so no failure is reported.
+        var stopped = probedWholeGameWorker();
+        stopped.setFailureCallback(restore -> failures.incrementAndGet());
+        Future<Integer> cancelled =
+            dispatcher.submit(() -> stopped.startWholeGameRequest(positions, 500, false));
+        waitUntil(() -> stopped.probeCommands.size() == 1);
+        stopped.requestShutdown();
+        assertEquals(-1, (int) cancelled.get(10, TimeUnit.SECONDS));
+        assertEquals(0, stopped.requestCount());
+        javax.swing.SwingUtilities.invokeAndWait(() -> {});
+        assertEquals(0, failures.get());
+
+        // A launch that fails before it answers reports once and never starts a stage.
+        var broken = probedWholeGameWorker();
+        broken.setFailureCallback(restore -> failures.incrementAndGet());
+        Future<Integer> failed =
+            dispatcher.submit(() -> broken.startWholeGameRequest(positions, 500, false));
+        waitUntil(() -> broken.probeCommands.size() == 1);
+        invokeAnalysisEngineParseLine(broken, "{\"error\":\"Could not parse the request\"}");
+        assertEquals(-1, (int) failed.get(10, TimeUnit.SECONDS));
+        assertEquals(-1, broken.startWholeGameRequest(positions, 500, false));
+        assertEquals(0, broken.requestCount());
+        javax.swing.SwingUtilities.invokeAndWait(() -> {});
+        assertEquals(1, failures.get());
+
+        // A probe that cannot be written leaves the stage to fail on its own write.
+        var rejected = probedWholeGameWorker();
+        rejected.failSends = true;
+        rejected.setFailureCallback(restore -> failures.incrementAndGet());
+        assertEquals(-1, rejected.startWholeGameRequest(positions, 500, false));
+        javax.swing.SwingUtilities.invokeAndWait(() -> {});
+        assertEquals(2, failures.get());
+        assertEquals(0, rejected.pendingRequestCount());
+      } finally {
+        dispatcher.shutdownNow();
+      }
     }
   }
 
@@ -7547,6 +7763,8 @@ class AnalysisEngineRequestTest {
     private boolean failSends;
     private String synchronousResponse;
     private String synchronousEngineLine;
+    private List<String> probeCommands;
+    private List<String> probeReplies;
     private int normalQuitCount;
 
     private TrackingAnalysisEngine() throws IOException {
@@ -7557,6 +7775,7 @@ class AnalysisEngineRequestTest {
       TrackingAnalysisEngine engine = allocate(TrackingAnalysisEngine.class);
       if (Lizzie.frame instanceof TrackingLizzieFrame frame) frame.trackingWorkers.add(engine);
       engine.sentCommands = new CopyOnWriteArrayList<>();
+      engine.probeCommands = new CopyOnWriteArrayList<>();
       setField(
           AnalysisEngine.class, engine, "analyzeMap", new java.util.HashMap<Integer, Object>());
       setIntField(AnalysisEngine.class, engine, "globalID", 1);
@@ -7580,6 +7799,11 @@ class AnalysisEngineRequestTest {
     public boolean sendCommand(String command) {
       if (failSends) {
         return false;
+      }
+      if (command.contains(AnalysisEngine.TurnReuseProbe.ID)) {
+        probeCommands.add(command);
+        if (probeReplies != null) probeReplies.forEach(this::parseResult);
+        return true;
       }
       sentCommands.add(command);
       String response = synchronousResponse;
