@@ -4,13 +4,15 @@
 
 下载表由 `scripts/release_asset_topology.py` 生成，不要手改。某个版本的表用 `notes-table --language <zh|en|ko> --release-tag <tag>` 输出；本模板中 `generated notes-table` 标记之间的表，在资产拓扑变化后用 `notes-template --write` 更新，CI 会检查它们与拓扑一致。
 
+正文里的图片取自本仓库，地址固定在这次的 release tag（`next-<date>.<N>`）上，替换日期和编号时一起换掉。不要改成 `main` 或上游仓库的地址：那样旧版本说明里的图会跟着分支内容变化。
+
 ---
 
 # 中文
 
 **这是当前仍在维护的 `lizzieyzy` 维护版，也是一个面向普通用户的 `KataGo 围棋复盘 GUI`。这一版继续把最常用的链路做实：野狐抓谱重新能抓、Windows 免安装包更好选、KataGo 更容易开箱即用。现在下载安装后，直接输入“野狐昵称”就能继续抓最近公开棋谱、分析和复盘。**
 
-![LizzieYzy Next 下载选择图](https://raw.githubusercontent.com/wimi321/lizzieyzy-next/main/assets/package-guide-zh.svg)
+![KG-next 下载选择图](https://raw.githubusercontent.com/22nsuk/KG-next/next-<date>.<N>/assets/package-guide-zh.svg)
 
 ## 下载前先看这几句
 

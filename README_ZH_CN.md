@@ -151,7 +151,7 @@ NVIDIA 和 TensorRT 说明：
 
 ## macOS 首次启动
 
-先确认下载的芯片版本正确，再打开 DMG，按画面箭头把 `KG-next` 拖到“应用程序”，弹出安装磁盘后从 Finder 的“应用程序”启动。KG-next 的 release 没有代码签名和公证，第一次打开时 macOS 可能会拦截；请按 [安装说明](docs/INSTALL.md) 打开。
+先确认下载的芯片版本正确，再打开 DMG，按画面箭头把 `KG-next` 拖到“应用程序”，弹出安装磁盘后从 Finder 的“应用程序”启动。KG-next 的 release 没有 Apple Developer ID 签名和公证，第一次打开时 macOS 可能会拦截；请按 [安装说明](docs/INSTALL.md) 打开。
 
 ## 文档与参与
 
