@@ -1,0 +1,12 @@
+{"stage":"deep","arm":"A","ref":"refT","runs":6,"wrMean":0.383,"wrMeanMin":0.374,"wrMeanMax":0.39,"wrP90":0.874,"wrMax":5.054,"scMean":0.896,"scMax":10.332,"sameTop":145.7}
+{"stage":"deep","arm":"A","ref":"refF","runs":6,"wrMean":0.414,"wrMeanMin":0.402,"wrMeanMax":0.428,"wrP90":1.004,"wrMax":4.544,"scMean":1.086,"scMax":12.129,"sameTop":147.7}
+{"stage":"deep","arm":"B","ref":"refT","runs":6,"wrMean":0.414,"wrMeanMin":0.407,"wrMeanMax":0.422,"wrP90":1.096,"wrMax":5.119,"scMean":0.957,"scMax":11.775,"sameTop":146.5}
+{"stage":"deep","arm":"B","ref":"refF","runs":6,"wrMean":0.441,"wrMeanMin":0.432,"wrMeanMax":0.446,"wrP90":1.137,"wrMax":4.609,"scMean":0.955,"scMax":14.979,"sameTop":155.7}
+{"stage":"deep","arm":"C","ref":"refT","runs":6,"wrMean":0.424,"wrMeanMin":0.415,"wrMeanMax":0.433,"wrP90":1.137,"wrMax":4.979,"scMean":0.969,"scMax":11.916,"sameTop":147.2}
+{"stage":"deep","arm":"C","ref":"refF","runs":6,"wrMean":0.456,"wrMeanMin":0.45,"wrMeanMax":0.462,"wrP90":1.239,"wrMax":4.499,"scMean":1.038,"scMax":14.303,"sameTop":154.2}
+{"stage":"baseline","arm":"A","ref":"refT","runs":6,"wrMean":0.885,"wrMeanMin":0.869,"wrMeanMax":0.897,"wrP90":2.322,"wrMax":14.915,"scMean":1.95,"scMax":11.757,"sameTop":100.5}
+{"stage":"baseline","arm":"A","ref":"refF","runs":6,"wrMean":0.86,"wrMeanMin":0.843,"wrMeanMax":0.874,"wrP90":2.28,"wrMax":12.636,"scMean":2.102,"scMax":16.546,"sameTop":109.3}
+{"stage":"baseline","arm":"B","ref":"refT","runs":6,"wrMean":0.892,"wrMeanMin":0.858,"wrMeanMax":0.928,"wrP90":2.294,"wrMax":14.139,"scMean":2.016,"scMax":14.466,"sameTop":100.7}
+{"stage":"baseline","arm":"B","ref":"refF","runs":6,"wrMean":0.873,"wrMeanMin":0.843,"wrMeanMax":0.904,"wrP90":2.302,"wrMax":11.86,"scMean":2.161,"scMax":17.479,"sameTop":107.5}
+{"stage":"baseline","arm":"C","ref":"refT","runs":6,"wrMean":0.902,"wrMeanMin":0.857,"wrMeanMax":0.927,"wrP90":2.342,"wrMax":14.716,"scMean":2.015,"scMax":19.144,"sameTop":101.2}
+{"stage":"baseline","arm":"C","ref":"refF","runs":6,"wrMean":0.881,"wrMeanMin":0.842,"wrMeanMax":0.901,"wrP90":2.354,"wrMax":12.437,"scMean":2.166,"scMax":19.331,"sameTop":105.5}

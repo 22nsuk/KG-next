@@ -1,0 +1,3 @@
+{"wire":"r01A.jsonl","version":"1.18.2","cpus":[0,1,2,3],"32Visits":6592,"500Visits":103000,"rows":72346,"batches":72096,"seconds":59.805127,"rowsPerSecond":1209.7}
+{"wire":"r01C.jsonl","version":"1.18.2","cpus":[0,1,2,3],"32Visits":6592,"500Visits":103000,"rows":69031,"batches":68787,"seconds":52.279071,"rowsPerSecond":1320.43}
+{"wire":"r01B.jsonl","version":"1.18.2","cpus":[0,1,2,3],"32Visits":6592,"500Visits":103000,"rows":66216,"batches":65984,"seconds":52.640665,"rowsPerSecond":1257.89}

@@ -76,6 +76,7 @@ public final class PerformanceMeasurementProbe {
         if (!value.optBoolean("isDuringSearch")) super.parseResult(line);
       } else {
         if (firstResultNanos == 0
+            && !PerformanceProbeEngineAccess.TURN_REUSE_PROBE_ID.equals(value.optString("id"))
             && value.optJSONObject("rootInfo") != null
             && value.getJSONObject("rootInfo").optInt("visits") > 0)
           firstResultNanos = System.nanoTime();

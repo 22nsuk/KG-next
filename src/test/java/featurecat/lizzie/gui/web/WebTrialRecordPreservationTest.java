@@ -467,6 +467,9 @@ class WebTrialRecordPreservationTest {
       assertTrue(after.stream().skip(before.size())
           .anyMatch(command -> command.startsWith("kata-analyze B ")), () -> "commands=" + after
               + ", pondering=" + engine.isPondering() + ", paused=" + Lizzie.frame.isUserAnalysisPaused());
+      // The latch opens inside the physical write. The writer starts the new analysis payload only
+      // after that write returns, and drops an info line that entered before it did.
+      awaitCommandSendFinished(engine);
       transport.emitAnalysisInfo("info move C3 visits 200 winrate 0.7 prior 0.7 lcb 0.7 "
           + "scoreMean 1 scoreStdev 2 order 0 pv C3");
       assertSame(anchor, Lizzie.board.getHistory().getCurrentHistoryNode());
@@ -1447,6 +1450,16 @@ class WebTrialRecordPreservationTest {
     } catch (InterruptedException failure) {
       Thread.currentThread().interrupt();
       throw new AssertionError(failure);
+    }
+  }
+
+  private static void awaitCommandSendFinished(Leelaz engine) throws Exception {
+    var sending = Leelaz.class.getDeclaredField("normalCommandSendInProgress");
+    sending.setAccessible(true);
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (sending.getBoolean(engine)) {
+      if (System.nanoTime() >= deadline) fail("engine command send did not finish");
+      Thread.sleep(1);
     }
   }
 

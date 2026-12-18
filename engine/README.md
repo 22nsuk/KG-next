@@ -12,6 +12,8 @@ GUI는 실제 엔진이 GTP `list_commands`에 `kg-reuse-root-tree`를 광고할
 
 국면·규칙·덤·모델 변경 및 명시적 캐시 초기화는 엔진의 무효화 규칙을 따릅니다. 누적 루트 방문 수와 현재 허용된 후보 방문 수의 합은 다를 수 있습니다. GUI가 과거 수치를 새 분석에 더하는 방식이 아닙니다.
 
+전체 대국 분석의 로컬 JSON 요청은 이와 별개인 연속 국면 트리 재사용(`reuseTurnGroupSize`, 엔진 저장소 `docs/Analysis_Engine.md`의 "Turn groups")을 사용합니다. JSON 분석 프로토콜에는 기능 광고가 없으므로, 엔진을 실행할 때마다 두 국면짜리 요청을 한 번 보내 두 응답이 모두 재사용 집계(`retainedVisits`, `newPlayouts`)를 싣고 경고가 없을 때만 켭니다. 고정된 소스 커밋에 이 확장이 없는 번들 엔진은 이전처럼 국면마다 독립적으로 탐색합니다. 요청 형식과 결과 해석은 [분석 출처 문서](../docs/ANALYSIS_PROVENANCE.md)의 "JSON response admission and HumanSL readiness"를 따릅니다.
+
 ## NVIDIA 런타임
 
 - 기본 `windows-nvidia`: CUDA 12.8.0 / cuDNN 9.8.0.87, 저장된 런타임 프로필 이름 `cuda12.8-cudnn9`를 유지합니다.

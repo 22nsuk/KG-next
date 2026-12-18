@@ -49,14 +49,18 @@ import java.util.Stack;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -80,6 +84,11 @@ public class AnalysisEngine {
   }
 
   private static final int LOCAL_JSON_GROUP_LIMIT = 8;
+  /**
+   * A reuse chain runs on one engine worker, so a stage keeps at least this many chains. The
+   * managed whole-game profile starts at most this many analysis threads.
+   */
+  private static final int LOCAL_JSON_REUSE_MIN_CHAINS = 8;
   private static final int REMOTE_GTP_SILENT_INTERVAL_CENTISEC = 1;
   private static final int REMOTE_GTP_SILENT_MAX_VISITS = 16;
   private static final int REMOTE_GTP_OVERVIEW_STRIDE = 8;
@@ -109,6 +118,8 @@ public class AnalysisEngine {
   private Map<Integer, RequestPosition> analyzeMap = new ConcurrentHashMap<>();
   // Only dedicated whole-game JSON has wire ids that differ from logical position ids.
   private volatile Map<Integer, LocalJsonTurns> localJsonTurns;
+  // Belongs to one launch of the dedicated whole-game JSON worker; null means no tree reuse.
+  private volatile TurnReuseProbe turnReuseProbe;
   private int globalID;
   private volatile int resultCount;
   private volatile int responseCount;
@@ -670,6 +681,7 @@ public class AnalysisEngine {
             stdin,
             stderr);
     if (useJavaSSH && resources.attempt != null) resources.attempt.attachRemoteStreams();
+    turnReuseProbe = isLocalWholeGameJsonWorker() ? new TurnReuseProbe() : null;
     readerResources = resources;
     outputStream = resources.stdin;
     synchronized (ACTIVE_READER_RESOURCES) {
@@ -1005,6 +1017,11 @@ public class AnalysisEngine {
   public void parseResult(String line) {
     JSONObject result = new JSONObject(line);
     String responseId = result.optString("id", "");
+    TurnReuseProbe probe = turnReuseProbe;
+    if (probe != null && TurnReuseProbe.ID.equals(responseId)) {
+      probe.accept(result);
+      return;
+    }
     int id;
     try {
       id = Integer.parseInt(responseId);
@@ -1897,10 +1914,12 @@ public class AnalysisEngine {
     requiredAnalysisRun = requiredRunToken;
     captureCurrentGameIdentity();
     requestRules = resolveAnalysisRules();
+    // A slow launch must not make edits or cache invalidations during the probe our new baseline.
+    requestedNodes.forEach(this::captureRequestPosition);
+    if (!awaitTurnReuseProbe()) return -1;
 
     List<BoardHistoryNode> selected = collectWholeGameRequestNodes(
         requestedNodes, explicitRequestTargetVisits, explicitRequestOwnershipRequested, requiredAnalysisRun);
-    selected.forEach(this::captureRequestPosition);
     if (requestStillTargetsCurrentGame()) {
       dispatchMainlineRequests(
           selected, explicitRequestTargetVisits, explicitRequestOwnershipRequested, sharedGtpOrder);
@@ -2089,6 +2108,9 @@ public class AnalysisEngine {
       Runnable afterForegroundRestore,
       Runnable afterForegroundRestoreFailure) {
     Consumer<ForegroundRestoreResult> failedRequestCallback = failureCallback;
+    // A launch that fails with the reuse probe outstanding must not start the waiting stage.
+    TurnReuseProbe probe = turnReuseProbe;
+    if (probe != null) probe.fail();
     analyzeMap.clear();
     localJsonTurns = null;
     remoteGtpQueue().clear();
@@ -2270,12 +2292,131 @@ public class AnalysisEngine {
   }
 
   private boolean usesLocalWholeGameJson() {
+    return explicitRequestTargetVisits > 0 && isLocalWholeGameJsonWorker();
+  }
+
+  private boolean isLocalWholeGameJsonWorker() {
     return workload == Workload.WHOLE_GAME
-        && explicitRequestTargetVisits > 0
         && !isAutomaticBackgroundTask()
         && !useRemoteCompute
         && sharedForegroundEngine == null
         && !EngineThreadPolicy.isRemoteManaged(engineCommand, useJavaSSH);
+  }
+
+  /**
+   * Asks one launch, by behavior and never by name or version, whether it reuses the search tree
+   * across a turn group. Engines without the fork extension ignore the request field, so only
+   * finals that carry the reuse counters, with no warning for the probe, count as support.
+   */
+  static final class TurnReuseProbe {
+    static final String ID = "kg-turn-reuse-probe";
+    private static final List<Integer> TURNS = List.of(0, 1);
+    private final CompletableFuture<Boolean> supported = new CompletableFuture<>();
+    private final AtomicBoolean sent = new AtomicBoolean();
+    private final Set<Integer> pendingTurns = new LinkedHashSet<>(TURNS);
+
+    TurnReuseProbe() {}
+
+    static JSONObject request() {
+      String move =
+          Board.convertCoordinatesToName(Board.boardWidth / 2, Board.boardHeight / 2);
+      return new JSONObject()
+          .put("id", ID)
+          .put("boardXSize", Board.boardWidth)
+          .put("boardYSize", Board.boardHeight)
+          .put("rules", "tromp-taylor")
+          .put("komi", 7.5)
+          .put("moves", new JSONArray().put(new JSONArray().put("B").put(move)))
+          .put("analyzeTurns", new JSONArray(TURNS))
+          .put("maxVisits", 2)
+          .put("reuseTurnGroupSize", 2)
+          .put("overrideSettings", new JSONObject().put("ignorePreRootHistory", false));
+    }
+
+    boolean supported() {
+      return !supported.isCompletedExceptionally() && supported.getNow(false);
+    }
+
+    /** The reader holds the engine monitor, so replies arrive one at a time. */
+    void accept(JSONObject response) {
+      if (supported.isDone()) return;
+      KataGoAnalysisResponse.Kind kind;
+      try {
+        kind = KataGoAnalysisResponse.kind(response);
+      } catch (JSONException malformed) {
+        resolve(false, "malformed reply");
+        return;
+      }
+      if (kind == KataGoAnalysisResponse.Kind.ACTION
+          || kind == KataGoAnalysisResponse.Kind.PARTIAL) {
+        return;
+      }
+      if (kind == KataGoAnalysisResponse.Kind.FINAL) {
+        if (!(response.opt("turnNumber") instanceof Integer turn) || !TURNS.contains(turn)) {
+          resolve(false, "invalid probe turn");
+          return;
+        }
+        if (!pendingTurns.remove(turn)) return;
+      }
+      JSONObject rootInfo = response.optJSONObject("rootInfo");
+      if (kind != KataGoAnalysisResponse.Kind.FINAL
+          || rootInfo == null
+          || !(rootInfo.opt("retainedVisits") instanceof Integer)
+          || !(rootInfo.opt("newPlayouts") instanceof Integer)) {
+        // Older engines warn about the unused field; a capable engine warns when its own
+        // configuration forces independent searches. Either way this launch does not reuse.
+        resolve(
+            false,
+            switch (kind) {
+              case WARNING -> "the engine answered with a warning";
+              case ERROR -> "the engine answered with an error";
+              case NO_RESULTS -> "the engine returned no results";
+              default -> "no reuse counters";
+            });
+        return;
+      }
+      if (pendingTurns.isEmpty()) resolve(true, "both turns reported reuse counters");
+    }
+
+    void resolve(boolean value, String reason) {
+      if (supported.complete(value)) {
+        LOG.info("Whole-game turn-group tree reuse {}: {}", value ? "enabled" : "disabled", reason);
+      }
+    }
+
+    /** Only an outstanding probe fails: an answer already given stands. */
+    void fail() {
+      if (sent.get()) supported.completeExceptionally(new IllegalStateException("unanswered"));
+    }
+  }
+
+  /**
+   * Blocks the caller, which is the session's dispatcher and never the reader, until this launch
+   * has answered the reuse probe. An engine that is still loading answers it when it would answer
+   * the stage.
+   */
+  private boolean awaitTurnReuseProbe() {
+    TurnReuseProbe probe = turnReuseProbe;
+    if (probe == null) return true;
+    if (probe.sent.compareAndSet(false, true)) {
+      if (!sendCommand(TurnReuseProbe.request().toString())) {
+        probe.resolve(false, "probe was not sent");
+      }
+    }
+    while (isLoaded && !shutdownRequested) {
+      try {
+        probe.supported.get(50, TimeUnit.MILLISECONDS);
+        return true;
+      } catch (TimeoutException stillLoading) {
+        // Poll the flags above: EOF and cancellation do not answer the probe.
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        return false;
+      } catch (ExecutionException failedLaunch) {
+        return false;
+      }
+    }
+    return false;
   }
 
   /** One wire id owns a bounded interval of local turn numbers, each with its own result slot. */
@@ -2302,6 +2443,11 @@ public class AnalysisEngine {
     // Preserve total progress, even if the reader replies before the next write.
     int baseId = globalID;
     for (var position : positions) analyzeMap.put(globalID++, position);
+    // Sample once so that every request of a stage uses the same NN history setting.
+    var probe = turnReuseProbe;
+    boolean turnReuse = probe != null && probe.supported();
+    int chainLimit =
+        Math.min(LOCAL_JSON_GROUP_LIMIT, positions.size() / LOCAL_JSON_REUSE_MIN_CHAINS);
     for (int start = 0; start < positions.size(); ) {
       int end = start + 1;
       while (end < positions.size()
@@ -2319,6 +2465,12 @@ public class AnalysisEngine {
       int id = baseId + start;
       var tail = positions.get(end - 1);
       var request = jsonRequest(tail, id, maxVisits, includeOwnership);
+      if (turnReuse) {
+        // The engine reuses a tree only when the NN history does not change as the root moves.
+        request.getJSONObject("overrideSettings").put("ignorePreRootHistory", false);
+        int chain = Math.min(end - start, chainLimit);
+        if (chain > 1) request.put("reuseTurnGroupSize", chain);
+      }
       if (!sendJsonRequest(request, tail, id, end - start)) return;
       start = end;
     }
