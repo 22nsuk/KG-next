@@ -145,7 +145,8 @@ done
   RELEASE_ID="$(gh release view "${TAG:?}" --repo 22nsuk/KG-next \
     --json databaseId,isDraft --jq 'select(.isDraft) | .databaseId')"
   echo "draft release id: ${RELEASE_ID:?${TAG} 的 release 不是 draft，停止}"
-  gh api -X PATCH "repos/22nsuk/KG-next/releases/${RELEASE_ID:?}" -F body=@<说明文件>
+  gh api -X PATCH "repos/22nsuk/KG-next/releases/${RELEASE_ID:?}" \
+    -f tag_name="${TAG:?}" -F body=@<说明文件>
   ```
 
   - 第二行报错就停止。release 已经公开、不存在或查询失败时，`RELEASE_ID` 都是空的，
@@ -153,7 +154,13 @@ done
   - `${TAG:?}` 只拦得住空值。shell 里可能还留着上一次发布的旧 tag，所以停下后不要换用别的 id 继续，
     先确认 `TAG` 是第 1 步设的新标签，而且第 3 步建的 draft 还在。
   - 按 id 写入，写入的就是刚刚确认为 draft 的那个 release。`-F body=@<说明文件>` 把文件内容原样作为正文。
-  - 写入后再读回正文，与文件逐字节比对。
+  - 每次 PATCH 这个 draft 都要同时发送 `-f tag_name="${TAG:?}"`，第 8 步的两条公开命令也一样。
+    发布 `next-2026-12-16.2` 时，只发送正文的 PATCH 让 draft 的 `tag_name` 变成了 `untagged-…`。
+    仓库里的 tag 本身没有变，但 `gh release view "${TAG:?}"` 从此找不到这个 draft，第 8 步的查询会停下。
+    GitHub REST 文档的 “Update a release” 没有说明这个行为，所以不要省略这个字段。
+  - 写入后按 id 读回：正文与文件逐字节相同，`tag_name` 仍是 `TAG` 的值。
+    如果 `tag_name` 已经变成 `untagged-…`，用同一个 `RELEASE_ID` 再发一次只带 `-f tag_name="${TAG:?}"` 的 PATCH 改回，
+    然后再读回核对。`next-2026-12-16.2` 就是这样改回的，正文和资产都没有变。
 
 ### 8. 公开
 
@@ -173,17 +180,20 @@ done
   - 不要换用别的 id 继续。先确认 `TAG` 是第 1 步设的新标签，而且第 3 步建的 draft 还在。
   - 构建工作流的 `--require-draft` 检查只管工作流本身，不管这里手动执行的命令。
 
+- 下面两条公开命令都同时发送 `-f tag_name="${TAG:?}"`，原因见第 7 步。`next-2026-12-16.2` 也是这样公开的。
+
 - 公开为 pre-release：
 
   ```bash
-  gh api -X PATCH "repos/22nsuk/KG-next/releases/${RELEASE_ID:?}" -F draft=false
+  gh api -X PATCH "repos/22nsuk/KG-next/releases/${RELEASE_ID:?}" \
+    -f tag_name="${TAG:?}" -F draft=false
   ```
 
 - 公开为正式版并设为 Latest：
 
   ```bash
   gh api -X PATCH "repos/22nsuk/KG-next/releases/${RELEASE_ID:?}" \
-    -F draft=false -F prerelease=false -f make_latest=true
+    -f tag_name="${TAG:?}" -F draft=false -F prerelease=false -f make_latest=true
   ```
 
 - KG-next 没有 R2 晋升这一步。
@@ -192,7 +202,7 @@ done
 - 上一个正式版不需要改动。
 - 公开后确认：
   - 如果是正式版，`releases/latest` 指向新 tag。
-  - tag 仍然是指向同一提交的轻量 tag。
+  - tag 仍然是指向同一提交的轻量 tag，release 的 `tag_name` 也仍是这个 tag。
   - 资产的名称、大小和 digest 与公开前一致。
   - release 正文与说明文件一致。
   - 没有新的工作流运行。目前 `main` 上没有由 `release` 事件触发的工作流。
