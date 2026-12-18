@@ -3816,6 +3816,56 @@ class AnalysisEngineRequestTest {
     }
   }
 
+  // The stage is checked against the game as it stood when the stage was asked for. A komi edit
+  // made while the probe is outstanding fails the stage instead of becoming its baseline.
+  @Test
+  void komiChangeDuringReuseProbeStartsNoStage() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      var history = passHistoryWithPositions(3);
+      boardWithHistory(history);
+      var positions = WholeGameAnalysisPlan.create(history.getStart(), 32, 500).positions();
+      var engine = probedWholeGameWorker();
+      var failures = new AtomicInteger();
+      engine.setFailureCallback(restore -> failures.incrementAndGet());
+      ExecutorService dispatcher = Executors.newSingleThreadExecutor();
+      try {
+        Future<Integer> stage =
+            dispatcher.submit(() -> engine.startWholeGameRequest(positions, 500, false));
+        waitUntil(() -> engine.probeCommands.size() == 1);
+        history.getGameInfo().setKomi(history.getGameInfo().getKomi() + 1.0);
+        invokeAnalysisEngineParseLine(engine, probeFinal(0, true).toString());
+        invokeAnalysisEngineParseLine(engine, probeFinal(1, true).toString());
+        int requested = stage.get(10, TimeUnit.SECONDS);
+        javax.swing.SwingUtilities.invokeAndWait(() -> {});
+
+        assertEquals(-1, requested);
+        assertEquals(0, engine.requestCount());
+        assertEquals(0, engine.pendingRequestCount());
+        assertEquals(1, failures.get());
+      } finally {
+        dispatcher.shutdownNow();
+      }
+    }
+  }
+
+  // A repeated final for an answered turn is dropped: its missing counters do not withdraw the
+  // reuse that turn already reported.
+  @Test
+  @Timeout(30)
+  void repeatedProbeFinalForAnAnsweredTurnIsIgnored() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      var history = passHistoryWithPositions(17);
+      boardWithHistory(history);
+      var positions = WholeGameAnalysisPlan.create(history.getStart(), 32, 500).positions();
+      var engine =
+          probedWholeGameWorker(probeFinal(0, true), probeFinal(0, false), probeFinal(1, true));
+      assertEquals(17, engine.startWholeGameRequest(positions, 500, false));
+      assertEquals(1, engine.probeCommands.size());
+      assertEquals(3, engine.requestCount());
+      assertEquals(2, engine.requestAt(1).getInt("reuseTurnGroupSize"));
+    }
+  }
+
   @Test
   void localWholeGameWritesAStageOnlyAfterTheLaunchAnswersTheReuseProbe() throws Exception {
     try (TestEnvironment env = TestEnvironment.open()) {
