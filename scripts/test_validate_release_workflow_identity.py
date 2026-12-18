@@ -342,6 +342,9 @@ DRAFT_ID_LOOKUP = (
     "--json databaseId,isDraft --jq 'select(.isDraft) | .databaseId')\""
 )
 DRAFT_RELEASE_PATH = "repos/22nsuk/KG-next/releases/${RELEASE_ID:?}"
+# What every PATCH of the draft sends again. In R3 a PATCH of only the body turned the draft's
+# tag_name into untagged-..., so the lookup by TAG in the next step no longer found the draft.
+DRAFT_TAG_FIELD = '-f tag_name="${TAG:?}"'
 HEADING = re.compile(r"^#{1,6} ", re.MULTILINE)
 
 
@@ -371,6 +374,11 @@ def checklist_commands(text: str) -> list[tuple[str, str]]:
     return commands
 
 
+def api_method(command: str) -> str | None:
+    method = re.search(r"(?:-X|--method)[ =]\"?([A-Za-z]+)", command)
+    return None if method is None else method.group(1).upper()
+
+
 def writes_release(command: str) -> bool:
     # The build workflows that gh workflow run and gh run rerun start check the draft themselves
     # (--require-draft, see ReleaseWorkflowIdentityWiringTest); only direct writes are counted here.
@@ -378,15 +386,16 @@ def writes_release(command: str) -> bool:
         return True
     if not re.search(r"\bgh api\b", command) or "/releases" not in command:
         return False
-    method = re.search(r"(?:-X|--method)[ =]\"?([A-Za-z]+)", command)
+    method = api_method(command)
     if method is not None:
-        return method.group(1).upper() != "GET"
+        return method != "GET"
     # Without a method, gh api sends POST whenever it has parameters.
     return re.search(r"(?:^| )(?:-[fF]|--field|--raw-field|--input)(?: |=)", command) is not None
 
 
 def release_write_problems(text: str) -> list[str]:
-    """Checklist release writes that do not use a draft id looked up earlier in the same step."""
+    """Checklist release writes that do not use a draft id looked up earlier in the same step,
+    or that PATCH the draft without sending its tag again."""
     problems: list[str] = []
     checked: set[str] = set()
     for heading, command in checklist_commands(text):
@@ -405,6 +414,8 @@ def release_write_problems(text: str) -> list[str]:
             problems.append(f"{heading}: write by the checked draft id {DRAFT_RELEASE_PATH}: {command}")
         elif heading not in checked:
             problems.append(f"{heading}: look up the draft id in this step before writing: {command}")
+        elif api_method(command) == "PATCH" and f" {DRAFT_TAG_FIELD} " not in f" {command} ":
+            problems.append(f"{heading}: a PATCH of the draft must send {DRAFT_TAG_FIELD}: {command}")
     return problems
 
 
@@ -420,14 +431,18 @@ def replace_in_step(text: str, step: str, old: str, new: str) -> str:
 
 class ReleaseChecklistWriteGuardTest(unittest.TestCase):
     """R2h, R2j and R2p each found a manual checklist command that could write to a release other
-    than the new draft, such as one still named by an old TAG left in the shell."""
+    than the new draft, such as one still named by an old TAG left in the shell. R3 found that the
+    notes write of step 7 untagged the draft it wrote."""
 
     text = CHECKLIST.read_text(encoding="utf-8")
     lookup = (
         '  RELEASE_ID="$(gh release view "${TAG:?}" --repo 22nsuk/KG-next \\\n'
         "    --json databaseId,isDraft --jq 'select(.isDraft) | .databaseId')\"\n"
     )
-    notes_write = '  gh api -X PATCH "repos/22nsuk/KG-next/releases/${RELEASE_ID:?}" -F body=@<说明文件>\n'
+    notes_write = (
+        '  gh api -X PATCH "repos/22nsuk/KG-next/releases/${RELEASE_ID:?}" \\\n'
+        '    -f tag_name="${TAG:?}" -F body=@<说明文件>\n'
+    )
 
     def test_checklist_writes_releases_only_by_a_draft_id_checked_in_the_same_step(self) -> None:
         self.assertEqual([], release_write_problems(self.text))
@@ -469,6 +484,31 @@ class ReleaseChecklistWriteGuardTest(unittest.TestCase):
             with self.subTest(mutation=name):
                 self.assertNotEqual(self.text, mutated)
                 self.assertTrue(release_write_problems(mutated))
+
+    def test_rejects_draft_patches_that_do_not_send_the_tag(self) -> None:
+        r3_notes_write = '  gh api -X PATCH "repos/22nsuk/KG-next/releases/${RELEASE_ID:?}" -F body=@<说明文件>\n'
+        mutations = {
+            "notes written without the tag, as in R3": replace_in_step(
+                self.text, "7", self.notes_write, r3_notes_write,
+            ),
+            "published as a pre-release without the tag": replace_in_step(
+                self.text, "8", '    -f tag_name="${TAG:?}" -F draft=false\n', "    -F draft=false\n",
+            ),
+            "published as Latest without the tag": replace_in_step(
+                self.text, "8", '-f tag_name="${TAG:?}" -F draft=false -F prerelease=false',
+                "-F draft=false -F prerelease=false",
+            ),
+            "tag written out instead of TAG": replace_in_step(
+                self.text, "7", '    -f tag_name="${TAG:?}" -F body=@',
+                "    -f tag_name=next-2026-12-16.2 -F body=@",
+            ),
+        }
+        for name, mutated in mutations.items():
+            with self.subTest(mutation=name):
+                self.assertNotEqual(self.text, mutated)
+                problems = release_write_problems(mutated)
+                self.assertEqual(1, len(problems), problems)
+                self.assertIn(DRAFT_TAG_FIELD, problems[0])
 
 
 if __name__ == "__main__":
