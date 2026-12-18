@@ -1,0 +1,6 @@
+{"label":"A-synthetic-single-original","requests":[[0],[1],[2],[3],[4],[5]],"completed":[0,1,2,3,4],"diagnostics":[{"error":"Illegal move 4: A9","field":"moves","id":"6"}]}
+{"label":"B-synthetic-single-original","requests":[[0],[1,2,3,4,5]],"completed":[0],"diagnostics":[{"error":"Illegal move 4: A9","field":"moves","id":"2"}]}
+{"label":"A-synthetic-occupied-original","requests":[[0],[1],[2],[3],[4],[5]],"completed":[0,1,2,3,4],"diagnostics":[{"error":"Illegal move 4: A8","field":"moves","id":"6"}]}
+{"label":"B-synthetic-occupied-original","requests":[[0],[1,2,3,4],[5]],"completed":[0,1,2,3,4],"diagnostics":[{"error":"Illegal move 4: A8","field":"moves","id":"6"}]}
+{"label":"ko-recapture","requests":[[1,2]],"completed":[1,2],"diagnostics":[]}
+{"label":"nz-under-chinese","requests":[[1,2,3,4,5,6,7,8]],"completed":[1,2,3,4,5,6,7,8],"diagnostics":[]}
