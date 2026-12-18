@@ -51,8 +51,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -180,9 +180,10 @@ public class AnalysisEngine {
   private int remoteGtpExpectedSetupCommandId;
   private int remoteGtpLastSetupCommandId;
   private int remoteGtpNextSetupCommandId = REMOTE_GTP_SETUP_COMMAND_ID_BASE;
-  private long remoteGtpSetupAckGeneration;
-  private ScheduledExecutorService remoteGtpSetupAckTimeoutExecutor;
-  private ScheduledFuture<?> remoteGtpSetupAckTimeout;
+  // A worker waits for one phase at a time: rules, setup, or the two stop acknowledgments.
+  private long remoteGtpAckGeneration;
+  private ScheduledThreadPoolExecutor remoteGtpAckTimeoutExecutor;
+  private ScheduledFuture<?> remoteGtpAckTimeout;
   private ArrayDeque<String> remoteGtpPendingCommands;
   private String sharedForegroundOriginalRules;
   private boolean remoteGtpAnalyzeResponseStarted;
@@ -191,8 +192,7 @@ public class AnalysisEngine {
   private RemoteGtpAnalyzeJob remoteGtpStoppingJob;
   private List<MoveData> remoteGtpStoppingMoves;
   private AnalysisRootInfo remoteGtpStoppingRootInfo;
-  private long remoteGtpStopAckGeneration;
-  private long remoteGtpLastCompletionActivityMillis;
+  private long remoteGtpLastCompletionActivityNanos;
   private Leelaz sharedForegroundEngine;
   private boolean automaticPrimaryForegroundReuse;
   private final boolean missingAnalysisEngineFallback;
@@ -941,7 +941,7 @@ public class AnalysisEngine {
       showErrMsg(resourceBundle.getString("Leelaz.engineEndUnormalHint"), null, attempt);
     }
     AnalysisResourceCoordinator.processStopped(this, purpose, resources.process);
-    shutdownRemoteGtpSetupAckTimeoutExecutor();
+    shutdownRemoteGtpAckTimeoutExecutor();
     releaseSharedForegroundLease();
     finishAbortedAnalysis();
   }
@@ -1099,17 +1099,17 @@ public class AnalysisEngine {
     if (remoteGtpWaitingForStopAck) {
       if (trimmed.isEmpty()) {
         if (remoteGtpAnalyzeResponseStarted && !remoteGtpAnalyzeCompletionReceived) {
-          remoteGtpLastCompletionActivityMillis = System.currentTimeMillis();
+          remoteGtpLastCompletionActivityNanos = System.nanoTime();
           remoteGtpAnalyzeCompletionReceived = true;
-          finishRemoteGtpJobIfComplete();
-          if (remoteGtpWaitingForStopAck) {
-            scheduleRemoteGtpStopAckFallback();
+          if (!remoteGtpStopAckReceived) {
+            scheduleRemoteGtpAckTimeout(REMOTE_GTP_STOP_ACK_TIMEOUT_MILLIS, this::checkRemoteGtpStopAck);
           }
+          finishRemoteGtpJobIfComplete();
         }
         return true;
       }
       if (trimmed.startsWith("info ")) {
-        remoteGtpLastCompletionActivityMillis = System.currentTimeMillis();
+        remoteGtpLastCompletionActivityNanos = System.nanoTime();
         if (!remoteGtpAnalyzeCompletionReceived) {
           rememberRemoteGtpStoppingResult(trimmed);
         }
@@ -1120,10 +1120,10 @@ public class AnalysisEngine {
         requestDispatchFailed = true;
         finishFailedRequestDispatch(!silentProgress);
       } else if (isExpectedRemoteGtpAnalyzeResponse(trimmed)) {
-        remoteGtpLastCompletionActivityMillis = System.currentTimeMillis();
+        remoteGtpLastCompletionActivityNanos = System.nanoTime();
         remoteGtpAnalyzeResponseStarted = true;
       } else if (isExpectedRemoteGtpStopResponse(trimmed)) {
-        remoteGtpLastCompletionActivityMillis = System.currentTimeMillis();
+        remoteGtpLastCompletionActivityNanos = System.nanoTime();
         remoteGtpStopAckReceived = true;
         finishRemoteGtpJobIfComplete();
       }
@@ -1195,11 +1195,15 @@ public class AnalysisEngine {
     remoteGtpExpectedStopCommandId = stopCommandId;
     remoteGtpAnalyzeCompletionReceived = false;
     remoteGtpStopAckReceived = false;
-    remoteGtpLastCompletionActivityMillis = System.currentTimeMillis();
+    remoteGtpLastCompletionActivityNanos = System.nanoTime();
     remoteGtpWaitingForStopAck = true;
     if (sendCommand(stopCommandId + " stop")) {
-      if (remoteGtpWaitingForStopAck) {
-        scheduleRemoteGtpStopAckFallback();
+      // An inline reply may already have shortened the timeout or advanced to another job.
+      if (remoteGtpWaitingForStopAck
+          && remoteGtpExpectedStopCommandId == stopCommandId
+          && !remoteGtpAnalyzeCompletionReceived) {
+        scheduleRemoteGtpAckTimeout(
+            REMOTE_GTP_ANALYZE_STALL_TIMEOUT_MILLIS, this::checkRemoteGtpStopAck);
       }
     } else {
       remoteGtpWaitingForStopAck = false;
@@ -1214,6 +1218,7 @@ public class AnalysisEngine {
         || !remoteGtpStopAckReceived) {
       return;
     }
+    cancelRemoteGtpAckTimeout();
     remoteGtpWaitingForStopAck = false;
     finishRemoteGtpJobAfterStopAck();
   }
@@ -1291,7 +1296,7 @@ public class AnalysisEngine {
       return true;
     }
     remoteGtpExpectedRulesCommandId = 0;
-    cancelRemoteGtpSetupAckTimeout();
+    cancelRemoteGtpAckTimeout();
     sharedForegroundOriginalRules = payload;
     KataGoRules observed = KataGoRules.parse(payload).orElse(null);
     for (var job : remoteGtpQueue()) {
@@ -1323,7 +1328,7 @@ public class AnalysisEngine {
       return true;
     }
     remoteGtpExpectedSetupCommandId = 0;
-    cancelRemoteGtpSetupAckTimeout();
+    cancelRemoteGtpAckTimeout();
     if (startupDiagnosticAttempt != null) {
       startupDiagnosticAttempt.ready();
     }
@@ -1418,48 +1423,20 @@ public class AnalysisEngine {
     return true;
   }
 
-  private void scheduleRemoteGtpStopAckFallback() {
+  private void checkRemoteGtpStopAck() {
+    if (!remoteGtpWaitingForStopAck || !remoteGtpStopSent) return;
     long timeoutMillis =
         remoteGtpAnalyzeCompletionReceived
             ? REMOTE_GTP_STOP_ACK_TIMEOUT_MILLIS
             : REMOTE_GTP_ANALYZE_STALL_TIMEOUT_MILLIS;
-    scheduleRemoteGtpStopAckFallback(timeoutMillis);
-  }
-
-  private void scheduleRemoteGtpStopAckFallback(long delayMillis) {
-    long generation = ++remoteGtpStopAckGeneration;
-    Thread watchdog =
-        new Thread(
-            () -> {
-              try {
-                Thread.sleep(Math.max(1L, delayMillis));
-              } catch (InterruptedException ignored) {
-                Thread.currentThread().interrupt();
-                return;
-              }
-              synchronized (AnalysisEngine.this) {
-                if (!remoteGtpWaitingForStopAck
-                    || !remoteGtpStopSent
-                    || generation != remoteGtpStopAckGeneration) {
-                  return;
-                }
-                long idleMillis =
-                    System.currentTimeMillis() - remoteGtpLastCompletionActivityMillis;
-                long currentTimeoutMillis =
-                    remoteGtpAnalyzeCompletionReceived
-                        ? REMOTE_GTP_STOP_ACK_TIMEOUT_MILLIS
-                        : REMOTE_GTP_ANALYZE_STALL_TIMEOUT_MILLIS;
-                if (idleMillis < currentTimeoutMillis) {
-                  scheduleRemoteGtpStopAckFallback(currentTimeoutMillis - idleMillis);
-                  return;
-                }
-                requestDispatchFailed = true;
-                finishFailedRequestDispatch(!silentProgress);
-              }
-            },
-            "remote-gtp-stop-ack-watchdog");
-    watchdog.setDaemon(true);
-    watchdog.start();
+    long idleMillis =
+        TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - remoteGtpLastCompletionActivityNanos);
+    if (idleMillis < timeoutMillis) {
+      scheduleRemoteGtpAckTimeout(timeoutMillis - idleMillis, this::checkRemoteGtpStopAck);
+      return;
+    }
+    requestDispatchFailed = true;
+    finishFailedRequestDispatch(!silentProgress);
   }
 
   private boolean applyAnalysisPayload(
@@ -1694,7 +1671,7 @@ public class AnalysisEngine {
     isLoaded = false;
     AnalysisResourceCoordinator.processStopped(this, purpose, process);
     closeReaderResources(afterFailure);
-    shutdownRemoteGtpSetupAckTimeoutExecutor();
+    shutdownRemoteGtpAckTimeoutExecutor();
     if (sharedForegroundEngine != null) {
       requestDispatchFailed = true;
       finishFailedRequestDispatch(false, afterRestore, afterRestoreFailure);
@@ -1991,7 +1968,6 @@ public class AnalysisEngine {
     remoteGtpStoppingJob = null;
     remoteGtpStoppingMoves = null;
     remoteGtpStoppingRootInfo = null;
-    remoteGtpStopAckGeneration++;
     if (globalID <= 0) globalID = 1;
     resultCount = 0;
     responseCount = 0;
@@ -2615,7 +2591,10 @@ public class AnalysisEngine {
         int id = nextRemoteGtpSetupCommandId();
         if (remoteGtpExpectedSetupCommandId == 0) remoteGtpExpectedSetupCommandId = id;
         remoteGtpLastSetupCommandId = id;
+        long generation = remoteGtpAckGeneration;
         if (!sendCommand(id + " " + command)) return false;
+        // A synchronous ACK can drain this queue and arm the next phase before the write returns.
+        if (generation != remoteGtpAckGeneration) return true;
       } while (sharedForegroundEngine == null && remoteGtpPendingCommands.size() > 1);
       scheduleRemoteGtpSetupAckTimeout(remoteGtpExpectedSetupCommandId);
       return true;
@@ -2664,53 +2643,62 @@ public class AnalysisEngine {
     return command;
   }
 
-  private synchronized void scheduleRemoteGtpSetupAckTimeout(int commandId) {
-    cancelRemoteGtpSetupAckTimeout();
-    long generation = ++remoteGtpSetupAckGeneration;
-    remoteGtpSetupAckTimeout =
-        remoteGtpSetupAckTimeoutExecutor()
-            .schedule(
-                () -> {
-                  synchronized (AnalysisEngine.this) {
-                    boolean stillWaiting =
-                        generation == remoteGtpSetupAckGeneration
-                            && (remoteGtpExpectedRulesCommandId == commandId
-                                || remoteGtpExpectedSetupCommandId == commandId);
-                    if (stillWaiting) {
-                      failRemoteGtpSetup();
-                    }
-                  }
-                },
-                REMOTE_GTP_SETUP_ACK_TIMEOUT_MILLIS,
-                TimeUnit.MILLISECONDS);
+  private void scheduleRemoteGtpSetupAckTimeout(int commandId) {
+    if (!waitingForRemoteGtpSetup(commandId)) return;
+    scheduleRemoteGtpAckTimeout(
+        REMOTE_GTP_SETUP_ACK_TIMEOUT_MILLIS,
+        () -> {
+          if (waitingForRemoteGtpSetup(commandId)) failRemoteGtpSetup();
+        });
   }
 
-  private ScheduledExecutorService remoteGtpSetupAckTimeoutExecutor() {
-    if (remoteGtpSetupAckTimeoutExecutor == null || remoteGtpSetupAckTimeoutExecutor.isShutdown()) {
-      remoteGtpSetupAckTimeoutExecutor =
-          Executors.newSingleThreadScheduledExecutor(
+  private boolean waitingForRemoteGtpSetup(int commandId) {
+    return commandId > 0
+        && (remoteGtpExpectedRulesCommandId == commandId || remoteGtpExpectedSetupCommandId == commandId);
+  }
+
+  private synchronized void scheduleRemoteGtpAckTimeout(long delayMillis, Runnable onTimeout) {
+    if (shutdownRequested) return;
+    cancelRemoteGtpAckTimeout();
+    long generation = remoteGtpAckGeneration;
+    if (remoteGtpAckTimeoutExecutor == null) {
+      remoteGtpAckTimeoutExecutor =
+          new ScheduledThreadPoolExecutor(
+              1,
               task -> {
-                Thread thread = new Thread(task, "remote-gtp-setup-ack-watchdog");
+                Thread thread = new Thread(task, "remote-gtp-ack-watchdog");
                 thread.setDaemon(true);
                 return thread;
               });
+      remoteGtpAckTimeoutExecutor.setRemoveOnCancelPolicy(true);
     }
-    return remoteGtpSetupAckTimeoutExecutor;
+    remoteGtpAckTimeout =
+        remoteGtpAckTimeoutExecutor.schedule(
+            () -> {
+              synchronized (AnalysisEngine.this) {
+                // cancel(false) cannot stop a callback already waiting for the reader's lock.
+                if (generation != remoteGtpAckGeneration || shutdownRequested) return;
+                remoteGtpAckTimeout = null;
+                onTimeout.run();
+              }
+            },
+            delayMillis,
+            TimeUnit.MILLISECONDS);
   }
 
-  private synchronized void cancelRemoteGtpSetupAckTimeout() {
-    remoteGtpSetupAckGeneration++;
-    if (remoteGtpSetupAckTimeout != null) {
-      remoteGtpSetupAckTimeout.cancel(false);
-      remoteGtpSetupAckTimeout = null;
+  private synchronized void cancelRemoteGtpAckTimeout() {
+    remoteGtpAckGeneration++;
+    if (remoteGtpAckTimeout != null) {
+      remoteGtpAckTimeout.cancel(false);
+      remoteGtpAckTimeout = null;
     }
   }
 
-  private synchronized void shutdownRemoteGtpSetupAckTimeoutExecutor() {
-    cancelRemoteGtpSetupAckTimeout();
-    if (remoteGtpSetupAckTimeoutExecutor != null) {
-      remoteGtpSetupAckTimeoutExecutor.shutdownNow();
-      remoteGtpSetupAckTimeoutExecutor = null;
+  private synchronized void shutdownRemoteGtpAckTimeoutExecutor() {
+    cancelRemoteGtpAckTimeout();
+    if (remoteGtpAckTimeoutExecutor != null) {
+      remoteGtpAckTimeoutExecutor.shutdownNow();
+      remoteGtpAckTimeoutExecutor = null;
     }
   }
 
@@ -2983,7 +2971,7 @@ public class AnalysisEngine {
   private synchronized void resetRemoteGtpSetupState() {
     remoteGtpExpectedRulesCommandId = 0;
     remoteGtpExpectedSetupCommandId = 0;
-    cancelRemoteGtpSetupAckTimeout();
+    cancelRemoteGtpAckTimeout();
     remoteGtpPendingCommands = null;
     sharedForegroundOriginalRules = null;
   }
@@ -3223,7 +3211,7 @@ public class AnalysisEngine {
     isLoaded = false;
     AnalysisResourceCoordinator.processStopped(this, purpose, process);
     closeReaderResources(false);
-    shutdownRemoteGtpSetupAckTimeoutExecutor();
+    shutdownRemoteGtpAckTimeoutExecutor();
     releaseSharedForegroundLease();
   }
 

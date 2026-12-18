@@ -217,6 +217,19 @@ class WindowsDownloadGuidanceTest(unittest.TestCase):
         self.assertTrue(named)
         self.assertEqual(set(), named - published)
 
+    def test_release_notes_template_images_come_from_this_repository_at_the_release_tag(self) -> None:
+        # R2u: the template loaded its picture from the upstream repository's main branch, so a
+        # published note would show whatever that branch held later. Every image is this
+        # repository's file, at the release tag the note is for, and the file exists here.
+        text = NOTES_TEMPLATE.read_text(encoding="utf-8")
+        images = re.findall(r"!\[[^\]]*\]\(([^)\s]+)\)", text) + re.findall(r'<img\b[^>]*\bsrc="([^"]+)"', text)
+        self.assertTrue(images)
+        prefix = "https://raw.githubusercontent.com/22nsuk/KG-next/next-<date>.<N>/"
+        for url in images:
+            with self.subTest(url=url):
+                self.assertTrue(url.startswith(prefix), url)
+                self.assertTrue((ROOT / url[len(prefix):]).is_file(), url)
+
     def test_package_overviews_count_every_published_file(self) -> None:
         # R2m: they once split the files into 12 + 6 + 1, without the CUDA 13 package and the
         # TensorRT volumes; a topology change fails here until the sentences are rewritten.

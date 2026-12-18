@@ -45,6 +45,22 @@ Acceptance integration(SGF UI·Linux CPU)은
 - 다른 job은 같은 이유로 빼지 않는다. 빼야 한다면 이 절처럼 이유·대가·보완을 적고
   CI·`ci_acceptance.py`·테스트·문서를 함께 고친다.
 
+### 자동 병합 직후 main CI가 없는 경우
+
+자동 병합 등으로 main에 들어간 커밋에 push CI가 없을 때는 같은 CI 워크플로를 수동으로 실행한다.
+PR head나 테스트 병합 SHA가 아니라 GitHub에 실제로 병합된 커밋의 40자리 SHA를 `SHA`에 넣는다.
+그 커밋이 아직 main 끝에 있을 때만 다음 명령으로 전체 CI를 시작할 수 있다.
+
+```sh
+gh workflow run ci.yml --repo 22nsuk/KG-next --ref main -f expected_sha="${SHA:?}"
+```
+
+입력은 대조용이다. GitHub가 선택한 main 커밋·워크플로·체크아웃과 일치하지 않으면 실패한다.
+문서 변경도 모든 실행을 요구한다. main이 이미 이동했다면 이전 SHA를 새 결과로 대신하지 않는다.
+릴리스 후보를 다시 정하고 그 SHA의 검증을 마칠 때까지 릴리스하지 않는다.
+실행 요청은 성공 증거가 아니다. 같은 저장소의 `ci.yml` 실행 하나에서 main·대상 SHA·전체 성공과
+`ci-required` 및 `native-clipboard-macos`의 실제 성공을 확인한다. 개별 수동 검사나 PR 결과는 인정하지 않는다.
+
 ## 선택과 생략
 
 ### 기본 검사의 실행 횟수와 책임
@@ -55,7 +71,7 @@ Acceptance integration(SGF UI·Linux CPU)은
   두 클래스의 필수 사례 성공을 요구하며 누락·skip·실패·오류는 통과시키지 않는다.
   이 job은 `ci-required`에 들지 않는다(위 절). ARM64 runner 미배정은 시험 실패와
   구분하되 성공으로 대체하지 않으며, 릴리스 전 확인에서 다시 실행해 성공을 받는다.
-- 분석 출처 UI의 `WholeGameAnalysisDialogLayoutTest` 여섯 사례는 같은 Java·폰트·화면을
+- `WholeGameAnalysisDialogLayoutTest`의 레이아웃·분석 출처 UI·저장 결과 완료 사례는 같은 Java·폰트·화면을
   사용하는 desktop 전체 검사에 포함한다. 별도 runner와 컴파일은 제거하고, 필수 사례와
   `target/provenance-ui`의 화면 증거는 유지한다. 경쟁 조건 반복 목록에는 추가하지 않는다.
 

@@ -82,6 +82,24 @@ class WholeGameAnalysisPlanTest {
   }
 
   @Test
+  void savedCompletionRequiresBothStageThresholdsAndAnExplicitReusePolicy() {
+    BoardHistoryNode root = new BoardHistoryNode(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
+    WholeGameAnalysisPlan plan = WholeGameAnalysisPlan.create(root, 700, 500);
+    installCompleteAnalysis(root.getData(), 699, true);
+    assertFalse(plan.canCompleteFromSavedAnalysis(true));
+    installCompleteAnalysis(root.getData(), 700, true);
+    assertTrue(plan.canCompleteFromSavedAnalysis(true));
+
+    var options =
+        WholeGameAnalysisOptions.of(
+            500, WholeGameAnalysisOptions.ExistingAnalysisPolicy.REEVALUATE_CURRENT_ENGINE);
+    WholeGameAnalysisPlan reevaluate = WholeGameAnalysisPlan.create(root, 32, options);
+    root.getData().markPrimaryAnalysisRun(reevaluate.runToken());
+    assertTrue(reevaluate.positionsMissingAnalysis(500, true).isEmpty());
+    assertFalse(reevaluate.canCompleteFromSavedAnalysis(true));
+  }
+
+  @Test
   void reevaluationRequiresThisRunsResultsWithoutInvalidatingSavedPayloads() {
     BoardHistoryNode root = new BoardHistoryNode(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
     BoardHistoryNode first = root.add(new BoardHistoryNode(moveData(Stone.BLACK, 1, 700)));

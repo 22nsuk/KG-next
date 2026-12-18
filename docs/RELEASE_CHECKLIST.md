@@ -20,6 +20,9 @@
 
 - 发布提交已经合并到 `main`。
 - 查看该提交的 main CI。如果有失败，先区分是代码问题，还是 runner 未分配、Maven Central 429 这类环境原因，再决定是否发布。
+  - 自动合并后若没有 main CI，只能在该提交仍为 main 顶端时按[同一提交的完整 CI 恢复步骤](CI_MERGE_POLICY.md)
+    运行 `ci.yml`。核对本仓库该次运行的分支、完整 SHA、整体成功以及 `ci-required` 和
+    `native-clipboard-macos` 均成功。不能用 PR、其他提交或单独的手动任务代替；证据缺失时不要发布。
   - `native-clipboard-macos` 必须在该提交的 main CI 中成功。它不在 `ci-required` 里，PR 合并时不等它，
     所以只在这里确认（见 [CI 合并策略](CI_MERGE_POLICY.md)）。如果 runner 未分配、job 被取消，
     用 `gh run rerun <run-id> --failed` 重跑，成功后再发布。
@@ -116,8 +119,9 @@ done
   - 超过上限时，必须缩小包的内容，不能改成分卷，检查脚本的报错也是这样要求的。TensorRT 离线包本来就是固定的分卷格式。
 - 关于签名：
   - Windows 工作流没有代码签名步骤。
-  - macOS 签名步骤在没有 Apple Developer Secrets 时会跳过签名和公证，而本仓库没有这些 Secrets。
-  - 所以 Windows 可执行文件和 DMG 都没有签名。发布说明里要写明这一点。
+  - macOS 签名步骤在没有 Apple Developer Secrets 时会跳过 Developer ID 签名和公证，而本仓库没有这些 Secrets。
+    打包脚本仍会给 macOS 应用做临时（ad-hoc）签名。
+  - 所以 Windows 可执行文件没有代码签名，macOS 应用没有 Apple Developer ID 签名和公证。发布说明里要写明这一点。
 - 关于运行检查：
   - 只有 Windows 工作流会启动应用做 smoke 检查。NVIDIA 包在没有 GPU 的 runner 上只检查到 launcher。
   - Linux 和 macOS 工作流不启动应用。
@@ -442,7 +446,7 @@ KG-next 的发布说明只用韩文，由维护者手写，不使用上游的发
    - 与上一版本相比，包的组成有什么不同
    - 解压到新文件夹；覆盖安装前先备份 `user-data`
    - 每个包里的引擎来自哪里（KataGo 포크 엔진，或上游源码构建）
-   - 可执行文件和 DMG 没有签名
+   - Windows 可执行文件没有代码签名，macOS 应用没有 Apple Developer ID 签名和公证
 3. “다운로드”：放第 7 步生成的表，每个资产一行，写适用的硬件和带日期的完整文件名。
    - Windows 主推荐 `-portable.zip`，macOS 下载 `macos-arm64-metal.dmg`，Linux 下载 `linux-x64-cpu.zip`。
    - 在表下面写明默认模型的名字，以及已经退出发布的平台。
