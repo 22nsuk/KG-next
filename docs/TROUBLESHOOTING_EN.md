@@ -107,7 +107,7 @@ The bundled CUDA engine can run transformer models with a CUTLASS fused FFN kern
 Details:
 
 - KG-next then adds `cudaUseFusedFFN=false` to the `-override-config` of bundled CUDA launches only: the main engine, the analysis engine, the AI coach (including its CUDA companion when TensorRT is active), benchmarks and the CUDA compatibility check. TensorRT, OpenCL, Metal and your own engines are not changed, and neither is KataGo contribution.
-- The setting overrides a `cudaUseFusedFFN` value in the `.cfg` file. A `cudaUseFusedFFN` value you typed into the engine command takes precedence over the setting.
+- The setting overrides a `cudaUseFusedFFN` value in the `.cfg` file. A `cudaUseFusedFFN` value you typed into the engine command takes precedence over the setting. KataGo matches keys exactly, so it must be spelled `cudaUseFusedFFN`. The CUDA compatibility check runs with the same value as the engine.
 - With the box checked (the default), KG-next adds nothing and the engine keeps its own default (`auto`). KG-next never forces the kernel on, because `cudaUseFusedFFN=true` stops an engine without the kernel, or a GPU below compute capability 8.0, from starting.
 - Turning the kernel off costs some speed. On one RTX 4090 with the default b11c768 model (CUDA 12.8 and 13.2, 16–44 search threads, two runs each), search was about 4–7% slower with the kernel off. Other GPUs and models will differ, so keep it on unless you need to turn it off.
 - Saved benchmark GPU settings and measured tuning were measured with the other kernel, so they stop applying after a change. Engine settings and the benchmark page show that the environment changed; benchmark again.

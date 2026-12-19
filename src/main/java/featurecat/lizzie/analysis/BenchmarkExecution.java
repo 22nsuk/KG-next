@@ -5,6 +5,7 @@ import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.util.CommandLaunchHelper;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
 import featurecat.lizzie.util.Utils;
+import featurecat.lizzie.util.katago.CudaKernelOptions;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -131,6 +132,9 @@ public final class BenchmarkExecution {
       Path executable = KataGoRuntimeHelper.resolveCommandExecutable(argv);
       boolean bundled = Config.isBundledKataGoCommand(engineCommand);
       if (bundled) {
+        // The CUDA kernel switches apply here as to every bundled launch, and the compatibility
+        // probe must see the command this benchmark actually runs.
+        argv = CudaKernelOptions.withLaunchOverrides(argv, executable);
         KataGoRuntimeHelper.ensureBundledRuntimeReady(executable, argv, engineCommand, null);
       }
       synchronized (lock) {

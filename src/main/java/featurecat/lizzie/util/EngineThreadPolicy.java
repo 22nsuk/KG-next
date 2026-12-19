@@ -87,6 +87,12 @@ public final class EngineThreadPolicy {
   }
 
   public static JSONObject environment(SetupSnapshot snapshot) throws IOException {
+    return environment(snapshot, CudaKernelOptions.Choice.current());
+  }
+
+  /** As above, for a benchmark that captured its CUDA kernel switches when it started. */
+  static JSONObject environment(SetupSnapshot snapshot, CudaKernelOptions.Choice kernelChoice)
+      throws IOException {
     if (snapshot == null) throw new IOException(message("unknownBenchmarkTarget"));
     JSONObject environment = new JSONObject();
     environment.put("engine", fileState(snapshot.enginePath));
@@ -107,7 +113,7 @@ public final class EngineThreadPolicy {
     if (!additionalConfigs.isEmpty()) environment.put("additionalConfigs", additionalConfigs);
     // Only a non-default switch is recorded, so results saved before the switch existed match.
     Map<String, String> cudaKernelOptions =
-        CudaKernelOptions.launchOverrides(snapshot.enginePath, snapshot.sourceArguments);
+        kernelChoice.launchOverrides(snapshot.enginePath, snapshot.sourceArguments);
     if (!cudaKernelOptions.isEmpty())
       environment.put("cudaKernelOptions", new JSONObject(cudaKernelOptions));
     return environment;

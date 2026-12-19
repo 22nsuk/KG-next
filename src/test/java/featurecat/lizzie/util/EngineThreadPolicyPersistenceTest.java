@@ -913,6 +913,52 @@ class EngineThreadPolicyPersistenceTest {
     }
   }
 
+  @Test
+  @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
+  void benchmarkRunsAndRecordsTheKernelChoiceItCapturedAtTheStart() throws Exception {
+    try (BenchmarkEnvironment env = new BenchmarkEnvironment()) {
+      Path bundled = root.resolve("engines/katago/windows-x64-nvidia/katago.exe");
+      Files.createDirectories(bundled.getParent());
+      Files.copy(env.engine, bundled);
+      assertTrue(bundled.toFile().setExecutable(true));
+      EngineData entry = env.entry("Bundled CUDA");
+      entry.commands = entry.commands.replace(env.engine.toString(), bundled.toString());
+      Utils.saveEngineSettings(new ArrayList<>(List.of(entry)));
+
+      Lizzie.config.katagoCudaFusedFfnDisabled = true;
+      var target = env.capture(entry);
+      // KataGo Auto Setup turns the switch back on while this benchmark waits to start.
+      Lizzie.config.katagoCudaFusedFfnDisabled = false;
+      KataGoRuntimeHelper.runBenchmarkAndApply(target, null, null);
+
+      List<String> arguments = Files.readAllLines(bundled.resolveSibling("argv"));
+      assertEquals(
+          java.util.Optional.of("false"),
+          featurecat.lizzie.util.katago.tuning.KataGoCommandSpec.parse(
+                  prepend(bundled.toString(), arguments))
+              .overrideValue("cudaUseFusedFFN"));
+      EngineData saved = EngineThreadPolicy.findSavedEntry(entry.id);
+      assertEquals(
+          "false",
+          saved
+              .threadPolicy
+              .getJSONObject("environment")
+              .getJSONObject("cudaKernelOptions")
+              .getString("cudaUseFusedFFN"));
+      assertEquals(
+          EngineThreadPolicy.message("environmentChanged"),
+          EngineThreadPolicy.environmentStatus(saved));
+      Lizzie.config.katagoCudaFusedFfnDisabled = true;
+      assertEquals("", EngineThreadPolicy.environmentStatus(saved));
+    }
+  }
+
+  private static List<String> prepend(String first, List<String> rest) {
+    List<String> command = new ArrayList<>(List.of(first));
+    command.addAll(rest);
+    return command;
+  }
+
   private final class BenchmarkEnvironment implements AutoCloseable {
     private final Config previous = Lizzie.config;
     private final featurecat.lizzie.analysis.EngineManager previousManager = Lizzie.engineManager;

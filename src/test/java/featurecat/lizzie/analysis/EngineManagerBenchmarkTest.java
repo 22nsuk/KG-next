@@ -181,6 +181,24 @@ class EngineManagerBenchmarkTest {
   }
 
   @Test
+  void bundledCudaBenchmarkEntryRunsWithTheFusedFfnOffSwitch() throws Exception {
+    try (Environment env = new Environment(directory)) {
+      Lizzie.config.katagoCudaFusedFfnDisabled = true;
+      Fixture fixture = env.fixture("engines/katago/windows-x64-nvidia");
+      EngineManager manager = env.manager(fixture.engine);
+
+      assertTrue(manager.switchEngineIfAvailable(0, true));
+      fixture.awaitReady();
+      String argv = Files.readString(fixture.path.resolve("argv"));
+      assertTrue(argv.contains("cudaUseFusedFFN=false"), argv);
+      assertTrue(argv.contains("numSearchThreads=3"), argv);
+
+      fixture.command("exit 0");
+      fixture.engine.benchmarkExecution().completion().get(5, TimeUnit.SECONDS);
+    }
+  }
+
+  @Test
   void nonzeroAndCreationFailureRetainDiagnosticsWithoutGtpFailureRecovery() throws Exception {
     try (Environment env = new Environment(directory)) {
       Fixture fixture = env.fixture("failure");
