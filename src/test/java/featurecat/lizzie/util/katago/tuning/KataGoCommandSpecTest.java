@@ -10,8 +10,11 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 class KataGoCommandSpecTest {
+  private static final String INDIVIDUAL_RULES =
+      "koRule=SIMPLE,scoringRule=AREA,multiStoneSuicideLegal=false";
+
   @Test
-  void laterOverrideSegmentsWinAndNormalizeToOneOption() {
+  void laterOverrideGroupsWinAndEachGroupKeepsItsPlace() {
     KataGoCommandSpec spec =
         KataGoCommandSpec.parse(
             List.of(
@@ -41,7 +44,9 @@ class KataGoCommandSpecTest {
             "--keep",
             "untouched",
             "-override-config",
-            "threads=1,shared=second,newKey=newValue",
+            "threads=1,shared=first",
+            "-override-config",
+            "shared=second,newKey=newValue",
             "-model",
             "model.bin"),
         spec.withManagedOverrides(Map.of()));
@@ -95,10 +100,144 @@ class KataGoCommandSpecTest {
             "katago",
             "benchmark",
             "-override-config",
-            "unknown=value,numSearchThreads=16,metalDeviceToUseThread0=0",
+            "unknown=value",
             "--diagnostic",
-            "yes"),
+            "yes",
+            "-override-config",
+            "numSearchThreads=16,metalDeviceToUseThread0=0"),
         spec.withForcedOverrides(forced));
+  }
+
+  @Test
+  void forcedOverridesKeepRuleGroupsApartAndLandInTheLastGroup() {
+    // KataGo applies each group in turn and drops the other side of `rules` per group, so these
+    // two groups start, while one group holding both sides stops the engine.
+    for (List<String> groups :
+        List.of(
+            List.of("rules=japanese", INDIVIDUAL_RULES),
+            List.of(INDIVIDUAL_RULES, "rules=japanese"))) {
+      KataGoCommandSpec spec =
+          KataGoCommandSpec.parse(
+              List.of(
+                  "katago",
+                  "gtp",
+                  "-override-config",
+                  groups.get(0),
+                  "-config",
+                  "gtp.cfg",
+                  "-override-config",
+                  groups.get(1)));
+
+      assertEquals(
+          List.of(
+              "katago",
+              "gtp",
+              "-override-config",
+              groups.get(0),
+              "-config",
+              "gtp.cfg",
+              "-override-config",
+              groups.get(1) + ",numSearchThreads=8"),
+          spec.withForcedOverrides(Map.of("numSearchThreads", "8")),
+          groups.toString());
+    }
+  }
+
+  @Test
+  void forcedKeyFromAnEarlierGroupMovesToTheLastGroup() {
+    // A later group could drop an earlier forced value (numSearchThreads and its analysis alias
+    // are a mutex pair in newer engines), so the forced key is kept once, in the group applied last.
+    KataGoCommandSpec spec =
+        KataGoCommandSpec.parse(
+            List.of(
+                "katago",
+                "gtp",
+                "-override-config",
+                "numSearchThreads=4,rules=japanese",
+                "-override-config",
+                INDIVIDUAL_RULES));
+    assertEquals(
+        List.of(
+            "katago",
+            "gtp",
+            "-override-config",
+            "rules=japanese",
+            "-override-config",
+            INDIVIDUAL_RULES + ",numSearchThreads=8"),
+        spec.withForcedOverrides(Map.of("numSearchThreads", "8")));
+
+    KataGoCommandSpec emptied =
+        KataGoCommandSpec.parse(
+            List.of(
+                "katago",
+                "gtp",
+                "-override-config",
+                "numSearchThreads=4",
+                "-config",
+                "gtp.cfg",
+                "-override-config",
+                "rules=japanese"));
+    assertEquals(
+        List.of(
+            "katago",
+            "gtp",
+            "-config",
+            "gtp.cfg",
+            "-override-config",
+            "rules=japanese,numSearchThreads=8"),
+        emptied.withForcedOverrides(Map.of("numSearchThreads", "8")));
+  }
+
+  @Test
+  void managedOverridesFillTheFirstGroupAndKeepLaterUserValues() {
+    KataGoCommandSpec spec =
+        KataGoCommandSpec.parse(
+            List.of(
+                "katago",
+                "gtp",
+                "-override-config",
+                "rules=japanese",
+                "-override-config",
+                INDIVIDUAL_RULES + ",nnMaxBatchSize=9"));
+    Map<String, String> managed = new LinkedHashMap<>();
+    managed.put("numNNServerThreadsPerModel", "2");
+    managed.put("nnMaxBatchSize", "4");
+
+    assertEquals(
+        List.of(
+            "katago",
+            "gtp",
+            "-override-config",
+            "rules=japanese,numNNServerThreadsPerModel=2",
+            "-override-config",
+            INDIVIDUAL_RULES + ",nnMaxBatchSize=9"),
+        spec.withManagedOverrides(managed));
+  }
+
+  @Test
+  void commandsWithOneGroupOrNoneRenderAsBefore() {
+    KataGoCommandSpec single =
+        KataGoCommandSpec.parse(
+            List.of("katago", "gtp", "--override-config", " a=1,,flag , b = 2 ", "-model", "m"));
+    Map<String, String> forced = new LinkedHashMap<>();
+    forced.put("c", "4");
+    forced.put("b", "3");
+    assertEquals(
+        List.of("katago", "gtp", "-override-config", "a=1,flag,b=3,c=4", "-model", "m"),
+        single.withForcedOverrides(forced));
+    Map<String, String> managed = new LinkedHashMap<>();
+    managed.put("d", "5");
+    managed.put("b", "9");
+    assertEquals(
+        List.of("katago", "gtp", "-override-config", "a=1,flag,b=2,d=5", "-model", "m"),
+        single.withManagedOverrides(managed));
+
+    KataGoCommandSpec empty =
+        KataGoCommandSpec.parse(List.of("katago", "gtp", "-override-config", "", "-model", "m"));
+    assertEquals(List.of("katago", "gtp", "-model", "m"), empty.withManagedOverrides(Map.of()));
+    assertEquals(
+        List.of("katago", "gtp", "-override-config", "k=v", "-model", "m"),
+        empty.withForcedOverrides(Map.of("k", "v")));
   }
 
   @Test

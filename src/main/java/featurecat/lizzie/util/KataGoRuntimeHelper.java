@@ -3527,7 +3527,9 @@ public final class KataGoRuntimeHelper {
     command.add(String.valueOf(benchmarkTime));
     command =
         KataGoCommandSpec.parse(command)
-            .withForcedOverrides(inheritedOfficialBenchmarkOverrides(snapshot));
+            .withInheritedOverrides(
+                KataGoCommandSpec.parse(snapshotSourceCommand(snapshot)),
+                KataGoRuntimeHelper::isOfficialBenchmarkInheritedOverride);
     command =
         KataGoCommandSpec.parse(command)
             .withForcedOverrides(
@@ -3543,24 +3545,14 @@ public final class KataGoRuntimeHelper {
         kernelChoice);
   }
 
-  private static Map<String, String> inheritedOfficialBenchmarkOverrides(SetupSnapshot snapshot) {
-    return officialBenchmarkOverrides(snapshotSourceCommand(snapshot));
-  }
-
-  static Map<String, String> officialBenchmarkOverrides(List<String> sourceCommand) {
-    Map<String, String> inherited = new LinkedHashMap<String, String>();
-    for (Map.Entry<String, String> entry :
-        KataGoCommandSpec.parse(sourceCommand == null ? List.of() : sourceCommand)
-            .effectiveOverrides()
-            .entrySet()) {
-      String key = entry.getKey();
-      if (!isNumSearchThreadsOverride(key)
-          && !"numAnalysisThreads".equalsIgnoreCase(key)
-          && !"numSearchThreadsPerAnalysisThread".equalsIgnoreCase(key)) {
-        inherited.put(key, entry.getValue());
-      }
-    }
-    return inherited;
+  /**
+   * The official benchmark inherits the source command's overrides, in their groups, except the
+   * search-thread keys it chooses itself.
+   */
+  private static boolean isOfficialBenchmarkInheritedOverride(String key) {
+    return !isNumSearchThreadsOverride(key)
+        && !"numAnalysisThreads".equalsIgnoreCase(key)
+        && !"numSearchThreadsPerAnalysisThread".equalsIgnoreCase(key);
   }
 
   static List<String> buildLayeredBenchmarkCommand(
@@ -3610,7 +3602,10 @@ public final class KataGoRuntimeHelper {
     command.add(String.valueOf(candidate.batch()));
 
     command =
-        KataGoCommandSpec.parse(command).withForcedOverrides(inheritedBenchmarkOverrides(snapshot));
+        KataGoCommandSpec.parse(command)
+            .withInheritedOverrides(
+                KataGoCommandSpec.parse(snapshotSourceCommand(snapshot)),
+                KataGoRuntimeHelper::isLayeredBenchmarkInheritedOverride);
     Map<String, String> forcedOverrides =
         new LinkedHashMap<String, String>(candidate.benchmarkOverrides());
     forcedOverrides.put("logToStderr", "false");
@@ -3625,18 +3620,14 @@ public final class KataGoRuntimeHelper {
         kernelChoice);
   }
 
-  private static Map<String, String> inheritedBenchmarkOverrides(SetupSnapshot snapshot) {
-    Map<String, String> inherited = new LinkedHashMap<String, String>();
-    for (Map.Entry<String, String> entry :
-        KataGoCommandSpec.parse(snapshotSourceCommand(snapshot)).effectiveOverrides().entrySet()) {
-      String key = entry.getKey();
-      if (!isUserManagedTuningOverride(key)
-          && !"numAnalysisThreads".equalsIgnoreCase(key)
-          && !"numSearchThreadsPerAnalysisThread".equalsIgnoreCase(key)) {
-        inherited.put(key, entry.getValue());
-      }
-    }
-    return inherited;
+  /**
+   * A layered benchmark inherits the source command's overrides, in their groups, except the
+   * tuning keys each candidate fixes and the analysis thread keys.
+   */
+  private static boolean isLayeredBenchmarkInheritedOverride(String key) {
+    return !isUserManagedTuningOverride(key)
+        && !"numAnalysisThreads".equalsIgnoreCase(key)
+        && !"numSearchThreadsPerAnalysisThread".equalsIgnoreCase(key);
   }
 
   private static List<String> snapshotSourceCommand(SetupSnapshot snapshot) {
