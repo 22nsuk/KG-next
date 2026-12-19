@@ -115,6 +115,7 @@ chmod +x start-linux64.sh
 - 关闭后，KG-next 只在启动内置 CUDA 引擎时于 `-override-config` 中加入 `cudaUseFusedFFN=false`：主引擎、分析引擎、AI 教练（TensorRT 启用时也包括其 CUDA 配套引擎）、基准测试和 CUDA 兼容性检查。TensorRT、OpenCL、Metal 和你自己的引擎不受影响，KataGo contribution 也不受影响。
 - 该设置会覆盖 `.cfg` 文件中的 `cudaUseFusedFFN`。如果你在引擎命令中直接写了 `cudaUseFusedFFN`，则以你写的值为准。
 - 保持勾选（默认）时 KG-next 不加入任何参数，引擎使用自身默认值（`auto`）。KG-next 从不强制开启该内核，因为 `cudaUseFusedFFN=true` 会让不含该内核的引擎或计算能力低于 8.0 的显卡无法启动。
+- 关闭该内核会损失一些速度。在一块 RTX 4090 上使用默认的 b11c768 模型测试（CUDA 12.8 和 13.2，16–44 个搜索线程，各测两次），关闭后搜索速度慢约 4–7%。其他显卡和模型的结果会不同，所以除非需要，请保持开启。
 - 已保存的基准测试 GPU 设置和实测调优是在另一种内核设置下测得的，更改后将不再应用。引擎管理和基准测试页面会提示环境已变化，请重新测试。
 - 分析引擎会把 KataGo 的启动信息输出到 GTP 控制台，看起来像错误行。其中的 `Cuda backend: using CUTLASS fused FFN kernel` 只是提示信息，关闭该内核后不再出现。使用内置 `gtp.cfg` 时，主 GTP 引擎只把这一行写入 KataGo 自己的日志文件（`gtp_logs`）。
 - 诊断包会以 `katago-cuda-fused-ffn-disabled` 记录该设置。
