@@ -13,7 +13,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -108,8 +107,8 @@ class CudaKernelOptionsTest {
     useSetting(true);
     List<String> command = typed(engine, userOverride);
 
-    assertEquals(Map.of(), CudaKernelOptions.launchOverrides(engine, command));
-    assertSame(command, CudaKernelOptions.withLaunchOverrides(command, engine));
+    assertEquals(Map.of(), CudaKernelOptions.Choice.current().launchOverrides(engine, command));
+    assertSame(command, CudaKernelOptions.Choice.current().withLaunchOverrides(command, engine));
   }
 
   @ParameterizedTest
@@ -120,9 +119,9 @@ class CudaKernelOptionsTest {
     useSetting(true);
     List<String> command = typed(engine, otherSpelling);
 
-    List<String> launch = CudaKernelOptions.withLaunchOverrides(command, engine);
+    List<String> launch = CudaKernelOptions.Choice.current().withLaunchOverrides(command, engine);
 
-    assertEquals(FUSED_OFF, CudaKernelOptions.launchOverrides(engine, command));
+    assertEquals(FUSED_OFF, CudaKernelOptions.Choice.current().launchOverrides(engine, command));
     assertEquals(
         Optional.of("false"), KataGoCommandSpec.parse(launch).overrideValue("cudaUseFusedFFN"));
     assertEquals(
@@ -168,22 +167,40 @@ class CudaKernelOptionsTest {
   }
 
   @Test
-  void switchJoinsTheSingleOverrideGroupWithoutTouchingTheInput() throws Exception {
+  void switchKeepsEveryOverrideGroupInItsPlace() throws Exception {
+    // KataGo resolves rules keys per group: the later rules= group erases the earlier koRule,
+    // while one merged group would keep both and stop the engine.
     Path engine = engine("windows-x64-nvidia", "katago.exe");
-    useSetting(true);
     List<String> command = new ArrayList<>(gtp(engine));
     command.addAll(
-        List.of("-override-config", "maxVisits=10", "-override-config", "rules=japanese"));
+        List.of("-override-config", "koRule=SIMPLE", "-override-config", "rules=japanese"));
     List<String> original = List.copyOf(command);
 
-    List<String> launch = CudaKernelOptions.withLaunchOverrides(command, engine);
+    List<String> launch = OFF.withLaunchOverrides(command, engine);
 
     assertEquals(original, command);
-    assertEquals(1, Collections.frequency(launch, "-override-config"));
+    List<String> expected = new ArrayList<>(original);
+    expected.set(expected.indexOf("koRule=SIMPLE"), "koRule=SIMPLE,cudaUseFusedFFN=false");
+    assertEquals(expected, launch);
+  }
+
+  @Test
+  void switchStartsAGroupOnlyWhenTheCommandHasNone() throws Exception {
+    Path engine = engine("windows-x64-nvidia", "katago.exe");
+    List<String> none = new ArrayList<>(gtp(engine));
+    none.addAll(List.of("-override-config", "cudaUseFusedFFN=false"));
+    List<String> longForm = new ArrayList<>(gtp(engine));
+    longForm.addAll(List.of("--override-config", "maxVisits=10"));
+    List<String> blank = new ArrayList<>(gtp(engine));
+    blank.addAll(List.of("-override-config", " ", "-override-config", "rules=japanese"));
+
+    assertEquals(none, OFF.withLaunchOverrides(gtp(engine), engine));
     assertEquals(
-        "maxVisits=10,rules=japanese,cudaUseFusedFFN=false",
-        launch.get(launch.indexOf("-override-config") + 1));
-    assertEquals(original.subList(0, 4), launch.subList(0, 4));
+        "maxVisits=10,cudaUseFusedFFN=false",
+        OFF.withLaunchOverrides(longForm, engine).get(longForm.size() - 1));
+    List<String> filled = OFF.withLaunchOverrides(blank, engine);
+    assertEquals("cudaUseFusedFFN=false", filled.get(gtp(engine).size() + 1));
+    assertEquals(blank.subList(blank.size() - 2, blank.size()), filled.subList(6, 8));
   }
 
   @Test
@@ -191,10 +208,10 @@ class CudaKernelOptionsTest {
     Path engine = engine("windows-x64-nvidia", "katago.exe");
     List<String> command = gtp(engine);
 
-    assertSame(command, CudaKernelOptions.withLaunchOverrides(command, engine));
+    assertSame(command, CudaKernelOptions.Choice.current().withLaunchOverrides(command, engine));
     useSetting(false);
-    assertSame(command, CudaKernelOptions.withLaunchOverrides(command, engine));
-    assertEquals(null, CudaKernelOptions.withLaunchOverrides(null, engine));
+    assertSame(command, CudaKernelOptions.Choice.current().withLaunchOverrides(command, engine));
+    assertEquals(null, CudaKernelOptions.Choice.current().withLaunchOverrides(null, engine));
   }
 
   @Test
@@ -203,7 +220,7 @@ class CudaKernelOptionsTest {
     useSetting(true);
     List<String> command = List.of(engine.toString(), "gtp", "-override-config");
 
-    assertSame(command, CudaKernelOptions.withLaunchOverrides(command, engine));
+    assertSame(command, CudaKernelOptions.Choice.current().withLaunchOverrides(command, engine));
   }
 
   @Test

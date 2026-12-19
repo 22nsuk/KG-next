@@ -3477,6 +3477,78 @@ public class KataGoRuntimeHelperTest {
         });
   }
 
+  @Test
+  void cudaCompatibilityProbeFollowsTheKernelChoiceItsLaunchFixed() throws Exception {
+    Path root = Files.createTempDirectory("katago-cuda-probe-launch-choice");
+    Path engine = touch(root.resolve("engines/katago/windows-x64-nvidia/katago.exe"));
+    Path model = Files.writeString(root.resolve("model.bin.gz"), "model");
+    Path config = Files.writeString(root.resolve("gtp.cfg"), "config");
+    List<String> gtp =
+        List.of(engine.toString(), "gtp", "-model", model.toString(), "-config", config.toString());
+    withConfig(
+        Files.createDirectories(root.resolve("runtime-root")),
+        () -> {
+          // The launch kept the engine default; the switch is turned off before its check runs.
+          Lizzie.config.katagoCudaFusedFfnDisabled = true;
+          KataGoRuntimeHelper.CudaCompatibilityProbeInputs kept =
+              KataGoRuntimeHelper.resolveCudaCompatibilityProbeInputs(
+                  engine, gtp, new CudaKernelOptions.Choice(false));
+          assertFalse(
+              String.join(
+                      " ", KataGoRuntimeHelper.buildCudaCompatibilityProbeCommand(engine, kept))
+                  .contains("cudaUseFusedFFN"));
+          assertEquals(
+              KataGoRuntimeHelper.buildCudaCompatibilityProbeSignature(
+                  engine, model, config, "560.76"),
+              KataGoRuntimeHelper.buildCudaCompatibilityProbeSignature(engine, kept, "560.76"));
+
+          // And the other way round.
+          Lizzie.config.katagoCudaFusedFfnDisabled = false;
+          KataGoRuntimeHelper.CudaCompatibilityProbeInputs off =
+              KataGoRuntimeHelper.resolveCudaCompatibilityProbeInputs(
+                  engine, gtp, new CudaKernelOptions.Choice(true));
+          assertEquals(
+              "false",
+              KataGoCommandSpec.parse(
+                      KataGoRuntimeHelper.buildCudaCompatibilityProbeCommand(engine, off))
+                  .effectiveOverrides()
+                  .get("cudaUseFusedFFN"));
+        });
+  }
+
+  @Test
+  void fusedFfnOffSwitchKeepsEveryOverrideGroupOfTheLaunch() throws Exception {
+    Path tempRoot = Files.createTempDirectory("katago-helper-fused-ffn-groups");
+    Path enginePath = touch(tempRoot.resolve("engines/katago/windows-x64-nvidia/katago.exe"));
+    List<String> original =
+        List.of(
+            enginePath.toString(),
+            "gtp",
+            "-config",
+            "gtp.cfg",
+            "-override-config",
+            "koRule=SIMPLE",
+            "-override-config",
+            "rules=japanese");
+    withConfig(
+        Files.createDirectories(tempRoot.resolve("runtime-root")),
+        () -> {
+          List<String> launch =
+              KataGoRuntimeHelper.prepareBundledLaunchCommand(
+                  original,
+                  enginePath,
+                  KataGoRuntimeHelper.LaunchPurpose.MAIN_GTP,
+                  EngineCommandVisibility.VISIBLE,
+                  new CudaKernelOptions.Choice(true));
+
+          assertEquals(2, java.util.Collections.frequency(launch, "-override-config"));
+          String first = launch.get(launch.indexOf("-override-config") + 1);
+          assertTrue(first.startsWith("koRule=SIMPLE,"), first);
+          assertTrue(first.contains("cudaUseFusedFFN=false"), first);
+          assertEquals("rules=japanese", launch.get(launch.size() - 1));
+        });
+  }
+
   @ParameterizedTest
   @ValueSource(strings = {"auto", "true", "false"})
   void cudaCompatibilityProbeUsesTheFusedFfnValueTypedIntoTheEngineCommand(String typed)

@@ -9,6 +9,7 @@ import featurecat.lizzie.training.HumanMoveDecision;
 import featurecat.lizzie.util.CommandLaunchHelper;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
 import featurecat.lizzie.util.Utils;
+import featurecat.lizzie.util.katago.CudaKernelOptions;
 import java.io.BufferedOutputStream;
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -127,11 +128,17 @@ public class HumanSlAnalysisRunner implements AutoCloseable {
       unavailableReason = "KataGo tuning is using the local compute device.";
       return false;
     }
+    // One CUDA kernel choice for this start: its command and its CUDA check.
+    CudaKernelOptions.Choice kernelChoice = CudaKernelOptions.Choice.current();
     List<String> launchCommands;
     try {
       launchCommands =
           KataGoRuntimeHelper.prepareBundledLaunchCommand(
-              preparedCommands, engineExecutable, KataGoRuntimeHelper.LaunchPurpose.HUMAN_SL);
+              preparedCommands,
+              engineExecutable,
+              KataGoRuntimeHelper.LaunchPurpose.HUMAN_SL,
+              EngineCommandVisibility.VISIBLE,
+              kernelChoice);
     } catch (IllegalStateException e) {
       unavailableReason = usefulMessage(e, "HumanSL engine launch configuration is invalid.");
       return false;
@@ -140,7 +147,7 @@ public class HumanSlAnalysisRunner implements AutoCloseable {
     if (Config.isBundledKataGoExecutable(launchExecutable)) {
       try {
         KataGoRuntimeHelper.ensureBundledRuntimeReady(
-            launchExecutable, launchCommands, Lizzie.frame);
+            launchExecutable, launchCommands, null, Lizzie.frame, null, kernelChoice);
       } catch (IOException e) {
         unavailableReason = e.getLocalizedMessage();
         return false;

@@ -2,6 +2,7 @@ package featurecat.lizzie.util;
 
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.gui.EngineData;
+import featurecat.lizzie.util.katago.CudaKernelOptions;
 import featurecat.lizzie.util.katago.tuning.KataGoCommandSpec;
 import featurecat.lizzie.util.katago.tuning.KataGoMeasuredFingerprint;
 import featurecat.lizzie.util.katago.tuning.KataGoMeasuredReport;
@@ -106,10 +107,18 @@ public final class MeasuredKataGoTuning {
     }
   }
 
-  public static List<String> applyLive(List<String> command, EngineData entry) {
+  /** The report is checked against the CUDA kernel switches of the launch it is applied to. */
+  public static List<String> applyLive(
+      List<String> command, EngineData entry, CudaKernelOptions.Choice kernelChoice) {
     if (entry == null || entry.threadPolicy == null || SwingUtilities.isEventDispatchThread())
       return command;
-    return applyOverlay(command, entry, entry.commands, Scene.LIVE);
+    return applyOverlay(
+        command,
+        entry,
+        entry.commands,
+        Scene.LIVE,
+        (checked, configured, report) ->
+            verifyFingerprint(checked, configured, report, kernelChoice));
   }
 
   public static List<String> applyWholeGame(List<String> command, String configuredCommand) {
@@ -179,6 +188,15 @@ public final class MeasuredKataGoTuning {
 
   private static void verifyFingerprint(
       EngineData entry, String command, KataGoMeasuredReport report) throws IOException {
+    verifyFingerprint(entry, command, report, CudaKernelOptions.Choice.current());
+  }
+
+  private static void verifyFingerprint(
+      EngineData entry,
+      String command,
+      KataGoMeasuredReport report,
+      CudaKernelOptions.Choice kernelChoice)
+      throws IOException {
     requireWorker();
     if (entry.useJavaSSH || !EngineThreadPolicy.isLocalKataGoCommand(command, false)) {
       throw new IOException("Measured profiles require a local KataGo engine");
@@ -196,14 +214,15 @@ public final class MeasuredKataGoTuning {
             snapshot.sourceArguments,
             snapshot.enginePath,
             KataGoRuntimeHelper.LaunchPurpose.MAIN_GTP,
-            snapshot.commandVisibility());
+            snapshot.commandVisibility(),
+            kernelChoice);
     if (report.scene() == Scene.LIVE) {
       EngineData withoutMeasured =
           Utils.engineDataFromJson(Utils.engineDataToJson(entry), entry.index);
       if (withoutMeasured.threadPolicy != null) withoutMeasured.threadPolicy.remove(KEY);
       effectiveCommand =
           KataGoRuntimeHelper.applyEntryLaunchPolicy(
-              effectiveCommand, snapshot.enginePath, withoutMeasured);
+              effectiveCommand, snapshot.enginePath, withoutMeasured, kernelChoice);
     } else {
       effectiveCommand =
           Utils.splitCommand(
@@ -214,7 +233,8 @@ public final class MeasuredKataGoTuning {
               effectiveCommand,
               snapshot.enginePath,
               KataGoRuntimeHelper.LaunchPurpose.ANALYSIS,
-              snapshot.commandVisibility());
+              snapshot.commandVisibility(),
+              kernelChoice);
     }
     JSONObject current =
         KataGoMeasuredFingerprint.capture(snapshot, hardware.bestGpu, effectiveCommand);

@@ -38,6 +38,7 @@ import featurecat.lizzie.util.KataGoRuntimeHelper.TensorRtRepairContext;
 import featurecat.lizzie.util.KataGoRuntimeHelper.TensorRtRuntimeException;
 import featurecat.lizzie.util.OsPlatform;
 import featurecat.lizzie.util.Utils;
+import featurecat.lizzie.util.katago.CudaKernelOptions;
 import java.awt.Component;
 import java.awt.GraphicsEnvironment;
 import java.io.BufferedOutputStream;
@@ -1470,12 +1471,14 @@ public class Leelaz {
     if (threadPolicyAtStart != null && !engineCommand.equals(threadPolicyAtStart.commands))
       threadPolicyAtStart = null;
     int selectedThreads = EngineThreadPolicy.threadsForLaunch(threadPolicyAtStart, commands);
+    // One CUDA kernel choice for this start: its recorded environment, CUDA check and command.
+    CudaKernelOptions.Choice kernelChoice = CudaKernelOptions.Choice.current();
     threadStartupEnvironment = null;
     if (threadPolicyAtStart != null) {
       try {
         threadStartupEnvironment =
             EngineThreadPolicy.environment(
-                KataGoAutoSetupHelper.inspectSavedEngine(threadPolicyAtStart));
+                KataGoAutoSetupHelper.inspectSavedEngine(threadPolicyAtStart), kernelChoice);
       } catch (IOException | RuntimeException unavailable) {
         /* Metadata cannot disable a valid recommendation. */
       }
@@ -1575,7 +1578,8 @@ public class Leelaz {
               commands,
               engineCommand,
               deferredEngineGameRecovery ? null : Lizzie.frame,
-              startupDiagnosticAttempt == null ? null : startupDiagnosticAttempt::runtimePreflight);
+              startupDiagnosticAttempt == null ? null : startupDiagnosticAttempt::runtimePreflight,
+              kernelChoice);
         } catch (IOException e) {
           if (startupDiagnosticAttempt != null)
             startupDiagnosticAttempt.fail("runtime-preflight", e);
@@ -1623,10 +1627,11 @@ public class Leelaz {
               commands,
               engineExecutable,
               KataGoRuntimeHelper.LaunchPurpose.MAIN_GTP,
-              sharedDiagnosticVisibility());
+              sharedDiagnosticVisibility(),
+              kernelChoice);
       launchCommands =
           KataGoRuntimeHelper.applyEntryLaunchPolicy(
-              launchCommands, engineExecutable, threadPolicyAtStart);
+              launchCommands, engineExecutable, threadPolicyAtStart, kernelChoice);
       rememberKataGoThreadLaunchOverride(launchCommands);
       appliedSearchThreads = selectedThreads;
       openClFp32CompatibilityActive =

@@ -198,7 +198,10 @@ class MeasuredKataGoTuningTest {
               }));
       SwingUtilities.invokeAndWait(
           () -> {
-            assertSame(command, MeasuredKataGoTuning.applyLive(command, entry));
+            assertSame(
+                command,
+                MeasuredKataGoTuning.applyLive(
+                    command, entry, featurecat.lizzie.util.katago.CudaKernelOptions.Choice.current()));
             assertSame(command, MeasuredKataGoTuning.applyWholeGame(command, env.analysis));
             assertThrows(IOException.class, () -> MeasuredKataGoTuning.restore(entry.id));
           });

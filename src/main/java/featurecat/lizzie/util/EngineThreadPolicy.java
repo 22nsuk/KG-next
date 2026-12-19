@@ -90,8 +90,9 @@ public final class EngineThreadPolicy {
     return environment(snapshot, CudaKernelOptions.Choice.current());
   }
 
-  /** As above, for a benchmark that captured its CUDA kernel switches when it started. */
-  static JSONObject environment(SetupSnapshot snapshot, CudaKernelOptions.Choice kernelChoice)
+  /** As above, with the CUDA kernel switches a launch or benchmark fixed when it started. */
+  public static JSONObject environment(
+      SetupSnapshot snapshot, CudaKernelOptions.Choice kernelChoice)
       throws IOException {
     if (snapshot == null) throw new IOException(message("unknownBenchmarkTarget"));
     JSONObject environment = new JSONObject();
@@ -129,13 +130,18 @@ public final class EngineThreadPolicy {
   }
 
   public static String environmentStatus(EngineData entry) {
+    return environmentStatus(entry, CudaKernelOptions.Choice.current());
+  }
+
+  /** As above, for a launch that fixed its CUDA kernel switches when it started. */
+  public static String environmentStatus(EngineData entry, CudaKernelOptions.Choice kernelChoice) {
     if (recommendedThreads(entry) <= 0) return "";
     JSONObject previous = entry.threadPolicy.optJSONObject("environment");
     if (previous == null) return message("environmentUnknown");
     try {
-      return previous.similar(environment(KataGoAutoSetupHelper.inspectSavedEngine(entry)))
-          ? ""
-          : message("environmentChanged");
+      JSONObject current =
+          environment(KataGoAutoSetupHelper.inspectSavedEngine(entry), kernelChoice);
+      return previous.similar(current) ? "" : message("environmentChanged");
     } catch (IOException | RuntimeException unavailable) {
       return message("environmentUnknown");
     }

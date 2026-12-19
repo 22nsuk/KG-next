@@ -132,10 +132,12 @@ public final class BenchmarkExecution {
       Path executable = KataGoRuntimeHelper.resolveCommandExecutable(argv);
       boolean bundled = Config.isBundledKataGoCommand(engineCommand);
       if (bundled) {
-        // The CUDA kernel switches apply here as to every bundled launch, and the compatibility
-        // probe must see the command this benchmark actually runs.
-        argv = CudaKernelOptions.withLaunchOverrides(argv, executable);
-        KataGoRuntimeHelper.ensureBundledRuntimeReady(executable, argv, engineCommand, null);
+        // The CUDA kernel switches apply here as to every bundled launch. One choice serves the
+        // command and its CUDA compatibility probe, so both use the same kernel.
+        CudaKernelOptions.Choice kernelChoice = CudaKernelOptions.Choice.current();
+        argv = kernelChoice.withLaunchOverrides(argv, executable);
+        KataGoRuntimeHelper.ensureBundledRuntimeReady(
+            executable, argv, engineCommand, null, null, kernelChoice);
       }
       synchronized (lock) {
         if (cancelled) return;

@@ -914,6 +914,65 @@ class EngineThreadPolicyPersistenceTest {
   }
 
   @Test
+  void launchPolicyChecksSavedGpuSettingsAgainstTheKernelChoiceOfTheLaunch() throws Exception {
+    Config previous = Lizzie.config;
+    try {
+      Lizzie.config = ConfigTestHelper.createForTests(root);
+      Lizzie.config.config = new JSONObject();
+      Lizzie.config.uiConfig = new JSONObject();
+      Lizzie.config.leelazConfig = new JSONObject();
+      Path engine = root.resolve("engines/katago/windows-x64-nvidia/katago.exe");
+      Files.createDirectories(engine.getParent());
+      Files.writeString(engine, "engine");
+      Files.writeString(root.resolve("gtp.cfg"), "numSearchThreads=3");
+      Files.writeString(root.resolve("model.bin.gz"), "fixture model");
+      EngineData entry = new EngineData();
+      entry.commands =
+          "\""
+              + engine
+              + "\" gtp -config \""
+              + root.resolve("gtp.cfg")
+              + "\" -model \""
+              + root.resolve("model.bin.gz")
+              + "\"";
+      entry.name = "Bundled CUDA";
+      entry.width = entry.height = 19;
+      var off = new featurecat.lizzie.util.katago.CudaKernelOptions.Choice(true);
+      var kept = new featurecat.lizzie.util.katago.CudaKernelOptions.Choice(false);
+      entry.threadPolicy =
+          new JSONObject()
+              .put("source", "BENCHMARK")
+              .put("katago-benchmark-threads", 10)
+              .put("katago-benchmark-nn-server-threads", 2)
+              .put("katago-benchmark-visits-per-second", 450.0)
+              .put(
+                  "environment",
+                  EngineThreadPolicy.environment(
+                      KataGoAutoSetupHelper.inspectSavedEngine(entry), off));
+      List<String> command = Utils.splitCommand(entry.commands);
+
+      // The saved switch now says otherwise; each launch is judged by the choice it fixed.
+      Lizzie.config.katagoCudaFusedFfnDisabled = false;
+      assertEquals("", EngineThreadPolicy.environmentStatus(entry, off));
+      assertEquals(
+          EngineThreadPolicy.message("environmentChanged"),
+          EngineThreadPolicy.environmentStatus(entry, kept));
+      assertEquals(
+          java.util.Optional.of("2"),
+          featurecat.lizzie.util.katago.tuning.KataGoCommandSpec.parse(
+                  KataGoRuntimeHelper.applyEntryLaunchPolicy(command, engine, entry, off))
+              .overrideValue("numNNServerThreadsPerModel"));
+      assertEquals(
+          java.util.Optional.empty(),
+          featurecat.lizzie.util.katago.tuning.KataGoCommandSpec.parse(
+                  KataGoRuntimeHelper.applyEntryLaunchPolicy(command, engine, entry, kept))
+              .overrideValue("numNNServerThreadsPerModel"));
+    } finally {
+      Lizzie.config = previous;
+    }
+  }
+
+  @Test
   @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
   void benchmarkRunsAndRecordsTheKernelChoiceItCapturedAtTheStart() throws Exception {
     try (BenchmarkEnvironment env = new BenchmarkEnvironment()) {
