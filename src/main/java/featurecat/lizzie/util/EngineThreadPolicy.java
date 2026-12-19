@@ -5,12 +5,14 @@ import featurecat.lizzie.analysis.Leelaz;
 import featurecat.lizzie.analysis.remote.RemoteComputeConfig;
 import featurecat.lizzie.gui.EngineData;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.SetupSnapshot;
+import featurecat.lizzie.util.katago.CudaKernelOptions;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import org.json.JSONObject;
 
 /** Transport-derived ownership of client-generated KataGo search-thread settings. */
@@ -85,6 +87,13 @@ public final class EngineThreadPolicy {
   }
 
   public static JSONObject environment(SetupSnapshot snapshot) throws IOException {
+    return environment(snapshot, CudaKernelOptions.Choice.current());
+  }
+
+  /** As above, with the CUDA kernel switches a launch or benchmark fixed when it started. */
+  public static JSONObject environment(
+      SetupSnapshot snapshot, CudaKernelOptions.Choice kernelChoice)
+      throws IOException {
     if (snapshot == null) throw new IOException(message("unknownBenchmarkTarget"));
     JSONObject environment = new JSONObject();
     environment.put("engine", fileState(snapshot.enginePath));
@@ -103,6 +112,11 @@ public final class EngineThreadPolicy {
       }
     }
     if (!additionalConfigs.isEmpty()) environment.put("additionalConfigs", additionalConfigs);
+    // Only a non-default switch is recorded, so results saved before the switch existed match.
+    Map<String, String> cudaKernelOptions =
+        kernelChoice.launchOverrides(snapshot.enginePath, snapshot.sourceArguments);
+    if (!cudaKernelOptions.isEmpty())
+      environment.put("cudaKernelOptions", new JSONObject(cudaKernelOptions));
     return environment;
   }
 
@@ -116,13 +130,18 @@ public final class EngineThreadPolicy {
   }
 
   public static String environmentStatus(EngineData entry) {
+    return environmentStatus(entry, CudaKernelOptions.Choice.current());
+  }
+
+  /** As above, for a launch that fixed its CUDA kernel switches when it started. */
+  public static String environmentStatus(EngineData entry, CudaKernelOptions.Choice kernelChoice) {
     if (recommendedThreads(entry) <= 0) return "";
     JSONObject previous = entry.threadPolicy.optJSONObject("environment");
     if (previous == null) return message("environmentUnknown");
     try {
-      return previous.similar(environment(KataGoAutoSetupHelper.inspectSavedEngine(entry)))
-          ? ""
-          : message("environmentChanged");
+      JSONObject current =
+          environment(KataGoAutoSetupHelper.inspectSavedEngine(entry), kernelChoice);
+      return previous.similar(current) ? "" : message("environmentChanged");
     } catch (IOException | RuntimeException unavailable) {
       return message("environmentUnknown");
     }

@@ -28,6 +28,7 @@ import featurecat.lizzie.util.KataGoRuntimeHelper.TensorRtRepairContext;
 import featurecat.lizzie.util.KataGoRuntimeHelper.TensorRtRuntimeException;
 import featurecat.lizzie.util.OsPlatform;
 import featurecat.lizzie.util.Utils;
+import featurecat.lizzie.util.katago.CudaKernelOptions;
 import java.io.BufferedOutputStream;
 import java.io.BufferedReader;
 import java.io.Closeable;
@@ -514,6 +515,8 @@ public class AnalysisEngine {
         isLoaded = false;
         return;
       }
+      // One CUDA kernel choice for this start: its CUDA check and its command.
+      CudaKernelOptions.Choice kernelChoice = CudaKernelOptions.Choice.current();
       if (Config.isBundledKataGoCommand(engineCommand)) {
         try {
           KataGoRuntimeHelper.ensureBundledRuntimeReady(
@@ -521,7 +524,8 @@ public class AnalysisEngine {
               commands,
               engineCommand,
               Lizzie.frame,
-              startupDiagnosticAttempt == null ? null : startupDiagnosticAttempt::runtimePreflight);
+              startupDiagnosticAttempt == null ? null : startupDiagnosticAttempt::runtimePreflight,
+              kernelChoice);
         } catch (IOException e) {
           if (startupDiagnosticAttempt != null) {
             startupDiagnosticAttempt.fail("runtime-preflight", e.toString());
@@ -540,7 +544,11 @@ public class AnalysisEngine {
       }
       List<String> launchCommands =
           KataGoRuntimeHelper.prepareBundledLaunchCommand(
-              commands, engineExecutable, KataGoRuntimeHelper.LaunchPurpose.ANALYSIS);
+              commands,
+              engineExecutable,
+              KataGoRuntimeHelper.LaunchPurpose.ANALYSIS,
+              EngineCommandVisibility.VISIBLE,
+              kernelChoice);
       processBuilder.command(launchCommands);
       KataGoRuntimeHelper.configureEngineEnvironment(processBuilder, launchSpec, engineExecutable);
       // KataGo can write diagnostic fragments while another thread emits a JSON result.

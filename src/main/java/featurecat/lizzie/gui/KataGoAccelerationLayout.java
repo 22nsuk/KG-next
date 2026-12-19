@@ -49,6 +49,10 @@ final class KataGoAccelerationLayout {
     return column;
   }
 
+  static JPanel kernelOptions(JComponent fusedFfn) {
+    return new WrappingActions(fusedFfn);
+  }
+
   static JPanel actionBlock(JLabel title, JComponent hint, JComponent actions) {
     JPanel block = new JPanel(new GridBagLayout());
     block.setOpaque(false);
