@@ -2,6 +2,7 @@ package featurecat.lizzie.logging;
 
 import featurecat.lizzie.util.HiddenEngineCommand;
 import featurecat.lizzie.util.NetworkProxy;
+import featurecat.lizzie.util.katago.CudaKernelOptions;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Locale;
@@ -15,7 +16,8 @@ public final class ConfigExportProjection {
           "show-coordinates",
           "show-winrate-overview",
           "is-apple-style",
-          "autoload-default");
+          "autoload-default",
+          CudaKernelOptions.FUSED_FFN_DISABLED_KEY);
   private static final Set<String> UI_INTEGER_KEYS =
       Set.of("board-size", "analysis-max-visits", "max-game-thinking-time-seconds");
   private static final Set<Integer> EXTRA_MODE_VALUES = Set.of(0, 1, 2, 3, 7, 8);

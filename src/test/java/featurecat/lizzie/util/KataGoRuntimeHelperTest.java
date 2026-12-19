@@ -3336,6 +3336,154 @@ public class KataGoRuntimeHelperTest {
         "KataGo benchmark requires numSearchThreads even when the source is an analysis config.");
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"MAIN_GTP", "ANALYSIS", "HUMAN_SL", "BENCHMARK"})
+  void fusedFfnOffSwitchReachesEveryBundledCudaLaunch(String purposeName) throws Exception {
+    KataGoRuntimeHelper.LaunchPurpose purpose =
+        KataGoRuntimeHelper.LaunchPurpose.valueOf(purposeName);
+    Path tempRoot = Files.createTempDirectory("katago-helper-fused-ffn-" + purposeName);
+    Path enginePath = touch(tempRoot.resolve("engines/katago/windows-x64-nvidia/katago.exe"));
+    Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
+    List<String> original = List.of(enginePath.toString(), "gtp", "-config", "gtp.cfg");
+    withConfig(
+        runtimeWorkDirectory,
+        () -> {
+          List<String> defaultLaunch =
+              KataGoRuntimeHelper.prepareBundledLaunchCommand(original, enginePath, purpose);
+          assertFalse(String.join(" ", defaultLaunch).contains("cudaUseFusedFFN"));
+
+          Lizzie.config.katagoCudaFusedFfnDisabled = true;
+          List<String> launch =
+              KataGoRuntimeHelper.prepareBundledLaunchCommand(original, enginePath, purpose);
+
+          assertEquals(
+              "false", KataGoCommandSpec.parse(launch).effectiveOverrides().get("cudaUseFusedFFN"));
+          assertEquals(1, java.util.Collections.frequency(launch, "-override-config"));
+        });
+  }
+
+  @Test
+  void fusedFfnOffSwitchKeepsAValueTypedIntoTheEngineCommand() throws Exception {
+    Path tempRoot = Files.createTempDirectory("katago-helper-fused-ffn-explicit");
+    Path enginePath = touch(tempRoot.resolve("engines/katago/windows-x64-nvidia/katago.exe"));
+    Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
+    withConfig(
+        runtimeWorkDirectory,
+        () -> {
+          Lizzie.config.katagoCudaFusedFfnDisabled = true;
+          List<String> launch =
+              KataGoRuntimeHelper.prepareBundledLaunchCommand(
+                  List.of(
+                      enginePath.toString(),
+                      "gtp",
+                      "-config",
+                      "gtp.cfg",
+                      "-override-config",
+                      "cudaUseFusedFFN=true"),
+                  enginePath);
+
+          assertEquals(
+              "true", KataGoCommandSpec.parse(launch).effectiveOverrides().get("cudaUseFusedFFN"));
+        });
+  }
+
+  @Test
+  void fusedFfnOffSwitchSkipsTensorRtButReachesItsHumanSlCudaCompanion() throws Exception {
+    withOsName(
+        WINDOWS_OS_NAME,
+        () -> {
+          Path tempRoot = Files.createTempDirectory("katago-helper-fused-ffn-tensorrt");
+          Path engineDir =
+              Files.createDirectories(
+                  tempRoot.resolve("engines/katago/windows-x64-nvidia-tensorrt"));
+          Path tensorRtEngine = touch(engineDir.resolve("katago.exe"));
+          Path companion =
+              touch(engineDir.resolve(KataGoRuntimeHelper.HUMAN_SL_CUDA_COMPANION_NAME));
+          writeCurrentTensorRtEngineManifest(engineDir);
+          Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
+          int originalWidth = Board.boardWidth;
+          int originalHeight = Board.boardHeight;
+          try {
+            Board.boardWidth = 19;
+            Board.boardHeight = 19;
+            withConfig(
+                runtimeWorkDirectory,
+                () -> {
+                  Lizzie.config.katagoCudaFusedFfnDisabled = true;
+                  List<String> original =
+                      List.of(tensorRtEngine.toString(), "analysis", "-config", "analysis.cfg");
+
+                  List<String> tensorRt =
+                      KataGoRuntimeHelper.prepareBundledLaunchCommand(
+                          original, tensorRtEngine, KataGoRuntimeHelper.LaunchPurpose.ANALYSIS);
+                  List<String> coach =
+                      KataGoRuntimeHelper.prepareBundledLaunchCommand(
+                          original, tensorRtEngine, KataGoRuntimeHelper.LaunchPurpose.HUMAN_SL);
+
+                  assertFalse(String.join(" ", tensorRt).contains("cudaUseFusedFFN"));
+                  assertEquals(
+                      normalize(companion).toString(),
+                      normalize(Path.of(coach.get(0))).toString());
+                  assertEquals(
+                      "false",
+                      KataGoCommandSpec.parse(coach).effectiveOverrides().get("cudaUseFusedFFN"));
+                });
+          } finally {
+            Board.boardWidth = originalWidth;
+            Board.boardHeight = originalHeight;
+          }
+        });
+  }
+
+  @Test
+  void cudaCompatibilityProbeFollowsTheFusedFfnOffSwitch() throws Exception {
+    Path root = Files.createTempDirectory("katago-cuda-probe-fused-ffn");
+    Path engine = touch(root.resolve("engines/katago/windows-x64-nvidia/katago.exe"));
+    Path model = Files.writeString(root.resolve("model.bin.gz"), "model");
+    Path config = Files.writeString(root.resolve("gtp.cfg"), "config");
+    withConfig(
+        Files.createDirectories(root.resolve("runtime-root")),
+        () -> {
+          KataGoRuntimeHelper.CudaCompatibilityProbeInputs inputs =
+              KataGoRuntimeHelper.resolveCudaCompatibilityProbeInputs(
+                  engine,
+                  List.of(
+                      engine.toString(),
+                      "gtp",
+                      "-model",
+                      model.toString(),
+                      "-config",
+                      config.toString()));
+          List<String> defaultProbe =
+              KataGoRuntimeHelper.buildCudaCompatibilityProbeCommand(engine, inputs);
+          String defaultSignature =
+              KataGoRuntimeHelper.buildCudaCompatibilityProbeSignature(
+                  engine, model, config, "560.76");
+          assertFalse(String.join(" ", defaultProbe).contains("cudaUseFusedFFN"));
+          assertFalse(defaultSignature.contains("cudaOptions"));
+
+          Lizzie.config.katagoCudaFusedFfnDisabled = true;
+          List<String> probe =
+              KataGoRuntimeHelper.buildCudaCompatibilityProbeCommand(engine, inputs);
+          Map<String, String> overrides = KataGoCommandSpec.parse(probe).effectiveOverrides();
+
+          assertEquals(1, java.util.Collections.frequency(probe, "-override-config"));
+          assertEquals("false", overrides.get("cudaUseFusedFFN"));
+          assertEquals("1", overrides.get("numSearchThreads"));
+          assertEquals("false", overrides.get("logToStderr"));
+          assertEquals(
+              defaultSignature + "|cudaOptions=cudaUseFusedFFN=false",
+              KataGoRuntimeHelper.buildCudaCompatibilityProbeSignature(
+                  engine, model, config, "560.76"));
+
+          Lizzie.config.katagoCudaFusedFfnDisabled = false;
+          assertEquals(
+              defaultSignature,
+              KataGoRuntimeHelper.buildCudaCompatibilityProbeSignature(
+                  engine, model, config, "560.76"));
+        });
+  }
+
   @Test
   void nonKataGoAnalysisCommandKeepsOriginalText() throws Exception {
     Path runtimeWorkDirectory = Files.createTempDirectory("katago-helper-nonkatago");

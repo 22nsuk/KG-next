@@ -1291,6 +1291,7 @@ class DiagnosticBundleExporterTest {
             .put("analysis-max-visits", 500)
             .put("max-game-thinking-time-seconds", 3)
             .put("autoload-default", true)
+            .put("katago-cuda-fused-ffn-disabled", true)
             .put("network-proxy-mode", "manual");
     JSONObject projectedValid =
         ConfigExportProjection.project(new JSONObject().put("ui", validUi)).getJSONObject("ui");
@@ -1310,6 +1311,7 @@ class DiagnosticBundleExporterTest {
             .put("analysis-max-visits", 1.5d)
             .put("max-game-thinking-time-seconds", new JSONArray().put("UI_THINKING_ARRAY_CANARY"))
             .put("autoload-default", "UI_AUTOLOAD_STRING_CANARY")
+            .put("katago-cuda-fused-ffn-disabled", "UI_CUDA_FUSED_STRING_CANARY")
             .put("network-proxy-mode", "UI_PROXY_MODE_CANARY");
     JSONObject projectedInvalid =
         ConfigExportProjection.project(new JSONObject().put("ui", invalidUi)).getJSONObject("ui");

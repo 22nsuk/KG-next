@@ -645,6 +645,7 @@ class KataGoAutoSetupCatalogRegressionTest {
     set(dialog, "sectionNav", new KataGoAutoSetupDialog.ExactHitList<>());
     set(dialog, "weightCatalogList", new KataGoAutoSetupDialog.ExactHitList<>());
     set(dialog, "chkUseQuickAnalysisModel", new JCheckBox());
+    set(dialog, "chkCudaFusedFfn", new JCheckBox());
     set(dialog, "btnOfficialWeightTab", new JToggleButton());
     set(dialog, "btnCustomWeightTab", new JToggleButton());
     set(dialog, "cmbExperimentalBackend", new JComboBox<>());

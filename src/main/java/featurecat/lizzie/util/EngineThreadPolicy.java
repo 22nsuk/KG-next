@@ -5,12 +5,14 @@ import featurecat.lizzie.analysis.Leelaz;
 import featurecat.lizzie.analysis.remote.RemoteComputeConfig;
 import featurecat.lizzie.gui.EngineData;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.SetupSnapshot;
+import featurecat.lizzie.util.katago.CudaKernelOptions;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import org.json.JSONObject;
 
 /** Transport-derived ownership of client-generated KataGo search-thread settings. */
@@ -103,6 +105,11 @@ public final class EngineThreadPolicy {
       }
     }
     if (!additionalConfigs.isEmpty()) environment.put("additionalConfigs", additionalConfigs);
+    // Only a non-default switch is recorded, so results saved before the switch existed match.
+    Map<String, String> cudaKernelOptions =
+        CudaKernelOptions.launchOverrides(snapshot.enginePath, snapshot.sourceArguments);
+    if (!cudaKernelOptions.isEmpty())
+      environment.put("cudaKernelOptions", new JSONObject(cudaKernelOptions));
     return environment;
   }
 

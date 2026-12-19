@@ -120,6 +120,44 @@ class KataGoMeasuredFingerprintTest {
     }
   }
 
+  @Test
+  void fusedFfnOffSwitchBecomesPartOfTheMeasuredIdentity() throws Exception {
+    featurecat.lizzie.Config previous = featurecat.lizzie.Lizzie.config;
+    try {
+      var config = featurecat.lizzie.ConfigTestHelper.createForTests(directory.resolve("runtime"));
+      config.config = new org.json.JSONObject();
+      config.uiConfig = new org.json.JSONObject();
+      config.leelazConfig = new org.json.JSONObject();
+      featurecat.lizzie.Lizzie.config = config;
+      Path engine = directory.resolve("engines/katago/windows-x64-nvidia/katago.exe");
+      Files.createDirectories(engine.getParent());
+      Files.writeString(engine, "engine");
+      EngineData entry = entry();
+      String plainEngine = directory.resolve("katago.exe").toString();
+      entry.commands = entry.commands.replace(plainEngine, engine.toString());
+      var snapshot = KataGoAutoSetupHelper.inspectSavedEngine(entry);
+
+      var automatic = KataGoMeasuredFingerprint.capture(snapshot, gpu(), mainLaunch(snapshot));
+      config.katagoCudaFusedFfnDisabled = true;
+      var fusedOff = KataGoMeasuredFingerprint.capture(snapshot, gpu(), mainLaunch(snapshot));
+
+      assertFalse(automatic.getJSONObject("commandSemantics").has("cudaUseFusedFFN"));
+      assertEquals(
+          "false", fusedOff.getJSONObject("commandSemantics").getString("cudaUseFusedFFN"));
+      assertFalse(automatic.similar(fusedOff));
+    } finally {
+      featurecat.lizzie.Lizzie.config = previous;
+    }
+  }
+
+  private static java.util.List<String> mainLaunch(KataGoAutoSetupHelper.SetupSnapshot snapshot) {
+    return KataGoRuntimeHelper.prepareBundledLaunchCommand(
+        snapshot.sourceArguments,
+        snapshot.enginePath,
+        KataGoRuntimeHelper.LaunchPurpose.MAIN_GTP,
+        snapshot.commandVisibility());
+  }
+
   private EngineData entry() throws Exception {
     Path engine = Files.writeString(directory.resolve("katago.exe"), "engine");
     Path model = Files.writeString(directory.resolve("model.bin.gz"), "model A");

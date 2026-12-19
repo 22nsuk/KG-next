@@ -859,6 +859,60 @@ class EngineThreadPolicyPersistenceTest {
     }
   }
 
+  @Test
+  void fusedFfnOffSwitchEntersTheBenchmarkEnvironmentOnlyWhenSet() throws Exception {
+    Config previous = Lizzie.config;
+    try {
+      Lizzie.config = ConfigTestHelper.createForTests(root);
+      Lizzie.config.config = new JSONObject();
+      Lizzie.config.uiConfig = new JSONObject();
+      Lizzie.config.leelazConfig = new JSONObject();
+      Path engine = root.resolve("engines/katago/windows-x64-nvidia/katago.exe");
+      Files.createDirectories(engine.getParent());
+      Files.writeString(engine, "engine");
+      Files.writeString(root.resolve("gtp.cfg"), "numSearchThreads=3");
+      Files.writeString(root.resolve("model.bin.gz"), "fixture model");
+      EngineData entry = new EngineData();
+      entry.commands =
+          "\""
+              + engine
+              + "\" gtp -config \""
+              + root.resolve("gtp.cfg")
+              + "\" -model \""
+              + root.resolve("model.bin.gz")
+              + "\"";
+      entry.name = "Bundled CUDA";
+      entry.width = entry.height = 19;
+
+      JSONObject recorded =
+          EngineThreadPolicy.environment(KataGoAutoSetupHelper.inspectSavedEngine(entry));
+      assertFalse(recorded.has("cudaKernelOptions"));
+      entry.threadPolicy =
+          new JSONObject()
+              .put("source", "BENCHMARK")
+              .put("katago-benchmark-threads", 10)
+              .put("katago-benchmark-visits-per-second", 450.0)
+              .put("environment", recorded);
+      assertEquals("", EngineThreadPolicy.environmentStatus(entry));
+
+      Lizzie.config.katagoCudaFusedFfnDisabled = true;
+      JSONObject fusedOff =
+          EngineThreadPolicy.environment(KataGoAutoSetupHelper.inspectSavedEngine(entry));
+      assertEquals(
+          "false", fusedOff.getJSONObject("cudaKernelOptions").getString("cudaUseFusedFFN"));
+      assertEquals(
+          EngineThreadPolicy.message("environmentChanged"),
+          EngineThreadPolicy.environmentStatus(entry));
+
+      entry.commands += " -override-config cudaUseFusedFFN=false";
+      assertFalse(
+          EngineThreadPolicy.environment(KataGoAutoSetupHelper.inspectSavedEngine(entry))
+              .has("cudaKernelOptions"));
+    } finally {
+      Lizzie.config = previous;
+    }
+  }
+
   private final class BenchmarkEnvironment implements AutoCloseable {
     private final Config previous = Lizzie.config;
     private final featurecat.lizzie.analysis.EngineManager previousManager = Lizzie.engineManager;

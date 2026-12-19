@@ -18,6 +18,7 @@ import featurecat.lizzie.util.LocaleFontSupport;
 import featurecat.lizzie.util.NetworkProxy;
 import featurecat.lizzie.util.OsPlatform;
 import featurecat.lizzie.util.Utils;
+import featurecat.lizzie.util.katago.CudaKernelOptions;
 import featurecat.lizzie.analysis.remote.RetiredZhiziSettings;
 import featurecat.lizzie.analysis.remote.SshEnginePasswords;
 import java.awt.Color;
@@ -1237,6 +1238,7 @@ public class Config {
   public int trackingPointOutlineOpacityPercent = 92;
   public boolean autoQuickAnalyzeOnLoad = true;
   public boolean quickAnalysisLightweightModelEnabled = false;
+  public boolean katagoCudaFusedFfnDisabled = false;
   public String analysisSpecificRules = "";
 
   public boolean analysisRecentIsPartGame = false;
@@ -1994,6 +1996,8 @@ public class Config {
     autoQuickAnalyzeOnLoad = uiConfig.optBoolean("auto-quick-analyze-on-load", true);
     quickAnalysisLightweightModelEnabled =
         uiConfig.optBoolean("quick-analysis-lightweight-model-enabled", false);
+    katagoCudaFusedFfnDisabled =
+        uiConfig.optBoolean(CudaKernelOptions.FUSED_FFN_DISABLED_KEY, false);
     analysisSpecificRules = uiConfig.optString("analysis-specific-rules", "");
     showScoreLeadLine = uiConfig.optBoolean("show-score-lead-line", true);
     showWinrateLine = uiConfig.optBoolean("show-win-rate-line", true);

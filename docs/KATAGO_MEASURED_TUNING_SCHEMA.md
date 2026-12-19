@@ -82,6 +82,11 @@ parameter is normalized out. Values are only compared to the current command;
 nothing in this object is executed or copied into a launch command. The engine, model and config
 are resolved from the saved local command, never from a report-provided path.
 
+The setup page's CUDA kernel switch is one of those launch policies. Turning the
+CUTLASS fused FFN kernel off adds `cudaUseFusedFFN=false` to bundled CUDA launches,
+so a report measured with the other setting no longer matches and must be measured
+again. The default setting adds nothing and leaves existing fingerprints unchanged.
+
 Accepted parameters are added as a scene-specific launch overlay. The saved
 command remains unchanged. Whole-game overlays do not affect quick analysis or
 HumanSL. Restore removes the accepted overlay and retains the original command,

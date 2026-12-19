@@ -22,6 +22,7 @@ import featurecat.lizzie.util.KataGoAutoSetupHelper.DownloadSession;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.ProgressListener;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.SetupResult;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.SetupSnapshot;
+import featurecat.lizzie.util.katago.CudaKernelOptions;
 import featurecat.lizzie.util.katago.tuning.AppleSiliconHardwareProbe;
 import featurecat.lizzie.util.katago.tuning.AppleSiliconTuningPlanner;
 import featurecat.lizzie.util.katago.tuning.KataGoBenchmarkObservation;
@@ -1503,6 +1504,7 @@ public final class KataGoRuntimeHelper {
         }
       }
     }
+    signature.append(CudaKernelOptions.probeSignatureSuffix(enginePath));
     return signature.toString();
   }
 
@@ -1622,6 +1624,9 @@ public final class KataGoRuntimeHelper {
     command.add("1");
     command.add("-no-server-thread-test");
     command.add("-no-half-batch-size-test");
+    // Probe with the kernel switches the engine will use, or a broken fused kernel would keep
+    // failing the probe after the user turned it off.
+    command = CudaKernelOptions.withLaunchOverrides(command, enginePath);
     return KataGoCommandSpec.parse(command)
         .withForcedOverrides(
             Map.of(
@@ -1790,6 +1795,7 @@ public final class KataGoRuntimeHelper {
       return launchCommand;
     }
 
+    Path launchExecutable = enginePath;
     if (purpose == LaunchPurpose.HUMAN_SL && isBundledTensorRtPath(enginePath)) {
       Path companion = resolveHumanSlCudaCompanion(enginePath);
       if (companion == null) {
@@ -1803,7 +1809,9 @@ public final class KataGoRuntimeHelper {
       if (!launchCommand.isEmpty()) {
         launchCommand.set(0, companion.toString());
       }
+      launchExecutable = companion;
     }
+    launchCommand = CudaKernelOptions.withLaunchOverrides(launchCommand, launchExecutable);
 
     boolean openClFp32Compatibility = shouldUseOpenClFp32Compatibility(launchCommand, enginePath);
     Path homeDataDir =

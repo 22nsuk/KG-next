@@ -27,6 +27,7 @@ import featurecat.lizzie.util.KataGoRuntimeHelper.TensorRtRepairSession;
 import featurecat.lizzie.util.KataGoRuntimeHelper.TensorRtTargetInvalidException;
 import featurecat.lizzie.util.NvidiaGpuDetector;
 import featurecat.lizzie.util.Utils;
+import featurecat.lizzie.util.katago.CudaKernelOptions;
 import java.awt.BasicStroke;
 import java.awt.BorderLayout;
 import java.awt.CardLayout;
@@ -324,6 +325,7 @@ public class KataGoAutoSetupDialog extends JDialog {
   private final JFontButton btnImportHumanSlModel = new JFontButton();
   private final JFontButton btnDownloadQuickAnalysisModel = new JFontButton();
   private final JCheckBox chkUseQuickAnalysisModel = new JCheckBox();
+  private final JCheckBox chkCudaFusedFfn = new JCheckBox();
   private final JFontButton btnInstallNvidiaRuntime = new JFontButton();
   private final JFontButton btnInstallTensorRt = new JFontButton();
   private final JFontButton btnEnableTensorRt = new JFontButton();
@@ -796,6 +798,7 @@ public class KataGoAutoSetupDialog extends JDialog {
     btnImportHumanSlModel.setEnabled(enabled);
     btnDownloadQuickAnalysisModel.setEnabled(enabled);
     chkUseQuickAnalysisModel.setEnabled(enabled);
+    chkCudaFusedFfn.setEnabled(enabled);
     weightCatalogList.setEnabled(enabled);
     btnOfficialWeightTab.setEnabled(enabled);
     btnCustomWeightTab.setEnabled(enabled);
@@ -890,6 +893,11 @@ public class KataGoAutoSetupDialog extends JDialog {
     chkUseQuickAnalysisModel.setOpaque(false);
     chkUseQuickAnalysisModel.setForeground(TEXT_PRIMARY());
     chkUseQuickAnalysisModel.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+    chkCudaFusedFfn.setText(text("AutoSetup.cudaFusedFfnUse"));
+    chkCudaFusedFfn.setOpaque(false);
+    chkCudaFusedFfn.setForeground(TEXT_PRIMARY());
+    chkCudaFusedFfn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+    renderCudaKernelOptions();
     btnInstallNvidiaRuntime.setText(text("AutoSetup.installNvidiaRuntime"));
     btnInstallTensorRt.setText(text("AutoSetup.repairTensorRt"));
     btnEnableTensorRt.setText(text("AutoSetup.enableTensorRt"));
@@ -1040,6 +1048,7 @@ public class KataGoAutoSetupDialog extends JDialog {
     btnImportHumanSlModel.addActionListener(e -> importHumanSlModel());
     btnDownloadQuickAnalysisModel.addActionListener(e -> startQuickAnalysisModelDownload());
     chkUseQuickAnalysisModel.addActionListener(e -> updateQuickAnalysisModelPreference());
+    chkCudaFusedFfn.addActionListener(e -> updateCudaFusedFfnPreference());
     btnInstallNvidiaRuntime.addActionListener(e -> startNvidiaRuntimeInstall());
     btnInstallTensorRt.addActionListener(e -> startTensorRtInstall());
     btnEnableTensorRt.addActionListener(e -> startTensorRtEnable());
@@ -1678,6 +1687,12 @@ public class KataGoAutoSetupDialog extends JDialog {
     addAccelerationActionBlock(
         rows,
         gbc,
+        text("AutoSetup.cudaKernelOptions"),
+        text("AutoSetup.cudaKernelOptionsHint"),
+        KataGoAccelerationLayout.kernelOptions(chkCudaFusedFfn));
+    addAccelerationActionBlock(
+        rows,
+        gbc,
         text("AutoSetup.maintenanceActions"),
         null,
         KataGoAccelerationLayout.maintenanceActions(
@@ -2309,6 +2324,7 @@ public class KataGoAutoSetupDialog extends JDialog {
     renderDiscoveryDetails();
     updateNvidiaRuntimeInfo();
     updateExperimentalBackendInfo();
+    renderCudaKernelOptions();
     updateBenchmarkInfo();
     renderWeightRecommendations();
     updateSelectedWeightInfo();
@@ -4102,6 +4118,34 @@ public class KataGoAutoSetupDialog extends JDialog {
       refreshAutomaticQuickAnalysisModelSelection();
     } catch (IOException e) {
       chkUseQuickAnalysisModel.setSelected(!enabled);
+      onBackgroundError(e);
+    }
+  }
+
+  private void renderCudaKernelOptions() {
+    chkCudaFusedFfn.setSelected(
+        Lizzie.config == null || !Lizzie.config.katagoCudaFusedFfnDisabled);
+  }
+
+  private void updateCudaFusedFfnPreference() {
+    boolean configuredEnabled =
+        Lizzie.config == null || !Lizzie.config.katagoCudaFusedFfnDisabled;
+    // A running benchmark already recorded the switch it measured with; keep the two in step.
+    if (rejectOverlappingBackgroundTask()) {
+      chkCudaFusedFfn.setSelected(configuredEnabled);
+      return;
+    }
+    boolean enabled = chkCudaFusedFfn.isSelected();
+    if (enabled == configuredEnabled) return;
+    try {
+      CudaKernelOptions.setFusedFfnDisabled(!enabled);
+      lblStatus.setText(
+          enabled
+              ? text("AutoSetup.cudaFusedFfnEnabledMessage")
+              : text("AutoSetup.cudaFusedFfnDisabledMessage"));
+      lblStatus.setForeground(TEXT_SECONDARY());
+    } catch (IOException e) {
+      chkCudaFusedFfn.setSelected(configuredEnabled);
       onBackgroundError(e);
     }
   }
@@ -6345,6 +6389,7 @@ public class KataGoAutoSetupDialog extends JDialog {
     updateTensorRtCacheButton();
     cmbExperimentalBackend.setEnabled(true);
     btnInstallExperimentalBackend.setEnabled(canInstallExperimentalBackend());
+    chkCudaFusedFfn.setEnabled(true);
     btnOptimizePerformance.setEnabled(canRunBenchmark());
     boolean experimentalAvailable = isExperimentalAppleSiliconTuningAvailable();
     btnExperimentalPerformance.setVisible(experimentalAvailable);

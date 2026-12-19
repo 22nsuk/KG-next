@@ -31,6 +31,7 @@ class MeasuredTuningBusyGateTest {
     "btnImportHumanSlModel",
     "btnDownloadQuickAnalysisModel",
     "chkUseQuickAnalysisModel",
+    "chkCudaFusedFfn",
     "weightCatalogList",
     "btnOfficialWeightTab",
     "btnCustomWeightTab",
