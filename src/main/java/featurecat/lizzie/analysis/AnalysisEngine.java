@@ -1163,21 +1163,26 @@ public class AnalysisEngine {
   private void recordCudaInt8Failure(CudaInt8Support.FailureReason reason, String evidence) {
     if (!cudaInt8FailureRecorded.compareAndSet(false, true)) return;
     String signature = cudaInt8DisableSignature;
+    boolean saved = true;
     if (signature != null) {
       try {
         CudaInt8Support.writeDisableMarker(signature, reason, evidence);
         if (reason == CudaInt8Support.FailureReason.STARTUP_REJECTED) {
           CudaInt8Support.forgetStoredProbes();
         }
-      } catch (IOException | RuntimeException unavailable) {
-        unavailable.printStackTrace();
+      } catch (IOException | RuntimeException unsaved) {
+        // INT8 stays off for this session; a later program start may turn it on again.
+        unsaved.printStackTrace();
+        saved = false;
       }
     }
-    String message =
+    String disabled =
         resourceBundle != null && resourceBundle.containsKey("AnalysisEngine.cudaInt8Disabled")
             ? resourceBundle.getString("AnalysisEngine.cudaInt8Disabled")
             : "The experimental INT8 kernels failed in the analysis engine and are now off. The"
                 + " next start runs without them.";
+    String message =
+        saved ? disabled : disabled + "\n" + KataGoRuntimeHelper.cudaInt8DisableNotSavedNotice();
     javax.swing.SwingUtilities.invokeLater(() -> Utils.showMsgNoModal(message));
   }
 
@@ -1191,8 +1196,8 @@ public class AnalysisEngine {
     Optional<String> evidence =
         CudaInt8Support.implausibleValue(
             moves,
-            rootInfo == null ? Double.NaN : rootInfo.winrate(),
-            rootInfo == null ? Double.NaN : rootInfo.scoreLead(),
+            rootInfo == null ? Double.NaN : rootInfo.checkedWinrate(),
+            rootInfo == null ? Double.NaN : rootInfo.checkedScoreLead(),
             Board.boardWidth,
             Board.boardHeight,
             data.getKomi());
@@ -1381,9 +1386,7 @@ public class AnalysisEngine {
         ownershipArray.add(ownership.getDouble(index));
       }
     }
-    JSONObject rootInfo = result.optJSONObject("rootInfo");
-    AnalysisRootInfo root = rootInfo != null && rootInfo.has("visits")
-        ? new AnalysisRootInfo(rootInfo.getInt("visits"), Double.NaN, Double.NaN) : null;
+    AnalysisRootInfo root = jsonRootInfo(result.optJSONObject("rootInfo"));
     if (startupDiagnosticAttempt != null) {
       startupDiagnosticAttempt.ready();
     }
@@ -3853,7 +3856,36 @@ public class AnalysisEngine {
     }
   }
 
-  private record AnalysisRootInfo(int visits, double winrate, double scoreLead) {}
+  /**
+   * The root of one result. {@code winrate} (percent) and {@code scoreLead} are shown when
+   * finite; the INT8 value check reads {@code checkedWinrate} and {@code checkedScoreLead}, NaN
+   * when the result has none.
+   */
+  private record AnalysisRootInfo(
+      int visits,
+      double winrate,
+      double scoreLead,
+      double checkedWinrate,
+      double checkedScoreLead) {
+    /** A root that is shown as it is checked. */
+    AnalysisRootInfo(int visits, double winrate, double scoreLead) {
+      this(visits, winrate, scoreLead, winrate, scoreLead);
+    }
+  }
+
+  /**
+   * The root of a JSON result. It is shown from the moves, as before; its own winrate (0 to 1)
+   * and score lead still go to the INT8 value check, so a broken root alone is caught.
+   */
+  private static AnalysisRootInfo jsonRootInfo(JSONObject rootInfo) {
+    if (rootInfo == null || !rootInfo.has("visits")) return null;
+    return new AnalysisRootInfo(
+        rootInfo.getInt("visits"),
+        Double.NaN,
+        Double.NaN,
+        rootInfo.optDouble("winrate", Double.NaN) * 100.0,
+        rootInfo.optDouble("scoreLead", Double.NaN));
+  }
 
   private interface MainlineSelector {
     boolean shouldAnalyze(BoardHistoryNode node, int moveNum);

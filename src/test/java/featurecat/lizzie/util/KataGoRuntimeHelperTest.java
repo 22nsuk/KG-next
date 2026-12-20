@@ -3847,6 +3847,53 @@ public class KataGoRuntimeHelperTest {
   }
 
   @Test
+  void cudaCompatibilityProbeRunsWithEveryConfigInOrderAndOneConfigKeepsItsKey()
+      throws Exception {
+    Path root = Files.createTempDirectory("katago-cuda-probe-configs");
+    Path engine = Files.writeString(root.resolve("katago.exe"), "engine");
+    Path model = Files.writeString(root.resolve("model.bin.gz"), "model");
+    Path config = Files.writeString(root.resolve("gtp.cfg"), "config");
+    Path override = Files.writeString(root.resolve("override.cfg"), "cudaUseFP16 = false\n");
+    List<String> single =
+        List.of(engine.toString(), "gtp", "-model", model.toString(), "-config", config.toString());
+    List<String> both = new java.util.ArrayList<>(single);
+    both.addAll(List.of("--config", override.toString()));
+
+    KataGoRuntimeHelper.CudaCompatibilityProbeInputs one =
+        KataGoRuntimeHelper.resolveCudaCompatibilityProbeInputs(engine, single);
+    KataGoRuntimeHelper.CudaCompatibilityProbeInputs two =
+        KataGoRuntimeHelper.resolveCudaCompatibilityProbeInputs(engine, both);
+
+    assertEquals(List.of(normalize(config), normalize(override)), two.configPaths);
+    assertEquals(normalize(config), two.configPath);
+    List<String> probe = KataGoRuntimeHelper.buildCudaCompatibilityProbeCommand(engine, two);
+    int first = probe.indexOf(normalize(config).toString());
+    int second = probe.indexOf(normalize(override).toString());
+    assertTrue(first > 0 && second > first, probe.toString());
+    assertEquals("-config", probe.get(first - 1));
+    assertEquals("-config", probe.get(second - 1));
+    assertEquals(
+        1,
+        java.util.Collections.frequency(
+            KataGoRuntimeHelper.buildCudaCompatibilityProbeCommand(engine, one), "-config"));
+
+    String oneKey = KataGoRuntimeHelper.buildCudaCompatibilityProbeSignature(engine, one, "560.76");
+    String twoKey = KataGoRuntimeHelper.buildCudaCompatibilityProbeSignature(engine, two, "560.76");
+    // A stored result of a one-config command keeps its key.
+    assertTrue(
+        oneKey.startsWith(
+            KataGoRuntimeHelper.buildCudaCompatibilityProbeSignature(
+                engine, normalize(model), normalize(config), "560.76")),
+        oneKey);
+    assertFalse(oneKey.contains("config+"), oneKey);
+    assertFalse(oneKey.equals(twoKey));
+    Files.writeString(override, "cudaUseFP16 = true\nnnMaxBatchSize = 8\n");
+    assertFalse(
+        twoKey.equals(
+            KataGoRuntimeHelper.buildCudaCompatibilityProbeSignature(engine, two, "560.76")));
+  }
+
+  @Test
   void cudaCompatibilityProbeUsesTheSmallestKataGo118LegalInference() throws Exception {
     Path root = Files.createTempDirectory("katago-cuda-probe-command");
     Path engine = Files.writeString(root.resolve("katago.exe"), "engine");

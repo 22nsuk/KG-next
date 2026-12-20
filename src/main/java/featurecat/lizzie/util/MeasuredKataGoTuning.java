@@ -121,7 +121,8 @@ public final class MeasuredKataGoTuning {
         entry.commands,
         Scene.LIVE,
         (checked, configured, report) ->
-            verifyFingerprint(checked, configured, report, kernelChoice));
+            verifyFingerprint(
+                checked, configured, report, kernelChoice, true, () -> false, process -> {}));
   }
 
   public static List<String> applyWholeGame(List<String> command, String configuredCommand) {
@@ -157,8 +158,8 @@ public final class MeasuredKataGoTuning {
             // check reads that stored decision without running a probe.
             (entry, configured, report) ->
                 verifyFingerprint(
-                    entry, configured, report, CudaKernelOptions.Choice.currentCached(), cancelled,
-                    started));
+                    entry, configured, report, CudaKernelOptions.Choice.currentCached(), true,
+                    cancelled, started));
     // The overlay keeps the command when it cannot verify the profile. Cancellation is not a
     // stale profile: a cancelled launch must not go on with that fallback command.
     if (cancelled.getAsBoolean() || Thread.currentThread().isInterrupted())
@@ -211,25 +212,29 @@ public final class MeasuredKataGoTuning {
               + "is not supported");
   }
 
+  /** Review and acceptance: the profile is checked again when a launch applies it. */
   private static void verifyFingerprint(
       EngineData entry, String command, KataGoMeasuredReport report) throws IOException {
-    verifyFingerprint(entry, command, report, CudaKernelOptions.Choice.currentCached());
+    verifyFingerprint(
+        entry,
+        command,
+        report,
+        CudaKernelOptions.Choice.currentCached(),
+        false,
+        () -> false,
+        process -> {});
   }
 
-  private static void verifyFingerprint(
-      EngineData entry,
-      String command,
-      KataGoMeasuredReport report,
-      CudaKernelOptions.Choice kernelChoice)
-      throws IOException {
-    verifyFingerprint(entry, command, report, kernelChoice, () -> false, process -> {});
-  }
-
+  /**
+   * @param forLaunch a launch applies the profile when this passes, so INT8 must be decided for
+   *     it (see {@link #requireDecidedInt8})
+   */
   private static void verifyFingerprint(
       EngineData entry,
       String command,
       KataGoMeasuredReport report,
       CudaKernelOptions.Choice kernelChoice,
+      boolean forLaunch,
       BooleanSupplier cancelled,
       Consumer<Process> started)
       throws IOException {
@@ -242,6 +247,15 @@ public final class MeasuredKataGoTuning {
     inspected.name = entry.name;
     inspected.commands = command;
     var snapshot = KataGoAutoSetupHelper.inspectSavedEngine(inspected);
+    if (forLaunch) {
+      requireDecidedInt8(
+          snapshot.enginePath,
+          snapshot.sourceArguments,
+          kernelChoice,
+          report.scene() == Scene.LIVE
+              ? KataGoRuntimeHelper.LaunchPurpose.MAIN_GTP
+              : KataGoRuntimeHelper.LaunchPurpose.ANALYSIS);
+    }
     var hardware = NvidiaGpuDetector.detectBestGpu(cancelled, started);
     if (!hardware.detected || hardware.gpus.size() != 1)
       throw new IOException("A single measured NVIDIA GPU is required");
@@ -291,6 +305,30 @@ public final class MeasuredKataGoTuning {
               current.getString("modelSha256"), cancelled)) {
         throw new IOException("Whole-game analysis must use the selected engine and weights");
       }
+    }
+  }
+
+  /**
+   * A launch decides INT8 after its profile is applied, and the check before it reads the stored
+   * decision. Before the first INT8 probe there is none: the check would compare the report with
+   * a command without INT8, while the launch may then run with INT8. Such a launch keeps its
+   * command; the profile applies from a start whose INT8 decision is known.
+   */
+  static void requireDecidedInt8(
+      Path enginePath,
+      List<String> command,
+      CudaKernelOptions.Choice kernelChoice,
+      KataGoRuntimeHelper.LaunchPurpose purpose)
+      throws IOException {
+    if (kernelChoice == null || !kernelChoice.int8Requested()) return;
+    CudaKernelOptions.Int8Decision decided = kernelChoice.int8();
+    if (decided != CudaKernelOptions.Int8Decision.CACHED
+        && decided != CudaKernelOptions.Int8Decision.UNRESOLVED) return;
+    if (KataGoRuntimeHelper.cachedCudaInt8Decision(enginePath, command, kernelChoice, purpose)
+        == CudaKernelOptions.Int8Decision.OFF_UNCHECKED) {
+      throw new IOException(
+          "INT8 is not decided for this engine yet; the measured profile applies from a later"
+              + " start");
     }
   }
 

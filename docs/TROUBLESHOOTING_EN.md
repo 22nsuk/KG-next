@@ -132,7 +132,7 @@ When INT8 is used. KG-next adds `cudaUseInt8=true` only when every condition bel
 - CUDA graphs on, unless you use the graphs switch below.
 - It applies to the main engine, the analysis engine and benchmarks. The AI coach, your own engines and KataGo contribution never use it.
 
-KG-next confirms the engine and model with one short benchmark run (the INT8 check) and stores the result for that engine, model, config, driver, GPUs and kernel switches, so later starts do not run it again.
+KG-next confirms the engine and model with one short benchmark run (the INT8 check) and stores the result for that engine, model, config files (every `-config` in order and the files they `@include`), driver, GPUs and kernel switches, so later starts do not run it again.
 
 Do not turn `cudaUseInt8` on in a `.cfg` file or in the engine command yourself. KG-next leaves a value you set alone, so the checks above and the automatic shutoff below do not reach it. Do not add it to a contribution config either.
 
@@ -155,7 +155,7 @@ Stability and automatic shutoff:
 
 - On driver 610.88 the INT8 kernels rarely crashed the engine or returned wrong values. On 616.92 this did not reproduce. In a KG-next load test on 616.92, INT8 with CUDA 12.8 ran about 1.03 engine-hours per engine, the fused FFN control 0.52 and CUDA 13.2 0.26, all without an incident; a GPU error stress test failed 0 times in 400 runs on 616.92 against 5 in 142 on 610.88.
 - Limits of that test: zero incidents in that time still allows up to about 2.9 incidents per engine-hour (95% upper bound), so a rate of one per engine-hour cannot be ruled out. INT8 with graphs off was not part of this load test.
-- KG-next turns INT8 off for that engine, driver and GPUs when it sees an INT8 failure: a CUDA error or illegal memory access, a non-finite network output, a rejection of INT8 at engine start, or an analysis value that no board can produce (a score beyond the board area plus the komi plus one, or a winrate outside 0–100%). The main engine then restarts once without INT8, the analysis engine runs without it from its next start, and a benchmark asks you to run it again. The status line shows that INT8 was turned off after an error; **Check now / retry** clears that. A new engine or driver also lifts it.
+- KG-next turns INT8 off for that engine, driver and GPUs when it sees an INT8 failure: a CUDA error or illegal memory access, a non-finite network output, a rejection of INT8 at engine start, or an analysis value that no board can produce (a score beyond the board area plus the komi plus one, or a winrate outside 0–100%). The main engine then restarts once without INT8, the analysis engine runs without it from its next start, and a benchmark asks you to run it again. The status line shows that INT8 was turned off after an error; **Check now / retry** clears that. A new engine or driver also lifts it. If that record cannot be saved, INT8 still stays off until the app closes and KG-next tells you; it may come back after the app restarts.
 - The value check has limits. A wrong value that stays in range, such as a winrate, policy or ownership value, or a wrong score within the bound, cannot be caught. In rare positions with handicap compensation or many captures, a correct score can come near the bound; such a false alarm only turns INT8 off.
 - On driver 610.88 one corruption (values around 1e31) came from the FP32 evaluator in the same process as an INT8 one: corruption can spread between evaluators in one process. Each KG-next engine runs one evaluator per process.
 

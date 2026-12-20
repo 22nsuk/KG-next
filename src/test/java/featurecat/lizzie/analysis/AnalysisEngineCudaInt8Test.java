@@ -29,6 +29,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.json.JSONObject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
@@ -181,6 +182,30 @@ class AnalysisEngineCudaInt8Test {
   }
 
   @Test
+  void jsonRootIsCheckedAsReportedButStillShownFromTheMoves() throws Exception {
+    AnalysisEngine engine = int8Engine(new StubProcess());
+    BoardData data = BoardData.empty(19, 19);
+    data.komi = 7.5;
+    List<MoveData> sane = List.of(move("D4", 55.0, 3.5));
+
+    Object root = jsonRoot(rootJson(0.55, 3.5));
+    assertTrue(Double.isNaN(component(root, "winrate")), "shown from the moves");
+    assertTrue(Double.isNaN(component(root, "scoreLead")), "shown from the moves");
+    assertEquals(55.0, component(root, "checkedWinrate"), 1e-9);
+    assertFalse(rejects(engine, sane, root, data));
+    assertFalse(rejects(engine, sane, jsonRoot(new JSONObject().put("visits", 10)), data));
+    assertTrue(CudaInt8Support.disableMarkers().isEmpty());
+
+    // Only the root is broken; every move is sane.
+    assertTrue(rejects(engine, sane, jsonRoot(rootJson(0.55, -2.5e31)), data));
+    assertTrue(rejects(engine, sane, jsonRoot(rootJson(1.7, 3.5)), data));
+    List<CudaInt8Support.DisableMarker> markers = CudaInt8Support.disableMarkers();
+    assertEquals(1, markers.size());
+    assertEquals(CudaInt8Support.FailureReason.RUNTIME_IMPLAUSIBLE_VALUE, markers.get(0).reason());
+    assertTrue(markers.get(0).evidence().startsWith("root score"), markers.get(0).evidence());
+  }
+
+  @Test
   void abnormalEndLetsTheStderrReaderSeeTheFailureLineBeforeClosingIt() throws Exception {
     AnalysisEngine engine = int8Engine(new StubProcess());
 
@@ -318,6 +343,25 @@ class AnalysisEngineCudaInt8Test {
         type.getDeclaredConstructor(int.class, double.class, double.class);
     constructor.setAccessible(true);
     return constructor.newInstance(10, winrate, scoreLead);
+  }
+
+  private static JSONObject rootJson(double winrate, double scoreLead) {
+    return new JSONObject()
+        .put("visits", 10)
+        .put("winrate", winrate)
+        .put("scoreLead", scoreLead);
+  }
+
+  private static Object jsonRoot(JSONObject rootInfo) throws Exception {
+    Method method = AnalysisEngine.class.getDeclaredMethod("jsonRootInfo", JSONObject.class);
+    method.setAccessible(true);
+    return method.invoke(null, rootInfo);
+  }
+
+  private static double component(Object rootInfo, String name) throws Exception {
+    Method accessor = rootInfo.getClass().getDeclaredMethod(name);
+    accessor.setAccessible(true);
+    return (Double) accessor.invoke(rootInfo);
   }
 
   private static MoveData move(String coordinate, double winrate, double scoreMean) {

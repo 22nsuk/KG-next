@@ -160,6 +160,14 @@ public final class CudaInt8Support {
 
   private static final Map<String, LastDecision> LAST_DECISIONS = new ConcurrentHashMap<>();
 
+  /**
+   * Failures recorded in this session, by runtime folder. A failure turns INT8 off at once and
+   * stays in force until "check now / retry" or the end of the session, even when its marker
+   * cannot be saved.
+   */
+  private static final Map<String, Map<String, DisableMarker>> SESSION_MARKERS =
+      new ConcurrentHashMap<>();
+
   /** Remembers the INT8 decision a launch of {@code purpose} made. */
   public static void recordDecision(String purpose, Int8Decision decision) {
     if (purpose == null || decision == null) return;
@@ -448,10 +456,7 @@ public final class CudaInt8Support {
     return Double.isFinite(score) && Math.abs(score) <= bound;
   }
 
-  /**
-   * The key of a probe result: the engine, model and config files, the driver and GPUs, and the
-   * kernel keys the probe ran with. A change to any of them runs the probe again.
-   */
+  /** As below, for a command with one configuration file that includes no other file. */
   public static String probeSignature(
       Path engine,
       Path model,
@@ -459,10 +464,30 @@ public final class CudaInt8Support {
       String normalizedDriver,
       Hardware hardware,
       Map<String, String> kernelKeys) {
+    return probeSignature(
+        engine, model, List.of(config), normalizedDriver, hardware, kernelKeys);
+  }
+
+  /**
+   * The key of a probe result: the engine, the model, every configuration file KataGo reads (the
+   * {@code -config} files in order and the files they include), the driver and GPUs, and the
+   * kernel keys the probe ran with. A change to any of them runs the probe again.
+   */
+  public static String probeSignature(
+      Path engine,
+      Path model,
+      List<Path> configFiles,
+      String normalizedDriver,
+      Hardware hardware,
+      Map<String, String> kernelKeys) {
     StringBuilder signature = new StringBuilder("v2");
     appendFile(signature, "engine", engine);
     appendFile(signature, "model", model);
-    appendFile(signature, "config", config);
+    appendFile(signature, "config", configFiles.isEmpty() ? null : configFiles.get(0));
+    // A key without these is the key of the first file alone, as before more were read.
+    for (Path more : configFiles.subList(Math.min(1, configFiles.size()), configFiles.size())) {
+      appendFile(signature, "config+", more);
+    }
     signature.append("|driver=").append(normalizedDriver == null ? "" : normalizedDriver);
     signature.append("|gpus=").append(hardware == null ? "" : hardware.signatureText());
     signature.append("|kernelKeys=");
@@ -568,8 +593,20 @@ public final class CudaInt8Support {
     return Optional.empty();
   }
 
-  /** Returns every stored disable marker, newest last. */
+  /**
+   * Returns every disable marker: the stored ones, newest last, then the ones this session
+   * recorded but could not save.
+   */
   public static List<DisableMarker> disableMarkers() {
+    List<DisableMarker> markers = storedDisableMarkers();
+    for (DisableMarker recorded : sessionMarkers().values()) {
+      if (markers.stream().noneMatch(marker -> marker.signature().equals(recorded.signature())))
+        markers.add(recorded);
+    }
+    return markers;
+  }
+
+  private static List<DisableMarker> storedDisableMarkers() {
     List<DisableMarker> markers = new ArrayList<>();
     for (String[] fields : readLines(DISABLED_FILE, 4)) {
       try {
@@ -589,20 +626,39 @@ public final class CudaInt8Support {
   /**
    * Turns INT8 off for an engine, driver and GPU set. Keeps the first reason when a marker for the
    * same key exists, so one failure that prints several lines is reported by its first line.
+   *
+   * <p>The marker takes effect for this session before it is saved. When saving fails this
+   * throws, and INT8 still stays off until the session ends; the caller tells the user that it
+   * may come back after a restart.
    */
   public static void writeDisableMarker(String signature, FailureReason reason, String evidence)
       throws IOException {
     synchronized (FILE_LOCK) {
-      if (disableMarker(signature).isPresent()) return;
+      DisableMarker marker =
+          new DisableMarker(
+              signature, reason, System.currentTimeMillis(), sanitizeEvidence(evidence));
+      DisableMarker first = sessionMarkers().putIfAbsent(signature, marker);
+      if (first != null) marker = first;
+      for (DisableMarker stored : storedDisableMarkers()) {
+        if (stored.signature().equals(signature)) return;
+      }
       String line =
           String.join(
               "\t",
               signature,
-              reason.name(),
-              String.valueOf(System.currentTimeMillis()),
-              sanitizeEvidence(evidence));
+              marker.reason().name(),
+              String.valueOf(marker.disabledAtMillis()),
+              marker.evidence());
       replaceLine(DISABLED_FILE, signature, line);
     }
+  }
+
+  private static Map<String, DisableMarker> sessionMarkers() {
+    Path directory = optionsDirectory();
+    // Without a runtime folder there is no bundled launch for a marker to keep INT8 off for.
+    if (directory == null) return new ConcurrentHashMap<>();
+    return SESSION_MARKERS.computeIfAbsent(
+        directory.toAbsolutePath().normalize().toString(), ignored -> new ConcurrentHashMap<>());
   }
 
   /**
@@ -611,6 +667,7 @@ public final class CudaInt8Support {
    */
   public static void clearStoredState() throws IOException {
     synchronized (FILE_LOCK) {
+      sessionMarkers().clear();
       Path directory = optionsDirectory();
       if (directory == null) return;
       Files.deleteIfExists(directory.resolve(DISABLED_FILE));

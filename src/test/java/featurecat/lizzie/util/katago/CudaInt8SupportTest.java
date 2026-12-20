@@ -353,6 +353,36 @@ class CudaInt8SupportTest {
   }
 
   @Test
+  void probeKeyFollowsEveryConfigFileInOrderAndOneFileKeepsItsKey() throws Exception {
+    Path engine = file("engines/katago/windows-x64-nvidia/katago.exe");
+    Path model = file("weights/a.bin.gz");
+    Path config = file("gtp.cfg");
+    Path override = file("override.cfg");
+    Hardware ada = new Hardware("616.92", gpus("8.9"));
+    Map<String, String> none = Map.of();
+
+    String single = CudaInt8Support.probeSignature(engine, model, config, "616.92", ada, none);
+    // A stored result of a one-config command keeps its key.
+    assertEquals(
+        single,
+        CudaInt8Support.probeSignature(engine, model, List.of(config), "616.92", ada, none));
+    assertFalse(single.contains("config+"), single);
+    String both =
+        CudaInt8Support.probeSignature(
+            engine, model, List.of(config, override), "616.92", ada, none);
+    assertNotEquals(single, both);
+    assertNotEquals(
+        both,
+        CudaInt8Support.probeSignature(
+            engine, model, List.of(override, config), "616.92", ada, none));
+    Files.writeString(override, "cudaUseCudaGraphs = false\n");
+    assertNotEquals(
+        both,
+        CudaInt8Support.probeSignature(
+            engine, model, List.of(config, override), "616.92", ada, none));
+  }
+
+  @Test
   void probeResultsAreStoredPerSignatureAndReplaced() throws Exception {
     assertTrue(CudaInt8Support.storedProbes().isEmpty());
     CudaInt8Support.storeProbe(
@@ -383,6 +413,44 @@ class CudaInt8SupportTest {
     assertEquals(FailureReason.RUNTIME_NONFINITE, marker.reason());
     assertEquals("first", marker.evidence());
     assertEquals(1, CudaInt8Support.disableMarkers().size());
+  }
+
+  @Test
+  void markerThatCannotBeSavedHoldsForTheSessionAndALaterSaveKeepsItsReason()
+      throws Exception {
+    // A file where the options folder belongs: every save fails.
+    Path folder = CudaInt8Support.optionsDirectory();
+    Files.createDirectories(folder.getParent());
+    Files.writeString(folder, "not a folder");
+
+    org.junit.jupiter.api.Assertions.assertThrows(
+        java.io.IOException.class,
+        () ->
+            CudaInt8Support.writeDisableMarker(
+                "engine-a", FailureReason.RUNTIME_NONFINITE, "first"));
+
+    assertEquals(
+        FailureReason.RUNTIME_NONFINITE,
+        CudaInt8Support.disableMarker("engine-a").orElseThrow().reason());
+    assertEquals(1, CudaInt8Support.disableMarkers().size());
+    assertTrue(CudaInt8Support.disableMarker("engine-b").isEmpty());
+    // Another runtime folder keeps its own state.
+    Config session = Lizzie.config;
+    Lizzie.config = ConfigTestHelper.createForTests(root.resolve("other-runtime"));
+    assertTrue(CudaInt8Support.disableMarkers().isEmpty());
+    Lizzie.config = session;
+
+    // Once the folder can be written, the next failure saves the first reason.
+    Files.delete(folder);
+    CudaInt8Support.writeDisableMarker("engine-a", FailureReason.RUNTIME_CUDA_ERROR, "second");
+    String saved =
+        Files.readString(storedFile(CudaInt8Support.DISABLED_FILE), StandardCharsets.UTF_8);
+    assertTrue(saved.startsWith("engine-a\tRUNTIME_NONFINITE\t"), saved);
+    assertEquals(1, CudaInt8Support.disableMarkers().size());
+
+    CudaInt8Support.clearStoredState();
+    assertTrue(CudaInt8Support.disableMarker("engine-a").isEmpty());
+    assertTrue(CudaInt8Support.disableMarkers().isEmpty());
   }
 
   @Test

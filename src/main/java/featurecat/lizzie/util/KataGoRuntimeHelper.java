@@ -31,6 +31,7 @@ import featurecat.lizzie.util.katago.tuning.KataGoBenchmarkParser;
 import featurecat.lizzie.util.katago.tuning.KataGoBenchmarkSettings;
 import featurecat.lizzie.util.katago.tuning.KataGoCommandSpec;
 import featurecat.lizzie.util.katago.tuning.KataGoExperimentalTuningSelector;
+import featurecat.lizzie.util.katago.tuning.KataGoMeasuredFingerprint;
 import featurecat.lizzie.util.katago.tuning.KataGoTuningCandidate;
 import featurecat.lizzie.util.katago.tuning.KataGoTuningFingerprint;
 import featurecat.lizzie.util.katago.tuning.KataGoTuningProfile;
@@ -1733,30 +1734,41 @@ public final class KataGoRuntimeHelper {
       return CudaKernelOptions.Int8Decision.OFF_FAILED;
     }
     Path modelPath = findCommandPath(command, "-model", "--model", "-weights", "--weights");
-    Path configPath = findCommandPath(command, "-config", "--config");
-    if (!storedOnly && (modelPath == null || configPath == null)) {
+    List<Path> configPaths = findCommandPaths(command, "-config", "--config");
+    if (!storedOnly && (modelPath == null || configPaths.isEmpty())) {
       try {
         SetupSnapshot snapshot = KataGoAutoSetupHelper.inspectLocalSetup();
         if (modelPath == null) modelPath = snapshot.activeWeightPath;
-        if (configPath == null) configPath = snapshot.gtpConfigPath;
+        if (configPaths.isEmpty() && snapshot.gtpConfigPath != null) {
+          configPaths = List.of(snapshot.gtpConfigPath.toAbsolutePath().normalize());
+        }
       } catch (RuntimeException ignored) {
       }
     }
     if (modelPath == null
         || !Files.isRegularFile(modelPath)
-        || configPath == null
-        || !Files.isRegularFile(configPath)) {
+        || configPaths.isEmpty()
+        || !configPaths.stream().allMatch(Files::isRegularFile)) {
       return storedOnly
           ? CudaKernelOptions.Int8Decision.OFF_UNCHECKED
           : CudaKernelOptions.Int8Decision.OFF_UNCONFIRMED;
     }
     modelPath = modelPath.toAbsolutePath().normalize();
-    configPath = configPath.toAbsolutePath().normalize();
+    // KataGo applies every -config in order and reads the files they include, so the probe runs
+    // with all of them and its key changes when any of them changes.
+    List<Path> configFiles;
+    try {
+      configFiles = KataGoMeasuredFingerprint.configFiles(configPaths, cancelled);
+    } catch (IOException unreadable) {
+      return storedOnly
+          ? CudaKernelOptions.Int8Decision.OFF_UNCHECKED
+          : CudaKernelOptions.Int8Decision.OFF_UNCONFIRMED;
+    }
     Map<String, String> kernelKeys = choice.int8ProbeKernelKeys(enginePath, command);
     boolean expectGraphs = choice.int8ExpectsGraphs(command);
     String signature =
         CudaInt8Support.probeSignature(
-            enginePath, modelPath, configPath, hardware.driverVersion(), hardware, kernelKeys);
+            enginePath, modelPath, configFiles, hardware.driverVersion(), hardware, kernelKeys);
     Optional<CudaInt8Support.StoredProbe> stored = CudaInt8Support.storedProbe(signature);
     if (stored.isPresent()) return stored.get().verdict().decision();
     if (storedOnly) return CudaKernelOptions.Int8Decision.OFF_UNCHECKED;
@@ -1779,7 +1791,7 @@ public final class KataGoRuntimeHelper {
       if (stored.isPresent()) return stored.get().verdict().decision();
       CudaInt8Support.ProbeOutcome outcome =
           runCudaInt8Probe(
-              enginePath, modelPath, configPath, kernelKeys, expectGraphs, cancelled, started);
+              enginePath, modelPath, configPaths, kernelKeys, expectGraphs, cancelled, started);
       throwIfCompatibilityProbeCancelled(cancelled);
       try {
         CudaInt8Support.storeProbe(signature, outcome);
@@ -1799,13 +1811,14 @@ public final class KataGoRuntimeHelper {
   private static CudaInt8Support.ProbeOutcome runCudaInt8Probe(
       Path enginePath,
       Path modelPath,
-      Path configPath,
+      List<Path> configPaths,
       Map<String, String> kernelKeys,
       boolean expectGraphs,
       BooleanSupplier cancelled,
       java.util.function.Consumer<Process> started)
       throws IOException {
-    List<String> command = buildCudaInt8ProbeCommand(enginePath, modelPath, configPath, kernelKeys);
+    List<String> command =
+        buildCudaInt8ProbeCommand(enginePath, modelPath, configPaths, kernelKeys);
     ProcessBuilder processBuilder = new ProcessBuilder(command);
     processBuilder.redirectErrorStream(true);
     configureBundledProcessBuilder(processBuilder, enginePath);
@@ -1853,11 +1866,11 @@ public final class KataGoRuntimeHelper {
    * kernel keys the launch would end up with, so it checks the kernels that launch will run.
    */
   static List<String> buildCudaInt8ProbeCommand(
-      Path enginePath, Path modelPath, Path configPath, Map<String, String> kernelKeys) {
+      Path enginePath, Path modelPath, List<Path> configPaths, Map<String, String> kernelKeys) {
     Map<String, String> keys = new java.util.TreeMap<String, String>(kernelKeys);
     keys.put("cudaUseInt8", "true");
     return buildCudaCompatibilityProbeCommand(
-        enginePath, new CudaCompatibilityProbeInputs(modelPath, configPath, keys));
+        enginePath, new CudaCompatibilityProbeInputs(modelPath, configPaths, keys));
   }
 
   static NvidiaGpuDetector.CudaCompatibility cudaDriverCompatibility(
@@ -1894,23 +1907,23 @@ public final class KataGoRuntimeHelper {
       Path enginePath, List<String> launchCommand, CudaKernelOptions.Choice kernelChoice)
       throws IOException {
     Path modelPath = findCommandPath(launchCommand, "-model", "--model", "-weights", "--weights");
-    Path configPath = findCommandPath(launchCommand, "-config", "--config");
-    if (modelPath == null || configPath == null) {
+    List<Path> configPaths = findCommandPaths(launchCommand, "-config", "--config");
+    if (modelPath == null || configPaths.isEmpty()) {
       try {
         SetupSnapshot snapshot = KataGoAutoSetupHelper.inspectLocalSetup();
         if (modelPath == null) {
           modelPath = snapshot.activeWeightPath;
         }
-        if (configPath == null) {
-          configPath = snapshot.gtpConfigPath;
+        if (configPaths.isEmpty() && snapshot.gtpConfigPath != null) {
+          configPaths = List.of(snapshot.gtpConfigPath.toAbsolutePath().normalize());
         }
       } catch (RuntimeException ignored) {
       }
     }
     if (modelPath == null
         || !Files.isRegularFile(modelPath)
-        || configPath == null
-        || !Files.isRegularFile(configPath)) {
+        || configPaths.isEmpty()
+        || !configPaths.stream().allMatch(Files::isRegularFile)) {
       throw new IOException(
           resource(
               "AutoSetup.cudaProbeInputsMissing",
@@ -1919,16 +1932,25 @@ public final class KataGoRuntimeHelper {
     }
     return new CudaCompatibilityProbeInputs(
         modelPath.toAbsolutePath().normalize(),
-        configPath.toAbsolutePath().normalize(),
+        configPaths,
         // The probe command and its cache signature both read these.
         kernelChoice.effectiveOverrides(enginePath, launchCommand));
   }
 
-  /** The probe's cache key: what {@code inputs} runs with, including its CUDA kernel keys. */
+  /**
+   * The probe's cache key: what {@code inputs} runs with, including every later {@code -config}
+   * file and its CUDA kernel keys. A command with one config keeps the key it had.
+   */
   static String buildCudaCompatibilityProbeSignature(
       Path enginePath, CudaCompatibilityProbeInputs inputs, String driverVersion) {
+    StringBuilder laterConfigs = new StringBuilder();
+    for (Path config : inputs.configPaths.subList(1, inputs.configPaths.size())) {
+      laterConfigs.append("|config+");
+      appendPathFingerprint(laterConfigs, config);
+    }
     return buildCudaCompatibilityProbeSignature(
             enginePath, inputs.modelPath, inputs.configPath, driverVersion)
+        + laterConfigs
         + CudaKernelOptions.probeSignatureSuffix(inputs.kernelOverrides);
   }
 
@@ -2106,8 +2128,11 @@ public final class KataGoRuntimeHelper {
     List<String> command = new ArrayList<String>();
     command.add(enginePath.toAbsolutePath().normalize().toString());
     command.add("benchmark");
-    command.add("-config");
-    command.add(inputs.configPath.toString());
+    // Every -config of the launch, in its order: KataGo applies the later ones over the first.
+    for (Path config : inputs.configPaths) {
+      command.add("-config");
+      command.add(config.toString());
+    }
     command.add("-model");
     command.add(inputs.modelPath.toString());
     command.add("-t");
@@ -2211,13 +2236,19 @@ public final class KataGoRuntimeHelper {
 
   static final class CudaCompatibilityProbeInputs {
     final Path modelPath;
+    /** The first {@code -config}, which KataGo loads before it applies the others. */
     final Path configPath;
+
+    /** Every {@code -config} of the launch, in its order; never empty. */
+    final List<Path> configPaths;
+
     final Map<String, String> kernelOverrides;
 
     private CudaCompatibilityProbeInputs(
-        Path modelPath, Path configPath, Map<String, String> kernelOverrides) {
+        Path modelPath, List<Path> configPaths, Map<String, String> kernelOverrides) {
       this.modelPath = modelPath;
-      this.configPath = configPath;
+      this.configPaths = List.copyOf(configPaths);
+      this.configPath = this.configPaths.get(0);
       this.kernelOverrides = Map.copyOf(kernelOverrides);
     }
   }
@@ -4095,25 +4126,55 @@ public final class KataGoRuntimeHelper {
       CharSequence output,
       CudaKernelOptions.Choice kernelChoice,
       IOException failure) {
-    if (kernelChoice == null || kernelChoice.int8() != CudaKernelOptions.Int8Decision.ACTIVE) {
-      return failure;
+    Optional<String> notice = recordCudaInt8BenchmarkFailure(enginePath, output, kernelChoice);
+    if (notice.isEmpty()) return failure;
+    // The notice is fixed text, so a hidden command's failure can carry it too.
+    String message = failure.getMessage() + "\n" + notice.get();
+    return failure instanceof ProtectedBenchmarkFailure
+        ? new ProtectedBenchmarkFailure(message)
+        : new IOException(message);
+  }
+
+  /**
+   * Turns INT8 off after a failed benchmark that KG-next ran with INT8, the KataGo Auto Setup
+   * measurement or an engine slot's benchmark, when its {@code output} holds an INT8 failure line.
+   * Returns the text that tells the user, or empty when the run had no INT8 or no such line. INT8
+   * stays off for the session even when the marker cannot be saved; the text then says so.
+   */
+  public static Optional<String> recordCudaInt8BenchmarkFailure(
+      Path enginePath, CharSequence output, CudaKernelOptions.Choice kernelChoice) {
+    if (kernelChoice == null
+        || kernelChoice.int8() != CudaKernelOptions.Int8Decision.ACTIVE
+        || output == null) {
+      return Optional.empty();
     }
     Optional<String> failureLine = CudaInt8Support.firstFailureLine(output.toString());
     String signature = cudaInt8DisableSignature(enginePath);
-    if (failureLine.isEmpty() || signature == null) return failure;
+    if (failureLine.isEmpty() || signature == null) return Optional.empty();
+    String notice =
+        resource(
+            "AutoSetup.cudaInt8BenchmarkFailed",
+            "The experimental INT8 kernels are now off. Run the benchmark again.");
     try {
       CudaInt8Support.writeDisableMarker(
           signature, CudaInt8Support.FailureReason.BENCHMARK_FAILED, failureLine.get());
-    } catch (IOException | RuntimeException unavailable) {
-      return failure;
+    } catch (IOException | RuntimeException unsaved) {
+      unsaved.printStackTrace();
+      notice += " " + cudaInt8DisableNotSavedNotice();
     }
-    if (failure instanceof ProtectedBenchmarkFailure) return failure;
-    return new IOException(
-        failure.getMessage()
-            + "\n"
-            + resource(
-                "AutoSetup.cudaInt8BenchmarkFailed",
-                "The experimental INT8 kernels are now off. Run the benchmark again."));
+    return Optional.of(notice);
+  }
+
+  /**
+   * Tells the user that INT8 is off for this session only: the marker that keeps it off could not
+   * be saved.
+   */
+  public static String cudaInt8DisableNotSavedNotice() {
+    return resource(
+        "AutoSetup.cudaInt8DisableNotSaved",
+        "The experimental INT8 kernels are off for now, but this could not be saved, so they may"
+            + " turn on again after the app restarts. To keep them off, turn them off in KataGo"
+            + " Auto Setup.");
   }
 
   private static IOException benchmarkOutputFailure(
@@ -6652,6 +6713,29 @@ public final class KataGoRuntimeHelper {
     appendPathFingerprint(signature, enginePath);
     appendPathFingerprint(signature, modelPath);
     return signature.toString();
+  }
+
+  /**
+   * Every value of {@code options} in {@code command}, in order, as absolute paths; empty when
+   * there is none and when one is not a path.
+   */
+  private static List<Path> findCommandPaths(List<String> command, String... options) {
+    List<Path> paths = new ArrayList<Path>();
+    if (command == null || options == null) {
+      return paths;
+    }
+    List<String> names = Arrays.asList(options);
+    for (int i = 0; i + 1 < command.size(); i++) {
+      if (!names.contains(command.get(i))) {
+        continue;
+      }
+      try {
+        paths.add(Paths.get(command.get(++i)).toAbsolutePath().normalize());
+      } catch (Exception e) {
+        return List.of();
+      }
+    }
+    return paths;
   }
 
   private static Path findCommandPath(List<String> command, String... options) {

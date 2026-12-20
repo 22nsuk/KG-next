@@ -89,7 +89,10 @@ again. The default setting adds nothing and leaves existing fingerprints unchang
 The experimental INT8 switch is another: a launch for which INT8 is decided adds
 `cudaUseInt8=true`, and `cudaUseCudaGraphs=false` when its graphs box is off. Turning
 either on or off, or a change in that decision, therefore also invalidates a report
-measured the other way. With INT8 off nothing is added.
+measured the other way. With INT8 off nothing is added. A launch with INT8 on whose
+decision is not stored yet (before its first INT8 check) does not apply an overlay,
+because the check that compares the report cannot know whether that launch will
+add the key; a later start applies it if it still matches.
 
 Accepted parameters are added as a scene-specific launch overlay. The saved
 command remains unchanged. Whole-game overlays do not affect quick analysis or

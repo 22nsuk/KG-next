@@ -123,6 +123,40 @@ class LeelazCudaInt8RecoveryTest {
   }
 
   @Test
+  void markerThatCannotBeSavedStillRestartsTheEngineWithoutInt8() throws Exception {
+    // A file where the options folder belongs: the marker cannot be saved.
+    Path folder = CudaInt8Support.optionsDirectory();
+    Files.createDirectories(folder.getParent());
+    Files.writeString(folder, "not a folder");
+    RecordingInt8Leelaz engine = new RecordingInt8Leelaz();
+    Lizzie.board = restoreBoard();
+    Lizzie.leelaz = engine;
+    Lizzie.leelaz2 = null;
+    Object binding = bindInt8Launch(engine, new ExitedProcess(1, ""));
+    engine.started = true;
+    engine.isLoaded = true;
+
+    observe(engine, binding, "ERROR: NN server thread failed: Got nonfinite for policy");
+
+    assertFalse(Files.isDirectory(folder), "the marker was not saved");
+    // The restart decides INT8 again and finds it off for the rest of this session.
+    CudaKernelOptions.Choice restart =
+        KataGoRuntimeHelper.resolveCudaKernelChoice(
+            enginePath,
+            command(),
+            CudaKernelOptions.Choice.current(),
+            KataGoRuntimeHelper.LaunchPurpose.MAIN_GTP);
+    assertEquals(CudaKernelOptions.Int8Decision.OFF_FAILED, restart.int8());
+    assertTrue(invokeRecovery(engine, binding));
+    assertTrue(engine.recoveryStarted.await(2, TimeUnit.SECONDS));
+    assertTrue(
+        engine.recoverySettled.await(2, TimeUnit.SECONDS),
+        "the restart must settle before the fixture restores global state");
+    assertEquals(1, engine.restartCount);
+    Lizzie.engineStartupStatus.ready();
+  }
+
+  @Test
   void startupRejectionAlsoForgetsTheStoredProbeResults() throws Exception {
     RecordingInt8Leelaz engine = new RecordingInt8Leelaz();
     Object binding = bindInt8Launch(engine, new ExitedProcess(1, ""));

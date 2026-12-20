@@ -10867,9 +10867,12 @@ public class Leelaz {
       if (reason == CudaInt8Support.FailureReason.STARTUP_REJECTED) {
         CudaInt8Support.forgetStoredProbes();
       }
-    } catch (IOException | RuntimeException unavailable) {
-      // The restart below still runs without INT8 only if the marker exists; report the cause.
-      unavailable.printStackTrace();
+    } catch (IOException | RuntimeException unsaved) {
+      // The marker holds for this session before it is saved, so the restart still runs without
+      // INT8. A later program start may not: say so apart from the restart.
+      unsaved.printStackTrace();
+      String notice = KataGoRuntimeHelper.cudaInt8DisableNotSavedNotice();
+      SwingUtilities.invokeLater(() -> Utils.showMsgNoModal(notice));
     }
   }
 

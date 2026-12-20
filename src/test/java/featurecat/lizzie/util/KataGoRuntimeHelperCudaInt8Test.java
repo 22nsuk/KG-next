@@ -442,6 +442,114 @@ class KataGoRuntimeHelperCudaInt8Test {
   }
 
   @Test
+  void everyConfigFileGoesToTheProbeInOrderAndAChangeToAnyProbesAgain() throws Exception {
+    assumeShell();
+    fakeEngine(0, QKV, FFN, GRAPHS, THROUGHPUT);
+    Path override = write("override.cfg");
+    List<String> command = new ArrayList<>(command(model));
+    command.addAll(List.of("-config", override.toString()));
+
+    assertEquals(Int8Decision.ACTIVE, resolve(command, LaunchPurpose.MAIN_GTP).int8());
+
+    List<String> arguments = Files.readAllLines(runs, StandardCharsets.UTF_8);
+    int first = arguments.indexOf(gtpConfig.toAbsolutePath().normalize().toString());
+    int second = arguments.indexOf(override.toAbsolutePath().normalize().toString());
+    assertTrue(first > 0 && second > first, arguments.toString());
+    assertEquals("-config", arguments.get(first - 1));
+    assertEquals("-config", arguments.get(second - 1));
+    assertEquals(Int8Decision.ACTIVE, resolve(command, LaunchPurpose.ANALYSIS).int8());
+    assertEquals(1, probeRuns());
+    // The later file, not only the first, is part of the stored result's key.
+    Files.writeString(override, "cudaUseCudaGraphs = false\n");
+    assertEquals(
+        Int8Decision.OFF_UNCHECKED,
+        KataGoRuntimeHelper.cachedCudaInt8Decision(
+            engine, command, Choice.current(), LaunchPurpose.MAIN_GTP));
+    assertEquals(Int8Decision.ACTIVE, resolve(command, LaunchPurpose.MAIN_GTP).int8());
+    assertEquals(2, probeRuns());
+  }
+
+  @Test
+  void includedConfigFileIsPartOfTheKeyAndAnIncludeItCannotFollowLeavesInt8Off()
+      throws Exception {
+    assumeShell();
+    fakeEngine(0, QKV, FFN, GRAPHS, THROUGHPUT);
+    Path included = write("included.cfg");
+    Files.writeString(gtpConfig, "@include included.cfg\n");
+    List<String> command = command(model);
+
+    assertEquals(Int8Decision.ACTIVE, resolve(command, LaunchPurpose.MAIN_GTP).int8());
+    Files.writeString(included, "cudaUseCudaGraphs = false\n");
+    assertEquals(
+        Int8Decision.OFF_UNCHECKED,
+        KataGoRuntimeHelper.cachedCudaInt8Decision(
+            engine, command, Choice.current(), LaunchPurpose.MAIN_GTP));
+    assertEquals(Int8Decision.ACTIVE, resolve(command, LaunchPurpose.MAIN_GTP).int8());
+    assertEquals(2, probeRuns());
+
+    Files.writeString(gtpConfig, "@include " + included.toAbsolutePath() + "\n");
+    assertEquals(
+        Int8Decision.OFF_UNCONFIRMED, resolve(command, LaunchPurpose.MAIN_GTP).int8());
+    assertEquals(
+        Int8Decision.OFF_UNCHECKED,
+        KataGoRuntimeHelper.cachedCudaInt8Decision(
+            engine, command, Choice.current(), LaunchPurpose.MAIN_GTP));
+    assertEquals(2, probeRuns());
+  }
+
+  @Test
+  void measuredProfileWaitsUntilInt8IsDecidedForTheLaunch() throws Exception {
+    assumeShell();
+    fakeEngine(0, QKV, FFN, GRAPHS, THROUGHPUT);
+    List<String> command = command(model);
+
+    // Before the first probe the stored decision is unknown: the launch may turn INT8 on.
+    IOException undecided =
+        assertThrows(
+            IOException.class,
+            () ->
+                MeasuredKataGoTuning.requireDecidedInt8(
+                    engine, command, Choice.currentCached(), LaunchPurpose.ANALYSIS));
+    assertTrue(undecided.getMessage().contains("INT8"), undecided.getMessage());
+    // A launch that decided already, and settings without INT8, need no stored result.
+    MeasuredKataGoTuning.requireDecidedInt8(
+        engine, command, Choice.current().withInt8(Int8Decision.OFF_DRIVER), LaunchPurpose.MAIN_GTP);
+    Lizzie.config.katagoCudaInt8Experimental = false;
+    MeasuredKataGoTuning.requireDecidedInt8(
+        engine, command, Choice.currentCached(), LaunchPurpose.ANALYSIS);
+    Lizzie.config.katagoCudaInt8Experimental = true;
+    assertEquals(0, probeRuns());
+
+    assertEquals(Int8Decision.ACTIVE, resolve(command, LaunchPurpose.ANALYSIS).int8());
+    MeasuredKataGoTuning.requireDecidedInt8(
+        engine, command, Choice.currentCached(), LaunchPurpose.ANALYSIS);
+  }
+
+  @Test
+  void benchmarkFailureThatCannotBeSavedStillTurnsInt8OffAndSaysSo() throws Exception {
+    // A file where the options folder belongs: the marker cannot be saved.
+    Path folder = CudaInt8Support.optionsDirectory();
+    Files.createDirectories(folder.getParent());
+    Files.writeString(folder, "not a folder");
+    Choice active = Choice.current().withInt8(Int8Decision.ACTIVE);
+
+    String notice =
+        KataGoRuntimeHelper.recordCudaInt8BenchmarkFailure(
+                engine, "Got nonfinite for nneval value\n", active)
+            .orElseThrow();
+
+    assertTrue(notice.endsWith(KataGoRuntimeHelper.cudaInt8DisableNotSavedNotice()), notice);
+    assertFalse(Files.isDirectory(folder));
+    assertEquals(
+        Int8Decision.OFF_FAILED,
+        KataGoRuntimeHelper.cachedCudaInt8Decision(
+            engine, command(model), Choice.current(), LaunchPurpose.BENCHMARK));
+    assertTrue(
+        KataGoRuntimeHelper.recordCudaInt8BenchmarkFailure(engine, "out of memory\n", active)
+            .isEmpty());
+  }
+
+  @Test
   void benchmarkFailureOfAnInt8RunTurnsInt8Off() throws Exception {
     Choice active = Choice.current().withInt8(Int8Decision.ACTIVE);
     IOException failure = new IOException("KataGo benchmark failed.");
@@ -452,6 +560,8 @@ class KataGoRuntimeHelperCudaInt8Test {
 
     assertTrue(reported.getMessage().startsWith("KataGo benchmark failed.\n"), reported.getMessage());
     assertTrue(reported.getMessage().length() > failure.getMessage().length() + 1);
+    assertFalse(
+        reported.getMessage().contains(KataGoRuntimeHelper.cudaInt8DisableNotSavedNotice()));
     CudaInt8Support.DisableMarker marker =
         CudaInt8Support.disableMarker(KataGoRuntimeHelper.cudaInt8DisableSignature(engine))
             .orElseThrow();
