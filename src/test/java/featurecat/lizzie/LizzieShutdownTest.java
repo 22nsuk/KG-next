@@ -198,7 +198,7 @@ class LizzieShutdownTest {
             awaitGate(releasePreflight);
             if (cancelledProbe)
               throw new InterruptedIOException("CUDA compatibility probe cancelled");
-            return null;
+            return arguments[2]; // the launch's kernel choice, its INT8 part left undecided
           }
           mainStarts.incrementAndGet();
           throw new AssertionError("exit allowed the main engine to launch after preflight");
@@ -263,7 +263,7 @@ class LizzieShutdownTest {
             prepared.countDown();
             awaitGate(releasePreparation);
             if (!outcome.equals("handoff")) throw new IOException("probe timed out");
-            return null;
+            return arguments[2]; // the launch's kernel choice, its INT8 part left undecided
           }
           assertEquals("start", method.getName());
           mainStarts.incrementAndGet();

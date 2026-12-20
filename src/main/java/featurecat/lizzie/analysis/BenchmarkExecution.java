@@ -133,11 +133,26 @@ public final class BenchmarkExecution {
       boolean bundled = Config.isBundledKataGoCommand(engineCommand);
       if (bundled) {
         // The CUDA kernel switches apply here as to every bundled launch. One choice serves the
-        // command and its CUDA compatibility probe, so both use the same kernel.
+        // command and its CUDA compatibility probe, so both use the same kernel; INT8 is decided
+        // after the runtime check and before the command gets its keys.
         CudaKernelOptions.Choice kernelChoice = CudaKernelOptions.Choice.current();
-        argv = kernelChoice.withLaunchOverrides(argv, executable);
         KataGoRuntimeHelper.ensureBundledRuntimeReady(
             executable, argv, engineCommand, null, null, kernelChoice);
+        kernelChoice =
+            KataGoRuntimeHelper.resolveCudaKernelChoice(
+                executable,
+                argv,
+                kernelChoice,
+                KataGoRuntimeHelper.LaunchPurpose.BENCHMARK,
+                () -> {
+                  synchronized (lock) {
+                    return cancelled;
+                  }
+                },
+                process -> {});
+        argv =
+            kernelChoice.withLaunchOverrides(
+                argv, executable, KataGoRuntimeHelper.LaunchPurpose.BENCHMARK);
       }
       synchronized (lock) {
         if (cancelled) return;

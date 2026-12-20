@@ -1,0 +1,394 @@
+package featurecat.lizzie.analysis;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import featurecat.lizzie.Config;
+import featurecat.lizzie.ConfigTestHelper;
+import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.rules.Board;
+import featurecat.lizzie.rules.BoardData;
+import featurecat.lizzie.rules.BoardHistoryList;
+import featurecat.lizzie.util.KataGoRuntimeHelper;
+import featurecat.lizzie.util.katago.CudaInt8Support;
+import featurecat.lizzie.util.katago.CudaKernelOptions;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/** The main engine's handling of an INT8 launch that fails or returns impossible values. */
+class LeelazCudaInt8RecoveryTest {
+  private static final String DRIVER = "lizzie.opencl.nvidiaDriverVersion";
+  private static final String CAPABILITIES = CudaInt8Support.COMPUTE_CAPABILITIES_PROPERTY;
+  private static final String SANE =
+      "move D4 visits 10 winrate 0.55 scoreLead 3.5 prior 0.1 order 0 pv D4 Q16"
+          + " rootInfo visits 10 winrate 0.55 scoreLead 3.5";
+  private static final String CORRUPT =
+      "move D4 visits 10 winrate 0.55 scoreLead -2.5e+31 prior 0.1 order 0 pv D4 Q16"
+          + " rootInfo visits 10 winrate 0.55 scoreLead -2.5e+31";
+
+  @TempDir Path root;
+  private Config previousConfig;
+  private Board previousBoard;
+  private Leelaz previousEngine;
+  private Leelaz previousSecondEngine;
+  private String previousOsName;
+  private String previousDriver;
+  private String previousCapabilities;
+  private Path enginePath;
+  private Path modelPath;
+
+  @BeforeEach
+  void simulateAnInt8Launch() throws Exception {
+    previousConfig = Lizzie.config;
+    previousBoard = Lizzie.board;
+    previousEngine = Lizzie.leelaz;
+    previousSecondEngine = Lizzie.leelaz2;
+    previousOsName = System.getProperty("os.name");
+    previousDriver = System.getProperty(DRIVER);
+    previousCapabilities = System.getProperty(CAPABILITIES);
+    System.setProperty("os.name", "Windows 11");
+    System.setProperty(DRIVER, "616.92");
+    System.setProperty(CAPABILITIES, "8.9");
+    Lizzie.config = ConfigTestHelper.createForTests(root.resolve("runtime-root"));
+    Lizzie.config.katagoCudaInt8Experimental = true;
+    enginePath = touch(root.resolve("engines/katago/windows-x64-nvidia/katago.exe"));
+    modelPath = touch(root.resolve("weights/current.bin.gz"));
+  }
+
+  @AfterEach
+  void restore() {
+    restoreProperty("os.name", previousOsName);
+    restoreProperty(DRIVER, previousDriver);
+    restoreProperty(CAPABILITIES, previousCapabilities);
+    Lizzie.config = previousConfig;
+    Lizzie.board = previousBoard;
+    Lizzie.leelaz = previousEngine;
+    Lizzie.leelaz2 = previousSecondEngine;
+  }
+
+  @Test
+  void failureLineTurnsInt8OffAndRestartsTheEngineOnceWithoutIt() throws Exception {
+    RecordingInt8Leelaz engine = new RecordingInt8Leelaz();
+    Lizzie.board = restoreBoard();
+    Lizzie.leelaz = engine;
+    Lizzie.leelaz2 = null;
+    Object binding = bindInt8Launch(engine, new ExitedProcess(1, ""));
+    engine.started = true;
+    engine.isLoaded = true;
+
+    observe(engine, binding, "ERROR: NN server thread failed: Got nonfinite for policy");
+    observe(engine, binding, "ERROR: NN server thread failed: CUDA Error, for cudaMemcpy");
+
+    CudaInt8Support.DisableMarker marker =
+        CudaInt8Support.disableMarker(KataGoRuntimeHelper.cudaInt8DisableSignature(enginePath))
+            .orElseThrow();
+    assertEquals(CudaInt8Support.FailureReason.RUNTIME_NONFINITE, marker.reason());
+    // The restart decides INT8 again and finds it off for this engine, driver and GPU.
+    assertEquals(
+        CudaKernelOptions.Int8Decision.OFF_FAILED,
+        KataGoRuntimeHelper.resolveCudaKernelChoice(
+                enginePath,
+                command(),
+                CudaKernelOptions.Choice.current(),
+                KataGoRuntimeHelper.LaunchPurpose.MAIN_GTP)
+            .int8());
+
+    assertTrue(invokeRecovery(engine, binding));
+    assertTrue(engine.recoveryStarted.await(2, TimeUnit.SECONDS));
+    assertFalse(invokeRecovery(engine, binding), "only one automatic restart per launch");
+    assertTrue(
+        engine.recoverySettled.await(2, TimeUnit.SECONDS),
+        "the restart must settle before the fixture restores global state");
+    assertEquals(1, engine.restartCount);
+    Lizzie.engineStartupStatus.ready();
+  }
+
+  @Test
+  void startupRejectionAlsoForgetsTheStoredProbeResults() throws Exception {
+    RecordingInt8Leelaz engine = new RecordingInt8Leelaz();
+    Object binding = bindInt8Launch(engine, new ExitedProcess(1, ""));
+    CudaInt8Support.storeProbe(
+        "probe", new CudaInt8Support.ProbeOutcome(CudaInt8Support.ProbeVerdict.SUPPORTED, true, true, ""));
+
+    observe(
+        engine,
+        binding,
+        "ERROR: NN server thread failed: Cuda backend: cudaUseInt8=true but the INT8 kernels are"
+            + " not usable here (requires a functional sm_80+ build)");
+
+    assertEquals(
+        CudaInt8Support.FailureReason.STARTUP_REJECTED,
+        CudaInt8Support.disableMarkers().get(0).reason());
+    assertTrue(CudaInt8Support.storedProbes().isEmpty());
+  }
+
+  @Test
+  void launchesWithoutInt8AndHarmlessLinesLeaveInt8Alone() throws Exception {
+    RecordingInt8Leelaz engine = new RecordingInt8Leelaz();
+    Object binding = bindInt8Launch(engine, new ExitedProcess(1, ""));
+    observe(engine, binding, "Cuda backend: using INT8 for attention QKV projections");
+    assertFalse(invokeRecovery(engine, binding), "no failure line, no INT8 restart");
+
+    RecordingInt8Leelaz plain = new RecordingInt8Leelaz();
+    ExitedProcess process = new ExitedProcess(1, "");
+    setField(plain, "process", process);
+    initializeStreams(plain, process);
+    Object plainBinding = invoke(plain, "currentReaderStreamBinding");
+    observe(plain, plainBinding, "Got nonfinite for policy");
+    assertFalse(invokeRecovery(plain, plainBinding));
+    assertTrue(CudaInt8Support.disableMarkers().isEmpty());
+    assertEquals(0, engine.restartCount + plain.restartCount);
+  }
+
+  @Test
+  void stoppedReaderKeepsReadingStderrUntilTheFailureLine() throws Exception {
+    RecordingInt8Leelaz engine = new RecordingInt8Leelaz();
+    Object binding =
+        bindInt8Launch(
+            engine,
+            new ExitedProcess(
+                1, "Loading model\nNN eval thread exiting\nGot nonfinite for policy sum\n"));
+    // The reader was told to stop on the first line; the failure line comes later.
+    setBindingField(binding, "terminated", true);
+
+    invoke(engine, "readError", binding);
+
+    CudaInt8Support.DisableMarker marker = CudaInt8Support.disableMarkers().get(0);
+    assertEquals(CudaInt8Support.FailureReason.RUNTIME_NONFINITE, marker.reason());
+    assertEquals("Got nonfinite for policy sum", marker.evidence());
+  }
+
+  @Test
+  void requestedExitStopsReadingStderrAtOnce() throws Exception {
+    RecordingInt8Leelaz engine = new RecordingInt8Leelaz();
+    Object binding =
+        bindInt8Launch(
+            engine, new ExitedProcess(0, "Loading model\nGot nonfinite for policy sum\n"));
+    setBindingField(binding, "terminated", true);
+    setBindingField(binding, "normalExitRequested", true);
+
+    invoke(engine, "readError", binding);
+
+    assertTrue(CudaInt8Support.disableMarkers().isEmpty());
+  }
+
+  @Test
+  void implausibleValueDropsTheLineStopsTheEngineAndTurnsInt8Off() throws Exception {
+    RecordingInt8Leelaz engine = new RecordingInt8Leelaz();
+    setField(engine, "isKatago", true);
+    ExitedProcess process = new ExitedProcess(0, "");
+    bindInt8Launch(engine, process);
+
+    invoke(engine, "parseAnalysisInfoPayload", SANE);
+    assertTrue(CudaInt8Support.disableMarkers().isEmpty());
+
+    for (int i = 0; i < 2; i++) {
+      InvocationTargetException dropped =
+          assertThrows(
+              InvocationTargetException.class,
+              () -> invoke(engine, "parseAnalysisInfoPayload", CORRUPT));
+      assertTrue(dropped.getCause() instanceof IllegalStateException, dropped.getCause().toString());
+    }
+
+    CudaInt8Support.DisableMarker marker = CudaInt8Support.disableMarkers().get(0);
+    assertEquals(CudaInt8Support.FailureReason.RUNTIME_IMPLAUSIBLE_VALUE, marker.reason());
+    assertTrue(marker.evidence().startsWith("root score"), marker.evidence());
+    assertEquals(1, process.destroyCount, "the engine is stopped once; its exit restarts it");
+  }
+
+  @Test
+  void valueCheckOnlyWatchesInt8Launches() throws Exception {
+    RecordingInt8Leelaz engine = new RecordingInt8Leelaz();
+    setField(engine, "isKatago", true);
+    ExitedProcess process = new ExitedProcess(0, "");
+    setField(engine, "process", process);
+    initializeStreams(engine, process);
+
+    invoke(engine, "parseAnalysisInfoPayload", CORRUPT);
+
+    assertTrue(CudaInt8Support.disableMarkers().isEmpty());
+    assertEquals(0, process.destroyCount);
+  }
+
+  private Object bindInt8Launch(Leelaz engine, ExitedProcess process) throws Exception {
+    setField(engine, "process", process);
+    setField(engine, "commands", command());
+    initializeStreams(engine, process);
+    setField(engine, "cudaInt8InjectedProcess", process);
+    setField(
+        engine, "cudaInt8DisableSignature", KataGoRuntimeHelper.cudaInt8DisableSignature(enginePath));
+    return invoke(engine, "currentReaderStreamBinding");
+  }
+
+  private List<String> command() {
+    return List.of(enginePath.toString(), "gtp", "-model", modelPath.toString());
+  }
+
+  private static void observe(Leelaz engine, Object binding, String line) throws Exception {
+    invoke(engine, "observeCudaInt8FailureLine", binding, line);
+  }
+
+  private static boolean invokeRecovery(Leelaz engine, Object binding) throws Exception {
+    return (Boolean) invoke(engine, "tryRecoverBundledCudaInt8Exit", binding);
+  }
+
+  private static Object invoke(Leelaz engine, String name, Object... arguments) throws Exception {
+    for (Method method : Leelaz.class.getDeclaredMethods()) {
+      if (method.getName().equals(name) && method.getParameterCount() == arguments.length) {
+        method.setAccessible(true);
+        return method.invoke(engine, arguments);
+      }
+    }
+    throw new NoSuchMethodException(name);
+  }
+
+  private static void initializeStreams(Leelaz engine, Process process) throws Exception {
+    Method method =
+        Leelaz.class.getDeclaredMethod(
+            "initializeStreams", InputStream.class, OutputStream.class, InputStream.class);
+    method.setAccessible(true);
+    method.invoke(
+        engine, process.getInputStream(), process.getOutputStream(), process.getErrorStream());
+  }
+
+  private static void setField(Leelaz engine, String name, Object value) throws Exception {
+    Field field = Leelaz.class.getDeclaredField(name);
+    field.setAccessible(true);
+    field.set(engine, value);
+  }
+
+  private static void setBindingField(Object binding, String name, Object value) throws Exception {
+    Field field = binding.getClass().getDeclaredField(name);
+    field.setAccessible(true);
+    field.set(binding, value);
+  }
+
+  private static Path touch(Path path) throws IOException {
+    Files.createDirectories(path.getParent());
+    return Files.write(path, new byte[0]);
+  }
+
+  private static void restoreProperty(String name, String previousValue) {
+    if (previousValue == null) {
+      System.clearProperty(name);
+    } else {
+      System.setProperty(name, previousValue);
+    }
+  }
+
+  private static Board restoreBoard() throws Exception {
+    BoardHistoryList history = new BoardHistoryList(BoardData.empty(19, 19));
+    history.getGameInfo().setKomiNoMenu(6.5);
+    QuietBoard board = allocate(QuietBoard.class);
+    board.startStonelist = new ArrayList<>();
+    board.hasStartStone = false;
+    board.setHistory(history);
+    return board;
+  }
+
+  @SuppressWarnings("unchecked")
+  private static <T> T allocate(Class<T> type) throws Exception {
+    Field field = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+    field.setAccessible(true);
+    return (T) ((sun.misc.Unsafe) field.get(null)).allocateInstance(type);
+  }
+
+  private static final class QuietBoard extends Board {
+    @Override
+    public void resendMoveToEngine(
+        Leelaz engine,
+        boolean loadEngine,
+        ExactSnapshotEngineRestore.PreparedRestore preparedRestore) {
+      if (preparedRestore != null) preparedRestore.execute();
+    }
+
+    @Override
+    public void resendMoveToEngine(Leelaz engine, boolean loadEngine) {}
+  }
+
+  private static final class RecordingInt8Leelaz extends Leelaz {
+    private final CountDownLatch recoveryStarted = new CountDownLatch(1);
+    private final CountDownLatch recoverySettled = new CountDownLatch(1);
+    private int restartCount;
+
+    private RecordingInt8Leelaz() throws Exception {
+      super("");
+    }
+
+    @Override
+    public void startEngine(int index) throws IOException {
+      restartCount++;
+      recoveryStarted.countDown();
+    }
+
+    @Override
+    long engineStartupSynchronizationTimeoutMillis() {
+      return 25L;
+    }
+
+    @Override
+    public void tryToDignostic(String message, boolean isModal) {
+      recoverySettled.countDown();
+    }
+  }
+
+  private static final class ExitedProcess extends Process {
+    private final int exitCode;
+    private final byte[] stderr;
+    private int destroyCount;
+
+    private ExitedProcess(int exitCode, String stderr) {
+      this.exitCode = exitCode;
+      this.stderr = stderr.getBytes(StandardCharsets.UTF_8);
+    }
+
+    @Override
+    public OutputStream getOutputStream() {
+      return new ByteArrayOutputStream();
+    }
+
+    @Override
+    public InputStream getInputStream() {
+      return new ByteArrayInputStream(new byte[0]);
+    }
+
+    @Override
+    public InputStream getErrorStream() {
+      return new ByteArrayInputStream(stderr);
+    }
+
+    @Override
+    public int waitFor() {
+      return exitCode;
+    }
+
+    @Override
+    public int exitValue() {
+      return exitCode;
+    }
+
+    @Override
+    public void destroy() {
+      destroyCount++;
+    }
+  }
+}

@@ -1,0 +1,575 @@
+package featurecat.lizzie.util;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import featurecat.lizzie.Config;
+import featurecat.lizzie.ConfigTestHelper;
+import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.util.KataGoRuntimeHelper.LaunchPurpose;
+import featurecat.lizzie.util.katago.CudaInt8Support;
+import featurecat.lizzie.util.katago.CudaKernelOptions;
+import featurecat.lizzie.util.katago.CudaKernelOptions.Choice;
+import featurecat.lizzie.util.katago.CudaKernelOptions.Int8Decision;
+import featurecat.lizzie.util.katago.tuning.KataGoCommandSpec;
+import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * The INT8 decision of a launch: gates, the probe with a synthetic {@code katago} (a POSIX shell
+ * script; no GPU is used), the stored results and the disable markers.
+ */
+class KataGoRuntimeHelperCudaInt8Test {
+  private static final String OS_NAME = "os.name";
+  private static final String DRIVER = "lizzie.opencl.nvidiaDriverVersion";
+  private static final String CAPABILITIES = CudaInt8Support.COMPUTE_CAPABILITIES_PROPERTY;
+  private static final String QKV = "Cuda backend: using INT8 for attention QKV projections";
+  private static final String FFN = "Cuda backend: using INT8 for transformer FFN projections";
+  private static final String GRAPHS =
+      "Cuda backend thread 0: using CUDA graphs for forward passes at batch sizes up to 64";
+  private static final String THROUGHPUT =
+      "numSearchThreads = 1: 1 / 1 positions, visits/s = 10.0 nnEvals/s = 10.0"
+          + " nnBatches/s = 10.0 avgBatchSize = 1.0 (1.0 secs)";
+  private static final String UNUSABLE =
+      "ERROR: NN server thread failed: Cuda backend: cudaUseInt8=true but the INT8 kernels are"
+          + " not usable here (requires a functional sm_80+ build)";
+
+  @TempDir Path root;
+  private Config previousConfig;
+  private String previousOsName;
+  private String previousDriver;
+  private String previousCapabilities;
+  private Path engine;
+  private Path model;
+  private Path gtpConfig;
+  private Path runs;
+
+  @BeforeAll
+  static void initializeProcessSupportWithTheHostOs() throws Exception {
+    // The JDK picks its process launcher from os.name once; do it before simulating Windows.
+    if (Files.isExecutable(Path.of("/bin/true"))) {
+      assertEquals(0, new ProcessBuilder("/bin/true").start().waitFor());
+    }
+  }
+
+  @BeforeEach
+  void simulateAWindowsRtx40Machine() throws Exception {
+    previousConfig = Lizzie.config;
+    previousOsName = System.getProperty(OS_NAME);
+    previousDriver = System.getProperty(DRIVER);
+    previousCapabilities = System.getProperty(CAPABILITIES);
+    // A bundled engine runs in the runtime folder, so it has to exist.
+    Lizzie.config =
+        ConfigTestHelper.createForTests(Files.createDirectories(root.resolve("runtime")));
+    Lizzie.config.katagoCudaInt8Experimental = true;
+    System.setProperty(OS_NAME, "Windows 11");
+    System.setProperty(DRIVER, "616.92");
+    System.setProperty(CAPABILITIES, "8.9");
+    engine = root.resolve("engines/katago/windows-x64-nvidia/katago.exe");
+    Files.createDirectories(engine.getParent());
+    Files.writeString(engine, "not run");
+    model = write("weights/model-a.bin.gz");
+    gtpConfig = write("gtp.cfg");
+    runs = root.resolve("probe-runs.txt");
+  }
+
+  @AfterEach
+  void restore() {
+    Lizzie.config = previousConfig;
+    restoreProperty(OS_NAME, previousOsName);
+    restoreProperty(DRIVER, previousDriver);
+    restoreProperty(CAPABILITIES, previousCapabilities);
+  }
+
+  @Test
+  void supportedProbeTurnsInt8OnOnceAndTheStoredResultIsReused() throws Exception {
+    assumeShell();
+    fakeEngine(0, QKV, FFN, GRAPHS, THROUGHPUT);
+    List<String> command = command(model);
+
+    Choice resolved = resolve(command, LaunchPurpose.MAIN_GTP);
+
+    assertEquals(Int8Decision.ACTIVE, resolved.int8());
+    assertEquals(1, probeRuns());
+    String arguments = Files.readString(runs, StandardCharsets.UTF_8);
+    assertTrue(arguments.contains("benchmark"), arguments);
+    assertTrue(arguments.contains("cudaUseInt8=true"), arguments);
+    assertFalse(arguments.contains("cudaUseCudaGraphs"), arguments);
+    assertEquals(
+        Optional.of("true"),
+        KataGoCommandSpec.parse(resolved.withLaunchOverrides(command, engine, LaunchPurpose.MAIN_GTP))
+            .overrideValue("cudaUseInt8"));
+    CudaInt8Support.StoredProbe stored = CudaInt8Support.storedProbes().get(0);
+    assertEquals(CudaInt8Support.ProbeVerdict.SUPPORTED, stored.verdict());
+    assertTrue(stored.expectedGraphs());
+    assertTrue(stored.graphsLineSeen());
+
+    // The analysis engine and the benchmark use the same engine, model, config and kernel keys.
+    assertEquals(Int8Decision.ACTIVE, resolve(command, LaunchPurpose.ANALYSIS).int8());
+    assertEquals(Int8Decision.ACTIVE, resolve(command, LaunchPurpose.BENCHMARK).int8());
+    assertEquals(1, probeRuns());
+    // Checks that are not tied to a launch read the same result without a probe.
+    assertEquals(
+        Int8Decision.ACTIVE,
+        KataGoRuntimeHelper.cachedCudaInt8Decision(
+            engine, command, Choice.current(), LaunchPurpose.MAIN_GTP));
+    assertEquals(
+        java.util.Map.of("cudaUseInt8", "true"),
+        Choice.currentCached().launchOverrides(engine, command, LaunchPurpose.MAIN_GTP));
+    assertEquals(
+        "ACTIVE",
+        CudaInt8Support.diagnosticSnapshot(KataGoRuntimeHelper.cachedNvidiaHardware())
+            .getJSONObject("lastDecisions")
+            .getJSONObject("BENCHMARK")
+            .getString("decision"));
+  }
+
+  @Test
+  void anotherModelOrGraphsSettingProbesAgain() throws Exception {
+    assumeShell();
+    fakeEngine(0, QKV, FFN, GRAPHS, THROUGHPUT);
+    assertEquals(Int8Decision.ACTIVE, resolve(command(model), LaunchPurpose.MAIN_GTP).int8());
+    Path otherModel = write("weights/model-b.bin.gz");
+    assertEquals(Int8Decision.ACTIVE, resolve(command(otherModel), LaunchPurpose.MAIN_GTP).int8());
+    assertEquals(2, probeRuns());
+
+    // Box off: the probe runs with graphs off and the engine still reports graphs.
+    Lizzie.config.katagoCudaInt8GraphsOff = true;
+    assertEquals(
+        Int8Decision.OFF_GRAPHS_MISMATCH, resolve(command(model), LaunchPurpose.MAIN_GTP).int8());
+    assertEquals(3, probeRuns());
+    assertTrue(CudaInt8Support.disableMarkers().isEmpty());
+  }
+
+  @Test
+  void graphsOffBoxProbesWithGraphsOffAndLaunchesWithIt() throws Exception {
+    assumeShell();
+    Lizzie.config.katagoCudaInt8GraphsOff = true;
+    fakeEngine(0, QKV, FFN, THROUGHPUT);
+    List<String> command = command(model);
+
+    Choice resolved = resolve(command, LaunchPurpose.MAIN_GTP);
+
+    assertEquals(Int8Decision.ACTIVE, resolved.int8());
+    assertTrue(Files.readString(runs).contains("cudaUseCudaGraphs=false"));
+    KataGoCommandSpec launch =
+        KataGoCommandSpec.parse(resolved.withLaunchOverrides(command, engine, LaunchPurpose.MAIN_GTP));
+    assertEquals(Optional.of("true"), launch.overrideValue("cudaUseInt8"));
+    assertEquals(Optional.of("false"), launch.overrideValue("cudaUseCudaGraphs"));
+  }
+
+  @Test
+  void typedGraphsValueDecidesTheProbeAndTheBoxAddsNothing() throws Exception {
+    assumeShell();
+    Lizzie.config.katagoCudaInt8GraphsOff = true;
+    fakeEngine(0, QKV, FFN, GRAPHS, THROUGHPUT);
+    List<String> command = new ArrayList<>(command(model));
+    command.addAll(List.of("-override-config", "cudaUseCudaGraphs=true"));
+
+    Choice resolved = resolve(command, LaunchPurpose.MAIN_GTP);
+
+    assertEquals(Int8Decision.ACTIVE, resolved.int8());
+    assertTrue(Files.readString(runs).contains("cudaUseCudaGraphs=true"));
+    assertEquals(
+        java.util.Map.of("cudaUseInt8", "true"),
+        resolved.launchOverrides(engine, command, LaunchPurpose.MAIN_GTP));
+  }
+
+  @Test
+  void engineThatTurnedGraphsOffItselfGetsNoInt8() throws Exception {
+    assumeShell();
+    fakeEngine(0, QKV, FFN, THROUGHPUT);
+    assertEquals(Int8Decision.OFF_NO_GRAPHS, resolve(command(model), LaunchPurpose.MAIN_GTP).int8());
+    assertTrue(CudaInt8Support.disableMarkers().isEmpty());
+  }
+
+  @Test
+  void failedProbeTurnsInt8OffForEveryModelOnThatEngineDriverAndGpu() throws Exception {
+    assumeShell();
+    fakeEngine(1, QKV, FFN, GRAPHS, "Got nonfinite for policy");
+
+    assertEquals(Int8Decision.OFF_FAILED, resolve(command(model), LaunchPurpose.MAIN_GTP).int8());
+
+    String signature = KataGoRuntimeHelper.cudaInt8DisableSignature(engine);
+    assertNotNull(signature);
+    CudaInt8Support.DisableMarker marker = CudaInt8Support.disableMarker(signature).orElseThrow();
+    assertEquals(CudaInt8Support.FailureReason.PROBE_FAILED, marker.reason());
+    assertEquals("Got nonfinite for policy", marker.evidence());
+    Path otherModel = write("weights/model-b.bin.gz");
+    assertEquals(Int8Decision.OFF_FAILED, resolve(command(otherModel), LaunchPurpose.ANALYSIS).int8());
+    assertEquals(1, probeRuns());
+    // A newer driver is another signature and probes again.
+    System.setProperty(DRIVER, "620.05");
+    fakeEngine(0, QKV, FFN, GRAPHS, THROUGHPUT);
+    assertEquals(Int8Decision.ACTIVE, resolve(command(model), LaunchPurpose.MAIN_GTP).int8());
+  }
+
+  @Test
+  void engineRejectionTurnsInt8OffWithoutAMarker() throws Exception {
+    assumeShell();
+    fakeEngine(1, UNUSABLE);
+    assertEquals(Int8Decision.OFF_ENGINE, resolve(command(model), LaunchPurpose.MAIN_GTP).int8());
+    assertTrue(CudaInt8Support.disableMarkers().isEmpty());
+  }
+
+  @Test
+  void engineWithoutTheKeyIsUnconfirmed() throws Exception {
+    assumeShell();
+    fakeEngine(0, GRAPHS, THROUGHPUT);
+    assertEquals(
+        Int8Decision.OFF_UNCONFIRMED, resolve(command(model), LaunchPurpose.MAIN_GTP).int8());
+  }
+
+  @Test
+  void gatesAndSettingsDecideWithoutAProbe() throws Exception {
+    List<String> command = command(model);
+    assertEquals(Int8Decision.OFF_PLATFORM, decisionOn("Linux", "616.92", "8.9", command));
+    assertEquals(Int8Decision.OFF_DRIVER, decisionOn("Windows 11", "616.91", "8.9", command));
+    assertEquals(Int8Decision.OFF_DRIVER, decisionOn("Windows 11", "610.88", "8.9", command));
+    assertEquals(Int8Decision.OFF_DRIVER_UNKNOWN, decisionOn("Windows 11", "none", "8.9", command));
+    assertEquals(Int8Decision.OFF_GPU, decisionOn("Windows 11", "616.92", "8.6", command));
+    assertEquals(Int8Decision.OFF_GPU, decisionOn("Windows 11", "616.92", "8.9,12.0", command));
+    assertEquals(Int8Decision.OFF_GPU_UNKNOWN, decisionOn("Windows 11", "616.92", "none", command));
+    List<String> typed = new ArrayList<>(command);
+    typed.addAll(List.of("-override-config", "cudaUseInt8=false"));
+    assertEquals(Int8Decision.OFF_USER_VALUE, decisionOn("Windows 11", "616.92", "8.9", typed));
+    assertEquals(
+        Int8Decision.OFF_UNCONFIRMED,
+        decisionOn("Windows 11", "616.92", "8.9", command(root.resolve("weights/missing.bin.gz"))));
+    assertEquals(
+        Int8Decision.OFF_NOT_APPLICABLE,
+        resolve(command, LaunchPurpose.HUMAN_SL).int8());
+    Path tensorRt = root.resolve("engines/katago/windows-x64-nvidia-tensorrt/katago.exe");
+    Files.createDirectories(tensorRt.getParent());
+    Files.writeString(tensorRt, "not run");
+    assertEquals(
+        Int8Decision.OFF_NOT_APPLICABLE,
+        KataGoRuntimeHelper.resolveCudaKernelChoice(
+                tensorRt, command, Choice.current(), LaunchPurpose.MAIN_GTP)
+            .int8());
+    Lizzie.config.katagoCudaInt8Experimental = false;
+    assertEquals(
+        Int8Decision.OFF_NOT_REQUESTED, resolve(command, LaunchPurpose.MAIN_GTP).int8());
+    assertFalse(Files.exists(runs));
+  }
+
+  @Test
+  void storedOnlyDecisionNeverProbes() throws Exception {
+    assertEquals(
+        Int8Decision.OFF_UNCHECKED,
+        KataGoRuntimeHelper.cachedCudaInt8Decision(
+            engine, command(model), Choice.current(), LaunchPurpose.MAIN_GTP));
+    assertFalse(Choice.currentCached().injectsInt8(engine, command(model), LaunchPurpose.MAIN_GTP));
+    assertFalse(Files.exists(runs));
+  }
+
+  @Test
+  void cancelledLaunchThrowsBeforeAnyProbe() throws Exception {
+    assertThrows(
+        InterruptedIOException.class,
+        () ->
+            KataGoRuntimeHelper.resolveCudaKernelChoice(
+                engine,
+                command(model),
+                Choice.current(),
+                LaunchPurpose.MAIN_GTP,
+                () -> true,
+                process -> {}));
+    assertFalse(Files.exists(runs));
+  }
+
+  @Test
+  void cancellationStopsARunningProbeAndStoresNothing() throws Exception {
+    assumeShell();
+    Path started = root.resolve("probe.pid");
+    Files.writeString(
+        engine,
+        "#!/bin/sh\nprintf '%s' \"$$\" > '" + started + "'\nexec /bin/sleep 30\n",
+        StandardCharsets.UTF_8);
+    assertTrue(engine.toFile().setExecutable(true));
+    AtomicBoolean cancelled = new AtomicBoolean();
+    AtomicReference<Throwable> outcome = new AtomicReference<>();
+    List<Process> children = new java.util.concurrent.CopyOnWriteArrayList<>();
+    Thread worker =
+        new Thread(
+            () -> {
+              try {
+                KataGoRuntimeHelper.resolveCudaKernelChoice(
+                    engine,
+                    command(model),
+                    Choice.current(),
+                    LaunchPurpose.ANALYSIS,
+                    cancelled::get,
+                    children::add);
+              } catch (Throwable error) {
+                outcome.set(error);
+              }
+            });
+    worker.start();
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while ((!Files.isRegularFile(started) || Files.size(started) == 0)
+        && worker.isAlive()
+        && System.nanoTime() < deadline) Thread.sleep(10);
+    assertTrue(Files.isRegularFile(started), "the probe must start: " + outcome.get());
+    ProcessHandle probe = ProcessHandle.of(Long.parseLong(Files.readString(started))).orElseThrow();
+
+    cancelled.set(true);
+    worker.join(10_000);
+
+    assertFalse(worker.isAlive());
+    assertTrue(outcome.get() instanceof InterruptedIOException, String.valueOf(outcome.get()));
+    assertEquals(1, children.size());
+    probe.onExit().get(10, TimeUnit.SECONDS);
+    assertFalse(probe.isAlive());
+    assertTrue(CudaInt8Support.storedProbes().isEmpty());
+    assertTrue(CudaInt8Support.disableMarkers().isEmpty());
+  }
+
+  @Test
+  void int8ProbeWaitsForTheCudaCompatibilityProbeLock() throws Exception {
+    assumeShell();
+    fakeEngine(0, QKV, FFN, GRAPHS, THROUGHPUT);
+    java.util.concurrent.locks.ReentrantLock lock = cudaProbeLock();
+    AtomicReference<Object> outcome = new AtomicReference<>();
+    Thread worker =
+        new Thread(
+            () -> {
+              try {
+                outcome.set(resolve(command(model), LaunchPurpose.MAIN_GTP).int8());
+              } catch (Throwable error) {
+                outcome.set(error);
+              }
+            });
+    lock.lock();
+    try {
+      worker.start();
+      Thread.sleep(400);
+      assertTrue(worker.isAlive(), "the INT8 probe must wait while another CUDA probe runs");
+      assertEquals(0, probeRuns());
+    } finally {
+      lock.unlock();
+    }
+    worker.join(10_000);
+    assertEquals(Int8Decision.ACTIVE, outcome.get());
+    assertEquals(1, probeRuns());
+  }
+
+  @Test
+  void cancellationWhileWaitingForTheProbeLockRunsNoProbe() throws Exception {
+    assumeShell();
+    fakeEngine(0, QKV, FFN, GRAPHS, THROUGHPUT);
+    java.util.concurrent.locks.ReentrantLock lock = cudaProbeLock();
+    AtomicBoolean cancelled = new AtomicBoolean();
+    AtomicReference<Throwable> outcome = new AtomicReference<>();
+    Thread worker =
+        new Thread(
+            () -> {
+              try {
+                KataGoRuntimeHelper.resolveCudaKernelChoice(
+                    engine,
+                    command(model),
+                    Choice.current(),
+                    LaunchPurpose.MAIN_GTP,
+                    cancelled::get,
+                    process -> {});
+              } catch (Throwable error) {
+                outcome.set(error);
+              }
+            });
+    boolean gaveUpWhileLocked;
+    lock.lock();
+    try {
+      worker.start();
+      Thread.sleep(200);
+      cancelled.set(true);
+      worker.join(5_000);
+      // Cancelling must end the wait itself, not only take effect once the lock frees.
+      gaveUpWhileLocked = !worker.isAlive();
+    } finally {
+      lock.unlock();
+    }
+    worker.join(10_000);
+    assertTrue(gaveUpWhileLocked, "a cancelled launch kept waiting for the CUDA probe lock");
+    assertTrue(outcome.get() instanceof InterruptedIOException, String.valueOf(outcome.get()));
+    assertEquals(0, probeRuns());
+  }
+
+  @Test
+  void decidedChoiceReachesThePreparedLaunchCommand() throws Exception {
+    // The launch, the saved thread policy and the measured fingerprint all take this command.
+    List<String> command = command(model);
+    Choice active = Choice.current().withInt8(Int8Decision.ACTIVE);
+    Choice blocked = Choice.current().withInt8(Int8Decision.OFF_DRIVER);
+    for (LaunchPurpose purpose : List.of(LaunchPurpose.MAIN_GTP, LaunchPurpose.ANALYSIS)) {
+      assertEquals(Optional.of("true"), preparedInt8(command, purpose, active), purpose.name());
+      assertEquals(Optional.empty(), preparedInt8(command, purpose, blocked), purpose.name());
+    }
+    assertEquals(Optional.empty(), preparedInt8(command, LaunchPurpose.HUMAN_SL, active));
+    assertFalse(Files.exists(runs));
+  }
+
+  @Test
+  void contributeLaunchNeverCarriesInt8() throws Exception {
+    assumeShell();
+    fakeEngine(0, QKV, FFN, GRAPHS, THROUGHPUT);
+    assertEquals(Int8Decision.ACTIVE, resolve(command(model), LaunchPurpose.MAIN_GTP).int8());
+    // ContributeEngine launches through CommandLaunchHelper alone, outside the kernel switches.
+    List<String> launched =
+        CommandLaunchHelper.prepare(
+                List.of(engine.toString(), "contribute", "-config", gtpConfig.toString()))
+            .getCommandParts();
+    assertFalse(String.join(" ", launched).contains("cudaUseInt8"), launched.toString());
+    assertFalse(String.join(" ", launched).contains("cudaUseCudaGraphs"), launched.toString());
+  }
+
+  @Test
+  void benchmarkFailureOfAnInt8RunTurnsInt8Off() throws Exception {
+    Choice active = Choice.current().withInt8(Int8Decision.ACTIVE);
+    IOException failure = new IOException("KataGo benchmark failed.");
+    String output = QKV + "\n" + FFN + "\nGot nonfinite for nneval value\n";
+
+    IOException reported =
+        KataGoRuntimeHelper.disableCudaInt8AfterBenchmarkFailure(engine, output, active, failure);
+
+    assertTrue(reported.getMessage().startsWith("KataGo benchmark failed.\n"), reported.getMessage());
+    assertTrue(reported.getMessage().length() > failure.getMessage().length() + 1);
+    CudaInt8Support.DisableMarker marker =
+        CudaInt8Support.disableMarker(KataGoRuntimeHelper.cudaInt8DisableSignature(engine))
+            .orElseThrow();
+    assertEquals(CudaInt8Support.FailureReason.BENCHMARK_FAILED, marker.reason());
+    assertEquals("Got nonfinite for nneval value", marker.evidence());
+    assertEquals(
+        Int8Decision.OFF_FAILED,
+        KataGoRuntimeHelper.cachedCudaInt8Decision(
+            engine, command(model), Choice.current(), LaunchPurpose.BENCHMARK));
+  }
+
+  @Test
+  void benchmarkFailureWithoutInt8OrAFailureLineLeavesInt8Alone() throws Exception {
+    IOException failure = new IOException("KataGo benchmark failed.");
+    String failed = "Got nonfinite for nneval value\n";
+    for (Int8Decision decision : List.of(Int8Decision.OFF_DRIVER, Int8Decision.UNRESOLVED)) {
+      assertSame(
+          failure,
+          KataGoRuntimeHelper.disableCudaInt8AfterBenchmarkFailure(
+              engine, failed, Choice.current().withInt8(decision), failure));
+    }
+    assertSame(
+        failure,
+        KataGoRuntimeHelper.disableCudaInt8AfterBenchmarkFailure(
+            engine, "out of memory\n", Choice.current().withInt8(Int8Decision.ACTIVE), failure));
+    assertSame(
+        failure,
+        KataGoRuntimeHelper.disableCudaInt8AfterBenchmarkFailure(engine, failed, null, failure));
+    assertTrue(CudaInt8Support.disableMarkers().isEmpty());
+  }
+
+  @Test
+  void disableSignatureFollowsTheDetectedDriverAndGpus() {
+    String rtx40 = KataGoRuntimeHelper.cudaInt8DisableSignature(engine);
+    System.setProperty(CAPABILITIES, "8.9,8.9");
+    assertFalse(rtx40.equals(KataGoRuntimeHelper.cudaInt8DisableSignature(engine)));
+    System.setProperty(DRIVER, "620.05");
+    String newer = KataGoRuntimeHelper.cudaInt8DisableSignature(engine);
+    assertTrue(newer.contains("620.05"), newer);
+  }
+
+  private Int8Decision decisionOn(String os, String driver, String capabilities, List<String> command)
+      throws Exception {
+    System.setProperty(OS_NAME, os);
+    System.setProperty(DRIVER, driver);
+    System.setProperty(CAPABILITIES, capabilities);
+    try {
+      return resolve(command, LaunchPurpose.MAIN_GTP).int8();
+    } finally {
+      System.setProperty(OS_NAME, "Windows 11");
+      System.setProperty(DRIVER, "616.92");
+      System.setProperty(CAPABILITIES, "8.9");
+    }
+  }
+
+  private Optional<String> preparedInt8(List<String> command, LaunchPurpose purpose, Choice choice) {
+    return KataGoCommandSpec.parse(
+            KataGoRuntimeHelper.prepareBundledLaunchCommand(
+                command,
+                engine,
+                purpose,
+                featurecat.lizzie.analysis.EngineCommandVisibility.VISIBLE,
+                choice))
+        .overrideValue("cudaUseInt8");
+  }
+
+  private static java.util.concurrent.locks.ReentrantLock cudaProbeLock() throws Exception {
+    java.lang.reflect.Field field =
+        KataGoRuntimeHelper.class.getDeclaredField("CUDA_COMPATIBILITY_PROBE_LOCK");
+    field.setAccessible(true);
+    return (java.util.concurrent.locks.ReentrantLock) field.get(null);
+  }
+
+  private Choice resolve(List<String> command, LaunchPurpose purpose) throws Exception {
+    return KataGoRuntimeHelper.resolveCudaKernelChoice(engine, command, Choice.current(), purpose);
+  }
+
+  private List<String> command(Path weights) {
+    return List.of(
+        engine.toString(), "gtp", "-model", weights.toString(), "-config", gtpConfig.toString());
+  }
+
+  /** A katago that records each run and its arguments, prints {@code lines} and exits. */
+  private void fakeEngine(int exitCode, String... lines) throws IOException {
+    StringBuilder script = new StringBuilder("#!/bin/sh\n");
+    script.append("printf 'RUN\\n' >> '").append(runs).append("'\n");
+    script.append("printf '%s\\n' \"$@\" >> '").append(runs).append("'\n");
+    for (String line : lines) {
+      script.append("printf '%s\\n' '").append(line).append("'\n");
+    }
+    script.append("exit ").append(exitCode).append('\n');
+    Files.writeString(engine, script.toString(), StandardCharsets.UTF_8);
+    assertTrue(engine.toFile().setExecutable(true));
+  }
+
+  private int probeRuns() throws IOException {
+    if (!Files.exists(runs)) return 0;
+    int count = 0;
+    for (String line : Files.readAllLines(runs, StandardCharsets.UTF_8)) {
+      if (line.equals("RUN")) count++;
+    }
+    return count;
+  }
+
+  private Path write(String relative) throws IOException {
+    Path path = root.resolve(relative);
+    Files.createDirectories(path.getParent());
+    return Files.writeString(path, "fixture");
+  }
+
+  private static void assumeShell() {
+    Assumptions.assumeTrue(
+        Files.isExecutable(Path.of("/bin/sh")),
+        "The synthetic engine is a POSIX shell script; it does not need a GPU.");
+  }
+
+  private static void restoreProperty(String key, String value) {
+    if (value == null) System.clearProperty(key);
+    else System.setProperty(key, value);
+  }
+}

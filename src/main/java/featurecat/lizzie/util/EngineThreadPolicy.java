@@ -86,8 +86,9 @@ public final class EngineThreadPolicy {
     return threads;
   }
 
+  /** For a check that is not tied to a launch: the INT8 part comes from stored results only. */
   public static JSONObject environment(SetupSnapshot snapshot) throws IOException {
-    return environment(snapshot, CudaKernelOptions.Choice.current());
+    return environment(snapshot, CudaKernelOptions.Choice.currentCached());
   }
 
   /** As above, with the CUDA kernel switches a launch or benchmark fixed when it started. */
@@ -114,7 +115,10 @@ public final class EngineThreadPolicy {
     if (!additionalConfigs.isEmpty()) environment.put("additionalConfigs", additionalConfigs);
     // Only a non-default switch is recorded, so results saved before the switch existed match.
     Map<String, String> cudaKernelOptions =
-        kernelChoice.launchOverrides(snapshot.enginePath, snapshot.sourceArguments);
+        kernelChoice.launchOverrides(
+            snapshot.enginePath,
+            snapshot.sourceArguments,
+            KataGoRuntimeHelper.LaunchPurpose.MAIN_GTP);
     if (!cudaKernelOptions.isEmpty())
       environment.put("cudaKernelOptions", new JSONObject(cudaKernelOptions));
     return environment;
@@ -129,8 +133,9 @@ public final class EngineThreadPolicy {
         .put("modified", Files.getLastModifiedTime(path).toMillis());
   }
 
+  /** For a status line that is not tied to a launch: never runs a probe or a GPU query. */
   public static String environmentStatus(EngineData entry) {
-    return environmentStatus(entry, CudaKernelOptions.Choice.current());
+    return environmentStatus(entry, CudaKernelOptions.Choice.currentCached());
   }
 
   /** As above, for a launch that fixed its CUDA kernel switches when it started. */

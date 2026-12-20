@@ -22,6 +22,7 @@ import featurecat.lizzie.util.KataGoAutoSetupHelper.DownloadSession;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.ProgressListener;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.SetupResult;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.SetupSnapshot;
+import featurecat.lizzie.util.katago.CudaInt8Support;
 import featurecat.lizzie.util.katago.CudaKernelOptions;
 import featurecat.lizzie.util.katago.tuning.AppleSiliconHardwareProbe;
 import featurecat.lizzie.util.katago.tuning.AppleSiliconTuningPlanner;
@@ -355,7 +356,9 @@ public final class KataGoRuntimeHelper {
   private static final ReentrantLock CUDA_COMPATIBILITY_PROBE_LOCK = new ReentrantLock();
   private static final Object OPENCL_TUNING_CACHE_LOCK = new Object();
   private static volatile boolean nvidiaDriverDetectionComplete = false;
+  // One nvidia-smi query per process serves the driver check and the INT8 GPU gate.
   private static volatile String detectedNvidiaDriverVersion = "";
+  private static volatile List<CudaInt8Support.Gpu> detectedNvidiaGpus = List.of();
 
   private KataGoRuntimeHelper() {}
 
@@ -833,7 +836,7 @@ public final class KataGoRuntimeHelper {
     public final String name;
     public final String command;
     public final SetupSnapshot snapshot;
-    private final JSONObject environment;
+    private volatile JSONObject environment;
     private final CudaKernelOptions.Choice kernelChoice;
     private final long sourceRevision;
     private final boolean initialSetup;
@@ -850,7 +853,9 @@ public final class KataGoRuntimeHelper {
       this.command = entry.commands;
       this.snapshot = snapshot;
       // Captured once: the benchmark command and the environment saved with its result share it,
-      // even if KataGo Auto Setup changes the switch while this benchmark waits to start.
+      // even if KataGo Auto Setup changes the switch while this benchmark waits to start. The
+      // environment is recorded again once the benchmark has decided INT8 (see
+      // recordResolvedEnvironment), so a result is saved with the kernels it measured.
       this.kernelChoice = CudaKernelOptions.Choice.current();
       this.environment = EngineThreadPolicy.environment(snapshot, kernelChoice);
       this.sourceRevision = entry.threadPolicy.optLong("sourceRevision");
@@ -868,6 +873,10 @@ public final class KataGoRuntimeHelper {
       }
       this.runningEngine = running;
       this.incarnation = running == null ? -1 : running.trackingStreamIncarnation();
+    }
+
+    private void recordResolvedEnvironment(CudaKernelOptions.Choice resolved) throws IOException {
+      this.environment = EngineThreadPolicy.environment(snapshot, resolved);
     }
   }
 
@@ -1565,6 +1574,292 @@ public final class KataGoRuntimeHelper {
     }
   }
 
+  /**
+   * Decides the INT8 part of {@code kernelChoice} for one launch. Call it once, after
+   * ensureBundledRuntimeReady succeeded, and give the result to the launch command, the recorded
+   * environment and the launch policy. A broken runtime would also fail an INT8 probe, for reasons
+   * that are not INT8's, so the runtime check comes first.
+   *
+   * <p>Without a probe the decision is off when INT8 was not asked for, cannot apply, was typed
+   * into the command, or a gate blocks it. Otherwise it reads the stored probe result or runs the
+   * probe once, under the CUDA compatibility probe lock and with the launch's cancellation; every
+   * probe child goes to {@code started}. A probe that cannot run leaves INT8 off and the launch
+   * goes on; only cancellation is thrown.
+   */
+  public static CudaKernelOptions.Choice resolveCudaKernelChoice(
+      Path enginePath,
+      List<String> launchCommand,
+      CudaKernelOptions.Choice kernelChoice,
+      LaunchPurpose purpose,
+      BooleanSupplier cancelled,
+      java.util.function.Consumer<Process> started)
+      throws InterruptedIOException {
+    CudaKernelOptions.Int8Decision decision;
+    try {
+      decision =
+          decideCudaInt8(
+              enginePath, launchCommand, kernelChoice, purpose, false, cancelled, started);
+    } catch (InterruptedIOException cancelledProbe) {
+      throw cancelledProbe;
+    } catch (CancellationException cancellation) {
+      InterruptedIOException failure = new InterruptedIOException(cancellation.getMessage());
+      failure.initCause(cancellation);
+      throw failure;
+    } catch (IOException | RuntimeException unavailable) {
+      decision = CudaKernelOptions.Int8Decision.OFF_UNCONFIRMED;
+    }
+    if (purpose != null) CudaInt8Support.recordDecision(purpose.name(), decision);
+    return kernelChoice.withInt8(decision);
+  }
+
+  /** As above, for a launch that application exit does not cancel. */
+  public static CudaKernelOptions.Choice resolveCudaKernelChoice(
+      Path enginePath,
+      List<String> launchCommand,
+      CudaKernelOptions.Choice kernelChoice,
+      LaunchPurpose purpose)
+      throws InterruptedIOException {
+    return resolveCudaKernelChoice(
+        enginePath, launchCommand, kernelChoice, purpose, () -> false, process -> {});
+  }
+
+  /**
+   * The INT8 decision from stored state only: the stored probe result, the disable marker and the
+   * GPUs this process already detected. It runs no GPU query and no probe, so a check that is not
+   * tied to a launch can use it on any thread (see CudaKernelOptions.Choice#currentCached).
+   */
+  public static CudaKernelOptions.Int8Decision cachedCudaInt8Decision(
+      Path enginePath,
+      List<String> command,
+      CudaKernelOptions.Choice kernelChoice,
+      LaunchPurpose purpose) {
+    try {
+      return decideCudaInt8(
+          enginePath, command, kernelChoice, purpose, true, () -> false, process -> {});
+    } catch (IOException | RuntimeException unavailable) {
+      return CudaKernelOptions.Int8Decision.OFF_UNCHECKED;
+    }
+  }
+
+  /**
+   * The INT8 status line of KataGo Auto Setup: the main engine's decision from stored state only,
+   * with the switches as saved now.
+   */
+  public static CudaKernelOptions.Int8Decision cudaInt8Status(SetupSnapshot snapshot) {
+    if (snapshot == null || snapshot.enginePath == null) {
+      return CudaKernelOptions.Int8Decision.OFF_UNCHECKED;
+    }
+    return cachedCudaInt8Decision(
+        snapshot.enginePath,
+        snapshotSourceCommand(snapshot),
+        CudaKernelOptions.Choice.current(),
+        LaunchPurpose.MAIN_GTP);
+  }
+
+  /** Whether the setup's engine command sets cudaUseCudaGraphs itself, which the graphs box obeys. */
+  public static boolean cudaGraphsTypedInSetupCommand(SetupSnapshot snapshot) {
+    return snapshot != null
+        && CudaKernelOptions.Choice.current()
+            .graphsTypedInCommand(snapshotSourceCommand(snapshot));
+  }
+
+  /**
+   * "Check now / retry" in KataGo Auto Setup: forgets every disable marker and stored probe
+   * result, then runs the runtime check and the INT8 decision for the main engine again. Closing
+   * the dialog cancels it like a launch (see ensureBundledRuntimeReady).
+   */
+  public static CudaKernelOptions.Int8Decision recheckCudaInt8(
+      SetupSnapshot snapshot, BooleanSupplier cancelled) throws IOException {
+    if (snapshot == null || snapshot.enginePath == null) {
+      return CudaKernelOptions.Int8Decision.OFF_UNCHECKED;
+    }
+    CudaInt8Support.clearStoredState();
+    List<String> command = snapshotSourceCommand(snapshot);
+    CudaKernelOptions.Choice choice = CudaKernelOptions.Choice.current();
+    if (isWindowsPlatform() && isNvidiaBundledPath(snapshot.enginePath)) {
+      ensureBundledRuntimeReady(
+          snapshot.enginePath, command, null, null, null, choice, cancelled, process -> {});
+    }
+    return resolveCudaKernelChoice(
+            snapshot.enginePath,
+            command,
+            choice,
+            LaunchPurpose.MAIN_GTP,
+            cancelled,
+            process -> {})
+        .int8();
+  }
+
+  /**
+   * The disable-marker key for INT8 failures of {@code enginePath} on the driver and GPUs this
+   * process detected, or null before they are known. A launch takes it when it starts with INT8.
+   */
+  public static String cudaInt8DisableSignature(Path enginePath) {
+    return cachedNvidiaHardware()
+        .map(
+            hardware ->
+                CudaInt8Support.disableSignature(enginePath, hardware.driverVersion(), hardware))
+        .orElse(null);
+  }
+
+  private static CudaKernelOptions.Int8Decision decideCudaInt8(
+      Path enginePath,
+      List<String> command,
+      CudaKernelOptions.Choice choice,
+      LaunchPurpose purpose,
+      boolean storedOnly,
+      BooleanSupplier cancelled,
+      java.util.function.Consumer<Process> started)
+      throws IOException {
+    if (!choice.int8Requested()) return CudaKernelOptions.Int8Decision.OFF_NOT_REQUESTED;
+    if (!CudaKernelOptions.isInt8Purpose(purpose) || !CudaKernelOptions.appliesTo(enginePath)) {
+      return CudaKernelOptions.Int8Decision.OFF_NOT_APPLICABLE;
+    }
+    if (choice.int8TypedInCommand(command)) return CudaKernelOptions.Int8Decision.OFF_USER_VALUE;
+    if (!isWindowsPlatform()) return CudaKernelOptions.Int8Decision.OFF_PLATFORM;
+    CudaInt8Support.Hardware hardware;
+    if (storedOnly) {
+      Optional<CudaInt8Support.Hardware> cached = cachedNvidiaHardware();
+      if (cached.isEmpty()) return CudaKernelOptions.Int8Decision.OFF_UNCHECKED;
+      hardware = cached.get();
+    } else {
+      hardware = resolveNvidiaHardware(cancelled, started);
+    }
+    CudaKernelOptions.Int8Decision gate = CudaInt8Support.gate(hardware);
+    if (gate != null) return gate;
+    String disableSignature =
+        CudaInt8Support.disableSignature(enginePath, hardware.driverVersion(), hardware);
+    if (CudaInt8Support.disableMarker(disableSignature).isPresent()) {
+      return CudaKernelOptions.Int8Decision.OFF_FAILED;
+    }
+    Path modelPath = findCommandPath(command, "-model", "--model", "-weights", "--weights");
+    Path configPath = findCommandPath(command, "-config", "--config");
+    if (!storedOnly && (modelPath == null || configPath == null)) {
+      try {
+        SetupSnapshot snapshot = KataGoAutoSetupHelper.inspectLocalSetup();
+        if (modelPath == null) modelPath = snapshot.activeWeightPath;
+        if (configPath == null) configPath = snapshot.gtpConfigPath;
+      } catch (RuntimeException ignored) {
+      }
+    }
+    if (modelPath == null
+        || !Files.isRegularFile(modelPath)
+        || configPath == null
+        || !Files.isRegularFile(configPath)) {
+      return storedOnly
+          ? CudaKernelOptions.Int8Decision.OFF_UNCHECKED
+          : CudaKernelOptions.Int8Decision.OFF_UNCONFIRMED;
+    }
+    modelPath = modelPath.toAbsolutePath().normalize();
+    configPath = configPath.toAbsolutePath().normalize();
+    Map<String, String> kernelKeys = choice.int8ProbeKernelKeys(enginePath, command);
+    boolean expectGraphs = choice.int8ExpectsGraphs(command);
+    String signature =
+        CudaInt8Support.probeSignature(
+            enginePath, modelPath, configPath, hardware.driverVersion(), hardware, kernelKeys);
+    Optional<CudaInt8Support.StoredProbe> stored = CudaInt8Support.storedProbe(signature);
+    if (stored.isPresent()) return stored.get().verdict().decision();
+    if (storedOnly) return CudaKernelOptions.Int8Decision.OFF_UNCHECKED;
+
+    try {
+      do {
+        throwIfCompatibilityProbeCancelled(cancelled);
+      } while (!CUDA_COMPATIBILITY_PROBE_LOCK.tryLock(100, TimeUnit.MILLISECONDS));
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new InterruptedIOException("CUDA INT8 probe interrupted");
+    }
+    try {
+      throwIfCompatibilityProbeCancelled(cancelled);
+      // Another launch may have probed, or failed, while this one waited for the lock.
+      if (CudaInt8Support.disableMarker(disableSignature).isPresent()) {
+        return CudaKernelOptions.Int8Decision.OFF_FAILED;
+      }
+      stored = CudaInt8Support.storedProbe(signature);
+      if (stored.isPresent()) return stored.get().verdict().decision();
+      CudaInt8Support.ProbeOutcome outcome =
+          runCudaInt8Probe(
+              enginePath, modelPath, configPath, kernelKeys, expectGraphs, cancelled, started);
+      throwIfCompatibilityProbeCancelled(cancelled);
+      try {
+        CudaInt8Support.storeProbe(signature, outcome);
+        if (outcome.verdict() == CudaInt8Support.ProbeVerdict.FAILED) {
+          CudaInt8Support.writeDisableMarker(
+              disableSignature, CudaInt8Support.FailureReason.PROBE_FAILED, outcome.evidence());
+        }
+      } catch (IOException unsaved) {
+        // This launch still follows the probe; the next one probes again.
+      }
+      return outcome.verdict().decision();
+    } finally {
+      CUDA_COMPATIBILITY_PROBE_LOCK.unlock();
+    }
+  }
+
+  private static CudaInt8Support.ProbeOutcome runCudaInt8Probe(
+      Path enginePath,
+      Path modelPath,
+      Path configPath,
+      Map<String, String> kernelKeys,
+      boolean expectGraphs,
+      BooleanSupplier cancelled,
+      java.util.function.Consumer<Process> started)
+      throws IOException {
+    List<String> command = buildCudaInt8ProbeCommand(enginePath, modelPath, configPath, kernelKeys);
+    ProcessBuilder processBuilder = new ProcessBuilder(command);
+    processBuilder.redirectErrorStream(true);
+    configureBundledProcessBuilder(processBuilder, enginePath);
+    throwIfCompatibilityProbeCancelled(cancelled);
+    Process process;
+    try {
+      process = processBuilder.start();
+    } catch (IOException startFailure) {
+      return new CudaInt8Support.ProbeOutcome(
+          CudaInt8Support.ProbeVerdict.FAILED,
+          expectGraphs,
+          false,
+          CudaInt8Support.sanitizeEvidence("probe did not start: " + startFailure.getMessage()));
+    }
+    StringBuilder output = new StringBuilder();
+    boolean finished =
+        awaitCompatibilityProbe(
+            process,
+            output,
+            cancelled,
+            started,
+            TimeUnit.SECONDS.toMillis(CUDA_COMPATIBILITY_PROBE_TIMEOUT_SECONDS));
+    throwIfCompatibilityProbeCancelled(cancelled);
+    String capturedOutput;
+    synchronized (output) {
+      capturedOutput = output.toString();
+    }
+    KataGoBenchmarkObservation observation = KataGoBenchmarkParser.parse(capturedOutput, 1);
+    boolean throughput =
+        observation
+            .recommendedMetric()
+            .filter(KataGoBenchmarkObservation.ThreadMetrics::validForThroughputSelection)
+            .isPresent();
+    return CudaInt8Support.classifyProbe(
+        capturedOutput,
+        finished,
+        finished ? process.exitValue() : -1,
+        throughput,
+        observation.failureDetected(),
+        expectGraphs);
+  }
+
+  /**
+   * The INT8 probe: the CUDA compatibility probe's benchmark with {@code cudaUseInt8=true} and the
+   * kernel keys the launch would end up with, so it checks the kernels that launch will run.
+   */
+  static List<String> buildCudaInt8ProbeCommand(
+      Path enginePath, Path modelPath, Path configPath, Map<String, String> kernelKeys) {
+    Map<String, String> keys = new java.util.TreeMap<String, String>(kernelKeys);
+    keys.put("cudaUseInt8", "true");
+    return buildCudaCompatibilityProbeCommand(
+        enginePath, new CudaCompatibilityProbeInputs(modelPath, configPath, keys));
+  }
+
   static NvidiaGpuDetector.CudaCompatibility cudaDriverCompatibility(
       Path enginePath, String driverVersion) {
     if (cudaRuntimeProfile(enginePath, resolveNvidiaBackend(enginePath))
@@ -2055,7 +2350,7 @@ public final class KataGoRuntimeHelper {
       }
       launchExecutable = companion;
     }
-    launchCommand = kernelChoice.withLaunchOverrides(launchCommand, launchExecutable);
+    launchCommand = kernelChoice.withLaunchOverrides(launchCommand, launchExecutable, purpose);
 
     boolean openClFp32Compatibility =
         shouldUseOpenClFp32Compatibility(launchCommand, enginePath, cancelled, started);
@@ -3417,6 +3712,8 @@ public final class KataGoRuntimeHelper {
     if (snapshot == null) return 0.0;
     EngineData entry = EngineThreadPolicy.findSavedEntry(snapshot.savedEntryId);
     BenchmarkResult result = getStoredBenchmarkResult(entry);
+    // A display check, not a launch: the INT8 part comes from stored results only.
+    CudaKernelOptions.Choice kernelChoice = CudaKernelOptions.Choice.currentCached();
     if (result == null
         || !result.hasMeasuredRecommendation()
         // The flat measurement metadata does not prove a fixed Metal candidate's device mapping.
@@ -3424,9 +3721,10 @@ public final class KataGoRuntimeHelper {
         || result.measuredSettings.requiresDeviceMapping()
         || result.measuredSettings.nnServerThreadsPerModel() <= 0
         || result.measuredSettings.maxBatchSize() <= 0
-        || !EngineThreadPolicy.environmentStatus(entry).isEmpty()) return 0.0;
+        || !EngineThreadPolicy.environmentStatus(entry, kernelChoice).isEmpty()) return 0.0;
     List<String> launch =
-        applyEntryLaunchPolicy(snapshotSourceCommand(snapshot), snapshot.enginePath, entry);
+        applyEntryLaunchPolicy(
+            snapshotSourceCommand(snapshot), snapshot.enginePath, entry, kernelChoice);
     KataGoCommandSpec spec = KataGoCommandSpec.parse(launch);
     KataGoBenchmarkSettings measured = result.measuredSettings;
     return spec.overrideValue("numSearchThreads")
@@ -3454,14 +3752,34 @@ public final class KataGoRuntimeHelper {
       DownloadSession session,
       CudaKernelOptions.Choice kernelChoice)
       throws IOException {
+    return runBenchmark(snapshot, listener, session, kernelChoice, resolved -> {});
+  }
+
+  /** Receives the kernel choice a benchmark resolved, before its command is built. */
+  @FunctionalInterface
+  private interface ResolvedKernelChoiceRecorder {
+    void record(CudaKernelOptions.Choice resolved) throws IOException;
+  }
+
+  private static BenchmarkResult runBenchmark(
+      SetupSnapshot snapshot,
+      ProgressListener listener,
+      DownloadSession session,
+      CudaKernelOptions.Choice kernelChoice,
+      ResolvedKernelChoiceRecorder recorder)
+      throws IOException {
     if (snapshot == null) {
       snapshot = KataGoAutoSetupHelper.inspectLocalSetup();
     }
     try {
       validateBenchmarkSnapshot(snapshot);
-      List<String> command = buildBenchmarkCommand(snapshot, kernelChoice);
+      CudaKernelOptions.Choice resolved =
+          checkBenchmarkRuntime(
+              snapshot, buildBenchmarkCommand(snapshot, kernelChoice), kernelChoice, session);
+      recorder.record(resolved);
+      List<String> command = buildBenchmarkCommand(snapshot, resolved);
       String output =
-          runBenchmarkProcess(snapshot, command, listener, session, 0, false, kernelChoice);
+          runBenchmarkProcess(snapshot, command, listener, session, 0, false, resolved);
       BenchmarkResult result = parseBenchmarkOutput(output);
       if (result == null) throw benchmarkOutputFailure(snapshot, output, null);
       return withResolvedBenchmarkBackend(result, snapshot);
@@ -3583,6 +3901,37 @@ public final class KataGoRuntimeHelper {
     }
   }
 
+  /**
+   * The CUDA runtime check and then the INT8 decision for a benchmark, before its command is
+   * built: the INT8 key belongs in that command. {@code uncheckedCommand} is the command built with
+   * the unresolved choice, which carries no INT8 key; the compatibility probe tests its kernels.
+   */
+  private static CudaKernelOptions.Choice checkBenchmarkRuntime(
+      SetupSnapshot snapshot,
+      List<String> uncheckedCommand,
+      CudaKernelOptions.Choice kernelChoice,
+      DownloadSession session)
+      throws IOException {
+    DownloadSession activeSession = session != null ? session : new DownloadSession();
+    activeSession.throwIfCancelled();
+    if (isWindowsPlatform() && isNvidiaBundledPath(snapshot.enginePath)) {
+      ensureBundledRuntimeReady(
+          snapshot.enginePath, uncheckedCommand, null, null, null, kernelChoice);
+    }
+    try {
+      return resolveCudaKernelChoice(
+          snapshot.enginePath,
+          uncheckedCommand,
+          kernelChoice,
+          LaunchPurpose.BENCHMARK,
+          activeSession::isCancelled,
+          process -> {});
+    } catch (InterruptedIOException cancelled) {
+      activeSession.throwIfCancelled();
+      throw cancelled;
+    }
+  }
+
   private static String runBenchmarkProcess(
       SetupSnapshot snapshot,
       List<String> command,
@@ -3597,10 +3946,7 @@ public final class KataGoRuntimeHelper {
     if (requireComputeIsolation) {
       requireLayeredBenchmarkComputeIsolation();
     }
-    if (isWindowsPlatform() && isNvidiaBundledPath(snapshot.enginePath)) {
-      // The command was built with kernelChoice; the probe must test the same kernel.
-      ensureBundledRuntimeReady(snapshot.enginePath, command, null, null, null, kernelChoice);
-    }
+    // The caller ran checkBenchmarkRuntime and built command with the choice it resolved.
     notifyProgress(
         listener,
         resource("AutoSetup.benchmarkStarting", "Starting KataGo benchmark..."),
@@ -3697,7 +4043,11 @@ public final class KataGoRuntimeHelper {
         requireLayeredBenchmarkComputeIsolation();
       }
       if (exitCode != 0) {
-        throw benchmarkOutputFailure(snapshot, output, exitCode);
+        throw disableCudaInt8AfterBenchmarkFailure(
+            snapshot.enginePath,
+            output,
+            kernelChoice,
+            benchmarkOutputFailure(snapshot, output, exitCode));
       }
     } catch (InterruptedException e) {
       process.destroyForcibly();
@@ -3734,6 +4084,36 @@ public final class KataGoRuntimeHelper {
       return safe;
     }
     return new ProtectedBenchmarkFailure(detail);
+  }
+
+  /**
+   * A benchmark that KG-next ran with INT8 and that failed with an INT8 failure line turns INT8 off
+   * for its engine, driver and GPUs, and says so: the next measurement runs without it.
+   */
+  static IOException disableCudaInt8AfterBenchmarkFailure(
+      Path enginePath,
+      CharSequence output,
+      CudaKernelOptions.Choice kernelChoice,
+      IOException failure) {
+    if (kernelChoice == null || kernelChoice.int8() != CudaKernelOptions.Int8Decision.ACTIVE) {
+      return failure;
+    }
+    Optional<String> failureLine = CudaInt8Support.firstFailureLine(output.toString());
+    String signature = cudaInt8DisableSignature(enginePath);
+    if (failureLine.isEmpty() || signature == null) return failure;
+    try {
+      CudaInt8Support.writeDisableMarker(
+          signature, CudaInt8Support.FailureReason.BENCHMARK_FAILED, failureLine.get());
+    } catch (IOException | RuntimeException unavailable) {
+      return failure;
+    }
+    if (failure instanceof ProtectedBenchmarkFailure) return failure;
+    return new IOException(
+        failure.getMessage()
+            + "\n"
+            + resource(
+                "AutoSetup.cudaInt8BenchmarkFailed",
+                "The experimental INT8 kernels are now off. Run the benchmark again."));
   }
 
   private static IOException benchmarkOutputFailure(
@@ -3974,11 +4354,18 @@ public final class KataGoRuntimeHelper {
       DownloadSession session)
       throws IOException {
     CudaKernelOptions.Choice kernelChoice = CudaKernelOptions.Choice.current();
-    List<String> command =
-        buildLayeredBenchmarkCommand(
-            snapshot, candidate, explicitThreads, positions, visits, kernelChoice);
     String output;
     try {
+      kernelChoice =
+          checkBenchmarkRuntime(
+              snapshot,
+              buildLayeredBenchmarkCommand(
+                  snapshot, candidate, explicitThreads, positions, visits, kernelChoice),
+              kernelChoice,
+              session);
+      List<String> command =
+          buildLayeredBenchmarkCommand(
+              snapshot, candidate, explicitThreads, positions, visits, kernelChoice);
       output =
           runBenchmarkProcess(
               snapshot,
@@ -4256,7 +4643,12 @@ public final class KataGoRuntimeHelper {
               ? runLayeredAppleSiliconBenchmark(snapshot, listener, activeSession)
               : apple
                   ? runOfficialAppleSiliconBenchmark(snapshot, listener, activeSession)
-                  : runBenchmark(snapshot, listener, activeSession, target.kernelChoice);
+                  : runBenchmark(
+                      snapshot,
+                      listener,
+                      activeSession,
+                      target.kernelChoice,
+                      target::recordResolvedEnvironment);
       if (apple) requireLayeredBenchmarkComputeIsolation();
       activeSession.throwIfCancelled();
       commitBenchmarkResult(target, result, activeSession);
@@ -4293,7 +4685,10 @@ public final class KataGoRuntimeHelper {
             activeSession::throwIfCancelled);
     activeSession.throwIfCancelled();
 
-    CudaKernelOptions.Choice kernelChoice = CudaKernelOptions.Choice.current();
+    CudaKernelOptions.Choice requested = CudaKernelOptions.Choice.current();
+    CudaKernelOptions.Choice kernelChoice =
+        checkBenchmarkRuntime(
+            snapshot, buildBenchmarkCommand(snapshot, requested), requested, activeSession);
     String output =
         runBenchmarkProcess(
             snapshot,
@@ -6095,8 +6490,52 @@ public final class KataGoRuntimeHelper {
     if (!configured.isEmpty()) {
       return "none".equalsIgnoreCase(configured) ? "" : normalizeDriverVersion(configured);
     }
+    ensureNvidiaGpuDetection(cancelled, started);
+    return detectedNvidiaDriverVersion;
+  }
+
+  /**
+   * The driver and GPUs for the INT8 gate, detected once per process together with the driver
+   * version. The driver and GPU test properties each replace their half of the detection.
+   */
+  static CudaInt8Support.Hardware resolveNvidiaHardware(
+      BooleanSupplier cancelled, java.util.function.Consumer<Process> started) {
+    String driver = resolveNvidiaDriverVersion(cancelled, started);
+    String configuredGpus =
+        System.getProperty(CudaInt8Support.COMPUTE_CAPABILITIES_PROPERTY, "").trim();
+    if (!configuredGpus.isEmpty()) {
+      return new CudaInt8Support.Hardware(
+          driver, CudaInt8Support.parseComputeCapabilities(configuredGpus));
+    }
+    ensureNvidiaGpuDetection(cancelled, started);
+    return new CudaInt8Support.Hardware(driver, detectedNvidiaGpus);
+  }
+
+  /** As above without any query: empty until this process has detected its GPUs. */
+  public static Optional<CudaInt8Support.Hardware> cachedNvidiaHardware() {
+    String configuredDriver = System.getProperty(OPENCL_NVIDIA_DRIVER_VERSION_PROPERTY, "").trim();
+    String configuredGpus =
+        System.getProperty(CudaInt8Support.COMPUTE_CAPABILITIES_PROPERTY, "").trim();
+    boolean detected = nvidiaDriverDetectionComplete;
+    String driver =
+        !configuredDriver.isEmpty()
+            ? ("none".equalsIgnoreCase(configuredDriver)
+                ? ""
+                : normalizeDriverVersion(configuredDriver))
+            : detected ? detectedNvidiaDriverVersion : null;
+    List<CudaInt8Support.Gpu> gpus =
+        !configuredGpus.isEmpty()
+            ? CudaInt8Support.parseComputeCapabilities(configuredGpus)
+            : detected ? detectedNvidiaGpus : null;
+    return driver == null || gpus == null
+        ? Optional.empty()
+        : Optional.of(new CudaInt8Support.Hardware(driver, gpus));
+  }
+
+  private static void ensureNvidiaGpuDetection(
+      BooleanSupplier cancelled, java.util.function.Consumer<Process> started) {
     if (nvidiaDriverDetectionComplete) {
-      return detectedNvidiaDriverVersion;
+      return;
     }
     try {
       do {
@@ -6112,13 +6551,21 @@ public final class KataGoRuntimeHelper {
         NvidiaGpuDetector.DetectionResult detection =
             NvidiaGpuDetector.detectBestGpu(cancelled, started);
         throwIfLaunchPreparationCancelled(cancelled);
+        List<CudaInt8Support.Gpu> gpus = new ArrayList<>();
+        if (detection != null && detection.detected && detection.gpus != null) {
+          for (NvidiaGpuDetector.GpuInfo gpu : detection.gpus) {
+            gpus.add(
+                new CudaInt8Support.Gpu(
+                    gpu.name, gpu.hasComputeCapability() ? gpu.computeCapabilityText() : ""));
+          }
+        }
         detectedNvidiaDriverVersion =
             detection != null && detection.bestGpu != null
                 ? normalizeDriverVersion(detection.bestGpu.driverVersion)
                 : "";
+        detectedNvidiaGpus = List.copyOf(gpus);
         nvidiaDriverDetectionComplete = true;
       }
-      return detectedNvidiaDriverVersion;
     } finally {
       NVIDIA_DRIVER_DETECTION_LOCK.unlock();
     }

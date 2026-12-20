@@ -1239,6 +1239,8 @@ public class Config {
   public boolean autoQuickAnalyzeOnLoad = true;
   public boolean quickAnalysisLightweightModelEnabled = false;
   public boolean katagoCudaFusedFfnDisabled = false;
+  public boolean katagoCudaInt8Experimental = false;
+  public boolean katagoCudaInt8GraphsOff = false;
   public String analysisSpecificRules = "";
 
   public boolean analysisRecentIsPartGame = false;
@@ -1998,6 +2000,11 @@ public class Config {
         uiConfig.optBoolean("quick-analysis-lightweight-model-enabled", false);
     katagoCudaFusedFfnDisabled =
         uiConfig.optBoolean(CudaKernelOptions.FUSED_FFN_DISABLED_KEY, false);
+    katagoCudaInt8Experimental =
+        uiConfig.optBoolean(CudaKernelOptions.INT8_EXPERIMENTAL_KEY, false);
+    katagoCudaInt8GraphsOff =
+        CudaKernelOptions.INT8_GRAPHS_OFF.equals(
+            uiConfig.optString(CudaKernelOptions.INT8_GRAPHS_KEY, ""));
     analysisSpecificRules = uiConfig.optString("analysis-specific-rules", "");
     showScoreLeadLine = uiConfig.optBoolean("show-score-lead-line", true);
     showWinrateLine = uiConfig.optBoolean("show-win-rate-line", true);

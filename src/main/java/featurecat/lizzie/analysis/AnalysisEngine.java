@@ -28,6 +28,7 @@ import featurecat.lizzie.util.KataGoRuntimeHelper.TensorRtRepairContext;
 import featurecat.lizzie.util.KataGoRuntimeHelper.TensorRtRuntimeException;
 import featurecat.lizzie.util.OsPlatform;
 import featurecat.lizzie.util.Utils;
+import featurecat.lizzie.util.katago.CudaInt8Support;
 import featurecat.lizzie.util.katago.CudaKernelOptions;
 import java.io.BufferedOutputStream;
 import java.io.BufferedReader;
@@ -44,6 +45,7 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.ResourceBundle;
 import java.util.Set;
 import java.util.Stack;
@@ -111,6 +113,11 @@ public class AnalysisEngine {
   public Process process;
   public volatile boolean isNormalEnd = false;
   private final ResourceBundle resourceBundle = Lizzie.resourceBundle;
+  // The local process this engine started with KG-next's INT8 key, and whether an INT8 failure of
+  // that launch was recorded. The next start reads the marker and runs without INT8.
+  private volatile Process cudaInt8InjectedProcess;
+  private volatile String cudaInt8DisableSignature;
+  private final AtomicBoolean cudaInt8FailureRecorded = new AtomicBoolean(false);
 
   private BufferedOutputStream outputStream;
   private transient EngineTransport remoteTransport;
@@ -430,8 +437,11 @@ public class AnalysisEngine {
   interface StartupFactory {
     Process start(ProcessBuilder builder) throws IOException;
 
-    /** Checks with the CUDA kernel choice this launch also passes to its command. */
-    default void prepareRuntime(
+    /**
+     * Checks with the CUDA kernel choice this launch also passes to its command, then decides its
+     * INT8 part; the launch uses the returned choice.
+     */
+    default CudaKernelOptions.Choice prepareRuntime(
         AnalysisEngine owner,
         Path executable,
         CudaKernelOptions.Choice kernelChoice,
@@ -446,6 +456,13 @@ public class AnalysisEngine {
               ? null
               : owner.startupDiagnosticAttempt::runtimePreflight,
           kernelChoice,
+          () -> owner.shutdownRequested,
+          started);
+      return KataGoRuntimeHelper.resolveCudaKernelChoice(
+          executable,
+          owner.commands,
+          kernelChoice,
+          KataGoRuntimeHelper.LaunchPurpose.ANALYSIS,
           () -> owner.shutdownRequested,
           started);
     }
@@ -594,11 +611,12 @@ public class AnalysisEngine {
         isLoaded = false;
         return;
       }
-      // One CUDA kernel choice for this start: its CUDA check and its command.
+      // One CUDA kernel choice for this start: its CUDA check, INT8 decision and command.
       CudaKernelOptions.Choice kernelChoice = CudaKernelOptions.Choice.current();
       if (Config.isBundledKataGoCommand(engineCommand)) {
         try {
-          factory.prepareRuntime(this, engineExecutable, kernelChoice, startup::trackProcess);
+          kernelChoice =
+              factory.prepareRuntime(this, engineExecutable, kernelChoice, startup::trackProcess);
         } catch (IOException e) {
           if (shutdownRequested) return;
           if (startupDiagnosticAttempt != null) {
@@ -637,6 +655,14 @@ public class AnalysisEngine {
       try {
         if (shutdownRequested) return;
         process = factory.start(processBuilder);
+        if (kernelChoice.injectsInt8(
+            engineExecutable, commands, KataGoRuntimeHelper.LaunchPurpose.ANALYSIS)) {
+          cudaInt8DisableSignature = KataGoRuntimeHelper.cudaInt8DisableSignature(engineExecutable);
+          cudaInt8FailureRecorded.set(false);
+          cudaInt8InjectedProcess = process;
+        } else {
+          cudaInt8InjectedProcess = null;
+        }
         if (startupDiagnosticAttempt != null) {
           startupDiagnosticAttempt.attachProcess(process);
         }
@@ -1088,6 +1114,7 @@ public class AnalysisEngine {
     Throwable error = null;
     try {
       while ((line = resources.stderr.readLine()) != null) {
+        observeCudaInt8FailureLine(resources.process, line);
         if (attempt != null) {
           boolean accepted = attempt.output("stderr", line, resources.localOutput);
           if (attempt != startupDiagnosticAttempt || (!accepted && attempt.isSsh())) continue;
@@ -1112,6 +1139,59 @@ public class AnalysisEngine {
 
   private void parseLineForError(String line) {
     Lizzie.gtpConsole.addErrorLine(line + "\n");
+  }
+
+  private boolean isCudaInt8Launch(Process source) {
+    Process launched = cudaInt8InjectedProcess;
+    return launched != null && source == launched && !useRemoteCompute;
+  }
+
+  private void observeCudaInt8FailureLine(Process source, String line) {
+    if (!isCudaInt8Launch(source)) return;
+    CudaInt8Support.classifyFailureLine(line)
+        .ifPresent(reason -> recordCudaInt8Failure(reason, line));
+  }
+
+  /** Writes the disable marker once for this launch and tells the user once, without a dialog. */
+  private void recordCudaInt8Failure(CudaInt8Support.FailureReason reason, String evidence) {
+    if (!cudaInt8FailureRecorded.compareAndSet(false, true)) return;
+    String signature = cudaInt8DisableSignature;
+    if (signature != null) {
+      try {
+        CudaInt8Support.writeDisableMarker(signature, reason, evidence);
+        if (reason == CudaInt8Support.FailureReason.STARTUP_REJECTED) {
+          CudaInt8Support.forgetStoredProbes();
+        }
+      } catch (IOException | RuntimeException unavailable) {
+        unavailable.printStackTrace();
+      }
+    }
+    String message =
+        resourceBundle != null && resourceBundle.containsKey("AnalysisEngine.cudaInt8Disabled")
+            ? resourceBundle.getString("AnalysisEngine.cudaInt8Disabled")
+            : "The experimental INT8 kernels failed in the analysis engine and are now off. The"
+                + " next start runs without them.";
+    javax.swing.SwingUtilities.invokeLater(() -> Utils.showMsgNoModal(message));
+  }
+
+  /**
+   * True when an INT8 launch returned a value no real game can produce: the result is dropped and
+   * INT8 is turned off for the next start.
+   */
+  private boolean rejectsImplausibleCudaInt8Values(
+      List<MoveData> moves, AnalysisRootInfo rootInfo, BoardData data) {
+    if (!isCudaInt8Launch(process)) return false;
+    Optional<String> evidence =
+        CudaInt8Support.implausibleValue(
+            moves,
+            rootInfo == null ? Double.NaN : rootInfo.winrate(),
+            rootInfo == null ? Double.NaN : rootInfo.scoreLead(),
+            Board.boardWidth,
+            Board.boardHeight,
+            data.getKomi());
+    if (evidence.isEmpty()) return false;
+    recordCudaInt8Failure(CudaInt8Support.FailureReason.RUNTIME_IMPLAUSIBLE_VALUE, evidence.get());
+    return true;
   }
 
   private void read(ReaderResources resources) {
@@ -1683,7 +1763,8 @@ public class AnalysisEngine {
         || firstMove.playouts <= 0
         || !Double.isFinite(firstMove.winrate)
         || incomingPlayouts <= 0
-        || (explicitRequestTargetVisits > 0 && incomingPlayouts < explicitRequestTargetVisits)) {
+        || (explicitRequestTargetVisits > 0 && incomingPlayouts < explicitRequestTargetVisits)
+        || rejectsImplausibleCudaInt8Values(moves, rootInfo, data)) {
       return false;
     }
     synchronized (data) {

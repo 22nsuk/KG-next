@@ -153,9 +153,11 @@ public final class MeasuredKataGoTuning {
             match,
             configuredCommand,
             Scene.WHOLE_GAME,
+            // Not tied to one launch: the analysis engine decides INT8 when it starts, and this
+            // check reads that stored decision without running a probe.
             (entry, configured, report) ->
                 verifyFingerprint(
-                    entry, configured, report, CudaKernelOptions.Choice.current(), cancelled,
+                    entry, configured, report, CudaKernelOptions.Choice.currentCached(), cancelled,
                     started));
     // The overlay keeps the command when it cannot verify the profile. Cancellation is not a
     // stale profile: a cancelled launch must not go on with that fallback command.
@@ -211,7 +213,7 @@ public final class MeasuredKataGoTuning {
 
   private static void verifyFingerprint(
       EngineData entry, String command, KataGoMeasuredReport report) throws IOException {
-    verifyFingerprint(entry, command, report, CudaKernelOptions.Choice.current());
+    verifyFingerprint(entry, command, report, CudaKernelOptions.Choice.currentCached());
   }
 
   private static void verifyFingerprint(
