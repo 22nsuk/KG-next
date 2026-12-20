@@ -13,25 +13,33 @@ import java.util.function.Predicate;
  * An immutable, token-based KataGo command with normalized access to {@code override-config}
  * entries.
  *
- * <p>Parsing keeps every non-override argument in its original order. Override entries are keyed in
- * first-seen order, while a later occurrence of the same key supplies the effective value. Commands
- * produced by this class contain at most one {@code -override-config} option.
+ * <p>Parsing keeps every non-override argument in its original order. KataGo applies the {@code
+ * -override-config} groups one after another, and before each group drops the other side of its
+ * mutually exclusive keys ({@code rules} against {@code koRule} and the like). Two groups that each
+ * set one side therefore start, while one group that sets both sides stops the engine. Commands
+ * produced by this class keep every group in its place and never move a key into another group,
+ * except that a forced key is kept only in the group KataGo applies last. Within a group, keys
+ * keep their first-seen order, a later duplicate supplies the value, and empty entries are dropped;
+ * the option is always written as {@code -override-config}. A command with one group or none is
+ * rendered as it was when all groups were folded into one.
+ *
+ * <p>The queries treat all groups as one map in which a later occurrence of a key supplies the
+ * value. They do not model KataGo's removal of mutually exclusive keys between groups.
  */
 public final class KataGoCommandSpec {
   private static final String OVERRIDE_CONFIG = "-override-config";
   private static final String LONG_OVERRIDE_CONFIG = "--override-config";
 
   private final List<String> arguments;
-  private final int overrideInsertionIndex;
-  private final LinkedHashMap<String, OverrideEntry> overrides;
+  private final List<OverrideGroup> groups;
+  private final LinkedHashMap<String, OverrideEntry> overrides = new LinkedHashMap<>();
 
-  private KataGoCommandSpec(
-      List<String> arguments,
-      int overrideInsertionIndex,
-      LinkedHashMap<String, OverrideEntry> overrides) {
+  private KataGoCommandSpec(List<String> arguments, List<OverrideGroup> groups) {
     this.arguments = List.copyOf(arguments);
-    this.overrideInsertionIndex = overrideInsertionIndex;
-    this.overrides = new LinkedHashMap<>(overrides);
+    this.groups = List.copyOf(groups);
+    for (OverrideGroup group : groups) {
+      overrides.putAll(group.entries);
+    }
   }
 
   /** Parses command tokens without interpreting or rewriting non-override arguments. */
@@ -39,8 +47,7 @@ public final class KataGoCommandSpec {
     Objects.requireNonNull(command, "command");
 
     List<String> arguments = new ArrayList<>(command.size());
-    LinkedHashMap<String, OverrideEntry> overrides = new LinkedHashMap<>();
-    int overrideInsertionIndex = -1;
+    List<OverrideGroup> groups = new ArrayList<>();
 
     for (int index = 0; index < command.size(); index++) {
       String token = Objects.requireNonNull(command.get(index), "command token");
@@ -49,16 +56,13 @@ public final class KataGoCommandSpec {
         continue;
       }
 
-      if (overrideInsertionIndex < 0) {
-        overrideInsertionIndex = arguments.size();
-      }
       if (index + 1 >= command.size()) {
         throw new IllegalArgumentException("Missing value after " + token);
       }
-      parseOverrides(command.get(++index), overrides);
+      groups.add(new OverrideGroup(arguments.size(), parseOverrides(command.get(++index))));
     }
 
-    return new KataGoCommandSpec(arguments, overrideInsertionIndex, overrides);
+    return new KataGoCommandSpec(arguments, groups);
   }
 
   /** Returns the effective value for an exact, case-sensitive override key. */
@@ -91,41 +95,82 @@ public final class KataGoCommandSpec {
   /**
    * Adds defaults for managed keys that have no explicit value in the parsed command.
    *
-   * <p>Existing values always win. Unknown arguments and overrides are retained, duplicate keys are
-   * collapsed to their effective values, and newly added keys are ordered lexicographically for
-   * deterministic output.
+   * <p>Existing values always win. Unknown arguments and overrides are retained, and newly added
+   * keys are ordered lexicographically for deterministic output. They go to the first group, which
+   * KataGo applies first, so a key the user sets in a later group, or the other side of its mutually
+   * exclusive keys, still takes precedence.
    */
   public List<String> withManagedOverrides(Map<String, String> managedOverrides) {
-    LinkedHashMap<String, OverrideEntry> merged = copyOverrides();
-    for (Map.Entry<String, String> entry : sortedEntries(managedOverrides)) {
-      if (!merged.containsKey(entry.getKey())) {
-        merged.put(entry.getKey(), OverrideEntry.assigned(entry.getKey(), entry.getValue()));
+    List<Map.Entry<String, String>> managed = sortedEntries(managedOverrides);
+    List<OverrideGroup> result = copyGroups();
+    OverrideGroup first = result.isEmpty() ? addGroup(result) : result.get(0);
+    for (Map.Entry<String, String> entry : managed) {
+      String key = entry.getKey();
+      if (!overrides.containsKey(key) && !first.entries.containsKey(key)) {
+        first.entries.put(key, OverrideEntry.assigned(key, entry.getValue()));
       }
     }
-    return render(merged);
+    return render(result);
   }
 
   /**
    * Forces the supplied values while retaining unknown arguments and overrides.
    *
-   * <p>Existing keys keep their original position but receive the forced value. Newly added keys
-   * are ordered lexicographically for deterministic output.
+   * <p>A forced key is written once, in the last group, which KataGo applies last; no later group
+   * can replace it or drop it as a mutually exclusive key. A key already in the last group keeps
+   * its position there, and a copy in an earlier group is removed: the last group would replace it,
+   * and every key it would drop as mutually exclusive, so KataGo ends up with the same settings.
+   * Newly added keys are ordered lexicographically for deterministic output.
    */
   public List<String> withForcedOverrides(Map<String, String> forcedOverrides) {
-    LinkedHashMap<String, OverrideEntry> merged = copyOverrides();
-    for (Map.Entry<String, String> entry : sortedEntries(forcedOverrides)) {
-      merged.put(entry.getKey(), OverrideEntry.assigned(entry.getKey(), entry.getValue()));
+    List<Map.Entry<String, String>> forced = sortedEntries(forcedOverrides);
+    List<OverrideGroup> result = copyGroups();
+    OverrideGroup last = result.isEmpty() ? addGroup(result) : result.get(result.size() - 1);
+    for (Map.Entry<String, String> entry : forced) {
+      String key = entry.getKey();
+      for (OverrideGroup group : result) {
+        if (group != last) {
+          group.entries.remove(key);
+        }
+      }
+      last.entries.put(key, OverrideEntry.assigned(key, entry.getValue()));
     }
-    return render(merged);
+    return render(result);
+  }
+
+  /**
+   * Adds the override groups of {@code source} after this command's groups, keeping only keys that
+   * satisfy {@code inheritedKey}.
+   *
+   * <p>Each source group stays a group of its own, in source order, so KataGo applies the inherited
+   * settings as it would for {@code source}. Inherited entries are written as {@code key=value} in
+   * lexicographic order, and a group left without entries is dropped.
+   */
+  public List<String> withInheritedOverrides(
+      KataGoCommandSpec source, Predicate<String> inheritedKey) {
+    Objects.requireNonNull(source, "source");
+    Objects.requireNonNull(inheritedKey, "inheritedKey");
+    List<OverrideGroup> result = copyGroups();
+    for (OverrideGroup sourceGroup : source.groups) {
+      List<OverrideEntry> entries = new ArrayList<>(sourceGroup.entries.values());
+      entries.sort(Comparator.comparing((OverrideEntry entry) -> entry.key));
+      OverrideGroup inherited = addGroup(result);
+      for (OverrideEntry entry : entries) {
+        if (inheritedKey.test(entry.key)) {
+          inherited.entries.put(entry.key, OverrideEntry.assigned(entry.key, entry.value));
+        }
+      }
+    }
+    return render(result);
   }
 
   private static boolean isOverrideOption(String token) {
     return OVERRIDE_CONFIG.equals(token) || LONG_OVERRIDE_CONFIG.equals(token);
   }
 
-  private static void parseOverrides(
-      String argument, LinkedHashMap<String, OverrideEntry> overrides) {
+  private static LinkedHashMap<String, OverrideEntry> parseOverrides(String argument) {
     Objects.requireNonNull(argument, "override-config value");
+    LinkedHashMap<String, OverrideEntry> overrides = new LinkedHashMap<>();
     for (String candidate : argument.split(",", -1)) {
       String trimmed = candidate.trim();
       if (trimmed.isEmpty()) {
@@ -140,32 +185,49 @@ public final class KataGoCommandSpec {
       }
       overrides.put(key, new OverrideEntry(key, value, separator >= 0));
     }
+    return overrides;
   }
 
-  private LinkedHashMap<String, OverrideEntry> copyOverrides() {
-    return new LinkedHashMap<>(overrides);
+  private List<OverrideGroup> copyGroups() {
+    List<OverrideGroup> copy = new ArrayList<>(groups.size() + 1);
+    for (OverrideGroup group : groups) {
+      copy.add(new OverrideGroup(group.position, new LinkedHashMap<>(group.entries)));
+    }
+    return copy;
   }
 
-  private List<String> render(LinkedHashMap<String, OverrideEntry> effectiveOverrides) {
-    List<String> result = new ArrayList<>(arguments);
-    if (effectiveOverrides.isEmpty()) {
-      return result;
-    }
+  /** Appends an empty group after every argument, where a command without groups gets one. */
+  private OverrideGroup addGroup(List<OverrideGroup> groups) {
+    OverrideGroup group = new OverrideGroup(arguments.size(), new LinkedHashMap<>());
+    groups.add(group);
+    return group;
+  }
 
-    StringBuilder value = new StringBuilder();
-    for (OverrideEntry entry : effectiveOverrides.values()) {
-      if (value.length() > 0) {
-        value.append(',');
+  private List<String> render(List<OverrideGroup> renderedGroups) {
+    List<String> result = new ArrayList<>(arguments.size() + 2 * renderedGroups.size());
+    int next = 0;
+    for (OverrideGroup group : renderedGroups) {
+      while (next < group.position) {
+        result.add(arguments.get(next++));
       }
-      value.append(entry.key);
-      if (entry.assigned) {
-        value.append('=').append(entry.value);
+      if (group.entries.isEmpty()) {
+        continue;
       }
-    }
 
-    int insertionIndex = overrideInsertionIndex < 0 ? result.size() : overrideInsertionIndex;
-    result.add(insertionIndex, OVERRIDE_CONFIG);
-    result.add(insertionIndex + 1, value.toString());
+      StringBuilder value = new StringBuilder();
+      for (OverrideEntry entry : group.entries.values()) {
+        if (value.length() > 0) {
+          value.append(',');
+        }
+        value.append(entry.key);
+        if (entry.assigned) {
+          value.append('=').append(entry.value);
+        }
+      }
+      result.add(OVERRIDE_CONFIG);
+      result.add(value.toString());
+    }
+    result.addAll(arguments.subList(next, arguments.size()));
     return result;
   }
 
@@ -182,6 +244,17 @@ public final class KataGoCommandSpec {
     }
     sorted.sort(Comparator.comparing(Map.Entry::getKey));
     return sorted;
+  }
+
+  /** One {@code -override-config} option, written before {@code arguments[position]}. */
+  private static final class OverrideGroup {
+    private final int position;
+    private final LinkedHashMap<String, OverrideEntry> entries;
+
+    private OverrideGroup(int position, LinkedHashMap<String, OverrideEntry> entries) {
+      this.position = position;
+      this.entries = entries;
+    }
   }
 
   private static final class OverrideEntry {

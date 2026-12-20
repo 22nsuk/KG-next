@@ -26,6 +26,20 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class KataGoRuntimeLayeredTuningTest {
+  private static final String INDIVIDUAL_RULES =
+      "koRule=SIMPLE,scoringRule=AREA,multiStoneSuicideLegal=false";
+  // KataGo Setup::getMutexKeySets: `rules` against these.
+  private static final List<String> INDIVIDUAL_RULE_KEYS =
+      List.of(
+          "koRule",
+          "scoringRule",
+          "multiStoneSuicideLegal",
+          "taxRule",
+          "hasButton",
+          "whiteBonusPerHandicapStone",
+          "friendlyPassOk",
+          "whiteHandicapBonus");
+
   @TempDir Path temporaryDirectory;
 
   @Test
@@ -113,6 +127,35 @@ class KataGoRuntimeLayeredTuningTest {
       assertEquals("3", overrides.get("nnMaxBatchSize"), alias);
       assertFalse(overrides.containsKey("numSearchThreads"), alias);
     }
+  }
+
+  @Test
+  void storedAppleProfileFillsTheFirstGroupWithoutMergingRuleGroups() {
+    KataGoTuningCandidate candidate = new KataGoTuningCandidate("GA", List.of(0, 100), 2);
+
+    List<String> merged =
+        KataGoRuntimeHelper.mergeStoredAppleTuningProfile(
+            List.of(
+                "katago",
+                "gtp",
+                "-override-config",
+                "rules=japanese",
+                "-override-config",
+                INDIVIDUAL_RULES),
+            candidate,
+            7);
+
+    assertEquals(
+        List.of(
+            "katago",
+            "gtp",
+            "-override-config",
+            "rules=japanese,metalDeviceToUseModel0Thread0=0,metalDeviceToUseModel0Thread1=100,"
+                + "metalUseFP16-0=true,nnMaxBatchSize=2,numNNServerThreadsPerModel=2",
+            "-override-config",
+            INDIVIDUAL_RULES),
+        merged);
+    assertNoGroupMixesRulesWithIndividualRules(merged);
   }
 
   @Test
@@ -357,6 +400,156 @@ class KataGoRuntimeLayeredTuningTest {
   }
 
   @Test
+  void entryLaunchPolicyKeepsSplitRuleGroupsApart() throws Exception {
+    Config previousConfig = Lizzie.config;
+    String previousOsArch = System.getProperty("os.arch");
+    try {
+      System.setProperty("os.arch", "amd64");
+      Config config =
+          ConfigTestHelper.createForTests(
+              Files.createDirectories(temporaryDirectory.resolve("split-rules-config")));
+      Lizzie.config = config;
+      initializeConfigJson(config);
+      SetupSnapshot snapshot = createSnapshot();
+      List<String> command =
+          List.of(
+              snapshot.enginePath.toString(),
+              "gtp",
+              "-config",
+              snapshot.gtpConfigPath.toString(),
+              "-override-config",
+              "rules=japanese",
+              "-model",
+              snapshot.activeWeightPath.toString(),
+              "-override-config",
+              INDIVIDUAL_RULES);
+      JSONObject policy =
+          new JSONObject()
+              .put("source", "CFG")
+              .put("sourceRevision", 0L)
+              .put("katago-benchmark-threads", 8)
+              .put("katago-benchmark-current-threads", 4)
+              .put("katago-benchmark-backend", "CUDA")
+              .put("katago-benchmark-nn-server-threads", 2)
+              .put("katago-benchmark-batch-size", 4);
+      EngineData entry = saveEntry(command, policy);
+      entry = EngineThreadPolicy.saveSource(entry.id, EngineThreadPolicy.Source.BENCHMARK);
+
+      List<String> launch =
+          KataGoRuntimeHelper.applyEntryLaunchPolicy(command, snapshot.enginePath, entry);
+
+      // Stored GPU settings are defaults and go to the first group; the benchmark thread count
+      // must win and goes to the group KataGo applies last.
+      assertEquals(
+          List.of(
+              snapshot.enginePath.toString(),
+              "gtp",
+              "-config",
+              snapshot.gtpConfigPath.toString(),
+              "-override-config",
+              "rules=japanese,nnMaxBatchSize=4,numNNServerThreadsPerModel=2",
+              "-model",
+              snapshot.activeWeightPath.toString(),
+              "-override-config",
+              INDIVIDUAL_RULES + ",numSearchThreads=8"),
+          launch);
+      assertNoGroupMixesRulesWithIndividualRules(launch);
+    } finally {
+      restoreProperty("os.arch", previousOsArch);
+      Lizzie.config = previousConfig;
+    }
+  }
+
+  @Test
+  void benchmarkCommandsInheritTheSourceOverrideGroups() throws Exception {
+    Config previousConfig = Lizzie.config;
+    try {
+      Config config =
+          ConfigTestHelper.createForTests(
+              Files.createDirectories(temporaryDirectory.resolve("benchmark-groups-config")));
+      Lizzie.config = config;
+      initializeConfigJson(config);
+      SetupSnapshot base = createSnapshot();
+      JSONObject policy = new JSONObject().put("source", "CFG").put("sourceRevision", 0L);
+      EngineData entry =
+          saveEntry(
+              List.of(
+                  base.enginePath.toString(),
+                  "gtp",
+                  "-config",
+                  base.gtpConfigPath.toString(),
+                  "-model",
+                  base.activeWeightPath.toString(),
+                  "-override-config",
+                  "rules=japanese,numSearchThreads=3",
+                  "-override-config",
+                  INDIVIDUAL_RULES),
+              policy);
+      SetupSnapshot snapshot = KataGoAutoSetupHelper.inspectSavedEngine(entry);
+
+      List<String> official = KataGoRuntimeHelper.buildBenchmarkCommand(snapshot);
+      assertEquals(
+          List.of(
+              "rules=japanese",
+              "koRule=SIMPLE,multiStoneSuicideLegal=false,scoringRule=AREA,"
+                  + "logAllGTPCommunication=false,logSearchInfo=false,logToStderr=false"),
+          overrideGroups(official));
+      assertNoGroupMixesRulesWithIndividualRules(official);
+
+      List<String> layered =
+          KataGoRuntimeHelper.buildLayeredBenchmarkCommand(
+              snapshot, new KataGoTuningCandidate("GA", List.of(0, 100), 2), 0, 3, 600);
+      assertEquals(
+          List.of(
+              "rules=japanese",
+              "koRule=SIMPLE,multiStoneSuicideLegal=false,scoringRule=AREA,"
+                  + "logAllGTPCommunication=false,logSearchInfo=false,logToStderr=false,"
+                  + "metalDeviceToUseModel0Thread0=0,metalDeviceToUseModel0Thread1=100,"
+                  + "metalUseFP16-0=true,numNNServerThreadsPerModel=2"),
+          overrideGroups(layered));
+      assertNoGroupMixesRulesWithIndividualRules(layered);
+    } finally {
+      Lizzie.config = previousConfig;
+    }
+  }
+
+  @Test
+  void benchmarkCommandFromOneSourceGroupIsUnchanged() throws Exception {
+    Config previousConfig = Lizzie.config;
+    try {
+      Config config =
+          ConfigTestHelper.createForTests(
+              Files.createDirectories(temporaryDirectory.resolve("benchmark-one-group-config")));
+      Lizzie.config = config;
+      initializeConfigJson(config);
+      SetupSnapshot base = createSnapshot();
+      JSONObject policy = new JSONObject().put("source", "CFG").put("sourceRevision", 0L);
+      EngineData entry =
+          saveEntry(
+              List.of(
+                  base.enginePath.toString(),
+                  "gtp",
+                  "-config",
+                  base.gtpConfigPath.toString(),
+                  "-model",
+                  base.activeWeightPath.toString(),
+                  "-override-config",
+                  "zeta=1,numSearchThreads=3,alpha=2,flag"),
+              policy);
+      SetupSnapshot snapshot = KataGoAutoSetupHelper.inspectSavedEngine(entry);
+
+      // The inherited keys keep the sorted order and key=value form KG-next has always sent.
+      assertEquals(
+          List.of(
+              "alpha=2,flag=,zeta=1,"
+                  + "logAllGTPCommunication=false,logSearchInfo=false,logToStderr=false"),
+          overrideGroups(KataGoRuntimeHelper.buildBenchmarkCommand(snapshot)));
+    } finally {
+      Lizzie.config = previousConfig;
+    }
+  }
+
+  @Test
   void currentOfficialGpuRecommendationsAreAppliedButStaleModelResultsAreIgnored()
       throws Exception {
     Config previousConfig = Lizzie.config;
@@ -504,6 +697,30 @@ class KataGoRuntimeLayeredTuningTest {
     int index = command.indexOf(option);
     assertTrue(index >= 0 && index + 1 < command.size(), "Missing option " + option);
     return command.get(index + 1);
+  }
+
+  private static List<String> overrideGroups(List<String> command) {
+    List<String> groups = new java.util.ArrayList<>();
+    for (int index = 0; index + 1 < command.size(); index++) {
+      if ("-override-config".equals(command.get(index))
+          || "--override-config".equals(command.get(index))) {
+        groups.add(command.get(++index));
+      }
+    }
+    return groups;
+  }
+
+  /** KataGo stops when one group sets `rules` and an individual rule key together. */
+  private static void assertNoGroupMixesRulesWithIndividualRules(List<String> command) {
+    for (String group : overrideGroups(command)) {
+      List<String> keys = new java.util.ArrayList<>();
+      for (String entry : group.split(",")) keys.add(entry.split("=", 2)[0].trim());
+      if (keys.contains("rules")) {
+        for (String individual : INDIVIDUAL_RULE_KEYS) {
+          assertFalse(keys.contains(individual), group);
+        }
+      }
+    }
   }
 
 
