@@ -71,6 +71,9 @@ class AnalysisEngineSshDiagnosticsTest {
   @ParameterizedTest
   @CsvSource({"shutdown,false", "replacement,false", "applicationExit,false", "shutdown,true"})
   void explicitRetirementStopsAnActiveSshDrain(String retirement, boolean ready) throws Exception {
+    Field exitFence = AnalysisEngine.class.getDeclaredField("resourcesShuttingDown");
+    exitFence.setAccessible(true);
+    boolean previousExitFence = exitFence.getBoolean(null);
     try (var session = new RemoteSession()) {
       if (ready) session.attempt.ready();
       session.stdout.close();
@@ -95,6 +98,9 @@ class AnalysisEngineSshDiagnosticsTest {
             session.attempt.snapshot().toJson().getJSONObject("sources").getJSONObject("process-tail");
         assertEquals("cancelled", tail.getString("terminalReason"));
       }
+    } finally {
+      // Application exit fences later analysis starts, and later tests in this JVM start engines.
+      exitFence.setBoolean(null, previousExitFence);
     }
   }
 

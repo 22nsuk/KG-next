@@ -155,7 +155,8 @@ public class CommandLaunchHelperTest {
             query -> {
               command.set(query.command());
               throw new IOException("missing reg executable");
-            }));
+            },
+            5_000L));
     assertIterableEquals(
         Arrays.asList("reg", "query", "HKCU\\Environment", "/v", "Path"), command.get());
   }

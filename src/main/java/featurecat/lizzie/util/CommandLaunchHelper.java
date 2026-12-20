@@ -15,8 +15,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -32,6 +36,9 @@ public final class CommandLaunchHelper {
   private static final Pattern WINDOWS_VARIABLE_PATTERN = Pattern.compile("%([^%]+)%");
   private static final ConcurrentMap<String, String> WINDOWS_REGISTRY_PATH_CACHE =
       new ConcurrentHashMap<String, String>();
+  // A registry query normally takes milliseconds; it must not hold an engine start indefinitely.
+  private static final long WINDOWS_REGISTRY_QUERY_TIMEOUT_MILLIS = 5_000L;
+  private static final long REGISTRY_OUTPUT_DRAIN_MILLIS = 1_000L;
   private static final WindowsRegistryProcessStarter DEFAULT_WINDOWS_REGISTRY_PROCESS_STARTER =
       ProcessBuilder::start;
   private static final WindowsRegistryPathReader DEFAULT_WINDOWS_REGISTRY_PATH_READER =
@@ -628,31 +635,59 @@ public final class CommandLaunchHelper {
   }
 
   static String readWindowsRegistryPathForTest(
-      String environmentKey, WindowsRegistryProcessStarter processStarter) {
-    return readWindowsRegistryPath(environmentKey, processStarter);
+      String environmentKey, WindowsRegistryProcessStarter processStarter, long timeoutMillis) {
+    return readWindowsRegistryPath(environmentKey, processStarter, timeoutMillis);
   }
 
-  private static String readWindowsRegistryPath(String environmentKey) {
-    return readWindowsRegistryPath(environmentKey, DEFAULT_WINDOWS_REGISTRY_PROCESS_STARTER);
-  }
-
+  /**
+   * The first local launch, possibly an auxiliary engine start that application exit waits for,
+   * runs this query. A query that does not finish in time is treated like a failed one.
+   */
   private static String readWindowsRegistryPath(
-      String environmentKey, WindowsRegistryProcessStarter processStarter) {
+      String environmentKey, WindowsRegistryProcessStarter processStarter, long timeoutMillis) {
     WindowsRegistryProcessStarter starter =
         processStarter == null ? DEFAULT_WINDOWS_REGISTRY_PROCESS_STARTER : processStarter;
     ProcessBuilder query = new ProcessBuilder("reg", "query", environmentKey, "/v", PATH_KEY_MIXED);
     query.redirectErrorStream(true);
+    Process process;
     try {
-      Process process = starter.start(query);
-      String output = readProcessOutput(process);
-      int exitCode = waitForProcess(process);
-      if (exitCode != 0) {
-        return "";
-      }
-      return extractRegistryPath(output);
+      process = starter.start(query);
     } catch (IOException e) {
       return "";
     }
+    boolean exited = false;
+    try {
+      CompletableFuture<String> output = readProcessOutputAsync(process);
+      exited = process.waitFor(Math.max(1L, timeoutMillis), TimeUnit.MILLISECONDS);
+      if (!exited || process.exitValue() != 0) {
+        return "";
+      }
+      return extractRegistryPath(output.get(REGISTRY_OUTPUT_DRAIN_MILLIS, TimeUnit.MILLISECONDS));
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      return "";
+    } catch (ExecutionException | TimeoutException | RuntimeException e) {
+      return "";
+    } finally {
+      if (!exited) ChildProcesses.terminateAndAwaitExit(process);
+    }
+  }
+
+  private static CompletableFuture<String> readProcessOutputAsync(Process process) {
+    CompletableFuture<String> output = new CompletableFuture<String>();
+    Thread reader =
+        new Thread(
+            () -> {
+              try {
+                output.complete(readProcessOutput(process));
+              } catch (IOException | RuntimeException e) {
+                output.completeExceptionally(e);
+              }
+            },
+            "windows-registry-path-output");
+    reader.setDaemon(true);
+    reader.start();
+    return output;
   }
 
   private static String readProcessOutput(Process process) throws IOException {
@@ -666,15 +701,6 @@ public final class CommandLaunchHelper {
       }
     }
     return output.toString();
-  }
-
-  private static int waitForProcess(Process process) {
-    try {
-      return process.waitFor();
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      return -1;
-    }
   }
 
   private static String extractRegistryPath(String output) {
@@ -810,7 +836,8 @@ public final class CommandLaunchHelper {
 
     @Override
     public String readPath(String environmentKey) {
-      return readWindowsRegistryPath(environmentKey, processStarter);
+      return readWindowsRegistryPath(
+          environmentKey, processStarter, WINDOWS_REGISTRY_QUERY_TIMEOUT_MILLIS);
     }
   }
 }
