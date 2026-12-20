@@ -27,6 +27,7 @@ import featurecat.lizzie.util.KataGoRuntimeHelper.TensorRtRepairSession;
 import featurecat.lizzie.util.KataGoRuntimeHelper.TensorRtTargetInvalidException;
 import featurecat.lizzie.util.NvidiaGpuDetector;
 import featurecat.lizzie.util.Utils;
+import featurecat.lizzie.util.katago.CudaInt8Support;
 import featurecat.lizzie.util.katago.CudaKernelOptions;
 import java.awt.BasicStroke;
 import java.awt.BorderLayout;
@@ -326,6 +327,13 @@ public class KataGoAutoSetupDialog extends JDialog {
   private final JFontButton btnDownloadQuickAnalysisModel = new JFontButton();
   private final JCheckBox chkUseQuickAnalysisModel = new JCheckBox();
   private final JCheckBox chkCudaFusedFfn = new JCheckBox();
+  private final JCheckBox chkCudaInt8 = new JCheckBox();
+  private final JCheckBox chkCudaInt8GraphsOff = new JCheckBox();
+  private final JFontButton btnCudaInt8Check = new JFontButton();
+  // Made with the acceleration page; null before it exists.
+  private JTextArea cudaInt8Notice;
+  private JTextArea cudaInt8GraphsHint;
+  private JTextArea cudaInt8Status;
   private final JFontButton btnInstallNvidiaRuntime = new JFontButton();
   private final JFontButton btnInstallTensorRt = new JFontButton();
   private final JFontButton btnEnableTensorRt = new JFontButton();
@@ -799,6 +807,8 @@ public class KataGoAutoSetupDialog extends JDialog {
     btnDownloadQuickAnalysisModel.setEnabled(enabled);
     chkUseQuickAnalysisModel.setEnabled(enabled);
     chkCudaFusedFfn.setEnabled(enabled);
+    chkCudaInt8.setEnabled(enabled);
+    updateCudaInt8Controls();
     weightCatalogList.setEnabled(enabled);
     btnOfficialWeightTab.setEnabled(enabled);
     btnCustomWeightTab.setEnabled(enabled);
@@ -897,6 +907,15 @@ public class KataGoAutoSetupDialog extends JDialog {
     chkCudaFusedFfn.setOpaque(false);
     chkCudaFusedFfn.setForeground(TEXT_PRIMARY());
     chkCudaFusedFfn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+    chkCudaInt8.setText(text("AutoSetup.cudaInt8Use"));
+    chkCudaInt8.setOpaque(false);
+    chkCudaInt8.setForeground(TEXT_PRIMARY());
+    chkCudaInt8.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+    chkCudaInt8GraphsOff.setText(text("AutoSetup.cudaInt8GraphsOff"));
+    chkCudaInt8GraphsOff.setOpaque(false);
+    chkCudaInt8GraphsOff.setForeground(TEXT_PRIMARY());
+    chkCudaInt8GraphsOff.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+    btnCudaInt8Check.setText(text("AutoSetup.cudaInt8Check"));
     renderCudaKernelOptions();
     btnInstallNvidiaRuntime.setText(text("AutoSetup.installNvidiaRuntime"));
     btnInstallTensorRt.setText(text("AutoSetup.repairTensorRt"));
@@ -1049,6 +1068,9 @@ public class KataGoAutoSetupDialog extends JDialog {
     btnDownloadQuickAnalysisModel.addActionListener(e -> startQuickAnalysisModelDownload());
     chkUseQuickAnalysisModel.addActionListener(e -> updateQuickAnalysisModelPreference());
     chkCudaFusedFfn.addActionListener(e -> updateCudaFusedFfnPreference());
+    chkCudaInt8.addActionListener(e -> updateCudaInt8Preference());
+    chkCudaInt8GraphsOff.addActionListener(e -> updateCudaInt8GraphsPreference());
+    btnCudaInt8Check.addActionListener(e -> startCudaInt8Check());
     btnInstallNvidiaRuntime.addActionListener(e -> startNvidiaRuntimeInstall());
     btnInstallTensorRt.addActionListener(e -> startTensorRtInstall());
     btnEnableTensorRt.addActionListener(e -> startTensorRtEnable());
@@ -1689,7 +1711,7 @@ public class KataGoAutoSetupDialog extends JDialog {
         gbc,
         text("AutoSetup.cudaKernelOptions"),
         text("AutoSetup.cudaKernelOptionsHint"),
-        KataGoAccelerationLayout.kernelOptions(chkCudaFusedFfn));
+        createCudaKernelOptions());
     addAccelerationActionBlock(
         rows,
         gbc,
@@ -4122,9 +4144,146 @@ public class KataGoAutoSetupDialog extends JDialog {
     }
   }
 
+  private JPanel createCudaKernelOptions() {
+    Font font = new JFontLabel().getFont();
+    cudaInt8Notice =
+        KataGoAccelerationLayout.hint(text("AutoSetup.cudaInt8Notice"), font, TEXT_SECONDARY());
+    cudaInt8GraphsHint =
+        KataGoAccelerationLayout.hint(
+            text("AutoSetup.cudaInt8GraphsHint"), font, TEXT_SECONDARY());
+    cudaInt8Status = KataGoAccelerationLayout.hint("", font, TEXT_SECONDARY());
+    JPanel options =
+        KataGoAccelerationLayout.kernelOptions(
+            chkCudaFusedFfn,
+            chkCudaInt8,
+            cudaInt8Notice,
+            chkCudaInt8GraphsOff,
+            cudaInt8GraphsHint,
+            cudaInt8Status,
+            btnCudaInt8Check);
+    renderCudaKernelOptions();
+    return options;
+  }
+
   private void renderCudaKernelOptions() {
     chkCudaFusedFfn.setSelected(
         Lizzie.config == null || !Lizzie.config.katagoCudaFusedFfnDisabled);
+    chkCudaInt8.setSelected(Lizzie.config != null && Lizzie.config.katagoCudaInt8Experimental);
+    chkCudaInt8GraphsOff.setSelected(
+        Lizzie.config != null && Lizzie.config.katagoCudaInt8GraphsOff);
+    if (cudaInt8Notice != null) {
+      KataGoAccelerationLayout.setStatusText(cudaInt8Notice, text("AutoSetup.cudaInt8Notice"));
+    }
+    if (cudaInt8GraphsHint != null) {
+      KataGoAccelerationLayout.setStatusText(
+          cudaInt8GraphsHint, text("AutoSetup.cudaInt8GraphsHint"));
+    }
+    updateCudaInt8Controls();
+    renderCudaInt8Status();
+  }
+
+  /** The graphs switch and the check button belong to INT8 and follow its box. */
+  private void updateCudaInt8Controls() {
+    boolean usable = chkCudaInt8.isEnabled() && chkCudaInt8.isSelected();
+    chkCudaInt8GraphsOff.setEnabled(usable);
+    btnCudaInt8Check.setEnabled(usable);
+  }
+
+  /**
+   * Shows the INT8 decision for the main engine from stored state only; "check now" runs the
+   * probe. A gate that blocks INT8 leaves the box usable and says why here, so a driver update
+   * takes effect at the next start.
+   */
+  private void renderCudaInt8Status() {
+    if (cudaInt8Status == null) return;
+    boolean requested = chkCudaInt8.isSelected();
+    cudaInt8Status.setVisible(requested);
+    if (!requested) return;
+    CudaKernelOptions.Int8Decision decision = KataGoRuntimeHelper.cudaInt8Status(snapshot);
+    String status = text(CudaInt8Support.reasonKey(decision));
+    if (KataGoRuntimeHelper.cudaGraphsTypedInSetupCommand(snapshot)) {
+      status += "\n" + text("AutoSetup.cudaInt8GraphsTyped");
+    }
+    KataGoAccelerationLayout.setStatusText(cudaInt8Status, status);
+    cudaInt8Status.setForeground(
+        decision == CudaKernelOptions.Int8Decision.ACTIVE
+            ? OK_COLOR()
+            : decision == CudaKernelOptions.Int8Decision.OFF_FAILED
+                ? WARN_COLOR()
+                : TEXT_SECONDARY());
+  }
+
+  private void updateCudaInt8Preference() {
+    boolean configured = Lizzie.config != null && Lizzie.config.katagoCudaInt8Experimental;
+    // A running benchmark already recorded the switch it measured with; keep the two in step.
+    if (rejectOverlappingBackgroundTask()) {
+      chkCudaInt8.setSelected(configured);
+      return;
+    }
+    boolean enabled = chkCudaInt8.isSelected();
+    if (enabled != configured) {
+      try {
+        CudaKernelOptions.setInt8Experimental(enabled);
+        lblStatus.setText(
+            enabled
+                ? text("AutoSetup.cudaInt8EnabledMessage")
+                : text("AutoSetup.cudaInt8DisabledMessage"));
+        lblStatus.setForeground(TEXT_SECONDARY());
+      } catch (IOException e) {
+        chkCudaInt8.setSelected(configured);
+        onBackgroundError(e);
+      }
+    }
+    updateCudaInt8Controls();
+    renderCudaInt8Status();
+  }
+
+  private void updateCudaInt8GraphsPreference() {
+    boolean configured = Lizzie.config != null && Lizzie.config.katagoCudaInt8GraphsOff;
+    if (rejectOverlappingBackgroundTask()) {
+      chkCudaInt8GraphsOff.setSelected(configured);
+      return;
+    }
+    boolean off = chkCudaInt8GraphsOff.isSelected();
+    if (off == configured) return;
+    try {
+      CudaKernelOptions.setInt8GraphsOff(off);
+      lblStatus.setText(
+          off
+              ? text("AutoSetup.cudaInt8GraphsOffMessage")
+              : text("AutoSetup.cudaInt8GraphsDefaultMessage"));
+      lblStatus.setForeground(TEXT_SECONDARY());
+    } catch (IOException e) {
+      chkCudaInt8GraphsOff.setSelected(configured);
+      onBackgroundError(e);
+    }
+    renderCudaInt8Status();
+  }
+
+  /**
+   * "Check now / retry": forgets the INT8 failure markers and stored probe results, then checks
+   * the main engine again in the background. Closing the dialog interrupts the check and stops its
+   * probe.
+   */
+  private void startCudaInt8Check() {
+    if (rejectOverlappingBackgroundTask()) return;
+    if (snapshot == null || !snapshot.hasEngine()) {
+      Utils.showMsg(text("AutoSetup.missingEngine"), this);
+      return;
+    }
+    SetupSnapshot source = snapshot;
+    setBusy(true, text("AutoSetup.cudaInt8Checking"), 0, -1);
+    startViewAction(
+        "katago-check-cuda-int8",
+        () -> {
+          Thread worker = Thread.currentThread();
+          return KataGoRuntimeHelper.recheckCudaInt8(source, worker::isInterrupted);
+        },
+        decision -> {
+          renderCudaKernelOptions();
+          setBusy(false, text(CudaInt8Support.reasonKey(decision)), 0, 0);
+        },
+        this::onBackgroundError);
   }
 
   private void updateCudaFusedFfnPreference() {
@@ -6390,6 +6549,8 @@ public class KataGoAutoSetupDialog extends JDialog {
     cmbExperimentalBackend.setEnabled(true);
     btnInstallExperimentalBackend.setEnabled(canInstallExperimentalBackend());
     chkCudaFusedFfn.setEnabled(true);
+    chkCudaInt8.setEnabled(true);
+    updateCudaInt8Controls();
     btnOptimizePerformance.setEnabled(canRunBenchmark());
     boolean experimentalAvailable = isExperimentalAppleSiliconTuningAvailable();
     btnExperimentalPerformance.setVisible(experimentalAvailable);

@@ -86,6 +86,10 @@ The setup page's CUDA kernel switch is one of those launch policies. Turning the
 CUTLASS fused FFN kernel off adds `cudaUseFusedFFN=false` to bundled CUDA launches,
 so a report measured with the other setting no longer matches and must be measured
 again. The default setting adds nothing and leaves existing fingerprints unchanged.
+The experimental INT8 switch is another: a launch for which INT8 is decided adds
+`cudaUseInt8=true`, and `cudaUseCudaGraphs=false` when its graphs box is off. Turning
+either on or off, or a change in that decision, therefore also invalidates a report
+measured the other way. With INT8 off nothing is added.
 
 Accepted parameters are added as a scene-specific launch overlay. The saved
 command remains unchanged. Whole-game overlays do not affect quick analysis or

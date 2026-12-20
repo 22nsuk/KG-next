@@ -842,6 +842,8 @@ class DiagnosticBundleExporterTest {
     ui.put("board-size", 19);
     ui.put("unknown-support-key", "SHOULD_OMIT");
     ui.put("password", "CANARY_PASSWORD_EXPORT");
+    ui.put("katago-cuda-int8-experimental", true);
+    ui.put("katago-cuda-int8-graphs", "off");
     config.put("ui", ui);
     JSONObject leelaz = new JSONObject();
     leelaz.put("command", "C:\\\\Users\\\\alice\\\\katago.exe gtp -model secret.bin");
@@ -884,6 +886,7 @@ class DiagnosticBundleExporterTest {
     assertTrue(names.contains("snapshots/runtime.json"));
     assertTrue(names.contains("snapshots/threads.txt"));
     assertTrue(names.contains("snapshots/engine-startup-failure.json"));
+    assertTrue(names.contains("snapshots/katago-cuda-options.json"));
     assertFalse(names.contains("app.log"));
     assertFalse(names.contains("crash.log"));
     assertFalse(names.contains("logs/lizzie/engine-trace.log"));
@@ -922,6 +925,13 @@ class DiagnosticBundleExporterTest {
     JSONObject exportedConfig = new JSONObject(text(entries, "snapshots/config.json"));
     assertEquals(19, exportedConfig.getJSONObject("ui").getInt("board-size"));
     assertFalse(exportedConfig.getJSONObject("ui").has("unknown-support-key"));
+    assertTrue(exportedConfig.getJSONObject("ui").getBoolean("katago-cuda-int8-experimental"));
+    assertEquals("off", exportedConfig.getJSONObject("ui").getString("katago-cuda-int8-graphs"));
+    JSONObject cudaOptions = new JSONObject(text(entries, "snapshots/katago-cuda-options.json"));
+    assertEquals("available", cudaOptions.getString("status"));
+    assertEquals("616.92", cudaOptions.getJSONObject("gates").getString("minDriverVersion"));
+    assertTrue(cudaOptions.has("lastDecisions"));
+    assertTrue(cudaOptions.has("disableMarkers"));
     assertFalse(exportedConfig.getJSONObject("ui").has("password"));
     JSONObject engine = exportedConfig.getJSONObject("leelaz");
     assertEquals("katago", engine.getString("kind"));

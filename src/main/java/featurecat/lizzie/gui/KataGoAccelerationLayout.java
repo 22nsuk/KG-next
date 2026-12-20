@@ -53,6 +53,49 @@ final class KataGoAccelerationLayout {
     return new WrappingActions(fusedFfn);
   }
 
+  /**
+   * The CUDA kernel switches: fused FFN, then the experimental INT8 switch with its notice, the
+   * graphs switch that belongs to it (indented), the INT8 status and its check button.
+   */
+  static JPanel kernelOptions(
+      JComponent fusedFfn,
+      JComponent int8,
+      JComponent int8Notice,
+      JComponent int8GraphsOff,
+      JComponent int8GraphsHint,
+      JComponent int8Status,
+      JComponent int8Check) {
+    JPanel column = new JPanel(new GridBagLayout());
+    column.setOpaque(false);
+    GridBagConstraints gbc = new GridBagConstraints();
+    gbc.gridx = 0;
+    gbc.gridy = 0;
+    gbc.weightx = 1;
+    gbc.anchor = GridBagConstraints.NORTHWEST;
+    gbc.fill = GridBagConstraints.HORIZONTAL;
+    gbc.insets = new Insets(0, 0, 6, 0);
+    column.add(new WrappingActions(fusedFfn), gbc);
+    gbc.gridy++;
+    gbc.insets = new Insets(4, 0, 2, 0);
+    column.add(new WrappingActions(int8), gbc);
+    gbc.gridy++;
+    gbc.insets = new Insets(0, 24, 4, 0);
+    column.add(int8Notice, gbc);
+    gbc.gridy++;
+    gbc.insets = new Insets(0, 24, 2, 0);
+    column.add(new WrappingActions(int8GraphsOff), gbc);
+    gbc.gridy++;
+    gbc.insets = new Insets(0, 48, 4, 0);
+    column.add(int8GraphsHint, gbc);
+    gbc.gridy++;
+    gbc.insets = new Insets(0, 24, 4, 0);
+    column.add(int8Status, gbc);
+    gbc.gridy++;
+    gbc.insets = new Insets(0, 24, 0, 0);
+    column.add(new WrappingActions(int8Check), gbc);
+    return column;
+  }
+
   static JPanel actionBlock(JLabel title, JComponent hint, JComponent actions) {
     JPanel block = new JPanel(new GridBagLayout());
     block.setOpaque(false);

@@ -114,7 +114,57 @@ Details:
 - The analysis engine prints its KataGo startup lines to the GTP console, where they look like errors. `Cuda backend: using CUTLASS fused FFN kernel` is one of them; it is information only, and it no longer appears after the kernel is turned off. With the bundled `gtp.cfg`, the main GTP engine writes this line only to KataGo's own log files (`gtp_logs`).
 - The diagnostics package records the setting as `katago-cuda-fused-ffn-disabled`.
 
-## 7. What should I include in a bug report
+## 7. Experimental INT8 kernels (NVIDIA CUDA)
+
+The bundled CUDA engine can run transformer models with KataGo's INT8 kernels. They are faster but slightly less accurate, so KG-next offers them as an experimental switch that is off by default:
+
+1. Open **KataGo Auto Setup → NVIDIA GPU speed** and check **Experimental INT8 kernels (faster, slightly less accurate)** under **CUDA kernel options**.
+2. Restart the engine. The setting applies from the next engine start.
+
+The status line under the box says whether the next engine start uses INT8 and, if not, why. **Check now / retry** checks again in the background.
+
+When INT8 is used. KG-next adds `cudaUseInt8=true` only when every condition below holds; anything it cannot confirm keeps INT8 off:
+
+- Windows with NVIDIA driver 616.92 or newer.
+- Every detected GPU is an RTX 40 series GPU (compute capability 8.9). Other GPUs have not been measured yet.
+- The updated bundled engine. Older bundled engines do not support INT8, and the status line then says that the engine use could not be confirmed.
+- A transformer model that the INT8 kernels fit, such as the default b11c768. Models that do not fit, such as the b10 lightweight model, keep running without INT8.
+- CUDA graphs on, unless you use the graphs switch below.
+- It applies to the main engine, the analysis engine and benchmarks. The AI coach, your own engines and KataGo contribution never use it.
+
+KG-next confirms the engine and model with one short benchmark run (the INT8 check) and stores the result for that engine, model, config, driver, GPUs and kernel switches, so later starts do not run it again.
+
+Do not turn `cudaUseInt8` on in a `.cfg` file or in the engine command yourself. KG-next leaves a value you set alone, so the checks above and the automatic shutoff below do not reach it. Do not add it to a contribution config either.
+
+Speed: on one RTX 4090 with the default b11c768 model, INT8 with CUDA graphs searched about 10–15% faster than the fused FFN kernel (§6); the gain is larger with fewer search threads. This was measured on one PC; other GPUs and models will differ.
+
+Accuracy (KG-next's INT8 precision acceptance test passed every pre-registered check):
+
+- In very short analysis (2 visits), winrates lean about +0.1 percentage points toward Black, +0.25 points in positions that are still undecided. The lean disappears as the search goes deeper.
+- INT8 is more sensitive to batch size: between batch 1 and 64 the raw winrate moves 0.235 points on average, against 0.072 for the fused FFN kernel.
+- In positions where INT8 recommends a different move, that move is about 0.18–0.25 points worse (a reference reading).
+
+**Turn off CUDA graphs while INT8 is on**:
+
+- With graphs off, most of the speed gain disappears; with few search threads it is slower than INT8 off (44 threads +1.5%, 16 threads −13.4%).
+- On driver 610.88 every INT8 failure happened with graphs on, and runs with graphs off had 0 failures in 76. The sample is small, so this does not show that graphs off is more stable. On 616.92, graphs on had 0 failures in 400.
+- So graphs stay on by default; the box is for users who prefer stability over speed.
+- If `cudaUseCudaGraphs` is turned off in a `.cfg` file, INT8 is not used (status: CUDA graphs are off). To turn graphs off, use this box instead.
+
+Stability and automatic shutoff:
+
+- On driver 610.88 the INT8 kernels rarely crashed the engine or returned wrong values. On 616.92 this did not reproduce. In a KG-next load test on 616.92, INT8 with CUDA 12.8 ran about 1.03 engine-hours per engine, the fused FFN control 0.52 and CUDA 13.2 0.26, all without an incident; a GPU error stress test failed 0 times in 400 runs on 616.92 against 5 in 142 on 610.88.
+- Limits of that test: zero incidents in that time still allows up to about 2.9 incidents per engine-hour (95% upper bound), so a rate of one per engine-hour cannot be ruled out. INT8 with graphs off was not part of this load test.
+- KG-next turns INT8 off for that engine, driver and GPUs when it sees an INT8 failure: a CUDA error or illegal memory access, a non-finite network output, a rejection of INT8 at engine start, or an analysis value that no board can produce (a score beyond the board area plus the komi plus one, or a winrate outside 0–100%). The main engine then restarts once without INT8, the analysis engine runs without it from its next start, and a benchmark asks you to run it again. The status line shows that INT8 was turned off after an error; **Check now / retry** clears that. A new engine or driver also lifts it.
+- The value check has limits. A wrong value that stays in range, such as a winrate, policy or ownership value, or a wrong score within the bound, cannot be caught. In rare positions with handicap compensation or many captures, a correct score can come near the bound; such a false alarm only turns INT8 off.
+- On driver 610.88 one corruption (values around 1e31) came from the FP32 evaluator in the same process as an INT8 one: corruption can spread between evaluators in one process. Each KG-next engine runs one evaluator per process.
+
+Other details:
+
+- Turning INT8 or the graphs box on or off changes the launch, so saved benchmark GPU settings and measured tuning stop applying; benchmark again.
+- The diagnostics package records the settings as `katago-cuda-int8-experimental` and `katago-cuda-int8-graphs`, and the checks in `snapshots/katago-cuda-options.json`: each check's result, the last decision of each engine kind, stored INT8 check results and shutoff markers.
+
+## 8. What should I include in a bug report
 
 The most useful items are:
 
