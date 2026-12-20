@@ -10,7 +10,9 @@ import unittest
 from validate_kg_metadata import CATALOG, DOCUMENTS, PROOF, documented_values, validate
 
 ROOT = Path(__file__).resolve().parents[1]
-FORK_COMMIT = 'c8cf2c3d565753a640cdaf55dd48a74699ed4804'
+FORK_COMMIT = 'a51f2e034a2735d7310fd7aafe38f15b0c29fa8d'
+# kg-next-a51f2e034a27 is upstream v1.19.0 plus fork changes; the other 13 engines stay on v1.18.2.
+FORK_VERSION = '1.19.0'
 # Documents that say which commit each engine is built from (the README links the catalog instead).
 SOURCE_DOCUMENTS = tuple(name for name in DOCUMENTS if name != 'README.md')
 # The default weight INSTALL and PACKAGES still described before R2a (#248).
@@ -84,6 +86,17 @@ class MetadataTests(unittest.TestCase):
         for name in SOURCE_DOCUMENTS:
             with self.subTest(document=name), self.replaced(name, FORK_COMMIT, FORK_COMMIT[:8]):
                 self.assert_outdated(name, FORK_COMMIT)
+
+    def test_documents_state_the_version_the_fork_engines_report(self):
+        catalog = json.loads((ROOT / CATALOG).read_text(encoding='utf-8'))
+        for asset_id in ('windows-nvidia', 'windows-nvidia-cuda13'):
+            self.assertEqual(FORK_VERSION, catalog['assets'][asset_id]['katagoVersion'])
+        self.assertNotEqual(FORK_VERSION, catalog['katagoVersion'])
+        for name in SOURCE_DOCUMENTS:
+            with self.subTest(document=name), self.replaced(name, f'`v{FORK_VERSION}`', '`v1.18.2`'):
+                self.assert_outdated(name, f'`v{FORK_VERSION}`')
+        with self.replaced('README.md', f'KataGo v{FORK_VERSION}', 'KataGo v1.18.2'):
+            self.assert_outdated('README.md', f'KataGo v{FORK_VERSION}')
 
     def test_engine_counts_follow_the_catalog(self):
         with self.replaced('docs/RELEASE_CHECKLIST.md', '目录中的 15 个引擎归档', '目录中的 16 个引擎归档'):

@@ -24,8 +24,12 @@ def documented_values(catalog: dict, proof: dict) -> dict[str, tuple[str, ...]]:
     base = catalog['katagoSourceCommit']
     sources = engine_sources(catalog)
     forks = tuple(commit for commit in sources if commit != base)
+    # A fork release reports its own KataGo version, which each document states with its commit.
+    fork_versions = tuple(dict.fromkeys(asset_source_identity(catalog, asset_id)['katagoVersion']
+                                        for commit in forks for asset_id in sources[commit]))
     total, from_base = len(catalog['assets']), len(sources.get(base, ()))
-    engines = (f"`v{catalog['katagoVersion']}`", base, *forks)
+    engines = (f"`v{catalog['katagoVersion']}`", base, *forks,
+               *(f"`v{version}`" for version in fork_versions))
     weight = (model['fileName'], f"· {model['publishedAt']}", f"{model['sizeBytes']:,}")
     release_tags = tuple(dict.fromkeys(asset_source_identity(catalog, asset_id)['releaseTag']
                                        for asset_id in catalog['assets']))
@@ -33,6 +37,7 @@ def documented_values(catalog: dict, proof: dict) -> dict[str, tuple[str, ...]]:
     # engines between sources fails here until the sentence is rewritten.
     return {
         'README.md': (f"KataGo v{catalog['katagoVersion']}", base, f"{from_base}개 자산",
+                      *(f"KataGo v{version}" for version in fork_versions),
                       model['fileName'], str(model['sizeBytes']), model['sha256'],
                       str(proof['rawSizeBytes']), proof['rawSha256']),
         'docs/INSTALL.md': engines + weight,
