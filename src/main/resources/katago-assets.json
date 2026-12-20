@@ -73,7 +73,8 @@
       "katagoSourceRepository": "https://github.com/22nsuk/KataGo",
       "engineReleaseRepository": "22nsuk/KataGo",
       "engineReleaseTag": "kg-next-c8cf2c3d5657",
-      "sourceMetadataSha256": "13e7c3cda473d15c1e444a796068415e66075ee89696830413d8092fbd8582a8"
+      "sourceMetadataSha256": "13e7c3cda473d15c1e444a796068415e66075ee89696830413d8092fbd8582a8",
+      "katagoVersion": "1.18.2"
     },
     "windows-nvidia-cuda13": {
       "platform": "windows-x64",
@@ -90,7 +91,8 @@
       "katagoSourceRepository": "https://github.com/22nsuk/KataGo",
       "engineReleaseRepository": "22nsuk/KataGo",
       "engineReleaseTag": "kg-next-c8cf2c3d5657",
-      "sourceMetadataSha256": "7102a9e33bd285afe4810c2b73509e0d966474f0cb31b847fab34a2fcd64b28c"
+      "sourceMetadataSha256": "7102a9e33bd285afe4810c2b73509e0d966474f0cb31b847fab34a2fcd64b28c",
+      "katagoVersion": "1.18.2"
     },
     "windows-tensorrt": {
       "platform": "windows-x64",

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import io
+import json
 from pathlib import Path
 import re
 import unittest
@@ -306,7 +307,7 @@ class ReleaseWorkflowIdentityWiringTest(unittest.TestCase):
         runtime_start = workflow.index("runtime_version_engines=(")
         static_start = workflow.index("driver_gated_static_engines=(")
         runtime_block = workflow[runtime_start:static_start]
-        static_end = workflow.index("tensorrt_engine=", static_start)
+        static_end = workflow.index("\n          )\n", static_start)
         static_block = workflow[static_start:static_end]
 
         for flavor in (
@@ -333,8 +334,39 @@ class ReleaseWorkflowIdentityWiringTest(unittest.TestCase):
             workflow,
         )
 
+    def test_windows_static_version_audit_expects_each_binary_s_own_catalog_asset(self) -> None:
+        # The fork CUDA engines report their own release's version (1.19.0 for kg-next-a51f2e034a27)
+        # while TensorRT stays on the catalog-wide one, so one shared expected version would fail.
+        workflow = self.workflow("build-windows-release.yml")
+        static_start = workflow.index("driver_gated_static_engines=(")
+        static_end = workflow.index("\n          )\n", static_start)
+        entries = re.findall(r'^            "([^"|]+)\|([^"]+)"$', workflow[static_start:static_end], re.M)
+        catalog = json.loads((self.root / "src/main/resources/katago-assets.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            [
+                ("windows-nvidia", "app-image-nvidia/KG-next NVIDIA/app/engines/katago/windows-x64/katago.exe"),
+                ("windows-nvidia-cuda13",
+                 "app-image-nvidia.cuda13/KG-next NVIDIA CUDA13/app/engines/katago/windows-x64/katago.exe"),
+                ("windows-nvidia",
+                 "app-image-nvidia.tensorrt/KG-next NVIDIA TensorRT/app/engines/katago/windows-x64/"
+                 "katago-human-sl-cuda.exe"),
+                ("windows-tensorrt",
+                 "app-image-nvidia.tensorrt/KG-next NVIDIA TensorRT/app/engines/katago/windows-x64/katago.exe"),
+            ],
+            [(asset_id, path.removeprefix("dist/windows/")) for asset_id, path in entries],
+        )
+        for asset_id, _ in entries:
+            self.assertIn(asset_id, catalog["assets"])
+        loop = workflow[static_end:workflow.index("audit_katago_package_metadata.py", static_end)]
+        self.assertIn('for spec in "${driver_gated_static_engines[@]}"; do', loop)
+        self.assertIn('IFS=\'|\' read -r asset_id engine <<<"$spec"', loop)
+        self.assertIn(
+            'expected_version="$(python3 scripts/katago_asset_catalog.py asset-version "$asset_id")"', loop)
+        self.assertIn('--expected-version "$expected_version"', loop)
+        self.assertNotIn("get katagoVersion", loop)
 
-CHECKLIST = Path(__file__).resolve().parents[1] / "docs" / "RELEASE_CHECKLIST.md"
+
+CHECKLIST =Path(__file__).resolve().parents[1] / "docs" / "RELEASE_CHECKLIST.md"
 # How a checklist step learns which release to write: the id of TAG's release, which gh prints
 # only while that release is a draft. A published, missing or unreadable release leaves it empty.
 DRAFT_ID_LOOKUP = (

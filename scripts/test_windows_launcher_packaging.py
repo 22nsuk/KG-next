@@ -262,7 +262,7 @@ def main() -> None:
     )
     require(workflow, 'runtime_version_engines=(', "build-windows-release.yml")
     require(workflow, 'driver_gated_static_engines=(', "build-windows-release.yml")
-    require(workflow, 'tensorrt_engine=', "build-windows-release.yml")
+    require(workflow, 'python3 scripts/katago_asset_catalog.py asset-version "$asset_id"', "build-windows-release.yml")
     require(workflow, '--expected-version "$(python3 scripts/katago_asset_catalog.py get katagoVersion)"', "build-windows-release.yml")
     require(package_script, "write_tensorrt_version_file", "package_windows_exe.sh")
     require(package_script, "Windows TensorRT bundle", "package_windows_exe.sh")
