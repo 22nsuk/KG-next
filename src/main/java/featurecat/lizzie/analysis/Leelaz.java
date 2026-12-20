@@ -443,7 +443,6 @@ public class Leelaz {
   private final AtomicReference<CudaInt8Support.FailureReason> cudaInt8Failure =
       new AtomicReference<>();
   private final AtomicBoolean cudaInt8RecoveryAttempted = new AtomicBoolean(false);
-  private static final long CUDA_INT8_STDERR_SETTLE_MILLIS = 1000L;
   public boolean isCheckingVersion;
   public volatile boolean isCheckingName;
   public String initialCommand;
@@ -10893,7 +10892,8 @@ public class Leelaz {
     }
     if (stderrReader == null) return;
     try {
-      stderrReader.awaitTermination(CUDA_INT8_STDERR_SETTLE_MILLIS, TimeUnit.MILLISECONDS);
+      stderrReader.awaitTermination(
+          CudaInt8Support.FAILURE_STDERR_SETTLE_MILLIS, TimeUnit.MILLISECONDS);
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();
     }

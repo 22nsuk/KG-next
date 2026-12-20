@@ -24,6 +24,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
@@ -174,6 +178,98 @@ class AnalysisEngineCudaInt8Test {
     AnalysisEngine plain = int8Engine(new StubProcess());
     setField(plain, "cudaInt8InjectedProcess", null);
     assertFalse(rejects(plain, List.of(move("D4", 55.0, 1.0e31)), null, data));
+  }
+
+  @Test
+  void abnormalEndLetsTheStderrReaderSeeTheFailureLineBeforeClosingIt() throws Exception {
+    AnalysisEngine engine = int8Engine(new StubProcess());
+
+    // The reader is busy elsewhere when stdout ends; the failure line still waits in stderr.
+    assertFalse(
+        stderrClosedWhileTheReaderIsParked(engine, true, 250),
+        "cleanup closed stderr before the INT8 failure watch could read it");
+
+    List<CudaInt8Support.DisableMarker> markers = CudaInt8Support.disableMarkers();
+    assertEquals(1, markers.size());
+    assertEquals(CudaInt8Support.FailureReason.RUNTIME_NONFINITE, markers.get(0).reason());
+  }
+
+  @Test
+  void plainLaunchesAndNormalQuitsStillCloseStderrAtOnce() throws Exception {
+    AnalysisEngine plain = int8Engine(new StubProcess());
+    setField(plain, "cudaInt8InjectedProcess", null);
+    assertTrue(stderrClosedWhileTheReaderIsParked(plain, true, 500));
+
+    AnalysisEngine quitting = int8Engine(new StubProcess());
+    assertTrue(stderrClosedWhileTheReaderIsParked(quitting, false, 500));
+    assertTrue(CudaInt8Support.disableMarkers().isEmpty());
+  }
+
+  /**
+   * Builds the engine's reader resources over a stderr that holds one failure line, parks the
+   * stderr reader, closes the resources ({@code abnormalEnd} as an unexpected stdout end does) and
+   * reports whether cleanup closed stderr within {@code parkMillis}, before the reader ran.
+   */
+  private static boolean stderrClosedWhileTheReaderIsParked(
+      AnalysisEngine engine, boolean abnormalEnd, long parkMillis) throws Exception {
+    CountDownLatch stderrClosed = new CountDownLatch(1);
+    InputStream stderr =
+        new ByteArrayInputStream("Got nonfinite for policy\n".getBytes(StandardCharsets.UTF_8)) {
+          @Override
+          public void close() throws IOException {
+            stderrClosed.countDown();
+            super.close();
+          }
+        };
+    Process process = (Process) getField(engine, "process");
+    Object resources = readerResources(engine, process, stderr);
+    Method readError = AnalysisEngine.class.getDeclaredMethod("readError", resources.getClass());
+    readError.setAccessible(true);
+    CountDownLatch release = new CountDownLatch(1);
+    ((ExecutorService) readerField(resources, "executorErr"))
+        .execute(
+            () -> {
+              try {
+                release.await();
+                readError.invoke(engine, resources);
+              } catch (ReflectiveOperationException | InterruptedException ignored) {
+                // The assertions below see a missing marker or an early close.
+              }
+            });
+    Method close = resources.getClass().getDeclaredMethod("close", boolean.class);
+    close.setAccessible(true);
+    close.invoke(resources, abnormalEnd);
+
+    boolean closedEarly = stderrClosed.await(parkMillis, TimeUnit.MILLISECONDS);
+    release.countDown();
+    ((CompletableFuture<?>) readerField(resources, "closed")).get(10, TimeUnit.SECONDS);
+    return closedEarly;
+  }
+
+  private static Object readerResources(AnalysisEngine engine, Process process, InputStream stderr)
+      throws Exception {
+    Class<?> type = Class.forName("featurecat.lizzie.analysis.AnalysisEngine$ReaderResources");
+    for (Constructor<?> constructor : type.getDeclaredConstructors()) {
+      if (constructor.getParameterCount() == 8) {
+        constructor.setAccessible(true);
+        return constructor.newInstance(
+            engine,
+            process,
+            null,
+            null,
+            null,
+            new ByteArrayInputStream(new byte[0]),
+            new ByteArrayOutputStream(),
+            stderr);
+      }
+    }
+    throw new NoSuchMethodException("AnalysisEngine.ReaderResources(...)");
+  }
+
+  private static Object readerField(Object resources, String name) throws Exception {
+    Field field = resources.getClass().getDeclaredField(name);
+    field.setAccessible(true);
+    return field.get(resources);
   }
 
   private AnalysisEngine int8Engine(Process process) throws Exception {

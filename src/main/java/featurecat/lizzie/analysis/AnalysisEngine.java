@@ -1059,6 +1059,13 @@ public class AnalysisEngine {
             executorErr.awaitTermination(
                 Math.max(0L, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
           }
+        } else if (preserveOutputTail
+            && isCudaInt8Launch(process)
+            && !cudaInt8FailureRecorded.get()) {
+          // An INT8 engine that died after startup can write its failure line last. Let the
+          // stderr reader see it before the stream closes, as Leelaz does before it recovers.
+          executorErr.awaitTermination(
+              CudaInt8Support.FAILURE_STDERR_SETTLE_MILLIS, TimeUnit.MILLISECONDS);
         }
       } catch (InterruptedException interrupted) {
         Thread.currentThread().interrupt();

@@ -40,6 +40,12 @@ public final class CudaInt8Support {
   public static final String COMPUTE_CAPABILITIES_PROPERTY =
       "lizzie.cuda.nvidiaComputeCapabilities";
 
+  /**
+   * How long an engine that died during an INT8 launch waits for its stderr reader before it
+   * recovers or closes the stream: the failure line can be the last thing the engine wrote.
+   */
+  public static final long FAILURE_STDERR_SETTLE_MILLIS = 1000L;
+
   static final int MIN_DRIVER_MAJOR = 616;
   static final int MIN_DRIVER_MINOR = 92;
   static final Set<String> ALLOWED_COMPUTE_CAPABILITIES = Set.of("8.9");
