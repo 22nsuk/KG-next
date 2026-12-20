@@ -357,6 +357,20 @@ class WorkflowContractTest(unittest.TestCase):
         self.assertLess(text.index("Audit and package the pinned CPU engine"),
                         text.index("Exercise the real native application with the real engine"))
 
+    def test_native_acceptance_exercises_the_shipped_fork_engine_source(self):
+        # The native job builds a CPU engine from the fork commit that the Windows CUDA packages
+        # ship, so KG-next's fork-only GTP contracts are tested against the engine users receive.
+        text = (WORKFLOWS / "move-focus-acceptance.yml").read_text()
+        commits = re.findall(r"(?m)^      KATAGO_PARAMETER_COMMIT: ([0-9a-f]{40})$", text)
+        self.assertEqual(1, len(commits))
+        catalog = json.loads((ROOT / "src/main/resources/katago-assets.json").read_text(encoding="utf-8"))
+        shipped = {catalog["assets"][target]["katagoSourceCommit"]
+                   for target in ("windows-nvidia", "windows-nvidia-cuda13")}
+        self.assertEqual({commits[0]}, shipped)
+        native = (ROOT / "src/test/java/featurecat/lizzie/gui/MoveFocusNativeAcceptanceIT.java").read_text(
+            encoding="utf-8")
+        self.assertEqual(commits, re.findall(r'private static final String SOURCE = "([0-9a-f]{40})";', native))
+
     def test_native_cache_identity_covers_source_toolchain_and_build_definition(self):
         text = (WORKFLOWS / "move-focus-acceptance.yml").read_text()
         inputs = text.split("      - name: Identify native build inputs\n", 1)[1].split("      - name:", 1)[0]
