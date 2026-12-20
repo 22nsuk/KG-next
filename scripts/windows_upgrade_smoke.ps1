@@ -83,7 +83,7 @@ function Assert-NoBundledEngineStartupFailure {
     }
 
     $patterns = @(
-        'Got nonfinite for policy sum',
+        'Got nonfinite for',
         'Error creating directory',
         'Could not create file',
         'Uncaught exception'

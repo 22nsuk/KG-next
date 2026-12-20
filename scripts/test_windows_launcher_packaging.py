@@ -3,6 +3,7 @@
 
 from pathlib import Path
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -173,7 +174,18 @@ python3() {
             (directory / "z.dll").touch()
 
 
+def verify_engine_nonfinite_markers() -> None:
+    # Fork engines from kg-next-82329c7c4128 stop on non-finite policy, ownership or value outputs
+    # with "Got nonfinite for policy", "... for ownership", "... for nneval value" or
+    # "... for policy sum"; the smoke checks must catch every one, not only the policy sum.
+    for name in ("windows_smoke_test.ps1", "windows_upgrade_smoke.ps1", "windows_dual_cuda_test.ps1"):
+        text = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+        if not re.search(r"'Got nonfinite for(?:'|\|)", text) or "Got nonfinite for policy" in text:
+            raise AssertionError(f"{name} must fail on every 'Got nonfinite for' engine error")
+
+
 def main() -> None:
+    verify_engine_nonfinite_markers()
     package_script = (ROOT / "scripts/package_windows_exe.sh").read_text(encoding="utf-8")
     verify_manual_core_update(package_script)
     verify_engine_staging(package_script)
