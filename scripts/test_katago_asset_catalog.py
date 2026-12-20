@@ -41,6 +41,55 @@ class KataGoAssetCatalogTest(unittest.TestCase):
 
         self.assertEqual("cuda12.8-cudnn9", completed.stdout.strip())
 
+    def test_cli_reports_the_version_each_asset_s_engine_reports(self):
+        catalog = katago_asset_catalog.load_catalog(katago_asset_catalog.DEFAULT_CATALOG)
+
+        def asset_version(asset_id):
+            return subprocess.run(
+                [sys.executable, str(Path(katago_asset_catalog.__file__)), "asset-version", asset_id],
+                check=True, capture_output=True, text=True,
+            ).stdout.strip()
+
+        for asset_id in katago_asset_catalog.CUSTOM_CUDA_TARGETS:
+            self.assertEqual(catalog["assets"][asset_id]["katagoVersion"], asset_version(asset_id))
+        for asset_id in ("windows-tensorrt", "windows-cpu", "linux-nvidia", "macos-arm64"):
+            self.assertEqual(catalog["katagoVersion"], asset_version(asset_id))
+        missing = subprocess.run(
+            [sys.executable, str(Path(katago_asset_catalog.__file__)), "asset-version", "windows-unknown"],
+            capture_output=True, text=True,
+        )
+        self.assertNotEqual(0, missing.returncode)
+        self.assertEqual("", missing.stdout)
+
+    def test_only_fork_assets_state_their_own_katago_version(self):
+        catalog = katago_asset_catalog.load_catalog(katago_asset_catalog.DEFAULT_CATALOG)
+        for value in (None, "", "1.19", "v1.19.0", "1.19.0-rc1", 1.19):
+            candidate = json.loads(json.dumps(catalog))
+            if value is None:
+                del candidate["assets"]["windows-nvidia-cuda13"]["katagoVersion"]
+            else:
+                candidate["assets"]["windows-nvidia-cuda13"]["katagoVersion"] = value
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                katago_asset_catalog.validate_catalog(candidate)
+        candidate = json.loads(json.dumps(catalog))
+        candidate["assets"]["windows-tensorrt"]["katagoVersion"] = "1.19.0"
+        with self.assertRaisesRegex(ValueError, "cannot override source identity"):
+            katago_asset_catalog.validate_catalog(candidate)
+
+    def test_only_windows_nvidia_records_the_executable_its_previous_pin_shipped(self):
+        catalog = katago_asset_catalog.load_catalog(katago_asset_catalog.DEFAULT_CATALOG)
+        nvidia = catalog["assets"]["windows-nvidia"]
+        self.assertRegex(nvidia["previousExecutableSha256"], r"^[0-9a-f]{64}$")
+        self.assertNotEqual(nvidia["executableSha256"], nvidia["previousExecutableSha256"])
+        for asset_id, value in (("windows-nvidia", "0" * 63), ("windows-nvidia", "A" * 64),
+                                ("windows-nvidia", nvidia["executableSha256"]),
+                                ("windows-nvidia-cuda13", "0" * 64), ("windows-tensorrt", "0" * 64)):
+            candidate = json.loads(json.dumps(catalog))
+            candidate["assets"][asset_id]["previousExecutableSha256"] = value
+            with self.subTest(asset_id=asset_id, value=value), \
+                    self.assertRaisesRegex(ValueError, "invalid previousExecutableSha256"):
+                katago_asset_catalog.validate_catalog(candidate)
+
     def test_optional_cuda13_uses_verified_official_asset(self):
         catalog = self.source_catalog()
         asset = catalog['assets']['windows-nvidia-cuda13']

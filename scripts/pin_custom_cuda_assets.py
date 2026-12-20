@@ -8,6 +8,7 @@ import copy
 import hashlib
 import json
 from pathlib import Path
+import re
 import zipfile
 
 from katago_asset_catalog import (
@@ -15,6 +16,10 @@ from katago_asset_catalog import (
     SOURCE_COMMIT_RE, load_catalog, validate_catalog,
 )
 from stage_katago_source_release import digest, verify_archive
+
+# `katago version` prints the release first; the build CI recorded that output in the
+# hash-pinned source metadata after running the packaged executable.
+VERSION_OUTPUT_RE = re.compile(r"KataGo v([0-9]+\.[0-9]+\.[0-9]+)\r?\n")
 
 
 def pin(base_catalog: Path, cuda12: Path, cuda13: Path, source_commit: str,
@@ -32,7 +37,11 @@ def pin(base_catalog: Path, cuda12: Path, cuda13: Path, source_commit: str,
                                   source_repository=CUSTOM_SOURCE_REPOSITORY)
         with zipfile.ZipFile(archive) as opened:
             metadata_digest = hashlib.sha256(opened.read("source-release.json")).hexdigest()
+        version = VERSION_OUTPUT_RE.match(metadata.get("versionOutput", ""))
+        if version is None:
+            raise ValueError(f"{target}: version output does not start with the KataGo version")
         asset = catalog["assets"][target]
+        replaced_executable = asset.get("executableSha256", "")
         for field in ("downloadUrl", "inventorySha256"):
             asset.pop(field, None)
         asset.update(origin="project-source-build", katagoSourceCommit=source_commit,
@@ -40,7 +49,12 @@ def pin(base_catalog: Path, cuda12: Path, cuda13: Path, source_commit: str,
                      engineReleaseRepository=CUSTOM_ENGINE_REPOSITORY, engineReleaseTag=tag,
                      assetName=name, sizeBytes=archive.stat().st_size, sha256=digest(archive),
                      executableSha256=metadata["executable"]["sha256"],
-                     sourceMetadataSha256=metadata_digest, zlibLinkage="static")
+                     sourceMetadataSha256=metadata_digest, zlibLinkage="static",
+                     katagoVersion=version.group(1))
+        # An app-only update keeps the TensorRT HumanSL companion, a copy of the windows-nvidia
+        # executable, so the app keeps accepting the one this pin replaces.
+        if target == "windows-nvidia" and replaced_executable != asset["executableSha256"]:
+            asset["previousExecutableSha256"] = replaced_executable
     validate_catalog(catalog)
     output.parent.mkdir(parents=True, exist_ok=True)
     # Both archives must verify before any generated catalog becomes visible.

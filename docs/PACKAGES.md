@@ -137,7 +137,7 @@ ROCm 实验包内部路径较长：请先把 zip 移到 `C:\KG` 这类短目录�
 
 当前整合包默认使用：
 
-- KataGo 版本输出：`v1.18.2`，全部 15 个平台/后端都是项目自编译产物，不是官方发布二进制：其中 13 个使用官方已合并提交 `47aadc08518b3e121f22539796c911002f699584`，Windows NVIDIA 的 2 个（CUDA 12.8、CUDA 13.2）使用 `22nsuk/KataGo` 的提交 `c8cf2c3d565753a640cdaf55dd48a74699ed4804`；Linux NVIDIA 为兼容系统运行时继续使用 CUDA `12.1`
+- KataGo 版本输出：Windows NVIDIA 的 2 个为 `v1.19.0`，其余为 `v1.18.2`。全部 15 个平台/后端都是项目自编译产物，不是官方发布二进制：其中 13 个使用官方已合并提交 `47aadc08518b3e121f22539796c911002f699584`，Windows NVIDIA 的 2 个（CUDA 12.8、CUDA 13.2）使用 `22nsuk/KataGo` 的提交 `a51f2e034a2735d7310fd7aafe38f15b0c29fa8d`；Linux NVIDIA 为兼容系统运行时继续使用 CUDA `12.1`
 - 引擎下载、完整包和按需修复使用同一批固定 SHA-256 的产物。构建失败不得回退旧引擎；来源、编译器、依赖及真实硬件验收范围见归档内 `source-release.json` 和 [自编译说明](KATAGO_SOURCE_BUILD.md)
 - 默认权重：官方旗舰 B11 Transformer `kata1-tf3-b11c768-s12382M-d6533M.bin.gz`，界面显示为“Transformer B11 · 2026-11-01”
 - 默认权重大小：`262,041,254` 字节（约 250 MiB），SHA-256：`956c98c653825131233ca63ffe39f2a2270db957faf8650cddc8a60165b438a1`
@@ -146,7 +146,7 @@ ROCm 实验包内部路径较长：请先把 zip 移到 `C:\KG` 这类短目录�
 - Windows NVIDIA 运行时同时携带对应版本的 NVRTC 编译器与 builtins，发布审计会检查精确 DLL、官方资产 SHA 和 manifest 记录，避免解压即引擎启动失败
 - 驱动 `570.65` 及以上直接加载；`528.33–570.64` 首次执行一次轻量真实推理探测；更旧驱动显示明确修复状态，不静默切换后端
 - Transformer 在 CUDA、Metal 上性能更好；OpenCL 仍可离线使用，但通常更慢
-- `windows-x64-app-update.zip` 只更新主程序，不包含新引擎或 B11；同树选点评估需要新完整包或支持 `focus` 的引擎。不支持时保留普通分析，选点评估不可用，不启动第二个引擎或切回旧协议
+- `windows-x64-app-update.zip` 只更新主程序，不包含新引擎或 B11；同树选点评估需要新完整包或支持 `focus` 的引擎。不支持时保留普通分析，选点评估不可用，不启动第二个引擎或切回旧协议。已安装的 TensorRT 保留 AI 陪练使用的 CUDA 伴随引擎：上一版 Windows NVIDIA 引擎的伴随引擎仍可运行，下次在 `KataGo 一键设置` 修复或重装 TensorRT 时换成当前版本；更早的伴随引擎需先修复
 - 完整包升级只迁移仍使用旧内置 `zhizi 28B` / `default.bin.gz` 的托管引擎；自定义权重、远程算力和启动方式不会被覆盖
 - 快速曲线轻量模型：可在 `KataGo 一键设置 -> 权重管理` 按需下载官方 `b10c384h6nbttflrs.bin.gz`（约 38 MB），不进入完整包或普通引擎列表。它只补齐已加载棋谱的缺失曲线，主棋盘分析、对局或整盘精析开始时会退出并释放显存
 - TensorRT 可选后端：RTX 30 系及以下（RTX 20、GTX 16、RTX 30）用户可在软件内 `KataGo 一键设置` 中按需安装，支持断点续传；RTX 40/50 优先使用 CUDA。速度以本机实测为准。Release 上的 TensorRT 分卷包只是可选离线路径

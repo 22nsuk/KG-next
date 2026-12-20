@@ -40,6 +40,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
@@ -1061,6 +1062,30 @@ public final class KataGoAutoSetupHelper {
     return version.isEmpty() ? running : "KataGo v" + version + "\n" + running;
   }
 
+  /**
+   * Returns the KataGo version of the catalog asset that {@code manifest} installed, or an empty
+   * string. The manifest's "KataGo release" line is the catalog-wide release tag, which a fork
+   * engine does not report, so only an asset whose archive digest matches the catalog is named by
+   * its own version; an engine an app-only update left behind keeps the line it was packaged with.
+   */
+  private static String catalogAssetVersion(Path manifest) {
+    if (!Files.isRegularFile(manifest)) {
+      return "";
+    }
+    try {
+      Map<String, String> values = KataGoEngineManifest.readStrict(manifest);
+      if (values == null) {
+        return "";
+      }
+      KataGoAssetCatalog.Asset asset = ASSET_CATALOG.assets().get(values.get("Asset ID"));
+      return asset != null && asset.sha256().equals(values.get("Asset SHA-256"))
+          ? asset.katagoVersion()
+          : "";
+    } catch (IOException e) {
+      return "";
+    }
+  }
+
   private static String readEngineManifestVersion(Path enginePath) {
     if (enginePath == null) {
       return "";
@@ -1068,6 +1093,11 @@ public final class KataGoAutoSetupHelper {
     Path engineDir = enginePath.toAbsolutePath().normalize().getParent();
     if (engineDir == null) {
       return "";
+    }
+    String catalogVersion =
+        catalogAssetVersion(engineDir.resolve("lizzieyzy-next-katago-engine-manifest.txt"));
+    if (!catalogVersion.isEmpty()) {
+      return catalogVersion;
     }
     LinkedHashSet<Path> manifests = new LinkedHashSet<Path>();
     manifests.add(engineDir.resolve("lizzieyzy-next-katago-engine-manifest.txt"));

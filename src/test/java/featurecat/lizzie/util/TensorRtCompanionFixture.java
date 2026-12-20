@@ -204,6 +204,7 @@ public final class TensorRtCompanionFixture {
     public void close() {
       KataGoRuntimeHelper.setKatagoExecutableSha256ForTests(null);
       KataGoRuntimeHelper.setHumanSlCompanionSha256ForTests(null);
+      KataGoRuntimeHelper.setPreviousHumanSlCompanionSha256ForTests(null);
       previousProperties.forEach(
           (key, value) -> {
             if (value == null) {

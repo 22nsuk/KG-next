@@ -20,6 +20,8 @@ import test_stage_katago_source_release
 
 
 COMMIT = "a" * 40
+# A fork release can report a newer KataGo than the catalog-wide version (kg-next-a51f2e034a27: 1.19.0).
+VERSION_LINE = "KataGo v1.19.0"
 
 
 class CustomCudaAssetsTest(unittest.TestCase):
@@ -40,7 +42,8 @@ class CustomCudaAssetsTest(unittest.TestCase):
                             sourceRepository="https://github.com/22nsuk/KataGo", sourceCommit=COMMIT,
                             buildStatus="PASS", packagingStatus="PASS", dependencyAuditStatus="PASS",
                             hardwareAcceptanceStatus="PENDING_HARDWARE", hardwareAcceptanceReason="synthetic fixture",
-                            dependencyLockSha256="b" * 64, versionOutput=f"Git revision: {COMMIT}\n",
+                            dependencyLockSha256="b" * 64,
+                            versionOutput=f"{VERSION_LINE}\nGit revision: {COMMIT}\n",
                             runtimeProfile="cuda13.2-cudnn9.24" if cuda13 else "cuda12.8-cudnn9.8",
                             dependencies=[
                                 dict(name="zlib", version="1.3.1", sha256="9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23",
@@ -93,7 +96,33 @@ class CustomCudaAssetsTest(unittest.TestCase):
             self.assertEqual(hashlib.sha256(self.archives[target].read_bytes()).hexdigest(), asset["sha256"])
             self.assertEqual(f"https://github.com/22nsuk/KataGo/releases/download/kg-next-{COMMIT[:12]}/"
                              + asset["assetName"], asset_download_url(generated, target))
+            self.assertEqual("1.19.0", asset["katagoVersion"])
         self.assertEqual(15, len(generated["assets"]))
+        self.assertEqual(baseline["katagoVersion"], generated["katagoVersion"])
+        self.assertEqual(baseline["assets"]["windows-nvidia"]["executableSha256"],
+                         generated["assets"]["windows-nvidia"]["previousExecutableSha256"])
+        self.assertNotIn("previousExecutableSha256", generated["assets"]["windows-nvidia-cuda13"])
+
+    def test_repinning_the_same_executable_keeps_the_previous_one(self):
+        first = self.pin()
+        again = self.root / "again.json"
+        second = pin(self.output, self.archives["windows-nvidia"], self.archives["windows-nvidia-cuda13"],
+                     COMMIT, f"kg-next-{COMMIT[:12]}", again)
+        self.assertEqual(first["assets"]["windows-nvidia"]["previousExecutableSha256"],
+                         second["assets"]["windows-nvidia"]["previousExecutableSha256"])
+        self.assertNotEqual(second["assets"]["windows-nvidia"]["executableSha256"],
+                            second["assets"]["windows-nvidia"]["previousExecutableSha256"])
+
+    def test_rejects_version_output_that_does_not_name_the_release_first(self):
+        original = self.archives["windows-nvidia"].read_bytes()
+        for output in (f"Git revision: {COMMIT}\n", f"KataGo v1.19\nGit revision: {COMMIT}\n",
+                       f"Using CUDA backend\n{VERSION_LINE}\nGit revision: {COMMIT}\n",
+                       f"KataGo v1.19.0-beta\nGit revision: {COMMIT}\n"):
+            self.archives["windows-nvidia"].write_bytes(original)
+            self.rewrite_metadata("windows-nvidia", lambda m: m.update(versionOutput=output))
+            with self.subTest(output=output), self.assertRaisesRegex(ValueError, "KataGo version"):
+                self.pin()
+            self.assertFalse(self.output.exists())
 
     def test_prepare_and_audit_both_custom_profiles_without_dynamic_zlib(self):
         catalog = self.pin()
@@ -131,7 +160,8 @@ class CustomCudaAssetsTest(unittest.TestCase):
         for field, value in (("engineReleaseRepository", "evil/KataGo"), ("engineReleaseTag", "latest"),
                              ("engineReleaseTag", "kg-next-000000000000"), ("katagoSourceCommit", "master"),
                              ("katagoSourceRepository", "https://github.com/lightvector/KataGo"),
-                             ("sourceMetadataSha256", ""), ("origin", "official-release")):
+                             ("sourceMetadataSha256", ""), ("origin", "official-release"),
+                             ("katagoVersion", ""), ("katagoVersion", "1.19")):
             candidate = copy.deepcopy(catalog)
             candidate["assets"]["windows-nvidia"][field] = value
             with self.subTest(field=field), self.assertRaises(ValueError):

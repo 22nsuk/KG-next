@@ -13,12 +13,16 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CATALOG = ROOT / "src" / "main" / "resources" / "katago-assets.json"
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 SOURCE_COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
+KATAGO_VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 PROJECT_REPOSITORY = "wimi321/lizzieyzy-next"
 CUSTOM_ENGINE_REPOSITORY = "22nsuk/KataGo"
 CUSTOM_SOURCE_REPOSITORY = "https://github.com/22nsuk/KataGo"
 CUSTOM_CUDA_TARGETS = {"windows-nvidia", "windows-nvidia-cuda13"}
+# A fork release is its own KataGo source, so it also states the version its engine reports;
+# that version can differ from the catalog-wide katagoVersion of the other assets.
 SOURCE_OVERRIDE_FIELDS = (
-    "katagoSourceCommit", "katagoSourceRepository", "engineReleaseRepository", "engineReleaseTag"
+    "katagoSourceCommit", "katagoSourceRepository", "engineReleaseRepository", "engineReleaseTag",
+    "katagoVersion",
 )
 
 
@@ -83,6 +87,13 @@ def validate_catalog(catalog: dict[str, Any]) -> None:
             raise ValueError(f"asset {asset_id} requires inventorySha256")
         if executable_sha and not SHA256_RE.fullmatch(executable_sha):
             raise ValueError(f"asset {asset_id} has invalid executableSha256")
+        # The TensorRT HumanSL companion is a copy of the windows-nvidia executable, and an app-only
+        # update keeps installed engines; the app also accepts the executable the previous pin shipped.
+        previous_sha = asset.get("previousExecutableSha256")
+        if previous_sha is not None and (asset_id != "windows-nvidia"
+                                         or not SHA256_RE.fullmatch(str(previous_sha))
+                                         or previous_sha == executable_sha):
+            raise ValueError(f"asset {asset_id} has invalid previousExecutableSha256")
         linkage = asset.get("zlibLinkage", "dynamic")
         if linkage not in ("dynamic", "static"):
             raise ValueError(f"asset {asset_id} has invalid zlibLinkage")
@@ -135,9 +146,11 @@ def asset_source_identity(catalog: dict[str, Any], asset_id: str) -> dict[str, s
     if overridden:
         if asset_id not in CUSTOM_CUDA_TARGETS or asset.get("origin") != "project-source-build":
             raise ValueError(f"asset {asset_id} cannot override source identity")
-        commit, repository, release_repository, tag = (require_text(asset, field) for field in SOURCE_OVERRIDE_FIELDS)
+        commit, repository, release_repository, tag, version = (
+            require_text(asset, field) for field in SOURCE_OVERRIDE_FIELDS)
         if (not SOURCE_COMMIT_RE.fullmatch(commit) or repository != CUSTOM_SOURCE_REPOSITORY
-                or release_repository != CUSTOM_ENGINE_REPOSITORY or tag != f"kg-next-{commit[:12]}"):
+                or release_repository != CUSTOM_ENGINE_REPOSITORY or tag != f"kg-next-{commit[:12]}"
+                or not KATAGO_VERSION_RE.fullmatch(version)):
             raise ValueError(f"asset {asset_id} has invalid custom source release identity")
         profile = "cuda12.8-cudnn9" if asset_id == "windows-nvidia" else "cuda13.2-cudnn9.24"
         if asset.get("backend") != "cuda" or asset.get("platform") != "windows-x64" or asset.get("runtimeProfile") != profile:
@@ -156,8 +169,9 @@ def asset_source_identity(catalog: dict[str, Any], asset_id: str) -> dict[str, s
         repository = "https://github.com/lightvector/KataGo"
         release_repository = catalog.get("engineReleaseRepository", "lightvector/KataGo")
         tag = catalog.get("engineReleaseTag", catalog["katagoReleaseTag"])
+        version = catalog.get("katagoVersion", "")
     return dict(sourceCommit=commit, sourceRepository=repository,
-                releaseRepository=release_repository, releaseTag=tag)
+                releaseRepository=release_repository, releaseTag=tag, katagoVersion=version)
 
 
 def validate_entry(entry: Any, label: str) -> None:
@@ -231,6 +245,9 @@ def main() -> int:
     asset_url_parser.add_argument("asset_id")
     asset_origin_parser = subparsers.add_parser("asset-origin")
     asset_origin_parser.add_argument("asset_id")
+    asset_version_parser = subparsers.add_parser(
+        "asset-version", help="KataGo version the asset's engine reports (its own source's version)")
+    asset_version_parser.add_argument("asset_id")
     args = parser.parse_args()
 
     catalog = load_catalog(args.catalog)
@@ -242,6 +259,10 @@ def main() -> int:
         print(asset_download_url(catalog, args.asset_id))
     if args.command == "asset-origin":
         print(asset_origin_for(catalog, args.asset_id))
+    if args.command == "asset-version":
+        if args.asset_id not in catalog["assets"]:
+            raise KeyError(f"unknown catalog asset: {args.asset_id}")
+        print(asset_source_identity(catalog, args.asset_id)["katagoVersion"])
     if args.command == "engine-release-base":
         print(engine_release_base(catalog))
     if args.command == "get":

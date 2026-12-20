@@ -89,7 +89,7 @@ Windows `portable.zip` 把配置、日志、棋谱、权重和软件内安装的
 
 本次内嵌浏览器升级至 JCEF 152.0.6 / Chromium 152.0.7977.83，需要 Windows 10+ 或 macOS 13+。**从 JCEF 127 旧包升级请使用新完整包，不能只覆盖 `windows-x64-app-update.zip`。** 新版 JAR 不会加载旧版浏览器运行时，也不会自动下载替代运行时；参见[安装说明](docs/INSTALL.md)。
 
-完整包的 CPU、OpenCL、CUDA、TensorRT、Metal 后端和 Linux 包均使用 KataGo `v1.18.2`。Linux NVIDIA 仍使用 CUDA 12.1，以兼顾系统运行环境。
+完整包的 CPU、OpenCL、CUDA、TensorRT、Metal 后端和 Linux 包均使用 KataGo `v1.18.2`；Windows NVIDIA（CUDA 12.8、CUDA 13.2）包除外，使用由 [22nsuk/KataGo](https://github.com/22nsuk/KataGo) 构建的 KataGo `v1.19.0`。Linux NVIDIA 仍使用 CUDA 12.1，以兼顾系统运行环境。
 
 默认模型为 `kata1-tf3-b11c768-s12382M-d6533M.bin.gz`。引擎与模型以 `src/main/resources/katago-assets.json` 为准；此模型未在本次工作中进行 GPU 性能对比。
 

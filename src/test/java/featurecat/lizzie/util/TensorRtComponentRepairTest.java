@@ -68,6 +68,7 @@ public class TensorRtComponentRepairTest {
   @AfterEach
   void restoreProductionCompanionDigest() {
     KataGoRuntimeHelper.setHumanSlCompanionSha256ForTests(null);
+    KataGoRuntimeHelper.setPreviousHumanSlCompanionSha256ForTests(null);
     KataGoRuntimeHelper.setKatagoExecutableSha256ForTests(null);
     KataGoRuntimeHelper.setTensorRtDirectoryMoveForTests(null);
     KataGoRuntimeHelper.setTensorRtDirectoryCopyForTests(null);
@@ -240,6 +241,70 @@ public class TensorRtComponentRepairTest {
                           assertTrue(reused.companionReady);
                           assertEquals(0, server.requests());
                         }
+                      }));
+        });
+  }
+
+  @Test
+  void repairReplacesThePreviousPinsCompanionThatStartupStillAccepts() throws Exception {
+    withOsName(
+        WINDOWS_OS_NAME,
+        () -> {
+          Path tempRoot = Files.createTempDirectory("tensorrt-repair-previous-companion");
+          Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
+          SetupSnapshot snapshot = createDirectMlSnapshot(tempRoot);
+          RepairFixtures fixtures = createRepairFixtures(tempRoot);
+
+          withRepairFixtures(
+              fixtures,
+              true,
+              () ->
+                  withConfig(
+                      runtimeWorkDirectory,
+                      () -> {
+                        seedDirectMlProfiles(snapshot);
+                        KataGoRuntimeHelper.repairTensorRtComponents(
+                            snapshot, null, new DownloadSession());
+                        Path engineDir = tensorRtEngineDir(runtimeWorkDirectory);
+                        Path companion =
+                            engineDir.resolve(KataGoRuntimeHelper.HUMAN_SL_CUDA_COMPANION_NAME);
+                        Path manifest =
+                            engineDir.resolve("lizzieyzy-next-katago-engine-manifest.txt");
+                        // An app-only update left the previous pin's companion behind.
+                        Files.writeString(companion, "previous companion");
+                        String previous = sha256(companion);
+                        Files.writeString(
+                            manifest,
+                            Files.readString(manifest)
+                                .replace(
+                                    "HumanSL companion SHA-256: " + EMPTY_FILE_SHA256,
+                                    "HumanSL companion SHA-256: " + previous));
+                        KataGoRuntimeHelper.setPreviousHumanSlCompanionSha256ForTests(previous);
+                        TensorRtInstallStatus kept =
+                            KataGoRuntimeHelper.inspectTensorRtInstall(snapshot);
+                        assertTrue(kept.companionReady);
+                        assertTrue(kept.engineCurrent);
+
+                        try (CountingFixtureServer server =
+                            CountingFixtureServer.start(
+                                Files.readAllBytes(fixtures.companionZip))) {
+                          System.setProperty("lizzie.tensorrt.companion.url", server.url());
+                          System.setProperty(
+                              "lizzie.tensorrt.companion.sha256", fixtures.companionSha256);
+                          System.setProperty(
+                              "lizzie.tensorrt.companion.size",
+                              Long.toString(fixtures.companionSize));
+
+                          TensorRtInstallStatus repaired =
+                              KataGoRuntimeHelper.repairTensorRtComponents(
+                                  snapshot, null, new DownloadSession());
+                          assertTrue(repaired.companionReady);
+                          assertEquals(1, server.requests());
+                        }
+                        assertEquals(EMPTY_FILE_SHA256, sha256(companion));
+                        assertTrue(
+                            Files.readString(manifest)
+                                .contains("HumanSL companion SHA-256: " + EMPTY_FILE_SHA256));
                       }));
         });
   }

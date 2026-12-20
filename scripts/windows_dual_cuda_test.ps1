@@ -79,7 +79,7 @@ $results = foreach ($variant in $variants) {
         $exitCode = $process.ExitCode
         $text = $stdoutTask.GetAwaiter().GetResult() + "`n" + $stderrTask.GetAwaiter().GetResult()
         if ($exitCode -ne 0) { throw "Engine exited with code $exitCode" }
-        if ($text -match 'Got nonfinite for policy sum|Error creating directory|Could not create file|Uncaught exception') {
+        if ($text -match 'Got nonfinite for|Error creating directory|Could not create file|Uncaught exception') {
             throw 'Engine output contains a fatal error; inspect the saved output'
         }
         if ($text -notmatch 'numSearchThreads\s*=\s*4:\s*1\s*/\s*1\s*positions,\s*visits/s\s*=\s*([0-9]+(?:\.[0-9]+)?)' -or

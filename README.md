@@ -70,9 +70,9 @@ Leela(0.11.0 포함), Leela Zero/leelaz, SAI 및 Pachi 엔진 지원은 종료�
 
 | 항목 | 기준값 |
 |---|---|
-| 기본 엔진 소스 버전 | **KataGo v1.18.2** |
+| 기존 13개 자산의 엔진 소스 버전 | **KataGo v1.18.2** |
 | 기존 13개 자산의 고정 엔진 소스 커밋 | `47aadc08518b3e121f22539796c911002f699584` |
-| Windows CUDA12·CUDA13 엔진 소스 | [22nsuk/KataGo](https://github.com/22nsuk/KataGo), 자산별 커밋·릴리스·해시는 [자산 목록](src/main/resources/katago-assets.json)에 고정 |
+| Windows CUDA12·CUDA13 엔진 소스 | [22nsuk/KataGo](https://github.com/22nsuk/KataGo)의 **KataGo v1.19.0**, 자산별 커밋·릴리스·해시는 [자산 목록](src/main/resources/katago-assets.json)에 고정 |
 | 지정 모델의 압축 전 파일명 | **`kata1-tf3-b11c768-s12382M-d6533M.bin`** |
 | 공식 다운로드·패키지 형식 | `kata1-tf3-b11c768-s12382M-d6533M.bin.gz` |
 | 압축 파일 크기 | `262041254` 바이트(약 250 MiB) |

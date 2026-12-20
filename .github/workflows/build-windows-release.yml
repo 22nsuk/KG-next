@@ -420,12 +420,14 @@ jobs:
             "dist/windows/app-image-experimental.rocm.gfx1151/KG-next ROCm gfx1151 Experimental/app/engines/katago/windows-x64/katago.exe"
             "dist/windows/app-image-experimental.rocm.gfx120x/KG-next ROCm gfx120x Experimental/app/engines/katago/windows-x64/katago.exe"
           )
+          # Each driver-gated binary is audited against the version of the catalog asset it
+          # comes from: the fork CUDA assets carry their own release's KataGo version.
           driver_gated_static_engines=(
-            "dist/windows/app-image-nvidia/KG-next NVIDIA/app/engines/katago/windows-x64/katago.exe"
-            "dist/windows/app-image-nvidia.cuda13/KG-next NVIDIA CUDA13/app/engines/katago/windows-x64/katago.exe"
-            "dist/windows/app-image-nvidia.tensorrt/KG-next NVIDIA TensorRT/app/engines/katago/windows-x64/katago-human-sl-cuda.exe"
+            "windows-nvidia|dist/windows/app-image-nvidia/KG-next NVIDIA/app/engines/katago/windows-x64/katago.exe"
+            "windows-nvidia-cuda13|dist/windows/app-image-nvidia.cuda13/KG-next NVIDIA CUDA13/app/engines/katago/windows-x64/katago.exe"
+            "windows-nvidia|dist/windows/app-image-nvidia.tensorrt/KG-next NVIDIA TensorRT/app/engines/katago/windows-x64/katago-human-sl-cuda.exe"
+            "windows-tensorrt|dist/windows/app-image-nvidia.tensorrt/KG-next NVIDIA TensorRT/app/engines/katago/windows-x64/katago.exe"
           )
-          tensorrt_engine="dist/windows/app-image-nvidia.tensorrt/KG-next NVIDIA TensorRT/app/engines/katago/windows-x64/katago.exe"
           for engine in "${runtime_version_engines[@]}"; do
             test -f "$engine"
             version_output="$("$engine" version 2>&1)"
@@ -436,18 +438,17 @@ jobs:
           # device. CUDA/TensorRT cannot pass the Windows loader on a hosted runner
           # without an NVIDIA display driver, so only those binaries use the static
           # marker audit after the runtime-file checks above.
-          python3 scripts/audit_katago_binary_version.py \
-            --expected-version "$(python3 scripts/katago_asset_catalog.py get katagoVersion)" \
-            --reject-version 1.17.0 \
-            --reject-version 1.17.1 \
-            --reject-version 1.17.2 \
-            "${driver_gated_static_engines[@]}"
-          python3 scripts/audit_katago_binary_version.py \
-            --expected-version "$(python3 scripts/katago_asset_catalog.py get katagoVersion)" \
-            --reject-version 1.17.0 \
-            --reject-version 1.17.1 \
-            --reject-version 1.17.2 \
-            "$tensorrt_engine"
+          for spec in "${driver_gated_static_engines[@]}"; do
+            IFS='|' read -r asset_id engine <<<"$spec"
+            expected_version="$(python3 scripts/katago_asset_catalog.py asset-version "$asset_id")"
+            test -n "$expected_version"
+            python3 scripts/audit_katago_binary_version.py \
+              --expected-version "$expected_version" \
+              --reject-version 1.17.0 \
+              --reject-version 1.17.1 \
+              --reject-version 1.17.2 \
+              "$engine"
+          done
           python3 scripts/audit_katago_package_metadata.py \
             --version-file "dist/windows/app-image-nvidia.tensorrt/KG-next NVIDIA TensorRT/app/engines/katago/VERSION.txt" \
             --engine-manifest "dist/windows/app-image-nvidia.tensorrt/KG-next NVIDIA TensorRT/app/engines/katago/windows-x64/lizzieyzy-next-katago-engine-manifest.txt" \

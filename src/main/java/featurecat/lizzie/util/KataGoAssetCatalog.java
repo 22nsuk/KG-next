@@ -208,6 +208,7 @@ public final class KataGoAssetCatalog {
         throw new IllegalStateException("Unsafe KataGo asset name");
       }
       SourceIdentity identity = sourceIdentity(root, value, id);
+      String executableSha256 = optionalSha256(value, "executableSha256");
       parsed.put(
           id,
           new Asset(
@@ -217,7 +218,7 @@ public final class KataGoAssetCatalog {
               required(value, "assetName"),
               value.getLong("sizeBytes"),
               requiredSha256(value, "sha256"),
-              optionalSha256(value, "executableSha256"),
+              executableSha256,
               value.optString("runtimeProfile", ""),
               value.optString("gpuFamily", ""),
               required(value, "releaseTier"),
@@ -227,7 +228,9 @@ public final class KataGoAssetCatalog {
               identity.commit(),
               identity.sourceRepository(),
               identity.releaseRepository(),
-              identity.releaseTag()));
+              identity.releaseTag(),
+              identity.katagoVersion(),
+              previousExecutableSha256(value, id, executableSha256)));
     }
     return parsed;
   }
@@ -252,12 +255,17 @@ public final class KataGoAssetCatalog {
     return url;
   }
 
+  /**
+   * A fork release is its own KataGo source, so it also states the version its engine reports
+   * ({@code katagoVersion}), which can differ from the catalog-wide version of the other assets.
+   */
   private SourceIdentity sourceIdentity(JSONObject root, JSONObject asset, String id) {
     boolean overridden =
         asset.has("katagoSourceCommit")
             || asset.has("katagoSourceRepository")
             || asset.has("engineReleaseRepository")
-            || asset.has("engineReleaseTag");
+            || asset.has("engineReleaseTag")
+            || asset.has("katagoVersion");
     if (overridden) {
       String commit = required(asset, "katagoSourceCommit");
       if (!(id.equals("windows-nvidia") || id.equals("windows-nvidia-cuda13"))
@@ -266,6 +274,7 @@ public final class KataGoAssetCatalog {
           || !required(asset, "katagoSourceRepository").equals("https://github.com/22nsuk/KataGo")
           || !required(asset, "engineReleaseRepository").equals("22nsuk/KataGo")
           || !required(asset, "engineReleaseTag").equals("kg-next-" + commit.substring(0, 12))
+          || !required(asset, "katagoVersion").matches("[0-9]+\\.[0-9]+\\.[0-9]+")
           || asset.has("inventorySha256")
           || !asset.optString("downloadUrl").isEmpty()) {
         throw new IllegalStateException("Invalid custom source release identity: " + id);
@@ -282,7 +291,8 @@ public final class KataGoAssetCatalog {
           commit,
           required(asset, "katagoSourceRepository"),
           required(asset, "engineReleaseRepository"),
-          required(asset, "engineReleaseTag"));
+          required(asset, "engineReleaseTag"),
+          required(asset, "katagoVersion"));
     }
     if (root.has("katagoSourceRepository")) {
       throw new IllegalStateException("Global source repository overrides are unsupported");
@@ -296,11 +306,16 @@ public final class KataGoAssetCatalog {
         katagoSourceCommit,
         "https://github.com/lightvector/KataGo",
         root.optString("engineReleaseRepository", "lightvector/KataGo"),
-        root.optString("engineReleaseTag", katagoReleaseTag));
+        root.optString("engineReleaseTag", katagoReleaseTag),
+        katagoVersion);
   }
 
   private record SourceIdentity(
-      String commit, String sourceRepository, String releaseRepository, String releaseTag) {}
+      String commit,
+      String sourceRepository,
+      String releaseRepository,
+      String releaseTag,
+      String katagoVersion) {}
 
   public String engineManifestText(Asset asset) {
     if (!asset.equals(assets.get(asset.id()))) {
@@ -338,6 +353,22 @@ public final class KataGoAssetCatalog {
         + "Zlib linkage: "
         + asset.zlibLinkage()
         + "\n";
+  }
+
+  /**
+   * Returns the executable the previous windows-nvidia pin shipped, or an empty string. The
+   * TensorRT HumanSL companion is a copy of that executable and an app-only update keeps it.
+   */
+  private static String previousExecutableSha256(
+      JSONObject value, String id, String executableSha256) {
+    if (!value.has("previousExecutableSha256")) {
+      return "";
+    }
+    String previous = requiredSha256(value, "previousExecutableSha256");
+    if (!id.equals("windows-nvidia") || previous.equals(executableSha256)) {
+      throw new IllegalStateException("Invalid previous executable SHA-256: " + id);
+    }
+    return previous;
   }
 
   private static String zlibLinkage(JSONObject value) {
@@ -424,5 +455,9 @@ public final class KataGoAssetCatalog {
       String sourceCommit,
       String sourceRepository,
       String releaseRepository,
-      String releaseTag) {}
+      String releaseTag,
+      /** The KataGo version this asset's engine reports. */
+      String katagoVersion,
+      /** windows-nvidia only: the executable the previous pin shipped, or an empty string. */
+      String previousExecutableSha256) {}
 }
