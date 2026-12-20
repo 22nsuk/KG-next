@@ -27,6 +27,7 @@ class KataGoAssetCatalogTest {
       asset.put("assetName", "katago-source-" + CUSTOM_COMMIT.substring(0, 12) + "-" + id + ".zip");
       asset.put("sourceMetadataSha256", "b".repeat(64));
       asset.put("zlibLinkage", "static");
+      asset.put("katagoVersion", "1.19.0");
     }
     return root;
   }
@@ -74,7 +75,10 @@ class KataGoAssetCatalogTest {
           {"engineReleaseTag", "latest"},
           {"engineReleaseTag", "kg-next-000000000000"},
           {"sourceMetadataSha256", ""},
-          {"downloadUrl", "https://example.com/engine.zip"}
+          {"downloadUrl", "https://example.com/engine.zip"},
+          {"katagoVersion", ""},
+          {"katagoVersion", "1.19"},
+          {"katagoVersion", "v1.19.0"}
         }) {
       JSONObject root = customCudaCatalogJson();
       root.getJSONObject("assets").getJSONObject("windows-nvidia").put(change[0], change[1]);
@@ -95,6 +99,26 @@ class KataGoAssetCatalogTest {
     assertThrows(IllegalStateException.class, () -> new KataGoAssetCatalog(root));
   }
 
+  @Test
+  void onlyForkAssetsStateTheKataGoVersionTheirEngineReports() throws IOException {
+    KataGoAssetCatalog catalog = new KataGoAssetCatalog(customCudaCatalogJson());
+    assertEquals("1.19.0", catalog.asset("windows-nvidia").katagoVersion());
+    assertEquals("1.19.0", catalog.asset("windows-nvidia-cuda13").katagoVersion());
+    assertEquals(catalog.katagoVersion(), catalog.asset("windows-cpu").katagoVersion());
+    assertEquals(catalog.katagoVersion(), catalog.asset("windows-tensorrt").katagoVersion());
+
+    JSONObject withoutVersion = customCudaCatalogJson();
+    withoutVersion.getJSONObject("assets").getJSONObject("windows-nvidia").remove("katagoVersion");
+    assertThrows(IllegalStateException.class, () -> new KataGoAssetCatalog(withoutVersion));
+
+    JSONObject upstreamWithVersion = customCudaCatalogJson();
+    upstreamWithVersion
+        .getJSONObject("assets")
+        .getJSONObject("windows-cpu")
+        .put("katagoVersion", "1.19.0");
+    assertThrows(IllegalStateException.class, () -> new KataGoAssetCatalog(upstreamWithVersion));
+  }
+
   private JSONObject sourceCatalogJson() throws IOException {
     JSONObject root;
     try (var input = getClass().getResourceAsStream("/katago-assets.json")) {
@@ -112,7 +136,8 @@ class KataGoAssetCatalogTest {
             "katagoSourceRepository",
             "engineReleaseRepository",
             "engineReleaseTag",
-            "sourceMetadataSha256"
+            "sourceMetadataSha256",
+            "katagoVersion"
           }) {
         asset.remove(field);
       }
@@ -212,6 +237,8 @@ class KataGoAssetCatalogTest {
 
     assertEquals("cuda12.8-cudnn9", catalog.asset("windows-nvidia").runtimeProfile());
     assertEquals(64, catalog.asset("windows-nvidia").executableSha256().length());
+    assertTrue(
+        catalog.asset("windows-nvidia").katagoVersion().matches("[0-9]+\\.[0-9]+\\.[0-9]+"));
     assertEquals("project-source-build", catalog.origin());
     assertEquals("static", catalog.asset("windows-nvidia").zlibLinkage());
     assertEquals("static", catalog.asset("windows-tensorrt").zlibLinkage());

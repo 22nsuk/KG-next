@@ -1091,6 +1091,39 @@ public class KataGoAutoSetupHelperTest {
   }
 
   @Test
+  void namesARunningForkEngineByTheVersionItsCatalogAssetReports() throws Exception {
+    KataGoAssetCatalog catalog = KataGoAssetCatalog.get();
+    KataGoAssetCatalog.Asset fork = catalog.asset("windows-nvidia");
+    Path engineDir =
+        Files.createDirectories(
+            Files.createTempDirectory("katago-fork-engine").resolve("engines/katago/windows-x64"));
+    Path engine = touch(engineDir.resolve("katago.exe"));
+    Path manifest = engineDir.resolve("lizzieyzy-next-katago-engine-manifest.txt");
+    Files.writeString(manifest, catalog.engineManifestText(fork));
+    String command = quoteLiteral(engine) + " gtp -model model.bin.gz";
+
+    // The manifest line is the catalog-wide release tag; the fork engine reports its own version.
+    assertTrue(
+        Files.readString(manifest).contains("KataGo release: " + catalog.katagoReleaseTag()));
+    assertEquals(
+        fork.katagoVersion(),
+        KataGoAutoSetupHelper.validateEngineWithActiveSession(engine, 1L, command, true)
+            .kataGoVersion);
+
+    // An engine an app-only update left behind is an older archive of the same asset: it keeps
+    // the version its own manifest states.
+    Files.writeString(
+        manifest,
+        catalog
+            .engineManifestText(fork)
+            .replace("Asset SHA-256: " + fork.sha256(), "Asset SHA-256: " + "0".repeat(64)));
+    assertEquals(
+        catalog.katagoVersion(),
+        KataGoAutoSetupHelper.validateEngineWithActiveSession(engine, 1L, command, true)
+            .kataGoVersion);
+  }
+
+  @Test
   void retriesOneTransientVersionProbeFailure() throws Exception {
     assumeFalse(System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win"));
     Path root = Files.createTempDirectory("katago-version-retry");
