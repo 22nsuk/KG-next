@@ -123,6 +123,15 @@ public final class KataGoRuntimeHelper {
   static final String HUMAN_SL_CUDA_COMPANION_NAME =
       KataGoEngineLocation.HUMAN_SL_CUDA_COMPANION_NAME;
   static final String HUMAN_SL_CUDA_COMPANION_SHA256 = NVIDIA_CUDA_ASSET.executableSha256();
+
+  /**
+   * The companion the previous windows-nvidia pin shipped, or an empty string. An app-only update
+   * keeps an installed TensorRT engine and its companion, so startup and AI Coach still run it;
+   * install and repair always write the current one.
+   */
+  static final String HUMAN_SL_CUDA_PREVIOUS_COMPANION_SHA256 =
+      NVIDIA_CUDA_ASSET.previousExecutableSha256();
+
   private static final String OPENCL_BACKEND = "opencl";
   private static final String NVIDIA_RUNTIME_ROOT = "nvidia-runtime";
   private static final String NVIDIA_RUNTIME_MANIFEST_NAME =
@@ -300,6 +309,7 @@ public final class KataGoRuntimeHelper {
           0, REQUIRED_NVIDIA_TRT10_9_RUNTIME_DLL_GROUPS.size() - 1);
   private static final Object NVIDIA_RUNTIME_LOCK = new Object();
   private static volatile String humanSlCompanionSha256OverrideForTests;
+  private static volatile String previousHumanSlCompanionSha256OverrideForTests;
   private static volatile String katagoExecutableSha256OverrideForTests;
   private static volatile TensorRtDirectoryMove tensorRtDirectoryMoveForTests;
   private static volatile TensorRtDirectoryCopy tensorRtDirectoryCopyForTests;
@@ -361,6 +371,18 @@ public final class KataGoRuntimeHelper {
     humanSlCompanionSha256OverrideForTests = normalized;
   }
 
+  static void setPreviousHumanSlCompanionSha256ForTests(String sha256) {
+    if (sha256 == null || sha256.trim().isEmpty()) {
+      previousHumanSlCompanionSha256OverrideForTests = null;
+      return;
+    }
+    String normalized = sha256.trim().toLowerCase(Locale.ROOT);
+    if (!isValidSha256(normalized)) {
+      throw new IllegalArgumentException("HumanSL companion SHA-256 must contain 64 hex digits.");
+    }
+    previousHumanSlCompanionSha256OverrideForTests = normalized;
+  }
+
   static void setKatagoExecutableSha256ForTests(String sha256) {
     if (sha256 == null || sha256.trim().isEmpty()) {
       katagoExecutableSha256OverrideForTests = null;
@@ -403,6 +425,29 @@ public final class KataGoRuntimeHelper {
   private static String expectedHumanSlCompanionSha256() {
     String override = humanSlCompanionSha256OverrideForTests;
     return override == null ? HUMAN_SL_CUDA_COMPANION_SHA256 : override;
+  }
+
+  private static String previousHumanSlCompanionSha256() {
+    String override = previousHumanSlCompanionSha256OverrideForTests;
+    return override == null ? HUMAN_SL_CUDA_PREVIOUS_COMPANION_SHA256 : override;
+  }
+
+  /**
+   * Returns the pinned digest, as the catalog writes it, that {@code sha256} matches: the current
+   * companion, or with {@code acceptPrevious} the one the previous pin shipped; otherwise null.
+   */
+  private static String acceptedHumanSlCompanionSha256(String sha256, boolean acceptPrevious) {
+    if (sha256 == null) {
+      return null;
+    }
+    String current = expectedHumanSlCompanionSha256();
+    if (current.equalsIgnoreCase(sha256)) {
+      return current;
+    }
+    String previous = previousHumanSlCompanionSha256();
+    return acceptPrevious && !previous.isEmpty() && previous.equalsIgnoreCase(sha256)
+        ? previous
+        : null;
   }
 
   private static String expectedKatagoExecutableSha256(KataGoAssetCatalog.Asset asset) {
@@ -2184,8 +2229,23 @@ public final class KataGoRuntimeHelper {
     return hasUsablePackagedHumanSlCompanion(tensorRtEnginePath, () -> false);
   }
 
+  /**
+   * Whether the TensorRT directory holds a companion that startup and AI Coach can run: the current
+   * pin, or the one the previous pin shipped, which an app-only update keeps. The TensorRT manifest
+   * must record that same executable. Install and repair decide with {@link
+   * #hasCurrentPackagedHumanSlCompanion}, so they replace a previous companion.
+   */
   private static boolean hasUsablePackagedHumanSlCompanion(
       Path tensorRtEnginePath, BooleanSupplier cancelled) {
+    return hasPackagedHumanSlCompanion(tensorRtEnginePath, true, cancelled);
+  }
+
+  private static boolean hasCurrentPackagedHumanSlCompanion(Path tensorRtEnginePath) {
+    return hasPackagedHumanSlCompanion(tensorRtEnginePath, false, () -> false);
+  }
+
+  private static boolean hasPackagedHumanSlCompanion(
+      Path tensorRtEnginePath, boolean acceptPrevious, BooleanSupplier cancelled) {
     throwIfRuntimeInspectionCancelled(cancelled);
     if (tensorRtEnginePath == null || tensorRtEnginePath.getParent() == null) {
       return false;
@@ -2193,14 +2253,17 @@ public final class KataGoRuntimeHelper {
     Path engineDir = tensorRtEnginePath.toAbsolutePath().normalize().getParent();
     Path companion = engineDir.resolve(HUMAN_SL_CUDA_COMPANION_NAME);
     Path manifest = engineDir.resolve(TENSORRT_ENGINE_MANIFEST_NAME);
-    if (!isPinnedHumanSlCudaExecutable(companion, cancelled) || !Files.isRegularFile(manifest)) {
+    if (!Files.isRegularFile(companion) || !Files.isRegularFile(manifest)) {
       return false;
     }
     try {
+      String pinned = acceptedHumanSlCompanionSha256(sha256(companion, cancelled), acceptPrevious);
+      if (pinned == null) {
+        return false;
+      }
       String text = Files.readString(manifest, StandardCharsets.UTF_8).replace("\r", "");
       return hasExactManifestLine(text, "HumanSL companion: " + HUMAN_SL_CUDA_COMPANION_NAME)
-          && hasExactManifestLine(
-              text, "HumanSL companion SHA-256: " + expectedHumanSlCompanionSha256());
+          && hasExactManifestLine(text, "HumanSL companion SHA-256: " + pinned);
     } catch (IOException e) {
       return false;
     }
@@ -2280,13 +2343,13 @@ public final class KataGoRuntimeHelper {
 
   private static boolean hasUsableCompanionForRepair(
       Path tensorRtEnginePath, TensorRtRepairContext context) {
-    if (hasUsablePackagedHumanSlCompanion(tensorRtEnginePath)) {
+    if (hasCurrentPackagedHumanSlCompanion(tensorRtEnginePath)) {
       return true;
     }
     if (directedRepairRequiresPackagedCompanion(context)) {
       return false;
     }
-    return hasUsableTensorRtHumanSlCompanion(tensorRtEnginePath);
+    return resolveConfiguredHumanSlCudaFallback(tensorRtEnginePath) != null;
   }
 
   private static void applyHumanSlLaunchProfile(List<String> command) {
@@ -3225,7 +3288,7 @@ public final class KataGoRuntimeHelper {
       installTensorRtKataGoArchive(
           katagoArchive, spec.targetEngineDir, archiveCompanion, activeSession, context);
     }
-    if (!hasUsablePackagedHumanSlCompanion(spec.targetEnginePath) && companionSource != null) {
+    if (!hasCurrentPackagedHumanSlCompanion(spec.targetEnginePath) && companionSource != null) {
       if (context != null) {
         requireValidDirectedTensorRtTarget(context);
       }
@@ -3304,16 +3367,21 @@ public final class KataGoRuntimeHelper {
             + "Repair or reinstall the unified NVIDIA CUDA package, then install TensorRT again.");
   }
 
+  /**
+   * Makes the TensorRT directory's companion current when a verified local source exists; without
+   * one, the previous pin's companion or a configured CUDA engine still serves AI Coach.
+   */
   private static boolean ensureTensorRtHumanSlCompanion(
       Path tensorRtEnginePath, Path companionSource) throws IOException {
-    if (hasUsablePackagedHumanSlCompanion(tensorRtEnginePath)) {
+    if (hasCurrentPackagedHumanSlCompanion(tensorRtEnginePath)) {
       return true;
     }
     if (companionSource != null) {
       repairTensorRtHumanSlCompanion(tensorRtEnginePath, companionSource);
-      return hasUsablePackagedHumanSlCompanion(tensorRtEnginePath);
+      return hasCurrentPackagedHumanSlCompanion(tensorRtEnginePath);
     }
-    return resolveConfiguredHumanSlCudaFallback(tensorRtEnginePath) != null;
+    return hasUsablePackagedHumanSlCompanion(tensorRtEnginePath)
+        || resolveConfiguredHumanSlCudaFallback(tensorRtEnginePath) != null;
   }
 
   public static BenchmarkResult getStoredBenchmarkResult(EngineData entry) {
@@ -6917,7 +6985,7 @@ public final class KataGoRuntimeHelper {
     long katagoSize =
         resolveLongProperty(TENSORRT_KATAGO_SIZE_PROPERTY, TENSORRT_KATAGO_SIZE_BYTES);
     boolean companionDownloadNeeded =
-        !hasUsablePackagedHumanSlCompanion(targetEnginePath)
+        !hasCurrentPackagedHumanSlCompanion(targetEnginePath)
             && resolveTensorRtInstallCompanionSource(snapshot, targetEnginePath) == null
             && (directedRepairRequiresPackagedCompanion(context)
                 || resolveConfiguredHumanSlCudaFallback(targetEnginePath) == null)
@@ -7559,10 +7627,15 @@ public final class KataGoRuntimeHelper {
     try {
       Map<String, String> manifest =
           KataGoEngineManifest.readStrict(engineDir.resolve(TENSORRT_ENGINE_MANIFEST_NAME));
-      // TensorRT provenance validates the companion entry only when present; require it here.
-      return manifest != null
-          && HUMAN_SL_CUDA_COMPANION_NAME.equals(manifest.get("HumanSL companion"))
-          && isPinnedHumanSlCudaExecutable(companionPath, cancelled);
+      // TensorRT provenance validates the companion entry only when present; require it here. The
+      // previous pin's companion, which an app-only update keeps, is the same static zlib build.
+      if (manifest == null
+          || !HUMAN_SL_CUDA_COMPANION_NAME.equals(manifest.get("HumanSL companion"))
+          || !Files.isRegularFile(companionPath)) {
+        return false;
+      }
+      String pinned = acceptedHumanSlCompanionSha256(sha256(companionPath, cancelled), true);
+      return pinned != null && pinned.equals(manifest.get("HumanSL companion SHA-256"));
     } catch (IOException e) {
       return false;
     }
@@ -7622,11 +7695,14 @@ public final class KataGoRuntimeHelper {
         && !manifest.containsKey("Engine release tag");
   }
 
+  /** A TensorRT engine stays current with the previous pin's companion, as startup accepts it. */
   private static boolean hasValidOptionalCompanionManifest(Map<String, String> manifest) {
     String companion = manifest.get("HumanSL companion");
+    String recorded = manifest.get("HumanSL companion SHA-256");
     return companion == null
         || (HUMAN_SL_CUDA_COMPANION_NAME.equals(companion)
-            && expectedHumanSlCompanionSha256().equals(manifest.get("HumanSL companion SHA-256")));
+            && recorded != null
+            && recorded.equals(acceptedHumanSlCompanionSha256(recorded, true)));
   }
 
   static String tensorRtEngineManifestText() {

@@ -41,6 +41,7 @@ def pin(base_catalog: Path, cuda12: Path, cuda13: Path, source_commit: str,
         if version is None:
             raise ValueError(f"{target}: version output does not start with the KataGo version")
         asset = catalog["assets"][target]
+        replaced_executable = asset.get("executableSha256", "")
         for field in ("downloadUrl", "inventorySha256"):
             asset.pop(field, None)
         asset.update(origin="project-source-build", katagoSourceCommit=source_commit,
@@ -50,6 +51,10 @@ def pin(base_catalog: Path, cuda12: Path, cuda13: Path, source_commit: str,
                      executableSha256=metadata["executable"]["sha256"],
                      sourceMetadataSha256=metadata_digest, zlibLinkage="static",
                      katagoVersion=version.group(1))
+        # An app-only update keeps the TensorRT HumanSL companion, a copy of the windows-nvidia
+        # executable, so the app keeps accepting the one this pin replaces.
+        if target == "windows-nvidia" and replaced_executable != asset["executableSha256"]:
+            asset["previousExecutableSha256"] = replaced_executable
     validate_catalog(catalog)
     output.parent.mkdir(parents=True, exist_ok=True)
     # Both archives must verify before any generated catalog becomes visible.

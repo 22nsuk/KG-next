@@ -76,6 +76,20 @@ class KataGoAssetCatalogTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cannot override source identity"):
             katago_asset_catalog.validate_catalog(candidate)
 
+    def test_only_windows_nvidia_records_the_executable_its_previous_pin_shipped(self):
+        catalog = katago_asset_catalog.load_catalog(katago_asset_catalog.DEFAULT_CATALOG)
+        nvidia = catalog["assets"]["windows-nvidia"]
+        self.assertRegex(nvidia["previousExecutableSha256"], r"^[0-9a-f]{64}$")
+        self.assertNotEqual(nvidia["executableSha256"], nvidia["previousExecutableSha256"])
+        for asset_id, value in (("windows-nvidia", "0" * 63), ("windows-nvidia", "A" * 64),
+                                ("windows-nvidia", nvidia["executableSha256"]),
+                                ("windows-nvidia-cuda13", "0" * 64), ("windows-tensorrt", "0" * 64)):
+            candidate = json.loads(json.dumps(catalog))
+            candidate["assets"][asset_id]["previousExecutableSha256"] = value
+            with self.subTest(asset_id=asset_id, value=value), \
+                    self.assertRaisesRegex(ValueError, "invalid previousExecutableSha256"):
+                katago_asset_catalog.validate_catalog(candidate)
+
     def test_optional_cuda13_uses_verified_official_asset(self):
         catalog = self.source_catalog()
         asset = catalog['assets']['windows-nvidia-cuda13']

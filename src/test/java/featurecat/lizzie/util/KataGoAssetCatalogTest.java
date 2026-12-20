@@ -2,6 +2,7 @@ package featurecat.lizzie.util;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -97,6 +98,34 @@ class KataGoAssetCatalogTest {
       cpu.put(field, cuda.get(field));
     }
     assertThrows(IllegalStateException.class, () -> new KataGoAssetCatalog(root));
+  }
+
+  @Test
+  void onlyWindowsNvidiaRecordsTheExecutableItsPreviousPinShipped() throws IOException {
+    KataGoAssetCatalog catalog = KataGoAssetCatalog.get();
+    KataGoAssetCatalog.Asset nvidia = catalog.asset("windows-nvidia");
+    assertTrue(nvidia.previousExecutableSha256().matches("[0-9a-f]{64}"));
+    assertNotEquals(nvidia.executableSha256(), nvidia.previousExecutableSha256());
+    assertEquals("", catalog.asset("windows-nvidia-cuda13").previousExecutableSha256());
+    assertEquals("", catalog.asset("windows-tensorrt").previousExecutableSha256());
+
+    for (String[] invalid :
+        new String[][] {
+          {"windows-nvidia", "0".repeat(63)},
+          {"windows-nvidia", "same"},
+          {"windows-nvidia-cuda13", "0".repeat(64)},
+          {"windows-tensorrt", "0".repeat(64)}
+        }) {
+      JSONObject root = customCudaCatalogJson();
+      JSONObject asset = root.getJSONObject("assets").getJSONObject(invalid[0]);
+      asset.put(
+          "previousExecutableSha256",
+          invalid[1].equals("same") ? asset.getString("executableSha256") : invalid[1]);
+      assertThrows(
+          IllegalStateException.class,
+          () -> new KataGoAssetCatalog(root),
+          invalid[0] + " " + invalid[1]);
+    }
   }
 
   @Test
@@ -237,8 +266,7 @@ class KataGoAssetCatalogTest {
 
     assertEquals("cuda12.8-cudnn9", catalog.asset("windows-nvidia").runtimeProfile());
     assertEquals(64, catalog.asset("windows-nvidia").executableSha256().length());
-    assertTrue(
-        catalog.asset("windows-nvidia").katagoVersion().matches("[0-9]+\\.[0-9]+\\.[0-9]+"));
+    assertTrue(catalog.asset("windows-nvidia").katagoVersion().matches("[0-9]+\\.[0-9]+\\.[0-9]+"));
     assertEquals("project-source-build", catalog.origin());
     assertEquals("static", catalog.asset("windows-nvidia").zlibLinkage());
     assertEquals("static", catalog.asset("windows-tensorrt").zlibLinkage());

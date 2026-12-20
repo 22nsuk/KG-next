@@ -99,6 +99,19 @@ class CustomCudaAssetsTest(unittest.TestCase):
             self.assertEqual("1.19.0", asset["katagoVersion"])
         self.assertEqual(15, len(generated["assets"]))
         self.assertEqual(baseline["katagoVersion"], generated["katagoVersion"])
+        self.assertEqual(baseline["assets"]["windows-nvidia"]["executableSha256"],
+                         generated["assets"]["windows-nvidia"]["previousExecutableSha256"])
+        self.assertNotIn("previousExecutableSha256", generated["assets"]["windows-nvidia-cuda13"])
+
+    def test_repinning_the_same_executable_keeps_the_previous_one(self):
+        first = self.pin()
+        again = self.root / "again.json"
+        second = pin(self.output, self.archives["windows-nvidia"], self.archives["windows-nvidia-cuda13"],
+                     COMMIT, f"kg-next-{COMMIT[:12]}", again)
+        self.assertEqual(first["assets"]["windows-nvidia"]["previousExecutableSha256"],
+                         second["assets"]["windows-nvidia"]["previousExecutableSha256"])
+        self.assertNotEqual(second["assets"]["windows-nvidia"]["executableSha256"],
+                            second["assets"]["windows-nvidia"]["previousExecutableSha256"])
 
     def test_rejects_version_output_that_does_not_name_the_release_first(self):
         original = self.archives["windows-nvidia"].read_bytes()

@@ -208,6 +208,7 @@ public final class KataGoAssetCatalog {
         throw new IllegalStateException("Unsafe KataGo asset name");
       }
       SourceIdentity identity = sourceIdentity(root, value, id);
+      String executableSha256 = optionalSha256(value, "executableSha256");
       parsed.put(
           id,
           new Asset(
@@ -217,7 +218,7 @@ public final class KataGoAssetCatalog {
               required(value, "assetName"),
               value.getLong("sizeBytes"),
               requiredSha256(value, "sha256"),
-              optionalSha256(value, "executableSha256"),
+              executableSha256,
               value.optString("runtimeProfile", ""),
               value.optString("gpuFamily", ""),
               required(value, "releaseTier"),
@@ -228,7 +229,8 @@ public final class KataGoAssetCatalog {
               identity.sourceRepository(),
               identity.releaseRepository(),
               identity.releaseTag(),
-              identity.katagoVersion()));
+              identity.katagoVersion(),
+              previousExecutableSha256(value, id, executableSha256)));
     }
     return parsed;
   }
@@ -353,6 +355,22 @@ public final class KataGoAssetCatalog {
         + "\n";
   }
 
+  /**
+   * Returns the executable the previous windows-nvidia pin shipped, or an empty string. The
+   * TensorRT HumanSL companion is a copy of that executable and an app-only update keeps it.
+   */
+  private static String previousExecutableSha256(
+      JSONObject value, String id, String executableSha256) {
+    if (!value.has("previousExecutableSha256")) {
+      return "";
+    }
+    String previous = requiredSha256(value, "previousExecutableSha256");
+    if (!id.equals("windows-nvidia") || previous.equals(executableSha256)) {
+      throw new IllegalStateException("Invalid previous executable SHA-256: " + id);
+    }
+    return previous;
+  }
+
   private static String zlibLinkage(JSONObject value) {
     String linkage = value.optString("zlibLinkage", "dynamic").trim();
     if (!linkage.equals("dynamic") && !linkage.equals("static")) {
@@ -439,5 +457,7 @@ public final class KataGoAssetCatalog {
       String releaseRepository,
       String releaseTag,
       /** The KataGo version this asset's engine reports. */
-      String katagoVersion) {}
+      String katagoVersion,
+      /** windows-nvidia only: the executable the previous pin shipped, or an empty string. */
+      String previousExecutableSha256) {}
 }

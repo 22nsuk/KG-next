@@ -87,6 +87,13 @@ def validate_catalog(catalog: dict[str, Any]) -> None:
             raise ValueError(f"asset {asset_id} requires inventorySha256")
         if executable_sha and not SHA256_RE.fullmatch(executable_sha):
             raise ValueError(f"asset {asset_id} has invalid executableSha256")
+        # The TensorRT HumanSL companion is a copy of the windows-nvidia executable, and an app-only
+        # update keeps installed engines; the app also accepts the executable the previous pin shipped.
+        previous_sha = asset.get("previousExecutableSha256")
+        if previous_sha is not None and (asset_id != "windows-nvidia"
+                                         or not SHA256_RE.fullmatch(str(previous_sha))
+                                         or previous_sha == executable_sha):
+            raise ValueError(f"asset {asset_id} has invalid previousExecutableSha256")
         linkage = asset.get("zlibLinkage", "dynamic")
         if linkage not in ("dynamic", "static"):
             raise ValueError(f"asset {asset_id} has invalid zlibLinkage")

@@ -74,7 +74,8 @@
       "engineReleaseRepository": "22nsuk/KataGo",
       "engineReleaseTag": "kg-next-a51f2e034a27",
       "sourceMetadataSha256": "a94504a44bd2e0b380b0fb1c317d734eb1a3b17c52a6d7580fd60918f7a38096",
-      "katagoVersion": "1.19.0"
+      "katagoVersion": "1.19.0",
+      "previousExecutableSha256": "41b0fbda606b19388f28b88a9fda6e36c807974ce44ba9e6a9654dc17ffaf5cf"
     },
     "windows-nvidia-cuda13": {
       "platform": "windows-x64",
