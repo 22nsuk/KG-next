@@ -2,6 +2,7 @@ package featurecat.lizzie.analysis.remote;
 
 import com.sun.jna.platform.win32.Crypt32Util;
 import com.sun.jna.platform.win32.WinCrypt;
+import featurecat.lizzie.util.ChildProcesses;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
@@ -511,31 +512,53 @@ public final class PlatformCredentialStore {
     }
   }
 
-  private static final class ProcessCommandRunner implements CredentialCommandRunner {
+  interface ProcessStarter {
+    Process start(ProcessBuilder builder) throws IOException;
+  }
+
+  static final class ProcessCommandRunner implements CredentialCommandRunner {
+    private final ProcessStarter starter;
+
+    ProcessCommandRunner() {
+      this(ProcessBuilder::start);
+    }
+
+    ProcessCommandRunner(ProcessStarter starter) {
+      this.starter = starter;
+    }
+
+    /**
+     * An SSH engine start reads its saved password here before it connects, and application exit
+     * waits for that start. A child this gives up on must exit before the failure is thrown.
+     */
     @Override
     public CommandResult run(List<String> command, String input, Duration timeout)
         throws IOException {
-      Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
-      try (OutputStream stdin = process.getOutputStream()) {
-        if (input != null && !input.isEmpty()) {
-          stdin.write(input.getBytes(StandardCharsets.UTF_8));
-        }
-      }
+      Process process = starter.start(new ProcessBuilder(command).redirectErrorStream(true));
+      boolean exited = false;
       try {
-        if (!process.waitFor(Math.max(1L, timeout.toMillis()), TimeUnit.MILLISECONDS)) {
-          process.destroyForcibly();
+        try (OutputStream stdin = process.getOutputStream()) {
+          if (input != null && !input.isEmpty()) {
+            stdin.write(input.getBytes(StandardCharsets.UTF_8));
+          }
+        }
+        try {
+          exited = process.waitFor(Math.max(1L, timeout.toMillis()), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new IOException("System credential storage was interrupted.", e);
+        }
+        if (!exited) {
           throw new IOException("System credential storage timed out.");
         }
-      } catch (InterruptedException e) {
-        Thread.currentThread().interrupt();
-        process.destroyForcibly();
-        throw new IOException("System credential storage was interrupted.", e);
+        byte[] output = process.getInputStream().readNBytes(MAX_OUTPUT_BYTES + 1);
+        if (output.length > MAX_OUTPUT_BYTES) {
+          throw new IOException("System credential storage returned too much data.");
+        }
+        return new CommandResult(process.exitValue(), new String(output, StandardCharsets.UTF_8));
+      } finally {
+        if (!exited) ChildProcesses.terminateAndAwaitExit(process);
       }
-      byte[] output = process.getInputStream().readNBytes(MAX_OUTPUT_BYTES + 1);
-      if (output.length > MAX_OUTPUT_BYTES) {
-        throw new IOException("System credential storage returned too much data.");
-      }
-      return new CommandResult(process.exitValue(), new String(output, StandardCharsets.UTF_8));
     }
   }
 
