@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -167,6 +168,16 @@ public final class CudaInt8Support {
    */
   private static final Map<String, Map<String, DisableMarker>> SESSION_MARKERS =
       new ConcurrentHashMap<>();
+
+  private static final AtomicLong CLEARS = new AtomicLong();
+
+  /**
+   * How many times {@link #clearStoredState} ran in this process. A failure kept outside this
+   * class for this session holds only while the count is unchanged.
+   */
+  public static long clearCount() {
+    return CLEARS.get();
+  }
 
   /** Remembers the INT8 decision a launch of {@code purpose} made. */
   public static void recordDecision(String purpose, Int8Decision decision) {
@@ -571,7 +582,37 @@ public final class CudaInt8Support {
     return probes;
   }
 
-  /** Stores a probe result for {@code signature}, replacing an older one with the same key. */
+  /**
+   * Keeps the outcome of a probe that just ran. A failed probe first turns INT8 off for the
+   * engine, driver and GPUs of {@code disableSignature}, which holds for this session before it is
+   * saved (see {@link #writeDisableMarker}), so a stored pass for another model on them cannot
+   * turn INT8 back on; then the outcome is stored for {@code signature}. Each is attempted even
+   * when the other cannot be saved, and the first failure is thrown after both.
+   */
+  public static void recordProbe(String signature, String disableSignature, ProbeOutcome outcome)
+      throws IOException {
+    IOException unsaved = null;
+    if (outcome.verdict() == ProbeVerdict.FAILED) {
+      try {
+        writeDisableMarker(disableSignature, FailureReason.PROBE_FAILED, outcome.evidence());
+      } catch (IOException markerUnsaved) {
+        unsaved = markerUnsaved;
+      }
+    }
+    try {
+      storeProbe(signature, outcome);
+    } catch (IOException resultUnsaved) {
+      if (unsaved == null) unsaved = resultUnsaved;
+      else unsaved.addSuppressed(resultUnsaved);
+    }
+    if (unsaved != null) throw unsaved;
+  }
+
+  /**
+   * Stores a probe result for {@code signature}, replacing an older one with the same key. A probe
+   * that just ran keeps its outcome with {@link #recordProbe}, which also turns INT8 off after a
+   * failure.
+   */
   public static void storeProbe(String signature, ProbeOutcome outcome) throws IOException {
     String line =
         String.join(
@@ -667,6 +708,7 @@ public final class CudaInt8Support {
    */
   public static void clearStoredState() throws IOException {
     synchronized (FILE_LOCK) {
+      CLEARS.incrementAndGet();
       sessionMarkers().clear();
       Path directory = optionsDirectory();
       if (directory == null) return;

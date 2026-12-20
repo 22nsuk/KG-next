@@ -130,9 +130,10 @@ When INT8 is used. KG-next adds `cudaUseInt8=true` only when every condition bel
 - The updated bundled engine. Older bundled engines do not support INT8, and the status line then says that the engine use could not be confirmed.
 - A transformer model that the INT8 kernels fit, such as the default b11c768. Models that do not fit, such as the b10 lightweight model, keep running without INT8.
 - CUDA graphs on, unless you use the graphs switch below.
+- FP16 on (the default). KataGo runs INT8 only together with FP16; with `cudaUseFP16=false` in a `.cfg` file or the engine command, the INT8 check runs the same way, finds no INT8 and keeps it off.
 - It applies to the main engine, the analysis engine and benchmarks. The AI coach, your own engines and KataGo contribution never use it.
 
-KG-next confirms the engine and model with one short benchmark run (the INT8 check) and stores the result for that engine, model, config files (every `-config` in order and the files they `@include`), driver, GPUs and kernel switches, so later starts do not run it again.
+KG-next confirms the engine and model with one short benchmark run (the INT8 check) and stores the result for that engine, model, config files (every `-config` in order and the files they `@include`), driver, GPUs, kernel switches and the network settings the engine command adds with `-override-config` (the `cuda…` keys, FP16, input layout and GPU selection), so later starts do not run it again. The check runs with those settings too.
 
 Do not turn `cudaUseInt8` on in a `.cfg` file or in the engine command yourself. KG-next leaves a value you set alone, so the checks above and the automatic shutoff below do not reach it. Do not add it to a contribution config either.
 

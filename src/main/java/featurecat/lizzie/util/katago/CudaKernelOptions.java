@@ -213,35 +213,35 @@ public final class CudaKernelOptions {
     }
 
     /**
-     * Returns the fused FFN key a launch of {@code command} ends up with: the value typed into the
-     * command, or else what this choice adds. A CUDA compatibility probe runs with these, so it
-     * tests the kernel the engine will use. The INT8 keys are never here: the INT8 probe checks
-     * those separately, so a driver check never fails because of INT8.
+     * Returns the network keys (see {@link #isNetworkKey}) a launch of {@code command} ends up
+     * with: every one typed into the command, the last group winning, and the fused FFN key this
+     * choice adds when the command does not set it. A CUDA compatibility probe runs with these and
+     * its result is bound to them, so it tests the precision, device and kernels the engine will
+     * use. {@code cudaUseInt8} is never here: the INT8 probe checks it separately, so a driver
+     * check never fails because of INT8.
      */
     public Map<String, String> effectiveOverrides(Path executable, List<String> command) {
       if (!appliesTo(executable)) {
         return Map.of();
       }
-      Optional<String> typed = typedValue(command, FUSED_FFN_OVERRIDE);
-      if (typed.isPresent()) {
-        return Map.of(FUSED_FFN_OVERRIDE, typed.get());
+      TreeMap<String, String> keys = new TreeMap<>(typedNetworkKeys(command));
+      keys.remove(INT8_OVERRIDE);
+      if (fusedFfnDisabled) {
+        keys.putIfAbsent(FUSED_FFN_OVERRIDE, "false");
       }
-      return fusedFfnDisabled ? Map.of(FUSED_FFN_OVERRIDE, "false") : Map.of();
+      return Collections.unmodifiableMap(keys);
     }
 
     /**
-     * Returns the kernel keys an INT8 probe for {@code command} runs with besides {@code
-     * cudaUseInt8=true}: the fused FFN key of {@link #effectiveOverrides}, and the CUDA graphs key
-     * the launch would end up with (the typed value, or {@code false} when the graphs setting is
-     * off). The probe result is bound to these.
+     * Returns the keys an INT8 probe for {@code command} runs with besides {@code
+     * cudaUseInt8=true}: those of {@link #effectiveOverrides}, and {@code cudaUseCudaGraphs=false}
+     * when the graphs setting is off and the command does not set graphs itself. The probe result
+     * is bound to these.
      */
     public Map<String, String> int8ProbeKernelKeys(Path executable, List<String> command) {
       TreeMap<String, String> keys = new TreeMap<>(effectiveOverrides(executable, command));
-      Optional<String> typedGraphs = typedValue(command, GRAPHS_OVERRIDE);
-      if (typedGraphs.isPresent()) {
-        keys.put(GRAPHS_OVERRIDE, typedGraphs.get());
-      } else if (int8GraphsOff) {
-        keys.put(GRAPHS_OVERRIDE, "false");
+      if (int8GraphsOff) {
+        keys.putIfAbsent(GRAPHS_OVERRIDE, "false");
       }
       return Collections.unmodifiableMap(keys);
     }
@@ -272,7 +272,7 @@ public final class CudaKernelOptions {
   }
 
   /**
-   * Returns the suffix that binds a CUDA compatibility probe result to the kernel keys it ran with
+   * Returns the suffix that binds a CUDA compatibility probe result to the network keys it ran with
    * ({@link Choice#effectiveOverrides}), or an empty string when there are none, so probe markers
    * saved before these switches existed stay valid.
    */
@@ -293,6 +293,46 @@ public final class CudaKernelOptions {
     }
     String normalized = backend.toLowerCase(Locale.ROOT);
     return !normalized.equals("nvidia-tensorrt") && !normalized.equals("nvidia50-trt");
+  }
+
+  /**
+   * Returns whether KataGo reads {@code key} to decide how the network runs: its precision, input
+   * layout, device and kernels. These are the keys with the CUDA backend prefix {@code cuda},
+   * which the backend reads itself (cudaandrocmbackend.inc), and the evaluator keys {@code
+   * useFP16}, {@code inputsUseNHWC}, {@code deviceToUse} and {@code gpuToUse} in every per-model
+   * and per-thread form KataGo looks up (setup.cpp). INT8 runs only in FP16, so {@code
+   * useFP16=false} alone turns it off. Search, thread and batch keys are not among them, and
+   * neither are the board-size buffer keys: those limit what a probe's benchmark can play rather
+   * than which kernels run. The prefixes match with KataGo's letter case; a misspelled key that
+   * still starts with one goes to the probe as typed, and KataGo ignores it there as in the launch.
+   */
+  static boolean isNetworkKey(String key) {
+    return key != null
+        && (key.startsWith("cuda")
+            || key.startsWith("useFP16")
+            || key.startsWith("inputsUseNHWC")
+            || key.startsWith("deviceToUse")
+            || key.startsWith("gpuToUse"));
+  }
+
+  /** The network keys typed into {@code command}, the last group winning as in KataGo. */
+  private static Map<String, String> typedNetworkKeys(List<String> command) {
+    if (command == null || command.isEmpty()) {
+      return Map.of();
+    }
+    TreeMap<String, String> keys = new TreeMap<>();
+    try {
+      KataGoCommandSpec.parse(command)
+          .effectiveOverrides()
+          .forEach(
+              (key, value) -> {
+                if (isNetworkKey(key)) keys.put(key, value);
+              });
+    } catch (IllegalArgumentException malformed) {
+      // As in typedValue: a command that cannot be read types no key.
+      return Map.of();
+    }
+    return keys;
   }
 
   /** Returns whether INT8 can apply to a launch for {@code purpose}; AI Coach is left out. */

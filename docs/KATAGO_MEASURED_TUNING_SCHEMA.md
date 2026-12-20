@@ -69,8 +69,10 @@ lifetime (`metricScope: "totalGpu"`), not a continuous peak or per-process VRAM.
 The machine, driver, background workload and engine-process
 count must be controlled; each accepted run records exactly one KataGo process.
 `configIncludes` contains ordered SHA-256 hashes of additional command-line
-configuration files and recursively included files. An unavailable or unsupported
-include is a fingerprint failure, not permission to skip validation.
+configuration files and recursively included files. As in KataGo, a relative include
+resolves from the directory of the path the including file was opened by, so a
+configuration opened through a link hashes the file KataGo reads. An unavailable or
+unsupported include is a fingerprint failure, not permission to skip validation.
 
 `commandSemantics` contains the final effective non-tuning inline `override-config`
 settings, including existing launch policies. Visit/time limits, numerical

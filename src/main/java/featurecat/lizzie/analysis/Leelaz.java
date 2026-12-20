@@ -437,12 +437,19 @@ public class Leelaz {
   private volatile boolean threadPolicyReloadPending;
   private final AtomicBoolean openClCompatibilityRecoveryAttempted = new AtomicBoolean(false);
   // The local process this object started with KG-next's INT8 key, the first INT8 failure seen in
-  // its output, and whether its one automatic restart without INT8 was used.
+  // its output, and whether its one automatic restart without INT8 was used. The failure outlives
+  // its launch until the next start reads it (see beginCudaInt8Launch).
   private volatile Process cudaInt8InjectedProcess;
   private volatile String cudaInt8DisableSignature;
-  private final AtomicReference<CudaInt8Support.FailureReason> cudaInt8Failure =
-      new AtomicReference<>();
+  private final AtomicReference<CudaInt8Failure> cudaInt8Failure = new AtomicReference<>();
   private final AtomicBoolean cudaInt8RecoveryAttempted = new AtomicBoolean(false);
+
+  /** The first INT8 failure of a launch, and the "check now / retry" count it happened under. */
+  private record CudaInt8Failure(CudaInt8Support.FailureReason reason, long clears) {
+    private CudaInt8Failure(CudaInt8Support.FailureReason reason) {
+      this(reason, CudaInt8Support.clearCount());
+    }
+  }
   public boolean isCheckingVersion;
   public volatile boolean isCheckingName;
   public String initialCommand;
@@ -1483,9 +1490,7 @@ public class Leelaz {
     // and command. A local start records the environment after the INT8 decision.
     CudaKernelOptions.Choice kernelChoice = CudaKernelOptions.Choice.current();
     threadStartupEnvironment = null;
-    cudaInt8InjectedProcess = null;
-    cudaInt8Failure.set(null);
-    cudaInt8RecoveryAttempted.set(false);
+    boolean int8FailedInLastLaunch = beginCudaInt8Launch();
     if (remoteCompute || !isLocal) recordThreadStartupEnvironment(kernelChoice);
     pda = 0;
     // Get weight name
@@ -1615,17 +1620,9 @@ public class Leelaz {
           return;
         }
         // After the runtime check: a broken runtime must not fail an INT8 probe in INT8's name.
-        try {
-          kernelChoice =
-              KataGoRuntimeHelper.resolveCudaKernelChoice(
-                  engineExecutable,
-                  commands,
-                  kernelChoice,
-                  KataGoRuntimeHelper.LaunchPurpose.MAIN_GTP);
-        } catch (IOException cancelled) {
-          kernelChoice =
-              kernelChoice.withInt8(CudaKernelOptions.Int8Decision.OFF_UNCONFIRMED);
-        }
+        kernelChoice =
+            resolveCudaInt8ForStart(
+                engineExecutable, commands, kernelChoice, int8FailedInLastLaunch);
       }
       recordThreadStartupEnvironment(kernelChoice);
       if (bundledCommand) {
@@ -10852,7 +10849,8 @@ public class Leelaz {
   private void observeCudaInt8FailureLine(ReaderStreamBinding binding, String line) {
     if (!isCudaInt8Launch(binding)) return;
     Optional<CudaInt8Support.FailureReason> reason = CudaInt8Support.classifyFailureLine(line);
-    if (reason.isPresent() && cudaInt8Failure.compareAndSet(null, reason.get())) {
+    if (reason.isPresent()
+        && cudaInt8Failure.compareAndSet(null, new CudaInt8Failure(reason.get()))) {
       recordCudaInt8Failure(reason.get(), line);
     }
   }
@@ -10868,8 +10866,9 @@ public class Leelaz {
         CudaInt8Support.forgetStoredProbes();
       }
     } catch (IOException | RuntimeException unsaved) {
-      // The marker holds for this session before it is saved, so the restart still runs without
-      // INT8. A later program start may not: say so apart from the restart.
+      // The next start of this engine runs without INT8 anyway (see beginCudaInt8Launch), and the
+      // marker holds for this session before it is saved. A later program start may not: say so
+      // apart from the restart.
       unsaved.printStackTrace();
       String notice = KataGoRuntimeHelper.cudaInt8DisableNotSavedNotice();
       SwingUtilities.invokeLater(() -> Utils.showMsgNoModal(notice));
@@ -10915,13 +10914,51 @@ public class Leelaz {
             moves, rootWinrate, rootScore, Board.boardWidth, Board.boardHeight, komi);
     if (evidence.isEmpty()) return;
     if (cudaInt8Failure.compareAndSet(
-        null, CudaInt8Support.FailureReason.RUNTIME_IMPLAUSIBLE_VALUE)) {
+        null, new CudaInt8Failure(CudaInt8Support.FailureReason.RUNTIME_IMPLAUSIBLE_VALUE))) {
       recordCudaInt8Failure(
           CudaInt8Support.FailureReason.RUNTIME_IMPLAUSIBLE_VALUE, evidence.get());
       Process launched = binding.process;
       if (launched != null) launched.destroy();
     }
     throw new IllegalStateException("implausible INT8 analysis value: " + evidence.get());
+  }
+
+  /**
+   * Starts this engine's INT8 state for a new launch. Returns whether the launch before it failed
+   * with INT8 and "check now / retry" has not run since; that start runs without INT8.
+   */
+  private boolean beginCudaInt8Launch() {
+    cudaInt8InjectedProcess = null;
+    cudaInt8RecoveryAttempted.set(false);
+    CudaInt8Failure last = cudaInt8Failure.getAndSet(null);
+    return last != null && last.clears() == CudaInt8Support.clearCount();
+  }
+
+  /**
+   * The INT8 decision of a main engine start. A start that follows an INT8 failure of this engine
+   * turns INT8 off itself: the disable marker of that failure is written by the stderr reader,
+   * which can still be writing it when the automatic restart decides.
+   */
+  private static CudaKernelOptions.Choice resolveCudaInt8ForStart(
+      Path engineExecutable,
+      List<String> commands,
+      CudaKernelOptions.Choice choice,
+      boolean int8FailedInLastLaunch) {
+    CudaKernelOptions.Choice decided;
+    try {
+      decided =
+          KataGoRuntimeHelper.resolveCudaKernelChoice(
+              engineExecutable, commands, choice, KataGoRuntimeHelper.LaunchPurpose.MAIN_GTP);
+    } catch (IOException cancelled) {
+      return choice.withInt8(CudaKernelOptions.Int8Decision.OFF_UNCONFIRMED);
+    }
+    if (!int8FailedInLastLaunch || decided.int8() != CudaKernelOptions.Int8Decision.ACTIVE) {
+      return decided;
+    }
+    CudaInt8Support.recordDecision(
+        KataGoRuntimeHelper.LaunchPurpose.MAIN_GTP.name(),
+        CudaKernelOptions.Int8Decision.OFF_FAILED);
+    return decided.withInt8(CudaKernelOptions.Int8Decision.OFF_FAILED);
   }
 
   private boolean tryRecoverBundledCudaInt8Exit(ReaderStreamBinding binding) {

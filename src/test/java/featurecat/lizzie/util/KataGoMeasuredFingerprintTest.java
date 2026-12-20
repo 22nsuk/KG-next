@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.swing.SwingUtilities;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -48,6 +49,31 @@ class KataGoMeasuredFingerprintTest {
     Files.writeString(directory.resolve("grand.cfg"), "@unsupported child.cfg");
     assertThrows(
         java.io.IOException.class, () -> KataGoMeasuredFingerprint.capture(snapshot, gpu()));
+  }
+
+  @Test
+  void includeOfALinkedConfigIsTheFileKataGoReads() throws Exception {
+    // KataGo resolves an include from the directory of the path it opened the file by, so a
+    // config linked into another folder includes that folder's file, not its target's neighbour.
+    Path shared = Files.createDirectories(directory.resolve("shared"));
+    Path target = Files.writeString(shared.resolve("gtp.cfg"), "@include child.cfg\n");
+    Files.writeString(shared.resolve("child.cfg"), "rules=chinese");
+    Path profile = Files.createDirectories(directory.resolve("profile"));
+    Path child = Files.writeString(profile.resolve("child.cfg"), "rules=japanese");
+    Path link = profile.resolve("gtp.cfg");
+    try {
+      Files.createSymbolicLink(link, target);
+    } catch (UnsupportedOperationException | java.io.IOException | SecurityException unavailable) {
+      Assumptions.assumeTrue(false, "Symbolic links cannot be made here: " + unavailable);
+    }
+
+    assertEquals(
+        List.of(target.toRealPath(), child.toRealPath()),
+        KataGoMeasuredFingerprint.configFiles(List.of(link), () -> false));
+    // Opened by its own path, the same file includes its own neighbour.
+    assertEquals(
+        List.of(target.toRealPath(), shared.resolve("child.cfg").toRealPath()),
+        KataGoMeasuredFingerprint.configFiles(List.of(target), () -> false));
   }
 
   @Test

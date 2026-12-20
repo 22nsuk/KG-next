@@ -63,8 +63,7 @@ public final class KataGoMeasuredFingerprint {
     if (configs.isEmpty()) throw new IOException("No configuration file in the engine command");
     List<Path> files = configFiles(configs, cancelled);
     List<String> included = new ArrayList<>();
-    for (Path file : files.subList(1, files.size()))
-      included.add(sha256(file.toRealPath(), cancelled));
+    for (Path file : files.subList(1, files.size())) included.add(sha256(file, cancelled));
     Map<String, String> semantics = new TreeMap<>();
     KataGoCommandSpec.parse(effectiveCommand)
         .effectiveOverrides()
@@ -125,9 +124,10 @@ public final class KataGoMeasuredFingerprint {
 
   /**
    * The configuration files KataGo reads for {@code configs}, the {@code -config} files in the
-   * order KataGo applies them: each one followed by the files it includes, depth first. Throws for
-   * a directive other than {@code @include}, an absolute or repeated include, more than 64 files
-   * or a file over 4 MiB, which a measured fingerprint or a probe key cannot follow.
+   * order KataGo applies them: each one followed by the files it includes, depth first, each as
+   * its real path (every link followed). Throws for a directive other than {@code @include}, an
+   * absolute or repeated include, more than 64 files or a file over 4 MiB, which a measured
+   * fingerprint or a probe key cannot follow.
    */
   public static List<Path> configFiles(List<Path> configs, BooleanSupplier cancelled)
       throws IOException {
@@ -144,7 +144,7 @@ public final class KataGoMeasuredFingerprint {
     Path real = path.toRealPath();
     if (visited.size() >= 64 || !visited.add(real))
       throw new IOException("Repeated or excessive config includes");
-    files.add(path.toAbsolutePath().normalize());
+    files.add(real);
     if (Files.size(real) > 4 * 1024 * 1024) throw new IOException("Configuration file too large");
     for (String raw : Files.readAllLines(real)) {
       checkCancelled(cancelled);
@@ -162,7 +162,11 @@ public final class KataGoMeasuredFingerprint {
       Path child = Path.of(value);
       if (value.isBlank() || child.isAbsolute())
         throw new IOException("Unsupported config include path");
-      collectConfigFiles(real.getParent().resolve(child), visited, files, cancelled);
+      // KataGo resolves an include from the directory of the path it opened the including file
+      // by, as written (config_parser.cpp): through a link to that file, the link's directory,
+      // not its target's. The file system then follows links and ".." as it does for KataGo.
+      collectConfigFiles(
+          path.toAbsolutePath().getParent().resolve(child), visited, files, cancelled);
     }
   }
 

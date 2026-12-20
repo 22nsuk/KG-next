@@ -454,6 +454,50 @@ class CudaInt8SupportTest {
   }
 
   @Test
+  void failedProbeTurnsInt8OffWhicheverOfItsTwoRecordsCannotBeSaved() throws Exception {
+    ProbeOutcome failed = new ProbeOutcome(ProbeVerdict.FAILED, true, true, "Got nonfinite");
+    ProbeOutcome passed = new ProbeOutcome(ProbeVerdict.SUPPORTED, true, true, "");
+    // A folder where a file's temporary copy goes: that file cannot be saved.
+    Path resultCopy = storedFile(CudaInt8Support.CAPABILITY_FILE + ".tmp");
+    Files.createDirectories(resultCopy);
+
+    java.io.IOException resultUnsaved =
+        org.junit.jupiter.api.Assertions.assertThrows(
+            java.io.IOException.class,
+            () -> CudaInt8Support.recordProbe("probe-a", "engine-a", failed));
+    assertEquals(
+        FailureReason.PROBE_FAILED,
+        CudaInt8Support.disableMarker("engine-a").orElseThrow().reason());
+    assertTrue(Files.exists(storedFile(CudaInt8Support.DISABLED_FILE)), "the marker was saved");
+    assertTrue(CudaInt8Support.storedProbes().isEmpty());
+    assertEquals(0, resultUnsaved.getSuppressed().length);
+
+    Files.delete(resultCopy);
+    Path markerCopy = storedFile(CudaInt8Support.DISABLED_FILE + ".tmp");
+    Files.createDirectories(markerCopy);
+    org.junit.jupiter.api.Assertions.assertThrows(
+        java.io.IOException.class,
+        () -> CudaInt8Support.recordProbe("probe-b", "engine-b", failed));
+    assertEquals(
+        FailureReason.PROBE_FAILED,
+        CudaInt8Support.disableMarker("engine-b").orElseThrow().reason());
+    assertEquals("probe-b", CudaInt8Support.storedProbes().get(0).signature());
+
+    Files.createDirectories(resultCopy);
+    java.io.IOException bothUnsaved =
+        org.junit.jupiter.api.Assertions.assertThrows(
+            java.io.IOException.class,
+            () -> CudaInt8Support.recordProbe("probe-c", "engine-c", failed));
+    assertEquals(1, bothUnsaved.getSuppressed().length);
+    assertTrue(CudaInt8Support.disableMarker("engine-c").isPresent());
+
+    // A probe that did not fail writes no marker.
+    Files.delete(resultCopy);
+    CudaInt8Support.recordProbe("probe-d", "engine-d", passed);
+    assertTrue(CudaInt8Support.disableMarker("engine-d").isEmpty());
+  }
+
+  @Test
   void clearForgetsBothFilesAndForgetStoredProbesKeepsTheMarkers() throws Exception {
     CudaInt8Support.storeProbe("sig", new ProbeOutcome(ProbeVerdict.SUPPORTED, true, true, ""));
     CudaInt8Support.writeDisableMarker("engine", FailureReason.STARTUP_REJECTED, "rejected");

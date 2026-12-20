@@ -29,7 +29,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -55,6 +58,14 @@ class LeelazCudaInt8RecoveryTest {
   private String previousCapabilities;
   private Path enginePath;
   private Path modelPath;
+
+  @BeforeAll
+  static void initializeProcessSupportWithTheHostOs() throws Exception {
+    // The JDK picks its process launcher from os.name once; do it before simulating Windows.
+    if (Files.isExecutable(Path.of("/bin/true"))) {
+      assertEquals(0, new ProcessBuilder("/bin/true").start().waitFor());
+    }
+  }
 
   @BeforeEach
   void simulateAnInt8Launch() throws Exception {
@@ -154,6 +165,69 @@ class LeelazCudaInt8RecoveryTest {
         "the restart must settle before the fixture restores global state");
     assertEquals(1, engine.restartCount);
     Lizzie.engineStartupStatus.ready();
+  }
+
+  @Test
+  void restartRunsWithoutInt8WhileTheFailureMarkerIsStillBeingWritten() throws Exception {
+    Assumptions.assumeTrue(
+        Files.isExecutable(Path.of("/bin/sh")), "The synthetic engine is a POSIX shell script.");
+    List<String> launch = passingInt8Launch();
+    assertEquals(
+        CudaKernelOptions.Int8Decision.ACTIVE,
+        KataGoRuntimeHelper.resolveCudaKernelChoice(
+                enginePath,
+                launch,
+                CudaKernelOptions.Choice.current(),
+                KataGoRuntimeHelper.LaunchPurpose.MAIN_GTP)
+            .int8());
+    RecordingInt8Leelaz engine = new RecordingInt8Leelaz();
+    Object binding = bindInt8Launch(engine, new ExitedProcess(1, ""));
+    Thread stderrReader =
+        new Thread(
+            () -> {
+              try {
+                observe(engine, binding, "ERROR: NN server thread failed: Got nonfinite for policy");
+              } catch (Exception failure) {
+                throw new IllegalStateException(failure);
+              }
+            });
+    boolean int8Failed;
+    CudaKernelOptions.Choice restart;
+    // The reader publishes the failure, then waits here to write the marker: the window in which
+    // an automatic restart decides.
+    synchronized (storeLock()) {
+      stderrReader.start();
+      awaitPublishedFailure(engine);
+      assertTrue(CudaInt8Support.disableMarkers().isEmpty(), "the marker is not written yet");
+      int8Failed = (Boolean) invoke(engine, "beginCudaInt8Launch");
+      restart = resolveForStart(launch, int8Failed);
+    }
+    stderrReader.join(TimeUnit.SECONDS.toMillis(5));
+    assertFalse(stderrReader.isAlive());
+
+    assertTrue(int8Failed);
+    assertEquals(CudaKernelOptions.Int8Decision.OFF_FAILED, restart.int8());
+    assertEquals(
+        "OFF_FAILED",
+        CudaInt8Support.diagnosticSnapshot(KataGoRuntimeHelper.cachedNvidiaHardware())
+            .getJSONObject("lastDecisions")
+            .getJSONObject("MAIN_GTP")
+            .getString("decision"));
+    // The start reads the failure once; the marker the reader wrote keeps INT8 off from then on.
+    assertFalse((Boolean) invoke(engine, "beginCudaInt8Launch"));
+    assertEquals(
+        CudaKernelOptions.Int8Decision.OFF_FAILED, resolveForStart(launch, false).int8());
+  }
+
+  @Test
+  void checkNowAfterAnInt8FailureLetsTheNextStartDecideAgain() throws Exception {
+    RecordingInt8Leelaz engine = new RecordingInt8Leelaz();
+    Object binding = bindInt8Launch(engine, new ExitedProcess(1, ""));
+    observe(engine, binding, "ERROR: NN server thread failed: Got nonfinite for policy");
+
+    CudaInt8Support.clearStoredState();
+
+    assertFalse((Boolean) invoke(engine, "beginCudaInt8Launch"));
   }
 
   @Test
@@ -261,6 +335,54 @@ class LeelazCudaInt8RecoveryTest {
 
     assertTrue(CudaInt8Support.disableMarkers().isEmpty());
     assertEquals(0, process.destroyCount);
+  }
+
+  /** Makes the engine a KataGo whose INT8 check passes; returns a launch with a model and config. */
+  private List<String> passingInt8Launch() throws IOException {
+    String script =
+        "#!/bin/sh\nprintf '%s\\n'"
+            + " 'Cuda backend: using INT8 for attention QKV projections'"
+            + " 'Cuda backend: using INT8 for transformer FFN projections'"
+            + " 'Cuda backend thread 0: using CUDA graphs for forward passes at batch sizes up to 64'"
+            + " 'numSearchThreads = 1: 1 / 1 positions, visits/s = 10.0 nnEvals/s = 10.0"
+            + " nnBatches/s = 10.0 avgBatchSize = 1.0 (1.0 secs)'\n";
+    Files.writeString(enginePath, script, StandardCharsets.UTF_8);
+    assertTrue(enginePath.toFile().setExecutable(true));
+    Files.writeString(modelPath, "fixture");
+    Path config = Files.writeString(root.resolve("gtp.cfg"), "fixture");
+    return List.of(
+        enginePath.toString(), "gtp", "-model", modelPath.toString(), "-config", config.toString());
+  }
+
+  private CudaKernelOptions.Choice resolveForStart(List<String> launch, boolean int8Failed)
+      throws Exception {
+    Method method =
+        Leelaz.class.getDeclaredMethod(
+            "resolveCudaInt8ForStart",
+            Path.class,
+            List.class,
+            CudaKernelOptions.Choice.class,
+            boolean.class);
+    method.setAccessible(true);
+    return (CudaKernelOptions.Choice)
+        method.invoke(null, enginePath, launch, CudaKernelOptions.Choice.current(), int8Failed);
+  }
+
+  private static Object storeLock() throws Exception {
+    Field field = CudaInt8Support.class.getDeclaredField("FILE_LOCK");
+    field.setAccessible(true);
+    return field.get(null);
+  }
+
+  private static void awaitPublishedFailure(Leelaz engine) throws Exception {
+    Field field = Leelaz.class.getDeclaredField("cudaInt8Failure");
+    field.setAccessible(true);
+    AtomicReference<?> failure = (AtomicReference<?>) field.get(engine);
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (failure.get() == null) {
+      assertTrue(System.nanoTime() < deadline, "the stderr reader did not publish the failure");
+      Thread.sleep(5L);
+    }
   }
 
   private Object bindInt8Launch(Leelaz engine, ExitedProcess process) throws Exception {

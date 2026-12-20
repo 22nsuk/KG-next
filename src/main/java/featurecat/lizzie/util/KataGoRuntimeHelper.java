@@ -1794,13 +1794,10 @@ public final class KataGoRuntimeHelper {
               enginePath, modelPath, configPaths, kernelKeys, expectGraphs, cancelled, started);
       throwIfCompatibilityProbeCancelled(cancelled);
       try {
-        CudaInt8Support.storeProbe(signature, outcome);
-        if (outcome.verdict() == CudaInt8Support.ProbeVerdict.FAILED) {
-          CudaInt8Support.writeDisableMarker(
-              disableSignature, CudaInt8Support.FailureReason.PROBE_FAILED, outcome.evidence());
-        }
+        CudaInt8Support.recordProbe(signature, disableSignature, outcome);
       } catch (IOException unsaved) {
-        // This launch still follows the probe; the next one probes again.
+        // This launch still follows the probe. A failed probe keeps INT8 off for this session
+        // even unsaved; a result that was not saved is probed again by the next launch.
       }
       return outcome.verdict().decision();
     } finally {

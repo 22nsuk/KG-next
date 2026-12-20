@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -128,8 +129,13 @@ class CudaKernelOptionsTest {
     assertEquals(FUSED_OFF, CudaKernelOptions.Choice.current().launchOverrides(engine, command, MAIN_GTP));
     assertEquals(
         Optional.of("false"), KataGoCommandSpec.parse(launch).overrideValue("cudaUseFusedFFN"));
+    // The probe runs with the kernel off as well. A misspelled backend key goes to it as typed,
+    // where KataGo ignores it as it does in the launch.
     assertEquals(
-        FUSED_OFF, CudaKernelOptions.Choice.current().effectiveOverrides(engine, command));
+        "false",
+        CudaKernelOptions.Choice.current()
+            .effectiveOverrides(engine, command)
+            .get("cudaUseFusedFFN"));
   }
 
   @Test
@@ -379,6 +385,44 @@ class CudaKernelOptionsTest {
         Map.of("cudaUseCudaGraphs", "auto"),
         int8Choice(false, true, Int8Decision.UNRESOLVED)
             .int8ProbeKernelKeys(engine, typed(engine, "cudaUseCudaGraphs=auto")));
+  }
+
+  @Test
+  void probesRunWithEveryNetworkSettingTheLaunchEndsUpWith() throws Exception {
+    // KataGo runs INT8 only with FP16, on the GPU and layout these keys pick: a probe that left
+    // them out would test another network than the one the launch runs.
+    Path engine = engine("windows-x64-nvidia", "katago.exe");
+    List<String> command = new ArrayList<>(gtp(engine));
+    command.addAll(
+        List.of(
+            "-override-config",
+            "cudaUseFP16=true,useFP16-0=auto,numSearchThreads=8",
+            "-override-config",
+            "cudaUseFP16=false,cudaDeviceToUseThread0=1,inputsUseNHWC=false,gpuToUse=0",
+            "-override-config",
+            "deviceToUseModel0=1,nnMaxBatchSize=16,maxBoardXSizeForNNBuffer=19,cudaUseInt8=false",
+            "-override-config",
+            "CudaUseFP16=true,usefp16=true"));
+    Map<String, String> network =
+        Map.of(
+            "cudaUseFP16", "false",
+            "useFP16-0", "auto",
+            "cudaDeviceToUseThread0", "1",
+            "inputsUseNHWC", "false",
+            "gpuToUse", "0",
+            "deviceToUseModel0", "1");
+    Map<String, String> withFusedOff = new TreeMap<>(network);
+    withFusedOff.putAll(FUSED_OFF);
+    Map<String, String> withGraphsOff = new TreeMap<>(withFusedOff);
+    withGraphsOff.put("cudaUseCudaGraphs", "false");
+
+    assertEquals(network, ON.effectiveOverrides(engine, command));
+    assertEquals(withFusedOff, OFF.effectiveOverrides(engine, command));
+    assertEquals(
+        withGraphsOff,
+        int8Choice(true, true, Int8Decision.UNRESOLVED).int8ProbeKernelKeys(engine, command));
+    Path tensorRt = engine("windows-x64-nvidia-tensorrt", "katago.exe");
+    assertEquals(Map.of(), ON.effectiveOverrides(tensorRt, command));
   }
 
   @ParameterizedTest

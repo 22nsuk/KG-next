@@ -224,6 +224,64 @@ class KataGoRuntimeHelperCudaInt8Test {
   }
 
   @Test
+  void failedProbeWhoseResultCannotBeSavedStillTurnsInt8OffForTheSession() throws Exception {
+    assumeShell();
+    fakeEngine(0, QKV, FFN, GRAPHS, THROUGHPUT);
+    assertEquals(Int8Decision.ACTIVE, resolve(command(model), LaunchPurpose.MAIN_GTP).int8());
+    // A folder where the probe results' temporary copy goes: no further result can be saved.
+    Files.createDirectories(CudaInt8Support.optionsDirectory().resolve("int8-capability-v2.txt.tmp"));
+    fakeEngine(1, QKV, FFN, GRAPHS, "Got nonfinite for policy");
+    Path otherModel = write("weights/model-b.bin.gz");
+
+    assertEquals(
+        Int8Decision.OFF_FAILED, resolve(command(otherModel), LaunchPurpose.MAIN_GTP).int8());
+
+    assertEquals(1, CudaInt8Support.storedProbes().size(), "only the first model's pass is stored");
+    // The pass stored for the first model on this engine, driver and GPUs no longer turns INT8 on.
+    assertEquals(Int8Decision.OFF_FAILED, resolve(command(model), LaunchPurpose.MAIN_GTP).int8());
+    assertEquals(2, probeRuns());
+  }
+
+  @Test
+  void launchWithFp16OffProbesThatWayAndKeepsInt8Off() throws Exception {
+    assumeShell();
+    // Like KataGo: the INT8 kernels run only together with FP16.
+    fakeEngineScript(
+        "case \"$*\" in *cudaUseFP16=false*) ;; *) printf '%s\\n' '"
+            + QKV
+            + "' '"
+            + FFN
+            + "' ;; esac\n"
+            + "printf '%s\\n' '"
+            + GRAPHS
+            + "' '"
+            + THROUGHPUT
+            + "'\nexit 0\n");
+    List<String> fp16 = command(model);
+    List<String> fp32 = new ArrayList<>(fp16);
+    fp32.addAll(List.of("-override-config", "cudaUseFP16=false"));
+
+    assertEquals(Int8Decision.ACTIVE, resolve(fp16, LaunchPurpose.MAIN_GTP).int8());
+    // The FP16 result is not the FP32 launch's.
+    assertEquals(
+        Int8Decision.OFF_UNCHECKED,
+        KataGoRuntimeHelper.cachedCudaInt8Decision(
+            engine, fp32, Choice.current(), LaunchPurpose.MAIN_GTP));
+    assertEquals(Int8Decision.OFF_UNCONFIRMED, resolve(fp32, LaunchPurpose.MAIN_GTP).int8());
+
+    assertEquals(2, probeRuns());
+    List<String> arguments = Files.readAllLines(runs, StandardCharsets.UTF_8);
+    String lastProbe =
+        String.join(" ", arguments.subList(arguments.lastIndexOf("RUN"), arguments.size()));
+    assertTrue(lastProbe.contains("cudaUseFP16=false"), lastProbe);
+    // The stored FP32 result keeps the launch free of INT8 and of the failure watch.
+    Choice launch = resolve(fp32, LaunchPurpose.MAIN_GTP);
+    assertEquals(Optional.empty(), preparedInt8(fp32, LaunchPurpose.MAIN_GTP, launch));
+    assertFalse(launch.injectsInt8(engine, fp32, LaunchPurpose.MAIN_GTP));
+    assertEquals(2, probeRuns());
+  }
+
+  @Test
   void engineRejectionTurnsInt8OffWithoutAMarker() throws Exception {
     assumeShell();
     fakeEngine(1, UNUSABLE);
@@ -646,13 +704,20 @@ class KataGoRuntimeHelperCudaInt8Test {
 
   /** A katago that records each run and its arguments, prints {@code lines} and exits. */
   private void fakeEngine(int exitCode, String... lines) throws IOException {
+    StringBuilder body = new StringBuilder();
+    for (String line : lines) {
+      body.append("printf '%s\\n' '").append(line).append("'\n");
+    }
+    body.append("exit ").append(exitCode).append('\n');
+    fakeEngineScript(body.toString());
+  }
+
+  /** A katago that records each run and its arguments, then runs the shell {@code body}. */
+  private void fakeEngineScript(String body) throws IOException {
     StringBuilder script = new StringBuilder("#!/bin/sh\n");
     script.append("printf 'RUN\\n' >> '").append(runs).append("'\n");
     script.append("printf '%s\\n' \"$@\" >> '").append(runs).append("'\n");
-    for (String line : lines) {
-      script.append("printf '%s\\n' '").append(line).append("'\n");
-    }
-    script.append("exit ").append(exitCode).append('\n');
+    script.append(body);
     Files.writeString(engine, script.toString(), StandardCharsets.UTF_8);
     assertTrue(engine.toFile().setExecutable(true));
   }

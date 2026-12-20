@@ -4177,6 +4177,47 @@ public class KataGoRuntimeHelperTest {
   }
 
   @Test
+  void cudaCompatibilityProbeRunsWithThePrecisionAndGpuOfTheEngineCommand() throws Exception {
+    Path root = Files.createTempDirectory("katago-cuda-probe-network-keys");
+    Path engine = touch(root.resolve("engines/katago/windows-x64-nvidia/katago.exe"));
+    Path model = Files.writeString(root.resolve("model.bin.gz"), "model");
+    Path config = Files.writeString(root.resolve("gtp.cfg"), "config");
+    List<String> fp16 =
+        List.of(engine.toString(), "gtp", "-model", model.toString(), "-config", config.toString());
+    List<String> fp32 = new ArrayList<>(fp16);
+    fp32.addAll(
+        List.of(
+            "-override-config",
+            "cudaUseFP16=false,numSearchThreads=8",
+            "-override-config",
+            "gpuToUse=1"));
+    withConfig(
+        Files.createDirectories(root.resolve("runtime-root")),
+        () -> {
+          Lizzie.config.katagoCudaFusedFfnDisabled = false;
+          KataGoRuntimeHelper.CudaCompatibilityProbeInputs inputs =
+              KataGoRuntimeHelper.resolveCudaCompatibilityProbeInputs(engine, fp32);
+          Map<String, String> probe =
+              KataGoCommandSpec.parse(
+                      KataGoRuntimeHelper.buildCudaCompatibilityProbeCommand(engine, inputs))
+                  .effectiveOverrides();
+
+          assertEquals("false", probe.get("cudaUseFP16"));
+          assertEquals("1", probe.get("gpuToUse"));
+          assertEquals("1", probe.get("numSearchThreads"), "the probe sets its own search keys");
+          String signature =
+              KataGoRuntimeHelper.buildCudaCompatibilityProbeSignature(engine, inputs, "560.76");
+          assertTrue(signature.endsWith("|cudaOptions=cudaUseFP16=false,gpuToUse=1"), signature);
+          assertFalse(
+              signature.equals(
+                  KataGoRuntimeHelper.buildCudaCompatibilityProbeSignature(
+                      engine,
+                      KataGoRuntimeHelper.resolveCudaCompatibilityProbeInputs(engine, fp16),
+                      "560.76")));
+        });
+  }
+
+  @Test
   void benchmarkCommandFollowsTheKernelChoiceCapturedForIt() throws Exception {
     Path tempRoot = Files.createTempDirectory("katago-helper-benchmark-kernel-choice");
     Path enginePath = touch(tempRoot.resolve("engines/katago/windows-x64-nvidia/katago.exe"));
