@@ -1893,10 +1893,10 @@ public final class KataGoRuntimeHelper {
     }
 
     if (openClFp32Compatibility) {
-      setOverrideConfig(launchCommand, "homeDataDir=" + homeDataDir.toString());
-      setOverrideConfig(launchCommand, "openclUseFP16=false");
+      forceOverride(launchCommand, "homeDataDir", homeDataDir.toString());
+      forceOverride(launchCommand, "openclUseFP16", "false");
     } else {
-      appendOverrideConfig(launchCommand, "homeDataDir=" + homeDataDir.toString());
+      addOverrideDefault(launchCommand, "homeDataDir", homeDataDir.toString());
       prepareBundledOpenClTuningCache(
           enginePath, resolveEffectiveHomeDataDir(launchCommand, homeDataDir), visibility);
     }
@@ -2115,16 +2115,16 @@ public final class KataGoRuntimeHelper {
   }
 
   private static void applyHumanSlLaunchProfile(List<String> command) {
-    setOverrideConfig(command, "numAnalysisThreads=1");
+    forceOverride(command, "numAnalysisThreads", "1");
     // Remove the GTP alias from inherited configs without changing the user's file.
-    setOverrideConfig(command, "numSearchThreads=");
-    setOverrideConfig(command, "numSearchThreadsPerAnalysisThread=8");
-    setOverrideConfig(command, "nnMaxBatchSize=8");
-    setOverrideConfig(command, "nnCacheSizePowerOfTwo=20");
+    forceOverride(command, "numSearchThreads", "");
+    forceOverride(command, "numSearchThreadsPerAnalysisThread", "8");
+    forceOverride(command, "nnMaxBatchSize", "8");
+    forceOverride(command, "nnCacheSizePowerOfTwo", "20");
     if (Board.boardWidth == 19 && Board.boardHeight == 19) {
-      setOverrideConfig(command, "maxBoardXSizeForNNBuffer=19");
-      setOverrideConfig(command, "maxBoardYSizeForNNBuffer=19");
-      setOverrideConfig(command, "requireMaxBoardSize=true");
+      forceOverride(command, "maxBoardXSizeForNNBuffer", "19");
+      forceOverride(command, "maxBoardYSizeForNNBuffer", "19");
+      forceOverride(command, "requireMaxBoardSize", "true");
     }
   }
 
@@ -2258,7 +2258,7 @@ public final class KataGoRuntimeHelper {
   public static boolean isOpenClFp32CompatibilityActive(
       List<String> launchCommand, Path enginePath) {
     return isBundledOpenClPath(enginePath)
-        && "false".equalsIgnoreCase(findOverrideConfigValue(launchCommand, "openclUseFP16"));
+        && "false".equalsIgnoreCase(effectiveOverrideValue(launchCommand, "openclUseFP16"));
   }
 
   public static boolean shouldRecoverOpenClNativeExit(
@@ -5438,9 +5438,9 @@ public final class KataGoRuntimeHelper {
     }
 
     boolean hasSearchThreadOverride =
-        hasOverrideConfigKey(commandParts, "numSearchThreadsPerAnalysisThread")
-            || hasOverrideConfigKey(commandParts, "numSearchThreads");
-    boolean hasAnalysisThreadOverride = hasOverrideConfigKey(commandParts, "numAnalysisThreads");
+        hasOverrideKey(commandParts, "numSearchThreadsPerAnalysisThread")
+            || hasOverrideKey(commandParts, "numSearchThreads");
+    boolean hasAnalysisThreadOverride = hasOverrideKey(commandParts, "numAnalysisThreads");
     boolean commandChanged = false;
     if (looksLikeKataGoCommand(engineCommand)) {
       commandChanged = appendAnalysisPvLenOverride(commandParts, MAX_ANALYSIS_ENGINE_PV_LEN);
@@ -5451,7 +5451,8 @@ public final class KataGoRuntimeHelper {
       if (measured != commandParts) return buildCommandLine(measured);
       AnalysisThreadProfile profile = resolveWholeGameAnalysisProfile();
       if (!hasAnalysisThreadOverride) {
-        appendOverrideConfig(commandParts, "numAnalysisThreads=" + profile.numAnalysisThreads);
+        addOverrideDefault(
+            commandParts, "numAnalysisThreads", String.valueOf(profile.numAnalysisThreads));
         commandChanged = true;
       }
       if (!hasSearchThreadOverride) {
@@ -5465,7 +5466,8 @@ public final class KataGoRuntimeHelper {
       AnalysisThreadProfile profile =
           resolveAppleSiliconAnalysisProfile(maxVisits, isBatchAnalysisMode);
       if (!hasAnalysisThreadOverride) {
-        appendOverrideConfig(commandParts, "numAnalysisThreads=" + profile.numAnalysisThreads);
+        addOverrideDefault(
+            commandParts, "numAnalysisThreads", String.valueOf(profile.numAnalysisThreads));
         commandChanged = true;
       }
       if (!hasSearchThreadOverride) {
@@ -5486,8 +5488,8 @@ public final class KataGoRuntimeHelper {
   private static void appendManagedAnalysisSearchThreads(List<String> command, int threads) {
     // KataGo rejects both aliases even if one came from a cfg include. An empty
     // override removes the GTP alias for this launch without rewriting user files.
-    appendOverrideConfig(command, "numSearchThreads=");
-    appendOverrideConfig(command, "numSearchThreadsPerAnalysisThread=" + threads);
+    addOverrideDefault(command, "numSearchThreads", "");
+    addOverrideDefault(command, "numSearchThreadsPerAnalysisThread", String.valueOf(threads));
   }
 
   private static void installNvidiaRuntimeWithDialog(
@@ -5777,7 +5779,7 @@ public final class KataGoRuntimeHelper {
     if (!isBundledOpenClPath(enginePath)) {
       return false;
     }
-    if ("false".equalsIgnoreCase(findOverrideConfigValue(command, "openclUseFP16"))) {
+    if ("false".equalsIgnoreCase(effectiveOverrideValue(command, "openclUseFP16"))) {
       return true;
     }
     String driverVersion = resolveNvidiaDriverVersion();
@@ -5822,7 +5824,7 @@ public final class KataGoRuntimeHelper {
   }
 
   private static Path resolveEffectiveHomeDataDir(List<String> command, Path fallback) {
-    String configured = findOverrideConfigValue(command, "homeDataDir");
+    String configured = effectiveOverrideValue(command, "homeDataDir");
     if (configured.isEmpty()) {
       return fallback;
     }
@@ -6023,103 +6025,56 @@ public final class KataGoRuntimeHelper {
         || normalized.equals("logsearchinfo");
   }
 
-  private static void appendOverrideConfig(List<String> command, String keyValue) {
-    if (command == null || keyValue == null || keyValue.trim().isEmpty()) {
-      return;
+  // KataGoCommandSpec owns how -override-config groups combine: KataGo applies them in turn and a
+  // later group wins. These adapters let the launch code edit its mutable command lists in place.
+  // A malformed command (an override option without a value) is left as it is for KataGo to
+  // report, as CudaKernelOptions does.
+
+  /** Sets a value this launch must use, whatever any group of the command sets. */
+  private static void forceOverride(List<String> command, String key, String value) {
+    KataGoCommandSpec spec = parseOverridesOrNull(command);
+    if (spec != null) {
+      replaceContents(command, spec.withForcedOverrides(Map.of(key, value)));
     }
-    String normalizedKey = overrideConfigKey(keyValue);
-
-    for (int i = 0; i < command.size(); i++) {
-      if (!"-override-config".equals(command.get(i))) {
-        continue;
-      }
-
-      if (i + 1 >= command.size()) {
-        command.add(keyValue);
-        return;
-      }
-
-      String existing = command.get(i + 1);
-      if (!normalizedKey.isEmpty() && containsOverrideConfigKey(existing, normalizedKey)) {
-        return;
-      }
-      if (existing == null || existing.trim().isEmpty()) {
-        command.set(i + 1, keyValue);
-      } else {
-        command.set(i + 1, existing + "," + keyValue);
-      }
-      return;
-    }
-
-    command.add("-override-config");
-    command.add(keyValue);
   }
 
-  private static String findOverrideConfigValue(List<String> command, String key) {
-    if (command == null || key == null || key.trim().isEmpty()) {
-      return "";
+  /** Adds a default for a key that no group of the command sets; a set value is kept. */
+  private static void addOverrideDefault(List<String> command, String key, String value) {
+    KataGoCommandSpec spec = parseOverridesOrNull(command);
+    if (spec != null) {
+      replaceContents(command, spec.withManagedOverrides(Map.of(key, value)));
     }
-    String expectedKey = key.trim();
-    for (int i = 0; i + 1 < command.size(); i++) {
-      if (!"-override-config".equals(command.get(i))) {
-        continue;
-      }
-      String overrides = command.get(i + 1);
-      if (overrides == null) {
-        continue;
-      }
-      for (String entry : overrides.split(",")) {
-        int separator = entry.indexOf('=');
-        if (separator <= 0) {
-          continue;
-        }
-        if (expectedKey.equalsIgnoreCase(entry.substring(0, separator).trim())) {
-          return entry.substring(separator + 1).trim();
-        }
-      }
-    }
-    return "";
   }
 
-  private static void setOverrideConfig(List<String> command, String keyValue) {
-    if (command == null || keyValue == null || keyValue.trim().isEmpty()) {
-      return;
+  /** Returns the value KataGo uses for {@code key}, or "" when no group sets it. */
+  private static String effectiveOverrideValue(List<String> command, String key) {
+    KataGoCommandSpec spec = parseOverridesOrNull(command);
+    return spec == null ? "" : spec.overrideValue(key).orElse("");
+  }
+
+  /**
+   * Returns whether any group sets {@code key}. Letter case is ignored, as it always was here, so
+   * a key the user typed in other case still keeps KG-next from adding its default beside it.
+   */
+  private static boolean hasOverrideKey(List<String> command, String key) {
+    KataGoCommandSpec spec = parseOverridesOrNull(command);
+    return spec != null && spec.hasOverrideMatching(key::equalsIgnoreCase);
+  }
+
+  private static KataGoCommandSpec parseOverridesOrNull(List<String> command) {
+    if (command == null) {
+      return null;
     }
-    String normalizedKey = overrideConfigKey(keyValue);
-    if (normalizedKey.isEmpty()) {
-      return;
+    try {
+      return KataGoCommandSpec.parse(command);
+    } catch (IllegalArgumentException malformed) {
+      return null;
     }
-    for (int i = 0; i < command.size(); i++) {
-      if (!"-override-config".equals(command.get(i))) {
-        continue;
-      }
-      if (i + 1 >= command.size()) {
-        command.add(keyValue);
-        return;
-      }
-      String existing = command.get(i + 1);
-      List<String> entries = new ArrayList<String>();
-      boolean replaced = false;
-      if (existing != null && !existing.trim().isEmpty()) {
-        for (String entry : existing.split(",")) {
-          if (normalizedKey.equals(overrideConfigKey(entry))) {
-            if (!replaced) {
-              entries.add(keyValue);
-              replaced = true;
-            }
-          } else if (!entry.trim().isEmpty()) {
-            entries.add(entry.trim());
-          }
-        }
-      }
-      if (!replaced) {
-        entries.add(keyValue);
-      }
-      command.set(i + 1, String.join(",", entries));
-      return;
-    }
-    command.add("-override-config");
-    command.add(keyValue);
+  }
+
+  private static void replaceContents(List<String> command, List<String> edited) {
+    command.clear();
+    command.addAll(edited);
   }
 
   // KataGo exits at startup when analysisPVLen is out of range: `katago gtp` takes 1 to 1000, and
@@ -6131,10 +6086,10 @@ public final class KataGoRuntimeHelper {
 
   private static boolean appendAnalysisPvLenOverride(List<String> command, int maxPvLen) {
     int pvLen = resolveAnalysisPvLenOverride(maxPvLen);
-    if (pvLen <= 0 || hasOverrideConfigKey(command, "analysisPVLen")) {
+    if (pvLen <= 0 || hasOverrideKey(command, "analysisPVLen")) {
       return false;
     }
-    appendOverrideConfig(command, "analysisPVLen=" + pvLen);
+    addOverrideDefault(command, "analysisPVLen", String.valueOf(pvLen));
     return true;
   }
 
@@ -6143,54 +6098,6 @@ public final class KataGoRuntimeHelper {
       return 15;
     }
     return Math.min(Math.max(0, Lizzie.config.limitBranchLength), maxPvLen);
-  }
-
-  private static boolean hasOverrideConfigKey(List<String> command, String key) {
-    if (command == null || key == null || key.trim().isEmpty()) {
-      return false;
-    }
-    String normalizedKey = key.trim().toLowerCase(Locale.ROOT);
-    for (int i = 0; i < command.size(); i++) {
-      if (!"-override-config".equals(command.get(i)) || i + 1 >= command.size()) {
-        continue;
-      }
-      String overrideValue = command.get(i + 1);
-      if (overrideValue == null || overrideValue.trim().isEmpty()) {
-        continue;
-      }
-      if (containsOverrideConfigKey(overrideValue, normalizedKey)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  private static boolean containsOverrideConfigKey(String overrideValue, String normalizedKey) {
-    if (overrideValue == null || normalizedKey == null || normalizedKey.trim().isEmpty()) {
-      return false;
-    }
-    for (String entry : overrideValue.split(",")) {
-      String trimmed = entry == null ? "" : entry.trim();
-      if (trimmed.isEmpty()) {
-        continue;
-      }
-      int eqIndex = trimmed.indexOf('=');
-      String entryKey = eqIndex >= 0 ? trimmed.substring(0, eqIndex).trim() : trimmed.trim();
-      if (entryKey.toLowerCase(Locale.ROOT).equals(normalizedKey)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  private static String overrideConfigKey(String keyValue) {
-    String trimmed = keyValue == null ? "" : keyValue.trim();
-    if (trimmed.isEmpty()) {
-      return "";
-    }
-    int eqIndex = trimmed.indexOf('=');
-    String key = eqIndex >= 0 ? trimmed.substring(0, eqIndex).trim() : trimmed;
-    return key.toLowerCase(Locale.ROOT);
   }
 
   private static String buildCommandLine(List<String> commands) {
