@@ -325,18 +325,24 @@ public class KataGoRuntimeHelperTest {
     withConfig(
         root,
         () -> {
-          for (String override : List.of("", "numSearchThreads=4,numAnalysisThreads=2")) {
+          for (List<String> groups :
+              List.of(
+                  List.<String>of(),
+                  List.of("numSearchThreads=4,numAnalysisThreads=2"),
+                  // KataGo applies a later group last, so the profile has to win over it too.
+                  List.of("numAnalysisThreads=2", "numSearchThreads=4,nnMaxBatchSize=64"))) {
             List<String> input =
                 new java.util.ArrayList<>(
                     List.of(engine.toString(), "analysis", "-config", config.toString()));
-            if (!override.isEmpty()) input.addAll(List.of("-override-config", override));
+            for (String group : groups) input.addAll(List.of("-override-config", group));
             List<String> command =
                 KataGoRuntimeHelper.prepareBundledLaunchCommand(
                     input, engine, KataGoRuntimeHelper.LaunchPurpose.HUMAN_SL);
             Map<String, String> overrides = KataGoCommandSpec.parse(command).effectiveOverrides();
-            assertEquals("", overrides.get("numSearchThreads"));
+            assertEquals("", overrides.get("numSearchThreads"), groups.toString());
             assertEquals("8", overrides.get("numSearchThreadsPerAnalysisThread"));
             assertEquals("1", overrides.get("numAnalysisThreads"));
+            assertEquals("8", overrides.get("nnMaxBatchSize"));
             assertEquals(original, Files.readString(config));
           }
         });
@@ -3008,14 +3014,20 @@ public class KataGoRuntimeHelperTest {
         });
   }
 
-  @Test
-  void savedBenchmarkProtectsTheDecodedOpenClCacheDirectory(@TempDir Path root) throws Exception {
+  // KataGo applies -override-config groups in turn, so a later group decides homeDataDir.
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void savedBenchmarkProtectsTheOpenClCacheDirectoryKataGoUses(
+      boolean laterGroup, @TempDir Path root) throws Exception {
     Path engine = createOpenClEngine(root);
     String privateName = "private-benchmark-cache";
     Path cache = root.resolve(privateName);
     Files.createDirectories(cache.resolve("opencltuning"));
-    String command = "\"" + engine + "\" gtp -config gtp.cfg -model model.bin -override-config "
-        + "\"homeDataDir=" + cache + "\"";
+    // KG-next's own home directory, which KataGo does not use while the command names another.
+    Path defaultTuning = Files.createDirectories(root.resolve("katago-home/opencltuning"));
+    String homeDataDir = "-override-config \"homeDataDir=" + cache + "\"";
+    String command = "\"" + engine + "\" gtp -config gtp.cfg -model model.bin "
+        + (laterGroup ? "-override-config nnMaxBatchSize=8 " : "") + homeDataDir;
     EngineData entry = new EngineData();
     entry.commands = "encryption||" + Utils.doEncrypt2(command);
     withConfig(root, () -> {
@@ -3023,19 +3035,73 @@ public class KataGoRuntimeHelperTest {
       PrintStream previous = System.err;
       String driver = System.getProperty("lizzie.opencl.nvidiaDriverVersion");
       ByteArrayOutputStream output = new ByteArrayOutputStream();
+      AtomicReference<List<String>> benchmark = new AtomicReference<>();
       try (PrintStream captured = new PrintStream(output, true, StandardCharsets.UTF_8)) {
         System.setErr(captured);
         System.setProperty("lizzie.opencl.nvidiaDriverVersion", "none");
-        withOsName(WINDOWS_OS_NAME, () -> KataGoRuntimeHelper.buildBenchmarkCommand(snapshot));
+        withOsName(
+            WINDOWS_OS_NAME,
+            () -> benchmark.set(KataGoRuntimeHelper.buildBenchmarkCommand(snapshot)));
       } finally {
         System.setErr(previous);
         restoreProperty("lizzie.opencl.nvidiaDriverVersion", driver);
       }
+      assertEquals(
+          normalize(cache),
+          normalize(
+              Path.of(
+                  KataGoCommandSpec.parse(benchmark.get())
+                      .overrideValue("homeDataDir")
+                      .orElseThrow())));
       assertTrue(Files.isDirectory(cache.resolve("opencltuning-legacy")));
+      assertTrue(Files.isDirectory(defaultTuning));
       String diagnostic = output.toString(StandardCharsets.UTF_8);
       assertTrue(diagnostic.contains("Moved legacy KataGo OpenCL tuning cache"), diagnostic);
       assertFalse(diagnostic.contains(privateName), diagnostic);
     });
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void rememberedOpenClFp32RecoveryOutranksTheSavedCommandsFp16Override(
+      boolean laterGroup, @TempDir Path root) throws Exception {
+    Path engine = createOpenClEngine(root);
+    Path model = touch(root.resolve("weights/current.bin.gz"));
+    String command = "\"" + engine + "\" gtp -config gtp.cfg -model \"" + model + "\" "
+        + (laterGroup ? "-override-config nnMaxBatchSize=8 " : "")
+        + "-override-config openclUseFP16=true";
+    EngineData entry = new EngineData();
+    entry.commands = "encryption||" + Utils.doEncrypt2(command);
+    String driver = System.getProperty("lizzie.opencl.nvidiaDriverVersion");
+    try {
+      System.setProperty("lizzie.opencl.nvidiaDriverVersion", "566.36");
+      withOsName(
+          WINDOWS_OS_NAME,
+          () ->
+              withConfig(
+                  root,
+                  () -> {
+                    // This driver, engine and model once failed natively on FP16.
+                    assertTrue(
+                        KataGoRuntimeHelper.rememberOpenClFp32Compatibility(
+                            List.of(engine.toString(), "gtp", "-model", model.toString()),
+                            engine,
+                            EngineCommandVisibility.VISIBLE));
+                    List<String> benchmark =
+                        KataGoRuntimeHelper.buildBenchmarkCommand(
+                            KataGoAutoSetupHelper.inspectSavedEngine(entry));
+
+                    KataGoCommandSpec spec = KataGoCommandSpec.parse(benchmark);
+                    assertEquals("false", spec.overrideValue("openclUseFP16").orElse(null));
+                    assertEquals(
+                        normalize(root.resolve("katago-home-opencl-fp32")),
+                        normalize(Path.of(spec.overrideValue("homeDataDir").orElseThrow())));
+                    assertTrue(
+                        KataGoRuntimeHelper.isOpenClFp32CompatibilityActive(benchmark, engine));
+                  }));
+    } finally {
+      restoreProperty("lizzie.opencl.nvidiaDriverVersion", driver);
+    }
   }
 
   @Test

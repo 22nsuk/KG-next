@@ -148,6 +148,61 @@ class MeasuredKataGoTuningTest {
   }
 
   @Test
+  void overlaysKeepSplitRuleGroupsApartAndClearTheThreadAliasInTheLastGroup() throws Exception {
+    String individualRules = "koRule=SIMPLE,scoringRule=AREA,multiStoneSuicideLegal=false";
+    try (Environment env = new Environment()) {
+      MeasuredKataGoTuning.apply(
+          MeasuredKataGoTuning.review(env.entry.id, env.report(Scene.WHOLE_GAME), VERIFIED),
+          VERIFIED);
+      MeasuredKataGoTuning.apply(
+          MeasuredKataGoTuning.review(env.entry.id, env.report(Scene.LIVE), VERIFIED), VERIFIED);
+      EngineData entry = EngineThreadPolicy.findSavedEntry(env.entry.id);
+
+      // The user's numSearchThreads sits in both groups. The analysis engine stops when it and
+      // numSearchThreadsPerAnalysisThread are both set, so the overlay must leave it empty.
+      List<String> analysis =
+          List.of(
+              "katago",
+              "analysis",
+              "-override-config",
+              "numSearchThreads=4,rules=japanese",
+              "-override-config",
+              individualRules + ",numSearchThreads=6");
+      assertEquals(
+          List.of(
+              "katago",
+              "analysis",
+              "-override-config",
+              "rules=japanese",
+              "-override-config",
+              individualRules
+                  + ",numSearchThreads=,nnMaxBatchSize=32,numAnalysisThreads=12,"
+                  + "numSearchThreadsPerAnalysisThread=2"),
+          MeasuredKataGoTuning.applyOverlay(
+              analysis, entry, env.analysis, Scene.WHOLE_GAME, VERIFIED));
+
+      List<String> gtp =
+          List.of(
+              "katago",
+              "gtp",
+              "-override-config",
+              individualRules,
+              "-override-config",
+              "rules=japanese");
+      assertEquals(
+          List.of(
+              "katago",
+              "gtp",
+              "-override-config",
+              individualRules,
+              "-override-config",
+              "rules=japanese,nnMaxBatchSize=32,numSearchThreads=16"),
+          MeasuredKataGoTuning.applyOverlay(
+              gtp, entry, env.entry.commands, Scene.LIVE, VERIFIED));
+    }
+  }
+
+  @Test
   void invalidEvidenceAndFingerprintMismatchCannotBeApplied() throws Exception {
     try (Environment env = new Environment()) {
       Path file = env.report(Scene.LIVE);
