@@ -38,6 +38,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 /**
  * The INT8 decision of a launch: gates, the probe with a synthetic {@code katago} (a POSIX shell
@@ -314,20 +316,39 @@ class KataGoRuntimeHelperCudaInt8Test {
     }
   }
 
-  @Test
-  void probesPlayABoardBenchmarkRunsWhateverTheLaunchPlays() throws Exception {
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        // The buffer for every model, beside -human-model with a human-SL search key.
+        "true | defaultBoardSize=5,maxBoardSizeForNNBuffer=5,requireMaxBoardSize=true,"
+            + "humanSLChosenMoveProp=1.0",
+        // One model: KataGo reads the buffer of model 0 first, then the shared keys.
+        "false | defaultBoardSize=5,maxBoardXSizeForNNBuffer0=5,maxBoardYSizeForNNBuffer0=5",
+        "false | defaultBoardSize=5,maxBoardXSizeForNNBuffer=5,maxBoardYSizeForNNBuffer=5",
+        "false | defaultBoardSize=5,maxBoardSizeForNNBuffer0=5"
+      })
+  void probesPlayABoardBenchmarkRunsWhateverTheLaunchPlays(boolean humanModel, String game)
+      throws Exception {
     // gtp plays 5x5 in a 5x5 network buffer, and takes human-SL search keys beside -human-model.
     // benchmark has positions from 7x7 to 19x19 only, needs a buffer that holds its board, and
     // loads no human model, so with the launch's own game it stops before it runs a position.
     List<String> command =
         typedCommand(
-            " -human-model \"" + model + "\" -override-config"
-                + " defaultBoardSize=5,maxBoardSizeForNNBuffer=5,requireMaxBoardSize=true,"
-                + "humanSLChosenMoveProp=1.0,cudaUseFP16=false");
+            (humanModel ? " -human-model \"" + model + "\"" : "")
+                + " -override-config "
+                + game
+                + ",cudaUseFP16=false");
     Choice choice = Choice.current();
     List<String> launch =
         ReceivedArguments.of(launch(command, choice.withInt8(Int8Decision.UNRESOLVED)), root);
     assertFalse(benchmarkRefusal(launch).isEmpty(), launch.toString());
+    // The engine still plays the launch's game.
+    Map<String, String> launchSettings = ReceivedArguments.read(launch);
+    for (String entry : game.split(",")) {
+      String[] keyValue = entry.split("=", 2);
+      assertEquals(keyValue[1], launchSettings.get(keyValue[0]), launch.toString());
+    }
 
     List<List<String>> probes =
         List.of(
@@ -865,41 +886,65 @@ class KataGoRuntimeHelperCudaInt8Test {
             "logToStderr", "false",
             "logAllGTPCommunication", "false",
             "logSearchInfo", "false",
-            "maxBoardXSizeForNNBuffer", "19",
-            "maxBoardYSizeForNNBuffer", "19"));
+            "maxBoardXSizeForNNBuffer0", "19",
+            "maxBoardYSizeForNNBuffer0", "19"));
     return probe;
   }
 
   /**
    * Why KataGo's {@code benchmark} would stop before it runs a position with the arguments it
-   * received, or "" when it would not. The rules are the fork's at a51f2e03: benchmark.cpp takes
-   * the board from {@code -boardsize}, else from the config's default size, else 19x19;
-   * testcommon.cpp has positions for 7x7 to 19x19; nneval.cpp refuses a board larger than the
-   * network buffer, or one that does not fill it while requireMaxBoardSize holds (the benchmark
-   * default); setup.cpp refuses human-SL search keys without a human model. The test's config
-   * file sets none of these keys.
+   * received, or "" when it would not. The rules are the fork's at a51f2e03. benchmark.cpp takes
+   * the board from {@code -boardsize}, else from the config's default sizes (both set, the larger
+   * of the two), else 19x19, and testcommon.cpp has positions for 7x7 to 19x19. setup.cpp sizes
+   * the buffer of benchmark's one model, index 0, from the first key of each list below that is
+   * set, else from the board, and nneval.cpp refuses a board larger than the buffer, or one that
+   * does not fill it while requireMaxBoardSize holds (the benchmark default). setup.cpp refuses
+   * every human-SL search key but the profile without a human model. The test's config file sets
+   * none of these keys.
    */
   private static String benchmarkRefusal(List<String> received) {
     Map<String, String> settings = ReceivedArguments.read(received);
     int flag = received.indexOf("-boardsize");
-    int board =
-        Integer.parseInt(
-            flag >= 0
-                ? received.get(flag + 1)
-                : settings.getOrDefault(
-                    "defaultBoardXSize", settings.getOrDefault("defaultBoardSize", "19")));
-    if (board < 7 || board > 19) return "no positions for a " + board + "x" + board + " board";
-    int buffer =
-        Integer.parseInt(
-            settings.getOrDefault(
-                "maxBoardXSizeForNNBuffer",
-                settings.getOrDefault("maxBoardSizeForNNBuffer", String.valueOf(board))));
-    if (board > buffer) return "board " + board + " is larger than buffer " + buffer;
-    if (!"false".equals(settings.getOrDefault("requireMaxBoardSize", "true")) && board != buffer) {
-      return "board " + board + " does not fill buffer " + buffer;
+    int board = 19;
+    if (flag >= 0) {
+      board = Integer.parseInt(received.get(flag + 1));
+    } else {
+      String x = firstSet(settings, "defaultBoardXSize", "defaultBoardSize");
+      String y = firstSet(settings, "defaultBoardYSize", "defaultBoardSize");
+      if (x != null && y != null) board = Math.max(Integer.parseInt(x), Integer.parseInt(y));
     }
-    if (settings.containsKey("humanSLChosenMoveProp")) return "a human-SL key, no human model";
+    if (board < 7 || board > 19) return "no positions for a " + board + "x" + board + " board";
+    for (String axis : List.of("X", "Y")) {
+      String size =
+          firstSet(
+              settings,
+              "maxBoard" + axis + "SizeForNNBuffer0",
+              "maxBoard" + axis + "SizeForNNBuffer",
+              "maxBoardSizeForNNBuffer0",
+              "maxBoardSizeForNNBuffer");
+      int buffer = size == null ? board : Integer.parseInt(size);
+      String require = firstSet(settings, "requireMaxBoardSize0", "requireMaxBoardSize");
+      if (board > buffer) return "board " + board + " is larger than " + axis + " buffer " + buffer;
+      if (!"false".equals(require) && board != buffer) {
+        return "board " + board + " does not fill " + axis + " buffer " + buffer;
+      }
+    }
+    for (String key : settings.keySet()) {
+      if (key.startsWith("humanSL") && !key.equals("humanSLProfile")) {
+        return key + " without a human model";
+      }
+    }
     return "";
+  }
+
+  /** The value of the first of {@code keys} that is set, as KataGo picks among them. */
+  private static String firstSet(Map<String, String> settings, String... keys) {
+    for (String key : keys) {
+      if (settings.containsKey(key)) {
+        return settings.get(key);
+      }
+    }
+    return null;
   }
 
   private Choice resolve(List<String> command, LaunchPurpose purpose) throws Exception {

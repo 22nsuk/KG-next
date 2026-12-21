@@ -2253,9 +2253,13 @@ public final class KataGoRuntimeHelper {
                 "logToStderr", "false",
                 "logAllGTPCommunication", "false",
                 "logSearchInfo", "false",
-                // A smaller buffer from the launch would not hold the probe's board.
-                "maxBoardXSizeForNNBuffer", String.valueOf(CUDA_PROBE_BOARD_SIZE),
-                "maxBoardYSizeForNNBuffer", String.valueOf(CUDA_PROBE_BOARD_SIZE)));
+                // A smaller buffer from the launch would not hold the probe's board. KataGo sizes
+                // model i's buffer from the first of maxBoardXSizeForNNBuffer<i>,
+                // maxBoardXSizeForNNBuffer, maxBoardSizeForNNBuffer<i> and maxBoardSizeForNNBuffer
+                // that is set, and likewise for Y (Setup::initializeNNEvaluators). benchmark loads
+                // one model, index 0, so its first keys decide whatever else the launch sets.
+                "maxBoardXSizeForNNBuffer0", String.valueOf(CUDA_PROBE_BOARD_SIZE),
+                "maxBoardYSizeForNNBuffer0", String.valueOf(CUDA_PROBE_BOARD_SIZE)));
     // An empty value removes the key, wherever the launch set it.
     for (String key : HUMAN_MODEL_SEARCH_KEYS) {
       forced.put(key, "");

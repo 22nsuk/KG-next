@@ -4214,12 +4214,12 @@ public class KataGoRuntimeHelperTest {
 
           // Every group the launch passes, as it passes it, then the probe's own keys, which
           // leave the launch's groups.
-          List<String> groups = KataGoCommandSpec.parse(probe).overrideArguments();
+          KataGoCommandSpec probeSpec = KataGoCommandSpec.parse(probe);
+          List<String> groups = probeSpec.overrideArguments();
           assertEquals(2, groups.size(), groups.toString());
-          assertEquals("cudaUseFP16=false", groups.get(0));
+          assertEquals("cudaUseFP16=false,maxBoardXSizeForNNBuffer=13", groups.get(0));
           assertTrue(groups.get(1).startsWith("gpuToUse=1,cudaUseInt8=false,"), groups.get(1));
-          assertEquals(
-              "19", KataGoCommandSpec.parse(probe).overrideValue("maxBoardXSizeForNNBuffer").get());
+          assertEquals("19", probeSpec.overrideValue("maxBoardXSizeForNNBuffer0").get());
           String signature =
               KataGoRuntimeHelper.buildCudaCompatibilityProbeSignature(engine, inputs, "560.76");
           assertTrue(
