@@ -1516,7 +1516,11 @@ class HumanSlAnalysisRunnerTest {
 
     @Override
     public int exitValue() {
-      return alive ? 0 : 0;
+      // Process.waitFor(timeout) asks exitValue() whether the process has exited.
+      if (alive) {
+        throw new IllegalThreadStateException("process is still running");
+      }
+      return 0;
     }
 
     @Override
