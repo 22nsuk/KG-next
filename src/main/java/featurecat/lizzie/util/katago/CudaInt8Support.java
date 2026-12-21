@@ -463,15 +463,15 @@ public final class CudaInt8Support {
       Path config,
       String normalizedDriver,
       Hardware hardware,
-      Map<String, String> kernelKeys) {
-    return probeSignature(
-        engine, model, List.of(config), normalizedDriver, hardware, kernelKeys);
+      List<String> overrides) {
+    return probeSignature(engine, model, List.of(config), normalizedDriver, hardware, overrides);
   }
 
   /**
    * The key of a probe result: the engine, the model, every configuration file KataGo reads (the
    * {@code -config} files in order and the files they include), the driver and GPUs, and the
-   * kernel keys the probe ran with. A change to any of them runs the probe again.
+   * {@code -override-config} values the probe ran with, as the launch passes them. A change to any
+   * of them runs the probe again.
    */
   public static String probeSignature(
       Path engine,
@@ -479,7 +479,7 @@ public final class CudaInt8Support {
       List<Path> configFiles,
       String normalizedDriver,
       Hardware hardware,
-      Map<String, String> kernelKeys) {
+      List<String> overrides) {
     StringBuilder signature = new StringBuilder("v2");
     appendFile(signature, "engine", engine);
     appendFile(signature, "model", model);
@@ -490,15 +490,7 @@ public final class CudaInt8Support {
     }
     signature.append("|driver=").append(normalizedDriver == null ? "" : normalizedDriver);
     signature.append("|gpus=").append(hardware == null ? "" : hardware.signatureText());
-    signature.append("|kernelKeys=");
-    if (kernelKeys != null) {
-      boolean first = true;
-      for (Map.Entry<String, String> key : new java.util.TreeMap<>(kernelKeys).entrySet()) {
-        if (!first) signature.append(',');
-        first = false;
-        signature.append(key.getKey()).append('=').append(key.getValue());
-      }
-    }
+    signature.append(CudaKernelOptions.probeSignatureSuffix(overrides));
     return signature.toString();
   }
 

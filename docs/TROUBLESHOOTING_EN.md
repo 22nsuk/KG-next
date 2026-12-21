@@ -133,7 +133,7 @@ When INT8 is used. KG-next adds `cudaUseInt8=true` only when every condition bel
 - FP16 on (the default). KataGo runs INT8 only together with FP16; with `cudaUseFP16=false` in a `.cfg` file or the engine command, the INT8 check runs the same way, finds no INT8 and keeps it off.
 - It applies to the main engine, the analysis engine and benchmarks. The AI coach, your own engines and KataGo contribution never use it.
 
-KG-next confirms the engine and model with one short benchmark run (the INT8 check) and stores the result for that engine, model, config files (every `-config` in order and the files they `@include`), driver, GPUs, kernel switches and the network settings the engine command adds with `-override-config` (the `cuda…` keys, FP16, input layout and GPU selection), so later starts do not run it again. The check runs with those settings too.
+KG-next confirms the engine and model with one short benchmark run (the INT8 check) and stores the result for that engine, model, config files (every `-config` in order and the files they `@include`), driver, GPUs, kernel switches and every `-override-config` value the engine is started with, exactly as it is passed, so later starts do not run it again. The check is passed those same values and changes only its own search and log settings. On Windows, KG-next reads each value as KataGo receives it from the Windows command line; if it cannot (for example, a double quote without its pair), that start runs without INT8 and KataGo reports the command.
 
 Do not turn `cudaUseInt8` on in a `.cfg` file or in the engine command yourself. KG-next leaves a value you set alone, so the checks above and the automatic shutoff below do not reach it. Do not add it to a contribution config either.
 

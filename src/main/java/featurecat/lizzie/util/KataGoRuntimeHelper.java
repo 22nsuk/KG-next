@@ -1764,11 +1764,24 @@ public final class KataGoRuntimeHelper {
           ? CudaKernelOptions.Int8Decision.OFF_UNCHECKED
           : CudaKernelOptions.Int8Decision.OFF_UNCONFIRMED;
     }
-    Map<String, String> kernelKeys = choice.int8ProbeKernelKeys(enginePath, command);
+    CudaCompatibilityProbeInputs probe;
+    try {
+      probe = cudaInt8ProbeInputs(enginePath, modelPath, configPaths, command, choice, purpose);
+    } catch (IllegalArgumentException unreadable) {
+      // KG-next cannot tell what KataGo would read from this command, so no probe can test it.
+      return storedOnly
+          ? CudaKernelOptions.Int8Decision.OFF_UNCHECKED
+          : CudaKernelOptions.Int8Decision.OFF_UNCONFIRMED;
+    }
     boolean expectGraphs = choice.int8ExpectsGraphs(command);
     String signature =
         CudaInt8Support.probeSignature(
-            enginePath, modelPath, configFiles, hardware.driverVersion(), hardware, kernelKeys);
+            enginePath,
+            modelPath,
+            configFiles,
+            hardware.driverVersion(),
+            hardware,
+            probe.overrides);
     Optional<CudaInt8Support.StoredProbe> stored = CudaInt8Support.storedProbe(signature);
     if (stored.isPresent()) return stored.get().verdict().decision();
     if (storedOnly) return CudaKernelOptions.Int8Decision.OFF_UNCHECKED;
@@ -1790,8 +1803,7 @@ public final class KataGoRuntimeHelper {
       stored = CudaInt8Support.storedProbe(signature);
       if (stored.isPresent()) return stored.get().verdict().decision();
       CudaInt8Support.ProbeOutcome outcome =
-          runCudaInt8Probe(
-              enginePath, modelPath, configPaths, kernelKeys, expectGraphs, cancelled, started);
+          runCudaInt8Probe(enginePath, probe, expectGraphs, cancelled, started);
       throwIfCompatibilityProbeCancelled(cancelled);
       try {
         CudaInt8Support.recordProbe(signature, disableSignature, outcome);
@@ -1807,15 +1819,12 @@ public final class KataGoRuntimeHelper {
 
   private static CudaInt8Support.ProbeOutcome runCudaInt8Probe(
       Path enginePath,
-      Path modelPath,
-      List<Path> configPaths,
-      Map<String, String> kernelKeys,
+      CudaCompatibilityProbeInputs probe,
       boolean expectGraphs,
       BooleanSupplier cancelled,
       java.util.function.Consumer<Process> started)
       throws IOException {
-    List<String> command =
-        buildCudaInt8ProbeCommand(enginePath, modelPath, configPaths, kernelKeys);
+    List<String> command = buildCudaInt8ProbeCommand(enginePath, probe);
     ProcessBuilder processBuilder = new ProcessBuilder(command);
     processBuilder.redirectErrorStream(true);
     configureBundledProcessBuilder(processBuilder, enginePath);
@@ -1859,15 +1868,32 @@ public final class KataGoRuntimeHelper {
   }
 
   /**
-   * The INT8 probe: the CUDA compatibility probe's benchmark with {@code cudaUseInt8=true} and the
-   * kernel keys the launch would end up with, so it checks the kernels that launch will run.
+   * What the INT8 probe of a launch of {@code command} runs with: the override groups that launch
+   * passes when INT8 is on (KG-next's {@code cudaUseInt8=true} and graphs key included), as it
+   * passes them. The probe adds only its own benchmark keys, so it runs every setting the launch
+   * runs, and KataGo reads them in both as the engine receives them.
+   *
+   * @throws IllegalArgumentException when KG-next cannot read the command's overrides
    */
+  static CudaCompatibilityProbeInputs cudaInt8ProbeInputs(
+      Path enginePath,
+      Path modelPath,
+      List<Path> configPaths,
+      List<String> command,
+      CudaKernelOptions.Choice choice,
+      LaunchPurpose purpose) {
+    List<String> launch =
+        choice
+            .withInt8(CudaKernelOptions.Int8Decision.ACTIVE)
+            .withLaunchOverrides(command, enginePath, purpose);
+    return new CudaCompatibilityProbeInputs(
+        modelPath, configPaths, KataGoCommandSpec.parse(launch).overrideArguments());
+  }
+
+  /** The INT8 probe: the CUDA compatibility probe's benchmark with the INT8 launch's overrides. */
   static List<String> buildCudaInt8ProbeCommand(
-      Path enginePath, Path modelPath, List<Path> configPaths, Map<String, String> kernelKeys) {
-    Map<String, String> keys = new java.util.TreeMap<String, String>(kernelKeys);
-    keys.put("cudaUseInt8", "true");
-    return buildCudaCompatibilityProbeCommand(
-        enginePath, new CudaCompatibilityProbeInputs(modelPath, configPaths, keys));
+      Path enginePath, CudaCompatibilityProbeInputs inputs) {
+    return buildCudaProbeCommand(enginePath, inputs, false);
   }
 
   static NvidiaGpuDetector.CudaCompatibility cudaDriverCompatibility(
@@ -1931,12 +1957,34 @@ public final class KataGoRuntimeHelper {
         modelPath.toAbsolutePath().normalize(),
         configPaths,
         // The probe command and its cache signature both read these.
-        kernelChoice.effectiveOverrides(enginePath, launchCommand));
+        compatibilityProbeOverrides(enginePath, launchCommand, kernelChoice));
+  }
+
+  /**
+   * The override groups a launch of {@code launchCommand} passes without INT8, as it passes them.
+   * INT8 has a probe of its own, so a driver check never fails because of it. A command KG-next
+   * cannot read gives none, and KataGo reports the command when it starts.
+   */
+  private static List<String> compatibilityProbeOverrides(
+      Path enginePath, List<String> launchCommand, CudaKernelOptions.Choice kernelChoice) {
+    List<String> launch =
+        kernelChoice
+            .withInt8(CudaKernelOptions.Int8Decision.UNRESOLVED)
+            .withLaunchOverrides(
+                launchCommand == null ? List.of() : launchCommand,
+                enginePath,
+                LaunchPurpose.MAIN_GTP);
+    try {
+      return KataGoCommandSpec.parse(launch).overrideArguments();
+    } catch (IllegalArgumentException unreadable) {
+      return List.of();
+    }
   }
 
   /**
    * The probe's cache key: what {@code inputs} runs with, including every later {@code -config}
-   * file and its CUDA kernel keys. A command with one config keeps the key it had.
+   * file and the launch's override groups. A command with one config and no groups keeps the key
+   * it had.
    */
   static String buildCudaCompatibilityProbeSignature(
       Path enginePath, CudaCompatibilityProbeInputs inputs, String driverVersion) {
@@ -1948,7 +1996,7 @@ public final class KataGoRuntimeHelper {
     return buildCudaCompatibilityProbeSignature(
             enginePath, inputs.modelPath, inputs.configPath, driverVersion)
         + laterConfigs
-        + CudaKernelOptions.probeSignatureSuffix(inputs.kernelOverrides);
+        + CudaKernelOptions.probeSignatureSuffix(inputs.overrides);
   }
 
   static String buildCudaCompatibilityProbeSignature(
@@ -2122,6 +2170,16 @@ public final class KataGoRuntimeHelper {
 
   static List<String> buildCudaCompatibilityProbeCommand(
       Path enginePath, CudaCompatibilityProbeInputs inputs) {
+    return buildCudaProbeCommand(enginePath, inputs, true);
+  }
+
+  /**
+   * A one-thread benchmark of the launch's model and config files with its override groups as the
+   * launch passes them, and then the probe's own keys. {@code withoutInt8} turns a typed {@code
+   * cudaUseInt8} off for the driver check.
+   */
+  private static List<String> buildCudaProbeCommand(
+      Path enginePath, CudaCompatibilityProbeInputs inputs, boolean withoutInt8) {
     List<String> command = new ArrayList<String>();
     command.add(enginePath.toAbsolutePath().normalize().toString());
     command.add("benchmark");
@@ -2144,6 +2202,13 @@ public final class KataGoRuntimeHelper {
     command.add("1");
     command.add("-no-server-thread-test");
     command.add("-no-half-batch-size-test");
+    // Probe what the engine will run. A probe on another kernel, precision or device could pass for
+    // an engine that then fails, or keep failing after the user turned a broken setting off.
+    for (String group : inputs.overrides) {
+      command.add("-override-config");
+      command.add(group);
+    }
+    KataGoCommandSpec probe = KataGoCommandSpec.parse(command);
     Map<String, String> forced =
         new LinkedHashMap<String, String>(
             Map.of(
@@ -2153,10 +2218,10 @@ public final class KataGoRuntimeHelper {
                 "logToStderr", "false",
                 "logAllGTPCommunication", "false",
                 "logSearchInfo", "false"));
-    // Probe the kernel the engine will use. A probe on another kernel could pass for an engine
-    // that then fails, or keep failing after the user turned a broken kernel off.
-    forced.putAll(inputs.kernelOverrides);
-    return KataGoCommandSpec.parse(command).withForcedOverrides(forced);
+    if (withoutInt8 && probe.overrideValue("cudaUseInt8").isPresent()) {
+      forced.put("cudaUseInt8", "false");
+    }
+    return probe.withForcedOverrides(forced);
   }
 
   private static Thread startCompatibilityProbeOutputReader(Process process, StringBuilder output) {
@@ -2239,14 +2304,15 @@ public final class KataGoRuntimeHelper {
     /** Every {@code -config} of the launch, in its order; never empty. */
     final List<Path> configPaths;
 
-    final Map<String, String> kernelOverrides;
+    /** The launch's {@code -override-config} values, as it passes them (see the probe builder). */
+    final List<String> overrides;
 
     private CudaCompatibilityProbeInputs(
-        Path modelPath, List<Path> configPaths, Map<String, String> kernelOverrides) {
+        Path modelPath, List<Path> configPaths, List<String> overrides) {
       this.modelPath = modelPath;
       this.configPaths = List.copyOf(configPaths);
       this.configPath = this.configPaths.get(0);
-      this.kernelOverrides = Map.copyOf(kernelOverrides);
+      this.overrides = List.copyOf(overrides);
     }
   }
 

@@ -2,11 +2,14 @@ package featurecat.lizzie.util.katago.tuning;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 class KataGoCommandSpecTest {
@@ -243,7 +246,8 @@ class KataGoCommandSpecTest {
   @Test
   void quotedValueIsOneEntryWithItsCommasAsKataGoReadsIt() {
     // ConfigParser::parseCommaSeparated (KataGo 1.19.0): a value that starts with a double quote
-    // runs to the closing quote; \" and \\ are escapes and any other backslash stays.
+    // runs to the closing quote; \" and \\ are escapes and any other backslash stays. These
+    // groups reach KataGo as they are, as on Linux and macOS.
     List<String> command =
         List.of(
             "katago",
@@ -251,7 +255,7 @@ class KataGoCommandSpecTest {
             "-override-config",
             "logDir = \"C:\\kg logs\\a,useFP16=false\" ,name=\"say \\\"hi\\\", \\\\ok\","
                 + "numSearchThreads=4");
-    KataGoCommandSpec spec = KataGoCommandSpec.parse(command);
+    KataGoCommandSpec spec = KataGoCommandSpec.parse(command, false);
 
     Map<String, String> read = new LinkedHashMap<>();
     read.put("logDir", "C:\\kg logs\\a,useFP16=false");
@@ -270,7 +274,7 @@ class KataGoCommandSpecTest {
                 + "numSearchThreads=1"),
         forced);
     read.put("numSearchThreads", "1");
-    assertEquals(read, KataGoCommandSpec.parse(forced).effectiveOverrides());
+    assertEquals(read, KataGoCommandSpec.parse(forced, false).effectiveOverrides());
     // So is a value another command inherits.
     assertEquals(
         List.of(
@@ -279,7 +283,7 @@ class KataGoCommandSpecTest {
             "-override-config",
             "logDir=\"C:\\kg logs\\a,useFP16=false\",name=\"say \\\"hi\\\", \\\\ok\","
                 + "numSearchThreads=4"),
-        KataGoCommandSpec.parse(List.of("katago", "analysis"))
+        KataGoCommandSpec.parse(List.of("katago", "analysis"), false)
             .withInheritedOverrides(spec, key -> true));
   }
 
@@ -291,7 +295,7 @@ class KataGoCommandSpecTest {
     forced.put("plain", "C:\\dir\\a\"b.txt");
 
     List<String> command =
-        KataGoCommandSpec.parse(List.of("katago", "gtp")).withForcedOverrides(forced);
+        KataGoCommandSpec.parse(List.of("katago", "gtp"), false).withForcedOverrides(forced);
 
     assertEquals(
         List.of(
@@ -300,7 +304,7 @@ class KataGoCommandSpecTest {
             "-override-config",
             "logDir=\"C:\\\\kg,logs\\\\\",name=\"\\\"quoted\\\" start\",plain=C:\\dir\\a\"b.txt"),
         command);
-    assertEquals(forced, KataGoCommandSpec.parse(command).effectiveOverrides());
+    assertEquals(forced, KataGoCommandSpec.parse(command, false).effectiveOverrides());
   }
 
   @Test
@@ -310,8 +314,90 @@ class KataGoCommandSpecTest {
       List<String> command = List.of("katago", "gtp", "-override-config", group);
       assertEquals(
           List.of("katago", "gtp", "-override-config", group + ",numSearchThreads=1"),
-          KataGoCommandSpec.parse(command).withForcedOverrides(Map.of("numSearchThreads", "1")),
+          KataGoCommandSpec.parse(command, false)
+              .withForcedOverrides(Map.of("numSearchThreads", "1")),
           group);
+    }
+  }
+
+  @Test
+  void onWindowsEachGroupIsReadAsKataGoReceivesIt() {
+    // The JDK writes the arguments into one command line and KataGo splits it again: \" arrives
+    // as a quote, and a bare quote only marks a quoted part (see WindowsCommandLineTest).
+    KataGoCommandSpec escaped =
+        KataGoCommandSpec.parse(
+            List.of("katago", "gtp", "-override-config", "logDir=\\\"run,useFP16=false,trial\\\""),
+            true);
+    assertEquals(Map.of("logDir", "run,useFP16=false,trial"), escaped.effectiveOverrides());
+    KataGoCommandSpec bare =
+        KataGoCommandSpec.parse(
+            List.of("katago", "gtp", "-override-config", "logDir=\"run,useFP16=false\""), true);
+    assertEquals(Map.of("logDir", "run", "useFP16", "false"), bare.effectiveOverrides());
+    // A group that would run into the next argument, or split, cannot be read.
+    for (String group : List.of("logDir=\"a", "logDir=\"kg logs,useFP16=false\"")) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> KataGoCommandSpec.parse(List.of("katago", "gtp", "-override-config", group), true),
+          group);
+    }
+  }
+
+  @Test
+  void onWindowsAGroupLeftAloneKeepsItsArgumentAndAChangedOneArrivesAsWritten() {
+    String typed = "logDir=\\\"run,useFP16=false,trial\\\"";
+    KataGoCommandSpec spec =
+        KataGoCommandSpec.parse(
+            List.of(
+                "katago", "gtp", "-override-config", typed, "-override-config", "rules=japanese"),
+            true);
+
+    List<String> forced = spec.withForcedOverrides(Map.of("numSearchThreads", "1"));
+    assertEquals(typed, forced.get(3));
+    assertEquals("rules=japanese,numSearchThreads=1", forced.get(5));
+
+    List<String> managed = spec.withManagedOverrides(Map.of("cudaUseInt8", "true"));
+    assertEquals("\"logDir=\\\"run,useFP16=false,trial\\\",cudaUseInt8=true\"", managed.get(3));
+    assertEquals(
+        Optional.of("logDir=\"run,useFP16=false,trial\",cudaUseInt8=true"),
+        WindowsCommandLine.received(managed.get(3)));
+    assertEquals(
+        Map.of("logDir", "run,useFP16=false,trial", "rules", "japanese", "cudaUseInt8", "true"),
+        KataGoCommandSpec.parse(managed, true).effectiveOverrides());
+    // A value KG-next supplies with a comma arrives quoted for KataGo.
+    List<String> home =
+        KataGoCommandSpec.parse(List.of("katago", "gtp"), true)
+            .withForcedOverrides(Map.of("homeDataDir", "C:\\kg,data"));
+    assertEquals(
+        Optional.of("C:\\kg,data"),
+        KataGoCommandSpec.parse(home, true).overrideValue("homeDataDir"));
+    assertEquals(
+        Optional.of("homeDataDir=\"C:\\\\kg,data\""), WindowsCommandLine.received(home.get(3)));
+  }
+
+  @Test
+  void overrideArgumentsCarryTheGroupsToAnotherCommand() {
+    for (boolean windows : List.of(false, true)) {
+      KataGoCommandSpec spec =
+          KataGoCommandSpec.parse(
+              List.of(
+                  "katago",
+                  "gtp",
+                  "-override-config",
+                  "logDir=\\\"a,b\\\"",
+                  "-override-config",
+                  "",
+                  "--override-config",
+                  "rules=japanese"),
+              windows);
+      List<String> carried = new ArrayList<>(List.of("katago", "benchmark"));
+      for (String group : spec.overrideArguments()) {
+        carried.addAll(List.of("-override-config", group));
+      }
+      KataGoCommandSpec copy = KataGoCommandSpec.parse(carried, windows);
+
+      assertEquals(List.of("logDir=\\\"a,b\\\"", "rules=japanese"), spec.overrideArguments());
+      assertEquals(spec.overrideArguments(), copy.overrideArguments());
+      assertEquals(spec.effectiveOverrides(), copy.effectiveOverrides());
     }
   }
 

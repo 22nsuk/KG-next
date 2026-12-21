@@ -21,7 +21,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -325,12 +324,12 @@ class CudaInt8SupportTest {
     Path otherConfig = file("analysis.cfg");
     Hardware ada = new Hardware("616.92", gpus("8.9"));
     Hardware two = new Hardware("616.92", gpus("8.9,8.9"));
-    Map<String, String> none = Map.of();
-    Map<String, String> graphsOff = Map.of("cudaUseCudaGraphs", "false");
-    Map<String, String> fusedOff = Map.of("cudaUseFusedFFN", "false");
+    List<String> none = List.of();
+    List<String> graphsOff = List.of("cudaUseCudaGraphs=false");
+    List<String> fusedOff = List.of("cudaUseFusedFFN=false");
 
     String base = CudaInt8Support.probeSignature(engine, model, config, "616.92", ada, none);
-    assertEquals(base, CudaInt8Support.probeSignature(engine, model, config, "616.92", ada, Map.of()));
+    assertEquals(base, CudaInt8Support.probeSignature(engine, model, config, "616.92", ada, null));
     for (String changed :
         List.of(
             CudaInt8Support.probeSignature(otherEngine, model, config, "616.92", ada, none),
@@ -359,7 +358,7 @@ class CudaInt8SupportTest {
     Path config = file("gtp.cfg");
     Path override = file("override.cfg");
     Hardware ada = new Hardware("616.92", gpus("8.9"));
-    Map<String, String> none = Map.of();
+    List<String> none = List.of();
 
     String single = CudaInt8Support.probeSignature(engine, model, config, "616.92", ada, none);
     // A stored result of a one-config command keeps its key.

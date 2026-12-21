@@ -7,7 +7,6 @@ import featurecat.lizzie.util.KataGoRuntimeHelper.LaunchPurpose;
 import featurecat.lizzie.util.katago.tuning.KataGoCommandSpec;
 import java.io.IOException;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
@@ -15,6 +14,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import org.json.JSONArray;
 
 /**
  * Launch-time CUDA kernel switches for bundled KataGo CUDA engines.
@@ -49,7 +49,7 @@ public final class CudaKernelOptions {
   /** The values KataGo's {@code enabled_t} parser reads as off, after trimming and lower case. */
   private static final Set<String> OFF_SPELLINGS = Set.of("0", "f", "false", "disabled", "n", "no");
 
-  private static final String SIGNATURE_PREFIX = "|cudaOptions=";
+  private static final String SIGNATURE_PREFIX = "|overrides=";
 
   private CudaKernelOptions() {}
 
@@ -186,64 +186,25 @@ public final class CudaKernelOptions {
      * its boundary. KataGo applies the groups in turn and resolves its rules keys per group
      * ({@code rules} against {@code koRule} and the like), so merging groups can leave both and
      * stop an engine that starts today. The keys go at the end of the first group, sorted by name,
-     * as KG-next adds its other launch keys, or into a new group when there is none.
+     * as KG-next adds its other launch keys, or into a new group when there is none (see {@link
+     * KataGoCommandSpec#withManagedOverrides}). A command KG-next cannot read stays as it is.
      */
     public List<String> withLaunchOverrides(
         List<String> command, Path executable, LaunchPurpose purpose) {
-      if (command == null || isMalformed(command)) {
-        // A dangling -override-config is reported by KataGo itself; do not mask it here.
-        return command;
+      if (command == null) {
+        return null;
       }
       Map<String, String> overrides = launchOverrides(executable, command, purpose);
       if (overrides.isEmpty()) {
         return command;
       }
-      List<String> launch = new ArrayList<>(command);
-      String added = joined(overrides);
-      for (int i = 0; i + 1 < launch.size(); i++) {
-        if (isOverrideOption(launch.get(i))) {
-          String group = launch.get(i + 1);
-          launch.set(i + 1, group.trim().isEmpty() ? added : group + "," + added);
-          return launch;
-        }
+      try {
+        return KataGoCommandSpec.parse(command).withManagedOverrides(overrides);
+      } catch (IllegalArgumentException unreadable) {
+        // A dangling -override-config, or a value that would not reach KataGo as one argument, is
+        // KataGo's to report; do not mask it here.
+        return command;
       }
-      launch.add("-override-config");
-      launch.add(added);
-      return launch;
-    }
-
-    /**
-     * Returns the network keys (see {@link #isNetworkKey}) a launch of {@code command} ends up
-     * with: every one typed into the command, the last group winning, and the fused FFN key this
-     * choice adds when the command does not set it. A CUDA compatibility probe runs with these and
-     * its result is bound to them, so it tests the precision, device and kernels the engine will
-     * use. {@code cudaUseInt8} is never here: the INT8 probe checks it separately, so a driver
-     * check never fails because of INT8.
-     */
-    public Map<String, String> effectiveOverrides(Path executable, List<String> command) {
-      if (!appliesTo(executable)) {
-        return Map.of();
-      }
-      TreeMap<String, String> keys = new TreeMap<>(typedNetworkKeys(command));
-      keys.remove(INT8_OVERRIDE);
-      if (fusedFfnDisabled) {
-        keys.putIfAbsent(FUSED_FFN_OVERRIDE, "false");
-      }
-      return Collections.unmodifiableMap(keys);
-    }
-
-    /**
-     * Returns the keys an INT8 probe for {@code command} runs with besides {@code
-     * cudaUseInt8=true}: those of {@link #effectiveOverrides}, and {@code cudaUseCudaGraphs=false}
-     * when the graphs setting is off and the command does not set graphs itself. The probe result
-     * is bound to these.
-     */
-    public Map<String, String> int8ProbeKernelKeys(Path executable, List<String> command) {
-      TreeMap<String, String> keys = new TreeMap<>(effectiveOverrides(executable, command));
-      if (int8GraphsOff) {
-        keys.putIfAbsent(GRAPHS_OVERRIDE, "false");
-      }
-      return Collections.unmodifiableMap(keys);
     }
 
     /**
@@ -272,14 +233,14 @@ public final class CudaKernelOptions {
   }
 
   /**
-   * Returns the suffix that binds a CUDA compatibility probe result to the network keys it ran with
-   * ({@link Choice#effectiveOverrides}), or an empty string when there are none, so probe markers
-   * saved before these switches existed stay valid.
+   * Returns the part of a CUDA probe key that binds the result to the {@code -override-config}
+   * values the probe ran with, as the launch passes them, or an empty string when there are none,
+   * so probe results saved for a command without them keep their key.
    */
-  public static String probeSignatureSuffix(Map<String, String> kernelOverrides) {
-    return kernelOverrides == null || kernelOverrides.isEmpty()
+  public static String probeSignatureSuffix(List<String> overrides) {
+    return overrides == null || overrides.isEmpty()
         ? ""
-        : SIGNATURE_PREFIX + joined(kernelOverrides);
+        : SIGNATURE_PREFIX + new JSONArray(overrides);
   }
 
   /** Returns whether the kernel switches can apply to {@code executable}. */
@@ -293,46 +254,6 @@ public final class CudaKernelOptions {
     }
     String normalized = backend.toLowerCase(Locale.ROOT);
     return !normalized.equals("nvidia-tensorrt") && !normalized.equals("nvidia50-trt");
-  }
-
-  /**
-   * Returns whether KataGo reads {@code key} to decide how the network runs: its precision, input
-   * layout, device and kernels. These are the keys with the CUDA backend prefix {@code cuda},
-   * which the backend reads itself (cudaandrocmbackend.inc), and the evaluator keys {@code
-   * useFP16}, {@code inputsUseNHWC}, {@code deviceToUse} and {@code gpuToUse} in every per-model
-   * and per-thread form KataGo looks up (setup.cpp). INT8 runs only in FP16, so {@code
-   * useFP16=false} alone turns it off. Search, thread and batch keys are not among them, and
-   * neither are the board-size buffer keys: those limit what a probe's benchmark can play rather
-   * than which kernels run. The prefixes match with KataGo's letter case; a misspelled key that
-   * still starts with one goes to the probe as typed, and KataGo ignores it there as in the launch.
-   */
-  static boolean isNetworkKey(String key) {
-    return key != null
-        && (key.startsWith("cuda")
-            || key.startsWith("useFP16")
-            || key.startsWith("inputsUseNHWC")
-            || key.startsWith("deviceToUse")
-            || key.startsWith("gpuToUse"));
-  }
-
-  /** The network keys typed into {@code command}, the last group winning as in KataGo. */
-  private static Map<String, String> typedNetworkKeys(List<String> command) {
-    if (command == null || command.isEmpty()) {
-      return Map.of();
-    }
-    TreeMap<String, String> keys = new TreeMap<>();
-    try {
-      KataGoCommandSpec.parse(command)
-          .effectiveOverrides()
-          .forEach(
-              (key, value) -> {
-                if (isNetworkKey(key)) keys.put(key, value);
-              });
-    } catch (IllegalArgumentException malformed) {
-      // As in typedValue: a command that cannot be read types no key.
-      return Map.of();
-    }
-    return keys;
   }
 
   /** Returns whether INT8 can apply to a launch for {@code purpose}; AI Coach is left out. */
@@ -382,32 +303,6 @@ public final class CudaKernelOptions {
 
   static boolean isOffSpelling(String value) {
     return value != null && OFF_SPELLINGS.contains(value.trim().toLowerCase(Locale.ROOT));
-  }
-
-  private static String joined(Map<String, String> overrides) {
-    List<String> keys = new ArrayList<>(overrides.keySet());
-    keys.sort(null);
-    StringBuilder joined = new StringBuilder();
-    for (String key : keys) {
-      if (joined.length() > 0) {
-        joined.append(',');
-      }
-      joined.append(key).append('=').append(overrides.get(key));
-    }
-    return joined.toString();
-  }
-
-  private static boolean isOverrideOption(String token) {
-    return "-override-config".equals(token) || "--override-config".equals(token);
-  }
-
-  private static boolean isMalformed(List<String> command) {
-    try {
-      KataGoCommandSpec.parse(command);
-      return false;
-    } catch (IllegalArgumentException malformed) {
-      return true;
-    }
   }
 
   /**

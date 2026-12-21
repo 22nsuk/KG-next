@@ -12,17 +12,20 @@ import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.util.KataGoRuntimeHelper.LaunchPurpose;
 import featurecat.lizzie.util.katago.CudaInt8Support;
-import featurecat.lizzie.util.katago.CudaKernelOptions;
 import featurecat.lizzie.util.katago.CudaKernelOptions.Choice;
 import featurecat.lizzie.util.katago.CudaKernelOptions.Int8Decision;
 import featurecat.lizzie.util.katago.tuning.KataGoCommandSpec;
+import featurecat.lizzie.util.katago.tuning.ReceivedArguments;
+import java.io.File;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -271,18 +274,78 @@ class KataGoRuntimeHelperCudaInt8Test {
   }
 
   @Test
-  void quotedValueThatNamesAKeyIsNoSettingOfTheProbe() throws Exception {
-    assumeShell();
-    fakeEngineWithInt8OnlyInFp16();
-    List<String> launch = new ArrayList<>(command(model));
-    // KataGo reads the quoted log folder as one value; the engine runs with FP16.
-    launch.addAll(List.of("-override-config", "logDir=\"kg logs,useFP16=false\""));
+  void probesReceiveTheSettingsTheLaunchReceivesFromTheTypedEngineCommand() throws Exception {
+    // On Windows KataGo receives logDir="run,useFP16=false,trial", one log folder; elsewhere it
+    // receives the backslashes as well. Either way each probe must receive what the launch does.
+    List<String> command =
+        typedCommand(
+            " -override-config 'logDir=\\\"run,useFP16=false,trial\\\"'"
+                + " -override-config maxVisits=50");
+    Choice choice = Choice.current();
 
-    assertEquals(Int8Decision.ACTIVE, resolve(launch, LaunchPurpose.MAIN_GTP).int8());
+    Map<String, String> launch =
+        ReceivedArguments.settings(launch(command, choice.withInt8(Int8Decision.ACTIVE)), root);
+    Map<String, String> int8Probe =
+        ReceivedArguments.settings(
+            KataGoRuntimeHelper.buildCudaInt8ProbeCommand(
+                engine,
+                KataGoRuntimeHelper.cudaInt8ProbeInputs(
+                    engine, model, List.of(gtpConfig), command, choice, LaunchPurpose.MAIN_GTP)),
+            root);
+    assertEquals(probeOf(launch), int8Probe);
+    assertEquals("true", int8Probe.get("cudaUseInt8"));
+    assertEquals("50", int8Probe.get("maxVisits"));
+
+    // The driver check runs before INT8 is decided, so it matches a launch without it.
+    Map<String, String> plainLaunch =
+        ReceivedArguments.settings(launch(command, choice.withInt8(Int8Decision.UNRESOLVED)), root);
+    Map<String, String> driverCheck =
+        ReceivedArguments.settings(
+            KataGoRuntimeHelper.buildCudaCompatibilityProbeCommand(
+                engine, KataGoRuntimeHelper.resolveCudaCompatibilityProbeInputs(engine, command)),
+            root);
+    assertEquals(probeOf(plainLaunch), driverCheck);
+
+    if (File.separatorChar == '\\') {
+      assertEquals("run,useFP16=false,trial", launch.get("logDir"));
+      assertFalse(launch.containsKey("useFP16"), launch.toString());
+    }
+  }
+
+  @Test
+  void typedInt8KeyIsReadAsKataGoReceivesIt() throws Exception {
+    // On Windows KataGo receives logDir="run,cudaUseInt8=false,trial", one log folder, so the
+    // INT8 switch is KG-next's to set; elsewhere the backslashes stay, KataGo reads the user's
+    // cudaUseInt8=false and KG-next keeps it.
+    List<String> command =
+        typedCommand(" -override-config 'logDir=\\\"run,cudaUseInt8=false,trial\\\"'");
+    Choice active = Choice.current().withInt8(Int8Decision.ACTIVE);
+    boolean windows = File.separatorChar == '\\';
+
+    Map<String, String> launch = ReceivedArguments.settings(launch(command, active), root);
+
+    assertEquals(windows ? "true" : "false", launch.get("cudaUseInt8"), launch.toString());
+    assertEquals(windows, active.injectsInt8(engine, command, LaunchPurpose.MAIN_GTP));
+  }
+
+  @Test
+  void int8DecisionProbesWithTheSettingsTheLaunchReceives() throws Exception {
+    assumeShell();
+    fakeEngine(0, QKV, FFN, GRAPHS, THROUGHPUT);
+    // Here KataGo receives the quoted group as typed and reads one log folder; FP16 stays on.
+    List<String> command = typedCommand(" -override-config 'logDir=\"kg logs,useFP16=false\"'");
+
+    assertEquals(Int8Decision.ACTIVE, resolve(command, LaunchPurpose.MAIN_GTP).int8());
 
     assertEquals(1, probeRuns());
-    String probe = Files.readString(runs, StandardCharsets.UTF_8);
-    assertFalse(probe.contains("useFP16"), probe);
+    List<String> recorded = Files.readAllLines(runs, StandardCharsets.UTF_8);
+    Map<String, String> probe = ReceivedArguments.read(recorded.subList(1, recorded.size()));
+    Map<String, String> launch =
+        ReceivedArguments.settings(
+            launch(command, Choice.current().withInt8(Int8Decision.ACTIVE)), root);
+    assertEquals(probeOf(launch), probe);
+    assertEquals("kg logs,useFP16=false", probe.get("logDir"));
+    assertFalse(probe.containsKey("useFP16"), probe.toString());
   }
 
   @Test
@@ -695,6 +758,39 @@ class KataGoRuntimeHelperCudaInt8Test {
         KataGoRuntimeHelper.class.getDeclaredField("CUDA_COMPATIBILITY_PROBE_LOCK");
     field.setAccessible(true);
     return (java.util.concurrent.locks.ReentrantLock) field.get(null);
+  }
+
+  /** The engine command as typed in the engine settings, split and resolved as Leelaz does. */
+  private List<String> typedCommand(String overrides) {
+    String typed =
+        "\"" + engine + "\" gtp -model \"" + model + "\" -config \"" + gtpConfig + "\"" + overrides;
+    return CommandLaunchHelper.prepare(Utils.splitCommand(typed)).getCommandParts();
+  }
+
+  private List<String> launch(List<String> command, Choice choice) {
+    return KataGoRuntimeHelper.prepareBundledLaunchCommand(
+        command,
+        engine,
+        LaunchPurpose.MAIN_GTP,
+        featurecat.lizzie.analysis.EngineCommandVisibility.VISIBLE,
+        choice);
+  }
+
+  /**
+   * What a probe of a launch that receives {@code launch} receives: every setting but the folder
+   * KataGo keeps its files in and the length of the variations it prints, which a benchmark has no
+   * use for, and the probe's own search and log keys over them.
+   */
+  private static Map<String, String> probeOf(Map<String, String> launch) {
+    Map<String, String> probe = new HashMap<>(launch);
+    probe.keySet().removeAll(List.of("homeDataDir", "analysisPVLen"));
+    probe.putAll(
+        Map.of(
+            "numSearchThreads", "1",
+            "logToStderr", "false",
+            "logAllGTPCommunication", "false",
+            "logSearchInfo", "false"));
+    return probe;
   }
 
   private Choice resolve(List<String> command, LaunchPurpose purpose) throws Exception {
