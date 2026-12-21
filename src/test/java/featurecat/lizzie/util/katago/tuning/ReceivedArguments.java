@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -64,12 +65,18 @@ public final class ReceivedArguments {
     return read(of(command, workDirectory));
   }
 
-  /** The override settings KataGo reads from the arguments it received. */
+  /**
+   * The override settings KataGo reads from the arguments it received. A key given an empty value
+   * is not among them: KataGo removes it (ConfigParser::overrideKeys).
+   */
   public static Map<String, String> read(List<String> received) {
     List<String> command = new ArrayList<>(List.of("katago"));
     command.addAll(received);
     // What arrived is past the Windows command line: KataGo reads it as it is.
-    return KataGoCommandSpec.parse(command, false).effectiveOverrides();
+    Map<String, String> settings =
+        new HashMap<>(KataGoCommandSpec.parse(command, false).effectiveOverrides());
+    settings.values().removeIf(String::isEmpty);
+    return settings;
   }
 
   public static void main(String[] args) throws Exception {

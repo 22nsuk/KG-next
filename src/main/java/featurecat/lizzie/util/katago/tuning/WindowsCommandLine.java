@@ -19,8 +19,10 @@ import java.util.Optional;
  *
  * <p>This class follows that path for the arguments after the program name. It answers only
  * where the outcome is certain: it declines an argument that would not arrive as exactly one
- * argument, a {@code ""} inside a quoted part (Windows parsers disagree on it) and whitespace other
- * than space and tab beside a quote (JDK releases disagree on whether it is quoted).
+ * argument and a {@code ""} inside a quoted part (Windows parsers disagree on it). JDK releases
+ * disagree on whether whitespace other than space and tab gets an argument quoted, and
+ * CommandLineToArgvW does not split there, so such an argument is read only when it arrives the
+ * same either way.
  */
 final class WindowsCommandLine {
   private WindowsCommandLine() {}
@@ -44,23 +46,33 @@ final class WindowsCommandLine {
       return splitOne(argument);
     }
     boolean spaceOrTab = false;
+    boolean otherWhitespace = false;
     for (int i = 0; i < argument.length(); i++) {
       char c = argument.charAt(i);
       if (c == ' ' || c == '\t') {
         spaceOrTab = true;
       } else if (Character.isWhitespace(c) || Character.isSpaceChar(c)) {
-        return Optional.empty();
+        otherWhitespace = true;
       }
     }
-    if (!spaceOrTab) {
-      return splitOne(argument);
+    if (spaceOrTab) {
+      return splitOne(quotedByTheJdk(argument));
     }
+    Optional<String> unquoted = splitOne(argument);
+    if (!otherWhitespace) {
+      return unquoted;
+    }
+    return unquoted.equals(splitOne(quotedByTheJdk(argument))) ? unquoted : Optional.empty();
+  }
+
+  /** {@code argument} as the JDK writes it when it quotes it for whitespace. */
+  private static String quotedByTheJdk(String argument) {
     int trailing = 0;
     while (trailing < argument.length()
         && argument.charAt(argument.length() - 1 - trailing) == '\\') {
       trailing++;
     }
-    return splitOne('"' + argument + "\\".repeat(trailing) + '"');
+    return '"' + argument + "\\".repeat(trailing) + '"';
   }
 
   /**

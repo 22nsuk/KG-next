@@ -48,6 +48,11 @@ class WindowsCommandLineTest {
     ARRIVES.put("\"a b\"", "a b");
     // An even run of backslashes before a quote halves, and the quote marks a part.
     ARRIVES.put("a\\\\\"b\"", "a\\b");
+    // CommandLineToArgvW does not split at other whitespace, such as an ideographic space, so
+    // whether the JDK quotes the argument for it changes nothing here.
+    ARRIVES.put("logDir=\"C:\\kg\u3000logs\"", "logDir=C:\\kg\u3000logs");
+    ARRIVES.put("logDir=\\\"C:\\kg\u3000logs\\\"", "logDir=\"C:\\kg\u3000logs\"");
+    ARRIVES.put("a\u00a0\"b\"", "a\u00a0b");
   }
 
   @Test
@@ -70,8 +75,10 @@ class WindowsCommandLineTest {
     List<String> declined = new ArrayList<>(RUNS_ON);
     // Windows parsers disagree on "" inside a quoted part.
     declined.add("\"a\"\"b\"");
-    // JDK releases disagree on whether to quote for whitespace other than space and tab.
-    declined.add("a\u00a0\"b\"");
+    // JDK releases disagree on whether to quote for whitespace other than space and tab, and
+    // here that decides whether a "" falls inside a quoted part.
+    declined.add("x=a\"\"b\u3000");
+    declined.add("x=\"a\"\"b\"\u3000");
     for (String argument : declined) {
       assertEquals(Optional.empty(), WindowsCommandLine.received(argument), argument);
     }

@@ -2,7 +2,6 @@ package featurecat.lizzie.util.katago.tuning;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
@@ -333,13 +332,55 @@ class KataGoCommandSpecTest {
         KataGoCommandSpec.parse(
             List.of("katago", "gtp", "-override-config", "logDir=\"run,useFP16=false\""), true);
     assertEquals(Map.of("logDir", "run", "useFP16", "false"), bare.effectiveOverrides());
-    // A group that would run into the next argument, or split, cannot be read.
+    assertTrue(escaped.readable());
+    // A group that would run into the next argument, or split, stays unread.
     for (String group : List.of("logDir=\"a", "logDir=\"kg logs,useFP16=false\"")) {
-      assertThrows(
-          IllegalArgumentException.class,
-          () -> KataGoCommandSpec.parse(List.of("katago", "gtp", "-override-config", group), true),
-          group);
+      KataGoCommandSpec unread =
+          KataGoCommandSpec.parse(List.of("katago", "gtp", "-override-config", group), true);
+      assertFalse(unread.readable(), group);
+      assertEquals(Map.of(), unread.effectiveOverrides(), group);
+      assertEquals(List.of(group), unread.overrideArguments(), group);
     }
+  }
+
+  @Test
+  void onWindowsAnUnreadGroupKeepsItsPlaceBetweenTheKeysKgNextAdds() {
+    // Windows parsers disagree on "" inside a quoted part, so what KataGo gets here is unknown.
+    String unread = "logDir=\"a\"\"b\"";
+    KataGoCommandSpec spec =
+        KataGoCommandSpec.parse(
+            List.of("katago", "gtp", "-override-config", unread, "-model", "m.bin.gz"), true);
+    assertFalse(spec.readable());
+
+    // KataGo applies the groups in order and a later value replaces an earlier one, so whatever
+    // the group sets wins over KG-next's defaults and loses to KG-next's forced keys.
+    assertEquals(
+        List.of(
+            "katago",
+            "gtp",
+            "-override-config",
+            "cudaUseFusedFFN=false",
+            "-override-config",
+            unread,
+            "-model",
+            "m.bin.gz"),
+        spec.withManagedOverrides(Map.of("cudaUseFusedFFN", "false")));
+    assertEquals(
+        List.of(
+            "katago",
+            "gtp",
+            "-override-config",
+            unread,
+            "-model",
+            "m.bin.gz",
+            "-override-config",
+            "numSearchThreads=1"),
+        spec.withForcedOverrides(Map.of("numSearchThreads", "1")));
+    // Its keys cannot be picked, so a benchmark that inherits the groups gets it as it is.
+    assertEquals(
+        List.of("katago", "benchmark", "-override-config", unread),
+        KataGoCommandSpec.parse(List.of("katago", "benchmark"), true)
+            .withInheritedOverrides(spec, key -> !"numSearchThreads".equals(key)));
   }
 
   @Test

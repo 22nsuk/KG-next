@@ -1873,7 +1873,9 @@ public final class KataGoRuntimeHelper {
    * passes them. The probe adds only its own benchmark keys, so it runs every setting the launch
    * runs, and KataGo reads them in both as the engine receives them.
    *
-   * @throws IllegalArgumentException when KG-next cannot read the command's overrides
+   * @throws IllegalArgumentException when KG-next cannot read every override group of the
+   *     command: a group it could not read may set {@code cudaUseInt8} itself, and KG-next turns
+   *     INT8 on only where it knows what KataGo runs
    */
   static CudaCompatibilityProbeInputs cudaInt8ProbeInputs(
       Path enginePath,
@@ -1886,8 +1888,11 @@ public final class KataGoRuntimeHelper {
         choice
             .withInt8(CudaKernelOptions.Int8Decision.ACTIVE)
             .withLaunchOverrides(command, enginePath, purpose);
-    return new CudaCompatibilityProbeInputs(
-        modelPath, configPaths, KataGoCommandSpec.parse(launch).overrideArguments());
+    KataGoCommandSpec spec = KataGoCommandSpec.parse(launch);
+    if (!spec.readable()) {
+      throw new IllegalArgumentException("An -override-config value of the launch is unread");
+    }
+    return new CudaCompatibilityProbeInputs(modelPath, configPaths, spec.overrideArguments());
   }
 
   /** The INT8 probe: the CUDA compatibility probe's benchmark with the INT8 launch's overrides. */
@@ -1962,8 +1967,8 @@ public final class KataGoRuntimeHelper {
 
   /**
    * The override groups a launch of {@code launchCommand} passes without INT8, as it passes them.
-   * INT8 has a probe of its own, so a driver check never fails because of it. A command KG-next
-   * cannot read gives none, and KataGo reports the command when it starts.
+   * INT8 has a probe of its own, so a driver check never fails because of it. A command with an
+   * option missing its value gives none, and KataGo reports the command when it starts.
    */
   private static List<String> compatibilityProbeOverrides(
       Path enginePath, List<String> launchCommand, CudaKernelOptions.Choice kernelChoice) {
@@ -1976,7 +1981,7 @@ public final class KataGoRuntimeHelper {
                 LaunchPurpose.MAIN_GTP);
     try {
       return KataGoCommandSpec.parse(launch).overrideArguments();
-    } catch (IllegalArgumentException unreadable) {
+    } catch (IllegalArgumentException danglingOption) {
       return List.of();
     }
   }
@@ -2173,10 +2178,38 @@ public final class KataGoRuntimeHelper {
     return buildCudaProbeCommand(enginePath, inputs, true);
   }
 
+  /** KataGo's standard board, the largest that {@code benchmark} has built-in positions for. */
+  private static final int CUDA_PROBE_BOARD_SIZE = 19;
+
+  /**
+   * The search keys that KataGo (Setup::loadParams, 1.19.0 and the bundled engines) refuses
+   * without a human model. They tune the search only, and {@code benchmark} loads no human model.
+   */
+  private static final List<String> HUMAN_MODEL_SEARCH_KEYS =
+      List.of(
+          "humanSLChosenMoveIgnorePass",
+          "humanSLChosenMovePiklLambda",
+          "humanSLChosenMoveProp",
+          "humanSLCpuctExploration",
+          "humanSLCpuctPermanent",
+          "humanSLOppExploreProbWeightful",
+          "humanSLOppExploreProbWeightless",
+          "humanSLPlaExploreProbWeightful",
+          "humanSLPlaExploreProbWeightless",
+          "humanSLRootExploreProbWeightful",
+          "humanSLRootExploreProbWeightless");
+
   /**
    * A one-thread benchmark of the launch's model and config files with its override groups as the
    * launch passes them, and then the probe's own keys. {@code withoutInt8} turns a typed {@code
    * cudaUseInt8} off for the driver check.
+   *
+   * <p>The launch's settings decide the network the probe runs; the probe decides what it plays.
+   * {@code benchmark} reads the game and the search from the same config as {@code gtp} but
+   * accepts less of it, so the probe sets those parts itself: KataGo's 19x19 benchmark positions
+   * (it has none below 7x7, which {@code gtp} plays), a network buffer that holds them, and no
+   * search key that needs a human model ({@code benchmark} loads none). A setting KataGo refuses
+   * in the launch then stops the engine when it starts, not this probe.
    */
   private static List<String> buildCudaProbeCommand(
       Path enginePath, CudaCompatibilityProbeInputs inputs, boolean withoutInt8) {
@@ -2202,6 +2235,8 @@ public final class KataGoRuntimeHelper {
     command.add("1");
     command.add("-no-server-thread-test");
     command.add("-no-half-batch-size-test");
+    command.add("-boardsize");
+    command.add(String.valueOf(CUDA_PROBE_BOARD_SIZE));
     // Probe what the engine will run. A probe on another kernel, precision or device could pass for
     // an engine that then fails, or keep failing after the user turned a broken setting off.
     for (String group : inputs.overrides) {
@@ -2217,7 +2252,14 @@ public final class KataGoRuntimeHelper {
                 "numSearchThreads", "1",
                 "logToStderr", "false",
                 "logAllGTPCommunication", "false",
-                "logSearchInfo", "false"));
+                "logSearchInfo", "false",
+                // A smaller buffer from the launch would not hold the probe's board.
+                "maxBoardXSizeForNNBuffer", String.valueOf(CUDA_PROBE_BOARD_SIZE),
+                "maxBoardYSizeForNNBuffer", String.valueOf(CUDA_PROBE_BOARD_SIZE)));
+    // An empty value removes the key, wherever the launch set it.
+    for (String key : HUMAN_MODEL_SEARCH_KEYS) {
+      forced.put(key, "");
+    }
     if (withoutInt8 && probe.overrideValue("cudaUseInt8").isPresent()) {
       forced.put("cudaUseInt8", "false");
     }

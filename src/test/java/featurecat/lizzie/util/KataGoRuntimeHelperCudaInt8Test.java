@@ -35,6 +35,8 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
@@ -310,6 +312,77 @@ class KataGoRuntimeHelperCudaInt8Test {
       assertEquals("run,useFP16=false,trial", launch.get("logDir"));
       assertFalse(launch.containsKey("useFP16"), launch.toString());
     }
+  }
+
+  @Test
+  void probesPlayABoardBenchmarkRunsWhateverTheLaunchPlays() throws Exception {
+    // gtp plays 5x5 in a 5x5 network buffer, and takes human-SL search keys beside -human-model.
+    // benchmark has positions from 7x7 to 19x19 only, needs a buffer that holds its board, and
+    // loads no human model, so with the launch's own game it stops before it runs a position.
+    List<String> command =
+        typedCommand(
+            " -human-model \"" + model + "\" -override-config"
+                + " defaultBoardSize=5,maxBoardSizeForNNBuffer=5,requireMaxBoardSize=true,"
+                + "humanSLChosenMoveProp=1.0,cudaUseFP16=false");
+    Choice choice = Choice.current();
+    List<String> launch =
+        ReceivedArguments.of(launch(command, choice.withInt8(Int8Decision.UNRESOLVED)), root);
+    assertFalse(benchmarkRefusal(launch).isEmpty(), launch.toString());
+
+    List<List<String>> probes =
+        List.of(
+            KataGoRuntimeHelper.buildCudaInt8ProbeCommand(
+                engine,
+                KataGoRuntimeHelper.cudaInt8ProbeInputs(
+                    engine, model, List.of(gtpConfig), command, choice, LaunchPurpose.MAIN_GTP)),
+            KataGoRuntimeHelper.buildCudaCompatibilityProbeCommand(
+                engine, KataGoRuntimeHelper.resolveCudaCompatibilityProbeInputs(engine, command)));
+    for (List<String> probe : probes) {
+      List<String> received = ReceivedArguments.of(probe, root);
+      assertEquals("", benchmarkRefusal(received), received.toString());
+      // The network is still the launch's.
+      assertEquals("false", ReceivedArguments.read(received).get("cudaUseFP16"));
+    }
+  }
+
+  @Test
+  void quotedFolderWithAnIdeographicSpaceKeepsTheKernelSwitchesAndInt8() throws Exception {
+    // A log folder with U+3000, quoted for KataGo. CommandLineToArgvW does not split there, so
+    // KataGo receives one folder whether or not the JDK quotes the argument for it.
+    Lizzie.config.katagoCudaFusedFfnDisabled = true;
+    List<String> command = typedCommand(" -override-config 'logDir=\"C:\\kg\u3000logs\"'");
+    Choice choice = Choice.current();
+
+    Map<String, String> launch =
+        ReceivedArguments.settings(launch(command, choice.withInt8(Int8Decision.ACTIVE)), root);
+
+    assertEquals("C:\\kg\u3000logs", launch.get("logDir"));
+    assertEquals("false", launch.get("cudaUseFusedFFN"), launch.toString());
+    assertEquals("true", launch.get("cudaUseInt8"), launch.toString());
+    assertEquals(
+        probeOf(launch),
+        ReceivedArguments.settings(
+            KataGoRuntimeHelper.buildCudaInt8ProbeCommand(
+                engine,
+                KataGoRuntimeHelper.cudaInt8ProbeInputs(
+                    engine, model, List.of(gtpConfig), command, choice, LaunchPurpose.MAIN_GTP)),
+            root));
+  }
+
+  @Test
+  @EnabledOnOs(OS.WINDOWS)
+  void groupKgNextCannotReadKeepsTheKernelSwitchAndLeavesInt8Off() throws Exception {
+    // Windows parsers disagree on "" inside a quoted part, so KG-next cannot tell what KataGo
+    // receives for this group, nor whether it sets cudaUseInt8 there.
+    Lizzie.config.katagoCudaFusedFfnDisabled = true;
+    List<String> command = typedCommand(" -override-config 'logDir=\"a\"\"b\"'");
+
+    List<String> launch = launch(command, Choice.current().withInt8(Int8Decision.UNRESOLVED));
+
+    assertTrue(launch.contains("logDir=\"a\"\"b\""), launch.toString());
+    Map<String, String> received = ReceivedArguments.settings(launch, root);
+    assertEquals("false", received.get("cudaUseFusedFFN"), launch.toString());
+    assertEquals(Int8Decision.OFF_UNCONFIRMED, resolve(command, LaunchPurpose.MAIN_GTP).int8());
   }
 
   @Test
@@ -779,18 +852,54 @@ class KataGoRuntimeHelperCudaInt8Test {
   /**
    * What a probe of a launch that receives {@code launch} receives: every setting but the folder
    * KataGo keeps its files in and the length of the variations it prints, which a benchmark has no
-   * use for, and the probe's own search and log keys over them.
+   * use for, and the search keys that need a human model, which a benchmark does not load; then
+   * the probe's own search, network buffer and log keys over them.
    */
   private static Map<String, String> probeOf(Map<String, String> launch) {
     Map<String, String> probe = new HashMap<>(launch);
     probe.keySet().removeAll(List.of("homeDataDir", "analysisPVLen"));
+    probe.keySet().removeIf(key -> key.startsWith("humanSL") && !key.equals("humanSLProfile"));
     probe.putAll(
         Map.of(
             "numSearchThreads", "1",
             "logToStderr", "false",
             "logAllGTPCommunication", "false",
-            "logSearchInfo", "false"));
+            "logSearchInfo", "false",
+            "maxBoardXSizeForNNBuffer", "19",
+            "maxBoardYSizeForNNBuffer", "19"));
     return probe;
+  }
+
+  /**
+   * Why KataGo's {@code benchmark} would stop before it runs a position with the arguments it
+   * received, or "" when it would not. The rules are the fork's at a51f2e03: benchmark.cpp takes
+   * the board from {@code -boardsize}, else from the config's default size, else 19x19;
+   * testcommon.cpp has positions for 7x7 to 19x19; nneval.cpp refuses a board larger than the
+   * network buffer, or one that does not fill it while requireMaxBoardSize holds (the benchmark
+   * default); setup.cpp refuses human-SL search keys without a human model. The test's config
+   * file sets none of these keys.
+   */
+  private static String benchmarkRefusal(List<String> received) {
+    Map<String, String> settings = ReceivedArguments.read(received);
+    int flag = received.indexOf("-boardsize");
+    int board =
+        Integer.parseInt(
+            flag >= 0
+                ? received.get(flag + 1)
+                : settings.getOrDefault(
+                    "defaultBoardXSize", settings.getOrDefault("defaultBoardSize", "19")));
+    if (board < 7 || board > 19) return "no positions for a " + board + "x" + board + " board";
+    int buffer =
+        Integer.parseInt(
+            settings.getOrDefault(
+                "maxBoardXSizeForNNBuffer",
+                settings.getOrDefault("maxBoardSizeForNNBuffer", String.valueOf(board))));
+    if (board > buffer) return "board " + board + " is larger than buffer " + buffer;
+    if (!"false".equals(settings.getOrDefault("requireMaxBoardSize", "true")) && board != buffer) {
+      return "board " + board + " does not fill buffer " + buffer;
+    }
+    if (settings.containsKey("humanSLChosenMoveProp")) return "a human-SL key, no human model";
+    return "";
   }
 
   private Choice resolve(List<String> command, LaunchPurpose purpose) throws Exception {

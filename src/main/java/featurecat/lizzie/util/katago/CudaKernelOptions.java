@@ -187,7 +187,9 @@ public final class CudaKernelOptions {
      * ({@code rules} against {@code koRule} and the like), so merging groups can leave both and
      * stop an engine that starts today. The keys go at the end of the first group, sorted by name,
      * as KG-next adds its other launch keys, or into a new group when there is none (see {@link
-     * KataGoCommandSpec#withManagedOverrides}). A command KG-next cannot read stays as it is.
+     * KataGoCommandSpec#withManagedOverrides}), or into a new group before a first group that
+     * KG-next cannot read, so that its keys still apply and a value typed into that group still
+     * wins. A command with an option missing its value stays as it is.
      */
     public List<String> withLaunchOverrides(
         List<String> command, Path executable, LaunchPurpose purpose) {
@@ -200,9 +202,8 @@ public final class CudaKernelOptions {
       }
       try {
         return KataGoCommandSpec.parse(command).withManagedOverrides(overrides);
-      } catch (IllegalArgumentException unreadable) {
-        // A dangling -override-config, or a value that would not reach KataGo as one argument, is
-        // KataGo's to report; do not mask it here.
+      } catch (IllegalArgumentException danglingOption) {
+        // KataGo stops on an -override-config without its value; leave that to it to report.
         return command;
       }
     }

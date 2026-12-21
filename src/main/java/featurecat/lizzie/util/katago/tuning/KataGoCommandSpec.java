@@ -26,8 +26,8 @@ import java.util.function.Predicate;
  * <p>Each group is read as KataGo receives it and then as KataGo reads it. On Windows the engine
  * does not get the Java argument: the JDK writes the arguments into one command line that KataGo
  * splits again, and a group with a double quote arrives changed (see {@link WindowsCommandLine}).
- * A command with a group that would not arrive as one argument, or whose arrival is not certain,
- * cannot be read. KataGo reads what arrives as ConfigParser::parseCommaSeparated does (KataGo
+ * A group that would not arrive as one argument, or whose arrival is not certain, stays unread (see
+ * {@link #readable()}). KataGo reads what arrives as ConfigParser::parseCommaSeparated does (KataGo
  * 1.19.0 and the bundled engines): {@code key=value} entries separated by commas, where a value
  * that starts with a double quote runs to the closing quote and may contain commas, with {@code
  * \"} and {@code \\} as escapes. KataGo 1.18 and older split every comma, so a quoted value with a
@@ -43,6 +43,13 @@ import java.util.function.Predicate;
  *
  * <p>The queries treat all groups as one map in which a later occurrence of a key supplies the
  * value. They do not model KataGo's removal of mutually exclusive keys between groups.
+ *
+ * <p>An unread group has no entries here. Every command produced here passes it unchanged in its
+ * place, managed keys go into a group before it and forced keys into a group after it. KataGo
+ * applies the groups in order, a later value replacing an earlier one, so when the group reaches
+ * it as one argument it applies the group over KG-next's defaults and under KG-next's forced keys,
+ * whatever the group holds. A group that does not, such as one with a quote left open, changes
+ * the arguments after it, and KataGo reports the command.
  */
 public final class KataGoCommandSpec {
   private static final String OVERRIDE_CONFIG = "-override-config";
@@ -67,8 +74,7 @@ public final class KataGoCommandSpec {
   /**
    * Parses command tokens without interpreting or rewriting non-override arguments.
    *
-   * @throws IllegalArgumentException when an override option has no value, or a value would not
-   *     reach the engine as one argument (see the class comment)
+   * @throws IllegalArgumentException when an override option has no value
    */
   public static KataGoCommandSpec parse(List<String> command) {
     return parse(command, WindowsCommandLine.inUse());
@@ -92,19 +98,29 @@ public final class KataGoCommandSpec {
         throw new IllegalArgumentException("Missing value after " + token);
       }
       String argument = Objects.requireNonNull(command.get(++index), "override-config value");
-      String received =
-          windows
-              ? WindowsCommandLine.received(argument)
-                  .orElseThrow(
-                      () ->
-                          new IllegalArgumentException(
-                              "This " + token + " value does not reach KataGo as one argument"))
-              : argument;
+      String received = windows ? WindowsCommandLine.received(argument).orElse(null) : argument;
       groups.add(
-          new OverrideGroup(arguments.size(), argument, received, parseOverrides(received)));
+          new OverrideGroup(
+              arguments.size(),
+              argument,
+              received,
+              received == null ? new LinkedHashMap<>() : parseOverrides(received)));
     }
 
     return new KataGoCommandSpec(arguments, groups, windows);
+  }
+
+  /**
+   * Returns whether KG-next read every {@code -override-config} group. When it did not, the
+   * queries answer from the groups it read, and KataGo may receive other values from the rest.
+   */
+  public boolean readable() {
+    for (OverrideGroup group : groups) {
+      if (group.unread()) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /** Returns the effective value for an exact, case-sensitive override key. */
@@ -140,12 +156,21 @@ public final class KataGoCommandSpec {
    * <p>Existing values always win. Unknown arguments and overrides are retained, and newly added
    * keys are ordered lexicographically for deterministic output. They go to the first group, which
    * KataGo applies first, so a key the user sets in a later group, or the other side of its mutually
-   * exclusive keys, still takes precedence.
+   * exclusive keys, still takes precedence. When the first group is unread they go into a new group
+   * before it.
    */
   public List<String> withManagedOverrides(Map<String, String> managedOverrides) {
     List<Map.Entry<String, String>> managed = sortedEntries(managedOverrides);
     List<OverrideGroup> result = copyGroups();
-    OverrideGroup first = result.isEmpty() ? addGroup(result) : result.get(0);
+    OverrideGroup first;
+    if (result.isEmpty()) {
+      first = addGroup(result);
+    } else if (result.get(0).unread()) {
+      first = new OverrideGroup(result.get(0).position, null, null, new LinkedHashMap<>());
+      result.add(0, first);
+    } else {
+      first = result.get(0);
+    }
     for (Map.Entry<String, String> entry : managed) {
       String key = entry.getKey();
       if (!overrides.containsKey(key) && !first.entries.containsKey(key)) {
@@ -162,12 +187,16 @@ public final class KataGoCommandSpec {
    * can replace it or drop it as a mutually exclusive key. A key already in the last group keeps
    * its position there, and a copy in an earlier group is removed: the last group would replace it,
    * and every key it would drop as mutually exclusive, so KataGo ends up with the same settings.
-   * Newly added keys are ordered lexicographically for deterministic output.
+   * When the last group is unread the keys go into a new group after it. Newly added keys are
+   * ordered lexicographically for deterministic output.
    */
   public List<String> withForcedOverrides(Map<String, String> forcedOverrides) {
     List<Map.Entry<String, String>> forced = sortedEntries(forcedOverrides);
     List<OverrideGroup> result = copyGroups();
-    OverrideGroup last = result.isEmpty() ? addGroup(result) : result.get(result.size() - 1);
+    OverrideGroup last =
+        result.isEmpty() || result.get(result.size() - 1).unread()
+            ? addGroup(result)
+            : result.get(result.size() - 1);
     for (Map.Entry<String, String> entry : forced) {
       String key = entry.getKey();
       for (OverrideGroup group : result) {
@@ -186,7 +215,8 @@ public final class KataGoCommandSpec {
    *
    * <p>Each source group stays a group of its own, in source order, so KataGo applies the inherited
    * settings as it would for {@code source}. Inherited entries are written as {@code key=value} in
-   * lexicographic order, and a group left without entries is dropped.
+   * lexicographic order, and a group left without entries is dropped. An unread source group, whose
+   * keys cannot be picked, is passed as it is.
    */
   public List<String> withInheritedOverrides(
       KataGoCommandSpec source, Predicate<String> inheritedKey) {
@@ -194,6 +224,11 @@ public final class KataGoCommandSpec {
     Objects.requireNonNull(inheritedKey, "inheritedKey");
     List<OverrideGroup> result = copyGroups();
     for (OverrideGroup sourceGroup : source.groups) {
+      if (sourceGroup.unread()) {
+        result.add(
+            new OverrideGroup(arguments.size(), sourceGroup.argument, null, new LinkedHashMap<>()));
+        continue;
+      }
       List<OverrideEntry> entries = new ArrayList<>(sourceGroup.entries.values());
       entries.sort(Comparator.comparing((OverrideEntry entry) -> entry.key));
       OverrideGroup inherited = addGroup(result);
@@ -345,10 +380,13 @@ public final class KataGoCommandSpec {
 
   /**
    * The {@code -override-config} value that passes {@code group}, or null for a group without
-   * entries: the command's own argument while the group reads as it arrived, else the group as
-   * KataGo should receive it, written for the engine's command line.
+   * entries: the command's own argument while the group is unread or reads as it arrived, else the
+   * group as KataGo should receive it, written for the engine's command line.
    */
   private String argument(OverrideGroup group) {
+    if (group.unread()) {
+      return group.argument;
+    }
     if (group.entries.isEmpty()) {
       return null;
     }
@@ -390,7 +428,7 @@ public final class KataGoCommandSpec {
     /** The value as the command had it, or null for a group added here. */
     private final String argument;
 
-    /** What KataGo receives for {@link #argument}. */
+    /** What KataGo receives for {@link #argument}, or null when that is not certain. */
     private final String received;
 
     private final LinkedHashMap<String, OverrideEntry> entries;
@@ -404,6 +442,11 @@ public final class KataGoCommandSpec {
       this.argument = argument;
       this.received = received;
       this.entries = entries;
+    }
+
+    /** Whether this is a group of the command that KG-next could not read. */
+    private boolean unread() {
+      return argument != null && received == null;
     }
   }
 
