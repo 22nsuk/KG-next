@@ -161,6 +161,17 @@ jobs:
           path: target/local-ci/portable-java
           retention-days: 14
           if-no-files-found: warn
+      # The job log names a failed case; the reports keep its stack trace and captured output.
+      - name: Upload Linux Java test reports
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: java-linux-test-reports
+          path: |
+            target/surefire-reports
+            target/failsafe-reports
+          retention-days: 14
+          if-no-files-found: warn
       - name: Upload JaCoCo coverage report
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:

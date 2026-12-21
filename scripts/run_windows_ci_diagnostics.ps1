@@ -15,6 +15,7 @@ param(
     ),
     [string]$WorkingDirectory = (Split-Path -Parent $PSScriptRoot),
     [string]$OutputDirectory = 'target/ci-diagnostics',
+    [string[]]$JunitReportDirectories = @('target/surefire-reports', 'target/failsafe-reports'),
     [ValidateRange(1, [int]::MaxValue)]
     [int]$TimeoutSeconds = 1380,
     [ValidateRange(1, [int]::MaxValue)]
@@ -56,6 +57,64 @@ function Write-JsonFile {
 
     $json = $Value | ConvertTo-Json -Depth 12
     [System.IO.File]::WriteAllText($Path, $json + [Environment]::NewLine, $script:Utf8NoBom)
+}
+
+function Write-UnsuccessfulJunitCases {
+    # The job log shows only this supervisor's console, and the polling loop prints JUnit events
+    # as progress, not results. List the cases that the reports record as failed or errored, the
+    # same reports run_local_ci.py judges, so a failed job names them without its artifacts.
+    $budget = [System.Diagnostics.Stopwatch]::StartNew()
+    $unsuccessful = [System.Collections.Generic.List[string]]::new()
+    $unread = [System.Collections.Generic.List[string]]::new()
+    $incomplete = $false
+    foreach ($directory in $JunitReportDirectories) {
+        $path = if ([System.IO.Path]::IsPathRooted($directory)) { $directory } else { Join-Path -Path $WorkingDirectory -ChildPath $directory }
+        if (-not (Test-Path -LiteralPath $path -PathType Container)) { continue }
+        foreach ($report in @(Get-ChildItem -LiteralPath $path -Filter 'TEST-*.xml' -File -ErrorAction SilentlyContinue | Sort-Object -Property Name)) {
+            if ($budget.Elapsed.TotalSeconds -ge 20) {
+                $incomplete = $true
+                break
+            }
+            try {
+                $document = [System.Xml.XmlDocument]::new()
+                $document.XmlResolver = $null
+                $document.Load($report.FullName)
+                foreach ($case in @($document.SelectNodes('//testcase[failure or error]'))) {
+                    $outcome = $case.SelectSingleNode('failure | error')
+                    $detail = (@($outcome.GetAttribute('type'), $outcome.GetAttribute('message')) | Where-Object { $_ }) -join ': '
+                    $detail = ($detail -split "`r?`n", 2)[0]
+                    if ($detail.Length -gt 300) { $detail = $detail.Substring(0, 300) + '...' }
+                    $line = '{0} {1}.{2}' -f $outcome.LocalName.ToUpperInvariant(), $case.GetAttribute('classname'), $case.GetAttribute('name')
+                    if ($detail) { $line = "${line}: $detail" }
+                    $unsuccessful.Add($line)
+                }
+            }
+            catch {
+                $unread.Add("$($report.Name): $($_.Exception.Message)")
+            }
+        }
+        if ($incomplete) { break }
+    }
+
+    if ($unsuccessful.Count -eq 0) {
+        Write-Host 'JUnit reports list no failed or errored test cases; console.stderr.log in the diagnostics artifact has the command''s own error.'
+    }
+    else {
+        Write-Host ("JUnit reports list {0} unsuccessful test cases:" -f $unsuccessful.Count)
+        $shown = [math]::Min($unsuccessful.Count, 50)
+        for ($index = 0; $index -lt $shown; $index++) {
+            Write-Host ("  {0}" -f $unsuccessful[$index])
+        }
+        if ($unsuccessful.Count -gt $shown) {
+            Write-Host ("  ... and {0} more in the JUnit reports." -f ($unsuccessful.Count - $shown))
+        }
+    }
+    foreach ($entry in $unread) {
+        Write-Host "Could not read JUnit report $entry"
+    }
+    if ($incomplete) {
+        Write-Host 'Stopped reading JUnit reports after 20 seconds; the list above may be incomplete.'
+    }
 }
 
 function Get-ProcessCreationTicks {
@@ -987,5 +1046,13 @@ finally {
     if ($launched) { $launched.Dispose() }
 }
 
+if ($supervisorExitCode -ne 0) {
+    try {
+        Write-UnsuccessfulJunitCases
+    }
+    catch {
+        Write-Host "Could not list unsuccessful JUnit cases: $($_.Exception.Message)"
+    }
+}
 Write-Host "Windows CI supervisor status: $status (exit $supervisorExitCode)."
 exit $supervisorExitCode

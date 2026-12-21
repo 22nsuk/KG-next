@@ -95,6 +95,45 @@ class WindowsCiDiagnosticsTest(unittest.TestCase):
         self.assertIn("output-tail", stdout)
         self.assertIn("error-tail", (self.output / "console.stderr.log").read_text())
 
+    def test_failed_run_prints_unsuccessful_junit_cases_from_both_report_folders(self):
+        # The job log is the only output read without downloading artifacts, so it must name the
+        # test cases that the reports record as failed or errored.
+        result = self.invoke(
+            "import pathlib; "
+            "suite=lambda cases: '<?xml version=\"1.0\" encoding=\"UTF-8\"?><testsuite>'+cases+'</testsuite>'; "
+            "case=lambda c,n,body='': f'<testcase classname=\"{c}\" name=\"{n}\">{body}</testcase>'; "
+            "surefire=pathlib.Path('target/surefire-reports'); surefire.mkdir(parents=True); "
+            "failsafe=pathlib.Path('target/failsafe-reports'); failsafe.mkdir(parents=True); "
+            "(surefire/'TEST-a.ExporterTest.xml').write_text(suite("
+            "case('a.ExporterTest','waits(String)[3]','<error message=\"first line&#10;second line\" "
+            "type=\"java.util.concurrent.TimeoutException\">trace</error>')"
+            "+case('a.ExporterTest','passes()')"
+            "+case('a.ExporterTest','skipped()','<skipped/>')),encoding='utf-8'); "
+            "(failsafe/'TEST-b.SmokeIT.xml').write_text(suite("
+            "case('b.SmokeIT','asserts()','<failure message=\"expected: &lt;0&gt; but was: &lt;1&gt;\" "
+            "type=\"org.opentest4j.AssertionFailedError\"/>')),encoding='utf-8'); "
+            "(surefire/'notes.txt').write_text('not a report'); "
+            "raise SystemExit(1)",
+        )
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertIn("JUnit reports list 2 unsuccessful test cases", result.stdout)
+        self.assertIn(
+            "ERROR a.ExporterTest.waits(String)[3]: java.util.concurrent.TimeoutException: first line",
+            result.stdout,
+        )
+        self.assertIn(
+            "FAILURE b.SmokeIT.asserts(): org.opentest4j.AssertionFailedError: expected: <0> but was: <1>",
+            result.stdout,
+        )
+        self.assertNotIn("second line", result.stdout)
+        self.assertNotIn("passes()", result.stdout)
+        self.assertNotIn("skipped()", result.stdout)
+
+    def test_failed_run_without_unsuccessful_cases_says_so(self):
+        result = self.invoke("raise SystemExit(3)")
+        self.assertEqual(3, result.returncode, result.stdout + result.stderr)
+        self.assertIn("JUnit reports list no failed or errored test cases", result.stdout)
+
     def test_quiet_work_gets_two_snapshots_without_being_failed(self):
         result = self.invoke("import time; time.sleep(7)", stall=1)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
