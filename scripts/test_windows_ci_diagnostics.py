@@ -208,10 +208,11 @@ class WindowsCiDiagnosticsTest(unittest.TestCase):
         script = Path(__file__).resolve().with_name("run_windows_ci_diagnostics.ps1").read_text(
             encoding="utf-8"
         )
-        listing = script.index("$junitReportsBefore = Get-JunitReportStamps")
+        snapshot = "$junitReportFoldersBefore = @(Get-JunitReportFolders)"
+        listing = script.index(snapshot)
         check = script.index("if ($absoluteDeadlineUtc -le [datetime]::UtcNow)")
         start = script.index("[WindowsCiChild]::Start(")
-        self.assertEqual(1, script.count("Get-JunitReportStamps\n"), "list the reports once")
+        self.assertEqual(1, script.count(snapshot), "list the reports once before the start")
         self.assertLess(listing, check, "list the JUnit reports before the deadline check")
         self.assertLess(check, start)
 
@@ -230,7 +231,8 @@ class WindowsCiDiagnosticsTest(unittest.TestCase):
         )
         self.assertEqual(1, result.returncode, result.stdout + result.stderr)
         self.assertIn(
-            "Readable JUnit reports list no failed or errored test cases; 2 could not be read.",
+            "JUnit check incomplete (reasons below); "
+            "the 0 reports read list no failed or errored test cases.",
             result.stdout,
         )
         self.assertIn("Could not read JUnit report TEST-a.BrokenTest.xml", result.stdout)
@@ -240,6 +242,56 @@ class WindowsCiDiagnosticsTest(unittest.TestCase):
             [line for line in result.stdout.splitlines() if line.startswith("JUnit reports list")],
             result.stdout,
         )
+        self.assertNotIn("This run wrote no JUnit reports", result.stdout)
+
+    def test_report_folder_that_cannot_be_listed_is_not_taken_as_empty(self):
+        # An earlier run left a failed report in a folder that the current user may not list.
+        # The supervisor lists the folder before the start and again after the failure.
+        system = Path(os.environ["SystemRoot"]) / "System32"
+        user = subprocess.run(
+            [str(system / "whoami.exe"), "/user", "/fo", "csv", "/nh"],
+            capture_output=True, text=True, check=True,
+        )
+        sid = "*" + user.stdout.strip().split(",")[-1].strip('"')
+        reports = self.root / "target" / "surefire-reports"
+        reports.mkdir(parents=True)
+        (reports / "TEST-old.StaleTest.xml").write_text(
+            '<testsuite><testcase classname="old.StaleTest" name="failedBefore()">'
+            "<failure/></testcase></testsuite>",
+            encoding="utf-8",
+        )
+        earlier = time.time() - 3600
+        os.utime(reports / "TEST-old.StaleTest.xml", (earlier, earlier))
+        icacls = [str(system / "icacls.exe"), str(reports)]
+        allow = icacls + ["/remove:d", sid]
+        self.addCleanup(subprocess.run, allow, capture_output=True, check=False)
+
+        with self.subTest(listed="only after the start"):
+            subprocess.run(icacls + ["/deny", f"{sid}:(RD)"], capture_output=True, check=True)
+            result = self.invoke(
+                f"import subprocess; subprocess.run({allow!r}, capture_output=True, check=True); "
+                "raise SystemExit(1)"
+            )
+            self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+            self.assertIn(
+                "JUnit check incomplete (reasons below); "
+                "the 0 reports read list no failed or errored test cases.",
+                result.stdout,
+            )
+            self.assertIn(
+                "Did not read 1 JUnit reports in", result.stdout,
+            )
+            self.assertIn("cannot be told from an earlier run's", result.stdout)
+            self.assertNotIn("failedBefore", result.stdout)
+        shutil.rmtree(self.output)
+        with self.subTest(listed="never"):
+            subprocess.run(icacls + ["/deny", f"{sid}:(RD)"], capture_output=True, check=True)
+            result = self.invoke("raise SystemExit(1)")
+            subprocess.run(allow, capture_output=True, check=True)
+            self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+            self.assertIn("JUnit check incomplete (reasons below)", result.stdout)
+            self.assertIn(f"Could not list JUnit reports in {reports}", result.stdout)
+            self.assertNotIn("This run wrote no JUnit reports", result.stdout)
 
     def test_quiet_work_gets_two_snapshots_without_being_failed(self):
         result = self.invoke("import time; time.sleep(7)", stall=1)
