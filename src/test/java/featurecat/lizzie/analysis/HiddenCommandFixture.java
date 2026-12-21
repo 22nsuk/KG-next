@@ -3,6 +3,7 @@ package featurecat.lizzie.analysis;
 import java.io.File;
 import java.io.IOException;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /** One user-hidden engine command and the failures a launch of it produces. */
 public final class HiddenCommandFixture {
@@ -69,9 +70,17 @@ public final class HiddenCommandFixture {
     assertNoFragment(text, CANARIES);
   }
 
+  /**
+   * The random tag every shared log record carries ({@code LogRecordAuthenticator}). It names
+   * nothing, and a three-letter fragment turns up in about one tag in 6,400.
+   */
+  private static final Pattern RECORD_PROOF = Pattern.compile(" proof=[A-Za-z0-9_-]{43}");
+
   public static void assertNoFragment(String text, List<String> fragments) {
+    if (text == null) return;
+    String searched = RECORD_PROOF.matcher(text).replaceAll(" proof=");
     for (String fragment : fragments) {
-      if (text != null && text.contains(fragment)) {
+      if (searched.contains(fragment)) {
         throw new AssertionError("Hidden command fragment '" + fragment + "' leaked into: " + text);
       }
     }
