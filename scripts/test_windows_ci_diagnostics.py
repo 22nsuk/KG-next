@@ -201,6 +201,20 @@ class WindowsCiDiagnosticsTest(unittest.TestCase):
             self.assertNotIn("failedBefore", result.stdout)
             self.assertNotIn("JUnit reports list", result.stdout)
 
+    def test_report_listing_runs_before_the_deadline_check(self):
+        # The deadline is checked once, just before the command starts. Listing the JUnit reports
+        # takes time, so it must run before that check: after it, an expired deadline could still
+        # start the command. No timing makes this deterministic, so the order is checked in source.
+        script = Path(__file__).resolve().with_name("run_windows_ci_diagnostics.ps1").read_text(
+            encoding="utf-8"
+        )
+        listing = script.index("$junitReportsBefore = Get-JunitReportStamps")
+        check = script.index("if ($absoluteDeadlineUtc -le [datetime]::UtcNow)")
+        start = script.index("[WindowsCiChild]::Start(")
+        self.assertEqual(1, script.count("Get-JunitReportStamps\n"), "list the reports once")
+        self.assertLess(listing, check, "list the JUnit reports before the deadline check")
+        self.assertLess(check, start)
+
     def test_unreadable_reports_are_not_reported_as_no_failures(self):
         # One report is not XML; the other is past the per-report size bound that keeps a single
         # report from running far past the 20-second reading budget.

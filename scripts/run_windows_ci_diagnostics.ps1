@@ -894,6 +894,9 @@ try {
             $absoluteDeadlineUtc = $workflowDeadlineUtc
         }
     }
+    # Listed before the deadline check: the listing takes time, and nothing slow may run between
+    # that check and the start.
+    $junitReportsBefore = Get-JunitReportStamps
     if ($absoluteDeadlineUtc -le [datetime]::UtcNow) {
         $deadlineExpired = $true
         throw 'The effective CI deadline has already passed; the command was not started.'
@@ -911,7 +914,6 @@ try {
     }
 
     $script:JobHandle = [WindowsCiJob]::CreateKillOnClose()
-    $junitReportsBefore = Get-JunitReportStamps
     Write-Host "Starting Windows CI command (timeout ${TimeoutSeconds}s, stall ${StallSeconds}s)."
     $launched = [WindowsCiChild]::Start($script:JobHandle, $startInfo)
     $process = $launched.Process
