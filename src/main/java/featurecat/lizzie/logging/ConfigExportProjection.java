@@ -17,7 +17,10 @@ public final class ConfigExportProjection {
           "show-winrate-overview",
           "is-apple-style",
           "autoload-default",
-          CudaKernelOptions.FUSED_FFN_DISABLED_KEY);
+          CudaKernelOptions.FUSED_FFN_DISABLED_KEY,
+          CudaKernelOptions.INT8_EXPERIMENTAL_KEY);
+  private static final Set<String> CUDA_INT8_GRAPHS_VALUES =
+      Set.of(CudaKernelOptions.INT8_GRAPHS_ENGINE_DEFAULT, CudaKernelOptions.INT8_GRAPHS_OFF);
   private static final Set<String> UI_INTEGER_KEYS =
       Set.of("board-size", "analysis-max-visits", "max-game-thinking-time-seconds");
   private static final Set<Integer> EXTRA_MODE_VALUES = Set.of(0, 1, 2, 3, 7, 8);
@@ -74,6 +77,10 @@ public final class ConfigExportProjection {
     String proxyMode = boundedText(ui.opt(NetworkProxy.KEY_PROXY_MODE), MAX_UI_TEXT_LENGTH);
     if (proxyMode != null && NETWORK_PROXY_MODES.contains(proxyMode)) {
       projected.put(NetworkProxy.KEY_PROXY_MODE, proxyMode);
+    }
+    Object int8Graphs = ui.opt(CudaKernelOptions.INT8_GRAPHS_KEY);
+    if (int8Graphs instanceof String && CUDA_INT8_GRAPHS_VALUES.contains(int8Graphs)) {
+      projected.put(CudaKernelOptions.INT8_GRAPHS_KEY, int8Graphs);
     }
     return projected;
   }

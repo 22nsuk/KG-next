@@ -22,6 +22,7 @@ import featurecat.lizzie.util.KataGoAutoSetupHelper.DownloadSession;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.ProgressListener;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.SetupResult;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.SetupSnapshot;
+import featurecat.lizzie.util.katago.CudaInt8Support;
 import featurecat.lizzie.util.katago.CudaKernelOptions;
 import featurecat.lizzie.util.katago.tuning.AppleSiliconHardwareProbe;
 import featurecat.lizzie.util.katago.tuning.AppleSiliconTuningPlanner;
@@ -30,6 +31,7 @@ import featurecat.lizzie.util.katago.tuning.KataGoBenchmarkParser;
 import featurecat.lizzie.util.katago.tuning.KataGoBenchmarkSettings;
 import featurecat.lizzie.util.katago.tuning.KataGoCommandSpec;
 import featurecat.lizzie.util.katago.tuning.KataGoExperimentalTuningSelector;
+import featurecat.lizzie.util.katago.tuning.KataGoMeasuredFingerprint;
 import featurecat.lizzie.util.katago.tuning.KataGoTuningCandidate;
 import featurecat.lizzie.util.katago.tuning.KataGoTuningFingerprint;
 import featurecat.lizzie.util.katago.tuning.KataGoTuningProfile;
@@ -355,7 +357,9 @@ public final class KataGoRuntimeHelper {
   private static final ReentrantLock CUDA_COMPATIBILITY_PROBE_LOCK = new ReentrantLock();
   private static final Object OPENCL_TUNING_CACHE_LOCK = new Object();
   private static volatile boolean nvidiaDriverDetectionComplete = false;
+  // One nvidia-smi query per process serves the driver check and the INT8 GPU gate.
   private static volatile String detectedNvidiaDriverVersion = "";
+  private static volatile List<CudaInt8Support.Gpu> detectedNvidiaGpus = List.of();
 
   private KataGoRuntimeHelper() {}
 
@@ -833,7 +837,7 @@ public final class KataGoRuntimeHelper {
     public final String name;
     public final String command;
     public final SetupSnapshot snapshot;
-    private final JSONObject environment;
+    private volatile JSONObject environment;
     private final CudaKernelOptions.Choice kernelChoice;
     private final long sourceRevision;
     private final boolean initialSetup;
@@ -850,7 +854,9 @@ public final class KataGoRuntimeHelper {
       this.command = entry.commands;
       this.snapshot = snapshot;
       // Captured once: the benchmark command and the environment saved with its result share it,
-      // even if KataGo Auto Setup changes the switch while this benchmark waits to start.
+      // even if KataGo Auto Setup changes the switch while this benchmark waits to start. The
+      // environment is recorded again once the benchmark has decided INT8 (see
+      // recordResolvedEnvironment), so a result is saved with the kernels it measured.
       this.kernelChoice = CudaKernelOptions.Choice.current();
       this.environment = EngineThreadPolicy.environment(snapshot, kernelChoice);
       this.sourceRevision = entry.threadPolicy.optLong("sourceRevision");
@@ -868,6 +874,10 @@ public final class KataGoRuntimeHelper {
       }
       this.runningEngine = running;
       this.incarnation = running == null ? -1 : running.trackingStreamIncarnation();
+    }
+
+    private void recordResolvedEnvironment(CudaKernelOptions.Choice resolved) throws IOException {
+      this.environment = EngineThreadPolicy.environment(snapshot, resolved);
     }
   }
 
@@ -1565,6 +1575,332 @@ public final class KataGoRuntimeHelper {
     }
   }
 
+  /**
+   * Decides the INT8 part of {@code kernelChoice} for one launch. Call it once, after
+   * ensureBundledRuntimeReady succeeded, and give the result to the launch command, the recorded
+   * environment and the launch policy. A broken runtime would also fail an INT8 probe, for reasons
+   * that are not INT8's, so the runtime check comes first.
+   *
+   * <p>Without a probe the decision is off when INT8 was not asked for, cannot apply, was typed
+   * into the command, or a gate blocks it. Otherwise it reads the stored probe result or runs the
+   * probe once, under the CUDA compatibility probe lock and with the launch's cancellation; every
+   * probe child goes to {@code started}. A probe that cannot run leaves INT8 off and the launch
+   * goes on; only cancellation is thrown.
+   */
+  public static CudaKernelOptions.Choice resolveCudaKernelChoice(
+      Path enginePath,
+      List<String> launchCommand,
+      CudaKernelOptions.Choice kernelChoice,
+      LaunchPurpose purpose,
+      BooleanSupplier cancelled,
+      java.util.function.Consumer<Process> started)
+      throws InterruptedIOException {
+    CudaKernelOptions.Int8Decision decision;
+    try {
+      decision =
+          decideCudaInt8(
+              enginePath, launchCommand, kernelChoice, purpose, false, cancelled, started);
+    } catch (InterruptedIOException cancelledProbe) {
+      throw cancelledProbe;
+    } catch (CancellationException cancellation) {
+      InterruptedIOException failure = new InterruptedIOException(cancellation.getMessage());
+      failure.initCause(cancellation);
+      throw failure;
+    } catch (IOException | RuntimeException unavailable) {
+      decision = CudaKernelOptions.Int8Decision.OFF_UNCONFIRMED;
+    }
+    if (purpose != null) CudaInt8Support.recordDecision(purpose.name(), decision);
+    return kernelChoice.withInt8(decision);
+  }
+
+  /** As above, for a launch that application exit does not cancel. */
+  public static CudaKernelOptions.Choice resolveCudaKernelChoice(
+      Path enginePath,
+      List<String> launchCommand,
+      CudaKernelOptions.Choice kernelChoice,
+      LaunchPurpose purpose)
+      throws InterruptedIOException {
+    return resolveCudaKernelChoice(
+        enginePath, launchCommand, kernelChoice, purpose, () -> false, process -> {});
+  }
+
+  /**
+   * The INT8 decision from stored state only: the stored probe result, the disable marker and the
+   * GPUs this process already detected. It runs no GPU query and no probe, so a check that is not
+   * tied to a launch can use it on any thread (see CudaKernelOptions.Choice#currentCached).
+   */
+  public static CudaKernelOptions.Int8Decision cachedCudaInt8Decision(
+      Path enginePath,
+      List<String> command,
+      CudaKernelOptions.Choice kernelChoice,
+      LaunchPurpose purpose) {
+    try {
+      return decideCudaInt8(
+          enginePath, command, kernelChoice, purpose, true, () -> false, process -> {});
+    } catch (IOException | RuntimeException unavailable) {
+      return CudaKernelOptions.Int8Decision.OFF_UNCHECKED;
+    }
+  }
+
+  /**
+   * The INT8 status line of KataGo Auto Setup: the main engine's decision from stored state only,
+   * with the switches as saved now.
+   */
+  public static CudaKernelOptions.Int8Decision cudaInt8Status(SetupSnapshot snapshot) {
+    if (snapshot == null || snapshot.enginePath == null) {
+      return CudaKernelOptions.Int8Decision.OFF_UNCHECKED;
+    }
+    return cachedCudaInt8Decision(
+        snapshot.enginePath,
+        snapshotSourceCommand(snapshot),
+        CudaKernelOptions.Choice.current(),
+        LaunchPurpose.MAIN_GTP);
+  }
+
+  /** Whether the setup's engine command sets cudaUseCudaGraphs itself, which the graphs box obeys. */
+  public static boolean cudaGraphsTypedInSetupCommand(SetupSnapshot snapshot) {
+    return snapshot != null
+        && CudaKernelOptions.Choice.current()
+            .graphsTypedInCommand(snapshotSourceCommand(snapshot));
+  }
+
+  /**
+   * "Check now / retry" in KataGo Auto Setup: forgets every disable marker and stored probe
+   * result, then runs the runtime check and the INT8 decision for the main engine again. Closing
+   * the dialog cancels it like a launch (see ensureBundledRuntimeReady).
+   */
+  public static CudaKernelOptions.Int8Decision recheckCudaInt8(
+      SetupSnapshot snapshot, BooleanSupplier cancelled) throws IOException {
+    if (snapshot == null || snapshot.enginePath == null) {
+      return CudaKernelOptions.Int8Decision.OFF_UNCHECKED;
+    }
+    CudaInt8Support.clearStoredState();
+    List<String> command = snapshotSourceCommand(snapshot);
+    CudaKernelOptions.Choice choice = CudaKernelOptions.Choice.current();
+    if (isWindowsPlatform() && isNvidiaBundledPath(snapshot.enginePath)) {
+      ensureBundledRuntimeReady(
+          snapshot.enginePath, command, null, null, null, choice, cancelled, process -> {});
+    }
+    return resolveCudaKernelChoice(
+            snapshot.enginePath,
+            command,
+            choice,
+            LaunchPurpose.MAIN_GTP,
+            cancelled,
+            process -> {})
+        .int8();
+  }
+
+  /**
+   * The disable-marker key for INT8 failures of {@code enginePath} on the driver and GPUs this
+   * process detected, or null before they are known. A launch takes it when it starts with INT8.
+   */
+  public static String cudaInt8DisableSignature(Path enginePath) {
+    return cachedNvidiaHardware()
+        .map(
+            hardware ->
+                CudaInt8Support.disableSignature(enginePath, hardware.driverVersion(), hardware))
+        .orElse(null);
+  }
+
+  private static CudaKernelOptions.Int8Decision decideCudaInt8(
+      Path enginePath,
+      List<String> command,
+      CudaKernelOptions.Choice choice,
+      LaunchPurpose purpose,
+      boolean storedOnly,
+      BooleanSupplier cancelled,
+      java.util.function.Consumer<Process> started)
+      throws IOException {
+    if (!choice.int8Requested()) return CudaKernelOptions.Int8Decision.OFF_NOT_REQUESTED;
+    if (!CudaKernelOptions.isInt8Purpose(purpose) || !CudaKernelOptions.appliesTo(enginePath)) {
+      return CudaKernelOptions.Int8Decision.OFF_NOT_APPLICABLE;
+    }
+    if (choice.int8TypedInCommand(command)) return CudaKernelOptions.Int8Decision.OFF_USER_VALUE;
+    if (!isWindowsPlatform()) return CudaKernelOptions.Int8Decision.OFF_PLATFORM;
+    CudaInt8Support.Hardware hardware;
+    if (storedOnly) {
+      Optional<CudaInt8Support.Hardware> cached = cachedNvidiaHardware();
+      if (cached.isEmpty()) return CudaKernelOptions.Int8Decision.OFF_UNCHECKED;
+      hardware = cached.get();
+    } else {
+      hardware = resolveNvidiaHardware(cancelled, started);
+    }
+    CudaKernelOptions.Int8Decision gate = CudaInt8Support.gate(hardware);
+    if (gate != null) return gate;
+    String disableSignature =
+        CudaInt8Support.disableSignature(enginePath, hardware.driverVersion(), hardware);
+    if (CudaInt8Support.disableMarker(disableSignature).isPresent()) {
+      return CudaKernelOptions.Int8Decision.OFF_FAILED;
+    }
+    Path modelPath = findCommandPath(command, "-model", "--model", "-weights", "--weights");
+    List<Path> configPaths = findCommandPaths(command, "-config", "--config");
+    if (!storedOnly && (modelPath == null || configPaths.isEmpty())) {
+      try {
+        SetupSnapshot snapshot = KataGoAutoSetupHelper.inspectLocalSetup();
+        if (modelPath == null) modelPath = snapshot.activeWeightPath;
+        if (configPaths.isEmpty() && snapshot.gtpConfigPath != null) {
+          configPaths = List.of(snapshot.gtpConfigPath.toAbsolutePath().normalize());
+        }
+      } catch (RuntimeException ignored) {
+      }
+    }
+    if (modelPath == null
+        || !Files.isRegularFile(modelPath)
+        || configPaths.isEmpty()
+        || !configPaths.stream().allMatch(Files::isRegularFile)) {
+      return storedOnly
+          ? CudaKernelOptions.Int8Decision.OFF_UNCHECKED
+          : CudaKernelOptions.Int8Decision.OFF_UNCONFIRMED;
+    }
+    modelPath = modelPath.toAbsolutePath().normalize();
+    // KataGo applies every -config in order and reads the files they include, so the probe runs
+    // with all of them and its key changes when any of them changes.
+    List<Path> configFiles;
+    try {
+      configFiles = KataGoMeasuredFingerprint.configFiles(configPaths, cancelled);
+    } catch (IOException unreadable) {
+      return storedOnly
+          ? CudaKernelOptions.Int8Decision.OFF_UNCHECKED
+          : CudaKernelOptions.Int8Decision.OFF_UNCONFIRMED;
+    }
+    CudaCompatibilityProbeInputs probe;
+    try {
+      probe = cudaInt8ProbeInputs(enginePath, modelPath, configPaths, command, choice, purpose);
+    } catch (IllegalArgumentException unreadable) {
+      // KG-next cannot tell what KataGo would read from this command, so no probe can test it.
+      return storedOnly
+          ? CudaKernelOptions.Int8Decision.OFF_UNCHECKED
+          : CudaKernelOptions.Int8Decision.OFF_UNCONFIRMED;
+    }
+    boolean expectGraphs = choice.int8ExpectsGraphs(command);
+    String signature =
+        CudaInt8Support.probeSignature(
+            enginePath,
+            modelPath,
+            configFiles,
+            hardware.driverVersion(),
+            hardware,
+            probe.overrides);
+    Optional<CudaInt8Support.StoredProbe> stored = CudaInt8Support.storedProbe(signature);
+    if (stored.isPresent()) return stored.get().verdict().decision();
+    if (storedOnly) return CudaKernelOptions.Int8Decision.OFF_UNCHECKED;
+
+    try {
+      do {
+        throwIfCompatibilityProbeCancelled(cancelled);
+      } while (!CUDA_COMPATIBILITY_PROBE_LOCK.tryLock(100, TimeUnit.MILLISECONDS));
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new InterruptedIOException("CUDA INT8 probe interrupted");
+    }
+    try {
+      throwIfCompatibilityProbeCancelled(cancelled);
+      // Another launch may have probed, or failed, while this one waited for the lock.
+      if (CudaInt8Support.disableMarker(disableSignature).isPresent()) {
+        return CudaKernelOptions.Int8Decision.OFF_FAILED;
+      }
+      stored = CudaInt8Support.storedProbe(signature);
+      if (stored.isPresent()) return stored.get().verdict().decision();
+      CudaInt8Support.ProbeOutcome outcome =
+          runCudaInt8Probe(enginePath, probe, expectGraphs, cancelled, started);
+      throwIfCompatibilityProbeCancelled(cancelled);
+      try {
+        CudaInt8Support.recordProbe(signature, disableSignature, outcome);
+      } catch (IOException unsaved) {
+        // This launch still follows the probe. A failed probe keeps INT8 off for this session
+        // even unsaved; a result that was not saved is probed again by the next launch.
+      }
+      return outcome.verdict().decision();
+    } finally {
+      CUDA_COMPATIBILITY_PROBE_LOCK.unlock();
+    }
+  }
+
+  private static CudaInt8Support.ProbeOutcome runCudaInt8Probe(
+      Path enginePath,
+      CudaCompatibilityProbeInputs probe,
+      boolean expectGraphs,
+      BooleanSupplier cancelled,
+      java.util.function.Consumer<Process> started)
+      throws IOException {
+    List<String> command = buildCudaInt8ProbeCommand(enginePath, probe);
+    ProcessBuilder processBuilder = new ProcessBuilder(command);
+    processBuilder.redirectErrorStream(true);
+    configureBundledProcessBuilder(processBuilder, enginePath);
+    throwIfCompatibilityProbeCancelled(cancelled);
+    Process process;
+    try {
+      process = processBuilder.start();
+    } catch (IOException startFailure) {
+      return new CudaInt8Support.ProbeOutcome(
+          CudaInt8Support.ProbeVerdict.FAILED,
+          expectGraphs,
+          false,
+          CudaInt8Support.sanitizeEvidence("probe did not start: " + startFailure.getMessage()));
+    }
+    StringBuilder output = new StringBuilder();
+    boolean finished =
+        awaitCompatibilityProbe(
+            process,
+            output,
+            cancelled,
+            started,
+            TimeUnit.SECONDS.toMillis(CUDA_COMPATIBILITY_PROBE_TIMEOUT_SECONDS));
+    throwIfCompatibilityProbeCancelled(cancelled);
+    String capturedOutput;
+    synchronized (output) {
+      capturedOutput = output.toString();
+    }
+    KataGoBenchmarkObservation observation = KataGoBenchmarkParser.parse(capturedOutput, 1);
+    boolean throughput =
+        observation
+            .recommendedMetric()
+            .filter(KataGoBenchmarkObservation.ThreadMetrics::validForThroughputSelection)
+            .isPresent();
+    return CudaInt8Support.classifyProbe(
+        capturedOutput,
+        finished,
+        finished ? process.exitValue() : -1,
+        throughput,
+        observation.failureDetected(),
+        expectGraphs);
+  }
+
+  /**
+   * What the INT8 probe of a launch of {@code command} runs with: the override groups that launch
+   * passes when INT8 is on (KG-next's {@code cudaUseInt8=true} and graphs key included), as it
+   * passes them. The probe adds only its own benchmark keys, so it runs every setting the launch
+   * runs, and KataGo reads them in both as the engine receives them.
+   *
+   * @throws IllegalArgumentException when KG-next cannot read every override group of the
+   *     command: a group it could not read may set {@code cudaUseInt8} itself, and KG-next turns
+   *     INT8 on only where it knows what KataGo runs
+   */
+  static CudaCompatibilityProbeInputs cudaInt8ProbeInputs(
+      Path enginePath,
+      Path modelPath,
+      List<Path> configPaths,
+      List<String> command,
+      CudaKernelOptions.Choice choice,
+      LaunchPurpose purpose) {
+    List<String> launch =
+        choice
+            .withInt8(CudaKernelOptions.Int8Decision.ACTIVE)
+            .withLaunchOverrides(command, enginePath, purpose);
+    KataGoCommandSpec spec = KataGoCommandSpec.parse(launch);
+    if (!spec.readable()) {
+      throw new IllegalArgumentException("An -override-config value of the launch is unread");
+    }
+    return new CudaCompatibilityProbeInputs(modelPath, configPaths, spec.overrideArguments());
+  }
+
+  /** The INT8 probe: the CUDA compatibility probe's benchmark with the INT8 launch's overrides. */
+  static List<String> buildCudaInt8ProbeCommand(
+      Path enginePath, CudaCompatibilityProbeInputs inputs) {
+    return buildCudaProbeCommand(enginePath, inputs, false);
+  }
+
   static NvidiaGpuDetector.CudaCompatibility cudaDriverCompatibility(
       Path enginePath, String driverVersion) {
     if (cudaRuntimeProfile(enginePath, resolveNvidiaBackend(enginePath))
@@ -1599,23 +1935,23 @@ public final class KataGoRuntimeHelper {
       Path enginePath, List<String> launchCommand, CudaKernelOptions.Choice kernelChoice)
       throws IOException {
     Path modelPath = findCommandPath(launchCommand, "-model", "--model", "-weights", "--weights");
-    Path configPath = findCommandPath(launchCommand, "-config", "--config");
-    if (modelPath == null || configPath == null) {
+    List<Path> configPaths = findCommandPaths(launchCommand, "-config", "--config");
+    if (modelPath == null || configPaths.isEmpty()) {
       try {
         SetupSnapshot snapshot = KataGoAutoSetupHelper.inspectLocalSetup();
         if (modelPath == null) {
           modelPath = snapshot.activeWeightPath;
         }
-        if (configPath == null) {
-          configPath = snapshot.gtpConfigPath;
+        if (configPaths.isEmpty() && snapshot.gtpConfigPath != null) {
+          configPaths = List.of(snapshot.gtpConfigPath.toAbsolutePath().normalize());
         }
       } catch (RuntimeException ignored) {
       }
     }
     if (modelPath == null
         || !Files.isRegularFile(modelPath)
-        || configPath == null
-        || !Files.isRegularFile(configPath)) {
+        || configPaths.isEmpty()
+        || !configPaths.stream().allMatch(Files::isRegularFile)) {
       throw new IOException(
           resource(
               "AutoSetup.cudaProbeInputsMissing",
@@ -1624,17 +1960,48 @@ public final class KataGoRuntimeHelper {
     }
     return new CudaCompatibilityProbeInputs(
         modelPath.toAbsolutePath().normalize(),
-        configPath.toAbsolutePath().normalize(),
+        configPaths,
         // The probe command and its cache signature both read these.
-        kernelChoice.effectiveOverrides(enginePath, launchCommand));
+        compatibilityProbeOverrides(enginePath, launchCommand, kernelChoice));
   }
 
-  /** The probe's cache key: what {@code inputs} runs with, including its CUDA kernel keys. */
+  /**
+   * The override groups a launch of {@code launchCommand} passes without INT8, as it passes them.
+   * INT8 has a probe of its own, so a driver check never fails because of it. A command with an
+   * option missing its value gives none, and KataGo reports the command when it starts.
+   */
+  private static List<String> compatibilityProbeOverrides(
+      Path enginePath, List<String> launchCommand, CudaKernelOptions.Choice kernelChoice) {
+    List<String> launch =
+        kernelChoice
+            .withInt8(CudaKernelOptions.Int8Decision.UNRESOLVED)
+            .withLaunchOverrides(
+                launchCommand == null ? List.of() : launchCommand,
+                enginePath,
+                LaunchPurpose.MAIN_GTP);
+    try {
+      return KataGoCommandSpec.parse(launch).overrideArguments();
+    } catch (IllegalArgumentException danglingOption) {
+      return List.of();
+    }
+  }
+
+  /**
+   * The probe's cache key: what {@code inputs} runs with, including every later {@code -config}
+   * file and the launch's override groups. A command with one config and no groups keeps the key
+   * it had.
+   */
   static String buildCudaCompatibilityProbeSignature(
       Path enginePath, CudaCompatibilityProbeInputs inputs, String driverVersion) {
+    StringBuilder laterConfigs = new StringBuilder();
+    for (Path config : inputs.configPaths.subList(1, inputs.configPaths.size())) {
+      laterConfigs.append("|config+");
+      appendPathFingerprint(laterConfigs, config);
+    }
     return buildCudaCompatibilityProbeSignature(
             enginePath, inputs.modelPath, inputs.configPath, driverVersion)
-        + CudaKernelOptions.probeSignatureSuffix(inputs.kernelOverrides);
+        + laterConfigs
+        + CudaKernelOptions.probeSignatureSuffix(inputs.overrides);
   }
 
   static String buildCudaCompatibilityProbeSignature(
@@ -1808,11 +2175,52 @@ public final class KataGoRuntimeHelper {
 
   static List<String> buildCudaCompatibilityProbeCommand(
       Path enginePath, CudaCompatibilityProbeInputs inputs) {
+    return buildCudaProbeCommand(enginePath, inputs, true);
+  }
+
+  /** KataGo's standard board, the largest that {@code benchmark} has built-in positions for. */
+  private static final int CUDA_PROBE_BOARD_SIZE = 19;
+
+  /**
+   * The search keys that KataGo (Setup::loadParams, 1.19.0 and the bundled engines) refuses
+   * without a human model. They tune the search only, and {@code benchmark} loads no human model.
+   */
+  private static final List<String> HUMAN_MODEL_SEARCH_KEYS =
+      List.of(
+          "humanSLChosenMoveIgnorePass",
+          "humanSLChosenMovePiklLambda",
+          "humanSLChosenMoveProp",
+          "humanSLCpuctExploration",
+          "humanSLCpuctPermanent",
+          "humanSLOppExploreProbWeightful",
+          "humanSLOppExploreProbWeightless",
+          "humanSLPlaExploreProbWeightful",
+          "humanSLPlaExploreProbWeightless",
+          "humanSLRootExploreProbWeightful",
+          "humanSLRootExploreProbWeightless");
+
+  /**
+   * A one-thread benchmark of the launch's model and config files with its override groups as the
+   * launch passes them, and then the probe's own keys. {@code withoutInt8} turns a typed {@code
+   * cudaUseInt8} off for the driver check.
+   *
+   * <p>The launch's settings decide the network the probe runs; the probe decides what it plays.
+   * {@code benchmark} reads the game and the search from the same config as {@code gtp} but
+   * accepts less of it, so the probe sets those parts itself: KataGo's 19x19 benchmark positions
+   * (it has none below 7x7, which {@code gtp} plays), a network buffer that holds them, and no
+   * search key that needs a human model ({@code benchmark} loads none). A setting KataGo refuses
+   * in the launch then stops the engine when it starts, not this probe.
+   */
+  private static List<String> buildCudaProbeCommand(
+      Path enginePath, CudaCompatibilityProbeInputs inputs, boolean withoutInt8) {
     List<String> command = new ArrayList<String>();
     command.add(enginePath.toAbsolutePath().normalize().toString());
     command.add("benchmark");
-    command.add("-config");
-    command.add(inputs.configPath.toString());
+    // Every -config of the launch, in its order: KataGo applies the later ones over the first.
+    for (Path config : inputs.configPaths) {
+      command.add("-config");
+      command.add(config.toString());
+    }
     command.add("-model");
     command.add(inputs.modelPath.toString());
     command.add("-t");
@@ -1827,6 +2235,15 @@ public final class KataGoRuntimeHelper {
     command.add("1");
     command.add("-no-server-thread-test");
     command.add("-no-half-batch-size-test");
+    command.add("-boardsize");
+    command.add(String.valueOf(CUDA_PROBE_BOARD_SIZE));
+    // Probe what the engine will run. A probe on another kernel, precision or device could pass for
+    // an engine that then fails, or keep failing after the user turned a broken setting off.
+    for (String group : inputs.overrides) {
+      command.add("-override-config");
+      command.add(group);
+    }
+    KataGoCommandSpec probe = KataGoCommandSpec.parse(command);
     Map<String, String> forced =
         new LinkedHashMap<String, String>(
             Map.of(
@@ -1835,11 +2252,22 @@ public final class KataGoRuntimeHelper {
                 "numSearchThreads", "1",
                 "logToStderr", "false",
                 "logAllGTPCommunication", "false",
-                "logSearchInfo", "false"));
-    // Probe the kernel the engine will use. A probe on another kernel could pass for an engine
-    // that then fails, or keep failing after the user turned a broken kernel off.
-    forced.putAll(inputs.kernelOverrides);
-    return KataGoCommandSpec.parse(command).withForcedOverrides(forced);
+                "logSearchInfo", "false",
+                // A smaller buffer from the launch would not hold the probe's board. KataGo sizes
+                // model i's buffer from the first of maxBoardXSizeForNNBuffer<i>,
+                // maxBoardXSizeForNNBuffer, maxBoardSizeForNNBuffer<i> and maxBoardSizeForNNBuffer
+                // that is set, and likewise for Y (Setup::initializeNNEvaluators). benchmark loads
+                // one model, index 0, so its first keys decide whatever else the launch sets.
+                "maxBoardXSizeForNNBuffer0", String.valueOf(CUDA_PROBE_BOARD_SIZE),
+                "maxBoardYSizeForNNBuffer0", String.valueOf(CUDA_PROBE_BOARD_SIZE)));
+    // An empty value removes the key, wherever the launch set it.
+    for (String key : HUMAN_MODEL_SEARCH_KEYS) {
+      forced.put(key, "");
+    }
+    if (withoutInt8 && probe.overrideValue("cudaUseInt8").isPresent()) {
+      forced.put("cudaUseInt8", "false");
+    }
+    return probe.withForcedOverrides(forced);
   }
 
   private static Thread startCompatibilityProbeOutputReader(Process process, StringBuilder output) {
@@ -1916,14 +2344,21 @@ public final class KataGoRuntimeHelper {
 
   static final class CudaCompatibilityProbeInputs {
     final Path modelPath;
+    /** The first {@code -config}, which KataGo loads before it applies the others. */
     final Path configPath;
-    final Map<String, String> kernelOverrides;
+
+    /** Every {@code -config} of the launch, in its order; never empty. */
+    final List<Path> configPaths;
+
+    /** The launch's {@code -override-config} values, as it passes them (see the probe builder). */
+    final List<String> overrides;
 
     private CudaCompatibilityProbeInputs(
-        Path modelPath, Path configPath, Map<String, String> kernelOverrides) {
+        Path modelPath, List<Path> configPaths, List<String> overrides) {
       this.modelPath = modelPath;
-      this.configPath = configPath;
-      this.kernelOverrides = Map.copyOf(kernelOverrides);
+      this.configPaths = List.copyOf(configPaths);
+      this.configPath = this.configPaths.get(0);
+      this.overrides = List.copyOf(overrides);
     }
   }
 
@@ -2055,7 +2490,7 @@ public final class KataGoRuntimeHelper {
       }
       launchExecutable = companion;
     }
-    launchCommand = kernelChoice.withLaunchOverrides(launchCommand, launchExecutable);
+    launchCommand = kernelChoice.withLaunchOverrides(launchCommand, launchExecutable, purpose);
 
     boolean openClFp32Compatibility =
         shouldUseOpenClFp32Compatibility(launchCommand, enginePath, cancelled, started);
@@ -3417,6 +3852,8 @@ public final class KataGoRuntimeHelper {
     if (snapshot == null) return 0.0;
     EngineData entry = EngineThreadPolicy.findSavedEntry(snapshot.savedEntryId);
     BenchmarkResult result = getStoredBenchmarkResult(entry);
+    // A display check, not a launch: the INT8 part comes from stored results only.
+    CudaKernelOptions.Choice kernelChoice = CudaKernelOptions.Choice.currentCached();
     if (result == null
         || !result.hasMeasuredRecommendation()
         // The flat measurement metadata does not prove a fixed Metal candidate's device mapping.
@@ -3424,9 +3861,10 @@ public final class KataGoRuntimeHelper {
         || result.measuredSettings.requiresDeviceMapping()
         || result.measuredSettings.nnServerThreadsPerModel() <= 0
         || result.measuredSettings.maxBatchSize() <= 0
-        || !EngineThreadPolicy.environmentStatus(entry).isEmpty()) return 0.0;
+        || !EngineThreadPolicy.environmentStatus(entry, kernelChoice).isEmpty()) return 0.0;
     List<String> launch =
-        applyEntryLaunchPolicy(snapshotSourceCommand(snapshot), snapshot.enginePath, entry);
+        applyEntryLaunchPolicy(
+            snapshotSourceCommand(snapshot), snapshot.enginePath, entry, kernelChoice);
     KataGoCommandSpec spec = KataGoCommandSpec.parse(launch);
     KataGoBenchmarkSettings measured = result.measuredSettings;
     return spec.overrideValue("numSearchThreads")
@@ -3454,14 +3892,34 @@ public final class KataGoRuntimeHelper {
       DownloadSession session,
       CudaKernelOptions.Choice kernelChoice)
       throws IOException {
+    return runBenchmark(snapshot, listener, session, kernelChoice, resolved -> {});
+  }
+
+  /** Receives the kernel choice a benchmark resolved, before its command is built. */
+  @FunctionalInterface
+  private interface ResolvedKernelChoiceRecorder {
+    void record(CudaKernelOptions.Choice resolved) throws IOException;
+  }
+
+  private static BenchmarkResult runBenchmark(
+      SetupSnapshot snapshot,
+      ProgressListener listener,
+      DownloadSession session,
+      CudaKernelOptions.Choice kernelChoice,
+      ResolvedKernelChoiceRecorder recorder)
+      throws IOException {
     if (snapshot == null) {
       snapshot = KataGoAutoSetupHelper.inspectLocalSetup();
     }
     try {
       validateBenchmarkSnapshot(snapshot);
-      List<String> command = buildBenchmarkCommand(snapshot, kernelChoice);
+      CudaKernelOptions.Choice resolved =
+          checkBenchmarkRuntime(
+              snapshot, buildBenchmarkCommand(snapshot, kernelChoice), kernelChoice, session);
+      recorder.record(resolved);
+      List<String> command = buildBenchmarkCommand(snapshot, resolved);
       String output =
-          runBenchmarkProcess(snapshot, command, listener, session, 0, false, kernelChoice);
+          runBenchmarkProcess(snapshot, command, listener, session, 0, false, resolved);
       BenchmarkResult result = parseBenchmarkOutput(output);
       if (result == null) throw benchmarkOutputFailure(snapshot, output, null);
       return withResolvedBenchmarkBackend(result, snapshot);
@@ -3583,6 +4041,37 @@ public final class KataGoRuntimeHelper {
     }
   }
 
+  /**
+   * The CUDA runtime check and then the INT8 decision for a benchmark, before its command is
+   * built: the INT8 key belongs in that command. {@code uncheckedCommand} is the command built with
+   * the unresolved choice, which carries no INT8 key; the compatibility probe tests its kernels.
+   */
+  private static CudaKernelOptions.Choice checkBenchmarkRuntime(
+      SetupSnapshot snapshot,
+      List<String> uncheckedCommand,
+      CudaKernelOptions.Choice kernelChoice,
+      DownloadSession session)
+      throws IOException {
+    DownloadSession activeSession = session != null ? session : new DownloadSession();
+    activeSession.throwIfCancelled();
+    if (isWindowsPlatform() && isNvidiaBundledPath(snapshot.enginePath)) {
+      ensureBundledRuntimeReady(
+          snapshot.enginePath, uncheckedCommand, null, null, null, kernelChoice);
+    }
+    try {
+      return resolveCudaKernelChoice(
+          snapshot.enginePath,
+          uncheckedCommand,
+          kernelChoice,
+          LaunchPurpose.BENCHMARK,
+          activeSession::isCancelled,
+          process -> {});
+    } catch (InterruptedIOException cancelled) {
+      activeSession.throwIfCancelled();
+      throw cancelled;
+    }
+  }
+
   private static String runBenchmarkProcess(
       SetupSnapshot snapshot,
       List<String> command,
@@ -3597,10 +4086,7 @@ public final class KataGoRuntimeHelper {
     if (requireComputeIsolation) {
       requireLayeredBenchmarkComputeIsolation();
     }
-    if (isWindowsPlatform() && isNvidiaBundledPath(snapshot.enginePath)) {
-      // The command was built with kernelChoice; the probe must test the same kernel.
-      ensureBundledRuntimeReady(snapshot.enginePath, command, null, null, null, kernelChoice);
-    }
+    // The caller ran checkBenchmarkRuntime and built command with the choice it resolved.
     notifyProgress(
         listener,
         resource("AutoSetup.benchmarkStarting", "Starting KataGo benchmark..."),
@@ -3697,7 +4183,11 @@ public final class KataGoRuntimeHelper {
         requireLayeredBenchmarkComputeIsolation();
       }
       if (exitCode != 0) {
-        throw benchmarkOutputFailure(snapshot, output, exitCode);
+        throw disableCudaInt8AfterBenchmarkFailure(
+            snapshot.enginePath,
+            output,
+            kernelChoice,
+            benchmarkOutputFailure(snapshot, output, exitCode));
       }
     } catch (InterruptedException e) {
       process.destroyForcibly();
@@ -3734,6 +4224,66 @@ public final class KataGoRuntimeHelper {
       return safe;
     }
     return new ProtectedBenchmarkFailure(detail);
+  }
+
+  /**
+   * A benchmark that KG-next ran with INT8 and that failed with an INT8 failure line turns INT8 off
+   * for its engine, driver and GPUs, and says so: the next measurement runs without it.
+   */
+  static IOException disableCudaInt8AfterBenchmarkFailure(
+      Path enginePath,
+      CharSequence output,
+      CudaKernelOptions.Choice kernelChoice,
+      IOException failure) {
+    Optional<String> notice = recordCudaInt8BenchmarkFailure(enginePath, output, kernelChoice);
+    if (notice.isEmpty()) return failure;
+    // The notice is fixed text, so a hidden command's failure can carry it too.
+    String message = failure.getMessage() + "\n" + notice.get();
+    return failure instanceof ProtectedBenchmarkFailure
+        ? new ProtectedBenchmarkFailure(message)
+        : new IOException(message);
+  }
+
+  /**
+   * Turns INT8 off after a failed benchmark that KG-next ran with INT8, the KataGo Auto Setup
+   * measurement or an engine slot's benchmark, when its {@code output} holds an INT8 failure line.
+   * Returns the text that tells the user, or empty when the run had no INT8 or no such line. INT8
+   * stays off for the session even when the marker cannot be saved; the text then says so.
+   */
+  public static Optional<String> recordCudaInt8BenchmarkFailure(
+      Path enginePath, CharSequence output, CudaKernelOptions.Choice kernelChoice) {
+    if (kernelChoice == null
+        || kernelChoice.int8() != CudaKernelOptions.Int8Decision.ACTIVE
+        || output == null) {
+      return Optional.empty();
+    }
+    Optional<String> failureLine = CudaInt8Support.firstFailureLine(output.toString());
+    String signature = cudaInt8DisableSignature(enginePath);
+    if (failureLine.isEmpty() || signature == null) return Optional.empty();
+    String notice =
+        resource(
+            "AutoSetup.cudaInt8BenchmarkFailed",
+            "The experimental INT8 kernels are now off. Run the benchmark again.");
+    try {
+      CudaInt8Support.writeDisableMarker(
+          signature, CudaInt8Support.FailureReason.BENCHMARK_FAILED, failureLine.get());
+    } catch (IOException | RuntimeException unsaved) {
+      unsaved.printStackTrace();
+      notice += " " + cudaInt8DisableNotSavedNotice();
+    }
+    return Optional.of(notice);
+  }
+
+  /**
+   * Tells the user that INT8 is off for this session only: the marker that keeps it off could not
+   * be saved.
+   */
+  public static String cudaInt8DisableNotSavedNotice() {
+    return resource(
+        "AutoSetup.cudaInt8DisableNotSaved",
+        "The experimental INT8 kernels are off for now, but this could not be saved, so they may"
+            + " turn on again after the app restarts. To keep them off, turn them off in KataGo"
+            + " Auto Setup.");
   }
 
   private static IOException benchmarkOutputFailure(
@@ -3974,11 +4524,18 @@ public final class KataGoRuntimeHelper {
       DownloadSession session)
       throws IOException {
     CudaKernelOptions.Choice kernelChoice = CudaKernelOptions.Choice.current();
-    List<String> command =
-        buildLayeredBenchmarkCommand(
-            snapshot, candidate, explicitThreads, positions, visits, kernelChoice);
     String output;
     try {
+      kernelChoice =
+          checkBenchmarkRuntime(
+              snapshot,
+              buildLayeredBenchmarkCommand(
+                  snapshot, candidate, explicitThreads, positions, visits, kernelChoice),
+              kernelChoice,
+              session);
+      List<String> command =
+          buildLayeredBenchmarkCommand(
+              snapshot, candidate, explicitThreads, positions, visits, kernelChoice);
       output =
           runBenchmarkProcess(
               snapshot,
@@ -4256,7 +4813,12 @@ public final class KataGoRuntimeHelper {
               ? runLayeredAppleSiliconBenchmark(snapshot, listener, activeSession)
               : apple
                   ? runOfficialAppleSiliconBenchmark(snapshot, listener, activeSession)
-                  : runBenchmark(snapshot, listener, activeSession, target.kernelChoice);
+                  : runBenchmark(
+                      snapshot,
+                      listener,
+                      activeSession,
+                      target.kernelChoice,
+                      target::recordResolvedEnvironment);
       if (apple) requireLayeredBenchmarkComputeIsolation();
       activeSession.throwIfCancelled();
       commitBenchmarkResult(target, result, activeSession);
@@ -4293,7 +4855,10 @@ public final class KataGoRuntimeHelper {
             activeSession::throwIfCancelled);
     activeSession.throwIfCancelled();
 
-    CudaKernelOptions.Choice kernelChoice = CudaKernelOptions.Choice.current();
+    CudaKernelOptions.Choice requested = CudaKernelOptions.Choice.current();
+    CudaKernelOptions.Choice kernelChoice =
+        checkBenchmarkRuntime(
+            snapshot, buildBenchmarkCommand(snapshot, requested), requested, activeSession);
     String output =
         runBenchmarkProcess(
             snapshot,
@@ -6095,8 +6660,52 @@ public final class KataGoRuntimeHelper {
     if (!configured.isEmpty()) {
       return "none".equalsIgnoreCase(configured) ? "" : normalizeDriverVersion(configured);
     }
+    ensureNvidiaGpuDetection(cancelled, started);
+    return detectedNvidiaDriverVersion;
+  }
+
+  /**
+   * The driver and GPUs for the INT8 gate, detected once per process together with the driver
+   * version. The driver and GPU test properties each replace their half of the detection.
+   */
+  static CudaInt8Support.Hardware resolveNvidiaHardware(
+      BooleanSupplier cancelled, java.util.function.Consumer<Process> started) {
+    String driver = resolveNvidiaDriverVersion(cancelled, started);
+    String configuredGpus =
+        System.getProperty(CudaInt8Support.COMPUTE_CAPABILITIES_PROPERTY, "").trim();
+    if (!configuredGpus.isEmpty()) {
+      return new CudaInt8Support.Hardware(
+          driver, CudaInt8Support.parseComputeCapabilities(configuredGpus));
+    }
+    ensureNvidiaGpuDetection(cancelled, started);
+    return new CudaInt8Support.Hardware(driver, detectedNvidiaGpus);
+  }
+
+  /** As above without any query: empty until this process has detected its GPUs. */
+  public static Optional<CudaInt8Support.Hardware> cachedNvidiaHardware() {
+    String configuredDriver = System.getProperty(OPENCL_NVIDIA_DRIVER_VERSION_PROPERTY, "").trim();
+    String configuredGpus =
+        System.getProperty(CudaInt8Support.COMPUTE_CAPABILITIES_PROPERTY, "").trim();
+    boolean detected = nvidiaDriverDetectionComplete;
+    String driver =
+        !configuredDriver.isEmpty()
+            ? ("none".equalsIgnoreCase(configuredDriver)
+                ? ""
+                : normalizeDriverVersion(configuredDriver))
+            : detected ? detectedNvidiaDriverVersion : null;
+    List<CudaInt8Support.Gpu> gpus =
+        !configuredGpus.isEmpty()
+            ? CudaInt8Support.parseComputeCapabilities(configuredGpus)
+            : detected ? detectedNvidiaGpus : null;
+    return driver == null || gpus == null
+        ? Optional.empty()
+        : Optional.of(new CudaInt8Support.Hardware(driver, gpus));
+  }
+
+  private static void ensureNvidiaGpuDetection(
+      BooleanSupplier cancelled, java.util.function.Consumer<Process> started) {
     if (nvidiaDriverDetectionComplete) {
-      return detectedNvidiaDriverVersion;
+      return;
     }
     try {
       do {
@@ -6112,13 +6721,21 @@ public final class KataGoRuntimeHelper {
         NvidiaGpuDetector.DetectionResult detection =
             NvidiaGpuDetector.detectBestGpu(cancelled, started);
         throwIfLaunchPreparationCancelled(cancelled);
+        List<CudaInt8Support.Gpu> gpus = new ArrayList<>();
+        if (detection != null && detection.detected && detection.gpus != null) {
+          for (NvidiaGpuDetector.GpuInfo gpu : detection.gpus) {
+            gpus.add(
+                new CudaInt8Support.Gpu(
+                    gpu.name, gpu.hasComputeCapability() ? gpu.computeCapabilityText() : ""));
+          }
+        }
         detectedNvidiaDriverVersion =
             detection != null && detection.bestGpu != null
                 ? normalizeDriverVersion(detection.bestGpu.driverVersion)
                 : "";
+        detectedNvidiaGpus = List.copyOf(gpus);
         nvidiaDriverDetectionComplete = true;
       }
-      return detectedNvidiaDriverVersion;
     } finally {
       NVIDIA_DRIVER_DETECTION_LOCK.unlock();
     }
@@ -6205,6 +6822,29 @@ public final class KataGoRuntimeHelper {
     appendPathFingerprint(signature, enginePath);
     appendPathFingerprint(signature, modelPath);
     return signature.toString();
+  }
+
+  /**
+   * Every value of {@code options} in {@code command}, in order, as absolute paths; empty when
+   * there is none and when one is not a path.
+   */
+  private static List<Path> findCommandPaths(List<String> command, String... options) {
+    List<Path> paths = new ArrayList<Path>();
+    if (command == null || options == null) {
+      return paths;
+    }
+    List<String> names = Arrays.asList(options);
+    for (int i = 0; i + 1 < command.size(); i++) {
+      if (!names.contains(command.get(i))) {
+        continue;
+      }
+      try {
+        paths.add(Paths.get(command.get(++i)).toAbsolutePath().normalize());
+      } catch (Exception e) {
+        return List.of();
+      }
+    }
+    return paths;
   }
 
   private static Path findCommandPath(List<String> command, String... options) {

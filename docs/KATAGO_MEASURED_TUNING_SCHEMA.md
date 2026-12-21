@@ -69,11 +69,14 @@ lifetime (`metricScope: "totalGpu"`), not a continuous peak or per-process VRAM.
 The machine, driver, background workload and engine-process
 count must be controlled; each accepted run records exactly one KataGo process.
 `configIncludes` contains ordered SHA-256 hashes of additional command-line
-configuration files and recursively included files. An unavailable or unsupported
-include is a fingerprint failure, not permission to skip validation.
+configuration files and recursively included files. As in KataGo, a relative include
+resolves from the directory of the path the including file was opened by, so a
+configuration opened through a link hashes the file KataGo reads. An unavailable or
+unsupported include is a fingerprint failure, not permission to skip validation.
 
 `commandSemantics` contains the final effective non-tuning inline `override-config`
-settings, including existing launch policies. Visit/time limits, numerical
+settings as KataGo reads them (a quoted value is one value, commas included),
+including existing launch policies. Visit/time limits, numerical
 precision, search parameters and `analysisPVLen` remain part of the comparison.
 Managed concurrency keys and output locations (`homeDataDir`, `logDir`, `logFile`,
 `logDirDated`) are excluded, since each evidence run has its own output directory.
@@ -86,6 +89,13 @@ The setup page's CUDA kernel switch is one of those launch policies. Turning the
 CUTLASS fused FFN kernel off adds `cudaUseFusedFFN=false` to bundled CUDA launches,
 so a report measured with the other setting no longer matches and must be measured
 again. The default setting adds nothing and leaves existing fingerprints unchanged.
+The experimental INT8 switch is another: a launch for which INT8 is decided adds
+`cudaUseInt8=true`, and `cudaUseCudaGraphs=false` when its graphs box is off. Turning
+either on or off, or a change in that decision, therefore also invalidates a report
+measured the other way. With INT8 off nothing is added. A launch with INT8 on whose
+decision is not stored yet (before its first INT8 check) does not apply an overlay,
+because the check that compares the report cannot know whether that launch will
+add the key; a later start applies it if it still matches.
 
 Accepted parameters are added as a scene-specific launch overlay. The saved
 command remains unchanged. Whole-game overlays do not affect quick analysis or

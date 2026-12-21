@@ -914,6 +914,70 @@ class EngineThreadPolicyPersistenceTest {
   }
 
   @Test
+  void savedSpeedRecordsTheInt8LaunchKeysAndNoticesWhenTheyChange() throws Exception {
+    Config previous = Lizzie.config;
+    try {
+      Lizzie.config = ConfigTestHelper.createForTests(root);
+      Lizzie.config.config = new JSONObject();
+      Lizzie.config.uiConfig = new JSONObject();
+      Lizzie.config.leelazConfig = new JSONObject();
+      Path engine = root.resolve("engines/katago/windows-x64-nvidia/katago.exe");
+      Files.createDirectories(engine.getParent());
+      Files.writeString(engine, "engine");
+      Files.writeString(root.resolve("gtp.cfg"), "numSearchThreads=3");
+      Files.writeString(root.resolve("model.bin.gz"), "fixture model");
+      EngineData entry = new EngineData();
+      entry.commands =
+          "\""
+              + engine
+              + "\" gtp -config \""
+              + root.resolve("gtp.cfg")
+              + "\" -model \""
+              + root.resolve("model.bin.gz")
+              + "\"";
+      entry.name = "Bundled CUDA";
+      entry.width = entry.height = 19;
+      var plain = new featurecat.lizzie.util.katago.CudaKernelOptions.Choice(false);
+      var int8On =
+          new featurecat.lizzie.util.katago.CudaKernelOptions.Choice(
+              false, true, false, featurecat.lizzie.util.katago.CudaKernelOptions.Int8Decision.ACTIVE);
+      var int8GraphsOff =
+          new featurecat.lizzie.util.katago.CudaKernelOptions.Choice(
+              false, true, true, featurecat.lizzie.util.katago.CudaKernelOptions.Int8Decision.ACTIVE);
+      var blocked =
+          new featurecat.lizzie.util.katago.CudaKernelOptions.Choice(
+              false, true, true, featurecat.lizzie.util.katago.CudaKernelOptions.Int8Decision.OFF_DRIVER);
+      var snapshot = KataGoAutoSetupHelper.inspectSavedEngine(entry);
+
+      assertFalse(EngineThreadPolicy.environment(snapshot, blocked).has("cudaKernelOptions"));
+      JSONObject on = EngineThreadPolicy.environment(snapshot, int8On);
+      assertEquals("true", on.getJSONObject("cudaKernelOptions").getString("cudaUseInt8"));
+      assertFalse(on.getJSONObject("cudaKernelOptions").has("cudaUseCudaGraphs"));
+      assertEquals(
+          "false",
+          EngineThreadPolicy.environment(snapshot, int8GraphsOff)
+              .getJSONObject("cudaKernelOptions")
+              .getString("cudaUseCudaGraphs"));
+
+      entry.threadPolicy =
+          new JSONObject()
+              .put("source", "BENCHMARK")
+              .put("katago-benchmark-threads", 10)
+              .put("katago-benchmark-visits-per-second", 450.0)
+              .put("environment", on);
+      assertEquals("", EngineThreadPolicy.environmentStatus(entry, int8On));
+      for (var other : List.of(plain, int8GraphsOff, blocked)) {
+        assertEquals(
+            EngineThreadPolicy.message("environmentChanged"),
+            EngineThreadPolicy.environmentStatus(entry, other),
+            other.toString());
+      }
+    } finally {
+      Lizzie.config = previous;
+    }
+  }
+
+  @Test
   void launchPolicyChecksSavedGpuSettingsAgainstTheKernelChoiceOfTheLaunch() throws Exception {
     Config previous = Lizzie.config;
     try {

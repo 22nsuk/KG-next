@@ -2841,12 +2841,19 @@ public class KataGoRuntimeHelperTest {
                 try {
                   System.setProperty(driverKey, "610.74");
                   if (cuda13) {
-                    // Fixture for a previously completed inference check; no GPU inference is
-                    // simulated.
+                    // Fixture for a previously completed inference check of the command the
+                    // switch checks, with its override groups; no GPU inference is simulated.
+                    CudaKernelOptions.Choice choice = CudaKernelOptions.Choice.current();
+                    List<String> checked =
+                        KataGoRuntimeHelper.buildBenchmarkCommand(
+                            KataGoRuntimeHelper.withBundledCudaEngine(tensorRt), choice);
                     KataGoRuntimeHelper.rememberCudaCompatibilityProbe(
                         KataGoRuntimeHelper.cudaCompatibilityProbeMarker(cuda),
                         KataGoRuntimeHelper.buildCudaCompatibilityProbeSignature(
-                            cuda, tensorRt.activeWeightPath, tensorRt.gtpConfigPath, "610.74"));
+                            cuda,
+                            KataGoRuntimeHelper.resolveCudaCompatibilityProbeInputs(
+                                cuda, checked, choice),
+                            "610.74"));
                   }
                   SetupResult result = KataGoRuntimeHelper.applyBundledCudaProfile(tensorRt);
                   assertEquals(cuda, result.snapshot.enginePath);
@@ -3847,6 +3854,53 @@ public class KataGoRuntimeHelperTest {
   }
 
   @Test
+  void cudaCompatibilityProbeRunsWithEveryConfigInOrderAndOneConfigKeepsItsKey()
+      throws Exception {
+    Path root = Files.createTempDirectory("katago-cuda-probe-configs");
+    Path engine = Files.writeString(root.resolve("katago.exe"), "engine");
+    Path model = Files.writeString(root.resolve("model.bin.gz"), "model");
+    Path config = Files.writeString(root.resolve("gtp.cfg"), "config");
+    Path override = Files.writeString(root.resolve("override.cfg"), "cudaUseFP16 = false\n");
+    List<String> single =
+        List.of(engine.toString(), "gtp", "-model", model.toString(), "-config", config.toString());
+    List<String> both = new java.util.ArrayList<>(single);
+    both.addAll(List.of("--config", override.toString()));
+
+    KataGoRuntimeHelper.CudaCompatibilityProbeInputs one =
+        KataGoRuntimeHelper.resolveCudaCompatibilityProbeInputs(engine, single);
+    KataGoRuntimeHelper.CudaCompatibilityProbeInputs two =
+        KataGoRuntimeHelper.resolveCudaCompatibilityProbeInputs(engine, both);
+
+    assertEquals(List.of(normalize(config), normalize(override)), two.configPaths);
+    assertEquals(normalize(config), two.configPath);
+    List<String> probe = KataGoRuntimeHelper.buildCudaCompatibilityProbeCommand(engine, two);
+    int first = probe.indexOf(normalize(config).toString());
+    int second = probe.indexOf(normalize(override).toString());
+    assertTrue(first > 0 && second > first, probe.toString());
+    assertEquals("-config", probe.get(first - 1));
+    assertEquals("-config", probe.get(second - 1));
+    assertEquals(
+        1,
+        java.util.Collections.frequency(
+            KataGoRuntimeHelper.buildCudaCompatibilityProbeCommand(engine, one), "-config"));
+
+    String oneKey = KataGoRuntimeHelper.buildCudaCompatibilityProbeSignature(engine, one, "560.76");
+    String twoKey = KataGoRuntimeHelper.buildCudaCompatibilityProbeSignature(engine, two, "560.76");
+    // A stored result of a one-config command keeps its key.
+    assertTrue(
+        oneKey.startsWith(
+            KataGoRuntimeHelper.buildCudaCompatibilityProbeSignature(
+                engine, normalize(model), normalize(config), "560.76")),
+        oneKey);
+    assertFalse(oneKey.contains("config+"), oneKey);
+    assertFalse(oneKey.equals(twoKey));
+    Files.writeString(override, "cudaUseFP16 = true\nnnMaxBatchSize = 8\n");
+    assertFalse(
+        twoKey.equals(
+            KataGoRuntimeHelper.buildCudaCompatibilityProbeSignature(engine, two, "560.76")));
+  }
+
+  @Test
   void cudaCompatibilityProbeUsesTheSmallestKataGo118LegalInference() throws Exception {
     Path root = Files.createTempDirectory("katago-cuda-probe-command");
     Path engine = Files.writeString(root.resolve("katago.exe"), "engine");
@@ -4011,7 +4065,7 @@ public class KataGoRuntimeHelperTest {
           assertEquals("1", overrides.get("numSearchThreads"));
           assertEquals("false", overrides.get("logToStderr"));
           assertEquals(
-              defaultSignature + "|cudaOptions=cudaUseFusedFFN=false",
+              defaultSignature + "|overrides=[\"cudaUseFusedFFN=false\"]",
               KataGoRuntimeHelper.buildCudaCompatibilityProbeSignature(engine, off, "560.76"));
         });
   }
@@ -4124,8 +4178,72 @@ public class KataGoRuntimeHelperTest {
                 typed, KataGoCommandSpec.parse(probe).effectiveOverrides().get("cudaUseFusedFFN"));
             assertTrue(
                 KataGoRuntimeHelper.buildCudaCompatibilityProbeSignature(engine, inputs, "560.76")
-                    .endsWith("|cudaOptions=cudaUseFusedFFN=" + typed));
+                    .endsWith("|overrides=[\"cudaUseFusedFFN=" + typed + "\"]"));
           }
+        });
+  }
+
+  @Test
+  void cudaCompatibilityProbeRunsEveryOverrideGroupOfTheLaunchWithoutInt8() throws Exception {
+    Path root = Files.createTempDirectory("katago-cuda-probe-override-groups");
+    Path engine = touch(root.resolve("engines/katago/windows-x64-nvidia/katago.exe"));
+    Path model = Files.writeString(root.resolve("model.bin.gz"), "model");
+    Path config = Files.writeString(root.resolve("gtp.cfg"), "config");
+    List<String> fp16 =
+        List.of(engine.toString(), "gtp", "-model", model.toString(), "-config", config.toString());
+    List<String> fp32 = new ArrayList<>(fp16);
+    fp32.addAll(
+        List.of(
+            "-override-config",
+            "cudaUseFP16=false,numSearchThreads=8,maxBoardXSizeForNNBuffer=13",
+            "-override-config",
+            "gpuToUse=1,cudaUseInt8=true"));
+    withConfig(
+        Files.createDirectories(root.resolve("runtime-root")),
+        () -> {
+          Lizzie.config.katagoCudaFusedFfnDisabled = false;
+          // A launch whose INT8 part was already decided: the driver check still runs without it.
+          KataGoRuntimeHelper.CudaCompatibilityProbeInputs inputs =
+              KataGoRuntimeHelper.resolveCudaCompatibilityProbeInputs(
+                  engine,
+                  fp32,
+                  CudaKernelOptions.Choice.current()
+                      .withInt8(CudaKernelOptions.Int8Decision.ACTIVE));
+          List<String> probe =
+              KataGoRuntimeHelper.buildCudaCompatibilityProbeCommand(engine, inputs);
+
+          // Every group the launch passes, as it passes it, then the probe's own keys, which
+          // leave the launch's groups.
+          KataGoCommandSpec probeSpec = KataGoCommandSpec.parse(probe);
+          List<String> groups = probeSpec.overrideArguments();
+          assertEquals(2, groups.size(), groups.toString());
+          assertEquals("cudaUseFP16=false,maxBoardXSizeForNNBuffer=13", groups.get(0));
+          assertTrue(groups.get(1).startsWith("gpuToUse=1,cudaUseInt8=false,"), groups.get(1));
+          assertEquals("19", probeSpec.overrideValue("maxBoardXSizeForNNBuffer0").get());
+          String signature =
+              KataGoRuntimeHelper.buildCudaCompatibilityProbeSignature(engine, inputs, "560.76");
+          assertTrue(
+              signature.endsWith(
+                  "|overrides=[\"cudaUseFP16=false,numSearchThreads=8,"
+                      + "maxBoardXSizeForNNBuffer=13\",\"gpuToUse=1,cudaUseInt8=true\"]"),
+              signature);
+          assertFalse(
+              signature.equals(
+                  KataGoRuntimeHelper.buildCudaCompatibilityProbeSignature(
+                      engine,
+                      KataGoRuntimeHelper.resolveCudaCompatibilityProbeInputs(engine, fp16),
+                      "560.76")));
+          // A command without cudaUseInt8 gets no INT8 key from the check, whatever its decision.
+          KataGoRuntimeHelper.CudaCompatibilityProbeInputs plain =
+              KataGoRuntimeHelper.resolveCudaCompatibilityProbeInputs(
+                  engine,
+                  fp16,
+                  new CudaKernelOptions.Choice(
+                      false, true, false, CudaKernelOptions.Int8Decision.ACTIVE));
+          assertFalse(
+              String.join(
+                      " ", KataGoRuntimeHelper.buildCudaCompatibilityProbeCommand(engine, plain))
+                  .contains("cudaUseInt8"));
         });
   }
 

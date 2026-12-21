@@ -30,6 +30,19 @@ class KoreanWordingTest {
     assertTrue(ko.getString("RightClickMenu.reuseRootTreeUnavailable").contains("패치 엔진"));
     assertTrue(ko.getString("RightClickMenu.reuseRootTree").contains("이후 수순"));
   }
+  @Test void int8OptInNamesItsConditionsAndItsCost() {
+    assertTrue(ko.getString("AutoSetup.cudaInt8Use").contains("덜 정확"));
+    String notice = ko.getString("AutoSetup.cudaInt8Notice");
+    assertTrue(notice.contains("616.92"));
+    assertTrue(notice.contains("RTX 40"));
+    assertTrue(notice.contains("저절로 꺼집니다"));
+    assertTrue(ko.getString("AutoSetup.cudaInt8Status.off_driver").contains("616.92"));
+    for (featurecat.lizzie.util.katago.CudaKernelOptions.Int8Decision decision :
+        featurecat.lizzie.util.katago.CudaKernelOptions.Int8Decision.values()) {
+      String key = featurecat.lizzie.util.katago.CudaInt8Support.reasonKey(decision);
+      assertTrue(ko.containsKey(key), key);
+    }
+  }
   @Test void aboutLinksIdentifyTheRenamedProjectAndKeepItsUpstreamCredit() {
     String about = ko.getString("LizzieConfig.about.lblLizzieInfo");
     assertTrue(about.contains("https://github.com/22nsuk/KG-next/releases"));

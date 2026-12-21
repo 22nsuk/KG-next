@@ -23,8 +23,33 @@ import java.util.function.Predicate;
  * the option is always written as {@code -override-config}. A command with one group or none is
  * rendered as it was when all groups were folded into one.
  *
+ * <p>Each group is read as KataGo receives it and then as KataGo reads it. On Windows the engine
+ * does not get the Java argument: the JDK writes the arguments into one command line that KataGo
+ * splits again, and a group with a double quote arrives changed (see {@link WindowsCommandLine}).
+ * A group that would not arrive as one argument, or whose arrival is not certain, stays unread (see
+ * {@link #readable()}). KataGo reads what arrives as ConfigParser::parseCommaSeparated does (KataGo
+ * 1.19.0 and the bundled engines): {@code key=value} entries separated by commas, where a value
+ * that starts with a double quote runs to the closing quote and may contain commas, with {@code
+ * \"} and {@code \\} as escapes. KataGo 1.18 and older split every comma, so a quoted value with a
+ * comma means something else to them. KataGo stops on an entry without {@code =} and on a quoted
+ * value without its closing quote or with text after it; KG-next keeps such an entry as written,
+ * reading a broken quoted value up to the next comma, so that the engine reports it.
+ *
+ * <p>A group that a command produced here leaves as it was keeps the argument the command had. A
+ * group with other entries is written so that KataGo receives it as written here: a value KG-next
+ * read keeps its written form, a value KG-next supplies is quoted when KataGo would otherwise read
+ * it differently, and on Windows the whole group is quoted for the command line when it holds a
+ * double quote.
+ *
  * <p>The queries treat all groups as one map in which a later occurrence of a key supplies the
  * value. They do not model KataGo's removal of mutually exclusive keys between groups.
+ *
+ * <p>An unread group has no entries here. Every command produced here passes it unchanged in its
+ * place, managed keys go into a group before it and forced keys into a group after it. KataGo
+ * applies the groups in order, a later value replacing an earlier one, so when the group reaches
+ * it as one argument it applies the group over KG-next's defaults and under KG-next's forced keys,
+ * whatever the group holds. A group that does not, such as one with a quote left open, changes
+ * the arguments after it, and KataGo reports the command.
  */
 public final class KataGoCommandSpec {
   private static final String OVERRIDE_CONFIG = "-override-config";
@@ -32,18 +57,31 @@ public final class KataGoCommandSpec {
 
   private final List<String> arguments;
   private final List<OverrideGroup> groups;
+  /** Whether the engine receives its arguments through a Windows command line. */
+  private final boolean windows;
+
   private final LinkedHashMap<String, OverrideEntry> overrides = new LinkedHashMap<>();
 
-  private KataGoCommandSpec(List<String> arguments, List<OverrideGroup> groups) {
+  private KataGoCommandSpec(List<String> arguments, List<OverrideGroup> groups, boolean windows) {
     this.arguments = List.copyOf(arguments);
     this.groups = List.copyOf(groups);
+    this.windows = windows;
     for (OverrideGroup group : groups) {
       overrides.putAll(group.entries);
     }
   }
 
-  /** Parses command tokens without interpreting or rewriting non-override arguments. */
+  /**
+   * Parses command tokens without interpreting or rewriting non-override arguments.
+   *
+   * @throws IllegalArgumentException when an override option has no value
+   */
   public static KataGoCommandSpec parse(List<String> command) {
+    return parse(command, WindowsCommandLine.inUse());
+  }
+
+  /** As {@link #parse(List)}, for an engine that gets a Windows command line if {@code windows}. */
+  static KataGoCommandSpec parse(List<String> command, boolean windows) {
     Objects.requireNonNull(command, "command");
 
     List<String> arguments = new ArrayList<>(command.size());
@@ -59,10 +97,30 @@ public final class KataGoCommandSpec {
       if (index + 1 >= command.size()) {
         throw new IllegalArgumentException("Missing value after " + token);
       }
-      groups.add(new OverrideGroup(arguments.size(), parseOverrides(command.get(++index))));
+      String argument = Objects.requireNonNull(command.get(++index), "override-config value");
+      String received = windows ? WindowsCommandLine.received(argument).orElse(null) : argument;
+      groups.add(
+          new OverrideGroup(
+              arguments.size(),
+              argument,
+              received,
+              received == null ? new LinkedHashMap<>() : parseOverrides(received)));
     }
 
-    return new KataGoCommandSpec(arguments, groups);
+    return new KataGoCommandSpec(arguments, groups, windows);
+  }
+
+  /**
+   * Returns whether KG-next read every {@code -override-config} group. When it did not, the
+   * queries answer from the groups it read, and KataGo may receive other values from the rest.
+   */
+  public boolean readable() {
+    for (OverrideGroup group : groups) {
+      if (group.unread()) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /** Returns the effective value for an exact, case-sensitive override key. */
@@ -98,12 +156,21 @@ public final class KataGoCommandSpec {
    * <p>Existing values always win. Unknown arguments and overrides are retained, and newly added
    * keys are ordered lexicographically for deterministic output. They go to the first group, which
    * KataGo applies first, so a key the user sets in a later group, or the other side of its mutually
-   * exclusive keys, still takes precedence.
+   * exclusive keys, still takes precedence. When the first group is unread they go into a new group
+   * before it.
    */
   public List<String> withManagedOverrides(Map<String, String> managedOverrides) {
     List<Map.Entry<String, String>> managed = sortedEntries(managedOverrides);
     List<OverrideGroup> result = copyGroups();
-    OverrideGroup first = result.isEmpty() ? addGroup(result) : result.get(0);
+    OverrideGroup first;
+    if (result.isEmpty()) {
+      first = addGroup(result);
+    } else if (result.get(0).unread()) {
+      first = new OverrideGroup(result.get(0).position, null, null, new LinkedHashMap<>());
+      result.add(0, first);
+    } else {
+      first = result.get(0);
+    }
     for (Map.Entry<String, String> entry : managed) {
       String key = entry.getKey();
       if (!overrides.containsKey(key) && !first.entries.containsKey(key)) {
@@ -120,12 +187,16 @@ public final class KataGoCommandSpec {
    * can replace it or drop it as a mutually exclusive key. A key already in the last group keeps
    * its position there, and a copy in an earlier group is removed: the last group would replace it,
    * and every key it would drop as mutually exclusive, so KataGo ends up with the same settings.
-   * Newly added keys are ordered lexicographically for deterministic output.
+   * When the last group is unread the keys go into a new group after it. Newly added keys are
+   * ordered lexicographically for deterministic output.
    */
   public List<String> withForcedOverrides(Map<String, String> forcedOverrides) {
     List<Map.Entry<String, String>> forced = sortedEntries(forcedOverrides);
     List<OverrideGroup> result = copyGroups();
-    OverrideGroup last = result.isEmpty() ? addGroup(result) : result.get(result.size() - 1);
+    OverrideGroup last =
+        result.isEmpty() || result.get(result.size() - 1).unread()
+            ? addGroup(result)
+            : result.get(result.size() - 1);
     for (Map.Entry<String, String> entry : forced) {
       String key = entry.getKey();
       for (OverrideGroup group : result) {
@@ -144,7 +215,8 @@ public final class KataGoCommandSpec {
    *
    * <p>Each source group stays a group of its own, in source order, so KataGo applies the inherited
    * settings as it would for {@code source}. Inherited entries are written as {@code key=value} in
-   * lexicographic order, and a group left without entries is dropped.
+   * lexicographic order, and a group left without entries is dropped. An unread source group, whose
+   * keys cannot be picked, is passed as it is.
    */
   public List<String> withInheritedOverrides(
       KataGoCommandSpec source, Predicate<String> inheritedKey) {
@@ -152,53 +224,155 @@ public final class KataGoCommandSpec {
     Objects.requireNonNull(inheritedKey, "inheritedKey");
     List<OverrideGroup> result = copyGroups();
     for (OverrideGroup sourceGroup : source.groups) {
+      if (sourceGroup.unread()) {
+        result.add(
+            new OverrideGroup(arguments.size(), sourceGroup.argument, null, new LinkedHashMap<>()));
+        continue;
+      }
       List<OverrideEntry> entries = new ArrayList<>(sourceGroup.entries.values());
       entries.sort(Comparator.comparing((OverrideEntry entry) -> entry.key));
       OverrideGroup inherited = addGroup(result);
       for (OverrideEntry entry : entries) {
         if (inheritedKey.test(entry.key)) {
-          inherited.entries.put(entry.key, OverrideEntry.assigned(entry.key, entry.value));
+          inherited.entries.put(
+              entry.key, entry.assigned ? entry : OverrideEntry.assigned(entry.key, entry.value));
         }
       }
     }
     return render(result);
   }
 
+  /**
+   * Returns the {@code -override-config} values of this command in their order, each as a
+   * command produced here passes it (see the class comment). A command made of other arguments
+   * and these groups gives the engine the same overrides.
+   */
+  public List<String> overrideArguments() {
+    List<String> values = new ArrayList<>(groups.size());
+    for (OverrideGroup group : groups) {
+      String value = argument(group);
+      if (value != null) {
+        values.add(value);
+      }
+    }
+    return values;
+  }
+
   private static boolean isOverrideOption(String token) {
     return OVERRIDE_CONFIG.equals(token) || LONG_OVERRIDE_CONFIG.equals(token);
   }
 
+  /** Reads one {@code -override-config} value with KataGo's rules (see the class comment). */
   private static LinkedHashMap<String, OverrideEntry> parseOverrides(String argument) {
     Objects.requireNonNull(argument, "override-config value");
     LinkedHashMap<String, OverrideEntry> overrides = new LinkedHashMap<>();
-    for (String candidate : argument.split(",", -1)) {
-      String trimmed = candidate.trim();
-      if (trimmed.isEmpty()) {
+    int itemStart = 0;
+    while (itemStart < argument.length()) {
+      int separator = itemStart;
+      while (separator < argument.length()
+          && argument.charAt(separator) != '='
+          && argument.charAt(separator) != ',') {
+        separator++;
+      }
+      if (separator == argument.length() || argument.charAt(separator) == ',') {
+        String item = trimmed(argument.substring(itemStart, separator));
+        if (!item.isEmpty()) {
+          overrides.put(item, new OverrideEntry(item, "", false, ""));
+        }
+        itemStart = separator + 1;
         continue;
       }
 
-      int separator = trimmed.indexOf('=');
-      String key = separator < 0 ? trimmed : trimmed.substring(0, separator).trim();
-      String value = separator < 0 ? "" : trimmed.substring(separator + 1).trim();
-      if (key.isEmpty()) {
-        continue;
+      String key = trimmed(argument.substring(itemStart, separator));
+      int valueStart = skipWhitespace(argument, separator + 1);
+      StringBuilder quoted = new StringBuilder();
+      int itemEnd = readQuotedValue(argument, valueStart, quoted);
+      String value;
+      if (itemEnd >= 0) {
+        value = quoted.toString();
+      } else {
+        itemEnd = argument.indexOf(',', valueStart);
+        if (itemEnd < 0) itemEnd = argument.length();
+        value = trimmed(argument.substring(valueStart, itemEnd));
       }
-      overrides.put(key, new OverrideEntry(key, value, separator >= 0));
+      if (!key.isEmpty()) {
+        String written = trimmed(argument.substring(valueStart, itemEnd));
+        overrides.put(key, new OverrideEntry(key, value, true, written));
+      }
+      itemStart = itemEnd + 1;
     }
     return overrides;
+  }
+
+  /**
+   * Reads a double-quoted value at {@code start} into {@code value} as KataGo does: {@code \"}
+   * and {@code \\} are escapes and any other backslash is kept, so that paths like {@code
+   * "C:\dir"} work. Returns the index of the comma or end that follows it, or -1 when there is no
+   * quoted value there or KataGo would refuse it.
+   */
+  private static int readQuotedValue(String argument, int start, StringBuilder value) {
+    if (start >= argument.length() || argument.charAt(start) != '"') return -1;
+    int index = start + 1;
+    while (index < argument.length()) {
+      char c = argument.charAt(index);
+      if (c == '\\'
+          && index + 1 < argument.length()
+          && (argument.charAt(index + 1) == '"' || argument.charAt(index + 1) == '\\')) {
+        value.append(argument.charAt(index + 1));
+        index += 2;
+      } else if (c == '"') {
+        int end = skipWhitespace(argument, index + 1);
+        return end == argument.length() || argument.charAt(end) == ',' ? end : -1;
+      } else {
+        value.append(c);
+        index++;
+      }
+    }
+    return -1;
+  }
+
+  /**
+   * Whether KataGo skips {@code c} around keys and values (Global::isWhitespace and Global::trim):
+   * ASCII whitespace only, so a value keeps an ideographic or other Unicode space at either end.
+   */
+  private static boolean isKataGoWhitespace(char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\u000b' || c == '\f';
+  }
+
+  private static int skipWhitespace(String text, int index) {
+    while (index < text.length() && isKataGoWhitespace(text.charAt(index))) index++;
+    return index;
+  }
+
+  /** {@code text} without the whitespace KataGo trims at either end. */
+  private static String trimmed(String text) {
+    int start = skipWhitespace(text, 0);
+    int end = text.length();
+    while (end > start && isKataGoWhitespace(text.charAt(end - 1))) end--;
+    return text.substring(start, end);
+  }
+
+  /** {@code value} as written in an override, so that KataGo reads it back unchanged. */
+  private static String writtenValue(String value) {
+    if (value.indexOf(',') < 0 && !value.startsWith("\"") && value.equals(trimmed(value))) {
+      return value;
+    }
+    return '"' + value.replace("\\", "\\\\").replace("\"", "\\\"") + '"';
   }
 
   private List<OverrideGroup> copyGroups() {
     List<OverrideGroup> copy = new ArrayList<>(groups.size() + 1);
     for (OverrideGroup group : groups) {
-      copy.add(new OverrideGroup(group.position, new LinkedHashMap<>(group.entries)));
+      copy.add(
+          new OverrideGroup(
+              group.position, group.argument, group.received, new LinkedHashMap<>(group.entries)));
     }
     return copy;
   }
 
   /** Appends an empty group after every argument, where a command without groups gets one. */
   private OverrideGroup addGroup(List<OverrideGroup> groups) {
-    OverrideGroup group = new OverrideGroup(arguments.size(), new LinkedHashMap<>());
+    OverrideGroup group = new OverrideGroup(arguments.size(), null, null, new LinkedHashMap<>());
     groups.add(group);
     return group;
   }
@@ -210,33 +384,51 @@ public final class KataGoCommandSpec {
       while (next < group.position) {
         result.add(arguments.get(next++));
       }
-      if (group.entries.isEmpty()) {
-        continue;
+      String value = argument(group);
+      if (value != null) {
+        result.add(OVERRIDE_CONFIG);
+        result.add(value);
       }
-
-      StringBuilder value = new StringBuilder();
-      for (OverrideEntry entry : group.entries.values()) {
-        if (value.length() > 0) {
-          value.append(',');
-        }
-        value.append(entry.key);
-        if (entry.assigned) {
-          value.append('=').append(entry.value);
-        }
-      }
-      result.add(OVERRIDE_CONFIG);
-      result.add(value.toString());
     }
     result.addAll(arguments.subList(next, arguments.size()));
     return result;
+  }
+
+  /**
+   * The {@code -override-config} value that passes {@code group}, or null for a group without
+   * entries: the command's own argument while the group is unread or reads as it arrived, else the
+   * group as KataGo should receive it, written for the engine's command line.
+   */
+  private String argument(OverrideGroup group) {
+    if (group.unread()) {
+      return group.argument;
+    }
+    if (group.entries.isEmpty()) {
+      return null;
+    }
+    StringBuilder value = new StringBuilder();
+    for (OverrideEntry entry : group.entries.values()) {
+      if (value.length() > 0) {
+        value.append(',');
+      }
+      value.append(entry.key);
+      if (entry.assigned) {
+        value.append('=').append(entry.written);
+      }
+    }
+    String text = value.toString();
+    if (group.argument != null && text.equals(group.received)) {
+      return group.argument;
+    }
+    return windows ? WindowsCommandLine.argumentFor(text) : text;
   }
 
   private static List<Map.Entry<String, String>> sortedEntries(Map<String, String> entries) {
     Objects.requireNonNull(entries, "overrides");
     List<Map.Entry<String, String>> sorted = new ArrayList<>(entries.size());
     for (Map.Entry<String, String> entry : entries.entrySet()) {
-      String key = Objects.requireNonNull(entry.getKey(), "override key").trim();
-      String value = Objects.requireNonNull(entry.getValue(), "override value").trim();
+      String key = trimmed(Objects.requireNonNull(entry.getKey(), "override key"));
+      String value = trimmed(Objects.requireNonNull(entry.getValue(), "override value"));
       if (key.isEmpty()) {
         throw new IllegalArgumentException("Override key must not be empty");
       }
@@ -249,27 +441,48 @@ public final class KataGoCommandSpec {
   /** One {@code -override-config} option, written before {@code arguments[position]}. */
   private static final class OverrideGroup {
     private final int position;
+    /** The value as the command had it, or null for a group added here. */
+    private final String argument;
+
+    /** What KataGo receives for {@link #argument}, or null when that is not certain. */
+    private final String received;
+
     private final LinkedHashMap<String, OverrideEntry> entries;
 
-    private OverrideGroup(int position, LinkedHashMap<String, OverrideEntry> entries) {
+    private OverrideGroup(
+        int position,
+        String argument,
+        String received,
+        LinkedHashMap<String, OverrideEntry> entries) {
       this.position = position;
+      this.argument = argument;
+      this.received = received;
       this.entries = entries;
+    }
+
+    /** Whether this is a group of the command that KG-next could not read. */
+    private boolean unread() {
+      return argument != null && received == null;
     }
   }
 
   private static final class OverrideEntry {
     private final String key;
+    /** The value KataGo reads. */
     private final String value;
     private final boolean assigned;
+    /** The value as it is written in the command. */
+    private final String written;
 
-    private OverrideEntry(String key, String value, boolean assigned) {
+    private OverrideEntry(String key, String value, boolean assigned, String written) {
       this.key = key;
       this.value = value;
       this.assigned = assigned;
+      this.written = written;
     }
 
     private static OverrideEntry assigned(String key, String value) {
-      return new OverrideEntry(key, value, true);
+      return new OverrideEntry(key, value, true, writtenValue(value));
     }
   }
 }

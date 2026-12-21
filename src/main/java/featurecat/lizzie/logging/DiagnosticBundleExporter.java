@@ -4,6 +4,8 @@ import featurecat.lizzie.analysis.ReadBoardLoggingProtocol;
 import featurecat.lizzie.analysis.ReadBoardLoggingSnapshot;
 import featurecat.lizzie.analysis.SyncDiagnosticsExportSnapshot;
 import featurecat.lizzie.analysis.SyncDiagnosticsExporter;
+import featurecat.lizzie.util.KataGoRuntimeHelper;
+import featurecat.lizzie.util.katago.CudaInt8Support;
 import java.io.ByteArrayOutputStream;
 import java.io.FilterOutputStream;
 import java.io.IOException;
@@ -64,6 +66,7 @@ public final class DiagnosticBundleExporter {
   public static final String NS_READBOARD = "logs/readboard/";
   public static final String NS_CAPTURE = "diagnostics/readboard-capture/";
   public static final String NS_SNAPSHOTS = "snapshots/";
+  static final String CUDA_KERNEL_OPTIONS_ENTRY = "katago-cuda-options.json";
 
   private static final long MIN_SOURCE_SCAN_BYTES = 1024L * 1024;
   private static final long MAX_SOURCE_SCAN_BYTES = 64L * 1024 * 1024;
@@ -879,6 +882,7 @@ public final class DiagnosticBundleExporter {
         renderObserved(request.readBoardLogging(), sanitizer).toString(2));
     writeThreadSnapshot(out, sanitizer, sources, hostSession);
     writeEngineStartupFailureSnapshot(out, request, sanitizer, sources, hostSession);
+    writeCudaKernelOptionsSnapshot(out, sanitizer);
     SyncDiagnosticsExportSnapshot snapshot =
         request.snapshot() == null
             ? new SyncDiagnosticsExportSnapshot(
@@ -962,6 +966,26 @@ public final class DiagnosticBundleExporter {
           "threads",
           sourceRecord(true, "failed", 0, 0, 0, NS_SNAPSHOTS, hostSession, "unreadable", false));
     }
+  }
+
+  /**
+   * The CUDA kernel switches and the experimental INT8 checks: gates, last decisions, stored probe
+   * results and disable markers. It reads only this process's state and two small files.
+   */
+  private static void writeCudaKernelOptionsSnapshot(ZipOutputStream out, ExportSanitizer sanitizer)
+      throws IOException {
+    JSONObject snapshot;
+    try {
+      snapshot =
+          CudaInt8Support.diagnosticSnapshot(KataGoRuntimeHelper.cachedNvidiaHardware())
+              .put("status", "available");
+    } catch (RuntimeException unavailable) {
+      snapshot = new JSONObject().put("status", "unavailable");
+    }
+    writeTextEntry(
+        out,
+        NS_SNAPSHOTS + CUDA_KERNEL_OPTIONS_ENTRY,
+        sanitizer.sanitizeJsonObject(snapshot).toString(2));
   }
 
   private void writeEngineStartupFailureSnapshot(

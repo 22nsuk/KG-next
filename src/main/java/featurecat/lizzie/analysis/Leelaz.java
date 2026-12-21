@@ -38,6 +38,7 @@ import featurecat.lizzie.util.KataGoRuntimeHelper.TensorRtRepairContext;
 import featurecat.lizzie.util.KataGoRuntimeHelper.TensorRtRuntimeException;
 import featurecat.lizzie.util.OsPlatform;
 import featurecat.lizzie.util.Utils;
+import featurecat.lizzie.util.katago.CudaInt8Support;
 import featurecat.lizzie.util.katago.CudaKernelOptions;
 import java.awt.Component;
 import java.awt.GraphicsEnvironment;
@@ -435,6 +436,13 @@ public class Leelaz {
   private volatile int appliedSearchThreads;
   private volatile boolean threadPolicyReloadPending;
   private final AtomicBoolean openClCompatibilityRecoveryAttempted = new AtomicBoolean(false);
+  // The local process this object started with KG-next's INT8 key, the first INT8 failure seen in
+  // its output, and whether its one automatic restart without INT8 was used.
+  private volatile Process cudaInt8InjectedProcess;
+  private volatile String cudaInt8DisableSignature;
+  private final AtomicReference<CudaInt8Support.FailureReason> cudaInt8Failure =
+      new AtomicReference<>();
+  private final AtomicBoolean cudaInt8RecoveryAttempted = new AtomicBoolean(false);
   public boolean isCheckingVersion;
   public volatile boolean isCheckingName;
   public String initialCommand;
@@ -1471,18 +1479,14 @@ public class Leelaz {
     if (threadPolicyAtStart != null && !engineCommand.equals(threadPolicyAtStart.commands))
       threadPolicyAtStart = null;
     int selectedThreads = EngineThreadPolicy.threadsForLaunch(threadPolicyAtStart, commands);
-    // One CUDA kernel choice for this start: its recorded environment, CUDA check and command.
+    // One CUDA kernel choice for this start: its CUDA check, INT8 decision, recorded environment
+    // and command. A local start records the environment after the INT8 decision.
     CudaKernelOptions.Choice kernelChoice = CudaKernelOptions.Choice.current();
     threadStartupEnvironment = null;
-    if (threadPolicyAtStart != null) {
-      try {
-        threadStartupEnvironment =
-            EngineThreadPolicy.environment(
-                KataGoAutoSetupHelper.inspectSavedEngine(threadPolicyAtStart), kernelChoice);
-      } catch (IOException | RuntimeException unavailable) {
-        /* Metadata cannot disable a valid recommendation. */
-      }
-    }
+    cudaInt8InjectedProcess = null;
+    cudaInt8Failure.set(null);
+    cudaInt8RecoveryAttempted.set(false);
+    if (remoteCompute || !isLocal) recordThreadStartupEnvironment(kernelChoice);
     pda = 0;
     // Get weight name
     //	Pattern wPattern = Pattern.compile("(?s).*?(--weights |-w |-model )([^'\" ]+)(?s).*");
@@ -1610,7 +1614,20 @@ public class Leelaz {
           noteEngineFailed(isSshDiagnostic() ? EngineCommandVisibility.HIDDEN.engineOutput(err) : err);
           return;
         }
+        // After the runtime check: a broken runtime must not fail an INT8 probe in INT8's name.
+        try {
+          kernelChoice =
+              KataGoRuntimeHelper.resolveCudaKernelChoice(
+                  engineExecutable,
+                  commands,
+                  kernelChoice,
+                  KataGoRuntimeHelper.LaunchPurpose.MAIN_GTP);
+        } catch (IOException cancelled) {
+          kernelChoice =
+              kernelChoice.withInt8(CudaKernelOptions.Int8Decision.OFF_UNCONFIRMED);
+        }
       }
+      recordThreadStartupEnvironment(kernelChoice);
       if (bundledCommand) {
         updateBundledStartupStage(
             engineExecutable,
@@ -1641,6 +1658,15 @@ public class Leelaz {
             "BundledEngineStartup.status.openclCompatibility",
             "Using stable NVIDIA OpenCL compatibility mode...");
       }
+      if (bundledCommand
+          && !preload
+          && kernelChoice.int8Requested()
+          && kernelChoice.int8() == CudaKernelOptions.Int8Decision.OFF_FAILED) {
+        publishBundledStartupStatus(
+            "BundledEngineStartup.status.cudaInt8Disabled",
+            "The experimental INT8 kernels are off after an error. KataGo Auto Setup can try them"
+                + " again.");
+      }
       processBuilder.command(launchCommands);
       modelLaunchCommands = List.copyOf(launchCommands);
       KataGoRuntimeHelper.configureEngineEnvironment(processBuilder, launchSpec, engineExecutable);
@@ -1648,6 +1674,11 @@ public class Leelaz {
       if (startupDiagnosticAttempt != null) startupDiagnosticAttempt.capture(processBuilder);
       try {
         process = processBuilder.start();
+        if (kernelChoice.injectsInt8(
+            engineExecutable, commands, KataGoRuntimeHelper.LaunchPurpose.MAIN_GTP)) {
+          cudaInt8DisableSignature = KataGoRuntimeHelper.cudaInt8DisableSignature(engineExecutable);
+          cudaInt8InjectedProcess = process;
+        }
         if (startupDiagnosticAttempt != null) startupDiagnosticAttempt.attachProcess(process);
         recordUpdateEngineStartProcess(process);
         startupLaunch = CommandLaunchHelper.LaunchSpec.fromProcessBuilder(processBuilder);
@@ -5941,6 +5972,9 @@ public class Leelaz {
     List<Double> estimateArray = null;
     if (kata) {
       KataGoAnalysisPayload parsed = KataGoAnalysisPayload.parse(payload);
+      // Both callers drop a line that throws here, as they drop a malformed one.
+      rejectImplausibleCudaInt8Values(
+          currentReaderStreamBinding(), parsed.moves, parsed.rootWinrate, parsed.rootScoreMean);
       return new ParsedAnalysisInfo(
           parsed.moves, parsed.totalVisits(),
           Lizzie.config.showKataGoEstimate ? parsed.ownership : null, true, parsed.rootVisits);
@@ -9533,9 +9567,11 @@ public class Leelaz {
     try {
       while ((line = binding.stderr.readLine()) != null) {
         recordDiagnosticOutput(binding, "stderr", line);
+        observeCudaInt8FailureLine(binding, line);
         if (!beginReaderLine(binding)) {
-          if (binding.startupDiagnostic == null || !binding.startupDiagnostic.collectingOutput())
-            return;
+          if ((binding.startupDiagnostic == null
+                  || !binding.startupDiagnostic.collectingOutput())
+              && !drainsCudaInt8FailureOutput(binding)) return;
           continue;
         }
         try {
@@ -10698,6 +10734,7 @@ public class Leelaz {
             this, "engine transport closed")) {
       failReadBoardGmaEngineRestore("engine transport closed");
     }
+    if (!binding.normalExitRequested) settleCudaInt8Failure(binding);
     if (!binding.normalExitRequested && Lizzie.engineManager != null) {
       EngineManager.EngineGameRecoveryDisposition disposition =
           EngineManager.requestEngineGameParticipantRecovery(
@@ -10731,7 +10768,9 @@ public class Leelaz {
       }
       return null;
     }
-    if (!binding.normalExitRequested && !tryRecoverBundledOpenClNativeExit(binding.process)) {
+    if (!binding.normalExitRequested
+        && !tryRecoverBundledCudaInt8Exit(binding)
+        && !tryRecoverBundledOpenClNativeExit(binding.process)) {
       isDownWithError = true;
       return buildEngineExitDiagnostic(
           Lizzie.resourceBundle.getString("Leelaz.engineEndUnormalHint"));
@@ -10785,6 +10824,180 @@ public class Leelaz {
         started = false;
       }
     }
+  }
+
+  /** Records the saved benchmark's environment with the kernel choice this start runs with. */
+  private void recordThreadStartupEnvironment(CudaKernelOptions.Choice kernelChoice) {
+    threadStartupEnvironment = null;
+    if (threadPolicyAtStart == null) return;
+    try {
+      threadStartupEnvironment =
+          EngineThreadPolicy.environment(
+              KataGoAutoSetupHelper.inspectSavedEngine(threadPolicyAtStart), kernelChoice);
+    } catch (IOException | RuntimeException unavailable) {
+      /* Metadata cannot disable a valid recommendation. */
+    }
+  }
+
+  /** Whether {@code binding} is the local process this object started with KG-next's INT8 key. */
+  private boolean isCudaInt8Launch(ReaderStreamBinding binding) {
+    Process launched = cudaInt8InjectedProcess;
+    return launched != null
+        && binding != null
+        && binding.process == launched
+        && binding.remoteTransport == null
+        && binding.javaSSH == null;
+  }
+
+  private void observeCudaInt8FailureLine(ReaderStreamBinding binding, String line) {
+    if (!isCudaInt8Launch(binding)) return;
+    CudaInt8Support.classifyFailureLine(line)
+        .ifPresent(reason -> failCudaInt8Launch(reason, line));
+  }
+
+  /**
+   * Makes {@code reason} this launch's INT8 failure unless it has one; returns whether it did. The
+   * disable marker is in force before the failure is visible to other threads: the restart that
+   * follows the failure then finds INT8 off before it could probe, while the marker is still being
+   * saved.
+   */
+  private boolean failCudaInt8Launch(CudaInt8Support.FailureReason reason, String evidence) {
+    String signature = cudaInt8DisableSignature;
+    if (signature != null) CudaInt8Support.holdDisableMarker(signature, reason, evidence);
+    if (!cudaInt8Failure.compareAndSet(null, reason)) return false;
+    recordCudaInt8Failure(reason, evidence);
+    return true;
+  }
+
+  /** Saves the disable marker for this launch's engine, driver and GPUs; once per launch. */
+  private void recordCudaInt8Failure(CudaInt8Support.FailureReason reason, String evidence) {
+    String signature = cudaInt8DisableSignature;
+    if (signature == null) return;
+    try {
+      CudaInt8Support.writeDisableMarker(signature, reason, evidence);
+      // A rejection after a supported probe means the GPU or driver changed under the result.
+      if (reason == CudaInt8Support.FailureReason.STARTUP_REJECTED) {
+        CudaInt8Support.forgetStoredProbes();
+      }
+    } catch (IOException | RuntimeException unsaved) {
+      // The marker holds for this session before it is saved, so the restart still runs without
+      // INT8. A later program start may not: say so apart from the restart.
+      unsaved.printStackTrace();
+      String notice = KataGoRuntimeHelper.cudaInt8DisableNotSavedNotice();
+      SwingUtilities.invokeLater(() -> Utils.showMsgNoModal(notice));
+    }
+  }
+
+  /**
+   * An INT8 launch that ended without asking keeps reading stderr to its end: the failure line that
+   * decides its recovery can follow the line on which the reader was told to stop.
+   */
+  private boolean drainsCudaInt8FailureOutput(ReaderStreamBinding binding) {
+    return !binding.normalExitRequested
+        && cudaInt8Failure.get() == null
+        && isCudaInt8Launch(binding);
+  }
+
+  /** Lets the stderr reader of an INT8 launch that died finish, briefly, before recovery decides. */
+  private void settleCudaInt8Failure(ReaderStreamBinding binding) {
+    if (!isCudaInt8Launch(binding) || cudaInt8Failure.get() != null) return;
+    ScheduledExecutorService stderrReader;
+    synchronized (binding.readerExecutorLock) {
+      stderrReader = binding.stderrExecutor;
+    }
+    if (stderrReader == null) return;
+    try {
+      stderrReader.awaitTermination(
+          CudaInt8Support.FAILURE_STDERR_SETTLE_MILLIS, TimeUnit.MILLISECONDS);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+    }
+  }
+
+  /**
+   * Checks one kata-analyze result of an INT8 launch. A value no real game can produce means the
+   * INT8 kernels returned garbage: the line is dropped, INT8 is turned off for this engine, and the
+   * process is stopped so its exit restarts it once without INT8.
+   */
+  private void rejectImplausibleCudaInt8Values(
+      ReaderStreamBinding binding, List<MoveData> moves, double rootWinrate, double rootScore) {
+    if (!isCudaInt8Launch(binding)) return;
+    Optional<String> evidence =
+        CudaInt8Support.implausibleValue(
+            moves, rootWinrate, rootScore, Board.boardWidth, Board.boardHeight, komi);
+    if (evidence.isEmpty()) return;
+    if (failCudaInt8Launch(
+        CudaInt8Support.FailureReason.RUNTIME_IMPLAUSIBLE_VALUE, evidence.get())) {
+      Process launched = binding.process;
+      if (launched != null) launched.destroy();
+    }
+    throw new IllegalStateException("implausible INT8 analysis value: " + evidence.get());
+  }
+
+  private boolean tryRecoverBundledCudaInt8Exit(ReaderStreamBinding binding) {
+    if (!isCudaInt8Launch(binding)
+        || cudaInt8Failure.get() == null
+        || !cudaInt8RecoveryAttempted.compareAndSet(false, true)) {
+      return false;
+    }
+    AutomaticRestartAttempt attempt = beginAutomaticEngineRestartAttempt();
+    if (attempt == null) {
+      return false;
+    }
+    isDownWithError = false;
+    isLoaded = false;
+    canCheckAlive = false;
+    long primaryGeneration = Lizzie.capturePrimaryEngineGeneration(this);
+    if (primaryGeneration >= 0L) {
+      Lizzie.runIfPrimaryEngine(
+          this,
+          primaryGeneration,
+          () ->
+              Lizzie.engineStartupStatus.checking(
+                  "BundledEngineStartup.status.cudaInt8Recovering",
+                  "The experimental INT8 kernels failed. Restarting KataGo without them..."));
+    }
+    int engineIndex = currentEngineN;
+    Thread recovery =
+        new Thread(
+            () -> {
+              boolean restartStarted = false;
+              try {
+                attempt.restartClosedEngine(
+                    engineIndex,
+                    null,
+                    detail -> {
+                      isDownWithError = true;
+                      SwingUtilities.invokeLater(
+                          () ->
+                              tryToDignostic(
+                                  buildEngineExitDiagnostic(
+                                      text(
+                                          "BundledEngineStartup.cudaInt8RecoveryFailed",
+                                          "KataGo did not restart without the experimental INT8"
+                                              + " kernels.")),
+                                  false));
+                    });
+                restartStarted = true;
+              } catch (IOException | RuntimeException failure) {
+                failure.printStackTrace();
+              } finally {
+                if (!restartStarted) {
+                  attempt.close();
+                }
+              }
+            },
+            "katago-cuda-int8-recovery");
+    recovery.setDaemon(true);
+    try {
+      recovery.start();
+    } catch (RuntimeException failure) {
+      attempt.close();
+      isDownWithError = true;
+      failure.printStackTrace();
+      return false;
+    }
+    return true;
   }
 
   private boolean tryRecoverBundledOpenClNativeExit() {

@@ -5,6 +5,7 @@ import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.util.CommandLaunchHelper;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
 import featurecat.lizzie.util.Utils;
+import featurecat.lizzie.util.katago.CudaInt8Support;
 import featurecat.lizzie.util.katago.CudaKernelOptions;
 import java.io.IOException;
 import java.io.InputStream;
@@ -31,6 +32,8 @@ public final class BenchmarkExecution {
   public record Snapshot(State state, Integer exitCode, String detail, String outputTail) {}
 
   private static final int TAIL_CHARS = 16_384;
+  /** How much of one output line an INT8 run keeps to look for its failure line. */
+  private static final int WATCHED_LINE_CHARS = 4_096;
   private static final AtomicLong SEQUENCE = new AtomicLong();
   private final Leelaz owner;
   private final long invocationId = SEQUENCE.incrementAndGet();
@@ -49,6 +52,11 @@ public final class BenchmarkExecution {
   private Process process;
   private boolean cancelled;
   private String failureDetail;
+  /** The kernel choice of a bundled run; INT8 failure lines are watched when it injected INT8. */
+  private CudaKernelOptions.Choice kernelChoice;
+
+  private Path engineExecutable;
+  private String cudaInt8FailureLine;
 
   /**
    * @param visibility whether the user hid {@code engineCommand}, as the owner decided when it
@@ -133,11 +141,30 @@ public final class BenchmarkExecution {
       boolean bundled = Config.isBundledKataGoCommand(engineCommand);
       if (bundled) {
         // The CUDA kernel switches apply here as to every bundled launch. One choice serves the
-        // command and its CUDA compatibility probe, so both use the same kernel.
+        // command and its CUDA compatibility probe, so both use the same kernel; INT8 is decided
+        // after the runtime check and before the command gets its keys.
         CudaKernelOptions.Choice kernelChoice = CudaKernelOptions.Choice.current();
-        argv = kernelChoice.withLaunchOverrides(argv, executable);
         KataGoRuntimeHelper.ensureBundledRuntimeReady(
             executable, argv, engineCommand, null, null, kernelChoice);
+        kernelChoice =
+            KataGoRuntimeHelper.resolveCudaKernelChoice(
+                executable,
+                argv,
+                kernelChoice,
+                KataGoRuntimeHelper.LaunchPurpose.BENCHMARK,
+                () -> {
+                  synchronized (lock) {
+                    return cancelled;
+                  }
+                },
+                process -> {});
+        argv =
+            kernelChoice.withLaunchOverrides(
+                argv, executable, KataGoRuntimeHelper.LaunchPurpose.BENCHMARK);
+        synchronized (lock) {
+          this.kernelChoice = kernelChoice;
+          engineExecutable = executable;
+        }
       }
       synchronized (lock) {
         if (cancelled) return;
@@ -200,6 +227,7 @@ public final class BenchmarkExecution {
   }
 
   private void readStream(InputStream stream) {
+    StringBuilder line = watchesCudaInt8Failure() ? new StringBuilder() : null;
     try (InputStreamReader reader = new InputStreamReader(stream, StandardCharsets.UTF_8)) {
       // Console events have independent UTF-8 byte and line limits. Keep each event below
       // those bounds rather than allowing a burst of CLI output to be truncated downstream.
@@ -214,15 +242,66 @@ public final class BenchmarkExecution {
         for (int i = 0; i < count; i++) {
           if (buffer[i] == '\n' || buffer[i] == '\r') {
             if (buffer[i] == '\r' && i + 1 < count && buffer[i + 1] == '\n') i++;
-            publishOutput(new String(buffer, start, i + 1 - start));
+            String output = new String(buffer, start, i + 1 - start);
+            publishOutput(output);
+            watchCudaInt8Output(line, output, true);
             start = i + 1;
           }
         }
-        if (start < count) publishOutput(new String(buffer, start, count - start));
+        if (start < count) {
+          String output = new String(buffer, start, count - start);
+          publishOutput(output);
+          watchCudaInt8Output(line, output, false);
+        }
       }
+      // The failure line can be the last thing the engine wrote, without a line end.
+      watchCudaInt8Output(line, "", true);
     } catch (Throwable failure) {
       recordFailure(failure);
     }
+  }
+
+  private boolean watchesCudaInt8Failure() {
+    synchronized (lock) {
+      return kernelChoice != null
+          && kernelChoice.int8() == CudaKernelOptions.Int8Decision.ACTIVE;
+    }
+  }
+
+  /**
+   * Collects the output of an INT8 run into lines, a bounded part of each, and keeps the first
+   * INT8 failure line. {@code line} is null for a run without INT8.
+   */
+  private void watchCudaInt8Output(StringBuilder line, String output, boolean lineEnds) {
+    if (line == null) return;
+    int room = WATCHED_LINE_CHARS - line.length();
+    if (room > 0) line.append(output, 0, Math.min(room, output.length()));
+    if (!lineEnds) return;
+    String text = line.toString().stripTrailing();
+    line.setLength(0);
+    if (CudaInt8Support.classifyFailureLine(text).isEmpty()) return;
+    synchronized (lock) {
+      if (cudaInt8FailureLine == null) cudaInt8FailureLine = text;
+    }
+  }
+
+  /**
+   * An INT8 run that failed with an INT8 failure line turns INT8 off, as the KataGo Auto Setup
+   * measurement does, and returns the text that says so; null otherwise.
+   */
+  private String recordCudaInt8Failure(Integer exitCode) {
+    CudaKernelOptions.Choice choice;
+    Path executable;
+    String failureLine;
+    synchronized (lock) {
+      if (terminal != null || cancelled || exitCode == null || exitCode == 0) return null;
+      choice = kernelChoice;
+      executable = engineExecutable;
+      failureLine = cudaInt8FailureLine;
+    }
+    if (failureLine == null) return null;
+    return KataGoRuntimeHelper.recordCudaInt8BenchmarkFailure(executable, failureLine, choice)
+        .orElse(null);
   }
 
   private void publishOutput(String output) {
@@ -300,6 +379,10 @@ public final class BenchmarkExecution {
   }
 
   private void settle(Integer exitCode) {
+    String cudaInt8Notice = recordCudaInt8Failure(exitCode);
+    if (cudaInt8Notice != null && Lizzie.gtpConsole != null) {
+      Lizzie.gtpConsole.addLine(consolePrefix + cudaInt8Notice + "\n");
+    }
     Snapshot result;
     synchronized (lock) {
       if (terminal != null) return;
@@ -310,6 +393,9 @@ public final class BenchmarkExecution {
                   ? State.FAILED
                   : State.SUCCEEDED;
       if (state == State.FAILED && failureDetail == null) failureDetail = "exit code " + exitCode;
+      if (state == State.FAILED && cudaInt8Notice != null) {
+        failureDetail += (failureDetail.endsWith(".") ? " " : ". ") + cudaInt8Notice;
+      }
       result = new Snapshot(state, exitCode, failureDetail, tail.toString());
       terminal = result;
     }

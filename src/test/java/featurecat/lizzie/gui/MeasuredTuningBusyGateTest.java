@@ -32,6 +32,9 @@ class MeasuredTuningBusyGateTest {
     "btnDownloadQuickAnalysisModel",
     "chkUseQuickAnalysisModel",
     "chkCudaFusedFfn",
+    "chkCudaInt8",
+    "chkCudaInt8GraphsOff",
+    "btnCudaInt8Check",
     "weightCatalogList",
     "btnOfficialWeightTab",
     "btnCustomWeightTab",
@@ -134,7 +137,8 @@ class MeasuredTuningBusyGateTest {
                   "chooseExistingKataGo",
                   "repairAnalysisConfig",
                   "openRemoteComputeCenter",
-                  "reloadRemoteWeightInfo"
+                  "reloadRemoteWeightInfo",
+                  "startCudaInt8Check"
                 }) {
               fixture.call(action);
               assertTrue(fixture.busy(), action);
