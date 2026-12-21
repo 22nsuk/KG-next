@@ -2,6 +2,7 @@ package featurecat.lizzie.util.katago.tuning;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -11,7 +12,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
@@ -88,22 +91,38 @@ class KataGoCommandSpecVectorTest {
       assertNotNull(stream, "katago-assets.json");
       assets = new JSONObject(new String(stream.readAllBytes(), StandardCharsets.UTF_8));
     }
-    Map<String, String> pinned = new TreeMap<>();
-    pinned.put(assets.getString("katagoVersion"), assets.getString("katagoSourceCommit"));
+    // Every commit each version is pinned to: the vectors hold one parser per version, so two
+    // engines of one version on different commits must fail here, whichever is read last.
+    Map<String, Set<String>> commits = new TreeMap<>();
+    commits
+        .computeIfAbsent(assets.getString("katagoVersion"), version -> new TreeSet<>())
+        .add(assets.getString("katagoSourceCommit"));
     JSONObject entries = assets.getJSONObject("assets");
     for (String name : entries.keySet()) {
       JSONObject asset = entries.getJSONObject(name);
       if (asset.has("katagoSourceCommit")) {
-        pinned.put(
-            asset.optString("katagoVersion", assets.getString("katagoVersion")),
-            asset.getString("katagoSourceCommit"));
+        commits
+            .computeIfAbsent(
+                asset.optString("katagoVersion", assets.getString("katagoVersion")),
+                version -> new TreeSet<>())
+            .add(asset.getString("katagoSourceCommit"));
       }
+    }
+    Map<String, String> pinned = new TreeMap<>();
+    for (Map.Entry<String, Set<String>> version : commits.entrySet()) {
+      assertEquals(
+          1,
+          version.getValue().size(),
+          "KataGo " + version.getKey() + " is pinned to " + version.getValue());
+      pinned.put(version.getKey(), version.getValue().iterator().next());
     }
     Map<String, String> generated = new TreeMap<>();
     JSONArray parsers = document().getJSONArray("kataGoParsers");
     for (int index = 0; index < parsers.length(); index++) {
       JSONObject parser = parsers.getJSONObject(index);
-      generated.put(parser.getString("version"), parser.getString("commit"));
+      assertNull(
+          generated.put(parser.getString("version"), parser.getString("commit")),
+          "two parsers for KataGo " + parser.getString("version"));
     }
 
     assertEquals(
