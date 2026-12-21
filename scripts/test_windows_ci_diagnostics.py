@@ -139,28 +139,57 @@ class WindowsCiDiagnosticsTest(unittest.TestCase):
         )
         self.assertEqual(3, result.returncode, result.stdout + result.stderr)
         self.assertIn(
-            "JUnit reports list no failed or errored test cases; "
-            "console.stderr.log and summary.json in the diagnostics artifact hold the cause.",
+            "JUnit reports list no failed or errored test cases; the cause is in the diagnostics "
+            "artifact: console.stdout.log (Maven errors such as a failed compilation), "
+            "console.stderr.log and summary.json.",
             result.stdout,
         )
 
     def test_failed_run_lists_only_reports_written_by_this_run(self):
-        # A local rerun reuses target/: an earlier run's failed report is not this run's result.
-        stale = self.root / "target" / "surefire-reports" / "TEST-old.StaleTest.xml"
-        stale.parent.mkdir(parents=True)
-        stale.write_text(
-            '<testsuite><testcase classname="old.StaleTest" name="failedBefore()">'
-            '<failure message="earlier run"/></testcase></testsuite>',
-            encoding="utf-8",
-        )
+        # A local rerun reuses target/: an earlier run's failed report is not this run's result,
+        # however close to this run's start it was written.
+        reports = self.root / "target" / "surefire-reports"
+        reports.mkdir(parents=True)
+
+        def report(classname, name, outcome):
+            path = reports / f"TEST-{classname}.xml"
+            path.write_text(
+                f'<testsuite><testcase classname="{classname}" name="{name}">{outcome}'
+                "</testcase></testsuite>",
+                encoding="utf-8",
+            )
+            return path
+
         earlier = time.time() - 3600
-        os.utime(stale, (earlier, earlier))
-        with self.subTest(command="started"):
+        os.utime(report("old.StaleTest", "failedBefore()", "<failure/>"), (earlier, earlier))
+        # Written a moment before the run: its file time can fall at or after the run's start, as
+        # file times trail the clock by a timer tick. Dated ahead so that it always does here.
+        moment = time.time() + 30
+        os.utime(report("old.JustBeforeTest", "failedJustBefore()", "<failure/>"), (moment, moment))
+        os.utime(report("a.RewrittenTest", "passedBefore()", ""), (earlier, earlier))
+        with self.subTest(command="rewrites a report"):
+            result = self.invoke(
+                "import pathlib; pathlib.Path('target/surefire-reports/TEST-a.RewrittenTest.xml')"
+                ".write_text('<testsuite><testcase classname=\"a.RewrittenTest\" name=\"failsNow()\">"
+                "<failure/></testcase></testsuite>'); raise SystemExit(1)"
+            )
+            self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+            self.assertIn("JUnit reports list 1 unsuccessful test cases", result.stdout)
+            self.assertIn("FAILURE a.RewrittenTest.failsNow()", result.stdout)
+            self.assertIn(
+                "Ignored 2 JUnit reports left unchanged from before this run started.", result.stdout
+            )
+            self.assertNotIn("failedBefore", result.stdout)
+            self.assertNotIn("failedJustBefore", result.stdout)
+        shutil.rmtree(self.output)
+        with self.subTest(command="quick rerun fails before writing reports"):
             result = self.invoke("raise SystemExit(1)")
             self.assertEqual(1, result.returncode, result.stdout + result.stderr)
             self.assertIn("This run wrote no JUnit reports", result.stdout)
-            self.assertIn("Ignored 1 JUnit reports written before this run started.", result.stdout)
-            self.assertNotIn("failedBefore", result.stdout)
+            self.assertIn(
+                "Ignored 3 JUnit reports left unchanged from before this run started.", result.stdout
+            )
+            self.assertNotIn("failsNow", result.stdout)
         shutil.rmtree(self.output)
         with self.subTest(command="not started"):
             result = self.invoke("raise SystemExit(1)", deadline=1)

@@ -59,14 +59,43 @@ function Write-JsonFile {
     [System.IO.File]::WriteAllText($Path, $json + [Environment]::NewLine, $script:Utf8NoBom)
 }
 
+function Get-JunitReportFiles {
+    foreach ($directory in $JunitReportDirectories) {
+        $path = if ([System.IO.Path]::IsPathRooted($directory)) { $directory } else { Join-Path -Path $WorkingDirectory -ChildPath $directory }
+        if (-not (Test-Path -LiteralPath $path -PathType Container)) { continue }
+        Get-ChildItem -LiteralPath $path -Filter 'TEST-*.xml' -File -ErrorAction SilentlyContinue | Sort-Object -Property Name
+    }
+}
+
+function Get-JunitReportStamp {
+    param([Parameter(Mandatory)] [System.IO.FileInfo]$Report)
+
+    return '{0}:{1}' -f $Report.LastWriteTimeUtc.Ticks, $Report.Length
+}
+
+function Get-JunitReportStamps {
+    # Taken just before the command starts. A report that is still there unchanged afterwards is
+    # an earlier run's, however close to the start it was written; file times are not compared
+    # with the clock.
+    $stamps = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($report in @(Get-JunitReportFiles)) {
+        $stamps[$report.FullName] = Get-JunitReportStamp -Report $report
+    }
+    # A dictionary leaves a function as one object; Write-Output -NoEnumerate would wrap it in a list.
+    return $stamps
+}
+
 function Write-UnsuccessfulJunitCases {
-    param([Parameter(Mandatory)] [datetime]$WrittenSinceUtc)
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()]
+        [System.Collections.Generic.Dictionary[string, string]]$ReportsBefore
+    )
 
     # The job log shows only this supervisor's console, and the polling loop prints JUnit events
     # as progress, not results. List the cases that the reports record as failed or errored, the
     # same reports run_local_ci.py judges, so a failed job names them without its artifacts.
-    # Reports left by an earlier run in the same folders are not this run's results.
-    $cause = 'console.stderr.log and summary.json in the diagnostics artifact hold the cause.'
+    # Reports left unchanged in the same folders by an earlier run are not this run's results.
+    $cause = 'the cause is in the diagnostics artifact: console.stdout.log (Maven errors such as a failed compilation), console.stderr.log and summary.json.'
     $budget = [System.Diagnostics.Stopwatch]::StartNew()
     $unsuccessful = [System.Collections.Generic.List[string]]::new()
     $unread = [System.Collections.Generic.List[string]]::new()
@@ -79,43 +108,39 @@ function Write-UnsuccessfulJunitCases {
     $settings.DtdProcessing = [System.Xml.DtdProcessing]::Ignore
     $settings.XmlResolver = $null
     $settings.MaxCharactersInDocument = 16MB
-    foreach ($directory in $JunitReportDirectories) {
-        $path = if ([System.IO.Path]::IsPathRooted($directory)) { $directory } else { Join-Path -Path $WorkingDirectory -ChildPath $directory }
-        if (-not (Test-Path -LiteralPath $path -PathType Container)) { continue }
-        foreach ($report in @(Get-ChildItem -LiteralPath $path -Filter 'TEST-*.xml' -File -ErrorAction SilentlyContinue | Sort-Object -Property Name)) {
-            if ($report.LastWriteTimeUtc -lt $WrittenSinceUtc) {
-                $older++
-                continue
-            }
-            if ($budget.Elapsed.TotalSeconds -ge 20) {
-                $incomplete = $true
-                break
-            }
+    foreach ($report in @(Get-JunitReportFiles)) {
+        $before = $null
+        if ($ReportsBefore.TryGetValue($report.FullName, [ref]$before) -and $before -eq (Get-JunitReportStamp -Report $report)) {
+            $older++
+            continue
+        }
+        if ($budget.Elapsed.TotalSeconds -ge 20) {
+            $incomplete = $true
+            break
+        }
+        try {
+            $document = [System.Xml.XmlDocument]::new()
+            $reader = [System.Xml.XmlReader]::Create($report.FullName, $settings)
             try {
-                $document = [System.Xml.XmlDocument]::new()
-                $reader = [System.Xml.XmlReader]::Create($report.FullName, $settings)
-                try {
-                    $document.Load($reader)
-                }
-                finally {
-                    $reader.Dispose()
-                }
-                $read++
-                foreach ($case in @($document.SelectNodes('//testcase[failure or error]'))) {
-                    $outcome = $case.SelectSingleNode('failure | error')
-                    $detail = (@($outcome.GetAttribute('type'), $outcome.GetAttribute('message')) | Where-Object { $_ }) -join ': '
-                    $detail = ($detail -split "`r?`n", 2)[0]
-                    if ($detail.Length -gt 300) { $detail = $detail.Substring(0, 300) + '...' }
-                    $line = '{0} {1}.{2}' -f $outcome.LocalName.ToUpperInvariant(), $case.GetAttribute('classname'), $case.GetAttribute('name')
-                    if ($detail) { $line = "${line}: $detail" }
-                    $unsuccessful.Add($line)
-                }
+                $document.Load($reader)
             }
-            catch {
-                $unread.Add("$($report.Name): $($_.Exception.Message)")
+            finally {
+                $reader.Dispose()
+            }
+            $read++
+            foreach ($case in @($document.SelectNodes('//testcase[failure or error]'))) {
+                $outcome = $case.SelectSingleNode('failure | error')
+                $detail = (@($outcome.GetAttribute('type'), $outcome.GetAttribute('message')) | Where-Object { $_ }) -join ': '
+                $detail = ($detail -split "`r?`n", 2)[0]
+                if ($detail.Length -gt 300) { $detail = $detail.Substring(0, 300) + '...' }
+                $line = '{0} {1}.{2}' -f $outcome.LocalName.ToUpperInvariant(), $case.GetAttribute('classname'), $case.GetAttribute('name')
+                if ($detail) { $line = "${line}: $detail" }
+                $unsuccessful.Add($line)
             }
         }
-        if ($incomplete) { break }
+        catch {
+            $unread.Add("$($report.Name): $($_.Exception.Message)")
+        }
     }
 
     if ($unsuccessful.Count -eq 0 -and $unread.Count -gt 0) {
@@ -141,7 +166,7 @@ function Write-UnsuccessfulJunitCases {
         Write-Host "Could not read JUnit report $entry"
     }
     if ($older -gt 0) {
-        Write-Host ("Ignored {0} JUnit reports written before this run started." -f $older)
+        Write-Host ("Ignored {0} JUnit reports left unchanged from before this run started." -f $older)
     }
     if ($incomplete) {
         Write-Host 'Stopped reading JUnit reports after 20 seconds; the list above may be incomplete.'
@@ -836,6 +861,7 @@ $deadlineCaptureUtc = $null
 $script:JobHandle = [IntPtr]::Zero
 $script:OwnedProcesses = @{}
 $knownJunitFiles = @{}
+$junitReportsBefore = $null
 $episode = 0
 $pairCapturedThisEpisode = $false
 $deadlinePairCaptured = $false
@@ -885,6 +911,7 @@ try {
     }
 
     $script:JobHandle = [WindowsCiJob]::CreateKillOnClose()
+    $junitReportsBefore = Get-JunitReportStamps
     Write-Host "Starting Windows CI command (timeout ${TimeoutSeconds}s, stall ${StallSeconds}s)."
     $launched = [WindowsCiChild]::Start($script:JobHandle, $startInfo)
     $process = $launched.Process
@@ -1083,9 +1110,7 @@ finally {
 if ($supervisorExitCode -ne 0) {
     try {
         if ($process) {
-            # File times can trail the precise clock by a timer tick; the slack only matters for a
-            # report written in the two seconds before this run.
-            Write-UnsuccessfulJunitCases -WrittenSinceUtc $startedUtc.AddSeconds(-2)
+            Write-UnsuccessfulJunitCases -ReportsBefore $junitReportsBefore
         }
         else {
             # Any JUnit report in the working tree predates this run.
