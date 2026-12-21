@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -94,6 +95,203 @@ class WindowsCiDiagnosticsTest(unittest.TestCase):
         self.assertEqual(arguments, json.loads(stdout.splitlines()[0]))
         self.assertIn("output-tail", stdout)
         self.assertIn("error-tail", (self.output / "console.stderr.log").read_text())
+
+    def test_failed_run_prints_unsuccessful_junit_cases_from_both_report_folders(self):
+        # The job log is the only output read without downloading artifacts, so it must name the
+        # test cases that the reports record as failed or errored.
+        result = self.invoke(
+            "import pathlib; "
+            "suite=lambda cases: '<?xml version=\"1.0\" encoding=\"UTF-8\"?><testsuite>'+cases+'</testsuite>'; "
+            "case=lambda c,n,body='': f'<testcase classname=\"{c}\" name=\"{n}\">{body}</testcase>'; "
+            "surefire=pathlib.Path('target/surefire-reports'); surefire.mkdir(parents=True); "
+            "failsafe=pathlib.Path('target/failsafe-reports'); failsafe.mkdir(parents=True); "
+            "(surefire/'TEST-a.ExporterTest.xml').write_text(suite("
+            "case('a.ExporterTest','waits(String)[3]','<error message=\"first line&#10;second line\" "
+            "type=\"java.util.concurrent.TimeoutException\">trace</error>')"
+            "+case('a.ExporterTest','passes()')"
+            "+case('a.ExporterTest','skipped()','<skipped/>')),encoding='utf-8'); "
+            "(failsafe/'TEST-b.SmokeIT.xml').write_text(suite("
+            "case('b.SmokeIT','asserts()','<failure message=\"expected: &lt;0&gt; but was: &lt;1&gt;\" "
+            "type=\"org.opentest4j.AssertionFailedError\"/>')),encoding='utf-8'); "
+            "(surefire/'notes.txt').write_text('not a report'); "
+            "raise SystemExit(1)",
+        )
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertIn("JUnit reports list 2 unsuccessful test cases", result.stdout)
+        self.assertIn(
+            "ERROR a.ExporterTest.waits(String)[3]: java.util.concurrent.TimeoutException: first line",
+            result.stdout,
+        )
+        self.assertIn(
+            "FAILURE b.SmokeIT.asserts(): org.opentest4j.AssertionFailedError: expected: <0> but was: <1>",
+            result.stdout,
+        )
+        self.assertNotIn("second line", result.stdout)
+        self.assertNotIn("passes()", result.stdout)
+        self.assertNotIn("skipped()", result.stdout)
+
+    def test_failed_run_without_unsuccessful_cases_says_so(self):
+        result = self.invoke(
+            "import pathlib; surefire=pathlib.Path('target/surefire-reports'); "
+            "surefire.mkdir(parents=True); (surefire/'TEST-a.PassTest.xml').write_text("
+            "'<testsuite><testcase classname=\"a.PassTest\" name=\"passes()\"/></testsuite>'); "
+            "raise SystemExit(3)",
+        )
+        self.assertEqual(3, result.returncode, result.stdout + result.stderr)
+        self.assertIn(
+            "JUnit reports list no failed or errored test cases; the cause is in the diagnostics "
+            "artifact: console.stdout.log (Maven errors such as a failed compilation), "
+            "console.stderr.log and summary.json.",
+            result.stdout,
+        )
+
+    def test_failed_run_lists_only_reports_written_by_this_run(self):
+        # A local rerun reuses target/: an earlier run's failed report is not this run's result,
+        # however close to this run's start it was written.
+        reports = self.root / "target" / "surefire-reports"
+        reports.mkdir(parents=True)
+
+        def report(classname, name, outcome):
+            path = reports / f"TEST-{classname}.xml"
+            path.write_text(
+                f'<testsuite><testcase classname="{classname}" name="{name}">{outcome}'
+                "</testcase></testsuite>",
+                encoding="utf-8",
+            )
+            return path
+
+        earlier = time.time() - 3600
+        os.utime(report("old.StaleTest", "failedBefore()", "<failure/>"), (earlier, earlier))
+        # Written a moment before the run: its file time can fall at or after the run's start, as
+        # file times trail the clock by a timer tick. Dated ahead so that it always does here.
+        moment = time.time() + 30
+        os.utime(report("old.JustBeforeTest", "failedJustBefore()", "<failure/>"), (moment, moment))
+        os.utime(report("a.RewrittenTest", "passedBefore()", ""), (earlier, earlier))
+        with self.subTest(command="rewrites a report"):
+            result = self.invoke(
+                "import pathlib; pathlib.Path('target/surefire-reports/TEST-a.RewrittenTest.xml')"
+                ".write_text('<testsuite><testcase classname=\"a.RewrittenTest\" name=\"failsNow()\">"
+                "<failure/></testcase></testsuite>'); raise SystemExit(1)"
+            )
+            self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+            self.assertIn("JUnit reports list 1 unsuccessful test cases", result.stdout)
+            self.assertIn("FAILURE a.RewrittenTest.failsNow()", result.stdout)
+            self.assertIn(
+                "Ignored 2 JUnit reports left unchanged from before this run started.", result.stdout
+            )
+            self.assertNotIn("failedBefore", result.stdout)
+            self.assertNotIn("failedJustBefore", result.stdout)
+        shutil.rmtree(self.output)
+        with self.subTest(command="quick rerun fails before writing reports"):
+            result = self.invoke("raise SystemExit(1)")
+            self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+            self.assertIn("This run wrote no JUnit reports", result.stdout)
+            self.assertIn(
+                "Ignored 3 JUnit reports left unchanged from before this run started.", result.stdout
+            )
+            self.assertNotIn("failsNow", result.stdout)
+        shutil.rmtree(self.output)
+        with self.subTest(command="not started"):
+            result = self.invoke("raise SystemExit(1)", deadline=1)
+            self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
+            self.assertIn(
+                "The command did not start: The effective CI deadline has already passed",
+                result.stdout,
+            )
+            self.assertNotIn("failedBefore", result.stdout)
+            self.assertNotIn("JUnit reports list", result.stdout)
+
+    def test_report_listing_runs_before_the_deadline_check(self):
+        # The deadline is checked once, just before the command starts. Listing the JUnit reports
+        # takes time, so it must run before that check: after it, an expired deadline could still
+        # start the command. No timing makes this deterministic, so the order is checked in source.
+        script = Path(__file__).resolve().with_name("run_windows_ci_diagnostics.ps1").read_text(
+            encoding="utf-8"
+        )
+        snapshot = "$junitReportFoldersBefore = @(Get-JunitReportFolders)"
+        listing = script.index(snapshot)
+        check = script.index("if ($absoluteDeadlineUtc -le [datetime]::UtcNow)")
+        start = script.index("[WindowsCiChild]::Start(")
+        self.assertEqual(1, script.count(snapshot), "list the reports once before the start")
+        self.assertLess(listing, check, "list the JUnit reports before the deadline check")
+        self.assertLess(check, start)
+
+    def test_unreadable_reports_are_not_reported_as_no_failures(self):
+        # One report is not XML; the other is past the per-report size bound that keeps a single
+        # report from running far past the 20-second reading budget.
+        result = self.invoke(
+            "import pathlib; surefire=pathlib.Path('target/surefire-reports'); "
+            "surefire.mkdir(parents=True); "
+            "(surefire/'TEST-a.BrokenTest.xml').write_text('<testsuite><testcase'); "
+            "(surefire/'TEST-b.HugeTest.xml').write_text("
+            "'<testsuite><testcase classname=\"b.HugeTest\" name=\"fails()\"><failure/>"
+            "<system-out>'+'x'*(17*1024*1024)+'</system-out></testcase></testsuite>'); "
+            "raise SystemExit(1)",
+            timeout=60,
+        )
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertIn(
+            "JUnit check incomplete (reasons below); "
+            "the 0 reports read list no failed or errored test cases.",
+            result.stdout,
+        )
+        self.assertIn("Could not read JUnit report TEST-a.BrokenTest.xml", result.stdout)
+        self.assertIn("Could not read JUnit report TEST-b.HugeTest.xml", result.stdout)
+        self.assertIn("MaxCharactersInDocument", result.stdout)
+        self.assertFalse(
+            [line for line in result.stdout.splitlines() if line.startswith("JUnit reports list")],
+            result.stdout,
+        )
+        self.assertNotIn("This run wrote no JUnit reports", result.stdout)
+
+    def test_report_folder_that_cannot_be_listed_is_not_taken_as_empty(self):
+        # An earlier run left a failed report in a folder that the current user may not list.
+        # The supervisor lists the folder before the start and again after the failure.
+        system = Path(os.environ["SystemRoot"]) / "System32"
+        user = subprocess.run(
+            [str(system / "whoami.exe"), "/user", "/fo", "csv", "/nh"],
+            capture_output=True, text=True, check=True,
+        )
+        sid = "*" + user.stdout.strip().split(",")[-1].strip('"')
+        reports = self.root / "target" / "surefire-reports"
+        reports.mkdir(parents=True)
+        (reports / "TEST-old.StaleTest.xml").write_text(
+            '<testsuite><testcase classname="old.StaleTest" name="failedBefore()">'
+            "<failure/></testcase></testsuite>",
+            encoding="utf-8",
+        )
+        earlier = time.time() - 3600
+        os.utime(reports / "TEST-old.StaleTest.xml", (earlier, earlier))
+        icacls = [str(system / "icacls.exe"), str(reports)]
+        allow = icacls + ["/remove:d", sid]
+        self.addCleanup(subprocess.run, allow, capture_output=True, check=False)
+
+        with self.subTest(listed="only after the start"):
+            subprocess.run(icacls + ["/deny", f"{sid}:(RD)"], capture_output=True, check=True)
+            result = self.invoke(
+                f"import subprocess; subprocess.run({allow!r}, capture_output=True, check=True); "
+                "raise SystemExit(1)"
+            )
+            self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+            self.assertIn(
+                "JUnit check incomplete (reasons below); "
+                "the 0 reports read list no failed or errored test cases.",
+                result.stdout,
+            )
+            self.assertIn(
+                "Did not read 1 JUnit reports in", result.stdout,
+            )
+            self.assertIn("cannot be told from an earlier run's", result.stdout)
+            self.assertNotIn("failedBefore", result.stdout)
+        shutil.rmtree(self.output)
+        with self.subTest(listed="never"):
+            subprocess.run(icacls + ["/deny", f"{sid}:(RD)"], capture_output=True, check=True)
+            result = self.invoke("raise SystemExit(1)")
+            subprocess.run(allow, capture_output=True, check=True)
+            self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+            self.assertIn("JUnit check incomplete (reasons below)", result.stdout)
+            self.assertIn(f"Could not list JUnit reports in {reports}", result.stdout)
+            self.assertNotIn("This run wrote no JUnit reports", result.stdout)
 
     def test_quiet_work_gets_two_snapshots_without_being_failed(self):
         result = self.invoke("import time; time.sleep(7)", stall=1)

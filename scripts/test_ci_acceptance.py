@@ -415,6 +415,30 @@ class WorkflowContractTest(unittest.TestCase):
         self.assertIn("bash -euo pipefail", execution)
         self.assertNotIn("continue-on-error", job)
 
+    def test_failed_java_jobs_keep_junit_reports(self):
+        # A failed case is named in the job log; its stack trace and output are only in the reports.
+        text = (WORKFLOWS / "ci.yml").read_text()
+        jobs = dict(re.findall(r"^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:|\Z)", text,
+                               re.M | re.S))
+        for name, condition in (("java-linux", "failure()"), ("java-windows", "always()")):
+            with self.subTest(job=name):
+                steps = re.findall(r"^      - (?:name: [^\n]+\n)?(.*?)(?=^      - |\Z)", jobs[name],
+                                   re.M | re.S)
+                uploads = [step for step in steps
+                           if "uses: actions/upload-artifact@" in step
+                           and "target/surefire-reports" in step
+                           and "target/failsafe-reports" in step]
+                self.assertEqual(1, len(uploads), "upload the surefire and failsafe reports once")
+                self.assertIn(f"if: {condition}", uploads[0])
+                if condition == "failure()":
+                    # failure() sees only the steps before it, the coverage upload included.
+                    self.assertEqual(steps[-1], uploads[0], "upload the reports after every other step")
+        windows = jobs["java-windows"]
+        self.assertIn("run: ./scripts/run_windows_ci_diagnostics.ps1", windows)
+        supervisor = (ROOT / "scripts" / "run_windows_ci_diagnostics.ps1").read_text(encoding="utf-8")
+        self.assertIn("[string[]]$JunitReportDirectories = @('target/surefire-reports', "
+                      "'target/failsafe-reports')", supervisor)
+
     def test_macos_job_keeps_native_execution_evidence_and_release_cache_seed(self):
         text = (WORKFLOWS / "ci.yml").read_text()
         job = text.split("\n  native-clipboard-macos:\n", 1)[1].split("\n  engine-process:\n", 1)[0]

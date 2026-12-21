@@ -315,7 +315,8 @@ release workflow/checklist identity、macOS signing security 以及 publisher/wo
 Linux/Xvfb 与原生 Windows 两个 matrix leg。
 Windows 脚本 job 依次运行 `windows/repository` 与 `windows/scripts`，摘要独立上传。
 两平台 Java job 保留全量测试、`LoggingProviderSmokeIT`、shaded JAR 和 JaCoCo（报告保留 7 天）；
-验证成功但 coverage artifact 缺失仍失败。单独执行的 desktop/races、engine-process、
+验证成功但 coverage artifact 缺失仍失败。`java-linux` 的 job 日志已有 Maven 列出的失败用例，
+失败时另外上传 `java-linux-test-reports`（surefire/failsafe 报告，保留 14 天），保留堆栈和用例输出。单独执行的 desktop/races、engine-process、
 Java 17、macOS clipboard、Fox、B11、native move-focus 和 `run_acceptance.py` UI/实引擎验收只保留
 JUnit/探针证据，不生成或合并 coverage 报告，因此这些 Maven 调用显式设置 `-Djacoco.skip=true`；
 TensorRT UI 也沿用这一设置。各组失败时仍尝试上传本组摘要；两个进程 leg 还始终上传
@@ -396,6 +397,19 @@ Actions 始终尝试上传 `windows-java-diagnostics`（保留 14 天），包�
 - `console.stdout.log`、`console.stderr.log` 和 `junit-<pid>.jsonl`：原始控制台与用例事件。
 - `snapshot-<episode>-<1|2>.json` 和成功抓取的 `threads-<episode>-<1|2>-<pid>.txt`。
 - `target/surefire-reports`、`target/failsafe-reports` 中已落盘的测试报告。
+
+轮询时控制台只打印最新的 JUnit 事件，表示进展而不是结果。命令失败时，监督器退出前读取这两个目录中
+本次运行写入的 `TEST-*.xml`（与 `run_local_ci.py` 判定所用的报告相同），
+在 job 日志中列出失败或出错的用例：类名、方法名及异常类型和消息的首行，最多 50 条。
+命令启动前先记录已有报告的修改时间和大小；之后仍未变化的报告属于更早的运行，只计数不读取，
+无论它在启动前多久写入。
+列出的失败用例都是确定的；“没有报告”或“没有失败用例”的结论只在检查完整时给出。
+以下任一情况都使检查不完整，日志写明 `JUnit check incomplete`、已读报告数和每项原因：
+报告目录无法列出（与目录不存在区分；启动前无法列出时，之后的报告无法与更早的运行区分，不读取）、
+报告无法读取（包括超过 1600 万字符的报告），或每读一份报告前检查的 20 秒预算用尽。
+检查完整且没有失败用例时，原因在 artifact 的
+`console.stdout.log`（编译失败等 Maven 错误）、`console.stderr.log` 和 `summary.json`。
+命令未能启动时不读取报告，直接打印错误的首行。
 
 先从 JSONL 找最后启动但未结束的用例，再比较两份线程栈与 CPU 时间。`jcmd` 缺失或
 失败会记入快照，仍保留第二份进程快照和其余证据。原始日志没有通用秘密脱敏；

@@ -15,6 +15,7 @@ param(
     ),
     [string]$WorkingDirectory = (Split-Path -Parent $PSScriptRoot),
     [string]$OutputDirectory = 'target/ci-diagnostics',
+    [string[]]$JunitReportDirectories = @('target/surefire-reports', 'target/failsafe-reports'),
     [ValidateRange(1, [int]::MaxValue)]
     [int]$TimeoutSeconds = 1380,
     [ValidateRange(1, [int]::MaxValue)]
@@ -56,6 +57,145 @@ function Write-JsonFile {
 
     $json = $Value | ConvertTo-Json -Depth 12
     [System.IO.File]::WriteAllText($Path, $json + [Environment]::NewLine, $script:Utf8NoBom)
+}
+
+function Get-JunitReportFolders {
+    # Each report folder with the write time and size of its reports. Taken once before the command
+    # starts and once after it fails; a report is this run's when it is new or changed in between,
+    # so file times are never compared with the clock. A folder that cannot be listed is not an
+    # empty one: its error is kept for the check to report.
+    foreach ($directory in $JunitReportDirectories) {
+        $path = if ([System.IO.Path]::IsPathRooted($directory)) { $directory } else { Join-Path -Path $WorkingDirectory -ChildPath $directory }
+        $reports = @()
+        $stamps = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        $listingError = $null
+        try {
+            $reports = @([System.IO.DirectoryInfo]::new($path).GetFiles('TEST-*.xml') | Sort-Object -Property Name)
+            foreach ($report in $reports) {
+                $stamps[$report.FullName] = '{0}:{1}' -f $report.LastWriteTimeUtc.Ticks, $report.Length
+            }
+        }
+        catch {
+            $failure = $_.Exception.GetBaseException()
+            if ($failure -isnot [System.IO.DirectoryNotFoundException]) {
+                $reports = @()
+                $listingError = $failure.Message
+            }
+        }
+        [pscustomobject]@{ Path = $path; Reports = $reports; Stamps = $stamps; Error = $listingError }
+    }
+}
+
+function Write-UnsuccessfulJunitCases {
+    param([Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$FoldersBefore)
+
+    # The job log shows only this supervisor's console, and the polling loop prints JUnit events
+    # as progress, not results. List the cases that this run's reports record as failed or errored,
+    # the same reports run_local_ci.py judges, so a failed job names them without its artifacts.
+    # A listed failure is certain; an absence is not. Everything this check could not establish is
+    # a gap, and it states a conclusion (no reports, no failures) only when there is no gap.
+    $cause = 'the cause is in the diagnostics artifact: console.stdout.log (Maven errors such as a failed compilation), console.stderr.log and summary.json.'
+    $budgetSeconds = 20
+    $budget = [System.Diagnostics.Stopwatch]::StartNew()
+    $gaps = [System.Collections.Generic.List[string]]::new()
+    $pending = [System.Collections.Generic.List[System.IO.FileInfo]]::new()
+    $older = 0
+    $before = @{}
+    foreach ($folder in $FoldersBefore) {
+        $before[$folder.Path] = $folder
+    }
+    foreach ($folder in @(Get-JunitReportFolders)) {
+        $earlier = $before[$folder.Path]
+        if ($folder.Error) {
+            $gaps.Add("Could not list JUnit reports in $($folder.Path): $($folder.Error)")
+        }
+        elseif ($earlier.Error) {
+            if ($folder.Reports.Count -gt 0) {
+                $gaps.Add(("Did not read {0} JUnit reports in {1}: the folder could not be listed before this run started ({2}), so they cannot be told from an earlier run's." -f $folder.Reports.Count, $folder.Path, $earlier.Error))
+            }
+        }
+        else {
+            foreach ($report in $folder.Reports) {
+                $stamp = $null
+                if ($earlier.Stamps.TryGetValue($report.FullName, [ref]$stamp) -and $stamp -eq $folder.Stamps[$report.FullName]) {
+                    $older++
+                }
+                else {
+                    $pending.Add($report)
+                }
+            }
+        }
+    }
+
+    # The time is checked before each report, so one report must not take long: the largest seen
+    # in CI was about 0.4 MB, and a report past this many characters is refused instead of read.
+    $settings = [System.Xml.XmlReaderSettings]::new()
+    $settings.DtdProcessing = [System.Xml.DtdProcessing]::Ignore
+    $settings.XmlResolver = $null
+    $settings.MaxCharactersInDocument = 16MB
+    $unsuccessful = [System.Collections.Generic.List[string]]::new()
+    $read = 0
+    for ($index = 0; $index -lt $pending.Count; $index++) {
+        if ($budget.Elapsed.TotalSeconds -ge $budgetSeconds) {
+            $gaps.Add(("Stopped reading JUnit reports after {0} seconds; {1} of this run's {2} reports were not read." -f $budgetSeconds, ($pending.Count - $index), $pending.Count))
+            break
+        }
+        $report = $pending[$index]
+        try {
+            $document = [System.Xml.XmlDocument]::new()
+            $reader = [System.Xml.XmlReader]::Create($report.FullName, $settings)
+            try {
+                $document.Load($reader)
+            }
+            finally {
+                $reader.Dispose()
+            }
+            $read++
+            foreach ($case in @($document.SelectNodes('//testcase[failure or error]'))) {
+                $outcome = $case.SelectSingleNode('failure | error')
+                $detail = (@($outcome.GetAttribute('type'), $outcome.GetAttribute('message')) | Where-Object { $_ }) -join ': '
+                $detail = ($detail -split "`r?`n", 2)[0]
+                if ($detail.Length -gt 300) { $detail = $detail.Substring(0, 300) + '...' }
+                $line = '{0} {1}.{2}' -f $outcome.LocalName.ToUpperInvariant(), $case.GetAttribute('classname'), $case.GetAttribute('name')
+                if ($detail) { $line = "${line}: $detail" }
+                $unsuccessful.Add($line)
+            }
+        }
+        catch {
+            $gaps.Add("Could not read JUnit report $($report.Name): $($_.Exception.GetBaseException().Message)")
+        }
+    }
+
+    $complete = $gaps.Count -eq 0
+    if ($unsuccessful.Count -gt 0) {
+        $heading = if ($complete) { 'JUnit reports list {0} unsuccessful test cases:' } else { 'JUnit check incomplete (reasons below); the {1} reports read list {0} unsuccessful test cases:' }
+        Write-Host ($heading -f $unsuccessful.Count, $read)
+        $shown = [math]::Min($unsuccessful.Count, 50)
+        for ($index = 0; $index -lt $shown; $index++) {
+            Write-Host ("  {0}" -f $unsuccessful[$index])
+        }
+        if ($unsuccessful.Count -gt $shown) {
+            Write-Host ("  ... and {0} more in the JUnit reports." -f ($unsuccessful.Count - $shown))
+        }
+    }
+    elseif (-not $complete) {
+        Write-Host ("JUnit check incomplete (reasons below); the {0} reports read list no failed or errored test cases." -f $read)
+    }
+    elseif ($read -eq 0) {
+        Write-Host "This run wrote no JUnit reports; $cause"
+    }
+    else {
+        Write-Host "JUnit reports list no failed or errored test cases; $cause"
+    }
+    foreach ($gap in $gaps) {
+        Write-Host $gap
+    }
+    if ($older -gt 0) {
+        Write-Host ("Ignored {0} JUnit reports left unchanged from before this run started." -f $older)
+    }
+    if ($complete -and $budget.Elapsed.TotalSeconds -ge $budgetSeconds) {
+        Write-Host ("Reading JUnit reports took {0:N0} seconds, past the {1}-second budget." -f $budget.Elapsed.TotalSeconds, $budgetSeconds)
+    }
 }
 
 function Get-ProcessCreationTicks {
@@ -743,6 +883,7 @@ $deadlineCaptureUtc = $null
 $script:JobHandle = [IntPtr]::Zero
 $script:OwnedProcesses = @{}
 $knownJunitFiles = @{}
+$junitReportFoldersBefore = $null
 $episode = 0
 $pairCapturedThisEpisode = $false
 $deadlinePairCaptured = $false
@@ -775,6 +916,9 @@ try {
             $absoluteDeadlineUtc = $workflowDeadlineUtc
         }
     }
+    # Listed before the deadline check: the listing takes time, and nothing slow may run between
+    # that check and the start.
+    $junitReportFoldersBefore = @(Get-JunitReportFolders)
     if ($absoluteDeadlineUtc -le [datetime]::UtcNow) {
         $deadlineExpired = $true
         throw 'The effective CI deadline has already passed; the command was not started.'
@@ -987,5 +1131,21 @@ finally {
     if ($launched) { $launched.Dispose() }
 }
 
+if ($supervisorExitCode -ne 0) {
+    try {
+        if ($process) {
+            Write-UnsuccessfulJunitCases -FoldersBefore $junitReportFoldersBefore
+        }
+        else {
+            # Any JUnit report in the working tree predates this run.
+            $reason = if ($monitorError) { ($monitorError -split "`r?`n", 2)[0] -replace '^[\w.]+Exception: ', '' } else { 'no error was recorded' }
+            if ($reason.Length -gt 300) { $reason = $reason.Substring(0, 300) + '...' }
+            Write-Host "The command did not start: $reason (summary.json in the diagnostics artifact has the full error)."
+        }
+    }
+    catch {
+        Write-Host "Could not list unsuccessful JUnit cases: $($_.Exception.Message)"
+    }
+}
 Write-Host "Windows CI supervisor status: $status (exit $supervisorExitCode)."
 exit $supervisorExitCode
