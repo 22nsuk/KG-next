@@ -266,6 +266,19 @@ DESKTOP_TESTS = {
     "featurecat.lizzie.gui.MessageThemeTest": TestSelection((
         "localizedMessagesFitTheirContentAndEscapeClosesTheModalAtEveryFontSize",
     )),
+    "featurecat.lizzie.gui.EngineStartupDiagnosticsDesktopTest": TestSelection((
+        "failureSurvivesInWindowLogClipboardAndZipAtHighDpi",
+        "dllOutputSurvivesActualWindowLogClipboardAndZip",
+    )),
+    "featurecat.lizzie.gui.EngineSynchronizationFailureDesktopTest": TestSelection((
+        "basicSynchronizationFailureSurvivesWindowClipboardAndExport",
+    )),
+    "featurecat.lizzie.gui.PerformanceActionsDesktopTest": TestSelection((
+        *tuple(
+            f"performanceActionsFitAtEachScale(String)[{invocation}]"
+            for invocation in range(1, 4)
+        ),
+    )),
 }
 
 # Repeat actual worker/EDT and window-lifecycle boundaries after the full desktop pass.

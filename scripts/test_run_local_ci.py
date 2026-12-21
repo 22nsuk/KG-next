@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 
 from pathlib import Path
+import ast
+import fnmatch
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -12,6 +15,12 @@ from functools import partial
 from unittest.mock import patch
 
 from scripts import run_local_ci
+
+# Test classes that call DesktopProbeProcess.requireDisplay() but that no lane selects, with why.
+DISPLAY_TESTS_WITHOUT_A_LANE = {
+    "featurecat.lizzie.gui.MeasuredTuningDesktopTest":
+        "needs one local NVIDIA GPU; run it by hand with -Dlizzie.measured.desktop=true",
+}
 
 
 class RunLocalCiTest(unittest.TestCase):
@@ -271,6 +280,53 @@ class RunLocalCiTest(unittest.TestCase):
             "featurecat.lizzie.gui.WholeGameAnalysisDialogLayoutTest",
             run_local_ci.DESKTOP_RACE_TESTS,
         )
+
+    def test_every_display_test_class_runs_in_a_display_lane(self):
+        # A class that calls requireDisplay() skips itself in the headless java group, so it is
+        # checked only where a lane selects it with a display. Four such classes once ran nowhere.
+        repository = Path(__file__).resolve().parents[1]
+        lanes = {
+            classname.rsplit(".", 1)[-1]
+            for name, selections in vars(run_local_ci).items()
+            if name.endswith("_TESTS") and isinstance(selections, dict)
+            for classname in selections
+        }
+        acceptance = ast.parse((repository / "scripts" / "run_acceptance.py").read_text(encoding="utf-8"))
+        scenarios = next(
+            ast.literal_eval(node.value) for node in acceptance.body
+            if isinstance(node, ast.Assign)
+            and any(isinstance(target, ast.Name) and target.id == "SCENARIOS" for target in node.targets)
+        )
+        lanes.update(classname for cases in scenarios.values() for classname, _ in cases)
+        for workflow in sorted((repository / ".github" / "workflows").glob("*.yml")):
+            text = workflow.read_text(encoding="utf-8")
+            for step in re.split(r"^\s+- name: ", text, flags=re.M):
+                if "-Dlizzie.desktop.required=true" not in step:
+                    continue
+                for selector in re.findall(r"-Dtest=([^'\"\s]+)", step):
+                    lanes.update(item.partition("#")[0] for item in selector.split(","))
+
+        test_root = repository / "src" / "test" / "java"
+        display_tests = set()
+        for path in test_root.rglob("*.java"):
+            text = path.read_text(encoding="utf-8")
+            if "requireDisplay()" in text and re.search(r"^\s*@(Test|ParameterizedTest)\b", text, re.M):
+                display_tests.add(".".join(path.relative_to(test_root).with_suffix("").parts))
+        missing = sorted(
+            classname for classname in display_tests - DISPLAY_TESTS_WITHOUT_A_LANE.keys()
+            if not any(fnmatch.fnmatchcase(classname.rsplit(".", 1)[-1], lane) for lane in lanes)
+        )
+        self.assertEqual(
+            [], missing,
+            "select each display test in a lane (run_local_ci.py, run_acceptance.py or a workflow "
+            "with -Dlizzie.desktop.required=true) or add it to DISPLAY_TESTS_WITHOUT_A_LANE "
+            "with the reason",
+        )
+        for classname, reason in DISPLAY_TESTS_WITHOUT_A_LANE.items():
+            with self.subTest(excluded=classname):
+                self.assertIn(classname, display_tests, "drop exclusions of removed tests")
+                self.assertNotIn(classname.rsplit(".", 1)[-1], lanes, "a selected test needs no exclusion")
+                self.assertTrue(reason.strip())
 
     def test_desktop_races_select_all_required_invocations_without_full_suite_repeats(self):
         step, = run_local_ci.build_steps("portable", "mvn", None, None, "desktop-races")
