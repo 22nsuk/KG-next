@@ -287,6 +287,32 @@ class KataGoCommandSpecTest {
   }
 
   @Test
+  void onlyTheWhitespaceKataGoTrimsLeavesAValue() {
+    // ConfigParser::parseCommaSeparated skips and trims ASCII whitespace only (Global::trim), so a
+    // value keeps an ideographic space at its start, and one before a quote makes it unquoted.
+    String group = "logDir=\u3000kg logs ,name= \u3000\"x\",dir=\t\"y\"";
+    KataGoCommandSpec spec =
+        KataGoCommandSpec.parse(List.of("katago", "gtp", "-override-config", group), false);
+
+    Map<String, String> read = new LinkedHashMap<>();
+    read.put("logDir", "\u3000kg logs");
+    read.put("name", "\u3000\"x\"");
+    read.put("dir", "y");
+    assertEquals(read, spec.effectiveOverrides());
+    // The engine slot's thread count is forced into the group, which rewrites it.
+    List<String> rewritten = spec.withForcedOverrides(Map.of("numSearchThreads", "4"));
+    assertEquals(
+        List.of(
+            "katago",
+            "gtp",
+            "-override-config",
+            "logDir=\u3000kg logs,name=\u3000\"x\",dir=\"y\",numSearchThreads=4"),
+        rewritten);
+    read.put("numSearchThreads", "4");
+    assertEquals(read, KataGoCommandSpec.parse(rewritten, false).effectiveOverrides());
+  }
+
+  @Test
   void suppliedValueIsQuotedOnlyWhereKataGoWouldReadItOtherwise() {
     Map<String, String> forced = new LinkedHashMap<>();
     forced.put("logDir", "C:\\kg,logs\\");

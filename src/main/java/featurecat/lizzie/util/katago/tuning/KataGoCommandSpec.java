@@ -275,7 +275,7 @@ public final class KataGoCommandSpec {
         separator++;
       }
       if (separator == argument.length() || argument.charAt(separator) == ',') {
-        String item = argument.substring(itemStart, separator).trim();
+        String item = trimmed(argument.substring(itemStart, separator));
         if (!item.isEmpty()) {
           overrides.put(item, new OverrideEntry(item, "", false, ""));
         }
@@ -283,7 +283,7 @@ public final class KataGoCommandSpec {
         continue;
       }
 
-      String key = argument.substring(itemStart, separator).trim();
+      String key = trimmed(argument.substring(itemStart, separator));
       int valueStart = skipWhitespace(argument, separator + 1);
       StringBuilder quoted = new StringBuilder();
       int itemEnd = readQuotedValue(argument, valueStart, quoted);
@@ -293,10 +293,10 @@ public final class KataGoCommandSpec {
       } else {
         itemEnd = argument.indexOf(',', valueStart);
         if (itemEnd < 0) itemEnd = argument.length();
-        value = argument.substring(valueStart, itemEnd).trim();
+        value = trimmed(argument.substring(valueStart, itemEnd));
       }
       if (!key.isEmpty()) {
-        String written = argument.substring(valueStart, itemEnd).trim();
+        String written = trimmed(argument.substring(valueStart, itemEnd));
         overrides.put(key, new OverrideEntry(key, value, true, written));
       }
       itemStart = itemEnd + 1;
@@ -331,14 +331,30 @@ public final class KataGoCommandSpec {
     return -1;
   }
 
+  /**
+   * Whether KataGo skips {@code c} around keys and values (Global::isWhitespace and Global::trim):
+   * ASCII whitespace only, so a value keeps an ideographic or other Unicode space at either end.
+   */
+  private static boolean isKataGoWhitespace(char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\u000b' || c == '\f';
+  }
+
   private static int skipWhitespace(String text, int index) {
-    while (index < text.length() && Character.isWhitespace(text.charAt(index))) index++;
+    while (index < text.length() && isKataGoWhitespace(text.charAt(index))) index++;
     return index;
+  }
+
+  /** {@code text} without the whitespace KataGo trims at either end. */
+  private static String trimmed(String text) {
+    int start = skipWhitespace(text, 0);
+    int end = text.length();
+    while (end > start && isKataGoWhitespace(text.charAt(end - 1))) end--;
+    return text.substring(start, end);
   }
 
   /** {@code value} as written in an override, so that KataGo reads it back unchanged. */
   private static String writtenValue(String value) {
-    if (value.indexOf(',') < 0 && !value.startsWith("\"") && value.equals(value.trim())) {
+    if (value.indexOf(',') < 0 && !value.startsWith("\"") && value.equals(trimmed(value))) {
       return value;
     }
     return '"' + value.replace("\\", "\\\\").replace("\"", "\\\"") + '"';
@@ -411,8 +427,8 @@ public final class KataGoCommandSpec {
     Objects.requireNonNull(entries, "overrides");
     List<Map.Entry<String, String>> sorted = new ArrayList<>(entries.size());
     for (Map.Entry<String, String> entry : entries.entrySet()) {
-      String key = Objects.requireNonNull(entry.getKey(), "override key").trim();
-      String value = Objects.requireNonNull(entry.getValue(), "override value").trim();
+      String key = trimmed(Objects.requireNonNull(entry.getKey(), "override key"));
+      String value = trimmed(Objects.requireNonNull(entry.getValue(), "override value"));
       if (key.isEmpty()) {
         throw new IllegalArgumentException("Override key must not be empty");
       }
