@@ -234,7 +234,7 @@ class LoggingRuntimeTest {
       assertTrue(writerWaiting, "Writer must actually wait on the capture thread's file gate");
       assertFalse(Files.readString(active).contains("capture-gate-marker"));
       return null;
-    }, () -> false);
+    }, () -> false, TimeUnit.SECONDS.toNanos(3));
     assertTrue(runtime.awaitWritten(LogStream.APP, 5, TimeUnit.SECONDS));
     assertTrue(Files.readString(active).contains("capture-gate-marker"));
   }
@@ -256,7 +256,7 @@ class LoggingRuntimeTest {
             }, () -> {
               checkedCancellation.countDown();
               return cancelled.get();
-            })));
+            }, TimeUnit.SECONDS.toNanos(3))));
         try {
           assertTrue(checkedCancellation.await(5, TimeUnit.SECONDS));
           cancelled.set(true);
@@ -267,7 +267,7 @@ class LoggingRuntimeTest {
           cancelled.set(true);
         }
         return null;
-      }, () -> false);
+      }, () -> false, TimeUnit.SECONDS.toNanos(3));
     } finally {
       cancelled.set(true);
       executor.shutdownNow();

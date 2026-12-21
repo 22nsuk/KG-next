@@ -120,6 +120,14 @@ public final class DiagnosticBundleExporter {
     queuedRecordWaitNanos = TimeUnit.MILLISECONDS.toNanos(millis);
   }
 
+  // Per log source: long enough for Logback to finish an archive, short enough that a stuck one
+  // cannot hold a bundle.
+  private long archiveCompletionWaitNanos = TimeUnit.SECONDS.toNanos(3);
+
+  void setArchiveCompletionWaitForTests(long millis) {
+    archiveCompletionWaitNanos = TimeUnit.MILLISECONDS.toNanos(millis);
+  }
+
   private final Path outputDirectory;
   private final DiagnosticBundleLimits limits;
   private final PartialFileObserver partialFileObserver;
@@ -1409,7 +1417,7 @@ public final class DiagnosticBundleExporter {
     try {
       logFiles = runtime.captureLogFiles(logsDirectory.resolve(stem + ".log"),
           () -> listLogFiles(logsDirectory, stem, archiveBoundary, cutoff, jsonLines, cancel, true),
-          cancel);
+          cancel, archiveCompletionWaitNanos);
     } catch (ExportCancelledException e) {
       throw e;
     } catch (IOException e) {
