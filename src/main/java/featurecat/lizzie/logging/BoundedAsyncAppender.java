@@ -140,9 +140,11 @@ final class BoundedAsyncAppender extends UnsynchronizedAppenderBase<ILoggingEven
   }
 
   <T> T captureLogFiles(
-      LoggingRuntime.LogFileCapture<T> capture, java.util.function.BooleanSupplier cancelled)
+      LoggingRuntime.LogFileCapture<T> capture,
+      java.util.function.BooleanSupplier cancelled,
+      long archiveWaitNanos)
       throws java.io.IOException {
-    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+    long deadline = System.nanoTime() + archiveWaitNanos;
     while (true) {
       try {
         if (cancelled.getAsBoolean() || Thread.currentThread().isInterrupted()) {

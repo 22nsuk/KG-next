@@ -520,7 +520,10 @@ public final class LoggingRuntime {
   }
 
   <T> T captureLogFiles(
-      Path activeFile, LogFileCapture<T> capture, java.util.function.BooleanSupplier cancelled)
+      Path activeFile,
+      LogFileCapture<T> capture,
+      java.util.function.BooleanSupplier cancelled,
+      long archiveWaitNanos)
       throws IOException {
     BoundedAsyncAppender owner;
     synchronized (this) {
@@ -528,7 +531,9 @@ public final class LoggingRuntime {
           .filter(appender -> activeFile.equals(appender.activeFile())).findFirst().orElse(null);
     }
     // Helpers own their own writers; only host log files can share this runtime's rollover gate.
-    return owner == null ? capture.capture() : owner.captureLogFiles(capture, cancelled);
+    return owner == null
+        ? capture.capture()
+        : owner.captureLogFiles(capture, cancelled, archiveWaitNanos);
   }
 
   void awaitAppAndCrashPersistence() {

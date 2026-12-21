@@ -181,6 +181,12 @@ class DiagnosticBundleExporterTest {
           },
           "Fixture must expose the actual incomplete gzip before its trailer is written");
       var exporter = new DiagnosticBundleExporter(tempDir.resolve("compression-export"));
+      if (outcome.equals("timeout")) {
+        // The listener blocks while Logback holds its status-listener lock, so a crash log that
+        // rolls over meanwhile is held too and the export can wait out two sources. A 1 s wait
+        // per source keeps both inside the 5 s budget below.
+        exporter.setArchiveCompletionWaitForTests(1000);
+      }
       var captured = new java.util.ArrayList<java.nio.channels.FileChannel>();
       var reachedBoundary = new CountDownLatch(1);
       exporter.setLogSourceObserverForTests(
