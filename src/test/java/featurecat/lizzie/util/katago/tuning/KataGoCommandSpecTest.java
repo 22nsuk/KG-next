@@ -241,6 +241,81 @@ class KataGoCommandSpecTest {
   }
 
   @Test
+  void quotedValueIsOneEntryWithItsCommasAsKataGoReadsIt() {
+    // ConfigParser::parseCommaSeparated (KataGo 1.19.0): a value that starts with a double quote
+    // runs to the closing quote; \" and \\ are escapes and any other backslash stays.
+    List<String> command =
+        List.of(
+            "katago",
+            "gtp",
+            "-override-config",
+            "logDir = \"C:\\kg logs\\a,useFP16=false\" ,name=\"say \\\"hi\\\", \\\\ok\","
+                + "numSearchThreads=4");
+    KataGoCommandSpec spec = KataGoCommandSpec.parse(command);
+
+    Map<String, String> read = new LinkedHashMap<>();
+    read.put("logDir", "C:\\kg logs\\a,useFP16=false");
+    read.put("name", "say \"hi\", \\ok");
+    read.put("numSearchThreads", "4");
+    assertEquals(read, spec.effectiveOverrides());
+    assertFalse(spec.overrideValue("useFP16").isPresent());
+    // A value KG-next read is written back as the command had it.
+    List<String> forced = spec.withForcedOverrides(Map.of("numSearchThreads", "1"));
+    assertEquals(
+        List.of(
+            "katago",
+            "gtp",
+            "-override-config",
+            "logDir=\"C:\\kg logs\\a,useFP16=false\",name=\"say \\\"hi\\\", \\\\ok\","
+                + "numSearchThreads=1"),
+        forced);
+    read.put("numSearchThreads", "1");
+    assertEquals(read, KataGoCommandSpec.parse(forced).effectiveOverrides());
+    // So is a value another command inherits.
+    assertEquals(
+        List.of(
+            "katago",
+            "analysis",
+            "-override-config",
+            "logDir=\"C:\\kg logs\\a,useFP16=false\",name=\"say \\\"hi\\\", \\\\ok\","
+                + "numSearchThreads=4"),
+        KataGoCommandSpec.parse(List.of("katago", "analysis"))
+            .withInheritedOverrides(spec, key -> true));
+  }
+
+  @Test
+  void suppliedValueIsQuotedOnlyWhereKataGoWouldReadItOtherwise() {
+    Map<String, String> forced = new LinkedHashMap<>();
+    forced.put("logDir", "C:\\kg,logs\\");
+    forced.put("name", "\"quoted\" start");
+    forced.put("plain", "C:\\dir\\a\"b.txt");
+
+    List<String> command =
+        KataGoCommandSpec.parse(List.of("katago", "gtp")).withForcedOverrides(forced);
+
+    assertEquals(
+        List.of(
+            "katago",
+            "gtp",
+            "-override-config",
+            "logDir=\"C:\\\\kg,logs\\\\\",name=\"\\\"quoted\\\" start\",plain=C:\\dir\\a\"b.txt"),
+        command);
+    assertEquals(forced, KataGoCommandSpec.parse(command).effectiveOverrides());
+  }
+
+  @Test
+  void entryKataGoRefusesIsWrittenBackAsTheCommandHadIt() {
+    // KataGo stops on each of these; the engine, not KG-next, reports it.
+    for (String group : List.of("logDir=\"a,b", "logDir=\"a\" b,c=1", "flag,c=1")) {
+      List<String> command = List.of("katago", "gtp", "-override-config", group);
+      assertEquals(
+          List.of("katago", "gtp", "-override-config", group + ",numSearchThreads=1"),
+          KataGoCommandSpec.parse(command).withForcedOverrides(Map.of("numSearchThreads", "1")),
+          group);
+    }
+  }
+
+  @Test
   void missingManagedKeysHaveDeterministicOrder() {
     KataGoCommandSpec spec = KataGoCommandSpec.parse(List.of("katago", "analysis"));
     Map<String, String> managed = new LinkedHashMap<>();

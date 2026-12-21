@@ -23,6 +23,16 @@ import java.util.function.Predicate;
  * the option is always written as {@code -override-config}. A command with one group or none is
  * rendered as it was when all groups were folded into one.
  *
+ * <p>Each group is read as KataGo reads it (ConfigParser::parseCommaSeparated, KataGo 1.19.0 and
+ * the bundled engines): {@code key=value} entries separated by commas, where a value that starts
+ * with a double quote runs to the closing quote and may contain commas, with {@code \"} and {@code
+ * \\} as escapes. A value KG-next read is written back as the command had it; a value KG-next
+ * supplies is quoted when KataGo would otherwise read it differently. KataGo 1.18 and older split
+ * every comma, so a quoted value with a comma means something else to them. KataGo stops on an
+ * entry without {@code =} and on a quoted value without its closing quote or with text after it;
+ * KG-next keeps such an entry as written, reading a broken quoted value up to the next comma, so
+ * that the engine reports it.
+ *
  * <p>The queries treat all groups as one map in which a later occurrence of a key supplies the
  * value. They do not model KataGo's removal of mutually exclusive keys between groups.
  */
@@ -157,7 +167,8 @@ public final class KataGoCommandSpec {
       OverrideGroup inherited = addGroup(result);
       for (OverrideEntry entry : entries) {
         if (inheritedKey.test(entry.key)) {
-          inherited.entries.put(entry.key, OverrideEntry.assigned(entry.key, entry.value));
+          inherited.entries.put(
+              entry.key, entry.assigned ? entry : OverrideEntry.assigned(entry.key, entry.value));
         }
       }
     }
@@ -168,24 +179,86 @@ public final class KataGoCommandSpec {
     return OVERRIDE_CONFIG.equals(token) || LONG_OVERRIDE_CONFIG.equals(token);
   }
 
+  /** Reads one {@code -override-config} value with KataGo's rules (see the class comment). */
   private static LinkedHashMap<String, OverrideEntry> parseOverrides(String argument) {
     Objects.requireNonNull(argument, "override-config value");
     LinkedHashMap<String, OverrideEntry> overrides = new LinkedHashMap<>();
-    for (String candidate : argument.split(",", -1)) {
-      String trimmed = candidate.trim();
-      if (trimmed.isEmpty()) {
+    int itemStart = 0;
+    while (itemStart < argument.length()) {
+      int separator = itemStart;
+      while (separator < argument.length()
+          && argument.charAt(separator) != '='
+          && argument.charAt(separator) != ',') {
+        separator++;
+      }
+      if (separator == argument.length() || argument.charAt(separator) == ',') {
+        String item = argument.substring(itemStart, separator).trim();
+        if (!item.isEmpty()) {
+          overrides.put(item, new OverrideEntry(item, "", false, ""));
+        }
+        itemStart = separator + 1;
         continue;
       }
 
-      int separator = trimmed.indexOf('=');
-      String key = separator < 0 ? trimmed : trimmed.substring(0, separator).trim();
-      String value = separator < 0 ? "" : trimmed.substring(separator + 1).trim();
-      if (key.isEmpty()) {
-        continue;
+      String key = argument.substring(itemStart, separator).trim();
+      int valueStart = skipWhitespace(argument, separator + 1);
+      StringBuilder quoted = new StringBuilder();
+      int itemEnd = readQuotedValue(argument, valueStart, quoted);
+      String value;
+      if (itemEnd >= 0) {
+        value = quoted.toString();
+      } else {
+        itemEnd = argument.indexOf(',', valueStart);
+        if (itemEnd < 0) itemEnd = argument.length();
+        value = argument.substring(valueStart, itemEnd).trim();
       }
-      overrides.put(key, new OverrideEntry(key, value, separator >= 0));
+      if (!key.isEmpty()) {
+        String written = argument.substring(valueStart, itemEnd).trim();
+        overrides.put(key, new OverrideEntry(key, value, true, written));
+      }
+      itemStart = itemEnd + 1;
     }
     return overrides;
+  }
+
+  /**
+   * Reads a double-quoted value at {@code start} into {@code value} as KataGo does: {@code \"}
+   * and {@code \\} are escapes and any other backslash is kept, so that paths like {@code
+   * "C:\dir"} work. Returns the index of the comma or end that follows it, or -1 when there is no
+   * quoted value there or KataGo would refuse it.
+   */
+  private static int readQuotedValue(String argument, int start, StringBuilder value) {
+    if (start >= argument.length() || argument.charAt(start) != '"') return -1;
+    int index = start + 1;
+    while (index < argument.length()) {
+      char c = argument.charAt(index);
+      if (c == '\\'
+          && index + 1 < argument.length()
+          && (argument.charAt(index + 1) == '"' || argument.charAt(index + 1) == '\\')) {
+        value.append(argument.charAt(index + 1));
+        index += 2;
+      } else if (c == '"') {
+        int end = skipWhitespace(argument, index + 1);
+        return end == argument.length() || argument.charAt(end) == ',' ? end : -1;
+      } else {
+        value.append(c);
+        index++;
+      }
+    }
+    return -1;
+  }
+
+  private static int skipWhitespace(String text, int index) {
+    while (index < text.length() && Character.isWhitespace(text.charAt(index))) index++;
+    return index;
+  }
+
+  /** {@code value} as written in an override, so that KataGo reads it back unchanged. */
+  private static String writtenValue(String value) {
+    if (value.indexOf(',') < 0 && !value.startsWith("\"") && value.equals(value.trim())) {
+      return value;
+    }
+    return '"' + value.replace("\\", "\\\\").replace("\"", "\\\"") + '"';
   }
 
   private List<OverrideGroup> copyGroups() {
@@ -221,7 +294,7 @@ public final class KataGoCommandSpec {
         }
         value.append(entry.key);
         if (entry.assigned) {
-          value.append('=').append(entry.value);
+          value.append('=').append(entry.written);
         }
       }
       result.add(OVERRIDE_CONFIG);
@@ -259,17 +332,21 @@ public final class KataGoCommandSpec {
 
   private static final class OverrideEntry {
     private final String key;
+    /** The value KataGo reads. */
     private final String value;
     private final boolean assigned;
+    /** The value as it is written in the command. */
+    private final String written;
 
-    private OverrideEntry(String key, String value, boolean assigned) {
+    private OverrideEntry(String key, String value, boolean assigned, String written) {
       this.key = key;
       this.value = value;
       this.assigned = assigned;
+      this.written = written;
     }
 
     private static OverrideEntry assigned(String key, String value) {
-      return new OverrideEntry(key, value, true);
+      return new OverrideEntry(key, value, true, writtenValue(value));
     }
   }
 }

@@ -245,18 +245,7 @@ class KataGoRuntimeHelperCudaInt8Test {
   @Test
   void launchWithFp16OffProbesThatWayAndKeepsInt8Off() throws Exception {
     assumeShell();
-    // Like KataGo: the INT8 kernels run only together with FP16.
-    fakeEngineScript(
-        "case \"$*\" in *cudaUseFP16=false*) ;; *) printf '%s\\n' '"
-            + QKV
-            + "' '"
-            + FFN
-            + "' ;; esac\n"
-            + "printf '%s\\n' '"
-            + GRAPHS
-            + "' '"
-            + THROUGHPUT
-            + "'\nexit 0\n");
+    fakeEngineWithInt8OnlyInFp16();
     List<String> fp16 = command(model);
     List<String> fp32 = new ArrayList<>(fp16);
     fp32.addAll(List.of("-override-config", "cudaUseFP16=false"));
@@ -279,6 +268,21 @@ class KataGoRuntimeHelperCudaInt8Test {
     assertEquals(Optional.empty(), preparedInt8(fp32, LaunchPurpose.MAIN_GTP, launch));
     assertFalse(launch.injectsInt8(engine, fp32, LaunchPurpose.MAIN_GTP));
     assertEquals(2, probeRuns());
+  }
+
+  @Test
+  void quotedValueThatNamesAKeyIsNoSettingOfTheProbe() throws Exception {
+    assumeShell();
+    fakeEngineWithInt8OnlyInFp16();
+    List<String> launch = new ArrayList<>(command(model));
+    // KataGo reads the quoted log folder as one value; the engine runs with FP16.
+    launch.addAll(List.of("-override-config", "logDir=\"kg logs,useFP16=false\""));
+
+    assertEquals(Int8Decision.ACTIVE, resolve(launch, LaunchPurpose.MAIN_GTP).int8());
+
+    assertEquals(1, probeRuns());
+    String probe = Files.readString(runs, StandardCharsets.UTF_8);
+    assertFalse(probe.contains("useFP16"), probe);
   }
 
   @Test
@@ -710,6 +714,24 @@ class KataGoRuntimeHelperCudaInt8Test {
     }
     body.append("exit ").append(exitCode).append('\n');
     fakeEngineScript(body.toString());
+  }
+
+  /**
+   * Like KataGo: a probe prints the INT8 lines only while FP16 is on, which is the default; {@code
+   * useFP16} or {@code cudaUseFP16} set to false turns it off.
+   */
+  private void fakeEngineWithInt8OnlyInFp16() throws IOException {
+    fakeEngineScript(
+        "case \"$*\" in *[uU]seFP16=false*) ;; *) printf '%s\\n' '"
+            + QKV
+            + "' '"
+            + FFN
+            + "' ;; esac\n"
+            + "printf '%s\\n' '"
+            + GRAPHS
+            + "' '"
+            + THROUGHPUT
+            + "'\nexit 0\n");
   }
 
   /** A katago that records each run and its arguments, then runs the shell {@code body}. */

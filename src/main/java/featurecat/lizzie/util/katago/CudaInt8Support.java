@@ -17,7 +17,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -168,16 +167,6 @@ public final class CudaInt8Support {
    */
   private static final Map<String, Map<String, DisableMarker>> SESSION_MARKERS =
       new ConcurrentHashMap<>();
-
-  private static final AtomicLong CLEARS = new AtomicLong();
-
-  /**
-   * How many times {@link #clearStoredState} ran in this process. A failure kept outside this
-   * class for this session holds only while the count is unchanged.
-   */
-  public static long clearCount() {
-    return CLEARS.get();
-  }
 
   /** Remembers the INT8 decision a launch of {@code purpose} made. */
   public static void recordDecision(String purpose, Int8Decision decision) {
@@ -675,11 +664,11 @@ public final class CudaInt8Support {
   public static void writeDisableMarker(String signature, FailureReason reason, String evidence)
       throws IOException {
     synchronized (FILE_LOCK) {
+      // Held here even after holdDisableMarker: "check now / retry" may have cleared it since.
       DisableMarker marker =
-          new DisableMarker(
-              signature, reason, System.currentTimeMillis(), sanitizeEvidence(evidence));
-      DisableMarker first = sessionMarkers().putIfAbsent(signature, marker);
-      if (first != null) marker = first;
+          hold(
+              new DisableMarker(
+                  signature, reason, System.currentTimeMillis(), sanitizeEvidence(evidence)));
       for (DisableMarker stored : storedDisableMarkers()) {
         if (stored.signature().equals(signature)) return;
       }
@@ -692,6 +681,24 @@ public final class CudaInt8Support {
               marker.evidence());
       replaceLine(DISABLED_FILE, signature, line);
     }
+  }
+
+  /**
+   * Turns INT8 off for an engine, driver and GPU set for this session at once, without waiting for
+   * a marker being saved; {@link #writeDisableMarker} then saves it. A caller that makes a failure
+   * visible to other threads before saving its marker holds the marker first, so that a launch
+   * deciding on that failure finds INT8 off before it could probe. Keeps the first reason.
+   */
+  public static void holdDisableMarker(String signature, FailureReason reason, String evidence) {
+    hold(
+        new DisableMarker(
+            signature, reason, System.currentTimeMillis(), sanitizeEvidence(evidence)));
+  }
+
+  /** Makes {@code marker} this session's for its key unless one is there; returns the one there. */
+  private static DisableMarker hold(DisableMarker marker) {
+    DisableMarker first = sessionMarkers().putIfAbsent(marker.signature(), marker);
+    return first == null ? marker : first;
   }
 
   private static Map<String, DisableMarker> sessionMarkers() {
@@ -708,7 +715,6 @@ public final class CudaInt8Support {
    */
   public static void clearStoredState() throws IOException {
     synchronized (FILE_LOCK) {
-      CLEARS.incrementAndGet();
       sessionMarkers().clear();
       Path directory = optionsDirectory();
       if (directory == null) return;

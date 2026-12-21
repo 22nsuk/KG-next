@@ -75,7 +75,8 @@ configuration opened through a link hashes the file KataGo reads. An unavailable
 unsupported include is a fingerprint failure, not permission to skip validation.
 
 `commandSemantics` contains the final effective non-tuning inline `override-config`
-settings, including existing launch policies. Visit/time limits, numerical
+settings as KataGo reads them (a quoted value is one value, commas included),
+including existing launch policies. Visit/time limits, numerical
 precision, search parameters and `analysisPVLen` remain part of the comparison.
 Managed concurrency keys and output locations (`homeDataDir`, `logDir`, `logFile`,
 `logDirDated`) are excluded, since each evidence run has its own output directory.

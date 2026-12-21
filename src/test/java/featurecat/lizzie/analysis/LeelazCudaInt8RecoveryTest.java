@@ -168,66 +168,95 @@ class LeelazCudaInt8RecoveryTest {
   }
 
   @Test
-  void restartRunsWithoutInt8WhileTheFailureMarkerIsStillBeingWritten() throws Exception {
-    Assumptions.assumeTrue(
-        Files.isExecutable(Path.of("/bin/sh")), "The synthetic engine is a POSIX shell script.");
+  void restartAfterAFailureLineDecidesWithoutInt8BeforeAnyProbeWhileTheMarkerIsSaved()
+      throws Exception {
+    assumeShell();
     List<String> launch = passingInt8Launch();
-    assertEquals(
-        CudaKernelOptions.Int8Decision.ACTIVE,
-        KataGoRuntimeHelper.resolveCudaKernelChoice(
-                enginePath,
-                launch,
-                CudaKernelOptions.Choice.current(),
-                KataGoRuntimeHelper.LaunchPurpose.MAIN_GTP)
-            .int8());
     RecordingInt8Leelaz engine = new RecordingInt8Leelaz();
     Object binding = bindInt8Launch(engine, new ExitedProcess(1, ""));
-    Thread stderrReader =
+    assertRestartDecidesWithoutInt8WhileTheMarkerIsSaved(
+        launch,
+        engine,
+        () -> observe(engine, binding, "ERROR: NN server thread failed: Got nonfinite for policy"));
+  }
+
+  @Test
+  void restartAfterAnImplausibleValueDecidesWithoutInt8BeforeAnyProbeWhileTheMarkerIsSaved()
+      throws Exception {
+    assumeShell();
+    List<String> launch = passingInt8Launch();
+    RecordingInt8Leelaz engine = new RecordingInt8Leelaz();
+    setField(engine, "isKatago", true);
+    bindInt8Launch(engine, new ExitedProcess(0, ""));
+    assertRestartDecidesWithoutInt8WhileTheMarkerIsSaved(
+        launch,
+        engine,
+        () ->
+            assertThrows(
+                InvocationTargetException.class,
+                () -> invoke(engine, "parseAnalysisInfoPayload", CORRUPT)));
+  }
+
+  /**
+   * Runs {@code failure} on a reader thread of an INT8 launch whose passing check was not kept,
+   * and decides the restart after the failure is published and before its marker is saved. The
+   * engine is bound after {@link #passingInt8Launch} wrote it, as a launch takes its disable key.
+   */
+  private void assertRestartDecidesWithoutInt8WhileTheMarkerIsSaved(
+      List<String> launch, Leelaz engine, ThrowingRunnable failure) throws Exception {
+    assertEquals(CudaKernelOptions.Int8Decision.ACTIVE, decide(launch).int8());
+    // The pass was not kept, so a decision that misses the failure would probe again.
+    CudaInt8Support.forgetStoredProbes();
+    AtomicReference<Throwable> readerError = new AtomicReference<>();
+    Thread reader =
         new Thread(
             () -> {
               try {
-                observe(engine, binding, "ERROR: NN server thread failed: Got nonfinite for policy");
-              } catch (Exception failure) {
-                throw new IllegalStateException(failure);
+                failure.run();
+              } catch (Throwable error) {
+                readerError.set(error);
               }
             });
-    boolean int8Failed;
+    Path savedMarkers = CudaInt8Support.optionsDirectory().resolve("int8-disabled-v2.txt");
     CudaKernelOptions.Choice restart;
-    // The reader publishes the failure, then waits here to write the marker: the window in which
-    // an automatic restart decides.
+    // The reader publishes the failure, then waits here to save the marker: the window in which
+    // an automatic restart decides. This thread holds the lock, so its own reads of the stored
+    // state do not wait for the reader.
     synchronized (storeLock()) {
-      stderrReader.start();
+      reader.start();
       awaitPublishedFailure(engine);
-      assertTrue(CudaInt8Support.disableMarkers().isEmpty(), "the marker is not written yet");
-      int8Failed = (Boolean) invoke(engine, "beginCudaInt8Launch");
-      restart = resolveForStart(launch, int8Failed);
+      assertFalse(Files.exists(savedMarkers), "the marker is not saved yet");
+      restart = decide(launch);
     }
-    stderrReader.join(TimeUnit.SECONDS.toMillis(5));
-    assertFalse(stderrReader.isAlive());
+    reader.join(TimeUnit.SECONDS.toMillis(5));
+    assertFalse(reader.isAlive());
+    assertEquals(null, readerError.get());
 
-    assertTrue(int8Failed);
     assertEquals(CudaKernelOptions.Int8Decision.OFF_FAILED, restart.int8());
+    assertEquals(1, probeRuns(), "the restart ran no INT8 probe");
     assertEquals(
         "OFF_FAILED",
         CudaInt8Support.diagnosticSnapshot(KataGoRuntimeHelper.cachedNvidiaHardware())
             .getJSONObject("lastDecisions")
             .getJSONObject("MAIN_GTP")
             .getString("decision"));
-    // The start reads the failure once; the marker the reader wrote keeps INT8 off from then on.
-    assertFalse((Boolean) invoke(engine, "beginCudaInt8Launch"));
-    assertEquals(
-        CudaKernelOptions.Int8Decision.OFF_FAILED, resolveForStart(launch, false).int8());
+    assertTrue(Files.exists(savedMarkers), "the reader saved the marker once it could");
   }
 
   @Test
   void checkNowAfterAnInt8FailureLetsTheNextStartDecideAgain() throws Exception {
+    assumeShell();
+    List<String> launch = passingInt8Launch();
     RecordingInt8Leelaz engine = new RecordingInt8Leelaz();
     Object binding = bindInt8Launch(engine, new ExitedProcess(1, ""));
     observe(engine, binding, "ERROR: NN server thread failed: Got nonfinite for policy");
+    assertEquals(CudaKernelOptions.Int8Decision.OFF_FAILED, decide(launch).int8());
+    assertEquals(0, probeRuns());
 
     CudaInt8Support.clearStoredState();
 
-    assertFalse((Boolean) invoke(engine, "beginCudaInt8Launch"));
+    assertEquals(CudaKernelOptions.Int8Decision.ACTIVE, decide(launch).int8());
+    assertEquals(1, probeRuns());
   }
 
   @Test
@@ -337,10 +366,15 @@ class LeelazCudaInt8RecoveryTest {
     assertEquals(0, process.destroyCount);
   }
 
-  /** Makes the engine a KataGo whose INT8 check passes; returns a launch with a model and config. */
+  /**
+   * Makes the engine a KataGo whose INT8 check passes and that counts its runs; returns a launch
+   * with a model and config.
+   */
   private List<String> passingInt8Launch() throws IOException {
     String script =
-        "#!/bin/sh\nprintf '%s\\n'"
+        "#!/bin/sh\nprintf 'RUN\\n' >> '"
+            + probeRunsFile()
+            + "'\nprintf '%s\\n'"
             + " 'Cuda backend: using INT8 for attention QKV projections'"
             + " 'Cuda backend: using INT8 for transformer FFN projections'"
             + " 'Cuda backend thread 0: using CUDA graphs for forward passes at batch sizes up to 64'"
@@ -354,18 +388,31 @@ class LeelazCudaInt8RecoveryTest {
         enginePath.toString(), "gtp", "-model", modelPath.toString(), "-config", config.toString());
   }
 
-  private CudaKernelOptions.Choice resolveForStart(List<String> launch, boolean int8Failed)
-      throws Exception {
-    Method method =
-        Leelaz.class.getDeclaredMethod(
-            "resolveCudaInt8ForStart",
-            Path.class,
-            List.class,
-            CudaKernelOptions.Choice.class,
-            boolean.class);
-    method.setAccessible(true);
-    return (CudaKernelOptions.Choice)
-        method.invoke(null, enginePath, launch, CudaKernelOptions.Choice.current(), int8Failed);
+  /** The INT8 decision a start of the main engine makes for {@code launch}. */
+  private CudaKernelOptions.Choice decide(List<String> launch) throws IOException {
+    return KataGoRuntimeHelper.resolveCudaKernelChoice(
+        enginePath,
+        launch,
+        CudaKernelOptions.Choice.current(),
+        KataGoRuntimeHelper.LaunchPurpose.MAIN_GTP);
+  }
+
+  private Path probeRunsFile() {
+    return root.resolve("probe-runs.txt");
+  }
+
+  private int probeRuns() throws IOException {
+    Path runs = probeRunsFile();
+    return Files.exists(runs) ? Files.readAllLines(runs, StandardCharsets.UTF_8).size() : 0;
+  }
+
+  private interface ThrowingRunnable {
+    void run() throws Exception;
+  }
+
+  private static void assumeShell() {
+    Assumptions.assumeTrue(
+        Files.isExecutable(Path.of("/bin/sh")), "The synthetic engine is a POSIX shell script.");
   }
 
   private static Object storeLock() throws Exception {

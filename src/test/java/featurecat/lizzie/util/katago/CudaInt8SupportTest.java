@@ -416,6 +416,26 @@ class CudaInt8SupportTest {
   }
 
   @Test
+  void heldMarkerIsInForceBeforeItIsSavedAndItsSaveKeepsTheFirstReason() throws Exception {
+    CudaInt8Support.holdDisableMarker("engine-a", FailureReason.RUNTIME_NONFINITE, "first");
+
+    assertEquals(
+        FailureReason.RUNTIME_NONFINITE,
+        CudaInt8Support.disableMarker("engine-a").orElseThrow().reason());
+    assertFalse(Files.exists(storedFile(CudaInt8Support.DISABLED_FILE)), "held, not saved");
+
+    CudaInt8Support.writeDisableMarker("engine-a", FailureReason.RUNTIME_CUDA_ERROR, "second");
+    String saved =
+        Files.readString(storedFile(CudaInt8Support.DISABLED_FILE), StandardCharsets.UTF_8);
+    assertTrue(saved.startsWith("engine-a\tRUNTIME_NONFINITE\t"), saved);
+
+    // "Check now / retry" clears a marker that is only held, too.
+    CudaInt8Support.holdDisableMarker("engine-b", FailureReason.RUNTIME_NONFINITE, "held");
+    CudaInt8Support.clearStoredState();
+    assertTrue(CudaInt8Support.disableMarkers().isEmpty());
+  }
+
+  @Test
   void markerThatCannotBeSavedHoldsForTheSessionAndALaterSaveKeepsItsReason()
       throws Exception {
     // A file where the options folder belongs: every save fails.
