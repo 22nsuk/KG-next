@@ -534,14 +534,14 @@ class KataGoRuntimeLayeredTuningTest {
                   "-model",
                   base.activeWeightPath.toString(),
                   "-override-config",
-                  "zeta=1,numSearchThreads=3,alpha=2,flag"),
+                  "zeta=1,numSearchThreads=3,alpha=2"),
               policy);
       SetupSnapshot snapshot = KataGoAutoSetupHelper.inspectSavedEngine(entry);
 
       // The inherited keys keep the sorted order and key=value form KG-next has always sent.
       assertEquals(
           List.of(
-              "alpha=2,flag=,zeta=1,"
+              "alpha=2,zeta=1,"
                   + "logAllGTPCommunication=false,logSearchInfo=false,logToStderr=false"),
           overrideGroups(KataGoRuntimeHelper.buildBenchmarkCommand(snapshot)));
     } finally {

@@ -220,18 +220,18 @@ class KataGoCommandSpecTest {
   void commandsWithOneGroupOrNoneRenderAsBefore() {
     KataGoCommandSpec single =
         KataGoCommandSpec.parse(
-            List.of("katago", "gtp", "--override-config", " a=1,,flag , b = 2 ", "-model", "m"));
+            List.of("katago", "gtp", "--override-config", " a=1,, , b = 2 ", "-model", "m"));
     Map<String, String> forced = new LinkedHashMap<>();
     forced.put("c", "4");
     forced.put("b", "3");
     assertEquals(
-        List.of("katago", "gtp", "-override-config", "a=1,flag,b=3,c=4", "-model", "m"),
+        List.of("katago", "gtp", "-override-config", "a=1,b=3,c=4", "-model", "m"),
         single.withForcedOverrides(forced));
     Map<String, String> managed = new LinkedHashMap<>();
     managed.put("d", "5");
     managed.put("b", "9");
     assertEquals(
-        List.of("katago", "gtp", "-override-config", "a=1,flag,b=2,d=5", "-model", "m"),
+        List.of("katago", "gtp", "-override-config", "a=1,b=2,d=5", "-model", "m"),
         single.withManagedOverrides(managed));
 
     KataGoCommandSpec empty =
@@ -243,10 +243,10 @@ class KataGoCommandSpecTest {
   }
 
   @Test
-  void quotedValueIsOneEntryWithItsCommasAsKataGoReadsIt() {
-    // ConfigParser::parseCommaSeparated (KataGo 1.19.0): a value that starts with a double quote
-    // runs to the closing quote; \" and \\ are escapes and any other backslash stays. These
-    // groups reach KataGo as they are, as on Linux and macOS.
+  void aValueKgNextReadIsWrittenBackAsTheCommandHadIt() {
+    // What KataGo reads from such groups, and from them rewritten, is checked against KataGo's own
+    // parser in KataGoCommandSpecVectorTest. These groups reach KataGo as they are, as on Linux
+    // and macOS.
     List<String> command =
         List.of(
             "katago",
@@ -256,14 +256,6 @@ class KataGoCommandSpecTest {
                 + "numSearchThreads=4");
     KataGoCommandSpec spec = KataGoCommandSpec.parse(command, false);
 
-    Map<String, String> read = new LinkedHashMap<>();
-    read.put("logDir", "C:\\kg logs\\a,useFP16=false");
-    read.put("name", "say \"hi\", \\ok");
-    read.put("numSearchThreads", "4");
-    assertEquals(read, spec.effectiveOverrides());
-    assertFalse(spec.overrideValue("useFP16").isPresent());
-    // A value KG-next read is written back as the command had it.
-    List<String> forced = spec.withForcedOverrides(Map.of("numSearchThreads", "1"));
     assertEquals(
         List.of(
             "katago",
@@ -271,9 +263,7 @@ class KataGoCommandSpecTest {
             "-override-config",
             "logDir=\"C:\\kg logs\\a,useFP16=false\",name=\"say \\\"hi\\\", \\\\ok\","
                 + "numSearchThreads=1"),
-        forced);
-    read.put("numSearchThreads", "1");
-    assertEquals(read, KataGoCommandSpec.parse(forced, false).effectiveOverrides());
+        spec.withForcedOverrides(Map.of("numSearchThreads", "1")));
     // So is a value another command inherits.
     assertEquals(
         List.of(
@@ -287,33 +277,8 @@ class KataGoCommandSpecTest {
   }
 
   @Test
-  void onlyTheWhitespaceKataGoTrimsLeavesAValue() {
-    // ConfigParser::parseCommaSeparated skips and trims ASCII whitespace only (Global::trim), so a
-    // value keeps an ideographic space at its start, and one before a quote makes it unquoted.
-    String group = "logDir=\u3000kg logs ,name= \u3000\"x\",dir=\t\"y\"";
-    KataGoCommandSpec spec =
-        KataGoCommandSpec.parse(List.of("katago", "gtp", "-override-config", group), false);
-
-    Map<String, String> read = new LinkedHashMap<>();
-    read.put("logDir", "\u3000kg logs");
-    read.put("name", "\u3000\"x\"");
-    read.put("dir", "y");
-    assertEquals(read, spec.effectiveOverrides());
-    // The engine slot's thread count is forced into the group, which rewrites it.
-    List<String> rewritten = spec.withForcedOverrides(Map.of("numSearchThreads", "4"));
-    assertEquals(
-        List.of(
-            "katago",
-            "gtp",
-            "-override-config",
-            "logDir=\u3000kg logs,name=\u3000\"x\",dir=\"y\",numSearchThreads=4"),
-        rewritten);
-    read.put("numSearchThreads", "4");
-    assertEquals(read, KataGoCommandSpec.parse(rewritten, false).effectiveOverrides());
-  }
-
-  @Test
   void suppliedValueIsQuotedOnlyWhereKataGoWouldReadItOtherwise() {
+    // KataGoCommandSpecVectorTest has KataGo read these written forms.
     Map<String, String> forced = new LinkedHashMap<>();
     forced.put("logDir", "C:\\kg,logs\\");
     forced.put("name", "\"quoted\" start");
@@ -330,19 +295,6 @@ class KataGoCommandSpecTest {
             "logDir=\"C:\\\\kg,logs\\\\\",name=\"\\\"quoted\\\" start\",plain=C:\\dir\\a\"b.txt"),
         command);
     assertEquals(forced, KataGoCommandSpec.parse(command, false).effectiveOverrides());
-  }
-
-  @Test
-  void entryKataGoRefusesIsWrittenBackAsTheCommandHadIt() {
-    // KataGo stops on each of these; the engine, not KG-next, reports it.
-    for (String group : List.of("logDir=\"a,b", "logDir=\"a\" b,c=1", "flag,c=1")) {
-      List<String> command = List.of("katago", "gtp", "-override-config", group);
-      assertEquals(
-          List.of("katago", "gtp", "-override-config", group + ",numSearchThreads=1"),
-          KataGoCommandSpec.parse(command, false)
-              .withForcedOverrides(Map.of("numSearchThreads", "1")),
-          group);
-    }
   }
 
   @Test
