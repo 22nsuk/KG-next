@@ -2,7 +2,6 @@
 
 from pathlib import Path
 import ast
-import fnmatch
 import json
 import os
 import re
@@ -16,11 +15,79 @@ from unittest.mock import patch
 
 from scripts import run_local_ci
 
-# Test classes that call DesktopProbeProcess.requireDisplay() but that no lane selects, with why.
-DISPLAY_TESTS_WITHOUT_A_LANE = {
+REPOSITORY = Path(__file__).resolve().parents[1]
+
+# Test classes that call DesktopProbeProcess.requireDisplay() but that hosted CI does not run:
+# why, and how to run them by hand.
+DISPLAY_TESTS_NOT_HOSTED = {
+    "featurecat.lizzie.gui.ConfigPersistenceAcceptanceTest":
+        "local acceptance scenario: run_acceptance.py --scenario settings",
     "featurecat.lizzie.gui.MeasuredTuningDesktopTest":
-        "needs one local NVIDIA GPU; run it by hand with -Dlizzie.measured.desktop=true",
+        "needs one local NVIDIA GPU: -Dlizzie.measured.desktop=true",
+    "featurecat.lizzie.gui.QuickAnalysisAcceptanceIT":
+        "local acceptance scenario with a real engine and model: "
+        "run_acceptance.py --scenario quick-analysis",
+    "featurecat.lizzie.gui.TensorRtRepairAcceptanceTest":
+        "local Windows group: run_local_ci.py --profile windows --group tensorrt-ui",
 }
+
+
+def surefire_selects(selector: str, classname: str) -> bool:
+    """Whether -Dtest=selector picks the class, by Surefire's rules for class names."""
+    patterns = [item.strip().partition("#")[0] for item in selector.split(",")]
+    if any(not pattern or pattern.startswith(("!", "%regex[")) for pattern in patterns):
+        raise ValueError(f"cannot tell which classes -Dtest={selector} selects")
+    wildcards = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
+    for pattern in patterns:
+        # A name is a path pattern that may start at any package; "*" and "?" stay in one package.
+        pattern = re.sub(r"\.(java|class|\*)$", "", pattern).replace(".", "/")
+        regex = "".join(
+            wildcards.get(part) or re.escape(part)
+            for part in re.split(r"(\*\*/|\*\*|\*|\?)", pattern)
+        )
+        if re.fullmatch(f"(?:.*/)?{regex}", classname.replace(".", "/")):
+            return True
+    return False
+
+
+def hosted_display_selectors(workflows: dict[str, str]) -> list[str]:
+    """The -Dtest values that the workflows reached from ci.yml run with a required display."""
+    acceptance = ast.parse((REPOSITORY / "scripts" / "run_acceptance.py").read_text(encoding="utf-8"))
+    scenarios = next(
+        ast.literal_eval(node.value) for node in acceptance.body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == "SCENARIOS" for target in node.targets)
+    )
+    selectors = []
+    pending, reached = ["ci.yml"], set()
+    while pending:
+        name = pending.pop()
+        if name in reached:
+            continue
+        reached.add(name)
+        text = re.sub(r"^\s*#.*$", "", workflows[name], flags=re.M)
+        pending += re.findall(r"uses: \./\.github/workflows/(\S+)", text)
+        for step in re.split(r"^\s+- name: ", text, flags=re.M):
+            commands = [step]
+            for arguments in re.findall(r"run_local_ci\.py([^\n]*)", step):
+                profile = re.search(r"--profile (\w+)", arguments)
+                group = re.search(r"--group (\S+)", arguments)
+                commands += [
+                    " ".join(command.command) for command in run_local_ci.build_steps(
+                        profile[1] if profile else "portable", "mvn", "bash", "pwsh",
+                        group[1] if group else "all",
+                    )
+                ]
+            for command in commands:
+                if "-Dlizzie.desktop.required=true" in command:
+                    selectors += re.findall(r"-Dtest=([^'\"\s]+)", command)
+            if "run_acceptance.py" in step:
+                selectors += [
+                    f"featurecat.lizzie.gui.{classname}"
+                    for scenario in re.findall(r"--scenario\W+([\w-]+)", step)
+                    for classname, _ in scenarios[scenario]
+                ]
+    return selectors
 
 
 class RunLocalCiTest(unittest.TestCase):
@@ -281,52 +348,92 @@ class RunLocalCiTest(unittest.TestCase):
             run_local_ci.DESKTOP_RACE_TESTS,
         )
 
-    def test_every_display_test_class_runs_in_a_display_lane(self):
-        # A class that calls requireDisplay() skips itself in the headless java group, so it is
-        # checked only where a lane selects it with a display. Four such classes once ran nowhere.
-        repository = Path(__file__).resolve().parents[1]
-        lanes = {
-            classname.rsplit(".", 1)[-1]
-            for name, selections in vars(run_local_ci).items()
-            if name.endswith("_TESTS") and isinstance(selections, dict)
-            for classname in selections
-        }
-        acceptance = ast.parse((repository / "scripts" / "run_acceptance.py").read_text(encoding="utf-8"))
-        scenarios = next(
-            ast.literal_eval(node.value) for node in acceptance.body
-            if isinstance(node, ast.Assign)
-            and any(isinstance(target, ast.Name) and target.id == "SCENARIOS" for target in node.targets)
-        )
-        lanes.update(classname for cases in scenarios.values() for classname, _ in cases)
-        for workflow in sorted((repository / ".github" / "workflows").glob("*.yml")):
-            text = workflow.read_text(encoding="utf-8")
-            for step in re.split(r"^\s+- name: ", text, flags=re.M):
-                if "-Dlizzie.desktop.required=true" not in step:
-                    continue
-                for selector in re.findall(r"-Dtest=([^'\"\s]+)", step):
-                    lanes.update(item.partition("#")[0] for item in selector.split(","))
-
-        test_root = repository / "src" / "test" / "java"
+    def test_hosted_ci_runs_every_display_test_class_or_the_reason_is_listed(self):
+        # A class that calls requireDisplay() skips itself in the headless java group, so hosted CI
+        # checks it only where a workflow selects it with a display.
+        test_root = REPOSITORY / "src" / "test" / "java"
         display_tests = set()
         for path in test_root.rglob("*.java"):
             text = path.read_text(encoding="utf-8")
             if "requireDisplay()" in text and re.search(r"^\s*@(Test|ParameterizedTest)\b", text, re.M):
                 display_tests.add(".".join(path.relative_to(test_root).with_suffix("").parts))
-        missing = sorted(
-            classname for classname in display_tests - DISPLAY_TESTS_WITHOUT_A_LANE.keys()
-            if not any(fnmatch.fnmatchcase(classname.rsplit(".", 1)[-1], lane) for lane in lanes)
+        selectors = hosted_display_selectors({
+            path.name: path.read_text(encoding="utf-8")
+            for path in (REPOSITORY / ".github" / "workflows").glob("*.yml")
+        })
+        not_hosted = {
+            classname for classname in display_tests
+            if not any(surefire_selects(selector, classname) for selector in selectors)
+        }
+        self.assertEqual(
+            [], sorted(not_hosted - DISPLAY_TESTS_NOT_HOSTED.keys()),
+            "hosted CI runs these display tests nowhere: select them in a workflow with a display, "
+            "or list them in DISPLAY_TESTS_NOT_HOSTED with the reason",
         )
         self.assertEqual(
-            [], missing,
-            "select each display test in a lane (run_local_ci.py, run_acceptance.py or a workflow "
-            "with -Dlizzie.desktop.required=true) or add it to DISPLAY_TESTS_WITHOUT_A_LANE "
-            "with the reason",
+            [], sorted(DISPLAY_TESTS_NOT_HOSTED.keys() - not_hosted),
+            "hosted CI runs these tests or they are gone: drop them from DISPLAY_TESTS_NOT_HOSTED",
         )
-        for classname, reason in DISPLAY_TESTS_WITHOUT_A_LANE.items():
-            with self.subTest(excluded=classname):
-                self.assertIn(classname, display_tests, "drop exclusions of removed tests")
-                self.assertNotIn(classname.rsplit(".", 1)[-1], lanes, "a selected test needs no exclusion")
-                self.assertTrue(reason.strip())
+
+    def test_hosted_display_selectors_count_only_what_a_reached_workflow_runs(self):
+        def hosted(classname, step, **others):
+            workflows = {"ci.yml": f"      - name: Step\n        run: {step}\n"}
+            workflows.update({f"{name}.yml": text for name, text in others.items()})
+            return any(
+                surefire_selects(selector, f"featurecat.lizzie.gui.{classname}")
+                for selector in hosted_display_selectors(workflows)
+            )
+
+        required = "-Dlizzie.desktop.required=true"
+        acceptance = "python3 scripts/run_acceptance.py --scenario"
+        local = "python3 scripts/run_local_ci.py --profile"
+        direct = f"      - name: Step\n        run: mvn {required} -Dtest=SgfUiAcceptanceIT test\n"
+        for expected, classname, step, others in (
+            (True, "SgfUiAcceptanceIT", f"mvn {required} -Dtest=SgfUiAcceptanceIT test", {}),
+            (False, "SgfUiAcceptanceIT", "mvn -Dtest=SgfUiAcceptanceIT test", {}),
+            (False, "SgfUiAcceptanceIT", "true", {"other": direct}),
+            (True, "SgfUiAcceptanceIT", "true\n    uses: ./.github/workflows/other.yml", {"other": direct}),
+            (True, "ConfigPersistenceAcceptanceTest", f"{acceptance} settings", {}),
+            (False, "ConfigPersistenceAcceptanceTest", f"{acceptance} sgf-ui", {}),
+            (True, "TensorRtRepairAcceptanceTest", f"{local} windows --group tensorrt-ui", {}),
+            (False, "TensorRtRepairAcceptanceTest", f"{local} portable --group desktop", {}),
+        ):
+            with self.subTest(classname=classname, step=step, others=sorted(others)):
+                self.assertEqual(expected, hosted(classname, step, **others))
+
+    def test_class_selection_follows_surefire(self):
+        # Expected values printed by Surefire 3.5.2's TestListResolver, for these classes in order.
+        classes = (
+            "featurecat.lizzie.gui.FoxKifuDownloadAccessibilityTest",
+            "featurecat.lizzie.gui.FoxKifuDownloadTest",
+            "featurecat.lizzie.analysis.FoxKifuDownloadTest",
+            "featurecat.lizzie.gui.sub.FoxKifuDownloadTest",
+        )
+        for selector, expected in {
+            "FoxKifuDownloadTest": "0111",
+            "FoxKifuDownload*Test": "1111",
+            "FoxKifuDownloadTes?": "0111",
+            "foxkifudownloadtest": "0000",
+            "KifuDownloadTest": "0000",
+            "GetFoxRequestTest,FoxKifuDownloadTest": "0111",
+            "FoxKifuDownloadTest#one+two": "0111",
+            "FoxKifuDownloadTest.java": "0111",
+            "featurecat.lizzie.gui.FoxKifuDownloadTest": "0100",
+            "featurecat/lizzie/gui/FoxKifuDownloadTest": "0100",
+            "featurecat.lizzie.gui.FoxKifuDownloadTest#one": "0100",
+            "featurecat.lizzie.gui.FoxKifuDownload*Test": "1100",
+            "featurecat.lizzie.*.FoxKifuDownloadTest": "0110",
+            "featurecat.lizzie.**.FoxKifuDownloadTest": "0111",
+            "**/FoxKifuDownloadTest": "0111",
+            "gui.FoxKifuDownloadTest": "0100",
+            "featurecat.lizzie.gui.*": "0000",
+        }.items():
+            with self.subTest(selector=selector):
+                self.assertEqual(
+                    expected, "".join(str(int(surefire_selects(selector, name))) for name in classes))
+        for selector in ("FoxKifu*Test,!FoxKifuDownloadTest", "%regex[.*Fox.*]", "#one"):
+            with self.subTest(selector=selector), self.assertRaises(ValueError):
+                surefire_selects(selector, classes[0])
 
     def test_desktop_races_select_all_required_invocations_without_full_suite_repeats(self):
         step, = run_local_ci.build_steps("portable", "mvn", None, None, "desktop-races")
