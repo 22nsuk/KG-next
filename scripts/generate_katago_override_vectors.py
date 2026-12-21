@@ -2,20 +2,19 @@
 """Generate the -override-config vectors that KataGoCommandSpecVectorTest checks KG-next against.
 
 KG-next reads each -override-config group as KataGo's ConfigParser::parseCommaSeparated does
-(KataGoCommandSpec). The expected results come from KataGo itself: this script takes
-cpp/core/global.h, cpp/core/global.cpp and the functions parseCommaSeparated and
-readDoubleQuotedValue of cpp/core/config_parser.cpp from a KataGo commit with `git show`, compiles
-them unchanged into a small harness, and records for each input below the keys and values KataGo
-reads, or the error it stops on. The KataGo checkout is not touched.
+(KataGoCommandSpec). The expected results come from KataGo itself: for every KataGo source the
+bundled engines are built from (katagoSourceCommit in src/main/resources/katago-assets.json), this
+script takes cpp/core/global.h, cpp/core/global.cpp and parseCommaSeparated with its helper
+readDoubleQuotedValue (KataGo 1.19 and later) from cpp/core/config_parser.cpp with `git show`,
+compiles them unchanged into a small harness, and records for each input below the keys and values
+that KataGo version reads, or the error it stops on. The KataGo checkout is not touched.
 
-Regenerate after changing the inputs below or the bundled engine pin, on Linux or WSL with git and
-a C++17 compiler, from the repository root:
+Regenerate after changing the inputs below or an engine pin, on Linux or WSL with git and a C++17
+compiler, from the repository root:
 
     python3 scripts/generate_katago_override_vectors.py --katago-repo ../KataGo-master
 
-The commit defaults to the bundled CUDA engine's katagoSourceCommit in
-src/main/resources/katago-assets.json; --commit picks another. --check compares with the committed
-vectors instead of writing them.
+--check compares with the committed vectors instead of writing them.
 """
 
 from __future__ import annotations
@@ -29,16 +28,13 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "src/main/resources/katago-assets.json"
-PIN_ASSET = "windows-nvidia"
 OUTPUT = ROOT / "src/test/resources/featurecat/lizzie/util/katago/tuning/katago-override-config-vectors.json"
 
 CONFIG_PARSER = "cpp/core/config_parser.cpp"
 GLOBAL_H = "cpp/core/global.h"
 GLOBAL_CPP = "cpp/core/global.cpp"
-FUNCTIONS = (
-    "static bool readDoubleQuotedValue(",
-    "map<string,string> ConfigParser::parseCommaSeparated(",
-)
+PARSER = "map<string,string> ConfigParser::parseCommaSeparated("
+HELPERS = ("static bool readDoubleQuotedValue(",)
 
 HARNESS = r"""#include "core/global.h"
 
@@ -145,6 +141,7 @@ def inputs() -> list[tuple[str, str]]:
         ("entry without '=' between spaces", "c=1, flag ,d=2"),
         # Text after the closing quote.
         ("text after the closing quote", 'a="x" y,c=1'),
+        ("thread count beside text after a closing quote", 'logDir="review" logs,numSearchThreads=2'),
         ("letter right after the closing quote", 'a="x"y'),
         ("second quoted part", 'a="x""y"'),
         ("equals sign after the closing quote", 'a="x"=y'),
@@ -188,22 +185,25 @@ def git(repo: Path, *args: str) -> bytes:
     ).stdout
 
 
-def extract_function(source: str, signature: str) -> str:
+def extract_function(source: str, signature: str, required: bool = True) -> str:
     """The function that starts with a line beginning with signature, up to its closing '}' line."""
     lines = [line.rstrip("\r") for line in source.split("\n")]
     starts = [index for index, line in enumerate(lines) if line.startswith(signature)]
+    if not starts and not required:
+        return ""
     if len(starts) != 1:
         raise SystemExit(f"expected one definition starting with {signature!r}, found {len(starts)}")
     for end in range(starts[0] + 1, len(lines)):
         if lines[end] == "}":
-            return "\n".join(lines[starts[0] : end + 1]) + "\n"
+            return "\n".join(lines[starts[0] : end + 1]) + "\n\n"
     raise SystemExit(f"no closing brace for {signature!r}")
 
 
 def read_with_katago(repo: Path, commit: str, cxx: str, groups: list[str]) -> list[str]:
-    """One harness output line per group."""
+    """One harness output line per group, read by the KataGo source at commit."""
     config_parser = git(repo, "show", f"{commit}:{CONFIG_PARSER}").decode("utf-8")
-    functions = "\n".join(extract_function(config_parser, signature) for signature in FUNCTIONS)
+    functions = "".join(extract_function(config_parser, helper, False) for helper in HELPERS)
+    functions += extract_function(config_parser, PARSER)
     harness = (
         HARNESS.replace("@CONFIG_PARSER@", CONFIG_PARSER)
         .replace("@COMMIT@", commit)
@@ -246,15 +246,14 @@ def decode(line: str) -> dict[str, object]:
     return {"overrides": overrides}
 
 
-def render(commit: str, sources: dict[str, str], vectors: list[dict[str, object]]) -> str:
+def render(parsers: list[dict[str, object]], vectors: list[dict[str, object]]) -> str:
     """JSON with one vector per line; every non-ASCII or control character is escaped."""
     header = {
-        "about": "What KataGo's -override-config parser (ConfigParser::parseCommaSeparated) reads "
-        "from each input: the keys and values, or the error it stops on. Generated from KataGo's "
-        "own code by scripts/generate_katago_override_vectors.py; change the inputs there and "
-        "regenerate instead of editing this file.",
-        "kataGoCommit": commit,
-        "kataGoSources": sources,
+        "about": "What KataGo's -override-config parser (ConfigParser::parseCommaSeparated) of each "
+        "bundled KataGo version reads from each input: the keys and values, or the error it stops "
+        "on. Generated from KataGo's own code by scripts/generate_katago_override_vectors.py; change "
+        "the inputs there and regenerate instead of editing this file.",
+        "kataGoParsers": parsers,
     }
     lines = ["{"]
     lines += [f"  {json.dumps(key)}: {json.dumps(value)}," for key, value in header.items()]
@@ -264,43 +263,62 @@ def render(commit: str, sources: dict[str, str], vectors: list[dict[str, object]
     return "\n".join(lines) + "\n"
 
 
-def pinned_commit() -> str:
+def bundled_parsers() -> dict[str, str]:
+    """The KataGo source commit of each KataGo version a bundled engine is built from, newest first."""
     assets = json.loads(ASSETS.read_text(encoding="utf-8"))
-    return assets["assets"][PIN_ASSET]["katagoSourceCommit"]
+    pins = {assets["katagoVersion"]: {assets["katagoSourceCommit"]}}
+    for asset in assets["assets"].values():
+        if "katagoSourceCommit" in asset:
+            version = asset.get("katagoVersion", assets["katagoVersion"])
+            pins.setdefault(version, set()).add(asset["katagoSourceCommit"])
+    for version, commits in pins.items():
+        if len(commits) != 1:
+            raise SystemExit(f"KataGo {version} is pinned to {len(commits)} commits; vectors key by version")
+    versions = sorted(pins, key=lambda version: tuple(int(part) for part in version.split(".")), reverse=True)
+    return {version: next(iter(pins[version])) for version in versions}
 
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--katago-repo", type=Path, required=True, help="a local KataGo clone")
-    parser.add_argument("--commit", help=f"KataGo commit (default: the {PIN_ASSET} engine pin)")
     parser.add_argument("--cxx", default="g++", help="C++17 compiler (default: g++)")
     parser.add_argument("--output", type=Path, default=OUTPUT)
     parser.add_argument("--check", action="store_true", help="compare instead of writing")
     args = parser.parse_args(argv)
 
     repo = args.katago_repo.resolve()
-    commit = git(repo, "rev-parse", "--verify", f"{args.commit or pinned_commit()}^{{commit}}")
-    commit = commit.decode("ascii").strip()
-    sources = {
-        path: git(repo, "rev-parse", f"{commit}:{path}").decode("ascii").strip()
-        for path in (CONFIG_PARSER, GLOBAL_H, GLOBAL_CPP)
-    }
     cases = inputs()
-    lines = read_with_katago(repo, commit, args.cxx, [group for _, group in cases])
-    vectors = [{"name": name, "input": group, **decode(line)} for (name, group), line in zip(cases, lines)]
-    text = render(commit, sources, vectors)
+    groups = [group for _, group in cases]
+    parsers: list[dict[str, object]] = []
+    readings: dict[str, list[dict[str, object]]] = {}
+    for version, pin in bundled_parsers().items():
+        commit = git(repo, "rev-parse", "--verify", f"{pin}^{{commit}}").decode("ascii").strip()
+        sources = {
+            path: git(repo, "rev-parse", f"{commit}:{path}").decode("ascii").strip()
+            for path in (CONFIG_PARSER, GLOBAL_H, GLOBAL_CPP)
+        }
+        parsers.append({"version": version, "commit": commit, "sources": sources})
+        readings[version] = [decode(line) for line in read_with_katago(repo, commit, args.cxx, groups)]
+    vectors = [
+        {"name": name, "input": group, "kataGo": {version: read[index] for version, read in readings.items()}}
+        for index, (name, group) in enumerate(cases)
+    ]
+    text = render(parsers, vectors)
+    summary = ", ".join(
+        f"KataGo {version} refuses {sum(1 for read in readings[version] if 'refused' in read)}"
+        for version in readings
+    )
 
     if args.check:
         current = args.output.read_text(encoding="utf-8") if args.output.exists() else None
         if current != text:
-            print(f"{args.output} differs from what KataGo {commit} reads; regenerate it", file=sys.stderr)
+            print(f"{args.output} differs from what KataGo reads; regenerate it", file=sys.stderr)
             return 1
-        print(f"{args.output} matches KataGo {commit} ({len(vectors)} vectors)")
+        print(f"{args.output} matches KataGo ({len(vectors)} vectors; {summary})")
         return 0
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(text, encoding="utf-8", newline="\n")
-    refused = sum(1 for vector in vectors if "refused" in vector)
-    print(f"wrote {args.output}: {len(vectors)} vectors ({refused} refused) from KataGo {commit}")
+    print(f"wrote {args.output}: {len(vectors)} vectors ({summary})")
     return 0
 
 
