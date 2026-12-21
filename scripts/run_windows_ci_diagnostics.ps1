@@ -60,25 +60,47 @@ function Write-JsonFile {
 }
 
 function Write-UnsuccessfulJunitCases {
+    param([Parameter(Mandatory)] [datetime]$WrittenSinceUtc)
+
     # The job log shows only this supervisor's console, and the polling loop prints JUnit events
     # as progress, not results. List the cases that the reports record as failed or errored, the
     # same reports run_local_ci.py judges, so a failed job names them without its artifacts.
+    # Reports left by an earlier run in the same folders are not this run's results.
+    $cause = 'console.stderr.log and summary.json in the diagnostics artifact hold the cause.'
     $budget = [System.Diagnostics.Stopwatch]::StartNew()
     $unsuccessful = [System.Collections.Generic.List[string]]::new()
     $unread = [System.Collections.Generic.List[string]]::new()
+    $read = 0
+    $older = 0
     $incomplete = $false
+    # The time is checked between reports, so one report must not take long: the largest seen in
+    # CI was about 0.4 MB, and a report past this many characters is refused instead of read.
+    $settings = [System.Xml.XmlReaderSettings]::new()
+    $settings.DtdProcessing = [System.Xml.DtdProcessing]::Ignore
+    $settings.XmlResolver = $null
+    $settings.MaxCharactersInDocument = 16MB
     foreach ($directory in $JunitReportDirectories) {
         $path = if ([System.IO.Path]::IsPathRooted($directory)) { $directory } else { Join-Path -Path $WorkingDirectory -ChildPath $directory }
         if (-not (Test-Path -LiteralPath $path -PathType Container)) { continue }
         foreach ($report in @(Get-ChildItem -LiteralPath $path -Filter 'TEST-*.xml' -File -ErrorAction SilentlyContinue | Sort-Object -Property Name)) {
+            if ($report.LastWriteTimeUtc -lt $WrittenSinceUtc) {
+                $older++
+                continue
+            }
             if ($budget.Elapsed.TotalSeconds -ge 20) {
                 $incomplete = $true
                 break
             }
             try {
                 $document = [System.Xml.XmlDocument]::new()
-                $document.XmlResolver = $null
-                $document.Load($report.FullName)
+                $reader = [System.Xml.XmlReader]::Create($report.FullName, $settings)
+                try {
+                    $document.Load($reader)
+                }
+                finally {
+                    $reader.Dispose()
+                }
+                $read++
                 foreach ($case in @($document.SelectNodes('//testcase[failure or error]'))) {
                     $outcome = $case.SelectSingleNode('failure | error')
                     $detail = (@($outcome.GetAttribute('type'), $outcome.GetAttribute('message')) | Where-Object { $_ }) -join ': '
@@ -96,8 +118,14 @@ function Write-UnsuccessfulJunitCases {
         if ($incomplete) { break }
     }
 
-    if ($unsuccessful.Count -eq 0) {
-        Write-Host 'JUnit reports list no failed or errored test cases; console.stderr.log in the diagnostics artifact has the command''s own error.'
+    if ($unsuccessful.Count -eq 0 -and $unread.Count -gt 0) {
+        Write-Host ("Readable JUnit reports list no failed or errored test cases; {0} could not be read." -f $unread.Count)
+    }
+    elseif ($unsuccessful.Count -eq 0 -and $read -eq 0) {
+        Write-Host "This run wrote no JUnit reports; $cause"
+    }
+    elseif ($unsuccessful.Count -eq 0) {
+        Write-Host "JUnit reports list no failed or errored test cases; $cause"
     }
     else {
         Write-Host ("JUnit reports list {0} unsuccessful test cases:" -f $unsuccessful.Count)
@@ -112,8 +140,14 @@ function Write-UnsuccessfulJunitCases {
     foreach ($entry in $unread) {
         Write-Host "Could not read JUnit report $entry"
     }
+    if ($older -gt 0) {
+        Write-Host ("Ignored {0} JUnit reports written before this run started." -f $older)
+    }
     if ($incomplete) {
         Write-Host 'Stopped reading JUnit reports after 20 seconds; the list above may be incomplete.'
+    }
+    elseif ($budget.Elapsed.TotalSeconds -ge 20) {
+        Write-Host ("Reading JUnit reports took {0:N0} seconds, past the 20-second budget." -f $budget.Elapsed.TotalSeconds)
     }
 }
 
@@ -1048,7 +1082,17 @@ finally {
 
 if ($supervisorExitCode -ne 0) {
     try {
-        Write-UnsuccessfulJunitCases
+        if ($process) {
+            # File times can trail the precise clock by a timer tick; the slack only matters for a
+            # report written in the two seconds before this run.
+            Write-UnsuccessfulJunitCases -WrittenSinceUtc $startedUtc.AddSeconds(-2)
+        }
+        else {
+            # Any JUnit report in the working tree predates this run.
+            $reason = if ($monitorError) { ($monitorError -split "`r?`n", 2)[0] -replace '^[\w.]+Exception: ', '' } else { 'no error was recorded' }
+            if ($reason.Length -gt 300) { $reason = $reason.Substring(0, 300) + '...' }
+            Write-Host "The command did not start: $reason (summary.json in the diagnostics artifact has the full error)."
+        }
     }
     catch {
         Write-Host "Could not list unsuccessful JUnit cases: $($_.Exception.Message)"

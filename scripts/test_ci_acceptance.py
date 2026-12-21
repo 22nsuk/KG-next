@@ -430,6 +430,9 @@ class WorkflowContractTest(unittest.TestCase):
                            and "target/failsafe-reports" in step]
                 self.assertEqual(1, len(uploads), "upload the surefire and failsafe reports once")
                 self.assertIn(f"if: {condition}", uploads[0])
+                if condition == "failure()":
+                    # failure() sees only the steps before it, the coverage upload included.
+                    self.assertEqual(steps[-1], uploads[0], "upload the reports after every other step")
         windows = jobs["java-windows"]
         self.assertIn("run: ./scripts/run_windows_ci_diagnostics.ps1", windows)
         supervisor = (ROOT / "scripts" / "run_windows_ci_diagnostics.ps1").read_text(encoding="utf-8")

@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -130,9 +131,72 @@ class WindowsCiDiagnosticsTest(unittest.TestCase):
         self.assertNotIn("skipped()", result.stdout)
 
     def test_failed_run_without_unsuccessful_cases_says_so(self):
-        result = self.invoke("raise SystemExit(3)")
+        result = self.invoke(
+            "import pathlib; surefire=pathlib.Path('target/surefire-reports'); "
+            "surefire.mkdir(parents=True); (surefire/'TEST-a.PassTest.xml').write_text("
+            "'<testsuite><testcase classname=\"a.PassTest\" name=\"passes()\"/></testsuite>'); "
+            "raise SystemExit(3)",
+        )
         self.assertEqual(3, result.returncode, result.stdout + result.stderr)
-        self.assertIn("JUnit reports list no failed or errored test cases", result.stdout)
+        self.assertIn(
+            "JUnit reports list no failed or errored test cases; "
+            "console.stderr.log and summary.json in the diagnostics artifact hold the cause.",
+            result.stdout,
+        )
+
+    def test_failed_run_lists_only_reports_written_by_this_run(self):
+        # A local rerun reuses target/: an earlier run's failed report is not this run's result.
+        stale = self.root / "target" / "surefire-reports" / "TEST-old.StaleTest.xml"
+        stale.parent.mkdir(parents=True)
+        stale.write_text(
+            '<testsuite><testcase classname="old.StaleTest" name="failedBefore()">'
+            '<failure message="earlier run"/></testcase></testsuite>',
+            encoding="utf-8",
+        )
+        earlier = time.time() - 3600
+        os.utime(stale, (earlier, earlier))
+        with self.subTest(command="started"):
+            result = self.invoke("raise SystemExit(1)")
+            self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+            self.assertIn("This run wrote no JUnit reports", result.stdout)
+            self.assertIn("Ignored 1 JUnit reports written before this run started.", result.stdout)
+            self.assertNotIn("failedBefore", result.stdout)
+        shutil.rmtree(self.output)
+        with self.subTest(command="not started"):
+            result = self.invoke("raise SystemExit(1)", deadline=1)
+            self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
+            self.assertIn(
+                "The command did not start: The effective CI deadline has already passed",
+                result.stdout,
+            )
+            self.assertNotIn("failedBefore", result.stdout)
+            self.assertNotIn("JUnit reports list", result.stdout)
+
+    def test_unreadable_reports_are_not_reported_as_no_failures(self):
+        # One report is not XML; the other is past the per-report size bound that keeps a single
+        # report from running far past the 20-second reading budget.
+        result = self.invoke(
+            "import pathlib; surefire=pathlib.Path('target/surefire-reports'); "
+            "surefire.mkdir(parents=True); "
+            "(surefire/'TEST-a.BrokenTest.xml').write_text('<testsuite><testcase'); "
+            "(surefire/'TEST-b.HugeTest.xml').write_text("
+            "'<testsuite><testcase classname=\"b.HugeTest\" name=\"fails()\"><failure/>"
+            "<system-out>'+'x'*(17*1024*1024)+'</system-out></testcase></testsuite>'); "
+            "raise SystemExit(1)",
+            timeout=60,
+        )
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertIn(
+            "Readable JUnit reports list no failed or errored test cases; 2 could not be read.",
+            result.stdout,
+        )
+        self.assertIn("Could not read JUnit report TEST-a.BrokenTest.xml", result.stdout)
+        self.assertIn("Could not read JUnit report TEST-b.HugeTest.xml", result.stdout)
+        self.assertIn("MaxCharactersInDocument", result.stdout)
+        self.assertFalse(
+            [line for line in result.stdout.splitlines() if line.startswith("JUnit reports list")],
+            result.stdout,
+        )
 
     def test_quiet_work_gets_two_snapshots_without_being_failed(self):
         result = self.invoke("import time; time.sleep(7)", stall=1)
