@@ -1,6 +1,7 @@
 package featurecat.lizzie.analysis;
 
 import static featurecat.lizzie.analysis.HiddenCommandFixture.assertNoFragment;
+import static featurecat.lizzie.analysis.HiddenCommandFixture.assertNoFragmentInAppLog;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -679,7 +680,7 @@ class SshSharedDiagnosticIntegrationTest {
     String app = Files.readString(tempDir.resolve("logs/app.log"));
     assertTrue(app.contains("engine event=startup-failed"), app);
     assertTrue(app.contains(snapshot.attemptId()), app);
-    assertNoFragment(app, PRIVATE_TEXT);
+    assertNoFragmentInAppLog(app, PRIVATE_TEXT);
     Map<String, String> bundle = export(snapshot);
     bundle.forEach((name, text) -> assertNoFragment(name + ":\n" + text, PRIVATE_TEXT));
     JSONObject attachmentRecord = new JSONObject(bundle.get("snapshots/engine-startup-failure.json"));

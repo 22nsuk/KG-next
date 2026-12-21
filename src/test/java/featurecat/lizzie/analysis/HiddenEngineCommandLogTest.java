@@ -1,6 +1,7 @@
 package featurecat.lizzie.analysis;
 
 import static featurecat.lizzie.analysis.HiddenCommandFixture.assertNoFragment;
+import static featurecat.lizzie.analysis.HiddenCommandFixture.assertNoFragmentInAppLog;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -121,7 +122,7 @@ class HiddenEngineCommandLogTest {
     String app = awaitApp();
     String detail = Lizzie.engineStartupStatus.snapshot().detail;
 
-    assertNoFragment(app, LAUNCH_FRAGMENTS);
+    assertNoFragmentInAppLog(app, LAUNCH_FRAGMENTS);
     assertNoFragment(detail, LAUNCH_FRAGMENTS);
     // The operating system's reason and the log's own vocabulary survive.
     assertTrue(
@@ -196,7 +197,7 @@ class HiddenEngineCommandLogTest {
         : "stderr: Unable to prepare KataGo OpenCL tuning cache";
     String line = app.lines().filter(text -> text.contains(diagnostic)).findFirst().orElseThrow();
     assertEquals(!hidden, line.contains(privateName), line);
-    if (hidden) assertNoFragment(app, List.of(privateName));
+    if (hidden) assertNoFragmentInAppLog(app, List.of(privateName));
     if (migrate) {
       assertTrue(Files.isDirectory(cache.resolve("opencltuning-legacy")));
       assertEquals("serialized-launch-v1", Files.readString(generationMarker));
@@ -217,7 +218,7 @@ class HiddenEngineCommandLogTest {
 
     assertEquals(EngineCommandVisibility.HIDDEN_VALUE, thrown.getMessage());
     assertNull(thrown.getCause(), "a printed cause would carry the original message");
-    assertNoFragment(app, LAUNCH_FRAGMENTS);
+    assertNoFragmentInAppLog(app, LAUNCH_FRAGMENTS);
     assertNoFragment(detail, LAUNCH_FRAGMENTS);
     assertTrue(app.contains("engine event=failed reason=<hidden-command>"), app);
   }
@@ -244,7 +245,7 @@ class HiddenEngineCommandLogTest {
         owner, AnalysisResourceCoordinator.Purpose.MAIN_BOARD, null);
     String app = awaitApp();
 
-    assertNoFragment(app, LAUNCH_FRAGMENTS);
+    assertNoFragmentInAppLog(app, LAUNCH_FRAGMENTS);
     assertTrue(
         app.contains(
             "engine event=process-started purpose=MAIN_BOARD pid=-1 command=<hidden-command>"),

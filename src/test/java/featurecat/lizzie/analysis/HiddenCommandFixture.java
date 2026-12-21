@@ -1,9 +1,9 @@
 package featurecat.lizzie.analysis;
 
+import featurecat.lizzie.logging.SharedDiagnosticLogs;
 import java.io.File;
 import java.io.IOException;
 import java.util.List;
-import java.util.regex.Pattern;
 
 /** One user-hidden engine command and the failures a launch of it produces. */
 public final class HiddenCommandFixture {
@@ -70,23 +70,27 @@ public final class HiddenCommandFixture {
     assertNoFragment(text, CANARIES);
   }
 
-  /**
-   * The random tag {@code LogRecordAuthenticator} puts right after the level of a shared log record
-   * header ({@code SanitizingEncoder.RECORD_HEADER}). It names nothing, and a three-letter fragment
-   * turns up in about one tag in 6,400. Only that header field is skipped: the same text anywhere
-   * else in a record, or in text that is not a log record, is checked as written.
-   */
-  private static final Pattern RECORD_HEADER_PROOF =
-      Pattern.compile(
-          "^(\\S{10}\\s+\\S{12}\\s+(?:TRACE|DEBUG|INFO|WARN|ERROR)) proof=[A-Za-z0-9_-]{43}",
-          Pattern.MULTILINE);
-
+  /** Fails when {@code text}, checked as written, contains any of {@code fragments}. */
   public static void assertNoFragment(String text, List<String> fragments) {
     if (text == null) return;
-    String searched = RECORD_HEADER_PROOF.matcher(text).replaceAll("$1 proof=");
+    failOnFragment(text, text, fragments);
+  }
+
+  /**
+   * {@link #assertNoFragment} for an application log read from disk. Its writer puts a random proof
+   * tag after each record header, and a three-letter fragment turns up in about one tag in 6,400,
+   * so those tags alone are skipped ({@link SharedDiagnosticLogs#withoutRecordProofs}). Any other
+   * text, even with a line shaped like a record header, goes to {@link #assertNoFragment}.
+   */
+  public static void assertNoFragmentInAppLog(String appLog, List<String> fragments) {
+    failOnFragment(SharedDiagnosticLogs.withoutRecordProofs(appLog), appLog, fragments);
+  }
+
+  private static void failOnFragment(String searched, String shown, List<String> fragments) {
     for (String fragment : fragments) {
       if (searched.contains(fragment)) {
-        throw new AssertionError("Hidden command fragment '" + fragment + "' leaked into: " + text);
+        throw new AssertionError(
+            "Hidden command fragment '" + fragment + "' leaked into: " + shown);
       }
     }
   }

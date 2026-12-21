@@ -1,6 +1,7 @@
 package featurecat.lizzie.analysis.gtpconfig;
 
 import static featurecat.lizzie.analysis.HiddenCommandFixture.assertNoFragment;
+import static featurecat.lizzie.analysis.HiddenCommandFixture.assertNoFragmentInAppLog;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -117,7 +118,7 @@ class GtpConfigurationProbeHiddenCommandTest {
                 .inspect("encryption||" + Utils.doEncrypt2(command), Duration.ofSeconds(5)));
     String app = awaitApp();
 
-    assertNoFragment(app, List.of("PrivateEngineCanary"));
+    assertNoFragmentInAppLog(app, List.of("PrivateEngineCanary"));
     assertTrue(app.contains("probe event=failed stage="), app);
     assertTrue(app.contains("probe event=stderr facts=<hidden-command>"), app);
     assertTrue(app.contains("model=hidden-command config=hidden-command"), app);
@@ -147,7 +148,7 @@ class GtpConfigurationProbeHiddenCommandTest {
                 .inspect("encryption||" + Utils.doEncrypt2(hidden), Duration.ofSeconds(5)));
     String app = awaitApp();
 
-    assertNoFragment(app, List.of("PrivateRunProfile", "yyyyyyyy"));
+    assertNoFragmentInAppLog(app, List.of("PrivateRunProfile", "yyyyyyyy"));
     assertTrue(app.contains("probe event=stderr facts=<hidden-command>"), app);
   }
 
