@@ -71,14 +71,19 @@ public final class HiddenCommandFixture {
   }
 
   /**
-   * The random tag every shared log record carries ({@code LogRecordAuthenticator}). It names
-   * nothing, and a three-letter fragment turns up in about one tag in 6,400.
+   * The random tag {@code LogRecordAuthenticator} puts right after the level of a shared log record
+   * header ({@code SanitizingEncoder.RECORD_HEADER}). It names nothing, and a three-letter fragment
+   * turns up in about one tag in 6,400. Only that header field is skipped: the same text anywhere
+   * else in a record, or in text that is not a log record, is checked as written.
    */
-  private static final Pattern RECORD_PROOF = Pattern.compile(" proof=[A-Za-z0-9_-]{43}");
+  private static final Pattern RECORD_HEADER_PROOF =
+      Pattern.compile(
+          "^(\\S{10}\\s+\\S{12}\\s+(?:TRACE|DEBUG|INFO|WARN|ERROR)) proof=[A-Za-z0-9_-]{43}",
+          Pattern.MULTILINE);
 
   public static void assertNoFragment(String text, List<String> fragments) {
     if (text == null) return;
-    String searched = RECORD_PROOF.matcher(text).replaceAll(" proof=");
+    String searched = RECORD_HEADER_PROOF.matcher(text).replaceAll("$1 proof=");
     for (String fragment : fragments) {
       if (searched.contains(fragment)) {
         throw new AssertionError("Hidden command fragment '" + fragment + "' leaked into: " + text);
