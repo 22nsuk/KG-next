@@ -279,11 +279,12 @@ class KataGoRuntimeHelperCudaInt8Test {
 
   @Test
   void probesReceiveTheSettingsTheLaunchReceivesFromTheTypedEngineCommand() throws Exception {
-    // On Windows KataGo receives logDir="run,useFP16=false,trial", one log folder; elsewhere it
-    // receives the backslashes as well. Either way each probe must receive what the launch does.
+    // On Windows KataGo receives logDir="run,useFP16=false,tag=trial", one log folder; elsewhere
+    // it receives the backslashes as well and reads three keys. Either way each probe must receive
+    // what the launch does.
     List<String> command =
         typedCommand(
-            " -override-config 'logDir=\\\"run,useFP16=false,trial\\\"'"
+            " -override-config 'logDir=\\\"run,useFP16=false,tag=trial\\\"'"
                 + " -override-config maxVisits=50");
     Choice choice = Choice.current();
 
@@ -311,8 +312,10 @@ class KataGoRuntimeHelperCudaInt8Test {
     assertEquals(probeOf(plainLaunch), driverCheck);
 
     if (File.separatorChar == '\\') {
-      assertEquals("run,useFP16=false,trial", launch.get("logDir"));
+      assertEquals("run,useFP16=false,tag=trial", launch.get("logDir"));
       assertFalse(launch.containsKey("useFP16"), launch.toString());
+    } else {
+      assertEquals("false", launch.get("useFP16"), launch.toString());
     }
   }
 
@@ -408,11 +411,11 @@ class KataGoRuntimeHelperCudaInt8Test {
 
   @Test
   void typedInt8KeyIsReadAsKataGoReceivesIt() throws Exception {
-    // On Windows KataGo receives logDir="run,cudaUseInt8=false,trial", one log folder, so the
+    // On Windows KataGo receives logDir="run,cudaUseInt8=false,tag=trial", one log folder, so the
     // INT8 switch is KG-next's to set; elsewhere the backslashes stay, KataGo reads the user's
     // cudaUseInt8=false and KG-next keeps it.
     List<String> command =
-        typedCommand(" -override-config 'logDir=\\\"run,cudaUseInt8=false,trial\\\"'");
+        typedCommand(" -override-config 'logDir=\\\"run,cudaUseInt8=false,tag=trial\\\"'");
     Choice active = Choice.current().withInt8(Int8Decision.ACTIVE);
     boolean windows = File.separatorChar == '\\';
 
