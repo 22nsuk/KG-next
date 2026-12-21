@@ -5,6 +5,7 @@ import ast
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -37,15 +38,16 @@ def surefire_selects(selector: str, classname: str) -> bool:
     patterns = [item.strip().partition("#")[0] for item in selector.split(",")]
     if any(not pattern or pattern.startswith(("!", "%regex[")) for pattern in patterns):
         raise ValueError(f"cannot tell which classes -Dtest={selector} selects")
-    wildcards = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
+    wildcards = {"**/": "(?:.*/)?", "*": "[^/]*", "?": "[^/]"}
     for pattern in patterns:
-        # A name is a path pattern that may start at any package; "*" and "?" stay in one package.
-        pattern = re.sub(r"\.(java|class|\*)$", "", pattern).replace(".", "/")
+        # A name is a path pattern that may start at any package. Only "**" standing alone between
+        # separators crosses packages; "*" and "?" stay in one.
+        pattern = re.sub(r"\.(java|class|\*)$", "", pattern).replace(".", "/") + "/"
         regex = "".join(
             wildcards.get(part) or re.escape(part)
-            for part in re.split(r"(\*\*/|\*\*|\*|\?)", pattern)
+            for part in re.split(r"((?<![^/])\*\*/|\*|\?)", pattern)
         )
-        if re.fullmatch(f"(?:.*/)?{regex}", classname.replace(".", "/")):
+        if re.fullmatch(f"(?:.*/)?{regex}", classname.replace(".", "/") + "/"):
             return True
     return False
 
@@ -53,10 +55,13 @@ def surefire_selects(selector: str, classname: str) -> bool:
 def hosted_display_selectors(workflows: dict[str, str]) -> list[str]:
     """The -Dtest values that the workflows reached from ci.yml run with a required display."""
     acceptance = ast.parse((REPOSITORY / "scripts" / "run_acceptance.py").read_text(encoding="utf-8"))
-    scenarios = next(
-        ast.literal_eval(node.value) for node in acceptance.body
-        if isinstance(node, ast.Assign)
-        and any(isinstance(target, ast.Name) and target.id == "SCENARIOS" for target in node.targets)
+    scenarios, default_scenarios = (
+        next(
+            ast.literal_eval(node.value) for node in acceptance.body
+            if isinstance(node, ast.Assign)
+            and any(isinstance(target, ast.Name) and target.id == name for target in node.targets)
+        )
+        for name in ("SCENARIOS", "DEFAULT_SCENARIOS")
     )
     selectors = []
     pending, reached = ["ci.yml"], set()
@@ -69,22 +74,24 @@ def hosted_display_selectors(workflows: dict[str, str]) -> list[str]:
         pending += re.findall(r"uses: \./\.github/workflows/(\S+)", text)
         for step in re.split(r"^\s+- name: ", text, flags=re.M):
             commands = [step]
-            for arguments in re.findall(r"run_local_ci\.py([^\n]*)", step):
-                profile = re.search(r"--profile (\w+)", arguments)
-                group = re.search(r"--group (\S+)", arguments)
-                commands += [
-                    " ".join(command.command) for command in run_local_ci.build_steps(
-                        profile[1] if profile else "portable", "mvn", "bash", "pwsh",
-                        group[1] if group else "all",
-                    )
-                ]
+            # Options may continue on the next line. An expression can only name the profile or part
+            # of a path, and every profile selects the same tests for a display group.
+            joined = re.sub(r"\s*\\?\n\s*(?=--)", " ", step)
+            joined = re.sub(r"\$\{\{.*?\}\}", "portable", joined)
+            for arguments in re.findall(r"run_local_ci\.py([^\n]*)", joined):
+                args = run_local_ci.parse_args(shlex.split(arguments))
+                if not args.dry_run:
+                    commands += [
+                        " ".join(command.command) for command in run_local_ci.build_steps(
+                            args.profile, "mvn", "bash", "pwsh", args.group)
+                    ]
             for command in commands:
                 if "-Dlizzie.desktop.required=true" in command:
                     selectors += re.findall(r"-Dtest=([^'\"\s]+)", command)
             if "run_acceptance.py" in step:
                 selectors += [
                     f"featurecat.lizzie.gui.{classname}"
-                    for scenario in re.findall(r"--scenario\W+([\w-]+)", step)
+                    for scenario in re.findall(r"--scenario\W+([\w-]+)", step) or default_scenarios
                     for classname, _ in scenarios[scenario]
                 ]
     return selectors
@@ -385,7 +392,7 @@ class RunLocalCiTest(unittest.TestCase):
             )
 
         required = "-Dlizzie.desktop.required=true"
-        acceptance = "python3 scripts/run_acceptance.py --scenario"
+        acceptance = "python3 scripts/run_acceptance.py"
         local = "python3 scripts/run_local_ci.py --profile"
         direct = f"      - name: Step\n        run: mvn {required} -Dtest=SgfUiAcceptanceIT test\n"
         for expected, classname, step, others in (
@@ -393,9 +400,14 @@ class RunLocalCiTest(unittest.TestCase):
             (False, "SgfUiAcceptanceIT", "mvn -Dtest=SgfUiAcceptanceIT test", {}),
             (False, "SgfUiAcceptanceIT", "true", {"other": direct}),
             (True, "SgfUiAcceptanceIT", "true\n    uses: ./.github/workflows/other.yml", {"other": direct}),
-            (True, "ConfigPersistenceAcceptanceTest", f"{acceptance} settings", {}),
-            (False, "ConfigPersistenceAcceptanceTest", f"{acceptance} sgf-ui", {}),
+            (True, "ConfigPersistenceAcceptanceTest", f"{acceptance} --scenario settings", {}),
+            (True, "ConfigPersistenceAcceptanceTest", acceptance, {}),
+            (False, "ConfigPersistenceAcceptanceTest", f"{acceptance} --scenario sgf-ui", {}),
             (True, "TensorRtRepairAcceptanceTest", f"{local} windows --group tensorrt-ui", {}),
+            (True, "TensorRtRepairAcceptanceTest", f"{local} windows \\\n          --group=tensorrt-ui", {}),
+            (True, "TensorRtRepairAcceptanceTest",
+             f">-\n          {local} windows\n          --group tensorrt-ui", {}),
+            (False, "TensorRtRepairAcceptanceTest", f"{local} windows --group tensorrt-ui --dry-run", {}),
             (False, "TensorRtRepairAcceptanceTest", f"{local} portable --group desktop", {}),
         ):
             with self.subTest(classname=classname, step=step, others=sorted(others)):
@@ -425,7 +437,10 @@ class RunLocalCiTest(unittest.TestCase):
             "featurecat.lizzie.*.FoxKifuDownloadTest": "0110",
             "featurecat.lizzie.**.FoxKifuDownloadTest": "0111",
             "**/FoxKifuDownloadTest": "0111",
+            "featurecat.lizzie.**DownloadTest": "0000",
+            "featurecat.lizzie.gui.**DownloadTest": "0100",
             "gui.FoxKifuDownloadTest": "0100",
+            "featurecat.lizzie.gui.**": "1101",
             "featurecat.lizzie.gui.*": "0000",
         }.items():
             with self.subTest(selector=selector):
