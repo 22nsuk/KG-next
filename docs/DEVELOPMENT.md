@@ -110,6 +110,18 @@ CPU 准备器按 `src/main/resources/katago-assets.json` 校验 Linux Eigen 引�
 
 同一 checkout 的 Maven 调用应串行运行。此入口不改变现有 CI 分组，也不替代原生 Windows、GPU、IME 或发布包验收。
 
+另有两项桌面测试只在本地运行。第一项需要本机恰有一块 NVIDIA GPU，验证实测调优的导入、取消、确认和恢复窗口；其中的耗时是合成数据，不是性能证据：
+
+```bash
+./mvnw -B -Dfmt.skip=true -Djacoco.skip=true -Djava.awt.headless=false -Dlizzie.desktop.required=true -Dlizzie.measured.desktop=true -Dtest=MeasuredTuningDesktopTest test
+```
+
+第二项在原生 Windows 桌面上用 JDK 21 运行受控的 TensorRT 修复与启用流程：
+
+```powershell
+python scripts/run_local_ci.py --profile windows --group tensorrt-ui
+```
+
 ## 本地一键 CI 预检
 
 提交前建议运行与 GitHub Actions 同源的本地预检。它会校验 JDK 21、执行完整
@@ -204,10 +216,10 @@ CI 每次 race 成功后把后者保留为 `races-1/`、`races-2/`，失败时�
 成功 desktop artifact 保留 7 天，失败或取消时尝试上传完整目录并保留 14 天；
 所有 local CI JSON/Markdown 摘要保留 14 天，artifact 名称及执行 SHA 记录不变。
 频率调整及必需成功规则见 [CI 合并策略](CI_MERGE_POLICY.md)。
-调用 `DesktopProbeProcess.requireDisplay()` 的测试类在 headless `java` 组中跳过，因此必须由 `ci.yml` 及其调用的 workflow
-在有显示环境时实际选择：直接使用带 `-Dlizzie.desktop.required=true` 的 `-Dtest`，或调用相应的 `run_local_ci.py` 组、
-`run_acceptance.py` 场景。仅在本地 runner 中登记不算。托管 CI 不运行的测试须在 `scripts/test_run_local_ci.py` 的
-`DISPLAY_TESTS_NOT_HOSTED` 中写明原因和手动运行方式；一旦托管 CI 选择了它，就要从中删除。
+调用 `DesktopProbeProcess.requireDisplay()` 的测试类在 headless `java` 组中跳过，因此必须由 `ci.yml` 或其调用的 workflow
+在有显示环境时实际运行；仅在本地 runner 中登记不算。`scripts/test_run_local_ci.py` 的 `HOSTED_RUNS` 逐行抄录托管 CI 中
+启动测试 runner 或要求显示环境的命令，并写明各自运行的显示测试。检查只比较文本，不解释命令：修改或新增这类命令时，
+须同时更新对应条目。托管 CI 不运行的测试在 `DISPLAY_TESTS_NOT_HOSTED` 中写明原因，以及本文中对应的完整命令行。
 
 `ConfigReadFailurePreservationTest` 与 `WorkDirectoryReadFailurePreservationTest` 使用真实文件权限，
 并先确认读取或创建文件确实被拒绝；不会因为权限限制未生效而跳过。Linux/macOS 应使用普通用户运行，
