@@ -204,6 +204,10 @@ CI 每次 race 成功后把后者保留为 `races-1/`、`races-2/`，失败时�
 成功 desktop artifact 保留 7 天，失败或取消时尝试上传完整目录并保留 14 天；
 所有 local CI JSON/Markdown 摘要保留 14 天，artifact 名称及执行 SHA 记录不变。
 频率调整及必需成功规则见 [CI 合并策略](CI_MERGE_POLICY.md)。
+调用 `DesktopProbeProcess.requireDisplay()` 的测试类在 headless `java` 组中跳过，因此必须由带显示环境的 lane 选择：
+`run_local_ci.py` 的 `*_TESTS`、`run_acceptance.py` 的场景，或带 `-Dlizzie.desktop.required=true` 的 workflow 步骤。
+否则须在 `scripts/test_run_local_ci.py` 的 `DISPLAY_TESTS_WITHOUT_A_LANE` 中写明原因；目前只有
+`MeasuredTuningDesktopTest`，它需要一块本机 NVIDIA GPU，手动以 `-Dlizzie.measured.desktop=true` 运行。
 
 `ConfigReadFailurePreservationTest` 与 `WorkDirectoryReadFailurePreservationTest` 使用真实文件权限，
 并先确认读取或创建文件确实被拒绝；不会因为权限限制未生效而跳过。Linux/macOS 应使用普通用户运行，
