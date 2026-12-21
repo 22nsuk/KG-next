@@ -23,6 +23,8 @@ final class FunctionSearchController implements KeyEventDispatcher {
   private final LizzieFrame owner;
   private final int shortcutMask = Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx();
   private final Set<Integer> swallowedKeys = new HashSet<>();
+  // The one key whose further presses may be auto-repeat; keyboards repeat only the latest key.
+  private int repeatingKey = KeyEvent.VK_UNDEFINED;
   private FunctionSearch index;
   private FunctionSearchDialog dialog;
   private boolean openQueued;
@@ -95,7 +97,9 @@ final class FunctionSearchController implements KeyEventDispatcher {
             ? previousFocus
             : targetWindow == owner ? owner.mainPanel : targetWindow;
     targetWindow.toFront();
-    targetWindow.requestFocus();
+    // Ask for the target itself. The window is focusable too, so a request for the window can take
+    // the focus back from the target after the activation has already restored it.
+    target.requestFocus();
     int[] attempts = {0};
     focusRestoreTimer =
         new javax.swing.Timer(
@@ -304,12 +308,35 @@ final class FunctionSearchController implements KeyEventDispatcher {
     return false;
   }
 
+  /**
+   * A release can be lost while the focus moves between windows. Without this, the key would stay
+   * swallowed and its next real press would be mistaken for auto-repeat.
+   */
+  private void forgetLostRelease(int pressedKey) {
+    switch (pressedKey) {
+      case KeyEvent.VK_CONTROL,
+          KeyEvent.VK_SHIFT,
+          KeyEvent.VK_ALT,
+          KeyEvent.VK_ALT_GRAPH,
+          KeyEvent.VK_META -> {
+        // X11 keeps repeating a held key across a modifier press, so a held Enter or Escape must
+        // stay swallowed. For the shortcut key, a new modifier press starts a new shortcut.
+        if (repeatingKey == KeyEvent.VK_K) repeatingKey = KeyEvent.VK_UNDEFINED;
+      }
+      default -> {
+        if (pressedKey != repeatingKey) swallowedKeys.remove(pressedKey);
+        repeatingKey = pressedKey;
+      }
+    }
+  }
+
   @Override
   public boolean dispatchKeyEvent(KeyEvent event) {
     if (event.getID() == KeyEvent.KEY_PRESSED && (dialog == null || !dialog.isShowing())) {
       cancelFocusRestore();
     }
     int key = event.getKeyCode();
+    if (event.getID() == KeyEvent.KEY_PRESSED) forgetLostRelease(key);
     if (event.getID() == KeyEvent.KEY_RELEASED && swallowedKeys.remove(key)) {
       // Let an open search finish its own Enter handling, but never deliver this release
       // to the board or to the target opened after the modal loop exits.

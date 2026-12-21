@@ -18,9 +18,14 @@ import java.awt.Point;
 import java.awt.Robot;
 import java.awt.Toolkit;
 import java.awt.Window;
+import java.awt.event.FocusAdapter;
+import java.awt.event.FocusEvent;
+import java.awt.event.FocusListener;
 import java.awt.event.InputEvent;
 import java.awt.event.InputMethodEvent;
+import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
+import java.awt.event.KeyListener;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -64,10 +69,16 @@ public final class FunctionSearchInputTest {
           "shortcut.query-arrows-enter",
           "shortcut.target-focus-unchanged",
           "cancel.focus-unchanged",
+          "cancel.board-focus-kept",
+          "cancel.user-focus-kept",
+          "cancel.held-escape-swallowed",
+          "reopen.after-lost-release",
           "reopen.focus-retained",
           "text.shortcut-owned",
           "modal.shortcut-refused",
           "board.unchanged");
+
+  private static volatile boolean loseShortcutRelease;
 
   @Test
   void chineseInputChain() throws Exception {
@@ -181,6 +192,13 @@ public final class FunctionSearchInputTest {
         StandardCharsets.UTF_8);
     System.setProperty("lizzie.work.dir", work.toAbsolutePath().toString());
 
+    // Dispatchers run in registration order, so this one loses the release before search sees it.
+    KeyboardFocusManager.getCurrentKeyboardFocusManager()
+        .addKeyEventDispatcher(
+            event ->
+                loseShortcutRelease
+                    && event.getID() == KeyEvent.KEY_RELEASED
+                    && event.getKeyCode() == KeyEvent.VK_K);
     Lizzie.main(new String[0]);
     await(() -> Lizzie.frame != null && Lizzie.frame.isShowing(), "real main window", 30_000);
     String title = expectedBundle.getString("FunctionSearch.title");
@@ -255,6 +273,10 @@ public final class FunctionSearchInputTest {
     exerciseModalOwnership(robot, evidence);
     DesktopProbeProcess.phase(evidence.path(), "cancellation");
     for (int repeat = 0; repeat < 3; repeat++) exerciseCancellation(robot, evidence);
+    exerciseBoardFocusKept(robot, evidence);
+    exerciseUserFocusKept(robot, evidence);
+    exerciseHeldEscape(robot, evidence);
+    exerciseLostShortcutRelease(robot, evidence);
     exerciseImmediateReopen(robot, evidence);
 
     boolean boardUnchanged = boardNode == currentBoardNode() && boardConfig.equals(currentConfig());
@@ -537,6 +559,137 @@ public final class FunctionSearchInputTest {
             && configBefore.equals(currentConfig());
     evidence.put("cancel.focus-unchanged", Boolean.toString(unchanged));
     if (!unchanged) throw new AssertionError("Escape cancellation changed observable state");
+  }
+
+  private static FunctionSearchDialog openFocusedSearch(Robot robot, String label)
+      throws Exception {
+    focusMainPanel();
+    sendShortcut(robot);
+    FunctionSearchDialog dialog = awaitSearch(label);
+    await(searchInput(dialog)::isFocusOwner, label + " input focus", UI_TIMEOUT_MILLIS);
+    return dialog;
+  }
+
+  private static void exerciseBoardFocusKept(Robot robot, Evidence evidence) throws Exception {
+    FunctionSearchDialog dialog = openFocusedSearch(robot, "focus-retention search");
+    AtomicReference<FocusEvent.Cause> taken = new AtomicReference<>();
+    FocusListener listener =
+        new FocusAdapter() {
+          @Override
+          public void focusLost(FocusEvent event) {
+            if (event.getOppositeComponent() == Lizzie.frame) taken.set(event.getCause());
+          }
+        };
+    runOnEdtAction(() -> Lizzie.frame.mainPanel.addFocusListener(listener));
+    try {
+      press(robot, KeyEvent.VK_ESCAPE);
+      await(() -> !dialog.isShowing(), "focus-retention search disposal", UI_TIMEOUT_MILLIS);
+      await(
+          Lizzie.frame.mainPanel::isFocusOwner,
+          "focus-retention board focus restoration",
+          UI_TIMEOUT_MILLIS);
+      Thread.sleep(250);
+      boolean kept = runOnEdt(Lizzie.frame.mainPanel::isFocusOwner) && taken.get() == null;
+      evidence.put("cancel.board-focus-kept", Boolean.toString(kept));
+      if (!kept) {
+        throw new AssertionError(
+            "the window took the restored board focus: cause="
+                + taken.get()
+                + "; "
+                + focusDescription());
+      }
+    } finally {
+      runOnEdtAction(() -> Lizzie.frame.mainPanel.removeFocusListener(listener));
+    }
+  }
+
+  private static void exerciseUserFocusKept(Robot robot, Evidence evidence) throws Exception {
+    FunctionSearchDialog dialog = openFocusedSearch(robot, "user-focus search");
+    JTextField text = LizzieFrame.toolbar.txtMoveNumber;
+    press(robot, KeyEvent.VK_ESCAPE);
+    await(() -> !dialog.isShowing(), "user-focus search disposal", UI_TIMEOUT_MILLIS);
+    click(robot, text);
+    await(text::isFocusOwner, "user-selected text focus", UI_TIMEOUT_MILLIS);
+    Thread.sleep(250);
+    boolean kept = runOnEdt(text::isFocusOwner);
+    evidence.put("cancel.user-focus-kept", Boolean.toString(kept));
+    if (!kept) {
+      throw new AssertionError(
+          "search took focus back from the user's choice: " + focusDescription());
+    }
+  }
+
+  private static void exerciseHeldEscape(Robot robot, Evidence evidence) throws Exception {
+    FunctionSearchDialog dialog = openFocusedSearch(robot, "held-Escape search");
+    JTextField input = searchInput(dialog);
+    List<String> delivered = new ArrayList<>();
+    KeyListener listener =
+        new KeyAdapter() {
+          @Override
+          public void keyPressed(KeyEvent event) {
+            record(event);
+          }
+
+          @Override
+          public void keyReleased(KeyEvent event) {
+            record(event);
+          }
+
+          private void record(KeyEvent event) {
+            if (event.getKeyCode() == KeyEvent.VK_ESCAPE) delivered.add(event.paramString());
+          }
+        };
+    Component board = Lizzie.frame.mainPanel;
+    runOnEdtAction(() -> board.addKeyListener(listener));
+    try {
+      // Robot cannot auto-repeat a held key, so deliver the native event sequence directly.
+      runOnEdtAction(() -> dispatchKey(input, KeyEvent.KEY_PRESSED, KeyEvent.VK_ESCAPE));
+      await(() -> !dialog.isShowing(), "held-Escape search disposal", UI_TIMEOUT_MILLIS);
+      await(board::isFocusOwner, "held-Escape board focus", UI_TIMEOUT_MILLIS);
+      runOnEdtAction(
+          () -> {
+            dispatchKey(board, KeyEvent.KEY_PRESSED, KeyEvent.VK_ESCAPE);
+            dispatchKey(board, KeyEvent.KEY_PRESSED, KeyEvent.VK_SHIFT);
+            dispatchKey(board, KeyEvent.KEY_PRESSED, KeyEvent.VK_ESCAPE);
+            dispatchKey(board, KeyEvent.KEY_RELEASED, KeyEvent.VK_SHIFT);
+            dispatchKey(board, KeyEvent.KEY_RELEASED, KeyEvent.VK_ESCAPE);
+          });
+      boolean swallowed = runOnEdt(delivered::isEmpty);
+      evidence.put("cancel.held-escape-swallowed", Boolean.toString(swallowed));
+      if (!swallowed) throw new AssertionError("a held Escape reached the board: " + delivered);
+    } finally {
+      runOnEdtAction(() -> board.removeKeyListener(listener));
+    }
+  }
+
+  private static void dispatchKey(Component target, int id, int key) {
+    int modifiers =
+        key == KeyEvent.VK_SHIFT && id == KeyEvent.KEY_PRESSED ? InputEvent.SHIFT_DOWN_MASK : 0;
+    target.dispatchEvent(
+        new KeyEvent(
+            target, id, System.currentTimeMillis(), modifiers, key, KeyEvent.CHAR_UNDEFINED));
+  }
+
+  private static void exerciseLostShortcutRelease(Robot robot, Evidence evidence)
+      throws Exception {
+    try {
+      // Closing with Escape presses another key; closing with the button does not.
+      for (boolean closeWithKey : new boolean[] {true, false}) {
+        loseShortcutRelease = true;
+        FunctionSearchDialog dialog = openFocusedSearch(robot, "lost-release search");
+        if (closeWithKey) press(robot, KeyEvent.VK_ESCAPE);
+        else runOnEdtAction(dialog::dispose);
+        await(() -> !dialog.isShowing(), "lost-release search disposal", UI_TIMEOUT_MILLIS);
+        loseShortcutRelease = false;
+        FunctionSearchDialog next =
+            openFocusedSearch(robot, "search after a lost release, closeWithKey=" + closeWithKey);
+        press(robot, KeyEvent.VK_ESCAPE);
+        await(() -> !next.isShowing(), "search cleanup after a lost release", UI_TIMEOUT_MILLIS);
+      }
+      evidence.put("reopen.after-lost-release", "true");
+    } finally {
+      loseShortcutRelease = false;
+    }
   }
 
   private static void exerciseImmediateReopen(Robot robot, Evidence evidence) throws Exception {
