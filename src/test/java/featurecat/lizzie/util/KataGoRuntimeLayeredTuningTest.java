@@ -23,6 +23,8 @@ import java.util.List;
 import java.util.Map;
 import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 class KataGoRuntimeLayeredTuningTest {
@@ -217,6 +219,67 @@ class KataGoRuntimeLayeredTuningTest {
               KataGoRuntimeHelper.applyEntryLaunchPolicy(explicit, snapshot.enginePath, entry));
       assertEquals("11", explicitResult.overrideValue("numSearchThreads").orElseThrow());
       assertEquals("keep", explicitResult.overrideValue("userSetting").orElseThrow());
+    } finally {
+      Lizzie.config = previousConfig;
+    }
+  }
+
+  @Test
+  @DisabledOnOs(value = OS.WINDOWS, disabledReason = "the group reaches KataGo as typed elsewhere")
+  void entryLaunchPolicyKeepsAThreadCountOnlyKataGo118Reads() throws Exception {
+    // KataGo 1.19 stops on this group (text after a closing quote). The bundled 1.18 engines (CPU,
+    // OpenCL and the others) split it at every comma and run the two threads the user set, so the
+    // stored benchmark recommendation must not replace them.
+    String group = "logDir=\"review\" logs,numSearchThreads=2";
+    Config previousConfig = Lizzie.config;
+    try {
+      Config config =
+          ConfigTestHelper.createForTests(
+              Files.createDirectories(temporaryDirectory.resolve("entry-older-engine-config")));
+      Lizzie.config = config;
+      initializeConfigJson(config);
+      SetupSnapshot snapshot = createSnapshot();
+      List<String> command =
+          List.of(
+              snapshot.enginePath.toString(),
+              "gtp",
+              "-config",
+              snapshot.gtpConfigPath.toString(),
+              "-model",
+              snapshot.activeWeightPath.toString());
+      JSONObject policy =
+          new JSONObject()
+              .put("source", "CFG")
+              .put("sourceRevision", 0L)
+              .put("katago-benchmark-threads", 7);
+      EngineData entry =
+          EngineThreadPolicy.saveSource(
+              saveEntry(command, policy).id, EngineThreadPolicy.Source.BENCHMARK);
+      assertEquals(
+          "7",
+          KataGoCommandSpec.parse(
+                  KataGoRuntimeHelper.applyEntryLaunchPolicy(command, snapshot.enginePath, entry))
+              .overrideValue("numSearchThreads")
+              .orElseThrow());
+
+      List<String> launch =
+          KataGoRuntimeHelper.applyEntryLaunchPolicy(
+              List.of(
+                  snapshot.enginePath.toString(),
+                  "gtp",
+                  "-config",
+                  snapshot.gtpConfigPath.toString(),
+                  "-model",
+                  snapshot.activeWeightPath.toString(),
+                  "-override-config",
+                  group),
+              snapshot.enginePath,
+              entry);
+
+      assertTrue(launch.contains(group), launch.toString());
+      assertFalse(String.join(" ", launch).contains("numSearchThreads=7"), launch.toString());
+      assertEquals(
+          "2", KataGoCommandSpec.parse(launch).overrideValue("numSearchThreads").orElseThrow());
     } finally {
       Lizzie.config = previousConfig;
     }
@@ -534,14 +597,14 @@ class KataGoRuntimeLayeredTuningTest {
                   "-model",
                   base.activeWeightPath.toString(),
                   "-override-config",
-                  "zeta=1,numSearchThreads=3,alpha=2,flag"),
+                  "zeta=1,numSearchThreads=3,alpha=2"),
               policy);
       SetupSnapshot snapshot = KataGoAutoSetupHelper.inspectSavedEngine(entry);
 
       // The inherited keys keep the sorted order and key=value form KG-next has always sent.
       assertEquals(
           List.of(
-              "alpha=2,flag=,zeta=1,"
+              "alpha=2,zeta=1,"
                   + "logAllGTPCommunication=false,logSearchInfo=false,logToStderr=false"),
           overrideGroups(KataGoRuntimeHelper.buildBenchmarkCommand(snapshot)));
     } finally {
