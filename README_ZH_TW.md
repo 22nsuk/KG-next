@@ -83,7 +83,7 @@ Leela（包括 0.11.0）、Leela Zero/leelaz、SAI 和 Pachi 引擎已停止支�
 
 完整套件的 CPU、OpenCL、CUDA、TensorRT、Metal 後端及 Linux 套件均使用 KataGo `v1.18.2`；Windows NVIDIA（CUDA 12.8、CUDA 13.2）套件除外，使用由 [22nsuk/KataGo](https://github.com/22nsuk/KataGo) 建置的 KataGo `v1.19.0`。Linux NVIDIA 仍使用 CUDA 12.1，以兼顧執行環境相容性。
 
-預設模型為 `kata1-tf3-b11c768-s12382M-d6533M.bin.gz`。引擎與模型以 `src/main/resources/katago-assets.json` 為準；本次未進行此模型的 GPU 效能比較。
+預設模型為 `kata1-tf3-b11c768-s12652M-d6659M.bin.gz`。引擎與模型以 `src/main/resources/katago-assets.json` 為準；本次未進行此模型的 GPU 效能比較。
 
 NVIDIA 和 TensorRT 說明：
 

@@ -85,7 +85,7 @@ There is no Intel Mac package. See [README.md](README.md) for the alternatives.
 
 Full packages for CPU, OpenCL, CUDA, TensorRT, and Metal backends, along with the Linux packages, use KataGo `v1.18.2`, except the Windows NVIDIA (CUDA 12.8 and CUDA 13.2) packages, which use KataGo `v1.19.0` built from [22nsuk/KataGo](https://github.com/22nsuk/KataGo). Linux NVIDIA remains on CUDA 12.1 for runtime compatibility.
 
-The default model is `kata1-tf3-b11c768-s12382M-d6533M.bin.gz`. Engine and model pins come from `src/main/resources/katago-assets.json`; this change does not claim GPU performance measurements for this model.
+The default model is `kata1-tf3-b11c768-s12652M-d6659M.bin.gz`. Engine and model pins come from `src/main/resources/katago-assets.json`; this change does not claim GPU performance measurements for this model.
 
 NVIDIA and TensorRT notes:
 

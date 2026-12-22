@@ -123,8 +123,8 @@ Current bundled defaults:
 
 - KataGo reports `v1.18.2`, except the 2 Windows NVIDIA targets, which report `v1.19.0`. All 15 platform/backend targets are built by this project, not taken from official releases: 13 from merged upstream commit `47aadc08518b3e121f22539796c911002f699584`, and the 2 Windows NVIDIA targets (CUDA 12.8 and CUDA 13.2) from `22nsuk/KataGo` commit `a51f2e034a2735d7310fd7aafe38f15b0c29fa8d`. Linux NVIDIA remains on CUDA `12.1` for runtime compatibility
 - Downloads, full packages, and on-demand repair use the same SHA-256-pinned artifacts, never an old-engine fallback. See each archive's `source-release.json` and [source-build documentation](KATAGO_SOURCE_BUILD.md) for provenance, compilers, dependencies, and actual hardware acceptance
-- Default weight: official flagship B11 Transformer `kata1-tf3-b11c768-s12382M-d6533M.bin.gz`, shown as “Transformer B11 · 2026-11-01”
-- Default weight size: `262,041,254` bytes (about 250 MiB), SHA-256: `956c98c653825131233ca63ffe39f2a2270db957faf8650cddc8a60165b438a1`
+- Default weight: official flagship B11 Transformer `kata1-tf3-b11c768-s12652M-d6659M.bin.gz`, shown as “Transformer B11 · 2026-12-03”
+- Default weight size: `262,042,114` bytes (about 250 MiB), SHA-256: `cd572caa3b23b68dc3c13ca516642855e600e8c43679b30c3a791db6e31be6a5`
 - B11 makes stronger individual evaluations and performs better in complex positions, but search can be slower; B10 remains available as an on-demand speed-first model and is not duplicated in full packages
 - The single Windows NVIDIA package uses CUDA `12.8` + cuDNN `9.8` for RTX 20/30/40/50; separate `nvidia50` assets are no longer published
 - Windows NVIDIA runtimes include matching NVRTC compiler and builtins; release audits verify exact DLLs, official asset hashes, and manifest records

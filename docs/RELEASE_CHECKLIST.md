@@ -389,9 +389,9 @@ python3 scripts/generate_app_icons.py
   - 13 个来自官方已合并提交 `47aadc08518b3e121f22539796c911002f699584` 的项目自编译产物，归档在 `wimi321/lizzieyzy-next` 的 release `next-2026-10-01.1`。
   - Windows NVIDIA 的 2 个（`windows-nvidia`、`windows-nvidia-cuda13`）来自 `22nsuk/KataGo` 的提交 `a51f2e034a2735d7310fd7aafe38f15b0c29fa8d`，归档在该仓库的 release `kg-next-a51f2e034a27`。
   - `scripts/katago_asset_catalog.py` 只允许这两个目标（`CUSTOM_CUDA_TARGETS`）改用 `22nsuk/KataGo`，release tag 必须是 `kg-next-<提交前 12 位>`，并写明引擎报告的版本（`katagoVersion`，由 `pin_custom_cuda_assets.py` 从归档的 `versionOutput` 读取）。
-- 默认模型：`kata1-tf3-b11c768-s12382M-d6533M.bin.gz`（#234）
-- 默认模型 SHA-256：`956c98c653825131233ca63ffe39f2a2270db957faf8650cddc8a60165b438a1`
-- 默认模型大小：`262,041,254` 字节；架构：`transformer`；最低 KataGo：`1.17.0`
+- 默认模型：`kata1-tf3-b11c768-s12652M-d6659M.bin.gz`
+- 默认模型 SHA-256：`cd572caa3b23b68dc3c13ca516642855e600e8c43679b30c3a791db6e31be6a5`
+- 默认模型大小：`262,042,114` 字节；架构：`transformer`；最低 KataGo：`1.17.0`
 - Windows NVIDIA 包：上述 `22nsuk/KataGo` 提交的 CUDA 12.8 引擎（目录的 `runtimeProfile` 为 `cuda12.8-cudnn9`），运行库是 CUDA 12.8 + cuDNN 9.8.0。
 - Windows NVIDIA CUDA 13 可选包 `windows-x64-nvidia-cuda13-portable.zip`：
   - 同一提交的 CUDA 13.2 引擎（`cuda13.2-cudnn9.24`），自带 CUDA 13.2 + cuDNN 9.24 运行库。

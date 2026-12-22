@@ -91,7 +91,7 @@ Windows `portable.zip` 把配置、日志、棋谱、权重和软件内安装的
 
 完整包的 CPU、OpenCL、CUDA、TensorRT、Metal 后端和 Linux 包均使用 KataGo `v1.18.2`；Windows NVIDIA（CUDA 12.8、CUDA 13.2）包除外，使用由 [22nsuk/KataGo](https://github.com/22nsuk/KataGo) 构建的 KataGo `v1.19.0`。Linux NVIDIA 仍使用 CUDA 12.1，以兼顾系统运行环境。
 
-默认模型为 `kata1-tf3-b11c768-s12382M-d6533M.bin.gz`。引擎与模型以 `src/main/resources/katago-assets.json` 为准；此模型未在本次工作中进行 GPU 性能对比。
+默认模型为 `kata1-tf3-b11c768-s12652M-d6659M.bin.gz`。引擎与模型以 `src/main/resources/katago-assets.json` 为准；此模型未在本次工作中进行 GPU 性能对比。
 
 NVIDIA 和 TensorRT 说明：
 
