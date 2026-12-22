@@ -73,7 +73,6 @@ If you have a Linux x86_64 NVIDIA GPU server but no `WSS` link yet, use [KataGo 
 | Windows, no suitable GPU or the GPU build cannot start, CPU fallback | `*windows-x64-cpu-portable.zip` |
 | Windows, CPU fallback, installer option | `*windows-x64-cpu-installer.exe` |
 | Windows, RTX 30 series and earlier, optional TensorRT | Start with the unified NVIDIA package, then install TensorRT from `KataGo Auto Setup` |
-| Windows, DirectX 12 GPU, DirectML testing | `*windows-x64-experimental-directml-portable.zip` |
 | Windows, Intel GPU/NPU, OpenVINO testing | `*windows-x64-experimental-openvino-portable.zip` |
 | Windows, supported AMD GPU, ROCm testing | Pick the matching `*windows-x64-experimental-rocm-*-portable.zip` |
 | Windows, bring your own engine, no installer | `*windows-x64-without-engine-portable.zip` |

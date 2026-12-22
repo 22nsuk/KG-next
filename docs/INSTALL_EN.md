@@ -54,7 +54,7 @@ Quick rule:
 
 ### Legacy tag note
 
-Some older tags still show transitional names. `next-2026-12-07.2` and earlier tags use old file names such as `<date>-windows64.nvidia.portable.zip`; later releases use names such as `KG-next-<date>.<N>-windows-x64-nvidia-cuda12-portable.zip`. The current maintained release centers on 12 stable first-download assets: 8 Windows, 1 macOS, and 3 Linux packages. Six Windows experimental portable packages cover DirectML, OpenVINO, and four AMD ROCm architecture families. In-app installation is the regular TensorRT path; the Release also retains an optional offline split package with its README, manifest, and checksum file.
+Some older tags still show transitional names. `next-2026-12-07.2` and earlier tags use old file names such as `<date>-windows64.nvidia.portable.zip`; later releases use names such as `KG-next-<date>.<N>-windows-x64-nvidia-cuda12-portable.zip`. The current maintained release centers on 12 stable first-download assets: 8 Windows, 1 macOS, and 3 Linux packages. Five Windows experimental portable packages cover OpenVINO and four AMD ROCm architecture families. In-app installation is the regular TensorRT path; the Release also retains an optional offline split package with its README, manifest, and checksum file.
 
 ### Windows experimental backends
 
@@ -62,7 +62,6 @@ These portable-only packages do not replace the stable packages above:
 
 | Experimental package | Intended hardware |
 | --- | --- |
-| `KG-next-<date>.<N>-windows-x64-experimental-directml-portable.zip` | Windows 10/11 GPU with DirectX 12 support |
 | `KG-next-<date>.<N>-windows-x64-experimental-openvino-portable.zip` | Intel CPU, integrated GPU, or supported Intel NPU |
 | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx103x-portable.zip` | AMD RDNA2 |
 | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx110x-portable.zip` | AMD RDNA3 desktop GPU |
@@ -70,6 +69,8 @@ These portable-only packages do not replace the stable packages above:
 | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx120x-portable.zip` | AMD RDNA4 |
 
 The app labels these backends experimental. Use the stable OpenCL package if the matching experimental backend is not compatible with your hardware.
+
+There is no DirectML package. If OpenCL does not work on your GPU, choose DirectML under the experimental backends in `KataGo Auto Setup`; the app downloads the same engine.
 
 ROCm experimental packages contain long internal paths. Move the zip to a short folder such as `C:\KG` before extracting it; Extract All inside Downloads can exceed the 260-character Windows path limit and fail.
 

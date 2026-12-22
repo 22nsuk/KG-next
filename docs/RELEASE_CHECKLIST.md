@@ -90,7 +90,7 @@ done
     --github-ref "refs/tags/${TAG:?}" --require-draft
   ```
 
-- 三个工作流一共上传 25 个资产：Windows 21 个，Linux 3 个，macOS 1 个。
+- 三个工作流一共上传 24 个资产：Windows 20 个，Linux 3 个，macOS 1 个。
   清单见“二、当前 fail-closed 公开资产集合”。Windows 在独立 job 中上传，见“Windows 成品上传恢复”。
 
 ### 5. 失败与重跑
@@ -110,7 +110,7 @@ done
 
 ### 6. 核对 draft
 
-- 25 个资产齐全，`state` 都是 `uploaded`，文件名带同一个 `KG-next-<date>.<N>-` 前缀（release tag 去掉 `next-`）。
+- 24 个资产齐全，`state` 都是 `uploaded`，文件名带同一个 `KG-next-<date>.<N>-` 前缀（release tag 去掉 `next-`）。
 - 每个文件都必须小于 GitHub Release 的单文件上限 2 GiB。
   - `scripts/package_windows_exe.sh` 中 `MAX_RELEASE_ASSET_BYTES` 的默认值是 2,147,483,647 字节（2^31−1）。
     超过上限时，脚本先列出所有超限文件，然后失败。
@@ -271,7 +271,6 @@ Draft 身份。上传步骤整体超过 90 分钟也必须失败，不能跳过�
 - `windows-x64-nvidia-cuda13-portable.zip`
 - `windows-x64-without-engine-portable.zip`
 - `windows-x64-without-engine-installer.exe`
-- `windows-x64-experimental-directml-portable.zip`
 - `windows-x64-experimental-openvino-portable.zip`
 - `windows-x64-experimental-rocm-gfx103x-portable.zip`
 - `windows-x64-experimental-rocm-gfx110x-portable.zip`
@@ -339,7 +338,7 @@ GitHub Actions：
 - 如果提供 NVIDIA 极速包，要同时核对 `nvidia-cuda12-installer.exe` 和 `nvidia-cuda12-portable.zip`
 - 必须核对 `nvidia-cuda13-portable.zip`：引擎与 CUDA 13.2 + cuDNN 9.24 运行库配套，只有便携包，没有安装器
 - 必须确认不再生成 `nvidia50.cuda.*`，`nvidia-cuda12-*` 包内为 CUDA 12.8 + cuDNN 9.8，并在发布说明里写清 TensorRT 是 RTX 30 系及以下的可选项；离线分卷仍是当前发布链路的强制资产
-- 必须核对 6 个 `windows-x64-experimental-*-portable.zip`，其中 ROCm 包的架构目录和完整 `rocblas` / `hipblaslt` 数据不能被扁平化或漏包
+- 必须核对 5 个 `windows-x64-experimental-*-portable.zip`，其中 ROCm 包的架构目录和完整 `rocblas` / `hipblaslt` 数据不能被扁平化或漏包
 - 如果提供 OpenCL 包，要同时核对 `opencl-installer.exe` 和 `opencl-portable.zip`
 - 如果提供 Windows 无引擎包，要同时核对 `without-engine-installer.exe` 和 `without-engine-portable.zip`
 - 必须核对 `windows-x64-app-update.zip`：内部清单的 tag、日期、文件集合、大小和 SHA-256 必须与本次构建一致；不得包含旧 updater 的根目录 jar 别名，也不发布指向上游程序的 v1 更新清单
@@ -398,7 +397,7 @@ python3 scripts/generate_app_icons.py
   - 只提供便携包，需要支持 CUDA 13.2 的 NVIDIA 驱动。普通 NVIDIA 包仍是主推荐。
 - Linux NVIDIA 包：自编译 CUDA `12.1` 引擎，必须通过既有 ABI 上限与 Ubuntu 22.04/24.04 加载审计
 - Windows TensorRT：不内嵌到普通 Windows 主推荐包；按需安装使用 `47aadc08` 自编译的 `trt10.9.0-cuda12.8` 引擎，运行库不变。RTX 40/50 优先使用 CUDA；TensorRT 是 RTX 30 系及以下（RTX 20、GTX 16、RTX 30）的可选项。每次发布仍强制生成离线 TensorRT 分卷及其 README、manifest、SHA-256 文件，缺少任一项不能公开
-- Windows 实验后端：DirectML、OpenVINO、ROCm `gfx103x/gfx110x/gfx1151/gfx120x` 只提供便携包；没有对应硬件时只能标记构建验证，不能冒充真机通过
+- Windows 实验后端：OpenVINO、ROCm `gfx103x/gfx110x/gfx1151/gfx120x` 只提供便携包；DirectML 不提供包，只能在软件内安装；没有对应硬件时只能标记构建验证，不能冒充真机通过
 - `windows-x64-app-update.zip` 必须确认不含 `engines/`、`weights/`、NVIDIA runtime 或 TensorRT
 
 ### 5. 构建 Windows 安装器和便携包

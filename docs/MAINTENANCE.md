@@ -44,11 +44,11 @@
 - Linux 64 位：`linux-x64-opencl.zip`
 - Linux 64 位：`linux-x64-nvidia-cuda12.zip`
 
-此外还发布只有便携包的 CUDA 13.2 版 `windows-x64-nvidia-cuda13-portable.zip`，以及已有免安装用户的小更新包 `windows-x64-app-update.zip`。公开资产合计 25 个：Windows 21 个（含 TensorRT 分卷的 5 个文件和下面的 6 个实验包）、macOS 1 个、Linux 3 个。文件名的唯一定义在 `scripts/release_asset_topology.py`。
+此外还发布只有便携包的 CUDA 13.2 版 `windows-x64-nvidia-cuda13-portable.zip`，以及已有免安装用户的小更新包 `windows-x64-app-update.zip`。公开资产合计 24 个：Windows 20 个（含 TensorRT 分卷的 5 个文件和下面的 5 个实验包）、macOS 1 个、Linux 3 个。文件名的唯一定义在 `scripts/release_asset_topology.py`。
 
 Windows NVIDIA 统一使用 CUDA 12.8 + cuDNN 9.8 的 `nvidia` 包，覆盖 RTX 20/30/40/50，不再发布独立 `nvidia50` 资产。TensorRT 不计入 12 个首次下载稳定资产，定位为 RTX 30 系及以下 NVIDIA 显卡的可选方案；RTX 40/50 默认推荐 CUDA。Release 仍保留可选离线分卷及 README、清单和 SHA-256，并纳入发布白名单与 provenance 校验。
 
-此外发布 6 个 Windows 实验便携包：DirectML、OpenVINO，以及 ROCm `gfx103x`、`gfx110x`、`gfx1151`、`gfx120x`。它们不冒充稳定硬件验证，发布说明必须明确需要对应设备的社区复测。
+此外发布 5 个 Windows 实验便携包：OpenVINO，以及 ROCm `gfx103x`、`gfx110x`、`gfx1151`、`gfx120x`。它们不冒充稳定硬件验证，发布说明必须明确需要对应设备的社区复测。
 
 历史兼容包只有在明确需要时才通过额外开关构建，不再进入主 release 页面。
 

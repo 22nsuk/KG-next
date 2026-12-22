@@ -73,7 +73,6 @@ Leela（包括 0.11.0）、Leela Zero/leelaz、SAI 和 Pachi 引擎已停止支�
 | Windows，沒有合適 GPU 或 GPU 版本無法啟動，CPU 相容版 | `*windows-x64-cpu-portable.zip` |
 | Windows，CPU 相容版，想安裝 | `*windows-x64-cpu-installer.exe` |
 | Windows，RTX 30 系及以下，選裝 TensorRT | 先使用 NVIDIA 套件，再從 `KataGo 自動設定` 安裝 TensorRT |
-| Windows，DirectX 12 GPU，測試 DirectML | `*windows-x64-experimental-directml-portable.zip` |
 | Windows，Intel GPU/NPU，測試 OpenVINO | `*windows-x64-experimental-openvino-portable.zip` |
 | Windows，支援的 AMD GPU，測試 ROCm | 選擇對應的 `*windows-x64-experimental-rocm-*-portable.zip` |
 | Windows，自己設定引擎，免安裝 | `*windows-x64-without-engine-portable.zip` |

@@ -75,7 +75,6 @@ Leela（包括 0.11.0）、Leela Zero/leelaz、SAI 和 Pachi 引擎已停止支�
 | 已经有 Windows 免安装版，且 JCEF 运行时版本一致 | `*windows-x64-app-update.zip`，解压到旧目录覆盖 |
 | Windows，RTX 30 系及以下，想测试 TensorRT | 先下载统一 NVIDIA 包，再在 `KataGo 一键设置` 里选装 |
 | Windows，RTX 30 系及以下，想离线测试 TensorRT | `*windows-x64-nvidia-tensorrt-portable.7z.001` 起的全部分卷，先看同名 `README.txt` |
-| Windows，DirectX 12 GPU，参与 DirectML 测试 | `*windows-x64-experimental-directml-portable.zip` |
 | Windows，Intel GPU/NPU，参与 OpenVINO 测试 | `*windows-x64-experimental-openvino-portable.zip` |
 | Windows，AMD RX 6000/7000/9000 或 Ryzen AI Max，参与 ROCm 测试 | 选择对应 `*windows-x64-experimental-rocm-*-portable.zip` |
 | Windows，自己配引擎，免安装 | `*windows-x64-without-engine-portable.zip` |

@@ -73,7 +73,6 @@ Linux x86_64 の NVIDIA GPU サーバーがあり、まだ `WSS` リンクがな
 | Windows、適切な GPU がない、または GPU 版を起動できない、CPU フォールバック | `*windows-x64-cpu-portable.zip` |
 | Windows、CPU フォールバック、インストーラあり | `*windows-x64-cpu-installer.exe` |
 | Windows、RTX 30 シリーズ以前、TensorRT を任意導入 | NVIDIA パッケージから開始し、`KataGo 自動セットアップ` で TensorRT をインストール |
-| Windows、DirectX 12 GPU、DirectML テスト | `*windows-x64-experimental-directml-portable.zip` |
 | Windows、Intel GPU/NPU、OpenVINO テスト | `*windows-x64-experimental-openvino-portable.zip` |
 | Windows、対応 AMD GPU、ROCm テスト | 対応する `*windows-x64-experimental-rocm-*-portable.zip` を選択 |
 | Windows、自分のエンジンを使う、非インストール | `*windows-x64-without-engine-portable.zip` |

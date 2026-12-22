@@ -73,7 +73,6 @@
 | Windows, ไม่มี GPU ที่เหมาะสมหรือเวอร์ชัน GPU เริ่มไม่ได้, ใช้ CPU | `*windows-x64-cpu-portable.zip` |
 | Windows, ใช้ CPU, ต้องการตัวติดตั้ง | `*windows-x64-cpu-installer.exe` |
 | Windows, RTX 30 หรือต่ำกว่า, เลือกติดตั้ง TensorRT | เริ่มจากแพ็กเกจ NVIDIA แล้วติดตั้ง TensorRT ใน `KataGo การตั้งค่าอัตโนมัติ` |
-| Windows, GPU ที่รองรับ DirectX 12, ทดสอบ DirectML | `*windows-x64-experimental-directml-portable.zip` |
 | Windows, Intel GPU/NPU, ทดสอบ OpenVINO | `*windows-x64-experimental-openvino-portable.zip` |
 | Windows, AMD GPU ที่รองรับ, ทดสอบ ROCm | เลือก `*windows-x64-experimental-rocm-*-portable.zip` ที่ตรงกัน |
 | Windows, ตั้งค่าเอนจินเอง, portable | `*windows-x64-without-engine-portable.zip` |

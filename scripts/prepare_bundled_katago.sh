@@ -17,7 +17,6 @@ KATAGO_RELEASE_BASE="$("$CATEGORY_READER" "$ASSET_CATALOG_READER" engine-release
 WINDOWS_ASSET="${WINDOWS_ASSET:-$(catalog_get assets.windows-cpu.assetName)}"
 WINDOWS_OPENCL_ASSET="${WINDOWS_OPENCL_ASSET:-$(catalog_get assets.windows-opencl.assetName)}"
 WINDOWS_NVIDIA_ASSET="${WINDOWS_NVIDIA_ASSET:-$(catalog_get assets.windows-nvidia.assetName)}"
-WINDOWS_DIRECTML_ASSET="${WINDOWS_DIRECTML_ASSET:-$(catalog_get assets.windows-directml.assetName)}"
 WINDOWS_OPENVINO_ASSET="${WINDOWS_OPENVINO_ASSET:-$(catalog_get assets.windows-openvino.assetName)}"
 WINDOWS_ROCM_GFX103X_ASSET="${WINDOWS_ROCM_GFX103X_ASSET:-$(catalog_get assets.windows-rocm-gfx103x.assetName)}"
 WINDOWS_ROCM_GFX110X_ASSET="${WINDOWS_ROCM_GFX110X_ASSET:-$(catalog_get assets.windows-rocm-gfx110x.assetName)}"
@@ -46,7 +45,6 @@ CONFIG_ROOT="$ENGINES_ROOT/configs"
 WINDOWS_ROOT="$ENGINES_ROOT/windows-x64"
 WINDOWS_OPENCL_ROOT="$ENGINES_ROOT/windows-x64-opencl"
 WINDOWS_NVIDIA_ROOT="$ENGINES_ROOT/windows-x64-nvidia"
-WINDOWS_DIRECTML_ROOT="$ENGINES_ROOT/windows-x64-directml"
 WINDOWS_OPENVINO_ROOT="$ENGINES_ROOT/windows-x64-openvino"
 WINDOWS_ROCM_GFX103X_ROOT="$ENGINES_ROOT/windows-x64-rocm-gfx103x"
 WINDOWS_ROCM_GFX110X_ROOT="$ENGINES_ROOT/windows-x64-rocm-gfx110x"
@@ -122,9 +120,6 @@ expected_asset_sha256() {
       ;;
     "$WINDOWS_NVIDIA_ASSET")
       catalog_get assets.windows-nvidia.sha256
-      ;;
-    "$WINDOWS_DIRECTML_ASSET")
-      catalog_get assets.windows-directml.sha256
       ;;
     "$WINDOWS_OPENVINO_ASSET")
       catalog_get assets.windows-openvino.sha256
@@ -376,7 +371,6 @@ Windows bundle: $WINDOWS_ASSET
 Windows OpenCL bundle: $WINDOWS_OPENCL_ASSET
 Windows NVIDIA bundle: $WINDOWS_NVIDIA_ASSET
 Windows NVIDIA executable SHA-256: $HUMAN_SL_CUDA_COMPANION_SHA256
-Windows DirectML bundle: $WINDOWS_DIRECTML_ASSET
 Windows OpenVINO bundle: $WINDOWS_OPENVINO_ASSET
 Windows ROCm gfx103X bundle: $WINDOWS_ROCM_GFX103X_ASSET
 Windows ROCm gfx110X bundle: $WINDOWS_ROCM_GFX110X_ASSET
@@ -410,7 +404,7 @@ prepare_source_bundle() {
     MINGW*|MSYS*|CYGWIN*)
       targets=(windows-cpu windows-opencl windows-nvidia)
       if [[ "${PREPARE_WINDOWS_EXPERIMENTAL:-false}" == "true" ]]; then
-        targets+=(windows-directml windows-openvino windows-rocm-gfx103x windows-rocm-gfx110x
+        targets+=(windows-openvino windows-rocm-gfx103x windows-rocm-gfx110x
           windows-rocm-gfx1151 windows-rocm-gfx120x)
       fi
       ;;
@@ -443,7 +437,6 @@ main() {
   download_asset "$WINDOWS_OPENCL_ASSET"
   download_asset "$WINDOWS_NVIDIA_ASSET"
   if [[ "${PREPARE_WINDOWS_EXPERIMENTAL:-false}" == "true" ]]; then
-    download_asset "$WINDOWS_DIRECTML_ASSET"
     download_asset "$WINDOWS_OPENVINO_ASSET"
     download_asset "$WINDOWS_ROCM_GFX103X_ASSET"
     download_asset "$WINDOWS_ROCM_GFX110X_ASSET"
@@ -486,8 +479,6 @@ main() {
       --targets windows-nvidia-cuda13 --cache "$CACHE_DIR" --engines "$ENGINES_ROOT"
   fi
   if [[ "${PREPARE_WINDOWS_EXPERIMENTAL:-false}" == "true" ]]; then
-    prepare_windows_bundle_tree "$(extract_asset "$WINDOWS_DIRECTML_ASSET")" "$WINDOWS_DIRECTML_ROOT"
-    write_experimental_engine_manifest "$WINDOWS_DIRECTML_ROOT" "$WINDOWS_DIRECTML_ASSET" "directml"
     prepare_windows_bundle_tree "$(extract_asset "$WINDOWS_OPENVINO_ASSET")" "$WINDOWS_OPENVINO_ROOT"
     write_experimental_engine_manifest "$WINDOWS_OPENVINO_ROOT" "$WINDOWS_OPENVINO_ASSET" "openvino"
     prepare_windows_bundle_tree "$(extract_asset "$WINDOWS_ROCM_GFX103X_ASSET")" "$WINDOWS_ROCM_GFX103X_ROOT"
@@ -500,7 +491,6 @@ main() {
     write_experimental_engine_manifest "$WINDOWS_ROCM_GFX120X_ROOT" "$WINDOWS_ROCM_GFX120X_ASSET" "rocm-gfx120x"
   else
     rm -rf \
-      "$WINDOWS_DIRECTML_ROOT" \
       "$WINDOWS_OPENVINO_ROOT" \
       "$WINDOWS_ROCM_GFX103X_ROOT" \
       "$WINDOWS_ROCM_GFX110X_ROOT" \

@@ -13,7 +13,7 @@ This document answers three practical questions:
 
 This page describes the public release layout of the maintained `LizzieYzy Next` fork, not the older historical `lizzieyzy` release layout.
 
-- Each release publishes 25 files: the release page centers on 12 stable first-download assets, plus 1 optional Windows NVIDIA CUDA 13.2 portable package, 2 optional TensorRT offline split volumes (with 3 README, manifest, and SHA-256 files), 6 Windows experimental portable packages, and 1 Windows portable app-update package
+- Each release publishes 24 files: the release page centers on 12 stable first-download assets, plus 1 optional Windows NVIDIA CUDA 13.2 portable package, 2 optional TensorRT offline split volumes (with 3 README, manifest, and SHA-256 files), 5 Windows experimental portable packages, and 1 Windows portable app-update package
 - On Windows, the default recommendation is now `portable.zip`
 - RTX 20/30/40/50 NVIDIA users should start with `windows-x64-nvidia-cuda12-portable.zip`
 - AMD, Intel, and older NVIDIA users should choose `windows-x64-opencl-portable.zip`
@@ -61,7 +61,6 @@ These packages are outside the 12 stable recommendations and are published for m
 
 | Package | Intended hardware |
 | --- | --- |
-| `KG-next-<date>.<N>-windows-x64-experimental-directml-portable.zip` | Windows 10/11 GPU with DirectX 12 support |
 | `KG-next-<date>.<N>-windows-x64-experimental-openvino-portable.zip` | Intel CPU, integrated GPU, or supported Intel NPU |
 | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx103x-portable.zip` | AMD RDNA2 |
 | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx110x-portable.zip` | AMD RDNA3 desktop GPU |
@@ -158,7 +157,7 @@ From the new maintained releases onward:
 - the main Windows x64 package is `portable.zip`
 - Windows x64 exposes OpenCL, CPU fallback, and unified NVIDIA CUDA variants in both portable and installer forms
 - the Windows x64 no-engine option now has both an installer and a portable `.zip`
-- the public release page keeps the 12 stable first-download assets above as the main list, plus 1 optional CUDA 13.2 portable package, 6 experimental Windows portable packages, and the Windows app-update zip; TensorRT uses in-app installation by default, while an optional split offline package and its verification metadata remain Release assets
+- the public release page keeps the 12 stable first-download assets above as the main list, plus 1 optional CUDA 13.2 portable package, 5 experimental Windows portable packages, and the Windows app-update zip; TensorRT uses in-app installation by default, while an optional split offline package and its verification metadata remain Release assets
 - older compatibility zips now stay in historical tags instead of the main recommendation area
 
 ## Related Docs
