@@ -1003,8 +1003,11 @@ class EngineManagerEngineGameStateMachineTest {
           EngineManager.captureEngineGamePrimaryContext(black, black.currentEngineIncarnation()));
       assertEquals(0, Lizzie.board.getHistory().getMoveNumber());
 
+      int analyzes = commandLineCount(black.commandText(), "kata-analyze");
       kata.release();
       awaitCondition(() -> !EngineGameParameterSession.state(owner).pending());
+      // The update clears pending before it starts the search that may play the next move.
+      awaitCondition(() -> commandLineCount(black.commandText(), "kata-analyze") > analyzes);
       awaitOperationsReleased(owner);
       assertEquals(1.2, kata.of(black), "the pending update must apply the latest target");
       black.parseAnalysisLineForTest(kataAnalysisInfo("D4"));
