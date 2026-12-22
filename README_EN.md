@@ -73,7 +73,6 @@ If you have a Linux x86_64 NVIDIA GPU server but no `WSS` link yet, use [KataGo 
 | Windows, no suitable GPU or the GPU build cannot start, CPU fallback | `*windows-x64-cpu-portable.zip` |
 | Windows, CPU fallback, installer option | `*windows-x64-cpu-installer.exe` |
 | Windows, RTX 30 series and earlier, optional TensorRT | Start with the unified NVIDIA package, then install TensorRT from `KataGo Auto Setup` |
-| Windows, DirectX 12 GPU, DirectML testing | `*windows-x64-experimental-directml-portable.zip` |
 | Windows, Intel GPU/NPU, OpenVINO testing | `*windows-x64-experimental-openvino-portable.zip` |
 | Windows, supported AMD GPU, ROCm testing | Pick the matching `*windows-x64-experimental-rocm-*-portable.zip` |
 | Windows, bring your own engine, no installer | `*windows-x64-without-engine-portable.zip` |
@@ -85,7 +84,7 @@ There is no Intel Mac package. See [README.md](README.md) for the alternatives.
 
 Full packages for CPU, OpenCL, CUDA, TensorRT, and Metal backends, along with the Linux packages, use KataGo `v1.18.2`, except the Windows NVIDIA (CUDA 12.8 and CUDA 13.2) packages, which use KataGo `v1.19.0` built from [22nsuk/KataGo](https://github.com/22nsuk/KataGo). Linux NVIDIA remains on CUDA 12.1 for runtime compatibility.
 
-The default model is `kata1-tf3-b11c768-s12382M-d6533M.bin.gz`. Engine and model pins come from `src/main/resources/katago-assets.json`; this change does not claim GPU performance measurements for this model.
+The default model is `kata1-tf3-b11c768-s12652M-d6659M.bin.gz`. Engine and model pins come from `src/main/resources/katago-assets.json`; this change does not claim GPU performance measurements for this model.
 
 NVIDIA and TensorRT notes:
 

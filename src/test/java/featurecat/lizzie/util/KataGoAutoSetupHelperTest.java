@@ -1203,7 +1203,7 @@ public class KataGoAutoSetupHelperTest {
             .orElseThrow()
             .recommended);
     assertTrue(weights.stream().allMatch(KataGoAutoSetupHelper.RemoteWeightInfo::isTransformer));
-    assertEquals("2026-11-01", strongest.uploadedAt);
+    assertEquals("2026-12-03", strongest.uploadedAt);
     assertEquals(
         "https://media.katagotraining.org/uploaded/networks/models/kata1/"
             + KataGoAutoSetupHelper.DEFAULT_TRANSFORMER_FILE_NAME,
@@ -1244,16 +1244,16 @@ public class KataGoAutoSetupHelperTest {
         KataGoAutoSetupHelper.isTransformerWeight("kata1-tf3-b11c768-s11500M-d6163M.bin.gz"));
     assertFalse(
         KataGoAutoSetupHelper.resolveWeightDisplayName("kata1-tf3-b11c768-s11500M-d6163M.bin.gz")
-            .contains("2026-11-01"));
+            .contains("2026-12-03"));
     assertTrue(
         KataGoAutoSetupHelper.isTransformerWeight("kata1-tf3-b11c768-s11750M-d6216M.bin.gz"));
     assertFalse(
         KataGoAutoSetupHelper.resolveWeightDisplayName("kata1-tf3-b11c768-s11750M-d6216M.bin.gz")
-            .contains("2026-11-01"));
+            .contains("2026-12-03"));
     assertTrue(
         KataGoAutoSetupHelper.resolveWeightDisplayName(
                 KataGoAutoSetupHelper.DEFAULT_TRANSFORMER_FILE_NAME)
-            .contains("2026-11-01"));
+            .contains("2026-12-03"));
     assertTrue(
         KataGoAutoSetupHelper.isTransformerWeight("b11c768h12nbt3tflrs-fson-silu.bin.gz"));
     assertFalse(
@@ -1261,7 +1261,7 @@ public class KataGoAutoSetupHelperTest {
             "kata1-b28c512nbt-s12763923712-d5805955894.bin.gz"));
     assertFalse(
         KataGoAutoSetupHelper.resolveWeightDisplayName("b11c768h12nbt3tflrs-fson-silu.bin.gz")
-            .contains("2026-11-01"));
+            .contains("2026-12-03"));
   }
 
   @Test

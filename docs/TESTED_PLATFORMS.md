@@ -16,7 +16,7 @@
 - `Build verified`：资产命名、内容结构、工作流和公开 release 已验证，但还缺少真实机器反馈
 - `Needs report`：目前仍缺少足够反馈
 
-当前主推荐列表覆盖 12 个稳定用户向资产，另有 6 个 Windows 实验便携包；历史兼容包不再放进主推荐区。Intel Mac 的 `mac-intel.with-katago.dmg` 已退出发布，KG-next 不构建也不上传。
+当前主推荐列表覆盖 12 个稳定用户向资产，另有 5 个 Windows 实验便携包；历史兼容包不再放进主推荐区。Intel Mac 的 `mac-intel.with-katago.dmg` 已退出发布，KG-next 不构建也不上传。
 
 ## 当前状态
 
@@ -34,7 +34,6 @@
 | `linux-x64-cpu.zip` | Linux x64 | `Build verified` | 整合包继续提供 | 需要真实 Linux 桌面反馈 |
 | `linux-x64-opencl.zip` | Linux x64 + OpenCL | `Build verified` | OpenCL 包继续提供 | 需要真实 Linux OpenCL 反馈 |
 | `linux-x64-nvidia-cuda12.zip` | Linux x64 + NVIDIA | `Build verified` | NVIDIA CUDA 包继续提供 | 需要真实 Linux NVIDIA 反馈 |
-| `windows-x64-experimental-directml-portable.zip` | Windows x64 + DirectX 12 GPU | `Needs report` | 官方资产、包结构和启动器纳入 CI | 需要匹配 GPU 真机反馈 |
 | `windows-x64-experimental-openvino-portable.zip` | Windows x64 + Intel | `Needs report` | 官方资产、包结构和启动器纳入 CI | 需要 Intel CPU/iGPU/NPU 真机反馈 |
 | `windows-x64-experimental-rocm-gfx103x-portable.zip` | Windows x64 + AMD RDNA2 | `Needs report` | ROCm 架构包及数据目录纳入 CI | 需要 RDNA2 真机反馈 |
 | `windows-x64-experimental-rocm-gfx110x-portable.zip` | Windows x64 + AMD RDNA3 | `Needs report` | ROCm 架构包及数据目录纳入 CI | 需要 RDNA3 桌面显卡反馈 |

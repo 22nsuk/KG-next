@@ -35,8 +35,6 @@ NVIDIA_CUDA13_APP_NAME="KG-next NVIDIA CUDA13"
 NVIDIA_CUDA13_APP_DESCRIPTION="Optional KataGo build with CUDA 13.2 and cuDNN 9.24"
 NVIDIA_TRT_APP_NAME="KG-next NVIDIA TensorRT"
 NVIDIA_TRT_APP_DESCRIPTION="Optional TensorRT KataGo build for NVIDIA RTX 30 series and earlier"
-DIRECTML_APP_NAME="KG-next DirectML Experimental"
-DIRECTML_APP_DESCRIPTION="Experimental self-contained DirectML KataGo build for DirectX 12 GPUs"
 OPENVINO_APP_NAME="KG-next OpenVINO Experimental"
 OPENVINO_APP_DESCRIPTION="Experimental self-contained OpenVINO KataGo build for Intel GPU and NPU"
 MAIN_JAR="$(basename "$JAR_PATH")"
@@ -47,7 +45,6 @@ OPENCL_ENGINE_PLATFORM_DIR="${WINDOWS_OPENCL_ENGINE_PLATFORM_DIR:-windows-x64-op
 NVIDIA_ENGINE_PLATFORM_DIR="${WINDOWS_NVIDIA_ENGINE_PLATFORM_DIR:-windows-x64-nvidia}"
 NVIDIA_CUDA13_ENGINE_PLATFORM_DIR="windows-x64-nvidia-cuda13"
 NVIDIA_TRT_ENGINE_PLATFORM_DIR="${WINDOWS_NVIDIA_TRT_ENGINE_PLATFORM_DIR:-windows-x64-nvidia-tensorrt}"
-DIRECTML_ENGINE_PLATFORM_DIR="windows-x64-directml"
 OPENVINO_ENGINE_PLATFORM_DIR="windows-x64-openvino"
 ROCM_GFX103X_ENGINE_PLATFORM_DIR="windows-x64-rocm-gfx103x"
 ROCM_GFX110X_ENGINE_PLATFORM_DIR="windows-x64-rocm-gfx110x"
@@ -1590,12 +1587,6 @@ if [[ "${WINDOWS_BUILD_CUDA13:-false}" == "true" ]]; then
 fi
 
 if [[ "${WINDOWS_BUILD_EXPERIMENTAL_PORTABLES:-true}" == "true" ]]; then
-  if has_bundled_katago "$DIRECTML_ENGINE_PLATFORM_DIR"; then
-    build_release_variant \
-      "experimental.directml" "true" "$DIRECTML_APP_NAME" "$DIRECTML_APP_DESCRIPTION" \
-      "$DIRECTML_ENGINE_PLATFORM_DIR" "$STANDARD_ENGINE_PLATFORM_DIR" "directml" \
-      windows_directml_experimental "$WINDOWS_UPGRADE_UUID"
-  fi
   if has_bundled_katago "$OPENVINO_ENGINE_PLATFORM_DIR"; then
     build_release_variant \
       "experimental.openvino" "true" "$OPENVINO_APP_NAME" "$OPENVINO_APP_DESCRIPTION" \

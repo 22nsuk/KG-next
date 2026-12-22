@@ -13,7 +13,7 @@
 
 这份文档讲的是当前维护版 `LizzieYzy Next` 的公开发布格式，不是旧 `lizzieyzy` 的历史发布布局。
 
-- 每次发布公开 25 个文件：主推 12 个首次下载稳定资产，另有 1 个 Windows NVIDIA CUDA 13.2 可选便携包、2 个 TensorRT 可选离线分卷（附带 README、manifest、SHA-256 共 3 个文件）、6 个 Windows 实验便携包和 1 个 Windows 免安装小更新包
+- 每次发布公开 24 个文件：主推 12 个首次下载稳定资产，另有 1 个 Windows NVIDIA CUDA 13.2 可选便携包、2 个 TensorRT 可选离线分卷（附带 README、manifest、SHA-256 共 3 个文件）、5 个 Windows 实验便携包和 1 个 Windows 免安装小更新包
 - Windows 默认优先推荐 `portable.zip`
 - RTX 20/30/40/50 NVIDIA 用户优先下载 `windows-x64-nvidia-cuda12-portable.zip`
 - AMD、Intel 或较老 NVIDIA 显卡用户下载 `windows-x64-opencl-portable.zip`
@@ -76,7 +76,6 @@
 
 | 包 | 目标硬件 |
 | --- | --- |
-| `KG-next-<date>.<N>-windows-x64-experimental-directml-portable.zip` | Windows 10/11、支持 DirectX 12 的 GPU |
 | `KG-next-<date>.<N>-windows-x64-experimental-openvino-portable.zip` | Intel CPU、核显或受支持的 Intel NPU |
 | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx103x-portable.zip` | AMD RDNA2 |
 | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx110x-portable.zip` | AMD RDNA3 桌面显卡 |
@@ -139,8 +138,8 @@ ROCm 实验包内部路径较长：请先把 zip 移到 `C:\KG` 这类短目录�
 
 - KataGo 版本输出：Windows NVIDIA 的 2 个为 `v1.19.0`，其余为 `v1.18.2`。全部 15 个平台/后端都是项目自编译产物，不是官方发布二进制：其中 13 个使用官方已合并提交 `47aadc08518b3e121f22539796c911002f699584`，Windows NVIDIA 的 2 个（CUDA 12.8、CUDA 13.2）使用 `22nsuk/KataGo` 的提交 `a51f2e034a2735d7310fd7aafe38f15b0c29fa8d`；Linux NVIDIA 为兼容系统运行时继续使用 CUDA `12.1`
 - 引擎下载、完整包和按需修复使用同一批固定 SHA-256 的产物。构建失败不得回退旧引擎；来源、编译器、依赖及真实硬件验收范围见归档内 `source-release.json` 和 [自编译说明](KATAGO_SOURCE_BUILD.md)
-- 默认权重：官方旗舰 B11 Transformer `kata1-tf3-b11c768-s12382M-d6533M.bin.gz`，界面显示为“Transformer B11 · 2026-11-01”
-- 默认权重大小：`262,041,254` 字节（约 250 MiB），SHA-256：`956c98c653825131233ca63ffe39f2a2270db957faf8650cddc8a60165b438a1`
+- 默认权重：官方旗舰 B11 Transformer `kata1-tf3-b11c768-s12652M-d6659M.bin.gz`，界面显示为“Transformer B11 · 2026-12-03”
+- 默认权重大小：`262,042,114` 字节（约 250 MiB），SHA-256：`cd572caa3b23b68dc3c13ca516642855e600e8c43679b30c3a791db6e31be6a5`
 - B11 单次判断更强、复杂局面效果更好，但搜索速度可能较慢；B10 保留为“速度优先”按需下载，不重复内置
 - Windows NVIDIA 统一使用 CUDA `12.8` + cuDNN `9.8`，覆盖 RTX 20/30/40/50；不再发布独立 `nvidia50` 包
 - Windows NVIDIA 运行时同时携带对应版本的 NVRTC 编译器与 builtins，发布审计会检查精确 DLL、官方资产 SHA 和 manifest 记录，避免解压即引擎启动失败
@@ -233,7 +232,7 @@ OUT_DIR=dist/perf SCENARIO=startup DURATION_SECONDS=45 \
 - Windows 64 位主推荐资产是 `portable.zip`
 - Windows 64 位提供 `opencl`、`cpu`、统一 `nvidia-cuda12` 三条内置引擎线的安装器和便携包
 - Windows 64 位无引擎包同时提供安装器和 `-portable.zip`
-- 当前公开 release 主列表固定为 12 个首次下载稳定资产；另有 1 个 CUDA 13.2 可选便携包和 6 个 DirectML/OpenVINO/ROCm 实验便携包；`windows-x64-app-update.zip` 是已有 Windows 免安装用户的小更新资产；TensorRT 分卷不替代软件内断点续传安装
+- 当前公开 release 主列表固定为 12 个首次下载稳定资产；另有 1 个 CUDA 13.2 可选便携包和 5 个 OpenVINO/ROCm 实验便携包；`windows-x64-app-update.zip` 是已有 Windows 免安装用户的小更新资产；TensorRT 分卷不替代软件内断点续传安装
 - 旧的兼容 zip 只作为历史 tag 说明保留，不再放进主推荐区
 
 ## 相关文档

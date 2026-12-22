@@ -54,7 +54,7 @@ Windows 完整包同时内置 **ReadBoard 3.2.0** 和独立的 .NET 运行环境
 
 ### 历史 tag 说明
 
-部分旧 tag 还会看到早期的 zip 命名或兼容包；`next-2026-12-07.2` 及更早的 tag 使用 `<date>-windows64.nvidia.portable.zip` 这类旧文件名，之后改为 `KG-next-<date>.<N>-windows-x64-nvidia-cuda12-portable.zip` 这类新文件名。当前维护版公开 release 已统一成 12 个首次下载稳定资产：8 个 Windows、1 个 macOS、3 个 Linux。另提供 DirectML、OpenVINO 和四种 AMD ROCm 架构的 6 个 Windows 实验便携包，供匹配硬件的用户验证。TensorRT 的普通用户路径是软件内按需安装；Release 同时保留可选离线分卷及其 README、清单和校验文件。
+部分旧 tag 还会看到早期的 zip 命名或兼容包；`next-2026-12-07.2` 及更早的 tag 使用 `<date>-windows64.nvidia.portable.zip` 这类旧文件名，之后改为 `KG-next-<date>.<N>-windows-x64-nvidia-cuda12-portable.zip` 这类新文件名。当前维护版公开 release 已统一成 12 个首次下载稳定资产：8 个 Windows、1 个 macOS、3 个 Linux。另提供 OpenVINO 和四种 AMD ROCm 架构的 5 个 Windows 实验便携包，供匹配硬件的用户验证。TensorRT 的普通用户路径是软件内按需安装；Release 同时保留可选离线分卷及其 README、清单和校验文件。
 
 ### Windows 实验后端
 
@@ -62,7 +62,6 @@ Windows 完整包同时内置 **ReadBoard 3.2.0** 和独立的 .NET 运行环境
 
 | 实验包 | 适合谁 |
 | --- | --- |
-| `KG-next-<date>.<N>-windows-x64-experimental-directml-portable.zip` | Windows 10/11、支持 DirectX 12 的 GPU |
 | `KG-next-<date>.<N>-windows-x64-experimental-openvino-portable.zip` | Intel CPU、核显或受支持的 Intel NPU |
 | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx103x-portable.zip` | AMD RDNA2 |
 | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx110x-portable.zip` | AMD RDNA3 桌面显卡 |
@@ -70,6 +69,8 @@ Windows 完整包同时内置 **ReadBoard 3.2.0** 和独立的 .NET 运行环境
 | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx120x-portable.zip` | AMD RDNA4 |
 
 这些包会在界面中标明实验状态。没有对应硬件时不要下载；出现兼容问题可回到 OpenCL 稳定包。
+
+DirectML 不再提供单独的包：如果 OpenCL 无法在你的显卡上运行，可在 `KataGo 一键设置` 的实验后端中选择 DirectML，软件会下载同一个引擎。
 
 ROCm 实验包内部路径较长：请先把 zip 移到 `C:\KG` 这类短目录再解压。直接在“下载”文件夹里“全部解压缩”可能超过 Windows 260 个字符的路径上限，导致解压失败。
 
@@ -220,7 +221,7 @@ chmod +x start-linux64.sh
 当前默认内置信息：
 
 - KataGo 版本输出：Windows NVIDIA 引擎为 `v1.19.0`，其他引擎为 `v1.18.2`。全部由项目自编译，不是官方发布二进制：Windows NVIDIA 引擎来自 `22nsuk/KataGo` 的提交 `a51f2e034a2735d7310fd7aafe38f15b0c29fa8d`，其他引擎来自官方已合并提交 `47aadc08518b3e121f22539796c911002f699584`。完整包包含同树选点评估能力，小更新包不含引擎
-- 默认权重：官方旗舰 B11 Transformer `kata1-tf3-b11c768-s12382M-d6533M.bin.gz`（界面显示“Transformer B11 · 2026-11-01”，`262,041,254` 字节，约 250 MiB）
+- 默认权重：官方旗舰 B11 Transformer `kata1-tf3-b11c768-s12652M-d6659M.bin.gz`（界面显示“Transformer B11 · 2026-12-03”，`262,042,114` 字节，约 250 MiB）
 - B11 单次判断更强、复杂局面效果更好，但搜索速度可能较慢；追求速度可在 `KataGo 一键设置` 中按需下载并切换 B10
 - 旧完整包升级：请安装最新完整包；`windows-x64-app-update.zip` 不包含新引擎和权重
 

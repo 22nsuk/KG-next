@@ -313,7 +313,6 @@ class ReleaseWorkflowIdentityWiringTest(unittest.TestCase):
         for flavor in (
             "app-image-with-katago",
             "app-image-opencl",
-            "app-image-experimental.directml",
             "app-image-experimental.openvino",
             "app-image-experimental.rocm.gfx103x",
             "app-image-experimental.rocm.gfx110x",

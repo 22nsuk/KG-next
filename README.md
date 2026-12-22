@@ -73,12 +73,12 @@ Leela(0.11.0 포함), Leela Zero/leelaz, SAI 및 Pachi 엔진 지원은 종료�
 | 기존 13개 자산의 엔진 소스 버전 | **KataGo v1.18.2** |
 | 기존 13개 자산의 고정 엔진 소스 커밋 | `47aadc08518b3e121f22539796c911002f699584` |
 | Windows CUDA12·CUDA13 엔진 소스 | [22nsuk/KataGo](https://github.com/22nsuk/KataGo)의 **KataGo v1.19.0**, 자산별 커밋·릴리스·해시는 [자산 목록](src/main/resources/katago-assets.json)에 고정 |
-| 지정 모델의 압축 전 파일명 | **`kata1-tf3-b11c768-s12382M-d6533M.bin`** |
-| 공식 다운로드·패키지 형식 | `kata1-tf3-b11c768-s12382M-d6533M.bin.gz` |
-| 압축 파일 크기 | `262041254` 바이트(약 250 MiB) |
-| 압축 파일 SHA-256 | `956c98c653825131233ca63ffe39f2a2270db957faf8650cddc8a60165b438a1` |
+| 지정 모델의 압축 전 파일명 | **`kata1-tf3-b11c768-s12652M-d6659M.bin`** |
+| 공식 다운로드·패키지 형식 | `kata1-tf3-b11c768-s12652M-d6659M.bin.gz` |
+| 압축 파일 크기 | `262042114` 바이트(약 250 MiB) |
+| 압축 파일 SHA-256 | `cd572caa3b23b68dc3c13ca516642855e600e8c43679b30c3a791db6e31be6a5` |
 | 압축 해제 후 크기 | `281905898` 바이트 |
-| 압축 해제 후 SHA-256 | `02414bafe38a5c91d3cb5aa266ae28978d5b0bd5d32bb4817b1ad68b6ce196d5` |
+| 압축 해제 후 SHA-256 | `aef473a36f0fe8caec3e1ae130a19eecef88673db1bb1bf668e729426099bcf1` |
 
 다운로드·패키징의 기준은 [자산 목록](src/main/resources/katago-assets.json)입니다. 공식 `.bin.gz`를 받아 압축 전 내용까지 확인한 [검증 기록](docs/KG_MODEL_VERIFICATION.json)을 포함합니다. KataGo는 gzip 모델을 직접 읽으므로 불필요한 압축 해제는 하지 않습니다. 패키지 내부의 `weights/default.bin.gz`는 기존 실행 설정과의 호환을 위한 별칭이며, 다른 모델을 뜻하지 않습니다.
 

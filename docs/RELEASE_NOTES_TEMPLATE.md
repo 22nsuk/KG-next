@@ -52,7 +52,6 @@
 | Windows 64 位，RTX 30 系及以下 TensorRT | `KG-next-<date>.<N>-windows-x64-nvidia-tensorrt-portable.7z.002` | 可选离线分卷 2/2 |
 | Windows 64 位 | `KG-next-<date>.<N>-windows-x64-without-engine-portable.zip` | 想自己决定分析引擎时再选，免安装 |
 | Windows 64 位 | `KG-next-<date>.<N>-windows-x64-without-engine-installer.exe` | 想保留安装流程，但自己决定分析引擎 |
-| Windows 64 位，支持 DirectX 12 的 GPU | `KG-next-<date>.<N>-windows-x64-experimental-directml-portable.zip` | DirectML 实验版，未在全部真实硬件上验证，免安装 |
 | Windows 64 位，Intel CPU / 核显 / NPU | `KG-next-<date>.<N>-windows-x64-experimental-openvino-portable.zip` | OpenVINO 实验版，未在全部真实硬件上验证，免安装 |
 | Windows 64 位，AMD RX 6000（RDNA2） | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx103x-portable.zip` | ROCm 实验版，未在全部真实硬件上验证；先移到 `C:\KG` 这类短路径再解压 |
 | Windows 64 位，AMD RX 7000（RDNA3） | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx110x-portable.zip` | ROCm 实验版，未在全部真实硬件上验证；先移到 `C:\KG` 这类短路径再解压 |
@@ -99,7 +98,6 @@
 | Windows x64, RTX 30 series and earlier TensorRT | `KG-next-<date>.<N>-windows-x64-nvidia-tensorrt-portable.7z.002` | Optional offline split, part 2/2 |
 | Windows x64 | `KG-next-<date>.<N>-windows-x64-without-engine-portable.zip` | Configure your own engine, no install |
 | Windows x64 | `KG-next-<date>.<N>-windows-x64-without-engine-installer.exe` | Configure your own engine, installer |
-| Windows x64, DirectX 12 GPU | `KG-next-<date>.<N>-windows-x64-experimental-directml-portable.zip` | DirectML experimental build, not verified on all real hardware, no install |
 | Windows x64, Intel CPU / integrated GPU / NPU | `KG-next-<date>.<N>-windows-x64-experimental-openvino-portable.zip` | OpenVINO experimental build, not verified on all real hardware, no install |
 | Windows x64, AMD RX 6000 (RDNA2) | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx103x-portable.zip` | ROCm experimental build, not verified on all real hardware; move it to a short folder such as `C:\KG` before extracting |
 | Windows x64, AMD RX 7000 (RDNA3) | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx110x-portable.zip` | ROCm experimental build, not verified on all real hardware; move it to a short folder such as `C:\KG` before extracting |

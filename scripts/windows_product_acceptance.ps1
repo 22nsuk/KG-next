@@ -273,7 +273,6 @@ function Get-BackendExpectation {
         "windows_opencl_installer" { return "opencl" }
         "windows_nvidia_portable" { return "nvidia" }
         "windows_nvidia_installer" { return "nvidia" }
-        "windows_directml_experimental" { return "directml" }
         "windows_openvino_experimental" { return "openvino" }
         "windows_rocm_gfx103x_experimental" { return "rocm-gfx103x" }
         "windows_rocm_gfx110x_experimental" { return "rocm-gfx110x" }

@@ -73,7 +73,6 @@ Linux x86_64 の NVIDIA GPU サーバーがあり、まだ `WSS` リンクがな
 | Windows、適切な GPU がない、または GPU 版を起動できない、CPU フォールバック | `*windows-x64-cpu-portable.zip` |
 | Windows、CPU フォールバック、インストーラあり | `*windows-x64-cpu-installer.exe` |
 | Windows、RTX 30 シリーズ以前、TensorRT を任意導入 | NVIDIA パッケージから開始し、`KataGo 自動セットアップ` で TensorRT をインストール |
-| Windows、DirectX 12 GPU、DirectML テスト | `*windows-x64-experimental-directml-portable.zip` |
 | Windows、Intel GPU/NPU、OpenVINO テスト | `*windows-x64-experimental-openvino-portable.zip` |
 | Windows、対応 AMD GPU、ROCm テスト | 対応する `*windows-x64-experimental-rocm-*-portable.zip` を選択 |
 | Windows、自分のエンジンを使う、非インストール | `*windows-x64-without-engine-portable.zip` |
@@ -83,7 +82,7 @@ Linux x86_64 の NVIDIA GPU サーバーがあり、まだ `WSS` リンクがな
 
 CPU、OpenCL、CUDA、TensorRT、Metal の各バックエンド向けフルパッケージと Linux パッケージは KataGo `v1.18.2` を使用します。ただし Windows NVIDIA（CUDA 12.8・CUDA 13.2）版は [22nsuk/KataGo](https://github.com/22nsuk/KataGo) でビルドした KataGo `v1.19.0` を使用します。Linux NVIDIA 版は実行環境との互換性のため CUDA 12.1 を維持しています。
 
-既定モデルは `kata1-tf3-b11c768-s12382M-d6533M.bin.gz` です。エンジンとモデルは `src/main/resources/katago-assets.json` を参照してください。このモデルの GPU 性能比較は今回実施していません。
+既定モデルは `kata1-tf3-b11c768-s12652M-d6659M.bin.gz` です。エンジンとモデルは `src/main/resources/katago-assets.json` を参照してください。このモデルの GPU 性能比較は今回実施していません。
 
 NVIDIA と TensorRT:
 

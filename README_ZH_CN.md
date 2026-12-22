@@ -75,7 +75,6 @@ Leela（包括 0.11.0）、Leela Zero/leelaz、SAI 和 Pachi 引擎已停止支�
 | 已经有 Windows 免安装版，且 JCEF 运行时版本一致 | `*windows-x64-app-update.zip`，解压到旧目录覆盖 |
 | Windows，RTX 30 系及以下，想测试 TensorRT | 先下载统一 NVIDIA 包，再在 `KataGo 一键设置` 里选装 |
 | Windows，RTX 30 系及以下，想离线测试 TensorRT | `*windows-x64-nvidia-tensorrt-portable.7z.001` 起的全部分卷，先看同名 `README.txt` |
-| Windows，DirectX 12 GPU，参与 DirectML 测试 | `*windows-x64-experimental-directml-portable.zip` |
 | Windows，Intel GPU/NPU，参与 OpenVINO 测试 | `*windows-x64-experimental-openvino-portable.zip` |
 | Windows，AMD RX 6000/7000/9000 或 Ryzen AI Max，参与 ROCm 测试 | 选择对应 `*windows-x64-experimental-rocm-*-portable.zip` |
 | Windows，自己配引擎，免安装 | `*windows-x64-without-engine-portable.zip` |
@@ -91,7 +90,7 @@ Windows `portable.zip` 把配置、日志、棋谱、权重和软件内安装的
 
 完整包的 CPU、OpenCL、CUDA、TensorRT、Metal 后端和 Linux 包均使用 KataGo `v1.18.2`；Windows NVIDIA（CUDA 12.8、CUDA 13.2）包除外，使用由 [22nsuk/KataGo](https://github.com/22nsuk/KataGo) 构建的 KataGo `v1.19.0`。Linux NVIDIA 仍使用 CUDA 12.1，以兼顾系统运行环境。
 
-默认模型为 `kata1-tf3-b11c768-s12382M-d6533M.bin.gz`。引擎与模型以 `src/main/resources/katago-assets.json` 为准；此模型未在本次工作中进行 GPU 性能对比。
+默认模型为 `kata1-tf3-b11c768-s12652M-d6659M.bin.gz`。引擎与模型以 `src/main/resources/katago-assets.json` 为准；此模型未在本次工作中进行 GPU 性能对比。
 
 NVIDIA 和 TensorRT 说明：
 

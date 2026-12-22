@@ -54,7 +54,7 @@ Quick rule:
 
 ### Legacy tag note
 
-Some older tags still show transitional names. `next-2026-12-07.2` and earlier tags use old file names such as `<date>-windows64.nvidia.portable.zip`; later releases use names such as `KG-next-<date>.<N>-windows-x64-nvidia-cuda12-portable.zip`. The current maintained release centers on 12 stable first-download assets: 8 Windows, 1 macOS, and 3 Linux packages. Six Windows experimental portable packages cover DirectML, OpenVINO, and four AMD ROCm architecture families. In-app installation is the regular TensorRT path; the Release also retains an optional offline split package with its README, manifest, and checksum file.
+Some older tags still show transitional names. `next-2026-12-07.2` and earlier tags use old file names such as `<date>-windows64.nvidia.portable.zip`; later releases use names such as `KG-next-<date>.<N>-windows-x64-nvidia-cuda12-portable.zip`. The current maintained release centers on 12 stable first-download assets: 8 Windows, 1 macOS, and 3 Linux packages. Five Windows experimental portable packages cover OpenVINO and four AMD ROCm architecture families. In-app installation is the regular TensorRT path; the Release also retains an optional offline split package with its README, manifest, and checksum file.
 
 ### Windows experimental backends
 
@@ -62,7 +62,6 @@ These portable-only packages do not replace the stable packages above:
 
 | Experimental package | Intended hardware |
 | --- | --- |
-| `KG-next-<date>.<N>-windows-x64-experimental-directml-portable.zip` | Windows 10/11 GPU with DirectX 12 support |
 | `KG-next-<date>.<N>-windows-x64-experimental-openvino-portable.zip` | Intel CPU, integrated GPU, or supported Intel NPU |
 | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx103x-portable.zip` | AMD RDNA2 |
 | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx110x-portable.zip` | AMD RDNA3 desktop GPU |
@@ -70,6 +69,8 @@ These portable-only packages do not replace the stable packages above:
 | `KG-next-<date>.<N>-windows-x64-experimental-rocm-gfx120x-portable.zip` | AMD RDNA4 |
 
 The app labels these backends experimental. Use the stable OpenCL package if the matching experimental backend is not compatible with your hardware.
+
+There is no DirectML package. If OpenCL does not work on your GPU, choose DirectML under the experimental backends in `KataGo Auto Setup`; the app downloads the same engine.
 
 ROCm experimental packages contain long internal paths. Move the zip to a short folder such as `C:\KG` before extracting it; Extract All inside Downloads can exceed the 260-character Windows path limit and fail.
 
@@ -216,7 +217,7 @@ Notes:
 Current bundled defaults:
 
 - KataGo reports `v1.19.0` for the Windows NVIDIA engines and `v1.18.2` for all others. Every engine is built by this project, not taken from an official release: the Windows NVIDIA engines from `22nsuk/KataGo` commit `a51f2e034a2735d7310fd7aafe38f15b0c29fa8d`, all others from merged upstream commit `47aadc08518b3e121f22539796c911002f699584`. Full packages include same-tree focus support; core updates contain no engine
-- Weight: official flagship B11 Transformer `kata1-tf3-b11c768-s12382M-d6533M.bin.gz` (shown as “Transformer B11 · 2026-11-01”, `262,041,254` bytes, about 250 MiB)
+- Weight: official flagship B11 Transformer `kata1-tf3-b11c768-s12652M-d6659M.bin.gz` (shown as “Transformer B11 · 2026-12-03”, `262,042,114` bytes, about 250 MiB)
 - B11 makes stronger individual evaluations and handles complex positions better, but search can be slower; users who prioritize throughput can download and switch to B10 in `KataGo Auto Setup`
 - Upgrading an older full bundle requires the latest full package; `windows-x64-app-update.zip` does not contain the new engine or weight
 

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -27,7 +28,6 @@ WINDOWS_PUBLIC = (
     f"{PREFIX}windows-x64-opencl-portable.zip",
     f"{PREFIX}windows-x64-nvidia-cuda12-installer.exe",
     f"{PREFIX}windows-x64-nvidia-cuda12-portable.zip",
-    f"{PREFIX}windows-x64-experimental-directml-portable.zip",
     f"{PREFIX}windows-x64-experimental-openvino-portable.zip",
     f"{PREFIX}windows-x64-experimental-rocm-gfx103x-portable.zip",
     f"{PREFIX}windows-x64-experimental-rocm-gfx110x-portable.zip",
@@ -59,7 +59,6 @@ DIRECT_DOWNLOAD = (
     f"{PREFIX}windows-x64-cpu-installer.exe",
     f"{PREFIX}windows-x64-nvidia-cuda12-portable.zip",
     f"{PREFIX}windows-x64-nvidia-cuda12-installer.exe",
-    f"{PREFIX}windows-x64-experimental-directml-portable.zip",
     f"{PREFIX}windows-x64-experimental-openvino-portable.zip",
     f"{PREFIX}windows-x64-experimental-rocm-gfx103x-portable.zip",
     f"{PREFIX}windows-x64-experimental-rocm-gfx110x-portable.zip",
@@ -89,7 +88,6 @@ NOTES_KEYS = (
     "windows_tensorrt_split_002",
     "windows_no_engine_portable",
     "windows_no_engine_installer",
-    "windows_directml_experimental",
     "windows_openvino_experimental",
     "windows_rocm_gfx103x_experimental",
     "windows_rocm_gfx110x_experimental",
@@ -124,12 +122,12 @@ WORKFLOW_UNITS = (
 
 
 class ReleaseAssetTopologyContractTest(unittest.TestCase):
-    def test_universe_has_exactly_the_current_25_public_assets(self) -> None:
+    def test_universe_has_exactly_the_current_24_public_assets(self) -> None:
         keys = tuple(asset.key for asset in topology.assets())
         names = tuple(asset.filename.render(DATE_TAG, RELEASE_TAG) for asset in topology.assets())
 
-        self.assertEqual(25, len(keys))
-        self.assertEqual(25, len(set(keys)))
+        self.assertEqual(24, len(keys))
+        self.assertEqual(24, len(set(keys)))
         self.assertEqual(
             WINDOWS_PUBLIC + LINUX_PUBLIC + MAC_ARM64_PUBLIC,
             names,
@@ -179,8 +177,26 @@ class ReleaseAssetTopologyContractTest(unittest.TestCase):
                 with self.assertRaisesRegex(topology.TopologyError, "does not belong"):
                     topology.asset_for_name(platform, DATE_TAG, RELEASE_TAG, retired)
 
+    def test_directml_is_not_a_release_package(self) -> None:
+        # The engine stays in the catalog: the app installs it from KataGo Auto Setup.
+        with self.assertRaisesRegex(topology.TopologyError, "Unknown release asset"):
+            topology.asset("windows_directml_experimental")
+        catalog = json.loads(
+            (SCRIPT.parents[1] / "src/main/resources/katago-assets.json").read_text(encoding="utf-8")
+        )
+        self.assertIn("windows-directml", catalog["assets"])
+        for name in (
+            ".github/workflows/build-windows-release.yml",
+            "scripts/package_windows_exe.sh",
+            "scripts/prepare_bundled_katago.sh",
+        ):
+            with self.subTest(name=name):
+                self.assertNotIn(
+                    "directml", (SCRIPT.parents[1] / name).read_text(encoding="utf-8").lower()
+                )
+
     def test_cuda13_portable_is_a_separate_runnable_release_candidate(self) -> None:
-        name = WINDOWS_PUBLIC[20]
+        name = WINDOWS_PUBLIC[19]
         item = topology.asset_for_name("windows", DATE_TAG, RELEASE_TAG, name)
         self.assertEqual("windows_nvidia_cuda13_portable", item.key)
         self.assertIs(topology.CandidateClass.PORTABLE_PRODUCT, item.candidate_class)
@@ -193,7 +209,7 @@ class ReleaseAssetTopologyContractTest(unittest.TestCase):
         cases = (
             (
                 "windows",
-                WINDOWS_PUBLIC[11],
+                WINDOWS_PUBLIC[10],
                 "windows_portable",
                 "x86_64",
                 topology.CandidateClass.PORTABLE_PRODUCT,
@@ -201,7 +217,7 @@ class ReleaseAssetTopologyContractTest(unittest.TestCase):
             ),
             (
                 "windows",
-                WINDOWS_PUBLIC[10],
+                WINDOWS_PUBLIC[9],
                 "windows_installer",
                 "x86_64",
                 topology.CandidateClass.INSTALLER_PRODUCT,
@@ -209,7 +225,7 @@ class ReleaseAssetTopologyContractTest(unittest.TestCase):
             ),
             (
                 "windows",
-                WINDOWS_PUBLIC[14],
+                WINDOWS_PUBLIC[13],
                 "windows_core_update",
                 "x86_64",
                 topology.CandidateClass.CORE_UPDATE,
@@ -217,7 +233,7 @@ class ReleaseAssetTopologyContractTest(unittest.TestCase):
             ),
             (
                 "windows",
-                WINDOWS_PUBLIC[15],
+                WINDOWS_PUBLIC[14],
                 "windows_tensorrt_split_001",
                 "x86_64",
                 topology.CandidateClass.SUPPORT,
@@ -250,7 +266,7 @@ class ReleaseAssetTopologyContractTest(unittest.TestCase):
                 self.assertIs(runnable, item.runnable)
 
         with self.assertRaisesRegex(topology.TopologyError, "does not belong"):
-            topology.asset_for_name("linux", DATE_TAG, RELEASE_TAG, WINDOWS_PUBLIC[11])
+            topology.asset_for_name("linux", DATE_TAG, RELEASE_TAG, WINDOWS_PUBLIC[10])
 
 
     def test_role_queries_preserve_current_subsets_and_order(self) -> None:
@@ -388,7 +404,7 @@ class ExpectedNamesCliTest(unittest.TestCase):
         )
         self.assertEqual(0, names.returncode, names.stderr)
         self.assertEqual(
-            f"{WINDOWS_PUBLIC[14]}\n{MAC_ARM64_PUBLIC[0]}\n",
+            f"{WINDOWS_PUBLIC[13]}\n{MAC_ARM64_PUBLIC[0]}\n",
             names.stdout,
         )
         prefix = self.run_cli("prefix", "--date-tag", DATE_TAG, "--release-tag", RELEASE_TAG)

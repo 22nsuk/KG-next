@@ -282,7 +282,6 @@ jobs:
           test "$(sha256sum "$cuda13_app/app/weights/default.bin.gz" | awk '{print $1}')" = \
             "$(python3 scripts/katago_asset_catalog.py get "models.${default_model_id}.sha256")"
           experimental_specs=(
-            "experimental.directml|KG-next DirectML Experimental|directml|windows-directml|windows_directml_experimental"
             "experimental.openvino|KG-next OpenVINO Experimental|openvino|windows-openvino|windows_openvino_experimental"
             "experimental.rocm.gfx103x|KG-next ROCm gfx103x Experimental|rocm-gfx103x|windows-rocm-gfx103x|windows_rocm_gfx103x_experimental"
             "experimental.rocm.gfx110x|KG-next ROCm gfx110x Experimental|rocm-gfx110x|windows-rocm-gfx110x|windows_rocm_gfx110x_experimental"
@@ -413,7 +412,6 @@ jobs:
           runtime_version_engines=(
             "dist/windows/app-image-with-katago/KG-next/app/engines/katago/windows-x64/katago.exe"
             "dist/windows/app-image-opencl/KG-next OpenCL/app/engines/katago/windows-x64/katago.exe"
-            "dist/windows/app-image-experimental.directml/KG-next DirectML Experimental/app/engines/katago/windows-x64/katago.exe"
             "dist/windows/app-image-experimental.openvino/KG-next OpenVINO Experimental/app/engines/katago/windows-x64/katago.exe"
             "dist/windows/app-image-experimental.rocm.gfx103x/KG-next ROCm gfx103x Experimental/app/engines/katago/windows-x64/katago.exe"
             "dist/windows/app-image-experimental.rocm.gfx110x/KG-next ROCm gfx110x Experimental/app/engines/katago/windows-x64/katago.exe"
@@ -472,7 +470,6 @@ jobs:
             "dist\windows\app-image-nvidia.cuda13\KG-next NVIDIA CUDA13\KG-next NVIDIA CUDA13.exe",
             "dist\windows\app-image-opencl\KG-next OpenCL\KG-next OpenCL.exe",
             "dist\windows\app-image-without.engine\KG-next\KG-next.exe",
-            "dist\windows\app-image-experimental.directml\KG-next DirectML Experimental\KG-next DirectML Experimental.exe",
             "dist\windows\app-image-experimental.openvino\KG-next OpenVINO Experimental\KG-next OpenVINO Experimental.exe",
             "dist\windows\app-image-experimental.rocm.gfx103x\KG-next ROCm gfx103x Experimental\KG-next ROCm gfx103x Experimental.exe",
             "dist\windows\app-image-experimental.rocm.gfx110x\KG-next ROCm gfx110x Experimental\KG-next ROCm gfx110x Experimental.exe",

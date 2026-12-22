@@ -17,11 +17,11 @@ class KataGoAssetCatalogTest(unittest.TestCase):
         self.assertEqual("project-source-build", catalog["origin"])
         self.assertEqual("47aadc08518b3e121f22539796c911002f699584", catalog["katagoSourceCommit"])
         self.assertEqual(15, len(catalog["assets"]))
-        self.assertEqual("kata1-tf3-b11c768-s12382M-d6533M.bin.gz", default_model["fileName"])
-        self.assertEqual(262041254, default_model["sizeBytes"])
-        self.assertEqual("2026-11-01", default_model["publishedAt"])
+        self.assertEqual("kata1-tf3-b11c768-s12652M-d6659M.bin.gz", default_model["fileName"])
+        self.assertEqual(262042114, default_model["sizeBytes"])
+        self.assertEqual("2026-12-03", default_model["publishedAt"])
         self.assertEqual(
-            "956c98c653825131233ca63ffe39f2a2270db957faf8650cddc8a60165b438a1",
+            "cd572caa3b23b68dc3c13ca516642855e600e8c43679b30c3a791db6e31be6a5",
             default_model["sha256"],
         )
         self.assertTrue(default_model["bundled"])
@@ -111,7 +111,7 @@ class KataGoAssetCatalogTest(unittest.TestCase):
         catalog = katago_asset_catalog.load_catalog(katago_asset_catalog.DEFAULT_CATALOG)
         self.assertEqual(
             "https://media.katagotraining.org/uploaded/networks/models/kata1/"
-            "kata1-tf3-b11c768-s12382M-d6533M.bin.gz",
+            "kata1-tf3-b11c768-s12652M-d6659M.bin.gz",
             katago_asset_catalog.model_download_url(catalog, "b11-flagship"),
         )
         self.assertIn("/v1.17.1/", katago_asset_catalog.model_download_url(catalog, "b10-balanced"))
