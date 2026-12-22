@@ -217,8 +217,8 @@ CI 每次 race 成功后把后者保留为 `races-1/`、`races-2/`，失败时�
 所有 local CI JSON/Markdown 摘要保留 14 天，artifact 名称及执行 SHA 记录不变。
 频率调整及必需成功规则见 [CI 合并策略](CI_MERGE_POLICY.md)。
 调用 `DesktopProbeProcess.requireDisplay()` 的测试类在 headless `java` 组中跳过，因此必须由 `ci.yml` 或其调用的 workflow
-在有显示环境时实际运行；仅在本地 runner 中登记不算。`scripts/test_run_local_ci.py` 的 `HOSTED_RUNS` 逐行抄录托管 CI 中
-启动测试 runner 或要求显示环境的命令，并写明各自运行的显示测试。检查只比较文本，不解释命令：修改或新增这类命令时，
+在有显示环境时实际运行；仅在本地 runner 中登记不算。`scripts/test_workflow_contracts.py` 的 `HOSTED_RUNS` 逐行抄录托管 CI 中
+启动 Maven 或测试脚本的命令，并写明各自运行的显示测试。检查只比较文本，不解释命令：修改或新增这类命令时，
 须同时更新对应条目。托管 CI 不运行的测试在 `DISPLAY_TESTS_NOT_HOSTED` 中写明原因，以及本文中对应的完整命令行。
 
 `ConfigReadFailurePreservationTest` 与 `WorkDirectoryReadFailurePreservationTest` 使用真实文件权限，
