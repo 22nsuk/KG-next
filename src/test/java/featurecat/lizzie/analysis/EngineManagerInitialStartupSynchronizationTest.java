@@ -1948,6 +1948,8 @@ class EngineManagerInitialStartupSynchronizationTest {
 
       reusedEngine.incarnationRetirementGate.countDown();
       assertTrue(reusedEngine.normalQuitCompleted.await(2, TimeUnit.SECONDS));
+      // The callback thread releases its endpoints after it hands the quit to another thread.
+      assertTrue(reusedEngine.boardSynchronizationCallbackCompleted.await(2, TimeUnit.SECONDS));
       SwingUtilities.invokeAndWait(() -> {});
 
       assertSame(replacementIncarnation, reusedEngine.currentEngineIncarnation());
