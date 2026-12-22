@@ -76,6 +76,7 @@ public final class FunctionSearchInputTest {
           "cancel.held-shortcut-swallowed",
           "cancel.overlapping-modifier-swallowed",
           "reopen.after-modifier-repress",
+          "reopen.after-macos-modifier-overlap",
           "reopen.focus-retained",
           "text.shortcut-owned",
           "modal.shortcut-refused",
@@ -710,8 +711,12 @@ public final class FunctionSearchInputTest {
     int left = KeyEvent.KEY_LOCATION_LEFT;
     int right = KeyEvent.KEY_LOCATION_RIGHT;
     Component board = Lizzie.frame.mainPanel;
-    for (boolean released : new boolean[] {false, true}) {
-      String label = "held shortcut, modifier released=" + released;
+    for (String result :
+        List.of(
+            "cancel.overlapping-modifier-swallowed",
+            "reopen.after-modifier-repress",
+            "reopen.after-macos-modifier-overlap")) {
+      String label = "held shortcut, " + result;
       focusMainPanel();
       runOnEdtAction(
           () -> {
@@ -723,15 +728,26 @@ public final class FunctionSearchInputTest {
       await(board::isFocusOwner, label + " board focus", UI_TIMEOUT_MILLIS);
       runOnEdtAction(
           () -> {
-            if (released) {
-              dispatchKey(board, KeyEvent.KEY_RELEASED, modifier, 0, left);
-              dispatchKey(board, KeyEvent.KEY_PRESSED, modifier, shortcut, left);
-            } else {
-              // X11 reports no modifier on this press while the left one is held.
-              dispatchKey(board, KeyEvent.KEY_PRESSED, modifier, 0, right);
-              dispatchKey(board, KeyEvent.KEY_PRESSED, KeyEvent.VK_K, shortcut);
-              dispatchKey(board, KeyEvent.KEY_RELEASED, modifier, 0, left);
-              dispatchKey(board, KeyEvent.KEY_PRESSED, modifier, 0, left);
+            switch (result) {
+              case "cancel.overlapping-modifier-swallowed" -> {
+                // X11 reports no modifier on this press while the left one is held.
+                dispatchKey(board, KeyEvent.KEY_PRESSED, modifier, 0, right);
+                dispatchKey(board, KeyEvent.KEY_PRESSED, KeyEvent.VK_K, shortcut);
+                dispatchKey(board, KeyEvent.KEY_RELEASED, modifier, 0, left);
+                dispatchKey(board, KeyEvent.KEY_PRESSED, modifier, 0, left);
+              }
+              case "reopen.after-modifier-repress" -> {
+                dispatchKey(board, KeyEvent.KEY_RELEASED, modifier, 0, left);
+                dispatchKey(board, KeyEvent.KEY_PRESSED, modifier, shortcut, left);
+              }
+              default -> {
+                // The release of K is lost. macOS names neither the second press nor the first
+                // release of the two modifiers, then the next shortcut uses the right one.
+                dispatchKey(board, KeyEvent.KEY_PRESSED, KeyEvent.VK_UNDEFINED, shortcut);
+                dispatchKey(board, KeyEvent.KEY_PRESSED, KeyEvent.VK_UNDEFINED, shortcut);
+                dispatchKey(board, KeyEvent.KEY_RELEASED, modifier, 0, right);
+                dispatchKey(board, KeyEvent.KEY_PRESSED, modifier, shortcut, right);
+              }
             }
             dispatchKey(board, KeyEvent.KEY_PRESSED, KeyEvent.VK_K, shortcut);
           });
@@ -744,10 +760,8 @@ public final class FunctionSearchInputTest {
             dispatchKey(board, KeyEvent.KEY_RELEASED, modifier, 0, left);
             if (reopened != null) reopened.dispose();
           });
-      boolean expected = (reopened != null) == released;
-      evidence.put(
-          released ? "reopen.after-modifier-repress" : "cancel.overlapping-modifier-swallowed",
-          Boolean.toString(expected));
+      boolean expected = (reopened != null) == result.startsWith("reopen.");
+      evidence.put(result, Boolean.toString(expected));
       if (!expected) throw new AssertionError(label + ": reopened=" + (reopened != null));
     }
   }

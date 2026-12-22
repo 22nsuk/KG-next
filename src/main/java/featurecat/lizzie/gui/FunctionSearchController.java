@@ -350,8 +350,13 @@ final class FunctionSearchController implements KeyEventDispatcher {
       return;
     }
     int location = event.getKeyLocation();
-    heldShortcutModifiers.remove(location);
-    if (event.getID() != KeyEvent.KEY_PRESSED) return;
+    boolean tracked = heldShortcutModifiers.remove(location);
+    if (event.getID() != KeyEvent.KEY_PRESSED) {
+      // macOS reports the two keys as one: a press for the first and a release for the last. A
+      // release at a location that was never pressed therefore means that both are up.
+      if (!tracked) heldShortcutModifiers.clear();
+      return;
+    }
     if (heldShortcutModifiers.isEmpty() && repeatingKey == KeyEvent.VK_K) {
       repeatingKey = KeyEvent.VK_UNDEFINED;
     }
