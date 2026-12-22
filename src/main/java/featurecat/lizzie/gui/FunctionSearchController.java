@@ -28,6 +28,8 @@ final class FunctionSearchController implements KeyEventDispatcher {
   private final Set<Integer> swallowedKeys = new HashSet<>();
   // The key whose further presses may be auto-repeat: the latest pressed key that repeats.
   private int repeatingKey = KeyEvent.VK_UNDEFINED;
+  // Key locations, because the left and right modifier can be held at the same time.
+  private final Set<Integer> heldShortcutModifiers = new HashSet<>();
   private FunctionSearch index;
   private FunctionSearchDialog dialog;
   private boolean openQueued;
@@ -49,6 +51,7 @@ final class FunctionSearchController implements KeyEventDispatcher {
             clearHighlight();
             if (dialog != null) dialog.dispose();
             swallowedKeys.clear();
+            heldShortcutModifiers.clear();
             KeyboardFocusManager.getCurrentKeyboardFocusManager()
                 .removeKeyEventDispatcher(FunctionSearchController.this);
           }
@@ -329,10 +332,7 @@ final class FunctionSearchController implements KeyEventDispatcher {
           KeyEvent.VK_KANA_LOCK,
           KeyEvent.VK_UNDEFINED -> {
         // These do not repeat on X11 (or are unknown), so an earlier held key goes on repeating and
-        // must stay swallowed. Only the shortcut's own modifier starts a new shortcut.
-        if (pressedKey == shortcutModifierKey && repeatingKey == KeyEvent.VK_K) {
-          repeatingKey = KeyEvent.VK_UNDEFINED;
-        }
+        // must stay swallowed.
       }
       default -> {
         if (pressedKey != repeatingKey) swallowedKeys.remove(pressedKey);
@@ -341,12 +341,30 @@ final class FunctionSearchController implements KeyEventDispatcher {
     }
   }
 
+  /** Only a modifier that goes from released to pressed starts a new shortcut. */
+  private void trackShortcutModifier(KeyEvent event) {
+    if (event.getKeyCode() != shortcutModifierKey) {
+      // Corrects a lost modifier release. The modifier's own events cannot tell: on X11 they report
+      // no modifier while the other one is held.
+      if ((event.getModifiersEx() & shortcutMask) == 0) heldShortcutModifiers.clear();
+      return;
+    }
+    int location = event.getKeyLocation();
+    heldShortcutModifiers.remove(location);
+    if (event.getID() != KeyEvent.KEY_PRESSED) return;
+    if (heldShortcutModifiers.isEmpty() && repeatingKey == KeyEvent.VK_K) {
+      repeatingKey = KeyEvent.VK_UNDEFINED;
+    }
+    heldShortcutModifiers.add(location);
+  }
+
   @Override
   public boolean dispatchKeyEvent(KeyEvent event) {
     if (event.getID() == KeyEvent.KEY_PRESSED && (dialog == null || !dialog.isShowing())) {
       cancelFocusRestore();
     }
     int key = event.getKeyCode();
+    trackShortcutModifier(event);
     if (event.getID() == KeyEvent.KEY_PRESSED) forgetLostRelease(key);
     if (event.getID() == KeyEvent.KEY_RELEASED && swallowedKeys.remove(key)) {
       // Let an open search finish its own Enter handling, but never deliver this release

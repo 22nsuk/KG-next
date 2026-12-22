@@ -74,6 +74,8 @@ public final class FunctionSearchInputTest {
           "cancel.held-escape-swallowed",
           "reopen.after-lost-release",
           "cancel.held-shortcut-swallowed",
+          "cancel.overlapping-modifier-swallowed",
+          "reopen.after-modifier-repress",
           "reopen.focus-retained",
           "text.shortcut-owned",
           "modal.shortcut-refused",
@@ -279,6 +281,7 @@ public final class FunctionSearchInputTest {
     exerciseHeldEscape(robot, evidence);
     exerciseLostShortcutRelease(robot, evidence);
     exerciseHeldShortcut(evidence);
+    exerciseShortcutModifierOverlap(evidence);
     exerciseImmediateReopen(robot, evidence);
 
     boolean boardUnchanged = boardNode == currentBoardNode() && boardConfig.equals(currentConfig());
@@ -701,6 +704,54 @@ public final class FunctionSearchInputTest {
     }
   }
 
+  private static void exerciseShortcutModifierOverlap(Evidence evidence) throws Exception {
+    int shortcut = Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx();
+    int modifier = modifierKeys(shortcut).get(0);
+    int left = KeyEvent.KEY_LOCATION_LEFT;
+    int right = KeyEvent.KEY_LOCATION_RIGHT;
+    Component board = Lizzie.frame.mainPanel;
+    for (boolean released : new boolean[] {false, true}) {
+      String label = "held shortcut, modifier released=" + released;
+      focusMainPanel();
+      runOnEdtAction(
+          () -> {
+            dispatchKey(board, KeyEvent.KEY_PRESSED, modifier, shortcut, left);
+            dispatchKey(board, KeyEvent.KEY_PRESSED, KeyEvent.VK_K, shortcut);
+          });
+      FunctionSearchDialog dialog = awaitSearch(label);
+      runOnEdtAction(dialog::dispose);
+      await(board::isFocusOwner, label + " board focus", UI_TIMEOUT_MILLIS);
+      runOnEdtAction(
+          () -> {
+            if (released) {
+              dispatchKey(board, KeyEvent.KEY_RELEASED, modifier, 0, left);
+              dispatchKey(board, KeyEvent.KEY_PRESSED, modifier, shortcut, left);
+            } else {
+              // X11 reports no modifier on this press while the left one is held.
+              dispatchKey(board, KeyEvent.KEY_PRESSED, modifier, 0, right);
+              dispatchKey(board, KeyEvent.KEY_PRESSED, KeyEvent.VK_K, shortcut);
+              dispatchKey(board, KeyEvent.KEY_RELEASED, modifier, 0, left);
+              dispatchKey(board, KeyEvent.KEY_PRESSED, modifier, 0, left);
+            }
+            dispatchKey(board, KeyEvent.KEY_PRESSED, KeyEvent.VK_K, shortcut);
+          });
+      // The controller queues opening on the EDT, so a reopened search is showing by now.
+      FunctionSearchDialog reopened = runOnEdt(FunctionSearchInputTest::findShowingSearchDialog);
+      runOnEdtAction(
+          () -> {
+            dispatchKey(board, KeyEvent.KEY_RELEASED, KeyEvent.VK_K, shortcut);
+            dispatchKey(board, KeyEvent.KEY_RELEASED, modifier, 0, right);
+            dispatchKey(board, KeyEvent.KEY_RELEASED, modifier, 0, left);
+            if (reopened != null) reopened.dispose();
+          });
+      boolean expected = (reopened != null) == released;
+      evidence.put(
+          released ? "reopen.after-modifier-repress" : "cancel.overlapping-modifier-swallowed",
+          Boolean.toString(expected));
+      if (!expected) throw new AssertionError(label + ": reopened=" + (reopened != null));
+    }
+  }
+
   private static void dispatchKey(Component target, int id, int key) {
     dispatchKey(
         target,
@@ -710,9 +761,20 @@ public final class FunctionSearchInputTest {
   }
 
   private static void dispatchKey(Component target, int id, int key, int modifiers) {
+    dispatchKey(target, id, key, modifiers, KeyEvent.KEY_LOCATION_STANDARD);
+  }
+
+  private static void dispatchKey(
+      Component target, int id, int key, int modifiers, int location) {
     target.dispatchEvent(
         new KeyEvent(
-            target, id, System.currentTimeMillis(), modifiers, key, KeyEvent.CHAR_UNDEFINED));
+            target,
+            id,
+            System.currentTimeMillis(),
+            modifiers,
+            key,
+            KeyEvent.CHAR_UNDEFINED,
+            location));
   }
 
   private static void exerciseLostShortcutRelease(Robot robot, Evidence evidence)
