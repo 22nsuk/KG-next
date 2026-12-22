@@ -18,9 +18,14 @@ import java.awt.Point;
 import java.awt.Robot;
 import java.awt.Toolkit;
 import java.awt.Window;
+import java.awt.event.FocusAdapter;
+import java.awt.event.FocusEvent;
+import java.awt.event.FocusListener;
 import java.awt.event.InputEvent;
 import java.awt.event.InputMethodEvent;
+import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
+import java.awt.event.KeyListener;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -64,10 +69,20 @@ public final class FunctionSearchInputTest {
           "shortcut.query-arrows-enter",
           "shortcut.target-focus-unchanged",
           "cancel.focus-unchanged",
+          "cancel.board-focus-kept",
+          "cancel.user-focus-kept",
+          "cancel.held-escape-swallowed",
+          "reopen.after-lost-release",
+          "cancel.held-shortcut-swallowed",
+          "cancel.overlapping-modifier-swallowed",
+          "reopen.after-modifier-repress",
+          "reopen.after-macos-modifier-overlap",
           "reopen.focus-retained",
           "text.shortcut-owned",
           "modal.shortcut-refused",
           "board.unchanged");
+
+  private static volatile boolean loseShortcutRelease;
 
   @Test
   void chineseInputChain() throws Exception {
@@ -181,6 +196,13 @@ public final class FunctionSearchInputTest {
         StandardCharsets.UTF_8);
     System.setProperty("lizzie.work.dir", work.toAbsolutePath().toString());
 
+    // Dispatchers run in registration order, so this one loses the release before search sees it.
+    KeyboardFocusManager.getCurrentKeyboardFocusManager()
+        .addKeyEventDispatcher(
+            event ->
+                loseShortcutRelease
+                    && event.getID() == KeyEvent.KEY_RELEASED
+                    && event.getKeyCode() == KeyEvent.VK_K);
     Lizzie.main(new String[0]);
     await(() -> Lizzie.frame != null && Lizzie.frame.isShowing(), "real main window", 30_000);
     String title = expectedBundle.getString("FunctionSearch.title");
@@ -255,6 +277,12 @@ public final class FunctionSearchInputTest {
     exerciseModalOwnership(robot, evidence);
     DesktopProbeProcess.phase(evidence.path(), "cancellation");
     for (int repeat = 0; repeat < 3; repeat++) exerciseCancellation(robot, evidence);
+    exerciseBoardFocusKept(robot, evidence);
+    exerciseUserFocusKept(robot, evidence);
+    exerciseHeldEscape(robot, evidence);
+    exerciseLostShortcutRelease(robot, evidence);
+    exerciseHeldShortcut(evidence);
+    exerciseShortcutModifierOverlap(evidence);
     exerciseImmediateReopen(robot, evidence);
 
     boolean boardUnchanged = boardNode == currentBoardNode() && boardConfig.equals(currentConfig());
@@ -537,6 +565,252 @@ public final class FunctionSearchInputTest {
             && configBefore.equals(currentConfig());
     evidence.put("cancel.focus-unchanged", Boolean.toString(unchanged));
     if (!unchanged) throw new AssertionError("Escape cancellation changed observable state");
+  }
+
+  private static FunctionSearchDialog openFocusedSearch(Robot robot, String label)
+      throws Exception {
+    focusMainPanel();
+    sendShortcut(robot);
+    FunctionSearchDialog dialog = awaitSearch(label);
+    await(searchInput(dialog)::isFocusOwner, label + " input focus", UI_TIMEOUT_MILLIS);
+    return dialog;
+  }
+
+  private static void exerciseBoardFocusKept(Robot robot, Evidence evidence) throws Exception {
+    FunctionSearchDialog dialog = openFocusedSearch(robot, "focus-retention search");
+    AtomicReference<FocusEvent.Cause> taken = new AtomicReference<>();
+    FocusListener listener =
+        new FocusAdapter() {
+          @Override
+          public void focusLost(FocusEvent event) {
+            if (event.getOppositeComponent() == Lizzie.frame) taken.set(event.getCause());
+          }
+        };
+    runOnEdtAction(() -> Lizzie.frame.mainPanel.addFocusListener(listener));
+    try {
+      press(robot, KeyEvent.VK_ESCAPE);
+      await(() -> !dialog.isShowing(), "focus-retention search disposal", UI_TIMEOUT_MILLIS);
+      await(
+          Lizzie.frame.mainPanel::isFocusOwner,
+          "focus-retention board focus restoration",
+          UI_TIMEOUT_MILLIS);
+      Thread.sleep(250);
+      boolean kept = runOnEdt(Lizzie.frame.mainPanel::isFocusOwner) && taken.get() == null;
+      evidence.put("cancel.board-focus-kept", Boolean.toString(kept));
+      if (!kept) {
+        throw new AssertionError(
+            "the window took the restored board focus: cause="
+                + taken.get()
+                + "; "
+                + focusDescription());
+      }
+    } finally {
+      runOnEdtAction(() -> Lizzie.frame.mainPanel.removeFocusListener(listener));
+    }
+  }
+
+  private static void exerciseUserFocusKept(Robot robot, Evidence evidence) throws Exception {
+    FunctionSearchDialog dialog = openFocusedSearch(robot, "user-focus search");
+    JTextField text = LizzieFrame.toolbar.txtMoveNumber;
+    press(robot, KeyEvent.VK_ESCAPE);
+    await(() -> !dialog.isShowing(), "user-focus search disposal", UI_TIMEOUT_MILLIS);
+    click(robot, text);
+    await(text::isFocusOwner, "user-selected text focus", UI_TIMEOUT_MILLIS);
+    Thread.sleep(250);
+    boolean kept = runOnEdt(text::isFocusOwner);
+    evidence.put("cancel.user-focus-kept", Boolean.toString(kept));
+    if (!kept) {
+      throw new AssertionError(
+          "search took focus back from the user's choice: " + focusDescription());
+    }
+  }
+
+  private static void exerciseHeldEscape(Robot robot, Evidence evidence) throws Exception {
+    FunctionSearchDialog dialog = openFocusedSearch(robot, "held-Escape search");
+    JTextField input = searchInput(dialog);
+    List<String> delivered = new ArrayList<>();
+    KeyListener listener =
+        new KeyAdapter() {
+          @Override
+          public void keyPressed(KeyEvent event) {
+            record(event);
+          }
+
+          @Override
+          public void keyReleased(KeyEvent event) {
+            record(event);
+          }
+
+          private void record(KeyEvent event) {
+            if (event.getKeyCode() == KeyEvent.VK_ESCAPE) delivered.add(event.paramString());
+          }
+        };
+    Component board = Lizzie.frame.mainPanel;
+    runOnEdtAction(() -> board.addKeyListener(listener));
+    try {
+      // Robot cannot auto-repeat a held key, so deliver the native event sequence directly.
+      runOnEdtAction(() -> dispatchKey(input, KeyEvent.KEY_PRESSED, KeyEvent.VK_ESCAPE));
+      await(() -> !dialog.isShowing(), "held-Escape search disposal", UI_TIMEOUT_MILLIS);
+      await(board::isFocusOwner, "held-Escape board focus", UI_TIMEOUT_MILLIS);
+      runOnEdtAction(
+          () -> {
+            dispatchKey(board, KeyEvent.KEY_PRESSED, KeyEvent.VK_ESCAPE);
+            dispatchKey(board, KeyEvent.KEY_PRESSED, KeyEvent.VK_SHIFT);
+            dispatchKey(board, KeyEvent.KEY_PRESSED, KeyEvent.VK_ESCAPE);
+            dispatchKey(board, KeyEvent.KEY_RELEASED, KeyEvent.VK_SHIFT);
+            dispatchKey(board, KeyEvent.KEY_RELEASED, KeyEvent.VK_ESCAPE);
+          });
+      boolean swallowed = runOnEdt(delivered::isEmpty);
+      evidence.put("cancel.held-escape-swallowed", Boolean.toString(swallowed));
+      if (!swallowed) throw new AssertionError("a held Escape reached the board: " + delivered);
+    } finally {
+      runOnEdtAction(() -> board.removeKeyListener(listener));
+    }
+  }
+
+  private static void exerciseHeldShortcut(Evidence evidence) throws Exception {
+    int shortcut = Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx();
+    int shortcutModifier = modifierKeys(shortcut).get(0);
+    Component board = Lizzie.frame.mainPanel;
+    // None of these keys repeats on X11, so the held K goes on repeating after each of them.
+    for (int tapped :
+        new int[] {
+          KeyEvent.VK_SHIFT, KeyEvent.VK_ALT, KeyEvent.VK_CAPS_LOCK, KeyEvent.VK_NUM_LOCK
+        }) {
+      String label = "held shortcut, tapped " + KeyEvent.getKeyText(tapped);
+      focusMainPanel();
+      runOnEdtAction(
+          () -> {
+            dispatchKey(board, KeyEvent.KEY_PRESSED, shortcutModifier, shortcut);
+            dispatchKey(board, KeyEvent.KEY_PRESSED, KeyEvent.VK_K, shortcut);
+          });
+      FunctionSearchDialog dialog = awaitSearch(label);
+      runOnEdtAction(dialog::dispose);
+      await(board::isFocusOwner, label + " board focus", UI_TIMEOUT_MILLIS);
+      runOnEdtAction(
+          () -> {
+            dispatchKey(board, KeyEvent.KEY_PRESSED, tapped, shortcut);
+            dispatchKey(board, KeyEvent.KEY_RELEASED, tapped, shortcut);
+            dispatchKey(board, KeyEvent.KEY_PRESSED, KeyEvent.VK_K, shortcut);
+          });
+      // The controller queues opening on the EDT, so a reopened search is showing by now.
+      boolean reopened = runOnEdt(() -> findShowingSearchDialog() != null);
+      runOnEdtAction(
+          () -> {
+            dispatchKey(board, KeyEvent.KEY_RELEASED, KeyEvent.VK_K, shortcut);
+            dispatchKey(board, KeyEvent.KEY_RELEASED, shortcutModifier, 0);
+          });
+      evidence.put("cancel.held-shortcut-swallowed", Boolean.toString(!reopened));
+      if (reopened) throw new AssertionError("auto-repeat reopened the search: " + label);
+    }
+  }
+
+  private static void exerciseShortcutModifierOverlap(Evidence evidence) throws Exception {
+    int shortcut = Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx();
+    int modifier = modifierKeys(shortcut).get(0);
+    int left = KeyEvent.KEY_LOCATION_LEFT;
+    int right = KeyEvent.KEY_LOCATION_RIGHT;
+    Component board = Lizzie.frame.mainPanel;
+    for (String result :
+        List.of(
+            "cancel.overlapping-modifier-swallowed",
+            "reopen.after-modifier-repress",
+            "reopen.after-macos-modifier-overlap")) {
+      String label = "held shortcut, " + result;
+      focusMainPanel();
+      runOnEdtAction(
+          () -> {
+            dispatchKey(board, KeyEvent.KEY_PRESSED, modifier, shortcut, left);
+            dispatchKey(board, KeyEvent.KEY_PRESSED, KeyEvent.VK_K, shortcut);
+          });
+      FunctionSearchDialog dialog = awaitSearch(label);
+      runOnEdtAction(dialog::dispose);
+      await(board::isFocusOwner, label + " board focus", UI_TIMEOUT_MILLIS);
+      runOnEdtAction(
+          () -> {
+            switch (result) {
+              case "cancel.overlapping-modifier-swallowed" -> {
+                // X11 reports no modifier on this press while the left one is held.
+                dispatchKey(board, KeyEvent.KEY_PRESSED, modifier, 0, right);
+                dispatchKey(board, KeyEvent.KEY_PRESSED, KeyEvent.VK_K, shortcut);
+                dispatchKey(board, KeyEvent.KEY_RELEASED, modifier, 0, left);
+                dispatchKey(board, KeyEvent.KEY_PRESSED, modifier, 0, left);
+              }
+              case "reopen.after-modifier-repress" -> {
+                dispatchKey(board, KeyEvent.KEY_RELEASED, modifier, 0, left);
+                dispatchKey(board, KeyEvent.KEY_PRESSED, modifier, shortcut, left);
+              }
+              default -> {
+                // The release of K is lost. macOS names neither the second press nor the first
+                // release of the two modifiers, then the next shortcut uses the right one.
+                dispatchKey(board, KeyEvent.KEY_PRESSED, KeyEvent.VK_UNDEFINED, shortcut);
+                dispatchKey(board, KeyEvent.KEY_PRESSED, KeyEvent.VK_UNDEFINED, shortcut);
+                dispatchKey(board, KeyEvent.KEY_RELEASED, modifier, 0, right);
+                dispatchKey(board, KeyEvent.KEY_PRESSED, modifier, shortcut, right);
+              }
+            }
+            dispatchKey(board, KeyEvent.KEY_PRESSED, KeyEvent.VK_K, shortcut);
+          });
+      // The controller queues opening on the EDT, so a reopened search is showing by now.
+      FunctionSearchDialog reopened = runOnEdt(FunctionSearchInputTest::findShowingSearchDialog);
+      runOnEdtAction(
+          () -> {
+            dispatchKey(board, KeyEvent.KEY_RELEASED, KeyEvent.VK_K, shortcut);
+            dispatchKey(board, KeyEvent.KEY_RELEASED, modifier, 0, right);
+            dispatchKey(board, KeyEvent.KEY_RELEASED, modifier, 0, left);
+            if (reopened != null) reopened.dispose();
+          });
+      boolean expected = (reopened != null) == result.startsWith("reopen.");
+      evidence.put(result, Boolean.toString(expected));
+      if (!expected) throw new AssertionError(label + ": reopened=" + (reopened != null));
+    }
+  }
+
+  private static void dispatchKey(Component target, int id, int key) {
+    dispatchKey(
+        target,
+        id,
+        key,
+        key == KeyEvent.VK_SHIFT && id == KeyEvent.KEY_PRESSED ? InputEvent.SHIFT_DOWN_MASK : 0);
+  }
+
+  private static void dispatchKey(Component target, int id, int key, int modifiers) {
+    dispatchKey(target, id, key, modifiers, KeyEvent.KEY_LOCATION_STANDARD);
+  }
+
+  private static void dispatchKey(
+      Component target, int id, int key, int modifiers, int location) {
+    target.dispatchEvent(
+        new KeyEvent(
+            target,
+            id,
+            System.currentTimeMillis(),
+            modifiers,
+            key,
+            KeyEvent.CHAR_UNDEFINED,
+            location));
+  }
+
+  private static void exerciseLostShortcutRelease(Robot robot, Evidence evidence)
+      throws Exception {
+    try {
+      // Closing with Escape presses another key; closing with the button does not.
+      for (boolean closeWithKey : new boolean[] {true, false}) {
+        loseShortcutRelease = true;
+        FunctionSearchDialog dialog = openFocusedSearch(robot, "lost-release search");
+        if (closeWithKey) press(robot, KeyEvent.VK_ESCAPE);
+        else runOnEdtAction(dialog::dispose);
+        await(() -> !dialog.isShowing(), "lost-release search disposal", UI_TIMEOUT_MILLIS);
+        loseShortcutRelease = false;
+        FunctionSearchDialog next =
+            openFocusedSearch(robot, "search after a lost release, closeWithKey=" + closeWithKey);
+        press(robot, KeyEvent.VK_ESCAPE);
+        await(() -> !next.isShowing(), "search cleanup after a lost release", UI_TIMEOUT_MILLIS);
+      }
+      evidence.put("reopen.after-lost-release", "true");
+    } finally {
+      loseShortcutRelease = false;
+    }
   }
 
   private static void exerciseImmediateReopen(Robot robot, Evidence evidence) throws Exception {
