@@ -73,6 +73,7 @@ public final class FunctionSearchInputTest {
           "cancel.user-focus-kept",
           "cancel.held-escape-swallowed",
           "reopen.after-lost-release",
+          "cancel.held-shortcut-swallowed",
           "reopen.focus-retained",
           "text.shortcut-owned",
           "modal.shortcut-refused",
@@ -277,6 +278,7 @@ public final class FunctionSearchInputTest {
     exerciseUserFocusKept(robot, evidence);
     exerciseHeldEscape(robot, evidence);
     exerciseLostShortcutRelease(robot, evidence);
+    exerciseHeldShortcut(evidence);
     exerciseImmediateReopen(robot, evidence);
 
     boolean boardUnchanged = boardNode == currentBoardNode() && boardConfig.equals(currentConfig());
@@ -662,9 +664,52 @@ public final class FunctionSearchInputTest {
     }
   }
 
+  private static void exerciseHeldShortcut(Evidence evidence) throws Exception {
+    int shortcut = Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx();
+    int shortcutModifier = modifierKeys(shortcut).get(0);
+    Component board = Lizzie.frame.mainPanel;
+    // None of these keys repeats on X11, so the held K goes on repeating after each of them.
+    for (int tapped :
+        new int[] {
+          KeyEvent.VK_SHIFT, KeyEvent.VK_ALT, KeyEvent.VK_CAPS_LOCK, KeyEvent.VK_NUM_LOCK
+        }) {
+      String label = "held shortcut, tapped " + KeyEvent.getKeyText(tapped);
+      focusMainPanel();
+      runOnEdtAction(
+          () -> {
+            dispatchKey(board, KeyEvent.KEY_PRESSED, shortcutModifier, shortcut);
+            dispatchKey(board, KeyEvent.KEY_PRESSED, KeyEvent.VK_K, shortcut);
+          });
+      FunctionSearchDialog dialog = awaitSearch(label);
+      runOnEdtAction(dialog::dispose);
+      await(board::isFocusOwner, label + " board focus", UI_TIMEOUT_MILLIS);
+      runOnEdtAction(
+          () -> {
+            dispatchKey(board, KeyEvent.KEY_PRESSED, tapped, shortcut);
+            dispatchKey(board, KeyEvent.KEY_RELEASED, tapped, shortcut);
+            dispatchKey(board, KeyEvent.KEY_PRESSED, KeyEvent.VK_K, shortcut);
+          });
+      // The controller queues opening on the EDT, so a reopened search is showing by now.
+      boolean reopened = runOnEdt(() -> findShowingSearchDialog() != null);
+      runOnEdtAction(
+          () -> {
+            dispatchKey(board, KeyEvent.KEY_RELEASED, KeyEvent.VK_K, shortcut);
+            dispatchKey(board, KeyEvent.KEY_RELEASED, shortcutModifier, 0);
+          });
+      evidence.put("cancel.held-shortcut-swallowed", Boolean.toString(!reopened));
+      if (reopened) throw new AssertionError("auto-repeat reopened the search: " + label);
+    }
+  }
+
   private static void dispatchKey(Component target, int id, int key) {
-    int modifiers =
-        key == KeyEvent.VK_SHIFT && id == KeyEvent.KEY_PRESSED ? InputEvent.SHIFT_DOWN_MASK : 0;
+    dispatchKey(
+        target,
+        id,
+        key,
+        key == KeyEvent.VK_SHIFT && id == KeyEvent.KEY_PRESSED ? InputEvent.SHIFT_DOWN_MASK : 0);
+  }
+
+  private static void dispatchKey(Component target, int id, int key, int modifiers) {
     target.dispatchEvent(
         new KeyEvent(
             target, id, System.currentTimeMillis(), modifiers, key, KeyEvent.CHAR_UNDEFINED));

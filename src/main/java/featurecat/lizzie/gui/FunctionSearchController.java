@@ -10,6 +10,7 @@ import java.awt.KeyEventDispatcher;
 import java.awt.KeyboardFocusManager;
 import java.awt.Toolkit;
 import java.awt.Window;
+import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
@@ -22,8 +23,10 @@ import javax.swing.text.JTextComponent;
 final class FunctionSearchController implements KeyEventDispatcher {
   private final LizzieFrame owner;
   private final int shortcutMask = Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx();
+  private final int shortcutModifierKey =
+      shortcutMask == InputEvent.META_DOWN_MASK ? KeyEvent.VK_META : KeyEvent.VK_CONTROL;
   private final Set<Integer> swallowedKeys = new HashSet<>();
-  // The one key whose further presses may be auto-repeat; keyboards repeat only the latest key.
+  // The key whose further presses may be auto-repeat: the latest pressed key that repeats.
   private int repeatingKey = KeyEvent.VK_UNDEFINED;
   private FunctionSearch index;
   private FunctionSearchDialog dialog;
@@ -318,10 +321,18 @@ final class FunctionSearchController implements KeyEventDispatcher {
           KeyEvent.VK_SHIFT,
           KeyEvent.VK_ALT,
           KeyEvent.VK_ALT_GRAPH,
-          KeyEvent.VK_META -> {
-        // X11 keeps repeating a held key across a modifier press, so a held Enter or Escape must
-        // stay swallowed. For the shortcut key, a new modifier press starts a new shortcut.
-        if (repeatingKey == KeyEvent.VK_K) repeatingKey = KeyEvent.VK_UNDEFINED;
+          KeyEvent.VK_META,
+          KeyEvent.VK_WINDOWS,
+          KeyEvent.VK_CAPS_LOCK,
+          KeyEvent.VK_NUM_LOCK,
+          KeyEvent.VK_SCROLL_LOCK,
+          KeyEvent.VK_KANA_LOCK,
+          KeyEvent.VK_UNDEFINED -> {
+        // These do not repeat on X11 (or are unknown), so an earlier held key goes on repeating and
+        // must stay swallowed. Only the shortcut's own modifier starts a new shortcut.
+        if (pressedKey == shortcutModifierKey && repeatingKey == KeyEvent.VK_K) {
+          repeatingKey = KeyEvent.VK_UNDEFINED;
+        }
       }
       default -> {
         if (pressedKey != repeatingKey) swallowedKeys.remove(pressedKey);
