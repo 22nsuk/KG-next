@@ -516,6 +516,67 @@ class EngineManagerBenchmarkTest {
     }
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+  void noNumberSelectsAnEntryWhileTheSavedListWaitsForThePrimary(boolean toolRemoved)
+      throws Exception {
+    Leelaz.EngineModeReservation occupied = null;
+    try (Environment env = new Environment(directory)) {
+      Fixture a = env.fixture("A");
+      Fixture b = env.fixture("B");
+      Fixture c = env.fixture("C");
+      EngineManager manager = env.catalogManager(a, b, c);
+      Lizzie.config.extraMode = ExtraMode.Double_Engine;
+      assertTrue(manager.switchEngineIfAvailable(0, true));
+      a.awaitReady();
+      occupied = a.engine.beginEngineModeReservation();
+      assertTrue(occupied != null);
+      if (toolRemoved) {
+        env.saveCatalog("C");
+      } else {
+        env.saveCatalog("B", "C");
+      }
+      SwingUtilities.invokeAndWait(() -> refresh(manager));
+      assertSame(a.engine, manager.engineList.get(0), "the rebuild waits for the primary");
+
+      // 1 is the removed B, or C to a window that lists the saved entries.
+      assertFalse(manager.switchEngineIfAvailable(1, false));
+      assertNull(b.engine.benchmarkExecution());
+      assertNull(Lizzie.leelaz2);
+
+      env.saveCatalog("A", "C");
+      SwingUtilities.invokeAndWait(() -> refresh(manager));
+      assertTrue(manager.switchEngineIfAvailable(1, false), "the saved list is installed again");
+      c.awaitReady();
+      assertSame(c.engine, Lizzie.leelaz2);
+      assertFalse(Files.exists(b.path.resolve("pid")));
+    } finally {
+      if (occupied != null) occupied.close();
+    }
+  }
+
+  @Test
+  void aRebuildThatEndedWithoutANewListOnlyKeepsRemovedEntriesFromStarting() throws Exception {
+    try (Environment env = new Environment(directory)) {
+      Fixture a = env.fixture("A");
+      Fixture b = env.fixture("B");
+      Fixture c = env.fixture("C");
+      EngineManager manager = env.catalogManager(a, b, c);
+      Lizzie.config.extraMode = ExtraMode.Double_Engine;
+      assertTrue(manager.switchEngineIfAvailable(0, true));
+      a.awaitReady();
+      env.saveCatalog("C");
+      // The rebuild of this manager installs no list, as when its preparation fails.
+      SwingUtilities.invokeAndWait(() -> refresh(manager));
+      assertSame(a.engine, manager.engineList.get(0));
+
+      assertFalse(manager.switchEngineIfAvailable(1, false));
+      assertNull(b.engine.benchmarkExecution());
+      assertTrue(manager.switchEngineIfAvailable(2, false), "nothing is waited for");
+      c.awaitReady();
+    }
+  }
+
   private static void refresh(EngineManager manager) {
     try {
       manager.refreshEngineCatalog();

@@ -2601,6 +2601,10 @@ public class Leelaz {
     if (restart != null) restart.cancel();
   }
 
+  boolean isRemovedFromCatalog() {
+    return removedFromCatalog;
+  }
+
   /**
    * Runs {@code action} once nothing holds this engine's lifecycle, now if nothing does. It may run
    * under engine locks and another owner may come first, so it should only schedule a new attempt.

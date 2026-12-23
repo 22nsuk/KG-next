@@ -14,6 +14,8 @@ import featurecat.lizzie.EngineStartupStatus;
 import featurecat.lizzie.ExtraMode;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.remote.EngineTransport;
+import featurecat.lizzie.enginegame.EngineGamePlan;
+import featurecat.lizzie.enginegame.EngineGamePlans;
 import featurecat.lizzie.gui.JFontMenu;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.Menu;
@@ -287,6 +289,24 @@ class EngineManagerCatalogSlotTest {
     assertEquals(0, entry.manager.rebuilds);
     mode.close();
     await(() -> entry.manager.rebuilds == 1);
+  }
+
+  @Test
+  void anEngineGameDoesNotTakeNumbersWhileTheSavedListWaitsForThePrimary() throws Exception {
+    EngineGamePlan firstAgainstLast = EngineGamePlans.harness(0, 2, false);
+    Leelaz.EngineModeReservation mode = engine.beginEngineModeReservation();
+    try {
+      entry.refresh("First", "Last");
+      assertNull(
+          EngineManager.beginEngineGameTransaction(entry.manager, firstAgainstLast, null, true));
+
+      entry.refresh("First", NAME, "Last");
+      assertNotNull(
+          EngineManager.beginEngineGameTransaction(entry.manager, firstAgainstLast, null, true));
+    } finally {
+      EngineManager.resetEngineGameTransactionStateForTest();
+      mode.close();
+    }
   }
 
   @Test

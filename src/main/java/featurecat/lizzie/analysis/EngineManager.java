@@ -3805,15 +3805,16 @@ public class EngineManager {
   public void updateEngines() throws JSONException, IOException {
     if (rejectForegroundEngineStartDuringSetup(true)) return;
     Leelaz primary = Lizzie.leelaz;
-    boolean admitted;
+    boolean waits = false;
     isUpdating = true;
     try {
-      admitted = rebuildEngines();
+      waits = !rebuildEngines() && primary != null;
     } finally {
       isUpdating = false;
+      catalogRebuildPending = waits;
     }
     // The saved catalog still has to be applied, whoever held the primary's lifecycle.
-    if (!admitted && primary != null) {
+    if (waits) {
       primary.runWhenLifecycleIsFree(this::refreshEngineCatalogLater);
     }
   }
@@ -4355,6 +4356,7 @@ public class EngineManager {
       Leelaz primary = Lizzie.leelaz;
       int primarySlot = slotIn(refreshedEngines, primary);
       removedPrimary = !isEmpty && primarySlot < 0 ? primary : null;
+      catalogRebuildPending = removedPrimary != null;
       if (removedPrimary == null) {
         Lizzie.runWithEngineAuthorityMutation(
             () -> {
@@ -6310,6 +6312,13 @@ public class EngineManager {
     }
   }
 
+  /**
+   * The rebuild that applies the saved list waits for the primary's lifecycle. Until then a number
+   * may come from either list, and the rebuild would end whatever it starts, so nothing new is
+   * started by number.
+   */
+  private volatile boolean catalogRebuildPending;
+
   private EngineSwitchTransaction tryBeginEngineSwitchTransaction(
       boolean main,
       int targetIndex,
@@ -6320,7 +6329,10 @@ public class EngineManager {
       return Lizzie.runWithEngineAuthorityMutation(
           () -> {
             if (failedRollbackRecovery.get() != null
-                || (targetEngine != null && FAILED_ENGINE_QUARANTINES.containsKey(targetEngine))) {
+                || catalogRebuildPending
+                || (targetEngine != null
+                    && (targetEngine.isRemovedFromCatalog()
+                        || FAILED_ENGINE_QUARANTINES.containsKey(targetEngine)))) {
               return null;
             }
             EngineSwitchTransaction transaction =
@@ -7591,7 +7603,8 @@ public class EngineManager {
               || retiringEngineGameTransaction != null
               || activeEngineGameRecoveryBatch != null
               || manager.pendingEngineGameSave != null
-              || manager.failedRollbackRecovery.get() != null) {
+              || manager.failedRollbackRecovery.get() != null
+              || manager.catalogRebuildPending) {
             return null;
           }
           if (expectedInactiveEpoch != null
