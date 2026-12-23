@@ -2649,9 +2649,14 @@ public class Leelaz {
     return claim == null || claim.authority != this ? null : claim.restart;
   }
 
+  /** Whether this engine is in an automatic restart that the removal of its entry cancelled. */
+  private boolean isAutomaticRestartCancelled() {
+    return removedFromCatalog && ownAutomaticRestart() != null;
+  }
+
   /** Called right before a start creates its process or connection. */
   private void requireAutomaticRestartNotCancelled() {
-    if (removedFromCatalog && ownAutomaticRestart() != null) {
+    if (isAutomaticRestartCancelled()) {
       throw new IllegalStateException("The engine's catalog entry was removed");
     }
   }
@@ -11044,19 +11049,10 @@ public class Leelaz {
               try {
                 attempt.restartClosedEngine(
                     null,
-                    detail -> {
-                      isDownWithError = true;
-                      if (removedFromCatalog) return;
-                      SwingUtilities.invokeLater(
-                          () ->
-                              tryToDignostic(
-                                  buildEngineExitDiagnostic(
-                                      text(
-                                          "BundledEngineStartup.cudaInt8RecoveryFailed",
-                                          "KataGo did not restart without the experimental INT8"
-                                              + " kernels.")),
-                                  false));
-                    });
+                    detail ->
+                        reportRecoveryFailure(
+                            "BundledEngineStartup.cudaInt8RecoveryFailed",
+                            "KataGo did not restart without the experimental INT8 kernels."));
                 restartStarted = true;
               } catch (IOException | RuntimeException failure) {
                 failure.printStackTrace();
@@ -11077,6 +11073,16 @@ public class Leelaz {
       return false;
     }
     return true;
+  }
+
+  private void reportRecoveryFailure(String key, String fallback) {
+    isDownWithError = true;
+    SwingUtilities.invokeLater(
+        () -> {
+          // The entry may have been removed since; nobody waits for its engine then.
+          if (removedFromCatalog) return;
+          tryToDignostic(buildEngineExitDiagnostic(text(key, fallback)), false);
+        });
   }
 
   private boolean tryRecoverBundledOpenClNativeExit() {
@@ -11139,18 +11145,10 @@ public class Leelaz {
               try {
                 attempt.restartClosedEngine(
                     null,
-                    detail -> {
-                      isDownWithError = true;
-                      if (removedFromCatalog) return;
-                      SwingUtilities.invokeLater(
-                          () ->
-                              tryToDignostic(
-                                  buildEngineExitDiagnostic(
-                                      text(
-                                          "BundledEngineStartup.openclRecoveryFailed",
-                                          "NVIDIA OpenCL compatibility recovery failed.")),
-                                  false));
-                    });
+                    detail ->
+                        reportRecoveryFailure(
+                            "BundledEngineStartup.openclRecoveryFailed",
+                            "NVIDIA OpenCL compatibility recovery failed."));
                 restartStarted = true;
               } catch (IOException | RuntimeException failure) {
                 failure.printStackTrace();
@@ -25556,15 +25554,18 @@ public class Leelaz {
     Object expectedEngineIncarnation = captureEngineIncarnationFence();
     EngineStartupDiagnostics.Attempt diagnosticAttempt = startupDiagnosticAttempt;
     EngineFailedMessage.runOnEventDispatchThreadAndWait(
-        () ->
-            showDiagnosticOnEventDispatchThread(
-                message,
-                isModal,
-                primaryGeneration,
-                primaryEngine,
-                expectedEngineIncarnation,
-                true,
-                diagnosticAttempt));
+        () -> {
+          // A modal window would also keep the cancelled restart from letting go of the engine.
+          if (isAutomaticRestartCancelled()) return;
+          showDiagnosticOnEventDispatchThread(
+              message,
+              isModal,
+              primaryGeneration,
+              primaryEngine,
+              expectedEngineIncarnation,
+              true,
+              diagnosticAttempt);
+        });
   }
 
   void tryToDignosticForTerminalReader(
@@ -25667,7 +25668,7 @@ public class Leelaz {
   }
 
   private boolean shouldOpenInteractiveDiagnostic() {
-    if (isDeferredEngineGameRecoveryStartup()) {
+    if (isDeferredEngineGameRecoveryStartup() || isAutomaticRestartCancelled()) {
       return false;
     }
     return shouldOpenInteractiveDiagnostic(Lizzie.isFirstLaunchSession(), null);

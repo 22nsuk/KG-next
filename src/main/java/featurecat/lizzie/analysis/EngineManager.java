@@ -4366,22 +4366,23 @@ public class EngineManager {
               currentEngineNo2 = slotIn(refreshedEngines, Lizzie.leelaz2);
               return null;
             });
-        // Under the lock of the selection's commit, so a removed target can never be committed.
-        EngineSwitchTransaction pending = engineSwitchTransaction.get();
-        if (pending != null
-            && pending.targetEngine.isBenchmark()
-            && slotIn(refreshedEngines, pending.targetEngine) < 0) {
-          cancelledSelection = cancelPendingBenchmarkSelection(pending);
-        }
       }
-    }
-    if (removedPrimary != null) {
-      updateEngines();
-      return;
+      // Under the lock of the selection's commit, so a removed target can never be committed.
+      EngineSwitchTransaction pending = engineSwitchTransaction.get();
+      if (pending != null
+          && pending.targetEngine.isBenchmark()
+          && slotIn(refreshedEngines, pending.targetEngine) < 0) {
+        cancelledSelection = cancelPendingBenchmarkSelection(pending);
+      }
     }
     publishEngineSwitchUiState(cancelledSelection);
     for (int i = 0; i < previousEngines.size(); i++) {
       if (!matched[i]) previousEngines.get(i).cancelBenchmark();
+    }
+    // Only after the work of removed entries is cancelled: the rebuild may wait for the primary.
+    if (removedPrimary != null) {
+      updateEngines();
+      return;
     }
     runEngineSwitchUiUpdate(
         () -> {

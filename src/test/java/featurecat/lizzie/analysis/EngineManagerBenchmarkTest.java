@@ -451,9 +451,9 @@ class EngineManagerBenchmarkTest {
             running.completion().get(5, TimeUnit.SECONDS).state());
         assertFalse(b.alive());
         assertEquals(-1, EngineManager.currentEngineNo2);
-        SwingUtilities.invokeAndWait(() -> {});
+        // The label follows the completion, on the thread that completed it.
+        await(() -> cancelled.equals(manager.engineSwitchUiSnapshot(false).failureDetail()));
         var shown = manager.engineSwitchUiSnapshot(false);
-        assertEquals(cancelled, shown.failureDetail());
         assertEquals(-1, shown.targetIndex());
         assertEquals("B", shown.targetName());
         assertTrue(a.alive(), "the retained primary tool keeps running");
@@ -461,6 +461,58 @@ class EngineManagerBenchmarkTest {
         assertEquals(0, EngineManager.currentEngineNo);
       }
       assertFalse(Files.exists(c.path.resolve("pid")));
+    }
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+  void removingToolEntryCancelsItWhileTheRemovedPrimaryIsStillOccupied(boolean removeWhilePending)
+      throws Exception {
+    Leelaz.EngineModeReservation[] occupied = new Leelaz.EngineModeReservation[1];
+    try (Environment env = new Environment(directory)) {
+      Fixture a = env.fixture("A");
+      Fixture b = env.fixture("B");
+      Fixture c = env.fixture("C");
+      EngineManager manager = env.catalogManager(a, b, c);
+      Lizzie.config.extraMode = ExtraMode.Double_Engine;
+      assertTrue(manager.switchEngineIfAvailable(0, true));
+      a.awaitReady();
+      await(() -> EngineManager.currentEngineNo == 0);
+      SwingUtilities.invokeAndWait(() -> {});
+      if (!removeWhilePending) {
+        assertTrue(manager.switchEngineIfAvailable(1, false));
+        b.awaitReady();
+      }
+      SwingUtilities.invokeAndWait(
+          () -> {
+            if (removeWhilePending) assertTrue(manager.switchEngineIfAvailable(1, false));
+            occupied[0] = a.engine.beginEngineModeReservation();
+            assertTrue(occupied[0] != null);
+            env.saveCatalog("B", "C");
+            refresh(manager);
+            assertSame(a.engine, manager.engineList.get(0), "the rebuild waits for the primary");
+            env.saveCatalog("C");
+            refresh(manager);
+          });
+
+      if (removeWhilePending) {
+        SwingUtilities.invokeAndWait(() -> {});
+        SwingUtilities.invokeAndWait(() -> {});
+        assertNull(b.engine.benchmarkExecution(), "a removed entry never starts");
+        assertEquals(
+            Lizzie.resourceBundle.getString("Benchmark.cancelled"),
+            manager.engineSwitchUiSnapshot(false).failureDetail());
+      } else {
+        assertEquals(
+            BenchmarkExecution.State.CANCELLED,
+            b.engine.benchmarkExecution().completion().get(5, TimeUnit.SECONDS).state());
+        assertFalse(b.alive());
+      }
+      assertSame(a.engine, manager.engineList.get(0), "the primary is still occupied");
+    } finally {
+      // Only now, when its manager is gone, so that the waiting rebuild does not run.
+      if (occupied[0] != null) occupied[0].close();
+      SwingUtilities.invokeAndWait(() -> {});
     }
   }
 
@@ -707,6 +759,15 @@ class EngineManagerBenchmarkTest {
             protected ArrayList<EngineData> loadEngineCatalogSnapshot() {
               return new ArrayList<>(savedCatalog);
             }
+
+            /** The first step of a rebuild, which an occupied primary refuses. */
+            @Override
+            protected boolean rebuildEngines() {
+              return killAllEngines();
+            }
+
+            @Override
+            protected void showForegroundEngineLeaseInUse() {}
           };
       Lizzie.setEngineManager(manager);
       return manager;

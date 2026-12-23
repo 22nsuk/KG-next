@@ -30,12 +30,15 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import javax.swing.SwingUtilities;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** The main engine's handling of an INT8 launch that fails or returns impossible values. */
 class LeelazCudaInt8RecoveryTest {
@@ -170,6 +173,41 @@ class LeelazCudaInt8RecoveryTest {
       assertFalse(invokeRecovery(engine, binding), "Last now has the removed entry's number");
       assertEquals(0, engine.restartCount);
     }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void failureWindowIsNotShownForAnEntryRemovedBeforeItOpens(boolean removed) throws Exception {
+    RecordingInt8Leelaz engine = new RecordingInt8Leelaz();
+    Lizzie.board = restoreBoard();
+    Lizzie.leelaz = null;
+    Lizzie.leelaz2 = engine;
+    Object binding = bindInt8Launch(engine, new ExitedProcess(1, ""));
+    engine.started = true;
+    engine.isLoaded = true;
+    observe(engine, binding, "ERROR: NN server thread failed: Got nonfinite for policy");
+
+    SwingUtilities.invokeAndWait(
+        () -> {
+          try {
+            assertTrue(invokeRecovery(engine, binding));
+            assertTrue(engine.recoveryStarted.await(5, TimeUnit.SECONDS));
+            // The failure is reported on this thread, so its window waits for this turn to end.
+            for (Thread thread : Thread.getAllStackTraces().keySet()) {
+              if (thread.getName().equals("katago-cuda-int8-recovery")) thread.join(5000);
+            }
+            for (Thread thread : Thread.getAllStackTraces().keySet()) {
+              if (thread.getName().equals("lizzie-automatic-engine-restart")) thread.join(5000);
+            }
+          } catch (Exception failure) {
+            throw new AssertionError(failure);
+          }
+          assertTrue(engine.isDownWithError);
+          engine.setRemovedFromCatalog(removed);
+        });
+    SwingUtilities.invokeAndWait(() -> {});
+
+    assertEquals(removed ? 1 : 0, engine.recoverySettled.getCount());
   }
 
   @Test

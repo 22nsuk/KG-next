@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import featurecat.lizzie.Config;
 import featurecat.lizzie.ConfigTestHelper;
+import featurecat.lizzie.EngineStartupStatus;
 import featurecat.lizzie.ExtraMode;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.remote.EngineTransport;
@@ -214,6 +215,35 @@ class EngineManagerCatalogSlotTest {
     await(() -> entry.manager.rebuilds == 1);
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aFailedReconnectIsNotReportedForARemovedEntry(boolean removed) throws Exception {
+    StartingEngine primary = new StartingEngine(true);
+    useAsSecondary(engine);
+    entry.close();
+    Lizzie.leelaz = primary;
+    Lizzie.leelaz2 = null;
+    entry = new StartedCatalogEntry(primary);
+    primary.connectionFailure = new IOException("refused");
+    primary.connection.arm();
+    Lizzie.engineStartupStatus.checking("engine.starting", "reconnect");
+    try {
+      Restart restart = new Restart(primary);
+      primary.connection.awaitEntered();
+      if (removed) entry.refresh("First", "Last");
+      primary.connection.release();
+      restart.thread.join(TimeUnit.SECONDS.toMillis(5));
+
+      assertSame(primary.connectionFailure.getClass(), restart.end.getClass());
+      assertEquals(
+          removed ? EngineStartupStatus.State.CHECKING : EngineStartupStatus.State.START_FAILED,
+          Lizzie.engineStartupStatus.snapshot().state,
+          "the report also holds the restart, and so the rebuild, until it is closed");
+    } finally {
+      Lizzie.engineStartupStatus.ready();
+    }
+  }
+
   @Test
   void removingThePrimaryAsItsRestartReservesItIsNotLost() throws Exception {
     engine.reservation.arm();
@@ -415,6 +445,7 @@ class EngineManagerCatalogSlotTest {
     private final Gate preparation = new Gate();
     private final Gate connection = new Gate();
     private final List<EngineTransport> connections = new CopyOnWriteArrayList<>();
+    private volatile IOException connectionFailure;
 
     private StartingEngine(boolean remote) throws IOException {
       super(
@@ -450,9 +481,10 @@ class EngineManagerCatalogSlotTest {
             };
 
         @Override
-        public void start() {
+        public void start() throws IOException {
           connections.add(this);
           connection.pass();
+          if (connectionFailure != null) throw connectionFailure;
         }
 
         @Override
