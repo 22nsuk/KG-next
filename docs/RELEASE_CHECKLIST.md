@@ -21,11 +21,22 @@
 - 发布提交已经合并到 `main`。
 - 查看该提交的 main CI。如果有失败，先区分是代码问题，还是 runner 未分配、Maven Central 429 这类环境原因，再决定是否发布。
   - 自动合并后若没有 main CI，只能在该提交仍为 main 顶端时按[同一提交的完整 CI 恢复步骤](CI_MERGE_POLICY.md)
-    运行 `ci.yml`。核对本仓库该次运行的分支、完整 SHA、整体成功以及 `ci-required` 和
-    `native-clipboard-macos` 均成功。不能用 PR、其他提交或单独的手动任务代替；证据缺失时不要发布。
-  - `native-clipboard-macos` 必须在该提交的 main CI 中成功。它不在 `ci-required` 里，PR 合并时不等它，
-    所以只在这里确认（见 [CI 合并策略](CI_MERGE_POLICY.md)）。如果 runner 未分配、job 被取消，
-    用 `gh run rerun <run-id> --failed` 重跑，成功后再发布。
+    运行 `ci.yml`。核对本仓库该次运行的分支、完整 SHA、整体成功以及 `ci-required` 成功。不能用 PR、其他提交或单独的手动任务代替；证据缺失时不要发布。
+- `native-clipboard-macos` 必须在该提交上成功。它不在 CI 里，由 `macos-check.yml`（macOS Check）每天在 `main` 上运行，
+  所以在这里确认（见 [CI 合并策略](CI_MERGE_POLICY.md)）。用下面的命令查看该提交的结果；
+  job 被跳过的运行整体也显示成功，所以要看 job 本身：
+
+  ```bash
+  gh api "repos/22nsuk/KG-next/commits/<完整提交 SHA>/check-runs?check_name=native-clipboard-macos&filter=all&per_page=100" \
+    --paginate --jq '.check_runs[] | [.conclusion, .html_url] | @tsv'
+  ```
+
+  没有 `success` 时，在该提交仍为 main 顶端时运行 `gh workflow run macos-check.yml --repo 22nsuk/KG-next --ref main`，
+  否则在第 2 步推送 tag 之后用 `--ref "${TAG:?}"` 运行。如果 runner 未分配、job 被取消，
+  用 `gh run rerun <run-id> --failed` 重跑，成功后再公开。
+- 选好构建时间。macOS arm64 runner 在韩国时间工作日 18:00 到次日 9:00 经常分配不到，工作日 9:00–18:00 较少，周末很少
+  （2026 年 12 月的未分配比例分别为 77%、22%、1%）。`next-2026-12-16.2` 和 `next-2026-12-23.2` 因此没有 macOS DMG。
+  尽量在工作日白天或周末开始第 4 步。
 - 确定 tag `next-<date>.<n>`。`<date>` 是 `YYYY-MM-DD`，`<n>` 是从 1 开始、没有前导零的整数。
   `validate_release_workflow_identity.py` 会检查这个格式和日期。已经用过的编号不再使用。
 - 在之后执行命令的 shell 里设定 tag。只改第一行；`DATE` 从 `TAG` 中取出，两者不会对不上：
@@ -99,6 +110,8 @@ done
   - runner 未分配，job 被取消
   - Maven Central 429
   - 网络或 GitHub API 暂时出错
+- macOS 构建因 runner 未分配被取消时，保持 draft，隔一段时间再重跑。公开之后不能再补传 DMG：
+  工作流用 `--require-draft` 检查，release 不是 draft 就会失败。
 - 不要重跑已经成功的 job。
 - 如果失败原因在代码、工作流或脚本里，用同一个 tag 重跑也修不好，因为工作流读取的是 tag 提交上的文件。这时：
   1. 先把修复合并到 `main`。
