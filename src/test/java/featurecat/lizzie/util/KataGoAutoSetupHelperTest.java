@@ -3076,6 +3076,12 @@ public class KataGoAutoSetupHelperTest {
           assertFalse(repeated.createdEngine);
           assertEquals(second.engineIndex, repeated.engineIndex);
           assertEquals(2, engines.size());
+          for (var result : List.of(second, repeated)) {
+            assertTrue(
+                Utils.engineDataToJson(result.entry)
+                    .similar(Utils.engineDataToJson(engines.get(result.engineIndex))),
+                "the engine in use is compared with the result, so it holds what was saved");
+          }
           assertEquals(KataGoAutoSetupHelper.getAutoSetupEngineName(),
               engines.get(first.engineIndex).name,
               "Selecting the same model must retain the existing owned profile's name");

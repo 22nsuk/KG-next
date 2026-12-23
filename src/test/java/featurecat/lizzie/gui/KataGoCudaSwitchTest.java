@@ -121,9 +121,9 @@ class KataGoCudaSwitchTest {
       dialog.calls = new AtomicInteger();
       var resultConstructor =
           SetupResult.class.getDeclaredConstructor(
-              SetupSnapshot.class, String.class, int.class, String.class, boolean.class);
+              SetupSnapshot.class, EngineData.class, int.class, String.class, boolean.class);
       resultConstructor.setAccessible(true);
-      dialog.result = resultConstructor.newInstance(null, "", -1, "CUDA", false);
+      dialog.result = resultConstructor.newInstance(null, new EngineData(), -1, "CUDA", false);
       set(dialog, "selectedBenchmarkEntryId", "");
       set(dialog, "measuredTuningDialog", new MeasuredTuningDialog());
       set(

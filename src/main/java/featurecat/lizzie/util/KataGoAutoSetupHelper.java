@@ -685,20 +685,23 @@ public final class KataGoAutoSetupHelper {
 
   public static final class SetupResult {
     public final SetupSnapshot snapshot;
-    /** The saved entry. Its number, engineIndex, is only the one it had when it was saved. */
-    public final String entryId;
+    /**
+     * The entry as this setup saved it, which is what was asked for. The saved list can be edited
+     * since; the number, engineIndex, is only the one the entry had then.
+     */
+    public final EngineData entry;
     public final int engineIndex;
     public final String engineName;
     public final boolean createdEngine;
 
     private SetupResult(
         SetupSnapshot snapshot,
-        String entryId,
+        EngineData entry,
         int engineIndex,
         String engineName,
         boolean createdEngine) {
       this.snapshot = snapshot;
-      this.entryId = entryId;
+      this.entry = entry;
       this.engineIndex = engineIndex;
       this.engineName = engineName;
       this.createdEngine = createdEngine;
@@ -706,7 +709,7 @@ public final class KataGoAutoSetupHelper {
 
     public SetupResult scanWeightCatalog() {
       return new SetupResult(
-          snapshot.scanWeightCatalog(), entryId, engineIndex, engineName, createdEngine);
+          snapshot.scanWeightCatalog(), entry, engineIndex, engineName, createdEngine);
     }
   }
 
@@ -2298,7 +2301,7 @@ public final class KataGoAutoSetupHelper {
             snapshot, engineCommand, analysisCommand, analysisConfig, makeDefault, selection);
     return new SetupResult(
         inspectSavedEngine(saved.entry()),
-        saved.entry().id,
+        saved.entry(),
         saved.index(),
         saved.name(),
         saved.created());

@@ -5079,8 +5079,7 @@ public class KataGoAutoSetupDialog extends JDialog {
       return;
     }
     // Needed no switch when the reload looked; the engine or its entry may be gone since.
-    boolean stillActive =
-        result == null || reload.switchManager.isEntrySwitchActive(result.entryId, true);
+    boolean stillActive = reload.switchManager.isEntrySwitchActive(result.entry, true);
     finishSetupApplied(
         result,
         message,
@@ -5123,7 +5122,7 @@ public class KataGoAutoSetupDialog extends JDialog {
                       : manager.engineSwitchUiSnapshot(true);
               AppliedEngineWaitState waitState =
                   evaluateAppliedEngineWait(
-                      manager, engineState, engineSwitchToken, result.entryId);
+                      manager, engineState, engineSwitchToken, result.entry);
               if (waitState == AppliedEngineWaitState.ACTIVE) {
                 source.stop();
                 pendingWeightSwitchTimer = null;
@@ -5191,14 +5190,14 @@ public class KataGoAutoSetupDialog extends JDialog {
       EngineManager manager,
       EngineManager.EngineSwitchUiSnapshot snapshot,
       long expectedToken,
-      String entryId) {
+      EngineData requested) {
     if (snapshot == null) {
       return AppliedEngineWaitState.SUPERSEDED;
     }
     return evaluateAppliedEngineWait(
         snapshot.token(),
         snapshot.phase(),
-        manager.isEntrySwitchActive(entryId, snapshot),
+        manager.isEntrySwitchActive(requested, snapshot),
         expectedToken);
   }
 
@@ -5359,11 +5358,10 @@ public class KataGoAutoSetupDialog extends JDialog {
       if (!isCurrentEngineManager(expectedManager)) {
         return EngineReloadOutcome.failed(text("AutoSetup.weightSwitchRetry"));
       }
-      // By entry: the list may have been reordered since the weight was saved in it.
-      String entryId = result == null ? null : result.entryId;
-      if (entryId != null && !expectedManager.isEntrySwitchActive(entryId, true)) {
+      // By the entry as it was saved: the list may have been reordered or edited since.
+      if (!expectedManager.isEntrySwitchActive(result.entry, true)) {
         java.util.Optional<EngineManager.EngineSwitchUiSnapshot> submitted =
-            expectedManager.switchEntryTrackedIfAvailable(entryId, true);
+            expectedManager.switchEntryTrackedIfAvailable(result.entry, true);
         if (!isCurrentEngineManager(expectedManager)) {
           return EngineReloadOutcome.failed(text("AutoSetup.weightSwitchRetry"));
         }

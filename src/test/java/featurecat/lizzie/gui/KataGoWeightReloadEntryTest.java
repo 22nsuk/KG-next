@@ -16,6 +16,7 @@ import featurecat.lizzie.gui.KataGoAutoSetupDialog.AppliedEngineWaitState;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.SetupResult;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.SetupSnapshot;
+import featurecat.lizzie.util.Utils;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.reflect.Field;
@@ -33,6 +34,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** The list can be edited at any time between the save of a weight and the report of its use. */
 class KataGoWeightReloadEntryTest {
@@ -62,9 +65,9 @@ class KataGoWeightReloadEntryTest {
     manager.refreshEngineCatalog();
     var constructor =
         SetupResult.class.getDeclaredConstructor(
-            SetupSnapshot.class, String.class, int.class, String.class, boolean.class);
+            SetupSnapshot.class, EngineData.class, int.class, String.class, boolean.class);
     constructor.setAccessible(true);
-    weightOfB = constructor.newInstance(null, "B", 1, "B", false);
+    weightOfB = constructor.newInstance(null, Utils.getEngineData().get(1), 1, "B", false);
   }
 
   @AfterEach
@@ -132,6 +135,34 @@ class KataGoWeightReloadEntryTest {
     assertEquals(AppliedEngineWaitState.SUPERSEDED, waitState(token));
   }
 
+  /** The window also applies engine programs, so the request is all that the entry starts. */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "katago gtp -model W2.bin.gz -config gtp.cfg",
+        "katago-cuda gtp -model B.bin.gz -config gtp.cfg"
+      })
+  void anEditOfWhatTheEntryStartsIsNotTheWeightApplied(String edited) throws Exception {
+    editB("command", edited);
+
+    var outcome = dialog().reloadRunningEngine(weightOfB, manager);
+
+    assertEquals(List.of(), manager.targets, "nobody asked this window for the edited engine");
+    assertFalse(outcome.warning.isBlank(), "the weight was not applied");
+
+    long token = runB();
+    assertEquals(edited, Lizzie.leelaz.getEngineCommand());
+    assertEquals(AppliedEngineWaitState.SUPERSEDED, waitState(token));
+  }
+
+  @Test
+  void aRenameLeavesTheWeightApplied() throws Exception {
+    editB("name", "Renamed");
+    manager.refreshEngineCatalog();
+
+    assertEquals(AppliedEngineWaitState.ACTIVE, waitState(runB()));
+  }
+
   /** The rebuild without B waits for whoever keeps the engine; until then B is listed and runs. */
   @Test
   void aRemovalThatWaitsForTheEngineLeavesNoWeightApplied() throws Exception {
@@ -194,8 +225,14 @@ class KataGoWeightReloadEntryTest {
         });
   }
 
-  /** B is running, selected and reported as such; the setup window has not looked yet. */
   private long switchToB() throws Exception {
+    long token = runB();
+    assertEquals(AppliedEngineWaitState.ACTIVE, waitState(token));
+    return token;
+  }
+
+  /** B is running, selected and reported as such; the setup window has not looked yet. */
+  private long runB() throws Exception {
     Leelaz engine = manager.engineList.get(1);
     engine.started = true;
     engine.isLoaded = true;
@@ -219,13 +256,12 @@ class KataGoWeightReloadEntryTest {
                 "succeed", long.class, boolean.class, int.class, String.class, Leelaz.class);
     succeed.setAccessible(true);
     succeed.invoke(tracker, token, true, 1, "B", engine);
-    assertEquals(AppliedEngineWaitState.ACTIVE, waitState(token));
     return token;
   }
 
   private AppliedEngineWaitState waitState(long token) {
     return KataGoAutoSetupDialog.evaluateAppliedEngineWait(
-        manager, manager.engineSwitchUiSnapshot(true), token, weightOfB.entryId);
+        manager, manager.engineSwitchUiSnapshot(true), token, weightOfB.entry);
   }
 
   private static KataGoAutoSetupDialog dialog() throws Exception {
@@ -243,6 +279,10 @@ class KataGoWeightReloadEntryTest {
       saved.put(new JSONObject().put("id", name).put("name", name).put("command", command));
     }
     Lizzie.config.leelazConfig = new JSONObject().put("engine-settings-list", saved);
+  }
+
+  private static void editB(String key, String value) {
+    Lizzie.config.leelazConfig.getJSONArray("engine-settings-list").getJSONObject(1).put(key, value);
   }
 
   /** Records what a switch was submitted for and starts nothing. */

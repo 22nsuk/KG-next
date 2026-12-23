@@ -6456,21 +6456,24 @@ public class EngineManager {
         && isSnapshotActiveEngineAvailable(snapshot);
   }
 
-  public boolean isEntrySwitchActive(String entryId, boolean main) {
-    return isEntrySwitchActive(entryId, engineSwitchUiTracker.current(main));
+  public boolean isEntrySwitchActive(EngineData requested, boolean main) {
+    return isEntrySwitchActive(requested, engineSwitchUiTracker.current(main));
   }
 
   /**
-   * Whether the switch of {@code snapshot} ended with the saved entry in use and it still is. A
-   * finished switch keeps its phase when its engine ends or its entry is removed. The entry is
-   * looked up where it is saved: the installed list and the removal marks of its engines follow a
-   * save only after the updates and the engine work before it.
+   * Whether the switch of {@code snapshot} ended with the engine that was asked for in use, and it
+   * still is. {@code requested} is the entry as it was saved with the request: an edit keeps the id
+   * but can start another model or program. A finished switch keeps its phase when its engine ends
+   * or its entry is removed. The entry is looked up where it is saved: the installed list and the
+   * removal marks of its engines follow a save only after the updates and the engine work before
+   * it.
    */
-  public boolean isEntrySwitchActive(String entryId, EngineSwitchUiSnapshot snapshot) {
+  public boolean isEntrySwitchActive(EngineData requested, EngineSwitchUiSnapshot snapshot) {
+    Leelaz engine = snapshot.activeEngineIdentity;
     return snapshot.phase == EngineSwitchUiPhase.ACTIVE
         && isSnapshotActiveEngineAvailable(snapshot)
-        && isSameEngineProcess(
-            snapshot.activeEngineIdentity, EngineThreadPolicy.findSavedEntry(entryId));
+        && isSameEngineProcess(engine, requested)
+        && isSameEngineProcess(engine, EngineThreadPolicy.findSavedEntry(requested.id));
   }
 
   private long beginEngineSwitchUi(int index, boolean isMain, Leelaz targetEngine) {
@@ -11534,14 +11537,14 @@ public class EngineManager {
 
   /**
    * Submits a switch to a saved entry, whose number may have changed since it was saved. Empty also
-   * when the entry is not in the installed list.
+   * when the installed list no longer has the entry, or has it with another engine to start.
    */
   public Optional<EngineSwitchUiSnapshot> switchEntryTrackedIfAvailable(
-      String entryId, boolean isMain) {
+      EngineData requested, boolean isMain) {
     List<Leelaz> catalog = engineList;
     for (int i = 0; catalog != null && i < catalog.size(); i++) {
       Leelaz entry = catalog.get(i);
-      if (entry.savedEntryId.equals(entryId)) {
+      if (isSameEngineProcess(entry, requested)) {
         return submitEngineSwitchIfAvailable(i, isMain, false, null, entry);
       }
     }
