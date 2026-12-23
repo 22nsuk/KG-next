@@ -85,20 +85,24 @@ final class StartedCatalogEntry implements AutoCloseable {
 
   static final class CatalogManager extends EngineManager {
     volatile int rebuilds;
-    volatile boolean primaryFreeAtRebuild;
+    volatile int refusals;
 
     private CatalogManager(List<Leelaz> engines) {
       super(engines);
     }
 
-    /** Stands in for the rebuild, which gives up unless it gets the primary's lifecycle. */
+    /** Stands in for the rebuild, which only goes ahead with the primary's lifecycle. */
     @Override
-    public void updateEngines() {
+    protected boolean rebuildEngines() {
       Leelaz.ExclusiveGtpLifecycleReservation lease =
-          Lizzie.leelaz.beginExclusiveGtpLifecycleReservation();
-      primaryFreeAtRebuild = lease != null;
-      if (lease != null) lease.close();
+          Lizzie.leelaz.beginExclusiveGtpLifecycleReservation(new Object());
+      if (lease == null) {
+        refusals++;
+        return false;
+      }
+      lease.close();
       rebuilds++;
+      return true;
     }
   }
 }

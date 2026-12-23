@@ -3804,15 +3804,22 @@ public class EngineManager {
 
   public void updateEngines() throws JSONException, IOException {
     if (rejectForegroundEngineStartDuringSetup(true)) return;
+    Leelaz primary = Lizzie.leelaz;
+    boolean admitted;
     isUpdating = true;
     try {
-      updateEnginesWhileMarkedUpdating();
+      admitted = rebuildEngines();
     } finally {
       isUpdating = false;
     }
+    // The saved catalog still has to be applied, whoever held the primary's lifecycle.
+    if (!admitted && primary != null) {
+      primary.runWhenLifecycleIsFree(this::refreshEngineCatalogLater);
+    }
   }
 
-  private void updateEnginesWhileMarkedUpdating() throws JSONException, IOException {
+  /** Replaces every engine, or returns false when the primary's lifecycle is taken. */
+  protected boolean rebuildEngines() throws JSONException, IOException {
     int preIndex = currentEngineNo;
     Leelaz previousForegroundEngine = Lizzie.leelaz;
     Leelaz previousSecondaryEngine = Lizzie.leelaz2;
@@ -3876,7 +3883,7 @@ public class EngineManager {
           throw leaseInUse;
         }
         showForegroundEngineLeaseInUse();
-        return;
+        return false;
       } catch (RuntimeException | Error startupFailure) {
         boolean cleanupFailed =
             closeUpdateLifecycleSynchronization(lifecycleSynchronization, startupFailure);
@@ -3889,7 +3896,7 @@ public class EngineManager {
           preparedMirror.isLoaded = false;
         }
         showEngineSynchronizationFailure(preparedTarget, startupFailure);
-        return;
+        return true;
       }
     }
     boolean updateSyncDelegated = false;
@@ -3899,10 +3906,13 @@ public class EngineManager {
     try {
       if (lifecycleSynchronization == null) {
         if (!killAllEngines()) {
-          return;
+          return false;
         }
       } else {
         killAllEnginesUnderReservation();
+      }
+      if (engineList != null) {
+        for (Leelaz replaced : engineList) replaced.setRemovedFromCatalog(true);
       }
       final Leelaz frozenPreparedTarget = preparedTarget;
       final Leelaz frozenPreparedMirror = preparedMirror;
@@ -4109,6 +4119,7 @@ public class EngineManager {
                 + "]: "
                 + Lizzie.leelaz.oriEnginename);
       }
+      return true;
     } catch (IOException | RuntimeException | Error failure) {
       updateFailure = failure;
       throw failure;
@@ -4334,6 +4345,9 @@ public class EngineManager {
       applySavedEngineMetadata(engine, engineDt, i);
       refreshedEngines.add(engine);
     }
+    for (int i = 0; i < previousEngines.size(); i++) {
+      previousEngines.get(i).setRemovedFromCatalog(!matched[i]);
+    }
 
     Leelaz removedPrimary;
     EngineSwitchUiSnapshot cancelledSelection = null;
@@ -4361,14 +4375,8 @@ public class EngineManager {
         }
       }
     }
-    for (int i = 0; i < previousEngines.size(); i++) {
-      if (!matched[i]) previousEngines.get(i).cancelAutomaticRestart();
-    }
     if (removedPrimary != null) {
-      // The rebuild needs the primary's lifecycle, which a restart of either engine may hold.
-      if (!removedPrimary.runAfterLifecycleCompletion(this::refreshEngineCatalogLater)) {
-        updateEngines();
-      }
+      updateEngines();
       return;
     }
     publishEngineSwitchUiState(cancelledSelection);

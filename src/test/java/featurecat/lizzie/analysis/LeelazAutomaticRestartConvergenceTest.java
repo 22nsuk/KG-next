@@ -433,7 +433,7 @@ class LeelazAutomaticRestartConvergenceTest {
       assertTrue(
           waitForRawCommandPrefix(primary.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
 
-      engine.cancelAutomaticRestart();
+      engine.setRemovedFromCatalog(true);
 
       assertTrue(engine.isStarted(), "breaking the shared restore off would close the primary");
       invokeFenceResponse(engine);

@@ -471,6 +471,10 @@ public class Leelaz {
   // public boolean switching = false;
   /** The number of the last start; {@link #currentEngineN()} is this engine's number now. */
   private volatile int startedEngineN = -1;
+  /** Whether the saved catalog dropped this engine's entry, so it must not restart by itself. */
+  private volatile boolean removedFromCatalog;
+  /** Waits for the next lifecycle reservation to be possible; guarded by the arbitration lock. */
+  private List<Runnable> lifecycleWaiters;
   private ScheduledExecutorService executor;
   private ScheduledExecutorService executorErr;
   ArrayList<Double> tempcount = new ArrayList<Double>();
@@ -2540,7 +2544,6 @@ public class Leelaz {
   private AutomaticRestartAttempt beginAutomaticRestartAttempt(boolean allowUnrestoredState) {
     ReaderStreamBinding binding = readerStreamBinding;
     if (binding != null && binding.unsupportedEngineReason != null) return null;
-    if (wasRemovedFromCatalog()) return null;
     if (!allowUnrestoredState
         && (engineStateUnrestored
             || readBoardGmaReservation != null
@@ -2570,6 +2573,11 @@ public class Leelaz {
     try {
       operation.beginBoardSynchronization();
       completionClaim.restart = operation;
+      // A removal marks the engine before it looks for a restart, so one of the two sees the other.
+      if (removedFromCatalog) {
+        operation.abandon();
+        return null;
+      }
       return new AutomaticRestartAttempt(operation);
     } catch (RuntimeException | Error failure) {
       try {
@@ -2583,21 +2591,57 @@ public class Leelaz {
     }
   }
 
-  /** Cancels this engine's own automatic restart, not one that holds it as the mirror. */
-  void cancelAutomaticRestart() {
-    AutomaticRestartOperation restart = ownAutomaticRestart();
+  /**
+   * Records whether the saved catalog still has this engine's entry. A removal also ends the
+   * engine's own automatic restart, not one that holds it as the mirror.
+   */
+  void setRemovedFromCatalog(boolean removed) {
+    removedFromCatalog = removed;
+    AutomaticRestartOperation restart = removed ? ownAutomaticRestart() : null;
     if (restart != null) restart.cancel();
   }
 
   /**
-   * Runs {@code action} once the lifecycle completion that holds this engine, its own or that of
-   * the engine it mirrors, lets go. Returns false without running it when none does.
+   * Runs {@code action} once nothing holds this engine's lifecycle, now if nothing does. It may run
+   * under engine locks and another owner may come first, so it should only schedule a new attempt.
    */
-  boolean runAfterLifecycleCompletion(Runnable action) {
-    LifecycleCompletionClaim claim = lifecycleCompletionClaim;
-    if (claim == null) return false;
-    claim.runAfterEndpointRelease(action);
-    return true;
+  void runWhenLifecycleIsFree(Runnable action) {
+    synchronized (engineArbitrationLock()) {
+      if (!isLifecycleFreeLocked()) {
+        if (lifecycleWaiters == null) lifecycleWaiters = new ArrayList<>();
+        lifecycleWaiters.add(action);
+        return;
+      }
+    }
+    action.run();
+  }
+
+  /** Called wherever an owner lets go of this engine's lifecycle. */
+  private void runLifecycleWaiters() {
+    List<Runnable> waiters;
+    synchronized (engineArbitrationLock()) {
+      if (lifecycleWaiters == null || !isLifecycleFreeLocked()) return;
+      waiters = lifecycleWaiters;
+      lifecycleWaiters = null;
+    }
+    waiters.forEach(Runnable::run);
+  }
+
+  /** A web trial keeps every engine's lifecycle; this lets the primary's waiters go on after it. */
+  public static void webTrialEnded() {
+    SwingUtilities.invokeLater(
+        () -> {
+          Leelaz primary = Lizzie.leelaz;
+          if (primary != null) primary.runLifecycleWaiters();
+        });
+  }
+
+  /** Whether {@link #beginExclusiveGtpLifecycleReservation()} would succeed. */
+  private boolean isLifecycleFreeLocked() {
+    return !isWebTrialEngineBusy()
+        && exclusiveGtpSession == null
+        && !hasLifecycleCompletionLocked()
+        && (!exclusiveGtpLifecycleTransition || isHandoffableForegroundRestoreOccupancyLocked());
   }
 
   private AutomaticRestartOperation ownAutomaticRestart() {
@@ -2607,13 +2651,9 @@ public class Leelaz {
 
   /** Called right before a start creates its process or connection. */
   private void requireAutomaticRestartNotCancelled() {
-    AutomaticRestartOperation restart = ownAutomaticRestart();
-    if (restart != null) restart.requireNotCancelled();
-  }
-
-  /** A removed entry has no number to start at and must not come back under another entry's. */
-  private boolean wasRemovedFromCatalog() {
-    return startedEngineN >= 0 && currentEngineN() < 0;
+    if (removedFromCatalog && ownAutomaticRestart() != null) {
+      throw new IllegalStateException("The engine's catalog entry was removed");
+    }
   }
 
   private boolean waitForAutomaticRestartReadiness() {
@@ -11006,7 +11046,7 @@ public class Leelaz {
                     null,
                     detail -> {
                       isDownWithError = true;
-                      if (detail.equals(CATALOG_ENTRY_REMOVED)) return;
+                      if (removedFromCatalog) return;
                       SwingUtilities.invokeLater(
                           () ->
                               tryToDignostic(
@@ -11101,7 +11141,7 @@ public class Leelaz {
                     null,
                     detail -> {
                       isDownWithError = true;
-                      if (detail.equals(CATALOG_ENTRY_REMOVED)) return;
+                      if (removedFromCatalog) return;
                       SwingUtilities.invokeLater(
                           () ->
                               tryToDignostic(
@@ -16123,6 +16163,7 @@ public class Leelaz {
       engineArbitrationLock().notifyAll();
     }
     Menu.requestBreadthAdmissionRefresh();
+    runLifecycleWaiters();
     if (advanceOrdinaryQueue) {
       try {
         trySendCommandFromQueue();
@@ -16421,6 +16462,7 @@ public class Leelaz {
     }
     if (ended) {
       Menu.requestBreadthAdmissionRefresh();
+      runLifecycleWaiters();
       trySendCommandFromQueue();
     }
   }
@@ -17611,6 +17653,7 @@ public class Leelaz {
     synchronized (engineArbitrationLock()) {
       finishForegroundRestoreLifecycleLocked();
     }
+    runLifecycleWaiters();
   }
 
   private void finishForegroundRestoreLifecycleLocked() {
@@ -18934,8 +18977,6 @@ public class Leelaz {
     }
   }
 
-  private static final String CATALOG_ENTRY_REMOVED = "The engine's catalog entry was removed";
-
   /** Owner-local automatic restart operation from frozen capture through final fence settlement. */
   private final class AutomaticRestartOperation {
     private final Board board;
@@ -18954,7 +18995,6 @@ public class Leelaz {
     private ExclusiveGtpLifecycleReservation roundReservation;
     private Runnable afterBoardRestore;
     private Consumer<String> failureHandler;
-    private boolean cancelled;
 
     private AutomaticRestartOperation(
         AutomaticRestartRound frozenRound,
@@ -18991,13 +19031,11 @@ public class Leelaz {
         isPondering = false;
         isLoaded = false;
         canCheckAlive = false;
-        if (wasRemovedFromCatalog()) {
-          throw new IllegalStateException(CATALOG_ENTRY_REMOVED);
-        }
+        requireAutomaticRestartNotCancelled();
         // The catalog knows the number even of an engine whose own start was not recorded.
         startEngine(EngineManager.currentSlot(Leelaz.this, Math.max(startedEngineN, 0)));
         // A cancellation that came before the new process was bound could not stop it.
-        requireNotCancelled();
+        requireAutomaticRestartNotCancelled();
         if (deferResumeUntilCompletion) restartedBinding = currentReaderStreamBinding();
         Thread synchronization =
             new Thread(
@@ -19005,7 +19043,7 @@ public class Leelaz {
                 "lizzie-automatic-engine-restart");
         synchronization.start();
       } catch (IOException | RuntimeException | Error failure) {
-        if (isCancelled()) stopCancelledEngine();
+        stopRemovedEngine();
         Throwable cleanupFailure =
             failBeforeFence(
                 safeFailureDetail(failure, "automatic engine restart failed"));
@@ -19188,12 +19226,9 @@ public class Leelaz {
           || current == AutomaticRestartState.ABANDONED) {
         return null;
       }
-      boolean cancelledBeforeConvergence =
-          current == AutomaticRestartState.STARTING && isCancelled();
-      if (cancelledBeforeConvergence) detail = CATALOG_ENTRY_REMOVED;
       Throwable settlementFailure = null;
       try {
-        if (cancelledBeforeConvergence) {
+        if (current == AutomaticRestartState.STARTING && removedFromCatalog) {
           // Nothing was sent to the mirror yet, so it stays usable.
           isLoaded = false;
         } else {
@@ -19222,33 +19257,25 @@ public class Leelaz {
     private void cancel() {
       AutomaticRestartState reached;
       synchronized (this) {
-        cancelled = true;
         reached = state.get();
       }
       if (reached == AutomaticRestartState.CONVERGING
           || reached == AutomaticRestartState.FENCE_PENDING) {
         // The mirror takes part in the restore by now; breaking it off would close the mirror too.
-        completionClaim.runAfterEndpointRelease(this::stopCancelledEngine);
+        completionClaim.runAfterEndpointRelease(this::stopRemovedEngine);
         return;
       }
       abandon();
-      if (state.get() != AutomaticRestartState.ABANDONED) stopCancelledEngine();
-    }
-
-    private synchronized boolean isCancelled() {
-      return cancelled;
-    }
-
-    private void requireNotCancelled() {
-      if (isCancelled()) throw new IllegalStateException(CATALOG_ENTRY_REMOVED);
+      if (state.get() != AutomaticRestartState.ABANDONED) stopRemovedEngine();
     }
 
     private synchronized boolean beginConvergence() {
-      return !cancelled
+      return !removedFromCatalog
           && state.compareAndSet(AutomaticRestartState.STARTING, AutomaticRestartState.CONVERGING);
     }
 
-    private void stopCancelledEngine() {
+    private void stopRemovedEngine() {
+      if (!removedFromCatalog) return;
       try {
         forceQuit();
       } catch (RuntimeException failure) {
@@ -19659,6 +19686,10 @@ public class Leelaz {
       Throwable callbackFailure = null;
       for (Runnable callback : callbacks) {
         callbackFailure = runEngineCleanupStep(callbackFailure, callback);
+      }
+      callbackFailure = runEngineCleanupStep(callbackFailure, authority::runLifecycleWaiters);
+      if (capturedMirror != null) {
+        callbackFailure = runEngineCleanupStep(callbackFailure, capturedMirror::runLifecycleWaiters);
       }
       rethrowEngineCleanupFailure(callbackFailure);
     }

@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import featurecat.lizzie.Config;
@@ -14,19 +16,25 @@ import featurecat.lizzie.analysis.remote.EngineTransport;
 import featurecat.lizzie.gui.JFontMenu;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.Menu;
+import featurecat.lizzie.gui.web.WebBoardManager;
 import featurecat.lizzie.rules.Board;
+import featurecat.lizzie.rules.BoardData;
+import featurecat.lizzie.rules.BoardHistoryList;
+import featurecat.lizzie.rules.BoardHistoryNode;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.io.OutputStream;
-import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import javax.swing.SwingUtilities;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -65,6 +73,7 @@ class EngineManagerCatalogSlotTest {
   void restore() {
     engine.recoveryCheck.release();
     engine.start.release();
+    engine.reservation.release();
     entry.close();
     Lizzie.leelaz = previousPrimary;
     Lizzie.leelaz2 = previousSecondary;
@@ -124,8 +133,7 @@ class EngineManagerCatalogSlotTest {
 
     entry.refresh("First", "Last");
 
-    assertEquals(1, entry.manager.rebuilds);
-    assertTrue(entry.manager.primaryFreeAtRebuild, "the cancelled recovery let go of the engine");
+    assertEquals(1, entry.manager.rebuilds, "the cancelled recovery let go of the engine");
     engine.recoveryCheck.release();
     await(() -> engine.canCheckAlive);
     assertEquals(List.of(), engine.startedIndexes);
@@ -144,7 +152,6 @@ class EngineManagerCatalogSlotTest {
     assertEquals(0, entry.manager.rebuilds, "the restart still holds the engine");
     engine.start.release();
     await(() -> entry.manager.rebuilds == 1);
-    assertTrue(entry.manager.primaryFreeAtRebuild);
     assertReleased();
   }
 
@@ -163,9 +170,7 @@ class EngineManagerCatalogSlotTest {
 
     restart.awaitCancelled();
     assertEquals(List.of(), secondary.connections, "a removed entry must not connect");
-    Field process = Leelaz.class.getDeclaredField("process");
-    process.setAccessible(true);
-    assertNull(process.get(secondary), "a removed entry must not start its process");
+    assertNull(field(secondary, "process"), "a removed entry must not start its process");
     assertTrue(primary.isLoaded, "the restart had not reached the primary yet");
     assertReleased(secondary);
     assertReleased(primary);
@@ -203,31 +208,115 @@ class EngineManagerCatalogSlotTest {
 
     entry.refresh(NAME, "Last");
 
-    assertEquals(0, entry.manager.rebuilds, "a rebuild would be refused and then forgotten");
+    assertEquals(0, entry.manager.rebuilds, "the restart still holds the primary");
     assertTrue(attempt.isPending(), "the secondary keeps its entry and its restart");
     attempt.close();
     await(() -> entry.manager.rebuilds == 1);
-    assertTrue(entry.manager.primaryFreeAtRebuild);
+  }
+
+  @Test
+  void removingThePrimaryAsItsRestartReservesItIsNotLost() throws Exception {
+    engine.reservation.arm();
+    CompletableFuture<Leelaz.AutomaticRestartAttempt> attempt =
+        CompletableFuture.supplyAsync(engine::beginAutomaticEngineRestartAttempt);
+    engine.reservation.awaitEntered();
+
+    entry.refresh("First", "Last");
+    engine.reservation.release();
+
+    assertNull(attempt.get(5, TimeUnit.SECONDS), "a removed entry must not restart");
+    await(() -> entry.manager.rebuilds == 1);
+    assertReleased();
+  }
+
+  @Test
+  void removingTheSecondaryAsItsRestartReservesItLeavesThePrimaryUsable() throws Exception {
+    Leelaz primary = useAsSecondary(engine);
+    engine.reservation.arm();
+    CompletableFuture<Leelaz.AutomaticRestartAttempt> attempt =
+        CompletableFuture.supplyAsync(engine::beginAutomaticEngineRestartAttempt);
+    engine.reservation.awaitEntered();
+
+    entry.refresh("First", "Last");
+    engine.reservation.release();
+
+    Leelaz.AutomaticRestartAttempt restart = attempt.get(5, TimeUnit.SECONDS);
+    if (restart != null) assertThrows(IllegalStateException.class, restart::restartClosedEngine);
+    assertEquals(List.of(), engine.startedIndexes);
+    assertTrue(primary.isLoaded, "the restart had not reached the primary yet");
+    assertReleased(engine);
+    assertReleased(primary);
+  }
+
+  @Test
+  void removingThePrimaryWhileAnotherModeHoldsItRebuildsOnceThatModeEnds() throws Exception {
+    Leelaz.EngineModeReservation mode = engine.beginEngineModeReservation();
+
+    entry.refresh("First", "Last");
+
+    assertEquals(0, entry.manager.rebuilds);
+    mode.close();
+    await(() -> entry.manager.rebuilds == 1);
+  }
+
+  @Test
+  void removingThePrimaryDuringAWebTrialRebuildsOnceTheTrialEnds() throws Exception {
+    WebBoardManager previousWeb = Lizzie.webBoardManager;
+    WebBoardManager web = new WebBoardManager();
+    Lizzie.webBoardManager = web;
+    try {
+      BoardHistoryNode anchor = new BoardHistoryList(BoardData.empty(19, 19)).getStart();
+      assertTrue(web.enterTrial("client", anchor));
+
+      entry.refresh("First", "Last");
+
+      assertEquals(0, entry.manager.rebuilds);
+      web.exitTrial("client");
+      await(() -> entry.manager.rebuilds == 1);
+    } finally {
+      web.forceExitTrial();
+      Lizzie.webBoardManager = previousWeb;
+    }
+  }
+
+  @Test
+  void anEntryThatReturnsBeforeTheRebuildRestartsAgain() throws Exception {
+    Leelaz.EngineModeReservation mode = engine.beginEngineModeReservation();
+    entry.refresh("First", "Last");
+
+    entry.refresh("First", NAME, "Last");
+    mode.close();
+    SwingUtilities.invokeAndWait(() -> {});
+
+    assertEquals(0, entry.manager.rebuilds, "the entry is in the saved catalog again");
+    Leelaz.AutomaticRestartAttempt attempt = engine.beginAutomaticEngineRestartAttempt();
+    assertNotNull(attempt);
+    attempt.close();
   }
 
   @Test
   void anEndedRestartIsNotRetained() throws Exception {
-    WeakReference<Object> ended = endedRestart();
-    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-    while (ended.get() != null && System.nanoTime() < deadline) {
-      System.gc();
-      Thread.sleep(20);
+    Leelaz.AutomaticRestartAttempt attempt = engine.beginAutomaticEngineRestartAttempt();
+    Object restart = field(attempt, "operation");
+    Object claim = field(restart, "completionClaim");
+    assertSame(claim, field(engine, "lifecycleCompletionClaim"));
+
+    attempt.close();
+
+    for (Field field : Leelaz.class.getDeclaredFields()) {
+      if (Modifier.isStatic(field.getModifiers()) || field.getType().isPrimitive()) continue;
+      Object held = field(engine, field.getName());
+      assertFalse(
+          held == restart || held == claim,
+          () -> field.getName() + " would keep the last board and its restore data");
     }
-    assertNull(ended.get(), "it would keep the last board and its restore data");
   }
 
-  private WeakReference<Object> endedRestart() throws Exception {
-    Leelaz.AutomaticRestartAttempt attempt = engine.beginAutomaticEngineRestartAttempt();
-    Field operation = attempt.getClass().getDeclaredField("operation");
-    operation.setAccessible(true);
-    WeakReference<Object> reference = new WeakReference<>(operation.get(attempt));
-    attempt.close();
-    return reference;
+  private static Object field(Object owner, String name) throws Exception {
+    Class<?> type = owner instanceof Leelaz ? Leelaz.class : owner.getClass();
+    Field field = type.getDeclaredField(name);
+    field.setAccessible(true);
+    return field.get(owner);
   }
 
   /** Reopens the catalog with {@code secondary} beside a loaded primary, which is returned. */
@@ -410,6 +499,8 @@ class EngineManagerCatalogSlotTest {
     private final CountDownLatch restarted = new CountDownLatch(1);
     private final Gate recoveryCheck = new Gate();
     private final Gate start = new Gate();
+    /** Between the reservation of a restart and its completion claim. */
+    private final Gate reservation = new Gate();
     private volatile int forceQuits;
 
     private RemoteEngine() throws IOException {
@@ -423,6 +514,14 @@ class EngineManagerCatalogSlotTest {
         recoveryCheck.pass();
       }
       return true;
+    }
+
+    @Override
+    ExclusiveGtpLifecycleReservation beginExclusiveGtpLifecycleReservation(Object owner) {
+      ExclusiveGtpLifecycleReservation reserved =
+          super.beginExclusiveGtpLifecycleReservation(owner);
+      if (reserved != null) reservation.pass();
+      return reserved;
     }
 
     @Override
