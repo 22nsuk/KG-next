@@ -1231,15 +1231,19 @@ class EngineManagerInitialStartupSynchronizationTest {
       }
       SwingUtilities.invokeAndWait(() -> {});
       engine.publishReady();
+      List<String> saved = Utils.getEngineData().stream().map(entry -> entry.name).toList();
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
-      while (manager.engineSwitchUiSnapshot(true).phase()
-              == EngineManager.EngineSwitchUiPhase.SWITCHING
+      // The saved list follows once the start has ended, a little after the switch looks complete.
+      while (!manager.engineList.stream().map(entry -> entry.oriEnginename).toList().equals(saved)
           && System.nanoTime() < deadline) {
         Thread.sleep(10L);
       }
+      SwingUtilities.invokeAndWait(() -> {});
 
       assertFalse(EngineManager.isEmpty, "the list saved meanwhile must not leave it without one");
       assertSame(engine, Lizzie.leelaz);
+      assertEquals(
+          saved, manager.engineList.stream().map(entry -> entry.oriEnginename).toList());
       assertEquals(edit.equals("renamed") ? 1 : 0, EngineManager.currentEngineNo);
       assertEquals(
           EngineManager.EngineSwitchUiPhase.ACTIVE, manager.engineSwitchUiSnapshot(true).phase());
