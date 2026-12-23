@@ -57,6 +57,8 @@ import org.json.JSONObject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class EngineManagerLifecycleReservationTest {
   private JFontMenu previousEngineMenu;
@@ -533,6 +535,45 @@ class EngineManagerLifecycleReservationTest {
       state.releaseBoardFence();
       awaitEngineStartupReady();
       assertSame(state.manager.engineList.get(0), Lizzie.leelaz);
+    } finally {
+      state.restore();
+      LizzieFrame.boardRenderer = previousRenderer;
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void removingThePrimarysEntryInSetupModeIsAppliedOnceTheModeEnds(boolean byAnotherGame)
+      throws Exception {
+    UpdateEnginesState state = new UpdateEnginesState(19, 19);
+    BoardRenderer previousRenderer = LizzieFrame.boardRenderer;
+    try {
+      state.install();
+      LizzieFrame.boardRenderer = new BoardRenderer(false);
+      List<Leelaz> running = new ArrayList<>(List.of(state.previousForegroundEngine));
+      state.manager.engineList = running;
+      Lizzie.config
+          .leelazConfig
+          .getJSONArray("engine-settings-list")
+          .getJSONObject(0)
+          .put("name", "next");
+      // The mode was entered while this engine was still starting.
+      state.board.setSetupMode(true);
+      state.manager.refreshEngineCatalog();
+      assertSame(running, state.manager.engineList, "setup mode starts no engine");
+
+      if (byAnotherGame) {
+        state.board.setHistory(historyWithStone(3, 3, 6.5));
+      } else {
+        state.board.setSetupMode(false);
+      }
+      SwingUtilities.invokeAndWait(() -> {});
+
+      assertEquals("next", state.manager.engineList.get(0).oriEnginename);
+      state.releaseStartup();
+      state.releaseBoardFence();
+      awaitEngineStartupReady();
+      assertSame(state.manager.engineList.get(0), Lizzie.leelaz, "engines can be selected again");
     } finally {
       state.restore();
       LizzieFrame.boardRenderer = previousRenderer;

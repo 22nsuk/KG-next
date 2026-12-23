@@ -3833,6 +3833,8 @@ public class EngineManager {
   }
 
   private void updateEnginesInTurn() throws JSONException, IOException {
+    // Before setup mode is read: its end looks at this, and lets the rebuild go ahead then.
+    catalogRebuildPending = true;
     if (rejectForegroundEngineStartDuringSetup(true)) return;
     Leelaz primary = Lizzie.leelaz;
     boolean waits = false;
@@ -4442,6 +4444,12 @@ public class EngineManager {
                     + displayedEngines.get(currentEngineNo).oriEnginename);
           }
         });
+  }
+
+  /** A rebuild that setup mode refused still has to apply the saved catalog. */
+  public static void setupModeEnded() {
+    EngineManager manager = Lizzie.engineManager;
+    if (manager != null && manager.catalogRebuildPending) manager.refreshEngineCatalogLater();
   }
 
   private void refreshEngineCatalogLater() {
@@ -6349,9 +6357,9 @@ public class EngineManager {
   }
 
   /**
-   * The rebuild that applies the saved list waits for the primary's lifecycle. Until then a number
-   * may come from either list, and the rebuild would end whatever it starts, so nothing new is
-   * started by number.
+   * The rebuild that applies the saved list waits for the primary's lifecycle or for the end of
+   * setup mode. Until then a number may come from either list, and the rebuild would end whatever
+   * it starts, so nothing new is started by number.
    */
   private volatile boolean catalogRebuildPending;
 
