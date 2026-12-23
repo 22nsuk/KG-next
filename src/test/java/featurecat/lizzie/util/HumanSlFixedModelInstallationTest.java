@@ -45,6 +45,7 @@ class HumanSlFixedModelInstallationTest {
   private static final String SELECTED_HUMAN_SL_KEY = "katago-human-sl-model-path";
   private static final byte[] OFFICIAL_BYTES = repeatedBytes(32 * 1024, (byte) 7);
   private static final byte[] CORRUPT_BYTES = repeatedBytes(OFFICIAL_BYTES.length, (byte) 8);
+  private static final byte[] SHORT_BYTES = Arrays.copyOf(OFFICIAL_BYTES, 128);
   private static final byte[] CUSTOM_BYTES = repeatedBytes(2 * 1024 * 1024, (byte) 9);
   private static final byte[] ORDINARY_BYTES =
       "ordinary model fixture".getBytes(StandardCharsets.UTF_8);
@@ -123,7 +124,11 @@ class HumanSlFixedModelInstallationTest {
     writeFixedModel(operation.initialState);
     SavedSelection before = saveSelection();
     byte[] response =
-        operation == InstallationCase.CHECKSUM_FAILURE ? CORRUPT_BYTES : OFFICIAL_BYTES;
+        switch (operation) {
+          case CHECKSUM_FAILURE -> CORRUPT_BYTES;
+          case SHORT_FILE -> SHORT_BYTES;
+          default -> OFFICIAL_BYTES;
+        };
     int responseStatus = operation.httpFailure() ? 500 : 200;
 
     try (ModelServer server = ModelServer.start(responseStatus, response)) {
@@ -176,6 +181,9 @@ class HumanSlFixedModelInstallationTest {
             OFFICIAL_BYTES.length,
             receivedBytes.get(),
             "checksum validation must reject a complete response of the expected size");
+      }
+      if (operation == InstallationCase.SHORT_FILE) {
+        assertEquals(0, receivedBytes.get(), "a response of the wrong size must not be downloaded");
       }
       assertFalse(Files.exists(partialModel()), "temporary downloads must be removed");
       assertEquals(operation.expectedRequests(), server.requests.get());
@@ -389,6 +397,7 @@ class HumanSlFixedModelInstallationTest {
     REPAIR(FixedModelState.CORRUPT, true),
     HTTP_FAILURE(FixedModelState.ABSENT, false),
     CHECKSUM_FAILURE(FixedModelState.ABSENT, false),
+    SHORT_FILE(FixedModelState.ABSENT, false),
     PRE_CANCELLED(FixedModelState.ABSENT, false),
     MID_DOWNLOAD_CANCELLED(FixedModelState.ABSENT, false),
     REPAIR_HTTP_FAILURE(FixedModelState.CORRUPT, false);
