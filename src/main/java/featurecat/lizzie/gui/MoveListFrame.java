@@ -3221,6 +3221,13 @@ public class MoveListFrame extends JFrame {
     boolean covers(int x) {
       return painted.x <= x && x < end;
     }
+
+    /** 0 on the bar itself. A bar under this one can show through the gap, so the gap is not. */
+    int distance(int x, int y) {
+      int beside = Math.max(0, x - (painted.x + painted.width - 1));
+      int below = y - (painted.y + painted.height - 1);
+      return beside + Math.max(0, Math.max(painted.y - y, below));
+    }
   }
 
   /**
@@ -3264,17 +3271,12 @@ public class MoveListFrame extends JFrame {
     for (GraphBar bar : graphBars) {
       if (!bar.covers(x)) continue;
       // Bars of one color overlap when that color plays twice in a row. Later ones are on top.
-      if (nearest == null || distance(bar, y) <= distance(nearest, y)) nearest = bar;
+      if (nearest == null || bar.distance(x, y) <= nearest.distance(x, y)) nearest = bar;
     }
     if (nearest != null) return nearest.moveNumber();
     if (width <= 0 || numMoves <= 0) return -1;
     int slot = Math.floorDiv((x - posx + 1) * numMoves - 1, width);
     return firstGraphMove() + Math.max(-1, Math.min(slot, numMoves));
-  }
-
-  private static int distance(GraphBar bar, int y) {
-    int top = bar.painted().y;
-    return Math.max(0, Math.max(top - y, y - (top + bar.painted().height - 1)));
   }
 
   private Font makeFont(Font fontBase, int style) {

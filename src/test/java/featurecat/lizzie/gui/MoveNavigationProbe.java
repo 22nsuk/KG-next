@@ -314,8 +314,8 @@ final class MoveNavigationProbe {
     setHead(root);
     paint(frame);
     int height = empty.getHeight();
-    for (int x = 0; x < empty.getWidth() - 5; x += 3) {
-      for (int y = 2; y < height; y += 9) {
+    for (int x = 0; x < empty.getWidth() - 5; x++) {
+      for (int y = 2; y < height; y += 24) {
         for (int i = 0; i < alone.size(); i++) { // earlier moves are painted on top
           if (alone.get(i).getRGB(x, y) == empty.getRGB(x, y)) continue;
           setHead(root);
