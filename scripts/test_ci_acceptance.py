@@ -472,6 +472,7 @@ class WorkflowContractTest(unittest.TestCase):
         self.assertIn("    permissions:\n      actions: read\n", plan)
         # Answers as GitHub does after --jq: the runs on main at this commit, then the names of the
         # jobs that passed in each. RUNS and JOBS_<run id> set the answers; "fail" is an API error.
+        # Without --paginate only the first 100 lines come back, as from a page of 100.
         gh = r"""#!/bin/bash
 case "$2" in
   *"/workflows/macos-check.yml/runs?branch=main&head_sha=$GITHUB_SHA&"*) answer=$RUNS ;;
@@ -479,6 +480,7 @@ case "$2" in
   *) answer=fail ;;
 esac
 [ "$answer" != fail ] || exit 1
+[[ " $* " == *" --paginate "* ]] || answer=$(head -n 100 <<< "$answer")
 printf '%s' "$answer"
 """
         passed = "plan\nnative-clipboard-macos"
@@ -487,6 +489,7 @@ printf '%s' "$answer"
             ("schedule", {"RUNS": ""}, "true"),
             ("schedule", {"RUNS": "1", "JOBS_1": "plan"}, "true"),
             ("schedule", {"RUNS": "2\n1", "JOBS_1": passed, "JOBS_2": "plan"}, "false"),
+            ("schedule", {"RUNS": "\n".join(map(str, range(101, 0, -1))), "JOBS_1": passed}, "false"),
             ("schedule", {"RUNS": "fail"}, None),
             ("schedule", {"RUNS": "2\n1", "JOBS_1": "plan", "JOBS_2": "fail"}, None),
             ("workflow_dispatch", {"RUNS": "1", "JOBS_1": passed}, "true"),

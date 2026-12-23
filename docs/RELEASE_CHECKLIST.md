@@ -27,8 +27,8 @@
   job 被跳过的运行整体也显示成功，所以要看 job 本身：
 
   ```bash
-  gh api "repos/22nsuk/KG-next/commits/<完整提交 SHA>/check-runs?check_name=native-clipboard-macos&filter=all" \
-    --jq '.check_runs[] | [.conclusion, .html_url] | @tsv'
+  gh api "repos/22nsuk/KG-next/commits/<完整提交 SHA>/check-runs?check_name=native-clipboard-macos&filter=all&per_page=100" \
+    --paginate --jq '.check_runs[] | [.conclusion, .html_url] | @tsv'
   ```
 
   没有 `success` 时，在该提交仍为 main 顶端时运行 `gh workflow run macos-check.yml --repo 22nsuk/KG-next --ref main`，
