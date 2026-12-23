@@ -41,6 +41,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
@@ -387,6 +388,70 @@ class EngineManagerCatalogUpdateOrderTest {
         "a duplicate refresh must not invalidate the asynchronous switch");
   }
 
+  /** A was stopped for B, so B has to start from whichever list is installed in the end. */
+  @ParameterizedTest
+  @CsvSource({
+    "primary stopped, worker",
+    "primary stopped, event thread",
+    "primary stopped and save fails, worker",
+    "primary stopped and save fails, event thread",
+    "start requested, worker",
+    "start requested, event thread"
+  })
+  void aSaveDuringTheRebuildDoesNotLoseTheReplacementOfTheStoppedPrimary(
+      String moment, String thread) throws Exception {
+    enableProfileWrites();
+    boolean saved = !moment.endsWith("save fails");
+    Runnable save =
+        () -> {
+          try {
+            if (!saved) Files.createDirectory(root.resolve("config.txt"));
+            ArrayList<EngineData> entries = Utils.getEngineData();
+            entries.get(0).name = "renamed";
+            if (saved) Utils.saveEngineSettings(entries);
+            else {
+              assertThrows(
+                  java.io.UncheckedIOException.class, () -> Utils.saveEngineSettings(entries));
+            }
+          } catch (IOException failure) {
+            throw new AssertionError(failure);
+          }
+        };
+    if (moment.startsWith("start")) manager.refuseStart = save;
+    else {
+      Leelaz primary = manager.engineList.get(0);
+      Leelaz stopped =
+          new Leelaz(primary.oriEngineCommand) {
+            private boolean ran;
+
+            @Override
+            public void notPondering() {
+              super.notPondering();
+              if (!EngineManager.isEmpty || ran) return;
+              ran = true;
+              save.run();
+            }
+          };
+      stopped.savedEntryId = primary.savedEntryId;
+      stopped.oriEnginename = primary.oriEnginename;
+      manager.engineList.set(0, stopped);
+      Lizzie.leelaz = stopped;
+    }
+    ArrayList<EngineData> entries = Utils.getEngineData();
+    entries.remove(0);
+    Utils.saveEngineSettings(entries);
+
+    if (thread.equals("worker")) new Worker().finish();
+    else refreshOnTheEventThread();
+    for (int i = 0; i < 3; i++) SwingUtilities.invokeAndWait(() -> {});
+
+    assertEquals(List.of("B"), ids());
+    assertEquals(saved ? "renamed" : "B", manager.engineList.get(0).oriEnginename);
+    assertEquals(List.of("B"), manager.starts, "no engine runs, and nothing else would start one");
+    assertSame(manager.engineList, manager.startedCatalog);
+    assertTrue(manager.switchEngineIfAvailable(0, true), "nothing is owed any more");
+  }
+
   @Test
   void aSaveDuringAnotherThreadsRebuildDoesNotAddToItsHalfBuiltList() throws Exception {
     manager.create.arm();
@@ -696,6 +761,9 @@ class EngineManagerCatalogUpdateOrderTest {
     private final List<String> starts = new ArrayList<>();
     private List<Leelaz> startedCatalog;
 
+    /** When set, runs once in place of a start, as the save that makes it refused. */
+    private Runnable refuseStart;
+
     /** When set, takes what follows the end of an engine game instead of running it. */
     private AtomicReference<Runnable> retirement;
 
@@ -746,6 +814,12 @@ class EngineManagerCatalogUpdateOrderTest {
 
     @Override
     public void switchEngine(int index, boolean isMain) {
+      if (refuseStart != null) {
+        Runnable save = refuseStart;
+        refuseStart = null;
+        save.run();
+        return;
+      }
       startedCatalog = engineList;
       starts.add(engineList.get(index).savedEntryId);
     }
