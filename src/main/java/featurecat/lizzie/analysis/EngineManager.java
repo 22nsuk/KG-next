@@ -4361,18 +4361,19 @@ public class EngineManager {
         }
       }
     }
+    for (int i = 0; i < previousEngines.size(); i++) {
+      if (!matched[i]) previousEngines.get(i).cancelAutomaticRestart();
+    }
     if (removedPrimary != null) {
-      // The rebuild needs the primary's lifecycle, which its automatic restart may still hold.
-      if (!removedPrimary.cancelAutomaticRestart(this::refreshEngineCatalogLater)) {
+      // The rebuild needs the primary's lifecycle, which a restart of either engine may hold.
+      if (!removedPrimary.runAfterLifecycleCompletion(this::refreshEngineCatalogLater)) {
         updateEngines();
       }
       return;
     }
     publishEngineSwitchUiState(cancelledSelection);
     for (int i = 0; i < previousEngines.size(); i++) {
-      if (matched[i]) continue;
-      previousEngines.get(i).cancelBenchmark();
-      previousEngines.get(i).cancelAutomaticRestart(() -> {});
+      if (!matched[i]) previousEngines.get(i).cancelBenchmark();
     }
     runEngineSwitchUiUpdate(
         () -> {

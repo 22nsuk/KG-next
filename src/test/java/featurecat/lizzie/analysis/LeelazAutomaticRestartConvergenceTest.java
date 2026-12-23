@@ -415,6 +415,37 @@ class LeelazAutomaticRestartConvergenceTest {
   }
 
   @Test
+  void removingTheEntryDuringTheBoardRestoreStopsTheEngineOnceTheMirrorIsRestored()
+      throws Exception {
+    try (RestartTestEnvironment env = RestartTestEnvironment.open()) {
+      ConvergingRestartLeelaz engine = new ConvergingRestartLeelaz();
+      ConvergingRestartLeelaz primary = new ConvergingRestartLeelaz();
+      Lizzie.config.extraMode = ExtraMode.Double_Engine;
+      env.publish(primary, boardWithHistory(snapshotHistoryWithTail(false)));
+      Lizzie.leelaz2 = engine;
+      engine.started = engine.isLoaded = primary.started = primary.isLoaded = true;
+      Leelaz.AutomaticRestartAttempt attempt = engine.beginAutomaticEngineRestartAttempt();
+      assertNotNull(attempt);
+      CountDownLatch completed = new CountDownLatch(1);
+      attempt.restartClosedEngine(completed::countDown);
+      assertTrue(
+          waitForRawCommandPrefix(engine.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
+      assertTrue(
+          waitForRawCommandPrefix(primary.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
+
+      engine.cancelAutomaticRestart();
+
+      assertTrue(engine.isStarted(), "breaking the shared restore off would close the primary");
+      invokeFenceResponse(engine);
+      invokeFenceResponse(primary);
+      assertTrue(completed.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
+      assertFalse(engine.isStarted(), "the removed engine is stopped before anyone goes on");
+      assertTrue(primary.isStarted() && primary.isLoaded());
+      assertTrue(engineModeAdmissionOpen(primary));
+    }
+  }
+
+  @Test
   void runtimeSourceRestoreFenceFailureCannotReportSuccessOrResume() throws Exception {
     try (RestartTestEnvironment env = RestartTestEnvironment.open()) {
       ConvergingRestartLeelaz engine = new ConvergingRestartLeelaz();
