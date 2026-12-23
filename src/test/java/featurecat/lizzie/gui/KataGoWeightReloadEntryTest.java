@@ -206,6 +206,34 @@ class KataGoWeightReloadEntryTest {
     assertFalse(reload.get().warning.isBlank(), "the weight was not applied");
   }
 
+  /** The event thread's update no longer waits, but has not installed what it has read. */
+  @Test
+  void aReorderBeingInstalledStartsNoEntry() throws Exception {
+    beforeTheSwitch(
+        () -> {
+          save("B", "A", "C");
+          manager.read = new CountDownLatch(1);
+          manager.reading = new CountDownLatch(1);
+          SwingUtilities.invokeLater(this::refresh);
+          try {
+            assertTrue(manager.reading.await(5, TimeUnit.SECONDS));
+          } catch (InterruptedException interrupted) {
+            throw new AssertionError(interrupted);
+          }
+        });
+    try {
+      var outcome = dialog().reloadRunningEngine(weightOfB, manager);
+
+      assertEquals(List.of(), manager.targets);
+      assertFalse(outcome.warning.isBlank(), "the weight was not applied");
+    } finally {
+      manager.read.countDown();
+    }
+    SwingUtilities.invokeAndWait(() -> {});
+    dialog().reloadRunningEngine(weightOfB, manager);
+    assertEquals(List.of("B"), manager.targets, "the retry finds the reordered entry");
+  }
+
   /** The rebuild would end the engine that the switch starts. */
   @Test
   void aRebuildThatWaitsForThePrimaryStartsNoEntry() throws Exception {

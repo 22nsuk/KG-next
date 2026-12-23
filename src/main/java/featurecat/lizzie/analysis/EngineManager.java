@@ -3824,6 +3824,7 @@ public class EngineManager {
     try {
       update.run();
     } finally {
+      catalogInstalledInTurn = false;
       catalogUpdateTurn.unlock();
       if (catalogRefreshOwed) refreshEngineCatalogLater();
     }
@@ -3835,7 +3836,7 @@ public class EngineManager {
 
   private void updateEnginesInTurn() throws JSONException, IOException {
     // Before setup mode is read: its end looks at this, and lets the rebuild go ahead then.
-    catalogRebuildPending = true;
+    catalogUpdatePending = true;
     if (rejectForegroundEngineStartDuringSetup(true)) return;
     Leelaz primary = Lizzie.leelaz;
     boolean waits = false;
@@ -3844,7 +3845,7 @@ public class EngineManager {
       waits = !rebuildEngines() && primary != null;
     } finally {
       isUpdating = false;
-      catalogRebuildPending = waits;
+      catalogUpdatePending = waits;
     }
     // The saved catalog still has to be applied, whoever held the primary's lifecycle.
     if (waits) {
@@ -4340,20 +4341,29 @@ public class EngineManager {
     if (catalogGame != null) {
       // Catalog slots are transaction identity. Retire the game before exposing a replacement
       // list; stale workers retain frozen participants and fail their next exact recheck.
-      clearEngineGame();
-      runAfterEngineGameTransactionRetirement(
-          catalogGame,
-          () -> {
-            try {
-              refreshEngineCatalog();
-            } catch (JSONException | IOException refreshFailure) {
-              refreshFailure.printStackTrace();
-            }
-          },
-          () ->
+      catalogUpdatePending = true;
+      try {
+        clearEngineGame();
+        runAfterEngineGameTransactionRetirement(
+            catalogGame,
+            () -> {
+              try {
+                refreshEngineCatalog();
+              } catch (JSONException | IOException refreshFailure) {
+                catalogUpdatePending = false;
+                refreshFailure.printStackTrace();
+              }
+            },
+            () -> {
+              catalogUpdatePending = false;
               new IllegalStateException(
                       "Engine catalog refresh could not be scheduled after game retirement")
-                  .printStackTrace());
+                  .printStackTrace();
+            });
+      } catch (RuntimeException | Error retirementFailure) {
+        catalogUpdatePending = false;
+        throw retirementFailure;
+      }
       return;
     }
     if (engineList == null) {
@@ -4383,11 +4393,12 @@ public class EngineManager {
       Leelaz primary = Lizzie.leelaz;
       int primarySlot = slotIn(refreshedEngines, primary);
       removedPrimary = !isEmpty && primarySlot < 0 ? primary : null;
-      catalogRebuildPending = removedPrimary != null;
+      catalogUpdatePending = removedPrimary != null;
       if (removedPrimary == null) {
         Lizzie.runWithEngineAuthorityMutation(
             () -> {
               engineList = refreshedEngines;
+              catalogInstalledInTurn = true;
               if (primarySlot >= 0) {
                 currentEngineNo = primarySlot;
                 engineNo = primarySlot;
@@ -4441,7 +4452,7 @@ public class EngineManager {
   /** A rebuild that setup mode refused still has to apply the saved catalog. */
   public static void setupModeEnded() {
     EngineManager manager = Lizzie.engineManager;
-    if (manager != null && manager.catalogRebuildPending) manager.refreshEngineCatalogLater();
+    if (manager != null && manager.catalogUpdatePending) manager.refreshEngineCatalogLater();
   }
 
   private void refreshEngineCatalogLater() {
@@ -6345,21 +6356,31 @@ public class EngineManager {
   }
 
   /**
-   * The rebuild that applies the saved list waits for the primary's lifecycle or for the end of
-   * setup mode. Until then a number may come from either list, and the rebuild would end whatever
-   * it starts, so nothing new is started by number.
+   * The update that applies the saved list waits for the end of an engine game, for the primary's
+   * lifecycle or for the end of setup mode.
    */
-  private volatile boolean catalogRebuildPending;
+  private volatile boolean catalogUpdatePending;
 
   private final ReentrantLock catalogUpdateTurn = new ReentrantLock();
 
   /** The event thread's refresh follows the update that has the turn. */
   private volatile boolean catalogRefreshOwed;
 
-  /** The rebuild itself starts an engine by number, from the list that it has just installed. */
+  /** The refresh that has the turn has installed its list, and only draws it from here on. */
+  private volatile boolean catalogInstalledInTurn;
+
+  /**
+   * Whether an update has yet to install the list that was saved. Until then a number may come from
+   * either list, and the installation fails or ends whatever was started from the one before, so
+   * nothing new is started. The rebuild itself starts an engine from the list it has just installed.
+   */
   private boolean awaitsSavedCatalog() {
-    return (catalogRebuildPending || catalogRefreshOwed)
-        && !catalogUpdateTurn.isHeldByCurrentThread();
+    if (catalogUpdateTurn.isHeldByCurrentThread()) return false;
+    // In the order in which an update goes on, so that it cannot pass from one to the next unseen.
+    return catalogUpdatePending
+        || catalogRefreshOwed
+        || catalogUpdateTurn.hasQueuedThreads()
+        || (catalogUpdateTurn.isLocked() && !catalogInstalledInTurn);
   }
 
   private EngineSwitchTransaction tryBeginEngineSwitchTransaction(

@@ -58,6 +58,7 @@ class EngineManagerCatalogUpdateOrderTest {
   private final int previousIndex = EngineManager.currentEngineNo;
   private final int previousSecondaryIndex = EngineManager.currentEngineNo2;
   private final boolean previousEmpty = EngineManager.isEmpty;
+  private final EngineGamePlan firstAgainstSecond = EngineGamePlans.harness(0, 1, false);
   private CatalogManager manager;
 
   /** A is the primary of the running list [A, B]. */
@@ -180,7 +181,6 @@ class EngineManagerCatalogUpdateOrderTest {
 
   @Test
   void nothingStartsByNumberUntilTheListSavedLastIsInstalled() throws Exception {
-    EngineGamePlan firstAgainstSecond = EngineGamePlans.harness(0, 1, false);
     manager.read.arm();
     Worker older = new Worker();
     manager.read.awaitEntered();
@@ -197,6 +197,72 @@ class EngineManagerCatalogUpdateOrderTest {
       assertEquals(List.of("B", "A"), ids());
       assertNotNull(
           EngineManager.beginEngineGameTransaction(manager, firstAgainstSecond, null, true));
+    } finally {
+      EngineManager.resetEngineGameTransactionStateForTest();
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void nothingStartsFromTheListThatARunningUpdateReplaces(boolean onTheEventThread)
+      throws Exception {
+    manager.read.arm();
+    save("B", "A");
+    Worker worker = onTheEventThread ? null : new Worker();
+    if (onTheEventThread) SwingUtilities.invokeLater(this::refresh);
+    manager.read.awaitEntered();
+    try {
+      assertFalse(startsAGame());
+    } finally {
+      manager.read.release();
+    }
+    if (worker != null) worker.finish();
+    SwingUtilities.invokeAndWait(() -> {});
+    assertTrue(startsAGame());
+  }
+
+  /** The update still has the turn, but only draws the list that it has installed. */
+  @Test
+  void anUpdateThatDrawsItsListHoldsNothingUp() throws Exception {
+    Gate drawing = new Gate();
+    ((SilentToolbar) LizzieFrame.toolbar).drawing = drawing;
+    drawing.arm();
+    save("B", "A");
+    SwingUtilities.invokeLater(this::refresh);
+    drawing.awaitEntered();
+    try {
+      assertEquals(List.of("B", "A"), ids());
+      assertTrue(startsAGame());
+    } finally {
+      drawing.release();
+    }
+  }
+
+  /** An update ends the engine game first, and installs its list only after that. */
+  @Test
+  void nothingStartsFromTheListThatWaitsForAGameToEnd() throws Exception {
+    manager.retirement = new AtomicReference<>();
+    try {
+      assertNotNull(
+          EngineManager.beginEngineGameTransaction(manager, firstAgainstSecond, null, true));
+      save("B", "A");
+      new Worker().finish();
+      await(() -> manager.retirement.get() != null);
+      assertEquals(List.of("A", "B"), ids());
+      assertFalse(startsAGame());
+
+      manager.retirement.get().run();
+      assertEquals(List.of("B", "A"), ids());
+      assertTrue(startsAGame());
+    } finally {
+      EngineManager.resetEngineGameTransactionStateForTest();
+    }
+  }
+
+  private boolean startsAGame() {
+    try {
+      return EngineManager.beginEngineGameTransaction(manager, firstAgainstSecond, null, true)
+          != null;
     } finally {
       EngineManager.resetEngineGameTransactionStateForTest();
     }
@@ -270,14 +336,18 @@ class EngineManagerCatalogUpdateOrderTest {
     CountDownLatch returned = new CountDownLatch(1);
     SwingUtilities.invokeLater(
         () -> {
-          try {
-            manager.refreshEngineCatalog();
-          } catch (IOException failure) {
-            throw new AssertionError(failure);
-          }
+          refresh();
           returned.countDown();
         });
     assertTrue(returned.await(3, TimeUnit.SECONDS), "the event thread must not wait");
+  }
+
+  private void refresh() {
+    try {
+      manager.refreshEngineCatalog();
+    } catch (IOException failure) {
+      throw new AssertionError(failure);
+    }
   }
 
   private List<String> ids() {
@@ -330,6 +400,9 @@ class EngineManagerCatalogUpdateOrderTest {
     private final Gate rebuild = new Gate();
     private final Gate create = new Gate();
 
+    /** When set, takes what follows the end of an engine game instead of running it. */
+    private AtomicReference<Runnable> retirement;
+
     private CatalogManager(List<Leelaz> engines) {
       super(engines);
     }
@@ -351,6 +424,13 @@ class EngineManagerCatalogUpdateOrderTest {
     protected Leelaz createUnstartedEngine(EngineData data) throws IOException {
       if (engineList.isEmpty()) create.pass();
       return super.createUnstartedEngine(data);
+    }
+
+    @Override
+    protected Thread createEngineGameRetirementContinuationWorker(Runnable task, String name) {
+      if (retirement == null) return super.createEngineGameRetirementContinuationWorker(task, name);
+      retirement.set(task);
+      return new Thread(() -> {}, name);
     }
 
     /** A rebuild without the primary's entry starts the one in its place; there is none here. */
