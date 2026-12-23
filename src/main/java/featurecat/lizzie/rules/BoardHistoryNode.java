@@ -925,15 +925,6 @@ public class BoardHistoryNode {
   }
 
   /**
-   * Finds the first parent with variations.
-   *
-   * @return the first parent with variations, if any, Optional.empty otherwise
-   */
-  public Optional<BoardHistoryNode> firstParentWithVariations() {
-    return this.findChildOfPreviousWithVariation().flatMap(v -> v.previous());
-  }
-
-  /**
    * Find first move with variations in tree above node.
    *
    * @return The child (in the current variation) of the first node with variations
@@ -984,45 +975,30 @@ public class BoardHistoryNode {
   }
 
   /**
-   * Given a child node, find the depth of that child node in its parent
-   *
-   * @return depth of child node, 0 if child node not a child of parent
-   */
-  public int depthOfNode(BoardHistoryNode childNode) {
-    if (!next().isPresent()) {
-      return 0;
-    }
-    for (int i = 0; i < numberOfChildren(); i++) {
-      Optional<BoardHistoryNode> node = getVariation(i);
-      int move = 1;
-      while (node.isPresent()) {
-        if (node.map(n -> n == childNode).orElse(false)) {
-          return move;
-        }
-        move++;
-        node = node.get().next();
-      }
-    }
-    return 0;
-  }
-
-  /**
-   * The move number of that node in its branch
-   *
-   * @return move number of node, 0 if node not a child of branch
-   */
-  public int moveNumberInBranch() {
-    Optional<BoardHistoryNode> top = firstParentWithVariations();
-    return top.isPresent() ? top.get().moveNumberOfNode() + top.get().depthOfNode(this) : 0;
-  }
-
-  /**
    * The move number of that node
    *
-   * @return move number of node
+   * @return moves and passes played up to this node, in any branch
    */
   public int moveNumberOfNode() {
-    return isMainTrunk() ? getData().moveNumber : moveNumberInBranch();
+    return data.moveNumber;
+  }
+
+  /**
+   * The node that "go to move N" means on this line: where move N was played, or the start for 0. A
+   * setup node repeats the number of the move before it, so a line can hold more nodes than numbers.
+   *
+   * @return that node, or the nearest end of the line when N is out of range
+   */
+  public BoardHistoryNode nodeAtMoveNumber(int moveNumber) {
+    BoardHistoryNode node = this;
+    while (node.data.moveNumber < moveNumber && node.next().isPresent()) {
+      node = node.next().get();
+    }
+    while (node.previous().isPresent()
+        && node.previous().get().data.moveNumber >= moveNumber) {
+      node = node.previous().get();
+    }
+    return node;
   }
 
   public boolean isCurTrunk() {

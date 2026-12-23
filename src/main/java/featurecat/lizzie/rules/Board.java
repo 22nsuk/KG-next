@@ -3337,69 +3337,19 @@ public class Board {
     return history.getNextMove();
   }
 
+  /**
+   * The move that put this stone on the board. Displayed labels restart at MN and in variations, so
+   * they cannot be turned back into a move number.
+   *
+   * @return move number, 0 for setup stones and empty points
+   */
   public int moveNumberByCoord(int[] coord) {
-    int moveNumber = 0;
-    if (Board.isValid(coord)) {
-      int index = Board.getIndex(coord[0], coord[1]);
-      if (Lizzie.board.getHistory().getStones()[index] != Stone.EMPTY) {
-        BoardHistoryNode cur = Lizzie.board.getHistory().getCurrentHistoryNode();
-        moveNumber = cur.getData().moveNumberList[index];
-        if (!cur.isMainTrunk()) {
-          if (moveNumber > 0) {
-            moveNumber = cur.getData().moveNumber - cur.getData().moveMNNumber + moveNumber;
-          } else {
-            BoardHistoryNode p = cur.firstParentWithVariations().orElse(cur);
-            while (p != cur && moveNumber == 0) {
-              moveNumber = p.getData().moveNumberList[index];
-              if (moveNumber > 0) {
-                BoardHistoryNode topOfTop = p.firstParentWithVariations().orElse(p);
-                if (topOfTop != p) {
-                  moveNumber = p.getData().moveNumber - p.getData().moveMNNumber + moveNumber;
-                }
-              } else {
-                cur = p;
-                p = cur.firstParentWithVariations().orElse(cur);
-              }
-            }
-          }
-        } else if (cur.getData().moveMNNumber > 0)
-          return moveNumber + cur.getData().moveNumber - cur.getData().moveMNNumber;
-      }
-    }
-    return moveNumber;
+    return Board.isValid(coord) ? history.moveNumberOfStone(coord[0], coord[1]) : 0;
   }
 
   public int moveNumberByXY(int x, int y) {
-    int moveNumber = -1;
-    int coord[] = {x, y};
-    if (Board.isValid(coord)) {
-      int index = Board.getIndex(coord[0], coord[1]);
-      if (Lizzie.board.getHistory().getStones()[index] != Stone.EMPTY) {
-        BoardHistoryNode cur = Lizzie.board.getHistory().getCurrentHistoryNode();
-        moveNumber = cur.getData().moveNumberList[index];
-        if (!cur.isMainTrunk()) {
-          if (moveNumber > 0) {
-            moveNumber = cur.getData().moveNumber - cur.getData().moveMNNumber + moveNumber;
-          } else {
-            BoardHistoryNode p = cur.firstParentWithVariations().orElse(cur);
-            while (p != cur && moveNumber == 0) {
-              moveNumber = p.getData().moveNumberList[index];
-              if (moveNumber > 0) {
-                BoardHistoryNode topOfTop = p.firstParentWithVariations().orElse(p);
-                if (topOfTop != p) {
-                  moveNumber = p.getData().moveNumber - p.getData().moveMNNumber + moveNumber;
-                }
-              } else {
-                cur = p;
-                p = cur.firstParentWithVariations().orElse(cur);
-              }
-            }
-          }
-        } else if (cur.getData().moveMNNumber > 0)
-          return moveNumber + cur.getData().moveNumber - cur.getData().moveMNNumber;
-      }
-    }
-    return moveNumber;
+    if (!Board.isValid(x, y) || iscoordsempty(x, y)) return -1;
+    return history.moveNumberOfStone(x, y);
   }
 
   /**
@@ -4475,23 +4425,7 @@ public class Board {
     }
   }
 
-  /** Go to move number by back routing from children when in branch */
-  public void goToMoveNumberByBackChildren(int moveNumber) {
-    int delta = moveNumber - history.getMoveNumber();
-    for (int i = 0; i < Math.abs(delta); i++) {
-      BoardHistoryNode currentNode = history.getCurrentHistoryNode();
-      if (currentNode.hasVariations() && delta > 0) {
-        nextMove(currentNode.getFromBackChildren());
-      } else {
-        if (!(delta > 0 ? nextMove(false) : previousMove(false))) {
-          break;
-        }
-      }
-    }
-    clearAfterMove();
-    Lizzie.frame.refresh();
-  }
-
+  /** Go to where this move was played. Setup made after it is not applied yet; 0 is the start. */
   public boolean goToMoveNumber(int moveNumber) {
     return goToMoveNumberHelper(moveNumber, false);
   }
@@ -4501,34 +4435,71 @@ public class Board {
   }
 
   public boolean goToMoveNumberBeyondBranch(int moveNumber) {
+    leaveBranchShorterThan(moveNumber);
+    return goToMoveNumber(moveNumber);
+  }
+
+  /** Go to the position this move was played from, with any setup made since the move before it. */
+  public boolean goToPositionBeforeMove(int moveNumber) {
+    BoardHistoryNode current = history.getCurrentHistoryNode();
+    BoardHistoryNode node = current.nodeAtMoveNumber(moveNumber);
+    if (node.getData().moveNumber >= moveNumber) node = node.previous().orElse(node);
+    return stepToNode(node, current.getData().moveNumber < moveNumber, false);
+  }
+
+  public boolean goToPositionBeforeMoveBeyondBranch(int moveNumber) {
+    leaveBranchShorterThan(moveNumber - 1);
+    return goToPositionBeforeMove(moveNumber);
+  }
+
+  /** Same, for a move listed from the main trunk while the cursor may be in a branch. */
+  public boolean goToPositionBeforeMoveOnMainTrunk(int moveNumber) {
+    boolean leftBranch = leaveBranch();
+    return goToPositionBeforeMove(moveNumber) || leftBranch;
+  }
+
+  public boolean goToMoveNumberOnMainTrunk(int moveNumber) {
+    boolean leftBranch = leaveBranch();
+    return goToMoveNumber(moveNumber) || leftBranch;
+  }
+
+  private boolean leaveBranch() {
+    BoardHistoryNode fork = history.getCurrentHistoryNode();
+    while (!fork.isMainTrunk()) fork = fork.previous().orElseThrow();
+    return stepToNode(fork, false, false);
+  }
+
+  private void leaveBranchShorterThan(int moveNumber) {
     // Go to main trunk if current branch is shorter than moveNumber.
     if (moveNumber > history.currentBranchLength() && moveNumber <= history.mainTrunkLength()) {
       goToMoveNumber(0);
     }
-    return goToMoveNumber(moveNumber);
   }
 
-  public boolean goToMoveNumberHelper(int moveNumber, boolean withinBranch) {
+  private boolean goToMoveNumberHelper(int moveNumber, boolean withinBranch) {
+    BoardHistoryNode current = history.getCurrentHistoryNode();
+    return stepToNode(
+        current.nodeAtMoveNumber(moveNumber),
+        current.getData().moveNumber < moveNumber,
+        withinBranch);
+  }
+
+  /** Walk node by node, so the engine follows, to a node ahead of or behind the current one. */
+  private boolean stepToNode(BoardHistoryNode target, boolean forward, boolean withinBranch) {
     if (engineGamePlaying()) return false;
     if (Lizzie.config.noRefreshOnMouseMove) {
       LizzieFrame.boardRenderer.clearBranch();
       if (Lizzie.config.isDoubleEngineMode()) LizzieFrame.boardRenderer2.clearBranch();
     }
-    int delta = moveNumber - history.getMoveNumber();
     boolean moved = false;
-    for (int i = 0; i < Math.abs(delta); i++) {
-      if (withinBranch && delta < 0) {
-        BoardHistoryNode currentNode = history.getCurrentHistoryNode();
-        if (!currentNode.isFirstChild()) {
-          break;
-        }
-      }
-      if (!(delta > 0 ? nextMove(false) : previousMove(false))) {
+    while (history.getCurrentHistoryNode() != target) {
+      if (withinBranch && !forward && !history.getCurrentHistoryNode().isFirstChild()) {
         break;
       }
-      if (!moved) {
-        moved = true;
+      if (!(forward ? nextMove(false) : previousMove(false))) {
+        break;
       }
+      moved = true;
     }
     if (moved) {
       clearAfterMove();
@@ -5058,13 +5029,13 @@ public class Board {
   }
 
   public void deleteBranch() {
-    int originalMoveNumber = history.getMoveNumber();
+    BoardHistoryNode original = history.getCurrentHistoryNode();
     undoToChildOfPreviousWithVariation();
-    int moveNumberBeforeOperation = history.getMoveNumber();
+    BoardHistoryNode branch = history.getCurrentHistoryNode();
     deleteMove();
-    boolean canceled = (history.getMoveNumber() == moveNumberBeforeOperation);
+    boolean canceled = history.getCurrentHistoryNode() == branch;
     if (canceled) {
-      goToMoveNumber(originalMoveNumber);
+      stepToNode(original, true, false);
     }
     Lizzie.board.clearNodeInfo(Lizzie.board.getHistory().getStart());
     Lizzie.board.setMovelistAll();
