@@ -35,13 +35,33 @@ Acceptance integration(SGF UI·Linux CPU)은
 취소로 끝난 이 저장소와 KataGo 포크의 CI 실행 275건 가운데 201건은 macOS runner 미배정만이 원인이었다.
 같은 기간 미배정 비율은 평일 18시~다음 날 9시가 77%, 평일 9~18시가 22%, 주말이 1%였다(한국 시간).
 
-- 매일 11:17, 12:47, 14:17, 15:47(한국 시간)에 main의 최신 커밋을 검사한다. 같은 커밋에서 이 job이 이미
-  성공했으면 건너뛴다. 실패나 취소 뒤에는 다음 시각에 다시 시도하며, 하루 네 번을 넘지 않는다.
+- 매일 11:17, 12:47, 14:17, 15:47(한국 시간)에 main의 최신 커밋을 검사한다. 같은 커밋으로 main에서 이 job이
+  이미 성공했으면 건너뛴다. tag나 다른 브랜치에서 수동으로 성공한 것은 세지 않는다. 그 실행은 main의
+  Maven 캐시(seed)를 만들지 않기 때문이다. 실패나 취소 뒤에는 다음 시각에 다시 시도하며, 하루 네 번을 넘지 않는다.
 - 실제 macOS 호스트에서 필수 사례의 누락·skip·실패·오류를 거부하는 기준과 증거 업로드는 그대로다.
   `continue-on-error`를 쓰지 않으므로 이 job이 실패하거나 취소되면 macOS Check 실행이 실패로 남는다.
 - macOS 릴리스가 시작하는 Maven 캐시(seed)는 main에서 돈 이 검사가 만든다.
-- macOS 동작을 바꾸는 PR은 병합 전에 그 브랜치에서 수동으로 실행한다.
-  `gh workflow run macos-check.yml --repo 22nsuk/KG-next --ref <브랜치>`
+- macOS 동작을 바꾸는 PR은 병합 전에 PR head에서 수동으로 실행한다. `--ref`는 이 저장소의 브랜치와 tag만
+  찾는다. 포크 PR의 브랜치 이름을 그대로 넣으면 실행되지 않거나, 이름이 같은 이 저장소의 브랜치(예: `main`)를
+  검사한다. 포크 PR은 변경을 먼저 검토하고, head 커밋을 이 저장소의 임시 브랜치로 올려 실행한다.
+  PR head에 `macos-check.yml`이 없으면 main을 먼저 반영한다.
+
+  ```sh
+  gh pr view <번호> --repo 22nsuk/KG-next --json isCrossRepository,headRefName,headRefOid
+  # isCrossRepository가 false일 때 (이 저장소의 브랜치)
+  gh workflow run macos-check.yml --repo 22nsuk/KG-next --ref <headRefName>
+  # isCrossRepository가 true일 때 (포크 PR)
+  git fetch https://github.com/22nsuk/KG-next.git refs/pull/<번호>/head
+  git push https://github.com/22nsuk/KG-next.git <headRefOid>:refs/heads/macos-check/pr-<번호>
+  gh workflow run macos-check.yml --repo 22nsuk/KG-next --ref macos-check/pr-<번호>
+  # 실행이 끝난 뒤
+  gh api "repos/22nsuk/KG-next/commits/<headRefOid>/check-runs?filter=all&per_page=100" --paginate \
+    --jq '.check_runs[] | select(.name == "native-clipboard-macos") | [.name, .conclusion, .head_sha, .html_url] | @tsv'
+  ```
+
+  마지막 명령은 그 커밋에서 실행된 결과만 보여 준다. `native-clipboard-macos`가 `success`여야 PR head를
+  검증한 것이다. PR에 새 커밋이 올라오면 다시 실행한다. 임시 브랜치는 확인한 뒤 지운다. 체크 결과는
+  커밋에 남는다.
 - 대가: macOS에서만 나는 회귀는 병합 뒤에 드러난다. runner 부족이 이어지면 하루를 넘길 수 있다.
 - 보완: 릴리스 전에 릴리스 커밋에서 이 job이 성공했는지 확인한다. 성공한 결과가 없으면 그 커밋이나
   릴리스 tag에서 수동으로 실행하고, 성공한 결과 없이 릴리스하지 않는다.

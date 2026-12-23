@@ -464,26 +464,43 @@ class WorkflowContractTest(unittest.TestCase):
                 self.assertEqual(events, {"workflow_dispatch"} | ({"schedule"} if name == "macos-check.yml" else set()))
 
     @unittest.skipIf(os.name == "nt", "the plan job runs on Linux")
-    def test_macos_schedule_skips_only_a_commit_whose_macos_job_passed(self):
+    def test_macos_schedule_skips_only_a_commit_that_passed_on_main(self):
         text = (WORKFLOWS / "macos-check.yml").read_text(encoding="utf-8")
         plan, job = text.split("\n  native-clipboard-macos:\n", 1)
         self.assertIn("    needs: plan\n    if: ${{ needs.plan.outputs.needed == 'true' }}\n", job)
         script = textwrap.dedent(plan.split("        run: |\n", 1)[1])
-        self.assertIn("check_name=native-clipboard-macos&filter=all", script)
-        # Prints the count that the query's --jq filter leaves; "fail" stands for an API error.
-        gh = '#!/bin/sh\n[ "$PASSED" = fail ] && exit 1\necho "$PASSED"\n'
-        for event, passed, needed in (("schedule", "0", "true"), ("schedule", "2", "false"),
-                                      ("schedule", "fail", None), ("workflow_dispatch", "2", "true")):
-            with self.subTest(event=event, passed=passed), tempfile.TemporaryDirectory() as directory:
+        self.assertIn("    permissions:\n      actions: read\n", plan)
+        # Answers as GitHub does after --jq: the runs on main at this commit, then the names of the
+        # jobs that passed in each. RUNS and JOBS_<run id> set the answers; "fail" is an API error.
+        gh = r"""#!/bin/bash
+case "$2" in
+  *"/workflows/macos-check.yml/runs?branch=main&head_sha=$GITHUB_SHA&"*) answer=$RUNS ;;
+  */actions/runs/*/jobs\?filter=all*) run=${2#*/actions/runs/}; name=JOBS_${run%%/*}; answer=${!name} ;;
+  *) answer=fail ;;
+esac
+[ "$answer" != fail ] || exit 1
+printf '%s' "$answer"
+"""
+        passed = "plan\nnative-clipboard-macos"
+        for event, answers, needed in (
+            # Also when a tag or another branch passed at this commit: that is no run on main.
+            ("schedule", {"RUNS": ""}, "true"),
+            ("schedule", {"RUNS": "1", "JOBS_1": "plan"}, "true"),
+            ("schedule", {"RUNS": "2\n1", "JOBS_1": passed, "JOBS_2": "plan"}, "false"),
+            ("schedule", {"RUNS": "fail"}, None),
+            ("schedule", {"RUNS": "2\n1", "JOBS_1": "plan", "JOBS_2": "fail"}, None),
+            ("workflow_dispatch", {"RUNS": "1", "JOBS_1": passed}, "true"),
+        ):
+            with self.subTest(event=event, answers=answers), tempfile.TemporaryDirectory() as directory:
                 fake, output = Path(directory, "gh"), Path(directory, "output")
                 fake.write_text(gh)
                 fake.chmod(0o755)
                 output.touch()
                 result = subprocess.run(
                     ["bash", "-e", "-c", script], capture_output=True, text=True, timeout=30,
-                    env={**os.environ, "PATH": f"{directory}{os.pathsep}{os.environ['PATH']}", "PASSED": passed,
-                         "GITHUB_EVENT_NAME": event, "GITHUB_REPOSITORY": "owner/repo", "GITHUB_SHA": "a" * 40,
-                         "GITHUB_OUTPUT": str(output)})
+                    env={**os.environ, **answers, "PATH": f"{directory}{os.pathsep}{os.environ['PATH']}",
+                         "GITHUB_EVENT_NAME": event, "GITHUB_REPOSITORY": "owner/repo", "GITHUB_REF_NAME": "main",
+                         "GITHUB_SHA": "a" * 40, "GITHUB_OUTPUT": str(output)})
                 self.assertEqual(result.returncode == 0, needed is not None, result.stderr)
                 self.assertEqual(output.read_text(), f"needed={needed}\n" if needed else "")
 

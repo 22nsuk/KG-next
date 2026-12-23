@@ -2,8 +2,8 @@ name: macOS Check
 
 # GitHub often has no free macOS runner and cancels the job after about 15 minutes, so CI does not
 # start it (docs/CI_MERGE_POLICY.md). This checks main once a day instead. The four slots are at
-# 11:17, 12:47, 14:17 and 15:47 KST, when a runner was most often free; a slot does nothing when an
-# earlier one already passed on the same commit. Start it by hand on a branch that changes macOS
+# 11:17, 12:47, 14:17 and 15:47 KST, when a runner was most often free; a slot does nothing when the
+# job already passed on main at the same commit. Start it by hand on a branch that changes macOS
 # behaviour, or on a commit to release.
 
 on:
@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      checks: read
+      actions: read
     outputs:
       needed: ${{ steps.evidence.outputs.needed }}
     steps:
@@ -29,15 +29,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          needed=true
+          passed=
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then
-            # Only the macOS job's own success counts, not a run in which it was skipped.
-            passed=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=native-clipboard-macos&filter=all&per_page=100" \
-              --jq '[.check_runs[] | select(.app.slug == "github-actions" and .conclusion == "success")] | length')
-            if [ "$passed" -gt 0 ]; then
-              needed=false
-              echo "native-clipboard-macos already passed on $GITHUB_SHA."
-            fi
+            # Count the macOS job's own success, not a run in which it was skipped, and only on this
+            # branch: a run on a tag or another branch at the same commit saves no cache for main.
+            runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/macos-check.yml/runs?branch=$GITHUB_REF_NAME&head_sha=$GITHUB_SHA&per_page=100" \
+              --jq '.workflow_runs[].id')
+            for run in $runs; do
+              passed+=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?filter=all&per_page=100" \
+                --jq '.jobs[] | select(.conclusion == "success") | .name')$'\n'
+            done
+          fi
+          needed=true
+          if grep -Fxq native-clipboard-macos <<< "$passed"; then
+            needed=false
+            echo "native-clipboard-macos already passed on $GITHUB_REF_NAME at $GITHUB_SHA."
           fi
           echo "needed=$needed" >> "$GITHUB_OUTPUT"
 
