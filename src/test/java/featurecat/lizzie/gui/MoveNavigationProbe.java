@@ -37,6 +37,7 @@ import javax.swing.SwingUtilities;
  */
 final class MoveNavigationProbe {
   private static final int GRAPH_TAB = 0;
+  private static final int[] DIFFERENCE_TABS = {2, 3};
   private static final int MISTAKE_TAB = 7;
   private static final int MAIN_TRUNK = 0;
   private static final int CURRENT_BRANCH = 1;
@@ -84,6 +85,8 @@ final class MoveNavigationProbe {
     SwingUtilities.invokeAndWait(() -> checkGraph(frame));
     DesktopProbeProcess.phase(result, "graph-from-a-branch");
     SwingUtilities.invokeAndWait(() -> checkGraphFromABranch(frame));
+    DesktopProbeProcess.phase(result, "difference-bars");
+    SwingUtilities.invokeAndWait(() -> checkDifferenceBars(frame));
     DesktopProbeProcess.phase(result, "mistakes");
     SwingUtilities.invokeAndWait(() -> checkMistakes(frame));
     DesktopProbeProcess.phase(result, "move-field");
@@ -189,6 +192,94 @@ final class MoveNavigationProbe {
         EngineGameSnapshotFixtures.publishIdle();
       }
     }
+  }
+
+  private static void checkDifferenceBars(MoveListFrame frame) {
+    frame.showBranch.setSelectedIndex(MAIN_TRUNK);
+    // Setup right before move 5, then a game whose bars do not divide the width evenly.
+    StringBuilder longGame = new StringBuilder("(;SZ[19]");
+    for (int i = 0; i < 67; i++) {
+      if (i == 30) longGame.append(";AB[ss]");
+      longGame.append(i % 2 == 0 ? ";B[" : ";W[").append((char) ('a' + i % 17));
+      longGame.append((char) ('a' + i / 17 * 2)).append(']');
+    }
+    int firstMove = Lizzie.config.matchAiFirstMove;
+    try {
+      for (String game :
+          List.of("(;SZ[19];B[dd];W[pp];B[dp];W[pd];AB[jj];B[qf];W[cf])", longGame + ")")) {
+        List<BoardHistoryNode> line = load(game);
+        for (int first : new int[] {-1, 3}) {
+          Lizzie.config.matchAiFirstMove = first;
+          for (int tab : DIFFERENCE_TABS) {
+            frame.selectedIndex = tab;
+            checkBars(frame, line, true, true);
+            checkBars(frame, line, true, false);
+            checkBars(frame, line, false, true);
+          }
+        }
+      }
+    } finally {
+      Lizzie.config.matchAiFirstMove = firstMove;
+      frame.checkBlack.setSelected(true);
+      frame.checkWhite.setSelected(true);
+    }
+  }
+
+  /** Paints one bar at a time to find its real edges, then clicks inside both of them. */
+  private static void checkBars(
+      MoveListFrame frame, List<BoardHistoryNode> line, boolean black, boolean white) {
+    frame.checkBlack.setSelected(black);
+    frame.checkWhite.setSelected(white);
+    BoardHistoryNode root = line.get(0);
+    setHead(root);
+    BufferedImage empty = paint(frame);
+    int bars = 0;
+    for (int i = 2; i < line.size(); i++) {
+      BoardHistoryNode played = line.get(i);
+      if (!played.getData().isMoveNode()) continue;
+      int move = played.getData().moveNumber;
+      NodeInfo info = line.get(i - 1).nodeInfoMain;
+      mistake(info, played);
+      info.diffWinrate = info.scoreMeanDiff = -30;
+      setHead(root);
+      BufferedImage painted = paint(frame);
+      info.analyzed = false;
+      int left = -1;
+      int right = -1;
+      for (int x = 0; x < painted.getWidth() - 5; x++) { // the last 5 pixels are the panel's margin
+        boolean changed = false;
+        for (int y = 0; y < painted.getHeight() && !changed; y++) {
+          changed = painted.getRGB(x, y) != empty.getRGB(x, y);
+        }
+        if (changed && left < 0) left = x;
+        if (changed) right = x;
+      }
+      boolean shown = info.isBlack ? black : white;
+      if (!shown || move <= Lizzie.config.matchAiFirstMove) {
+        assertEquals(-1, left, "no bar for move " + move);
+        continue;
+      }
+      assertTrue(left >= 0, "bar painted for move " + move);
+      bars++;
+      for (int x : new int[] {left, left + (right - left) / 10, (left + right) / 2, right}) {
+        for (int input : new int[] {MouseEvent.MOUSE_PRESSED, MouseEvent.MOUSE_DRAGGED}) {
+          setHead(root);
+          mouse(frame, input, x);
+          assertSame(
+              played,
+              current(),
+              "tab " + frame.selectedIndex + " black " + black + " white " + white + " move " + move
+                  + " bar " + left + "-" + right + " at " + x);
+        }
+      }
+    }
+    assertTrue(bars > 0, "bars painted");
+    BoardHistoryNode last = line.get(line.size() - 1);
+    setHead(last);
+    JPanel panel = frame.matchPanel;
+    panel.dispatchEvent(
+        new MouseEvent(panel, MouseEvent.MOUSE_DRAGGED, 0, 0, 100, -20, 1, false, 0));
+    assertSame(last, current(), "dragging out of the graph keeps the position");
   }
 
   private static void checkMistakes(MoveListFrame frame) {

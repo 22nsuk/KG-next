@@ -1745,9 +1745,7 @@ public class MoveListFrame extends JFrame {
               int moveNumber = moveNumber(e.getX(), e.getY());
               if (moveNumber >= 0) {
                 BoardHistoryNode curNode = Lizzie.board.getHistory().getCurrentHistoryNode();
-                BoardHistoryNode graphNode =
-                    showsMainTrunk() ? Lizzie.board.getHistory().getMainEnd() : curNode;
-                curMouseOverNode = graphNode.nodeAtMoveNumber(moveNumber);
+                curMouseOverNode = graphLine().nodeAtMoveNumber(moveNumber);
                 if (curMouseOverNode != curNode || curNode.getData().moveNumber == moveNumber) {
                   repaint();
                 }
@@ -3166,7 +3164,13 @@ public class MoveListFrame extends JFrame {
     return showBranch.getSelectedIndex() == 0;
   }
 
+  private BoardHistoryNode graphLine() {
+    BoardHistoryList history = Lizzie.board.getHistory();
+    return showsMainTrunk() ? history.getMainEnd() : history.getCurrentHistoryNode();
+  }
+
   private void goToGraphMove(int moveNumber) {
+    if (moveNumber < 0) return; // outside the graph
     if (showsMainTrunk()) Lizzie.board.goToMoveNumberOnMainTrunk(moveNumber);
     else Lizzie.board.goToMoveNumberBeyondBranch(moveNumber);
   }
@@ -3188,20 +3192,52 @@ public class MoveListFrame extends JFrame {
     //  int height = params[3];
     int numMoves = params[4];
     if (origPosx <= x && x < origPosx + origWidth && origPosy <= y && y < origPosy + origHeight) {
+      if (selectedIndex == 2 || selectedIndex == 3) return barMoveNumber(x - posx, width, numMoves);
       // x == posx + (movenum * width / numMoves) ==> movenum = ...
-      int movenum;
       // movenum == moveNumber - 1 ==> moveNumber = ...
-      if (selectedIndex == 2 || selectedIndex == 3) {
-        movenum = Math.round((x - posx) * (numMoves - 1) / (float) width);
-        return movenum
-            + ((Lizzie.config.matchAiFirstMove) > 0 ? (Lizzie.config.matchAiFirstMove) : 1);
-      } else {
-        movenum = Math.round((x - posx) * numMoves / (float) width);
-        return movenum + 1;
-      }
+      int movenum = Math.round((x - posx) * numMoves / (float) width);
+      return movenum + 1;
     } else {
       return -1;
     }
+  }
+
+  /** The move at the left edge of the graph. The difference graphs can start later in the game. */
+  private int firstGraphMove() {
+    boolean difference = selectedIndex == 2 || selectedIndex == 3;
+    return difference && Lizzie.config.matchAiFirstMove > 1 ? Lizzie.config.matchAiFirstMove : 1;
+  }
+
+  /**
+   * The difference graphs give each move a slot. A bar fills its slot, or, with only one color
+   * shown, reaches half a slot further on each side.
+   *
+   * @return where this half slot starts, from the left edge of the graph
+   */
+  private static int halfSlotStart(int halfSlot, int width, int numMoves) {
+    return Math.floorDiv(halfSlot * width, 2 * numMoves);
+  }
+
+  /** The move whose bar covers x, from the same edges that the bars are drawn with. */
+  private int barMoveNumber(int x, int width, int numMoves) {
+    if (width <= 0 || numMoves <= 0) return -1;
+    // The last half slot that starts at or before x.
+    int halfSlot = Math.floorDiv((x + 1) * 2 * numMoves - 1, width);
+    int slot = Math.min(Math.floorDiv(halfSlot, 2), numMoves);
+    if (slot < 0) return firstGraphMove() - 1;
+    int moveNumber = slot + firstGraphMove();
+    if (checkBlack.isSelected() != checkWhite.isSelected() && !showsBarOf(moveNumber)) {
+      int neighbor = moveNumber + (Math.floorMod(halfSlot, 2) == 0 ? -1 : 1);
+      if (showsBarOf(neighbor)) return neighbor;
+    }
+    return moveNumber;
+  }
+
+  private boolean showsBarOf(int moveNumber) {
+    BoardHistoryNode node = graphLine().nodeAtMoveNumber(moveNumber);
+    if (node.getData().moveNumber != moveNumber || node.previous().isEmpty()) return false;
+    boolean black = node.previous().get().getData().blackToPlay;
+    return black ? checkBlack.isSelected() : checkWhite.isSelected();
   }
 
   private Font makeFont(Font fontBase, int style) {
@@ -5125,10 +5161,7 @@ public class MoveListFrame extends JFrame {
     // double lastWr2 = 50;
     boolean lastNodeOk = false;
     // boolean inFirstPath = true;
-    int firstIndex =
-        (selectedIndex == 2 || selectedIndex == 3) && Lizzie.config.matchAiFirstMove > 1
-            ? Lizzie.config.matchAiFirstMove
-            : 1;
+    int firstIndex = firstGraphMove();
     // A setup node repeats the number of the move before it and shares that move's place.
     int movenum = node.getData().moveNumber - firstIndex;
     BoardHistoryNode laterNode = null;
@@ -5570,15 +5603,17 @@ public class MoveListFrame extends JFrame {
                   convertHeight =
                       2 / 8.0 * 100 + (Math.abs(diffWinrate) - 20.0) / (8.0 * 80) * 100.0;
                 }
+                int barX =
+                    posx + halfSlotStart(2 * movenum + (drawSingle ? 1 : 2), width, numMoves);
                 if (diffWinrate > 0)
                   g.fillRect(
-                      posx + (int) ((movenum + (drawSingle ? 0.5 : 1)) * width / numMoves),
+                      barX,
                       posy + height - (int) (height * 3 / 8),
                       (drawSingle ? 2 : 1) * width / numMoves - (drawSingle ? 1 : 0),
                       (int) ((convertHeight) * height / 100));
                 else
                   g.fillRect(
-                      posx + (int) ((movenum + (drawSingle ? 0.5 : 1)) * width / numMoves),
+                      barX,
                       (int)
                           (posy + height - (int) (height * 3 / 8) + (convertHeight) * height / 100),
                       (drawSingle ? 2 : 1) * width / numMoves - (drawSingle ? 1 : 0),
@@ -5644,15 +5679,17 @@ public class MoveListFrame extends JFrame {
                 }
                 if (convertScoreHeight > 100) convertScoreHeight = 100;
                 if (convertScoreHeight < -100) convertScoreHeight = -100;
+                int barX =
+                    posx + halfSlotStart(2 * movenum + (drawSingle3 ? 1 : 2), width, numMoves);
                 if (diffScore > 0)
                   g.fillRect(
-                      posx + (int) ((movenum + (drawSingle3 ? 0.5 : 1)) * width / numMoves),
+                      barX,
                       posy + height - (int) (height * 3 / 8),
                       (drawSingle3 ? 2 : 1) * width / numMoves - (drawSingle3 ? 1 : 0),
                       (int) ((convertScoreHeight) * height / 100));
                 else
                   g.fillRect(
-                      posx + (int) ((movenum + (drawSingle3 ? 0.5 : 1)) * width / numMoves),
+                      barX,
                       (int)
                           (posy
                               + height
@@ -5702,32 +5739,16 @@ public class MoveListFrame extends JFrame {
       g.setColor(Color.WHITE);
       g.setFont(new Font(Lizzie.config.uiFontName, Font.BOLD, 10));
       if (selectedIndex == 2 || selectedIndex == 3) {
-        if (numMoves <= 100) {
-          for (int i = 1; i <= (numMoves / 10); i++)
-            g.drawString(
-                (String.valueOf(
-                        Lizzie.config.matchAiFirstMove > 0 ? Lizzie.config.matchAiFirstMove : 0)
-                    + i * 10),
-                posx + (i * 10 - 1) * width / numMoves + 3,
-                posy + this.origParams[3] - 5);
-        } else {
-          for (int i = 1; i <= (numMoves / 20); i++)
-            g.drawString(
-                (String.valueOf(
-                        Lizzie.config.matchAiFirstMove > 0 ? Lizzie.config.matchAiFirstMove : 0)
-                    + i * 20),
-                posx + (i * 20 - 1) * width / numMoves + 3,
-                posy + this.origParams[3] - 5);
+        int labelStep = numMoves <= 100 ? 10 : 20;
+        int labelBase = firstIndex > 1 ? firstIndex : 0;
+        for (int i = labelStep; i <= numMoves; i += labelStep) {
+          int labeledMove = labelBase + i;
+          g.drawString(
+              String.valueOf(labeledMove),
+              posx + (labeledMove - firstIndex) * width / numMoves + 3,
+              posy + this.origParams[3] - 5);
         }
-        int x =
-            posx
-                + ((curMove.getData().moveNumber
-                        - 1
-                        - ((Lizzie.config.matchAiFirstMove - 1) > 0
-                            ? (Lizzie.config.matchAiFirstMove)
-                            : 0))
-                    * width
-                    / numMoves);
+        int x = posx + (curMove.getData().moveNumber - firstIndex) * width / numMoves;
 
         moveNumString = "" + curMove.getData().moveNumber;
         g.setColor(Color.BLACK);
