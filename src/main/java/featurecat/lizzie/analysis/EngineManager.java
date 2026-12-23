@@ -11537,18 +11537,32 @@ public class EngineManager {
 
   /**
    * Submits a switch to a saved entry, whose number may have changed since it was saved. Empty also
-   * when the installed list no longer has the entry, or has it with another engine to start.
+   * when the saved list or the installed one no longer has the entry, or has it with another engine
+   * to start: the installed list follows a save only later.
    */
   public Optional<EngineSwitchUiSnapshot> switchEntryTrackedIfAvailable(
       EngineData requested, boolean isMain) {
-    List<Leelaz> catalog = engineList;
-    for (int i = 0; catalog != null && i < catalog.size(); i++) {
-      Leelaz entry = catalog.get(i);
-      if (isSameEngineProcess(entry, requested)) {
-        return submitEngineSwitchIfAvailable(i, isMain, false, null, entry);
+    if (rejectForegroundEngineStartDuringSetup(false)) return Optional.empty();
+    // Outside the lock: a save holds its own monitor while it writes, and does not take this lock.
+    EngineData saved = EngineThreadPolicy.findSavedEntry(requested.id);
+    EngineSwitchTransaction transaction = null;
+    boolean selectedOnOtherSide;
+    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+      int slot = 0;
+      int count = engineList == null ? 0 : engineList.size();
+      while (slot < count && !isSameEngineProcess(engineList.get(slot), requested)) slot++;
+      if (slot == count || !isSameEngineProcess(engineList.get(slot), saved)) {
+        return Optional.empty();
+      }
+      selectedOnOtherSide = isSameEngineSelection(slot, isMain);
+      if (!selectedOnOtherSide) {
+        transaction = tryBeginEngineSwitchTransaction(isMain, slot, engineList.get(slot));
       }
     }
-    return Optional.empty();
+    if (selectedOnOtherSide) showSameEngineSelection();
+    return transaction == null
+        ? Optional.empty()
+        : startSubmittedEngineSwitch(transaction, false, null);
   }
 
   /**
@@ -11573,17 +11587,6 @@ public class EngineManager {
       boolean isMain,
       boolean showConflict,
       Leelaz.EngineModeReservation retainedForegroundReservation) {
-    return submitEngineSwitchIfAvailable(
-        index, isMain, showConflict, retainedForegroundReservation, null);
-  }
-
-  /** {@code expectedTarget}, unless null, must still have this number. */
-  private Optional<EngineSwitchUiSnapshot> submitEngineSwitchIfAvailable(
-      int index,
-      boolean isMain,
-      boolean showConflict,
-      Leelaz.EngineModeReservation retainedForegroundReservation,
-      Leelaz expectedTarget) {
     if (rejectForegroundEngineStartDuringSetup(showConflict)) return Optional.empty();
     if (engineList == null || index < 0 || index >= engineList.size()) {
       return Optional.empty();
@@ -11607,10 +11610,7 @@ public class EngineManager {
     // A refresh installs its list under this lock, so the number still names the target here.
     synchronized (ENGINE_SELECTION_STATE_LOCK) {
       Leelaz submittedTarget = index < engineList.size() ? engineList.get(index) : null;
-      if (submittedTarget == null
-          || (expectedTarget != null && submittedTarget != expectedTarget)) {
-        return Optional.empty();
-      }
+      if (submittedTarget == null) return Optional.empty();
       transaction = tryBeginEngineSwitchTransaction(isMain, index, submittedTarget);
     }
     if (transaction == null) {
@@ -11619,6 +11619,13 @@ public class EngineManager {
       }
       return Optional.empty();
     }
+    return startSubmittedEngineSwitch(transaction, showConflict, retainedLifecycleOwner);
+  }
+
+  private Optional<EngineSwitchUiSnapshot> startSubmittedEngineSwitch(
+      EngineSwitchTransaction transaction, boolean showConflict, Object retainedLifecycleOwner) {
+    int index = transaction.targetIndex;
+    boolean isMain = transaction.main;
     EngineSwitchUiSnapshot submitted;
     try {
       submitted =
@@ -11636,7 +11643,6 @@ public class EngineManager {
     transaction.uiToken = submitted.token;
     boolean foregroundActivation = isMain && isEmpty && currentEngineNo < 0;
     boolean asynchronousSubmission = SwingUtilities.isEventDispatchThread();
-    Object submittedLifecycleOwner = retainedLifecycleOwner;
     AtomicBoolean preparationAccepted = new AtomicBoolean(true);
     dispatchEngineSwitchWork(
         transaction,
@@ -11646,7 +11652,7 @@ public class EngineManager {
                 isMain,
                 showConflict,
                 foregroundActivation,
-                submittedLifecycleOwner,
+                retainedLifecycleOwner,
                 preparationAccepted,
                 transaction,
                 submitted),
@@ -11957,13 +11963,15 @@ public class EngineManager {
   }
 
   private boolean rejectSameEngineSelection(int index, boolean isMain) {
-    if (Lizzie.config == null
-        || !Lizzie.config.isDoubleEngineMode()
-        || index != (isMain ? currentEngineNo2 : currentEngineNo)) {
-      return false;
-    }
+    if (!isSameEngineSelection(index, isMain)) return false;
     showSameEngineSelection();
     return true;
+  }
+
+  private static boolean isSameEngineSelection(int index, boolean isMain) {
+    return Lizzie.config != null
+        && Lizzie.config.isDoubleEngineMode()
+        && index == (isMain ? currentEngineNo2 : currentEngineNo);
   }
 
   protected void showSameEngineSelection() {

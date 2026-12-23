@@ -155,6 +155,90 @@ class KataGoWeightReloadEntryTest {
     assertEquals(AppliedEngineWaitState.SUPERSEDED, waitState(token));
   }
 
+  /** The running list still has the old model, and nothing tells yet that it will be replaced. */
+  @Test
+  void anEditSavedJustBeforeTheSwitchStartsNoOldModel() throws Exception {
+    beforeTheSwitch(() -> editB("command", "katago gtp -model W2.bin.gz -config gtp.cfg"));
+
+    var outcome = dialog().reloadRunningEngine(weightOfB, manager);
+
+    assertEquals(List.of(), manager.targets);
+    assertFalse(outcome.warning.isBlank(), "the weight was not applied");
+  }
+
+  @Test
+  void aReorderInstalledJustBeforeTheSwitchStillSwitchesToTheEntry() throws Exception {
+    beforeTheSwitch(
+        () -> {
+          save("B", "A", "C");
+          refresh();
+        });
+
+    dialog().reloadRunningEngine(weightOfB, manager);
+
+    assertEquals(List.of("B"), manager.targets);
+  }
+
+  /** A list installed during a switch fails it, after the engine before it was stopped. */
+  @Test
+  void aReorderStillToBeInstalledStartsNoEntry() throws Exception {
+    manager.reading = new CountDownLatch(1);
+    manager.read = new CountDownLatch(1);
+    KataGoAutoSetupDialog dialog = dialog();
+    var reload = new FutureTask<>(() -> dialog.reloadRunningEngine(weightOfB, manager));
+    new Thread(reload, "weight-reload").start();
+    assertTrue(manager.reading.await(5, TimeUnit.SECONDS));
+
+    // The event thread stays busy, so its own update is still to come when the switch is asked for.
+    SwingUtilities.invokeAndWait(
+        () -> {
+          save("B", "A", "C");
+          refresh();
+          manager.read.countDown();
+          try {
+            reload.get(5, TimeUnit.SECONDS);
+          } catch (Exception failure) {
+            throw new AssertionError(failure);
+          }
+        });
+
+    assertEquals(List.of(), manager.targets);
+    assertFalse(reload.get().warning.isBlank(), "the weight was not applied");
+  }
+
+  /** The rebuild would end the engine that the switch starts. */
+  @Test
+  void aRebuildThatWaitsForThePrimaryStartsNoEntry() throws Exception {
+    Leelaz primary = manager.engineList.get(0);
+    Lizzie.leelaz = primary;
+    EngineManager.currentEngineNo = 0;
+    EngineManager.isEmpty = false;
+    try (Leelaz.EngineModeReservation mode = primary.beginEngineModeReservation()) {
+      assertNotNull(mode);
+      save("B", "C");
+
+      var outcome = dialog().reloadRunningEngine(weightOfB, manager);
+
+      assertEquals(List.of(), manager.targets);
+      assertFalse(outcome.warning.isBlank(), "the weight was not applied");
+    }
+  }
+
+  /** Runs {@code edit} as the switch is submitted, after the reload has refreshed the list. */
+  private static void beforeTheSwitch(Runnable edit) throws Exception {
+    EditedBoard board = allocate(EditedBoard.class);
+    board.edit = edit;
+    Lizzie.board = board;
+  }
+
+  private void refresh() {
+    try {
+      manager.refreshEngineCatalog();
+    } catch (IOException failure) {
+      throw new UncheckedIOException(failure);
+    }
+  }
+
   @Test
   void aRenameLeavesTheWeightApplied() throws Exception {
     editB("name", "Renamed");
@@ -217,11 +301,7 @@ class KataGoWeightReloadEntryTest {
     SwingUtilities.invokeAndWait(
         () -> {
           save(names);
-          try {
-            manager.refreshEngineCatalog();
-          } catch (IOException failure) {
-            throw new UncheckedIOException(failure);
-          }
+          refresh();
         });
   }
 
@@ -264,12 +344,16 @@ class KataGoWeightReloadEntryTest {
         manager, manager.engineSwitchUiSnapshot(true), token, weightOfB.entry);
   }
 
+  /** The reload reads no component; a constructed dialog would need a display. */
   private static KataGoAutoSetupDialog dialog() throws Exception {
+    return allocate(KataGoAutoSetupDialog.class);
+  }
+
+  @SuppressWarnings("unchecked")
+  private static <T> T allocate(Class<T> type) throws Exception {
     Field unsafe = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
     unsafe.setAccessible(true);
-    // The reload reads no component; a constructed dialog would need a display.
-    return (KataGoAutoSetupDialog)
-        ((sun.misc.Unsafe) unsafe.get(null)).allocateInstance(KataGoAutoSetupDialog.class);
+    return (T) ((sun.misc.Unsafe) unsafe.get(null)).allocateInstance(type);
   }
 
   private static void save(String... names) {
@@ -283,6 +367,19 @@ class KataGoWeightReloadEntryTest {
 
   private static void editB(String key, String value) {
     Lizzie.config.leelazConfig.getJSONArray("engine-settings-list").getJSONObject(1).put(key, value);
+  }
+
+  /** A switch asks for setup mode first. */
+  private static final class EditedBoard extends Board {
+    private Runnable edit;
+
+    @Override
+    public boolean isSetupMode() {
+      Runnable now = edit;
+      edit = null;
+      if (now != null) now.run();
+      return false;
+    }
   }
 
   /** Records what a switch was submitted for and starts nothing. */
