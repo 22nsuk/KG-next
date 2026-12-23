@@ -82,6 +82,8 @@ final class MoveNavigationProbe {
     MoveListFrame frame = opened[0];
     DesktopProbeProcess.phase(result, "graph");
     SwingUtilities.invokeAndWait(() -> checkGraph(frame));
+    DesktopProbeProcess.phase(result, "graph-from-a-branch");
+    SwingUtilities.invokeAndWait(() -> checkGraphFromABranch(frame));
     DesktopProbeProcess.phase(result, "mistakes");
     SwingUtilities.invokeAndWait(() -> checkMistakes(frame));
     DesktopProbeProcess.phase(result, "move-field");
@@ -136,6 +138,55 @@ final class MoveNavigationProbe {
           frame.selectedIndex = tab;
           paint(frame);
         }
+      }
+    }
+  }
+
+  private static void checkGraphFromABranch(MoveListFrame frame) {
+    frame.selectedIndex = GRAPH_TAB;
+    frame.isKatago = false;
+    for (String branchMoves : List.of("W[dq];B[qq];W[qd];B[cc];W[cf]", "W[dq]")) {
+      List<BoardHistoryNode> trunk =
+          load("(;SZ[19];B[dd](;W[pp];B[dp];W[pd];B[qf];W[qn])(;" + branchMoves + "))");
+      List<BoardHistoryNode> branch = new ArrayList<>(trunk.subList(0, 2));
+      branch.addAll(line(trunk.get(1).getVariation(1).orElseThrow()));
+      BoardHistoryNode end = branch.get(branch.size() - 1);
+      for (int i = 1; i < trunk.size(); i++) measure(trunk.get(i), 30 + 5 * i);
+      for (int i = 2; i < branch.size(); i++) measure(branch.get(i), 80 - 5 * i);
+      frame.showBranch.setSelectedIndex(MAIN_TRUNK);
+      int[] places = new int[trunk.size()];
+      for (int move = 3; move < trunk.size(); move++) {
+        setHead(trunk.get(move));
+        places[move] = dot(frame, Color.MAGENTA);
+      }
+
+      for (int view : new int[] {MAIN_TRUNK, CURRENT_BRANCH}) {
+        frame.showBranch.setSelectedIndex(view);
+        List<BoardHistoryNode> shown = view == MAIN_TRUNK ? trunk : branch;
+        for (int move = 3; move < shown.size() - 1; move++) {
+          String context = "view " + view + " move " + move;
+          setHead(end);
+          paint(frame);
+          mouse(frame, MouseEvent.MOUSE_MOVED, places[move]);
+          assertEquals(places[move], dot(frame, Color.YELLOW), "hover " + context);
+          mouse(frame, MouseEvent.MOUSE_PRESSED, places[move]);
+          assertSame(shown.get(move), current(), "click " + context);
+          setHead(end);
+          mouse(frame, MouseEvent.MOUSE_DRAGGED, places[move]);
+          assertSame(shown.get(move), current(), "drag " + context);
+          mouse(frame, MouseEvent.MOUSE_EXITED, places[move]);
+        }
+      }
+
+      frame.showBranch.setSelectedIndex(MAIN_TRUNK);
+      setHead(end);
+      paint(frame);
+      EngineGameSnapshotFixtures.publishPlaying();
+      try {
+        mouse(frame, MouseEvent.MOUSE_PRESSED, places[3]);
+        assertSame(end, current(), "a running engine game keeps its position");
+      } finally {
+        EngineGameSnapshotFixtures.publishIdle();
       }
     }
   }

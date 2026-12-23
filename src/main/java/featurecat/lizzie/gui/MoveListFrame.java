@@ -1706,7 +1706,7 @@ public class MoveListFrame extends JFrame {
               if (index < 0) return;
               if (BigMistakeList.size() > index) {
                 int mistakeMove = BigMistakeList.get(index).moveNumber;
-                if (showBranch.getSelectedIndex() == 0) {
+                if (showsMainTrunk()) {
                   Lizzie.board.goToPositionBeforeMoveOnMainTrunk(mistakeMove);
                 } else {
                   Lizzie.board.goToPositionBeforeMoveBeyondBranch(mistakeMove);
@@ -1717,7 +1717,7 @@ public class MoveListFrame extends JFrame {
             } else {
               if (Lizzie.board.isPkBoard || selectedIndex >= 4) return;
               int moveNumber = moveNumber(e.getX(), e.getY());
-              Lizzie.board.goToMoveNumberBeyondBranch(moveNumber);
+              goToGraphMove(moveNumber);
             }
             repaint();
           }
@@ -1745,7 +1745,9 @@ public class MoveListFrame extends JFrame {
               int moveNumber = moveNumber(e.getX(), e.getY());
               if (moveNumber >= 0) {
                 BoardHistoryNode curNode = Lizzie.board.getHistory().getCurrentHistoryNode();
-                curMouseOverNode = curNode.nodeAtMoveNumber(moveNumber);
+                BoardHistoryNode graphNode =
+                    showsMainTrunk() ? Lizzie.board.getHistory().getMainEnd() : curNode;
+                curMouseOverNode = graphNode.nodeAtMoveNumber(moveNumber);
                 if (curMouseOverNode != curNode || curNode.getData().moveNumber == moveNumber) {
                   repaint();
                 }
@@ -1759,7 +1761,7 @@ public class MoveListFrame extends JFrame {
           public void mouseDragged(MouseEvent e) {
             if (Lizzie.board.isPkBoard || selectedIndex >= 4) return;
             int moveNumber = moveNumber(e.getX(), e.getY());
-            Lizzie.board.goToMoveNumberBeyondBranch(moveNumber);
+            goToGraphMove(moveNumber);
             repaint();
           }
         });
@@ -3158,6 +3160,15 @@ public class MoveListFrame extends JFrame {
           5,
           35);
     }
+  }
+
+  private boolean showsMainTrunk() {
+    return showBranch.getSelectedIndex() == 0;
+  }
+
+  private void goToGraphMove(int moveNumber) {
+    if (showsMainTrunk()) Lizzie.board.goToMoveNumberOnMainTrunk(moveNumber);
+    else Lizzie.board.goToMoveNumberBeyondBranch(moveNumber);
   }
 
   private int getMouseOverBigMistakeIndex(int y) {
