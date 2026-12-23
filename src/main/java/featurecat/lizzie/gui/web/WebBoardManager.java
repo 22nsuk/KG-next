@@ -763,6 +763,7 @@ public class WebBoardManager {
           controller.onTrialExit(change == TrialChange.REPLACED ? null : desktopCursor.get());
         }
         publishTrialState();
+        Leelaz.webTrialEnded();
       } else {
         if (change == TrialChange.DISPLAY) {
           applyOverrideAndRefresh(session.displayNode);
