@@ -510,6 +510,36 @@ class EngineManagerLifecycleReservationTest {
   }
 
   @Test
+  void removingThePrimarysEntryStartsTheEntryInItsPlace() throws Exception {
+    UpdateEnginesState state = new UpdateEnginesState(19, 19);
+    BoardRenderer previousRenderer = LizzieFrame.boardRenderer;
+    try {
+      state.install();
+      LizzieFrame.boardRenderer = new BoardRenderer(false);
+      state.manager.engineList = new ArrayList<>(List.of(state.previousForegroundEngine));
+      Lizzie.config
+          .leelazConfig
+          .getJSONArray("engine-settings-list")
+          .getJSONObject(0)
+          .put("name", "next");
+
+      state.manager.refreshEngineCatalog();
+
+      assertEquals(
+          EngineManager.EngineSwitchUiPhase.SWITCHING,
+          state.manager.engineSwitchUiSnapshot(true).phase(),
+          "it would leave no engine at all");
+      state.releaseStartup();
+      state.releaseBoardFence();
+      awaitEngineStartupReady();
+      assertSame(state.manager.engineList.get(0), Lizzie.leelaz);
+    } finally {
+      state.restore();
+      LizzieFrame.boardRenderer = previousRenderer;
+    }
+  }
+
+  @Test
   void updateEnginesEndsTheRestartOfAnEngineItReplaces() throws Exception {
     UpdateEnginesState state = new UpdateEnginesState(19, 19);
     try {

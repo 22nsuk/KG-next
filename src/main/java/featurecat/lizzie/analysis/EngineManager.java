@@ -3802,7 +3802,37 @@ public class EngineManager {
     //    }
   }
 
+  private interface CatalogUpdate {
+    void run() throws JSONException, IOException;
+  }
+
+  /**
+   * Runs one catalog update at a time, so that what was saved last is also installed last. Another
+   * thread waits for its turn and returns with its list installed. The event thread must not wait,
+   * because the update that has the turn may show a dialog; its refresh follows that update.
+   */
+  private void runCatalogUpdate(CatalogUpdate update) throws JSONException, IOException {
+    if (SwingUtilities.isEventDispatchThread()) {
+      // Before the attempt: whoever makes it fail looks at this after giving up the turn.
+      catalogRefreshOwed = true;
+      if (!catalogUpdateTurn.tryLock()) return;
+      catalogRefreshOwed = false;
+    } else {
+      catalogUpdateTurn.lock();
+    }
+    try {
+      update.run();
+    } finally {
+      catalogUpdateTurn.unlock();
+      if (catalogRefreshOwed) refreshEngineCatalogLater();
+    }
+  }
+
   public void updateEngines() throws JSONException, IOException {
+    runCatalogUpdate(this::updateEnginesInTurn);
+  }
+
+  private void updateEnginesInTurn() throws JSONException, IOException {
     if (rejectForegroundEngineStartDuringSetup(true)) return;
     Leelaz primary = Lizzie.leelaz;
     boolean waits = false;
@@ -4303,6 +4333,10 @@ public class EngineManager {
   }
 
   public void refreshEngineCatalog() throws JSONException, IOException {
+    runCatalogUpdate(this::refreshEngineCatalogInTurn);
+  }
+
+  private void refreshEngineCatalogInTurn() throws JSONException, IOException {
     EngineGameOwnerTransaction catalogGame;
     synchronized (ENGINE_SELECTION_STATE_LOCK) {
       catalogGame =
@@ -4330,7 +4364,7 @@ public class EngineManager {
       return;
     }
     if (engineList == null) {
-      updateEngines();
+      updateEnginesInTurn();
       return;
     }
     ArrayList<EngineData> engineData = loadEngineCatalogSnapshot();
@@ -4383,11 +4417,13 @@ public class EngineManager {
     }
     // Only after the work of removed entries is cancelled: the rebuild may wait for the primary.
     if (removedPrimary != null) {
-      updateEngines();
+      updateEnginesInTurn();
       return;
     }
     runEngineSwitchUiUpdate(
         () -> {
+          // A later update has drawn its own list, or is about to.
+          if (engineList != refreshedEngines) return;
           refreshEngineSelectionControls(engineData);
           if (LizzieFrame.menu != null) {
             LizzieFrame.menu.updateEngineMenu();
@@ -6319,6 +6355,17 @@ public class EngineManager {
    */
   private volatile boolean catalogRebuildPending;
 
+  private final ReentrantLock catalogUpdateTurn = new ReentrantLock();
+
+  /** The event thread's refresh follows the update that has the turn. */
+  private volatile boolean catalogRefreshOwed;
+
+  /** The rebuild itself starts an engine by number, from the list that it has just installed. */
+  private boolean awaitsSavedCatalog() {
+    return (catalogRebuildPending || catalogRefreshOwed)
+        && !catalogUpdateTurn.isHeldByCurrentThread();
+  }
+
   private EngineSwitchTransaction tryBeginEngineSwitchTransaction(
       boolean main,
       int targetIndex,
@@ -6329,7 +6376,7 @@ public class EngineManager {
       return Lizzie.runWithEngineAuthorityMutation(
           () -> {
             if (failedRollbackRecovery.get() != null
-                || catalogRebuildPending
+                || awaitsSavedCatalog()
                 || (targetEngine != null
                     && (targetEngine.isRemovedFromCatalog()
                         || FAILED_ENGINE_QUARANTINES.containsKey(targetEngine)))) {
@@ -7604,7 +7651,7 @@ public class EngineManager {
               || activeEngineGameRecoveryBatch != null
               || manager.pendingEngineGameSave != null
               || manager.failedRollbackRecovery.get() != null
-              || manager.catalogRebuildPending) {
+              || manager.awaitsSavedCatalog()) {
             return null;
           }
           if (expectedInactiveEpoch != null
