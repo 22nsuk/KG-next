@@ -134,6 +134,45 @@ class LeelazCudaInt8RecoveryTest {
   }
 
   @Test
+  void restartAfterACatalogReorderStartsTheSameEntry() throws Exception {
+    RecordingInt8Leelaz engine = new RecordingInt8Leelaz();
+    Lizzie.board = restoreBoard();
+    Lizzie.leelaz = engine;
+    Lizzie.leelaz2 = null;
+    Object binding = bindInt8Launch(engine, new ExitedProcess(1, ""));
+    engine.started = true;
+    engine.isLoaded = true;
+    try (StartedCatalogEntry entry = new StartedCatalogEntry(engine)) {
+      entry.refresh("First", "Last", StartedCatalogEntry.NAME);
+      observe(engine, binding, "ERROR: NN server thread failed: Got nonfinite for policy");
+
+      assertTrue(invokeRecovery(engine, binding));
+      assertTrue(engine.recoverySettled.await(5, TimeUnit.SECONDS));
+      assertEquals(2, engine.restartedIndex);
+      assertEquals(StartedCatalogEntry.NAME, engine.currentEnginename);
+    }
+    Lizzie.engineStartupStatus.ready();
+  }
+
+  @Test
+  void removedEntryIsNotRestarted() throws Exception {
+    RecordingInt8Leelaz engine = new RecordingInt8Leelaz();
+    Lizzie.board = restoreBoard();
+    Lizzie.leelaz = null;
+    Lizzie.leelaz2 = engine;
+    Object binding = bindInt8Launch(engine, new ExitedProcess(1, ""));
+    engine.started = true;
+    engine.isLoaded = true;
+    try (StartedCatalogEntry entry = new StartedCatalogEntry(engine)) {
+      entry.refresh("First", "Last");
+      observe(engine, binding, "ERROR: NN server thread failed: Got nonfinite for policy");
+
+      assertFalse(invokeRecovery(engine, binding), "Last now has the removed entry's number");
+      assertEquals(0, engine.restartCount);
+    }
+  }
+
+  @Test
   void markerThatCannotBeSavedStillRestartsTheEngineWithoutInt8() throws Exception {
     // A file where the options folder belongs: the marker cannot be saved.
     Path folder = CudaInt8Support.optionsDirectory();
@@ -532,6 +571,7 @@ class LeelazCudaInt8RecoveryTest {
     private final CountDownLatch recoveryStarted = new CountDownLatch(1);
     private final CountDownLatch recoverySettled = new CountDownLatch(1);
     private int restartCount;
+    private volatile int restartedIndex = -1;
 
     private RecordingInt8Leelaz() throws Exception {
       super("");
@@ -540,6 +580,8 @@ class LeelazCudaInt8RecoveryTest {
     @Override
     public void startEngine(int index) throws IOException {
       restartCount++;
+      restartedIndex = index;
+      if (!savedEntryId.isEmpty()) getEngineName(index);
       recoveryStarted.countDown();
     }
 

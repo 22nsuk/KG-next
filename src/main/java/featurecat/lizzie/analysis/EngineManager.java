@@ -3701,10 +3701,10 @@ public class EngineManager {
           && Lizzie.leelaz.canCheckAlive
           && Lizzie.leelaz.isProcessDead()) {
         if (Lizzie.leelaz.useRemoteCompute) {
-          restartRemoteEngineInBackground(Lizzie.leelaz, currentEngineNo);
+          restartRemoteEngineInBackground(Lizzie.leelaz);
         } else {
           try {
-            restartEngineAutomatically(Lizzie.leelaz, currentEngineNo);
+            restartEngineAutomatically(Lizzie.leelaz);
           } catch (IOException e) {
             e.printStackTrace();
           }
@@ -3713,7 +3713,7 @@ public class EngineManager {
       if (Lizzie.leelaz.useJavaSSH && Lizzie.leelaz.isLoaded() && Lizzie.leelaz.canCheckAlive) {
         if (Lizzie.leelaz.javaSSHClosed)
           try {
-            restartEngineAutomatically(Lizzie.leelaz, currentEngineNo);
+            restartEngineAutomatically(Lizzie.leelaz);
           } catch (IOException e) {
             // TODO Auto-generated catch block
             e.printStackTrace();
@@ -4205,7 +4205,7 @@ public class EngineManager {
     throw (RuntimeException) failure;
   }
 
-  private void restartRemoteEngineInBackground(Leelaz engine, int index) {
+  private void restartRemoteEngineInBackground(Leelaz engine) {
     if (engine == null || isSetupModeActive()) {
       return;
     }
@@ -4224,14 +4224,14 @@ public class EngineManager {
               boolean restartStarted = false;
               try {
                 if (Lizzie.leelaz != engine
-                    || currentEngineNo != index
                     || isEmpty
                     || isSetupModeActive()
-                    || !engine.isProcessDead()) {
+                    || !engine.isProcessDead()
+                    || !attempt.isPending()) {
                   engine.canCheckAlive = true;
                   return;
                 }
-                attempt.restartClosedEngine(index);
+                attempt.restartClosedEngine();
                 restartStarted = true;
               } catch (IOException | RuntimeException failure) {
                 failure.printStackTrace();
@@ -4254,7 +4254,7 @@ public class EngineManager {
     }
   }
 
-  void restartUnresponsiveRemoteEngine(Leelaz engine, int index) {
+  void restartUnresponsiveRemoteEngine(Leelaz engine) {
     Object failedIncarnation = engine == null ? null : engine.captureEngineIncarnationFence();
     if (failedIncarnation != null
         && requestEngineGameParticipantRecovery(
@@ -4268,15 +4268,14 @@ public class EngineManager {
     if (engine == null
         || isSetupModeActive()
         || engine != Lizzie.leelaz
-        || index != currentEngineNo
         || isEmpty
         || !engine.isProcessDead()) {
       return;
     }
-    restartRemoteEngineInBackground(engine, index);
+    restartRemoteEngineInBackground(engine);
   }
 
-  private void restartEngineAutomatically(Leelaz engine, int index) throws IOException {
+  private void restartEngineAutomatically(Leelaz engine) throws IOException {
     if (isSetupModeActive()) return;
     if (!engine.hasGtpCapability()) return;
     Leelaz.AutomaticRestartAttempt attempt = engine.beginAutomaticEngineRestartAttempt();
@@ -4284,7 +4283,7 @@ public class EngineManager {
       return;
     }
     try {
-      attempt.restartClosedEngine(index);
+      attempt.restartClosedEngine();
     } catch (IOException | RuntimeException failure) {
       attempt.close();
       throw failure;
@@ -4326,10 +4325,6 @@ public class EngineManager {
     List<Leelaz> previousEngines = new ArrayList<Leelaz>(engineList);
     boolean[] matched = new boolean[previousEngines.size()];
     List<Leelaz> refreshedEngines = new ArrayList<Leelaz>();
-    Leelaz currentMainEngine = Lizzie.leelaz;
-    Leelaz currentSecondaryEngine = Lizzie.leelaz2;
-    int refreshedCurrentEngineNo = -1;
-    int refreshedCurrentEngineNo2 = -1;
 
     for (int i = 0; i < engineData.size(); i++) {
       EngineData engineDt = engineData.get(i);
@@ -4338,28 +4333,46 @@ public class EngineManager {
           matchIndex >= 0 ? previousEngines.get(matchIndex) : createUnstartedEngine(engineDt);
       applySavedEngineMetadata(engine, engineDt, i);
       refreshedEngines.add(engine);
-      if (engine == currentMainEngine) refreshedCurrentEngineNo = i;
-      if (engine == currentSecondaryEngine) refreshedCurrentEngineNo2 = i;
     }
 
-    if (!isEmpty && currentMainEngine != null && refreshedCurrentEngineNo < 0) {
-      updateEngines();
+    Leelaz removedPrimary;
+    EngineSwitchUiSnapshot cancelledSelection = null;
+    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+      Leelaz primary = Lizzie.leelaz;
+      int primarySlot = slotIn(refreshedEngines, primary);
+      removedPrimary = !isEmpty && primarySlot < 0 ? primary : null;
+      if (removedPrimary == null) {
+        Lizzie.runWithEngineAuthorityMutation(
+            () -> {
+              engineList = refreshedEngines;
+              if (primarySlot >= 0) {
+                currentEngineNo = primarySlot;
+                engineNo = primarySlot;
+              }
+              currentEngineNo2 = slotIn(refreshedEngines, Lizzie.leelaz2);
+              return null;
+            });
+        // Under the lock of the selection's commit, so a removed target can never be committed.
+        EngineSwitchTransaction pending = engineSwitchTransaction.get();
+        if (pending != null
+            && pending.targetEngine.isBenchmark()
+            && slotIn(refreshedEngines, pending.targetEngine) < 0) {
+          cancelledSelection = cancelPendingBenchmarkSelection(pending);
+        }
+      }
+    }
+    if (removedPrimary != null) {
+      // The rebuild needs the primary's lifecycle, which its automatic restart may still hold.
+      if (!removedPrimary.cancelAutomaticRestart(this::refreshEngineCatalogLater)) {
+        updateEngines();
+      }
       return;
     }
-
-    int frozenCurrentEngineNo = refreshedCurrentEngineNo;
-    int frozenCurrentEngineNo2 = refreshedCurrentEngineNo2;
-    synchronized (ENGINE_SELECTION_STATE_LOCK) {
-      Lizzie.runWithEngineAuthorityMutation(
-          () -> {
-            engineList = refreshedEngines;
-            if (frozenCurrentEngineNo >= 0) {
-              currentEngineNo = frozenCurrentEngineNo;
-              engineNo = frozenCurrentEngineNo;
-            }
-            currentEngineNo2 = frozenCurrentEngineNo2;
-            return null;
-          });
+    publishEngineSwitchUiState(cancelledSelection);
+    for (int i = 0; i < previousEngines.size(); i++) {
+      if (matched[i]) continue;
+      previousEngines.get(i).cancelBenchmark();
+      previousEngines.get(i).cancelAutomaticRestart(() -> {});
     }
     runEngineSwitchUiUpdate(
         () -> {
@@ -4368,15 +4381,29 @@ public class EngineManager {
             LizzieFrame.menu.updateEngineMenu();
           }
           List<Leelaz> displayedEngines = engineList;
+          // The menu already shows a tool with its status, which this label would drop.
           if (Menu.engineMenu != null
               && !isEmpty
               && currentEngineNo >= 0
-              && currentEngineNo < displayedEngines.size()) {
+              && currentEngineNo < displayedEngines.size()
+              && !displayedEngines.get(currentEngineNo).isBenchmark()) {
             Menu.engineMenu.setText(
                 "["
                     + (currentEngineNo + 1)
                     + "]: "
                     + displayedEngines.get(currentEngineNo).oriEnginename);
+          }
+        });
+  }
+
+  private void refreshEngineCatalogLater() {
+    SwingUtilities.invokeLater(
+        () -> {
+          if (Lizzie.engineManager != this) return;
+          try {
+            refreshEngineCatalog();
+          } catch (JSONException | IOException refreshFailure) {
+            refreshFailure.printStackTrace();
           }
         });
   }
@@ -4553,15 +4580,21 @@ public class EngineManager {
       if (pending == null || pending.main != main || !pending.targetEngine.isBenchmark()) {
         return false;
       }
-      pending.targetEngine.cancelBenchmark();
-      cancelled = engineSwitchUiTracker.tool(
-          pending.uiToken, main, pending.targetIndex,
-          engineDisplayNameWithoutCatalogLookup(pending.targetEngine, pending.targetIndex),
-          pending.targetEngine, resourceBundle.getString("Benchmark.cancelled")).orElse(null);
-      finishEngineSwitchTransaction(pending);
+      cancelled = cancelPendingBenchmarkSelection(pending);
     }
     publishEngineSwitchUiState(cancelled);
     return true;
+  }
+
+  /** Called under the selection lock; the caller publishes the result after releasing it. */
+  private EngineSwitchUiSnapshot cancelPendingBenchmarkSelection(EngineSwitchTransaction pending) {
+    pending.targetEngine.cancelBenchmark();
+    EngineSwitchUiSnapshot cancelled = engineSwitchUiTracker.tool(
+        pending.uiToken, pending.main, pending.targetIndex,
+        engineDisplayNameWithoutCatalogLookup(pending.targetEngine, pending.targetIndex),
+        pending.targetEngine, resourceBundle.getString("Benchmark.cancelled")).orElse(null);
+    finishEngineSwitchTransaction(pending);
+    return cancelled;
   }
 
   /** Captures the exact tool lifetimes that must finish before application exit. */
@@ -5687,7 +5720,8 @@ public class EngineManager {
    * Immutable presentation state for one primary or secondary engine switch.
    *
    * <p>The committed engine index remains separate from the requested target. A slow startup may
-   * therefore show the target immediately without claiming that it is already active.
+   * therefore show the target immediately without claiming that it is already active. The accessors
+   * answer with the slots the engines hold when asked, so a snapshot survives a catalog refresh.
    */
   public static final class EngineSwitchUiSnapshot {
     private final long token;
@@ -5751,7 +5785,7 @@ public class EngineManager {
     }
 
     public int activeIndex() {
-      return activeIndex;
+      return currentSlot(activeEngineIdentity, activeIndex);
     }
 
     public String activeName() {
@@ -5759,7 +5793,7 @@ public class EngineManager {
     }
 
     public int targetIndex() {
-      return targetIndex;
+      return currentSlot(targetEngineIdentity, targetIndex);
     }
 
     public String targetName() {
@@ -5771,7 +5805,7 @@ public class EngineManager {
     }
 
     public int previousActiveIndex() {
-      return rollbackIndex;
+      return currentSlot(rollbackEngineIdentity, rollbackIndex);
     }
 
     public String previousActiveName() {
@@ -6336,7 +6370,7 @@ public class EngineManager {
   }
 
   public boolean isSnapshotActiveEngineAvailable(EngineSwitchUiSnapshot snapshot) {
-    if (snapshot == null || snapshot.activeIndex < 0) {
+    if (snapshot == null || snapshot.activeIndex() < 0) {
       return false;
     }
     synchronized (ENGINE_SELECTION_STATE_LOCK) {
@@ -6346,14 +6380,14 @@ public class EngineManager {
           && engine == selected
           && engine.started
           && engine.isLoaded
-          && snapshot.activeIndex == (snapshot.main ? currentEngineNo : currentEngineNo2);
+          && snapshot.activeIndex() == (snapshot.main ? currentEngineNo : currentEngineNo2);
     }
   }
 
   public boolean isEngineSwitchActive(int index, boolean main) {
     EngineSwitchUiSnapshot snapshot = engineSwitchUiTracker.current(main);
     return snapshot.phase == EngineSwitchUiPhase.ACTIVE
-        && snapshot.activeIndex == index
+        && snapshot.activeIndex() == index
         && isSnapshotActiveEngineAvailable(snapshot);
   }
 
@@ -6856,6 +6890,27 @@ public class EngineManager {
         && manager.engineList.get(index) == expectedEngine;
   }
 
+  /**
+   * The number {@code engine} has in the installed catalog now, or -1 when its entry was removed. A
+   * catalog refresh moves entries but keeps their engine objects, so hold the engine and ask here
+   * whenever its number is needed. {@code recorded} answers for an engine that had no number (-1)
+   * and for one that no catalog has listed yet.
+   */
+  static int currentSlot(Leelaz engine, int recorded) {
+    EngineManager manager = Lizzie.engineManager;
+    List<Leelaz> catalog = manager == null ? null : manager.engineList;
+    if (engine == null || recorded < 0 || catalog == null) return recorded;
+    int slot = slotIn(catalog, engine);
+    return slot < 0 && engine.savedEntryId.isBlank() ? recorded : slot;
+  }
+
+  private static int slotIn(List<Leelaz> catalog, Leelaz engine) {
+    for (int i = 0; engine != null && i < catalog.size(); i++) {
+      if (catalog.get(i) == engine) return i;
+    }
+    return -1;
+  }
+
   static EngineRuntimeUiFence captureEngineRuntimeUiFence(
       Leelaz engine, Object expectedIncarnation) {
     if (engine == null || expectedIncarnation == null) {
@@ -7056,14 +7111,14 @@ public class EngineManager {
       rollbackSecondaryEngineSelection(
           failed.targetEngineIdentity,
           rollbackAvailable ? rollbackEngine : null,
-          rollbackAvailable ? failed.rollbackIndex : -1);
+          rollbackAvailable ? failed.previousActiveIndex() : -1);
     }
   }
 
   private FailedRollbackRecovery beginFailedRollbackRecovery(
       EngineSwitchUiSnapshot failed, EngineSwitchTransaction transaction) {
     Leelaz rollbackEngine = failed == null ? null : failed.rollbackEngineIdentity;
-    if (rollbackEngine == null || failed.rollbackIndex < 0) {
+    if (rollbackEngine == null || failed.previousActiveIndex() < 0) {
       return null;
     }
     Board rollbackBoard = transaction != null ? transaction.rollbackBoard : Lizzie.board;
@@ -7076,7 +7131,7 @@ public class EngineManager {
         new FailedRollbackRecovery(
             failed,
             rollbackEngine,
-            failed.rollbackIndex,
+            failed.previousActiveIndex(),
             rollbackBoard,
             lifecycleOwner,
             resumePonder,
@@ -11666,15 +11721,16 @@ public class EngineManager {
         throw new IllegalStateException("Engine selection changed before benchmark launch");
       }
       transaction.targetInstalled = true;
-      execution = target.startBenchmark(transaction.targetIndex, transaction.main);
+      int slot = currentSlot(target, transaction.targetIndex);
+      execution = target.startBenchmark(slot, transaction.main);
         if (!isCurrentEngineSwitchTransaction(transaction)
             || !(transaction.main
-                ? commitPrimaryEngineSelection(target, transaction.targetIndex)
-                : commitSecondaryEngineSelection(target, transaction.targetIndex))) {
+                ? commitPrimaryEngineSelection(target, slot)
+                : commitSecondaryEngineSelection(target, slot))) {
           execution.cancel();
           throw new IllegalStateException("Benchmark selection was superseded");
         }
-        engineNo = transaction.targetIndex;
+        engineNo = slot;
       }
       BenchmarkExecution selectedExecution = execution;
       publishBenchmarkState(transaction, selectedExecution);
@@ -11701,23 +11757,24 @@ public class EngineManager {
       EngineSwitchTransaction transaction, BenchmarkExecution execution) {
     String status = benchmarkStatusText(execution.snapshot());
     if (Lizzie.gtpConsole != null) {
-      Lizzie.gtpConsole.addLine(
-          "benchmark[" + (transaction.main ? "main" : "secondary") + ":"
-              + (transaction.targetIndex + 1) + "#" + execution.invocationId() + "] "
-              + status + "\n");
+      Lizzie.gtpConsole.addLine(execution.consolePrefix() + status + "\n");
     }
     EngineSwitchUiSnapshot presentation;
     synchronized (ENGINE_SELECTION_STATE_LOCK) {
-      if (Lizzie.engineManager != this
-          || transaction.targetEngine.benchmarkExecution() != execution
-          || !isCommittedEngineSelection(
-              transaction.main, transaction.targetEngine, transaction.targetIndex)) {
+      Leelaz tool = transaction.targetEngine;
+      int slot = currentSlot(tool, transaction.targetIndex);
+      // A removed secondary has no slot to be committed at, but its side still shows its result.
+      boolean selected =
+          slot < 0
+              ? tool == (transaction.main ? Lizzie.leelaz : Lizzie.leelaz2)
+              : isCommittedEngineSelection(transaction.main, tool, slot);
+      if (Lizzie.engineManager != this || tool.benchmarkExecution() != execution || !selected) {
         return;
       }
       presentation = engineSwitchUiTracker.tool(
           transaction.uiToken, transaction.main, transaction.targetIndex,
-          engineDisplayNameWithoutCatalogLookup(transaction.targetEngine, transaction.targetIndex),
-          transaction.targetEngine, status).orElse(null);
+          engineDisplayNameWithoutCatalogLookup(tool, transaction.targetIndex),
+          tool, status).orElse(null);
     }
     if (presentation != null) {
       publishEngineSwitchUiState(presentation);

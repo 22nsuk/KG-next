@@ -3200,13 +3200,13 @@ class LeelazReadBoardGmaTest {
       assertTrue(attempt != null);
       CountDownLatch completed = new CountDownLatch(1);
 
-      attempt.restartClosedEngine(0, completed::countDown);
+      attempt.restartClosedEngine(completed::countDown);
 
       assertTrue(waitForRawCommand(output, "name", 1, TimeUnit.SECONDS));
 
       assertThrows(
           IllegalStateException.class,
-          () -> engine.restartClosedEngine(0),
+          () -> engine.restartClosedEngine(),
           "a second restart caller must not fall back to a generic root replay while the first"
               + " attempt is live");
       assertEquals(
@@ -3247,7 +3247,7 @@ class LeelazReadBoardGmaTest {
       engine.notPondering();
       CountDownLatch completed = new CountDownLatch(1);
 
-      attempt.restartClosedEngine(0, completed::countDown);
+      attempt.restartClosedEngine(completed::countDown);
 
       assertTrue(waitForRawCommand(output, "name", 1, TimeUnit.SECONDS));
       assertFalse(
@@ -3280,7 +3280,7 @@ class LeelazReadBoardGmaTest {
                       : null);
       CountDownLatch completed = new CountDownLatch(1);
 
-      engine.restartClosedEngine(0, completed::countDown);
+      engine.restartClosedEngine(completed::countDown);
 
       assertTrue(waitForFixtureCommandPrefix(transport, "loadsgf ", 1, TimeUnit.SECONDS));
       assertTrue(waitForFixtureCommandPrefix(transport, "name", 1, TimeUnit.SECONDS));
@@ -3326,7 +3326,7 @@ class LeelazReadBoardGmaTest {
                       : null);
       CountDownLatch completed = new CountDownLatch(1);
 
-      engine.restartClosedEngine(0, completed::countDown);
+      engine.restartClosedEngine(completed::countDown);
 
       assertTrue(waitForFixtureCommandPrefix(transport, "loadsgf ", 1, TimeUnit.SECONDS));
       assertTrue(waitForFixtureCommandPrefix(transport, "name", 1, TimeUnit.SECONDS));
@@ -3351,7 +3351,7 @@ class LeelazReadBoardGmaTest {
       setOutputStream(engine, output);
       CountDownLatch completed = new CountDownLatch(1);
 
-      engine.restartClosedEngine(0, completed::countDown);
+      engine.restartClosedEngine(completed::countDown);
 
       assertTrue(waitForRawCommand(output, "name", 1, TimeUnit.SECONDS));
       assertFalse(
@@ -3402,7 +3402,7 @@ class LeelazReadBoardGmaTest {
       setOutputStream(engine, output);
       CountDownLatch completed = new CountDownLatch(1);
 
-      engine.restartClosedEngine(0, completed::countDown);
+      engine.restartClosedEngine(completed::countDown);
 
       assertTrue(waitForRawCommand(output, "name", 1, TimeUnit.SECONDS));
       assertTrue(output.commands().contains("clear_board"), output.commands().toString());
@@ -3437,7 +3437,7 @@ class LeelazReadBoardGmaTest {
       assertTrue(attempt != null);
       CountDownLatch completed = new CountDownLatch(1);
 
-      attempt.restartClosedEngine(0, completed::countDown);
+      attempt.restartClosedEngine(completed::countDown);
 
       boolean completedBeforeControlledRelease =
           completed.await(250, TimeUnit.MILLISECONDS);
@@ -3466,7 +3466,7 @@ class LeelazReadBoardGmaTest {
       setEngineStateUnrestored(engine, true);
       CountDownLatch completed = new CountDownLatch(1);
 
-      engine.restartClosedEngine(0, completed::countDown);
+      engine.restartClosedEngine(completed::countDown);
 
 
       boolean completedBeforeControlledRelease =
