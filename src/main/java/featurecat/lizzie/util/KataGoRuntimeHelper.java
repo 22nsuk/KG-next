@@ -5469,7 +5469,7 @@ public final class KataGoRuntimeHelper {
         } else {
           pausedEngine.notPondering();
         }
-        restartAttempt.restartClosedEngine(pausedEngineIndex);
+        restartAttempt.restartClosedEngine();
         return;
       } catch (Exception e) {
         restartAttempt.close();

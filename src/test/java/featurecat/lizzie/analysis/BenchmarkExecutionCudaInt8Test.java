@@ -121,7 +121,6 @@ class BenchmarkExecutionCudaInt8Test {
     BenchmarkExecution execution =
         new BenchmarkExecution(
             new Leelaz(""),
-            0,
             true,
             "\"" + enginePath + "\" benchmark",
             EngineCommandVisibility.VISIBLE);

@@ -37,12 +37,10 @@ public final class BenchmarkExecution {
   private static final AtomicLong SEQUENCE = new AtomicLong();
   private final Leelaz owner;
   private final long invocationId = SEQUENCE.incrementAndGet();
-  private final int engineIndex;
   private final boolean main;
   private final List<String> tokens;
   private final String engineCommand;
   private final EngineCommandVisibility visibility;
-  private final String consolePrefix;
   private final CompletableFuture<Snapshot> completion = new CompletableFuture<>();
   private final CountDownLatch reaped = new CountDownLatch(1);
   private final StringBuilder tail = new StringBuilder();
@@ -64,24 +62,14 @@ public final class BenchmarkExecution {
    */
   BenchmarkExecution(
       Leelaz owner,
-      int engineIndex,
       boolean main,
       String engineCommand,
       EngineCommandVisibility visibility) {
     this.owner = owner;
-    this.engineIndex = engineIndex;
     this.main = main;
     this.engineCommand = engineCommand;
     this.visibility = visibility;
     this.tokens = List.copyOf(Utils.splitCommand(engineCommand));
-    this.consolePrefix =
-        "benchmark["
-            + (main ? "main" : "secondary")
-            + ":"
-            + (engineIndex + 1)
-            + "#"
-            + invocationId
-            + "] ";
   }
 
   public Snapshot snapshot() {
@@ -111,8 +99,15 @@ public final class BenchmarkExecution {
     return invocationId;
   }
 
-  int engineIndex() {
-    return engineIndex;
+  /** Names the owner's number of the moment, or none once its catalog entry was removed. */
+  String consolePrefix() {
+    int slot = owner.currentEngineN();
+    return "benchmark["
+        + (main ? "main" : "secondary")
+        + (slot < 0 ? "" : ":" + (slot + 1))
+        + "#"
+        + invocationId
+        + "] ";
   }
 
   boolean main() {
@@ -310,7 +305,7 @@ public final class BenchmarkExecution {
       if (excess > 0) tail.delete(0, Math.min(excess, tail.length()));
       tail.append(output);
     }
-    if (Lizzie.gtpConsole != null) Lizzie.gtpConsole.addLine(consolePrefix + output);
+    if (Lizzie.gtpConsole != null) Lizzie.gtpConsole.addLine(consolePrefix() + output);
   }
 
   private void recordFailure(Throwable failure) {
@@ -381,7 +376,7 @@ public final class BenchmarkExecution {
   private void settle(Integer exitCode) {
     String cudaInt8Notice = recordCudaInt8Failure(exitCode);
     if (cudaInt8Notice != null && Lizzie.gtpConsole != null) {
-      Lizzie.gtpConsole.addLine(consolePrefix + cudaInt8Notice + "\n");
+      Lizzie.gtpConsole.addLine(consolePrefix() + cudaInt8Notice + "\n");
     }
     Snapshot result;
     synchronized (lock) {

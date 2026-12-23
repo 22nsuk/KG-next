@@ -5311,7 +5311,7 @@ class EngineManagerInitialStartupSynchronizationTest {
       StartupSyncLeelaz primary = role.equals("primary") ? engine : new StartupSyncLeelaz(true);
       env.publish(primary, board);
       Lizzie.setPrimaryEngine(primary);
-      setLeelazField(engine, "currentEngineN", role.equals("primary") ? 0 : 1);
+      setLeelazField(engine, "startedEngineN", role.equals("primary") ? 0 : 1);
       engine.preload = role.equals("preload");
       Lizzie.engineManager = new EngineManager(new ArrayList<>(
           role.equals("primary") ? List.of(engine) : List.of(primary, engine)));

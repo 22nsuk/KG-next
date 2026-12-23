@@ -199,6 +199,7 @@ public class EngineFollowController {
           }
         }
         Menu.requestBreadthAdmissionRefresh();
+        Leelaz.webTrialEnded();
       }
     }
   }

@@ -469,7 +469,12 @@ public class Leelaz {
   //	private String currentWeightFile = "";
   //	private String currentWeight = "";
   // public boolean switching = false;
-  private int currentEngineN = -1;
+  /** The number of the last start; {@link #currentEngineN()} is this engine's number now. */
+  private volatile int startedEngineN = -1;
+  /** Whether the saved catalog dropped this engine's entry, so it must not restart by itself. */
+  private volatile boolean removedFromCatalog;
+  /** Waits for the next lifecycle reservation to be possible; guarded by the arbitration lock. */
+  private List<Runnable> lifecycleWaiters;
   private ScheduledExecutorService executor;
   private ScheduledExecutorService executorErr;
   ArrayList<Double> tempcount = new ArrayList<Double>();
@@ -1237,8 +1242,9 @@ public class Leelaz {
 
   public String getEngineName(int index) {
     if (index < 0) return Lizzie.resourceBundle.getString("Menu.noEngine");
-    ArrayList<EngineData> engineData = Utils.getEngineData();
-    EngineData data = engineData.get(index);
+    // The saved list may already be in another order than the caller's index.
+    EngineData data = EngineThreadPolicy.findSavedEntry(savedEntryId);
+    if (data == null) data = Utils.getEngineData().get(index);
     String rawName = data.name;
     currentEnginename = deriveDisplayName(rawName, data.commands);
     oriEnginename = currentEnginename;
@@ -1435,7 +1441,7 @@ public class Leelaz {
     }
     detachCurrentBenchmark();
     canAddPlayer = false;
-    currentEngineN = index;
+    startedEngineN = index;
     startupPrimaryEngineGeneration =
         deferredEngineGameRecovery ? -1L : Lizzie.capturePrimaryEngineGeneration(this);
     canRestoreDymPda = false;
@@ -1502,6 +1508,7 @@ public class Leelaz {
       try {
         this.remoteTransport = createRemoteTransport();
         recordUpdateEngineStartRemoteTransport(this.remoteTransport);
+        requireAutomaticRestartNotCancelled();
         this.remoteTransport.start();
         requireCurrentEngineGameStartupTransaction(engineGameStartupTransaction);
         initializeStreams(
@@ -1531,6 +1538,7 @@ public class Leelaz {
       process = null;
       this.javaSSH = createSshController();
       recordUpdateEngineStartJavaSsh(this.javaSSH);
+      requireAutomaticRestartNotCancelled();
       boolean loginStatus = false;
       if (this.useKeyGen) {
         loginStatus =
@@ -1672,6 +1680,7 @@ public class Leelaz {
       KataGoRuntimeHelper.configureEngineEnvironment(processBuilder, launchSpec, engineExecutable);
       processBuilder.redirectErrorStream(false);
       if (startupDiagnosticAttempt != null) startupDiagnosticAttempt.capture(processBuilder);
+      requireAutomaticRestartNotCancelled();
       try {
         process = processBuilder.start();
         if (kernelChoice.injectsInt8(
@@ -2088,11 +2097,11 @@ public class Leelaz {
   public BenchmarkExecution startBenchmark(int index, boolean main) {
     BenchmarkExecution previous;
     BenchmarkExecution next =
-        new BenchmarkExecution(this, index, main, engineCommand, engineCommandVisibility);
+        new BenchmarkExecution(this, main, engineCommand, engineCommandVisibility);
     synchronized (engineArbitrationLock()) {
       previous = currentBenchmarkExecution;
       currentBenchmarkExecution = next;
-      currentEngineN = index;
+      startedEngineN = index;
       started = true;
       isLoaded = false;
       isDownWithError = false;
@@ -2211,7 +2220,7 @@ public class Leelaz {
       return;
     }
     if (!EngineManager.dispatchEngineGameStartupWorker(
-        transaction, "lizzie-engine-game-bootstrap-" + currentEngineN, bootstrap)) {
+        transaction, "lizzie-engine-game-bootstrap-" + currentEngineN(), bootstrap)) {
       throw new IllegalStateException(
           "engine-game startup transaction retired before bootstrap dispatch");
     }
@@ -2506,12 +2515,12 @@ public class Leelaz {
   //		togglePonder();
   //	}
 
-  public void restartClosedEngine(int index) throws IOException {
-    restartClosedEngine(index, null);
+  public void restartClosedEngine() throws IOException {
+    restartClosedEngine(null);
   }
 
   /** Convenience entry for manual/GMA callers that do not preflight an automatic attempt. */
-  public void restartClosedEngine(int index, Runnable afterBoardRestore) throws IOException {
+  public void restartClosedEngine(Runnable afterBoardRestore) throws IOException {
     if (engineCommand.trim().isEmpty()) {
       if (afterBoardRestore != null) {
         afterBoardRestore.run();
@@ -2522,7 +2531,7 @@ public class Leelaz {
     if (attempt == null) {
       throw new IllegalStateException("Automatic restart is not admitted");
     }
-    attempt.restartClosedEngine(index, afterBoardRestore);
+    attempt.restartClosedEngine(afterBoardRestore);
   }
 
   /**
@@ -2563,6 +2572,12 @@ public class Leelaz {
             frozenRound, initialReservation, completionClaim, engineStateUnrestored);
     try {
       operation.beginBoardSynchronization();
+      completionClaim.restart = operation;
+      // A removal marks the engine before it looks for a restart, so one of the two sees the other.
+      if (removedFromCatalog) {
+        operation.abandon();
+        return null;
+      }
       return new AutomaticRestartAttempt(operation);
     } catch (RuntimeException | Error failure) {
       try {
@@ -2573,6 +2588,80 @@ public class Leelaz {
         }
       }
       throw failure;
+    }
+  }
+
+  /**
+   * Records whether the saved catalog still has this engine's entry. A removal also ends the
+   * engine's own automatic restart, not one that holds it as the mirror.
+   */
+  void setRemovedFromCatalog(boolean removed) {
+    removedFromCatalog = removed;
+    AutomaticRestartOperation restart = removed ? ownAutomaticRestart() : null;
+    if (restart != null) restart.cancel();
+  }
+
+  boolean isRemovedFromCatalog() {
+    return removedFromCatalog;
+  }
+
+  /**
+   * Runs {@code action} once nothing holds this engine's lifecycle, now if nothing does. It may run
+   * under engine locks and another owner may come first, so it should only schedule a new attempt.
+   */
+  void runWhenLifecycleIsFree(Runnable action) {
+    synchronized (engineArbitrationLock()) {
+      if (!isLifecycleFreeLocked()) {
+        if (lifecycleWaiters == null) lifecycleWaiters = new ArrayList<>();
+        lifecycleWaiters.add(action);
+        return;
+      }
+    }
+    action.run();
+  }
+
+  /** Called wherever an owner lets go of this engine's lifecycle. */
+  private void runLifecycleWaiters() {
+    List<Runnable> waiters;
+    synchronized (engineArbitrationLock()) {
+      if (lifecycleWaiters == null || !isLifecycleFreeLocked()) return;
+      waiters = lifecycleWaiters;
+      lifecycleWaiters = null;
+    }
+    waiters.forEach(Runnable::run);
+  }
+
+  /** A web trial keeps every engine's lifecycle; this lets the primary's waiters go on after it. */
+  public static void webTrialEnded() {
+    SwingUtilities.invokeLater(
+        () -> {
+          Leelaz primary = Lizzie.leelaz;
+          if (primary != null) primary.runLifecycleWaiters();
+        });
+  }
+
+  /** Whether {@link #beginExclusiveGtpLifecycleReservation()} would succeed. */
+  private boolean isLifecycleFreeLocked() {
+    return !isWebTrialEngineBusy()
+        && exclusiveGtpSession == null
+        && !hasLifecycleCompletionLocked()
+        && (!exclusiveGtpLifecycleTransition || isHandoffableForegroundRestoreOccupancyLocked());
+  }
+
+  private AutomaticRestartOperation ownAutomaticRestart() {
+    LifecycleCompletionClaim claim = lifecycleCompletionClaim;
+    return claim == null || claim.authority != this ? null : claim.restart;
+  }
+
+  /** Whether this engine is in an automatic restart that the removal of its entry cancelled. */
+  private boolean isAutomaticRestartCancelled() {
+    return removedFromCatalog && ownAutomaticRestart() != null;
+  }
+
+  /** Called right before a start creates its process or connection. */
+  private void requireAutomaticRestartNotCancelled() {
+    if (isAutomaticRestartCancelled()) {
+      throw new IllegalStateException("The engine's catalog entry was removed");
     }
   }
 
@@ -6768,7 +6857,7 @@ public class Leelaz {
 
         if (engineGameTransaction == null
             && !suppressGlobalPresentation
-            && this.currentEngineN == EngineManager.currentEngineNo) {
+            && currentEngineN() == EngineManager.currentEngineNo) {
           Lizzie.config.leelaversion = version;
         }
         isTuning = false;
@@ -6831,7 +6920,7 @@ public class Leelaz {
         }
         if (engineGameTransaction == null
             && !suppressGlobalPresentation
-            && this.currentEngineN == EngineManager.currentEngineNo) {
+            && currentEngineN() == EngineManager.currentEngineNo) {
           Lizzie.config.leelaversion = version;
         }
         if (version == 7) {
@@ -8217,7 +8306,7 @@ public class Leelaz {
               primaryPublicationAfterInfo =
                   EngineManager.prepareEngineGamePrimaryPublication(
                       engineGameContextAtParse,
-                      currentEngineN,
+                      currentEngineN(),
                       this,
                       primaryAtParse,
                       primaryGenerationAtParse,
@@ -10764,7 +10853,7 @@ public class Leelaz {
           recentStderrLines,
           "Remote session retired; rebuilding with a fresh token and full board replay");
       if (Lizzie.engineManager != null) {
-        Lizzie.engineManager.restartUnresponsiveRemoteEngine(this, currentEngineN);
+        Lizzie.engineManager.restartUnresponsiveRemoteEngine(this);
       }
       return null;
     }
@@ -10957,27 +11046,17 @@ public class Leelaz {
                   "BundledEngineStartup.status.cudaInt8Recovering",
                   "The experimental INT8 kernels failed. Restarting KataGo without them..."));
     }
-    int engineIndex = currentEngineN;
     Thread recovery =
         new Thread(
             () -> {
               boolean restartStarted = false;
               try {
                 attempt.restartClosedEngine(
-                    engineIndex,
                     null,
-                    detail -> {
-                      isDownWithError = true;
-                      SwingUtilities.invokeLater(
-                          () ->
-                              tryToDignostic(
-                                  buildEngineExitDiagnostic(
-                                      text(
-                                          "BundledEngineStartup.cudaInt8RecoveryFailed",
-                                          "KataGo did not restart without the experimental INT8"
-                                              + " kernels.")),
-                                  false));
-                    });
+                    detail ->
+                        reportRecoveryFailure(
+                            "BundledEngineStartup.cudaInt8RecoveryFailed",
+                            "KataGo did not restart without the experimental INT8 kernels."));
                 restartStarted = true;
               } catch (IOException | RuntimeException failure) {
                 failure.printStackTrace();
@@ -10998,6 +11077,16 @@ public class Leelaz {
       return false;
     }
     return true;
+  }
+
+  private void reportRecoveryFailure(String key, String fallback) {
+    isDownWithError = true;
+    SwingUtilities.invokeLater(
+        () -> {
+          // The entry may have been removed since; nobody waits for its engine then.
+          if (removedFromCatalog) return;
+          tryToDignostic(buildEngineExitDiagnostic(text(key, fallback)), false);
+        });
   }
 
   private boolean tryRecoverBundledOpenClNativeExit() {
@@ -11053,26 +11142,17 @@ public class Leelaz {
                     Lizzie.frame::prepareQuickAnalysisForPrimaryOpenClRecovery));
       }
     }
-    int engineIndex = currentEngineN;
     Thread recovery =
         new Thread(
             () -> {
               boolean restartStarted = false;
               try {
                 attempt.restartClosedEngine(
-                    engineIndex,
                     null,
-                    detail -> {
-                      isDownWithError = true;
-                      SwingUtilities.invokeLater(
-                          () ->
-                              tryToDignostic(
-                                  buildEngineExitDiagnostic(
-                                      text(
-                                          "BundledEngineStartup.openclRecoveryFailed",
-                                          "NVIDIA OpenCL compatibility recovery failed.")),
-                                  false));
-                    });
+                    detail ->
+                        reportRecoveryFailure(
+                            "BundledEngineStartup.openclRecoveryFailed",
+                            "NVIDIA OpenCL compatibility recovery failed."));
                 restartStarted = true;
               } catch (IOException | RuntimeException failure) {
                 failure.printStackTrace();
@@ -16085,6 +16165,7 @@ public class Leelaz {
       engineArbitrationLock().notifyAll();
     }
     Menu.requestBreadthAdmissionRefresh();
+    runLifecycleWaiters();
     if (advanceOrdinaryQueue) {
       try {
         trySendCommandFromQueue();
@@ -16383,6 +16464,7 @@ public class Leelaz {
     }
     if (ended) {
       Menu.requestBreadthAdmissionRefresh();
+      runLifecycleWaiters();
       trySendCommandFromQueue();
     }
   }
@@ -17573,6 +17655,7 @@ public class Leelaz {
     synchronized (engineArbitrationLock()) {
       finishForegroundRestoreLifecycleLocked();
     }
+    runLifecycleWaiters();
   }
 
   private void finishForegroundRestoreLifecycleLocked() {
@@ -18595,16 +18678,22 @@ public class Leelaz {
       this.operation = operation;
     }
 
-    public void restartClosedEngine(int index) throws IOException {
-      restartClosedEngine(index, null);
+    /** Whether this attempt still waits for its restart: neither consumed, closed nor cancelled. */
+    synchronized boolean isPending() {
+      return operation != null && operation.state.get() == AutomaticRestartState.RESERVED;
     }
 
-    public void restartClosedEngine(int index, Runnable afterBoardRestore) throws IOException {
-      restartClosedEngine(index, afterBoardRestore, null);
+    public void restartClosedEngine() throws IOException {
+      restartClosedEngine(null);
     }
 
-    void restartClosedEngine(
-        int index, Runnable afterBoardRestore, Consumer<String> onFailure) throws IOException {
+    public void restartClosedEngine(Runnable afterBoardRestore) throws IOException {
+      restartClosedEngine(afterBoardRestore, null);
+    }
+
+    /** Starts the engine at the number it has in the catalog at that moment. */
+    void restartClosedEngine(Runnable afterBoardRestore, Consumer<String> onFailure)
+        throws IOException {
       AutomaticRestartOperation ownedOperation;
       synchronized (this) {
         ownedOperation = operation;
@@ -18613,7 +18702,7 @@ public class Leelaz {
       if (ownedOperation == null) {
         throw new IllegalStateException("Automatic restart attempt has already been consumed");
       }
-      ownedOperation.start(index, afterBoardRestore, onFailure);
+      ownedOperation.start(afterBoardRestore, onFailure);
     }
 
     @Override
@@ -18931,8 +19020,7 @@ public class Leelaz {
       }
     }
 
-    private void start(int index, Runnable completion, Consumer<String> onFailure)
-        throws IOException {
+    private void start(Runnable completion, Consumer<String> onFailure) throws IOException {
       if (!state.compareAndSet(AutomaticRestartState.RESERVED, AutomaticRestartState.STARTING)) {
         throw new IllegalStateException("Automatic restart attempt has already been settled");
       }
@@ -18945,7 +19033,11 @@ public class Leelaz {
         isPondering = false;
         isLoaded = false;
         canCheckAlive = false;
-        startEngine(index);
+        requireAutomaticRestartNotCancelled();
+        // The catalog knows the number even of an engine whose own start was not recorded.
+        startEngine(EngineManager.currentSlot(Leelaz.this, Math.max(startedEngineN, 0)));
+        // A cancellation that came before the new process was bound could not stop it.
+        requireAutomaticRestartNotCancelled();
         if (deferResumeUntilCompletion) restartedBinding = currentReaderStreamBinding();
         Thread synchronization =
             new Thread(
@@ -18953,6 +19045,7 @@ public class Leelaz {
                 "lizzie-automatic-engine-restart");
         synchronization.start();
       } catch (IOException | RuntimeException | Error failure) {
+        stopRemovedEngine();
         Throwable cleanupFailure =
             failBeforeFence(
                 safeFailureDetail(failure, "automatic engine restart failed"));
@@ -18962,13 +19055,10 @@ public class Leelaz {
     }
 
     private void awaitReadinessAndConverge() {
-      if (!waitForAutomaticRestartReadiness()) {
+      if (!waitForAutomaticRestartReadiness() || !beginConvergence()) {
         reportAutomaticRestartSettlementFailure(
             "Automatic restart readiness failure cleanup failed",
             failBeforeFence("automatic engine restart did not become ready"));
-        return;
-      }
-      if (!state.compareAndSet(AutomaticRestartState.STARTING, AutomaticRestartState.CONVERGING)) {
         return;
       }
       try {
@@ -19140,7 +19230,12 @@ public class Leelaz {
       }
       Throwable settlementFailure = null;
       try {
-        failCapturedEndpointsClosed();
+        if (current == AutomaticRestartState.STARTING && removedFromCatalog) {
+          // Nothing was sent to the mirror yet, so it stays usable.
+          isLoaded = false;
+        } else {
+          failCapturedEndpointsClosed();
+        }
         markLifecycleBoardSynchronizationFailed(
             detail, preserveUnrestoredState || engineStateUnrestored);
       } catch (RuntimeException | Error failure) {
@@ -19157,6 +19252,36 @@ public class Leelaz {
       isLoaded = false;
       if (frozenMirror != null) {
         frozenMirror.isLoaded = false;
+      }
+    }
+
+    /** Ends this restart because its engine's entry was removed. */
+    private void cancel() {
+      AutomaticRestartState reached;
+      synchronized (this) {
+        reached = state.get();
+      }
+      if (reached == AutomaticRestartState.CONVERGING
+          || reached == AutomaticRestartState.FENCE_PENDING) {
+        // The mirror takes part in the restore by now; breaking it off would close the mirror too.
+        completionClaim.runAfterEndpointRelease(this::stopRemovedEngine);
+        return;
+      }
+      abandon();
+      if (state.get() != AutomaticRestartState.ABANDONED) stopRemovedEngine();
+    }
+
+    private synchronized boolean beginConvergence() {
+      return !removedFromCatalog
+          && state.compareAndSet(AutomaticRestartState.STARTING, AutomaticRestartState.CONVERGING);
+    }
+
+    private void stopRemovedEngine() {
+      if (!removedFromCatalog) return;
+      try {
+        forceQuit();
+      } catch (RuntimeException failure) {
+        reportAutomaticRestartSettlementFailure("Automatic restart cancellation failed", failure);
       }
     }
 
@@ -19283,6 +19408,8 @@ public class Leelaz {
     private final Leelaz authority;
     private final Leelaz capturedMirror;
     private final Object owner;
+    /** The authority's automatic restart this claim completes, if it is one. */
+    private volatile AutomaticRestartOperation restart;
     private final AtomicBoolean fenceStarted = new AtomicBoolean(false);
     private final AtomicBoolean settled = new AtomicBoolean(false);
     private int pendingBoardSyncCount;
@@ -19561,6 +19688,10 @@ public class Leelaz {
       Throwable callbackFailure = null;
       for (Runnable callback : callbacks) {
         callbackFailure = runEngineCleanupStep(callbackFailure, callback);
+      }
+      callbackFailure = runEngineCleanupStep(callbackFailure, authority::runLifecycleWaiters);
+      if (capturedMirror != null) {
+        callbackFailure = runEngineCleanupStep(callbackFailure, capturedMirror::runLifecycleWaiters);
       }
       rethrowEngineCleanupFailure(callbackFailure);
     }
@@ -22258,7 +22389,7 @@ public class Leelaz {
         AtomicReference<String> failure = new AtomicReference<>();
         normalQuit();
         shutdown();
-        owned.restartClosedEngine(currentEngineN,
+        owned.restartClosedEngine(
             () -> COMMAND_DISPATCH_EXECUTOR.execute(() -> {
               try {
               runtimeThreadRestoreReserved = false;
@@ -25427,15 +25558,18 @@ public class Leelaz {
     Object expectedEngineIncarnation = captureEngineIncarnationFence();
     EngineStartupDiagnostics.Attempt diagnosticAttempt = startupDiagnosticAttempt;
     EngineFailedMessage.runOnEventDispatchThreadAndWait(
-        () ->
-            showDiagnosticOnEventDispatchThread(
-                message,
-                isModal,
-                primaryGeneration,
-                primaryEngine,
-                expectedEngineIncarnation,
-                true,
-                diagnosticAttempt));
+        () -> {
+          // A modal window would also keep the cancelled restart from letting go of the engine.
+          if (isAutomaticRestartCancelled()) return;
+          showDiagnosticOnEventDispatchThread(
+              message,
+              isModal,
+              primaryGeneration,
+              primaryEngine,
+              expectedEngineIncarnation,
+              true,
+              diagnosticAttempt);
+        });
   }
 
   void tryToDignosticForTerminalReader(
@@ -25538,7 +25672,7 @@ public class Leelaz {
   }
 
   private boolean shouldOpenInteractiveDiagnostic() {
-    if (isDeferredEngineGameRecoveryStartup()) {
+    if (isDeferredEngineGameRecoveryStartup() || isAutomaticRestartCancelled()) {
       return false;
     }
     return shouldOpenInteractiveDiagnostic(Lizzie.isFirstLaunchSession(), null);
@@ -25592,8 +25726,9 @@ public class Leelaz {
   //		return switching;
   //	}
 
+  /** This engine's number in the catalog now, or -1 if it never started or its entry was removed. */
   public int currentEngineN() {
-    return currentEngineN;
+    return EngineManager.currentSlot(this, startedEngineN);
   }
 
   private long beginBundledStartup(Path engineExecutable) {
@@ -25877,7 +26012,6 @@ public class Leelaz {
       normalQuit();
       shutdown();
       attempt.restartClosedEngine(
-          currentEngineN,
           () -> {
             if (!failed.get()) threadPolicyReloadPending = false;
           },
