@@ -116,6 +116,26 @@ HOSTED_RUNS = {
                 '
             - name: Save this job's Maven repository
         """),
+        (run_local_ci.ENGINE_PROCESS_TESTS, """
+            - name: Run Linux engine process verification
+              if: ${{ runner.os == 'Linux' }}
+              timeout-minutes: 10
+              env:
+                LANG: C.UTF-8
+                LC_ALL: C.UTF-8
+              run: xvfb-run -a -s '-screen 0 1920x1080x24 -nolisten tcp' python3 scripts/run_local_ci.py --profile ${{ matrix.profile }} --group engine-process --require-clean --summary-dir target/local-ci/${{ matrix.summary }}
+            - name: Run native Windows engine process verification
+        """),
+        (run_local_ci.ENGINE_PROCESS_TESTS, """
+            - name: Run native Windows engine process verification
+              if: ${{ runner.os == 'Windows' }}
+              shell: pwsh
+              timeout-minutes: 10
+              run: python scripts/run_local_ci.py --profile ${{ matrix.profile }} --group engine-process --require-clean --summary-dir target/local-ci/${{ matrix.summary }}
+            - name: Save this job's Maven repository
+        """),
+    ),
+    "macos-check.yml": (
         (run_local_ci.NATIVE_CLIPBOARD_TESTS, """
             - name: Verify native pasteboard ownership and cross-process copying
               run: >-
@@ -136,24 +156,6 @@ HOSTED_RUNS = {
         ((), """
             - name: Package the shaded jar as the macOS release does
               run: ./mvnw -B -DskipTests package
-            - name: Save this job's Maven repository
-        """),
-        (run_local_ci.ENGINE_PROCESS_TESTS, """
-            - name: Run Linux engine process verification
-              if: ${{ runner.os == 'Linux' }}
-              timeout-minutes: 10
-              env:
-                LANG: C.UTF-8
-                LC_ALL: C.UTF-8
-              run: xvfb-run -a -s '-screen 0 1920x1080x24 -nolisten tcp' python3 scripts/run_local_ci.py --profile ${{ matrix.profile }} --group engine-process --require-clean --summary-dir target/local-ci/${{ matrix.summary }}
-            - name: Run native Windows engine process verification
-        """),
-        (run_local_ci.ENGINE_PROCESS_TESTS, """
-            - name: Run native Windows engine process verification
-              if: ${{ runner.os == 'Windows' }}
-              shell: pwsh
-              timeout-minutes: 10
-              run: python scripts/run_local_ci.py --profile ${{ matrix.profile }} --group engine-process --require-clean --summary-dir target/local-ci/${{ matrix.summary }}
             - name: Save this job's Maven repository
         """),
     ),
@@ -232,6 +234,8 @@ HOSTED_RUNS = {
         """),
     ),
 }
+# ci.yml calls every workflow in HOSTED_RUNS but these: itself, and the check that starts on its own.
+NOT_CALLED = {"ci.yml", "macos-check.yml"}
 # test_maven_build_policy keeps every other way to start Maven out of the workflows. A new script
 # that runs tests belongs here too.
 RUNS_TESTS = re.compile(r"mvnw|run_local_ci|run_acceptance|run_windows_ci_diagnostics")
@@ -242,7 +246,7 @@ def hosted_display_tests(workflows: dict[str, str]) -> tuple[set[str], list[str]
     hosted, problems = set(), []
     calls = [line.strip() for name in HOSTED_RUNS for line in workflows[name].splitlines()
              if re.search(r"uses:.*\.github/workflows/", line)]
-    if sorted(calls) != sorted(f"uses: ./.github/workflows/{name}" for name in HOSTED_RUNS if name != "ci.yml"):
+    if sorted(calls) != sorted(f"uses: ./.github/workflows/{name}" for name in HOSTED_RUNS if name not in NOT_CALLED):
         problems.append(f"HOSTED_RUNS lists other workflows than ci.yml calls: {calls}")
     for name, runs in HOSTED_RUNS.items():
         lines = [line.strip() for line in workflows[name].splitlines()]
@@ -341,7 +345,7 @@ class ReleaseWorkflowResilienceTest(unittest.TestCase):
 
         root = ROOT
         ci = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        job = ci.split("  desktop-smoke:\n", 1)[1].split("\n  native-clipboard-macos:", 1)[0]
+        job = ci.split("  desktop-smoke:\n", 1)[1].split("\n  engine-process:", 1)[0]
         self.assertIn("-screen 0 3840x2160x24", job)
         self.assertIn("--profile portable --group desktop --require-clean", job)
         self.assertIn("target/provenance-ui", job)
@@ -563,7 +567,7 @@ class HostedDisplayTestsTest(unittest.TestCase):
         self.assertEqual([], hosted_display_tests(workflows)[1])
         for name, old, new in (
             ("ci.yml", "portable-desktop/full\n", "portable-desktop/full --dry-run\n"),
-            ("ci.yml", "target/local-ci/native-clipboard\n", "target/local-ci/native-clipboard\n          --dry-run\n"),
+            ("macos-check.yml", "target/local-ci/native-clipboard\n", "target/local-ci/native-clipboard\n          --dry-run\n"),
             ("ci.yml", "    uses: ./.github/workflows/fox-search.yml", "    # uses: ./.github/workflows/fox-search.yml"),
             ("ci.yml", "\n  ci-required:\n", "\n  more:\n    uses: './.github/workflows/more.yml'\n  ci-required:\n"),
             ("ci.yml", "      - name: Run repository checks\n",

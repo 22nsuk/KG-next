@@ -699,8 +699,12 @@ class LeelazExclusiveRemoteGtpSessionTest {
       assertTrue(acquisition.lease() != null);
       assertTrue(acquisition.lease().isOwned());
       assertEquals(null, engine.beginEngineModeReservation());
+      AtomicInteger freed = new AtomicInteger();
+      engine.runWhenLifecycleIsFree(freed::incrementAndGet);
+      assertEquals(0, freed.get());
 
       engine.endExclusiveGtpSession();
+      assertEquals(1, freed.get());
       Leelaz.EngineModeReservation reservation = engine.beginEngineModeReservation();
       assertTrue(reservation != null);
       assertTrue(engine.hasExclusiveGtpWorkInProgress());
@@ -2148,17 +2152,21 @@ class LeelazExclusiveRemoteGtpSessionTest {
   void foregroundRestoreWriteFailureRunsFailureCleanupInsteadOfSuccess() throws Exception {
     RestoreHarness harness = RestoreHarness.open(false, false);
     AtomicInteger failures = new AtomicInteger();
+    AtomicInteger freed = new AtomicInteger();
     try {
+      harness.engine.runWhenLifecycleIsFree(freed::incrementAndGet);
       assertTrue(
           harness.engine.endForegroundAnalysisLease(
               harness.owner, harness.completions::incrementAndGet, failures::incrementAndGet));
       installFailOnceOutput(harness.engine);
       Lizzie.frame = null;
+      assertEquals(0, freed.get());
 
       assertTrue(dispatch(harness.engine, "=800000001"));
       assertTrue(dispatch(harness.engine, ""));
       waitUntil(() -> failures.get() == 1);
 
+      assertEquals(1, freed.get());
       assertFalse(harness.engine.isLoaded());
       assertEquals(0, harness.completions.get());
       assertFalse(harness.engine.hasExclusiveGtpWorkInProgress());

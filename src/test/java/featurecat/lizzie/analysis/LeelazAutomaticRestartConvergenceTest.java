@@ -25,6 +25,7 @@ import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.rules.Zobrist;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
+import featurecat.lizzie.util.Utils;
 import java.awt.Window;
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
@@ -191,7 +192,7 @@ class LeelazAutomaticRestartConvergenceTest {
       engine.processDead = true;
       engine.Pondering();
       EngineManager manager = new EngineManager(List.of(engine));
-      manager.restartUnresponsiveRemoteEngine(engine, 0);
+      manager.restartUnresponsiveRemoteEngine(engine);
 
       assertTrue(
           engine.startCompleted.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
@@ -287,7 +288,7 @@ class LeelazAutomaticRestartConvergenceTest {
       engine.Pondering();
 
       EngineManager manager = new EngineManager(List.of(engine));
-      manager.restartUnresponsiveRemoteEngine(engine, 0);
+      manager.restartUnresponsiveRemoteEngine(engine);
       assertTrue(engine.startCompleted.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       assertTrue(board.previousMove(false));
       engine.publishReady();
@@ -375,6 +376,72 @@ class LeelazAutomaticRestartConvergenceTest {
           restored.get(ASYNC_STEP_SECONDS, TimeUnit.SECONDS).overrideState());
       assertEquals(1, engine.resumeCount.get(), "captured ponder intent resumes only after handback");
       assertEquals(1, callbacks.get());
+    }
+  }
+
+  @Test
+  void threadSettingRestartsAfterACatalogReorderStartTheSameEntry() throws Exception {
+    try (RestartTestEnvironment env = RestartTestEnvironment.open()) {
+      ConvergingRestartLeelaz engine = new ConvergingRestartLeelaz();
+      engine.freshReaderOnStart = true;
+      env.publish(engine, boardWithHistory(snapshotHistoryWithTail(false)));
+      engine.started = engine.isLoaded = engine.isKatago = true;
+      try (StartedCatalogEntry entry = new StartedCatalogEntry(engine)) {
+        entry.refresh("First", "Last", StartedCatalogEntry.NAME);
+        Leelaz.RuntimeSearchThreads original = engine.captureRuntimeSearchThreads();
+        assertEquals(10, original.apply(10).get(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
+        var restored =
+            original.prepareRestore().execute(next -> CompletableFuture.completedFuture(null));
+        assertTrue(engine.startCompleted.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
+        assertEquals(2, engine.startedIndex);
+        assertTrue(
+            waitForRawCommandPrefix(engine.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
+        invokeFenceResponse(engine);
+        restored.get(ASYNC_STEP_SECONDS, TimeUnit.SECONDS);
+
+        engine.startedIndex = -1;
+        setField(engine, "threadPolicyReloadPending", true);
+        assertTrue(engine.applySavedThreadPolicy(Utils.getEngineData().get(2)));
+        assertEquals(2, engine.startedIndex);
+        assertEquals(StartedCatalogEntry.NAME, engine.currentEnginename);
+        assertTrue(
+            waitForRawCommandPrefix(engine.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
+        invokeFenceResponse(engine);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(ASYNC_STEP_SECONDS);
+        while (!engineModeAdmissionOpen(engine) && System.nanoTime() < deadline) Thread.sleep(5);
+        assertTrue(engineModeAdmissionOpen(engine));
+      }
+    }
+  }
+
+  @Test
+  void removingTheEntryDuringTheBoardRestoreStopsTheEngineOnceTheMirrorIsRestored()
+      throws Exception {
+    try (RestartTestEnvironment env = RestartTestEnvironment.open()) {
+      ConvergingRestartLeelaz engine = new ConvergingRestartLeelaz();
+      ConvergingRestartLeelaz primary = new ConvergingRestartLeelaz();
+      Lizzie.config.extraMode = ExtraMode.Double_Engine;
+      env.publish(primary, boardWithHistory(snapshotHistoryWithTail(false)));
+      Lizzie.leelaz2 = engine;
+      engine.started = engine.isLoaded = primary.started = primary.isLoaded = true;
+      Leelaz.AutomaticRestartAttempt attempt = engine.beginAutomaticEngineRestartAttempt();
+      assertNotNull(attempt);
+      CountDownLatch completed = new CountDownLatch(1);
+      attempt.restartClosedEngine(completed::countDown);
+      assertTrue(
+          waitForRawCommandPrefix(engine.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
+      assertTrue(
+          waitForRawCommandPrefix(primary.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
+
+      engine.setRemovedFromCatalog(true);
+
+      assertTrue(engine.isStarted(), "breaking the shared restore off would close the primary");
+      invokeFenceResponse(engine);
+      invokeFenceResponse(primary);
+      assertTrue(completed.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
+      assertFalse(engine.isStarted(), "the removed engine is stopped before anyone goes on");
+      assertTrue(primary.isStarted() && primary.isLoaded());
+      assertTrue(engineModeAdmissionOpen(primary));
     }
   }
 
@@ -540,7 +607,7 @@ class LeelazAutomaticRestartConvergenceTest {
       Leelaz.AutomaticRestartAttempt attempt = engine.beginAutomaticEngineRestartAttempt();
       assertNotNull(attempt);
       CountDownLatch completed = new CountDownLatch(1);
-      attempt.restartClosedEngine(0, completed::countDown);
+      attempt.restartClosedEngine(completed::countDown);
 
       assertTrue(
           waitForRawCommandPrefix(engine.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
@@ -582,9 +649,7 @@ class LeelazAutomaticRestartConvergenceTest {
       Leelaz.AutomaticRestartAttempt attempt = engine.beginAutomaticEngineRestartAttempt();
       assertNotNull(attempt);
       AtomicInteger completionCount = new AtomicInteger();
-      attempt.restartClosedEngine(
-          0,
-          () -> {
+      attempt.restartClosedEngine(() -> {
             completionCount.incrementAndGet();
             throw new IllegalStateException("controlled completion observer failure");
           });
@@ -616,9 +681,7 @@ class LeelazAutomaticRestartConvergenceTest {
       AtomicInteger completionCount = new AtomicInteger();
       AtomicInteger failureCount = new AtomicInteger();
       AtomicBoolean admissionOpenInCompletion = new AtomicBoolean(false);
-      attempt.restartClosedEngine(
-          0,
-          () -> {
+      attempt.restartClosedEngine(() -> {
             completionCount.incrementAndGet();
             admissionOpenInCompletion.set(engineModeAdmissionOpen(engine));
             completed.countDown();
@@ -698,9 +761,7 @@ class LeelazAutomaticRestartConvergenceTest {
       AtomicInteger commandFailureObserverCount = new AtomicInteger();
       AtomicInteger failureCount = new AtomicInteger();
       AtomicInteger completionCount = new AtomicInteger();
-      attempt.restartClosedEngine(
-          0,
-          () -> {
+      attempt.restartClosedEngine(() -> {
             completionCount.incrementAndGet();
             completed.countDown();
           },
@@ -754,9 +815,7 @@ class LeelazAutomaticRestartConvergenceTest {
         AtomicInteger completionCount = new AtomicInteger();
         AtomicInteger failureCount = new AtomicInteger();
         AtomicBoolean admissionOpenInCompletion = new AtomicBoolean(false);
-        attempt.restartClosedEngine(
-            0,
-            () -> {
+        attempt.restartClosedEngine(() -> {
               completionCount.incrementAndGet();
               admissionOpenInCompletion.set(engineModeAdmissionOpen(engine));
               completed.countDown();
@@ -900,7 +959,7 @@ class LeelazAutomaticRestartConvergenceTest {
       Leelaz.AutomaticRestartAttempt attempt = engine.beginAutomaticEngineRestartAttempt();
       assertNotNull(attempt, "automatic restart reservation must be admitted");
       CountDownLatch completed = new CountDownLatch(1);
-      attempt.restartClosedEngine(0, completed::countDown);
+      attempt.restartClosedEngine(completed::countDown);
 
       assertTrue(
           firstLoadSgfReceived.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
@@ -953,7 +1012,7 @@ class LeelazAutomaticRestartConvergenceTest {
       Leelaz.AutomaticRestartAttempt attempt = engine.beginAutomaticEngineRestartAttempt();
       assertNotNull(attempt, "automatic restart reservation must be admitted");
       CountDownLatch completed = new CountDownLatch(1);
-      attempt.restartClosedEngine(0, completed::countDown);
+      attempt.restartClosedEngine(completed::countDown);
 
       assertTrue(
           firstLoadSgfReceived.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
@@ -997,7 +1056,7 @@ class LeelazAutomaticRestartConvergenceTest {
       Leelaz.AutomaticRestartAttempt attempt = engine.beginAutomaticEngineRestartAttempt();
       assertNotNull(attempt);
       CountDownLatch completed = new CountDownLatch(1);
-      attempt.restartClosedEngine(0, completed::countDown);
+      attempt.restartClosedEngine(completed::countDown);
 
       assertTrue(completed.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       assertFalse(engine.isLoaded(), "the authority must fail closed after readiness timeout");
@@ -1038,7 +1097,7 @@ class LeelazAutomaticRestartConvergenceTest {
       Leelaz.AutomaticRestartAttempt attempt = engine.beginAutomaticEngineRestartAttempt();
       assertNotNull(attempt);
       CountDownLatch completed = new CountDownLatch(1);
-      attempt.restartClosedEngine(0, completed::countDown);
+      attempt.restartClosedEngine(completed::countDown);
 
       assertTrue(
           firstLoadSgfReceived.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
@@ -1108,7 +1167,7 @@ class LeelazAutomaticRestartConvergenceTest {
       Leelaz.AutomaticRestartAttempt attempt = engine.beginAutomaticEngineRestartAttempt();
       assertNotNull(attempt);
       CountDownLatch completed = new CountDownLatch(1);
-      attempt.restartClosedEngine(0, completed::countDown);
+      attempt.restartClosedEngine(completed::countDown);
 
       assertTrue(
           firstLoadSgfReceived.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
@@ -1182,7 +1241,7 @@ class LeelazAutomaticRestartConvergenceTest {
       Leelaz.AutomaticRestartAttempt attempt = engine.beginAutomaticEngineRestartAttempt();
       assertNotNull(attempt);
       CountDownLatch completed = new CountDownLatch(1);
-      attempt.restartClosedEngine(0, completed::countDown);
+      attempt.restartClosedEngine(completed::countDown);
 
       assertTrue(
           firstLoadSgfReceived.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
@@ -1269,7 +1328,7 @@ class LeelazAutomaticRestartConvergenceTest {
       Leelaz.AutomaticRestartAttempt attempt = engine.beginAutomaticEngineRestartAttempt();
       assertNotNull(attempt);
       CountDownLatch completed = new CountDownLatch(1);
-      attempt.restartClosedEngine(0, completed::countDown);
+      attempt.restartClosedEngine(completed::countDown);
 
       assertTrue(
           firstLoadSgfReceived.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
@@ -1329,7 +1388,7 @@ class LeelazAutomaticRestartConvergenceTest {
       Leelaz.AutomaticRestartAttempt attempt = engine.beginAutomaticEngineRestartAttempt();
       assertNotNull(attempt);
       CountDownLatch completed = new CountDownLatch(1);
-      attempt.restartClosedEngine(0, completed::countDown);
+      attempt.restartClosedEngine(completed::countDown);
 
       assertTrue(
           engine.startCompleted.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
@@ -1394,7 +1453,7 @@ class LeelazAutomaticRestartConvergenceTest {
       Leelaz.AutomaticRestartAttempt attempt = engine.beginAutomaticEngineRestartAttempt();
       assertNotNull(attempt);
       CountDownLatch completed = new CountDownLatch(1);
-      attempt.restartClosedEngine(0, completed::countDown);
+      attempt.restartClosedEngine(completed::countDown);
 
       assertTrue(
           waitForRawCommandPrefix(
@@ -1460,9 +1519,7 @@ class LeelazAutomaticRestartConvergenceTest {
       assertNotNull(attempt);
       CountDownLatch completed = new CountDownLatch(1);
       AtomicBoolean admissionOpenInCompletion = new AtomicBoolean(false);
-      attempt.restartClosedEngine(
-          0,
-          () -> {
+      attempt.restartClosedEngine(() -> {
             admissionOpenInCompletion.set(
                 engineModeAdmissionOpen(engine) && engineModeAdmissionOpen(mirror));
             completed.countDown();
@@ -1474,7 +1531,7 @@ class LeelazAutomaticRestartConvergenceTest {
 
       assertThrows(
           IllegalStateException.class,
-          () -> engine.restartClosedEngine(0),
+          () -> engine.restartClosedEngine(),
           "a duplicate restart during the blocked restore must be rejected");
       engine.sendCommand("play B Q4");
       assertFalse(
@@ -1545,7 +1602,7 @@ class LeelazAutomaticRestartConvergenceTest {
           engine.beginAutomaticEngineRestartAttempt();
       assertNotNull(successorAttempt);
       CountDownLatch completed = new CountDownLatch(1);
-      successorAttempt.restartClosedEngine(0, completed::countDown);
+      successorAttempt.restartClosedEngine(completed::countDown);
 
       assertTrue(
           waitForRawCommandPrefix(engine.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
@@ -1613,7 +1670,7 @@ class LeelazAutomaticRestartConvergenceTest {
       Leelaz.AutomaticRestartAttempt attempt = engine.beginAutomaticEngineRestartAttempt();
       assertNotNull(attempt);
       CountDownLatch completed = new CountDownLatch(1);
-      attempt.restartClosedEngine(0, completed::countDown);
+      attempt.restartClosedEngine(completed::countDown);
 
       assertTrue(
           firstLoadSgfReceived.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
@@ -1670,9 +1727,7 @@ class LeelazAutomaticRestartConvergenceTest {
       assertNotNull(attempt);
       CountDownLatch completed = new CountDownLatch(1);
       AtomicBoolean admissionOpenInCompletion = new AtomicBoolean(false);
-      attempt.restartClosedEngine(
-          0,
-          () -> {
+      attempt.restartClosedEngine(() -> {
             admissionOpenInCompletion.set(
                 engineModeAdmissionOpen(engine) && engineModeAdmissionOpen(mirror));
             completed.countDown();
@@ -1717,9 +1772,7 @@ class LeelazAutomaticRestartConvergenceTest {
       assertNotNull(attempt);
       CountDownLatch completed = new CountDownLatch(1);
       AtomicBoolean handlersRetiredInCallback = new AtomicBoolean(false);
-      attempt.restartClosedEngine(
-          0,
-          () -> {
+      attempt.restartClosedEngine(() -> {
             try {
               handlersRetiredInCallback.set(
                   pendingBoardSynchronizationHandlerCount(engine) == 0
@@ -2169,6 +2222,7 @@ class LeelazAutomaticRestartConvergenceTest {
     private final Map<String, Stone> engineStones = new HashMap<>();
     private final CountDownLatch startCompleted = new CountDownLatch(1);
     private volatile ExactSnapshotRestoreProtocolFixture.Transport transport;
+    private volatile int startedIndex = -1;
     private CommandHook beforeCommand;
     private int failLoadSgfAt = Integer.MAX_VALUE;
     private boolean delayReadyAfterStart;
@@ -2279,6 +2333,8 @@ class LeelazAutomaticRestartConvergenceTest {
 
     @Override
     public void startEngine(int index) {
+      startedIndex = index;
+      if (!savedEntryId.isEmpty()) getEngineName(index);
       bindCurrentPrimaryEngineGeneration();
       started = true;
       isLoaded = !delayReadyAfterStart;

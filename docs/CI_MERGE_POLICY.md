@@ -10,8 +10,8 @@ PR을 병합하는 것만으로 GitHub의 보호 설정이 활성화되지는 �
 main의 필수 상태 검사는 **`ci-required`** 하나로 유지한다. 모든 PR에서
 `repository-checks`의 성공을 요구한다. 문서 전용으로 판정된 PR을 제외하면
 script, Linux/Windows Java, Java 17, desktop과
-engine-process matrix도 모두 성공해야 한다. macOS ARM64 클립보드 검사도 같은 조건으로
-실행하지만 `ci-required`는 그 결과를 기다리지 않는다(아래 "macOS 클립보드 검사는 릴리스 전에 확인").
+engine-process matrix도 모두 성공해야 한다. macOS ARM64 클립보드 검사는 CI에 들지 않고
+따로 실행한다(아래 "macOS 클립보드 검사는 CI 밖에서 매일 실행").
 
 Fox Search Regression, B11 Speed Notice UI, Native Windows Engine Acceptance,
 Acceptance integration(SGF UI·Linux CPU)은
@@ -27,20 +27,44 @@ Acceptance integration(SGF UI·Linux CPU)은
 특히 Native Windows 검사는 고정 소스에서 빌드한 CPU 엔진을 쓰며 모든 배포
 카탈로그 엔진이나 GPU 패키지의 수용 검사를 대신하지 않는다.
 
-### macOS 클립보드 검사는 릴리스 전에 확인
+### macOS 클립보드 검사는 CI 밖에서 매일 실행
 
-`native-clipboard-macos`는 `ci-required`의 `needs`에도, `ci_acceptance.py`의 판정 목록에도
-없다. macOS ARM64 runner 미배정이 되풀이되어, 다른 검사를 모두 통과한 PR도 필수 판정이
-실패했다. 그래서 서버의 필수 검사 규칙을 꺼야 했고, 그동안은 다른 job의 실패도 병합을
-막지 못했다. macOS job 하나를 빼고 나머지 job의 병합 차단을 되살린다.
+`native-clipboard-macos`는 CI가 아니라 `macos-check.yml`(macOS Check)에서 실행한다. PR과 main push는
+이 job을 시작하지 않는다. GitHub의 macOS arm64 runner가 자주 모자라, 배정받지 못한 job이 약 15분 뒤
+취소되면서 다른 검사를 모두 통과한 CI 실행까지 실패로 남겼기 때문이다. 2026년 12월 1~23일에 실패나
+취소로 끝난 이 저장소와 KataGo 포크의 CI 실행 275건 가운데 201건은 macOS runner 미배정만이 원인이었다.
+같은 기간 미배정 비율은 평일 18시~다음 날 9시가 77%, 평일 9~18시가 22%, 주말이 1%였다(한국 시간).
 
-- job은 그대로 실행한다. 실제 macOS 호스트에서 필수 사례의 누락·skip·실패·오류를 거부하는
-  기준과 증거 업로드도 그대로다. `continue-on-error`를 쓰지 않으므로 이 job이 실패하거나
-  취소되면 CI 실행 전체가 실패로 남는다.
-- main push에서는 macOS 릴리스가 시작하는 Maven 캐시(seed)를 계속 만든다.
-- 대가: macOS에서만 나는 회귀는 PR 단계에서 병합을 막지 못한다.
-- 보완: 릴리스 전에 릴리스 커밋의 main CI에서 이 job이 성공했는지 확인한다.
-  runner를 받지 못해 취소됐으면 이 job을 다시 실행하고, 성공한 결과 없이 릴리스하지 않는다.
+- 매일 11:17, 12:47, 14:17, 15:47(한국 시간)에 main의 최신 커밋을 검사한다. 같은 커밋으로 main에서 이 job이
+  이미 성공했으면 건너뛴다. tag나 다른 브랜치에서 수동으로 성공한 것은 세지 않는다. 그 실행은 main의
+  Maven 캐시(seed)를 만들지 않기 때문이다. 실패나 취소 뒤에는 다음 시각에 다시 시도하며, 하루 네 번을 넘지 않는다.
+- 실제 macOS 호스트에서 필수 사례의 누락·skip·실패·오류를 거부하는 기준과 증거 업로드는 그대로다.
+  `continue-on-error`를 쓰지 않으므로 이 job이 실패하거나 취소되면 macOS Check 실행이 실패로 남는다.
+- macOS 릴리스가 시작하는 Maven 캐시(seed)는 main에서 돈 이 검사가 만든다.
+- macOS 동작을 바꾸는 PR은 병합 전에 PR head에서 수동으로 실행한다. `--ref`는 이 저장소의 브랜치와 tag만
+  찾는다. 포크 PR의 브랜치 이름을 그대로 넣으면 실행되지 않거나, 이름이 같은 이 저장소의 브랜치(예: `main`)를
+  검사한다. 포크 PR은 변경을 먼저 검토하고, head 커밋을 이 저장소의 임시 브랜치로 올려 실행한다.
+  PR head에 `macos-check.yml`이 없으면 main을 먼저 반영한다.
+
+  ```sh
+  gh pr view <번호> --repo 22nsuk/KG-next --json isCrossRepository,headRefName,headRefOid
+  # isCrossRepository가 false일 때 (이 저장소의 브랜치)
+  gh workflow run macos-check.yml --repo 22nsuk/KG-next --ref <headRefName>
+  # isCrossRepository가 true일 때 (포크 PR)
+  git fetch https://github.com/22nsuk/KG-next.git refs/pull/<번호>/head
+  git push https://github.com/22nsuk/KG-next.git <headRefOid>:refs/heads/macos-check/pr-<번호>
+  gh workflow run macos-check.yml --repo 22nsuk/KG-next --ref macos-check/pr-<번호>
+  # 실행이 끝난 뒤
+  gh api "repos/22nsuk/KG-next/commits/<headRefOid>/check-runs?filter=all&per_page=100" --paginate \
+    --jq '.check_runs[] | select(.name == "native-clipboard-macos") | [.name, .conclusion, .head_sha, .html_url] | @tsv'
+  ```
+
+  마지막 명령은 그 커밋에서 실행된 결과만 보여 준다. `native-clipboard-macos`가 `success`여야 PR head를
+  검증한 것이다. PR에 새 커밋이 올라오면 다시 실행한다. 임시 브랜치는 확인한 뒤 지운다. 체크 결과는
+  커밋에 남는다.
+- 대가: macOS에서만 나는 회귀는 병합 뒤에 드러난다. runner 부족이 이어지면 하루를 넘길 수 있다.
+- 보완: 릴리스 전에 릴리스 커밋에서 이 job이 성공했는지 확인한다. 성공한 결과가 없으면 그 커밋이나
+  릴리스 tag에서 수동으로 실행하고, 성공한 결과 없이 릴리스하지 않는다.
   [릴리스 체크리스트](RELEASE_CHECKLIST.md)의 "1. 发布前"에 적었다.
 - 다른 job은 같은 이유로 빼지 않는다. 빼야 한다면 이 절처럼 이유·대가·보완을 적고
   CI·`ci_acceptance.py`·테스트·문서를 함께 고친다.
@@ -59,7 +83,8 @@ gh workflow run ci.yml --repo 22nsuk/KG-next --ref main -f expected_sha="${SHA:?
 문서 변경도 모든 실행을 요구한다. main이 이미 이동했다면 이전 SHA를 새 결과로 대신하지 않는다.
 릴리스 후보를 다시 정하고 그 SHA의 검증을 마칠 때까지 릴리스하지 않는다.
 실행 요청은 성공 증거가 아니다. 같은 저장소의 `ci.yml` 실행 하나에서 main·대상 SHA·전체 성공과
-`ci-required` 및 `native-clipboard-macos`의 실제 성공을 확인한다. 개별 수동 검사나 PR 결과는 인정하지 않는다.
+`ci-required`의 실제 성공을 확인한다. 개별 수동 검사나 PR 결과는 인정하지 않는다. macOS는 CI에 들지 않으므로
+같은 SHA의 `native-clipboard-macos` 성공을 macOS Check 실행에서 따로 확인한다.
 
 ## 선택과 생략
 
@@ -69,7 +94,7 @@ gh workflow run ci.yml --repo 22nsuk/KG-next --ref main -f expected_sha="${SHA:?
   복사를 검사한다. `SgfCopyDesktopTest`는 디스플레이를 필수로 요구하며,
   `ClipboardCopyTest`와 함께 `native-clipboard` 그룹에서 실행한다. 실제 macOS 호스트와
   두 클래스의 필수 사례 성공을 요구하며 누락·skip·실패·오류는 통과시키지 않는다.
-  이 job은 `ci-required`에 들지 않는다(위 절). ARM64 runner 미배정은 시험 실패와
+  이 job은 CI가 아니라 macOS Check에서 실행한다(위 절). ARM64 runner 미배정은 시험 실패와
   구분하되 성공으로 대체하지 않으며, 릴리스 전 확인에서 다시 실행해 성공을 받는다.
 - `WholeGameAnalysisDialogLayoutTest`의 레이아웃·분석 출처 UI·저장 결과 완료 사례는 같은 Java·폰트·화면을
   사용하는 desktop 전체 검사에 포함한다. 별도 runner와 컴파일은 제거하고, 필수 사례와
@@ -127,12 +152,12 @@ Python 검사도 실행한다. 이 모듈은 portable scripts 그룹에서 repos
 문서 PR에서는 native Windows·Java·desktop 실행을 생략하므로 플랫폼 검증을
 문서 PR마다 반복하지 않으며, 문서 소비 검사와 병합 후 main 전체 검사가 그 범위를 맡는다.
 
-`ci_acceptance.py`가 `native-clipboard-macos`를 뺀 모든 실행 job의 결과를 한 곳에서
+`ci_acceptance.py`가 CI의 모든 실행 job의 결과를 한 곳에서
 판정한다. repository 검사가 성공하고 전체 실행 필요 출력(`acceptance_required`)이 정확히 `false`일 때만
 선택 job의 `skipped`를 허용한다.
 문서 PR도 실패·취소·결과 누락·알 수 없는 결과는 거부하며, dependency 목록이 정책과
 달라도 실패한다. 선택 출력이 없거나 잘못되면 생략을 허용하지 않는다.
-`ci-required`는 `always()`와, `native-clipboard-macos`를 뺀 모든 job에 대한 `needs`를 유지한다.
+`ci-required`는 `always()`와, CI의 다른 모든 job에 대한 `needs`를 유지한다.
 생략 가능한 job을 별도의 필수 검사로 등록하거나 workflow 자체에 경로 필터를
 걸지 않는다. 필수 검사 결과가 보고되지 않아 PR이 계속 대기하는 상황을 피하기 위해서다.
 
@@ -204,14 +229,15 @@ main에 있는 동안, 게이트가 `auto`로 분류한 PR은 사람의 병합 �
   작게 바꾼 것. 기준은 `config.toml`의 `safe`·`safe_with_tests`·`limits`이며 `review`와
   `critical`은 지금처럼 사람이 병합한다.
 - 조건: 그 커밋의 검사가 모두 끝났고 실패·취소·대기가 하나도 없어야 한다. `ci-required`보다
-  좁다. `native-clipboard-macos`가 runner를 받지 못해 취소된 커밋은 `ci-required`가 통과해도
-  자동 병합하지 않는다. 그 job만 다시 실행하거나 사람이 병합한다.
+  좁다. macOS Check는 PR에서 자동으로 돌지 않으므로 보통 여기에 들지 않는다. PR 브랜치에서 수동으로
+  실행했다가 실패하거나 runner를 받지 못해 취소되면, `ci-required`가 통과해도 자동 병합하지 않는다.
+  그 job만 다시 실행하거나 사람이 병합한다.
 - 서버 규칙은 그대로다. `ci-required`와 strict 최신 base 검사를 우회하지 않으므로, base보다
   뒤처진 PR의 병합 요청은 GitHub이 거절하고 게이트 코멘트에 그 오류가 남는다.
 - 대가: 병합은 워크플로 토큰(`GITHUB_TOKEN`)이 한다. GitHub은 이 토큰이 만든 push로 새
-  워크플로를 시작하지 않으므로, 자동 병합된 커밋에서는 main push CI와 macOS 릴리스 캐시(seed)
-  생성이 돌지 않는다. 그 범위는 다음에 사람이 병합한 커밋의 main CI가 맡는다. 릴리스 전 확인은
-  [릴리스 체크리스트](RELEASE_CHECKLIST.md)대로 릴리스 커밋의 main CI에서 한다.
+  워크플로를 시작하지 않으므로, 자동 병합된 커밋에서는 main push CI가 돌지 않는다. 그 범위는 다음에
+  사람이 병합한 커밋의 main CI가 맡는다. macOS Check는 예약 실행이라 영향받지 않는다. 릴리스 전 확인은
+  [릴리스 체크리스트](RELEASE_CHECKLIST.md)대로 릴리스 커밋에서 한다.
 - 멈추기: PR 하나는 `gate:hold` 라벨을 붙인다. 전체는 `mode`를 `observe`로 되돌리고
   `pr-risk-gate-merge.yml`을 지운 PR을 병합한다(스킬의 `install.py --enforce off`).
 
@@ -288,6 +314,7 @@ GitHub Actions 실행이나 서버 규칙 활성화의 증거가 아니다.
   선택적 GUI skip과 명시한 필수 사례의 skip은 구별한다.
 - Runner 배정 실패는 실패 작업만 간격을 두고 재시도한다. 실제 테스트 실패는 먼저
   진단하며, 반복 재실행으로 성공 결과만 남기지 않는다. 외부 용량 부족을 숨기기 위한
-  timeout 확대·Intel 대체·무제한 자동 재시도는 도입하지 않는다. 필수 검사에서 뺀 것은
-  macOS 클립보드 검사 하나다. 실패를 숨긴 것이 아니라 확인 시점을 릴리스 전으로 옮겼다
-  ("macOS 클립보드 검사는 릴리스 전에 확인").
+  timeout 확대·Intel 대체·무제한 자동 재시도는 도입하지 않는다. CI에서 뺀 것은
+  macOS 클립보드 검사 하나다. 실패를 숨긴 것이 아니라 확인 시점을 매일의 예약 실행과 릴리스 전으로
+  옮겼다("macOS 클립보드 검사는 CI 밖에서 매일 실행"). 예약 실행은 실제 시험이 실패한 뒤에도 다음
+  시각에 다시 돌므로, 뒤에 성공했더라도 앞의 실패를 먼저 진단한다.

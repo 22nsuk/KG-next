@@ -146,12 +146,18 @@ class LeelazOpenClRecoveryTest {
       engine.started = true;
       engine.isLoaded = true;
 
-      invokeRead(engine);
-      assertTrue(engine.recoveryStarted.await(2, TimeUnit.SECONDS));
-      assertFalse(invokeOpenClRecovery(engine));
-      assertTrue(
-          engine.recoverySettled.await(2, TimeUnit.SECONDS),
-          "the failed recovery must settle before the fixture restores global state");
+      // The catalog is reordered while the engine runs; it must still restart as its own entry.
+      try (StartedCatalogEntry entry = new StartedCatalogEntry(engine)) {
+        entry.refresh("First", "Last", StartedCatalogEntry.NAME);
+        invokeRead(engine);
+        assertTrue(engine.recoveryStarted.await(2, TimeUnit.SECONDS));
+        assertFalse(invokeOpenClRecovery(engine));
+        assertTrue(
+            engine.recoverySettled.await(2, TimeUnit.SECONDS),
+            "the failed recovery must settle before the fixture restores global state");
+        assertEquals(2, engine.restartedIndex);
+        assertEquals(StartedCatalogEntry.NAME, engine.currentEnginename);
+      }
       assertEquals(1, process.destroyCount);
       assertFalse(engine.isStarted());
       assertEquals(1, engine.restartCount);
@@ -486,6 +492,7 @@ class LeelazOpenClRecoveryTest {
     private final CountDownLatch recoveryStarted = new CountDownLatch(1);
     private final CountDownLatch recoverySettled = new CountDownLatch(1);
     private int restartCount;
+    private volatile int restartedIndex = -1;
 
     private RecordingRecoveryLeelaz() throws Exception {
       super("");
@@ -494,6 +501,8 @@ class LeelazOpenClRecoveryTest {
     @Override
     public void startEngine(int index) throws IOException {
       restartCount++;
+      restartedIndex = index;
+      if (!savedEntryId.isEmpty()) getEngineName(index);
       recoveryStarted.countDown();
     }
 

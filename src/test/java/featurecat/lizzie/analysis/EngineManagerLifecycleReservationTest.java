@@ -487,6 +487,51 @@ class EngineManagerLifecycleReservationTest {
   }
 
   @Test
+  void updateEnginesRefusedByAnOccupiedPrimaryIsAppliedOnceThePrimaryIsFree() throws Exception {
+    UpdateEnginesState state = new UpdateEnginesState(19, 19);
+    try {
+      state.install();
+      Leelaz.EngineModeReservation mode =
+          state.previousForegroundEngine.beginEngineModeReservation();
+      state.manager.updateEngines();
+      assertTrue(state.manager.engineList.isEmpty(), "the occupied primary refuses the rebuild");
+
+      mode.close();
+      SwingUtilities.invokeAndWait(() -> {});
+
+      assertEquals(1, state.manager.engineList.size());
+      assertSame(state.manager.engineList.get(0), Lizzie.leelaz);
+      state.releaseStartup();
+      state.releaseBoardFence();
+      awaitEngineStartupReady();
+    } finally {
+      state.restore();
+    }
+  }
+
+  @Test
+  void updateEnginesEndsTheRestartOfAnEngineItReplaces() throws Exception {
+    UpdateEnginesState state = new UpdateEnginesState(19, 19);
+    try {
+      state.install();
+      Leelaz replaced = new Leelaz("replaced");
+      state.manager.engineList = new ArrayList<>(List.of(replaced));
+      Leelaz.AutomaticRestartAttempt attempt = replaced.beginAutomaticEngineRestartAttempt();
+      assertNotNull(attempt);
+
+      state.manager.updateEngines();
+
+      assertFalse(attempt.isPending(), "it would start an engine that no list has");
+      assertNull(replaced.beginAutomaticEngineRestartAttempt());
+      state.releaseStartup();
+      state.releaseBoardFence();
+      awaitEngineStartupReady();
+    } finally {
+      state.restore();
+    }
+  }
+
+  @Test
   void updateEnginesSameSizeFreezesExactRestoreBeforeReplacementStarts() throws Exception {
     UpdateEnginesState state = new UpdateEnginesState(19, 19);
     try {
@@ -4816,7 +4861,7 @@ class EngineManagerLifecycleReservationTest {
       EngineManager.isEmpty = false;
       EngineManager.currentEngineNo = 0;
 
-      manager.restartUnresponsiveRemoteEngine(engine, 0);
+      manager.restartUnresponsiveRemoteEngine(engine);
 
       assertTrue(engine.restartCompleted.await(2, TimeUnit.SECONDS));
       assertEquals(1, engine.restartCount);
@@ -4842,7 +4887,7 @@ class EngineManagerLifecycleReservationTest {
       EngineManager.isEmpty = false;
       EngineManager.currentEngineNo = 0;
 
-      manager.restartUnresponsiveRemoteEngine(engine, 0);
+      manager.restartUnresponsiveRemoteEngine(engine);
 
       assertTrue(engine.restartCompleted.await(2, TimeUnit.SECONDS));
       assertEquals(1, engine.restartCount);

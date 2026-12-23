@@ -327,7 +327,7 @@ release workflow/checklist identity、macOS signing security 以及 publisher/wo
 只有根目录 Markdown、`docs/` 下 Markdown/reStructuredText，以及 `docs/performance/` 下非执行的 CSV/JSON 测量记录改动可跳过其余执行 job；其他 JSON/CSV 不在例外内。
 含代码、资源、配置或未知路径的 PR，以及所有 main push 和 merge_group，仍执行
 `script-tests`、`windows-script-tests`、`java-linux`、`java17-web`、
-`java-windows`、`desktop-smoke`、`native-clipboard-macos`，以及 `engine-process` 的
+`java-windows`、`desktop-smoke`，以及 `engine-process` 的
 Linux/Xvfb 与原生 Windows 两个 matrix leg。
 Windows 脚本 job 依次运行 `windows/repository` 与 `windows/scripts`，摘要独立上传。
 两平台 Java job 保留全量测试、`LoggingProviderSmokeIT`、shaded JAR 和 JaCoCo（报告保留 7 天）；
@@ -338,12 +338,12 @@ JUnit/探针证据，不生成或合并 coverage 报告，因此这些 Maven 调
 TensorRT UI 也沿用这一设置。各组失败时仍尝试上传本组摘要；两个进程 leg 还始终上传
 `target/engine-process-smoke` 下的报告、日志和探针证据。
 
-`ci-required` 由 `ci_acceptance.py` 统一核验 repository 及除 `native-clipboard-macos` 外所有选中的执行 job。
+`ci-required` 由 `ci_acceptance.py` 统一核验 repository 及所有选中的执行 job。
 repository 及文档消费检查必须成功；只有成功的文档专用判定才允许其余 job 跳过。
 失败、取消、必需执行的跳过、缺失或未知结果均不能通过，dependency 列表不一致也失败。
-workflow 自身保持无路径过滤，汇总 gate 始终依赖除 `native-clipboard-macos` 外的所有 job 并使用 `always()`。
-macOS runner 经常未分配，所以这个 job 照常运行但 gate 不等它；发布前在该提交的 main CI 中确认它成功
-（见 [CI 合并策略](CI_MERGE_POLICY.md)）。
+workflow 自身保持无路径过滤，汇总 gate 始终依赖其他所有 job 并使用 `always()`。
+macOS runner 经常未分配，所以 `native-clipboard-macos` 不在 CI 里，由 `macos-check.yml` 每天在 main 上运行；
+改动 macOS 行为的 PR 在合并前手动运行它，发布前在该提交上确认它成功（见 [CI 合并策略](CI_MERGE_POLICY.md)）。
 Native Windows Engine Acceptance 补齐 Maven 依赖缓存，固定 native CPU 引擎仅在精确缓存未命中时构建，每次仍重新 audit、打包并执行原生用例。
 发布只接受目标 SHA 在 main 上同一次完整且成功的 `ci.yml` 运行（通常由 push 触发）；
 自动合并没有触发 push CI 时，只接受[合并策略](CI_MERGE_POLICY.md)限定的同一 SHA 恢复运行。

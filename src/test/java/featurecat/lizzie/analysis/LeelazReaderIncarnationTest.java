@@ -816,7 +816,7 @@ class LeelazReaderIncarnationTest {
       BufferedReader reboundReader =
           new BufferedReader(new InputStreamReader(bytes("D4\n"), StandardCharsets.UTF_8));
       setField(engine, "inputStream", reboundReader);
-      setField(engine, "currentEngineN", 0);
+      setField(engine, "startedEngineN", 0);
       Lizzie.leelaz = engine;
       Lizzie.engineManager = manager;
       EngineManager.resetEngineGameTransactionStateForTest();
@@ -1421,7 +1421,7 @@ class LeelazReaderIncarnationTest {
     }
 
     @Override
-    void restartUnresponsiveRemoteEngine(Leelaz engine, int index) {
+    void restartUnresponsiveRemoteEngine(Leelaz engine) {
       restartCount++;
     }
   }

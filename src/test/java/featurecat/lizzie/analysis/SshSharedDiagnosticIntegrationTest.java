@@ -487,7 +487,7 @@ class SshSharedDiagnosticIntegrationTest {
         assertNotNull(attempt);
         probe.bootstrapFinished = new CountDownLatch(1);
         start = new FutureTask<>(() -> {
-          attempt.restartClosedEngine(0, completed::countDown, failure::set);
+          attempt.restartClosedEngine(completed::countDown, failure::set);
           return null;
         });
         starter = new Thread(start, "test-ssh-automatic-restart");
