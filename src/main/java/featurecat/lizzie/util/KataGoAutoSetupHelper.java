@@ -148,8 +148,6 @@ public final class KataGoAutoSetupHelper {
   private static final String BUNDLED_2026_06_28B_DISPLAY_NAME = "28B 2026-06";
   public static final String HUMAN_SL_MODEL_FILE_NAME = "b18c384nbt-humanv0.bin.gz";
   public static final String HUMAN_SL_MODEL_DOWNLOAD_URL =
-      "https://download.goagent.top/models/humansl/" + HUMAN_SL_MODEL_FILE_NAME;
-  public static final String HUMAN_SL_MODEL_ORIGIN_URL =
       "https://media.katagotraining.org/uploaded/networks/models_extra/" + HUMAN_SL_MODEL_FILE_NAME;
   public static final long HUMAN_SL_MODEL_SIZE_BYTES = 99066230L;
   public static final String HUMAN_SL_MODEL_SHA256 =
@@ -1543,30 +1541,24 @@ public final class KataGoAutoSetupHelper {
 
   public static Path downloadHumanSlModel(ProgressListener listener, DownloadSession session)
       throws IOException {
-    return downloadHumanSlModel(listener, session, humanSlModelDownloadUrls());
-  }
-
-  static Path downloadHumanSlModel(
-      ProgressListener listener, DownloadSession session, List<String> sources) throws IOException {
-    Path model = installOfficialHumanSlModel(listener, session, sources);
+    Path model = installOfficialHumanSlModel(listener, session);
     rememberHumanSlModel(model);
     return model;
   }
 
   private static Path installOfficialHumanSlModel(
-      ProgressListener listener, DownloadSession session, List<String> sources) throws IOException {
+      ProgressListener listener, DownloadSession session) throws IOException {
     DownloadSession activeSession = session != null ? session : new DownloadSession();
     // The fixed target and .part file have one owner, including while cancellation unwinds.
     // Use a dedicated lock so unrelated model validation never waits for this download.
     synchronized (HUMAN_SL_INSTALL_LOCK) {
       activeSession.throwIfCancelled();
-      return installOfficialHumanSlModelLocked(listener, activeSession, sources);
+      return installOfficialHumanSlModelLocked(listener, activeSession);
     }
   }
 
   private static Path installOfficialHumanSlModelLocked(
-      ProgressListener listener, DownloadSession activeSession, List<String> sources)
-      throws IOException {
+      ProgressListener listener, DownloadSession activeSession) throws IOException {
     SetupSnapshot snapshot = inspectLocalSetup();
     Path modelsDir = humanSlModelsDir(snapshot.workingDir);
     Files.createDirectories(modelsDir);
@@ -1582,39 +1574,24 @@ public final class KataGoAutoSetupHelper {
     Files.deleteIfExists(target);
 
     Path temp = modelsDir.resolve(HUMAN_SL_MODEL_FILE_NAME + ".part");
-    IOException failure = null;
-    for (String source : sources) {
+    try {
+      downloadHumanSlModelTo(temp, listener, activeSession);
       activeSession.throwIfCancelled();
       try {
-        downloadHumanSlModelFromSource(source, temp, listener, activeSession);
-      } catch (DownloadCancelledException e) {
-        throw e;
-      } catch (IOException e) {
-        if (failure != null) {
-          e.addSuppressed(failure);
-        }
-        failure = e;
-        continue;
+        Files.move(
+            temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+      } catch (AtomicMoveNotSupportedException e) {
+        Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
       }
-      try {
-        activeSession.throwIfCancelled();
-        try {
-          Files.move(
-              temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (AtomicMoveNotSupportedException e) {
-          Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
-        }
-        return target;
-      } finally {
-        Files.deleteIfExists(temp);
-      }
+      return target;
+    } finally {
+      Files.deleteIfExists(temp);
     }
-    throw failure != null ? failure : new IOException("No HumanSL download source configured");
   }
 
-  private static void downloadHumanSlModelFromSource(
-      String source, Path temp, ProgressListener listener, DownloadSession activeSession)
-      throws IOException {
+  private static void downloadHumanSlModelTo(
+      Path temp, ProgressListener listener, DownloadSession activeSession) throws IOException {
+    String source = humanSlModelDownloadUrl();
     HttpURLConnection conn = null;
     try {
       conn = (HttpURLConnection) NetworkProxy.openConnection(URI.create(source).toURL());
@@ -1674,7 +1651,6 @@ public final class KataGoAutoSetupHelper {
       }
       verifyOfficialHumanSlModel(temp);
     } catch (IOException e) {
-      Files.deleteIfExists(temp);
       if (activeSession.isCancelled() && !(e instanceof DownloadCancelledException)) {
         throw new DownloadCancelledException(
             resource("AutoSetup.downloadCancelled", "Download cancelled."));
@@ -3818,11 +3794,9 @@ public final class KataGoAutoSetupHelper {
     }
   }
 
-  static List<String> humanSlModelDownloadUrls() {
+  static String humanSlModelDownloadUrl() {
     String value = System.getProperty(HUMAN_SL_MODEL_URL_PROPERTY, "").trim();
-    return value.isEmpty()
-        ? Arrays.asList(HUMAN_SL_MODEL_DOWNLOAD_URL, HUMAN_SL_MODEL_ORIGIN_URL)
-        : Collections.singletonList(value);
+    return value.isEmpty() ? HUMAN_SL_MODEL_DOWNLOAD_URL : value;
   }
 
   private static String humanSlModelSha256() {
