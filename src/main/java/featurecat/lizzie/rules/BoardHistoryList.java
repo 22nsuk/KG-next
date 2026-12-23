@@ -399,6 +399,21 @@ public class BoardHistoryList {
     return null;
   }
 
+  /** The number of the move that put this stone on the board, 0 for setup stones and empty points. */
+  int moveNumberOfStone(int x, int y) {
+    int index = getIndex(x, y);
+    Stone stone = head.getData().stones[index];
+    if (stone == Stone.EMPTY) return 0;
+    int[] point = {x, y};
+    for (BoardHistoryNode node = head;
+        node != null && node.getData().stones[index] == stone;
+        node = node.previous().orElse(null)) {
+      BoardData data = node.getData();
+      if (data.isMoveNode() && data.isSameCoord(point)) return data.moveNumber;
+    }
+    return 0;
+  }
+
   private record SetupEditNode(BoardHistoryNode source, BoardHistoryNode parent, boolean affected) {}
 
   /** Child view shared by edit replay, validation and restore copies. Ordinary SGF saves keep the live tree. */
@@ -996,21 +1011,21 @@ public class BoardHistoryList {
   }
 
   /**
-   * Returns the length of current branch
+   * Returns the length of current branch in moves; setup nodes do not count
    *
-   * @return length of current branch
+   * @return move number at the end of current branch
    */
   public int currentBranchLength() {
-    return getMoveNumber() + head.getDepth();
+    return getEnd().getData().moveNumber;
   }
 
   /**
-   * Returns the length of main trunk
+   * Returns the length of main trunk in moves; setup nodes do not count
    *
-   * @return length of main trunk
+   * @return move number at the end of main trunk
    */
   public int mainTrunkLength() {
-    return root().getDepth();
+    return getMainEnd().getData().moveNumber;
   }
 
   public BoardHistoryNode getStart() {
@@ -1420,16 +1435,14 @@ public class BoardHistoryList {
   }
 
   public boolean goToMoveNumber(int moveNumber, boolean withinBranch) {
-    int delta = moveNumber - this.getMoveNumber();
+    BoardHistoryNode destination = head.nodeAtMoveNumber(moveNumber);
+    boolean forward = getMoveNumber() < moveNumber;
     boolean moved = false;
-    for (int i = 0; i < Math.abs(delta); i++) {
-      if (withinBranch && delta < 0) {
-        BoardHistoryNode currentNode = this.getCurrentHistoryNode();
-        if (!currentNode.isFirstChild()) {
-          break;
-        }
+    while (head != destination) {
+      if (withinBranch && !forward && !head.isFirstChild()) {
+        break;
       }
-      if (!(delta > 0 ? next().isPresent() : previous().isPresent())) {
+      if (!(forward ? next().isPresent() : previous().isPresent())) {
         break;
       }
       moved = true;

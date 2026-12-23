@@ -1705,7 +1705,8 @@ public class MoveListFrame extends JFrame {
               int index = getMouseOverBigMistakeIndex(e.getX());
               if (index < 0) return;
               if (BigMistakeList.size() > index) {
-                Lizzie.board.goToMoveNumberBeyondBranch(BigMistakeList.get(index).moveNumber - 1);
+                Lizzie.board.goToPositionBeforeMoveBeyondBranch(
+                    BigMistakeList.get(index).moveNumber);
                 Lizzie.frame.clickbadmove = BigMistakeList.get(index).coords;
                 // mouseOverBigMistakeIndex = -1;
               }
@@ -1738,32 +1739,12 @@ public class MoveListFrame extends JFrame {
             }
             if (selectedIndex == 0) {
               int moveNumber = moveNumber(e.getX(), e.getY());
-              boolean noRefresh = false;
               if (moveNumber >= 0) {
                 BoardHistoryNode curNode = Lizzie.board.getHistory().getCurrentHistoryNode();
-                BoardHistoryNode mouseOverNode = curNode;
-                int curMoveNumber = mouseOverNode.getData().moveNumber;
-                if (curMoveNumber > moveNumber) {
-                  for (int i = 0; i < curMoveNumber - moveNumber; i++) {
-                    if (mouseOverNode.previous().isPresent())
-                      mouseOverNode = mouseOverNode.previous().get();
-                    else {
-                      noRefresh = true;
-                      break;
-                    }
-                  }
-                } else if (curMoveNumber < moveNumber) {
-                  for (int i = 0; i < moveNumber - curMoveNumber; i++) {
-                    if (mouseOverNode.next().isPresent())
-                      mouseOverNode = mouseOverNode.next().get();
-                    else {
-                      noRefresh = true;
-                      break;
-                    }
-                  }
+                curMouseOverNode = curNode.nodeAtMoveNumber(moveNumber);
+                if (curMouseOverNode != curNode || curNode.getData().moveNumber == moveNumber) {
+                  repaint();
                 }
-                curMouseOverNode = mouseOverNode;
-                if (!(curMouseOverNode == curNode && noRefresh)) repaint();
               }
             }
           }
@@ -7101,7 +7082,7 @@ public class MoveListFrame extends JFrame {
     if (this.showBranch.getSelectedIndex() == 0) {
       Lizzie.frame.moveToMainTrunk();
     }
-    Lizzie.board.goToMoveNumber(moveNumber - 1);
+    Lizzie.board.goToPositionBeforeMove(moveNumber);
     Lizzie.frame.clickbadmove = coords;
     Lizzie.frame.refresh();
     selectedorder = row + 1;
@@ -7118,7 +7099,7 @@ public class MoveListFrame extends JFrame {
     if (this.showBranch.getSelectedIndex() == 0) {
       Lizzie.frame.moveToMainTrunk();
     }
-    Lizzie.board.goToMoveNumber(moveNumber - 1);
+    Lizzie.board.goToPositionBeforeMove(moveNumber);
     Lizzie.frame.clickbadmove = coords;
     Lizzie.frame.repaint();
   }
@@ -7134,7 +7115,7 @@ public class MoveListFrame extends JFrame {
     if (this.showBranch.getSelectedIndex() == 0) {
       Lizzie.frame.moveToMainTrunk();
     }
-    Lizzie.board.goToMoveNumber(moveNumber - 1);
+    Lizzie.board.goToPositionBeforeMove(moveNumber);
     Lizzie.frame.clickbadmove = coords;
     Lizzie.frame.refresh();
   }
