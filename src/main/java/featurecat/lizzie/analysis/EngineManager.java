@@ -5835,11 +5835,6 @@ public class EngineManager {
       return activeName;
     }
 
-    /** The saved entry of the active engine, or "" when there is none. */
-    public String activeEntryId() {
-      return activeEngineIdentity == null ? "" : activeEngineIdentity.savedEntryId;
-    }
-
     public int targetIndex() {
       return currentSlot(targetEngineIdentity, targetIndex);
     }
@@ -6461,9 +6456,17 @@ public class EngineManager {
   }
 
   public boolean isEntrySwitchActive(String entryId, boolean main) {
-    EngineSwitchUiSnapshot snapshot = engineSwitchUiTracker.current(main);
+    return isEntrySwitchActive(entryId, engineSwitchUiTracker.current(main));
+  }
+
+  /**
+   * Whether the switch of {@code snapshot} ended with the saved entry in use and it still is. A
+   * finished switch keeps its phase when its engine ends or its entry is removed.
+   */
+  public boolean isEntrySwitchActive(String entryId, EngineSwitchUiSnapshot snapshot) {
     return snapshot.phase == EngineSwitchUiPhase.ACTIVE
-        && snapshot.activeEntryId().equals(entryId)
+        && snapshot.activeEngineIdentity != null
+        && snapshot.activeEngineIdentity.savedEntryId.equals(entryId)
         && isSnapshotActiveEngineAvailable(snapshot);
   }
 

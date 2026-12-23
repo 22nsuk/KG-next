@@ -553,41 +553,36 @@ class KataGoAutoSetupDialogLayoutTest {
         KataGoAutoSetupDialog.evaluateAppliedEngineWait(
             expectedToken,
             EngineManager.EngineSwitchUiPhase.SWITCHING,
-            "other",
-            expectedToken,
-            "saved"));
+            false,
+            expectedToken));
     assertEquals(
         KataGoAutoSetupDialog.AppliedEngineWaitState.ACTIVE,
         KataGoAutoSetupDialog.evaluateAppliedEngineWait(
             expectedToken,
             EngineManager.EngineSwitchUiPhase.ACTIVE,
-            "saved",
-            expectedToken,
-            "saved"));
+            true,
+            expectedToken));
     assertEquals(
         KataGoAutoSetupDialog.AppliedEngineWaitState.FAILED,
         KataGoAutoSetupDialog.evaluateAppliedEngineWait(
             expectedToken,
             EngineManager.EngineSwitchUiPhase.FAILED,
-            "other",
-            expectedToken,
-            "saved"));
+            false,
+            expectedToken));
     assertEquals(
         KataGoAutoSetupDialog.AppliedEngineWaitState.SUPERSEDED,
         KataGoAutoSetupDialog.evaluateAppliedEngineWait(
             expectedToken + 1,
             EngineManager.EngineSwitchUiPhase.ACTIVE,
-            "saved",
-            expectedToken,
-            "saved"));
+            true,
+            expectedToken));
     assertEquals(
         KataGoAutoSetupDialog.AppliedEngineWaitState.SUPERSEDED,
         KataGoAutoSetupDialog.evaluateAppliedEngineWait(
             expectedToken,
             EngineManager.EngineSwitchUiPhase.ACTIVE,
-            "other",
-            expectedToken,
-            "saved"));
+            false,
+            expectedToken));
   }
 
   @Test

@@ -7,11 +7,14 @@ import featurecat.lizzie.Config;
 import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.EngineManager;
+import featurecat.lizzie.analysis.EngineManager.EngineSwitchUiSnapshot;
 import featurecat.lizzie.analysis.Leelaz;
+import featurecat.lizzie.gui.KataGoAutoSetupDialog.AppliedEngineWaitState;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.SetupResult;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.SetupSnapshot;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -23,7 +26,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** The list can be edited between the save of a weight and the switch to the entry that has it. */
+/** The list can be edited at any time between the save of a weight and the report of its use. */
 class KataGoWeightReloadEntryTest {
   @TempDir Path root;
   private final Config previousConfig = Lizzie.config;
@@ -85,6 +88,74 @@ class KataGoWeightReloadEntryTest {
 
     assertEquals(List.of(), manager.targets);
     assertFalse(outcome.warning.isBlank(), "the weight was not applied");
+  }
+
+  @Test
+  void aReorderAfterTheSwitchLeavesTheWeightApplied() throws Exception {
+    long token = switchToB();
+
+    save("B", "A", "C");
+    manager.refreshEngineCatalog();
+
+    assertEquals(AppliedEngineWaitState.ACTIVE, waitState(token));
+  }
+
+  /** Nothing takes the place of the last entry, so no later switch replaces the finished one. */
+  @Test
+  void aRemovalAfterTheSwitchLeavesNoWeightApplied() throws Exception {
+    save("A", "B");
+    manager.refreshEngineCatalog();
+    long token = switchToB();
+
+    save("A");
+    manager.refreshEngineCatalog();
+
+    assertEquals(1, manager.engineList.size());
+    assertEquals(token, manager.engineSwitchUiSnapshot(true).token());
+    assertEquals(AppliedEngineWaitState.SUPERSEDED, waitState(token));
+  }
+
+  @Test
+  void anEngineThatEndedAfterTheSwitchLeavesNoWeightApplied() throws Exception {
+    long token = switchToB();
+
+    Lizzie.leelaz.started = false;
+
+    assertEquals(AppliedEngineWaitState.SUPERSEDED, waitState(token));
+  }
+
+  /** B is running, selected and reported as such; the setup window has not looked yet. */
+  private long switchToB() throws Exception {
+    Leelaz engine = manager.engineList.get(1);
+    engine.started = true;
+    engine.isLoaded = true;
+    Lizzie.leelaz = engine;
+    EngineManager.currentEngineNo = 1;
+    EngineManager.isEmpty = false;
+    Field field = EngineManager.class.getDeclaredField("engineSwitchUiTracker");
+    field.setAccessible(true);
+    Object tracker = field.get(manager);
+    Method begin =
+        tracker
+            .getClass()
+            .getDeclaredMethod(
+                "begin", boolean.class, int.class, String.class, int.class, String.class);
+    begin.setAccessible(true);
+    long token = ((EngineSwitchUiSnapshot) begin.invoke(tracker, true, 0, "A", 1, "B")).token();
+    Method succeed =
+        tracker
+            .getClass()
+            .getDeclaredMethod(
+                "succeed", long.class, boolean.class, int.class, String.class, Leelaz.class);
+    succeed.setAccessible(true);
+    succeed.invoke(tracker, token, true, 1, "B", engine);
+    assertEquals(AppliedEngineWaitState.ACTIVE, waitState(token));
+    return token;
+  }
+
+  private AppliedEngineWaitState waitState(long token) {
+    return KataGoAutoSetupDialog.evaluateAppliedEngineWait(
+        manager, manager.engineSwitchUiSnapshot(true), token, weightOfB.entryId);
   }
 
   private static KataGoAutoSetupDialog dialog() throws Exception {

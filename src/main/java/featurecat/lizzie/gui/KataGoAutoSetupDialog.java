@@ -5078,8 +5078,16 @@ public class KataGoAutoSetupDialog extends JDialog {
           reload.switchSnapshot.token());
       return;
     }
+    // Needed no switch when the reload looked; the engine or its entry may be gone since.
+    boolean stillActive =
+        result == null || reload.switchManager.isEntrySwitchActive(result.entryId, true);
     finishSetupApplied(
-        result, message, null, showSuccessPopup, includeWeightPathInPopup, weightSwitchToken);
+        result,
+        message,
+        stillActive ? null : text("AutoSetup.weightSwitchEngineChanged"),
+        showSuccessPopup,
+        includeWeightPathInPopup,
+        weightSwitchToken);
   }
 
   private long publishAcceptedWeightSwitch(SetupResult result, long requestedToken) {
@@ -5114,7 +5122,8 @@ public class KataGoAutoSetupDialog extends JDialog {
                       ? null
                       : manager.engineSwitchUiSnapshot(true);
               AppliedEngineWaitState waitState =
-                  evaluateAppliedEngineWait(engineState, engineSwitchToken, result.entryId);
+                  evaluateAppliedEngineWait(
+                      manager, engineState, engineSwitchToken, result.entryId);
               if (waitState == AppliedEngineWaitState.ACTIVE) {
                 source.stop();
                 pendingWeightSwitchTimer = null;
@@ -5179,20 +5188,25 @@ public class KataGoAutoSetupDialog extends JDialog {
   }
 
   static AppliedEngineWaitState evaluateAppliedEngineWait(
-      EngineManager.EngineSwitchUiSnapshot snapshot, long expectedToken, String entryId) {
+      EngineManager manager,
+      EngineManager.EngineSwitchUiSnapshot snapshot,
+      long expectedToken,
+      String entryId) {
     if (snapshot == null) {
       return AppliedEngineWaitState.SUPERSEDED;
     }
     return evaluateAppliedEngineWait(
-        snapshot.token(), snapshot.phase(), snapshot.activeEntryId(), expectedToken, entryId);
+        snapshot.token(),
+        snapshot.phase(),
+        manager.isEntrySwitchActive(entryId, snapshot),
+        expectedToken);
   }
 
   static AppliedEngineWaitState evaluateAppliedEngineWait(
       long snapshotToken,
       EngineManager.EngineSwitchUiPhase phase,
-      String activeEntryId,
-      long expectedToken,
-      String entryId) {
+      boolean entryActive,
+      long expectedToken) {
     if (expectedToken <= 0L || snapshotToken != expectedToken) {
       return AppliedEngineWaitState.SUPERSEDED;
     }
@@ -5200,7 +5214,7 @@ public class KataGoAutoSetupDialog extends JDialog {
       return AppliedEngineWaitState.FAILED;
     }
     if (phase == EngineManager.EngineSwitchUiPhase.ACTIVE) {
-      return activeEntryId.equals(entryId)
+      return entryActive
           ? AppliedEngineWaitState.ACTIVE
           : AppliedEngineWaitState.SUPERSEDED;
     }
