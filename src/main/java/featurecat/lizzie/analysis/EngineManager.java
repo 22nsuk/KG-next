@@ -4141,17 +4141,7 @@ public class EngineManager {
         switchEngine(preIndex, true);
       }
 
-      refreshEnginePkCombos(engineData);
-      LizzieFrame.menu.updateEngineMenu();
-      if (!isEmpty) {
-        Menu.engineMenu.setText(
-            "["
-                + (EngineManager.currentEngineNo > 0
-                    ? EngineManager.currentEngineNo + 1
-                    : engineNo + 1)
-                + "]: "
-                + Lizzie.leelaz.oriEnginename);
-      }
+      drawEngineCatalog(engineList, engineData);
       return true;
     } catch (IOException | RuntimeException | Error failure) {
       updateFailure = failure;
@@ -4422,26 +4412,27 @@ public class EngineManager {
       updateEnginesInTurn();
       return;
     }
+    drawEngineCatalog(refreshedEngines, engineData);
+  }
+
+  /** Draws on the event thread only, where no later list can be drawn between check and end. */
+  private void drawEngineCatalog(List<Leelaz> installed, ArrayList<EngineData> engineData) {
     runEngineSwitchUiUpdate(
         () -> {
           // A later update has drawn its own list, or is about to.
-          if (engineList != refreshedEngines) return;
-          refreshEngineSelectionControls(engineData);
+          if (engineList != installed) return;
+          refreshEnginePkCombos(engineData);
           if (LizzieFrame.menu != null) {
             LizzieFrame.menu.updateEngineMenu();
           }
-          List<Leelaz> displayedEngines = engineList;
           // The menu already shows a tool with its status, which this label would drop.
           if (Menu.engineMenu != null
               && !isEmpty
               && currentEngineNo >= 0
-              && currentEngineNo < displayedEngines.size()
-              && !displayedEngines.get(currentEngineNo).isBenchmark()) {
+              && currentEngineNo < installed.size()
+              && !installed.get(currentEngineNo).isBenchmark()) {
             Menu.engineMenu.setText(
-                "["
-                    + (currentEngineNo + 1)
-                    + "]: "
-                    + displayedEngines.get(currentEngineNo).oriEnginename);
+                "[" + (currentEngineNo + 1) + "]: " + installed.get(currentEngineNo).oriEnginename);
           }
         });
   }
@@ -4536,10 +4527,6 @@ public class EngineManager {
 
   private static JSONObject copyProfile(JSONObject profile) {
     return profile == null ? null : new JSONObject(profile.toString());
-  }
-
-  private void refreshEngineSelectionControls(ArrayList<EngineData> engineData) {
-    refreshEnginePkCombos(engineData);
   }
 
   private void refreshEnginePkCombos(ArrayList<EngineData> engineData) {
@@ -5848,6 +5835,11 @@ public class EngineManager {
       return activeName;
     }
 
+    /** The saved entry of the active engine, or "" when there is none. */
+    public String activeEntryId() {
+      return activeEngineIdentity == null ? "" : activeEngineIdentity.savedEntryId;
+    }
+
     public int targetIndex() {
       return currentSlot(targetEngineIdentity, targetIndex);
     }
@@ -6465,6 +6457,13 @@ public class EngineManager {
     EngineSwitchUiSnapshot snapshot = engineSwitchUiTracker.current(main);
     return snapshot.phase == EngineSwitchUiPhase.ACTIVE
         && snapshot.activeIndex() == index
+        && isSnapshotActiveEngineAvailable(snapshot);
+  }
+
+  public boolean isEntrySwitchActive(String entryId, boolean main) {
+    EngineSwitchUiSnapshot snapshot = engineSwitchUiTracker.current(main);
+    return snapshot.phase == EngineSwitchUiPhase.ACTIVE
+        && snapshot.activeEntryId().equals(entryId)
         && isSnapshotActiveEngineAvailable(snapshot);
   }
 
@@ -11528,6 +11527,22 @@ public class EngineManager {
   }
 
   /**
+   * Submits a switch to a saved entry, whose number may have changed since it was saved. Empty also
+   * when the entry is not in the installed list.
+   */
+  public Optional<EngineSwitchUiSnapshot> switchEntryTrackedIfAvailable(
+      String entryId, boolean isMain) {
+    List<Leelaz> catalog = engineList;
+    for (int i = 0; catalog != null && i < catalog.size(); i++) {
+      Leelaz entry = catalog.get(i);
+      if (entry.savedEntryId.equals(entryId)) {
+        return submitEngineSwitchIfAvailable(i, isMain, false, null, entry);
+      }
+    }
+    return Optional.empty();
+  }
+
+  /**
    * Switches an engine as part of a UI flow that already owns the foreground engine mode.
    *
    * <p>The retained reservation is accepted only for the current foreground engine. It allows the
@@ -11549,6 +11564,17 @@ public class EngineManager {
       boolean isMain,
       boolean showConflict,
       Leelaz.EngineModeReservation retainedForegroundReservation) {
+    return submitEngineSwitchIfAvailable(
+        index, isMain, showConflict, retainedForegroundReservation, null);
+  }
+
+  /** {@code expectedTarget}, unless null, must still have this number. */
+  private Optional<EngineSwitchUiSnapshot> submitEngineSwitchIfAvailable(
+      int index,
+      boolean isMain,
+      boolean showConflict,
+      Leelaz.EngineModeReservation retainedForegroundReservation,
+      Leelaz expectedTarget) {
     if (rejectForegroundEngineStartDuringSetup(showConflict)) return Optional.empty();
     if (engineList == null || index < 0 || index >= engineList.size()) {
       return Optional.empty();
@@ -11568,9 +11594,16 @@ public class EngineManager {
         return Optional.empty();
       }
     }
-    Leelaz submittedTarget = engineList.get(index);
-    EngineSwitchTransaction transaction =
-        tryBeginEngineSwitchTransaction(isMain, index, submittedTarget);
+    EngineSwitchTransaction transaction;
+    // A refresh installs its list under this lock, so the number still names the target here.
+    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+      Leelaz submittedTarget = index < engineList.size() ? engineList.get(index) : null;
+      if (submittedTarget == null
+          || (expectedTarget != null && submittedTarget != expectedTarget)) {
+        return Optional.empty();
+      }
+      transaction = tryBeginEngineSwitchTransaction(isMain, index, submittedTarget);
+    }
     if (transaction == null) {
       if (showConflict) {
         showForegroundEngineLeaseInUse();

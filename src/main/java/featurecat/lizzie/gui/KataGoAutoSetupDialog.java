@@ -4978,8 +4978,7 @@ public class KataGoAutoSetupDialog extends JDialog {
       EngineManager expectedManager) {
     Runnable reloadWork =
         () -> {
-          EngineReloadOutcome reload =
-              reloadRunningEngine(result == null ? -1 : result.engineIndex, expectedManager);
+          EngineReloadOutcome reload = reloadRunningEngine(result, expectedManager);
           SwingUtilities.invokeLater(
               () ->
                   handleRunningEngineReload(
@@ -5115,7 +5114,7 @@ public class KataGoAutoSetupDialog extends JDialog {
                       ? null
                       : manager.engineSwitchUiSnapshot(true);
               AppliedEngineWaitState waitState =
-                  evaluateAppliedEngineWait(engineState, engineSwitchToken, result.engineIndex);
+                  evaluateAppliedEngineWait(engineState, engineSwitchToken, result.entryId);
               if (waitState == AppliedEngineWaitState.ACTIVE) {
                 source.stop();
                 pendingWeightSwitchTimer = null;
@@ -5180,20 +5179,20 @@ public class KataGoAutoSetupDialog extends JDialog {
   }
 
   static AppliedEngineWaitState evaluateAppliedEngineWait(
-      EngineManager.EngineSwitchUiSnapshot snapshot, long expectedToken, int engineIndex) {
+      EngineManager.EngineSwitchUiSnapshot snapshot, long expectedToken, String entryId) {
     if (snapshot == null) {
       return AppliedEngineWaitState.SUPERSEDED;
     }
     return evaluateAppliedEngineWait(
-        snapshot.token(), snapshot.phase(), snapshot.activeIndex(), expectedToken, engineIndex);
+        snapshot.token(), snapshot.phase(), snapshot.activeEntryId(), expectedToken, entryId);
   }
 
   static AppliedEngineWaitState evaluateAppliedEngineWait(
       long snapshotToken,
       EngineManager.EngineSwitchUiPhase phase,
-      int activeIndex,
+      String activeEntryId,
       long expectedToken,
-      int engineIndex) {
+      String entryId) {
     if (expectedToken <= 0L || snapshotToken != expectedToken) {
       return AppliedEngineWaitState.SUPERSEDED;
     }
@@ -5201,7 +5200,7 @@ public class KataGoAutoSetupDialog extends JDialog {
       return AppliedEngineWaitState.FAILED;
     }
     if (phase == EngineManager.EngineSwitchUiPhase.ACTIVE) {
-      return activeIndex == engineIndex
+      return activeEntryId.equals(entryId)
           ? AppliedEngineWaitState.ACTIVE
           : AppliedEngineWaitState.SUPERSEDED;
     }
@@ -5335,7 +5334,7 @@ public class KataGoAutoSetupDialog extends JDialog {
     }
   }
 
-  private EngineReloadOutcome reloadRunningEngine(int engineIndex, EngineManager expectedManager) {
+  EngineReloadOutcome reloadRunningEngine(SetupResult result, EngineManager expectedManager) {
     if (!isCurrentEngineManager(expectedManager)) {
       return EngineReloadOutcome.failed(text("AutoSetup.weightSwitchRetry"));
     }
@@ -5346,9 +5345,11 @@ public class KataGoAutoSetupDialog extends JDialog {
       if (!isCurrentEngineManager(expectedManager)) {
         return EngineReloadOutcome.failed(text("AutoSetup.weightSwitchRetry"));
       }
-      if (engineIndex >= 0 && !expectedManager.isEngineSwitchActive(engineIndex, true)) {
+      // By entry: the list may have been reordered since the weight was saved in it.
+      String entryId = result == null ? null : result.entryId;
+      if (entryId != null && !expectedManager.isEntrySwitchActive(entryId, true)) {
         java.util.Optional<EngineManager.EngineSwitchUiSnapshot> submitted =
-            expectedManager.switchEngineTrackedIfAvailable(engineIndex, true);
+            expectedManager.switchEntryTrackedIfAvailable(entryId, true);
         if (!isCurrentEngineManager(expectedManager)) {
           return EngineReloadOutcome.failed(text("AutoSetup.weightSwitchRetry"));
         }
@@ -6591,8 +6592,8 @@ public class KataGoAutoSetupDialog extends JDialog {
     SUPERSEDED
   }
 
-  private static final class EngineReloadOutcome {
-    private final String warning;
+  static final class EngineReloadOutcome {
+    final String warning;
     private final EngineManager switchManager;
     private final EngineManager.EngineSwitchUiSnapshot switchSnapshot;
 

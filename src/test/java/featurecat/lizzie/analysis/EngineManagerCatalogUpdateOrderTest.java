@@ -221,10 +221,36 @@ class EngineManagerCatalogUpdateOrderTest {
     SwingUtilities.invokeAndWait(() -> {});
 
     assertEquals(List.of("C", "A", "B"), ids());
+    assertEquals(
+        List.of("[1]C", "[2]A", "[3]B"), gameControls(), "a game takes its numbers from them");
+  }
+
+  @Test
+  void aRebuildDuringAnOlderDrawingOfTheGameControlsIsDrawnAfterIt() throws Exception {
+    Gate drawing = new Gate();
+    ((SilentToolbar) LizzieFrame.toolbar).drawing = drawing;
+    drawing.arm();
+    save("A", "B", "C");
+    new Worker().finish();
+    drawing.awaitEntered();
+    try {
+      // Without A, the primary, this one rebuilds the list on its own thread.
+      save("C", "B");
+      new Worker().finish();
+    } finally {
+      drawing.release();
+    }
+    SwingUtilities.invokeAndWait(() -> {});
+
+    assertEquals(List.of("C", "B"), ids());
+    assertEquals(List.of("[1]C", "[2]B"), gameControls());
+  }
+
+  private static List<String> gameControls() {
     JComboBox<String> black = LizzieFrame.toolbar.enginePkBlack;
     List<String> shown = new ArrayList<>();
     for (int i = 0; i < black.getItemCount(); i++) shown.add(black.getItemAt(i));
-    assertEquals(List.of("[1]C", "[2]A", "[3]B"), shown, "a game takes its numbers from them");
+    return shown;
   }
 
   private static void save(String... names) {
@@ -373,6 +399,15 @@ class EngineManagerCatalogUpdateOrderTest {
   }
 
   private static final class SilentToolbar extends BottomToolbar {
+    /** Holds a drawing that has begun, when set. */
+    private volatile Gate drawing;
+
+    @Override
+    public void removeEngineLis() {
+      if (drawing != null) drawing.pass();
+      super.removeEngineLis();
+    }
+
     @Override
     public void reSetButtonLocation() {}
   }

@@ -685,20 +685,28 @@ public final class KataGoAutoSetupHelper {
 
   public static final class SetupResult {
     public final SetupSnapshot snapshot;
+    /** The saved entry. Its number, engineIndex, is only the one it had when it was saved. */
+    public final String entryId;
     public final int engineIndex;
     public final String engineName;
     public final boolean createdEngine;
 
     private SetupResult(
-        SetupSnapshot snapshot, int engineIndex, String engineName, boolean createdEngine) {
+        SetupSnapshot snapshot,
+        String entryId,
+        int engineIndex,
+        String engineName,
+        boolean createdEngine) {
       this.snapshot = snapshot;
+      this.entryId = entryId;
       this.engineIndex = engineIndex;
       this.engineName = engineName;
       this.createdEngine = createdEngine;
     }
 
     public SetupResult scanWeightCatalog() {
-      return new SetupResult(snapshot.scanWeightCatalog(), engineIndex, engineName, createdEngine);
+      return new SetupResult(
+          snapshot.scanWeightCatalog(), entryId, engineIndex, engineName, createdEngine);
     }
   }
 
@@ -2289,7 +2297,11 @@ public final class KataGoAutoSetupHelper {
         KataGoSetupProfileTransaction.save(
             snapshot, engineCommand, analysisCommand, analysisConfig, makeDefault, selection);
     return new SetupResult(
-        inspectSavedEngine(saved.entry()), saved.index(), saved.name(), saved.created());
+        inspectSavedEngine(saved.entry()),
+        saved.entry().id,
+        saved.index(),
+        saved.name(),
+        saved.created());
   }
 
   static boolean canUpdateAnalysisCommand() {

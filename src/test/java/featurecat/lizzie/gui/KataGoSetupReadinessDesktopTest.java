@@ -95,9 +95,9 @@ public class KataGoSetupReadinessDesktopTest {
     manager.refreshEngineCatalog();
     SetupSnapshot setup = KataGoAutoSetupHelper.inspectSavedEngine(entry);
     var constructor = SetupResult.class.getDeclaredConstructor(
-        SetupSnapshot.class, int.class, String.class, boolean.class);
+        SetupSnapshot.class, String.class, int.class, String.class, boolean.class);
     constructor.setAccessible(true);
-    SetupResult applied = constructor.newInstance(setup, 0, entry.name, false);
+    SetupResult applied = constructor.newInstance(setup, entry.id, 0, entry.name, false);
     AtomicReference<KataGoAutoSetupDialog> shown = new AtomicReference<>();
     AtomicReference<Timer> timer = new AtomicReference<>();
     String successMessage = "선택한 엔진 적용 완료";
