@@ -65,6 +65,8 @@ public class MoveListFrame extends JFrame {
   private int DOT_RADIUS = 3;
   private int[] origParams = {0, 0, 0, 0};
   private int[] params = {0, 0, 0, 0, 0};
+  // What the last paint of a difference graph put on screen, topmost bar last.
+  private final List<GraphBar> graphBars = new ArrayList<>();
   private double maxcoreMean = 30.0;
   public JPanel tablePanel;
   JPanel filterPanel = new JPanel();
@@ -1705,14 +1707,19 @@ public class MoveListFrame extends JFrame {
               int index = getMouseOverBigMistakeIndex(e.getX());
               if (index < 0) return;
               if (BigMistakeList.size() > index) {
-                Lizzie.board.goToMoveNumberBeyondBranch(BigMistakeList.get(index).moveNumber - 1);
+                int mistakeMove = BigMistakeList.get(index).moveNumber;
+                if (showsMainTrunk()) {
+                  Lizzie.board.goToPositionBeforeMoveOnMainTrunk(mistakeMove);
+                } else {
+                  Lizzie.board.goToPositionBeforeMoveBeyondBranch(mistakeMove);
+                }
                 Lizzie.frame.clickbadmove = BigMistakeList.get(index).coords;
                 // mouseOverBigMistakeIndex = -1;
               }
             } else {
               if (Lizzie.board.isPkBoard || selectedIndex >= 4) return;
               int moveNumber = moveNumber(e.getX(), e.getY());
-              Lizzie.board.goToMoveNumberBeyondBranch(moveNumber);
+              goToGraphMove(moveNumber);
             }
             repaint();
           }
@@ -1738,32 +1745,12 @@ public class MoveListFrame extends JFrame {
             }
             if (selectedIndex == 0) {
               int moveNumber = moveNumber(e.getX(), e.getY());
-              boolean noRefresh = false;
               if (moveNumber >= 0) {
                 BoardHistoryNode curNode = Lizzie.board.getHistory().getCurrentHistoryNode();
-                BoardHistoryNode mouseOverNode = curNode;
-                int curMoveNumber = mouseOverNode.getData().moveNumber;
-                if (curMoveNumber > moveNumber) {
-                  for (int i = 0; i < curMoveNumber - moveNumber; i++) {
-                    if (mouseOverNode.previous().isPresent())
-                      mouseOverNode = mouseOverNode.previous().get();
-                    else {
-                      noRefresh = true;
-                      break;
-                    }
-                  }
-                } else if (curMoveNumber < moveNumber) {
-                  for (int i = 0; i < moveNumber - curMoveNumber; i++) {
-                    if (mouseOverNode.next().isPresent())
-                      mouseOverNode = mouseOverNode.next().get();
-                    else {
-                      noRefresh = true;
-                      break;
-                    }
-                  }
+                curMouseOverNode = graphLine().nodeAtMoveNumber(moveNumber);
+                if (curMouseOverNode != curNode || curNode.getData().moveNumber == moveNumber) {
+                  repaint();
                 }
-                curMouseOverNode = mouseOverNode;
-                if (!(curMouseOverNode == curNode && noRefresh)) repaint();
               }
             }
           }
@@ -1774,7 +1761,7 @@ public class MoveListFrame extends JFrame {
           public void mouseDragged(MouseEvent e) {
             if (Lizzie.board.isPkBoard || selectedIndex >= 4) return;
             int moveNumber = moveNumber(e.getX(), e.getY());
-            Lizzie.board.goToMoveNumberBeyondBranch(moveNumber);
+            goToGraphMove(moveNumber);
             repaint();
           }
         });
@@ -3175,10 +3162,25 @@ public class MoveListFrame extends JFrame {
     }
   }
 
+  private boolean showsMainTrunk() {
+    return showBranch.getSelectedIndex() == 0;
+  }
+
+  private BoardHistoryNode graphLine() {
+    BoardHistoryList history = Lizzie.board.getHistory();
+    return showsMainTrunk() ? history.getMainEnd() : history.getCurrentHistoryNode();
+  }
+
+  private void goToGraphMove(int moveNumber) {
+    if (moveNumber < 0) return; // outside the graph
+    if (showsMainTrunk()) Lizzie.board.goToMoveNumberOnMainTrunk(moveNumber);
+    else Lizzie.board.goToMoveNumberBeyondBranch(moveNumber);
+  }
+
   private int getMouseOverBigMistakeIndex(int y) {
     int width = params[2];
     if (width <= 10) return -1;
-    return (y / (width / 10));
+    return y * 10 / width; // the cells that drawOneBigMistakePoint centers its points in
   }
 
   private int moveNumber(int x, int y) {
@@ -3192,20 +3194,89 @@ public class MoveListFrame extends JFrame {
     //  int height = params[3];
     int numMoves = params[4];
     if (origPosx <= x && x < origPosx + origWidth && origPosy <= y && y < origPosy + origHeight) {
-      // x == posx + (movenum * width / numMoves) ==> movenum = ...
-      int movenum;
-      // movenum == moveNumber - 1 ==> moveNumber = ...
       if (selectedIndex == 2 || selectedIndex == 3) {
-        movenum = Math.round((x - posx) * (numMoves - 1) / (float) width);
-        return movenum
-            + ((Lizzie.config.matchAiFirstMove) > 0 ? (Lizzie.config.matchAiFirstMove) : 1);
-      } else {
-        movenum = Math.round((x - posx) * numMoves / (float) width);
-        return movenum + 1;
+        return barMoveNumber(x, y, posx, width, numMoves);
       }
+      // x == posx + (movenum * width / numMoves) ==> movenum = ...
+      // movenum == moveNumber - 1 ==> moveNumber = ...
+      int movenum = Math.round((x - posx) * numMoves / (float) width);
+      return movenum + 1;
     } else {
       return -1;
     }
+  }
+
+  /** The move at the left edge of the graph. The difference graphs can start later in the game. */
+  private int firstGraphMove() {
+    boolean difference = selectedIndex == 2 || selectedIndex == 3;
+    return difference && Lizzie.config.matchAiFirstMove > 1 ? Lizzie.config.matchAiFirstMove : 1;
+  }
+
+  /**
+   * A painted bar. Clicks look these up, so a move without one cannot take a bar's place.
+   *
+   * @param end where the next bar may start; the gap up to there belongs to this bar
+   */
+  private record GraphBar(Rectangle painted, int end, int moveNumber) {
+    boolean covers(int x) {
+      return painted.x <= x && x < end;
+    }
+
+    /** 0 on the bar itself. A bar under this one can show through the gap, so the gap is not. */
+    int distance(int x, int y) {
+      int beside = Math.max(0, x - (painted.x + painted.width - 1));
+      int below = y - (painted.y + painted.height - 1);
+      return beside + Math.max(0, Math.max(painted.y - y, below));
+    }
+  }
+
+  /**
+   * Each move has a slot in the difference graphs. A bar fills its slot, or, with only one color
+   * shown, reaches half a slot further on each side.
+   *
+   * @return where this half slot starts, from the left edge of the graph
+   */
+  private static int halfSlotStart(int halfSlot, int width, int numMoves) {
+    return Math.floorDiv(halfSlot * width, 2 * numMoves);
+  }
+
+  /** Paints a bar down from the zero line, or up from it for a negative height in percent. */
+  private void drawBar(
+      Graphics2D g,
+      int moveNumber,
+      double barHeight,
+      int posx,
+      int posy,
+      int width,
+      int height,
+      int numMoves) {
+    boolean single = checkBlack.isSelected() != checkWhite.isSelected();
+    int halfSlot = 2 * (moveNumber - firstGraphMove());
+    int zeroLine = posy + height - (int) (height * 3 / 8);
+    Rectangle bar =
+        new Rectangle(
+            posx + halfSlotStart(single ? halfSlot - 1 : halfSlot, width, numMoves),
+            barHeight > 0 ? zeroLine : (int) (zeroLine + barHeight * height / 100),
+            (single ? 2 : 1) * width / numMoves - (single ? 1 : 0),
+            (int) (Math.abs(barHeight) * height / 100));
+    if (bar.isEmpty()) return;
+    g.fillRect(bar.x, bar.y, bar.width, bar.height);
+    int end = posx + halfSlotStart(single ? halfSlot + 3 : halfSlot + 2, width, numMoves);
+    graphBars.add(new GraphBar(bar, end, moveNumber));
+  }
+
+  /** The bar at this point, else the nearest one above or below it, else the slot's own move. */
+  private int barMoveNumber(int x, int y, int posx, int width, int numMoves) {
+    GraphBar nearest = null;
+    for (GraphBar bar : graphBars) {
+      if (!bar.covers(x)) continue;
+      // Bars of one color overlap when that color plays twice in a row. Later ones are on top.
+      if (nearest == null || bar.distance(x, y) <= nearest.distance(x, y)) nearest = bar;
+    }
+    if (nearest != null) return nearest.moveNumber();
+    if (width <= 0 || numMoves <= 0) return -1;
+    int slot = Math.floorDiv((x - posx + 1) * numMoves - 1, width);
+    return firstGraphMove() + Math.max(-1, Math.min(slot, numMoves));
   }
 
   private Font makeFont(Font fontBase, int style) {
@@ -3303,8 +3374,8 @@ public class MoveListFrame extends JFrame {
   public void draw(Graphics2D g, int posx, int posy, int width, int height) {
     BoardHistoryNode curMove = Lizzie.board.getHistory().getCurrentHistoryNode();
     BoardHistoryNode node = curMove;
-    BoardHistoryNode lastMove = Lizzie.board.getHistory().getEnd();
     // maxcoreMean = 30.0;
+    graphBars.clear();
 
     // draw background rectangle
     //    final Paint gradient =
@@ -3319,8 +3390,8 @@ public class MoveListFrame extends JFrame {
 
     g.setColor(new Color(150, 150, 150));
 
-    if (selectedIndex != 0) g.fillRect(posx, posy, width + 5, height);
-    else g.fillRect(posx, posy, width + 2, height);
+    int paintedWidth = width + (selectedIndex != 0 ? 5 : 2); // reaches into the right margin
+    g.fillRect(posx, posy, paintedWidth, height);
     var contribution = Lizzie.frame.contributeEngine;
     if (Lizzie.board.isPkBoard && (contribution == null || !contribution.isShowingGame())) {
       g.setColor(new Color(0, 0, 0, 180));
@@ -3355,7 +3426,7 @@ public class MoveListFrame extends JFrame {
     // record parameters (before resizing) for calculating moveNumber
     origParams[0] = posx;
     origParams[1] = posy;
-    origParams[2] = width;
+    origParams[2] = paintedWidth;
     origParams[3] = height;
 
     // resize the box now so it's inside the border
@@ -3372,8 +3443,8 @@ public class MoveListFrame extends JFrame {
       if (selectedIndex == 2 || selectedIndex == 3) {
         g.setStroke(new BasicStroke(1));
         g.setColor(Color.WHITE);
-        g.drawLine(0, posy, origParams[2] + 5, posy);
-        g.drawLine(0, posy + height, origParams[2] + 5, posy + height);
+        g.drawLine(0, posy, paintedWidth, posy);
+        g.drawLine(0, posy + height, paintedWidth, posy + height);
       }
     }
     // draw lines marking 50% 60% 70% etc.
@@ -5129,18 +5200,17 @@ public class MoveListFrame extends JFrame {
     // double lastWr2 = 50;
     boolean lastNodeOk = false;
     // boolean inFirstPath = true;
-    int movenum = node.getData().moveNumber - 1;
-    if (selectedIndex == 2 || selectedIndex == 3)
-      movenum =
-          movenum
-              - ((Lizzie.config.matchAiFirstMove - 1) > 0
-                  ? (Lizzie.config.matchAiFirstMove - 1)
-                  : 0);
+    int firstIndex = firstGraphMove();
+    // A setup node repeats the number of the move before it and shares that move's place.
+    int movenum = node.getData().moveNumber - firstIndex;
     int lastOkMove = -1;
     int lastOkMoveSave = -1;
     double lastWrSave = 50;
     double lastMatchValueB = 0;
     double lastMatchValueW = 0;
+    // Where each color is next to play. Past the end, that is one move further for both.
+    int nextTurnB = movenum + 1;
+    int nextTurnW = movenum + 1;
 
     double cwr = -1;
     String moveNumString = "";
@@ -5396,7 +5466,7 @@ public class MoveListFrame extends JFrame {
                 }
               }
               if (lastOkMove > 0) {
-                if (lastNodeOk) {
+                if (lastNodeOk || lastOkMove == movenum) {
                   if (node.getData().moveNumber + 1 <= Lizzie.config.matchAiLastMove
                       && (node.getData().moveNumber) >= Lizzie.config.matchAiFirstMove)
                     g.setColor(Color.CYAN);
@@ -5454,17 +5524,22 @@ public class MoveListFrame extends JFrame {
           case 1:
             double matchValue = getMatchValue(node);
             double lastMatchValue = 0;
+            boolean blackTurn = node.getData().blackToPlay;
+            int nextTurn = blackTurn ? nextTurnB : nextTurnW;
+            if (blackTurn) nextTurnB = movenum;
+            else nextTurnW = movenum;
             if (analyzed >= 1) {
-              if (node.getData().blackToPlay) {
+              if (blackTurn) {
                 g.setColor(new Color(0, 0, 0, 200));
                 lastMatchValue = lastMatchValueB;
               } else {
                 g.setColor(new Color(255, 255, 255, 200));
                 lastMatchValue = lastMatchValueW;
               }
-              if (node != lastMove) {
+              // Setup can give the turn back to a color, or repeat it in the same place.
+              if (node.next().isPresent() && nextTurn != movenum) {
                 g.drawLine(
-                    posx + ((movenum + 2) * width / numMoves),
+                    posx + (nextTurn * width / numMoves),
                     posy
                         + height
                         - (int) ((lastMatchValue > 0 ? lastMatchValue : matchValue) * height / 100),
@@ -5531,7 +5606,6 @@ public class MoveListFrame extends JFrame {
 
           case 2:
             boolean draw = false;
-            boolean drawSingle = checkBlack.isSelected() != checkWhite.isSelected();
             NodeInfo nodeinfoW =
                 showBranch.getSelectedIndex() == 0
                     ? (isMainEngine ? node.nodeInfoMain : node.nodeInfoMain2)
@@ -5570,23 +5644,15 @@ public class MoveListFrame extends JFrame {
                   convertHeight =
                       2 / 8.0 * 100 + (Math.abs(diffWinrate) - 20.0) / (8.0 * 80) * 100.0;
                 }
-                if (diffWinrate > 0)
-                  g.fillRect(
-                      posx + (int) ((movenum + (drawSingle ? 0.5 : 1)) * width / numMoves),
-                      posy + height - (int) (height * 3 / 8),
-                      (drawSingle ? 2 : 1) * width / numMoves - (drawSingle ? 1 : 0),
-                      (int) ((convertHeight) * height / 100));
-                else
-                  g.fillRect(
-                      posx + (int) ((movenum + (drawSingle ? 0.5 : 1)) * width / numMoves),
-                      (int)
-                          (posy + height - (int) (height * 3 / 8) + (convertHeight) * height / 100),
-                      (drawSingle ? 2 : 1) * width / numMoves - (drawSingle ? 1 : 0),
-                      (int) (Math.abs(convertHeight) * height / 100));
+                int move = node.getData().moveNumber + 1;
+                drawBar(g, move, convertHeight, posx, posy, width, height, numMoves);
               }
             }
             if (curMove.previous().isPresent() && node == curMove.previous().get()) {
-              int x = posx + (int) ((movenum + 1.5) * width / numMoves);
+              int x =
+                  posx
+                      + (int)
+                          ((curMove.getData().moveNumber - firstIndex + 0.5) * width / numMoves);
               g.setStroke(dashed);
               g.setColor(Color.YELLOW);
               g.drawLine(x, 0, x, posy + origParams[3]);
@@ -5601,7 +5667,6 @@ public class MoveListFrame extends JFrame {
             break;
           case 3:
             boolean draw3 = false;
-            boolean drawSingle3 = checkBlack.isSelected() != checkWhite.isSelected();
             NodeInfo nodeinfoW3 =
                 showBranch.getSelectedIndex() == 0
                     ? (isMainEngine ? node.nodeInfoMain : node.nodeInfoMain2)
@@ -5641,26 +5706,15 @@ public class MoveListFrame extends JFrame {
                 }
                 if (convertScoreHeight > 100) convertScoreHeight = 100;
                 if (convertScoreHeight < -100) convertScoreHeight = -100;
-                if (diffScore > 0)
-                  g.fillRect(
-                      posx + (int) ((movenum + (drawSingle3 ? 0.5 : 1)) * width / numMoves),
-                      posy + height - (int) (height * 3 / 8),
-                      (drawSingle3 ? 2 : 1) * width / numMoves - (drawSingle3 ? 1 : 0),
-                      (int) ((convertScoreHeight) * height / 100));
-                else
-                  g.fillRect(
-                      posx + (int) ((movenum + (drawSingle3 ? 0.5 : 1)) * width / numMoves),
-                      (int)
-                          (posy
-                              + height
-                              - (int) (height * 3 / 8)
-                              + (convertScoreHeight) * height / 100),
-                      (drawSingle3 ? 2 : 1) * width / numMoves - (drawSingle3 ? 1 : 0),
-                      (int) (Math.abs(convertScoreHeight) * height / 100));
+                int move = node.getData().moveNumber + 1;
+                drawBar(g, move, convertScoreHeight, posx, posy, width, height, numMoves);
               }
             }
             if (curMove.previous().isPresent() && node == curMove.previous().get()) {
-              int x = posx + (int) ((movenum + 1.5) * width / numMoves);
+              int x =
+                  posx
+                      + (int)
+                          ((curMove.getData().moveNumber - firstIndex + 0.5) * width / numMoves);
               g.setStroke(dashed);
               g.setColor(Color.YELLOW);
               g.drawLine(x, 0, x, posy + origParams[3]);
@@ -5690,37 +5744,21 @@ public class MoveListFrame extends JFrame {
         //              posy + height - Math.max(((int) (matchValue * height / 100) - 20), 0));
         //
         node = node.previous().get();
-        movenum--;
+        movenum = node.getData().moveNumber - firstIndex;
       }
       g.setColor(Color.WHITE);
       g.setFont(new Font(Lizzie.config.uiFontName, Font.BOLD, 10));
       if (selectedIndex == 2 || selectedIndex == 3) {
-        if (numMoves <= 100) {
-          for (int i = 1; i <= (numMoves / 10); i++)
-            g.drawString(
-                (String.valueOf(
-                        Lizzie.config.matchAiFirstMove > 0 ? Lizzie.config.matchAiFirstMove : 0)
-                    + i * 10),
-                posx + (i * 10 - 1) * width / numMoves + 3,
-                posy + this.origParams[3] - 5);
-        } else {
-          for (int i = 1; i <= (numMoves / 20); i++)
-            g.drawString(
-                (String.valueOf(
-                        Lizzie.config.matchAiFirstMove > 0 ? Lizzie.config.matchAiFirstMove : 0)
-                    + i * 20),
-                posx + (i * 20 - 1) * width / numMoves + 3,
-                posy + this.origParams[3] - 5);
+        int labelStep = numMoves <= 100 ? 10 : 20;
+        int labelBase = firstIndex > 1 ? firstIndex : 0;
+        for (int i = labelStep; i <= numMoves; i += labelStep) {
+          int labeledMove = labelBase + i;
+          g.drawString(
+              String.valueOf(labeledMove),
+              posx + (labeledMove - firstIndex) * width / numMoves + 3,
+              posy + this.origParams[3] - 5);
         }
-        int x =
-            posx
-                + ((curMove.getData().moveNumber
-                        - 1
-                        - ((Lizzie.config.matchAiFirstMove - 1) > 0
-                            ? (Lizzie.config.matchAiFirstMove)
-                            : 0))
-                    * width
-                    / numMoves);
+        int x = posx + (curMove.getData().moveNumber - firstIndex) * width / numMoves;
 
         moveNumString = "" + curMove.getData().moveNumber;
         g.setColor(Color.BLACK);
@@ -5863,7 +5901,7 @@ public class MoveListFrame extends JFrame {
             }
 
             node = node.previous().get();
-            movenum--;
+            movenum = node.getData().moveNumber - 1;
           }
         }
         int mPosX = -1;
@@ -7101,7 +7139,7 @@ public class MoveListFrame extends JFrame {
     if (this.showBranch.getSelectedIndex() == 0) {
       Lizzie.frame.moveToMainTrunk();
     }
-    Lizzie.board.goToMoveNumber(moveNumber - 1);
+    Lizzie.board.goToPositionBeforeMove(moveNumber);
     Lizzie.frame.clickbadmove = coords;
     Lizzie.frame.refresh();
     selectedorder = row + 1;
@@ -7118,7 +7156,7 @@ public class MoveListFrame extends JFrame {
     if (this.showBranch.getSelectedIndex() == 0) {
       Lizzie.frame.moveToMainTrunk();
     }
-    Lizzie.board.goToMoveNumber(moveNumber - 1);
+    Lizzie.board.goToPositionBeforeMove(moveNumber);
     Lizzie.frame.clickbadmove = coords;
     Lizzie.frame.repaint();
   }
@@ -7134,7 +7172,7 @@ public class MoveListFrame extends JFrame {
     if (this.showBranch.getSelectedIndex() == 0) {
       Lizzie.frame.moveToMainTrunk();
     }
-    Lizzie.board.goToMoveNumber(moveNumber - 1);
+    Lizzie.board.goToPositionBeforeMove(moveNumber);
     Lizzie.frame.clickbadmove = coords;
     Lizzie.frame.refresh();
   }
