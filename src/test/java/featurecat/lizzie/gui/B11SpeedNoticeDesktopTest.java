@@ -147,8 +147,9 @@ class B11SpeedNoticeDesktopTest {
           KataGoAutoSetupHelper.inspectSavedEngine(entry).scanWeightCatalog();
       entry.commands = command(executable, b11, config);
 
-      Leelaz main = new Leelaz(entry.commands);
-      main.oriEnginename = entry.name;
+      Lizzie.engineManager.refreshEngineCatalog();
+      Leelaz main = Lizzie.engineManager.engineList.get(0);
+      assertEquals(entry.id, main.savedEntryId);
       Method streams =
           Leelaz.class.getDeclaredMethod(
               "installFreshCommandStreamsForTest",

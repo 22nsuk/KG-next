@@ -278,9 +278,10 @@ public final class EngineProcessSmokeTest {
     int index = manager.engineList.size();
     EngineData catalogEntry = catalogEntry(index, command);
     Utils.saveEngineSettings(new ArrayList<>(List.of(catalogEntry)));
-    CatalogNamedLeelaz controlled = new CatalogNamedLeelaz(catalogEntry);
+    manager.refreshEngineCatalog();
+    Leelaz controlled = manager.engineList.get(index);
+    assertEquals(catalogEntry.id, controlled.savedEntryId);
     SnapshotFileAccessTestBridge.trustDirectLocalSnapshotFileAccessForTest(controlled);
-    manager.engineList.add(controlled);
 
     Deadline engineDeadline = Deadline.after(Duration.ofSeconds(20));
     if (!callWithin(
@@ -773,42 +774,6 @@ public final class EngineProcessSmokeTest {
   private record ReaderThreads(Thread stdout, Thread stderr) {
     boolean terminated() {
       return !stdout.isAlive() && !stderr.isAlive();
-    }
-  }
-
-  /** The only override is the display-name lookup permitted by the frozen test boundary. */
-  private static final class CatalogNamedLeelaz extends Leelaz {
-    private final String catalogName;
-
-    private CatalogNamedLeelaz(EngineData data) throws Exception {
-      super(data.commands);
-      catalogName = data.name;
-      savedEntryId = data.id;
-      preload = data.preload;
-      width = data.width;
-      height = data.height;
-      oriWidth = data.width;
-      oriHeight = data.height;
-      komi = data.komi;
-      orikomi = data.komi;
-      useJavaSSH = data.useJavaSSH;
-      ip = data.ip;
-      port = data.port;
-      useKeyGen = data.useKeyGen;
-      keyGenPath = data.keyGenPath;
-      userName = data.userName;
-      password = data.password;
-      initialCommand = data.initialCommand;
-      gtpConfigurationProtocol = data.gtpConfigurationProtocol;
-      gtpConfigurationProfile =
-          data.gtpConfigurationProfile == null
-              ? null
-              : new org.json.JSONObject(data.gtpConfigurationProfile.toString());
-    }
-
-    @Override
-    public String getEngineName(int index) {
-      return catalogName;
     }
   }
 }

@@ -938,9 +938,10 @@ public final class EngineProcessFailureTest {
     EngineData entry = catalogEntry(index, command, directoryName);
     harness.catalogEntries.add(entry);
     Utils.saveEngineSettings(new ArrayList<>(harness.catalogEntries));
-    CatalogNamedLeelaz controlled = new CatalogNamedLeelaz(entry);
+    harness.manager.refreshEngineCatalog();
+    Leelaz controlled = harness.manager.engineList.get(index);
+    assertEquals(entry.id, controlled.savedEntryId);
     SnapshotFileAccessTestBridge.trustDirectLocalSnapshotFileAccessForTest(controlled);
-    harness.manager.engineList.add(controlled);
     harness.ownedEngines.add(controlled);
 
     if (!callWithin(
@@ -1721,40 +1722,4 @@ public final class EngineProcessFailureTest {
       int newAnalysis,
       Path appLog,
       Map<String, String> details) {}
-
-  /** The only override is the display-name lookup permitted by the frozen test boundary. */
-  private static final class CatalogNamedLeelaz extends Leelaz {
-    private final String catalogName;
-
-    private CatalogNamedLeelaz(EngineData data) throws Exception {
-      super(data.commands);
-      catalogName = data.name;
-      savedEntryId = data.id;
-      preload = data.preload;
-      width = data.width;
-      height = data.height;
-      oriWidth = data.width;
-      oriHeight = data.height;
-      komi = data.komi;
-      orikomi = data.komi;
-      useJavaSSH = data.useJavaSSH;
-      ip = data.ip;
-      port = data.port;
-      useKeyGen = data.useKeyGen;
-      keyGenPath = data.keyGenPath;
-      userName = data.userName;
-      password = data.password;
-      initialCommand = data.initialCommand;
-      gtpConfigurationProtocol = data.gtpConfigurationProtocol;
-      gtpConfigurationProfile =
-          data.gtpConfigurationProfile == null
-              ? null
-              : new org.json.JSONObject(data.gtpConfigurationProfile.toString());
-    }
-
-    @Override
-    public String getEngineName(int index) {
-      return catalogName;
-    }
-  }
 }
