@@ -4978,8 +4978,7 @@ public class KataGoAutoSetupDialog extends JDialog {
       EngineManager expectedManager) {
     Runnable reloadWork =
         () -> {
-          EngineReloadOutcome reload =
-              reloadRunningEngine(result == null ? -1 : result.engineIndex, expectedManager);
+          EngineReloadOutcome reload = reloadRunningEngine(result, expectedManager);
           SwingUtilities.invokeLater(
               () ->
                   handleRunningEngineReload(
@@ -5079,8 +5078,15 @@ public class KataGoAutoSetupDialog extends JDialog {
           reload.switchSnapshot.token());
       return;
     }
+    // Needed no switch when the reload looked; the engine or its entry may be gone since.
+    boolean stillActive = reload.switchManager.isEntrySwitchActive(result.entry, true);
     finishSetupApplied(
-        result, message, null, showSuccessPopup, includeWeightPathInPopup, weightSwitchToken);
+        result,
+        message,
+        stillActive ? null : text("AutoSetup.weightSwitchEngineChanged"),
+        showSuccessPopup,
+        includeWeightPathInPopup,
+        weightSwitchToken);
   }
 
   private long publishAcceptedWeightSwitch(SetupResult result, long requestedToken) {
@@ -5115,7 +5121,8 @@ public class KataGoAutoSetupDialog extends JDialog {
                       ? null
                       : manager.engineSwitchUiSnapshot(true);
               AppliedEngineWaitState waitState =
-                  evaluateAppliedEngineWait(engineState, engineSwitchToken, result.engineIndex);
+                  evaluateAppliedEngineWait(
+                      manager, engineState, engineSwitchToken, result.entry);
               if (waitState == AppliedEngineWaitState.ACTIVE) {
                 source.stop();
                 pendingWeightSwitchTimer = null;
@@ -5180,20 +5187,25 @@ public class KataGoAutoSetupDialog extends JDialog {
   }
 
   static AppliedEngineWaitState evaluateAppliedEngineWait(
-      EngineManager.EngineSwitchUiSnapshot snapshot, long expectedToken, int engineIndex) {
+      EngineManager manager,
+      EngineManager.EngineSwitchUiSnapshot snapshot,
+      long expectedToken,
+      EngineData requested) {
     if (snapshot == null) {
       return AppliedEngineWaitState.SUPERSEDED;
     }
     return evaluateAppliedEngineWait(
-        snapshot.token(), snapshot.phase(), snapshot.activeIndex(), expectedToken, engineIndex);
+        snapshot.token(),
+        snapshot.phase(),
+        manager.isEntrySwitchActive(requested, snapshot),
+        expectedToken);
   }
 
   static AppliedEngineWaitState evaluateAppliedEngineWait(
       long snapshotToken,
       EngineManager.EngineSwitchUiPhase phase,
-      int activeIndex,
-      long expectedToken,
-      int engineIndex) {
+      boolean entryActive,
+      long expectedToken) {
     if (expectedToken <= 0L || snapshotToken != expectedToken) {
       return AppliedEngineWaitState.SUPERSEDED;
     }
@@ -5201,7 +5213,7 @@ public class KataGoAutoSetupDialog extends JDialog {
       return AppliedEngineWaitState.FAILED;
     }
     if (phase == EngineManager.EngineSwitchUiPhase.ACTIVE) {
-      return activeIndex == engineIndex
+      return entryActive
           ? AppliedEngineWaitState.ACTIVE
           : AppliedEngineWaitState.SUPERSEDED;
     }
@@ -5335,7 +5347,7 @@ public class KataGoAutoSetupDialog extends JDialog {
     }
   }
 
-  private EngineReloadOutcome reloadRunningEngine(int engineIndex, EngineManager expectedManager) {
+  EngineReloadOutcome reloadRunningEngine(SetupResult result, EngineManager expectedManager) {
     if (!isCurrentEngineManager(expectedManager)) {
       return EngineReloadOutcome.failed(text("AutoSetup.weightSwitchRetry"));
     }
@@ -5346,9 +5358,10 @@ public class KataGoAutoSetupDialog extends JDialog {
       if (!isCurrentEngineManager(expectedManager)) {
         return EngineReloadOutcome.failed(text("AutoSetup.weightSwitchRetry"));
       }
-      if (engineIndex >= 0 && !expectedManager.isEngineSwitchActive(engineIndex, true)) {
+      // By the entry as it was saved: the list may have been reordered or edited since.
+      if (!expectedManager.isEntrySwitchActive(result.entry, true)) {
         java.util.Optional<EngineManager.EngineSwitchUiSnapshot> submitted =
-            expectedManager.switchEngineTrackedIfAvailable(engineIndex, true);
+            expectedManager.switchEntryTrackedIfAvailable(result.entry, true);
         if (!isCurrentEngineManager(expectedManager)) {
           return EngineReloadOutcome.failed(text("AutoSetup.weightSwitchRetry"));
         }
@@ -6591,8 +6604,8 @@ public class KataGoAutoSetupDialog extends JDialog {
     SUPERSEDED
   }
 
-  private static final class EngineReloadOutcome {
-    private final String warning;
+  static final class EngineReloadOutcome {
+    final String warning;
     private final EngineManager switchManager;
     private final EngineManager.EngineSwitchUiSnapshot switchSnapshot;
 

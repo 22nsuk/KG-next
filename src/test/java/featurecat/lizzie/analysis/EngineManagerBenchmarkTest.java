@@ -341,6 +341,63 @@ class EngineManagerBenchmarkTest {
     }
   }
 
+  /** Once the engine has been stopped for the tool, a save must not leave neither of them running. */
+  @Test
+  void aListSavedWhileTheEngineStopsForAToolDoesNotCancelTheTool() throws Exception {
+    java.util.concurrent.CountDownLatch installs = new java.util.concurrent.CountDownLatch(1);
+    featurecat.lizzie.gui.BoardRenderer previousRenderer = LizzieFrame.boardRenderer;
+    try (Environment env = new Environment(directory)) {
+      LizzieFrame.boardRenderer = new featurecat.lizzie.gui.BoardRenderer(false);
+      LizzieFrame.menu = allocate(QuietMenu.class);
+      Fixture gtp = new Fixture(directory.resolve("gtp"), false);
+      env.engines.add(gtp.engine);
+      Fixture tool = env.fixture("tool");
+      EngineManager manager = env.catalogManager(gtp, tool);
+      Lizzie.config.fastChange = false;
+      Lizzie.config.uiConfig = new org.json.JSONObject();
+      Lizzie.config.config = new org.json.JSONObject();
+      Lizzie.config.leelazConfig = new org.json.JSONObject();
+      assertTrue(manager.switchEngineIfAvailable(0, true));
+      await(() -> manager.isEngineSwitchActive(0, true));
+      SwingUtilities.invokeAndWait(() -> {});
+      ((NamedEngine) gtp.engine).afterQuit =
+          () -> {
+            // The event thread, which would install the list, is busy until the tool has started.
+            SwingUtilities.invokeLater(
+                () -> {
+                  try {
+                    installs.await(5, TimeUnit.SECONDS);
+                  } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                  }
+                });
+            env.saveCatalog("tool", "gtp");
+            try {
+              Lizzie.config.updateConfigSections(
+                  (ui, leelaz) ->
+                      leelaz.put(
+                          "engine-settings-list", new org.json.JSONArray(List.of("tool", "gtp"))));
+            } catch (java.io.IOException failure) {
+              throw new AssertionError(failure);
+            }
+          };
+
+      assertTrue(
+          manager.switchEngineIfAvailable(1, true), "the engine is stopped, so the tool must start");
+      tool.awaitReady();
+      installs.countDown();
+      await(() -> manager.engineList.get(0) == tool.engine && EngineManager.currentEngineNo == 0);
+
+      assertTrue(tool.alive());
+      assertFalse(gtp.alive());
+      assertSame(tool.engine, Lizzie.leelaz);
+      assertFalse(EngineManager.isEmpty);
+    } finally {
+      installs.countDown();
+      LizzieFrame.boardRenderer = previousRenderer;
+    }
+  }
+
   @Test
   void secondaryGtpRestoreDoesNotMirrorIntoPrimaryTool() throws Exception {
     try (Environment env = new Environment(directory)) {
@@ -690,6 +747,8 @@ class EngineManagerBenchmarkTest {
     /** When set, names come from the saved catalog at the index, as in production. */
     private volatile List<EngineData> savedCatalog;
 
+    private volatile Runnable afterQuit;
+
     NamedEngine(String command) throws java.io.IOException {
       super(command);
     }
@@ -708,6 +767,28 @@ class EngineManagerBenchmarkTest {
     long engineStartupSynchronizationTimeoutMillis() {
       return isBenchmark() ? 1 : 3000;
     }
+
+    @Override
+    public void normalQuit() {
+      super.normalQuit();
+      Runnable action = afterQuit;
+      afterQuit = null;
+      if (action != null) action.run();
+    }
+  }
+
+  private static final class QuietMenu extends Menu {
+    @Override
+    public void applyEngineSwitchUiState(EngineManager.EngineSwitchUiSnapshot snapshot) {}
+
+    @Override
+    public void toggleEngineMenuStatus(boolean isPondering, boolean isThinking) {}
+
+    @Override
+    public void updateMenuStatusForEngine() {}
+
+    @Override
+    public void updateEngineMenu() {}
   }
 
   private static final class RecordingConsole extends GtpConsolePane {

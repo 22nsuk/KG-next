@@ -96,7 +96,7 @@ public class Board {
   private BoardHistoryList activeHistoryRestoreHistory;
   // private boolean scoreMode;
   private boolean analysisMode;
-  private boolean setupMode = false;
+  private volatile boolean setupMode = false;
   private GameStateSnapshot stateBeforeEdit;
   private GameStateSnapshot stateAfterEdit;
   public boolean isLoadingFile = false;
@@ -282,7 +282,7 @@ public class Board {
     hasBigBranch = false;
     history = new BoardHistoryList(BoardData.empty(boardWidth, boardHeight));
     pendingAlignment = null;
-    setupMode = false;
+    setSetupMode(false);
     if (isEngineGame) {
       Lizzie.board
           .getHistory()
@@ -1107,7 +1107,9 @@ public class Board {
 
   /** Updates the starting-position setup mode used by the UI input router. */
   public void setSetupMode(boolean setupMode) {
+    boolean ended = this.setupMode && !setupMode;
     this.setupMode = setupMode;
+    if (ended) EngineManager.setupModeEnded();
   }
 
   /**
@@ -3128,7 +3130,7 @@ public class Board {
                   0.0,
                   0));
       history.setGameInfo(oldHistory.getGameInfo());
-      setupMode = false;
+      setSetupMode(false);
     }
   }
 
@@ -3173,7 +3175,7 @@ public class Board {
                   0));
       fixedHandicapHistory.setGameInfo(gameInfo);
       history = fixedHandicapHistory;
-      setupMode = false;
+      setSetupMode(false);
       hasStartStone = false;
       startStonelist = new ArrayList<Movelist>();
       advanceContextRevision();
@@ -3235,7 +3237,7 @@ public class Board {
                   0,
                   0.0,
                   0));
-      setupMode = false;
+      setSetupMode(false);
       if (!hasStartStone) {
         hasStartStone = true;
         startStonelist = new ArrayList<Movelist>();
@@ -5074,7 +5076,7 @@ public class Board {
         if (geometryChanged) {
           syncBoardDimensions(geometry.width(), geometry.height());
           cleanedittemp();
-          setupMode = false;
+          setSetupMode(false);
           if (hasStartStone) rebuildStartStoneList(history.getStart().getData());
           isExtremlySmallBoard = boardWidth < 4;
           forceRefresh = true;
@@ -5237,7 +5239,7 @@ public class Board {
     Zobrist.restoreTables(snapshot.zobristTables);
     analysisMode = snapshot.analysisMode;
     // A foreground engine may have started since this offline edit/trial was captured.
-    setupMode = snapshot.setupMode && EngineManager.isEmpty;
+    setSetupMode(snapshot.setupMode && EngineManager.isEmpty);
     hasBigBranch = snapshot.hasBigBranch;
     neverPassedInGame = snapshot.neverPassedInGame;
     isPkBoard = snapshot.isPkBoard;
@@ -5294,7 +5296,7 @@ public class Board {
       history = snapshot.history;
       pendingAlignment = snapshot.pendingAlignment;
       analysisMode = snapshot.analysisMode;
-      setupMode = snapshot.setupMode;
+      setSetupMode(snapshot.setupMode);
       forceRefresh = snapshot.forceRefresh;
       forceRefresh2 = snapshot.forceRefresh2;
       hasBigBranch = snapshot.hasBigBranch;
@@ -5376,7 +5378,7 @@ public class Board {
   private void installHistory(BoardHistoryList newList) {
     movelistRefreshEpoch++;
     history = newList;
-    setupMode = false;
+    setSetupMode(false);
   }
 
   private static void syncBoardDimensionsWithHistory(BoardHistoryList historyList) {
@@ -7086,7 +7088,7 @@ public class Board {
           boolean keepSetupMode = setupMode && EngineManager.isEmpty;
           boolean rebuildRootList = hasStartStone && owner == history.getStart();
           installHistory(edited);
-          setupMode = keepSetupMode;
+          setSetupMode(keepSetupMode);
           if (rebuildRootList) rebuildStartStoneList(edited.getStart().getData());
           forceRefresh = true;
           forceRefresh2 = true;

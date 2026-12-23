@@ -97,11 +97,9 @@ public class ContributionLocalClearDesktopTest {
     entry.width = entry.height = 19;
     entry.komi = 6.5f;
     Utils.saveEngineSettings(new ArrayList<>(List.of(entry)));
-    Leelaz engine = new Leelaz(command);
-    engine.savedEntryId = entry.id;
-    engine.width = engine.height = engine.oriWidth = engine.oriHeight = 19;
-    engine.komi = engine.orikomi = 6.5f;
-    Lizzie.engineManager.engineList.add(engine);
+    Lizzie.engineManager.refreshEngineCatalog();
+    Leelaz engine = Lizzie.engineManager.engineList.get(index);
+    assertEquals(entry.id, engine.savedEntryId);
     Lizzie.engineManager.switchEngineIfAvailable(index, true);
     await(
         () ->

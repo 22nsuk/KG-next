@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import featurecat.lizzie.Config;
+import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.EngineStartupStatus;
 import featurecat.lizzie.ExtraMode;
 import featurecat.lizzie.Lizzie;
@@ -28,6 +29,7 @@ import featurecat.lizzie.rules.SGFParser;
 import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.rules.Zobrist;
 import featurecat.lizzie.rules.extraMoveForTsumego;
+import featurecat.lizzie.util.Utils;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -56,7 +58,10 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 import javax.swing.SwingUtilities;
+import org.json.JSONArray;
+import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -1169,6 +1174,79 @@ class EngineManagerInitialStartupSynchronizationTest {
             assertEquals(selected, menu.txtWRN.isEnabled());
             assertEquals(selected ? "0.2" : "0.0", menu.txtWRN.getText());
           });
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"loading, renamed", "loading, reordered", "constructing, renamed"})
+  void aListSavedDuringStartupStillEndsWithTheDefaultEngine(
+      String moment, String edit, @TempDir Path root) throws Exception {
+    try (StartupTestEnvironment env = StartupTestEnvironment.open()) {
+      Lizzie.config = ConfigTestHelper.createForTests(root);
+      Lizzie.config.uiConfig = new JSONObject();
+      Lizzie.config.leelazConfig = new JSONObject().put("engine-settings-list", new JSONArray());
+      Lizzie.config.config = new JSONObject();
+      EngineData other = engineData(0, "other", false);
+      EngineData selected = engineData(1, "default", true);
+      other.id = "other";
+      selected.id = "default";
+      Utils.saveEngineSettings(new ArrayList<>(List.of(other, selected)));
+      ArrayList<EngineData> entries = Utils.getEngineData();
+      Runnable save =
+          () -> {
+            ArrayList<EngineData> edited = Utils.getEngineData();
+            if (edit.equals("renamed")) edited.get(0).name = "renamed";
+            else java.util.Collections.reverse(edited);
+            Utils.saveEngineSettings(edited);
+          };
+      StartupSyncLeelaz engine = new StartupSyncLeelaz();
+      engine.oriEngineCommand = "default";
+      engine.delayReadyAfterStart = true;
+      Lizzie.board = boardWithHistory(emptyRootHistory(0));
+      EngineManager manager =
+          new EngineManager(
+              Lizzie.config,
+              0,
+              true,
+              entries,
+              command -> {
+                if (command.equals("default") && moment.equals("constructing")) save.run();
+                return command.equals("default") ? engine : new Leelaz(command);
+              });
+      Lizzie.engineManager = manager;
+      if (moment.equals("loading")) {
+        assertTrue(engine.startCompleted.await(5, TimeUnit.SECONDS));
+        SwingUtilities.invokeAndWait(
+            () -> {
+              save.run();
+              try {
+                manager.refreshEngineCatalog();
+              } catch (IOException failure) {
+                throw new AssertionError(failure);
+              }
+            });
+      } else {
+        SwingUtilities.invokeAndWait(() -> {});
+        assertTrue(engine.startCompleted.await(5, TimeUnit.SECONDS), "nothing starts it any more");
+      }
+      SwingUtilities.invokeAndWait(() -> {});
+      engine.publishReady();
+      List<String> saved = Utils.getEngineData().stream().map(entry -> entry.name).toList();
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+      // The saved list follows once the start has ended, a little after the switch looks complete.
+      while (!manager.engineList.stream().map(entry -> entry.oriEnginename).toList().equals(saved)
+          && System.nanoTime() < deadline) {
+        Thread.sleep(10L);
+      }
+      SwingUtilities.invokeAndWait(() -> {});
+
+      assertFalse(EngineManager.isEmpty, "the list saved meanwhile must not leave it without one");
+      assertSame(engine, Lizzie.leelaz);
+      assertEquals(
+          saved, manager.engineList.stream().map(entry -> entry.oriEnginename).toList());
+      assertEquals(edit.equals("renamed") ? 1 : 0, EngineManager.currentEngineNo);
+      assertEquals(
+          EngineManager.EngineSwitchUiPhase.ACTIVE, manager.engineSwitchUiSnapshot(true).phase());
     }
   }
 
@@ -8533,6 +8611,10 @@ class EngineManagerInitialStartupSynchronizationTest {
     private boolean lastPdaVisible;
     private volatile int stoppedPrimaryIconCount;
     private volatile int readyPrimaryIconCount;
+
+    @Override
+    public void updateEngineMenu() {}
+
     @Override
     public void applyEngineSwitchUiState(EngineManager.EngineSwitchUiSnapshot snapshot) {}
 

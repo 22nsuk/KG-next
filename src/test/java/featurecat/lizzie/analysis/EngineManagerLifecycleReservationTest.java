@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import featurecat.lizzie.Config;
+import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.EngineStartupStatus;
 import featurecat.lizzie.ExtraMode;
 import featurecat.lizzie.Lizzie;
@@ -29,6 +30,7 @@ import featurecat.lizzie.rules.BoardData;
 import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.rules.Zobrist;
+import featurecat.lizzie.util.Utils;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -57,6 +59,9 @@ import org.json.JSONObject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class EngineManagerLifecycleReservationTest {
   private JFontMenu previousEngineMenu;
@@ -235,6 +240,59 @@ class EngineManagerLifecycleReservationTest {
       EngineManager.isEmpty = previousEmpty;
       EngineManager.currentEngineNo = previousEngineNo;
       EngineManager.currentEngineNo2 = previousEngineNo2;
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void saveAfterAdmissionDoesNotDetachOrReplaceThePreviousEngine(
+      boolean fastChange, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    Leelaz previous = Lizzie.leelaz;
+    Leelaz secondary = Lizzie.leelaz2;
+    LizzieFrame frame = Lizzie.frame;
+    EngineManager previousManager = Lizzie.engineManager;
+    AtomicInteger quits = new AtomicInteger();
+    RecordingSwitchLeelaz current =
+        new RecordingSwitchLeelaz() {
+          @Override
+          public void normalQuit() {
+            quits.incrementAndGet();
+          }
+        };
+    RecordingSwitchLeelaz target = new RecordingSwitchLeelaz();
+    try {
+      Lizzie.config = ConfigTestHelper.createForTests(root);
+      Lizzie.config.fastChange = fastChange;
+      Lizzie.config.uiConfig = new JSONObject();
+      Lizzie.config.leelazConfig = new JSONObject().put("engine-settings-list", new JSONArray());
+      Lizzie.config.config = new JSONObject();
+      Lizzie.frame = allocate(SilentSwitchFrame.class);
+      Lizzie.board = preparedRestoreBoard();
+      Lizzie.leelaz = current;
+      Lizzie.leelaz2 = null;
+      current.started = current.isLoaded = target.started = target.isLoaded = true;
+      DeferredBoardSynchronizationEngineManager manager =
+          new DeferredBoardSynchronizationEngineManager(List.of(current, target));
+      // Hold back the automatic refresh so only the save can invalidate the reservation.
+      Lizzie.setEngineManager(null);
+      current.onLifecycleReservation =
+          () -> {
+            EngineData added = new EngineData();
+            added.commands = "run-C";
+            Utils.saveEngineSettings(new ArrayList<>(List.of(added)));
+          };
+      manager.switchEngineIfAvailable(1, true);
+      assertTrue(Lizzie.config.engineCatalogGeneration() > 0);
+      assertEquals(0, quits.get());
+      assertFalse(current.commands.contains("name"));
+      assertSame(current, Lizzie.leelaz);
+      assertNull(manager.synchronizationEngine);
+      assertEquals(EngineManager.EngineSwitchUiPhase.FAILED, manager.engineSwitchUiSnapshot(true).phase());
+    } finally {
+      Lizzie.setEngineManager(previousManager);
+      Lizzie.leelaz = previous;
+      Lizzie.leelaz2 = secondary;
+      Lizzie.frame = frame;
     }
   }
 
@@ -506,6 +564,318 @@ class EngineManagerLifecycleReservationTest {
       awaitEngineStartupReady();
     } finally {
       state.restore();
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void removingThePrimarysEntryStartsTheEntryInItsPlace(boolean duplicateRefresh) throws Exception {
+    UpdateEnginesState state = new UpdateEnginesState(19, 19);
+    BoardRenderer previousRenderer = LizzieFrame.boardRenderer;
+    try {
+      state.install();
+      LizzieFrame.boardRenderer = new BoardRenderer(false);
+      state.manager.engineList = new ArrayList<>(List.of(state.previousForegroundEngine));
+      Lizzie.config
+          .leelazConfig
+          .getJSONArray("engine-settings-list")
+          .getJSONObject(0)
+          .put("name", "next");
+
+      if (duplicateRefresh) {
+        state.previousForegroundEngine.onForceQuit =
+            () -> {
+              try {
+                state.manager.refreshEngineCatalog();
+              } catch (IOException failure) {
+                throw new AssertionError(failure);
+              }
+            };
+      }
+      state.manager.refreshEngineCatalog();
+      SwingUtilities.invokeAndWait(() -> {});
+
+      assertEquals(
+          EngineManager.EngineSwitchUiPhase.SWITCHING,
+          state.manager.engineSwitchUiSnapshot(true).phase(),
+          "it would leave no engine at all");
+      state.releaseStartup();
+      state.releaseBoardFence();
+      awaitEngineStartupReady();
+      assertSame(state.manager.engineList.get(0), Lizzie.leelaz);
+    } finally {
+      state.restore();
+      LizzieFrame.boardRenderer = previousRenderer;
+    }
+  }
+
+  /**
+   * From the stop of an engine until its successor is ready, a list saved meanwhile may neither end
+   * the start, which would leave no engine, nor get lost.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "in its place, stopped",
+    "in its place, loading",
+    "edited entry, stopped",
+    "edited entry, scheduled",
+    "edited entry, loading",
+    "chosen, loading",
+    "restarted, stopped"
+  })
+  void aListSavedDuringAnEngineStartIsInstalledAfterIt(
+      String start, String moment, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    UpdateEnginesState state = new UpdateEnginesState(19, 19);
+    BoardRenderer previousRenderer = LizzieFrame.boardRenderer;
+    try {
+      state.install();
+      LizzieFrame.boardRenderer = new BoardRenderer(false);
+      Config config = ConfigTestHelper.createForTests(root);
+      config.extraMode = ExtraMode.Normal;
+      config.uiConfig = new JSONObject();
+      config.leelazConfig = Lizzie.config.leelazConfig;
+      config.config = new JSONObject();
+      Lizzie.config = config;
+      TrustedUpdateEngineManager manager = (TrustedUpdateEngineManager) state.manager;
+      UpdateForegroundLeelaz running = state.previousForegroundEngine;
+      boolean edited = start.equals("edited entry");
+      Runnable save =
+          () -> {
+            ArrayList<EngineData> later = Utils.getEngineData();
+            // A replacement that is found by its place has to keep the place.
+            boolean byPlace = start.equals("in its place") && moment.equals("stopped");
+            EngineData other = new EngineData();
+            other.id = other.name = "other";
+            other.commands = "run-other";
+            if (!edited) later.get(0).name = "renamed";
+            later.add(byPlace ? later.size() : 0, other);
+            Utils.saveEngineSettings(later);
+          };
+      if (moment.equals("scheduled")) manager.beforeReplacementStart = save;
+      if (moment.equals("stopped") && !start.equals("restarted")) running.onStopped = save;
+
+      SwingUtilities.invokeAndWait(
+          () -> {
+            ArrayList<EngineData> entries = Utils.getEngineData();
+            EngineData next = entries.get(0);
+            next.id = "next";
+            if (!edited) next.name = "next";
+            if (start.equals("chosen")) {
+              EngineData kept = new EngineData();
+              kept.id = "kept";
+              kept.name = running.oriEnginename;
+              kept.commands = "run-kept";
+              entries.add(kept);
+            }
+            manager.engineList = new ArrayList<>(List.of(running));
+            // This also asks for the refresh, which follows on this thread.
+            Utils.saveEngineSettings(entries);
+            if (start.equals("chosen")) {
+              runEntry(running, "kept");
+              try {
+                manager.engineList.add(0, manager.createUnstartedEngine(Utils.getEngineData().get(0)));
+              } catch (IOException failure) {
+                throw new AssertionError(failure);
+              }
+              EngineManager.currentEngineNo = 1;
+            }
+          });
+      SwingUtilities.invokeAndWait(() -> {});
+      if (start.equals("chosen")) manager.switchEngine(0, true);
+      waitForCommandCount(state.commandLog, "name", 1, 10_000L);
+      if (moment.equals("loading")) {
+        List<Leelaz> starting = manager.engineList;
+        save.run();
+        manager.refreshEngineCatalog();
+        SwingUtilities.invokeAndWait(() -> {});
+        assertSame(starting, manager.engineList, "the start still counts in this list");
+        assertFalse(manager.switchEngineIfAvailable(0, true), "a new number needs the saved list");
+        assertFalse(manager.killOtherEngines(), "the menu must keep showing them as running");
+      }
+      Files.writeString(state.startupGate, "ready");
+      state.releaseBoardFence();
+      awaitEngineStartupReady();
+      if (start.equals("restarted")) {
+        Leelaz restarted = Lizzie.leelaz;
+        awaitCondition(() -> !restarted.hasExclusiveGtpWorkInProgress());
+        Thread restart = new Thread(() -> manager.reStartEngine());
+        restart.start();
+        // It waits between the stop and the start, and there the list is saved.
+        awaitCondition(() -> restarted.isNormalEnd);
+        save.run();
+        restart.join(TimeUnit.SECONDS.toMillis(5));
+        waitForCommandCount(state.commandLog, "name", 2, 10_000L);
+      }
+
+      List<String> expected = new ArrayList<>(List.of("other", edited ? "update-target" : "renamed"));
+      if (start.equals("in its place") && moment.equals("stopped")) {
+        java.util.Collections.reverse(expected);
+      }
+      if (start.equals("chosen")) expected.add("update-target");
+      awaitCondition(
+          () ->
+              manager.engineList.stream().map(engine -> engine.oriEnginename).toList()
+                      .equals(expected)
+                  && !Lizzie.leelaz.hasExclusiveGtpWorkInProgress());
+      assertFalse(EngineManager.isEmpty);
+      assertEquals(expected.get(EngineManager.currentEngineNo), Lizzie.leelaz.oriEnginename);
+      assertSame(manager.engineList.get(EngineManager.currentEngineNo), Lizzie.leelaz);
+      assertEquals("next", Lizzie.leelaz.savedEntryId);
+      assertTrue(Lizzie.leelaz.isStarted() && Lizzie.leelaz.isLoaded());
+    } finally {
+      state.restore();
+      LizzieFrame.boardRenderer = previousRenderer;
+    }
+  }
+
+  /** The start publishes READY after its release, still by its number in the list it keeps. */
+  @Test
+  void aStartKeepsItsListUntilWhatFollowsItsReleaseIsDone() throws Exception {
+    Leelaz engine = new Leelaz("");
+    List<String> order = new ArrayList<>();
+    Leelaz.LifecycleCompletionClaim claim = engine.tryBeginLifecycleCompletion(new Object(), null);
+    claim.runAfterSettlement(() -> order.add("list given up"));
+    claim.runAfterEndpointRelease(() -> order.add("ready"));
+    claim.abandonBeforeFence();
+    assertEquals(List.of("ready", "list given up"), order);
+  }
+
+  /** B did not start, and A is being brought back, when a list is saved. */
+  @Test
+  void aListSavedWhileThePreviousEngineIsBroughtBackIsInstalledAfterIt(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    EngineManager previousManager = Lizzie.engineManager;
+    Leelaz previousPrimary = Lizzie.leelaz;
+    Board previousBoard = Lizzie.board;
+    Config previousConfig = Lizzie.config;
+    LizzieFrame previousFrame = Lizzie.frame;
+    Menu previousMenu = LizzieFrame.menu;
+    boolean previousEmpty = EngineManager.isEmpty;
+    int previousEngineNo = EngineManager.currentEngineNo;
+    BlockingRollbackRecoveryLeelaz engine = new BlockingRollbackRecoveryLeelaz();
+    TrustedUpdateEngineManager manager = new TrustedUpdateEngineManager(List.of(engine));
+    try {
+      Lizzie.config = ConfigTestHelper.createForTests(root);
+      Lizzie.config.extraMode = ExtraMode.Normal;
+      Lizzie.config.uiConfig = new JSONObject();
+      Lizzie.config.leelazConfig = new JSONObject().put("engine-settings-list", new JSONArray());
+      Lizzie.config.config = new JSONObject();
+      ExactSnapshotRestoreProtocolFixture.install(
+          engine, command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+      Lizzie.board = preparedRestoreBoard();
+      Lizzie.frame = null;
+      LizzieFrame.menu = null;
+      Lizzie.engineManager = manager;
+      Lizzie.setPrimaryEngine(null);
+      EngineManager.isEmpty = true;
+      EngineManager.currentEngineNo = -1;
+      engine.started = true;
+      engine.isLoaded = true;
+      engine.isCheckingName = false;
+      Object recovery = installSyntheticFailedRollbackRecovery(manager, engine, Lizzie.board);
+      SwingUtilities.invokeAndWait(() -> invokeFailedRollbackRecoveryDispatch(manager, recovery));
+      awaitLatch(engine.reservationEntered);
+
+      EngineData other = new EngineData();
+      other.id = other.name = "other";
+      other.commands = "run-other";
+      EngineData kept = new EngineData();
+      kept.id = "previous";
+      kept.name = "previous";
+      kept.commands = "run-previous";
+      SwingUtilities.invokeAndWait(
+          () -> {
+            Utils.saveEngineSettings(new ArrayList<>(List.of(other, kept)));
+            runEntry(engine, "previous");
+          });
+      SwingUtilities.invokeAndWait(() -> {});
+      assertEquals(List.of(engine), manager.engineList);
+      engine.allowReservation.countDown();
+
+      awaitCondition(() -> manager.engineList.size() == 2);
+      assertSame(engine, manager.engineList.get(1));
+      assertSame(engine, Lizzie.leelaz);
+      assertFalse(EngineManager.isEmpty);
+      assertEquals(1, EngineManager.currentEngineNo);
+      assertNull(activeFailedRollbackRecovery(manager));
+    } finally {
+      engine.allowReservation.countDown();
+      Lizzie.engineManager = previousManager;
+      Lizzie.setPrimaryEngine(previousPrimary);
+      Lizzie.board = previousBoard;
+      Lizzie.config = previousConfig;
+      Lizzie.frame = previousFrame;
+      LizzieFrame.menu = previousMenu;
+      EngineManager.isEmpty = previousEmpty;
+      EngineManager.currentEngineNo = previousEngineNo;
+    }
+  }
+
+  /** Makes {@code engine} the one that was started from this saved entry. */
+  private static void runEntry(Leelaz engine, String id) {
+    for (EngineData saved : Utils.getEngineData()) {
+      if (!saved.id.equals(id)) continue;
+      engine.savedEntryId = saved.id;
+      engine.oriEngineCommand = saved.commands;
+      engine.oriWidth = saved.width;
+      engine.oriHeight = saved.height;
+      engine.ip = saved.ip;
+      engine.port = saved.port;
+      engine.userName = saved.userName;
+    }
+  }
+
+  private static void awaitCondition(java.util.function.BooleanSupplier condition)
+      throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (!condition.getAsBoolean() && System.nanoTime() < deadline) Thread.sleep(5L);
+    assertTrue(
+        condition.getAsBoolean(),
+        () ->
+            "timed out with "
+                + Lizzie.engineManager.engineList.stream().map(e -> e.oriEnginename).toList()
+                + ", number "
+                + EngineManager.currentEngineNo
+                + ", busy "
+                + (Lizzie.leelaz != null && Lizzie.leelaz.hasExclusiveGtpWorkInProgress()));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void removingThePrimarysEntryInSetupModeIsAppliedOnceTheModeEnds(boolean byAnotherGame)
+      throws Exception {
+    UpdateEnginesState state = new UpdateEnginesState(19, 19);
+    BoardRenderer previousRenderer = LizzieFrame.boardRenderer;
+    try {
+      state.install();
+      LizzieFrame.boardRenderer = new BoardRenderer(false);
+      List<Leelaz> running = new ArrayList<>(List.of(state.previousForegroundEngine));
+      state.manager.engineList = running;
+      Lizzie.config
+          .leelazConfig
+          .getJSONArray("engine-settings-list")
+          .getJSONObject(0)
+          .put("name", "next");
+      // The mode was entered while this engine was still starting.
+      state.board.setSetupMode(true);
+      state.manager.refreshEngineCatalog();
+      assertSame(running, state.manager.engineList, "setup mode starts no engine");
+
+      if (byAnotherGame) {
+        state.board.setHistory(historyWithStone(3, 3, 6.5));
+      } else {
+        state.board.setSetupMode(false);
+      }
+      SwingUtilities.invokeAndWait(() -> {});
+
+      assertEquals("next", state.manager.engineList.get(0).oriEnginename);
+      state.releaseStartup();
+      state.releaseBoardFence();
+      awaitEngineStartupReady();
+      assertSame(state.manager.engineList.get(0), Lizzie.leelaz, "engines can be selected again");
+    } finally {
+      state.restore();
+      LizzieFrame.boardRenderer = previousRenderer;
     }
   }
 
@@ -7969,12 +8339,13 @@ class EngineManagerLifecycleReservationTest {
       Method install =
           EngineManager.class.getDeclaredMethod(
               "installProvisionalEngineSelection",
+              List.class,
               boolean.class,
               Leelaz.class,
               Leelaz.class,
               transaction.getClass());
       install.setAccessible(true);
-      if (!(Boolean) install.invoke(null, main, previous, target, transaction)) {
+      if (!(Boolean) install.invoke(manager, manager.engineList, main, previous, target, transaction)) {
         throw new AssertionError("controlled provisional selection was rejected");
       }
       Object incarnation = target.captureEngineIncarnationFence();
@@ -9215,8 +9586,16 @@ class EngineManagerLifecycleReservationTest {
   }
 
   private static class TrustedUpdateEngineManager extends EngineManager {
+    private Runnable beforeReplacementStart;
+
     private TrustedUpdateEngineManager(List<Leelaz> engines) {
       super(engines);
+    }
+
+    @Override
+    protected void startUpdateEngineReplacement(Thread replacementStart) {
+      if (beforeReplacementStart != null) beforeReplacementStart.run();
+      super.startUpdateEngineReplacement(replacementStart);
     }
 
     @Override
@@ -10690,6 +11069,23 @@ class EngineManagerLifecycleReservationTest {
 
   private static class UpdateForegroundLeelaz extends Leelaz {
     private Runnable onForceQuit;
+
+    /** Runs once, right after a rebuild has stopped every engine. */
+    private Runnable onStopped;
+
+    @Override
+    public void notPondering() {
+      super.notPondering();
+      if (!EngineManager.isEmpty || onStopped == null) return;
+      Runnable stopped = onStopped;
+      onStopped = null;
+      stopped.run();
+    }
+
+    @Override
+    public void normalQuit() {
+      started = false;
+    }
 
     protected UpdateForegroundLeelaz() throws Exception {
       super("");

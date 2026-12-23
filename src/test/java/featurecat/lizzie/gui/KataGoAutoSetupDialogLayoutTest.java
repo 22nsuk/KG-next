@@ -553,33 +553,36 @@ class KataGoAutoSetupDialogLayoutTest {
         KataGoAutoSetupDialog.evaluateAppliedEngineWait(
             expectedToken,
             EngineManager.EngineSwitchUiPhase.SWITCHING,
-            0,
-            expectedToken,
-            1));
+            false,
+            expectedToken));
     assertEquals(
         KataGoAutoSetupDialog.AppliedEngineWaitState.ACTIVE,
         KataGoAutoSetupDialog.evaluateAppliedEngineWait(
             expectedToken,
             EngineManager.EngineSwitchUiPhase.ACTIVE,
-            1,
-            expectedToken,
-            1));
+            true,
+            expectedToken));
     assertEquals(
         KataGoAutoSetupDialog.AppliedEngineWaitState.FAILED,
         KataGoAutoSetupDialog.evaluateAppliedEngineWait(
             expectedToken,
             EngineManager.EngineSwitchUiPhase.FAILED,
-            0,
-            expectedToken,
-            1));
+            false,
+            expectedToken));
     assertEquals(
         KataGoAutoSetupDialog.AppliedEngineWaitState.SUPERSEDED,
         KataGoAutoSetupDialog.evaluateAppliedEngineWait(
             expectedToken + 1,
             EngineManager.EngineSwitchUiPhase.ACTIVE,
-            1,
+            true,
+            expectedToken));
+    assertEquals(
+        KataGoAutoSetupDialog.AppliedEngineWaitState.SUPERSEDED,
+        KataGoAutoSetupDialog.evaluateAppliedEngineWait(
             expectedToken,
-            1));
+            EngineManager.EngineSwitchUiPhase.ACTIVE,
+            false,
+            expectedToken));
   }
 
   @Test

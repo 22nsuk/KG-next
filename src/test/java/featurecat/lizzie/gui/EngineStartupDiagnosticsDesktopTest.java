@@ -145,20 +145,12 @@ public class EngineStartupDiagnosticsDesktopTest {
     entry.name = "Startup diagnostic fixture";
     entry.width = entry.height = 19;
     entry.komi = 6.5f;
-    Utils.saveEngineSettings(new ArrayList<>(List.of(entry)));
-    Leelaz engine =
-        new Leelaz(command) {
-          @Override
-          public String getEngineName(int ignored) {
-            return "Startup diagnostic fixture";
-          }
-        };
-    engine.savedEntryId = entry.id;
     // Selected startup targets retain the catalog's preload hint; owner selection wins.
-    engine.preload = true;
-    engine.width = engine.height = engine.oriWidth = engine.oriHeight = 19;
-    engine.komi = engine.orikomi = 6.5f;
-    Lizzie.engineManager.engineList.add(engine);
+    entry.preload = true;
+    Utils.saveEngineSettings(new ArrayList<>(List.of(entry)));
+    Lizzie.engineManager.refreshEngineCatalog();
+    Leelaz engine = Lizzie.engineManager.engineList.get(index);
+    assertEquals(entry.id, engine.savedEntryId);
     Thread launcher =
         new Thread(
             () -> {

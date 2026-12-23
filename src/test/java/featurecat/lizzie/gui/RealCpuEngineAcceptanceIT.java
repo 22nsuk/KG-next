@@ -220,10 +220,11 @@ public final class RealCpuEngineAcceptanceIT {
     int index = manager.engineList.size();
     EngineData entry = catalogEntry(index, engineId, command);
     Utils.saveEngineSettings(new ArrayList<>(List.of(entry)));
-    CatalogNamedLeelaz real = new CatalogNamedLeelaz(entry);
+    manager.refreshEngineCatalog();
+    Leelaz real = manager.engineList.get(index);
+    assertEquals(entry.id, real.savedEntryId);
     assertEquals(command, real.engineCommand(), "catalog command must remain exact");
     state.engine = real;
-    manager.engineList.add(real);
 
     phase(state, result, "production-engine-switch");
     Deadline startupAndPositionDeadline = startupDeadline.min(positionDeadline);
@@ -1726,42 +1727,6 @@ public final class RealCpuEngineAcceptanceIT {
         throw new IllegalArgumentException("engine version command failed: " + output);
       }
       return output;
-    }
-  }
-
-  /** The override only supplies the catalog display name; process ownership remains in Leelaz. */
-  private static final class CatalogNamedLeelaz extends Leelaz {
-    private final String catalogName;
-
-    private CatalogNamedLeelaz(EngineData data) throws Exception {
-      super(data.commands);
-      catalogName = data.name;
-      savedEntryId = data.id;
-      preload = data.preload;
-      width = data.width;
-      height = data.height;
-      oriWidth = data.width;
-      oriHeight = data.height;
-      komi = data.komi;
-      orikomi = data.komi;
-      useJavaSSH = data.useJavaSSH;
-      ip = data.ip;
-      port = data.port;
-      useKeyGen = data.useKeyGen;
-      keyGenPath = data.keyGenPath;
-      userName = data.userName;
-      password = data.password;
-      initialCommand = data.initialCommand;
-      gtpConfigurationProtocol = data.gtpConfigurationProtocol;
-      gtpConfigurationProfile =
-          data.gtpConfigurationProfile == null
-              ? null
-              : new JSONObject(data.gtpConfigurationProfile.toString());
-    }
-
-    @Override
-    public String getEngineName(int index) {
-      return catalogName;
     }
   }
 }

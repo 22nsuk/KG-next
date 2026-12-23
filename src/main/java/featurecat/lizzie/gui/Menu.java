@@ -5687,7 +5687,7 @@ public class Menu extends JMenuBar {
         new ActionListener() {
           public void actionPerformed(ActionEvent e) {
             try {
-              Lizzie.engineManager.killOtherEngines();
+              if (!Lizzie.engineManager.killOtherEngines()) return;
             } catch (Exception ex) {
               ex.printStackTrace();
             }

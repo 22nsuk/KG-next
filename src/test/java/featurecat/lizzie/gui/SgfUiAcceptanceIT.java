@@ -3,6 +3,7 @@ package featurecat.lizzie.gui;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import featurecat.lizzie.Lizzie;
@@ -1410,10 +1411,13 @@ public final class SgfUiAcceptanceIT {
     entry.height = 9;
     entry.isDefault = false;
     entry.komi = 6.5f;
-    Utils.saveEngineSettings(new ArrayList<>(List.of(entry)));
+    // Seed the graceful-quit peer before publication, so both refresh paths adopt the same peer.
     CatalogNamedLeelaz controlled = new CatalogNamedLeelaz(entry);
     SnapshotFileAccessTestBridge.trustDirectLocalSnapshotFileAccessForTest(controlled);
     manager.engineList.add(controlled);
+    Utils.saveEngineSettings(new ArrayList<>(List.of(entry)));
+    manager.refreshEngineCatalog();
+    assertSame(controlled, manager.engineList.get(index), "the catalog must retain the peer");
     return controlled;
   }
 

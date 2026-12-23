@@ -1245,6 +1245,11 @@ public class Leelaz {
     // The saved list may already be in another order than the caller's index.
     EngineData data = EngineThreadPolicy.findSavedEntry(savedEntryId);
     if (data == null) data = Utils.getEngineData().get(index);
+    return applyEngineName(data);
+  }
+
+  /** Catalog installation already has the entry from the exact snapshot being installed. */
+  String applyEngineName(EngineData data) {
     String rawName = data.name;
     currentEnginename = deriveDisplayName(rawName, data.commands);
     oriEnginename = currentEnginename;
@@ -19420,6 +19425,7 @@ public class Leelaz {
     /** Set before release once the owner's success callback returned normally. */
     private volatile boolean ownerSucceeded;
     private final List<Runnable> afterEndpointRelease = new ArrayList<>();
+    private Runnable afterSettlement;
     private ReaderStreamBinding deferredInitializationAnalysisBinding;
 
     private LifecycleCompletionClaim(Leelaz authority, Object owner, Leelaz capturedMirror) {
@@ -19567,6 +19573,11 @@ public class Leelaz {
       }
     }
 
+    /** Set before release. Runs after every action that then follows the release. */
+    synchronized void runAfterSettlement(Runnable action) {
+      afterSettlement = action;
+    }
+
     boolean abandonBeforeFence() {
       synchronized (this) {
         if (fenceStarted.get() || !settled.compareAndSet(false, true)) {
@@ -19684,6 +19695,7 @@ public class Leelaz {
       synchronized (this) {
         callbacks = new ArrayList<>(afterEndpointRelease);
         afterEndpointRelease.clear();
+        if (afterSettlement != null) callbacks.add(afterSettlement);
       }
       Throwable callbackFailure = null;
       for (Runnable callback : callbacks) {

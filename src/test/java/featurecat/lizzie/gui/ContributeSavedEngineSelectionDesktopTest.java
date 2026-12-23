@@ -161,7 +161,7 @@ public class ContributeSavedEngineSelectionDesktopTest {
     saved.add(engine("Empty", "", false));
     saved.add(engine("Missing", quote(shared.resolve("absent").resolve(FIXTURE)) + " gtp", false));
     Utils.saveEngineSettings(new ArrayList<>(saved));
-    Leelaz foregroundA = startForeground(foregroundCommand, saved.get(0).id);
+    Leelaz foregroundA = startForeground(saved.get(0).id);
     long foregroundPid = Long.parseLong(Files.readString(Path.of(commands + ".pid")));
 
     Lizzie.config.contributeEnginePath = ORIGINAL_PATH;
@@ -427,14 +427,11 @@ public class ContributeSavedEngineSelectionDesktopTest {
         });
   }
 
-  private static Leelaz startForeground(String command, String id) throws Exception {
-    int index = Lizzie.engineManager.engineList.size();
-    Leelaz engine = new Leelaz(command);
-    engine.savedEntryId = id;
-    engine.width = engine.height = engine.oriWidth = engine.oriHeight = 19;
-    engine.komi = engine.orikomi = 7.5f;
-    Lizzie.engineManager.engineList.add(engine);
-    Lizzie.engineManager.switchEngineIfAvailable(index, true);
+  private static Leelaz startForeground(String id) throws Exception {
+    Lizzie.engineManager.refreshEngineCatalog();
+    Leelaz engine = Lizzie.engineManager.engineList.get(0);
+    assertEquals(id, engine.savedEntryId);
+    Lizzie.engineManager.switchEngineIfAvailable(0, true);
     awaitAnalyzing(engine);
     return engine;
   }
