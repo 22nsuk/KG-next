@@ -37,6 +37,7 @@ import featurecat.lizzie.rules.Movelist;
 import featurecat.lizzie.rules.SGFParser;
 import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.rules.Zobrist;
+import featurecat.lizzie.util.EngineThreadPolicy;
 import featurecat.lizzie.util.Utils;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
@@ -6461,13 +6462,15 @@ public class EngineManager {
 
   /**
    * Whether the switch of {@code snapshot} ended with the saved entry in use and it still is. A
-   * finished switch keeps its phase when its engine ends or its entry is removed.
+   * finished switch keeps its phase when its engine ends or its entry is removed. The entry is
+   * looked up where it is saved: the installed list and the removal marks of its engines follow a
+   * save only after the updates and the engine work before it.
    */
   public boolean isEntrySwitchActive(String entryId, EngineSwitchUiSnapshot snapshot) {
     return snapshot.phase == EngineSwitchUiPhase.ACTIVE
-        && snapshot.activeEngineIdentity != null
-        && snapshot.activeEngineIdentity.savedEntryId.equals(entryId)
-        && isSnapshotActiveEngineAvailable(snapshot);
+        && isSnapshotActiveEngineAvailable(snapshot)
+        && isSameEngineProcess(
+            snapshot.activeEngineIdentity, EngineThreadPolicy.findSavedEntry(entryId));
   }
 
   private long beginEngineSwitchUi(int index, boolean isMain, Leelaz targetEngine) {

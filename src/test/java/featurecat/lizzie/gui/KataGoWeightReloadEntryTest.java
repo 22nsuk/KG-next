@@ -2,6 +2,9 @@ package featurecat.lizzie.gui;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import featurecat.lizzie.Config;
 import featurecat.lizzie.ConfigTestHelper;
@@ -13,11 +16,16 @@ import featurecat.lizzie.gui.KataGoAutoSetupDialog.AppliedEngineWaitState;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.SetupResult;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.SetupSnapshot;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import javax.swing.SwingUtilities;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -124,6 +132,68 @@ class KataGoWeightReloadEntryTest {
     assertEquals(AppliedEngineWaitState.SUPERSEDED, waitState(token));
   }
 
+  /** The rebuild without B waits for whoever keeps the engine; until then B is listed and runs. */
+  @Test
+  void aRemovalThatWaitsForTheEngineLeavesNoWeightApplied() throws Exception {
+    long token = switchToB();
+    Leelaz engine = Lizzie.leelaz;
+    try (Leelaz.EngineModeReservation mode = engine.beginEngineModeReservation()) {
+      assertNotNull(mode);
+      save("A", "C");
+      manager.refreshEngineCatalog();
+
+      assertSame(engine, manager.engineList.get(1));
+      assertTrue(manager.isSnapshotActiveEngineAvailable(manager.engineSwitchUiSnapshot(true)));
+      assertEquals(AppliedEngineWaitState.SUPERSEDED, waitState(token));
+      assertNotNull(
+          dialog().reloadRunningEngine(weightOfB, manager).warning,
+          "the engine in use needs no switch, but no longer has the weight's entry");
+
+      save("A", "B", "C");
+      manager.refreshEngineCatalog();
+      assertEquals(AppliedEngineWaitState.ACTIVE, waitState(token));
+    }
+  }
+
+  /** The event thread does not wait for the update of another thread, so its own comes later. */
+  @Test
+  void aRemovalThatWaitsForAnotherUpdateLeavesNoWeightApplied() throws Exception {
+    long token = switchToB();
+    manager.reading = new CountDownLatch(1);
+    manager.read = new CountDownLatch(1);
+    FutureTask<Void> earlier =
+        new FutureTask<>(
+            () -> {
+              manager.refreshEngineCatalog();
+              return null;
+            });
+    new Thread(earlier, "earlier-catalog-update").start();
+    try {
+      assertTrue(manager.reading.await(5, TimeUnit.SECONDS));
+
+      saveAndRefreshOnTheEventThread("C", "B", "A");
+      assertEquals(AppliedEngineWaitState.ACTIVE, waitState(token));
+
+      saveAndRefreshOnTheEventThread("A", "C");
+      assertEquals(AppliedEngineWaitState.SUPERSEDED, waitState(token));
+    } finally {
+      manager.read.countDown();
+      earlier.get(5, TimeUnit.SECONDS);
+    }
+  }
+
+  private void saveAndRefreshOnTheEventThread(String... names) throws Exception {
+    SwingUtilities.invokeAndWait(
+        () -> {
+          save(names);
+          try {
+            manager.refreshEngineCatalog();
+          } catch (IOException failure) {
+            throw new UncheckedIOException(failure);
+          }
+        });
+  }
+
   /** B is running, selected and reported as such; the setup window has not looked yet. */
   private long switchToB() throws Exception {
     Leelaz engine = manager.engineList.get(1);
@@ -179,8 +249,27 @@ class KataGoWeightReloadEntryTest {
   private static final class RecordingManager extends EngineManager {
     private final List<String> targets = new ArrayList<>();
 
+    /** When set, an update tells here that it has read the saved list, and waits before using it. */
+    private volatile CountDownLatch reading;
+
+    private volatile CountDownLatch read;
+
     private RecordingManager() {
       super(new ArrayList<>());
+    }
+
+    @Override
+    protected ArrayList<EngineData> loadEngineCatalogSnapshot() {
+      ArrayList<EngineData> saved = super.loadEngineCatalogSnapshot();
+      if (reading != null) {
+        reading.countDown();
+        try {
+          assertTrue(read.await(5, TimeUnit.SECONDS));
+        } catch (InterruptedException interrupted) {
+          throw new AssertionError(interrupted);
+        }
+      }
+      return saved;
     }
 
     @Override
