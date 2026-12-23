@@ -1,6 +1,7 @@
 package featurecat.lizzie.gui;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -206,7 +207,13 @@ final class MoveNavigationProbe {
     int firstMove = Lizzie.config.matchAiFirstMove;
     try {
       for (String game :
-          List.of("(;SZ[19];B[dd];W[pp];B[dp];W[pd];AB[jj];B[qf];W[cf])", longGame + ")")) {
+          List.of(
+              "(;SZ[19];B[dd];W[pp];B[dp];W[pd];AB[jj];B[qf];W[cf])",
+              // Black plays twice in a row across setup, so its bars overlap.
+              "(;SZ[19];B[dd];W[pp];B[dp];AB[jj]PL[B];B[pd];W[cf];B[qf])",
+              // The bar of move 1 reaches into the left margin.
+              "(;SZ[19];AB[jj]PL[B];B[dd];W[pp];B[dp];W[pd];B[qf];W[cf])",
+              longGame + ")")) {
         List<BoardHistoryNode> line = load(game);
         for (int first : new int[] {-1, 3}) {
           Lizzie.config.matchAiFirstMove = first;
@@ -225,7 +232,10 @@ final class MoveNavigationProbe {
     }
   }
 
-  /** Paints one bar at a time to find its real edges, then clicks inside both of them. */
+  /**
+   * Paints one bar at a time to find its real edges, then clicks inside both of them. Last, paints
+   * all bars together, with neighbors of different heights, and clicks every bar where it shows.
+   */
   private static void checkBars(
       MoveListFrame frame, List<BoardHistoryNode> line, boolean black, boolean white) {
     frame.checkBlack.setSelected(black);
@@ -233,7 +243,8 @@ final class MoveNavigationProbe {
     BoardHistoryNode root = line.get(0);
     setHead(root);
     BufferedImage empty = paint(frame);
-    int bars = 0;
+    List<BoardHistoryNode> barMoves = new ArrayList<>();
+    List<BufferedImage> alone = new ArrayList<>();
     for (int i = 2; i < line.size(); i++) {
       BoardHistoryNode played = line.get(i);
       if (!played.getData().isMoveNode()) continue;
@@ -260,7 +271,7 @@ final class MoveNavigationProbe {
         continue;
       }
       assertTrue(left >= 0, "bar painted for move " + move);
-      bars++;
+      barMoves.add(played);
       for (int x : new int[] {left, left + (right - left) / 10, (left + right) / 2, right}) {
         for (int input : new int[] {MouseEvent.MOUSE_PRESSED, MouseEvent.MOUSE_DRAGGED}) {
           setHead(root);
@@ -268,17 +279,71 @@ final class MoveNavigationProbe {
           assertSame(
               played,
               current(),
-              "tab " + frame.selectedIndex + " black " + black + " white " + white + " move " + move
-                  + " bar " + left + "-" + right + " at " + x);
+              "tab "
+                  + frame.selectedIndex
+                  + " black "
+                  + black
+                  + " white "
+                  + white
+                  + " move "
+                  + move
+                  + " bar "
+                  + left
+                  + "-"
+                  + right
+                  + " at "
+                  + x);
         }
       }
     }
-    assertTrue(bars > 0, "bars painted");
+    assertFalse(barMoves.isEmpty(), "bars painted");
+
+    for (int i = 0; i < barMoves.size(); i++) {
+      BoardHistoryNode played = barMoves.get(i);
+      NodeInfo info = played.previous().orElseThrow().nodeInfoMain;
+      info.diffWinrate = info.scoreMeanDiff = i % 2 == 0 ? -8 : -30;
+      setHead(root);
+      for (int j = 0; j < barMoves.size(); j++) {
+        barMoves.get(j).previous().orElseThrow().nodeInfoMain.analyzed = i == j;
+      }
+      alone.add(paint(frame));
+    }
+    for (BoardHistoryNode played : barMoves) {
+      played.previous().orElseThrow().nodeInfoMain.analyzed = true;
+    }
+    setHead(root);
+    paint(frame);
+    int height = empty.getHeight();
+    for (int x = 0; x < empty.getWidth() - 5; x += 3) {
+      for (int y = 2; y < height; y += 9) {
+        for (int i = 0; i < alone.size(); i++) { // earlier moves are painted on top
+          if (alone.get(i).getRGB(x, y) == empty.getRGB(x, y)) continue;
+          setHead(root);
+          mouse(frame, MouseEvent.MOUSE_PRESSED, x, y);
+          assertSame(
+              barMoves.get(i),
+              current(),
+              "tab "
+                  + frame.selectedIndex
+                  + " black "
+                  + black
+                  + " white "
+                  + white
+                  + " all bars at "
+                  + x
+                  + ","
+                  + y);
+          break;
+        }
+      }
+    }
+    for (BoardHistoryNode played : barMoves) {
+      played.previous().orElseThrow().nodeInfoMain.analyzed = false;
+    }
+
     BoardHistoryNode last = line.get(line.size() - 1);
     setHead(last);
-    JPanel panel = frame.matchPanel;
-    panel.dispatchEvent(
-        new MouseEvent(panel, MouseEvent.MOUSE_DRAGGED, 0, 0, 100, -20, 1, false, 0));
+    mouse(frame, MouseEvent.MOUSE_DRAGGED, 100, -20);
     assertSame(last, current(), "dragging out of the graph keeps the position");
   }
 
@@ -340,8 +405,7 @@ final class MoveNavigationProbe {
       }
     } else {
       KeyEvent event =
-          new KeyEvent(
-              toolbar.txtMoveNumber, KeyEvent.KEY_PRESSED, 0, 0, KeyEvent.VK_ENTER, '\n');
+          new KeyEvent(toolbar.txtMoveNumber, KeyEvent.KEY_PRESSED, 0, 0, KeyEvent.VK_ENTER, '\n');
       for (KeyListener listener : toolbar.txtMoveNumber.getKeyListeners()) {
         listener.keyPressed(event);
       }
@@ -394,10 +458,13 @@ final class MoveNavigationProbe {
   }
 
   private static void mouse(MoveListFrame frame, int id, int x) {
+    mouse(frame, id, x, frame.matchPanel.getHeight() / 2);
+  }
+
+  private static void mouse(MoveListFrame frame, int id, int x, int y) {
     JPanel panel = frame.matchPanel;
     int button = id == MouseEvent.MOUSE_PRESSED ? MouseEvent.BUTTON1 : MouseEvent.NOBUTTON;
-    panel.dispatchEvent(
-        new MouseEvent(panel, id, 0, 0, x, panel.getHeight() / 2, 1, false, button));
+    panel.dispatchEvent(new MouseEvent(panel, id, 0, 0, x, y, 1, false, button));
   }
 
   private static BufferedImage paint(MoveListFrame frame) {

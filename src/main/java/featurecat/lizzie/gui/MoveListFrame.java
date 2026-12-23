@@ -65,6 +65,8 @@ public class MoveListFrame extends JFrame {
   private int DOT_RADIUS = 3;
   private int[] origParams = {0, 0, 0, 0};
   private int[] params = {0, 0, 0, 0, 0};
+  // What the last paint of a difference graph put on screen, topmost bar last.
+  private final List<GraphBar> graphBars = new ArrayList<>();
   private double maxcoreMean = 30.0;
   public JPanel tablePanel;
   JPanel filterPanel = new JPanel();
@@ -3178,7 +3180,7 @@ public class MoveListFrame extends JFrame {
   private int getMouseOverBigMistakeIndex(int y) {
     int width = params[2];
     if (width <= 10) return -1;
-    return (y / (width / 10));
+    return y * 10 / width; // the cells that drawOneBigMistakePoint centers its points in
   }
 
   private int moveNumber(int x, int y) {
@@ -3192,7 +3194,9 @@ public class MoveListFrame extends JFrame {
     //  int height = params[3];
     int numMoves = params[4];
     if (origPosx <= x && x < origPosx + origWidth && origPosy <= y && y < origPosy + origHeight) {
-      if (selectedIndex == 2 || selectedIndex == 3) return barMoveNumber(x - posx, width, numMoves);
+      if (selectedIndex == 2 || selectedIndex == 3) {
+        return barMoveNumber(x, y, posx, width, numMoves);
+      }
       // x == posx + (movenum * width / numMoves) ==> movenum = ...
       // movenum == moveNumber - 1 ==> moveNumber = ...
       int movenum = Math.round((x - posx) * numMoves / (float) width);
@@ -3209,7 +3213,18 @@ public class MoveListFrame extends JFrame {
   }
 
   /**
-   * The difference graphs give each move a slot. A bar fills its slot, or, with only one color
+   * A painted bar. Clicks look these up, so a move without one cannot take a bar's place.
+   *
+   * @param end where the next bar may start; the gap up to there belongs to this bar
+   */
+  private record GraphBar(Rectangle painted, int end, int moveNumber) {
+    boolean covers(int x) {
+      return painted.x <= x && x < end;
+    }
+  }
+
+  /**
+   * Each move has a slot in the difference graphs. A bar fills its slot, or, with only one color
    * shown, reaches half a slot further on each side.
    *
    * @return where this half slot starts, from the left edge of the graph
@@ -3218,26 +3233,48 @@ public class MoveListFrame extends JFrame {
     return Math.floorDiv(halfSlot * width, 2 * numMoves);
   }
 
-  /** The move whose bar covers x, from the same edges that the bars are drawn with. */
-  private int barMoveNumber(int x, int width, int numMoves) {
-    if (width <= 0 || numMoves <= 0) return -1;
-    // The last half slot that starts at or before x.
-    int halfSlot = Math.floorDiv((x + 1) * 2 * numMoves - 1, width);
-    int slot = Math.min(Math.floorDiv(halfSlot, 2), numMoves);
-    if (slot < 0) return firstGraphMove() - 1;
-    int moveNumber = slot + firstGraphMove();
-    if (checkBlack.isSelected() != checkWhite.isSelected() && !showsBarOf(moveNumber)) {
-      int neighbor = moveNumber + (Math.floorMod(halfSlot, 2) == 0 ? -1 : 1);
-      if (showsBarOf(neighbor)) return neighbor;
-    }
-    return moveNumber;
+  /** Paints a bar down from the zero line, or up from it for a negative height in percent. */
+  private void drawBar(
+      Graphics2D g,
+      int moveNumber,
+      double barHeight,
+      int posx,
+      int posy,
+      int width,
+      int height,
+      int numMoves) {
+    boolean single = checkBlack.isSelected() != checkWhite.isSelected();
+    int halfSlot = 2 * (moveNumber - firstGraphMove());
+    int zeroLine = posy + height - (int) (height * 3 / 8);
+    Rectangle bar =
+        new Rectangle(
+            posx + halfSlotStart(single ? halfSlot - 1 : halfSlot, width, numMoves),
+            barHeight > 0 ? zeroLine : (int) (zeroLine + barHeight * height / 100),
+            (single ? 2 : 1) * width / numMoves - (single ? 1 : 0),
+            (int) (Math.abs(barHeight) * height / 100));
+    if (bar.isEmpty()) return;
+    g.fillRect(bar.x, bar.y, bar.width, bar.height);
+    int end = posx + halfSlotStart(single ? halfSlot + 3 : halfSlot + 2, width, numMoves);
+    graphBars.add(new GraphBar(bar, end, moveNumber));
   }
 
-  private boolean showsBarOf(int moveNumber) {
-    BoardHistoryNode node = graphLine().nodeAtMoveNumber(moveNumber);
-    if (node.getData().moveNumber != moveNumber || node.previous().isEmpty()) return false;
-    boolean black = node.previous().get().getData().blackToPlay;
-    return black ? checkBlack.isSelected() : checkWhite.isSelected();
+  /** The bar at this point, else the nearest one above or below it, else the slot's own move. */
+  private int barMoveNumber(int x, int y, int posx, int width, int numMoves) {
+    GraphBar nearest = null;
+    for (GraphBar bar : graphBars) {
+      if (!bar.covers(x)) continue;
+      // Bars of one color overlap when that color plays twice in a row. Later ones are on top.
+      if (nearest == null || distance(bar, y) <= distance(nearest, y)) nearest = bar;
+    }
+    if (nearest != null) return nearest.moveNumber();
+    if (width <= 0 || numMoves <= 0) return -1;
+    int slot = Math.floorDiv((x - posx + 1) * numMoves - 1, width);
+    return firstGraphMove() + Math.max(-1, Math.min(slot, numMoves));
+  }
+
+  private static int distance(GraphBar bar, int y) {
+    int top = bar.painted().y;
+    return Math.max(0, Math.max(top - y, y - (top + bar.painted().height - 1)));
   }
 
   private Font makeFont(Font fontBase, int style) {
@@ -3337,6 +3374,7 @@ public class MoveListFrame extends JFrame {
     BoardHistoryNode node = curMove;
     BoardHistoryNode lastMove = Lizzie.board.getHistory().getEnd();
     // maxcoreMean = 30.0;
+    graphBars.clear();
 
     // draw background rectangle
     //    final Paint gradient =
@@ -5564,7 +5602,6 @@ public class MoveListFrame extends JFrame {
 
           case 2:
             boolean draw = false;
-            boolean drawSingle = checkBlack.isSelected() != checkWhite.isSelected();
             NodeInfo nodeinfoW =
                 showBranch.getSelectedIndex() == 0
                     ? (isMainEngine ? node.nodeInfoMain : node.nodeInfoMain2)
@@ -5603,21 +5640,8 @@ public class MoveListFrame extends JFrame {
                   convertHeight =
                       2 / 8.0 * 100 + (Math.abs(diffWinrate) - 20.0) / (8.0 * 80) * 100.0;
                 }
-                int barX =
-                    posx + halfSlotStart(2 * movenum + (drawSingle ? 1 : 2), width, numMoves);
-                if (diffWinrate > 0)
-                  g.fillRect(
-                      barX,
-                      posy + height - (int) (height * 3 / 8),
-                      (drawSingle ? 2 : 1) * width / numMoves - (drawSingle ? 1 : 0),
-                      (int) ((convertHeight) * height / 100));
-                else
-                  g.fillRect(
-                      barX,
-                      (int)
-                          (posy + height - (int) (height * 3 / 8) + (convertHeight) * height / 100),
-                      (drawSingle ? 2 : 1) * width / numMoves - (drawSingle ? 1 : 0),
-                      (int) (Math.abs(convertHeight) * height / 100));
+                int move = node.getData().moveNumber + 1;
+                drawBar(g, move, convertHeight, posx, posy, width, height, numMoves);
               }
             }
             if (curMove.previous().isPresent() && node == curMove.previous().get()) {
@@ -5639,7 +5663,6 @@ public class MoveListFrame extends JFrame {
             break;
           case 3:
             boolean draw3 = false;
-            boolean drawSingle3 = checkBlack.isSelected() != checkWhite.isSelected();
             NodeInfo nodeinfoW3 =
                 showBranch.getSelectedIndex() == 0
                     ? (isMainEngine ? node.nodeInfoMain : node.nodeInfoMain2)
@@ -5679,24 +5702,8 @@ public class MoveListFrame extends JFrame {
                 }
                 if (convertScoreHeight > 100) convertScoreHeight = 100;
                 if (convertScoreHeight < -100) convertScoreHeight = -100;
-                int barX =
-                    posx + halfSlotStart(2 * movenum + (drawSingle3 ? 1 : 2), width, numMoves);
-                if (diffScore > 0)
-                  g.fillRect(
-                      barX,
-                      posy + height - (int) (height * 3 / 8),
-                      (drawSingle3 ? 2 : 1) * width / numMoves - (drawSingle3 ? 1 : 0),
-                      (int) ((convertScoreHeight) * height / 100));
-                else
-                  g.fillRect(
-                      barX,
-                      (int)
-                          (posy
-                              + height
-                              - (int) (height * 3 / 8)
-                              + (convertScoreHeight) * height / 100),
-                      (drawSingle3 ? 2 : 1) * width / numMoves - (drawSingle3 ? 1 : 0),
-                      (int) (Math.abs(convertScoreHeight) * height / 100));
+                int move = node.getData().moveNumber + 1;
+                drawBar(g, move, convertScoreHeight, posx, posy, width, height, numMoves);
               }
             }
             if (curMove.previous().isPresent() && node == curMove.previous().get()) {
