@@ -265,7 +265,7 @@ public class EngineManager {
    */
   private static EngineGameRecoveryBatch activeEngineGameRecoveryBatch;
   private final ResourceBundle resourceBundle = Lizzie.resourceBundle;
-  public static boolean isUpdating = false;
+  public static volatile boolean isUpdating = false;
   public volatile List<Leelaz> engineList;
   public static volatile int currentEngineNo;
   private int engineNo = 1;
@@ -695,7 +695,15 @@ public class EngineManager {
 
   public EngineManager(Config config, int index, boolean loadDefault)
       throws JSONException, IOException {
-    this(config, index, loadDefault, Utils.normalizeEngineSettings(), Leelaz::new);
+    this(config, index, loadDefault, initialCatalog(config), Leelaz::new);
+  }
+
+  private record InitialCatalog(ArrayList<EngineData> entries, long generation) {}
+
+  private static InitialCatalog initialCatalog(Config config) {
+    synchronized (Utils.class) {
+      return new InitialCatalog(Utils.normalizeEngineSettings(), config.engineCatalogGeneration());
+    }
   }
 
   @FunctionalInterface
@@ -742,6 +750,16 @@ public class EngineManager {
       ArrayList<EngineData> engineData,
       InitialEngineFactory engineFactory)
       throws JSONException, IOException {
+    this(
+        config, index, loadDefault, new InitialCatalog(engineData, savedCatalogGeneration()),
+        engineFactory);
+  }
+
+  private EngineManager(
+      Config config, int index, boolean loadDefault, InitialCatalog catalog,
+      InitialEngineFactory engineFactory) throws IOException {
+    ArrayList<EngineData> engineData = catalog.entries();
+    installedCatalogGeneration = catalog.generation();
     initialManagerStartup = claimInitialManagerStartup(Lizzie.board);
     if (engineData == null) {
       engineData = new ArrayList<>();
@@ -811,6 +829,10 @@ public class EngineManager {
     Leelaz emptyPlaceholder =
         Lizzie.leelaz != null && !Lizzie.leelaz.isStarted() ? Lizzie.leelaz : null;
     publishPrimarySelectionState(emptyPlaceholder, -1, true);
+    if (installedCatalogGeneration != savedCatalogGeneration()) {
+      refreshEngineCatalogLater();
+      return;
+    }
     if (initialStartupCandidate != null) {
       if (initialStartupCandidate.engine.isBenchmark()) {
         submitEngineSwitchIfAvailable(initialStartupCandidate.index, true, true, null);
@@ -863,7 +885,7 @@ public class EngineManager {
         && Lizzie.config.showStatus) Lizzie.frame.refresh();
   }
 
-  private static void dispatchInitialEnginePreload(Leelaz engine, int engineIndex) {
+  private void dispatchInitialEnginePreload(Leelaz engine, int engineIndex) {
     InitialEnginePreloadDispatch dispatch =
         new InitialEnginePreloadDispatch(engine, engineIndex);
     InitialEnginePreloadScheduler scheduler = initialEnginePreloadScheduler;
@@ -884,7 +906,8 @@ public class EngineManager {
     }
   }
 
-  private static final class InitialEnginePreloadDispatch implements Runnable {
+  private final class InitialEnginePreloadDispatch implements Runnable {
+    private final List<Leelaz> catalog = engineList;
     private final Leelaz engine;
     private final int engineIndex;
     private final CountDownLatch schedulingSettled = new CountDownLatch(1);
@@ -900,7 +923,7 @@ public class EngineManager {
       Leelaz.UpdateEngineStartAttempt startAttempt = null;
       Throwable startupFailure = null;
       try {
-        if (schedulingFailure.get() != null) {
+        if (schedulingFailure.get() != null || !canUseCatalog(catalog)) {
           return;
         }
         startAttempt = engine.beginUpdateEngineStartAttempt();
@@ -1034,7 +1057,7 @@ public class EngineManager {
                       engine, restoreBoard, boardShapeChanges);
               synchronization.beginLifecycleCompletionClaim();
             }
-            if (!isCurrentEngineSwitchTransaction(transaction)
+            if (!canExecuteSwitch(transaction)
                 || !engineSwitchUiTracker.isSwitching(uiToken, true)
                 || !isCurrentInitialManagerStartup(startupAuthority, restoreBoard)) {
               throw new IllegalStateException("Initial engine startup was superseded");
@@ -1088,7 +1111,7 @@ public class EngineManager {
               throw new IllegalStateException("Initial engine manager was superseded");
             }
             if (restoreBoard == null || synchronization == null) {
-              if (!isCurrentEngineSwitchTransaction(transaction)
+              if (!canExecuteSwitch(transaction)
                   || !engineSwitchUiTracker.isSwitching(uiToken, true)
                   || !isCurrentInitialManagerStartup(startupAuthority, restoreBoard)) {
                 failInitialEngineStartup(
@@ -1118,7 +1141,7 @@ public class EngineManager {
                 () -> {
                   Runnable staleRuntimeStop = null;
                   try {
-                    if (!isCurrentEngineSwitchTransaction(transaction)
+                    if (!canExecuteSwitch(transaction)
                         || !engineSwitchUiTracker.isSwitching(uiToken, true)
                         || Lizzie.leelaz != engine
                         || !isCurrentInitialManagerStartup(startupAuthority, restoreBoard)) {
@@ -1433,6 +1456,7 @@ public class EngineManager {
 
   public EngineManager(List<Leelaz> engines) {
     engineList = engines;
+    installedCatalogGeneration = savedCatalogGeneration();
   }
 
 
@@ -3813,6 +3837,11 @@ public class EngineManager {
    * because the update that has the turn may show a dialog; its refresh follows that update.
    */
   private void runCatalogUpdate(CatalogUpdate update) throws JSONException, IOException {
+    if (catalogUpdateTurn.isHeldByCurrentThread()) {
+      // A modal dialog may pump another save on the same thread. Never nest installations.
+      catalogRefreshOwed = true;
+      return;
+    }
     if (SwingUtilities.isEventDispatchThread()) {
       // Before the attempt: whoever makes it fail looks at this after giving up the turn.
       catalogRefreshOwed = true;
@@ -3822,9 +3851,14 @@ public class EngineManager {
       catalogUpdateTurn.lock();
     }
     try {
+      synchronized (ENGINE_SELECTION_STATE_LOCK) {
+        catalogUpdatePending = true;
+      }
       update.run();
+    } catch (IOException | RuntimeException | Error failure) {
+      catalogUpdatePending = false;
+      throw failure;
     } finally {
-      catalogInstalledInTurn = false;
       catalogUpdateTurn.unlock();
       if (catalogRefreshOwed) refreshEngineCatalogLater();
     }
@@ -3835,8 +3869,7 @@ public class EngineManager {
   }
 
   private void updateEnginesInTurn() throws JSONException, IOException {
-    // Before setup mode is read: its end looks at this, and lets the rebuild go ahead then.
-    catalogUpdatePending = true;
+    // The turn registered the pending update before checking setup mode.
     if (rejectForegroundEngineStartDuringSetup(true)) return;
     Leelaz primary = Lizzie.leelaz;
     boolean waits = false;
@@ -3862,7 +3895,9 @@ public class EngineManager {
         previousForegroundEngine == null ? "" : previousForegroundEngine.oriEnginename;
     String currentSecondaryEngineName =
         previousSecondaryEngine == null ? "" : previousSecondaryEngine.oriEnginename;
+    long generation = savedCatalogGeneration();
     ArrayList<EngineData> engineData = Utils.getEngineData();
+    if (!canInstallCatalog(generation)) return true;
     EngineData selectedEngineData = null;
     EngineData selectedSecondaryData = null;
     for (EngineData engineDt : engineData) {
@@ -3939,41 +3974,29 @@ public class EngineManager {
         lifecycleSynchronization;
     Throwable updateFailure = null;
     try {
-      if (lifecycleSynchronization == null) {
-        if (!killAllEngines()) {
-          return false;
-        }
-      } else {
-        killAllEnginesUnderReservation();
+      // Build in private. A failed or superseded read must not expose a half-built list or
+      // stop the current engine merely because constructing another entry took time.
+      List<Leelaz> replacements = new ArrayList<>(engineData.size());
+      for (EngineData entry : engineData) {
+        if (entry == selectedEngineData) replacements.add(preparedTarget);
+        else if (entry == selectedSecondaryData && preparedMirror != null) {
+          replacements.add(preparedMirror);
+        } else replacements.add(createUnstartedEngine(entry));
       }
-      if (engineList != null) {
-        for (Leelaz replaced : engineList) replaced.setRemovedFromCatalog(true);
-      }
-      final Leelaz frozenPreparedTarget = preparedTarget;
+      if (!canInstallCatalog(generation)) return true;
+      boolean stopped =
+          lifecycleSynchronization == null
+              ? killAllEngines(generation)
+              : killAllEnginesUnderReservation(engineList, generation);
+      if (!canInstallCatalog(generation)) return true;
+      if (!stopped) return false;
       final Leelaz frozenPreparedMirror = preparedMirror;
-      Lizzie.runWithEngineAuthorityMutation(
-          () -> {
-            engineList = new ArrayList<Leelaz>();
-            return null;
-          });
       Thread replacementStart = null;
-      // engineList.add(lz);
       boolean loadLeelaz = false;
       for (int i = 0; i < engineData.size(); i++) {
         EngineData engineDt = engineData.get(i);
-        Leelaz e;
-        if (engineDt == selectedEngineData) {
-          e = frozenPreparedTarget;
-        } else if (engineDt == selectedSecondaryData) {
-          e = frozenPreparedMirror;
-        } else {
-          e = createUnstartedEngine(engineDt);
-        }
-        // Saving/rebuilding the catalog is not an explicit invocation of a one-shot command.
-        if (e.isBenchmark()) {
-          engineList.add(e);
-          continue;
-        }
+        Leelaz e = replacements.get(i);
+        if (e.isBenchmark()) continue;
         if (!loadLeelaz && engineDt.name.equals(currentEngineName)) {
           loadLeelaz = true;
           if (e.oriWidth != Board.boardWidth || e.oriHeight != Board.boardHeight) {
@@ -3984,12 +4007,6 @@ public class EngineManager {
           }
           e.preload = true;
           e.firstLoad = true;
-          engineNo = i;
-          // killAllEnginesUnderReservation() publishes the no-engine state before the
-          // replacement catalog is rebuilt.  Install all primary-selection fields as one
-          // canonical selection -> primary transition so the replacement worker's exact
-          // terminal fence cannot observe the new owner with the stale empty marker.
-          publishPrimarySelectionState(e, i, false);
           final int frozenReplacementIndex = i;
           final EngineData frozenSelectedSecondaryData = selectedSecondaryData;
           replacementStart =
@@ -4002,6 +4019,7 @@ public class EngineManager {
                   Object acquisitionIncarnation = e.captureEngineIncarnationFence();
                   long acquisitionPrimaryGeneration = Lizzie.capturePrimaryEngineGeneration(e);
                   try {
+                    if (!canUseCatalog(replacements)) return;
                     try {
                       targetAttempt = e.beginUpdateEngineStartAttempt();
                       targetAttempt.bindPrimaryEngineGeneration(acquisitionPrimaryGeneration);
@@ -4021,6 +4039,9 @@ public class EngineManager {
                       return;
                     }
                     try {
+                      if (!canUseCatalog(replacements)) {
+                        throw new IllegalStateException("Engine catalog changed before replacement");
+                      }
                       targetAttempt.startEngine(engineDt.index);
                       if (frozenPreparedMirror != null) {
                         mirrorAttempt.startEngine(
@@ -4112,23 +4133,34 @@ public class EngineManager {
         } else if (engineDt == selectedSecondaryData) {
           e.preload = true;
           e.firstLoad = true;
-          synchronized (ENGINE_SELECTION_STATE_LOCK) {
-            Lizzie.leelaz2 = e;
-            currentEngineNo2 = i;
-          }
-        } else if (e.preload && !e.isBenchmark()) {
-          new Thread() {
-            public void run() {
-              try {
-                e.startEngine(engineDt.index);
-              } catch (IOException e) {
-                // TODO Auto-generated catch block
-                e.printStackTrace();
-              }
-            }
-          }.start();
         }
-        engineList.add(e);
+      }
+      if (engineList != null) {
+        for (Leelaz replaced : engineList) replaced.setRemovedFromCatalog(true);
+      }
+      synchronized (ENGINE_SELECTION_STATE_LOCK) {
+        if (!canInstallCatalog(generation)) return true;
+        Lizzie.runWithEngineAuthorityMutation(
+            () -> {
+              engineList = replacements;
+              return null;
+            });
+        if (preparedTarget != null) {
+          engineNo = selectedEngineData.index;
+          publishPrimarySelectionState(preparedTarget, engineNo, false);
+        }
+        if (preparedMirror != null) {
+          Lizzie.leelaz2 = preparedMirror;
+          currentEngineNo2 = selectedSecondaryData.index;
+        }
+        catalogInstalled(generation);
+      }
+      for (int i = 0; i < replacements.size(); i++) {
+        Leelaz engine = replacements.get(i);
+        if (engine != preparedTarget && engine != preparedMirror && engine.preload
+            && !engine.isBenchmark()) {
+          dispatchInitialEnginePreload(engine, i);
+        }
       }
       if (replacementStart != null) {
         updateSyncDelegated = true;
@@ -4139,7 +4171,8 @@ public class EngineManager {
           throw failure;
         }
       }
-      if (!loadLeelaz && preIndex >= 0 && !isBenchmarkParticipant(preIndex)) {
+      if (!loadLeelaz && preIndex >= 0 && !isBenchmarkParticipant(preIndex)
+          && canUseCatalog(replacements)) {
         switchEngine(preIndex, true);
       }
 
@@ -4242,7 +4275,7 @@ public class EngineManager {
   }
 
   private void restartRemoteEngineInBackground(Leelaz engine) {
-    if (engine == null || isSetupModeActive()) {
+    if (engine == null || isSetupModeActive() || awaitsSavedCatalog()) {
       return;
     }
     Leelaz.AutomaticRestartAttempt attempt = engine.beginAutomaticEngineRestartAttempt();
@@ -4263,7 +4296,7 @@ public class EngineManager {
                     || isEmpty
                     || isSetupModeActive()
                     || !engine.isProcessDead()
-                    || !attempt.isPending()) {
+                    || !attempt.isPending() || awaitsSavedCatalog()) {
                   engine.canCheckAlive = true;
                   return;
                 }
@@ -4312,13 +4345,17 @@ public class EngineManager {
   }
 
   private void restartEngineAutomatically(Leelaz engine) throws IOException {
-    if (isSetupModeActive()) return;
+    if (isSetupModeActive() || awaitsSavedCatalog()) return;
     if (!engine.hasGtpCapability()) return;
     Leelaz.AutomaticRestartAttempt attempt = engine.beginAutomaticEngineRestartAttempt();
     if (attempt == null) {
       return;
     }
     try {
+      if (awaitsSavedCatalog()) {
+        attempt.close();
+        return;
+      }
       attempt.restartClosedEngine();
     } catch (IOException | RuntimeException failure) {
       attempt.close();
@@ -4341,7 +4378,6 @@ public class EngineManager {
     if (catalogGame != null) {
       // Catalog slots are transaction identity. Retire the game before exposing a replacement
       // list; stale workers retain frozen participants and fail their next exact recheck.
-      catalogUpdatePending = true;
       try {
         clearEngineGame();
         runAfterEngineGameTransactionRetirement(
@@ -4370,7 +4406,9 @@ public class EngineManager {
       updateEnginesInTurn();
       return;
     }
+    long generation = savedCatalogGeneration();
     ArrayList<EngineData> engineData = loadEngineCatalogSnapshot();
+    if (!canInstallCatalog(generation)) return;
     List<Leelaz> previousEngines = new ArrayList<Leelaz>(engineList);
     boolean[] matched = new boolean[previousEngines.size()];
     List<Leelaz> refreshedEngines = new ArrayList<Leelaz>();
@@ -4380,8 +4418,11 @@ public class EngineManager {
       int matchIndex = findMatchingEngine(previousEngines, matched, engineDt, i);
       Leelaz engine =
           matchIndex >= 0 ? previousEngines.get(matchIndex) : createUnstartedEngine(engineDt);
-      applySavedEngineMetadata(engine, engineDt, i);
       refreshedEngines.add(engine);
+    }
+    if (!canInstallCatalog(generation)) return;
+    for (int i = 0; i < refreshedEngines.size(); i++) {
+      applySavedEngineMetadata(refreshedEngines.get(i), engineData.get(i));
     }
     for (int i = 0; i < previousEngines.size(); i++) {
       previousEngines.get(i).setRemovedFromCatalog(!matched[i]);
@@ -4390,20 +4431,20 @@ public class EngineManager {
     Leelaz removedPrimary;
     EngineSwitchUiSnapshot cancelledSelection = null;
     synchronized (ENGINE_SELECTION_STATE_LOCK) {
+      if (!canInstallCatalog(generation)) return;
       Leelaz primary = Lizzie.leelaz;
       int primarySlot = slotIn(refreshedEngines, primary);
       removedPrimary = !isEmpty && primarySlot < 0 ? primary : null;
-      catalogUpdatePending = removedPrimary != null;
       if (removedPrimary == null) {
         Lizzie.runWithEngineAuthorityMutation(
             () -> {
               engineList = refreshedEngines;
-              catalogInstalledInTurn = true;
               if (primarySlot >= 0) {
                 currentEngineNo = primarySlot;
                 engineNo = primarySlot;
               }
               currentEngineNo2 = slotIn(refreshedEngines, Lizzie.leelaz2);
+              catalogInstalled(generation);
               return null;
             });
       }
@@ -4511,11 +4552,11 @@ public class EngineManager {
 
   protected Leelaz createUnstartedEngine(EngineData engineDt) throws JSONException, IOException {
     Leelaz engine = new Leelaz(engineDt.commands);
-    applySavedEngineMetadata(engine, engineDt, engineDt.index);
+    applySavedEngineMetadata(engine, engineDt);
     return engine;
   }
 
-  private void applySavedEngineMetadata(Leelaz engine, EngineData engineDt, int index) {
+  private void applySavedEngineMetadata(Leelaz engine, EngineData engineDt) {
     if (engine.savedEntryId.isBlank()) engine.savedEntryId = engineDt.id;
     engine.preload = engineDt.preload;
     engine.width = engineDt.width;
@@ -4534,7 +4575,7 @@ public class EngineManager {
     engine.initialCommand = engineDt.initialCommand;
     engine.gtpConfigurationProtocol = engineDt.gtpConfigurationProtocol;
     engine.gtpConfigurationProfile = copyProfile(engineDt.gtpConfigurationProfile);
-    engine.getEngineName(index);
+    engine.applyEngineName(engineDt);
   }
 
   private static JSONObject copyProfile(JSONObject profile) {
@@ -4566,6 +4607,11 @@ public class EngineManager {
   }
 
   public boolean killAllEngines() {
+    return killAllEngines(installedCatalogGeneration);
+  }
+
+  private boolean killAllEngines(long generation) {
+    List<Leelaz> catalog = engineList;
     Leelaz currentForegroundEngine = Lizzie.leelaz;
     Leelaz.ExclusiveGtpLifecycleReservation reservation =
         currentForegroundEngine == null
@@ -4576,30 +4622,31 @@ public class EngineManager {
       return false;
     }
     try {
-      killAllEnginesUnderReservation();
+      return killAllEnginesUnderReservation(catalog, generation);
     } finally {
-      if (reservation != null) {
-        reservation.close();
-      }
+      if (reservation != null) reservation.close();
     }
-    return true;
   }
 
-  private void killAllEnginesUnderReservation() {
+  private boolean killAllEnginesUnderReservation(List<Leelaz> catalog, long generation) {
+    if (catalog != engineList || !isSavedGeneration(generation)) return false;
     cancelBenchmarks();
-    // currentEngineNo = -1;
-    for (int i = 0; i < engineList.size(); i++) {
-      if (engineList.get(i).isStarted() || engineList.get(i).isBenchmark()) {
-        try {
-          engineList.get(i).forceQuit();
-        } catch (Exception e) {
-        }
+    for (Leelaz engine : catalog) {
+      if (!engine.isStarted() && !engine.isBenchmark()) continue;
+      if (catalog != engineList || !isSavedGeneration(generation)) return false;
+      try {
+        engine.forceQuit();
+      } catch (Exception ignored) {
       }
     }
-    currentEngineNo2 = -1;
-    currentEngineNo = -1;
-    isEmpty = true;
-    Leelaz primaryEngine = Lizzie.leelaz;
+    Leelaz primaryEngine;
+    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+      if (catalog != engineList || !isSavedGeneration(generation)) return false;
+      currentEngineNo2 = -1;
+      currentEngineNo = -1;
+      isEmpty = true;
+      primaryEngine = Lizzie.leelaz;
+    }
     if (primaryEngine != null) {
       primaryEngine.notPondering();
       primaryEngine.isLoaded = primaryEngine.hasGtpCapability();
@@ -4611,16 +4658,18 @@ public class EngineManager {
       Lizzie.frame.invalidateTrackingAnalysis();
       Lizzie.frame.refresh();
     }
+    return true;
   }
 
+  /** Application shutdown must also reap engines whose saved entry has just been deleted. */
   public void forceKillAllEngines() {
+    List<Leelaz> catalog = engineList;
     cancelBenchmarks();
-    // currentEngineNo = -1;
-    for (int i = 0; i < engineList.size(); i++) {
-      if (engineList.get(i).isStarted() || engineList.get(i).isBenchmark()) {
+    for (Leelaz engine : catalog) {
+      if (engine.isStarted() || engine.isBenchmark()) {
         try {
-          engineList.get(i).forceQuit();
-        } catch (Exception e) {
+          engine.forceQuit();
+        } catch (Exception ignored) {
         }
       }
     }
@@ -4677,227 +4726,72 @@ public class EngineManager {
   }
 
   public void reStartEngine() {
-    // currentEngineNo = -1;
-    if (rejectForegroundEngineStartDuringSetup(true)) return;
-    if (isEmpty || Lizzie.leelaz == null) return;
-    if (Lizzie.leelaz.isBenchmark()) {
-      switchEngine(currentEngineNo, true);
-      return;
-    }
-    Leelaz currentForegroundEngine = Lizzie.leelaz;
-    boolean restartPonderIntent = currentForegroundEngine.isPondering();
-    int restartEngineIndex = currentEngineNo;
-    if (rejectSameEngineSelection(restartEngineIndex, true)) return;
-    Leelaz restartTarget = engineList.get(restartEngineIndex);
-    PreparedEngineSwitch preparedSwitch;
-    try {
-      preparedSwitch = prepareEngineSwitch(restartEngineIndex, true, true);
-    } catch (Leelaz.ExactSnapshotRestoreAdmissionException
-        | InitialStartupReservationException conflict) {
-      showForegroundEngineLeaseInUse();
-      return;
-    } catch (RuntimeException failure) {
-      restartTarget.isLoaded = false;
-      showEngineSynchronizationFailure(restartTarget, failure);
-      return;
-    }
-    if (preparedSwitch != null) {
-      restartTarget = preparedSwitch.targetEngine;
-    }
-    if (preparedSwitch == null) {
-    EngineLifecycleReservations reservations =
-          reservePreparedEngineSwitch(currentForegroundEngine, restartTarget, null);
-    if (reservations == null) {
-      showForegroundEngineLeaseInUse();
-      return;
-    }
-      shutdownEngineForRestart(restartTarget);
-      switchEngineInternal(
-          restartEngineIndex,
-          true,
-          null,
-          releaseEngineLifecycleAfterBoardSync(
-              currentForegroundEngine,
-              restartTarget,
-              true,
-              true,
-              restartPonderIntent,
-              reservations,
-              null));
-      return;
-    }
-    InitialEngineStartupSynchronization lifecycleSynchronization =
-        preparedSwitch.initialStartupSynchronization;
-    EngineLifecycleReservations reservations =
-        reservePreparedEngineSwitch(currentForegroundEngine, restartTarget, preparedSwitch);
-    if (reservations == null) {
-      lifecycleSynchronization.close();
-      showForegroundEngineLeaseInUse();
-      return;
-    }
-    lifecycleSynchronization.installReservations(reservations);
-    shutdownEngineForRestart(restartTarget);
-    switchEngineInternal(
-        restartEngineIndex,
-        true,
-        preparedSwitch,
-        releaseEngineLifecycleAfterBoardSync(
-            currentForegroundEngine,
-            restartTarget,
-            true,
-            true,
-            restartPonderIntent,
-            lifecycleSynchronization::close,
-            preparedSwitch.lifecycleRestore));
+    restartFromCatalog(engineList, currentEngineNo, true);
   }
 
   public void reStartEngine(int index) {
-    // currentEngineNo = -1;
-    if (rejectForegroundEngineStartDuringSetup(true)) return;
-    if (isEmpty || Lizzie.leelaz == null) return;
-    if (isBenchmarkParticipant(index)) {
-      switchEngine(index, true);
-      return;
-    }
-    if (rejectSameEngineSelection(index, true)) return;
-    Leelaz currentForegroundEngine = Lizzie.leelaz;
-    boolean restartPonderIntent = currentForegroundEngine.isPondering();
-    Leelaz targetEngine = engineList.get(index);
-    PreparedEngineSwitch preparedSwitch;
-    try {
-      preparedSwitch = prepareEngineSwitch(index, true, true);
-    } catch (Leelaz.ExactSnapshotRestoreAdmissionException
-        | InitialStartupReservationException conflict) {
-      showForegroundEngineLeaseInUse();
-      return;
-    } catch (RuntimeException failure) {
-      targetEngine.isLoaded = false;
-      showEngineSynchronizationFailure(targetEngine, failure);
-      return;
-    }
-    if (preparedSwitch != null) {
-      targetEngine = preparedSwitch.targetEngine;
-    }
-    if (preparedSwitch == null) {
-    EngineLifecycleReservations reservations =
-          reservePreparedEngineSwitch(currentForegroundEngine, targetEngine, null);
-    if (reservations == null) {
-        showForegroundEngineLeaseInUse();
-        return;
-      }
-      shutdownEngineForRestart(targetEngine);
-      switchEngineInternal(
-          index,
-          true,
-          null,
-          releaseEngineLifecycleAfterBoardSync(
-              currentForegroundEngine,
-              targetEngine,
-              true,
-              true,
-              restartPonderIntent,
-              reservations,
-              null));
-      return;
-    }
-    InitialEngineStartupSynchronization lifecycleSynchronization =
-        preparedSwitch.initialStartupSynchronization;
-    EngineLifecycleReservations reservations =
-        reservePreparedEngineSwitch(currentForegroundEngine, targetEngine, preparedSwitch);
-    if (reservations == null) {
-      lifecycleSynchronization.close();
-      showForegroundEngineLeaseInUse();
-      return;
-    }
-    lifecycleSynchronization.installReservations(reservations);
-    shutdownEngineForRestart(targetEngine);
-    switchEngineInternal(
-        index,
-        true,
-        preparedSwitch,
-        releaseEngineLifecycleAfterBoardSync(
-            currentForegroundEngine,
-            targetEngine,
-            true,
-            true,
-            restartPonderIntent,
-            lifecycleSynchronization::close,
-            preparedSwitch.lifecycleRestore));
+    restartFromCatalog(engineList, index, true);
   }
 
   public void reStartEngine2() {
-    // currentEngineNo = -1;
-    if (Lizzie.leelaz2 == null || currentEngineNo2 < 0 || currentEngineNo2 >= engineList.size())
-      return;
-    if (Lizzie.leelaz2.isBenchmark()) {
-      switchEngine(currentEngineNo2, false);
+    restartFromCatalog(engineList, currentEngineNo2, false);
+  }
+
+  private void restartFromCatalog(List<Leelaz> catalog, int index, boolean main) {
+    if (main && rejectForegroundEngineStartDuringSetup(true)) return;
+    Leelaz foreground = Lizzie.leelaz;
+    Leelaz previous = main ? foreground : Lizzie.leelaz2;
+    if (previous == null
+        || (main && isEmpty)
+        || !canUseCatalog(catalog)
+        || index < 0
+        || index >= catalog.size()) return;
+    Leelaz target = catalog.get(index);
+    if (target.isBenchmark()) {
+      submitEngineSwitchIfAvailable(catalog, index, main, true, null);
       return;
     }
-    int restartEngineIndex = currentEngineNo2;
-    if (rejectSameEngineSelection(restartEngineIndex, false)) return;
-    boolean restartPonderIntent =
-        Lizzie.leelaz != null && Lizzie.leelaz.isPondering();
-    Leelaz secondaryTarget = engineList.get(restartEngineIndex);
-    PreparedEngineSwitch preparedSwitch;
+    if (rejectSameEngineSelection(index, main)) return;
+    boolean resumePonder = foreground != null && foreground.isPondering();
+    PreparedEngineSwitch prepared;
     try {
-      preparedSwitch = prepareEngineSwitch(restartEngineIndex, false, true);
+      prepared = prepareEngineSwitch(index, main, true, false, null, target, previous);
     } catch (Leelaz.ExactSnapshotRestoreAdmissionException
         | InitialStartupReservationException conflict) {
       showForegroundEngineLeaseInUse();
       return;
     } catch (RuntimeException failure) {
-      secondaryTarget.isLoaded = false;
-      showEngineSynchronizationFailure(secondaryTarget, failure);
+      target.isLoaded = false;
+      showEngineSynchronizationFailure(target, failure);
       return;
     }
-    if (preparedSwitch != null) {
-      secondaryTarget = preparedSwitch.targetEngine;
-    }
-    if (preparedSwitch == null) {
-      EngineLifecycleReservations reservations =
-          reservePreparedEngineSwitch(Lizzie.leelaz, secondaryTarget, null);
-      if (reservations == null) {
-        showForegroundEngineLeaseInUse();
-        return;
-      }
-      shutdownEngineForRestart(secondaryTarget);
-      switchEngineInternal(
-          restartEngineIndex,
-          false,
-          null,
-          releaseEngineLifecycleAfterBoardSync(
-              Lizzie.leelaz,
-              secondaryTarget,
-              false,
-              true,
-              restartPonderIntent,
-              reservations,
-              null));
-      return;
-    }
-    InitialEngineStartupSynchronization lifecycleSynchronization =
-        preparedSwitch.initialStartupSynchronization;
     EngineLifecycleReservations reservations =
-        reservePreparedEngineSwitch(Lizzie.leelaz, secondaryTarget, preparedSwitch);
+        reservePreparedEngineSwitch(foreground, target, prepared);
     if (reservations == null) {
-      lifecycleSynchronization.close();
+      if (prepared != null) prepared.initialStartupSynchronization.close();
       showForegroundEngineLeaseInUse();
       return;
     }
-    lifecycleSynchronization.installReservations(reservations);
-    shutdownEngineForRestart(secondaryTarget);
+    Runnable release = reservations::close;
+    if (prepared != null) {
+      prepared.lifecycleRestore.switchCatalog = catalog;
+      prepared.initialStartupSynchronization.installReservations(reservations);
+      release = prepared.initialStartupSynchronization::close;
+    }
+    if (!canUseCatalog(catalog)) {
+      release.run();
+      return;
+    }
+    shutdownEngineForRestart(target);
+    if (!canUseCatalog(catalog)) {
+      release.run();
+      return;
+    }
     switchEngineInternal(
-        restartEngineIndex,
-        false,
-        preparedSwitch,
+        index, main, prepared,
         releaseEngineLifecycleAfterBoardSync(
-            Lizzie.leelaz,
-            secondaryTarget,
-            false,
-            true,
-            restartPonderIntent,
-            lifecycleSynchronization::close,
-            preparedSwitch.lifecycleRestore));
+            foreground, target, main, true, resumePonder, release,
+            prepared == null ? null : prepared.lifecycleRestore));
   }
 
   private void shutdownEngineForRestart(Leelaz engine) {
@@ -4912,12 +4806,14 @@ public class EngineManager {
   }
 
   public void killOtherEngines() {
-    for (int i = 0; i < engineList.size(); i++) {
-      if (engineList.get(i).isStarted() || engineList.get(i).isBenchmark()) {
-        if (engineList.get(i) != Lizzie.leelaz)
+    List<Leelaz> catalog = engineList;
+    if (!canUseCatalog(catalog)) return;
+    for (int i = 0; i < catalog.size(); i++) {
+      if (!canUseCatalog(catalog)) return;
+      if (catalog.get(i).isStarted() || catalog.get(i).isBenchmark()) {
+        if (catalog.get(i) != Lizzie.leelaz)
           try {
-            // engineList.get(i).normalQuit();
-            engineList.get(i).forceQuit();
+            catalog.get(i).forceQuit();
           } catch (Exception e) {
           }
       }
@@ -4926,9 +4822,12 @@ public class EngineManager {
   }
 
   public void killOtherEngines(int engineBlack, int engineWhite) {
-    for (int i = 0; i < engineList.size(); i++) {
-      if (engineList.get(i).isStarted() || engineList.get(i).isBenchmark()) {
-        if (i != engineBlack && i != engineWhite) engineList.get(i).normalQuit();
+    List<Leelaz> catalog = engineList;
+    if (!canUseCatalog(catalog)) return;
+    for (int i = 0; i < catalog.size(); i++) {
+      if (!canUseCatalog(catalog)) return;
+      if (catalog.get(i).isStarted() || catalog.get(i).isBenchmark()) {
+        if (i != engineBlack && i != engineWhite) catalog.get(i).normalQuit();
       }
     }
   }
@@ -4942,6 +4841,7 @@ public class EngineManager {
           || !engine.isStarted()) {
         continue;
       }
+      if (!isCurrentEngineGameTransaction(transaction)) return false;
       engine.normalQuit();
       if (!isCurrentEngineGameTransaction(transaction)) {
         return false;
@@ -4951,7 +4851,7 @@ public class EngineManager {
   }
 
   public void killThisEngines() {
-    if (cancelPendingBenchmarkSelection(true)) return;
+    if (awaitsSavedCatalog() || cancelPendingBenchmarkSelection(true)) return;
     Leelaz currentForegroundEngine = Lizzie.leelaz;
     Leelaz.ExclusiveGtpLifecycleReservation reservation =
         currentForegroundEngine == null
@@ -4966,9 +4866,9 @@ public class EngineManager {
         currentForegroundEngine.cancelBenchmark();
         return;
       }
-      if (engineList.get(currentEngineNo).isStarted()) {
-        engineList.get(currentEngineNo).forceQuit();
-      }
+      if (currentForegroundEngine == null || currentForegroundEngine != Lizzie.leelaz
+          || awaitsSavedCatalog()) return;
+      if (currentForegroundEngine.isStarted()) currentForegroundEngine.forceQuit();
       currentEngineNo = -1;
       isEmpty = true;
       Lizzie.leelaz.isLoaded = true;
@@ -4983,15 +4883,16 @@ public class EngineManager {
   }
 
   public void killThisEngines2() {
-    if (cancelPendingBenchmarkSelection(false)) return;
-    if (Lizzie.leelaz2 != null && Lizzie.leelaz2.isBenchmark()) {
-      Lizzie.leelaz2.cancelBenchmark();
+    Leelaz secondary = Lizzie.leelaz2;
+    if (awaitsSavedCatalog() || cancelPendingBenchmarkSelection(false) || secondary == null) return;
+    if (secondary.isBenchmark()) {
+      secondary.cancelBenchmark();
       return;
     }
-    engineList.get(currentEngineNo2).normalQuit();
-    currentEngineNo2 = -1;
-    Lizzie.leelaz2.notPondering();
-    Lizzie.leelaz2.clearBestMoves();
+    secondary.normalQuit();
+    if (Lizzie.leelaz2 == secondary) currentEngineNo2 = -1;
+    secondary.notPondering();
+    secondary.clearBestMoves();
   }
 
   protected void showForegroundEngineLeaseInUse() {
@@ -5031,12 +4932,12 @@ public class EngineManager {
 
   PkEngineSynchronization startEngineForPkSynchronization(int index) {
     PkEngineSynchronization completion = new PkEngineSynchronization();
-    if (index < 0 || index >= this.engineList.size()) {
+    List<Leelaz> catalog = engineList;
+    if (!canUseCatalog(catalog) || index < 0 || index >= catalog.size()) {
       completion.fail();
       return completion;
     }
-    Leelaz newEng = engineList.get(index);
-    return startEngineForPkSynchronization(null, index, newEng, completion);
+    return startEngineForPkSynchronization(null, index, catalog.get(index), completion, catalog);
   }
 
   private PkEngineSynchronization startEngineForPkSynchronization(
@@ -5050,15 +4951,16 @@ public class EngineManager {
         return completion;
       }
     }
-    return startEngineForPkSynchronization(transaction, index, expectedEngine, completion);
+    return startEngineForPkSynchronization(transaction, index, expectedEngine, completion, engineList);
   }
 
   private PkEngineSynchronization startEngineForPkSynchronization(
       EngineGameOwnerTransaction transaction,
       int index,
       Leelaz newEng,
-      PkEngineSynchronization completion) {
-    if (newEng == null) {
+      PkEngineSynchronization completion,
+      List<Leelaz> catalog) {
+    if (newEng == null || !canUseCatalog(catalog)) {
       completion.fail();
       return completion;
     }
@@ -5109,7 +5011,8 @@ public class EngineManager {
     final InitialEngineStartupSynchronization frozenLifecycleSynchronization =
         lifecycleSynchronization;
     try {
-      if (!runEngineGameStartupCommandStep(transaction, newEng::notPondering)
+      if (!canUseCatalog(catalog)
+          || !runEngineGameStartupCommandStep(transaction, newEng::notPondering)
           || !runEngineGameStartupCommandStep(transaction, newEng::clearBestMoves)) {
         lifecycleSynchronization.close();
         completion.fail();
@@ -5121,6 +5024,11 @@ public class EngineManager {
           alreadyStarted && newEng.isLoaded() && !newEng.isCheckingName;
       if (!alreadyStarted) {
         try {
+          if (!canUseCatalog(catalog)) {
+            lifecycleSynchronization.close();
+            completion.fail();
+            return completion;
+          }
           startEngineForPkWithTransactionContext(transaction, newEng, index);
         } catch (IOException failure) {
           failPkEngineSynchronization(
@@ -5657,8 +5565,9 @@ public class EngineManager {
   }
 
   public void restartEngineForPk(int index) {
-    if (index < 0 || index >= this.engineList.size()) return;
-    Leelaz targetEngine = engineList.get(index);
+    List<Leelaz> catalog = engineList;
+    if (!canUseCatalog(catalog) || index < 0 || index >= catalog.size()) return;
+    Leelaz targetEngine = catalog.get(index);
     if (!targetEngine.hasGtpCapability()) {
       showBenchmarkGtpUnavailable();
       return;
@@ -5696,7 +5605,7 @@ public class EngineManager {
       return;
     }
     try {
-      restartEngineForPkInternal(index, targetEngine, lifecycleSynchronization);
+      restartEngineForPkInternal(catalog, index, targetEngine, lifecycleSynchronization);
     } catch (RuntimeException failure) {
       targetEngine.isLoaded = false;
       lifecycleSynchronization.close();
@@ -5705,7 +5614,12 @@ public class EngineManager {
   }
 
   private void restartEngineForPkInternal(
-      int index, Leelaz newEng, InitialEngineStartupSynchronization lifecycleSynchronization) {
+      List<Leelaz> catalog, int index, Leelaz newEng,
+      InitialEngineStartupSynchronization lifecycleSynchronization) {
+    if (!canUseCatalog(catalog)) {
+      lifecycleSynchronization.close();
+      return;
+    }
     newEng.isLoaded = false;
     newEng.played = false;
     newEng.width = Board.boardWidth;
@@ -5719,13 +5633,20 @@ public class EngineManager {
       lifecycleSynchronization.close();
       return;
     }
-    EngineManager.currentEngineNo = index;
+    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+      if (canUseCatalog(catalog)) currentEngineNo = index;
+    }
+    if (!canUseCatalog(catalog)) {
+      lifecycleSynchronization.close();
+      return;
+    }
     Runnable syncBoard =
         () -> {
           lifecycleSynchronization.runUntilStable(false);
           lifecycleSynchronization.confirmFinalBoardSynchronization(
               () -> {
                 try {
+                  if (!canUseCatalog(catalog)) return;
                   newEng.nameCmd();
                   newEng.setResponseUpToDate();
                   EngineGamePlan livePlan =
@@ -5734,17 +5655,18 @@ public class EngineManager {
                           : activeEngineGameTransaction.plan;
                   if (livePlan != null && livePlan.genmove()) {
                     applyPlanTime(livePlan, newEng, index);
+                    if (!canUseCatalog(catalog)) return;
                     if (Lizzie.board.getHistory().isBlacksTurn()) {
-                      Lizzie.setPrimaryEngine(engineList.get(livePlan.blackIndex()));
+                      Lizzie.setPrimaryEngine(catalog.get(livePlan.blackIndex()));
                       Lizzie.leelaz.genmoveForPk("b");
                     } else {
-                      Lizzie.setPrimaryEngine(engineList.get(livePlan.whiteIndex()));
+                      Lizzie.setPrimaryEngine(catalog.get(livePlan.whiteIndex()));
                       Lizzie.leelaz.genmoveForPk("w");
                     }
                   } else if (livePlan != null && Lizzie.board.getHistory().isBlacksTurn()) {
-                    engineList.get(livePlan.blackIndex()).ponder();
+                    catalog.get(livePlan.blackIndex()).ponder();
                   } else if (livePlan != null) {
-                    engineList.get(livePlan.whiteIndex()).ponder();
+                    catalog.get(livePlan.whiteIndex()).ponder();
                   } else {
                     newEng.ponder();
                   }
@@ -6355,10 +6277,7 @@ public class EngineManager {
     }
   }
 
-  /**
-   * The update that applies the saved list waits for the end of an engine game, for the primary's
-   * lifecycle or for the end of setup mode.
-   */
+  /** A turn is preparing a list or waiting for game retirement, a lifecycle or setup mode. */
   private volatile boolean catalogUpdatePending;
 
   private final ReentrantLock catalogUpdateTurn = new ReentrantLock();
@@ -6366,21 +6285,54 @@ public class EngineManager {
   /** The event thread's refresh follows the update that has the turn. */
   private volatile boolean catalogRefreshOwed;
 
-  /** The refresh that has the turn has installed its list, and only draws it from here on. */
-  private volatile boolean catalogInstalledInTurn;
+  private volatile long installedCatalogGeneration;
 
-  /**
-   * Whether an update has yet to install the list that was saved. Until then a number may come from
-   * either list, and the installation fails or ends whatever was started from the one before, so
-   * nothing new is started. The rebuild itself starts an engine from the list it has just installed.
-   */
+  private static long savedCatalogGeneration() {
+    Config config = Lizzie.config;
+    return config == null ? 0 : config.engineCatalogGeneration();
+  }
+
+  /** A writer may have no explicit refresh, or lose it to a UI exception. Never wait on the writer. */
+  public void engineCatalogSaved(long generation) {
+    SwingUtilities.invokeLater(
+        () -> {
+          if (Lizzie.engineManager != this || generation != savedCatalogGeneration()
+              || generation == installedCatalogGeneration || catalogUpdatePending) return;
+          try {
+            refreshEngineCatalog();
+          } catch (JSONException | IOException failure) {
+            failure.printStackTrace();
+          }
+        });
+  }
+
+  private static boolean isSavedGeneration(long generation) {
+    return generation >= 0 && generation == savedCatalogGeneration();
+  }
+
+  private boolean canInstallCatalog(long generation) {
+    if (isSavedGeneration(generation)) return true;
+    catalogRefreshOwed = true;
+    return false;
+  }
+
+  /** Under the selection lock, after publishing the list and both slots, before any UI callback. */
+  private void catalogInstalled(long generation) {
+    installedCatalogGeneration = generation;
+    catalogUpdatePending = false;
+    // A newer writer's queued callback may already have seen this turn in progress.
+    if (generation != savedCatalogGeneration()) catalogRefreshOwed = true;
+  }
+
   private boolean awaitsSavedCatalog() {
-    if (catalogUpdateTurn.isHeldByCurrentThread()) return false;
-    // In the order in which an update goes on, so that it cannot pass from one to the next unseen.
-    return catalogUpdatePending
-        || catalogRefreshOwed
-        || catalogUpdateTurn.hasQueuedThreads()
-        || (catalogUpdateTurn.isLocked() && !catalogInstalledInTurn);
+    return catalogUpdatePending || catalogRefreshOwed
+        || !isSavedGeneration(installedCatalogGeneration);
+  }
+
+  private boolean canUseCatalog(List<Leelaz> catalog) {
+    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+      return catalog != null && catalog == engineList && !awaitsSavedCatalog();
+    }
   }
 
   private EngineSwitchTransaction tryBeginEngineSwitchTransaction(
@@ -6408,7 +6360,11 @@ public class EngineManager {
                     targetEngine,
                     Lizzie.board,
                     engineList);
-            return engineSwitchTransaction.compareAndSet(null, transaction) ? transaction : null;
+            if (!engineSwitchTransaction.compareAndSet(null, transaction)) return null;
+            // Config never takes the selection lock. Validate the reservation before exposing it.
+            if (!awaitsSavedCatalog()) return transaction;
+            engineSwitchTransaction.compareAndSet(transaction, null);
+            return null;
           });
     }
   }
@@ -6427,6 +6383,16 @@ public class EngineManager {
 
   private boolean isCurrentEngineSwitchTransaction(EngineSwitchTransaction transaction) {
     return transaction != null && engineSwitchTransaction.get() == transaction;
+  }
+
+  private boolean canExecuteSwitch(EngineSwitchTransaction transaction) {
+    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+      if (!isCurrentEngineSwitchTransaction(transaction) || awaitsSavedCatalog()) return false;
+      // A tool owns the exact entry and resolves its new slot at launch after a completed reorder.
+      return transaction.decisionEngineCatalog == engineList
+          || (transaction.targetEngine.isBenchmark()
+              && slotIn(engineList, transaction.targetEngine) >= 0);
+    }
   }
 
   private void finishEngineSwitchTransaction(EngineSwitchTransaction transaction) {
@@ -7213,7 +7179,9 @@ public class EngineManager {
       rollbackPrimaryEngineSelection(failed.targetEngineIdentity, null, -1);
     } else {
       boolean rollbackAvailable =
-          rollbackEngine != null && rollbackEngine.started && rollbackEngine.isLoaded;
+          rollbackEngine != null && rollbackEngine.started && rollbackEngine.isLoaded
+              && !awaitsSavedCatalog()
+              && isExactCatalogSlot(this, failed.previousActiveIndex(), rollbackEngine);
       rollbackSecondaryEngineSelection(
           failed.targetEngineIdentity,
           rollbackAvailable ? rollbackEngine : null,
@@ -7397,6 +7365,10 @@ public class EngineManager {
           InitialEngineStartupSynchronization.captureRollback(
               recovery.engine, recovery.board, recovery.resumePonder, recovery.lifecycleOwner);
       synchronization.beginLifecycleCompletionClaim();
+      if (!isCurrentFailedRollbackRecovery(recovery)) {
+        finishFailedRollbackRecovery(recovery, synchronization, "Engine catalog changed");
+        return;
+      }
       if (!recovery.engine.isStarted()) {
         recovery.engine.isLoaded = false;
         recovery.engine.startEngineForAnalysisOutputRecovery(recovery, recovery.engineIndex);
@@ -7431,6 +7403,7 @@ public class EngineManager {
         && failedRollbackRecovery.get() == recovery
         && recovery.board == Lizzie.board
         && Lizzie.engineManager == this
+        && !awaitsSavedCatalog()
         && isExactCatalogSlot(this, recovery.engineIndex, recovery.engine)
         && (Lizzie.leelaz == null || Lizzie.leelaz == recovery.engine);
   }
@@ -7729,6 +7702,7 @@ public class EngineManager {
                   expectedPrimaryGeneration,
                   retainedForegroundLifecycleOwner,
                   deadlineNanos);
+          if (!manager.canUseCatalog(catalog)) return null;
           if (productModule != null) {
             if (Lizzie.engineGame != productModule
                 || !productModule.publishOwnerIfStarting(
@@ -8412,6 +8386,11 @@ public class EngineManager {
   }
 
   private static boolean isCurrentEngineGameTransactionLocked(EngineGameOwnerTransaction transaction) {
+    return ownsEngineGameLocked(transaction) && !transaction.manager.awaitsSavedCatalog();
+  }
+
+  // Retirement must still be able to cancel the old owner while a newer catalog is pending.
+  private static boolean ownsEngineGameLocked(EngineGameOwnerTransaction transaction) {
     return transaction != null
         && activeEngineGameTransaction == transaction
         && engineGameTransactionSequence == transaction.epoch
@@ -8695,7 +8674,7 @@ public class EngineManager {
     transaction.mutationLock.lock();
     try {
       synchronized (ENGINE_SELECTION_STATE_LOCK) {
-        if (isCurrentEngineGameTransactionLocked(transaction)) {
+        if (ownsEngineGameLocked(transaction)) {
           transaction.gameWasActiveBeforeTerminal =
               transaction.phase == EngineGamePhase.ACTIVE;
           transaction.gameWasStartingBeforeTerminal =
@@ -11204,6 +11183,7 @@ public class EngineManager {
       DeferredEngineGamePrimaryPublication publication) {
       if (!hasPlayingEngineGameTransaction()
           || Lizzie.engineManager != publication.expectedManager
+          || publication.expectedManager.awaitsSavedCatalog()
           || publication.expectedPlan == null
         || activeEngineGameTransaction != publication.expectedTransaction
         || publication.expectedTransaction == null
@@ -11239,9 +11219,10 @@ public class EngineManager {
             : publication.expectedIndex == publication.expectedWhiteIndex);
   }
 
-  private static boolean installInitialPrimaryEngine(
+  private boolean installInitialPrimaryEngine(
       Leelaz engine, EngineSwitchTransaction transaction) {
     synchronized (ENGINE_SELECTION_STATE_LOCK) {
+      if (transaction != null && !canExecuteSwitch(transaction)) return false;
       Lizzie.setPrimaryEngine(engine);
       currentEngineNo = -1;
       isEmpty = true;
@@ -11258,13 +11239,15 @@ public class EngineManager {
     }
   }
 
-  private static boolean installProvisionalEngineSelection(
+  private boolean installProvisionalEngineSelection(
+      List<Leelaz> catalog,
       boolean main,
       Leelaz expectedPrevious,
       Leelaz target,
       EngineSwitchTransaction transaction) {
     synchronized (ENGINE_SELECTION_STATE_LOCK) {
-      if (target != null && FAILED_ENGINE_QUARANTINES.containsKey(target)) {
+      if (!(transaction == null ? canUseCatalog(catalog) : canExecuteSwitch(transaction))
+          || (target != null && FAILED_ENGINE_QUARANTINES.containsKey(target))) {
         return false;
       }
       Leelaz selected = main ? Lizzie.leelaz : Lizzie.leelaz2;
@@ -11294,9 +11277,9 @@ public class EngineManager {
     }
   }
 
-  private static boolean commitPrimaryEngineSelection(Leelaz expectedTarget, int index) {
+  private boolean commitPrimaryEngineSelection(Leelaz expectedTarget, int index) {
     synchronized (ENGINE_SELECTION_STATE_LOCK) {
-      if (Lizzie.leelaz != expectedTarget) {
+      if (awaitsSavedCatalog() || Lizzie.leelaz != expectedTarget) {
         return false;
       }
       currentEngineNo = index;
@@ -11305,9 +11288,9 @@ public class EngineManager {
     }
   }
 
-  private static boolean commitSecondaryEngineSelection(Leelaz expectedTarget, int index) {
+  private boolean commitSecondaryEngineSelection(Leelaz expectedTarget, int index) {
     synchronized (ENGINE_SELECTION_STATE_LOCK) {
-      if (Lizzie.leelaz2 != expectedTarget) {
+      if (awaitsSavedCatalog() || Lizzie.leelaz2 != expectedTarget) {
         return false;
       }
       currentEngineNo2 = index;
@@ -11517,24 +11500,29 @@ public class EngineManager {
    * so recover the exact failed catalog target instead of requiring an application restart.
    */
   public boolean retryUnavailablePrimaryEngine() {
-    if (Lizzie.leelaz != null || !isEmpty || engineList == null || engineList.isEmpty()) {
+    List<Leelaz> catalog = engineList;
+    if (Lizzie.leelaz != null || !isEmpty || !canUseCatalog(catalog) || catalog.isEmpty()) {
       return false;
     }
     EngineSwitchUiSnapshot lastAttempt = engineSwitchUiTracker.current(true);
     int retryIndex =
         lastAttempt.phase() == EngineSwitchUiPhase.FAILED ? lastAttempt.targetIndex() : engineNo;
-    if (retryIndex < 0 || retryIndex >= engineList.size()) {
+    if (retryIndex < 0 || retryIndex >= catalog.size()) {
       retryIndex = engineNo;
     }
-    if ((retryIndex < 0 || retryIndex >= engineList.size())
+    if ((retryIndex < 0 || retryIndex >= catalog.size())
         && Lizzie.config != null
         && Lizzie.config.uiConfig != null) {
       retryIndex = Lizzie.config.uiConfig.optInt("default-engine", -1);
     }
-    if (retryIndex < 0 || retryIndex >= engineList.size()) {
+    if (retryIndex < 0 || retryIndex >= catalog.size()) {
       return false;
     }
-    return switchEngineIfAvailable(retryIndex, true);
+    if (lastAttempt.phase() == EngineSwitchUiPhase.FAILED
+        && lastAttempt.targetEngineIdentity != null) {
+      retryIndex = slotIn(catalog, lastAttempt.targetEngineIdentity);
+    }
+    return submitEngineSwitchIfAvailable(catalog, retryIndex, true, false, null).isPresent();
   }
 
   /**
@@ -11564,6 +11552,7 @@ public class EngineManager {
   public Optional<EngineSwitchUiSnapshot> switchEntryTrackedIfAvailable(
       EngineData requested, boolean isMain) {
     if (rejectForegroundEngineStartDuringSetup(false)) return Optional.empty();
+    if (awaitsSavedCatalog()) return Optional.empty();
     // Outside the lock: a save holds its own monitor while it writes, and does not take this lock.
     EngineData saved = EngineThreadPolicy.findSavedEntry(requested.id);
     EngineSwitchTransaction transaction = null;
@@ -11608,8 +11597,18 @@ public class EngineManager {
       boolean isMain,
       boolean showConflict,
       Leelaz.EngineModeReservation retainedForegroundReservation) {
+    return submitEngineSwitchIfAvailable(
+        engineList, index, isMain, showConflict, retainedForegroundReservation);
+  }
+
+  private Optional<EngineSwitchUiSnapshot> submitEngineSwitchIfAvailable(
+      List<Leelaz> catalog,
+      int index,
+      boolean isMain,
+      boolean showConflict,
+      Leelaz.EngineModeReservation retainedForegroundReservation) {
     if (rejectForegroundEngineStartDuringSetup(showConflict)) return Optional.empty();
-    if (engineList == null || index < 0 || index >= engineList.size()) {
+    if (!canUseCatalog(catalog) || index < 0 || index >= catalog.size()) {
       return Optional.empty();
     }
     if (rejectSameEngineSelection(index, isMain)) {
@@ -11630,7 +11629,8 @@ public class EngineManager {
     EngineSwitchTransaction transaction;
     // A refresh installs its list under this lock, so the number still names the target here.
     synchronized (ENGINE_SELECTION_STATE_LOCK) {
-      Leelaz submittedTarget = index < engineList.size() ? engineList.get(index) : null;
+      if (!canUseCatalog(catalog) || isSameEngineSelection(index, isMain)) return Optional.empty();
+      Leelaz submittedTarget = catalog.get(index);
       if (submittedTarget == null) return Optional.empty();
       transaction = tryBeginEngineSwitchTransaction(isMain, index, submittedTarget);
     }
@@ -11762,6 +11762,7 @@ public class EngineManager {
           preparedSwitch.initialStartupSynchronization;
       preparedSwitch.engineSwitchTransaction = transaction;
       preparedSwitch.lifecycleRestore.engineSwitchTransaction = transaction;
+      preparedSwitch.lifecycleRestore.switchCatalog = transaction.decisionEngineCatalog;
       transaction.prepareRollback(
           lifecycleSynchronization,
           transaction.main ? null : engineSwitchUiTracker.current(true));
@@ -11847,30 +11848,22 @@ public class EngineManager {
     }
     BenchmarkExecution execution = null;
     try {
-      if (!isCurrentEngineSwitchTransaction(transaction)
-          || !engineSwitchUiTracker.isSwitching(transaction.uiToken, transaction.main)) {
+      if (!canExecuteSwitch(transaction)
+          || !engineSwitchUiTracker.isSwitching(transaction.uiToken, transaction.main)
+          || !detachPreviousEngine(engineList, previous)) {
+        failPendingEngineSwitchUi(transaction.uiToken, transaction.main);
         return;
       }
-      if (previous != null) {
-        if (previous.isBenchmark()) {
-          cancelAndReapBenchmark(previous);
-        } else if (!Lizzie.config.fastChange) {
-          previous.normalQuit();
-        } else {
-          previous.nameCmdfornoponder();
-        }
-      }
       synchronized (ENGINE_SELECTION_STATE_LOCK) {
-        if (!isCurrentEngineSwitchTransaction(transaction)
-            || !engineSwitchUiTracker.isSwitching(transaction.uiToken, transaction.main)) return;
-      if (!installProvisionalEngineSelection(
-          transaction.main, previous, target, transaction)) {
-        throw new IllegalStateException("Engine selection changed before benchmark launch");
-      }
-      transaction.targetInstalled = true;
-      int slot = currentSlot(target, transaction.targetIndex);
-      execution = target.startBenchmark(slot, transaction.main);
-        if (!isCurrentEngineSwitchTransaction(transaction)
+        if (!engineSwitchUiTracker.isSwitching(transaction.uiToken, transaction.main)
+            || !installProvisionalEngineSelection(
+                engineList, transaction.main, previous, target, transaction)) {
+          throw new InitialStartupReservationException("Benchmark selection was superseded");
+        }
+        transaction.targetInstalled = true;
+        int slot = currentSlot(target, transaction.targetIndex);
+        execution = target.startBenchmark(slot, transaction.main);
+        if (!canExecuteSwitch(transaction)
             || !(transaction.main
                 ? commitPrimaryEngineSelection(target, slot)
                 : commitSecondaryEngineSelection(target, slot))) {
@@ -11890,6 +11883,17 @@ public class EngineManager {
         finishEngineSwitchTransaction(transaction);
       }
     }
+  }
+
+  /** Both GTP and tool switches reach this point after potentially blocking lifecycle acquisition. */
+  private boolean detachPreviousEngine(List<Leelaz> catalog, Leelaz previous) {
+    boolean tool = previous != null && previous.isBenchmark();
+    if (!canUseCatalog(catalog)) return false;
+    if (previous == null) return true;
+    if (tool) cancelAndReapBenchmark(previous);
+    else if (!Lizzie.config.fastChange) previous.normalQuit();
+    else previous.nameCmdfornoponder();
+    return true;
   }
 
   private static void cancelAndReapBenchmark(Leelaz engine) {
@@ -11942,7 +11946,7 @@ public class EngineManager {
       EngineSwitchTransaction transaction, Runnable work, Runnable rejectedOrFailed) {
     Runnable guardedWork =
         () -> {
-          if (!isCurrentEngineSwitchTransaction(transaction)
+          if (!canExecuteSwitch(transaction)
               || !engineSwitchUiTracker.isSwitching(transaction.uiToken, transaction.main)) {
             rejectedOrFailed.run();
             return;
@@ -12390,8 +12394,9 @@ public class EngineManager {
     if (lifecycleRestore == null || lifecycleRestore.engineSwitchUiToken <= 0L) {
       return;
     }
-    if (!engineSwitchUiTracker.isSwitching(
-        lifecycleRestore.engineSwitchUiToken, lifecycleRestore.engineSwitchUiMain)) {
+    if (!canUseCatalog(lifecycleRestore.switchCatalog)
+        || !engineSwitchUiTracker.isSwitching(
+            lifecycleRestore.engineSwitchUiToken, lifecycleRestore.engineSwitchUiMain)) {
       throw new IllegalStateException("Engine switch was superseded before final commit");
     }
     if (lifecycleRestore.engineSwitchUiMain) {
@@ -12425,9 +12430,7 @@ public class EngineManager {
       Leelaz targetEngine = lifecycleRestore.targetEngine;
       EngineSwitchTransaction transaction = lifecycleRestore.engineSwitchTransaction;
       if (Lizzie.engineManager != this
-          || transaction == null
-          || engineSwitchTransaction.get() != transaction
-          || transaction.decisionEngineCatalog != engineList
+          || !canExecuteSwitch(transaction)
           || transaction.targetIndex != lifecycleRestore.engineSwitchUiIndex
           || transaction.targetEngine != targetEngine
           || transaction.main != main
@@ -12438,7 +12441,8 @@ public class EngineManager {
       }
       Runnable exactTerminalCommit =
           () -> {
-            if (!targetEngine.isStarted() || !targetEngine.isLoaded()) {
+            if (!targetEngine.isStarted() || !targetEngine.isLoaded()
+                || !canExecuteSwitch(transaction)) {
               throw new IllegalStateException(
                   "Engine became unavailable before final switch commit");
             }
@@ -12522,9 +12526,16 @@ public class EngineManager {
       if (afterSync != null) afterSync.run();
       return;
     }
-    PreparedEngineSwitch preparedSwitch = prepareEngineSwitch(index, isMain);
-    Leelaz targetEngine =
-        preparedSwitch == null ? engineList.get(index) : preparedSwitch.targetEngine;
+    List<Leelaz> catalog = engineList;
+    if (!canUseCatalog(catalog) || index < 0 || index >= catalog.size()) {
+      if (afterSync != null) afterSync.run();
+      return;
+    }
+    Leelaz targetEngine = catalog.get(index);
+    PreparedEngineSwitch preparedSwitch =
+        prepareEngineSwitch(index, isMain, false, false, null, targetEngine,
+            isMain ? Lizzie.leelaz : Lizzie.leelaz2);
+    if (preparedSwitch != null) preparedSwitch.lifecycleRestore.switchCatalog = catalog;
     Runnable uiAwareAfterSync =
         trackEngineSwitchUiCompletion(index, isMain, targetEngine, preparedSwitch, afterSync);
     switchEngineInternal(index, isMain, preparedSwitch, uiAwareAfterSync);
@@ -12544,17 +12555,20 @@ public class EngineManager {
     Runnable delegatedAfterSync = null;
     Leelaz.UpdateEngineStartAttempt targetStartAttempt = null;
     try {
+      if (preparedSwitch == null) return;
+      List<Leelaz> catalog = preparedSwitch.lifecycleRestore.switchCatalog;
+      if (!canUseCatalog(catalog)) return;
       if (Lizzie.frame.isContributing) {
         showContributingEngineSwitchUnavailable();
         return;
       }
 
-    engineNo = index;
+      engineNo = index;
       if (rejectSameEngineSelection(index, isMain)) {
         return;
       }
       Leelaz newEng = preparedSwitch.targetEngine;
-    if (newEng == null) return;
+      if (newEng == null) return;
       if (preparedSwitch.engineSwitchUiToken <= 0L) {
         uiAwareAfterSync =
             trackEngineSwitchUiCompletion(index, isMain, newEng, preparedSwitch, uiAwareAfterSync);
@@ -12569,22 +12583,13 @@ public class EngineManager {
     // Lizzie.frame.menu.showPda(false);
       if (isEmptyBoard && changeOriBoard && isMain)
         Lizzie.board.reopenOnlyBoard(newEng.oriWidth, newEng.oriHeight);
-      if (preparedSwitch.previousEngine != null) {
-        Leelaz curEng = preparedSwitch.previousEngine;
-        // curEng.switching = true;
-        try {
-          if (curEng.isBenchmark()) {
-            cancelAndReapBenchmark(curEng);
-          } else if (!Lizzie.config.fastChange) {
-            curEng.normalQuit();
-          } else {
-            curEng.nameCmdfornoponder();
-          }
-        } catch (Exception e) {
-          e.printStackTrace();
-        }
-        curEng.notPondering();
+      try {
+        if (!detachPreviousEngine(catalog, preparedSwitch.previousEngine)) return;
+      } catch (Exception e) {
+        e.printStackTrace();
       }
+      if (preparedSwitch.previousEngine != null) preparedSwitch.previousEngine.notPondering();
+      if (!canUseCatalog(catalog)) return;
       boolean targetAlreadyStarted = newEng.isStarted();
       if (!targetAlreadyStarted && !preparedSwitch.explicitRestart) {
         // Acquire exact start ownership before publishing the provisional selection.  If
@@ -12594,7 +12599,7 @@ public class EngineManager {
       }
       EngineSwitchTransaction installedTransaction = preparedSwitch.engineSwitchTransaction;
       if (!installProvisionalEngineSelection(
-          isMain, preparedSwitch.previousEngine, newEng, installedTransaction)) {
+          catalog, isMain, preparedSwitch.previousEngine, newEng, installedTransaction)) {
         throw new IllegalStateException("Engine selection changed before switch execution");
       }
       if (preparedSwitch.explicitRestart && isMain) {
@@ -12614,6 +12619,9 @@ public class EngineManager {
       if (isMain && Lizzie.frame != null) {
         LizzieFrame frame = Lizzie.frame;
         runEngineSwitchUiUpdate(frame::invalidateTrackingAnalysis);
+      }
+      if (!canUseCatalog(catalog)) {
+        throw new IllegalStateException("Engine catalog changed before target startup");
       }
       newEng.komi = preparedSwitch.targetKomi;
       if (targetAlreadyStarted
@@ -12830,42 +12838,6 @@ public class EngineManager {
       dispatchUpdateEngineStartFailureCleanupAfterRelease(
           failureCleanups, Runnable::run);
     }
-  }
-
-  private PreparedEngineSwitch prepareEngineSwitch(int index, boolean isMain) {
-    return prepareEngineSwitch(index, isMain, false, false);
-  }
-
-  private PreparedEngineSwitch prepareEngineSwitch(
-      int index, boolean isMain, boolean explicitRestart) {
-    return prepareEngineSwitch(index, isMain, explicitRestart, false);
-  }
-
-  private PreparedEngineSwitch prepareEngineSwitch(
-      int index, boolean isMain, boolean explicitRestart, boolean foregroundActivation) {
-    return prepareEngineSwitch(index, isMain, explicitRestart, foregroundActivation, null);
-  }
-
-  private PreparedEngineSwitch prepareEngineSwitch(
-      int index,
-      boolean isMain,
-      boolean explicitRestart,
-      boolean foregroundActivation,
-      Object retainedLifecycleOwner) {
-    Board restoreBoard = Lizzie.board;
-    if (restoreBoard == null) {
-      return null;
-    }
-    Leelaz targetEngine = engineList.get(index);
-    Leelaz previousEngine = isMain ? Lizzie.leelaz : Lizzie.leelaz2;
-    return prepareEngineSwitch(
-        isMain,
-        explicitRestart,
-        foregroundActivation,
-        retainedLifecycleOwner,
-        restoreBoard,
-        targetEngine,
-        previousEngine);
   }
 
   private PreparedEngineSwitch prepareEngineSwitch(
@@ -14760,6 +14732,7 @@ public class EngineManager {
     private volatile boolean engineSwitchUiMain;
     private volatile boolean engineSwitchUiCompletionAtLifecycleFence;
     private volatile EngineSwitchTransaction engineSwitchTransaction;
+    private List<Leelaz> switchCatalog;
     private InitialEngineStartupSynchronization initialStartupSynchronization;
 
     private PreparedLifecycleRestore(
@@ -16096,14 +16069,22 @@ public class EngineManager {
               : retiringEngineGameTransaction;
     }
     EngineGamePlan plan = transaction == null ? null : transaction.plan;
-    if (plan != null && engineList != null) {
+    List<Leelaz> catalog = engineList;
+    if (plan != null && canUseCatalog(catalog)) {
       int primaryIndex =
           Lizzie.board.getData().blackToPlay ? plan.firstIndex() : plan.secondIndex();
-      Lizzie.setPrimaryEngine(engineList.get(primaryIndex));
-      engineList.get(primaryIndex).nameCmd();
+      Leelaz primary = primaryIndex == transaction.blackIndex
+          ? transaction.blackEngine : transaction.whiteEngine;
+      synchronized (ENGINE_SELECTION_STATE_LOCK) {
+        if (!canUseCatalog(catalog) || !isExactCatalogSlot(this, primaryIndex, primary)) return;
+        Lizzie.setPrimaryEngine(primary);
+      }
+      primary.nameCmd();
     }
     Lizzie.config.notStartPondering = true;
-    EngineManager.currentEngineNo = Lizzie.leelaz.currentEngineN();
+    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+      if (canUseCatalog(catalog)) currentEngineNo = Lizzie.leelaz.currentEngineN();
+    }
     Menu.engineMenu.setText(
         resourceBundle.getString("EngineManager.engine")
             + (Lizzie.leelaz.currentEngineN() + 1)
@@ -16111,11 +16092,10 @@ public class EngineManager {
             + Lizzie.leelaz.oriEnginename);
     changeEngIco(1);
     LizzieFrame.menu.setBtnRankMark();
-    if (plan != null && engineList != null) {
-      if (engineList.get(plan.whiteIndex()).isKatago || engineList.get(plan.whiteIndex()).isSayuri)
+    if (plan != null && canUseCatalog(catalog)) {
+      if (catalog.get(plan.whiteIndex()).isKatago || catalog.get(plan.whiteIndex()).isSayuri)
         Lizzie.board.isPkBoardKataW = true;
-      else if (engineList.get(plan.blackIndex()).isKatago
-          || engineList.get(plan.blackIndex()).isSayuri)
+      else if (catalog.get(plan.blackIndex()).isKatago || catalog.get(plan.blackIndex()).isSayuri)
         Lizzie.board.isPkBoardKataB = true;
       if (plan.genmove()) Lizzie.frame.restoreWRN(true);
     }

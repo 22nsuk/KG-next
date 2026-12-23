@@ -1245,6 +1245,11 @@ public class Leelaz {
     // The saved list may already be in another order than the caller's index.
     EngineData data = EngineThreadPolicy.findSavedEntry(savedEntryId);
     if (data == null) data = Utils.getEngineData().get(index);
+    return applyEngineName(data);
+  }
+
+  /** Catalog installation already has the entry from the exact snapshot being installed. */
+  String applyEngineName(EngineData data) {
     String rawName = data.name;
     currentEnginename = deriveDisplayName(rawName, data.commands);
     oriEnginename = currentEnginename;

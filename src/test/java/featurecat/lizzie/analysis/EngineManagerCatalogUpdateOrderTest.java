@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import featurecat.lizzie.Config;
@@ -21,14 +22,17 @@ import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.util.Utils;
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import javax.swing.JComboBox;
+import javax.swing.JTable;
 import javax.swing.SwingUtilities;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -114,13 +118,249 @@ class EngineManagerCatalogUpdateOrderTest {
     EngineManager.isEmpty = previousEmpty;
   }
 
+  private void enableProfileWrites() {
+    Lizzie.config.uiConfig = new JSONObject();
+    Lizzie.config.config =
+        new JSONObject().put("ui", Lizzie.config.uiConfig).put("leelaz", Lizzie.config.leelazConfig);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void deletingAnUnusedEntryBlocksItsOldSlotDuringTableUpdate(boolean fastChange)
+      throws Exception {
+    save("A", "unused", "B");
+    refresh();
+    enableProfileWrites();
+    Lizzie.config.fastChange = fastChange;
+    ArrayList<EngineData> entries = Utils.getEngineData();
+    entries.remove(1);
+    EngineData target = entries.get(1);
+    AtomicReference<Integer> admitted = new AtomicReference<>();
+    SwingUtilities.invokeAndWait(
+        () -> {
+          JTable table = new JTable(1, 1);
+          table.setRowSelectionInterval(0, 0);
+          table.getSelectionModel().addListSelectionListener(
+              event -> admitted.set(
+                  manager.switchEntryTrackedIfAvailable(target, true)
+                      .map(EngineManager.EngineSwitchUiSnapshot::targetIndex).orElse(-1)));
+          Utils.saveEngineSettings(entries);
+          assertEquals(1, Utils.getEngineData().get(1).index);
+          assertEquals("B", manager.engineList.get(2).savedEntryId);
+          table.validate();
+          table.updateUI();
+          table.getSelectionModel().clearSelection();
+          refresh();
+        });
+    assertEquals(List.of("A", "B"), ids());
+    assertEquals(-1, admitted.get(), "the old slot was admitted before refresh");
+    assertEquals(1, manager.switchEntryTrackedIfAvailable(target, true).orElseThrow().targetIndex());
+  }
+
+  @Test
+  void publicationRejectsBothSidesAndGamesBeforeAndAfterTheArrayChanges() throws Exception {
+    Gate before = new Gate();
+    Gate after = new Gate();
+    JSONObject live =
+        new JSONObject(Lizzie.config.leelazConfig.toString()) {
+          @Override
+          public JSONObject put(String key, Object value) {
+            if ("engine-settings-list".equals(key)) before.pass();
+            super.put(key, value);
+            if ("engine-settings-list".equals(key)) after.pass();
+            return this;
+          }
+        };
+    Lizzie.config.leelazConfig = live;
+    enableProfileWrites();
+    ArrayList<EngineData> entries = Utils.getEngineData();
+    java.util.Collections.reverse(entries);
+    before.arm();
+    after.arm();
+    FutureTask<Void> writer = new FutureTask<>(() -> Utils.saveEngineSettings(entries), null);
+    new Thread(writer, "catalog-writer").start();
+    try {
+      for (Gate gate : List.of(before, after)) {
+        gate.awaitEntered();
+        assertEquals(gate == before ? "A" : "B", entry(0).getString("id"));
+        FutureTask<Void> admission =
+            new FutureTask<>(
+                () -> {
+                  assertFalse(startsAGame());
+                  assertFalse(manager.switchEngineIfAvailable(1, true));
+                  assertFalse(manager.switchEngineIfAvailable(1, false));
+                  assertTrue(manager.switchEntryTrackedIfAvailable(entries.get(0), true).isEmpty());
+                }, null);
+        SwingUtilities.invokeLater(admission);
+        admission.get(3, TimeUnit.SECONDS);
+        gate.release();
+      }
+    } finally {
+      before.release();
+      after.release();
+      writer.get(5, TimeUnit.SECONDS);
+    }
+    SwingUtilities.invokeAndWait(() -> {});
+    assertEquals(List.of("B", "A"), ids());
+    assertTrue(startsAGame());
+  }
+
+  @Test
+  void oldReaderCannotAcknowledgeANewerSave() throws Exception {
+    enableProfileWrites();
+    FutureTask<Void> edit =
+        new FutureTask<>(
+            () -> {
+              ArrayList<EngineData> entries = Utils.getEngineData();
+              java.util.Collections.reverse(entries);
+              Utils.saveEngineSettings(entries);
+              manager.read.arm();
+              Worker older = new Worker();
+              manager.read.awaitEntered();
+              try {
+                EngineData added = new EngineData();
+                added.commands = "run-C";
+                added.name = added.id = "C";
+                entries.add(added);
+                Utils.saveEngineSettings(entries);
+              } finally {
+                manager.read.release();
+              }
+              older.finish();
+              assertFalse(startsAGame());
+              assertFalse(manager.switchEngineIfAvailable(0, true));
+              return null;
+            });
+    SwingUtilities.invokeLater(edit);
+    edit.get(8, TimeUnit.SECONDS);
+    SwingUtilities.invokeAndWait(() -> {});
+    assertEquals(List.of("B", "A", "C"), ids());
+    assertTrue(startsAGame());
+  }
+
+  @Test
+  void reentrantSaveInTheInstallingThreadCannotStartFromEitherOldList() throws Exception {
+    enableProfileWrites();
+    SwingUtilities.invokeAndWait(
+        () -> {
+          ArrayList<EngineData> entries = Utils.getEngineData();
+          java.util.Collections.reverse(entries);
+          Utils.saveEngineSettings(entries);
+          manager.afterRead =
+              () -> {
+                assertFalse(startsAGame());
+                entries.get(0).name = "renamed";
+                Utils.saveEngineSettings(entries);
+                refresh();
+                assertFalse(manager.switchEngineIfAvailable(0, false));
+              };
+          refresh();
+          assertFalse(startsAGame());
+        });
+    SwingUtilities.invokeAndWait(() -> {});
+    assertEquals(List.of("B", "A"), ids());
+    assertEquals("renamed", manager.engineList.get(0).oriEnginename);
+    assertTrue(startsAGame());
+  }
+
+  @Test
+  void saveDuringShutdownCannotStopTheNextEntryOrClearItsSlot() throws Exception {
+    enableProfileWrites();
+    ArrayList<EngineData> entries = Utils.getEngineData();
+    java.util.Collections.reverse(entries);
+    List<String> stopped = new ArrayList<>();
+    Leelaz first =
+        new Leelaz("") {
+          @Override
+          public void forceQuit() {
+            stopped.add("first");
+            Utils.saveEngineSettings(entries);
+          }
+        };
+    Leelaz second =
+        new Leelaz("") {
+          @Override
+          public void forceQuit() {
+            stopped.add("second");
+          }
+        };
+    first.started = second.started = true;
+    SwingUtilities.invokeAndWait(
+        () -> {
+          List<Leelaz> original = manager.engineList;
+          manager.engineList = List.of(first, second);
+          try {
+            assertFalse(manager.killAllEngines());
+            assertEquals(List.of("first"), stopped);
+            assertEquals(0, EngineManager.currentEngineNo);
+          } finally {
+            manager.engineList = original;
+          }
+        });
+    SwingUtilities.invokeAndWait(() -> {});
+    assertEquals(List.of("B", "A"), ids());
+    assertEquals(1, EngineManager.currentEngineNo);
+  }
+
+  @Test
+  void failedSaveRestoresThePreviousGeneration() throws Exception {
+    enableProfileWrites();
+    Files.createDirectory(root.resolve("config.txt"));
+    ArrayList<EngineData> entries = Utils.getEngineData();
+    java.util.Collections.reverse(entries);
+    assertThrows(java.io.UncheckedIOException.class, () -> Utils.saveEngineSettings(entries));
+    assertEquals("A", Utils.getEngineData().get(0).id);
+    assertTrue(startsAGame());
+  }
+
+  @Test
+  void savedListIsRetriedAfterTableOrInstallationFailure() throws Exception {
+    enableProfileWrites();
+    SwingUtilities.invokeAndWait(
+        () -> {
+          ArrayList<EngineData> entries = Utils.getEngineData();
+          java.util.Collections.reverse(entries);
+          assertThrows(IllegalStateException.class, () -> {
+            Utils.saveEngineSettings(entries);
+            throw new IllegalStateException("table listener failed before refresh");
+          });
+          manager.failNextRead = true;
+          assertThrows(IllegalStateException.class, this::refresh);
+          assertFalse(startsAGame());
+        });
+    SwingUtilities.invokeAndWait(() -> {});
+    assertEquals(List.of("B", "A"), ids());
+    assertTrue(startsAGame());
+  }
+
+  @Test
+  void repeatedWorkerSavesAndEdtRefreshesDoNotBlockAdmission() throws Exception {
+    enableProfileWrites();
+    for (int i = 0; i < 20; i++) {
+      FutureTask<Void> turn = new FutureTask<>(() -> {
+        ArrayList<EngineData> entries = Utils.getEngineData();
+        java.util.Collections.reverse(entries);
+        FutureTask<Void> save = new FutureTask<>(() -> Utils.saveEngineSettings(entries), null);
+        new Thread(save, "catalog-save").start();
+        save.get(3, TimeUnit.SECONDS);
+        assertFalse(startsAGame());
+        refresh();
+        assertEquals(entries.get(0).id, ids().get(0));
+        assertTrue(startsAGame());
+        return null;
+      });
+      SwingUtilities.invokeLater(turn);
+      turn.get(5, TimeUnit.SECONDS);
+    }
+  }
+
   @Test
   void aSaveDuringAnotherThreadsRebuildDoesNotAddToItsHalfBuiltList() throws Exception {
     manager.create.arm();
     save("B");
     Worker rebuild = new Worker();
     manager.create.awaitEntered();
-    assertEquals(List.of(), ids(), "the rebuild fills the list that it has installed");
+    assertEquals(List.of("A", "B"), ids(), "no partial catalog is published");
 
     save("B", "C");
     refreshOnTheEventThread();
@@ -397,6 +637,8 @@ class EngineManagerCatalogUpdateOrderTest {
   /** Can hold an update after its read, before its rebuild, and as its rebuild fills the list. */
   private static final class CatalogManager extends EngineManager {
     private final Gate read = new Gate();
+    private boolean failNextRead;
+    private Runnable afterRead;
     private final Gate rebuild = new Gate();
     private final Gate create = new Gate();
 
@@ -409,8 +651,17 @@ class EngineManagerCatalogUpdateOrderTest {
 
     @Override
     protected ArrayList<EngineData> loadEngineCatalogSnapshot() {
+      if (failNextRead) {
+        failNextRead = false;
+        throw new IllegalStateException("catalog read failed");
+      }
       ArrayList<EngineData> snapshot = super.loadEngineCatalogSnapshot();
       read.pass();
+      if (afterRead != null) {
+        Runnable callback = afterRead;
+        afterRead = null;
+        callback.run();
+      }
       return snapshot;
     }
 
@@ -422,7 +673,7 @@ class EngineManagerCatalogUpdateOrderTest {
 
     @Override
     protected Leelaz createUnstartedEngine(EngineData data) throws IOException {
-      if (engineList.isEmpty()) create.pass();
+      if (isUpdating) create.pass();
       return super.createUnstartedEngine(data);
     }
 
@@ -431,6 +682,12 @@ class EngineManagerCatalogUpdateOrderTest {
       if (retirement == null) return super.createEngineGameRetirementContinuationWorker(task, name);
       retirement.set(task);
       return new Thread(() -> {}, name);
+    }
+
+    @Override
+    protected void switchEngineInternal(
+        int index, boolean main, PreparedEngineSwitch prepared, Runnable afterSync) {
+      afterSync.run();
     }
 
     /** A rebuild without the primary's entry starts the one in its place; there is none here. */
@@ -490,5 +747,8 @@ class EngineManagerCatalogUpdateOrderTest {
 
     @Override
     public void reSetButtonLocation() {}
+
+    @Override
+    public void enableDisabelForEngineGame(boolean enable) {}
   }
 }

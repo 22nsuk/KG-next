@@ -3693,6 +3693,14 @@ public class Config {
     wholeGameAnalysisDeepVisits = validatedVisits;
   }
 
+  // Writers own the Config monitor. Admission must never wait for that monitor or for disk I/O.
+  // Negative while saving, so even a reentrant reader cannot install an uncommitted generation.
+  private volatile long engineCatalogGeneration;
+
+  public long engineCatalogGeneration() {
+    return engineCatalogGeneration;
+  }
+
   /**
    * Applies this operation's edits to the latest settings and publishes them only after saving.
    * Callbacks must edit only the supplied candidates, without retaining them or acquiring other
@@ -3715,20 +3723,38 @@ public class Config {
     JSONObject candidateRoot = new JSONObject(this.config.toString());
     candidateRoot.put("ui", candidateUi);
     candidateRoot.put("leelaz", candidateLeelaz);
-    try (SshEnginePasswords.Prepared passwords =
-        SshEnginePasswords.prepareForSave(candidateRoot.getJSONObject("leelaz"))) {
-      writeConfig(candidateRoot, new File(configFilename));
-      passwords.commit();
-    } catch (IOException e) {
-      logConfig("save", "sections", "failed", changed, e);
-      throw e;
+    String catalogKey = "engine-settings-list";
+    Object previousCatalog = leelazConfig.opt(catalogKey);
+    long previousGeneration = engineCatalogGeneration;
+    boolean catalogChanged =
+        !jsonValuesEqual(previousLeelaz.opt(catalogKey), candidateLeelaz.opt(catalogKey));
+    if (catalogChanged) engineCatalogGeneration = -(previousGeneration + 1);
+    try {
+      try (SshEnginePasswords.Prepared passwords =
+          SshEnginePasswords.prepareForSave(candidateRoot.getJSONObject("leelaz"))) {
+        writeConfig(candidateRoot, new File(configFilename));
+        passwords.commit();
+      } catch (IOException e) {
+        logConfig("save", "sections", "failed", changed, e);
+        throw e;
+      }
+      // Legacy UI writers still edit the live sections before calling save(). Keep those objects
+      // and their unrelated pending edits; adopting the whole candidate would silently discard them.
+      publishChangedValues(previousUi, candidateUi, this.uiConfig);
+      publishChangedValues(previousLeelaz, candidateLeelaz, this.leelazConfig);
+      this.config.put("ui", this.uiConfig);
+      this.config.put("leelaz", this.leelazConfig);
+    } finally {
+      if (catalogChanged) {
+        // publishChangedValues replaces the array as a unit. A failed write leaves it untouched.
+        boolean published = leelazConfig.opt(catalogKey) != previousCatalog;
+        engineCatalogGeneration = published ? previousGeneration + 1 : previousGeneration;
+        EngineManager manager = Lizzie.engineManager;
+        if (published && this == Lizzie.config && manager != null) {
+          manager.engineCatalogSaved(engineCatalogGeneration);
+        }
+      }
     }
-    // Legacy UI writers still edit the live sections before calling save(). Keep those objects
-    // and their unrelated pending edits; adopting the whole candidate would silently discard them.
-    publishChangedValues(previousUi, candidateUi, this.uiConfig);
-    publishChangedValues(previousLeelaz, candidateLeelaz, this.leelazConfig);
-    this.config.put("ui", this.uiConfig);
-    this.config.put("leelaz", this.leelazConfig);
     logConfig("save", "sections", "success", changed, null);
   }
 

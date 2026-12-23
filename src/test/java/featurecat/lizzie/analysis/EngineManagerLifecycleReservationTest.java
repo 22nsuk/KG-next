@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import featurecat.lizzie.Config;
+import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.EngineStartupStatus;
 import featurecat.lizzie.ExtraMode;
 import featurecat.lizzie.Lizzie;
@@ -29,6 +30,7 @@ import featurecat.lizzie.rules.BoardData;
 import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.rules.Zobrist;
+import featurecat.lizzie.util.Utils;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -237,6 +239,59 @@ class EngineManagerLifecycleReservationTest {
       EngineManager.isEmpty = previousEmpty;
       EngineManager.currentEngineNo = previousEngineNo;
       EngineManager.currentEngineNo2 = previousEngineNo2;
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void saveAfterAdmissionDoesNotDetachOrReplaceThePreviousEngine(
+      boolean fastChange, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    Leelaz previous = Lizzie.leelaz;
+    Leelaz secondary = Lizzie.leelaz2;
+    LizzieFrame frame = Lizzie.frame;
+    EngineManager previousManager = Lizzie.engineManager;
+    AtomicInteger quits = new AtomicInteger();
+    RecordingSwitchLeelaz current =
+        new RecordingSwitchLeelaz() {
+          @Override
+          public void normalQuit() {
+            quits.incrementAndGet();
+          }
+        };
+    RecordingSwitchLeelaz target = new RecordingSwitchLeelaz();
+    try {
+      Lizzie.config = ConfigTestHelper.createForTests(root);
+      Lizzie.config.fastChange = fastChange;
+      Lizzie.config.uiConfig = new JSONObject();
+      Lizzie.config.leelazConfig = new JSONObject().put("engine-settings-list", new JSONArray());
+      Lizzie.config.config = new JSONObject();
+      Lizzie.frame = allocate(SilentSwitchFrame.class);
+      Lizzie.board = preparedRestoreBoard();
+      Lizzie.leelaz = current;
+      Lizzie.leelaz2 = null;
+      current.started = current.isLoaded = target.started = target.isLoaded = true;
+      DeferredBoardSynchronizationEngineManager manager =
+          new DeferredBoardSynchronizationEngineManager(List.of(current, target));
+      // Hold back the automatic refresh so only the save can invalidate the reservation.
+      Lizzie.setEngineManager(null);
+      current.onLifecycleReservation =
+          () -> {
+            EngineData added = new EngineData();
+            added.commands = "run-C";
+            Utils.saveEngineSettings(new ArrayList<>(List.of(added)));
+          };
+      manager.switchEngineIfAvailable(1, true);
+      assertTrue(Lizzie.config.engineCatalogGeneration() > 0);
+      assertEquals(0, quits.get());
+      assertFalse(current.commands.contains("name"));
+      assertSame(current, Lizzie.leelaz);
+      assertNull(manager.synchronizationEngine);
+      assertEquals(EngineManager.EngineSwitchUiPhase.FAILED, manager.engineSwitchUiSnapshot(true).phase());
+    } finally {
+      Lizzie.setEngineManager(previousManager);
+      Lizzie.leelaz = previous;
+      Lizzie.leelaz2 = secondary;
+      Lizzie.frame = frame;
     }
   }
 
@@ -8040,12 +8095,13 @@ class EngineManagerLifecycleReservationTest {
       Method install =
           EngineManager.class.getDeclaredMethod(
               "installProvisionalEngineSelection",
+              List.class,
               boolean.class,
               Leelaz.class,
               Leelaz.class,
               transaction.getClass());
       install.setAccessible(true);
-      if (!(Boolean) install.invoke(null, main, previous, target, transaction)) {
+      if (!(Boolean) install.invoke(manager, manager.engineList, main, previous, target, transaction)) {
         throw new AssertionError("controlled provisional selection was rejected");
       }
       Object incarnation = target.captureEngineIncarnationFence();
