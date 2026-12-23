@@ -440,7 +440,6 @@ PY_COMPILE_FILES = (
     "scripts/test_prefer_ubuntu_apt_mirror.py",
     "scripts/release_asset_provenance.py",
     "scripts/release_asset_topology.py",
-    "scripts/release_source_assets.py",
     "scripts/run_local_ci.py",
     "scripts/summarize_jfr.py",
     "scripts/measure_analysis.py",
