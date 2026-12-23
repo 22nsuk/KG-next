@@ -1,0 +1,95 @@
+name: macOS Check
+
+# GitHub often has no free macOS runner and cancels the job after about 15 minutes, so CI does not
+# start it (docs/CI_MERGE_POLICY.md). This checks main once a day instead. The four slots are at
+# 11:17, 12:47, 14:17 and 15:47 KST, when a runner was most often free; a slot does nothing when the
+# job already passed on main at the same commit. Start it by hand on a branch that changes macOS
+# behaviour, or on a commit to release.
+
+on:
+  schedule:
+    - cron: '17 2,5 * * *'
+    - cron: '47 3,6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      needed: ${{ steps.evidence.outputs.needed }}
+    steps:
+      - name: Skip a scheduled check of a commit that already passed
+        id: evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            # Count the macOS job's own success, not a run in which it was skipped, and only on this
+            # branch: a run on a tag or another branch at the same commit saves no cache for main.
+            runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/macos-check.yml/runs?branch=$GITHUB_REF_NAME&head_sha=$GITHUB_SHA&per_page=100" \
+              --paginate --jq '.workflow_runs[].id')
+            for run in $runs; do
+              passed+=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?filter=all&per_page=100" \
+                --paginate --jq '.jobs[] | select(.conclusion == "success") | .name')$'\n'
+            done
+          fi
+          needed=true
+          if grep -Fxq native-clipboard-macos <<< "$passed"; then
+            needed=false
+            echo "native-clipboard-macos already passed on $GITHUB_REF_NAME at $GITHUB_SHA."
+          fi
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
+
+  native-clipboard-macos:
+    # Neither a PR nor a main push starts this job. The run fails when it fails or gets no runner.
+    needs: plan
+    if: ${{ needs.plan.outputs.needed == 'true' }}
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Set up Java 21
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Set up Maven for this job
+        uses: ./.github/actions/maven-setup
+        with:
+          name: ci-native-clipboard-macos
+          # 2 since the job also packages for the macOS release, in its last Maven step.
+          cache-version: '2'
+      - name: Verify native pasteboard ownership and cross-process copying
+        run: >-
+          python3 scripts/run_local_ci.py --profile portable --group native-clipboard
+          --require-clean --summary-dir target/local-ci/native-clipboard
+      - name: Verify engine startup logging on macOS
+        run: ./mvnw -B -ntp -Dtest=EngineBootstrapFactsTest,EngineGtpLoggingTest#bundledBootstrapUsesFinalDirectoryForRelativePath test
+      # Contribution results are read through jnr-posix on every non-Windows host, including FIFOs.
+      - name: Verify native contribution result reads on macOS
+        run: ./mvnw -B -ntp -Dtest=ContributionResultFileTest test
+      # build-macos-arm64-release.yml starts from this job's cache on main (its seed). Package with
+      # the release's arguments so that cache holds the jar and shade plugins too; otherwise every
+      # macOS release downloads them from Maven Central.
+      - name: Package the shaded jar as the macOS release does
+        run: ./mvnw -B -DskipTests package
+      - name: Save this job's Maven repository
+        uses: ./.github/actions/maven-cache-save
+      - name: Upload clipboard evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: native-clipboard-macos
+          path: |
+            target/native-clipboard
+            target/local-ci/native-clipboard
+          if-no-files-found: warn
+          retention-days: 14
