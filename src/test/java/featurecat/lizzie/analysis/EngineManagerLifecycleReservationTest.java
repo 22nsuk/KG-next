@@ -566,8 +566,9 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
-  @Test
-  void removingThePrimarysEntryStartsTheEntryInItsPlace() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void removingThePrimarysEntryStartsTheEntryInItsPlace(boolean duplicateRefresh) throws Exception {
     UpdateEnginesState state = new UpdateEnginesState(19, 19);
     BoardRenderer previousRenderer = LizzieFrame.boardRenderer;
     try {
@@ -580,7 +581,18 @@ class EngineManagerLifecycleReservationTest {
           .getJSONObject(0)
           .put("name", "next");
 
+      if (duplicateRefresh) {
+        state.previousForegroundEngine.onForceQuit =
+            () -> {
+              try {
+                state.manager.refreshEngineCatalog();
+              } catch (IOException failure) {
+                throw new AssertionError(failure);
+              }
+            };
+      }
       state.manager.refreshEngineCatalog();
+      SwingUtilities.invokeAndWait(() -> {});
 
       assertEquals(
           EngineManager.EngineSwitchUiPhase.SWITCHING,

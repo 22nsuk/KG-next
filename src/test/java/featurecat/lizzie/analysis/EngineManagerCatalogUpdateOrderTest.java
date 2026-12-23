@@ -355,6 +355,39 @@ class EngineManagerCatalogUpdateOrderTest {
   }
 
   @Test
+  void deletingThePrimaryWithADuplicateEdtRefreshStartsItsReplacementOnce() throws Exception {
+    enableProfileWrites();
+    manager.create.arm();
+    AtomicReference<Worker> worker = new AtomicReference<>();
+    SwingUtilities.invokeAndWait(
+        () -> {
+          ArrayList<EngineData> entries = Utils.getEngineData();
+          entries.remove(0);
+          Utils.saveEngineSettings(entries);
+          worker.set(new Worker());
+          try {
+            manager.create.awaitEntered();
+            refresh();
+          } catch (InterruptedException interrupted) {
+            throw new AssertionError(interrupted);
+          } finally {
+            manager.create.release();
+          }
+        });
+    worker.get().finish();
+    SwingUtilities.invokeAndWait(() -> {});
+    // A worker can also request the same generation after the EDT has drained.
+    new Worker().finish();
+
+    assertEquals(List.of("B"), ids());
+    assertEquals(List.of("B"), manager.starts);
+    assertSame(
+        manager.startedCatalog,
+        manager.engineList,
+        "a duplicate refresh must not invalidate the asynchronous switch");
+  }
+
+  @Test
   void aSaveDuringAnotherThreadsRebuildDoesNotAddToItsHalfBuiltList() throws Exception {
     manager.create.arm();
     save("B");
@@ -362,7 +395,7 @@ class EngineManagerCatalogUpdateOrderTest {
     manager.create.awaitEntered();
     assertEquals(List.of("A", "B"), ids(), "no partial catalog is published");
 
-    save("B", "C");
+    publish("B", "C");
     refreshOnTheEventThread();
     manager.create.release();
     rebuild.finish();
@@ -380,8 +413,10 @@ class EngineManagerCatalogUpdateOrderTest {
     Worker older = new Worker();
     manager.read.awaitEntered();
 
-    save("A", "B", "C");
-    entry(0).put("initialCommand", "new");
+    enableProfileWrites();
+    ArrayList<EngineData> changed = entries("A", "B", "C");
+    changed.get(0).initialCommand = "new";
+    Utils.saveEngineSettings(changed);
     if (onTheEventThread) {
       refreshOnTheEventThread();
       manager.read.release();
@@ -425,7 +460,7 @@ class EngineManagerCatalogUpdateOrderTest {
     Worker older = new Worker();
     manager.read.awaitEntered();
     try {
-      save("B", "A");
+      publish("B", "A");
       refreshOnTheEventThread();
       assertNull(
           EngineManager.beginEngineGameTransaction(manager, firstAgainstSecond, null, true),
@@ -567,6 +602,23 @@ class EngineManagerCatalogUpdateOrderTest {
     Lizzie.config.leelazConfig = new JSONObject().put("engine-settings-list", saved);
   }
 
+  private static ArrayList<EngineData> entries(String... names) {
+    ArrayList<EngineData> result = new ArrayList<>();
+    for (String name : names) {
+      EngineData entry = new EngineData();
+      entry.id = entry.name = name;
+      entry.commands = "run-" + name;
+      entry.width = entry.height = 19;
+      result.add(entry);
+    }
+    return result;
+  }
+
+  private void publish(String... names) {
+    enableProfileWrites();
+    Utils.saveEngineSettings(entries(names));
+  }
+
   private static JSONObject entry(int index) {
     return Lizzie.config.leelazConfig.getJSONArray("engine-settings-list").getJSONObject(index);
   }
@@ -641,6 +693,8 @@ class EngineManagerCatalogUpdateOrderTest {
     private Runnable afterRead;
     private final Gate rebuild = new Gate();
     private final Gate create = new Gate();
+    private final List<String> starts = new ArrayList<>();
+    private List<Leelaz> startedCatalog;
 
     /** When set, takes what follows the end of an engine game instead of running it. */
     private AtomicReference<Runnable> retirement;
@@ -690,9 +744,11 @@ class EngineManagerCatalogUpdateOrderTest {
       afterSync.run();
     }
 
-    /** A rebuild without the primary's entry starts the one in its place; there is none here. */
     @Override
-    public void switchEngine(int index, boolean isMain) {}
+    public void switchEngine(int index, boolean isMain) {
+      startedCatalog = engineList;
+      starts.add(engineList.get(index).savedEntryId);
+    }
   }
 
   /** Holds the first thread that passes once it is armed. */

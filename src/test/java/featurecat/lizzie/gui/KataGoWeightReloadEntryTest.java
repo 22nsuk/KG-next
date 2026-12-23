@@ -192,7 +192,13 @@ class KataGoWeightReloadEntryTest {
     // The event thread stays busy, so its own update is still to come when the switch is asked for.
     SwingUtilities.invokeAndWait(
         () -> {
-          save("B", "A", "C");
+          // Publish a real new generation while the weight worker still holds its older read.
+          Lizzie.config.uiConfig = new JSONObject();
+          Lizzie.config.config = new JSONObject()
+              .put("ui", Lizzie.config.uiConfig).put("leelaz", Lizzie.config.leelazConfig);
+          ArrayList<EngineData> reordered = Utils.getEngineData();
+          java.util.Collections.swap(reordered, 0, 1);
+          Utils.saveEngineSettings(reordered);
           refresh();
           manager.read.countDown();
           try {

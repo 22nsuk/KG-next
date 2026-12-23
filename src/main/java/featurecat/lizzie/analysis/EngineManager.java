@@ -3827,8 +3827,9 @@ public class EngineManager {
     //    }
   }
 
-  private interface CatalogUpdate {
-    void run() throws JSONException, IOException;
+  private enum CatalogUpdate {
+    REFRESH,
+    REBUILD
   }
 
   /**
@@ -3839,33 +3840,40 @@ public class EngineManager {
   private void runCatalogUpdate(CatalogUpdate update) throws JSONException, IOException {
     if (catalogUpdateTurn.isHeldByCurrentThread()) {
       // A modal dialog may pump another save on the same thread. Never nest installations.
-      catalogRefreshOwed = true;
+      catalogRefreshOwed.set(true);
       return;
     }
     if (SwingUtilities.isEventDispatchThread()) {
       // Before the attempt: whoever makes it fail looks at this after giving up the turn.
-      catalogRefreshOwed = true;
+      catalogRefreshOwed.set(true);
       if (!catalogUpdateTurn.tryLock()) return;
-      catalogRefreshOwed = false;
+      catalogRefreshOwed.set(false);
     } else {
       catalogUpdateTurn.lock();
     }
     try {
       synchronized (ENGINE_SELECTION_STATE_LOCK) {
+        // Generation zero is the initial, unversioned catalog. After a settings publication
+        // the same refresh can arrive from the writer, the EDT and a waiting worker. Replacing
+        // even an identical list would invalidate a switch started by the first installation.
+        if (update == CatalogUpdate.REFRESH
+            && installedCatalogGeneration > 0
+            && !awaitsSavedCatalog()) return;
         catalogUpdatePending = true;
       }
-      update.run();
+      if (update == CatalogUpdate.REBUILD) updateEnginesInTurn();
+      else refreshEngineCatalogInTurn();
     } catch (IOException | RuntimeException | Error failure) {
       catalogUpdatePending = false;
       throw failure;
     } finally {
       catalogUpdateTurn.unlock();
-      if (catalogRefreshOwed) refreshEngineCatalogLater();
+      if (catalogRefreshOwed.getAndSet(false)) refreshEngineCatalogLater();
     }
   }
 
   public void updateEngines() throws JSONException, IOException {
-    runCatalogUpdate(this::updateEnginesInTurn);
+    runCatalogUpdate(CatalogUpdate.REBUILD);
   }
 
   private void updateEnginesInTurn() throws JSONException, IOException {
@@ -4364,7 +4372,7 @@ public class EngineManager {
   }
 
   public void refreshEngineCatalog() throws JSONException, IOException {
-    runCatalogUpdate(this::refreshEngineCatalogInTurn);
+    runCatalogUpdate(CatalogUpdate.REFRESH);
   }
 
   private void refreshEngineCatalogInTurn() throws JSONException, IOException {
@@ -4499,7 +4507,7 @@ public class EngineManager {
   private void refreshEngineCatalogLater() {
     SwingUtilities.invokeLater(
         () -> {
-          if (Lizzie.engineManager != this) return;
+          if (Lizzie.engineManager != this || !awaitsSavedCatalog()) return;
           try {
             refreshEngineCatalog();
           } catch (JSONException | IOException refreshFailure) {
@@ -6282,8 +6290,8 @@ public class EngineManager {
 
   private final ReentrantLock catalogUpdateTurn = new ReentrantLock();
 
-  /** The event thread's refresh follows the update that has the turn. */
-  private volatile boolean catalogRefreshOwed;
+  /** Scheduling only. A duplicate EDT request does not invalidate an installed generation. */
+  private final AtomicBoolean catalogRefreshOwed = new AtomicBoolean();
 
   private volatile long installedCatalogGeneration;
 
@@ -6312,7 +6320,7 @@ public class EngineManager {
 
   private boolean canInstallCatalog(long generation) {
     if (isSavedGeneration(generation)) return true;
-    catalogRefreshOwed = true;
+    catalogRefreshOwed.set(true);
     return false;
   }
 
@@ -6321,12 +6329,11 @@ public class EngineManager {
     installedCatalogGeneration = generation;
     catalogUpdatePending = false;
     // A newer writer's queued callback may already have seen this turn in progress.
-    if (generation != savedCatalogGeneration()) catalogRefreshOwed = true;
+    if (generation != savedCatalogGeneration()) catalogRefreshOwed.set(true);
   }
 
   private boolean awaitsSavedCatalog() {
-    return catalogUpdatePending || catalogRefreshOwed
-        || !isSavedGeneration(installedCatalogGeneration);
+    return catalogUpdatePending || !isSavedGeneration(installedCatalogGeneration);
   }
 
   private boolean canUseCatalog(List<Leelaz> catalog) {
