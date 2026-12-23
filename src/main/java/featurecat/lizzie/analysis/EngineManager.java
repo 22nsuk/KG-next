@@ -4831,11 +4831,12 @@ public class EngineManager {
     }
   }
 
-  public void killOtherEngines() {
+  /** Returns false when it refuses, before it stops any engine. */
+  public boolean killOtherEngines() {
     List<Leelaz> catalog = engineList;
-    if (!canUseCatalog(catalog)) return;
+    if (rejectWhileCatalogWaits(true) || !canUseCatalog(catalog)) return false;
     for (int i = 0; i < catalog.size(); i++) {
-      if (!canUseCatalog(catalog)) return;
+      if (!canUseCatalog(catalog)) return true;
       if (catalog.get(i).isStarted() || catalog.get(i).isBenchmark()) {
         if (catalog.get(i) != Lizzie.leelaz)
           try {
@@ -4845,6 +4846,7 @@ public class EngineManager {
       }
     }
     currentEngineNo2 = -1;
+    return true;
   }
 
   public void killOtherEngines(int engineBlack, int engineWhite) {
@@ -4877,7 +4879,7 @@ public class EngineManager {
   }
 
   public void killThisEngines() {
-    if (rejectWhileCatalogWaits(true) || cancelPendingBenchmarkSelection(true)) return;
+    if (cancelPendingBenchmarkSelection(true) || rejectWhileCatalogWaits(true)) return;
     Leelaz currentForegroundEngine = Lizzie.leelaz;
     Leelaz.ExclusiveGtpLifecycleReservation reservation =
         currentForegroundEngine == null
@@ -4910,8 +4912,8 @@ public class EngineManager {
 
   public void killThisEngines2() {
     Leelaz secondary = Lizzie.leelaz2;
-    if (rejectWhileCatalogWaits(true)
-        || cancelPendingBenchmarkSelection(false)
+    if (cancelPendingBenchmarkSelection(false)
+        || rejectWhileCatalogWaits(true)
         || secondary == null) return;
     if (secondary.isBenchmark()) {
       secondary.cancelBenchmark();
@@ -6361,14 +6363,10 @@ public class EngineManager {
     if (awaitsSavedCatalog()) refreshEngineCatalogLater();
   }
 
-  /** Refuses what names an engine by number, and says why when that can last. */
+  /** Refuses a request made for the list in use, and says why when the saved one has to wait. */
   private boolean rejectWhileCatalogWaits(boolean showConflict) {
     if (!awaitsSavedCatalog()) return false;
-    boolean starting;
-    synchronized (ENGINE_SELECTION_STATE_LOCK) {
-      starting = engineStartKeepsCatalog();
-    }
-    if (starting && showConflict) showForegroundEngineLeaseInUse();
+    if (showConflict && catalogUpdatePending) showForegroundEngineLeaseInUse();
     return true;
   }
 
@@ -6473,8 +6471,8 @@ public class EngineManager {
       if (!transaction.targetEngine.isBenchmark()) {
         return transaction.decisionEngineCatalog == engineList;
       }
-      // A tool owns the exact entry and resolves its new slot at launch after a completed reorder.
-      return !awaitsSavedCatalog() && slotIn(engineList, transaction.targetEngine) >= 0;
+      // A tool owns the exact entry and resolves its slot at launch, whatever is saved meanwhile.
+      return slotIn(engineList, transaction.targetEngine) >= 0;
     }
   }
 

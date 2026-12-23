@@ -690,6 +690,7 @@ class EngineManagerLifecycleReservationTest {
         SwingUtilities.invokeAndWait(() -> {});
         assertSame(starting, manager.engineList, "the start still counts in this list");
         assertFalse(manager.switchEngineIfAvailable(0, true), "a new number needs the saved list");
+        assertFalse(manager.killOtherEngines(), "the menu must keep showing them as running");
       }
       Files.writeString(state.startupGate, "ready");
       state.releaseBoardFence();
