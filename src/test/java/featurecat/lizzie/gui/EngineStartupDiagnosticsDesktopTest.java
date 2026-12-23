@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.zip.ZipFile;
@@ -204,10 +205,10 @@ public class EngineStartupDiagnosticsDesktopTest {
         firstWindowText.contains(diagnostic.toJson().getString("originalError")),
         "First window must display the failed engine message");
 
+    java.awt.Rectangle originalBounds = settledBounds(dialog);
     Path collapsedScreenshot = result.getParent().resolve("startup-failure-collapsed.png");
     ImageIO.write(
         new Robot().createScreenCapture(dialog.getBounds()), "png", collapsedScreenshot.toFile());
-    java.awt.Rectangle originalBounds = dialog.getBounds();
 
     // Open details window
     SwingUtilities.invokeAndWait(() -> button(dialog, "EngineFailedMessage.details").doClick());
@@ -666,6 +667,23 @@ public class EngineStartupDiagnosticsDesktopTest {
         throw new AssertionError("Startup diagnostic scenario timed out");
       Thread.sleep(25);
     }
+  }
+
+  /**
+   * Bounds that stayed unchanged for a second. On X11 the JDK guesses the frame insets first and
+   * resizes the window again once the window manager reports the real ones, so bounds read right
+   * after the window appears can still change.
+   */
+  private static java.awt.Rectangle settledBounds(Window window) throws Exception {
+    AtomicReference<java.awt.Rectangle> last = new AtomicReference<>(window.getBounds());
+    AtomicLong since = new AtomicLong(System.nanoTime());
+    await(
+        () -> {
+          java.awt.Rectangle current = window.getBounds();
+          if (!current.equals(last.getAndSet(current))) since.set(System.nanoTime());
+          return System.nanoTime() - since.get() >= TimeUnit.SECONDS.toNanos(1);
+        });
+    return last.get();
   }
 
   private static String quote(String value) {
