@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest import mock
 
@@ -24,8 +25,6 @@ WORKFLOW_FILES = {
     "native-windows": "move-focus-acceptance.yml",
     "sgf-cpu-acceptance": "acceptance-integration.yml",
 }
-# Jobs that run on the repository plan like the others but that ci-required does not wait for.
-UNGATED_JOBS = {"native-clipboard-macos"}
 
 
 def results(required="true", result="success"):
@@ -440,27 +439,61 @@ class WorkflowContractTest(unittest.TestCase):
                       "'target/failsafe-reports')", supervisor)
 
     def test_macos_job_keeps_native_execution_evidence_and_release_cache_seed(self):
-        text = (WORKFLOWS / "ci.yml").read_text()
-        job = text.split("\n  native-clipboard-macos:\n", 1)[1].split("\n  engine-process:\n", 1)[0]
+        job = (WORKFLOWS / "macos-check.yml").read_text().split("\n  native-clipboard-macos:\n", 1)[1]
         self.assertIn("runs-on: macos-latest", job)
         self.assertIn("python3 scripts/run_local_ci.py --profile portable --group native-clipboard", job)
         self.assertIn("--require-clean --summary-dir target/local-ci/native-clipboard", job)
         self.assertIn("target/native-clipboard", job)
         self.assertIn("if: always()", job)
-        # Ungated, the job's failure must still fail the run that a release checks.
+        # No gate waits for this job, so its failure must fail the run that a release checks.
         self.assertNotIn("continue-on-error", job)
         # The macOS release starts from this cache, so it is saved after the release's package step.
         self.assertLess(job.index("./mvnw -B -DskipTests package"),
                         job.index("uses: ./.github/actions/maven-cache-save"))
 
+    def test_only_the_separate_check_and_macos_releases_wait_for_a_macos_runner(self):
+        # GitHub often assigns no macOS runner. In CI that turned runs red whose other jobs passed.
+        waiting = {path.name for path in WORKFLOWS.glob("*.yml")
+                   if re.search(r"(?m)^\s*(?:- )?(?:runs-on|runner|os):.*macos", path.read_text(encoding="utf-8"))}
+        self.assertEqual(waiting, {"macos-check.yml", "build-macos-arm64-release.yml", "katago-source-macos.yml"})
+        for name in waiting:
+            text = (WORKFLOWS / name).read_text(encoding="utf-8")
+            triggers = text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+            events = set(re.findall(r"(?m)^  (\w+):", triggers))
+            with self.subTest(workflow=name):
+                self.assertEqual(events, {"workflow_dispatch"} | ({"schedule"} if name == "macos-check.yml" else set()))
+
+    @unittest.skipIf(os.name == "nt", "the plan job runs on Linux")
+    def test_macos_schedule_skips_only_a_commit_whose_macos_job_passed(self):
+        text = (WORKFLOWS / "macos-check.yml").read_text(encoding="utf-8")
+        plan, job = text.split("\n  native-clipboard-macos:\n", 1)
+        self.assertIn("    needs: plan\n    if: ${{ needs.plan.outputs.needed == 'true' }}\n", job)
+        script = textwrap.dedent(plan.split("        run: |\n", 1)[1])
+        self.assertIn("check_name=native-clipboard-macos&filter=all", script)
+        # Prints the count that the query's --jq filter leaves; "fail" stands for an API error.
+        gh = '#!/bin/sh\n[ "$PASSED" = fail ] && exit 1\necho "$PASSED"\n'
+        for event, passed, needed in (("schedule", "0", "true"), ("schedule", "2", "false"),
+                                      ("schedule", "fail", None), ("workflow_dispatch", "2", "true")):
+            with self.subTest(event=event, passed=passed), tempfile.TemporaryDirectory() as directory:
+                fake, output = Path(directory, "gh"), Path(directory, "output")
+                fake.write_text(gh)
+                fake.chmod(0o755)
+                output.touch()
+                result = subprocess.run(
+                    ["bash", "-e", "-c", script], capture_output=True, text=True, timeout=30,
+                    env={**os.environ, "PATH": f"{directory}{os.pathsep}{os.environ['PATH']}", "PASSED": passed,
+                         "GITHUB_EVENT_NAME": event, "GITHUB_REPOSITORY": "owner/repo", "GITHUB_SHA": "a" * 40,
+                         "GITHUB_OUTPUT": str(output)})
+                self.assertEqual(result.returncode == 0, needed is not None, result.stderr)
+                self.assertEqual(output.read_text(), f"needed={needed}\n" if needed else "")
+
     def test_aggregate_is_always_scheduled_and_depends_on_every_gated_job(self):
         text = (WORKFLOWS / "ci.yml").read_text()
         jobs = set(re.findall(r"^  ([a-z0-9-]+):$", text.split("\njobs:\n", 1)[1], re.M))
-        self.assertLessEqual(UNGATED_JOBS, jobs)
         gate = text.split("\n  ci-required:\n", 1)[1]
         self.assertIn("if: ${{ always() }}", gate)
         dependencies = set(re.search(r"needs: \[([^\]]+)\]", gate).group(1).split(", "))
-        self.assertEqual(dependencies, jobs - {"ci-required", *UNGATED_JOBS})
+        self.assertEqual(dependencies, jobs - {"ci-required"})
         self.assertEqual(dependencies, {"repository-checks", *ci.EXECUTION_JOBS})
         self.assertIn("NEEDS_JSON: ${{ toJSON(needs) }}", gate)
         self.assertIn("python3 scripts/ci_acceptance.py check", gate)
@@ -473,7 +506,7 @@ class WorkflowContractTest(unittest.TestCase):
         self.assertNotRegex(repository, r"(?m)^    (?:if|needs):")
         self.assertIn("python3 scripts/ci_acceptance.py plan", repository)
         self.assertIn("--profile portable --group repository --require-clean", repository)
-        for name in (*ci.EXECUTION_JOBS, *sorted(UNGATED_JOBS)):
+        for name in ci.EXECUTION_JOBS:
             with self.subTest(job=name):
                 self.assertRegex(jobs[name], r"(?m)^    needs: repository-checks$")
                 self.assertIn("    if: ${{ needs.repository-checks.outputs.acceptance_required == 'true' }}\n",

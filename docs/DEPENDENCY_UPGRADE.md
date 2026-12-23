@@ -275,9 +275,9 @@ CI 的 `maven-setup` 把 `maven-wrapper.properties` 计入两种缓存的键：
   （失败时重试三次），解压后立即保存。
 
 发布工作流在发布标签上运行。缓存只在同一 ref 和默认分支之间共享，所以下一次发布读不到上一次
-发布保存的缓存。发布 job 用 `maven-setup` 的 `seed` 指定同一 OS 和架构的 CI job，在没有自己的
+发布保存的缓存。发布 job 用 `maven-setup` 的 `seed` 指定同一 OS 和架构的另一个 job，在没有自己的
 缓存时从 main 上那个 job 的本地仓库开始：Linux 用 `ci-java-linux`，Windows 用 `ci-java-windows`，
-Apple Silicon 用 `ci-native-clipboard-macos`。
+Apple Silicon 用 `ci-native-clipboard-macos`（由每天运行的 `macos-check.yml` 保存）。
 
 种子 job 须用到发布构建的全部插件，否则每次发布都要从 Maven Central 下载缺少的部分。
 `ci-java-linux` 和 `ci-java-windows` 运行到 `verify`，已经用到 `package` 阶段的 jar 和 shade 插件；
