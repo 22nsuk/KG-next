@@ -3374,7 +3374,6 @@ public class MoveListFrame extends JFrame {
   public void draw(Graphics2D g, int posx, int posy, int width, int height) {
     BoardHistoryNode curMove = Lizzie.board.getHistory().getCurrentHistoryNode();
     BoardHistoryNode node = curMove;
-    BoardHistoryNode lastMove = Lizzie.board.getHistory().getEnd();
     // maxcoreMean = 30.0;
     graphBars.clear();
 
@@ -3391,8 +3390,8 @@ public class MoveListFrame extends JFrame {
 
     g.setColor(new Color(150, 150, 150));
 
-    if (selectedIndex != 0) g.fillRect(posx, posy, width + 5, height);
-    else g.fillRect(posx, posy, width + 2, height);
+    int paintedWidth = width + (selectedIndex != 0 ? 5 : 2); // reaches into the right margin
+    g.fillRect(posx, posy, paintedWidth, height);
     var contribution = Lizzie.frame.contributeEngine;
     if (Lizzie.board.isPkBoard && (contribution == null || !contribution.isShowingGame())) {
       g.setColor(new Color(0, 0, 0, 180));
@@ -3427,7 +3426,7 @@ public class MoveListFrame extends JFrame {
     // record parameters (before resizing) for calculating moveNumber
     origParams[0] = posx;
     origParams[1] = posy;
-    origParams[2] = width;
+    origParams[2] = paintedWidth;
     origParams[3] = height;
 
     // resize the box now so it's inside the border
@@ -3444,8 +3443,8 @@ public class MoveListFrame extends JFrame {
       if (selectedIndex == 2 || selectedIndex == 3) {
         g.setStroke(new BasicStroke(1));
         g.setColor(Color.WHITE);
-        g.drawLine(0, posy, origParams[2] + 5, posy);
-        g.drawLine(0, posy + height, origParams[2] + 5, posy + height);
+        g.drawLine(0, posy, paintedWidth, posy);
+        g.drawLine(0, posy + height, paintedWidth, posy + height);
       }
     }
     // draw lines marking 50% 60% 70% etc.
@@ -5204,12 +5203,14 @@ public class MoveListFrame extends JFrame {
     int firstIndex = firstGraphMove();
     // A setup node repeats the number of the move before it and shares that move's place.
     int movenum = node.getData().moveNumber - firstIndex;
-    BoardHistoryNode laterNode = null;
     int lastOkMove = -1;
     int lastOkMoveSave = -1;
     double lastWrSave = 50;
     double lastMatchValueB = 0;
     double lastMatchValueW = 0;
+    // Where each color is next to play. Past the end, that is one move further for both.
+    int nextTurnB = movenum + 1;
+    int nextTurnW = movenum + 1;
 
     double cwr = -1;
     String moveNumString = "";
@@ -5523,21 +5524,22 @@ public class MoveListFrame extends JFrame {
           case 1:
             double matchValue = getMatchValue(node);
             double lastMatchValue = 0;
+            boolean blackTurn = node.getData().blackToPlay;
+            int nextTurn = blackTurn ? nextTurnB : nextTurnW;
+            if (blackTurn) nextTurnB = movenum;
+            else nextTurnW = movenum;
             if (analyzed >= 1) {
-              if (node.getData().blackToPlay) {
+              if (blackTurn) {
                 g.setColor(new Color(0, 0, 0, 200));
                 lastMatchValue = lastMatchValueB;
               } else {
                 g.setColor(new Color(255, 255, 255, 200));
                 lastMatchValue = lastMatchValueW;
               }
-              boolean repeated =
-                  laterNode != null
-                      && laterNode.getData().moveNumber == node.getData().moveNumber
-                      && laterNode.getData().blackToPlay == node.getData().blackToPlay;
-              if (node != lastMove && !repeated) {
+              // Setup can give the turn back to a color, or repeat it in the same place.
+              if (node.next().isPresent() && nextTurn != movenum) {
                 g.drawLine(
-                    posx + ((movenum + 2) * width / numMoves),
+                    posx + (nextTurn * width / numMoves),
                     posy
                         + height
                         - (int) ((lastMatchValue > 0 ? lastMatchValue : matchValue) * height / 100),
@@ -5741,7 +5743,6 @@ public class MoveListFrame extends JFrame {
         //              posx + (movenum * width / numMoves),
         //              posy + height - Math.max(((int) (matchValue * height / 100) - 20), 0));
         //
-        laterNode = node;
         node = node.previous().get();
         movenum = node.getData().moveNumber - firstIndex;
       }

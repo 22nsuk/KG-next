@@ -39,6 +39,7 @@ import javax.swing.SwingUtilities;
 final class MoveNavigationProbe {
   private static final int GRAPH_TAB = 0;
   private static final int[] DIFFERENCE_TABS = {2, 3};
+  private static final int MATCH_TAB = 1;
   private static final int MISTAKE_TAB = 7;
   private static final int MAIN_TRUNK = 0;
   private static final int CURRENT_BRANCH = 1;
@@ -88,6 +89,8 @@ final class MoveNavigationProbe {
     SwingUtilities.invokeAndWait(() -> checkGraphFromABranch(frame));
     DesktopProbeProcess.phase(result, "difference-bars");
     SwingUtilities.invokeAndWait(() -> checkDifferenceBars(frame));
+    DesktopProbeProcess.phase(result, "match-rate");
+    SwingUtilities.invokeAndWait(() -> checkMatchRate(frame));
     DesktopProbeProcess.phase(result, "mistakes");
     SwingUtilities.invokeAndWait(() -> checkMistakes(frame));
     DesktopProbeProcess.phase(result, "move-field");
@@ -257,7 +260,7 @@ final class MoveNavigationProbe {
       info.analyzed = false;
       int left = -1;
       int right = -1;
-      for (int x = 0; x < painted.getWidth() - 5; x++) { // the last 5 pixels are the panel's margin
+      for (int x = 0; x < painted.getWidth(); x++) {
         boolean changed = false;
         for (int y = 0; y < painted.getHeight() && !changed; y++) {
           changed = painted.getRGB(x, y) != empty.getRGB(x, y);
@@ -314,7 +317,7 @@ final class MoveNavigationProbe {
     setHead(root);
     paint(frame);
     int height = empty.getHeight();
-    for (int x = 0; x < empty.getWidth() - 5; x++) {
+    for (int x = 0; x < empty.getWidth(); x++) {
       for (int y = 2; y < height; y += 24) {
         for (int i = 0; i < alone.size(); i++) { // earlier moves are painted on top
           if (alone.get(i).getRGB(x, y) == empty.getRGB(x, y)) continue;
@@ -345,6 +348,48 @@ final class MoveNavigationProbe {
     setHead(last);
     mouse(frame, MouseEvent.MOUSE_DRAGGED, 100, -20);
     assertSame(last, current(), "dragging out of the graph keeps the position");
+  }
+
+  /** Each color has one match rate at a time, so its line must not run in two places at once. */
+  private static void checkMatchRate(MoveListFrame frame) {
+    frame.selectedIndex = MATCH_TAB;
+    frame.showBranch.setSelectedIndex(MAIN_TRUNK);
+    for (String game :
+        List.of(
+            "(;SZ[19];B[dd];W[pp];B[dp];W[pd];B[qf];W[cf])",
+            "(;SZ[19];B[dd];W[pp];B[dp];AB[jj]PL[B];B[pd])",
+            "(;SZ[19];B[dd];W[pp];B[dp];AB[jj]PL[B];B[pd];W[cf];B[qf];W[qn])",
+            "(;SZ[19];B[dd];W[pp];B[dp];W[pd];AB[jj]PL[W];W[qf];B[cf];W[qn])",
+            "(;SZ[19];B[dd];W[pp];B[dp];AB[jj]PL[B];AW[kk]PL[W];AB[jk]PL[W];W[pd];B[qf];W[cf])")) {
+      List<BoardHistoryNode> line = load(game);
+      BoardHistoryNode root = line.get(0);
+      setHead(root);
+      BufferedImage empty = paint(frame);
+      for (boolean black : new boolean[] {true, false}) {
+        int moves = 0;
+        for (BoardHistoryNode played : line) {
+          if (!played.getData().isMoveNode()) continue;
+          BoardHistoryNode before = played.previous().orElseThrow();
+          before.nodeInfoMain.analyzedMatchValue = before.getData().blackToPlay == black;
+          if (!before.nodeInfoMain.analyzedMatchValue) continue;
+          before.nodeInfoMain.percentsMatch = moves++ == 0 ? 0 : 1;
+        }
+        setHead(root);
+        BufferedImage painted = paint(frame);
+        int drawn = 0;
+        for (int x = 0; x < painted.getWidth(); x++) {
+          int last = -1;
+          for (int y = 0; y < painted.getHeight(); y++) {
+            if (painted.getRGB(x, y) == empty.getRGB(x, y)) continue;
+            // A white line does not show on the 1 pixel white grid lines.
+            assertTrue(last < 0 || y - last <= 3, game + " black " + black + " twice at " + x);
+            last = y;
+          }
+          if (last >= 0) drawn++;
+        }
+        assertTrue(drawn > 10, game + " black " + black + " line painted");
+      }
+    }
   }
 
   private static void checkMistakes(MoveListFrame frame) {
