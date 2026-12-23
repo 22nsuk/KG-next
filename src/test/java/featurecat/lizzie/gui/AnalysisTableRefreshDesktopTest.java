@@ -41,6 +41,7 @@ import javax.swing.RepaintManager;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
 import javax.swing.table.JTableHeader;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -52,6 +53,15 @@ class AnalysisTableRefreshDesktopTest {
     DesktopProbeProcess.requireDisplay();
     Path result =
         DesktopProbeProcess.run(getClass(), "table-refresh-" + family, List.of(), List.of(family));
+    assertEquals("PASS", Files.readString(result));
+  }
+
+  @Test
+  void graphMistakesAndMoveFieldOpenTheMoveTheyShow() throws Exception {
+    DesktopProbeProcess.requireDisplay();
+    Path result =
+        DesktopProbeProcess.run(
+            MoveNavigationProbe.class, "move-navigation", List.of(), List.of());
     assertEquals("PASS", Files.readString(result));
   }
 

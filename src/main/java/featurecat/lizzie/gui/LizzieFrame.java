@@ -1691,7 +1691,7 @@ public class LizzieFrame extends JFrame {
     }
     try {
       int[] coords = Board.convertNameToCoordinates(entry.coords);
-      Lizzie.board.goToPositionBeforeMove(entry.moveNumber);
+      Lizzie.board.goToPositionBeforeMoveOnMainTrunk(entry.moveNumber);
       clickbadmove = coords;
       refresh();
     } catch (Exception ex) {

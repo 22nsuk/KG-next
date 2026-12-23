@@ -159,6 +159,29 @@ class SetupNodeNavigationTest {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"W[ab];B[ee];W[ea];B[ae]", "W[ab]", "AW[ea];AE[ea];W[ab]"})
+  void trunkMistakeOpensOnTheTrunkFromAnyBranch(String branchMoves) throws Exception {
+    try (RulesLayerTestHarness env = RulesLayerTestHarness.open()) {
+      Board board = env.board();
+      board.setHistory(
+          SGFParser.parseSgf(
+              "(;SZ[5];B[aa](;W[bb];AB[dd];B[cc];W[ed])(;" + branchMoves + "))", true));
+      List<BoardHistoryNode> trunk = line(board.getHistory().getStart());
+      BoardHistoryNode first = trunk.get(1);
+      // Nodes: 0 root, 1 B1, 2 W2, 3 setup, 4 B3, 5 W4.
+      int[] expected = {0, 0, 1, 3, 4};
+      for (BoardHistoryNode from : line(first.getVariation(1).orElseThrow())) {
+        for (int number = 1; number < expected.length; number++) {
+          board.getHistory().setHead(from);
+          Lizzie.frame.jumpToProblemMove(
+              new ProblemMoveEntry(true, number, "A1", 20, 0, false, 100, false, 1));
+          assertSame(trunk.get(expected[number]), env.current(), "before move " + number);
+        }
+      }
+    }
+  }
+
   @Test
   void observedRootCountsFromItsOwnNumber() throws Exception {
     try (RulesLayerTestHarness env = RulesLayerTestHarness.open()) {

@@ -117,7 +117,7 @@ public class BottomToolbar extends JPanel {
 
   // int savedbroadmid;
   JTextField txtMoveNumber;
-  private int changeMoveNumber = 0;
+  private int changeMoveNumber = -1; // negative when the input is not a move number
   // public static boolean isAutoAna = false;
   public boolean isAutoPlay = false;
   public int firstMove = -1;
@@ -1012,7 +1012,7 @@ public class BottomToolbar extends JPanel {
               txtMoveNumber.setBackground(
                   Lizzie.config.useMorandiColors ? MorandiPalette.TOOLBAR_TEXT : Color.WHITE);
               txtMoveNumber.setText("");
-              if (changeMoveNumber != 0) Lizzie.board.goToMoveNumberBeyondBranch(changeMoveNumber);
+              if (changeMoveNumber >= 0) Lizzie.board.goToMoveNumberBeyondBranch(changeMoveNumber);
             }
           }
 
@@ -1349,7 +1349,7 @@ public class BottomToolbar extends JPanel {
             txtMoveNumber.setText("");
             // Lizzie.board.savelist(changeMoveNumber);
             // Lizzie.board.setlist();
-            if (changeMoveNumber != 0) Lizzie.board.goToMoveNumberBeyondBranch(changeMoveNumber);
+            if (changeMoveNumber >= 0) Lizzie.board.goToMoveNumberBeyondBranch(changeMoveNumber);
 
             setTxtUnfocuse();
           }
@@ -3878,7 +3878,7 @@ public class BottomToolbar extends JPanel {
     try {
       changeMoveNumber = Integer.parseInt(LizzieFrame.toolbar.txtMoveNumber.getText());
     } catch (NumberFormatException err) {
-      changeMoveNumber = 0;
+      changeMoveNumber = -1;
     }
   }
 

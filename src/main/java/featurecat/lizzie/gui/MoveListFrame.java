@@ -1705,8 +1705,12 @@ public class MoveListFrame extends JFrame {
               int index = getMouseOverBigMistakeIndex(e.getX());
               if (index < 0) return;
               if (BigMistakeList.size() > index) {
-                Lizzie.board.goToPositionBeforeMoveBeyondBranch(
-                    BigMistakeList.get(index).moveNumber);
+                int mistakeMove = BigMistakeList.get(index).moveNumber;
+                if (showBranch.getSelectedIndex() == 0) {
+                  Lizzie.board.goToPositionBeforeMoveOnMainTrunk(mistakeMove);
+                } else {
+                  Lizzie.board.goToPositionBeforeMoveBeyondBranch(mistakeMove);
+                }
                 Lizzie.frame.clickbadmove = BigMistakeList.get(index).coords;
                 // mouseOverBigMistakeIndex = -1;
               }
@@ -5110,13 +5114,13 @@ public class MoveListFrame extends JFrame {
     // double lastWr2 = 50;
     boolean lastNodeOk = false;
     // boolean inFirstPath = true;
-    int movenum = node.getData().moveNumber - 1;
-    if (selectedIndex == 2 || selectedIndex == 3)
-      movenum =
-          movenum
-              - ((Lizzie.config.matchAiFirstMove - 1) > 0
-                  ? (Lizzie.config.matchAiFirstMove - 1)
-                  : 0);
+    int firstIndex =
+        (selectedIndex == 2 || selectedIndex == 3) && Lizzie.config.matchAiFirstMove > 1
+            ? Lizzie.config.matchAiFirstMove
+            : 1;
+    // A setup node repeats the number of the move before it and shares that move's place.
+    int movenum = node.getData().moveNumber - firstIndex;
+    BoardHistoryNode laterNode = null;
     int lastOkMove = -1;
     int lastOkMoveSave = -1;
     double lastWrSave = 50;
@@ -5377,7 +5381,7 @@ public class MoveListFrame extends JFrame {
                 }
               }
               if (lastOkMove > 0) {
-                if (lastNodeOk) {
+                if (lastNodeOk || lastOkMove == movenum) {
                   if (node.getData().moveNumber + 1 <= Lizzie.config.matchAiLastMove
                       && (node.getData().moveNumber) >= Lizzie.config.matchAiFirstMove)
                     g.setColor(Color.CYAN);
@@ -5443,7 +5447,11 @@ public class MoveListFrame extends JFrame {
                 g.setColor(new Color(255, 255, 255, 200));
                 lastMatchValue = lastMatchValueW;
               }
-              if (node != lastMove) {
+              boolean repeated =
+                  laterNode != null
+                      && laterNode.getData().moveNumber == node.getData().moveNumber
+                      && laterNode.getData().blackToPlay == node.getData().blackToPlay;
+              if (node != lastMove && !repeated) {
                 g.drawLine(
                     posx + ((movenum + 2) * width / numMoves),
                     posy
@@ -5567,7 +5575,10 @@ public class MoveListFrame extends JFrame {
               }
             }
             if (curMove.previous().isPresent() && node == curMove.previous().get()) {
-              int x = posx + (int) ((movenum + 1.5) * width / numMoves);
+              int x =
+                  posx
+                      + (int)
+                          ((curMove.getData().moveNumber - firstIndex + 0.5) * width / numMoves);
               g.setStroke(dashed);
               g.setColor(Color.YELLOW);
               g.drawLine(x, 0, x, posy + origParams[3]);
@@ -5641,7 +5652,10 @@ public class MoveListFrame extends JFrame {
               }
             }
             if (curMove.previous().isPresent() && node == curMove.previous().get()) {
-              int x = posx + (int) ((movenum + 1.5) * width / numMoves);
+              int x =
+                  posx
+                      + (int)
+                          ((curMove.getData().moveNumber - firstIndex + 0.5) * width / numMoves);
               g.setStroke(dashed);
               g.setColor(Color.YELLOW);
               g.drawLine(x, 0, x, posy + origParams[3]);
@@ -5670,8 +5684,9 @@ public class MoveListFrame extends JFrame {
         //              posx + (movenum * width / numMoves),
         //              posy + height - Math.max(((int) (matchValue * height / 100) - 20), 0));
         //
+        laterNode = node;
         node = node.previous().get();
-        movenum--;
+        movenum = node.getData().moveNumber - firstIndex;
       }
       g.setColor(Color.WHITE);
       g.setFont(new Font(Lizzie.config.uiFontName, Font.BOLD, 10));
@@ -5844,7 +5859,7 @@ public class MoveListFrame extends JFrame {
             }
 
             node = node.previous().get();
-            movenum--;
+            movenum = node.getData().moveNumber - 1;
           }
         }
         int mPosX = -1;

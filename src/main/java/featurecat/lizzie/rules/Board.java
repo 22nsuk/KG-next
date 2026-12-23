@@ -4452,6 +4452,14 @@ public class Board {
     return goToPositionBeforeMove(moveNumber);
   }
 
+  /** Same, for a move listed from the main trunk while the cursor may be in a branch. */
+  public boolean goToPositionBeforeMoveOnMainTrunk(int moveNumber) {
+    BoardHistoryNode fork = history.getCurrentHistoryNode();
+    while (!fork.isMainTrunk()) fork = fork.previous().orElseThrow();
+    boolean leftBranch = stepToNode(fork, false, false);
+    return goToPositionBeforeMove(moveNumber) || leftBranch;
+  }
+
   private void leaveBranchShorterThan(int moveNumber) {
     // Go to main trunk if current branch is shorter than moveNumber.
     if (moveNumber > history.currentBranchLength() && moveNumber <= history.mainTrunkLength()) {
