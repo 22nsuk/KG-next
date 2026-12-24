@@ -619,6 +619,28 @@ public class Utils {
   }
 
   /**
+   * {@code commandLine} with every line break and tab outside quotes written as a space, so that
+   * {@link #splitCommand}, which separates only at spaces, splits there too. For a command that
+   * runs on this computer: in one sent over SSH a line break separates two lines for the remote
+   * shell.
+   */
+  public static String separateAtLineBreaks(String commandLine) {
+    StringBuilder separated = new StringBuilder(commandLine);
+    char openQuote = 0;
+    for (int i = 0; i < separated.length(); i++) {
+      char c = separated.charAt(i);
+      if (openQuote != 0) {
+        if (c == openQuote) openQuote = 0;
+      } else if (c == '"' || c == '\'') {
+        openQuote = c;
+      } else if (c == '\n' || c == '\r' || c == '\t') {
+        separated.setCharAt(i, ' ');
+      }
+    }
+    return separated.toString();
+  }
+
+  /**
    * Splits a command typed by the user so that it can be changed and joined again. Command fields
    * accept several lines and {@link #splitCommand} separates only at spaces, so a line break or tab
    * next to a space stays attached to an argument; it is removed here.

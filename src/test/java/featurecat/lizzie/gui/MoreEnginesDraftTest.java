@@ -211,6 +211,46 @@ class MoreEnginesDraftTest {
   }
 
   @Test
+  void pastedLineBreaksSeparateTheArgumentsOfALocalCommandOnly() throws Exception {
+    String pasted = "katago gtp\n-model a.bin.gz\n-config b.cfg";
+    String oneLine = "katago gtp -model a.bin.gz -config b.cfg";
+    SwingUtilities.invokeAndWait(
+        () -> {
+          clickRow(0);
+          editor.command.setText(pasted);
+          editor.save.doClick();
+          assertEquals(oneLine, Utils.getEngineData().get(0).commands);
+          clickRow(0);
+          assertEquals(oneLine, editor.command.getText());
+
+          for (String remote : List.of("ssh host cd kg\n./katago gtp", "cd kg \n./katago gtp")) {
+            editor.command.setText(remote);
+            editor.chkRemoteEngine.setSelected(!remote.startsWith("ssh"));
+            editor.save.doClick();
+            assertEquals(remote, Utils.getEngineData().get(0).commands);
+          }
+        });
+  }
+
+  @Test
+  void anEntrySavedWithLineBreaksIsNotADraftUntilItIsEdited() throws Exception {
+    EngineData engine = new EngineData();
+    engine.name = "local";
+    engine.commands = "katago gtp\n-model a.bin.gz";
+    Utils.saveEngineSettings(new ArrayList<>(List.of(engine)));
+    SwingUtilities.invokeAndWait(
+        () -> {
+          clickRow(0);
+          // A prompt to save would throw here: the test has no display.
+          clickRow(1);
+          assertEquals(engine.commands, Utils.getEngineData().get(0).commands);
+          clickRow(0);
+          editor.save.doClick();
+          assertEquals("katago gtp -model a.bin.gz", Utils.getEngineData().get(0).commands);
+        });
+  }
+
+  @Test
   void renamingManagedEntryPreservesOwnershipButEditingCommandRevokesIt() throws Exception {
     SwingUtilities.invokeAndWait(
         () -> {

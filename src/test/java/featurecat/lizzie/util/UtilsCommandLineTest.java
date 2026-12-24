@@ -26,6 +26,19 @@ class UtilsCommandLineTest {
   }
 
   @Test
+  void lineBreaksAndTabsOutsideQuotesSeparateArguments() {
+    assertEquals(
+        List.of("katago", "gtp", "-model", "a.bin.gz", "-config", "b.cfg"),
+        Utils.splitCommand(
+            Utils.separateAtLineBreaks("katago gtp\n-model\ta.bin.gz \r\n -config b.cfg")));
+    assertEquals(
+        List.of("wsl", "bash", "-lc", "cd 'kg'\n./katago\tgtp", "it's\nx"),
+        Utils.splitCommand(
+            Utils.separateAtLineBreaks(
+                "wsl\nbash -lc \"cd 'kg'\n./katago\tgtp\" \"it's\nx\"")));
+  }
+
+  @Test
   void quotesOnlyArgumentsThatNeedIt() {
     assertEquals(
         "C:\\KataGo\\katago.exe gtp -override-config a=1,b=2",

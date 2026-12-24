@@ -553,7 +553,7 @@ public class MoreEngines extends JPanel {
         new ActionListener() {
           public void actionPerformed(ActionEvent e) {
             if (HiddenEngineCommand.isHidden(command.getText())) return;
-            command.setText(HiddenEngineCommand.encode(command.getText().trim()));
+            command.setText(HiddenEngineCommand.encode(editedCommand()));
           }
         });
     ButtonGroup startGroup = new ButtonGroup();
@@ -906,6 +906,17 @@ public class MoreEngines extends JPanel {
     return ret != 0 || saveCurrentEngineConfig();
   }
 
+  /**
+   * The command as it is saved. The field wraps long lines, so a pasted line break looks the same
+   * as a wrapped line, but a local engine would get it inside an argument.
+   */
+  private String editedCommand() {
+    String typed = this.command.getText().trim();
+    return EngineThreadPolicy.isRemoteManaged(typed, this.chkRemoteEngine.isSelected())
+        ? typed
+        : Utils.separateAtLineBreaks(typed);
+  }
+
   private boolean isCurrentEngineConfigDirty(EngineData saved) {
     if (saved == null) {
       return !this.command.getText().trim().isEmpty()
@@ -920,7 +931,9 @@ public class MoreEngines extends JPanel {
           || selectedThreadSource != EngineThreadPolicy.Source.CFG;
     }
     if (selectedThreadSource != EngineThreadPolicy.source(saved)) return true;
-    if (!this.command.getText().trim().equals(saved.commands)) return true;
+    // An entry saved with line breaks is not an edit until the user changes it.
+    if (!this.command.getText().trim().equals(saved.commands)
+        && !editedCommand().equals(saved.commands)) return true;
     if (!this.txtName.getText().equals(saved.name)) return true;
     if (!currentInitialCommand().equals(saved.initialCommand)) return true;
     if (this.preload.isSelected() != saved.preload) return true;
@@ -1310,7 +1323,7 @@ public class MoreEngines extends JPanel {
     EngineData latest = targetIndex >= 0 ? engineData.get(targetIndex) : null;
     if (latest == null && !isCurrentEngineConfigDirty(null)) return true;
     EngineData engineDt = new EngineData();
-    String editedCommand = this.command.getText().trim();
+    String editedCommand = editedCommand();
     if (latest != null) {
       copyGtpConfigurationForUnchangedCommand(engineDt, latest, editedCommand);
       engineDt.id = latest.id;
