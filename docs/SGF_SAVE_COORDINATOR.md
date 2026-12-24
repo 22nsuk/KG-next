@@ -179,6 +179,9 @@ If AI Coach still owns the board, the retry retains fallback protection and
 waits for successful Coach teardown before reloading. The continuation checks
 the original configuration and unchanged game again; a stop request, pending
 cleanup or failed cleanup does not permit fallback writes or cursor changes.
+An empty fallback that an engine only resized is still unchanged. A game or sync
+that has just begun on such a board is not a fallback, so the save keeps it. When
+no record file is left to open, the save goes on instead of waiting forever.
 User edits and newly opened games retain their normal ownership. Failure to
 capture that protective state does not enable automatic saving.
 
