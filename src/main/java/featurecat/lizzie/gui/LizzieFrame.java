@@ -4213,7 +4213,7 @@ public class LizzieFrame extends JFrame {
           } else if (config.autoResume) {
             resumeFile();
             autoSaveUnresolvedResume = Boolean.TRUE.equals(recovered) || autoSaveIntentIndex != 0
-                ? null : new UnresolvedAutomaticResume(config, GameEditSnapshot.capture(board));
+                ? null : new UnresolvedAutomaticResume(config, captureWholeGame(board));
           }
         }
         autoSaveStartupPrepared = true;
@@ -4226,14 +4226,18 @@ public class LizzieFrame extends JFrame {
 
   private static GameEditSnapshot captureStartupGameSnapshot(Board board) {
     try {
-      // The first engine may be giving the board its size: take the size and the game together.
-      synchronized (board) {
-        return GameEditSnapshot.capture(board);
-      }
+      return captureWholeGame(board);
     } catch (RuntimeException failure) {
       org.slf4j.LoggerFactory.getLogger(LizzieFrame.class)
           .warn("Could not capture current game during startup; keeping it after recovery", failure);
       return null;
+    }
+  }
+
+  /** The first engine may be giving the board its size: take the size and the game together. */
+  private static GameEditSnapshot captureWholeGame(Board board) {
+    synchronized (board) {
+      return GameEditSnapshot.capture(board);
     }
   }
 
@@ -4435,9 +4439,13 @@ public class LizzieFrame extends JFrame {
     resumeRecoveredAutomaticGame();
   }
 
-  private boolean resumeRecoveredAutomaticGame() {
+  private File recoveredAutomaticGameFile() {
     File file = resolveAutoSaveFile(previousAutoSaveIndex(), "sgf");
-    if (!file.exists()) file = resolveAutoSaveFile(2, "sgf");
+    return file.exists() ? file : resolveAutoSaveFile(2, "sgf");
+  }
+
+  private boolean resumeRecoveredAutomaticGame() {
+    File file = recoveredAutomaticGameFile();
     if (!file.exists() || !loadFile(file, true, true)) return false;
     while (Lizzie.board.nextMove(false))
       ;
@@ -5207,10 +5215,14 @@ public class LizzieFrame extends JFrame {
     return true;
   }
 
-  private boolean kifuOpenForegroundBusy() {
+  private boolean isPlayingForegroundGame() {
     return EngineGamePresentation.current().startingOrPlaying()
         || isPlayingAgainstLeelaz || isAnaPlayingAgainstLeelaz
-        || (humanSlGame != null && !humanSlGame.isFinished())
+        || (humanSlGame != null && !humanSlGame.isFinished());
+  }
+
+  private boolean kifuOpenForegroundBusy() {
+    return isPlayingForegroundGame()
         || kifuOpenWaitingForQuickAnalysisRestore || analysisControlCleanupInProgress
         || (hasActiveAutomaticQuickAnalysis()
             && automaticQuickAnalysisTask.requiresForegroundRestore());
@@ -15408,11 +15420,11 @@ public class LizzieFrame extends JFrame {
           }
           UnresolvedAutomaticResume unresolvedResume = autoSaveUnresolvedResume;
           boolean capturedFallback = unresolvedResume != null && unresolvedResume.config() == config
-              && unresolvedResume.game().hasSameGame(Lizzie.board);
+              && isUnchangedAutomaticFallback(unresolvedResume);
           return recoverAutoSaveAsync().thenCompose(
               recovered -> {
                 if (!recovered) return java.util.concurrent.CompletableFuture.completedFuture(false);
-                if (capturedFallback) {
+                if (capturedFallback && recoveredAutomaticGameFile().exists()) {
                   resumeUnchangedAutomaticFallback(unresolvedResume);
                   // Retire every request which captured the fallback, including concurrent
                   // retries. A fresh request captures the recovered or user-edited game.
@@ -15450,10 +15462,22 @@ public class LizzieFrame extends JFrame {
         });
   }
 
+  /** What a failed recovery left on the board, or that empty board after an engine resized it. */
+  private boolean isUnchangedAutomaticFallback(UnresolvedAutomaticResume unresolvedResume) {
+    return unresolvedResume.game().hasSameGame(Lizzie.board)
+        || (!isBoardInLiveUse()
+            && unresolvedResume.game().wasOnlyResizedWhileEmpty(Lizzie.board));
+  }
+
+  /** A game or a sync that has just begun shows an empty board too, often of another size. */
+  private boolean isBoardInLiveUse() {
+    return isPlayingForegroundGame() || syncBoard || urlSgf || isContributing;
+  }
+
   private void resumeUnchangedAutomaticFallback(UnresolvedAutomaticResume unresolvedResume) {
     if (autoSaveUnresolvedResume != unresolvedResume
         || Lizzie.frame != this || Lizzie.config != unresolvedResume.config()
-        || !unresolvedResume.game().hasSameGame(Lizzie.board)) return;
+        || !isUnchangedAutomaticFallback(unresolvedResume)) return;
     // loadFile's boolean also accepts a deferred Coach exit. Defer the entire recovery
     // continuation instead, retaining protection and rechecking ownership after teardown.
     if (deferUntilHumanSlExit(() -> resumeUnchangedAutomaticFallback(unresolvedResume))) return;
