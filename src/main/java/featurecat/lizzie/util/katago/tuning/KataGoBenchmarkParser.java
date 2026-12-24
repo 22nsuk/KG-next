@@ -183,7 +183,10 @@ public final class KataGoBenchmarkParser {
           || lower.contains("initialized mpsgraph gpu-only mode")) {
         mpsGraphInitialized = true;
       }
-      if (lower.contains("mux ane mode - using coreml")) {
+      // KataGo 1.18 and 1.19 word this line differently. Match the whole phrase: 1.19 also names the
+      // Neural Engine when it lists the available devices, whether or not a lane uses it.
+      if (lower.contains("mux ane mode - using coreml")
+          || lower.contains("using the apple neural engine (core ml)")) {
         coreMlInitialized = true;
       }
 
