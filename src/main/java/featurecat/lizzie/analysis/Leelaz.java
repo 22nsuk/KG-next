@@ -13223,7 +13223,9 @@ public class Leelaz {
     if (primaryEngine == null || secondaryEngine == null || primaryEngine == secondaryEngine) {
       return null;
     }
-    if (this == primaryEngine) {
+    // An engine that is off or still starting takes nothing yet. Its own start gives it its setup
+    // and the position. The copy would fail, and cancel the command of the primary with it.
+    if (this == primaryEngine && secondaryEngine.outputStream != null) {
       return gtpCapableRestoreMirror(this, secondaryEngine);
     }
     return null;
