@@ -180,6 +180,7 @@ class AcceptanceRunnerTest(unittest.TestCase):
                 command = MODULE.build_plan(
                     self.args(scenario=scenarios), output, "/usr/bin/xvfb-run", "/usr/bin/mvn"
                 ).command
+                self.assertIn("-noreset", command[command.index("-s") + 1].split())
                 shell = command.index("bash")
                 self.assertEqual(
                     ("bash", "-euo", "pipefail", "-c", MODULE.WITH_WINDOW_MANAGER,
@@ -187,26 +188,39 @@ class AcceptanceRunnerTest(unittest.TestCase):
                     command[shell:shell + 8],
                 )
 
-    def with_window_manager(
+    RUNNING_OPENBOX = 'echo $$ > "$WM_PID"; exec /bin/sleep 30'
+    # Not ready before openbox has written its pid, which the tests read.
+    READY_XPROP = """[ -s "$WM_PID" ] && echo '_NET_SUPPORTING_WM_CHECK(WINDOW): window id # 0x400001'"""
+    STOP_OPENBOX = (
+        'pid=$(cat "$WM_PID"); kill "$pid"; while kill -0 "$pid" 2>/dev/null; do sleep; done; '
+    )
+
+    def window_manager_command(
         self, openbox: str, xprop: str, command: str
-    ) -> subprocess.CompletedProcess[str]:
+    ) -> tuple[tuple[str, ...], dict[str, str]]:
         tools = Path(tempfile.mkdtemp(dir=self.root))
         for name, body in (("openbox", openbox), ("xprop", xprop), ("sleep", "exec /bin/sleep 0.01")):
             tool = tools / name
             tool.write_text(f"#!/bin/bash\n{body}\n", encoding="utf-8")
             tool.chmod(0o755)
         self.wm_pid = tools / "pid"
+        return (
+            ("bash", "-euo", "pipefail", "-c", MODULE.WITH_WINDOW_MANAGER, "with-window-manager",
+             str(tools / "window-manager.log"), "bash", "-c", command),
+            {"PATH": f"{tools}:{os.environ['PATH']}", "WM_PID": str(self.wm_pid)},
+        )
+
+    def with_window_manager(
+        self, openbox: str, xprop: str, command: str
+    ) -> subprocess.CompletedProcess[str]:
+        arguments, environment = self.window_manager_command(openbox, xprop, command)
         return subprocess.run(
-            ["bash", "-euo", "pipefail", "-c", MODULE.WITH_WINDOW_MANAGER, "with-window-manager",
-             str(tools / "window-manager.log"), "bash", "-c", command],
-            env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "WM_PID": str(self.wm_pid)},
-            capture_output=True, text=True, timeout=30,
+            arguments, env={**os.environ, **environment}, capture_output=True, text=True, timeout=30
         )
 
     @unittest.skipUnless(sys.platform == "linux", "the acceptance runner needs Linux")
     def test_the_scenarios_never_run_without_a_window_manager(self) -> None:
-        running = 'echo $$ > "$WM_PID"; exec /bin/sleep 30'
-        ready = "echo '_NET_SUPPORTING_WM_CHECK(WINDOW): window id # 0x400001'"
+        running, ready = self.RUNNING_OPENBOX, self.READY_XPROP
         absent = "echo '_NET_SUPPORTING_WM_CHECK:  not found.'"
         for name, openbox, xprop, message in (
             ("stopped", "exit 1", absent, "openbox stopped"),
@@ -225,8 +239,42 @@ class AcceptanceRunnerTest(unittest.TestCase):
                 with self.assertRaises(ProcessLookupError):
                     os.kill(int(self.wm_pid.read_text()), 0)
 
+    @unittest.skipUnless(sys.platform == "linux", "the acceptance runner needs Linux")
+    def test_a_run_that_lost_its_window_manager_does_not_pass(self) -> None:
+        for code, expected in ((0, 1), (3, 3)):
+            with self.subTest(exit_code=code):
+                result = self.with_window_manager(
+                    self.RUNNING_OPENBOX, self.READY_XPROP, f"{self.STOP_OPENBOX}exit {code}"
+                )
+                self.assertEqual(expected, result.returncode)
+                self.assertIn("openbox stopped during", result.stdout)
+
+    @unittest.skipUnless(sys.platform == "linux", "the acceptance runner needs Linux")
+    def test_the_reported_error_names_the_window_manager_failure(self) -> None:
+        for name, openbox, command, reason in (
+            ("before", "exit 1", "exit 0", "openbox stopped before"),
+            ("during", self.RUNNING_OPENBOX, self.STOP_OPENBOX, "openbox stopped during"),
+            ("never", self.RUNNING_OPENBOX, "exit 1", "Required JUnit execution"),
+        ):
+            arguments, environment = self.window_manager_command(openbox, self.READY_XPROP, command)
+            output = self.root / f"openbox-stopped-{name}"
+            plan = MODULE.RunPlan(("search",), arguments, {}, MODULE._initial_scenario_results(("search",)))
+            with (
+                self.subTest(stopped=name),
+                mock.patch.dict(os.environ, environment),
+                mock.patch.object(MODULE.shutil, "which", side_effect=lambda tool: f"/usr/bin/{tool}"),
+                mock.patch.object(MODULE, "git_output", return_value="clean"),
+                mock.patch.object(MODULE, "resolve_maven", return_value="mvn"),
+                mock.patch.object(MODULE, "java_major_version", return_value=(21, "21")),
+                mock.patch.object(MODULE, "build_plan", return_value=plan),
+            ):
+                self.assertEqual(1, MODULE.run(self.args(scenario=["search"], output=output)))
+                record = json.loads((output / "acceptance.json").read_text(encoding="utf-8"))
+                self.assertEqual("FAIL", record["result"])
+                self.assertTrue(record["error"].startswith(reason), record["error"])
+
     def test_missing_display_tools_block_the_run_and_are_named(self) -> None:
-        for absent in MODULE.DISPLAY_TOOLS:
+        for absent in ("xvfb-run", "Xvfb", "xauth", "openbox", "xprop"):
             output = self.root / f"without-{absent}"
             with (
                 self.subTest(missing=absent),

@@ -49,7 +49,7 @@ SCENARIOS = {
 }
 
 # Without a window manager the JDK can keep an old position for a dialog that is on the screen, and
-# Robot then clicks beside it. Never run the scenarios on a display that has none.
+# Robot then clicks beside it. A run only counts when openbox was there from start to end.
 DISPLAY_TOOLS = ("xvfb-run", "Xvfb", "xauth", "openbox", "xprop")
 WITH_WINDOW_MANAGER = """
 openbox --sm-disable > "$1" 2>&1 &
@@ -62,8 +62,13 @@ for attempt in {1..100}; do
     exit 1
   fi
   if xprop -root _NET_SUPPORTING_WM_CHECK | grep -q "window id #"; then
-    "$@"
-    exit
+    status=0
+    "$@" || status=$?
+    if ! kill -0 "$wm_pid"; then
+      echo "openbox stopped during the acceptance run; see window-manager.log"
+      [[ "$status" != 0 ]] || status=1
+    fi
+    exit "$status"
   fi
   sleep 0.1
 done
@@ -340,7 +345,9 @@ def build_plan(
         "-e",
         str(output / "xvfb.log"),
         "-s",
-        "-screen 0 1600x1000x24 -nolisten tcp",
+        # Without -noreset the server restarts when its last client leaves. The first xprop below can
+        # be that client, and openbox is then refused if it connects at that moment.
+        "-screen 0 1600x1000x24 -nolisten tcp -noreset",
         "bash",
         "-euo",
         "pipefail",
@@ -509,6 +516,19 @@ def collect_scenario_evidence(
         scenario_results["real-cpu-engine"]["evidence_records"] = _collect_d4_evidence(output, inputs)
 
 
+def _window_manager_failure(output: Path) -> str | None:
+    """The reason WITH_WINDOW_MANAGER gave for failing the run, if it was the one that did."""
+    try:
+        lines = (output / "maven.log").read_text(encoding="utf-8", errors="replace").splitlines()
+    except FileNotFoundError:
+        return None
+    return next(
+        (line for line in reversed(lines)
+         if line.startswith("openbox ") and line.endswith("; see window-manager.log")),
+        None,
+    )
+
+
 def run(args: argparse.Namespace) -> int:
     started = time.monotonic()
     selected = tuple(args.scenario or DEFAULT_SCENARIOS)
@@ -597,7 +617,10 @@ def run(args: argparse.Namespace) -> int:
         for details in record["scenario_results"].values():
             details["status"] = "PASS"
     except (OSError, RuntimeError) as error:
-        record["error"] = str(error)
+        window_manager_failure = _window_manager_failure(output)
+        record["error"] = (
+            f"{window_manager_failure} ({error})" if window_manager_failure else str(error)
+        )
     finally:
         if child is not None:
             # Includes Xvfb and a JVM left alive by a failed/terminated Maven invocation.
