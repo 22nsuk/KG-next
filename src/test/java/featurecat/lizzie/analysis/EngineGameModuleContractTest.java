@@ -65,6 +65,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.FutureTask;
@@ -75,6 +76,7 @@ import java.util.function.IntConsumer;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Queue;
 import javax.swing.SwingUtilities;
 import org.json.JSONObject;
 import org.junit.jupiter.api.AfterEach;
@@ -297,6 +299,18 @@ class EngineGameModuleContractTest {
       assertFalse(unrelatedInterrupted.get(), "cleanup must not interrupt unrelated workers");
       assertSame(previousConfig, Lizzie.config);
     }
+  }
+
+  @Test
+  void fixtureCleanupFinishesScheduledWatchdogBeforeRestoringGlobals() throws Exception {
+    Config installedConfig = Lizzie.config;
+    AtomicReference<Config> watchdogConfig = new AtomicReference<>();
+    manager.scheduleEngineGamePhysicalRequestWatchdog(
+        () -> watchdogConfig.set(Lizzie.config), 5_000L, "engine-game-fixture-watchdog-probe");
+
+    restoreFixture();
+
+    assertSame(installedConfig, watchdogConfig.get(), "watchdog must not outlive its fixture");
   }
 
   @Test
@@ -2570,6 +2584,7 @@ class EngineGameModuleContractTest {
     }
     private final List<Thread> ownedWorkers = new CopyOnWriteArrayList<>();
     private final List<Throwable> workerFailures = new CopyOnWriteArrayList<>();
+    private final Queue<Runnable> pendingWatchdogs = new ConcurrentLinkedQueue<>();
     private int leaseConflictCount;
     private boolean runWorkersInline;
     private boolean manualActivation;
@@ -2703,6 +2718,27 @@ class EngineGameModuleContractTest {
       return worker;
     }
 
+    /**
+     * The production scheduler is shared by the JVM and fires after a five-second grace, when a
+     * later test class would receive this fixture's engine stop. Cleanup runs the task instead.
+     */
+    @Override
+    protected void scheduleEngineGamePhysicalRequestWatchdog(
+        Runnable task, long graceMillis, String name) {
+      pendingWatchdogs.add(task);
+    }
+
+    private void runPendingWatchdogs() {
+      Runnable task;
+      while ((task = pendingWatchdogs.poll()) != null) {
+        try {
+          task.run();
+        } catch (RuntimeException | Error failure) {
+          workerFailures.add(failure);
+        }
+      }
+    }
+
     private void awaitOwnedWorkers() throws Exception {
       lastSaveAttempt.get(5, TimeUnit.SECONDS);
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
@@ -2710,7 +2746,12 @@ class EngineGameModuleContractTest {
       InterruptedException interrupted = null;
       // Reset retires the transaction but does not join startup/deadline workers. A worker can
       // create another owned worker while exiting, so include additions after each bounded join.
-      for (int index = 0; index < ownedWorkers.size(); index++) {
+      for (int index = 0; ; index++) {
+        if (index == ownedWorkers.size()) {
+          // An exiting worker can schedule a watchdog, and a watchdog can create a worker.
+          runPendingWatchdogs();
+          if (index == ownedWorkers.size()) break;
+        }
         for (Thread worker : ownedWorkers) worker.interrupt();
         Thread worker = ownedWorkers.get(index);
         while (worker.isAlive()) {
