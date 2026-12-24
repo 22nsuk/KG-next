@@ -2422,7 +2422,7 @@ class PositionConfirmedRollbackTest {
             false);
     java.lang.reflect.Constructor<?> switchConstructor =
         java.util.Arrays.stream(EngineManager.PreparedEngineSwitch.class.getDeclaredConstructors())
-            .filter(constructor -> constructor.getParameterCount() == 12)
+            .filter(constructor -> constructor.getParameterCount() == 7)
             .findFirst()
             .orElseThrow();
     switchConstructor.setAccessible(true);
@@ -2432,11 +2432,6 @@ class PositionConfirmedRollbackTest {
             previous,
             lifecycleRestore,
             null,
-            BOARD_SIZE,
-            BOARD_SIZE,
-            false,
-            false,
-            false,
             7.5f,
             explicitRestart,
             false);

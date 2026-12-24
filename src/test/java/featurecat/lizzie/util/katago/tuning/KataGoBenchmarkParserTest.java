@@ -147,6 +147,47 @@ class KataGoBenchmarkParserTest {
     assertEquals(1.59, metrics.averageBatchSize());
   }
 
+  // Lines copied from cpp/neuralnet/metalbackend.cpp and metalbackend.swift of each engine.
+  private static final String METAL_118_DEVICES =
+      "Metal backend: Available modes - GPU (MPSGraph), CPU+ANE (CoreML)\n";
+  private static final String METAL_118_GPU =
+      "Metal backend 0: GPU mode - using MPSGraph (GPU)\n"
+          + "Metal backend: MPSGraph initialized on Apple M2 (mask optimized)\n"
+          + "Metal backend 0: Initialized MPSGraph GPU-only mode\n";
+  private static final String METAL_118_ANE =
+      "Metal backend 1: Mux ANE mode - using CoreML (CPU+ANE)\n";
+  private static final String METAL_119_DEVICES =
+      "Metal backend: Available devices: 0 = GPU, 100 = Apple Neural Engine (through Core ML)\n";
+  private static final String METAL_119_GPU =
+      "Metal backend 0: Using the GPU (MPSGraph)\n"
+          + "Metal backend: MPSGraph initialized on Apple M2 (mask optimized) (FP16)\n"
+          + "Metal backend 0: Initialized MPSGraph GPU-only mode\n";
+  private static final String METAL_119_ANE =
+      "Metal backend 1: Using the Apple Neural Engine (Core ML)\n";
+
+  @Test
+  void recognizesMetalLanesOfKataGo118() {
+    assertMetalLanes(false, false, METAL_118_DEVICES);
+    assertMetalLanes(true, false, METAL_118_DEVICES + METAL_118_GPU);
+    assertMetalLanes(false, true, METAL_118_DEVICES + METAL_118_ANE);
+    assertMetalLanes(true, true, METAL_118_DEVICES + METAL_118_GPU + METAL_118_ANE);
+  }
+
+  @Test
+  void recognizesMetalLanesOfKataGo119() {
+    assertMetalLanes(false, false, METAL_119_DEVICES);
+    assertMetalLanes(true, false, METAL_119_DEVICES + METAL_119_GPU);
+    assertMetalLanes(false, true, METAL_119_DEVICES + METAL_119_ANE);
+    assertMetalLanes(true, true, METAL_119_DEVICES + METAL_119_GPU + METAL_119_ANE);
+  }
+
+  private static void assertMetalLanes(boolean gpu, boolean ane, String output) {
+    KataGoBenchmarkObservation observation = KataGoBenchmarkParser.parse(output, 1);
+    assertEquals(gpu, observation.mpsGraphInitialized(), output);
+    assertEquals(ane, observation.coreMlInitialized(), output);
+    assertFalse(observation.failureDetected(), output);
+  }
+
   @Test
   void explicitSingleThreadBenchmarkDoesNotNeedRecommendedMarker() {
     String output =

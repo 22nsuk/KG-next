@@ -1421,9 +1421,10 @@ public class LizzieFrame extends JFrame {
       Lizzie.leelaz.isheatmap = false;
       Lizzie.leelaz.iskataHeatmapShowOwner = false;
     }
-    if (Lizzie.leelaz2 != null) {
-      Lizzie.leelaz2.isheatmap = false;
-      Lizzie.leelaz2.iskataHeatmapShowOwner = false;
+    Leelaz secondary = Lizzie.leelaz2;
+    if (secondary != null) {
+      secondary.isheatmap = false;
+      secondary.iskataHeatmapShowOwner = false;
     }
     if (Lizzie.board != null) {
       Lizzie.board.clearBestHeatMove();
@@ -2571,6 +2572,8 @@ public class LizzieFrame extends JFrame {
   }
 
   public void extraMode(ExtraMode currentMode, ExtraMode previousMode) {
+    // Outside two-engine mode another thread may stop it and clear the field.
+    Leelaz secondary = Lizzie.leelaz2;
     setMinimumSize(new Dimension(520, 400));
     boolean windowIsMaximized = Lizzie.frame.getExtendedState() == JFrame.MAXIMIZED_BOTH;
     boardRenderer = new BoardRenderer(false);
@@ -2638,13 +2641,14 @@ public class LizzieFrame extends JFrame {
           toggleBestMoves();
         }
       }
-      if (Lizzie.leelaz2 != null) {
-        Lizzie.engineManager.switchEngine(Lizzie.leelaz2.currentEngineN(), false);
+      if (secondary != null) {
+        Lizzie.engineManager.switchEngine(secondary.currentEngineN(), false);
       }
     } else {
-      if (Lizzie.leelaz2 != null) {
-        Lizzie.leelaz2.nameCmdfornoponder();
+      if (secondary != null) {
+        secondary.nameCmdfornoponder();
         LizzieFrame.menu.changeEngineIcon(EngineManager.currentEngineNo2, 2);
+        Lizzie.engineManager.stopRemovedEngines();
       }
       LizzieFrame.menu.setEngineMenuone2status(false);
       if (moveListFrame2 != null) moveListFrame2.dispose();
@@ -15704,13 +15708,7 @@ public class LizzieFrame extends JFrame {
           board.isLoadingFile = true;
           Lizzie.config.playSound = false;
           try {
-            if (!saved.moves.isEmpty()) {
-              // Saved paths start at the root, even when "load last move" is enabled.
-              board.goToMoveNumber(0);
-              board.playList(saved.moves);
-            } else {
-              board.goToMoveNumber(saved.curMoveNumer);
-            }
+            board.goToSavedPosition(saved.moves, saved.curMoveNumer);
           } finally {
             board.isLoadingFile = originalLoading;
             Lizzie.config.playSound = originalSound;
@@ -18136,6 +18134,7 @@ public class LizzieFrame extends JFrame {
     // System.out.println("switch to " + index);
     Lizzie.config.loadCustomLayout(index);
     Lizzie.config.savePanelConfig();
+    if (Lizzie.engineManager != null) Lizzie.engineManager.stopRemovedEngines();
   }
 
   public void setCustomMode(int index) {
