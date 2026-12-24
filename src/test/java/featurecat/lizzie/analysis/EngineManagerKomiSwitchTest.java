@@ -288,6 +288,19 @@ class EngineManagerKomiSwitchTest {
     assertBothUse(6.5);
   }
 
+  /** The running engine takes no commands from the board until the switch has set it up. */
+  @Test
+  void aBoardClearedWhileTheRunningEngineIsSetUpTakesTheKomiOfThatEngine() {
+    target.run();
+    load("(;SZ[19]KM[0.5];B[pd];W[dp])");
+    manager.switchEngine(1, true);
+
+    Lizzie.board.clear(false);
+
+    manager.synchronization.run();
+    assertBothUse(6.5);
+  }
+
   @Test
   void aKomiThatIsNotAFloatIsNotRounded() throws Exception {
     target.run();

@@ -5643,7 +5643,9 @@ public class Board {
         komi = chosenKomi;
         history.getGameInfo().changeKomi();
       }
-      if (Lizzie.leelaz == null || chosenKomi != null) history.getGameInfo().setKomi(komi);
+      // An engine that is still being set up takes no command, so the board gets its komi here.
+      history.getGameInfo().setKomiNoMenu(komi);
+      if (Lizzie.leelaz == null || chosenKomi != null) history.getGameInfo().refreshKomiDisplay();
       return EngineForwardingPlan.clearEngine(komi)
           .defer(this::notifyReadBoardHistoryOverwritten)
           .defer(() -> Lizzie.frame.clearKataEstimate())
