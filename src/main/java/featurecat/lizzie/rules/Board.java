@@ -1011,9 +1011,17 @@ public class Board {
     return size;
   }
 
-  /** Handicap and setup stones are in the first node, so a game may have no other. */
+  /**
+   * Handicap and setup stones are in the first node, so a game may have no other. The only copy of
+   * a game may also be behind a trial or an undo. Clearing the board drops both.
+   */
   public synchronized boolean hasNothingToKeep() {
-    return history != null && history.isEmptyBoard() && history.noStoneBoard();
+    boolean behindTrial = Lizzie.frame != null && Lizzie.frame.getTrialSnapshot() != null;
+    return history != null
+        && history.isEmptyBoard()
+        && history.noStoneBoard()
+        && !behindTrial
+        && !canUndoEdit();
   }
 
   /** Called under the Board monitor. The caller forwards the plan after releasing it. */
@@ -5569,21 +5577,6 @@ public class Board {
       forwarding = clearBoardState(false);
     }
     forwarding.runDeferredActions();
-  }
-
-  /**
-   * Atomically applies an initial engine's board shape and clears board-owned state. Engine and
-   * ReadBoard forwarding deliberately runs after releasing the Board monitor.
-   */
-  public void resizeAndClearForInitialEngineStartup(int width, int height) {
-    EngineForwardingPlan forwarding;
-    synchronized (this) {
-      boardWidth = width;
-      boardHeight = height;
-      Zobrist.init();
-      forwarding = clearBoardState(false);
-    }
-    forwarding.forward();
   }
 
   /**
