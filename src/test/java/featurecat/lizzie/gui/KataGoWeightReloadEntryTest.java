@@ -111,17 +111,15 @@ class KataGoWeightReloadEntryTest {
     assertEquals(AppliedEngineWaitState.ACTIVE, waitState(token));
   }
 
-  /** Nothing takes the place of the last entry, so no later switch replaces the finished one. */
+  /** No entry is left to take over, so no later switch replaces the finished one. */
   @Test
   void aRemovalAfterTheSwitchLeavesNoWeightApplied() throws Exception {
-    save("A", "B");
-    manager.refreshEngineCatalog();
     long token = switchToB();
 
-    save("A");
+    save();
     manager.refreshEngineCatalog();
 
-    assertEquals(1, manager.engineList.size());
+    assertEquals(0, manager.engineList.size());
     assertEquals(token, manager.engineSwitchUiSnapshot(true).token());
     assertEquals(AppliedEngineWaitState.SUPERSEDED, waitState(token));
   }

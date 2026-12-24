@@ -1,6 +1,7 @@
 package featurecat.lizzie.analysis;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -10,9 +11,11 @@ import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.gui.JFontMenu;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.Menu;
+import featurecat.lizzie.gui.OnlineDialog;
 import featurecat.lizzie.gui.SubBoardRenderer;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardHistoryNode;
+import featurecat.lizzie.rules.GIBParser;
 import featurecat.lizzie.rules.Movelist;
 import featurecat.lizzie.rules.RulesLayerTestHarness;
 import featurecat.lizzie.rules.SGFParser;
@@ -21,6 +24,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import org.json.JSONObject;
 import org.junit.jupiter.api.AfterEach;
@@ -67,6 +71,7 @@ class EngineManagerSetupBoardSwitchTest {
 
   @AfterEach
   void closeBoard() throws Exception {
+    Board.beforeHistoryOverwriteEngineForward = null;
     if (manager.afterSync != null) manager.afterSync.run();
     javax.swing.SwingUtilities.invokeAndWait(() -> {});
     toolbar.close();
@@ -254,6 +259,271 @@ class EngineManagerSetupBoardSwitchTest {
     assertEquals(9, Board.boardWidth);
     assertEquals(9, target.width);
     assertEquals(9, target.height);
+  }
+
+  /** The board was emptied for the game, and the switch comes before the loading goes on. */
+  @ParameterizedTest
+  @CsvSource({"19, true", "19, false", "9, true", "9, false"})
+  void aGibGameStaysWhenTheSwitchMeetsItsLoading(int sizeBefore, boolean running) {
+    assertTrue(SGFParser.loadFromString("(;SZ[" + sizeBefore + "];B[cc];W[gg])", false));
+    if (running) target.run();
+    GIBParser.PreparedGame game =
+        GIBParser.prepareFileContent(
+            "INI 0 1 2\nSTO 0 2 2 16 16\nSTO 0 3 1 2 2\nSKI 0 4\nSTO 0 5 1 9 9\n");
+    switchWhenTheBoardIsEmptied();
+
+    assertTrue(GIBParser.loadPreparedGame(game));
+
+    assertSame(target, Lizzie.leelaz);
+    assertEquals(19, Board.boardWidth);
+    assertEquals(19, Board.boardHeight);
+    assertEquals(6, Lizzie.board.getHistory().mainTrunkLength());
+    manager.synchronization.run();
+    assertEquals(19, target.width);
+    assertEquals(19, target.height);
+    assertEquals(6, Lizzie.board.getHistory().mainTrunkLength());
+  }
+
+  /** The remote game has no stone yet, so the switch gives the board the size of the engine. */
+  @ParameterizedTest
+  @CsvSource({"9, true", "9, false", "19, true", "19, false"})
+  void theBoardReturnsToTheSizeThatReadBoardReads(int size, boolean emptyFrameFirst)
+      throws Exception {
+    ReadBoard readBoard = connectReadBoard();
+    readBoard.parseLine("start " + size + " " + size);
+    if (emptyFrameFirst) readFrame(readBoard, size);
+    manager.switchEngine(1, true);
+    assertEquals(13, Board.boardWidth, "the switch must have changed the size");
+
+    readFrame(readBoard, size, 0, 2);
+
+    assertEquals(size, Board.boardWidth);
+    assertEquals(size, Board.boardHeight);
+    assertEquals(2, stonesOnTheBoard());
+    manager.synchronization.run();
+    assertEquals(size, target.width);
+    assertEquals(size, target.height);
+    readFrame(readBoard, size, 0, 2, 4);
+    assertEquals(3, stonesOnTheBoard());
+  }
+
+  /** ReadBoard tells about a frame before its rows, and the first row is what resizes the board. */
+  @ParameterizedTest
+  @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+  void theFirstFoxMoveIsAMoveAfterTheSizeReturns(boolean switched, boolean emptyFrameFirst)
+      throws Exception {
+    ReadBoard readBoard = connectReadBoard();
+    readBoard.parseLine("start 19 19");
+    if (emptyFrameFirst) {
+      describeFoxFrame(readBoard, 0);
+      readFrame(readBoard, 19);
+    }
+    if (switched) manager.switchEngine(1, true);
+
+    describeFoxFrame(readBoard, 1);
+    readFrame(readBoard, 19, 60);
+
+    BoardHistoryNode move = Lizzie.board.getHistory().getCurrentHistoryNode();
+    assertEquals(19, Board.boardWidth);
+    assertEquals(1, stonesOnTheBoard());
+    assertTrue(move.getData().isMoveNode());
+    assertEquals(1, move.getData().moveNumber);
+    assertFalse(move.getData().blackToPlay);
+    assertSame(Lizzie.board.getHistory().getStart(), move.previous().orElseThrow());
+  }
+
+  @ParameterizedTest
+  @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+  void whiteBeginsAFoxHandicapGameAfterTheSizeReturns(boolean switched, boolean emptyFrameFirst)
+      throws Exception {
+    ReadBoard readBoard = connectReadBoard();
+    readBoard.parseLine("start 19 19");
+    if (emptyFrameFirst) {
+      describeFoxFrame(readBoard, 0);
+      readFrame(readBoard, 19);
+    }
+    if (switched) manager.switchEngine(1, true);
+
+    describeFoxFrame(readBoard, 0);
+    String[] cells = emptyCells(19);
+    cells[60] = cells[300] = "1";
+    readCells(readBoard, 19, cells);
+
+    assertEquals(19, Board.boardWidth);
+    assertEquals(2, stonesOnTheBoard());
+    assertEquals(0, Lizzie.board.getHistory().getData().moveNumber);
+    assertFalse(Lizzie.board.getHistory().isBlacksTurn());
+  }
+
+  /** The room decides the size of its board, also before the first move. The engine follows. */
+  @ParameterizedTest
+  @CsvSource({"true", "false"})
+  void anOnlineGameWithoutAMoveKeepsItsBoardAndGoesOn(boolean running) throws Exception {
+    if (running) target.run();
+    try (OnlineGame online = new OnlineGame(true)) {
+      Lizzie.board.clearForOnline();
+
+      manager.switchEngine(1, true);
+
+      assertSame(target, Lizzie.leelaz);
+      assertEquals(0, online.stops());
+      assertTrue(LizzieFrame.urlSgf);
+      assertEquals(19, Board.boardWidth);
+      manager.synchronization.run();
+      assertEquals(19, target.width);
+      assertEquals(19, target.height);
+    }
+  }
+
+  @Test
+  void theBoardTakesTheSizeOfTheEngineAgainAfterTheOnlineGame() throws Exception {
+    try (OnlineGame online = new OnlineGame(false)) {
+      Lizzie.board.clearForOnline();
+      manager.switchEngine(1, true);
+      assertEquals(13, Board.boardWidth);
+      assertEquals(0, online.stops());
+    }
+  }
+
+  /** The browser feeds the board of a Yike game, whatever its window shows to ReadBoard. */
+  @ParameterizedTest
+  @CsvSource({"yike, false", "yike, true", "generic, true"})
+  void aFrameDoesNotTakeTheBoardFromAnOnlineGame(String platform, boolean following)
+      throws Exception {
+    ReadBoard readBoard = connectReadBoard();
+    readBoard.parseLine("start 19 19");
+    Lizzie.board.reopen(13, 13);
+    try (OnlineGame online = new OnlineGame(following)) {
+      BoardHistoryNode root = Lizzie.board.getHistory().getStart();
+      readBoard.parseLine("syncPlatform " + platform);
+      readFrame(readBoard, 19, 60);
+
+      assertSame(root, Lizzie.board.getHistory().getStart());
+      assertEquals(13, Board.boardWidth);
+      assertEquals(0, stonesOnTheBoard());
+      assertEquals(0, online.stops());
+    }
+  }
+
+  @Test
+  void aGameOfAnotherSizeStaysWhileReadBoardReads() throws Exception {
+    ReadBoard readBoard = connectReadBoard();
+    readBoard.parseLine("start 9 9");
+    assertTrue(SGFParser.loadFromString("(;SZ[13]HA[2]AB[jd][dj])", false));
+    BoardHistoryNode root = Lizzie.board.getHistory().getStart();
+
+    readFrame(readBoard, 9, 0, 2);
+
+    assertSame(root, Lizzie.board.getHistory().getStart());
+    assertEquals(13, Board.boardWidth);
+    assertEquals(2, stonesOnTheBoard());
+  }
+
+  @Test
+  void aNewGameAgainstTheEngineKeepsItsSizeWhileReadBoardReads() throws Exception {
+    ReadBoard readBoard = connectReadBoard();
+    readBoard.parseLine("start 9 9");
+    Lizzie.board.reopen(13, 13);
+    Lizzie.frame.isPlayingAgainstLeelaz = true;
+
+    readFrame(readBoard, 9, 0, 2);
+
+    assertEquals(13, Board.boardWidth);
+    assertEquals(0, stonesOnTheBoard());
+  }
+
+  private void switchWhenTheBoardIsEmptied() {
+    Board.beforeHistoryOverwriteEngineForward =
+        () -> {
+          Board.beforeHistoryOverwriteEngineForward = null;
+          manager.switchEngine(1, true);
+        };
+  }
+
+  private static ReadBoard connectReadBoard() throws Exception {
+    ReadBoard readBoard = RulesLayerTestHarness.allocate(ReadBoard.class);
+    setField(readBoard, "conflictTracker", new SyncConflictTracker());
+    setField(readBoard, "historyJumpTracker", new SyncHistoryJumpTracker());
+    setField(readBoard, "localNavigationTracker", new SyncLocalNavigationTracker());
+    readBoard.tempcount = new ArrayList<>();
+    Lizzie.frame.readBoard = readBoard;
+    return readBoard;
+  }
+
+  private static void setField(ReadBoard readBoard, String name, Object value) throws Exception {
+    var field = ReadBoard.class.getDeclaredField(name);
+    field.setAccessible(true);
+    field.set(readBoard, value);
+  }
+
+  /** Sends one complete frame. The stones at these points of it are black and white in turn. */
+  private static void readFrame(ReadBoard readBoard, int size, int... points) {
+    String[] cells = emptyCells(size);
+    for (int i = 0; i < points.length; i++) cells[points[i]] = i % 2 == 0 ? "1" : "2";
+    readCells(readBoard, size, cells);
+  }
+
+  private static String[] emptyCells(int size) {
+    String[] cells = new String[size * size];
+    Arrays.fill(cells, "0");
+    return cells;
+  }
+
+  private static void readCells(ReadBoard readBoard, int size, String[] cells) {
+    for (int row = 0; row < size; row++) {
+      readBoard.parseLine(
+          "re=" + String.join(",", Arrays.copyOfRange(cells, row * size, (row + 1) * size)));
+    }
+    readBoard.parseLine("end");
+  }
+
+  private static void describeFoxFrame(ReadBoard readBoard, int moveNumber) {
+    readBoard.parseLine("syncPlatform fox");
+    readBoard.parseLine("roomToken 1");
+    readBoard.parseLine("liveTitleMove " + moveNumber);
+    readBoard.parseLine("foxMoveNumber " + moveNumber);
+    readBoard.parseLine("lastMoveSource none");
+  }
+
+  private static final class OnlineGame implements AutoCloseable {
+    private final OnlineDialog previousDialog = LizzieFrame.onlineDialog;
+    private final boolean previousFollowing = LizzieFrame.urlSgf;
+    private final CountingOnlineDialog dialog =
+        RulesLayerTestHarness.allocate(CountingOnlineDialog.class);
+
+    private OnlineGame(boolean following) throws Exception {
+      LizzieFrame.onlineDialog = dialog;
+      LizzieFrame.urlSgf = following;
+    }
+
+    private int stops() {
+      return dialog.stops;
+    }
+
+    @Override
+    public void close() {
+      LizzieFrame.onlineDialog = previousDialog;
+      LizzieFrame.urlSgf = previousFollowing;
+    }
+  }
+
+  private static final class CountingOnlineDialog extends OnlineDialog {
+    private int stops;
+
+    private CountingOnlineDialog() {
+      super(null);
+    }
+
+    @Override
+    public void stopSync() {
+      stops++;
+    }
+  }
+
+  private static long stonesOnTheBoard() {
+    return Arrays.stream(Lizzie.board.getHistory().getStones())
+        .filter(stone -> !stone.isEmpty())
+        .count();
   }
 
   private void loadWhileTheSwitchIsPrepared(String sgf) {

@@ -8,13 +8,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import featurecat.lizzie.Config;
 import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.TestTempFolders;
 import featurecat.lizzie.analysis.EngineManager;
 import featurecat.lizzie.analysis.Leelaz;
 import featurecat.lizzie.analysis.remote.RemoteComputeConfig;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.util.HiddenEngineCommand;
 import java.lang.reflect.Field;
-import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -48,7 +48,7 @@ class LizzieFrameAiTimeControlTest {
   void kataGoDefaultAiTimeUsesFixedMaxTimeInsteadOfGtpTimeManagement() throws Exception {
     Config previousConfig = Lizzie.config;
     try {
-      Lizzie.config = ConfigTestHelper.createForTests(Files.createTempDirectory("lizzie-ai-time"));
+      Lizzie.config = ConfigTestHelper.createForTests(TestTempFolders.create("lizzie-ai-time"));
       Lizzie.config.advanceTimeSettings = false;
       Lizzie.config.kataTimeSettings = false;
       Lizzie.config.maxGameThinkingTimeSeconds = 4;
@@ -68,7 +68,7 @@ class LizzieFrameAiTimeControlTest {
     Config previousConfig = Lizzie.config;
     try {
       Lizzie.config =
-          ConfigTestHelper.createForTests(Files.createTempDirectory("lizzie-ai-time-non-katago"));
+          ConfigTestHelper.createForTests(TestTempFolders.create("lizzie-ai-time-non-katago"));
       Lizzie.config.advanceTimeSettings = false;
       Lizzie.config.kataTimeSettings = false;
       Lizzie.config.maxGameThinkingTimeSeconds = 4;
@@ -88,7 +88,7 @@ class LizzieFrameAiTimeControlTest {
     Config previousConfig = Lizzie.config;
     try {
       Lizzie.config =
-          ConfigTestHelper.createForTests(Files.createTempDirectory("lizzie-ai-time-owned-kata"));
+          ConfigTestHelper.createForTests(TestTempFolders.create("lizzie-ai-time-owned-kata"));
       Lizzie.config.advanceTimeSettings = false;
       Lizzie.config.kataTimeSettings = false;
       Lizzie.config.genmoveGameNoTime = true;
@@ -109,7 +109,7 @@ class LizzieFrameAiTimeControlTest {
     Config previousConfig = Lizzie.config;
     try {
       Lizzie.config =
-          ConfigTestHelper.createForTests(Files.createTempDirectory("lizzie-ai-time-owned-gtp"));
+          ConfigTestHelper.createForTests(TestTempFolders.create("lizzie-ai-time-owned-gtp"));
       Lizzie.config.advanceTimeSettings = false;
       Lizzie.config.kataTimeSettings = false;
       Lizzie.config.genmoveGameNoTime = true;
@@ -176,7 +176,7 @@ class LizzieFrameAiTimeControlTest {
     Config previousConfig = Lizzie.config;
     try {
       Lizzie.config =
-          ConfigTestHelper.createForTests(Files.createTempDirectory("lizzie-game-search"));
+          ConfigTestHelper.createForTests(TestTempFolders.create("lizzie-game-search"));
       Lizzie.config.advanceTimeSettings = false;
       Lizzie.config.kataTimeSettings = false;
       Lizzie.config.genmoveGameNoTime = engineOwned;
@@ -201,7 +201,7 @@ class LizzieFrameAiTimeControlTest {
     Config previousConfig = Lizzie.config;
     try {
       Lizzie.config =
-          ConfigTestHelper.createForTests(Files.createTempDirectory("lizzie-game-recorded"));
+          ConfigTestHelper.createForTests(TestTempFolders.create("lizzie-game-recorded"));
       Lizzie.config.genmoveGameNoTime = false;
       Lizzie.config.kataVisitsPlayoutsSettings = true;
       Lizzie.config.kataVisits = 100;
@@ -254,7 +254,7 @@ class LizzieFrameAiTimeControlTest {
     Config previousConfig = Lizzie.config;
     try {
       Lizzie.config =
-          ConfigTestHelper.createForTests(Files.createTempDirectory("lizzie-game-settings"));
+          ConfigTestHelper.createForTests(TestTempFolders.create("lizzie-game-settings"));
       Lizzie.config.advanceTimeSettings = false;
       Lizzie.config.kataTimeSettings = false;
       Lizzie.config.genmoveGameNoTime = false;
@@ -301,7 +301,7 @@ class LizzieFrameAiTimeControlTest {
   void continuedGameKeepsTheLastEffectiveLimitWithUnsupportedPlayoutsOrNoClock() throws Exception {
     Config previousConfig = Lizzie.config;
     try {
-      Lizzie.config = ConfigTestHelper.createForTests(Files.createTempDirectory("game-last-limit"));
+      Lizzie.config = ConfigTestHelper.createForTests(TestTempFolders.create("game-last-limit"));
       Lizzie.config.kataVisitsPlayoutsSettings = true;
       Lizzie.config.kataVisits = 0;
       Lizzie.config.kataPlayouts = 300;
@@ -334,7 +334,7 @@ class LizzieFrameAiTimeControlTest {
     LizzieFrame previousFrame = Lizzie.frame;
     Leelaz previous = Lizzie.leelaz;
     try {
-      Lizzie.config = ConfigTestHelper.createForTests(Files.createTempDirectory("game-ready"));
+      Lizzie.config = ConfigTestHelper.createForTests(TestTempFolders.create("game-ready"));
       Lizzie.config.genmoveGameNoTime = false;
       RecordingLeelaz engine = new RecordingLeelaz();
       engine.isKatago = true;
@@ -361,7 +361,7 @@ class LizzieFrameAiTimeControlTest {
     Config previousConfig = Lizzie.config;
     Leelaz previous = Lizzie.leelaz;
     try {
-      Lizzie.config = ConfigTestHelper.createForTests(Files.createTempDirectory("game-cancel"));
+      Lizzie.config = ConfigTestHelper.createForTests(TestTempFolders.create("game-cancel"));
       Lizzie.config.genmoveGameNoTime = true;
       Lizzie.config.kataVisitsPlayoutsSettings = true;
       Lizzie.config.kataVisits = 100;
@@ -398,7 +398,7 @@ class LizzieFrameAiTimeControlTest {
     Board previousBoard = Lizzie.board;
     Leelaz previousEngine = Lizzie.leelaz;
     try {
-      Lizzie.config = ConfigTestHelper.createForTests(Files.createTempDirectory("game-input-gate"));
+      Lizzie.config = ConfigTestHelper.createForTests(TestTempFolders.create("game-input-gate"));
       Lizzie.config.genmoveGameNoTime = true;
       Lizzie.config.kataVisitsPlayoutsSettings = true;
       Lizzie.config.kataVisits = 100;
