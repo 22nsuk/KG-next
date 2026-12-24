@@ -1316,6 +1316,26 @@ class SavedGameLoadSafetyTest {
         () -> assertEquals(0, errorDialogs.get()));
   }
 
+  /** The first engine gives the empty board its size before the file is opened. */
+  @Test
+  void theStartupFileOpensOnAnEmptyBoardThatAnEngineResizedMeanwhile() throws Exception {
+    Path requested = directory.resolve("requested.sgf");
+    Files.writeString(requested, SAVED_SGF);
+    Lizzie.board.setHistory(new BoardHistoryList(BoardData.empty(5, 5)));
+    CompletableFuture<Void> startup = new CompletableFuture<>();
+    SwingUtilities.invokeAndWait(
+        () -> {
+          // The restore goes on in a later event, so the size changes before that.
+          frame.restoreStartupGameAsync(new String[] {requested.toString()})
+              .whenComplete((opened, failure) -> startup.complete(null));
+          Lizzie.board.reopenOnlyBoard(13, 13);
+        });
+    startup.get(5, TimeUnit.SECONDS);
+    SwingUtilities.invokeAndWait(() -> {});
+    assertEquals("saved root", Lizzie.board.getHistory().getStart().getData().comment);
+    assertEquals(requested.toFile(), LizzieFrame.curFile);
+  }
+
   @Test
   void explicitStartupFileStillWinsAfterRecoveringThePreviousSession() throws Exception {
     String previousExit = "(;SZ[5]C[OLD_EXIT];B[aa])";
