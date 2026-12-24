@@ -43,6 +43,8 @@ import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ScheduledExecutorService;
@@ -60,6 +62,9 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class EngineManagerEngineGameStateMachineTest {
+  /** Watchdogs that production would run on a JVM-wide thread five seconds after a test. */
+  private static final Queue<Runnable> PENDING_WATCHDOGS = new ConcurrentLinkedQueue<>();
+
   private EngineManager previousManager;
   private Leelaz previousPrimary;
   private Leelaz previousSecondary;
@@ -126,6 +131,9 @@ class EngineManagerEngineGameStateMachineTest {
   @AfterEach
   void restoreStateMachineFixture() throws Exception {
     EngineManager.resetEngineGameTransactionStateForTest();
+    // Stop this test's engines now, not while a later test class is reading the engine log.
+    Runnable watchdog;
+    while ((watchdog = PENDING_WATCHDOGS.poll()) != null) watchdog.run();
     black.started = false;
     black.isLoaded = false;
     white.started = false;
@@ -7385,6 +7393,12 @@ class EngineManagerEngineGameStateMachineTest {
     @Override
     protected void dispatchEngineGameUi(Runnable update) {
       update.run();
+    }
+
+    @Override
+    protected void scheduleEngineGamePhysicalRequestWatchdog(
+        Runnable task, long graceMillis, String name) {
+      PENDING_WATCHDOGS.add(task);
     }
   }
 
