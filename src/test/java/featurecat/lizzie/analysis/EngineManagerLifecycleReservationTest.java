@@ -3,6 +3,7 @@ package featurecat.lizzie.analysis;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -25,6 +26,8 @@ import featurecat.lizzie.gui.GtpConsolePane;
 import featurecat.lizzie.gui.JFontMenu;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.Menu;
+import featurecat.lizzie.gui.SetCustomMode;
+import featurecat.lizzie.gui.web.WebBoardManager;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardData;
 import featurecat.lizzie.rules.BoardHistoryList;
@@ -43,6 +46,7 @@ import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -52,6 +56,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 import javax.swing.JComboBox;
 import javax.swing.SwingUtilities;
 import org.json.JSONArray;
@@ -70,9 +75,11 @@ class EngineManagerLifecycleReservationTest {
   private boolean previousFixtureEmpty;
   private int previousFixtureEngineNo;
   private int previousFixtureEngineNo2;
+  private int previousProcessCount;
 
   @BeforeEach
   void installHeadlessEngineMenu() {
+    previousProcessCount = AnalysisResourceCoordinator.activeLocalComputeProcessCount();
     previousEngineMenu = Menu.engineMenu;
     previousFixtureConfig = Lizzie.config;
     previousFixtureBoard = Lizzie.board;
@@ -95,6 +102,14 @@ class EngineManagerLifecycleReservationTest {
     EngineManager.isEmpty = previousFixtureEmpty;
     EngineManager.currentEngineNo = previousFixtureEngineNo;
     EngineManager.currentEngineNo2 = previousFixtureEngineNo2;
+  }
+
+  /** The classes that run later in this process count the engines that are running. */
+  @AfterEach
+  void leavesNoEngineRunning() throws InterruptedException {
+    awaitCondition(
+        () -> AnalysisResourceCoordinator.activeLocalComputeProcessCount() <= previousProcessCount,
+        () -> "this test left an engine running");
   }
 
 
@@ -636,7 +651,7 @@ class EngineManagerLifecycleReservationTest {
       config.leelazConfig = Lizzie.config.leelazConfig;
       config.config = new JSONObject();
       Lizzie.config = config;
-      TrustedUpdateEngineManager manager = (TrustedUpdateEngineManager) state.manager;
+      TrustedUpdateEngineManager manager = state.manager;
       UpdateForegroundLeelaz running = state.previousForegroundEngine;
       boolean edited = start.equals("edited entry");
       Runnable save =
@@ -1246,9 +1261,6 @@ class EngineManagerLifecycleReservationTest {
   void theMenusNameAnEngineOnlyInTheRoleThatItHas(
       String change, String primary, String secondary, @org.junit.jupiter.api.io.TempDir Path root)
       throws Exception {
-    JFontMenu previousMenu = Menu.engineMenu;
-    JFontMenu previousMenu2 = Menu.engineMenu2;
-    Menu shown = allocate(Menu.class);
     try (RunningPair pair = new RunningPair(root, "P", "S")) {
       pair.replaceBoth("A", "B", "T");
       pair.choose("T", true);
@@ -1257,15 +1269,7 @@ class EngineManagerLifecycleReservationTest {
       List<EngineData> saved =
           new ArrayList<>(List.of(pair.entry("T"), pair.entry("A"), pair.entry("B")));
       if (change.endsWith("failed switch")) {
-        EngineData broken = pair.entry("broken");
-        broken.commands = root.resolve("missing").toString();
-        saved.add(0, broken);
-        pair.save(saved.toArray(EngineData[]::new));
-        pair.manager.switchEngine(0, false);
-        awaitCondition(
-            () ->
-                pair.manager.engineSwitchUiSnapshot(false).phase()
-                    == EngineManager.EngineSwitchUiPhase.FAILED);
+        saved.add(0, pair.failToSwitch(root, false, saved));
       }
       if (change.equals("primary off")) pair.manager.killThisEngines();
       else pair.manager.killThisEngines2();
@@ -1273,28 +1277,508 @@ class EngineManagerLifecycleReservationTest {
       EngineData renamed = saved.get(saved.size() - 3);
       renamed.name = "renamed";
       pair.save(saved.toArray(EngineData[]::new));
-      Menu.engineMenu = new JFontMenu();
-      Menu.engineMenu2 = new JFontMenu();
+      assertEquals(List.of(primary, secondary), pair.enginesNamedByTheMenus());
+    }
+  }
+
+  /**
+   * The message names the engine that is back in use, or else the one that did not start. Only an
+   * engine without an entry was in use before, except in the last two cases.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "no engine, refused, T", "no engine, broken, broken",
+    "removed primary, refused, T", "removed primary, broken, broken",
+    "removed secondary, refused, T", "removed secondary, broken, broken",
+    "listed primary, refused, A", "listed primary, broken, A"
+  })
+  void theMenuTellsThatASwitchFailed(
+      String previous, String target, String named, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "B", "T");
+      boolean main = !previous.equals("removed secondary");
+      if (previous.equals("no engine") || previous.equals("removed primary")) {
+        pair.manager.killThisEngines();
+      }
+      if (previous.equals("no engine")) pair.choose("A", false);
+      if (!main) pair.choose("B", false);
+      EngineData broken = pair.entry("broken");
+      broken.commands = root.resolve("missing").toString();
+      List<EngineData> saved = new ArrayList<>(List.of(broken, pair.entry("T")));
+      if (!previous.equals("removed primary")) saved.add(pair.entry("A"));
+      pair.save(saved.toArray(EngineData[]::new));
+      Leelaz before = main ? Lizzie.leelaz : Lizzie.leelaz2;
+      assertEquals(
+          previous.startsWith("listed"), pair.manager.engineList.contains(before), "the setup");
+      try (Leelaz.ExclusiveGtpLifecycleReservation held =
+          pair.manager.engineList.get(1).beginExclusiveGtpLifecycleReservation()) {
+        assertNotNull(held);
+        pair.failToSwitch(target.equals("refused") ? 1 : 0, main);
+      }
+      String notice =
+          Lizzie.resourceBundle.getString(
+              named.equals("A") ? "Menu.engineSwitchRolledBack" : "Leelaz.engineFailed");
+      int slot = List.of("broken", "T", "A").indexOf(named);
+      assertEquals(
+          "[" + (slot + 1) + "]: " + named + "  ·  " + notice,
+          pair.enginesNamedByTheMenus().get(main ? 0 : 1));
+    }
+  }
+
+  /** Only its own entry goes, so nothing else changes. The message does not pass to the target. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void theMessageOfAFailedSwitchEndsWithTheEngineThatItNames(
+      boolean main, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "B");
+      pair.choose("A", true);
+      pair.choose("B", false);
+      EngineData broken =
+          pair.failToSwitch(root, main, List.of(pair.entry("A"), pair.entry("B")));
+      if (main) {
+        // One that runs would be replaced. Turning it off is refused until it is back in use.
+        pair.awaitPrimary("A");
+        awaitCondition(
+            () -> {
+              pair.manager.killThisEngines();
+              return EngineManager.isEmpty;
+            });
+      }
+      pair.save(broken, pair.entry(main ? "B" : "A"));
+      assertEquals(
+          main ? List.of("", "[2]: B") : List.of("[2]: A", ""), pair.enginesNamedByTheMenus());
+    }
+  }
+
+  /** The engine that a failed switch went back to is named until its entry is gone. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aMenuNamesNoRemovedEngineAfterAFailedSwitch(
+      boolean main, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "B");
+      pair.choose("A", true);
+      pair.choose("B", false);
+      List<EngineData> saved = new ArrayList<>(List.of(pair.entry("A"), pair.entry("B")));
+      saved.add(0, pair.failToSwitch(root, main, saved));
+      pair.save(saved.toArray(EngineData[]::new));
+      String failed = "  ·  " + Lizzie.resourceBundle.getString("Menu.engineSwitchRolledBack");
+      assertEquals(
+          List.of("[2]: A" + (main ? failed : ""), "[3]: B" + (main ? "" : failed)),
+          pair.enginesNamedByTheMenus());
+      EngineData blank = pair.entry("blank");
+      blank.commands = "";
+      pair.save(blank);
+      assertEquals(List.of("", ""), pair.enginesNamedByTheMenus());
+    }
+  }
+
+  /**
+   * T was left running in the background by a switch to U, and then its entry is removed. The
+   * engines that still have an entry keep running there.
+   */
+  @Test
+  void anEngineInTheBackgroundIsStoppedWithItsEntry(@org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "T", "U", "V");
+      Process removed = pair.runInBackground("T", "U");
+      Process kept = pair.runInBackground("U", "V");
+      pair.save("A", "U", "V");
+      awaitCondition(() -> !removed.isAlive());
+      assertTrue(kept.isAlive());
+      assertTrue(processOf(Lizzie.leelaz2).isAlive());
+      assertTrue(processOf(Lizzie.leelaz).isAlive());
+      pair.save("A", "V");
+      awaitCondition(() -> !kept.isAlive());
+    }
+  }
+
+  /** The owner of its lifecycle finishes first; nothing takes the engine away from it. */
+  @Test
+  void anEngineThatATaskHoldsIsStoppedOnceItIsLetGo(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "T", "U");
+      Process removed = pair.runInBackground("T", "U");
+      try (Leelaz.ExclusiveGtpLifecycleReservation held =
+          pair.manager.engineList.get(1).beginExclusiveGtpLifecycleReservation()) {
+        assertNotNull(held);
+        pair.save("A", "U");
+        assertFalse(removed.waitFor(500, TimeUnit.MILLISECONDS));
+      }
+      awaitCondition(() -> !removed.isAlive());
+    }
+  }
+
+  /** A web trial keeps every engine without holding any reservation. */
+  @Test
+  void anEngineRemovedDuringAWebTrialIsStoppedAfterIt(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    AtomicBoolean trial = new AtomicBoolean();
+    WebBoardManager previousWebBoard = Lizzie.webBoardManager;
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "T", "U");
+      Process removed = pair.runInBackground("T", "U");
+      Lizzie.webBoardManager =
+          new WebBoardManager() {
+            @Override
+            public boolean isEngineOperationExcludedByTrial() {
+              return trial.get();
+            }
+          };
+      trial.set(true);
+      pair.save("A", "U");
+      assertFalse(removed.waitFor(500, TimeUnit.MILLISECONDS));
+      trial.set(false);
+      Leelaz.webTrialEnded();
+      awaitCondition(() -> !removed.isAlive());
+    } finally {
+      Lizzie.webBoardManager = previousWebBoard;
+    }
+  }
+
+  /** The secondary stays in use without its entry, until another engine takes its place. */
+  @Test
+  void aSecondaryWithoutAnEntryIsStoppedWhenAnotherIsChosen(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "T", "U");
+      pair.choose("T", false);
+      Process removed = processOf(Lizzie.leelaz2);
+      pair.save("A", "U");
+      assertFalse(removed.waitFor(500, TimeUnit.MILLISECONDS));
+      pair.choose("U", false);
+      awaitCondition(() -> !removed.isAlive());
+    }
+  }
+
+  /** It is not shown in the other modes, and coming back would start it by a number it lost. */
+  @ParameterizedTest
+  @ValueSource(strings = {"removed later", "mode menu", "custom layout", "layout dialog"})
+  void aSecondaryWithoutAnEntryIsStoppedOutsideTwoEngineMode(
+      String way, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "T");
+      pair.choose("T", false);
+      Process removed = processOf(Lizzie.leelaz2);
+      if (!way.equals("removed later")) pair.save("A");
+      assertTrue(removed.isAlive());
+      Lizzie.frame = allocate(ModeFrame.class);
+      switch (way) {
+        case "removed later" -> {
+          EngineManager.publishExtraMode(Lizzie.config, ExtraMode.Normal);
+          pair.save("A");
+        }
+        case "mode menu" -> SwingUtilities.invokeAndWait(() -> Lizzie.config.toggleExtraMode(0));
+        case "custom layout" -> {
+          useCustomLayout();
+          SwingUtilities.invokeAndWait(() -> Lizzie.frame.switchToCustomMode(1));
+        }
+        default -> {
+          LayoutDialog dialog = LayoutDialog.open();
+          assertFalse(removed.waitFor(500, TimeUnit.MILLISECONDS));
+          dialog.end("confirm");
+        }
+      }
+      assertFalse(Lizzie.config.isDoubleEngineMode());
+      awaitCondition(() -> !removed.isAlive());
+      assertNull(Lizzie.leelaz2);
+      assertEquals(-1, EngineManager.currentEngineNo2);
+    }
+  }
+
+  /** A switch of the primary ends during the preview, and that also stops removed engines. */
+  @Test
+  void aCancelledLayoutDialogBringsBackTheSecondaryWithoutAnEntry(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "T", "U");
+      pair.choose("T", false);
+      Leelaz secondary = Lizzie.leelaz2;
+      Process removed = processOf(secondary);
+      pair.save("A", "U");
+      Lizzie.frame = allocate(ModeFrame.class);
+      LayoutDialog dialog = LayoutDialog.open();
+      assertFalse(Lizzie.config.isDoubleEngineMode());
+      pair.choose("U", true);
+      assertFalse(removed.waitFor(500, TimeUnit.MILLISECONDS));
+      dialog.end("cancel");
+      assertTrue(Lizzie.config.isDoubleEngineMode());
+      assertFalse(removed.waitFor(500, TimeUnit.MILLISECONDS));
+      assertSame(secondary, Lizzie.leelaz2);
+      pair.choose("A", false);
+      awaitCondition(() -> !removed.isAlive());
+    }
+  }
+
+  /** Goes through the frame's own mode change, without a window. */
+  private static final class ModeFrame extends LizzieFrame {
+    @Override
+    public void setMinimumSize(java.awt.Dimension size) {}
+
+    @Override
+    public synchronized int getExtendedState() {
+      return MAXIMIZED_BOTH;
+    }
+
+    @Override
+    public void setBounds(int x, int y, int width, int height) {}
+
+    @Override
+    public void setHideListScrollpane(boolean visible) {}
+
+    @Override
+    public void setVarTreeVisible(boolean visible) {}
+
+    @Override
+    public void reSetLoc() {}
+
+    @Override
+    public void refreshContainer() {}
+
+    @Override
+    public void refresh() {}
+
+    @Override
+    public void repaint() {}
+
+    @Override
+    public void invalidateTrackingAnalysis() {}
+
+    @Override
+    public boolean resetMovelistFrameandAnalysisFrame() {
+      return false;
+    }
+
+    @Override
+    public void requestProblemListRefresh() {}
+
+    @Override
+    public void setPdaAndWrn(double pda, double wrn) {}
+  }
+
+  private static void useCustomLayout() {
+    Lizzie.config.customLayout1 =
+        new JSONObject()
+            .put("main-frame-maxsize", false)
+            .put("main-frame-position", new JSONArray(List.of(0, 0, 100, 100)));
+  }
+
+  /** The dialog for a custom layout without its window. */
+  private static final class LayoutDialog extends SetCustomMode {
+    private LayoutDialog() {
+      super(1, false, null);
+    }
+
+    private static LayoutDialog open() throws Exception {
+      LayoutDialog dialog = allocate(LayoutDialog.class);
+      useCustomLayout();
+      dialog.run("startPreview");
+      SwingUtilities.invokeAndWait(() -> Lizzie.config.loadCustomLayout(1));
+      return dialog;
+    }
+
+    private void end(String button) throws Exception {
+      run(button);
+    }
+
+    private void run(String name) throws Exception {
+      Method method = SetCustomMode.class.getDeclaredMethod(name);
+      method.setAccessible(true);
+      AtomicReference<Throwable> failure = new AtomicReference<>();
       SwingUtilities.invokeAndWait(
           () -> {
-            shown.applyEngineSwitchUiState(pair.manager.engineSwitchUiSnapshot(true));
-            shown.applyEngineSwitchUiState(pair.manager.engineSwitchUiSnapshot(false));
+            try {
+              method.invoke(this);
+            } catch (ReflectiveOperationException thrown) {
+              failure.set(thrown);
+            }
           });
-      String none = Lizzie.resourceBundle.getString("Menu.noEngine");
-      assertEquals(primary.isEmpty() ? none : primary, Menu.engineMenu.getText());
-      assertEquals(secondary.isEmpty() ? none : secondary, Menu.engineMenu2.getText());
-    } finally {
-      Menu.engineMenu = previousMenu;
-      Menu.engineMenu2 = previousMenu2;
+      if (failure.get() != null) throw new AssertionError(failure.get());
     }
+
+    @Override
+    public void setVisible(boolean visible) {}
+  }
+
+  /** No window appears that could end the preview. */
+  @Test
+  void aLayoutDialogThatDoesNotOpenKeepsNoEngine(@org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "T");
+      pair.choose("T", false);
+      Process removed = processOf(Lizzie.leelaz2);
+      pair.save("A");
+      Lizzie.frame = allocate(ModeFrame.class);
+      Lizzie.config.customLayout1 = new JSONObject();
+      LayoutDialog dialog = allocate(LayoutDialog.class);
+      for (Object[] given : new Object[][] {{"index", 1}, {"isSetCustom", true}}) {
+        Field field = SetCustomMode.class.getDeclaredField((String) given[0]);
+        field.setAccessible(true);
+        field.set(dialog, given[1]);
+      }
+      AssertionError failure = assertThrows(AssertionError.class, () -> dialog.run("openPreview"));
+      assertInstanceOf(org.json.JSONException.class, failure.getCause().getCause());
+      assertFalse(Lizzie.config.isDoubleEngineMode());
+      awaitCondition(() -> !removed.isAlive());
+    }
+  }
+
+  /** The switch of the primary follows the board with the secondary, without holding it. */
+  @Test
+  void aSecondaryWithoutAnEntryIsStoppedOnlyAfterTheSwitchThatUsesIt(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "T", "U");
+      pair.choose("T", false);
+      Process removed = processOf(Lizzie.leelaz2);
+      pair.save("A", "U");
+      Files.delete(pair.state.startupGate);
+      pair.request("U", true);
+      awaitCondition(
+          () -> Lizzie.leelaz != null && Lizzie.leelaz.oriEnginename.equals("U")
+              && Lizzie.leelaz.isStarted());
+      EngineManager.publishExtraMode(Lizzie.config, ExtraMode.Normal);
+      pair.manager.stopRemovedEngines(); // As the frame does with the new mode.
+      assertFalse(removed.waitFor(500, TimeUnit.MILLISECONDS));
+      Files.writeString(pair.state.startupGate, "ready");
+      pair.awaitChosen("U", true);
+      awaitCondition(() -> !removed.isAlive());
+    }
+  }
+
+  /** Closing the application does not wait for whoever holds the engine. */
+  @Test
+  void closingTheApplicationStopsAnEngineWithoutAnEntry(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "T", "U");
+      Process removed = pair.runInBackground("T", "U");
+      try (Leelaz.ExclusiveGtpLifecycleReservation held =
+          pair.manager.engineList.get(1).beginExclusiveGtpLifecycleReservation()) {
+        pair.save("A", "U");
+        pair.save("A");
+        Process secondary = processOf(Lizzie.leelaz2);
+        assertTrue(removed.isAlive() && secondary.isAlive());
+        pair.manager.forceKillAllEngines();
+        awaitCondition(() -> !removed.isAlive() && !secondary.isAlive());
+      }
+    }
+  }
+
+  /** The start of a preloaded engine began before its entry was removed, and ends after it. */
+  @Test
+  void anEngineThatIsBeingPreloadedIsStoppedAfterItsStart(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    CountDownLatch saved = new CountDownLatch(1);
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "T");
+      Leelaz engine = pair.manager.engineList.get(1);
+      EngineManager.setInitialEnginePreloadSchedulerForTest(
+          new EngineManager.InitialEnginePreloadScheduler() {
+            @Override
+            public Thread create(Runnable work, String name) {
+              return new Thread(work, name);
+            }
+
+            @Override
+            public void configure(Thread worker) {}
+
+            @Override
+            public void start(Thread worker) {
+              worker.start();
+              try {
+                // Until this returns, the start is not complete.
+                assertTrue(saved.await(10, TimeUnit.SECONDS));
+              } catch (InterruptedException interrupted) {
+                throw new IllegalStateException(interrupted);
+              }
+            }
+          });
+      Method preload =
+          EngineManager.class.getDeclaredMethod(
+              "dispatchInitialEnginePreload", Leelaz.class, int.class);
+      preload.setAccessible(true);
+      Thread starter =
+          new Thread(
+              () -> {
+                try {
+                  preload.invoke(pair.manager, engine, 1);
+                } catch (ReflectiveOperationException failure) {
+                  throw new AssertionError(failure);
+                }
+              });
+      starter.start();
+      awaitCondition(engine::isStarted);
+      Process removed = processOf(engine);
+      pair.save("A");
+      assertFalse(removed.waitFor(500, TimeUnit.MILLISECONDS));
+      saved.countDown();
+      awaitCondition(() -> !removed.isAlive());
+      starter.join();
+    } finally {
+      saved.countDown();
+      EngineManager.setInitialEnginePreloadSchedulerForTest(null);
+    }
+  }
+
+  private static Process processOf(Leelaz engine) throws ReflectiveOperationException {
+    return (Process) getLeelazField(engine, "process");
   }
 
   /** The user looks at P and S side by side; any other entry is not started. */
   private static final class RunningPair implements AutoCloseable {
     private final BoardRenderer previousRenderer = LizzieFrame.boardRenderer;
     private final UpdateEnginesState state = new UpdateEnginesState(19, 19, true);
-    private final TrustedUpdateEngineManager manager = (TrustedUpdateEngineManager) state.manager;
+    private final TrustedUpdateEngineManager manager = state.manager;
     private final String command;
+
+    /** What the engine menus say after a list was saved; empty for no engine. */
+    private List<String> enginesNamedByTheMenus() throws Exception {
+      JFontMenu previousMenu = Menu.engineMenu;
+      JFontMenu previousMenu2 = Menu.engineMenu2;
+      Menu shown = allocate(Menu.class);
+      try {
+        Menu.engineMenu = new JFontMenu();
+        Menu.engineMenu2 = new JFontMenu();
+        SwingUtilities.invokeAndWait(
+            () -> {
+              shown.applyEngineSwitchUiState(manager.engineSwitchUiSnapshot(true));
+              shown.applyEngineSwitchUiState(manager.engineSwitchUiSnapshot(false));
+            });
+        String none = Lizzie.resourceBundle.getString("Menu.noEngine");
+        return Stream.of(Menu.engineMenu, Menu.engineMenu2)
+            .map(menu -> menu.getText().equals(none) ? "" : menu.getText())
+            .toList();
+      } finally {
+        Menu.engineMenu = previousMenu;
+        Menu.engineMenu2 = previousMenu2;
+      }
+    }
+
+    /** Puts an entry that cannot start before {@code saved} and has a switch to it fail. */
+    private EngineData failToSwitch(Path root, boolean main, List<EngineData> saved)
+        throws Exception {
+      EngineData broken = entry("broken");
+      broken.commands = root.resolve("missing").toString();
+      List<EngineData> all = new ArrayList<>(saved);
+      all.add(0, broken);
+      save(all.toArray(EngineData[]::new));
+      failToSwitch(0, main);
+      return broken;
+    }
+
+    private void failToSwitch(int index, boolean main) throws Exception {
+      manager.switchEngine(index, main);
+      awaitCondition(
+          () ->
+              manager.engineSwitchUiSnapshot(main).phase()
+                  == EngineManager.EngineSwitchUiPhase.FAILED);
+    }
 
     private RunningPair(Path root, String... names) throws Exception {
       state.install();
@@ -1396,6 +1880,11 @@ class EngineManagerLifecycleReservationTest {
     }
 
     private void choose(String name, boolean main) throws Exception {
+      request(name, main);
+      awaitChosen(name, main);
+    }
+
+    private void request(String name, boolean main) throws Exception {
       List<String> listed = manager.engineList.stream().map(e -> e.oriEnginename).toList();
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
       // Refused until the start before it has given up the list.
@@ -1403,6 +1892,9 @@ class EngineManagerLifecycleReservationTest {
         assertTrue(System.nanoTime() < deadline, "the switch was refused");
         Thread.sleep(5L);
       }
+    }
+
+    private void awaitChosen(String name, boolean main) throws Exception {
       awaitCondition(
           () -> {
             Leelaz engine = main ? Lizzie.leelaz : Lizzie.leelaz2;
@@ -1413,6 +1905,16 @@ class EngineManagerLifecycleReservationTest {
                 && engine.isLoaded()
                 && !engine.hasExclusiveGtpWorkInProgress();
           });
+    }
+
+    /** Uses an engine as the secondary, and then another one in its place. */
+    private Process runInBackground(String name, String next) throws Exception {
+      if (Lizzie.leelaz2 == null) choose(name, false);
+      assertEquals(name, Lizzie.leelaz2.oriEnginename);
+      Process process = processOf(Lizzie.leelaz2);
+      choose(next, false);
+      assertTrue(process.isAlive());
+      return process;
     }
 
     private void awaitPair(String primary, String secondary) throws Exception {
@@ -1533,10 +2035,8 @@ class EngineManagerLifecycleReservationTest {
 
   private static void awaitCondition(java.util.function.BooleanSupplier condition)
       throws InterruptedException {
-    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-    while (!condition.getAsBoolean() && System.nanoTime() < deadline) Thread.sleep(5L);
-    assertTrue(
-        condition.getAsBoolean(),
+    awaitCondition(
+        condition,
         () ->
             "timed out with "
                 + Lizzie.engineManager.engineList.stream().map(e -> e.oriEnginename).toList()
@@ -1544,6 +2044,14 @@ class EngineManagerLifecycleReservationTest {
                 + EngineManager.currentEngineNo
                 + ", busy "
                 + (Lizzie.leelaz != null && Lizzie.leelaz.hasExclusiveGtpWorkInProgress()));
+  }
+
+  private static void awaitCondition(
+      java.util.function.BooleanSupplier condition, java.util.function.Supplier<String> failure)
+      throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (!condition.getAsBoolean() && System.nanoTime() < deadline) Thread.sleep(5L);
+    assertTrue(condition.getAsBoolean(), failure);
   }
 
   @ParameterizedTest
@@ -10308,6 +10816,9 @@ class EngineManagerLifecycleReservationTest {
   private static class TrustedUpdateEngineManager extends EngineManager {
     private Runnable beforeReplacementStart;
 
+    /** An engine without an entry may still run, so the list does not name them all. */
+    private final List<Leelaz> createdEngines = new CopyOnWriteArrayList<>();
+
     private TrustedUpdateEngineManager(List<Leelaz> engines) {
       super(engines);
     }
@@ -10322,6 +10833,7 @@ class EngineManagerLifecycleReservationTest {
     protected Leelaz createUnstartedEngine(EngineData engineData) throws IOException {
       Leelaz engine = super.createUnstartedEngine(engineData);
       engine.trustDirectLocalSnapshotFileAccessForTest();
+      createdEngines.add(engine);
       return engine;
     }
   }
@@ -11293,7 +11805,7 @@ class EngineManagerLifecycleReservationTest {
     private final UpdateForegroundLeelaz previousForegroundEngine;
     private final UpdateForegroundLeelaz previousSecondaryEngine;
     private final UpdateBoard board;
-    private final EngineManager manager;
+    private final TrustedUpdateEngineManager manager;
     private final FailingOuterUpdateSchedulerEngineManager schedulerManager;
     private final String updateEngineCommand;
     private final Path commandLog;
@@ -11491,8 +12003,12 @@ class EngineManagerLifecycleReservationTest {
         releaseCatchUp();
       } catch (Exception ignored) {
       }
-      List<Leelaz> replacementEngines =
-          manager.engineList == null ? List.of() : new ArrayList<>(manager.engineList);
+      List<Leelaz> replacementEngines = new ArrayList<>(manager.createdEngines);
+      if (manager.engineList != null) {
+        for (Leelaz engine : manager.engineList) {
+          if (!replacementEngines.contains(engine)) replacementEngines.add(engine);
+        }
+      }
       List<Leelaz> lifecycleParticipants = new ArrayList<>(replacementEngines);
       lifecycleParticipants.add(previousForegroundEngine);
       if (previousSecondaryEngine != null) {

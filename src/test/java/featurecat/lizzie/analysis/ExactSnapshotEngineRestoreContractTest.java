@@ -43,6 +43,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 class ExactSnapshotEngineRestoreContractTest {
   private static final int BOARD_SIZE = 3;
@@ -2650,10 +2651,12 @@ class ExactSnapshotEngineRestoreContractTest {
   }
 
   @Test
-  void exactSnapshotRestoreDeletesSgfWhenSnapshotSerializationFails() throws Exception {
-    Path tempDirectory = Path.of(System.getProperty("java.io.tmpdir"));
-    List<Path> existingSnapshotFiles = snapshotSgfFiles(tempDirectory);
+  void exactSnapshotRestoreLeavesNoSgfWhenSnapshotSerializationFails(@TempDir Path tempDirectory)
+      throws Exception {
+    String previousTempDirectory = System.getProperty("java.io.tmpdir");
     try (TestHarness harness = TestHarness.open(false)) {
+      // Other test processes put snapshot files in the shared temporary directory.
+      System.setProperty("java.io.tmpdir", tempDirectory.toString());
       BoardData malformedSnapshot =
           BoardData.snapshot(
               null,
@@ -2675,9 +2678,15 @@ class ExactSnapshotEngineRestoreContractTest {
 
       assertThrows(RuntimeException.class, preparedRestore::execute);
       assertEquals(
-          existingSnapshotFiles,
+          List.of(),
           snapshotSgfFiles(tempDirectory),
-          "snapshot serialization failure must delete the partially-created temporary SGF");
+          "a snapshot serialization failure must not leave a temporary SGF");
+    } finally {
+      if (previousTempDirectory == null) {
+        System.clearProperty("java.io.tmpdir");
+      } else {
+        System.setProperty("java.io.tmpdir", previousTempDirectory);
+      }
     }
   }
 
