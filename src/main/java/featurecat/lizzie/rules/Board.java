@@ -989,14 +989,14 @@ public class Board {
   public void reopenOnlyBoard(int width, int height) {
     EngineForwardingPlan forwarding;
     synchronized (this) {
-      forwarding = resizeOnlyBoard(width, height);
+      forwarding = resizeOnlyBoard(width, height, null);
     }
     forwarding.forward();
   }
 
   /**
    * Gives the board this size only while it has nothing to keep. The check and the change are one
-   * step, so a game that another thread has just loaded stays.
+   * step, so a game that another thread has just loaded stays. So does a komi that the user chose.
    *
    * @return the width and height of the board after that step
    */
@@ -1004,7 +1004,11 @@ public class Board {
     EngineForwardingPlan forwarding = EngineForwardingPlan.none();
     int[] size;
     synchronized (this) {
-      if (hasNothingToKeep()) forwarding = resizeOnlyBoard(width, height);
+      if (hasNothingToKeep()) {
+        GameInfo info = history.getGameInfo();
+        Double chosenKomi = info.changedKomi ? info.getKomi() : null;
+        forwarding = resizeOnlyBoard(width, height, chosenKomi);
+      }
       size = new int[] {boardWidth, boardHeight};
     }
     forwarding.forward();
@@ -1024,15 +1028,37 @@ public class Board {
         && !canUndoEdit();
   }
 
+  /**
+   * Whether the primary engine may give this board its own komi. The komi of a game stays, whether
+   * or not the file recorded one, and so does a komi that the user chose on an empty board.
+   */
+  public synchronized boolean takesEngineKomi() {
+    if (!hasNothingToKeep() || history.getGameInfo().changedKomi) return false;
+    BoardHistoryNode start = history.getStart();
+    return !start.next(true).isPresent() && start.getData().getProperties().isEmpty();
+  }
+
+  /**
+   * Gives the board this komi only while it takes one from an engine. The check and the change are
+   * one step, so the komi of a game that another thread has just loaded stays.
+   *
+   * @return the komi of the board after that step
+   */
+  public synchronized double takeEngineKomi(double komi) {
+    GameInfo info = getHistory().getGameInfo();
+    if (takesEngineKomi()) info.setKomi(komi);
+    return info.getKomi();
+  }
+
   /** Called under the Board monitor. The caller forwards the plan after releasing it. */
-  private EngineForwardingPlan resizeOnlyBoard(int width, int height) {
+  private EngineForwardingPlan resizeOnlyBoard(int width, int height, Double chosenKomi) {
     width = (width >= 2) ? width : 19;
     height = (height >= 2) ? height : 19;
     if (width == boardWidth && height == boardHeight) return EngineForwardingPlan.none();
     boardWidth = width;
     boardHeight = height;
     Zobrist.init();
-    EngineForwardingPlan forwarding = clearBoardState(false);
+    EngineForwardingPlan forwarding = clearBoardState(false, chosenKomi);
     forceRefresh = true;
     forceRefresh2 = true;
     return forwarding;
@@ -5584,6 +5610,11 @@ public class Board {
    * execute {@link EngineForwardingPlan#forward()} after releasing the board monitor.
    */
   private EngineForwardingPlan clearBoardState(boolean isEngineGame) {
+    return clearBoardState(isEngineGame, null);
+  }
+
+  /** A komi that the user chose stays the komi of the cleared board, unless it is null. */
+  private EngineForwardingPlan clearBoardState(boolean isEngineGame, Double chosenKomi) {
     LizzieFrame.winrateGraph.resetMaxScoreLead();
     if (Lizzie.frame.readBoard != null) {
       Lizzie.frame.readBoard.firstSync = true;
@@ -5608,7 +5639,11 @@ public class Board {
         if (Lizzie.leelaz != null) komi = Lizzie.leelaz.orikomi;
         Lizzie.board.getHistory().getGameInfo().resetAllNoKomi();
       }
-      if (Lizzie.leelaz == null) history.getGameInfo().setKomi(komi);
+      if (chosenKomi != null) {
+        komi = chosenKomi;
+        history.getGameInfo().changeKomi();
+      }
+      if (Lizzie.leelaz == null || chosenKomi != null) history.getGameInfo().setKomi(komi);
       return EngineForwardingPlan.clearEngine(komi)
           .defer(this::notifyReadBoardHistoryOverwritten)
           .defer(() -> Lizzie.frame.clearKataEstimate())

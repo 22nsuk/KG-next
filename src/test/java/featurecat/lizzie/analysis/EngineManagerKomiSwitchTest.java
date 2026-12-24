@@ -1,0 +1,343 @@
+package featurecat.lizzie.analysis;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import featurecat.lizzie.ExtraMode;
+import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.gui.JFontMenu;
+import featurecat.lizzie.gui.LizzieFrame;
+import featurecat.lizzie.gui.Menu;
+import featurecat.lizzie.gui.SubBoardRenderer;
+import featurecat.lizzie.rules.Board;
+import featurecat.lizzie.rules.RulesLayerTestHarness;
+import featurecat.lizzie.rules.SGFParser;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.json.JSONObject;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+/** Switching from an engine whose own komi is 7.5 to one whose own komi is 6.5. */
+class EngineManagerKomiSwitchTest {
+  private final EngineManager previousManager = Lizzie.engineManager;
+  private final JFontMenu previousEngineMenu = Menu.engineMenu;
+  private final int previousEngineNo = EngineManager.currentEngineNo;
+  private final int previousEngineNo2 = EngineManager.currentEngineNo2;
+  private final boolean previousEmpty = EngineManager.isEmpty;
+  private final Leelaz previousSecondEngine = Lizzie.leelaz2;
+  private final SubBoardRenderer previousSubBoardRenderer = LizzieFrame.subBoardRenderer;
+  private final double previousDefaultKomi = GameInfo.DEFAULT_KOMI;
+  private RulesLayerTestHarness rules;
+  private AutoCloseable toolbar;
+  private SwitchedEngine current;
+  private SwitchedEngine target;
+  private DeferredSynchronizationManager manager;
+  /** Runs once, after the switch looked at the board and before it changes anything. */
+  private Runnable whileTheSwitchIsPrepared;
+
+  @BeforeEach
+  void openBoard() throws Exception {
+    GameInfo.DEFAULT_KOMI = 7.5;
+    rules = RulesLayerTestHarness.open(19);
+    toolbar = rules.installIdleToolbar();
+    Lizzie.config.fastChange = true;
+    Lizzie.config.extraMode = ExtraMode.Normal;
+    Lizzie.config.persisted = new JSONObject().put("ui-persist", new JSONObject());
+    LizzieFrame.subBoardRenderer = new SubBoardRenderer(false);
+    Menu.engineMenu = new JFontMenu();
+    current = new SwitchedEngine(7.5f);
+    current.run();
+    target = new SwitchedEngine(6.5f);
+    manager = new DeferredSynchronizationManager(List.of(current, target));
+    Lizzie.engineManager = manager;
+    Lizzie.setPrimaryEngine(current);
+    EngineManager.isEmpty = false;
+    EngineManager.currentEngineNo = 0;
+    EngineManager.currentEngineNo2 = -1;
+  }
+
+  @AfterEach
+  void closeBoard() throws Exception {
+    if (manager.afterSync != null) manager.afterSync.run();
+    javax.swing.SwingUtilities.invokeAndWait(() -> {});
+    toolbar.close();
+    rules.close();
+    LizzieFrame.subBoardRenderer = previousSubBoardRenderer;
+    Lizzie.leelaz2 = previousSecondEngine;
+    Lizzie.engineManager = previousManager;
+    Menu.engineMenu = previousEngineMenu;
+    EngineManager.isEmpty = previousEmpty;
+    EngineManager.currentEngineNo = previousEngineNo;
+    EngineManager.currentEngineNo2 = previousEngineNo2;
+    GameInfo.DEFAULT_KOMI = previousDefaultKomi;
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "(;SZ[19]KM[0.5];B[pd];W[dp]), 0.5, true, true",
+    "(;SZ[19]KM[0.5];B[pd];W[dp]), 0.5, true, false",
+    "(;SZ[19]KM[0.5];B[pd];W[dp]), 0.5, false, true",
+    "(;SZ[19]KM[0.5];B[pd];W[dp]), 0.5, false, false",
+    "(;SZ[19]KM[0.5]), 0.5, true, true",
+    "(;SZ[19]KM[0.5]), 0.5, true, false",
+    "(;SZ[19]HA[2]KM[0.5]AB[pd][dp]), 0.5, true, true",
+    "(;SZ[19]HA[2]KM[0.5]AB[pd][dp]), 0.5, true, false",
+    // No komi was recorded. The komi in use stays, whichever engine is chosen.
+    "(;SZ[19];B[pd];W[dp]), 7.5, true, true",
+    "(;SZ[19];B[pd];W[dp]), 7.5, false, true"
+  })
+  void theKomiOfAGameStays(String sgf, double komi, boolean running, boolean loadedBefore) {
+    if (running) target.run();
+    if (loadedBefore) load(sgf);
+    else whileTheSwitchIsPrepared = () -> load(sgf);
+
+    manager.switchEngine(1, true);
+
+    assertSame(target, Lizzie.leelaz);
+    assertEquals(komi, info().getKomi());
+    manager.synchronization.run();
+    assertBothUse(komi);
+  }
+
+  /** The second engine only follows the board, also when the board is empty. */
+  @ParameterizedTest
+  @CsvSource({
+    "recorded, 0.5, true, true", "recorded, 0.5, true, false",
+    "recorded, 0.5, false, true", "recorded, 0.5, false, false",
+    "unrecorded, 7.5, true, true", "unrecorded, 7.5, false, true",
+    "chosen, 4.5, true, true", "chosen, 4.5, true, false",
+    "chosen, 4.5, false, true", "chosen, 4.5, false, false",
+    "empty, 7.5, true, true", "empty, 7.5, false, true"
+  })
+  void theSecondEngineLeavesTheKomiOfTheBoard(
+      String held, double komi, boolean running, boolean heldBefore) {
+    Lizzie.config.extraMode = ExtraMode.Double_Engine;
+    if (running) target.run();
+    if (heldBefore) hold(held);
+    else whileTheSwitchIsPrepared = () -> hold(held);
+
+    manager.switchEngine(1, false);
+
+    assertSame(target, Lizzie.leelaz2);
+    assertEquals(komi, info().getKomi());
+    manager.synchronization.run();
+    assertBothUse(komi);
+  }
+
+  @Test
+  void theFirstEngineOfASessionLeavesTheKomiOfTheGame() {
+    EngineManager.isEmpty = true;
+    EngineManager.currentEngineNo = -1;
+    target.run();
+    load("(;SZ[19]KM[0.5];B[pd];W[dp])");
+
+    manager.switchEngine(1, true);
+
+    manager.synchronization.run();
+    assertBothUse(0.5);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void anEmptyBoardTakesTheKomiOfTheNewEngine(boolean running) {
+    if (running) target.run();
+
+    manager.switchEngine(1, true);
+
+    manager.synchronization.run();
+    assertBothUse(6.5);
+  }
+
+  /** The new engine may also give the empty board another size, which starts a new game record. */
+  @ParameterizedTest
+  @CsvSource({
+    "19, true, true", "19, true, false", "19, false, true", "19, false, false",
+    "13, true, true", "13, true, false", "13, false, true", "13, false, false"
+  })
+  void theKomiThatTheUserChoseStaysOnAnEmptyBoard(
+      int engineSize, boolean running, boolean chosenBefore) {
+    target.width = target.height = target.oriWidth = target.oriHeight = engineSize;
+    if (running) target.run();
+    if (chosenBefore) chooseKomi(4.5);
+    else whileTheSwitchIsPrepared = () -> chooseKomi(4.5);
+
+    manager.switchEngine(1, true);
+
+    assertEquals(engineSize, Board.boardWidth);
+    manager.synchronization.run();
+    assertBothUse(4.5);
+    assertTrue(info().changedKomi);
+  }
+
+  @Test
+  void aKomiThatIsNotAFloatIsNotRounded() throws Exception {
+    target.run();
+    load("(;SZ[19]KM[6.3];B[pd];W[dp])");
+    info().changeKomi();
+
+    manager.switchEngine(1, true);
+
+    assertEquals(6.3, info().getKomi());
+    assertTrue(SGFParser.saveToString(false).contains("KM[6.3]"));
+  }
+
+  /** An empty board has the komi of the previous engine again, which is the primary one again. */
+  @ParameterizedTest
+  @CsvSource({
+    "recorded, 0.5, true", "unrecorded, 7.5, true", "chosen, 4.5, true", "empty, 7.5, true",
+    "recorded, 0.5, false", "unrecorded, 7.5, false", "chosen, 4.5, false", "empty, 7.5, false"
+  })
+  void aSwitchThatFailsLeavesTheKomiOfTheBoard(String held, double komi, boolean running)
+      throws Exception {
+    if (running) target.run();
+    hold(held);
+    manager.switchEngine(1, true);
+    assertSame(target, Lizzie.leelaz);
+
+    // The switch gives up before the engine has the position.
+    manager.afterSync.run();
+    manager.afterSync = null;
+    javax.swing.SwingUtilities.invokeAndWait(() -> {});
+
+    assertSame(current, Lizzie.leelaz);
+    assertEquals(komi, info().getKomi());
+    assertEquals((float) komi, current.komi);
+  }
+
+  /** What an engine does when its process starts for the first time. */
+  @ParameterizedTest
+  @CsvSource({"recorded, 0.5", "unrecorded, 7.5", "chosen, 4.5", "empty, 6.5"})
+  void aStartingEngineGivesItsKomiOnlyToAnEmptyBoard(String held, double komi) {
+    hold(held);
+    target.run();
+    target.firstLoad = true;
+
+    target.boardSizeForEngine(19, 19);
+
+    assertEquals(komi, info().getKomi());
+  }
+
+  @Test
+  void theKomiOfAGameDoesNotBecomeTheKomiOfNewGames() {
+    load("(;SZ[19]KM[0.5];B[pd];W[dp])");
+    target.firstLoad = true;
+
+    manager.switchEngine(1, true);
+    target.boardSizeForEngine(19, 19);
+
+    assertEquals(0.5f, target.komi);
+    assertEquals(6.5, GameInfo.DEFAULT_KOMI);
+  }
+
+  private void assertBothUse(double komi) {
+    assertEquals(komi, info().getKomi());
+    assertEquals((float) komi, target.komi);
+    // An engine that starts gets its komi at the start, which the fake process skips.
+    if (!target.receivedKomi.isEmpty()) {
+      assertEquals(komi, target.receivedKomi.get(target.receivedKomi.size() - 1));
+    }
+  }
+
+  private static GameInfo info() {
+    return Lizzie.board.getHistory().getGameInfo();
+  }
+
+  private static void hold(String held) {
+    switch (held) {
+      case "recorded" -> load("(;SZ[19]KM[0.5];B[pd];W[dp])");
+      case "unrecorded" -> load("(;SZ[19];B[pd];W[dp])");
+      case "chosen" -> chooseKomi(4.5);
+      case "empty" -> {}
+      default -> throw new IllegalArgumentException(held);
+    }
+  }
+
+  private static void load(String sgf) {
+    assertTrue(SGFParser.loadFromString(sgf, false));
+  }
+
+  private static void chooseKomi(double komi) {
+    info().setKomi(komi);
+    info().changeKomi();
+  }
+
+  private static final class DeferredSynchronizationManager extends EngineManager {
+    private Runnable synchronization;
+    private Runnable afterSync;
+
+    private DeferredSynchronizationManager(List<Leelaz> engines) {
+      super(engines);
+    }
+
+    @Override
+    protected void synchronizeEngineWhenReady(
+        Leelaz engine, Runnable synchronization, Runnable afterSync) {
+      assertNull(this.synchronization);
+      this.synchronization = synchronization;
+      this.afterSync = afterSync;
+    }
+  }
+
+  private final class SwitchedEngine extends Leelaz {
+    private final List<Double> receivedKomi = new ArrayList<>();
+
+    private SwitchedEngine(float ownKomi) throws IOException {
+      super("");
+      width = height = oriWidth = oriHeight = 19;
+      komi = orikomi = ownKomi;
+    }
+
+    @Override
+    ExclusiveGtpLifecycleReservation beginExclusiveGtpLifecycleReservation(Object owner) {
+      Runnable action = whileTheSwitchIsPrepared;
+      whileTheSwitchIsPrepared = null;
+      if (action != null) action.run();
+      return super.beginExclusiveGtpLifecycleReservation(owner);
+    }
+
+    private void run() {
+      ExactSnapshotRestoreProtocolFixture.install(
+          this,
+          true,
+          command -> {
+            if (command.startsWith("komi ")) {
+              receivedKomi.add(Double.valueOf(command.substring("komi ".length())));
+            } else if (command.startsWith("loadsgf ")) {
+              // A game with setup stones reaches the engine as a file, with its komi.
+              String sgf = Files.readString(Path.of(command.substring("loadsgf ".length())));
+              Matcher komi = Pattern.compile("KM\\[([^\\]]*)\\]").matcher(sgf);
+              assertTrue(komi.find(), sgf);
+              receivedKomi.add(Double.valueOf(komi.group(1)));
+            }
+            return ExactSnapshotRestoreProtocolFixture.Response.success();
+          });
+      started = true;
+      isLoaded = true;
+    }
+
+    @Override
+    public void startEngine(int index) {
+      run();
+      // The fake process skips the rule of a real start, which the first board size also applies.
+      if (this == Lizzie.leelaz) {
+        firstLoad = true;
+        boardSizeForEngine(width, height);
+      }
+    }
+
+    @Override
+    public void ponder() {}
+  }
+}
