@@ -744,10 +744,7 @@ public class Board {
     stack.push(node);
     while (!stack.isEmpty()) {
       BoardHistoryNode cur = stack.pop();
-      if (cur.getData().getPlayouts() > 0) {
-        cur.getData().clearPrimaryEvaluationState();
-        cur.nodeInfo = new NodeInfo();
-      }
+      if (cur.getData().getPlayouts() > 0) clearBestMovesInfomation(cur);
       if (cur.numberOfChildren() >= 1) {
         for (int i = cur.numberOfChildren() - 1; i >= 0; i--)
           stack.push(cur.getVariations().get(i));
@@ -760,10 +757,7 @@ public class Board {
     stack.push(node);
     while (!stack.isEmpty()) {
       BoardHistoryNode cur = stack.pop();
-      if (cur.getData().getPlayouts2() > 0) {
-        cur.getData().clearSecondaryEvaluationState();
-        cur.nodeInfo2 = new NodeInfo();
-      }
+      if (cur.getData().getPlayouts2() > 0) clearbestmovesInfomation2(cur);
       if (cur.numberOfChildren() >= 1) {
         for (int i = cur.numberOfChildren() - 1; i >= 0; i--)
           stack.push(cur.getVariations().get(i));
@@ -772,13 +766,17 @@ public class Board {
   }
 
   public void clearBestMovesInfomation(BoardHistoryNode node) {
-    node.getData().clearPrimaryEvaluationState();
-    node.nodeInfo = new NodeInfo();
+    synchronized (node.getData()) {
+      node.getData().clearPrimaryEvaluationState();
+      node.nodeInfo = new NodeInfo();
+    }
   }
 
   public void clearbestmovesInfomation2(BoardHistoryNode node) {
-    node.getData().clearSecondaryEvaluationState();
-    node.nodeInfo2 = new NodeInfo();
+    synchronized (node.getData()) {
+      node.getData().clearSecondaryEvaluationState();
+      node.nodeInfo2 = new NodeInfo();
+    }
   }
 
   public synchronized void clearNodeInfo(BoardHistoryNode node) {
@@ -788,11 +786,14 @@ public class Board {
     stack.push(node);
     while (!stack.isEmpty()) {
       BoardHistoryNode cur = stack.pop();
-      cur.nodeInfo = new NodeInfo();
-      cur.nodeInfoMain = new NodeInfo();
-      if (Lizzie.config.isDoubleEngineMode()) {
-        cur.nodeInfo2 = new NodeInfo();
-        cur.nodeInfoMain2 = new NodeInfo();
+      // An update between or during these would fill only some of them, and then be skipped.
+      synchronized (cur.getData()) {
+        cur.nodeInfo = new NodeInfo();
+        cur.nodeInfoMain = new NodeInfo();
+        if (Lizzie.config.isDoubleEngineMode()) {
+          cur.nodeInfo2 = new NodeInfo();
+          cur.nodeInfoMain2 = new NodeInfo();
+        }
       }
       if (cur.numberOfChildren() >= 1) {
         for (int i = cur.numberOfChildren() - 1; i >= 0; i--)
@@ -958,6 +959,20 @@ public class Board {
    * @param size
    */
   public void reopen(int width, int height) {
+    reopen(width, height, false);
+  }
+
+  /**
+   * Like {@link #reopen}, but only while the board has nothing to keep. The check and the change are
+   * one step, so a game that another thread has just loaded stays.
+   *
+   * @return whether the board was opened again
+   */
+  public boolean reopenIfEmpty(int width, int height) {
+    return reopen(width, height, true);
+  }
+
+  private boolean reopen(int width, int height, boolean onlyIfEmpty) {
     width = (width >= 2) ? width : 19;
     height = (height >= 2) ? height : 19;
 
@@ -969,8 +984,8 @@ public class Board {
     EngineForwardingPlan forwarding;
     synchronized (this) {
       resizeNeeded = width != boardWidth || height != boardHeight;
-      if (!resizeNeeded) {
-        return;
+      if (!resizeNeeded || (onlyIfEmpty && !hasNothingToKeep())) {
+        return false;
       }
       boardWidth = width;
       boardHeight = height;
@@ -984,6 +999,23 @@ public class Board {
     forwarding.withEngineResize(boardWidth, boardHeight).forward();
     Lizzie.frame.redrawBoardrendererBackground();
     Lizzie.frame.refresh();
+    return true;
+  }
+
+  /**
+   * Empties the board at this size and puts a whole game on it in one step. Whoever takes the board
+   * lock finds the game before or the game after, never the empty board between them.
+   */
+  void replaceGame(int width, int height, Consumer<BoardHistoryList> game) {
+    EngineForwardingPlan forwarding;
+    synchronized (this) {
+      forwarding =
+          width == boardWidth && height == boardHeight
+              ? clearBoardState(false)
+              : resizeOnlyBoard(width, height);
+      game.accept(history);
+    }
+    forwarding.forward();
   }
 
   public void reopenOnlyBoard(int width, int height) {
@@ -1011,9 +1043,17 @@ public class Board {
     return size;
   }
 
-  /** Handicap and setup stones are in the first node, so a game may have no other. */
+  /**
+   * Handicap and setup stones are in the first node, so a game may have no other. The only copy of
+   * a game may also be behind a trial or an undo. Clearing the board drops both.
+   */
   public synchronized boolean hasNothingToKeep() {
-    return history != null && history.isEmptyBoard() && history.noStoneBoard();
+    boolean behindTrial = Lizzie.frame != null && Lizzie.frame.getTrialSnapshot() != null;
+    return history != null
+        && history.isEmptyBoard()
+        && history.noStoneBoard()
+        && !behindTrial
+        && !canUndoEdit();
   }
 
   /** Called under the Board monitor. The caller forwards the plan after releasing it. */
@@ -5572,21 +5612,6 @@ public class Board {
   }
 
   /**
-   * Atomically applies an initial engine's board shape and clears board-owned state. Engine and
-   * ReadBoard forwarding deliberately runs after releasing the Board monitor.
-   */
-  public void resizeAndClearForInitialEngineStartup(int width, int height) {
-    EngineForwardingPlan forwarding;
-    synchronized (this) {
-      boardWidth = width;
-      boardHeight = height;
-      Zobrist.init();
-      forwarding = clearBoardState(false);
-    }
-    forwarding.forward();
-  }
-
-  /**
    * Mutates board/history/UI state only and returns the engine-forwarding plan. Callers must
    * execute {@link EngineForwardingPlan#forward()} after releasing the board monitor.
    */
@@ -6379,6 +6404,32 @@ public class Board {
       updateMovelist2(node);
     }
     BoardHistoryNode previousNode = node.previous().get();
+    updateMoveInfo(node, previousNode, () -> updatePrimaryMoveInfo(node, previousNode));
+  }
+
+  /**
+   * Results change both payloads under these monitors, while other threads update the same move. A
+   * value from a half-written result would stay: equal visits skip the next update. Always lock the
+   * child first; an engine reader already holds it here.
+   */
+  private static void updateMoveInfo(
+      BoardHistoryNode node, BoardHistoryNode previousNode, Runnable update) {
+    while (true) {
+      BoardData move = node.getData();
+      BoardData before = previousNode.getData();
+      synchronized (move) {
+        synchronized (before) {
+          // Online synchronization may have replaced a payload while this thread waited for it.
+          if (move == node.getData() && before == previousNode.getData()) {
+            update.run();
+            return;
+          }
+        }
+      }
+    }
+  }
+
+  private void updatePrimaryMoveInfo(BoardHistoryNode node, BoardHistoryNode previousNode) {
     int movenumer = node.getData().moveNumber;
     int playouts = node.getData().getPlayouts();
     if (((playouts != previousNode.nodeInfo.playouts
@@ -6473,6 +6524,10 @@ public class Board {
       return;
     }
     BoardHistoryNode previousNode = node.previous().get();
+    updateMoveInfo(node, previousNode, () -> updateSecondaryMoveInfo(node, previousNode));
+  }
+
+  private void updateSecondaryMoveInfo(BoardHistoryNode node, BoardHistoryNode previousNode) {
     int movenumer = node.getData().moveNumber;
     int playouts = node.getData().getPlayouts2();
     if ((playouts != previousNode.nodeInfo2.playouts
