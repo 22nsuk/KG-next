@@ -14,6 +14,7 @@ import com.sun.net.httpserver.HttpServer;
 import featurecat.lizzie.Config;
 import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.TestTempFolders;
 import featurecat.lizzie.analysis.EngineCommandVisibility;
 import featurecat.lizzie.analysis.remote.RemoteComputeConfig;
 import featurecat.lizzie.gui.EngineData;
@@ -97,7 +98,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void externalEngineKeepsOriginalDirectory() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-helper-external");
+    Path tempRoot = TestTempFolders.create("katago-helper-external");
     Path enginePath = touch(tempRoot.resolve("external-engine").resolve("katago.exe"));
     Path originalDirectory = Files.createDirectories(tempRoot.resolve("working-dir"));
     Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
@@ -120,7 +121,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void bundledOpenclEngineUsesRuntimeDirectory() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-helper-bundled-opencl");
+    Path tempRoot = TestTempFolders.create("katago-helper-bundled-opencl");
     Path enginePath =
         touch(
             tempRoot
@@ -149,7 +150,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void benchmarkBackendFallsBackToAuditedPackageMarker() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-benchmark-backend");
+    Path tempRoot = TestTempFolders.create("katago-benchmark-backend");
 
     assertEquals("CUDA", benchmarkBackend(tempRoot, "nvidia"));
     assertEquals("TensorRT", benchmarkBackend(tempRoot, "nvidia-tensorrt"));
@@ -163,7 +164,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void benchmarkBackendPrefersKataGoReportedValue() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-benchmark-reported-backend");
+    Path tempRoot = TestTempFolders.create("katago-benchmark-reported-backend");
     Path enginePath = benchmarkEngine(tempRoot, "nvidia");
 
     assertEquals(
@@ -173,7 +174,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void bundledEngineUnderSpacedUnicodePathKeepsRuntimeStateOutOfEngineDirectory() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-helper-spaced-path");
+    Path tempRoot = TestTempFolders.create("katago-helper-spaced-path");
     Path portableRoot = Files.createDirectories(tempRoot.resolve("KG-next 测试 portable"));
     Path enginePath =
         touch(
@@ -223,7 +224,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-opencl-tuning");
+          Path tempRoot = TestTempFolders.create("katago-helper-opencl-tuning");
           Path enginePath =
               touch(
                   tempRoot
@@ -257,7 +258,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-nvidia-no-opencl-tuning");
+          Path tempRoot = TestTempFolders.create("katago-helper-nvidia-no-opencl-tuning");
           Path enginePath =
               touch(
                   tempRoot
@@ -281,7 +282,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-tensorrt-detection");
+          Path tempRoot = TestTempFolders.create("katago-helper-tensorrt-detection");
           Path namedEngine =
               touch(
                   tempRoot
@@ -326,7 +327,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void humanSlLaunchRemovesGtpThreadAliasWithoutRewritingUserConfig() throws Exception {
-    Path root = Files.createTempDirectory("katago-humansl-thread-alias");
+    Path root = TestTempFolders.create("katago-humansl-thread-alias");
     Path engine = touch(root.resolve("engines/katago/macos-arm64/katago"));
     Path config = Files.writeString(root.resolve("custom gtp.cfg"), "numSearchThreads = 2\n");
     String original = Files.readString(config);
@@ -361,7 +362,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-humansl-companion");
+          Path tempRoot = TestTempFolders.create("katago-helper-humansl-companion");
           Path engineDir =
               Files.createDirectories(
                   tempRoot
@@ -418,7 +419,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-humansl-configured-cuda");
+          Path tempRoot = TestTempFolders.create("katago-helper-humansl-configured-cuda");
           Path tensorRtEngine =
               touch(
                   tempRoot
@@ -457,7 +458,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-humansl-no-companion");
+          Path tempRoot = TestTempFolders.create("katago-helper-humansl-no-companion");
           Path tensorRtEngine =
               touch(
                   tempRoot
@@ -492,7 +493,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void cudaAndTensorRtRuntimesRequireNvrtcCompilerAndBuiltins() throws Exception {
-    Path legacyDir = Files.createTempDirectory("katago-helper-cudnn8-required");
+    Path legacyDir = TestTempFolders.create("katago-helper-cudnn8-required");
     Path legacyEngine = touch(legacyDir.resolve("katago.exe"));
     Files.writeString(
         legacyDir.resolve("lizzieyzy-next-nvidia-runtime-manifest.txt"),
@@ -535,7 +536,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-bundled-nvidia");
+          Path tempRoot = TestTempFolders.create("katago-helper-bundled-nvidia");
           Path enginePath =
               touch(
                   tempRoot
@@ -573,7 +574,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-bundled-nvidia50");
+          Path tempRoot = TestTempFolders.create("katago-helper-bundled-nvidia50");
           Path engineDir =
               Files.createDirectories(
                   tempRoot.resolve("engines").resolve("katago").resolve("windows-x64"));
@@ -606,7 +607,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-tensorrt-cache-env");
+          Path tempRoot = TestTempFolders.create("katago-helper-tensorrt-cache-env");
           Path enginePath =
               touch(
                   tempRoot
@@ -648,7 +649,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-separated-tensorrt");
+          Path tempRoot = TestTempFolders.create("katago-helper-separated-tensorrt");
           Path portableRoot = Files.createDirectories(tempRoot.resolve("KG-next CUDA portable"));
           Path runtimeWorkDirectory =
               Files.createDirectories(portableRoot.resolve("user-data").resolve("runtime"));
@@ -705,7 +706,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-static-zlib-tensorrt");
+          Path tempRoot = TestTempFolders.create("katago-helper-static-zlib-tensorrt");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           Path engineDir =
               Files.createDirectories(
@@ -745,7 +746,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-static-zlib-cuda");
+          Path tempRoot = TestTempFolders.create("katago-helper-static-zlib-cuda");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           Path engineDir =
               Files.createDirectories(
@@ -1018,7 +1019,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path root = Files.createTempDirectory("katago-helper-cuda13-closure");
+          Path root = TestTempFolders.create("katago-helper-cuda13-closure");
           Path engineDir =
               Files.createDirectories(root.resolve("engines/katago/windows-x64-nvidia-cuda13"));
           Path engine = touch(engineDir.resolve("katago.exe"));
@@ -1052,7 +1053,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path root = Files.createTempDirectory("katago-helper-cuda13-metadata");
+          Path root = TestTempFolders.create("katago-helper-cuda13-metadata");
           Path engineDir =
               Files.createDirectories(root.resolve("engines/katago/windows-x64-nvidia-cuda13"));
           Path engine = touch(engineDir.resolve("katago.exe"));
@@ -1090,7 +1091,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path root = Files.createTempDirectory("katago-helper-cuda-profile-separation");
+          Path root = TestTempFolders.create("katago-helper-cuda-profile-separation");
           Path engineDir =
               Files.createDirectories(root.resolve("engines/katago/windows-x64-nvidia"));
           Path engine = touch(engineDir.resolve("katago.exe"));
@@ -1127,7 +1128,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path root = Files.createTempDirectory("katago-helper-cuda13-missing-profile");
+          Path root = TestTempFolders.create("katago-helper-cuda13-missing-profile");
           Path engineDir =
               Files.createDirectories(root.resolve("engines/katago/windows-x64-nvidia-cuda13"));
           Path engine = touch(engineDir.resolve("katago.exe"));
@@ -1155,7 +1156,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path root = Files.createTempDirectory("katago-helper-cuda13-zlib-provenance");
+          Path root = TestTempFolders.create("katago-helper-cuda13-zlib-provenance");
           Path engineDir =
               Files.createDirectories(root.resolve("engines/katago/windows-x64-nvidia-cuda13"));
           Path engine = touch(engineDir.resolve("katago.exe"));
@@ -1169,7 +1170,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void cuda13DriverCompatibilityRequiresItsOwnRealInferenceProbe() throws Exception {
-    Path engineDir = Files.createTempDirectory("katago-helper-cuda13-driver");
+    Path engineDir = TestTempFolders.create("katago-helper-cuda13-driver");
     Path engine = touch(engineDir.resolve("katago.exe"));
     Files.writeString(engineDir.resolve("lizzieyzy-next-engine-backend.txt"), "nvidia\n");
     touchRequiredCuda13_2Dlls(engineDir);
@@ -1202,7 +1203,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void cuda13CompatibilityCacheSeparatesProfilesAndTracksRuntimeChanges() throws Exception {
-    Path root = Files.createTempDirectory("katago-helper-cuda13-probe-cache");
+    Path root = TestTempFolders.create("katago-helper-cuda13-probe-cache");
     Path engineDir = Files.createDirectories(root.resolve("engines/katago/windows-x64-nvidia"));
     Path engine = touch(engineDir.resolve("katago.exe"));
     Path model = Files.writeString(root.resolve("model.bin.gz"), "model");
@@ -1243,7 +1244,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path root = Files.createTempDirectory("katago-historical-linkage");
+          Path root = TestTempFolders.create("katago-historical-linkage");
           SetupSnapshot original = createUnifiedNvidiaSnapshot(root);
           Path engineDir = original.enginePath.getParent();
           boolean cuda13 = assetId.equals("windows-nvidia-cuda13");
@@ -1319,7 +1320,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-static-zlib-fail-closed");
+          Path tempRoot = TestTempFolders.create("katago-helper-static-zlib-fail-closed");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           Path engineDir =
               Files.createDirectories(
@@ -1376,7 +1377,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-external-zlib");
+          Path tempRoot = TestTempFolders.create("katago-helper-external-zlib");
           Path engineDir = Files.createDirectories(tempRoot.resolve("external"));
           Path enginePath = touch(engineDir.resolve("katago.exe"));
           Files.writeString(
@@ -1396,7 +1397,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-nvidia117-runtime");
+          Path tempRoot = TestTempFolders.create("katago-helper-nvidia117-runtime");
           Path engineDir =
               Files.createDirectories(
                   tempRoot.resolve("engines").resolve("katago").resolve("windows-x64"));
@@ -1428,7 +1429,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-nvidia117-zdll");
+          Path tempRoot = TestTempFolders.create("katago-helper-nvidia117-zdll");
           Path engineDir =
               Files.createDirectories(
                   tempRoot.resolve("engines").resolve("katago").resolve("windows-x64"));
@@ -1461,7 +1462,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-nvidia-legacy-runtime");
+          Path tempRoot = TestTempFolders.create("katago-helper-nvidia-legacy-runtime");
           Path engineDir =
               Files.createDirectories(
                   tempRoot.resolve("engines").resolve("katago").resolve("windows-x64"));
@@ -1493,7 +1494,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-nvidia-missing-nvrtc");
+          Path tempRoot = TestTempFolders.create("katago-helper-nvidia-missing-nvrtc");
           Path engineDir =
               Files.createDirectories(
                   tempRoot.resolve("engines").resolve("katago").resolve("windows-x64"));
@@ -1525,7 +1526,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-nvidia-nvrtc-path");
+          Path tempRoot = TestTempFolders.create("katago-helper-nvidia-nvrtc-path");
           Path engineDir =
               Files.createDirectories(
                   tempRoot.resolve("engines").resolve("katago").resolve("windows-x64"));
@@ -1559,7 +1560,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-nvidia50-nvrtc-manifest");
+          Path tempRoot = TestTempFolders.create("katago-helper-nvidia50-nvrtc-manifest");
           Path engineDir =
               Files.createDirectories(
                   tempRoot.resolve("engines").resolve("katago").resolve("windows-x64"));
@@ -1594,7 +1595,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-nvidia50-cuda-runtime");
+          Path tempRoot = TestTempFolders.create("katago-helper-nvidia50-cuda-runtime");
           Path engineDir =
               Files.createDirectories(
                   tempRoot.resolve("engines").resolve("katago").resolve("windows-x64"));
@@ -1622,7 +1623,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-nvidia50-cuda-old-cudnn");
+          Path tempRoot = TestTempFolders.create("katago-helper-nvidia50-cuda-old-cudnn");
           Path engineDir =
               Files.createDirectories(
                   tempRoot.resolve("engines").resolve("katago").resolve("windows-x64"));
@@ -1654,7 +1655,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-nvidia50-trt-runtime");
+          Path tempRoot = TestTempFolders.create("katago-helper-nvidia50-trt-runtime");
           Path engineDir =
               Files.createDirectories(
                   tempRoot.resolve("engines").resolve("katago").resolve("windows-x64"));
@@ -1683,7 +1684,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-tensorrt-spec");
+          Path tempRoot = TestTempFolders.create("katago-helper-tensorrt-spec");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createUnifiedNvidiaSnapshot(tempRoot);
 
@@ -1763,7 +1764,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-tensorrt-legacy-spec");
+          Path tempRoot = TestTempFolders.create("katago-helper-tensorrt-legacy-spec");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           Path legacyEnginePath =
               touch(
@@ -1792,7 +1793,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-tensorrt-install");
+          Path tempRoot = TestTempFolders.create("katago-helper-tensorrt-install");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createUnifiedNvidiaSnapshot(tempRoot);
           Path fixtureZip =
@@ -1862,7 +1863,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-tensorrt-executable-digest");
+          Path tempRoot = TestTempFolders.create("katago-helper-tensorrt-executable-digest");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createUnifiedNvidiaSnapshot(tempRoot);
           Path fixtureZip =
@@ -1899,7 +1900,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-tensorrt-profile-reuse");
+          Path tempRoot = TestTempFolders.create("katago-helper-tensorrt-profile-reuse");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createUnifiedNvidiaSnapshot(tempRoot);
           Path fixtureZip =
@@ -1939,7 +1940,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void tensorRtInstallEmitsSuccessfulStageDiagnostics() throws Exception {
-    Path logDir = Files.createTempDirectory("katago-tensorrt-success-logs");
+    Path logDir = TestTempFolders.create("katago-tensorrt-success-logs");
     LoggingRuntime.initialize(
         new WorkDirectoryResolution(logDir, List.of()),
         new LoggingLimits(64, 32, 32, 32, 7, 1_000_000, 256_000));
@@ -1948,7 +1949,7 @@ public class KataGoRuntimeHelperTest {
       withOsName(
           WINDOWS_OS_NAME,
           () -> {
-            Path tempRoot = Files.createTempDirectory("katago-helper-tensorrt-diag-success");
+            Path tempRoot = TestTempFolders.create("katago-helper-tensorrt-diag-success");
             Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
             SetupSnapshot snapshot = createUnifiedNvidiaSnapshot(tempRoot);
             Path fixtureZip =
@@ -1985,7 +1986,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void tensorRtInstallLockConflictStopsAtLockStage() throws Exception {
-    Path logDir = Files.createTempDirectory("katago-tensorrt-lock-logs");
+    Path logDir = TestTempFolders.create("katago-tensorrt-lock-logs");
     LoggingRuntime.initialize(
         new WorkDirectoryResolution(logDir, List.of()),
         new LoggingLimits(64, 32, 32, 32, 7, 1_000_000, 256_000));
@@ -1994,7 +1995,7 @@ public class KataGoRuntimeHelperTest {
       withOsName(
           WINDOWS_OS_NAME,
           () -> {
-            Path tempRoot = Files.createTempDirectory("katago-helper-tensorrt-diag-lock");
+            Path tempRoot = TestTempFolders.create("katago-helper-tensorrt-diag-lock");
             Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
             SetupSnapshot snapshot = createUnifiedNvidiaSnapshot(tempRoot);
             Path fixtureZip =
@@ -2038,7 +2039,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void tensorRtInstallRecordsFailedStageWhenCancelledAfterDownload() throws Exception {
-    Path logDir = Files.createTempDirectory("katago-tensorrt-cancel-after-download-logs");
+    Path logDir = TestTempFolders.create("katago-tensorrt-cancel-after-download-logs");
     LoggingRuntime.initialize(
         new WorkDirectoryResolution(logDir, List.of()),
         new LoggingLimits(64, 32, 32, 32, 7, 1_000_000, 256_000));
@@ -2048,7 +2049,7 @@ public class KataGoRuntimeHelperTest {
           WINDOWS_OS_NAME,
           () -> {
             Path tempRoot =
-                Files.createTempDirectory("katago-helper-tensorrt-diag-cancel-after-download");
+                TestTempFolders.create("katago-helper-tensorrt-diag-cancel-after-download");
             Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
             SetupSnapshot snapshot = createUnifiedNvidiaSnapshot(tempRoot);
             Path fixtureZip =
@@ -2093,7 +2094,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void tensorRtInstallRecordsFailedMoveWhenCachePromotionFails() throws Exception {
-    Path logDir = Files.createTempDirectory("katago-tensorrt-move-fail-logs");
+    Path logDir = TestTempFolders.create("katago-tensorrt-move-fail-logs");
     LoggingRuntime.initialize(
         new WorkDirectoryResolution(logDir, List.of()),
         new LoggingLimits(64, 32, 32, 32, 7, 1_000_000, 256_000));
@@ -2102,7 +2103,7 @@ public class KataGoRuntimeHelperTest {
       withOsName(
           WINDOWS_OS_NAME,
           () -> {
-            Path tempRoot = Files.createTempDirectory("katago-helper-tensorrt-diag-move-fail");
+            Path tempRoot = TestTempFolders.create("katago-helper-tensorrt-diag-move-fail");
             Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
             SetupSnapshot snapshot = createUnifiedNvidiaSnapshot(tempRoot);
             Path fixtureZip =
@@ -2142,7 +2143,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void tensorRtInstallResumesInterruptedDownloadPartFile() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-helper-tensorrt-resume");
+    Path tempRoot = TestTempFolders.create("katago-helper-tensorrt-resume");
     Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
     SetupSnapshot snapshot = createUnifiedNvidiaSnapshot(tempRoot);
     Path fixtureZip =
@@ -2200,7 +2201,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void manualTensorRtCacheCleanupDeletesStaleArchivesAndParts() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-helper-tensorrt-cache-cleanup");
+    Path tempRoot = TestTempFolders.create("katago-helper-tensorrt-cache-cleanup");
     Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
 
     withConfig(
@@ -2227,7 +2228,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-tensorrt-lock");
+          Path tempRoot = TestTempFolders.create("katago-helper-tensorrt-lock");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createUnifiedNvidiaSnapshot(tempRoot);
           Path fixtureZip =
@@ -2275,7 +2276,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-tensorrt-apply-installed");
+          Path tempRoot = TestTempFolders.create("katago-helper-tensorrt-apply-installed");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createUnifiedNvidiaSnapshot(tempRoot);
 
@@ -2348,7 +2349,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-tensorrt-companion-repair");
+          Path tempRoot = TestTempFolders.create("katago-helper-tensorrt-companion-repair");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createUnifiedNvidiaSnapshot(tempRoot);
 
@@ -2395,7 +2396,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-tensorrt-legacy-fallback");
+          Path tempRoot = TestTempFolders.create("katago-helper-tensorrt-legacy-fallback");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createLegacyNvidiaSnapshot(tempRoot);
           Files.writeString(snapshot.enginePath, "legacy cuDNN 8 fixture");
@@ -2449,7 +2450,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-tensorrt-unknown-companion");
+          Path tempRoot = TestTempFolders.create("katago-helper-tensorrt-unknown-companion");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createUnifiedNvidiaSnapshot(tempRoot);
           Files.writeString(snapshot.enginePath, "unknown ABI fixture");
@@ -2501,7 +2502,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-tensorrt-engine-upgrade");
+          Path tempRoot = TestTempFolders.create("katago-helper-tensorrt-engine-upgrade");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createUnifiedNvidiaSnapshot(tempRoot);
           Path targetDir =
@@ -2571,7 +2572,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-tensorrt-status");
+          Path tempRoot = TestTempFolders.create("katago-helper-tensorrt-status");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createUnifiedNvidiaSnapshot(tempRoot);
 
@@ -2605,7 +2606,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-tensorrt-missing-nvrtc");
+          Path tempRoot = TestTempFolders.create("katago-helper-tensorrt-missing-nvrtc");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createUnifiedNvidiaSnapshot(tempRoot);
 
@@ -2655,7 +2656,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-tensorrt-split-active");
+          Path tempRoot = TestTempFolders.create("katago-helper-tensorrt-split-active");
           Path appRoot = Files.createDirectories(tempRoot.resolve("app"));
           Path workingDir = Files.createDirectories(appRoot.resolve("user-data"));
           Path runtimeWorkDirectory = Files.createDirectories(workingDir.resolve("runtime"));
@@ -2701,7 +2702,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-tensorrt-split-enable");
+          Path tempRoot = TestTempFolders.create("katago-helper-tensorrt-split-enable");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createUnifiedNvidiaSnapshot(tempRoot);
           Path targetDir =
@@ -2748,7 +2749,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-tensorrt-back-to-cuda");
+          Path tempRoot = TestTempFolders.create("katago-helper-tensorrt-back-to-cuda");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createUnifiedNvidiaSnapshot(tempRoot);
 
@@ -2806,7 +2807,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path root = Files.createTempDirectory("katago-cuda-return-profiles");
+          Path root = TestTempFolders.create("katago-cuda-return-profiles");
           SetupSnapshot tensorRt = createStandaloneTensorRtSnapshot(root);
           Path engines = tensorRt.enginePath.getParent().getParent();
           Path cuda =
@@ -2877,7 +2878,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void cancelledCudaReturnPreservesProfiles() throws Exception {
-    Path root = Files.createTempDirectory("katago-cuda-return-cancelled");
+    Path root = TestTempFolders.create("katago-cuda-return-cancelled");
     withConfig(
         root,
         () -> {
@@ -2903,7 +2904,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path root = Files.createTempDirectory("katago-cuda-return-live-probe");
+          Path root = TestTempFolders.create("katago-cuda-return-live-probe");
           SetupSnapshot tensorRt = createStandaloneTensorRtSnapshot(root);
           Path cuda =
               touch(
@@ -2989,7 +2990,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path root = Files.createTempDirectory("katago-cuda-return-driver");
+          Path root = TestTempFolders.create("katago-cuda-return-driver");
           SetupSnapshot tensorRt = createStandaloneTensorRtSnapshot(root);
           Path cuda =
               touch(
@@ -3014,7 +3015,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path root = Files.createTempDirectory("katago-standalone-trt-cuda-fallback");
+          Path root = TestTempFolders.create("katago-standalone-trt-cuda-fallback");
           SetupSnapshot snapshot = createStandaloneTensorRtSnapshot(root);
           Path companion =
               snapshot.enginePath.resolveSibling(KataGoRuntimeHelper.HUMAN_SL_CUDA_COMPANION_NAME);
@@ -3050,7 +3051,7 @@ public class KataGoRuntimeHelperTest {
   @Test
   void standaloneTensorRtFallbackRejectsAnUnverifiedCompanionAndNeverSelectsTensorRt()
       throws Exception {
-    Path root = Files.createTempDirectory("katago-standalone-trt-invalid-companion");
+    Path root = TestTempFolders.create("katago-standalone-trt-invalid-companion");
     SetupSnapshot snapshot = createStandaloneTensorRtSnapshot(root);
     Path engineDir = snapshot.enginePath.getParent();
     Path companion = engineDir.resolve(KataGoRuntimeHelper.HUMAN_SL_CUDA_COMPANION_NAME);
@@ -3095,7 +3096,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-tensorrt-cancel");
+          Path tempRoot = TestTempFolders.create("katago-helper-tensorrt-cancel");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createUnifiedNvidiaSnapshot(tempRoot);
           DownloadSession session = new DownloadSession();
@@ -3129,7 +3130,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void smartOptimizeUsesBoundedOfficialBenchmarkArguments() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-helper-benchmark-command");
+    Path tempRoot = TestTempFolders.create("katago-helper-benchmark-command");
     Path enginePath = touch(tempRoot.resolve("external-engine").resolve("katago"));
     Path gtpConfigPath = touch(tempRoot.resolve("configs").resolve("gtp.cfg"));
     Path analysisConfigPath = touch(tempRoot.resolve("configs").resolve("analysis.cfg"));
@@ -3156,7 +3157,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void bundledLaunchCommandAddsHomeDataDirAndPvLengthOverride() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-helper-bundled-command");
+    Path tempRoot = TestTempFolders.create("katago-helper-bundled-command");
     Path enginePath =
         touch(
             tempRoot
@@ -3196,7 +3197,7 @@ public class KataGoRuntimeHelperTest {
   void pvLengthOverrideStaysInsideTheEngineRange(int limitBranchLength, int maxPvLen, int expected)
       throws Exception {
     withConfig(
-        Files.createTempDirectory("katago-helper-pvlen-range"),
+        TestTempFolders.create("katago-helper-pvlen-range"),
         () -> {
           Lizzie.config.limitBranchLength = limitBranchLength;
 
@@ -3207,7 +3208,7 @@ public class KataGoRuntimeHelperTest {
   @Test
   void analysisEngineCommandCapsPvLengthAndKeepsTheSetting() throws Exception {
     withConfig(
-        Files.createTempDirectory("katago-helper-pvlen-analysis-cap"),
+        TestTempFolders.create("katago-helper-pvlen-analysis-cap"),
         () -> {
           Lizzie.config.limitBranchLength = 150;
           String command =
@@ -3236,7 +3237,7 @@ public class KataGoRuntimeHelperTest {
       int limitBranchLength,
       String expected)
       throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-helper-bundled-pvlen");
+    Path tempRoot = TestTempFolders.create("katago-helper-bundled-pvlen");
     Path enginePath =
         touch(
             tempRoot
@@ -3357,7 +3358,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-opencl-tuning-generation");
+          Path tempRoot = TestTempFolders.create("katago-helper-opencl-tuning-generation");
           Path enginePath = createOpenClEngine(tempRoot);
           Path modelPath = touch(tempRoot.resolve("weights").resolve("current.bin.gz"));
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
@@ -3429,7 +3430,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-opencl-current-driver");
+          Path tempRoot = TestTempFolders.create("katago-helper-opencl-current-driver");
           Path enginePath = createOpenClEngine(tempRoot);
           Path modelPath = touch(tempRoot.resolve("weights").resolve("current.bin.gz"));
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
@@ -3473,7 +3474,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-opencl-explicit-fp32");
+          Path tempRoot = TestTempFolders.create("katago-helper-opencl-explicit-fp32");
           Path enginePath = createOpenClEngine(tempRoot);
           Path modelPath = touch(tempRoot.resolve("weights").resolve("current.bin.gz"));
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
@@ -3514,7 +3515,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-opencl-learned-fallback");
+          Path tempRoot = TestTempFolders.create("katago-helper-opencl-learned-fallback");
           Path enginePath = createOpenClEngine(tempRoot);
           Path modelPath = touch(tempRoot.resolve("weights").resolve("current.bin.gz"));
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
@@ -3565,7 +3566,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void katagoAnalysisCommandReceivesPvLengthOverride() throws Exception {
-    Path runtimeWorkDirectory = Files.createTempDirectory("katago-helper-pvlen");
+    Path runtimeWorkDirectory = TestTempFolders.create("katago-helper-pvlen");
     withConfig(
         runtimeWorkDirectory,
         () -> {
@@ -3611,7 +3612,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void cudaProbeCleanupKeepsTheOriginalChildIdentityAfterItsExit() throws Exception {
-    Path otherRoot = Files.createTempDirectory("katago-unrelated-test-child");
+    Path otherRoot = TestTempFolders.create("katago-unrelated-test-child");
     Process other = new ProcessBuilder(
         Path.of(System.getProperty("java.home"), "bin", "java").toString(),
         "-cp", System.getProperty("java.class.path"),
@@ -3711,7 +3712,7 @@ public class KataGoRuntimeHelperTest {
         "The synthetic executable uses a POSIX launcher; it does not require a GPU.");
     // Initialize process support on the real host before exercising Windows bundle selection.
     assertEquals(0, new ProcessBuilder("/bin/true").start().waitFor());
-    Path root = Files.createTempDirectory("katago-cuda-preflight");
+    Path root = TestTempFolders.create("katago-cuda-preflight");
     Path engine = touch(root.resolve("engines/katago/windows-x64-nvidia/katago.exe"));
     touchRequiredCuda12_8Dlls(engine.getParent());
     LiveCudaProbe probe =
@@ -3812,7 +3813,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void cudaCompatibilityProbeCacheIsBoundToDriverEngineModelAndConfig() throws Exception {
-    Path root = Files.createTempDirectory("katago-cuda-compatibility-signature");
+    Path root = TestTempFolders.create("katago-cuda-compatibility-signature");
     Path engine = Files.writeString(root.resolve("katago.exe"), "engine-v1");
     Path model = Files.writeString(root.resolve("default.bin.gz"), "model-v1");
     Path config = Files.writeString(root.resolve("gtp.cfg"), "config-v1");
@@ -3839,7 +3840,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void cudaCompatibilityProbeUsesTheExactLaunchModelAndConfig() throws Exception {
-    Path root = Files.createTempDirectory("katago-cuda-probe-command-inputs");
+    Path root = TestTempFolders.create("katago-cuda-probe-command-inputs");
     Path engine = Files.writeString(root.resolve("katago.exe"), "engine");
     Path model = Files.writeString(root.resolve("custom-model.bin.gz"), "model");
     Path config = Files.writeString(root.resolve("custom-gtp.cfg"), "config");
@@ -3856,7 +3857,7 @@ public class KataGoRuntimeHelperTest {
   @Test
   void cudaCompatibilityProbeRunsWithEveryConfigInOrderAndOneConfigKeepsItsKey()
       throws Exception {
-    Path root = Files.createTempDirectory("katago-cuda-probe-configs");
+    Path root = TestTempFolders.create("katago-cuda-probe-configs");
     Path engine = Files.writeString(root.resolve("katago.exe"), "engine");
     Path model = Files.writeString(root.resolve("model.bin.gz"), "model");
     Path config = Files.writeString(root.resolve("gtp.cfg"), "config");
@@ -3902,7 +3903,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void cudaCompatibilityProbeUsesTheSmallestKataGo118LegalInference() throws Exception {
-    Path root = Files.createTempDirectory("katago-cuda-probe-command");
+    Path root = TestTempFolders.create("katago-cuda-probe-command");
     Path engine = Files.writeString(root.resolve("katago.exe"), "engine");
     Path model = Files.writeString(root.resolve("model.bin.gz"), "model");
     Path config =
@@ -3935,7 +3936,7 @@ public class KataGoRuntimeHelperTest {
   void fusedFfnOffSwitchReachesEveryBundledCudaLaunch(String purposeName) throws Exception {
     KataGoRuntimeHelper.LaunchPurpose purpose =
         KataGoRuntimeHelper.LaunchPurpose.valueOf(purposeName);
-    Path tempRoot = Files.createTempDirectory("katago-helper-fused-ffn-" + purposeName);
+    Path tempRoot = TestTempFolders.create("katago-helper-fused-ffn-" + purposeName);
     Path enginePath = touch(tempRoot.resolve("engines/katago/windows-x64-nvidia/katago.exe"));
     Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
     List<String> original = List.of(enginePath.toString(), "gtp", "-config", "gtp.cfg");
@@ -3958,7 +3959,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void fusedFfnOffSwitchKeepsAValueTypedIntoTheEngineCommand() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-helper-fused-ffn-explicit");
+    Path tempRoot = TestTempFolders.create("katago-helper-fused-ffn-explicit");
     Path enginePath = touch(tempRoot.resolve("engines/katago/windows-x64-nvidia/katago.exe"));
     Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
     withConfig(
@@ -3986,7 +3987,7 @@ public class KataGoRuntimeHelperTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-fused-ffn-tensorrt");
+          Path tempRoot = TestTempFolders.create("katago-helper-fused-ffn-tensorrt");
           Path engineDir =
               Files.createDirectories(
                   tempRoot.resolve("engines/katago/windows-x64-nvidia-tensorrt"));
@@ -4031,7 +4032,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void cudaCompatibilityProbeRunsAndIsCachedWithTheEnginesFusedFfnValue() throws Exception {
-    Path root = Files.createTempDirectory("katago-cuda-probe-fused-ffn");
+    Path root = TestTempFolders.create("katago-cuda-probe-fused-ffn");
     Path engine = touch(root.resolve("engines/katago/windows-x64-nvidia/katago.exe"));
     Path model = Files.writeString(root.resolve("model.bin.gz"), "model");
     Path config = Files.writeString(root.resolve("gtp.cfg"), "config");
@@ -4072,7 +4073,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void cudaCompatibilityProbeFollowsTheKernelChoiceItsLaunchFixed() throws Exception {
-    Path root = Files.createTempDirectory("katago-cuda-probe-launch-choice");
+    Path root = TestTempFolders.create("katago-cuda-probe-launch-choice");
     Path engine = touch(root.resolve("engines/katago/windows-x64-nvidia/katago.exe"));
     Path model = Files.writeString(root.resolve("model.bin.gz"), "model");
     Path config = Files.writeString(root.resolve("gtp.cfg"), "config");
@@ -4111,7 +4112,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void fusedFfnOffSwitchKeepsEveryOverrideGroupOfTheLaunch() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-helper-fused-ffn-groups");
+    Path tempRoot = TestTempFolders.create("katago-helper-fused-ffn-groups");
     Path enginePath = touch(tempRoot.resolve("engines/katago/windows-x64-nvidia/katago.exe"));
     List<String> original =
         List.of(
@@ -4146,7 +4147,7 @@ public class KataGoRuntimeHelperTest {
   @ValueSource(strings = {"auto", "true", "false"})
   void cudaCompatibilityProbeUsesTheFusedFfnValueTypedIntoTheEngineCommand(String typed)
       throws Exception {
-    Path root = Files.createTempDirectory("katago-cuda-probe-typed-fused-ffn");
+    Path root = TestTempFolders.create("katago-cuda-probe-typed-fused-ffn");
     Path engine = touch(root.resolve("engines/katago/windows-x64-nvidia/katago.exe"));
     Path model = Files.writeString(root.resolve("model.bin.gz"), "model");
     Path config = Files.writeString(root.resolve("gtp.cfg"), "config");
@@ -4185,7 +4186,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void cudaCompatibilityProbeRunsEveryOverrideGroupOfTheLaunchWithoutInt8() throws Exception {
-    Path root = Files.createTempDirectory("katago-cuda-probe-override-groups");
+    Path root = TestTempFolders.create("katago-cuda-probe-override-groups");
     Path engine = touch(root.resolve("engines/katago/windows-x64-nvidia/katago.exe"));
     Path model = Files.writeString(root.resolve("model.bin.gz"), "model");
     Path config = Files.writeString(root.resolve("gtp.cfg"), "config");
@@ -4249,7 +4250,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void benchmarkCommandFollowsTheKernelChoiceCapturedForIt() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-helper-benchmark-kernel-choice");
+    Path tempRoot = TestTempFolders.create("katago-helper-benchmark-kernel-choice");
     Path enginePath = touch(tempRoot.resolve("engines/katago/windows-x64-nvidia/katago.exe"));
     Path gtpConfigPath = touch(tempRoot.resolve("configs").resolve("gtp.cfg"));
     Path analysisConfigPath = touch(tempRoot.resolve("configs").resolve("analysis.cfg"));
@@ -4280,7 +4281,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void nonKataGoAnalysisCommandKeepsOriginalText() throws Exception {
-    Path runtimeWorkDirectory = Files.createTempDirectory("katago-helper-nonkatago");
+    Path runtimeWorkDirectory = TestTempFolders.create("katago-helper-nonkatago");
     withConfig(
         runtimeWorkDirectory,
         () ->
@@ -4404,7 +4405,7 @@ public class KataGoRuntimeHelperTest {
         "Mac OS X",
         "aarch64",
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-apple-switch");
+          Path tempRoot = TestTempFolders.create("katago-helper-apple-switch");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createAppleSiliconSnapshot(tempRoot);
 
@@ -4487,7 +4488,7 @@ public class KataGoRuntimeHelperTest {
         "Mac OS X",
         "aarch64",
         () -> {
-          Path tempRoot = Files.createTempDirectory("katago-helper-apple-dismiss");
+          Path tempRoot = TestTempFolders.create("katago-helper-apple-dismiss");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createAppleSiliconSnapshot(tempRoot);
 
@@ -4534,7 +4535,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void wholeGameAnalysisUsesParallelPositionProfile() throws Exception {
-    Path runtimeWorkDirectory = Files.createTempDirectory("katago-helper-whole-game");
+    Path runtimeWorkDirectory = TestTempFolders.create("katago-helper-whole-game");
     withConfig(
         runtimeWorkDirectory,
         () -> {
@@ -4550,7 +4551,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void wholeGameAnalysisRespectsExplicitThreadOverrides() throws Exception {
-    Path runtimeWorkDirectory = Files.createTempDirectory("katago-helper-whole-game-override");
+    Path runtimeWorkDirectory = TestTempFolders.create("katago-helper-whole-game-override");
     withConfig(
         runtimeWorkDirectory,
         () -> {
@@ -4570,7 +4571,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void managedAnalysisThreadsRemoveConflictingGtpAliasWithoutRewritingConfig() throws Exception {
-    Path root = Files.createTempDirectory("katago-analysis-thread-alias");
+    Path root = TestTempFolders.create("katago-analysis-thread-alias");
     Path config = Files.writeString(root.resolve("custom analysis.cfg"), "numSearchThreads = 2\n");
     String original = Files.readString(config);
     withConfig(
@@ -4594,7 +4595,7 @@ public class KataGoRuntimeHelperTest {
 
   @Test
   void explicitlyChosenGtpThreadOverrideIsNotReplacedByAnalysisAlias() throws Exception {
-    Path root = Files.createTempDirectory("katago-analysis-explicit-thread-alias");
+    Path root = TestTempFolders.create("katago-analysis-explicit-thread-alias");
     withConfig(
         root,
         () -> {
