@@ -3916,12 +3916,15 @@ public class EngineManager {
     ArrayList<EngineData> engineData = Utils.getEngineData();
     if (!canInstallCatalog(generation)) return true;
     boolean pair = Lizzie.config.isDoubleEngineMode();
-    EngineData selectedEngineData = stoppedEngines.findPrimary(engineData, pair);
-    EngineData selectedSecondaryData = stoppedEngines.findSecondary(engineData, selectedEngineData);
+    // Whatever is started here comes from these. The board is changed before a start can fail.
+    List<EngineData> startable =
+        engineData.stream().filter(EngineManager::canStartEngine).toList();
+    EngineData selectedEngineData = stoppedEngines.findPrimary(startable, pair);
+    EngineData selectedSecondaryData = stoppedEngines.findSecondary(startable, selectedEngineData);
     // Beside a secondary, the entry that takes over is started together with it.
     boolean takesOver = selectedEngineData == null && preIndex >= 0 && pair;
     if (takesOver) {
-      selectedEngineData = successorOfPrimary(engineData, preIndex, selectedSecondaryData);
+      selectedEngineData = successorOfPrimary(startable, preIndex, selectedSecondaryData);
       if (selectedEngineData == selectedSecondaryData) selectedSecondaryData = null;
     }
     // A single engine is replaced by a switch to the entry that is now in its place.
@@ -3930,10 +3933,13 @@ public class EngineManager {
             && !pair
             && preIndex >= 0
             && preIndex < engineData.size()
-            && canStartEngine(engineData.get(preIndex));
+            && startable.contains(engineData.get(preIndex));
     Board restoreBoard = Lizzie.board;
     // Another engine continues the game, as after a switch. Only an empty board takes its size.
-    boolean keepsBoard = takesOver && !hasNothingToKeep(restoreBoard);
+    boolean keepsBoard =
+        selectedEngineData != null
+            && !stoppedEngines.isPrimary(selectedEngineData)
+            && !hasNothingToKeep(restoreBoard);
     Leelaz preparedTarget = null;
     Leelaz preparedMirror = null;
     InitialEngineStartupSynchronization lifecycleSynchronization = null;
@@ -4253,7 +4259,7 @@ public class EngineManager {
       List<EngineData> entries, int place, EngineData secondary) {
     EngineData before = null;
     for (EngineData entry : entries) {
-      if (entry == secondary || !canStartEngine(entry)) continue;
+      if (entry == secondary) continue;
       if (entry.index >= place) return entry;
       before = entry;
     }
@@ -6391,10 +6397,9 @@ public class EngineManager {
     private EngineData findPrimary(List<EngineData> entries, boolean pair) {
       EngineData named = null;
       for (EngineData entry : entries) {
-        if (isToolEntry(entry)) continue;
         if (pair) {
           boolean secondary = !secondaryId.isBlank() && secondaryId.equals(entry.id);
-          if (!secondary && isEntryOf(entry, primaryId, primaryName)) return entry;
+          if (!secondary && isPrimary(entry)) return entry;
         } else if (entry.name.equals(primaryName)) {
           if (!primaryId.isBlank() && primaryId.equals(entry.id)) return entry;
           if (named == null) named = entry;
@@ -6403,12 +6408,13 @@ public class EngineManager {
       return named;
     }
 
-    /** The entry of the stopped secondary, unless it cannot be started any more. */
+    private boolean isPrimary(EngineData entry) {
+      return isEntryOf(entry, primaryId, primaryName);
+    }
+
     private EngineData findSecondary(List<EngineData> entries, EngineData primary) {
       for (EngineData entry : entries) {
-        if (entry != primary && isEntryOf(entry, secondaryId, secondaryName)) {
-          return canStartEngine(entry) ? entry : null;
-        }
+        if (entry != primary && isEntryOf(entry, secondaryId, secondaryName)) return entry;
       }
       return null;
     }
@@ -6624,10 +6630,12 @@ public class EngineManager {
   }
 
   /**
-   * Whether a rebuild has replaced the engine that the finished switch of {@code snapshot} left. The
-   * snapshot stays for those who asked for the switch, but no longer says what is in use.
+   * Whether the engine that the finished switch of {@code snapshot} left has lost that role since:
+   * it was turned off, replaced, or given the other one. The snapshot stays for those who asked for
+   * the switch, but no longer says what is in use. After a failed switch the role may be empty, and
+   * its message stays unless the engine it names is gone or has the other role.
    */
-  public boolean isSwitchedEngineReplaced(EngineSwitchUiSnapshot snapshot) {
+  public boolean hasSwitchedEngineLostItsRole(EngineSwitchUiSnapshot snapshot) {
     if (snapshot.phase != EngineSwitchUiPhase.ACTIVE
         && snapshot.phase != EngineSwitchUiPhase.FAILED) {
       return false;
@@ -6637,9 +6645,14 @@ public class EngineManager {
             ? snapshot.activeEngineIdentity
             : snapshot.targetEngineIdentity;
     synchronized (ENGINE_SELECTION_STATE_LOCK) {
-      return engine != null
-          && engine != (snapshot.main ? Lizzie.leelaz : Lizzie.leelaz2)
-          && slotIn(engineList, engine) < 0;
+      if (engine == null) return false;
+      boolean selected = engine == (snapshot.main ? Lizzie.leelaz : Lizzie.leelaz2);
+      if (snapshot.phase == EngineSwitchUiPhase.ACTIVE) {
+        return !selected || (snapshot.main ? isEmpty || currentEngineNo < 0 : currentEngineNo2 < 0);
+      }
+      return !selected
+          && (engine == (snapshot.main ? Lizzie.leelaz2 : Lizzie.leelaz)
+              || slotIn(engineList, engine) < 0);
     }
   }
 

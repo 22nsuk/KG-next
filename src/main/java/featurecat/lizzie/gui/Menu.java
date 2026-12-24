@@ -10274,7 +10274,7 @@ public class Menu extends JMenuBar {
       return;
     }
     if (snapshot.phase() == EngineManager.EngineSwitchUiPhase.IDLE
-        || manager != null && manager.isSwitchedEngineReplaced(snapshot)) {
+        || manager != null && manager.hasSwitchedEngineLostItsRole(snapshot)) {
       applyIdleEngineSwitchFromCurrentSelection(snapshot.isMain(), targetMenu, targetItems);
       return;
     }

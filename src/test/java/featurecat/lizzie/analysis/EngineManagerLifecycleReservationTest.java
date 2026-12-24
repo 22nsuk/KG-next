@@ -61,7 +61,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class EngineManagerLifecycleReservationTest {
@@ -963,17 +962,25 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
-  /** Nothing is chosen for the user when no entry can start, and the game stays as it is. */
+  /**
+   * Nothing is chosen for the user when no entry can start, and the game stays as it is. That holds
+   * for the primary's own entry as well, and for one that only has its name.
+   */
   @ParameterizedTest
-  @EnumSource(value = ExtraMode.class, names = {"Double_Engine", "Normal"})
+  @CsvSource({
+    "Double_Engine, new, new", "Double_Engine, P, P", "Double_Engine, new, P",
+    "Normal, new, new", "Normal, P, P", "Normal, new, P"
+  })
   void nothingSucceedsThePrimaryWhenNoEntryCanStart(
-      ExtraMode mode, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+      ExtraMode mode, String id, String name, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
     try (RunningPair pair = new RunningPair(root, "P", "S")) {
       Lizzie.config.extraMode = mode;
       pair.state.board.setHistory(historyWithStone(3, 3, 6.5));
       BoardHistoryList game = pair.state.board.getHistory();
       EngineManager.EngineSwitchUiSnapshot shown = pair.manager.engineSwitchUiSnapshot(true);
-      EngineData blank = pair.entry("new");
+      EngineData blank = pair.entry(name);
+      blank.id = id;
       blank.commands = "";
       blank.width = blank.height = 13;
       pair.save(blank);
@@ -987,6 +994,49 @@ class EngineManagerLifecycleReservationTest {
       pair.save(blank, pair.entry("T"));
       pair.choose("T", true);
       pair.awaitPrimary("T");
+    }
+  }
+
+  @Test
+  void anotherEntryTakesOverWhenThePrimarysOwnLosesItsCommand(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.state.board.setHistory(historyWithStone(3, 3, 6.5));
+      BoardHistoryList game = pair.state.board.getHistory();
+      EngineData blank = pair.entry("P");
+      blank.commands = "";
+      blank.width = blank.height = 13;
+      pair.save(blank, pair.entry("S"), pair.entry("next"));
+      pair.awaitPair("next", "S");
+      assertSame(game, pair.state.board.getHistory());
+      assertEquals(19, Board.boardWidth);
+    }
+  }
+
+  /** Without a secondary an entry with the same name replaces the primary, but is another engine. */
+  @ParameterizedTest
+  @ValueSource(strings = {"removed", "without a command", "resized"})
+  void anotherEntryWithThePrimarysNameContinuesTheGame(
+      String change, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      Lizzie.config.extraMode = ExtraMode.Normal;
+      pair.state.board.setHistory(historyWithStone(3, 3, 6.5));
+      BoardHistoryList game = pair.state.board.getHistory();
+      EngineData own = pair.entry("P");
+      own.width = own.height = 13;
+      if (change.equals("without a command")) own.commands = "";
+      EngineData other = pair.entry("P");
+      other.id = "other";
+      other.width = other.height = 13;
+      if (change.equals("removed")) pair.save(other);
+      else pair.save(own, other);
+      pair.awaitPrimary("P");
+      // The user gave the primary itself another board size, so it does take that one.
+      boolean itself = change.equals("resized");
+      assertEquals(itself ? "P" : "other", Lizzie.leelaz.savedEntryId);
+      assertEquals(itself, game != pair.state.board.getHistory());
+      assertEquals(itself ? 13 : 19, Board.boardWidth);
+      assertEquals(itself ? 13 : 19, Lizzie.leelaz.width);
     }
   }
 
@@ -1056,6 +1106,60 @@ class EngineManagerLifecycleReservationTest {
       assertEquals("[1]: next", Menu.engineMenu.getText());
       assertEquals(
           Lizzie.resourceBundle.getString("Menu.noEngine"), Menu.engineMenu2.getText());
+    } finally {
+      Menu.engineMenu = previousMenu;
+      Menu.engineMenu2 = previousMenu2;
+    }
+  }
+
+  /** A menu draws the last switch again with every saved list, whatever became of its engine. */
+  @ParameterizedTest
+  @CsvSource({
+    "secondary off, '[2]: A', ''",
+    "primary off, '', '[3]: B'",
+    "secondary promoted, '[3]: B', ''",
+    "secondary promoted after a failed switch, '[4]: B', ''"
+  })
+  void theMenusNameAnEngineOnlyInTheRoleThatItHas(
+      String change, String primary, String secondary, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    JFontMenu previousMenu = Menu.engineMenu;
+    JFontMenu previousMenu2 = Menu.engineMenu2;
+    Menu shown = allocate(Menu.class);
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "B", "T");
+      pair.choose("T", true);
+      pair.choose("A", true);
+      pair.choose("B", false);
+      List<EngineData> saved =
+          new ArrayList<>(List.of(pair.entry("T"), pair.entry("A"), pair.entry("B")));
+      if (change.endsWith("failed switch")) {
+        EngineData broken = pair.entry("broken");
+        broken.commands = root.resolve("missing").toString();
+        saved.add(0, broken);
+        pair.save(saved.toArray(EngineData[]::new));
+        pair.manager.switchEngine(0, false);
+        awaitCondition(
+            () ->
+                pair.manager.engineSwitchUiSnapshot(false).phase()
+                    == EngineManager.EngineSwitchUiPhase.FAILED);
+      }
+      if (change.equals("primary off")) pair.manager.killThisEngines();
+      else pair.manager.killThisEngines2();
+      if (change.contains("promoted")) pair.choose("B", true);
+      EngineData renamed = saved.get(saved.size() - 3);
+      renamed.name = "renamed";
+      pair.save(saved.toArray(EngineData[]::new));
+      Menu.engineMenu = new JFontMenu();
+      Menu.engineMenu2 = new JFontMenu();
+      SwingUtilities.invokeAndWait(
+          () -> {
+            shown.applyEngineSwitchUiState(pair.manager.engineSwitchUiSnapshot(true));
+            shown.applyEngineSwitchUiState(pair.manager.engineSwitchUiSnapshot(false));
+          });
+      String none = Lizzie.resourceBundle.getString("Menu.noEngine");
+      assertEquals(primary.isEmpty() ? none : primary, Menu.engineMenu.getText());
+      assertEquals(secondary.isEmpty() ? none : secondary, Menu.engineMenu2.getText());
     } finally {
       Menu.engineMenu = previousMenu;
       Menu.engineMenu2 = previousMenu2;
