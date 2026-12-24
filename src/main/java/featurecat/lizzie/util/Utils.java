@@ -619,6 +619,17 @@ public class Utils {
   }
 
   /**
+   * Splits a command typed by the user so that it can be changed and joined again. Command fields
+   * accept several lines and {@link #splitCommand} separates only at spaces, so a line break or tab
+   * next to a space stays attached to an argument; it is removed here.
+   */
+  public static List<String> splitCommandForRebuild(String commandLine) {
+    List<String> arguments = splitCommand(commandLine == null ? "" : commandLine.trim());
+    arguments.replaceAll(String::trim);
+    return arguments;
+  }
+
+  /**
    * Joins arguments into a command line that {@link #splitCommand} reads back as the same list. Only
    * whitespace around the program name is lost, because splitCommand trims its first argument.
    */

@@ -2,6 +2,7 @@ package featurecat.lizzie.gui;
 
 import featurecat.lizzie.Config;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.util.Utils;
 import java.awt.*;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
@@ -530,7 +531,7 @@ public class OtherPrograms extends JPanel {
       if (engineFile != null) {
         enginePath = engineFile.getAbsolutePath();
         engineSacnName = engineFile.getName();
-        return enginePath;
+        return Utils.quoteCommandArgumentIfNeeded(enginePath);
       }
     }
     return engineLine;

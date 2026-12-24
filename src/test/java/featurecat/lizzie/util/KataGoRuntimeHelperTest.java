@@ -4571,6 +4571,31 @@ public class KataGoRuntimeHelperTest {
   }
 
   @Test
+  void analysisOptimizationDropsLineBreaksAndTabsAroundArguments() throws Exception {
+    Path runtimeWorkDirectory = Files.createTempDirectory("katago-helper-multiline-command");
+    List<String> arguments =
+        List.of("/opt/katago", "analysis", "-model", "/m/model.bin.gz", "-config", "/m/a.cfg");
+    withConfig(
+        runtimeWorkDirectory,
+        () -> {
+          for (String input :
+              List.of(
+                  "/opt/katago analysis \n-model /m/model.bin.gz \r\n-config /m/a.cfg",
+                  "/opt/katago analysis\n -model /m/model.bin.gz\n -config /m/a.cfg\n",
+                  "/opt/katago analysis -model /m/model.bin.gz\t -config \t/m/a.cfg\t")) {
+            for (boolean wholeGame : new boolean[] {false, true}) {
+              String command =
+                  KataGoRuntimeHelper.optimizeAnalysisEngineCommand(
+                      input, wholeGame ? 500 : 32, false, wholeGame);
+              List<String> parts = Utils.splitCommand(command);
+              assertEquals(arguments, parts.subList(0, 6), command);
+              assertTrue(parts.stream().allMatch(part -> part.equals(part.trim())), command);
+            }
+          }
+        });
+  }
+
+  @Test
   void wholeGameAnalysisRespectsExplicitThreadOverrides() throws Exception {
     Path runtimeWorkDirectory = Files.createTempDirectory("katago-helper-whole-game-override");
     withConfig(

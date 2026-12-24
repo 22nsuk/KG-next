@@ -6280,7 +6280,7 @@ public final class KataGoRuntimeHelper {
       return engineCommand;
     }
 
-    List<String> commandParts = Utils.splitCommand(engineCommand.trim());
+    List<String> commandParts = Utils.splitCommandForRebuild(engineCommand);
     if (commandParts.isEmpty()) {
       return engineCommand;
     }

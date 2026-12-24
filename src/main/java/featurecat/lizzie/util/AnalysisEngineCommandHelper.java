@@ -33,8 +33,7 @@ public final class AnalysisEngineCommandHelper {
     if (engineData.useJavaSSH) {
       return Result.failure(message("AnalysisEngineCommandHelper.remoteUnsupported"));
     }
-    List<String> command =
-        Utils.splitCommand(engineData.commands == null ? "" : engineData.commands.trim());
+    List<String> command = Utils.splitCommandForRebuild(engineData.commands);
     if (command.isEmpty()) {
       return Result.failure(message("AnalysisEngineCommandHelper.emptyCommand"));
     }
@@ -132,7 +131,7 @@ public final class AnalysisEngineCommandHelper {
       return Result.failure(message("AnalysisEngineCommandHelper.noEngineSelected"));
     }
 
-    List<String> parts = Utils.splitCommand(command);
+    List<String> parts = Utils.splitCommandForRebuild(command);
     if (parts.isEmpty()) {
       parts.add(enginePath.toAbsolutePath().normalize().toString());
       parts.add("analysis");
@@ -415,8 +414,7 @@ public final class AnalysisEngineCommandHelper {
   }
 
   private static String normalizeCommand(String command) {
-    List<String> parts = Utils.splitCommand(command == null ? "" : command.trim());
-    return Utils.joinCommand(parts);
+    return Utils.joinCommand(Utils.splitCommandForRebuild(command));
   }
 
   private static boolean containsToken(List<String> command, String token) {
