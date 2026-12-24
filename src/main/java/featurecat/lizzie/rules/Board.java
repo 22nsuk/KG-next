@@ -959,6 +959,20 @@ public class Board {
    * @param size
    */
   public void reopen(int width, int height) {
+    reopen(width, height, false);
+  }
+
+  /**
+   * Like {@link #reopen}, but only while the board has nothing to keep. The check and the change are
+   * one step, so a game that another thread has just loaded stays.
+   *
+   * @return whether the board was opened again
+   */
+  public boolean reopenIfEmpty(int width, int height) {
+    return reopen(width, height, true);
+  }
+
+  private boolean reopen(int width, int height, boolean onlyIfEmpty) {
     width = (width >= 2) ? width : 19;
     height = (height >= 2) ? height : 19;
 
@@ -970,8 +984,8 @@ public class Board {
     EngineForwardingPlan forwarding;
     synchronized (this) {
       resizeNeeded = width != boardWidth || height != boardHeight;
-      if (!resizeNeeded) {
-        return;
+      if (!resizeNeeded || (onlyIfEmpty && !hasNothingToKeep())) {
+        return false;
       }
       boardWidth = width;
       boardHeight = height;
@@ -985,6 +999,23 @@ public class Board {
     forwarding.withEngineResize(boardWidth, boardHeight).forward();
     Lizzie.frame.redrawBoardrendererBackground();
     Lizzie.frame.refresh();
+    return true;
+  }
+
+  /**
+   * Empties the board at this size and puts a whole game on it in one step. Whoever takes the board
+   * lock finds the game before or the game after, never the empty board between them.
+   */
+  void replaceGame(int width, int height, Consumer<BoardHistoryList> game) {
+    EngineForwardingPlan forwarding;
+    synchronized (this) {
+      forwarding =
+          width == boardWidth && height == boardHeight
+              ? clearBoardState(false)
+              : resizeOnlyBoard(width, height);
+      game.accept(history);
+    }
+    forwarding.forward();
   }
 
   public void reopenOnlyBoard(int width, int height) {
