@@ -811,6 +811,28 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** The engines take a while to stop, and a game can be opened meanwhile. */
+  @ParameterizedTest
+  @CsvSource({"19, 13", "9, 13", "9, 19"})
+  void aGameLoadedWhileThePairStopsStays(
+      int gameSize, int engineSize, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.state.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
+      BoardData start = BoardData.empty(gameSize, gameSize);
+      start.stones[0] = Stone.BLACK;
+      BoardHistoryList loaded = new BoardHistoryList(start);
+      pair.state.previousForegroundEngine.onForceQuit = () -> pair.state.board.setHistory(loaded);
+      EngineData next = pair.entry("next");
+      next.width = next.height = engineSize;
+      pair.save(next, pair.entry("S"));
+      pair.awaitPair("next", "S");
+      assertSame(loaded, pair.state.board.getHistory());
+      assertEquals(gameSize, Board.boardWidth);
+      assertEquals(gameSize, Lizzie.leelaz.width);
+      assertEquals(gameSize, Lizzie.leelaz2.width);
+    }
+  }
+
   /** A secondary that was turned off is neither synchronized with nor brought back. */
   @ParameterizedTest
   @ValueSource(strings = {"chosen", "removed", "edited"})
@@ -12167,6 +12189,17 @@ class EngineManagerLifecycleReservationTest {
     public void clear(boolean isEngineGame) {
       clearCount++;
       setHistory(new BoardHistoryList(BoardData.empty(Board.boardWidth, Board.boardHeight)));
+    }
+
+    /** The real decision, with the clear above: this board has no window to reset. */
+    @Override
+    public int[] reopenOnlyBoardIfEmpty(int width, int height) {
+      if (hasNothingToKeep() && (width != Board.boardWidth || height != Board.boardHeight)) {
+        Board.boardWidth = width;
+        Board.boardHeight = height;
+        clear(false);
+      }
+      return new int[] {Board.boardWidth, Board.boardHeight};
     }
 
     @Override
