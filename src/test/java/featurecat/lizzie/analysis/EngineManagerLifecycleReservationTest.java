@@ -46,6 +46,7 @@ import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -75,11 +76,11 @@ class EngineManagerLifecycleReservationTest {
   private boolean previousFixtureEmpty;
   private int previousFixtureEngineNo;
   private int previousFixtureEngineNo2;
-  private int previousProcessCount;
+  private Set<Process> previousProcesses;
 
   @BeforeEach
   void installHeadlessEngineMenu() {
-    previousProcessCount = AnalysisResourceCoordinator.activeLocalComputeProcessCount();
+    previousProcesses = AnalysisResourceCoordinatorTestAccess.liveLocalComputeProcesses();
     previousEngineMenu = Menu.engineMenu;
     previousFixtureConfig = Lizzie.config;
     previousFixtureBoard = Lizzie.board;
@@ -107,9 +108,13 @@ class EngineManagerLifecycleReservationTest {
   /** The classes that run later in this process count the engines that are running. */
   @AfterEach
   void leavesNoEngineRunning() throws InterruptedException {
-    awaitCondition(
-        () -> AnalysisResourceCoordinator.activeLocalComputeProcessCount() <= previousProcessCount,
-        () -> "this test left an engine running");
+    java.util.function.Supplier<List<ProcessHandle.Info>> left =
+        () ->
+            AnalysisResourceCoordinatorTestAccess.liveLocalComputeProcesses().stream()
+                .filter(process -> !previousProcesses.contains(process))
+                .map(Process::info)
+                .toList();
+    awaitCondition(() -> left.get().isEmpty(), () -> "this test left running: " + left.get());
   }
 
 
@@ -1135,6 +1140,92 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /**
+   * The same rule as beside a secondary: the entry in X's place, then the next ones, then the
+   * nearest before. One with a dash has no command. An open game stays, and an empty board takes
+   * the size of the engine.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "A X B, A B, B, true", "A X, A, A, true", "A X, A, A, false", "A B X, A B, B, true",
+    "A B X, B A, A, true", "A B X, A, A, true", "A X, T, T, true", "A X B, A B-, A, true",
+    "A X B, A B-, A, false", "A X B C, A B- C, C, true", "A B X, A B-, A, true",
+    "A X, '', '', true", "A X, A-, '', true"
+  })
+  void anotherEntrySucceedsASingleEngineThatWasRemoved(
+      String before, String after, String successor, boolean hasGame,
+      @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth(before.split(" "));
+      Lizzie.config.extraMode = ExtraMode.Normal;
+      pair.choose("X", true);
+      pair.state.board.setHistory(
+          hasGame ? historyWithStone(3, 3, 6.5) : new BoardHistoryList(BoardData.empty(19, 19)));
+      BoardHistoryList game = pair.state.board.getHistory();
+      EngineManager.EngineSwitchUiSnapshot shown = pair.manager.engineSwitchUiSnapshot(true);
+      List<EngineData> saved = new ArrayList<>();
+      for (String name : after.isEmpty() ? new String[0] : after.split(" ")) {
+        EngineData entry = pair.entry(name.replace("-", ""));
+        if (name.endsWith("-")) entry.commands = "";
+        entry.width = entry.height = 13;
+        saved.add(entry);
+      }
+      pair.save(saved.toArray(EngineData[]::new));
+      if (successor.isEmpty()) {
+        assertTrue(EngineManager.isEmpty);
+        assertSame(shown, pair.manager.engineSwitchUiSnapshot(true), "no switch was asked for");
+      } else {
+        pair.awaitPrimary(successor);
+        assertEquals(hasGame ? 19 : 13, Lizzie.leelaz.width);
+      }
+      assertEquals(hasGame ? 19 : 13, Board.boardWidth);
+      if (hasGame) assertSame(game, pair.state.board.getHistory());
+      assertNull(Lizzie.leelaz2);
+    }
+  }
+
+  /** The list starts B by itself too, for its preload or as the secondary of two-engine mode. */
+  @ParameterizedTest
+  @CsvSource({
+    "A B X, preload", "A X B, preload", "A B X, secondary", "A X B, secondary",
+    "A B X, secondary that was turned off"
+  })
+  void aSuccessorThatRanInTheBackgroundIsStartedOnlyOnce(
+      String before, String background, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth(before.split(" "));
+      if (!background.equals("preload")) pair.choose("B", false);
+      if (background.endsWith("off")) pair.manager.killThisEngines2();
+      Lizzie.config.extraMode = ExtraMode.Normal;
+      pair.choose("X", true);
+      EngineData successor = pair.entry("B");
+      successor.preload = background.equals("preload");
+      pair.save(pair.entry("A"), successor);
+      pair.awaitPrimary("B");
+      assertNull(Lizzie.leelaz2);
+    }
+  }
+
+  /** The start of X was accepted, so it ends before the list without X is used. */
+  @Test
+  void anotherEntrySucceedsASingleEngineThatWasRemovedWhileItStarted(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "B", "X");
+      Lizzie.config.extraMode = ExtraMode.Normal;
+      Files.delete(pair.state.startupGate);
+      pair.request("X", true);
+      Leelaz removed = pair.manager.engineList.get(2);
+      pair.save("A", "B");
+      assertTrue(pair.manager.engineList.contains(removed), "the start keeps its list");
+      Files.writeString(pair.state.startupGate, "ready");
+      pair.awaitPrimary("B");
+      assertFalse(removed.isStarted());
+    }
+  }
+
   @Test
   void anotherEntryTakesOverWhenThePrimarysOwnLosesItsCommand(
       @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
@@ -1929,10 +2020,22 @@ class EngineManagerLifecycleReservationTest {
       assertTrue(Lizzie.leelaz2.isStarted() && Lizzie.leelaz2.isLoaded());
     }
 
+    /** Only an engine in use may run without an entry. The cleanup would hide any other. */
     @Override
-    public void close() {
-      state.restore();
-      LizzieFrame.boardRenderer = previousRenderer;
+    public void close() throws InterruptedException {
+      java.util.function.Supplier<List<String>> left =
+          () ->
+              manager.createdEngines.stream()
+                  .filter(engine -> engine != Lizzie.leelaz && engine != Lizzie.leelaz2)
+                  .filter(engine -> !manager.engineList.contains(engine) && engine.isStarted())
+                  .map(engine -> engine.oriEnginename)
+                  .toList();
+      try {
+        awaitCondition(() -> left.get().isEmpty(), () -> "still running: " + left.get());
+      } finally {
+        state.restore();
+        LizzieFrame.boardRenderer = previousRenderer;
+      }
     }
   }
 
