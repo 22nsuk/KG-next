@@ -24,24 +24,55 @@ public final class DamagedRecordException extends IOException {
 
   /** Called on the shared save worker. Makes way for the next save and keeps the content. */
   public Path setAside() throws IOException {
-    return keep(record, true);
-  }
-
-  /** Called on the shared save worker, for a record that recovery may be about to replace. */
-  public static Path keepCopy(Path record) throws IOException {
-    return keep(record, false);
-  }
-
-  private static Path keep(Path record, boolean move) throws IOException {
     for (int suffix = 0; ; suffix++) {
       Path kept =
           record.resolveSibling(
               record.getFileName() + ".unreadable-backup" + (suffix == 0 ? "" : "." + suffix));
       try {
-        return move ? Files.move(record, kept) : Files.copy(record, kept);
+        return Files.move(record, kept);
       } catch (FileAlreadyExistsException existing) {
         // An earlier one stays too.
       }
+    }
+  }
+
+  /**
+   * Called on the shared save worker, for a record that is not damaged but may be the newest one and
+   * about to be replaced. The copy, such as {@code autoGame1-copy.sgf}, can be opened as it is.
+   * Trying again does not add another copy of the same content.
+   */
+  public static void keepCopy(Path record) throws IOException {
+    String name = record.getFileName().toString();
+    int extension = name.lastIndexOf('.');
+    for (int suffix = 1; ; suffix++) {
+      Path copy =
+          record.resolveSibling(
+              name.substring(0, extension)
+                  + "-copy"
+                  + (suffix == 1 ? "" : "-" + suffix)
+                  + name.substring(extension));
+      try {
+        Files.copy(record, copy);
+        return;
+      } catch (FileAlreadyExistsException existing) {
+        if (hasSameContent(record, copy)) return;
+      } catch (IOException failure) {
+        try {
+          Files.deleteIfExists(copy);
+        } catch (IOException cleanupFailure) {
+          failure.addSuppressed(cleanupFailure);
+        }
+        throw failure;
+      }
+    }
+  }
+
+  /** A copy that cannot be read counts as another one. A record that cannot fails when copied. */
+  private static boolean hasSameContent(Path record, Path copy) {
+    try {
+      return Files.mismatch(record, copy) == -1;
+    } catch (IOException unreadable) {
+      return false;
     }
   }
 }
