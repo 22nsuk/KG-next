@@ -780,16 +780,19 @@ class EngineManagerLifecycleReservationTest {
 
   /** Stones placed before the first move are a game too, although it has only one node. */
   @ParameterizedTest
-  @ValueSource(strings = {"none", "moves", "stones placed", "start stones"})
+  @ValueSource(strings = {"none", "no start stones", "moves", "stones placed", "start stones"})
   void theSuccessorOfAPairsPrimaryTakesItsBoardSizeOnlyWithoutAGame(
       String held, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
-    boolean game = !held.equals("none");
+    boolean game = !held.startsWith("no");
     try (RunningPair pair = new RunningPair(root, "P", "S")) {
       if (held.equals("stones placed")) {
         pair.state.board.setHistory(historyWithStone(3, 3, 6.5));
       } else if (!held.equals("moves")) {
         pair.state.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
-        pair.state.board.hasStartStone = game;
+        // A handicap of 0 leaves the flag on without a stone.
+        pair.state.board.hasStartStone = !held.equals("none");
+        pair.state.board.startStonelist = new ArrayList<>();
+        if (game) pair.state.board.setStartListStone(new int[] {3, 3}, true);
       }
       BoardHistoryList before = pair.state.board.getHistory();
       EngineData next = pair.entry("next");
