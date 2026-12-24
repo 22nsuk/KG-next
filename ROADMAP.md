@@ -1,8 +1,8 @@
 # Roadmap
 
-`LizzieYzy Next` 的目标不是做一个“临时修一下就放着”的分支，而是把原来很多人还在用的 `lizzieyzy` 主链路继续维护下去。
+`KG-next` 的目标不是做一个“临时修一下就放着”的分支，而是把原来很多人还在用的 `lizzieyzy` 主链路继续维护下去。
 
-The goal of `LizzieYzy Next` is not a one-off patch. It is a maintained continuation focused on the workflow real users still depend on.
+The goal of `KG-next` is not a one-off patch. It is a maintained continuation focused on the workflow real users still depend on.
 
 ## Current Priorities
 
