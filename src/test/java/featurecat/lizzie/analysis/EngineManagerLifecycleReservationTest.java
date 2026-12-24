@@ -1021,22 +1021,8 @@ class EngineManagerLifecycleReservationTest {
       Map<String, OrderedStartLeelaz> created = pair.orderStarts();
       pair.replaceBoth("A", "B", "C");
       OrderedStartLeelaz started = created.get("B");
-      if (secondary.equals("in place of another")) pair.choose("C", false);
-      if (secondary.equals("restarted")) {
-        started.mayStart.countDown();
-        pair.choose("B", false);
-        started.holdNextStart();
-      }
-      Thread request =
-          new Thread(
-              () -> {
-                if (secondary.equals("restarted")) pair.manager.reStartEngine2();
-                else pair.manager.switchEngine(1, false);
-              });
-      request.start();
+      Thread request = pair.requestHeldSecondary(secondary, started);
       try {
-        assertTrue(started.startRequested.await(10, TimeUnit.SECONDS));
-        assertSame(started, Lizzie.leelaz2);
         Lizzie.leelaz.sendCommand("komi 5.5");
         awaitCondition(() -> pair.timesSent("komi 5.5") == 1);
       } finally {
@@ -1047,6 +1033,35 @@ class EngineManagerLifecycleReservationTest {
       assertEquals(1, pair.timesSent("komi 5.5"));
       Lizzie.leelaz.sendCommand("komi 4.5");
       awaitCondition(() -> pair.timesSent("komi 4.5") == 2);
+    }
+  }
+
+  /** The restore drops the move of the user, so the primary would answer without knowing it. */
+  @ParameterizedTest
+  @ValueSource(strings = {"added", "in place of another", "restarted"})
+  void thePrimaryAnswersNoMoveThatItWasNotToldWhileTheSecondaryStarts(
+      String secondary, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      Map<String, OrderedStartLeelaz> created = pair.orderStarts();
+      pair.replaceBoth("A", "B", "C");
+      Thread request = pair.requestHeldSecondary(secondary, created.get("B"));
+      Leelaz primary = Lizzie.leelaz;
+      try {
+        // What the board does with a move of the user in a game against the engine.
+        primary.playMove(Stone.BLACK, "C17", true, false);
+        assertFalse(primary.genmove("W", false));
+        assertFalse(primary.isThinking);
+      } finally {
+        created.get("B").mayStart.countDown();
+        request.join();
+      }
+      pair.awaitChosen("B", false);
+      assertEquals(0, pair.timesSent("play B C17"));
+      assertEquals(0, pair.timesSent("genmove W"));
+
+      primary.isKatago = Lizzie.leelaz2.isKatago = false;
+      assertTrue(primary.genmove("W", false));
+      awaitCondition(() -> pair.timesSent("genmove W") == 2);
     }
   }
 
@@ -1791,6 +1806,26 @@ class EngineManagerLifecycleReservationTest {
             return engine;
           };
       return created;
+    }
+
+    /** The start of B, the second entry, waits for the test. */
+    private Thread requestHeldSecondary(String how, OrderedStartLeelaz started) throws Exception {
+      if (how.equals("in place of another")) choose("C", false);
+      if (how.equals("restarted")) {
+        started.mayStart.countDown();
+        choose("B", false);
+        started.holdNextStart();
+      }
+      Thread request =
+          new Thread(
+              () -> {
+                if (how.equals("restarted")) manager.reStartEngine2();
+                else manager.switchEngine(1, false);
+              });
+      request.start();
+      assertTrue(started.startRequested.await(10, TimeUnit.SECONDS));
+      assertSame(started, Lizzie.leelaz2);
+      return request;
     }
 
     private long timesSent(String command) {
