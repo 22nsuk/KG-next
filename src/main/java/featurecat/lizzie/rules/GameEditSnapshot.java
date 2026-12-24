@@ -3,6 +3,7 @@ package featurecat.lizzie.rules;
 import featurecat.lizzie.analysis.GameInfo;
 import featurecat.lizzie.enginegame.EngineGameRecord;
 import featurecat.lizzie.enginegame.EngineGameRecordContext;
+import featurecat.lizzie.gui.LizzieFrame;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -88,7 +89,8 @@ public final class GameEditSnapshot {
   /**
    * Whether a file of this game would hold nothing that somebody made: no move, stone, comment,
    * mark, name or result. An engine fills in the size and the komi, so they do not count, not even
-   * when they were chosen by hand. What only an undo or a redo can bring back is not in a file.
+   * when they were chosen by hand. What only an undo or a redo can bring back is not in a file. An
+   * online room gives its board the names of the players before the first move.
    */
   public static boolean holdsNoGame(Board board) {
     requireEventThread();
@@ -100,7 +102,7 @@ public final class GameEditSnapshot {
     return hasNoStones()
         && isBlank(nodes[0].comment())
         && nodes[0].properties().isEmpty()
-        && (metadata == null || metadata.holdsNothing());
+        && (metadata == null || LizzieFrame.urlSgf || metadata.holdsNothing());
   }
 
   private static boolean isBlank(String text) {

@@ -142,9 +142,12 @@ public final class AutomaticSaveIntent {
   }
 
   private static String digest(String sgf) {
+    return digest(sgf.getBytes(StandardCharsets.UTF_8));
+  }
+
+  static String digest(byte[] content) {
     try {
-      return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-          .digest(sgf.getBytes(StandardCharsets.UTF_8)));
+      return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content));
     } catch (NoSuchAlgorithmException impossible) {
       throw new IllegalStateException("SHA-256 is unavailable", impossible);
     }

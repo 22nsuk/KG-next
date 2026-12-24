@@ -768,6 +768,96 @@ class AutomaticSaveRecoveryTest {
     assertTrue(frame.loadedSgf.contains("CURRENT_SESSION"));
   }
 
+  /** Deleting leaves the file, but the user must not see the game again. */
+  @Test
+  void theExitRecordThatWasDeletedDoesNotOpenAgain() throws Exception {
+    frame.restoreStartupGame(new String[0]);
+    assertRecovered();
+    assertEquals(NEW, frame.loadedSgf);
+    delete(1);
+    assertTrue(frame.getTempGameList().isEmpty());
+    SwingUtilities.invokeAndWait(() -> Lizzie.board.clear(false));
+    assertTrue(frame.saveAutoGame(1), "the app can close");
+    assertEquals(NEW, Files.readString(slot(1, "sgf")), "deleting leaves the file");
+
+    restart();
+    assertNull(frame.loadedFile);
+    assertNull(frame.recoveryWarning);
+    assertTrue(frame.saveAutoGame(2));
+    assertNull(frame.loadedFile);
+
+    setCurrentBoard();
+    assertTrue(frame.saveAutoGame(1), "a new game replaces it");
+    assertFalse(Files.exists(slot("autoGame1-copy.sgf")), "without keeping it");
+    assertEquals(1, frame.getTempGameList().size());
+    restart();
+    assertTrue(frame.loadedSgf.contains("CURRENT_SESSION"));
+  }
+
+  /** The list shows the periodic record while it could not be moved to the exit record. */
+  @Test
+  void thePeriodicRecordThatWasDeletedLeavesTheExitRecord() throws Exception {
+    Files.delete(slot(1, "sgf"));
+    Files.createDirectory(slot(1, "sgf"));
+    Files.writeString(slot(1, "sgf").resolve("keep"), "blocks the recovery");
+    frame.restoreStartupGame(new String[0]);
+    assertEquals(2, frame.getTempGameList().get(0).index);
+    delete(2);
+    Files.delete(slot(1, "sgf").resolve("keep"));
+    Files.delete(slot(1, "sgf"));
+
+    restart();
+    assertNull(frame.loadedFile, "the only file left is the deleted one");
+    Files.writeString(slot(1, "sgf"), OLD);
+    restart();
+    assertEquals(OLD, frame.loadedSgf);
+
+    setCurrentBoard();
+    assertTrue(frame.saveAutoGame(2));
+    restart();
+    assertTrue(frame.loadedSgf.contains("CURRENT_SESSION"));
+  }
+
+  private void delete(int index) throws Exception {
+    assertTrue(frame.deleteAutomaticGameAsync(index).get(5, TimeUnit.SECONDS));
+  }
+
+  private void restart() throws Exception {
+    SwingUtilities.invokeAndWait(
+        () -> Lizzie.board.setHistory(new BoardHistoryList(BoardData.empty(5, 5))));
+    config.saveBoard = new JSONObject(Files.readString(metadataFile()));
+    config.saveBoardConfig = config.saveBoard.getJSONObject("save");
+    frame = RulesLayerTestHarness.allocate(RecoveryFrame.class);
+    Lizzie.frame = frame;
+    frame.restoreStartupGame(new String[0]);
+  }
+
+  /** The room gives its board a size and the names of the players before the first move. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void anOnlineRoomWithoutAMoveLeavesTheRecordsAlone(boolean resume) throws Exception {
+    config.autoResume = resume;
+    failTheFirstRecoveryOnAnEmptyBoard();
+    boolean previousOnline = LizzieFrame.urlSgf;
+    try {
+      SwingUtilities.invokeAndWait(
+          () -> {
+            Lizzie.board.reopenOnlyBoard(13, 13);
+            LizzieFrame.urlSgf = true;
+            Lizzie.board.getHistory().getGameInfo().setPlayerBlack("black in the room");
+            Lizzie.board.getHistory().getGameInfo().setPlayerWhite("white in the room");
+          });
+      assertFalse(Lizzie.board.hasNothingToKeep());
+      assertTheNextSaveChangesNothing();
+      SwingUtilities.invokeAndWait(
+          () -> Lizzie.board.getHistory().getStart().getData().comment = "written by the user");
+      assertTrue(frame.saveAutoGame(1));
+      assertTrue(Files.readString(slot(1, "sgf")).contains("written by the user"));
+    } finally {
+      LizzieFrame.urlSgf = previousOnline;
+    }
+  }
+
   private Path lock(int index) throws IOException {
     Path locked = slot(index, "sgf");
     if (index == 1) Files.delete(slot(2, "sgf"));

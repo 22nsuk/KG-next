@@ -192,7 +192,9 @@ An automatic record is only ever replaced by a game. A board whose file would ho
 no move, stone, comment, mark, player name or result is not written, and that save
 succeeds without touching any record, whatever state they are in and whether or not
 the last game is resumed at startup. Size and komi do not count, even when chosen by
-hand, because an engine sets them too. A comment, a name or a result alone counts.
+hand, because an engine sets them too. A comment, a name or a result alone counts,
+except that names and a result do not while an online game is followed: the site
+sends them before the first move.
 
 `GameEditSnapshot.holdsNoGame()` answers that. `Board.hasNothingToKeep()` answers
 another question, whether opening or resizing may replace the board, and therefore
@@ -209,6 +211,20 @@ A game never waits for a record that cannot be recovered. Before it is written:
   makes the next start prefer it.
 - Only when that fails too, or the manifest cannot be written, does the save fail
   and cancel shutdown. No record has been lost then.
+
+#### Records that were deleted from the list
+
+Deleting an automatic record from the saved-game list leaves its file. The manifest
+gets index -2, as in older versions, and the SHA-256 of the file. While both match,
+the record does not open, needs no copy and may be replaced. When the exit record
+was deleted, an older periodic record does not take its place. The next save to the
+slot makes it an ordinary record again.
+
+Anything less certain protects the game: another content, for example of a save that
+stopped before the manifest, a file that could not be read when it was deleted, an
+index that an older version wrote, or a pending intent for that slot. While the
+intent itself is damaged, a new game is saved only after every record was copied, the
+deleted one included.
 
 #### Damaged records
 
@@ -316,10 +332,10 @@ waiters retain interruption status after receiving the actual result.
   metadata/preview state, restart, unreadable evidence, failure/retry, concurrent
   stale captures, authored edits and configuration ownership. Ordinary saved-list
   orphan/cursor behavior is characterized without claiming automatic repair.
-- `AutomaticRecordCombinationTest`: 4,480 combinations of the board, both records,
-  the intent, the resume setting and a periodic save before the final one. Closing
-  always succeeds, no game that nothing newer replaces is lost, and a new game opens
-  at the next start.
+- `AutomaticRecordCombinationTest`: 16,520 combinations of the board, both records,
+  the intent, the resume setting, a periodic save before the final one and a deletion
+  from the list. Closing always succeeds, no game that nothing newer replaces is lost,
+  a deleted game does not open and a new game opens at the next start.
 - `HumanSlGameControllerIntegrationTest`: automatic recovery uses the real
   Coach teardown and file loader to check blocked fallback writes, failed
   teardown/retry, and edits or configuration replacement during deferred reload.

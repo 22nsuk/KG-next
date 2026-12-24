@@ -9,6 +9,7 @@ import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.SgfSaveTestSupport;
 import featurecat.lizzie.util.AutomaticSaveIntent;
+import featurecat.lizzie.util.DeletedAutomaticRecord;
 import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -28,8 +29,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Every state of the board, both automatic records, the save intent and the resume setting, instead
- * of chosen examples. A session starts, the board changes, the app saves and closes, and the next
+ * Every state of the board, both automatic records, the save intent, the resume setting and what the
+ * user deleted from the list, instead of chosen examples. A session starts, the board changes, the app saves and closes, and the next
  * session starts.
  */
 class AutomaticRecordCombinationTest {
@@ -71,9 +72,41 @@ class AutomaticRecordCombinationTest {
     UNREADABLE
   }
 
+  /** What the saved-game list says about a deletion. */
+  private enum Deletion {
+    NONE,
+    EXIT,
+    PERIODIC,
+    /** The exit record was deleted, and then a save replaced it but never reached the manifest. */
+    EXIT_BEFORE_THE_GAME,
+    /** An older version deleted the exit record and wrote nothing but the index. */
+    EXIT_WITHOUT_CONTENT
+  }
+
   private record Combination(
       BoardState board, Record exit, Record periodic, boolean active, Intent intent,
-      boolean resume, boolean periodicSaveFirst) {}
+      boolean resume, boolean periodicSaveFirst, Deletion deletion) {
+    boolean isPossible() {
+      // A valid intent names the game that was written after it.
+      if (intent == Intent.FOR_EXIT && exit != Record.GAME) return false;
+      if (intent == Intent.FOR_PERIODIC && periodic != Record.GAME) return false;
+      return switch (deletion) {
+        case NONE -> true;
+        // Deleting the periodic record also makes it inactive.
+        case PERIODIC -> periodic != Record.ABSENT && !active;
+        default -> exit != Record.ABSENT;
+      };
+    }
+
+    /** A pending intent for the same record says that it was saved again after the deletion. */
+    boolean isDeleted(String game) {
+      return game.equals(EXIT)
+          ? deletion == Deletion.EXIT && exit == Record.GAME && intent != Intent.FOR_EXIT
+          : deletion == Deletion.PERIODIC
+              && periodic == Record.GAME
+              && intent != Intent.FOR_PERIODIC;
+    }
+  }
 
   @TempDir Path directory;
   private RulesLayerTestHarness rules;
@@ -103,20 +136,23 @@ class AutomaticRecordCombinationTest {
   @Test
   void closingAlwaysWorksAndNoCombinationLosesTheLastGameOrTheNewOne() throws Exception {
     List<String> problems = new ArrayList<>();
+    int failed = 0;
     int combinations = 0;
     for (Combination combination : combinations()) {
       combinations++;
+      int before = problems.size();
       try {
         check(combination, problems);
       } catch (Exception | AssertionError failure) {
         problems.add(combination + ": " + failure);
       }
+      if (problems.size() > before) failed++;
     }
-    assertTrue(combinations > 2000, "ran " + combinations);
+    assertTrue(combinations > 10000, "ran " + combinations);
     assertEquals(
         "",
         String.join("\n", problems.subList(0, Math.min(25, problems.size()))),
-        problems.size() + " of " + combinations + " combinations");
+        failed + " of " + combinations + " combinations, " + problems.size() + " problems");
   }
 
   private static List<Combination> combinations() {
@@ -126,13 +162,14 @@ class AutomaticRecordCombinationTest {
         for (Record periodic : Record.values()) {
           for (boolean active : new boolean[] {false, true}) {
             for (Intent intent : Intent.values()) {
-              // A valid intent names the game that was written after it.
-              if (intent == Intent.FOR_EXIT && exit != Record.GAME) continue;
-              if (intent == Intent.FOR_PERIODIC && periodic != Record.GAME) continue;
               for (boolean resume : new boolean[] {false, true}) {
                 for (boolean first : new boolean[] {false, true}) {
-                  all.add(
-                      new Combination(board, exit, periodic, active, intent, resume, first));
+                  for (Deletion deletion : Deletion.values()) {
+                    Combination combination =
+                        new Combination(
+                            board, exit, periodic, active, intent, resume, first, deletion);
+                    if (combination.isPossible()) all.add(combination);
+                  }
                 }
               }
             }
@@ -150,6 +187,7 @@ class AutomaticRecordCombinationTest {
     config.autoResume = combination.resume();
     var frame = start();
     boolean opened = frame.loadedSgf != null;
+    checkNothingDeletedOpened(combination, frame.loadedSgf, problems);
     change(combination.board());
     if (combination.periodicSaveFirst()) {
       frame.saveAutoGame(2);
@@ -176,11 +214,15 @@ class AutomaticRecordCombinationTest {
     // A damaged record is tried first. The first periodic save sets it aside and opens the next.
     if (next.loadedSgf == null) next.saveAutoGame(2);
     SwingUtilities.invokeAndWait(() -> {});
+    checkNothingDeletedOpened(combination, next.loadedSgf, problems);
     if (combination.board().holdsNewContent) {
       if (!holdsTheNewContent(combination.board())) {
         problems.add(combination + ": the new game does not open, but " + next.loadedSgf);
       }
-    } else if (last.size() == 1 && kept.containsAll(last) && isReadable(combination)) {
+    } else if (last.size() == 1
+        && kept.containsAll(last)
+        && isReadable(combination)
+        && !mayBeOlderThanTheDeletedGame(combination)) {
       if (next.loadedSgf == null || !next.loadedSgf.contains(last.iterator().next())) {
         problems.add(combination + ": " + last + " does not open, but " + next.loadedSgf);
       }
@@ -192,6 +234,23 @@ class AutomaticRecordCombinationTest {
           problems.add(combination + ": the next start lost " + game);
         }
       }
+    }
+  }
+
+  private static void checkNothingDeletedOpened(
+      Combination combination, String loaded, List<String> problems) {
+    if (loaded == null) return;
+    for (String game : List.of(EXIT, PERIODIC)) {
+      if (combination.isDeleted(game) && loaded.contains(game)) {
+        problems.add(combination + ": opened the deleted " + game);
+      }
+    }
+    // The exit record was the last game. The older periodic one must not take its place.
+    if (combination.isDeleted(EXIT)
+        && combination.intent() == Intent.NONE
+        && !combination.active()
+        && loaded.contains(PERIODIC)) {
+      problems.add(combination + ": opened an older game instead of the deleted one");
     }
   }
 
@@ -214,11 +273,19 @@ class AutomaticRecordCombinationTest {
         }
       }
     }
+    games.removeIf(combination::isDeleted);
     return games;
   }
 
   private static boolean holdsGame(Record record) {
     return record == Record.GAME || record == Record.UNREADABLE;
+  }
+
+  /** Nobody can tell then whether the inactive periodic record is newer. It is only kept. */
+  private static boolean mayBeOlderThanTheDeletedGame(Combination combination) {
+    return combination.deletion() == Deletion.EXIT
+        && combination.intent() == Intent.DAMAGED
+        && !combination.active();
   }
 
   private static boolean isReadable(Combination combination) {
@@ -308,10 +375,23 @@ class AutomaticRecordCombinationTest {
           .put("save-auto-game-move-number" + index, 1)
           .put("save-auto-game-move-list" + index, "");
     }
+    Path exit = save.resolve("autoGame1.sgf");
+    Path periodic = save.resolve("autoGame2.sgf");
+    if (combination.deletion() == Deletion.EXIT_BEFORE_THE_GAME) {
+      Files.writeString(exit, "(;SZ[5]C[DELETED_BEFORE])");
+      DeletedAutomaticRecord.mark(config.saveBoardConfig, 1, exit);
+      Files.delete(exit);
+    }
+    writeRecord(combination.exit(), exit, EXIT);
+    writeRecord(combination.periodic(), periodic, PERIODIC);
+    switch (combination.deletion()) {
+      case EXIT -> DeletedAutomaticRecord.mark(config.saveBoardConfig, 1, exit);
+      case PERIODIC -> DeletedAutomaticRecord.mark(config.saveBoardConfig, 2, periodic);
+      case EXIT_WITHOUT_CONTENT -> config.saveBoardConfig.put("save-auto-game-index1", -2);
+      case NONE, EXIT_BEFORE_THE_GAME -> {}
+    }
     config.saveBoard = new JSONObject().put("save", config.saveBoardConfig);
     config.saveTempBoard();
-    writeRecord(combination.exit(), save.resolve("autoGame1.sgf"), EXIT);
-    writeRecord(combination.periodic(), save.resolve("autoGame2.sgf"), PERIODIC);
     Path marker = save.resolve("automatic-save-intent.json");
     switch (combination.intent()) {
       case NONE -> {}

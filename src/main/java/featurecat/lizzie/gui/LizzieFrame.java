@@ -4538,14 +4538,25 @@ public class LizzieFrame extends JFrame {
     resumeRecoveredAutomaticGame();
   }
 
+  /** Null when no record holds a last game, or when the user deleted it from the list. */
   private File recoveredAutomaticGameFile() {
-    File file = resolveAutoSaveFile(previousAutoSaveIndex(), "sgf");
-    return file.exists() ? file : resolveAutoSaveFile(2, "sgf");
+    int index = previousAutoSaveIndex();
+    if (autoSaveIntentIndex == 0 && isAutomaticRecordDeleted(Lizzie.config, index)) return null;
+    File file = resolveAutoSaveFile(index, "sgf");
+    if (file.exists()) return file;
+    File periodic = resolveAutoSaveFile(2, "sgf");
+    return periodic.exists() && !isAutomaticRecordDeleted(Lizzie.config, 2) ? periodic : null;
+  }
+
+  private static boolean isAutomaticRecordDeleted(Config config, int index) {
+    return featurecat.lizzie.util.DeletedAutomaticRecord.isDeleted(
+        config.saveBoardConfig, index,
+        savedGameFile(config.getWorkDirectory(), true, index, "sgf").toPath());
   }
 
   private boolean resumeRecoveredAutomaticGame() {
     File file = recoveredAutomaticGameFile();
-    if (!file.exists()) return false;
+    if (file == null) return false;
     commitCommentDraft();
     if (!loadFile(file, true, true)) return false;
     while (Lizzie.board.nextMove(false))
@@ -15302,6 +15313,30 @@ public class LizzieFrame extends JFrame {
         });
   }
 
+  /** The file stays, but the last game that was deleted neither opens nor has to be kept. */
+  public java.util.concurrent.CompletableFuture<Boolean> deleteAutomaticGameAsync(int index) {
+    return onSavedGameOwner(
+        () -> {
+          Config config = Lizzie.config;
+          Path record = savedGameFile(config.getWorkDirectory(), true, index, "sgf").toPath();
+          return SgfSaveCoordinator.<Config.SavedBoardSave>submitPreparedSave(
+                  () -> {
+                    JSONObject candidate = new JSONObject(config.saveBoardConfig.toString());
+                    Config.SavedBoardSave metadata = config.prepareTempBoardSave(candidate);
+                    return () -> {
+                      featurecat.lizzie.util.DeletedAutomaticRecord.mark(candidate, index, record);
+                      Config.SavedBoardSave marked = metadata.withSave(candidate);
+                      marked.write();
+                      return marked;
+                    };
+                  },
+                  () -> true,
+                  Config.SavedBoardSave::publish,
+                  failure -> savedGameEditFailed(savedGameFailure(failure)))
+              .thenApply(metadata -> true);
+        });
+  }
+
   public void deleteAllTempGame() {
     waitForSavedGameAction(deleteAllTempGameAsync());
   }
@@ -15526,7 +15561,7 @@ public class LizzieFrame extends JFrame {
           boolean noGame = GameEditSnapshot.holdsNoGame(Lizzie.board);
           // An automatic record is only ever replaced by a game. Nothing is lost by not saving an
           // empty board or an older game that came from these records, whatever state they are in.
-          if (noGame || (unchangedFallback && recoveredAutomaticGameFile().exists())) {
+          if (noGame || (unchangedFallback && recoveredAutomaticGameFile() != null)) {
             return index == 2 && autoSaveStartupPrepared && unchangedFallback
                     && !(noGame && isBoardInLiveUse()) && !isCommentDraftOpen()
                 ? openLastGameAsync(unopened)
@@ -15550,8 +15585,8 @@ public class LizzieFrame extends JFrame {
                         AutomaticRecordWrite wanted = prepareAutomaticRecord(config, index, capture);
                         AutomaticRecordWrite instead =
                             index == 1 ? prepareAutomaticRecord(config, 2, capture) : null;
-                        boolean periodicActive =
-                            config.saveBoardConfig.optInt("save-auto-game-index2", -1) == -5;
+                        JSONObject current = config.saveBoardConfig;
+                        boolean periodicActive = current.optInt("save-auto-game-index2", -1) == -5;
                         Config.SavedBoardSave unchanged =
                             config.prepareTempBoardSave(config.saveBoardConfig);
                         return () -> {
@@ -15559,8 +15594,8 @@ public class LizzieFrame extends JFrame {
                           // or every retry would add another copy of the current game.
                           if (!recovered) unchanged.write();
                           boolean exitRecordSafe = recovered
-                              ? unopened == null || keepAutomaticRecordSafe(directory, 1)
-                              : keepUnrecoveredRecordsSafe(directory, periodicActive);
+                              ? unopened == null || keepExitRecordSafe(directory, current)
+                              : keepUnrecoveredRecordsSafe(directory, current, periodicActive);
                           return writeAutomaticRecord(directory, capture, wanted, instead, exitRecordSafe);
                         };
                       },
@@ -15597,6 +15632,13 @@ public class LizzieFrame extends JFrame {
     return new AutomaticRecordWrite(index, candidate, config.prepareTempBoardSave(candidate));
   }
 
+  /** The user may have deleted it from the list. Then nothing has to be kept. */
+  private static boolean keepExitRecordSafe(File directory, JSONObject metadata) {
+    return featurecat.lizzie.util.DeletedAutomaticRecord.isDeleted(
+            metadata, 1, savedGameFile(directory, true, 1, "sgf").toPath())
+        || keepAutomaticRecordSafe(directory, 1);
+  }
+
   private static boolean keepAutomaticRecordSafe(File directory, int index) {
     return featurecat.lizzie.util.DamagedRecordException.keepSafe(
         savedGameFile(directory, true, index, "sgf").toPath());
@@ -15608,11 +15650,12 @@ public class LizzieFrame extends JFrame {
    *
    * @return whether the exit record may be replaced; the periodic one may be when this returns
    */
-  private static boolean keepUnrecoveredRecordsSafe(File directory, boolean periodicActive)
-      throws IOException {
+  private static boolean keepUnrecoveredRecordsSafe(
+      File directory, JSONObject metadata, boolean periodicActive) throws IOException {
     Path workDirectory = directory.toPath();
     boolean undecided = featurecat.lizzie.util.AutomaticSaveIntent.exists(workDirectory);
-    boolean exitRecordSafe = keepAutomaticRecordSafe(directory, 1);
+    boolean exitRecordSafe =
+        undecided ? keepAutomaticRecordSafe(directory, 1) : keepExitRecordSafe(directory, metadata);
     if ((undecided && !exitRecordSafe)
         || ((undecided || periodicActive) && !keepAutomaticRecordSafe(directory, 2))) {
       throw new IOException("An automatic record that was not opened yet cannot be kept: " + directory);
@@ -15706,7 +15749,7 @@ public class LizzieFrame extends JFrame {
   private java.util.concurrent.CompletableFuture<Boolean> hasNoGameForFallbackAsync(
       UnresolvedAutomaticResume unresolvedResume) {
     File file = recoveredAutomaticGameFile();
-    if (!file.exists()) return java.util.concurrent.CompletableFuture.completedFuture(true);
+    if (file == null) return java.util.concurrent.CompletableFuture.completedFuture(true);
     return SgfSaveCoordinator.<String>submitSave(
             () -> featurecat.lizzie.util.SgfFileReader.read(file.toPath()),
             () -> true, ignored -> {}, ignored -> {})
@@ -16100,10 +16143,7 @@ public class LizzieFrame extends JFrame {
           public void actionPerformed(ActionEvent e) {
             // TBD未完成
             java.util.concurrent.CompletableFuture<Boolean> deletion = isAutoSave
-                ? editSavedGames((candidate, removed) -> {
-                    candidate.put("save-auto-game-index" + index, -2);
-                    return true;
-                  })
+                ? deleteAutomaticGameAsync(index)
                 : deleteTempGameAsync(index);
             finishSavedGamePanelAction(deletion, btnDelete, oriShowListPane, OriShowVariationGraph);
           }
