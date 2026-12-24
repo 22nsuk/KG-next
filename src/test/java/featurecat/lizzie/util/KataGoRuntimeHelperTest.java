@@ -4549,6 +4549,28 @@ public class KataGoRuntimeHelperTest {
   }
 
   @Test
+  void analysisOptimizationKeepsArgumentsThatContainQuotes() throws Exception {
+    Path runtimeWorkDirectory = Files.createTempDirectory("katago-helper-quoted-arguments");
+    List<String> arguments =
+        List.of("/home/O'Brien/katago", "analysis", "-model", "/srv/a \"b\"/it's.bin.gz");
+    withConfig(
+        runtimeWorkDirectory,
+        () -> {
+          for (boolean wholeGame : new boolean[] {false, true}) {
+            String command =
+                KataGoRuntimeHelper.optimizeAnalysisEngineCommand(
+                    "\"/home/O'Brien/katago\" analysis -model \"/srv/a \"'\"b\"'\"/it's.bin.gz\"\n",
+                    wholeGame ? 500 : 32,
+                    false,
+                    wholeGame);
+            List<String> parts = Utils.splitCommand(command);
+            assertEquals(arguments, parts.subList(0, 4), command);
+            assertTrue(parts.size() > 4, command);
+          }
+        });
+  }
+
+  @Test
   void wholeGameAnalysisRespectsExplicitThreadOverrides() throws Exception {
     Path runtimeWorkDirectory = Files.createTempDirectory("katago-helper-whole-game-override");
     withConfig(

@@ -6280,7 +6280,7 @@ public final class KataGoRuntimeHelper {
       return engineCommand;
     }
 
-    List<String> commandParts = Utils.splitCommand(engineCommand);
+    List<String> commandParts = Utils.splitCommand(engineCommand.trim());
     if (commandParts.isEmpty()) {
       return engineCommand;
     }
@@ -6297,7 +6297,7 @@ public final class KataGoRuntimeHelper {
     if (wholeGameThroughput && looksLikeKataGoCommand(engineCommand)) {
       List<String> measured =
           MeasuredKataGoTuning.applyWholeGame(commandParts, engineCommand, cancelled, started);
-      if (measured != commandParts) return buildCommandLine(measured);
+      if (measured != commandParts) return Utils.joinCommand(measured);
       AnalysisThreadProfile profile = resolveWholeGameAnalysisProfile();
       if (!hasAnalysisThreadOverride) {
         addOverrideDefault(
@@ -6308,7 +6308,7 @@ public final class KataGoRuntimeHelper {
         appendManagedAnalysisSearchThreads(commandParts, profile.numSearchThreadsPerAnalysisThread);
         commandChanged = true;
       }
-      return commandChanged ? buildCommandLine(commandParts) : engineCommand;
+      return commandChanged ? Utils.joinCommand(commandParts) : engineCommand;
     }
 
     if (shouldUseAppleSiliconAnalysisProfile(engineCommand)) {
@@ -6323,15 +6323,15 @@ public final class KataGoRuntimeHelper {
         appendManagedAnalysisSearchThreads(commandParts, profile.numSearchThreadsPerAnalysisThread);
         commandChanged = true;
       }
-      return buildCommandLine(commandParts);
+      return Utils.joinCommand(commandParts);
     }
 
     if (maxVisits <= 36 && !hasSearchThreadOverride) {
       appendManagedAnalysisSearchThreads(commandParts, Math.max(1, maxVisits / 10));
-      return buildCommandLine(commandParts);
+      return Utils.joinCommand(commandParts);
     }
 
-    return commandChanged ? buildCommandLine(commandParts) : engineCommand;
+    return commandChanged ? Utils.joinCommand(commandParts) : engineCommand;
   }
 
   private static void appendManagedAnalysisSearchThreads(List<String> command, int threads) {
@@ -7048,31 +7048,6 @@ public final class KataGoRuntimeHelper {
       return 15;
     }
     return Math.min(Math.max(0, Lizzie.config.limitBranchLength), maxPvLen);
-  }
-
-  private static String buildCommandLine(List<String> commands) {
-    StringBuilder builder = new StringBuilder();
-    for (int i = 0; i < commands.size(); i++) {
-      if (i > 0) {
-        builder.append(' ');
-      }
-      builder.append(quoteCommandToken(commands.get(i)));
-    }
-    return builder.toString();
-  }
-
-  private static String quoteCommandToken(String token) {
-    if (token == null) {
-      return "\"\"";
-    }
-    String trimmed = token.trim();
-    if (trimmed.isEmpty()) {
-      return "\"\"";
-    }
-    if (trimmed.indexOf(' ') >= 0 || trimmed.indexOf('\t') >= 0 || trimmed.indexOf('"') >= 0) {
-      return "\"" + trimmed.replace("\"", "\\\"") + "\"";
-    }
-    return trimmed;
   }
 
   private static boolean isAppleSiliconHost() {

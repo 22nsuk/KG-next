@@ -618,6 +618,36 @@ public class Utils {
     return commandList;
   }
 
+  /**
+   * Joins arguments into a command line that {@link #splitCommand} reads back as the same list. Only
+   * whitespace around the program name is lost, because splitCommand trims its first argument.
+   */
+  public static String joinCommand(List<String> arguments) {
+    StringBuilder command = new StringBuilder();
+    for (String argument : arguments) {
+      if (command.length() > 0) command.append(' ');
+      command.append(quoteCommandArgumentIfNeeded(argument));
+    }
+    return command.toString();
+  }
+
+  /** {@code argument} as written in a command line, quoted only when splitCommand needs it. */
+  public static String quoteCommandArgumentIfNeeded(String argument) {
+    boolean plain =
+        argument != null
+            && !argument.isEmpty()
+            && argument.chars().noneMatch(c -> c <= ' ' || c == '\'' || c == '"');
+    return plain ? argument : quoteCommandArgument(argument);
+  }
+
+  /**
+   * {@code argument} in double quotes for {@link #splitCommand}, which has no escape character: a
+   * backslash is literal, so a double quote is spliced in as {@code '"'} between quoted parts.
+   */
+  public static String quoteCommandArgument(String argument) {
+    return "\"" + (argument == null ? "" : argument.replace("\"", "\"'\"'\"")) + "\"";
+  }
+
   public static RemoteEngineData getContributeRemoteEngineData() {
     RemoteEngineData remoteData = new RemoteEngineData();
     Optional<JSONObject> remoteEngineInfoOpt =

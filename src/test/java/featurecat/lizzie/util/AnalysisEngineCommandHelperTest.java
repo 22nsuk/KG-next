@@ -387,6 +387,36 @@ class AnalysisEngineCommandHelperTest {
   }
 
   @Test
+  void keepsApostrophesInSavedEnginePaths() throws Exception {
+    Path root = Files.createDirectories(tempDir.resolve("O'Brien"));
+    String executable = root.resolve("katago").toString();
+    String model = root.resolve("model.bin.gz").toString();
+    EngineData engine =
+        engine(
+            "KataGo",
+            quote(root.resolve("katago"))
+                + " gtp -config "
+                + quote(root.resolve("gtp.cfg"))
+                + " -model "
+                + quote(root.resolve("model.bin.gz"))
+                + "\n");
+
+    AnalysisEngineCommandHelper.Result result = AnalysisEngineCommandHelper.fromSavedEngine(engine);
+
+    assertTrue(result.isSuccess(), result.getMessage());
+    assertEquals(
+        List.of(
+            executable,
+            "analysis",
+            "-config",
+            root.resolve("analysis.cfg").toString(),
+            "-model",
+            model,
+            "-quit-without-waiting"),
+        Utils.splitCommand(result.getCommand()));
+  }
+
+  @Test
   void missingEngineDirectoryDoesNotCreatePartialAnalysisConfigTree() {
     Path gtpConfig = tempDir.resolve("missing-engine").resolve("configs").resolve("gtp.cfg");
     Path analysisConfig = gtpConfig.resolveSibling("analysis.cfg");
