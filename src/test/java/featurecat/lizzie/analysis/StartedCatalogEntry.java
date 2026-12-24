@@ -5,6 +5,7 @@ import featurecat.lizzie.gui.EngineData;
 import featurecat.lizzie.util.Utils;
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.util.ArrayList;
 import java.util.List;
 import javax.swing.SwingUtilities;
@@ -75,9 +76,16 @@ final class StartedCatalogEntry implements AutoCloseable {
     Lizzie.config.leelazConfig = new JSONObject().put("engine-settings-list", saved);
   }
 
+  /** Close before replacing the engine: a rebuild that still runs reserves the current primary. */
   @Override
   public void close() {
     Lizzie.setEngineManager(previousManager);
+    // A later refresh sees the other manager and returns; wait for one that has passed that check.
+    try {
+      SwingUtilities.invokeAndWait(() -> {});
+    } catch (InterruptedException | InvocationTargetException failure) {
+      throw new AssertionError(failure);
+    }
     EngineManager.currentEngineNo = previousIndex;
     EngineManager.currentEngineNo2 = previousSecondaryIndex;
     EngineManager.isEmpty = previousEmpty;
