@@ -83,6 +83,18 @@ class PersistenceSanitizerTest {
   }
 
   @Test
+  void passwordsWithQuotesStayRedactedAfterACommandIsJoinedAgain() {
+    PersistenceSanitizer sanitizer = new PersistenceSanitizer();
+    for (String password :
+        List.of("CANARY'SUFFIX", "CANARY\"SUFFIX", "CANARY\" 'SUFFIX tail")) {
+      String command =
+          featurecat.lizzie.util.Utils.joinCommand(
+              List.of("plink", "user@host", "-pw", password, "-P", "22"));
+      assertEquals("plink user@host -pw <redacted> -P 22", sanitizer.sanitize(command), password);
+    }
+  }
+
+  @Test
   void structuredPlinkArgumentsRedactTheWholeValueWithoutMutatingInput() {
     org.json.JSONObject input = new org.json.JSONObject().put("arguments",
         new org.json.JSONArray(List.of("plink", "-pw", "CANARY_PW & suffix", "-P", "22")));

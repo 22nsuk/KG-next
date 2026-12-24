@@ -4207,7 +4207,8 @@ public class LizzieFrame extends JFrame {
         if (Lizzie.frame == this && Lizzie.config == config
             && Lizzie.board == board
             && (!recoveryPending || (startupSnapshot != null
-                && startupSnapshot.isCurrent(board)))) {
+                && (startupSnapshot.isCurrent(board)
+                    || startupSnapshot.wasOnlyResizedWhileEmpty(board))))) {
           if (args.length == 1) {
             if (!args[0].equals("read")) {
               File file = new File(args[0]);
@@ -4229,7 +4230,10 @@ public class LizzieFrame extends JFrame {
 
   private static GameEditSnapshot captureStartupGameSnapshot(Board board) {
     try {
-      return GameEditSnapshot.capture(board);
+      // The first engine may be giving the board its size: take the size and the game together.
+      synchronized (board) {
+        return GameEditSnapshot.capture(board);
+      }
     } catch (RuntimeException failure) {
       org.slf4j.LoggerFactory.getLogger(LizzieFrame.class)
           .warn("Could not capture current game during startup; keeping it after recovery", failure);
