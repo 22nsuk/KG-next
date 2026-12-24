@@ -25,7 +25,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.junit.jupiter.params.provider.ValueSource;
 
 /** Switching a 19x19 board to an engine whose own board size is 13x13. */
 class EngineManagerSetupBoardSwitchTest {
@@ -116,8 +115,10 @@ class EngineManagerSetupBoardSwitchTest {
   }
 
   @ParameterizedTest
-  @ValueSource(booleans = {true, false})
-  void anEmptyBoardTakesTheSizeOfTheNewEngine(boolean running) {
+  @CsvSource({"true, false", "false, false", "true, true", "false, true"})
+  void anEmptyBoardTakesTheSizeOfTheNewEngine(boolean running, boolean noHandicapStones) {
+    // A game set up with a handicap of 0 sets this without placing a stone.
+    Lizzie.board.hasStartStone = noHandicapStones;
     if (running) target.run();
 
     manager.switchEngine(1, true);
