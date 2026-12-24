@@ -405,7 +405,11 @@ class EngineManagerCatalogUpdateOrderTest {
     Runnable save =
         () -> {
           try {
-            if (!saved) Files.createDirectory(root.resolve("config.txt"));
+            if (!saved) {
+              // The save before this one has written the file.
+              Files.deleteIfExists(root.resolve("config.txt"));
+              Files.createDirectory(root.resolve("config.txt"));
+            }
             ArrayList<EngineData> entries = Utils.getEngineData();
             entries.get(0).name = "renamed";
             if (saved) Utils.saveEngineSettings(entries);
