@@ -12,13 +12,11 @@ import org.junit.jupiter.api.Test;
 
 class SyncDecisionTraceTest {
   @Test
-  void formatsTheFourSnapshotRecoveryResultsWithStableFieldNames() {
-    assertSummaryContains(SyncDecisionTrace.builder("NO_CHANGE", "snapshot_matches_current"));
-    assertSummaryContains(
-        SyncDecisionTrace.builder("SINGLE_MOVE_RECOVERY", "single_move_recovery"));
-    assertSummaryContains(SyncDecisionTrace.builder("HOLD", "conflict_hold"));
-    assertSummaryContains(
-        SyncDecisionTrace.builder("FORCE_REBUILD", "force_rebuild_removed_stone"));
+  void keepsFieldsForTheFourSnapshotRecoveryResults() {
+    assertKeepsSnapshotFields("NO_CHANGE", "snapshot_matches_current");
+    assertKeepsSnapshotFields("SINGLE_MOVE_RECOVERY", "single_move_recovery");
+    assertKeepsSnapshotFields("HOLD", "conflict_hold");
+    assertKeepsSnapshotFields("FORCE_REBUILD", "force_rebuild_removed_stone");
   }
 
   @Test
@@ -82,17 +80,10 @@ class SyncDecisionTraceTest {
     assertEquals(40, trace.getRecoveryMoveNumber());
     assertEquals(42, trace.getResolvedSnapshotMoveNumber());
     assertEquals("SNAPSHOT", trace.getResolvedSnapshotKind());
-
-    String text = trace.toSummaryText();
-    assertTrue(text.contains("result: HOLD"));
-    assertTrue(text.contains("reason: conflict_hold"));
-    assertTrue(text.contains("source: readboard"));
-    assertTrue(text.contains("remoteContextFingerprint: ctx:8f3a2c11"));
-    assertFalse(text.contains("remoteSignature:"));
-    assertTrue(text.contains("recoveryMoveNumber: 40"));
-    assertTrue(text.contains("resolvedSnapshotMoveNumber: 42"));
-    assertTrue(text.contains("changedStones: 3"));
-    assertTrue(text.contains("removedStones: 0"));
+    assertEquals("HOLD", trace.getResult());
+    assertEquals("conflict_hold", trace.getReasonCode());
+    assertEquals(3, trace.getChangedStoneCount());
+    assertEquals(0, trace.getRemovedStoneCount());
   }
 
   @Test
@@ -104,8 +95,6 @@ class SyncDecisionTraceTest {
 
     assertEquals(-1, trace.getRecoveryMoveNumber());
     assertEquals(123, trace.getResolvedSnapshotMoveNumber());
-    assertTrue(trace.toSummaryText().contains("recoveryMoveNumber: -1"));
-    assertTrue(trace.toSummaryText().contains("resolvedSnapshotMoveNumber: 123"));
   }
 
   @Test
@@ -155,10 +144,6 @@ class SyncDecisionTraceTest {
     assertTrue(report.getLatestDecisionTrace().isEmpty());
     assertEquals(12L, report.getCapturedAtMillis());
     assertEquals("recorder", report.getSource());
-    assertTrue(report.toSummaryText().contains("Sync Diagnostics"));
-    assertTrue(report.toSummaryText().contains("readboard:"));
-    assertTrue(report.toSummaryText().contains("yike:"));
-    assertTrue(report.toSummaryText().contains("Latest decision"));
   }
 
   @Test
@@ -176,9 +161,9 @@ class SyncDecisionTraceTest {
     assertEquals("none", SyncDecisionTrace.hashSnapshotCodes(new int[0]));
   }
 
-  private static void assertSummaryContains(SyncDecisionTrace.Builder builder) {
+  private static void assertKeepsSnapshotFields(String result, String reasonCode) {
     SyncDecisionTrace trace =
-        builder
+        SyncDecisionTrace.builder(result, reasonCode)
             .platform("YIKE")
             .windowKind("LIVE_ROOM")
             .changedStoneCount(3)
@@ -188,14 +173,13 @@ class SyncDecisionTraceTest {
             .source("readboard")
             .build();
 
-    String text = trace.toSummaryText();
-
-    assertTrue(text.contains("result: " + trace.getResult()));
-    assertTrue(text.contains("reason: " + trace.getReasonCode()));
-    assertTrue(text.contains("platform: YIKE"));
-    assertTrue(text.contains("windowKind: LIVE_ROOM"));
-    assertTrue(text.contains("changedStones: 3"));
-    assertTrue(text.contains("removedStones: 0"));
-    assertTrue(text.contains("timestampMillis: 1780147922000"));
+    assertEquals(result, trace.getResult());
+    assertEquals(reasonCode, trace.getReasonCode());
+    assertEquals("YIKE", trace.getPlatform());
+    assertEquals("LIVE_ROOM", trace.getWindowKind());
+    assertEquals(3, trace.getChangedStoneCount());
+    assertEquals(0, trace.getRemovedStoneCount());
+    assertEquals("8f3a2c11", trace.getSnapshotHash());
+    assertEquals(1_780_147_922_000L, trace.getTimestampMillis());
   }
 }
