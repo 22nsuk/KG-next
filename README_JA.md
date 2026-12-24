@@ -37,9 +37,9 @@ Leela（0.11.0 を含む）、Leela Zero/leelaz、SAI、Pachi エンジンのサ
 > KG-next は [KG-next リリース](https://github.com/22nsuk/KG-next/releases) からダウンロードしてください。選んだリリースに掲載されたファイルが配布対象です。上流サイトとその配布物は LizzieYzy Next 用であり、KG-next 用ではありません。
 
 > [!TIP]
-> [中国語 QQ グループ: 299419120](https://qm.qq.com/q/JZoeojjteg)
+> [バグ報告](https://github.com/22nsuk/KG-next/issues/new?template=bug_report.yml) · [インストール報告](https://github.com/22nsuk/KG-next/issues/new?template=installation_report.yml) · [機能要望](https://github.com/22nsuk/KG-next/issues/new?template=feature_request.yml)
 >
-> 日常の利用相談、バグ報告、機能要望のやり取りが一番速い場所です。
+> バグ報告、インストール結果、機能要望はこれらの Issue フォームからお寄せください。使い方については、まず [サポートガイド](SUPPORT.md) をご覧ください。
 
 ## 起動したあとすぐできること
 
@@ -151,8 +151,7 @@ Mac に合うパッケージを選び、DMG を開いて `KG-next` を「アプ�
 - [トラブル対応 (English)](docs/TROUBLESHOOTING_EN.md)
 - [検証済みプラットフォーム (English)](docs/TESTED_PLATFORMS.md)
 - [GitHub Releases](https://github.com/22nsuk/KG-next/releases)
-- [GitHub Discussions](https://github.com/22nsuk/KG-next/discussions)
-- [中国語 QQ グループ: 299419120](https://qm.qq.com/q/JZoeojjteg)
+- [GitHub Issues](https://github.com/22nsuk/KG-next/issues)
 - [Roadmap](ROADMAP.md)
 - [Contributing](CONTRIBUTING.md)
 - [Changelog](CHANGELOG.md)
