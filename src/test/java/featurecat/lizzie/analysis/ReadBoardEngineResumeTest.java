@@ -2835,7 +2835,7 @@ class ReadBoardEngineResumeTest {
     public void clearAfterMove() {}
 
     @Override
-    public void clear(boolean isEngineGame) {
+    public void clearForReadBoard() {
       clearCount++;
       clearCalledOnEdt = SwingUtilities.isEventDispatchThread();
       setHistory(rootHistory(emptyStones(), true));

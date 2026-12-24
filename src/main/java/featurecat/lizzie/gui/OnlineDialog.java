@@ -127,6 +127,8 @@ public class OnlineDialog extends JDialog {
   private YikeGeometrySnapshot lastYikeGeometry = null;
   private YikeSessionState activeYikeSession = YikeSessionState.empty();
   private YikeSessionState pendingYikeSession = YikeSessionState.empty();
+  /** The session key of the room that was opened last, also before that room is the active one. */
+  private String openedYikeRoom = "";
   private long lastYikeSyncApplyAtMillis = 0L;
   private String lastYikeGeometryClearReason = "none";
   private String lastYikeSessionSwitchReason = "none";
@@ -667,6 +669,7 @@ public class OnlineDialog extends JDialog {
                 : currentYikeSessionKey();
     activeYikeSession = YikeSessionState.empty();
     pendingYikeSession = YikeSessionState.empty();
+    openedYikeRoom = "";
     lastYikeGeometry = null;
     hasResolvedYikeBoardSize = false;
     lastYikeSyncApplyAtMillis = 0L;
@@ -970,15 +973,19 @@ public class OnlineDialog extends JDialog {
     }
   }
 
-  /** A komi that the user chose stays while the same room is opened again, not in another one. */
+  /**
+   * A komi that the user chose stays while the same room is opened again, not in another one. The
+   * board may show the previous game until the first record of the new room, but one that the user
+   * chooses from now on is for the new room.
+   */
   private void prepareBoardForSync(int syncType) {
+    String room = currentYikeSessionKey();
+    boolean sameRoom = !Utils.isBlank(room) && room.equals(openedYikeRoom);
+    openedYikeRoom = room;
     if (shouldClearBoardBeforeSync(hasActiveYikeSession(), syncType)) {
       Lizzie.board.clearForOnline();
-    } else if (hasActiveYikeSession() && syncType != 99 && !shouldReplaceYikeMainline()
-        && !activeYikeSession.matches(currentYikeSessionKey())) {
-      // The record of the new room is merged into the game on the board, with its game info.
-      GameInfo displayed = currentLiveGameInfo();
-      if (displayed != null) displayed.changedKomi = false;
+    } else if (syncType != 99 && !sameRoom && !isPublishedYikeGame(Lizzie.board.getHistory())) {
+      Lizzie.board.getHistory().getGameInfo().changedKomi = false;
     }
   }
 
@@ -1206,15 +1213,13 @@ public class OnlineDialog extends JDialog {
         whitePlayer = firstNonBlank(record.white(), info.getPlayerWhite());
         double komi = record.komi() != null ? record.komi() : info.getKomi();
         GameInfo currentInfo = currentLiveGameInfo();
-        // Until its first record, a room that replaces the board still shows another game.
-        GameInfo sameGame =
-            !replace || isPublishedYikeGame(Lizzie.board.getHistory()) ? currentInfo : null;
         LiveKomi liveKomi;
         if (replace && !Lizzie.config.readKomi) {
-          GameInfo retained = sameGame != null ? sameGame : info;
+          boolean sameGame = isPublishedYikeGame(Lizzie.board.getHistory());
+          GameInfo retained = sameGame || currentInfo.changedKomi ? currentInfo : info;
           liveKomi = new LiveKomi(retained.getKomi(), retained.changedKomi);
         } else {
-          liveKomi = resolveLiveKomi(sameGame, komi);
+          liveKomi = resolveLiveKomi(currentInfo, komi);
         }
         if (replace) {
           replaceYikeMainline(parsed, record, liveKomi);

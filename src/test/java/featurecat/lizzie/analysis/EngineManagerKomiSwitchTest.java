@@ -364,6 +364,79 @@ class EngineManagerKomiSwitchTest {
     assertBothUse(6.5);
   }
 
+  /** The mouse that leaves the komi field of the menu applies the number that is written there. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void theMenuShowsTheKomiOfABoardClearedDuringTheSwitch(boolean running) {
+    load("(;SZ[19]KM[0.5];B[pd];W[dp])");
+    if (running) target.run();
+    else whileTheEngineStarts = () -> Lizzie.board.clear(false);
+    manager.switchEngine(1, true);
+    if (running) Lizzie.board.clear(false);
+
+    assertEquals("6.5", LizzieFrame.menu.txtKomi.getText());
+    manager.synchronization.run();
+    assertEquals("6.5", LizzieFrame.menu.txtKomi.getText());
+  }
+
+  /** A game without a komi gets the one of the engine, not the one of the game before it. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aFileWithoutAKomiDoesNotTakeThatOfTheGameBeforeIt(
+      boolean screenReaderRuns, @org.junit.jupiter.api.io.TempDir Path folder) throws Exception {
+    if (screenReaderRuns) runScreenReader();
+    open(folder, "(;SZ[19]KM[0.5];B[pd];W[dp])");
+    assertEquals("0.5", LizzieFrame.menu.txtKomi.getText());
+
+    for (String next : List.of("(;SZ[19];B[pd];W[dp])", "(;SZ[9];B[cc])")) {
+      open(folder, next);
+      assertEquals(7.5, info().getKomi());
+      assertEquals("7.5", LizzieFrame.menu.txtKomi.getText());
+    }
+    chooseKomi(4.5);
+    Lizzie.board.clear(false);
+    assertEquals(7.5, info().getKomi());
+    assertFalse(info().changedKomi);
+  }
+
+  /** The screen reader clears the board to read the same game again. */
+  @ParameterizedTest
+  @CsvSource({
+    "clearBoard, recorded, 0.5", "clearBoard, chosen, 4.5",
+    "start 13 13, recorded, 0.5", "start 13 13, chosen, 4.5"
+  })
+  void theKomiStaysWhenTheScreenReaderClearsTheBoard(String line, String held, double komi)
+      throws Exception {
+    ReadBoard reader = runScreenReader();
+    hold(held);
+
+    reader.parseLine(line);
+
+    assertTrue(Lizzie.board.getHistory().isEmptyBoard());
+    assertEquals(line.equals("clearBoard") ? 19 : 13, Board.boardWidth);
+    assertEquals(komi, info().getKomi());
+    assertEquals(held.equals("chosen"), info().changedKomi);
+    assertEquals(String.valueOf(komi), LizzieFrame.menu.txtKomi.getText());
+  }
+
+  /** A deleted move can be brought back, and then the board has a game again. */
+  @ParameterizedTest
+  @CsvSource({"true, 7.5", "false, 6.5"})
+  void anEmptiedBoardTakesTheKomiOfTheNewEngineOnceNothingCanComeBack(
+      boolean canComeBack, double komi) {
+    target.run();
+    Lizzie.board.place(3, 3);
+    Lizzie.board.deleteMove();
+    assertTrue(Lizzie.board.getHistory().isEmptyBoard());
+    if (!canComeBack) Lizzie.board.cleanedittemp();
+    assertEquals(canComeBack, Lizzie.board.canUndoEdit());
+
+    manager.switchEngine(1, true);
+
+    manager.synchronization.run();
+    assertBothUse(komi);
+  }
+
   @Test
   void aKomiThatIsNotAFloatIsNotRounded() throws Exception {
     target.run();
@@ -451,6 +524,29 @@ class EngineManagerKomiSwitchTest {
     assertTrue(SGFParser.loadFromString(sgf, false));
   }
 
+  /** A connected screen reader. Its process lives on while the user opens other games. */
+  private static ReadBoard runScreenReader() throws Exception {
+    ReadBoard reader = RulesLayerTestHarness.allocate(ReadBoard.class);
+    reader.process = new LivingProcess();
+    setField(reader, "conflictTracker", new SyncConflictTracker());
+    setField(reader, "historyJumpTracker", new SyncHistoryJumpTracker());
+    Lizzie.frame.readBoard = reader;
+    return reader;
+  }
+
+  private static void setField(ReadBoard reader, String name, Object value) throws Exception {
+    Field field = ReadBoard.class.getDeclaredField(name);
+    field.setAccessible(true);
+    field.set(reader, value);
+  }
+
+  /** The file menu opens a file without telling the engine, which gets the position afterwards. */
+  private static void open(Path folder, String sgf) throws Exception {
+    Path file = Files.writeString(folder.resolve("game.sgf"), sgf);
+    assertTrue(SGFParser.load(file.toString(), false, false));
+    javax.swing.SwingUtilities.invokeAndWait(() -> {});
+  }
+
   private static void applyGameInfo(String komi) throws Exception {
     HeadlessGameInfoDialog dialog = headless(HeadlessGameInfoDialog.class);
     dialog.setGameInfo(info());
@@ -521,6 +617,36 @@ class EngineManagerKomiSwitchTest {
   private static void chooseKomi(double komi) {
     info().setKomi(komi);
     info().changeKomi();
+  }
+
+  private static final class LivingProcess extends Process {
+    @Override
+    public java.io.OutputStream getOutputStream() {
+      return java.io.OutputStream.nullOutputStream();
+    }
+
+    @Override
+    public java.io.InputStream getInputStream() {
+      return java.io.InputStream.nullInputStream();
+    }
+
+    @Override
+    public java.io.InputStream getErrorStream() {
+      return java.io.InputStream.nullInputStream();
+    }
+
+    @Override
+    public int waitFor() {
+      return exitValue();
+    }
+
+    @Override
+    public int exitValue() {
+      throw new IllegalThreadStateException("still running");
+    }
+
+    @Override
+    public void destroy() {}
   }
 
   private static final class DeferredSynchronizationManager extends EngineManager {

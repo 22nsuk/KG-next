@@ -1256,25 +1256,42 @@ class OnlineDialogYikeSessionStateTest {
 
   /** These rooms leave the board as it is until their first record arrives. */
   @ParameterizedTest
-  @ValueSource(ints = {YikeUrlInfo.TYPE_UNITE_ROOM, YikeUrlInfo.TYPE_NEW_LIVE_ROOM})
-  void aKomiChosenForAnotherGameDoesNotReplaceThatOfTheServer(int type) throws Exception {
+  @CsvSource({
+    "true, true, false", "true, false, false", "false, true, false",
+    "true, true, true", "true, false, true", "false, true, true"
+  })
+  void onlyAKomiChosenAfterTheRoomWasOpenedReplacesThatOfTheServer(
+      boolean readKomi, boolean unite, boolean chosenForTheRoom) throws Exception {
     try (var fixture = RulesLayerTestHarness.open()) {
-      Lizzie.board.getHistory().getGameInfo().setKomi(0.5);
-      Lizzie.board.getHistory().getGameInfo().changeKomi();
-      var dialog = dialogForYikeUrl("");
+      Lizzie.config.readKomi = readKomi;
+      double server = readKomi ? 6.5 : GameInfo.DEFAULT_KOMI;
+      int type = unite ? YikeUrlInfo.TYPE_UNITE_ROOM : YikeUrlInfo.TYPE_NEW_LIVE_ROOM;
+      chooseKomi(0.5);
+      var dialog = dialogForYikeUrl(ROOM.formatted(186538));
       setField(dialog, "type", type);
+      showRoom(dialog, 186537);
+      openRoom(dialog, 186538, type);
+      if (chosenForTheRoom) chooseKomi(4.5);
 
       publishYikeRecord(dialog, "(;SZ[5]KM[6.5];B[aa])");
 
-      assertEquals(6.5, Lizzie.board.getHistory().getGameInfo().getKomi());
-      assertFalse(Lizzie.board.getHistory().getGameInfo().changedKomi);
+      var info = Lizzie.board.getHistory().getGameInfo();
+      assertEquals(1, Lizzie.board.getHistory().getMoveNumber());
+      assertEquals(chosenForTheRoom ? 4.5 : server, info.getKomi());
+      assertEquals(chosenForTheRoom, info.changedKomi);
 
-      // One that is chosen for this game stays with its later records.
-      Lizzie.board.getHistory().getGameInfo().setKomi(4.5);
-      Lizzie.board.getHistory().getGameInfo().changeKomi();
+      // One that is chosen for this game stays with its later records, and when it is opened again.
+      chooseKomi(3.5);
       publishYikeRecord(dialog, "(;SZ[5]KM[6.5];B[aa];W[bb])");
-      assertEquals(2, Lizzie.board.getHistory().getMoveNumber());
-      assertEquals(4.5, Lizzie.board.getHistory().getGameInfo().getKomi());
+      openRoom(dialog, 186538, type);
+      publishYikeRecord(dialog, "(;SZ[5]KM[6.5];B[aa];W[bb];B[cc])");
+      assertEquals(3, Lizzie.board.getHistory().getMoveNumber());
+      assertEquals(3.5, Lizzie.board.getHistory().getGameInfo().getKomi());
+
+      openRoom(dialog, 186539, type);
+      publishYikeRecord(dialog, "(;SZ[5]KM[6.5];B[ee])");
+      assertEquals(server, Lizzie.board.getHistory().getGameInfo().getKomi());
+      assertFalse(Lizzie.board.getHistory().getGameInfo().changedKomi);
     }
   }
 
@@ -1282,25 +1299,63 @@ class OnlineDialogYikeSessionStateTest {
   @ParameterizedTest
   @CsvSource({"186538, 186538, 0.5", "186538, 186539, 6.5", ", 186539, 6.5"})
   void aChosenKomiStaysOnlyInTheRoomItWasChosenIn(
-      String shownRoom, String openedRoom, double komi) throws Exception {
+      Integer shownRoom, int openedRoom, double komi) throws Exception {
     try (var fixture = RulesLayerTestHarness.open()) {
-      String room = "https://home.yikeweiqi.com/#/live/new-room/%s/0/0";
-      var dialog = dialogForYikeUrl(room.formatted(openedRoom));
-      if (shownRoom != null) {
-        String key = OnlineDialog.yikeSessionKey(room.formatted(shownRoom));
-        assertFalse(key.isEmpty());
-        setField(dialog, "activeYikeSession", OnlineDialog.YikeSessionState.pending(key));
-      }
+      var dialog = dialogForYikeUrl("");
       setField(dialog, "type", YikeUrlInfo.TYPE_OLD_LIVE_ROOM);
-      Lizzie.board.getHistory().getGameInfo().setKomi(0.5);
-      Lizzie.board.getHistory().getGameInfo().changeKomi();
+      if (shownRoom != null) {
+        openRoom(dialog, shownRoom, YikeUrlInfo.TYPE_OLD_LIVE_ROOM);
+        showRoom(dialog, shownRoom);
+      }
+      chooseKomi(0.5);
 
-      invoke(dialog, "prepareBoardForSync", int.class, YikeUrlInfo.TYPE_OLD_LIVE_ROOM);
-      var info = new JSONObject().put("boardSize", 5).put("sgf", "(;SZ[5];B[aa])").put("komi", 6.5);
-      invoke(dialog, "initData", JSONObject.class, new JSONObject().put("game_info", info));
+      openRoom(dialog, openedRoom, YikeUrlInfo.TYPE_OLD_LIVE_ROOM);
+      receiveFirstData(dialog);
 
       assertEquals(komi, Lizzie.board.getHistory().getGameInfo().getKomi());
     }
+  }
+
+  /** The room that was shown before stays the active one until the place of the new board is known. */
+  @Test
+  void aKomiChosenInARoomStaysWhenItIsOpenedAgainBeforeItIsActive() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "type", YikeUrlInfo.TYPE_OLD_LIVE_ROOM);
+      openRoom(dialog, 186537, YikeUrlInfo.TYPE_OLD_LIVE_ROOM);
+      showRoom(dialog, 186537);
+      openRoom(dialog, 186538, YikeUrlInfo.TYPE_OLD_LIVE_ROOM);
+      chooseKomi(4.5);
+
+      openRoom(dialog, 186538, YikeUrlInfo.TYPE_OLD_LIVE_ROOM);
+      receiveFirstData(dialog);
+
+      assertEquals(4.5, Lizzie.board.getHistory().getGameInfo().getKomi());
+    }
+  }
+
+  private static final String ROOM = "https://home.yikeweiqi.com/#/live/new-room/%s/0/0";
+
+  private static void openRoom(OnlineDialog dialog, int room, int type) throws Exception {
+    ((JTextField) getField(dialog, "txtUrl")).setText(ROOM.formatted(room));
+    setField(dialog, "roomId", (long) room);
+    invoke(dialog, "prepareBoardForSync", int.class, type);
+  }
+
+  private static void showRoom(OnlineDialog dialog, int room) throws Exception {
+    String key = OnlineDialog.yikeSessionKey(ROOM.formatted(room));
+    assertFalse(key.isEmpty());
+    setField(dialog, "activeYikeSession", OnlineDialog.YikeSessionState.pending(key));
+  }
+
+  private static void receiveFirstData(OnlineDialog dialog) throws Exception {
+    var info = new JSONObject().put("boardSize", 5).put("sgf", "(;SZ[5];B[aa])").put("komi", 6.5);
+    invoke(dialog, "initData", JSONObject.class, new JSONObject().put("game_info", info));
+  }
+
+  private static void chooseKomi(double komi) {
+    Lizzie.board.getHistory().getGameInfo().setKomi(komi);
+    Lizzie.board.getHistory().getGameInfo().changeKomi();
   }
 
   @Test
