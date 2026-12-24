@@ -1,6 +1,7 @@
 package featurecat.lizzie.analysis;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -10,6 +11,7 @@ import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.gui.JFontMenu;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.Menu;
+import featurecat.lizzie.gui.OnlineDialog;
 import featurecat.lizzie.gui.SubBoardRenderer;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardHistoryNode;
@@ -259,6 +261,82 @@ class EngineManagerSetupBoardSwitchTest {
     assertEquals(3, stonesOnTheBoard());
   }
 
+  /** ReadBoard tells about a frame before its rows, and the first row is what resizes the board. */
+  @ParameterizedTest
+  @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+  void theFirstFoxMoveIsAMoveAfterTheSizeReturns(boolean switched, boolean emptyFrameFirst)
+      throws Exception {
+    ReadBoard readBoard = connectReadBoard();
+    readBoard.parseLine("start 19 19");
+    if (emptyFrameFirst) {
+      describeFoxFrame(readBoard, 0);
+      readFrame(readBoard, 19);
+    }
+    if (switched) manager.switchEngine(1, true);
+
+    describeFoxFrame(readBoard, 1);
+    readFrame(readBoard, 19, 60);
+
+    BoardHistoryNode move = Lizzie.board.getHistory().getCurrentHistoryNode();
+    assertEquals(19, Board.boardWidth);
+    assertEquals(1, stonesOnTheBoard());
+    assertTrue(move.getData().isMoveNode());
+    assertEquals(1, move.getData().moveNumber);
+    assertFalse(move.getData().blackToPlay);
+    assertSame(Lizzie.board.getHistory().getStart(), move.previous().orElseThrow());
+  }
+
+  @ParameterizedTest
+  @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+  void whiteBeginsAFoxHandicapGameAfterTheSizeReturns(boolean switched, boolean emptyFrameFirst)
+      throws Exception {
+    ReadBoard readBoard = connectReadBoard();
+    readBoard.parseLine("start 19 19");
+    if (emptyFrameFirst) {
+      describeFoxFrame(readBoard, 0);
+      readFrame(readBoard, 19);
+    }
+    if (switched) manager.switchEngine(1, true);
+
+    describeFoxFrame(readBoard, 0);
+    String[] cells = emptyCells(19);
+    cells[60] = cells[300] = "1";
+    readCells(readBoard, 19, cells);
+
+    assertEquals(19, Board.boardWidth);
+    assertEquals(2, stonesOnTheBoard());
+    assertEquals(0, Lizzie.board.getHistory().getData().moveNumber);
+    assertFalse(Lizzie.board.getHistory().isBlacksTurn());
+  }
+
+  /** The browser feeds the board of a Yike game, whatever its window shows to ReadBoard. */
+  @ParameterizedTest
+  @CsvSource({"yike, false", "yike, true", "generic, true"})
+  void aFrameDoesNotTakeTheBoardFromAnOnlineGame(String platform, boolean following)
+      throws Exception {
+    ReadBoard readBoard = connectReadBoard();
+    readBoard.parseLine("start 19 19");
+    Lizzie.board.reopen(13, 13);
+    OnlineDialog previousDialog = LizzieFrame.onlineDialog;
+    boolean previousFollowing = LizzieFrame.urlSgf;
+    CountingOnlineDialog dialog = RulesLayerTestHarness.allocate(CountingOnlineDialog.class);
+    LizzieFrame.onlineDialog = dialog;
+    LizzieFrame.urlSgf = following;
+    try {
+      BoardHistoryNode root = Lizzie.board.getHistory().getStart();
+      readBoard.parseLine("syncPlatform " + platform);
+      readFrame(readBoard, 19, 60);
+
+      assertSame(root, Lizzie.board.getHistory().getStart());
+      assertEquals(13, Board.boardWidth);
+      assertEquals(0, stonesOnTheBoard());
+      assertEquals(0, dialog.stops);
+    } finally {
+      LizzieFrame.onlineDialog = previousDialog;
+      LizzieFrame.urlSgf = previousFollowing;
+    }
+  }
+
   @Test
   void aGameOfAnotherSizeStaysWhileReadBoardReads() throws Exception {
     ReadBoard readBoard = connectReadBoard();
@@ -312,14 +390,44 @@ class EngineManagerSetupBoardSwitchTest {
 
   /** Sends one complete frame. The stones at these points of it are black and white in turn. */
   private static void readFrame(ReadBoard readBoard, int size, int... points) {
+    String[] cells = emptyCells(size);
+    for (int i = 0; i < points.length; i++) cells[points[i]] = i % 2 == 0 ? "1" : "2";
+    readCells(readBoard, size, cells);
+  }
+
+  private static String[] emptyCells(int size) {
     String[] cells = new String[size * size];
     Arrays.fill(cells, "0");
-    for (int i = 0; i < points.length; i++) cells[points[i]] = i % 2 == 0 ? "1" : "2";
+    return cells;
+  }
+
+  private static void readCells(ReadBoard readBoard, int size, String[] cells) {
     for (int row = 0; row < size; row++) {
       readBoard.parseLine(
           "re=" + String.join(",", Arrays.copyOfRange(cells, row * size, (row + 1) * size)));
     }
     readBoard.parseLine("end");
+  }
+
+  private static void describeFoxFrame(ReadBoard readBoard, int moveNumber) {
+    readBoard.parseLine("syncPlatform fox");
+    readBoard.parseLine("roomToken 1");
+    readBoard.parseLine("liveTitleMove " + moveNumber);
+    readBoard.parseLine("foxMoveNumber " + moveNumber);
+    readBoard.parseLine("lastMoveSource none");
+  }
+
+  private static final class CountingOnlineDialog extends OnlineDialog {
+    private int stops;
+
+    private CountingOnlineDialog() {
+      super(null);
+    }
+
+    @Override
+    public void stopSync() {
+      stops++;
+    }
   }
 
   private static long stonesOnTheBoard() {
