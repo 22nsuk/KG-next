@@ -744,10 +744,7 @@ public class Board {
     stack.push(node);
     while (!stack.isEmpty()) {
       BoardHistoryNode cur = stack.pop();
-      if (cur.getData().getPlayouts() > 0) {
-        cur.getData().clearPrimaryEvaluationState();
-        cur.nodeInfo = new NodeInfo();
-      }
+      if (cur.getData().getPlayouts() > 0) clearBestMovesInfomation(cur);
       if (cur.numberOfChildren() >= 1) {
         for (int i = cur.numberOfChildren() - 1; i >= 0; i--)
           stack.push(cur.getVariations().get(i));
@@ -760,10 +757,7 @@ public class Board {
     stack.push(node);
     while (!stack.isEmpty()) {
       BoardHistoryNode cur = stack.pop();
-      if (cur.getData().getPlayouts2() > 0) {
-        cur.getData().clearSecondaryEvaluationState();
-        cur.nodeInfo2 = new NodeInfo();
-      }
+      if (cur.getData().getPlayouts2() > 0) clearbestmovesInfomation2(cur);
       if (cur.numberOfChildren() >= 1) {
         for (int i = cur.numberOfChildren() - 1; i >= 0; i--)
           stack.push(cur.getVariations().get(i));
@@ -772,13 +766,17 @@ public class Board {
   }
 
   public void clearBestMovesInfomation(BoardHistoryNode node) {
-    node.getData().clearPrimaryEvaluationState();
-    node.nodeInfo = new NodeInfo();
+    synchronized (node.getData()) {
+      node.getData().clearPrimaryEvaluationState();
+      node.nodeInfo = new NodeInfo();
+    }
   }
 
   public void clearbestmovesInfomation2(BoardHistoryNode node) {
-    node.getData().clearSecondaryEvaluationState();
-    node.nodeInfo2 = new NodeInfo();
+    synchronized (node.getData()) {
+      node.getData().clearSecondaryEvaluationState();
+      node.nodeInfo2 = new NodeInfo();
+    }
   }
 
   public synchronized void clearNodeInfo(BoardHistoryNode node) {
@@ -788,11 +786,14 @@ public class Board {
     stack.push(node);
     while (!stack.isEmpty()) {
       BoardHistoryNode cur = stack.pop();
-      cur.nodeInfo = new NodeInfo();
-      cur.nodeInfoMain = new NodeInfo();
-      if (Lizzie.config.isDoubleEngineMode()) {
-        cur.nodeInfo2 = new NodeInfo();
-        cur.nodeInfoMain2 = new NodeInfo();
+      // An update between or during these would fill only some of them, and then be skipped.
+      synchronized (cur.getData()) {
+        cur.nodeInfo = new NodeInfo();
+        cur.nodeInfoMain = new NodeInfo();
+        if (Lizzie.config.isDoubleEngineMode()) {
+          cur.nodeInfo2 = new NodeInfo();
+          cur.nodeInfoMain2 = new NodeInfo();
+        }
       }
       if (cur.numberOfChildren() >= 1) {
         for (int i = cur.numberOfChildren() - 1; i >= 0; i--)
@@ -6372,6 +6373,32 @@ public class Board {
       updateMovelist2(node);
     }
     BoardHistoryNode previousNode = node.previous().get();
+    updateMoveInfo(node, previousNode, () -> updatePrimaryMoveInfo(node, previousNode));
+  }
+
+  /**
+   * Results change both payloads under these monitors, while other threads update the same move. A
+   * value from a half-written result would stay: equal visits skip the next update. Always lock the
+   * child first; an engine reader already holds it here.
+   */
+  private static void updateMoveInfo(
+      BoardHistoryNode node, BoardHistoryNode previousNode, Runnable update) {
+    while (true) {
+      BoardData move = node.getData();
+      BoardData before = previousNode.getData();
+      synchronized (move) {
+        synchronized (before) {
+          // Online synchronization may have replaced a payload while this thread waited for it.
+          if (move == node.getData() && before == previousNode.getData()) {
+            update.run();
+            return;
+          }
+        }
+      }
+    }
+  }
+
+  private void updatePrimaryMoveInfo(BoardHistoryNode node, BoardHistoryNode previousNode) {
     int movenumer = node.getData().moveNumber;
     int playouts = node.getData().getPlayouts();
     if (((playouts != previousNode.nodeInfo.playouts
@@ -6466,6 +6493,10 @@ public class Board {
       return;
     }
     BoardHistoryNode previousNode = node.previous().get();
+    updateMoveInfo(node, previousNode, () -> updateSecondaryMoveInfo(node, previousNode));
+  }
+
+  private void updateSecondaryMoveInfo(BoardHistoryNode node, BoardHistoryNode previousNode) {
     int movenumer = node.getData().moveNumber;
     int playouts = node.getData().getPlayouts2();
     if ((playouts != previousNode.nodeInfo2.playouts
