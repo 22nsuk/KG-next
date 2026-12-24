@@ -744,10 +744,7 @@ public class Board {
     stack.push(node);
     while (!stack.isEmpty()) {
       BoardHistoryNode cur = stack.pop();
-      if (cur.getData().getPlayouts() > 0) {
-        cur.getData().clearPrimaryEvaluationState();
-        cur.nodeInfo = new NodeInfo();
-      }
+      if (cur.getData().getPlayouts() > 0) clearBestMovesInfomation(cur);
       if (cur.numberOfChildren() >= 1) {
         for (int i = cur.numberOfChildren() - 1; i >= 0; i--)
           stack.push(cur.getVariations().get(i));
@@ -760,10 +757,7 @@ public class Board {
     stack.push(node);
     while (!stack.isEmpty()) {
       BoardHistoryNode cur = stack.pop();
-      if (cur.getData().getPlayouts2() > 0) {
-        cur.getData().clearSecondaryEvaluationState();
-        cur.nodeInfo2 = new NodeInfo();
-      }
+      if (cur.getData().getPlayouts2() > 0) clearbestmovesInfomation2(cur);
       if (cur.numberOfChildren() >= 1) {
         for (int i = cur.numberOfChildren() - 1; i >= 0; i--)
           stack.push(cur.getVariations().get(i));
@@ -772,13 +766,17 @@ public class Board {
   }
 
   public void clearBestMovesInfomation(BoardHistoryNode node) {
-    node.getData().clearPrimaryEvaluationState();
-    node.nodeInfo = new NodeInfo();
+    synchronized (node.getData()) {
+      node.getData().clearPrimaryEvaluationState();
+      node.nodeInfo = new NodeInfo();
+    }
   }
 
   public void clearbestmovesInfomation2(BoardHistoryNode node) {
-    node.getData().clearSecondaryEvaluationState();
-    node.nodeInfo2 = new NodeInfo();
+    synchronized (node.getData()) {
+      node.getData().clearSecondaryEvaluationState();
+      node.nodeInfo2 = new NodeInfo();
+    }
   }
 
   public synchronized void clearNodeInfo(BoardHistoryNode node) {
@@ -788,11 +786,14 @@ public class Board {
     stack.push(node);
     while (!stack.isEmpty()) {
       BoardHistoryNode cur = stack.pop();
-      cur.nodeInfo = new NodeInfo();
-      cur.nodeInfoMain = new NodeInfo();
-      if (Lizzie.config.isDoubleEngineMode()) {
-        cur.nodeInfo2 = new NodeInfo();
-        cur.nodeInfoMain2 = new NodeInfo();
+      // An update between or during these would fill only some of them, and then be skipped.
+      synchronized (cur.getData()) {
+        cur.nodeInfo = new NodeInfo();
+        cur.nodeInfoMain = new NodeInfo();
+        if (Lizzie.config.isDoubleEngineMode()) {
+          cur.nodeInfo2 = new NodeInfo();
+          cur.nodeInfoMain2 = new NodeInfo();
+        }
       }
       if (cur.numberOfChildren() >= 1) {
         for (int i = cur.numberOfChildren() - 1; i >= 0; i--)
@@ -1011,9 +1012,17 @@ public class Board {
     return size;
   }
 
-  /** Handicap and setup stones are in the first node, so a game may have no other. */
+  /**
+   * Handicap and setup stones are in the first node, so a game may have no other. The only copy of
+   * a game may also be behind a trial or an undo. Clearing the board drops both.
+   */
   public synchronized boolean hasNothingToKeep() {
-    return history != null && history.isEmptyBoard() && history.noStoneBoard();
+    boolean behindTrial = Lizzie.frame != null && Lizzie.frame.getTrialSnapshot() != null;
+    return history != null
+        && history.isEmptyBoard()
+        && history.noStoneBoard()
+        && !behindTrial
+        && !canUndoEdit();
   }
 
   /** Called under the Board monitor. The caller forwards the plan after releasing it. */
@@ -5572,21 +5581,6 @@ public class Board {
   }
 
   /**
-   * Atomically applies an initial engine's board shape and clears board-owned state. Engine and
-   * ReadBoard forwarding deliberately runs after releasing the Board monitor.
-   */
-  public void resizeAndClearForInitialEngineStartup(int width, int height) {
-    EngineForwardingPlan forwarding;
-    synchronized (this) {
-      boardWidth = width;
-      boardHeight = height;
-      Zobrist.init();
-      forwarding = clearBoardState(false);
-    }
-    forwarding.forward();
-  }
-
-  /**
    * Mutates board/history/UI state only and returns the engine-forwarding plan. Callers must
    * execute {@link EngineForwardingPlan#forward()} after releasing the board monitor.
    */
@@ -6379,6 +6373,32 @@ public class Board {
       updateMovelist2(node);
     }
     BoardHistoryNode previousNode = node.previous().get();
+    updateMoveInfo(node, previousNode, () -> updatePrimaryMoveInfo(node, previousNode));
+  }
+
+  /**
+   * Results change both payloads under these monitors, while other threads update the same move. A
+   * value from a half-written result would stay: equal visits skip the next update. Always lock the
+   * child first; an engine reader already holds it here.
+   */
+  private static void updateMoveInfo(
+      BoardHistoryNode node, BoardHistoryNode previousNode, Runnable update) {
+    while (true) {
+      BoardData move = node.getData();
+      BoardData before = previousNode.getData();
+      synchronized (move) {
+        synchronized (before) {
+          // Online synchronization may have replaced a payload while this thread waited for it.
+          if (move == node.getData() && before == previousNode.getData()) {
+            update.run();
+            return;
+          }
+        }
+      }
+    }
+  }
+
+  private void updatePrimaryMoveInfo(BoardHistoryNode node, BoardHistoryNode previousNode) {
     int movenumer = node.getData().moveNumber;
     int playouts = node.getData().getPlayouts();
     if (((playouts != previousNode.nodeInfo.playouts
@@ -6473,6 +6493,10 @@ public class Board {
       return;
     }
     BoardHistoryNode previousNode = node.previous().get();
+    updateMoveInfo(node, previousNode, () -> updateSecondaryMoveInfo(node, previousNode));
+  }
+
+  private void updateSecondaryMoveInfo(BoardHistoryNode node, BoardHistoryNode previousNode) {
     int movenumer = node.getData().moveNumber;
     int playouts = node.getData().getPlayouts2();
     if ((playouts != previousNode.nodeInfo2.playouts
@@ -7148,15 +7172,90 @@ public class Board {
     } else {
       String returnString = "";
       for (Movelist move : moveList) {
-        if (move.ispass) returnString += "-1,-1," + (move.isblack ? "b" : "w") + "_";
-        else returnString += move.x + "," + move.y + "," + (move.isblack ? "b" : "w") + "_";
+        returnString += savedMove(move.ispass, move.x, move.y, move.isblack) + "_";
       }
       return returnString.substring(0, returnString.length() - 1);
     }
   }
 
-  public void playList(String moveList) {
-    // TODO Auto-generated method stub
+  private static String savedMove(boolean pass, int x, int y, boolean black) {
+    return (pass ? "-1,-1," : x + "," + y + ",") + (black ? "b" : "w");
+  }
+
+  /**
+   * Go to the position saved beside the game that was just read. The saved list has only the moves
+   * and passes, newest first, then any start stones. Setup made between moves is in the game but not
+   * in the list, so find the node there; playing the list again would leave that setup out.
+   */
+  public void goToSavedPosition(String moveList, int moveNumber) {
+    if (moveList.isEmpty()) {
+      goToMoveNumber(moveNumber);
+      return;
+    }
+    Optional<BoardHistoryNode> saved = findSavedPosition(moveList.split("_"));
+    if (saved.isPresent()) {
+      moveToAnyPosition(saved.get());
+      clearAfterMove();
+      return;
+    }
+    // Saved paths start at the root, even when "load last move" is enabled.
+    goToMoveNumber(0);
+    playList(moveList);
+  }
+
+  private Optional<BoardHistoryNode> findSavedPosition(String[] newestFirst) {
+    Optional<BoardHistoryNode> saved = findAfterMoves(newestFirst, newestFirst.length);
+    if (saved.isPresent()) return saved;
+    // The list may end with start stones, which the root already holds. It does not say where they
+    // begin, and neither does the saved move number: a trial counts again from 0. So leave out as
+    // few entries as possible, but at least one stone of the root.
+    Set<String> rootStones = new HashSet<>();
+    BoardData root = history.getStart().getData();
+    int height = root.zobrist.height();
+    for (int i = 0; i < root.stones.length; i++) {
+      if (!root.stones[i].isEmpty()) {
+        rootStones.add(savedMove(false, i / height, i % height, root.stones[i].isBlack()));
+      }
+    }
+    int played = newestFirst.length - 1;
+    while (played >= 0 && !rootStones.contains(newestFirst[played])) played--;
+    for (; played >= 0 && saved.isEmpty(); played--) saved = findAfterMoves(newestFirst, played);
+    return saved;
+  }
+
+  /** The node where the first {@code played} entries lead, passing over setup and placeholders. */
+  private Optional<BoardHistoryNode> findAfterMoves(String[] newestFirst, int played) {
+    record Step(BoardHistoryNode node, int remaining) {}
+    Stack<Step> steps = new Stack<>();
+    steps.push(new Step(history.getStart(), played));
+    while (!steps.isEmpty()) {
+      Step step = steps.pop();
+      if (step.remaining() == 0) return Optional.of(step.node());
+      List<BoardHistoryNode> children = step.node().getVariations();
+      // A move played directly from here comes before the same move played after setup.
+      for (int i = children.size() - 1; i >= 0; i--) {
+        if (!isHistoryAction(children.get(i).getData())) {
+          steps.push(new Step(children.get(i), step.remaining()));
+        }
+      }
+      String next = newestFirst[step.remaining() - 1];
+      for (int i = children.size() - 1; i >= 0; i--) {
+        if (isSavedMove(children.get(i).getData(), next)) {
+          steps.push(new Step(children.get(i), step.remaining() - 1));
+        }
+      }
+    }
+    return Optional.empty();
+  }
+
+  private boolean isSavedMove(BoardData data, String saved) {
+    if (!isHistoryAction(data)) return false;
+    int[] point = data.isPassNode() ? new int[] {-1, -1} : data.lastMove.orElseThrow();
+    return saved.equals(
+        savedMove(data.isPassNode(), point[0], point[1], data.lastMoveColor.isBlack()));
+  }
+
+  private void playList(String moveList) {
     boolean oriPlaySound = Lizzie.config.playSound;
     Lizzie.config.playSound = false;
     String[] moves = moveList.split("_");

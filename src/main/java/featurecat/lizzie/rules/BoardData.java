@@ -10,6 +10,14 @@ import featurecat.lizzie.logging.EngineObservation;
 import java.util.*;
 import java.util.function.Supplier;
 
+/**
+ * One position and its analysis. This object's monitor guards the analysis and the {@link NodeInfo}s
+ * of its {@link BoardHistoryNode}, which describe the move played from here.
+ *
+ * <p>Lock order: {@link Board}, history, a move's payload, its parent's payload. Never lock a Board,
+ * a history or a child's payload while holding a payload. See
+ * docs/ANALYSIS_REFRESH_PERFORMANCE.md.
+ */
 public class BoardData implements Cloneable {
   public int moveNumber;
   public int moveMNNumber;

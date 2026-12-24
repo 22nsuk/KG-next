@@ -1181,8 +1181,11 @@ public class BoardHistoryNode {
     if (positionChanged) {
       extraStones = cloneExtraStones(source.extraStones);
       hasRemovedStone = source.hasRemovedStone;
-      copyAnalysisMarkersFrom(source);
-      data = source.data.clone();
+      // Waits for a running move-list update of this payload; a waiting one takes the new payload.
+      synchronized (data) {
+        copyAnalysisMarkersFrom(source);
+        data = source.data.clone();
+      }
     } else {
       // The other record is detached. Lock the live payload for both comparison and publication.
       synchronized (liveSource ? source.data : data) {

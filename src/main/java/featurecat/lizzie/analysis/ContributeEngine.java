@@ -599,9 +599,10 @@ public class ContributeEngine {
       String command, String executable, boolean remote, boolean pure) {
     if (remote || pure) return command;
     return command
-        + " -cacerts \""
-        + new File(new File(executable).getAbsoluteFile().getParentFile(), "cacert.pem")
-        + "\"";
+        + " -cacerts "
+        + Utils.quoteCommandArgument(
+            new File(new File(executable).getAbsoluteFile().getParentFile(), "cacert.pem")
+                .toString());
   }
 
   private synchronized void presentWhenCaptured(Launch launch, String message, boolean normal) {
