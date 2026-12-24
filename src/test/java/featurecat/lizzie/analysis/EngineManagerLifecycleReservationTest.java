@@ -3,6 +3,7 @@ package featurecat.lizzie.analysis;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -1191,6 +1192,32 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** Only its own entry goes, so nothing else changes. The message does not pass to the target. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void theMessageOfAFailedSwitchEndsWithTheEngineThatItNames(
+      boolean main, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "B");
+      pair.choose("A", true);
+      pair.choose("B", false);
+      EngineData broken =
+          pair.failToSwitch(root, main, List.of(pair.entry("A"), pair.entry("B")));
+      if (main) {
+        // One that runs would be replaced. Turning it off is refused until it is back in use.
+        pair.awaitPrimary("A");
+        awaitCondition(
+            () -> {
+              pair.manager.killThisEngines();
+              return EngineManager.isEmpty;
+            });
+      }
+      pair.save(broken, pair.entry(main ? "B" : "A"));
+      assertEquals(
+          main ? List.of("", "[2]: B") : List.of("[2]: A", ""), pair.enginesNamedByTheMenus());
+    }
+  }
+
   /** The engine that a failed switch went back to is named until its entry is gone. */
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
@@ -1441,6 +1468,30 @@ class EngineManagerLifecycleReservationTest {
 
     @Override
     public void setVisible(boolean visible) {}
+  }
+
+  /** No window appears that could end the preview. */
+  @Test
+  void aLayoutDialogThatDoesNotOpenKeepsNoEngine(@org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "T");
+      pair.choose("T", false);
+      Process removed = processOf(Lizzie.leelaz2);
+      pair.save("A");
+      Lizzie.frame = allocate(ModeFrame.class);
+      Lizzie.config.customLayout1 = new JSONObject();
+      LayoutDialog dialog = allocate(LayoutDialog.class);
+      for (Object[] given : new Object[][] {{"index", 1}, {"isSetCustom", true}}) {
+        Field field = SetCustomMode.class.getDeclaredField((String) given[0]);
+        field.setAccessible(true);
+        field.set(dialog, given[1]);
+      }
+      AssertionError failure = assertThrows(AssertionError.class, () -> dialog.run("openPreview"));
+      assertInstanceOf(org.json.JSONException.class, failure.getCause().getCause());
+      assertFalse(Lizzie.config.isDoubleEngineMode());
+      awaitCondition(() -> !removed.isAlive());
+    }
   }
 
   /** The switch of the primary follows the board with the secondary, without holding it. */

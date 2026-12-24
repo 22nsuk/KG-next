@@ -5973,11 +5973,12 @@ public class EngineManager {
     }
 
     /**
-     * Whether a failure is told of the engine that is back in use. One without a number has no name
-     * to show, and then it is told of the engine that did not start.
+     * Whether a failure is told of the engine that is back in use. One that had no number has no
+     * name to show, and then it is told of the engine that did not start. That does not change when
+     * an entry is removed later.
      */
     public boolean namesRecoveredEngine() {
-      return phase == EngineSwitchUiPhase.FAILED && activeIndex() >= 0;
+      return phase == EngineSwitchUiPhase.FAILED && activeIndex >= 0;
     }
 
     private Leelaz namedEngine() {
