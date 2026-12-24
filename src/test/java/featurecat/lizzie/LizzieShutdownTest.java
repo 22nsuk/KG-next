@@ -9,7 +9,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 import featurecat.lizzie.analysis.AnalysisEngine;
 import featurecat.lizzie.analysis.AnalysisEngineSSHController;
@@ -57,10 +56,7 @@ import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Enumeration;
 import java.util.List;
-import java.util.ResourceBundle;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
@@ -956,49 +952,24 @@ class LizzieShutdownTest {
     }
   }
 
-  /** The exit save may open the last game instead of saving. Then closing again is all it takes. */
-  @ParameterizedTest
-  @CsvSource({"true, true", "true, false", "false, true", "false, false"})
-  void aCancelledExitSaysToCloseAgainOnlyWhenTheGameChanged(boolean opened, boolean asynchronous)
-      throws Exception {
-    ResourceBundle previousTexts = Lizzie.resourceBundle;
-    List<String> shown = new ArrayList<>();
+  /** Taking over the comment changes the game, which must not look like an edit during the save. */
+  @Test
+  void aCommentThatIsStillTypedIsSavedAndDoesNotCancelTheExit() throws Exception {
     try (Harness harness = Harness.open()) {
-      Lizzie.resourceBundle = recordingTexts(shown);
       Board board = allocate(Board.class);
-      board.setHistory(new BoardHistoryList(BoardData.empty(5, 5)));
+      BoardHistoryList history = new BoardHistoryList(BoardData.empty(5, 5));
+      board.setHistory(history);
       Lizzie.board = board;
-      CompletableFuture<Boolean> save = new CompletableFuture<>();
-      harness.frame.autoSaveAttempt = save;
-      harness.frame.gameOpenedByAutoSave =
-          opened ? new BoardHistoryList(BoardData.empty(5, 5)) : null;
-      if (!asynchronous) save.complete(false);
+      harness.frame.draft = "still typing";
+      harness.frame.autoSaveResult = true;
+      AtomicInteger exits = new AtomicInteger();
 
-      SwingUtilities.invokeAndWait(() -> Lizzie.shutdown(status -> fail("must not exit")));
-      save.complete(false);
-      SwingUtilities.invokeAndWait(() -> {});
+      SwingUtilities.invokeAndWait(() -> Lizzie.shutdown(status -> exits.incrementAndGet()));
 
-      assertEquals(
-          List.of(opened ? "Lizzie.shutdown.gameChanged" : "Lizzie.shutdown.saveFailed"), shown);
-      assertEquals(0, harness.frame.cleanupStartCalls);
-    } finally {
-      Lizzie.resourceBundle = previousTexts;
+      assertEquals("still typing", history.getData().comment);
+      assertEquals("still typing", harness.frame.savedComment);
+      assertEquals(1, exits.get());
     }
-  }
-
-  private static ResourceBundle recordingTexts(List<String> shown) {
-    return new ResourceBundle() {
-      @Override
-      protected Object handleGetObject(String key) {
-        shown.add(key);
-        return key;
-      }
-
-      @Override
-      public Enumeration<String> getKeys() {
-        return Collections.emptyEnumeration();
-      }
-    };
   }
 
   @Test
@@ -1655,12 +1626,18 @@ class LizzieShutdownTest {
     boolean autoSaveResult;
     RuntimeException autoSaveFailure;
     CompletableFuture<Boolean> autoSaveAttempt;
-    BoardHistoryList gameOpenedByAutoSave;
+    String draft;
+    String savedComment;
+
+    @Override
+    public void commitCommentDraft() {
+      if (draft != null) Lizzie.board.getHistory().getData().comment = draft;
+    }
 
     @Override
     public CompletableFuture<Boolean> saveAutoGameAsync(int index) {
       autoSaveCalls++;
-      if (gameOpenedByAutoSave != null) Lizzie.board.setHistory(gameOpenedByAutoSave);
+      if (draft != null) savedComment = Lizzie.board.getHistory().getData().comment;
       assertEquals(1, index, "shutdown must save the exit recovery slot");
       if (autoSaveFailure != null) {
         throw autoSaveFailure;

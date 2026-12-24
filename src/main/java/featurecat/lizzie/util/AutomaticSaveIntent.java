@@ -82,6 +82,22 @@ public final class AutomaticSaveIntent {
     }
   }
 
+  /**
+   * Called on the shared save worker once both records are kept elsewhere: a new save may replace
+   * either, whatever this intent said. One that cannot be read is renamed, not deleted.
+   */
+  public static void settle(Path workDirectory) throws IOException {
+    AutomaticSaveIntent intent;
+    try {
+      intent = read(workDirectory);
+    } catch (IOException unreadable) {
+      new DamagedRecordException("Unreadable automatic-save intent", marker(workDirectory), unreadable)
+          .setAside();
+      return;
+    }
+    if (intent != null) intent.clear();
+  }
+
   public static boolean isMarker(Path workDirectory, Path record) {
     return marker(workDirectory).equals(record);
   }

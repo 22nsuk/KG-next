@@ -9,6 +9,7 @@ import featurecat.lizzie.gui.HumanSlGameController;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.SgfSaveTestSupport;
 import featurecat.lizzie.gui.TempGameData;
+import featurecat.lizzie.util.AutomaticSaveIntent;
 import featurecat.lizzie.util.SgfFileReader;
 import java.awt.Image;
 import java.awt.image.BufferedImage;
@@ -363,19 +364,134 @@ class AutomaticSaveRecoveryTest {
     assertNull(frame.loadedFile);
   }
 
-  /** An engine gives the empty board its size after the recovery failed and nothing opened. */
+  /** An engine gives the empty board its size or its komi after the recovery failed. */
   @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void theLastGameOutlivesAFailedRecoveryWhenAnEngineResizesTheEmptyBoard(boolean periodicFirst)
-      throws Exception {
+  @ValueSource(strings = {"none", "size", "komi"})
+  void theLastGameOpensLaterOnABoardThatOnlyAnEngineChanged(String change) throws Exception {
     failTheFirstRecoveryOnAnEmptyBoard();
-    Lizzie.board.reopenOnlyBoard(13, 13);
-    assertFalse(frame.saveAutoGame(periodicFirst ? 2 : 1), "this save opens the last game instead");
+    String records = records();
+    changeAsAnEngine(change);
+    assertTrue(frame.saveAutoGame(1), "the app can close");
+    assertEquals(records, records(), "and leaves the records alone");
+    assertNull(frame.loadedFile);
+    assertFalse(frame.saveAutoGame(2), "the periodic save opens the last game instead");
     assertEquals(NEW, frame.loadedSgf);
     assertRecovered();
     assertTrue(frame.saveAutoGame(1));
     assertTrue(Files.readString(slot(1, "sgf")).contains("NEW_PERIODIC"), "the exit save");
     assertEquals(NEW, Files.readString(slot(2, "sgf")));
+  }
+
+  private static void changeAsAnEngine(String change) throws Exception {
+    SwingUtilities.invokeAndWait(
+        () -> {
+          if (change.equals("size")) Lizzie.board.reopenOnlyBoardIfEmpty(13, 13);
+          if (change.equals("komi")) Lizzie.board.getHistory().getGameInfo().setKomi(6.5);
+        });
+  }
+
+  /** Nothing opens on these boards any more, but the last game must still open next time. */
+  @ParameterizedTest
+  @CsvSource({
+    "cleared, true", "resizedBack, true", "undone, true", "chosenKomi, true",
+    "cleared, false", "resizedBack, false", "undone, false", "chosenKomi, false"
+  })
+  void anEmptyBoardOfTheUserLeavesTheRecordsAlone(String change, boolean resume) throws Exception {
+    config.playSound = false;
+    config.autoResume = resume;
+    failTheFirstRecoveryOnAnEmptyBoard();
+    String records = records();
+    SwingUtilities.invokeAndWait(
+        () -> {
+          switch (change) {
+            case "cleared" -> Lizzie.board.clear(false);
+            case "resizedBack" -> {
+              Lizzie.board.reopenOnlyBoardIfEmpty(13, 13);
+              Lizzie.board.reopenOnlyBoardIfEmpty(5, 5);
+            }
+            case "undone" -> {
+              Lizzie.board.editMove(new int[] {1, 1}, true, false);
+              Lizzie.board.cleanedit();
+              assertTrue(Lizzie.board.canRedoEdit());
+              assertFalse(Lizzie.board.hasNothingToKeep());
+            }
+            default -> {
+              Lizzie.board.getHistory().getGameInfo().setKomi(0.5);
+              Lizzie.board.getHistory().getGameInfo().changeKomi();
+            }
+          }
+        });
+    BoardHistoryList history = Lizzie.board.getHistory();
+    assertTrue(frame.saveAutoGame(2));
+    assertTrue(frame.saveAutoGame(1));
+    assertSame(history, Lizzie.board.getHistory());
+    assertNull(frame.loadedFile);
+    assertEquals(records, records());
+  }
+
+  /** The recovery succeeded, but opening the game failed. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void theLastGameThatDidNotOpenOutlivesTheNextGame(boolean periodicFirst) throws Exception {
+    Lizzie.board.setHistory(new BoardHistoryList(BoardData.empty(5, 5)));
+    frame.failToOpen = true;
+    frame.restoreStartupGame(new String[0]);
+    assertRecovered();
+    assertTrue(frame.saveAutoGame(1), "nothing to save yet");
+    assertEquals(NEW, Files.readString(slot(1, "sgf")));
+    setCurrentBoard();
+    if (periodicFirst) assertTrue(frame.saveAutoGame(2));
+    for (int i = 0; i < 3; i++) assertTrue(frame.saveAutoGame(1));
+    assertTrue(Files.readString(slot(1, "sgf")).contains("CURRENT_SESSION"));
+    assertEquals(NEW, Files.readString(slot("autoGame1-copy.sgf")));
+    assertFalse(Files.exists(slot("autoGame1-copy-2.sgf")), "one copy is enough");
+  }
+
+  /** The user was faster than the recovery, so the last game never opened. */
+  @Test
+  void theLastGameOutlivesAGameThatBeganWhileItWasRecovered() throws Exception {
+    Lizzie.board.setHistory(new BoardHistoryList(BoardData.empty(5, 5)));
+    try (var blocked = SgfSaveTestSupport.blockWorker()) {
+      CompletableFuture<Void> startup = frame.restoreStartupGameAsync(new String[0]);
+      SwingUtilities.invokeAndWait(() -> {});
+      SwingUtilities.invokeAndWait(this::setCurrentBoard);
+      blocked.release();
+      startup.get(5, TimeUnit.SECONDS);
+    }
+    assertNull(frame.loadedFile);
+    assertTrue(frame.saveAutoGame(1));
+    assertTrue(Files.readString(slot(1, "sgf")).contains("CURRENT_SESSION"));
+    assertEquals(NEW, Files.readString(slot("autoGame1-copy.sgf")));
+  }
+
+  /** The comment belongs to the board on which it is typed, never to the last game. */
+  @Test
+  void aCommentTypedDuringStartupStaysOnItsBoard() throws Exception {
+    Lizzie.board.setHistory(new BoardHistoryList(BoardData.empty(5, 5)));
+    BoardHistoryList history = Lizzie.board.getHistory();
+    try (var blocked = SgfSaveTestSupport.blockWorker()) {
+      CompletableFuture<Void> startup = frame.restoreStartupGameAsync(new String[0]);
+      SwingUtilities.invokeAndWait(() -> frame.typeComment("typed meanwhile"));
+      blocked.release();
+      startup.get(5, TimeUnit.SECONDS);
+    }
+    assertSame(history, Lizzie.board.getHistory());
+    assertEquals("typed meanwhile", history.getStart().getData().comment);
+    assertNull(frame.loadedFile);
+  }
+
+  @Test
+  void aPeriodicSaveOpensNothingWhileACommentIsTyped() throws Exception {
+    failTheFirstRecoveryOnAnEmptyBoard();
+    BoardHistoryList history = Lizzie.board.getHistory();
+    SwingUtilities.invokeAndWait(() -> frame.typeComment("typed meanwhile"));
+    assertTrue(frame.saveAutoGame(2));
+    assertSame(history, Lizzie.board.getHistory());
+    assertTrue(frame.commentEditPane.isVisible(), "the user goes on typing");
+    SwingUtilities.invokeAndWait(frame::commitCommentDraft);
+    assertTrue(frame.saveAutoGame(1));
+    assertTrue(Files.readString(slot(1, "sgf")).contains("typed meanwhile"));
+    assertNull(frame.loadedFile);
   }
 
   @ParameterizedTest
@@ -386,7 +502,8 @@ class AutomaticSaveRecoveryTest {
     if (edit.equals("cleared")) SwingUtilities.invokeAndWait(() -> Lizzie.board.clear(false));
     else Lizzie.board.reopenOnlyBoard(13, 13);
     editTheEmptyBoard(edit);
-    assertTheNextSaveKeepsTheCurrentGame();
+    if (edit.equals("cleared")) assertTheNextSaveChangesNothing();
+    else assertTheNextSaveKeepsTheCurrentGame();
   }
 
   /** A game or a sync that has just begun shows an empty board too, often of another size. */
@@ -406,7 +523,7 @@ class AutomaticSaveRecoveryTest {
         case "contribute" -> frame.isContributing = true;
         default -> throw new AssertionError(use);
       }
-      assertTheNextSaveKeepsTheCurrentGame();
+      assertTheNextSaveChangesNothing();
     } finally {
       LizzieFrame.urlSgf = previousOnline;
       frame.humanSlGame = null;
@@ -554,7 +671,7 @@ class AutomaticSaveRecoveryTest {
     assertFalse(frame.recoveryWarning.contains("autoGame1-copy.sgf"));
   }
 
-  /** The exit save has to succeed at last, whatever the records hold, and must not lose them. */
+  /** The exit save has to succeed, whatever the records hold, and must not lose them. */
   @ParameterizedTest
   @CsvSource({"false, false", "false, true", "true, false", "true, true"})
   void theAppCanCloseWhenNoRecordHoldsAGame(boolean resized, boolean periodicGone) throws Exception {
@@ -563,47 +680,99 @@ class AutomaticSaveRecoveryTest {
     Files.writeString(slot(1, "sgf"), "damaged exit record");
     if (periodicGone) Files.delete(slot(2, "sgf"));
     else Files.write(slot(2, "sgf"), NOT_UTF8);
+    String records = records();
     BoardHistoryList history = Lizzie.board.getHistory();
     assertTrue(frame.saveAutoGame(1));
     assertSame(history, Lizzie.board.getHistory());
     assertNull(frame.loadedFile);
-    assertEquals("damaged exit record", Files.readString(kept(slot(1, "sgf"))));
+    assertEquals(records, records());
+    setCurrentBoard();
+    assertTrue(frame.saveAutoGame(1));
+    assertEquals("damaged exit record", Files.readString(slot("autoGame1-copy.sgf")));
     if (!periodicGone) assertArrayEquals(NOT_UTF8, Files.readAllBytes(kept(slot(2, "sgf"))));
-    assertNotNull(SGFParser.parseSgf(Files.readString(slot(1, "sgf")), true));
+    assertTrue(Files.readString(slot(1, "sgf")).contains("CURRENT_SESSION"));
   }
 
   @Test
   void theOlderGameOpensWhenTheNewerRecordStaysDamaged() throws Exception {
     failTheFirstRecoveryOnAnEmptyBoard();
     Files.writeString(slot(2, "sgf"), "still damaged");
-    assertFalse(frame.saveAutoGame(1), "this save opens the last game instead");
+    assertFalse(frame.saveAutoGame(2), "this save opens the last game instead");
     assertEquals(OLD, frame.loadedSgf);
     assertTrue(frame.saveAutoGame(1));
     assertTrue(Files.readString(slot(1, "sgf")).contains("OLD_EXIT"));
     assertEquals("still damaged", Files.readString(kept(slot(2, "sgf"))));
   }
 
-  /** A file that cannot be read now may hold the game, so it is neither moved nor replaced. */
+  /** A file that cannot be read now may hold the last game. It opens when it can be read again. */
   @ParameterizedTest
   @ValueSource(ints = {1, 2})
   void aRecordThatCannotBeReadNowIsWaitedFor(int index) throws Exception {
     failTheFirstRecoveryOnAnEmptyBoard();
     Lizzie.board.reopenOnlyBoard(13, 13);
-    Path locked = slot(index, "sgf");
-    if (index == 1) Files.delete(slot(2, "sgf"));
-    Files.delete(locked);
-    Files.createDirectory(locked);
-    assertFalse(frame.saveAutoGame(1));
+    Path locked = lock(index);
+    assertTrue(frame.saveAutoGame(1), "the app can close");
     assertFalse(frame.saveAutoGame(2));
     assertTrue(Files.isDirectory(locked));
     assertFalse(Files.exists(kept(locked)));
     assertNull(frame.loadedFile);
     Files.delete(locked);
     Files.writeString(locked, NEW);
-    assertFalse(frame.saveAutoGame(1), "this save opens the last game instead");
+    assertFalse(frame.saveAutoGame(2), "this save opens the last game instead");
     assertEquals(NEW, frame.loadedSgf);
     assertTrue(frame.saveAutoGame(1));
     assertTrue(Files.readString(slot(1, "sgf")).contains("NEW_PERIODIC"));
+  }
+
+  /** The new game must not wait for it. The unreadable file gets another name. */
+  @ParameterizedTest
+  @CsvSource({"1, 1", "1, 2", "2, 1", "2, 2"})
+  void aNewGameIsSavedAlthoughARecordCannotBeRead(int index, int save) throws Exception {
+    failTheFirstRecoveryOnAnEmptyBoard();
+    Path locked = lock(index);
+    setCurrentBoard();
+    assertTrue(frame.saveAutoGame(save));
+    assertTrue(Files.isDirectory(kept(locked)));
+    assertTrue(Files.readString(slot(save, "sgf")).contains("CURRENT_SESSION"));
+  }
+
+  /** Another program holds the exit record so that it can be neither replaced nor renamed. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aNewGameGoesToThePeriodicRecordWhileTheExitRecordIsHeld(boolean periodicToo)
+      throws Exception {
+    config.autoResume = false;
+    frame.restoreStartupGame(new String[0]);
+    assertRecovered();
+    String held = Files.readString(slot(1, "sgf"));
+    frame.heldRecords = new java.util.HashSet<>();
+    frame.heldRecords.add(slot(1, "sgf"));
+    if (periodicToo) frame.heldRecords.add(slot(2, "sgf"));
+    assertEquals(!periodicToo, frame.saveAutoGame(1));
+    assertEquals(held, Files.readString(slot(1, "sgf")));
+    assertNull(AutomaticSaveIntent.read(directory));
+    if (periodicToo) {
+      assertEquals(NEW, Files.readString(slot(2, "sgf")));
+      frame.heldRecords.clear();
+      assertTrue(frame.saveAutoGame(1), "closing again works once the files are free");
+      assertTrue(Files.readString(slot(1, "sgf")).contains("CURRENT_SESSION"));
+      return;
+    }
+    // The next start must prefer the new game to the older exit record.
+    config.saveBoard = new JSONObject(Files.readString(metadataFile()));
+    config.saveBoardConfig = config.saveBoard.getJSONObject("save");
+    config.autoResume = true;
+    frame = RulesLayerTestHarness.allocate(RecoveryFrame.class);
+    Lizzie.frame = frame;
+    frame.restoreStartupGame(new String[0]);
+    assertTrue(frame.loadedSgf.contains("CURRENT_SESSION"));
+  }
+
+  private Path lock(int index) throws IOException {
+    Path locked = slot(index, "sgf");
+    if (index == 1) Files.delete(slot(2, "sgf"));
+    Files.delete(locked);
+    return Files.createDirectory(locked);
   }
 
   @Test
@@ -627,7 +796,7 @@ class AutomaticSaveRecoveryTest {
     Files.writeString(blocker, "do not delete");
     frame.restoreStartupGame(new String[0]);
     assertFalse(frame.saveAutoGame(2));
-    assertFalse(frame.saveAutoGame(1));
+    assertTrue(frame.saveAutoGame(1), "the older game on the board is already in its record");
     assertEquals("do not delete", Files.readString(blocker));
     assertEquals(OLD, Files.readString(slot(1, "sgf")));
     assertEquals(originalMetadata, Files.readString(metadataFile()));
@@ -649,7 +818,7 @@ class AutomaticSaveRecoveryTest {
   }
 
   @Test
-  void failedSgfPromotionResumesTheSourceAndProtectsBothAutomaticWritesUntilRetry() throws Exception {
+  void failedSgfPromotionResumesTheSourceAndKeepsBothRecordsBeforeANewGameIsSaved() throws Exception {
     Files.delete(slot(1, "sgf"));
     Files.createDirectory(slot(1, "sgf"));
     Path blocker = slot(1, "sgf").resolve("keep");
@@ -659,19 +828,14 @@ class AutomaticSaveRecoveryTest {
     assertEquals(NEW, frame.loadedSgf);
     assertPendingRecord();
     setCurrentBoard();
-    assertFalse(frame.saveAutoGame(2));
-    assertFalse(frame.saveAutoGame(1));
-    assertEquals("do not delete", Files.readString(blocker));
-    assertEquals(NEW, Files.readString(slot(2, "sgf")));
-    assertEquals(originalMetadata, Files.readString(metadataFile()));
+    assertTrue(frame.saveAutoGame(2));
     assertEquals(1, frame.recoveryFailures);
-    Files.delete(blocker);
-    Files.delete(slot(1, "sgf"));
-    // A subsequent periodic save retries recovery before reusing source2.
-    frame.saveAutoGame(2);
-    assertEquals(NEW, Files.readString(slot(1, "sgf")));
+    assertEquals(
+        "do not delete", Files.readString(kept(slot(1, "sgf")).resolve(blocker.getFileName())));
+    assertEquals(NEW, Files.readString(slot("autoGame2-copy.sgf")));
     assertTrue(Files.readString(slot(2, "sgf")).contains("CURRENT_SESSION"));
-    assertEquals("new time", config.saveBoardConfig.getString("save-auto-game-time1"));
+    assertTrue(frame.saveAutoGame(1));
+    assertTrue(Files.readString(slot(1, "sgf")).contains("CURRENT_SESSION"));
   }
 
   @Test
@@ -686,8 +850,9 @@ class AutomaticSaveRecoveryTest {
     assertEquals(slot(2, "sgf").toFile(), frame.loadedFile);
     assertPendingRecord();
     setCurrentBoard();
-    frame.saveAutoGame(2);
-    frame.saveAutoGame(1);
+    assertFalse(frame.saveAutoGame(2));
+    assertFalse(frame.saveAutoGame(1));
+    assertFalse(Files.exists(slot("autoGame2-copy.sgf")), "no copies that cannot help");
     assertEquals(NEW, Files.readString(slot(2, "sgf")));
     assertEquals(originalMetadata, Files.readString(metadataFile()));
     assertEquals(-5, config.saveBoardConfig.getInt("save-auto-game-index2"));
@@ -768,6 +933,31 @@ class AutomaticSaveRecoveryTest {
     assertFalse(Files.readString(slot(2, "sgf")).contains("NEW_PERIODIC"));
   }
 
+  private void assertTheNextSaveChangesNothing() throws Exception {
+    BoardHistoryList history = Lizzie.board.getHistory();
+    String records = records();
+    assertTrue(frame.saveAutoGame(2));
+    assertTrue(frame.saveAutoGame(1));
+    assertSame(history, Lizzie.board.getHistory());
+    assertNull(frame.loadedFile);
+    assertEquals(records, records());
+  }
+
+  /** The names and the content of everything in the folder of the records. */
+  private String records() throws IOException {
+    StringBuilder text = new StringBuilder();
+    try (var files = Files.list(directory.resolve("save"))) {
+      for (Path file : files.sorted().toList()) {
+        text.append(file.getFileName()).append(Files.isDirectory(file) ? "/" : "=");
+        if (Files.isRegularFile(file)) {
+          text.append(new String(Files.readAllBytes(file), StandardCharsets.ISO_8859_1));
+        }
+        text.append('\n');
+      }
+    }
+    return text.toString();
+  }
+
   private void assertPendingRecord() {
     TempGameData entry = frame.getTempGameList().get(0);
     assertEquals(2, entry.index);
@@ -806,6 +996,10 @@ class AutomaticSaveRecoveryTest {
     return directory.resolve("save/save");
   }
 
+  private Path slot(String name) {
+    return directory.resolve("save").resolve(name);
+  }
+
   private Path slot(int index, String extension) {
     return directory.resolve("save/autoGame" + index + "." + extension);
   }
@@ -816,6 +1010,27 @@ class AutomaticSaveRecoveryTest {
     JSONObject metadataAtLoad;
     int recoveryFailures;
     String recoveryWarning;
+    boolean failToOpen;
+    private String draft;
+    java.util.Set<Path> heldRecords;
+
+    @Override
+    protected void replaceAutomaticSgf(Path file, String sgf) throws IOException {
+      if (heldRecords != null && heldRecords.contains(file)) throw new IOException("held: " + file);
+      super.replaceAutomaticSgf(file, sgf);
+    }
+
+    void typeComment(String text) {
+      commentEditPane = new javax.swing.JScrollPane();
+      draft = text;
+    }
+
+    @Override
+    public void setCommentEditable(boolean editable) {
+      assertFalse(editable);
+      commentEditPane.setVisible(false);
+      Lizzie.board.getHistory().getCurrentHistoryNode().getData().setAuthoredComment(draft);
+    }
 
     @Override
     public void resetTitle() {}
@@ -830,6 +1045,7 @@ class AutomaticSaveRecoveryTest {
     @Override
     public boolean loadFile(File file, boolean fromTemp, boolean showHint) {
       assertTrue(SwingUtilities.isEventDispatchThread());
+      if (failToOpen) return false;
       try {
         loadedFile = file;
         loadedSgf = SgfFileReader.read(file.toPath());

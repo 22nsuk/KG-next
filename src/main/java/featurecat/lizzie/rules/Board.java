@@ -1013,7 +1013,8 @@ public class Board {
 
   /**
    * Handicap and setup stones are in the first node, so a game may have no other. The only copy of
-   * a game may also be behind a trial or an undo. Clearing the board drops both.
+   * a game may also be behind a trial, an undo or a redo. Clearing the board drops them. Whether
+   * the board holds something for a file is another question: {@link GameEditSnapshot#holdsNoGame}.
    */
   public synchronized boolean hasNothingToKeep() {
     boolean behindTrial = Lizzie.frame != null && Lizzie.frame.getTrialSnapshot() != null;
@@ -1021,7 +1022,8 @@ public class Board {
         && history.isEmptyBoard()
         && history.noStoneBoard()
         && !behindTrial
-        && !canUndoEdit();
+        && !canUndoEdit()
+        && !canRedoEdit();
   }
 
   /** Called under the Board monitor. The caller forwards the plan after releasing it. */

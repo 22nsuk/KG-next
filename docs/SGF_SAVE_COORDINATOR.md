@@ -70,7 +70,8 @@ current document. Engine pause/resume is confined to the chooser/capture phase
 and never resumes an engine that was replaced while the dialog was open.
 
 Shutdown defers through completion futures, including event-thread publication,
-before persisting configuration and exiting. Final autosave runs once; the
+before persisting configuration and exiting. A comment that is still being typed
+is written to its node before the final capture. Final autosave runs once; the
 continuation drains any later accepted writes without starting another final
 autosave. A failed write cancels shutdown and leaves it retryable. No shutdown
 continuation waits synchronously for disk work on the event thread.
@@ -163,29 +164,55 @@ promotion. A matching SGF is validated on the EDT; its slot metadata is merged
 into the latest manifest without reverting unrelated saved-list edits. An exit
 intent clears the older periodic marker. A nonmatching/absent SGF means the
 intended content is not present; the old files are left in place. Unreadable
-evidence, metadata failure and cleanup failure retain recovery state and suspend
-automatic writes. So does a damaged record during startup, until the next save
-settles it as described below. A validated intended slot remains the resume
-choice even if its metadata repair or subsequent promotion fails. Previews are
-optional and may be discarded after repair.
+evidence, metadata failure, cleanup failure and a damaged record retain recovery
+state until a save settles it as described below. A validated intended slot remains
+the resume choice even if its metadata repair or subsequent promotion fails. Previews
+are optional and may be discarded after repair.
 
 If unreadable evidence caused startup to display an older fallback, retry must
 not overwrite the recovered record with a previously captured fallback. The
 original configuration and explicit-edit snapshot identify that case. Recovery
 compares authored game and cursor identity without treating an engine-alignment
 context revision as a user edit; context-sensitive snapshot callers stay strict.
-It reloads only an unchanged fallback and retires every already captured fallback
-request, including concurrent ones; a fresh request captures the recovered game.
+Only a periodic save reloads, and only over an unchanged fallback; a fresh request
+captures the recovered game. The final save leaves an unchanged fallback out and
+succeeds, so the app closes and the next start tries again.
 If AI Coach still owns the board, the retry retains fallback protection and
 waits for successful Coach teardown before reloading. The continuation checks
 the original configuration and unchanged game again; a stop request, pending
 cleanup or failed cleanup does not permit fallback writes or cursor changes.
-An empty fallback that an engine only resized is still unchanged. A game or sync
-that has just begun on such a board is not a fallback, so the save keeps it. When
-no record is left that holds a game, the save goes on instead of waiting forever.
+An empty fallback whose size or komi only an engine changed is still unchanged. One
+that was cleared, or whose komi was chosen, is not, and neither is one on which a
+game or sync has just begun: the last game does not open there any more. Nor does it
+open while a comment is typed.
 
-A damaged record must not suspend saves for good, because a failed final save
-also cancels shutdown. Recovery, the resumed fallback and opening a file decode a
+#### What may replace an automatic record
+
+An automatic record is only ever replaced by a game. A board whose file would hold
+no move, stone, comment, mark, player name or result is not written, and that save
+succeeds without touching any record, whatever state they are in and whether or not
+the last game is resumed at startup. Size and komi do not count, even when chosen by
+hand, because an engine sets them too. A comment, a name or a result alone counts.
+
+`GameEditSnapshot.holdsNoGame()` answers that. `Board.hasNothingToKeep()` answers
+another question, whether opening or resizing may replace the board, and therefore
+also counts what a trial, an undo or a redo can bring back.
+
+A game never waits for a record that cannot be recovered. Before it is written:
+
+- While the last game has not been opened, the exit record is copied, for example
+  to `autoGame1-copy.sgf`. When recovery has not settled which record is the last
+  game, every record in question is copied and the intent is settled.
+- A record that cannot be copied is renamed as described below.
+- When the exit record can be neither kept nor replaced, for example because
+  another program holds it, the game goes to the periodic slot and its marker
+  makes the next start prefer it.
+- Only when that fails too, or the manifest cannot be written, does the save fail
+  and cancel shutdown. No record has been lost then.
+
+#### Damaged records
+
+Recovery, the resumed fallback and opening a file decode a
 record in the same way, `SgfFileReader`, but two questions stay apart:
 
 - Can it be opened? This includes the loader's tolerance for a fragment without
@@ -196,13 +223,13 @@ record in the same way, `SgfFileReader`, but two questions stay apart:
 A periodic record that may not replace the exit record, a record that cannot be
 opened when it is its turn, and an intent that is not valid are damaged: the whole
 content was read, so waiting cannot change that. A file that cannot be read, for
-example one that is locked, may still hold the game: it is never moved and saves
-keep waiting for it. Startup never moves a damaged record; its warning names the
-record and the new name. The next save reads it again and, when it is still
-damaged, renames it to `<name>.unreadable-backup`, with a number when that name is
-taken. It is never deleted. Recovery then continues as if the record were absent,
-and an older record that can be opened is resumed. When a damaged record cannot be
-renamed, saves wait as they do for one that cannot be read.
+example one that is locked, may still hold the game: it stays until a new game has
+to be saved, and is then renamed like a damaged one. Startup never moves a damaged
+record; its warning names the record and the new name. The next save of a game, or
+the next periodic save that would open the last game, reads it again and, when it is
+still damaged, renames it to `<name>.unreadable-backup`, with a number when that name
+is taken. It is never deleted. Recovery then continues as if the record were absent,
+and an older record that can be opened is resumed.
 
 Without its intent nobody can tell which record is the newest, whatever the
 manifest says. Every existing slot is therefore copied, for example to
@@ -289,6 +316,10 @@ waiters retain interruption status after receiving the actual result.
   metadata/preview state, restart, unreadable evidence, failure/retry, concurrent
   stale captures, authored edits and configuration ownership. Ordinary saved-list
   orphan/cursor behavior is characterized without claiming automatic repair.
+- `AutomaticRecordCombinationTest`: 4,480 combinations of the board, both records,
+  the intent, the resume setting and a periodic save before the final one. Closing
+  always succeeds, no game that nothing newer replaces is lost, and a new game opens
+  at the next start.
 - `HumanSlGameControllerIntegrationTest`: automatic recovery uses the real
   Coach teardown and file loader to check blocked fallback writes, failed
   teardown/retry, and edits or configuration replacement during deferred reload.

@@ -69,18 +69,42 @@ public final class GameEditSnapshot {
   }
 
   /**
-   * Whether an empty board only got another size. An engine that starts gives it one, and that
+   * Whether an empty board only got its size or its komi from an engine that started. Another size
    * replaces the game, its komi and its date. Anything that was placed or written since counts as
-   * an edit.
+   * an edit, and so do a chosen komi and a board that was cleared at the same size.
    */
-  public boolean wasOnlyResizedWhileEmpty(Board currentBoard) {
+  public boolean wasOnlyChangedByAnEngine(Board currentBoard) {
     requireEventThread();
     if (currentBoard != board || !hasNoStones() || !board.hasNothingToKeep()) return false;
+    GameInfo info = board.getHistory().getGameInfo();
+    if (info != null && info.changedKomi) return false;
     GameEditSnapshot now = new GameEditSnapshot(board);
-    return (now.width != width || now.height != height)
+    return (now.width != width || now.height != height || now.root == root)
         && now.hasNoStones()
         && nodes[0].hasSameNotes(now.nodes[0])
         && (metadata == null ? now.metadata == null : metadata.hasSameNotes(now.metadata));
+  }
+
+  /**
+   * Whether a file of this game would hold nothing that somebody made: no move, stone, comment,
+   * mark, name or result. An engine fills in the size and the komi, so they do not count, not even
+   * when they were chosen by hand. What only an undo or a redo can bring back is not in a file.
+   */
+  public static boolean holdsNoGame(Board board) {
+    requireEventThread();
+    // Most boards hold a game. Do not copy the whole tree to find that out.
+    return board.getHistory().isEmptyBoard() && new GameEditSnapshot(board).holdsNothing();
+  }
+
+  private boolean holdsNothing() {
+    return hasNoStones()
+        && isBlank(nodes[0].comment())
+        && nodes[0].properties().isEmpty()
+        && (metadata == null || metadata.holdsNothing());
+  }
+
+  private static boolean isBlank(String text) {
+    return text == null || text.isBlank();
   }
 
   private boolean hasNoStones() {
@@ -131,6 +155,11 @@ public final class GameEditSnapshot {
       return new GameMetadata(info.getPlayerBlack(), info.getPlayerWhite(), info.getDate(),
           info.getKomi(), info.getHandicap(), info.getResult(),
           info.engineGameRecordContext(), info.engineGameRecord());
+    }
+
+    boolean holdsNothing() {
+      return isBlank(black) && isBlank(white) && isBlank(result)
+          && engineContext == null && engineRecord == null;
     }
 
     boolean hasSameNotes(GameMetadata other) {

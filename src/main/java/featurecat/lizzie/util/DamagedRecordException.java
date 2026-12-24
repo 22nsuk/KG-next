@@ -3,6 +3,7 @@ package featurecat.lizzie.util;
 import java.io.IOException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 
 /**
@@ -64,6 +65,50 @@ public final class DamagedRecordException extends IOException {
         }
         throw failure;
       }
+    }
+  }
+
+  /**
+   * Called on the shared save worker, before a game that nobody has opened yet may be replaced. A
+   * record that cannot be read can often still be renamed.
+   *
+   * @return whether the record may be replaced now
+   */
+  public static boolean keepSafe(Path record) {
+    if (Files.notExists(record, LinkOption.NOFOLLOW_LINKS)) return true;
+    try {
+      if (Files.isRegularFile(record)) {
+        keepCopy(record);
+        return true;
+      }
+    } catch (IOException unreadable) {
+      // Renaming it keeps it too.
+    }
+    return rename(record);
+  }
+
+  /**
+   * Called on the shared save worker after a record could not be replaced. Another program may let
+   * it be renamed. One that can be read stays: then something else, such as a full disk, failed.
+   *
+   * @return whether trying again can help
+   */
+  public static boolean makeWayIfUnreadable(Path record) {
+    if (Files.notExists(record, LinkOption.NOFOLLOW_LINKS)) return false;
+    try (var content = Files.newInputStream(record)) {
+      content.read();
+      return false;
+    } catch (IOException unreadable) {
+      return rename(record);
+    }
+  }
+
+  private static boolean rename(Path record) {
+    try {
+      new DamagedRecordException("Unreadable automatic record", record, null).setAside();
+      return true;
+    } catch (IOException held) {
+      return false;
     }
   }
 
