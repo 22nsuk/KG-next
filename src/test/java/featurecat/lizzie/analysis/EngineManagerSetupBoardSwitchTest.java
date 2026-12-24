@@ -355,6 +355,36 @@ class EngineManagerSetupBoardSwitchTest {
     assertFalse(Lizzie.board.getHistory().isBlacksTurn());
   }
 
+  /** The room decides the size of its board, also before the first move. The engine follows. */
+  @ParameterizedTest
+  @CsvSource({"true", "false"})
+  void anOnlineGameWithoutAMoveKeepsItsBoardAndGoesOn(boolean running) throws Exception {
+    if (running) target.run();
+    try (OnlineGame online = new OnlineGame(true)) {
+      Lizzie.board.clearForOnline();
+
+      manager.switchEngine(1, true);
+
+      assertSame(target, Lizzie.leelaz);
+      assertEquals(0, online.stops());
+      assertTrue(LizzieFrame.urlSgf);
+      assertEquals(19, Board.boardWidth);
+      manager.synchronization.run();
+      assertEquals(19, target.width);
+      assertEquals(19, target.height);
+    }
+  }
+
+  @Test
+  void theBoardTakesTheSizeOfTheEngineAgainAfterTheOnlineGame() throws Exception {
+    try (OnlineGame online = new OnlineGame(false)) {
+      Lizzie.board.clearForOnline();
+      manager.switchEngine(1, true);
+      assertEquals(13, Board.boardWidth);
+      assertEquals(0, online.stops());
+    }
+  }
+
   /** The browser feeds the board of a Yike game, whatever its window shows to ReadBoard. */
   @ParameterizedTest
   @CsvSource({"yike, false", "yike, true", "generic, true"})
@@ -363,12 +393,7 @@ class EngineManagerSetupBoardSwitchTest {
     ReadBoard readBoard = connectReadBoard();
     readBoard.parseLine("start 19 19");
     Lizzie.board.reopen(13, 13);
-    OnlineDialog previousDialog = LizzieFrame.onlineDialog;
-    boolean previousFollowing = LizzieFrame.urlSgf;
-    CountingOnlineDialog dialog = RulesLayerTestHarness.allocate(CountingOnlineDialog.class);
-    LizzieFrame.onlineDialog = dialog;
-    LizzieFrame.urlSgf = following;
-    try {
+    try (OnlineGame online = new OnlineGame(following)) {
       BoardHistoryNode root = Lizzie.board.getHistory().getStart();
       readBoard.parseLine("syncPlatform " + platform);
       readFrame(readBoard, 19, 60);
@@ -376,10 +401,7 @@ class EngineManagerSetupBoardSwitchTest {
       assertSame(root, Lizzie.board.getHistory().getStart());
       assertEquals(13, Board.boardWidth);
       assertEquals(0, stonesOnTheBoard());
-      assertEquals(0, dialog.stops);
-    } finally {
-      LizzieFrame.onlineDialog = previousDialog;
-      LizzieFrame.urlSgf = previousFollowing;
+      assertEquals(0, online.stops());
     }
   }
 
@@ -461,6 +483,28 @@ class EngineManagerSetupBoardSwitchTest {
     readBoard.parseLine("liveTitleMove " + moveNumber);
     readBoard.parseLine("foxMoveNumber " + moveNumber);
     readBoard.parseLine("lastMoveSource none");
+  }
+
+  private static final class OnlineGame implements AutoCloseable {
+    private final OnlineDialog previousDialog = LizzieFrame.onlineDialog;
+    private final boolean previousFollowing = LizzieFrame.urlSgf;
+    private final CountingOnlineDialog dialog =
+        RulesLayerTestHarness.allocate(CountingOnlineDialog.class);
+
+    private OnlineGame(boolean following) throws Exception {
+      LizzieFrame.onlineDialog = dialog;
+      LizzieFrame.urlSgf = following;
+    }
+
+    private int stops() {
+      return dialog.stops;
+    }
+
+    @Override
+    public void close() {
+      LizzieFrame.onlineDialog = previousDialog;
+      LizzieFrame.urlSgf = previousFollowing;
+    }
   }
 
   private static final class CountingOnlineDialog extends OnlineDialog {
