@@ -103,6 +103,7 @@ import javax.swing.JProgressBar;
 import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
 import javax.swing.JToggleButton;
+import javax.swing.JViewport;
 import javax.swing.KeyStroke;
 import javax.swing.ListCellRenderer;
 import javax.swing.ListSelectionModel;
@@ -289,8 +290,7 @@ public class KataGoAutoSetupDialog extends JDialog {
   private final JLabel lblStatus = new JFontLabel();
   private final ExactHitList<String> sectionNav = new ExactHitList<String>();
   private final JButton btnRemoteCompute = new SidebarActionButton();
-  private final ActiveCardLayout detailCardLayout = new ActiveCardLayout();
-  private final JPanel detailCards = new ViewportWidthPanel(detailCardLayout);
+  private final ViewportWidthPanel detailCards = new ViewportWidthPanel(new ActiveCardLayout());
   private final JPanel footerPanel = new JPanel(new BorderLayout(0, 10));
   private final JPanel progressPanel = new JPanel(new BorderLayout(0, 6));
   private final JLabel progressStatusLabel = new JFontLabel();
@@ -1266,7 +1266,7 @@ public class KataGoAutoSetupDialog extends JDialog {
   }
 
   private void showDetailCard(String cardName) {
-    detailCardLayout.show(detailCards, cardName);
+    detailCards.showPage(cardName);
     detailCards.revalidate();
     detailCards.repaint();
   }
@@ -2114,6 +2114,25 @@ public class KataGoAutoSetupDialog extends JDialog {
   static final class ViewportWidthPanel extends JPanel implements Scrollable {
     ViewportWidthPanel(CardLayout layout) {
       super(layout);
+    }
+
+    /**
+     * Shows a page from its top. The pages share one scroll position, so another page would open
+     * where the last one was left. Showing the current page again keeps the reader's place.
+     */
+    void showPage(String name) {
+      Component previous = visiblePage();
+      ((CardLayout) getLayout()).show(this, name);
+      if (visiblePage() != previous && getParent() instanceof JViewport viewport) {
+        viewport.setViewPosition(new Point(0, 0));
+      }
+    }
+
+    private Component visiblePage() {
+      for (Component component : getComponents()) {
+        if (component.isVisible()) return component;
+      }
+      return null;
     }
 
     private int readableWidth() {
