@@ -1535,6 +1535,10 @@ class PositionConfirmedRollbackTest {
           assertTrue(restoredAnchor.nodeInfoMain2.isBest);
           assertFalse(restoredAnchor.nodeInfo2.isMatchAi);
 
+          harness.frame.refreshProblemListSnapshot();
+          assertEquals(10,
+              harness.frame.getProblemListSnapshot().blackEntries.get(0).winrateLossAbs,
+              "the restored value, before any update computes it again");
           // The branch info above now follows the updated move, also at equal visits.
           board.updateMovelist(restoredMain);
           board.updateMovelist2(restoredMain);

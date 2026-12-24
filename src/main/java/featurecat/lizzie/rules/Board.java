@@ -4148,7 +4148,7 @@ public class Board {
       advanceContextRevision();
       HistoryNavigationMutation mutation = forwardSelectedHistoryNode(true);
       updateIsBest();
-      notifyReadBoardLocalHistoryNavigation();
+      finishLocalHistoryNavigation();
       clearPressStoneInfo(null);
       return mutation;
     }
@@ -4570,7 +4570,7 @@ public class Board {
       if (history.nextVariation(idx).isPresent()) {
         advanceContextRevision();
         updateIsBest();
-        notifyReadBoardLocalHistoryNavigation();
+        finishLocalHistoryNavigation();
         finishDirectHistoryNavigation(forwardSelectedHistoryNode(false));
         modifyEnd();
         Lizzie.frame.refresh();
@@ -4680,7 +4680,7 @@ public class Board {
         history.setHead(targetNode);
         advanceContextRevision();
         updateIsBest();
-        notifyReadBoardLocalHistoryNavigation();
+        finishLocalHistoryNavigation();
         clearPressStoneInfo(null);
       }
       return;
@@ -4833,7 +4833,7 @@ public class Board {
                   null);
         }
         updateIsBest();
-        notifyReadBoardLocalHistoryNavigation();
+        finishLocalHistoryNavigation();
         clearPressStoneInfo(null);
       }
       if (Lizzie.leelaz != null) modifyEnd();
@@ -4876,7 +4876,7 @@ public class Board {
                 ? prepareHistoryNavigationRestore(false)
                 : null;
         updateIsBest();
-        notifyReadBoardLocalHistoryNavigation();
+        finishLocalHistoryNavigation();
         clearPressStoneInfo(null);
       }
       runHistoryNavigationRestore(restore);
@@ -5852,14 +5852,16 @@ public class Board {
         else modifyEnd();
       }
       HistoryNavigationMutation mutation = restoreAfterHistoryStep(needSync, false);
-      notifyReadBoardLocalHistoryNavigation();
+      finishLocalHistoryNavigation();
       updateMovelistNext(Lizzie.board.getHistory().getCurrentHistoryNode());
       clearPressStoneInfo(null);
       return mutation;
     }
   }
 
-  private void notifyReadBoardLocalHistoryNavigation() {
+  /** Call this after moving to another node; playing a move has its own steps. */
+  private void finishLocalHistoryNavigation() {
+    updateDisplayedLine(history);
     if (Lizzie.frame != null && Lizzie.frame.readBoard != null) {
       Lizzie.frame.readBoard.onLocalHistoryNavigation();
     }
@@ -6282,7 +6284,8 @@ public class Board {
   }
 
   private boolean refreshMovelist(MovelistRefreshRequest request) {
-    Map<BoardHistoryNode, BoardHistoryNode> line = displayedLine(request.refreshHistory);
+    BoardHistoryNode displayed = request.refreshHistory.getCurrentHistoryNode();
+    Map<BoardHistoryNode, BoardHistoryNode> line = displayedLine(displayed);
     Stack<BoardHistoryNode> stack = new Stack<>();
     stack.push(request.refreshHistory.getStart());
     int processed = 0;
@@ -6300,10 +6303,10 @@ public class Board {
       if (processed % 32 == 0) Thread.yield();
       if (processed % 128 == 0 && !sleepMovelistRefresh(1)) return false;
     }
+    if (!request.isActive()) return false;
     // The user may have moved to another variation during the pass.
-    for (BoardHistoryNode node : displayedLine(request.refreshHistory).values()) {
-      if (!request.isActive()) return false;
-      if (line.get(node.previous().orElseThrow()) != node) updateMovelist(node);
+    if (request.refreshHistory.getCurrentHistoryNode() != displayed) {
+      updateDisplayedLine(request.refreshHistory);
     }
     return request.isActive();
   }
@@ -6345,7 +6348,7 @@ public class Board {
 
   public void setMovelistAll2() {
     BoardHistoryNode node = history.getStart();
-    Map<BoardHistoryNode, BoardHistoryNode> line = displayedLine(history);
+    Map<BoardHistoryNode, BoardHistoryNode> line = displayedLine(history.getCurrentHistoryNode());
     Stack<BoardHistoryNode> stack = new Stack<>();
     stack.push(node);
     while (!stack.isEmpty()) {
@@ -6359,10 +6362,34 @@ public class Board {
     }
   }
 
+  /**
+   * Puts the displayed line back in the info its moves share with other variations. This runs for
+   * every step of a longer move, so positions with a single next move are left alone.
+   */
+  private void updateDisplayedLine(BoardHistoryList displayedHistory) {
+    if (isPkBoard) return;
+    BoardHistoryNode current;
+    do {
+      current = displayedHistory.getCurrentHistoryNode();
+      BoardHistoryNode node = current;
+      while (node.previous().isPresent()) {
+        BoardHistoryNode previousNode = node.previous().get();
+        if (previousNode.numberOfChildren() > 1) updateMovelist(node);
+        node = previousNode;
+      }
+      node = current;
+      while (node.next(true).isPresent()) {
+        BoardHistoryNode nextNode = node.next(true).get();
+        if (node.numberOfChildren() > 1) updateMovelist(nextNode);
+        node = nextNode;
+      }
+      // A move made meanwhile updated its own line, which this thread may have overwritten.
+    } while (displayedHistory.getCurrentHistoryNode() != current);
+  }
+
   /** The move shown after each position, from the current one back to the start. */
-  private static Map<BoardHistoryNode, BoardHistoryNode> displayedLine(BoardHistoryList displayed) {
+  private static Map<BoardHistoryNode, BoardHistoryNode> displayedLine(BoardHistoryNode node) {
     Map<BoardHistoryNode, BoardHistoryNode> line = new IdentityHashMap<>();
-    BoardHistoryNode node = displayed.getCurrentHistoryNode();
     while (node.previous().isPresent()) {
       line.put(node.previous().get(), node);
       node = node.previous().get();
@@ -6438,7 +6465,17 @@ public class Board {
     if (playouts != info.playouts || previousPlayouts != info.previousPlayouts) return false;
     if (playouts == 0 && previousPlayouts == 0) return true;
     if (!move.isMoveNode() || !info.describesMove(move, move.moveNumber)) return false;
-    if (playouts == 0 || previousPlayouts == 0) return true;
+    if (playouts == 0) {
+      // Not analyzed itself, but still judged by the parent's candidates.
+      MoveMatch match =
+          MoveMatch.evaluate(
+              move, secondary ? before.bestMoves2 : before.bestMoves,
+              Lizzie.config.matchAiMoves, Lizzie.config.matchAiPercentsPlayouts);
+      return info.isBest == match.isBest()
+          && info.isMatchAi == match.isMatch()
+          && Double.compare(info.percentsMatch, match.percents()) == 0;
+    }
+    if (previousPlayouts == 0) return true;
     if (!info.analyzed) return false;
     if (secondary) {
       return info.winrate == 100 - move.winrate2

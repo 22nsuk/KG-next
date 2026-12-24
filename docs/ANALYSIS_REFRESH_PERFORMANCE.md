@@ -46,6 +46,8 @@ half of an online correction can have the same visits. Siblings share the parent
 `nodeInfo` and `nodeInfo2`, which describe the displayed variation (the first one off
 the displayed line). A whole-tree pass writes only that variation there; a hidden main
 move updates only `nodeInfoMain` and `nodeInfoMain2`, which the problem list reads.
+`Board.finishLocalHistoryNavigation` puts the newly displayed line there after every
+move within the history; a pass does the same when the user moved while it ran.
 
 The parent's `BoardData` monitor guards the parent's `NodeInfo`, so clearing or
 replacing that metadata takes it too. Never lock a child's payload while holding its

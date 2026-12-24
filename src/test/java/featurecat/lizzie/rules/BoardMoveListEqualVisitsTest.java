@@ -2,6 +2,8 @@ package featurecat.lizzie.rules;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import featurecat.lizzie.ExtraMode;
@@ -12,6 +14,7 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /** A new result can have the visits of the one before it, so equal visits do not mean no change. */
@@ -154,6 +157,181 @@ class BoardMoveListEqualVisitsTest {
     }
   }
 
+  @ParameterizedTest
+  @CsvSource({
+    "back, 200", "back, 300", "back within a variation, 200", "next variation, 200",
+    "jump, 200", "jump, 300", "jump while loading, 200", "jump while loading, 300"
+  })
+  void movingPutsTheDisplayedLineInTheSharedInfo(String way, int variationVisits)
+      throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Board board = board(true);
+      BoardHistoryNode start = board.getHistory().getStart();
+      BoardHistoryNode main = addMove(start, 1);
+      BoardHistoryNode variation = addMove(start, 2);
+      BoardHistoryNode afterVariation = addMove(variation, 3);
+      for (boolean secondary : List.of(false, true)) {
+        analyze(board, start, secondary, 50);
+        analyze(board, main, secondary, 60);
+        analyze(board, variation, secondary, variationVisits, 70);
+        analyze(board, afterVariation, secondary, 80);
+      }
+      boolean back = way.startsWith("back");
+      board.getHistory().setHead(back ? variation : main);
+      board.updateMovelist(back ? variation : main);
+      BoardHistoryNode displayed = back ? main : variation;
+
+      switch (way) {
+        case "back" -> assertTrue(board.previousMove(false));
+        case "back within a variation" -> {
+          board.getHistory().setHead(afterVariation);
+          board.updateMovelist(main);
+          assertTrue(board.previousMove(false));
+          displayed = variation;
+        }
+        case "next variation" -> {
+          board.getHistory().setHead(start);
+          assertTrue(board.nextVariation(1));
+        }
+        default -> {
+          // Setup stones make the engine restore the position, so the move is a single step.
+          variation.addExtraStones(4, 4, true);
+          assertTrue(variation.requiresEngineSnapshot());
+          board.isLoadingFile = way.endsWith("loading");
+          board.moveToAnyPosition(afterVariation);
+          board.isLoadingFile = false;
+          assertSame(afterVariation, board.getHistory().getCurrentHistoryNode());
+        }
+      }
+
+      for (NodeInfo info : List.of(start.nodeInfo, start.nodeInfo2)) {
+        assertArrayEquals(displayed.getData().lastMove.orElseThrow(), info.coords);
+        assertEquals(displayed == main ? 40 : 30, info.winrate, 1e-9);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void movingDuringAWholeTreePassLeavesTheNewLineInTheSharedInfo(boolean back) throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Board board = board(true);
+      BoardHistoryNode start = board.getHistory().getStart();
+      BoardHistoryNode main = addMove(start, 1);
+      BoardHistoryNode variation = addMove(start, 2);
+      for (boolean secondary : List.of(false, true)) {
+        analyze(board, start, secondary, 50);
+        analyze(board, main, secondary, 60);
+        analyze(board, variation, secondary, 70);
+      }
+      board.getHistory().setHead(back ? variation : main);
+      BoardHistoryNode displayed = back ? main : variation;
+      // The pass reaches this last child after both moves.
+      BoardHistoryNode last =
+          new BoardHistoryNode(variation.getData().clone()) {
+            @Override
+            public int numberOfChildren() {
+              board.getHistory().setHead(back ? start : variation);
+              return super.numberOfChildren();
+            }
+          };
+      start.variations.add(last);
+      start.setPreviousForChild(last);
+
+      CountDownLatch completed = new CountDownLatch(1);
+      board.setMovelistAll(completed::countDown);
+      assertTrue(completed.await(5, TimeUnit.SECONDS));
+
+      for (NodeInfo info : List.of(start.nodeInfo, start.nodeInfo2)) {
+        assertArrayEquals(displayed.getData().lastMove.orElseThrow(), info.coords);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void anotherMoveWithTheSameValuesIsNotTakenForTheDisplayedOne(boolean secondary)
+      throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Board board = board(secondary);
+      BoardHistoryNode start = board.getHistory().getStart();
+      BoardHistoryNode main = addMove(start, 1);
+      BoardHistoryNode variation = addMove(start, 2);
+      analyze(board, start, secondary, 50);
+      analyze(board, main, secondary, 60);
+      analyze(board, variation, secondary, 60);
+
+      NodeInfo info = secondary ? start.nodeInfo2 : start.nodeInfo;
+      assertArrayEquals(new int[] {2, 1}, info.coords);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void newScoreReplacesTheOldOneAtEqualVisitsAndWinrate(boolean secondary) throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Board board = board(secondary);
+      BoardHistoryNode start = board.getHistory().getStart();
+      BoardHistoryNode main = addMove(start, 1);
+      analyze(board, start, secondary, 50);
+      analyze(board, main, secondary, 60);
+      NodeInfo info = secondary ? start.nodeInfoMain2 : start.nodeInfoMain;
+      setScore(board, main, secondary, 3);
+      double lossBefore = info.scoreMeanDiff;
+      assertEquals(3, info.scoreLead, 1e-9);
+
+      // The parent's score changes only the difference.
+      setScore(board, start, secondary, 2);
+      board.updateMovelist(main);
+      assertEquals(3, info.scoreLead, 1e-9);
+      assertEquals(2, Math.abs(info.scoreMeanDiff - lossBefore), 1e-9);
+
+      // Opposite changes for the two sides to move keep the difference.
+      double difference = info.scoreMeanDiff;
+      setScoreOnly(start, secondary, 1);
+      setScore(board, main, secondary, 4);
+      assertEquals(4, info.scoreLead, 1e-9);
+      assertEquals(difference, info.scoreMeanDiff, 1e-9);
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+  void newCandidatesOfTheParentRejudgeAnUnanalyzedMoveAtEqualVisits(
+      boolean secondary, boolean displayedFirst) throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Lizzie.config.matchAiMoves = 1;
+      Board board = board(secondary);
+      BoardHistoryNode start = board.getHistory().getStart();
+      BoardHistoryNode main = addMove(start, 1);
+      BoardHistoryNode variation = addMove(start, 2);
+      board.getHistory().setHead(variation);
+      String played = Board.convertCoordinatesToName(2, 1);
+      analyzeWith(start.getData(), secondary, played);
+      refresh(board);
+      NodeInfo info = secondary ? start.nodeInfo2 : start.nodeInfo;
+      NodeInfo mainInfo = secondary ? start.nodeInfoMain2 : start.nodeInfoMain;
+      assertTrue(info.isBest);
+      assertEquals(1, info.percentsMatch);
+      assertEquals(0, mainInfo.percentsMatch);
+
+      analyzeWith(start.getData(), secondary, Board.convertCoordinatesToName(1, 1));
+      if (displayedFirst) board.updateMovelist(variation);
+      refresh(board);
+
+      assertFalse(info.isBest);
+      assertEquals(0, info.percentsMatch);
+      assertTrue(mainInfo.isBest);
+      assertEquals(1, mainInfo.percentsMatch);
+    }
+  }
+
+  private static void refresh(Board board) throws Exception {
+    CountDownLatch completed = new CountDownLatch(1);
+    board.setMovelistAll(completed::countDown);
+    assertTrue(completed.await(5, TimeUnit.SECONDS));
+  }
+
   private static Board board(boolean secondary) {
     Lizzie.config.extraMode = secondary ? ExtraMode.Double_Engine : ExtraMode.Normal;
     Board board = new Board();
@@ -183,18 +361,44 @@ class BoardMoveListEqualVisitsTest {
 
   private static void analyze(
       Board board, BoardHistoryNode node, boolean secondary, int visits, double winrate) {
+    analyzeWith(node.getData(), secondary, visits, winrate, "D4");
+    board.updateMovelist(node);
+  }
+
+  private static void analyzeWith(BoardData data, boolean secondary, String best) {
+    analyzeWith(data, secondary, 200, 50, best);
+  }
+
+  private static void analyzeWith(
+      BoardData data, boolean secondary, int visits, double winrate, String best) {
     MoveData candidate = new MoveData();
-    candidate.coordinate = "D4";
+    candidate.coordinate = best;
     candidate.playouts = visits;
     candidate.winrate = winrate;
-    BoardData data = node.getData();
     // As when the user has cleared the cache before analyzing again.
     data.invalidatePrimaryAnalysis();
     data.invalidateSecondaryAnalysis();
     List<MoveData> candidates = new ArrayList<>(List.of(candidate));
     if (secondary) data.tryToSetBestMoves2(candidates, "test", false, visits, null);
     else data.tryToSetBestMoves(candidates, "test", false, visits, null);
+  }
+
+  private static void setScore(
+      Board board, BoardHistoryNode node, boolean secondary, double score) {
+    setScoreOnly(node, secondary, score);
     board.updateMovelist(node);
+  }
+
+  private static void setScoreOnly(BoardHistoryNode node, boolean secondary, double score) {
+    BoardData data = node.getData();
+    if (secondary) {
+      data.isKataData2 = true;
+      data.scoreMean2 = score;
+    } else {
+      data.isKataData = true;
+      data.scoreMean = score;
+    }
+    node.getData().playoutsChanged = false;
   }
 
   private static void assertMainMove(
