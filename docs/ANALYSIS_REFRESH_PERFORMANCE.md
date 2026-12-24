@@ -38,7 +38,14 @@ Board instance; it does not require that instance to remain `Lizzie.board`.
 One node update holds the `BoardData` monitors of the move and then of its parent,
 the monitors under which results are written. An engine reader, the worker and the
 event thread can update the same move. Without them, a stale write or a half-written
-result can remain, because equal visits skip the next update.
+result can remain.
+
+An update is skipped only when the stored `NodeInfo` is that move's own and holds its
+current values. Equal visits are not enough: a sibling, a second analysis or the other
+half of an online correction can have the same visits. Siblings share the parent's
+`nodeInfo` and `nodeInfo2`, which describe the displayed variation (the first one off
+the displayed line). A whole-tree pass writes only that variation there; a hidden main
+move updates only `nodeInfoMain` and `nodeInfoMain2`, which the problem list reads.
 
 The parent's `BoardData` monitor guards the parent's `NodeInfo`, so clearing or
 replacing that metadata takes it too. Never lock a child's payload while holding its

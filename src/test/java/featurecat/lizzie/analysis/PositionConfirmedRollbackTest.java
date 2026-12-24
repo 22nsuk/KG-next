@@ -1520,15 +1520,6 @@ class PositionConfirmedRollbackTest {
             assertEquals(200, node.getData().getPlayouts());
             assertEquals(200, node.getData().getPlayouts2());
           }
-          board.updateMovelist(restoredMain);
-          board.updateMovelist2(restoredMain);
-          harness.frame.refreshProblemListSnapshot();
-          var problems = harness.frame.getProblemListSnapshot();
-          assertEquals(1, problems.analyzedMoves);
-          assertEquals(2, problems.totalMoves);
-          assertEquals(3, problems.blackEntries.get(0).moveNumber);
-          assertEquals(10, problems.blackEntries.get(0).winrateLossAbs);
-
           for (var info : List.of(restoredAnchor.nodeInfo, restoredAnchor.nodeInfoMain,
               restoredAnchor.nodeInfo2, restoredAnchor.nodeInfoMain2)) {
             assertEquals(3, info.moveNum);
@@ -1543,6 +1534,19 @@ class PositionConfirmedRollbackTest {
           assertTrue(restoredAnchor.nodeInfoMain.isMatchAi);
           assertTrue(restoredAnchor.nodeInfoMain2.isBest);
           assertFalse(restoredAnchor.nodeInfo2.isMatchAi);
+
+          // The branch info above now follows the updated move, also at equal visits.
+          board.updateMovelist(restoredMain);
+          board.updateMovelist2(restoredMain);
+          harness.frame.refreshProblemListSnapshot();
+          var problems = harness.frame.getProblemListSnapshot();
+          assertEquals(1, problems.analyzedMoves);
+          assertEquals(2, problems.totalMoves);
+          assertEquals(3, problems.blackEntries.get(0).moveNumber);
+          assertEquals(10, problems.blackEntries.get(0).winrateLossAbs);
+          // Show the branch again so that the next operation has its info to preserve.
+          board.updateMovelist(restoredBranch);
+          board.updateMovelist2(restoredBranch);
         }
       });
     } finally {

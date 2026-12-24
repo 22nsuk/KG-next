@@ -427,6 +427,27 @@ class BoardMovelistRefreshLifecycleTest {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void updateInTheMiddleOfAnOnlineCorrectionDoesNotKeepTheOldWinrate(boolean secondary)
+      throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      BoardHistoryNode corrected = analyzedRecord(secondary);
+      Board board = boardWithOneMove(secondary);
+      BoardHistoryNode before = board.getHistory().getStart();
+      HeldNode move = (HeldNode) before.next().orElseThrow();
+      move.gate.release.countDown();
+      analyze(move.getData(), secondary, 200, 70, null);
+
+      afterReplacingTheParent(corrected, () -> board.updateMovelist(move));
+      before.syncSubtree(corrected, true, false);
+
+      NodeInfo info = secondary ? before.nodeInfo2 : before.nodeInfo;
+      assertEquals(30, info.winrate, 1e-9, "the update must have seen the old move");
+      assertSettledMoveInfo(board, secondary);
+    }
+  }
+
   @Test
   void updateWaitsForThePayloadThatReplacedItsOwn() throws Exception {
     try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
@@ -478,6 +499,18 @@ class BoardMovelistRefreshLifecycleTest {
     finishOrBlockThenRelease(new Thread(change), move.gate);
     update.join(5000);
     assertFalse(update.isAlive());
+  }
+
+  /** Runs the change when a correction has replaced the parent's payload, but not the move's. */
+  private static void afterReplacingTheParent(BoardHistoryNode corrected, Runnable change) {
+    corrected.variations =
+        new ArrayList<>(corrected.variations) {
+          @Override
+          public BoardHistoryNode get(int index) {
+            change.run();
+            return super.get(index);
+          }
+        };
   }
 
   private static BoardHistoryNode analyzedRecord(boolean secondary) {
