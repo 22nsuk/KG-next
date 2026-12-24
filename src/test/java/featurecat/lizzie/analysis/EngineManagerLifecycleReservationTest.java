@@ -1376,7 +1376,17 @@ class EngineManagerLifecycleReservationTest {
                   && Lizzie.leelaz.isLoaded()
                   && !EngineManager.isEmpty
                   && manager.engineList.indexOf(Lizzie.leelaz) == EngineManager.currentEngineNo
-                  && !Lizzie.leelaz.hasExclusiveGtpWorkInProgress());
+                  && !Lizzie.leelaz.hasExclusiveGtpWorkInProgress()
+                  && !isBeingSynchronized(Lizzie.leelaz));
+    }
+
+    /** The reservation is free for a moment between two rounds, with the board of the first one. */
+    private static boolean isBeingSynchronized(Leelaz engine) {
+      try {
+        return getLeelazField(engine, "initialEngineSyncAdmission") != null;
+      } catch (ReflectiveOperationException failure) {
+        throw new AssertionError(failure);
+      }
     }
 
     /** P and S take no commands, so an engine can only be chosen beside others. */
