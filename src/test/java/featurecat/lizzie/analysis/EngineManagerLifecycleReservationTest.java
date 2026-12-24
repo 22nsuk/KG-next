@@ -797,6 +797,34 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** An analysis with the engine in use goes on only while nothing about the engine changes. */
+  @Test
+  void aSavedListKeepsTheSizeAndKomiThatTheEnginesInUseWereTold(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      EngineData[] saved = pair.entries("first", "A", "B").toArray(EngineData[]::new);
+      for (EngineData entry : saved) entry.width = entry.height = 13;
+      saved[0].width = saved[0].height = 19;
+      pair.save(saved);
+      pair.awaitPair("first", null);
+      pair.choose("A", true);
+      pair.choose("B", false);
+      List<Leelaz> inUse = List.of(Lizzie.leelaz, Lizzie.leelaz2);
+      CurrentEngineAnalysisContext analysis = new CurrentEngineAnalysisContext(Lizzie.leelaz);
+      for (EngineData entry : saved) entry.komi = 5.5F;
+      saved[0].name = "renamed";
+      pair.save(saved);
+      assertEquals("renamed", pair.manager.engineList.get(0).oriEnginename);
+      assertEquals(inUse, List.of(Lizzie.leelaz, Lizzie.leelaz2));
+      for (Leelaz engine : inUse) {
+        assertEquals("19x19, 6.5", engine.width + "x" + engine.height + ", " + engine.komi);
+        assertEquals(
+            "13x13, 5.5", engine.oriWidth + "x" + engine.oriHeight + ", " + engine.orikomi);
+      }
+      assertTrue(analysis.matchesCurrentEngine());
+    }
+  }
+
   /** Stones placed before the first move are a game too, although it has only one node. */
   @ParameterizedTest
   @ValueSource(strings = {"none", "no start stones", "moves", "stones placed", "start stones"})
