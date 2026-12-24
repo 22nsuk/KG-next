@@ -20,6 +20,7 @@ import featurecat.lizzie.util.CommandLaunchHelper;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
 import featurecat.lizzie.util.OsPlatform;
 import featurecat.lizzie.util.Utils;
+import featurecat.lizzie.util.katago.tuning.WindowsCommandLine;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
@@ -291,8 +292,13 @@ public class ContributeEngine {
     }
 
     if (!Lizzie.config.contributeUseCommand || !Lizzie.config.contributeUsePureCommand) {
-      engineCommand += "\"username=" + Lizzie.config.contributeUserName + "\",";
-      engineCommand += "\"password=" + Lizzie.config.contributePassword + "\",";
+      boolean windowsLine =
+          OsPlatform.isWindows()
+              && !(Lizzie.config.contributeUseCommand
+                  && Utils.getContributeRemoteEngineData().useJavaSSH);
+      engineCommand +=
+          accountOverrides(
+              Lizzie.config.contributeUserName, Lizzie.config.contributePassword, windowsLine);
       engineCommand += "\"maxSimultaneousGames=" + Lizzie.config.contributeBatchGames + "\",";
       engineCommand +=
           "\"includeOwnership=" + (Lizzie.config.contributeShowEstimate ? "true" : "false") + "\",";
@@ -319,6 +325,39 @@ public class ContributeEngine {
     Menu.engineMenu.setText(Lizzie.resourceBundle.getString("Contribute.engineMenu.contributing"));
     Lizzie.frame.refresh();
     startEngine();
+  }
+
+  /**
+   * The {@code -override-config} entries, each with its comma, that give KataGo both values as
+   * typed. {@code windowsLine} tells that a local Windows process receives the command.
+   */
+  static String accountOverrides(String userName, String password, boolean windowsLine) {
+    String entries =
+        accountOverride("username", userName, windowsLine)
+            + accountOverride("password", password, windowsLine);
+    // KataGo before 1.19 cuts a value at its comma. It stops when the rest has no '=', and would
+    // log in with the cut value when it has one, so give it an entry it always stops on.
+    return userName.indexOf(',') < 0 && password.indexOf(',') < 0
+        ? entries
+        : entries + accountOverride("quotedValuesRequired", "yes,no", windowsLine);
+  }
+
+  static String accountOverride(String key, String value, boolean windowsLine) {
+    String written = value.trim();
+    // A value typed between double quotes has always been sent without them.
+    if (written.length() >= 2
+        && written.startsWith("\"")
+        && written.indexOf('"', 1) == written.length() - 1) {
+      written = written.substring(1, written.length() - 1);
+    }
+    // KataGo 1.19 reads a quoted value whole.
+    if (written.indexOf(',') >= 0 || written.startsWith("\"")) {
+      written = '"' + written.replace("\\", "\\\\").replace("\"", "\\\"") + '"';
+    }
+    String entry = key + "=" + written;
+    return Utils.quoteCommandArgument(
+            windowsLine ? WindowsCommandLine.withQuotesEscaped(entry) : entry)
+        + ",";
   }
 
   /** The contribution command shows every transport except this engine's own Java SSH session. */

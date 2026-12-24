@@ -86,12 +86,19 @@ class PersistenceSanitizerTest {
   void passwordsWithQuotesStayRedactedAfterACommandIsJoinedAgain() {
     PersistenceSanitizer sanitizer = new PersistenceSanitizer();
     for (String password :
-        List.of("CANARY'SUFFIX", "CANARY\"SUFFIX", "CANARY\" 'SUFFIX tail")) {
+        List.of(
+            "CANARY'SUFFIX", "CANARY\"SUFFIX", "CANARY\" 'SUFFIX tail", "CANARY\\\"MID' SUFFIX'")) {
       String command =
           featurecat.lizzie.util.Utils.joinCommand(
               List.of("plink", "user@host", "-pw", password, "-P", "22"));
       assertEquals("plink user@host -pw <redacted> -P 22", sanitizer.sanitize(command), password);
     }
+    // The two readings of a backslash disagree here, so the longer one goes.
+    assertEquals(
+        "plink -pw <redacted>",
+        sanitizer.sanitize(
+            featurecat.lizzie.util.Utils.joinCommand(
+                List.of("plink", "-pw", "CANARY\\\"MID\\ SUFFIX", "-P", "22"))));
   }
 
   @Test
@@ -158,6 +165,61 @@ class PersistenceSanitizerTest {
     assertEquals(
         "-override-config \"maxSimultaneousGames=1\",\"rules=chinese\"",
         sanitizer.sanitize("-override-config \"maxSimultaneousGames=1\",\"rules=chinese\""));
+  }
+
+  @Test
+  void contributionPasswordsStayRedactedWhateverQuotesAndCommasTheyHold() {
+    for (String password :
+        List.of(
+            "PRE\"CANARY", "PRE,CANARY", "PRE\" CANARY", "PRE'CANARY", "PRE\",\"CANARY",
+            "PRE,x=CANARY", "\"PRE,CANARY", "PRE\\\"CANARY", "PRE, -bCANARY", "PRE\" -config CANARY", "PRE' \"CANARY, CANARY")) {
+      String entries = "\",\"maxSimultaneousGames=1\",\"logGamesAsJson=true\" -cacerts \"a b.pem\"";
+      String override = "katago contribute -override-config \"username=me\",";
+      for (String command :
+          List.of(
+              override + "\"password=" + password + entries,
+              override + featurecat.lizzie.util.Utils.quoteCommandArgument("password=" + password)
+                  + entries.substring(1),
+              override + featurecat.lizzie.util.Utils.quoteCommandArgument("password=" + password))) {
+        List<String> arguments = featurecat.lizzie.util.Utils.splitCommand(command);
+        StringBuilder rendered = new StringBuilder();
+        for (String argument : arguments) {
+          rendered.append(" \"")
+              .append(argument.replace("\\", "\\\\").replace("\"", "\\\""))
+              .append('"');
+        }
+        org.json.JSONObject captured =
+            new org.json.JSONObject().put("arguments", new org.json.JSONArray(arguments));
+        for (String safe :
+            List.of(
+                new PersistenceSanitizer().sanitize(command),
+                new PersistenceSanitizer().sanitize(rendered.toString()),
+                new ExportSanitizer().sanitize(command),
+                new ExportSanitizer().sanitizeJsonObject(captured).toString())) {
+          assertFalse(safe.contains("CANARY"), safe);
+          assertTrue(safe.contains("<redacted>"), safe);
+        }
+      }
+      String kept = new PersistenceSanitizer().sanitize(override + "\"password=" + password + entries);
+      assertTrue(kept.contains("maxSimultaneousGames=1"), kept);
+      assertTrue(kept.contains("-cacerts"), kept);
+    }
+  }
+
+  @Test
+  void aRedactedOverrideKeepsTheRestOfItsRecord() {
+    String record =
+        "{\"arguments\":[\"-override-config\",\"password=<redacted>\"],\"stage\":\"install\"}";
+    assertEquals(record, new PersistenceSanitizer().sanitize(record));
+  }
+
+  @Test
+  void theOverrideEntryKataGoCouldNotReadIsRedacted() {
+    assertEquals(
+        "Uncaught exception: Could not parse kv pair, could not find '=' in:<redacted>",
+        new PersistenceSanitizer()
+            .sanitize(
+                "Uncaught exception: Could not parse kv pair, could not find '=' in:CANARY tail"));
   }
 
   @Test

@@ -1,5 +1,6 @@
 package featurecat.lizzie.logging;
 
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class PersistenceSanitizer {
@@ -33,11 +34,7 @@ public class PersistenceSanitizer {
   // Keep command values whole instead of applying JSON/query-string punctuation boundaries.
   private static final Pattern COMMAND_CREDENTIAL_PARAMETER =
       Pattern.compile(
-          "(?i)((?<![A-Za-z0-9_-])[\"']?(?:--?|/)"
-              + CREDENTIAL_NAME
-              + "[\"']?\\s+)(?>(?:\"(?>(?:\\\\[\\s\\S])|[^\"\\\\])*(?:\"|$))"
-              + "|(?:'(?>(?:\\\\[\\s\\S])|[^'\\\\])*(?:'|$))"
-              + "|\\\\[\\s\\S]|[^ \"'\\\\])+");
+          "(?i)(?<![A-Za-z0-9_-])[\"']?(?:--?|/)" + CREDENTIAL_NAME + "[\"']?\\s+(?=[^ ])");
   private static final Pattern QUOTED_ASSIGNMENT_CREDENTIAL_PARAMETER =
       Pattern.compile(
           "(?i)(?<![A-Za-z0-9_-])([\"'])((?:--?|/)?"
@@ -53,6 +50,59 @@ public class PersistenceSanitizer {
               + "|(?<=,)((?:--?|/)?"
               + CREDENTIAL_NAME
               + "\\s*=\\s*)(?>(?:\\\\[\\s\\S])|[^\\\"',\\r\\n])+(?=[,\\\"']|$))");
+  /** Entries that KG-next puts after the password. */
+  private static final String CONTRIBUTION_KEY =
+      "(?:maxSimultaneousGames|includeOwnership|maxRatingMatches|logGamesAsJson)\\s*=";
+  private static final Pattern OVERRIDE_COMMAND =
+      Pattern.compile(
+          "(?i)override-config|(?:maxSimultaneousGames|includeOwnership|logGamesAsJson)\\s*=");
+  /**
+   * A credential among KataGo overrides. The value may hold any quote, comma or space, and the
+   * same command is recorded as typed, as split arguments and as escaped text, so neither says
+   * where it ends. Only a known entry after it does; otherwise the rest of the line goes.
+   */
+  private static final Pattern OVERRIDE_CREDENTIAL =
+      Pattern.compile(
+          "(?i)(?<![A-Za-z0-9_-])("
+              + CREDENTIAL_NAME
+              + "\\s*=)(?!<redacted>)[^\\r\\n]*?(?=[\"']?,[\"']?"
+              + CONTRIBUTION_KEY
+              + "|[\"']?\\s*(?:[\\r\\n]|$))");
+  /** KataGo quotes the entry it could not read, which can be the part of a password after a comma. */
+  private static final Pattern UNREAD_OVERRIDE =
+      Pattern.compile("(Could not parse kv pair, [^:\\r\\n]* in:)[^\\r\\n]*");
+  private static final Pattern ENTRY_AFTER_CREDENTIAL =
+      Pattern.compile("(?i)," + CONTRIBUTION_KEY);
+  private static final Pattern ENDS_IN_ARGUMENT_CREDENTIAL =
+      Pattern.compile(
+          "(?i)(?:^|,)\\s*" + CREDENTIAL_NAME + "\\s*=(?![\\s\\S]*," + CONTRIBUTION_KEY + ")");
+  private static final Pattern ARGUMENT_CREDENTIAL =
+      Pattern.compile(
+          "(?i)((?:^|,)\\s*(?:"
+              + CREDENTIAL_NAME
+              + "|proxy-authorization|authorization|set-cookie|cookie)\\s*=)[\\s\\S]*?(?=,"
+              + CONTRIBUTION_KEY
+              + "|$)");
+
+  /**
+   * {@code argument}, one captured argument, without the credentials among its {@code key=value}
+   * entries. Quotes, commas and spaces in it are data, so a credential runs to the next known
+   * entry or to the end.
+   */
+  static String redactArgumentCredentials(String argument) {
+    return ARGUMENT_CREDENTIAL.matcher(argument).replaceAll("$1<redacted>");
+  }
+
+  /** Whether nothing in {@code argument} shows that its last credential ends there. */
+  static boolean endsInArgumentCredential(String argument) {
+    return ENDS_IN_ARGUMENT_CREDENTIAL.matcher(argument).find();
+  }
+
+  /** Whether {@code argument} holds an entry that KG-next puts after the password. */
+  static boolean holdsEntryAfterCredential(String argument) {
+    return ENTRY_AFTER_CREDENTIAL.matcher(argument).find();
+  }
+
   private static final Pattern QUOTED_CREDENTIAL_PARAMETER =
       Pattern.compile(
           "(?i)((?<![A-Za-z0-9_-])(?:--?|/)?[\\\"']?"
@@ -108,7 +158,11 @@ public class PersistenceSanitizer {
   }
 
   private static String sanitizeCanonical(String text) {
-    String safe = COMMAND_CREDENTIAL_PARAMETER.matcher(text).replaceAll("$1<redacted>");
+    String safe = UNREAD_OVERRIDE.matcher(text).replaceAll("$1<redacted>");
+    if (OVERRIDE_COMMAND.matcher(safe).find()) {
+      safe = OVERRIDE_CREDENTIAL.matcher(safe).replaceAll("$1<redacted>");
+    }
+    safe = redactCommandArguments(safe);
     safe = redactPercentEncodedCredentials(safe);
     safe = SENSITIVE_HEADER.matcher(safe).replaceAll("$1<redacted>");
     safe =
@@ -124,6 +178,43 @@ public class PersistenceSanitizer {
     safe = URI_USERINFO.matcher(safe).replaceAll("$1<redacted>@");
     safe = STANDALONE_BEARER.matcher(safe).replaceAll("$1<redacted>");
     return STANDALONE_BASIC.matcher(safe).replaceAll("$1<redacted>");
+  }
+
+  /**
+   * Redacts the whole argument after a credential option. A command as typed gives a backslash no
+   * meaning, and one rendered from its arguments escapes with it. The text does not tell which it
+   * is, so the longer reading goes.
+   */
+  private static String redactCommandArguments(String text) {
+    Matcher option = COMMAND_CREDENTIAL_PARAMETER.matcher(text);
+    StringBuilder redacted = new StringBuilder(text.length());
+    int copied = 0;
+    while (option.find(copied)) {
+      redacted.append(text, copied, option.end()).append("<redacted>");
+      copied =
+          Math.max(
+              commandArgumentEnd(text, option.end(), false),
+              commandArgumentEnd(text, option.end(), true));
+      if (copied >= text.length()) break;
+    }
+    return redacted.append(text, copied, text.length()).toString();
+  }
+
+  private static int commandArgumentEnd(String text, int start, boolean escapes) {
+    char openQuote = 0;
+    for (int i = start; i < text.length(); i++) {
+      char c = text.charAt(i);
+      if (escapes && c == '\\') {
+        i++;
+      } else if (openQuote != 0) {
+        if (c == openQuote) openQuote = 0;
+      } else if (c == '"' || c == '\'') {
+        openQuote = c;
+      } else if (c == ' ') {
+        return i;
+      }
+    }
+    return text.length();
   }
 
   private static String redactPercentEncodedCredentials(String text) {

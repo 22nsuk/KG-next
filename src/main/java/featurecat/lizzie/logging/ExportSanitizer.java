@@ -24,10 +24,6 @@ public final class ExportSanitizer {
   private static final Pattern SAFE_JSON_FIELD_NAME =
       Pattern.compile("[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}");
   private static final String REDACTED_FIELD_PREFIX = "redacted-field-";
-  // Captured argv has already lost its outer quotes. Spaces and literal quotes in an
-  // override value are data; commas separate KataGo's key=value overrides.
-  private static final Pattern ARGUMENT_ASSIGNMENT =
-      Pattern.compile("((?:^|,)([A-Za-z][A-Za-z0-9_-]*)\\s*=)[^,\\r\\n]*");
 
   private final PersistenceSanitizer persistence = new PersistenceSanitizer();
   private final SyncDiagnosticsExportSanitizer shareTime = new SyncDiagnosticsExportSanitizer();
@@ -144,12 +140,21 @@ public final class ExportSanitizer {
     }
     if (value instanceof JSONArray array) {
       JSONArray sanitized = new JSONArray();
+      // A credential with a stray quote can split at a space, and its rest can look like an
+      // option. Only the entry KG-next puts after it shows where it ends.
+      boolean credentialTail = false;
       for (int i = 0; i < array.length(); i++) {
         boolean secretArgument =
             "arguments".equals(key)
                 && i > 0
                 && array.opt(i - 1) instanceof String previous
                 && isSecretArgumentFlag(previous);
+        if ("arguments".equals(key) && array.opt(i) instanceof String argument) {
+          secretArgument |= credentialTail;
+          credentialTail =
+              credentialTail && !PersistenceSanitizer.holdsEntryAfterCredential(argument)
+                  || PersistenceSanitizer.endsInArgumentCredential(argument);
+        }
         Object rewritten = secretArgument ? "<redacted>" : sanitizeJsonValue(array.get(i), key);
         if (rewritten != OMIT) {
           sanitized.put(rewritten);
@@ -255,14 +260,7 @@ public final class ExportSanitizer {
 
   private String sanitizeUntaggedString(String key, String text) {
     if ("arguments".equals(key)) {
-      text =
-          ARGUMENT_ASSIGNMENT.matcher(text)
-              .replaceAll(
-                  match ->
-                      Matcher.quoteReplacement(
-                          PersistenceSanitizer.isCredentialName(match.group(2))
-                              ? match.group(1) + "<redacted>"
-                              : match.group()));
+      text = PersistenceSanitizer.redactArgumentCredentials(text);
     }
     if (key != null) {
       String normalized = key.toLowerCase(Locale.ROOT);
