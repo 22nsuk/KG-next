@@ -1034,6 +1034,92 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /**
+   * The same rule as beside a secondary: the entry in X's place, then the next ones, then the
+   * nearest before. One with a dash has no command. An open game stays, and an empty board takes
+   * the size of the engine.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "A X B, A B, B, true", "A X, A, A, true", "A X, A, A, false", "A B X, A B, B, true",
+    "A B X, B A, A, true", "A B X, A, A, true", "A X, T, T, true", "A X B, A B-, A, true",
+    "A X B, A B-, A, false", "A X B C, A B- C, C, true", "A B X, A B-, A, true",
+    "A X, '', '', true", "A X, A-, '', true"
+  })
+  void anotherEntrySucceedsASingleEngineThatWasRemoved(
+      String before, String after, String successor, boolean hasGame,
+      @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth(before.split(" "));
+      Lizzie.config.extraMode = ExtraMode.Normal;
+      pair.choose("X", true);
+      pair.state.board.setHistory(
+          hasGame ? historyWithStone(3, 3, 6.5) : new BoardHistoryList(BoardData.empty(19, 19)));
+      BoardHistoryList game = pair.state.board.getHistory();
+      EngineManager.EngineSwitchUiSnapshot shown = pair.manager.engineSwitchUiSnapshot(true);
+      List<EngineData> saved = new ArrayList<>();
+      for (String name : after.isEmpty() ? new String[0] : after.split(" ")) {
+        EngineData entry = pair.entry(name.replace("-", ""));
+        if (name.endsWith("-")) entry.commands = "";
+        entry.width = entry.height = 13;
+        saved.add(entry);
+      }
+      pair.save(saved.toArray(EngineData[]::new));
+      if (successor.isEmpty()) {
+        assertTrue(EngineManager.isEmpty);
+        assertSame(shown, pair.manager.engineSwitchUiSnapshot(true), "no switch was asked for");
+      } else {
+        pair.awaitPrimary(successor);
+        assertEquals(hasGame ? 19 : 13, Lizzie.leelaz.width);
+      }
+      assertEquals(hasGame ? 19 : 13, Board.boardWidth);
+      if (hasGame) assertSame(game, pair.state.board.getHistory());
+      assertNull(Lizzie.leelaz2);
+    }
+  }
+
+  /** The list starts B by itself too, for its preload or as the secondary of two-engine mode. */
+  @ParameterizedTest
+  @CsvSource({
+    "A B X, preload", "A X B, preload", "A B X, secondary", "A X B, secondary",
+    "A B X, secondary that was turned off"
+  })
+  void aSuccessorThatRanInTheBackgroundIsStartedOnlyOnce(
+      String before, String background, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth(before.split(" "));
+      if (!background.equals("preload")) pair.choose("B", false);
+      if (background.endsWith("off")) pair.manager.killThisEngines2();
+      Lizzie.config.extraMode = ExtraMode.Normal;
+      pair.choose("X", true);
+      EngineData successor = pair.entry("B");
+      successor.preload = background.equals("preload");
+      pair.save(pair.entry("A"), successor);
+      pair.awaitPrimary("B");
+      assertNull(Lizzie.leelaz2);
+    }
+  }
+
+  /** The start of X was accepted, so it ends before the list without X is used. */
+  @Test
+  void anotherEntrySucceedsASingleEngineThatWasRemovedWhileItStarted(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "B", "X");
+      Lizzie.config.extraMode = ExtraMode.Normal;
+      Files.delete(pair.state.startupGate);
+      pair.request("X", true);
+      Leelaz removed = pair.manager.engineList.get(2);
+      pair.save("A", "B");
+      assertTrue(pair.manager.engineList.contains(removed), "the start keeps its list");
+      Files.writeString(pair.state.startupGate, "ready");
+      pair.awaitPrimary("B");
+      assertFalse(removed.isStarted());
+    }
+  }
+
   @Test
   void anotherEntryTakesOverWhenThePrimarysOwnLosesItsCommand(
       @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
