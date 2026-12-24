@@ -150,29 +150,6 @@ public final class SyncDecisionTrace {
     return candidateStats;
   }
 
-  public String toSummaryText() {
-    StringBuilder text = new StringBuilder();
-    text.append("result: ").append(result).append('\n');
-    text.append("reason: ").append(reasonCode).append('\n');
-    text.append("platform: ").append(platform).append('\n');
-    text.append("windowKind: ").append(windowKind).append('\n');
-    text.append("source: ").append(source).append('\n');
-    text.append("summary: ").append(summary).append('\n');
-    text.append("remoteContextFingerprint: ").append(remoteContextFingerprint).append('\n');
-    text.append("snapshotHash: ").append(snapshotHash).append('\n');
-    text.append("changedStones: ").append(changedStoneCount).append('\n');
-    text.append("removedStones: ").append(removedStoneCount).append('\n');
-    text.append("recoveryMoveNumber: ").append(recoveryMoveNumber).append('\n');
-    text.append("resolvedSnapshotMoveNumber: ").append(resolvedSnapshotMoveNumber).append('\n');
-    text.append("resolvedSnapshotKind: ").append(resolvedSnapshotKind).append('\n');
-    text.append("forceRebuildRequested: ").append(forceRebuildRequested).append('\n');
-    text.append("firstSyncFrame: ").append(firstSyncFrame).append('\n');
-    text.append("shouldResumeAnalysis: ").append(shouldResumeAnalysis).append('\n');
-    text.append("epoch: ").append(epoch).append('\n');
-    text.append("timestampMillis: ").append(timestampMillis);
-    return text.toString();
-  }
-
   public static String hashSnapshotCodes(int[] snapshotCodes) {
     if (snapshotCodes == null || snapshotCodes.length == 0) {
       return "none";

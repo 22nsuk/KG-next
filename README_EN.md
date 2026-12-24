@@ -37,9 +37,9 @@ Leela (including 0.11.0), Leela Zero/leelaz, SAI and Pachi engine support has en
 > Download KG-next from [KG-next Releases](https://github.com/22nsuk/KG-next/releases). Only the assets listed on the selected release are available. The upstream website and its downloads belong to LizzieYzy Next, not KG-next.
 
 > [!TIP]
-> [Chinese QQ group: 299419120](https://qm.qq.com/q/JZoeojjteg)
+> [Bug Report](https://github.com/22nsuk/KG-next/issues/new?template=bug_report.yml) · [Installation Report](https://github.com/22nsuk/KG-next/issues/new?template=installation_report.yml) · [Feature Request](https://github.com/22nsuk/KG-next/issues/new?template=feature_request.yml)
 >
-> It is the fastest place for day-to-day user feedback, bug reports, and feature discussion.
+> Use these issue forms for bug reports, installation results, and feature ideas. For usage questions, start with the [Support Guide](SUPPORT.md).
 
 ## What you can do right away
 
@@ -153,8 +153,7 @@ Choose the package for your Mac, open the DMG, drag `KG-next` to Applications, e
 - [Troubleshooting](docs/TROUBLESHOOTING_EN.md)
 - [Tested Platforms](docs/TESTED_PLATFORMS.md)
 - [GitHub Releases](https://github.com/22nsuk/KG-next/releases)
-- [GitHub Discussions](https://github.com/22nsuk/KG-next/discussions)
-- [Chinese QQ group: 299419120](https://qm.qq.com/q/JZoeojjteg)
+- [GitHub Issues](https://github.com/22nsuk/KG-next/issues)
 - [Roadmap](ROADMAP.md)
 - [Contributing](CONTRIBUTING.md)
 - [Changelog](CHANGELOG.md)

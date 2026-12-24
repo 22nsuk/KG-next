@@ -389,7 +389,7 @@ public class Config {
   }
 
   private static String quotePath(Path path) {
-    return "\"" + path.toAbsolutePath().normalize().toString() + "\"";
+    return Utils.quoteCommandArgument(path.toAbsolutePath().normalize().toString());
   }
 
   public static boolean isBundledKataGoCommand(String command) {
@@ -924,7 +924,7 @@ public class Config {
         try {
           if (!selectedModel.isBlank()
               && Files.notExists(resolveCommandPath(appRoot, selectedModel))) {
-            command = command.replace('"' + selectedModel + '"',
+            command = command.replace(Utils.quoteCommandArgument(selectedModel),
                 quotePath(appRoot.resolve(BUNDLED_WEIGHT_ROOT).resolve(BUNDLED_WEIGHT_NAME)));
           }
         } catch (InvalidPathException invalidPath) {
