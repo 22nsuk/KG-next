@@ -7,7 +7,9 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -170,6 +172,78 @@ class AcceptanceRunnerTest(unittest.TestCase):
         self.assertNotIn("SgfUiAcceptanceIT", selector)
         self.assertNotIn("RealCpuEngineAcceptanceIT", selector)
         self.assertIn("-Djacoco.skip=true", plan.command)
+
+    def test_every_plan_runs_maven_under_its_own_window_manager(self) -> None:
+        output = self.root / "evidence"
+        for scenarios in (None, ["sgf-ui"]):
+            with self.subTest(scenarios=scenarios):
+                command = MODULE.build_plan(
+                    self.args(scenario=scenarios), output, "/usr/bin/xvfb-run", "/usr/bin/mvn"
+                ).command
+                shell = command.index("bash")
+                self.assertEqual(
+                    ("bash", "-euo", "pipefail", "-c", MODULE.WITH_WINDOW_MANAGER,
+                     "with-window-manager", str(output / "window-manager.log"), "/usr/bin/mvn"),
+                    command[shell:shell + 8],
+                )
+
+    def with_window_manager(
+        self, openbox: str, xprop: str, command: str
+    ) -> subprocess.CompletedProcess[str]:
+        tools = Path(tempfile.mkdtemp(dir=self.root))
+        for name, body in (("openbox", openbox), ("xprop", xprop), ("sleep", "exec /bin/sleep 0.01")):
+            tool = tools / name
+            tool.write_text(f"#!/bin/bash\n{body}\n", encoding="utf-8")
+            tool.chmod(0o755)
+        self.wm_pid = tools / "pid"
+        return subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", MODULE.WITH_WINDOW_MANAGER, "with-window-manager",
+             str(tools / "window-manager.log"), "bash", "-c", command],
+            env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "WM_PID": str(self.wm_pid)},
+            capture_output=True, text=True, timeout=30,
+        )
+
+    @unittest.skipUnless(sys.platform == "linux", "the acceptance runner needs Linux")
+    def test_the_scenarios_never_run_without_a_window_manager(self) -> None:
+        running = 'echo $$ > "$WM_PID"; exec /bin/sleep 30'
+        ready = "echo '_NET_SUPPORTING_WM_CHECK(WINDOW): window id # 0x400001'"
+        absent = "echo '_NET_SUPPORTING_WM_CHECK:  not found.'"
+        for name, openbox, xprop, message in (
+            ("stopped", "exit 1", absent, "openbox stopped"),
+            ("never ready", running, absent, "did not take over the display"),
+            ("no answer", running, "exit 1", "did not take over the display"),
+        ):
+            with self.subTest(window_manager=name):
+                result = self.with_window_manager(openbox, xprop, "echo ran")
+                self.assertEqual(1, result.returncode)
+                self.assertNotIn("ran", result.stdout.split())
+                self.assertIn(message, result.stdout)
+        for code in (0, 3):
+            with self.subTest(exit_code=code):
+                result = self.with_window_manager(running, ready, f"echo ran; exit {code}")
+                self.assertEqual((code, "ran\n"), (result.returncode, result.stdout))
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(int(self.wm_pid.read_text()), 0)
+
+    def test_missing_display_tools_block_the_run_and_are_named(self) -> None:
+        for absent in MODULE.DISPLAY_TOOLS:
+            output = self.root / f"without-{absent}"
+            with (
+                self.subTest(missing=absent),
+                mock.patch.object(MODULE.platform, "platform", return_value="Linux-test"),
+                mock.patch.object(MODULE.platform, "system", return_value="Linux"),
+                mock.patch.object(
+                    MODULE.shutil, "which",
+                    side_effect=lambda tool: None if tool == absent else f"/usr/bin/{tool}",
+                ),
+                mock.patch.object(MODULE, "git_output", return_value="clean"),
+                mock.patch.object(MODULE.subprocess, "Popen") as popen,
+            ):
+                self.assertEqual(1, MODULE.run(self.args(scenario=["search"], output=output)))
+                popen.assert_not_called()
+                record = json.loads((output / "acceptance.json").read_text(encoding="utf-8"))
+                self.assertEqual("BLOCKED", record["result"])
+                self.assertIn(f"missing {absent}", record["error"])
 
 
     def test_opt_in_scenarios_use_exact_methods_and_d3_needs_no_assets(self) -> None:

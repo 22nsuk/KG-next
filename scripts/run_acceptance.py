@@ -48,6 +48,30 @@ SCENARIOS = {
     ),
 }
 
+# Without a window manager the JDK can keep an old position for a dialog that is on the screen, and
+# Robot then clicks beside it. Never run the scenarios on a display that has none.
+DISPLAY_TOOLS = ("xvfb-run", "Xvfb", "xauth", "openbox", "xprop")
+WITH_WINDOW_MANAGER = """
+openbox --sm-disable > "$1" 2>&1 &
+wm_pid=$!
+shift
+trap 'kill "$wm_pid" 2>/dev/null || true; wait "$wm_pid" 2>/dev/null || true' EXIT
+for attempt in {1..100}; do
+  if ! kill -0 "$wm_pid"; then
+    echo "openbox stopped before the acceptance run; see window-manager.log"
+    exit 1
+  fi
+  if xprop -root _NET_SUPPORTING_WM_CHECK | grep -q "window id #"; then
+    "$@"
+    exit
+  fi
+  sleep 0.1
+done
+echo "openbox did not take over the display; see window-manager.log"
+exit 1
+"""
+
+
 @dataclass(frozen=True)
 class RunPlan:
     selected: tuple[str, ...]
@@ -317,6 +341,13 @@ def build_plan(
         str(output / "xvfb.log"),
         "-s",
         "-screen 0 1600x1000x24 -nolisten tcp",
+        "bash",
+        "-euo",
+        "pipefail",
+        "-c",
+        WITH_WINDOW_MANAGER,
+        "with-window-manager",
+        str(output / "window-manager.log"),
         maven,
         "-B",
         "-Dfmt.skip=true",
@@ -505,9 +536,13 @@ def run(args: argparse.Namespace) -> int:
     try:
         if platform.system() != "Linux":
             raise RuntimeError("This isolated runner requires Linux/Xvfb; use the Windows candidate session tool for native Windows acceptance")
+        missing = [name for name in DISPLAY_TOOLS if not shutil.which(name)]
+        if missing:
+            raise RuntimeError(
+                "Install xvfb, xauth, openbox and x11-utils before running acceptance; "
+                f"missing {', '.join(missing)}"
+            )
         xvfb = shutil.which("xvfb-run")
-        if not xvfb or not shutil.which("Xvfb") or not shutil.which("xauth"):
-            raise RuntimeError("Install xvfb and xauth before running acceptance")
         maven = resolve_maven()
         major, java_details = java_major_version(maven)
         record["java"] = java_details
