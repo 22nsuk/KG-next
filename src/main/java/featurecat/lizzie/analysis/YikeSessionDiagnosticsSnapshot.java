@@ -151,52 +151,6 @@ public final class YikeSessionDiagnosticsSnapshot {
     return summary;
   }
 
-  public String toSummaryText() {
-    StringBuilder text = new StringBuilder();
-    text.append("yike:\n");
-    text.append("  listenerEnabled: ").append(readinessText(listenerEnabled)).append('\n');
-    text.append("  currentRouteKind: ").append(currentRouteKind).append('\n');
-    text.append("  currentSession: ").append(currentSessionKey).append('\n');
-    text.append("  eventSession: ").append(eventSessionKey).append('\n');
-    text.append("  active: ")
-        .append(activeSessionKey)
-        .append(" syncReady=")
-        .append(readinessText(activeSyncReady))
-        .append(" geometryReady=")
-        .append(readinessText(activeGeometryReady))
-        .append(" boardSize=")
-        .append(activeBoardSize)
-        .append('\n');
-    text.append("  pending: ")
-        .append(pendingSessionKey)
-        .append(" syncReady=")
-        .append(readinessText(pendingSyncReady))
-        .append(" geometryReady=")
-        .append(readinessText(pendingGeometryReady))
-        .append(" boardSize=")
-        .append(pendingBoardSize)
-        .append('\n');
-    text.append("  effectiveGeometry: ")
-        .append(effectiveGeometrySessionKey)
-        .append(" ready=")
-        .append(readinessText(effectiveGeometryReady))
-        .append('\n');
-    text.append("  placementGeometryAllowed: ")
-        .append(readinessText(placementGeometryAllowed))
-        .append('\n');
-    text.append("  lastGeometryClearReason: ").append(lastGeometryClearReason).append('\n');
-    text.append("  lastSessionSwitchReason: ").append(lastSessionSwitchReason).append('\n');
-    text.append("  lastYikeDebugEventSummary: ").append(lastYikeDebugEventSummary).append('\n');
-    text.append("  source: ").append(source).append('\n');
-    text.append("  eventTimeMillis: ").append(timestampMillis).append('\n');
-    text.append("  summary: ").append(summary);
-    return text.toString();
-  }
-
-  private static String readinessText(Boolean value) {
-    return value == null ? "unknown" : value.toString();
-  }
-
   public static final class Builder {
     private Boolean listenerEnabled;
     private String currentRouteKind;
