@@ -1032,7 +1032,9 @@ class OnlineDialogYikeSessionStateTest {
   void anOnlineGameGoesOnAfterItGaveTheBoardItsSize(boolean socketIo, int size) throws Exception {
     var previousDialog = LizzieFrame.onlineDialog;
     boolean previousFollowing = LizzieFrame.urlSgf;
+    var previousSubBoard = LizzieFrame.subBoardRenderer;
     try (var fixture = RulesLayerTestHarness.open(5)) {
+      LizzieFrame.subBoardRenderer = RulesLayerTestHarness.allocate(SubBoardRenderer.class);
       var stops = RulesLayerTestHarness.allocate(StopCounter.class);
       LizzieFrame.onlineDialog = stops;
       LizzieFrame.urlSgf = true;
@@ -1058,6 +1060,7 @@ class OnlineDialogYikeSessionStateTest {
     } finally {
       LizzieFrame.onlineDialog = previousDialog;
       LizzieFrame.urlSgf = previousFollowing;
+      LizzieFrame.subBoardRenderer = previousSubBoard;
     }
   }
 
