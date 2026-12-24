@@ -2,6 +2,7 @@ package featurecat.lizzie.gui;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -109,6 +110,18 @@ class KataGoWeightReloadEntryTest {
     manager.refreshEngineCatalog();
 
     assertEquals(AppliedEngineWaitState.ACTIVE, waitState(token));
+  }
+
+  @Test
+  void anEntryThatTakesOverLeavesNoWeightApplied() throws Exception {
+    long token = switchToB();
+
+    save("A");
+    manager.refreshEngineCatalog();
+
+    assertEquals(List.of("A"), manager.targets);
+    assertNotEquals(token, manager.engineSwitchUiSnapshot(true).token());
+    assertEquals(AppliedEngineWaitState.SUPERSEDED, waitState(token));
   }
 
   /** No entry is left to take over, so no later switch replaces the finished one. */
