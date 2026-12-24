@@ -37,9 +37,9 @@
 > ดาวน์โหลด KG-next จาก [รุ่นเผยแพร่ KG-next](https://github.com/22nsuk/KG-next/releases) โดยเลือกเฉพาะไฟล์ที่มีอยู่ในรุ่นนั้น เว็บไซต์และไฟล์ดาวน์โหลดของโปรเจกต์ต้นทางเป็นของ LizzieYzy Next ไม่ใช่ KG-next
 
 > [!TIP]
-> [กลุ่ม QQ ภาษาจีน: 299419120](https://qm.qq.com/q/JZoeojjteg)
+> [รายงานบั๊ก](https://github.com/22nsuk/KG-next/issues/new?template=bug_report.yml) · [รายงานผลการติดตั้ง](https://github.com/22nsuk/KG-next/issues/new?template=installation_report.yml) · [เสนอฟีเจอร์](https://github.com/22nsuk/KG-next/issues/new?template=feature_request.yml)
 >
-> ใช้สำหรับถามวิธีใช้งาน รายงานบั๊ก และเสนอฟีเจอร์
+> ใช้แบบฟอร์ม Issue เหล่านี้เพื่อรายงานบั๊ก แจ้งผลการติดตั้ง และเสนอฟีเจอร์ หากมีคำถามเรื่องวิธีใช้งาน ให้เริ่มจาก [หน้าขอความช่วยเหลือ](SUPPORT.md)
 
 ## เปิดแล้วทำอะไรได้ทันที
 
@@ -151,8 +151,7 @@
 - [คำถามที่พบบ่อยและการแก้ปัญหา](docs/TROUBLESHOOTING.md)
 - [แพลตฟอร์มที่ทดสอบแล้ว](docs/TESTED_PLATFORMS.md)
 - [GitHub Releases](https://github.com/22nsuk/KG-next/releases)
-- [GitHub Discussions](https://github.com/22nsuk/KG-next/discussions)
-- [กลุ่ม QQ ภาษาจีน: 299419120](https://qm.qq.com/q/JZoeojjteg)
+- [GitHub Issues](https://github.com/22nsuk/KG-next/issues)
 - [แผนงานโครงการ](ROADMAP.md)
 - [ร่วมพัฒนา](CONTRIBUTING.md)
 - [บันทึกการเปลี่ยนแปลง](CHANGELOG.md)

@@ -1,6 +1,7 @@
 package featurecat.lizzie.i18n;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.Locale;
 import java.util.ResourceBundle;
@@ -35,7 +36,9 @@ class KoreanWordingTest {
     String notice = ko.getString("AutoSetup.cudaInt8Notice");
     assertTrue(notice.contains("616.92"));
     assertTrue(notice.contains("RTX 40"));
-    assertTrue(notice.contains("저절로 꺼집니다"));
+    assertTrue(notice.contains("INT8이 저절로 꺼집니다"));
+    assertTrue(notice.contains("모델에 따라 다릅니다"));
+    assertFalse(notice.contains("조금"));
     assertTrue(ko.getString("AutoSetup.cudaInt8Status.off_driver").contains("616.92"));
     for (featurecat.lizzie.util.katago.CudaKernelOptions.Int8Decision decision :
         featurecat.lizzie.util.katago.CudaKernelOptions.Int8Decision.values()) {

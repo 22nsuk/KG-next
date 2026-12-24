@@ -195,6 +195,49 @@ class EngineManagerKomiSwitchTest {
     assertTrue(info().changedKomi);
   }
 
+  /** ReadBoard gives an empty board the size of its game back after the engine changed it. */
+  @ParameterizedTest
+  @CsvSource({"chosen, true, 4.5", "chosen, false, 4.5", "empty, true, 6.5", "empty, false, 6.5"})
+  void theChosenKomiStaysWhenTheBoardReturnsToTheSizeThatIsRead(
+      String held, boolean running, double komi) {
+    target.width = target.height = target.oriWidth = target.oriHeight = 13;
+    if (running) target.run();
+    hold(held);
+    manager.switchEngine(1, true);
+    assertEquals(13, Board.boardWidth);
+
+    assertTrue(Lizzie.board.reopenIfEmpty(19, 19));
+
+    assertEquals(19, Board.boardWidth);
+    assertEquals(held.equals("chosen"), info().changedKomi);
+    manager.synchronization.run();
+    assertBothUse(komi);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void theKomiOfAGibGameStaysWhenTheSwitchMeetsItsLoading(boolean running) {
+    load("(;SZ[9]KM[7.5];B[cc];W[gg])");
+    if (running) target.run();
+    Board.beforeHistoryOverwriteEngineForward =
+        () -> {
+          Board.beforeHistoryOverwriteEngineForward = null;
+          manager.switchEngine(1, true);
+        };
+    try {
+      assertTrue(
+          featurecat.lizzie.rules.GIBParser.loadPreparedGame(
+              featurecat.lizzie.rules.GIBParser.prepareFileContent(
+                  "\\[GAMEINFOMAIN=GONGJE:5,\\]\nINI 0 1 0\nSTO 0 2 1 2 2\n")));
+    } finally {
+      Board.beforeHistoryOverwriteEngineForward = null;
+    }
+
+    assertSame(target, Lizzie.leelaz);
+    manager.synchronization.run();
+    assertBothUse(0.5);
+  }
+
   /** The dialog asks for the engine first. The new game is on the board before that one is ready. */
   @ParameterizedTest
   @ValueSource(booleans = {true, false})

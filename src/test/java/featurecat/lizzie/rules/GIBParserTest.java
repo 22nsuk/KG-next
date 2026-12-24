@@ -142,6 +142,34 @@ class GIBParserTest {
     }
   }
 
+  /** An engine switch gives an empty board its own size as soon as it gets the board lock. */
+  @Test
+  void theEmptyBoardOfAReplacedGameIsNeverSeenByAnotherThread() throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open(SIZE)) {
+      Board board = Lizzie.board;
+      board.place(SEEDED_X, SEEDED_Y, Stone.BLACK);
+      Thread resizing = new Thread(() -> board.reopenOnlyBoardIfEmpty(13, 13));
+
+      board.replaceGame(
+          SIZE,
+          SIZE,
+          history -> {
+            assertTrue(history.isEmptyBoard(), "the board is empty at this moment");
+            resizing.start();
+            // It either waits for the board or, without the lock, gets it and ends.
+            while (resizing.getState() != Thread.State.BLOCKED && resizing.isAlive()) {
+              Thread.onSpinWait();
+            }
+            history.place(BLACK_X, BLACK_Y, Stone.BLACK);
+          });
+      resizing.join(5000);
+
+      assertFalse(resizing.isAlive());
+      assertEquals(SIZE, Board.boardWidth);
+      assertEquals(Stone.BLACK, board.getData().stones[Board.getIndex(BLACK_X, BLACK_Y)]);
+    }
+  }
+
   @Test
   void missingFileReturnsFalseWithoutClearingExistingBoard() throws Exception {
     try (RulesLayerTestHarness env = openSizedHarness()) {
