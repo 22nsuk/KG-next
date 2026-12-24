@@ -61,6 +61,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class EngineManagerLifecycleReservationTest {
@@ -956,6 +957,76 @@ class EngineManagerLifecycleReservationTest {
       blank.commands = "";
       pair.save(pair.entry("next"), blank);
       pair.awaitPair("next", null);
+    }
+  }
+
+  /** Nothing is chosen for the user when no entry can start, and the game stays as it is. */
+  @ParameterizedTest
+  @EnumSource(value = ExtraMode.class, names = {"Double_Engine", "Normal"})
+  void nothingSucceedsThePrimaryWhenNoEntryCanStart(
+      ExtraMode mode, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      Lizzie.config.extraMode = mode;
+      pair.state.board.setHistory(historyWithStone(3, 3, 6.5));
+      BoardHistoryList game = pair.state.board.getHistory();
+      EngineManager.EngineSwitchUiSnapshot shown = pair.manager.engineSwitchUiSnapshot(true);
+      EngineData blank = pair.entry("new");
+      blank.commands = "";
+      blank.width = blank.height = 13;
+      pair.save(blank);
+      assertSame(shown, pair.manager.engineSwitchUiSnapshot(true), "no switch was asked for");
+      assertSame(game, pair.state.board.getHistory());
+      assertEquals(19, Board.boardWidth);
+      assertTrue(EngineManager.isEmpty);
+      assertNull(Lizzie.leelaz2);
+      assertFalse(pair.state.previousForegroundEngine.isStarted());
+      assertFalse(pair.state.previousSecondaryEngine.isStarted());
+      pair.save(blank, pair.entry("T"));
+      pair.choose("T", true);
+      pair.awaitPrimary("T");
+    }
+  }
+
+  /** The engine that was the secondary may not be stopped, or replaced, as one afterwards. */
+  @ParameterizedTest
+  @ValueSource(strings = {"turned off", "left over from two-engine mode"})
+  void aSecondaryThatBecomesThePrimaryIsNoLongerTheSecondary(
+      String before, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "B", "T");
+      pair.choose("B", false);
+      if (before.equals("turned off")) pair.manager.killThisEngines2();
+      else Lizzie.config.extraMode = ExtraMode.Normal;
+      pair.choose("B", true);
+      Leelaz primary = Lizzie.leelaz;
+      assertNull(Lizzie.leelaz2);
+      Lizzie.config.extraMode = ExtraMode.Double_Engine;
+      pair.save("T", "A", "B");
+      assertEquals(-1, EngineManager.currentEngineNo2);
+      pair.manager.killThisEngines2();
+      assertTrue(primary.isStarted());
+      pair.choose("T", false);
+      pair.awaitPrimary("B");
+      assertSame(primary, Lizzie.leelaz);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aPrimaryThatWasTurnedOffBecomesTheSecondaryOnly(
+      boolean saved, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "B", "T");
+      pair.manager.killThisEngines();
+      if (saved) pair.save("T", "A", "B");
+      assertEquals(-1, EngineManager.currentEngineNo);
+      pair.choose("A", false);
+      Leelaz secondary = Lizzie.leelaz2;
+      assertNotSame(secondary, Lizzie.leelaz);
+      assertTrue(EngineManager.isEmpty);
+      pair.choose("T", true);
+      pair.awaitPair("T", "A");
+      assertSame(secondary, Lizzie.leelaz2);
     }
   }
 

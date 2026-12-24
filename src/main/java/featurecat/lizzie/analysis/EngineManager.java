@@ -3924,6 +3924,13 @@ public class EngineManager {
       selectedEngineData = successorOfPrimary(engineData, preIndex, selectedSecondaryData);
       if (selectedEngineData == selectedSecondaryData) selectedSecondaryData = null;
     }
+    // A single engine is replaced by a switch to the entry that is now in its place.
+    boolean switchesToPlace =
+        selectedEngineData == null
+            && !pair
+            && preIndex >= 0
+            && preIndex < engineData.size()
+            && canStartEngine(engineData.get(preIndex));
     Board restoreBoard = Lizzie.board;
     // Another engine continues the game, as after a switch. Only an empty board takes its size.
     boolean keepsBoard = takesOver && !hasNothingToKeep(restoreBoard);
@@ -4007,13 +4014,11 @@ public class EngineManager {
       if (!stopped) return false;
       final Leelaz frozenPreparedMirror = preparedMirror;
       Thread replacementStart = null;
-      boolean loadLeelaz = false;
       for (int i = 0; i < engineData.size(); i++) {
         EngineData engineDt = engineData.get(i);
         Leelaz e = replacements.get(i);
         if (e.isBenchmark()) continue;
         if (engineDt == selectedEngineData) {
-          loadLeelaz = true;
           if (!keepsBoard
               && (e.oriWidth != Board.boardWidth || e.oriHeight != Board.boardHeight)) {
             Board.boardWidth = e.oriWidth;
@@ -4192,10 +4197,7 @@ public class EngineManager {
           throw failure;
         }
       }
-      if (!loadLeelaz && preIndex >= 0 && !isBenchmarkParticipant(preIndex)
-          && canUseCatalog(replacements)) {
-        switchEngine(preIndex, true);
-      }
+      if (switchesToPlace && canUseCatalog(replacements)) switchEngine(preIndex, true);
       synchronized (ENGINE_SELECTION_STATE_LOCK) {
         // A save may have refused the request. An accepted one has already settled what was owed.
         if (canInstallCatalog(generation)) owedReplacement = null;
@@ -4509,7 +4511,8 @@ public class EngineManager {
         Lizzie.runWithEngineAuthorityMutation(
             () -> {
               engineList = refreshedEngines;
-              if (primarySlot >= 0) {
+              // One that was turned off is still in its field, but only an engine in use has a number.
+              if (primarySlot >= 0 && !isEmpty) {
                 currentEngineNo = primarySlot;
                 engineNo = primarySlot;
               }
@@ -11444,6 +11447,27 @@ public class EngineManager {
     }
   }
 
+  /** The engine becomes the primary. Caller holds selection state. */
+  private static void endSecondaryRole(Leelaz engine) {
+    if (engine == null || Lizzie.leelaz2 != engine) return;
+    Lizzie.leelaz2 = null;
+    currentEngineNo2 = -1;
+  }
+
+  /** The other way round. As at a start without an engine, the field is not left without one. */
+  private static void endPrimaryRole(Leelaz engine) {
+    if (engine == null || Lizzie.leelaz != engine) return;
+    Leelaz none;
+    try {
+      none = new Leelaz("");
+    } catch (IOException failure) {
+      throw new java.io.UncheckedIOException(failure);
+    }
+    none.isKatago = true;
+    none.isLoaded = true;
+    publishPrimarySelectionState(none, -1, true);
+  }
+
   private boolean installProvisionalEngineSelection(
       List<Leelaz> catalog,
       boolean main,
@@ -11460,8 +11484,10 @@ public class EngineManager {
         return false;
       }
       if (main) {
+        endSecondaryRole(target);
         Lizzie.setPrimaryEngine(target);
       } else {
+        endPrimaryRole(target);
         Lizzie.leelaz2 = target;
       }
       if (transaction != null) {
@@ -16288,6 +16314,7 @@ public class EngineManager {
           ? transaction.blackEngine : transaction.whiteEngine;
       synchronized (ENGINE_SELECTION_STATE_LOCK) {
         if (!canUseCatalog(catalog) || !isExactCatalogSlot(this, primaryIndex, primary)) return;
+        endSecondaryRole(primary);
         Lizzie.setPrimaryEngine(primary);
       }
       primary.nameCmd();
