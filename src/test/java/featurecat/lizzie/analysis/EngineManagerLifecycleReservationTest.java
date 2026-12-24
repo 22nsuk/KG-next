@@ -11700,12 +11700,15 @@ class EngineManagerLifecycleReservationTest {
       setHistory(new BoardHistoryList(BoardData.empty(Board.boardWidth, Board.boardHeight)));
     }
 
+    /** The real decision, with the clear above: this board has no window to reset. */
     @Override
     public int[] reopenOnlyBoardIfEmpty(int width, int height) {
-      BoardHistoryList before = getHistory();
-      int[] size = super.reopenOnlyBoardIfEmpty(width, height);
-      if (before != getHistory()) clearCount++;
-      return size;
+      if (hasNothingToKeep() && (width != Board.boardWidth || height != Board.boardHeight)) {
+        Board.boardWidth = width;
+        Board.boardHeight = height;
+        clear(false);
+      }
+      return new int[] {Board.boardWidth, Board.boardHeight};
     }
 
     @Override
