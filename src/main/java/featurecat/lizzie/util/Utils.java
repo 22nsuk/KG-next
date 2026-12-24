@@ -642,12 +642,16 @@ public class Utils {
     return command.toString();
   }
 
-  /** {@code argument} as written in a command line, quoted only when splitCommand needs it. */
+  /**
+   * {@code argument} as written in a command line, quoted only when it has a space, tab or quote. A
+   * line break stays bare: splitCommand does not split there, and in a command sent over SSH it
+   * separates two lines for the remote shell.
+   */
   public static String quoteCommandArgumentIfNeeded(String argument) {
     boolean plain =
         argument != null
             && !argument.isEmpty()
-            && argument.chars().noneMatch(c -> c <= ' ' || c == '\'' || c == '"');
+            && argument.chars().noneMatch(c -> c == ' ' || c == '\t' || c == '\'' || c == '"');
     return plain ? argument : quoteCommandArgument(argument);
   }
 

@@ -4596,6 +4596,18 @@ public class KataGoRuntimeHelperTest {
   }
 
   @Test
+  void analysisOptimizationKeepsLineBreaksBetweenRemoteShellCommands() throws Exception {
+    Path runtimeWorkDirectory = Files.createTempDirectory("katago-helper-remote-lines");
+    String typed = "cd /opt/kg\n./katago analysis -model m -config c";
+    withConfig(
+        runtimeWorkDirectory,
+        () -> {
+          String command = KataGoRuntimeHelper.optimizeAnalysisEngineCommand(typed, 2, false);
+          assertTrue(command.startsWith(typed + " -override-config "), command);
+        });
+  }
+
+  @Test
   void analysisOptimizationCleansCommandsThatNeedNoDefaults() throws Exception {
     Path runtimeWorkDirectory = Files.createTempDirectory("katago-helper-complete-overrides");
     String base = "katago analysis -model plain.bin.gz -config gtp.cfg";
