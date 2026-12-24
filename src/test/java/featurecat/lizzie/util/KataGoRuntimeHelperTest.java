@@ -4550,6 +4550,92 @@ public class KataGoRuntimeHelperTest {
   }
 
   @Test
+  void analysisOptimizationKeepsArgumentsThatContainQuotes() throws Exception {
+    Path runtimeWorkDirectory = Files.createTempDirectory("katago-helper-quoted-arguments");
+    List<String> arguments =
+        List.of("/home/O'Brien/katago", "analysis", "-model", "/srv/a \"b\"/it's.bin.gz");
+    withConfig(
+        runtimeWorkDirectory,
+        () -> {
+          for (boolean wholeGame : new boolean[] {false, true}) {
+            String command =
+                KataGoRuntimeHelper.optimizeAnalysisEngineCommand(
+                    "\"/home/O'Brien/katago\" analysis -model \"/srv/a \"'\"b\"'\"/it's.bin.gz\"\n",
+                    wholeGame ? 500 : 32,
+                    false,
+                    wholeGame);
+            List<String> parts = Utils.splitCommand(command);
+            assertEquals(arguments, parts.subList(0, 4), command);
+            assertTrue(parts.size() > 4, command);
+          }
+        });
+  }
+
+  @Test
+  void analysisOptimizationDropsLineBreaksAndTabsAroundArguments() throws Exception {
+    Path runtimeWorkDirectory = Files.createTempDirectory("katago-helper-multiline-command");
+    List<String> arguments =
+        List.of("/opt/katago", "analysis", "-model", "/m/model.bin.gz", "-config", "/m/a.cfg");
+    withConfig(
+        runtimeWorkDirectory,
+        () -> {
+          for (String input :
+              List.of(
+                  "/opt/katago analysis \n-model /m/model.bin.gz \r\n-config /m/a.cfg",
+                  "/opt/katago analysis\n -model /m/model.bin.gz\n -config /m/a.cfg\n",
+                  "/opt/katago analysis -model /m/model.bin.gz\t -config \t/m/a.cfg\t")) {
+            for (boolean wholeGame : new boolean[] {false, true}) {
+              String command =
+                  KataGoRuntimeHelper.optimizeAnalysisEngineCommand(
+                      input, wholeGame ? 500 : 32, false, wholeGame);
+              List<String> parts = Utils.splitCommand(command);
+              assertEquals(arguments, parts.subList(0, 6), command);
+              assertTrue(parts.stream().allMatch(part -> part.equals(part.trim())), command);
+            }
+          }
+        });
+  }
+
+  @Test
+  void analysisOptimizationKeepsLineBreaksBetweenRemoteShellCommands() throws Exception {
+    Path runtimeWorkDirectory = Files.createTempDirectory("katago-helper-remote-lines");
+    String typed = "cd /opt/kg\n./katago analysis -model m -config c";
+    withConfig(
+        runtimeWorkDirectory,
+        () -> {
+          String command = KataGoRuntimeHelper.optimizeAnalysisEngineCommand(typed, 2, false);
+          assertTrue(command.startsWith(typed + " -override-config "), command);
+        });
+  }
+
+  @Test
+  void analysisOptimizationCleansCommandsThatNeedNoDefaults() throws Exception {
+    Path runtimeWorkDirectory = Files.createTempDirectory("katago-helper-complete-overrides");
+    String base = "katago analysis -model plain.bin.gz -config gtp.cfg";
+    String threads = ",numAnalysisThreads=2,numSearchThreadsPerAnalysisThread=4";
+    withConfig(
+        runtimeWorkDirectory,
+        () -> {
+          for (boolean wholeGame : new boolean[] {false, true}) {
+            String overrides = "analysisPVLen=20" + (wholeGame ? threads : "");
+            String clean = base + " -override-config " + overrides;
+            assertEquals(
+                clean,
+                KataGoRuntimeHelper.optimizeAnalysisEngineCommand(clean, 500, false, wholeGame));
+            for (String input :
+                List.of(
+                    base + " \n-override-config " + overrides,
+                    base + "\n -override-config\t " + overrides,
+                    base + " -override-config \r\n" + overrides + "\n")) {
+              assertEquals(
+                  clean,
+                  KataGoRuntimeHelper.optimizeAnalysisEngineCommand(input, 500, false, wholeGame));
+            }
+          }
+        });
+  }
+
+  @Test
   void wholeGameAnalysisRespectsExplicitThreadOverrides() throws Exception {
     Path runtimeWorkDirectory = TestTempFolders.create("katago-helper-whole-game-override");
     withConfig(

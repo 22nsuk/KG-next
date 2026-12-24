@@ -195,7 +195,7 @@ public final class RulesLayerTestHarness implements AutoCloseable {
   }
 
   @SuppressWarnings("unchecked")
-  static <T> T allocate(Class<T> type) {
+  public static <T> T allocate(Class<T> type) {
     try {
       return (T) UnsafeHolder.UNSAFE.allocateInstance(type);
     } catch (InstantiationException ex) {
@@ -240,6 +240,13 @@ public final class RulesLayerTestHarness implements AutoCloseable {
     public void toggleDoubleMenuGameStatus() {}
   }
 
+  /** The idle toolbar has no buttons, and starting a trial changes the text of this one. */
+  public static void setTrialButton(javax.swing.JButton button) throws Exception {
+    java.lang.reflect.Field field = BottomToolbar.class.getDeclaredField("tryPlay");
+    field.setAccessible(true);
+    field.set(LizzieFrame.toolbar, button);
+  }
+
   public AutoCloseable installIdleToolbar() {
     BottomToolbar previous = LizzieFrame.toolbar;
     LizzieFrame.toolbar = allocate(BottomToolbar.class);
@@ -248,6 +255,15 @@ public final class RulesLayerTestHarness implements AutoCloseable {
 
   static final class TrackingFrame extends LizzieFrame {
     int resultPublications;
+
+    @Override
+    public String getTitle() {
+      return "";
+    }
+
+    @Override
+    public void setTitle(String title) {}
+
     @Override
     public void refresh() {}
 

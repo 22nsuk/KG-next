@@ -1914,7 +1914,7 @@ public class OnlineDialog extends JDialog {
           if (size > 0) {
             boardSize = size;
             onYikeBoardSizeResolved();
-            Lizzie.board.reopen(boardSize, boardSize);
+            Lizzie.board.reopenForOnline(boardSize, boardSize);
             changes.clear();
             initialRecord = true;
             history = new BoardHistoryList(BoardData.empty(size, size)); // TODO boardSize
@@ -3217,7 +3217,7 @@ public class OnlineDialog extends JDialog {
     boardSize = size;
     onYikeBoardSizeResolved();
     GameInfo preSyncGameInfo = currentLiveGameInfo();
-    Lizzie.board.reopen(boardSize, boardSize);
+    Lizzie.board.reopenForOnline(boardSize, boardSize);
     blackPlayer = info.optString("blackName");
     whitePlayer = info.optString("whiteName");
     String result = confirmedResult(info.optString("resultDesc"));

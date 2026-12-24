@@ -103,6 +103,7 @@ import javax.swing.JProgressBar;
 import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
 import javax.swing.JToggleButton;
+import javax.swing.JViewport;
 import javax.swing.KeyStroke;
 import javax.swing.ListCellRenderer;
 import javax.swing.ListSelectionModel;
@@ -289,8 +290,7 @@ public class KataGoAutoSetupDialog extends JDialog {
   private final JLabel lblStatus = new JFontLabel();
   private final ExactHitList<String> sectionNav = new ExactHitList<String>();
   private final JButton btnRemoteCompute = new SidebarActionButton();
-  private final ActiveCardLayout detailCardLayout = new ActiveCardLayout();
-  private final JPanel detailCards = new ViewportWidthPanel(detailCardLayout);
+  private final ViewportWidthPanel detailCards = new ViewportWidthPanel(new ActiveCardLayout());
   private final JPanel footerPanel = new JPanel(new BorderLayout(0, 10));
   private final JPanel progressPanel = new JPanel(new BorderLayout(0, 6));
   private final JLabel progressStatusLabel = new JFontLabel();
@@ -1266,7 +1266,7 @@ public class KataGoAutoSetupDialog extends JDialog {
   }
 
   private void showDetailCard(String cardName) {
-    detailCardLayout.show(detailCards, cardName);
+    detailCards.showPage(cardName);
     detailCards.revalidate();
     detailCards.repaint();
   }
@@ -1643,6 +1643,7 @@ public class KataGoAutoSetupDialog extends JDialog {
     title.setForeground(TEXT_PRIMARY());
     title.setFont(title.getFont().deriveFont(Font.BOLD));
     lblQuickAnalysisModelValue.setForeground(TEXT_SECONDARY());
+    KataGoAccelerationLayout.keepPagePosition(lblQuickAnalysisModelValue);
     lblQuickAnalysisModelValue.setEditable(false);
     lblQuickAnalysisModelValue.setFocusable(false);
     lblQuickAnalysisModelValue.setOpaque(false);
@@ -1845,8 +1846,7 @@ public class KataGoAutoSetupDialog extends JDialog {
     benchmarkPolicyDetails.setLineWrap(true);
     benchmarkPolicyDetails.setWrapStyleWord(true);
     benchmarkPolicyDetails.setForeground(TEXT_SECONDARY());
-    ((javax.swing.text.DefaultCaret) benchmarkPolicyDetails.getCaret())
-        .setUpdatePolicy(javax.swing.text.DefaultCaret.NEVER_UPDATE);
+    KataGoAccelerationLayout.keepPagePosition(benchmarkPolicyDetails);
     report.add(benchmarkPolicyDetails, BorderLayout.SOUTH);
     content.add(report, BorderLayout.NORTH);
 
@@ -2116,6 +2116,25 @@ public class KataGoAutoSetupDialog extends JDialog {
       super(layout);
     }
 
+    /**
+     * Shows a page from its top. The pages share one scroll position, so another page would open
+     * where the last one was left. Showing the current page again keeps the reader's place.
+     */
+    void showPage(String name) {
+      Component previous = visiblePage();
+      ((CardLayout) getLayout()).show(this, name);
+      if (visiblePage() != previous && getParent() instanceof JViewport viewport) {
+        viewport.setViewPosition(new Point(0, 0));
+      }
+    }
+
+    private Component visiblePage() {
+      for (Component component : getComponents()) {
+        if (component.isVisible()) return component;
+      }
+      return null;
+    }
+
     private int readableWidth() {
       for (Component component : getComponents()) {
         if (component.isVisible() && component instanceof JComponent page) {
@@ -2163,7 +2182,9 @@ public class KataGoAutoSetupDialog extends JDialog {
   }
 
   private JTextArea createHintText(String message) {
-    JTextArea textArea = new JTextArea(message == null ? "" : message);
+    JTextArea textArea = new JTextArea();
+    KataGoAccelerationLayout.keepPagePosition(textArea);
+    textArea.setText(message == null ? "" : message);
     textArea.setEditable(false);
     textArea.setFocusable(false);
     textArea.setOpaque(false);
