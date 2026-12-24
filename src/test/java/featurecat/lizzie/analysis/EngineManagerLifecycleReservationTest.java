@@ -939,6 +939,48 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** The entry has a komi of 7.5. */
+  @ParameterizedTest
+  @CsvSource({"recorded, 0.5", "unrecorded, 6.5", "chosen, 4.5", "empty, 7.5"})
+  void aRestartGivesTheKomiOfTheEngineOnlyToAnEmptyBoard(
+      String held, double komi, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    double previousDefaultKomi = GameInfo.DEFAULT_KOMI;
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.manager.killThisEngines2();
+      Lizzie.leelaz2 = null;
+      Lizzie.config.extraMode = ExtraMode.Normal;
+      EngineData edited = pair.entry("P");
+      edited.commands = edited.commands.replace(" -cp ", " -Dedited=true -cp ");
+      pair.save(edited, pair.entry("S"));
+      pair.awaitPair("P", null);
+      BoardHistoryList history =
+          switch (held) {
+            case "recorded" -> historyWithStone(3, 3, 0.5);
+            case "unrecorded" -> historyWithStone(3, 3, 6.5);
+            default -> new BoardHistoryList(BoardData.empty(19, 19));
+          };
+      if (held.equals("chosen")) {
+        history.getGameInfo().setKomiNoMenu(4.5);
+        history.getGameInfo().changeKomi();
+      } else if (held.equals("empty")) {
+        history.getGameInfo().setKomiNoMenu(6.5);
+      }
+      pair.state.board.setHistory(history);
+      Leelaz engine = Lizzie.leelaz;
+      Object previousProcess = engine.captureEngineIncarnationFence();
+
+      pair.manager.reStartEngine();
+
+      pair.awaitPair("P", null);
+      assertSame(engine, Lizzie.leelaz);
+      assertFalse(engine.isCurrentLiveEngineIncarnation(previousProcess));
+      assertEquals(komi, pair.state.board.getHistory().getGameInfo().getKomi());
+      assertEquals((float) komi, Lizzie.leelaz.komi);
+    } finally {
+      GameInfo.DEFAULT_KOMI = previousDefaultKomi;
+    }
+  }
+
   /** A trial at the first move takes the moves off the board. Its snapshot has the only copy. */
   @Test
   void theGameBehindATrialStaysWhenThePrimaryIsBuiltAgain(

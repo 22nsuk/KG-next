@@ -9511,7 +9511,7 @@ public class Leelaz {
 
   private void giveKomiToEmptyBoard() {
     Board board = Lizzie.board;
-    if (board != null && board.getHistory() != null) board.takeEngineKomi(komi);
+    if (board != null && board.getHistory() != null) board.takeEngineKomi(orikomi);
   }
 
   public void komi(double komi) {

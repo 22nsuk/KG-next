@@ -1,26 +1,36 @@
 package featurecat.lizzie.analysis;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import featurecat.lizzie.ExtraMode;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.gui.GameInfoDialog;
 import featurecat.lizzie.gui.JFontMenu;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.Menu;
+import featurecat.lizzie.gui.NewAnaGameDialog;
+import featurecat.lizzie.gui.NewGameDialog;
 import featurecat.lizzie.gui.SubBoardRenderer;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.RulesLayerTestHarness;
 import featurecat.lizzie.rules.SGFParser;
+import java.awt.Window;
 import java.io.IOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import javax.swing.JCheckBox;
+import javax.swing.JComboBox;
+import javax.swing.JTextField;
 import org.json.JSONObject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -46,6 +56,8 @@ class EngineManagerKomiSwitchTest {
   private DeferredSynchronizationManager manager;
   /** Runs once, after the switch looked at the board and before it changes anything. */
   private Runnable whileTheSwitchIsPrepared;
+  /** Runs while the process of the chosen engine starts. */
+  private Runnable whileTheEngineStarts;
 
   @BeforeEach
   void openBoard() throws Exception {
@@ -55,6 +67,8 @@ class EngineManagerKomiSwitchTest {
     Lizzie.config.fastChange = true;
     Lizzie.config.extraMode = ExtraMode.Normal;
     Lizzie.config.persisted = new JSONObject().put("ui-persist", new JSONObject());
+    Lizzie.config.uiConfig = new JSONObject();
+    Lizzie.config.leelazConfig = new JSONObject();
     LizzieFrame.subBoardRenderer = new SubBoardRenderer(false);
     Menu.engineMenu = new JFontMenu();
     current = new SwitchedEngine(7.5f);
@@ -181,6 +195,99 @@ class EngineManagerKomiSwitchTest {
     assertTrue(info().changedKomi);
   }
 
+  /** The dialog asks for the engine first. The new game is on the board before that one is ready. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void theKomiOfANewGameStaysWithTheEngineChosenForIt(boolean running) throws Exception {
+    if (running) target.run();
+    load("(;SZ[19]KM[7.5];B[pd];W[dp])");
+    HeadlessNewGameDialog dialog = headless(HeadlessNewGameDialog.class);
+    dialog.gameInfo = new GameInfo();
+    text(dialog, "textFieldKomi").setText("0.5");
+    ((JComboBox<?>) read(dialog, "engine")).setSelectedIndex(1);
+
+    javax.swing.SwingUtilities.invokeAndWait(
+        () -> {
+          dialog.apply();
+          // The rest of LizzieFrame.startNewGameReserved.
+          Lizzie.board.clear(false);
+          Lizzie.board.getHistory().setGameInfo(dialog.gameInfo);
+          Lizzie.leelaz.komi(dialog.gameInfo.getKomi());
+        });
+
+    assertTrue(manager.requested.await(5, java.util.concurrent.TimeUnit.SECONDS));
+    assertSame(target, Lizzie.leelaz);
+    manager.synchronization.run();
+    assertBothUse(0.5);
+    assertTrue(SGFParser.saveToString(false).contains("KM[0.5]"));
+
+    // The choice was for that game.
+    Lizzie.board.clear(false);
+    assertFalse(info().changedKomi);
+    assertEquals(6.5, info().getKomi());
+  }
+
+  @Test
+  void theKomiOfAnAnalysisGameIsOneThatTheUserChose() throws Exception {
+    HeadlessAnalysisGameDialog dialog = headless(HeadlessAnalysisGameDialog.class);
+    dialog.gameInfo = new GameInfo();
+    text(dialog, "textFieldKomi").setText("0.5");
+
+    // It stops at the toolbar, which has no controls here, after it has taken the values.
+    dialog.apply();
+
+    assertEquals(0.5, dialog.gameInfo.getKomi());
+    assertTrue(dialog.gameInfo.changedKomi);
+  }
+
+  /** The dialog also changes the names of the players, which does not make its komi a choice. */
+  @ParameterizedTest
+  @CsvSource({"4.5, 4.5, true", "4.5, 4.5, false", "7.5, 6.5, true", "7.5, 6.5, false"})
+  void theGameInfoDialogChoosesOnlyAKomiThatItChanges(
+      String typed, double komi, boolean running) throws Exception {
+    if (running) target.run();
+    applyGameInfo(typed);
+
+    manager.switchEngine(1, true);
+
+    manager.synchronization.run();
+    assertBothUse(komi);
+  }
+
+  @Test
+  void theChosenKomiStaysWhenTheProcessOfTheNewEngineDoesNotStart() throws Exception {
+    applyGameInfo("4.5");
+    whileTheEngineStarts =
+        () -> {
+          throw new IllegalStateException("no process");
+        };
+
+    try {
+      manager.switchEngine(1, true);
+    } catch (IllegalStateException failure) {
+      assertEquals("no process", failure.getMessage());
+    }
+    if (manager.afterSync != null) manager.afterSync.run();
+    manager.afterSync = null;
+    javax.swing.SwingUtilities.invokeAndWait(() -> {});
+
+    assertSame(current, Lizzie.leelaz);
+    assertEquals(4.5, info().getKomi());
+    assertEquals(4.5f, current.komi);
+  }
+
+  /** The engine was going to use the komi of the game, which is gone. */
+  @Test
+  void aBoardClearedWhileTheEngineStartsTakesTheKomiOfThatEngine() {
+    load("(;SZ[19]KM[0.5];B[pd];W[dp])");
+    whileTheEngineStarts = () -> Lizzie.board.clear(false);
+
+    manager.switchEngine(1, true);
+
+    manager.synchronization.run();
+    assertBothUse(6.5);
+  }
+
   @Test
   void aKomiThatIsNotAFloatIsNotRounded() throws Exception {
     target.run();
@@ -268,14 +375,83 @@ class EngineManagerKomiSwitchTest {
     assertTrue(SGFParser.loadFromString(sgf, false));
   }
 
+  private static void applyGameInfo(String komi) throws Exception {
+    HeadlessGameInfoDialog dialog = headless(HeadlessGameInfoDialog.class);
+    dialog.setGameInfo(info());
+    text(dialog, "textFieldKomi").setText(komi);
+    dialog.apply();
+    assertEquals(Double.parseDouble(komi), info().getKomi());
+  }
+
+  /** A dialog with its input controls, but without the window that needs a screen. */
+  private static <T extends Window> T headless(Class<T> type) throws Exception {
+    Field unsafe = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+    unsafe.setAccessible(true);
+    T dialog = type.cast(((sun.misc.Unsafe) unsafe.get(null)).allocateInstance(type));
+    for (Field field : type.getSuperclass().getDeclaredFields()) {
+      if (Modifier.isStatic(field.getModifiers())) continue;
+      field.setAccessible(true);
+      Class<?> control = field.getType();
+      if (JCheckBox.class.isAssignableFrom(control)) {
+        field.set(dialog, control.getConstructor().newInstance());
+      } else if (JTextField.class.isAssignableFrom(control)) {
+        field.set(dialog, control.getConstructor().newInstance());
+        ((JTextField) field.get(dialog)).setText("0");
+      } else if (JComboBox.class.isAssignableFrom(control)) {
+        JComboBox<Object> box = new featurecat.lizzie.gui.JFontComboBox<>();
+        box.addItem("0");
+        box.addItem("1");
+        field.set(dialog, box);
+      } else if (control == java.util.ResourceBundle.class) {
+        field.set(dialog, Lizzie.resourceBundle);
+      }
+    }
+    return dialog;
+  }
+
+  private static Object read(Window dialog, String name) throws Exception {
+    Field field = dialog.getClass().getSuperclass().getDeclaredField(name);
+    field.setAccessible(true);
+    return field.get(dialog);
+  }
+
+  private static JTextField text(Window dialog, String name) throws Exception {
+    return (JTextField) read(dialog, name);
+  }
+
+  private static final class HeadlessNewGameDialog extends NewGameDialog {
+    private HeadlessNewGameDialog() {
+      super(null);
+    }
+
+    @Override
+    public void setVisible(boolean visible) {}
+  }
+
+  private static final class HeadlessAnalysisGameDialog extends NewAnaGameDialog {
+    private HeadlessAnalysisGameDialog() {
+      super(null);
+    }
+
+    @Override
+    public void setVisible(boolean visible) {}
+  }
+
+  private static final class HeadlessGameInfoDialog extends GameInfoDialog {
+    @Override
+    public void setVisible(boolean visible) {}
+  }
+
   private static void chooseKomi(double komi) {
     info().setKomi(komi);
     info().changeKomi();
   }
 
   private static final class DeferredSynchronizationManager extends EngineManager {
-    private Runnable synchronization;
-    private Runnable afterSync;
+    private final java.util.concurrent.CountDownLatch requested =
+        new java.util.concurrent.CountDownLatch(1);
+    private volatile Runnable synchronization;
+    private volatile Runnable afterSync;
 
     private DeferredSynchronizationManager(List<Leelaz> engines) {
       super(engines);
@@ -287,6 +463,7 @@ class EngineManagerKomiSwitchTest {
       assertNull(this.synchronization);
       this.synchronization = synchronization;
       this.afterSync = afterSync;
+      requested.countDown();
     }
   }
 
@@ -329,6 +506,7 @@ class EngineManagerKomiSwitchTest {
 
     @Override
     public void startEngine(int index) {
+      if (whileTheEngineStarts != null) whileTheEngineStarts.run();
       run();
       // The fake process skips the rule of a real start, which the first board size also applies.
       if (this == Lizzie.leelaz) {

@@ -917,9 +917,7 @@ public class OnlineDialog extends JDialog {
       } catch (Exception ignored) {
       }
     }
-    if (shouldClearBoardBeforeSync(hasActiveYikeSession(), syncType)) {
-      Lizzie.board.clearForOnline();
-    }
+    prepareBoardForSync(syncType);
     switch (syncType) {
       case 1:
       case 5:
@@ -969,6 +967,18 @@ public class OnlineDialog extends JDialog {
   private void ensureOnlineExecutor() {
     if (online == null || online.isShutdown() || online.isTerminated()) {
       online = Executors.newScheduledThreadPool(1);
+    }
+  }
+
+  /** A komi that the user chose stays while the same room is opened again, not in another one. */
+  private void prepareBoardForSync(int syncType) {
+    if (shouldClearBoardBeforeSync(hasActiveYikeSession(), syncType)) {
+      Lizzie.board.clearForOnline();
+    } else if (hasActiveYikeSession() && syncType != 99 && !shouldReplaceYikeMainline()
+        && !activeYikeSession.matches(currentYikeSessionKey())) {
+      // The record of the new room is merged into the game on the board, with its game info.
+      GameInfo displayed = currentLiveGameInfo();
+      if (displayed != null) displayed.changedKomi = false;
     }
   }
 
@@ -1196,12 +1206,15 @@ public class OnlineDialog extends JDialog {
         whitePlayer = firstNonBlank(record.white(), info.getPlayerWhite());
         double komi = record.komi() != null ? record.komi() : info.getKomi();
         GameInfo currentInfo = currentLiveGameInfo();
+        // Until its first record, a room that replaces the board still shows another game.
+        GameInfo sameGame =
+            !replace || isPublishedYikeGame(Lizzie.board.getHistory()) ? currentInfo : null;
         LiveKomi liveKomi;
         if (replace && !Lizzie.config.readKomi) {
-          GameInfo retained = isPublishedYikeGame(Lizzie.board.getHistory()) ? currentInfo : info;
+          GameInfo retained = sameGame != null ? sameGame : info;
           liveKomi = new LiveKomi(retained.getKomi(), retained.changedKomi);
         } else {
-          liveKomi = resolveLiveKomi(currentInfo, komi);
+          liveKomi = resolveLiveKomi(sameGame, komi);
         }
         if (replace) {
           replaceYikeMainline(parsed, record, liveKomi);
