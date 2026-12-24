@@ -185,16 +185,29 @@ that has just begun on such a board is not a fallback, so the save keeps it. Whe
 no record is left that holds a game, the save goes on instead of waiting forever.
 
 A damaged record must not suspend saves for good, because a failed final save
-also cancels shutdown. Damaged means that the whole content was read and is not
-an SGF game or a valid intent; waiting cannot change that. A file that cannot be
-read, for example one that is locked, may still hold the game: it is never moved
-and saves keep waiting for it. Startup never moves a damaged record. The next save
-reads it again and, when it is still damaged, renames it to
-`<name>.unreadable-backup`, with a number when that name is taken. It is never
-deleted. Recovery then continues as if the record were absent, and an older record
-that still holds a game is resumed. Without its intent a newer exit record cannot
-be told from an older one, so it is copied to such a name before an active periodic
-record replaces it.
+also cancels shutdown. Recovery, the resumed fallback and opening a file decode a
+record in the same way, `SgfFileReader`, but two questions stay apart:
+
+- Can it be opened? This includes the loader's tolerance for a fragment without
+  its beginning.
+- May it replace the exit record? Then it must also begin as an SGF game does,
+  with `(;`. Its bytes are copied as they are, not the decoded text.
+
+A periodic record that may not replace the exit record, a record that cannot be
+opened when it is its turn, and an intent that is not valid are damaged: the whole
+content was read, so waiting cannot change that. A file that cannot be read, for
+example one that is locked, may still hold the game: it is never moved and saves
+keep waiting for it. Startup never moves a damaged record; its warning names the
+record and the new name. The next save reads it again and, when it is still
+damaged, renames it to `<name>.unreadable-backup`, with a number when that name is
+taken. It is never deleted. Recovery then continues as if the record were absent,
+and an older record that can be opened is resumed. When a damaged record cannot be
+renamed, saves wait as they do for one that cannot be read.
+
+Without its intent nobody can tell which record is the newest, whatever the
+manifest says. Every existing slot is therefore copied, for example to
+`autoGame1-copy.sgf`, before the intent is renamed. An unchanged record is not
+copied again when the save is retried.
 
 User edits and newly opened games retain their normal ownership. Failure to
 capture that protective state does not enable automatic saving.

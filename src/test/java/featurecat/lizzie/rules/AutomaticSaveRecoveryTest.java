@@ -9,11 +9,13 @@ import featurecat.lizzie.gui.HumanSlGameController;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.SgfSaveTestSupport;
 import featurecat.lizzie.gui.TempGameData;
+import featurecat.lizzie.util.SgfFileReader;
 import java.awt.Image;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.CancellationException;
@@ -497,7 +499,15 @@ class AutomaticSaveRecoveryTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"", "not an SGF", "\0\0\0\0"})
+  @ValueSource(
+      strings = {
+        "",
+        "not an SGF",
+        "\0\0\0\0",
+        "\0\0\0\0;B[aa];W[bb])",
+        "lost its beginning;B[aa];W[bb])",
+        "\0\0;B[aa]C[a (note)];W[bb])"
+      })
   void aDamagedPeriodicSourceIsKeptAsideAndNeverReplacesTheExitRecord(String damaged)
       throws Exception {
     Files.writeString(slot(2, "sgf"), damaged);
@@ -510,6 +520,38 @@ class AutomaticSaveRecoveryTest {
     assertTrue(Files.readString(slot(2, "sgf")).contains("CURRENT_SESSION"));
     assertEquals(damaged, Files.readString(kept(slot(2, "sgf"))));
     assertTrue(frame.saveAutoGame(1), "the app can close");
+  }
+
+  /** Opening the file accepts these bytes, so the save must not call the shown game damaged. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aRecordThatOpensDespiteABadByteStaysTheLastGame(boolean resume) throws Exception {
+    byte[] newest =
+        "(;SZ[5]C[NEW_PERIODIC #];B[aa];W[bb])"
+            .replace('#', '\u00ff')
+            .getBytes(StandardCharsets.ISO_8859_1);
+    Files.write(slot(2, "sgf"), newest);
+    config.autoResume = resume;
+    frame.restoreStartupGame(new String[0]);
+    assertArrayEquals(newest, Files.readAllBytes(slot(1, "sgf")), "copied as it is");
+    assertEquals(0, frame.recoveryFailures);
+    assertEquals(resume, frame.loadedSgf != null);
+    BoardHistoryList shown = Lizzie.board.getHistory();
+    assertTrue(frame.saveAutoGame(1));
+    assertSame(shown, Lizzie.board.getHistory());
+    assertTrue(
+        Files.readString(slot(1, "sgf")).contains(resume ? "NEW_PERIODIC" : "CURRENT_SESSION"));
+    assertArrayEquals(newest, Files.readAllBytes(slot(2, "sgf")));
+    assertFalse(Files.exists(kept(slot(2, "sgf"))));
+  }
+
+  @Test
+  void theWarningNamesTheDamagedRecordAndItsNewName() throws Exception {
+    Files.writeString(slot(2, "sgf"), "not an SGF");
+    frame.restoreStartupGame(new String[0]);
+    assertEquals(1, frame.recoveryFailures);
+    assertTrue(frame.recoveryWarning.contains("autoGame2.sgf.unreadable-backup"));
+    assertFalse(frame.recoveryWarning.contains("autoGame1-copy.sgf"));
   }
 
   /** The exit save has to succeed at last, whatever the records hold, and must not lose them. */
@@ -773,6 +815,7 @@ class AutomaticSaveRecoveryTest {
     String loadedSgf;
     JSONObject metadataAtLoad;
     int recoveryFailures;
+    String recoveryWarning;
 
     @Override
     public void resetTitle() {}
@@ -781,6 +824,7 @@ class AutomaticSaveRecoveryTest {
     protected void savedGameEditFailed(IOException failure) {
       assertTrue(SwingUtilities.isEventDispatchThread());
       recoveryFailures++;
+      recoveryWarning = failure.getMessage();
     }
 
     @Override
@@ -788,7 +832,7 @@ class AutomaticSaveRecoveryTest {
       assertTrue(SwingUtilities.isEventDispatchThread());
       try {
         loadedFile = file;
-        loadedSgf = Files.readString(file.toPath());
+        loadedSgf = SgfFileReader.read(file.toPath());
         metadataAtLoad =
             new JSONObject(
                     Files.readString(

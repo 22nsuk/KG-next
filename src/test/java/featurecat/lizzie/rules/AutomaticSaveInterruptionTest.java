@@ -370,10 +370,31 @@ class AutomaticSaveInterruptionTest {
     Lizzie.board.setHistory(SGFParser.parseSgf("(;SZ[5]C[USER_EDIT];B[ee])", true));
     assertTrue(restarted.saveAutoGame(1));
     assertEquals("{broken", Files.readString(kept(marker)));
-    assertEquals(exit, Files.readString(kept(slot("autoGame1", "sgf"))));
+    assertEquals(exit, Files.readString(slot("autoGame1-copy", "sgf")));
+    assertEquals(periodic, Files.readString(slot("autoGame2-copy", "sgf")));
+    assertTrue(restarted.recoveryWarning.contains("autoGame1-copy.sgf"));
     assertEquals(periodic, Files.readString(slot("autoGame2", "sgf")));
     assertTrue(Files.readString(slot("autoGame1", "sgf")).contains("USER_EDIT"));
     assertNull(AutomaticSaveIntent.read(directory));
+  }
+
+  /** The other way round: the periodic record is the newest, but its marker was never written. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aDamagedIntentKeepsTheFirstPeriodicRecord(boolean resume) throws Exception {
+    interrupt("PERIODIC", "write", Config.SavedBoardSave.class.getName());
+    String periodic = Files.readString(slot("autoGame2", "sgf"));
+    assertCompleteNewGame(periodic);
+    Files.writeString(directory.resolve("save/automatic-save-intent.json"), "{broken");
+    Config config = readConfig(directory);
+    assertNotEquals(-5, config.saveBoardConfig.optInt("save-auto-game-index2", -1));
+    var restarted = restart(config, false, resume);
+    if (!resume) {
+      Lizzie.board.setHistory(SGFParser.parseSgf("(;SZ[5]C[USER_EDIT];B[ee])", true));
+    }
+    for (int i = 0; i < 3; i++) restarted.saveAutoGame(2);
+    assertNotEquals(periodic, Files.readString(slot("autoGame2", "sgf")));
+    assertEquals(periodic, Files.readString(slot("autoGame2-copy", "sgf")));
   }
 
   private static Path kept(Path record) {
@@ -452,7 +473,12 @@ class AutomaticSaveInterruptionTest {
   }
 
   private AutomaticSaveRecoveryTest.RecoveryFrame restart(Config config, boolean success) throws Exception {
-    config.autoResume = true;
+    return restart(config, success, true);
+  }
+
+  private AutomaticSaveRecoveryTest.RecoveryFrame restart(
+      Config config, boolean success, boolean resume) throws Exception {
+    config.autoResume = resume;
     Lizzie.config = config;
     Lizzie.board.setHistory(SGFParser.parseSgf("(;SZ[5]C[FRESH_PROCESS])", true));
     var frame = RulesLayerTestHarness.allocate(StartupFrame.class);
