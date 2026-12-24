@@ -195,6 +195,26 @@ class EngineManagerKomiSwitchTest {
     assertTrue(info().changedKomi);
   }
 
+  /** The server tells the komi before the first move. The empty board of a room is not a free one. */
+  @ParameterizedTest
+  @CsvSource({"true, true, 0.5", "true, false, 0.5", "false, true, 6.5", "false, false, 6.5"})
+  void anOnlineGameWithoutAMoveKeepsTheKomiOfTheServer(
+      boolean following, boolean running, double komi) {
+    boolean previousFollowing = LizzieFrame.urlSgf;
+    try {
+      LizzieFrame.urlSgf = following;
+      info().setKomi(0.5);
+      if (running) target.run();
+
+      manager.switchEngine(1, true);
+
+      manager.synchronization.run();
+      assertBothUse(komi);
+    } finally {
+      LizzieFrame.urlSgf = previousFollowing;
+    }
+  }
+
   /** ReadBoard gives an empty board the size of its game back after the engine changed it. */
   @ParameterizedTest
   @CsvSource({"chosen, true, 4.5", "chosen, false, 4.5", "empty, true, 6.5", "empty, false, 6.5"})

@@ -1658,13 +1658,12 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
   /**
    * An empty board takes the size of an engine that is switched to. When that happens before the
    * remote game has a stone, the board no longer fits the frames, so it gets the announced size back.
-   * The browser owns the board of an online game. What this frame has told so far stays valid.
+   * What this frame has told so far stays valid.
    */
   private void restoreAnnouncedSize(int rowLength) {
     if (rowLength != announcedWidth
         || (Board.boardWidth == announcedWidth && Board.boardHeight == announcedHeight)
         || isYikeFrame()
-        || LizzieFrame.urlSgf
         || Lizzie.frame.isPlayingAgainstLeelaz
         || Lizzie.frame.isAnaPlayingAgainstLeelaz
         || EngineGamePresentation.current().startingOrPlaying()) return;

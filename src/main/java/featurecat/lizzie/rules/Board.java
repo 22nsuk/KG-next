@@ -959,7 +959,15 @@ public class Board {
    * @param size
    */
   public void reopen(int width, int height) {
-    reopen(width, height, false);
+    reopen(width, height, false, true);
+  }
+
+  /**
+   * Gives the board the size of the online game that is being followed, and goes on following. A komi
+   * that the user chose for that game stays.
+   */
+  public void reopenForOnline(int width, int height) {
+    reopen(width, height, false, false);
   }
 
   /**
@@ -970,10 +978,11 @@ public class Board {
    * @return whether the board was opened again
    */
   public boolean reopenIfEmpty(int width, int height) {
-    return reopen(width, height, true);
+    return reopen(width, height, true, true);
   }
 
-  private boolean reopen(int width, int height, boolean onlyIfEmpty) {
+  private boolean reopen(
+      int width, int height, boolean onlyIfEmpty, boolean endsOnlineGame) {
     width = (width >= 2) ? width : 19;
     height = (height >= 2) ? height : 19;
 
@@ -991,7 +1000,8 @@ public class Board {
       boardWidth = width;
       boardHeight = height;
       Zobrist.init();
-      forwarding = clearBoardState(false, onlyIfEmpty ? chosenKomi() : null);
+      boolean sameGame = onlyIfEmpty || !endsOnlineGame;
+      forwarding = clearBoardState(false, endsOnlineGame, sameGame ? chosenKomi() : null);
       forceRefresh = true;
       forceRefresh2 = true;
     }
@@ -1048,7 +1058,8 @@ public class Board {
 
   /**
    * Handicap and setup stones are in the first node, so a game may have no other. The only copy of
-   * a game may also be behind a trial or an undo. Clearing the board drops both.
+   * a game may also be behind a trial or an undo. Clearing the board drops both. The board of an
+   * online game has the size of its room, also before the first move.
    */
   public synchronized boolean hasNothingToKeep() {
     boolean behindTrial = Lizzie.frame != null && Lizzie.frame.getTrialSnapshot() != null;
@@ -1056,7 +1067,8 @@ public class Board {
         && history.isEmptyBoard()
         && history.noStoneBoard()
         && !behindTrial
-        && !canUndoEdit();
+        && !canUndoEdit()
+        && !LizzieFrame.urlSgf;
   }
 
   /**
@@ -1095,7 +1107,7 @@ public class Board {
     boardWidth = width;
     boardHeight = height;
     Zobrist.init();
-    EngineForwardingPlan forwarding = clearBoardState(false, chosenKomi);
+    EngineForwardingPlan forwarding = clearBoardState(false, true, chosenKomi);
     forceRefresh = true;
     forceRefresh2 = true;
     return forwarding;
@@ -5647,11 +5659,12 @@ public class Board {
    * execute {@link EngineForwardingPlan#forward()} after releasing the board monitor.
    */
   private EngineForwardingPlan clearBoardState(boolean isEngineGame) {
-    return clearBoardState(isEngineGame, null);
+    return clearBoardState(isEngineGame, true, null);
   }
 
   /** A komi that the user chose stays the komi of the cleared board, unless it is null. */
-  private EngineForwardingPlan clearBoardState(boolean isEngineGame, Double chosenKomi) {
+  private EngineForwardingPlan clearBoardState(
+      boolean isEngineGame, boolean endsOnlineGame, Double chosenKomi) {
     LizzieFrame.winrateGraph.resetMaxScoreLead();
     if (Lizzie.frame.readBoard != null) {
       Lizzie.frame.readBoard.firstSync = true;
@@ -5686,7 +5699,7 @@ public class Board {
       return EngineForwardingPlan.clearEngine(komi)
           .defer(this::notifyReadBoardHistoryOverwritten)
           .defer(() -> Lizzie.frame.clearKataEstimate())
-          .defer(urlSgfStopSyncAction());
+          .defer(endsOnlineGame ? urlSgfStopSyncAction() : null);
     }
     Lizzie.board.getHistory().getGameInfo().setKomi(komi);
     return EngineForwardingPlan.none()
