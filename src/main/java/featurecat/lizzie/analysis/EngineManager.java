@@ -3936,10 +3936,8 @@ public class EngineManager {
             && startable.contains(engineData.get(preIndex));
     Board restoreBoard = Lizzie.board;
     // Another engine continues the game, as after a switch. Only an empty board takes its size.
-    boolean keepsBoard =
-        selectedEngineData != null
-            && !stoppedEngines.isPrimary(selectedEngineData)
-            && !hasNothingToKeep(restoreBoard);
+    boolean continuesGame =
+        selectedEngineData != null && !stoppedEngines.isPrimary(selectedEngineData);
     Leelaz preparedTarget = null;
     Leelaz preparedMirror = null;
     InitialEngineStartupSynchronization lifecycleSynchronization = null;
@@ -3948,16 +3946,8 @@ public class EngineManager {
       if (selectedSecondaryData != null) {
         preparedMirror = createUnstartedEngine(selectedSecondaryData);
       }
-      if (keepsBoard) {
-        preparedTarget.width = Board.boardWidth;
-        preparedTarget.height = Board.boardHeight;
-        if (preparedMirror != null) {
-          preparedMirror.width = Board.boardWidth;
-          preparedMirror.height = Board.boardHeight;
-        }
-      }
       boolean exactEligible =
-          keepsBoard
+          continuesGame && restoreBoard != null && !restoreBoard.hasNothingToKeep()
               || restoreBoard != null
               && preparedTarget.oriWidth == Board.boardWidth
               && preparedTarget.oriHeight == Board.boardHeight
@@ -4025,8 +4015,16 @@ public class EngineManager {
         Leelaz e = replacements.get(i);
         if (e.isBenchmark()) continue;
         if (engineDt == selectedEngineData) {
-          if (!keepsBoard
-              && (e.oriWidth != Board.boardWidth || e.oriHeight != Board.boardHeight)) {
+          if (continuesGame) {
+            // A game may have been loaded while the engines stopped, so the board decides now.
+            int[] boardSize = Lizzie.board.reopenOnlyBoardIfEmpty(e.oriWidth, e.oriHeight);
+            e.width = boardSize[0];
+            e.height = boardSize[1];
+            if (preparedMirror != null) {
+              preparedMirror.width = boardSize[0];
+              preparedMirror.height = boardSize[1];
+            }
+          } else if (e.oriWidth != Board.boardWidth || e.oriHeight != Board.boardHeight) {
             Board.boardWidth = e.oriWidth;
             Board.boardHeight = e.oriHeight;
             Zobrist.init();
@@ -4225,12 +4223,6 @@ public class EngineManager {
   private static boolean isSecondaryInUse() {
     Leelaz secondary = Lizzie.leelaz2;
     return secondary != null && (currentEngineNo2 >= 0 || secondary.isStarted());
-  }
-
-  /** Handicap and setup stones are in the first node, so a game may have no other. */
-  private static boolean hasNothingToKeep(Board board) {
-    BoardHistoryList history = board == null ? null : board.getHistory();
-    return history != null && history.isEmptyBoard() && history.noStoneBoard();
   }
 
   /** A new entry has no command yet, and without one no engine starts, not even over SSH. */
@@ -12821,13 +12813,16 @@ public class EngineManager {
       InitialEngineStartupSynchronization lifecycleSynchronization =
           preparedSwitch.initialStartupSynchronization;
     // newEng.isReadyForGenmoveGame = false;
-      boolean changeBoard = preparedSwitch.targetBoardSizeChanges;
-      boolean changeOriBoard = preparedSwitch.targetOriginalBoardSizeChanges;
-      boolean isEmptyBoard = preparedSwitch.boardEmpty;
-
     // Lizzie.frame.menu.showPda(false);
-      if (isEmptyBoard && changeOriBoard && isMain)
-        Lizzie.board.reopenOnlyBoard(newEng.oriWidth, newEng.oriHeight);
+      // A game may have been loaded since the switch was prepared, so the board decides only now.
+      int[] boardSize;
+      if (isMain) {
+        boardSize = Lizzie.board.reopenOnlyBoardIfEmpty(newEng.oriWidth, newEng.oriHeight);
+      } else {
+        synchronized (Lizzie.board) {
+          boardSize = new int[] {Board.boardWidth, Board.boardHeight};
+        }
+      }
       try {
         if (!detachPreviousEngine(catalog, preparedSwitch.previousEngine)) return;
       } catch (Exception e) {
@@ -12874,13 +12869,8 @@ public class EngineManager {
       }
       if (!targetAlreadyStarted) {
         newEng.isLoaded = false;
-        if (isEmptyBoard && isMain) {
-          newEng.width = newEng.oriWidth;
-          newEng.height = newEng.oriHeight;
-        } else {
-          newEng.width = preparedSwitch.boardWidth;
-          newEng.height = preparedSwitch.boardHeight;
-        }
+        newEng.width = boardSize[0];
+        newEng.height = boardSize[1];
         if (!preparedSwitch.explicitRestart) {
           try {
             targetStartAttempt.startEngine(index);
@@ -12900,16 +12890,9 @@ public class EngineManager {
       } else {
         // newEng.getEngineName(index);
         newEng.canRestoreDymPda = false;
-        if (!(isEmptyBoard && changeBoard) || !isMain) {
-          newEng.width = preparedSwitch.boardWidth;
-          newEng.height = preparedSwitch.boardHeight;
-          newEng.boardSizeForEngine(newEng.width, newEng.height);
-        }
-        if (isEmptyBoard && changeOriBoard && isMain) {
-          newEng.width = newEng.oriWidth;
-          newEng.height = newEng.oriHeight;
-          newEng.boardSizeForEngine(newEng.width, newEng.height);
-        }
+        newEng.width = boardSize[0];
+        newEng.height = boardSize[1];
+        newEng.boardSizeForEngine(newEng.width, newEng.height);
         newEng.sendCommand("komi " + newEng.komi);
         newEng.isCheckingName = true;
         newEng.sendCommand("name");
@@ -13151,16 +13134,6 @@ public class EngineManager {
                 retainedLifecycleOwner);
     PreparedLifecycleRestore lifecycleRestore = lifecycleSynchronization.pendingRoute;
     BoardFrame frame = lifecycleSynchronization.capturedFrame;
-    boolean boardEmpty;
-    synchronized (restoreBoard) {
-      boardEmpty = hasNothingToKeep(restoreBoard);
-    }
-    int boardWidth = frame.boardWidth;
-    int boardHeight = frame.boardHeight;
-    boolean targetBoardSizeChanges =
-        targetEngine.width != boardWidth || targetEngine.height != boardHeight;
-    boolean targetOriginalBoardSizeChanges =
-        targetEngine.oriWidth != boardWidth || targetEngine.oriHeight != boardHeight;
     float targetKomi =
         !isMain || frame.changedKomi || lifecycleRestore.exactRestore.isPresent()
             ? (float) frame.komi
@@ -13170,11 +13143,6 @@ public class EngineManager {
         previousEngine,
         lifecycleRestore,
         lifecycleSynchronization,
-        boardWidth,
-        boardHeight,
-        boardEmpty,
-        targetBoardSizeChanges,
-        targetOriginalBoardSizeChanges,
         targetKomi,
         explicitRestart,
         foregroundActivation);
@@ -15216,11 +15184,6 @@ public class EngineManager {
     private final Leelaz previousEngine;
     private final Optional<ExactSnapshotEngineRestore.PreparedRestore> exactRestore;
     private final PreparedLifecycleRestore lifecycleRestore;
-    private final int boardWidth;
-    private final int boardHeight;
-    private final boolean boardEmpty;
-    private final boolean targetBoardSizeChanges;
-    private final boolean targetOriginalBoardSizeChanges;
     private final float targetKomi;
     private final boolean explicitRestart;
     private final boolean foregroundActivation;
@@ -15234,11 +15197,6 @@ public class EngineManager {
         Leelaz previousEngine,
         PreparedLifecycleRestore lifecycleRestore,
         InitialEngineStartupSynchronization initialStartupSynchronization,
-        int boardWidth,
-        int boardHeight,
-        boolean boardEmpty,
-        boolean targetBoardSizeChanges,
-        boolean targetOriginalBoardSizeChanges,
         float targetKomi,
         boolean explicitRestart,
         boolean foregroundActivation) {
@@ -15248,11 +15206,6 @@ public class EngineManager {
       this.lifecycleRestore = lifecycleRestore;
       this.initialStartupSynchronization = initialStartupSynchronization;
       lifecycleRestore.initialStartupSynchronization = initialStartupSynchronization;
-      this.boardWidth = boardWidth;
-      this.boardHeight = boardHeight;
-      this.boardEmpty = boardEmpty;
-      this.targetBoardSizeChanges = targetBoardSizeChanges;
-      this.targetOriginalBoardSizeChanges = targetOriginalBoardSizeChanges;
       this.targetKomi = targetKomi;
       this.explicitRestart = explicitRestart;
       this.foregroundActivation = foregroundActivation;
