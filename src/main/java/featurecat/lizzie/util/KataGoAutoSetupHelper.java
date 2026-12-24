@@ -2346,7 +2346,7 @@ public final class KataGoAutoSetupHelper {
       if ("openvino-npu".equals(backend)) {
         override.append(",onnxOpenVINODeviceType=NPU");
       }
-      return " -override-config \"" + override + "\"";
+      return " -override-config " + Utils.quoteCommandArgument(override.toString());
     }
     return "";
   }
@@ -4194,7 +4194,7 @@ public final class KataGoAutoSetupHelper {
 
   private static String quoteCommandPath(Path workingDir, Path path) {
     Path normalized = path.toAbsolutePath().normalize();
-    return '"' + normalized.toString() + '"';
+    return Utils.quoteCommandArgument(normalized.toString());
   }
 
   private static boolean hasRelativeBundledPath(String command) {
