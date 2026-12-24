@@ -3899,51 +3899,56 @@ public class EngineManager {
   protected boolean rebuildEngines() throws JSONException, IOException {
     Leelaz previousForegroundEngine = Lizzie.leelaz;
     Leelaz previousSecondaryEngine = Lizzie.leelaz2;
+    // The user may have turned the secondary off, and then it stays off.
+    boolean secondaryInUse =
+        previousSecondaryEngine != null
+            && (currentEngineNo2 >= 0 || previousSecondaryEngine.isStarted());
     StoppedEngines owed = owedReplacement;
     final StoppedEngines stoppedEngines =
         owed != null
             ? owed
             : new StoppedEngines(
                 currentEngineNo,
+                previousForegroundEngine == null ? "" : previousForegroundEngine.savedEntryId,
                 previousForegroundEngine == null ? "" : previousForegroundEngine.oriEnginename,
-                previousSecondaryEngine == null ? "" : previousSecondaryEngine.oriEnginename,
+                secondaryInUse ? previousSecondaryEngine.savedEntryId : "",
+                secondaryInUse ? previousSecondaryEngine.oriEnginename : "",
                 previousForegroundEngine != null && previousForegroundEngine.isPondering());
     int preIndex = stoppedEngines.slot();
-    String currentEngineName = stoppedEngines.primaryName();
-    String currentSecondaryEngineName = stoppedEngines.secondaryName();
     long generation = savedCatalogGeneration();
     ArrayList<EngineData> engineData = Utils.getEngineData();
     if (!canInstallCatalog(generation)) return true;
-    EngineData selectedEngineData = null;
-    EngineData selectedSecondaryData = null;
-    for (EngineData engineDt : engineData) {
-      if (!engineDt.useJavaSSH
-          && featurecat.lizzie.util.CommandLaunchHelper.classifyCommand(
-                  Utils.splitCommand(engineDt.commands))
-              == featurecat.lizzie.util.CommandLaunchHelper.EngineCommandPurpose.BENCHMARK) {
-        continue;
-      }
-      if (selectedEngineData == null && engineDt.name.equals(currentEngineName)) {
-        selectedEngineData = engineDt;
-      }
-      if (selectedSecondaryData == null
-          && !currentSecondaryEngineName.isEmpty()
-          && engineDt.name.equals(currentSecondaryEngineName)
-          && engineDt != selectedEngineData) {
-        selectedSecondaryData = engineDt;
-      }
+    boolean pair = Lizzie.config.isDoubleEngineMode();
+    EngineData selectedEngineData = stoppedEngines.findPrimary(engineData, pair);
+    EngineData selectedSecondaryData = stoppedEngines.findSecondary(engineData, selectedEngineData);
+    // Beside a secondary, the entry that takes over is started together with it.
+    boolean takesOver = selectedEngineData == null && preIndex >= 0 && pair;
+    if (takesOver) {
+      selectedEngineData = successorOfPrimary(engineData, preIndex, selectedSecondaryData);
+      if (selectedEngineData == selectedSecondaryData) selectedSecondaryData = null;
     }
     Board restoreBoard = Lizzie.board;
+    // Another engine continues the game, as after a switch. Only an empty board takes its size.
+    boolean keepsBoard = takesOver && !BoardFrame.capture(restoreBoard).boardEmpty;
     Leelaz preparedTarget = null;
     Leelaz preparedMirror = null;
     InitialEngineStartupSynchronization lifecycleSynchronization = null;
     if (selectedEngineData != null) {
       preparedTarget = createUnstartedEngine(selectedEngineData);
-      if (selectedSecondaryData != null && previousSecondaryEngine != null) {
+      if (selectedSecondaryData != null) {
         preparedMirror = createUnstartedEngine(selectedSecondaryData);
       }
+      if (keepsBoard) {
+        preparedTarget.width = Board.boardWidth;
+        preparedTarget.height = Board.boardHeight;
+        if (preparedMirror != null) {
+          preparedMirror.width = Board.boardWidth;
+          preparedMirror.height = Board.boardHeight;
+        }
+      }
       boolean exactEligible =
-          restoreBoard != null
+          keepsBoard
+              || restoreBoard != null
               && preparedTarget.oriWidth == Board.boardWidth
               && preparedTarget.oriHeight == Board.boardHeight
               && (preparedMirror == null
@@ -4010,9 +4015,10 @@ public class EngineManager {
         EngineData engineDt = engineData.get(i);
         Leelaz e = replacements.get(i);
         if (e.isBenchmark()) continue;
-        if (!loadLeelaz && engineDt.name.equals(currentEngineName)) {
+        if (engineDt == selectedEngineData) {
           loadLeelaz = true;
-          if (e.oriWidth != Board.boardWidth || e.oriHeight != Board.boardHeight) {
+          if (!keepsBoard
+              && (e.oriWidth != Board.boardWidth || e.oriHeight != Board.boardHeight)) {
             Board.boardWidth = e.oriWidth;
             Board.boardHeight = e.oriHeight;
             Zobrist.init();
@@ -4161,6 +4167,10 @@ public class EngineManager {
         if (preparedMirror != null) {
           Lizzie.leelaz2 = preparedMirror;
           currentEngineNo2 = selectedSecondaryData.index;
+        } else {
+          // It was stopped with the others. No later switch may count on it.
+          Lizzie.leelaz2 = null;
+          currentEngineNo2 = -1;
         }
         if (replacementStart != null) {
           // READY is published after the release, for the number in this list.
@@ -4204,6 +4214,30 @@ public class EngineManager {
         closeUpdateLifecycleSynchronization(frozenLifecycleSynchronization, updateFailure);
       }
     }
+  }
+
+  private static boolean isToolEntry(EngineData entry) {
+    return !entry.useJavaSSH
+        && featurecat.lizzie.util.CommandLaunchHelper.classifyCommand(
+                Utils.splitCommand(entry.commands))
+            == featurecat.lizzie.util.CommandLaunchHelper.EngineCommandPurpose.BENCHMARK;
+  }
+
+  /**
+   * The entry that is now in the removed primary's place, or the nearest one after or before it.
+   * The secondary's own entry takes over only when no other engine is left.
+   */
+  private static EngineData successorOfPrimary(
+      List<EngineData> entries, int place, EngineData secondary) {
+    EngineData before = null;
+    for (EngineData entry : entries) {
+      if (entry == secondary || isToolEntry(entry)) continue;
+      // A new entry whose command is still to be filled in.
+      if (!entry.useJavaSSH && entry.commands.isBlank()) continue;
+      if (entry.index >= place) return entry;
+      before = entry;
+    }
+    return before == null ? secondary : before;
   }
 
   private static boolean closeUpdateLifecycleSynchronization(
@@ -4653,7 +4687,11 @@ public class EngineManager {
       owedReplacement = toReplace;
     }
     cancelBenchmarks();
-    for (Leelaz engine : catalog) {
+    List<Leelaz> running = new ArrayList<>(catalog);
+    Leelaz secondary = Lizzie.leelaz2;
+    // It keeps running after its entry was removed, and then no list has it.
+    if (secondary != null && slotIn(catalog, secondary) < 0) running.add(secondary);
+    for (Leelaz engine : running) {
       if (!engine.isStarted() && !engine.isBenchmark()) continue;
       if (catalog != engineList || !isSavedGeneration(generation)) return false;
       try {
@@ -6322,7 +6360,33 @@ public class EngineManager {
 
   /** The engines that a rebuild stopped, as the list installed next has to replace them. */
   private record StoppedEngines(
-      int slot, String primaryName, String secondaryName, boolean resumePonder) {}
+      int slot, String primaryId, String primaryName, String secondaryId, String secondaryName,
+      boolean resumePonder) {
+    /** Entries may share a name; then the id tells the primary's from the secondary's in a pair. */
+    private EngineData findPrimary(List<EngineData> entries, boolean pair) {
+      EngineData named = null;
+      for (EngineData entry : entries) {
+        if (isToolEntry(entry) || !entry.name.equals(primaryName)) continue;
+        if (!primaryId.isBlank() && primaryId.equals(entry.id)) return entry;
+        boolean secondary = pair && !secondaryId.isBlank() && secondaryId.equals(entry.id);
+        if (named == null && !secondary) named = entry;
+      }
+      return named;
+    }
+
+    /** The entry of the stopped secondary, which may have been renamed since. */
+    private EngineData findSecondary(List<EngineData> entries, EngineData primary) {
+      EngineData named = null;
+      for (EngineData entry : entries) {
+        if (entry == primary || isToolEntry(entry)) continue;
+        if (!secondaryId.isBlank() && secondaryId.equals(entry.id)) return entry;
+        if (named == null && !secondaryName.isEmpty() && entry.name.equals(secondaryName)) {
+          named = entry;
+        }
+      }
+      return named;
+    }
+  }
 
   /**
    * Set from the first engine a rebuild stops until the start of its replacement is accepted. A save
@@ -6530,6 +6594,26 @@ public class EngineManager {
           && engine.started
           && engine.isLoaded
           && snapshot.activeIndex() == (snapshot.main ? currentEngineNo : currentEngineNo2);
+    }
+  }
+
+  /**
+   * Whether a rebuild has replaced the engine that the finished switch of {@code snapshot} left. The
+   * snapshot stays for those who asked for the switch, but no longer says what is in use.
+   */
+  public boolean isSwitchedEngineReplaced(EngineSwitchUiSnapshot snapshot) {
+    if (snapshot.phase != EngineSwitchUiPhase.ACTIVE
+        && snapshot.phase != EngineSwitchUiPhase.FAILED) {
+      return false;
+    }
+    Leelaz engine =
+        snapshot.activeEngineIdentity != null
+            ? snapshot.activeEngineIdentity
+            : snapshot.targetEngineIdentity;
+    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+      return engine != null
+          && engine != (snapshot.main ? Lizzie.leelaz : Lizzie.leelaz2)
+          && slotIn(engineList, engine) < 0;
     }
   }
 
@@ -12978,7 +13062,12 @@ public class EngineManager {
                 && Lizzie.leelaz.isPondering());
     Leelaz proposedRestoreMirror =
         Lizzie.config.isDoubleEngineMode() ? (isMain ? Lizzie.leelaz2 : Lizzie.leelaz) : null;
-    if (proposedRestoreMirror != null && !proposedRestoreMirror.hasGtpCapability()) {
+    // An engine that is off stays selected but cannot follow the board. One that is being started
+    // is not off: its owner has to be waited for, so it still refuses this switch.
+    if (proposedRestoreMirror != null
+        && (!proposedRestoreMirror.hasGtpCapability()
+            || (!proposedRestoreMirror.isStarted()
+                && !proposedRestoreMirror.hasExclusiveGtpWorkInProgress()))) {
       proposedRestoreMirror = null;
     }
     InitialEngineStartupSynchronization lifecycleSynchronization =

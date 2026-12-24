@@ -728,6 +728,311 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /**
+   * P and S run side by side, and a saved list drops P. An entry that is left becomes the primary,
+   * and S comes back beside it unless its own entry is gone or the only one left.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "P S, next S, next, S",
+    "S P, S next, next, S",
+    "P S T, S T, T, S",
+    "S T P, S T, T, S",
+    "P S T, T, T,",
+    "P S, S, S,",
+    "S P, S, S,",
+  })
+  void removingThePrimaryOfAPairKeepsTheEnginesThatAreLeft(
+      String running, String saved, String primary, String secondary,
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, running.split(" "))) {
+      BoardHistoryList game = pair.state.board.getHistory();
+      pair.save(saved.split(" "));
+      pair.awaitPair(primary, secondary);
+      assertSame(game, pair.state.board.getHistory());
+      assertEquals(0, pair.state.board.clearCount);
+      assertFalse(pair.state.previousForegroundEngine.isStarted());
+      assertFalse(pair.state.previousSecondaryEngine.isStarted());
+      List<String> restores = sgfLines(Files.readString(pair.state.commandLog));
+      assertEquals(secondary == null ? 1 : 2, restores.size());
+      assertTrue(restores.stream().allMatch(sgf -> sgf.contains("KM[6.5]")), restores::toString);
+    }
+  }
+
+  /** The lists saved while the pair is being replaced still say which engines to start. */
+  @Test
+  void aListSavedWhileAPairIsStoppedStillBringsBothBack(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.state.previousForegroundEngine.onStopped =
+          () -> {
+            ArrayList<EngineData> later = Utils.getEngineData();
+            later.get(1).name = "renamed";
+            later.add(pair.entry("other"));
+            Utils.saveEngineSettings(later);
+          };
+      pair.save("next", "S");
+      pair.awaitPair("next", "renamed");
+      assertEquals(3, pair.manager.engineList.size());
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void theSuccessorOfAPairsPrimaryTakesItsBoardSizeOnlyWithoutAGame(
+      boolean game, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      if (!game) pair.state.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
+      EngineData next = pair.entry("next");
+      next.width = next.height = 13;
+      pair.save(next, pair.entry("S"));
+      pair.awaitPair("next", "S");
+      int size = game ? 19 : 13;
+      assertEquals(game ? 0 : 1, pair.state.board.clearCount);
+      assertEquals(size, Board.boardWidth);
+      assertEquals(size, Lizzie.leelaz.width);
+      assertEquals(size, Lizzie.leelaz2.width);
+    }
+  }
+
+  /** A secondary that was turned off is neither synchronized with nor brought back. */
+  @ParameterizedTest
+  @ValueSource(strings = {"chosen", "removed", "edited"})
+  void aSecondaryThatWasTurnedOffDoesNotHoldBackThePrimary(
+      String change, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S", "T")) {
+      pair.manager.killThisEngines2();
+      assertFalse(Lizzie.leelaz2.isStarted());
+      if (change.equals("chosen")) {
+        pair.manager.switchEngine(2, true);
+      } else if (change.equals("removed")) {
+        pair.save("S", "T");
+      } else {
+        EngineData edited = pair.entry("P");
+        edited.commands = edited.commands.replace(" -cp ", " -Dedited=true -cp ");
+        pair.save(edited, pair.entry("S"), pair.entry("T"));
+      }
+      pair.awaitPrimary(change.equals("chosen") ? "T" : change.equals("removed") ? "S" : "P");
+      assertEquals(-1, EngineManager.currentEngineNo2);
+      assertTrue(Lizzie.leelaz2 == null || !Lizzie.leelaz2.isStarted());
+    }
+  }
+
+  /** Both are stopped when the secondary cannot start, but then the primary can be chosen alone. */
+  @Test
+  void aSecondaryThatCannotStartDoesNotHoldBackTheNextChoice(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      EngineData broken = pair.entry("S");
+      broken.commands = "remote-compute://unavailable";
+      pair.save(pair.entry("next"), broken);
+      Leelaz failed = pair.manager.engineList.get(0);
+      awaitCondition(
+          () ->
+              Lizzie.engineStartupStatus.snapshot().state == EngineStartupStatus.State.START_FAILED
+                  && !failed.hasExclusiveGtpWorkInProgress());
+      pair.manager.switchEngine(0, true);
+      pair.awaitPrimary("next");
+    }
+  }
+
+  /** The secondary's own entry was removed before, so no list has it when the primary goes. */
+  @Test
+  void aSecondaryWithoutAnEntryIsStoppedWithThePrimary(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S", "T")) {
+      pair.save("P", "T");
+      assertSame(pair.state.previousSecondaryEngine, Lizzie.leelaz2);
+      assertTrue(Lizzie.leelaz2.isStarted());
+      pair.save("T");
+      pair.awaitPair("T", null);
+      assertFalse(pair.state.previousSecondaryEngine.isStarted());
+    }
+  }
+
+  /** Every added entry gets the same name at first, so a name may not tell the two apart. */
+  @Test
+  void aSecondaryWithTheNameOfTheRemovedPrimaryStaysTheSecondary(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S", "T")) {
+      EngineData secondary = pair.entry("S");
+      secondary.name = "P";
+      pair.save(pair.entry("P"), secondary, pair.entry("T"));
+      assertSame(pair.state.previousSecondaryEngine, Lizzie.leelaz2);
+      pair.save(secondary, pair.entry("T"));
+      pair.awaitPair("T", "P");
+    }
+  }
+
+  /** The user added an entry and removed the primary before typing the new entry's command. */
+  @Test
+  void anEntryWithoutACommandDoesNotSucceedThePrimary(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      EngineData blank = pair.entry("new");
+      blank.commands = "";
+      pair.save(blank, pair.entry("S"));
+      pair.awaitPair("S", null);
+    }
+  }
+
+  /** The menus show the last switches, but here the engines of both are gone. */
+  @Test
+  void theMenusDoNotNameTheEnginesThatWereRemoved(@org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    JFontMenu previousMenu = Menu.engineMenu;
+    JFontMenu previousMenu2 = Menu.engineMenu2;
+    Menu shown = allocate(Menu.class);
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "B", "T");
+      pair.choose("B", false);
+      pair.choose("T", true);
+      pair.save("next");
+      pair.awaitPair("next", null);
+      Menu.engineMenu = new JFontMenu();
+      Menu.engineMenu2 = new JFontMenu();
+      SwingUtilities.invokeAndWait(
+          () -> {
+            shown.applyEngineSwitchUiState(pair.manager.engineSwitchUiSnapshot(true));
+            shown.applyEngineSwitchUiState(pair.manager.engineSwitchUiSnapshot(false));
+          });
+      assertEquals("[1]: next", Menu.engineMenu.getText());
+      assertEquals(
+          Lizzie.resourceBundle.getString("Menu.noEngine"), Menu.engineMenu2.getText());
+    } finally {
+      Menu.engineMenu = previousMenu;
+      Menu.engineMenu2 = previousMenu2;
+    }
+  }
+
+  /** The user looks at P and S side by side; any other entry is not started. */
+  private static final class RunningPair implements AutoCloseable {
+    private final BoardRenderer previousRenderer = LizzieFrame.boardRenderer;
+    private final UpdateEnginesState state = new UpdateEnginesState(19, 19, true);
+    private final TrustedUpdateEngineManager manager = (TrustedUpdateEngineManager) state.manager;
+    private final String command;
+
+    private RunningPair(Path root, String... names) throws Exception {
+      state.install();
+      command = Utils.getEngineData().get(0).commands;
+      Files.writeString(state.startupGate, "ready");
+      state.releaseBoardFence();
+      state.releaseCatchUp();
+      LizzieFrame.boardRenderer = new BoardRenderer(false);
+      Config config = ConfigTestHelper.createForTests(root);
+      config.extraMode = ExtraMode.Double_Engine;
+      config.uiConfig = new JSONObject();
+      config.leelazConfig = new JSONObject().put("engine-settings-list", new JSONArray());
+      config.config = new JSONObject();
+      Lizzie.config = config;
+      List<Leelaz> engines = new ArrayList<>();
+      for (String name : names) {
+        if (name.equals("P")) {
+          EngineManager.currentEngineNo = engines.size();
+          engines.add(state.previousForegroundEngine);
+        } else if (name.equals("S")) {
+          EngineManager.currentEngineNo2 = engines.size();
+          engines.add(state.previousSecondaryEngine);
+        } else {
+          engines.add(manager.createUnstartedEngine(entry(name)));
+        }
+      }
+      SwingUtilities.invokeAndWait(
+          () -> {
+            Utils.saveEngineSettings(entries(names));
+            // The refresh that this save asks for follows on this thread and keeps these engines.
+            for (int i = 0; i < names.length; i++) runEntry(engines.get(i), names[i]);
+            manager.engineList = engines;
+          });
+      SwingUtilities.invokeAndWait(() -> {});
+      assertSame(state.previousForegroundEngine, Lizzie.leelaz);
+      assertSame(state.previousSecondaryEngine, Lizzie.leelaz2);
+      assertEquals(names.length, manager.engineList.size());
+    }
+
+    private EngineData entry(String name) {
+      EngineData entry = new EngineData();
+      entry.id = entry.name = name;
+      entry.commands = command;
+      entry.width = entry.height = 19;
+      entry.komi = 7.5F;
+      return entry;
+    }
+
+    private ArrayList<EngineData> entries(String... names) {
+      ArrayList<EngineData> entries = new ArrayList<>();
+      for (String name : names) entries.add(entry(name));
+      return entries;
+    }
+
+    private void save(String... names) throws Exception {
+      save(entries(names).toArray(EngineData[]::new));
+    }
+
+    /** Also asks for the refresh, which follows on the event thread. */
+    private void save(EngineData... entries) throws Exception {
+      SwingUtilities.invokeAndWait(
+          () -> Utils.saveEngineSettings(new ArrayList<>(List.of(entries))));
+      SwingUtilities.invokeAndWait(() -> {});
+    }
+
+    private void awaitPrimary(String name) throws Exception {
+      awaitCondition(
+          () ->
+              Lizzie.leelaz != null
+                  && Lizzie.leelaz.oriEnginename.equals(name)
+                  && Lizzie.leelaz.isStarted()
+                  && Lizzie.leelaz.isLoaded()
+                  && !EngineManager.isEmpty
+                  && manager.engineList.indexOf(Lizzie.leelaz) == EngineManager.currentEngineNo
+                  && !Lizzie.leelaz.hasExclusiveGtpWorkInProgress());
+    }
+
+    /** P and S take no commands, so an engine can only be chosen beside others. */
+    private void replaceBoth(String... names) throws Exception {
+      save(names);
+      awaitPair(names[0], null);
+    }
+
+    private void choose(String name, boolean main) throws Exception {
+      List<String> listed = manager.engineList.stream().map(e -> e.oriEnginename).toList();
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+      // Refused until the start before it has given up the list.
+      while (!manager.switchEngineIfAvailable(listed.indexOf(name), main)) {
+        assertTrue(System.nanoTime() < deadline, "the switch was refused");
+        Thread.sleep(5L);
+      }
+      awaitCondition(
+          () -> {
+            Leelaz engine = main ? Lizzie.leelaz : Lizzie.leelaz2;
+            EngineManager.EngineSwitchUiSnapshot shown = manager.engineSwitchUiSnapshot(main);
+            return shown.phase() == EngineManager.EngineSwitchUiPhase.ACTIVE
+                && shown.targetName().equals(name)
+                && engine != null
+                && engine.isLoaded()
+                && !engine.hasExclusiveGtpWorkInProgress();
+          });
+    }
+
+    private void awaitPair(String primary, String secondary) throws Exception {
+      awaitPrimary(primary);
+      if (secondary == null) {
+        assertNull(Lizzie.leelaz2);
+        assertEquals(-1, EngineManager.currentEngineNo2);
+        return;
+      }
+      assertSame(manager.engineList.get(EngineManager.currentEngineNo2), Lizzie.leelaz2);
+      assertEquals(secondary, Lizzie.leelaz2.oriEnginename);
+      assertTrue(Lizzie.leelaz2.isStarted() && Lizzie.leelaz2.isLoaded());
+    }
+
+    @Override
+    public void close() {
+      state.restore();
+      LizzieFrame.boardRenderer = previousRenderer;
+    }
+  }
+
   /** The start publishes READY after its release, still by its number in the list it keeps. */
   @Test
   void aStartKeepsItsListUntilWhatFollowsItsReleaseIsDone() throws Exception {
