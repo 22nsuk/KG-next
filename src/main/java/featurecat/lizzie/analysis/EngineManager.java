@@ -1052,9 +1052,7 @@ public class EngineManager {
             if (restoreBoard != null) {
               synchronization =
                   InitialEngineStartupSynchronization.capture(
-                      engine,
-                      restoreBoard,
-                      boardShapeChanges && willTakeSizeOf(engine, restoreBoard));
+                      engine, restoreBoard, boardShapeChanges);
               synchronization.beginLifecycleCompletionClaim();
             }
             if (!canExecuteSwitch(transaction)
@@ -3955,7 +3953,7 @@ public class EngineManager {
                 preparedTarget,
                 preparedMirror,
                 restoreBoard,
-                willTakeSizeOf(preparedTarget, restoreBoard),
+                true,
                 stoppedEngines.resumePonder());
         lifecycleSynchronization.beginLifecycleCompletionClaim();
       } catch (InitialStartupReservationException leaseInUse) {
@@ -4204,13 +4202,6 @@ public class EngineManager {
         closeUpdateLifecycleSynchronization(frozenLifecycleSynchronization, updateFailure);
       }
     }
-  }
-
-  /** What is on such a board now is not what the engine will have to restore. */
-  private static boolean willTakeSizeOf(Leelaz engine, Board board) {
-    return board != null
-        && board.hasNothingToKeep()
-        && (engine.oriWidth != Board.boardWidth || engine.oriHeight != Board.boardHeight);
   }
 
   /** The user may have turned the secondary off. It is still in the field then, but stays off. */
@@ -15459,20 +15450,23 @@ public class EngineManager {
     }
 
     static InitialEngineStartupSynchronization capture(
-        Leelaz targetEngine, Board board, boolean forceRootReplay) {
-      return capture(null, targetEngine, null, board, forceRootReplay, false);
+        Leelaz targetEngine, Board board, boolean emptyBoardTakesEngineSize) {
+      return capture(null, targetEngine, null, board, emptyBoardTakesEngineSize, false);
     }
 
     /**
      * Captures target, mirror, immutable route, Board frame, lifecycle reservations and ordinary
      * update gates before the first external lifecycle side effect.
+     *
+     * @param emptyBoardTakesEngineSize whether the caller gives a board with nothing to keep the
+     *     size of the target engine, so that what is on it now will not have to be restored
      */
     static InitialEngineStartupSynchronization capture(
         Leelaz previousEngine,
         Leelaz targetEngine,
         Leelaz mirrorEngine,
         Board board,
-        boolean forceRootReplay,
+        boolean emptyBoardTakesEngineSize,
         boolean resumePonder) {
       if (targetEngine == null) {
         throw new IllegalArgumentException("targetEngine");
@@ -15487,7 +15481,12 @@ public class EngineManager {
         coordination.beginSynchronizationBarriers();
         coordination.acquireReservation();
         synchronized (board) {
-          coordination.pendingRoute = coordination.captureRoute(forceRootReplay);
+          boolean losesItsSize =
+              emptyBoardTakesEngineSize
+                  && board.hasNothingToKeep()
+                  && (targetEngine.oriWidth != Board.boardWidth
+                      || targetEngine.oriHeight != Board.boardHeight);
+          coordination.pendingRoute = coordination.captureRoute(losesItsSize);
           coordination.capturedFrame = BoardFrame.capture(board);
         }
         return coordination;

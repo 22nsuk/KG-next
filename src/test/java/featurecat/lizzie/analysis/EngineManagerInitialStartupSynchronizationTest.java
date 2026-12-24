@@ -1744,15 +1744,24 @@ class EngineManagerInitialStartupSynchronizationTest {
 
   /** The game of the last session or a file is opened while the first engine starts. */
   @ParameterizedTest
-  @ValueSource(strings = {"opened before", "opened meanwhile", "empty"})
+  @ValueSource(strings = {"opened before", "opened while reserving", "opened meanwhile", "empty"})
   void theFirstEngineGivesItsSizeOnlyToAnEmptyBoard(String held) throws Exception {
     try (StartupTestEnvironment env = StartupTestEnvironment.open()) {
       BoardData start = BoardData.empty(9, 9);
       start.stones[0] = Stone.BLACK;
       BoardHistoryList game = new BoardHistoryList(start);
       Board board = boardWithHistory(emptyRootHistory(0));
+      AtomicBoolean reserved = new AtomicBoolean();
       StartupSyncLeelaz engine =
           new StartupSyncLeelaz() {
+            @Override
+            ExclusiveGtpLifecycleReservation beginExclusiveGtpLifecycleReservation(Object owner) {
+              if (held.equals("opened while reserving") && reserved.compareAndSet(false, true)) {
+                board.setHistory(game);
+              }
+              return super.beginExclusiveGtpLifecycleReservation(owner);
+            }
+
             @Override
             UpdateEngineStartAttempt beginUpdateEngineStartAttempt() {
               if (held.equals("opened meanwhile")) board.setHistory(game);

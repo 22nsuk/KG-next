@@ -878,6 +878,34 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** A trial at the first move takes the moves off the board. Its snapshot has the only copy. */
+  @Test
+  void theGameBehindATrialStaysWhenThePrimaryIsBuiltAgain(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      BoardHistoryList game = new BoardHistoryList(BoardData.empty(19, 19));
+      game.add(moveNode(3, 3, Stone.BLACK, false, 1));
+      game.toStart();
+      pair.state.board.setHistory(game);
+      pair.state.board.movelistwr = new ArrayList<>();
+      featurecat.lizzie.rules.RulesLayerTestHarness.setTrialButton(new javax.swing.JButton());
+      SwingUtilities.invokeAndWait(() -> Lizzie.frame.tryPlay(false));
+      assertTrue(Lizzie.frame.isTrying);
+      assertTrue(pair.state.board.getHistory().isEmptyBoard());
+      BoardHistoryList trial = pair.state.board.getHistory();
+      EngineData edited = pair.entry("P");
+      edited.width = edited.height = 13;
+      pair.save(edited, pair.entry("S"));
+      pair.awaitPair("P", "S");
+      assertNotSame(pair.state.previousForegroundEngine, Lizzie.leelaz);
+      assertSame(trial, pair.state.board.getHistory());
+      assertEquals(19, Board.boardWidth);
+      assertEquals(19, Lizzie.leelaz.width);
+      assertEquals(19, Lizzie.leelaz2.width);
+      assertNotNull(Lizzie.frame.getTrialSnapshot());
+    }
+  }
+
   /** A new game keeps the size of the board. The next start on it takes the one that was saved. */
   @Test
   void aBoardSizeThatWaitedForTheGameIsTakenByTheNextStart(
@@ -1875,12 +1903,16 @@ class EngineManagerLifecycleReservationTest {
   }
 
   @Test
-  void updateEnginesDifferentSizeSkipsFrozenExactRestoreAndResizesAnEmptyBoard()
+  void updateEnginesDoesNotRestoreAnEmptyBoardAtTheSizeItIsAboutToLose()
       throws Exception {
     UpdateEnginesState state = new UpdateEnginesState(13, 19);
     try {
       state.install();
-      state.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
+      // White to play would need an exact restore if this board kept its size.
+      BoardData whiteToPlay = BoardData.empty(19, 19);
+      whiteToPlay.blackToPlay = false;
+      state.board.setHistory(new BoardHistoryList(whiteToPlay));
+      assertTrue(state.board.getHistory().getStart().requiresEngineSnapshot());
       state.manager.updateEngines();
       Leelaz replacement = state.manager.engineList.get(0);
       state.releaseStartup();
@@ -9938,6 +9970,14 @@ class EngineManagerLifecycleReservationTest {
 
   private static final class SilentSwitchFrame extends LizzieFrame {
     private int reSetLocCount;
+
+    @Override
+    public String getTitle() {
+      return "";
+    }
+
+    @Override
+    public void setTitle(String title) {}
 
     @Override
     public void reSetLoc() {

@@ -1011,9 +1011,17 @@ public class Board {
     return size;
   }
 
-  /** Handicap and setup stones are in the first node, so a game may have no other. */
+  /**
+   * Handicap and setup stones are in the first node, so a game may have no other. The only copy of
+   * a game may also be behind a trial or an undo. Clearing the board drops both.
+   */
   public synchronized boolean hasNothingToKeep() {
-    return history != null && history.isEmptyBoard() && history.noStoneBoard();
+    boolean behindTrial = Lizzie.frame != null && Lizzie.frame.getTrialSnapshot() != null;
+    return history != null
+        && history.isEmptyBoard()
+        && history.noStoneBoard()
+        && !behindTrial
+        && !canUndoEdit();
   }
 
   /** Called under the Board monitor. The caller forwards the plan after releasing it. */
