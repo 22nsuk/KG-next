@@ -2872,6 +2872,27 @@ class EngineManagerEngineGameStateMachineTest {
     assertNotNull(EngineManager.beginEngineGameTransaction(manager, gameInfo(), null, true));
   }
 
+  /** The game leaves the engine that is to move as the primary, also when it was the secondary. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void endingAGameLeavesAnEngineInOneRoleOnly(boolean secondaryIsToMove) throws Exception {
+    int previousSecondaryNo = EngineManager.currentEngineNo2;
+    try {
+      WatchdogEngineManager manager = installManager(new WatchdogEngineManager(allEngines()));
+      Leelaz secondary = secondaryIsToMove ? black : white;
+      Lizzie.setPrimaryEngine(secondaryIsToMove ? white : black);
+      Lizzie.leelaz2 = secondary;
+      EngineManager.currentEngineNo2 = manager.engineList.indexOf(secondary);
+      activeTransaction(manager, EngineGamePlans.harness(0, 1, false), black, 0);
+      manager.changeEngIcoForEndPk();
+      assertSame(black, Lizzie.leelaz);
+      assertSame(secondaryIsToMove ? null : white, Lizzie.leelaz2);
+      assertEquals(secondaryIsToMove ? -1 : 1, EngineManager.currentEngineNo2);
+    } finally {
+      EngineManager.currentEngineNo2 = previousSecondaryNo;
+    }
+  }
+
   @Test
   void validCoordinateAndPassResponsesCommitRealBoardAndSerializeNextGenmoveBehindPlayAck()
       throws Exception {
