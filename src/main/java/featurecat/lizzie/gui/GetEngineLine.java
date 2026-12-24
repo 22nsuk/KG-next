@@ -136,13 +136,7 @@ public class GetEngineLine {
                   resourceBundle.getString("MoreEngines.ikatagoPassWord"),
                   resourceBundle.getString("MoreEngines.ikatagoPassWordTitle"),
                   JOptionPane.INFORMATION_MESSAGE);
-          return enginePath
-              + " --platform "
-              + (isColab ? "colab" : "all")
-              + " --username "
-              + userName
-              + " --password "
-              + password;
+          return ikatagoCommand(enginePath, isColab ? "colab" : "all", userName, password);
         }
         getCommandHelp();
         if (!isKataGo && !isIkatago) {
@@ -186,6 +180,18 @@ public class GetEngineLine {
       }
     }
     return engineLine;
+  }
+
+  /** {@code quotedEnginePath} is already quoted for a command line; the other values are not. */
+  static String ikatagoCommand(
+      String quotedEnginePath, String platform, String userName, String password) {
+    return quotedEnginePath
+        + " --platform "
+        + platform
+        + " --username "
+        + Utils.quoteCommandArgumentIfNeeded(userName)
+        + " --password "
+        + Utils.quoteCommandArgumentIfNeeded(password);
   }
 
   private String relativizePath(Path path) {
