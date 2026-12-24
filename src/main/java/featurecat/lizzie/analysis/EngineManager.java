@@ -3899,10 +3899,7 @@ public class EngineManager {
   protected boolean rebuildEngines() throws JSONException, IOException {
     Leelaz previousForegroundEngine = Lizzie.leelaz;
     Leelaz previousSecondaryEngine = Lizzie.leelaz2;
-    // The user may have turned the secondary off, and then it stays off.
-    boolean secondaryInUse =
-        previousSecondaryEngine != null
-            && (currentEngineNo2 >= 0 || previousSecondaryEngine.isStarted());
+    boolean secondaryInUse = isSecondaryInUse();
     StoppedEngines owed = owedReplacement;
     final StoppedEngines stoppedEngines =
         owed != null
@@ -3929,7 +3926,7 @@ public class EngineManager {
     }
     Board restoreBoard = Lizzie.board;
     // Another engine continues the game, as after a switch. Only an empty board takes its size.
-    boolean keepsBoard = takesOver && !BoardFrame.capture(restoreBoard).boardEmpty;
+    boolean keepsBoard = takesOver && !hasNothingToKeep(restoreBoard);
     Leelaz preparedTarget = null;
     Leelaz preparedMirror = null;
     InitialEngineStartupSynchronization lifecycleSynchronization = null;
@@ -4216,6 +4213,29 @@ public class EngineManager {
     }
   }
 
+  /** The user may have turned the secondary off. It is still in the field then, but stays off. */
+  private static boolean isSecondaryInUse() {
+    Leelaz secondary = Lizzie.leelaz2;
+    return secondary != null && (currentEngineNo2 >= 0 || secondary.isStarted());
+  }
+
+  /** Handicap and setup stones are in the first node, so a game may have no other. */
+  private static boolean hasNothingToKeep(Board board) {
+    BoardHistoryList history = board == null ? null : board.getHistory();
+    return history != null && history.isEmptyBoard() && history.noStoneBoard();
+  }
+
+  /** A new entry has no command yet, and without one no engine starts, not even over SSH. */
+  private static boolean canStartEngine(EngineData entry) {
+    return !entry.commands.isBlank() && !isToolEntry(entry);
+  }
+
+  /** Entries may share a name, so it counts only when one of the two has no id. */
+  private static boolean isEntryOf(EngineData entry, String id, String name) {
+    if (!id.isBlank() && !entry.id.isBlank()) return id.equals(entry.id);
+    return !name.isEmpty() && name.equals(entry.name);
+  }
+
   private static boolean isToolEntry(EngineData entry) {
     return !entry.useJavaSSH
         && featurecat.lizzie.util.CommandLaunchHelper.classifyCommand(
@@ -4231,9 +4251,7 @@ public class EngineManager {
       List<EngineData> entries, int place, EngineData secondary) {
     EngineData before = null;
     for (EngineData entry : entries) {
-      if (entry == secondary || isToolEntry(entry)) continue;
-      // A new entry whose command is still to be filled in.
-      if (!entry.useJavaSSH && entry.commands.isBlank()) continue;
+      if (entry == secondary || !canStartEngine(entry)) continue;
       if (entry.index >= place) return entry;
       before = entry;
     }
@@ -4495,7 +4513,8 @@ public class EngineManager {
                 currentEngineNo = primarySlot;
                 engineNo = primarySlot;
               }
-              currentEngineNo2 = slotIn(refreshedEngines, Lizzie.leelaz2);
+              currentEngineNo2 =
+                  isSecondaryInUse() ? slotIn(refreshedEngines, Lizzie.leelaz2) : -1;
               catalogInstalled(generation);
               return null;
             });
@@ -6362,29 +6381,33 @@ public class EngineManager {
   private record StoppedEngines(
       int slot, String primaryId, String primaryName, String secondaryId, String secondaryName,
       boolean resumePonder) {
-    /** Entries may share a name; then the id tells the primary's from the secondary's in a pair. */
+    /**
+     * In a pair another entry takes over when the primary's own is gone. A single engine has no such
+     * choice, so there any entry with the name will do, the primary's own first.
+     */
     private EngineData findPrimary(List<EngineData> entries, boolean pair) {
       EngineData named = null;
       for (EngineData entry : entries) {
-        if (isToolEntry(entry) || !entry.name.equals(primaryName)) continue;
-        if (!primaryId.isBlank() && primaryId.equals(entry.id)) return entry;
-        boolean secondary = pair && !secondaryId.isBlank() && secondaryId.equals(entry.id);
-        if (named == null && !secondary) named = entry;
+        if (isToolEntry(entry)) continue;
+        if (pair) {
+          boolean secondary = !secondaryId.isBlank() && secondaryId.equals(entry.id);
+          if (!secondary && isEntryOf(entry, primaryId, primaryName)) return entry;
+        } else if (entry.name.equals(primaryName)) {
+          if (!primaryId.isBlank() && primaryId.equals(entry.id)) return entry;
+          if (named == null) named = entry;
+        }
       }
       return named;
     }
 
-    /** The entry of the stopped secondary, which may have been renamed since. */
+    /** The entry of the stopped secondary, unless it cannot be started any more. */
     private EngineData findSecondary(List<EngineData> entries, EngineData primary) {
-      EngineData named = null;
       for (EngineData entry : entries) {
-        if (entry == primary || isToolEntry(entry)) continue;
-        if (!secondaryId.isBlank() && secondaryId.equals(entry.id)) return entry;
-        if (named == null && !secondaryName.isEmpty() && entry.name.equals(secondaryName)) {
-          named = entry;
+        if (entry != primary && isEntryOf(entry, secondaryId, secondaryName)) {
+          return canStartEngine(entry) ? entry : null;
         }
       }
-      return named;
+      return null;
     }
   }
 

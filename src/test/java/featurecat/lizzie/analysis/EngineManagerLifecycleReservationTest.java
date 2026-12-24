@@ -777,16 +777,25 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** Stones placed before the first move are a game too, although it has only one node. */
   @ParameterizedTest
-  @ValueSource(booleans = {false, true})
+  @ValueSource(strings = {"none", "moves", "stones placed", "start stones"})
   void theSuccessorOfAPairsPrimaryTakesItsBoardSizeOnlyWithoutAGame(
-      boolean game, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+      String held, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    boolean game = !held.equals("none");
     try (RunningPair pair = new RunningPair(root, "P", "S")) {
-      if (!game) pair.state.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
+      if (held.equals("stones placed")) {
+        pair.state.board.setHistory(historyWithStone(3, 3, 6.5));
+      } else if (!held.equals("moves")) {
+        pair.state.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
+        pair.state.board.hasStartStone = game;
+      }
+      BoardHistoryList before = pair.state.board.getHistory();
       EngineData next = pair.entry("next");
       next.width = next.height = 13;
       pair.save(next, pair.entry("S"));
       pair.awaitPair("next", "S");
+      assertEquals(game, before == pair.state.board.getHistory());
       int size = game ? 19 : 13;
       assertEquals(game ? 0 : 1, pair.state.board.clearCount);
       assertEquals(size, Board.boardWidth);
@@ -815,6 +824,27 @@ class EngineManagerLifecycleReservationTest {
       pair.awaitPrimary(change.equals("chosen") ? "T" : change.equals("removed") ? "S" : "P");
       assertEquals(-1, EngineManager.currentEngineNo2);
       assertTrue(Lizzie.leelaz2 == null || !Lizzie.leelaz2.isStarted());
+    }
+  }
+
+  /** A save that keeps the engines installs a list too, and must not count the secondary as on. */
+  @ParameterizedTest
+  @ValueSource(strings = {"renamed", "moved"})
+  void aSecondaryThatWasTurnedOffStaysOffAfterAnotherSave(
+      String change, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "T", "S")) {
+      pair.manager.killThisEngines2();
+      EngineData secondary = pair.entry("S");
+      if (change.equals("renamed")) secondary.name = "renamed";
+      EngineData[] kept = {pair.entry("T"), secondary};
+      if (change.equals("moved")) pair.save(kept[0], pair.entry("P"), kept[1]);
+      else pair.save(pair.entry("P"), kept[0], kept[1]);
+      assertSame(pair.state.previousForegroundEngine, Lizzie.leelaz);
+      assertEquals(-1, EngineManager.currentEngineNo2);
+      pair.save(change.equals("moved") ? new EngineData[] {secondary, kept[0]} : kept);
+      pair.awaitPair("T", null);
+      assertFalse(pair.manager.engineList.stream()
+          .anyMatch(engine -> engine != Lizzie.leelaz && engine.isStarted()));
     }
   }
 
@@ -864,15 +894,68 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
-  /** The user added an entry and removed the primary before typing the new entry's command. */
+  /** Another entry with the name of a removed one is another engine, whatever its board size. */
   @Test
-  void anEntryWithoutACommandDoesNotSucceedThePrimary(
+  void anotherEntryWithTheNameOfTheRemovedPrimaryIsNotThePrimary(
       @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S", "T")) {
+      BoardHistoryList game = pair.state.board.getHistory();
+      EngineData other = pair.entry("other");
+      other.name = "P";
+      other.width = other.height = 13;
+      pair.save(pair.entry("T"), other, pair.entry("S"));
+      pair.awaitPair("T", "S");
+      assertSame(game, pair.state.board.getHistory());
+      assertEquals(19, Board.boardWidth);
+    }
+  }
+
+  @Test
+  void anotherEntryWithTheNameOfTheRemovedSecondaryIsNotTheSecondary(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      EngineData other = pair.entry("other");
+      other.name = "S";
+      pair.save(pair.entry("T"), other);
+      pair.awaitPair("T", null);
+    }
+  }
+
+  /** Entries got their ids only after the engines had been started from them. */
+  @Test
+  void aPairWithoutIdsIsStillFoundByName(@org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S", "T")) {
+      Lizzie.leelaz.savedEntryId = "";
+      Lizzie.leelaz2.savedEntryId = "";
+      pair.save("T", "S", "P");
+      pair.awaitPair("P", "S");
+    }
+  }
+
+  /** The user added an entry and removed the primary before typing the new entry's command. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void anEntryWithoutACommandDoesNotSucceedThePrimary(
+      boolean ssh, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
     try (RunningPair pair = new RunningPair(root, "P", "S")) {
       EngineData blank = pair.entry("new");
       blank.commands = "";
+      blank.useJavaSSH = ssh;
       pair.save(blank, pair.entry("S"));
       pair.awaitPair("S", null);
+    }
+  }
+
+  /** The pair would fail as a whole, and with it the primary. */
+  @Test
+  void aSecondaryWhoseCommandWasClearedIsNotStartedAgain(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      EngineData blank = pair.entry("S");
+      blank.commands = "";
+      pair.save(pair.entry("next"), blank);
+      pair.awaitPair("next", null);
     }
   }
 
