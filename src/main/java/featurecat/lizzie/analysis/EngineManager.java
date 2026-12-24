@@ -3936,11 +3936,8 @@ public class EngineManager {
             && startable.contains(engineData.get(preIndex));
     Board restoreBoard = Lizzie.board;
     // Another engine continues the game, as after a switch. Only an empty board takes its size.
-    boolean keepsBoard =
-        selectedEngineData != null
-            && !stoppedEngines.isPrimary(selectedEngineData)
-            && restoreBoard != null
-            && !restoreBoard.hasNothingToKeep();
+    boolean continuesGame =
+        selectedEngineData != null && !stoppedEngines.isPrimary(selectedEngineData);
     Leelaz preparedTarget = null;
     Leelaz preparedMirror = null;
     InitialEngineStartupSynchronization lifecycleSynchronization = null;
@@ -3949,16 +3946,8 @@ public class EngineManager {
       if (selectedSecondaryData != null) {
         preparedMirror = createUnstartedEngine(selectedSecondaryData);
       }
-      if (keepsBoard) {
-        preparedTarget.width = Board.boardWidth;
-        preparedTarget.height = Board.boardHeight;
-        if (preparedMirror != null) {
-          preparedMirror.width = Board.boardWidth;
-          preparedMirror.height = Board.boardHeight;
-        }
-      }
       boolean exactEligible =
-          keepsBoard
+          continuesGame && restoreBoard != null && !restoreBoard.hasNothingToKeep()
               || restoreBoard != null
               && preparedTarget.oriWidth == Board.boardWidth
               && preparedTarget.oriHeight == Board.boardHeight
@@ -4026,8 +4015,16 @@ public class EngineManager {
         Leelaz e = replacements.get(i);
         if (e.isBenchmark()) continue;
         if (engineDt == selectedEngineData) {
-          if (!keepsBoard
-              && (e.oriWidth != Board.boardWidth || e.oriHeight != Board.boardHeight)) {
+          if (continuesGame) {
+            // A game may have been loaded while the engines stopped, so the board decides now.
+            int[] boardSize = Lizzie.board.reopenOnlyBoardIfEmpty(e.oriWidth, e.oriHeight);
+            e.width = boardSize[0];
+            e.height = boardSize[1];
+            if (preparedMirror != null) {
+              preparedMirror.width = boardSize[0];
+              preparedMirror.height = boardSize[1];
+            }
+          } else if (e.oriWidth != Board.boardWidth || e.oriHeight != Board.boardHeight) {
             Board.boardWidth = e.oriWidth;
             Board.boardHeight = e.oriHeight;
             Zobrist.init();
