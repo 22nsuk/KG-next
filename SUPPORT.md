@@ -1,8 +1,8 @@
 # Support
 
-如果你在使用 `LizzieYzy Next` 时遇到问题，先选对入口，通常会比直接发一个模糊 issue 更快得到结果。
+如果你在使用 `KG-next` 时遇到问题，先选对入口，通常会比直接发一个模糊 issue 更快得到结果。
 
-If you need help with `LizzieYzy Next`, start with the closest path below. Clear routing helps us answer faster.
+If you need help with `KG-next`, start with the closest path below. Clear routing helps us answer faster.
 
 ## Where To Ask
 
@@ -10,9 +10,9 @@ If you need help with `LizzieYzy Next`, start with the closest path below. Clear
 | --- | --- |
 | 想确认官方发布入口 | [Releases](https://github.com/22nsuk/KG-next/releases) |
 | 问怎么安装、怎么选包、怎么使用 | [docs/PACKAGES.md](docs/PACKAGES.md)、[docs/INSTALL.md](docs/INSTALL.md)、[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) |
-| 想直接和中文用户讨论 | QQ 群 `299419120` |
 | 反馈可稳定复现的软件问题 | [Bug Report](https://github.com/22nsuk/KG-next/issues/new?template=bug_report.yml) |
 | 反馈安装成功 / 安装失败 / 首次启动异常 | [Installation Report](https://github.com/22nsuk/KG-next/issues/new?template=installation_report.yml) |
+| 提功能建议 | [Feature Request](https://github.com/22nsuk/KG-next/issues/new?template=feature_request.yml) |
 | 查看下载包 | [Releases](https://github.com/22nsuk/KG-next/releases) |
 | 处理安全问题 | [SECURITY.md](SECURITY.md) |
 
@@ -52,5 +52,6 @@ If you need help with `LizzieYzy Next`, start with the closest path below. Clear
 - Official public downloads are on [GitHub Releases](https://github.com/22nsuk/KG-next/releases)
 - For reproducible bugs, use the [Bug Report](https://github.com/22nsuk/KG-next/issues/new?template=bug_report.yml) form
 - For install success or install failure on real hardware, use the [Installation Report](https://github.com/22nsuk/KG-next/issues/new?template=installation_report.yml) form
+- For feature ideas, use the [Feature Request](https://github.com/22nsuk/KG-next/issues/new?template=feature_request.yml) form
 - For Fox fetch issues, include the **Fox nickname** you entered, the full file name of the package you downloaded (for example `KG-next-<date>.<N>-windows-x64-nvidia-cuda12-portable.zip`), and what happened
 - For the current public priorities, check [ROADMAP.md](ROADMAP.md)

@@ -37,9 +37,9 @@ Leela（包括 0.11.0）、Leela Zero/leelaz、SAI 和 Pachi 引擎已停止支�
 > 请从 [KG-next 发布](https://github.com/22nsuk/KG-next/releases) 下载 KG-next，以所选发布中实际列出的文件为准。上游网站及其下载属于 LizzieYzy Next，并非 KG-next。
 
 > [!TIP]
-> [项目讨论 QQ 群：299419120](https://qm.qq.com/q/JZoeojjteg)
+> [反馈 bug](https://github.com/22nsuk/KG-next/issues/new?template=bug_report.yml) · [反馈安装结果](https://github.com/22nsuk/KG-next/issues/new?template=installation_report.yml) · [提功能建议](https://github.com/22nsuk/KG-next/issues/new?template=feature_request.yml)
 >
-> 欢迎交流使用问题、反馈 bug、分享使用体验，或者讨论接下来最想加的功能。
+> 反馈 bug、安装结果或功能建议，请使用这些 Issue 模板。使用问题请先看 [获取帮助](SUPPORT.md)。
 
 ## 你打开后马上能做什么
 
@@ -160,8 +160,7 @@ NVIDIA 和 TensorRT 说明：
 - [常见问题与排错](docs/TROUBLESHOOTING.md)
 - [已验证平台](docs/TESTED_PLATFORMS.md)
 - [GitHub Releases](https://github.com/22nsuk/KG-next/releases)
-- [GitHub Discussions](https://github.com/22nsuk/KG-next/discussions)
-- [QQ 群：299419120](https://qm.qq.com/q/JZoeojjteg)
+- [GitHub Issues](https://github.com/22nsuk/KG-next/issues)
 - [项目路线图](ROADMAP.md)
 - [参与贡献](CONTRIBUTING.md)
 - [更新日志](CHANGELOG.md)

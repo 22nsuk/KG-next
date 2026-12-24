@@ -33,7 +33,13 @@ import org.json.JSONObject;
  * produce) writes the disable marker, so the next start runs without INT8.
  */
 public final class CudaInt8Support {
-  /** The oldest Windows driver INT8 was measured stable on (0/400 against 5/142 on 610.88). */
+  /**
+   * The oldest Windows driver the opt-in accepts, not one confirmed to be free of INT8 failures.
+   * With INT8 and CUDA graphs, KataGo's {@code testgpuerror} failed 9 of 325 quick runs on 610.88
+   * and 0 of 400 on 616.92 with the model {@code s12382M}. On 616.92 it also failed 1 of 15 later
+   * runs, full and quick, mostly with {@code s12652M}, with a build of upstream's unmerged INT8
+   * pull request (2026-12-24). All runs were on one RTX 4090 PC; the cause is not known.
+   */
   public static final String MIN_DRIVER_VERSION = "616.92";
 
   /** Test hook: GPU compute capabilities, comma separated ("8.9,8.6"), or "none". */
