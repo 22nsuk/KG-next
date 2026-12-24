@@ -987,24 +987,47 @@ public class Board {
   }
 
   public void reopenOnlyBoard(int width, int height) {
-    width = (width >= 2) ? width : 19;
-    height = (height >= 2) ? height : 19;
-
-    EngineForwardingPlan forwarding = EngineForwardingPlan.none();
+    EngineForwardingPlan forwarding;
     synchronized (this) {
-      if (width != boardWidth || height != boardHeight) {
-        boardWidth = width;
-        boardHeight = height;
-        Zobrist.init();
-        forwarding = clearBoardState(false);
-        //  Lizzie.leelaz.boardSize(boardWidth, boardHeight);
-        //  Lizzie.leelaz.ponder();
-        //  Lizzie.leelaz.setResponseUpToDate();
-        forceRefresh = true;
-        forceRefresh2 = true;
-      }
+      forwarding = resizeOnlyBoard(width, height);
     }
     forwarding.forward();
+  }
+
+  /**
+   * Gives the board this size only while it has nothing to keep. The check and the change are one
+   * step, so a game that another thread has just loaded stays.
+   *
+   * @return the width and height of the board after that step
+   */
+  public int[] reopenOnlyBoardIfEmpty(int width, int height) {
+    EngineForwardingPlan forwarding = EngineForwardingPlan.none();
+    int[] size;
+    synchronized (this) {
+      if (hasNothingToKeep()) forwarding = resizeOnlyBoard(width, height);
+      size = new int[] {boardWidth, boardHeight};
+    }
+    forwarding.forward();
+    return size;
+  }
+
+  /** Handicap and setup stones are in the first node, so a game may have no other. */
+  public synchronized boolean hasNothingToKeep() {
+    return history != null && history.isEmptyBoard() && history.noStoneBoard();
+  }
+
+  /** Called under the Board monitor. The caller forwards the plan after releasing it. */
+  private EngineForwardingPlan resizeOnlyBoard(int width, int height) {
+    width = (width >= 2) ? width : 19;
+    height = (height >= 2) ? height : 19;
+    if (width == boardWidth && height == boardHeight) return EngineForwardingPlan.none();
+    boardWidth = width;
+    boardHeight = height;
+    Zobrist.init();
+    EngineForwardingPlan forwarding = clearBoardState(false);
+    forceRefresh = true;
+    forceRefresh2 = true;
+    return forwarding;
   }
 
   public void open(int width, int height) {
