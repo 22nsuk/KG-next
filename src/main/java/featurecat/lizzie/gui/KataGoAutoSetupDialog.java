@@ -1643,6 +1643,7 @@ public class KataGoAutoSetupDialog extends JDialog {
     title.setForeground(TEXT_PRIMARY());
     title.setFont(title.getFont().deriveFont(Font.BOLD));
     lblQuickAnalysisModelValue.setForeground(TEXT_SECONDARY());
+    KataGoAccelerationLayout.keepPagePosition(lblQuickAnalysisModelValue);
     lblQuickAnalysisModelValue.setEditable(false);
     lblQuickAnalysisModelValue.setFocusable(false);
     lblQuickAnalysisModelValue.setOpaque(false);
@@ -1845,8 +1846,7 @@ public class KataGoAutoSetupDialog extends JDialog {
     benchmarkPolicyDetails.setLineWrap(true);
     benchmarkPolicyDetails.setWrapStyleWord(true);
     benchmarkPolicyDetails.setForeground(TEXT_SECONDARY());
-    ((javax.swing.text.DefaultCaret) benchmarkPolicyDetails.getCaret())
-        .setUpdatePolicy(javax.swing.text.DefaultCaret.NEVER_UPDATE);
+    KataGoAccelerationLayout.keepPagePosition(benchmarkPolicyDetails);
     report.add(benchmarkPolicyDetails, BorderLayout.SOUTH);
     content.add(report, BorderLayout.NORTH);
 
@@ -2163,7 +2163,9 @@ public class KataGoAutoSetupDialog extends JDialog {
   }
 
   private JTextArea createHintText(String message) {
-    JTextArea textArea = new JTextArea(message == null ? "" : message);
+    JTextArea textArea = new JTextArea();
+    KataGoAccelerationLayout.keepPagePosition(textArea);
+    textArea.setText(message == null ? "" : message);
     textArea.setEditable(false);
     textArea.setFocusable(false);
     textArea.setOpaque(false);

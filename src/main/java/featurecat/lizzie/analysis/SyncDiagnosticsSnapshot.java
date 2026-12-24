@@ -125,27 +125,6 @@ public final class SyncDiagnosticsSnapshot {
     return stateFlags;
   }
 
-  public String toSummaryText() {
-    StringBuilder text = new StringBuilder();
-    text.append("readboard:\n");
-    text.append("  attached: ").append(readBoardAttached).append('\n');
-    text.append("  connected: ").append(readBoardConnected).append('\n');
-    text.append("  usePipe: ").append(usePipe).append('\n');
-    text.append("  syncing: ").append(syncing).append('\n');
-    text.append("  awaitingFirstSyncFrame: ").append(awaitingFirstSyncFrame).append('\n');
-    text.append("  hasResumeState: ").append(hasResumeState).append('\n');
-    text.append("  hasLastResolvedSnapshotNode: ").append(hasLastResolvedSnapshotNode).append('\n');
-    text.append("  syncAnalysisEpoch: ").append(syncAnalysisEpoch).append('\n');
-    text.append("  pendingRemoteContext: ").append(pendingRemoteContextSummary).append('\n');
-    text.append("  lastResolvedSnapshot: ").append(lastResolvedSnapshotSummary).append('\n');
-    text.append("  lastProtocolLine: ").append(lastProtocolLineSummary).append('\n');
-    text.append("  lastProtocolTimestampMillis: ").append(lastProtocolTimestampMillis).append('\n');
-    text.append("  source: ").append(source).append('\n');
-    text.append("  timestampMillis: ").append(timestampMillis).append('\n');
-    text.append("  summary: ").append(summary);
-    return text.toString();
-  }
-
   public static final class Builder {
     private boolean readBoardAttached;
     private boolean readBoardConnected;

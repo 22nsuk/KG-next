@@ -10416,7 +10416,7 @@ public class Menu extends JMenuBar {
           .setAccessibleDescription(
               failure.isEmpty() ? targetName : targetName + " " + failure);
     } else if (snapshot.phase() == EngineManager.EngineSwitchUiPhase.FAILED) {
-      boolean useRecoveredIdentity = snapshot.activeIndex() >= 0;
+      boolean useRecoveredIdentity = snapshot.namesRecoveredEngine();
       String identityName = useRecoveredIdentity ? snapshot.activeName() : targetName;
       String identityLabel =
           useRecoveredIdentity

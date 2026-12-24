@@ -320,6 +320,52 @@ class AutomaticSaveRecoveryTest {
     assertTrue(Files.readString(slot(2, "sgf")).contains("user selection"));
   }
 
+  /** The first engine gives the empty board its size while the last game is being recovered. */
+  @Test
+  void theLastGameOpensOnAnEmptyBoardThatAnEngineResizedMeanwhile() throws Exception {
+    Lizzie.board.setHistory(new BoardHistoryList(BoardData.empty(5, 5)));
+    try (var blocked = SgfSaveTestSupport.blockWorker()) {
+      CompletableFuture<Void> startup = frame.restoreStartupGameAsync(new String[0]);
+      SwingUtilities.invokeAndWait(() -> {});
+      Lizzie.board.reopenOnlyBoard(13, 13);
+      assertEquals(13, Board.boardWidth);
+      assertFalse(startup.isDone());
+      blocked.release();
+      startup.get(5, TimeUnit.SECONDS);
+    }
+    assertRecovered();
+    assertEquals(NEW, frame.loadedSgf);
+    assertTrue(frame.saveAutoGame(1));
+    assertTrue(Files.readString(slot(1, "sgf")).contains("NEW_PERIODIC"), "the exit save");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"move", "stone", "comment", "player", "cleared"})
+  void whatTheUserDidOnAnEmptyBoardDuringRecoveryStays(String edit) throws Exception {
+    config.playSound = false;
+    Lizzie.board.setHistory(new BoardHistoryList(BoardData.empty(5, 5)));
+    try (var blocked = SgfSaveTestSupport.blockWorker()) {
+      CompletableFuture<Void> startup = frame.restoreStartupGameAsync(new String[0]);
+      SwingUtilities.invokeAndWait(() -> {});
+      if (edit.equals("cleared")) SwingUtilities.invokeAndWait(() -> Lizzie.board.clear(false));
+      else Lizzie.board.reopenOnlyBoard(13, 13);
+      BoardHistoryList history = Lizzie.board.getHistory();
+      SwingUtilities.invokeAndWait(() -> {
+        switch (edit) {
+          case "move" -> Lizzie.board.place(2, 2, Stone.BLACK);
+          case "stone" -> history.getData().stones[0] = Stone.BLACK;
+          case "comment" -> history.getData().comment = "typed meanwhile";
+          case "player" -> history.getGameInfo().setPlayerBlack("typed meanwhile");
+          default -> {}
+        }
+      });
+      blocked.release();
+      startup.get(5, TimeUnit.SECONDS);
+      assertSame(history, Lizzie.board.getHistory());
+    }
+    assertNull(frame.loadedFile);
+  }
+
   @ParameterizedTest
   @ValueSource(strings = {"move", "moveThenBack", "comment"})
   void recoveryPreservesEditsWithinTheSameHistoryWhileItsIoIsPending(String edit) throws Exception {
@@ -564,6 +610,9 @@ class AutomaticSaveRecoveryTest {
     String loadedSgf;
     JSONObject metadataAtLoad;
     int recoveryFailures;
+
+    @Override
+    public void resetTitle() {}
 
     @Override
     protected void savedGameEditFailed(IOException failure) {

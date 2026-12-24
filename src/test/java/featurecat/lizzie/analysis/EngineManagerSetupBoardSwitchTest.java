@@ -147,6 +147,52 @@ class EngineManagerSetupBoardSwitchTest {
     assertEquals(13, target.height);
   }
 
+  /** The game is only off the board: ending the trial or undoing the edit brings it back. */
+  @ParameterizedTest
+  @CsvSource({"trial, true", "trial, false", "deleted, true", "deleted, false"})
+  void aGameThatCanBeBroughtBackStays(String how, boolean running) throws Exception {
+    assertTrue(SGFParser.loadFromString("(;SZ[19];B[pd])", false));
+    Board board = Lizzie.board;
+    if (how.equals("trial")) {
+      while (board.getHistory().previous().isPresent()) {}
+      RulesLayerTestHarness.setTrialButton(new javax.swing.JButton());
+      javax.swing.SwingUtilities.invokeAndWait(() -> Lizzie.frame.tryPlay(false));
+      assertTrue(Lizzie.frame.isTrying);
+      // The menu can drop the undo during a trial. The snapshot is then the only copy.
+      board.cleanedittemp();
+    } else {
+      board.getHistory().toStart();
+      board.deleteMoveNoHintAfter();
+    }
+    assertTrue(board.getHistory().isEmptyBoard());
+    if (running) target.run();
+
+    manager.switchEngine(1, true);
+
+    assertSame(target, Lizzie.leelaz);
+    assertEquals(19, Board.boardWidth);
+    assertEquals(19, target.width);
+    if (how.equals("trial")) board.restoreGameState(Lizzie.frame.getTrialSnapshot());
+    else board.cleanedit();
+    assertEquals(Stone.BLACK, board.getHistory().getMainEnd().getData().stones[Board.getIndex(15, 3)]);
+  }
+
+  /** Clearing the board drops the undo too, so such a board is empty. */
+  @Test
+  void aClearedBoardTakesTheSizeOfTheNewEngine() {
+    assertTrue(SGFParser.loadFromString("(;SZ[19];B[pd])", false));
+    Lizzie.board.getHistory().toStart();
+    Lizzie.board.deleteMoveNoHintAfter();
+    assertTrue(Lizzie.board.canUndoEdit());
+    Lizzie.board.clear(false);
+
+    manager.switchEngine(1, true);
+
+    assertSame(target, Lizzie.leelaz);
+    assertEquals(13, Board.boardWidth);
+    assertEquals(13, target.width);
+  }
+
   @ParameterizedTest
   @CsvSource({
     "(;SZ[19]HA[2]AB[pd][dp]), 13, 19, true",
