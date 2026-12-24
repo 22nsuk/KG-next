@@ -6356,6 +6356,17 @@ public class Board {
       updateMovelist2(node);
     }
     BoardHistoryNode previousNode = node.previous().get();
+    // Results change both payloads under these monitors, while other threads update the same move.
+    // A value from a half-written result would stay: equal visits skip the next update.
+    // Always lock the child first; an engine reader already holds it here.
+    synchronized (node.getData()) {
+      synchronized (previousNode.getData()) {
+        updatePrimaryMoveInfo(node, previousNode);
+      }
+    }
+  }
+
+  private void updatePrimaryMoveInfo(BoardHistoryNode node, BoardHistoryNode previousNode) {
     int movenumer = node.getData().moveNumber;
     int playouts = node.getData().getPlayouts();
     if (((playouts != previousNode.nodeInfo.playouts
@@ -6450,6 +6461,14 @@ public class Board {
       return;
     }
     BoardHistoryNode previousNode = node.previous().get();
+    synchronized (node.getData()) {
+      synchronized (previousNode.getData()) {
+        updateSecondaryMoveInfo(node, previousNode);
+      }
+    }
+  }
+
+  private void updateSecondaryMoveInfo(BoardHistoryNode node, BoardHistoryNode previousNode) {
     int movenumer = node.getData().moveNumber;
     int playouts = node.getData().getPlayouts2();
     if ((playouts != previousNode.nodeInfo2.playouts

@@ -35,6 +35,12 @@ Node updates and callbacks execute outside both ownership locks. Requests never
 wait for metadata work while holding the Board monitor. The queue belongs to its
 Board instance; it does not require that instance to remain `Lizzie.board`.
 
+One node update holds the `BoardData` monitors of the move and then of its parent,
+the monitors under which results are written. An engine reader, the worker and the
+event thread can update the same move. Without them, a stale write or a half-written
+result can remain, because equal visits skip the next update. Never lock a child's
+payload while holding its parent's.
+
 [`LizzieFrame.onWholeGameAnalysisFinished`](../src/main/java/featurecat/lizzie/gui/LizzieFrame.java)
 uses the existing `refreshCompletedSilentAnalysisProgress` helper once after a
 valid terminal handoff. Completion, cancellation and failure may all leave
@@ -138,7 +144,8 @@ revisions; it is a measurement artifact, not a packaged application entrypoint.
 
 - `BoardMovelistRefreshLifecycleTest`: serial/concurrent bursts, callback
   retention, history replacement and same-object restore, reentrant requests,
-  update/callback failures, interruption, and worker retirement.
+  update/callback failures, interruption, and worker retirement. Also a result that
+  arrives while the worker updates its move, and an update during a half-written result.
 - `AnalysisEngineRequestTest`: real out-of-order whole-game result publication
   followed by completion or cancellation, and a deleted equal-visit variation
   that would otherwise corrupt surviving main-line metadata. Fixture teardown

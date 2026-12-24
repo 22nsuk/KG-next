@@ -2,12 +2,16 @@ package featurecat.lizzie.rules;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import featurecat.lizzie.ExtraMode;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.analysis.MoveData;
 import java.lang.reflect.Field;
+import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -291,6 +295,159 @@ class BoardMovelistRefreshLifecycleTest {
       board.awaitWorkers();
       assertEquals(5, board.updates.get());
       assertSame(failure, board.failure.get());
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void resultArrivingDuringAnUpdateOfItsMoveStaysInTheMoveList(boolean secondary) throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Board board = boardWithOneMove(secondary);
+      HeldNode move = (HeldNode) board.getHistory().getStart().next().orElseThrow();
+
+      board.setMovelistAll();
+      assertTrue(move.gate.held.await(5, TimeUnit.SECONDS), "the worker must be updating the move");
+      Thread result =
+          new Thread(
+              () -> {
+                analyze(move.getData(), secondary, null);
+                board.updateMovelist(move);
+              });
+      finishOrBlockThenRelease(result, move.gate);
+
+      assertSettledMoveInfo(board, secondary);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void updateDuringAResultDoesNotKeepItsOldWinrate(boolean secondary) throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Board board = boardWithOneMove(secondary);
+      HeldNode move = (HeldNode) board.getHistory().getStart().next().orElseThrow();
+      move.gate.release.countDown();
+      Gate gate = new Gate();
+      // Read after the visits are stored and before the winrate is.
+      List<Double> ownership =
+          new AbstractList<>() {
+            @Override
+            public Double get(int index) {
+              return 0.0;
+            }
+
+            @Override
+            public int size() {
+              gate.hold();
+              return 1;
+            }
+          };
+      Thread result =
+          new Thread(
+              () -> {
+                analyze(move.getData(), secondary, ownership);
+                board.updateMovelist(move);
+              });
+      result.start();
+      assertTrue(gate.held.await(5, TimeUnit.SECONDS), "the result must be half written");
+      assertEquals(
+          200, secondary ? move.getData().getPlayouts2() : move.getData().getPlayouts());
+      assertNotEquals(60, secondary ? move.getData().winrate2 : move.getData().winrate);
+      finishOrBlockThenRelease(new Thread(() -> board.updateMovelist(move)), gate);
+      result.join(5000);
+      assertFalse(result.isAlive());
+
+      assertSettledMoveInfo(board, secondary);
+    }
+  }
+
+  private static Board boardWithOneMove(boolean secondary) {
+    Lizzie.config.extraMode = secondary ? ExtraMode.Double_Engine : ExtraMode.Normal;
+    Board board = new Board();
+    Lizzie.board = board;
+    board.setHistory(singleNodeHistory());
+    BoardHistoryNode before = board.getHistory().getStart();
+    Stone[] stones = before.getData().stones.clone();
+    stones[Board.getIndex(1, 1)] = Stone.BLACK;
+    HeldNode move =
+        new HeldNode(
+            BoardData.move(
+                stones, new int[] {1, 1}, Stone.BLACK, false, new Zobrist(), 1,
+                new int[stones.length], 0, 0, 50, 0));
+    before.variations.add(move);
+    before.setPreviousForChild(move);
+    analyze(before.getData(), secondary, null);
+    return board;
+  }
+
+  private static void analyze(BoardData data, boolean secondary, List<Double> ownership) {
+    MoveData candidate = new MoveData();
+    candidate.coordinate = "B2";
+    candidate.playouts = 200;
+    candidate.winrate = 60;
+    List<MoveData> candidates = new ArrayList<>(List.of(candidate));
+    if (secondary) data.tryToSetBestMoves2(candidates, "test", false, 200, ownership);
+    else data.tryToSetBestMoves(candidates, "test", false, 200, ownership);
+  }
+
+  /** Without a shared monitor the thread finishes against the held one; with it, it waits. */
+  private static void finishOrBlockThenRelease(Thread thread, Gate gate) throws Exception {
+    try {
+      thread.start();
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+      while (thread.isAlive() && thread.getState() != Thread.State.BLOCKED) {
+        assertTrue(System.nanoTime() < deadline, "the thread must finish or wait for the held one");
+        Thread.sleep(1);
+      }
+    } finally {
+      gate.release.countDown();
+    }
+    thread.join(5000);
+    assertFalse(thread.isAlive());
+  }
+
+  private static void assertSettledMoveInfo(Board board, boolean secondary) throws Exception {
+    CountDownLatch completed = new CountDownLatch(1);
+    board.setMovelistAll(completed::countDown);
+    assertTrue(completed.await(5, TimeUnit.SECONDS));
+    BoardHistoryNode before = board.getHistory().getStart();
+    // The problem list reads the main-line copy.
+    for (NodeInfo info :
+        secondary
+            ? List.of(before.nodeInfo2, before.nodeInfoMain2)
+            : List.of(before.nodeInfo, before.nodeInfoMain)) {
+      assertTrue(info.analyzed);
+      assertEquals(200, info.playouts);
+      assertEquals(40, info.winrate, 1e-9);
+      assertEquals(-20, info.diffWinrate, 1e-9);
+    }
+  }
+
+  private static final class Gate {
+    private final CountDownLatch held = new CountDownLatch(1);
+    private final CountDownLatch release = new CountDownLatch(1);
+
+    private void hold() {
+      held.countDown();
+      try {
+        assertTrue(release.await(10, TimeUnit.SECONDS), "test must release the held thread");
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+      }
+    }
+  }
+
+  /** Stops the refresh worker between its writes to nodeInfo and to the main-line copy. */
+  private static final class HeldNode extends BoardHistoryNode {
+    private final Gate gate = new Gate();
+
+    private HeldNode(BoardData data) {
+      super(data);
+    }
+
+    @Override
+    public boolean isMainTrunk() {
+      if (Thread.currentThread().getName().equals("lizzie-movelist-refresh")) gate.hold();
+      return super.isMainTrunk();
     }
   }
 
