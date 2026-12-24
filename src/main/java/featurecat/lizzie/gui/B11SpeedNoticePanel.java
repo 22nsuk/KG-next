@@ -31,7 +31,7 @@ final class B11SpeedNoticePanel extends JPanel {
 
   private static JTextArea text(String text, Font font) {
     JTextArea area =
-        new JTextArea(text) {
+        new JTextArea() {
           @Override
           public Dimension getPreferredSize() {
             int width = getParent() == null ? 560 : getParent().getWidth();
@@ -44,10 +44,10 @@ final class B11SpeedNoticePanel extends JPanel {
                 (int) Math.ceil(view.getPreferredSpan(View.Y_AXIS)) + insets.top + insets.bottom);
           }
         };
+    KataGoAccelerationLayout.keepPagePosition(area);
+    area.setText(text);
     area.setFont(font);
     area.setEditable(false);
-    ((javax.swing.text.DefaultCaret) area.getCaret())
-        .setUpdatePolicy(javax.swing.text.DefaultCaret.NEVER_UPDATE);
     area.setFocusable(false);
     area.setOpaque(false);
     area.setLineWrap(true);

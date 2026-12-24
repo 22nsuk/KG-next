@@ -387,6 +387,61 @@ class AnalysisEngineCommandHelperTest {
   }
 
   @Test
+  void keepsApostrophesInSavedEnginePaths() throws Exception {
+    Path root = Files.createDirectories(tempDir.resolve("O'Brien"));
+    String executable = root.resolve("katago").toString();
+    String model = root.resolve("model.bin.gz").toString();
+    EngineData engine =
+        engine(
+            "KataGo",
+            quote(root.resolve("katago"))
+                + " gtp -config "
+                + quote(root.resolve("gtp.cfg"))
+                + " -model "
+                + quote(root.resolve("model.bin.gz"))
+                + "\n");
+
+    AnalysisEngineCommandHelper.Result result = AnalysisEngineCommandHelper.fromSavedEngine(engine);
+
+    assertTrue(result.isSuccess(), result.getMessage());
+    assertEquals(
+        List.of(
+            executable,
+            "analysis",
+            "-config",
+            root.resolve("analysis.cfg").toString(),
+            "-model",
+            model,
+            "-quit-without-waiting"),
+        Utils.splitCommand(result.getCommand()));
+  }
+
+  @Test
+  void dropsLineBreaksAndTabsAroundSavedEngineArguments() {
+    String config = tempDir.resolve("gtp.cfg").toString();
+    for (String command :
+        List.of(
+            "katago gtp \n-model model.bin.gz\n -config \"" + config + "\"",
+            "katago gtp -model model.bin.gz\t -config \"" + config + "\"\n",
+            "katago gtp -model \tmodel.bin.gz -config \"" + config + "\"")) {
+      AnalysisEngineCommandHelper.Result result =
+          AnalysisEngineCommandHelper.fromSavedEngine(engine("KataGo", command));
+
+      assertTrue(result.isSuccess(), result.getMessage());
+      assertEquals(
+          List.of(
+              "katago",
+              "analysis",
+              "-model",
+              "model.bin.gz",
+              "-config",
+              tempDir.resolve("analysis.cfg").toString(),
+              "-quit-without-waiting"),
+          Utils.splitCommand(result.getCommand()));
+    }
+  }
+
+  @Test
   void missingEngineDirectoryDoesNotCreatePartialAnalysisConfigTree() {
     Path gtpConfig = tempDir.resolve("missing-engine").resolve("configs").resolve("gtp.cfg");
     Path analysisConfig = gtpConfig.resolveSibling("analysis.cfg");
@@ -561,7 +616,7 @@ class AnalysisEngineCommandHelperTest {
             + quote(staleRoot.resolve("weights/default.bin.gz"))
             + " -config "
             + quote(staleRoot.resolve("engines/katago/configs/analysis.cfg"))
-            + " -analysis-threads 3";
+            + "\n -analysis-threads\n 3";
 
     AnalysisEngineCommandHelper.Result result =
         AnalysisEngineCommandHelper.resolveHumanSlCommand(staleCommand, engine, config, weight);

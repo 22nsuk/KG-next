@@ -3,6 +3,7 @@ package featurecat.lizzie.gui;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.util.CommandLaunchHelper;
 import featurecat.lizzie.util.OsPlatform;
+import featurecat.lizzie.util.Utils;
 import java.awt.Component;
 import java.io.BufferedInputStream;
 import java.io.File;
@@ -194,7 +195,7 @@ public class GetEngineLine {
     } else {
       relatPath = path;
     }
-    return "\"" + relatPath.toString() + "\"";
+    return Utils.quoteCommandArgument(relatPath.toString());
   }
 
   private void getCommandHelp() {

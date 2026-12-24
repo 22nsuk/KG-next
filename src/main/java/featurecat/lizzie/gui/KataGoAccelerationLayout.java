@@ -19,6 +19,7 @@ import javax.swing.JTextArea;
 import javax.swing.JViewport;
 import javax.swing.SwingUtilities;
 import javax.swing.UIManager;
+import javax.swing.text.DefaultCaret;
 import javax.swing.text.View;
 
 /**
@@ -135,6 +136,15 @@ final class KataGoAccelerationLayout {
     area.setBorder(BorderFactory.createEmptyBorder(2, 0, 4, 0));
     setStatusText(area, message);
     return area;
+  }
+
+  /**
+   * Keeps the page where the reader left it when this text changes. A caret that follows its text
+   * scrolls the shared page, even from a page that is not shown. Call this before setting any text:
+   * the scroll is requested as the text is set.
+   */
+  static void keepPagePosition(JTextArea area) {
+    ((DefaultCaret) area.getCaret()).setUpdatePolicy(DefaultCaret.NEVER_UPDATE);
   }
 
   static void setStatusText(JTextArea area, String value) {
@@ -283,6 +293,7 @@ final class KataGoAccelerationLayout {
 
     private WrappingText(Font font, boolean compact) {
       this.compact = compact;
+      keepPagePosition(this);
       setFont(font);
       setEditable(false);
       setFocusable(false);
