@@ -233,20 +233,33 @@ class MoreEnginesDraftTest {
   }
 
   @Test
-  void anEntrySavedWithLineBreaksIsNotADraftUntilItIsEdited() throws Exception {
+  void renamingAnEntryKeepsItsLineBreaksAndGtpConfiguration() throws Exception {
+    String command = "katago gtp\n-model a.bin.gz";
     EngineData engine = new EngineData();
     engine.name = "local";
-    engine.commands = "katago gtp\n-model a.bin.gz";
+    engine.commands = command;
+    engine.gtpConfigurationProtocol = "test";
+    engine.gtpConfigurationProfile = new org.json.JSONObject().put("kept", true);
     Utils.saveEngineSettings(new ArrayList<>(List.of(engine)));
     SwingUtilities.invokeAndWait(
         () -> {
           clickRow(0);
           // A prompt to save would throw here: the test has no display.
           clickRow(1);
-          assertEquals(engine.commands, Utils.getEngineData().get(0).commands);
           clickRow(0);
+          editor.txtName.setText("renamed");
           editor.save.doClick();
-          assertEquals("katago gtp -model a.bin.gz", Utils.getEngineData().get(0).commands);
+          EngineData renamed = Utils.getEngineData().get(0);
+          assertEquals("renamed", renamed.name);
+          assertEquals(command, renamed.commands);
+          assertTrue(renamed.gtpConfigurationProfile.getBoolean("kept"));
+
+          editor.command.setText(command + " -config b.cfg");
+          editor.save.doClick();
+          assertEquals(
+              "katago gtp -model a.bin.gz -config b.cfg", Utils.getEngineData().get(0).commands);
+          // Saving again finds nothing changed.
+          clickRow(1);
         });
   }
 
