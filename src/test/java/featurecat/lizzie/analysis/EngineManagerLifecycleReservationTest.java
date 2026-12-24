@@ -25,6 +25,7 @@ import featurecat.lizzie.gui.GtpConsolePane;
 import featurecat.lizzie.gui.JFontMenu;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.Menu;
+import featurecat.lizzie.gui.web.WebBoardManager;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardData;
 import featurecat.lizzie.rules.BoardHistoryList;
@@ -1167,6 +1168,208 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /**
+   * T was left running in the background by a switch to U, and then its entry is removed. The
+   * engines that still have an entry keep running there.
+   */
+  @Test
+  void anEngineInTheBackgroundIsStoppedWithItsEntry(@org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "T", "U", "V");
+      Process removed = pair.runInBackground("T", "U");
+      Process kept = pair.runInBackground("U", "V");
+      pair.save("A", "U", "V");
+      awaitCondition(() -> !removed.isAlive());
+      assertTrue(kept.isAlive());
+      assertTrue(processOf(Lizzie.leelaz2).isAlive());
+      assertTrue(processOf(Lizzie.leelaz).isAlive());
+      pair.save("A", "V");
+      awaitCondition(() -> !kept.isAlive());
+    }
+  }
+
+  /** The owner of its lifecycle finishes first; nothing takes the engine away from it. */
+  @Test
+  void anEngineThatATaskHoldsIsStoppedOnceItIsLetGo(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "T", "U");
+      Process removed = pair.runInBackground("T", "U");
+      try (Leelaz.ExclusiveGtpLifecycleReservation held =
+          pair.manager.engineList.get(1).beginExclusiveGtpLifecycleReservation()) {
+        assertNotNull(held);
+        pair.save("A", "U");
+        assertFalse(removed.waitFor(500, TimeUnit.MILLISECONDS));
+      }
+      awaitCondition(() -> !removed.isAlive());
+    }
+  }
+
+  /** A web trial keeps every engine without holding any reservation. */
+  @Test
+  void anEngineRemovedDuringAWebTrialIsStoppedAfterIt(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    AtomicBoolean trial = new AtomicBoolean();
+    WebBoardManager previousWebBoard = Lizzie.webBoardManager;
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "T", "U");
+      Process removed = pair.runInBackground("T", "U");
+      Lizzie.webBoardManager =
+          new WebBoardManager() {
+            @Override
+            public boolean isEngineOperationExcludedByTrial() {
+              return trial.get();
+            }
+          };
+      trial.set(true);
+      pair.save("A", "U");
+      assertFalse(removed.waitFor(500, TimeUnit.MILLISECONDS));
+      trial.set(false);
+      Leelaz.webTrialEnded();
+      awaitCondition(() -> !removed.isAlive());
+    } finally {
+      Lizzie.webBoardManager = previousWebBoard;
+    }
+  }
+
+  /** The secondary stays in use without its entry, until another engine takes its place. */
+  @Test
+  void aSecondaryWithoutAnEntryIsStoppedWhenAnotherIsChosen(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "T", "U");
+      pair.choose("T", false);
+      Process removed = processOf(Lizzie.leelaz2);
+      pair.save("A", "U");
+      assertFalse(removed.waitFor(500, TimeUnit.MILLISECONDS));
+      pair.choose("U", false);
+      awaitCondition(() -> !removed.isAlive());
+    }
+  }
+
+  /** It is not shown in the other modes, and coming back would start it by a number it lost. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aSecondaryWithoutAnEntryIsStoppedOutsideTwoEngineMode(
+      boolean removedFirst, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "T");
+      pair.choose("T", false);
+      Process removed = processOf(Lizzie.leelaz2);
+      if (removedFirst) pair.save("A");
+      assertTrue(removed.isAlive());
+      EngineManager.publishExtraMode(Lizzie.config, ExtraMode.Normal);
+      if (removedFirst) pair.manager.stopRemovedEngines(); // As the frame does with the new mode.
+      else pair.save("A");
+      awaitCondition(() -> !removed.isAlive());
+      assertNull(Lizzie.leelaz2);
+      assertEquals(-1, EngineManager.currentEngineNo2);
+    }
+  }
+
+  /** The switch of the primary follows the board with the secondary, without holding it. */
+  @Test
+  void aSecondaryWithoutAnEntryIsStoppedOnlyAfterTheSwitchThatUsesIt(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "T", "U");
+      pair.choose("T", false);
+      Process removed = processOf(Lizzie.leelaz2);
+      pair.save("A", "U");
+      Files.delete(pair.state.startupGate);
+      pair.request("U", true);
+      awaitCondition(
+          () -> Lizzie.leelaz != null && Lizzie.leelaz.oriEnginename.equals("U")
+              && Lizzie.leelaz.isStarted());
+      EngineManager.publishExtraMode(Lizzie.config, ExtraMode.Normal);
+      pair.manager.stopRemovedEngines(); // As the frame does with the new mode.
+      assertFalse(removed.waitFor(500, TimeUnit.MILLISECONDS));
+      Files.writeString(pair.state.startupGate, "ready");
+      pair.awaitChosen("U", true);
+      awaitCondition(() -> !removed.isAlive());
+    }
+  }
+
+  /** Closing the application does not wait for whoever holds the engine. */
+  @Test
+  void closingTheApplicationStopsAnEngineWithoutAnEntry(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "T", "U");
+      Process removed = pair.runInBackground("T", "U");
+      try (Leelaz.ExclusiveGtpLifecycleReservation held =
+          pair.manager.engineList.get(1).beginExclusiveGtpLifecycleReservation()) {
+        pair.save("A", "U");
+        pair.save("A");
+        Process secondary = processOf(Lizzie.leelaz2);
+        assertTrue(removed.isAlive() && secondary.isAlive());
+        pair.manager.forceKillAllEngines();
+        awaitCondition(() -> !removed.isAlive() && !secondary.isAlive());
+      }
+    }
+  }
+
+  /** The start of a preloaded engine began before its entry was removed, and ends after it. */
+  @Test
+  void anEngineThatIsBeingPreloadedIsStoppedAfterItsStart(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    CountDownLatch saved = new CountDownLatch(1);
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "T");
+      Leelaz engine = pair.manager.engineList.get(1);
+      EngineManager.setInitialEnginePreloadSchedulerForTest(
+          new EngineManager.InitialEnginePreloadScheduler() {
+            @Override
+            public Thread create(Runnable work, String name) {
+              return new Thread(work, name);
+            }
+
+            @Override
+            public void configure(Thread worker) {}
+
+            @Override
+            public void start(Thread worker) {
+              worker.start();
+              try {
+                // Until this returns, the start is not complete.
+                assertTrue(saved.await(10, TimeUnit.SECONDS));
+              } catch (InterruptedException interrupted) {
+                throw new IllegalStateException(interrupted);
+              }
+            }
+          });
+      Method preload =
+          EngineManager.class.getDeclaredMethod(
+              "dispatchInitialEnginePreload", Leelaz.class, int.class);
+      preload.setAccessible(true);
+      Thread starter =
+          new Thread(
+              () -> {
+                try {
+                  preload.invoke(pair.manager, engine, 1);
+                } catch (ReflectiveOperationException failure) {
+                  throw new AssertionError(failure);
+                }
+              });
+      starter.start();
+      awaitCondition(engine::isStarted);
+      Process removed = processOf(engine);
+      pair.save("A");
+      assertFalse(removed.waitFor(500, TimeUnit.MILLISECONDS));
+      saved.countDown();
+      awaitCondition(() -> !removed.isAlive());
+      starter.join();
+    } finally {
+      saved.countDown();
+      EngineManager.setInitialEnginePreloadSchedulerForTest(null);
+    }
+  }
+
+  private static Process processOf(Leelaz engine) throws ReflectiveOperationException {
+    return (Process) getLeelazField(engine, "process");
+  }
+
   /** The user looks at P and S side by side; any other entry is not started. */
   private static final class RunningPair implements AutoCloseable {
     private final BoardRenderer previousRenderer = LizzieFrame.boardRenderer;
@@ -1296,6 +1499,11 @@ class EngineManagerLifecycleReservationTest {
     }
 
     private void choose(String name, boolean main) throws Exception {
+      request(name, main);
+      awaitChosen(name, main);
+    }
+
+    private void request(String name, boolean main) throws Exception {
       List<String> listed = manager.engineList.stream().map(e -> e.oriEnginename).toList();
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
       // Refused until the start before it has given up the list.
@@ -1303,6 +1511,9 @@ class EngineManagerLifecycleReservationTest {
         assertTrue(System.nanoTime() < deadline, "the switch was refused");
         Thread.sleep(5L);
       }
+    }
+
+    private void awaitChosen(String name, boolean main) throws Exception {
       awaitCondition(
           () -> {
             Leelaz engine = main ? Lizzie.leelaz : Lizzie.leelaz2;
@@ -1313,6 +1524,16 @@ class EngineManagerLifecycleReservationTest {
                 && engine.isLoaded()
                 && !engine.hasExclusiveGtpWorkInProgress();
           });
+    }
+
+    /** Uses an engine as the secondary, and then another one in its place. */
+    private Process runInBackground(String name, String next) throws Exception {
+      if (Lizzie.leelaz2 == null) choose(name, false);
+      assertEquals(name, Lizzie.leelaz2.oriEnginename);
+      Process process = processOf(Lizzie.leelaz2);
+      choose(next, false);
+      assertTrue(process.isAlive());
+      return process;
     }
 
     private void awaitPair(String primary, String secondary) throws Exception {

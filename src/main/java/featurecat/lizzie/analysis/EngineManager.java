@@ -921,10 +921,13 @@ public class EngineManager {
       Leelaz.UpdateEngineStartAttempt startAttempt = null;
       Throwable startupFailure = null;
       try {
-        if (schedulingFailure.get() != null || !canUseCatalog(catalog)) {
-          return;
+        synchronized (ENGINE_SELECTION_STATE_LOCK) {
+          // A list without this engine is installed either before this start or during it.
+          if (schedulingFailure.get() != null || !canUseCatalog(catalog)) {
+            return;
+          }
+          startAttempt = engine.beginUpdateEngineStartAttempt();
         }
-        startAttempt = engine.beginUpdateEngineStartAttempt();
         startAttempt.startEngine(engineIndex);
         startupFailure = awaitSchedulingOutcome();
         if (startupFailure == null) {
@@ -944,6 +947,7 @@ public class EngineManager {
         if (startupFailure != null && startupFailure != schedulingFailure.get()) {
           startupFailure.printStackTrace();
         }
+        stopRemovedEngines();
       }
     }
 
@@ -4163,6 +4167,7 @@ public class EngineManager {
       }
       synchronized (ENGINE_SELECTION_STATE_LOCK) {
         if (!canInstallCatalog(generation)) return true;
+        if (engineList != null) removedEngines.addAll(engineList);
         Lizzie.runWithEngineAuthorityMutation(
             () -> {
               engineList = replacements;
@@ -4187,6 +4192,7 @@ public class EngineManager {
         }
         catalogInstalled(generation);
       }
+      stopRemovedEngines();
       for (int i = 0; i < replacements.size(); i++) {
         Leelaz engine = replacements.get(i);
         if (engine != preparedTarget && engine != preparedMirror && engine.preload
@@ -4527,6 +4533,9 @@ public class EngineManager {
               catalogInstalled(generation);
               return null;
             });
+        for (int i = 0; i < previousEngines.size(); i++) {
+          if (!matched[i]) removedEngines.add(previousEngines.get(i));
+        }
       }
       // Under the lock of the selection's commit, so a removed target can never be committed.
       EngineSwitchTransaction pending = engineSwitchTransaction.get();
@@ -4545,6 +4554,7 @@ public class EngineManager {
       updateEnginesInTurn();
       return;
     }
+    stopRemovedEngines();
     drawEngineCatalog(refreshedEngines, engineData);
   }
 
@@ -4715,11 +4725,7 @@ public class EngineManager {
       owedReplacement = toReplace;
     }
     cancelBenchmarks();
-    List<Leelaz> running = new ArrayList<>(catalog);
-    Leelaz secondary = Lizzie.leelaz2;
-    // It keeps running after its entry was removed, and then no list has it.
-    if (secondary != null && slotIn(catalog, secondary) < 0) running.add(secondary);
-    for (Leelaz engine : running) {
+    for (Leelaz engine : withRemovedEngines(catalog)) {
       if (!engine.isStarted() && !engine.isBenchmark()) continue;
       if (catalog != engineList || !isSavedGeneration(generation)) return false;
       try {
@@ -4753,8 +4759,9 @@ public class EngineManager {
   public void forceKillAllEngines() {
     List<Leelaz> catalog = engineList;
     cancelBenchmarks();
-    for (Leelaz engine : catalog) {
-      if (engine.isStarted() || engine.isBenchmark()) {
+    for (Leelaz engine : withRemovedEngines(catalog)) {
+      // A stop that is under way clears the flag before it ends the process.
+      if (engine.isStarted() || engine.isBenchmark() || removedEngines.contains(engine)) {
         try {
           engine.forceQuit();
         } catch (Exception ignored) {
@@ -4763,6 +4770,70 @@ public class EngineManager {
     }
     Leelaz primaryEngine = Lizzie.leelaz;
     if (primaryEngine != null) primaryEngine.notPondering();
+  }
+
+  /** The engines of a list and those that may still run although no list has them any more. */
+  private Set<Leelaz> withRemovedEngines(List<Leelaz> catalog) {
+    Set<Leelaz> engines = new java.util.LinkedHashSet<>(catalog);
+    engines.addAll(removedEngines);
+    Leelaz secondary = Lizzie.leelaz2;
+    if (secondary != null) engines.add(secondary);
+    return engines;
+  }
+
+  /**
+   * Stops the engines that a saved list dropped while they ran, because no menu reaches them any
+   * more. A selected engine runs until another one is selected. An engine that is being started or
+   * that a task holds is not taken away from its owner, but stopped once it has been let go. None is
+   * touched during any engine's start, which may still use the previous engines without holding
+   * them. Whatever ends one of these states calls this again. May be called under engine locks and
+   * on the event thread, so it only starts the work.
+   */
+  public void stopRemovedEngines() {
+    if (removedEngines.isEmpty()) return;
+    Thread worker = new Thread(this::stopRemovedEnginesNow, "lizzie-removed-engine-stop");
+    worker.setDaemon(true);
+    worker.start();
+  }
+
+  private void stopRemovedEnginesNow() {
+    for (Leelaz engine : removedEngines) {
+      if (!canStopRemovedEngine(engine)) continue;
+      Leelaz.ExclusiveGtpLifecycleReservation reservation =
+          engine.beginExclusiveGtpLifecycleReservation();
+      if (reservation == null) {
+        engine.runWhenLifecycleIsFree(this::stopRemovedEngines);
+        continue;
+      }
+      try {
+        synchronized (ENGINE_SELECTION_STATE_LOCK) {
+          // From here on nothing can select or start it: that takes the reservation or an entry.
+          if (!canStopRemovedEngine(engine)) continue;
+          if (Lizzie.leelaz2 == engine) {
+            // Left over from two-engine mode, which would select it again.
+            Lizzie.leelaz2 = null;
+            currentEngineNo2 = -1;
+          }
+        }
+        if (engine.isStarted()) engine.forceQuit();
+        // Not earlier: closing the application meanwhile must still find it.
+        removedEngines.remove(engine);
+      } catch (RuntimeException | Error failure) {
+        failure.printStackTrace();
+      } finally {
+        reservation.close();
+      }
+    }
+  }
+
+  /** The secondary counts as selected only in two-engine mode. */
+  private boolean canStopRemovedEngine(Leelaz engine) {
+    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+      return !engineStartKeepsCatalog()
+          && engine != Lizzie.leelaz
+          && (engine != Lizzie.leelaz2 || !Lizzie.config.isDoubleEngineMode())
+          && !engine.isBeingStarted();
+    }
   }
 
   private boolean cancelPendingBenchmarkSelection(boolean main) {
@@ -4901,12 +4972,12 @@ public class EngineManager {
   public boolean killOtherEngines() {
     List<Leelaz> catalog = engineList;
     if (rejectWhileCatalogWaits(true) || !canUseCatalog(catalog)) return false;
-    for (int i = 0; i < catalog.size(); i++) {
+    for (Leelaz engine : withRemovedEngines(catalog)) {
       if (!canUseCatalog(catalog)) return true;
-      if (catalog.get(i).isStarted() || catalog.get(i).isBenchmark()) {
-        if (catalog.get(i) != Lizzie.leelaz)
+      if (engine.isStarted() || engine.isBenchmark()) {
+        if (engine != Lizzie.leelaz)
           try {
-            catalog.get(i).forceQuit();
+            engine.forceQuit();
           } catch (Exception e) {
           }
       }
@@ -6427,6 +6498,9 @@ public class EngineManager {
    */
   private volatile StoppedEngines owedReplacement;
 
+  /** Engines that may still run without an entry in the list. */
+  private final Set<Leelaz> removedEngines = ConcurrentHashMap.newKeySet();
+
   /** Starts without a switch transaction that keep the list. Guarded by the selection lock. */
   private int startsKeepingCatalog;
 
@@ -6454,9 +6528,13 @@ public class EngineManager {
     };
   }
 
-  /** Runs after a start has given up the list: a list saved meanwhile may be waiting for that. */
+  /**
+   * Runs after a start has given up the list: a list saved meanwhile may be waiting for that, and so
+   * may the stop of engines that no list has any more.
+   */
   private void installWaitingCatalog() {
     if (awaitsSavedCatalog()) refreshEngineCatalogLater();
+    stopRemovedEngines();
   }
 
   /** Refuses a request made for the list in use, and says why when the saved one has to wait. */

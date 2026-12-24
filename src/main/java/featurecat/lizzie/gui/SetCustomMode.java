@@ -459,6 +459,8 @@ public class SetCustomMode extends JDialog {
           public void actionPerformed(ActionEvent e) {
             Lizzie.config.savePanelConfig();
             if (isSetCustom) Lizzie.config.saveCustomMode(index);
+            // Not earlier: cancelling brings back two-engine mode with its secondary.
+            if (Lizzie.engineManager != null) Lizzie.engineManager.stopRemovedEngines();
             setVisible(false);
             if (oriPondering) Lizzie.leelaz.ponder();
             Lizzie.frame.refreshContainer();

@@ -2645,6 +2645,7 @@ public class LizzieFrame extends JFrame {
       if (Lizzie.leelaz2 != null) {
         Lizzie.leelaz2.nameCmdfornoponder();
         LizzieFrame.menu.changeEngineIcon(EngineManager.currentEngineNo2, 2);
+        Lizzie.engineManager.stopRemovedEngines();
       }
       LizzieFrame.menu.setEngineMenuone2status(false);
       if (moveListFrame2 != null) moveListFrame2.dispose();
@@ -18136,6 +18137,7 @@ public class LizzieFrame extends JFrame {
     // System.out.println("switch to " + index);
     Lizzie.config.loadCustomLayout(index);
     Lizzie.config.savePanelConfig();
+    if (Lizzie.engineManager != null) Lizzie.engineManager.stopRemovedEngines();
   }
 
   public void setCustomMode(int index) {
