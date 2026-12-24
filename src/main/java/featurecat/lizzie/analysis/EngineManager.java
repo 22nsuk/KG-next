@@ -5955,6 +5955,18 @@ public class EngineManager {
     public String previousActiveName() {
       return rollbackName;
     }
+
+    /**
+     * Whether a failure is told of the engine that is back in use. One without a number has no name
+     * to show, and then it is told of the engine that did not start.
+     */
+    public boolean namesRecoveredEngine() {
+      return phase == EngineSwitchUiPhase.FAILED && activeIndex() >= 0;
+    }
+
+    private Leelaz namedEngine() {
+      return namesRecoveredEngine() ? activeEngineIdentity : targetEngineIdentity;
+    }
   }
 
   static final class EngineSwitchUiTracker {
@@ -6708,21 +6720,18 @@ public class EngineManager {
   }
 
   /**
-   * Whether the engine that the finished switch of {@code snapshot} left has lost that role since:
-   * it was turned off, replaced, or given the other one. The snapshot stays for those who asked for
-   * the switch, but no longer says what is in use. After a failed switch the role may be empty, and
-   * its message stays unless the engine it names is gone or has the other role.
+   * Whether what the finished switch of {@code snapshot} says of the engine that it names is out of
+   * date. The snapshot stays for those who asked for the switch. A successful one says that the
+   * engine has the role, until it is turned off, replaced, or given the other one. The message of a
+   * failed one, after which the role may be empty, stays until the engine is gone or has the other.
    */
   public boolean hasSwitchedEngineLostItsRole(EngineSwitchUiSnapshot snapshot) {
     if (snapshot.phase != EngineSwitchUiPhase.ACTIVE
         && snapshot.phase != EngineSwitchUiPhase.FAILED) {
       return false;
     }
-    Leelaz engine =
-        snapshot.activeEngineIdentity != null
-            ? snapshot.activeEngineIdentity
-            : snapshot.targetEngineIdentity;
     synchronized (ENGINE_SELECTION_STATE_LOCK) {
+      Leelaz engine = snapshot.namedEngine();
       if (engine == null) return false;
       boolean selected = engine == (snapshot.main ? Lizzie.leelaz : Lizzie.leelaz2);
       if (snapshot.phase == EngineSwitchUiPhase.ACTIVE) {

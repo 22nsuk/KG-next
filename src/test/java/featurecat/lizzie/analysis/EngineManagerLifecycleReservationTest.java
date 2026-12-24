@@ -1145,6 +1145,51 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /**
+   * The message names the engine that is back in use, or else the one that did not start. Only an
+   * engine without an entry was in use before, except in the last two cases.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "no engine, refused, T", "no engine, broken, broken",
+    "removed primary, refused, T", "removed primary, broken, broken",
+    "removed secondary, refused, T", "removed secondary, broken, broken",
+    "listed primary, refused, A", "listed primary, broken, A"
+  })
+  void theMenuTellsThatASwitchFailed(
+      String previous, String target, String named, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "B", "T");
+      boolean main = !previous.equals("removed secondary");
+      if (previous.equals("no engine") || previous.equals("removed primary")) {
+        pair.manager.killThisEngines();
+      }
+      if (previous.equals("no engine")) pair.choose("A", false);
+      if (!main) pair.choose("B", false);
+      EngineData broken = pair.entry("broken");
+      broken.commands = root.resolve("missing").toString();
+      List<EngineData> saved = new ArrayList<>(List.of(broken, pair.entry("T")));
+      if (!previous.equals("removed primary")) saved.add(pair.entry("A"));
+      pair.save(saved.toArray(EngineData[]::new));
+      Leelaz before = main ? Lizzie.leelaz : Lizzie.leelaz2;
+      assertEquals(
+          previous.startsWith("listed"), pair.manager.engineList.contains(before), "the setup");
+      try (Leelaz.ExclusiveGtpLifecycleReservation held =
+          pair.manager.engineList.get(1).beginExclusiveGtpLifecycleReservation()) {
+        assertNotNull(held);
+        pair.failToSwitch(target.equals("refused") ? 1 : 0, main);
+      }
+      String notice =
+          Lizzie.resourceBundle.getString(
+              named.equals("A") ? "Menu.engineSwitchRolledBack" : "Leelaz.engineFailed");
+      int slot = List.of("broken", "T", "A").indexOf(named);
+      assertEquals(
+          "[" + (slot + 1) + "]: " + named + "  ·  " + notice,
+          pair.enginesNamedByTheMenus().get(main ? 0 : 1));
+    }
+  }
+
   /** The engine that a failed switch went back to is named until its entry is gone. */
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
@@ -1408,12 +1453,16 @@ class EngineManagerLifecycleReservationTest {
       List<EngineData> all = new ArrayList<>(saved);
       all.add(0, broken);
       save(all.toArray(EngineData[]::new));
-      manager.switchEngine(0, main);
+      failToSwitch(0, main);
+      return broken;
+    }
+
+    private void failToSwitch(int index, boolean main) throws Exception {
+      manager.switchEngine(index, main);
       awaitCondition(
           () ->
               manager.engineSwitchUiSnapshot(main).phase()
                   == EngineManager.EngineSwitchUiPhase.FAILED);
-      return broken;
     }
 
     private RunningPair(Path root, String... names) throws Exception {
