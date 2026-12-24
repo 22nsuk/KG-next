@@ -1026,6 +1026,54 @@ class OnlineDialogYikeSessionStateTest {
     }
   }
 
+  /** The first packet tells the size of the room. Taking it must not end the game it belongs to. */
+  @ParameterizedTest
+  @CsvSource({"true, 9", "false, 9", "true, 5", "false, 5"})
+  void anOnlineGameGoesOnAfterItGaveTheBoardItsSize(boolean socketIo, int size) throws Exception {
+    var previousDialog = LizzieFrame.onlineDialog;
+    boolean previousFollowing = LizzieFrame.urlSgf;
+    try (var fixture = RulesLayerTestHarness.open(5)) {
+      var stops = RulesLayerTestHarness.allocate(StopCounter.class);
+      LizzieFrame.onlineDialog = stops;
+      LizzieFrame.urlSgf = true;
+      Lizzie.board.place(1, 1, Stone.BLACK);
+      var dialog = dialogForYikeUrl("");
+      if (socketIo) {
+        invoke(dialog, "initData", JSONObject.class, new JSONObject().put("game_info",
+            new JSONObject().put("boardSize", size).put("sgf", "(;SZ[" + size + "])")));
+      } else {
+        processPacket(dialog, 20032, new JSONObject()
+            .put("AAA307", new JSONObject().put("AAA16", size)));
+      }
+      assertEquals(size, Board.boardWidth);
+      assertEquals(0, stops.count);
+      assertTrue(LizzieFrame.urlSgf);
+
+      receiveMove(dialog, socketIo, 1, false, 2, 3);
+
+      var main = Lizzie.board.getHistory().getMainEnd().getData();
+      assertTrue(main.isSameCoord(new int[] {2, 3}));
+      assertEquals(1, main.moveNumber);
+      assertEquals(0, stops.count);
+    } finally {
+      LizzieFrame.onlineDialog = previousDialog;
+      LizzieFrame.urlSgf = previousFollowing;
+    }
+  }
+
+  private static final class StopCounter extends OnlineDialog {
+    private int count;
+
+    private StopCounter() {
+      super(null);
+    }
+
+    @Override
+    public void stopSync() {
+      count++;
+    }
+  }
+
   private static void receiveMove(
       OnlineDialog dialog, boolean socketIo, int move, boolean white, int x, int y) throws Exception {
     if (socketIo) {

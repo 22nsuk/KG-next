@@ -958,7 +958,12 @@ public class Board {
    * @param size
    */
   public void reopen(int width, int height) {
-    reopen(width, height, false);
+    reopen(width, height, false, true);
+  }
+
+  /** Gives the board the size of the online game that is being followed, and goes on following. */
+  public void reopenForOnline(int width, int height) {
+    reopen(width, height, false, false);
   }
 
   /**
@@ -968,10 +973,11 @@ public class Board {
    * @return whether the board was opened again
    */
   public boolean reopenIfEmpty(int width, int height) {
-    return reopen(width, height, true);
+    return reopen(width, height, true, true);
   }
 
-  private boolean reopen(int width, int height, boolean onlyIfEmpty) {
+  private boolean reopen(
+      int width, int height, boolean onlyIfEmpty, boolean endsOnlineGame) {
     width = (width >= 2) ? width : 19;
     height = (height >= 2) ? height : 19;
 
@@ -989,7 +995,7 @@ public class Board {
       boardWidth = width;
       boardHeight = height;
       Zobrist.init();
-      forwarding = clearBoardState(false);
+      forwarding = clearBoardState(false, endsOnlineGame);
       forceRefresh = true;
       forceRefresh2 = true;
     }
@@ -1044,7 +1050,8 @@ public class Board {
 
   /**
    * Handicap and setup stones are in the first node, so a game may have no other. The only copy of
-   * a game may also be behind a trial or an undo. Clearing the board drops both.
+   * a game may also be behind a trial or an undo. Clearing the board drops both. The board of an
+   * online game has the size of its room, also before the first move.
    */
   public synchronized boolean hasNothingToKeep() {
     boolean behindTrial = Lizzie.frame != null && Lizzie.frame.getTrialSnapshot() != null;
@@ -1052,7 +1059,8 @@ public class Board {
         && history.isEmptyBoard()
         && history.noStoneBoard()
         && !behindTrial
-        && !canUndoEdit();
+        && !canUndoEdit()
+        && !LizzieFrame.urlSgf;
   }
 
   /** Called under the Board monitor. The caller forwards the plan after releasing it. */
@@ -5615,6 +5623,10 @@ public class Board {
    * execute {@link EngineForwardingPlan#forward()} after releasing the board monitor.
    */
   private EngineForwardingPlan clearBoardState(boolean isEngineGame) {
+    return clearBoardState(isEngineGame, true);
+  }
+
+  private EngineForwardingPlan clearBoardState(boolean isEngineGame, boolean endsOnlineGame) {
     LizzieFrame.winrateGraph.resetMaxScoreLead();
     if (Lizzie.frame.readBoard != null) {
       Lizzie.frame.readBoard.firstSync = true;
@@ -5643,7 +5655,7 @@ public class Board {
       return EngineForwardingPlan.clearEngine(komi)
           .defer(this::notifyReadBoardHistoryOverwritten)
           .defer(() -> Lizzie.frame.clearKataEstimate())
-          .defer(urlSgfStopSyncAction());
+          .defer(endsOnlineGame ? urlSgfStopSyncAction() : null);
     }
     Lizzie.board.getHistory().getGameInfo().setKomi(komi);
     return EngineForwardingPlan.none()
