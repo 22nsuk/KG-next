@@ -6280,58 +6280,54 @@ public final class KataGoRuntimeHelper {
       return engineCommand;
     }
 
-    List<String> commandParts = Utils.splitCommandForRebuild(engineCommand);
-    if (commandParts.isEmpty()) {
-      return engineCommand;
-    }
+    List<String> arguments =
+        tunedAnalysisArguments(
+            engineCommand, maxVisits, isBatchAnalysisMode, wholeGameThroughput, cancelled, started);
+    // The one place that may hand back the text as typed: only when it already splits into exactly
+    // these arguments, so a cleaned-up argument is never dropped because no default was added.
+    return arguments.equals(Utils.splitCommand(engineCommand))
+        ? engineCommand
+        : Utils.joinCommand(arguments);
+  }
 
+  private static List<String> tunedAnalysisArguments(
+      String engineCommand,
+      int maxVisits,
+      boolean isBatchAnalysisMode,
+      boolean wholeGameThroughput,
+      BooleanSupplier cancelled,
+      java.util.function.Consumer<Process> started) {
+    List<String> commandParts = Utils.splitCommandForRebuild(engineCommand);
+    if (commandParts.isEmpty()) return commandParts;
     boolean hasSearchThreadOverride =
         hasOverrideKey(commandParts, "numSearchThreadsPerAnalysisThread")
             || hasOverrideKey(commandParts, "numSearchThreads");
     boolean hasAnalysisThreadOverride = hasOverrideKey(commandParts, "numAnalysisThreads");
-    boolean commandChanged = false;
     if (looksLikeKataGoCommand(engineCommand)) {
-      commandChanged = appendAnalysisPvLenOverride(commandParts, MAX_ANALYSIS_ENGINE_PV_LEN);
+      appendAnalysisPvLenOverride(commandParts, MAX_ANALYSIS_ENGINE_PV_LEN);
     }
 
+    AnalysisThreadProfile profile = null;
     if (wholeGameThroughput && looksLikeKataGoCommand(engineCommand)) {
       List<String> measured =
           MeasuredKataGoTuning.applyWholeGame(commandParts, engineCommand, cancelled, started);
-      if (measured != commandParts) return Utils.joinCommand(measured);
-      AnalysisThreadProfile profile = resolveWholeGameAnalysisProfile();
+      if (measured != commandParts) return measured;
+      profile = resolveWholeGameAnalysisProfile();
+    } else if (shouldUseAppleSiliconAnalysisProfile(engineCommand)) {
+      profile = resolveAppleSiliconAnalysisProfile(maxVisits, isBatchAnalysisMode);
+    }
+    if (profile != null) {
       if (!hasAnalysisThreadOverride) {
         addOverrideDefault(
             commandParts, "numAnalysisThreads", String.valueOf(profile.numAnalysisThreads));
-        commandChanged = true;
       }
       if (!hasSearchThreadOverride) {
         appendManagedAnalysisSearchThreads(commandParts, profile.numSearchThreadsPerAnalysisThread);
-        commandChanged = true;
       }
-      return commandChanged ? Utils.joinCommand(commandParts) : engineCommand;
-    }
-
-    if (shouldUseAppleSiliconAnalysisProfile(engineCommand)) {
-      AnalysisThreadProfile profile =
-          resolveAppleSiliconAnalysisProfile(maxVisits, isBatchAnalysisMode);
-      if (!hasAnalysisThreadOverride) {
-        addOverrideDefault(
-            commandParts, "numAnalysisThreads", String.valueOf(profile.numAnalysisThreads));
-        commandChanged = true;
-      }
-      if (!hasSearchThreadOverride) {
-        appendManagedAnalysisSearchThreads(commandParts, profile.numSearchThreadsPerAnalysisThread);
-        commandChanged = true;
-      }
-      return Utils.joinCommand(commandParts);
-    }
-
-    if (maxVisits <= 36 && !hasSearchThreadOverride) {
+    } else if (maxVisits <= 36 && !hasSearchThreadOverride) {
       appendManagedAnalysisSearchThreads(commandParts, Math.max(1, maxVisits / 10));
-      return Utils.joinCommand(commandParts);
     }
-
-    return commandChanged ? Utils.joinCommand(commandParts) : engineCommand;
+    return commandParts;
   }
 
   private static void appendManagedAnalysisSearchThreads(List<String> command, int threads) {
@@ -7034,13 +7030,12 @@ public final class KataGoRuntimeHelper {
   static final int MAX_GTP_PV_LEN = 1000;
   static final int MAX_ANALYSIS_ENGINE_PV_LEN = 100;
 
-  private static boolean appendAnalysisPvLenOverride(List<String> command, int maxPvLen) {
+  private static void appendAnalysisPvLenOverride(List<String> command, int maxPvLen) {
     int pvLen = resolveAnalysisPvLenOverride(maxPvLen);
     if (pvLen <= 0 || hasOverrideKey(command, "analysisPVLen")) {
-      return false;
+      return;
     }
     addOverrideDefault(command, "analysisPVLen", String.valueOf(pvLen));
-    return true;
   }
 
   static int resolveAnalysisPvLenOverride(int maxPvLen) {

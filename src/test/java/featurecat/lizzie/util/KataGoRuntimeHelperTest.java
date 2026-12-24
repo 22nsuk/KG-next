@@ -4596,6 +4596,33 @@ public class KataGoRuntimeHelperTest {
   }
 
   @Test
+  void analysisOptimizationCleansCommandsThatNeedNoDefaults() throws Exception {
+    Path runtimeWorkDirectory = Files.createTempDirectory("katago-helper-complete-overrides");
+    String base = "katago analysis -model plain.bin.gz -config gtp.cfg";
+    String threads = ",numAnalysisThreads=2,numSearchThreadsPerAnalysisThread=4";
+    withConfig(
+        runtimeWorkDirectory,
+        () -> {
+          for (boolean wholeGame : new boolean[] {false, true}) {
+            String overrides = "analysisPVLen=20" + (wholeGame ? threads : "");
+            String clean = base + " -override-config " + overrides;
+            assertEquals(
+                clean,
+                KataGoRuntimeHelper.optimizeAnalysisEngineCommand(clean, 500, false, wholeGame));
+            for (String input :
+                List.of(
+                    base + " \n-override-config " + overrides,
+                    base + "\n -override-config\t " + overrides,
+                    base + " -override-config \r\n" + overrides + "\n")) {
+              assertEquals(
+                  clean,
+                  KataGoRuntimeHelper.optimizeAnalysisEngineCommand(input, 500, false, wholeGame));
+            }
+          }
+        });
+  }
+
+  @Test
   void wholeGameAnalysisRespectsExplicitThreadOverrides() throws Exception {
     Path runtimeWorkDirectory = Files.createTempDirectory("katago-helper-whole-game-override");
     withConfig(
