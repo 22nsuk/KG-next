@@ -332,10 +332,12 @@ waiters retain interruption status after receiving the actual result.
   metadata/preview state, restart, unreadable evidence, failure/retry, concurrent
   stale captures, authored edits and configuration ownership. Ordinary saved-list
   orphan/cursor behavior is characterized without claiming automatic repair.
-- `AutomaticRecordCombinationTest`: 16,520 combinations of the board, both records,
-  the intent, the resume setting, a periodic save before the final one and a deletion
-  from the list. Closing always succeeds, no game that nothing newer replaces is lost,
-  a deleted game does not open and a new game opens at the next start.
+- `AutomaticRecordCombinationTest`: combinations of the board, both records, the
+  intent, the resume setting, a periodic save before the final one and a deletion from
+  the list. By default a subset in which any three of them meet in every possible way;
+  all 16,520 with `-Dkgnext.allCombinations=true`. Closing always succeeds, no game
+  that nothing newer replaces is lost, a deleted game does not open and a new game
+  opens at the next start.
 - `HumanSlGameControllerIntegrationTest`: automatic recovery uses the real
   Coach teardown and file loader to check blocked fallback writes, failed
   teardown/retry, and edits or configuration replacement during deferred reload.

@@ -17,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
@@ -32,6 +33,10 @@ import org.junit.jupiter.api.io.TempDir;
  * Every state of the board, both automatic records, the save intent, the resume setting and what the
  * user deleted from the list, instead of chosen examples. A session starts, the board changes, the app saves and closes, and the next
  * session starts.
+ *
+ * <p>Every save is forced to the disk, so all combinations take minutes there. By default a subset
+ * runs in which any three of these states meet in every possible way. Run them all with {@code
+ * -Dkgnext.allCombinations=true}, preferably with {@code java.io.tmpdir} in memory.
  */
 class AutomaticRecordCombinationTest {
   private static final String EXIT = "EXIT_GAME";
@@ -98,6 +103,13 @@ class AutomaticRecordCombinationTest {
       };
     }
 
+    int[] states() {
+      return new int[] {
+        board.ordinal(), exit.ordinal(), periodic.ordinal(), active ? 1 : 0,
+        intent.ordinal(), resume ? 1 : 0, periodicSaveFirst ? 1 : 0, deletion.ordinal()
+      };
+    }
+
     /** A pending intent for the same record says that it was saved again after the deletion. */
     boolean isDeleted(String game) {
       return game.equals(EXIT)
@@ -138,7 +150,8 @@ class AutomaticRecordCombinationTest {
     List<String> problems = new ArrayList<>();
     int failed = 0;
     int combinations = 0;
-    for (Combination combination : combinations()) {
+    boolean all = Boolean.getBoolean("kgnext.allCombinations");
+    for (Combination combination : all ? combinations() : coverEveryThreeStates(combinations())) {
       combinations++;
       int before = problems.size();
       try {
@@ -148,7 +161,7 @@ class AutomaticRecordCombinationTest {
       }
       if (problems.size() > before) failed++;
     }
-    assertTrue(combinations > 10000, "ran " + combinations);
+    assertTrue(combinations > (all ? 10000 : 200), "ran " + combinations);
     assertEquals(
         "",
         String.join("\n", problems.subList(0, Math.min(25, problems.size()))),
@@ -178,6 +191,37 @@ class AutomaticRecordCombinationTest {
       }
     }
     return all;
+  }
+
+  /** Takes the combinations first that add the most. The result is the same in every run. */
+  private static List<Combination> coverEveryThreeStates(List<Combination> all) {
+    List<Combination> chosen = new ArrayList<>();
+    BitSet covered = new BitSet();
+    for (int least = 56; least > 0; least--) {
+      for (Combination combination : all) {
+        BitSet added = threeStates(combination);
+        added.andNot(covered);
+        if (added.cardinality() < least) continue;
+        covered.or(added);
+        chosen.add(combination);
+      }
+    }
+    return chosen;
+  }
+
+  private static BitSet threeStates(Combination combination) {
+    int[] states = combination.states();
+    BitSet result = new BitSet();
+    int kind = 0;
+    for (int a = 0; a < states.length; a++) {
+      for (int b = a + 1; b < states.length; b++) {
+        for (int c = b + 1; c < states.length; c++) {
+          // No state has more than ten values.
+          result.set(kind++ * 1000 + states[a] * 100 + states[b] * 10 + states[c]);
+        }
+      }
+    }
+    return result;
   }
 
   private void check(Combination combination, List<String> problems) throws Exception {
