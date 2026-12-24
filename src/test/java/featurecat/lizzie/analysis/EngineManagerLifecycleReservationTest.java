@@ -825,6 +825,29 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** A new size starts another engine, whose first size and komi are those of its entry. */
+  @Test
+  void anEmptyBoardTakesTheSizeAndKomiSavedForTheEngineInUse(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.state.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
+      pair.state.board.hasStartStone = false;
+      pair.state.board.startStonelist = new ArrayList<>();
+      pair.replaceBoth("A");
+      Leelaz before = Lizzie.leelaz;
+      EngineData edited = pair.entry("A");
+      edited.width = edited.height = 13;
+      edited.komi = 5.5F;
+      pair.save(edited);
+      awaitCondition(() -> Lizzie.leelaz != before);
+      pair.awaitPrimary("A");
+      Leelaz engine = Lizzie.leelaz;
+      assertEquals("13x13, 5.5", engine.width + "x" + engine.height + ", " + engine.komi);
+      assertEquals(13, Board.boardWidth);
+      assertEquals(5.5, pair.state.board.getHistory().getGameInfo().getKomi());
+    }
+  }
+
   /** Stones placed before the first move are a game too, although it has only one node. */
   @ParameterizedTest
   @ValueSource(strings = {"none", "no start stones", "moves", "stones placed", "start stones"})
