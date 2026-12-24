@@ -57,16 +57,12 @@ public class SetCustomMode extends JDialog {
     oriPondering = Lizzie.leelaz.isPondering();
     if (Lizzie.leelaz.isPondering()) Lizzie.leelaz.togglePonder();
     this.setAlwaysOnTop(true);
-    this.saveTempConfig();
-    if (isSetCustom) Lizzie.config.loadCustomLayout(index);
-    initComponents();
+    openPreview();
 
     addWindowListener(
         new WindowAdapter() {
           public void windowClosing(WindowEvent e) {
-            restoreTempConfig();
-            setVisible(false);
-            if (oriPondering) Lizzie.leelaz.ponder();
+            cancel();
           }
         });
     try {
@@ -91,7 +87,21 @@ public class SetCustomMode extends JDialog {
   private boolean showFloatSubBoard;
   private ExtraMode originalExtraMode;
 
-  private void saveTempConfig() {
+  private void openPreview() {
+    startPreview();
+    try {
+      if (isSetCustom) Lizzie.config.loadCustomLayout(index);
+      initComponents();
+    } catch (RuntimeException | Error failure) {
+      // There is no window that could end it.
+      if (Lizzie.engineManager != null) Lizzie.engineManager.endModePreview(this);
+      throw failure;
+    }
+  }
+
+  /** The controls change the settings at once; cancelling brings back what is noted here. */
+  private void startPreview() {
+    if (Lizzie.engineManager != null) Lizzie.engineManager.beginModePreview(this);
     showSubBoard = Lizzie.config.showSubBoard;
     showWinratePanel = Lizzie.config.showWinrateGraph;
     showCommentPanel = Lizzie.config.showComment;
@@ -108,6 +118,25 @@ public class SetCustomMode extends JDialog {
     showFloatSubBoard =
         Lizzie.frame.independentSubBoard != null && Lizzie.frame.independentSubBoard.isVisible();
     originalExtraMode = Lizzie.config.extraMode;
+  }
+
+  private void confirm() {
+    Lizzie.config.savePanelConfig();
+    if (isSetCustom) Lizzie.config.saveCustomMode(index);
+    close();
+    Lizzie.frame.refreshContainer();
+    Lizzie.frame.repaint();
+  }
+
+  private void cancel() {
+    restoreTempConfig();
+    close();
+  }
+
+  private void close() {
+    if (Lizzie.engineManager != null) Lizzie.engineManager.endModePreview(this);
+    setVisible(false);
+    if (oriPondering) Lizzie.leelaz.ponder();
   }
 
   private void restoreTempConfig() {
@@ -457,12 +486,7 @@ public class SetCustomMode extends JDialog {
     btnConfirm.addActionListener(
         new ActionListener() {
           public void actionPerformed(ActionEvent e) {
-            Lizzie.config.savePanelConfig();
-            if (isSetCustom) Lizzie.config.saveCustomMode(index);
-            setVisible(false);
-            if (oriPondering) Lizzie.leelaz.ponder();
-            Lizzie.frame.refreshContainer();
-            Lizzie.frame.repaint();
+            confirm();
           }
         });
 
@@ -477,9 +501,7 @@ public class SetCustomMode extends JDialog {
     btnCancel.addActionListener(
         new ActionListener() {
           public void actionPerformed(ActionEvent e) {
-            restoreTempConfig();
-            if (oriPondering) Lizzie.leelaz.ponder();
-            setVisible(false);
+            cancel();
           }
         });
   }

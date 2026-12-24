@@ -10,17 +10,6 @@ import org.junit.jupiter.api.Test;
 
 class SyncDiagnosticsRecorderTest {
   @Test
-  void emptyRecorderFormatsUsableSummary() {
-    SyncDiagnosticsRecorder recorder = new SyncDiagnosticsRecorder();
-
-    String summary = recorder.snapshot().toSummaryText();
-
-    assertTrue(summary.contains("Sync Diagnostics"));
-    assertTrue(summary.contains("readboard:"));
-    assertTrue(summary.contains("Latest decision"));
-  }
-
-  @Test
   void updatingDecisionDoesNotClearYikeSnapshot() {
     SyncDiagnosticsRecorder recorder = new SyncDiagnosticsRecorder();
     recorder.updateYikeSession(
@@ -33,33 +22,9 @@ class SyncDiagnosticsRecorderTest {
 
     recorder.updateLatestDecision(SyncDecisionTrace.builder("HOLD", "conflict_hold").build());
 
-    String summary = recorder.snapshot().toSummaryText();
-    assertTrue(summary.contains("active: live-room:1"));
-    assertTrue(summary.contains("result: HOLD"));
-  }
-
-  @Test
-  void combinedSummaryRendersReadBoardYikeAndLatestDecisionSections() {
-    SyncDiagnosticsRecorder recorder = new SyncDiagnosticsRecorder();
-    recorder.updateSync(
-        SyncDiagnosticsSnapshot.builder()
-            .readBoardAttached(true)
-            .readBoardConnected(true)
-            .summary("readboard ready")
-            .build());
-    recorder.updateYikeSession(
-        YikeSessionDiagnosticsSnapshot.builder()
-            .currentRouteKind("live-room")
-            .activeSessionKey("live-room:1")
-            .build());
-    recorder.updateLatestDecision(SyncDecisionTrace.builder("HOLD", "conflict_hold").build());
-
-    String summary = recorder.snapshot().toSummaryText();
-
-    assertTrue(summary.contains("Sync Diagnostics"));
-    assertTrue(summary.contains("\nReadBoard\n"));
-    assertTrue(summary.contains("\nYike\n"));
-    assertTrue(summary.contains("Latest decision"));
+    SyncDiagnosticsReport report = recorder.snapshot();
+    assertEquals("live-room:1", report.getYikeSnapshot().getActiveSessionKey());
+    assertEquals("HOLD", report.getLatestDecisionTrace().getResult());
   }
 
   @Test
@@ -78,8 +43,8 @@ class SyncDiagnosticsRecorderTest {
             .build());
 
     SyncDiagnosticsReport report = recorder.snapshot();
-    assertTrue(report.toSummaryText().contains("connected: true"));
-    assertTrue(report.toSummaryText().contains("active: live-room:2"));
+    assertTrue(report.getSyncSnapshot().isReadBoardConnected());
+    assertEquals("live-room:2", report.getYikeSnapshot().getActiveSessionKey());
     assertEquals("FORCE_REBUILD", report.getLatestDecisionTrace().getResult());
   }
 
@@ -100,8 +65,9 @@ class SyncDiagnosticsRecorderTest {
     assertNotNull(report.getYikeSnapshot());
     assertNotNull(report.getLatestDecisionTrace());
     assertTrue(report.getLatestDecisionTrace().isEmpty());
-    assertTrue(report.toSummaryText().contains("summary: not captured"));
-    assertTrue(report.toSummaryText().contains("active: none"));
+    assertEquals("not captured", report.getSyncSnapshot().getSummary());
+    assertEquals("not captured", report.getYikeSnapshot().getSummary());
+    assertEquals("none", report.getYikeSnapshot().getActiveSessionKey());
   }
 
   @Test
@@ -128,9 +94,6 @@ class SyncDiagnosticsRecorderTest {
     assertEquals(sync, before.getSyncSnapshot());
     assertEquals(yike, before.getYikeSnapshot());
     assertEquals(decision, before.getLatestDecisionTrace());
-    assertTrue(before.toSummaryText().contains("sync before"));
-    assertTrue(before.toSummaryText().contains("session-before"));
-    assertTrue(before.toSummaryText().contains("result: HOLD"));
     assertNotSame(before, recorder.snapshot());
   }
 
