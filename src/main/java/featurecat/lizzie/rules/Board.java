@@ -1012,7 +1012,7 @@ public class Board {
   }
 
   /** Handicap and setup stones are in the first node, so a game may have no other. */
-  private boolean hasNothingToKeep() {
+  public synchronized boolean hasNothingToKeep() {
     return history != null && history.isEmptyBoard() && history.noStoneBoard();
   }
 
