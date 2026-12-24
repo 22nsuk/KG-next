@@ -52,6 +52,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 import javax.swing.JComboBox;
 import javax.swing.SwingUtilities;
 import org.json.JSONArray;
@@ -1123,9 +1124,6 @@ class EngineManagerLifecycleReservationTest {
   void theMenusNameAnEngineOnlyInTheRoleThatItHas(
       String change, String primary, String secondary, @org.junit.jupiter.api.io.TempDir Path root)
       throws Exception {
-    JFontMenu previousMenu = Menu.engineMenu;
-    JFontMenu previousMenu2 = Menu.engineMenu2;
-    Menu shown = allocate(Menu.class);
     try (RunningPair pair = new RunningPair(root, "P", "S")) {
       pair.replaceBoth("A", "B", "T");
       pair.choose("T", true);
@@ -1134,15 +1132,7 @@ class EngineManagerLifecycleReservationTest {
       List<EngineData> saved =
           new ArrayList<>(List.of(pair.entry("T"), pair.entry("A"), pair.entry("B")));
       if (change.endsWith("failed switch")) {
-        EngineData broken = pair.entry("broken");
-        broken.commands = root.resolve("missing").toString();
-        saved.add(0, broken);
-        pair.save(saved.toArray(EngineData[]::new));
-        pair.manager.switchEngine(0, false);
-        awaitCondition(
-            () ->
-                pair.manager.engineSwitchUiSnapshot(false).phase()
-                    == EngineManager.EngineSwitchUiPhase.FAILED);
+        saved.add(0, pair.failToSwitch(root, false, saved));
       }
       if (change.equals("primary off")) pair.manager.killThisEngines();
       else pair.manager.killThisEngines2();
@@ -1150,19 +1140,30 @@ class EngineManagerLifecycleReservationTest {
       EngineData renamed = saved.get(saved.size() - 3);
       renamed.name = "renamed";
       pair.save(saved.toArray(EngineData[]::new));
-      Menu.engineMenu = new JFontMenu();
-      Menu.engineMenu2 = new JFontMenu();
-      SwingUtilities.invokeAndWait(
-          () -> {
-            shown.applyEngineSwitchUiState(pair.manager.engineSwitchUiSnapshot(true));
-            shown.applyEngineSwitchUiState(pair.manager.engineSwitchUiSnapshot(false));
-          });
-      String none = Lizzie.resourceBundle.getString("Menu.noEngine");
-      assertEquals(primary.isEmpty() ? none : primary, Menu.engineMenu.getText());
-      assertEquals(secondary.isEmpty() ? none : secondary, Menu.engineMenu2.getText());
-    } finally {
-      Menu.engineMenu = previousMenu;
-      Menu.engineMenu2 = previousMenu2;
+      assertEquals(List.of(primary, secondary), pair.enginesNamedByTheMenus());
+    }
+  }
+
+  /** The engine that a failed switch went back to is named until its entry is gone. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aMenuNamesNoRemovedEngineAfterAFailedSwitch(
+      boolean main, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "B");
+      pair.choose("A", true);
+      pair.choose("B", false);
+      List<EngineData> saved = new ArrayList<>(List.of(pair.entry("A"), pair.entry("B")));
+      saved.add(0, pair.failToSwitch(root, main, saved));
+      pair.save(saved.toArray(EngineData[]::new));
+      String failed = "  ·  " + Lizzie.resourceBundle.getString("Menu.engineSwitchRolledBack");
+      assertEquals(
+          List.of("[2]: A" + (main ? failed : ""), "[3]: B" + (main ? "" : failed)),
+          pair.enginesNamedByTheMenus());
+      EngineData blank = pair.entry("blank");
+      blank.commands = "";
+      pair.save(blank);
+      assertEquals(List.of("", ""), pair.enginesNamedByTheMenus());
     }
   }
 
@@ -1172,6 +1173,45 @@ class EngineManagerLifecycleReservationTest {
     private final UpdateEnginesState state = new UpdateEnginesState(19, 19, true);
     private final TrustedUpdateEngineManager manager = (TrustedUpdateEngineManager) state.manager;
     private final String command;
+
+    /** What the engine menus say after a list was saved; empty for no engine. */
+    private List<String> enginesNamedByTheMenus() throws Exception {
+      JFontMenu previousMenu = Menu.engineMenu;
+      JFontMenu previousMenu2 = Menu.engineMenu2;
+      Menu shown = allocate(Menu.class);
+      try {
+        Menu.engineMenu = new JFontMenu();
+        Menu.engineMenu2 = new JFontMenu();
+        SwingUtilities.invokeAndWait(
+            () -> {
+              shown.applyEngineSwitchUiState(manager.engineSwitchUiSnapshot(true));
+              shown.applyEngineSwitchUiState(manager.engineSwitchUiSnapshot(false));
+            });
+        String none = Lizzie.resourceBundle.getString("Menu.noEngine");
+        return Stream.of(Menu.engineMenu, Menu.engineMenu2)
+            .map(menu -> menu.getText().equals(none) ? "" : menu.getText())
+            .toList();
+      } finally {
+        Menu.engineMenu = previousMenu;
+        Menu.engineMenu2 = previousMenu2;
+      }
+    }
+
+    /** Puts an entry that cannot start before {@code saved} and has a switch to it fail. */
+    private EngineData failToSwitch(Path root, boolean main, List<EngineData> saved)
+        throws Exception {
+      EngineData broken = entry("broken");
+      broken.commands = root.resolve("missing").toString();
+      List<EngineData> all = new ArrayList<>(saved);
+      all.add(0, broken);
+      save(all.toArray(EngineData[]::new));
+      manager.switchEngine(0, main);
+      awaitCondition(
+          () ->
+              manager.engineSwitchUiSnapshot(main).phase()
+                  == EngineManager.EngineSwitchUiPhase.FAILED);
+      return broken;
+    }
 
     private RunningPair(Path root, String... names) throws Exception {
       state.install();

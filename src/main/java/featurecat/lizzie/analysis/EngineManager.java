@@ -6650,9 +6650,8 @@ public class EngineManager {
       if (snapshot.phase == EngineSwitchUiPhase.ACTIVE) {
         return !selected || (snapshot.main ? isEmpty || currentEngineNo < 0 : currentEngineNo2 < 0);
       }
-      return !selected
-          && (engine == (snapshot.main ? Lizzie.leelaz2 : Lizzie.leelaz)
-              || slotIn(engineList, engine) < 0);
+      return engine == (snapshot.main ? Lizzie.leelaz2 : Lizzie.leelaz)
+          || slotIn(engineList, engine) < 0;
     }
   }
 
