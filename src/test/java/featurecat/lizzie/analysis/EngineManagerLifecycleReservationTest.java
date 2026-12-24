@@ -46,6 +46,7 @@ import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -75,11 +76,11 @@ class EngineManagerLifecycleReservationTest {
   private boolean previousFixtureEmpty;
   private int previousFixtureEngineNo;
   private int previousFixtureEngineNo2;
-  private int previousProcessCount;
+  private Set<Process> previousProcesses;
 
   @BeforeEach
   void installHeadlessEngineMenu() {
-    previousProcessCount = AnalysisResourceCoordinator.activeLocalComputeProcessCount();
+    previousProcesses = AnalysisResourceCoordinatorTestAccess.liveLocalComputeProcesses();
     previousEngineMenu = Menu.engineMenu;
     previousFixtureConfig = Lizzie.config;
     previousFixtureBoard = Lizzie.board;
@@ -107,9 +108,13 @@ class EngineManagerLifecycleReservationTest {
   /** The classes that run later in this process count the engines that are running. */
   @AfterEach
   void leavesNoEngineRunning() throws InterruptedException {
-    awaitCondition(
-        () -> AnalysisResourceCoordinator.activeLocalComputeProcessCount() <= previousProcessCount,
-        () -> "this test left an engine running");
+    java.util.function.Supplier<List<ProcessHandle.Info>> left =
+        () ->
+            AnalysisResourceCoordinatorTestAccess.liveLocalComputeProcesses().stream()
+                .filter(process -> !previousProcesses.contains(process))
+                .map(Process::info)
+                .toList();
+    awaitCondition(() -> left.get().isEmpty(), () -> "this test left running: " + left.get());
   }
 
 
@@ -1897,10 +1902,22 @@ class EngineManagerLifecycleReservationTest {
       assertTrue(Lizzie.leelaz2.isStarted() && Lizzie.leelaz2.isLoaded());
     }
 
+    /** Only an engine in use may run without an entry. The cleanup would hide any other. */
     @Override
-    public void close() {
-      state.restore();
-      LizzieFrame.boardRenderer = previousRenderer;
+    public void close() throws InterruptedException {
+      java.util.function.Supplier<List<String>> left =
+          () ->
+              manager.createdEngines.stream()
+                  .filter(engine -> engine != Lizzie.leelaz && engine != Lizzie.leelaz2)
+                  .filter(engine -> !manager.engineList.contains(engine) && engine.isStarted())
+                  .map(engine -> engine.oriEnginename)
+                  .toList();
+      try {
+        awaitCondition(() -> left.get().isEmpty(), () -> "still running: " + left.get());
+      } finally {
+        state.restore();
+        LizzieFrame.boardRenderer = previousRenderer;
+      }
     }
   }
 
