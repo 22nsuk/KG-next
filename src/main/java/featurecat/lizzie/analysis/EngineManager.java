@@ -13138,6 +13138,10 @@ public class EngineManager {
                 retainedLifecycleOwner);
     PreparedLifecycleRestore lifecycleRestore = lifecycleSynchronization.pendingRoute;
     BoardFrame frame = lifecycleSynchronization.capturedFrame;
+    boolean boardEmpty;
+    synchronized (restoreBoard) {
+      boardEmpty = hasNothingToKeep(restoreBoard);
+    }
     int boardWidth = frame.boardWidth;
     int boardHeight = frame.boardHeight;
     boolean targetBoardSizeChanges =
@@ -13155,7 +13159,7 @@ public class EngineManager {
         lifecycleSynchronization,
         boardWidth,
         boardHeight,
-        frame.boardEmpty,
+        boardEmpty,
         targetBoardSizeChanges,
         targetOriginalBoardSizeChanges,
         targetKomi,
