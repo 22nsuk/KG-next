@@ -31,6 +31,15 @@ class DamagedRecordExceptionTest {
     assertEquals(List.of(), contents());
   }
 
+  /** The record may disappear between the check and the copy, or be a dangling link. */
+  @Test
+  void aCopyThatFailsLeavesTheEarlierCopy() throws Exception {
+    Files.writeString(directory.resolve("autoGame1-copy.sgf"), "(;C[earlier])");
+    Path absent = directory.resolve("autoGame1.sgf");
+    assertThrows(IOException.class, () -> DamagedRecordException.keepCopy(absent));
+    assertEquals(List.of("(;C[earlier])"), contents());
+  }
+
   private List<String> contents() throws IOException {
     try (var files = Files.list(directory)) {
       return files

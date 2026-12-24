@@ -63,10 +63,28 @@ class AutomaticRecordCombinationTest {
   }
 
   private enum Record {
-    GAME,
-    ABSENT,
-    DAMAGED,
-    UNREADABLE
+    GAME(true),
+    ABSENT(false),
+    DAMAGED(false),
+    UNREADABLE(true),
+    /** One byte of the comment is not UTF-8. The file still opens. */
+    BAD_BYTE(true),
+    /** The comment holds letters for which the detector names a charset unknown to Java. */
+    HZ_LETTERS(true),
+    /** The beginning is missing. Opening a file is tolerant enough to show the rest. */
+    FRAGMENT(true);
+
+    /** Whether it holds something that must not be lost. */
+    final boolean holdsGame;
+
+    Record(boolean holdsGame) {
+      this.holdsGame = holdsGame;
+    }
+
+    /** Recovery must not put anything else in place of the exit record. */
+    boolean isWhole() {
+      return holdsGame && this != UNREADABLE && this != FRAGMENT;
+    }
   }
 
   private enum Intent {
@@ -93,8 +111,8 @@ class AutomaticRecordCombinationTest {
       boolean resume, boolean periodicSaveFirst, Deletion deletion) {
     boolean isPossible() {
       // A valid intent names the game that was written after it.
-      if (intent == Intent.FOR_EXIT && exit != Record.GAME) return false;
-      if (intent == Intent.FOR_PERIODIC && periodic != Record.GAME) return false;
+      if (intent == Intent.FOR_EXIT && !exit.isWhole()) return false;
+      if (intent == Intent.FOR_PERIODIC && !periodic.isWhole()) return false;
       return switch (deletion) {
         case NONE -> true;
         // Deleting the periodic record also makes it inactive.
@@ -113,9 +131,11 @@ class AutomaticRecordCombinationTest {
     /** A pending intent for the same record says that it was saved again after the deletion. */
     boolean isDeleted(String game) {
       return game.equals(EXIT)
-          ? deletion == Deletion.EXIT && exit == Record.GAME && intent != Intent.FOR_EXIT
+          ? deletion == Deletion.EXIT
+              && exit.holdsGame && exit != Record.UNREADABLE
+              && intent != Intent.FOR_EXIT
           : deletion == Deletion.PERIODIC
-              && periodic == Record.GAME
+              && periodic.holdsGame && periodic != Record.UNREADABLE
               && intent != Intent.FOR_PERIODIC;
     }
   }
@@ -161,7 +181,7 @@ class AutomaticRecordCombinationTest {
       }
       if (problems.size() > before) failed++;
     }
-    assertTrue(combinations > (all ? 10000 : 200), "ran " + combinations);
+    assertTrue(combinations > (all ? 40000 : 400), "ran " + combinations);
     assertEquals(
         "",
         String.join("\n", problems.subList(0, Math.min(25, problems.size()))),
@@ -230,7 +250,7 @@ class AutomaticRecordCombinationTest {
 
     config.autoResume = combination.resume();
     var frame = start();
-    boolean opened = frame.loadedSgf != null;
+    String opened = frame.loadedSgf == null ? "" : frame.loadedSgf;
     checkNothingDeletedOpened(combination, frame.loadedSgf, problems);
     change(combination.board());
     if (combination.periodicSaveFirst()) {
@@ -240,16 +260,16 @@ class AutomaticRecordCombinationTest {
     if (!frame.saveAutoGame(1)) problems.add(combination + ": the app cannot close");
     SwingUtilities.invokeAndWait(() -> {});
 
-    // A new game replaces the last one as always when that was opened before, or when the user
-    // does not want it to open and nothing was wrong with the records.
-    boolean replaced =
-        combination.board().holdsNewContent
-            && (opened || (!combination.resume() && isSettled(combination)));
+    // A new game replaces the one that was opened before, as always. It also replaces the last one
+    // when the user does not want that to open and nothing was wrong with the records.
+    Set<String> mustStay = new HashSet<>(last);
+    if (combination.board().holdsNewContent) {
+      mustStay.removeIf(
+          game -> opened.contains(game) || (!combination.resume() && isSettled(combination)));
+    }
     Set<String> kept = keptGames();
-    if (!replaced) {
-      for (String game : last) {
-        if (!kept.contains(game)) problems.add(combination + ": lost " + game);
-      }
+    for (String game : mustStay) {
+      if (!kept.contains(game)) problems.add(combination + ": lost " + game);
     }
     config.saveBoard = new JSONObject(Files.readString(directory.resolve("save/save")));
     config.saveBoardConfig = config.saveBoard.getJSONObject("save");
@@ -266,17 +286,16 @@ class AutomaticRecordCombinationTest {
     } else if (last.size() == 1
         && kept.containsAll(last)
         && isReadable(combination)
+        && !isIntendedRecordDamaged(combination)
         && !mayBeOlderThanTheDeletedGame(combination)) {
       if (next.loadedSgf == null || !next.loadedSgf.contains(last.iterator().next())) {
         problems.add(combination + ": " + last + " does not open, but " + next.loadedSgf);
       }
     }
     Set<String> stillKept = keptGames();
-    if (!replaced) {
-      for (String game : last) {
-        if (kept.contains(game) && !stillKept.contains(game)) {
-          problems.add(combination + ": the next start lost " + game);
-        }
+    for (String game : mustStay) {
+      if (kept.contains(game) && !stillKept.contains(game)) {
+        problems.add(combination + ": the next start lost " + game);
       }
     }
   }
@@ -300,8 +319,8 @@ class AutomaticRecordCombinationTest {
 
   /** The games that nothing newer replaces. Without a clear answer both records count. */
   private static Set<String> lastGames(Combination combination) {
-    boolean exit = holdsGame(combination.exit());
-    boolean periodic = holdsGame(combination.periodic());
+    boolean exit = combination.exit().holdsGame;
+    boolean periodic = combination.periodic().holdsGame;
     Set<String> games = new HashSet<>();
     switch (combination.intent()) {
       case FOR_EXIT -> games.add(EXIT);
@@ -312,17 +331,13 @@ class AutomaticRecordCombinationTest {
       }
       case NONE -> {
         if (combination.active() && periodic) games.add(PERIODIC);
-        if (exit && (!combination.active() || combination.periodic() != Record.GAME)) {
+        if (exit && (!combination.active() || !combination.periodic().isWhole())) {
           games.add(EXIT);
         }
       }
     }
     games.removeIf(combination::isDeleted);
     return games;
-  }
-
-  private static boolean holdsGame(Record record) {
-    return record == Record.GAME || record == Record.UNREADABLE;
   }
 
   /** Nobody can tell then whether the inactive periodic record is newer. It is only kept. */
@@ -342,9 +357,19 @@ class AutomaticRecordCombinationTest {
   private static boolean isSettled(Combination combination) {
     return combination.intent() != Intent.DAMAGED
         && combination.intent() != Intent.UNREADABLE
+        && !isIntendedRecordDamaged(combination)
         && !(combination.intent() == Intent.NONE
             && combination.active()
             && combination.periodic() == Record.UNREADABLE);
+  }
+
+  /** Its content does not match the intent any more, so nobody can tell whether it is the new one. */
+  private static boolean isIntendedRecordDamaged(Combination combination) {
+    return switch (combination.intent()) {
+      case FOR_EXIT -> combination.exit() == Record.BAD_BYTE;
+      case FOR_PERIODIC -> combination.periodic() == Record.BAD_BYTE;
+      default -> false;
+    };
   }
 
   private AutomaticSaveRecoveryTest.RecoveryFrame start() throws Exception {
@@ -440,9 +465,11 @@ class AutomaticRecordCombinationTest {
     switch (combination.intent()) {
       case NONE -> {}
       case FOR_EXIT ->
-          AutomaticSaveIntent.write(directory, 1, game(EXIT), config.saveBoardConfig);
+          AutomaticSaveIntent.write(
+              directory, 1, intended(combination.exit(), EXIT), config.saveBoardConfig);
       case FOR_PERIODIC ->
-          AutomaticSaveIntent.write(directory, 2, game(PERIODIC), config.saveBoardConfig);
+          AutomaticSaveIntent.write(
+              directory, 2, intended(combination.periodic(), PERIODIC), config.saveBoardConfig);
       case DAMAGED -> Files.writeString(marker, "{broken");
       case UNREADABLE -> Files.createDirectory(marker);
     }
@@ -450,15 +477,24 @@ class AutomaticRecordCombinationTest {
 
   private static void writeRecord(Record record, Path file, String name) throws IOException {
     switch (record) {
-      case GAME -> Files.writeString(file, game(name));
+      case GAME -> Files.writeString(file, intended(record, name));
       case ABSENT -> {}
       case DAMAGED -> Files.writeString(file, "no game");
+      case BAD_BYTE ->
+          Files.write(file, game(name + " \u00ff").getBytes(StandardCharsets.ISO_8859_1));
+      case HZ_LETTERS -> Files.writeString(file, intended(record, name));
+      case FRAGMENT -> Files.writeString(file, "\0\0\0;B[aa]C[" + name + "];W[bb])");
       // Reading a directory fails and renaming it works, as with a file without read permission.
       case UNREADABLE -> {
         Files.createDirectory(file);
         Files.writeString(file.resolve("content"), game(name));
       }
     }
+  }
+
+  /** What the app wrote before the file was damaged. */
+  private static String intended(Record record, String name) {
+    return game(record == Record.HZ_LETTERS ? name + " ~{VPND~}" : name + " x");
   }
 
   private static String game(String name) {
@@ -485,6 +521,21 @@ class AutomaticRecordCombinationTest {
   }
 
   static final class StartedFrame extends AutomaticSaveRecoveryTest.RecoveryFrame {
+    @Override
+    protected BoardHistoryList parse(String sgf) {
+      try {
+        var game =
+            SGFParser.prepareFileGame(
+                SGFParser.prepareFileContent(sgf), SGFParser.ParseOptions.capture());
+        // The fragment opens in the app. Its nodes do not matter here, only that it does.
+        return game == null
+            ? null
+            : SGFParser.parseSgf(sgf.startsWith("(;") ? sgf : "(;SZ[5]C[opened]" + sgf.trim(), true);
+      } catch (RuntimeException invalidSgf) {
+        return null;
+      }
+    }
+
     @Override
     public boolean loadFile(File file, boolean fromTemp, boolean showHint) {
       if (!file.isFile()) return false;

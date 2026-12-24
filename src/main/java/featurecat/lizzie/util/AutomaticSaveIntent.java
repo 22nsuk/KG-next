@@ -104,13 +104,19 @@ public final class AutomaticSaveIntent {
 
   public int index() { return index; }
 
-  /** Null means the intended replacement never arrived; the existing target stays untouched. */
+  /**
+   * Null means the intended replacement never arrived; the existing target stays untouched. Every
+   * automatic record is written as UTF-8. One that is not may be the intended one with a bad byte.
+   */
   public String readMatchingSgf() throws IOException {
+    Path record = marker.getParent().resolve("autoGame" + index + ".sgf");
     try {
-      String sgf = Files.readString(marker.getParent().resolve("autoGame" + index + ".sgf"));
+      String sgf = Files.readString(record);
       return digest.equals(digest(sgf)) ? sgf : null;
-    } catch (NoSuchFileException | CharacterCodingException absentOrOther) {
+    } catch (NoSuchFileException absent) {
       return null;
+    } catch (CharacterCodingException damaged) {
+      throw new DamagedRecordException("Damaged intended automatic SGF", record, damaged);
     }
   }
 

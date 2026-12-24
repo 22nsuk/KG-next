@@ -662,13 +662,77 @@ class AutomaticSaveRecoveryTest {
     assertFalse(Files.exists(kept(slot(2, "sgf"))));
   }
 
-  @Test
-  void theWarningNamesTheDamagedRecordAndItsNewName() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void theWarningNamesTheDamagedRecordAndItsNewName(boolean nameTaken) throws Exception {
+    String name = "autoGame2.sgf.unreadable-backup";
+    if (nameTaken) Files.writeString(slot(name), "an earlier one");
+    if (nameTaken) name += ".1";
     Files.writeString(slot(2, "sgf"), "not an SGF");
     frame.restoreStartupGame(new String[0]);
     assertEquals(1, frame.recoveryFailures);
-    assertTrue(frame.recoveryWarning.contains("autoGame2.sgf.unreadable-backup"));
+    assertTrue(frame.recoveryWarning.contains("renames it to " + name + ". "));
     assertFalse(frame.recoveryWarning.contains("autoGame1-copy.sgf"));
+    setCurrentBoard();
+    assertTrue(frame.saveAutoGame(1));
+    assertEquals("not an SGF", Files.readString(slot(name)));
+  }
+
+  @Test
+  void theWarningPromisesNoNewNameWhileAutomaticSavingIsOff() throws Exception {
+    config.autoSaveOnExit = false;
+    Files.writeString(slot(2, "sgf"), "not an SGF");
+    frame.restoreStartupGame(new String[0]);
+    assertTrue(frame.recoveryWarning.contains("Damaged automatic record: autoGame2.sgf"));
+    assertFalse(frame.recoveryWarning.contains("renames"));
+  }
+
+  /** The user plays on instead of waiting until the older game opens. */
+  @ParameterizedTest
+  @CsvSource({"damaged, false", "damaged, true", "fragment, false", "fragment, true"})
+  void theExitRecordOutlivesAGameThatBeganBesideADamagedPeriodicOne(
+      String periodic, boolean periodicSaveFirst) throws Exception {
+    String content = periodic.equals("damaged") ? "no game" : ";B[aa]C[FRAGMENT];W[bb])";
+    Files.writeString(slot(2, "sgf"), content);
+    SwingUtilities.invokeAndWait(
+        () -> Lizzie.board.setHistory(new BoardHistoryList(BoardData.empty(5, 5))));
+    frame.restoreStartupGame(new String[0]);
+    setCurrentBoard();
+    if (periodicSaveFirst) assertTrue(frame.saveAutoGame(2));
+    assertTrue(frame.saveAutoGame(1));
+    assertTrue(Files.readString(slot(1, "sgf")).contains("CURRENT_SESSION"));
+    assertEquals(OLD, Files.readString(slot("autoGame1-copy.sgf")));
+    assertEquals(content, Files.readString(kept(slot(2, "sgf"))));
+  }
+
+  /** An interrupted save, whose record then also got a byte that is not UTF-8. */
+  @ParameterizedTest
+  @CsvSource({"1, -5", "2, -1"})
+  void theIntendedRecordWithABadByteIsKept(int index, int periodicMark) throws Exception {
+    config.saveBoardConfig.put("save-auto-game-index2", periodicMark);
+    config.saveTempBoard();
+    String newest = "(;SZ[5]C[NEWEST x];B[cc])";
+    AutomaticSaveIntent.write(directory, index, newest, config.saveBoardConfig);
+    byte[] bad = newest.replace(" x]", " \u00ff]").getBytes(StandardCharsets.ISO_8859_1);
+    Files.write(slot(index, "sgf"), bad);
+    frame.restoreStartupGame(new String[0]);
+    assertEquals(1, frame.recoveryFailures);
+    setCurrentBoard();
+    assertTrue(frame.saveAutoGame(2));
+    assertTrue(frame.saveAutoGame(1));
+    assertArrayEquals(bad, Files.readAllBytes(kept(slot(index, "sgf"))));
+  }
+
+  /** The detector names a charset for these letters that Java cannot decode. */
+  @Test
+  void aCommentInHzLettersDoesNotStopTheRecovery() throws Exception {
+    String hz = "(;SZ[5]C[HZ_GAME ~{VPND~}];B[aa];W[bb])";
+    Files.writeString(slot(2, "sgf"), hz);
+    frame.restoreStartupGame(new String[0]);
+    assertEquals(0, frame.recoveryFailures);
+    assertEquals(hz, frame.loadedSgf);
+    assertEquals(hz, Files.readString(slot(1, "sgf")));
+    assertTrue(frame.saveAutoGame(1), "the app can close");
   }
 
   /** The exit save has to succeed, whatever the records hold, and must not lose them. */
@@ -1132,6 +1196,11 @@ class AutomaticSaveRecoveryTest {
       recoveryWarning = failure.getMessage();
     }
 
+    /** Null means that the file does not open. */
+    protected BoardHistoryList parse(String sgf) {
+      return SGFParser.parseSgf(sgf, true);
+    }
+
     @Override
     public boolean loadFile(File file, boolean fromTemp, boolean showHint) {
       assertTrue(SwingUtilities.isEventDispatchThread());
@@ -1144,7 +1213,7 @@ class AutomaticSaveRecoveryTest {
                     Files.readString(
                         Lizzie.config.getWorkDirectory().toPath().resolve("save/save")))
                 .getJSONObject("save");
-        BoardHistoryList history = SGFParser.parseSgf(loadedSgf, true);
+        BoardHistoryList history = parse(loadedSgf);
         if (history == null) return false;
         Lizzie.board.setHistory(history);
         return true;

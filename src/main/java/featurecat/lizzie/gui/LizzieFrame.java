@@ -4276,8 +4276,7 @@ public class LizzieFrame extends JFrame {
               .warn("Automatic save recovery remains pending; automatic saves are suspended", failure);
           if (!autoSaveRecoveryFailureReported) {
             autoSaveRecoveryFailureReported = true;
-            savedGameEditFailed(automaticRecoveryFailure(
-                config.getWorkDirectory().toPath(), failure));
+            savedGameEditFailed(automaticRecoveryFailure(config, failure));
           }
           return false;
         });
@@ -4311,7 +4310,8 @@ public class LizzieFrame extends JFrame {
     return cause instanceof featurecat.lizzie.util.DamagedRecordException damaged ? damaged : null;
   }
 
-  private static IOException automaticRecoveryFailure(Path directory, Throwable failure) {
+  private static IOException automaticRecoveryFailure(Config config, Throwable failure) {
+    Path directory = config.getWorkDirectory().toPath();
     Path records = directory.resolve("save");
     var damaged = damagedRecord(failure);
     if (damaged == null) {
@@ -4320,11 +4320,14 @@ public class LizzieFrame extends JFrame {
     }
     String name = damaged.record().getFileName().toString();
     return new IOException(
-        "Damaged automatic record: " + name + ". The next automatic save of a game renames it to "
-            + name
-            + ".unreadable-backup"
-            + (featurecat.lizzie.util.AutomaticSaveIntent.isMarker(directory, damaged.record())
-                ? " and keeps copies of the saved games, such as autoGame1-copy.sgf" : "")
+        "Damaged automatic record: " + name
+            + (config.autoSaveOnExit
+                ? ". The next automatic save of a game renames it to "
+                    + damaged.nextBackup().getFileName()
+                    + (featurecat.lizzie.util.AutomaticSaveIntent.isMarker(directory, damaged.record())
+                        ? " and keeps copies of the saved games, named autoGame1-copy.sgf,"
+                            + " autoGame1-copy-2.sgf and so on" : "")
+                : ". It stays as it is while automatic saving is off")
             + ". Records: " + records, failure);
   }
 

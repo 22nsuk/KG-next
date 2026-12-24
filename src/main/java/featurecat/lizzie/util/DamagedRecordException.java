@@ -1,10 +1,12 @@
 package featurecat.lizzie.util;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 
 /**
  * The whole content of an automatic record was read and it is not a record, so another try cannot
@@ -26,15 +28,24 @@ public final class DamagedRecordException extends IOException {
   /** Called on the shared save worker. Makes way for the next save and keeps the content. */
   public Path setAside() throws IOException {
     for (int suffix = 0; ; suffix++) {
-      Path kept =
-          record.resolveSibling(
-              record.getFileName() + ".unreadable-backup" + (suffix == 0 ? "" : "." + suffix));
       try {
-        return Files.move(record, kept);
+        return Files.move(record, backup(suffix));
       } catch (FileAlreadyExistsException existing) {
         // An earlier one stays too.
       }
     }
+  }
+
+  /** The name that {@link #setAside} gives the record as long as nothing else takes it. */
+  public Path nextBackup() {
+    int suffix = 0;
+    while (Files.exists(backup(suffix), LinkOption.NOFOLLOW_LINKS)) suffix++;
+    return backup(suffix);
+  }
+
+  private Path backup(int suffix) {
+    return record.resolveSibling(
+        record.getFileName() + ".unreadable-backup" + (suffix == 0 ? "" : "." + suffix));
   }
 
   /**
@@ -52,18 +63,26 @@ public final class DamagedRecordException extends IOException {
                   + "-copy"
                   + (suffix == 1 ? "" : "-" + suffix)
                   + name.substring(extension));
-      try {
-        Files.copy(record, copy);
-        return;
-      } catch (FileAlreadyExistsException existing) {
-        if (hasSameContent(record, copy)) return;
-      } catch (IOException failure) {
+      try (var content = Files.newInputStream(record)) {
+        OutputStream created;
         try {
-          Files.deleteIfExists(copy);
-        } catch (IOException cleanupFailure) {
-          failure.addSuppressed(cleanupFailure);
+          created = Files.newOutputStream(copy, StandardOpenOption.CREATE_NEW);
+        } catch (FileAlreadyExistsException existing) {
+          if (hasSameContent(record, copy)) return;
+          continue;
         }
-        throw failure;
+        // From here on the copy is ours, so an incomplete one may be deleted.
+        try (created) {
+          content.transferTo(created);
+        } catch (IOException failure) {
+          try {
+            Files.deleteIfExists(copy);
+          } catch (IOException cleanupFailure) {
+            failure.addSuppressed(cleanupFailure);
+          }
+          throw failure;
+        }
+        return;
       }
     }
   }

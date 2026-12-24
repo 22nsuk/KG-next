@@ -244,8 +244,13 @@ to be saved, and is then renamed like a damaged one. Startup never moves a damag
 record; its warning names the record and the new name. The next save of a game, or
 the next periodic save that would open the last game, reads it again and, when it is
 still damaged, renames it to `<name>.unreadable-backup`, with a number when that name
-is taken. It is never deleted. Recovery then continues as if the record were absent,
-and an older record that can be opened is resumed.
+is taken. It is never deleted. Recovery then continues as if the record were absent.
+An older record that can be opened is resumed only by a periodic save over an unchanged
+board. When the user has begun another game, the older record is copied instead.
+
+Every automatic record is written as UTF-8. When the one that a pending intent names is
+not, its content cannot be compared with the intent, but it may be the newest game with a
+damaged byte. It is therefore a damaged record, not one that never arrived.
 
 Without its intent nobody can tell which record is the newest, whatever the
 manifest says. Every existing slot is therefore copied, for example to
@@ -335,7 +340,7 @@ waiters retain interruption status after receiving the actual result.
 - `AutomaticRecordCombinationTest`: combinations of the board, both records, the
   intent, the resume setting, a periodic save before the final one and a deletion from
   the list. By default a subset in which any three of them meet in every possible way;
-  all 16,520 with `-Dkgnext.allCombinations=true`. Closing always succeeds, no game
+  all 61,320 with `-Dkgnext.allCombinations=true`. Closing always succeeds, no game
   that nothing newer replaces is lost, a deleted game does not open and a new game
   opens at the next start.
 - `HumanSlGameControllerIntegrationTest`: automatic recovery uses the real
