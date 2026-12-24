@@ -4826,12 +4826,28 @@ public class EngineManager {
     }
   }
 
-  /** The secondary counts as selected only in two-engine mode. */
+  /** Until its end the secondary stays, because two-engine mode may come back with it. */
+  public void beginModePreview(Object preview) {
+    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+      modePreviews.add(preview);
+    }
+  }
+
+  /** Called once the mode is the one that stays. */
+  public void endModePreview(Object preview) {
+    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+      modePreviews.remove(preview);
+    }
+    stopRemovedEngines();
+  }
+
+  /** The secondary counts as selected only in two-engine mode, or while that may come back. */
   private boolean canStopRemovedEngine(Leelaz engine) {
     synchronized (ENGINE_SELECTION_STATE_LOCK) {
       return !engineStartKeepsCatalog()
           && engine != Lizzie.leelaz
-          && (engine != Lizzie.leelaz2 || !Lizzie.config.isDoubleEngineMode())
+          && (engine != Lizzie.leelaz2
+              || !Lizzie.config.isDoubleEngineMode() && modePreviews.isEmpty())
           && !engine.isBeingStarted();
     }
   }
@@ -6512,6 +6528,9 @@ public class EngineManager {
 
   /** Engines that may still run without an entry in the list. */
   private final Set<Leelaz> removedEngines = ConcurrentHashMap.newKeySet();
+
+  /** Dialogs that show a mode which they may still take back. Guarded by the selection lock. */
+  private final Set<Object> modePreviews = new java.util.HashSet<>();
 
   /** Starts without a switch transaction that keep the list. Guarded by the selection lock. */
   private int startsKeepingCatalog;

@@ -25,6 +25,7 @@ import featurecat.lizzie.gui.GtpConsolePane;
 import featurecat.lizzie.gui.JFontMenu;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.Menu;
+import featurecat.lizzie.gui.SetCustomMode;
 import featurecat.lizzie.gui.web.WebBoardManager;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardData;
@@ -1295,22 +1296,151 @@ class EngineManagerLifecycleReservationTest {
 
   /** It is not shown in the other modes, and coming back would start it by a number it lost. */
   @ParameterizedTest
-  @ValueSource(booleans = {false, true})
+  @ValueSource(strings = {"removed later", "mode menu", "custom layout", "layout dialog"})
   void aSecondaryWithoutAnEntryIsStoppedOutsideTwoEngineMode(
-      boolean removedFirst, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+      String way, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
     try (RunningPair pair = new RunningPair(root, "P", "S")) {
       pair.replaceBoth("A", "T");
       pair.choose("T", false);
       Process removed = processOf(Lizzie.leelaz2);
-      if (removedFirst) pair.save("A");
+      if (!way.equals("removed later")) pair.save("A");
       assertTrue(removed.isAlive());
-      EngineManager.publishExtraMode(Lizzie.config, ExtraMode.Normal);
-      if (removedFirst) pair.manager.stopRemovedEngines(); // As the frame does with the new mode.
-      else pair.save("A");
+      Lizzie.frame = allocate(ModeFrame.class);
+      switch (way) {
+        case "removed later" -> {
+          EngineManager.publishExtraMode(Lizzie.config, ExtraMode.Normal);
+          pair.save("A");
+        }
+        case "mode menu" -> SwingUtilities.invokeAndWait(() -> Lizzie.config.toggleExtraMode(0));
+        case "custom layout" -> {
+          useCustomLayout();
+          SwingUtilities.invokeAndWait(() -> Lizzie.frame.switchToCustomMode(1));
+        }
+        default -> {
+          LayoutDialog dialog = LayoutDialog.open();
+          assertFalse(removed.waitFor(500, TimeUnit.MILLISECONDS));
+          dialog.end("confirm");
+        }
+      }
+      assertFalse(Lizzie.config.isDoubleEngineMode());
       awaitCondition(() -> !removed.isAlive());
       assertNull(Lizzie.leelaz2);
       assertEquals(-1, EngineManager.currentEngineNo2);
     }
+  }
+
+  /** A switch of the primary ends during the preview, and that also stops removed engines. */
+  @Test
+  void aCancelledLayoutDialogBringsBackTheSecondaryWithoutAnEntry(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "T", "U");
+      pair.choose("T", false);
+      Leelaz secondary = Lizzie.leelaz2;
+      Process removed = processOf(secondary);
+      pair.save("A", "U");
+      Lizzie.frame = allocate(ModeFrame.class);
+      LayoutDialog dialog = LayoutDialog.open();
+      assertFalse(Lizzie.config.isDoubleEngineMode());
+      pair.choose("U", true);
+      assertFalse(removed.waitFor(500, TimeUnit.MILLISECONDS));
+      dialog.end("cancel");
+      assertTrue(Lizzie.config.isDoubleEngineMode());
+      assertFalse(removed.waitFor(500, TimeUnit.MILLISECONDS));
+      assertSame(secondary, Lizzie.leelaz2);
+      pair.choose("A", false);
+      awaitCondition(() -> !removed.isAlive());
+    }
+  }
+
+  /** Goes through the frame's own mode change, without a window. */
+  private static final class ModeFrame extends LizzieFrame {
+    @Override
+    public void setMinimumSize(java.awt.Dimension size) {}
+
+    @Override
+    public synchronized int getExtendedState() {
+      return MAXIMIZED_BOTH;
+    }
+
+    @Override
+    public void setBounds(int x, int y, int width, int height) {}
+
+    @Override
+    public void setHideListScrollpane(boolean visible) {}
+
+    @Override
+    public void setVarTreeVisible(boolean visible) {}
+
+    @Override
+    public void reSetLoc() {}
+
+    @Override
+    public void refreshContainer() {}
+
+    @Override
+    public void refresh() {}
+
+    @Override
+    public void repaint() {}
+
+    @Override
+    public void invalidateTrackingAnalysis() {}
+
+    @Override
+    public boolean resetMovelistFrameandAnalysisFrame() {
+      return false;
+    }
+
+    @Override
+    public void requestProblemListRefresh() {}
+
+    @Override
+    public void setPdaAndWrn(double pda, double wrn) {}
+  }
+
+  private static void useCustomLayout() {
+    Lizzie.config.customLayout1 =
+        new JSONObject()
+            .put("main-frame-maxsize", false)
+            .put("main-frame-position", new JSONArray(List.of(0, 0, 100, 100)));
+  }
+
+  /** The dialog for a custom layout without its window. */
+  private static final class LayoutDialog extends SetCustomMode {
+    private LayoutDialog() {
+      super(1, false, null);
+    }
+
+    private static LayoutDialog open() throws Exception {
+      LayoutDialog dialog = allocate(LayoutDialog.class);
+      useCustomLayout();
+      dialog.run("startPreview");
+      SwingUtilities.invokeAndWait(() -> Lizzie.config.loadCustomLayout(1));
+      return dialog;
+    }
+
+    private void end(String button) throws Exception {
+      run(button);
+    }
+
+    private void run(String name) throws Exception {
+      Method method = SetCustomMode.class.getDeclaredMethod(name);
+      method.setAccessible(true);
+      AtomicReference<Throwable> failure = new AtomicReference<>();
+      SwingUtilities.invokeAndWait(
+          () -> {
+            try {
+              method.invoke(this);
+            } catch (ReflectiveOperationException thrown) {
+              failure.set(thrown);
+            }
+          });
+      if (failure.get() != null) throw new AssertionError(failure.get());
+    }
+
+    @Override
+    public void setVisible(boolean visible) {}
   }
 
   /** The switch of the primary follows the board with the secondary, without holding it. */
