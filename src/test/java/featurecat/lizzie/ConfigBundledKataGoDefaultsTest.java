@@ -7,6 +7,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import featurecat.lizzie.analysis.remote.RemoteComputeConfig;
 import featurecat.lizzie.util.KataGoAutoSetupHelper;
+import featurecat.lizzie.util.KataGoRuntimeHelper;
+import featurecat.lizzie.util.Utils;
+import featurecat.lizzie.util.katago.tuning.KataGoCommandSpec;
 import java.io.OutputStream;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
@@ -419,6 +422,41 @@ public class ConfigBundledKataGoDefaultsTest {
     assertTrue(
         ui.getBoolean("show-blunder-bar"),
         "after the one-time default migration, explicit user changes should be preserved.");
+  }
+
+  @Test
+  void firstRunCommandsOfAnOpenVinoPackageStartWithTheProvider() throws Exception {
+    Path root = Files.createTempDirectory("lizzie-openvino-first-run");
+    createBundledKataGoAssets(root);
+    Path configs = root.resolve("engines/katago/configs");
+    Files.writeString(configs.resolve("gtp.cfg"), "# onnxProvider = openvino\n");
+    Files.writeString(configs.resolve("analysis.cfg"), "# onnxProvider = openvino\n");
+    Path engine = bundledExecutable(root);
+    Files.writeString(engine.resolveSibling("lizzieyzy-next-engine-backend.txt"), "openvino\n");
+    Config config = ConfigTestHelper.createForTests(root);
+    config.config = new JSONObject().put("ui", new JSONObject()).put("leelaz", new JSONObject());
+    withUserDir(root, () -> applyBundledKataGoDefaults(config));
+    String gtp =
+        config
+            .config
+            .getJSONObject("leelaz")
+            .getJSONArray("engine-settings-list")
+            .getJSONObject(0)
+            .getString("command");
+    String analysis = config.config.getJSONObject("ui").getString("analysis-engine-command");
+
+    Config previous = Lizzie.config;
+    try {
+      Lizzie.config = config;
+      for (String command : List.of(gtp, analysis)) {
+        List<String> launch =
+            KataGoRuntimeHelper.prepareBundledLaunchCommand(Utils.splitCommand(command), engine);
+        assertEquals(
+            "openvino", KataGoCommandSpec.parse(launch).overrideValue("onnxProvider").orElse(""));
+      }
+    } finally {
+      Lizzie.config = previous;
+    }
   }
 
   @Test

@@ -22,6 +22,7 @@ import featurecat.lizzie.logging.LogCategories;
 import featurecat.lizzie.logging.LoggingLimits;
 import featurecat.lizzie.logging.LoggingRuntime;
 import featurecat.lizzie.logging.WorkDirectoryResolution;
+import featurecat.lizzie.util.katago.tuning.KataGoCommandSpec;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
@@ -2269,6 +2270,55 @@ public class KataGoAutoSetupHelperTest {
 
                   Lizzie.config.analysisReuseCurrentEngine = true;
                   assertTrue(KataGoAutoSetupHelper.resolveQuickAnalysisEngineCommand().isEmpty());
+                }));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"directml", "openvino"})
+  void quickAnalysisOfAnOnnxEngineStartsWithTheProvider(String backend) throws Exception {
+    Path root = Files.createTempDirectory("katago-quick-model-" + backend);
+    byte[] modelBytes = repeatedBytes(16 * 1024, (byte) 44);
+    Path engine =
+        touch(root.resolve("engines/katago/windows-x64-" + backend).resolve(testKataGoBinaryName()));
+    Files.writeString(engine.resolveSibling("lizzieyzy-next-engine-backend.txt"), backend + "\n");
+    Path configs = Files.createDirectories(engine.resolveSibling("configs"));
+    Path gtp = Files.writeString(configs.resolve("gtp.cfg"), "maxVisits = 500\n");
+    Files.writeString(configs.resolve("analysis.cfg"), "maxVisits = 500\n");
+    Path activeWeight = touch(root.resolve("weights").resolve("main.bin.gz"));
+    Path quickModel =
+        writeModel(
+            root.resolve("quick-analysis-models")
+                .resolve(KataGoAutoSetupHelper.QUICK_ANALYSIS_MODEL_FILE_NAME),
+            modelBytes);
+
+    withQuickAnalysisDownloadProperties(
+        "http://127.0.0.1/not-used/" + KataGoAutoSetupHelper.QUICK_ANALYSIS_MODEL_FILE_NAME,
+        sha256(modelBytes),
+        modelBytes.length,
+        () ->
+            withUserDirAndConfig(
+                root,
+                () -> {
+                  Utils.saveEngineSettings(
+                      new ArrayList<>(
+                          List.of(engineData("ONNX", engine, gtp, activeWeight, true))));
+                  Lizzie.config.uiConfig.put("default-engine", 0);
+                  Lizzie.config.uiConfig.put(
+                      "katago-quick-analysis-model-path", quickModel.toString());
+                  Lizzie.config.quickAnalysisLightweightModelEnabled = true;
+                  Lizzie.config.analysisReuseCurrentEngine = false;
+                  String command =
+                      KataGoAutoSetupHelper.resolveQuickAnalysisEngineCommand().orElseThrow();
+
+                  List<String> launch =
+                      KataGoRuntimeHelper.prepareBundledLaunchCommand(
+                          Utils.splitCommand(command),
+                          engine,
+                          KataGoRuntimeHelper.LaunchPurpose.ANALYSIS);
+
+                  assertEquals(
+                      backend,
+                      KataGoCommandSpec.parse(launch).overrideValue("onnxProvider").orElse(""));
                 }));
   }
 

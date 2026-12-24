@@ -2491,6 +2491,13 @@ public final class KataGoRuntimeHelper {
       launchExecutable = companion;
     }
     launchCommand = kernelChoice.withLaunchOverrides(launchCommand, launchExecutable, purpose);
+    launchCommand =
+        KataGoOnnxOptions.withMissingOptions(
+            launchCommand,
+            launchExecutable,
+            findCommandPaths(launchCommand, "-config", "--config"),
+            Lizzie.config.getRuntimeWorkDirectory().toPath(),
+            cancelled);
 
     boolean openClFp32Compatibility =
         shouldUseOpenClFp32Compatibility(launchCommand, enginePath, cancelled, started);
