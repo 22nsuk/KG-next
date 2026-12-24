@@ -3928,19 +3928,16 @@ public class EngineManager {
         engineData.stream().filter(EngineManager::canStartEngine).toList();
     EngineData selectedEngineData = stoppedEngines.findPrimary(startable, pair);
     EngineData selectedSecondaryData = stoppedEngines.findSecondary(startable, selectedEngineData);
-    // Beside a secondary, the entry that takes over is started together with it.
-    boolean takesOver = selectedEngineData == null && preIndex >= 0 && pair;
-    if (takesOver) {
-      selectedEngineData = successorOfPrimary(startable, preIndex, selectedSecondaryData);
+    EngineData successor =
+        selectedEngineData == null && preIndex >= 0
+            ? successorOfPrimary(startable, preIndex, pair ? selectedSecondaryData : null)
+            : null;
+    // Beside a secondary, the entry that takes over is started together with it. A single engine is
+    // replaced by a switch once the list is installed.
+    if (pair && successor != null) {
+      selectedEngineData = successor;
       if (selectedEngineData == selectedSecondaryData) selectedSecondaryData = null;
     }
-    // A single engine is replaced by a switch to the entry that is now in its place.
-    boolean switchesToPlace =
-        selectedEngineData == null
-            && !pair
-            && preIndex >= 0
-            && preIndex < engineData.size()
-            && startable.contains(engineData.get(preIndex));
     Board restoreBoard = Lizzie.board;
     Leelaz preparedTarget = null;
     Leelaz preparedMirror = null;
@@ -4178,7 +4175,9 @@ public class EngineManager {
       stopRemovedEngines();
       for (int i = 0; i < replacements.size(); i++) {
         Leelaz engine = replacements.get(i);
-        if (engine != preparedTarget && engine != preparedMirror && engine.preload
+        // The switch to the successor starts it, and is refused while a preload does.
+        boolean succeeds = successor != null && i == successor.index;
+        if (engine != preparedTarget && engine != preparedMirror && !succeeds && engine.preload
             && !engine.isBenchmark()) {
           dispatchInitialEnginePreload(engine, i);
         }
@@ -4192,7 +4191,9 @@ public class EngineManager {
           throw failure;
         }
       }
-      if (switchesToPlace && canUseCatalog(replacements)) switchEngine(preIndex, true);
+      if (!pair && successor != null && canUseCatalog(replacements)) {
+        switchEngine(successor.index, true);
+      }
       synchronized (ENGINE_SELECTION_STATE_LOCK) {
         // A save may have refused the request. An accepted one has already settled what was owed.
         if (canInstallCatalog(generation)) owedReplacement = null;
@@ -6468,8 +6469,8 @@ public class EngineManager {
       int slot, String primaryId, String primaryName, String secondaryId, String secondaryName,
       boolean resumePonder) {
     /**
-     * In a pair another entry takes over when the primary's own is gone. A single engine has no such
-     * choice, so there any entry with the name will do, the primary's own first.
+     * A single engine goes on with any entry that has its name, its own first. In a pair such an
+     * entry is another engine, which may be the secondary.
      */
     private EngineData findPrimary(List<EngineData> entries, boolean pair) {
       EngineData named = null;

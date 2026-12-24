@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import featurecat.lizzie.TestTempFolders;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
@@ -22,7 +23,7 @@ class WorkDirectoryResolverTest {
 
   @Test
   void explicitWorkDirIsUsedAndCreatesSave() throws Exception {
-    Path workDir = Files.createTempDirectory("lizzie-explicit-work");
+    Path workDir = TestTempFolders.create("lizzie-explicit-work");
     WorkDirectoryEnvironment environment =
         environment(false, workDir.getParent(), workDir.getParent(), workDir.toString());
 
@@ -34,7 +35,7 @@ class WorkDirectoryResolverTest {
 
   @Test
   void writableCwdIsUsedOnNonWindows() throws Exception {
-    Path cwd = Files.createTempDirectory("lizzie-writable-cwd");
+    Path cwd = TestTempFolders.create("lizzie-writable-cwd");
     WorkDirectoryEnvironment environment = environment(false, cwd.getParent(), cwd, "");
 
     WorkDirectoryResolution resolution = WorkDirectoryResolver.resolve(environment);
@@ -47,8 +48,8 @@ class WorkDirectoryResolverTest {
   @DisabledOnOs(OS.WINDOWS)
   void nonWritableInstalledLocationFallsBackWithoutUsingCwd() throws Exception {
     Assumptions.assumeTrue(Files.getFileStore(Path.of("/tmp")).supportsFileAttributeView("posix"));
-    Path home = Files.createTempDirectory("lizzie-home");
-    Path installed = Files.createTempDirectory("lizzie-installed");
+    Path home = TestTempFolders.create("lizzie-home");
+    Path installed = TestTempFolders.create("lizzie-installed");
     Files.setPosixFilePermissions(installed, PosixFilePermissions.fromString("r-xr-xr-x"));
     try {
       WorkDirectoryEnvironment environment = environment(false, home, installed, "");
@@ -69,7 +70,7 @@ class WorkDirectoryResolverTest {
 
   @Test
   void windowsPortableLayoutUsesUserData() throws Exception {
-    Path portableRoot = Files.createTempDirectory("lizzie-portable");
+    Path portableRoot = TestTempFolders.create("lizzie-portable");
     Files.writeString(portableRoot.resolve(".lizzie-portable"), "portable");
     WorkDirectoryEnvironment environment =
         new WorkDirectoryEnvironment(
@@ -90,9 +91,9 @@ class WorkDirectoryResolverTest {
 
   @Test
   void windowsFallbackUsesSharedPublicDocuments() throws Exception {
-    Path home = Files.createTempDirectory("lizzie-win-home");
-    Path cwd = Files.createTempDirectory("lizzie-win-cwd");
-    Path publicRoot = Files.createTempDirectory("lizzie-public");
+    Path home = TestTempFolders.create("lizzie-win-home");
+    Path cwd = TestTempFolders.create("lizzie-win-cwd");
+    Path publicRoot = TestTempFolders.create("lizzie-public");
     WorkDirectoryEnvironment environment =
         new WorkDirectoryEnvironment(
             true, home.toString(), cwd.toString(), "", publicRoot.toString(), null, List.of(cwd));
@@ -110,8 +111,8 @@ class WorkDirectoryResolverTest {
   @DisabledOnOs(OS.WINDOWS)
   void migratedLegacyConfigMovesToPreferredHomeDirectory() throws Exception {
     Assumptions.assumeTrue(Files.getFileStore(Path.of("/tmp")).supportsFileAttributeView("posix"));
-    Path home = Files.createTempDirectory("lizzie-migrate-home");
-    Path installed = Files.createTempDirectory("lizzie-migrate-installed");
+    Path home = TestTempFolders.create("lizzie-migrate-home");
+    Path installed = TestTempFolders.create("lizzie-migrate-installed");
     Files.setPosixFilePermissions(installed, PosixFilePermissions.fromString("r-xr-xr-x"));
     Path legacy = home.resolve(WorkDirectoryResolver.LEGACY_USER_WORK_DIR_NAME);
     Files.createDirectories(legacy.resolve("save"));
@@ -135,7 +136,7 @@ class WorkDirectoryResolverTest {
 
   @Test
   void bundledEngineWindowsCwdStaysPortable() throws Exception {
-    Path cwd = Files.createTempDirectory("lizzie-bundled");
+    Path cwd = TestTempFolders.create("lizzie-bundled");
     Files.createDirectories(cwd.resolve("engines"));
     Files.createDirectories(cwd.resolve("weights"));
     WorkDirectoryEnvironment environment =
@@ -163,7 +164,7 @@ class WorkDirectoryResolverTest {
 
   @Test
   void resolverDoesNotPrintDiagnostics() throws Exception {
-    Path workDir = Files.createTempDirectory("lizzie-silent-work");
+    Path workDir = TestTempFolders.create("lizzie-silent-work");
     PrintStream original = System.out;
     ByteArrayOutputStream captured = new ByteArrayOutputStream();
     System.setOut(new PrintStream(captured, true, StandardCharsets.UTF_8));
@@ -178,7 +179,7 @@ class WorkDirectoryResolverTest {
 
   @Test
   void windowsPortableMarkerKeepsMutableDataInsideExtractedFolder() throws Exception {
-    Path tempRoot = Files.createTempDirectory("lizzie-portable-root");
+    Path tempRoot = TestTempFolders.create("lizzie-portable-root");
     Path portableRoot = Files.createDirectories(tempRoot.resolve("KG-next 围棋"));
     Files.writeString(portableRoot.resolve(".lizzie-portable"), "portable");
     Files.createDirectories(portableRoot.resolve("app"));
@@ -199,14 +200,14 @@ class WorkDirectoryResolverTest {
 
   @Test
   void migratedConfigIsCopiedIntoPortableUserData() throws Exception {
-    Path previous = Files.createTempDirectory("lizzie-prev-data");
+    Path previous = TestTempFolders.create("lizzie-prev-data");
     Files.writeString(
         previous.resolve("config.txt"),
         new JSONObject()
             .put("ui", new JSONObject())
             .put("leelaz", new JSONObject().put("engine-command-list", List.of("katago")))
             .toString(2));
-    Path currentRoot = Files.createTempDirectory("lizzie-current-portable");
+    Path currentRoot = TestTempFolders.create("lizzie-current-portable");
     Files.writeString(currentRoot.resolve(".lizzie-portable"), "portable");
 
     Path workDir =

@@ -17,6 +17,7 @@ import featurecat.lizzie.AppLocale;
 import featurecat.lizzie.Config;
 import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.TestTempFolders;
 import featurecat.lizzie.gui.EngineData;
 import featurecat.lizzie.logging.LogCategories;
 import featurecat.lizzie.logging.LoggingLimits;
@@ -51,7 +52,7 @@ public class KataGoAutoSetupHelperTest {
   @CsvSource({"false,false", "false,true", "true,false", "true,true"})
   void applyingCudaVariantPreservesSiblingAndManualSettings(boolean cuda13, boolean remoteAnalysis)
       throws Exception {
-    Path root = Files.createTempDirectory("katago-cuda-variant-selection");
+    Path root = TestTempFolders.create("katago-cuda-variant-selection");
     Path first = touch(root.resolve("engines/katago/windows-x64/katago.exe"));
     Path second = touch(root.resolve("engines/katago/windows-x64-nvidia-cuda13/katago.exe"));
     Path gtp = touch(root.resolve("engines/katago/configs/gtp.cfg"));
@@ -139,7 +140,7 @@ public class KataGoAutoSetupHelperTest {
   @ValueSource(booleans = {false, true})
   void creatingMissingCudaVariantDoesNotClaimSiblingOrUserProfiles(boolean cuda13)
       throws Exception {
-    Path root = Files.createTempDirectory("katago-new-cuda-variant");
+    Path root = TestTempFolders.create("katago-new-cuda-variant");
     Path first = touch(root.resolve("engines/katago/windows-x64/katago.exe"));
     Path second = touch(root.resolve("engines/katago/windows-x64-nvidia-cuda13/katago.exe"));
     Path gtp = touch(root.resolve("engines/katago/configs/gtp.cfg"));
@@ -194,7 +195,7 @@ public class KataGoAutoSetupHelperTest {
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void addedWeightProfileRetainsRenamedOwnerForEachCudaVariant(boolean cuda13) throws Exception {
-    Path root = Files.createTempDirectory("katago-cuda-weight-profile");
+    Path root = TestTempFolders.create("katago-cuda-weight-profile");
     Path first = touch(root.resolve("engines/katago/windows-x64/katago.exe"));
     Path second = touch(root.resolve("engines/katago/windows-x64-nvidia-cuda13/katago.exe"));
     Path gtp = touch(root.resolve("engines/katago/configs/gtp.cfg"));
@@ -255,7 +256,7 @@ public class KataGoAutoSetupHelperTest {
   @ValueSource(booleans = {false, true})
   void explicitSavedProfileSelectionKeepsItsIdentityAmongMatchingCommands(boolean cuda13)
       throws Exception {
-    Path root = Files.createTempDirectory("katago-saved-profile-selection");
+    Path root = TestTempFolders.create("katago-saved-profile-selection");
     Path engine = touch(root.resolve("engines/katago")
         .resolve(cuda13 ? "windows-x64-nvidia-cuda13" : "windows-x64").resolve("katago.exe"));
     Path gtp = touch(root.resolve("engines/katago/configs/gtp.cfg"));
@@ -302,7 +303,7 @@ public class KataGoAutoSetupHelperTest {
   @ValueSource(booleans = {false, true})
   void lastEngineStartupPreservesTheSeparateDefaultProfile(boolean differentCudaVariant)
       throws Exception {
-    Path root = Files.createTempDirectory("katago-last-engine-preservation");
+    Path root = TestTempFolders.create("katago-last-engine-preservation");
     Path first = touch(root.resolve("engines/katago/windows-x64/katago.exe"));
     Path last = differentCudaVariant
         ? touch(root.resolve("engines/katago/windows-x64-nvidia-cuda13/katago.exe")) : first;
@@ -359,7 +360,7 @@ public class KataGoAutoSetupHelperTest {
   @Test
   void automaticRepairPreservesBothCudaVariantsWhenBoardAndAnalysisUseDifferentEngines()
       throws Exception {
-    Path root = Files.createTempDirectory("katago-dual-cuda-repair");
+    Path root = TestTempFolders.create("katago-dual-cuda-repair");
     Path cuda12 = touch(root.resolve("engines/katago/windows-x64/katago.exe"));
     Path cuda13 = touch(root.resolve("engines/katago/windows-x64-nvidia-cuda13/katago.exe"));
     Path gtp = touch(root.resolve("engines/katago/configs/gtp.cfg"));
@@ -394,7 +395,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void switchingPortableWeightRetainsBundledAndDownloadedCatalogCandidates() throws Exception {
-    Path root = Files.createTempDirectory("katago-switch-catalog");
+    Path root = TestTempFolders.create("katago-switch-catalog");
     Path app = Files.createDirectories(root.resolve("app"));
     Path work = Files.createDirectories(root.resolve("user-data"));
     touch(root.resolve(".lizzie-portable"));
@@ -420,7 +421,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void discoversCompleteExternalKataGoFromDefaultEngineAsOneCoherentProfile() throws Exception {
-    Path root = Files.createTempDirectory("katago-discovery-external");
+    Path root = TestTempFolders.create("katago-discovery-external");
     Path external = Files.createDirectories(root.resolve("外部 KataGo 有空格"));
     Path engine = touch(external.resolve(testKataGoBinaryName()));
     Path configs = Files.createDirectories(external.resolve("configs"));
@@ -449,7 +450,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void resolvesRelativeConfigAndWeightAgainstExecutableDirectory() throws Exception {
-    Path root = Files.createTempDirectory("katago-discovery-relative");
+    Path root = TestTempFolders.create("katago-discovery-relative");
     Path external = Files.createDirectories(root.resolve("engine dir"));
     Path engine = touch(external.resolve(testKataGoBinaryName()));
     Path configs = Files.createDirectories(external.resolve("configs"));
@@ -484,7 +485,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void skipsRemoteDefaultCandidateAndUsesLocalDefaultFlag() throws Exception {
-    Path root = Files.createTempDirectory("katago-discovery-remote-skip");
+    Path root = TestTempFolders.create("katago-discovery-remote-skip");
     Path local = Files.createDirectories(root.resolve("local"));
     Path engine = touch(local.resolve(testKataGoBinaryName()));
     Path gtp = touch(local.resolve("configs").resolve("gtp.cfg"));
@@ -513,7 +514,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void startupEngineTakesPriorityOverTheDefaultEngine() throws Exception {
-    Path root = Files.createTempDirectory("katago-discovery-startup-priority");
+    Path root = TestTempFolders.create("katago-discovery-startup-priority");
     Path startup = Files.createDirectories(root.resolve("startup"));
     Path startupEngine = touch(startup.resolve(testKataGoBinaryName()));
     Path startupGtp = touch(startup.resolve("configs").resolve("gtp.cfg"));
@@ -549,7 +550,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void discoversRememberedSetupBeforeIndependentAnalysisCommand() throws Exception {
-    Path root = Files.createTempDirectory("katago-discovery-remembered-priority");
+    Path root = TestTempFolders.create("katago-discovery-remembered-priority");
     Path remembered = Files.createDirectories(root.resolve("remembered"));
     Path rememberedEngine = touch(remembered.resolve(testKataGoBinaryName()));
     Path rememberedGtp = touch(remembered.resolve("configs").resolve("gtp.cfg"));
@@ -588,7 +589,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void discoversACompleteIndependentAnalysisCommand() throws Exception {
-    Path root = Files.createTempDirectory("katago-discovery-analysis-command");
+    Path root = TestTempFolders.create("katago-discovery-analysis-command");
     Path engine = touch(root.resolve("analysis").resolve(testKataGoBinaryName()));
     Path analysisConfig =
         touch(root.resolve("analysis").resolve("configs").resolve("analysis.cfg"));
@@ -620,7 +621,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void doesNotTreatAnotherGtpEngineAsLocalKataGo() throws Exception {
-    Path root = Files.createTempDirectory("katago-discovery-non-katago");
+    Path root = TestTempFolders.create("katago-discovery-non-katago");
     touch(root.resolve("PROJECT_INFO.txt"));
     Path engine = touch(root.resolve("other-engine").resolve("leela-zero"));
     Path config = touch(root.resolve("other-engine").resolve("configs").resolve("gtp.cfg"));
@@ -644,7 +645,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void incompleteExternalProfileFallsBackWithoutMixingBundledFiles() throws Exception {
-    Path root = Files.createTempDirectory("katago-discovery-no-mix");
+    Path root = TestTempFolders.create("katago-discovery-no-mix");
     Path external = Files.createDirectories(root.resolve("external"));
     Path externalEngine = touch(external.resolve(testKataGoBinaryName()));
     Path externalGtp = touch(external.resolve("configs").resolve("gtp.cfg"));
@@ -690,7 +691,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void recognizesNoEngineAndStandaloneCoreUpdatePackages() throws Exception {
-    Path noEngine = Files.createTempDirectory("katago-no-engine-package");
+    Path noEngine = TestTempFolders.create("katago-no-engine-package");
     Files.writeString(
         noEngine.resolve("lizzieyzy-next-installed-manifest.json"),
         "{\"platform\":\"windows\",\"flavor\":\"without.engine\"}");
@@ -701,7 +702,7 @@ public class KataGoAutoSetupHelperTest {
                 KataGoAutoSetupHelper.PackageFlavor.WITHOUT_ENGINE,
                 KataGoAutoSetupHelper.inspectLocalKataGo().packageFlavor));
 
-    Path coreUpdate = Files.createTempDirectory("katago-core-update-package");
+    Path coreUpdate = TestTempFolders.create("katago-core-update-package");
     Files.writeString(coreUpdate.resolve("lizzieyzy-next-core-update-manifest.json"), "{}");
     withUserDirAndConfig(
         coreUpdate,
@@ -710,7 +711,7 @@ public class KataGoAutoSetupHelperTest {
                 KataGoAutoSetupHelper.PackageFlavor.CORE_UPDATE_ONLY,
                 KataGoAutoSetupHelper.inspectLocalKataGo().packageFlavor));
 
-    Path incomplete = Files.createTempDirectory("katago-incomplete-package");
+    Path incomplete = TestTempFolders.create("katago-incomplete-package");
     Files.writeString(
         incomplete.resolve("lizzieyzy-next-installed-manifest.json"),
         "{\"platform\":\"windows\",\"flavor\":\"opencl\"}");
@@ -736,7 +737,7 @@ public class KataGoAutoSetupHelperTest {
     };
     for (Object[] testCase : cases) {
       String flavor = (String) testCase[0];
-      Path root = Files.createTempDirectory("katago-package-" + flavor.replace('.', '-'));
+      Path root = TestTempFolders.create("katago-package-" + flavor.replace('.', '-'));
       Files.writeString(
           root.resolve("lizzieyzy-next-installed-manifest.json"),
           "{\"platform\":\"windows\",\"flavor\":\"" + flavor + "\"}");
@@ -806,7 +807,7 @@ public class KataGoAutoSetupHelperTest {
       {"2026-12-07-windows64.with-katago.portable", "KG-next", "with-katago", "WITH_KATAGO"},
       {"2026-12-07-linux64.with-katago", null, null, "WITH_KATAGO"}
     };
-    Path downloads = Files.createTempDirectory("kg-release-folders");
+    Path downloads = TestTempFolders.create("kg-release-folders");
     for (Object[] testCase : cases) {
       String assetFolder = (String) testCase[0];
       String appFolder = (String) testCase[1];
@@ -842,7 +843,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void discoversJpackagePortableAssetsInsideAppDirectory() throws Exception {
-    Path portableRoot = Files.createTempDirectory("katago-jpackage-portable");
+    Path portableRoot = TestTempFolders.create("katago-jpackage-portable");
     Path app = Files.createDirectories(portableRoot.resolve("app"));
     Path workDir = Files.createDirectories(portableRoot.resolve("user-data"));
     touch(portableRoot.resolve(".lizzie-portable"));
@@ -882,7 +883,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void resolvesSavedRelativeCommandAgainstJpackageAppDirectory() throws Exception {
-    Path portableRoot = Files.createTempDirectory("katago-jpackage-relative-command");
+    Path portableRoot = TestTempFolders.create("katago-jpackage-relative-command");
     Path app = Files.createDirectories(portableRoot.resolve("app"));
     Path workDir = Files.createDirectories(portableRoot.resolve("user-data"));
     touch(portableRoot.resolve(".lizzie-portable"));
@@ -939,7 +940,7 @@ public class KataGoAutoSetupHelperTest {
     Path relativeEngine = jvmWorkingDirectory.relativize(shadowEngine);
 
     try {
-      Path packageRoot = Files.createTempDirectory("katago-contextual-relative-command");
+      Path packageRoot = TestTempFolders.create("katago-contextual-relative-command");
       touch(packageRoot.resolve("PROJECT_INFO.txt"));
       Path workDir = Files.createDirectories(packageRoot.resolve("user-data"));
       Path packagedEngine = touch(packageRoot.resolve(relativeEngine));
@@ -981,7 +982,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void repairsMissingAnalysisConfigOnlyAfterExplicitRequest() throws Exception {
-    Path root = Files.createTempDirectory("katago-analysis-repair");
+    Path root = TestTempFolders.create("katago-analysis-repair");
     Path engine = touch(root.resolve("external").resolve(testKataGoBinaryName()));
     Path gtp = touch(root.resolve("external").resolve("configs").resolve("gtp.cfg"));
     Path weight = touch(root.resolve("external").resolve("weight.bin.gz"));
@@ -1005,11 +1006,11 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void manualExternalSelectionDoesNotBorrowBundledConfigOrWeight() throws Exception {
-    Path appRoot = Files.createTempDirectory("katago-manual-no-mix-app");
+    Path appRoot = TestTempFolders.create("katago-manual-no-mix-app");
     touch(appRoot.resolve("PROJECT_INFO.txt"));
     touch(appRoot.resolve("engines").resolve("katago").resolve("configs").resolve("gtp.cfg"));
     touch(appRoot.resolve("weights").resolve("bundled.bin.gz"));
-    Path externalRoot = Files.createTempDirectory("katago-manual-no-mix-external");
+    Path externalRoot = TestTempFolders.create("katago-manual-no-mix-external");
     Path externalEngine = touch(externalRoot.resolve(testKataGoBinaryName()));
 
     withUserDirAndConfig(
@@ -1031,7 +1032,7 @@ public class KataGoAutoSetupHelperTest {
   @Test
   void validatesAWorkingKataGoExecutableWithoutBlockingTheCallerIndefinitely() throws Exception {
     assumeFalse(System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win"));
-    Path root = Files.createTempDirectory("katago-version-validation");
+    Path root = TestTempFolders.create("katago-version-validation");
     Path engine = root.resolve("katago");
     Files.writeString(engine, "#!/bin/sh\nprintf 'KataGo test version\\n'\n");
     assertTrue(engine.toFile().setExecutable(true));
@@ -1046,7 +1047,7 @@ public class KataGoAutoSetupHelperTest {
   @Test
   void versionProbeFailurePreservesErrorOutput() throws Exception {
     assumeFalse(System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win"));
-    Path root = Files.createTempDirectory("katago-version-failure");
+    Path root = TestTempFolders.create("katago-version-failure");
     Path engine = root.resolve("katago");
     Files.writeString(engine, "#!/bin/sh\nprintf 'missing fixture.dll\\n' >&2\nexit 7\n");
     assertTrue(engine.toFile().setExecutable(true));
@@ -1059,7 +1060,7 @@ public class KataGoAutoSetupHelperTest {
   @Test
   void timesOutAHungKataGoExecutableWithinTheConfiguredBound() throws Exception {
     assumeFalse(System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win"));
-    Path root = Files.createTempDirectory("katago-version-timeout");
+    Path root = TestTempFolders.create("katago-version-timeout");
     Path engine = root.resolve("katago");
     Files.writeString(engine, "#!/bin/sh\nsleep 30\n");
     assertTrue(engine.toFile().setExecutable(true));
@@ -1075,7 +1076,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void trustsTheMatchingCurrentEngineInsteadOfLaunchingASecondCudaProbe() throws Exception {
-    Path root = Files.createTempDirectory("katago-active-engine");
+    Path root = TestTempFolders.create("katago-active-engine");
     Path katagoRoot = Files.createDirectories(root.resolve("engines").resolve("katago"));
     Path engineDir = Files.createDirectories(katagoRoot.resolve("windows-x64"));
     Path engine = touch(engineDir.resolve("katago.exe"));
@@ -1096,7 +1097,7 @@ public class KataGoAutoSetupHelperTest {
     KataGoAssetCatalog.Asset fork = catalog.asset("windows-nvidia");
     Path engineDir =
         Files.createDirectories(
-            Files.createTempDirectory("katago-fork-engine").resolve("engines/katago/windows-x64"));
+            TestTempFolders.create("katago-fork-engine").resolve("engines/katago/windows-x64"));
     Path engine = touch(engineDir.resolve("katago.exe"));
     Path manifest = engineDir.resolve("lizzieyzy-next-katago-engine-manifest.txt");
     Files.writeString(manifest, catalog.engineManifestText(fork));
@@ -1126,7 +1127,7 @@ public class KataGoAutoSetupHelperTest {
   @Test
   void retriesOneTransientVersionProbeFailure() throws Exception {
     assumeFalse(System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win"));
-    Path root = Files.createTempDirectory("katago-version-retry");
+    Path root = TestTempFolders.create("katago-version-retry");
     Path marker = root.resolve("first-attempt");
     Path engine = root.resolve("katago");
     Files.writeString(
@@ -1149,7 +1150,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void doesNotTrustAnActiveSessionUsingADifferentExecutable() throws Exception {
-    Path root = Files.createTempDirectory("katago-active-other-engine");
+    Path root = TestTempFolders.create("katago-active-other-engine");
     Path runningEngine = touch(root.resolve("running-katago"));
     Path brokenEngine = touch(root.resolve("broken-katago"));
 
@@ -1523,7 +1524,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void strongestRefreshDoesNotChangeTheDefaultOrPersistAStaleOnlineResult() throws Exception {
-    Path root = Files.createTempDirectory("katago-strongest-refresh");
+    Path root = TestTempFolders.create("katago-strongest-refresh");
     Files.writeString(root.resolve("config.txt"), "{\"user-setting\":\"preserve\"}");
     try (RoutesFixtureServer server =
         RoutesFixtureServer.start(
@@ -1717,7 +1718,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void transformerWeightDownloadResumesAndVerifiesChecksum() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-transformer-resume");
+    Path tempRoot = TestTempFolders.create("katago-transformer-resume");
     byte[] modelBytes = repeatedBytes(32 * 1024, (byte) 23);
     int partialSize = 7 * 1024;
     try (RangeFixtureServer server = RangeFixtureServer.start(modelBytes)) {
@@ -1753,7 +1754,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void cleanlyTruncatedTransformerDownloadKeepsPartialForNextResume() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-transformer-truncated");
+    Path tempRoot = TestTempFolders.create("katago-transformer-truncated");
     byte[] modelBytes = repeatedBytes(32 * 1024, (byte) 29);
     int partialSize = 7 * 1024;
     try (FixtureServer truncated =
@@ -1784,7 +1785,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void aWeightListedWithoutSizeOrDigestIsNotInstalledFromACutOffPartial() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-scraped-truncated");
+    Path tempRoot = TestTempFolders.create("katago-scraped-truncated");
     byte[] raw = new byte[3 * 1024 * 1024];
     new java.util.Random(11).nextBytes(raw);
     java.io.ByteArrayOutputStream gzip = new java.io.ByteArrayOutputStream();
@@ -1826,7 +1827,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void transformerWeightChecksumFailureDeletesDamagedPartialFile() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-transformer-bad-sha");
+    Path tempRoot = TestTempFolders.create("katago-transformer-bad-sha");
     byte[] modelBytes = repeatedBytes(16 * 1024, (byte) 31);
     try (FixtureServer server = FixtureServer.start(modelBytes)) {
       withUserDirAndConfig(
@@ -1856,7 +1857,7 @@ public class KataGoAutoSetupHelperTest {
   @ParameterizedTest
   @ValueSource(strings = {"truncated", "crc", "size-only-crc"})
   void invalidUnpinnedDownloadsAreNotInstalledAndCanBeRetried(String damage) throws Exception {
-    Path root = Files.createTempDirectory("katago-unpinned-invalid");
+    Path root = TestTempFolders.create("katago-unpinned-invalid");
     byte[] modelBytes = gzipFixtureBytes();
     byte[] broken = modelBytes.clone();
     if (damage.equals("truncated")) {
@@ -1904,7 +1905,7 @@ public class KataGoAutoSetupHelperTest {
   @ValueSource(booleans = {true, false})
   void cancelledUnpinnedDownloadKeepsPartialWithoutChangingHumanSlSelection(boolean beforeStart)
       throws Exception {
-    Path root = Files.createTempDirectory("katago-unpinned-cancel");
+    Path root = TestTempFolders.create("katago-unpinned-cancel");
     byte[] modelBytes = gzipFixtureBytes();
     try (RangeFixtureServer server = RangeFixtureServer.start(modelBytes)) {
       withUserDirAndConfig(
@@ -1950,7 +1951,7 @@ public class KataGoAutoSetupHelperTest {
   @ParameterizedTest
   @ValueSource(strings = {"../outside", "..\\outside", "C:outside"})
   void unsafeDownloadNamesAreRejectedBeforeNetworkOrFileMutation(String name) throws Exception {
-    Path root = Files.createTempDirectory("katago-unsafe-download");
+    Path root = TestTempFolders.create("katago-unsafe-download");
     try (RangeFixtureServer server = RangeFixtureServer.start(new byte[] {1})) {
       withUserDirAndConfig(
           root,
@@ -1973,7 +1974,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void cachedCompletePartialIsVerifiedAndInstalledWithoutNetwork() throws Exception {
-    Path root = Files.createTempDirectory("katago-unpinned-complete");
+    Path root = TestTempFolders.create("katago-unpinned-complete");
     byte[] modelBytes = gzipFixtureBytes();
     try (RangeFixtureServer server = RangeFixtureServer.start(modelBytes)) {
       withUserDirAndConfig(
@@ -2031,8 +2032,8 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void existingVerifiedWeightEmitsSuccessfulExistingFileStage() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-weight-existing-diag");
-    Path logDir = Files.createTempDirectory("katago-weight-existing-logs");
+    Path tempRoot = TestTempFolders.create("katago-weight-existing-diag");
+    Path logDir = TestTempFolders.create("katago-weight-existing-logs");
     byte[] modelBytes = repeatedBytes(16 * 1024, (byte) 19);
     LoggingRuntime.initialize(
         new WorkDirectoryResolution(logDir, List.of()),
@@ -2069,8 +2070,8 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void weightChecksumFailureStopsAtVerifyStage() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-weight-verify-diag");
-    Path logDir = Files.createTempDirectory("katago-weight-verify-logs");
+    Path tempRoot = TestTempFolders.create("katago-weight-verify-diag");
+    Path logDir = TestTempFolders.create("katago-weight-verify-logs");
     byte[] modelBytes = repeatedBytes(16 * 1024, (byte) 31);
     LoggingRuntime.initialize(
         new WorkDirectoryResolution(logDir, List.of()),
@@ -2111,7 +2112,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void quickAnalysisModelDownloadResumesIntoHiddenDirectoryAndEnablesIt() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-quick-model-resume");
+    Path tempRoot = TestTempFolders.create("katago-quick-model-resume");
     byte[] modelBytes = repeatedBytes(24 * 1024, (byte) 37);
     int partialSize = 6 * 1024;
     try (RangeFixtureServer server = RangeFixtureServer.start(modelBytes)) {
@@ -2154,7 +2155,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void quickAnalysisModelChecksumFailureDoesNotEnableOrExposePartialFile() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-quick-model-bad-sha");
+    Path tempRoot = TestTempFolders.create("katago-quick-model-bad-sha");
     byte[] modelBytes = repeatedBytes(12 * 1024, (byte) 41);
     try (RangeFixtureServer server = RangeFixtureServer.start(modelBytes)) {
       withQuickAnalysisDownloadProperties(
@@ -2229,7 +2230,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void quickAnalysisCommandUsesHiddenModelWithoutEditingNormalEngineList() throws Exception {
-    Path root = Files.createTempDirectory("katago-quick-model-command");
+    Path root = TestTempFolders.create("katago-quick-model-command");
     byte[] modelBytes = repeatedBytes(16 * 1024, (byte) 43);
     Path engine = touch(root.resolve("engine").resolve(testKataGoBinaryName()));
     Path gtp = touch(root.resolve("engine").resolve("configs").resolve("gtp.cfg"));
@@ -2290,7 +2291,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void importWeightCopiesToLocalWeightsWithoutChangingPreferredWeight() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-import-weight");
+    Path tempRoot = TestTempFolders.create("katago-import-weight");
     Path source = Files.write(tempRoot.resolve("custom.bin.gz"), new byte[] {1, 2, 3, 4});
 
     withUserDirAndConfig(
@@ -2310,7 +2311,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void importedWeightDoesNotReplaceWeightConfiguredByDefaultEngine() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-import-keeps-active");
+    Path tempRoot = TestTempFolders.create("katago-import-keeps-active");
     Path appRoot = Files.createDirectories(tempRoot.resolve("portable with spaces"));
     Path workDir = Files.createDirectories(appRoot.resolve("user-data"));
     Path engine =
@@ -2360,7 +2361,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void importHumanSlModelCopiesToSeparateDirectoryAndDoesNotChangeActiveWeight() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-import-humansl");
+    Path tempRoot = TestTempFolders.create("katago-import-humansl");
     Path source = Files.write(tempRoot.resolve("custom-human.bin.gz"), new byte[2 * 1024 * 1024]);
     Path weight = touch(tempRoot.resolve("weights").resolve("default.bin.gz"));
 
@@ -2388,7 +2389,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void inspectHumanSlModelUsesRememberedPathBeforeDirectoryScan() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-humansl-status");
+    Path tempRoot = TestTempFolders.create("katago-humansl-status");
     Path first = touchModel(tempRoot.resolve("human-sl-models").resolve("first-human.bin.gz"));
     Path remembered = touchModel(tempRoot.resolve("external").resolve("remembered-human.bin.gz"));
 
@@ -2409,7 +2410,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void inspectHumanSlModelPrefersBundledDefaultFile() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-humansl-bundled");
+    Path tempRoot = TestTempFolders.create("katago-humansl-bundled");
     Path olderCustom =
         touchModel(tempRoot.resolve("human-sl-models").resolve("custom-human.bin.gz"));
     byte[] officialBytes = repeatedBytes(4096, (byte) 3);
@@ -2440,7 +2441,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void inspectHumanSlModelFindsBundledFileFromAppRootWithoutEngine() throws Exception {
-    Path appRoot = Files.createTempDirectory("katago-humansl-app-root");
+    Path appRoot = TestTempFolders.create("katago-humansl-app-root");
     Path workDir = Files.createDirectories(appRoot.resolve("user-data"));
     Path processDir = Files.createDirectories(workDir.resolve("cwd"));
     byte[] officialBytes = repeatedBytes(4096, (byte) 5);
@@ -2471,7 +2472,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void inspectLocalSetupKeepsAppRootWhenWorkingDirHasHumanSlModels() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-humansl-app-root-priority");
+    Path tempRoot = TestTempFolders.create("katago-humansl-app-root-priority");
     Path appRoot = Files.createDirectories(tempRoot.resolve("app"));
     Path workDir = Files.createDirectories(appRoot.resolve("user-data"));
     Path processDir = Files.createDirectories(workDir.resolve("cwd"));
@@ -2520,7 +2521,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void downloadingHumanSlAfterCustomWeightKeepsCompleteAppRoot() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-humansl-download-root-priority");
+    Path tempRoot = TestTempFolders.create("katago-humansl-download-root-priority");
     Path appRoot = Files.createDirectories(tempRoot.resolve("app"));
     Path workDir = Files.createDirectories(appRoot.resolve("user-data"));
     Path processDir = Files.createDirectories(workDir.resolve("cwd"));
@@ -2567,7 +2568,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void humanSlCandidatesPreferWorkingDirAncestorOverSeparateEngineRoot() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-humansl-candidate-roots");
+    Path tempRoot = TestTempFolders.create("katago-humansl-candidate-roots");
     Path portableRoot = Files.createDirectories(tempRoot.resolve("portable"));
     Path workDir = Files.createDirectories(portableRoot.resolve("user-data"));
     Path selectedAppRoot = Files.createDirectories(tempRoot.resolve("engine-app"));
@@ -2591,7 +2592,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void downloadHumanSlModelVerifiesChecksumAndRemembersPath() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-humansl-download");
+    Path tempRoot = TestTempFolders.create("katago-humansl-download");
     byte[] modelBytes = repeatedBytes(4096, (byte) 7);
     try (FixtureServer server = FixtureServer.start(modelBytes)) {
       withUserDirAndConfig(
@@ -2618,7 +2619,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void downloadHumanSlModelRejectsChecksumMismatchAndDeletesPartialFile() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-humansl-download-bad");
+    Path tempRoot = TestTempFolders.create("katago-humansl-download-bad");
     byte[] modelBytes = repeatedBytes(4096, (byte) 9);
     try (FixtureServer server = FixtureServer.start(modelBytes)) {
       withUserDirAndConfig(
@@ -2662,7 +2663,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void inspectHumanSlModelRejectsTruncatedOfficialModel() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-humansl-truncated");
+    Path tempRoot = TestTempFolders.create("katago-humansl-truncated");
     Files.createDirectories(tempRoot.resolve("human-sl-models"));
     Files.write(
         tempRoot.resolve("human-sl-models").resolve(KataGoAutoSetupHelper.HUMAN_SL_MODEL_FILE_NAME),
@@ -2674,7 +2675,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void inspectLocalSetupUsesConfiguredWorkDirectoryInsteadOfProcessDirectory() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-configured-workdir");
+    Path tempRoot = TestTempFolders.create("katago-configured-workdir");
     Path workDir = Files.createDirectories(tempRoot.resolve("portable").resolve("user-data"));
     Path processDir = Files.createDirectories(tempRoot.resolve("outside-process-dir"));
     Path engine =
@@ -2704,7 +2705,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void startupRepairDoesNotRewriteTensorRtProfileToCuda() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-tensorrt-repair");
+    Path tempRoot = TestTempFolders.create("katago-tensorrt-repair");
     Path cudaEngine =
         touch(
             tempRoot
@@ -2761,7 +2762,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void startupRepairLeavesRemoteComputeEngineAlone() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-remote-compute-repair");
+    Path tempRoot = TestTempFolders.create("katago-remote-compute-repair");
 
     withUserDirAndConfig(
         tempRoot,
@@ -2788,7 +2789,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void autoSetupRefreshPreservesUserEngineKomiAndSettings() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-preserve-engine-settings");
+    Path tempRoot = TestTempFolders.create("katago-preserve-engine-settings");
     Path engine =
         touch(
             tempRoot
@@ -2835,7 +2836,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void autoSetupReusesRenamedManagedEntryAndProtectsRepurposedCommand() throws Exception {
-    Path root = Files.createTempDirectory("katago-renamed-profile");
+    Path root = TestTempFolders.create("katago-renamed-profile");
     Path engine =
         touch(
             root.resolve("engines/katago")
@@ -2886,7 +2887,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void startupFallbackDoesNotClaimUnownedMissingCommands() throws Exception {
-    Path root = Files.createTempDirectory("katago-stale-custom-startup");
+    Path root = TestTempFolders.create("katago-stale-custom-startup");
     Path engine =
         touch(
             root.resolve("engines/katago")
@@ -2940,7 +2941,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void implicitStartupModePersistsAUsableDefaultDuringTheFirstAutoSetup() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-first-auto-setup-default");
+    Path tempRoot = TestTempFolders.create("katago-first-auto-setup-default");
     Path engine =
         touch(
             tempRoot
@@ -3003,7 +3004,7 @@ public class KataGoAutoSetupHelperTest {
             new boolean[] {false, true, false},
             new boolean[] {false, false, false},
             new boolean[] {false, false, true})) {
-      Path tempRoot = Files.createTempDirectory("katago-explicit-startup-mode");
+      Path tempRoot = TestTempFolders.create("katago-explicit-startup-mode");
       Path engine =
           touch(
               tempRoot
@@ -3039,7 +3040,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void addingDownloadedWeightsKeepsIndependentReusableEngineProfiles() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-independent-weight-engines");
+    Path tempRoot = TestTempFolders.create("katago-independent-weight-engines");
     touch(
         tempRoot
             .resolve("engines")
@@ -3111,7 +3112,7 @@ public class KataGoAutoSetupHelperTest {
 
   @Test
   void autoSetupDoesNotOverwriteUserManagedAnalysisCommand() throws Exception {
-    Path tempRoot = Files.createTempDirectory("katago-user-analysis-command");
+    Path tempRoot = TestTempFolders.create("katago-user-analysis-command");
     touch(
         tempRoot
             .resolve("engines")
