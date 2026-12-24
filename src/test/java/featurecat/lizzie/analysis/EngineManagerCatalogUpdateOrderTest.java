@@ -402,25 +402,23 @@ class EngineManagerCatalogUpdateOrderTest {
       String moment, String thread) throws Exception {
     enableProfileWrites();
     boolean saved = !moment.endsWith("save fails");
-    Runnable save =
-        () -> {
-          try {
-            if (!saved) {
-              // The save before this one has written the file.
-              Files.deleteIfExists(root.resolve("config.txt"));
-              Files.createDirectory(root.resolve("config.txt"));
-            }
-            ArrayList<EngineData> entries = Utils.getEngineData();
-            entries.get(0).name = "renamed";
-            if (saved) Utils.saveEngineSettings(entries);
-            else {
-              assertThrows(
-                  java.io.UncheckedIOException.class, () -> Utils.saveEngineSettings(entries));
-            }
-          } catch (IOException failure) {
-            throw new AssertionError(failure);
-          }
-        };
+    FutureTask<Void> save =
+        new FutureTask<>(
+            () -> {
+              if (!saved) {
+                // The save before this one has written the file.
+                Files.deleteIfExists(root.resolve("config.txt"));
+                Files.createDirectory(root.resolve("config.txt"));
+              }
+              ArrayList<EngineData> entries = Utils.getEngineData();
+              entries.get(0).name = "renamed";
+              if (saved) Utils.saveEngineSettings(entries);
+              else {
+                assertThrows(
+                    java.io.UncheckedIOException.class, () -> Utils.saveEngineSettings(entries));
+              }
+              return null;
+            });
     if (moment.startsWith("start")) manager.refuseStart = save;
     else {
       Leelaz primary = manager.engineList.get(0);
@@ -449,6 +447,8 @@ class EngineManagerCatalogUpdateOrderTest {
     else refreshOnTheEventThread();
     for (int i = 0; i < 3; i++) SwingUtilities.invokeAndWait(() -> {});
 
+    // Either thread may have run it, and the event thread only logs what is thrown there.
+    save.get(3, TimeUnit.SECONDS);
     assertEquals(List.of("B"), ids());
     assertEquals(saved ? "renamed" : "B", manager.engineList.get(0).oriEnginename);
     assertEquals(List.of("B"), manager.starts, "no engine runs, and nothing else would start one");
