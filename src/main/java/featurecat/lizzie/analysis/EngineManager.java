@@ -4206,6 +4206,12 @@ public class EngineManager {
     }
   }
 
+  /** Handicap and setup stones are in the first node, so a game may have no other. */
+  private static boolean hasNothingToKeep(Board board) {
+    BoardHistoryList history = board == null ? null : board.getHistory();
+    return history != null && history.isEmptyBoard() && history.noStoneBoard();
+  }
+
   private static boolean closeUpdateLifecycleSynchronization(
       InitialEngineStartupSynchronization synchronization, Throwable primaryFailure) {
     if (synchronization == null) {
@@ -13000,6 +13006,10 @@ public class EngineManager {
                 retainedLifecycleOwner);
     PreparedLifecycleRestore lifecycleRestore = lifecycleSynchronization.pendingRoute;
     BoardFrame frame = lifecycleSynchronization.capturedFrame;
+    boolean boardEmpty;
+    synchronized (restoreBoard) {
+      boardEmpty = hasNothingToKeep(restoreBoard);
+    }
     int boardWidth = frame.boardWidth;
     int boardHeight = frame.boardHeight;
     boolean targetBoardSizeChanges =
@@ -13017,7 +13027,7 @@ public class EngineManager {
         lifecycleSynchronization,
         boardWidth,
         boardHeight,
-        frame.boardEmpty,
+        boardEmpty,
         targetBoardSizeChanges,
         targetOriginalBoardSizeChanges,
         targetKomi,
