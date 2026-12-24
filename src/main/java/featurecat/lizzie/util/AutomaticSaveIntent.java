@@ -1,6 +1,7 @@
 package featurecat.lizzie.util;
 
 import java.io.IOException;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
@@ -37,7 +38,7 @@ public final class AutomaticSaveIntent {
       if (moveNumber < 0) throw new IllegalArgumentException("Invalid move number");
       moves = record.getString("move-list");
     } catch (RuntimeException failure) {
-      throw new IOException("Invalid automatic-save intent: " + marker, failure);
+      throw new DamagedRecordException("Invalid automatic-save intent", marker, failure);
     }
   }
 
@@ -76,7 +77,13 @@ public final class AutomaticSaveIntent {
       return new AutomaticSaveIntent(marker, Files.readString(marker));
     } catch (NoSuchFileException absent) {
       return null;
+    } catch (CharacterCodingException notText) {
+      throw new DamagedRecordException("Invalid automatic-save intent", marker, notText);
     }
+  }
+
+  public static boolean isMarker(Path workDirectory, Path record) {
+    return marker(workDirectory).equals(record);
   }
 
   public int index() { return index; }
@@ -86,7 +93,7 @@ public final class AutomaticSaveIntent {
     try {
       String sgf = Files.readString(marker.getParent().resolve("autoGame" + index + ".sgf"));
       return digest.equals(digest(sgf)) ? sgf : null;
-    } catch (NoSuchFileException absent) {
+    } catch (NoSuchFileException | CharacterCodingException absentOrOther) {
       return null;
     }
   }

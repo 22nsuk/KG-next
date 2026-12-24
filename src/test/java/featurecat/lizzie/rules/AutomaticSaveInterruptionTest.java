@@ -352,6 +352,34 @@ class AutomaticSaveInterruptionTest {
     assertCompleteNewGame(Files.readString(target));
   }
 
+  /** Without the intent nobody knows that the exit record is newer than the marked periodic one. */
+  @Test
+  void aDamagedIntentLetsTheAppCloseAndLosesNoRecord() throws Exception {
+    JSONObject active = new JSONObject(oldManifest);
+    active.getJSONObject("save").put("save-auto-game-index2", -5);
+    Files.writeString(manifest(), active.toString(2));
+    interrupt("EXIT_ACTIVE", "write", Config.SavedBoardSave.class.getName());
+    String exit = Files.readString(slot("autoGame1", "sgf"));
+    assertCompleteNewGame(exit);
+    String periodic = Files.readString(slot("autoGame2", "sgf"));
+    Path marker = directory.resolve("save/automatic-save-intent.json");
+    Files.writeString(marker, "{broken");
+    Config config = readConfig(directory);
+    var restarted = restart(config, false);
+    assertEquals("{broken", Files.readString(marker), "startup only looks at it");
+    Lizzie.board.setHistory(SGFParser.parseSgf("(;SZ[5]C[USER_EDIT];B[ee])", true));
+    assertTrue(restarted.saveAutoGame(1));
+    assertEquals("{broken", Files.readString(kept(marker)));
+    assertEquals(exit, Files.readString(kept(slot("autoGame1", "sgf"))));
+    assertEquals(periodic, Files.readString(slot("autoGame2", "sgf")));
+    assertTrue(Files.readString(slot("autoGame1", "sgf")).contains("USER_EDIT"));
+    assertNull(AutomaticSaveIntent.read(directory));
+  }
+
+  private static Path kept(Path record) {
+    return record.resolveSibling(record.getFileName() + ".unreadable-backup");
+  }
+
   @Test
   void concurrentRetriesRetireEveryCaptureOfTheUnchangedStartupFallback() throws Exception {
     interrupt("EXIT", "write", Config.SavedBoardSave.class.getName());

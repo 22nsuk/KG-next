@@ -162,9 +162,10 @@ Startup and failed-save retry settle this record before legacy periodic-slot
 promotion. A matching SGF is validated on the EDT; its slot metadata is merged
 into the latest manifest without reverting unrelated saved-list edits. An exit
 intent clears the older periodic marker. A nonmatching/absent SGF means the
-intended content is not present; the old files are left in place. Malformed or
-unreadable evidence, metadata failure and cleanup failure retain recovery state
-and suspend automatic writes. A validated intended slot remains the resume
+intended content is not present; the old files are left in place. Unreadable
+evidence, metadata failure and cleanup failure retain recovery state and suspend
+automatic writes. So does a damaged record during startup, until the next save
+settles it as described below. A validated intended slot remains the resume
 choice even if its metadata repair or subsequent promotion fails. Previews are
 optional and may be discarded after repair.
 
@@ -181,7 +182,20 @@ the original configuration and unchanged game again; a stop request, pending
 cleanup or failed cleanup does not permit fallback writes or cursor changes.
 An empty fallback that an engine only resized is still unchanged. A game or sync
 that has just begun on such a board is not a fallback, so the save keeps it. When
-no record file is left to open, the save goes on instead of waiting forever.
+no record is left that holds a game, the save goes on instead of waiting forever.
+
+A damaged record must not suspend saves for good, because a failed final save
+also cancels shutdown. Damaged means that the whole content was read and is not
+an SGF game or a valid intent; waiting cannot change that. A file that cannot be
+read, for example one that is locked, may still hold the game: it is never moved
+and saves keep waiting for it. Startup never moves a damaged record. The next save
+reads it again and, when it is still damaged, renames it to
+`<name>.unreadable-backup`, with a number when that name is taken. It is never
+deleted. Recovery then continues as if the record were absent, and an older record
+that still holds a game is resumed. Without its intent a newer exit record cannot
+be told from an older one, so it is copied to such a name before an active periodic
+record replaces it.
+
 User edits and newly opened games retain their normal ownership. Failure to
 capture that protective state does not enable automatic saving.
 

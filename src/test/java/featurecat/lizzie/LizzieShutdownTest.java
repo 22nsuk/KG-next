@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import featurecat.lizzie.analysis.AnalysisEngine;
 import featurecat.lizzie.analysis.AnalysisEngineSSHController;
@@ -34,6 +35,8 @@ import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.SgfSaveCoordinator;
 import featurecat.lizzie.gui.web.WebBoardManager;
 import featurecat.lizzie.rules.Board;
+import featurecat.lizzie.rules.BoardData;
+import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.util.KataGoAutoSetupHelper;
 import featurecat.lizzie.util.DelayedTerminationProcess;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
@@ -54,7 +57,10 @@ import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Enumeration;
 import java.util.List;
+import java.util.ResourceBundle;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
@@ -950,6 +956,51 @@ class LizzieShutdownTest {
     }
   }
 
+  /** The exit save may open the last game instead of saving. Then closing again is all it takes. */
+  @ParameterizedTest
+  @CsvSource({"true, true", "true, false", "false, true", "false, false"})
+  void aCancelledExitSaysToCloseAgainOnlyWhenTheGameChanged(boolean opened, boolean asynchronous)
+      throws Exception {
+    ResourceBundle previousTexts = Lizzie.resourceBundle;
+    List<String> shown = new ArrayList<>();
+    try (Harness harness = Harness.open()) {
+      Lizzie.resourceBundle = recordingTexts(shown);
+      Board board = allocate(Board.class);
+      board.setHistory(new BoardHistoryList(BoardData.empty(5, 5)));
+      Lizzie.board = board;
+      CompletableFuture<Boolean> save = new CompletableFuture<>();
+      harness.frame.autoSaveAttempt = save;
+      harness.frame.gameOpenedByAutoSave =
+          opened ? new BoardHistoryList(BoardData.empty(5, 5)) : null;
+      if (!asynchronous) save.complete(false);
+
+      SwingUtilities.invokeAndWait(() -> Lizzie.shutdown(status -> fail("must not exit")));
+      save.complete(false);
+      SwingUtilities.invokeAndWait(() -> {});
+
+      assertEquals(
+          List.of(opened ? "Lizzie.shutdown.gameChanged" : "Lizzie.shutdown.saveFailed"), shown);
+      assertEquals(0, harness.frame.cleanupStartCalls);
+    } finally {
+      Lizzie.resourceBundle = previousTexts;
+    }
+  }
+
+  private static ResourceBundle recordingTexts(List<String> shown) {
+    return new ResourceBundle() {
+      @Override
+      protected Object handleGetObject(String key) {
+        shown.add(key);
+        return key;
+      }
+
+      @Override
+      public Enumeration<String> getKeys() {
+        return Collections.emptyEnumeration();
+      }
+    };
+  }
+
   @Test
   void repeatedShutdownJoinsOneAsynchronousExitAutosaveBeforeCleanup() throws Exception {
     try (Harness harness = Harness.open()) {
@@ -1604,10 +1655,12 @@ class LizzieShutdownTest {
     boolean autoSaveResult;
     RuntimeException autoSaveFailure;
     CompletableFuture<Boolean> autoSaveAttempt;
+    BoardHistoryList gameOpenedByAutoSave;
 
     @Override
     public CompletableFuture<Boolean> saveAutoGameAsync(int index) {
       autoSaveCalls++;
+      if (gameOpenedByAutoSave != null) Lizzie.board.setHistory(gameOpenedByAutoSave);
       assertEquals(1, index, "shutdown must save the exit recovery slot");
       if (autoSaveFailure != null) {
         throw autoSaveFailure;

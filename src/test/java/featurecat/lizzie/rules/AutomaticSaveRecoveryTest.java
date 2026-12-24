@@ -29,12 +29,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class AutomaticSaveRecoveryTest {
   private static final String OLD = "(;SZ[5]C[OLD_EXIT];B[aa])";
   private static final String NEW = "(;SZ[5]C[NEW_PERIODIC];B[aa];W[bb])";
   private static final String CURRENT = "(;SZ[5]C[CURRENT_SESSION];B[dd])";
+  private static final byte[] NOT_UTF8 = {(byte) 0xff, (byte) 0xfe, (byte) 0xff};
   @TempDir Path directory;
   private RulesLayerTestHarness rules;
   private RecoveryFrame frame;
@@ -495,16 +497,84 @@ class AutomaticSaveRecoveryTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"", "not an SGF"})
-  void invalidPeriodicSourceDoesNotReplaceTheExitRecord(String invalid) throws Exception {
-    Files.writeString(slot(2, "sgf"), invalid);
+  @ValueSource(strings = {"", "not an SGF", "\0\0\0\0"})
+  void aDamagedPeriodicSourceIsKeptAsideAndNeverReplacesTheExitRecord(String damaged)
+      throws Exception {
+    Files.writeString(slot(2, "sgf"), damaged);
     config.autoResume = false;
     frame.restoreStartupGame(new String[0]);
-    assertFalse(frame.saveAutoGame(2));
-    assertFalse(frame.saveAutoGame(1));
-    assertEquals(OLD, Files.readString(slot(1, "sgf")));
-    assertEquals(invalid, Files.readString(slot(2, "sgf")));
+    assertEquals(damaged, Files.readString(slot(2, "sgf")), "startup only looks at it");
     assertEquals(originalMetadata, Files.readString(metadataFile()));
+    assertTrue(frame.saveAutoGame(2));
+    assertEquals(OLD, Files.readString(slot(1, "sgf")));
+    assertTrue(Files.readString(slot(2, "sgf")).contains("CURRENT_SESSION"));
+    assertEquals(damaged, Files.readString(kept(slot(2, "sgf"))));
+    assertTrue(frame.saveAutoGame(1), "the app can close");
+  }
+
+  /** The exit save has to succeed at last, whatever the records hold, and must not lose them. */
+  @ParameterizedTest
+  @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+  void theAppCanCloseWhenNoRecordHoldsAGame(boolean resized, boolean periodicGone) throws Exception {
+    failTheFirstRecoveryOnAnEmptyBoard();
+    if (resized) Lizzie.board.reopenOnlyBoard(13, 13);
+    Files.writeString(slot(1, "sgf"), "damaged exit record");
+    if (periodicGone) Files.delete(slot(2, "sgf"));
+    else Files.write(slot(2, "sgf"), NOT_UTF8);
+    BoardHistoryList history = Lizzie.board.getHistory();
+    assertTrue(frame.saveAutoGame(1));
+    assertSame(history, Lizzie.board.getHistory());
+    assertNull(frame.loadedFile);
+    assertEquals("damaged exit record", Files.readString(kept(slot(1, "sgf"))));
+    if (!periodicGone) assertArrayEquals(NOT_UTF8, Files.readAllBytes(kept(slot(2, "sgf"))));
+    assertNotNull(SGFParser.parseSgf(Files.readString(slot(1, "sgf")), true));
+  }
+
+  @Test
+  void theOlderGameOpensWhenTheNewerRecordStaysDamaged() throws Exception {
+    failTheFirstRecoveryOnAnEmptyBoard();
+    Files.writeString(slot(2, "sgf"), "still damaged");
+    assertFalse(frame.saveAutoGame(1), "this save opens the last game instead");
+    assertEquals(OLD, frame.loadedSgf);
+    assertTrue(frame.saveAutoGame(1));
+    assertTrue(Files.readString(slot(1, "sgf")).contains("OLD_EXIT"));
+    assertEquals("still damaged", Files.readString(kept(slot(2, "sgf"))));
+  }
+
+  /** A file that cannot be read now may hold the game, so it is neither moved nor replaced. */
+  @ParameterizedTest
+  @ValueSource(ints = {1, 2})
+  void aRecordThatCannotBeReadNowIsWaitedFor(int index) throws Exception {
+    failTheFirstRecoveryOnAnEmptyBoard();
+    Lizzie.board.reopenOnlyBoard(13, 13);
+    Path locked = slot(index, "sgf");
+    if (index == 1) Files.delete(slot(2, "sgf"));
+    Files.delete(locked);
+    Files.createDirectory(locked);
+    assertFalse(frame.saveAutoGame(1));
+    assertFalse(frame.saveAutoGame(2));
+    assertTrue(Files.isDirectory(locked));
+    assertFalse(Files.exists(kept(locked)));
+    assertNull(frame.loadedFile);
+    Files.delete(locked);
+    Files.writeString(locked, NEW);
+    assertFalse(frame.saveAutoGame(1), "this save opens the last game instead");
+    assertEquals(NEW, frame.loadedSgf);
+    assertTrue(frame.saveAutoGame(1));
+    assertTrue(Files.readString(slot(1, "sgf")).contains("NEW_PERIODIC"));
+  }
+
+  @Test
+  void aDamagedRecordDoesNotReplaceOneThatWasKeptBefore() throws Exception {
+    config.autoResume = false;
+    Files.writeString(kept(slot(2, "sgf")), "kept before");
+    Files.writeString(slot(2, "sgf"), "damaged now");
+    frame.restoreStartupGame(new String[0]);
+    assertTrue(frame.saveAutoGame(1));
+    assertEquals("kept before", Files.readString(kept(slot(2, "sgf"))));
+    assertEquals(
+        "damaged now",
+        Files.readString(directory.resolve("save/autoGame2.sgf.unreadable-backup.1")));
   }
 
   @Test
@@ -680,6 +750,10 @@ class AutomaticSaveRecoveryTest {
     try (var files = Files.walk(directory)) {
       assertFalse(files.anyMatch(p -> p.getFileName().toString().endsWith(".tmp")));
     }
+  }
+
+  private static Path kept(Path record) {
+    return record.resolveSibling(record.getFileName() + ".unreadable-backup");
   }
 
   private void setCurrentBoard() {

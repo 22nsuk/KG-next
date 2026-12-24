@@ -1570,9 +1570,12 @@ public class Lizzie {
         savedGame = board == null ? null : GameEditSnapshot.capture(board);
         java.util.concurrent.CompletableFuture<Boolean> finalSave = frame.saveAutoGameAsync(1);
         GameEditSnapshot captured = savedGame;
-        if (deferShutdownForSave(finalSave, () -> finishShutdownAfterSaves(exit, captured))) return;
+        if (deferShutdownForSave(
+            finalSave,
+            () -> finishShutdownAfterSaves(exit, captured),
+            failure -> cancelShutdownAfterFinalSave(captured, failure))) return;
         if (!finalSave.join()) {
-          cancelShutdownAfterSaveFailure(null);
+          cancelShutdownAfterFinalSave(captured, null);
           return;
         }
       }
@@ -1592,8 +1595,7 @@ public class Lizzie {
     try {
       pending.join();
       if (savedGame != null && !savedGame.isCurrent(board)) {
-        APP.info("Shutdown cancelled because the game changed during the final save");
-        Utils.showMsg(resourceBundle.getString("Lizzie.shutdown.gameChanged"));
+        cancelShutdownAfterGameChange();
         return;
       }
     } catch (RuntimeException failure) {
@@ -1692,6 +1694,20 @@ public class Lizzie {
     }
   }
 
+  private static void cancelShutdownAfterGameChange() {
+    APP.info("Shutdown cancelled because the game changed during the final save");
+    Utils.showMsg(resourceBundle.getString("Lizzie.shutdown.gameChanged"));
+  }
+
+  /** The final save may have opened the last game instead. Closing again saves that one. */
+  private static void cancelShutdownAfterFinalSave(GameEditSnapshot savedGame, Throwable failure) {
+    if (failure == null && savedGame != null && !savedGame.isCurrent(board)) {
+      cancelShutdownAfterGameChange();
+    } else {
+      cancelShutdownAfterSaveFailure(failure);
+    }
+  }
+
   private static void cancelShutdownAfterSaveFailure(Throwable failure) {
     APP.warn("Shutdown cancelled because saving game data failed errorType={}",
         failure == null ? "unknown" : failure.getClass().getSimpleName());
@@ -1705,11 +1721,18 @@ public class Lizzie {
 
   private static boolean deferShutdownForSave(
       java.util.concurrent.CompletableFuture<?> save, Runnable continuation) {
+    return deferShutdownForSave(save, continuation, Lizzie::cancelShutdownAfterSaveFailure);
+  }
+
+  private static boolean deferShutdownForSave(
+      java.util.concurrent.CompletableFuture<?> save,
+      Runnable continuation,
+      java.util.function.Consumer<Throwable> cancel) {
     if (save.isDone()) return false;
     if (shutdownSaveWait.compareAndSet(null, save)) {
       save.whenComplete((result, failure) -> SwingUtilities.invokeLater(() -> {
         if (!shutdownSaveWait.compareAndSet(save, null)) return;
-        if (failure != null || Boolean.FALSE.equals(result)) cancelShutdownAfterSaveFailure(failure);
+        if (failure != null || Boolean.FALSE.equals(result)) cancel.accept(failure);
         else continuation.run();
       }));
     }
