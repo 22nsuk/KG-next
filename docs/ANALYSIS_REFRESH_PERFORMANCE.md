@@ -38,8 +38,11 @@ Board instance; it does not require that instance to remain `Lizzie.board`.
 One node update holds the `BoardData` monitors of the move and then of its parent,
 the monitors under which results are written. An engine reader, the worker and the
 event thread can update the same move. Without them, a stale write or a half-written
-result can remain, because equal visits skip the next update. Never lock a child's
-payload while holding its parent's.
+result can remain, because equal visits skip the next update.
+
+The parent's `BoardData` monitor guards the parent's `NodeInfo`, so clearing or
+replacing that metadata takes it too. Never lock a child's payload while holding its
+parent's, and never lock a `Board` or a history while holding a `BoardData`.
 
 [`LizzieFrame.onWholeGameAnalysisFinished`](../src/main/java/featurecat/lizzie/gui/LizzieFrame.java)
 uses the existing `refreshCompletedSilentAnalysisProgress` helper once after a
