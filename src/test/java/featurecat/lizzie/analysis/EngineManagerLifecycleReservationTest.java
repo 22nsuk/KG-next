@@ -829,6 +829,53 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** Saving a change to the entry in use builds its engine again. The game is the same one. */
+  @ParameterizedTest
+  @CsvSource({
+    "pair, 9, 19, game", "single, 9, 19, game", "pair, 19, 13, game", "single, 19, 13, game",
+    "pair, 9, 19, loaded", "single, 9, 19, loaded", "pair, 9, 19, empty", "single, 9, 19, empty"
+  })
+  void theEditedPrimaryTakesItsBoardSizeOnlyWithoutAGame(
+      String mode,
+      int boardSize,
+      int engineSize,
+      String held,
+      @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    boolean paired = mode.equals("pair");
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      if (!paired) {
+        pair.manager.killThisEngines2();
+        Lizzie.leelaz2 = null;
+        Lizzie.config.extraMode = ExtraMode.Normal;
+      }
+      BoardData start = BoardData.empty(boardSize, boardSize);
+      if (!held.equals("empty")) start.stones[0] = Stone.BLACK;
+      BoardHistoryList game = new BoardHistoryList(start);
+      pair.state.board.setHistory(game);
+      if (held.equals("loaded")) {
+        pair.state.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
+        pair.state.previousForegroundEngine.onForceQuit = () -> pair.state.board.setHistory(game);
+      }
+      EngineData edited = pair.entry("P");
+      edited.width = edited.height = engineSize;
+      edited.commands = edited.commands.replace(" -cp ", " -Dedited=true -cp ");
+      pair.save(edited, pair.entry("S"));
+      pair.awaitPair("P", paired ? "S" : null);
+      assertNotSame(pair.state.previousForegroundEngine, Lizzie.leelaz);
+      int size = held.equals("empty") ? engineSize : boardSize;
+      assertEquals(!held.equals("empty"), game == pair.state.board.getHistory());
+      assertEquals(size, Board.boardWidth);
+      assertEquals(size, Lizzie.leelaz.width);
+      if (paired) assertEquals(size, Lizzie.leelaz2.width);
+      if (held.equals("game")) {
+        // The moves from the root would leave out the stone that was placed before them.
+        assertEquals(0, pair.state.board.rootRestoreCount);
+        assertTrue(countCommands(Files.readString(pair.state.commandLog), "loadsgf ") > 0);
+      }
+    }
+  }
+
   /** A secondary that was turned off is neither synchronized with nor brought back. */
   @ParameterizedTest
   @ValueSource(strings = {"chosen", "removed", "edited"})
@@ -1795,10 +1842,12 @@ class EngineManagerLifecycleReservationTest {
   }
 
   @Test
-  void updateEnginesDifferentSizeSkipsFrozenExactRestoreAndClearsBoard() throws Exception {
+  void updateEnginesDifferentSizeSkipsFrozenExactRestoreAndResizesAnEmptyBoard()
+      throws Exception {
     UpdateEnginesState state = new UpdateEnginesState(13, 19);
     try {
       state.install();
+      state.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
       state.manager.updateEngines();
       Leelaz replacement = state.manager.engineList.get(0);
       state.releaseStartup();

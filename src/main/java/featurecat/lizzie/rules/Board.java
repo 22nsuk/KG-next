@@ -5572,21 +5572,6 @@ public class Board {
   }
 
   /**
-   * Atomically applies an initial engine's board shape and clears board-owned state. Engine and
-   * ReadBoard forwarding deliberately runs after releasing the Board monitor.
-   */
-  public void resizeAndClearForInitialEngineStartup(int width, int height) {
-    EngineForwardingPlan forwarding;
-    synchronized (this) {
-      boardWidth = width;
-      boardHeight = height;
-      Zobrist.init();
-      forwarding = clearBoardState(false);
-    }
-    forwarding.forward();
-  }
-
-  /**
    * Mutates board/history/UI state only and returns the engine-forwarding plan. Callers must
    * execute {@link EngineForwardingPlan#forward()} after releasing the board monitor.
    */

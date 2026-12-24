@@ -1742,6 +1742,47 @@ class EngineManagerInitialStartupSynchronizationTest {
     return data;
   }
 
+  /** The game of the last session or a file is opened while the first engine starts. */
+  @ParameterizedTest
+  @ValueSource(strings = {"opened before", "opened meanwhile", "empty"})
+  void theFirstEngineGivesItsSizeOnlyToAnEmptyBoard(String held) throws Exception {
+    try (StartupTestEnvironment env = StartupTestEnvironment.open()) {
+      BoardData start = BoardData.empty(9, 9);
+      start.stones[0] = Stone.BLACK;
+      BoardHistoryList game = new BoardHistoryList(start);
+      Board board = boardWithHistory(emptyRootHistory(0));
+      StartupSyncLeelaz engine =
+          new StartupSyncLeelaz() {
+            @Override
+            UpdateEngineStartAttempt beginUpdateEngineStartAttempt() {
+              if (held.equals("opened meanwhile")) board.setHistory(game);
+              return super.beginUpdateEngineStartAttempt();
+            }
+          };
+      if (held.equals("opened before")) board.setHistory(game);
+      Lizzie.board = board;
+      EngineData data = engineData(0, "first", false);
+      data.width = data.height = 13;
+      EngineManager manager =
+          new EngineManager(
+              Lizzie.config, 0, false, new ArrayList<>(List.of(data)), command -> engine);
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+      while (manager.engineSwitchUiSnapshot(true).phase()
+              != EngineManager.EngineSwitchUiPhase.ACTIVE
+          && System.nanoTime() < deadline) {
+        Thread.sleep(10L);
+      }
+      assertEquals(
+          EngineManager.EngineSwitchUiPhase.ACTIVE, manager.engineSwitchUiSnapshot(true).phase());
+      boolean empty = held.equals("empty");
+      int size = empty ? 13 : 9;
+      assertEquals(!empty, game == board.getHistory());
+      assertEquals(size, Board.boardWidth);
+      assertEquals(size, engine.width);
+      if (!empty) assertTrue(engine.loadSgfCount.get() > 0, "the engine must have the stone");
+    }
+  }
+
   @Test
   void supersededInitialManagerCannotOverwriteNewManagerBoardOwnerOrReadyState()
       throws Exception {
@@ -1749,8 +1790,8 @@ class EngineManagerInitialStartupSynchronizationTest {
       StartupSyncLeelaz engineA = new StartupSyncLeelaz();
       StartupSyncLeelaz engineB = new StartupSyncLeelaz();
       engineA.startReturnGate = new CountDownLatch(1);
-      Board boardA = boardWithHistory(emptyRootHistory(1));
-      Board boardB = boardWithHistory(emptyRootHistory(2));
+      Board boardA = boardWithHistory(emptyRootHistory(0));
+      Board boardB = boardWithHistory(emptyRootHistory(0));
       EngineData dataA = engineData(0, "manager-a", false);
       dataA.width = 9;
       dataA.height = 9;
@@ -4512,7 +4553,7 @@ class EngineManagerInitialStartupSynchronizationTest {
       StartupSyncLeelaz engine = new StartupSyncLeelaz();
       engine.started = true;
       engine.isLoaded = true;
-      Board board = boardWithHistory(emptyRootHistory(1));
+      Board board = boardWithHistory(emptyRootHistory(0));
       env.publish(engine, board);
       CountDownLatch forwardingReached = new CountDownLatch(1);
       CountDownLatch reverseBoardLockAcquired = new CountDownLatch(1);
@@ -4529,7 +4570,7 @@ class EngineManagerInitialStartupSynchronizationTest {
           new Thread(
               () -> {
                 try {
-                  board.resizeAndClearForInitialEngineStartup(13, 9);
+                  board.reopenOnlyBoardIfEmpty(13, 9);
                 } catch (Throwable failure) {
                   mutationFailure.set(failure);
                 }
