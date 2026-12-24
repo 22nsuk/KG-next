@@ -46,6 +46,7 @@ import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -74,9 +75,11 @@ class EngineManagerLifecycleReservationTest {
   private boolean previousFixtureEmpty;
   private int previousFixtureEngineNo;
   private int previousFixtureEngineNo2;
+  private int previousProcessCount;
 
   @BeforeEach
   void installHeadlessEngineMenu() {
+    previousProcessCount = AnalysisResourceCoordinator.activeLocalComputeProcessCount();
     previousEngineMenu = Menu.engineMenu;
     previousFixtureConfig = Lizzie.config;
     previousFixtureBoard = Lizzie.board;
@@ -99,6 +102,14 @@ class EngineManagerLifecycleReservationTest {
     EngineManager.isEmpty = previousFixtureEmpty;
     EngineManager.currentEngineNo = previousFixtureEngineNo;
     EngineManager.currentEngineNo2 = previousFixtureEngineNo2;
+  }
+
+  /** The classes that run later in this process count the engines that are running. */
+  @AfterEach
+  void leavesNoEngineRunning() throws InterruptedException {
+    awaitCondition(
+        () -> AnalysisResourceCoordinator.activeLocalComputeProcessCount() <= previousProcessCount,
+        () -> "this test left an engine running");
   }
 
 
@@ -640,7 +651,7 @@ class EngineManagerLifecycleReservationTest {
       config.leelazConfig = Lizzie.config.leelazConfig;
       config.config = new JSONObject();
       Lizzie.config = config;
-      TrustedUpdateEngineManager manager = (TrustedUpdateEngineManager) state.manager;
+      TrustedUpdateEngineManager manager = state.manager;
       UpdateForegroundLeelaz running = state.previousForegroundEngine;
       boolean edited = start.equals("edited entry");
       Runnable save =
@@ -1622,7 +1633,7 @@ class EngineManagerLifecycleReservationTest {
   private static final class RunningPair implements AutoCloseable {
     private final BoardRenderer previousRenderer = LizzieFrame.boardRenderer;
     private final UpdateEnginesState state = new UpdateEnginesState(19, 19, true);
-    private final TrustedUpdateEngineManager manager = (TrustedUpdateEngineManager) state.manager;
+    private final TrustedUpdateEngineManager manager = state.manager;
     private final String command;
 
     /** What the engine menus say after a list was saved; empty for no engine. */
@@ -1906,10 +1917,8 @@ class EngineManagerLifecycleReservationTest {
 
   private static void awaitCondition(java.util.function.BooleanSupplier condition)
       throws InterruptedException {
-    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-    while (!condition.getAsBoolean() && System.nanoTime() < deadline) Thread.sleep(5L);
-    assertTrue(
-        condition.getAsBoolean(),
+    awaitCondition(
+        condition,
         () ->
             "timed out with "
                 + Lizzie.engineManager.engineList.stream().map(e -> e.oriEnginename).toList()
@@ -1917,6 +1926,14 @@ class EngineManagerLifecycleReservationTest {
                 + EngineManager.currentEngineNo
                 + ", busy "
                 + (Lizzie.leelaz != null && Lizzie.leelaz.hasExclusiveGtpWorkInProgress()));
+  }
+
+  private static void awaitCondition(
+      java.util.function.BooleanSupplier condition, java.util.function.Supplier<String> failure)
+      throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (!condition.getAsBoolean() && System.nanoTime() < deadline) Thread.sleep(5L);
+    assertTrue(condition.getAsBoolean(), failure);
   }
 
   @ParameterizedTest
@@ -10667,6 +10684,9 @@ class EngineManagerLifecycleReservationTest {
   private static class TrustedUpdateEngineManager extends EngineManager {
     private Runnable beforeReplacementStart;
 
+    /** An engine without an entry may still run, so the list does not name them all. */
+    private final List<Leelaz> createdEngines = new CopyOnWriteArrayList<>();
+
     private TrustedUpdateEngineManager(List<Leelaz> engines) {
       super(engines);
     }
@@ -10681,6 +10701,7 @@ class EngineManagerLifecycleReservationTest {
     protected Leelaz createUnstartedEngine(EngineData engineData) throws IOException {
       Leelaz engine = super.createUnstartedEngine(engineData);
       engine.trustDirectLocalSnapshotFileAccessForTest();
+      createdEngines.add(engine);
       return engine;
     }
   }
@@ -11652,7 +11673,7 @@ class EngineManagerLifecycleReservationTest {
     private final UpdateForegroundLeelaz previousForegroundEngine;
     private final UpdateForegroundLeelaz previousSecondaryEngine;
     private final UpdateBoard board;
-    private final EngineManager manager;
+    private final TrustedUpdateEngineManager manager;
     private final FailingOuterUpdateSchedulerEngineManager schedulerManager;
     private final String updateEngineCommand;
     private final Path commandLog;
@@ -11850,8 +11871,12 @@ class EngineManagerLifecycleReservationTest {
         releaseCatchUp();
       } catch (Exception ignored) {
       }
-      List<Leelaz> replacementEngines =
-          manager.engineList == null ? List.of() : new ArrayList<>(manager.engineList);
+      List<Leelaz> replacementEngines = new ArrayList<>(manager.createdEngines);
+      if (manager.engineList != null) {
+        for (Leelaz engine : manager.engineList) {
+          if (!replacementEngines.contains(engine)) replacementEngines.add(engine);
+        }
+      }
       List<Leelaz> lifecycleParticipants = new ArrayList<>(replacementEngines);
       lifecycleParticipants.add(previousForegroundEngine);
       if (previousSecondaryEngine != null) {
