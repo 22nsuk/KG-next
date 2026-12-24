@@ -2636,12 +2636,14 @@ public class Leelaz {
     waiters.forEach(Runnable::run);
   }
 
-  /** A web trial keeps every engine's lifecycle; this lets the primary's waiters go on after it. */
+  /** A web trial keeps every engine's lifecycle; this lets those who wait for one go on after it. */
   public static void webTrialEnded() {
     SwingUtilities.invokeLater(
         () -> {
           Leelaz primary = Lizzie.leelaz;
           if (primary != null) primary.runLifecycleWaiters();
+          EngineManager manager = Lizzie.engineManager;
+          if (manager != null) manager.stopRemovedEngines();
         });
   }
 
@@ -3282,6 +3284,13 @@ public class Leelaz {
       UpdateEngineStartAttempt attempt = new UpdateEngineStartAttempt();
       activeUpdateEngineStartAttempt = attempt;
       return attempt;
+    }
+  }
+
+  /** Whether a start owns this engine that has not ended yet, so {@link #isStarted} may change. */
+  boolean isBeingStarted() {
+    synchronized (engineArbitrationLock()) {
+      return activeUpdateEngineStartAttempt != null;
     }
   }
 
