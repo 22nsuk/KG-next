@@ -15708,13 +15708,7 @@ public class LizzieFrame extends JFrame {
           board.isLoadingFile = true;
           Lizzie.config.playSound = false;
           try {
-            if (!saved.moves.isEmpty()) {
-              // Saved paths start at the root, even when "load last move" is enabled.
-              board.goToMoveNumber(0);
-              board.playList(saved.moves);
-            } else {
-              board.goToMoveNumber(saved.curMoveNumer);
-            }
+            board.goToSavedPosition(saved.moves, saved.curMoveNumer);
           } finally {
             board.isLoadingFile = originalLoading;
             Lizzie.config.playSound = originalSound;
