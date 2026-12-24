@@ -986,6 +986,22 @@ public class Board {
     Lizzie.frame.refresh();
   }
 
+  /**
+   * Empties the board at this size and puts a whole game on it in one step. Whoever takes the board
+   * lock finds the game before or the game after, never the empty board between them.
+   */
+  void replaceGame(int width, int height, Consumer<BoardHistoryList> game) {
+    EngineForwardingPlan forwarding;
+    synchronized (this) {
+      forwarding =
+          width == boardWidth && height == boardHeight
+              ? clearBoardState(false)
+              : resizeOnlyBoard(width, height);
+      game.accept(history);
+    }
+    forwarding.forward();
+  }
+
   public void reopenOnlyBoard(int width, int height) {
     EngineForwardingPlan forwarding;
     synchronized (this) {

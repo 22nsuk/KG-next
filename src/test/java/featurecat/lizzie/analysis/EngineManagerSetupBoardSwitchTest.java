@@ -13,6 +13,7 @@ import featurecat.lizzie.gui.Menu;
 import featurecat.lizzie.gui.SubBoardRenderer;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardHistoryNode;
+import featurecat.lizzie.rules.GIBParser;
 import featurecat.lizzie.rules.Movelist;
 import featurecat.lizzie.rules.RulesLayerTestHarness;
 import featurecat.lizzie.rules.SGFParser;
@@ -67,6 +68,7 @@ class EngineManagerSetupBoardSwitchTest {
 
   @AfterEach
   void closeBoard() throws Exception {
+    Board.beforeHistoryOverwriteEngineForward = null;
     if (manager.afterSync != null) manager.afterSync.run();
     javax.swing.SwingUtilities.invokeAndWait(() -> {});
     toolbar.close();
@@ -208,6 +210,37 @@ class EngineManagerSetupBoardSwitchTest {
     assertEquals(9, Board.boardWidth);
     assertEquals(9, target.width);
     assertEquals(9, target.height);
+  }
+
+  /** The board was emptied for the game, and the switch comes before the loading goes on. */
+  @ParameterizedTest
+  @CsvSource({"19, true", "19, false", "9, true", "9, false"})
+  void aGibGameStaysWhenTheSwitchMeetsItsLoading(int sizeBefore, boolean running) {
+    assertTrue(SGFParser.loadFromString("(;SZ[" + sizeBefore + "];B[cc];W[gg])", false));
+    if (running) target.run();
+    GIBParser.PreparedGame game =
+        GIBParser.prepareFileContent(
+            "INI 0 1 2\nSTO 0 2 2 16 16\nSTO 0 3 1 2 2\nSKI 0 4\nSTO 0 5 1 9 9\n");
+    switchWhenTheBoardIsEmptied();
+
+    assertTrue(GIBParser.loadPreparedGame(game));
+
+    assertSame(target, Lizzie.leelaz);
+    assertEquals(19, Board.boardWidth);
+    assertEquals(19, Board.boardHeight);
+    assertEquals(6, Lizzie.board.getHistory().mainTrunkLength());
+    manager.synchronization.run();
+    assertEquals(19, target.width);
+    assertEquals(19, target.height);
+    assertEquals(6, Lizzie.board.getHistory().mainTrunkLength());
+  }
+
+  private void switchWhenTheBoardIsEmptied() {
+    Board.beforeHistoryOverwriteEngineForward =
+        () -> {
+          Board.beforeHistoryOverwriteEngineForward = null;
+          manager.switchEngine(1, true);
+        };
   }
 
   private void loadWhileTheSwitchIsPrepared(String sgf) {
