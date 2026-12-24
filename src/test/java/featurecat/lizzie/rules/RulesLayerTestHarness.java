@@ -195,7 +195,7 @@ public final class RulesLayerTestHarness implements AutoCloseable {
   }
 
   @SuppressWarnings("unchecked")
-  static <T> T allocate(Class<T> type) {
+  public static <T> T allocate(Class<T> type) {
     try {
       return (T) UnsafeHolder.UNSAFE.allocateInstance(type);
     } catch (InstantiationException ex) {

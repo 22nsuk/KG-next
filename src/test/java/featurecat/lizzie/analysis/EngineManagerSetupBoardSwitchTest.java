@@ -22,6 +22,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import org.json.JSONObject;
 import org.junit.jupiter.api.AfterEach;
@@ -235,12 +236,96 @@ class EngineManagerSetupBoardSwitchTest {
     assertEquals(6, Lizzie.board.getHistory().mainTrunkLength());
   }
 
+  /** The remote game has no stone yet, so the switch gives the board the size of the engine. */
+  @ParameterizedTest
+  @CsvSource({"9, true", "9, false", "19, true", "19, false"})
+  void theBoardReturnsToTheSizeThatReadBoardReads(int size, boolean emptyFrameFirst)
+      throws Exception {
+    ReadBoard readBoard = connectReadBoard();
+    readBoard.parseLine("start " + size + " " + size);
+    if (emptyFrameFirst) readFrame(readBoard, size);
+    manager.switchEngine(1, true);
+    assertEquals(13, Board.boardWidth, "the switch must have changed the size");
+
+    readFrame(readBoard, size, 0, 2);
+
+    assertEquals(size, Board.boardWidth);
+    assertEquals(size, Board.boardHeight);
+    assertEquals(2, stonesOnTheBoard());
+    manager.synchronization.run();
+    assertEquals(size, target.width);
+    assertEquals(size, target.height);
+    readFrame(readBoard, size, 0, 2, 4);
+    assertEquals(3, stonesOnTheBoard());
+  }
+
+  @Test
+  void aGameOfAnotherSizeStaysWhileReadBoardReads() throws Exception {
+    ReadBoard readBoard = connectReadBoard();
+    readBoard.parseLine("start 9 9");
+    assertTrue(SGFParser.loadFromString("(;SZ[13]HA[2]AB[jd][dj])", false));
+    BoardHistoryNode root = Lizzie.board.getHistory().getStart();
+
+    readFrame(readBoard, 9, 0, 2);
+
+    assertSame(root, Lizzie.board.getHistory().getStart());
+    assertEquals(13, Board.boardWidth);
+    assertEquals(2, stonesOnTheBoard());
+  }
+
+  @Test
+  void aNewGameAgainstTheEngineKeepsItsSizeWhileReadBoardReads() throws Exception {
+    ReadBoard readBoard = connectReadBoard();
+    readBoard.parseLine("start 9 9");
+    Lizzie.board.reopen(13, 13);
+    Lizzie.frame.isPlayingAgainstLeelaz = true;
+
+    readFrame(readBoard, 9, 0, 2);
+
+    assertEquals(13, Board.boardWidth);
+    assertEquals(0, stonesOnTheBoard());
+  }
+
   private void switchWhenTheBoardIsEmptied() {
     Board.beforeHistoryOverwriteEngineForward =
         () -> {
           Board.beforeHistoryOverwriteEngineForward = null;
           manager.switchEngine(1, true);
         };
+  }
+
+  private static ReadBoard connectReadBoard() throws Exception {
+    ReadBoard readBoard = RulesLayerTestHarness.allocate(ReadBoard.class);
+    setField(readBoard, "conflictTracker", new SyncConflictTracker());
+    setField(readBoard, "historyJumpTracker", new SyncHistoryJumpTracker());
+    setField(readBoard, "localNavigationTracker", new SyncLocalNavigationTracker());
+    readBoard.tempcount = new ArrayList<>();
+    Lizzie.frame.readBoard = readBoard;
+    return readBoard;
+  }
+
+  private static void setField(ReadBoard readBoard, String name, Object value) throws Exception {
+    var field = ReadBoard.class.getDeclaredField(name);
+    field.setAccessible(true);
+    field.set(readBoard, value);
+  }
+
+  /** Sends one complete frame. The stones at these points of it are black and white in turn. */
+  private static void readFrame(ReadBoard readBoard, int size, int... points) {
+    String[] cells = new String[size * size];
+    Arrays.fill(cells, "0");
+    for (int i = 0; i < points.length; i++) cells[points[i]] = i % 2 == 0 ? "1" : "2";
+    for (int row = 0; row < size; row++) {
+      readBoard.parseLine(
+          "re=" + String.join(",", Arrays.copyOfRange(cells, row * size, (row + 1) * size)));
+    }
+    readBoard.parseLine("end");
+  }
+
+  private static long stonesOnTheBoard() {
+    return Arrays.stream(Lizzie.board.getHistory().getStones())
+        .filter(stone -> !stone.isEmpty())
+        .count();
   }
 
   private void loadWhileTheSwitchIsPrepared(String sgf) {

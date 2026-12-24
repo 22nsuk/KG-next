@@ -1,6 +1,7 @@
 package featurecat.lizzie.analysis;
 
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.enginegame.EngineGamePresentation;
 import featurecat.lizzie.gui.FloatBoard;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.SMessage;
@@ -123,6 +124,10 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
   private volatile Object loggingTimeoutLifecycleLock = new Object();
   private boolean loggingTimeoutExecutorClosed;
   ArrayList<Integer> tempcount = new ArrayList<Integer>();
+  /** The size in the last start line. 0 when that line had none. */
+  private int announcedWidth;
+
+  private int announcedHeight;
   // private long startSyncTime = 0;
 
   public boolean isLoaded = false;
@@ -774,6 +779,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
       if (row.endsWith("\n")) row = row.substring(0, row.length() - 1);
       if (row.endsWith("\r")) row = row.substring(0, row.length() - 1);
       String[] params = row.split(",", -1);
+      if (tempcount.isEmpty()) restoreAnnouncedSize(params.length);
       boolean valid = params.length == Board.boardWidth;
       for (String cell : params) {
         valid &= cell.length() == 1 && cell.charAt(0) >= '0' && cell.charAt(0) <= '4';
@@ -901,9 +907,12 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
       invalidTrackingFrame = false;
       clearPendingRemoteContext();
       String[] params = line.trim().split(" ");
+      announcedWidth = announcedHeight = 0;
       if (params.length >= 3) {
         int boardWidth = Integer.parseInt(params[1]);
         int boardHeight = Integer.parseInt(params[2]);
+        announcedWidth = boardWidth;
+        announcedHeight = boardHeight;
         if (boardWidth != Board.boardWidth || boardHeight != Board.boardHeight) {
           resetActiveSyncState();
           clearResumeState();
@@ -1647,6 +1656,22 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
             }
           }
         });
+  }
+
+  /**
+   * An empty board takes the size of an engine that is switched to. When that happens before the
+   * remote game has a stone, the board no longer fits the frames, so it gets the announced size back.
+   */
+  private void restoreAnnouncedSize(int rowLength) {
+    if (rowLength != announcedWidth
+        || (Board.boardWidth == announcedWidth && Board.boardHeight == announcedHeight)
+        || Lizzie.frame.isPlayingAgainstLeelaz
+        || Lizzie.frame.isAnaPlayingAgainstLeelaz
+        || EngineGamePresentation.current().startingOrPlaying()) return;
+    if (Lizzie.board.reopenIfEmpty(announcedWidth, announcedHeight)) {
+      resetActiveSyncState();
+      clearResumeState();
+    }
   }
 
   private void syncBoardStones(boolean isSecondTime) {
