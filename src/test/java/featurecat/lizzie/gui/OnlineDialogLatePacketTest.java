@@ -16,6 +16,8 @@ import featurecat.lizzie.rules.SGFParser;
 import io.socket.client.Ack;
 import io.socket.client.Socket;
 import io.socket.emitter.Emitter;
+import java.awt.SecondaryLoop;
+import java.awt.Toolkit;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -29,6 +31,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import javax.swing.JFormattedTextField;
+import javax.swing.JLabel;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
 import org.json.JSONArray;
@@ -74,6 +77,7 @@ class OnlineDialogLatePacketTest {
     LizzieFrame.onlineDialog = dialog;
     set("resourceBundle", Lizzie.resourceBundle);
     set("txtUrl", new JTextField());
+    set("lblError", new JLabel());
     set("txtRefreshTime", new JFormattedTextField(30));
     set("branchIds", new HashMap<>());
     set("activeYikeSession", OnlineDialog.YikeSessionState.empty());
@@ -227,6 +231,60 @@ class OnlineDialogLatePacketTest {
     assertNotEquals(before, state());
   }
 
+  /** A window that waits for the user handles other events, so the user can stop meanwhile. */
+  @Test
+  void aStopThatWaitsBehindATakebackIsTheLastWord() throws Exception {
+    Socket socket = openByAddress(1);
+    deliver(socket, "init", init(5, "(;SZ[5];B[aa];W[bb])"));
+    dialog.modal = true;
+
+    var leave = new FutureTask<>(() -> {
+      dialog.stopSync();
+      Lizzie.board.setHistory(SGFParser.parseSgf(USER_GAME, true));
+      return state();
+    });
+    onEdt(() -> {
+      for (var listener : socket.listeners("move_delete")) listener.call();
+      SwingUtilities.invokeLater(leave);
+      return null;
+    });
+    drain();
+
+    assertEquals(leave.get(), state());
+    assertFalse(LizzieFrame.urlSgf);
+    assertEquals(0, dialog.shown);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void theErrorWindowOpensAfterTheWorkInProgressAndOnlyWhileFollowed(boolean stop) throws Exception {
+    openByAddress(1);
+    dialog.modal = true;
+
+    onEdt(() -> {
+      dialog.parseSgf("{\"result\":{\"sgf\":\"no record\"}}", "", 0, false, true);
+      assertEquals(0, dialog.shown);
+      if (stop) dialog.stopSync();
+      return null;
+    });
+    drain();
+
+    assertEquals(stop ? 0 : 1, dialog.shown);
+  }
+
+  private Socket openByAddress(int room) throws Exception {
+    Socket previous = (Socket) get("sio");
+    onEdt(() -> {
+      OnlineDialog.fromBrowser = false;
+      ((JTextField) get("txtUrl")).setText(ROOM.formatted(room, room));
+      var open = OnlineDialog.class.getDeclaredMethod("applyChange");
+      open.setAccessible(true);
+      open.invoke(dialog);
+      return null;
+    });
+    return openedAfter(previous);
+  }
+
   private Socket open(int room) throws Exception {
     Socket previous = (Socket) get("sio");
     onEdt(() -> {
@@ -370,7 +428,24 @@ class OnlineDialogLatePacketTest {
       super(null);
     }
 
-    @Override public void setVisible(boolean visible) {}
+    /** Whether showing this waits until it is hidden, as the window of the app does. */
+    private boolean modal;
+    private int shown;
+    private SecondaryLoop window;
+
+    @Override public boolean isVisible() { return window != null; }
+
+    @Override public void setVisible(boolean visible) {
+      if (!modal || visible == isVisible()) return;
+      if (visible) {
+        shown++;
+        window = Toolkit.getDefaultToolkit().getSystemEventQueue().createSecondaryLoop();
+        window.enter();
+      } else {
+        window.exit();
+        window = null;
+      }
+    }
   }
 
   static final class QuietFrame extends LizzieFrame {
