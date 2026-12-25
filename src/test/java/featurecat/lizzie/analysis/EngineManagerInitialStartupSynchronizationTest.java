@@ -1792,6 +1792,52 @@ class EngineManagerInitialStartupSynchronizationTest {
     }
   }
 
+  /** The first engine of a session, whose own komi is 6.5. */
+  @ParameterizedTest
+  @CsvSource({"recorded, 0.5", "unrecorded, 7.5", "chosen, 4.5", "empty, 6.5"})
+  void theFirstEngineGivesItsKomiOnlyToAnEmptyBoard(String held, double komi) throws Exception {
+    double previousDefaultKomi = GameInfo.DEFAULT_KOMI;
+    try (StartupTestEnvironment env = StartupTestEnvironment.open()) {
+      BoardData start = BoardData.empty(19, 19);
+      if (held.endsWith("recorded")) start.stones[0] = Stone.BLACK;
+      BoardHistoryList game = new BoardHistoryList(start);
+      game.getGameInfo()
+          .setKomiNoMenu(held.equals("recorded") ? 0.5 : held.equals("chosen") ? 4.5 : 7.5);
+      if (held.equals("chosen")) game.getGameInfo().changeKomi();
+      Board board = boardWithHistory(game);
+      Lizzie.board = board;
+      StartupSyncLeelaz engine =
+          new StartupSyncLeelaz() {
+            @Override
+            public void startEngine(int index) {
+              super.startEngine(index);
+              // The fake process skips the rule of a real start, which this applies as well.
+              boardSizeForEngine(width, height);
+            }
+          };
+      EngineData data = engineData(0, "first", false);
+      data.width = data.height = 19;
+      data.komi = 6.5F;
+      EngineManager manager =
+          new EngineManager(
+              Lizzie.config, 0, false, new ArrayList<>(List.of(data)), command -> engine);
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+      while (manager.engineSwitchUiSnapshot(true).phase()
+              != EngineManager.EngineSwitchUiPhase.ACTIVE
+          && System.nanoTime() < deadline) {
+        Thread.sleep(10L);
+      }
+      assertEquals(
+          EngineManager.EngineSwitchUiPhase.ACTIVE, manager.engineSwitchUiSnapshot(true).phase());
+      assertSame(game, board.getHistory());
+      assertEquals(komi, game.getGameInfo().getKomi());
+      assertEquals((float) komi, engine.komi);
+      assertEquals(6.5, GameInfo.DEFAULT_KOMI);
+    } finally {
+      GameInfo.DEFAULT_KOMI = previousDefaultKomi;
+    }
+  }
+
   @Test
   void supersededInitialManagerCannotOverwriteNewManagerBoardOwnerOrReadyState()
       throws Exception {

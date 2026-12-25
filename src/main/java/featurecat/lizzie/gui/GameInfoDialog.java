@@ -271,6 +271,7 @@ public class GameInfoDialog extends JDialog {
     double requestedKomi = Double.parseDouble(textFieldKomi.getText());
     boolean engineGameKomi = Menu.submitEngineGameKomi(requestedKomi);
     if (!engineGameKomi) {
+      if (Double.compare(gameInfo.getKomi(), requestedKomi) != 0) gameInfo.changeKomi();
       gameInfo.setKomi(requestedKomi);
       if (Lizzie.leelaz != null) Lizzie.leelaz.sendCommand("komi " + requestedKomi);
     }
