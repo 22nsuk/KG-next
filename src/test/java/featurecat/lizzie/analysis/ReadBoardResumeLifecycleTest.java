@@ -358,6 +358,11 @@ class ReadBoardResumeLifecycleTest {
     public void clearAfterMove() {}
 
     @Override
+    public void clearForReadBoard() {
+      clear(false);
+    }
+
+    @Override
     public void clear(boolean isEngineGame) {
       setHistory(rootHistory(emptyStones(), true));
       notifyHistoryOverwriteIfAvailable();
