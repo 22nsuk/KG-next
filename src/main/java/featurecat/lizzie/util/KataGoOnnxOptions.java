@@ -51,9 +51,8 @@ final class KataGoOnnxOptions {
    *
    * <p>An override replaces what a config file says, so {@code configs}, the {@code -config} files
    * of the command, are read first. The command is returned as it is when it or a config names a
-   * provider, and when a config cannot be read or the command gives an option in a form that only
-   * KataGo reads: KG-next does not know then what it would replace. Like KataGo, this tells keys
-   * apart by case.
+   * provider, and when KG-next cannot be sure to read either as KataGo does: it does not know then
+   * what it would replace. Like KataGo, this tells keys apart by case.
    */
   static List<String> withMissingOptions(
       List<String> command,
@@ -64,13 +63,13 @@ final class KataGoOnnxOptions {
     Map<String, String> options = forEngine(enginePath, runtimeDirectory);
     if (options.isEmpty()
         || configs.isEmpty()
-        || command.stream().anyMatch(KataGoOnnxOptions::holdsSettingInOneArgument)) {
+        || command.stream().anyMatch(KataGoOnnxOptions::mayHoldProvider)) {
       return command;
     }
     try {
       KataGoCommandSpec spec = KataGoCommandSpec.parse(command);
       Set<String> configured = configuredOptions(options.keySet(), configs, cancelled);
-      if (configured.contains(PROVIDER) || spec.hasOverrideMatching(PROVIDER::equals)) {
+      if (configured.contains(PROVIDER)) {
         return command;
       }
       options.keySet().removeAll(configured);
@@ -80,9 +79,19 @@ final class KataGoOnnxOptions {
     }
   }
 
-  /** KataGo also takes an option and its value from one argument, as "-config my.cfg" in quotes. */
-  private static boolean holdsSettingInOneArgument(String argument) {
-    return argument.startsWith("-config ") || argument.startsWith("-override-config ");
+  /**
+   * Whether KataGo may read a provider where KG-next sees none, so that anything but a plain
+   * command stays untouched. KataGo takes an option and its value also from one argument, splits it
+   * at the first space, and reads no option after {@code --}. A quote that is still in an argument
+   * is gone when a Windows engine gets it, and KataGo 1.18 splits an override at a comma in quotes.
+   */
+  private static boolean mayHoldProvider(String argument) {
+    return argument.contains(PROVIDER)
+        || argument.startsWith("-config ")
+        || argument.startsWith("-override-config ")
+        || argument.indexOf('"') >= 0
+        || argument.equals("--")
+        || argument.equals("-ignore_rest");
   }
 
   private static Set<String> configuredOptions(
