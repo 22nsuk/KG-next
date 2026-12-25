@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
@@ -61,6 +62,7 @@ public final class AutomaticRecords {
   private final JSONObject metadata;
   private final SGFParser.ParseOptions options;
   private final Keeper keeper;
+  private final Known known;
   private int intended;
   private boolean undecided;
   private Path damagedByIntent;
@@ -72,12 +74,30 @@ public final class AutomaticRecords {
     boolean keep(Path record, boolean damaged);
   }
 
+  /**
+   * What this session itself has put into the records or seen there, as {@link #content} names it.
+   *
+   * @param opened the record that was opened, or null
+   * @param written what each slot got from the last save of this session
+   */
+  public record Known(String opened, Map<Integer, String> written) {
+    private boolean isNothing() {
+      return opened == null && written.isEmpty();
+    }
+
+    private boolean contains(String content) {
+      return content != null && (content.equals(opened) || written.containsValue(content));
+    }
+  }
+
   public AutomaticRecords(
-      Path directory, JSONObject metadata, SGFParser.ParseOptions options, Keeper keeper) {
+      Path directory, JSONObject metadata, SGFParser.ParseOptions options, Keeper keeper,
+      Known known) {
     this.directory = directory;
     this.metadata = metadata;
     this.options = options;
     this.keeper = keeper;
+    this.known = known;
     try {
       AutomaticSaveIntent intent = AutomaticSaveIntent.read(directory);
       if (intent != null && intent.readMatchingSgf() != null) intended = intent.index();
@@ -95,16 +115,16 @@ public final class AutomaticRecords {
    * manifest, also for the next start, and must not be replaced.
    *
    * @param lastUnopened whether the user expects the last game to open and has not seen it
-   * @param opened the content of the record that was opened, or null
+   * @param resumes whether the next start opens the last game
    * @param forNewGame whether a new game is waiting. Only then is a record moved that cannot be read
    * @param recovered whether the recovery succeeded. Otherwise a manifest that cannot be written must
    *     stop the save before it touches a record
    * @return the manifest to publish, or null when it did not change
    */
   public Config.SavedBoardSave keep(
-      Config.SavedBoardSave manifest, boolean lastUnopened, String opened, boolean forNewGame,
+      Config.SavedBoardSave manifest, boolean lastUnopened, boolean resumes, boolean forNewGame,
       boolean recovered) throws IOException {
-    Set<Integer> worth = worthKeeping(lastUnopened, opened, forNewGame);
+    Set<Integer> worth = worthKeeping(lastUnopened, resumes, forNewGame);
     if (!forNewGame
         && (intentUnreadable || worth.stream().anyMatch(i -> state(i) == State.UNREADABLE))) {
       throw new IOException("An automatic record cannot be read now: " + directory);
@@ -133,24 +153,30 @@ public final class AutomaticRecords {
    * While the last game is whole, replacing it or an older one is ordinary, unless the user still
    * waits for it. When it is damaged, unreadable or unknown, any record may be the last good one.
    */
-  private Set<Integer> worthKeeping(boolean lastUnopened, String opened, boolean forNewGame) {
+  private Set<Integer> worthKeeping(boolean lastUnopened, boolean resumes, boolean forNewGame) {
     int newest =
         intended != 0 ? intended : metadata.optInt("save-auto-game-index2", -1) == -5 ? 2 : 1;
     State newestState = state(newest);
     int last =
         newestState == State.ABSENT || newestState == State.EMPTY ? 3 - newest : newest;
-    boolean settled = !undecided && !IN_DOUBT.contains(state(last));
+    // Another program only holds the last save of this session for a moment.
+    boolean heldNow = state(last) == State.UNREADABLE && known.written().containsKey(last);
+    boolean settled = !undecided && (heldNow || !IN_DOUBT.contains(state(last)));
+    // Something else has replaced it since. The next start would open it, but this session did not.
+    boolean replaced = forNewGame && resumes && !known.isNothing()
+        && !known.contains(content(record(last)));
     Set<Integer> worth = new TreeSet<>();
     for (int index = 1; index <= 2; index++) {
       boolean unkept = isUnkept(metadata, index);
-      if (!unkept && settled && !(lastUnopened && index == last)) continue;
+      if (!unkept && settled && !(index == last && (lastUnopened || heldNow || replaced))) continue;
       // Without a new game only the damaged one makes way. The other one is opened next.
       if (!unkept && !undecided && !forNewGame && index != last) continue;
       State state = state(index);
       if (state == State.ABSENT || state == State.DELETED || state == State.EMPTY) continue;
       // It opens by itself, and nothing is about to replace it.
       if (!unkept && !undecided && !forNewGame && state == State.FRAGMENT) continue;
-      boolean seen = state == State.GAME && opened != null && opened.equals(content(record(index)));
+      if (isAsWritten(index)) continue;
+      boolean seen = state == State.GAME && known.contains(content(record(index)));
       if (unkept || !seen) worth.add(index);
     }
     return worth;
@@ -162,6 +188,12 @@ public final class AutomaticRecords {
    */
   private boolean makesWay(int index, boolean forNewGame) {
     return state(index) == State.DAMAGED || (state(index) == State.FRAGMENT && forNewGame);
+  }
+
+  /** Also when the manifest lists it: it was held for a moment then. */
+  private boolean isAsWritten(int index) {
+    String written = known.written().get(index);
+    return written != null && written.equals(content(record(index)));
   }
 
   private State state(int index) {
@@ -184,6 +216,7 @@ public final class AutomaticRecords {
         && DeletedAutomaticRecord.isDeleted(metadata, index, record)) {
       return State.DELETED;
     }
+    if (isAsWritten(index)) return State.GAME;
     SGFParser.PreparedGame game = open(sgf, options);
     if (game == null) return State.DAMAGED;
     if (!hasBeginning(sgf)) return State.FRAGMENT;

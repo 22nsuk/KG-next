@@ -43,6 +43,7 @@ class AutomaticRecordCombinationTest {
   private static final String EXIT = "EXIT_GAME";
   private static final String PERIODIC = "PERIODIC_GAME";
   private static final String TYPED = "TYPED_NOW";
+  private static final String OUTSIDE = "FROM_OUTSIDE";
   private final HeldFiles heldFiles = new HeldFiles();
 
   private enum BoardState {
@@ -119,6 +120,19 @@ class AutomaticRecordCombinationTest {
     WITH_NAMED_FILE
   }
 
+  /** What happens to the periodic record before the app closes. */
+  private enum Saves {
+    ONLY_AT_THE_END,
+    PERIODIC_FIRST,
+    /** Something else, such as a sync, replaces it between two periodic saves. */
+    REPLACED_BY_A_GAME,
+    REPLACED_BY_A_DAMAGED_GAME;
+
+    boolean isReplaced() {
+      return this == REPLACED_BY_A_GAME || this == REPLACED_BY_A_DAMAGED_GAME;
+    }
+  }
+
   /** What the saved-game list says about a deletion. */
   private enum Deletion {
     NONE,
@@ -132,8 +146,10 @@ class AutomaticRecordCombinationTest {
 
   private record Combination(
       BoardState board, Record exit, Record periodic, boolean active, Intent intent,
-      Start start, boolean periodicSaveFirst, Deletion deletion) {
+      Start start, Saves saves, Deletion deletion) {
     boolean isPossible() {
+      // Otherwise the app has written nothing that could be replaced.
+      if (saves.isReplaced() && (!board.holdsNewContent || periodic == Record.HELD)) return false;
       // A valid intent names the game that was written after it.
       if (intent == Intent.FOR_EXIT && !exit.isWhole() && exit != Record.HELD) return false;
       if (intent == Intent.FOR_PERIODIC && !periodic.isWhole() && periodic != Record.HELD) {
@@ -150,7 +166,7 @@ class AutomaticRecordCombinationTest {
     int[] states() {
       return new int[] {
         board.ordinal(), exit.ordinal(), periodic.ordinal(), active ? 1 : 0,
-        intent.ordinal(), start.ordinal(), periodicSaveFirst ? 1 : 0, deletion.ordinal()
+        intent.ordinal(), start.ordinal(), saves.ordinal(), deletion.ordinal()
       };
     }
 
@@ -228,11 +244,11 @@ class AutomaticRecordCombinationTest {
           for (boolean active : new boolean[] {false, true}) {
             for (Intent intent : Intent.values()) {
               for (Start start : Start.values()) {
-                for (boolean first : new boolean[] {false, true}) {
+                for (Saves saves : Saves.values()) {
                   for (Deletion deletion : Deletion.values()) {
                     Combination combination =
                         new Combination(
-                            board, exit, periodic, active, intent, start, first, deletion);
+                            board, exit, periodic, active, intent, start, saves, deletion);
                     if (combination.isPossible()) all.add(combination);
                   }
                 }
@@ -287,8 +303,17 @@ class AutomaticRecordCombinationTest {
     String opened = frame.loadedSgf == null ? "" : frame.loadedSgf;
     checkNothingDeletedOpened(combination, frame.loadedSgf, problems);
     change(combination.board());
-    if (combination.periodicSaveFirst()) {
+    if (combination.saves() != Saves.ONLY_AT_THE_END) {
       frame.saveAutoGame(2);
+      SwingUtilities.invokeAndWait(() -> {});
+    }
+    if (combination.saves().isReplaced()) {
+      String game = game(OUTSIDE + " (now)");
+      if (combination.saves() == Saves.REPLACED_BY_A_DAMAGED_GAME) {
+        game = game.substring(0, game.length() - 2);
+      }
+      Files.writeString(directory.resolve("save/autoGame2.sgf"), game);
+      if (!frame.saveAutoGame(2)) problems.add(combination + ": no save after the replacement");
       SwingUtilities.invokeAndWait(() -> {});
     }
     boolean closed = frame.saveAutoGame(1);
@@ -308,7 +333,12 @@ class AutomaticRecordCombinationTest {
       mustStay.removeIf(
           game -> opened.contains(game) || (!resume && isSettled(combination)));
     }
-    if (isInOrder(combination) && (!resume || opened.contains("GAME") || last.isEmpty())) {
+    // Like any other game that nobody opened, it only goes when the last one is not wanted.
+    boolean replacedUnseen = combination.saves() == Saves.REPLACED_BY_A_DAMAGED_GAME
+        || (combination.saves() == Saves.REPLACED_BY_A_GAME && resume);
+    if (replacedUnseen) mustStay.add(OUTSIDE);
+    if (isInOrder(combination) && !replacedUnseen
+        && (!resume || opened.contains("GAME") || last.isEmpty())) {
       for (String name : copies()) problems.add(combination + ": needless " + name);
     }
     Set<String> kept = keptGames();
@@ -654,6 +684,7 @@ class AutomaticRecordCombinationTest {
                   String text = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
                   if (text.contains(EXIT)) kept.add(EXIT);
                   if (text.contains(PERIODIC)) kept.add(PERIODIC);
+                  if (text.contains(OUTSIDE)) kept.add(OUTSIDE);
                 } catch (IOException failure) {
                   throw new UncheckedIOException(failure);
                 }
