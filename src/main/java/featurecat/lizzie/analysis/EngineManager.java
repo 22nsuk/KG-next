@@ -15517,7 +15517,10 @@ public class EngineManager {
     private BoardFrame mirrorFrame;
 
     private boolean stable;
-    private boolean replayStarted;
+
+    /** A round, or a restore that an earlier start still owes, may have moved it from that frame. */
+    private boolean mirrorMayDiffer;
+
     private boolean engineGameInitialization;
     private EngineGameOwnerTransaction engineGameTransaction;
     private final AtomicBoolean barriersEnded = new AtomicBoolean(false);
@@ -15764,7 +15767,7 @@ public class EngineManager {
     }
 
     private void executePendingRoute(boolean engineGameInitialization) {
-      replayStarted = true;
+      mirrorMayDiffer = true;
       reconcileCapturedBoardSize();
       PreparedLifecycleRestore route = pendingRoute;
       if (route.exactRestore.isPresent()) {
@@ -15963,6 +15966,7 @@ public class EngineManager {
                 "Engine lifecycle mirror admission was rejected");
           }
           mirrorFrame = BoardFrame.capture(board);
+          mirrorMayDiffer |= mirrorEngine.awaitsMissedMoves();
         }
       }
     }
@@ -16227,7 +16231,10 @@ public class EngineManager {
     public void close() {
       if (closed.compareAndSet(false, true)) {
         closeOwner = Thread.currentThread();
-        boolean restored = barriersEnded.get();
+        boolean restorePrimary =
+            !barriersEnded.get() && mirrorEngine != null && engineGameTransaction == null;
+        // Begins before the barriers end, so the primary answers no request in between.
+        if (restorePrimary) mirrorEngine.beginMissedMoveRestore();
         try {
           Throwable failure = null;
           failure = runLifecycleCloseStep(failure, this::releaseReservation);
@@ -16237,7 +16244,7 @@ public class EngineManager {
           if (claim != null) {
             failure = runLifecycleCloseStep(failure, claim::abandonBeforeFence);
           }
-          if (!restored) runFailedSwitchCleanup(this::restorePrimaryAfterFailedSecondary);
+          if (restorePrimary) runFailedSwitchCleanup(this::restorePrimaryAfterFailedSecondary);
           closeFailure = failure;
           if (failure instanceof RuntimeException) {
             throw (RuntimeException) failure;
@@ -16281,21 +16288,27 @@ public class EngineManager {
 
     /**
      * While a secondary starts, the primary gets no moves: the restore brings them to both. If the
-     * start fails, there is no restore, and the primary would analyze and answer without them.
+     * start fails, there is no restore, and the primary would analyze and answer without them. The
+     * secondary may still run and refuse a position, so this restore is the primary's alone.
      */
     private void restorePrimaryAfterFailedSecondary() {
-      if (mirrorEngine == null || engineGameTransaction != null) return;
-      synchronized (board) {
-        boolean missedNothing =
-            mirrorFrame == null
-                || (!replayStarted && mirrorFrame.matches(BoardFrame.capture(board)));
-        if (missedNothing
-            || Lizzie.board != board
-            || Lizzie.leelaz != mirrorEngine
-            || !mirrorEngine.isLoaded()) {
-          return;
+      boolean handedOver = false;
+      try {
+        synchronized (board) {
+          boolean missedNothing =
+              mirrorFrame == null
+                  || (!mirrorMayDiffer && mirrorFrame.matches(BoardFrame.capture(board)));
+          if (missedNothing
+              || Lizzie.board != board
+              || Lizzie.leelaz != mirrorEngine
+              || !mirrorEngine.isLoaded()) {
+            return;
+          }
+          handedOver = true;
+          board.resendMoveToPrimaryAlone(mirrorEngine, mirrorEngine::endMissedMoveRestore);
         }
-        board.resendMoveToEngine(mirrorEngine, false);
+      } finally {
+        if (!handedOver) mirrorEngine.endMissedMoveRestore();
       }
     }
 

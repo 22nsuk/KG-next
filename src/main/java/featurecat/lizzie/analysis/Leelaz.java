@@ -423,6 +423,8 @@ public class Leelaz {
   public volatile boolean isDownWithError = false;
   public volatile boolean isLoaded = false;
   private volatile int initialBoardSynchronizationDepth = 0;
+  /** Guarded by {@link #initialBoardSynchronizationLock()}. */
+  private int missedMoveRestores;
   private volatile EngineManager.InitialEngineSyncAdmission initialEngineSyncAdmission;
   private volatile Object initialBoardSynchronizationLock = new Object();
   private volatile long bundledStartupToken = 0L;
@@ -24036,11 +24038,12 @@ public class Leelaz {
 
   /**
    * A board synchronization drops the moves of the user and puts them on the engine in a later
-   * round. Until then the engine would choose a move for a position without them.
+   * round, or in a restore of its own if it fails. Until then the engine would choose a move for a
+   * position without them.
    */
   private boolean rejectGeneratedMoveDuringBoardSynchronization() {
     synchronized (initialBoardSynchronizationLock()) {
-      return isInitialBoardSynchronizationActive();
+      return isInitialBoardSynchronizationActive() || missedMoveRestores > 0;
     }
   }
 
@@ -25381,6 +25384,28 @@ public class Leelaz {
       if (initialBoardSynchronizationDepth > 0) {
         initialBoardSynchronizationDepth--;
       }
+    }
+  }
+
+  /**
+   * From here to {@link #endMissedMoveRestore()} this engine may lack moves of the board. It takes
+   * the moves and the restore that follow, but refuses to choose a move.
+   */
+  void beginMissedMoveRestore() {
+    synchronized (initialBoardSynchronizationLock()) {
+      missedMoveRestores++;
+    }
+  }
+
+  void endMissedMoveRestore() {
+    synchronized (initialBoardSynchronizationLock()) {
+      missedMoveRestores--;
+    }
+  }
+
+  boolean awaitsMissedMoves() {
+    synchronized (initialBoardSynchronizationLock()) {
+      return missedMoveRestores > 0;
     }
   }
 
