@@ -1,6 +1,7 @@
 package featurecat.lizzie.gui;
 
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.util.DecimalSetting;
 import featurecat.lizzie.util.Utils;
 import java.awt.BorderLayout;
 import java.awt.event.ActionEvent;
@@ -152,20 +153,17 @@ public class SetAnaGameRandomStart extends JDialog {
     setLocationRelativeTo(getOwner());
   }
 
-  /** Applies all four values, or none of them if one is no number. */
+  /** Applies all four values, or none of them if one cannot be used. */
   static boolean applyChange(boolean enabled, String moves, String winrate, String visits) {
     int randomMove;
-    double winrateDiff;
-    double minVisits;
     try {
       randomMove = Integer.parseInt(moves);
-      winrateDiff = Double.parseDouble(winrate);
-      minVisits = Double.parseDouble(visits);
     } catch (NumberFormatException e) {
       return false;
     }
-    // The settings file cannot hold NaN or an infinity, which parseDouble accepts.
-    if (!Double.isFinite(winrateDiff) || !Double.isFinite(minVisits)) return false;
+    Double winrateDiff = DecimalSetting.parse(winrate);
+    Double minVisits = DecimalSetting.parse(visits);
+    if (winrateDiff == null || minVisits == null) return false;
     Lizzie.config.enableAnaGameRamdonStart = enabled;
     Lizzie.config.anaGameRandomMove = randomMove;
     Lizzie.config.anaGameRandomWinrateDiff = winrateDiff;
