@@ -86,9 +86,13 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
    * end of the next restore, and asks for none itself.
    */
   static void primaryConfirmedTheBoard() {
-    Leelaz primary = Lizzie.leelaz;
-    if (primary != null) primary.holdsUnusedMove = false;
+    confirmedTheBoard(Lizzie.leelaz);
     askAgainIfUnanswered();
+  }
+
+  /** An engine that is not in front has got rid of its unused move as well. */
+  static void confirmedTheBoard(Leelaz engine) {
+    if (engine != null) engine.holdsUnusedMove = false;
   }
 
   /** To be called instead of the above when the restore or the change of the engines has failed. */
@@ -123,6 +127,18 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
     // Every restore for it has failed so far, or is still at work.
     sendTheBoardAgain(engine);
     return false;
+  }
+
+  /**
+   * Whether {@code engine} has replied to the last request and has the board again. The stones of a
+   * handicap game come from the engine: until it has named them, they are missing on the board, and
+   * a restore would take them from the engine. So it is asked for them only after that restore.
+   */
+  static boolean isAtTheBoard(Leelaz engine) {
+    if (engine.awaitsMissedMoves()) return false;
+    // Its owner sends the board again at its end.
+    if (engine.holdsUnusedMove && !engine.isLifecycleFree()) return false;
+    return mayAsk(engine);
   }
 
   void sendingTo(Object incarnation) {
@@ -160,8 +176,8 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
   /**
    * Which move the engine has too much, and what the user did in the meantime, does not matter: it
    * gets the board as it is. A change of the engines that is under way does not let this restore
-   * begin, as it sends the board as well. This is then only needed if the change fails, and is called
-   * again at its end. An engine that is not in front gets the board when it is chosen.
+   * begin, as it sends the board as well. This is then only needed if the change fails, and is
+   * called again at its end. An engine that is not in front gets the board when it is chosen.
    */
   static void sendTheBoardAgain(Leelaz engine) {
     engine.runWhenLifecycleIsFree(
@@ -178,7 +194,9 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
         || engine.awaitsMissedMoves()
         || engine != Lizzie.leelaz
         || !engine.isLoaded()
-        || Lizzie.board == null) return;
+        || Lizzie.board == null
+        // An engine game brings its own board to its engines, and the next one after its end.
+        || EngineManager.hasActiveEngineGameTransaction()) return;
     if (!engine.isLifecycleFree()) {
       sendTheBoardAgain(engine);
       return;

@@ -32,6 +32,7 @@ import javax.swing.SwingUtilities;
 import org.json.JSONObject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
@@ -185,6 +186,59 @@ class NewGameOtherEngineTest {
             .count();
     assertEquals(kind.equals("new") ? 1 : 4, stones);
     assertEquals(1, player.commands.stream().filter(c -> c.startsWith("genmove")).count());
+  }
+
+  /** The restore that undoes the last move would take the stones that the engine has just set up. */
+  @ParameterizedTest(name = "{0}, {1}")
+  @CsvSource({
+    "genmove, goes on", "analysis, goes on", "genmove, is stopped", "analysis, is stopped"
+  })
+  void aHandicapGameWaitsForTheMoveOfTheLastGame(String mode, String next) throws Exception {
+    SwingUtilities.invokeAndWait(
+        () -> {
+          frame.isPlayingAgainstLeelaz = true;
+          frame.playerIsBlack = true;
+          current.genmove("W");
+          frame.isPlayingAgainstLeelaz = false;
+        });
+    await("the last request", () -> current.commands.contains("genmove W"));
+    pressOk(mode, current, "handicap");
+    Thread.sleep(1500);
+    assertEquals(-1, lastIndexOf(current, "fixed_handicap"), current.commands::toString);
+    boolean stopped = next.equals("is stopped");
+    if (stopped) SwingUtilities.invokeAndWait(frame::stopAiPlayingAndPolicy);
+
+    current.replies("genmove W", "K10");
+    if (stopped) {
+      Thread.sleep(2500);
+      assertEquals(-1, lastIndexOf(current, "fixed_handicap"), current.commands::toString);
+      assertTrue(frame.allowPlaceStone);
+      return;
+    }
+    await("the stones", () -> current.commands.contains("fixed_handicap 3"));
+    assertFalse(current.holdsUnusedMove);
+    current.replies("fixed_handicap 3", "D4 Q16 D16");
+    await("the stones on the board", () -> Lizzie.board.hasStartStone);
+    assertEquals(
+        3,
+        java.util.Arrays.stream(Lizzie.board.getHistory().getStones())
+            .filter(stone -> stone == Stone.BLACK)
+            .count());
+  }
+
+  @Test
+  void onlyTheReplyToItsOwnRequestNamesTheHandicapStones() throws Exception {
+    SwingUtilities.invokeAndWait(
+        () -> {
+          Lizzie.board.clear(false);
+          assertTrue(current.genmove("b", true));
+          current.sendCommand("fixed_handicap 3");
+        });
+    Lizzie.board.hasStartStone = false;
+    current.replies("genmove b", "K10");
+    assertFalse(Lizzie.board.hasStartStone);
+    current.replies("fixed_handicap 3", "D4 Q16 D16");
+    assertTrue(Lizzie.board.hasStartStone);
   }
 
   @ParameterizedTest(name = "{0}, {1}")

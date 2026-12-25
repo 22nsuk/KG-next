@@ -16252,6 +16252,8 @@ public class EngineManager {
             if (current) {
               onSuccess.run();
               // The engines have confirmed the board, and the switch has let go of them.
+              AwaitedEngineMove.confirmedTheBoard(targetEngine);
+              AwaitedEngineMove.confirmedTheBoard(mirrorEngine);
               AwaitedEngineMove.primaryConfirmedTheBoard();
               return;
             }

@@ -417,6 +417,9 @@ public class Leelaz {
   /** This engine has played a move that is not on the board, and no restore has undone it yet. */
   volatile boolean holdsUnusedMove;
 
+  /** What to do once no restore of this engine is at work; see runAfterRestores. */
+  private List<Runnable> restoreWaiters;
+
   /** Changes of the engines that wait until this one confirms its board. */
   private final AtomicInteger awaitedBoardConfirmations = new AtomicInteger();
 
@@ -2932,6 +2935,48 @@ public class Leelaz {
           action.run();
         });
     wait.start();
+  }
+
+  /**
+   * Runs {@code action} once the restores that are at work for this engine have ended, whatever
+   * their outcome; returns false, and does not run it, if there is none. It may run on the reader,
+   * so it should only schedule what it does.
+   */
+  public boolean runAfterRestores(Runnable action) {
+    synchronized (engineArbitrationLock()) {
+      synchronized (commandQueue()) {
+        if (!isBeingRestoredLocked()) return false;
+        if (restoreWaiters == null) restoreWaiters = new ArrayList<>();
+        restoreWaiters.add(action);
+        return true;
+      }
+    }
+  }
+
+  /** Called wherever a restore of this engine has ended. */
+  private void restoreEnded() {
+    List<Runnable> waiters = null;
+    synchronized (engineArbitrationLock()) {
+      synchronized (commandQueue()) {
+        if (!isBeingRestoredLocked()) {
+          waiters = restoreWaiters;
+          restoreWaiters = null;
+        }
+      }
+    }
+    if (waiters != null) waiters.forEach(Runnable::run);
+    AwaitedEngineMove.boardWasSent(this);
+  }
+
+  /** Only the last restore counts: it has taken the place of those that began before it. */
+  private boolean isBeingRestoredLocked() {
+    return readerStreamBinding != null
+        && captureCurrentRestoreDependencyLocked().lineage.pendingRestoreOwners.get() > 0;
+  }
+
+  /** Whether the stones of a new game may be asked for; see AwaitedEngineMove. */
+  public boolean isReadyForHandicap() {
+    return AwaitedEngineMove.isAtTheBoard(this);
   }
 
   boolean isLifecycleFree() {
@@ -8836,7 +8881,7 @@ public class Leelaz {
             answered != null && answered.handler instanceof AwaitedEngineMove
                 ? (AwaitedEngineMove) answered.handler
                 : null;
-        if (isSettingHandicap) {
+        if (isSettingHandicap && (answered == null || asksForHandicap(answered.command))) {
           Lizzie.board.hasStartStone = true;
           for (int i = 1; i < params.length; i++) {
             Optional<int[]> coordsOpt = Board.asCoordinates(params[i]);
@@ -14729,6 +14774,11 @@ public class Leelaz {
     return false;
   }
 
+  private boolean asksForHandicap(String command) {
+    return command.startsWith("fixed_handicap")
+        || (isKatago && command.startsWith("place_free_handicap"));
+  }
+
   /**
    * Sends a command for leelaz to execute
    *
@@ -14740,8 +14790,7 @@ public class Leelaz {
       return null;
     }
     Runnable deferredResponse = null;
-    if (command.startsWith("fixed_handicap")
-        || (isKatago && command.startsWith("place_free_handicap"))) isSettingHandicap = true;
+    if (asksForHandicap(command)) isSettingHandicap = true;
     if (command.startsWith("benchmark")) {
       synchronized (commandQueue()) {
         currentCmdNum++;
@@ -20180,6 +20229,11 @@ public class Leelaz {
         afterEndpointRelease.clear();
         if (afterSettlement != null) callbacks.add(afterSettlement);
       }
+      if (ownerSucceeded) {
+        // Before those who wait for the lifecycle look whether the board is still to be sent.
+        AwaitedEngineMove.confirmedTheBoard(authority);
+        AwaitedEngineMove.confirmedTheBoard(capturedMirror);
+      }
       Throwable callbackFailure = null;
       for (Runnable callback : callbacks) {
         callbackFailure = runEngineCleanupStep(callbackFailure, callback);
@@ -23742,11 +23796,13 @@ public class Leelaz {
   }
 
   /**
-   * Null while a change of the engines waits for this engine to confirm its board: it would fail,
-   * and take the engine out of use, if another restore replaced that board.
+   * Null while somebody else waits for this engine to confirm its board, as that would fail if
+   * another restore replaced the board. A change of the engines would even take this one out of
+   * use.
    */
   public PositionRestore capturePositionRestoreUnlessBoardIsAwaited(Leelaz mirror) {
-    return capturePositionRestoreIfCurrent(mirror, () -> awaitedBoardConfirmations.get() == 0);
+    return capturePositionRestoreIfCurrent(
+        mirror, () -> awaitedBoardConfirmations.get() == 0 && !isBeingRestoredLocked());
   }
 
   PositionRestore capturePositionRestoreIfCurrent(
@@ -23861,6 +23917,16 @@ public class Leelaz {
               == lineage;
     }
 
+    private boolean isReplaced() {
+      synchronized (engine.engineArbitrationLock()) {
+        synchronized (engine.commandQueue()) {
+          return engine.readerStreamBinding == binding
+              && !binding.terminated
+              && !isCurrentLocked();
+        }
+      }
+    }
+
     private void markUnavailableIfCurrent() {
       synchronized (engine.engineArbitrationLock()) {
         synchronized (engine.commandQueue()) {
@@ -23962,6 +24028,14 @@ public class Leelaz {
           .start();
     }
 
+    /**
+     * Whether this same process was sent another board in the meantime. This restore cannot be
+     * confirmed then, which says nothing about the engine.
+     */
+    public boolean wasReplaced() {
+      return authority.isReplaced() || (mirror != null && mirror.isReplaced());
+    }
+
     /** Retires an owner capture that will not dispatch or complete. */
     public void cancel() {
       executed.set(true);
@@ -23977,8 +24051,13 @@ public class Leelaz {
       try {
         if (onSuccess != null) onSuccess.run();
       } finally {
-        authority.engine.trySendCommandFromQueue();
-        if (mirror != null) mirror.engine.trySendCommandFromQueue();
+        try {
+          authority.engine.trySendCommandFromQueue();
+          if (mirror != null) mirror.engine.trySendCommandFromQueue();
+        } finally {
+          authority.engine.restoreEnded();
+          if (mirror != null) mirror.engine.restoreEnded();
+        }
       }
     }
 

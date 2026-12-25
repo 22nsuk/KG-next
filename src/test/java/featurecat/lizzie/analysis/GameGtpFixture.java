@@ -23,6 +23,9 @@ import java.util.regex.Pattern;
 public final class GameGtpFixture {
   private static final Pattern SGF_STONES = Pattern.compile("\\b(A?)([BW])((?:\\[[a-s]{2}\\])+)");
 
+  /** The stones of every handicap game. */
+  private static final String HANDICAP = "D4 Q16";
+
   private final Path directory;
   private final String name;
   private final String program;
@@ -114,6 +117,9 @@ public final class GameGtpFixture {
         case "kata-set-param" -> {
           if (words[1].equals("analysisWideRootNoise")) breadth = words[2];
         }
+        case "fixed_handicap", "place_free_handicap" -> {
+          for (String point : HANDICAP.split(" ")) play(point, "B");
+        }
         case "loadsgf" -> load(Files.readString(Path.of(command.substring(8).trim())));
         default -> {}
       }
@@ -123,6 +129,7 @@ public final class GameGtpFixture {
             case "name" -> " " + program;
             case "version" -> " 1.15";
             case "kata-get-param" -> words[1].equals("analysisWideRootNoise") ? " " + breadth : "";
+            case "fixed_handicap", "place_free_handicap" -> " " + HANDICAP;
             case "list_commands" -> " protocol_version";
             default -> "";
           };

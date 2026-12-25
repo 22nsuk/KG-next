@@ -898,10 +898,15 @@ public class NewAnaGameDialog extends JDialog {
           chkShowBlack.isSelected(), chkShowWhite.isSelected());
 
       Lizzie.frame.setPendingAnalysisGame(this);
+      boolean asksForHandicap = !checkContinuePlay.isSelected() && handicap >= 2;
       Runnable syncBoard =
           new Runnable() {
             public void run() {
-              while (!Lizzie.leelaz.isLoaded() || EngineManager.isEmpty) {
+              while (!Lizzie.leelaz.isLoaded()
+                  || EngineManager.isEmpty
+                  || (asksForHandicap
+                      && Lizzie.frame.isAnaPlayingAgainstLeelaz
+                      && !Lizzie.leelaz.isReadyForHandicap())) {
                 try {
                   Thread.sleep(100);
                 } catch (InterruptedException e) {

@@ -1922,9 +1922,10 @@ public class Board {
 
   /**
    * Restores one engine without the other one of the pair, and reads only its answers. If the board
-   * changes before the engine has confirmed it, the new one follows. {@code settled} runs once: with
-   * true when the engine has confirmed the board, with false when no restore can bring it there or
-   * a change of the engines sends it the board.
+   * changes before the engine has confirmed it, the new one follows. It waits for another restore
+   * that is at work, which would fail if this one replaced its board. {@code settled} runs once:
+   * with true when the engine has confirmed the board, with false when no restore can bring it there
+   * or a change of the engines sends it the board.
    */
   private void resendMoveToEngineAlone(Leelaz engine, Consumer<Boolean> settled) {
     boolean queued = false;
@@ -1940,6 +1941,12 @@ public class Board {
         if (restore != null) {
           HISTORY_RESTORE_EXECUTOR.execute(() -> restoreEngineAlone(engine, restore, settled));
           queued = true;
+        } else {
+          queued =
+              engine.runAfterRestores(
+                  () ->
+                      HISTORY_RESTORE_EXECUTOR.execute(
+                          () -> resendMoveToEngineAlone(engine, settled)));
         }
       }
     } finally {
@@ -1954,14 +1961,12 @@ public class Board {
     try {
       confirmed = !restore.execute() && !restore.skipSuccessfulDisposition;
       synchronized (this) {
-        again =
-            !restore.capturedPrimaryIsCurrent()
-                && isCapturedEngineReady(engine)
-                && Lizzie.capturePrimaryEngineGeneration(engine) == restore.primaryEngineGeneration;
+        again = !restore.capturedPrimaryIsCurrent() && canBeRestoredAgain(engine, restore);
       }
       if (confirmed && !again) restore.applySuccessfulDisposition();
     } catch (RuntimeException failure) {
-      SwingUtilities.invokeLater(() -> showHistoryRestoreFailure(failure));
+      again = restore.positionRestore.wasReplaced() && canBeRestoredAgain(engine, restore);
+      if (!again) SwingUtilities.invokeLater(() -> showHistoryRestoreFailure(failure));
     } finally {
       if (!again) settled.accept(confirmed);
     }
@@ -1972,6 +1977,11 @@ public class Board {
         SwingUtilities.invokeLater(() -> showHistoryRestoreFailure(failure));
       }
     }
+  }
+
+  private synchronized boolean canBeRestoredAgain(Leelaz engine, HistoryNavigationRestore restore) {
+    return isCapturedEngineReady(engine)
+        && Lizzie.capturePrimaryEngineGeneration(engine) == restore.primaryEngineGeneration;
   }
 
   private boolean isCapturedEngineReady(Leelaz engine) {
