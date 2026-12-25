@@ -277,13 +277,11 @@ class AutomaticSaveInterruptionTest {
     assertEquals(saved, restarted.loadedSgf);
     assertNull(AutomaticSaveIntent.read(directory), "intent metadata committed before promotion");
     assertEquals(-5, Lizzie.config.saveBoardConfig.getInt("save-auto-game-index2"));
-    assertFalse(restarted.saveAutoGame(1));
-    assertFalse(restarted.saveAutoGame(2));
+    assertTrue(restarted.saveAutoGame(1), "what blocks the exit record is renamed");
+    assertEquals("keep", Files.readString(kept(slot("autoGame1", "sgf")).resolve("keep")));
     assertEquals(saved, Files.readString(slot("autoGame2", "sgf")));
-    Files.delete(blocker);
-    Files.delete(slot("autoGame1", "sgf"));
-    assertTrue(restarted.saveAutoGame(2));
-    assertEquals(saved, Files.readString(slot("autoGame1", "sgf")));
+    assertFalse(Files.exists(slot("autoGame2-copy", "sgf")), "it was opened");
+    assertCompleteNewGame(Files.readString(slot("autoGame1", "sgf")));
   }
 
   @Test
@@ -312,8 +310,10 @@ class AutomaticSaveInterruptionTest {
     Files.writeString(marker.resolve("keep"), "keep");
     var restarted = restart(readConfig(directory), false);
     assertEquals(OLD, restarted.loadedSgf);
-    assertFalse(restarted.saveAutoGame(1));
+    assertTrue(restarted.saveAutoGame(1), "the app can close");
     assertFalse(restarted.saveAutoGame(2));
+    assertEquals("keep", Files.readString(marker.resolve("keep")));
+    assertEquals(OLD, Files.readString(slot("autoGame1", "sgf")));
     boolean edited = !change.equals("UNCHANGED");
     if (change.equals("OPENED")) {
       Lizzie.board.setHistory(SGFParser.parseSgf("(;SZ[5]C[USER_EDIT];B[ee])", true));
@@ -323,7 +323,7 @@ class AutomaticSaveInterruptionTest {
     Files.delete(marker.resolve("keep"));
     Files.delete(marker);
     Files.writeString(marker, validIntent);
-    assertEquals(edited, restarted.saveAutoGame(1),
+    assertEquals(edited, restarted.saveAutoGame(2),
         "an unchanged fallback request is retired after loading the recovered game");
     assertTrue(restarted.saveAutoGame(1));
     assertEquals(edited ? "USER_EDIT" : "NEW_RECORD",
@@ -340,16 +340,66 @@ class AutomaticSaveInterruptionTest {
     Files.createDirectory(target);
     Files.writeString(target.resolve("keep"), "keep");
     var restarted = restart(readConfig(directory), false);
-    assertFalse(restarted.saveAutoGame(1));
+    assertTrue(restarted.saveAutoGame(1), "the app can close");
     assertNotNull(AutomaticSaveIntent.read(directory));
+    assertEquals("keep", Files.readString(target.resolve("keep")));
     Files.delete(target.resolve("keep"));
     Files.delete(target);
     Files.writeString(target, saved);
-    assertFalse(restarted.saveAutoGame(1), "retire the captured startup fallback after recovery");
+    assertFalse(restarted.saveAutoGame(2), "retire the captured startup fallback after recovery");
     assertEquals(saved, restarted.loadedSgf);
     assertEquals(saved, Files.readString(target));
     assertTrue(restarted.saveAutoGame(1));
     assertCompleteNewGame(Files.readString(target));
+  }
+
+  /** Without the intent nobody knows that the exit record is newer than the marked periodic one. */
+  @Test
+  void aDamagedIntentLetsTheAppCloseAndLosesNoRecord() throws Exception {
+    JSONObject active = new JSONObject(oldManifest);
+    active.getJSONObject("save").put("save-auto-game-index2", -5);
+    Files.writeString(manifest(), active.toString(2));
+    interrupt("EXIT_ACTIVE", "write", Config.SavedBoardSave.class.getName());
+    String exit = Files.readString(slot("autoGame1", "sgf"));
+    assertCompleteNewGame(exit);
+    String periodic = Files.readString(slot("autoGame2", "sgf"));
+    Path marker = directory.resolve("save/automatic-save-intent.json");
+    Files.writeString(marker, "{broken");
+    Config config = readConfig(directory);
+    var restarted = restart(config, false);
+    assertEquals("{broken", Files.readString(marker), "startup only looks at it");
+    Lizzie.board.setHistory(SGFParser.parseSgf("(;SZ[5]C[USER_EDIT];B[ee])", true));
+    assertTrue(restarted.saveAutoGame(1));
+    assertEquals("{broken", Files.readString(kept(marker)));
+    assertEquals(exit, Files.readString(slot("autoGame1-copy", "sgf")));
+    assertFalse(Files.exists(slot("autoGame2-copy", "sgf")), "it was opened");
+    assertTrue(restarted.recoveryWarning.contains("autoGame1-copy.sgf"));
+    assertEquals(periodic, Files.readString(slot("autoGame2", "sgf")));
+    assertTrue(Files.readString(slot("autoGame1", "sgf")).contains("USER_EDIT"));
+    assertNull(AutomaticSaveIntent.read(directory));
+  }
+
+  /** The other way round: the periodic record is the newest, but its marker was never written. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aDamagedIntentKeepsTheFirstPeriodicRecord(boolean resume) throws Exception {
+    interrupt("PERIODIC", "write", Config.SavedBoardSave.class.getName());
+    String periodic = Files.readString(slot("autoGame2", "sgf"));
+    assertCompleteNewGame(periodic);
+    Files.writeString(directory.resolve("save/automatic-save-intent.json"), "{broken");
+    Config config = readConfig(directory);
+    assertNotEquals(-5, config.saveBoardConfig.optInt("save-auto-game-index2", -1));
+    var restarted = restart(config, false, resume);
+    if (!resume) {
+      Lizzie.board.setHistory(SGFParser.parseSgf("(;SZ[5]C[USER_EDIT];B[ee])", true));
+    }
+    for (int i = 0; i < 3; i++) restarted.saveAutoGame(2);
+    assertNotEquals(periodic, Files.readString(slot("autoGame2", "sgf")));
+    assertEquals(periodic, Files.readString(slot("autoGame2-copy", "sgf")));
+  }
+
+  private static Path kept(Path record) {
+    return record.resolveSibling(record.getFileName() + ".unreadable-backup");
   }
 
   @Test
@@ -369,7 +419,7 @@ class AutomaticSaveInterruptionTest {
       var second = restarted.saveAutoGameAsync(2);
       SwingUtilities.invokeAndWait(() -> {});
       blocked.release();
-      assertFalse(first.get(10, TimeUnit.SECONDS));
+      assertTrue(first.get(10, TimeUnit.SECONDS), "the exit save leaves the record alone");
       assertFalse(second.get(10, TimeUnit.SECONDS));
     }
     assertEquals(saved, restarted.loadedSgf);
@@ -424,7 +474,12 @@ class AutomaticSaveInterruptionTest {
   }
 
   private AutomaticSaveRecoveryTest.RecoveryFrame restart(Config config, boolean success) throws Exception {
-    config.autoResume = true;
+    return restart(config, success, true);
+  }
+
+  private AutomaticSaveRecoveryTest.RecoveryFrame restart(
+      Config config, boolean success, boolean resume) throws Exception {
+    config.autoResume = resume;
     Lizzie.config = config;
     Lizzie.board.setHistory(SGFParser.parseSgf("(;SZ[5]C[FRESH_PROCESS])", true));
     var frame = RulesLayerTestHarness.allocate(StartupFrame.class);
