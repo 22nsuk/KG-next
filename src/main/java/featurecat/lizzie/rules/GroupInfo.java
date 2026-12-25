@@ -14,6 +14,11 @@ public class GroupInfo {
   final Stone[] oriStones;
   final int blackCaptures;
   final int whiteCaptures;
+  final int handicapStones;
+  /** The komi of the result on display. */
+  double komi;
+  /** Its position went out of the record, see {@link Board#isOnBoard}. */
+  boolean ended;
   public final GroupStatus[][] groupStatus;
   // public GroupStatus[][] markedStatus;
   public int maxGoupIndex = -1;
@@ -21,13 +26,14 @@ public class GroupInfo {
   public boolean groupHasNextW = false;
   public ScoreResult scoreResult;
 
-  GroupInfo(Object game, int width, int height, BoardData position) {
+  GroupInfo(Object game, int width, int height, BoardData position, int handicapStones) {
     this.game = game;
     this.width = width;
     this.height = height;
     oriStones = position.stones.clone();
     blackCaptures = position.blackCaptures;
     whiteCaptures = position.whiteCaptures;
+    this.handicapStones = handicapStones;
     groupStatus = new GroupStatus[width][height];
   }
 
