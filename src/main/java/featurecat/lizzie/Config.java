@@ -13,6 +13,7 @@ import featurecat.lizzie.logging.WorkDirectoryResolver;
 import featurecat.lizzie.theme.Theme;
 import featurecat.lizzie.util.AnalysisEngineCommandHelper;
 import featurecat.lizzie.util.BundledKataGoProfile;
+import featurecat.lizzie.util.DecimalSetting;
 import featurecat.lizzie.util.KataGoAutoSetupHelper;
 import featurecat.lizzie.util.LocaleFontSupport;
 import featurecat.lizzie.util.NetworkProxy;
@@ -1816,8 +1817,10 @@ public class Config {
     anaFrameShowNext = uiConfig.optBoolean("anaframe-show-next", true);
     anaFrameUseMouseMove = uiConfig.optBoolean("anaframe-use-mousemove", false);
     anaGameRandomMove = uiConfig.optInt("anagame-random-move", 20);
-    anaGameRandomWinrateDiff = uiConfig.optDouble("anagame-random-winratediff", 0.5);
-    anaGameRandomPlayoutsDiff = uiConfig.optDouble("anagame-random-playoutdiff", 5);
+    anaGameRandomWinrateDiff =
+        DecimalSetting.savedOr(uiConfig.optDouble("anagame-random-winratediff", 0.5), 0.5);
+    anaGameRandomPlayoutsDiff =
+        DecimalSetting.savedOr(uiConfig.optDouble("anagame-random-playoutdiff", 5), 5);
     // allowDrageDoubleClick = uiConfig.optBoolean("allow-drag-doubleclick", true);
     userKnownX = uiConfig.optBoolean("user-known-x", false);
     showDoubleMenu = uiConfig.optBoolean("show-double-menu", true);
@@ -2096,7 +2099,8 @@ public class Config {
     openingEndMove = uiConfig.optInt("opening-end-move", 60);
     middleEndMove = uiConfig.optInt("middle-end-move", 160);
     checkRandomVisits = uiConfig.optBoolean("check-random-visits", false);
-    percentsRandomVisits = uiConfig.optDouble("percents-random-visits", 10.0);
+    percentsRandomVisits =
+        DecimalSetting.savedOr(uiConfig.optDouble("percents-random-visits", 10.0), 10.0);
 
     anaGameResignMove = uiConfig.optInt("anagame-resign-move", 2);
     anaGameResignPercent = uiConfig.optDouble("anagame-resign-percent", 5.0);

@@ -64,6 +64,8 @@ public class NewGameDialog extends JDialog {
 
   private boolean cancelled = true;
   private Leelaz.EngineModeReservation retainedEngineModeReservation;
+  private Leelaz chosenEngine;
+  private EngineManager.EngineSwitchUiSnapshot requestedSwitch;
   public GameInfo gameInfo = new GameInfo();
 
   public NewGameDialog(Window owner) {
@@ -901,11 +903,18 @@ public class NewGameDialog extends JDialog {
         Lizzie.frame.showUnsupportedWebSocketAdvancedClock();
         return;
       }
-      if (EngineManager.currentEngineNo != engine.getSelectedIndex()
-          && !Lizzie.engineManager.switchEngineIfAvailable(
-              engine.getSelectedIndex(), true, retainedEngineModeReservation)) {
-        return;
+      boolean fixedMoveTime = DesktopTimeControl.usesFixedMoveSeconds(timeMode);
+      int fixedMoveSeconds =
+          fixedMoveTime ? FORMAT_HANDICAP.parse(textTime.getText().trim()).intValue() : 0;
+      // Nothing below may keep the dialog open: the switch cannot be taken back.
+      if (EngineManager.currentEngineNo != engine.getSelectedIndex()) {
+        var requested =
+            Lizzie.engineManager.switchEngineTrackedIfAvailable(
+                engine.getSelectedIndex(), true, retainedEngineModeReservation);
+        if (requested.isEmpty()) return;
+        requestedSwitch = requested.get();
       }
+      chosenEngine = selectedEngine;
       DesktopTimeControl.commitHumanSelection(
           Lizzie.config, timeMode, kataTimeComboBox.getSelectedIndex());
       Lizzie.frame.isPlayingAgainstLeelaz = false;
@@ -926,14 +935,13 @@ public class NewGameDialog extends JDialog {
               ? Lizzie.engineManager.engineList.get(engine.getSelectedIndex()).oriEnginename
               : resourceBundle.getString("NewAnaGameDialog.me"));
       gameInfo.setKomi(komi);
-      //     gameInfo.changeKomi();
+      gameInfo.changeKomi();
       if (!checkContinuePlay.isSelected()) {
         gameInfo.setHandicap(handicap);
         Lizzie.board.tempmovelistForGenMoveGame = null;
       } else Lizzie.board.tempmovelistForGenMoveGame = Lizzie.board.getMoveList();
       Lizzie.config.playponder = chkPonder.isSelected();
-      if (DesktopTimeControl.usesFixedMoveSeconds(timeMode)) {
-        int fixedMoveSeconds = FORMAT_HANDICAP.parse(textTime.getText().trim()).intValue();
+      if (fixedMoveTime) {
         Lizzie.config.maxGameThinkingTimeSeconds = fixedMoveSeconds;
         Lizzie.config.leelazConfig.putOpt("max-game-thinking-time-seconds", fixedMoveSeconds);
       }
@@ -1018,6 +1026,15 @@ public class NewGameDialog extends JDialog {
 
   public boolean isCancelled() {
     return cancelled;
+  }
+
+  Leelaz chosenEngine() {
+    return chosenEngine;
+  }
+
+  /** The switch to {@link #chosenEngine}, or null when that engine was in use already. */
+  EngineManager.EngineSwitchUiSnapshot requestedSwitch() {
+    return requestedSwitch;
   }
 
   void setRetainedEngineModeReservation(Leelaz.EngineModeReservation reservation) {

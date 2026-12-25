@@ -3920,7 +3920,7 @@ class ReadBoardSyncDecisionTest {
     }
 
     @Override
-    public void clear(boolean isEngineGame) {
+    public void clearForReadBoard() {
       clearCount++;
       setHistory(emptyHistory());
       hasStartStone = false;

@@ -50,6 +50,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
@@ -1771,9 +1772,8 @@ public class Leelaz {
     }
     if (engineGameStartupTransaction == null
         && !deferredEngineGameRecovery
-        && this == Lizzie.leelaz
-        && shouldApplyInitialEngineKomiToCurrentGame()) {
-      Lizzie.board.getHistory().getGameInfo().setKomi(komi);
+        && this == Lizzie.leelaz) {
+      giveKomiToEmptyBoard();
     }
     if (isSSH) {
       dispatchStartupBootstrapCommands(
@@ -9741,38 +9741,16 @@ public class Leelaz {
     this.height = height;
     if (reopenMainBoard) Lizzie.board.reopen(width, height);
     if (firstLoad) {
-      if (shouldApplyInitialEngineKomiToCurrentGame()) {
-        Lizzie.board.getHistory().getGameInfo().setKomi(komi);
-      }
-      GameInfo.DEFAULT_KOMI = (double) komi;
+      giveKomiToEmptyBoard();
+      // The engine may be using the komi of the game on the board. New games start with its own.
+      GameInfo.DEFAULT_KOMI = (double) orikomi;
       firstLoad = false;
     }
   }
 
-  private boolean shouldApplyInitialEngineKomiToCurrentGame() {
-    if (Lizzie.board == null || Lizzie.board.getHistory() == null) {
-      return false;
-    }
-    BoardHistoryList history = Lizzie.board.getHistory();
-    BoardHistoryNode start = history.getStart();
-    if (start == null || start.getData() == null) {
-      return false;
-    }
-    if (start.next(true).isPresent()) {
-      return false;
-    }
-    BoardData data = start.getData();
-    if (!data.getProperties().isEmpty()) {
-      return false;
-    }
-    if (data.stones != null) {
-      for (Stone stone : data.stones) {
-        if (stone != null && (stone.isBlack() || stone.isWhite())) {
-          return false;
-        }
-      }
-    }
-    return true;
+  private void giveKomiToEmptyBoard() {
+    Board board = Lizzie.board;
+    if (board != null && board.getHistory() != null) board.takeEngineKomi(orikomi);
   }
 
   public void komi(double komi) {
@@ -25549,12 +25527,19 @@ public class Leelaz {
     for (MoveData move : bestMoves) {
       maxPlayouts = Math.max(maxPlayouts, move.playouts);
     }
+    // In decimals, as the user typed it: 21.6% of 375 is 81, which doubles put slightly higher.
+    BigDecimal minPlayouts =
+        limitVisits
+            ? BigDecimal.valueOf(minVisitsPercent)
+                .multiply(BigDecimal.valueOf(maxPlayouts))
+                .movePointLeft(2)
+            : BigDecimal.ZERO;
     double minWinrate = bestMoves.get(0).winrate - diffWinrate;
     List<MoveData> candidates = new ArrayList<>();
     candidates.add(bestMoves.get(0));
     for (MoveData move : bestMoves.subList(1, bestMoves.size())) {
       if (move.winrate >= minWinrate
-          && (!limitVisits || move.playouts * 100.0 >= minVisitsPercent * maxPlayouts)) {
+          && BigDecimal.valueOf(move.playouts).compareTo(minPlayouts) >= 0) {
         candidates.add(move);
       }
     }
