@@ -8,6 +8,7 @@ import featurecat.lizzie.analysis.Leelaz;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardData;
 import featurecat.lizzie.rules.BoardHistoryList;
+import featurecat.lizzie.rules.ScoreTally;
 import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.rules.Zobrist;
 import java.lang.reflect.Field;
@@ -25,30 +26,23 @@ class ScoreResultHandicapHistoryActionTest {
         @Override
         protected Object[][] getContents() {
           return new Object[][] {
-            {"ScoreResult.lblBlackScore", "B:"},
-            {"ScoreResult.lblWhiteScore", "W:"},
             {"ScoreResult.blackWin", "B+"},
             {"ScoreResult.whiteWin", "W+"},
-            {"ScoreResult.points", ""},
-            {"ScoreResult.lblUseTerritoryScoring", "territory"},
-            {"ScoreResult.lblUseAreaScoring", "area"}
+            {"ScoreResult.points", ""}
           };
         }
       };
 
   @Test
-  void setScoreIgnoresSnapshotMarkersForWhiteHandicapBonusN() throws Exception {
+  void theScoreIgnoresSnapshotMarkersForWhiteHandicapBonusN() throws Exception {
     TestEnvironment env = TestEnvironment.open();
     try {
       Lizzie.board = boardWithHistory(historyWithSnapshotMarkerBeforeFirstWhite());
       Lizzie.leelaz.recentRulesLine = "= {\"whiteHandicapBonus\":\"N\"}";
 
-      ScoreResult result = newScoreResult();
-      setScoreSilently(result, 10, 0, 0, 0, 0, 0, 0.0);
-
       assertEquals(
-          "B:10+0=10.0",
-          labelText(result, "blackScore"),
+          10.0,
+          blackTotal(10),
           "snapshot markers should not reduce black's area score as handicap stones.");
     } finally {
       env.close();
@@ -56,18 +50,15 @@ class ScoreResultHandicapHistoryActionTest {
   }
 
   @Test
-  void setScoreIgnoresBlackPassesForWhiteHandicapBonusNMinus1() throws Exception {
+  void theScoreIgnoresBlackPassesForWhiteHandicapBonusNMinus1() throws Exception {
     TestEnvironment env = TestEnvironment.open();
     try {
       Lizzie.board = boardWithHistory(historyWithBlackPassBeforeFirstWhite());
       Lizzie.leelaz.recentRulesLine = "= {\"whiteHandicapBonus\":\"N-1\"}";
 
-      ScoreResult result = newScoreResult();
-      setScoreSilently(result, 10, 0, 0, 0, 0, 0, 0.0);
-
       assertEquals(
-          "B:10+0=10.0",
-          labelText(result, "blackScore"),
+          10.0,
+          blackTotal(10),
           "explicit black passes should not add handicap stones.");
     } finally {
       env.close();
@@ -75,18 +66,15 @@ class ScoreResultHandicapHistoryActionTest {
   }
 
   @Test
-  void setScoreIgnoresDummyWhitePassesWhenCountingHandicapStones() throws Exception {
+  void theScoreIgnoresDummyWhitePassesWhenCountingHandicapStones() throws Exception {
     TestEnvironment env = TestEnvironment.open();
     try {
       Lizzie.board = boardWithHistory(historyWithDummyWhitePassBetweenBlackHandicapMoves());
       Lizzie.leelaz.recentRulesLine = "= {\"whiteHandicapBonus\":\"N\"}";
 
-      ScoreResult result = newScoreResult();
-      setScoreSilently(result, 10, 0, 0, 0, 0, 0, 0.0);
-
       assertEquals(
-          "B:8+0=8.0",
-          labelText(result, "blackScore"),
+          8.0,
+          blackTotal(10),
           "dummy white PASS placeholders should not clear black's handicap-stone count.");
     } finally {
       env.close();
@@ -126,58 +114,11 @@ class ScoreResultHandicapHistoryActionTest {
     return board;
   }
 
-  private static ScoreResult newScoreResult() throws Exception {
-    ScoreResult result = allocate(ScoreResult.class);
-    Object lblRule = newScoreTextLine();
-    Object blackScore = newScoreTextLine();
-    Object whiteScore = newScoreTextLine();
-    Object scoreResult = newScoreTextLine();
-    setField(result, "lblRule", lblRule);
-    setField(result, "blackScore", blackScore);
-    setField(result, "whiteScore", whiteScore);
-    setField(result, "scoreResult", scoreResult);
-    setField(result, "contentPanel", new javax.swing.JPanel());
-    return result;
-  }
-
-  private static void setScoreSilently(
-      ScoreResult result,
-      int args0,
-      int args1,
-      int args2,
-      int args3,
-      int args4,
-      int args5,
-      double komi) {
-    try {
-      int handicapStones =
-          Lizzie.board.countHandicapStones(Lizzie.board.getHistory().getCurrentHistoryNode());
-      result.setScore(args0, args1, args2, args3, args4, args5, komi, handicapStones);
-    } catch (NullPointerException | java.awt.HeadlessException ignored) {
-      // ScoreResult.setScore tail-calls relayoutAfterTextChange() which touches
-      // AWT internals not initialized by Unsafe.allocateInstance or unavailable
-      // on a headless CI host. Score fields are populated before that call.
-    }
-  }
-
-  private static Object newScoreTextLine() throws Exception {
-    Class<?> cls = Class.forName("featurecat.lizzie.gui.ScoreResult$ScoreTextLine");
-    java.lang.reflect.Constructor<?> ctor = cls.getDeclaredConstructor();
-    ctor.setAccessible(true);
-    return ctor.newInstance();
-  }
-
-  private static String labelText(ScoreResult result, String fieldName) throws Exception {
-    Field field = ScoreResult.class.getDeclaredField(fieldName);
-    field.setAccessible(true);
-    Object obj = field.get(result);
-    return (String) obj.getClass().getMethod("getText").invoke(obj);
-  }
-
-  private static void setField(Object target, String fieldName, Object value) throws Exception {
-    Field field = target.getClass().getDeclaredField(fieldName);
-    field.setAccessible(true);
-    field.set(target, value);
+  /** The area of Black, who has this many living stones and no other points. */
+  private static double blackTotal(int blackAlive) {
+    int stones = Lizzie.board.countHandicapStones(Lizzie.board.getHistory().getCurrentHistoryNode());
+    int bonus = ScoreTally.handicapBonus(Lizzie.leelaz.recentRulesLine, stones);
+    return ScoreTally.of(blackAlive, 0, 0, 0, 0, 0, 0.0, bonus, false).blackTotal();
   }
 
   private static BoardData moveNode(int x, int y, Stone color, int moveNumber) {

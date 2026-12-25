@@ -14,6 +14,7 @@ import featurecat.lizzie.gui.ScoreResult;
 import featurecat.lizzie.gui.SubBoardRenderer;
 import featurecat.lizzie.gui.YikeUrlInfo;
 import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -47,6 +48,7 @@ class ScoreOfReplacedGameTest {
     LizzieFrame.subBoardRenderer = RulesLayerTestHarness.allocate(SubBoardRenderer.class);
     LizzieFrame.boardRenderer.setBoardLength(400, 400);
     Lizzie.config.readKomi = true;
+    Lizzie.config.uiConfig = new JSONObject();
     frame = RulesLayerTestHarness.allocate(ScoringFrame.class);
     frame.offEdt = Collections.synchronizedList(new ArrayList<>());
     Lizzie.frame = frame;
@@ -124,7 +126,7 @@ class ScoreOfReplacedGameTest {
     score();
     int shown = frame.drawn;
 
-    env.board().getHistory().getGameInfo().setKomi(0.5);
+    onEdt(() -> env.board().getHistory().getGameInfo().setKomi(0.5));
     SwingUtilities.invokeAndWait(() -> {});
 
     assertTrue(frame.isInScoreMode);
@@ -164,9 +166,9 @@ class ScoreOfReplacedGameTest {
     assertEquals(size, Board.boardWidth);
     assertEquals(stays, frame.isInScoreMode);
     assertEquals(stays ? 0 : 1, frame.closed);
-    assertEquals(0, ((ScoreWindow) env.board().boardGroupInfo.scoreResult).captures);
+    assertEquals(0, ((ScoreWindow) env.board().boardGroupInfo.scoreResult).captures());
     SwingUtilities.invokeAndWait(this::confirm);
-    assertEquals(stays ? "B+4.5" : "", result());
+    assertEquals(stays ? shownResult() : "", result());
   }
 
   /** The server corrected how the same stones came about. The result is not the same then. */
@@ -189,7 +191,7 @@ class ScoreOfReplacedGameTest {
     assertArrayEquals(counted, env.board().getHistory().getStones());
     assertEquals(stays, frame.isInScoreMode);
     SwingUtilities.invokeAndWait(this::confirm);
-    assertEquals(stays ? "B+4.5" : "", result());
+    assertEquals(stays ? shownResult() : "", result());
   }
 
   /** The result on display is replaced, not written, when the game has another komi now. */
@@ -202,14 +204,14 @@ class ScoreOfReplacedGameTest {
 
     receive(room, "(;SZ[9]KM[7.5];B[cc])");
     assertTrue(frame.isInScoreMode);
-    assertEquals(7.5, window.komi);
+    assertEquals(7.5, window.shown().komi());
 
     env.board().getHistory().getGameInfo().setKomiNoMenu(0.5);
     SwingUtilities.invokeAndWait(this::confirm);
     assertEquals("", result());
-    assertEquals(0.5, window.komi);
+    assertEquals(0.5, window.shown().komi());
     SwingUtilities.invokeAndWait(this::confirm);
-    assertEquals("B+4.5", result());
+    assertEquals(shownResult(), result());
   }
 
   /** An engine that starts changes the komi while the click waits for the board. */
@@ -233,9 +235,49 @@ class ScoreOfReplacedGameTest {
     SwingUtilities.invokeAndWait(() -> {});
     assertEquals("", result());
     assertTrue(frame.isInScoreMode);
-    assertEquals(8.5, window.komi);
+    assertEquals(8.5, window.shown().komi());
     SwingUtilities.invokeAndWait(this::confirm);
-    assertEquals("W+1.5", result());
+    assertEquals(shownResult(), result());
+  }
+
+  /** An engine that starts gives its komi while the points are added up or put on display. */
+  @ParameterizedTest
+  @ValueSource(strings = {"before the points are added up", "while they are put on display"})
+  void onlyTheResultOfTheLastKomiIsWritten(String when) throws Exception {
+    env.board().getHistory().getGameInfo().setKomiNoMenu(6.5);
+    env.board().place(2, 2, Stone.BLACK);
+    score();
+    ScoreWindow window = (ScoreWindow) env.board().boardGroupInfo.scoreResult;
+    Runnable engineStarts =
+        () -> {
+          Thread engine =
+              new Thread(() -> env.board().getHistory().getGameInfo().setKomi(8.5));
+          engine.start();
+          try {
+            engine.join(10_000);
+          } catch (InterruptedException interrupted) {
+            throw new AssertionError(interrupted);
+          }
+          assertFalse(engine.isAlive());
+        };
+    boolean isCounted = when.startsWith("while");
+    if (isCounted) window.whileShown = engineStarts;
+    else frame.whileDrawing = engineStarts;
+
+    SwingUtilities.invokeAndWait(
+        () -> {
+          click("btnToggleRules");
+          assertEquals(isCounted ? 6.5 : 8.5, window.shown().komi());
+          if (isCounted) confirm();
+          assertEquals("", result());
+        });
+    SwingUtilities.invokeAndWait(() -> {});
+
+    assertEquals(8.5, window.shown().komi());
+    assertTrue(window.shown().territory());
+    assertEquals(80 - 8.5, window.shown().blackTotal() - window.shown().whiteTotal());
+    SwingUtilities.invokeAndWait(this::confirm);
+    assertEquals(shownResult(), result());
   }
 
   private static boolean waitsToRecord(Thread thread) {
@@ -325,7 +367,7 @@ class ScoreOfReplacedGameTest {
         });
     SwingUtilities.invokeAndWait(() -> {});
 
-    assertEquals(stays ? "B+4.5" : "", result());
+    assertEquals(stays ? shownResult() : "", result());
     assertEquals(stays, frame.isInScoreMode);
     assertEquals(stays ? 0 : 1, frame.closed);
     assertEquals(black, countBlack(env.board().boardGroupInfo), "the counted stones");
@@ -527,7 +569,7 @@ class ScoreOfReplacedGameTest {
     assertFalse(frame.isTrying);
     assertTrue(frame.isInScoreMode);
     SwingUtilities.invokeAndWait(this::confirm);
-    assertEquals("B+4.5", result());
+    assertEquals(shownResult(), result());
   }
 
   /** The board of the failed game had another size, or the same. Nothing drew the points on it. */
@@ -572,9 +614,9 @@ class ScoreOfReplacedGameTest {
     ScoreWindow window = (ScoreWindow) env.board().boardGroupInfo.scoreResult;
 
     env.board().previousMove(false);
-    env.board().getHistory().getGameInfo().setKomi(0.5);
+    onEdt(() -> env.board().getHistory().getGameInfo().setKomi(0.5));
 
-    assertEquals(1, window.captures);
+    assertEquals(1, window.captures());
   }
 
   @Test
@@ -582,15 +624,28 @@ class ScoreOfReplacedGameTest {
     env.board().place(2, 2, Stone.BLACK);
     env.board().place(6, 6, Stone.BLACK);
     env.board().place(4, 4, Stone.WHITE);
+    Lizzie.leelaz.recentRulesLine = "= {\"whiteHandicapBonus\":\"N\"}";
     score();
     ScoreWindow window = (ScoreWindow) env.board().boardGroupInfo.scoreResult;
-    assertEquals(2, window.handicapStones);
+    assertEquals(2, window.shown().handicapBonus());
 
     env.board().previousMove(false);
     env.board().previousMove(false);
-    env.board().getHistory().getGameInfo().setKomi(0.5);
+    onEdt(() -> env.board().getHistory().getGameInfo().setKomi(0.5));
 
-    assertEquals(2, window.handicapStones);
+    assertEquals(2, window.shown().handicapBonus());
+  }
+
+  private static void onEdt(Runnable task) {
+    if (SwingUtilities.isEventDispatchThread()) {
+      task.run();
+      return;
+    }
+    try {
+      SwingUtilities.invokeAndWait(task);
+    } catch (InterruptedException | InvocationTargetException failure) {
+      throw new AssertionError(failure);
+    }
   }
 
   private void confirm() {
@@ -601,11 +656,6 @@ class ScoreOfReplacedGameTest {
   private void click(String name) {
     ScoreResult window = env.board().boardGroupInfo.scoreResult;
     try {
-      var line =
-          Class.forName(ScoreResult.class.getName() + "$ScoreTextLine")
-              .getDeclaredConstructor(String.class);
-      line.setAccessible(true);
-      set(window, ScoreResult.class, "scoreResult", line.newInstance("B+4.5"));
       set(window, ScoreResult.class, "dialogPane", new JPanel());
       set(window, ScoreResult.class, "buttonBar", new JPanel());
       var buttons = ScoreResult.class.getDeclaredMethod("initButtonBar");
@@ -617,6 +667,12 @@ class ScoreOfReplacedGameTest {
     } catch (ReflectiveOperationException e) {
       throw new AssertionError(e);
     }
+  }
+
+  private String shownResult() {
+    String result = env.board().boardGroupInfo.scoreResult.shown().result();
+    assertFalse(result.isEmpty());
+    return result;
   }
 
   private String result() {
@@ -656,9 +712,13 @@ class ScoreOfReplacedGameTest {
 
   /** The same as the button that counts the points, without a real window. */
   private void score() {
-    env.board().countPoints();
-    env.board().boardGroupInfo.scoreResult = RulesLayerTestHarness.allocate(ScoreWindow.class);
-    env.board().showGroupResult();
+    onEdt(
+        () -> {
+          env.board().countPoints();
+          env.board().boardGroupInfo.scoreResult =
+              RulesLayerTestHarness.allocate(ScoreWindow.class);
+          env.board().showGroupResult();
+        });
   }
 
   private String file(String name, int size) throws Exception {
@@ -704,26 +764,22 @@ class ScoreOfReplacedGameTest {
   }
 
   private static final class ScoreWindow extends ScoreResult {
-    private int captures;
-    private double komi;
-    private int handicapStones;
+    private Runnable whileShown;
 
     private ScoreWindow() {
       super(null);
     }
 
     @Override
-    public void setScore(
-        int blackAlive, int blackPoint, int whiteAlive, int whitePoint, int blackCaptures,
-        int whiteCaptures, double komi, int handicapStones) {
-      captures = blackCaptures + whiteCaptures;
-      this.komi = komi;
-      this.handicapStones = handicapStones;
+    protected void draw(ScoreTally tally) {
+      if (whileShown == null) return;
+      Runnable change = whileShown;
+      whileShown = null;
+      change.run();
     }
 
-    @Override
-    public Shown shown() {
-      return new Shown(komi == 8.5 ? "W+1.5" : "B+4.5", komi);
+    private int captures() {
+      return shown().blackCaptures() + shown().whiteCaptures();
     }
 
     @Override

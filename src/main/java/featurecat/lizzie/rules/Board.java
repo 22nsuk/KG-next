@@ -5639,19 +5639,15 @@ public class Board {
   }
 
   /**
-   * Writes a confirmed score into its game. A click may have waited while the window got another
-   * result, and the komi may have changed without one. Then nobody has seen what would be written.
+   * Writes what this window shows into its game. The komi may have changed since that was counted.
+   * Then nobody has seen what would be written.
    *
-   * @param seen what the window showed when the user confirmed it
    * @return whether the result was written
    */
-  public synchronized boolean recordScore(ScoreResult window, ScoreResult.Shown seen) {
-    GameInfo info = history.getGameInfo();
-    if (!isScoredIn(window) || !seen.equals(window.shown()) || info.getKomi() != seen.komi()) {
-      return false;
-    }
-    info.setResult(seen.result());
-    return true;
+  public synchronized boolean recordScore(ScoreResult window) {
+    if (!isScoredIn(window)) return false;
+    ScoreTally seen = window.shown();
+    return history.getGameInfo().setResultOfKomi(seen.komi(), seen.result());
   }
 
   private static void syncBoardDimensionsWithHistory(BoardHistoryList historyList) {
@@ -7572,37 +7568,35 @@ public class Board {
     }
   }
 
+  /**
+   * Counts the points and shows them, now or, when another thread asks, as soon as the event thread
+   * is free. Counting and showing are one event. So no older count can come after a newer one, and
+   * whatever changed before that event is in the result.
+   */
   public void showGroupResult() {
-    GroupInfo groupInfo = boardGroupInfo;
-    if (!isOnBoard(groupInfo)) return;
-    Lizzie.frame.drawScore(groupInfo);
-    int blackAlive = 0, blackPoint = 0, whiteAlive = 0, whitePoint = 0;
-    int blackCaptures = groupInfo.blackCaptures;
-    int whiteCaptures = groupInfo.whiteCaptures;
-    double komi = getHistory().getGameInfo().getKomi();
-    for (int j = 0; j < groupInfo.height; j++) {
-      for (int i = 0; i < groupInfo.width; i++) {
-        if (!groupInfo.groupStatus[i][j].isMarkedEmpty)
-          if (groupInfo.groupStatus[i][j].value == 1) {
-            if (groupInfo.oriStones[groupInfo.index(i, j)] == Stone.BLACK) blackAlive++;
-            else {
-              if (groupInfo.oriStones[groupInfo.index(i, j)] == Stone.WHITE) blackCaptures++;
-              blackPoint++;
-            }
-          } else if (groupInfo.groupStatus[i][j].value == 2) {
-            if (groupInfo.oriStones[groupInfo.index(i, j)] == Stone.WHITE) whiteAlive++;
-            else {
-              if (groupInfo.oriStones[groupInfo.index(i, j)] == Stone.BLACK) whiteCaptures++;
-              whitePoint++;
-            }
-          }
-      }
+    if (!SwingUtilities.isEventDispatchThread()) {
+      SwingUtilities.invokeLater(this::showGroupResult);
+      return;
     }
-    if (groupInfo.scoreResult == null) groupInfo.scoreResult = new ScoreResult(Lizzie.frame);
-    groupInfo.scoreResult.setScore(
-        blackAlive, blackPoint, whiteAlive, whitePoint, blackCaptures, whiteCaptures, komi,
-        groupInfo.handicapStones);
-    groupInfo.scoreResult.setVisible(true);
+    GroupInfo score;
+    synchronized (this) {
+      if (!isScored()) return;
+      score = boardGroupInfo;
+    }
+    Lizzie.frame.drawScore(score);
+    ScoreTally tally = tally(score);
+    if (tally == null) return;
+    if (score.scoreResult == null) score.scoreResult = new ScoreResult(Lizzie.frame);
+    score.scoreResult.display(tally);
+    score.scoreResult.setVisible(true);
+  }
+
+  /** Null when the game has left the board. The new one has another komi. */
+  private synchronized ScoreTally tally(GroupInfo score) {
+    if (!isScored() || boardGroupInfo != score) return null;
+    return ScoreTally.count(
+        score, history.getGameInfo().getKomi(), Lizzie.config.useTerritoryInScore,
+        Lizzie.leelaz.recentRulesLine);
   }
 
   public void toggleDeadStoneOrEmptyPoint(int coordX, int coordY) {

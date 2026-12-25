@@ -4,8 +4,11 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import featurecat.lizzie.Config;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.analysis.GameInfo;
 import featurecat.lizzie.gui.AppleStyleSupport;
+import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.ScoreResult;
+import featurecat.lizzie.gui.SubBoardRenderer;
 import featurecat.lizzie.gui.TopHeaderPanel;
 import java.awt.Color;
 import java.awt.GraphicsEnvironment;
@@ -15,6 +18,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
 import java.util.ResourceBundle;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import javax.imageio.ImageIO;
 import javax.swing.JButton;
 import javax.swing.JComponent;
@@ -50,8 +56,8 @@ class ManualScoreResultTest {
                   for (boolean territory : new boolean[] {false, true}) {
                     Lizzie.config.useTerritoryInScore = territory;
                     // Area: 184 = 177 + 7. Territory: 20 - 3 = 14 - 4 + 7.
-                    if (territory) dialog.setScore(100, 20, 200, 14, 4, 3, 7, 0);
-                    else dialog.setScore(100, 84, 100, 77, 19, 23, 7, 0);
+                    if (territory) show(dialog, 100, 20, 200, 14, 4, 3, 7, 0);
+                    else show(dialog, 100, 84, 100, 77, 19, 23, 7, 0);
                     assertEquals(language[1], text(dialog, "scoreResult"), language[0]);
                     assertEquals(Color.GRAY, line(dialog, "scoreResult").getBackground());
                     assertEquals(Color.WHITE, line(dialog, "scoreResult").getForeground());
@@ -78,7 +84,7 @@ class ManualScoreResultTest {
             ScoreResult dialog = new ScoreResult(null);
             try {
               for (double komi : new double[] {6, 6.5, 7.5, 8}) {
-                dialog.setScore(100, 84, 100, 77, 0, 0, komi, 0);
+                show(dialog, 100, 84, 100, 77, 0, 0, komi, 0);
                 String expected = komi < 7 ? "Black win" : "White win";
                 expected += Math.abs(7 - komi) + " points";
                 assertEquals(expected, text(dialog, "scoreResult"));
@@ -90,16 +96,18 @@ class ManualScoreResultTest {
                     line(dialog, "scoreResult").getForeground());
                 confirmAndReopen(dialog, expected);
               }
-              dialog.setScore(100, 20, 200, 14, 4, 3, 7, 0);
-              assertEquals("White win101.0 points", text(dialog, "scoreResult"));
+              scoreWalls(dialog, 37);
+              assertEquals("Black win1.0 points", text(dialog, "scoreResult"));
               ((JButton) field(dialog, "btnToggleRules")).doClick(0);
               assertTrue(Lizzie.config.useTerritoryInScore);
               assertEquals("Draw", text(dialog, "scoreResult"));
-              assertEquals("Black:20-3=17.0", text(dialog, "blackScore"));
-              assertEquals("White:14-4+7.0=17.0", text(dialog, "whiteScore"));
-              confirmAndReopen(dialog, "Draw");
+              assertEquals("Black:169-0=169.0", text(dialog, "blackScore"));
+              assertEquals("White:133-1+37.0=169.0", text(dialog, "whiteScore"));
               ((JButton) field(dialog, "btnToggleRules")).doClick(0);
-              assertEquals("White win101.0 points", text(dialog, "scoreResult"));
+              assertEquals("Black win1.0 points", text(dialog, "scoreResult"));
+              ((JButton) field(dialog, "btnToggleRules")).doClick(0);
+              confirmAndReopen(dialog, "Draw");
+              Lizzie.config.useTerritoryInScore = false;
               assertTrue(SGFParser.loadFromStringforedit("(;SZ[19];B[aa];B[bb];W[cc])"));
               for (String bonus : new String[] {"N", "N-1"}) {
                 while (Lizzie.board.getHistory().next().isPresent()) {}
@@ -107,7 +115,9 @@ class ManualScoreResultTest {
                 int stones =
                     Lizzie.board.countHandicapStones(
                         Lizzie.board.getHistory().getCurrentHistoryNode());
-                dialog.setScore(bonus.equals("N") ? 186 : 185, 0, 177, 0, 0, 0, 7, stones);
+                show(
+                    dialog, bonus.equals("N") ? 186 : 185, 0, 177, 0, 0, 0, 7,
+                    ScoreTally.handicapBonus(Lizzie.leelaz.recentRulesLine, stones));
                 assertEquals("Draw", text(dialog, "scoreResult"), bonus);
                 confirmAndReopen(dialog, "Draw");
               }
@@ -116,6 +126,96 @@ class ManualScoreResultTest {
             }
           }
         });
+  }
+
+  /** An engine that starts gives another komi while the user changes how the points are counted. */
+  @Test
+  void aKomiAndARuleThatChangeTogetherGiveTheResultOfBoth() throws Exception {
+    requireDisplay();
+    var opened = new Environment[1];
+    var dialog = new ScoreResult[1];
+    onEdt(
+        () -> {
+          opened[0] = new Environment("en-US", 0);
+          dialog[0] = new ScoreResult(null);
+          scoreWalls(dialog[0], 36.5);
+        });
+    try {
+      SwingUtilities.invokeAndWait(() -> {});
+      assertEquals("Black win1.5 points", text(dialog[0], "scoreResult"));
+      var engineHasWritten = new CountDownLatch(1);
+      var ruleHasChanged = new CountDownLatch(1);
+      GameInfo info = Lizzie.board.getHistory().getGameInfo();
+      Thread engine =
+          new Thread(
+              () -> {
+                info.setKomi(37.5);
+                engineHasWritten.countDown();
+              });
+      var once = new AtomicBoolean();
+      line(dialog[0], "blackScore")
+          .addPropertyChangeListener(
+              "text",
+              change -> {
+                if (!SwingUtilities.isEventDispatchThread() || once.getAndSet(true)) return;
+                engine.start();
+                await(engineHasWritten);
+              });
+      line(dialog[0], "scoreResult")
+          .addPropertyChangeListener(
+              "text",
+              change -> {
+                if (Thread.currentThread() != engine) return;
+                engineHasWritten.countDown();
+                await(ruleHasChanged);
+              });
+      onEdt(() -> ((JButton) field(dialog[0], "btnToggleRules")).doClick(0));
+      ruleHasChanged.countDown();
+      engine.join(10_000);
+      assertFalse(engine.isAlive());
+      SwingUtilities.invokeAndWait(() -> {});
+
+      assertEquals("White win0.5 points", text(dialog[0], "scoreResult"));
+      onEdt(() -> ((JButton) field(dialog[0], "confirmResult")).doClick(0));
+      Path saved = temp.resolve("race.sgf");
+      SGFParser.save(Lizzie.board, saved.toString(), false);
+      String sgf = Files.readString(saved);
+      assertTrue(sgf.contains("KM[37.5]"), sgf);
+      assertTrue(sgf.contains("RE[White win0.5 points]"), sgf);
+    } finally {
+      onEdt(
+          () -> {
+            dialog[0].dispose();
+            opened[0].close();
+          });
+    }
+  }
+
+  private static void await(CountDownLatch latch) {
+    try {
+      assertTrue(latch.await(10, TimeUnit.SECONDS));
+    } catch (InterruptedException interrupted) {
+      throw new AssertionError(interrupted);
+    }
+  }
+
+  /** Area: 190 = 152 + 38. Territory: 169 = 133 - 1 + 37, with a dead white stone. */
+  private static void scoreWalls(ScoreResult dialog, double komi) {
+    assertTrue(
+        SGFParser.loadFromStringforedit(
+            "(;SZ[19]KM[" + komi + "]AB[ja:js][bb][cc]AW[la:ls][aa])"));
+    Lizzie.board.countPoints();
+    Lizzie.board.boardGroupInfo.scoreResult = dialog;
+    Lizzie.board.toggleDeadStoneOrEmptyPoint(0, 0);
+  }
+
+  private static void show(
+      ScoreResult dialog, int blackAlive, int blackPoints, int whiteAlive, int whitePoints,
+      int blackCaptures, int whiteCaptures, double komi, int handicapBonus) {
+    dialog.display(
+        ScoreTally.of(
+            blackAlive, blackPoints, whiteAlive, whitePoints, blackCaptures, whiteCaptures, komi,
+            handicapBonus, Lizzie.config.useTerritoryInScore));
   }
 
   private void confirmAndReopen(ScoreResult dialog, String expected) throws Exception {
@@ -203,12 +303,15 @@ class ManualScoreResultTest {
   private static final class Environment implements AutoCloseable {
     private final ResourceBundle previousBundle = Lizzie.resourceBundle;
     private final String previousFont = Config.sysDefaultFontName;
+    private final SubBoardRenderer previousSubBoardRenderer = LizzieFrame.subBoardRenderer;
     private final RulesLayerTestHarness board = RulesLayerTestHarness.open(19);
 
     private Environment(String language, int theme) throws Exception {
       Lizzie.resourceBundle =
           ResourceBundle.getBundle("l10n.DisplayStrings", Locale.forLanguageTag(language));
       Config.sysDefaultFontName = "Dialog";
+      LizzieFrame.boardRenderer.setBoardLength(400, 400);
+      LizzieFrame.subBoardRenderer = RulesLayerTestHarness.allocate(SubBoardRenderer.class);
       Lizzie.config.uiConfig = new org.json.JSONObject();
       Lizzie.config.useMorandiColors = theme == 1;
       Lizzie.config.isAppleStyle = theme == 2;
@@ -219,6 +322,7 @@ class ManualScoreResultTest {
     @Override
     public void close() {
       board.close();
+      LizzieFrame.subBoardRenderer = previousSubBoardRenderer;
       Lizzie.resourceBundle = previousBundle;
       Config.sysDefaultFontName = previousFont;
     }
