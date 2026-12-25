@@ -3,9 +3,7 @@ package featurecat.lizzie.rules;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.gui.LizzieFrame;
@@ -13,8 +11,6 @@ import featurecat.lizzie.gui.OnlineDialog;
 import featurecat.lizzie.gui.ScoreResult;
 import featurecat.lizzie.gui.SubBoardRenderer;
 import featurecat.lizzie.gui.YikeUrlInfo;
-import java.awt.GraphicsEnvironment;
-import java.awt.HeadlessException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -150,21 +146,13 @@ class ScoreOfReplacedGameTest {
   @CsvSource({
     "a comment, 9, (;SZ[9]AW[aa]AB[ba];B[cc]C[note]), true",
     "a move that captures, 9, (;SZ[9]AW[aa]AB[ba];B[cc];W[gg];B[ab]), true",
+    "a corrected move, 9, (;SZ[9]AW[aa]AB[ba];B[dd]), false",
     "another size, 19, (;SZ[19]AW[aa]AB[ba];B[cc]), false",
     "another room, 9, (;SZ[9]AW[aa]AB[ba];B[dd]), false"
   })
   void theScoreStaysWhileItsOnlineGameGoesOn(String change, int size, String record, boolean stays)
       throws Exception {
-    OnlineDialog room = RulesLayerTestHarness.allocate(OnlineDialog.class);
-    set(room, OnlineDialog.class, "type", YikeUrlInfo.TYPE_NEW_LIVE_ROOM);
-    set(room, OnlineDialog.class, "branchIds", new HashMap<>());
-    set(room, OnlineDialog.class, "txtUrl", new JTextField());
-    var noSession =
-        Class.forName(OnlineDialog.class.getName() + "$YikeSessionState")
-            .getDeclaredMethod("empty");
-    noSession.setAccessible(true);
-    set(room, OnlineDialog.class, "activeYikeSession", noSession.invoke(null));
-    set(room, OnlineDialog.class, "pendingYikeSession", noSession.invoke(null));
+    OnlineDialog room = room();
     receive(room, "(;SZ[9]AW[aa]AB[ba];B[cc])");
     score();
 
@@ -177,6 +165,162 @@ class ScoreOfReplacedGameTest {
     assertEquals(0, ((ScoreWindow) env.board().boardGroupInfo.scoreResult).captures);
     SwingUtilities.invokeAndWait(this::confirm);
     assertEquals(stays ? "B+4.5" : "", result());
+  }
+
+  /** Other rooms send their changes into the record on the board, not a whole new record. */
+  @ParameterizedTest
+  @CsvSource({
+    "a comment, (;SZ[9]AB[ba];B[cc]C[note]), true", "a new move, (;SZ[9]AB[ba];B[cc];W[gg]), true",
+    "a corrected move, (;SZ[9]AB[ba];B[dd]), false",
+    "corrected stones, (;SZ[9]AB[ca];B[cc]), false"
+  })
+  void theScoreStaysWhileItsPositionIsInTheOnlineRecord(
+      String change, String record, boolean stays) throws Exception {
+    env.board().setHistory(SGFParser.parseSgf("(;SZ[9]KM[6.5]AB[ba];B[cc])", true));
+    env.board().goToMoveNumber(1);
+    score();
+
+    env.board().syncOnlineHistory(SGFParser.parseSgf(record, true), history -> null);
+    SwingUtilities.invokeAndWait(this::confirm);
+
+    assertEquals(stays, frame.isInScoreMode);
+    assertEquals(stays, !result().isEmpty());
+  }
+
+  /**
+   * Its server sent a newer record during the trial. Another room is another game, and the stones
+   * of the trial are not in the game either.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "none, false, true", "a comment, false, true", "another room, false, false",
+    "none, true, false", "a comment, true, false"
+  })
+  void theScoreStaysWhenATrialReturnsToItsOnlineGame(
+      String change, boolean duringTrial, boolean stays) throws Exception {
+    try (var toolbar = env.installIdleToolbar()) {
+      RulesLayerTestHarness.setTrialButton(new JButton());
+      OnlineDialog room = room();
+      receive(room, "(;SZ[9]AW[aa]AB[ba];B[cc])");
+      if (!duringTrial) score();
+      SwingUtilities.invokeAndWait(() -> frame.tryPlay(false));
+      if (duringTrial) {
+        env.board().place(6, 6, Stone.WHITE);
+        score();
+      }
+      if (change.equals("another room")) set(room, OnlineDialog.class, "roomId", 2L);
+      if (!change.equals("none")) receive(room, "(;SZ[9]AW[aa]AB[ba];B[cc]C[note])");
+      if (!stays) score();
+      SwingUtilities.invokeAndWait(() -> frame.tryPlay(false));
+      SwingUtilities.invokeAndWait(() -> {});
+    }
+
+    assertFalse(frame.isTrying);
+    assertEquals(stays, frame.isInScoreMode);
+  }
+
+  /** The starting position is edited in place, so the game and its record stay the same objects. */
+  @ParameterizedTest
+  @CsvSource({
+    "erase, false", "replace, false", "add, false", "clear, false",
+    "the same stone, true", "erase nothing, true", "side to play, true"
+  })
+  void theScoreEndsWhenAStoneOfTheStartingPositionChanges(String change, boolean stays)
+      throws Exception {
+    env.board().setHistory(SGFParser.parseSgf("(;SZ[9]KM[6.5]AB[ee])", true));
+    score();
+    int black = countBlack(env.board().boardGroupInfo);
+
+    SwingUtilities.invokeAndWait(
+        () -> {
+          assertTrue(
+              switch (change) {
+                case "erase" -> env.board().setupEraseStone(4, 4);
+                case "replace" -> env.board().setupPlaceStone(4, 4, Stone.WHITE);
+                case "add" -> env.board().setupPlaceStone(0, 0, Stone.WHITE);
+                case "clear" -> env.board().setupClearAll();
+                case "the same stone" -> env.board().setupPlaceStone(4, 4, Stone.BLACK);
+                case "erase nothing" -> env.board().setupEraseStone(0, 0);
+                case "side to play" -> env.board().setupSetSideToPlay(false);
+                default -> throw new AssertionError(change);
+              });
+          click("confirmResult");
+        });
+    SwingUtilities.invokeAndWait(() -> {});
+
+    assertEquals(stays ? "B+4.5" : "", result());
+    assertEquals(stays, frame.isInScoreMode);
+    assertEquals(stays ? 0 : 1, frame.closed);
+    assertEquals(black, countBlack(env.board().boardGroupInfo), "the counted stones");
+  }
+
+  /** The board reader changes the board on its own thread while the score is drawn and added up. */
+  @ParameterizedTest
+  @CsvSource({"9, 19", "19, 9", "13, 13"})
+  void theScoreIsAddedUpWhileTheBoardChangesItsSize(int size, int newSize) throws Exception {
+    env.board().reopen(size, size);
+    env.board().place(2, 2, Stone.BLACK);
+    frame.whileDrawing =
+        () -> {
+          Thread reader = new Thread(() -> env.board().reopen(newSize, newSize));
+          reader.start();
+          try {
+            reader.join(10_000);
+          } catch (InterruptedException interrupted) {
+            throw new AssertionError(interrupted);
+          }
+        };
+    SwingUtilities.invokeAndWait(this::score);
+    SwingUtilities.invokeAndWait(() -> {});
+
+    boolean changed = size != newSize;
+    assertEquals(newSize, Board.boardWidth);
+    assertEquals(!changed, frame.isInScoreMode);
+    assertEquals(changed ? 1 : 0, frame.closed);
+    LizzieFrame.boardRenderer.drawScore(env.board().boardGroupInfo);
+    int corner = newSize - 1;
+    SwingUtilities.invokeAndWait(() -> env.board().toggleDeadStoneOrEmptyPoint(corner, corner));
+    assertEquals(!changed, frame.isInScoreMode);
+  }
+
+  /** The click was already waiting, or came before the window of the old score had closed. */
+  @ParameterizedTest
+  @CsvSource({
+    "btnClose, false, 0, 1", "btnClose, true, 0, 0",
+    "btnRecalculate, false, 1, 0", "btnRecalculate, true, 0, 0"
+  })
+  void aButtonOfAnOldScoreLeavesTheNewGameAlone(
+      String button, boolean replaced, int started, int ended) throws Exception {
+    env.board().place(2, 2, Stone.BLACK);
+    score();
+    SwingUtilities.invokeAndWait(
+        () -> {
+          if (replaced) env.board().clear(false);
+          click(button);
+          if (replaced) assertFalse(frame.isInScoreMode);
+        });
+
+    assertEquals(started, frame.started);
+    assertEquals(ended, frame.ended);
+  }
+
+  /** A failed opening gives the score back, but not over the score of a game that came between. */
+  @Test
+  void aScoreOfAGameThatIsTakenBackEnds() throws Exception {
+    env.board().place(2, 2, Stone.BLACK);
+    Board.ClearStateSnapshot before = env.board().captureClearState();
+    SwingUtilities.invokeAndWait(
+        () -> {
+          env.board().clear(false);
+          score();
+          env.board().restoreClearState(before);
+          click("confirmResult");
+        });
+    SwingUtilities.invokeAndWait(() -> {});
+
+    assertFalse(frame.isInScoreMode);
+    assertEquals(1, frame.closed);
+    assertEquals("", result());
   }
 
   @ParameterizedTest
@@ -241,15 +385,12 @@ class ScoreOfReplacedGameTest {
 
   @Test
   void theScoreCountsTheCapturesOfItsPosition() {
-    assumeTrue(GraphicsEnvironment.isHeadless());
     env.board().place(0, 0, Stone.WHITE);
     env.board().place(1, 0, Stone.BLACK);
     env.board().place(8, 8, Stone.WHITE);
     env.board().place(0, 1, Stone.BLACK);
-    assertThrows(HeadlessException.class, () -> env.board().getGroupInfo());
-    ScoreWindow window = RulesLayerTestHarness.allocate(ScoreWindow.class);
-    env.board().boardGroupInfo.scoreResult = window;
-    frame.isInScoreMode = true;
+    score();
+    ScoreWindow window = (ScoreWindow) env.board().boardGroupInfo.scoreResult;
 
     env.board().previousMove(false);
     env.board().getHistory().getGameInfo().setKomi(0.5);
@@ -257,8 +398,12 @@ class ScoreOfReplacedGameTest {
     assertEquals(1, window.captures);
   }
 
-  /** Clicks the real button of the score window, which has no screen here. */
   private void confirm() {
+    click("confirmResult");
+  }
+
+  /** Clicks the real button of the score window, which has no screen here. */
+  private void click(String name) {
     ScoreResult window = env.board().boardGroupInfo.scoreResult;
     try {
       var line =
@@ -271,9 +416,9 @@ class ScoreOfReplacedGameTest {
       var buttons = ScoreResult.class.getDeclaredMethod("initButtonBar");
       buttons.setAccessible(true);
       buttons.invoke(window);
-      var confirm = ScoreResult.class.getDeclaredField("confirmResult");
-      confirm.setAccessible(true);
-      ((JButton) confirm.get(window)).doClick(0);
+      var button = ScoreResult.class.getDeclaredField(name);
+      button.setAccessible(true);
+      ((JButton) button.get(window)).doClick(0);
     } catch (ReflectiveOperationException e) {
       throw new AssertionError(e);
     }
@@ -281,6 +426,24 @@ class ScoreOfReplacedGameTest {
 
   private String result() {
     return env.board().getHistory().getGameInfo().getResult();
+  }
+
+  private static OnlineDialog room() throws Exception {
+    OnlineDialog room = RulesLayerTestHarness.allocate(OnlineDialog.class);
+    set(room, OnlineDialog.class, "type", YikeUrlInfo.TYPE_NEW_LIVE_ROOM);
+    set(room, OnlineDialog.class, "branchIds", new HashMap<>());
+    set(room, OnlineDialog.class, "txtUrl", new JTextField());
+    var noSession =
+        Class.forName(OnlineDialog.class.getName() + "$YikeSessionState")
+            .getDeclaredMethod("empty");
+    noSession.setAccessible(true);
+    set(room, OnlineDialog.class, "activeYikeSession", noSession.invoke(null));
+    set(room, OnlineDialog.class, "pendingYikeSession", noSession.invoke(null));
+    return room;
+  }
+
+  private static int countBlack(GroupInfo score) {
+    return Collections.frequency(List.of(score.oriStones), Stone.BLACK);
   }
 
   private static void receive(OnlineDialog room, String sgf) throws Exception {
@@ -298,14 +461,8 @@ class ScoreOfReplacedGameTest {
 
   /** The same as the button that counts the points, without a real window. */
   private void score() {
-    GroupInfo info = new GroupInfo();
-    info.oriStones = env.board().getData().stones;
-    info.groupStatus = new GroupStatus[Board.boardWidth][Board.boardHeight];
-    for (GroupStatus[] column : info.groupStatus)
-      for (int y = 0; y < column.length; y++) column[y] = new GroupStatus();
-    info.scoreResult = RulesLayerTestHarness.allocate(ScoreWindow.class);
-    env.board().boardGroupInfo = info;
-    frame.isInScoreMode = true;
+    env.board().countPoints();
+    env.board().boardGroupInfo.scoreResult = RulesLayerTestHarness.allocate(ScoreWindow.class);
     env.board().showGroupResult();
   }
 
@@ -345,12 +502,29 @@ class ScoreOfReplacedGameTest {
   private static final class ScoringFrame extends LizzieFrame {
     private int drawn;
     private int closed;
+    private int started;
+    private int ended;
+    private Runnable whileDrawing;
     private List<String> offEdt;
     private boolean failsToOpen;
 
     @Override
     public void drawScore(GroupInfo info) {
       drawn++;
+      if (whileDrawing == null) return;
+      Runnable change = whileDrawing;
+      whileDrawing = null;
+      change.run();
+    }
+
+    @Override
+    public void startFinalScore() {
+      started++;
+    }
+
+    @Override
+    public void endFinalScore() {
+      ended++;
     }
 
     @Override

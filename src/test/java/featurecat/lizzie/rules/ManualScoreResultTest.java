@@ -117,9 +117,8 @@ class ManualScoreResultTest {
 
   private void confirmAndReopen(ScoreResult dialog, String expected) throws Exception {
     // As in the app, the window has the score of the game on the board.
-    Lizzie.board.boardGroupInfo = new GroupInfo();
+    Lizzie.board.countPoints();
     Lizzie.board.boardGroupInfo.scoreResult = dialog;
-    Lizzie.frame.isInScoreMode = true;
     ((JButton) field(dialog, "confirmResult")).doClick(0);
     Lizzie.frame.isInScoreMode = false;
     assertEquals(expected, Lizzie.board.getHistory().getGameInfo().getResult());
