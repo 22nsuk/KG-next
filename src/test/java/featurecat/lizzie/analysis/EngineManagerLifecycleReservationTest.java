@@ -1508,6 +1508,8 @@ class EngineManagerLifecycleReservationTest {
                   + " if (c.startsWith(\"kata-set-rules\")) ok = false;",
           // Later than it is loaded, so the start has come to the rules.
           "refuses positions too", "if (c.startsWith(\"loadsgf\")) ok = false;",
+          // Only the last check of a start reads the answers to the moves.
+          "refuses moves", "if (c.startsWith(\"play \")) ok = false;",
           "ends as it lists its commands",
               "if (c.equals(\"list_commands\")) { Thread.sleep(1500); return; }",
           "lists no commands", "if (c.equals(\"list_commands\")) continue;");
@@ -1691,6 +1693,83 @@ class EngineManagerLifecycleReservationTest {
         assertEquals(expected, RunningPair.movesSentSinceTheLastClear(log));
       }
       assertSame(primary, Lizzie.leelaz);
+    }
+  }
+
+  /**
+   * The primary has got the move with the board of the start, and keeps it. A failure after the
+   * check also ends whichever engine answered last, so no engine is asked for anything then.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "refuses the move, false", "refuses the move, true",
+    "fails after the check, false"
+  })
+  void theSecondaryInUseGetsTheMoveAfterTheNextOneFailedLate(
+      String how, boolean analyzed, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.state.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
+      pair.state.board.sendsRootMoves = true;
+      Map<String, OrderedStartLeelaz> created = pair.orderStarts();
+      pair.replaceBoth("A", "B", "C");
+      Path log = Files.createFile(root.resolve("secondary.log"));
+      OrderedStartLeelaz secondary = created.get("C");
+      secondary.setEngineCommand(
+          pair.command.replace(pair.state.commandLog.toString(), log.toString()));
+      pair.choose("C", false);
+      Leelaz primary = Lizzie.leelaz;
+      primary.isKatago = secondary.isKatago = false;
+      if (analyzed) primary.Pondering();
+      OrderedStartLeelaz started = created.get("B");
+      String java = pair.command.substring(0, pair.command.indexOf(" -cp "));
+      if (how.equals("refuses the move")) {
+        started.setEngineCommand(java + " \"" + rulesEngine(root, "refuses moves") + "\"");
+      } else {
+        started.onDetach =
+            () -> {
+              throw new IllegalStateException("controlled failure of the last step");
+            };
+      }
+      Thread request = new Thread(() -> pair.manager.switchEngine(1, false));
+      request.start();
+      assertTrue(started.startRequested.await(10, TimeUnit.SECONDS));
+      synchronized (Lizzie.board) {
+        Lizzie.board.getHistory().add(moveNode(2, 2, Stone.BLACK, false, 1));
+      }
+      started.mayStart.countDown();
+      request.join();
+      awaitCondition(
+          () ->
+              pair.manager.engineSwitchUiSnapshot(false).phase()
+                      == EngineManager.EngineSwitchUiPhase.FAILED
+                  && !RunningPair.isBeingSynchronized(primary));
+      assertSame(primary, Lizzie.leelaz);
+      assertSame(secondary, Lizzie.leelaz2);
+      long sent = pair.timesSent("clear_board");
+      java.util.function.Supplier<String> got =
+          () -> {
+            try {
+              return "the secondary got " + Files.readAllLines(log);
+            } catch (IOException failure) {
+              return failure.toString();
+            }
+          };
+      if (analyzed) {
+        awaitCondition(() -> RunningPair.analyzesAfter(log, "play B C17"), got);
+      } else {
+        awaitCondition(() -> RunningPair.timesSent(log, "play B C17") == 1, got);
+      }
+      if (!analyzed && how.equals("refuses the move")) {
+        RunningPair.askUntilAccepted(() -> primary.genmove("W", false));
+        List<String> expected = List.of("play B C17", "genmove W");
+        awaitCondition(() -> RunningPair.timesSent(log, "genmove W") == 1, got);
+        assertEquals(expected, RunningPair.movesSentSinceTheLastClear(log));
+        awaitCondition(() -> pair.timesSent("genmove W") == 1);
+        assertEquals(expected, pair.movesSentSinceTheLastClear());
+      }
+      assertEquals(sent, pair.timesSent("clear_board"), "the primary has the board already");
+      assertSame(secondary, Lizzie.leelaz2);
     }
   }
 
@@ -11682,9 +11761,18 @@ class EngineManagerLifecycleReservationTest {
     private volatile CountDownLatch mayStart = new CountDownLatch(1);
     private volatile long startTimeoutMillis;
     private Runnable onReservation;
+    private volatile Runnable onDetach;
 
     private OrderedStartLeelaz(String command) throws IOException {
       super(command);
+    }
+
+    @Override
+    void detachInitialEngineSyncAdmission(EngineManager.InitialEngineSyncAdmission admission) {
+      super.detachInitialEngineSyncAdmission(admission);
+      Runnable once = onDetach;
+      onDetach = null;
+      if (once != null) once.run();
     }
 
     @Override
@@ -13269,6 +13357,9 @@ class EngineManagerLifecycleReservationTest {
     private ArrayList<featurecat.lizzie.rules.Movelist> rootMoves;
     private Double rootKomi;
 
+    /** Whether a start gives its engines the moves, and not only this record of them. */
+    private boolean sendsRootMoves;
+
     @Override
     public void clear(boolean isEngineGame) {
       clearCount++;
@@ -13305,6 +13396,10 @@ class EngineManagerLifecycleReservationTest {
       rootRestoreCount++;
       rootMoves = featurecat.lizzie.rules.Movelist.copyList(moves);
       rootKomi = gameKomi;
+      if (sendsRootMoves) {
+        super.resendMoveToEngineFromRoot(
+            engine, mirrorEngine, loadEngine, isEngineGame, moves, gameKomi);
+      }
     }
   }
 

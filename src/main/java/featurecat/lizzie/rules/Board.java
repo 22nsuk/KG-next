@@ -1913,6 +1913,11 @@ public class Board {
     else resendMoveToEngineAlone(secondary, restorePrimary);
   }
 
+  /** Restores the secondary of a pair whose primary has the board already. */
+  public void resendMoveToSecondary(Leelaz secondary, Runnable settled) {
+    resendMoveToEngineAlone(secondary, settled);
+  }
+
   /**
    * Restores one engine without the other one of the pair, and reads only its answers. If the board
    * changes before the engine has confirmed it, the new one follows. {@code settled} runs once,

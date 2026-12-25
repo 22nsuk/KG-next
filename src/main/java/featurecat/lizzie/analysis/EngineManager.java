@@ -12600,6 +12600,10 @@ public class EngineManager {
                         runLifecycleCleanupStep(settlementFailure, releaseLifecycle);
                   }
                   settlementFailure = runLifecycleCleanupStep(settlementFailure, finishTransaction);
+                  // If the last step failed, the previous secondary is back only now.
+                  InitialEngineStartupSynchronization start =
+                      lifecycleRestore.initialStartupSynchronization;
+                  if (start != null) runFailedSwitchCleanup(start::restorePreviousSecondary);
                 }
                 rethrowLifecycleCleanupFailure(settlementFailure);
               },
@@ -15639,6 +15643,11 @@ public class EngineManager {
      */
     private BoardFrame mirrorFrame;
 
+    /** The board that the previous secondary had when the target took its place. */
+    private BoardFrame previousSecondaryFrame;
+
+    private boolean previousSecondaryRestored;
+
     private boolean stable;
 
     /** A round, or a restore that an earlier start still owes, may have moved it from that frame. */
@@ -16068,6 +16077,7 @@ public class EngineManager {
           }
           mirrorFrame = BoardFrame.capture(board);
           mirrorMayDiffer |= mirrorEngine.awaitsMissedMoves();
+          if (previousSecondaryFrame == null) previousSecondaryFrame = mirrorFrame;
         }
       }
     }
@@ -16346,6 +16356,7 @@ public class EngineManager {
             failure = runLifecycleCloseStep(failure, claim::abandonBeforeFence);
           }
           if (restorePrimary) runFailedSwitchCleanup(this::restorePairAfterFailedSecondary);
+          else runFailedSwitchCleanup(this::restorePreviousSecondary);
           closeFailure = failure;
           if (failure instanceof RuntimeException) {
             throw (RuntimeException) failure;
@@ -16388,6 +16399,36 @@ public class EngineManager {
     }
 
     /**
+     * The start may also fail after it has brought the board to the pair: the primary has the moves
+     * then, but the secondary that is back in use got none since its place was taken.
+     */
+    private void restorePreviousSecondary() {
+      synchronized (board) {
+        if (previousSecondaryRestored
+            || engineGameTransaction != null
+            || previousSecondaryFrame == null
+            || previousSecondaryFrame.matches(BoardFrame.capture(board))
+            || Lizzie.board != board
+            || Lizzie.leelaz != mirrorEngine
+            || !mirrorEngine.isLoaded()
+            || previousEngine == null
+            || previousEngine == targetEngine
+            || secondaryInUse() != previousEngine) {
+          return;
+        }
+        previousSecondaryRestored = true;
+        mirrorEngine.beginMissedMoveRestore();
+        board.resendMoveToSecondary(
+            previousEngine,
+            () -> {
+              mirrorEngine.endMissedMoveRestore();
+              // The restore ends the search of the secondary, which copies that of the primary.
+              mirrorEngine.ponderAfterComparisonRestartIfAnalysisControlAllows(previousEngine);
+            });
+      }
+    }
+
+    /**
      * While a secondary starts, no engine gets a move: the restore brings them to the pair. If the
      * start fails, there is no restore, and the primary would analyze and answer without them, and
      * so would the secondary that is back in use. The one that failed may still run and refuse a
@@ -16412,6 +16453,7 @@ public class EngineManager {
               mirrorEngine,
               secondary == targetEngine ? null : secondary,
               mirrorEngine::endMissedMoveRestore);
+          previousSecondaryRestored = secondary == previousEngine;
         }
       } finally {
         if (!handedOver) mirrorEngine.endMissedMoveRestore();
