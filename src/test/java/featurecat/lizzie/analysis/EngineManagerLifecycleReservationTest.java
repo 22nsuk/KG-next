@@ -2782,6 +2782,17 @@ class EngineManagerLifecycleReservationTest {
     public void close() throws Exception {
       try {
         Lizzie.frame.isPlayingAgainstLeelaz = false;
+        // All restores share a thread, which would wait for the reply of an engine that is closed.
+        for (OrderedStartLeelaz engine : created.values()) {
+          awaitCondition(
+              () ->
+                  !isBeingRestored(engine)
+                      && !(engine.holdsUnusedMove
+                          && engine == Lizzie.leelaz
+                          && engine.isLoaded()),
+              () -> "still being restored",
+              10);
+        }
         pair.close();
       } finally {
         LizzieFrame.winrateGraph = previousGraph;
@@ -3182,10 +3193,14 @@ class EngineManagerLifecycleReservationTest {
 
   /** The move was chosen for another komi or other rules, so it may be a bad one for these. */
   @ParameterizedTest
-  @ValueSource(strings = {"komi", "rules"})
-  void aReplyIsNotPlacedUnderAnotherKomiOrOtherRules(
-      String changed, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
-    try (PairGame game = new PairGame(root, "KataGo", null)) {
+  @CsvSource({
+    "KataGo, komi", "KataGo, rules", "Sayuri, komi", "Sayuri, rules", "Gnugo, komi",
+    "Gnugo, rules"
+  })
+  void anotherMoveIsAskedForUnderAnotherKomiOrOtherRules(
+      String program, String changed, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, program, null)) {
       game.userPlays(2, 2);
       game.awaitAsked("A", 1);
       SwingUtilities.invokeAndWait(
@@ -3194,20 +3209,398 @@ class EngineManagerLifecycleReservationTest {
             else Lizzie.board.getHistory().publishExternalRules("japanese");
           });
       game.replies("A", "Q16");
-      awaitCondition(() -> !Files.exists(GameGtpFixture.reply(game.directory, "A")));
-      Thread.sleep(200L);
-      assertEquals("{C17=B}", PairGame.shown());
-      if (changed.equals("rules")) return;
-
-      // The engine still has its own move, so it can only be asked again after a restore.
-      assertEquals(1, game.timesAsked("A"));
-      game.pair.choose("B", false);
       game.awaitAsked("A", 2);
-      game.awaitAsked("B", 1);
-      assertTrue(game.told("A", "komi").get(game.told("A", "komi").size() - 1).contains("5.5"));
+      assertEquals("{C17=B}", PairGame.shown());
+      assertEquals("{C17=B}", game.known(Lizzie.leelaz));
+      if (changed.equals("komi")) {
+        List<String> all = game.told("A", "");
+        List<String> komi = game.told("A", "komi");
+        assertTrue(komi.get(komi.size() - 1).contains("5.5"));
+        assertTrue(all.lastIndexOf(komi.get(komi.size() - 1)) < all.size() - 1);
+      }
       game.replies("A", "Q17");
-      game.replies("B", "Q17");
       game.awaitEverywhere("{C17=B, Q17=W}");
+      assertEquals(2, game.timesAsked("A"));
+    }
+  }
+
+  /** B C17, W Q16, B D16, and the engine thinks about the next move. */
+  private static void playUntilTheEngineThinks(PairGame game) throws Exception {
+    game.userPlays(2, 2);
+    game.awaitAsked("A", 1);
+    game.replies("A", "Q16");
+    game.awaitEverywhere("{C17=B, Q16=W}");
+    game.userPlays(3, 3);
+    game.awaitAsked("A", 2);
+  }
+
+  private static void takeBack(int moves) throws Exception {
+    SwingUtilities.invokeAndWait(
+        () -> {
+          for (int i = 0; i < moves; i++) Lizzie.board.previousMove(i == moves - 1);
+        });
+  }
+
+  /** The engine plays the move that it chooses. An undo sent before that removes this move. */
+  @ParameterizedTest
+  @CsvSource({
+    "KataGo, one move", "KataGo, two moves", "KataGo, game over", "Sayuri, one move",
+    "Sayuri, two moves", "Sayuri, game over", "Gnugo, one move", "Gnugo, two moves",
+    "Gnugo, game over"
+  })
+  void anEngineWhoseReplyIsOfNoUseGetsTheBoardAgain(
+      String program, String change, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, program, null)) {
+      playUntilTheEngineThinks(game);
+      if (change.equals("game over")) Lizzie.frame.isPlayingAgainstLeelaz = false;
+      else takeBack(change.equals("one move") ? 1 : 2);
+      game.replies("A", "R4");
+      game.awaitEverywhere(
+          switch (change) {
+            case "one move" -> "{C17=B, Q16=W}";
+            case "two moves" -> "{C17=B}";
+            default -> "{C17=B, D16=B, Q16=W}";
+          });
+      assertEquals(2, game.timesAsked("A"));
+      if (!change.equals("one move")) return;
+
+      game.userPlays(4, 4);
+      game.awaitAsked("A", 3);
+      game.replies("A", "S5");
+      game.awaitEverywhere("{C17=B, E15=B, Q16=W, S5=W}");
+    }
+  }
+
+  /** The user is faster than the engine, which must not think about the next move already. */
+  @ParameterizedTest
+  @CsvSource({
+    "KataGo, elsewhere", "KataGo, at the same point", "KataGo, several times",
+    "Sayuri, elsewhere", "Sayuri, at the same point", "Sayuri, several times",
+    "Gnugo, elsewhere", "Gnugo, at the same point", "Gnugo, several times"
+  })
+  void aMoveIsAskedForWhenTheEngineHasTheBoardAgain(
+      String program, String replayed, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, program, null)) {
+      playUntilTheEngineThinks(game);
+      takeBack(1);
+      if (replayed.equals("several times")) {
+        game.userPlays(5, 5);
+        takeBack(1);
+      }
+      if (replayed.equals("at the same point")) game.userPlays(3, 3);
+      else game.userPlays(4, 4);
+      String user = replayed.equals("at the same point") ? "D16=B" : "E15=B";
+      game.replies("A", "R4");
+      game.awaitAsked("A", 3);
+      assertEquals("{C17=B, " + user + ", Q16=W}", game.known(Lizzie.leelaz));
+      game.replies("A", "S5");
+      game.awaitEverywhere("{C17=B, " + user + ", Q16=W, S5=W}");
+      assertEquals(3, game.timesAsked("A"));
+    }
+  }
+
+  /** The user goes on while the engine gets the board again. */
+  @ParameterizedTest
+  @CsvSource({
+    "KataGo, takes back", "KataGo, plays", "KataGo, adds an engine", "Sayuri, takes back",
+    "Sayuri, plays", "Sayuri, adds an engine", "Gnugo, takes back", "Gnugo, plays",
+    "Gnugo, adds an engine"
+  })
+  void theBoardThatTheUserHasInTheMeantimeReachesTheEngine(
+      String program, String user, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, program, null)) {
+      playUntilTheEngineThinks(game);
+      takeBack(1);
+      Leelaz engine = Lizzie.leelaz;
+      Path hold = Files.createFile(GameGtpFixture.hold(game.directory, "A"));
+      game.replies("A", "R4");
+      awaitCondition(() -> isBeingRestored(engine));
+      switch (user) {
+        case "takes back" -> takeBack(1);
+        case "plays" -> game.userPlays(4, 4);
+        default -> {
+          game.change(() -> game.pair.manager.switchEngine(1, false));
+          Thread.sleep(200L);
+        }
+      }
+      assertEquals(2, game.timesAsked("A"));
+      Files.delete(hold);
+      if (user.equals("plays")) {
+        game.awaitAsked("A", 3);
+        assertEquals("{C17=B, E15=B, Q16=W}", game.known(engine));
+        game.replies("A", "S5");
+        game.awaitEverywhere("{C17=B, E15=B, Q16=W, S5=W}");
+        return;
+      }
+      if (user.equals("adds an engine")) game.pair.awaitChosen("B", false);
+      game.awaitEverywhere(user.equals("takes back") ? "{C17=B}" : "{C17=B, Q16=W}");
+      assertEquals(2, game.timesAsked("A"));
+    }
+  }
+
+  private static boolean isBeingRestored(Leelaz engine) {
+    try {
+      return (int) getLeelazField(engine, "missedMoveRestores") > 0;
+    } catch (ReflectiveOperationException failure) {
+      throw new AssertionError(failure);
+    }
+  }
+
+  /** The engine has played nothing, so it still has the board. */
+  @Test
+  void aRequestThatWaitedForARefusalIsMadeWithoutARestore(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "Gnugo", null)) {
+      playUntilTheEngineThinks(game);
+      takeBack(1);
+      game.userPlays(4, 4);
+      int before = game.told("A", "clear_board").size() + game.told("A", "loadsgf").size();
+      game.replies("A", "?");
+      game.awaitAsked("A", 3);
+      assertEquals(
+          before, game.told("A", "clear_board").size() + game.told("A", "loadsgf").size());
+      game.replies("A", "S5");
+      game.awaitEverywhere("{C17=B, E15=B, Q16=W, S5=W}");
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"KataGo", "Gnugo"})
+  void aRefusalWithoutAnotherRequestIsNotRepeated(
+      String program, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, program, null)) {
+      playUntilTheEngineThinks(game);
+      if (program.equals("Gnugo")) game.replies("A", "?");
+      else {
+        takeBack(1);
+        game.replies("A", "R4");
+        game.awaitEverywhere("{C17=B, Q16=W}");
+        Files.createFile(GameGtpFixture.refusal(game.directory, "A"));
+        game.userPlays(4, 4);
+        game.awaitAsked("A", 3);
+      }
+      int asked = game.timesAsked("A");
+      Thread.sleep(500L);
+      assertEquals(asked, game.timesAsked("A"));
+    }
+  }
+
+  /** What the request waits for never comes. */
+  @ParameterizedTest
+  @ValueSource(strings = {"it ends and is restarted", "it is restarted", "another is chosen"})
+  void aRequestDoesNotWaitForAnEngineThatIsGone(
+      String event, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      playUntilTheEngineThinks(game);
+      takeBack(1);
+      game.userPlays(4, 4);
+      String next = event.equals("another is chosen") ? "C" : "A";
+      int before = game.timesAsked(next);
+      if (event.equals("it ends and is restarted")) {
+        Leelaz engine = Lizzie.leelaz;
+        game.replies("A", "exit");
+        awaitCondition(() -> !engine.isStarted() || !engine.isLoaded());
+      }
+      game.change(
+          next.equals("C")
+              ? () -> game.pair.manager.switchEngine(2, true)
+              : () -> game.pair.manager.reStartEngine());
+      game.awaitAsked(next, before + 1);
+      game.pair.awaitPrimary(next);
+      game.replies(next, "S5");
+      game.awaitEverywhere("{C17=B, E15=B, Q16=W, S5=W}");
+      assertEquals(before + 1, game.timesAsked(next));
+    }
+  }
+
+  /** The engine goes away while it gets the board again. */
+  @ParameterizedTest
+  @ValueSource(strings = {"it is restarted", "another is chosen"})
+  void aRequestDoesNotWaitForARestoreThatNeverEnds(
+      String event, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      playUntilTheEngineThinks(game);
+      takeBack(1);
+      game.userPlays(4, 4);
+      Leelaz engine = Lizzie.leelaz;
+      Path hold = Files.createFile(GameGtpFixture.hold(game.directory, "A"));
+      game.replies("A", "R4");
+      awaitCondition(() -> isBeingRestored(engine));
+      String next = event.equals("another is chosen") ? "C" : "A";
+      int before = game.timesAsked(next);
+      game.change(
+          next.equals("C")
+              ? () -> game.pair.manager.switchEngine(2, true)
+              : () -> game.pair.manager.reStartEngine());
+      Thread.sleep(300L);
+      Files.delete(hold);
+      // A restore gives up a process that is gone only after eight seconds.
+      awaitCondition(
+          () -> game.timesAsked(next) == before + 1, () -> "was not asked, " + game, 12);
+      game.replies(next, "S5");
+      game.awaitEverywhere("{C17=B, E15=B, Q16=W, S5=W}");
+      game.userPlays(5, 5);
+      game.awaitAsked(next, before + 2);
+      takeBack(1);
+      game.replies(next, "R4");
+      game.awaitEverywhere("{C17=B, E15=B, Q16=W, S5=W}");
+    }
+  }
+
+  /** The restore for the last game reaches the engine with the board of the new one. */
+  @ParameterizedTest
+  @CsvSource({
+    "a game, KataGo", "a game, Gnugo", "a record, KataGo", "a record, Gnugo"
+  })
+  void theNextBoardIsNotReplacedByTheLastGame(
+      String next, String program, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, program, null)) {
+      playUntilTheEngineThinks(game);
+      SwingUtilities.invokeAndWait(
+          () -> {
+            Lizzie.frame.isPlayingAgainstLeelaz = false;
+            Lizzie.leelaz.isThinking = false;
+            Lizzie.board.clear(false);
+            if (next.equals("a record")) {
+              Lizzie.board.place(9, 9, Stone.BLACK);
+              Lizzie.board.place(10, 10, Stone.WHITE);
+              return;
+            }
+            Lizzie.frame.playerIsBlack = false;
+            Lizzie.frame.isPlayingAgainstLeelaz = true;
+            Lizzie.leelaz.genmove("B");
+          });
+      game.replies("A", "R4");
+      if (next.equals("a record")) {
+        game.awaitEverywhere("{K10=B, L9=W}");
+        assertEquals(2, game.timesAsked("A"));
+        return;
+      }
+      game.awaitAsked("A", 3);
+      assertEquals("{}", game.known(Lizzie.leelaz));
+      game.replies("A", "C3");
+      game.awaitEverywhere("{C3=B}");
+      assertEquals(3, game.timesAsked("A"));
+    }
+  }
+
+  /** The analysis that the user started after the game goes on with the board. */
+  @Test
+  void anAnalysisAfterTheGameGoesOnAfterTheRestore(@org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      playUntilTheEngineThinks(game);
+      SwingUtilities.invokeAndWait(
+          () -> {
+            Lizzie.frame.isPlayingAgainstLeelaz = false;
+            Lizzie.leelaz.isThinking = false;
+            Lizzie.leelaz.ponder();
+          });
+      game.replies("A", "R4");
+      game.awaitEverywhere("{C17=B, D16=B, Q16=W}");
+      awaitCondition(
+          () -> {
+            List<String> all = game.told("A", "");
+            return all.get(all.size() - 1).startsWith("kata-analyze");
+          },
+          () -> game.told("A", "").toString());
+      assertTrue(Lizzie.leelaz.isPondering());
+    }
+  }
+
+  /** Both the change of the engines and the reply send the board. */
+  @ParameterizedTest
+  @ValueSource(strings = {"KataGo", "Gnugo"})
+  void aTakeBackAndAnAddedSecondaryLeaveTheEnginesAtTheBoard(
+      String program, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, program, null)) {
+      playUntilTheEngineThinks(game);
+      takeBack(1);
+      Leelaz primary = Lizzie.leelaz;
+      game.awaitRestoreBehindTheRequest(primary, () -> game.pair.manager.switchEngine(1, false));
+      game.replies("A", "R4");
+      game.pair.awaitChosen("B", false);
+      game.awaitEverywhere("{C17=B, Q16=W}");
+      game.userPlays(4, 4);
+      game.awaitAsked("A", 3);
+      game.awaitAsked("B", 1);
+      game.replies("B", "S5");
+      game.replies("A", "S5");
+      game.awaitEverywhere("{C17=B, E15=B, Q16=W, S5=W}");
+    }
+  }
+
+  /** The restore waits for the end of the change, which then has not brought the board. */
+  @ParameterizedTest
+  @ValueSource(strings = {"KataGo", "Gnugo"})
+  void aFailedStartOfTheSecondaryLeavesTheEngineAtTheBoard(
+      String program, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, program, null)) {
+      playUntilTheEngineThinks(game);
+      takeBack(1);
+      game.userPlays(4, 4);
+      OrderedStartLeelaz secondary = game.created.get("B");
+      secondary.setEngineCommand(root.resolve("missing").toString());
+      secondary.holdNextStart();
+      game.change(() -> game.pair.manager.switchEngine(1, false));
+      assertTrue(secondary.startRequested.await(10, TimeUnit.SECONDS));
+      game.replies("A", "R4");
+      awaitCondition(() -> Lizzie.leelaz.holdsUnusedMove);
+      secondary.mayStart.countDown();
+      game.awaitAsked("A", 3);
+      assertEquals("{C17=B, E15=B, Q16=W}", game.known(Lizzie.leelaz));
+      game.replies("A", "S5");
+      game.awaitEverywhere("{C17=B, E15=B, Q16=W, S5=W}");
+    }
+  }
+
+  /** Stands for the open message about the end of the game. */
+  private static final class VisibleMessage extends featurecat.lizzie.gui.Message {
+    @Override
+    public boolean isVisible() {
+      return true;
+    }
+  }
+
+  /** An engine that gives up plays nothing, and no longer thinks. */
+  @ParameterizedTest
+  @ValueSource(strings = {"KataGo", "Sayuri", "Gnugo"})
+  void anEngineThatResignedIsAskedInTheNextGame(
+      String program, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, program, null)) {
+      playUntilTheEngineThinks(game);
+      setLeelazField(Lizzie.leelaz, "msg", allocate(VisibleMessage.class));
+      game.replies("A", "resign");
+      awaitCondition(() -> !Lizzie.leelaz.isThinking);
+      SwingUtilities.invokeAndWait(
+          () -> {
+            Lizzie.frame.isPlayingAgainstLeelaz = false;
+            Lizzie.board.clear(false);
+            Lizzie.frame.playerIsBlack = false;
+            Lizzie.frame.isPlayingAgainstLeelaz = true;
+            Lizzie.leelaz.genmove("B");
+          });
+      game.awaitAsked("A", 3);
+      game.replies("A", "C3");
+      game.awaitEverywhere("{C3=B}");
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"KataGo", "Gnugo"})
+  void aPassThatIsOfNoUseIsUndone(
+      String program, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, program, null)) {
+      playUntilTheEngineThinks(game);
+      takeBack(1);
+      game.userPlays(4, 4);
+      game.replies("A", "pass");
+      game.awaitAsked("A", 3);
+      assertEquals("{C17=B, E15=B, Q16=W}", game.known(Lizzie.leelaz));
+      game.replies("A", "S5");
+      game.awaitEverywhere("{C17=B, E15=B, Q16=W, S5=W}");
     }
   }
 

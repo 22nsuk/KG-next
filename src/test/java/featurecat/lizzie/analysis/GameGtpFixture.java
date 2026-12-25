@@ -37,7 +37,7 @@ public final class GameGtpFixture {
     this.directory = directory;
     this.name = name;
     this.program = program;
-    streams = program.equals("KataGo");
+    streams = program.equals("KataGo") || program.equals("Sayuri");
   }
 
   /** Arguments: the directory shared with the test, the name of the entry, the GTP name. */
@@ -60,6 +60,11 @@ public final class GameGtpFixture {
   /** While this file exists, the engine answers a request for a move with an error. */
   static Path refusal(Path directory, String name) {
     return directory.resolve(name + ".refusal");
+  }
+
+  /** While this file exists, the engine carries out nothing but requests for a move. */
+  static Path hold(Path directory, String name) {
+    return directory.resolve(name + ".hold");
   }
 
   private void run() throws Exception {
@@ -88,12 +93,19 @@ public final class GameGtpFixture {
           out.flush();
         }
         String move = awaitMove();
-        play(move, color);
+        if (move.equals("exit")) System.exit(1);
+        if (move.equals("?")) {
+          out.print("?" + id + " no move\n\n");
+          out.flush();
+          continue;
+        }
+        if (!move.equals("resign")) play(move, color);
         writePosition();
         out.print(streams ? "play " + move + "\n\n" : "=" + id + " " + move + "\n\n");
         out.flush();
         continue;
       }
+      while (Files.exists(hold(directory, name))) Thread.sleep(5L);
       switch (words[0]) {
         case "clear_board", "boardsize" -> clear();
         case "play" -> play(words[2].toUpperCase(), words[1].toUpperCase());
@@ -129,8 +141,8 @@ public final class GameGtpFixture {
 
   /** Captures are left out, as no test needs them. */
   private void play(String move, String color) {
-    stones.put(move, color);
     moves.push(move);
+    if (!move.equalsIgnoreCase("pass")) stones.put(move, color);
   }
 
   private void clear() {

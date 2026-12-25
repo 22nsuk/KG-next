@@ -1898,7 +1898,7 @@ public class Board {
    * Restores the primary without the other engine of the pair, and reads only its answers. If the
    * board changes before the primary has confirmed it, the new one follows. {@code settled} runs
    * once: with true when the primary has confirmed the board, with false when no restore can bring
-   * it there.
+   * it there, or when a change of the engines sends the primary the board.
    */
   public void resendMoveToPrimaryAlone(Leelaz primary, Consumer<Boolean> settled) {
     boolean queued = false;
@@ -1910,7 +1910,7 @@ public class Board {
             KataGoRuntimeHelper.isBenchmarkEngineSyncSuppressed()
                 ? null
                 : prepareEnginePositionRestore(
-                    primary, null, null, false, false, false, null, null);
+                    primary, null, null, false, false, false, null, null, true);
         if (restore != null) {
           HISTORY_RESTORE_EXECUTOR.execute(() -> restorePrimaryAlone(primary, restore, settled));
           queued = true;
@@ -4508,7 +4508,8 @@ public class Board {
             isEngineGame,
             fromRoot,
             handback,
-            confirmed));
+            confirmed,
+            false));
   }
 
   /** Captures the board now, for {@code engine} and {@code mirror}; null if they cannot take it. */
@@ -4520,7 +4521,8 @@ public class Board {
       boolean isEngineGame,
       boolean fromRoot,
       PonderResume handback,
-      Runnable confirmed) {
+      Runnable confirmed,
+      boolean yieldsToEngineChange) {
     synchronized (this) {
       if (!submitOrdinaryEngineForwarding(engine, () -> true)) return null;
       if (handback != null && (!handback.isCurrent() || engine != Lizzie.leelaz)) return null;
@@ -4544,9 +4546,12 @@ public class Board {
         commands = () -> replayCommandsToFrozenRestoreTargets(engine, mirror, frozenCommands);
         discard = () -> {};
       }
-      Leelaz.PositionRestore position = handback == null
-          ? engine.capturePositionRestore(mirror)
-          : engine.capturePositionRestoreForPonder(mirror, handback);
+      Leelaz.PositionRestore position =
+          yieldsToEngineChange
+              ? engine.capturePositionRestoreUnlessBoardIsAwaited(mirror)
+              : handback == null
+                  ? engine.capturePositionRestore(mirror)
+                  : engine.capturePositionRestoreForPonder(mirror, handback);
       if (position == null) {
         discard.run();
         return null;

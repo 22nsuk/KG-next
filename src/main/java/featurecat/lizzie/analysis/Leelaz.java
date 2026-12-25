@@ -406,6 +406,15 @@ public class Leelaz {
    */
   public boolean isInputCommand = false;
 
+  /** The request of a human game that this engine has not replied to; see AwaitedEngineMove. */
+  volatile AwaitedEngineMove unansweredMove;
+
+  /** This engine has played a move that is not on the board, and no restore has undone it yet. */
+  volatile boolean holdsUnusedMove;
+
+  /** Changes of the engines that wait until this one confirms its board. */
+  private final AtomicInteger awaitedBoardConfirmations = new AtomicInteger();
+
   private final Object parameterReadLock = new Object();
   private ParameterRead activeParameterRead;
   public volatile String recentRulesLine = "";
@@ -430,6 +439,8 @@ public class Leelaz {
   private volatile int initialBoardSynchronizationDepth = 0;
   /** Guarded by {@link #initialBoardSynchronizationLock()}. */
   private int missedMoveRestores;
+
+  private boolean asksAfterMissedMoveRestore;
   private volatile EngineManager.InitialEngineSyncAdmission initialEngineSyncAdmission;
   private volatile Object initialBoardSynchronizationLock = new Object();
   private volatile long bundledStartupToken = 0L;
@@ -2631,6 +2642,12 @@ public class Leelaz {
       }
     }
     action.run();
+  }
+
+  boolean isLifecycleFree() {
+    synchronized (engineArbitrationLock()) {
+      return isLifecycleFreeLocked();
+    }
   }
 
   /** Called wherever an owner lets go of this engine's lifecycle. */
@@ -8519,6 +8536,11 @@ public class Leelaz {
             }
           }
         }
+        PendingResponseHandler answered = peekPendingResponseHandler(line);
+        AwaitedEngineMove awaited =
+            answered != null && answered.handler instanceof AwaitedEngineMove
+                ? (AwaitedEngineMove) answered.handler
+                : null;
         if (isSettingHandicap) {
           Lizzie.board.hasStartStone = true;
           for (int i = 1; i < params.length; i++) {
@@ -8543,17 +8565,12 @@ public class Leelaz {
             }
           }
           Lizzie.frame.refresh();
+        } else if (awaited != null) {
+          // Also after the game: the engine has played its move either way.
+          String reply = params[1];
+          awaitedReply = () -> settleAwaitedReply(awaited, reply, false);
         } else if (isThinking && !isPondering && manualGenmoveRequestOwner == null) {
-          PendingResponseHandler answered = peekPendingResponseHandler(line);
-          AwaitedEngineMove awaited =
-              answered != null && answered.handler instanceof AwaitedEngineMove
-                  ? (AwaitedEngineMove) answered.handler
-                  : null;
-          if (awaited == null) isThinking = false;
-          else {
-            String reply = params[1];
-            awaitedReply = () -> settleAwaitedReply(awaited, reply, false);
-          }
+          isThinking = false;
         }
         startupCommandAction =
             mergeStartupCommandAction(
@@ -19849,7 +19866,8 @@ public class Leelaz {
       }
       // Only after a success do the engines know the board. A switch by the user has no claim; it
       // asks at its own confirmation.
-      if (ownerSucceeded) AwaitedEngineMove.askAgainIfUnanswered();
+      if (ownerSucceeded) AwaitedEngineMove.primaryConfirmedTheBoard();
+      else AwaitedEngineMove.primaryDidNotConfirmTheBoard();
       rethrowEngineCleanupFailure(callbackFailure);
     }
 
@@ -21465,12 +21483,13 @@ public class Leelaz {
                 ? ("genmove_analyze " + color + " " + getInterval())
                 : ("genmove " + color)));
     if (!inputCommand && AwaitedEngineMove.isOnItsWay(this, color)) return false;
-    // Known before any refusal below, so that a refused request is made again after the switch.
+    // Known before any refusal below, so that a refused request is made again later.
     AwaitedEngineMove awaited =
         inputCommand
             ? null
             : AwaitedEngineMove.begin(
                 this, color, GtpCommandText.parse(command).isAnalyzeStyleGenmove());
+    if (!AwaitedEngineMove.mayAsk(this)) return false;
     if (rejectGeneratedMoveForPendingSearchLimitRestore()) return false;
     if (webTrialOwnsGeneratedMoveEndpoint() || rejectNewExclusiveWorkDuringGtpLease()) return false;
     // Says nothing, so it comes after the check that tells the user why the engine is busy.
@@ -21522,23 +21541,22 @@ public class Leelaz {
    */
   private void settleAwaitedReply(AwaitedEngineMove awaited, String reply, boolean stopPonder) {
     assert !Thread.holdsLock(this) : "waiting for the board while holding the monitor of the engine";
-    if (awaited.accepts()) {
-      if (reply.toLowerCase().startsWith("resign")) {
-        awaited.resigned();
-        showEngineResigned();
-        togglePonder();
-        return;
-      }
-      if (!reply.isEmpty()) {
-        awaited.place(reply);
-        LizzieFrame.menu.toggleEngineMenuStatus(false, false);
-      }
-      if (!Lizzie.config.playponder) Lizzie.leelaz.nameCmdfornoponder();
-    }
+    boolean resigned = reply.toLowerCase().startsWith("resign") && awaited.resigned();
+    boolean used = resigned || awaited.place(reply);
+    if (!used) awaited.notUsed();
     synchronized (this) {
-      if (stopPonder) isPondering = false;
+      if (stopPonder && !resigned) isPondering = false;
       // The user may have moved again in the meantime.
-      if (!awaited.isFollowedByAnotherRequest()) isThinking = false;
+      if (unansweredMove == null) isThinking = false;
+    }
+    if (resigned) {
+      showEngineResigned();
+      togglePonder();
+    } else if (used) {
+      LizzieFrame.menu.toggleEngineMenuStatus(false, false);
+      if (!Lizzie.config.playponder) Lizzie.leelaz.nameCmdfornoponder();
+    } else {
+      AwaitedEngineMove.sendTheBoardAgain(this);
     }
   }
 
@@ -23373,6 +23391,14 @@ public class Leelaz {
     return capturePositionRestore(capturedMirror, false, () -> true);
   }
 
+  /**
+   * Null while a change of the engines waits for this engine to confirm its board: it would fail,
+   * and take the engine out of use, if another restore replaced that board.
+   */
+  public PositionRestore capturePositionRestoreUnlessBoardIsAwaited(Leelaz mirror) {
+    return capturePositionRestoreIfCurrent(mirror, () -> awaitedBoardConfirmations.get() == 0);
+  }
+
   PositionRestore capturePositionRestoreIfCurrent(
       Leelaz mirror, java.util.function.BooleanSupplier current) {
     return capturePositionRestore(mirror, true, current);
@@ -23627,11 +23653,27 @@ public class Leelaz {
    */
   void confirmBoardSynchronization(Leelaz mirror, Runnable onSuccess, Consumer<String> onFailure) {
     Leelaz effectiveMirror = gtpCapableRestoreMirror(this, mirror);
-    RestoreEndpointDependency[] dependencies =
-        captureCurrentRestoreDependencies(this, effectiveMirror);
-    new BoardSynchronizationConfirmation(
-            dependencies[0], dependencies[1], true, onSuccess, onFailure)
-        .start();
+    // Before the board is captured, so that no restore that yields to this replaces it.
+    awaitedBoardConfirmations.incrementAndGet();
+    if (effectiveMirror != null) effectiveMirror.awaitedBoardConfirmations.incrementAndGet();
+    Runnable settled =
+        () -> {
+          awaitedBoardConfirmations.decrementAndGet();
+          if (effectiveMirror != null) effectiveMirror.awaitedBoardConfirmations.decrementAndGet();
+        };
+    BoardSynchronizationConfirmation confirmation;
+    try {
+      RestoreEndpointDependency[] dependencies =
+          captureCurrentRestoreDependencies(this, effectiveMirror);
+      confirmation =
+          new BoardSynchronizationConfirmation(
+              dependencies[0], dependencies[1], true, onSuccess, onFailure);
+    } catch (RuntimeException | Error failure) {
+      settled.run();
+      throw failure;
+    }
+    confirmation.beforeOutcome = settled;
+    confirmation.start();
   }
 
   private interface BoardSynchronizationResponseHandler extends Runnable {}
@@ -23654,6 +23696,7 @@ public class Leelaz {
         (BoardSynchronizationResponseHandler) this::onResponse;
     private final Runnable mirrorResponseHandler;
     private Timer timeout;
+    private Runnable beforeOutcome;
 
     private BoardSynchronizationConfirmation(
         RestoreEndpointDependency authority,
@@ -23777,8 +23820,12 @@ public class Leelaz {
         return;
       }
       cancelTimeout();
-      if (onSuccess != null) {
-        runWithRestartBootstrapReceipt(restartReceipt, onSuccess);
+      try {
+        if (onSuccess != null) {
+          runWithRestartBootstrapReceipt(restartReceipt, onSuccess);
+        }
+      } finally {
+        AwaitedEngineMove.boardWasSent(authority.engine);
       }
     }
 
@@ -23816,7 +23863,11 @@ public class Leelaz {
         retireDispatchedLegs();
       } finally {
         markUnconfirmedCapturedEndpointsUnavailable();
-        runFailure(detail);
+        try {
+          runFailure(detail);
+        } finally {
+          AwaitedEngineMove.boardWasSent(authority.engine);
+        }
       }
     }
 
@@ -23846,6 +23897,7 @@ public class Leelaz {
     }
 
     private void cancelTimeout() {
+      if (beforeOutcome != null) beforeOutcome.run();
       authority.lineage.removeListener(dependencyChanged);
       if (mirror != null) mirror.lineage.removeListener(dependencyChanged);
       Timer currentTimeout = timeout;
@@ -25584,8 +25636,20 @@ public class Leelaz {
   }
 
   void endMissedMoveRestore() {
+    boolean asks;
     synchronized (initialBoardSynchronizationLock()) {
       missedMoveRestores--;
+      asks = asksAfterMissedMoveRestore && missedMoveRestores == 0;
+      if (asks) asksAfterMissedMoveRestore = false;
+    }
+    if (asks) AwaitedEngineMove.askAgainIfUnanswered();
+  }
+
+  /** Has the move of the game asked for at the end of the running restore, if there is one. */
+  boolean asksAfterMissedMoveRestore() {
+    synchronized (initialBoardSynchronizationLock()) {
+      if (missedMoveRestores > 0) asksAfterMissedMoveRestore = true;
+      return missedMoveRestores > 0;
     }
   }
 

@@ -16192,7 +16192,7 @@ public class EngineManager {
             if (current) {
               onSuccess.run();
               // The engines have confirmed the board, and the switch has let go of them.
-              AwaitedEngineMove.askAgainIfUnanswered();
+              AwaitedEngineMove.primaryConfirmedTheBoard();
               return;
             }
             // A final-fence callback may run on the reader. Catch-up performs GTP off that thread.
@@ -16217,7 +16217,10 @@ public class EngineManager {
                       }
                     });
           },
-          onFailure);
+          (failedEngine, detail) -> {
+            onFailure.accept(failedEngine, detail);
+            AwaitedEngineMove.primaryDidNotConfirmTheBoard();
+          });
     }
 
     private void completeConfirmedEngineAlignment() {
@@ -16355,8 +16358,9 @@ public class EngineManager {
       try {
         synchronized (board) {
           boolean missedNothing =
-              mirrorFrame == null
-                  || (!mirrorMayDiffer && mirrorFrame.matches(BoardFrame.capture(board)));
+              !mirrorEngine.holdsUnusedMove
+                  && (mirrorFrame == null
+                      || (!mirrorMayDiffer && mirrorFrame.matches(BoardFrame.capture(board))));
           if (missedNothing
               || Lizzie.board != board
               || Lizzie.leelaz != mirrorEngine
@@ -16369,7 +16373,7 @@ public class EngineManager {
               confirmed -> {
                 mirrorEngine.endMissedMoveRestore();
                 // Only now does the primary take a request again.
-                if (confirmed) AwaitedEngineMove.askAgainIfUnanswered();
+                if (confirmed) AwaitedEngineMove.primaryConfirmedTheBoard();
               });
         }
       } finally {
