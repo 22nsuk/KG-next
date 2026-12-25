@@ -142,6 +142,36 @@ class ConsoleGenmoveRequestTest {
     }
   }
 
+  /** The restore drops the move of the user and puts it on the engine later, in its own round. */
+  @ParameterizedTest
+  @ValueSource(strings = {"human game", "human pass", "console", "raw console"})
+  void noMoveIsAskedOfAnEngineWhosePositionIsBeingRestored(String request) throws Exception {
+    boolean human = request.startsWith("human");
+    engine.isKatago = true;
+    Lizzie.frame.isPlayingAgainstLeelaz = human;
+    Lizzie.frame.playerIsBlack = true;
+    engine.beginInitialBoardSynchronization();
+    try {
+      switch (request) {
+        case "human game" -> Lizzie.board.place(2, 2, Stone.BLACK);
+        case "human pass" -> Lizzie.board.pass(Stone.BLACK);
+        case "console" -> assertFalse(engine.genmove("b", true));
+        default -> assertFalse(engine.sendRawConsoleCommand("kata-genmove_analyze b 10"));
+      }
+      assertEquals(human ? 1 : 0, Lizzie.board.getHistory().getMoveNumber());
+      String sent = output.toString(StandardCharsets.UTF_8);
+      assertFalse(sent.contains("play") || sent.contains("genmove"), sent);
+      idle();
+    } finally {
+      engine.endInitialBoardSynchronization();
+    }
+
+    if (human) assertTrue(engine.genmove("w", false));
+    else request(true, "w");
+    assertTrue(output.toString(StandardCharsets.UTF_8).contains("kata-genmove_analyze w"));
+    assertTrue(engine.isThinking);
+  }
+
   @Test
   void pendingImportedPositionRejectsConsoleGenmoveUntilAlignmentIsConfirmed() throws Exception {
     Board board = Lizzie.board;

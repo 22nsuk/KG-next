@@ -12252,7 +12252,9 @@ public class Leelaz {
     GtpCommandText parsed = GtpCommandText.parse(command);
     if (Lizzie.frame != null && Lizzie.frame.isHumanGameStartPending()
         && (parsed.playsGeneratedMove() || parsed.verb().equals("play"))) return false;
-    if (parsed.playsGeneratedMove() && rejectGeneratedMoveForPendingSearchLimitRestore()) return false;
+    if (parsed.playsGeneratedMove()
+        && (rejectGeneratedMoveDuringBoardSynchronization()
+            || rejectGeneratedMoveForPendingSearchLimitRestore())) return false;
     // One console submission must yield one matchable response. Blank/comment-only input
     // yields none; KataGo rejects an empty payload or an ID longer than nine digits (including
     // leading zeros) without echoing the ID. Use that interoperable limit for console submissions.
@@ -13200,7 +13202,9 @@ public class Leelaz {
     if (primaryEngine == null || secondaryEngine == null || primaryEngine == secondaryEngine) {
       return null;
     }
-    if (this == primaryEngine) {
+    // An engine that is off or still starting takes nothing yet. Its own start gives it its setup
+    // and the position. The copy would fail, and cancel the command of the primary with it.
+    if (this == primaryEngine && secondaryEngine.outputStream != null) {
       return gtpCapableRestoreMirror(this, secondaryEngine);
     }
     return null;
@@ -21298,6 +21302,7 @@ public class Leelaz {
 
   public boolean genmove(String color, boolean inputCommand) {
     if (Lizzie.frame != null && Lizzie.frame.isHumanGameStartPending()) return false;
+    if (rejectGeneratedMoveDuringBoardSynchronization()) return false;
     if (rejectGeneratedMoveForPendingSearchLimitRestore()) return false;
     if (webTrialOwnsGeneratedMoveEndpoint() || rejectNewExclusiveWorkDuringGtpLease()) return false;
     if (currentScoringConflict(readerStreamBinding) != null) return false;
@@ -23993,6 +23998,16 @@ public class Leelaz {
         && (hasPendingSearchLimitRestore()
             || (this == Lizzie.leelaz && Lizzie.frame != null
                 && Lizzie.frame.isHumanGameStartPending()));
+  }
+
+  /**
+   * A board synchronization drops the moves of the user and puts them on the engine in a later
+   * round. Until then the engine would choose a move for a position without them.
+   */
+  private boolean rejectGeneratedMoveDuringBoardSynchronization() {
+    synchronized (initialBoardSynchronizationLock()) {
+      return isInitialBoardSynchronizationActive();
+    }
   }
 
   private boolean rejectGeneratedMoveForPendingSearchLimitRestore() {
