@@ -70,6 +70,9 @@ public class EngineFailedMessage extends JDialog {
       Pattern.compile("(?i)([\\\"'])(\\s*" + SENSITIVE_KEY + "\\b\\s*[:=]\\s*)");
   private static final Pattern SENSITIVE_ASSIGNMENT_START =
       Pattern.compile("(?i)\\b" + SENSITIVE_KEY + "\\b[\\\"']?\\s*[:=]\\s*");
+  /** The sanitizer hides an override account with all that follows it in the line. */
+  private static final Pattern REDACTED_ACCOUNT_START =
+      Pattern.compile("(?i)\\busername\\s*=\\s*(?=" + REDACTED_VALUE + ")");
   private static final Pattern SENSITIVE_FLAG_START =
       Pattern.compile("(?i)(?<!\\S)(?:-{1,2}|/)" + SENSITIVE_KEY + "\\b(?:\\s*[:=]\\s*|\\s+)");
   private static final int MAX_SUMMARY_FINDINGS = 16;
@@ -866,6 +869,13 @@ public class EngineFailedMessage extends JDialog {
     if (assignment.find() && assignment.start() < firstStart) {
       firstStart = assignment.start();
       valueStart = assignment.end();
+      closingQuote = "";
+    }
+
+    Matcher account = REDACTED_ACCOUNT_START.matcher(text);
+    if (account.find() && account.start() < firstStart) {
+      firstStart = account.start();
+      valueStart = account.end();
       closingQuote = "";
     }
 

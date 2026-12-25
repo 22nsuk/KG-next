@@ -323,25 +323,26 @@ public class ContributeEngine {
     }
 
     if (!config.contributeUseCommand || !config.contributeUsePureCommand) {
+      command += "\"maxSimultaneousGames=" + config.contributeBatchGames + "\",";
+      command +=
+          "\"includeOwnership=" + (config.contributeShowEstimate ? "true" : "false") + "\",";
+      if (config.contributeDisableRatingMatches) command += "\"maxRatingMatches=0\",";
+      command += "\"logGamesAsJson=true\",";
+      // Records hide everything from the account on, so it comes last.
       command +=
           accountOverrides(
               config.contributeUserName,
               config.contributePassword,
               windows,
               usesJavaSsh(config, remoteData));
-      command += "\"maxSimultaneousGames=" + config.contributeBatchGames + "\",";
-      command +=
-          "\"includeOwnership=" + (config.contributeShowEstimate ? "true" : "false") + "\",";
-      if (config.contributeDisableRatingMatches) command += "\"maxRatingMatches=0\",";
-      command += "\"logGamesAsJson=true\"";
     }
     return command;
   }
 
   /**
-   * The {@code -override-config} entries, each with its comma, that give KataGo both values as
-   * typed. Through {@code javaSsh} the command goes to a remote shell, not to a process of this
-   * computer, so {@code windows} does not matter there.
+   * The last {@code -override-config} entries, which give KataGo both values as typed. Through
+   * {@code javaSsh} the command goes to a remote shell, not to a process of this computer, so
+   * {@code windows} does not matter there.
    */
   static String accountOverrides(
       String userName, String password, boolean windows, boolean javaSsh) {
@@ -350,12 +351,15 @@ public class ContributeEngine {
     String writtenPassword = overrideValue(password);
     String entries =
         overrideEntry("username", writtenName, windowsLine)
+            + ","
             + overrideEntry("password", writtenPassword, windowsLine);
     // KataGo before 1.19 cuts a quoted value at its comma and keeps the quotes of one without, so
     // it would log in with another value. Give it an entry it always stops on. That entry comes
-    // first, as KataGo reads in order and repeats the text it stops on.
+    // before the account, as KataGo reads in order and repeats the text it stops on.
     return writtenName.startsWith("\"") || writtenPassword.startsWith("\"")
-        ? overrideEntry("quotedValuesRequired", overrideValue("yes,no"), windowsLine) + entries
+        ? overrideEntry("quotedValuesRequired", overrideValue("yes,no"), windowsLine)
+            + ","
+            + entries
         : entries;
   }
 
@@ -376,8 +380,7 @@ public class ContributeEngine {
   private static String overrideEntry(String key, String writtenValue, boolean windowsLine) {
     String entry = key + "=" + writtenValue;
     return Utils.quoteCommandArgument(
-            windowsLine ? WindowsCommandLine.withQuotesEscaped(entry) : entry)
-        + ",";
+        windowsLine ? WindowsCommandLine.withQuotesEscaped(entry) : entry);
   }
 
   /** The contribution command shows every transport except this engine's own Java SSH session. */

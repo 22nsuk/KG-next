@@ -23,7 +23,7 @@ class ContributeAccountOverrideTest {
   void anOrdinaryValueIsWrittenAsBefore() {
     for (boolean windowsLine : List.of(true, false)) {
       assertEquals(
-          "\"username=me\",\"password=it's a $ec\\ret\",",
+          "\"username=me\",\"password=it's a $ec\\ret\"",
           ContributeEngine.accountOverrides("me", "it's a $ec\\ret", windowsLine, false));
     }
   }
@@ -72,11 +72,11 @@ class ContributeAccountOverrideTest {
   @Test
   void onlyAWindowsProcessOfThisComputerGetsEscapedQuotes() {
     assertEquals(
-        "\"username=me\",\"password=a\\\"'\"'\"b\",",
+        "\"username=me\",\"password=a\\\"'\"'\"b\"",
         ContributeEngine.accountOverrides("me", "a\"b", true, false));
     for (boolean windows : List.of(true, false)) {
       assertEquals(
-          "\"username=me\",\"password=a\"'\"'\"b\",",
+          "\"username=me\",\"password=a\"'\"'\"b\"",
           ContributeEngine.accountOverrides("me", "a\"b", windows, true));
     }
   }
@@ -100,7 +100,11 @@ class ContributeAccountOverrideTest {
         // Without an own command the contribution always runs on this computer.
         String account = ContributeEngine.accountOverrides("me", "a\"b", true, ownCommand && ssh);
         String command = ContributeEngine.startCommand(config, remote, true);
-        assertTrue(command.contains(account + "\"maxSimultaneousGames="), command);
+        assertTrue(command.endsWith("\"logGamesAsJson=true\"," + account), command);
+        // Records hide everything from the account on, so the other entries stand before it.
+        String safe = new featurecat.lizzie.logging.PersistenceSanitizer().sanitize(command);
+        assertTrue(safe.contains("maxSimultaneousGames="), safe);
+        assertTrue(safe.endsWith("\"logGamesAsJson=true\",\"username=<redacted>"), safe);
       }
     }
   }
@@ -108,8 +112,8 @@ class ContributeAccountOverrideTest {
   private static String received(String typed, Path work) throws Exception {
     String command =
         "katago contribute -override-config "
-            + ContributeEngine.accountOverrides("me", typed, WINDOWS, false)
-            + "\"logGamesAsJson=true\"";
+            + "\"logGamesAsJson=true\","
+            + ContributeEngine.accountOverrides("me", typed, WINDOWS, false);
     List<String> arguments = ReceivedArguments.of(Utils.splitCommand(command), work);
     assertTrue(ReceivedArguments.readsWhole(arguments), typed);
     Map<String, String> settings = ReceivedArguments.read(arguments);

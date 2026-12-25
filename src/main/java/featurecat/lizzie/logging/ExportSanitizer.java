@@ -140,24 +140,27 @@ public final class ExportSanitizer {
     }
     if (value instanceof JSONArray array) {
       JSONArray sanitized = new JSONArray();
-      // An override credential with a stray quote can split at a space, and its rest can look like
-      // an option. Only the entry KG-next puts after it shows where it ends.
+      // A stray quote in an override account can split it at a space, and its rest can look like
+      // an option or an entry. So everything after an argument that holds one goes.
       boolean overrides = false;
-      boolean credentialTail = false;
+      boolean accountTail = false;
       for (int i = 0; i < array.length(); i++) {
+        Object child = array.get(i);
         boolean secretArgument =
             "arguments".equals(key)
                 && i > 0
                 && array.opt(i - 1) instanceof String previous
                 && isSecretArgumentFlag(previous);
-        if ("arguments".equals(key) && array.opt(i) instanceof String argument) {
-          secretArgument |= credentialTail;
-          overrides |= argument.contains("-override-config");
-          credentialTail =
-              credentialTail && !PersistenceSanitizer.holdsEntryAfterCredential(argument)
-                  || overrides && PersistenceSanitizer.endsInArgumentCredential(argument);
+        if ("arguments".equals(key) && child instanceof String argument) {
+          secretArgument |= accountTail;
+          int start = overrides ? 0 : PersistenceSanitizer.overridesStart(argument);
+          if (start >= 0) {
+            overrides = true;
+            child = PersistenceSanitizer.redactOverrideArgument(argument, start);
+            accountTail |= !child.equals(argument);
+          }
         }
-        Object rewritten = secretArgument ? "<redacted>" : sanitizeJsonValue(array.get(i), key);
+        Object rewritten = secretArgument ? "<redacted>" : sanitizeJsonValue(child, key);
         if (rewritten != OMIT) {
           sanitized.put(rewritten);
         }
@@ -263,6 +266,10 @@ public final class ExportSanitizer {
   private String sanitizeUntaggedString(String key, String text) {
     if ("arguments".equals(key)) {
       text = PersistenceSanitizer.redactArgumentCredentials(text);
+    } else if ("configuredCommand".equals(key)) {
+      // The whole field is one command, so a line break in it does not end an account either.
+      int start = PersistenceSanitizer.overridesStart(text);
+      if (start >= 0) text = PersistenceSanitizer.redactOverrideArgument(text, start);
     }
     if (key != null) {
       String normalized = key.toLowerCase(Locale.ROOT);
@@ -291,6 +298,7 @@ public final class ExportSanitizer {
     Matcher matcher = NICKNAME_PARAMETER.matcher(text);
     StringBuffer rewritten = new StringBuffer();
     while (matcher.find()) {
+      if (matcher.group(1).startsWith("<redacted>")) continue;
       matcher.appendReplacement(
           rewritten,
           Matcher.quoteReplacement(
