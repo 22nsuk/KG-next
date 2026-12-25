@@ -54,6 +54,7 @@ DISPLAY_TOOLS = ("xvfb-run", "Xvfb", "xauth", "openbox", "xprop")
 WITH_WINDOW_MANAGER = """
 openbox --sm-disable > "$1" 2>&1 &
 wm_pid=$!
+echo "$wm_pid" > "${1%.log}.pid"
 shift
 trap 'kill "$wm_pid" 2>/dev/null || true; wait "$wm_pid" 2>/dev/null || true' EXIT
 for attempt in {1..100}; do
@@ -516,6 +517,17 @@ def collect_scenario_evidence(
         scenario_results["real-cpu-engine"]["evidence_records"] = _collect_d4_evidence(output, inputs)
 
 
+def _window_manager_gone(output: Path) -> bool:
+    """Whether openbox had started and is no longer there. Ask before ending the process group."""
+    try:
+        os.kill(int((output / "window-manager.pid").read_text(encoding="utf-8")), 0)
+    except ProcessLookupError:
+        return True
+    except (OSError, ValueError):
+        pass
+    return False
+
+
 def _window_manager_failure(output: Path) -> str | None:
     """The reason WITH_WINDOW_MANAGER gave for failing the run, if it was the one that did."""
     try:
@@ -599,6 +611,10 @@ def run(args: argparse.Namespace) -> int:
             try:
                 code = child.wait(timeout=args.timeout)
             except subprocess.TimeoutExpired as error:
+                # The wrapper is still waiting for Maven, so it has not looked at openbox again.
+                if _window_manager_gone(output):
+                    # Maven can have left an unfinished line.
+                    log.write("\nopenbox stopped during the acceptance run; see window-manager.log\n")
                 raise RuntimeError(
                     f"Acceptance exceeded {args.timeout}s; owned process group terminated"
                 ) from error

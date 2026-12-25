@@ -196,7 +196,7 @@ class AcceptanceRunnerTest(unittest.TestCase):
     )
 
     def window_manager_command(
-        self, openbox: str, xprop: str, command: str
+        self, openbox: str, xprop: str, command: str, output: Path | None = None
     ) -> tuple[tuple[str, ...], dict[str, str]]:
         tools = Path(tempfile.mkdtemp(dir=self.root))
         for name, body in (("openbox", openbox), ("xprop", xprop), ("sleep", "exec /bin/sleep 0.01")):
@@ -206,7 +206,7 @@ class AcceptanceRunnerTest(unittest.TestCase):
         self.wm_pid = tools / "pid"
         return (
             ("bash", "-euo", "pipefail", "-c", MODULE.WITH_WINDOW_MANAGER, "with-window-manager",
-             str(tools / "window-manager.log"), "bash", "-c", command),
+             str((output or tools) / "window-manager.log"), "bash", "-c", command),
             {"PATH": f"{tools}:{os.environ['PATH']}", "WM_PID": str(self.wm_pid)},
         )
 
@@ -251,13 +251,20 @@ class AcceptanceRunnerTest(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "linux", "the acceptance runner needs Linux")
     def test_the_reported_error_names_the_window_manager_failure(self) -> None:
-        for name, openbox, command, reason in (
-            ("before", "exit 1", "exit 0", "openbox stopped before"),
-            ("during", self.RUNNING_OPENBOX, self.STOP_OPENBOX, "openbox stopped during"),
-            ("never", self.RUNNING_OPENBOX, "exit 1", "Required JUnit execution"),
+        self.killpg_patch.stop()  # These are real processes, and a timeout has to end them.
+        running, required, exceeded = self.RUNNING_OPENBOX, "Required JUnit execution", "Acceptance exceeded"
+        hangs = "printf unfinished; exec /bin/sleep 30"
+        for name, openbox, command, timeout, reason, original in (
+            ("before", "exit 1", "exit 0", 30, "openbox stopped before", required),
+            ("during", running, self.STOP_OPENBOX, 30, "openbox stopped during", required),
+            ("never", running, "exit 1", 30, required, required),
+            ("before-a-timeout", running, self.STOP_OPENBOX + hangs, 5, "openbox stopped during", exceeded),
+            ("never-before-a-timeout", running, hangs, 1, exceeded, exceeded),
         ):
-            arguments, environment = self.window_manager_command(openbox, self.READY_XPROP, command)
             output = self.root / f"openbox-stopped-{name}"
+            arguments, environment = self.window_manager_command(
+                openbox, self.READY_XPROP, command, output
+            )
             plan = MODULE.RunPlan(("search",), arguments, {}, MODULE._initial_scenario_results(("search",)))
             with (
                 self.subTest(stopped=name),
@@ -268,10 +275,12 @@ class AcceptanceRunnerTest(unittest.TestCase):
                 mock.patch.object(MODULE, "java_major_version", return_value=(21, "21")),
                 mock.patch.object(MODULE, "build_plan", return_value=plan),
             ):
-                self.assertEqual(1, MODULE.run(self.args(scenario=["search"], output=output)))
+                arguments = self.args(scenario=["search"], output=output, timeout=timeout)
+                self.assertEqual(1, MODULE.run(arguments))
                 record = json.loads((output / "acceptance.json").read_text(encoding="utf-8"))
                 self.assertEqual("FAIL", record["result"])
                 self.assertTrue(record["error"].startswith(reason), record["error"])
+                self.assertIn(original, record["error"])
 
     def test_missing_display_tools_block_the_run_and_are_named(self) -> None:
         for absent in ("xvfb-run", "Xvfb", "xauth", "openbox", "xprop"):
