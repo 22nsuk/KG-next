@@ -284,7 +284,7 @@ DESKTOP_TESTS = {
         "pendingSaveFailureKeepsItsContractAndProtectsSecondaryDiagnosticSinks",
         *tuple(
             f"editsDuringExitSaveCancelShutdownAndRetrySavesCurrentGame(String)[{invocation}]"
-            for invocation in range(1, 6)
+            for invocation in range(1, 7)
         ),
         *tuple(
             f"explicitAnalysisInvalidationDuringExitSaveCancelsShutdown(String)[{invocation}]"
