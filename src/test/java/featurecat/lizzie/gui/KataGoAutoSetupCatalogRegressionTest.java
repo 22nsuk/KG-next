@@ -11,8 +11,10 @@ import com.sun.net.httpserver.HttpServer;
 import featurecat.lizzie.util.KataGoAutoSetupHelper;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.EngineStartupProgress;
+import featurecat.lizzie.gui.KataGoAutoSetupDialog.WeightSwitchDisplayState;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.EngineValidationResult;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.EngineValidationStatus;
+import featurecat.lizzie.util.KataGoAutoSetupHelper.SetupResult;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.SetupSnapshot;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
 import java.awt.CardLayout;
@@ -33,6 +35,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.zip.GZIPOutputStream;
 import javax.swing.DefaultListModel;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
@@ -913,6 +916,128 @@ class KataGoAutoSetupCatalogRegressionTest {
     onEventThread(KataGoAutoSetupDialog.class.getDeclaredMethod("renderLocalWeights"), dialog);
     assertTrue(official.isSelected(), "after the scan");
     assertEquals(listed, selectedWeight(dialog));
+  }
+
+  /** The message of a failed switch asks the user to press "Use this weight" again. */
+  @ParameterizedTest
+  @CsvSource({"mine-b, true", "listed, false"})
+  void failedWeightSwitchKeepsThePickedWeight(String name, boolean customTab) throws Exception {
+    String workingDirectory = System.getProperty("user.dir");
+    try (WeightListServer server = new WeightListServer()) {
+      Path picked = installWeights().resolve(name + ".bin.gz");
+      HeadlessRefreshDialog dialog = installedWeightDialog();
+      server.answer(1, requestWeightList(dialog, server));
+      onEventThread(
+          KataGoAutoSetupDialog.class.getDeclaredMethod("selectLocalWeight", Path.class),
+          dialog,
+          picked);
+
+      var current = (SetupSnapshot) get(dialog, "snapshot");
+      applySetup(dialog, current.withActiveWeight(picked), "failed");
+      server.answer(2, requestWeightList(dialog, server));
+      assertEquals(picked, selectedWeight(dialog));
+      assertEquals(
+          customTab, ((JToggleButton) get(dialog, "btnCustomWeightTab")).isSelected(), "the tab");
+    } finally {
+      System.setProperty("user.dir", workingDirectory);
+    }
+  }
+
+  @Test
+  void appliedSetupLeavesTheChoiceToTheWindow() throws Exception {
+    String workingDirectory = System.getProperty("user.dir");
+    try (WeightListServer server = new WeightListServer()) {
+      Path weights = installWeights();
+      HeadlessRefreshDialog dialog = installedWeightDialog();
+      openCustomTab(dialog);
+      applySetup(dialog, (SetupSnapshot) get(dialog, "snapshot"), null);
+      assertEquals(weights.resolve("default.bin.gz"), selectedWeight(dialog));
+
+      // The main window switches to an engine with another weight.
+      Path next = weights.resolve("mine-b.bin.gz");
+      SetupSnapshot switched = ((SetupSnapshot) get(dialog, "snapshot")).withActiveWeight(next);
+      set(dialog, "snapshot", switched);
+      set(dialog, "weightSwitchDisplayState", WeightSwitchDisplayState.active(switched));
+      server.answer(1, requestWeightList(dialog, server));
+      assertEquals(next, selectedWeight(dialog));
+    } finally {
+      System.setProperty("user.dir", workingDirectory);
+    }
+  }
+
+  /** Makes a portable app folder the working directory; default.bin.gz is the weight in use. */
+  private Path installWeights() throws Exception {
+    Path app = Files.createDirectory(root.resolve("app")).toRealPath();
+    Files.writeString(app.resolve(".lizzie-portable"), "");
+    Path weights = Files.createDirectory(app.resolve("weights"));
+    for (String[] weight :
+        new String[][] {
+          {"default", "mine-a"},
+          {"mine-b", "mine-b"},
+          {"listed", KataGoAutoSetupHelper.DEFAULT_TRANSFORMER_MODEL}
+        }) {
+      try (var out =
+          new GZIPOutputStream(Files.newOutputStream(weights.resolve(weight[0] + ".bin.gz")))) {
+        out.write((weight[1] + "\n15\n22\n19\n" + "0 ".repeat(9000)).getBytes("US-ASCII"));
+      }
+    }
+    System.setProperty("user.dir", app.toString());
+    return weights;
+  }
+
+  private static HeadlessRefreshDialog installedWeightDialog() throws Exception {
+    HeadlessRefreshDialog dialog = weightListDialog();
+    SetupSnapshot found = KataGoAutoSetupHelper.inspectLocalSetup().scanWeightCatalog();
+    set(dialog, "snapshot", found);
+    set(dialog, "weightSwitchDisplayState", WeightSwitchDisplayState.active(found));
+    set(dialog, "engineValidationResult", validation("1.17.0"));
+    onEventThread(KataGoAutoSetupDialog.class.getDeclaredMethod("renderSnapshot"), dialog);
+    return dialog;
+  }
+
+  /** The window's own steps around an engine switch, up to the scan that follows them. */
+  private static void applySetup(
+      HeadlessRefreshDialog dialog, SetupSnapshot target, String warning) throws Exception {
+    var result =
+        SetupResult.class.getDeclaredConstructor(
+            SetupSnapshot.class, EngineData.class, int.class, String.class, boolean.class);
+    result.setAccessible(true);
+    onEventThread(
+        KataGoAutoSetupDialog.class.getDeclaredMethod(
+            "beginWeightSwitchDisplay", SetupSnapshot.class),
+        dialog,
+        target);
+    onEventThread(
+        KataGoAutoSetupDialog.class.getDeclaredMethod(
+            "finishSetupApplied",
+            SetupResult.class,
+            String.class,
+            String.class,
+            boolean.class,
+            boolean.class,
+            long.class),
+        dialog,
+        result.newInstance(target, new EngineData(), 0, "engine", false),
+        "done",
+        warning,
+        false,
+        false,
+        ((WeightSwitchDisplayState) get(dialog, "weightSwitchDisplayState")).token());
+    boolean[] scanned = new boolean[1];
+    for (int i = 0; i < 500 && !scanned[0]; i++) {
+      Thread.sleep(20);
+      SwingUtilities.invokeAndWait(
+          () -> {
+            try {
+              scanned[0] =
+                  ((SetupSnapshot) get(dialog, "snapshot")).weightCatalog != null
+                      && get(dialog, "catalogRefreshWorker") == null;
+            } catch (ReflectiveOperationException failure) {
+              throw new AssertionError(failure);
+            }
+          });
+    }
+    assertTrue(scanned[0], "the scan after the switch");
   }
 
   /** Runs what the list itself binds to the key. */

@@ -5324,7 +5324,10 @@ public class KataGoAutoSetupDialog extends JDialog {
           // The progress row ends here, but the committed result must remain visible.
           footerPanel.setVisible(true);
           renderSnapshot();
-          selectActiveWeight(snapshot);
+          if (succeeded) {
+            selectActiveWeight(snapshot);
+            pickedWeight = null; // The row in use is the window's default again.
+          }
           updateSelectedRemoteWeightInfo();
           if (succeeded) {
             lblStatus.setText(message);
