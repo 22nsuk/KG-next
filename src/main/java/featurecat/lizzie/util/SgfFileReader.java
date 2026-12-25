@@ -30,6 +30,8 @@ public final class SgfFileReader {
       if (encoding == null) encoding = "UTF-8";
       // Keep the file loader's established Chinese legacy-encoding fallback.
       if (encoding.equals("WINDOWS-1252")) encoding = "GB18030";
+      // The detector also names charsets that Java cannot decode, such as HZ-GB-2312.
+      if (!Charset.isSupported(encoding)) encoding = "UTF-8";
       return new String(bytes, Charset.forName(encoding));
     }
   }
