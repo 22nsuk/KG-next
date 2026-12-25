@@ -3180,6 +3180,210 @@ class EngineManagerLifecycleReservationTest {
     public void renderVarTree(int vw, int vh, boolean changeSize, boolean needGetEnd) {}
   }
 
+  /** An engine thinks longer than it has to confirm its board, and gets the board all the same. */
+  @ParameterizedTest
+  @CsvSource({
+    "add, KataGo", "replace the secondary, KataGo", "restart the secondary, KataGo",
+    "switch the primary, KataGo", "restart the primary, KataGo",
+    "add, Gnugo", "replace the secondary, Gnugo", "restart the secondary, Gnugo",
+    "switch the primary, Gnugo", "restart the primary, Gnugo"
+  })
+  void aChangeWaitsForTheMoveHoweverLongItTakes(
+      String change, String program, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, program, change.equals("add") ? null : "B")) {
+      beginAChangeBehindAMove(game, change, 1000L);
+      boolean primary = change.endsWith("the primary");
+      Thread.sleep(2500L);
+      assertEquals(
+          EngineManager.EngineSwitchUiPhase.SWITCHING, phase(game, primary), game::toString);
+      if (!primary) game.replies("A", "Q16");
+      if (!change.equals("add")) game.replies("B", "S5");
+      awaitCondition(
+          () -> phase(game, primary) == EngineManager.EngineSwitchUiPhase.ACTIVE,
+          () -> phase(game, primary) + ", " + game);
+      game.awaitEverywhere("{C17=B, Q16=W}");
+      assertTrue(Lizzie.leelaz.isLoaded() && Lizzie.leelaz2.isLoaded());
+    }
+  }
+
+  /** The engine has the same time to confirm its board as ever, but from its move on. */
+  @ParameterizedTest
+  @CsvSource({"true, KataGo", "true, Gnugo", "false, KataGo"})
+  void theTimeToConfirmTheBoardBeginsWithTheMove(
+      boolean thinks, String program, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, program, null)) {
+      Leelaz engine = Lizzie.leelaz;
+      if (!thinks) {
+        SwingUtilities.invokeAndWait(() -> Lizzie.frame.isPlayingAgainstLeelaz = false);
+        for (OrderedStartLeelaz each : game.created.values()) each.restoreTimeoutMillis = 1500L;
+        Files.createFile(GameGtpFixture.hold(game.directory, "A"));
+        game.change(() -> game.pair.manager.switchEngine(1, false));
+        awaitCondition(
+            () -> phase(game, false) == EngineManager.EngineSwitchUiPhase.SWITCHING);
+      } else {
+        beginAChangeBehindAMove(game, "add", 1500L);
+        Files.createFile(GameGtpFixture.hold(game.directory, "A"));
+        Thread.sleep(2500L);
+        assertTrue(engine.isLoaded());
+        game.replies("A", "Q16");
+      }
+      long since = System.nanoTime();
+      awaitCondition(() -> phase(game, false) == EngineManager.EngineSwitchUiPhase.FAILED);
+      long took = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - since);
+      assertTrue(took > 1000L && took < 4500L, () -> took + " ms");
+      assertFalse(engine.isLoaded());
+      Files.delete(GameGtpFixture.hold(game.directory, "A"));
+    }
+  }
+
+  /** Nothing is left to wait for, so the change does not outlast what the user does. */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "turns the primary off",
+        "turns the secondary off",
+        "turns both off",
+        "restarts the primary",
+        "loses the primary"
+      })
+  void aChangeEndsWithTheEngineThatItWaitsFor(
+      String action, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      Leelaz engine = Lizzie.leelaz;
+      EngineManager manager = game.pair.manager;
+      beginAChangeBehindAMove(game, "add", 60_000L);
+      switch (action) {
+        case "turns the primary off" -> manager.killThisEngines();
+        case "turns the secondary off" -> manager.killThisEngines2();
+        case "turns both off" -> manager.killAllEngines();
+        case "restarts the primary" -> game.change(manager::reStartEngine);
+        default -> ((Process) getLeelazField(engine, "process")).destroyForcibly();
+      }
+      awaitCondition(
+          () -> phase(game, false) == EngineManager.EngineSwitchUiPhase.FAILED,
+          () -> phase(game, false) + ", " + game);
+      if (action.equals("restarts the primary")) {
+        awaitCondition(
+            () -> phase(game, true) == EngineManager.EngineSwitchUiPhase.ACTIVE,
+            () -> phase(game, true) + ", " + game);
+      }
+      if (action.equals("turns the secondary off") || action.equals("restarts the primary")) {
+        assertSame(engine, Lizzie.leelaz);
+        assertTrue(engine.isLoaded());
+      }
+    }
+  }
+
+  /** An engine that never replies keeps the user no longer than one that confirms no board. */
+  @ParameterizedTest
+  @CsvSource({"add, true", "add, false", "switch the primary, true", "switch the primary, false"})
+  void whatTheUserWantsNextEndsTheWaitOfAChange(
+      String change, boolean primary, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", change.equals("add") ? null : "B")) {
+      Leelaz before = Lizzie.leelaz;
+      EngineManager manager = game.pair.manager;
+      beginAChangeBehindAMove(game, change, 2500L);
+      boolean waiting = change.endsWith("the primary");
+      int next = waiting ? 0 : 2;
+      manager.switchEngine(next, primary);
+      Thread.sleep(300L);
+      assertEquals(EngineManager.EngineSwitchUiPhase.SWITCHING, phase(game, waiting));
+      Thread.sleep(3000L);
+      assertEquals(EngineManager.EngineSwitchUiPhase.SWITCHING, phase(game, waiting));
+      manager.switchEngine(next, primary);
+      awaitCondition(() -> phase(game, waiting) == EngineManager.EngineSwitchUiPhase.FAILED);
+      awaitCondition(() -> before.isLoaded() && before.isLifecycleFree());
+      if (waiting) game.replies("B", "S5");
+      awaitTheReturnToTheEngineBefore(manager);
+    }
+  }
+
+  /** The first restart waits for the secondary, and fails while the second one has the engine. */
+  @Test
+  void theSecondOfTwoRestartsKeepsItsEngine(@org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      beginAChangeBehindAMove(game, "restart the primary", 60_000L);
+      game.pair.manager.reStartEngine();
+      Thread.sleep(1500L);
+      assertEquals(EngineManager.EngineSwitchUiPhase.SWITCHING, phase(game, true), game::toString);
+      game.replies("B", "S5");
+      awaitCondition(() -> phase(game, true) == EngineManager.EngineSwitchUiPhase.ACTIVE);
+      game.awaitEverywhere("{C17=B, Q16=W}");
+      assertTrue(Lizzie.leelaz2.isLoaded());
+    }
+  }
+
+  /** The secondary is still waited for when either has gone that the change was made for. */
+  @ParameterizedTest
+  @ValueSource(strings = {"turns it off", "loses it", "restarts the secondary"})
+  void aChangeOfThePrimaryEndsWithTheNewOne(
+      String action, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      Leelaz before = Lizzie.leelaz;
+      Leelaz secondary = Lizzie.leelaz2;
+      beginAChangeBehindAMove(game, "switch the primary", 60_000L);
+      if (action.equals("turns it off")) game.pair.manager.killThisEngines();
+      else if (action.equals("restarts the secondary")) game.pair.manager.reStartEngine2();
+      else ((Process) getLeelazField(Lizzie.leelaz, "process")).destroyForcibly();
+      awaitCondition(() -> phase(game, true) == EngineManager.EngineSwitchUiPhase.FAILED);
+      awaitCondition(() -> Lizzie.leelaz == before && before.isLoaded());
+      if (action.equals("restarts the secondary")) {
+        awaitCondition(() -> phase(game, false) == EngineManager.EngineSwitchUiPhase.ACTIVE);
+        game.awaitEverywhere("{C17=B, Q16=W}");
+      } else {
+        game.replies("B", "S5");
+      }
+      assertSame(secondary, Lizzie.leelaz2);
+      assertTrue(secondary.isLoaded());
+      awaitTheReturnToTheEngineBefore(game.pair.manager);
+    }
+  }
+
+  /** The engine that is to confirm the board is still busy with a move that it was asked for. */
+  private static void beginAChangeBehindAMove(PairGame game, String change, long limit)
+      throws Exception {
+    Leelaz secondary = Lizzie.leelaz2;
+    game.userPlays(2, 2);
+    game.awaitAsked("A", 1);
+    if (secondary != null) game.awaitAsked("B", 1);
+    boolean primary = change.endsWith("the primary");
+    if (primary) {
+      game.replies("A", "Q16");
+      awaitCondition(() -> PairGame.shown().equals("{C17=B, Q16=W}"));
+    }
+    for (OrderedStartLeelaz each : game.created.values()) each.restoreTimeoutMillis = limit;
+    EngineManager manager = game.pair.manager;
+    Leelaz waitedFor = primary ? secondary : Lizzie.leelaz;
+    game.awaitRestoreBehindTheRequest(
+        waitedFor,
+        () -> {
+          switch (change) {
+            case "add" -> manager.switchEngine(1, false);
+            case "replace the secondary" -> manager.switchEngine(2, false);
+            case "restart the secondary" -> manager.reStartEngine2();
+            case "switch the primary" -> manager.switchEngine(2, true);
+            default -> manager.reStartEngine();
+          }
+        });
+    awaitCondition(() -> phase(game, primary) == EngineManager.EngineSwitchUiPhase.SWITCHING);
+    Thread.sleep(300L);
+  }
+
+  /** It would start that engine again after the test has turned it off. */
+  private static void awaitTheReturnToTheEngineBefore(EngineManager manager) throws Exception {
+    Field recovery = EngineManager.class.getDeclaredField("failedRollbackRecovery");
+    recovery.setAccessible(true);
+    var pending = (java.util.concurrent.atomic.AtomicReference<?>) recovery.get(manager);
+    awaitCondition(() -> pending.get() == null, () -> "still returning to the engine before");
+  }
+
+  private static EngineManager.EngineSwitchUiPhase phase(PairGame game, boolean primary) {
+    return game.pair.manager.engineSwitchUiSnapshot(primary).phase();
+  }
+
   /** The restore sends the primary the same position, which its reply still fits. */
   @ParameterizedTest
   @CsvSource({
