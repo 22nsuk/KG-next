@@ -6294,7 +6294,7 @@ public class Board {
       if (!request.isActive()) return false;
       BoardHistoryNode cur = stack.pop();
       if (isPkBoard || isDisplayedVariation(cur, line)) updateMovelist(cur);
-      else if (cur.isMainTrunk()) updateMovelist(cur, false);
+      else if (cur.isMainTrunk()) updateMovelist(cur, false, false);
       processed++;
       if (cur.numberOfChildren() >= 1) {
         for (int i = cur.numberOfChildren() - 1; i >= 0; i--)
@@ -6354,7 +6354,7 @@ public class Board {
     while (!stack.isEmpty()) {
       BoardHistoryNode cur = stack.pop();
       if (isPkBoard || isDisplayedVariation(cur, line)) updateMovelist2(cur);
-      else if (cur.isMainTrunk()) updateMovelist2(cur, false);
+      else if (cur.isMainTrunk()) updateMovelist2(cur, false, false);
       if (cur.numberOfChildren() >= 1) {
         for (int i = cur.numberOfChildren() - 1; i >= 0; i--)
           stack.push(cur.getVariations().get(i));
@@ -6364,27 +6364,44 @@ public class Board {
 
   /**
    * Puts the displayed line back in the info its moves share with other variations. This runs for
-   * every step of a longer move, so positions with a single next move are left alone.
+   * every step of a longer move, so it skips positions with a single next move. Those can still
+   * hold a deleted or corrected move, or an old difference when only the parent was analyzed again,
+   * until that move or the whole tree is updated.
    */
   private void updateDisplayedLine(BoardHistoryList displayedHistory) {
     if (isPkBoard) return;
     BoardHistoryNode current;
     do {
       current = displayedHistory.getCurrentHistoryNode();
+      BoardHistoryNode firstVariation = firstVariationOnTheWayTo(current);
+      boolean variation = firstVariation != null;
       BoardHistoryNode node = current;
       while (node.previous().isPresent()) {
         BoardHistoryNode previousNode = node.previous().get();
-        if (previousNode.numberOfChildren() > 1) updateMovelist(node);
+        if (previousNode.numberOfChildren() > 1) updateMovelist(node, true, variation);
+        if (node == firstVariation) variation = false;
         node = previousNode;
       }
+      variation = firstVariation != null;
       node = current;
       while (node.next(true).isPresent()) {
         BoardHistoryNode nextNode = node.next(true).get();
-        if (node.numberOfChildren() > 1) updateMovelist(nextNode);
+        if (node.numberOfChildren() > 1) updateMovelist(nextNode, true, variation);
         node = nextNode;
       }
       // A move made meanwhile updated its own line, which this thread may have overwritten.
     } while (displayedHistory.getCurrentHistoryNode() != current);
+  }
+
+  /** The move that leaves the main line, or null when the node is on it. */
+  private static BoardHistoryNode firstVariationOnTheWayTo(BoardHistoryNode node) {
+    BoardHistoryNode first = null;
+    while (node.previous().isPresent()) {
+      BoardHistoryNode previousNode = node.previous().get();
+      if (previousNode.next(true).orElse(node) != node) first = node;
+      node = previousNode;
+    }
+    return first;
   }
 
   /** The move shown after each position, from the current one back to the start. */
@@ -6410,19 +6427,23 @@ public class Board {
   }
 
   public void updateMovelist(BoardHistoryNode node) {
-    updateMovelist(node, true);
+    updateMovelist(node, true, false);
   }
 
-  /** Without {@code shared}, the node must be on the main line, which has its own info. */
-  private void updateMovelist(BoardHistoryNode node, boolean shared) {
+  /**
+   * Without {@code shared}, the node must be on the main line, which has its own info. Pass {@code
+   * variation} when the node is known to be off that line: finding out takes a walk to the start.
+   */
+  private void updateMovelist(BoardHistoryNode node, boolean shared, boolean variation) {
     if (!node.previous().isPresent()) {
       return;
     }
     if (Lizzie.config.isDoubleEngineMode()) {
-      updateMovelist2(node, shared);
+      updateMovelist2(node, shared, variation);
     }
     BoardHistoryNode previousNode = node.previous().get();
-    updateMoveInfo(node, previousNode, () -> updatePrimaryMoveInfo(node, previousNode, shared));
+    updateMoveInfo(
+        node, previousNode, () -> updatePrimaryMoveInfo(node, previousNode, shared, variation));
   }
 
   /**
@@ -6448,9 +6469,11 @@ public class Board {
 
   /** The main line's own info can be old while the shared one is current, and the reverse. */
   private boolean isMoveInfoCurrent(
-      BoardHistoryNode node, NodeInfo info, NodeInfo mainInfo, boolean secondary) {
+      BoardHistoryNode node, NodeInfo info, NodeInfo mainInfo, boolean secondary,
+      boolean variation) {
     return isMoveInfoCurrent(node, info, secondary)
         && (info == mainInfo
+            || variation
             || isMoveInfoCurrent(node, mainInfo, secondary)
             || !node.isMainTrunk());
   }
@@ -6492,11 +6515,11 @@ public class Board {
   }
 
   private void updatePrimaryMoveInfo(
-      BoardHistoryNode node, BoardHistoryNode previousNode, boolean shared) {
+      BoardHistoryNode node, BoardHistoryNode previousNode, boolean shared, boolean variation) {
     NodeInfo info = shared ? previousNode.nodeInfo : previousNode.nodeInfoMain;
     int movenumer = node.getData().moveNumber;
     int playouts = node.getData().getPlayouts();
-    if ((!isMoveInfoCurrent(node, info, previousNode.nodeInfoMain, false)
+    if ((!isMoveInfoCurrent(node, info, previousNode.nodeInfoMain, false, variation)
             && previousNode.getData().winrate >= 0)
         || previousNode.getData().playoutsChanged) {
       double winrateDiff = lastWinrateDiff(node);
@@ -6582,23 +6605,24 @@ public class Board {
   }
 
   public void updateMovelist2(BoardHistoryNode node) {
-    updateMovelist2(node, true);
+    updateMovelist2(node, true, false);
   }
 
-  private void updateMovelist2(BoardHistoryNode node, boolean shared) {
+  private void updateMovelist2(BoardHistoryNode node, boolean shared, boolean variation) {
     if (!node.previous().isPresent()) {
       return;
     }
     BoardHistoryNode previousNode = node.previous().get();
-    updateMoveInfo(node, previousNode, () -> updateSecondaryMoveInfo(node, previousNode, shared));
+    updateMoveInfo(
+        node, previousNode, () -> updateSecondaryMoveInfo(node, previousNode, shared, variation));
   }
 
   private void updateSecondaryMoveInfo(
-      BoardHistoryNode node, BoardHistoryNode previousNode, boolean shared) {
+      BoardHistoryNode node, BoardHistoryNode previousNode, boolean shared, boolean variation) {
     NodeInfo info = shared ? previousNode.nodeInfo2 : previousNode.nodeInfoMain2;
     int movenumer = node.getData().moveNumber;
     int playouts = node.getData().getPlayouts2();
-    if (!isMoveInfoCurrent(node, info, previousNode.nodeInfoMain2, true)
+    if (!isMoveInfoCurrent(node, info, previousNode.nodeInfoMain2, true, variation)
         && previousNode.getData().winrate2 >= 0) {
       double winrateDiff = lastWinrateDiff2(node);
       if (isPkBoard) {

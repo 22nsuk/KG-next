@@ -160,7 +160,8 @@ class BoardMoveListEqualVisitsTest {
   @ParameterizedTest
   @CsvSource({
     "back, 200", "back, 300", "back within a variation, 200", "next variation, 200",
-    "jump, 200", "jump, 300", "jump while loading, 200", "jump while loading, 300"
+    "next, 200", "next, 300", "jump, 200", "jump, 300",
+    "jump while loading, 200", "jump while loading, 300"
   })
   void movingPutsTheDisplayedLineInTheSharedInfo(String way, int variationVisits)
       throws Exception {
@@ -189,6 +190,13 @@ class BoardMoveListEqualVisitsTest {
           assertTrue(board.previousMove(false));
           displayed = variation;
         }
+        case "next" -> {
+          // The variation is updated while the first move is the one shown next.
+          board.getHistory().setHead(start);
+          board.updateMovelist(variation);
+          displayed = main;
+          assertTrue(board.nextMove(false));
+        }
         case "next variation" -> {
           board.getHistory().setHead(start);
           assertTrue(board.nextVariation(1));
@@ -208,6 +216,31 @@ class BoardMoveListEqualVisitsTest {
         assertArrayEquals(displayed.getData().lastMove.orElseThrow(), info.coords);
         assertEquals(displayed == main ? 40 : 30, info.winrate, 1e-9);
       }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void movingWithinAVariationUpdatesTheMainLineItLeaves(boolean secondary) throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Board board = board(secondary);
+      BoardHistoryNode start = board.getHistory().getStart();
+      BoardHistoryNode deleted = addMove(start, 1);
+      BoardHistoryNode main = addMove(start, 2);
+      addMove(start, 3);
+      addMove(main, 4);
+      BoardHistoryNode variation = addMove(main, 0);
+      BoardHistoryNode afterVariation = addMove(variation, 3);
+      analyze(board, start, secondary, 50);
+      analyze(board, deleted, secondary, 60);
+      analyze(board, main, secondary, 70);
+      board.getHistory().setHead(afterVariation);
+      start.deleteChild(0);
+      assertMainMove(start, secondary, 40, -10);
+
+      assertTrue(board.previousMove(false));
+
+      assertMainMove(start, secondary, 30, -20);
     }
   }
 
