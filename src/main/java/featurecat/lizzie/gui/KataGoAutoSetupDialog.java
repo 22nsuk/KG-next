@@ -57,6 +57,8 @@ import java.awt.RenderingHints;
 import java.awt.Shape;
 import java.awt.Toolkit;
 import java.awt.Window;
+import java.awt.event.FocusAdapter;
+import java.awt.event.FocusEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.event.WindowAdapter;
@@ -391,6 +393,13 @@ public class KataGoAutoSetupDialog extends JDialog {
   private Path pickedWeight;
   /** Set while the window fills the list; every other change of the selection is the user's. */
   private boolean fillingWeightCatalog;
+  /** The mouse press on the list that has not ended; the rows stay as they are until it does. */
+  private MouseEvent weightCatalogPress;
+  private boolean weightCatalogStale;
+  /** The row whose download the last press was on, or null. Only a click on that row starts it. */
+  private String pressedDownloadKey;
+  /** Whether the current switch applies {@link #pickedWeight}. Other setups leave the pick alone. */
+  private boolean applyingPickedWeight;
   private BenchmarkDisplayState benchmarkDisplayState = BenchmarkDisplayState.IDLE;
   private String benchmarkTransientStatus = "";
   private long benchmarkOperation;
@@ -1016,7 +1025,33 @@ public class KataGoAutoSetupDialog extends JDialog {
     MouseAdapter downloadActionHandler =
         new MouseAdapter() {
           @Override
+          public void mousePressed(MouseEvent event) {
+            if (!SwingUtilities.isLeftMouseButton(event)) {
+              return;
+            }
+            weightCatalogPress = event;
+            int row = downloadableWeightRowAt(event);
+            pressedDownloadKey = row < 0 ? null : weightCatalogModel.get(row).stableKey();
+          }
+
+          @Override
+          public void mouseReleased(MouseEvent event) {
+            if (!SwingUtilities.isLeftMouseButton(event)) {
+              return;
+            }
+            // The click comes right after this event and still belongs to the press.
+            MouseEvent press = weightCatalogPress;
+            SwingUtilities.invokeLater(
+                () -> {
+                  if (weightCatalogPress == press) {
+                    endWeightCatalogPress();
+                  }
+                });
+          }
+
+          @Override
           public void mouseMoved(MouseEvent event) {
+            endWeightCatalogPress(); // No button is down, so the release went elsewhere.
             updateWeightDownloadHover(event);
           }
 
@@ -1031,7 +1066,7 @@ public class KataGoAutoSetupDialog extends JDialog {
               return;
             }
             int row = downloadableWeightRowAt(event);
-            if (row < 0) {
+            if (row < 0 || !weightCatalogModel.get(row).stableKey().equals(pressedDownloadKey)) {
               return;
             }
             weightCatalogList.setSelectedIndex(row);
@@ -1041,6 +1076,14 @@ public class KataGoAutoSetupDialog extends JDialog {
         };
     weightCatalogList.addMouseListener(downloadActionHandler);
     weightCatalogList.addMouseMotionListener(downloadActionHandler);
+    weightCatalogList.addFocusListener(
+        new FocusAdapter() {
+          @Override
+          public void focusLost(FocusEvent event) {
+            // A closed window, another dialog or a disabled list may never see the release.
+            endWeightCatalogPress();
+          }
+        });
     weightCatalogList
         .getInputMap(JComponent.WHEN_FOCUSED)
         .put(KeyStroke.getKeyStroke("ENTER"), "activate-selected-weight");
@@ -3805,8 +3848,24 @@ public class KataGoAutoSetupDialog extends JDialog {
 
   private void showRemoteWeightInfo(List<RemoteWeightInfo> infos) {
     if (disposed) return;
-    WeightCatalogEntry previousSelection = weightCatalogList.getSelectedValue();
     remoteWeightInfos = infos == null ? Collections.<RemoteWeightInfo>emptyList() : infos;
+    refillWeightCatalog();
+    renderWeightRecommendations();
+    updateSelectedWeightInfo();
+    lblStatus.setToolTipText(null);
+    if (!hasActiveBackgroundTask()) {
+      renderSetupStatus();
+    }
+    btnReloadRemoteWeights.setEnabled(!hasActiveBackgroundTask());
+    btnStopDownload.setEnabled(canStopActiveDownload());
+  }
+
+  /** Lists the current weights. Without a pick, the window chooses the row anew. */
+  private void refillWeightCatalog() {
+    if (waitsForWeightCatalogPress()) {
+      return;
+    }
+    WeightCatalogEntry previousSelection = weightCatalogList.getSelectedValue();
     if (pickedWeight != null) {
       rebuildWeightCatalog(null);
     } else if (weightCatalogMode == WeightCatalogMode.CUSTOM) {
@@ -3822,14 +3881,18 @@ public class KataGoAutoSetupDialog extends JDialog {
       }
       rebuildWeightCatalog(preferred == null ? null : WeightCatalogEntry.officialKey(preferred));
     }
-    renderWeightRecommendations();
-    updateSelectedWeightInfo();
-    lblStatus.setToolTipText(null);
-    if (!hasActiveBackgroundTask()) {
-      renderSetupStatus();
+  }
+
+  private boolean waitsForWeightCatalogPress() {
+    weightCatalogStale = weightCatalogPress != null;
+    return weightCatalogStale;
+  }
+
+  private void endWeightCatalogPress() {
+    weightCatalogPress = null;
+    if (weightCatalogStale) {
+      refillWeightCatalog();
     }
-    btnReloadRemoteWeights.setEnabled(!hasActiveBackgroundTask());
-    btnStopDownload.setEnabled(canStopActiveDownload());
   }
 
   private RemoteWeightInfo findRemoteWeight(String modelName) {
@@ -3898,7 +3961,7 @@ public class KataGoAutoSetupDialog extends JDialog {
       return;
     }
 
-    long weightSwitchToken = beginWeightSwitchDisplay(requestedSnapshot);
+    long weightSwitchToken = beginWeightSwitchDisplay(requestedSnapshot, true);
     boolean resumeQuickAnalysis =
         silentAnalysis && Lizzie.config != null && Lizzie.config.autoQuickAnalyzeOnLoad;
     pendingWeightSwitchShouldResumeQuickAnalysis = resumeQuickAnalysis;
@@ -5172,7 +5235,7 @@ public class KataGoAutoSetupDialog extends JDialog {
     if (requestedToken > 0L && isPendingWeightSwitch(requestedToken)) {
       return requestedToken;
     }
-    return beginWeightSwitchDisplay(requestedSnapshot);
+    return beginWeightSwitchDisplay(requestedSnapshot, false);
   }
 
   private void waitForAppliedEngine(
@@ -5325,8 +5388,10 @@ public class KataGoAutoSetupDialog extends JDialog {
           footerPanel.setVisible(true);
           renderSnapshot();
           if (succeeded) {
-            selectActiveWeight(snapshot);
-            pickedWeight = null; // The row in use is the window's default again.
+            if (applyingPickedWeight) {
+              pickedWeight = null; // The row in use is the window's default again.
+            }
+            showActiveWeight(snapshot);
           }
           updateSelectedRemoteWeightInfo();
           if (succeeded) {
@@ -5355,7 +5420,7 @@ public class KataGoAutoSetupDialog extends JDialog {
         });
   }
 
-  private long beginWeightSwitchDisplay(SetupSnapshot requestedSnapshot) {
+  private long beginWeightSwitchDisplay(SetupSnapshot requestedSnapshot, boolean weightOnly) {
     long[] token = new long[1];
     runWeightSwitchUiUpdate(
         () -> {
@@ -5367,9 +5432,12 @@ public class KataGoAutoSetupDialog extends JDialog {
           weightSwitchDisplayState = weightSwitchDisplayState.begin(requestedSnapshot);
           token[0] = weightSwitchDisplayState.token();
           snapshot = weightSwitchDisplayState.displayedSnapshot();
+          applyingPickedWeight = weightOnly;
+          if (weightOnly) {
+            pickedWeight = requestedSnapshot.activeWeightPath.toAbsolutePath().normalize();
+          }
           renderSnapshot();
-          SetupSnapshot bannerSnapshot = weightSwitchDisplayState.bannerSnapshot();
-          selectActiveWeight(bannerSnapshot);
+          showActiveWeight(weightSwitchDisplayState.bannerSnapshot());
           updateSelectedRemoteWeightInfo();
         });
     return token[0];
@@ -5908,7 +5976,7 @@ public class KataGoAutoSetupDialog extends JDialog {
     weightCatalogList.repaint();
   }
 
-  /** Selects a file that the user imported, downloaded or applied. */
+  /** Selects a file that the user imported or downloaded. */
   private void selectLocalWeight(Path weightPath) {
     if (weightPath == null) {
       return;
@@ -5917,9 +5985,11 @@ public class KataGoAutoSetupDialog extends JDialog {
     rebuildWeightCatalog(null);
   }
 
-  private void selectActiveWeight(SetupSnapshot state) {
-    if (state != null) {
+  /** Shows the weight in use as the window's own choice, unless the user picked one. */
+  private void showActiveWeight(SetupSnapshot state) {
+    if (state != null && pickedWeight == null) {
       selectLocalWeight(state.activeWeightPath);
+      pickedWeight = null;
     }
   }
 
@@ -5990,6 +6060,7 @@ public class KataGoAutoSetupDialog extends JDialog {
     if (mode != weightCatalogMode) {
       pickedWeight = null;
     }
+    weightCatalogPress = null;
     showWeightCatalogTab(mode);
     rebuildWeightCatalog(null);
   }
@@ -6004,8 +6075,13 @@ public class KataGoAutoSetupDialog extends JDialog {
 
   /** Fills the list. A file the user picked stays selected, on whichever tab now lists it. */
   private void rebuildWeightCatalog(String preferredKey) {
+    if (waitsForWeightCatalogPress()) {
+      return;
+    }
     fillingWeightCatalog = true;
     try {
+      // The release of a press that ended early is no choice of the row selected below.
+      weightCatalogList.setValueIsAdjusting(false);
       fillWeightCatalog(preferredKey);
     } finally {
       fillingWeightCatalog = false;
