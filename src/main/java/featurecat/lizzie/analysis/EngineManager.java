@@ -138,16 +138,22 @@ public class EngineManager {
   }
 
   /**
-   * A lock whose holder may wait for PRIMARY, for example to play a move on the board. The owner of
-   * PRIMARY therefore must not wait for it: a command that needs it is left to the dispatcher.
+   * A lock whose holder may play a move on the board, and wait for the board and for PRIMARY. The
+   * owner of either therefore must not wait for it: a command that needs it is left to the
+   * dispatcher.
    */
   static final class BeforePrimaryLock extends ReentrantLock {
     @Override
     public void lock() {
-      assert isHeldByCurrentThread() || !Lizzie.ownsPrimaryEngine()
-          : "the owner of PRIMARY waits for a lock that comes before it";
+      assert isHeldByCurrentThread() || !ownsBoardOrPrimary()
+          : "the owner of the board or of PRIMARY waits for a lock that comes before it";
       super.lock();
     }
+  }
+
+  static boolean ownsBoardOrPrimary() {
+    Board board = Lizzie.board;
+    return Lizzie.ownsPrimaryEngine() || (board != null && Thread.holdsLock(board));
   }
 
   /** Enters the analysis fence unless another thread is in it. */
@@ -7865,7 +7871,8 @@ public class EngineManager {
                   && !Lizzie.config.notStartPondering;
           Lizzie.initializeAfterVersionCheck(false, recovery.engine, recovery.resumePonder);
           // A deferred capability probe cannot write until this completion claim releases its
-          // endpoints. Keep output quarantined until that later physical analysis write.
+          // endpoints, and the dispatcher may not have written yet what it was left. Keep output
+          // quarantined until that later physical analysis write.
           if (!completeFailedRollbackRecovery(
               recovery, requireFreshOwner && !recovery.engine.isInitializationAnalysisDeferred())) {
             throw new IllegalStateException(

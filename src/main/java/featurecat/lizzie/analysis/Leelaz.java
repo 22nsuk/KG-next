@@ -967,11 +967,31 @@ public class Leelaz {
     return startMoveFocusProbeIfAnalysisAllowed(false, false);
   }
 
+  /** Whether the analysis asked for at the end of a start is written only later. */
   boolean isInitializationAnalysisDeferred() {
     LifecycleCompletionClaim completing = lifecycleCompletionCommandContext.get();
-    return completing != null
-        && completing == lifecycleCompletionClaim
-        && completing.deferredInitializationAnalysisBinding == currentReaderStreamBinding();
+    return (completing != null
+            && completing == lifecycleCompletionClaim
+            && completing.deferredInitializationAnalysisBinding == currentReaderStreamBinding())
+        || hasUnwrittenOrdinaryAnalysis();
+  }
+
+  /** The owner of PRIMARY may have left it to the dispatcher. */
+  private boolean hasUnwrittenOrdinaryAnalysis() {
+    synchronized (commandQueue()) {
+      if (isUnwrittenOrdinaryAnalysis(normalCommandBeingSent)) return true;
+      for (QueuedCommand command : commandQueue()) {
+        if (isUnwrittenOrdinaryAnalysis(command)) return true;
+      }
+      return false;
+    }
+  }
+
+  private boolean isUnwrittenOrdinaryAnalysis(QueuedCommand command) {
+    return command != null
+        && command.engineGameTransaction() == null
+        && command.cancellationFailure() == null
+        && startsNewAnalysisInfoPayload(command.command);
   }
 
   private boolean startMoveFocusProbeIfAnalysisAllowed(boolean addPlayer, boolean blackToPlay) {
@@ -14386,8 +14406,14 @@ public class Leelaz {
         requestCommandDispatchOffEventThread();
         return false;
       }
-      if (Lizzie.ownsPrimaryEngine() && (game != null || needsAnalysisOutput(queueHead))) {
-        // Whoever is in the game or the analysis fence may be waiting for PRIMARY, so its owner
+      if (Lizzie.ownsPrimaryEngine() && queueHead.onResponse instanceof ManualGenmoveRequest) {
+        // It looks at the board before it is written, and the owner of the board may be waiting
+        // for PRIMARY.
+        requestCommandDispatchOffEventThread();
+        return false;
+      }
+      if (EngineManager.ownsBoardOrPrimary() && (game != null || needsAnalysisOutput(queueHead))) {
+        // Whoever is in the game or the analysis fence may be waiting for either, so their owner
         // writes only what it can write without waiting. The dispatcher sends the rest in order.
         enteredAnalysisOutput = game == null && EngineManager.tryEnterAnalysisOutput();
         if (!enteredAnalysisOutput) {
@@ -15271,7 +15297,7 @@ public class Leelaz {
   private PendingResponseHandler buildPendingResponseHandler(
       String command, Runnable handler, QueuedCommand queuedCommand,
       EngineCommandVisibility diagnosticVisibility) {
-    boolean exactLoadSgf = isExactSnapshotLoadSgf(command, handler);
+    boolean exactLoadSgf = isExactSnapshotLoadSgf(command, handler, queuedCommand);
     ReaderStreamBinding responseBinding = queuedCommand.readBoardGmaResponseBinding;
     if (responseBinding == null && handler instanceof EngineRulesResponseHandler) {
       responseBinding = ((EngineRulesResponseHandler) handler).readerBinding;
@@ -15335,10 +15361,13 @@ public class Leelaz {
             || command.startsWith("rectangular_boardsize "));
   }
 
-  private boolean isExactSnapshotLoadSgf(String command, Runnable handler) {
+  /** Asks the command, not the thread: the dispatcher may write what the restore has queued. */
+  private boolean isExactSnapshotLoadSgf(
+      String command, Runnable handler, QueuedCommand queuedCommand) {
     return isTrackedExactSnapshotRestoreCommand(command)
         && handler != NO_OP_RESPONSE_HANDLER
-        && isExactSnapshotRestoreAdmissionContextActive();
+        && queuedCommand != null
+        && isExactSnapshotRestoreAdmissionValid(queuedCommand.restoreAdmission);
   }
 
   private boolean requiresMatchingResponseCommandId(
@@ -15382,7 +15411,7 @@ public class Leelaz {
     if (command != null && command.startsWith("loadsgf ")) {
       return loadSgfResponseCommandIds.getAndIncrement();
     }
-    if (isExactSnapshotLoadSgf(command, handler)) {
+    if (isExactSnapshotLoadSgf(command, handler, queuedCommand)) {
       return loadSgfResponseCommandIds.getAndIncrement();
     }
     if (queuedCommand != null && queuedCommand.positionResponseTimeout != null) {

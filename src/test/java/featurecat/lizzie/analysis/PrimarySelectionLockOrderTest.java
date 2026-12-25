@@ -13,6 +13,7 @@ import featurecat.lizzie.enginegame.EngineGamePlans;
 import featurecat.lizzie.gui.GtpConsolePane;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardData;
+import featurecat.lizzie.rules.EngineCountDown;
 import featurecat.lizzie.rules.RulesLayerTestHarness;
 import featurecat.lizzie.rules.Stone;
 import java.io.ByteArrayOutputStream;
@@ -75,7 +76,11 @@ class PrimarySelectionLockOrderTest {
     /** A finished game changes PRIMARY under the lock of its window, which the next one needs. */
     GAME_WINDOW,
     /** The answer to a manual request is played while its presentation keeps the authority. */
-    PRESENTATION
+    PRESENTATION,
+    /** The reader plays a move from inside the analysis fence while another thread has the board. */
+    ANALYSIS_FENCE_FOR_THE_BOARD,
+    /** The dispatcher owns PRIMARY and goes on to a request for a move, which needs the board. */
+    DISPATCHER
   }
 
   /** How PRIMARY changes after a restore was admitted and before its commands are written. */
@@ -172,6 +177,16 @@ class PrimarySelectionLockOrderTest {
           AssertionError.class,
           () -> Lizzie.runIfPrimaryEngine(primary, generation, lock::lock),
           outer);
+      assertFalse(lock.isHeldByCurrentThread(), outer);
+      Board previous = Lizzie.board;
+      Lizzie.board = RulesLayerTestHarness.allocate(Board.class);
+      try {
+        synchronized (Lizzie.board) {
+          assertThrows(AssertionError.class, lock::lock, outer);
+        }
+      } finally {
+        Lizzie.board = previous;
+      }
       assertFalse(lock.isHeldByCurrentThread(), outer);
     }
     synchronized (selectionLock()) {
@@ -295,8 +310,26 @@ class PrimarySelectionLockOrderTest {
     }
 
     private static void run(Holder holder, Path directory) throws Exception {
+      boolean needsBoard =
+          holder == Holder.ANALYSIS_FENCE_FOR_THE_BOARD || holder == Holder.DISPATCHER;
+      if (needsBoard) {
+        // The process ends with the test, so nothing has to be put back.
+        RulesLayerTestHarness.open(19);
+        EngineManager.isEmpty = false;
+      }
       Lizzie.config = config(directory);
-      ByteArrayOutputStream written = new ByteArrayOutputStream();
+      CountDownLatch analyzing = new CountDownLatch(1);
+      CountDownLatch mayAnalyze = new CountDownLatch(1);
+      ByteArrayOutputStream written =
+          new ByteArrayOutputStream() {
+            @Override
+            public void flush() {
+              if (toString(StandardCharsets.UTF_8).contains("lz-analyze")) {
+                analyzing.countDown();
+                await(mayAnalyze);
+              }
+            }
+          };
       Leelaz current = engine(written);
       Leelaz target = engine(new ByteArrayOutputStream());
       EngineManager manager = new EngineManager(List.of(current, target));
@@ -315,6 +348,83 @@ class PrimarySelectionLockOrderTest {
       CountDownLatch owned = new CountDownLatch(1);
       CountDownLatch goOn = new CountDownLatch(1);
       AtomicReference<Throwable> failure = new AtomicReference<>();
+      if (needsBoard) {
+        // The request for a move is then a plain "genmove".
+        current.isKatago = false;
+        Thread player =
+            thread(
+                "player",
+                failure,
+                () -> {
+                  synchronized (Lizzie.board) {
+                    owned.countDown();
+                    await(goOn);
+                    if (holder == Holder.DISPATCHER) {
+                      Lizzie.capturePrimaryEngineGeneration(current);
+                    } else {
+                      current.playMove(Stone.BLACK, "D4");
+                      current.playMove(Stone.WHITE, "Q16");
+                    }
+                  }
+                });
+        if (holder == Holder.DISPATCHER) {
+          // The request has seen which engine is the first one, but is not in the queue yet.
+          Lizzie.frame.isPlayingAgainstLeelaz = true;
+          LateCountDown countDown = RulesLayerTestHarness.allocate(LateCountDown.class);
+          countDown.asked = new CountDownLatch(1);
+          countDown.analyzing = analyzing;
+          manager.playingAgainstHumanEngineCountDown = countDown;
+          Thread request =
+              thread("request", failure, () -> assertTrue(current.genmove("W", true)));
+          request.start();
+          await(countDown.asked);
+          holding(
+              lock("ENGINE_GAME_ANALYSIS_OUTPUT_MUTATION_LOCK"),
+              () -> {
+                Thread restore =
+                    thread(
+                        "restore",
+                        failure,
+                        () ->
+                            assertTrue(
+                                Lizzie.runIfPrimaryEngine(
+                                    current,
+                                    generation,
+                                    () -> current.sendCommandNoLeelaz2("lz-analyze 10"))));
+                restore.start();
+                join(failure, restore);
+              });
+          // The dispatcher writes the analysis now, so it goes on to what is asked for meanwhile.
+          join(failure, request);
+          player.start();
+          await(owned);
+          mayAnalyze.countDown();
+          awaitBlockedDispatcher();
+          goOn.countDown();
+          join(failure, player);
+          awaitWritten(written, "genmove W");
+          return;
+        }
+        Thread reader =
+            thread(
+                "reader",
+                failure,
+                () ->
+                    assertTrue(
+                        EngineManager.runIfNoActiveEngineGameAnalysisOutput(
+                            () -> Lizzie.board.isEngineAlignmentPending())));
+        player.start();
+        await(owned);
+        reader.start();
+        awaitSettled(reader);
+        goOn.countDown();
+        join(failure, player, reader);
+        awaitWritten(written, "play W Q16");
+        String moves = written.toString(StandardCharsets.UTF_8);
+        assertTrue(moves.contains("play B D4"), moves);
+        assertTrue(moves.indexOf("play B D4") < moves.indexOf("play W Q16"), moves);
+        return;
+      }
       if (holder == Holder.PRESENTATION) {
         Thread answer =
             thread(
@@ -408,11 +518,7 @@ class PrimarySelectionLockOrderTest {
       boolean dropped = holder == Holder.GAME_WINDOW;
       if (dropped) current.sendCommandNoLeelaz2("name");
       // The dispatcher may still be writing what the owner of PRIMARY left to it.
-      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-      while (!written.toString(StandardCharsets.UTF_8).contains(dropped ? "name" : "play W Q16")) {
-        assertTrue(System.nanoTime() < deadline, "written: " + written);
-        Thread.sleep(5);
-      }
+      awaitWritten(written, dropped ? "name" : "play W Q16");
       String lines = written.toString(StandardCharsets.UTF_8);
       if (dropped) {
         assertFalse(lines.contains("play"), lines);
@@ -480,9 +586,43 @@ class PrimarySelectionLockOrderTest {
       }
     }
 
+    private static void awaitWritten(ByteArrayOutputStream written, String command)
+        throws InterruptedException {
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (!written.toString(StandardCharsets.UTF_8).contains(command)) {
+        assertTrue(System.nanoTime() < deadline, "written: " + written);
+        Thread.sleep(5);
+      }
+    }
+
+    /** Waits until the dispatcher needs the board, which another thread has. */
+    private static void awaitBlockedDispatcher() throws InterruptedException {
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (Thread.getAllStackTraces().keySet().stream()
+          .noneMatch(
+              thread ->
+                  thread.getName().startsWith("lizzie-gtp-command-dispatch")
+                      && thread.getState() == Thread.State.BLOCKED)) {
+        assertTrue(System.nanoTime() < deadline, "the dispatcher never needed the board");
+        Thread.sleep(5);
+      }
+    }
+
     private static ExactSnapshotRestoreProtocolFixture.Transport answering(Leelaz engine) {
       return ExactSnapshotRestoreProtocolFixture.installAsync(
           engine, command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+    }
+
+    /** Keeps the request for a move until the engine is told to analyze. */
+    private static final class LateCountDown extends EngineCountDown {
+      private CountDownLatch asked;
+      private CountDownLatch analyzing;
+
+      @Override
+      public void sendTimeLeft(boolean isBlack) {
+        asked.countDown();
+        await(analyzing);
+      }
     }
 
     private static GtpConsolePane silentConsole() {
