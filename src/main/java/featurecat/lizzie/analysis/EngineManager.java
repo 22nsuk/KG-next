@@ -1792,7 +1792,8 @@ public class EngineManager {
       int width = engineList.get(engineGame.blackIndex()).width;
       int height = engineList.get(engineGame.blackIndex()).height;
       if (width != Board.boardWidth || height != Board.boardHeight) {
-        Lizzie.board.reopen(width, height);
+        // An online room is only left once the game has started.
+        Lizzie.board.reopenForOnline(width, height, false);
       }
     }
 

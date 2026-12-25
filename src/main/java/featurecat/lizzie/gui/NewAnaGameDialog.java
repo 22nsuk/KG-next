@@ -916,7 +916,7 @@ public class NewAnaGameDialog extends JDialog {
                 // TODO Auto-generated catch block
                 e.printStackTrace();
               }
-              if (!Lizzie.frame.takePendingAnalysisGame(NewAnaGameDialog.this)) return;
+              if (!Lizzie.frame.startPendingAnalysisGame(NewAnaGameDialog.this)) return;
               Lizzie.leelaz.setGameStatus(true);
               Lizzie.leelaz.clearBestMoves();
               Lizzie.leelaz.isGamePaused = false;
