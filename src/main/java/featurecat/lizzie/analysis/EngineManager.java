@@ -11947,12 +11947,11 @@ public class EngineManager {
    *
    * <p>The retained reservation is accepted only for the current foreground engine. It allows the
    * same new-game flow to deepen its lifecycle reservation without weakening exclusion against any
-   * unrelated task.
+   * unrelated task. The game must wait for the switch of the returned snapshot.
    */
-  public boolean switchEngineIfAvailable(
+  public Optional<EngineSwitchUiSnapshot> switchEngineTrackedIfAvailable(
       int index, boolean isMain, Leelaz.EngineModeReservation retainedForegroundReservation) {
-    return submitEngineSwitchIfAvailable(index, isMain, true, retainedForegroundReservation)
-        .isPresent();
+    return submitEngineSwitchIfAvailable(index, isMain, true, retainedForegroundReservation);
   }
 
   private boolean switchEngineIfAvailable(int index, boolean isMain, boolean showConflict) {
@@ -15601,7 +15600,7 @@ public class EngineManager {
      * Captures target, mirror, immutable route, Board frame, lifecycle reservations and ordinary
      * update gates before the first external lifecycle side effect.
      *
-     * @param emptyBoardTakesEngineSize whether the caller gives a board with nothing to keep the
+     * @param emptyBoardTakesEngineSize whether the caller gives a board that takes one the
      *     size of the target engine, so that what is on it now will not have to be restored
      */
     static InitialEngineStartupSynchronization capture(
@@ -15626,7 +15625,7 @@ public class EngineManager {
         synchronized (board) {
           boolean losesItsSize =
               emptyBoardTakesEngineSize
-                  && board.hasNothingToKeep()
+                  && board.takesEngineSize()
                   && (targetEngine.oriWidth != Board.boardWidth
                       || targetEngine.oriHeight != Board.boardHeight);
           coordination.pendingRoute = coordination.captureRoute(losesItsSize);
