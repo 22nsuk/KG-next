@@ -11,6 +11,7 @@ import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardData;
 import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.rules.BoardHistoryNode;
+import featurecat.lizzie.rules.GameEditSnapshot;
 import featurecat.lizzie.rules.SGFParser;
 import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.util.AjaxHttpRequest;
@@ -1750,6 +1751,29 @@ public class OnlineDialog extends JDialog {
   }
 
   /**
+   * What the board said when a binary room was last heard. The room may come back long after the user
+   * took it for closed and went on alone. Null while the room is heard. Event thread only.
+   */
+  private GameEditSnapshot recordWithoutRoom;
+
+  private void rememberRecordWithoutRoom() {
+    if (recordWithoutRoom == null) recordWithoutRoom = GameEditSnapshot.capture(Lizzie.board);
+  }
+
+  /** Opening the feed again clears the board, so what the user added meanwhile ends the room. */
+  private void useOpenedFeed(WebSocketClient feed, boolean cleared) {
+    if (!cleared) {
+      if (!recordWithoutRoom.hasSameRecord(Lizzie.board)) {
+        stopSync();
+        return;
+      }
+      Lizzie.board.clearForOnline();
+    }
+    recordWithoutRoom = null;
+    askForRoom(feed);
+  }
+
+  /**
    * @param clear whether to clear the board now. Otherwise the board keeps its record until the feed
    *     is open, because the server can be away for a while.
    */
@@ -1757,20 +1781,18 @@ public class OnlineDialog extends JDialog {
     seqs = 0;
     URI uri = new URI(new String(type == 3 ? b : b2));
 
-    if (clear) Lizzie.board.clearForOnline();
+    if (clear) {
+      Lizzie.board.clearForOnline();
+      recordWithoutRoom = null;
+    }
+    rememberRecordWithoutRoom();
     closeFeed();
     BooleanSupplier stillFollowed = whileFollowing(type, yikeLiveSessionId);
     client =
         new WebSocketClient(uri) {
 
           public void onOpen(ServerHandshake arg0) {
-            onRoomData(
-                stillFollowed,
-                () -> {
-                  if (!clear) Lizzie.board.clearForOnline();
-                  askForRoom(this);
-                },
-                this::close);
+            onRoomData(stillFollowed, () -> useOpenedFeed(this, clear), this::close);
           }
 
           public void onMessage(String arg0) {
@@ -1852,7 +1874,9 @@ public class OnlineDialog extends JDialog {
 
   /** The periodic requests open a closed feed again. Without an answer of the room none run yet. */
   private void openAgainLater(WebSocketClient closed) {
-    if (closed == client && !done && !isAskingPeriodically()) {
+    if (closed != client || done) return;
+    rememberRecordWithoutRoom();
+    if (!isAskingPeriodically()) {
       askPeriodically(Math.max(refreshTime, MIN_SECONDS_BETWEEN_CONNECTIONS));
     }
   }
@@ -4519,6 +4543,7 @@ public class OnlineDialog extends JDialog {
       }
     }
     closeFeed();
+    recordWithoutRoom = null;
     txtUrl.setText("");
     checkUrl();
     //  type = 1;
