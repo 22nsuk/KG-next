@@ -422,7 +422,7 @@ class OnlineDialogLatePacketTest {
     assertNotNull(get("schedule"));
 
     var before = onEdt(() -> {
-      Thread.sleep(1300);
+      awaitPeriodicRequests(1);
       assertSame(feed, field("client").get(null), "the board is cleared to open the feed again");
       dialog.stopSync();
       dialog.applyChangeWeb("http://127.0.0.1:1/?gameid=2&createtime=1");
@@ -443,7 +443,7 @@ class OnlineDialogLatePacketTest {
     var feeds = new ArrayList<Object>();
     onEdt(() -> {
       for (int request = 0; request < 2; request++) {
-        Thread.sleep(request == 0 ? 1500 : 1000);
+        awaitPeriodicRequests(1);
         SwingUtilities.invokeLater(() -> {
           try {
             feeds.add(field("client").get(null));
@@ -609,7 +609,7 @@ class OnlineDialogLatePacketTest {
       var feed = (WebSocketClient) field("client").get(null);
       var gone = server;
       onEdt(() -> {
-        Thread.sleep(1300);
+        awaitPeriodicRequests(1);
         feed.onMessage(binaryMove(2, 1, 1));
         gone.stop(1000);
         awaitClosed(feed);
@@ -737,6 +737,26 @@ class OnlineDialogLatePacketTest {
     }
   }
 
+  /**
+   * Waits until the clock of the room has run this many times more. Also works on the event thread,
+   * where the requests then wait behind the step in progress.
+   */
+  private void awaitPeriodicRequests(int number) throws Exception {
+    var clock = (ScheduledFuture<?>) get("schedule");
+    long period = TimeUnit.SECONDS.toNanos((int) get("refreshTime"));
+    long deadline = System.nanoTime() + number * period + TimeUnit.SECONDS.toNanos(10);
+    // The clock moves on by one period after it ran. Half of one leaves room for reading it.
+    long last = nextRequest(clock) + number * period - period / 2;
+    while (nextRequest(clock) - last < 0) {
+      assertTrue(System.nanoTime() < deadline, "the room is not asked periodically");
+      Thread.sleep(5);
+    }
+  }
+
+  private static long nextRequest(ScheduledFuture<?> clock) {
+    return System.nanoTime() + clock.getDelay(TimeUnit.NANOSECONDS);
+  }
+
   private static void awaitClosed(WebSocketClient feed) throws Exception {
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
     while (!feed.isClosed()) {
@@ -814,7 +834,7 @@ class OnlineDialogLatePacketTest {
 
       release.countDown();
       assertTrue(answered.await(10, TimeUnit.SECONDS));
-      awaitReader("featurecat.lizzie.gui.OnlineDialog", "askForFeed");
+      awaitFirstRequest();
 
       if (leave) {
         assertEquals(before, state());
@@ -844,7 +864,7 @@ class OnlineDialogLatePacketTest {
       openTagged(address.getPort());
       long failed = System.nanoTime();
       if (failure.equals("no server")) {
-        Thread.sleep(500);
+        await(() -> get("schedule") != null);
         server = firstAnswerServer(address, asked, failure);
       } else {
         assertEquals(1, asked.poll(10, TimeUnit.SECONDS));
@@ -992,7 +1012,7 @@ class OnlineDialogLatePacketTest {
       Object schedule = get("schedule");
 
       release.countDown();
-      awaitReader("featurecat.lizzie.gui.OnlineDialog", "askForFeed");
+      awaitFirstRequest();
 
       assertSame(schedule, get("schedule"));
     } finally {
@@ -1008,7 +1028,7 @@ class OnlineDialogLatePacketTest {
     Lizzie.config.uiConfig = new JSONObject().put("network-proxy-mode", "wrong");
     try {
       openTagged(1);
-      awaitReader("featurecat.lizzie.gui.OnlineDialog", "askForFeed");
+      awaitFirstRequest();
 
       assertNull(get("schedule"));
     } finally {
@@ -1187,6 +1207,17 @@ class OnlineDialogLatePacketTest {
     while (!isRunning(type, method)) {
       assertTrue(System.nanoTime() < deadline, method + " did not start");
     }
+  }
+
+  /** The thread is started on the event thread, but it may not have begun to run yet. */
+  private static void awaitFirstRequest() throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+    while (Thread.getAllStackTraces().keySet().stream()
+        .anyMatch(thread -> thread.getName().equals("online-room-feed"))) {
+      assertTrue(System.nanoTime() < deadline, "the first request did not end");
+      Thread.sleep(5);
+    }
+    drain();
   }
 
   /** Waits until the thread that reads an answer is done with it. */
@@ -1386,14 +1417,14 @@ class OnlineDialogLatePacketTest {
 
   @Test
   void theRoomIsAskedOnceForTheTimeThatAnEngineGameWasStarting() throws Exception {
-    WebSocketClient first = openBinary(1);
+    WebSocketClient first = openRefusedBinary();
     set("refreshTime", 1);
     receive(first, binaryAnswer());
     var feed = new OpenFeed();
     field("client").set(null, feed);
     try (var game = new EngineGame(5, true)) {
       assertTrue(game.start());
-      Thread.sleep(3300);
+      awaitPeriodicRequests(2);
       drain();
       assertEquals(0, feed.asked);
 
@@ -1468,6 +1499,7 @@ class OnlineDialogLatePacketTest {
     try (var game = new HumanGame()) {
       Lizzie.engineManager = new GameManager(List.of(game.engine), true);
       var window = analysisWindow();
+      game.engine.isLoaded = false;
       onEdt(() -> {
         Lizzie.board.getHistory().setHead(Lizzie.board.getHistory().getMainEnd());
         window.startGame();
@@ -1477,6 +1509,7 @@ class OnlineDialogLatePacketTest {
       });
       deliver(socket, "move", move(3, 3, 3));
       assertTrue(LizzieFrame.urlSgf, "the game has not started yet");
+      game.engine.isLoaded = true;
 
       await(() -> field(LizzieFrame.class, "pendingAnalysisGame").get(Lizzie.frame) == null);
       drain();
