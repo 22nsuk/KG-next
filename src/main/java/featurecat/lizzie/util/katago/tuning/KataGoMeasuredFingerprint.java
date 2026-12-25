@@ -160,7 +160,7 @@ public final class KataGoMeasuredFingerprint {
               || (value.startsWith("'") && value.endsWith("'"))))
         value = value.substring(1, value.length() - 1);
       Path child = Path.of(value);
-      // KataGo takes every quote off both ends, so a name that still has one is another file.
+      // KataGo takes repeated quotes off too, so a name that still has one may be another file.
       if (value.isBlank() || child.isAbsolute() || value.matches("[\"'].*|.*[\"']"))
         throw new IOException("Unsupported config include path");
       // KataGo resolves an include from the directory of the path it opened the including file
