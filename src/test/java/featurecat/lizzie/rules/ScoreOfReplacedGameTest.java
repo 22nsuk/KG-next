@@ -2,24 +2,38 @@ package featurecat.lizzie.rules;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.gui.LizzieFrame;
+import featurecat.lizzie.gui.OnlineDialog;
 import featurecat.lizzie.gui.ScoreResult;
 import featurecat.lizzie.gui.SubBoardRenderer;
+import featurecat.lizzie.gui.YikeUrlInfo;
+import java.awt.GraphicsEnvironment;
+import java.awt.HeadlessException;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import javax.swing.JButton;
+import javax.swing.JPanel;
+import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
+import org.json.JSONObject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** The score belongs to the game on the board, so it ends when another game takes the board. */
 class ScoreOfReplacedGameTest {
@@ -52,7 +66,7 @@ class ScoreOfReplacedGameTest {
     "9, open a file, 19", "19, open a file, 19", "19, open a small file, 9",
     "9, paste a game, 19", "9, open a GIB file, 19", "9, change the size, 13",
     "19, clear the board, 19", "19, clear for a file, 19", "19, open an online room, 19",
-    "19, place handicap stones, 19",
+    "19, place handicap stones, 19", "19, build a wall, 19",
     "9, follow an online game, 19", "9, show an online game, 19", "19, undo an edit, 19"
   })
   void theScoreEndsWhenAnotherGameTakesTheBoard(int size, String change, int newSize)
@@ -66,16 +80,17 @@ class ScoreOfReplacedGameTest {
       case "open a file" -> assertTrue(SGFParser.load(file("a.sgf", 19), false, false));
       case "open a small file" -> assertTrue(SGFParser.load(file("a.sgf", 9), false, false));
       case "paste a game" -> assertTrue(SGFParser.loadFromString(sgf(19), false));
-      case "open a GIB file" -> {
-        Path gib = temp.resolve("a.gib");
-        Files.writeString(gib, "\\[GAMEINFOMAIN=GONGJE:65,\\]\r\nSTO 0 1 1 3 3\nSTO 0 2 2 15 15\n");
-        assertTrue(GIBParser.load(gib.toString()));
-      }
+      case "open a GIB file" -> assertTrue(GIBParser.load(gib()));
       case "change the size" -> env.board().reopen(13, 13);
       case "clear the board" -> env.board().clear(false);
       case "clear for a file" -> env.board().clearWithoutPrimaryEngineForwarding();
       case "open an online room" -> env.board().clearForOnline();
       case "place handicap stones" -> assertTrue(env.board().setupFixedHandicap(4));
+      case "build a wall" -> {
+        Tsumego problem = new Tsumego();
+        problem.getCoverSideAndIndex(false, false);
+        problem.buildCoverWall(false, false, false, true);
+      }
       case "follow an online game" ->
           env.board().syncOnlineHistory(SGFParser.parseSgf(sgf(19), true), history -> null);
       case "show an online game" -> env.board().setHistory(SGFParser.parseSgf(sgf(19), true));
@@ -118,6 +133,169 @@ class ScoreOfReplacedGameTest {
     assertEquals(shown + 1, frame.drawn);
   }
 
+  /** The click on the old window was already waiting when another game took the board. */
+  @Test
+  void aConfirmedScoreIsNotWrittenIntoAnotherGame() throws Exception {
+    score();
+    SwingUtilities.invokeAndWait(
+        () -> {
+          assertTrue(SGFParser.loadFromString("(;GM[1]SZ[9]RE[W+R];B[cc];W[gg])", false));
+          confirm();
+        });
+
+    assertEquals("W+R", result());
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "a comment, 9, (;SZ[9]AW[aa]AB[ba];B[cc]C[note]), true",
+    "a move that captures, 9, (;SZ[9]AW[aa]AB[ba];B[cc];W[gg];B[ab]), true",
+    "another size, 19, (;SZ[19]AW[aa]AB[ba];B[cc]), false",
+    "another room, 9, (;SZ[9]AW[aa]AB[ba];B[dd]), false"
+  })
+  void theScoreStaysWhileItsOnlineGameGoesOn(String change, int size, String record, boolean stays)
+      throws Exception {
+    OnlineDialog room = RulesLayerTestHarness.allocate(OnlineDialog.class);
+    set(room, OnlineDialog.class, "type", YikeUrlInfo.TYPE_NEW_LIVE_ROOM);
+    set(room, OnlineDialog.class, "branchIds", new HashMap<>());
+    set(room, OnlineDialog.class, "txtUrl", new JTextField());
+    var noSession =
+        Class.forName(OnlineDialog.class.getName() + "$YikeSessionState")
+            .getDeclaredMethod("empty");
+    noSession.setAccessible(true);
+    set(room, OnlineDialog.class, "activeYikeSession", noSession.invoke(null));
+    set(room, OnlineDialog.class, "pendingYikeSession", noSession.invoke(null));
+    receive(room, "(;SZ[9]AW[aa]AB[ba];B[cc])");
+    score();
+
+    if (change.equals("another room")) set(room, OnlineDialog.class, "roomId", 2L);
+    receive(room, record);
+
+    assertEquals(size, Board.boardWidth);
+    assertEquals(stays, frame.isInScoreMode);
+    assertEquals(stays ? 0 : 1, frame.closed);
+    assertEquals(0, ((ScoreWindow) env.board().boardGroupInfo.scoreResult).captures);
+    SwingUtilities.invokeAndWait(this::confirm);
+    assertEquals(stays ? "B+4.5" : "", result());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void theScoreStaysWhenATrialReturnsToItsGame(boolean sameGame) throws Exception {
+    try (var toolbar = env.installIdleToolbar()) {
+      RulesLayerTestHarness.setTrialButton(new JButton());
+      env.board().place(2, 2, Stone.BLACK);
+      score();
+      SwingUtilities.invokeAndWait(() -> frame.tryPlay(false));
+      env.board().place(3, 3, Stone.WHITE);
+      if (!sameGame) {
+        BoardHistoryList other = SGFParser.parseSgf(sgf(9), true);
+        SwingUtilities.invokeAndWait(
+            () -> {
+              env.board().setHistory(other);
+              score();
+            });
+      }
+
+      SwingUtilities.invokeAndWait(() -> frame.tryPlay(false));
+      SwingUtilities.invokeAndWait(() -> {});
+    }
+
+    assertFalse(frame.isTrying);
+    assertEquals(1, env.board().getHistory().getMoveNumber());
+    assertEquals(sameGame, frame.isInScoreMode);
+    assertEquals(sameGame ? 0 : 1, frame.closed);
+  }
+
+  /** The board of the failed game had another size, or the same. Nothing drew the points on it. */
+  @ParameterizedTest
+  @CsvSource({"9, a.gib", "19, a.gib", "19, a.sgf"})
+  void theScoreStaysWhenAnotherGameCannotBeOpened(int size, String name) throws Exception {
+    env.board().reopen(size, size);
+    env.board().place(2, 2, Stone.BLACK);
+    BoardHistoryList game = env.board().getHistory();
+    String other = name.equals("a.gib") ? gib() : file(name, 19);
+    score();
+    int shown = frame.drawn;
+
+    frame.failsToOpen = true;
+    SwingUtilities.invokeAndWait(
+        () -> {
+          try {
+            assertFalse(
+                name.equals("a.gib") ? GIBParser.load(other) : SGFParser.load(other, false, false));
+          } catch (IllegalStateException failedToOpen) {
+            assertEquals("a.gib", name);
+          } catch (IOException unreadable) {
+            throw new AssertionError(unreadable);
+          }
+        });
+    SwingUtilities.invokeAndWait(() -> {});
+
+    assertSame(game, env.board().getHistory());
+    assertEquals(size, Board.boardWidth);
+    assertTrue(frame.isInScoreMode);
+    assertEquals(0, frame.closed);
+    assertEquals(shown, frame.drawn);
+  }
+
+  @Test
+  void theScoreCountsTheCapturesOfItsPosition() {
+    assumeTrue(GraphicsEnvironment.isHeadless());
+    env.board().place(0, 0, Stone.WHITE);
+    env.board().place(1, 0, Stone.BLACK);
+    env.board().place(8, 8, Stone.WHITE);
+    env.board().place(0, 1, Stone.BLACK);
+    assertThrows(HeadlessException.class, () -> env.board().getGroupInfo());
+    ScoreWindow window = RulesLayerTestHarness.allocate(ScoreWindow.class);
+    env.board().boardGroupInfo.scoreResult = window;
+    frame.isInScoreMode = true;
+
+    env.board().previousMove(false);
+    env.board().getHistory().getGameInfo().setKomi(0.5);
+
+    assertEquals(1, window.captures);
+  }
+
+  /** Clicks the real button of the score window, which has no screen here. */
+  private void confirm() {
+    ScoreResult window = env.board().boardGroupInfo.scoreResult;
+    try {
+      var line =
+          Class.forName(ScoreResult.class.getName() + "$ScoreTextLine")
+              .getDeclaredConstructor(String.class);
+      line.setAccessible(true);
+      set(window, ScoreResult.class, "scoreResult", line.newInstance("B+4.5"));
+      set(window, ScoreResult.class, "dialogPane", new JPanel());
+      set(window, ScoreResult.class, "buttonBar", new JPanel());
+      var buttons = ScoreResult.class.getDeclaredMethod("initButtonBar");
+      buttons.setAccessible(true);
+      buttons.invoke(window);
+      var confirm = ScoreResult.class.getDeclaredField("confirmResult");
+      confirm.setAccessible(true);
+      ((JButton) confirm.get(window)).doClick(0);
+    } catch (ReflectiveOperationException e) {
+      throw new AssertionError(e);
+    }
+  }
+
+  private String result() {
+    return env.board().getHistory().getGameInfo().getResult();
+  }
+
+  private static void receive(OnlineDialog room, String sgf) throws Exception {
+    String payload = new JSONObject().put("result", new JSONObject().put("sgf", sgf)).toString();
+    SwingUtilities.invokeAndWait(() -> room.parseSgf(payload, "", 0, false, false));
+    SwingUtilities.invokeAndWait(() -> {});
+  }
+
+  private static void set(Object target, Class<?> owner, String name, Object value)
+      throws ReflectiveOperationException {
+    var field = owner.getDeclaredField(name);
+    field.setAccessible(true);
+    field.set(target, value);
+  }
+
   /** The same as the button that counts the points, without a real window. */
   private void score() {
     GroupInfo info = new GroupInfo();
@@ -135,11 +313,20 @@ class ScoreOfReplacedGameTest {
     return Files.writeString(temp.resolve(name), sgf(size)).toString();
   }
 
+  private String gib() throws IOException {
+    String moves = "STO 0 1 1 3 3\nSTO 0 2 2 15 15\n";
+    return Files.writeString(
+            temp.resolve("a.gib"), "\\[GAMEINFOMAIN=GONGJE:65,\\]\r\n" + moves)
+        .toString();
+  }
+
   private static String sgf(int size) {
     return "(;GM[1]SZ[" + size + "]KM[6.5];B[cc];W[gg])";
   }
 
   private static final class ScoreWindow extends ScoreResult {
+    private int captures;
+
     private ScoreWindow() {
       super(null);
     }
@@ -147,7 +334,9 @@ class ScoreOfReplacedGameTest {
     @Override
     public void setScore(
         int blackAlive, int blackPoint, int whiteAlive, int whitePoint, int blackCaptures,
-        int whiteCaptures, double komi) {}
+        int whiteCaptures, double komi) {
+      captures = blackCaptures + whiteCaptures;
+    }
 
     @Override
     public void setVisible(boolean visible) {}
@@ -157,6 +346,7 @@ class ScoreOfReplacedGameTest {
     private int drawn;
     private int closed;
     private List<String> offEdt;
+    private boolean failsToOpen;
 
     @Override
     public void drawScore(GroupInfo info) {
@@ -179,7 +369,20 @@ class ScoreOfReplacedGameTest {
     public void resetTitle() {}
 
     @Override
-    public void setPlayers(String whitePlayer, String blackPlayer) {}
+    public void setPlayers(String whitePlayer, String blackPlayer) {
+      if (failsToOpen) throw new IllegalStateException("The game could not be opened");
+    }
+
+    @Override
+    public String getTitle() {
+      return "";
+    }
+
+    @Override
+    public void setTitle(String title) {}
+
+    @Override
+    public void synchronizeRestoredGame(boolean resumeAnalysis) {}
 
     @Override
     public void setResult(String result) {}

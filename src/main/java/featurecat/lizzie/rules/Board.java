@@ -36,6 +36,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -229,6 +230,7 @@ public class Board {
     private final ArrayList<Movelist> tempMoveList2;
     private final boolean isTsumegoMode;
     private final BoardHistoryNode tsumegoNode;
+    private final boolean isScored;
 
     private ClearStateSnapshot(Board board) {
       owner = board;
@@ -261,6 +263,7 @@ public class Board {
       tempMoveList2 = board.tempmovelist2;
       isTsumegoMode = board.isTusmegoMode;
       tsumegoNode = board.tsumegoNode;
+      isScored = board.isScored();
     }
   }
 
@@ -910,7 +913,7 @@ public class Board {
         target.onlineHistory = null;
       }
       target.history.keepCurrentGameInfoAndRules(history);
-      info = installGameState(target);
+      info = installGameState(target, false);
       stateBeforeEdit = redo ? current : null;
       stateAfterEdit = redo ? null : current;
       if (redo) tempmovelist2 = new ArrayList<>();
@@ -3295,6 +3298,7 @@ public class Board {
     List<extraMoveForTsumego> collectedExtraStones;
     EngineManager.OrdinaryLiveBoardForwardingIntent flattenIntent;
     synchronized (this) {
+      endScoreOfReplacedGame();
       history =
           new BoardHistoryList(
               BoardData.snapshot(
@@ -5181,8 +5185,7 @@ public class Board {
   }
 
   private static boolean matchesOnlineGeometry(Zobrist incoming, Zobrist displayed) {
-    return incoming.width() == boardWidth && incoming.height() == boardHeight
-        && displayed.width() == boardWidth && displayed.height() == boardHeight;
+    return matchesBoardSize(incoming) && matchesBoardSize(displayed);
   }
 
   private void scheduleOnlineRestore(PendingAlignment restore, boolean historyReplaced) {
@@ -5294,19 +5297,25 @@ public class Board {
   public void restoreGameState(GameStateSnapshot snapshot) {
     GameInfo info;
     synchronized (this) {
-      info = installGameState(snapshot);
+      // Leaving a trial returns to the game it was played on, unless another record came meanwhile.
+      boolean sameGame =
+          snapshot != null
+              && Lizzie.frame != null
+              && Lizzie.frame.getTrialSnapshot() == snapshot
+              && snapshot.trialNumbering.appliesTo(history.getStart());
+      info = installGameState(snapshot, sameGame);
     }
     refreshRestoredGame(info);
   }
 
   /** Consumes the snapshot under the Board monitor, before notifying any observers. */
-  private GameInfo installGameState(GameStateSnapshot snapshot) {
+  private GameInfo installGameState(GameStateSnapshot snapshot, boolean keepScore) {
     if (snapshot == null || snapshot.owner != this || snapshot.history == null) {
       throw new IllegalArgumentException("Game snapshot is consumed or belongs to another board");
     }
     BoardHistoryList restored = snapshot.history.restore(
         snapshot.isPkBoard, Lizzie.config.matchAiMoves, Lizzie.config.matchAiPercentsPlayouts);
-    installHistory(restored);
+    installHistory(restored, keepScore);
     boardWidth = restored.getData().zobrist.width();
     boardHeight = restored.getData().zobrist.height();
     Zobrist.restoreTables(snapshot.zobristTables);
@@ -5394,6 +5403,8 @@ public class Board {
       isTusmegoMode = snapshot.isTsumegoMode;
       tsumegoNode = snapshot.tsumegoNode;
       movelistRefreshEpoch++;
+      // A game is opened and rolled back in one event, so the window of this score is still open.
+      if (snapshot.isScored) Lizzie.frame.isInScoreMode = true;
     }
     // The restored history owns the value; stale import text can otherwise reapply on mouse exit.
     // Update only the display, without changing game metadata, analysis, or engine state.
@@ -5405,23 +5416,26 @@ public class Board {
 
   public void setHistory(BoardHistoryList newList) {
     synchronized (this) {
-      installHistory(newList);
+      installHistory(newList, false);
       syncBoardDimensionsWithHistory(newList);
       syncBoardKataFlagsWithHistory(newList);
     }
     notifyReadBoardHistoryOverwritten();
   }
 
-  /** Publish one authoritative full record, its review cursor and engine confirmation together. */
-  public void replaceOnlineHistory(BoardHistoryList newList, Consumer<BoardHistoryList> prepare) {
+  /**
+   * Publish one authoritative full record, its review cursor and engine confirmation together.
+   * Preparation returns whether this is a newer record of the game on the board.
+   */
+  public void replaceOnlineHistory(BoardHistoryList newList, Predicate<BoardHistoryList> prepare) {
     PonderResume resume;
     PendingAlignment restore;
     synchronized (this) {
       synchronized (history) {
-        prepare.accept(history);
+        boolean sameGame = prepare.test(history);
         resume = capturePonderForHistoryReplacement();
         cleanedittemp();
-        installHistory(newList);
+        installHistory(newList, sameGame);
         syncBoardDimensionsWithHistory(newList);
         syncBoardKataFlagsWithHistory(newList);
         requireEngineAlignment(resume);
@@ -5437,7 +5451,7 @@ public class Board {
       BoardHistoryList newList, boolean pkBoard, boolean kataBoard,
       boolean pkBoardKataB, boolean pkBoardKataW) {
     synchronized (this) {
-      installHistory(newList);
+      installHistory(newList, false);
       syncBoardDimensions(newList.getData().zobrist.width(), newList.getData().zobrist.height());
       isPkBoard = pkBoard;
       isKataBoard = kataBoard;
@@ -5447,16 +5461,45 @@ public class Board {
     notifyReadBoardHistoryOverwritten();
   }
 
-  /** Called under the Board monitor, before notifying readers of the completed replacement. */
-  private void installHistory(BoardHistoryList newList) {
-    endScoreOfReplacedGame();
+  /**
+   * Called under the Board monitor, before notifying readers of the completed replacement.
+   *
+   * @param keepScore whether this is the scored game again, not an edit that changed its stones
+   */
+  private void installHistory(BoardHistoryList newList, boolean keepScore) {
+    // The score has one mark for each point, so it never fits a board of another size.
+    if (!keepScore || !matchesBoardSize(newList.getData().zobrist)) endScoreOfReplacedGame();
     movelistRefreshEpoch++;
     history = newList;
     setSetupMode(false);
   }
 
+  private static boolean matchesBoardSize(Zobrist geometry) {
+    return geometry.width() == boardWidth && geometry.height() == boardHeight;
+  }
+
+  /**
+   * Whether the score on display is of the game on this board. Every change of that game under the
+   * Board monitor keeps this true, or ends the score first.
+   */
+  private boolean isScored() {
+    return Lizzie.board == this && Lizzie.frame != null && Lizzie.frame.isInScoreMode;
+  }
+
   private void endScoreOfReplacedGame() {
-    if (Lizzie.board == this && Lizzie.frame != null) Lizzie.frame.endScoreOfReplacedGame();
+    if (isScored()) Lizzie.frame.endScoreOfReplacedGame();
+  }
+
+  /**
+   * Writes a confirmed score into its game. The click may have waited while another game took the
+   * board, and then the window no longer has the score on display.
+   *
+   * @return whether the result was written
+   */
+  public synchronized boolean recordScore(ScoreResult window, String result) {
+    if (!isScored() || boardGroupInfo == null || boardGroupInfo.scoreResult != window) return false;
+    history.getGameInfo().setResult(result);
+    return true;
   }
 
   private static void syncBoardDimensionsWithHistory(BoardHistoryList historyList) {
@@ -6761,7 +6804,7 @@ public class Board {
         transformed = transformRecordedHistory(root, new SgfBoardTransform(type, boardWidth, boardHeight));
         resume = capturePonderForHistoryReplacement();
         cleared = clearBoardState(false);
-        installHistory(transformed);
+        installHistory(transformed, false);
         if (hadStartList) rebuildStartStoneList(transformed.getStart().getData());
         requireEngineAlignment();
       }
@@ -7186,7 +7229,7 @@ public class Board {
           stateBeforeEdit.setupEditGame = history.getGameInfo();
           boolean keepSetupMode = setupMode && EngineManager.isEmpty;
           boolean rebuildRootList = hasStartStone && owner == history.getStart();
-          installHistory(edited);
+          installHistory(edited, false);
           setSetupMode(keepSetupMode);
           if (rebuildRootList) rebuildStartStoneList(edited.getStart().getData());
           forceRefresh = true;
@@ -7370,9 +7413,8 @@ public class Board {
   public void showGroupResult() {
     Lizzie.frame.drawScore(boardGroupInfo);
     int blackAlive = 0, blackPoint = 0, whiteAlive = 0, whitePoint = 0;
-    int blackCaptures = 0, whiteCaptures = 0;
-    blackCaptures = Lizzie.board.getData().blackCaptures;
-    whiteCaptures = Lizzie.board.getData().whiteCaptures;
+    int blackCaptures = boardGroupInfo.blackCaptures;
+    int whiteCaptures = boardGroupInfo.whiteCaptures;
     double komi = getHistory().getGameInfo().getKomi();
     for (int j = 0; j < boardHeight; j++) {
       for (int i = 0; i < boardWidth; i++) {
@@ -7475,6 +7517,8 @@ public class Board {
     Stone[] stones = getHistory().getData().stones;
     GroupInfo groupInfo = new GroupInfo();
     groupInfo.oriStones = stones;
+    groupInfo.blackCaptures = getHistory().getData().blackCaptures;
+    groupInfo.whiteCaptures = getHistory().getData().whiteCaptures;
     groupInfo.groupStatus = new GroupStatus[boardWidth][boardHeight];
     // groupInfo.markedStatus = new GroupStatus[boardWidth][boardHeight];
     for (int j = 0; j < boardHeight; j++) {

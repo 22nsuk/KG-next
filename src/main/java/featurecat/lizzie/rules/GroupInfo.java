@@ -5,6 +5,9 @@ import featurecat.lizzie.gui.ScoreResult;
 public class GroupInfo {
   public GroupStatus[][] groupStatus;
   Stone[] oriStones;
+  // Of the scored position too: the game may go on while its score is shown.
+  int blackCaptures;
+  int whiteCaptures;
   // public GroupStatus[][] markedStatus;
   public int maxGoupIndex = -1;
   public boolean groupHasNextB = false;
