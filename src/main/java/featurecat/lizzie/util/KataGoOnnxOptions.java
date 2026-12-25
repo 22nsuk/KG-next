@@ -51,8 +51,9 @@ final class KataGoOnnxOptions {
    *
    * <p>An override replaces what a config file says, so {@code configs}, the {@code -config} files
    * of the command, are read first. The command is returned as it is when it or a config names a
-   * provider, and when a config cannot be read: KG-next does not know then what it would replace.
-   * Like KataGo, this tells keys apart by case.
+   * provider, and when a config cannot be read or the command gives an option in a form that only
+   * KataGo reads: KG-next does not know then what it would replace. Like KataGo, this tells keys
+   * apart by case.
    */
   static List<String> withMissingOptions(
       List<String> command,
@@ -61,7 +62,9 @@ final class KataGoOnnxOptions {
       Path runtimeDirectory,
       BooleanSupplier cancelled) {
     Map<String, String> options = forEngine(enginePath, runtimeDirectory);
-    if (options.isEmpty() || configs.isEmpty()) {
+    if (options.isEmpty()
+        || configs.isEmpty()
+        || command.stream().anyMatch(KataGoOnnxOptions::holdsSettingInOneArgument)) {
       return command;
     }
     try {
@@ -75,6 +78,11 @@ final class KataGoOnnxOptions {
     } catch (IOException | IllegalArgumentException unreadable) {
       return command;
     }
+  }
+
+  /** KataGo also takes an option and its value from one argument, as "-config my.cfg" in quotes. */
+  private static boolean holdsSettingInOneArgument(String argument) {
+    return argument.startsWith("-config ") || argument.startsWith("-override-config ");
   }
 
   private static Set<String> configuredOptions(

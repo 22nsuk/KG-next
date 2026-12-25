@@ -118,6 +118,23 @@ class KataGoOnnxOptionsTest {
                 engine)));
   }
 
+  /** KataGo splits such an argument at its first space, so the engine starts with this provider. */
+  @ParameterizedTest
+  @ValueSource(strings = {"-override-config onnxProvider=cpu", "-config own.cfg", "-config "})
+  void aSettingInOneArgumentStays(String argument) throws Exception {
+    Path engine = engine("engines/katago/windows-x64", "openvino-npu");
+    Path own = Files.writeString(root.resolve("own.cfg"), "onnxProvider = cpu\n");
+    List<String> command =
+        new ArrayList<>(List.of(engine.toString(), "gtp", "-config", config.toString()));
+    command.add(argument.replace("own.cfg", own.toString()));
+    if (argument.equals("-config ")) command.add(own.toString());
+
+    List<String> launch = launch(command, engine);
+
+    assertEquals(command, launch.subList(0, command.size()));
+    assertEquals(Map.of(), onnxOptions(launch));
+  }
+
   @Test
   void anotherOptionOfTheUserStaysWhenOnlyTheProviderIsMissing() throws Exception {
     Path engine = engine("engines/katago/windows-x64", "openvino-npu");
