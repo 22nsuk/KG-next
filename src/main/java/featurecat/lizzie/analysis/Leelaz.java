@@ -1796,19 +1796,13 @@ public class Leelaz {
     // sendCommand("turnon");
     RestartBootstrapReceipt startupReceipt = currentRestartBootstrapReceipt();
     requireCurrentEngineGameStartupTransaction(engineGameStartupTransaction);
-    if (!isSSH) {
-      dispatchStartupBootstrapCommands(
-          engineGameStartupTransaction, startupReceipt, false);
-    }
     if (engineGameStartupTransaction == null
         && !deferredEngineGameRecovery
         && this == Lizzie.leelaz) {
-      giveKomiToEmptyBoard();
+      // Decided before the first commands, which tell the engine the komi of the board.
+      komi = giveKomiToEmptyBoard();
     }
-    if (isSSH) {
-      dispatchStartupBootstrapCommands(
-          engineGameStartupTransaction, startupReceipt, true);
-    }
+    dispatchStartupBootstrapCommands(engineGameStartupTransaction, startupReceipt, isSSH);
     // if(width!=19||height!=19)
 
     // start a thread to continuously read Leelaz output
@@ -9727,9 +9721,11 @@ public class Leelaz {
     }
   }
 
-  private void giveKomiToEmptyBoard() {
+  /** Returns the komi of the board after that, or the present one of the engine without a board. */
+  private float giveKomiToEmptyBoard() {
     Board board = Lizzie.board;
-    if (board != null && board.getHistory() != null) board.takeEngineKomi(orikomi);
+    if (board == null || board.getHistory() == null) return komi;
+    return (float) board.takeEngineKomi(orikomi);
   }
 
   /** Like {@link #changeGameKomi}, and starts the analysis of the game anew. */
