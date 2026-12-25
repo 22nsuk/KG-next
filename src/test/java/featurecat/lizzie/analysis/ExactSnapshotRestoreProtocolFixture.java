@@ -3,6 +3,7 @@ package featurecat.lizzie.analysis;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -114,6 +115,25 @@ public final class ExactSnapshotRestoreProtocolFixture {
 
     public synchronized List<String> rawCommands() {
       return List.copyOf(rawCommands);
+    }
+
+    /**
+     * Waits for the writer of the commands seen so far. A command is visible here as soon as it is
+     * written, but only then does the engine retire the payload of the previous analysis, and it
+     * drops an info line that comes before. The writer holds the engine's output stream for both.
+     */
+    void awaitWriter() {
+      try {
+        Field field = Leelaz.class.getDeclaredField("outputStream");
+        field.setAccessible(true);
+        Object output = field.get(engine);
+        if (output == null) return; // The write failed, and the writer has already let go.
+        synchronized (output) {
+          // Nothing else to wait for.
+        }
+      } catch (ReflectiveOperationException failure) {
+        throw new AssertionError(failure);
+      }
     }
 
     public void replaceReader() {
