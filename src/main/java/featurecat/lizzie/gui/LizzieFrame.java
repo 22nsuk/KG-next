@@ -85,6 +85,7 @@ import java.awt.image.AffineTransformOp;
 import java.awt.image.BufferedImage;
 import java.awt.image.RenderedImage;
 import java.io.*;
+import java.lang.reflect.InvocationTargetException;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -2928,7 +2929,7 @@ public class LizzieFrame extends JFrame {
 
   private transient volatile HumanGameStart pendingHumanGame;
   private transient volatile GameAfterSwitch gameAfterSwitch;
-  private transient NewAnaGameDialog pendingAnalysisGame;
+  private transient volatile NewAnaGameDialog pendingAnalysisGame;
 
   /** The board takes no moves until the engine is ready for the game that this dialog set up. */
   synchronized void setPendingAnalysisGame(NewAnaGameDialog game) {
@@ -2937,20 +2938,45 @@ public class LizzieFrame extends JFrame {
   }
 
   /** Whether the game may start, which it may not after it was stopped. */
-  synchronized boolean takePendingAnalysisGame(NewAnaGameDialog game) {
+  private synchronized boolean takePendingAnalysisGame(NewAnaGameDialog game) {
     if (pendingAnalysisGame != game) return false;
     if (isAnaPlayingAgainstLeelaz) {
       pendingAnalysisGame = null;
+      OnlineDialog.userGameStartEnded();
       return true;
     }
     cancelPendingAnalysisGame();
     return false;
   }
 
+  /**
+   * Like {@link #takePendingAnalysisGame}, and leaves the room that is followed if the game starts.
+   * Both are one step of the event thread, so that no move of the room comes in between.
+   */
+  boolean startPendingAnalysisGame(NewAnaGameDialog game) {
+    var starts = new AtomicBoolean();
+    try {
+      SwingUtilities.invokeAndWait(
+          () -> {
+            starts.set(takePendingAnalysisGame(game));
+            if (starts.get()) leaveRoomForGame();
+          });
+    } catch (InterruptedException | InvocationTargetException failure) {
+      failure.printStackTrace();
+    }
+    return starts.get();
+  }
+
   private synchronized void cancelPendingAnalysisGame() {
     if (pendingAnalysisGame == null) return;
     pendingAnalysisGame = null;
     allowPlaceStone = true;
+    OnlineDialog.userGameStartEnded();
+  }
+
+  /** Whether a game against the user has been asked for that has not started yet. */
+  boolean isUserGameStarting() {
+    return isHumanGameStartPending() || pendingAnalysisGame != null;
   }
 
   /** The next game owns no move input until its engine settings have been applied. */
@@ -2963,6 +2989,7 @@ public class LizzieFrame extends JFrame {
     pendingHumanGame = null;
     gameAfterSwitch = null;
     allowPlaceStone = true;
+    OnlineDialog.userGameStartEnded();
     return true;
   }
 
@@ -3044,6 +3071,7 @@ public class LizzieFrame extends JFrame {
         start.run();
       } finally {
         reservation.close();
+        OnlineDialog.userGameStartEnded();
       }
     }
   }
@@ -3164,14 +3192,14 @@ public class LizzieFrame extends JFrame {
       } catch (IllegalStateException rejected) {
         // No first move may escape a failed settings admission.
         if (!current()) return;
-        pendingHumanGame = null;
-        allowPlaceStone = true;
+        cancelPendingHumanGame();
         stopAiPlayingAndPolicy();
         Utils.showMsgNoModal(Lizzie.resourceBundle.getString(
             "AnalysisSettings.reuseStatus.engine_state_unrestored"));
         return;
       }
       pendingHumanGame = null;
+      OnlineDialog.userGameStartEnded();
       if (!newGame) allowPlaceStone = true;
       firstMove.run();
     }
@@ -13947,6 +13975,7 @@ public class LizzieFrame extends JFrame {
                 engine,
                 false,
                 () -> {
+                  leaveRoomForGame();
                   boolean blackToPlay = Lizzie.board.getData().blackToPlay;
                   if (blackToPlay != playerIsBlack) engine.genmove(blackToPlay ? "B" : "W");
                 })
@@ -14006,6 +14035,7 @@ public class LizzieFrame extends JFrame {
         menu.setChkShowWhite(true);
       }
       toolbar.chkAutoPlay.setSelected(true);
+      leaveRoomForGame();
       isAnaPlayingAgainstLeelaz = true;
       toolbar.isAutoPlay = true;
       Lizzie.leelaz.anaGameResignCount = 0;
@@ -14017,6 +14047,11 @@ public class LizzieFrame extends JFrame {
     Lizzie.leelaz.isGamePaused = false;
     if (fromShortCut)
       Utils.showMsg(Lizzie.resourceBundle.getString("LizzieFrame.startContinueGame"));
+  }
+
+  /** With two-way screen reading the moves of the game are played in the room, so it is needed. */
+  private void leaveRoomForGame() {
+    if (!bothSync) OnlineDialog.stopFollowing();
   }
 
   private void setListScrollpane(int vx, int vy, int vw, int vh) {
