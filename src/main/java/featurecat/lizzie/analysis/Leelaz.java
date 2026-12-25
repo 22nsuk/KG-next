@@ -12838,6 +12838,7 @@ public class Leelaz {
         && settlement == null
         && readBoardGmaResponseBinding == null) {
       if (pendingGameRejectsGeneratedMove(command)
+          || boardSynchronizationRejectsGeneratedMove(command, readBoardGmaResponseBinding)
           || shouldDropStaleForegroundRestoreCommand()
           || shouldSuppressNormalCommandForForegroundAnalysis()
           || shouldDropCommandDuringInitialBoardSynchronizationAtAdmission(command)
@@ -13028,6 +13029,7 @@ public class Leelaz {
     return hasGtpCapability()
         && !webTrialRejectsGeneratedMove(command)
         && !pendingGameRejectsGeneratedMove(command)
+        && !boardSynchronizationRejectsGeneratedMove(command, readBoardGmaResponseBinding)
         && scoringConflictForCommand(readerStreamBinding, command) == null
         && !shouldDropStaleForegroundRestoreCommand()
         && !shouldSuppressNormalCommandForForegroundAnalysis()
@@ -24032,6 +24034,21 @@ public class Leelaz {
     synchronized (initialBoardSynchronizationLock()) {
       return isInitialBoardSynchronizationActive();
     }
+  }
+
+  /**
+   * The same rule where a command enters the queue. A move of the user is dropped there, so a
+   * synchronization that begins after the first check must refuse the request for an answer there
+   * too. Board recognition and engine games are left out: they do not expect a refusal.
+   */
+  private boolean boardSynchronizationRejectsGeneratedMove(
+      String command, ReaderStreamBinding responseBinding) {
+    boolean fromUser =
+        manualGenmoveRequestOwner != null
+            || responseBinding == null && readBoardGmaReservation == null;
+    return fromUser
+        && GtpCommandText.parse(command).playsGeneratedMove()
+        && rejectGeneratedMoveDuringBoardSynchronization();
   }
 
   private boolean rejectGeneratedMoveForPendingSearchLimitRestore() {
