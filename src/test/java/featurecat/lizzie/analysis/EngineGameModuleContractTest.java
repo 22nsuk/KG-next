@@ -3037,7 +3037,7 @@ class EngineGameModuleContractTest {
     public void resetTitle() {}
 
     @Override
-    public void restoreWRN(boolean isGenmove) {}
+    public void restoreWRN() {}
 
     @Override
     public void refresh() {}
@@ -3052,7 +3052,7 @@ class EngineGameModuleContractTest {
     public void reSetLoc() {}
 
     @Override
-    public void clearWRNforGame(boolean isGenmove) {}
+    public void clearWRNforGame() {}
 
     @Override
     public boolean resetMovelistFrameandAnalysisFrame() {

@@ -227,10 +227,13 @@ class BoardEditUndoTest {
       int[] grid = original.moveNumberList.clone();
       Zobrist hash = original.zobrist.clone();
       selected.addExtraStones(4, 6, false);
-      selected.nodeInfo.coords = new int[] {4, 6};
-      selected.nodeInfo.winrate = 64;
-      selected.nodeInfo.analyzed = true;
-      selected.nodeInfoMain2.scoreLead = -0.0;
+      // The last position has no next move, so rebuilding the move list leaves its info alone.
+      BoardHistoryNode last = selected.next().orElseThrow().next().orElseThrow();
+      assertFalse(last.next().isPresent());
+      last.nodeInfo.coords = new int[] {4, 6};
+      last.nodeInfo.winrate = 64;
+      last.nodeInfo.analyzed = true;
+      last.nodeInfoMain2.scoreLead = -0.0;
 
       board.saveListForEdit();
       for (List<MoveData> moves : List.of(original.bestMoves, original.bestMoves2,
@@ -251,8 +254,8 @@ class BoardEditUndoTest {
       original.comment = "edited";
       original.isChanged = false;
       selected.extraStones.get(0).x = 1;
-      selected.nodeInfo.coords[0] = 0;
-      selected.nodeInfo.winrate = 99;
+      last.nodeInfo.coords[0] = 0;
+      last.nodeInfo.winrate = 99;
       selected.clear();
       board.cleanedit();
 
@@ -276,13 +279,14 @@ class BoardEditUndoTest {
           "undo must retain extra-stone state that has no SGF representation");
       assertEquals(4, board.getHistory().getCurrentHistoryNode().extraStones.get(0).x);
       BoardHistoryNode restoredNode = board.getHistory().getCurrentHistoryNode();
-      assertArrayEquals(new int[] {4, 6}, restoredNode.nodeInfo.coords);
-      assertEquals(64, restoredNode.nodeInfo.winrate);
-      assertTrue(restoredNode.nodeInfo.analyzed);
+      BoardHistoryNode restoredLast = restoredNode.next().orElseThrow().next().orElseThrow();
+      assertArrayEquals(new int[] {4, 6}, restoredLast.nodeInfo.coords);
+      assertEquals(64, restoredLast.nodeInfo.winrate);
+      assertTrue(restoredLast.nodeInfo.analyzed);
       assertEquals(Double.doubleToRawLongBits(-0.0),
-          Double.doubleToRawLongBits(restoredNode.nodeInfoMain2.scoreLead));
-      assertNotNull(restoredNode.nodeInfoMain);
-      assertNotNull(restoredNode.nodeInfo2);
+          Double.doubleToRawLongBits(restoredLast.nodeInfoMain2.scoreLead));
+      assertNotNull(restoredLast.nodeInfoMain);
+      assertNotNull(restoredLast.nodeInfo2);
       assertCandidateEquals(candidate(1), restored.bestMoves.get(0));
       assertCandidateEquals(candidate(2), restored.bestMoves2.get(0));
       assertCandidateEquals(candidate(3), restored.bestMovesOutOfRange.get(0));

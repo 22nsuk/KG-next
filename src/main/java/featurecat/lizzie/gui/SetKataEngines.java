@@ -134,22 +134,7 @@ public class SetKataEngines extends JDialog {
         23);
     getContentPane().add(chkEditPDA);
 
-    chkEditPDA.addActionListener(
-        new ActionListener() {
-          @Override
-          public void actionPerformed(ActionEvent e) {
-            // TODO Auto-generated method stub
-            if (chkEditPDA.isSelected()) {
-              chkAutoLoadPDA.setEnabled(true);
-              txtPDA.setEnabled(true);
-            } else {
-              chkAutoLoadPDA.setSelected(false);
-              chkAutoLoadPDA.setEnabled(false);
-              txtPDA.setEnabled(false);
-            }
-            refreshParameterEditors();
-          }
-        });
+    chkEditPDA.addActionListener(event -> refreshParameterEditors());
 
     chkAutoLoadPDA = new JCheckBox();
     chkAutoLoadPDA.setBounds(
@@ -158,6 +143,7 @@ public class SetKataEngines extends JDialog {
         25,
         23);
     getContentPane().add(chkAutoLoadPDA);
+    chkAutoLoadPDA.addActionListener(event -> refreshParameterEditors());
 
     lblWRN = new JFontLabel(Lizzie.resourceBundle.getString("SetKataEngines.lblWRN")); // ("分析广度拓展
     // (analysisWideRootNoise,默认0.0,有效范围0.0到2.0):");
@@ -171,22 +157,7 @@ public class SetKataEngines extends JDialog {
         25,
         23);
     getContentPane().add(chkEditWRN);
-    chkEditWRN.addActionListener(
-        new ActionListener() {
-          @Override
-          public void actionPerformed(ActionEvent e) {
-            // TODO Auto-generated method stub
-            if (chkEditWRN.isSelected()) {
-              txtWRN.setEnabled(true);
-              chkAutoLoadWRN.setEnabled(true);
-            } else {
-              txtWRN.setEnabled(false);
-              chkAutoLoadWRN.setSelected(false);
-              chkAutoLoadWRN.setEnabled(false);
-            }
-            refreshParameterEditors();
-          }
-        });
+    chkEditWRN.addActionListener(event -> refreshParameterEditors());
 
     chkAutoLoadWRN = new JCheckBox();
     chkAutoLoadWRN.setBounds(
@@ -195,6 +166,7 @@ public class SetKataEngines extends JDialog {
         25,
         23);
     getContentPane().add(chkAutoLoadWRN);
+    chkAutoLoadWRN.addActionListener(event -> refreshParameterEditors());
 
     txtWRN = new JFontTextField();
     // txtWRN.setColumns(10);
@@ -399,10 +371,14 @@ public class SetKataEngines extends JDialog {
     //          }
     //        });
 
-    chkEditPDA.setSelected(Lizzie.config.chkKataEnginePDA);
-    chkAutoLoadPDA.setSelected(Lizzie.config.autoLoadKataEnginePDA);
-    //   if (Lizzie.config.chkKataEnginePDA || Lizzie.config.autoLoadKataEnginePDA)
-    txtPDA.setText(Lizzie.config.txtKataEnginePDA);
+    loadParameter(
+        chkEditPDA,
+        chkAutoLoadPDA,
+        txtPDA,
+        Lizzie.config.chkKataEnginePDA,
+        Lizzie.config.txtKataEnginePDA,
+        Lizzie.config.autoLoadKataEnginePDA,
+        Lizzie.config.autoLoadTxtKataEnginePDA);
 
     String threadTooltip =
         Lizzie.resourceBundle.getString(remoteManagedThreads
@@ -443,30 +419,14 @@ public class SetKataEngines extends JDialog {
       public void changedUpdate(DocumentEvent event) { threadInputEdited = true; }
     });
 
-    if (!Lizzie.config.chkKataEnginePDA) {
-      txtPDA.setEnabled(false);
-      chkAutoLoadPDA.setEnabled(false);
-    }
-    if (Lizzie.config.autoLoadKataEnginePDA) {
-      txtPDA.setEnabled(true);
-      chkAutoLoadPDA.setEnabled(true);
-      chkEditPDA.setSelected(true);
-    }
-
-    chkEditWRN.setSelected(Lizzie.config.chkKataEngineWRN);
-    chkAutoLoadWRN.setSelected(Lizzie.config.autoLoadKataEngineWRN);
-    //  if (Lizzie.config.chkKataEngineWRN || Lizzie.config.autoLoadKataEngineWRN)
-    txtWRN.setText(Lizzie.config.txtKataEngineWRN);
-
-    if (!Lizzie.config.chkKataEngineWRN) {
-      txtWRN.setEnabled(false);
-      chkAutoLoadWRN.setEnabled(false);
-    }
-    if (Lizzie.config.autoLoadKataEngineWRN) {
-      txtWRN.setEnabled(true);
-      chkAutoLoadWRN.setEnabled(true);
-      chkEditWRN.setSelected(true);
-    }
+    loadParameter(
+        chkEditWRN,
+        chkAutoLoadWRN,
+        txtWRN,
+        Lizzie.config.chkKataEngineWRN,
+        Lizzie.config.txtKataEngineWRN,
+        Lizzie.config.autoLoadKataEngineWRN,
+        Lizzie.config.autoLoadTxtKataEngineWRN);
 
     if (Lizzie.config.showWRNInMenu) {
       chkWRNInMenu.setSelected(true);
@@ -516,8 +476,30 @@ public class SetKataEngines extends JDialog {
           400,
           23);
     }
-    initialWrn = new ParameterDraft(chkEditWRN.isSelected(), txtWRN.getText());
-    initialPda = new ParameterDraft(chkEditPDA.isSelected(), txtPDA.getText());
+    initialWrn =
+        new ParameterDraft(
+            chkEditWRN.isSelected(), chkAutoLoadWRN.isSelected(), txtWRN.getText());
+    initialPda =
+        new ParameterDraft(
+            chkEditPDA.isSelected(), chkAutoLoadPDA.isSelected(), txtPDA.getText());
+  }
+
+  /**
+   * The current value and the one loaded at engine startup are separate settings that share a
+   * field. It holds the current value, or the startup value while the current one is off.
+   */
+  private static void loadParameter(
+      JCheckBox enabled,
+      JCheckBox autoLoad,
+      JFontTextField field,
+      boolean current,
+      String currentValue,
+      boolean loadedAtStartup,
+      String startupValue) {
+    enabled.setSelected(current);
+    autoLoad.setSelected(loadedAtStartup);
+    boolean showsStartup = loadedAtStartup && !current && !startupValue.isBlank();
+    field.setText(showsStartup ? startupValue : currentValue);
   }
 
   private void confirmSettings() {
@@ -618,9 +600,10 @@ public class SetKataEngines extends JDialog {
             || (Lizzie.frame != null && Lizzie.frame.isPlayingAgainstLeelaz)
             || Lizzie.engineGame.current().playingGenmove();
     chkEditWRN.setEnabled(!wrnOwned);
-    txtWRN.setEnabled(!wrnOwned && chkEditWRN.isSelected());
+    txtWRN.setEnabled(!wrnOwned && (chkEditWRN.isSelected() || chkAutoLoadWRN.isSelected()));
     chkEditPDA.setEnabled(!parametersOwned);
-    txtPDA.setEnabled(!parametersOwned && chkEditPDA.isSelected());
+    txtPDA.setEnabled(
+        !parametersOwned && (chkEditPDA.isSelected() || chkAutoLoadPDA.isSelected()));
     EngineGameParameterControls.explainAdvancedLock(
         parametersOwned, chkEditWRN, txtWRN, chkEditPDA, txtPDA);
   }
@@ -766,10 +749,15 @@ public class SetKataEngines extends JDialog {
             });
   }
 
-  private record ParameterDraft(boolean enabled, String value) {}
+  private record ParameterDraft(boolean enabled, boolean autoLoad, String value) {
+    /** The dialog can stay open, so the next confirmation compares with what was just saved. */
+    private ParameterDraft withSavedStartup(ParameterSetting saved, boolean fieldNotRead) {
+      return new ParameterDraft(enabled, saved.autoLoad(), fieldNotRead ? value : saved.value());
+    }
+  }
 
   private record ParameterSetting(
-      boolean enabled, boolean autoLoad, String value, boolean edited) {}
+      boolean enabled, boolean autoLoad, String value, boolean edited, boolean autoLoadEdited) {}
 
   // One validated submission owns both the immediate and asynchronous apply paths.
   // A null PDA setting means that this engine manages PDA outside this dialog.
@@ -808,29 +796,41 @@ public class SetKataEngines extends JDialog {
       JCheckBox autoLoad,
       String appliedValue,
       ParameterDraft initial) {
+    boolean autoLoadChanged = autoLoad.isSelected() != initial.autoLoad();
     if (EngineGameDesktop.parametersOwned()) {
       // The game owns runtime parameters. A disabled, unfinished pre-game draft must not block
       // preference-only saves or become an autoload value; retain the last applied value instead.
+      if (autoLoadChanged && autoLoad.isSelected() && parameter.parse(appliedValue).isEmpty()) {
+        showInvalidValue(field);
+        return null;
+      }
       return new ParameterSetting(
-          enabled.isSelected(), autoLoad.isSelected(), appliedValue, false);
+          enabled.isSelected(), autoLoad.isSelected(), appliedValue, false, autoLoadChanged);
     }
     boolean enabledChanged = enabled.isSelected() != initial.enabled();
     // Disabled values are not submitted; preserve the remembered value, including an unset default.
-    if (!enabled.isSelected())
-      return new ParameterSetting(false, false, appliedValue, enabledChanged);
+    if (!enabled.isSelected() && !autoLoad.isSelected())
+      return new ParameterSetting(false, false, appliedValue, enabledChanged, autoLoadChanged);
     OptionalDouble parsed = parameter.parse(field.getText());
     if (parsed.isEmpty()) {
-      field.setBackground(AppleStyleSupport.errorFieldBackground());
-      field.setEnabled(!EngineGameDesktop.parametersOwned());
-      field.requestFocusInWindow();
+      showInvalidValue(field);
       return null;
     }
     OptionalDouble initialValue = parameter.parse(initial.value());
-    boolean edited =
-        enabledChanged || initialValue.isEmpty()
-            || parsed.getAsDouble() != initialValue.getAsDouble();
+    boolean valueChanged =
+        initialValue.isEmpty() || parsed.getAsDouble() != initialValue.getAsDouble();
     return new ParameterSetting(
-        true, autoLoad.isSelected(), String.valueOf(parsed.getAsDouble()), edited);
+        enabled.isSelected(),
+        autoLoad.isSelected(),
+        String.valueOf(parsed.getAsDouble()),
+        enabledChanged || (enabled.isSelected() && valueChanged),
+        autoLoadChanged || (autoLoad.isSelected() && valueChanged));
+  }
+
+  private static void showInvalidValue(JFontTextField field) {
+    field.setBackground(AppleStyleSupport.errorFieldBackground());
+    field.setEnabled(!EngineGameDesktop.parametersOwned());
+    field.requestFocusInWindow();
   }
 
   private boolean applyExistingSettings(
@@ -860,31 +860,37 @@ public class SetKataEngines extends JDialog {
     if (pda != null && (complete || pdaApplied)) {
       Lizzie.config.showPDAInMenu = settings.showPda();
       Lizzie.config.uiConfig.put("show-pda-in-menu", settings.showPda());
-      Lizzie.config.autoLoadKataEnginePDA = pda.autoLoad();
-      if (pda.autoLoad()) {
-        Lizzie.config.autoLoadTxtKataEnginePDA = pda.value();
-        Lizzie.config.uiConfig.put("auto-load-txt-kata-engine-pda", pda.value());
+      if (pda.autoLoadEdited()) {
+        Lizzie.config.autoLoadKataEnginePDA = pda.autoLoad();
+        if (pda.autoLoad()) {
+          Lizzie.config.autoLoadTxtKataEnginePDA = pda.value();
+          Lizzie.config.uiConfig.put("auto-load-txt-kata-engine-pda", pda.value());
+        }
+        Lizzie.config.uiConfig.put("autoload-kata-engine-pda", pda.autoLoad());
+        initialPda = initialPda.withSavedStartup(pda, parametersOwned);
       }
-      Lizzie.config.uiConfig.put("autoload-kata-engine-pda", pda.autoLoad());
       if (pdaApplied) {
         Lizzie.config.chkKataEnginePDA = pda.enabled();
         Lizzie.config.txtKataEnginePDA = pda.value();
         LizzieFrame.menu.setUseGfPda(pda.enabled(), pda.value());
         Lizzie.config.uiConfig.put("chk-kata-engine-pda", pda.enabled());
         Lizzie.config.uiConfig.put("txt-kata-engine-pda", pda.value());
-        initialPda = new ParameterDraft(pda.enabled(), pda.value());
+        initialPda = new ParameterDraft(pda.enabled(), pda.autoLoad(), pda.value());
       }
     }
 
     if (complete || wrnApplied) {
       Lizzie.config.showWRNInMenu = settings.showWrn();
       Lizzie.config.uiConfig.put("show-wrn-in-menu", settings.showWrn());
-      Lizzie.config.autoLoadKataEngineWRN = wrn.autoLoad();
-      if (wrn.autoLoad()) {
-        Lizzie.config.autoLoadTxtKataEngineWRN = wrn.value();
-        Lizzie.config.uiConfig.put("auto-load-txt-kata-engine-wrn", wrn.value());
+      if (wrn.autoLoadEdited()) {
+        Lizzie.config.autoLoadKataEngineWRN = wrn.autoLoad();
+        if (wrn.autoLoad()) {
+          Lizzie.config.autoLoadTxtKataEngineWRN = wrn.value();
+          Lizzie.config.uiConfig.put("auto-load-txt-kata-engine-wrn", wrn.value());
+        }
+        Lizzie.config.uiConfig.put("autoload-kata-engine-wrn", wrn.autoLoad());
+        initialWrn = initialWrn.withSavedStartup(wrn, parametersOwned);
       }
-      Lizzie.config.uiConfig.put("autoload-kata-engine-wrn", wrn.autoLoad());
       if (wrnApplied) {
         Lizzie.config.chkKataEngineWRN = wrn.enabled();
         Lizzie.config.txtKataEngineWRN = wrn.value();
@@ -892,7 +898,7 @@ public class SetKataEngines extends JDialog {
         LizzieFrame.menu.setUseWrn(wrn.enabled(), wrn.value());
         Lizzie.config.uiConfig.put("chk-kata-engine-wrn", wrn.enabled());
         Lizzie.config.uiConfig.put("txt-kata-engine-wrn", wrn.value());
-        initialWrn = new ParameterDraft(wrn.enabled(), wrn.value());
+        initialWrn = new ParameterDraft(wrn.enabled(), wrn.autoLoad(), wrn.value());
       }
     }
     if (closeDialog && complete) setVisible(false);

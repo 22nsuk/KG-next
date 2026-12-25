@@ -92,16 +92,9 @@ public class Menu extends JMenuBar {
   }
 
   private static void applyOrdinaryKomi(double value, boolean updateMenu) {
-    Leelaz engine = Lizzie.leelaz;
-    if (engine != null) {
-      if (updateMenu) engine.komi(value);
-      else engine.komiNoMenu(value);
-    } else {
-      GameInfo info = Lizzie.board.getHistory().getGameInfo();
-      if (updateMenu) info.setKomi(value);
-      else info.setKomiNoMenu(value);
-      Lizzie.board.clearBestMovesAfter(Lizzie.board.getHistory().getStart());
-    }
+    boolean changed =
+        updateMenu ? Lizzie.board.chooseKomi(value) : Lizzie.board.chooseKomiNoMenu(value);
+    if (changed) Lizzie.frame.refresh();
   }
 
   public void refreshEngineGameKomi() {
@@ -239,6 +232,8 @@ public class Menu extends JMenuBar {
   // Disabling retains the remembered field value for WRN's post-game restoration.
   private Double lastWrnValue;
   private Double lastPdaValue;
+  /** The engine process whose breadth and aggressiveness the toolbar shows. */
+  private Object shownParameterProcess;
 
   public Menu() {
     setPreferredSize(new Dimension(100, Config.menuHeight)); // 中25 大30
@@ -5760,8 +5755,6 @@ public class Menu extends JMenuBar {
               if (submitEngineGameKomi(newKomi)) return;
               if (newKomi == oriKomi) return;
               applyOrdinaryKomi(newKomi, false);
-              Lizzie.board.getHistory().getGameInfo().changeKomi();
-              Lizzie.frame.refresh();
             } catch (Exception es) {
               txtKomi.setText(String.valueOf(Lizzie.board.getHistory().getGameInfo().getKomi()));
             }
@@ -5795,8 +5788,6 @@ public class Menu extends JMenuBar {
               if (submitEngineGameKomi(newKomi)) return;
               if (newKomi == oriKomi) return;
               applyOrdinaryKomi(newKomi, false);
-              Lizzie.board.getHistory().getGameInfo().changeKomi();
-              Lizzie.frame.refresh();
             } catch (Exception es) {
               txtKomi.setText(String.valueOf(Lizzie.board.getHistory().getGameInfo().getKomi()));
               es.printStackTrace();
@@ -5839,8 +5830,6 @@ public class Menu extends JMenuBar {
             txtKomi.setText(String.valueOf(newKomi));
             if (submitEngineGameKomi(newKomi)) return;
             applyOrdinaryKomi(newKomi, true);
-            Lizzie.board.getHistory().getGameInfo().changeKomi();
-            Lizzie.frame.refresh();
           }
         };
     btnKomiUp.addActionListener(increaseKomi);
@@ -5858,8 +5847,6 @@ public class Menu extends JMenuBar {
             txtKomi.setText(String.valueOf(newKomi));
             if (submitEngineGameKomi(newKomi)) return;
             applyOrdinaryKomi(newKomi, true);
-            Lizzie.board.getHistory().getGameInfo().changeKomi();
-            Lizzie.frame.refresh();
           }
         };
     btnKomiDown.addActionListener(decreaseKomi);
@@ -6785,9 +6772,13 @@ public class Menu extends JMenuBar {
     // Config holds the last applied value; field.getText() is only an editing draft.
     double value = use ? parsed.getAsDouble() : 0;
     Double previousValue = wrn ? lastWrnValue : lastPdaValue;
-    if (!checkboxChanged && previousValue != null && value == previousValue) return;
-    EngineGameSnapshot snapshot = EngineGamePresentation.current();
     Leelaz engine = Lizzie.leelaz;
+    // The console can change the engine behind the toolbar; only a value it still has is a repeat.
+    Double confirmedValue = engine == null ? null
+        : wrn ? engine.confirmedAnalysisWideRootNoise() : engine.confirmedPda();
+    if (!checkboxChanged && previousValue != null && value == previousValue
+        && (confirmedValue == null || value == confirmedValue)) return;
+    EngineGameSnapshot snapshot = EngineGamePresentation.current();
     boolean accepted;
     if (snapshot.startingOrPlaying()) {
       Leelaz first = EngineGamePresentation.firstEngine(snapshot);
@@ -9627,12 +9618,16 @@ public class Menu extends JMenuBar {
    */
   private boolean breadthAdmissionAvailable() {
     LizzieFrame frame = Lizzie.frame;
+    return (frame == null || !frame.isPlayingAgainstLeelaz) && engineParametersSettled();
+  }
+
+  /** No trial, match, restore or search is using the parameters of the foreground engine. */
+  private boolean engineParametersSettled() {
     Leelaz engine = Lizzie.leelaz;
     return (Lizzie.webBoardManager == null
             || !Lizzie.webBoardManager.isEngineOperationExcludedByTrial())
         && !EngineGameDesktop.parametersOwned()
         && !isGenmoveEngineGame()
-        && (frame == null || !frame.isPlayingAgainstLeelaz)
         && engine != null
         && engine.canSetAnalysisWideRootNoise();
   }
@@ -9658,6 +9653,7 @@ public class Menu extends JMenuBar {
     }
     if (chkWRN == null || txtWRN == null) return;
     boolean available = breadthAdmissionAvailable();
+    if (engineParametersSettled()) showForegroundEngineParameters(Lizzie.leelaz);
     chkWRN.setEnabled(available);
     txtWRN.setEnabled(available && chkWRN.isSelected());
     // All analysis controls stay visible while the game panel owns the batch parameters.
@@ -9675,7 +9671,30 @@ public class Menu extends JMenuBar {
         parametersOwned, chkWRN, txtWRN, chkPDA, txtGfPDA, txtPDA);
   }
 
+  /**
+   * Shows the foreground engine's own values once it replaces the process shown so far: after a
+   * switch, a restart or a match. For the same process the toolbar is the newer side, since an
+   * edit may still be on its way to the engine.
+   */
+  private void showForegroundEngineParameters(Leelaz engine) {
+    if (chkPDA == null || txtGfPDA == null || Lizzie.frame == null
+        || engine.engineIncarnationToken() == shownParameterProcess) return;
+    if (!engine.showConfirmedAnalysisParameters()) engine.readUnaskedAnalysisParameters();
+  }
+
+  /**
+   * An engine still on its way to the front has not been shown yet. If it never gets there, the one
+   * that stays in front has to be shown again.
+   */
+  void showBreadthOffForGame(Leelaz engine) {
+    chkWRN.setSelected(false);
+    txtWRN.setEnabled(false);
+    if (engine.engineIncarnationToken() != shownParameterProcess) shownParameterProcess = null;
+  }
+
   public void setPdaAndWrn(double pda, double wrn) {
+    shownParameterProcess =
+        Lizzie.leelaz == null ? null : Lizzie.leelaz.engineIncarnationToken();
     setUseGfPda(pda != 0, String.valueOf(pda));
     setUseWrn(wrn != 0, String.valueOf(wrn));
   }

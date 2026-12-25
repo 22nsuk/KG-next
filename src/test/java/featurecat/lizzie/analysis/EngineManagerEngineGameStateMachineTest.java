@@ -254,6 +254,40 @@ class EngineManagerEngineGameStateMachineTest {
   }
 
   @Test
+  void hiddenEstimateIsNotRequestedInAnEngineGame() throws Exception {
+    ImmediateUiEngineManager manager = installManager();
+    Lizzie.board = recordingBoard();
+    List<String> sent = new java.util.ArrayList<>();
+    for (StateMachineLeelaz engine : List.of(black, white)) {
+      engine.isKatago = true;
+      Lizzie.setPrimaryEngine(engine);
+      engine.sendCommand("kata-analyze 10 ownership true");
+      settleEngineGameCommands(engine);
+      // The game's analysis waits for this answer if it is asked for before the stop is written.
+      engine.processCommandResponseLineForTest("=");
+      assertTrue(engine.commandText().contains("kata-analyze 10 ownership true"));
+      sent.add(engine.commandText());
+    }
+    Lizzie.setPrimaryEngine(black);
+    EngineManager.EngineGameOwnerTransaction owner =
+        activeTransaction(manager, gameInfo(), black, 0);
+    EngineManager.pauseEngineGame(owner);
+    EngineManager.resumeEngineGame(owner);
+    awaitCondition(
+        () -> {
+          settleEngineGameCommands(black);
+          return black.commandText().substring(sent.get(0).length()).contains("kata-analyze ");
+        });
+    settleEngineGameCommands(black);
+    settleEngineGameCommands(white);
+    playExactAnalysisMove(black, "D4", 1);
+    String first = black.commandText().substring(sent.get(0).length());
+    String second = white.commandText().substring(sent.get(1).length());
+    assertTrue(first.contains("kata-analyze ") && second.contains("kata-analyze "), first + second);
+    assertFalse((first + second).contains("ownership"), first + second);
+  }
+
+  @Test
   void runtimeKomiCoalescesTargetsWithoutResumingBetweenConfirmations() throws Exception {
     ImmediateUiEngineManager manager = installManager();
     EngineManager.EngineGameOwnerTransaction owner =

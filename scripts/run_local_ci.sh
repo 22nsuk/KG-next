@@ -15,6 +15,10 @@ while [[ $# -gt 0 ]]; do
       extra_args+=("$1" "${2:?missing group}")
       shift 2
       ;;
+    --part)
+      extra_args+=("$1" "${2:?missing part}")
+      shift 2
+      ;;
     --dry-run|--require-clean)
       extra_args+=("$1")
       shift

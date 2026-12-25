@@ -202,6 +202,26 @@ class ConsoleGenmoveRequestTest {
     assertTrue(engine.isThinking);
   }
 
+  /** An engine game names the reader of its engine, and takes a refusal for a failure. */
+  @Test
+  void aWaitingConsoleRequestDoesNotRefuseTheRequestOfAnEngineGame() throws Exception {
+    request(true, "w");
+    var reader = Leelaz.class.getDeclaredMethod("currentReaderStreamBinding");
+    reader.setAccessible(true);
+    var send = Stream.of(Leelaz.class.getDeclaredMethods())
+        .filter(method -> method.getName().equals("sendCommand") && method.getParameterCount() == 8)
+        .findFirst().orElseThrow();
+    send.setAccessible(true);
+    engine.beginInitialBoardSynchronization();
+    try {
+      assertEquals(true, send.invoke(engine, "genmove b", (Runnable) () -> {}, null, true, false,
+          null, false, reader.invoke(engine)));
+      assertFalse(engine.sendRawConsoleCommand("genmove b"));
+    } finally {
+      engine.endInitialBoardSynchronization();
+    }
+  }
+
   private static final class RestoredMeanwhileEngine extends Leelaz {
     boolean beginRestore;
 
