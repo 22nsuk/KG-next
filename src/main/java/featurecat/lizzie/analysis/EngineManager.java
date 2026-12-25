@@ -15521,7 +15521,15 @@ public class EngineManager {
     private Leelaz.LifecycleCompletionClaim completionClaim;
     private EngineLifecycleReservations reservations;
     private PreparedLifecycleRestore pendingRoute;
+    /** The board that the current route sends. Every round captures it anew. */
     private BoardFrame capturedFrame;
+
+    /**
+     * The board the running mirror was left with when these barriers began to hold back its moves.
+     * No round changes it: a round that sends nothing brings the mirror no nearer to the board.
+     */
+    private BoardFrame mirrorFrame;
+
     private boolean stable;
     private boolean replayStarted;
     private boolean engineGameInitialization;
@@ -15948,15 +15956,20 @@ public class EngineManager {
     }
 
     private void beginSynchronizationBarriers() {
-      admission.activate();
-      if (!targetEngine.attachAndBeginInitialEngineSyncAdmission(admission)) {
-        throw new InitialStartupReservationException(
-            "Engine lifecycle target admission was rejected");
-      }
-      if (mirrorEngine != null
-          && !mirrorEngine.attachAndBeginInitialEngineSyncAdmission(admission)) {
-        throw new InitialStartupReservationException(
-            "Engine lifecycle mirror admission was rejected");
+      // A move changes the board and goes to the engine under this lock, so none falls between.
+      synchronized (board) {
+        admission.activate();
+        if (!targetEngine.attachAndBeginInitialEngineSyncAdmission(admission)) {
+          throw new InitialStartupReservationException(
+              "Engine lifecycle target admission was rejected");
+        }
+        if (mirrorEngine != null) {
+          if (!mirrorEngine.attachAndBeginInitialEngineSyncAdmission(admission)) {
+            throw new InitialStartupReservationException(
+                "Engine lifecycle mirror admission was rejected");
+          }
+          mirrorFrame = BoardFrame.capture(board);
+        }
       }
     }
 
@@ -16280,8 +16293,8 @@ public class EngineManager {
       if (mirrorEngine == null || engineGameTransaction != null) return;
       synchronized (board) {
         boolean missedNothing =
-            capturedFrame == null
-                || (!replayStarted && capturedFrame.matches(BoardFrame.capture(board)));
+            mirrorFrame == null
+                || (!replayStarted && mirrorFrame.matches(BoardFrame.capture(board)));
         if (missedNothing
             || Lizzie.board != board
             || Lizzie.leelaz != mirrorEngine

@@ -1070,7 +1070,10 @@ class EngineManagerLifecycleReservationTest {
   @CsvSource({
     "added, missing", "in place of another, missing", "restarted, missing",
     "added, ends at once", "in place of another, ends at once", "restarted, ends at once",
-    "added, ends when asked", "in place of another, ends when asked", "restarted, ends when asked"
+    "added, ends when asked", "in place of another, ends when asked", "restarted, ends when asked",
+    // The board has rules, so the start first gives them to the engine and sends no position.
+    "added, knows no rules", "in place of another, knows no rules", "restarted, knows no rules",
+    "added, refuses the rules", "added, ends as it lists its commands", "added, lists no commands"
   })
   void thePrimaryGetsTheMoveAfterTheStartOfTheSecondaryFailed(
       String secondary, String program, @org.junit.jupiter.api.io.TempDir Path root)
@@ -1080,7 +1083,15 @@ class EngineManagerLifecycleReservationTest {
       Map<String, OrderedStartLeelaz> created = pair.orderStarts();
       pair.replaceBoth("A", "B", "C");
       OrderedStartLeelaz started = created.get("B");
-      Thread request = pair.requestHeldSecondary(secondary, started);
+      Thread request =
+          pair.requestHeldSecondary(
+              secondary,
+              started,
+              () -> {
+                if (RULES_ENGINE_ANSWERS.containsKey(program)) {
+                  Lizzie.board.getHistory().publishExternalRules("chinese");
+                }
+              });
       Leelaz primary = Lizzie.leelaz;
       try {
         synchronized (Lizzie.board) {
@@ -1098,8 +1109,10 @@ class EngineManagerLifecycleReservationTest {
             switch (program) {
               case "missing" -> root.resolve("missing").toString();
               case "ends at once" -> java + " -version";
-              default -> java + " \"" + asked + "\"";
+              case "ends when asked" -> java + " \"" + asked + "\"";
+              default -> java + " \"" + rulesEngine(root, program) + "\"";
             });
+        if (program.equals("lists no commands")) started.startTimeoutMillis = 10_000L;
       } finally {
         started.mayStart.countDown();
         request.join();
@@ -1107,7 +1120,9 @@ class EngineManagerLifecycleReservationTest {
       awaitCondition(
           () ->
               pair.manager.engineSwitchUiSnapshot(false).phase()
-                  == EngineManager.EngineSwitchUiPhase.FAILED);
+                  == EngineManager.EngineSwitchUiPhase.FAILED,
+          () -> "the start did not fail",
+          30);
 
       awaitCondition(() -> pair.timesSent("play B C17") > 0);
       assertSame(primary, Lizzie.leelaz);
@@ -1122,6 +1137,91 @@ class EngineManagerLifecycleReservationTest {
                 .toList();
         assertEquals("play B C17", asked.get(0));
       }
+    }
+  }
+
+  /** Statements of an engine that loads, but does not take the rules of the board. */
+  private static final Map<String, String> RULES_ENGINE_ANSWERS =
+      Map.of(
+          "knows no rules", "",
+          "refuses the rules",
+              "if (c.equals(\"list_commands\")) body += \"\\nkata-get-rules\\nkata-set-rules\";"
+                  + " if (c.startsWith(\"kata-set-rules\")) ok = false;",
+          // Later than it is loaded, so the start has come to the rules.
+          "ends as it lists its commands",
+              "if (c.equals(\"list_commands\")) { Thread.sleep(1500); return; }",
+          "lists no commands", "if (c.equals(\"list_commands\")) continue;");
+
+  private static Path rulesEngine(Path root, String program) throws IOException {
+    return Files.writeString(
+        root.resolve("RulesEngine.java"),
+        "class RulesEngine { public static void main(String[] a) throws Exception {"
+            + " var in = new java.util.Scanner(System.in); while (in.hasNextLine()) {"
+            + " String[] sent = in.nextLine().split(\" \", 2);"
+            + " boolean numbered = sent[0].matches(\"[0-9]+\") && sent.length == 2;"
+            + " String c = numbered ? sent[1] : String.join(\" \", sent); boolean ok = true;"
+            + " String body = c.equals(\"name\") ? \" KataGo\" : c.equals(\"version\") ? \" 1.15\""
+            + " : c.equals(\"list_commands\") ? \" protocol_version\" : \"\"; "
+            + RULES_ENGINE_ANSWERS.get(program)
+            + " System.out.print((ok ? \"=\" : \"?\") + (numbered ? sent[0] : \"\")"
+            + " + body + \"\\n\\n\"); System.out.flush();"
+            + " if (c.equals(\"quit\")) return; } } }");
+  }
+
+  /** A restore stops the search of the primary, so it must not come without a reason. */
+  @ParameterizedTest
+  @CsvSource({
+    "nothing changed, false",
+    "a move just after the updates stopped, true",
+    "a move after the start succeeded, false",
+    "a move of an engine game, false"
+  })
+  void theEndOfAStartRestoresThePrimaryOnlyIfItMissedSomething(
+      String what, boolean restores, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.state.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
+      pair.orderStarts();
+      pair.replaceBoth("A", "B", "C");
+      pair.choose("C", false);
+      Leelaz primary = Lizzie.leelaz;
+      OrderedStartLeelaz secondary = (OrderedStartLeelaz) Lizzie.leelaz2;
+      awaitCondition(
+          () ->
+              !primary.hasExclusiveGtpWorkInProgress()
+                  && !secondary.hasExclusiveGtpWorkInProgress());
+      Runnable move =
+          () -> {
+            synchronized (Lizzie.board) {
+              Lizzie.board.getHistory().add(moveNode(2, 2, Stone.BLACK, false, 1));
+            }
+          };
+      if (what.equals("a move just after the updates stopped")) secondary.onReservation = move;
+      EngineManager.InitialEngineStartupSynchronization start =
+          EngineManager.InitialEngineStartupSynchronization.capture(
+              null, secondary, primary, Lizzie.board, false, false);
+      Class<?> type = EngineManager.InitialEngineStartupSynchronization.class;
+      if (what.equals("a move after the start succeeded")) {
+        Method run = type.getDeclaredMethod("runUntilStable");
+        run.setAccessible(true);
+        run.invoke(start);
+        pair.settle("komi 5.5");
+        move.run();
+      } else if (what.equals("a move of an engine game")) {
+        Method bind =
+            type.getDeclaredMethod(
+                "bindEngineGameTransaction", EngineManager.EngineGameOwnerTransaction.class);
+        bind.setAccessible(true);
+        bind.invoke(start, allocate(EngineManager.EngineGameOwnerTransaction.class));
+        move.run();
+      }
+      long sent = pair.timesSent("clear_board");
+
+      start.close();
+
+      pair.settle("komi 4.5");
+      assertEquals(restores, pair.timesSent("clear_board") > sent);
+      assertEquals(restores, pair.timesSent("play B C17") > 0);
     }
   }
 
@@ -1870,12 +1970,18 @@ class EngineManagerLifecycleReservationTest {
 
     /** The start of B, the second entry, waits for the test. */
     private Thread requestHeldSecondary(String how, OrderedStartLeelaz started) throws Exception {
+      return requestHeldSecondary(how, started, () -> {});
+    }
+
+    private Thread requestHeldSecondary(
+        String how, OrderedStartLeelaz started, Runnable beforeRequest) throws Exception {
       if (how.equals("in place of another")) choose("C", false);
       if (how.equals("restarted")) {
         started.mayStart.countDown();
         choose("B", false);
         started.holdNextStart();
       }
+      beforeRequest.run();
       Thread request =
           new Thread(
               () -> {
@@ -1886,6 +1992,15 @@ class EngineManagerLifecycleReservationTest {
       assertTrue(started.startRequested.await(10, TimeUnit.SECONDS));
       assertSame(started, Lizzie.leelaz2);
       return request;
+    }
+
+    /** Until the engines have what the board had queued. The command must be a new one. */
+    private void settle(String command) throws Exception {
+      Field queue = Board.class.getDeclaredField("HISTORY_RESTORE_EXECUTOR");
+      queue.setAccessible(true);
+      ((java.util.concurrent.ExecutorService) queue.get(null)).submit(() -> {}).get();
+      Lizzie.leelaz.sendCommand(command);
+      awaitCondition(() -> timesSent(command) == 2);
     }
 
     private long timesSent(String command) {
@@ -2110,7 +2225,15 @@ class EngineManagerLifecycleReservationTest {
   private static void awaitCondition(
       java.util.function.BooleanSupplier condition, java.util.function.Supplier<String> failure)
       throws InterruptedException {
-    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    awaitCondition(condition, failure, 5);
+  }
+
+  private static void awaitCondition(
+      java.util.function.BooleanSupplier condition,
+      java.util.function.Supplier<String> failure,
+      long seconds)
+      throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
     while (!condition.getAsBoolean() && System.nanoTime() < deadline) Thread.sleep(5L);
     assertTrue(condition.getAsBoolean(), failure);
   }
@@ -10544,6 +10667,17 @@ class EngineManagerLifecycleReservationTest {
   private static final class SilentSwitchFrame extends LizzieFrame {
     private int reSetLocCount;
 
+    /** The user does not go on with other rules. */
+    @Override
+    public boolean requestLifecycleRulesOverride(
+        BoardHistoryList.SessionRulesTarget rulesTarget,
+        Leelaz primary,
+        long primaryGeneration,
+        Leelaz mirror,
+        SessionRulesSynchronizer.Result failure) {
+      return false;
+    }
+
     @Override
     public void reSetLoc() {
       reSetLocCount++;
@@ -10869,9 +11003,26 @@ class EngineManagerLifecycleReservationTest {
     private final CountDownLatch startCommandsSent = new CountDownLatch(1);
     private volatile CountDownLatch startRequested = new CountDownLatch(1);
     private volatile CountDownLatch mayStart = new CountDownLatch(1);
+    private volatile long startTimeoutMillis;
+    private Runnable onReservation;
 
     private OrderedStartLeelaz(String command) throws IOException {
       super(command);
+    }
+
+    @Override
+    long engineStartupSynchronizationTimeoutMillis() {
+      return startTimeoutMillis > 0
+          ? startTimeoutMillis
+          : super.engineStartupSynchronizationTimeoutMillis();
+    }
+
+    @Override
+    ExclusiveGtpLifecycleReservation beginExclusiveGtpLifecycleReservation(Object owner) {
+      Runnable once = onReservation;
+      onReservation = null;
+      if (once != null) once.run();
+      return super.beginExclusiveGtpLifecycleReservation(owner);
     }
 
     private void holdNextStart() {
