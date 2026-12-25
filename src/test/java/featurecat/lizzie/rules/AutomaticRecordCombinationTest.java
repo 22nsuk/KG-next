@@ -76,6 +76,8 @@ class AutomaticRecordCombinationTest {
     FRAGMENT(true),
     /** An older version saved an empty board. */
     EMPTY(false),
+    /** The same with a comment of nothing but blanks. */
+    BLANK_COMMENT(false),
     /** Another program keeps it from being read, renamed or replaced until the app has closed. */
     HELD(true);
 
@@ -92,7 +94,7 @@ class AutomaticRecordCombinationTest {
     }
 
     boolean holdsNothing() {
-      return this == ABSENT || this == EMPTY;
+      return this == ABSENT || this == EMPTY || this == BLANK_COMMENT;
     }
   }
 
@@ -593,6 +595,7 @@ class AutomaticRecordCombinationTest {
     switch (record) {
       case GAME, HELD -> Files.writeString(file, intended(record, name));
       case EMPTY -> Files.writeString(file, "(;KM[7.5]SZ[5]AP[Lizzie])");
+      case BLANK_COMMENT -> Files.writeString(file, "(;KM[7.5]SZ[5]AP[Lizzie]C[  ])");
       case ABSENT -> {}
       case DAMAGED -> Files.writeString(file, "no game");
       case BAD_BYTE ->

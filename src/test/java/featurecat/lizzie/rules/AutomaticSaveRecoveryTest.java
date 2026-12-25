@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import featurecat.lizzie.Config;
 import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.analysis.ReadBoard;
 import featurecat.lizzie.gui.HumanSlGameController;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.SgfSaveTestSupport;
@@ -514,20 +515,186 @@ class AutomaticSaveRecoveryTest {
     Lizzie.board.reopenOnlyBoard(13, 13);
     boolean previousOnline = LizzieFrame.urlSgf;
     try {
-      switch (use) {
-        case "play" -> frame.isPlayingAgainstLeelaz = true;
-        case "analysisPlay" -> frame.isAnaPlayingAgainstLeelaz = true;
-        case "coach" -> frame.humanSlGame = RulesLayerTestHarness.allocate(HumanSlGameController.class);
-        case "readBoard" -> frame.syncBoard = true;
-        case "online" -> LizzieFrame.urlSgf = true;
-        case "contribute" -> frame.isContributing = true;
-        default -> throw new AssertionError(use);
-      }
+      if (use.equals("readBoard")) frame.syncBoard = true;
+      else begin(use);
       assertTheNextSaveChangesNothing();
     } finally {
-      LizzieFrame.urlSgf = previousOnline;
-      frame.humanSlGame = null;
+      end(previousOnline);
     }
+  }
+
+  /** The records are read off the event thread. What begins meanwhile keeps its board. */
+  @ParameterizedTest
+  @CsvSource({
+    "readBoard, false", "readBoard, true", "play, false", "play, true",
+    "analysisPlay, false", "analysisPlay, true", "coach, false", "coach, true",
+    "online, false", "online, true", "contribute, false", "contribute, true"
+  })
+  void aGameThatBeginsWhileTheLastOneIsReadKeepsItsBoard(String use, boolean atStartup)
+      throws Exception {
+    boolean previousOnline = LizzieFrame.urlSgf;
+    try {
+      BoardHistoryList history =
+          whileTheLastGameIsRead(atStartup, () -> begin(use));
+      assertSame(history, Lizzie.board.getHistory());
+      assertNull(frame.loadedFile);
+      assertTheNextSaveChangesNothing();
+      // It ended without a move, so nothing stands in the way of the last game any more.
+      end(previousOnline);
+      frame.saveAutoGame(2);
+      SwingUtilities.invokeAndWait(() -> {});
+      assertEquals(NEW, frame.loadedSgf);
+    } finally {
+      end(previousOnline);
+    }
+  }
+
+  /** The older game was opened because the last one could not be read. */
+  @ParameterizedTest
+  @ValueSource(strings = {"readBoard", "play", "analysisPlay", "online", "contribute", "none"})
+  void anOlderGameInUseIsNotReplacedByTheLastOne(String use) throws Exception {
+    AutomaticSaveIntent.write(directory, 1, OLD, config.saveBoardConfig);
+    Path marker = slot("automatic-save-intent.json");
+    String intent = Files.readString(marker);
+    Files.writeString(marker, "{unreadable");
+    frame.restoreStartupGame(new String[0]);
+    assertEquals(NEW, frame.loadedSgf, "the only one that is known");
+    Files.writeString(marker, intent);
+    frame.loadedFile = null;
+    boolean previousOnline = LizzieFrame.urlSgf;
+    BoardHistoryList history = Lizzie.board.getHistory();
+    try {
+      if (!use.equals("none")) begin(use);
+      frame.saveAutoGame(2);
+      SwingUtilities.invokeAndWait(() -> {});
+      if (use.equals("none")) {
+        assertEquals(OLD, frame.loadedSgf);
+      } else {
+        assertSame(history, Lizzie.board.getHistory());
+        assertNull(frame.loadedFile);
+      }
+    } finally {
+      end(previousOnline);
+    }
+  }
+
+  /** An analysis has to give the board back first. The question is asked again after that. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void theLastGameWaitsForAnAnalysisAndAsksAgain(boolean syncBegins) throws Exception {
+    Field cleanup = LizzieFrame.class.getDeclaredField("analysisControlCleanupInProgress");
+    cleanup.setAccessible(true);
+    var finish = LizzieFrame.class.getDeclaredMethod("finishDeferredKifuOpenAfterQuickAnalysisRestore");
+    finish.setAccessible(true);
+    failTheFirstRecoveryOnAnEmptyBoard();
+    BoardHistoryList history = Lizzie.board.getHistory();
+    cleanup.set(frame, true);
+    frame.saveAutoGame(2);
+    SwingUtilities.invokeAndWait(() -> {});
+    assertNull(frame.loadedFile);
+    if (syncBegins) frame.syncBoard = true;
+    cleanup.set(frame, false);
+    SwingUtilities.invokeAndWait(() -> {
+      try {
+        finish.invoke(frame);
+      } catch (ReflectiveOperationException failure) {
+        throw new AssertionError(failure);
+      }
+    });
+    if (syncBegins) {
+      assertSame(history, Lizzie.board.getHistory());
+      assertNull(frame.loadedFile);
+    } else {
+      assertEquals(NEW, frame.loadedSgf);
+    }
+  }
+
+  /** The user may choose the number that the board already has. */
+  @ParameterizedTest
+  @CsvSource({"false, 0", "false, 5.5", "true, 0", "true, 5.5"})
+  void aBoardWithAChosenKomiOfTheSameValueStays(boolean atStartup, double before) throws Exception {
+    BoardHistoryList history =
+        whileTheLastGameIsRead(
+            atStartup,
+            () -> {
+              var info = Lizzie.board.getHistory().getGameInfo();
+              double komi = info.getKomi();
+              // As SetKomi does, first with another number or at once with the same one.
+              if (before != 0) {
+                info.setKomi(before);
+                info.changeKomi();
+              }
+              info.setKomi(komi);
+              info.changeKomi();
+            });
+    assertSame(history, Lizzie.board.getHistory());
+    assertNull(frame.loadedFile);
+    assertTheNextSaveChangesNothing();
+  }
+
+  /** The start reads the records once. When that failed, a periodic save reads them again. */
+  private BoardHistoryList whileTheLastGameIsRead(boolean atStartup, Runnable change)
+      throws Exception {
+    if (!atStartup) failTheFirstRecoveryOnAnEmptyBoard();
+    else Lizzie.board.setHistory(new BoardHistoryList(BoardData.empty(5, 5)));
+    BoardHistoryList history = Lizzie.board.getHistory();
+    try (var blocked = SgfSaveTestSupport.blockWorker()) {
+      var reading = new java.util.concurrent.atomic.AtomicReference<CompletableFuture<?>>();
+      SwingUtilities.invokeAndWait(
+          () -> reading.set(
+              atStartup
+                  ? frame.restoreStartupGameAsync(new String[0]) : frame.saveAutoGameAsync(2)));
+      SwingUtilities.invokeAndWait(() -> {});
+      assertFalse(reading.get().isDone());
+      SwingUtilities.invokeAndWait(change);
+      blocked.release();
+      reading.get().get(5, TimeUnit.SECONDS);
+    }
+    SwingUtilities.invokeAndWait(() -> {});
+    return history;
+  }
+
+  private void begin(String use) {
+    switch (use) {
+      case "play" -> frame.isPlayingAgainstLeelaz = true;
+      case "analysisPlay" -> frame.isAnaPlayingAgainstLeelaz = true;
+      case "coach" -> frame.humanSlGame = RulesLayerTestHarness.allocate(HumanSlGameController.class);
+      case "readBoard" -> {
+        // The lines that the tool sends for a board of the same size.
+        ReadBoard tool = readBoard();
+        tool.parseLine("sync");
+        tool.parseLine("start 5 5");
+        assertTrue(frame.syncBoard);
+      }
+      case "online" -> LizzieFrame.urlSgf = true;
+      case "contribute" -> frame.isContributing = true;
+      default -> throw new AssertionError(use);
+    }
+  }
+
+  private static ReadBoard readBoard() {
+    ReadBoard tool = RulesLayerTestHarness.allocate(ReadBoard.class);
+    try {
+      for (String name : new String[] {"conflictTracker", "historyJumpTracker"}) {
+        Field tracker = ReadBoard.class.getDeclaredField(name);
+        var constructor = tracker.getType().getDeclaredConstructor();
+        constructor.setAccessible(true);
+        tracker.setAccessible(true);
+        tracker.set(tool, constructor.newInstance());
+      }
+    } catch (ReflectiveOperationException failure) {
+      throw new AssertionError(failure);
+    }
+    return tool;
+  }
+
+  private void end(boolean previousOnline) {
+    LizzieFrame.urlSgf = previousOnline;
+    frame.isPlayingAgainstLeelaz = false;
+    frame.isAnaPlayingAgainstLeelaz = false;
+    frame.humanSlGame = null;
+    frame.syncBoard = false;
+    frame.isContributing = false;
   }
 
   /** The exit save must succeed for the app to close, so there has to be a record to wait for. */

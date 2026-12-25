@@ -265,9 +265,20 @@ class AutomaticRecordKeepingTest {
 
   /** Older versions also saved empty boards. */
   @ParameterizedTest
-  @CsvSource({"true, lizzie", "true, next", "false, lizzie", "false, next"})
+  @CsvSource({
+    "true, lizzie", "true, next", "true, blank", "true, engine",
+    "false, lizzie", "false, next", "false, blank", "false, engine"
+  })
   void anEmptyPeriodicRecordReplacesNothing(boolean resume, String writer) throws Exception {
-    records(FIRST, writer.equals("next") ? EMPTY : "(;KM[7.5]SZ[5]AP[Lizzie])", true);
+    String empty =
+        switch (writer) {
+          case "next" -> EMPTY;
+          case "blank" -> EMPTY.replace("RE[]", "RE[]C[  ]");
+          case "engine" -> EmptyGameRuleTest.savedWithTheCommentOfAnEngine();
+          default -> "(;KM[7.5]SZ[5]AP[Lizzie])";
+        };
+    assertEquals(writer.equals("blank") || writer.equals("engine"), empty.contains("C["), empty);
+    records(FIRST, empty, true);
     config.autoResume = resume;
     start();
     assertEquals(resume ? FIRST : null, frame.loadedSgf);
@@ -276,6 +287,22 @@ class AutomaticRecordKeepingTest {
     assertTrue(frame.saveAutoGame(1));
     assertKept("FIRST");
     assertNoCopies();
+  }
+
+  /** It opens as an empty board, so it replaces nothing, but something was in it. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aRecordWhoseMovesCannotBeShownIsSetAside(boolean resume) throws Exception {
+    String offBoard = "(;SZ[5];B[zz])";
+    records(FIRST, offBoard, true);
+    config.autoResume = resume;
+    start();
+    assertEquals(resume ? FIRST : null, frame.loadedSgf);
+    play("NEW");
+    assertTrue(frame.saveAutoGame(2));
+    assertTrue(frame.saveAutoGame(1));
+    assertKept(offBoard, "NEW");
+    if (!resume) assertKept("FIRST");
   }
 
   /** The user chose another game. That replaces the last one, as in every version so far. */

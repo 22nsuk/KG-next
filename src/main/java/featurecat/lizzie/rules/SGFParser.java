@@ -504,6 +504,11 @@ public class SGFParser {
     private boolean pkBoardKataB;
     private boolean pkBoardKataW;
 
+    /** Whether it would open as a board that {@link GameEditSnapshot} calls empty. */
+    public boolean holdsNoGame() {
+      return GameEditSnapshot.holdsNoGame(history, false);
+    }
+
     private void readBoardMode(String value) {
       switch (value) {
         case "Y" -> pkBoard = true;

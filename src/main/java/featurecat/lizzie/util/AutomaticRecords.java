@@ -2,7 +2,6 @@ package featurecat.lizzie.util;
 
 import featurecat.lizzie.Config;
 import featurecat.lizzie.rules.SGFParser;
-import featurecat.lizzie.rules.SgfDocument;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -36,8 +35,12 @@ public final class AutomaticRecords {
   private static final Set<String> FORMAT_PROPERTIES =
       Set.of(
           "FF", "GM", "CA", "AP", "ST", "SZ", "KM", "HA", "RU", "DT", "DZ", "KO", "PL", "KGCM",
-          "LZ", "LZ2", "LZOP", "LZOP2");
-  private static final Set<String> NAMES_AND_RESULT = Set.of("PB", "PW", "RE");
+          "LZ", "LZ2", "LZOP", "LZOP2", "KGP");
+  /** Text that says nothing while it is blank. Other properties can mean something without a value. */
+  private static final Set<String> TEXT_PROPERTIES =
+      Set.of(
+          "C", "PB", "PW", "RE", "GC", "GN", "EV", "RO", "PC", "ON", "OT", "US", "SO", "AN", "CP",
+          "BR", "WR", "BT", "WT", "TM");
 
   private final Path directory;
   private final JSONObject metadata;
@@ -166,9 +169,12 @@ public final class AutomaticRecords {
         && DeletedAutomaticRecord.isDeleted(metadata, index, record)) {
       return State.DELETED;
     }
-    if (!opens(sgf, options)) return State.DAMAGED;
-    if (!isWholeGame(sgf, options)) return State.FRAGMENT;
-    return holdsNoGame(sgf) ? State.EMPTY : State.GAME;
+    SGFParser.PreparedGame game = open(sgf, options);
+    if (game == null) return State.DAMAGED;
+    if (!hasBeginning(sgf)) return State.FRAGMENT;
+    if (!game.holdsNoGame()) return State.GAME;
+    // An empty board that opens in place of moves or text would hide that something is wrong.
+    return saysNothing(sgf) ? State.EMPTY : State.DAMAGED;
   }
 
   private Path record(int index) {
@@ -186,29 +192,42 @@ public final class AutomaticRecords {
 
   /** Opening a file also accepts a fragment without its beginning. That must not replace a game. */
   public static boolean isWholeGame(String sgf, SGFParser.ParseOptions options) {
-    return SGF_BEGINNING.matcher(sgf).lookingAt() && opens(sgf, options);
+    return hasBeginning(sgf) && open(sgf, options) != null;
   }
 
-  private static boolean opens(String sgf, SGFParser.ParseOptions options) {
+  private static boolean hasBeginning(String sgf) {
+    return SGF_BEGINNING.matcher(sgf).lookingAt();
+  }
+
+  /** Null when it does not open. */
+  private static SGFParser.PreparedGame open(String sgf, SGFParser.ParseOptions options) {
     try {
-      return SGFParser.prepareFileGame(SGFParser.prepareFileContent(sgf), options) != null;
+      return SGFParser.prepareFileGame(SGFParser.prepareFileContent(sgf), options);
     } catch (RuntimeException invalidSgf) {
-      return false;
+      return null;
     }
   }
 
-  /** Older versions also saved empty boards. */
-  public static boolean holdsNoGame(String sgf) {
-    SgfDocument document = SGFParser.prepareFileContent(sgf);
-    return document != null
-        && document.events().stream()
-            .allMatch(event -> event.name().isEmpty() || isFormat(event.name(), event.rawValue()));
+  /**
+   * Older versions also saved empty boards. The board that the record opens as decides, by the same
+   * rule as the board on the screen.
+   */
+  public static boolean holdsNoGame(String sgf, SGFParser.ParseOptions options) {
+    SGFParser.PreparedGame game = open(sgf, options);
+    return game != null && game.holdsNoGame();
   }
 
-  /** Whether a property says nothing that somebody made. */
-  public static boolean isFormat(String property, String value) {
-    return FORMAT_PROPERTIES.contains(property)
-        || (NAMES_AND_RESULT.contains(property) && value.isBlank());
+  private static boolean saysNothing(String sgf) {
+    return SGFParser.prepareFileContent(sgf).events().stream()
+        .allMatch(event -> event.name().isEmpty() || saysNothing(event.name(), event.legacyValue()));
+  }
+
+  /** Whether a property says nothing that somebody made. An engine comments on the start, too. */
+  public static boolean saysNothing(String property, String value) {
+    if (FORMAT_PROPERTIES.contains(property)) return true;
+    if (!TEXT_PROPERTIES.contains(property)) return false;
+    return value == null || value.isBlank()
+        || (property.equals("C") && SGFParser.splitWinrateComment(value).personalComment.isBlank());
   }
 
   /** Such a record could not be kept yet, for example because another program holds it. */
