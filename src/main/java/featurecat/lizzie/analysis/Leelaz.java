@@ -50,6 +50,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
@@ -25306,12 +25307,19 @@ public class Leelaz {
     for (MoveData move : bestMoves) {
       maxPlayouts = Math.max(maxPlayouts, move.playouts);
     }
+    // In decimals, as the user typed it: 21.6% of 375 is 81, which doubles put slightly higher.
+    BigDecimal minPlayouts =
+        limitVisits
+            ? BigDecimal.valueOf(minVisitsPercent)
+                .multiply(BigDecimal.valueOf(maxPlayouts))
+                .movePointLeft(2)
+            : BigDecimal.ZERO;
     double minWinrate = bestMoves.get(0).winrate - diffWinrate;
     List<MoveData> candidates = new ArrayList<>();
     candidates.add(bestMoves.get(0));
     for (MoveData move : bestMoves.subList(1, bestMoves.size())) {
       if (move.winrate >= minWinrate
-          && (!limitVisits || move.playouts * 100.0 >= minVisitsPercent * maxPlayouts)) {
+          && BigDecimal.valueOf(move.playouts).compareTo(minPlayouts) >= 0) {
         candidates.add(move);
       }
     }
