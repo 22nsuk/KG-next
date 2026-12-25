@@ -88,6 +88,7 @@ import javax.swing.AbstractButton;
 import javax.swing.BorderFactory;
 import javax.swing.ButtonGroup;
 import javax.swing.DefaultListModel;
+import javax.swing.DefaultListSelectionModel;
 import javax.swing.Icon;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
@@ -386,8 +387,10 @@ public class KataGoAutoSetupDialog extends JDialog {
   private final JFontButton btnStopDownload = new JFontButton();
   private final JFontButton btnClose = new JFontButton();
   private WeightCatalogMode weightCatalogMode = WeightCatalogMode.OFFICIAL;
-  /** The row this window last selected on its own; any other selected row is the user's pick. */
-  private String automaticWeightKey;
+  /** The file the user picked; null while the window itself chooses the selected row. */
+  private Path pickedWeight;
+  /** Set while the window fills the list; every other change of the selection is the user's. */
+  private boolean fillingWeightCatalog;
   private BenchmarkDisplayState benchmarkDisplayState = BenchmarkDisplayState.IDLE;
   private String benchmarkTransientStatus = "";
   private long benchmarkOperation;
@@ -1001,7 +1004,6 @@ public class KataGoAutoSetupDialog extends JDialog {
     tabs.add(btnCustomWeightTab);
     btnOfficialWeightTab.setSelected(true);
 
-    weightCatalogList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
     weightCatalogList.setFixedCellHeight(WEIGHT_CATALOG_ROW_HEIGHT);
     weightCatalogList.setVisibleRowCount(WEIGHT_CATALOG_VISIBLE_ROWS);
     weightCatalogList.setBackground(CARD_BG());
@@ -1010,12 +1012,7 @@ public class KataGoAutoSetupDialog extends JDialog {
     weightCatalogList.setSelectionForeground(TEXT_PRIMARY());
     weightCatalogList.setBorder(BorderFactory.createEmptyBorder());
     weightCatalogList.setCellRenderer(new WeightCatalogRenderer());
-    weightCatalogList.addListSelectionListener(
-        event -> {
-          if (!event.getValueIsAdjusting()) {
-            updateSelectedWeightInfo();
-          }
-        });
+    wireWeightCatalogSelection();
     MouseAdapter downloadActionHandler =
         new MouseAdapter() {
           @Override
@@ -1057,6 +1054,32 @@ public class KataGoAutoSetupDialog extends JDialog {
                 activateSelectedWeight();
               }
             });
+  }
+
+  private void wireWeightCatalogSelection() {
+    weightCatalogList.setSelectionModel(
+        new DefaultListSelectionModel() {
+          @Override
+          public void setSelectionInterval(int anchor, int lead) {
+            super.setSelectionInterval(anchor, lead);
+            // Choosing the row that the window had selected changes no selection.
+            recordPickedWeight();
+          }
+        });
+    weightCatalogList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+    weightCatalogList.addListSelectionListener(
+        event -> {
+          recordPickedWeight();
+          if (!event.getValueIsAdjusting()) {
+            updateSelectedWeightInfo();
+          }
+        });
+  }
+
+  private void recordPickedWeight() {
+    if (!fillingWeightCatalog) {
+      pickedWeight = getSelectedLocalWeight();
+    }
   }
 
   private void wireActions() {
@@ -3784,15 +3807,11 @@ public class KataGoAutoSetupDialog extends JDialog {
     if (disposed) return;
     WeightCatalogEntry previousSelection = weightCatalogList.getSelectedValue();
     remoteWeightInfos = infos == null ? Collections.<RemoteWeightInfo>emptyList() : infos;
-    if (weightCatalogMode == WeightCatalogMode.CUSTOM) {
-      if (previousSelection != null
-          && !previousSelection.stableKey().equals(automaticWeightKey)) {
-        // The pick stays selected; one that this answer lists moves to the official tab.
-        selectLocalWeight(previousSelection.localPath);
-      } else {
-        weightCatalogList.clearSelection();
-        rebuildWeightCatalog(null);
-      }
+    if (pickedWeight != null) {
+      rebuildWeightCatalog(null);
+    } else if (weightCatalogMode == WeightCatalogMode.CUSTOM) {
+      weightCatalogList.clearSelection();
+      rebuildWeightCatalog(null);
     } else {
       RemoteWeightInfo preferred =
           previousSelection == null
@@ -5305,7 +5324,7 @@ public class KataGoAutoSetupDialog extends JDialog {
           // The progress row ends here, but the committed result must remain visible.
           footerPanel.setVisible(true);
           renderSnapshot();
-          selectRemoteWeightByModelName(catalogModelName(snapshot));
+          selectActiveWeight(snapshot);
           updateSelectedRemoteWeightInfo();
           if (succeeded) {
             lblStatus.setText(message);
@@ -5347,7 +5366,7 @@ public class KataGoAutoSetupDialog extends JDialog {
           snapshot = weightSwitchDisplayState.displayedSnapshot();
           renderSnapshot();
           SetupSnapshot bannerSnapshot = weightSwitchDisplayState.bannerSnapshot();
-          selectRemoteWeightByModelName(catalogModelName(bannerSnapshot));
+          selectActiveWeight(bannerSnapshot);
           updateSelectedRemoteWeightInfo();
         });
     return token[0];
@@ -5807,7 +5826,6 @@ public class KataGoAutoSetupDialog extends JDialog {
 
   private void updateSelectedWeightInfo() {
     WeightCatalogEntry entry = weightCatalogList.getSelectedValue();
-    if (entry != null && !entry.stableKey().equals(automaticWeightKey)) automaticWeightKey = null;
     if (entry == null) {
       String emptyText =
           weightCatalogMode == WeightCatalogMode.OFFICIAL
@@ -5887,17 +5905,18 @@ public class KataGoAutoSetupDialog extends JDialog {
     weightCatalogList.repaint();
   }
 
+  /** Selects a file that the user imported, downloaded or applied. */
   private void selectLocalWeight(Path weightPath) {
     if (weightPath == null) {
       return;
     }
-    RemoteWeightInfo remote = findRemoteWeightForLocalPath(weightPath);
-    if (remote != null) {
-      switchWeightCatalogMode(WeightCatalogMode.OFFICIAL);
-      selectWeightCatalogEntry(WeightCatalogEntry.officialKey(remote));
-    } else {
-      switchWeightCatalogMode(WeightCatalogMode.CUSTOM);
-      selectWeightCatalogEntry(WeightCatalogEntry.customKey(weightPath));
+    pickedWeight = weightPath.toAbsolutePath().normalize();
+    rebuildWeightCatalog(null);
+  }
+
+  private void selectActiveWeight(SetupSnapshot state) {
+    if (state != null) {
+      selectLocalWeight(state.activeWeightPath);
     }
   }
 
@@ -5965,15 +5984,42 @@ public class KataGoAutoSetupDialog extends JDialog {
     if (mode == null) {
       return;
     }
+    if (mode != weightCatalogMode) {
+      pickedWeight = null;
+    }
+    showWeightCatalogTab(mode);
+    rebuildWeightCatalog(null);
+  }
+
+  private void showWeightCatalogTab(WeightCatalogMode mode) {
     weightCatalogMode = mode;
     btnOfficialWeightTab.setSelected(mode == WeightCatalogMode.OFFICIAL);
     btnCustomWeightTab.setSelected(mode == WeightCatalogMode.CUSTOM);
     ((CardLayout) weightCatalogActionCards.getLayout())
         .show(weightCatalogActionCards, mode.cardName);
-    rebuildWeightCatalog(null);
   }
 
+  /** Fills the list. A file the user picked stays selected, on whichever tab now lists it. */
   private void rebuildWeightCatalog(String preferredKey) {
+    fillingWeightCatalog = true;
+    try {
+      fillWeightCatalog(preferredKey);
+    } finally {
+      fillingWeightCatalog = false;
+    }
+  }
+
+  private void fillWeightCatalog(String preferredKey) {
+    // Which tab lists the file is known only once the scan has read the model names.
+    if (pickedWeight != null && snapshot != null && snapshot.weightCatalog != null) {
+      if (hasOfficialRow(pickedWeight)) {
+        showWeightCatalogTab(WeightCatalogMode.OFFICIAL);
+      } else if (snapshot.weightCandidates.contains(pickedWeight)) {
+        showWeightCatalogTab(WeightCatalogMode.CUSTOM);
+      } else {
+        pickedWeight = null;
+      }
+    }
     setHoveredWeightDownloadRow(-1);
     weightCatalogList.setCursor(Cursor.getDefaultCursor());
     weightCatalogList.setToolTipText(null);
@@ -5988,16 +6034,14 @@ public class KataGoAutoSetupDialog extends JDialog {
       }
     } else if (snapshot != null && snapshot.weightCandidates != null) {
       for (Path weight : snapshot.weightCandidates) {
-        if (weight != null && findRemoteWeightForLocalPath(weight) == null) {
+        if (weight != null && !hasOfficialRow(weight)) {
           weightCatalogModel.addElement(WeightCatalogEntry.custom(weight));
         }
       }
     }
 
-    if (!selectWeightCatalogEntry(selectionKey)) {
+    if (!selectPickedWeight() && !selectWeightCatalogEntry(selectionKey)) {
       selectCurrentOrPreferredWeight();
-      WeightCatalogEntry automatic = weightCatalogList.getSelectedValue();
-      automaticWeightKey = automatic == null ? null : automatic.stableKey();
     }
     boolean empty = weightCatalogModel.isEmpty();
     lblWeightCatalogEmpty.setText(
@@ -6042,6 +6086,17 @@ public class KataGoAutoSetupDialog extends JDialog {
     weightCatalogList.setSelectedIndex(0);
   }
 
+  private boolean selectPickedWeight() {
+    for (int index = 0; pickedWeight != null && index < weightCatalogModel.size(); index++) {
+      if (pickedWeight.equals(weightCatalogModel.get(index).localPath)) {
+        weightCatalogList.setSelectedIndex(index);
+        weightCatalogList.ensureIndexIsVisible(index);
+        return true;
+      }
+    }
+    return false;
+  }
+
   private boolean selectWeightCatalogEntry(String stableKey) {
     if (stableKey == null || stableKey.trim().isEmpty()) {
       return false;
@@ -6059,6 +6114,15 @@ public class KataGoAutoSetupDialog extends JDialog {
   private void showWeightCatalogEmptyState(boolean empty) {
     CardLayout layout = (CardLayout) weightCatalogContentCards.getLayout();
     layout.show(weightCatalogContentCards, empty ? "empty" : "list");
+  }
+
+  /**
+   * Whether an official row stands for this very file. Another file of the same model is a custom
+   * weight, so that every local file is on one of the tabs.
+   */
+  private boolean hasOfficialRow(Path path) {
+    return WeightSwitchDisplayState.sameWeight(
+        path, findDownloadedRemoteWeightPath(findRemoteWeightForLocalPath(path)));
   }
 
   private RemoteWeightInfo findRemoteWeightForLocalPath(Path path) {
@@ -6474,22 +6538,6 @@ public class KataGoAutoSetupDialog extends JDialog {
       startRecommendedWeightDownloadInternal();
     } else if (card.getAction() == RecommendationAction.USE) {
       useSelectedWeight();
-    }
-  }
-
-  private void selectRemoteWeightByModelName(String modelName) {
-    if (modelName == null || modelName.trim().isEmpty()) {
-      return;
-    }
-    for (RemoteWeightInfo info : remoteWeightInfos) {
-      if (matchesModelName(info, modelName)) {
-        switchWeightCatalogMode(WeightCatalogMode.OFFICIAL);
-        selectWeightCatalogEntry(WeightCatalogEntry.officialKey(info));
-        return;
-      }
-    }
-    if (snapshot != null && snapshot.activeWeightPath != null) {
-      selectLocalWeight(snapshot.activeWeightPath);
     }
   }
 
