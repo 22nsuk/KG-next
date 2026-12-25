@@ -614,7 +614,8 @@ public class LizzieFrame extends JFrame {
       Lizzie.config.useMorandiColors ? MorandiPalette.TABLE_ROW_ODD : new Color(0, 0, 0, 10);
   public boolean isAutoAnalyzingDiffNode = false;
 
-  public boolean isInScoreMode = false;
+  /** Other threads look at it when they change the komi or the game. */
+  public volatile boolean isInScoreMode = false;
   public boolean ponderStatusBeforeScore = false;
   private KeyListener gtpShortKey;
 
@@ -18061,11 +18062,25 @@ public class LizzieFrame extends JFrame {
   }
 
   public void startFinalScore() {
-    ponderStatusBeforeScore = Lizzie.leelaz.isPondering();
-    if (ponderStatusBeforeScore) Lizzie.leelaz.togglePonder();
-    isInScoreMode = true;
+    GroupInfo last = Lizzie.board.boardGroupInfo;
+    if (last != null && last.scoreResult != null) last.scoreResult.setVisible(false);
+    if (!isInScoreMode) ponderStatusBeforeScore = false;
+    Lizzie.board.countPoints();
+    showFinalScore();
+  }
+
+  /** Shows the score that was just counted. Another game may have taken the board since. */
+  public void showFinalScore() {
+    boolean ponders = Lizzie.leelaz.isPondering();
+    // Asked right before the engine command, which must not be sent under the board lock.
+    if (!Lizzie.board.isScored()) return;
+    if (ponders) {
+      // A score that is counted again finds the analysis stopped, and must not forget it.
+      ponderStatusBeforeScore = true;
+      Lizzie.leelaz.togglePonder();
+    }
     clearVariationPreviews();
-    Lizzie.board.getGroupInfo();
+    Lizzie.board.showGroupResult();
     clearKataEstimate();
     boardRenderer.removeblock();
     if (independentMainBoard != null) independentMainBoard.boardRenderer.removeblock();
@@ -18088,7 +18103,8 @@ public class LizzieFrame extends JFrame {
     isInScoreMode = false;
     SwingUtilities.invokeLater(
         () -> {
-          if (isInScoreMode) return; // The new game is being scored, which closed the old window.
+          // The scored game is back, or the new game is being scored, which closed the old window.
+          if (isInScoreMode) return;
           clearScore();
           refresh();
         });
