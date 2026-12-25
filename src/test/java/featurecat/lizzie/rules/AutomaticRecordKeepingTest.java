@@ -1,0 +1,483 @@
+package featurecat.lizzie.rules;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import featurecat.lizzie.Config;
+import featurecat.lizzie.ConfigTestHelper;
+import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.gui.LizzieFrame;
+import featurecat.lizzie.gui.SgfSaveTestSupport;
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.TreeMap;
+import java.util.concurrent.TimeUnit;
+import javax.swing.SwingUtilities;
+import org.json.JSONObject;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+/** Which automatic records a new game may replace, over several starts of the app. */
+class AutomaticRecordKeepingTest {
+  private static final String FIRST = "(;SZ[5]C[FIRST];B[aa])";
+  private static final String SECOND = "(;SZ[5]C[SECOND];B[aa];W[bb])";
+  private static final String EMPTY =
+      "(;CA[UTF-8]SZ[5]KM[6.5]PW[]PB[]AP[KG-next: next-dev]RE[]PL[B]KGCM[KG-next/1][1])";
+
+  @TempDir Path directory;
+  private RulesLayerTestHarness rules;
+  private Config config;
+  private HoldingFrame frame;
+  private File previousCurFile;
+
+  @BeforeEach
+  void prepare() throws Exception {
+    SgfSaveTestSupport.awaitPending();
+    rules = RulesLayerTestHarness.open();
+    previousCurFile = LizzieFrame.curFile;
+    config = ConfigTestHelper.createForTests(directory);
+    config.playSound = false;
+    config.autoResume = true;
+    Lizzie.config = config;
+  }
+
+  @AfterEach
+  void restore() throws Exception {
+    try {
+      SgfSaveTestSupport.awaitPending();
+    } finally {
+      for (int index : new int[] {1, 2}) release(index);
+      LizzieFrame.curFile = previousCurFile;
+      if (rules != null) rules.close();
+    }
+  }
+
+  /** Another program keeps the last game from being read, renamed or replaced. */
+  @ParameterizedTest
+  @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+  void aHeldGameIsKeptOnceTheFileIsFree(boolean periodicFirst, boolean heldNextTimeToo)
+      throws Exception {
+    records(FIRST, SECOND, false);
+    start(1);
+    assertNull(frame.loadedSgf);
+    play("NEW");
+    if (periodicFirst) assertTrue(frame.saveAutoGame(2));
+    assertTrue(frame.saveAutoGame(1), "the app can close");
+    assertKept("SECOND", "NEW");
+    if (heldNextTimeToo) {
+      start(1);
+      assertTrue(frame.loadedSgf.contains("NEW"));
+      play("NEWER");
+      assertTrue(frame.saveAutoGame(1));
+      assertKept("SECOND", "NEWER");
+    }
+    start();
+    assertTrue(frame.loadedSgf.contains("NEW"));
+    assertKept("FIRST", "SECOND", "NEW");
+    var names = files().keySet();
+    assertTrue(frame.saveAutoGame(1));
+    start();
+    assertEquals(names, files().keySet(), "kept once");
+  }
+
+  /** The file may be free again before the same session saves the next time. */
+  @Test
+  void aHeldGameIsKeptBeforeTheSameSessionReplacesIt() throws Exception {
+    records(FIRST, SECOND, false);
+    start(1);
+    play("NEW");
+    assertTrue(frame.saveAutoGame(1));
+    release(1);
+    frame.held = List.of();
+    assertTrue(frame.saveAutoGame(1));
+    assertTrue(files().get("autoGame1.sgf").contains("NEW"));
+    assertKept("FIRST", "SECOND");
+  }
+
+  /** The held one is the newest here, and the exit record takes the new game. */
+  @Test
+  void aHeldPeriodicRecordDoesNotKeepTheAppOpen() throws Exception {
+    records(FIRST, SECOND, true);
+    start(2);
+    play("NEW");
+    assertTrue(frame.saveAutoGame(1));
+    start();
+    assertTrue(frame.loadedSgf.contains("NEW"));
+    play("NEWER");
+    assertTrue(frame.saveAutoGame(2));
+    assertKept("FIRST", "SECOND", "NEW", "NEWER");
+  }
+
+  @Test
+  void nothingIsReplacedWhileBothRecordsAreHeld() throws Exception {
+    records(FIRST, SECOND, false);
+    start(1, 2);
+    play("NEW");
+    assertFalse(frame.saveAutoGame(1));
+    release(1);
+    release(2);
+    frame.held = List.of();
+    assertTrue(frame.saveAutoGame(1), "closing again works once the files are free");
+    assertKept("FIRST", "SECOND", "NEW");
+  }
+
+  /** What could not be kept may be gone before the next try. Then nothing is left to wait for. */
+  @ParameterizedTest
+  @ValueSource(strings = {"absent", "empty"})
+  void aListedRecordThatHoldsNothingAnyMoreIsReplaced(String now) throws Exception {
+    records(now.equals("empty") ? EMPTY : null, null, false);
+    config.saveBoardConfig.put("save-auto-game-unkept-1", true);
+    config.saveTempBoard();
+    start();
+    play("NEW");
+    assertTrue(frame.saveAutoGame(1));
+    assertTrue(files().get("autoGame1.sgf").contains("NEW"));
+    assertFalse(config.saveBoardConfig.has("save-auto-game-unkept-1"));
+    assertNoCopies();
+  }
+
+  /** It can be read again, but it can still not be kept, for example because the disk is full. */
+  @Test
+  void aNewerGameDoesNotReplaceAListedRecordAtTheStart() throws Exception {
+    records(FIRST, SECOND, true);
+    config.saveBoardConfig.put("save-auto-game-unkept-1", true);
+    config.saveTempBoard();
+    begin(new String[0], () -> frame.held = List.of(record(1)));
+    assertEquals(SECOND, frame.loadedSgf);
+    assertEquals(FIRST, files().get("autoGame1.sgf"));
+    start();
+    assertEquals(SECOND, frame.loadedSgf);
+    assertEquals(FIRST, files().get("autoGame1-copy.sgf"));
+  }
+
+  @Test
+  void aListedRecordThatTheUserDeletesNeedsNoCopy() throws Exception {
+    records(FIRST, null, false);
+    config.saveBoardConfig.put("save-auto-game-unkept-1", true);
+    config.saveTempBoard();
+    begin(new String[0], () -> frame.held = List.of(record(1)));
+    assertTrue(frame.deleteAutomaticGameAsync(1).get(5, TimeUnit.SECONDS));
+    frame.held = List.of();
+    play("NEW");
+    assertTrue(frame.saveAutoGame(1));
+    assertNoCopies();
+  }
+
+  /** The size, the komi and the program that wrote it are no game either. */
+  @Test
+  void anEmptyBoardFromAFileReplacesNothing() throws Exception {
+    records(FIRST, null, false);
+    config.autoResume = false;
+    start();
+    for (String empty : List.of(EMPTY, "(;KM[7.5]SZ[5]AP[Lizzie])")) {
+      show(empty);
+      assertTrue(frame.saveAutoGame(2));
+      assertTrue(frame.saveAutoGame(1));
+    }
+    assertEquals(FIRST, files().get("autoGame1.sgf"));
+    assertNull(files().get("autoGame2.sgf"));
+  }
+
+  @Test
+  void anUnusableEntryInTheManifestMeansNothing() throws Exception {
+    for (Object entry : new Object[] {"maybe", 5, new JSONObject(), JSONObject.NULL}) {
+      records(FIRST, SECOND, false);
+      config.saveBoardConfig.put("save-auto-game-unkept-1", entry);
+      config.saveTempBoard();
+      start();
+      assertEquals(FIRST, frame.loadedSgf);
+      play("NEW");
+      assertTrue(frame.saveAutoGame(1));
+      assertNoCopies();
+    }
+  }
+
+  /** The last good game must not go because the newest record is damaged. */
+  @ParameterizedTest
+  @CsvSource({
+    "2, off, exit", "2, off, periodic", "2, resume, exit", "2, resume, periodic",
+    "2, file, exit", "2, file, periodic", "1, off, exit", "1, off, periodic",
+    "1, resume, exit", "1, resume, periodic", "1, file, exit", "1, file, periodic"
+  })
+  void theOtherGameIsKeptWhenTheLastOneIsDamaged(int damaged, String startup, String firstSave)
+      throws Exception {
+    String zeros = "\0".repeat(300);
+    records(damaged == 1 ? zeros : FIRST, damaged == 2 ? zeros : SECOND, damaged == 2);
+    config.autoResume = startup.equals("resume");
+    start(startup.equals("file") ? new String[] {"read"} : new String[0]);
+    boolean opened = frame.loadedSgf != null;
+    play("NEW");
+    if (firstSave.equals("periodic")) assertTrue(frame.saveAutoGame(2));
+    assertTrue(frame.saveAutoGame(1));
+    if (!opened) assertKept(damaged == 1 ? "SECOND" : "FIRST");
+    assertKept("NEW", zeros);
+  }
+
+  /** The beginning is missing, but the rest can still be shown. The exit record cannot be opened. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aFragmentOpensUntilANewGameIsSaved(boolean intentDamaged) throws Exception {
+    String fragment = ";B[aa]C[FRAGMENT];W[bb])";
+    records("not an SGF", fragment, true);
+    if (intentDamaged) {
+      Files.writeString(directory.resolve("save/automatic-save-intent.json"), "{");
+    }
+    for (int day = 0; day < 3; day++) {
+      start();
+      assertEquals(fragment, frame.loadedSgf, "day " + day);
+      frame.saveAutoGame(2);
+      assertEquals(fragment, files().get("autoGame2.sgf"));
+      if (!intentDamaged) assertNoCopies();
+    }
+    play("NEW");
+    assertTrue(frame.saveAutoGame(1));
+    assertKept(fragment);
+    start();
+    assertTrue(frame.loadedSgf.contains("NEW"));
+  }
+
+  /** Older versions also saved empty boards. */
+  @ParameterizedTest
+  @CsvSource({"true, lizzie", "true, next", "false, lizzie", "false, next"})
+  void anEmptyPeriodicRecordReplacesNothing(boolean resume, String writer) throws Exception {
+    records(FIRST, writer.equals("next") ? EMPTY : "(;KM[7.5]SZ[5]AP[Lizzie])", true);
+    config.autoResume = resume;
+    start();
+    assertEquals(resume ? FIRST : null, frame.loadedSgf);
+    assertEquals(FIRST, files().get("autoGame1.sgf"));
+    assertTrue(frame.saveAutoGame(2));
+    assertTrue(frame.saveAutoGame(1));
+    assertKept("FIRST");
+    assertNoCopies();
+  }
+
+  /** The user chose another game. That replaces the last one, as in every version so far. */
+  @Test
+  void aNamedFileReplacesTheLastGameAsBefore() throws Exception {
+    records(FIRST, SECOND, false);
+    start("read");
+    play("NEW");
+    assertTrue(frame.saveAutoGame(1));
+    assertTrue(files().get("autoGame1.sgf").contains("NEW"));
+    assertNoCopies();
+  }
+
+  /** Ordinary use for many starts, and never a file that nobody asked for. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void ordinaryUseLeavesNoCopies(boolean resume) throws Exception {
+    records(null, null, false);
+    config.autoResume = resume;
+    String last = null;
+    for (int day = 0; day < 24; day++) {
+      if (day % 8 == 7) config.autoResume = !config.autoResume;
+      start(day % 6 == 5 ? new String[] {"read"} : new String[0]);
+      if (last != null && config.autoResume && day % 6 != 5) {
+        assertTrue(frame.loadedSgf.contains(last), "day " + day);
+      }
+      switch (day % 4) {
+        case 0 -> play("GAME" + day);
+        case 1 -> {
+          show("(;SZ[5]C[GAME" + day + "];B[cc])");
+          assertTrue(frame.saveAutoGame(2));
+          SwingUtilities.invokeAndWait(() -> Lizzie.board.clear(false));
+          assertTrue(frame.saveAutoGame(2), "an empty board");
+          play("GAME" + day);
+        }
+        case 2 -> {
+          play("GAME" + day);
+          for (int i = 0; i < 3; i++) assertTrue(frame.saveAutoGame(2));
+        }
+        default -> {}
+      }
+      // The power fails on some days, after a periodic save.
+      boolean crash = day % 4 == 2 && day % 8 == 2;
+      if (!crash) assertTrue(frame.saveAutoGame(1), "day " + day);
+      if (day % 4 != 3) last = "GAME" + day;
+      assertNoCopies();
+      String manifest = Files.readString(directory.resolve("save/save"));
+      assertFalse(manifest.contains("unkept"), manifest);
+    }
+  }
+
+  /** The comment belongs to the board on which it was started, not to the last game. */
+  @Test
+  void aCommentStartedWhileTheLastGameIsReadStaysOnItsBoard() throws Exception {
+    records(FIRST, "not an SGF", true);
+    start();
+    assertNull(frame.loadedSgf);
+    BoardHistoryList shown = Lizzie.board.getHistory();
+    Files.writeString(directory.resolve("save/autoGame2.sgf"), SECOND);
+    frame.loadedSgf = null;
+    try (var blocked = SgfSaveTestSupport.blockWorker()) {
+      var save = new java.util.concurrent.atomic.AtomicReference<
+          java.util.concurrent.CompletableFuture<Boolean>>();
+      SwingUtilities.invokeAndWait(() -> save.set(frame.saveAutoGameAsync(2)));
+      SwingUtilities.invokeAndWait(() -> frame.typeComment("typed meanwhile"));
+      blocked.release();
+      save.get().get(5, TimeUnit.SECONDS);
+    }
+    SwingUtilities.invokeAndWait(() -> {});
+    assertSame(shown, Lizzie.board.getHistory());
+    assertNull(frame.loadedSgf);
+    assertTrue(frame.commentEditPane.isVisible(), "the user goes on typing");
+  }
+
+  /** The same game was saved again after its deletion, and the manifest could not say so. */
+  @Test
+  void aGameSavedAgainAfterItsDeletionOpens() throws Exception {
+    records(FIRST, null, false);
+    featurecat.lizzie.util.DeletedAutomaticRecord.mark(
+        config.saveBoardConfig, 1, directory.resolve("save/autoGame1.sgf"));
+    config.saveTempBoard();
+    featurecat.lizzie.util.AutomaticSaveIntent.write(directory, 1, FIRST, config.saveBoardConfig);
+    var filename = Config.class.getDeclaredField("saveBoardFilename");
+    filename.setAccessible(true);
+    Path blocked = Files.createDirectories(directory.resolve("blocked/not empty")).getParent();
+    begin(new String[0], () -> filename.set(config, blocked.toString()));
+    assertEquals(FIRST, frame.loadedSgf);
+  }
+
+  private void records(String exit, String periodic, boolean periodicIsNewer) throws Exception {
+    SgfSaveTestSupport.awaitPending();
+    Path save = Files.createDirectories(directory.resolve("save"));
+    try (var old = Files.list(save)) {
+      for (Path file : old.toList()) Files.delete(file);
+    }
+    config.saveBoardConfig =
+        new JSONObject()
+            .put("save-auto-game-index1", 1)
+            .put("save-auto-game-index2", periodicIsNewer ? -5 : -1);
+    for (int index : new int[] {1, 2}) {
+      config
+          .saveBoardConfig
+          .put("save-auto-game-time" + index, "time " + index)
+          .put("save-auto-game-move-number" + index, 1)
+          .put("save-auto-game-move-list" + index, "");
+    }
+    config.saveBoard = new JSONObject().put("save", config.saveBoardConfig);
+    config.saveTempBoard();
+    if (exit != null) Files.writeString(save.resolve("autoGame1.sgf"), exit);
+    if (periodic != null) Files.writeString(save.resolve("autoGame2.sgf"), periodic);
+  }
+
+  private void start(String... args) throws Exception {
+    begin(args, () -> {});
+  }
+
+  /** Another program holds these records for the whole session. */
+  private void start(int first, int... others) throws Exception {
+    List<Integer> held = new java.util.ArrayList<>(List.of(first));
+    for (int other : others) held.add(other);
+    begin(
+        new String[0],
+        () -> {
+          for (int index : held) {
+            assertTrue(record(index).toFile().setReadable(false, false));
+            assertFalse(Files.isReadable(record(index)), "needs a user without all rights");
+          }
+          frame.held = held.stream().map(this::record).toList();
+        });
+  }
+
+  private interface Setup {
+    void run() throws Exception;
+  }
+
+  private void begin(String[] args, Setup setup) throws Exception {
+    SgfSaveTestSupport.awaitPending();
+    for (int index : new int[] {1, 2}) release(index);
+    config.saveBoard = new JSONObject(Files.readString(directory.resolve("save/save")));
+    config.saveBoardConfig = config.saveBoard.getJSONObject("save");
+    Lizzie.board.setHistory(new BoardHistoryList(BoardData.empty(5, 5)));
+    frame = RulesLayerTestHarness.allocate(HoldingFrame.class);
+    frame.held = List.of();
+    Lizzie.frame = frame;
+    setup.run();
+    frame.restoreStartupGame(args);
+    SwingUtilities.invokeAndWait(() -> {});
+  }
+
+  private static void play(String name) throws Exception {
+    show("(;SZ[5]C[" + name + "];B[dd])");
+  }
+
+  private static void show(String sgf) throws Exception {
+    SwingUtilities.invokeAndWait(() -> Lizzie.board.setHistory(SGFParser.parseSgf(sgf, true)));
+  }
+
+  private Path record(int index) {
+    return directory.resolve("save/autoGame" + index + ".sgf");
+  }
+
+  private void release(int index) {
+    record(index).toFile().setReadable(true);
+  }
+
+  private void assertKept(String... contents) throws IOException {
+    var files = files();
+    for (String content : contents) {
+      assertTrue(files.values().stream().anyMatch(text -> text.contains(content)), files.toString());
+    }
+  }
+
+  private void assertNoCopies() throws IOException {
+    for (String name : files().keySet()) {
+      assertTrue(name.matches("autoGame[12]\\.sgf"), name);
+    }
+  }
+
+  /** Everything but the manifest and the previews. What cannot be read now counts as empty. */
+  private TreeMap<String, String> files() throws IOException {
+    var files = new TreeMap<String, String>();
+    try (var all = Files.list(directory.resolve("save"))) {
+      for (Path file : all.toList()) {
+        String name = file.getFileName().toString();
+        if (name.equals("save") || name.endsWith(".bmp")) continue;
+        files.put(
+            name,
+            Files.isReadable(file)
+                ? new String(Files.readAllBytes(file), StandardCharsets.UTF_8) : "");
+      }
+    }
+    return files;
+  }
+
+  static class HoldingFrame extends AutomaticSaveRecoveryTest.RecoveryFrame {
+    List<Path> held;
+
+    @Override
+    protected boolean keepAutomaticRecord(Path record, boolean damaged) {
+      return !held.contains(record) && super.keepAutomaticRecord(record, damaged);
+    }
+
+    @Override
+    protected void replaceAutomaticSgf(Path file, String sgf) throws IOException {
+      if (held.contains(file)) throw new IOException("held: " + file);
+      super.replaceAutomaticSgf(file, sgf);
+    }
+
+    @Override
+    protected BoardHistoryList parse(String sgf) {
+      // The app also opens a fragment. Only that it does matters here.
+      if (sgf.startsWith(";")) return super.parse("(;SZ[5]C[opened]" + sgf);
+      return sgf.startsWith("(;") ? super.parse(sgf) : null;
+    }
+
+    @Override
+    public boolean loadFile(File file, boolean fromTemp, boolean showHint) {
+      if (!file.canRead()) return false;
+      if (super.loadFile(file, fromTemp, showHint)) return true;
+      loadedSgf = null;
+      return false;
+    }
+  }
+}

@@ -1,7 +1,8 @@
 package featurecat.lizzie.util;
 
 import java.io.IOException;
-import java.io.OutputStream;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -64,16 +65,19 @@ public final class DamagedRecordException extends IOException {
                   + (suffix == 1 ? "" : "-" + suffix)
                   + name.substring(extension));
       try (var content = Files.newInputStream(record)) {
-        OutputStream created;
+        FileChannel created;
         try {
-          created = Files.newOutputStream(copy, StandardOpenOption.CREATE_NEW);
+          created =
+              FileChannel.open(copy, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
         } catch (FileAlreadyExistsException existing) {
           if (hasSameContent(record, copy)) return;
           continue;
         }
         // From here on the copy is ours, so an incomplete one may be deleted.
         try (created) {
-          content.transferTo(created);
+          content.transferTo(Channels.newOutputStream(created));
+          // The record itself is replaced next, and that is on the disk at once.
+          created.force(true);
         } catch (IOException failure) {
           try {
             Files.deleteIfExists(copy);
@@ -103,7 +107,7 @@ public final class DamagedRecordException extends IOException {
     } catch (IOException unreadable) {
       // Renaming it keeps it too.
     }
-    return rename(record);
+    return moveAside(record);
   }
 
   /**
@@ -118,11 +122,12 @@ public final class DamagedRecordException extends IOException {
       content.read();
       return false;
     } catch (IOException unreadable) {
-      return rename(record);
+      return moveAside(record);
     }
   }
 
-  private static boolean rename(Path record) {
+  /** Called on the shared save worker. Another program may hold it. */
+  public static boolean moveAside(Path record) {
     try {
       new DamagedRecordException("Unreadable automatic record", record, null).setAside();
       return true;

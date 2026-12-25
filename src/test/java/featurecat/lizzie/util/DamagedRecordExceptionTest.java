@@ -40,6 +40,16 @@ class DamagedRecordExceptionTest {
     assertEquals(List.of("(;C[earlier])"), contents());
   }
 
+  /** Reading a folder fails only once the copy exists already. */
+  @Test
+  void aCopyThatFailsHalfwayIsDeleted() throws Exception {
+    Path record = Files.createDirectory(directory.resolve("autoGame1.sgf"));
+    assertThrows(IOException.class, () -> DamagedRecordException.keepCopy(record));
+    try (var files = Files.list(directory)) {
+      assertEquals(List.of(record), files.toList());
+    }
+  }
+
   private List<String> contents() throws IOException {
     try (var files = Files.list(directory)) {
       return files

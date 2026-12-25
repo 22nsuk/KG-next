@@ -671,8 +671,7 @@ class AutomaticSaveRecoveryTest {
     Files.writeString(slot(2, "sgf"), "not an SGF");
     frame.restoreStartupGame(new String[0]);
     assertEquals(1, frame.recoveryFailures);
-    assertTrue(frame.recoveryWarning.contains("renames it to " + name + ". "));
-    assertFalse(frame.recoveryWarning.contains("autoGame1-copy.sgf"));
+    assertTrue(frame.recoveryWarning.contains("renames it to " + name + " and first copies"));
     setCurrentBoard();
     assertTrue(frame.saveAutoGame(1));
     assertEquals("not an SGF", Files.readString(slot(name)));
@@ -752,7 +751,7 @@ class AutomaticSaveRecoveryTest {
     assertEquals(records, records());
     setCurrentBoard();
     assertTrue(frame.saveAutoGame(1));
-    assertEquals("damaged exit record", Files.readString(slot("autoGame1-copy.sgf")));
+    assertEquals("damaged exit record", Files.readString(kept(slot(1, "sgf"))));
     if (!periodicGone) assertArrayEquals(NOT_UTF8, Files.readAllBytes(kept(slot(2, "sgf"))));
     assertTrue(Files.readString(slot(1, "sgf")).contains("CURRENT_SESSION"));
   }
@@ -984,11 +983,11 @@ class AutomaticSaveRecoveryTest {
     setCurrentBoard();
     assertTrue(frame.saveAutoGame(2));
     assertEquals(1, frame.recoveryFailures);
-    assertEquals(
-        "do not delete", Files.readString(kept(slot(1, "sgf")).resolve(blocker.getFileName())));
-    assertEquals(NEW, Files.readString(slot("autoGame2-copy.sgf")));
+    assertFalse(Files.exists(slot("autoGame2-copy.sgf")), "it was opened");
     assertTrue(Files.readString(slot(2, "sgf")).contains("CURRENT_SESSION"));
     assertTrue(frame.saveAutoGame(1));
+    assertEquals(
+        "do not delete", Files.readString(kept(slot(1, "sgf")).resolve(blocker.getFileName())));
     assertTrue(Files.readString(slot(1, "sgf")).contains("CURRENT_SESSION"));
   }
 

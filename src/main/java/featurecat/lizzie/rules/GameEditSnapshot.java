@@ -4,6 +4,7 @@ import featurecat.lizzie.analysis.GameInfo;
 import featurecat.lizzie.enginegame.EngineGameRecord;
 import featurecat.lizzie.enginegame.EngineGameRecordContext;
 import featurecat.lizzie.gui.LizzieFrame;
+import featurecat.lizzie.util.AutomaticRecords;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -101,7 +102,9 @@ public final class GameEditSnapshot {
   private boolean holdsNothing() {
     return hasNoStones()
         && isBlank(nodes[0].comment())
-        && nodes[0].properties().isEmpty()
+        && nodes[0].properties().entrySet().stream()
+            .allMatch(property -> property.getValue().stream()
+                .allMatch(value -> AutomaticRecords.isFormat(property.getKey(), value)))
         && (metadata == null || LizzieFrame.urlSgf || metadata.holdsNothing());
   }
 

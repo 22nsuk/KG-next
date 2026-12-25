@@ -21,6 +21,7 @@ public final class DeletedAutomaticRecord {
     metadata.remove(contentKey(index));
     try {
       metadata.put(contentKey(index), AutomaticSaveIntent.digest(Files.readAllBytes(record)));
+      AutomaticRecords.forgetUnkept(metadata, index);
     } catch (IOException unknown) {
       // Without the content nobody can tell later what was deleted.
     }

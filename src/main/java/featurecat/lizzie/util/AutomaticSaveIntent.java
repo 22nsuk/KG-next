@@ -98,10 +98,6 @@ public final class AutomaticSaveIntent {
     if (intent != null) intent.clear();
   }
 
-  public static boolean isMarker(Path workDirectory, Path record) {
-    return marker(workDirectory).equals(record);
-  }
-
   public int index() { return index; }
 
   /**

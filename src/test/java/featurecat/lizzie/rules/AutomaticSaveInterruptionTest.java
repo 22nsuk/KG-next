@@ -279,7 +279,8 @@ class AutomaticSaveInterruptionTest {
     assertEquals(-5, Lizzie.config.saveBoardConfig.getInt("save-auto-game-index2"));
     assertTrue(restarted.saveAutoGame(1), "what blocks the exit record is renamed");
     assertEquals("keep", Files.readString(kept(slot("autoGame1", "sgf")).resolve("keep")));
-    assertEquals(saved, Files.readString(slot("autoGame2-copy", "sgf")));
+    assertEquals(saved, Files.readString(slot("autoGame2", "sgf")));
+    assertFalse(Files.exists(slot("autoGame2-copy", "sgf")), "it was opened");
     assertCompleteNewGame(Files.readString(slot("autoGame1", "sgf")));
   }
 
@@ -371,7 +372,7 @@ class AutomaticSaveInterruptionTest {
     assertTrue(restarted.saveAutoGame(1));
     assertEquals("{broken", Files.readString(kept(marker)));
     assertEquals(exit, Files.readString(slot("autoGame1-copy", "sgf")));
-    assertEquals(periodic, Files.readString(slot("autoGame2-copy", "sgf")));
+    assertFalse(Files.exists(slot("autoGame2-copy", "sgf")), "it was opened");
     assertTrue(restarted.recoveryWarning.contains("autoGame1-copy.sgf"));
     assertEquals(periodic, Files.readString(slot("autoGame2", "sgf")));
     assertTrue(Files.readString(slot("autoGame1", "sgf")).contains("USER_EDIT"));

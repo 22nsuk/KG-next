@@ -30,13 +30,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Every state of the board, both automatic records, the save intent, the resume setting and what the
- * user deleted from the list, instead of chosen examples. A session starts, the board changes, the app saves and closes, and the next
- * session starts.
+ * Every state of the board, both automatic records, the save intent, the way the app starts and what
+ * the user deleted from the list, instead of chosen examples. A session starts, the board changes, the
+ * app saves and closes, and the next session starts.
  *
  * <p>Every save is forced to the disk, so all combinations take minutes there. By default a subset
  * runs in which any three of these states meet in every possible way. Run them all with {@code
- * -Dkgnext.allCombinations=true}, preferably with {@code java.io.tmpdir} in memory.
+ * -Dkgnext.allCombinations=true}, preferably with {@code java.io.tmpdir} in memory, or a part of them
+ * with {@code 1/4}, {@code 2/4} and so on.
  */
 class AutomaticRecordCombinationTest {
   private static final String EXIT = "EXIT_GAME";
@@ -72,7 +73,11 @@ class AutomaticRecordCombinationTest {
     /** The comment holds letters for which the detector names a charset unknown to Java. */
     HZ_LETTERS(true),
     /** The beginning is missing. Opening a file is tolerant enough to show the rest. */
-    FRAGMENT(true);
+    FRAGMENT(true),
+    /** An older version saved an empty board. */
+    EMPTY(false),
+    /** Another program keeps it from being read, renamed or replaced until the app has closed. */
+    HELD(true);
 
     /** Whether it holds something that must not be lost. */
     final boolean holdsGame;
@@ -83,7 +88,11 @@ class AutomaticRecordCombinationTest {
 
     /** Recovery must not put anything else in place of the exit record. */
     boolean isWhole() {
-      return holdsGame && this != UNREADABLE && this != FRAGMENT;
+      return holdsGame && this != UNREADABLE && this != FRAGMENT && this != HELD;
+    }
+
+    boolean holdsNothing() {
+      return this == ABSENT || this == EMPTY;
     }
   }
 
@@ -93,6 +102,13 @@ class AutomaticRecordCombinationTest {
     FOR_PERIODIC,
     DAMAGED,
     UNREADABLE
+  }
+
+  private enum Start {
+    WITHOUT_LAST_GAME,
+    WITH_LAST_GAME,
+    /** The user opens a file with the app. */
+    WITH_NAMED_FILE
   }
 
   /** What the saved-game list says about a deletion. */
@@ -108,11 +124,13 @@ class AutomaticRecordCombinationTest {
 
   private record Combination(
       BoardState board, Record exit, Record periodic, boolean active, Intent intent,
-      boolean resume, boolean periodicSaveFirst, Deletion deletion) {
+      Start start, boolean periodicSaveFirst, Deletion deletion) {
     boolean isPossible() {
       // A valid intent names the game that was written after it.
-      if (intent == Intent.FOR_EXIT && !exit.isWhole()) return false;
-      if (intent == Intent.FOR_PERIODIC && !periodic.isWhole()) return false;
+      if (intent == Intent.FOR_EXIT && !exit.isWhole() && exit != Record.HELD) return false;
+      if (intent == Intent.FOR_PERIODIC && !periodic.isWhole() && periodic != Record.HELD) {
+        return false;
+      }
       return switch (deletion) {
         case NONE -> true;
         // Deleting the periodic record also makes it inactive.
@@ -124,7 +142,7 @@ class AutomaticRecordCombinationTest {
     int[] states() {
       return new int[] {
         board.ordinal(), exit.ordinal(), periodic.ordinal(), active ? 1 : 0,
-        intent.ordinal(), resume ? 1 : 0, periodicSaveFirst ? 1 : 0, deletion.ordinal()
+        intent.ordinal(), start.ordinal(), periodicSaveFirst ? 1 : 0, deletion.ordinal()
       };
     }
 
@@ -170,8 +188,14 @@ class AutomaticRecordCombinationTest {
     List<String> problems = new ArrayList<>();
     int failed = 0;
     int combinations = 0;
-    boolean all = Boolean.getBoolean("kgnext.allCombinations");
+    String part = System.getProperty("kgnext.allCombinations", "false");
+    boolean all = !part.equals("false");
+    int[] share = part.contains("/")
+        ? java.util.Arrays.stream(part.split("/")).mapToInt(Integer::parseInt).toArray()
+        : new int[] {1, 1};
+    int position = 0;
     for (Combination combination : all ? combinations() : coverEveryThreeStates(combinations())) {
+      if (position++ % share[1] != share[0] - 1) continue;
       combinations++;
       int before = problems.size();
       try {
@@ -181,7 +205,7 @@ class AutomaticRecordCombinationTest {
       }
       if (problems.size() > before) failed++;
     }
-    assertTrue(combinations > (all ? 40000 : 400), "ran " + combinations);
+    assertTrue(combinations > (all ? 100000 / share[1] : 400), "ran " + combinations);
     assertEquals(
         "",
         String.join("\n", problems.subList(0, Math.min(25, problems.size()))),
@@ -195,12 +219,12 @@ class AutomaticRecordCombinationTest {
         for (Record periodic : Record.values()) {
           for (boolean active : new boolean[] {false, true}) {
             for (Intent intent : Intent.values()) {
-              for (boolean resume : new boolean[] {false, true}) {
+              for (Start start : Start.values()) {
                 for (boolean first : new boolean[] {false, true}) {
                   for (Deletion deletion : Deletion.values()) {
                     Combination combination =
                         new Combination(
-                            board, exit, periodic, active, intent, resume, first, deletion);
+                            board, exit, periodic, active, intent, start, first, deletion);
                     if (combination.isPossible()) all.add(combination);
                   }
                 }
@@ -248,8 +272,9 @@ class AutomaticRecordCombinationTest {
     writeRecords(combination);
     Set<String> last = lastGames(combination);
 
-    config.autoResume = combination.resume();
-    var frame = start();
+    boolean resume = combination.start() == Start.WITH_LAST_GAME;
+    config.autoResume = resume;
+    var frame = start(combination);
     String opened = frame.loadedSgf == null ? "" : frame.loadedSgf;
     checkNothingDeletedOpened(combination, frame.loadedSgf, problems);
     change(combination.board());
@@ -257,15 +282,25 @@ class AutomaticRecordCombinationTest {
       frame.saveAutoGame(2);
       SwingUtilities.invokeAndWait(() -> {});
     }
-    if (!frame.saveAutoGame(1)) problems.add(combination + ": the app cannot close");
+    boolean closed = frame.saveAutoGame(1);
+    // A new game has no place then. Nothing else keeps the app open.
+    boolean nowhere = combination.board().holdsNewContent
+        && combination.exit() == Record.HELD && combination.periodic() == Record.HELD;
+    if (closed == nowhere) problems.add(combination + ": closed " + closed);
     SwingUtilities.invokeAndWait(() -> {});
+    release();
+    frame.held = List.of();
+    if (nowhere && !frame.saveAutoGame(1)) problems.add(combination + ": still open");
 
     // A new game replaces the one that was opened before, as always. It also replaces the last one
     // when the user does not want that to open and nothing was wrong with the records.
     Set<String> mustStay = new HashSet<>(last);
     if (combination.board().holdsNewContent) {
       mustStay.removeIf(
-          game -> opened.contains(game) || (!combination.resume() && isSettled(combination)));
+          game -> opened.contains(game) || (!resume && isSettled(combination)));
+    }
+    if (isInOrder(combination) && (!resume || opened.contains("GAME") || last.isEmpty())) {
+      for (String name : copies()) problems.add(combination + ": needless " + name);
     }
     Set<String> kept = keptGames();
     for (String game : mustStay) {
@@ -274,7 +309,7 @@ class AutomaticRecordCombinationTest {
     config.saveBoard = new JSONObject(Files.readString(directory.resolve("save/save")));
     config.saveBoardConfig = config.saveBoard.getJSONObject("save");
     config.autoResume = true;
-    var next = start();
+    var next = start(null);
     // A damaged record is tried first. The first periodic save sets it aside and opens the next.
     if (next.loadedSgf == null) next.saveAutoGame(2);
     SwingUtilities.invokeAndWait(() -> {});
@@ -287,7 +322,8 @@ class AutomaticRecordCombinationTest {
         && kept.containsAll(last)
         && isReadable(combination)
         && !isIntendedRecordDamaged(combination)
-        && !mayBeOlderThanTheDeletedGame(combination)) {
+        && !mayBeOlderThanTheDeletedGame(combination)
+        && !isOlderGameWithAnotherKomi(combination, opened, last)) {
       if (next.loadedSgf == null || !next.loadedSgf.contains(last.iterator().next())) {
         problems.add(combination + ": " + last + " does not open, but " + next.loadedSgf);
       }
@@ -317,6 +353,11 @@ class AutomaticRecordCombinationTest {
     }
   }
 
+  /** What the app can find out before a new game replaces anything. Later the file is free again. */
+  private static boolean isHidden(Combination combination, Record record) {
+    return record == Record.HELD && combination.board().holdsNewContent;
+  }
+
   /** The games that nothing newer replaces. Without a clear answer both records count. */
   private static Set<String> lastGames(Combination combination) {
     boolean exit = combination.exit().holdsGame;
@@ -330,9 +371,13 @@ class AutomaticRecordCombinationTest {
         if (periodic) games.add(PERIODIC);
       }
       case NONE -> {
-        if (combination.active() && periodic) games.add(PERIODIC);
-        if (exit && (!combination.active() || !combination.periodic().isWhole())) {
-          games.add(EXIT);
+        // While the last game is damaged, the other one may be the last good one.
+        if (!isSettled(combination)) {
+          if (exit) games.add(EXIT);
+          if (periodic) games.add(PERIODIC);
+        } else if (!isLastDeleted(combination)) {
+          games.add(isPeriodicLast(combination) ? PERIODIC : EXIT);
+          games.removeIf(game -> !(game.equals(EXIT) ? exit : periodic));
         }
       }
     }
@@ -347,6 +392,14 @@ class AutomaticRecordCombinationTest {
         && !combination.active();
   }
 
+  /** An older game opened while the last one was held. With another komi it is a game to save. */
+  private static boolean isOlderGameWithAnotherKomi(
+      Combination combination, String opened, Set<String> last) {
+    return (combination.board() == BoardState.ENGINE_KOMI
+            || combination.board() == BoardState.CHOSEN_KOMI)
+        && !opened.isEmpty() && last.stream().noneMatch(opened::contains);
+  }
+
   private static boolean isReadable(Combination combination) {
     // The app waits for a file that cannot be read while there is no new game to save.
     return combination.exit() != Record.UNREADABLE
@@ -354,13 +407,60 @@ class AutomaticRecordCombinationTest {
         && combination.intent() != Intent.UNREADABLE;
   }
 
+  private static boolean isPeriodicLast(Combination combination) {
+    return switch (combination.intent()) {
+      case FOR_EXIT -> false;
+      case FOR_PERIODIC -> true;
+      default -> {
+        boolean periodic = combination.active();
+        Record newest = periodic ? combination.periodic() : combination.exit();
+        // Deleting an empty record does not bring back an older game either.
+        boolean deleted = combination.deletion() == Deletion.EXIT && !periodic;
+        yield newest.holdsNothing() && !deleted ? !periodic : periodic;
+      }
+    };
+  }
+
+  private static boolean isLastDeleted(Combination combination) {
+    boolean periodic = isPeriodicLast(combination);
+    Record last = periodic ? combination.periodic() : combination.exit();
+    return combination.deletion() == (periodic ? Deletion.PERIODIC : Deletion.EXIT)
+        && last != Record.UNREADABLE && !isHidden(combination, last)
+        && combination.intent() != (periodic ? Intent.FOR_PERIODIC : Intent.FOR_EXIT);
+  }
+
+  /** Whether the records say for certain which game is the last one, and it is whole. */
   private static boolean isSettled(Combination combination) {
+    Record last = isPeriodicLast(combination) ? combination.periodic() : combination.exit();
     return combination.intent() != Intent.DAMAGED
         && combination.intent() != Intent.UNREADABLE
         && !isIntendedRecordDamaged(combination)
-        && !(combination.intent() == Intent.NONE
-            && combination.active()
-            && combination.periodic() == Record.UNREADABLE);
+        && !isHidden(combination, last)
+        && (last.isWhole() || last == Record.HELD || last.holdsNothing()
+            || isLastDeleted(combination));
+  }
+
+  /** Then nothing may be left beside the records. */
+  private static boolean isInOrder(Combination combination) {
+    return isSettled(combination)
+        && combination.exit() != Record.UNREADABLE && combination.exit() != Record.HELD
+        && combination.periodic() != Record.UNREADABLE && combination.periodic() != Record.HELD;
+  }
+
+  private List<String> copies() throws IOException {
+    try (var files = Files.list(directory.resolve("save"))) {
+      return files.map(file -> file.getFileName().toString())
+          .filter(name -> name.contains("-copy") || name.contains("backup")).toList();
+    }
+  }
+
+  /** Also under another name: here an unreadable file can be renamed. */
+  private void release() throws IOException {
+    Path save = directory.resolve("save");
+    if (!Files.exists(save)) return;
+    try (var files = Files.list(save)) {
+      files.forEach(file -> file.toFile().setReadable(true));
+    }
   }
 
   /** Its content does not match the intent any more, so nobody can tell whether it is the new one. */
@@ -372,16 +472,29 @@ class AutomaticRecordCombinationTest {
     };
   }
 
-  private AutomaticSaveRecoveryTest.RecoveryFrame start() throws Exception {
+  /** Null means the next session, when no other program is in the way any more. */
+  private StartedFrame start(Combination combination) throws Exception {
     // Another size also drops what an edit of the combination before could undo.
     Lizzie.board.reopenOnlyBoard(7, 7);
     Lizzie.board.reopenOnlyBoard(5, 5);
     Lizzie.board.setHistory(new BoardHistoryList(BoardData.empty(5, 5)));
     var frame = RulesLayerTestHarness.allocate(StartedFrame.class);
+    frame.held = new ArrayList<>();
+    if (combination != null) {
+      if (combination.exit() == Record.HELD) hold(frame, 1);
+      if (combination.periodic() == Record.HELD) hold(frame, 2);
+    }
     Lizzie.frame = frame;
-    frame.restoreStartupGame(new String[0]);
+    boolean named = combination != null && combination.start() == Start.WITH_NAMED_FILE;
+    frame.restoreStartupGame(named ? new String[] {"read"} : new String[0]);
     SwingUtilities.invokeAndWait(() -> {});
     return frame;
+  }
+
+  private void hold(StartedFrame frame, int index) {
+    Path record = directory.resolve("save/autoGame" + index + ".sgf");
+    assertTrue(record.toFile().setReadable(false, false) && !Files.isReadable(record));
+    frame.held.add(record);
   }
 
   private static void change(BoardState state) throws Exception {
@@ -427,6 +540,7 @@ class AutomaticRecordCombinationTest {
   private void writeRecords(Combination combination) throws Exception {
     SgfSaveTestSupport.awaitPending();
     Path save = directory.resolve("save");
+    release();
     if (Files.exists(save)) {
       try (var files = Files.walk(save)) {
         for (Path file : files.sorted(Comparator.reverseOrder()).toList()) Files.delete(file);
@@ -477,7 +591,8 @@ class AutomaticRecordCombinationTest {
 
   private static void writeRecord(Record record, Path file, String name) throws IOException {
     switch (record) {
-      case GAME -> Files.writeString(file, intended(record, name));
+      case GAME, HELD -> Files.writeString(file, intended(record, name));
+      case EMPTY -> Files.writeString(file, "(;KM[7.5]SZ[5]AP[Lizzie])");
       case ABSENT -> {}
       case DAMAGED -> Files.writeString(file, "no game");
       case BAD_BYTE ->
@@ -520,7 +635,7 @@ class AutomaticRecordCombinationTest {
     return kept;
   }
 
-  static final class StartedFrame extends AutomaticSaveRecoveryTest.RecoveryFrame {
+  static final class StartedFrame extends AutomaticRecordKeepingTest.HoldingFrame {
     @Override
     protected BoardHistoryList parse(String sgf) {
       try {
@@ -538,11 +653,7 @@ class AutomaticRecordCombinationTest {
 
     @Override
     public boolean loadFile(File file, boolean fromTemp, boolean showHint) {
-      if (!file.isFile()) return false;
-      loadedSgf = null;
-      if (super.loadFile(file, fromTemp, showHint)) return true;
-      loadedSgf = null;
-      return false;
+      return file.isFile() && super.loadFile(file, fromTemp, showHint);
     }
   }
 }

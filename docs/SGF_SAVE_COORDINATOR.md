@@ -188,29 +188,52 @@ open while a comment is typed.
 
 #### What may replace an automatic record
 
-An automatic record is only ever replaced by a game. A board whose file would hold
-no move, stone, comment, mark, player name or result is not written, and that save
-succeeds without touching any record, whatever state they are in and whether or not
-the last game is resumed at startup. Size and komi do not count, even when chosen by
-hand, because an engine sets them too. A comment, a name or a result alone counts,
-except that names and a result do not while an online game is followed: the site
-sends them before the first move.
+Only a game replaces an automatic record. A board whose file would hold no move,
+stone, comment, mark, player name or result is not written, and that save succeeds
+without touching any record, whatever state they are in and whether or not the last
+game is resumed at startup. Size and komi do not count, even when chosen by hand,
+because an engine sets them too. A comment, a name or a result alone counts, except
+that names and a result do not while an online game is followed: the site sends them
+before the first move. Older versions also saved empty boards. Such a record counts as
+absent: it neither opens nor replaces the exit record at startup.
 
 `GameEditSnapshot.holdsNoGame()` answers that. `Board.hasNothingToKeep()` answers
 another question, whether opening or resizing may replace the board, and therefore
 also counts what a trial, an undo or a redo can bring back.
 
-A game never waits for a record that cannot be recovered. Before it is written:
+`AutomaticRecords` decides which records a game may replace. The final save, the
+periodic save, the periodic slot used instead of the exit one and the promotion at
+startup all ask it before they replace anything.
 
-- While the last game has not been opened, the exit record is copied, for example
-  to `autoGame1-copy.sgf`. When recovery has not settled which record is the last
-  game, every record in question is copied and the intent is settled.
-- A record that cannot be copied is renamed as described below.
-- When the exit record can be neither kept nor replaced, for example because
-  another program holds it, the game goes to the periodic slot and its marker
-  makes the next start prefer it.
-- Only when that fails too, or the manifest cannot be written, does the save fail
-  and cancel shutdown. No record has been lost then.
+The last game is the one that a valid intent names, else the periodic record while it is
+marked as newer, else the exit record. When that slot is absent or empty, it is the other
+one.
+
+| The last game | What is kept before it or the other record is replaced |
+| --- | --- |
+| is whole, and was opened or is not wanted | nothing: this is ordinary use |
+| is whole, but should have opened and did not | the last game |
+| was deleted from the list | nothing |
+| is damaged, cannot be read, or the intent is damaged | both records |
+
+"Not wanted" means that resuming is off or that the app was started with a file. A whole
+record that was opened in this session needs no copy in any row.
+
+- A record is kept as a copy, for example `autoGame1-copy.sgf`, which is on the disk
+  before the record is replaced. One that is damaged or cannot be copied is renamed as
+  described below. An unchanged record is not copied again.
+- One that can be neither copied nor renamed, for example because another program holds
+  it, is not replaced. The manifest lists it as `save-auto-game-unkept-1` or `-2`, before
+  anything else is touched, and the game goes to the other slot. Every later save and
+  start tries to keep a listed record before it is replaced. The entry goes once the
+  record is kept, deleted from the list or gone. A missing or unusable entry means that
+  nothing is listed.
+- Only when both slots are taken this way, a damaged intent cannot be renamed, or the
+  manifest cannot be written, does the save fail and cancel shutdown. No record has been
+  lost then, and closing works again once the files are free.
+
+When the exit record can be read but never replaced, for example because it is read-only,
+every start with a new game can add one copy of the periodic record.
 
 #### Records that were deleted from the list
 
@@ -236,26 +259,24 @@ record in the same way, `SgfFileReader`, but two questions stay apart:
 - May it replace the exit record? Then it must also begin as an SGF game does,
   with `(;`. Its bytes are copied as they are, not the decoded text.
 
-A periodic record that may not replace the exit record, a record that cannot be
-opened when it is its turn, and an intent that is not valid are damaged: the whole
-content was read, so waiting cannot change that. A file that cannot be read, for
-example one that is locked, may still hold the game: it stays until a new game has
-to be saved, and is then renamed like a damaged one. Startup never moves a damaged
-record; its warning names the record and the new name. The next save of a game, or
-the next periodic save that would open the last game, reads it again and, when it is
-still damaged, renames it to `<name>.unreadable-backup`, with a number when that name
-is taken. It is never deleted. Recovery then continues as if the record were absent.
-An older record that can be opened is resumed only by a periodic save over an unchanged
-board. When the user has begun another game, the older record is copied instead.
+A record that fails the second question and an intent that is not valid are damaged: the
+whole content was read, so waiting cannot change that. A file that cannot be read may
+still hold the game. It stays until a new game has to be saved.
+
+Startup never moves a damaged record; its warning names the record and the new name. The
+next save of a game, or the next periodic save that would open the last game, reads it
+again and, when it is still damaged, renames it to `<name>.unreadable-backup`, with a
+number when that name is taken. It is never deleted. Recovery then continues as if the
+record were absent. An older record that can be opened is resumed only by a periodic save
+over an unchanged board. A fragment can itself be opened, so it is shown at every start and
+stays until a new game has to be saved.
 
 Every automatic record is written as UTF-8. When the one that a pending intent names is
 not, its content cannot be compared with the intent, but it may be the newest game with a
 damaged byte. It is therefore a damaged record, not one that never arrived.
 
-Without its intent nobody can tell which record is the newest, whatever the
-manifest says. Every existing slot is therefore copied, for example to
-`autoGame1-copy.sgf`, before the intent is renamed. An unchanged record is not
-copied again when the save is retried.
+Without its intent nobody can tell which record is the newest, whatever the manifest
+says. Both are therefore kept before the intent is renamed.
 
 User edits and newly opened games retain their normal ownership. Failure to
 capture that protective state does not enable automatic saving.
@@ -338,11 +359,14 @@ waiters retain interruption status after receiving the actual result.
   stale captures, authored edits and configuration ownership. Ordinary saved-list
   orphan/cursor behavior is characterized without claiming automatic repair.
 - `AutomaticRecordCombinationTest`: combinations of the board, both records, the
-  intent, the resume setting, a periodic save before the final one and a deletion from
-  the list. By default a subset in which any three of them meet in every possible way;
-  all 61,320 with `-Dkgnext.allCombinations=true`. Closing always succeeds, no game
-  that nothing newer replaces is lost, a deleted game does not open and a new game
-  opens at the next start.
+  intent, the way the app starts, a periodic save before the final one and a deletion
+  from the list. By default a subset in which any three of them meet in every possible
+  way; all 157,080 with `-Dkgnext.allCombinations=true`. Closing fails only while other
+  programs hold both records, no game that nothing newer replaces is lost, a deleted game
+  does not open, a new game opens at the next start, and records that are in order leave
+  no copies.
+- `AutomaticRecordKeepingTest`: several starts in a row, with held, damaged and empty
+  records, and 24 starts of ordinary use without a single copy.
 - `HumanSlGameControllerIntegrationTest`: automatic recovery uses the real
   Coach teardown and file loader to check blocked fallback writes, failed
   teardown/retry, and edits or configuration replacement during deferred reload.
