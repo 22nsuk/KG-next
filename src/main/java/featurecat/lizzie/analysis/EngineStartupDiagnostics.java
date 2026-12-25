@@ -2,6 +2,7 @@ package featurecat.lizzie.analysis;
 
 import featurecat.lizzie.analysis.remote.RemoteComputeConfig;
 import featurecat.lizzie.logging.EngineObservation;
+import featurecat.lizzie.logging.SharedCommand;
 import featurecat.lizzie.util.EngineThreadPolicy;
 import featurecat.lizzie.util.KataGoRuntimeHelper.NvidiaRuntimeStatus;
 import java.nio.file.Path;
@@ -203,7 +204,10 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
             .put("commandHidden", true);
       } else {
         launch.put(
-            "configuredCommand", launchText(EngineStartupDiagnostic.renderCommand(command), 16384));
+            "configuredCommand",
+            launchText(
+                EngineStartupDiagnostic.renderCommand(SharedCommand.of(command).arguments()),
+                16384));
       }
     }
 
@@ -261,7 +265,8 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
           builder.directory() == null
               ? Path.of("").toAbsolutePath()
               : builder.directory().toPath().toAbsolutePath();
-      List<String> command = builder.command();
+      SharedCommand shared = SharedCommand.of(builder.command());
+      List<String> command = shared.arguments();
       if (visibility.isHidden()) {
         // The final argv and its working directory are the hidden command after launch policy.
         launch
@@ -287,8 +292,19 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
           .put("environmentState", "final")
           .put("executable", launchText(command.get(0), 16384))
           .put("arguments", arguments)
-          .put("cwd", launchText(cwd.normalize().toString(), 16384))
+          .put("cwd", launchText(sharedDirectory(builder, cwd.normalize(), shared), 16384))
           .put("cwdSource", builder.directory() == null ? "inherited" : "explicit");
+    }
+
+    /** The launch can take its directory from any argument, so one only the account names is hidden. */
+    private static String sharedDirectory(
+        ProcessBuilder builder, Path directory, SharedCommand command) {
+      String text = directory.toString();
+      return builder.directory() == null
+              || !command.holdsAccount()
+              || command.arguments().stream().anyMatch(argument -> argument.contains(text))
+          ? text
+          : "<redacted>";
     }
 
     private String launchText(String value, int bytes) {

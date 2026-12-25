@@ -2,6 +2,7 @@ package featurecat.lizzie.analysis;
 
 import featurecat.lizzie.logging.ExportSanitizer;
 import featurecat.lizzie.logging.ObservationText;
+import featurecat.lizzie.logging.SharedCommand;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
@@ -50,9 +51,9 @@ public final class EngineStartupDiagnostic {
       if (visibility.isHidden()) {
         resolvedCommand = EngineCommandVisibility.HIDDEN_VALUE;
       } else if (command != null && !command.isBlank()) {
-        resolvedCommand = command.trim();
+        resolvedCommand = SharedCommand.of(command.trim()).text();
       } else if (commands != null && !commands.isEmpty()) {
-        resolvedCommand = renderCommand(commands);
+        resolvedCommand = renderCommand(SharedCommand.of(commands).arguments());
       }
     }
     boolean protectedTransport = transport != EngineStartupDiagnostics.Transport.OTHER;
