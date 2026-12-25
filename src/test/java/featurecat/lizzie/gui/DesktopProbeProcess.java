@@ -23,6 +23,10 @@ import javax.imageio.ImageIO;
 
 /** Owned, bounded JVM execution shared by the two production-window probes. */
 final class DesktopProbeProcess {
+  private static final int MAX_FAILURE_LENGTH = 300;
+  private static final Pattern LOCAL_PATH =
+      Pattern.compile("(?<![\\w.])(?:[A-Za-z]:)?[\\\\/][^\\s;,'\"]+");
+
   private DesktopProbeProcess() {}
 
   static void requireDisplay() {
@@ -153,7 +157,8 @@ final class DesktopProbeProcess {
       }
       Files.writeString(lifecycle, "exit=" + child.exitValue() + "\n", StandardOpenOption.APPEND);
       if (child.exitValue() != 0) {
-        throw new AssertionError("Desktop probe exited " + child.exitValue() + ": " + evidence);
+        throw new AssertionError("Desktop probe exited " + child.exitValue() + ": " + evidence
+            + "\n" + recordedFailure(result));
       }
       if (startupTimeoutSeconds > 0
           && !Files.isRegularFile(evidence.resolve("application-ready"))) {
@@ -209,6 +214,33 @@ final class DesktopProbeProcess {
         else throw cleanupError;
       }
     }
+  }
+
+  /**
+   * What the child recorded about its failure and its last phase. Without this, the reason is only
+   * in the evidence files, which a CI log does not show.
+   */
+  private static String recordedFailure(Path result) {
+    String failure = "failure=not recorded";
+    String phase = "unknown";
+    try {
+      if (Files.isRegularFile(result)) {
+        failure =
+            Files.readAllLines(result).stream()
+                .filter(line -> line.startsWith("failure="))
+                .findFirst()
+                .orElse(failure);
+      }
+      List<String> phases = Files.readAllLines(result.resolveSibling("phases.log"));
+      if (!phases.isEmpty()) phase = phases.get(phases.size() - 1).split(" ", 2)[1];
+    } catch (IOException | RuntimeException unreadable) {
+      failure += " (evidence unreadable: " + unreadable.getClass().getSimpleName() + ")";
+    }
+    failure = LOCAL_PATH.matcher(failure).replaceAll("<path>");
+    if (failure.length() > MAX_FAILURE_LENGTH) {
+      failure = failure.substring(0, MAX_FAILURE_LENGTH) + "...";
+    }
+    return "last phase=" + phase + "; " + failure;
   }
 
   static Set<Long> protectedProcessIds(ProcessHandle current) {
