@@ -1897,9 +1897,10 @@ public class Board {
   /**
    * Restores the primary without the other engine of the pair, and reads only its answers. If the
    * board changes before the primary has confirmed it, the new one follows. {@code settled} runs
-   * once, when the primary has confirmed the board or no restore can bring it there.
+   * once: with true when the primary has confirmed the board, with false when no restore can bring
+   * it there.
    */
-  public void resendMoveToPrimaryAlone(Leelaz primary, Runnable settled) {
+  public void resendMoveToPrimaryAlone(Leelaz primary, Consumer<Boolean> settled) {
     boolean queued = false;
     try {
       // In the queue even off the event thread: what navigation has queued starts from the board
@@ -1916,15 +1917,16 @@ public class Board {
         }
       }
     } finally {
-      if (!queued) settled.run();
+      if (!queued) settled.accept(false);
     }
   }
 
   private void restorePrimaryAlone(
-      Leelaz primary, HistoryNavigationRestore restore, Runnable settled) {
+      Leelaz primary, HistoryNavigationRestore restore, Consumer<Boolean> settled) {
     boolean again = false;
+    boolean confirmed = false;
     try {
-      boolean confirmed = !restore.execute() && !restore.skipSuccessfulDisposition;
+      confirmed = !restore.execute() && !restore.skipSuccessfulDisposition;
       synchronized (this) {
         again =
             !restore.capturedPrimaryIsCurrent()
@@ -1936,7 +1938,7 @@ public class Board {
     } catch (RuntimeException failure) {
       SwingUtilities.invokeLater(() -> showHistoryRestoreFailure(failure));
     } finally {
-      if (!again) settled.run();
+      if (!again) settled.accept(confirmed);
     }
     if (again) {
       try {

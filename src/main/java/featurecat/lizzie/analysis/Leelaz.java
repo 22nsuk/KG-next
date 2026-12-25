@@ -8273,6 +8273,7 @@ public class Leelaz {
     boolean notifyAutoPKAfterInfo = false;
     boolean notifyAutoPlayAfterInfo = false;
     AnalysisInfoSnapshot acceptedAnalysisInfoAfterInfo = null;
+    Runnable awaitedReply = null;
     EngineManager.DeferredEngineGamePrimaryPublication primaryPublicationAfterInfo = null;
     boolean treatCurrentInfoAsPrimary = false;
     int autoAnalyzeAfterInfo = 0;
@@ -8498,44 +8499,13 @@ public class Leelaz {
         }
         AwaitedEngineMove awaited = awaitedMoveReply;
         awaitedMoveReply = null;
-        if (awaited != null && awaited.accepts()) {
-          if (params.length > 1) {
-            if (params[1].toLowerCase().startsWith("resign")) {
-              awaited.resigned();
-              if (Lizzie.frame.playerIsBlack) {
-
-                if (msg == null || !msg.isVisible()) {
-                  msg = new Message();
-                  msg.setMessage(Lizzie.resourceBundle.getString("Leelaz.blackWinAiResign"));
-                  //     msg.setVisible(true);
-                }
-                GameInfo gameInfo = Lizzie.board.getHistory().getGameInfo();
-                gameInfo.setResult(Lizzie.resourceBundle.getString("Leelaz.blackWin"));
-                Lizzie.frame.setResult(Lizzie.resourceBundle.getString("Leelaz.blackWin"));
-
-              } else {
-                if (msg == null || !msg.isVisible()) {
-                  msg = new Message();
-                  msg.setMessage(Lizzie.resourceBundle.getString("Leelaz.whiteWinAiResign"));
-                  //     msg.setVisible(true);
-                }
-                GameInfo gameInfo = Lizzie.board.getHistory().getGameInfo();
-                gameInfo.setResult(Lizzie.resourceBundle.getString("Leelaz.whiteWin"));
-                Lizzie.frame.setResult(Lizzie.resourceBundle.getString("Leelaz.whiteWin"));
-              }
-              togglePonder();
-              return;
-            }
-
-            awaited.place(params[1]);
-            LizzieFrame.menu.toggleEngineMenuStatus(false, false);
-          }
-          if (!Lizzie.config.playponder) Lizzie.leelaz.nameCmdfornoponder();
+        if (awaited == null) {
+          if (shouldStopPonder) isPondering = false;
+          isThinking = false;
+        } else {
+          String reply = params.length > 1 ? params[1] : "";
+          awaitedReply = () -> settleAwaitedReply(awaited, reply, shouldStopPonder);
         }
-        if (shouldStopPonder) {
-          isPondering = false;
-        }
-        isThinking = false;
         if (isInputCommand && manualGenmoveRequestOwner == null) {
           isInputCommand = false;
         }
@@ -8598,36 +8568,11 @@ public class Leelaz {
               answered != null && answered.handler instanceof AwaitedEngineMove
                   ? (AwaitedEngineMove) answered.handler
                   : null;
-          if (awaited != null && awaited.accepts()) {
-            if (params[1].startsWith("resign")) {
-              awaited.resigned();
-              if (Lizzie.frame.playerIsBlack) {
-
-                if (msg == null || !msg.isVisible()) {
-                  msg = new Message();
-                  msg.setMessage(Lizzie.resourceBundle.getString("Leelaz.blackWinAiResign"));
-                }
-                GameInfo gameInfo = Lizzie.board.getHistory().getGameInfo();
-                gameInfo.setResult(Lizzie.resourceBundle.getString("Leelaz.blackWin"));
-                Lizzie.frame.setResult(Lizzie.resourceBundle.getString("Leelaz.blackWin"));
-
-              } else {
-                if (msg == null || !msg.isVisible()) {
-                  msg = new Message();
-                  msg.setMessage(Lizzie.resourceBundle.getString("Leelaz.whiteWinAiResign"));
-                }
-                GameInfo gameInfo = Lizzie.board.getHistory().getGameInfo();
-                gameInfo.setResult(Lizzie.resourceBundle.getString("Leelaz.whiteWin"));
-                Lizzie.frame.setResult(Lizzie.resourceBundle.getString("Leelaz.whiteWin"));
-              }
-              togglePonder();
-              return;
-            }
-            awaited.place(params[1]);
-            LizzieFrame.menu.toggleEngineMenuStatus(false, false);
-            if (!Lizzie.config.playponder) Lizzie.leelaz.nameCmdfornoponder();
+          if (awaited == null) isThinking = false;
+          else {
+            String reply = params[1];
+            awaitedReply = () -> settleAwaitedReply(awaited, reply, false);
           }
-          isThinking = false;
           if (isInputCommand) {
             isInputCommand = false;
           }
@@ -8652,6 +8597,7 @@ public class Leelaz {
       parseHeatMap(line);
     }
     }
+    if (awaitedReply != null) awaitedReply.run();
     if (primaryPublicationAfterInfo != null) {
       // Local info mutation has already released both the manager admission and this object's
       // monitor. Reclaim the route before PRIMARY publication so a same-binding successor cannot
@@ -21584,6 +21530,46 @@ public class Leelaz {
         admittingDesktopGenmove = false;
       }
     }
+  }
+
+  /**
+   * Uses or drops the reply. Not to be called with the monitor of this engine: whoever changes the
+   * board holds its lock while the engine is told, which needs that monitor.
+   */
+  private void settleAwaitedReply(AwaitedEngineMove awaited, String reply, boolean stopPonder) {
+    assert !Thread.holdsLock(this) : "waiting for the board while holding the monitor of the engine";
+    if (awaited.accepts()) {
+      if (reply.toLowerCase().startsWith("resign")) {
+        awaited.resigned();
+        showEngineResigned();
+        togglePonder();
+        return;
+      }
+      if (!reply.isEmpty()) {
+        awaited.place(reply);
+        LizzieFrame.menu.toggleEngineMenuStatus(false, false);
+      }
+      if (!Lizzie.config.playponder) Lizzie.leelaz.nameCmdfornoponder();
+    }
+    synchronized (this) {
+      if (stopPonder) isPondering = false;
+      // The user may have moved again in the meantime.
+      if (!awaited.isFollowedByAnotherRequest()) isThinking = false;
+    }
+  }
+
+  private void showEngineResigned() {
+    boolean black = Lizzie.frame.playerIsBlack;
+    if (msg == null || !msg.isVisible()) {
+      msg = new Message();
+      msg.setMessage(
+          Lizzie.resourceBundle.getString(
+              black ? "Leelaz.blackWinAiResign" : "Leelaz.whiteWinAiResign"));
+    }
+    String result =
+        Lizzie.resourceBundle.getString(black ? "Leelaz.blackWin" : "Leelaz.whiteWin");
+    Lizzie.board.getHistory().getGameInfo().setResult(result);
+    Lizzie.frame.setResult(result);
   }
 
   /** The {@code play} line that follows is the reply to {@code move}. */

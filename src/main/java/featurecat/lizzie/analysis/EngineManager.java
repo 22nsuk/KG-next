@@ -16364,7 +16364,13 @@ public class EngineManager {
             return;
           }
           handedOver = true;
-          board.resendMoveToPrimaryAlone(mirrorEngine, mirrorEngine::endMissedMoveRestore);
+          board.resendMoveToPrimaryAlone(
+              mirrorEngine,
+              confirmed -> {
+                mirrorEngine.endMissedMoveRestore();
+                // Only now does the primary take a request again.
+                if (confirmed) AwaitedEngineMove.askAgainIfUnanswered();
+              });
         }
       } finally {
         if (!handedOver) mirrorEngine.endMissedMoveRestore();

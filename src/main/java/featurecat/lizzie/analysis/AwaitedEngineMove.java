@@ -104,6 +104,15 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
     return accepted;
   }
 
+  /** Whether the same engine still owes a reply to a later request. */
+  boolean isFollowedByAnotherRequest() {
+    AwaitedEngineMove latest = current;
+    return latest != this
+        && latest != null
+        && latest.engine == engine
+        && latest.answering != null;
+  }
+
   /** The game is over, so no other engine has to answer. */
   void resigned() {
     if (current == this) current = null;

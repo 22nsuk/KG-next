@@ -2751,8 +2751,15 @@ class EngineManagerLifecycleReservationTest {
                   && (Lizzie.leelaz2 == null
                       || !Lizzie.leelaz2.isLoaded()
                       || known(Lizzie.leelaz2).equals(stones));
-      awaitCondition(settled, () -> "expected " + stones + ", " + this);
-      Thread.sleep(200L);
+      // Each round of a restore clears the engines again, so it takes some time to be sure.
+      long[] since = {System.nanoTime()};
+      awaitCondition(
+          () -> {
+            if (!settled.getAsBoolean()) since[0] = System.nanoTime();
+            return System.nanoTime() - since[0] > TimeUnit.MILLISECONDS.toNanos(200);
+          },
+          () -> "expected " + stones + ", " + this,
+          15);
       SwingUtilities.invokeAndWait(() -> {});
       assertTrue(settled.getAsBoolean(), () -> "did not stay at " + stones + ", " + this);
     }
@@ -3005,10 +3012,10 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
-  /** A was not told the move, so its choice would be one for the position before it. */
+  /** A is not told the move at first. Asked before its own restore, it would answer another one. */
   @Test
-  void aPrimaryThatMissedTheMoveIsNotAsked(@org.junit.jupiter.api.io.TempDir Path root)
-      throws Exception {
+  void aMoveMadeWhileTheSecondaryFailsToStartIsAnsweredOnce(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
     try (PairGame game = new PairGame(root, "KataGo", null)) {
       OrderedStartLeelaz secondary = game.created.get("B");
       secondary.holdNextStart();
@@ -3016,15 +3023,18 @@ class EngineManagerLifecycleReservationTest {
       game.change(() -> game.pair.manager.switchEngine(1, false));
       assertTrue(secondary.startRequested.await(10, TimeUnit.SECONDS));
       game.userPlays(2, 2);
+      assertEquals(0, game.timesAsked("A"));
       secondary.mayStart.countDown();
-      awaitCondition(
-          () ->
-              game.pair.manager.engineSwitchUiSnapshot(false).phase()
-                  == EngineManager.EngineSwitchUiPhase.FAILED);
-      Thread.sleep(300L);
-      SwingUtilities.invokeAndWait(() -> {});
+      game.awaitAsked("A", 1);
+      List<String> told = game.told("A", "");
+      String request = game.told("A", "genmove").get(0);
       assertTrue(
-          game.timesAsked("A") == 0 || game.told("A", "").contains("play B C17"), game::toString);
+          told.subList(0, told.indexOf(request)).stream()
+              .anyMatch(line -> line.contains("play B C17")),
+          told::toString);
+      game.replies("A", "Q16");
+      game.awaitEverywhere("{C17=B, Q16=W}");
+      assertEquals(1, game.timesAsked("A"));
     }
   }
 
@@ -3062,6 +3072,68 @@ class EngineManagerLifecycleReservationTest {
         game.replies("A", "R4");
         awaitCondition(() -> PairGame.shown().equals("{D16=B, R4=W}"), game::toString);
       }
+    }
+  }
+
+  /** The board is locked until A is told, which needs the monitor of A. */
+  @ParameterizedTest
+  @ValueSource(strings = {"KataGo", "Gnugo"})
+  void aReplyThatArrivesWhileTheMoveIsTakenBackStopsNothing(
+      String program, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, program, null)) {
+      OrderedStartLeelaz primary = game.created.get("A");
+      game.userPlays(2, 2);
+      game.awaitAsked("A", 1);
+      java.lang.management.ThreadMXBean threads =
+          java.lang.management.ManagementFactory.getThreadMXBean();
+      List<Object> heldByTheReader = new java.util.concurrent.CopyOnWriteArrayList<>();
+      primary.onUndo =
+          () -> {
+            long self = Thread.currentThread().getId();
+            try {
+              game.replies("A", "Q16");
+              awaitCondition(
+                  () -> {
+                    for (var thread : threads.dumpAllThreads(true, false)) {
+                      if (thread.getLockOwnerId() != self) continue;
+                      heldByTheReader.addAll(List.of(thread.getLockedMonitors()));
+                      return true;
+                    }
+                    return !primary.isThinking;
+                  });
+            } catch (IOException | InterruptedException failure) {
+              throw new AssertionError(failure);
+            }
+            // Going on with the monitor taken would stop both threads for good.
+            int engine = System.identityHashCode(primary);
+            for (Object held : heldByTheReader) {
+              assertFalse(
+                  ((java.lang.management.MonitorInfo) held).getIdentityHashCode() == engine,
+                  "the reader waits for the board and keeps the engine");
+            }
+          };
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.previousMove(true));
+      awaitCondition(() -> !primary.isThinking);
+      assertEquals("{}", PairGame.shown());
+    }
+  }
+
+  /** The reply to the move that was taken back is no reply to the next one. */
+  @ParameterizedTest
+  @ValueSource(strings = {"KataGo", "Gnugo"})
+  void aReplyToAMoveThatWasTakenBackDoesNotEndTheNextRequest(
+      String program, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, program, null)) {
+      game.userPlays(2, 2);
+      game.awaitAsked("A", 1);
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.previousMove(true));
+      game.userPlays(3, 3);
+      game.replies("A", "Q16");
+      game.awaitAsked("A", 2);
+      assertEquals("{D16=B}", PairGame.shown());
+      assertTrue(Lizzie.leelaz.isThinking);
+      game.replies("A", "R4");
+      awaitCondition(() -> PairGame.shown().equals("{D16=B, R4=W}"), game::toString);
     }
   }
 
@@ -12095,6 +12167,7 @@ class EngineManagerLifecycleReservationTest {
     private volatile CountDownLatch mayStart = new CountDownLatch(1);
     private volatile long startTimeoutMillis;
     private Runnable onReservation;
+    private volatile Runnable onUndo;
 
     private OrderedStartLeelaz(String command) throws IOException {
       super(command);
@@ -12113,6 +12186,12 @@ class EngineManagerLifecycleReservationTest {
       onReservation = null;
       if (once != null) once.run();
       return super.beginExclusiveGtpLifecycleReservation(owner);
+    }
+
+    @Override
+    public void undo(boolean addPlayer, boolean blackToPlay) {
+      if (onUndo != null) onUndo.run();
+      super.undo(addPlayer, blackToPlay);
     }
 
     private void holdNextStart() {
