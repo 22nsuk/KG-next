@@ -271,10 +271,12 @@ public class OnlineDialog extends JDialog {
   static final class LiveKomi {
     final double value;
     final boolean manuallyChanged;
+    private final String room;
 
-    private LiveKomi(double value, boolean manuallyChanged) {
+    private LiveKomi(double value, boolean manuallyChanged, String room) {
       this.value = value;
       this.manuallyChanged = manuallyChanged;
+      this.room = room;
     }
 
     /** The game of the room is on the board, or about to be put there. */
@@ -282,6 +284,7 @@ public class OnlineDialog extends JDialog {
       game.setKomiNoMenu(value);
       game.startOtherGame(manuallyChanged);
       if (manuallyChanged && !game.changedKomi) game.changeKomi();
+      game.setOnlineRoom(room);
     }
   }
 
@@ -987,14 +990,15 @@ public class OnlineDialog extends JDialog {
   private void prepareBoardForSync(int syncType) {
     String room = currentYikeSessionKey();
     boolean sameRoom = !Utils.isBlank(room) && room.equals(openedYikeRoom);
+    GameInfo displayed = Lizzie.board.getHistory().getGameInfo();
     openedYikeRoom = room;
     if (shouldClearBoardBeforeSync(hasActiveYikeSession(), syncType)) {
       Lizzie.board.clearForOnline();
-    } else if (isPublishedYikeGame(Lizzie.board.getHistory())) {
+    } else if (displayed.isOfOnlineRoom(room)) {
       // Another room was asked for in between, but the game of this one is still on the board.
       komiChoiceBeforeRoom = null;
     } else if (syncType != 99 && !sameRoom) {
-      komiChoiceBeforeRoom = Lizzie.board.getHistory().getGameInfo().komiChoice();
+      komiChoiceBeforeRoom = displayed.komiChoice();
     }
   }
 
@@ -1003,7 +1007,7 @@ public class OnlineDialog extends JDialog {
   }
 
   private LiveKomi displayedKomi(GameInfo current) {
-    return new LiveKomi(current.getKomi(), isKomiChosenForRoom(current));
+    return new LiveKomi(current.getKomi(), isKomiChosenForRoom(current), openedYikeRoom);
   }
 
   static boolean shouldClearBoardBeforeSync(boolean hasActiveSession, int syncType) {
@@ -1037,7 +1041,7 @@ public class OnlineDialog extends JDialog {
   LiveKomi resolveLiveKomi(GameInfo currentGameInfo, double remoteKomi) {
     return isKomiChosenForRoom(currentGameInfo)
         ? displayedKomi(currentGameInfo)
-        : new LiveKomi(remoteKomi, false);
+        : new LiveKomi(remoteKomi, false, openedYikeRoom);
   }
 
   private static GameInfo currentLiveGameInfo() {

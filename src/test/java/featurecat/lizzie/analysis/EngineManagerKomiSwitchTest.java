@@ -389,10 +389,7 @@ class EngineManagerKomiSwitchTest {
       case "an empty screen of another size" -> {
         ReadBoard reader = runScreenReader();
         reader.parseLine("start 13 13");
-        for (int row = 0; row < 13; row++) {
-          reader.parseLine("re=" + String.join(",", java.util.Collections.nCopies(13, "0")));
-        }
-        reader.parseLine("end");
+        showEmptyScreen(reader, 13);
         assertEquals(13, Board.boardWidth);
         assertTrue(board.getHistory().isEmptyBoard());
       }
@@ -527,6 +524,56 @@ class EngineManagerKomiSwitchTest {
                                                 type, "opening", inTheRoom, false, running)))));
   }
 
+  /**
+   * The user opens a record without a move while the other program is read, and an empty screen
+   * comes. It leaves the board as it is, so only what comes with it tells another game.
+   */
+  @ParameterizedTest(name = "{0}, {1}, {3}")
+  @MethodSource("emptyScreens")
+  void anEmptyScreenEndsTheOpenedRecordOnlyInAnotherGame(
+      String line, String held, double komi, boolean running) throws Exception {
+    if (running) target.run();
+    ReadBoard reader = runScreenReader();
+    reader.parseLine("start 19 19");
+    reader.parseLine("roomToken A");
+    showEmptyScreen(reader, 19);
+    hold(held);
+    // The title of the window cannot be read for a while.
+    showEmptyScreen(reader, 19);
+
+    if (!line.isEmpty()) reader.parseLine(line);
+    showEmptyScreen(reader, 19);
+
+    assertTrue(Lizzie.board.hasNothingToKeep());
+    manager.switchEngine(1, true);
+    manager.synchronization.run();
+    assertBothUse(komi);
+  }
+
+  private static Stream<Arguments> emptyScreens() {
+    // The reader sends "clear" when the window gets another size.
+    List<String> sameGame = List.of("", "roomToken A", "clear");
+    List<String> otherGame =
+        List.of("start 19 19", "forceRebuild", "roomToken B", "recordTitleFingerprint B");
+    return Stream.of(true, false)
+        .flatMap(
+            running ->
+                Stream.concat(sameGame.stream(), otherGame.stream())
+                    .flatMap(
+                        line ->
+                            Stream.of(
+                                Arguments.of(
+                                    line, "opening", sameGame.contains(line) ? 0.5 : 6.5, running),
+                                Arguments.of(line, "chosen", 4.5, running))));
+  }
+
+  private static void showEmptyScreen(ReadBoard reader, int size) {
+    for (int row = 0; row < size; row++) {
+      reader.parseLine("re=0" + ",0".repeat(size - 1));
+    }
+    reader.parseLine("end");
+  }
+
   /** The other program has cleared its board for a new game. The record that was open is over. */
   @ParameterizedTest
   @CsvSource({
@@ -539,23 +586,9 @@ class EngineManagerKomiSwitchTest {
     hold(held);
     if (held.equals("chosen")) Lizzie.board.place(3, 3);
     Lizzie.board.cleanedittemp();
-    var build =
-        ReadBoard.class.getDeclaredMethod(
-            "buildSnapshotHistory",
-            BoardHistoryList.class,
-            featurecat.lizzie.rules.BoardHistoryNode.class,
-            int[].class,
-            SyncSnapshotClassifier.SnapshotDelta.class);
-    build.setAccessible(true);
-    BoardHistoryList shown =
-        (BoardHistoryList)
-            build.invoke(
-                reader,
-                Lizzie.board.getHistory(),
-                Lizzie.board.getHistory().getStart(),
-                new int[19 * 19],
-                new SyncSnapshotClassifier(19, 19).new SnapshotDelta());
-    Lizzie.board.setHistory(shown);
+    reader.parseLine("start 19 19");
+    reader.parseLine("forceRebuild");
+    showEmptyScreen(reader, 19);
     assertTrue(Lizzie.board.hasNothingToKeep());
 
     manager.switchEngine(1, true);

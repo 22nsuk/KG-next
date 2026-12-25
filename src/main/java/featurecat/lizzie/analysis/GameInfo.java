@@ -16,6 +16,9 @@ public class GameInfo {
 
   /** Tells one choice of the user from another, also after the game went on to another board. */
   private Object komiChoice;
+
+  /** The online room that the game came from. */
+  private String onlineRoom = "";
   private boolean loaded;
 
   // Plain text; SGFParser owns decoding on import and escaping on serialization.
@@ -143,6 +146,7 @@ public class GameInfo {
    */
   public void startOtherGame(boolean keepsChoice) {
     loaded = false;
+    onlineRoom = "";
     if (keepsChoice) return;
     changedKomi = false;
     komiChoice = null;
@@ -156,10 +160,19 @@ public class GameInfo {
     return changedKomi || loaded;
   }
 
-  /** For a komi that goes on to another board: whether it is one of a record or of the user. */
+  public void setOnlineRoom(String room) {
+    onlineRoom = room;
+  }
+
+  public boolean isOfOnlineRoom(String room) {
+    return !room.isEmpty() && room.equals(onlineRoom);
+  }
+
+  /** For a komi that goes on to another board: whether it is one of a record, a room or the user. */
   public void copyKomiOriginFrom(GameInfo original) {
     changedKomi = original.changedKomi;
     komiChoice = original.komiChoice;
+    onlineRoom = original.onlineRoom;
     loaded = original.loaded;
   }
 

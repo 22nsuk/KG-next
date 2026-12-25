@@ -1324,6 +1324,28 @@ class OnlineDialogYikeSessionStateTest {
     }
   }
 
+  /** Another room that never answers does not take the komi away from the game on the board. */
+  @Test
+  void aChosenKomiStaysInAMergedRoomAfterAnotherOneWasAskedFor() throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      var dialog = dialogForYikeUrl("");
+      setField(dialog, "type", YikeUrlInfo.TYPE_OLD_LIVE_ROOM);
+      openRoom(dialog, 186538, YikeUrlInfo.TYPE_OLD_LIVE_ROOM);
+      receiveFirstData(dialog);
+      showRoom(dialog, 186538);
+      chooseKomi(4.5);
+
+      openRoom(dialog, 186539, YikeUrlInfo.TYPE_OLD_LIVE_ROOM);
+      openRoom(dialog, 186538, YikeUrlInfo.TYPE_OLD_LIVE_ROOM);
+      receiveFirstData(dialog);
+      assertEquals(4.5, Lizzie.board.getHistory().getGameInfo().getKomi());
+
+      openRoom(dialog, 186539, YikeUrlInfo.TYPE_OLD_LIVE_ROOM);
+      receiveFirstData(dialog);
+      assertEquals(6.5, Lizzie.board.getHistory().getGameInfo().getKomi());
+    }
+  }
+
   /** The room that was shown before stays the active one until the place of the new board is known. */
   @Test
   void aKomiChosenInARoomStaysWhenItIsOpenedAgainBeforeItIsActive() throws Exception {
