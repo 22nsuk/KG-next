@@ -898,6 +898,109 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** The entry gets a komi of 6.5. The new engine and the secondary follow the board. */
+  @ParameterizedTest
+  @CsvSource({
+    "pair, recorded, 19, 0.5", "single, recorded, 19, 0.5",
+    "pair, recorded without a move, 19, 0.5", "single, recorded without a move, 19, 0.5",
+    "pair, unrecorded, 19, 7.5", "single, unrecorded, 19, 7.5",
+    "pair, chosen, 19, 4.5", "single, chosen, 19, 4.5",
+    "pair, empty, 19, 6.5", "single, empty, 19, 6.5",
+    "pair, empty, 13, 6.5", "single, empty, 13, 6.5"
+  })
+  void theEditedPrimaryGivesItsKomiOnlyToAnEmptyBoard(
+      String mode,
+      String held,
+      int engineSize,
+      double komi,
+      @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    boolean paired = mode.equals("pair");
+    double previousDefaultKomi = GameInfo.DEFAULT_KOMI;
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      GameInfo.DEFAULT_KOMI = 7.5;
+      if (!paired) {
+        pair.manager.killThisEngines2();
+        Lizzie.leelaz2 = null;
+        Lizzie.config.extraMode = ExtraMode.Normal;
+      }
+      BoardHistoryList history = new BoardHistoryList(BoardData.empty(19, 19));
+      switch (held) {
+        case "recorded" -> history = historyWithStone(3, 3, 0.5);
+        case "recorded without a move" -> {
+          history.getGameInfo().markLoaded();
+          history.getGameInfo().setKomiNoMenu(0.5);
+        }
+        case "unrecorded" -> history = historyWithStone(3, 3, 7.5);
+        case "chosen" -> {
+          history.getGameInfo().setKomiNoMenu(4.5);
+          history.getGameInfo().changeKomi();
+        }
+        default -> history.getGameInfo().setKomiNoMenu(7.5);
+      }
+      pair.state.board.setHistory(history);
+      EngineData edited = pair.entry("P");
+      edited.komi = 6.5F;
+      edited.width = edited.height = engineSize;
+      edited.commands = edited.commands.replace(" -cp ", " -Dedited=true -cp ");
+      pair.save(edited, pair.entry("S"));
+      pair.awaitPair("P", paired ? "S" : null);
+      assertNotSame(pair.state.previousForegroundEngine, Lizzie.leelaz);
+      assertEquals(engineSize, Board.boardWidth);
+      assertEquals(komi, pair.state.board.getHistory().getGameInfo().getKomi());
+      // The board of this test only notes the komi that it would replay to both engines.
+      boolean replayed = pair.state.board.rootRestoreCount > 0;
+      double told = replayed ? pair.state.board.rootKomi : Lizzie.leelaz.komi;
+      assertEquals(komi, told);
+      if (paired && !replayed) assertEquals((float) komi, Lizzie.leelaz2.komi);
+      assertEquals(6.5, GameInfo.DEFAULT_KOMI);
+    } finally {
+      GameInfo.DEFAULT_KOMI = previousDefaultKomi;
+    }
+  }
+
+  /** The entry has a komi of 7.5. */
+  @ParameterizedTest
+  @CsvSource({"recorded, 0.5", "unrecorded, 6.5", "chosen, 4.5", "empty, 7.5"})
+  void aRestartGivesTheKomiOfTheEngineOnlyToAnEmptyBoard(
+      String held, double komi, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    double previousDefaultKomi = GameInfo.DEFAULT_KOMI;
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.manager.killThisEngines2();
+      Lizzie.leelaz2 = null;
+      Lizzie.config.extraMode = ExtraMode.Normal;
+      EngineData edited = pair.entry("P");
+      edited.commands = edited.commands.replace(" -cp ", " -Dedited=true -cp ");
+      pair.save(edited, pair.entry("S"));
+      pair.awaitPair("P", null);
+      BoardHistoryList history =
+          switch (held) {
+            case "recorded" -> historyWithStone(3, 3, 0.5);
+            case "unrecorded" -> historyWithStone(3, 3, 6.5);
+            default -> new BoardHistoryList(BoardData.empty(19, 19));
+          };
+      if (held.equals("chosen")) {
+        history.getGameInfo().setKomiNoMenu(4.5);
+        history.getGameInfo().changeKomi();
+      } else if (held.equals("empty")) {
+        history.getGameInfo().setKomiNoMenu(6.5);
+      }
+      pair.state.board.setHistory(history);
+      Leelaz engine = Lizzie.leelaz;
+      Object previousProcess = engine.captureEngineIncarnationFence();
+
+      pair.manager.reStartEngine();
+
+      pair.awaitPair("P", null);
+      assertSame(engine, Lizzie.leelaz);
+      assertFalse(engine.isCurrentLiveEngineIncarnation(previousProcess));
+      assertEquals(komi, pair.state.board.getHistory().getGameInfo().getKomi());
+      assertEquals((float) komi, Lizzie.leelaz.komi);
+    } finally {
+      GameInfo.DEFAULT_KOMI = previousDefaultKomi;
+    }
+  }
+
   /** A trial at the first move takes the moves off the board. Its snapshot has the only copy. */
   @Test
   void theGameBehindATrialStaysWhenThePrimaryIsBuiltAgain(
@@ -1142,6 +1245,39 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** The primary analyzes on. The secondary gets the board, with its komi, at the end of its start. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aKomiChosenWhileTheSecondaryStartsReachesBothEngines(
+      boolean processRuns, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      Map<String, OrderedStartLeelaz> created = pair.orderStarts();
+      pair.replaceBoth("A", "B", "C");
+      OrderedStartLeelaz started = created.get("B");
+      Files.delete(pair.state.startupGate);
+      Thread request = pair.requestHeldSecondary("added", started);
+      try {
+        if (processRuns) {
+          started.mayStart.countDown();
+          assertTrue(started.startCommandsSent.await(10, TimeUnit.SECONDS));
+        }
+
+        Lizzie.leelaz.komi(5.5);
+
+        assertEquals(5.5, Lizzie.board.getHistory().getGameInfo().getKomi());
+        awaitCondition(() -> pair.timesSent("komi 5.5") == 1);
+      } finally {
+        started.mayStart.countDown();
+        Files.writeString(pair.state.startupGate, "ready");
+        request.join();
+      }
+      pair.awaitChosen("B", false);
+      // The board of this test only notes the komi that it would replay to both engines.
+      boolean replayed = pair.state.board.rootRestoreCount > 0;
+      assertEquals(5.5, replayed ? pair.state.board.rootKomi : Lizzie.leelaz2.komi);
+    }
+  }
+
   /** The restore drops the move of the user, so the primary would answer without knowing it. */
   @ParameterizedTest
   @ValueSource(strings = {"added", "in place of another", "restarted"})
@@ -1350,9 +1486,7 @@ class EngineManagerLifecycleReservationTest {
                 pair.manager.engineSwitchUiSnapshot(false).phase()
                         == EngineManager.EngineSwitchUiPhase.FAILED
                     && !RunningPair.isBeingSynchronized(primary));
-        // As the dialog does.
-        game.setKomi(after);
-        primary.sendCommand("komi " + after);
+        assertTrue(Lizzie.board.chooseKomi(after));
         assertFalse(primary.genmove("W", false));
       } finally {
         mayRestore.countDown();
@@ -5832,7 +5966,7 @@ class EngineManagerLifecycleReservationTest {
   }
 
   @Test
-  void foregroundEngineSwitchPreservesSnapshotGameKomiBeforeTargetCommands() throws Exception {
+  void foregroundEngineSwitchKeepsCurrentGameKomiBesideFrozenSnapshotRoute() throws Exception {
     Leelaz previousEngine = Lizzie.leelaz;
     Board previousBoard = Lizzie.board;
     LizzieFrame previousFrame = Lizzie.frame;
@@ -5880,8 +6014,8 @@ class EngineManagerLifecycleReservationTest {
       current.isLoaded = true;
       target.started = true;
       target.isLoaded = true;
-      target.komi = 7.5f;
-      target.orikomi = 7.5f;
+      target.komi = 5.5f;
+      target.orikomi = 5.5f;
       current.onLifecycleReservation =
           () -> {
             history.getStart().getData().stones[Board.getIndex(3, 3)] = Stone.EMPTY;
@@ -5894,9 +6028,10 @@ class EngineManagerLifecycleReservationTest {
 
       manager.switchEngine(1, true);
 
-      assertEquals(6.5, history.getGameInfo().getKomi());
-      assertEquals(6.5f, target.komi);
-      assertTrue(target.commands.contains("komi 6.5"));
+      assertEquals(7.5, history.getGameInfo().getKomi());
+      assertEquals(7.5f, target.komi);
+      assertTrue(target.commands.contains("komi 7.5"));
+      assertFalse(target.commands.contains("komi 5.5"));
       assertNotNull(manager.synchronization);
       assertThrows(PreparedRestoreObserved.class, manager.synchronization::run);
       assertTrue(board.preparedRestoreReceived);
@@ -5918,7 +6053,7 @@ class EngineManagerLifecycleReservationTest {
   }
 
   @Test
-  void foregroundEngineSwitchFreezesOrdinaryKomiDecisionBeforeReservation() throws Exception {
+  void foregroundEngineSwitchFollowsKomiThatUserChoseBeforeExecution() throws Exception {
     Leelaz previousEngine = Lizzie.leelaz;
     Board previousBoard = Lizzie.board;
     LizzieFrame previousFrame = Lizzie.frame;
@@ -5961,9 +6096,10 @@ class EngineManagerLifecycleReservationTest {
 
       manager.switchEngine(1, true);
 
-      assertEquals(7.5f, target.komi);
-      assertTrue(target.commands.contains("komi 7.5"));
-      assertFalse(target.commands.contains("komi 6.5"));
+      assertEquals(6.5, board.getHistory().getGameInfo().getKomi());
+      assertEquals(6.5f, target.komi);
+      assertTrue(target.commands.contains("komi 6.5"));
+      assertFalse(target.commands.contains("komi 7.5"));
     } finally {
       if (manager.afterSync != null) {
         manager.afterSync.run();

@@ -4177,8 +4177,8 @@ public class EngineManager {
                 }
               };
         } else if (engineDt == selectedSecondaryData) {
+          // Only the first start of a primary engine sets the komi of the board and of new games.
           e.preload = true;
-          e.firstLoad = true;
         }
       }
       if (engineList != null) {
@@ -7707,6 +7707,8 @@ public class EngineManager {
         clearFailedRollbackRecovery(recovery);
         return;
       }
+      // An empty board may still have the komi of the engine that failed.
+      recovery.board.takeEngineKomi(recovery.engine.orikomi);
       synchronization =
           InitialEngineStartupSynchronization.captureRollback(
               recovery.engine, recovery.board, recovery.resumePonder, recovery.lifecycleOwner);
@@ -12260,6 +12262,14 @@ public class EngineManager {
     return true;
   }
 
+  /** Whether a switch stopped this engine for another one, which gets the board in its place. */
+  static boolean isStoppedForSwitch(Leelaz engine) {
+    EngineManager manager = Lizzie.engineManager;
+    EngineSwitchTransaction transaction =
+        manager == null ? null : manager.engineSwitchTransaction.get();
+    return transaction != null && transaction.previousEngine == engine && !engine.isStarted();
+  }
+
   private static void cancelAndReapBenchmark(Leelaz engine) {
     BenchmarkExecution execution = engine.benchmarkExecution();
     if (execution != null) {
@@ -12987,7 +12997,17 @@ public class EngineManager {
         LizzieFrame frame = Lizzie.frame;
         runEngineSwitchUiUpdate(frame::invalidateTrackingAnalysis);
       }
-      newEng.komi = preparedSwitch.targetKomi;
+      // The board decides on the komi only now as well. An engine that still has to start gives an
+      // empty board its own komi once it runs, so that a failed start leaves the board as it is.
+      synchronized (Lizzie.board) {
+        double gameKomi = Lizzie.board.getHistory().getGameInfo().getKomi();
+        if (isMain && targetAlreadyStarted) {
+          gameKomi = Lizzie.board.takeEngineKomi(newEng.orikomi);
+        } else if (isMain && Lizzie.board.takesEngineKomi()) {
+          gameKomi = newEng.orikomi;
+        }
+        newEng.komi = (float) gameKomi;
+      }
       if (targetAlreadyStarted
           && installedTransaction != null
           && isCurrentEngineSwitchTransaction(installedTransaction)
@@ -13025,9 +13045,6 @@ public class EngineManager {
         newEng.isCheckingName = true;
         newEng.sendCommand("name");
 
-        synchronized (Lizzie.board) {
-          Lizzie.board.getHistory().getGameInfo().setKomi(newEng.komi);
-        }
         Lizzie.config.leelaversion = newEng.version;
         var toolbar = LizzieFrame.toolbar;
         var frame = Lizzie.frame;
@@ -13261,17 +13278,11 @@ public class EngineManager {
                 resumePonder,
                 retainedLifecycleOwner);
     PreparedLifecycleRestore lifecycleRestore = lifecycleSynchronization.pendingRoute;
-    BoardFrame frame = lifecycleSynchronization.capturedFrame;
-    float targetKomi =
-        !isMain || frame.changedKomi || lifecycleRestore.exactRestore.isPresent()
-            ? (float) frame.komi
-            : targetEngine.orikomi;
     return new PreparedEngineSwitch(
         targetEngine,
         previousEngine,
         lifecycleRestore,
         lifecycleSynchronization,
-        targetKomi,
         explicitRestart,
         foregroundActivation);
   }
@@ -15312,7 +15323,6 @@ public class EngineManager {
     private final Leelaz previousEngine;
     private final Optional<ExactSnapshotEngineRestore.PreparedRestore> exactRestore;
     private final PreparedLifecycleRestore lifecycleRestore;
-    private final float targetKomi;
     private final boolean explicitRestart;
     private final boolean foregroundActivation;
     private final InitialEngineStartupSynchronization initialStartupSynchronization;
@@ -15325,7 +15335,6 @@ public class EngineManager {
         Leelaz previousEngine,
         PreparedLifecycleRestore lifecycleRestore,
         InitialEngineStartupSynchronization initialStartupSynchronization,
-        float targetKomi,
         boolean explicitRestart,
         boolean foregroundActivation) {
       this.targetEngine = targetEngine;
@@ -15334,7 +15343,6 @@ public class EngineManager {
       this.lifecycleRestore = lifecycleRestore;
       this.initialStartupSynchronization = initialStartupSynchronization;
       lifecycleRestore.initialStartupSynchronization = initialStartupSynchronization;
-      this.targetKomi = targetKomi;
       this.explicitRestart = explicitRestart;
       this.foregroundActivation = foregroundActivation;
     }
@@ -15538,7 +15546,6 @@ public class EngineManager {
     private final Leelaz rulesMirrorEngine;
     private long rulesPrimaryGeneration;
     private final boolean resumePonder;
-    private final boolean ensureRootReplayKomiTransport;
     private final Object lifecycleOwner;
     private Leelaz.LifecycleCompletionClaim completionClaim;
     private EngineLifecycleReservations reservations;
@@ -15585,7 +15592,6 @@ public class EngineManager {
         Leelaz mirrorEngine,
         Board board,
         boolean resumePonder,
-        boolean ensureRootReplayKomiTransport,
         Object retainedLifecycleOwner) {
       this.previousEngine = previousEngine;
       this.targetEngine = targetEngine;
@@ -15600,7 +15606,6 @@ public class EngineManager {
           Lizzie.capturePrimaryEngineGeneration(this.rulesPrimaryEngine);
       this.board = board;
       this.resumePonder = resumePonder;
-      this.ensureRootReplayKomiTransport = ensureRootReplayKomiTransport;
       this.lifecycleOwner = retainedLifecycleOwner == null ? new Object() : retainedLifecycleOwner;
     }
 
@@ -15631,7 +15636,7 @@ public class EngineManager {
       }
       InitialEngineStartupSynchronization coordination =
           new InitialEngineStartupSynchronization(
-              previousEngine, targetEngine, mirrorEngine, board, resumePonder, false, null);
+              previousEngine, targetEngine, mirrorEngine, board, resumePonder, null);
       try {
         coordination.beginSynchronizationBarriers();
         coordination.acquireReservation();
@@ -15665,7 +15670,7 @@ public class EngineManager {
       }
       InitialEngineStartupSynchronization coordination =
           new InitialEngineStartupSynchronization(
-              null, targetEngine, null, board, resumePonder, true, retainedLifecycleOwner);
+              null, targetEngine, null, board, resumePonder, retainedLifecycleOwner);
       try {
         coordination.beginSynchronizationBarriers();
         coordination.acquireReservation();
@@ -15716,7 +15721,6 @@ public class EngineManager {
               mirrorEngine,
               board,
               resumePonder,
-              true,
               retainedLifecycleOwner);
       try {
         coordination.beginSynchronizationBarriers();
@@ -15813,12 +15817,6 @@ public class EngineManager {
           board.resendMoveToEngine(targetEngine, false, route.exactRestore.orElseThrow());
         }
       } else {
-        if (ensureRootReplayKomiTransport) {
-          ensureRootReplayKomiCommand(targetEngine, route);
-          if (mirrorEngine != null) {
-            ensureRootReplayKomiCommand(mirrorEngine, route);
-          }
-        }
         route.executeRootReplay(board, false, engineGameInitialization);
       }
     }
@@ -15956,19 +15954,6 @@ public class EngineManager {
             engine.width = frameWidth;
             engine.height = frameHeight;
           });
-    }
-
-    private void ensureRootReplayKomiCommand(Leelaz engine, PreparedLifecycleRestore route) {
-      if (route.rootKomi == null) {
-        return;
-      }
-      float capturedKomi = (float) (route.rootKomi == 0.0 ? 0.0 : route.rootKomi);
-      if (Float.compare(engine.komi, capturedKomi) != 0) {
-        return;
-      }
-      String command = "komi " + (route.rootKomi == 0.0 ? "0" : route.rootKomi);
-      engine.withExactSnapshotRestoreAdmission(
-          route.admission, () -> engine.sendCapturedRestoreCommand(command));
     }
 
     private PreparedLifecycleRestore captureRoute(boolean forceRootReplay) {

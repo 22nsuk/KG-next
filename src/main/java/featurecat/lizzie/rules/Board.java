@@ -959,26 +959,40 @@ public class Board {
    * @param size
    */
   public void reopen(int width, int height) {
-    reopen(width, height, false, true);
+    reopen(width, height, false, true, KeptKomi.NONE);
   }
 
-  /** Gives the board the size of the online game that is being followed, and goes on following. */
-  public void reopenForOnline(int width, int height) {
-    reopen(width, height, false, false);
+  /** The same for the screen reader, which reads a game of another size from now on. */
+  public void reopenForReadBoard(int width, int height) {
+    reopen(width, height, false, true, KeptKomi.OTHER_GAME);
+  }
+
+  /**
+   * Gives the board the size of the online game that is being followed, and goes on following.
+   *
+   * @param keepsKomi whether the user chose the komi for that game
+   */
+  public void reopenForOnline(int width, int height, boolean keepsKomi) {
+    reopen(width, height, false, false, keepsKomi ? KeptKomi.OTHER_GAME : KeptKomi.NONE);
   }
 
   /**
    * Like {@link #reopen}, but only while the board has nothing to keep. The check and the change are
-   * one step, so a game that another thread has just loaded stays.
+   * one step, so a game that another thread has just loaded stays. So does a komi that no engine
+   * gave the board.
    *
    * @return whether the board was opened again
    */
   public boolean reopenIfEmpty(int width, int height) {
-    return reopen(width, height, true, true);
+    return reopen(width, height, true, true, KeptKomi.OWN);
   }
 
   private boolean reopen(
-      int width, int height, boolean onlyIfEmpty, boolean endsOnlineGame) {
+      int width,
+      int height,
+      boolean onlyIfEmpty,
+      boolean endsOnlineGame,
+      KeptKomi keptKomi) {
     width = (width >= 2) ? width : 19;
     height = (height >= 2) ? height : 19;
 
@@ -996,7 +1010,7 @@ public class Board {
       boardWidth = width;
       boardHeight = height;
       Zobrist.init();
-      forwarding = clearBoardState(false, endsOnlineGame);
+      forwarding = clearBoardState(false, endsOnlineGame, keptKomi);
       forceRefresh = true;
       forceRefresh2 = true;
     }
@@ -1018,7 +1032,7 @@ public class Board {
       forwarding =
           width == boardWidth && height == boardHeight
               ? clearBoardState(false)
-              : resizeOnlyBoard(width, height);
+              : resizeOnlyBoard(width, height, KeptKomi.NONE);
       game.accept(history);
     }
     forwarding.forward();
@@ -1027,14 +1041,15 @@ public class Board {
   public void reopenOnlyBoard(int width, int height) {
     EngineForwardingPlan forwarding;
     synchronized (this) {
-      forwarding = resizeOnlyBoard(width, height);
+      forwarding = resizeOnlyBoard(width, height, KeptKomi.NONE);
     }
     forwarding.forward();
   }
 
   /**
    * Gives the board this size only while it has nothing to keep. The check and the change are one
-   * step, so a game that another thread has just loaded stays.
+   * step, so a game that another thread has just loaded stays. So does a komi that no engine gave
+   * the board.
    *
    * @return the width and height of the board after that step
    */
@@ -1042,7 +1057,9 @@ public class Board {
     EngineForwardingPlan forwarding = EngineForwardingPlan.none();
     int[] size;
     synchronized (this) {
-      if (hasNothingToKeep()) forwarding = resizeOnlyBoard(width, height);
+      if (hasNothingToKeep()) {
+        forwarding = resizeOnlyBoard(width, height, KeptKomi.OWN);
+      }
       size = new int[] {boardWidth, boardHeight};
     }
     forwarding.forward();
@@ -1051,28 +1068,71 @@ public class Board {
 
   /**
    * Handicap and setup stones are in the first node, so a game may have no other. The only copy of
-   * a game may also be behind a trial or an undo. Clearing the board drops both. The board of an
-   * online game has the size of its room, also before the first move.
+   * a game may also be behind a trial, an undo or a redo. Clearing the board drops them. The board
+   * of an online game has the size of its room, also before the first move. Whose komi the board has
+   * is another question: {@link GameInfo#hasOwnKomi}.
    */
   public synchronized boolean hasNothingToKeep() {
     boolean behindTrial = Lizzie.frame != null && Lizzie.frame.getTrialSnapshot() != null;
     return history != null
         && history.isEmptyBoard()
+        && !history.getStart().next(true).isPresent()
         && history.noStoneBoard()
         && !behindTrial
         && !canUndoEdit()
+        && !canRedoEdit()
         && !LizzieFrame.urlSgf;
   }
 
+  /**
+   * Whether the primary engine may give this board its own komi. The komi of a game stays, whether
+   * or not the file recorded one, and so does a komi that the user chose on an empty board.
+   */
+  public synchronized boolean takesEngineKomi() {
+    return hasNothingToKeep() && !history.getGameInfo().hasOwnKomi();
+  }
+
+  /**
+   * Gives the board this komi only while it takes one from an engine. The check and the change are
+   * one step, so the komi of a game that another thread has just loaded stays.
+   *
+   * @return the komi of the board after that step
+   */
+  public synchronized double takeEngineKomi(double komi) {
+    GameInfo info = getHistory().getGameInfo();
+    if (takesEngineKomi()) info.setKomi(komi);
+    return info.getKomi();
+  }
+
+  /** Which komi stays when the board is cleared, in place of the one that the engine gives it. */
+  private enum KeptKomi {
+    /** The cleared board is for another game. */
+    NONE,
+    /** Only one that belongs to the game. */
+    OWN,
+    /** Always, but the game does not go on, so its record is over. */
+    OTHER_GAME,
+    /** Always, because the same game goes on. */
+    ANY;
+
+    private boolean keeps(GameInfo info) {
+      return switch (this) {
+        case NONE -> false;
+        case OWN -> info.hasOwnKomi();
+        case OTHER_GAME, ANY -> true;
+      };
+    }
+  }
+
   /** Called under the Board monitor. The caller forwards the plan after releasing it. */
-  private EngineForwardingPlan resizeOnlyBoard(int width, int height) {
+  private EngineForwardingPlan resizeOnlyBoard(int width, int height, KeptKomi keptKomi) {
     width = (width >= 2) ? width : 19;
     height = (height >= 2) ? height : 19;
     if (width == boardWidth && height == boardHeight) return EngineForwardingPlan.none();
     boardWidth = width;
     boardHeight = height;
     Zobrist.init();
-    EngineForwardingPlan forwarding = clearBoardState(false);
+    EngineForwardingPlan forwarding = clearBoardState(false, true, keptKomi);
     forceRefresh = true;
     forceRefresh2 = true;
     return forwarding;
@@ -1867,7 +1927,7 @@ public class Board {
       boolean confirmed = !restore.execute() && !restore.skipSuccessfulDisposition;
       synchronized (this) {
         again =
-            !restore.isCurrent()
+            !restore.capturedPrimaryIsCurrent()
                 && Lizzie.board == this
                 && isCapturedPrimaryReady(primary)
                 && Lizzie.capturePrimaryEngineGeneration(primary) == restore.primaryEngineGeneration;
@@ -1946,14 +2006,11 @@ public class Board {
     }
   }
 
+  /** Sent even if the engine seems to have it: a new process or an analysis can have another. */
   private void syncRestoreKomi(Leelaz engine, double komi) {
-    float normalizedKomi = (float) (komi == 0.0 ? 0.0 : komi);
     synchronized (engine) {
-      if (Float.compare(engine.komi, normalizedKomi) == 0) {
-        return;
-      }
       engine.sendCapturedRestoreCommand("komi " + (komi == 0.0 ? "0" : komi));
-      engine.komi = normalizedKomi;
+      engine.komi = (float) (komi == 0.0 ? 0.0 : komi);
     }
   }
 
@@ -2264,19 +2321,6 @@ public class Board {
       return;
     }
     Lizzie.leelaz.syncKomiForCurrentGame(currentHistory.getGameInfo().getKomi());
-  }
-
-  private Optional<Double> captureNonDefaultCurrentGameKomi(Leelaz engine) {
-    return nonDefaultCurrentGameKomiForSync(engine, captureCurrentGameKomi());
-  }
-
-  private Optional<Double> nonDefaultCurrentGameKomiForSync(
-      Leelaz engine, Optional<Double> currentGameKomi) {
-    if (engine == null || Float.isNaN(engine.komi)) {
-      return Optional.empty();
-    }
-    return currentGameKomi
-        .filter(gameKomi -> Double.compare(gameKomi, GameInfo.DEFAULT_KOMI) != 0);
   }
 
   private Optional<Double> captureCurrentGameKomi() {
@@ -3623,51 +3667,30 @@ public class Board {
     }
   }
 
-  /** The commands that bring an engine to the current position, as the game was when captured. */
-  private record RestoreCommands(
-      Leelaz.PositionRestore position,
-      CommandKind kind,
-      boolean unsupportedSetup,
-      Runnable send,
-      Runnable discard) {}
-
-  private enum CommandKind {
-    /** The whole position, with komi and handicap. */
-    SETUP,
-    /** The whole position as moves from the empty board, with the komi if it is not the default. */
-    FROM_ROOT,
-    /** Only the moves between two positions, which must not be sent twice. */
-    TRANSITION
-  }
-
-  private interface RestoreCapture {
-    /** After {@code earlierKomiSent} even the default komi must be named. */
-    RestoreCommands capture(boolean earlierKomiSent);
-  }
-
   /**
    * Brings the captured engines to the position that was current when it was created. It is the one
-   * place that decides whether what was captured still holds. A later selection of PRIMARY, board or
-   * position ends it, because whoever changed that restores the engine anew. Nobody does after a
-   * change of komi or handicap, which the commands also contain, so it captures them again. The
-   * rules of the engine are not in the commands: they are compared when the commands are sent.
+   * place that decides whether what was captured still holds when its turn comes. Another selection
+   * of PRIMARY, board or position ends it, because whoever changed that restores the engine anew.
+   * Nobody does so for a changed komi, so the new one follows the commands. The handicap changes
+   * only with the board. Rules are not among the commands, so no choice of them is taken back.
    */
   private static final class HistoryNavigationRestore {
     private final Board owner;
     private final Leelaz primaryEngine;
     private final Leelaz capturedMirror;
+    private final boolean rootRestore;
     private final long primaryEngineGeneration;
     private final BoardHistoryNode targetNode;
+    private final long boardRevision;
     private final boolean secondarySlot;
     private final int boardWidth;
     private final int boardHeight;
     private final boolean blackToPlay;
-    private final RestoreCapture capture;
+    private final Optional<Double> gameKomi;
+    private final Leelaz.PositionRestore positionRestore;
+    private final Runnable restore;
+    private final Runnable discard;
     private final Runnable successfulDisposition;
-    private RestoreCommands commands;
-    private long boardRevision;
-    private GameInfo gameInfo;
-    private long gameInfoRevision;
     private boolean skipSuccessfulDisposition;
     private PendingAlignment alignment;
 
@@ -3675,30 +3698,28 @@ public class Board {
         Board owner,
         Leelaz primaryEngine,
         Leelaz capturedMirror,
+        Leelaz.PositionRestore positionRestore,
+        boolean rootRestore,
         long primaryEngineGeneration,
-        RestoreCapture capture,
+        Runnable restore,
+        Runnable discard,
         Runnable successfulDisposition) {
       this.owner = owner;
       this.primaryEngine = primaryEngine;
       this.capturedMirror = capturedMirror;
+      this.rootRestore = rootRestore;
       this.primaryEngineGeneration = primaryEngineGeneration;
       this.targetNode = owner.history.getCurrentHistoryNode();
+      this.boardRevision = owner.getContextRevision();
       this.secondarySlot = primaryEngine == Lizzie.leelaz2;
       this.boardWidth = Board.boardWidth;
       this.boardHeight = Board.boardHeight;
       this.blackToPlay = targetNode.getData().blackToPlay;
-      this.capture = capture;
+      this.gameKomi = owner.captureCurrentGameKomi();
+      this.positionRestore = positionRestore;
+      this.restore = restore;
+      this.discard = discard;
       this.successfulDisposition = successfulDisposition;
-      captureCommands(false);
-    }
-
-    private void captureCommands(boolean earlierKomiSent) {
-      // Before the commands: a change while they are captured must not look like a part of them.
-      gameInfo = owner.history.getGameInfo();
-      gameInfoRevision = gameInfo == null ? 0 : gameInfo.rulesMetadataRevision();
-      commands = capture.capture(earlierKomiSent);
-      // The capture itself may advance the revision, when no engine can take the setup.
-      boardRevision = owner.getContextRevision();
     }
 
     private HistoryNavigationRestore ownNavigationAlignment() {
@@ -3712,38 +3733,7 @@ public class Board {
       return this;
     }
 
-    private boolean isCurrent() {
-      return positionIsCurrent() && gameInfoIsCurrent();
-    }
-
-    private boolean gameInfoIsCurrent() {
-      if (commands != null && commands.kind() == CommandKind.TRANSITION) return true;
-      GameInfo current = owner.history.getGameInfo();
-      return current == gameInfo
-          && (current == null || current.rulesMetadataRevision() == gameInfoRevision);
-    }
-
-    /** Captures the commands for the current game. False if the engine cannot take them now. */
-    private boolean captureCommandsAgain(boolean earlierKomiSent) {
-      synchronized (owner) {
-        abandonCommands();
-        if (!positionIsCurrent()
-            || !owner.submitOrdinaryEngineForwarding(primaryEngine, () -> true)) {
-          return false;
-        }
-        captureCommands(earlierKomiSent);
-        return commands != null;
-      }
-    }
-
-    private void abandonCommands() {
-      if (commands == null) return;
-      commands.discard().run();
-      commands.position().cancel();
-      commands = null;
-    }
-
-    private boolean positionIsCurrent() {
+    private boolean capturedPrimaryIsCurrent() {
       return (primaryEngineGeneration < 0
               || Lizzie.capturePrimaryEngineGeneration(primaryEngine) == primaryEngineGeneration)
           && Lizzie.board == owner
@@ -3759,31 +3749,47 @@ public class Board {
       boolean confirmed = false;
       try {
         owner.beforeHistoryNavigationRestoreExecution();
-        for (boolean sentBefore = false; ; sentBefore = true) {
-          if (!positionIsCurrent()) {
-            abandonCommands();
-            return true;
-          }
-          boolean submitted =
-              ((commands != null && gameInfoIsCurrent()) || captureCommandsAgain(sentBefore))
-                  && owner.submitOrdinaryEngineForwarding(
-                      primaryEngine,
-                      () -> {
-                        commands.position().execute(commands.send());
-                        return true;
-                      });
-          if (!submitted) {
-            abandonCommands();
-            skipSuccessfulDisposition = true;
-            return false;
-          }
-          confirmed = commands.position().confirmAndPublish(this::publishConfirmedPosition);
-          // The engine answered for the game that it was sent, which may have changed since.
-          if (confirmed || gameInfoIsCurrent()) return !confirmed;
-          commands = null;
+        if (!capturedPrimaryIsCurrent()) {
+          discard.run();
+          positionRestore.cancel();
+          return true;
         }
+        boolean submitted =
+            owner.submitOrdinaryEngineForwarding(
+                primaryEngine,
+                () -> {
+                  positionRestore.execute(
+                      () -> {
+                        restore.run();
+                        sendKomiChangedMeanwhile();
+                      });
+                  return true;
+                });
+        if (!submitted) {
+          discard.run();
+          positionRestore.cancel();
+          skipSuccessfulDisposition = true;
+          return false;
+        }
+        confirmed = positionRestore.confirmAndPublish(this::publishConfirmedPosition);
+        return !confirmed;
       } finally {
         if (!confirmed) discardPendingPonder();
+      }
+    }
+
+    /** The restore brings the komi that the game had when it was prepared. */
+    private void sendKomiChangedMeanwhile() {
+      synchronized (owner) {
+        Optional<Double> komi = owner.captureCurrentGameKomi();
+        if (komi.isEmpty() || komi.equals(gameKomi)) return;
+        String command = "komi " + komi.get();
+        Runnable send = () -> {
+          replayRootCommand(primaryEngine, command);
+          if (capturedMirror != null) replayRootCommand(capturedMirror, command);
+        };
+        if (primaryEngineGeneration < 0) send.run();
+        else Lizzie.runIfPrimaryEngine(primaryEngine, primaryEngineGeneration, send);
       }
     }
 
@@ -3797,7 +3803,7 @@ public class Board {
     }
 
     private boolean publishConfirmedPosition() {
-      if (commands.kind() == CommandKind.FROM_ROOT) {
+      if (rootRestore) {
         primaryEngine.width = boardWidth;
         primaryEngine.height = boardHeight;
         if (capturedMirror != null) {
@@ -3805,10 +3811,9 @@ public class Board {
           capturedMirror.height = boardHeight;
         }
       }
-      if (!gameInfoIsCurrent()) return false;
       if (alignment != null) {
         synchronized (owner) {
-          if (owner.pendingAlignment != alignment || !positionIsCurrent()
+          if (owner.pendingAlignment != alignment || !capturedPrimaryIsCurrent()
               || owner.captureHistoryNavigationMirrorEngine(primaryEngine) != capturedMirror) {
             return false;
           }
@@ -3822,7 +3827,7 @@ public class Board {
     private void applySuccessfulDisposition() {
       synchronized (owner) {
         if (skipSuccessfulDisposition || successfulDisposition == null) return;
-        if (!positionIsCurrent()) {
+        if (!capturedPrimaryIsCurrent()) {
           discardPendingPonder();
           return;
         }
@@ -4254,40 +4259,15 @@ public class Board {
     Runnable successfulDisposition =
         preservePonder ? navigationPonderDisposition(engine, primaryEngineGeneration) : null;
     Leelaz mirrorEngine = captureHistoryNavigationMirrorEngine(engine);
-    HistoryNavigationRestore restore =
-        new HistoryNavigationRestore(
-            this,
-            engine,
-            mirrorEngine,
-            primaryEngineGeneration,
-            earlierKomiSent ->
-                captureHistoryNavigationCommands(
-                    engine,
-                    mirrorEngine,
-                    targetNode,
-                    primaryEngineGeneration,
-                    stepIn,
-                    earlierKomiSent),
-            successfulDisposition);
-    return restore.commands.unsupportedSetup() ? restore : restore.ownNavigationAlignment();
-  }
-
-  private RestoreCommands captureHistoryNavigationCommands(
-      Leelaz engine,
-      Leelaz mirrorEngine,
-      BoardHistoryNode targetNode,
-      long primaryEngineGeneration,
-      boolean stepIn,
-      boolean earlierKomiSent) {
+    Leelaz.ExactSnapshotRestoreAdmission admission =
+        engine.captureHistoryNavigationExactSnapshotRestoreAdmission(mirrorEngine);
     Optional<ExactSnapshotEngineRestore.PreparedRestore> preparedRestore =
-        prepareEngineHistoryRestore(
-            engine.captureHistoryNavigationExactSnapshotRestoreAdmission(mirrorEngine), targetNode);
+        prepareEngineHistoryRestore(admission, targetNode);
     if (preparedRestore.isPresent()) {
       ExactSnapshotEngineRestore.PreparedRestore exact = preparedRestore.get();
-      return new RestoreCommands(
-          engine.capturePositionRestore(mirrorEngine),
-          CommandKind.SETUP,
-          exact.hasUnsupportedSetup(),
+      HistoryNavigationRestore restore = new HistoryNavigationRestore(
+          this, engine, mirrorEngine, engine.capturePositionRestore(mirrorEngine), false,
+          primaryEngineGeneration,
           () -> {
             if (stepIn && !Lizzie.runIfPrimaryEngine(engine, primaryEngineGeneration, engine::notPondering)) {
               exact.discard();
@@ -4295,18 +4275,22 @@ public class Board {
             }
             exact.execute();
           },
-          exact::discard);
+          exact::discard, successfulDisposition);
+      return exact.hasUnsupportedSetup() ? restore : restore.ownNavigationAlignment();
     }
-    List<String> fallbackCommands =
-        captureRootRestoreCommands(engine, mirrorEngine, getMoveList(), earlierKomiSent);
-    return new RestoreCommands(
+    List<String> fallbackCommands = captureRootRestoreCommands(engine, mirrorEngine, getMoveList());
+    return new HistoryNavigationRestore(
+        this,
+        engine,
+        mirrorEngine,
         engine.capturePositionRestore(mirrorEngine),
-        CommandKind.FROM_ROOT,
-        false,
+        true,
+        primaryEngineGeneration,
         () ->
             restoreEnginePositionFromRoot(
                 engine, mirrorEngine, fallbackCommands, primaryEngineGeneration),
-        () -> {});
+        () -> {},
+        successfulDisposition).ownNavigationAlignment();
   }
 
   /** Goes to the next coordinate, thread safe */
@@ -4451,30 +4435,25 @@ public class Board {
       if (!submitOrdinaryEngineForwarding(engine, () -> true)) return;
       long generation = Lizzie.capturePrimaryEngineGeneration(engine);
       Runnable disposition = navigationPonderDisposition(engine, generation);
+      ExactSnapshotEngineRestore.PreparedRestore exact =
+          prepareEngineHistoryRestore(
+                  engine.captureHistoryNavigationExactSnapshotRestoreAdmission(mirror), node)
+              .orElseThrow();
       restore =
           new HistoryNavigationRestore(
               this,
               engine,
               mirror,
+              engine.capturePositionRestore(mirror),
+              false,
               generation,
-              earlierKomiSent -> {
-                ExactSnapshotEngineRestore.PreparedRestore exact =
-                    prepareEngineHistoryRestore(
-                            engine.captureHistoryNavigationExactSnapshotRestoreAdmission(mirror),
-                            node)
-                        .orElseThrow();
-                return new RestoreCommands(
-                    engine.capturePositionRestore(mirror),
-                    CommandKind.SETUP,
-                    exact.hasUnsupportedSetup(),
-                    () -> {
-                      engine.notPondering();
-                      exact.execute();
-                    },
-                    exact::discard);
+              () -> {
+                engine.notPondering();
+                exact.execute();
               },
+              exact::discard,
               disposition);
-      if (node == history.getCurrentHistoryNode() && !restore.commands.unsupportedSetup()) {
+      if (node == history.getCurrentHistoryNode() && !exact.hasUnsupportedSetup()) {
         restore.ownNavigationAlignment();
       }
     }
@@ -4525,78 +4504,56 @@ public class Board {
       if (!submitOrdinaryEngineForwarding(engine, () -> true)) return null;
       if (handback != null && (!handback.isCurrent() || engine != Lizzie.leelaz)) return null;
       boolean resumePonder = handback == null && engine.isPondering();
-      HistoryNavigationRestore[] created = new HistoryNavigationRestore[1];
+      Optional<ExactSnapshotEngineRestore.PreparedRestore> exact =
+          fromRoot
+              ? Optional.empty()
+              : prepareEngineHistoryRestore(
+                  engine.captureBoardSyncExactSnapshotRestoreAdmission(mirror),
+                  history.getCurrentHistoryNode());
+      Runnable commands;
+      Runnable discard;
+      if (exact.isPresent()) {
+        commands = exact.get()::execute;
+        discard = exact.get()::discard;
+      } else {
+        List<String> frozenCommands =
+            captureRootRestoreCommands(
+                engine, mirror, fallbackMoves == null ? getMoveList() : fallbackMoves);
+        commands = () -> replayCommandsToFrozenRestoreTargets(engine, mirror, frozenCommands);
+        discard = () -> {};
+      }
+      Leelaz.PositionRestore position = handback == null
+          ? engine.capturePositionRestore(mirror)
+          : engine.capturePositionRestoreForPonder(mirror, handback);
+      if (position == null) {
+        discard.run();
+        return null;
+      }
       Runnable disposition =
           loadEngine
               ? () -> Lizzie.initializeAfterVersionCheck(isEngineGame, engine)
               : resumePonder ? engine::ponder : null;
       if (handback != null) {
         BoardHistoryNode node = history.getCurrentHistoryNode();
+        long revision = getContextRevision();
         disposition = () -> SwingUtilities.invokeLater(() -> {
-          if (Lizzie.board == this && getContextRevision() == created[0].boardRevision
+          if (Lizzie.board == this && getContextRevision() == revision
               && history.getCurrentHistoryNode() == node
               && captureHistoryNavigationMirrorEngine(engine) == mirror && handback.isCurrent())
             confirmed.run();
         });
       }
-      created[0] =
-          new HistoryNavigationRestore(
-              this,
-              engine,
-              mirror,
-              handback == null
-                  ? Lizzie.capturePrimaryEngineGeneration(engine)
-                  : handback.generation(),
-              earlierKomiSent ->
-                  captureEnginePositionCommands(
-                      engine, mirror, fallbackMoves, fromRoot, handback, earlierKomiSent),
-              disposition);
-      return created[0].commands == null ? null : created[0];
+      return new HistoryNavigationRestore(
+          this,
+          engine,
+          mirror,
+          position,
+          exact.isEmpty(),
+          handback == null ? Lizzie.capturePrimaryEngineGeneration(engine) : handback.generation(),
+          commands,
+          discard,
+          disposition);
     }
-  }
-
-  private RestoreCommands captureEnginePositionCommands(
-      Leelaz engine,
-      Leelaz mirror,
-      ArrayList<Movelist> fallbackMoves,
-      boolean fromRoot,
-      PonderResume handback,
-      boolean earlierKomiSent) {
-    Optional<ExactSnapshotEngineRestore.PreparedRestore> exact =
-        fromRoot
-            ? Optional.empty()
-            : prepareEngineHistoryRestore(
-                engine.captureBoardSyncExactSnapshotRestoreAdmission(mirror),
-                history.getCurrentHistoryNode());
-    Runnable commands;
-    Runnable discard;
-    if (exact.isPresent()) {
-      commands = exact.get()::execute;
-      discard = exact.get()::discard;
-    } else {
-      List<String> frozenCommands =
-          captureRootRestoreCommands(
-              engine,
-              mirror,
-              fallbackMoves == null ? getMoveList() : fallbackMoves,
-              earlierKomiSent);
-      commands = () -> replayCommandsToFrozenRestoreTargets(engine, mirror, frozenCommands);
-      discard = () -> {};
-    }
-    Leelaz.PositionRestore position =
-        handback == null
-            ? engine.capturePositionRestore(mirror)
-            : engine.capturePositionRestoreForPonder(mirror, handback);
-    if (position == null) {
-      discard.run();
-      return null;
-    }
-    return new RestoreCommands(
-        position,
-        exact.isPresent() ? CommandKind.SETUP : CommandKind.FROM_ROOT,
-        exact.isPresent() && exact.get().hasUnsupportedSetup(),
-        commands,
-        discard);
   }
 
   private void replayMovesToEngine(Leelaz engine, ArrayList<Movelist> moves) {
@@ -4617,7 +4574,7 @@ public class Board {
   }
 
   private List<String> captureRootRestoreCommands(
-      Leelaz engine, Leelaz mirror, ArrayList<Movelist> moves, boolean nameDefaultKomi) {
+      Leelaz engine, Leelaz mirror, ArrayList<Movelist> moves) {
     List<String> commands = new ArrayList<>();
     int width = boardWidth;
     int height = boardHeight;
@@ -4627,13 +4584,7 @@ public class Board {
       commands.add(
           width == height ? "boardsize " + width : "rectangular_boardsize " + width + " " + height);
     }
-    captureNonDefaultCurrentGameKomi(engine)
-        .or(
-            () ->
-                nameDefaultKomi && !Float.isNaN(engine.komi)
-                    ? captureCurrentGameKomi()
-                    : Optional.empty())
-        .ifPresent(komi -> commands.add("komi " + komi));
+    captureCurrentGameKomi().ifPresent(komi -> commands.add("komi " + komi));
     commands.add("clear_board");
     commands.addAll(captureHistoryNavigationRootReplayCommands(moves));
     return List.copyOf(commands);
@@ -4660,9 +4611,9 @@ public class Board {
           engine,
           primaryEngineGeneration,
           () -> {
-            engine.sendCommandNoLeelaz2(command);
+            replayRootCommand(engine, command);
             if (mirrorEngine != null) {
-              mirrorEngine.sendCommandNoLeelaz2(command);
+              replayRootCommand(mirrorEngine, command);
             }
           })) {
         return;
@@ -4675,10 +4626,17 @@ public class Board {
   private void replayCommandsToFrozenRestoreTargets(
       Leelaz engine, Leelaz mirrorEngine, List<String> commands) {
     for (String command : commands) {
-      engine.sendCommandNoLeelaz2(command);
+      replayRootCommand(engine, command);
       if (mirrorEngine != null) {
-        mirrorEngine.sendCommandNoLeelaz2(command);
+        replayRootCommand(mirrorEngine, command);
       }
+    }
+  }
+
+  private static void replayRootCommand(Leelaz engine, String command) {
+    engine.sendCommandNoLeelaz2(command);
+    if (command.startsWith("komi ")) {
+      engine.komi = Float.parseFloat(command.substring("komi ".length()));
     }
   }
 
@@ -5087,16 +5045,11 @@ public class Board {
                   this,
                   engine,
                   mirror,
+                  engine.capturePositionTransition(mirror),
+                  false,
                   Lizzie.capturePrimaryEngineGeneration(engine),
-                  earlierKomiSent ->
-                      new RestoreCommands(
-                          engine.capturePositionTransition(mirror),
-                          CommandKind.TRANSITION,
-                          false,
-                          () ->
-                              replayCommandsToFrozenRestoreTargets(
-                                  engine, mirror, capturedCommands),
-                          () -> {}),
+                  () -> replayCommandsToFrozenRestoreTargets(engine, mirror, capturedCommands),
+                  () -> {},
                   null);
         }
         updateIsBest();
@@ -5114,7 +5067,7 @@ public class Board {
               try {
                 if (!restore.execute()
                     && !restore.skipSuccessfulDisposition
-                    && restore.positionIsCurrent()) {
+                    && restore.capturedPrimaryIsCurrent()) {
                   syncConfirmation.complete(null);
                 } else {
                   syncConfirmation.completeExceptionally(
@@ -5650,6 +5603,10 @@ public class Board {
     setSetupMode(false);
   }
 
+  private void endScoreOfReplacedGame() {
+    if (Lizzie.board == this && Lizzie.frame != null) Lizzie.frame.endScoreOfReplacedGame();
+  }
+
   private static void syncBoardDimensionsWithHistory(BoardHistoryList historyList) {
     if (historyList == null) {
       return;
@@ -5804,6 +5761,15 @@ public class Board {
     forwarding.forward();
   }
 
+  /** Clears the board for the screen reader, which reads the same game again. Its komi stays. */
+  public void clearForReadBoard() {
+    EngineForwardingPlan forwarding;
+    synchronized (this) {
+      forwarding = clearBoardState(false, true, KeptKomi.ANY);
+    }
+    forwarding.forward();
+  }
+
   /**
    * Clears board-owned state and runs deferred notifications without forwarding to the primary
    * engine. SGF loaders defer synchronization until their final snapshot is ready; contribution
@@ -5822,18 +5788,21 @@ public class Board {
    * execute {@link EngineForwardingPlan#forward()} after releasing the board monitor.
    */
   private EngineForwardingPlan clearBoardState(boolean isEngineGame) {
-    return clearBoardState(isEngineGame, true);
+    return clearBoardState(isEngineGame, true, KeptKomi.NONE);
   }
 
-  private EngineForwardingPlan clearBoardState(boolean isEngineGame, boolean endsOnlineGame) {
+  private EngineForwardingPlan clearBoardState(
+      boolean isEngineGame, boolean endsOnlineGame, KeptKomi keptKomi) {
     LizzieFrame.winrateGraph.resetMaxScoreLead();
     if (Lizzie.frame.readBoard != null) {
       Lizzie.frame.readBoard.firstSync = true;
     }
-    double komi = history.getGameInfo().getKomi();
+    GameInfo before = history.getGameInfo();
+    double komi = before.getKomi();
     isPkBoardKataB = false;
     isPkBoardKataW = false;
     Lizzie.frame.resetTitle();
+    endScoreOfReplacedGame();
     hasStartStone = false;
     startStonelist = new ArrayList<Movelist>();
     movelistwr.clear();
@@ -5842,15 +5811,16 @@ public class Board {
     if (!isEngineGame) {
       cleanedittemp();
       isPkBoard = false;
-      if (Lizzie.frame.readBoard != null
-          && Lizzie.frame.readBoard.process != null
-          && Lizzie.frame.readBoard.process.isAlive()) {
-        Lizzie.board.getHistory().getGameInfo().resetAllNoKomi();
-      } else {
-        if (Lizzie.leelaz != null) komi = Lizzie.leelaz.orikomi;
-        Lizzie.board.getHistory().getGameInfo().resetAllNoKomi();
+      GameInfo info = history.getGameInfo();
+      info.resetAllNoKomi();
+      if (keptKomi.keeps(before)) {
+        info.copyKomiOriginFrom(before);
+        if (keptKomi == KeptKomi.OTHER_GAME) info.startOtherGame(true);
+      } else if (Lizzie.leelaz != null) {
+        komi = Lizzie.leelaz.orikomi;
       }
-      if (Lizzie.leelaz == null) history.getGameInfo().setKomi(komi);
+      // An engine that is still being set up takes no command, so the board gets its komi here.
+      info.setKomi(komi);
       return EngineForwardingPlan.clearEngine(komi)
           .defer(this::notifyReadBoardHistoryOverwritten)
           .defer(() -> Lizzie.frame.clearKataEstimate())
@@ -6866,6 +6836,46 @@ public class Board {
     if (Lizzie.leelaz != null) Lizzie.leelaz.komi(komi);
   }
 
+  /**
+   * The user chooses the komi of the game. Returns false, and leaves the board as it is, if an
+   * engine would go on with the old one. That engine then tells the user that it is busy.
+   */
+  public boolean chooseKomi(double komi) {
+    if (!chooseKomiNoMenu(komi)) return false;
+    getHistory().getGameInfo().refreshKomiDisplay();
+    return true;
+  }
+
+  /** The same for a control that shows the new number already. */
+  public boolean chooseKomiNoMenu(double komi) {
+    return chooseKomi(komi, true);
+  }
+
+  /** The same without discarding the analysis of the game. */
+  public boolean chooseKomiKeepingAnalysis(double komi) {
+    if (!chooseKomi(komi, false)) return false;
+    getHistory().getGameInfo().refreshKomiDisplay();
+    return true;
+  }
+
+  private boolean chooseKomi(double komi, boolean analyzeAnew) {
+    GameInfo info = getHistory().getGameInfo();
+    GameInfo before = new GameInfo();
+    before.copyKomiOriginFrom(info);
+    // An engine that starts gives an empty board its own komi unless the user chose another.
+    info.changeKomi();
+    Leelaz engine = Lizzie.leelaz;
+    if (engine == null) {
+      info.setKomiNoMenu(komi);
+      if (analyzeAnew) clearBestMovesAfter(getHistory().getStart());
+      return true;
+    }
+    if (analyzeAnew ? engine.komiNoMenu(komi) : engine.changeGameKomi(komi)) return true;
+    info.copyKomiOriginFrom(before);
+    info.refreshKomiDisplay();
+    return false;
+  }
+
   public boolean iscoordsempty(int x, int y) {
     if (history.getStones()[getIndex(x, y)] != Stone.EMPTY) {
       return false;
@@ -6922,11 +6932,12 @@ public class Board {
     String playerTitle = Lizzie.frame.playerTitle;
     if (!transformRecordedBoard(type)) {
       AllMovelist moves = getAllMovelist(type);
-      double komi = history.getGameInfo().getKomi();
+      GameInfo before = history.getGameInfo();
       int startMoveNumber = hasStartStone ? startStonelist.size() : 0;
       clear(false);
       playAllMovelist(moves, startMoveNumber);
-      setKomi(komi);
+      setKomi(before.getKomi());
+      history.getGameInfo().copyKomiOriginFrom(before);
     }
     if (file != null) {
       LizzieFrame.curFile = file;
@@ -6967,14 +6978,11 @@ public class Board {
   private BoardHistoryList transformRecordedHistory(BoardHistoryNode root, SgfBoardTransform transform) {
     BoardHistoryList result = new BoardHistoryList(null);
     boolean exchange = transform.exchangesColors();
-    if (exchange) {
-      // A color-swapped diagram no longer represents the original players, result or handicap.
-      result.getGameInfo().setKomiNoMenu(history.getGameInfo().getKomi());
-    } else {
-      GameInfo info = history.getGameInfo().copyForSave();
-      info.clearEngineGameHistory();
-      result.setGameInfo(info);
-    }
+    GameInfo info = history.getGameInfo().copyForSave();
+    // A color-swapped diagram no longer represents the original players, result or handicap.
+    if (exchange) info.resetAllNoKomiNoUI();
+    else info.clearEngineGameHistory();
+    result.setGameInfo(info);
     result.restoreSessionRulesTarget(history.captureSessionRules());
     BoardHistoryList.TrialNumbering trial = editTrialNumbering();
     boolean normalizeTrial = trial != null && trial.appliesTo(root);
