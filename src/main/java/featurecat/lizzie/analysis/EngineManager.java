@@ -1841,7 +1841,8 @@ public class EngineManager {
       int width = engineList.get(engineGame.blackIndex()).width;
       int height = engineList.get(engineGame.blackIndex()).height;
       if (width != Board.boardWidth || height != Board.boardHeight) {
-        Lizzie.board.reopen(width, height);
+        // An online room is only left once the game has started.
+        Lizzie.board.reopenForOnline(width, height, false);
       }
     }
 
@@ -4707,17 +4708,18 @@ public class EngineManager {
   protected Leelaz createUnstartedEngine(EngineData engineDt) throws JSONException, IOException {
     Leelaz engine = new Leelaz(engineDt.commands);
     applySavedEngineMetadata(engine, engineDt);
+    engine.width = engineDt.width;
+    engine.height = engineDt.height;
+    engine.komi = engineDt.komi;
     return engine;
   }
 
+  /** Leaves the size and the komi that the engine was told, which are those of the game. */
   private void applySavedEngineMetadata(Leelaz engine, EngineData engineDt) {
     if (engine.savedEntryId.isBlank()) engine.savedEntryId = engineDt.id;
     engine.preload = engineDt.preload;
-    engine.width = engineDt.width;
-    engine.height = engineDt.height;
     engine.oriWidth = engineDt.width;
     engine.oriHeight = engineDt.height;
-    engine.komi = engineDt.komi;
     engine.orikomi = engineDt.komi;
     engine.useJavaSSH = engineDt.useJavaSSH;
     engine.ip = engineDt.ip;
@@ -11989,12 +11991,11 @@ public class EngineManager {
    *
    * <p>The retained reservation is accepted only for the current foreground engine. It allows the
    * same new-game flow to deepen its lifecycle reservation without weakening exclusion against any
-   * unrelated task.
+   * unrelated task. The game must wait for the switch of the returned snapshot.
    */
-  public boolean switchEngineIfAvailable(
+  public Optional<EngineSwitchUiSnapshot> switchEngineTrackedIfAvailable(
       int index, boolean isMain, Leelaz.EngineModeReservation retainedForegroundReservation) {
-    return submitEngineSwitchIfAvailable(index, isMain, true, retainedForegroundReservation)
-        .isPresent();
+    return submitEngineSwitchIfAvailable(index, isMain, true, retainedForegroundReservation);
   }
 
   private boolean switchEngineIfAvailable(int index, boolean isMain, boolean showConflict) {
@@ -15662,7 +15663,7 @@ public class EngineManager {
      * Captures target, mirror, immutable route, Board frame, lifecycle reservations and ordinary
      * update gates before the first external lifecycle side effect.
      *
-     * @param emptyBoardTakesEngineSize whether the caller gives a board with nothing to keep the
+     * @param emptyBoardTakesEngineSize whether the caller gives a board that takes one the
      *     size of the target engine, so that what is on it now will not have to be restored
      */
     static InitialEngineStartupSynchronization capture(
@@ -15687,7 +15688,7 @@ public class EngineManager {
         synchronized (board) {
           boolean losesItsSize =
               emptyBoardTakesEngineSize
-                  && board.hasNothingToKeep()
+                  && board.takesEngineSize()
                   && (targetEngine.oriWidth != Board.boardWidth
                       || targetEngine.oriHeight != Board.boardHeight);
           coordination.pendingRoute = coordination.captureRoute(losesItsSize);

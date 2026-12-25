@@ -4738,8 +4738,8 @@ public class BoardRenderer {
     g.setRenderingHint(KEY_ANTIALIASING, VALUE_ANTIALIAS_ON);
     g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
 
-    for (int j = 0; j < Board.boardHeight; j++) {
-      for (int i = 0; i < Board.boardWidth; i++) {
+    for (int j = 0; j < boardGroupInfo.height; j++) {
+      for (int i = 0; i < boardGroupInfo.width; i++) {
         int stoneX = scaledMarginWidth + squareWidth * i;
         int stoneY = scaledMarginHeight + squareHeight * j;
         if (boardGroupInfo.groupStatus[i][j].value == 0

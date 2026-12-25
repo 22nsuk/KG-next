@@ -8,6 +8,7 @@ import featurecat.lizzie.Config;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.EngineManager;
 import featurecat.lizzie.analysis.GameInfo;
+import featurecat.lizzie.analysis.Leelaz;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.util.Utils;
@@ -18,6 +19,7 @@ import java.io.File;
 import java.io.IOException;
 import java.text.DecimalFormat;
 import java.text.NumberFormat;
+import java.text.ParseException;
 import java.util.ArrayList;
 import java.util.ResourceBundle;
 import javax.imageio.ImageIO;
@@ -72,6 +74,8 @@ public class NewAnaGameDialog extends JDialog {
 
   private boolean cancelled = true;
   public GameInfo gameInfo = new GameInfo();
+  private Leelaz chosenEngine;
+  private EngineManager.EngineSwitchUiSnapshot requestedSwitch;
   private int handicap;
   private double komi;
 
@@ -732,13 +736,59 @@ public class NewAnaGameDialog extends JDialog {
   }
 
   public void apply() {
+    int index = engine.getSelectedIndex();
+    if (index == -1) {
+      Utils.showMsg(resourceBundle.getString("NewAnaGameDialog.noEngineHint"));
+      return;
+    }
+    if (!isLimited(chkUseTime, textTime)
+        && !isLimited(chkUsePlayouts, textPlayouts)
+        && !isLimited(chkUseFirstPlayouts, textFirstPlayouts)
+        && !Lizzie.config.UsePureNetInGame) {
+      Utils.showMsg(resourceBundle.getString("NewAnaGameDialog.wrongAiMoveSettings"));
+      return;
+    }
+    Leelaz selectedEngine = Lizzie.engineManager.engineList.get(index);
+    if (EngineManager.currentEngineNo != index) {
+      // The mode reservation of this dialog belongs to the same thread.
+      try (Leelaz.EngineModeReservation reservation =
+          Lizzie.leelaz == null ? null : Lizzie.leelaz.beginEngineModeReservation()) {
+        var requested =
+            Lizzie.engineManager.switchEngineTrackedIfAvailable(index, true, reservation);
+        if (requested.isEmpty()) return;
+        requestedSwitch = requested.get();
+      }
+    }
+    chosenEngine = selectedEngine;
+    cancelled = false;
+    setVisible(false);
+  }
+
+  private static boolean isLimited(JCheckBox use, JTextField limit) {
+    try {
+      return use.isSelected() && FORMAT_HANDICAP.parse(limit.getText().trim()).intValue() > 0;
+    } catch (ParseException e) {
+      return false;
+    }
+  }
+
+  Leelaz chosenEngine() {
+    return chosenEngine;
+  }
+
+  /** The switch to {@link #chosenEngine}, or null when that engine was in use already. */
+  EngineManager.EngineSwitchUiSnapshot requestedSwitch() {
+    return requestedSwitch;
+  }
+
+  /** Puts the game on the board. The chosen engine is the primary one by now. */
+  void startGame() {
     try {
       Lizzie.frame.isAnaPlayingAgainstLeelaz = true;
-      if (engine.getSelectedIndex() == -1) {
-        Utils.showMsg(resourceBundle.getString("NewAnaGameDialog.noEngineHint"));
-        return;
-      }
-      if (!checkContinuePlay.isSelected()) Lizzie.board.clear(false);
+      LizzieFrame.toolbar.isAutoPlay = true;
+      Lizzie.leelaz.isGamePaused = false;
+      if (!checkContinuePlay.isSelected())
+        LizzieFrame.clearBoardForNewGame(chosenEngine, requestedSwitch != null);
       komi = 7.5;
       handicap = 0;
       try {
@@ -814,15 +864,6 @@ public class NewAnaGameDialog extends JDialog {
         LizzieFrame.toolbar.chkAutoPlayFirstPlayouts.setSelected(false);
         LizzieFrame.toolbar.txtAutoPlayFirstPlayouts.setText("");
       }
-      if (!LizzieFrame.toolbar.chkAutoPlayFirstPlayouts.isSelected()
-          && !LizzieFrame.toolbar.chkAutoPlayPlayouts.isSelected()
-          && !LizzieFrame.toolbar.chkAutoPlayTime.isSelected()
-          && !Lizzie.config.UsePureNetInGame) {
-        Utils.showMsg(resourceBundle.getString("NewAnaGameDialog.wrongAiMoveSettings"));
-        return;
-      }
-      if (EngineManager.currentEngineNo != engine.getSelectedIndex())
-        Lizzie.engineManager.switchEngine(engine.getSelectedIndex(), true);
       Lizzie.config.anaGameResignStartMove =
           Utils.parseTextToInt(textResignStartMove, Lizzie.config.anaGameResignStartMove);
       Lizzie.config.anaGameResignMove =
@@ -857,10 +898,7 @@ public class NewAnaGameDialog extends JDialog {
       Lizzie.config.persistNewGameShowCandidates(
           chkShowBlack.isSelected(), chkShowWhite.isSelected());
 
-      // close window
-      cancelled = false;
-      setVisible(false);
-      Lizzie.frame.allowPlaceStone = false;
+      Lizzie.frame.setPendingAnalysisGame(this);
       Runnable syncBoard =
           new Runnable() {
             public void run() {
@@ -878,6 +916,7 @@ public class NewAnaGameDialog extends JDialog {
                 // TODO Auto-generated catch block
                 e.printStackTrace();
               }
+              if (!Lizzie.frame.startPendingAnalysisGame(NewAnaGameDialog.this)) return;
               Lizzie.leelaz.setGameStatus(true);
               Lizzie.leelaz.clearBestMoves();
               Lizzie.leelaz.isGamePaused = false;

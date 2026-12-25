@@ -16,6 +16,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntUnaryOperator;
+import java.util.function.Predicate;
 
 /** Linked list data structure to store board history */
 public class BoardHistoryList {
@@ -93,6 +94,8 @@ public class BoardHistoryList {
 
   private volatile GameInfo gameInfo;
   private BoardHistoryNode head;
+  /** What this board began as. A board that an engine resized while it was empty shares it. */
+  private Object beginning = new Object();
   private SessionRulesTarget sessionRulesTarget;
   private SessionRulesTarget analysisOverrideTarget;
   private Object analysisOverridePrimary;
@@ -855,6 +858,17 @@ public class BoardHistoryList {
     return head.getData().stones;
   }
 
+  boolean hasPosition(Predicate<BoardHistoryNode> position) {
+    ArrayDeque<BoardHistoryNode> pending = new ArrayDeque<>();
+    pending.push(getStart());
+    while (!pending.isEmpty()) {
+      BoardHistoryNode node = pending.pop();
+      if (position.test(node)) return true;
+      node.getVariations().forEach(pending::push);
+    }
+    return false;
+  }
+
   public Optional<int[]> getLastMove() {
     return head.getData().lastMove;
   }
@@ -897,6 +911,18 @@ public class BoardHistoryList {
 
   public void setHead(BoardHistoryNode node) {
     head = node;
+  }
+
+  /**
+   * Remembers that an engine gave this empty board its size, in place of another one. Every other way
+   * to a new board leaves this out: somebody cleared it, chose its size or opened a game.
+   */
+  void resizedByAnEngineFrom(BoardHistoryList replaced) {
+    beginning = replaced.beginning;
+  }
+
+  boolean wasOnlyResizedFrom(BoardHistoryList other) {
+    return beginning == other.beginning;
   }
 
   public boolean isEmptyBoard() {
