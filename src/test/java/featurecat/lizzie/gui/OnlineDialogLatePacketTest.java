@@ -745,16 +745,13 @@ class OnlineDialogLatePacketTest {
     var clock = (ScheduledFuture<?>) get("schedule");
     long period = TimeUnit.SECONDS.toNanos((int) get("refreshTime"));
     long deadline = System.nanoTime() + number * period + TimeUnit.SECONDS.toNanos(10);
-    // The clock moves on by one period after it ran. Half of one leaves room for reading it.
-    long last = nextRequest(clock) + number * period - period / 2;
-    while (nextRequest(clock) - last < 0) {
+    // The clock moves on by one period after it ran, and half of one is enough to see that. The two
+    // times are read in the order in which a pause between them only makes this wait longer.
+    long last = clock.getDelay(TimeUnit.NANOSECONDS) + System.nanoTime() + number * period - period / 2;
+    while (System.nanoTime() + clock.getDelay(TimeUnit.NANOSECONDS) - last < 0) {
       assertTrue(System.nanoTime() < deadline, "the room is not asked periodically");
       Thread.sleep(5);
     }
-  }
-
-  private static long nextRequest(ScheduledFuture<?> clock) {
-    return System.nanoTime() + clock.getDelay(TimeUnit.NANOSECONDS);
   }
 
   private static void awaitClosed(WebSocketClient feed) throws Exception {
@@ -1419,11 +1416,15 @@ class OnlineDialogLatePacketTest {
   void theRoomIsAskedOnceForTheTimeThatAnEngineGameWasStarting() throws Exception {
     WebSocketClient first = openRefusedBinary();
     set("refreshTime", 1);
-    receive(first, binaryAnswer());
     var feed = new OpenFeed();
+    receive(first, binaryAnswer());
     field("client").set(null, feed);
     try (var game = new EngineGame(5, true)) {
-      assertTrue(game.start());
+      assertTrue(onEdt(() -> {
+        // The room may have been asked before the game, as it should be.
+        feed.asked = 0;
+        return game.accept();
+      }));
       awaitPeriodicRequests(2);
       drain();
       assertEquals(0, feed.asked);
@@ -1500,16 +1501,20 @@ class OnlineDialogLatePacketTest {
       Lizzie.engineManager = new GameManager(List.of(game.engine), true);
       var window = analysisWindow();
       game.engine.isLoaded = false;
-      onEdt(() -> {
-        Lizzie.board.getHistory().setHead(Lizzie.board.getHistory().getMainEnd());
-        window.startGame();
-        assertTrue(Lizzie.frame.isAnaPlayingAgainstLeelaz);
-        if (stopped) Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
-        return null;
-      });
-      deliver(socket, "move", move(3, 3, 3));
-      assertTrue(LizzieFrame.urlSgf, "the game has not started yet");
-      game.engine.isLoaded = true;
+      try {
+        onEdt(() -> {
+          Lizzie.board.getHistory().setHead(Lizzie.board.getHistory().getMainEnd());
+          window.startGame();
+          assertTrue(Lizzie.frame.isAnaPlayingAgainstLeelaz);
+          if (stopped) Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
+          return null;
+        });
+        deliver(socket, "move", move(3, 3, 3));
+        assertTrue(LizzieFrame.urlSgf, "the game has not started yet");
+      } finally {
+        // The thread that starts the game waits for this.
+        game.engine.isLoaded = true;
+      }
 
       await(() -> field(LizzieFrame.class, "pendingAnalysisGame").get(Lizzie.frame) == null);
       drain();
