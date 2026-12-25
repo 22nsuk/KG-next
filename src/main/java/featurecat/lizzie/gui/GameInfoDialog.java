@@ -271,8 +271,11 @@ public class GameInfoDialog extends JDialog {
     double requestedKomi = Double.parseDouble(textFieldKomi.getText());
     boolean engineGameKomi = Menu.submitEngineGameKomi(requestedKomi);
     if (!engineGameKomi) {
-      gameInfo.setKomi(requestedKomi);
-      if (Lizzie.leelaz != null) Lizzie.leelaz.sendCommand("komi " + requestedKomi);
+      if (Double.compare(gameInfo.getKomi(), requestedKomi) != 0) {
+        Lizzie.board.chooseKomiKeepingAnalysis(requestedKomi);
+      } else if (Lizzie.leelaz != null) {
+        Lizzie.leelaz.sendCommand("komi " + requestedKomi);
+      }
     }
     //    if (!Lizzie.frame.komi.equals(textFieldKomi.getText())) {
     //      Lizzie.leelaz.sendCommand("komi " + textFieldKomi.getText());

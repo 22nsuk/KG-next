@@ -38,6 +38,7 @@ final class FunctionSearchController implements KeyEventDispatcher {
   private javax.swing.Timer highlightTimer;
   private javax.swing.Timer focusRestoreTimer;
   private long focusRestoreGeneration;
+  private javax.swing.Timer pendingActivation;
 
   FunctionSearchController(LizzieFrame owner) {
     this.owner = owner;
@@ -48,6 +49,7 @@ final class FunctionSearchController implements KeyEventDispatcher {
           public void windowClosed(WindowEvent event) {
             openQueued = false;
             cancelFocusRestore();
+            cancelPendingActivation();
             clearHighlight();
             if (dialog != null) dialog.dispose();
             swallowedKeys.clear();
@@ -60,6 +62,7 @@ final class FunctionSearchController implements KeyEventDispatcher {
 
   void open() {
     cancelFocusRestore();
+    cancelPendingActivation();
     long focusGeneration = focusRestoreGeneration;
     if (!owner.isDisplayable()) return;
     if (dialog != null && dialog.isShowing()) {
@@ -79,16 +82,51 @@ final class FunctionSearchController implements KeyEventDispatcher {
     String selected = current.selectedTarget();
     if (dialog == current) dialog = null;
     if (selected != null && owner.isDisplayable()) {
-      String reason = activate(selected, anchor);
-      if (reason != null)
-        javax.swing.JOptionPane.showMessageDialog(
-            owner,
-            Lizzie.resourceBundle.getString(reason),
-            Lizzie.resourceBundle.getString("FunctionSearch.title"),
-            javax.swing.JOptionPane.INFORMATION_MESSAGE);
+      activateAfterFocusReturns(selected, anchor, previousFocus);
     } else if (owner.isDisplayable()) {
       restoreFocus(previousFocus, anchor, focusGeneration);
     }
+  }
+
+  /**
+   * Closing the search gives the focus back to its window, and Java then restores the focus owner
+   * inside it. A target opened before that has finished loses its own focus to that restore.
+   */
+  private void activateAfterFocusReturns(
+      String id, Window anchor, Component previousFocus) {
+    cancelPendingActivation();
+    int[] attempts = {0};
+    pendingActivation =
+        new javax.swing.Timer(
+            20,
+            event -> {
+              if (event.getSource() != pendingActivation) return;
+              // The window may never get the focus, for example behind another application.
+              if (!focusReturned(anchor, previousFocus) && ++attempts[0] < 50) return;
+              cancelPendingActivation();
+              if (!owner.isDisplayable()) return;
+              String reason = activate(id, anchor);
+              if (reason != null)
+                javax.swing.JOptionPane.showMessageDialog(
+                    owner,
+                    Lizzie.resourceBundle.getString(reason),
+                    Lizzie.resourceBundle.getString("FunctionSearch.title"),
+                    javax.swing.JOptionPane.INFORMATION_MESSAGE);
+            });
+    pendingActivation.start();
+  }
+
+  /** The focus is back where it was before the search, or at another component of the window. */
+  private static boolean focusReturned(Window window, Component previousFocus) {
+    Component focus = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
+    return window.isFocused()
+        && focus != null
+        && (focus == previousFocus || SwingUtilities.getWindowAncestor(focus) == window);
+  }
+
+  private void cancelPendingActivation() {
+    if (pendingActivation != null) pendingActivation.stop();
+    pendingActivation = null;
   }
 
   private void restoreFocus(Component previousFocus, Window anchor, long generation) {

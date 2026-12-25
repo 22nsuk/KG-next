@@ -748,8 +748,8 @@ public class NewAnaGameDialog extends JDialog {
       }
 
       // apply new values
-      // gameInfo.setKomi(komi);
-      // gameInfo.changeKomi();
+      gameInfo.setKomiNoMenu(komi);
+      gameInfo.changeKomi();
       if (!checkContinuePlay.isSelected()) gameInfo.setHandicap(handicap);
       Lizzie.config.playponder = chkPonder.isSelected();
 
