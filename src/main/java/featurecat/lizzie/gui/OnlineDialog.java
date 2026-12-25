@@ -491,7 +491,7 @@ public class OnlineDialog extends JDialog {
     LizzieFrame.urlSgf = true;
     Lizzie.frame.setCommentPaneOrArea(false);
     if (type > 0) {
-      error(false);
+      lblError.setVisible(false);
       setVisible(false);
       try {
         Lizzie.frame.setResult("");
@@ -503,7 +503,7 @@ public class OnlineDialog extends JDialog {
         }
       }
     } else {
-      error(true);
+      showError();
     }
     Lizzie.frame.syncLiveBoardStat();
   }
@@ -528,13 +528,20 @@ public class OnlineDialog extends JDialog {
     }
   }
 
-  private void error(boolean e) {
-    if (!this.isVisible() && OnlineDialog.fromBrowser) return;
-    if (!isStoped
-        && (Lizzie.frame.browserFrame == null || !Lizzie.frame.browserFrame.isVisible())) {
-      lblError.setVisible(e);
-      setVisible(true);
-    }
+  /**
+   * Opens this window after the work in progress. It waits for the user and handles other events
+   * meanwhile, so the user could stop or open another room before that work changes the board.
+   */
+  private void showError() {
+    BooleanSupplier stillFollowed = whileFollowing(type, yikeLiveSessionId);
+    SwingUtilities.invokeLater(
+        () -> {
+          if (!stillFollowed.getAsBoolean() || (!isVisible() && fromBrowser)) return;
+          if (Lizzie.frame.browserFrame == null || !Lizzie.frame.browserFrame.isVisible()) {
+            lblError.setVisible(true);
+            setVisible(true);
+          }
+        });
   }
 
   private boolean showNetworkProxyConfigWarning(IOException e) {
@@ -945,7 +952,7 @@ public class OnlineDialog extends JDialog {
                       new Runnable() {
                         @Override
                         public void run() {
-                          error(true);
+                          showError();
                         }
                       });
                 }
@@ -1320,14 +1327,14 @@ public class OnlineDialog extends JDialog {
         YikeSyncDebugLog.log("OnlineDialog.parseSgf SGFParser returned null");
         updateYikeSyncStatus(
             currentYikeSourceUrl(), text("YikeLiveDialog.syncFailed", "Yike sync failed."));
-        error(true);
+        showError();
       }
     } catch (RuntimeException e) {
       YikeSyncDebugLog.log("OnlineDialog.parseSgf runtime error: " + e.toString());
       updateYikeSyncStatus(
           currentYikeSourceUrl(),
           text("YikeLiveDialog.syncFailed", "Yike sync failed.") + ": " + e.getMessage());
-      error(true);
+      showError();
     }
     return false;
   }
@@ -1531,7 +1538,7 @@ public class OnlineDialog extends JDialog {
                           text("YikeLiveDialog.syncFailed", "Yike sync failed.")
                               + ": "
                               + e.getMessage());
-                      error(true);
+                      showError();
                     }
                   });
             }
@@ -4293,7 +4300,7 @@ public class OnlineDialog extends JDialog {
     LizzieFrame.urlSgf = true;
     Lizzie.frame.setCommentPaneOrArea(false);
     if (type > 0) {
-      error(false);
+      lblError.setVisible(false);
       setVisible(false);
       try {
         Lizzie.frame.setResult("");
@@ -4305,7 +4312,7 @@ public class OnlineDialog extends JDialog {
         }
       }
     } else {
-      error(true);
+      showError();
     }
     Lizzie.frame.syncLiveBoardStat();
     // Lizzie.board.moveToAnyPosition(Lizzie.board.getHistory().getMainEnd());
