@@ -2998,7 +2998,7 @@ class EngineManagerLifecycleReservationTest {
 
     /** Only an engine in use may run without an entry. The cleanup would hide any other. */
     @Override
-    public void close() throws InterruptedException {
+    public void close() throws Exception {
       java.util.function.Supplier<List<String>> left =
           () ->
               manager.createdEngines.stream()
@@ -3008,6 +3008,8 @@ class EngineManagerLifecycleReservationTest {
                   .toList();
       try {
         awaitCondition(() -> left.get().isEmpty(), () -> "still running: " + left.get());
+        // All tests share the queue, and a restore whose engine has ended holds it for seconds.
+        restoreQueue().submit(() -> {}).get(20, TimeUnit.SECONDS);
       } finally {
         state.restore();
         LizzieFrame.boardRenderer = previousRenderer;
