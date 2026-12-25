@@ -91,6 +91,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 public class OnlineDialog extends JDialog {
+  private static final int MIN_SECONDS_BETWEEN_CONNECTIONS = 5;
   private final ResourceBundle resourceBundle = Lizzie.resourceBundle;
   private ScheduledExecutorService online = Executors.newScheduledThreadPool(1);
   private ScheduledFuture<?> schedule = null;
@@ -1667,12 +1668,12 @@ public class OnlineDialog extends JDialog {
     queryMap.put("showtype", List.of(room.optString("ShowType")));
     queryMap.put("showid", List.of(room.optString("ShowID")));
     queryMap.put("createtime", List.of(room.optString("CreateTime")));
-    reReq();
+    reReq(true);
   }
 
-  private void reReq() {
+  private void reReq(boolean clear) {
     try {
-      req(true);
+      req(clear);
     } catch (IOException | URISyntaxException e) {
       e.printStackTrace();
       if (e instanceof IOException) {
@@ -1681,6 +1682,10 @@ public class OnlineDialog extends JDialog {
     }
   }
 
+  /**
+   * @param clear whether to clear the board now. Otherwise the board keeps its record until the feed
+   *     is open, because the server can be away for a while.
+   */
   private void req(boolean clear) throws IOException, URISyntaxException {
     seqs = 0;
     URI uri = new URI(new String(type == 3 ? b : b2));
@@ -1692,7 +1697,13 @@ public class OnlineDialog extends JDialog {
         new WebSocketClient(uri) {
 
           public void onOpen(ServerHandshake arg0) {
-            onRoomData(stillFollowed, () -> askForRoom(this), this::close);
+            onRoomData(
+                stillFollowed,
+                () -> {
+                  if (!clear) Lizzie.board.clearForOnline();
+                  askForRoom(this);
+                },
+                this::close);
           }
 
           public void onMessage(String arg0) {
@@ -1706,6 +1717,8 @@ public class OnlineDialog extends JDialog {
 
           public void onClose(int arg0, String arg1, boolean arg2) {
             // System.out.println("socket close:" + arg0 + ":" + arg1 + ":" + arg2);
+            // Also called when the feed could not connect.
+            onRoomData(stillFollowed, () -> openAgainLater(this), () -> {});
           }
 
           public void onMessage(ByteBuffer bytes) {
@@ -1765,16 +1778,37 @@ public class OnlineDialog extends JDialog {
     } else {
       schedule.cancel(false);
       if (!done) {
-        reReq();
+        reReq(false);
       }
     }
+  }
+
+  /** The periodic requests open a closed feed again. Without an answer of the room none run yet. */
+  private void openAgainLater(WebSocketClient closed) {
+    if (closed == client && !done && !isAskingPeriodically()) {
+      askPeriodically(Math.max(refreshTime, MIN_SECONDS_BETWEEN_CONNECTIONS));
+    }
+  }
+
+  private boolean isAskingPeriodically() {
+    return schedule != null && !schedule.isDone();
+  }
+
+  private void askPeriodically(int firstDelay) {
+    BooleanSupplier stillFollowed = whileFollowing(type, yikeLiveSessionId);
+    schedule =
+        online.scheduleAtFixedRate(
+            () -> onRoomData(stillFollowed, this::askForUpdates, () -> {}),
+            firstDelay,
+            refreshTime,
+            TimeUnit.SECONDS);
   }
 
   private static void send(WebSocketClient feed, byte[] request) {
     try {
       feed.send(request);
     } catch (WebsocketNotConnectedException closedMeanwhile) {
-      // The next periodic request opens the feed again. There is none yet after the first request.
+      // The feed is opened again, see openAgainLater.
     }
   }
 
@@ -1892,15 +1926,7 @@ public class OnlineDialog extends JDialog {
         res.getInt();
       }
 
-      if (!done && (schedule == null || schedule.isCancelled() || schedule.isDone())) {
-        BooleanSupplier stillFollowed = whileFollowing(type, yikeLiveSessionId);
-        schedule =
-            online.scheduleAtFixedRate(
-                () -> onRoomData(stillFollowed, this::askForUpdates, () -> {}),
-                1,
-                refreshTime,
-                TimeUnit.SECONDS);
-      }
+      if (!done && !isAskingPeriodically()) askPeriodically(1);
     } else if (msgID == 23407) {
       res.getShort();
       res.getInt();
