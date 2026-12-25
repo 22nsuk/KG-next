@@ -274,7 +274,7 @@ class ReleaseWorkflowResilienceTest(unittest.TestCase):
               "fonts-noto-cjk", "fonts-thai-tlwg"]),
             ("ci.yml", "Install Linux display dependencies", [*common_packages, "fonts-thai-tlwg"]),
             ("acceptance-integration.yml", "Install isolated display dependencies",
-             common_packages),
+             ["xvfb", "xauth", "openbox", "x11-utils", "fonts-dejavu-core", "fonts-noto-cjk"]),
             ("fox-search.yml", "Install Linux display dependencies", common_packages),
         )
         for filename, name, packages in cases:

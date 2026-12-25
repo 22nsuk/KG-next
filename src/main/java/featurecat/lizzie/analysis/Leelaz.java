@@ -25290,35 +25290,41 @@ public class Leelaz {
 
   // 随机落子
   public MoveData randomBestmove(List<MoveData> bestMoves, double diffWinrate, boolean isAutoPlay) {
+    List<MoveData> candidates =
+        isAutoPlay
+            ? randomMoveCandidates(
+                bestMoves,
+                diffWinrate,
+                Lizzie.config.anaGameRandomPlayoutsDiff > 0,
+                Lizzie.config.anaGameRandomPlayoutsDiff)
+            : randomMoveCandidates(
+                bestMoves,
+                diffWinrate,
+                Lizzie.config.checkRandomVisits,
+                Lizzie.config.percentsRandomVisits);
+    return candidates.get(new Random().nextInt(candidates.size()));
+  }
+
+  /**
+   * The best move and each other move within {@code diffWinrate} of it. With {@code limitVisits}
+   * the others also need {@code minVisitsPercent} of the most visits any move has.
+   */
+  static List<MoveData> randomMoveCandidates(
+      List<MoveData> bestMoves, double diffWinrate, boolean limitVisits, double minVisitsPercent) {
     int maxPlayouts = 0;
-    if (Lizzie.config.checkRandomVisits) {
-      for (MoveData move : bestMoves) {
-        if (move.playouts > maxPlayouts) maxPlayouts = move.playouts;
-      }
+    for (MoveData move : bestMoves) {
+      maxPlayouts = Math.max(maxPlayouts, move.playouts);
     }
     double minWinrate = bestMoves.get(0).winrate - diffWinrate;
-    List<MoveData> bestMovesTemp = new ArrayList<>();
-    bestMovesTemp.add(bestMoves.get(0));
-    for (int i = 1; i < bestMoves.size(); i++) {
-      if (bestMoves.get(i).winrate >= minWinrate) {
-        if (isAutoPlay) {
-          if (Lizzie.config.anaGameRandomPlayoutsDiff > 0) {
-            if (bestMoves.get(i).playouts / (float) maxPlayouts
-                >= Lizzie.config.anaGameRandomPlayoutsDiff / 100)
-              bestMovesTemp.add(bestMoves.get(i));
-          }
-          bestMovesTemp.add(bestMoves.get(i));
-        } else {
-          if (Lizzie.config.checkRandomVisits && i > 0) {
-            if (bestMoves.get(i).playouts / (float) maxPlayouts
-                >= Lizzie.config.percentsRandomVisits / 100) bestMovesTemp.add(bestMoves.get(i));
-          } else bestMovesTemp.add(bestMoves.get(i));
-        }
+    List<MoveData> candidates = new ArrayList<>();
+    candidates.add(bestMoves.get(0));
+    for (MoveData move : bestMoves.subList(1, bestMoves.size())) {
+      if (move.winrate >= minWinrate
+          && (!limitVisits || move.playouts * 100.0 >= minVisitsPercent * maxPlayouts)) {
+        candidates.add(move);
       }
     }
-    Random random = new Random();
-    int n = random.nextInt(bestMovesTemp.size());
-    return bestMovesTemp.get(n);
+    return candidates;
   }
 
   public boolean isLoaded() {

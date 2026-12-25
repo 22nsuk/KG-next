@@ -130,12 +130,7 @@ public final class SavedEnginePathResolver {
       if (executable == null) {
         throw new IllegalStateException("Unavailable saved engine has no executable path");
       }
-      String path = executable.toString();
-      if (path.chars().noneMatch(c -> c == ' ' || c == '\t' || c == '\'' || c == '"')) {
-        return path;
-      }
-      // Apostrophes are literal inside double quotes; a double quote is spliced in as '"'.
-      return "\"" + path.replace("\"", "\"'\"'\"") + "\"";
+      return Utils.quoteCommandArgumentIfNeeded(executable.toString());
     }
   }
 }
