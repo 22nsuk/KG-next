@@ -4,9 +4,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.sun.net.httpserver.HttpServer;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.SyncDiagnosticsRecorder;
 import featurecat.lizzie.rules.Board;
@@ -16,24 +19,39 @@ import featurecat.lizzie.rules.SGFParser;
 import io.socket.client.Ack;
 import io.socket.client.Socket;
 import io.socket.emitter.Emitter;
+import java.io.IOException;
 import java.awt.SecondaryLoop;
 import java.awt.Toolkit;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.ResourceBundle;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.swing.JFormattedTextField;
 import javax.swing.JLabel;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
+import org.java_websocket.WebSocket;
+import org.java_websocket.client.WebSocketClient;
+import org.java_websocket.handshake.ClientHandshake;
+import org.java_websocket.handshake.ServerHandshake;
+import org.java_websocket.server.WebSocketServer;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.jupiter.api.AfterEach;
@@ -44,13 +62,14 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
- * Packets of a Socket.IO room that are handled after the user left it. The room is opened and left
- * the real way, and each packet goes to the listener that the dialog put on its socket. Only the
- * server is missing: the address is a closed port of this computer.
+ * What a room sends and is handled after the user left it. The room is opened and left the real
+ * way, and each packet goes to the listener that the dialog put on its connection. Only the server
+ * is missing: the addresses are a closed port of this computer.
  */
 @Isolated("Uses shared Lizzie state")
 class OnlineDialogLatePacketTest {
   private static final String ROOM = "https://home.yikeweiqi.com/#/live/room/%d/1/%d";
+  private static final String NEW_ROOM = "https://home.yikeweiqi.com/#/live/new-room/%d/0/0";
   private static final String USER_GAME = "(;SZ[5]KM[6.5]PB[user];B[aa];W[bb])";
 
   private RulesLayerTestHarness rules;
@@ -84,6 +103,9 @@ class OnlineDialogLatePacketTest {
     set("pendingYikeSession", OnlineDialog.YikeSessionState.empty());
     set("openedYikeRoom", "");
     set("c1", "http://127.0.0.1:1".getBytes(StandardCharsets.US_ASCII));
+    for (String feed : List.of("b", "b2")) set(feed, "ws://127.0.0.1:1".getBytes(StandardCharsets.US_ASCII));
+    set("b4", "localhost".getBytes(StandardCharsets.US_ASCII));
+    set("yikeApiClient", new HeldAnswer());
   }
 
   @AfterEach
@@ -229,6 +251,397 @@ class OnlineDialogLatePacketTest {
 
     deliver(current, "move", move(2, 4, 4));
     assertNotEquals(before, state());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aBinaryPacketAfterTheRoomWasLeftChangesNothing(boolean openAnother) throws Exception {
+    WebSocketClient old = openBinary(1);
+    receive(old, binarySize(9));
+    assertEquals(9, Board.boardWidth);
+    openUserGameAfterStop();
+    if (openAnother) {
+      deliver(open(2), "init", init(5, "(;SZ[5]KM[6.5];B[dd])"));
+    }
+    var before = state();
+
+    receive(old, binarySize(9));
+
+    assertEquals(before, state());
+  }
+
+  @Test
+  void aBinaryPacketOfTheRoomBeforeIsDroppedAndTheNewBinaryRoomGoesOn() throws Exception {
+    WebSocketClient old = openBinary(1);
+    receive(old, binarySize(9));
+    openUserGameAfterStop();
+    WebSocketClient current = openBinary(2);
+    receive(current, binarySize(5));
+    receive(current, binaryMove(1, 3, 3));
+    var before = state();
+
+    receive(old, binarySize(9));
+    receive(old, binaryMove(2, 1, 1));
+
+    assertEquals(before, state());
+    receive(current, binaryMove(2, 4, 4));
+    var tip = Lizzie.board.getHistory().getMainEnd().getData();
+    assertEquals(2, tip.moveNumber);
+    assertTrue(tip.isSameCoord(new int[] {4, 4}));
+  }
+
+  @Test
+  void aBinaryPacketWaitsForTheStepThatLeavesTheRoom() throws Exception {
+    WebSocketClient feed = openBinary(1);
+    receive(feed, binarySize(5));
+    receive(feed, binaryMove(1, 3, 3));
+    String record = sgf();
+
+    var before = onEdt(() -> {
+      var receiver = new Thread(() -> feed.onMessage(binarySize(9)));
+      receiver.start();
+      receiver.join(TimeUnit.SECONDS.toMillis(10));
+      assertFalse(receiver.isAlive(), "the feed does not wait for the event thread");
+      assertEquals(record, sgf());
+      dialog.stopSync();
+      Lizzie.board.setHistory(SGFParser.parseSgf(USER_GAME, true));
+      return state();
+    });
+    drain();
+
+    assertEquals(before, state());
+  }
+
+  /** The library that reads the feed keeps going after a packet that cannot be read. */
+  @Test
+  void theBinaryRoomGoesOnAfterAPacketThatEndsEarly() throws Exception {
+    WebSocketClient feed = openBinary(1);
+    receive(feed, binarySize(5));
+    var failures = new ArrayList<Throwable>();
+    var previous = Thread.getDefaultUncaughtExceptionHandler();
+    Thread.setDefaultUncaughtExceptionHandler((thread, failure) -> failures.add(failure));
+    try {
+      try {
+        receive(feed, ByteBuffer.wrap(new byte[] {0, 0, 0x5b, 0x76, 0}));
+      } catch (java.nio.BufferUnderflowException caughtByTheLibrary) {
+      }
+      receive(feed, binaryMove(1, 3, 3));
+    } finally {
+      Thread.setDefaultUncaughtExceptionHandler(previous);
+    }
+
+    assertEquals(List.of(), failures);
+    assertEquals(1, Lizzie.board.getHistory().getMainEnd().getData().moveNumber);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void stoppingClosesTheBinaryFeed(boolean openBeforeStop) throws Exception {
+    openBinary(1);
+    var feed = new OpenFeed();
+    field("client").set(null, feed);
+
+    onEdt(() -> {
+      dialog.stopSync();
+      return null;
+    });
+
+    assertTrue(feed.closed);
+    if (openBeforeStop) open(2);
+    assertNull(field("client").get(null));
+  }
+
+  @Test
+  void theBinaryFeedIsAskedAndUsedAndThenClosed() throws Exception {
+    var server = FeedServer.started();
+    try {
+      set("b", ("ws://127.0.0.1:" + server.getPort()).getBytes(StandardCharsets.US_ASCII));
+      openBinary(1);
+      assertEquals(90, server.asked.poll(10, TimeUnit.SECONDS));
+
+      server.broadcast(binarySize(5));
+      server.broadcast(binaryMove(1, 3, 3));
+
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (Lizzie.board.getHistory().getMainEnd().getData().moveNumber != 1) {
+        assertTrue(System.nanoTime() < deadline, "the move was not used");
+        Thread.sleep(5);
+      }
+      onEdt(() -> {
+        dialog.stopSync();
+        return null;
+      });
+      assertTrue(server.left.await(10, TimeUnit.SECONDS), "the feed stayed open");
+    } finally {
+      server.stop(1000);
+    }
+  }
+
+  /** Closing does nothing to a feed that is still connecting, so it has to close when it opens. */
+  @Test
+  void aBinaryFeedThatOpensAfterTheRoomWasLeftIsClosed() throws Exception {
+    var server = FeedServer.started();
+    try {
+      set("b", ("ws://127.0.0.1:" + server.getPort()).getBytes(StandardCharsets.US_ASCII));
+      onEdt(() -> {
+        dialog.applyChangeWeb("http://127.0.0.1:1/?gameid=1&createtime=1");
+        assertTrue(server.entered.await(10, TimeUnit.SECONDS));
+        // The feed is open here, but the dialog has not been told yet.
+        var opened = field("client").get(null);
+        field("client").set(null, null);
+        dialog.stopSync();
+        assertNotNull(opened);
+        return null;
+      });
+
+      assertTrue(server.left.await(10, TimeUnit.SECONDS), "the feed stayed open");
+      assertNull(server.asked.poll());
+    } finally {
+      server.stop(1000);
+    }
+  }
+
+  @Test
+  void aPeriodicRequestWaitsForTheStepThatLeavesTheRoom() throws Exception {
+    WebSocketClient feed = openBinary(1);
+    set("refreshTime", 1);
+    receive(feed, binaryAnswer());
+    assertNotNull(get("schedule"));
+
+    var before = onEdt(() -> {
+      Thread.sleep(1300);
+      assertSame(feed, field("client").get(null), "the board is cleared to open the feed again");
+      dialog.stopSync();
+      dialog.applyChangeWeb("http://127.0.0.1:1/?gameid=2&createtime=1");
+      Lizzie.board.setHistory(SGFParser.parseSgf(USER_GAME, true));
+      return List.of(state(), field("client").get(null));
+    });
+    drain();
+
+    assertEquals(before, List.of(state(), field("client").get(null)));
+  }
+
+  @Test
+  void aClosedFeedIsOpenedAgainOnceWhenTheEventThreadIsBehind() throws Exception {
+    WebSocketClient feed = openBinary(1);
+    set("refreshTime", 1);
+    receive(feed, binaryAnswer());
+
+    var feeds = new ArrayList<Object>();
+    onEdt(() -> {
+      for (int request = 0; request < 2; request++) {
+        Thread.sleep(request == 0 ? 1500 : 1000);
+        SwingUtilities.invokeLater(() -> {
+          try {
+            feeds.add(field("client").get(null));
+          } catch (Exception failure) {
+            feeds.add(failure);
+          }
+        });
+      }
+      return null;
+    });
+    drain();
+
+    assertNotSame(feed, feeds.get(0));
+    assertSame(feeds.get(0), feeds.get(1));
+  }
+
+  /** The page is not asked by a sync, so its room, not the sync, decides where its board belongs. */
+  @Test
+  void thePageGeometryWaitsForTheStepInProgress() throws Exception {
+    String page = "https://home.yikeweiqi.com/#/live/new-room/1/0/0";
+    String probe = new JSONObject().put("tag", "probe").put("href", page)
+        .put("viewport", new JSONObject().put("width", 1200).put("height", 900))
+        .put("candidates", new JSONArray().put(new JSONObject().put("node", "canvas")
+            .put("reason", "canvas").put("score", 100).put("rect", new JSONObject()
+                .put("left", 100).put("top", 100).put("width", 700).put("height", 700))))
+        .toString();
+    Object before = get("pendingYikeSession");
+
+    onEdt(() -> {
+      var worker = new Thread(() -> dialog.handleYikeGeometryProbe(probe));
+      worker.start();
+      worker.join(TimeUnit.SECONDS.toMillis(10));
+      assertSame(before, get("pendingYikeSession"));
+      return null;
+    });
+    drain();
+
+    assertNotSame(before, get("pendingYikeSession"));
+  }
+
+  /** The first answer of these rooms tells which feed to open, and opening it clears the board. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void theFirstAnswerOfARoomIsUsedOnlyWhileTheRoomIsFollowed(boolean leave) throws Exception {
+    var release = new CountDownLatch(1);
+    var server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+    var answered = new CountDownLatch(1);
+    server.createContext("/", exchange -> {
+      try {
+        release.await();
+      } catch (InterruptedException stopped) {
+        Thread.currentThread().interrupt();
+      }
+      byte[] body = "jQuery1({\"ShowType\":7,\"ShowID\":1,\"CreateTime\":1})".getBytes(StandardCharsets.US_ASCII);
+      exchange.sendResponseHeaders(200, body.length);
+      exchange.getResponseBody().write(body);
+      exchange.close();
+      answered.countDown();
+    });
+    server.start();
+    try {
+      onEdt(() -> {
+        dialog.applyChangeWeb("http://127.0.0.1:1/?gametag=1&uin=2");
+        set("ajaxUrl", "http://127.0.0.1:" + server.getAddress().getPort() + "/");
+        dialog.req0();
+        return null;
+      });
+      assertEquals(4, get("type"));
+      if (leave) {
+        openUserGameAfterStop();
+        onEdt(() -> {
+          dialog.applyChangeWeb("http://127.0.0.1:1/?gametag=3&uin=4");
+          return null;
+        });
+      }
+      onEdt(() -> {
+        Lizzie.board.setHistory(SGFParser.parseSgf(USER_GAME, true));
+        return null;
+      });
+      Object feed = field("client").get(null);
+      var before = state();
+      Object rooms = get("queryMap").toString();
+
+      release.countDown();
+      assertTrue(answered.await(10, TimeUnit.SECONDS));
+      awaitReader("featurecat.lizzie.util.AjaxHttpRequest", "sendSync");
+
+      if (leave) {
+        assertEquals(before, state());
+        assertEquals(rooms, get("queryMap").toString());
+        assertSame(feed, field("client").get(null));
+      } else {
+        assertNotEquals(before, state());
+        assertNotSame(feed, field("client").get(null));
+      }
+    } finally {
+      release.countDown();
+      server.stop(0);
+    }
+  }
+
+  /** A finished room stops asking. Its answer must not stop the room that was opened meanwhile. */
+  @Test
+  void theLastAnswerOfARoomDoesNotStopTheNextRoom() throws Exception {
+    var answers = (HeldAnswer) get("yikeApiClient");
+    onEdt(() -> {
+      dialog.applyChangeWeb(NEW_ROOM.formatted(1));
+      return null;
+    });
+    assertEquals(YikeUrlInfo.TYPE_NEW_LIVE_ROOM, get("type"));
+    // Long enough to read that the next room is opened after the answer was checked first.
+    answers.next.add(new JSONObject().put("status", 0).put("result", new JSONObject()
+        .put("status", 4).put("sgf", "(;SZ[5];B[aa])").put("padding", "x".repeat(60_000_000))).toString());
+    awaitFrame("featurecat.lizzie.gui.YikeApiClient", "parseLiveDetail");
+    onEdt(() -> {
+      dialog.applyChangeWeb(NEW_ROOM.formatted(2));
+      return null;
+    });
+    awaitReader("featurecat.lizzie.gui.YikeApiClient", "parseLiveDetail");
+    // The old answer is done once the thread that read it takes the next request.
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+    while (answers.asked.get() < 2) {
+      assertTrue(System.nanoTime() < deadline, "the next room asked nothing");
+      Thread.sleep(5);
+    }
+    drain();
+
+    assertFalse(((ScheduledFuture<?>) get("schedule")).isCancelled());
+  }
+
+  @Test
+  void theLastAnswerOfARoomStopsAskingForIt() throws Exception {
+    var answers = (HeldAnswer) get("yikeApiClient");
+    answers.next.add(new JSONObject().put("status", 0).put("result", new JSONObject()
+        .put("status", 4).put("sgf", "(;SZ[5];B[aa];W[bb])")).toString());
+    onEdt(() -> {
+      dialog.applyChangeWeb(NEW_ROOM.formatted(1));
+      return null;
+    });
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (Lizzie.board.getHistory().getMainEnd().getData().moveNumber != 2) {
+      assertTrue(System.nanoTime() < deadline, "the record was not used");
+      Thread.sleep(5);
+    }
+    drain();
+    assertTrue(((ScheduledFuture<?>) get("schedule")).isCancelled());
+  }
+
+  private WebSocketClient openBinary(int room) throws Exception {
+    onEdt(() -> {
+      dialog.applyChangeWeb("http://127.0.0.1:1/?gameid=" + room + "&createtime=1");
+      return null;
+    });
+    assertEquals(3, get("type"));
+    var feed = (WebSocketClient) field("client").get(null);
+    assertNotNull(feed);
+    return feed;
+  }
+
+  private static void receive(WebSocketClient feed, ByteBuffer packet) throws Exception {
+    feed.onMessage(packet);
+    drain();
+  }
+
+  private static ByteBuffer binarySize(int size) {
+    // Field 6 of the message holds the settings of the game, and field 16 of those the size.
+    return binary(20032, 0x32, 3, 0x80, 0x01, size);
+  }
+
+  /** The answer to the first request, without fragments. After it the room is asked periodically. */
+  private static ByteBuffer binaryAnswer() {
+    return ByteBuffer.allocate(69).putShort((short) 0).putShort((short) 23406).rewind();
+  }
+
+  private static ByteBuffer binaryMove(int number, int x, int y) {
+    boolean white = number % 2 == 0;
+    int point = (white ? 2048 : 1024) + y * 32 + x;
+    return binary(7005, 0x20, point & 127 | 128, point >> 7, 0x30, white ? 1 : 0, 0x40, number);
+  }
+
+  /** One message with one fragment, in the layout that the feed uses for what just happened. */
+  private static ByteBuffer binary(int type, int... message) {
+    int length = 5 + message.length + 4;
+    var fragment = ByteBuffer.allocate(length);
+    fragment.putShort((short) Math.max(7, length - 2)).putShort((short) type).put((byte) 0);
+    for (int value : message) fragment.put((byte) value);
+    var packet = ByteBuffer.allocate(4 + 14 + 20 + 2 + length);
+    packet.putShort((short) 0).putShort((short) 23414).position(4 + 14 + 20);
+    return packet.putShort((short) length).put(fragment.array()).rewind();
+  }
+
+  private static boolean isRunning(String type, String method) {
+    return Thread.getAllStackTraces().values().stream().flatMap(java.util.Arrays::stream)
+        .anyMatch(frame -> frame.getClassName().equals(type) && frame.getMethodName().equals(method));
+  }
+
+  private static void awaitFrame(String type, String method) throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+    while (!isRunning(type, method)) {
+      assertTrue(System.nanoTime() < deadline, method + " did not start");
+    }
+  }
+
+  /** Waits until the thread that reads an answer is done with it. */
+  private static void awaitReader(String type, String method) throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+    while (isRunning(type, method)) {
+      assertTrue(System.nanoTime() < deadline, method + " did not end");
+      Thread.sleep(5);
+    }
+    drain();
   }
 
   /** A window that waits for the user handles other events, so the user can stop meanwhile. */
@@ -421,6 +834,62 @@ class OnlineDialogLatePacketTest {
     Field field = OnlineDialog.class.getDeclaredField(name);
     field.setAccessible(true);
     return field;
+  }
+
+  /** Answers with what the test gives it, and waits until then. */
+  private static final class HeldAnswer extends YikeApiClient {
+    private final BlockingQueue<String> next = new LinkedBlockingQueue<>();
+    private final AtomicInteger asked = new AtomicInteger();
+
+    @Override public String fetch(String url) throws IOException {
+      asked.incrementAndGet();
+      try {
+        return next.take();
+      } catch (InterruptedException stopped) {
+        throw new IOException(stopped);
+      }
+    }
+  }
+
+  private static final class FeedServer extends WebSocketServer {
+    private final CountDownLatch started = new CountDownLatch(1);
+    private final CountDownLatch entered = new CountDownLatch(1);
+    private final CountDownLatch left = new CountDownLatch(1);
+    private final BlockingQueue<Integer> asked = new LinkedBlockingQueue<>();
+
+    private FeedServer() {
+      super(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+      setDaemon(true);
+    }
+
+    static FeedServer started() throws Exception {
+      var server = new FeedServer();
+      server.start();
+      assertTrue(server.started.await(10, TimeUnit.SECONDS));
+      return server;
+    }
+
+    @Override public void onStart() { started.countDown(); }
+    @Override public void onOpen(WebSocket feed, ClientHandshake handshake) { entered.countDown(); }
+    @Override public void onMessage(WebSocket feed, String message) {}
+    @Override public void onMessage(WebSocket feed, ByteBuffer request) { asked.add(request.remaining()); }
+    @Override public void onClose(WebSocket feed, int code, String reason, boolean remote) { left.countDown(); }
+    @Override public void onError(WebSocket feed, Exception failure) {}
+  }
+
+  private static final class OpenFeed extends WebSocketClient {
+    private boolean closed;
+
+    private OpenFeed() {
+      super(URI.create("ws://127.0.0.1:1"));
+    }
+
+    @Override public boolean isOpen() { return !closed; }
+    @Override public void close() { closed = true; }
+    @Override public void onOpen(ServerHandshake handshake) {}
+    @Override public void onMessage(String message) {}
+    @Override public void onClose(int code, String reason, boolean remote) {}
+    @Override public void onError(Exception failure) {}
   }
 
   static final class QuietDialog extends OnlineDialog {
