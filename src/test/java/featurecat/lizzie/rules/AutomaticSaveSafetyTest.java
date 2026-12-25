@@ -802,6 +802,14 @@ class AutomaticSaveSafetyTest {
     Files.createDirectory(target);
     Files.writeString(target.resolve("keep"), "unreplaceable destination");
     Files.writeString(slot(kind, "bmp"), "old preview");
+    if (kind != SaveKind.REPLACE) {
+      assertTrue(save(kind), "an automatic save does not wait for it");
+      assertTrue(Files.readString(target).contains(";W[dd]"));
+      Path renamed = target.resolveSibling(target.getFileName() + ".unreadable-backup");
+      assertEquals("unreplaceable destination", Files.readString(renamed.resolve("keep")));
+      assertNoStagingFiles();
+      return;
+    }
     assertFalse(save(kind));
     assertSame(original, config.saveBoardConfig);
     assertEquals(oldMetadata, Files.readString(metadataFile()));

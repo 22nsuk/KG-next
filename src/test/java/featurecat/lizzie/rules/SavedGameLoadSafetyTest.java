@@ -832,7 +832,7 @@ class SavedGameLoadSafetyTest {
     String metadata = config.saveBoardConfig.toString();
     AtomicReference<CompletableFuture<Boolean>> save = new AtomicReference<>();
 
-    try (var held = SgfSaveTestSupport.holdNextPublication()) {
+    try (var held = SgfSaveTestSupport.holdPublicationOf(savedFile(slot))) {
       SwingUtilities.invokeAndWait(() -> {
         if (slot.automatic) {
           save.set(frame.saveAutoGameAsync(1));
@@ -1514,7 +1514,7 @@ class SavedGameLoadSafetyTest {
           // The restore goes on in a later event, so the size changes before that.
           frame.restoreStartupGameAsync(new String[] {requested.toString()})
               .whenComplete((opened, failure) -> startup.complete(null));
-          Lizzie.board.reopenOnlyBoard(13, 13);
+          Lizzie.board.reopenOnlyBoardIfEmpty(13, 13);
         });
     startup.get(5, TimeUnit.SECONDS);
     SwingUtilities.invokeAndWait(() -> {});
