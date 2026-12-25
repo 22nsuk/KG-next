@@ -95,9 +95,15 @@ public class Lizzie {
   private static final ThreadLocal<Integer> ENGINE_AUTHORITY_PRESENTATION_DEPTH =
       ThreadLocal.withInitial(() -> 0);
   private static long primaryEngineGeneration;
-  private record PrimaryEngineSelection(Leelaz engine, long generation) {}
+  /** One selection of PRIMARY. A generation is never used again, so a retired one stays retired. */
+  public record PrimaryEngineSelection(Leelaz engine, long generation) {
+    public boolean isCurrent() {
+      return primaryEngineSelection.generation == generation;
+    }
+  }
   private static volatile PrimaryEngineSelection primaryEngineSelection =
       new PrimaryEngineSelection(null, 0L);
+  private static final ThreadLocal<PrimaryEngineSelection> ADMITTED_PRIMARY = new ThreadLocal<>();
 
   /**
    * For assertions. The owner of PRIMARY may need the engine selection to write a command, so a
@@ -105,6 +111,27 @@ public class Lizzie {
    */
   public static boolean mayWaitForPrimaryEngine() {
     return PRIMARY_ENGINE_LOCK.isHeldByCurrentThread() || !EngineManager.holdsEngineSelection();
+  }
+
+  /** The owner of PRIMARY waits for nothing but the selection. See {@code BeforePrimaryLock}. */
+  public static boolean ownsPrimaryEngine() {
+    return PRIMARY_ENGINE_LOCK.isHeldByCurrentThread();
+  }
+
+  /** The selection for which {@link #runIfPrimaryEngine} runs the current thread, or null. */
+  public static PrimaryEngineSelection admittedPrimaryEngine() {
+    return ADMITTED_PRIMARY.get();
+  }
+
+  /** Runs an action while PRIMARY cannot change, whichever engine it is. */
+  public static void runOwningPrimaryEngine(Runnable action) {
+    assert mayWaitForPrimaryEngine() : "waiting for PRIMARY while holding the engine selection";
+    PRIMARY_ENGINE_LOCK.lock();
+    try {
+      action.run();
+    } finally {
+      PRIMARY_ENGINE_LOCK.unlock();
+    }
   }
 
   /**
@@ -123,20 +150,43 @@ public class Lizzie {
    */
   public static boolean tryChangePrimaryEngine(Runnable change) {
     assert EngineManager.holdsEngineSelection() : "changing PRIMARY without the engine selection";
+    boolean[] changed = {false};
+    return tryChangeEngineAuthority(
+            () -> {
+              if (!PRIMARY_ENGINE_LOCK.tryLock()) return;
+              try {
+                change.run();
+                changed[0] = true;
+              } finally {
+                PRIMARY_ENGINE_LOCK.unlock();
+              }
+            })
+        && changed[0];
+  }
+
+  /**
+   * Runs a change of the authority for a caller that holds the engine selection, or returns false
+   * without waiting while a presentation keeps the authority: it may need the selection itself.
+   */
+  public static boolean tryChangeEngineAuthority(Runnable change) {
     requireNoEngineAuthorityPresentation();
     ReentrantReadWriteLock.WriteLock authority = ENGINE_AUTHORITY_PRESENTATION_LOCK.writeLock();
     if (!authority.tryLock()) return false;
     try {
-      if (!PRIMARY_ENGINE_LOCK.tryLock()) return false;
-      try {
-        change.run();
-        return true;
-      } finally {
-        PRIMARY_ENGINE_LOCK.unlock();
-      }
+      change.run();
+      return true;
     } finally {
       authority.unlock();
     }
+  }
+
+  /** Waits until {@link #tryChangeEngineAuthority} may succeed. */
+  public static void awaitEngineAuthority() {
+    runWithEngineAuthorityMutation(() -> null);
+  }
+
+  public static boolean ownsEngineAuthority() {
+    return ENGINE_AUTHORITY_PRESENTATION_LOCK.isWriteLockedByCurrentThread();
   }
 
   /**
@@ -147,7 +197,7 @@ public class Lizzie {
     assert mayWaitForPrimaryEngine() : "waiting for PRIMARY while holding the engine selection";
     PRIMARY_ENGINE_LOCK.lock();
     PRIMARY_ENGINE_LOCK.unlock();
-    runWithEngineAuthorityMutation(() -> null);
+    awaitEngineAuthority();
   }
 
   public static void setPrimaryEngine(Leelaz engine) {
@@ -191,6 +241,8 @@ public class Lizzie {
     if (mutation == null) {
       throw new IllegalArgumentException("mutation");
     }
+    assert ownsEngineAuthority() || !EngineManager.holdsEngineSelection()
+        : "waiting for the authority while holding the engine selection";
     requireNoEngineAuthorityPresentation();
     ReentrantReadWriteLock.WriteLock writeLock = ENGINE_AUTHORITY_PRESENTATION_LOCK.writeLock();
     writeLock.lock();
@@ -296,7 +348,14 @@ public class Lizzie {
       if (leelaz != expected || primaryEngineGeneration != expectedGeneration) {
         return false;
       }
-      action.run();
+      PrimaryEngineSelection outer = ADMITTED_PRIMARY.get();
+      ADMITTED_PRIMARY.set(new PrimaryEngineSelection(expected, expectedGeneration));
+      try {
+        action.run();
+      } finally {
+        if (outer == null) ADMITTED_PRIMARY.remove();
+        else ADMITTED_PRIMARY.set(outer);
+      }
       return true;
     } finally {
       if (locked) PRIMARY_ENGINE_LOCK.unlock();
@@ -1599,6 +1658,8 @@ public class Lizzie {
     try {
       pendingSaves.join();
       if (config.autoSaveOnExit) {
+        // A comment that is still being typed belongs to the game that is about to be saved.
+        frame.commitCommentDraft();
         savedGame = board == null ? null : GameEditSnapshot.capture(board);
         java.util.concurrent.CompletableFuture<Boolean> finalSave = frame.saveAutoGameAsync(1);
         GameEditSnapshot captured = savedGame;

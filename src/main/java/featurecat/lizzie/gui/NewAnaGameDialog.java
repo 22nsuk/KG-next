@@ -787,7 +787,8 @@ public class NewAnaGameDialog extends JDialog {
       Lizzie.frame.isAnaPlayingAgainstLeelaz = true;
       LizzieFrame.toolbar.isAutoPlay = true;
       Lizzie.leelaz.isGamePaused = false;
-      if (!checkContinuePlay.isSelected()) Lizzie.board.clear(false);
+      if (!checkContinuePlay.isSelected())
+        LizzieFrame.clearBoardForNewGame(chosenEngine, requestedSwitch != null);
       komi = 7.5;
       handicap = 0;
       try {
@@ -915,7 +916,7 @@ public class NewAnaGameDialog extends JDialog {
                 // TODO Auto-generated catch block
                 e.printStackTrace();
               }
-              if (!Lizzie.frame.takePendingAnalysisGame(NewAnaGameDialog.this)) return;
+              if (!Lizzie.frame.startPendingAnalysisGame(NewAnaGameDialog.this)) return;
               Lizzie.leelaz.setGameStatus(true);
               Lizzie.leelaz.clearBestMoves();
               Lizzie.leelaz.isGamePaused = false;
@@ -935,7 +936,7 @@ public class NewAnaGameDialog extends JDialog {
                     Lizzie.config.getMySaveTime(),
                     Lizzie.config.getMyByoyomiSeconds(),
                     Lizzie.config.getMyByoyomiTimes());
-              Lizzie.frame.clearWRNforGame(false);
+              Lizzie.frame.clearWRNforGame();
               LizzieFrame.menu.toggleDoubleMenuGameStatus();
               //                if (handicap >= 2
               //                    && Lizzie.board.boardWidth == 19

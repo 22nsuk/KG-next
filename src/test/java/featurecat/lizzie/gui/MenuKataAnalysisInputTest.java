@@ -42,6 +42,8 @@ class MenuKataAnalysisInputTest {
   private Leelaz previousEngine;
   private Leelaz previousSecondary;
   private EngineManager previousManager;
+  private BottomToolbar previousToolbar;
+  private BoardRenderer previousBoardRenderer;
   private LizzieFrame previousFrame;
   private Menu previousMenu;
   private EngineGameSnapshot previousSnapshot;
@@ -61,6 +63,8 @@ class MenuKataAnalysisInputTest {
           previousManager = Lizzie.engineManager;
           previousFrame = Lizzie.frame;
           previousMenu = LizzieFrame.menu;
+          previousToolbar = LizzieFrame.toolbar;
+          previousBoardRenderer = LizzieFrame.boardRenderer;
           previousSnapshot = Lizzie.engineGame.current();
           Lizzie.config = allocate(Config.class);
           Lizzie.config.uiConfig = new JSONObject();
@@ -113,6 +117,8 @@ class MenuKataAnalysisInputTest {
           Lizzie.engineManager = previousManager;
           Lizzie.frame = previousFrame;
           LizzieFrame.menu = previousMenu;
+          LizzieFrame.toolbar = previousToolbar;
+          LizzieFrame.boardRenderer = previousBoardRenderer;
           Lizzie.engineGame.publishSnapshotForTest(previousSnapshot);
         });
   }
@@ -247,6 +253,172 @@ class MenuKataAnalysisInputTest {
           assertEquals(List.of(command(parameter, appliedText(parameter))), engine.commands);
           assertEquals(1, engine.ponders);
         });
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void anotherForegroundEngineShowsItsOwnValuesWithoutChangingThem(boolean autoLoad)
+      throws Exception {
+    onEdt(
+        () -> {
+          Lizzie.config.autoLoadKataEngineWRN = Lizzie.config.autoLoadKataEnginePDA = autoLoad;
+          JSONObject before = new JSONObject(Lizzie.config.uiConfig.toString());
+          RecordingEngine second = recordingEngine();
+          second.confirm(0.3, 0.0);
+          engine.confirm(0.5, -0.5);
+
+          Lizzie.leelaz = second;
+          menu.refreshBreadthAdmission();
+          assertShown(true, "0.3", false, "0.0");
+          assertEquals("0.3", Lizzie.config.txtKataEngineWRN);
+          assertFalse(Lizzie.config.chkKataEnginePDA);
+
+          second.confirm(0.0, 1.25);
+          Lizzie.leelaz = engine;
+          menu.refreshBreadthAdmission();
+          assertShown(true, "0.5", true, "-0.5");
+          Lizzie.leelaz = second;
+          menu.refreshBreadthAdmission();
+          assertShown(false, "0.0", true, "1.25");
+          assertFalse(Lizzie.config.chkKataEngineWRN);
+
+          assertTrue(engine.commands.isEmpty() && second.commands.isEmpty());
+          assertEquals(0, engine.output.size() + second.output.size());
+          assertTrue(before.similar(Lizzie.config.uiConfig), "showing a value saves nothing");
+        });
+  }
+
+  @Test
+  void refreshKeepsAnEditTheSameEngineHasNotConfirmedYet() throws Exception {
+    onEdt(
+        () -> {
+          engine.confirm(0.5, -0.5);
+          menu.txtWRN.setText("1.25");
+          menu.refreshBreadthAdmission();
+          assertShown(true, "1.25", true, "-0.5");
+          assertEquals("1.25", Lizzie.config.txtKataEngineWRN);
+        });
+  }
+
+  @Test
+  void foregroundEngineThatWasNeverAskedIsAskedOnce() throws Exception {
+    onEdt(
+        () -> {
+          RecordingEngine second = recordingEngine();
+          Lizzie.leelaz = second;
+          menu.refreshBreadthAdmission();
+          menu.refreshBreadthAdmission();
+          String sent = second.output.toString(java.nio.charset.StandardCharsets.UTF_8);
+          assertEquals(2, sent.split("kata-get-param ", -1).length - 1, sent);
+          assertShown(true, "0.5", true, "-0.5");
+        });
+  }
+
+  @ParameterizedTest
+  @EnumSource(KataAnalysisParameter.class)
+  void shownValueIsSentAgainWhenTheEngineNoLongerHasIt(KataAnalysisParameter parameter)
+      throws Exception {
+    onEdt(
+        () -> {
+          String shown = appliedText(parameter);
+          engine.confirm(0.5, -0.5);
+          field(parameter).setText(shown);
+          assertTrue(engine.commands.isEmpty(), engine.commands.toString());
+
+          engine.confirm(1.5, 1.5); // As after a console command.
+          field(parameter).setText(shown);
+          assertEquals(List.of(command(parameter, shown)), engine.commands);
+        });
+  }
+
+  @ParameterizedTest
+  @EnumSource(KataAnalysisParameter.class)
+  void withoutAnEngineAnInputIsRefusedQuietly(KataAnalysisParameter parameter) throws Exception {
+    onEdt(
+        () -> {
+          // The placeholder in front before any engine was started.
+          Leelaz none = new Leelaz("");
+          none.isKatago = none.isLoaded = true;
+          Lizzie.leelaz = none;
+          field(parameter).setText("1.25");
+          checkbox(parameter).doClick(0);
+          assertTrue(checkbox(parameter).isSelected());
+          assertUnchanged(new JSONObject(Lizzie.config.uiConfig.toString()));
+        });
+  }
+
+  @Test
+  void valuesOfAnEngineLeavingTheForegroundAreNotShownAsThoseOfTheNext() throws Exception {
+    RecordingEngine second = recordingEngine();
+    RecordingEngine third = recordingEngine();
+    second.confirm(0.3, 0.0);
+    third.confirm(1.0, 1.0);
+    Lizzie.setPrimaryEngine(second);
+    Thread change = new Thread(() -> Lizzie.setPrimaryEngine(third), "foreground change");
+    second.onRead =
+        () -> {
+          change.start();
+          while (change.isAlive() && change.getState() != Thread.State.WAITING) Thread.onSpinWait();
+        };
+    onEdt(menu::refreshBreadthAdmission);
+    change.join();
+    assertSame(third, Lizzie.leelaz);
+    onEdt(
+        () -> {
+          menu.refreshBreadthAdmission();
+          assertShown(true, "1.0", true, "1.0");
+        });
+  }
+
+  @Test
+  void humanMoveGameLocksTheBreadthAndLeavesTheEngineItsOwn() throws Exception {
+    onEdt(
+        () -> {
+          LizzieFrame frame = allocate(StoppableFrame.class);
+          Lizzie.frame = frame;
+          Lizzie.config.extraMode = ExtraMode.Normal;
+          Lizzie.engineManager = allocate(EngineManager.class);
+          LizzieFrame.toolbar = allocate(BottomToolbar.class);
+          LizzieFrame.boardRenderer = allocate(BoardRenderer.class);
+          menu.byoyomiTime = new JFontLabel();
+          // The game dialog brought another engine to the front while the toolbar showed 0.5.
+          RecordingEngine second = recordingEngine();
+          second.confirm(0.3, 0.0);
+          Lizzie.leelaz = second;
+          Lizzie.config.genmoveGameNoTime = true;
+          LizzieFrame.HumanGameStart start = frame.new HumanGameStart(second, false, () -> {});
+          start.start();
+        });
+    onEdt(
+        () -> {
+          LizzieFrame frame = Lizzie.frame;
+          RecordingEngine second = (RecordingEngine) Lizzie.leelaz;
+          assertEquals("0.3", menu.txtWRN.getText());
+          assertFalse(menu.chkWRN.isEnabled() || menu.txtWRN.isEnabled(), "locked by the start");
+
+          frame.stopAiPlayingAndPolicy();
+          assertFalse(frame.isPlayingAgainstLeelaz);
+          assertTrue(second.commands.isEmpty(), second.commands.toString());
+        });
+    onEdt(
+        () -> {
+          assertTrue(menu.chkWRN.isEnabled(), "the end of the game unlocks the breadth");
+          assertShown(true, "0.3", false, "0.0");
+        });
+  }
+
+  private static final class StoppableFrame extends LizzieFrame {
+    @Override
+    public void setAsMain() {}
+  }
+
+  private void assertShown(boolean useWrn, String wrn, boolean usePda, String pda) {
+    assertEquals(useWrn, menu.chkWRN.isSelected());
+    assertEquals(wrn, menu.txtWRN.getText());
+    assertEquals(useWrn, menu.txtWRN.isEnabled());
+    assertEquals(usePda, menu.chkPDA.isSelected());
+    assertEquals(pda, menu.txtGfPDA.getText());
+    assertEquals(usePda, menu.txtGfPDA.isEnabled());
   }
 
   @ParameterizedTest
@@ -470,18 +642,24 @@ class MenuKataAnalysisInputTest {
         });
   }
 
-  @ParameterizedTest
-  @ValueSource(booleans = {true, false})
-  void gameRestoreUsesAppliedWrnAndPreservesAnInvalidDraft(boolean genmove) throws Exception {
+  @Test
+  void gameRestoreUsesAppliedWrnAndPreservesAnInvalidDraft() throws Exception {
+    engine.confirm(0.5, -0.5);
     onEdt(
         () -> {
           menu.txtWRN.setText("99");
           Lizzie.config.disableWRNInGame = true;
           Lizzie.frame.isAnaPlayingAgainstLeelaz = true;
-          Lizzie.frame.clearWRNforGame(genmove);
-          engine.commands.clear();
-          Lizzie.frame.restoreWRN(genmove);
-          assertEquals(List.of(command(KataAnalysisParameter.WRN, "0.5")), engine.commands);
+          Lizzie.frame.clearWRNforGame();
+          engine.answer();
+          assertFalse(Lizzie.config.chkKataEngineWRN);
+          Lizzie.frame.restoreWRN();
+          engine.answer();
+          assertEquals(0.5, engine.engineWrn);
+        });
+    onEdt(
+        () -> {
+          assertTrue(menu.chkWRN.isSelected());
           assertEquals("99", menu.txtWRN.getText());
           assertEquals("0.5", Lizzie.config.txtKataEngineWRN);
           assertTrue(Lizzie.config.chkKataEngineWRN);
@@ -491,35 +669,46 @@ class MenuKataAnalysisInputTest {
   }
 
   @Test
-  void disabledWrnRestoresZeroInsteadOfTheRememberedNonzeroValue() throws Exception {
+  void breadthThatWasOffStaysOffAfterAGameThoughItLoadsAtStartup() throws Exception {
     onEdt(
         () -> {
-          configureEnabled(KataAnalysisParameter.WRN, false);
-          menu.txtWRN.setText("99");
-          Lizzie.frame.clearWRNforGame(true);
-          Lizzie.frame.restoreWRN(true);
-          assertEquals(List.of(command(KataAnalysisParameter.WRN, "0.0")), engine.commands);
+          Lizzie.config.autoLoadKataEngineWRN = true;
+          menu.chkWRN.doClick(0);
+          engine.confirm(0, -0.5);
+          Lizzie.config.disableWRNInGame = true;
+          Lizzie.frame.isAnaPlayingAgainstLeelaz = true;
+          Lizzie.frame.clearWRNforGame();
+          engine.answer();
+          Lizzie.frame.restoreWRN();
+          engine.answer();
+        });
+    onEdt(
+        () -> {
           assertFalse(menu.chkWRN.isSelected());
           assertFalse(Lizzie.config.chkKataEngineWRN);
-          assertEquals("0.5", Lizzie.config.txtKataEngineWRN);
-          assertEquals("99", menu.txtWRN.getText());
+          assertTrue(Lizzie.config.autoLoadKataEngineWRN);
+          assertEquals(0, engine.engineWrn);
         });
   }
 
   @Test
   void restoredWrnRetainsTheDisplayedValueForEquivalentInput() throws Exception {
+    engine.confirm(0.5, -0.5);
     onEdt(
         () -> {
-          Lizzie.config.autoLoadKataEngineWRN = true;
-          menu.chkWRN.doClick(0);
-          assertFalse(menu.chkWRN.isSelected());
           Lizzie.config.disableWRNInGame = true;
           Lizzie.frame.isAnaPlayingAgainstLeelaz = true;
-          Lizzie.frame.clearWRNforGame(false);
-          Lizzie.frame.restoreWRN(false);
+          Lizzie.frame.clearWRNforGame();
+          assertFalse(menu.chkWRN.isSelected());
+          engine.answer();
+          Lizzie.frame.restoreWRN();
+          engine.answer();
+        });
+    onEdt(
+        () -> {
           assertTrue(menu.chkWRN.isSelected());
-          assertEquals(command(KataAnalysisParameter.WRN, "0.5"),
-              engine.commands.get(engine.commands.size() - 1));
+          assertTrue(menu.txtWRN.isEnabled());
+          assertEquals(0.5, engine.engineWrn);
           engine.commands.clear();
           long rootRevision = root.primaryAnalysisRevision();
           long currentRevision = current.primaryAnalysisRevision();
@@ -803,6 +992,47 @@ class MenuKataAnalysisInputTest {
     int ponders;
     boolean breadthBlocked;
     boolean useActualBreadthAvailability;
+    private Double confirmedWrn;
+    private Double confirmedPda;
+    private Runnable onRead = () -> {};
+    private double engineWrn = 0.5;
+    private int answered;
+
+    /** Answers the breadth commands written so far, in order. */
+    void answer() throws Exception {
+      var respond = Leelaz.class.getDeclaredMethod("processCommandResponseLineForTest", String.class);
+      respond.setAccessible(true);
+      for (String[] lines = lines(); answered < lines.length; lines = lines()) {
+        String line = lines[answered++].trim();
+        String id = line.replaceFirst("^(\\d*).*$", "$1");
+        String[] words = line.substring(id.length()).trim().split(" ");
+        boolean set = words[0].equals("kata-set-param");
+        if (set) engineWrn = Double.parseDouble(words[2]);
+        respond.invoke(this, "=" + id + " " + (set ? "" : engineWrn));
+      }
+    }
+
+    private String[] lines() {
+      return output.size() == 0 ? new String[0] : output.toString().split("\\R");
+    }
+
+    void confirm(double wrn, double pda) {
+      confirmedWrn = wrn;
+      confirmedPda = pda;
+    }
+
+    @Override
+    public Double confirmedAnalysisWideRootNoise() {
+      Runnable once = onRead;
+      onRead = () -> {};
+      once.run();
+      return confirmedWrn;
+    }
+
+    @Override
+    public Double confirmedPda() {
+      return confirmedPda;
+    }
 
     @Override
     public boolean canSetAnalysisWideRootNoise() {

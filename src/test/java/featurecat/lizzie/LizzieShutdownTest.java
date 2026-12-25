@@ -34,6 +34,8 @@ import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.SgfSaveCoordinator;
 import featurecat.lizzie.gui.web.WebBoardManager;
 import featurecat.lizzie.rules.Board;
+import featurecat.lizzie.rules.BoardData;
+import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.util.KataGoAutoSetupHelper;
 import featurecat.lizzie.util.DelayedTerminationProcess;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
@@ -950,6 +952,26 @@ class LizzieShutdownTest {
     }
   }
 
+  /** Taking over the comment changes the game, which must not look like an edit during the save. */
+  @Test
+  void aCommentThatIsStillTypedIsSavedAndDoesNotCancelTheExit() throws Exception {
+    try (Harness harness = Harness.open()) {
+      Board board = allocate(Board.class);
+      BoardHistoryList history = new BoardHistoryList(BoardData.empty(5, 5));
+      board.setHistory(history);
+      Lizzie.board = board;
+      harness.frame.draft = "still typing";
+      harness.frame.autoSaveResult = true;
+      AtomicInteger exits = new AtomicInteger();
+
+      SwingUtilities.invokeAndWait(() -> Lizzie.shutdown(status -> exits.incrementAndGet()));
+
+      assertEquals("still typing", history.getData().comment);
+      assertEquals("still typing", harness.frame.savedComment);
+      assertEquals(1, exits.get());
+    }
+  }
+
   @Test
   void repeatedShutdownJoinsOneAsynchronousExitAutosaveBeforeCleanup() throws Exception {
     try (Harness harness = Harness.open()) {
@@ -1396,6 +1418,8 @@ class LizzieShutdownTest {
     private final Leelaz previousEngine;
     private final WebBoardManager previousWebBoardManager;
     private final Board previousBoard;
+    private final int previousBoardWidth = Board.boardWidth;
+    private final int previousBoardHeight = Board.boardHeight;
     private final RecordingConfig config;
     private final RecordingFrame frame;
     private final RecordingLeelaz engine;
@@ -1491,6 +1515,8 @@ class LizzieShutdownTest {
       Lizzie.leelaz = previousEngine;
       Lizzie.webBoardManager = previousWebBoardManager;
       Lizzie.board = previousBoard;
+      Board.boardWidth = previousBoardWidth;
+      Board.boardHeight = previousBoardHeight;
       // The injected exit callback leaves this JVM alive; later tests need a fresh shutdown fence.
       Lizzie.engineGame.resetForTest();
       analysisField("resourcesShuttingDown").setBoolean(null, false);
@@ -1604,10 +1630,18 @@ class LizzieShutdownTest {
     boolean autoSaveResult;
     RuntimeException autoSaveFailure;
     CompletableFuture<Boolean> autoSaveAttempt;
+    String draft;
+    String savedComment;
+
+    @Override
+    public void commitCommentDraft() {
+      if (draft != null) Lizzie.board.getHistory().getData().comment = draft;
+    }
 
     @Override
     public CompletableFuture<Boolean> saveAutoGameAsync(int index) {
       autoSaveCalls++;
+      if (draft != null) savedComment = Lizzie.board.getHistory().getData().comment;
       assertEquals(1, index, "shutdown must save the exit recovery slot");
       if (autoSaveFailure != null) {
         throw autoSaveFailure;

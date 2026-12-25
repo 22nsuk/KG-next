@@ -12,6 +12,7 @@ import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.gui.BottomToolbar;
 import featurecat.lizzie.gui.GtpConsolePane;
 import featurecat.lizzie.gui.LizzieFrame;
+import featurecat.lizzie.gui.Menu;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardData;
 import featurecat.lizzie.rules.BoardHistoryList;
@@ -298,6 +299,93 @@ class RootTreeReuseAnalysisLifecycleTest {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"ponder", "candidates", "parameters"})
+  void hidingAndShowingTheEstimateAgainKeepsTheSearch(String request) throws Exception {
+    try (Fixture fixture = new Fixture()) {
+      Lizzie.config.useMovesOwnership = true;
+      fixture.primary.supportMovesOwnership = true;
+      fixture.showEstimate(false, request);
+      assertFalse(fixture.lastCommand().contains("wnership"), "nobody has asked for it yet");
+      fixture.showEstimate(true, request);
+      assertTrue(fixture.lastCommand().contains(" ownership true"));
+      assertTrue(fixture.lastCommand().contains(" movesOwnership true"));
+      assertEquals(1, searchesClearedForOwnership(fixture.primaryTransport.commands()));
+      fixture.primary.parseAnalysisLineForTest(info("Q16", 1000) + " ownership 0.5 -0.5");
+      assertEquals(List.of(0.5, -0.5), fixture.current.estimateArray);
+
+      fixture.showEstimate(false, request);
+      assertTrue(fixture.lastCommand().contains(" ownership true"));
+      assertFalse(fixture.lastCommand().contains("movesOwnership"), "it only makes reports longer");
+      fixture.primary.parseAnalysisLineForTest(info("Q16", 1200) + " ownership 0.25 -0.25");
+      assertEquals(1200, fixture.current.getPlayouts());
+      assertNull(fixture.current.estimateArray, "a hidden estimate is dropped");
+
+      fixture.showEstimate(true, request);
+      assertEquals(1, searchesClearedForOwnership(fixture.primaryTransport.commands()));
+      fixture.primary.parseAnalysisLineForTest(info("Q16", 1300) + " ownership -0.5 0.5");
+      assertEquals(List.of(-0.5, 0.5), fixture.current.estimateArray);
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"move game,false", "analysis game,true", "remote engine,false", "new process,false"})
+  void hiddenEstimateIsRequestedOnlyToKeepASearch(String when, boolean asks) throws Exception {
+    try (Fixture fixture = new Fixture()) {
+      Lizzie.config.playponder = true;
+      fixture.showEstimate(true, "ponder");
+      switch (when) {
+        case "move game" -> Lizzie.frame.isPlayingAgainstLeelaz = true;
+        case "analysis game" -> Lizzie.frame.isAnaPlayingAgainstLeelaz = true;
+        case "remote engine" -> fixture.primary.useRemoteCompute = true;
+        case "new process" -> fixture.primaryTransport.replaceReader();
+        default -> throw new AssertionError(when);
+      }
+      fixture.showEstimate(false, "ponder");
+      assertTrue(fixture.lastCommand().startsWith("kata-analyze "));
+      assertEquals(asks, fixture.lastCommand().contains(" ownership true"));
+    }
+  }
+
+  @Test
+  void generatedMoveAsksForOwnershipOnlyWhileTheEstimateIsShown() throws Exception {
+    try (Fixture fixture = new Fixture()) {
+      fixture.showEstimate(true, "ponder");
+      fixture.showEstimate(false, "ponder");
+      assertTrue(fixture.lastCommand().contains(" ownership true"));
+      assertTrue(fixture.primary.genmove("B", true));
+      assertTrue(fixture.lastCommand().startsWith("kata-genmove_analyze B "));
+      assertFalse(fixture.lastCommand().contains("wnership"));
+    }
+  }
+
+  @Test
+  void estimateHiddenBeforeItsRequestWasSentIsNotRequested() throws Exception {
+    try (Fixture fixture = new Fixture()) {
+      fixture.showEstimate(false, "ponder");
+      fixture.primary.requireResponseBeforeSend = true;
+      fixture.primary.sendCommand("name");
+      Lizzie.frame.toggleShowKataEstimate();
+      Lizzie.frame.toggleShowKataEstimate();
+      fixture.respond(fixture.primary, fixture.primaryTransport, 1);
+      assertEquals(3, fixture.primaryTransport.commands().size());
+      assertEquals(0, searchesClearedForOwnership(fixture.primaryTransport.commands()));
+    }
+  }
+
+  /** KataGo's rule: a search that asks for ownership after one that did not starts over. */
+  private static int searchesClearedForOwnership(List<String> commands) {
+    int cleared = 0;
+    boolean asked = false;
+    for (String command : commands) {
+      if (!GtpCommandText.parse(command).isAnalyze()) continue;
+      boolean asks = command.contains("wnership true");
+      if (asks && !asked) cleared++;
+      asked = asks;
+    }
+    return cleared;
+  }
+
   private static String info(String coordinate, int visits) {
     return "info move " + coordinate + " visits " + visits + " winrate 0.6 pv " + coordinate;
   }
@@ -312,6 +400,7 @@ class RootTreeReuseAnalysisLifecycleTest {
     private final LizzieFrame previousFrame = Lizzie.frame;
     private final GtpConsolePane previousConsole = Lizzie.gtpConsole;
     private final BottomToolbar previousToolbar = LizzieFrame.toolbar;
+    private final Menu previousMenu = LizzieFrame.menu;
     private final Leelaz previousPrimary = Lizzie.leelaz;
     private final Leelaz previousSecondary = Lizzie.leelaz2;
     private final Leelaz primary;
@@ -326,6 +415,7 @@ class RootTreeReuseAnalysisLifecycleTest {
       Lizzie.gtpConsole = allocate(GtpConsolePane.class);
       Lizzie.frame = allocate(HeadlessFrame.class);
       LizzieFrame.toolbar = allocate(BottomToolbar.class);
+      LizzieFrame.menu = allocate(HeadlessMenu.class);
       Lizzie.frame.priorityMoveCoords = new ArrayList<>();
       root = BoardData.empty(Board.boardWidth, Board.boardHeight);
       current = BoardData.empty(Board.boardWidth, Board.boardHeight);
@@ -349,6 +439,24 @@ class RootTreeReuseAnalysisLifecycleTest {
       respond(engine, transport, 0);
     }
 
+    /** Shows or hides the estimate, then asks for analysis as that request does. */
+    private void showEstimate(boolean show, String request) {
+      if (request.equals("ponder")) {
+        Lizzie.config.showKataGoEstimate = !show;
+        Lizzie.frame.toggleShowKataEstimate();
+      } else {
+        Lizzie.config.showKataGoEstimate = show;
+        if (request.equals("candidates")) primary.analyzeAvoid("allow", "Q16", 1);
+        else primary.analyzeAvoid("avoid b D4 1");
+      }
+      respond(primary, primaryTransport, primaryTransport.commands().size() - 1);
+    }
+
+    private String lastCommand() {
+      List<String> commands = primaryTransport.commands();
+      return commands.get(commands.size() - 1);
+    }
+
     private void respond(Leelaz engine, ExactSnapshotRestoreProtocolFixture.Transport transport,
         int index) {
       String raw = transport.rawCommands().get(index);
@@ -364,6 +472,7 @@ class RootTreeReuseAnalysisLifecycleTest {
       Lizzie.frame = previousFrame;
       Lizzie.gtpConsole = previousConsole;
       LizzieFrame.toolbar = previousToolbar;
+      LizzieFrame.menu = previousMenu;
       Lizzie.leelaz = previousPrimary;
       Lizzie.leelaz2 = previousSecondary;
     }
@@ -380,6 +489,23 @@ class RootTreeReuseAnalysisLifecycleTest {
 
     @Override
     public void requestAnalysisTitleUpdate() {}
+
+    @Override
+    public void clearKataEstimate() {}
+
+    @Override
+    public void clearSelectImage() {}
+
+    @Override
+    public void onMainEnginePonder() {}
+
+    @Override
+    public void refresh() {}
+  }
+
+  private static final class HeadlessMenu extends Menu {
+    @Override
+    public void toggleEngineMenuStatus(boolean isPondering, boolean isThinking) {}
   }
 
   private static <T> T allocate(Class<T> type) throws Exception {

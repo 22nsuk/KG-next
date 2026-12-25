@@ -11,6 +11,7 @@ import featurecat.lizzie.EngineStartupStatus;
 import featurecat.lizzie.ExtraMode;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.AnalysisEngine;
+import featurecat.lizzie.analysis.AnalysisGameBreadth;
 import featurecat.lizzie.analysis.AnalysisResourceCoordinator;
 import featurecat.lizzie.analysis.AutomaticQuickAnalysisTask;
 import featurecat.lizzie.analysis.ContributeEngine;
@@ -48,6 +49,7 @@ import featurecat.lizzie.rules.MoveLinkedList;
 import featurecat.lizzie.rules.Movelist;
 import featurecat.lizzie.rules.NodeInfo;
 import featurecat.lizzie.rules.SGFParser;
+import featurecat.lizzie.rules.SgfDocument;
 import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.theme.MorandiPalette;
 import featurecat.lizzie.training.HumanSlTrainingSession;
@@ -84,6 +86,7 @@ import java.awt.image.AffineTransformOp;
 import java.awt.image.BufferedImage;
 import java.awt.image.RenderedImage;
 import java.io.*;
+import java.lang.reflect.InvocationTargetException;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -103,6 +106,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 import javax.imageio.ImageIO;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
@@ -619,10 +623,10 @@ public class LizzieFrame extends JFrame {
   public boolean ponderStatusBeforeScore = false;
   private KeyListener gtpShortKey;
 
-  private boolean WRNStatusBeforeGame = false;
-  private boolean autoWRNStatusBeforeGame = false;
-  private double WRNValueBeforeGenmove = 0;
-  private boolean WRNSelectedBeforeGenmove = false;
+  /** The analysis game that turns the breadth off; null without one. */
+  private AnalysisGameBreadth gameBreadth;
+
+  private static final Object GAME_BREADTH_LOCK = new Object();
 
   public static String allowcoords = "";
   public static String avoidcoords = "";
@@ -2927,7 +2931,7 @@ public class LizzieFrame extends JFrame {
 
   private transient volatile HumanGameStart pendingHumanGame;
   private transient volatile GameAfterSwitch gameAfterSwitch;
-  private transient NewAnaGameDialog pendingAnalysisGame;
+  private transient volatile NewAnaGameDialog pendingAnalysisGame;
 
   /** The board takes no moves until the engine is ready for the game that this dialog set up. */
   synchronized void setPendingAnalysisGame(NewAnaGameDialog game) {
@@ -2936,20 +2940,45 @@ public class LizzieFrame extends JFrame {
   }
 
   /** Whether the game may start, which it may not after it was stopped. */
-  synchronized boolean takePendingAnalysisGame(NewAnaGameDialog game) {
+  private synchronized boolean takePendingAnalysisGame(NewAnaGameDialog game) {
     if (pendingAnalysisGame != game) return false;
     if (isAnaPlayingAgainstLeelaz) {
       pendingAnalysisGame = null;
+      OnlineDialog.userGameStartEnded();
       return true;
     }
     cancelPendingAnalysisGame();
     return false;
   }
 
+  /**
+   * Like {@link #takePendingAnalysisGame}, and leaves the room that is followed if the game starts.
+   * Both are one step of the event thread, so that no move of the room comes in between.
+   */
+  boolean startPendingAnalysisGame(NewAnaGameDialog game) {
+    var starts = new AtomicBoolean();
+    try {
+      SwingUtilities.invokeAndWait(
+          () -> {
+            starts.set(takePendingAnalysisGame(game));
+            if (starts.get()) leaveRoomForGame();
+          });
+    } catch (InterruptedException | InvocationTargetException failure) {
+      failure.printStackTrace();
+    }
+    return starts.get();
+  }
+
   private synchronized void cancelPendingAnalysisGame() {
     if (pendingAnalysisGame == null) return;
     pendingAnalysisGame = null;
     allowPlaceStone = true;
+    OnlineDialog.userGameStartEnded();
+  }
+
+  /** Whether a game against the user has been asked for that has not started yet. */
+  boolean isUserGameStarting() {
+    return isHumanGameStartPending() || pendingAnalysisGame != null;
   }
 
   /** The next game owns no move input until its engine settings have been applied. */
@@ -2962,6 +2991,7 @@ public class LizzieFrame extends JFrame {
     pendingHumanGame = null;
     gameAfterSwitch = null;
     allowPlaceStone = true;
+    OnlineDialog.userGameStartEnded();
     return true;
   }
 
@@ -3043,6 +3073,7 @@ public class LizzieFrame extends JFrame {
         start.run();
       } finally {
         reservation.close();
+        OnlineDialog.userGameStartEnded();
       }
     }
   }
@@ -3156,21 +3187,22 @@ public class LizzieFrame extends JFrame {
       try {
         if (!Lizzie.config.genmoveGameNoTime) sendAiTime(true, engine, true);
         if (!current()) return;
-        if (newGame) clearWRNforGame(true);
+        // The game locks the breadth field; the engine keeps its value.
+        Menu.requestBreadthAdmissionRefresh();
         if (limits != null) {
           for (String command : limits.commands(maxTime)) engine.sendSearchLimitCommand(command);
         }
       } catch (IllegalStateException rejected) {
         // No first move may escape a failed settings admission.
         if (!current()) return;
-        pendingHumanGame = null;
-        allowPlaceStone = true;
+        cancelPendingHumanGame();
         stopAiPlayingAndPolicy();
         Utils.showMsgNoModal(Lizzie.resourceBundle.getString(
             "AnalysisSettings.reuseStatus.engine_state_unrestored"));
         return;
       }
       pendingHumanGame = null;
+      OnlineDialog.userGameStartEnded();
       if (!newGame) allowPlaceStone = true;
       firstMove.run();
     }
@@ -3336,14 +3368,35 @@ public class LizzieFrame extends JFrame {
     startGameAfterSwitch(
         engine,
         newGameDialog.requestedSwitch(),
-        () -> startNewGameWith(engine, newGameDialog.gameInfo, playerIsBlack));
+        () ->
+            startNewGameWith(
+                engine,
+                newGameDialog.requestedSwitch() != null,
+                newGameDialog.gameInfo,
+                playerIsBlack));
   }
 
-  private void startNewGameWith(Leelaz engine, GameInfo gameInfo, boolean playerIsBlack) {
-    Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
+  /**
+   * Empties the board for a game with {@code engine}. One that was chosen for this game gives it the
+   * size that it gives to an empty board. The switch kept the size for the game that ends here.
+   */
+  static void clearBoardForNewGame(Leelaz engine, boolean chosenForThisGame) {
     Lizzie.board.clear(false);
-    if (Lizzie.board.tempmovelistForGenMoveGame != null)
+    if (!chosenForThisGame) return;
+    int[] size = Lizzie.board.reopenOnlyBoardIfEmpty(engine.oriWidth, engine.oriHeight);
+    // Not Board.reopen, which would also start an analysis before the game.
+    if (engine.width != size[0] || engine.height != size[1]) {
+      engine.boardSizeForEngine(size[0], size[1]);
+    }
+  }
+
+  private void startNewGameWith(
+      Leelaz engine, boolean chosenForThisGame, GameInfo gameInfo, boolean playerIsBlack) {
+    Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
+    if (Lizzie.board.tempmovelistForGenMoveGame != null) {
+      Lizzie.board.clear(false);
       Lizzie.board.setlist(Lizzie.board.tempmovelistForGenMoveGame);
+    } else clearBoardForNewGame(engine, chosenForThisGame);
     Lizzie.board.getHistory().setGameInfo(gameInfo);
     engine.komi(gameInfo.getKomi());
     Lizzie.frame.playerIsBlack = playerIsBlack;
@@ -4261,6 +4314,9 @@ public class LizzieFrame extends JFrame {
   // session is recovered. Never save an empty board before startup opens its game.
   private boolean autoSaveStartupPrepared;
   private boolean autoSaveRecoveryComplete;
+  private String autoSaveOpenedContent;
+  /** By slot. Written on the shared save worker only. */
+  private volatile Map<Integer, String> autoSaveWrittenContent;
   private int autoSaveIntentIndex;
   private UnresolvedAutomaticResume autoSaveUnresolvedResume;
   private boolean autoSaveRecoveryFailureReported;
@@ -4316,22 +4372,33 @@ public class LizzieFrame extends JFrame {
               new java.util.concurrent.CancellationException("Startup game selection was superseded"));
           return;
         }
+        boolean sameOwner =
+            Lizzie.frame == this && Lizzie.config == config && Lizzie.board == board;
+        // A comment that is still being typed belongs to the board that it was started on.
+        if (sameOwner) commitCommentDraft();
         // Recovery yields the event thread: retain games opened, played, or edited meanwhile.
-        if (Lizzie.frame == this && Lizzie.config == config
-            && Lizzie.board == board
+        if (sameOwner
             && (!recoveryPending || (startupSnapshot != null
                 && (startupSnapshot.isCurrent(board)
-                    || startupSnapshot.wasOnlyResizedWhileEmpty(board))))) {
+                    || startupSnapshot.wasOnlyChangedByAnEngine(board))))) {
           if (args.length == 1) {
             if (!args[0].equals("read")) {
               File file = new File(args[0]);
               loadFile(file, true, true, () -> curFile = file);
             }
           } else if (config.autoResume) {
-            resumeFile();
-            autoSaveUnresolvedResume = Boolean.TRUE.equals(recovered) || autoSaveIntentIndex != 0
-                ? null : new UnresolvedAutomaticResume(config, GameEditSnapshot.capture(board));
+            UnresolvedAutomaticResume pending =
+                new UnresolvedAutomaticResume(config, captureWholeGame(board));
+            autoSaveUnresolvedResume = pending;
+            openLastGameInsteadOf(pending);
+            // Still not opened: protect what a failed attempt has left on the board.
+            if (autoSaveUnresolvedResume == pending && !pending.game().hasSameGame(board)) {
+              autoSaveUnresolvedResume =
+                  new UnresolvedAutomaticResume(config, captureWholeGame(board));
+            }
           }
+        } else if (sameOwner && args.length != 1 && config.autoResume) {
+          autoSaveUnresolvedResume = new UnresolvedAutomaticResume(config, startupSnapshot);
         }
         autoSaveStartupPrepared = true;
         restored.complete(null);
@@ -4343,10 +4410,7 @@ public class LizzieFrame extends JFrame {
 
   private static GameEditSnapshot captureStartupGameSnapshot(Board board) {
     try {
-      // The first engine may be giving the board its size: take the size and the game together.
-      synchronized (board) {
-        return GameEditSnapshot.capture(board);
-      }
+      return captureWholeGame(board);
     } catch (RuntimeException failure) {
       org.slf4j.LoggerFactory.getLogger(LizzieFrame.class)
           .warn("Could not capture current game during startup; keeping it after recovery", failure);
@@ -4354,24 +4418,34 @@ public class LizzieFrame extends JFrame {
     }
   }
 
+  /** The first engine may be giving the board its size: take the size and the game together. */
+  private static GameEditSnapshot captureWholeGame(Board board) {
+    synchronized (board) {
+      return GameEditSnapshot.capture(board);
+    }
+  }
+
+  /**
+   * Never moves a damaged record: that is up to {@link #keepRecordsAsync}, once a new game is waiting
+   * or the last one is to be opened.
+   */
   private java.util.concurrent.CompletableFuture<Boolean> recoverAutoSaveAsync() {
     if (autoSaveRecoveryComplete) return java.util.concurrent.CompletableFuture.completedFuture(true);
     if (autoSaveRecovery != null) return autoSaveRecovery;
     Config config = Lizzie.config;
-    java.util.concurrent.CompletableFuture<Boolean> operation = recoverAutomaticSaveIntentAsync(config)
-        .thenCompose(ignored -> recoverPeriodicSaveAsync(config)).handle((recovered, failure) -> {
+    java.util.concurrent.CompletableFuture<Boolean> operation =
+        recoverAutomaticSaveIntentAsync(config).thenCompose(
+            ignored -> whileRecordsChange(3, () -> recoverPeriodicSaveAsync(config))).handle((recovered, failure) -> {
           if (failure == null) {
             autoSaveIntentIndex = 0;
             autoSaveRecoveryFailureReported = false;
             return recovered;
           }
           org.slf4j.LoggerFactory.getLogger(LizzieFrame.class)
-              .warn("Automatic save recovery remains pending; automatic saves are suspended", failure);
+              .warn("Automatic save recovery remains pending", failure);
           if (!autoSaveRecoveryFailureReported) {
             autoSaveRecoveryFailureReported = true;
-            savedGameEditFailed(new IOException(
-                "Automatic save recovery failed; automatic saves suspended. Records: "
-                    + config.getWorkDirectory().toPath().resolve("save"), failure));
+            savedGameEditFailed(automaticRecoveryFailure(config, failure));
           }
           return false;
         });
@@ -4382,9 +4456,118 @@ public class LizzieFrame extends JFrame {
     return operation;
   }
 
+  /** The only place that reads an automatic record. Tests let the file change here. */
+  protected featurecat.lizzie.util.AutomaticRecord readAutomaticRecord(Path record) {
+    return featurecat.lizzie.util.AutomaticRecord.read(record);
+  }
+
+  /** Something else replaced a record after it was judged: judge what is there now. */
+  private static <T> java.util.concurrent.CompletableFuture<T> whileRecordsChange(
+      int attempts, java.util.function.Supplier<java.util.concurrent.CompletableFuture<T>> action) {
+    return action.get().handle((result, failure) -> {
+      if (failure == null) return java.util.concurrent.CompletableFuture.completedFuture(result);
+      return attempts > 1 && isRecordChange(failure)
+          ? whileRecordsChange(attempts - 1, action)
+          : java.util.concurrent.CompletableFuture.<T>failedFuture(failure);
+    }).thenCompose(next -> next);
+  }
+
+  private static boolean isRecordChange(Throwable failure) {
+    Throwable cause = failure;
+    while (cause instanceof java.util.concurrent.CompletionException && cause.getCause() != null) {
+      cause = cause.getCause();
+    }
+    return cause instanceof featurecat.lizzie.util.AutomaticRecord.ChangedException;
+  }
+
+  /**
+   * Must succeed each time before an automatic record is replaced: a sync or a restored backup may
+   * have changed one since the last save. Changes nothing while the records are in order and the
+   * last game was opened or saved by this session, or is not wanted.
+   *
+   * @param promoted what is about to replace the exit record, or null
+   * @return the records as they were judged, to be asked again right before one is replaced
+   */
+  private java.util.concurrent.CompletableFuture<featurecat.lizzie.util.AutomaticRecords>
+      keepRecordsAsync(
+          Config config, boolean lastUnopened, boolean forNewGame, boolean recovered,
+          featurecat.lizzie.util.AutomaticRecord promoted) {
+    var options = SGFParser.ParseOptions.capture();
+    String opened = autoSaveOpenedContent;
+    boolean resumes = config.autoResume;
+    var files = new featurecat.lizzie.util.AutomaticRecords.Files() {
+      @Override public featurecat.lizzie.util.AutomaticRecord read(Path record) {
+        return readAutomaticRecord(record);
+      }
+
+      @Override public boolean keep(featurecat.lizzie.util.AutomaticRecord record, boolean makesWay)
+          throws featurecat.lizzie.util.AutomaticRecord.ChangedException {
+        return keepAutomaticRecord(record, makesWay);
+      }
+    };
+    return SgfSaveCoordinator.<featurecat.lizzie.util.AutomaticRecords>submitPreparedSave(
+        () -> {
+          JSONObject metadata = config.saveBoardConfig;
+          Config.SavedBoardSave manifest = config.prepareTempBoardSave(metadata);
+          return () -> {
+            var records = new featurecat.lizzie.util.AutomaticRecords(
+                config.getWorkDirectory().toPath(), metadata, options, files,
+                new featurecat.lizzie.util.AutomaticRecords.Known(
+                    opened, writtenAutomaticRecords()),
+                promoted);
+            records.keep(manifest, lastUnopened, resumes, forNewGame, recovered);
+            return records;
+          };
+        },
+        () -> true,
+        records -> {
+          if (records.manifest() != null) records.manifest().publish();
+        },
+        failure -> org.slf4j.LoggerFactory.getLogger(LizzieFrame.class)
+            .warn("The automatic records cannot be replaced now", failure))
+        // Only now, because the list of what is still to be kept has been published.
+        .thenCompose(records -> records.change() == null
+            ? java.util.concurrent.CompletableFuture.completedFuture(records)
+            : java.util.concurrent.CompletableFuture.failedFuture(records.change()));
+  }
+
+  private Map<Integer, String> writtenAutomaticRecords() {
+    Map<Integer, String> written = autoSaveWrittenContent;
+    return written == null ? Map.of() : written;
+  }
+
+  private static featurecat.lizzie.util.DamagedRecordException damagedRecord(Throwable failure) {
+    Throwable cause = failure;
+    while (cause instanceof java.util.concurrent.CompletionException && cause.getCause() != null) {
+      cause = cause.getCause();
+    }
+    return cause instanceof featurecat.lizzie.util.DamagedRecordException damaged ? damaged : null;
+  }
+
+  private static IOException automaticRecoveryFailure(Config config, Throwable failure) {
+    Path records = config.getWorkDirectory().toPath().resolve("save");
+    var damaged = damagedRecord(failure);
+    if (damaged == null) {
+      return new IOException(
+          "Automatic save recovery failed. The next automatic save tries again, and a new game does"
+              + " not replace a record that cannot be kept. Records: " + records, failure);
+    }
+    String name = damaged.record().getFileName().toString();
+    return new IOException(
+        "Damaged automatic record: " + name
+            + (config.autoSaveOnExit
+                ? ". The next automatic save of a game renames it to "
+                    + damaged.nextBackup().getFileName()
+                    + " and first copies any other saved game that was not opened, for example to"
+                    + " autoGame1-copy.sgf"
+                : ". It stays as it is while automatic saving is off")
+            + ". Records: " + records, failure);
+  }
+
   private record AutomaticSaveIntentRead(
       featurecat.lizzie.util.AutomaticSaveIntent intent, String sgf) {}
 
+  /** The last game has not been opened yet. The snapshot is what the board showed instead. */
   private record UnresolvedAutomaticResume(Config config, GameEditSnapshot game) {}
 
   private java.util.concurrent.CompletableFuture<Void> recoverAutomaticSaveIntentAsync(Config config) {
@@ -4417,9 +4600,13 @@ public class LizzieFrame extends JFrame {
           return new AutomaticSaveIntentRead(intent, sgf);
         }, () -> true, ignored -> {}, ignored -> {}).thenCompose(pending -> {
           if (pending == null) return java.util.concurrent.CompletableFuture.completedFuture(null);
-          if (SGFParser.parseSgf(pending.sgf(), true) == null) {
+          if (!featurecat.lizzie.util.AutomaticRecords.isWholeGame(
+              pending.sgf(), SGFParser.ParseOptions.capture())) {
             return java.util.concurrent.CompletableFuture.failedFuture(
-                new IOException("Invalid SGF for pending automatic save"));
+                new featurecat.lizzie.util.DamagedRecordException(
+                    "Invalid SGF for pending automatic save",
+                    savedGameFile(directory.toFile(), true, pending.intent().index(), "sgf").toPath(),
+                    null));
           }
           // Even if the metadata repair fails, resume the validated intended slot instead of
           // loading an older periodic record which could replace the only newer exit SGF.
@@ -4454,28 +4641,37 @@ public class LizzieFrame extends JFrame {
     File directory = config.getWorkDirectory();
     Path source = savedGameFile(directory, true, 2, "sgf").toPath();
     Path destination = savedGameFile(directory, true, 1, "sgf").toPath();
-    java.util.concurrent.CompletableFuture<String> read = SgfSaveCoordinator.submitPreparedSave(
-        () -> {
-          if (config.saveBoardConfig.optInt("save-auto-game-index2", -1) != -5) return () -> null;
-          return () -> {
-            // Access errors leave recovery pending; genuine absence preserves the exit save.
-            return savedGameFileExists(source) ? Files.readString(source) : null;
-          };
-        }, () -> true, ignored -> {}, ignored -> {});
-    return read.thenCompose(sgf -> {
-      if (sgf == null) {
+    java.util.concurrent.CompletableFuture<featurecat.lizzie.util.AutomaticRecord> read =
+        SgfSaveCoordinator.submitPreparedSave(
+            () -> {
+              if (config.saveBoardConfig.optInt("save-auto-game-index2", -1) != -5) return () -> null;
+              return () -> {
+                var periodic = readAutomaticRecord(source);
+                // Access errors leave recovery pending; genuine absence preserves the exit save.
+                periodic.bytes();
+                return periodic;
+              };
+            }, () -> true, ignored -> {}, ignored -> {});
+    return read.thenCompose(periodic -> {
+      String sgf = periodic == null ? null : periodic.sgf();
+      // Parsing uses application board/engine configuration and therefore remains on the EDT.
+      if (sgf == null || featurecat.lizzie.util.AutomaticRecords.holdsNoGame(
+          sgf, SGFParser.ParseOptions.capture())) {
         autoSaveRecoveryComplete = true;
         return java.util.concurrent.CompletableFuture.completedFuture(true);
       }
-      // Parsing uses application board/engine configuration and therefore remains on the EDT.
-      if (SGFParser.parseSgf(sgf, true) == null) {
+      if (!featurecat.lizzie.util.AutomaticRecords.isWholeGame(
+          sgf, SGFParser.ParseOptions.capture())) {
         return java.util.concurrent.CompletableFuture.failedFuture(
-            new IOException("Invalid automatic recovery SGF: " + source));
+            new featurecat.lizzie.util.DamagedRecordException(
+                "Invalid automatic recovery SGF", source, null));
       }
-      return SgfSaveCoordinator.<Config.SavedBoardSave>submitPreparedSave(
+      return keepRecordsAsync(config, false, false, true, periodic)
+          .thenCompose(judged -> SgfSaveCoordinator.<Config.SavedBoardSave>submitPreparedSave(
               () -> {
                 JSONObject metadata = config.saveBoardConfig;
                 if (metadata.optInt("save-auto-game-index2", -1) != -5) return () -> null;
+                requireKept(metadata, 1);
                 JSONObject candidate = new JSONObject(metadata.toString());
                 candidate.put("save-auto-game-index1", 1);
                 for (String field : List.of("time", "move-number", "move-list")) {
@@ -4487,7 +4683,8 @@ public class LizzieFrame extends JFrame {
                 Config.SavedBoardSave prepared = config.prepareTempBoardSave(candidate);
                 return () -> {
                   Files.createDirectories(destination.toAbsolutePath().getParent());
-                  AtomicSgfFileWriter.write(destination, sgf);
+                  judged.requireUnchanged();
+                  AtomicSgfFileWriter.write(destination, periodic.bytes());
                   recoverAutoSavePreview(
                       savedGameFile(directory, true, 2, "bmp").toPath(),
                       savedGameFile(directory, true, 1, "bmp").toPath());
@@ -4500,9 +4697,15 @@ public class LizzieFrame extends JFrame {
                 if (prepared != null) prepared.publish();
                 // Keep source2 intact. It becomes reusable only after the metadata commit.
                 autoSaveRecoveryComplete = true;
-              }, ignored -> {})
+              }, ignored -> {}))
           .thenApply(prepared -> true);
     });
+  }
+
+  private static void requireKept(JSONObject metadata, int index) throws IOException {
+    if (featurecat.lizzie.util.AutomaticRecords.isUnkept(metadata, index)) {
+      throw new IOException("Automatic record " + index + " holds a game that cannot be kept yet");
+    }
   }
 
   private static void recoverAutoSavePreview(Path source, Path target) {
@@ -4545,22 +4748,61 @@ public class LizzieFrame extends JFrame {
         : 1;
   }
 
-  public void resumeFile() {
-    if (deferKifuOpenUntilAutomaticQuickAnalysisRestored(this::resumeFile)) {
-      return;
-    }
-    resumeRecoveredAutomaticGame();
+  /** Null when no record holds a last game, or when the user deleted it from the list. */
+  private featurecat.lizzie.util.AutomaticRecord recoveredAutomaticGame() {
+    int index = previousAutoSaveIndex();
+    var record = readAutomaticRecord(resolveAutoSaveFile(index, "sgf").toPath());
+    if (autoSaveIntentIndex == 0 && isDeletedAutomaticRecord(index, record)) return null;
+    if (mayHoldGame(record)) return record;
+    if (index == 2) return null;
+    var periodic = readAutomaticRecord(resolveAutoSaveFile(2, "sgf").toPath());
+    return mayHoldGame(periodic) && !isDeletedAutomaticRecord(2, periodic) ? periodic : null;
+  }
+
+  private static boolean mayHoldGame(featurecat.lizzie.util.AutomaticRecord record) {
+    if (record.isAbsent()) return false;
+    return record.isUnreadable()
+        || !featurecat.lizzie.util.AutomaticRecords.holdsNoGame(
+            record.sgf(), SGFParser.ParseOptions.capture());
+  }
+
+  private static boolean isDeletedAutomaticRecord(
+      int index, featurecat.lizzie.util.AutomaticRecord record) {
+    return featurecat.lizzie.util.DeletedAutomaticRecord.isDeleted(
+        Lizzie.config.saveBoardConfig, index, record);
   }
 
   private boolean resumeRecoveredAutomaticGame() {
-    File file = resolveAutoSaveFile(previousAutoSaveIndex(), "sgf");
-    if (!file.exists()) file = resolveAutoSaveFile(2, "sgf");
-    if (!file.exists() || !loadFile(file, true, true)) return false;
+    var record = recoveredAutomaticGame();
+    if (record == null) return false;
+    commitCommentDraft();
+    if (!openAutomaticRecord(record)) return false;
+    autoSaveOpenedContent = record.content();
     while (Lizzie.board.nextMove(false))
       ;
     Lizzie.board.clearAfterMove();
+    // Until recovery is done this may be an older game than the last one.
+    autoSaveUnresolvedResume = autoSaveRecoveryComplete || autoSaveIntentIndex != 0
+        ? null : new UnresolvedAutomaticResume(Lizzie.config, captureWholeGame(Lizzie.board));
     refresh();
     return true;
+  }
+
+  /** Opens what was read, whatever the file holds by now. One that could not be read fails. */
+  protected boolean openAutomaticRecord(featurecat.lizzie.util.AutomaticRecord record) {
+    var options = SGFParser.ParseOptions.capture();
+    SgfDocument document = null;
+    SGFParser.PreparedGame game = null;
+    if (record.isUnreadable()) SgfObservation.record("open", "unreadable", null, null);
+    try {
+      if (record.sgf() != null) document = SGFParser.prepareFileContent(record.sgf());
+      if (document != null) game = SGFParser.prepareFileGame(document, options);
+    } catch (RuntimeException invalidSgf) {
+      SgfObservation.record("open", "failed", null, invalidSgf);
+    }
+    return applyFile(
+        record.path().toFile(), true, true, null, null,
+        new SgfReadQueue.PreparedSgf(document, options, game));
   }
 
   public String kifuLoadText(String key, String chineseText, String englishText) {
@@ -5184,7 +5426,7 @@ public class LizzieFrame extends JFrame {
       Consumer<BooleanSupplier> prepare, Consumer<RuntimeException> onFailure) {
     // Commit the draft to its original node before taking ownership of a replacement. Starting
     // another comment edit while preparation is pending gives the editor ownership instead.
-    if (commentEditPane != null && commentEditPane.isVisible()) setCommentEditable(false);
+    commitCommentDraft();
     long selection = ++localSgfOpenRequest;
     localSgfOpenCompletion = result;
     Config config = Lizzie.config;
@@ -5324,10 +5566,21 @@ public class LizzieFrame extends JFrame {
     return true;
   }
 
-  private boolean kifuOpenForegroundBusy() {
+  private boolean isPlayingForegroundGame() {
+    return isPlayingWithoutCoach() || isCoachOnBoard();
+  }
+
+  private boolean isPlayingWithoutCoach() {
     return EngineGamePresentation.current().startingOrPlaying()
-        || isPlayingAgainstLeelaz || isAnaPlayingAgainstLeelaz
-        || (humanSlGame != null && !humanSlGame.isFinished())
+        || isPlayingAgainstLeelaz || isAnaPlayingAgainstLeelaz;
+  }
+
+  private boolean isCoachOnBoard() {
+    return humanSlGame != null && !humanSlGame.isFinished();
+  }
+
+  private boolean kifuOpenForegroundBusy() {
+    return isPlayingForegroundGame()
         || kifuOpenWaitingForQuickAnalysisRestore || analysisControlCleanupInProgress
         || (hasActiveAutomaticQuickAnalysis()
             && automaticQuickAnalysisTask.requiresForegroundRestore());
@@ -11429,6 +11682,15 @@ public class LizzieFrame extends JFrame {
     commentScrollPane.getVerticalScrollBar().setValue(0);
   }
 
+  private boolean isCommentDraftOpen() {
+    return commentEditPane != null && commentEditPane.isVisible();
+  }
+
+  /** Writes a comment that is still being typed to the node that is shown, and closes its editor. */
+  public void commitCommentDraft() {
+    if (isCommentDraftOpen()) setCommentEditable(false);
+  }
+
   public void setCommentEditable(boolean isEditable) {
     if (isEditable) {
       EngineGameSnapshot snapshot = EngineGamePresentation.current();
@@ -13716,6 +13978,7 @@ public class LizzieFrame extends JFrame {
                 engine,
                 false,
                 () -> {
+                  leaveRoomForGame();
                   boolean blackToPlay = Lizzie.board.getData().blackToPlay;
                   if (blackToPlay != playerIsBlack) engine.genmove(blackToPlay ? "B" : "W");
                 })
@@ -13775,6 +14038,7 @@ public class LizzieFrame extends JFrame {
         menu.setChkShowWhite(true);
       }
       toolbar.chkAutoPlay.setSelected(true);
+      leaveRoomForGame();
       isAnaPlayingAgainstLeelaz = true;
       toolbar.isAutoPlay = true;
       Lizzie.leelaz.anaGameResignCount = 0;
@@ -13786,6 +14050,11 @@ public class LizzieFrame extends JFrame {
     Lizzie.leelaz.isGamePaused = false;
     if (fromShortCut)
       Utils.showMsg(Lizzie.resourceBundle.getString("LizzieFrame.startContinueGame"));
+  }
+
+  /** With two-way screen reading the moves of the game are played in the room, so it is needed. */
+  private void leaveRoomForGame() {
+    if (!bothSync) OnlineDialog.stopFollowing();
   }
 
   private void setListScrollpane(int vx, int vy, int vw, int vh) {
@@ -14279,9 +14548,6 @@ public class LizzieFrame extends JFrame {
       Lizzie.engineManager.clearPlayingAgainstHumanEngineCountDown();
       Lizzie.engineManager.stopCountDown();
       setAsMain();
-      // The game has not changed the breadth yet, but the wait for its start may have locked it.
-      if (starting) Menu.requestBreadthAdmissionRefresh();
-      else restoreWRN(true);
       // The game's clock and limits would otherwise apply to the next game, the "AI one move"
       // between games and ReadBoard GMA.
       Lizzie.leelaz.restoreSearchLimits();
@@ -14289,6 +14555,7 @@ public class LizzieFrame extends JFrame {
       if (Lizzie.config.autoSavePlayedGame) autoSavePlayedGame();
       Lizzie.frame.isPlayingAgainstLeelaz = false;
       Lizzie.leelaz.isThinking = false;
+      Menu.requestBreadthAdmissionRefresh();
       Lizzie.leelaz.notPondering();
       boardRenderer.removeblock();
       if (Lizzie.config.isDoubleEngineMode()) {
@@ -14303,7 +14570,6 @@ public class LizzieFrame extends JFrame {
       cancelPendingAnalysisGame();
       stopTimer();
       setAsMain();
-      restoreWRN(false);
       Lizzie.leelaz.restoreSearchLimits();
       if (Lizzie.leelaz.isheatmap) {
         Lizzie.leelaz.isheatmap = false;
@@ -14312,6 +14578,7 @@ public class LizzieFrame extends JFrame {
       Lizzie.leelaz.setGameStatus(false);
       if (Lizzie.config.autoSavePlayedGame) autoSavePlayedGame();
       Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
+      restoreWRN();
       LizzieFrame.toolbar.chkAutoPlay.setSelected(false);
       LizzieFrame.toolbar.isAutoPlay = false;
       LizzieFrame.toolbar.chkAutoPlayBlack.setSelected(false);
@@ -15271,6 +15538,30 @@ public class LizzieFrame extends JFrame {
         });
   }
 
+  /** The file stays, but the last game that was deleted neither opens nor has to be kept. */
+  public java.util.concurrent.CompletableFuture<Boolean> deleteAutomaticGameAsync(int index) {
+    return onSavedGameOwner(
+        () -> {
+          Config config = Lizzie.config;
+          Path record = savedGameFile(config.getWorkDirectory(), true, index, "sgf").toPath();
+          return SgfSaveCoordinator.<Config.SavedBoardSave>submitPreparedSave(
+                  () -> {
+                    JSONObject candidate = new JSONObject(config.saveBoardConfig.toString());
+                    Config.SavedBoardSave metadata = config.prepareTempBoardSave(candidate);
+                    return () -> {
+                      featurecat.lizzie.util.DeletedAutomaticRecord.mark(candidate, index, record);
+                      Config.SavedBoardSave marked = metadata.withSave(candidate);
+                      marked.write();
+                      return marked;
+                    };
+                  },
+                  () -> true,
+                  Config.SavedBoardSave::publish,
+                  failure -> savedGameEditFailed(savedGameFailure(failure)))
+              .thenApply(metadata -> true);
+        });
+  }
+
   public void deleteAllTempGame() {
     waitForSavedGameAction(deleteAllTempGameAsync());
   }
@@ -15415,11 +15706,19 @@ public class LizzieFrame extends JFrame {
 
   private SavedGameCapture captureSavedGame(boolean automatic, boolean add) throws IOException {
     Board board = Lizzie.board;
-    BoardHistoryList history = board.getHistory();
-    BoardHistoryNode root = history.getStart();
-    int moveNumber = board.getCurrentMovenumber();
-    String moves = board.moveListToString(add ? board.getMoveList() : board.getmovelistForSaveLoad());
-    SGFParser.SaveSnapshot sgf = SGFParser.captureSaveSnapshot(board, history, automatic);
+    BoardHistoryList history;
+    BoardHistoryNode root;
+    int moveNumber;
+    String moves;
+    SGFParser.SaveSnapshot sgf;
+    // An engine that is starting may replace an empty board from another thread at any time.
+    synchronized (board) {
+      history = board.getHistory();
+      root = history.getStart();
+      moveNumber = board.getCurrentMovenumber();
+      moves = board.moveListToString(add ? board.getMoveList() : board.getmovelistForSaveLoad());
+      sgf = SGFParser.captureSaveSnapshot(board, history, automatic);
+    }
     RenderedImage preview = null;
     try {
       preview = (RenderedImage) saveMainBoardToImageOri();
@@ -15428,7 +15727,8 @@ public class LizzieFrame extends JFrame {
           .warn("Saved-game preview could not be captured", failure);
     }
     if (Lizzie.board != board || board.getHistory() != history || history.getStart() != root) {
-      throw new IOException("The game changed before its save could be captured");
+      // The picture shows the next game. It is optional; what was captured is not.
+      preview = null;
     }
     return new SavedGameCapture(
         sgf, preview, new SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(new Date()), moveNumber, moves);
@@ -15487,11 +15787,11 @@ public class LizzieFrame extends JFrame {
   public java.util.concurrent.CompletableFuture<Boolean> saveAutoGameAsync(int index) {
     return onSavedGameOwner(
         () -> {
-          if (!autoSaveStartupPrepared) {
-            return java.util.concurrent.CompletableFuture.completedFuture(false);
-          }
           Config config = Lizzie.config;
-          File directory = config.getWorkDirectory();
+          UnresolvedAutomaticResume unopened =
+              autoSaveUnresolvedResume != null && autoSaveUnresolvedResume.config() == config
+                  ? autoSaveUnresolvedResume : null;
+          boolean unchangedFallback = unopened != null && isUnchangedAutomaticFallback(unopened);
           SavedGameCapture capture;
           try {
             capture = captureSavedGame(true, false);
@@ -15500,60 +15800,192 @@ public class LizzieFrame extends JFrame {
                 .warn("Could not capture automatic save", failure);
             return java.util.concurrent.CompletableFuture.completedFuture(false);
           }
-          UnresolvedAutomaticResume unresolvedResume = autoSaveUnresolvedResume;
-          boolean capturedFallback = unresolvedResume != null && unresolvedResume.config() == config
-              && unresolvedResume.game().hasSameGame(Lizzie.board);
-          return recoverAutoSaveAsync().thenCompose(
-              recovered -> {
-                if (!recovered) return java.util.concurrent.CompletableFuture.completedFuture(false);
-                if (capturedFallback) {
-                  resumeUnchangedAutomaticFallback(unresolvedResume);
-                  // Retire every request which captured the fallback, including concurrent
-                  // retries. A fresh request captures the recovered or user-edited game.
-                  return java.util.concurrent.CompletableFuture.completedFuture(false);
-                }
-                if (autoSaveUnresolvedResume == unresolvedResume) autoSaveUnresolvedResume = null;
-                return SgfSaveCoordinator.<Config.SavedBoardSave>submitPreparedSave(
-                        () -> {
-                          JSONObject candidate = new JSONObject(config.saveBoardConfig.toString());
-                          candidate.put("save-auto-game-index" + index, index == 2 ? -5 : 1);
-                          candidate.put("save-auto-game-time" + index, capture.time());
-                          candidate.put("save-auto-game-move-number" + index, capture.moveNumber());
-                          candidate.put("save-auto-game-move-list" + index, capture.moves());
-                          if (index == 1) candidate.put("save-auto-game-index2", -1);
-                          Config.SavedBoardSave metadata = config.prepareTempBoardSave(candidate);
-                          return () -> {
-                            var intent = featurecat.lizzie.util.AutomaticSaveIntent.write(
-                                directory.toPath(), index, capture.sgf().serialize(), candidate);
-                            writeGameRecord(
-                                savedGameFile(directory, true, index, "sgf").toPath(),
-                                savedGameFile(directory, true, index, "bmp").toPath(), capture, metadata);
-                            intent.clear();
-                            return metadata;
-                          };
-                        },
-                        () -> true,
-                        Config.SavedBoardSave::publish,
-                        failure -> {
-                          autoSaveRecoveryComplete = false;
-                          org.slf4j.LoggerFactory.getLogger(LizzieFrame.class)
-                              .warn("Could not save automatic game record", failure);
-                        })
-                    .thenApply(metadata -> true);
-              });
+          // The board may be another one by now, so judge what would be written.
+          boolean noGame = capture.sgf().holdsNoGame(urlSgf);
+          // An automatic record is only ever replaced by a game. Nothing is lost by not saving an
+          // empty board or an older game that came from these records, whatever state they are in.
+          if (noGame || (unchangedFallback && recoveredAutomaticGame() != null)) {
+            return index == 2 && autoSaveStartupPrepared && mayOpenLastGame(unopened)
+                ? openLastGameAsync(unopened)
+                : java.util.concurrent.CompletableFuture.completedFuture(true);
+          }
+          if (!autoSaveStartupPrepared) {
+            return java.util.concurrent.CompletableFuture.completedFuture(false);
+          }
+          File directory = config.getWorkDirectory();
+          return recoverAutoSaveAsync()
+              .thenCompose(recovered -> whileRecordsChange(3, () ->
+                  keepRecordsAsync(config, unopened != null, true, recovered, null)
+              .thenCompose(judged -> SgfSaveCoordinator.<Config.SavedBoardSave>submitPreparedSave(
+                      () -> {
+                        AutomaticRecordWrite wanted = prepareAutomaticRecord(config, index, capture);
+                        // The next start prefers an active periodic record.
+                        AutomaticRecordWrite instead =
+                            index == 1 ? prepareAutomaticRecord(config, 2, capture) : null;
+                        return () -> writeAutomaticRecord(directory, capture, judged, wanted, instead);
+                      },
+                      () -> true,
+                      metadata -> {
+                        metadata.publish();
+                        autoSaveRecoveryComplete = true;
+                        autoSaveIntentIndex = 0;
+                        if (autoSaveUnresolvedResume == unopened) autoSaveUnresolvedResume = null;
+                      },
+                      failure -> {
+                        // Nothing was written then, and the records are judged again.
+                        if (!isRecordChange(failure)) autoSaveRecoveryComplete = false;
+                        org.slf4j.LoggerFactory.getLogger(LizzieFrame.class)
+                            .warn("Could not save automatic game record", failure);
+                      })))
+                  .thenApply(written -> true));
         });
   }
 
-  private void resumeUnchangedAutomaticFallback(UnresolvedAutomaticResume unresolvedResume) {
-    if (autoSaveUnresolvedResume != unresolvedResume
-        || Lizzie.frame != this || Lizzie.config != unresolvedResume.config()
-        || !unresolvedResume.game().hasSameGame(Lizzie.board)) return;
+  private record AutomaticRecordWrite(int index, JSONObject candidate, Config.SavedBoardSave metadata) {}
+
+  private static AutomaticRecordWrite prepareAutomaticRecord(
+      Config config, int index, SavedGameCapture capture) {
+    JSONObject candidate = new JSONObject(config.saveBoardConfig.toString());
+    candidate.put("save-auto-game-index" + index, index == 2 ? -5 : 1);
+    candidate.put("save-auto-game-time" + index, capture.time());
+    candidate.put("save-auto-game-move-number" + index, capture.moveNumber());
+    candidate.put("save-auto-game-move-list" + index, capture.moves());
+    if (index == 1) candidate.put("save-auto-game-index2", -1);
+    return new AutomaticRecordWrite(index, candidate, config.prepareTempBoardSave(candidate));
+  }
+
+  /** Called on the shared save worker. */
+  private Config.SavedBoardSave writeAutomaticRecord(
+      File directory, SavedGameCapture capture, featurecat.lizzie.util.AutomaticRecords judged,
+      AutomaticRecordWrite wanted, AutomaticRecordWrite instead) throws IOException {
+    try {
+      return writeAutomaticRecord(directory, capture, judged, wanted);
+    } catch (AutomaticRecordHeldException held) {
+      if (instead == null) throw held;
+      org.slf4j.LoggerFactory.getLogger(LizzieFrame.class)
+          .warn("The exit record is held; the game goes to the periodic one", held);
+      return writeAutomaticRecord(directory, capture, judged, instead);
+    }
+  }
+
+  private Config.SavedBoardSave writeAutomaticRecord(
+      File directory, SavedGameCapture capture, featurecat.lizzie.util.AutomaticRecords judged,
+      AutomaticRecordWrite write) throws IOException {
+    try {
+      requireKept(write.candidate(), write.index());
+    } catch (IOException unkept) {
+      throw new AutomaticRecordHeldException(unkept);
+    }
+    Path file = savedGameFile(directory, true, write.index(), "sgf").toPath();
+    String sgf = capture.sgf().serialize();
+    var intent = featurecat.lizzie.util.AutomaticSaveIntent.write(
+        directory.toPath(), write.index(), sgf, write.candidate());
+    try {
+      judged.requireUnchanged();
+      try {
+        replaceAutomaticSgf(file, sgf);
+      } catch (IOException failure) {
+        if (!featurecat.lizzie.util.AutomaticRecord.makeWayIfUnreadable(file)) throw failure;
+        replaceAutomaticSgf(file, sgf);
+      }
+    } catch (IOException failure) {
+      // The atomic replacement did not happen, so the intent must not stop another record.
+      intent.clear();
+      if (isRecordChange(failure)) throw failure;
+      throw new AutomaticRecordHeldException(failure);
+    }
+    Map<Integer, String> written = new HashMap<>(writtenAutomaticRecords());
+    written.put(write.index(), intent.content());
+    autoSaveWrittenContent = Map.copyOf(written);
+    write.metadata().write();
+    writeGamePreview(
+        savedGameFile(directory, true, write.index(), "bmp").toPath(), capture.preview());
+    intent.clear();
+    return write.metadata();
+  }
+
+  /** Another program may hold the file; tests stand in for it here. */
+  protected boolean keepAutomaticRecord(
+      featurecat.lizzie.util.AutomaticRecord record, boolean makesWay)
+      throws featurecat.lizzie.util.AutomaticRecord.ChangedException {
+    return record.keep(makesWay);
+  }
+
+  /** Another program may hold the file; tests stand in for it here. */
+  protected void replaceAutomaticSgf(Path file, String sgf) throws IOException {
+    Files.createDirectories(file.toAbsolutePath().getParent());
+    AtomicSgfFileWriter.write(file, sgf);
+  }
+
+  private static final class AutomaticRecordHeldException extends IOException {
+    private static final long serialVersionUID = 1L;
+
+    AutomaticRecordHeldException(IOException cause) {
+      super("The automatic record could not be replaced", cause);
+    }
+  }
+
+  /** What the last game should have replaced, or that empty board after an engine changed it. */
+  private boolean isUnchangedAutomaticFallback(UnresolvedAutomaticResume unopened) {
+    return unopened.game() != null
+        && (unopened.game().hasSameGame(Lizzie.board)
+            || (!isBoardInLiveUse() && unopened.game().wasOnlyChangedByAnEngine(Lizzie.board)));
+  }
+
+  /** A game or a sync that has just begun shows an empty board too, often of another size. */
+  private boolean isBoardInLiveUse() {
+    return isCoachOnBoard() || isBoardInLiveUseWithoutCoach();
+  }
+
+  private boolean isBoardInLiveUseWithoutCoach() {
+    return isPlayingWithoutCoach() || syncBoard || urlSgf || isContributing;
+  }
+
+  /**
+   * Opens what the recovery has left in place of the fallback. Damaged records are set aside first,
+   * so that the next one gets its turn.
+   *
+   * @return whether no record is left
+   */
+  private java.util.concurrent.CompletableFuture<Boolean> openLastGameAsync(
+      UnresolvedAutomaticResume unopened) {
+    return recoverAutoSaveAsync()
+        .thenCompose(recovered -> whileRecordsChange(
+            3, () -> keepRecordsAsync(unopened.config(), false, false, true, null)))
+        .thenCompose(kept -> recoverAutoSaveAsync())
+        .thenApply(recovered -> {
+          if (!recovered) return false;
+          if (recoveredAutomaticGame() == null) return true;
+          openLastGameInsteadOf(unopened);
+          return false;
+        })
+        .exceptionally(failure -> {
+          org.slf4j.LoggerFactory.getLogger(LizzieFrame.class)
+              .warn("The last game cannot be read now; it stays unopened", failure);
+          return false;
+        });
+  }
+
+  /**
+   * The only way in which the app opens the last game by itself. Reading the records yields the
+   * event thread, so a game or a sync may have begun since the start or the periodic save asked.
+   */
+  private void openLastGameInsteadOf(UnresolvedAutomaticResume unopened) {
+    Runnable again = () -> openLastGameInsteadOf(unopened);
     // loadFile's boolean also accepts a deferred Coach exit. Defer the entire recovery
     // continuation instead, retaining protection and rechecking ownership after teardown.
-    if (deferUntilHumanSlExit(() -> resumeUnchangedAutomaticFallback(unresolvedResume))) return;
-    if (resumeRecoveredAutomaticGame() && autoSaveUnresolvedResume == unresolvedResume) {
-      autoSaveUnresolvedResume = null;
-    }
+    if (!mayOpenLastGame(unopened) || deferKifuOpenUntilAutomaticQuickAnalysisRestored(again)
+        || deferUntilHumanSlExit(again)) return;
+    resumeRecoveredAutomaticGame();
+  }
+
+  private boolean mayOpenLastGame(UnresolvedAutomaticResume unopened) {
+    return unopened != null && autoSaveUnresolvedResume == unopened
+        && Lizzie.frame == this && Lizzie.config == unopened.config()
+        && !isBoardInLiveUseWithoutCoach()
+        // On an older game that was opened instead, the Coach ends first and gives the board back.
+        && !(isCoachOnBoard() && GameEditSnapshot.holdsNoGame(Lizzie.board))
+        && !isCommentDraftOpen() && isUnchangedAutomaticFallback(unopened);
   }
 
   private static <T> java.util.concurrent.CompletableFuture<T> onSavedGameOwner(
@@ -15917,10 +16349,7 @@ public class LizzieFrame extends JFrame {
           public void actionPerformed(ActionEvent e) {
             // TBD未完成
             java.util.concurrent.CompletableFuture<Boolean> deletion = isAutoSave
-                ? editSavedGames((candidate, removed) -> {
-                    candidate.put("save-auto-game-index" + index, -2);
-                    return true;
-                  })
+                ? deleteAutomaticGameAsync(index)
                 : deleteTempGameAsync(index);
             finishSavedGamePanelAction(deletion, btnDelete, oriShowListPane, OriShowVariationGraph);
           }
@@ -18290,6 +18719,7 @@ public class LizzieFrame extends JFrame {
         false);
   }
 
+  /** Shows the values of the foreground engine. The saved preferences stay as they are. */
   public void setPdaAndWrn(double pda, double wrn) {
     if (pda == 0) {
       Lizzie.config.chkKataEnginePDA = false;
@@ -18298,70 +18728,74 @@ public class LizzieFrame extends JFrame {
       Lizzie.config.chkKataEnginePDA = true;
       Lizzie.config.txtKataEnginePDA = String.valueOf(pda);
     }
-    if (!Lizzie.config.autoLoadKataEngineWRN) {
-      if (wrn == 0) {
-        Lizzie.config.chkKataEngineWRN = false;
-        Lizzie.config.txtKataEngineWRN = "0";
-      } else {
-        Lizzie.config.chkKataEngineWRN = true;
-        Lizzie.config.txtKataEngineWRN = String.valueOf(wrn);
-      }
+    if (wrn == 0) {
+      Lizzie.config.chkKataEngineWRN = false;
+      Lizzie.config.txtKataEngineWRN = "0";
     } else {
-      if (wrn != 0) {
-        Lizzie.config.chkKataEngineWRN = true;
-        Lizzie.config.txtKataEngineWRN = String.valueOf(wrn);
-      }
+      Lizzie.config.chkKataEngineWRN = true;
+      Lizzie.config.txtKataEngineWRN = String.valueOf(wrn);
     }
     menu.setPdaAndWrn(pda, wrn);
   }
 
-  public void clearWRNforGame(boolean isGenmove) {
-    if (isGenmove) {
-      WRNSelectedBeforeGenmove = Lizzie.config.chkKataEngineWRN;
-      WRNValueBeforeGenmove = WRNSelectedBeforeGenmove
-          ? KataAnalysisParameter.WRN.parse(Lizzie.config.txtKataEngineWRN).orElse(0) : 0;
-      menu.chkWRN.setSelected(false);
-      menu.txtWRN.setEnabled(false);
-      menu.chkWRN.setEnabled(false);
-      Lizzie.config.chkKataEngineWRN = false;
-    } else if (isAnaPlayingAgainstLeelaz && Lizzie.config.disableWRNInGame) {
-      // Human analysis games only; engine games apply their own per-position breadth.
-      WRNStatusBeforeGame = Lizzie.config.chkKataEngineWRN || Lizzie.config.autoLoadKataEngineWRN;
-      autoWRNStatusBeforeGame = Lizzie.config.autoLoadKataEngineWRN;
-      menu.chkWRN.setSelected(false);
-      menu.txtWRN.setEnabled(false);
-      Lizzie.config.chkKataEngineWRN = false;
+  /**
+   * Human analysis games only; no other game changes the breadth of the foreground engine. The game
+   * can end on the event thread at any point of this, even before it starts.
+   */
+  public void clearWRNforGame() {
+    AnalysisGameBreadth started;
+    AnalysisGameBreadth previous;
+    synchronized (GAME_BREADTH_LOCK) {
+      if (!isAnaPlayingAgainstLeelaz || !Lizzie.config.disableWRNInGame) return;
       if (Lizzie.leelaz.isKatago) {
-        Lizzie.leelaz.wrn = 0;
-        Lizzie.leelaz.sendCommand("kata-set-param analysisWideRootNoise 0");
+        menu.showBreadthOffForGame(Lizzie.leelaz);
+        Lizzie.config.chkKataEngineWRN = false;
       }
+      started =
+          new AnalysisGameBreadth(
+              Stream.of(
+                  Lizzie.leelaz, Lizzie.config.isDoubleEngineMode() ? Lizzie.leelaz2 : null));
+      previous = gameBreadth;
+      gameBreadth = started;
+    }
+    if (previous != null) previous.end(null);
+    started.turnOff();
+  }
+
+  private AnalysisGameBreadth takeGameBreadth() {
+    synchronized (GAME_BREADTH_LOCK) {
+      AnalysisGameBreadth ended = gameBreadth;
+      gameBreadth = null;
+      return ended;
     }
   }
 
   public void discardWRNRestoreSnapshot() {
-    WRNStatusBeforeGame = false;
+    AnalysisGameBreadth ended = takeGameBreadth();
+    if (ended != null) ended.keep();
   }
 
-  public void restoreWRN(boolean isGenmove) {
-    if (isGenmove) {
-      menu.chkWRN.setEnabled(true);
-      menu.txtWRN.setEnabled(WRNSelectedBeforeGenmove);
-      menu.chkWRN.setSelected(WRNSelectedBeforeGenmove);
-      Lizzie.config.chkKataEngineWRN = WRNSelectedBeforeGenmove;
-      Lizzie.leelaz.sendCommand("kata-set-param analysisWideRootNoise " + WRNValueBeforeGenmove);
-    } else if (WRNStatusBeforeGame) {
-      java.util.OptionalDouble applied = KataAnalysisParameter.WRN.parse(Lizzie.config.txtKataEngineWRN);
-      if (applied.isEmpty()) return;
-      double wrn = applied.getAsDouble();
-      if (Lizzie.leelaz.isKatago) {
-        Lizzie.leelaz.sendCommand("kata-set-param analysisWideRootNoise " + wrn);
-        Lizzie.leelaz.wrn = wrn;
-      }
+  /** Called once the game is marked as over, so that a late start of it does nothing. */
+  public void restoreWRN() {
+    AnalysisGameBreadth ended = takeGameBreadth();
+    if (ended != null) ended.end(Lizzie.leelaz);
+  }
+
+  /** Shows the breadth of the foreground engine again; an unfinished input stays as it is. */
+  public void showBreadthAfterGame(double wrn) {
+    Lizzie.config.chkKataEngineWRN = wrn != 0;
+    if (wrn == 0) {
+      menu.chkWRN.setSelected(false);
+      menu.refreshBreadthAdmission();
+      return;
+    }
+    var remembered = KataAnalysisParameter.WRN.parse(Lizzie.config.txtKataEngineWRN);
+    if (remembered.isPresent() && remembered.getAsDouble() == wrn) {
       menu.chkWRN.setSelected(true);
-      menu.txtWRN.setEnabled(true);
-      Lizzie.config.chkKataEngineWRN = true;
-      Lizzie.config.autoLoadKataEngineWRN = autoWRNStatusBeforeGame;
-      Lizzie.config.uiConfig.put("autoload-kata-engine-wrn", Lizzie.config.autoLoadKataEngineWRN);
+      menu.refreshBreadthAdmission();
+    } else {
+      Lizzie.config.txtKataEngineWRN = String.valueOf(wrn);
+      menu.setUseWrn(true, String.valueOf(wrn));
     }
   }
 
