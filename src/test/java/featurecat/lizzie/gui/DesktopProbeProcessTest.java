@@ -72,7 +72,9 @@ class DesktopProbeProcessTest {
                 DesktopProbeProcess.run(
                     Fixture.class, "explicit-failure", List.of(), List.of("fail"), 5));
     assertTrue(failed.getMessage().contains("exited 7"), failed.getMessage());
-    Path failedDirectory = Path.of(failed.getMessage().split(": ", 2)[1]);
+    List<String> message = failed.getMessage().lines().toList();
+    assertEquals("last phase=launch; failure=see result.txt and stderr.log", message.get(1));
+    Path failedDirectory = Path.of(message.get(0).split(": ", 2)[1]);
     AssertionError hung =
         assertThrows(
             AssertionError.class,
@@ -111,6 +113,55 @@ class DesktopProbeProcessTest {
       assertTrue(Files.readString(hungDirectory.resolve("screenshot.log")).contains("headless"));
     }
   }
+
+  @Test
+  void failedChildReportsItsReasonWithoutPathsOrLongText() {
+    AssertionError failed =
+        assertThrows(
+            AssertionError.class,
+            () ->
+                DesktopProbeProcess.run(
+                    Fixture.class, "recorded-failure", List.of(), List.of("recorded-failure")));
+
+    List<String> message = failed.getMessage().lines().toList();
+    assertEquals(2, message.size());
+    String expected =
+        "last phase=dialog; failure=java.lang.AssertionError: Timed out waiting for focus/input;"
+            + " file=<path>; failure.message=<path>; error=";
+    assertTrue(message.get(1).startsWith(expected + "xxx"), message.get(1));
+    assertTrue(message.get(1).endsWith("x..."), message.get(1));
+    assertEquals("last phase=dialog; ".length() + 303, message.get(1).length());
+  }
+
+  @Test
+  void failedChildReportsAReasonInSeparateLines() {
+    AssertionError failed =
+        assertThrows(
+            AssertionError.class,
+            () ->
+                DesktopProbeProcess.run(
+                    Fixture.class, "separate-failure", List.of(), List.of("separate-failure")));
+
+    assertEquals(
+        "last phase=startup; failure.class=java.io.IOException; failure.message=No reply",
+        failed.getMessage().lines().toList().get(1));
+  }
+
+  @Test
+  void failedChildReportsItsPhaseWhenItsReasonIsUnreadable() {
+    AssertionError failed =
+        assertThrows(
+            AssertionError.class,
+            () ->
+                DesktopProbeProcess.run(
+                    Fixture.class, "unreadable-failure", List.of(), List.of("unreadable-failure")));
+
+    assertEquals(
+        "last phase=dialog; failure=see result.txt and stderr.log"
+            + " (unreadable: MalformedInputException)",
+        failed.getMessage().lines().toList().get(1));
+  }
+
   @Test
   void childEnvironmentIsExplicitAndIsolated() throws Exception {
     String key = "LIZZIE_DESKTOP_PROBE_ENV";
@@ -286,6 +337,26 @@ class DesktopProbeProcessTest {
       if ("missing-ready".equals(args[0])) {
         Files.writeString(result, "PASS");
         return;
+      }
+      if ("separate-failure".equals(args[0])) {
+        DesktopProbeProcess.phase(result, "startup");
+        Files.writeString(
+            result, "failure.class=java.io.IOException\nfailure.message=No reply\ncount=1\n");
+        System.exit(1);
+      }
+      if ("recorded-failure".equals(args[0])) {
+        DesktopProbeProcess.phase(result, "startup");
+        DesktopProbeProcess.phase(result, "dialog");
+        Files.writeString(result, "focus=button\nfailure=java.lang.AssertionError: Timed out waiting"
+            + " for focus/input; file=/home/some one/my work/config.txt (missing)\n"
+            + "failure.message=C:\\Users\\some one\\my work\\a.txt\n"
+            + "error=" + "x".repeat(500) + "\nlater=value\n");
+        System.exit(1);
+      }
+      if ("unreadable-failure".equals(args[0])) {
+        DesktopProbeProcess.phase(result, "dialog");
+        Files.write(result, new byte[] {'f', (byte) 0xff});
+        System.exit(1);
       }
       Files.writeString(work.resolve("config.txt"), "fixture config");
       Files.createDirectories(work.resolve("logs"));
