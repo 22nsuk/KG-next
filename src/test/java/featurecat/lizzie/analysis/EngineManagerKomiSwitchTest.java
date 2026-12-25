@@ -497,6 +497,40 @@ class EngineManagerKomiSwitchTest {
     assertEquals(6.5, GameInfo.DEFAULT_KOMI);
   }
 
+  /** The first engine has the komi of the game as its own. The one in use analyzed with another. */
+  @ParameterizedTest
+  @CsvSource({"7.5, 0", "7.5, 2", "0.5, 0", "0.5, 2"})
+  void theAnalysisStartsWithTheKomiOfTheGame(double komi, int moves) {
+    use(target);
+    if (moves > 0) load("(;SZ[19]KM[6.5];B[pd];W[dp])");
+    // What an online room does when the server tells the komi, and the AI coach for a new game.
+    info().setKomi(komi);
+    assertEquals(6.5, last(target.receivedKomi));
+
+    // What the frame does to start the analysis.
+    assertTrue(Lizzie.board.resendCurrentPositionToPrimaryEngine());
+    target.ponder();
+
+    assertBothUse(komi);
+    assertEquals("ponder", last(target.commands));
+    // The engine is known to have it, so a game with another komi sends a command.
+    assertTrue(target.syncKomiForCurrentGame(6.5));
+    assertEquals(6.5, last(target.receivedKomi));
+  }
+
+  /** An engine that was chosen earlier and analyzes with its own komi. */
+  private void use(SwitchedEngine engine) {
+    engine.run();
+    Lizzie.setPrimaryEngine(engine);
+    EngineManager.currentEngineNo = 1;
+    info().setKomi(engine.orikomi);
+    engine.sendCommand("komi " + engine.orikomi);
+  }
+
+  private static <T> T last(List<T> values) {
+    return values.get(values.size() - 1);
+  }
+
   private void assertBothUse(double komi) {
     assertEquals(komi, info().getKomi());
     assertEquals((float) komi, target.komi);
@@ -670,7 +704,8 @@ class EngineManagerKomiSwitchTest {
   }
 
   private final class SwitchedEngine extends Leelaz {
-    private final List<Double> receivedKomi = new ArrayList<>();
+    private final List<Double> receivedKomi = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private final List<String> commands = new java.util.concurrent.CopyOnWriteArrayList<>();
 
     private SwitchedEngine(float ownKomi) throws IOException {
       super("");
@@ -691,6 +726,7 @@ class EngineManagerKomiSwitchTest {
           this,
           true,
           command -> {
+            commands.add(command);
             if (command.startsWith("komi ")) {
               receivedKomi.add(Double.valueOf(command.substring("komi ".length())));
             } else if (command.startsWith("loadsgf ")) {
@@ -718,6 +754,8 @@ class EngineManagerKomiSwitchTest {
     }
 
     @Override
-    public void ponder() {}
+    public void ponder() {
+      commands.add("ponder");
+    }
   }
 }

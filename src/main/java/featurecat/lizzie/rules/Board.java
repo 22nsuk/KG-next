@@ -2259,19 +2259,6 @@ public class Board {
     Lizzie.leelaz.syncKomiForCurrentGame(currentHistory.getGameInfo().getKomi());
   }
 
-  private Optional<Double> captureNonDefaultCurrentGameKomi(Leelaz engine) {
-    return nonDefaultCurrentGameKomiForSync(engine, captureCurrentGameKomi());
-  }
-
-  private Optional<Double> nonDefaultCurrentGameKomiForSync(
-      Leelaz engine, Optional<Double> currentGameKomi) {
-    if (engine == null || Float.isNaN(engine.komi)) {
-      return Optional.empty();
-    }
-    return currentGameKomi
-        .filter(gameKomi -> Double.compare(gameKomi, GameInfo.DEFAULT_KOMI) != 0);
-  }
-
   private Optional<Double> captureCurrentGameKomi() {
     BoardHistoryList currentHistory = getHistory();
     if (currentHistory == null || currentHistory.getGameInfo() == null) {
@@ -4487,7 +4474,7 @@ public class Board {
       commands.add(
           width == height ? "boardsize " + width : "rectangular_boardsize " + width + " " + height);
     }
-    captureNonDefaultCurrentGameKomi(engine).ifPresent(komi -> commands.add("komi " + komi));
+    captureCurrentGameKomi().ifPresent(komi -> commands.add("komi " + komi));
     commands.add("clear_board");
     commands.addAll(captureHistoryNavigationRootReplayCommands(moves));
     return List.copyOf(commands);
@@ -4514,9 +4501,9 @@ public class Board {
           engine,
           primaryEngineGeneration,
           () -> {
-            engine.sendCommandNoLeelaz2(command);
+            replayRootCommand(engine, command);
             if (mirrorEngine != null) {
-              mirrorEngine.sendCommandNoLeelaz2(command);
+              replayRootCommand(mirrorEngine, command);
             }
           })) {
         return;
@@ -4529,10 +4516,17 @@ public class Board {
   private void replayCommandsToFrozenRestoreTargets(
       Leelaz engine, Leelaz mirrorEngine, List<String> commands) {
     for (String command : commands) {
-      engine.sendCommandNoLeelaz2(command);
+      replayRootCommand(engine, command);
       if (mirrorEngine != null) {
-        mirrorEngine.sendCommandNoLeelaz2(command);
+        replayRootCommand(mirrorEngine, command);
       }
+    }
+  }
+
+  private static void replayRootCommand(Leelaz engine, String command) {
+    engine.sendCommandNoLeelaz2(command);
+    if (command.startsWith("komi ")) {
+      engine.komi = Float.parseFloat(command.substring("komi ".length()));
     }
   }
 
