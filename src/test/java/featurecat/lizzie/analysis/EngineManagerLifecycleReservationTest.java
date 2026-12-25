@@ -900,6 +900,210 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** Saving a change to the entry in use builds its engine again. The game is the same one. */
+  @ParameterizedTest
+  @CsvSource({
+    "pair, 9, 19, game", "single, 9, 19, game", "pair, 19, 13, game", "single, 19, 13, game",
+    "pair, 9, 19, loaded", "single, 9, 19, loaded", "pair, 9, 19, empty", "single, 9, 19, empty",
+    "pair, 19, 13, empty", "single, 19, 13, empty"
+  })
+  void theEditedPrimaryTakesItsBoardSizeOnlyWithoutAGame(
+      String mode,
+      int boardSize,
+      int engineSize,
+      String held,
+      @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    boolean paired = mode.equals("pair");
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      if (!paired) {
+        pair.manager.killThisEngines2();
+        Lizzie.leelaz2 = null;
+        Lizzie.config.extraMode = ExtraMode.Normal;
+      }
+      BoardData start = BoardData.empty(boardSize, boardSize);
+      if (!held.equals("empty")) start.stones[0] = Stone.BLACK;
+      BoardHistoryList game = new BoardHistoryList(start);
+      pair.state.board.setHistory(game);
+      if (held.equals("loaded")) {
+        pair.state.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
+        pair.state.previousForegroundEngine.onForceQuit = () -> pair.state.board.setHistory(game);
+      }
+      EngineData edited = pair.entry("P");
+      edited.width = edited.height = engineSize;
+      edited.commands = edited.commands.replace(" -cp ", " -Dedited=true -cp ");
+      pair.save(edited, pair.entry("S"));
+      pair.awaitPair("P", paired ? "S" : null);
+      assertNotSame(pair.state.previousForegroundEngine, Lizzie.leelaz);
+      int size = held.equals("empty") ? engineSize : boardSize;
+      assertEquals(!held.equals("empty"), game == pair.state.board.getHistory());
+      assertEquals(size, Board.boardWidth);
+      assertEquals(size, Lizzie.leelaz.width);
+      if (paired) assertEquals(size, Lizzie.leelaz2.width);
+      assertEquals("boardsize " + size, pair.lastBoardSizeSent());
+      if (held.equals("game")) {
+        // The moves from the root would leave out the stone that was placed before them.
+        assertEquals(0, pair.state.board.rootRestoreCount);
+        assertTrue(countCommands(Files.readString(pair.state.commandLog), "loadsgf ") > 0);
+      }
+    }
+  }
+
+  /** The entry gets a komi of 6.5. The new engine and the secondary follow the board. */
+  @ParameterizedTest
+  @CsvSource({
+    "pair, recorded, 19, 0.5", "single, recorded, 19, 0.5",
+    "pair, recorded without a move, 19, 0.5", "single, recorded without a move, 19, 0.5",
+    "pair, unrecorded, 19, 7.5", "single, unrecorded, 19, 7.5",
+    "pair, chosen, 19, 4.5", "single, chosen, 19, 4.5",
+    "pair, empty, 19, 6.5", "single, empty, 19, 6.5",
+    "pair, empty, 13, 6.5", "single, empty, 13, 6.5"
+  })
+  void theEditedPrimaryGivesItsKomiOnlyToAnEmptyBoard(
+      String mode,
+      String held,
+      int engineSize,
+      double komi,
+      @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    boolean paired = mode.equals("pair");
+    double previousDefaultKomi = GameInfo.DEFAULT_KOMI;
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      GameInfo.DEFAULT_KOMI = 7.5;
+      if (!paired) {
+        pair.manager.killThisEngines2();
+        Lizzie.leelaz2 = null;
+        Lizzie.config.extraMode = ExtraMode.Normal;
+      }
+      BoardHistoryList history = new BoardHistoryList(BoardData.empty(19, 19));
+      switch (held) {
+        case "recorded" -> history = historyWithStone(3, 3, 0.5);
+        case "recorded without a move" -> {
+          history.getGameInfo().markLoaded();
+          history.getGameInfo().setKomiNoMenu(0.5);
+        }
+        case "unrecorded" -> history = historyWithStone(3, 3, 7.5);
+        case "chosen" -> {
+          history.getGameInfo().setKomiNoMenu(4.5);
+          history.getGameInfo().changeKomi();
+        }
+        default -> history.getGameInfo().setKomiNoMenu(7.5);
+      }
+      pair.state.board.setHistory(history);
+      EngineData edited = pair.entry("P");
+      edited.komi = 6.5F;
+      edited.width = edited.height = engineSize;
+      edited.commands = edited.commands.replace(" -cp ", " -Dedited=true -cp ");
+      pair.save(edited, pair.entry("S"));
+      pair.awaitPair("P", paired ? "S" : null);
+      assertNotSame(pair.state.previousForegroundEngine, Lizzie.leelaz);
+      assertEquals(engineSize, Board.boardWidth);
+      assertEquals(komi, pair.state.board.getHistory().getGameInfo().getKomi());
+      // The board of this test only notes the komi that it would replay to both engines.
+      boolean replayed = pair.state.board.rootRestoreCount > 0;
+      double told = replayed ? pair.state.board.rootKomi : Lizzie.leelaz.komi;
+      assertEquals(komi, told);
+      if (paired && !replayed) assertEquals((float) komi, Lizzie.leelaz2.komi);
+      assertEquals(6.5, GameInfo.DEFAULT_KOMI);
+    } finally {
+      GameInfo.DEFAULT_KOMI = previousDefaultKomi;
+    }
+  }
+
+  /** The entry has a komi of 7.5. */
+  @ParameterizedTest
+  @CsvSource({"recorded, 0.5", "unrecorded, 6.5", "chosen, 4.5", "empty, 7.5"})
+  void aRestartGivesTheKomiOfTheEngineOnlyToAnEmptyBoard(
+      String held, double komi, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    double previousDefaultKomi = GameInfo.DEFAULT_KOMI;
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.manager.killThisEngines2();
+      Lizzie.leelaz2 = null;
+      Lizzie.config.extraMode = ExtraMode.Normal;
+      EngineData edited = pair.entry("P");
+      edited.commands = edited.commands.replace(" -cp ", " -Dedited=true -cp ");
+      pair.save(edited, pair.entry("S"));
+      pair.awaitPair("P", null);
+      BoardHistoryList history =
+          switch (held) {
+            case "recorded" -> historyWithStone(3, 3, 0.5);
+            case "unrecorded" -> historyWithStone(3, 3, 6.5);
+            default -> new BoardHistoryList(BoardData.empty(19, 19));
+          };
+      if (held.equals("chosen")) {
+        history.getGameInfo().setKomiNoMenu(4.5);
+        history.getGameInfo().changeKomi();
+      } else if (held.equals("empty")) {
+        history.getGameInfo().setKomiNoMenu(6.5);
+      }
+      pair.state.board.setHistory(history);
+      Leelaz engine = Lizzie.leelaz;
+      Object previousProcess = engine.captureEngineIncarnationFence();
+
+      pair.manager.reStartEngine();
+
+      pair.awaitPair("P", null);
+      assertSame(engine, Lizzie.leelaz);
+      assertFalse(engine.isCurrentLiveEngineIncarnation(previousProcess));
+      assertEquals(komi, pair.state.board.getHistory().getGameInfo().getKomi());
+      assertEquals((float) komi, Lizzie.leelaz.komi);
+    } finally {
+      GameInfo.DEFAULT_KOMI = previousDefaultKomi;
+    }
+  }
+
+  /** A trial at the first move takes the moves off the board. Its snapshot has the only copy. */
+  @Test
+  void theGameBehindATrialStaysWhenThePrimaryIsBuiltAgain(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      BoardHistoryList game = new BoardHistoryList(BoardData.empty(19, 19));
+      game.add(moveNode(3, 3, Stone.BLACK, false, 1));
+      game.toStart();
+      pair.state.board.setHistory(game);
+      pair.state.board.movelistwr = new ArrayList<>();
+      featurecat.lizzie.rules.RulesLayerTestHarness.setTrialButton(new javax.swing.JButton());
+      SwingUtilities.invokeAndWait(() -> Lizzie.frame.tryPlay(false));
+      assertTrue(Lizzie.frame.isTrying);
+      assertTrue(pair.state.board.getHistory().isEmptyBoard());
+      BoardHistoryList trial = pair.state.board.getHistory();
+      EngineData edited = pair.entry("P");
+      edited.width = edited.height = 13;
+      pair.save(edited, pair.entry("S"));
+      pair.awaitPair("P", "S");
+      assertNotSame(pair.state.previousForegroundEngine, Lizzie.leelaz);
+      assertSame(trial, pair.state.board.getHistory());
+      assertEquals(19, Board.boardWidth);
+      assertEquals(19, Lizzie.leelaz.width);
+      assertEquals(19, Lizzie.leelaz2.width);
+      assertNotNull(Lizzie.frame.getTrialSnapshot());
+    }
+  }
+
+  /** A new game keeps the size of the board. The next start on it takes the one that was saved. */
+  @Test
+  void aBoardSizeThatWaitedForTheGameIsTakenByTheNextStart(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.manager.killThisEngines2();
+      Lizzie.leelaz2 = null;
+      Lizzie.config.extraMode = ExtraMode.Normal;
+      pair.state.board.setHistory(historyWithStone(3, 3, 6.5));
+      EngineData resized = pair.entry("P");
+      resized.width = resized.height = 13;
+      pair.save(resized, pair.entry("S"));
+      pair.awaitPair("P", null);
+      assertEquals(19, Lizzie.leelaz.width);
+      pair.state.board.clear(false);
+      assertEquals(19, Board.boardWidth);
+      pair.manager.reStartEngine();
+      pair.awaitPair("P", null);
+      assertEquals(13, Board.boardWidth);
+      assertEquals(13, Lizzie.leelaz.width);
+      assertEquals("boardsize 13", pair.lastBoardSizeSent());
+    }
+  }
+
   /** A secondary that was turned off is neither synchronized with nor brought back. */
   @ParameterizedTest
   @ValueSource(strings = {"chosen", "removed", "edited"})
@@ -1040,6 +1244,84 @@ class EngineManagerLifecycleReservationTest {
       blank.useJavaSSH = ssh;
       pair.save(blank, pair.entry("S"));
       pair.awaitPair("S", null);
+    }
+  }
+
+  /** GoGui answers one command before it gets the next, so those of the start wait for a while. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void thePrimaryIsReadyAlthoughTheSecondaryStartsAfterItsCommands(
+      boolean empty, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      if (empty) pair.state.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
+      Map<String, OrderedStartLeelaz> created = pair.orderStarts();
+      Files.delete(pair.state.startupGate);
+      EngineData edited = pair.entry("P");
+      edited.commands = edited.commands.replace(" -cp ", " -Dgogui=true -cp ");
+      pair.save(edited, pair.entry("S"));
+      OrderedStartLeelaz secondary = created.get("S");
+      try {
+        assertTrue(created.get("P").requireResponseBeforeSend);
+        assertTrue(created.get("P").startCommandsSent.await(10, TimeUnit.SECONDS));
+      } finally {
+        secondary.mayStart.countDown();
+        Files.writeString(pair.state.startupGate, "ready");
+      }
+      pair.awaitPair("P", "S");
+      assertEquals(2, pair.timesSent("boardsize 19"));
+      assertEquals(2, pair.timesSent("komi 7.5"));
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"added", "in place of another", "restarted"})
+  void thePrimaryTakesCommandsWhileTheSecondaryStarts(
+      String secondary, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      Map<String, OrderedStartLeelaz> created = pair.orderStarts();
+      pair.replaceBoth("A", "B", "C");
+      OrderedStartLeelaz started = created.get("B");
+      Thread request = pair.requestHeldSecondary(secondary, started);
+      try {
+        Lizzie.leelaz.sendCommand("komi 5.5");
+        awaitCondition(() -> pair.timesSent("komi 5.5") == 1);
+      } finally {
+        started.mayStart.countDown();
+        request.join();
+      }
+      pair.awaitChosen("B", false);
+      assertEquals(1, pair.timesSent("komi 5.5"));
+      Lizzie.leelaz.sendCommand("komi 4.5");
+      awaitCondition(() -> pair.timesSent("komi 4.5") == 2);
+    }
+  }
+
+  /** The restore drops the move of the user, so the primary would answer without knowing it. */
+  @ParameterizedTest
+  @ValueSource(strings = {"added", "in place of another", "restarted"})
+  void thePrimaryAnswersNoMoveThatItWasNotToldWhileTheSecondaryStarts(
+      String secondary, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      Map<String, OrderedStartLeelaz> created = pair.orderStarts();
+      pair.replaceBoth("A", "B", "C");
+      Thread request = pair.requestHeldSecondary(secondary, created.get("B"));
+      Leelaz primary = Lizzie.leelaz;
+      try {
+        // What the board does with a move of the user in a game against the engine.
+        primary.playMove(Stone.BLACK, "C17", true, false);
+        assertFalse(primary.genmove("W", false));
+        assertFalse(primary.isThinking);
+      } finally {
+        created.get("B").mayStart.countDown();
+        request.join();
+      }
+      pair.awaitChosen("B", false);
+      assertEquals(0, pair.timesSent("play B C17"));
+      assertEquals(0, pair.timesSent("genmove W"));
+
+      primary.isKatago = Lizzie.leelaz2.isKatago = false;
+      assertTrue(primary.genmove("W", false));
+      awaitCondition(() -> pair.timesSent("genmove W") == 2);
     }
   }
 
@@ -1210,12 +1492,12 @@ class EngineManagerLifecycleReservationTest {
       if (change.equals("removed")) pair.save(other);
       else pair.save(own, other);
       pair.awaitPrimary("P");
-      // The user gave the primary itself another board size, so it does take that one.
-      boolean itself = change.equals("resized");
-      assertEquals(itself ? "P" : "other", Lizzie.leelaz.savedEntryId);
-      assertEquals(itself, game != pair.state.board.getHistory());
-      assertEquals(itself ? 13 : 19, Board.boardWidth);
-      assertEquals(itself ? 13 : 19, Lizzie.leelaz.width);
+      // Nor does the primary itself take the board size that the user has just given it.
+      assertEquals(change.equals("resized") ? "P" : "other", Lizzie.leelaz.savedEntryId);
+      assertSame(game, pair.state.board.getHistory());
+      assertEquals(19, Board.boardWidth);
+      assertEquals(19, Lizzie.leelaz.width);
+      assertEquals("boardsize 19", pair.lastBoardSizeSent());
     }
   }
 
@@ -1859,6 +2141,47 @@ class EngineManagerLifecycleReservationTest {
       assertEquals(names.length, manager.engineList.size());
     }
 
+    /** Engines by their names, filled as they are created. S and B wait for the test to start. */
+    private Map<String, OrderedStartLeelaz> orderStarts() {
+      Map<String, OrderedStartLeelaz> created = new java.util.concurrent.ConcurrentHashMap<>();
+      manager.engineFactory =
+          entry -> {
+            OrderedStartLeelaz engine = new OrderedStartLeelaz(entry.commands);
+            if (!List.of("S", "B").contains(entry.name)) engine.mayStart.countDown();
+            created.put(entry.name, engine);
+            return engine;
+          };
+      return created;
+    }
+
+    /** The start of B, the second entry, waits for the test. */
+    private Thread requestHeldSecondary(String how, OrderedStartLeelaz started) throws Exception {
+      if (how.equals("in place of another")) choose("C", false);
+      if (how.equals("restarted")) {
+        started.mayStart.countDown();
+        choose("B", false);
+        started.holdNextStart();
+      }
+      Thread request =
+          new Thread(
+              () -> {
+                if (how.equals("restarted")) manager.reStartEngine2();
+                else manager.switchEngine(1, false);
+              });
+      request.start();
+      assertTrue(started.startRequested.await(10, TimeUnit.SECONDS));
+      assertSame(started, Lizzie.leelaz2);
+      return request;
+    }
+
+    private long timesSent(String command) {
+      try (Stream<String> sent = Files.lines(state.commandLog)) {
+        return sent.filter(line -> line.replaceFirst("^\\d+ ", "").equals(command)).count();
+      } catch (IOException failure) {
+        throw new java.io.UncheckedIOException(failure);
+      }
+    }
+
     private EngineData entry(String name) {
       EngineData entry = new EngineData();
       entry.id = entry.name = name;
@@ -1885,6 +2208,13 @@ class EngineManagerLifecycleReservationTest {
       SwingUtilities.invokeAndWait(() -> {});
     }
 
+    private String lastBoardSizeSent() throws IOException {
+      return Files.readAllLines(state.commandLog).stream()
+          .filter(command -> command.contains("boardsize "))
+          .map(command -> command.replaceFirst("^\\d+ ", ""))
+          .reduce(null, (earlier, later) -> later);
+    }
+
     private void awaitPrimary(String name) throws Exception {
       awaitCondition(
           () ->
@@ -1894,7 +2224,17 @@ class EngineManagerLifecycleReservationTest {
                   && Lizzie.leelaz.isLoaded()
                   && !EngineManager.isEmpty
                   && manager.engineList.indexOf(Lizzie.leelaz) == EngineManager.currentEngineNo
-                  && !Lizzie.leelaz.hasExclusiveGtpWorkInProgress());
+                  && !Lizzie.leelaz.hasExclusiveGtpWorkInProgress()
+                  && !isBeingSynchronized(Lizzie.leelaz));
+    }
+
+    /** The reservation is free for a moment between two rounds, with the board of the first one. */
+    private static boolean isBeingSynchronized(Leelaz engine) {
+      try {
+        return getLeelazField(engine, "initialEngineSyncAdmission") != null;
+      } catch (ReflectiveOperationException failure) {
+        throw new AssertionError(failure);
+      }
     }
 
     /** P and S take no commands, so an engine can only be chosen beside others. */
@@ -2457,10 +2797,16 @@ class EngineManagerLifecycleReservationTest {
   }
 
   @Test
-  void updateEnginesDifferentSizeSkipsFrozenExactRestoreAndClearsBoard() throws Exception {
+  void updateEnginesDoesNotRestoreAnEmptyBoardAtTheSizeItIsAboutToLose()
+      throws Exception {
     UpdateEnginesState state = new UpdateEnginesState(13, 19);
     try {
       state.install();
+      // White to play would need an exact restore if this board kept its size.
+      BoardData whiteToPlay = BoardData.empty(19, 19);
+      whiteToPlay.blackToPlay = false;
+      state.board.setHistory(new BoardHistoryList(whiteToPlay));
+      assertTrue(state.board.getHistory().getStart().requiresEngineSnapshot());
       state.manager.updateEngines();
       Leelaz replacement = state.manager.engineList.get(0);
       state.releaseStartup();
@@ -5296,7 +5642,7 @@ class EngineManagerLifecycleReservationTest {
   }
 
   @Test
-  void foregroundEngineSwitchPreservesSnapshotGameKomiBeforeTargetCommands() throws Exception {
+  void foregroundEngineSwitchKeepsCurrentGameKomiBesideFrozenSnapshotRoute() throws Exception {
     Leelaz previousEngine = Lizzie.leelaz;
     Board previousBoard = Lizzie.board;
     LizzieFrame previousFrame = Lizzie.frame;
@@ -5344,8 +5690,8 @@ class EngineManagerLifecycleReservationTest {
       current.isLoaded = true;
       target.started = true;
       target.isLoaded = true;
-      target.komi = 7.5f;
-      target.orikomi = 7.5f;
+      target.komi = 5.5f;
+      target.orikomi = 5.5f;
       current.onLifecycleReservation =
           () -> {
             history.getStart().getData().stones[Board.getIndex(3, 3)] = Stone.EMPTY;
@@ -5358,9 +5704,10 @@ class EngineManagerLifecycleReservationTest {
 
       manager.switchEngine(1, true);
 
-      assertEquals(6.5, history.getGameInfo().getKomi());
-      assertEquals(6.5f, target.komi);
-      assertTrue(target.commands.contains("komi 6.5"));
+      assertEquals(7.5, history.getGameInfo().getKomi());
+      assertEquals(7.5f, target.komi);
+      assertTrue(target.commands.contains("komi 7.5"));
+      assertFalse(target.commands.contains("komi 5.5"));
       assertNotNull(manager.synchronization);
       assertThrows(PreparedRestoreObserved.class, manager.synchronization::run);
       assertTrue(board.preparedRestoreReceived);
@@ -5382,7 +5729,7 @@ class EngineManagerLifecycleReservationTest {
   }
 
   @Test
-  void foregroundEngineSwitchFreezesOrdinaryKomiDecisionBeforeReservation() throws Exception {
+  void foregroundEngineSwitchFollowsKomiThatUserChoseBeforeExecution() throws Exception {
     Leelaz previousEngine = Lizzie.leelaz;
     Board previousBoard = Lizzie.board;
     LizzieFrame previousFrame = Lizzie.frame;
@@ -5425,9 +5772,10 @@ class EngineManagerLifecycleReservationTest {
 
       manager.switchEngine(1, true);
 
-      assertEquals(7.5f, target.komi);
-      assertTrue(target.commands.contains("komi 7.5"));
-      assertFalse(target.commands.contains("komi 6.5"));
+      assertEquals(6.5, board.getHistory().getGameInfo().getKomi());
+      assertEquals(6.5f, target.komi);
+      assertTrue(target.commands.contains("komi 6.5"));
+      assertFalse(target.commands.contains("komi 7.5"));
     } finally {
       if (manager.afterSync != null) {
         manager.afterSync.run();
@@ -10520,6 +10868,14 @@ class EngineManagerLifecycleReservationTest {
     private int reSetLocCount;
 
     @Override
+    public String getTitle() {
+      return "";
+    }
+
+    @Override
+    public void setTitle(String title) {}
+
+    @Override
     public void reSetLoc() {
       reSetLocCount++;
     }
@@ -10835,8 +11191,46 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  private interface EngineFactory {
+    Leelaz create(EngineData entry) throws IOException;
+  }
+
+  /** Starts only when the test lets it, and tells when its start has queued its commands. */
+  private static final class OrderedStartLeelaz extends Leelaz {
+    private final CountDownLatch startCommandsSent = new CountDownLatch(1);
+    private volatile CountDownLatch startRequested = new CountDownLatch(1);
+    private volatile CountDownLatch mayStart = new CountDownLatch(1);
+
+    private OrderedStartLeelaz(String command) throws IOException {
+      super(command);
+    }
+
+    private void holdNextStart() {
+      startRequested = new CountDownLatch(1);
+      mayStart = new CountDownLatch(1);
+    }
+
+    @Override
+    public void startEngine(int index) throws IOException {
+      startRequested.countDown();
+      try {
+        assertTrue(mayStart.await(10, TimeUnit.SECONDS));
+      } catch (InterruptedException interrupted) {
+        throw new IllegalStateException(interrupted);
+      }
+      super.startEngine(index);
+    }
+
+    @Override
+    void afterEngineGameBootstrapWorkerForTest(
+        EngineManager.EngineGameOwnerTransaction transaction) {
+      startCommandsSent.countDown();
+    }
+  }
+
   private static class TrustedUpdateEngineManager extends EngineManager {
     private Runnable beforeReplacementStart;
+    private EngineFactory engineFactory;
 
     /** An engine without an entry may still run, so the list does not name them all. */
     private final List<Leelaz> createdEngines = new CopyOnWriteArrayList<>();
@@ -10853,7 +11247,21 @@ class EngineManagerLifecycleReservationTest {
 
     @Override
     protected Leelaz createUnstartedEngine(EngineData engineData) throws IOException {
-      Leelaz engine = super.createUnstartedEngine(engineData);
+      Leelaz engine;
+      if (engineFactory == null) {
+        engine = super.createUnstartedEngine(engineData);
+      } else {
+        engine = engineFactory.create(engineData);
+        try {
+          Method apply =
+              EngineManager.class.getDeclaredMethod(
+                  "applySavedEngineMetadata", Leelaz.class, EngineData.class);
+          apply.setAccessible(true);
+          apply.invoke(this, engine, engineData);
+        } catch (ReflectiveOperationException failure) {
+          throw new AssertionError(failure);
+        }
+      }
       engine.trustDirectLocalSnapshotFileAccessForTest();
       createdEngines.add(engine);
       return engine;

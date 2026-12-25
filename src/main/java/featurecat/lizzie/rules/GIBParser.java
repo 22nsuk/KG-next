@@ -25,7 +25,7 @@ public class GIBParser {
     return loadPreparedGame(prepareFileContent(SgfFileReader.read(file.toPath())));
   }
 
-  /** Reads no live state; the move commands are only executed by loadPreparedGame on application. */
+  /** Reads no live state; loadPreparedGame puts the moves on the board, all in one step. */
   public static PreparedGame prepareFileContent(String value) {
     if (value.isEmpty()) {
       return null;
@@ -47,16 +47,18 @@ public class GIBParser {
     try {
       try {
         // GIB coordinates use a 19x19 board, independent of the currently displayed game.
-        if (Board.boardWidth == 19 && Board.boardHeight == 19) {
-          board.clear(false);
-        } else {
-          // File-load finalization owns engine resize and analysis resumption.
-          board.reopenOnlyBoard(19, 19);
-          Lizzie.frame.redrawBoardrendererBackground();
-        }
+        boolean resized = Board.boardWidth != 19 || Board.boardHeight != 19;
+        // File-load finalization owns engine resize and analysis resumption.
+        board.replaceGame(
+            19,
+            19,
+            history -> {
+              history.getGameInfo().markLoaded();
+              game.moves.forEach(move -> move.accept(history));
+            });
+        if (resized) Lizzie.frame.redrawBoardrendererBackground();
         EngineManager.isEmpty = true;
         Lizzie.config.playSound = false;
-        for (Consumer<Board> move : game.moves) move.accept(board);
         if (Lizzie.config.readKomi) {
           board.getHistory().getGameInfo().setKomi(game.komi);
         }
@@ -87,17 +89,17 @@ public class GIBParser {
     }
   }
 
-  private static void placeHandicap(Board board, int handi) {
+  private static void placeHandicap(BoardHistoryList history, int handi) {
     if (handi > 9) {
       System.out.println("More than 9 in handicap not supported!");
       handi = 9;
     }
     if (handi == 5 || handi == 7) {
-      board.place(9, 9, Stone.BLACK);
+      history.place(9, 9, Stone.BLACK);
       handi--;
     }
     for (int i = 0; i < handi; i++) {
-      board.place(handicapPlacement[i][0], handicapPlacement[i][1], Stone.BLACK);
+      history.place(handicapPlacement[i][0], handicapPlacement[i][1], Stone.BLACK);
     }
   }
 
@@ -105,10 +107,13 @@ public class GIBParser {
     private final String whitePlayer;
     private final String blackPlayer;
     private final double komi;
-    private final List<Consumer<Board>> moves;
+    private final List<Consumer<BoardHistoryList>> moves;
 
     private PreparedGame(
-        String whitePlayer, String blackPlayer, double komi, List<Consumer<Board>> moves) {
+        String whitePlayer,
+        String blackPlayer,
+        double komi,
+        List<Consumer<BoardHistoryList>> moves) {
       this.whitePlayer = whitePlayer;
       this.blackPlayer = blackPlayer;
       this.komi = komi;
@@ -120,7 +125,7 @@ public class GIBParser {
     String whitePlayer = "Player 1";
     String blackPlayer = "Player 2";
     double komi = 7.5;
-    List<Consumer<Board>> moves = new ArrayList<>();
+    List<Consumer<BoardHistoryList>> moves = new ArrayList<>();
     boolean recognized = false;
 
     // Decode every record before clearing the live board or forwarding anything to its engine.
@@ -147,7 +152,7 @@ public class GIBParser {
           case "INI":
             if (fields.length < 4) throw new IllegalArgumentException("Incomplete GIB INI record");
             int handicap = Integer.parseInt(fields[3]);
-            if (handicap >= 2) moves.add(board -> placeHandicap(board, handicap));
+            if (handicap >= 2) moves.add(history -> placeHandicap(history, handicap));
             recognized = true;
             break;
           case "STO":
@@ -155,11 +160,11 @@ public class GIBParser {
             int x = Integer.parseInt(fields[4]);
             int y = Integer.parseInt(fields[5]);
             Stone color = fields[3].equals("1") ? Stone.BLACK : Stone.WHITE;
-            moves.add(board -> board.place(x, y, color));
+            moves.add(history -> history.place(x, y, color));
             recognized = true;
             break;
           case "SKI":
-            moves.add(Board::pass);
+            moves.add(history -> history.pass(history.isBlacksTurn() ? Stone.BLACK : Stone.WHITE));
             recognized = true;
             break;
           default:

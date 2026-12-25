@@ -1,6 +1,7 @@
 package featurecat.lizzie.analysis;
 
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.enginegame.EngineGamePresentation;
 import featurecat.lizzie.gui.FloatBoard;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.SMessage;
@@ -27,6 +28,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URISyntaxException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -123,6 +125,10 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
   private volatile Object loggingTimeoutLifecycleLock = new Object();
   private boolean loggingTimeoutExecutorClosed;
   ArrayList<Integer> tempcount = new ArrayList<Integer>();
+  /** The size in the last start line. 0 when that line had none. */
+  private int announcedWidth;
+
+  private int announcedHeight;
   // private long startSyncTime = 0;
 
   public boolean isLoaded = false;
@@ -322,6 +328,10 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
   private SyncResumeState resumeState;
   private BoardHistoryNode lastResolvedSnapshotNode;
   private boolean awaitingFirstSyncFrame = true;
+  /** From "start" to the first accepted screen. A "clear" also comes in the middle of a game. */
+  private boolean recognitionStarted;
+  /** The game of the last accepted screen that named one. */
+  private String shownGame;
   private int historyOverwriteSuppressionDepth = 0;
   private volatile long syncAnalysisEpoch = 0L;
   private Thread syncRecoveryThread;
@@ -774,6 +784,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
       if (row.endsWith("\n")) row = row.substring(0, row.length() - 1);
       if (row.endsWith("\r")) row = row.substring(0, row.length() - 1);
       String[] params = row.split(",", -1);
+      if (tempcount.isEmpty()) restoreAnnouncedSize(params.length);
       boolean valid = params.length == Board.boardWidth;
       for (String cell : params) {
         valid &= cell.length() == 1 && cell.charAt(0) >= '0' && cell.charAt(0) <= '4';
@@ -876,10 +887,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
       Lizzie.gtpConsole.addLineReadBoard(line + (usePipe ? "" : "\n"));
     }
     if (line.trim().equals("end")) {
-      boolean isYikePlatform =
-          pendingRemoteContext != null
-              && pendingRemoteContext.platform == SyncRemoteContext.SyncPlatform.YIKE;
-      if (!invalidTrackingFrame && !isSyncing && !isYikePlatform) syncBoardStones(false);
+      if (!invalidTrackingFrame && !isSyncing && !isYikeFrame()) syncBoardStones(false);
       clearPendingRemoteContext();
       tempcount = new ArrayList<Integer>();
       invalidTrackingFrame = false;
@@ -893,6 +901,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
       tempcount = new ArrayList<Integer>();
       publishCurrentReadBoardDiagnosticsSnapshot();
     }
+    // The user pressed the button that empties the board, which also ends the synchronization.
     if (line.trim().equals("clearBoard")) {
       runOnEdtAndWait(() -> Lizzie.board.clear(false));
     }
@@ -901,19 +910,23 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
       invalidTrackingFrame = false;
       clearPendingRemoteContext();
       String[] params = line.trim().split(" ");
+      announcedWidth = announcedHeight = 0;
       if (params.length >= 3) {
         int boardWidth = Integer.parseInt(params[1]);
         int boardHeight = Integer.parseInt(params[2]);
+        announcedWidth = boardWidth;
+        announcedHeight = boardHeight;
         if (boardWidth != Board.boardWidth || boardHeight != Board.boardHeight) {
           resetActiveSyncState();
           clearResumeState();
-          Lizzie.board.reopen(boardWidth, boardHeight);
+          Lizzie.board.reopenForReadBoard(boardWidth, boardHeight);
         } else {
           resetActiveSyncStateForReadBoardControlLine();
         }
       } else {
         resetActiveSyncStateForReadBoardControlLine();
       }
+      recognitionStarted = true;
       tempcount = new ArrayList<Integer>();
       publishCurrentReadBoardDiagnosticsSnapshot();
     }
@@ -1649,6 +1662,26 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
         });
   }
 
+  /**
+   * An empty board takes the size of an engine that is switched to. When that happens before the
+   * remote game has a stone, the board no longer fits the frames, so it gets the announced size back.
+   * What this frame has told so far stays valid.
+   */
+  private void restoreAnnouncedSize(int rowLength) {
+    if (rowLength != announcedWidth
+        || (Board.boardWidth == announcedWidth && Board.boardHeight == announcedHeight)
+        || isYikeFrame()
+        || Lizzie.frame.isPlayingAgainstLeelaz
+        || Lizzie.frame.isAnaPlayingAgainstLeelaz
+        || EngineGamePresentation.current().startingOrPlaying()) return;
+    Lizzie.board.reopenIfEmpty(announcedWidth, announcedHeight);
+  }
+
+  private boolean isYikeFrame() {
+    return pendingRemoteContext != null
+        && pendingRemoteContext.platform == SyncRemoteContext.SyncPlatform.YIKE;
+  }
+
   private void syncBoardStones(boolean isSecondTime) {
     TrackingFrameProcessing processing;
     synchronized (this) {
@@ -1823,7 +1856,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
           int x = i % Board.boardWidth;
           if (((holdLastMove && m == 3) || m == 1) && !stones[Board.getIndex(x, y)].isBlack()) {
             if (stones[Board.getIndex(x, y)].isWhite()) {
-              clearBoardWithoutInvalidatingResumeState(false);
+              clearBoardWithoutInvalidatingResumeState();
               needReSync = true;
               needRefresh = true;
               break;
@@ -1842,7 +1875,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
           }
           if (((holdLastMove && m == 4) || m == 2) && !stones[Board.getIndex(x, y)].isWhite()) {
             if (stones[Board.getIndex(x, y)].isBlack()) {
-              clearBoardWithoutInvalidatingResumeState(false);
+              clearBoardWithoutInvalidatingResumeState();
               needReSync = true;
               needRefresh = true;
               break;
@@ -1863,7 +1896,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
 
           if (!holdLastMove && m == 3 && !stones[Board.getIndex(x, y)].isBlack()) {
             if (stones[Board.getIndex(x, y)].isWhite()) {
-              clearBoardWithoutInvalidatingResumeState(false);
+              clearBoardWithoutInvalidatingResumeState();
               needReSync = true;
               needRefresh = true;
               break;
@@ -1875,7 +1908,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
           }
           if (!holdLastMove && m == 4 && !stones[Board.getIndex(x, y)].isWhite()) {
             if (stones[Board.getIndex(x, y)].isBlack()) {
-              clearBoardWithoutInvalidatingResumeState(false);
+              clearBoardWithoutInvalidatingResumeState();
               needReSync = true;
               needRefresh = true;
               break;
@@ -1994,6 +2027,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
       if (!needReSync) {
         conflictTracker.clear();
         awaitingFirstSyncFrame = false;
+        acceptScreen(currentRemoteContext, false);
       }
       if (completeSnapshotTrace != null && !needReSync) {
         publishReadBoardDiagnosticsSnapshot(completeSnapshotTrace);
@@ -2335,7 +2369,8 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
       int[] snapshotCodes,
       SyncSnapshotClassifier.SnapshotDelta snapshotDelta,
       OptionalInt foxMoveNumber) {
-    SyncRemoteContext resolvedRemoteContext = currentPendingRemoteContext().withoutForceRebuild();
+    SyncRemoteContext remoteContext = currentPendingRemoteContext();
+    SyncRemoteContext resolvedRemoteContext = remoteContext.withoutForceRebuild();
     ReadBoardLastMoveSource lastMoveSource = resolvedRemoteContext.lastMoveSource;
     boolean analysisEngineAvailable = isReadBoardAnalysisEngineAvailable();
     localMoveSyncDebug(
@@ -2355,6 +2390,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
       resetActiveSyncState(true);
     }
     BoardHistoryList previousHistory = Lizzie.board.getHistory();
+    boolean hadGame = !isBlank(previousHistory);
     RootStartSetupState preservedRootStartSetup = captureRootStartSetupState();
     BoardHistoryList rebuiltHistory =
         buildSnapshotHistory(
@@ -2366,11 +2402,12 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
             resolvedRemoteContext,
             lastMoveSource);
     if (rebuildPolicy().shouldRebuildImmediatelyWithoutHistory(syncStartNode)) {
-      clearBoardWithoutInvalidatingResumeState(false);
+      clearBoardWithoutInvalidatingResumeState();
     }
     Lizzie.board.hasStartStone = false;
     Lizzie.board.startStonelist = new ArrayList<>();
     setHistoryWithoutInvalidatingResumeState(rebuiltHistory);
+    acceptScreen(remoteContext, hadGame);
     restoreRootStartSetupIfNoOrRootSnapshotAnchor(syncStartNode, preservedRootStartSetup);
     BoardHistoryNode rebuiltNode = rebuiltHistory.getCurrentHistoryNode();
     updateReadBoardTurnTrustFromAcceptedFrame(
@@ -2460,6 +2497,32 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
     copySnapshotSetupMetadata(syncStartNode, rebuiltHistory.getCurrentHistoryNode());
     rebuiltHistory.setGameInfo(previousHistory.getGameInfo());
     return rebuiltHistory;
+  }
+
+  /**
+   * The board shows the screen now. Only this decides whether an empty screen is another game, which
+   * ends the record that was open. An empty board does not change then, so the stones cannot tell,
+   * and the screens that follow in the same game look the same. A screen with stones may be the
+   * game of the record.
+   *
+   * @param emptied whether the screen took the moves or stones of a game off the board
+   */
+  private void acceptScreen(SyncRemoteContext context, boolean emptied) {
+    String game = context.game().orElse(null);
+    boolean otherGame =
+        emptied
+            || recognitionStarted
+            || context.forceRebuild
+            || (game != null && shownGame != null && !game.equals(shownGame));
+    if (recognitionStarted || game != null) shownGame = game;
+    recognitionStarted = false;
+    BoardHistoryList history = Lizzie.board.getHistory();
+    if (otherGame && isBlank(history)) history.getGameInfo().startOtherGame(true);
+  }
+
+  private static boolean isBlank(BoardHistoryList history) {
+    return history.isEmptyBoard()
+        && Arrays.stream(history.getData().stones).allMatch(Stone::isEmpty);
   }
 
   private void copySnapshotSetupMetadata(
@@ -3192,8 +3255,8 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
     return historyOverwriteSuppressionDepth > 0;
   }
 
-  private void clearBoardWithoutInvalidatingResumeState(boolean isEngineGame) {
-    runWithSuppressedHistoryOverwriteInvalidation(() -> Lizzie.board.clear(isEngineGame));
+  private void clearBoardWithoutInvalidatingResumeState() {
+    runWithSuppressedHistoryOverwriteInvalidation(() -> Lizzie.board.clearForReadBoard());
   }
 
   private void runOnEdtAndWait(Runnable action) {

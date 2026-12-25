@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import featurecat.lizzie.Config;
 import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.TestTempFolders;
 import featurecat.lizzie.analysis.EngineCommandVisibility;
 import featurecat.lizzie.analysis.Leelaz;
 import featurecat.lizzie.gui.EngineFailedMessage;
@@ -72,7 +73,7 @@ public class TensorRtDirectedRepairTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("tensorrt-directed-nvrtc");
+          Path tempRoot = TestTempFolders.create("tensorrt-directed-nvrtc");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           Path enginePath = installManagedTensorRtEngine(runtimeWorkDirectory, true);
 
@@ -105,7 +106,7 @@ public class TensorRtDirectedRepairTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("tensorrt-directed-companion");
+          Path tempRoot = TestTempFolders.create("tensorrt-directed-companion");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           Path enginePath = installManagedTensorRtEngine(runtimeWorkDirectory, false);
           installReadyNvidiaRuntime(runtimeWorkDirectory);
@@ -136,7 +137,7 @@ public class TensorRtDirectedRepairTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("tensorrt-directed-eligibility");
+          Path tempRoot = TestTempFolders.create("tensorrt-directed-eligibility");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           Path managed = installManagedTensorRtEngine(runtimeWorkDirectory, true);
           Path cudaEngine =
@@ -188,7 +189,7 @@ public class TensorRtDirectedRepairTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("tensorrt-directed-inplace");
+          Path tempRoot = TestTempFolders.create("tensorrt-directed-inplace");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createDirectMlSnapshot(tempRoot);
           Path failedEngine =
@@ -259,7 +260,7 @@ public class TensorRtDirectedRepairTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("tensorrt-directed-failclosed");
+          Path tempRoot = TestTempFolders.create("tensorrt-directed-failclosed");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           Path enginePath = installManagedTensorRtEngine(runtimeWorkDirectory, true);
           Path outside = Files.createDirectories(tempRoot.resolve("outside"));
@@ -337,7 +338,7 @@ public class TensorRtDirectedRepairTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("tensorrt-directed-symlink");
+          Path tempRoot = TestTempFolders.create("tensorrt-directed-symlink");
           assumeTrue(
               supportsSymbolicLinks(tempRoot),
               "symbolic links require Windows Developer Mode or elevated privileges");
@@ -379,7 +380,7 @@ public class TensorRtDirectedRepairTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("tensorrt-directed-stale-click");
+          Path tempRoot = TestTempFolders.create("tensorrt-directed-stale-click");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createDirectMlSnapshot(tempRoot);
           Path failedEngine =
@@ -433,7 +434,7 @@ public class TensorRtDirectedRepairTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("tensorrt-directed-post-download");
+          Path tempRoot = TestTempFolders.create("tensorrt-directed-post-download");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createDirectMlSnapshot(tempRoot);
           Path failedEngine =
@@ -498,7 +499,7 @@ public class TensorRtDirectedRepairTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("tensorrt-directed-session");
+          Path tempRoot = TestTempFolders.create("tensorrt-directed-session");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           Path enginePath = installManagedTensorRtEngine(runtimeWorkDirectory, true);
 
@@ -545,7 +546,7 @@ public class TensorRtDirectedRepairTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("tensorrt-directed-route");
+          Path tempRoot = TestTempFolders.create("tensorrt-directed-route");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           Path enginePath = installManagedTensorRtEngine(runtimeWorkDirectory, true);
 
@@ -614,7 +615,7 @@ public class TensorRtDirectedRepairTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("tensorrt-gtp-nvrtc");
+          Path tempRoot = TestTempFolders.create("tensorrt-gtp-nvrtc");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           Path enginePath = installManagedTensorRtEngine(runtimeWorkDirectory, true);
 
@@ -683,7 +684,7 @@ public class TensorRtDirectedRepairTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("tensorrt-gtp-dialog");
+          Path tempRoot = TestTempFolders.create("tensorrt-gtp-dialog");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           Path enginePath = installManagedTensorRtEngine(runtimeWorkDirectory, true);
 
@@ -772,7 +773,7 @@ public class TensorRtDirectedRepairTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("tensorrt-gtp-negative");
+          Path tempRoot = TestTempFolders.create("tensorrt-gtp-negative");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           Path custom = installCustomTensorRtEngine(tempRoot.resolve("custom").resolve("owner"));
           Path cuda = installManagedCudaEngine(runtimeWorkDirectory.resolve("cuda-engine-root"));

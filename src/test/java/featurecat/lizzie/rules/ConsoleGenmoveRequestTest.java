@@ -142,6 +142,96 @@ class ConsoleGenmoveRequestTest {
     }
   }
 
+  /** The restore drops the move of the user and puts it on the engine later, in its own round. */
+  @ParameterizedTest
+  @ValueSource(strings = {"human game", "human pass", "console", "raw console"})
+  void noMoveIsAskedOfAnEngineWhosePositionIsBeingRestored(String request) throws Exception {
+    boolean human = request.startsWith("human");
+    engine.isKatago = true;
+    Lizzie.frame.isPlayingAgainstLeelaz = human;
+    Lizzie.frame.playerIsBlack = true;
+    engine.beginInitialBoardSynchronization();
+    try {
+      switch (request) {
+        case "human game" -> Lizzie.board.place(2, 2, Stone.BLACK);
+        case "human pass" -> Lizzie.board.pass(Stone.BLACK);
+        case "console" -> assertFalse(engine.genmove("b", true));
+        default -> assertFalse(engine.sendRawConsoleCommand("kata-genmove_analyze b 10"));
+      }
+      assertEquals(human ? 1 : 0, Lizzie.board.getHistory().getMoveNumber());
+      String sent = output.toString(StandardCharsets.UTF_8);
+      assertFalse(sent.contains("play") || sent.contains("genmove"), sent);
+      idle();
+    } finally {
+      engine.endInitialBoardSynchronization();
+    }
+
+    if (human) assertTrue(engine.genmove("w", false));
+    else request(true, "w");
+    assertTrue(output.toString(StandardCharsets.UTF_8).contains("kata-genmove_analyze w"));
+    assertTrue(engine.isThinking);
+  }
+
+  /** The restore begins after the request passed its first check, and drops a move meanwhile. */
+  @ParameterizedTest
+  @ValueSource(strings = {"human game", "console", "raw console"})
+  void noMoveIsAskedWhenTheRestoreBeginsDuringTheRequest(String request) throws Exception {
+    RestoredMeanwhileEngine restored = new RestoredMeanwhileEngine();
+    restored.started = restored.isLoaded = restored.isKatago = true;
+    LeelazResponseTestBridge.reset(engine);
+    engine = restored;
+    Lizzie.setPrimaryEngine(engine);
+    LeelazResponseTestBridge.installOutput(engine, output);
+    restored.beginRestore = true;
+    try {
+      assertFalse(
+          switch (request) {
+            case "human game" -> engine.genmove("w", false);
+            case "console" -> engine.genmove("w", true);
+            default -> engine.sendRawConsoleCommand("kata-genmove_analyze w 10");
+          });
+      assertFalse(restored.beginRestore, "The restore never began");
+      String sent = output.toString(StandardCharsets.UTF_8);
+      assertFalse(sent.contains("play") || sent.contains("genmove"), sent);
+      idle();
+    } finally {
+      engine.endInitialBoardSynchronization();
+    }
+
+    request(true, "w");
+    assertTrue(engine.isThinking);
+  }
+
+  private static final class RestoredMeanwhileEngine extends Leelaz {
+    boolean beginRestore;
+
+    RestoredMeanwhileEngine() throws IOException {
+      super("");
+    }
+
+    /** Read for the text of the command, right after the check of a game or a console genmove. */
+    @Override
+    public int getInterval() {
+      restore();
+      return super.getInterval();
+    }
+
+    /** Asked first by the sender of the raw console, right after its check. */
+    @Override
+    public boolean hasGtpCapability() {
+      restore();
+      return super.hasGtpCapability();
+    }
+
+    private void restore() {
+      if (beginRestore) {
+        beginRestore = false;
+        beginInitialBoardSynchronization();
+        playMove(Stone.BLACK, "C17", true, false);
+      }
+    }
+  }
+
   @Test
   void pendingImportedPositionRejectsConsoleGenmoveUntilAlignmentIsConfirmed() throws Exception {
     Board board = Lizzie.board;

@@ -1084,8 +1084,11 @@ public class EngineManager {
                   Board.boardHeight = engine.oriHeight;
                   Zobrist.init();
                 } else {
-                  restoreBoard.resizeAndClearForInitialEngineStartup(
-                      engine.oriWidth, engine.oriHeight);
+                  // The game of the last session or a file may be open already.
+                  int[] boardSize =
+                      restoreBoard.reopenOnlyBoardIfEmpty(engine.oriWidth, engine.oriHeight);
+                  engine.width = boardSize[0];
+                  engine.height = boardSize[1];
                 }
               }
             }
@@ -3936,9 +3939,6 @@ public class EngineManager {
       if (selectedEngineData == selectedSecondaryData) selectedSecondaryData = null;
     }
     Board restoreBoard = Lizzie.board;
-    // Another engine continues the game, as after a switch. Only an empty board takes its size.
-    boolean continuesGame =
-        selectedEngineData != null && !stoppedEngines.isPrimary(selectedEngineData);
     Leelaz preparedTarget = null;
     Leelaz preparedMirror = null;
     InitialEngineStartupSynchronization lifecycleSynchronization = null;
@@ -3947,14 +3947,6 @@ public class EngineManager {
       if (selectedSecondaryData != null) {
         preparedMirror = createUnstartedEngine(selectedSecondaryData);
       }
-      boolean exactEligible =
-          continuesGame && restoreBoard != null && !restoreBoard.hasNothingToKeep()
-              || restoreBoard != null
-              && preparedTarget.oriWidth == Board.boardWidth
-              && preparedTarget.oriHeight == Board.boardHeight
-              && (preparedMirror == null
-                  || (preparedMirror.oriWidth == Board.boardWidth
-                      && preparedMirror.oriHeight == Board.boardHeight));
       try {
         lifecycleSynchronization =
             InitialEngineStartupSynchronization.capture(
@@ -3962,7 +3954,7 @@ public class EngineManager {
                 preparedTarget,
                 preparedMirror,
                 restoreBoard,
-                !exactEligible,
+                true,
                 stoppedEngines.resumePonder());
         lifecycleSynchronization.beginLifecycleCompletionClaim();
       } catch (InitialStartupReservationException leaseInUse) {
@@ -4016,20 +4008,13 @@ public class EngineManager {
         Leelaz e = replacements.get(i);
         if (e.isBenchmark()) continue;
         if (engineDt == selectedEngineData) {
-          if (continuesGame) {
-            // A game may have been loaded while the engines stopped, so the board decides now.
-            int[] boardSize = Lizzie.board.reopenOnlyBoardIfEmpty(e.oriWidth, e.oriHeight);
-            e.width = boardSize[0];
-            e.height = boardSize[1];
-            if (preparedMirror != null) {
-              preparedMirror.width = boardSize[0];
-              preparedMirror.height = boardSize[1];
-            }
-          } else if (e.oriWidth != Board.boardWidth || e.oriHeight != Board.boardHeight) {
-            Board.boardWidth = e.oriWidth;
-            Board.boardHeight = e.oriHeight;
-            Zobrist.init();
-            Lizzie.board.clear(false);
+          // A game may have been loaded while the engines stopped, so the board decides now.
+          int[] boardSize = Lizzie.board.reopenOnlyBoardIfEmpty(e.oriWidth, e.oriHeight);
+          e.width = boardSize[0];
+          e.height = boardSize[1];
+          if (preparedMirror != null) {
+            preparedMirror.width = boardSize[0];
+            preparedMirror.height = boardSize[1];
           }
           e.preload = true;
           e.firstLoad = true;
@@ -4153,8 +4138,8 @@ public class EngineManager {
                 }
               };
         } else if (engineDt == selectedSecondaryData) {
+          // Only the first start of a primary engine sets the komi of the board and of new games.
           e.preload = true;
-          e.firstLoad = true;
         }
       }
       if (engineList != null) {
@@ -7683,6 +7668,8 @@ public class EngineManager {
         clearFailedRollbackRecovery(recovery);
         return;
       }
+      // An empty board may still have the komi of the engine that failed.
+      recovery.board.takeEngineKomi(recovery.engine.orikomi);
       synchronization =
           InitialEngineStartupSynchronization.captureRollback(
               recovery.engine, recovery.board, recovery.resumePonder, recovery.lifecycleOwner);
@@ -12967,7 +12954,17 @@ public class EngineManager {
         LizzieFrame frame = Lizzie.frame;
         runEngineSwitchUiUpdate(frame::invalidateTrackingAnalysis);
       }
-      newEng.komi = preparedSwitch.targetKomi;
+      // The board decides on the komi only now as well. An engine that still has to start gives an
+      // empty board its own komi once it runs, so that a failed start leaves the board as it is.
+      synchronized (Lizzie.board) {
+        double gameKomi = Lizzie.board.getHistory().getGameInfo().getKomi();
+        if (isMain && targetAlreadyStarted) {
+          gameKomi = Lizzie.board.takeEngineKomi(newEng.orikomi);
+        } else if (isMain && Lizzie.board.takesEngineKomi()) {
+          gameKomi = newEng.orikomi;
+        }
+        newEng.komi = (float) gameKomi;
+      }
       if (targetAlreadyStarted
           && installedTransaction != null
           && isCurrentEngineSwitchTransaction(installedTransaction)
@@ -13005,9 +13002,6 @@ public class EngineManager {
         newEng.isCheckingName = true;
         newEng.sendCommand("name");
 
-        synchronized (Lizzie.board) {
-          Lizzie.board.getHistory().getGameInfo().setKomi(newEng.komi);
-        }
         Lizzie.config.leelaversion = newEng.version;
         var toolbar = LizzieFrame.toolbar;
         var frame = Lizzie.frame;
@@ -13241,17 +13235,11 @@ public class EngineManager {
                 resumePonder,
                 retainedLifecycleOwner);
     PreparedLifecycleRestore lifecycleRestore = lifecycleSynchronization.pendingRoute;
-    BoardFrame frame = lifecycleSynchronization.capturedFrame;
-    float targetKomi =
-        !isMain || frame.changedKomi || lifecycleRestore.exactRestore.isPresent()
-            ? (float) frame.komi
-            : targetEngine.orikomi;
     return new PreparedEngineSwitch(
         targetEngine,
         previousEngine,
         lifecycleRestore,
         lifecycleSynchronization,
-        targetKomi,
         explicitRestart,
         foregroundActivation);
   }
@@ -15292,7 +15280,6 @@ public class EngineManager {
     private final Leelaz previousEngine;
     private final Optional<ExactSnapshotEngineRestore.PreparedRestore> exactRestore;
     private final PreparedLifecycleRestore lifecycleRestore;
-    private final float targetKomi;
     private final boolean explicitRestart;
     private final boolean foregroundActivation;
     private final InitialEngineStartupSynchronization initialStartupSynchronization;
@@ -15305,7 +15292,6 @@ public class EngineManager {
         Leelaz previousEngine,
         PreparedLifecycleRestore lifecycleRestore,
         InitialEngineStartupSynchronization initialStartupSynchronization,
-        float targetKomi,
         boolean explicitRestart,
         boolean foregroundActivation) {
       this.targetEngine = targetEngine;
@@ -15314,7 +15300,6 @@ public class EngineManager {
       this.lifecycleRestore = lifecycleRestore;
       this.initialStartupSynchronization = initialStartupSynchronization;
       lifecycleRestore.initialStartupSynchronization = initialStartupSynchronization;
-      this.targetKomi = targetKomi;
       this.explicitRestart = explicitRestart;
       this.foregroundActivation = foregroundActivation;
     }
@@ -15573,20 +15558,23 @@ public class EngineManager {
     }
 
     static InitialEngineStartupSynchronization capture(
-        Leelaz targetEngine, Board board, boolean forceRootReplay) {
-      return capture(null, targetEngine, null, board, forceRootReplay, false);
+        Leelaz targetEngine, Board board, boolean emptyBoardTakesEngineSize) {
+      return capture(null, targetEngine, null, board, emptyBoardTakesEngineSize, false);
     }
 
     /**
      * Captures target, mirror, immutable route, Board frame, lifecycle reservations and ordinary
      * update gates before the first external lifecycle side effect.
+     *
+     * @param emptyBoardTakesEngineSize whether the caller gives a board with nothing to keep the
+     *     size of the target engine, so that what is on it now will not have to be restored
      */
     static InitialEngineStartupSynchronization capture(
         Leelaz previousEngine,
         Leelaz targetEngine,
         Leelaz mirrorEngine,
         Board board,
-        boolean forceRootReplay,
+        boolean emptyBoardTakesEngineSize,
         boolean resumePonder) {
       if (targetEngine == null) {
         throw new IllegalArgumentException("targetEngine");
@@ -15601,7 +15589,12 @@ public class EngineManager {
         coordination.beginSynchronizationBarriers();
         coordination.acquireReservation();
         synchronized (board) {
-          coordination.pendingRoute = coordination.captureRoute(forceRootReplay);
+          boolean losesItsSize =
+              emptyBoardTakesEngineSize
+                  && board.hasNothingToKeep()
+                  && (targetEngine.oriWidth != Board.boardWidth
+                      || targetEngine.oriHeight != Board.boardHeight);
+          coordination.pendingRoute = coordination.captureRoute(losesItsSize);
           coordination.capturedFrame = BoardFrame.capture(board);
         }
         return coordination;
