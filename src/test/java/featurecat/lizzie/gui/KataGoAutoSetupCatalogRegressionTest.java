@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.sun.net.httpserver.HttpServer;
 import featurecat.lizzie.util.KataGoAutoSetupHelper;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.EngineStartupProgress;
@@ -14,22 +15,31 @@ import featurecat.lizzie.util.KataGoAutoSetupHelper.EngineValidationResult;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.EngineValidationStatus;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.SetupSnapshot;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
+import java.awt.CardLayout;
 import java.awt.Cursor;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import javax.swing.DefaultListModel;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JProgressBar;
+import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
 import javax.swing.JToggleButton;
 import javax.swing.SwingUtilities;
@@ -634,6 +644,163 @@ class KataGoAutoSetupCatalogRegressionTest {
             throw new AssertionError(failure);
           }
         });
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void onlyTheAnswerToTheLastWeightListRequestIsShown(boolean lastAnswersFirst) throws Exception {
+    try (WeightListServer server = new WeightListServer()) {
+      HeadlessRefreshDialog dialog = weightListDialog();
+      Thread first = requestWeightList(dialog, server);
+      Thread last = requestWeightList(dialog, server);
+
+      if (lastAnswersFirst) {
+        server.answer(2, last);
+        Object shown = get(dialog, "remoteWeightInfos");
+        assertFalse(((List<?>) shown).isEmpty(), "the last request answered");
+        server.answer(1, first);
+        assertSame(shown, get(dialog, "remoteWeightInfos"), "an earlier request replaced the list");
+      } else {
+        server.answer(1, first);
+        assertEquals(List.of(), get(dialog, "remoteWeightInfos"), "the last one has not answered");
+        assertMissingWeightsText(dialog, "AutoSetup.loadingRemote");
+        server.answer(2, last);
+        assertFalse(((List<?>) get(dialog, "remoteWeightInfos")).isEmpty());
+      }
+    }
+  }
+
+  @Test
+  void weightListSaysItFailedOnlyAfterAnAnswer() throws Exception {
+    HeadlessRefreshDialog dialog = weightListDialog();
+    Method rebuild =
+        KataGoAutoSetupDialog.class.getDeclaredMethod("rebuildWeightCatalog", String.class);
+    Method recommendations =
+        KataGoAutoSetupDialog.class.getDeclaredMethod("renderWeightRecommendations");
+    // The window draws its lists once before it sends the first request.
+    onEventThread(rebuild, dialog, (Object) null);
+    onEventThread(recommendations, dialog);
+    assertMissingWeightsText(dialog, "AutoSetup.loadingRemote");
+
+    set(dialog, "remoteWeightsAnswered", true);
+    onEventThread(rebuild, dialog, (Object) null);
+    onEventThread(recommendations, dialog);
+    assertMissingWeightsText(dialog, "AutoSetup.remoteUnavailable");
+
+    try (WeightListServer server = new WeightListServer()) {
+      Thread request = requestWeightList(dialog, server);
+      assertMissingWeightsText(dialog, "AutoSetup.loadingRemote");
+      onEventThread(rebuild, dialog, (Object) null); // As a change of the tab does.
+      assertMissingWeightsText(dialog, "AutoSetup.loadingRemote");
+
+      server.answer(1, request);
+      assertFalse(((List<?>) get(dialog, "remoteWeightInfos")).isEmpty());
+    }
+  }
+
+  private static HeadlessRefreshDialog weightListDialog() throws Exception {
+    HeadlessRefreshDialog dialog = unconstructedDialog();
+    initializeRefreshControls(dialog);
+    set(dialog, "remoteWeightInfos", List.of());
+    set(dialog, "lblWeightCatalogEmpty", new JFontLabel());
+    set(dialog, "weightCatalogContentCards", new JPanel(new CardLayout()));
+    set(dialog, "selectedWeightActions", new JPanel());
+    set(dialog, "weightCatalogScrollPane", new JScrollPane());
+    set(dialog, "weightCatalogModel", new DefaultListModel<>());
+    Class<?> mode = KataGoAutoSetupDialog.class.getDeclaredField("weightCatalogMode").getType();
+    set(dialog, "weightCatalogMode", mode.getEnumConstants()[0]);
+    return dialog;
+  }
+
+  private static void assertMissingWeightsText(HeadlessRefreshDialog dialog, String key)
+      throws Exception {
+    Method text = KataGoAutoSetupDialog.class.getDeclaredMethod("text", String.class);
+    text.setAccessible(true);
+    String expected = (String) text.invoke(dialog, key);
+    assertEquals(expected, ((JFontLabel) get(dialog, "lblWeightCatalogEmpty")).getText());
+    assertEquals(expected, ((JLabel) get(dialog, "lblSelectedWeightName")).getText());
+    for (String card :
+        List.of("balancedRecommendation", "strongestRecommendation", "lightweightRecommendation")) {
+      String name = ((JPanel) get(dialog, card)).getAccessibleContext().getAccessibleName();
+      assertTrue(name.endsWith(expected), name);
+    }
+  }
+
+  /** Sends a request and returns its thread once the server holds the request. */
+  private static Thread requestWeightList(HeadlessRefreshDialog dialog, WeightListServer server)
+      throws Exception {
+    Set<Thread> before = Thread.getAllStackTraces().keySet();
+    onEventThread(KataGoAutoSetupDialog.class.getDeclaredMethod("loadRemoteWeightInfo"), dialog);
+    assertTrue(server.arrived.tryAcquire(30, TimeUnit.SECONDS), "the request reached the server");
+    return Thread.getAllStackTraces().keySet().stream()
+        .filter(thread -> "katago-remote-weight-info".equals(thread.getName()))
+        .filter(thread -> !before.contains(thread))
+        .findFirst()
+        .orElseThrow();
+  }
+
+  private static void onEventThread(Method method, Object target, Object... arguments)
+      throws Exception {
+    method.setAccessible(true);
+    SwingUtilities.invokeAndWait(
+        () -> {
+          try {
+            method.invoke(target, arguments);
+          } catch (ReflectiveOperationException failure) {
+            throw new AssertionError(failure);
+          }
+        });
+  }
+
+  /** Holds each request until the test answers it. The answer has no table: built-in rows show. */
+  private static final class WeightListServer implements AutoCloseable {
+    private final Semaphore arrived = new Semaphore(0);
+    private final List<CountDownLatch> held =
+        List.of(new CountDownLatch(1), new CountDownLatch(1));
+    private final AtomicInteger requests = new AtomicInteger();
+    private final ExecutorService workers = Executors.newCachedThreadPool();
+    private final HttpServer server;
+
+    private WeightListServer() throws IOException {
+      server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+      server.setExecutor(workers);
+      server.createContext(
+          "/",
+          exchange -> {
+            if (exchange.getRequestURI().getPath().equals("/networks")) {
+              CountDownLatch answer = held.get(requests.getAndIncrement());
+              arrived.release();
+              try {
+                answer.await();
+              } catch (InterruptedException closed) {
+                Thread.currentThread().interrupt();
+              }
+            }
+            exchange.sendResponseHeaders(404, -1);
+            exchange.close();
+          });
+      server.start();
+      String base = "http://127.0.0.1:" + server.getAddress().getPort();
+      System.setProperty("lizzie.katago.strongest.url", base + "/strongest");
+      System.setProperty("lizzie.katago.networks.url", base + "/networks");
+    }
+
+    /** Answers the {@code number}th request and waits until its thread has published. */
+    private void answer(int number, Thread request) throws Exception {
+      held.get(number - 1).countDown();
+      request.join(30_000);
+      assertFalse(request.isAlive(), "the request ended");
+      SwingUtilities.invokeAndWait(() -> {});
+    }
+
+    @Override
+    public void close() {
+      held.forEach(CountDownLatch::countDown);
+      System.clearProperty("lizzie.katago.strongest.url");
+      System.clearProperty("lizzie.katago.networks.url");
+      server.stop(0);
+      workers.shutdownNow();
+    }
   }
 
   private static void initializeRefreshControls(HeadlessRefreshDialog dialog) throws Exception {
