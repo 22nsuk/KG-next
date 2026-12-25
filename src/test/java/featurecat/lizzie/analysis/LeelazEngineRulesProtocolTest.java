@@ -29,6 +29,7 @@ import javax.swing.SwingUtilities;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class LeelazEngineRulesProtocolTest {
   private static final String CHINESE =
@@ -256,6 +257,50 @@ class LeelazEngineRulesProtocolTest {
     }
   }
 
+  /** The panel leaves the console alone during the game, so its value has to be shown after it. */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "kata-set-param analysisWideRootNoise 0.7",
+        "kata-set-params {\"analysisWideRootNoise\":0.7}"
+      })
+  void breadthSetInTheConsoleDuringTheGameStaysAndIsShownAfterIt(String command) throws Exception {
+    try (Fixture fixture = Fixture.controlledParameters()) {
+      Menu toolbar = fixture.installAnalysisGame();
+      AnsweringEngine engine = new AnsweringEngine(fixture.engine, fixture.output, 0.5);
+      engine.readAndAnswer();
+      Lizzie.frame.clearWRNforGame();
+      engine.answer();
+      assertTrue(engine.leelaz.sendRawConsoleCommand(command));
+      engine.answer();
+      assertEquals(0.7, engine.wrn);
+      assertFalse(Lizzie.config.chkKataEngineWRN, "off during the game");
+      Lizzie.frame.restoreWRN();
+      engine.answer();
+      assertEquals(0.7, engine.wrn);
+      assertParameterToolbar(toolbar, "0", "0.7");
+      assertTrue(Lizzie.config.chkKataEngineWRN);
+    }
+  }
+
+  /** The same command for the other parameter says nothing about the breadth. */
+  @Test
+  void otherParameterSetInTheConsoleDuringTheGameKeepsTheBreadthToBringBack() throws Exception {
+    try (Fixture fixture = Fixture.controlledParameters()) {
+      fixture.installAnalysisGame();
+      AnsweringEngine engine = new AnsweringEngine(fixture.engine, fixture.output, 0.5);
+      engine.readAndAnswer();
+      Lizzie.frame.clearWRNforGame();
+      engine.answer();
+      assertTrue(
+          engine.leelaz.sendRawConsoleCommand("kata-set-params {\"playoutDoublingAdvantage\":1}"));
+      engine.answer();
+      Lizzie.frame.restoreWRN();
+      engine.answer();
+      assertEquals(0.5, engine.wrn);
+    }
+  }
+
   @Test
   void gameStartedBeforeTheLastOneBroughtTheBreadthBackKeepsItsValue() throws Exception {
     try (Fixture fixture = Fixture.controlledParameters()) {
@@ -337,7 +382,7 @@ class LeelazEngineRulesProtocolTest {
       ByteArrayOutputStream restarted = new ByteArrayOutputStream();
       fixture.engine.installFreshCommandOutputForTest(restarted);
       Lizzie.frame.restoreWRN();
-      assertEquals("", restarted.toString());
+      assertFalse(restarted.toString().contains("kata-set-param"), restarted.toString());
     }
   }
 
@@ -367,6 +412,9 @@ class LeelazEngineRulesProtocolTest {
         String[] words = line.substring(id.length()).trim().split(" ");
         boolean breadth = words.length > 1 && words[1].equals("analysisWideRootNoise");
         if (words[0].equals("kata-set-param") && breadth) wrn = Double.parseDouble(words[2]);
+        if (words[0].equals("kata-set-params") && line.contains("analysisWideRootNoise")) {
+          wrn = Double.parseDouble(line.replaceFirst("^.*:([0-9.]+)}$", "$1"));
+        }
         boolean read = words[0].equals("kata-get-param");
         String value =
             read ? (breadth ? String.valueOf(wrn) : "0")

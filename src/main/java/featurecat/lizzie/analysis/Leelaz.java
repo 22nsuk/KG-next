@@ -1959,17 +1959,41 @@ public class Leelaz {
     }
   }
 
-  /** Brings back the breadth that the last game turned off in this process, once it is known. */
+  /**
+   * Brings back the breadth that the last game turned off in this process, once it is known. If a
+   * value set during the game replaced it, the engine in front is asked for that one, to show it.
+   */
   public void restoreBreadthAfterGame() {
     ReaderStreamBinding binding = readerStreamBinding;
     if (binding == null) return;
     GameBreadth breadth;
     synchronized (binding) {
       breadth = binding.gameBreadth;
-      if (breadth == null) return;
-      breadth.gameOver = true;
+      if (breadth != null) breadth.gameOver = true;
     }
-    breadth.bringBackIfReady();
+    if (breadth != null) {
+      breadth.bringBackIfReady();
+    } else if (Lizzie.leelaz == this) {
+      sendCommandWithAdmission(
+          "kata-get-param analysisWideRootNoise",
+          false, null, this::showAnsweredBreadth, false, binding);
+    }
+  }
+
+  private void showAnsweredBreadth() {
+    Double value = answeredBreadth();
+    if (value != null && value != 0) SwingUtilities.invokeLater(() -> showBreadthAfterGame(value));
+  }
+
+  /** The breadth in the answer being handled; null if the engine refused or it is no number. */
+  private Double answeredBreadth() {
+    if (isCurrentCommandResponseError()) return null;
+    try {
+      double value = Double.parseDouble(gtpResponsePayload(rawCommandResponseLine()));
+      return Double.isFinite(value) ? value : null;
+    } catch (NumberFormatException invalid) {
+      return null;
+    }
   }
 
   /** The breadth stays as the game left it; no later game brings the earlier one back. */
@@ -1982,14 +2006,10 @@ public class Leelaz {
   }
 
   private void recordBreadthBeforeGame(GameBreadth breadth) {
-    if (isCurrentCommandResponseError()) return;
-    try {
-      double value = Double.parseDouble(gtpResponsePayload(rawCommandResponseLine()));
-      synchronized (breadth.binding) {
-        if (Double.isFinite(value)) breadth.before = value;
-      }
-    } catch (NumberFormatException invalid) {
-      // Keeps the value confirmed before the game.
+    Double value = answeredBreadth();
+    if (value == null) return; // Keeps the value confirmed before the game.
+    synchronized (breadth.binding) {
+      breadth.before = value;
     }
   }
 
@@ -2160,21 +2180,18 @@ public class Leelaz {
       if (condition != null) {
         setAnalysisCondition(
             binding, condition, new AnalysisConditionObservation(command.provenanceToken, null));
-        if (condition == AnalysisCondition.WRN && parameterWrite && binding.gameBreadth != null) {
-          if (command.handler == binding.gameBreadth) {
-            if (binding.gameBreadth.stage == GameBreadth.Stage.ASKED) {
-              binding.gameBreadth.stage = GameBreadth.Stage.WRITTEN;
-            }
-          } else if (binding.gameBreadth.stage != GameBreadth.Stage.ASKED) {
-            binding.gameBreadth = null; // A value set during or after the game stays.
-          }
+        if (condition == AnalysisCondition.WRN && parameterWrite) {
+          recordBreadthWrite(binding, command.handler);
         }
       } else if (verb.equals("kata-set-params")) {
         // A name anywhere in the payload counts, so malformed JSON can only forget too much.
         AnalysisConditionObservation unknown =
             new AnalysisConditionObservation(command.provenanceToken, null);
         if (normalized.contains("playoutDoublingAdvantage")) binding.provenancePda = unknown;
-        if (normalized.contains("analysisWideRootNoise")) binding.provenanceWrn = unknown;
+        if (normalized.contains("analysisWideRootNoise")) {
+          binding.provenanceWrn = unknown;
+          recordBreadthWrite(binding, command.handler);
+        }
       }
       if (loadSgf) {
         binding.provenanceKomi = new AnalysisConditionObservation(command.provenanceToken, null);
@@ -2199,6 +2216,17 @@ public class Leelaz {
           }
         }
       }
+    }
+  }
+
+  /** A value set during or after the game stays. The caller holds {@code binding}. */
+  private static void recordBreadthWrite(ReaderStreamBinding binding, Runnable writer) {
+    GameBreadth breadth = binding.gameBreadth;
+    if (breadth == null) return;
+    if (writer != breadth) {
+      if (breadth.stage != GameBreadth.Stage.ASKED) binding.gameBreadth = null;
+    } else if (breadth.stage == GameBreadth.Stage.ASKED) {
+      breadth.stage = GameBreadth.Stage.WRITTEN;
     }
   }
 
