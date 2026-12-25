@@ -547,6 +547,66 @@ class BoardMoveListEqualVisitsTest {
 
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
+  void mainMoveKeepsItsOwnInfoWhenAnalysisFollowsAnEngineGame(boolean secondary) throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Board board = board(secondary);
+      board.isPkBoard = true;
+      BoardHistoryNode start = board.getHistory().getStart();
+      BoardHistoryNode before = addMove(start, 1);
+      BoardHistoryNode main = addMove(before, 2);
+      board.getHistory().setHead(main);
+      analyze(board, start, secondary, 50);
+      analyze(board, before, secondary, 50);
+      analyze(board, main, secondary, 70);
+      board.isPkBoard = false;
+
+      BoardHistoryNode variation = addMove(before, 3);
+      analyzeWith(before.getData(), secondary, Board.convertCoordinatesToName(3, 1));
+      board.getHistory().setHead(variation);
+      analyze(board, variation, secondary, 50);
+      refresh(board);
+
+      NodeInfo info = secondary ? before.nodeInfo2 : before.nodeInfo;
+      assertArrayEquals(new int[] {3, 1}, info.coords);
+      assertMainMove(before, secondary, 30, -20);
+      assertArrayEquals(
+          new int[] {2, 1}, (secondary ? before.nodeInfoMain2 : before.nodeInfoMain).coords);
+
+      analyze(board, main, secondary, 80);
+
+      assertArrayEquals(new int[] {3, 1}, info.coords);
+      assertMainMove(before, secondary, 20, -30);
+    }
+  }
+
+  @Test
+  void mainInfoOfAnEngineGameFollowsTheSharedOne() throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Board board = board(false);
+      board.isPkBoard = true;
+      BoardHistoryNode start = board.getHistory().getStart();
+      BoardHistoryNode first = addMove(start, 1);
+      BoardHistoryNode move = addMove(first, 2);
+      BoardHistoryNode last = addMove(move, 3);
+      board.getHistory().setHead(last);
+      analyze(board, start, false, 50);
+      analyze(board, first, false, 60);
+      analyze(board, move, false, 70);
+      analyze(board, last, false, 60);
+      assertEquals(-20, move.nodeInfoMain.diffWinrate, 1e-9);
+
+      analyze(board, move, false, 80);
+
+      assertEquals(-30, move.nodeInfo.diffWinrate, 1e-9);
+      assertEquals(-30, move.nodeInfoMain.diffWinrate, 1e-9);
+      assertArrayEquals(new int[] {3, 1}, move.nodeInfoMain.coords);
+      assertEquals(move.nodeInfo.winrate, move.nodeInfoMain.winrate, 1e-9);
+      assertTrue(move.nodeInfoMain.analyzed);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
   void moveMadeWhileAResultWaitsDecidesWhatIsDisplayed(boolean secondary) throws Exception {
     try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
       Board board = board(secondary);

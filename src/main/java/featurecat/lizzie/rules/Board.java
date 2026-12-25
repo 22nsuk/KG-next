@@ -6590,6 +6590,7 @@ public class Board {
             previousplayouts = previousNode.previous().get().getData().getPlayouts();
             previousNode.nodeInfo.analyzed = previousplayouts > 0;
             node.nodeInfo.diffWinrate = winrateDiff;
+            node.nodeInfoMain.diffWinrate = winrateDiff;
             previousNode.nodeInfo.winrate = 100 - node.previous().get().getData().winrate;
             previousNode.nodeInfo.coords = coords;
             previousNode.nodeInfo.isBlack = isblack;
@@ -6601,9 +6602,11 @@ public class Board {
                 .applyTo(previousNode.nodeInfo);
             if (node.getData().isKataData) {
               node.nodeInfo.scoreMeanDiff = lastScoreMeanDiff(node);
+              node.nodeInfoMain.scoreMeanDiff = node.nodeInfo.scoreMeanDiff;
               previousNode.nodeInfo.scoreLead = node.getData().scoreMean;
             }
-            previousNode.nodeInfoMain = previousNode.nodeInfo;
+            // A copy: ordinary analysis after the game writes the two separately.
+            previousNode.nodeInfoMain = BoardHistoryNode.copyNodeInfo(previousNode.nodeInfo);
           }
         }
       } else {
