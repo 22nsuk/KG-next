@@ -71,6 +71,21 @@ public final class GameEditSnapshot {
   }
 
   /**
+   * Whether the record still says what it said, wherever the board stands in it. The rules, the komi
+   * and the analysis do not count, because an engine changes them too.
+   */
+  public boolean hasSameRecord(Board currentBoard) {
+    requireEventThread();
+    if (currentBoard != board || board.getHistory() != history) return false;
+    GameEditSnapshot now = new GameEditSnapshot(board);
+    if (now.width != width || now.height != height || now.nodes.length != nodes.length) return false;
+    for (int i = 0; i < nodes.length; i++) {
+      if (!nodes[i].hasSameRecord(now.nodes[i])) return false;
+    }
+    return metadata == null ? now.metadata == null : metadata.hasSameNotes(now.metadata);
+  }
+
+  /**
    * Whether an empty board only got its size or its komi from an engine that started. Another size
    * replaces the game, its komi and its date. Anything that was placed or written since counts as
    * an edit, and so does a chosen komi. The board itself remembers whether an engine put it there or
@@ -272,6 +287,13 @@ public final class GameEditSnapshot {
     boolean hasSameNotes(NodeState other) {
       return blackToPlay == other.blackToPlay && Objects.equals(comment, other.comment)
           && properties.equals(other.properties);
+    }
+
+    boolean hasSameRecord(NodeState other) {
+      return node == other.node && children.equals(other.children) && kind == other.kind
+          && Arrays.equals(stones, other.stones) && Arrays.equals(move, other.move)
+          && color == other.color && dummy == other.dummy && removedStone == other.removedStone
+          && extraStones.equals(other.extraStones) && hasSameNotes(other);
     }
 
     private static Map<String, List<String>> captureProperties(Map<String, List<String>> current) {

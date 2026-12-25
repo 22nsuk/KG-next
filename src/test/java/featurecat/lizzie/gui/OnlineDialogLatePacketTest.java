@@ -379,11 +379,7 @@ class OnlineDialogLatePacketTest {
       server.broadcast(binarySize(5));
       server.broadcast(binaryMove(1, 3, 3));
 
-      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-      while (Lizzie.board.getHistory().getMainEnd().getData().moveNumber != 1) {
-        assertTrue(System.nanoTime() < deadline, "the move was not used");
-        Thread.sleep(5);
-      }
+      awaitMove(1);
       onEdt(() -> {
         dialog.stopSync();
         return null;
@@ -420,7 +416,7 @@ class OnlineDialogLatePacketTest {
 
   @Test
   void aPeriodicRequestWaitsForTheStepThatLeavesTheRoom() throws Exception {
-    WebSocketClient feed = openBinary(1);
+    WebSocketClient feed = openRefusedBinary();
     set("refreshTime", 1);
     receive(feed, binaryAnswer());
     assertNotNull(get("schedule"));
@@ -440,7 +436,7 @@ class OnlineDialogLatePacketTest {
 
   @Test
   void aClosedFeedIsOpenedAgainOnceWhenTheEventThreadIsBehind() throws Exception {
-    WebSocketClient feed = openBinary(1);
+    WebSocketClient feed = openRefusedBinary();
     set("refreshTime", 1);
     receive(feed, binaryAnswer());
 
@@ -462,6 +458,291 @@ class OnlineDialogLatePacketTest {
 
     assertNotSame(feed, feeds.get(0));
     assertSame(feeds.get(0), feeds.get(1));
+  }
+
+  @Test
+  void aBinaryRoomComesBackAfterTheServerWasGone() throws Exception {
+    var server = FeedServer.started();
+    int port = server.getPort();
+    try {
+      set("b", ("ws://127.0.0.1:" + port).getBytes(StandardCharsets.US_ASCII));
+      WebSocketClient first = openBinary(1);
+      assertEquals(90, server.asked.poll(10, TimeUnit.SECONDS));
+      set("refreshTime", 1);
+      server.broadcast(binaryAnswer());
+      server.broadcast(binarySize(5));
+      server.broadcast(binaryMove(1, 3, 3));
+      awaitMove(1);
+      String record = sgf();
+
+      server.stop(1000);
+      awaitRefused(first);
+      String recordWithoutServer = sgf();
+      server = FeedServer.started(port);
+
+      assertEquals(90, server.asked.poll(20, TimeUnit.SECONDS), "the room was not opened again");
+      assertEquals(record, recordWithoutServer);
+      assertEquals(0, Lizzie.board.getHistory().getMainEnd().getData().moveNumber);
+      server.broadcast(binaryAnswer());
+      server.broadcast(binarySize(5));
+      server.broadcast(binaryMove(1, 3, 3));
+      server.broadcast(binaryMove(2, 1, 1));
+      awaitMove(2);
+      assertEquals(54, server.asked.poll(10, TimeUnit.SECONDS), "the room is not asked periodically");
+    } finally {
+      server.stop(1000);
+    }
+  }
+
+  /** Nobody told the user that the room may come back, and opening it clears the board. */
+  @ParameterizedTest
+  @ValueSource(strings = {"move", "comment", "move before the next request",
+      "move while the first connection is made"})
+  void aBinaryRoomDoesNotComeBackOverWhatTheUserAddedMeanwhile(String added) throws Exception {
+    boolean neverOpened = added.endsWith("made");
+    var server = FeedServer.started();
+    int port = server.getPort();
+    try {
+      set("b", ("ws://127.0.0.1:" + port).getBytes(StandardCharsets.US_ASCII));
+      set("txtRefreshTime", new JFormattedTextField(1));
+      if (neverOpened) {
+        server.stop(1000);
+        onEdt(() -> {
+          dialog.applyChangeWeb("http://127.0.0.1:1/?gameid=1&createtime=1");
+          addAsUser(added);
+          return null;
+        });
+        awaitRefused(null);
+      } else if (added.endsWith("request")) {
+        set("txtRefreshTime", new JFormattedTextField(3));
+        followOneMove(server);
+        var feed = (WebSocketClient) field("client").get(null);
+        server.stop(1000);
+        awaitClosed(feed);
+        drain();
+        onEdt(() -> {
+          addAsUser(added);
+          return null;
+        });
+      } else {
+        followOneMoveUntilTheServerIsGone(server);
+        onEdt(() -> {
+          addAsUser(added);
+          return null;
+        });
+      }
+      String record = sgf();
+      server = FeedServer.started(port);
+
+      assertTrue(server.left.await(20, TimeUnit.SECONDS), "the room is still open");
+      await(() -> !LizzieFrame.urlSgf);
+      assertEquals(record, sgf());
+      assertNull(server.asked.poll());
+      assertNull(field("client").get(null));
+    } finally {
+      server.stop(1000);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"look back", "analysis"})
+  void aBinaryRoomComesBackWhenTheRecordIsTheSame(String meanwhile) throws Exception {
+    var server = FeedServer.started();
+    int port = server.getPort();
+    try {
+      set("b", ("ws://127.0.0.1:" + port).getBytes(StandardCharsets.US_ASCII));
+      set("txtRefreshTime", new JFormattedTextField(1));
+      followOneMoveUntilTheServerIsGone(server);
+      onEdt(() -> {
+        var record = Lizzie.board.getHistory();
+        if (meanwhile.equals("analysis")) record.getMainEnd().getData().invalidatePrimaryAnalysis();
+        else record.setHead(record.getCurrentHistoryNode() == record.getStart()
+            ? record.getMainEnd() : record.getStart());
+        return null;
+      });
+      server = FeedServer.started(port);
+
+      assertEquals(90, server.asked.poll(20, TimeUnit.SECONDS), "the room was not opened again");
+      assertTrue(LizzieFrame.urlSgf);
+    } finally {
+      server.stop(1000);
+    }
+  }
+
+  /** The variation is older than the gap, so the room replaces it as it always did. */
+  @Test
+  void aSecondGapComparesWithTheRecordOfTheRoomAgain() throws Exception {
+    var server = FeedServer.started();
+    int port = server.getPort();
+    try {
+      set("b", ("ws://127.0.0.1:" + port).getBytes(StandardCharsets.US_ASCII));
+      set("txtRefreshTime", new JFormattedTextField(1));
+      followOneMoveUntilTheServerIsGone(server);
+      for (int gap = 0; gap < 2; gap++) {
+        server = FeedServer.started(port);
+        assertEquals(90, server.asked.poll(20, TimeUnit.SECONDS), "the room was not opened again");
+        if (gap == 1) break;
+        server.broadcast(binaryAnswer());
+        server.broadcast(binarySize(5));
+        server.broadcast(binaryMove(1, 3, 3));
+        awaitMove(1);
+        onEdt(() -> {
+          addAsUser("move");
+          return null;
+        });
+        stopAndAwaitRefusal(server);
+      }
+    } finally {
+      server.stop(1000);
+    }
+  }
+
+  /** The event thread is behind, and the periodic request replaces the feed before its last move. */
+  @Test
+  void aLateMoveOfTheClosedFeedIsNotTakenForOneOfTheUser() throws Exception {
+    var server = FeedServer.started();
+    int port = server.getPort();
+    try {
+      set("b", ("ws://127.0.0.1:" + port).getBytes(StandardCharsets.US_ASCII));
+      set("txtRefreshTime", new JFormattedTextField(1));
+      followOneMove(server);
+      var feed = (WebSocketClient) field("client").get(null);
+      var gone = server;
+      onEdt(() -> {
+        Thread.sleep(1300);
+        feed.onMessage(binaryMove(2, 1, 1));
+        gone.stop(1000);
+        awaitClosed(feed);
+        return null;
+      });
+      awaitRefused(feed);
+      server = FeedServer.started(port);
+
+      assertEquals(90, server.asked.poll(20, TimeUnit.SECONDS), "the room was not opened again");
+      assertTrue(LizzieFrame.urlSgf);
+    } finally {
+      server.stop(1000);
+    }
+  }
+
+  private void followOneMoveUntilTheServerIsGone(FeedServer server) throws Exception {
+    followOneMove(server);
+    stopAndAwaitRefusal(server);
+  }
+
+  private void followOneMove(FeedServer server) throws Exception {
+    openBinary(1);
+    assertEquals(90, server.asked.poll(10, TimeUnit.SECONDS));
+    server.broadcast(binaryAnswer());
+    server.broadcast(binarySize(5));
+    server.broadcast(binaryMove(1, 3, 3));
+    awaitMove(1);
+  }
+
+  private void stopAndAwaitRefusal(FeedServer server) throws Exception {
+    var feed = (WebSocketClient) field("client").get(null);
+    server.stop(1000);
+    awaitRefused(feed);
+  }
+
+  private static void addAsUser(String added) {
+    var record = Lizzie.board.getHistory();
+    if (added.equals("comment")) record.getMainEnd().getData().comment = "written by the user";
+    else {
+      record.setHead(record.getMainEnd());
+      record.place(4, 4, record.isBlacksTurn() ? Stone.BLACK : Stone.WHITE);
+    }
+  }
+
+  @Test
+  void aBinaryRoomIsOpenedWhenItsServerComesLater() throws Exception {
+    var server = FeedServer.started();
+    int port = server.getPort();
+    server.stop(1000);
+    set("b", ("ws://127.0.0.1:" + port).getBytes(StandardCharsets.US_ASCII));
+    set("txtRefreshTime", new JFormattedTextField(1));
+    openBinary(1);
+    awaitRefused(null);
+    var next = (java.util.concurrent.Delayed) get("schedule");
+    long wait = next == null ? 0 : next.getDelay(TimeUnit.SECONDS);
+    server = FeedServer.started(port);
+    try {
+      assertEquals(90, server.asked.poll(20, TimeUnit.SECONDS), "the room was not opened again");
+      assertTrue(wait >= 3, "a server that is away is asked every second");
+    } finally {
+      server.stop(1000);
+    }
+  }
+
+  @Test
+  void aBinaryRoomIsOpenedAgainWhenItsFirstRequestIsLost() throws Exception {
+    var server = FeedServer.started();
+    try {
+      set("b", ("ws://127.0.0.1:" + server.getPort()).getBytes(StandardCharsets.US_ASCII));
+      set("txtRefreshTime", new JFormattedTextField(1));
+      onEdt(() -> {
+        dialog.applyChangeWeb("http://127.0.0.1:1/?gameid=1&createtime=1");
+        assertTrue(server.entered.await(10, TimeUnit.SECONDS));
+        server.getConnections().forEach(WebSocket::close);
+        awaitClosed((WebSocketClient) field("client").get(null));
+        assertNull(server.asked.poll());
+        return null;
+      });
+
+      assertEquals(90, server.asked.poll(20, TimeUnit.SECONDS), "the room was not opened again");
+    } finally {
+      server.stop(1000);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"left", "left for a room of another kind", "over", "opened again"})
+  void aClosedFeedIsNotOpenedAgainWhenTheRoomIs(String state) throws Exception {
+    WebSocketClient feed = openRefusedBinary();
+    onEdt(() -> {
+      feed.onClose(1006, "", true);
+      switch (state) {
+        case "left" -> dialog.stopSync();
+        case "left for a room of another kind" -> dialog.applyChangeWeb(ROOM.formatted(2, 2));
+        case "over" -> set("done", true);
+        default -> field("client").set(null, new OpenFeed());
+      }
+      return null;
+    });
+    drain();
+
+    assertNull(get("schedule"));
+  }
+
+  private static void awaitMove(int number) throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (Lizzie.board.getHistory().getMainEnd().getData().moveNumber != number) {
+      assertTrue(System.nanoTime() < deadline, "the move was not used");
+      Thread.sleep(5);
+    }
+  }
+
+  /** Waits until the feed that was opened after this one could not connect. */
+  private static void awaitRefused(WebSocketClient before) throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (true) {
+      var feed = (WebSocketClient) onEdt(() -> field("client").get(null));
+      if (feed != before) {
+        awaitClosed(feed);
+        drain();
+        return;
+      }
+      assertTrue(System.nanoTime() < deadline, "the feed was not opened again");
+      Thread.sleep(5);
+    }
+  }
+
+  private static void awaitClosed(WebSocketClient feed) throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (!feed.isClosed()) {
+      assertTrue(System.nanoTime() < deadline, "the feed did not close");
+      Thread.sleep(5);
+    }
   }
 
   /** The page is not asked by a sync, so its room, not the sync, decides where its board belongs. */
@@ -533,7 +814,7 @@ class OnlineDialogLatePacketTest {
 
       release.countDown();
       assertTrue(answered.await(10, TimeUnit.SECONDS));
-      awaitReader("featurecat.lizzie.util.AjaxHttpRequest", "sendSync");
+      awaitReader("featurecat.lizzie.gui.OnlineDialog", "askForFeed");
 
       if (leave) {
         assertEquals(before, state());
@@ -547,6 +828,250 @@ class OnlineDialogLatePacketTest {
       release.countDown();
       server.stop(0);
     }
+  }
+
+  /** Without the first answer the dialog does not know which feed to open. */
+  @ParameterizedTest
+  @ValueSource(strings = {"no server", "server error", "answer that cannot be read"})
+  void theFirstRequestOfARoomIsSentAgainAfterItFailed(String failure) throws Exception {
+    var asked = new LinkedBlockingQueue<Integer>();
+    var address = new InetSocketAddress(InetAddress.getLoopbackAddress(), 0);
+    var server = firstAnswerServer(address, asked, failure);
+    address = server.getAddress();
+    if (failure.equals("no server")) server.stop(0);
+    try {
+      set("txtRefreshTime", new JFormattedTextField(1));
+      openTagged(address.getPort());
+      long failed = System.nanoTime();
+      if (failure.equals("no server")) {
+        Thread.sleep(500);
+        server = firstAnswerServer(address, asked, failure);
+      } else {
+        assertEquals(1, asked.poll(10, TimeUnit.SECONDS));
+      }
+      onEdt(() -> {
+        Lizzie.board.setHistory(SGFParser.parseSgf(USER_GAME, true));
+        return null;
+      });
+      assertNull(field("client").get(null));
+
+      assertNotNull(asked.poll(15, TimeUnit.SECONDS), "the room was not asked again");
+      long wait = TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - failed);
+      await(() -> field("client").get(null) != null);
+      assertTrue(wait >= 3, "a server that is away is asked every second");
+      assertEquals("[7]", ((java.util.Map<?, ?>) get("queryMap")).get("showtype").toString());
+    } finally {
+      server.stop(0);
+    }
+  }
+
+  /** The second request opens the room, and opening it clears the board. */
+  @ParameterizedTest
+  @ValueSource(strings = {"nothing", "move", "comment", "move before the first answer"})
+  void aRoomIsNotOpenedLaterOverWhatTheUserAddedMeanwhile(String added) throws Exception {
+    var asked = new LinkedBlockingQueue<Integer>();
+    var server = firstAnswerServer(
+        new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), asked, "server error");
+    var room = FeedServer.started();
+    try {
+      set("b2", ("ws://127.0.0.1:" + room.getPort()).getBytes(StandardCharsets.US_ASCII));
+      set("txtRefreshTime", new JFormattedTextField(1));
+      set("b4", ("@127.0.0.1:" + server.getAddress().getPort()).getBytes(StandardCharsets.US_ASCII));
+      onEdt(() -> {
+        dialog.applyChangeWeb("http://127.0.0.1:1/?gametag=1&uin=2");
+        if (added.endsWith("answer")) addAsUser(added);
+        return null;
+      });
+      assertEquals(1, asked.poll(10, TimeUnit.SECONDS));
+      await(() -> get("schedule") != null);
+      onEdt(() -> {
+        if (added.equals("move") || added.equals("comment")) addAsUser(added);
+        return null;
+      });
+      String record = sgf();
+
+      if (added.equals("nothing")) {
+        assertEquals(90, room.asked.poll(20, TimeUnit.SECONDS), "the room was not opened");
+        assertTrue(LizzieFrame.urlSgf);
+        return;
+      }
+      assertTrue(room.left.await(20, TimeUnit.SECONDS), "the room is open");
+      await(() -> !LizzieFrame.urlSgf);
+      assertEquals(record, sgf());
+      assertNull(room.asked.poll());
+    } finally {
+      server.stop(0);
+      room.stop(1000);
+    }
+  }
+
+  /** Another room can be opened without leaving the one before. Both clear the board themselves. */
+  @Test
+  void aRoomIsOpenedLaterWhateverTheRoomBeforeHadOnTheBoard() throws Exception {
+    var asked = new LinkedBlockingQueue<Integer>();
+    var server = firstAnswerServer(
+        new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), asked, "server error");
+    var room = FeedServer.started();
+    try {
+      openBinary(1);
+      awaitRefused(null);
+      set("b2", ("ws://127.0.0.1:" + room.getPort()).getBytes(StandardCharsets.US_ASCII));
+      set("txtRefreshTime", new JFormattedTextField(1));
+      openTagged(server.getAddress().getPort());
+
+      assertEquals(90, room.asked.poll(20, TimeUnit.SECONDS), "the room was not opened");
+      assertTrue(LizzieFrame.urlSgf);
+    } finally {
+      server.stop(0);
+      room.stop(1000);
+    }
+  }
+
+  /** The first answer clears the board, and the record from then on counts. */
+  @Test
+  void aRoomIsOpenedWhenItsFeedComesLaterThanItsFirstAnswer() throws Exception {
+    var room = FeedServer.started();
+    int port = room.getPort();
+    room.stop(1000);
+    var server = firstAnswerServer(
+        new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), new LinkedBlockingQueue<>(), "no server");
+    try {
+      set("b2", ("ws://127.0.0.1:" + port).getBytes(StandardCharsets.US_ASCII));
+      set("txtRefreshTime", new JFormattedTextField(1));
+      openTagged(server.getAddress().getPort());
+      awaitRefused(null);
+      room = FeedServer.started(port);
+
+      assertEquals(90, room.asked.poll(20, TimeUnit.SECONDS), "the room was not opened");
+      assertTrue(LizzieFrame.urlSgf);
+    } finally {
+      server.stop(0);
+      room.stop(1000);
+    }
+  }
+
+  @Test
+  void theFirstRequestOfARoomIsNotSentAgainAfterTheRoomWasLeft() throws Exception {
+    openTagged(1);
+    await(() -> get("schedule") != null);
+    var next = (ScheduledFuture<?>) get("schedule");
+
+    onEdt(() -> {
+      dialog.stopSync();
+      return null;
+    });
+
+    assertTrue(next.isCancelled());
+  }
+
+  /** Another room is open, so the clock for its requests is running and must not be taken over. */
+  @Test
+  void aFirstRequestThatFailsAfterTheRoomWasLeftIsNotSentAgain() throws Exception {
+    var release = new CountDownLatch(1);
+    var asked = new CountDownLatch(1);
+    var server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+    server.createContext("/", exchange -> {
+      asked.countDown();
+      try {
+        release.await();
+      } catch (InterruptedException stopped) {
+        Thread.currentThread().interrupt();
+      }
+      exchange.sendResponseHeaders(503, -1);
+      exchange.close();
+    });
+    server.start();
+    try {
+      openTagged(server.getAddress().getPort());
+      assertTrue(asked.await(10, TimeUnit.SECONDS));
+      onEdt(() -> {
+        dialog.stopSync();
+        return null;
+      });
+      open(2);
+      Object schedule = get("schedule");
+
+      release.countDown();
+      awaitReader("featurecat.lizzie.gui.OnlineDialog", "askForFeed");
+
+      assertSame(schedule, get("schedule"));
+    } finally {
+      release.countDown();
+      server.stop(0);
+    }
+  }
+
+  /** The user is told about it. Asking again would only tell it again. */
+  @Test
+  void theFirstRequestOfARoomIsNotSentAgainWithAWrongProxySetting() throws Exception {
+    var config = Lizzie.config.uiConfig;
+    Lizzie.config.uiConfig = new JSONObject().put("network-proxy-mode", "wrong");
+    try {
+      openTagged(1);
+      awaitReader("featurecat.lizzie.gui.OnlineDialog", "askForFeed");
+
+      assertNull(get("schedule"));
+    } finally {
+      Lizzie.config.uiConfig = config;
+      onEdt(() -> {
+        for (var window : java.awt.Window.getWindows()) {
+          if (window instanceof javax.swing.JDialog warning && "网络代理设置".equals(warning.getTitle())) {
+            warning.dispose();
+          }
+        }
+        return null;
+      });
+    }
+  }
+
+  /** In this character set the last byte of a name can be a backslash, which would hide the quote. */
+  @Test
+  void theFirstAnswerOfARoomIsReadInTheCharacterSetOfTheServer() throws Exception {
+    byte[] body = "jQuery1({\"Name\":\"\u4e57\",\"ShowType\":7,\"ShowID\":1,\"CreateTime\":1})".getBytes("GBK");
+    assertTrue(new String(body, StandardCharsets.ISO_8859_1).contains("\\\""));
+    var server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+    server.createContext("/", exchange -> {
+      exchange.getResponseHeaders().set("Content-Type", "text/javascript; charset=GBK");
+      exchange.sendResponseHeaders(200, body.length);
+      exchange.getResponseBody().write(body);
+      exchange.close();
+    });
+    server.start();
+    try {
+      openTagged(server.getAddress().getPort());
+      await(() -> field("client").get(null) != null);
+    } finally {
+      server.stop(0);
+    }
+  }
+
+  /** Fails the first request, unless there was no server for it, and then tells which feed to open. */
+  private static HttpServer firstAnswerServer(
+      InetSocketAddress address, BlockingQueue<Integer> asked, String failure) throws Exception {
+    var server = HttpServer.create(address, 0);
+    var requests = new AtomicInteger();
+    server.createContext("/", exchange -> {
+      int request = requests.incrementAndGet();
+      boolean fails = request == 1 && !failure.equals("no server");
+      byte[] body = (fails ? "jQuery1({\"ShowType\")" : "jQuery1({\"ShowType\":7,\"ShowID\":1,\"CreateTime\":1})")
+          .getBytes(StandardCharsets.US_ASCII);
+      exchange.sendResponseHeaders(fails && failure.equals("server error") ? 503 : 200, body.length);
+      exchange.getResponseBody().write(body);
+      exchange.close();
+      asked.add(request);
+    });
+    server.start();
+    return server;
+  }
+
+  private void openTagged(int port) throws Exception {
+    // The address is "http://wshall." and this. What stands before the @ is not the host.
+    set("b4", ("@127.0.0.1:" + port).getBytes(StandardCharsets.US_ASCII));
+    onEdt(() -> {
+      dialog.applyChangeWeb("http://127.0.0.1:1/?gametag=1&uin=2");
+      assertEquals(4, get("type"));
+      return null;
+    });
   }
 
   /** A finished room stops asking. Its answer must not stop the room that was opened meanwhile. */
@@ -604,6 +1129,19 @@ class OnlineDialogLatePacketTest {
     assertEquals(3, get("type"));
     var feed = (WebSocketClient) field("client").get(null);
     assertNotNull(feed);
+    return feed;
+  }
+
+  /** The next connection that follows from the refused one is cancelled. */
+  private WebSocketClient openRefusedBinary() throws Exception {
+    WebSocketClient feed = openBinary(1);
+    awaitRefused(null);
+    onEdt(() -> {
+      var next = (java.util.concurrent.Future<?>) get("schedule");
+      if (next != null) next.cancel(false);
+      set("schedule", null);
+      return null;
+    });
     return feed;
   }
 
@@ -1204,13 +1742,18 @@ class OnlineDialogLatePacketTest {
     private final CountDownLatch left = new CountDownLatch(1);
     private final BlockingQueue<Integer> asked = new LinkedBlockingQueue<>();
 
-    private FeedServer() {
-      super(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+    private FeedServer(int port) {
+      super(new InetSocketAddress(InetAddress.getLoopbackAddress(), port));
       setDaemon(true);
+      setReuseAddr(true);
     }
 
     static FeedServer started() throws Exception {
-      var server = new FeedServer();
+      return started(0);
+    }
+
+    static FeedServer started(int port) throws Exception {
+      var server = new FeedServer(port);
       server.start();
       assertTrue(server.started.await(10, TimeUnit.SECONDS));
       return server;

@@ -722,6 +722,55 @@ class GameEditSnapshotTest {
     }
   }
 
+  @ParameterizedTest
+  @CsvSource({"cursor,true", "analysis,true", "rules,true", "komi,true", "nothing left of a move,true",
+      "move,false", "variation removed,false", "variations swapped,false", "comment,false",
+      "mark,false", "stone,false", "extra stone,false", "removed stone,false", "turn,false",
+      "player,false", "result,false", "history,false"})
+  void theRecordIsTheSameUntilSomebodyChangesWhatItSays(String change, boolean same) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      onEdt(() -> {
+        Board board = fixture.board();
+        String sgf = "(;SZ[5];B[aa](;W[bb])(;W[cc]))";
+        BoardHistoryList history = SGFParser.parseSgf(sgf, true);
+        board.setHistory(history);
+        history.setHead(history.getStart());
+        BoardHistoryNode fork = history.getStart().next().orElseThrow();
+        BoardData data = fork.getData();
+        GameEditSnapshot saved = GameEditSnapshot.capture(board);
+        switch (change) {
+          case "cursor" -> history.next();
+          case "analysis" -> data.invalidatePrimaryAnalysis();
+          case "rules" -> history.publishExternalRules("Japanese");
+          case "komi" -> history.getGameInfo().setKomiNoMenu(1.5);
+          case "nothing left of a move" -> {
+            history.setHead(fork);
+            history.place(3, 3, Stone.WHITE, true);
+            fork.getVariations().remove(2);
+          }
+          case "move" -> {
+            history.setHead(history.getMainEnd());
+            history.place(3, 3, Stone.BLACK);
+          }
+          case "variation removed" -> fork.getVariations().remove(1);
+          case "variations swapped" -> Collections.swap(fork.getVariations(), 0, 1);
+          case "comment" -> data.comment = "written";
+          case "mark" -> data.addProperty("TR", "aa");
+          case "stone" -> data.stones[7] = Stone.WHITE;
+          case "extra stone" -> fork.addExtraStones(3, 3, true);
+          case "removed stone" -> fork.setRemovedStone();
+          case "turn" -> data.blackToPlay = !data.blackToPlay;
+          case "player" -> history.getGameInfo().setPlayerBlack("Black player");
+          case "result" -> history.getGameInfo().setResultNoUI("B+R");
+          case "history" -> board.setHistory(SGFParser.parseSgf(sgf, true));
+          default -> throw new AssertionError(change);
+        }
+        assertEquals(same, saved.hasSameRecord(board));
+        return null;
+      });
+    }
+  }
+
   @Test
   void cursorHistoryAndBoardReplacementInvalidateTheCapturedContext() throws Exception {
     try (var fixture = RulesLayerTestHarness.open()) {
