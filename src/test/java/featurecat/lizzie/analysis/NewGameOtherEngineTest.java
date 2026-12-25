@@ -221,6 +221,38 @@ class NewGameOtherEngineTest {
     assertNoGame(stopped ? 0 : 1);
   }
 
+  @ParameterizedTest
+  @CsvSource({"current", "running", "starting"})
+  void anAnalysisGameTurnsOffTheBreadthOfItsEngineOnly(String state) throws Exception {
+    Lizzie.config.disableWRNInGame = true;
+    current.isKatago = chosen.isKatago = true;
+    current.breadth = 0.5;
+    chosen.breadth = 0.3;
+    PlayingEngine player = state.equals("current") ? current : chosen;
+    if (state.equals("running")) chosen.comeUp();
+    pressOk("analysis", player, "new");
+    if (state.equals("starting")) {
+      Thread.sleep(300);
+      assertTheGameWaits();
+      chosen.comeUp();
+    }
+    await("the game", () -> player.commands.contains("ponder"));
+    int off = player.commands.indexOf("kata-set-param analysisWideRootNoise 0");
+    assertTrue(off >= 0 && off < player.commands.indexOf("ponder"), player.commands::toString);
+    assertEquals(player == current ? 0 : 0.5, current.breadth);
+    assertEquals(player == chosen ? 0 : 0.3, chosen.breadth);
+
+    SwingUtilities.invokeAndWait(frame::stopAiPlayingAndPolicy);
+    await("the breadth", () -> player.breadth != 0);
+    SwingUtilities.invokeAndWait(() -> {});
+    SwingUtilities.invokeAndWait(() -> {});
+    assertEquals(0.5, current.breadth);
+    assertEquals(0.3, chosen.breadth);
+    assertTrue(breadth().isEnabled());
+    assertTrue(Lizzie.config.chkKataEngineWRN);
+    assertEquals(String.valueOf(player.breadth), Lizzie.config.txtKataEngineWRN);
+  }
+
   private void pressOk(String mode, PlayingEngine engine, String kind) throws Exception {
     boolean genmove = mode.equals("genmove");
     Window dialog =
@@ -451,7 +483,9 @@ class NewGameOtherEngineTest {
 
   /** Its process is ready for commands when {@link #comeUp} was called. */
   private static final class PlayingEngine extends Leelaz {
+    private static final String BREADTH = "analysisWideRootNoise";
     private final List<String> commands = new CopyOnWriteArrayList<>();
+    private volatile double breadth;
 
     private PlayingEngine() throws IOException {
       super("");
@@ -475,6 +509,12 @@ class NewGameOtherEngineTest {
             commands.add(command);
             // A switch asks an engine that runs for its name again.
             if (command.equals("name") && isLoaded) isCheckingName = false;
+            if (command.equals("kata-get-param " + BREADTH)) {
+              return ExactSnapshotRestoreProtocolFixture.Response.success(String.valueOf(breadth));
+            }
+            if (command.startsWith("kata-set-param " + BREADTH + " ")) {
+              breadth = Double.parseDouble(command.substring(command.lastIndexOf(' ') + 1));
+            }
             // The engine thinks about its move until the test is over.
             return command.startsWith("genmove")
                 ? null
