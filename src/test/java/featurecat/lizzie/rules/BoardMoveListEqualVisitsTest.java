@@ -473,6 +473,30 @@ class BoardMoveListEqualVisitsTest {
 
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
+  void newResultTwoMovesBeforeChangesTheLossInAnEngineGame(boolean secondary) throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Board board = board(secondary);
+      board.isPkBoard = true;
+      BoardHistoryNode start = board.getHistory().getStart();
+      BoardHistoryNode first = addMove(start, 1);
+      BoardHistoryNode move = addMove(first, 2);
+      board.getHistory().setHead(move);
+      analyze(board, start, secondary, 50);
+      analyze(board, first, secondary, 60);
+      analyze(board, move, secondary, 60);
+      NodeInfo own = secondary ? move.nodeInfo2 : move.nodeInfo;
+      assertEquals(-10, own.diffWinrate, 1e-9);
+
+      // Every value that the parent's info holds is now also the one computed for this move.
+      analyzeWith(start.getData(), secondary, 200, 60, "D4");
+      board.updateMovelist(move);
+
+      assertEquals(0, own.diffWinrate, 1e-9);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
   void moveOfAnEngineGameIsJudgedByTheCandidatesOfItsParent(boolean secondary) throws Exception {
     try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
       Lizzie.config.matchAiMoves = 1;
