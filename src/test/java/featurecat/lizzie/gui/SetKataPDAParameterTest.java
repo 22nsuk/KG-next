@@ -220,8 +220,8 @@ class SetKataPDAParameterTest {
             && System.nanoTime() < deadline) Thread.sleep(5);
         assertEquals(Thread.State.BLOCKED, apply.getState(), "apply must serialize with selection");
         switch (change) {
-          case "replacement" -> Lizzie.setPrimaryEngine(f.other);
-          case "reselection" -> { Lizzie.setPrimaryEngine(f.other); Lizzie.setPrimaryEngine(f.engine); }
+          case "replacement" -> replacePrimaryUnderSelection(f.other);
+          case "reselection" -> { replacePrimaryUnderSelection(f.other); replacePrimaryUnderSelection(f.engine); }
           case "restart" -> f.engine.restartReader();
           case "game-reader-restart" -> f.engine.restartReader();
           case "mirror-replacement" -> Lizzie.leelaz2 = f.replacement;
@@ -477,5 +477,10 @@ class SetKataPDAParameterTest {
   private static final class QuietConsole extends GtpConsolePane {
     QuietConsole() { super(null); }
     @Override public void addLine(String line) {}
+  }
+
+  /** A thread that holds the selection may only try to change PRIMARY. */
+  private static void replacePrimaryUnderSelection(Leelaz engine) {
+    assertTrue(Lizzie.tryChangePrimaryEngine(() -> Lizzie.setPrimaryEngine(engine)));
   }
 }
