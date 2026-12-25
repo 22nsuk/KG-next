@@ -18379,6 +18379,21 @@ public class LizzieFrame extends JFrame {
     refresh();
   }
 
+  /**
+   * Ends the score of a game that is leaving the board. The mode ends at once, so nothing draws the
+   * old points on the new board. The caller may hold the board lock, so the window closes later.
+   */
+  public void endScoreOfReplacedGame() {
+    if (!isInScoreMode) return;
+    isInScoreMode = false;
+    SwingUtilities.invokeLater(
+        () -> {
+          if (isInScoreMode) return; // The new game is being scored, which closed the old window.
+          clearScore();
+          refresh();
+        });
+  }
+
   public void drawScore(GroupInfo boardGroupInfo) {
     // TODO Auto-generated method stub
     if (Lizzie.config.isFloatBoardMode() && independentMainBoard != null)

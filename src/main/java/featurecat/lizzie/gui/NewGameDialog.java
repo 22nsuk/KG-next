@@ -926,7 +926,7 @@ public class NewGameDialog extends JDialog {
               ? Lizzie.engineManager.engineList.get(engine.getSelectedIndex()).oriEnginename
               : resourceBundle.getString("NewAnaGameDialog.me"));
       gameInfo.setKomi(komi);
-      //     gameInfo.changeKomi();
+      gameInfo.changeKomi();
       if (!checkContinuePlay.isSelected()) {
         gameInfo.setHandicap(handicap);
         Lizzie.board.tempmovelistForGenMoveGame = null;
