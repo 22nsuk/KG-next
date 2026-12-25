@@ -123,6 +123,7 @@ public final class FunctionSearchInputTest {
       assertEquals("true", values.get("korean.composition-enter-retained"), values.toString());
       assertEquals("game.parameters", values.get("korean.query.target"), values.toString());
       assertEquals("true", values.get("korean.query.real-dialog"), values.toString());
+      assertEquals("true", values.get("korean.target.after-focus-returned"), values.toString());
     }
     for (String path : List.of("toolbar", "shortcut")) {
       String settingBefore = required(values, path + ".setting.before");
@@ -389,6 +390,16 @@ public final class FunctionSearchInputTest {
           evidence.path().getParent().resolve("korean-game-parameters-search.png").toFile())) {
         throw new AssertionError("cannot write Korean search screenshot");
       }
+      AtomicReference<Component> focusAtOpen = new AtomicReference<>();
+      // Java gives the main window its focus back after the search closes. A window opened before
+      // that loses its own focus to it, but only sometimes, so check the order itself.
+      runOnEdtAction(
+          () -> {
+            var path = LizzieFrame.menu.refreshFunctionPath("game.parameters");
+            path.get(path.size() - 1)
+                .addActionListener(
+                    event -> focusAtOpen.set(focusManager.getFocusOwner()));
+          });
       press(robot, KeyEvent.VK_ENTER);
       await(() -> !dialog.isShowing(), "Korean search activation", UI_TIMEOUT_MILLIS);
       await(EngineGameParametersDialog::isOpen, "real game-parameter dialog", UI_TIMEOUT_MILLIS);
@@ -406,6 +417,16 @@ public final class FunctionSearchInputTest {
           Lizzie.resourceBundle.getString("EngineGameParameters.title"),
           runOnEdt(parameters::getTitle));
       evidence.put("korean.query.real-dialog", "true");
+      Component focus = focusAtOpen.get();
+      boolean afterFocusReturned =
+          focus == Lizzie.frame
+              || focus != null && SwingUtilities.getWindowAncestor(focus) == Lizzie.frame;
+      evidence.put("korean.target.after-focus-returned", Boolean.toString(afterFocusReturned));
+      if (!afterFocusReturned) {
+        throw new AssertionError(
+            "the target opened before the main window had its focus back: focus="
+                + (focus == null ? "null" : focus.getClass().getName()));
+      }
       assertBoardAndConfigUnchanged(beforeNode, beforeConfig, "Korean game-parameter navigation");
       try {
         await(parameters::isFocused, "game-parameter dialog focus", UI_TIMEOUT_MILLIS);

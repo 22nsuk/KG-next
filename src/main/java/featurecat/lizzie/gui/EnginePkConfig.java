@@ -3,6 +3,8 @@ package featurecat.lizzie.gui;
 import featurecat.lizzie.Config;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.EngineManager;
+import featurecat.lizzie.util.DecimalSetting;
+import featurecat.lizzie.util.Utils;
 import java.awt.*;
 import java.util.ResourceBundle;
 import javax.swing.*;
@@ -259,7 +261,12 @@ public class EnginePkConfig extends JDialog {
     cancelButton.setPreferredSize(new Dimension(104, controlHeight() + 4));
     okButton.setMargin(new Insets(0, 0, 0, 0));
     cancelButton.setMargin(new Insets(0, 0, 0, 0));
-    okButton.addActionListener(e -> applyChange());
+    okButton.addActionListener(
+        e -> {
+          if (applyChange()) setVisible(false);
+          else
+            Utils.showMsg(resourceBundle.getString("SetAnaGameRandomStart.wrongFormat"), this);
+        });
     cancelButton.addActionListener(e -> setVisible(false));
 
     GridBagConstraints filler = baseConstraints(0, 0);
@@ -526,7 +533,20 @@ public class EnginePkConfig extends JDialog {
     chkRandomMoveVists.setEnabled(status);
   }
 
-  private void applyChange() {
+  /** Applies all fields, or none of them if a decimal number cannot be used. */
+  boolean applyChange() {
+    Double firstResignWinrate =
+        decimal(txtresignSettingBlack2, Lizzie.config.firstEngineResignWinrate);
+    Double secondResignWinrate =
+        decimal(txtresignSettingWhite2, Lizzie.config.secondEngineResignWinrate);
+    Double randomWinrateDiff =
+        decimal(txtRandomDiffWinrate, LizzieFrame.toolbar.randomDiffWinrate);
+    Double randomVisits = decimal(txtRandomMoveVists, Lizzie.config.percentsRandomVisits);
+    if (firstResignWinrate == null
+        || secondResignWinrate == null
+        || randomWinrateDiff == null
+        || randomVisits == null) return false;
+
     try {
       Lizzie.config.pkStartNum = Integer.parseInt(txtStartNum.getText());
     } catch (NumberFormatException err) {
@@ -537,10 +557,7 @@ public class EnginePkConfig extends JDialog {
       Lizzie.config.firstEngineResignMoveCounts = Integer.parseInt(txtresignSettingBlack.getText());
     } catch (NumberFormatException err) {
     }
-    try {
-      Lizzie.config.firstEngineResignWinrate = Double.parseDouble(txtresignSettingBlack2.getText());
-    } catch (NumberFormatException err) {
-    }
+    Lizzie.config.firstEngineResignWinrate = firstResignWinrate;
     try {
       Lizzie.config.firstEngineMinMove = Integer.parseInt(txtresignSettingBlackMinMove.getText());
     } catch (NumberFormatException err) {
@@ -551,11 +568,7 @@ public class EnginePkConfig extends JDialog {
           Integer.parseInt(txtresignSettingWhite.getText());
     } catch (NumberFormatException err) {
     }
-    try {
-      Lizzie.config.secondEngineResignWinrate =
-          Double.parseDouble(txtresignSettingWhite2.getText());
-    } catch (NumberFormatException err) {
-    }
+    Lizzie.config.secondEngineResignWinrate = secondResignWinrate;
     try {
       Lizzie.config.secondEngineMinMove = Integer.parseInt(txtresignSettingWhiteMinMove.getText());
     } catch (NumberFormatException err) {
@@ -591,16 +604,9 @@ public class EnginePkConfig extends JDialog {
       LizzieFrame.toolbar.randomMove = Integer.parseInt(txtRandomMove.getText().trim());
     } catch (NumberFormatException err) {
     }
-    try {
-      LizzieFrame.toolbar.randomDiffWinrate =
-          Double.parseDouble(txtRandomDiffWinrate.getText().trim());
-    } catch (NumberFormatException err) {
-    }
+    LizzieFrame.toolbar.randomDiffWinrate = randomWinrateDiff;
     Lizzie.config.checkRandomVisits = chkRandomMoveVists.isSelected();
-    try {
-      Lizzie.config.percentsRandomVisits = Double.parseDouble(txtRandomMoveVists.getText().trim());
-    } catch (NumberFormatException err) {
-    }
+    Lizzie.config.percentsRandomVisits = randomVisits;
     Lizzie.config.uiConfig.put("check-random-visits", Lizzie.config.checkRandomVisits);
     Lizzie.config.uiConfig.put("percents-random-visits", Lizzie.config.percentsRandomVisits);
     LizzieFrame.toolbar.setGenmove();
@@ -610,6 +616,12 @@ public class EnginePkConfig extends JDialog {
       LizzieFrame.toolbar.maxGameMoves = Integer.parseInt(txtGameMAX.getText().trim());
     } catch (NumberFormatException err) {
     }
-    setVisible(false);
+    return true;
+  }
+
+  /** The number in the field, or the current one if it is empty; null if it cannot be used. */
+  private static Double decimal(JTextField field, double current) {
+    String text = field.getText().trim();
+    return DecimalSetting.parse(text.isEmpty() ? String.valueOf(current) : text);
   }
 }

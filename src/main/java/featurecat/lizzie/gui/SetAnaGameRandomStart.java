@@ -1,6 +1,7 @@
 package featurecat.lizzie.gui;
 
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.util.DecimalSetting;
 import featurecat.lizzie.util.Utils;
 import java.awt.BorderLayout;
 import java.awt.event.ActionEvent;
@@ -51,7 +52,11 @@ public class SetAnaGameRandomStart extends JDialog {
     applyButton.addActionListener(
         new ActionListener() {
           public void actionPerformed(ActionEvent e) {
-            if (applyChange()) setVisible(false);
+            if (applyChange(
+                chkEnable.isSelected(),
+                txtFirstMove.getText(),
+                txtWinrate.getText(),
+                txtPlayouts.getText())) setVisible(false);
             else {
               Utils.showMsg(resourceBundle.getString("SetAnaGameRandomStart.wrongFormat"));
             }
@@ -148,16 +153,21 @@ public class SetAnaGameRandomStart extends JDialog {
     setLocationRelativeTo(getOwner());
   }
 
-  private boolean applyChange() {
-    Lizzie.config.enableAnaGameRamdonStart = chkEnable.isSelected();
+  /** Applies all four values, or none of them if one cannot be used. */
+  static boolean applyChange(boolean enabled, String moves, String winrate, String visits) {
+    int randomMove;
     try {
-      Lizzie.config.anaGameRandomMove = Integer.parseInt(txtFirstMove.getText());
-      Lizzie.config.anaGameRandomWinrateDiff = Double.parseDouble(txtWinrate.getText());
-      Lizzie.config.anaGameRandomPlayoutsDiff = Double.parseDouble(txtPlayouts.getText());
+      randomMove = Integer.parseInt(moves);
     } catch (NumberFormatException e) {
-      // TODO Auto-generated catch block
       return false;
     }
+    Double winrateDiff = DecimalSetting.parse(winrate);
+    Double minVisits = DecimalSetting.parse(visits);
+    if (winrateDiff == null || minVisits == null) return false;
+    Lizzie.config.enableAnaGameRamdonStart = enabled;
+    Lizzie.config.anaGameRandomMove = randomMove;
+    Lizzie.config.anaGameRandomWinrateDiff = winrateDiff;
+    Lizzie.config.anaGameRandomPlayoutsDiff = minVisits;
     Lizzie.config.uiConfig.put(
         "enable-anagame-randomstart", Lizzie.config.enableAnaGameRamdonStart);
     Lizzie.config.uiConfig.put("anagame-random-move", Lizzie.config.anaGameRandomMove);
