@@ -1964,14 +1964,11 @@ public class Board {
     }
   }
 
+  /** Sent even if the engine seems to have it: a new process or an analysis can have another. */
   private void syncRestoreKomi(Leelaz engine, double komi) {
-    float normalizedKomi = (float) (komi == 0.0 ? 0.0 : komi);
     synchronized (engine) {
-      if (Float.compare(engine.komi, normalizedKomi) == 0) {
-        return;
-      }
       engine.sendCapturedRestoreCommand("komi " + (komi == 0.0 ? "0" : komi));
-      engine.komi = normalizedKomi;
+      engine.komi = (float) (komi == 0.0 ? 0.0 : komi);
     }
   }
 
@@ -2282,19 +2279,6 @@ public class Board {
       return;
     }
     Lizzie.leelaz.syncKomiForCurrentGame(currentHistory.getGameInfo().getKomi());
-  }
-
-  private Optional<Double> captureNonDefaultCurrentGameKomi(Leelaz engine) {
-    return nonDefaultCurrentGameKomiForSync(engine, captureCurrentGameKomi());
-  }
-
-  private Optional<Double> nonDefaultCurrentGameKomiForSync(
-      Leelaz engine, Optional<Double> currentGameKomi) {
-    if (engine == null || Float.isNaN(engine.komi)) {
-      return Optional.empty();
-    }
-    return currentGameKomi
-        .filter(gameKomi -> Double.compare(gameKomi, GameInfo.DEFAULT_KOMI) != 0);
   }
 
   private Optional<Double> captureCurrentGameKomi() {
@@ -3655,6 +3639,7 @@ public class Board {
     private final int boardWidth;
     private final int boardHeight;
     private final boolean blackToPlay;
+    private final Optional<Double> restoredKomi;
     private final Leelaz.PositionRestore positionRestore;
     private final Runnable restore;
     private final Runnable discard;
@@ -3669,6 +3654,7 @@ public class Board {
         Leelaz.PositionRestore positionRestore,
         boolean rootRestore,
         long primaryEngineGeneration,
+        Optional<Double> restoredKomi,
         Runnable restore,
         Runnable discard,
         Runnable successfulDisposition) {
@@ -3683,6 +3669,7 @@ public class Board {
       this.boardWidth = Board.boardWidth;
       this.boardHeight = Board.boardHeight;
       this.blackToPlay = targetNode.getData().blackToPlay;
+      this.restoredKomi = restoredKomi;
       this.positionRestore = positionRestore;
       this.restore = restore;
       this.discard = discard;
@@ -3725,7 +3712,11 @@ public class Board {
             owner.submitOrdinaryEngineForwarding(
                 primaryEngine,
                 () -> {
-                  positionRestore.execute(restore);
+                  positionRestore.execute(
+                      () -> {
+                        restore.run();
+                        sendKomiChangedMeanwhile();
+                      });
                   return true;
                 });
         if (!submitted) {
@@ -3738,6 +3729,24 @@ public class Board {
         return !confirmed;
       } finally {
         if (!confirmed) discardPendingPonder();
+      }
+    }
+
+    /**
+     * The restore brings the komi that the game had when its commands were made. Not every change of
+     * the komi holds the lock of the board, so that is not read again but passed on from there.
+     */
+    private void sendKomiChangedMeanwhile() {
+      synchronized (owner) {
+        Optional<Double> komi = owner.captureCurrentGameKomi();
+        if (komi.isEmpty() || komi.equals(restoredKomi)) return;
+        String command = "komi " + komi.get();
+        Runnable send = () -> {
+          replayRootCommand(primaryEngine, command);
+          if (capturedMirror != null) replayRootCommand(capturedMirror, command);
+        };
+        if (primaryEngineGeneration < 0) send.run();
+        else Lizzie.runIfPrimaryEngine(primaryEngine, primaryEngineGeneration, send);
       }
     }
 
@@ -4216,6 +4225,7 @@ public class Board {
       HistoryNavigationRestore restore = new HistoryNavigationRestore(
           this, engine, mirrorEngine, engine.capturePositionRestore(mirrorEngine), false,
           primaryEngineGeneration,
+          exact.komi(),
           () -> {
             if (stepIn && !Lizzie.runIfPrimaryEngine(engine, primaryEngineGeneration, engine::notPondering)) {
               exact.discard();
@@ -4226,7 +4236,9 @@ public class Board {
           exact::discard, successfulDisposition);
       return exact.hasUnsupportedSetup() ? restore : restore.ownNavigationAlignment();
     }
-    List<String> fallbackCommands = captureRootRestoreCommands(engine, mirrorEngine, getMoveList());
+    Optional<Double> komi = captureCurrentGameKomi();
+    List<String> fallbackCommands =
+        captureRootRestoreCommands(engine, mirrorEngine, komi, getMoveList());
     return new HistoryNavigationRestore(
         this,
         engine,
@@ -4234,6 +4246,7 @@ public class Board {
         engine.capturePositionRestore(mirrorEngine),
         true,
         primaryEngineGeneration,
+        komi,
         () ->
             restoreEnginePositionFromRoot(
                 engine, mirrorEngine, fallbackCommands, primaryEngineGeneration),
@@ -4395,6 +4408,7 @@ public class Board {
               engine.capturePositionRestore(mirror),
               false,
               generation,
+              exact.komi(),
               () -> {
                 engine.notPondering();
                 exact.execute();
@@ -4438,6 +4452,7 @@ public class Board {
               : prepareEngineHistoryRestore(
                   engine.captureBoardSyncExactSnapshotRestoreAdmission(mirror),
                   history.getCurrentHistoryNode());
+      Optional<Double> komi = exact.isPresent() ? exact.get().komi() : captureCurrentGameKomi();
       Runnable commands;
       Runnable discard;
       if (exact.isPresent()) {
@@ -4446,7 +4461,7 @@ public class Board {
       } else {
         List<String> frozenCommands =
             captureRootRestoreCommands(
-                engine, mirror, fallbackMoves == null ? getMoveList() : fallbackMoves);
+                engine, mirror, komi, fallbackMoves == null ? getMoveList() : fallbackMoves);
         commands = () -> replayCommandsToFrozenRestoreTargets(engine, mirror, frozenCommands);
         discard = () -> {};
       }
@@ -4479,6 +4494,7 @@ public class Board {
               position,
               exact.isEmpty(),
               handback == null ? Lizzie.capturePrimaryEngineGeneration(engine) : handback.generation(),
+              komi,
               commands,
               discard,
               disposition);
@@ -4504,7 +4520,7 @@ public class Board {
   }
 
   private List<String> captureRootRestoreCommands(
-      Leelaz engine, Leelaz mirror, ArrayList<Movelist> moves) {
+      Leelaz engine, Leelaz mirror, Optional<Double> gameKomi, ArrayList<Movelist> moves) {
     List<String> commands = new ArrayList<>();
     int width = boardWidth;
     int height = boardHeight;
@@ -4514,7 +4530,7 @@ public class Board {
       commands.add(
           width == height ? "boardsize " + width : "rectangular_boardsize " + width + " " + height);
     }
-    captureNonDefaultCurrentGameKomi(engine).ifPresent(komi -> commands.add("komi " + komi));
+    gameKomi.ifPresent(komi -> commands.add("komi " + komi));
     commands.add("clear_board");
     commands.addAll(captureHistoryNavigationRootReplayCommands(moves));
     return List.copyOf(commands);
@@ -4541,9 +4557,9 @@ public class Board {
           engine,
           primaryEngineGeneration,
           () -> {
-            engine.sendCommandNoLeelaz2(command);
+            replayRootCommand(engine, command);
             if (mirrorEngine != null) {
-              mirrorEngine.sendCommandNoLeelaz2(command);
+              replayRootCommand(mirrorEngine, command);
             }
           })) {
         return;
@@ -4556,10 +4572,17 @@ public class Board {
   private void replayCommandsToFrozenRestoreTargets(
       Leelaz engine, Leelaz mirrorEngine, List<String> commands) {
     for (String command : commands) {
-      engine.sendCommandNoLeelaz2(command);
+      replayRootCommand(engine, command);
       if (mirrorEngine != null) {
-        mirrorEngine.sendCommandNoLeelaz2(command);
+        replayRootCommand(mirrorEngine, command);
       }
+    }
+  }
+
+  private static void replayRootCommand(Leelaz engine, String command) {
+    engine.sendCommandNoLeelaz2(command);
+    if (command.startsWith("komi ")) {
+      engine.komi = Float.parseFloat(command.substring("komi ".length()));
     }
   }
 
@@ -4943,6 +4966,8 @@ public class Board {
         } else {
           Leelaz engine = Lizzie.leelaz;
           Leelaz mirror = captureHistoryNavigationMirrorEngine(engine);
+          // These commands bring no komi, so the engine still has the present one.
+          Optional<Double> komi = captureCurrentGameKomi();
           List<String> commands = new ArrayList<>();
           BoardHistoryNode node = sourceNode;
           for (int index = 0; index < sourceDepth - depth; index++) {
@@ -4971,6 +4996,7 @@ public class Board {
                   engine.capturePositionTransition(mirror),
                   false,
                   Lizzie.capturePrimaryEngineGeneration(engine),
+                  komi,
                   () -> replayCommandsToFrozenRestoreTargets(engine, mirror, capturedCommands),
                   () -> {},
                   null);
@@ -6878,6 +6904,47 @@ public class Board {
   public void setKomi(double komi) {
     getHistory().getGameInfo().setKomi(komi);
     if (Lizzie.leelaz != null) Lizzie.leelaz.komi(komi);
+  }
+
+  /**
+   * The user chooses the komi of the game. Returns false, and changes nothing, if it is none that an
+   * engine takes or if an engine would go on with the old one. The user is told about either.
+   */
+  public boolean chooseKomi(double komi) {
+    if (!chooseKomiNoMenu(komi)) return false;
+    getHistory().getGameInfo().refreshKomiDisplay();
+    return true;
+  }
+
+  /** The same for a control that shows the new number already. */
+  public boolean chooseKomiNoMenu(double komi) {
+    return chooseKomi(komi, true);
+  }
+
+  /** The same without discarding the analysis of the game. */
+  public boolean chooseKomiKeepingAnalysis(double komi) {
+    if (!chooseKomi(komi, false)) return false;
+    getHistory().getGameInfo().refreshKomiDisplay();
+    return true;
+  }
+
+  private boolean chooseKomi(double komi, boolean analyzeAnew) {
+    Leelaz engine = Lizzie.leelaz;
+    if (!GameInfo.canChooseKomi(komi)) {
+      Utils.showMsgNoModal(Lizzie.resourceBundle.getString("Leelaz.unacceptableKomi"));
+    } else if (engine == null) {
+      synchronized (this) {
+        getHistory().getGameInfo().changeKomi();
+        getHistory().getGameInfo().setKomiNoMenu(komi);
+      }
+      if (analyzeAnew) clearBestMovesAfter(getHistory().getStart());
+      return true;
+    } else if (engine.chooseGameKomi(komi)) {
+      if (analyzeAnew) engine.analyzeGameAnew();
+      return true;
+    }
+    getHistory().getGameInfo().refreshKomiDisplay();
+    return false;
   }
 
   public boolean iscoordsempty(int x, int y) {

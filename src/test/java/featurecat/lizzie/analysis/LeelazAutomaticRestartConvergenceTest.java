@@ -1375,6 +1375,28 @@ class LeelazAutomaticRestartConvergenceTest {
     }
   }
 
+  /** The new process knows only its own komi, whatever the one before it had. */
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(floats = {6.5f, 7.5f})
+  void automaticRestartGivesTheNewProcessTheKomiOfTheGame(float komiOfTheOldProcess)
+      throws Exception {
+    try (RestartTestEnvironment env = RestartTestEnvironment.open()) {
+      ConvergingRestartLeelaz engine = new ConvergingRestartLeelaz();
+      env.publish(engine, boardWithHistory(plainHistoryWithMoves()));
+      engine.komi = komiOfTheOldProcess;
+
+      engine.beginAutomaticEngineRestartAttempt().restartClosedEngine(() -> {});
+      assertTrue(
+          waitForRawCommandPrefix(engine.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
+      invokeFenceResponse(engine);
+      assertTrue(waitForCount(engine.readyCount, 1, ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
+
+      assertTrue(
+          engine.transport.commands().contains("komi 6.5"), engine.transport.commands().toString());
+      assertEquals(6.5f, engine.komi);
+    }
+  }
+
   @Test
   void automaticRestartRootReplayConvergesWithNavigationDuringDelayedReadiness() throws Exception {
     try (RestartTestEnvironment env = RestartTestEnvironment.open()) {
