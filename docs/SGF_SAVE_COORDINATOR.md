@@ -233,8 +233,12 @@ so a virus scanner that holds the last save for a moment can cause one copy of a
 that this session has not opened.
 
 Another program can also replace a record between two readings. `AutomaticRecord` is what
-one reading found: the bytes, their SHA-256 and the text. Judging a record, opening it,
-promoting it and remembering it as opened all use the same reading, never the file again.
+one reading found: the bytes, their SHA-256 and the text. Judging a record, copying it,
+opening it, promoting it and remembering it as opened all use the same reading, never the file
+again. A copy is therefore what was judged, whatever the file holds by then. A record that is
+renamed instead is compared after the renaming, when nothing can take its place any more. When
+it is not what was judged, it gets its name back and the judging starts again. A record that
+could not be read is renamed only while it still cannot be read, so nobody knows what it holds.
 `LizzieFrame.readAutomaticRecord()` is the place that reads for all of them.
 Right before a record is replaced, `AutomaticRecords.requireUnchanged()` compares both files
 with what was judged. When one has changed, nothing is replaced and the judging starts again,
@@ -418,7 +422,9 @@ waiters retain interruption status after receiving the actual result.
   and invisible texts.
 - `AutomaticRecordKeepingTest`: several starts in a row, with held, damaged and empty
   records, and 24 starts of ordinary use without a single copy. Also a game that arrives
-  right after any one of the readings of the last game, and one that keeps changing.
+  right after any one of the readings of the last game or while it is being kept, and one
+  that keeps changing.
+- `AutomaticRecordTest`: a copy holds what was read, and only that is renamed.
 - `HumanSlGameControllerIntegrationTest`: automatic recovery uses the real
   Coach teardown and file loader to check blocked fallback writes, failed
   teardown/retry, and edits or configuration replacement during deferred reload.

@@ -208,6 +208,55 @@ class AutomaticRecordKeepingTest {
     assertKept("THIRD3", "NEWER");
   }
 
+  /**
+   * A sync replaces a record at the very moment at which it is kept, and may put it back before the
+   * app looks again. The copy must hold what was judged, and what arrived is judged too.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "1, game, false", "1, game, true", "2, game, false", "2, game, true",
+    "1, damaged, false", "1, damaged, true", "2, damaged, false", "2, damaged, true"
+  })
+  void aRecordThatChangesWhileItIsKeptIsNotLost(int slot, String content, boolean back)
+      throws Exception {
+    records(null, null, false);
+    start();
+    play("NEW");
+    for (int i = 0; i < 2; i++) assertTrue(frame.saveAutoGame(slot));
+    String judged =
+        content.equals("game") ? "(;SZ[5]C[JUDGED];B[bb])" : "(;SZ[5]C[my (JUDGED) text];B[aa];W[b";
+    write(record(slot), judged);
+    int[] kept = {0};
+    frame.beforeKeeping = record -> {
+      if (record.equals(record(slot)) && ++kept[0] == 1) write(record, "(;SZ[5]C[ARRIVED];B[cc])");
+    };
+    frame.afterKeeping = record -> {
+      if (back && record.equals(record(slot)) && kept[0] == 1) write(record, judged);
+    };
+    play("NEWER");
+    assertTrue(frame.saveAutoGame(slot));
+    assertTrue(files().get("autoGame" + slot + ".sgf").contains("NEWER"));
+    assertEquals(back && content.equals("game") ? 1 : 2, kept[0], "judged again after a change");
+    // Without a way back, the sync itself has replaced the damaged record by a good one.
+    if (back || content.equals("game")) assertKept(judged);
+    if (!back) assertKept("ARRIVED");
+  }
+
+  /** The damaged last game makes way, but a sync has just repaired it: that one is the last game. */
+  @Test
+  void aDamagedRecordThatIsRepairedWhileItMakesWayOpens() throws Exception {
+    records(FIRST, "not an SGF", true);
+    start();
+    assertNull(frame.loadedSgf);
+    frame.beforeKeeping = record -> {
+      if (record.equals(record(2))) write(record, SECOND);
+    };
+    assertFalse(frame.saveAutoGame(2), "it opens the last game instead of saving");
+    SwingUtilities.invokeAndWait(() -> {});
+    assertEquals(SECOND, frame.loadedSgf);
+    assertKept("SECOND");
+  }
+
   private static void write(Path record, String sgf) {
     try {
       Files.writeString(record, sgf);
@@ -815,6 +864,9 @@ class AutomaticRecordKeepingTest {
     Path stopAfter;
     /** Runs right after a record was read, on the thread that read it. */
     java.util.function.Consumer<Path> afterReading;
+    /** They run around the copying or renaming of a record that was judged. */
+    java.util.function.Consumer<Path> beforeKeeping;
+    java.util.function.Consumer<Path> afterKeeping;
 
     @Override
     protected featurecat.lizzie.util.AutomaticRecord readAutomaticRecord(Path record) {
@@ -824,10 +876,18 @@ class AutomaticRecordKeepingTest {
     }
 
     @Override
-    protected boolean keepAutomaticRecord(Path record, boolean damaged) {
-      boolean kept = !held.contains(record) && super.keepAutomaticRecord(record, damaged);
-      if (record.equals(stopAfter)) throw new IllegalStateException("stopped here");
-      return kept;
+    protected boolean keepAutomaticRecord(
+        featurecat.lizzie.util.AutomaticRecord record, boolean makesWay)
+        throws featurecat.lizzie.util.AutomaticRecord.ChangedException {
+      if (beforeKeeping != null) beforeKeeping.accept(record.path());
+      try {
+        boolean kept =
+            !held.contains(record.path()) && super.keepAutomaticRecord(record, makesWay);
+        if (record.path().equals(stopAfter)) throw new IllegalStateException("stopped here");
+        return kept;
+      } finally {
+        if (afterKeeping != null) afterKeeping.accept(record.path());
+      }
     }
 
     @Override

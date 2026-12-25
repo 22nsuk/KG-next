@@ -67,6 +67,7 @@ public final class AutomaticRecords {
   private Path damagedByIntent;
   private boolean intentUnreadable;
   private Config.SavedBoardSave manifest;
+  private AutomaticRecord.ChangedException change;
   private final State[] states = new State[3];
   /** What {@link #states} was read from, so that both speak of the same content. */
   private final AutomaticRecord[] readings = new AutomaticRecord[3];
@@ -76,16 +77,8 @@ public final class AutomaticRecords {
     AutomaticRecord read(Path record);
 
     /** Keeps a record under another name. False when it must not be replaced yet. */
-    boolean keep(Path record, boolean damaged);
-  }
-
-  /** A record is not the one any more that was judged. Judging it again can help. */
-  public static final class ChangedException extends IOException {
-    private static final long serialVersionUID = 1L;
-
-    private ChangedException(Path record) {
-      super("The automatic record has changed meanwhile: " + record);
-    }
+    boolean keep(AutomaticRecord record, boolean makesWay)
+        throws AutomaticRecord.ChangedException;
   }
 
   /**
@@ -154,13 +147,19 @@ public final class AutomaticRecords {
     if (!worth.isEmpty() || listed || !recovered) {
       // Listed first: when this stops halfway, the next start still knows what to keep.
       withUnkept(manifest, worth).write();
-      worth.removeIf(
-          index -> {
-            boolean kept = files.keep(record(index), makesWay(index, forNewGame));
-            if (kept) forgetIfMovedAside(index);
-            return kept;
-          });
+      try {
+        for (var rest = worth.iterator(); rest.hasNext(); ) {
+          int index = rest.next();
+          if (!files.keep(reading(index), makesWay(index, forNewGame))) continue;
+          forgetIfMovedAside(index);
+          rest.remove();
+        }
+      } catch (AutomaticRecord.ChangedException changed) {
+        change = changed;
+      }
       this.manifest = withUnkept(manifest, worth);
+      // Judged again, a record that was moved is gone. Only the list still says why to keep the other.
+      if (change != null) return;
     }
     if (undecided || forNewGame) {
       try {
@@ -178,6 +177,11 @@ public final class AutomaticRecords {
     return manifest;
   }
 
+  /** Not null when a record changed before it was kept: all must be judged again. */
+  public AutomaticRecord.ChangedException change() {
+    return change;
+  }
+
   /** Keeping a record may have moved it. Then its place is expected to be free. */
   private void forgetIfMovedAside(int index) {
     AutomaticRecord now = AutomaticRecord.read(record(index));
@@ -188,9 +192,11 @@ public final class AutomaticRecords {
    * To be asked right before a record is replaced. Both must be as they were judged: a new game in
    * one of them may be the last good one.
    */
-  public void requireUnchanged() throws ChangedException {
+  public void requireUnchanged() throws AutomaticRecord.ChangedException {
     for (AutomaticRecord reading : readings) {
-      if (reading != null && !reading.isUnchanged()) throw new ChangedException(reading.path());
+      if (reading != null && !reading.isUnchanged()) {
+        throw new AutomaticRecord.ChangedException(reading.path());
+      }
     }
   }
 
