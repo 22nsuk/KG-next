@@ -17,7 +17,7 @@ public class PersistenceSanitizer {
       Pattern.compile(
           "(?i)(?<![A-Za-z0-9_-])([\\\"']?(?:proxy-authorization|authorization|set-cookie|cookie)[\\\"']?\\s*(?:[:=]\\s*|\\s+))[^\\r\\n]*");
   private static final String CREDENTIAL_NAME =
-      "(?:pw|password|passwd|token|secret|connectPassword|zhizi-account-token|zz-socketio-token|machine[-_]?key|(?:x[-_]?)?api[-_]?key|(?:x[-_]?)?access[-_]?token|refresh[-_]?token|client[-_]?secret)";
+      "(?:pw|password|passwd|proxyBasicAuthPassword|token|secret|connectPassword|zhizi-account-token|zz-socketio-token|machine[-_]?key|(?:x[-_]?)?api[-_]?key|(?:x[-_]?)?access[-_]?token|refresh[-_]?token|client[-_]?secret)";
   private static final Pattern EXACT_CREDENTIAL_NAME =
       Pattern.compile("(?i)^" + CREDENTIAL_NAME + "$");
   private static final Pattern EXACT_SENSITIVE_HEADER_NAME =
@@ -39,23 +39,23 @@ public class PersistenceSanitizer {
       Pattern.compile(
           "(?i)(?<![A-Za-z0-9_-])([\"'])((?:--?|/)?"
               + CREDENTIAL_NAME
-              + "\\s*=\\s*)"
+              + "\\s*+=\\s*+)"
               + "(?>(?:\\\\[\\s\\S])|(?!\\1)[^,\\r\\n])*"
               + "(\\1|,|$)");
   private static final Pattern COMMA_CREDENTIAL_PARAMETER =
       Pattern.compile(
           "(?i)(?:(?<![A-Za-z0-9_-])((?:--?|/)?"
               + CREDENTIAL_NAME
-              + "\\s*=\\s*)(?>(?:\\\\[\\s\\S])|[^\\\"',\\r\\n])+(?=,)"
+              + "\\s*+=\\s*+)(?>(?:\\\\[\\s\\S])|[^\\\"',\\r\\n])+(?=,)"
               + "|(?<=,)((?:--?|/)?"
               + CREDENTIAL_NAME
-              + "\\s*=\\s*)(?>(?:\\\\[\\s\\S])|[^\\\"',\\r\\n])+(?=[,\\\"']|$))");
+              + "\\s*+=\\s*+)(?>(?:\\\\[\\s\\S])|[^\\\"',\\r\\n])+(?=[,\\\"']|$))");
   /** Entries that KG-next puts after the password. */
   private static final String CONTRIBUTION_KEY =
       "(?:maxSimultaneousGames|includeOwnership|maxRatingMatches|logGamesAsJson)\\s*=";
-  private static final Pattern OVERRIDE_COMMAND =
-      Pattern.compile(
-          "(?i)override-config|(?:maxSimultaneousGames|includeOwnership|logGamesAsJson)\\s*=");
+  private static final Pattern OVERRIDE_OPTION = Pattern.compile("(?i)override-config");
+  private static final Pattern CONTRIBUTION_ENTRY =
+      Pattern.compile("(?i)(?:maxSimultaneousGames|includeOwnership|logGamesAsJson)\\s*=");
   /**
    * A credential among KataGo overrides. The value may hold any quote, comma or space, and the
    * same command is recorded as typed, as split arguments and as escaped text, so neither says
@@ -65,12 +65,12 @@ public class PersistenceSanitizer {
       Pattern.compile(
           "(?i)(?<![A-Za-z0-9_-])("
               + CREDENTIAL_NAME
-              + "\\s*=)(?!<redacted>)[^\\r\\n]*?(?=[\"']?,[\"']?"
+              + "\\s*+=\\s*+)(?!<redacted>)[^\\r\\n]*?(?=[\"']?,[\"']?"
               + CONTRIBUTION_KEY
-              + "|[\"']?\\s*(?:[\\r\\n]|$))");
+              + "|[\"']?(?:[\\r\\n]|$))");
   /** KataGo quotes the entry it could not read, which can be the part of a password after a comma. */
   private static final Pattern UNREAD_OVERRIDE =
-      Pattern.compile("(Could not parse kv pair, [^:\\r\\n]* in:)[^\\r\\n]*");
+      Pattern.compile("(Could not parse kv pair, [^:\\r\\n]* in:)(?!<redacted>)[^\\r\\n]*");
   private static final Pattern ENTRY_AFTER_CREDENTIAL =
       Pattern.compile("(?i)," + CONTRIBUTION_KEY);
   private static final Pattern ENDS_IN_ARGUMENT_CREDENTIAL =
@@ -107,13 +107,13 @@ public class PersistenceSanitizer {
       Pattern.compile(
           "(?i)((?<![A-Za-z0-9_-])(?:--?|/)?[\\\"']?"
               + CREDENTIAL_NAME
-              + "[\\\"']?(?![A-Za-z0-9_-])\\s*(?:[=:]\\s*|\\s+))"
+              + "[\\\"']?(?![A-Za-z0-9_-])(?:\\s*+[=:]\\s*+|\\s++))"
               + "([\\\"'])(?>(?:\\\\[\\s\\S])|(?!\\2)[\\s\\S])*(?:\\2|$)");
   private static final Pattern CREDENTIAL_PARAMETER =
       Pattern.compile(
           "(?i)((?<![A-Za-z0-9_-])(?:--?|/)?[\\\"']?"
               + CREDENTIAL_NAME
-              + "[\\\"']?(?![A-Za-z0-9_-])\\s*(?:[=:]\\s*|\\s+))([^\\\"'\\s,;}&]+)");
+              + "[\\\"']?(?![A-Za-z0-9_-])(?:\\s*+[=:]\\s*+|\\s++))([^\\\"'\\s,;}&]+)");
   private static final Pattern URL_SECRET =
       Pattern.compile(
           "(?i)([?&](?:token|key|secret|password|(?:x[-_]?)?api[-_]?key|(?:x[-_]?)?access[-_]?token|refresh[-_]?token|client[-_]?secret)=)[^&\\s]+");
@@ -159,9 +159,7 @@ public class PersistenceSanitizer {
 
   private static String sanitizeCanonical(String text) {
     String safe = UNREAD_OVERRIDE.matcher(text).replaceAll("$1<redacted>");
-    if (OVERRIDE_COMMAND.matcher(safe).find()) {
-      safe = OVERRIDE_CREDENTIAL.matcher(safe).replaceAll("$1<redacted>");
-    }
+    safe = redactOverrideCredentials(safe);
     safe = redactCommandArguments(safe);
     safe = redactPercentEncodedCredentials(safe);
     safe = SENSITIVE_HEADER.matcher(safe).replaceAll("$1<redacted>");
@@ -178,6 +176,21 @@ public class PersistenceSanitizer {
     safe = URI_USERINFO.matcher(safe).replaceAll("$1<redacted>@");
     safe = STANDALONE_BEARER.matcher(safe).replaceAll("$1<redacted>");
     return STANDALONE_BASIC.matcher(safe).replaceAll("$1<redacted>");
+  }
+
+  /**
+   * Redacts the credentials among overrides. A credential before the option belongs to another
+   * program and ends as usual, unless entries without their option are recorded there.
+   */
+  private static String redactOverrideCredentials(String text) {
+    Matcher option = OVERRIDE_OPTION.matcher(text);
+    int overrides = option.find() ? option.start() : text.length();
+    String before = text.substring(0, overrides);
+    if (CONTRIBUTION_ENTRY.matcher(before).find()) {
+      before = OVERRIDE_CREDENTIAL.matcher(before).replaceAll("$1<redacted>");
+    }
+    return before
+        + OVERRIDE_CREDENTIAL.matcher(text.substring(overrides)).replaceAll("$1<redacted>");
   }
 
   /**

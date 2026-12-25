@@ -140,8 +140,9 @@ public final class ExportSanitizer {
     }
     if (value instanceof JSONArray array) {
       JSONArray sanitized = new JSONArray();
-      // A credential with a stray quote can split at a space, and its rest can look like an
-      // option. Only the entry KG-next puts after it shows where it ends.
+      // An override credential with a stray quote can split at a space, and its rest can look like
+      // an option. Only the entry KG-next puts after it shows where it ends.
+      boolean overrides = false;
       boolean credentialTail = false;
       for (int i = 0; i < array.length(); i++) {
         boolean secretArgument =
@@ -151,9 +152,10 @@ public final class ExportSanitizer {
                 && isSecretArgumentFlag(previous);
         if ("arguments".equals(key) && array.opt(i) instanceof String argument) {
           secretArgument |= credentialTail;
+          overrides |= argument.endsWith("-override-config");
           credentialTail =
               credentialTail && !PersistenceSanitizer.holdsEntryAfterCredential(argument)
-                  || PersistenceSanitizer.endsInArgumentCredential(argument);
+                  || overrides && PersistenceSanitizer.endsInArgumentCredential(argument);
         }
         Object rewritten = secretArgument ? "<redacted>" : sanitizeJsonValue(array.get(i), key);
         if (rewritten != OMIT) {

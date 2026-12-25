@@ -211,6 +211,78 @@ class PersistenceSanitizerTest {
     String record =
         "{\"arguments\":[\"-override-config\",\"password=<redacted>\"],\"stage\":\"install\"}";
     assertEquals(record, new PersistenceSanitizer().sanitize(record));
+    String failure =
+        "{\"stderr\":\"Could not parse kv pair, could not find '=' in:<redacted>\",\"code\":134}";
+    assertEquals(failure, new PersistenceSanitizer().sanitize(failure));
+  }
+
+  @Test
+  void aCredentialBeforeTheOverrideOptionEndsAtItsOwnArgument() {
+    String rest = " image katago gtp -model a.bin.gz -override-config numSearchThreads=4";
+    assertEquals(
+        "docker run -e TOKEN=<redacted>" + rest,
+        new PersistenceSanitizer().sanitize("docker run -e TOKEN=CANARY" + rest));
+    org.json.JSONArray arguments =
+        new org.json.JSONArray(
+            featurecat.lizzie.util.Utils.splitCommand("docker run -e TOKEN=CANARY" + rest));
+    org.json.JSONArray safe =
+        new ExportSanitizer()
+            .sanitizeJsonObject(new org.json.JSONObject().put("arguments", arguments))
+            .getJSONArray("arguments");
+    assertEquals(arguments.put(3, "TOKEN=<redacted>").toString(), safe.toString());
+  }
+
+  @Test
+  void everyArgumentAStrayQuoteSplitsFromAPasswordIsRedacted() {
+    org.json.JSONArray safe =
+        new ExportSanitizer()
+            .sanitizeJsonObject(
+                new org.json.JSONObject()
+                    .put(
+                        "arguments",
+                        new org.json.JSONArray(
+                            List.of(
+                                "katago", "-override-config", "password=CANARY1", "CANARY2",
+                                "-CANARY3", "CANARY4,maxSimultaneousGames=1", "-cacerts", "a.pem"))))
+            .getJSONArray("arguments");
+    assertEquals(
+        List.of(
+            "katago", "-override-config", "password=<redacted>", "<redacted>", "<redacted>",
+            "<redacted>", "-cacerts", "a.pem"),
+        safe.toList());
+  }
+
+  @Test
+  void anOverridePasswordAfterALineBreakIsRedacted() {
+    String safe =
+        new PersistenceSanitizer()
+            .sanitize("-override-config \"password=\n  CANARY'1,CANARY2\",\"logGamesAsJson=true\"");
+    assertFalse(safe.contains("CANARY"), safe);
+    assertTrue(safe.contains("logGamesAsJson=true"), safe);
+  }
+
+  @Test
+  void theProxyPasswordOfAContributionIsRedacted() {
+    assertEquals(
+        "proxyBasicAuthPassword=<redacted>",
+        new PersistenceSanitizer().sanitize("proxyBasicAuthPassword=CANARY"));
+  }
+
+  @Test
+  void longBlanksAroundACredentialAreReadOnce() {
+    String blanks = " ".repeat(40_000);
+    org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(
+        java.time.Duration.ofSeconds(5),
+        () -> {
+          for (String text :
+              List.of(
+                  "-override-config token=a" + blanks + "y",
+                  "-override-config password=" + blanks + "x",
+                  "password=" + blanks + "x",
+                  "token" + blanks)) {
+            new PersistenceSanitizer().sanitize(text);
+          }
+        });
   }
 
   @Test
