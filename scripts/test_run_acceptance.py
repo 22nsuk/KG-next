@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -240,6 +241,14 @@ class AcceptanceRunnerTest(unittest.TestCase):
                     os.kill(int(self.wm_pid.read_text()), 0)
 
     @unittest.skipUnless(sys.platform == "linux", "the acceptance runner needs Linux")
+    def test_a_slow_display_does_not_extend_the_wait_for_the_window_manager(self) -> None:
+        started = time.monotonic()
+        result = self.with_window_manager(self.RUNNING_OPENBOX, "exec /bin/sleep 25", "echo ran")
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertEqual(1, result.returncode)
+        self.assertIn("did not take over the display", result.stdout)
+
+    @unittest.skipUnless(sys.platform == "linux", "the acceptance runner needs Linux")
     def test_a_run_that_lost_its_window_manager_does_not_pass(self) -> None:
         for code, expected in ((0, 1), (3, 3)):
             with self.subTest(exit_code=code):
@@ -283,7 +292,7 @@ class AcceptanceRunnerTest(unittest.TestCase):
                 self.assertIn(original, record["error"])
 
     def test_missing_display_tools_block_the_run_and_are_named(self) -> None:
-        for absent in ("xvfb-run", "Xvfb", "xauth", "openbox", "xprop"):
+        for absent in ("bash", "xvfb-run", "Xvfb", "xauth", "openbox", "xprop"):
             output = self.root / f"without-{absent}"
             with (
                 self.subTest(missing=absent),

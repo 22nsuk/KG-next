@@ -50,7 +50,7 @@ SCENARIOS = {
 
 # Without a window manager the JDK can keep an old position for a dialog that is on the screen, and
 # Robot then clicks beside it. A run only counts when openbox was there from start to end.
-DISPLAY_TOOLS = ("xvfb-run", "Xvfb", "xauth", "openbox", "xprop")
+DISPLAY_TOOLS = ("bash", "xvfb-run", "Xvfb", "xauth", "openbox", "xprop")
 WITH_WINDOW_MANAGER = """
 openbox --sm-disable > "$1" 2>&1 &
 wm_pid=$!
@@ -58,11 +58,14 @@ echo "$wm_pid" > "${1%.log}.pid"
 shift
 trap 'kill "$wm_pid" 2>/dev/null || true; wait "$wm_pid" 2>/dev/null || true' EXIT
 for attempt in {1..100}; do
+  # The X server can be slow to answer xprop, so the 10 seconds include that wait.
+  left=$((10 - SECONDS))
+  (( left > 0 )) || break
   if ! kill -0 "$wm_pid"; then
     echo "openbox stopped before the acceptance run; see window-manager.log"
     exit 1
   fi
-  if xprop -root _NET_SUPPORTING_WM_CHECK | grep -q "window id #"; then
+  if timeout --foreground "$left" xprop -root _NET_SUPPORTING_WM_CHECK | grep -q "window id #"; then
     status=0
     "$@" || status=$?
     if ! kill -0 "$wm_pid"; then
@@ -571,7 +574,7 @@ def run(args: argparse.Namespace) -> int:
         missing = [name for name in DISPLAY_TOOLS if not shutil.which(name)]
         if missing:
             raise RuntimeError(
-                "Install xvfb, xauth, openbox and x11-utils before running acceptance; "
+                "Install bash, xvfb, xauth, openbox and x11-utils before running acceptance; "
                 f"missing {', '.join(missing)}"
             )
         xvfb = shutil.which("xvfb-run")
