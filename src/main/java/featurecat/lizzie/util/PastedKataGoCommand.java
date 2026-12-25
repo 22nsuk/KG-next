@@ -1,5 +1,6 @@
 package featurecat.lizzie.util;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -17,9 +18,6 @@ public final class PastedKataGoCommand {
           "analysis",
           Set.of("-model", "-human-model", "-config", "-override-config", "-analysis-threads"));
 
-  /** The values that may hold a line break: KataGo trims each override and repeats the version. */
-  private static final Set<String> MAY_HOLD_BREAK = Set.of("-override-config", "-override-version");
-
   private PastedKataGoCommand() {}
 
   /**
@@ -27,6 +25,9 @@ public final class PastedKataGoCommand {
    * separate arguments, when KataGo cannot read the arguments as they are and can read them then.
    * Any other command comes back unchanged: a line break may already work, as inside an
    * {@code -override-config} value, or be meant for a shell or for another program.
+   *
+   * <p>KataGo also starts when a version, or a setting it does not know, has the next option hidden
+   * after a line break. That option had no effect, so it is separated too.
    */
   public static String onOneLine(String command) {
     if (runsKataGo(Utils.splitCommand(command))) return command;
@@ -48,12 +49,30 @@ public final class PastedKataGoCommand {
       String option = arguments.get(i);
       if (option.equals("-quit-without-waiting") && arguments.get(1).equals("analysis")) continue;
       if (!valued.contains(option) || ++i == arguments.size()) return false;
-      String value = arguments.get(i);
-      // KataGo skips a break before a number, but not one after it.
-      if (option.equals("-analysis-threads")) value = value.stripLeading();
-      if (hasBreak(value) && !MAY_HOLD_BREAK.contains(option)) return false;
+      if (!isReadable(option, arguments.get(i))) return false;
     }
     return true;
+  }
+
+  private static boolean isReadable(String option, String value) {
+    return switch (option) {
+      case "-override-config" ->
+          Arrays.stream(value.split(",")).allMatch(PastedKataGoCommand::isOverride);
+      // KataGo repeats it as it is. A break inside it is one before the next option.
+      case "-override-version" -> !hasBreak(value.strip());
+      // KataGo skips a break before a number, but not one after it.
+      case "-analysis-threads" -> !hasBreak(value.stripLeading());
+      default -> !hasBreak(value);
+    };
+  }
+
+  /** KataGo skips an empty item, and trims the key and the value of any other. */
+  private static boolean isOverride(String item) {
+    int equals = item.indexOf('=');
+    return item.isBlank()
+        || equals >= 0
+            && !hasBreak(item.substring(0, equals).strip())
+            && !hasBreak(item.substring(equals + 1).strip());
   }
 
   private static boolean hasBreak(String text) {
@@ -74,11 +93,12 @@ public final class PastedKataGoCommand {
         while (end < command.length() && (command.charAt(end) == ' ' || isBreak(command.charAt(end))))
           end++;
         String gap = command.substring(i, end);
-        // Overrides written one to a line stay one argument.
+        // Overrides written one to a line stay one argument. The next option is not one of them.
         boolean insideList =
             hasBreak(gap)
-                && (i > 0 && command.charAt(i - 1) == ','
-                    || end < command.length() && command.charAt(end) == ',');
+                && end < command.length()
+                && command.charAt(end) != '-'
+                && (i > 0 && command.charAt(i - 1) == ',' || command.charAt(end) == ',');
         if (!insideList) result.append(hasBreak(gap) ? " " : gap);
         i = end - 1;
         continue;
