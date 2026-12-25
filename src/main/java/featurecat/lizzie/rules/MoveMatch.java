@@ -44,10 +44,17 @@ record MoveMatch(boolean isBest, double percents, int candidateNumber, boolean i
         && this.percentPlayouts == percentPlayouts;
   }
 
+  /** For an engine game, whose record ordinary analysis must not take for its own. */
   void applyTo(NodeInfo info) {
     info.isBest = isBest;
     info.isMatchAi = isMatch;
     info.percentsMatch = percents;
+    info.match = null;
+  }
+
+  /** The last write of ordinary analysis: every other value of the record is already in place. */
+  void complete(NodeInfo info) {
+    applyTo(info);
     info.match = this;
   }
 }

@@ -6656,13 +6656,16 @@ public class Board {
     // An engine game also compares a move with the one two before it, so compute it again.
     if (isPkBoard) return false;
     if (!info.describesMove(move, move.moveNumber)) return false;
-    // The parent's candidates judge the move whether it was analyzed itself or not.
+    // The parent's candidates judge the move whether it was analyzed itself or not. A judgment also
+    // means that ordinary analysis wrote the whole record.
     if (info.match == null
         || !info.match.isJudgedBy(
             secondary ? before.bestMoves2 : before.bestMoves,
             Lizzie.config.matchAiMoves, Lizzie.config.matchAiPercentsPlayouts)) {
       return false;
     }
+    // This one is kept in the move itself, which online synchronization can replace alone.
+    if (!secondary && move.lastMoveMatchCandidteNo != info.match.candidateNumber()) return false;
     if (playouts == 0 || previousPlayouts == 0) return true;
     if (!info.analyzed) return false;
     if (secondary) {
@@ -6746,7 +6749,7 @@ public class Board {
             info.winrate = 100 - move.winrate;
           }
           describeMove(info, move, playouts, previousPlayouts);
-          match.applyTo(info);
+          match.complete(info);
         }
       } else if (!isPkBoard) {
         if (shared != null) previousNode.nodeInfo = new NodeInfo();
@@ -6814,7 +6817,7 @@ public class Board {
             info.winrate = 100 - move.winrate2;
           }
           describeMove(info, move, playouts, previousPlayouts);
-          match.applyTo(info);
+          match.complete(info);
         }
       } else {
         if (shared != null) previousNode.nodeInfo2 = new NodeInfo();
