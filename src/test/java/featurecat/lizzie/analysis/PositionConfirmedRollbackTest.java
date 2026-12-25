@@ -1539,7 +1539,7 @@ class PositionConfirmedRollbackTest {
           assertEquals(10,
               harness.frame.getProblemListSnapshot().blackEntries.get(0).winrateLossAbs,
               "the restored value, before any update computes it again");
-          // The branch info above now follows the updated move, also at equal visits.
+          // The first move is the one shown here now, so the branch info above follows it.
           board.updateMovelist(restoredMain);
           board.updateMovelist2(restoredMain);
           harness.frame.refreshProblemListSnapshot();
@@ -1549,8 +1549,11 @@ class PositionConfirmedRollbackTest {
           assertEquals(3, problems.blackEntries.get(0).moveNumber);
           assertEquals(10, problems.blackEntries.get(0).winrateLossAbs);
           // Show the branch again so that the next operation has its info to preserve.
+          BoardHistoryNode edited = board.getHistory().getCurrentHistoryNode();
+          board.getHistory().setHead(restoredBranch);
           board.updateMovelist(restoredBranch);
           board.updateMovelist2(restoredBranch);
+          board.getHistory().setHead(edited);
         }
       });
     } finally {

@@ -22,7 +22,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.HashSet;
-import java.util.IdentityHashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Locale;
@@ -37,6 +36,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -6344,7 +6344,6 @@ public class Board {
 
   private boolean refreshMovelist(MovelistRefreshRequest request) {
     BoardHistoryNode displayed = request.refreshHistory.getCurrentHistoryNode();
-    Map<BoardHistoryNode, BoardHistoryNode> line = displayedLine(displayed);
     Stack<BoardHistoryNode> stack = new Stack<>();
     stack.push(request.refreshHistory.getStart());
     int processed = 0;
@@ -6352,8 +6351,7 @@ public class Board {
       if (!request.isActive() || !pauseMovelistRefreshForRecentNavigation()) return false;
       if (!request.isActive()) return false;
       BoardHistoryNode cur = stack.pop();
-      if (isPkBoard || isDisplayedVariation(cur, line)) updateMovelist(cur);
-      else if (cur.isMainTrunk()) updateMovelist(cur, false, false);
+      updateMovelist(cur);
       processed++;
       if (cur.numberOfChildren() >= 1) {
         for (int i = cur.numberOfChildren() - 1; i >= 0; i--)
@@ -6407,13 +6405,11 @@ public class Board {
 
   public void setMovelistAll2() {
     BoardHistoryNode node = history.getStart();
-    Map<BoardHistoryNode, BoardHistoryNode> line = displayedLine(history.getCurrentHistoryNode());
     Stack<BoardHistoryNode> stack = new Stack<>();
     stack.push(node);
     while (!stack.isEmpty()) {
       BoardHistoryNode cur = stack.pop();
-      if (isPkBoard || isDisplayedVariation(cur, line)) updateMovelist2(cur);
-      else if (cur.isMainTrunk()) updateMovelist2(cur, false, false);
+      updateMovelist2(cur);
       if (cur.numberOfChildren() >= 1) {
         for (int i = cur.numberOfChildren() - 1; i >= 0; i--)
           stack.push(cur.getVariations().get(i));
@@ -6437,7 +6433,7 @@ public class Board {
       BoardHistoryNode node = current;
       while (node.previous().isPresent()) {
         BoardHistoryNode previousNode = node.previous().get();
-        if (previousNode.numberOfChildren() > 1) updateMovelist(node, true, variation);
+        if (previousNode.numberOfChildren() > 1) updateMovelist(node, shown -> true, variation);
         if (node == firstVariation) variation = false;
         node = previousNode;
       }
@@ -6445,7 +6441,7 @@ public class Board {
       node = current;
       while (node.next(true).isPresent()) {
         BoardHistoryNode nextNode = node.next(true).get();
-        if (node.numberOfChildren() > 1) updateMovelist(nextNode, true, variation);
+        if (node.numberOfChildren() > 1) updateMovelist(nextNode, shown -> true, variation);
         node = nextNode;
       }
       // A move made meanwhile updated its own line, which this thread may have overwritten.
@@ -6463,46 +6459,43 @@ public class Board {
     return first;
   }
 
-  /** The move shown after each position, from the current one back to the start. */
-  private static Map<BoardHistoryNode, BoardHistoryNode> displayedLine(BoardHistoryNode node) {
-    Map<BoardHistoryNode, BoardHistoryNode> line = new IdentityHashMap<>();
-    while (node.previous().isPresent()) {
-      line.put(node.previous().get(), node);
-      node = node.previous().get();
-    }
-    return line;
-  }
-
   /**
    * Variations share their parent's move info, which the board and the branch statistics read for
-   * the displayed line. A whole-tree pass must not put another variation there, even briefly.
+   * the displayed line. No other variation may be put there, even briefly. Only a fork takes a walk
+   * from the current position.
    */
-  private static boolean isDisplayedVariation(
-      BoardHistoryNode node, Map<BoardHistoryNode, BoardHistoryNode> line) {
-    if (!node.previous().isPresent()) return true;
-    BoardHistoryNode previousNode = node.previous().get();
-    BoardHistoryNode displayed = line.get(previousNode);
-    return displayed != null ? displayed == node : previousNode.next(true).orElse(node) == node;
+  private boolean isDisplayed(BoardHistoryNode node) {
+    BoardHistoryNode previousNode = node.previous().orElseThrow();
+    if (previousNode.numberOfChildren() > 1) {
+      BoardHistoryNode shown = history.getCurrentHistoryNode();
+      while (shown != null && shown.previous().isPresent()) {
+        if (shown.previous().get() == previousNode) return shown == node;
+        shown = shown.previous().get();
+      }
+    }
+    return previousNode.next(true).orElse(node) == node;
   }
 
   public void updateMovelist(BoardHistoryNode node) {
-    updateMovelist(node, true, false);
+    updateMovelist(node, this::isDisplayed, false);
   }
 
   /**
-   * Without {@code shared}, the node must be on the main line, which has its own info. Pass {@code
-   * variation} when the node is known to be off that line: finding out takes a walk to the start.
+   * Only a {@code displayed} move belongs in the info that variations share. A hidden one on the
+   * main line still has its own info there. Pass {@code variation} when the node is known to be off
+   * that line: finding out takes a walk to the start.
    */
-  private void updateMovelist(BoardHistoryNode node, boolean shared, boolean variation) {
+  private void updateMovelist(
+      BoardHistoryNode node, Predicate<BoardHistoryNode> displayed, boolean variation) {
     if (!node.previous().isPresent()) {
       return;
     }
     if (Lizzie.config.isDoubleEngineMode()) {
-      updateMovelist2(node, shared, variation);
+      updateMovelist2(node, displayed, variation);
     }
     BoardHistoryNode previousNode = node.previous().get();
     updateMoveInfo(
-        node, previousNode, () -> updatePrimaryMoveInfo(node, previousNode, shared, variation));
+        node, previousNode, () -> updatePrimaryMoveInfo(node, previousNode, displayed, variation));
   }
 
   /**
@@ -6546,18 +6539,17 @@ public class Board {
     int previousPlayouts = secondary ? before.getPlayouts2() : before.getPlayouts();
     if (playouts != info.playouts || previousPlayouts != info.previousPlayouts) return false;
     if (playouts == 0 && previousPlayouts == 0) return true;
+    // An engine game also compares a move with the one two before it, so compute it again.
+    if (isPkBoard) return false;
     if (!move.isMoveNode() || !info.describesMove(move, move.moveNumber)) return false;
-    if (playouts == 0) {
-      // Not analyzed itself, but still judged by the parent's candidates.
-      MoveMatch match =
-          MoveMatch.evaluate(
-              move, secondary ? before.bestMoves2 : before.bestMoves,
-              Lizzie.config.matchAiMoves, Lizzie.config.matchAiPercentsPlayouts);
-      return info.isBest == match.isBest()
-          && info.isMatchAi == match.isMatch()
-          && Double.compare(info.percentsMatch, match.percents()) == 0;
+    // The parent's candidates judge the move whether it was analyzed itself or not.
+    if (info.match == null
+        || !info.match.isJudgedBy(
+            secondary ? before.bestMoves2 : before.bestMoves,
+            Lizzie.config.matchAiMoves, Lizzie.config.matchAiPercentsPlayouts)) {
+      return false;
     }
-    if (previousPlayouts == 0) return true;
+    if (playouts == 0 || previousPlayouts == 0) return true;
     if (!info.analyzed) return false;
     if (secondary) {
       return info.winrate == 100 - move.winrate2
@@ -6574,10 +6566,15 @@ public class Board {
   }
 
   private void updatePrimaryMoveInfo(
-      BoardHistoryNode node, BoardHistoryNode previousNode, boolean shared, boolean variation) {
+      BoardHistoryNode node, BoardHistoryNode previousNode,
+      Predicate<BoardHistoryNode> displayed, boolean variation) {
+    // Asked under the payload locks: a move made later updates its own line after this.
+    // An engine game keeps the loss of a move in its own info, so there every result is written.
+    int playouts = node.getData().getPlayouts();
+    boolean shared = (isPkBoard && playouts > 0) || displayed.test(node);
+    if (!shared && !node.isMainTrunk()) return;
     NodeInfo info = shared ? previousNode.nodeInfo : previousNode.nodeInfoMain;
     int movenumer = node.getData().moveNumber;
-    int playouts = node.getData().getPlayouts();
     if ((!isMoveInfoCurrent(node, info, previousNode.nodeInfoMain, false, variation)
             && previousNode.getData().winrate >= 0)
         || previousNode.getData().playoutsChanged) {
@@ -6599,6 +6596,9 @@ public class Board {
             previousNode.nodeInfo.playouts = playouts;
             previousNode.nodeInfo.moveNum = movenumer;
             previousNode.nodeInfo.previousPlayouts = previousplayouts;
+            MoveMatch.evaluate(node.getData(), previousNode.getData().bestMoves,
+                Lizzie.config.matchAiMoves, Lizzie.config.matchAiPercentsPlayouts)
+                .applyTo(previousNode.nodeInfo);
             if (node.getData().isKataData) {
               node.nodeInfo.scoreMeanDiff = lastScoreMeanDiff(node);
               previousNode.nodeInfo.scoreLead = node.getData().scoreMean;
@@ -6610,9 +6610,6 @@ public class Board {
         if (node.getData().isMoveNode()) {
           MoveMatch match = MoveMatch.evaluate(node.getData(), previousNode.getData().bestMoves,
               Lizzie.config.matchAiMoves, Lizzie.config.matchAiPercentsPlayouts);
-          double percentsMatch = match.percents();
-          boolean isBest = match.isBest();
-          boolean isMatchAi = match.isMatch();
           node.getData().lastMoveMatchCandidteNo = match.candidateNumber();
           int[] coords = node.getData().lastMove.get();
           boolean isblack = !node.getData().blackToPlay;
@@ -6621,7 +6618,6 @@ public class Board {
           previousplayouts = previousNode.getData().getPlayouts();
           info.analyzed = previousplayouts > 0 && playouts > 0;
           info.analyzedMatchValue = previousplayouts > 0;
-          info.isBest = isBest;
           if (info.analyzed) {
             info.diffWinrate = winrateDiff;
             if (node.getData().isKataData) {
@@ -6635,8 +6631,7 @@ public class Board {
           info.playouts = playouts;
           info.moveNum = movenumer;
           info.previousPlayouts = previousplayouts;
-          info.isMatchAi = isMatchAi;
-          info.percentsMatch = percentsMatch;
+          match.applyTo(info);
           if (node.isMainTrunk() && node.previous().get().isMainTrunk()) {
             previousNode.nodeInfoMain.analyzed = previousplayouts > 0 && playouts > 0;
             previousNode.nodeInfoMain.analyzedMatchValue = previousplayouts > 0;
@@ -6648,14 +6643,12 @@ public class Board {
               }
               previousNode.nodeInfoMain.winrate = 100 - node.getData().winrate;
             }
-            previousNode.nodeInfoMain.isBest = isBest;
             previousNode.nodeInfoMain.coords = coords;
             previousNode.nodeInfoMain.isBlack = isblack;
             previousNode.nodeInfoMain.playouts = playouts;
             previousNode.nodeInfoMain.moveNum = movenumer;
             previousNode.nodeInfoMain.previousPlayouts = previousplayouts;
-            previousNode.nodeInfoMain.isMatchAi = isMatchAi;
-            previousNode.nodeInfoMain.percentsMatch = percentsMatch;
+            match.applyTo(previousNode.nodeInfoMain);
           }
         }
       }
@@ -6664,23 +6657,28 @@ public class Board {
   }
 
   public void updateMovelist2(BoardHistoryNode node) {
-    updateMovelist2(node, true, false);
+    updateMovelist2(node, this::isDisplayed, false);
   }
 
-  private void updateMovelist2(BoardHistoryNode node, boolean shared, boolean variation) {
+  private void updateMovelist2(
+      BoardHistoryNode node, Predicate<BoardHistoryNode> displayed, boolean variation) {
     if (!node.previous().isPresent()) {
       return;
     }
     BoardHistoryNode previousNode = node.previous().get();
     updateMoveInfo(
-        node, previousNode, () -> updateSecondaryMoveInfo(node, previousNode, shared, variation));
+        node, previousNode,
+        () -> updateSecondaryMoveInfo(node, previousNode, displayed, variation));
   }
 
   private void updateSecondaryMoveInfo(
-      BoardHistoryNode node, BoardHistoryNode previousNode, boolean shared, boolean variation) {
+      BoardHistoryNode node, BoardHistoryNode previousNode,
+      Predicate<BoardHistoryNode> displayed, boolean variation) {
+    int playouts = node.getData().getPlayouts2();
+    boolean shared = (isPkBoard && playouts > 0) || displayed.test(node);
+    if (!shared && !node.isMainTrunk()) return;
     NodeInfo info = shared ? previousNode.nodeInfo2 : previousNode.nodeInfoMain2;
     int movenumer = node.getData().moveNumber;
-    int playouts = node.getData().getPlayouts2();
     if (!isMoveInfoCurrent(node, info, previousNode.nodeInfoMain2, true, variation)
         && previousNode.getData().winrate2 >= 0) {
       double winrateDiff = lastWinrateDiff2(node);
@@ -6688,18 +6686,22 @@ public class Board {
         if (node.getData().isMoveNode()
             && previousNode.previous().isPresent()
             && previousNode.getData().isMoveNode()) {
+          node.nodeInfo2.diffWinrate = winrateDiff;
+          if (!displayed.test(node)) return;
           int[] coords = node.getData().lastMove.get();
           boolean isblack = !node.getData().blackToPlay;
           int previousplayouts = 0;
           previousplayouts = previousNode.previous().get().getData().getPlayouts2();
           previousNode.nodeInfo2.analyzed = previousplayouts > 0;
-          node.nodeInfo2.diffWinrate = winrateDiff;
           previousNode.nodeInfo2.winrate = 100 - node.previous().get().getData().winrate2;
           previousNode.nodeInfo2.coords = coords;
           previousNode.nodeInfo2.isBlack = isblack;
           previousNode.nodeInfo2.playouts = playouts;
           previousNode.nodeInfo2.moveNum = movenumer;
           previousNode.nodeInfo2.previousPlayouts = previousplayouts;
+          MoveMatch.evaluate(node.getData(), previousNode.getData().bestMoves2,
+              Lizzie.config.matchAiMoves, Lizzie.config.matchAiPercentsPlayouts)
+              .applyTo(previousNode.nodeInfo2);
           if (node.getData().isKataData2) {
             previousNode.nodeInfo2.scoreMeanDiff = lastScoreMeanDiff2(node);
             previousNode.nodeInfo2.scoreLead = node.getData().scoreMean2;
@@ -6709,9 +6711,6 @@ public class Board {
         if (node.getData().isMoveNode()) {
           MoveMatch match = MoveMatch.evaluate(node.getData(), previousNode.getData().bestMoves2,
               Lizzie.config.matchAiMoves, Lizzie.config.matchAiPercentsPlayouts);
-          double percentsMatch = match.percents();
-          boolean isBest = match.isBest();
-          boolean isMatchAi = match.isMatch();
           int[] coords = node.getData().lastMove.get();
           boolean isblack = !node.getData().blackToPlay;
           int previousplayouts = 0;
@@ -6726,14 +6725,12 @@ public class Board {
             }
             info.winrate = 100 - node.getData().winrate2;
           }
-          info.isBest = isBest;
           info.coords = coords;
           info.isBlack = isblack;
           info.playouts = playouts;
           info.moveNum = movenumer;
           info.previousPlayouts = previousplayouts;
-          info.isMatchAi = isMatchAi;
-          info.percentsMatch = percentsMatch;
+          match.applyTo(info);
 
           if (node.isMainTrunk()) {
             previousNode.nodeInfoMain2.analyzed = previousplayouts > 0 && playouts > 0;
@@ -6746,14 +6743,12 @@ public class Board {
               }
               previousNode.nodeInfoMain2.winrate = 100 - node.getData().winrate2;
             }
-            previousNode.nodeInfoMain2.isBest = isBest;
             previousNode.nodeInfoMain2.coords = coords;
             previousNode.nodeInfoMain2.isBlack = isblack;
             previousNode.nodeInfoMain2.playouts = playouts;
             previousNode.nodeInfoMain2.moveNum = movenumer;
             previousNode.nodeInfoMain2.previousPlayouts = previousplayouts;
-            previousNode.nodeInfoMain2.isMatchAi = isMatchAi;
-            previousNode.nodeInfoMain2.percentsMatch = percentsMatch;
+            match.applyTo(previousNode.nodeInfoMain2);
           }
         }
       }

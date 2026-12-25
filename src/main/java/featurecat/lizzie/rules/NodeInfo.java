@@ -18,6 +18,9 @@ public class NodeInfo {
   public double percentsMatch;
   public boolean isBest;
 
+  /** Where {@code isBest}, {@code isMatchAi} and {@code percentsMatch} come from, if known. */
+  MoveMatch match;
+
   boolean describesMove(BoardData move, int moveNumber) {
     return moveNum == moveNumber
         && isBlack == !move.blackToPlay
