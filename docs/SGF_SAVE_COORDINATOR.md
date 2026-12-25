@@ -217,7 +217,8 @@ one.
 | is damaged, cannot be read, or the intent is damaged | both records |
 
 "Not wanted" means that resuming is off or that the app was started with a file. A whole
-record that was opened in this session needs no copy in any row.
+record that was opened in this session needs no copy in any row, unless the manifest lists
+it as described below.
 
 - A record is kept as a copy, for example `autoGame1-copy.sgf`, which is on the disk
   before the record is replaced. One that is damaged or cannot be copied is renamed as
@@ -232,8 +233,9 @@ record that was opened in this session needs no copy in any row.
   manifest cannot be written, does the save fail and cancel shutdown. No record has been
   lost then, and closing works again once the files are free.
 
-When the exit record can be read but never replaced, for example because it is read-only,
-every start with a new game can add one copy of the periodic record.
+An opened record can therefore get a copy that nobody needs: when another program keeps it
+from being read at the moment of the first periodic save, it is listed and later copied.
+If that happens again in every session, each one can add a copy.
 
 #### Records that were deleted from the list
 
@@ -266,10 +268,12 @@ still hold the game. It stays until a new game has to be saved.
 Startup never moves a damaged record; its warning names the record and the new name. The
 next save of a game, or the next periodic save that would open the last game, reads it
 again and, when it is still damaged, renames it to `<name>.unreadable-backup`, with a
-number when that name is taken. It is never deleted. Recovery then continues as if the
-record were absent. An older record that can be opened is resumed only by a periodic save
-over an unchanged board. A fragment can itself be opened, so it is shown at every start and
-stays until a new game has to be saved.
+number when that name is taken. Such a save never deletes it. Startup does replace a damaged
+exit record without a backup when the periodic record is newer and whole, as older versions
+did. After the renaming, recovery continues as if the record were absent. An older record
+that can be opened is resumed only by a periodic save over an unchanged board. A fragment
+can itself be opened, so it is shown at every start and stays until a new game has to be
+saved.
 
 Every automatic record is written as UTF-8. When the one that a pending intent names is
 not, its content cannot be compared with the intent, but it may be the newest game with a

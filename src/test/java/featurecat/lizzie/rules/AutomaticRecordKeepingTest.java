@@ -244,6 +244,25 @@ class AutomaticRecordKeepingTest {
     assertTrue(frame.loadedSgf.contains("NEW"));
   }
 
+  /** The power fails after the first record was renamed. What is left looks like ordinary use. */
+  @Test
+  void theOtherRecordIsKeptAfterAStopBetweenTheTwo() throws Exception {
+    String fragment = ";B[aa]C[FRAGMENT];W[bb])";
+    records(fragment, SECOND, false);
+    config.autoResume = false;
+    begin(new String[0], () -> frame.stopAfter = record(1));
+    play("NEW");
+    assertThrows(IllegalStateException.class, () -> frame.saveAutoGame(2));
+    var left = files();
+    assertEquals(2, left.size(), left.toString());
+    assertEquals(fragment, left.get("autoGame1.sgf.unreadable-backup"));
+    assertEquals(SECOND, left.get("autoGame2.sgf"));
+    start();
+    play("NEWER");
+    assertTrue(frame.saveAutoGame(2));
+    assertKept(fragment, SECOND, "NEWER");
+  }
+
   /** Older versions also saved empty boards. */
   @ParameterizedTest
   @CsvSource({"true, lizzie", "true, next", "false, lizzie", "false, next"})
@@ -453,10 +472,13 @@ class AutomaticRecordKeepingTest {
 
   static class HoldingFrame extends AutomaticSaveRecoveryTest.RecoveryFrame {
     List<Path> held;
+    Path stopAfter;
 
     @Override
     protected boolean keepAutomaticRecord(Path record, boolean damaged) {
-      return !held.contains(record) && super.keepAutomaticRecord(record, damaged);
+      boolean kept = !held.contains(record) && super.keepAutomaticRecord(record, damaged);
+      if (record.equals(stopAfter)) throw new IllegalStateException("stopped here");
+      return kept;
     }
 
     @Override
