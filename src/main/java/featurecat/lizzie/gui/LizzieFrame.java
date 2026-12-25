@@ -18176,11 +18176,20 @@ public class LizzieFrame extends JFrame {
     breadthOffEngines = null;
   }
 
-  /** Each engine gets its own value back, whichever one is in front by now. */
+  /**
+   * Each engine gets its own value back, whichever one is in front by now. An engine that came to
+   * the front during the game is only asked, to show the value it has.
+   */
   public void restoreWRN() {
     List<Leelaz> engines = breadthOffEngines;
     breadthOffEngines = null;
-    if (engines != null) engines.forEach(Leelaz::restoreBreadthAfterGame);
+    if (engines == null) return;
+    Leelaz front = Lizzie.leelaz;
+    Stream.concat(
+            engines.stream(),
+            front != null && front.isKatago ? Stream.of(front) : Stream.empty())
+        .distinct()
+        .forEach(Leelaz::restoreBreadthAfterGame);
   }
 
   /** Shows the breadth of the foreground engine again; an unfinished input stays as it is. */

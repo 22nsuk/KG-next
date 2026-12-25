@@ -315,6 +315,111 @@ class LeelazEngineRulesProtocolTest {
     }
   }
 
+  /**
+   * An engine that takes one command at a time keeps the change of the user in the queue. The
+   * change can also follow the question that the end of the game asks.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "0.7, true, false, 0.7",
+    "0.7, false, false, 0.7",
+    "0.7, true, true, 0.7",
+    "0.7, false, true, 0.7",
+    "0, true, false, 0",
+    "0, false, false, 0",
+    "wide, true, false, 0.5",
+    "wide, false, false, 0.5",
+    "wide, true, true, 0.5",
+    "wide, false, true, 0.5"
+  })
+  void breadthStillInTheQueueWhenTheGameEndsIsAnsweredFirst(
+      String value, boolean sentInTheGame, boolean refusesReads, double expected)
+      throws Exception {
+    try (Fixture fixture = Fixture.controlledParameters()) {
+      Menu toolbar = fixture.installAnalysisGame();
+      AnsweringEngine engine = new AnsweringEngine(fixture.engine, fixture.output, 0.5);
+      engine.readAndAnswer();
+      Lizzie.frame.clearWRNforGame();
+      engine.answer();
+      engine.refusesReads = refusesReads;
+      fixture.engine.requireResponseBeforeSend = true;
+      engine.leelaz.sendCommand("name");
+      String sent = fixture.output.toString();
+      String change = "kata-set-param analysisWideRootNoise " + value;
+      if (sentInTheGame) assertTrue(engine.leelaz.sendRawConsoleCommand(change));
+      Lizzie.frame.restoreWRN();
+      if (!sentInTheGame) assertTrue(engine.leelaz.sendRawConsoleCommand(change));
+      assertEquals(sent, fixture.output.toString(), "everything waits for the name");
+      engine.answer();
+      assertEquals(expected, engine.wrn);
+      assertEquals(expected != 0, Lizzie.config.chkKataEngineWRN);
+      assertParameterToolbar(toolbar, "0", expected == 0 ? "0.5" : String.valueOf(expected));
+    }
+  }
+
+  @Test
+  void breadthSetWhileTheEarlierOneIsOnItsWayBackIsShown() throws Exception {
+    try (Fixture fixture = Fixture.controlledParameters()) {
+      Menu toolbar = fixture.installAnalysisGame();
+      AnsweringEngine engine = new AnsweringEngine(fixture.engine, fixture.output, 0.5);
+      engine.readAndAnswer();
+      Lizzie.frame.clearWRNforGame();
+      engine.answer();
+      Lizzie.frame.restoreWRN();
+      engine.answerNext();
+      assertTrue(fixture.output.toString().contains("kata-set-param analysisWideRootNoise 0.5"));
+      assertTrue(engine.leelaz.sendRawConsoleCommand("kata-set-param analysisWideRootNoise 0.7"));
+      engine.answer();
+      assertEquals(0.7, engine.wrn);
+      assertParameterToolbar(toolbar, "0", "0.7");
+    }
+  }
+
+  @Test
+  void breadthSetInAGameThatEndsBeforeTheEngineTurnsItOffIsKeptByTheNextOne() throws Exception {
+    try (Fixture fixture = Fixture.controlledParameters()) {
+      Menu toolbar = fixture.installAnalysisGame();
+      AnsweringEngine engine = new AnsweringEngine(fixture.engine, fixture.output, 0.5);
+      engine.readAndAnswer();
+      fixture.engine.requireResponseBeforeSend = true;
+      engine.leelaz.sendCommand("name");
+      Lizzie.frame.clearWRNforGame();
+      assertTrue(engine.leelaz.sendRawConsoleCommand("kata-set-param analysisWideRootNoise 0.7"));
+      Lizzie.frame.restoreWRN();
+      Lizzie.frame.clearWRNforGame();
+      engine.answer();
+      assertEquals(0, engine.wrn, "off during the second game");
+      Lizzie.frame.restoreWRN();
+      engine.answer();
+      assertEquals(0.7, engine.wrn);
+      assertParameterToolbar(toolbar, "0", "0.7");
+    }
+  }
+
+  @Test
+  void breadthSetInTheConsoleOfTheEngineThatCameToTheFrontIsShownAfterTheGame()
+      throws Exception {
+    try (Fixture fixture = Fixture.controlledParameters()) {
+      Menu toolbar = fixture.installAnalysisGame();
+      AnsweringEngine first = new AnsweringEngine(fixture.engine, fixture.output, 0.5);
+      first.readAndAnswer();
+      Lizzie.frame.clearWRNforGame();
+      first.answer();
+      AnsweringEngine next = new AnsweringEngine(fixture.secondEngine(), fixture.secondOutput, 0.3);
+      Lizzie.setPrimaryEngine(next.leelaz);
+      next.readAndAnswer();
+      assertTrue(next.leelaz.sendRawConsoleCommand("kata-set-param analysisWideRootNoise 0.7"));
+      next.answer();
+      Lizzie.frame.restoreWRN();
+      first.answer();
+      next.answer();
+      assertEquals(0.5, first.wrn);
+      assertEquals(0.7, next.wrn);
+      assertParameterToolbar(toolbar, "0", "0.7");
+      next.leelaz.cancelParameterRead();
+    }
+  }
+
   @Test
   void breadthTheEngineAcceptsAfterTheNextGameStartedReplacesTheEarlierOne() throws Exception {
     try (Fixture fixture = Fixture.controlledParameters()) {
@@ -519,34 +624,38 @@ class LeelazEngineRulesProtocolTest {
     }
 
     private void answer() throws Exception {
-      for (String[] lines = lines(); answered < lines.length; lines = lines()) {
-        String line = lines[answered++].trim();
-        String id = line.replaceFirst("^(\\d*).*$", "$1");
-        String[] words = line.substring(id.length()).trim().split(" ");
-        boolean breadth = words.length > 1 && words[1].equals("analysisWideRootNoise");
-        boolean read = words[0].equals("kata-get-param");
-        boolean refused = read ? refusesReads : refusesWrites;
-        try {
-          Double set = null;
-          if (words[0].equals("kata-set-param") && breadth) {
-            set = words.length == 2 ? DEFAULT_WRN : Double.valueOf(words[2]);
-          } else if (words[0].equals("kata-set-params")) {
-            JSONObject values = new JSONObject(words[1]);
-            String name = "analysisWideRootNoise";
-            if (values.has(name)) set = values.getDouble(name);
-          }
-          if (set != null && !refused) wrn = set;
-        } catch (NumberFormatException | JSONException invalid) {
-          refused = true;
+      while (answered < lines().length) answerNext();
+      SwingUtilities.invokeAndWait(() -> {});
+      SwingUtilities.invokeAndWait(() -> {});
+      while (answered < lines().length) answerNext();
+      SwingUtilities.invokeAndWait(() -> {});
+    }
+
+    private void answerNext() {
+      String line = lines()[answered++].trim();
+      String id = line.replaceFirst("^(\\d*).*$", "$1");
+      String[] words = line.substring(id.length()).trim().split(" ");
+      boolean breadth = words.length > 1 && words[1].equals("analysisWideRootNoise");
+      boolean read = words[0].equals("kata-get-param");
+      boolean refused = read ? refusesReads : refusesWrites;
+      try {
+        Double set = null;
+        if (words[0].equals("kata-set-param") && breadth) {
+          set = words.length == 2 ? DEFAULT_WRN : Double.valueOf(words[2]);
+        } else if (words[0].equals("kata-set-params")) {
+          JSONObject values = new JSONObject(words[1]);
+          String name = "analysisWideRootNoise";
+          if (values.has(name)) set = values.getDouble(name);
         }
-        String value =
-            read ? (breadth ? String.valueOf(wrn) : "0")
-                : words[0].equals("kata-get-rules") ? CHINESE : "";
-        leelaz.processCommandResponseLineForTest(
-            (refused ? "?" : "=") + id + " " + value);
+        if (set != null && !refused) wrn = set;
+      } catch (NumberFormatException | JSONException invalid) {
+        refused = true;
       }
-      SwingUtilities.invokeAndWait(() -> {});
-      SwingUtilities.invokeAndWait(() -> {});
+      String value =
+          read ? (breadth ? String.valueOf(wrn) : "0")
+              : words[0].equals("kata-get-rules") ? CHINESE : "";
+      leelaz.processCommandResponseLineForTest(
+          (refused ? "?" : "=") + id + " " + value);
     }
 
     private String[] lines() {
@@ -618,6 +727,7 @@ class LeelazEngineRulesProtocolTest {
         Lizzie.setPrimaryEngine(replacement);
       });
       assertParameterToolbar(toolbar, "", "");
+      SwingUtilities.invokeAndWait(() -> {}); // The panel asks the new engine by itself.
       replacement.readKataParameters(30_000);
       replacement.dispatchReaderLineForTest("=" + commandIdFor(fixture.secondOutput.toString(),
           "kata-get-param playoutDoublingAdvantage") + " 2");
