@@ -962,17 +962,18 @@ public class Board {
     reopen(width, height, false, true, KeptKomi.NONE);
   }
 
-  /** The same for the screen reader, which goes on reading its game. The komi of that game stays. */
+  /** The same for the screen reader, which reads a game of another size from now on. */
   public void reopenForReadBoard(int width, int height) {
-    reopen(width, height, false, true, KeptKomi.ANY);
+    reopen(width, height, false, true, KeptKomi.OTHER_GAME);
   }
 
   /**
-   * Gives the board the size of the online game that is being followed, and goes on following. A komi
-   * that the user chose for that game stays.
+   * Gives the board the size of the online game that is being followed, and goes on following.
+   *
+   * @param keepsKomi whether the user chose the komi for that game
    */
-  public void reopenForOnline(int width, int height) {
-    reopen(width, height, false, false, KeptKomi.CHOSEN);
+  public void reopenForOnline(int width, int height, boolean keepsKomi) {
+    reopen(width, height, false, false, keepsKomi ? KeptKomi.OTHER_GAME : KeptKomi.NONE);
   }
 
   /**
@@ -1067,16 +1068,19 @@ public class Board {
 
   /**
    * Handicap and setup stones are in the first node, so a game may have no other. The only copy of
-   * a game may also be behind a trial or an undo. Clearing the board drops both. The board of an
-   * online game has the size of its room, also before the first move.
+   * a game may also be behind a trial, an undo or a redo. Clearing the board drops them. The board
+   * of an online game has the size of its room, also before the first move. Whose komi the board has
+   * is another question: {@link GameInfo#hasOwnKomi}.
    */
   public synchronized boolean hasNothingToKeep() {
     boolean behindTrial = Lizzie.frame != null && Lizzie.frame.getTrialSnapshot() != null;
     return history != null
         && history.isEmptyBoard()
+        && !history.getStart().next(true).isPresent()
         && history.noStoneBoard()
         && !behindTrial
         && !canUndoEdit()
+        && !canRedoEdit()
         && !LizzieFrame.urlSgf;
   }
 
@@ -1085,11 +1089,7 @@ public class Board {
    * or not the file recorded one, and so does a komi that the user chose on an empty board.
    */
   public synchronized boolean takesEngineKomi() {
-    if (!hasNothingToKeep()) return false;
-    GameInfo info = history.getGameInfo();
-    return !info.isLoaded()
-        && !info.changedKomi
-        && !history.getStart().next(true).isPresent();
+    return hasNothingToKeep() && !history.getGameInfo().hasOwnKomi();
   }
 
   /**
@@ -1108,19 +1108,18 @@ public class Board {
   private enum KeptKomi {
     /** The cleared board is for another game. */
     NONE,
-    /** Only one that the user chose. */
-    CHOSEN,
-    /** One that the user chose or that belongs to a loaded game. */
+    /** Only one that belongs to the game. */
     OWN,
+    /** Always, but the game does not go on, so its record is over. */
+    OTHER_GAME,
     /** Always, because the same game goes on. */
     ANY;
 
     private boolean keeps(GameInfo info) {
       return switch (this) {
         case NONE -> false;
-        case CHOSEN -> info.changedKomi;
-        case OWN -> info.changedKomi || info.isLoaded();
-        case ANY -> true;
+        case OWN -> info.hasOwnKomi();
+        case OTHER_GAME, ANY -> true;
       };
     }
   }
@@ -5725,6 +5724,7 @@ public class Board {
       info.resetAllNoKomi();
       if (keptKomi.keeps(before)) {
         info.copyKomiOriginFrom(before);
+        if (keptKomi == KeptKomi.OTHER_GAME) info.startOtherGame(true);
       } else if (Lizzie.leelaz != null) {
         komi = Lizzie.leelaz.orikomi;
       }

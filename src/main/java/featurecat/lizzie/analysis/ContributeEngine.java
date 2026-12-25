@@ -1,5 +1,6 @@
 package featurecat.lizzie.analysis;
 
+import featurecat.lizzie.Config;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.gui.EngineFailedMessage;
 import featurecat.lizzie.gui.LizzieFrame;
@@ -10,6 +11,7 @@ import featurecat.lizzie.gui.SgfSaveCoordinator.ContributionFile;
 import featurecat.lizzie.logging.EngineBootstrapFacts;
 import featurecat.lizzie.logging.EngineObservation;
 import featurecat.lizzie.logging.ExportSanitizer;
+import featurecat.lizzie.logging.SharedCommand;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardData;
 import featurecat.lizzie.rules.BoardHistoryList;
@@ -20,6 +22,7 @@ import featurecat.lizzie.util.CommandLaunchHelper;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
 import featurecat.lizzie.util.OsPlatform;
 import featurecat.lizzie.util.Utils;
+import featurecat.lizzie.util.katago.tuning.WindowsCommandLine;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
@@ -274,33 +277,9 @@ public class ContributeEngine {
   private long lastPauseResumeTime;
 
   public ContributeEngine() {
-    if (Lizzie.config.contributeUseCommand) {
-      engineCommand = Lizzie.config.contributeCommand;
-      if (!Lizzie.config.contributeUsePureCommand) {
-        if (!engineCommand.contains("-override")) engineCommand += " -override-config ";
-        if (!engineCommand.contains(" -config")) {
-          engineCommand += " \"serverUrl=https://katagotraining.org/\",";
-        }
-      }
-    } else {
-      engineCommand = Lizzie.config.contributeEnginePath + " contribute";
-      boolean useConfigFile = Lizzie.config.contributeConfigPath.trim().length() > 0;
-      if (useConfigFile) engineCommand += " -config " + Lizzie.config.contributeConfigPath;
-      engineCommand += " -override-config ";
-      if (!useConfigFile) engineCommand += "\"serverUrl=https://katagotraining.org/\",";
-    }
-
-    if (!Lizzie.config.contributeUseCommand || !Lizzie.config.contributeUsePureCommand) {
-      engineCommand += "\"username=" + Lizzie.config.contributeUserName + "\",";
-      engineCommand += "\"password=" + Lizzie.config.contributePassword + "\",";
-      engineCommand += "\"maxSimultaneousGames=" + Lizzie.config.contributeBatchGames + "\",";
-      engineCommand +=
-          "\"includeOwnership=" + (Lizzie.config.contributeShowEstimate ? "true" : "false") + "\",";
-      if (Lizzie.config.contributeDisableRatingMatches) engineCommand += "\"maxRatingMatches=0\",";
-      engineCommand += "\"logGamesAsJson=true\"";
-    }
     RemoteEngineData remoteData = Utils.getContributeRemoteEngineData();
-    this.useJavaSSH = Lizzie.config.contributeUseCommand && remoteData.useJavaSSH;
+    this.useJavaSSH = usesJavaSsh(Lizzie.config, remoteData);
+    engineCommand = startCommand(Lizzie.config, remoteData, OsPlatform.isWindows());
     this.ip = remoteData.ip;
     this.port = remoteData.port;
     this.userName = remoteData.userName;
@@ -321,6 +300,90 @@ public class ContributeEngine {
     startEngine();
   }
 
+  private static boolean usesJavaSsh(Config config, RemoteEngineData remoteData) {
+    return config.contributeUseCommand && remoteData.useJavaSSH;
+  }
+
+  /** The command that starts the contribution, on this computer or through SSH. */
+  static String startCommand(Config config, RemoteEngineData remoteData, boolean windows) {
+    String command;
+    if (config.contributeUseCommand) {
+      command = config.contributeCommand;
+      if (!config.contributeUsePureCommand) {
+        if (!command.contains("-override")) command += " -override-config ";
+        if (!command.contains(" -config")) {
+          command += " \"serverUrl=https://katagotraining.org/\",";
+        }
+      }
+    } else {
+      command = config.contributeEnginePath + " contribute";
+      boolean useConfigFile = config.contributeConfigPath.trim().length() > 0;
+      if (useConfigFile) command += " -config " + config.contributeConfigPath;
+      command += " -override-config ";
+      if (!useConfigFile) command += "\"serverUrl=https://katagotraining.org/\",";
+    }
+
+    if (!config.contributeUseCommand || !config.contributeUsePureCommand) {
+      command += "\"maxSimultaneousGames=" + config.contributeBatchGames + "\",";
+      command +=
+          "\"includeOwnership=" + (config.contributeShowEstimate ? "true" : "false") + "\",";
+      if (config.contributeDisableRatingMatches) command += "\"maxRatingMatches=0\",";
+      command += "\"logGamesAsJson=true\",";
+      // Records hide everything from the account on, so it comes last.
+      command +=
+          accountOverrides(
+              config.contributeUserName,
+              config.contributePassword,
+              windows,
+              usesJavaSsh(config, remoteData));
+    }
+    return command;
+  }
+
+  /**
+   * The last {@code -override-config} entries, which give KataGo both values as typed. Through
+   * {@code javaSsh} the command goes to a remote shell, not to a process of this computer, so
+   * {@code windows} does not matter there.
+   */
+  static String accountOverrides(
+      String userName, String password, boolean windows, boolean javaSsh) {
+    boolean windowsLine = windows && !javaSsh;
+    String writtenName = overrideValue(userName);
+    String writtenPassword = overrideValue(password);
+    String entries =
+        overrideEntry("username", writtenName, windowsLine)
+            + ","
+            + overrideEntry("password", writtenPassword, windowsLine);
+    // KataGo before 1.19 cuts a quoted value at its comma and keeps the quotes of one without, so
+    // it would log in with another value. Give it an entry it always stops on. That entry comes
+    // before the account, as KataGo reads in order and repeats the text it stops on.
+    return writtenName.startsWith("\"") || writtenPassword.startsWith("\"")
+        ? overrideEntry("quotedValuesRequired", overrideValue("yes,no"), windowsLine)
+            + ","
+            + entries
+        : entries;
+  }
+
+  /** {@code value} as KataGo 1.19 reads it back; in double quotes only when it needs them. */
+  private static String overrideValue(String value) {
+    String written = value.trim();
+    // A value typed between double quotes has always been sent without them.
+    if (written.length() >= 2
+        && written.startsWith("\"")
+        && written.indexOf('"', 1) == written.length() - 1) {
+      written = written.substring(1, written.length() - 1);
+    }
+    return written.indexOf(',') >= 0 || written.startsWith("\"")
+        ? '"' + written.replace("\\", "\\\\").replace("\"", "\\\"") + '"'
+        : written;
+  }
+
+  private static String overrideEntry(String key, String writtenValue, boolean windowsLine) {
+    String entry = key + "=" + writtenValue;
+    return Utils.quoteCommandArgument(
+        windowsLine ? WindowsCommandLine.withQuotesEscaped(entry) : entry);
+  }
+
   /** The contribution command shows every transport except this engine's own Java SSH session. */
   private EngineStartupDiagnostics.Transport launchTransport() {
     return EngineStartupDiagnostics.Transport.forLaunch(engineCommand, useJavaSSH);
@@ -338,6 +401,7 @@ public class ContributeEngine {
       return;
     }
     var transport = launchTransport();
+    SharedCommand sharedCommand = SharedCommand.of(engineCommand);
     EngineCommandVisibility sharedVisibility =
         transport.sharedVisibility(EngineCommandVisibility.VISIBLE);
     String engineId =
@@ -345,7 +409,7 @@ public class ContributeEngine {
             this,
             "CONTRIBUTE",
             EngineBootstrapFacts.fromLaunch(
-                engineCommand, "CONTRIBUTE", sharedVisibility, !useJavaSSH, launchSpec));
+                sharedCommand, "CONTRIBUTE", sharedVisibility, !useJavaSSH, launchSpec));
     EngineStartupDiagnostics.Attempt attempt =
         EngineStartupDiagnostics.getDefault()
             .begin(
@@ -374,7 +438,7 @@ public class ContributeEngine {
       AnalysisResourceCoordinator.processStarted(
           this,
           AnalysisResourceCoordinator.Purpose.OTHER,
-          engineCommand,
+          sharedCommand,
           process,
           true,
           sharedVisibility,
