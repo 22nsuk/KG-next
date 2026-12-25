@@ -9655,7 +9655,8 @@ public class Leelaz {
       if (!hasGtpCapability()
           || engineStateUnrestored
           || exclusiveGtpSession != null
-          || foregroundRestoreInProgress) {
+          || foregroundRestoreInProgress
+          || EngineManager.isStoppedForSwitch(this)) {
         return true;
       }
     }

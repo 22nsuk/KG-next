@@ -58,6 +58,8 @@ class EngineManagerKomiSwitchTest {
   private Runnable whileTheSwitchIsPrepared;
   /** Runs while the process of the chosen engine starts. */
   private Runnable whileTheEngineStarts;
+  /** Runs once, while an engine that got the command to quit has not ended yet. */
+  private Runnable whileAnEngineQuits;
 
   @BeforeEach
   void openBoard() throws Exception {
@@ -539,6 +541,114 @@ class EngineManagerKomiSwitchTest {
     assertTrue(SGFParser.saveToString(false).contains("KM[4.5]"));
   }
 
+  /** The previous engine takes no more commands, and the chosen one is not in its place yet. */
+  @ParameterizedTest
+  @CsvSource({
+    "menu, true, true", "spinner, true, true", "komi dialog, true, true", "game dialog, true, true",
+    "menu, false, true", "komi dialog, false, true", "game dialog, false, true",
+    "menu, true, false", "komi dialog, true, false", "game dialog, true, false"
+  })
+  void theKomiChosenWhileThePreviousEngineQuitsStays(String where, boolean running, boolean main)
+      throws Exception {
+    load("(;SZ[19]KM[0.5];B[pd];W[dp])");
+    SwitchedEngine previous = current;
+    if (!main) {
+      previous = new SwitchedEngine(5.5f);
+      previous.run();
+      manager = new DeferredSynchronizationManager(List.of(current, target, previous));
+      Lizzie.engineManager = manager;
+      Lizzie.config.extraMode = ExtraMode.Double_Engine;
+      Lizzie.leelaz2 = previous;
+      EngineManager.currentEngineNo2 = 2;
+    }
+    if (running) target.run();
+    Lizzie.config.fastChange = false;
+    List<Leelaz> engineAtTheChange = new ArrayList<>();
+    whileAnEngineQuits =
+        () -> {
+          engineAtTheChange.add(main ? Lizzie.leelaz : Lizzie.leelaz2);
+          try {
+            change(where, 4.5);
+          } catch (Exception failure) {
+            throw new AssertionError(failure);
+          }
+        };
+    manager.switchEngine(1, main);
+    assertEquals(List.of(previous), engineAtTheChange);
+    manager.synchronization.run();
+
+    assertBothUse(4.5);
+    assertEquals(4.5f, Lizzie.leelaz.komi);
+    assertTrue(info().changedKomi);
+    assertEquals(0, current.conflictMessages + target.conflictMessages + previous.conflictMessages);
+  }
+
+  /** A server set the komi of the game to 6.5, which the analysis tells the engine by itself. */
+  @ParameterizedTest
+  @ValueSource(strings = {"menu", "komi dialog", "game dialog"})
+  void theKomiChosenDuringAnAnalysisReachesTheEngineThatSeemsToHaveIt(String where)
+      throws Exception {
+    load("(;SZ[19]KM[7.5];B[pd];W[dp])");
+    info().setKomi(6.5);
+    assertEquals(7.5f, current.komi);
+    current.isKatago = true;
+    current.commandLists.addAll(
+        List.of(
+            "stop", "boardsize", "rectangular_boardsize", "komi", "kata-set-rules",
+            "kata-get-rules", "set_position", "play", "clear_board", "kata-analyze", "loadsgf",
+            "undo", "name"));
+    Field discovered = Leelaz.class.getDeclaredField("endGetCommandList");
+    discovered.setAccessible(true);
+    discovered.set(current, true);
+    var ready = new java.util.concurrent.CountDownLatch(1);
+    var done = new java.util.concurrent.CountDownLatch(1);
+    var lease =
+        current.acquireForegroundAnalysisLease(line -> {}, own -> ready.countDown(), own -> {});
+    assertTrue(ready.await(5, java.util.concurrent.TimeUnit.SECONDS));
+    current.sendExclusiveGtpCommand("900001 komi 6.5");
+    assertEquals(6.5, last(current.receivedKomi));
+
+    change(where, 7.5);
+    assertTrue(lease.lease().release(done::countDown, done::countDown));
+    assertTrue(done.await(5, java.util.concurrent.TimeUnit.SECONDS));
+
+    assertEquals(7.5, info().getKomi());
+    assertEquals(7.5, last(current.receivedKomi));
+    assertEquals(0, current.conflictMessages);
+  }
+
+  /** The commands of a restore are ready, but it waits for its turn while the komi changes. */
+  @ParameterizedTest
+  @CsvSource({
+    "(;SZ[19]KM[7.5];B[pd];W[dp]), menu", "(;SZ[19]KM[7.5];B[pd];W[dp]), game dialog",
+    "(;SZ[19]KM[6.5];B[pd];W[dp]), menu", "(;SZ[19]HA[2]KM[0.5]AB[pd][dp];W[dd]), menu"
+  })
+  void theKomiChosenBeforeAWaitingRestoreIsTheLastOne(String sgf, String where) throws Exception {
+    load(sgf);
+    javax.swing.SwingUtilities.invokeAndWait(() -> {});
+    Field field = Board.class.getDeclaredField("HISTORY_RESTORE_EXECUTOR");
+    field.setAccessible(true);
+    var restores = (java.util.concurrent.ExecutorService) field.get(null);
+    var turn = new java.util.concurrent.CountDownLatch(1);
+    restores.submit(() -> turn.await(10, java.util.concurrent.TimeUnit.SECONDS));
+    int sent;
+    try {
+      javax.swing.SwingUtilities.invokeAndWait(
+          () -> Lizzie.board.resendMoveToEngine(current, false));
+      change(where, 4.5);
+      assertEquals(4.5, last(current.receivedKomi));
+      sent = current.commands.size();
+    } finally {
+      turn.countDown();
+    }
+    restores.submit(() -> {}).get(10, java.util.concurrent.TimeUnit.SECONDS);
+
+    assertTrue(current.commands.size() > sent);
+    assertEquals(4.5, info().getKomi());
+    assertEquals(4.5, last(current.receivedKomi));
+    assertEquals(4.5f, current.komi);
+  }
+
   /** Nothing would give the new komi to an engine that is busy with something else. */
   @ParameterizedTest
   @CsvSource({
@@ -812,6 +922,7 @@ class EngineManagerKomiSwitchTest {
     private final List<Double> receivedKomi = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final List<String> commands = new java.util.concurrent.CopyOnWriteArrayList<>();
     private volatile int conflictMessages;
+    private ExactSnapshotRestoreProtocolFixture.Transport transport;
 
     private SwitchedEngine(float ownKomi) throws IOException {
       super("");
@@ -832,12 +943,29 @@ class EngineManagerKomiSwitchTest {
       conflictMessages++;
     }
 
+    /** An analysis that has the engine reads the answers itself. */
+    private void answerTheAnalysis(String numberedCommand) {
+      try {
+        var dispatch = Leelaz.class.getDeclaredMethod("dispatchExclusiveGtpLine", String.class);
+        dispatch.setAccessible(true);
+        dispatch.invoke(this, "=" + numberedCommand.split(" ")[0]);
+        dispatch.invoke(this, "");
+      } catch (ReflectiveOperationException failure) {
+        throw new AssertionError(failure);
+      }
+    }
+
     private void run() {
-      ExactSnapshotRestoreProtocolFixture.install(
+      transport = ExactSnapshotRestoreProtocolFixture.install(
           this,
           true,
           command -> {
             commands.add(command);
+            if (command.equals("quit") && whileAnEngineQuits != null) {
+              Runnable action = whileAnEngineQuits;
+              whileAnEngineQuits = null;
+              action.run();
+            }
             if (command.startsWith("komi ")) {
               receivedKomi.add(Double.valueOf(command.substring("komi ".length())));
             } else if (command.startsWith("loadsgf ")) {
@@ -846,6 +974,11 @@ class EngineManagerKomiSwitchTest {
               Matcher komi = Pattern.compile("KM\\[([^\\]]*)\\]").matcher(sgf);
               assertTrue(komi.find(), sgf);
               receivedKomi.add(Double.valueOf(komi.group(1)));
+            }
+            if (hasExclusiveGtpLease()) {
+              String numbered = last(transport.rawCommands());
+              new Thread(() -> answerTheAnalysis(numbered)).start();
+              return null;
             }
             return ExactSnapshotRestoreProtocolFixture.Response.success();
           });

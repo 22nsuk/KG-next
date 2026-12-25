@@ -1939,14 +1939,11 @@ public class Board {
     }
   }
 
+  /** Sent even if the engine seems to have it: a new process or an analysis can have another. */
   private void syncRestoreKomi(Leelaz engine, double komi) {
-    float normalizedKomi = (float) (komi == 0.0 ? 0.0 : komi);
     synchronized (engine) {
-      if (Float.compare(engine.komi, normalizedKomi) == 0) {
-        return;
-      }
       engine.sendCapturedRestoreCommand("komi " + (komi == 0.0 ? "0" : komi));
-      engine.komi = normalizedKomi;
+      engine.komi = (float) (komi == 0.0 ? 0.0 : komi);
     }
   }
 
@@ -3615,6 +3612,7 @@ public class Board {
     private final int boardWidth;
     private final int boardHeight;
     private final boolean blackToPlay;
+    private final Optional<Double> gameKomi;
     private final Leelaz.PositionRestore positionRestore;
     private final Runnable restore;
     private final Runnable discard;
@@ -3643,6 +3641,7 @@ public class Board {
       this.boardWidth = Board.boardWidth;
       this.boardHeight = Board.boardHeight;
       this.blackToPlay = targetNode.getData().blackToPlay;
+      this.gameKomi = owner.captureCurrentGameKomi();
       this.positionRestore = positionRestore;
       this.restore = restore;
       this.discard = discard;
@@ -3685,7 +3684,11 @@ public class Board {
             owner.submitOrdinaryEngineForwarding(
                 primaryEngine,
                 () -> {
-                  positionRestore.execute(restore);
+                  positionRestore.execute(
+                      () -> {
+                        restore.run();
+                        sendKomiChangedMeanwhile();
+                      });
                   return true;
                 });
         if (!submitted) {
@@ -3698,6 +3701,21 @@ public class Board {
         return !confirmed;
       } finally {
         if (!confirmed) discardPendingPonder();
+      }
+    }
+
+    /** The restore brings the komi that the game had when it was prepared. */
+    private void sendKomiChangedMeanwhile() {
+      synchronized (owner) {
+        Optional<Double> komi = owner.captureCurrentGameKomi();
+        if (komi.isEmpty() || komi.equals(gameKomi)) return;
+        String command = "komi " + komi.get();
+        Runnable send = () -> {
+          replayRootCommand(primaryEngine, command);
+          if (capturedMirror != null) replayRootCommand(capturedMirror, command);
+        };
+        if (primaryEngineGeneration < 0) send.run();
+        else Lizzie.runIfPrimaryEngine(primaryEngine, primaryEngineGeneration, send);
       }
     }
 
