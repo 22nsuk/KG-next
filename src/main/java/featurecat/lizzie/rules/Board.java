@@ -3697,7 +3697,8 @@ public class Board {
    * Brings the captured engines to the position that was current when it was created. It is the one
    * place that decides whether what was captured still holds when its turn comes. Another selection
    * of PRIMARY, board or position ends it, because whoever changed that restores the engine anew.
-   * Nobody does so for a changed komi, so the new one follows the commands. The handicap changes
+   * Nobody does so for a changed komi, so the new one follows the commands. Each command checks the
+   * selection once more before it is written, since the dispatcher may write it. The handicap changes
    * only with the board. Rules are not among the commands, so no choice of them is taken back.
    */
   private static final class HistoryNavigationRestore {
@@ -3760,9 +3761,13 @@ public class Board {
       return this;
     }
 
+    private boolean selectionIsCurrent() {
+      return primaryEngineGeneration < 0
+          || Lizzie.capturePrimaryEngineGeneration(primaryEngine) == primaryEngineGeneration;
+    }
+
     private boolean capturedPrimaryIsCurrent() {
-      return (primaryEngineGeneration < 0
-              || Lizzie.capturePrimaryEngineGeneration(primaryEngine) == primaryEngineGeneration)
+      return selectionIsCurrent()
           && Lizzie.board == owner
           && owner.getContextRevision() == boardRevision
           && (!secondarySlot || primaryEngine == Lizzie.leelaz2)
@@ -3800,6 +3805,11 @@ public class Board {
         }
         confirmed = positionRestore.confirmAndPublish(this::publishConfirmedPosition);
         return !confirmed;
+      } catch (RuntimeException failure) {
+        // The commands that were not written yet are dropped with their selection. As for a restore
+        // that starts too late, the new selection restores the board itself.
+        if (selectionIsCurrent()) throw failure;
+        return true;
       } finally {
         if (!confirmed) discardPendingPonder();
       }

@@ -1589,6 +1589,44 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** The recovery owns PRIMARY as it asks for the analysis, so it does not wait to write it. */
+  @Test
+  void thePreviousPrimaryIsBackAlthoughItsAnalysisIsNotWrittenYet(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      Map<String, OrderedStartLeelaz> created = pair.orderStarts();
+      pair.replaceBoth("A", "B");
+      OrderedStartLeelaz primary = created.get("A");
+      assertSame(primary, Lizzie.leelaz);
+      primary.isKatago = false;
+      primary.Pondering();
+      CountDownLatch left = primary.leaveNextAnalysisToTheDispatcher();
+      // A missing program would open the settings, and that stops the analysis.
+      String java = pair.command.substring(0, pair.command.indexOf(" -cp "));
+      created.get("B").setEngineCommand(java + " -version");
+      created.get("B").mayStart.countDown();
+      pair.failToSwitch(1, true);
+      assertTrue(left.await(10, TimeUnit.SECONDS));
+      awaitCondition(
+          () -> {
+            try {
+              return activeFailedRollbackRecovery(pair.manager) == null;
+            } catch (Exception failure) {
+              throw new AssertionError(failure);
+            }
+          });
+      assertSame(primary, Lizzie.leelaz);
+      assertTrue(primary.isLoaded());
+      assertFalse(RunningPair.analyzesAfter(pair.state.commandLog, "play W Q4"));
+      Object reader = primary.engineIncarnationSnapshot();
+      assertTrue(primary.suppressesGlobalEnginePresentation(reader));
+
+      primary.letTheDispatcherWrite();
+      awaitCondition(() -> RunningPair.analyzesAfter(pair.state.commandLog, "play W Q4"));
+      awaitCondition(() -> !primary.suppressesGlobalEnginePresentation(reader));
+    }
+  }
+
   /** Statements of an engine that loads, but does not take the rules of the board. */
   private static final Map<String, String> RULES_ENGINE_ANSWERS =
       Map.of(
@@ -2578,6 +2616,20 @@ class EngineManagerLifecycleReservationTest {
           .filter(line -> line.startsWith("komi "))
           .reduce((earlier, later) -> later)
           .orElse("");
+    }
+
+    /** Whether an analysis was asked for after the last time that this command was sent. */
+    private static boolean analyzesAfter(Path log, String command) {
+      try {
+        List<String> sent =
+            Files.readAllLines(log).stream().map(line -> line.replaceFirst("^\\d+ ", "")).toList();
+        int last = sent.lastIndexOf(command);
+        assertTrue(last >= 0, () -> command + " was not sent: " + sent);
+        return sent.subList(last + 1, sent.size()).stream()
+            .anyMatch(line -> line.startsWith("lz-analyze "));
+      } catch (IOException failure) {
+        throw new java.io.UncheckedIOException(failure);
+      }
     }
 
     private long timesSent(String command) {
@@ -11656,6 +11708,57 @@ class EngineManagerLifecycleReservationTest {
       onReservation = null;
       if (once != null) once.run();
       return super.beginExclusiveGtpLifecycleReservation(owner);
+    }
+
+    private volatile CountDownLatch analysisLeft;
+
+    /** Another thread is in the analysis fence then, and the dispatcher does not run yet. */
+    private CountDownLatch leaveNextAnalysisToTheDispatcher() {
+      return analysisLeft = new CountDownLatch(1);
+    }
+
+    private void letTheDispatcherWrite() throws ReflectiveOperationException {
+      ((AtomicBoolean) getLeelazField(this, "eventDispatchCommandScheduled")).set(false);
+      // Not with a command: one that follows an analysis in the queue replaces it.
+      Method send = Leelaz.class.getDeclaredMethod("trySendCommandFromQueue");
+      send.setAccessible(true);
+      send.invoke(this);
+    }
+
+    @Override
+    public void ponder() {
+      CountDownLatch left = analysisLeft;
+      if (left == null || !Lizzie.ownsPrimaryEngine()) {
+        super.ponder();
+        return;
+      }
+      analysisLeft = null;
+      CountDownLatch entered = new CountDownLatch(1);
+      CountDownLatch asked = new CountDownLatch(1);
+      Thread other =
+          new Thread(
+              () -> {
+                EngineManager.enterAnalysisOutput();
+                try {
+                  entered.countDown();
+                  asked.await();
+                } catch (InterruptedException interrupted) {
+                  throw new IllegalStateException(interrupted);
+                } finally {
+                  EngineManager.leaveAnalysisOutput();
+                }
+              });
+      other.start();
+      try {
+        assertTrue(entered.await(10, TimeUnit.SECONDS));
+        ((AtomicBoolean) getLeelazField(this, "eventDispatchCommandScheduled")).set(true);
+        super.ponder();
+      } catch (InterruptedException | ReflectiveOperationException failure) {
+        throw new AssertionError(failure);
+      } finally {
+        asked.countDown();
+      }
+      left.countDown();
     }
 
     private void holdNextStart() {
