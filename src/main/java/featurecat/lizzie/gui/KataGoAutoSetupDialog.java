@@ -386,6 +386,8 @@ public class KataGoAutoSetupDialog extends JDialog {
   private final JFontButton btnStopDownload = new JFontButton();
   private final JFontButton btnClose = new JFontButton();
   private WeightCatalogMode weightCatalogMode = WeightCatalogMode.OFFICIAL;
+  /** The row this window last selected on its own; any other selected row is the user's pick. */
+  private String automaticWeightKey;
   private BenchmarkDisplayState benchmarkDisplayState = BenchmarkDisplayState.IDLE;
   private String benchmarkTransientStatus = "";
   private long benchmarkOperation;
@@ -3782,9 +3784,15 @@ public class KataGoAutoSetupDialog extends JDialog {
     if (disposed) return;
     WeightCatalogEntry previousSelection = weightCatalogList.getSelectedValue();
     remoteWeightInfos = infos == null ? Collections.<RemoteWeightInfo>emptyList() : infos;
-    if (previousSelection != null && previousSelection.remoteInfo == null) {
-      // A custom weight stays selected; one that these answers list moves to the official tab.
-      selectLocalWeight(previousSelection.localPath);
+    if (weightCatalogMode == WeightCatalogMode.CUSTOM) {
+      if (previousSelection != null
+          && !previousSelection.stableKey().equals(automaticWeightKey)) {
+        // The pick stays selected; one that this answer lists moves to the official tab.
+        selectLocalWeight(previousSelection.localPath);
+      } else {
+        weightCatalogList.clearSelection();
+        rebuildWeightCatalog(null);
+      }
     } else {
       RemoteWeightInfo preferred =
           previousSelection == null
@@ -5987,6 +5995,8 @@ public class KataGoAutoSetupDialog extends JDialog {
 
     if (!selectWeightCatalogEntry(selectionKey)) {
       selectCurrentOrPreferredWeight();
+      WeightCatalogEntry automatic = weightCatalogList.getSelectedValue();
+      automaticWeightKey = automatic == null ? null : automatic.stableKey();
     }
     boolean empty = weightCatalogModel.isEmpty();
     lblWeightCatalogEmpty.setText(
