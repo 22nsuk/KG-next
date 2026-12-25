@@ -23,6 +23,7 @@ import javax.swing.text.JTextComponent;
 /** Main-window owner for search, shortcut isolation, and the final navigation admission. */
 final class FunctionSearchController implements KeyEventDispatcher {
   private static final long FOCUS_RETURN_LIMIT_NANOS = TimeUnit.SECONDS.toNanos(1);
+  private static final int CHECKS_AFTER_LIMIT = 5;
 
   private final LizzieFrame owner;
   private final int shortcutMask = Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx();
@@ -101,14 +102,18 @@ final class FunctionSearchController implements KeyEventDispatcher {
       String id, Window anchor, Component previousFocus) {
     cancelPendingActivation();
     long start = System.nanoTime();
+    int[] checksAfterLimit = {0};
     pendingActivation =
         new javax.swing.Timer(
             20,
             event -> {
               if (event.getSource() != pendingActivation) return;
               // The window may never get the focus, for example behind another application.
+              // After a long pause the focus events can still be waiting behind this one, so the
+              // limit alone does not tell that they will not come.
               if (!focusReturned(anchor, previousFocus)
-                  && System.nanoTime() - start < FOCUS_RETURN_LIMIT_NANOS) return;
+                  && (System.nanoTime() - start < FOCUS_RETURN_LIMIT_NANOS
+                      || ++checksAfterLimit[0] < CHECKS_AFTER_LIMIT)) return;
               cancelPendingActivation();
               if (!owner.isDisplayable()) return;
               String reason = activate(id, anchor);

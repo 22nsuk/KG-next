@@ -41,6 +41,7 @@ import java.util.ResourceBundle;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import javax.imageio.ImageIO;
@@ -52,6 +53,7 @@ import javax.swing.JDialog;
 import javax.swing.JList;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
+import javax.swing.Timer;
 import org.junit.jupiter.api.Test;
 
 /** Exercises production function-search input with real mouse and keyboard events. */
@@ -900,7 +902,10 @@ public final class FunctionSearchInputTest {
     runOnEdtAction(settings::dispose);
   }
 
-  /** The window that never gets the focus back must not hold the choice longer after a busy EDT. */
+  /**
+   * A choice whose focus never comes back must not wait longer after a busy EDT, nor open at the
+   * first check after it. This counts the checks, so a slow machine does not change the result.
+   */
   private static void exerciseActivationLimit(Robot robot, Evidence evidence) throws Exception {
     FunctionSearchDialog dialog = openFocusedSearch(robot, "search with a lost focus return");
     JTextField input = searchInput(dialog);
@@ -910,29 +915,40 @@ public final class FunctionSearchInputTest {
     Object controller = controllerField.get(Lizzie.frame);
     Field pending = FunctionSearchController.class.getDeclaredField("pendingActivation");
     pending.setAccessible(true);
+    AtomicReference<Timer> waiting = new AtomicReference<>();
+    AtomicInteger checks = new AtomicInteger();
+    // Stays in the event queue, so no pause can hide the wait: opening takes several checks.
+    Runnable busyOnceWaiting =
+        new Runnable() {
+          @Override
+          public void run() {
+            try {
+              Timer timer = (Timer) pending.get(controller);
+              if (timer == null) {
+                SwingUtilities.invokeLater(this);
+                return;
+              }
+              Thread.sleep(1_200);
+              timer.addActionListener(event -> checks.incrementAndGet());
+              waiting.set(timer);
+            } catch (ReflectiveOperationException | InterruptedException error) {
+              throw new AssertionError(error);
+            }
+          }
+        };
     try {
       runOnEdtAction(
           () -> {
             Lizzie.frame.setFocusableWindowState(false);
             choose(input, results, TARGET);
+            SwingUtilities.invokeLater(busyOnceWaiting);
           });
-      await(
-          () -> {
-            try {
-              return pending.get(controller) != null;
-            } catch (IllegalAccessException error) {
-              throw new AssertionError(error);
-            }
-          },
-          "waiting choice",
-          UI_TIMEOUT_MILLIS);
-      runOnEdtAction(() -> Thread.sleep(1_200));
-      long busyEnd = System.nanoTime();
-      while (pending.get(controller) != null) Thread.sleep(5);
-      long extra = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - busyEnd);
-      evidence.put("activation.limit-is-elapsed-time", Boolean.toString(extra < 500));
-      if (extra >= 500) {
-        throw new AssertionError("the choice waited another " + extra + "ms after a busy EDT");
+      await(() -> waiting.get() != null, "choice waiting for the focus", UI_TIMEOUT_MILLIS);
+      await(() -> !waiting.get().isRunning(), "end of the focus wait", UI_TIMEOUT_MILLIS);
+      boolean limited = checks.get() > 1 && checks.get() < 25;
+      evidence.put("activation.limit-is-elapsed-time", Boolean.toString(limited));
+      if (!limited) {
+        throw new AssertionError("the choice opened at check " + checks + " after a busy EDT");
       }
     } finally {
       runOnEdtAction(() -> Lizzie.frame.setFocusableWindowState(true));
