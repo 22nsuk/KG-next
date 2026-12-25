@@ -1386,7 +1386,7 @@ class OnlineDialogLatePacketTest {
 
   @Test
   void theRoomIsAskedOnceForTheTimeThatAnEngineGameWasStarting() throws Exception {
-    WebSocketClient first = openBinary(1);
+    WebSocketClient first = openRefusedBinary();
     set("refreshTime", 1);
     receive(first, binaryAnswer());
     var feed = new OpenFeed();
