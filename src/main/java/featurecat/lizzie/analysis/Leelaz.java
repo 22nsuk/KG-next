@@ -400,6 +400,10 @@ public class Leelaz {
 
   // genmove
   public volatile boolean isThinking = false;
+  /**
+   * The board changes by a move that this engine is not to be told: its own reply to a console
+   * command, or one that a HumanSL game or board recognition places.
+   */
   public boolean isInputCommand = false;
 
   private final Object parameterReadLock = new Object();
@@ -8489,14 +8493,6 @@ public class Leelaz {
           isThinking = false;
           return;
         }
-        if (isInputCommand && manualGenmoveRequestOwner == null) {
-          //	getGenmoveInfoPrevious = true;
-          Lizzie.board.place(params[1]);
-          if (isPondering) ponder();
-          else {
-            nameCmdfornoponder();
-          }
-        }
         AwaitedEngineMove awaited = awaitedMoveReply;
         awaitedMoveReply = null;
         if (awaited == null) {
@@ -8505,9 +8501,6 @@ public class Leelaz {
         } else {
           String reply = params.length > 1 ? params[1] : "";
           awaitedReply = () -> settleAwaitedReply(awaited, reply, shouldStopPonder);
-        }
-        if (isInputCommand && manualGenmoveRequestOwner == null) {
-          isInputCommand = false;
         }
       } else if (line.startsWith("=")) {
         isCommandLine = true;
@@ -8525,14 +8518,6 @@ public class Leelaz {
               commandLists.clear();
             }
           }
-        }
-        if (isInputCommand && manualGenmoveRequestOwner == null) {
-          //	getGenmoveInfoPrevious = true;
-          Lizzie.board.place(params[1]);
-          if (isPondering) ponder();
-          else this.nameCmdfornoponder();
-          isInputCommand = false;
-          isThinking = false;
         }
         if (isSettingHandicap) {
           Lizzie.board.hasStartStone = true;
@@ -8559,10 +8544,6 @@ public class Leelaz {
           }
           Lizzie.frame.refresh();
         } else if (isThinking && !isPondering && manualGenmoveRequestOwner == null) {
-          if (isInputCommand) {
-            Lizzie.board.place(params[1]);
-            togglePonder();
-          }
           PendingResponseHandler answered = peekPendingResponseHandler(line);
           AwaitedEngineMove awaited =
               answered != null && answered.handler instanceof AwaitedEngineMove
@@ -8572,9 +8553,6 @@ public class Leelaz {
           else {
             String reply = params[1];
             awaitedReply = () -> settleAwaitedReply(awaited, reply, false);
-          }
-          if (isInputCommand) {
-            isInputCommand = false;
           }
         }
         startupCommandAction =
