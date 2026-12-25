@@ -9,6 +9,7 @@ import featurecat.lizzie.logging.ExportSanitizer;
 import featurecat.lizzie.logging.LoggingRuntime;
 import featurecat.lizzie.logging.ObservationText;
 import featurecat.lizzie.logging.PersistenceSanitizer;
+import featurecat.lizzie.logging.SharedCommand;
 import featurecat.lizzie.util.CommandLaunchHelper;
 import featurecat.lizzie.util.EngineThreadPolicy;
 import featurecat.lizzie.util.HiddenEngineCommand;
@@ -70,6 +71,9 @@ public class EngineFailedMessage extends JDialog {
       Pattern.compile("(?i)([\\\"'])(\\s*" + SENSITIVE_KEY + "\\b\\s*[:=]\\s*)");
   private static final Pattern SENSITIVE_ASSIGNMENT_START =
       Pattern.compile("(?i)\\b" + SENSITIVE_KEY + "\\b[\\\"']?\\s*[:=]\\s*");
+  /** The sanitizer hides an override account with all that follows it in the line. */
+  private static final Pattern REDACTED_ACCOUNT_START =
+      Pattern.compile("(?i)\\busername\\s*=\\s*(?=" + REDACTED_VALUE + ")");
   private static final Pattern SENSITIVE_FLAG_START =
       Pattern.compile("(?i)(?<!\\S)(?:-{1,2}|/)" + SENSITIVE_KEY + "\\b(?:\\s*[:=]\\s*|\\s+)");
   private static final int MAX_SUMMARY_FINDINGS = 16;
@@ -203,7 +207,7 @@ public class EngineFailedMessage extends JDialog {
     // from the metadata-only shared snapshot of an SSH connection.
     showDialog(
         () -> new EngineFailedMessage(
-            commands, sanitizer.sanitize(configuredCommand), EngineCommandVisibility.VISIBLE,
+            commands, sanitizer.sanitize(SharedCommand.of(configuredCommand).text()), EngineCommandVisibility.VISIBLE,
             ssh, sanitizer.sanitize(message),
             cmdDiagnosticBatchLine(commands, configuredCommand, EngineCommandVisibility.VISIBLE, allowCmd && !ssh),
             false, true, null),
@@ -869,6 +873,13 @@ public class EngineFailedMessage extends JDialog {
       closingQuote = "";
     }
 
+    Matcher account = REDACTED_ACCOUNT_START.matcher(text);
+    if (account.find() && account.start() < firstStart) {
+      firstStart = account.start();
+      valueStart = account.end();
+      closingQuote = "";
+    }
+
     Matcher flag = SENSITIVE_FLAG_START.matcher(text);
     if (flag.find() && flag.start() < firstStart) {
       valueStart = flag.end();
@@ -887,7 +898,8 @@ public class EngineFailedMessage extends JDialog {
 
   /** The command pane shows the same placeholder as every other view of a hidden command. */
   static String displayedCommand(String command, EngineCommandVisibility visibility) {
-    return visibility.isHidden() ? Lizzie.resourceBundle.getString("Leelaz.encryption") : command;
+    return visibility.isHidden() ? Lizzie.resourceBundle.getString("Leelaz.encryption")
+        : SharedCommand.of(command).text();
   }
 
   static void writeCmdDiagnosticFiles(Path directory, String approvedCommand, boolean isGtpEngine)
@@ -931,7 +943,10 @@ public class EngineFailedMessage extends JDialog {
         || (!configured.isEmpty() && !isDirectCmdDiagnostic(configured))) {
       return null;
     }
-    return buildDiagnosticCommand(launched);
+    // A command without its account would not reproduce the failure, and a file must not hold one.
+    return SharedCommand.of(launched).holdsAccount() || SharedCommand.of(configured).holdsAccount()
+        ? null
+        : buildDiagnosticCommand(launched);
   }
 
   private static boolean isDirectCmdDiagnostic(List<String> arguments) {

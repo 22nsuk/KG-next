@@ -7305,9 +7305,10 @@ public final class KataGoRuntimeHelper {
               files.anyMatch(
                   path -> {
                     String name = path.getFileName().toString();
-                    return Files.isRegularFile(path)
-                        && name.startsWith(prefix)
-                        && name.endsWith(suffix);
+                    // The name first: on Windows, a look at every file of the PATH takes seconds.
+                    return name.startsWith(prefix)
+                        && name.endsWith(suffix)
+                        && Files.isRegularFile(path);
                   });
           if (found) {
             return true;

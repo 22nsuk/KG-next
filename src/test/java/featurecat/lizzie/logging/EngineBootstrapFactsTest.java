@@ -553,4 +553,18 @@ class EngineBootstrapFactsTest {
   private static String quote(Path path) {
     return "\"" + path.toAbsolutePath().normalize() + "\"";
   }
+
+  @org.junit.jupiter.api.Test
+  void aCommandWithAnAccountNamesOnlyAKnownProvider() {
+    String command = "katago contribute -override-config onnxProvider=%s,username=me,password=x";
+    String plain = "katago gtp -override-config onnxProvider=%s";
+    assertEquals("openvino", provider(command.formatted("OpenVINO")));
+    assertEquals(EngineBootstrapFacts.UNKNOWN, provider(command.formatted("opnvino")));
+    assertEquals("opnvino", provider(plain.formatted("opnvino")));
+    assertEquals("opnvino", provider("katago gtp onnxProvider=opnvino"));
+  }
+
+  private static String provider(String command) {
+    return EngineBootstrapFacts.fromCommand(command, "test").onnxProvider();
+  }
 }

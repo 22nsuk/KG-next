@@ -198,6 +198,10 @@ DESKTOP_TESTS = {
     "featurecat.lizzie.gui.VariationPreviewVisibilityTest": TestSelection((
         "candidateMarkersRemainUntilCompletePreviewAndCancellationRejectsOldImages",
     )),
+    "featurecat.lizzie.gui.KataGoAutoSetupCatalogRegressionTest": TestSelection((
+        "answerDuringAClickStartsNoOtherDownload",
+        "answerWhileTheUserDeselectsIsNoPick",
+    )),
     "featurecat.lizzie.gui.OfficialStrongestModelDesktopTest": TestSelection((
         "refreshedStrongestIsOptionalAndNeverReplacesTheActiveUserProfile",
     )),
