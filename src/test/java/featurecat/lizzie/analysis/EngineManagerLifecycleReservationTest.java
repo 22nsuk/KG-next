@@ -1179,13 +1179,19 @@ class EngineManagerLifecycleReservationTest {
     "added, ends when asked", "in place of another, ends when asked", "restarted, ends when asked",
     // The board has rules, so the start first gives them to the engine and sends no position.
     "added, knows no rules", "in place of another, knows no rules", "restarted, knows no rules",
-    "added, refuses the rules", "added, ends as it lists its commands", "added, lists no commands"
+    "added, refuses the rules", "added, ends as it lists its commands", "added, lists no commands",
+    // It stays selected and runs, but the restore of the primary does not depend on it.
+    "restarted, refuses positions too"
   })
   void thePrimaryGetsTheMoveAfterTheStartOfTheSecondaryFailed(
       String secondary, String program, @org.junit.jupiter.api.io.TempDir Path root)
       throws Exception {
     try (RunningPair pair = new RunningPair(root, "P", "S")) {
-      pair.state.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
+      BoardData start = BoardData.empty(19, 19);
+      // Only a board with stones before its first move is sent as a position.
+      if (program.equals("refuses positions too")) start.stones[0] = Stone.BLACK;
+      pair.state.board.setHistory(new BoardHistoryList(start));
+      pair.state.board.getHistory().add(moveNode(15, 15, Stone.WHITE, true, 1));
       Map<String, OrderedStartLeelaz> created = pair.orderStarts();
       pair.replaceBoth("A", "B", "C");
       OrderedStartLeelaz started = created.get("B");
@@ -1201,7 +1207,7 @@ class EngineManagerLifecycleReservationTest {
       Leelaz primary = Lizzie.leelaz;
       try {
         synchronized (Lizzie.board) {
-          Lizzie.board.getHistory().add(moveNode(2, 2, Stone.BLACK, false, 1));
+          Lizzie.board.getHistory().add(moveNode(2, 2, Stone.BLACK, false, 2));
         }
         primary.playMove(Stone.BLACK, "C17", true, false);
         assertEquals(0, pair.timesSent("play B C17"));
@@ -1230,19 +1236,81 @@ class EngineManagerLifecycleReservationTest {
           () -> "the start did not fail",
           30);
 
-      awaitCondition(() -> pair.timesSent("play B C17") > 0);
+      primary.isKatago = false;
+      awaitCondition(() -> primary.genmove("W", false));
+      awaitCondition(() -> pair.timesSent("genmove W") > 0);
       assertSame(primary, Lizzie.leelaz);
       assertTrue(primary.isLoaded());
+      assertEquals(
+          List.of("play W Q4", "play B C17", "genmove W"), pair.movesSentSinceTheLastClear());
+    }
+  }
+
+  /** The failure is shown before the restore has its turn, and the user can ask at once. */
+  @ParameterizedTest
+  @CsvSource({"game, false", "console, false", "game, true", "console, true"})
+  void thePrimaryAnswersNoMoveUntilItHasTheBoardAfterTheStartFailed(
+      String asks, boolean plays, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.state.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
+      Map<String, OrderedStartLeelaz> created = pair.orderStarts();
+      pair.replaceBoth("A", "B", "C");
+      OrderedStartLeelaz started = created.get("B");
+      Thread request = pair.requestHeldSecondary("added", started);
+      Leelaz primary = Lizzie.leelaz;
       primary.isKatago = false;
-      assertTrue(primary.genmove("W", false));
-      awaitCondition(() -> pair.timesSent("genmove W") > 0);
-      try (Stream<String> sent = Files.lines(pair.state.commandLog)) {
-        List<String> asked =
-            sent.map(line -> line.replaceFirst("^\\d+ ", ""))
-                .filter(line -> line.equals("play B C17") || line.equals("genmove W"))
-                .toList();
-        assertEquals("play B C17", asked.get(0));
+      CountDownLatch mayRestore = new CountDownLatch(1);
+      pair.restoreQueue()
+          .submit(
+              () -> {
+                mayRestore.await();
+                return null;
+              });
+      java.util.concurrent.Callable<Boolean> genmove =
+          () ->
+              asks.equals("game")
+                  ? primary.genmove("W", false)
+                  : primary.sendRawConsoleCommand("genmove W");
+      try {
+        try {
+          synchronized (Lizzie.board) {
+            Lizzie.board.getHistory().add(moveNode(2, 2, Stone.BLACK, false, 1));
+          }
+          started.setEngineCommand(root.resolve("missing").toString());
+        } finally {
+          started.mayStart.countDown();
+          request.join();
+        }
+        awaitCondition(
+            () ->
+                pair.manager.engineSwitchUiSnapshot(false).phase()
+                        == EngineManager.EngineSwitchUiPhase.FAILED
+                    && !RunningPair.isBeingSynchronized(primary));
+        assertFalse(genmove.call());
+        if (plays) {
+          synchronized (Lizzie.board) {
+            Lizzie.board.getHistory().add(moveNode(3, 3, Stone.WHITE, true, 2));
+            primary.playMove(Stone.WHITE, "D16", true, true);
+          }
+          assertFalse(genmove.call());
+        }
+      } finally {
+        mayRestore.countDown();
       }
+      awaitCondition(
+          () -> {
+            try {
+              return genmove.call();
+            } catch (Exception failure) {
+              throw new AssertionError(failure);
+            }
+          });
+      awaitCondition(() -> pair.timesSent("genmove W") > 0);
+      assertEquals(
+          plays
+              ? List.of("play B C17", "play W D16", "genmove W")
+              : List.of("play B C17", "genmove W"),
+          pair.movesSentSinceTheLastClear());
     }
   }
 
@@ -1254,6 +1322,7 @@ class EngineManagerLifecycleReservationTest {
               "if (c.equals(\"list_commands\")) body += \"\\nkata-get-rules\\nkata-set-rules\";"
                   + " if (c.startsWith(\"kata-set-rules\")) ok = false;",
           // Later than it is loaded, so the start has come to the rules.
+          "refuses positions too", "if (c.startsWith(\"loadsgf\")) ok = false;",
           "ends as it lists its commands",
               "if (c.equals(\"list_commands\")) { Thread.sleep(1500); return; }",
           "lists no commands", "if (c.equals(\"list_commands\")) continue;");
@@ -1278,6 +1347,7 @@ class EngineManagerLifecycleReservationTest {
   @ParameterizedTest
   @CsvSource({
     "nothing changed, false",
+    "nothing changed while an earlier restore is due, true",
     "a move just after the updates stopped, true",
     "a move after the start succeeded, false",
     "a move of an engine game, false"
@@ -1303,6 +1373,11 @@ class EngineManagerLifecycleReservationTest {
             }
           };
       if (what.equals("a move just after the updates stopped")) secondary.onReservation = move;
+      boolean due = what.equals("nothing changed while an earlier restore is due");
+      if (due) {
+        move.run();
+        primary.beginMissedMoveRestore();
+      }
       EngineManager.InitialEngineStartupSynchronization start =
           EngineManager.InitialEngineStartupSynchronization.capture(
               null, secondary, primary, Lizzie.board, false, false);
@@ -1324,8 +1399,10 @@ class EngineManagerLifecycleReservationTest {
       long sent = pair.timesSent("clear_board");
 
       start.close();
+      if (due) primary.endMissedMoveRestore();
 
       pair.settle("komi 4.5");
+      assertFalse(primary.awaitsMissedMoves());
       assertEquals(restores, pair.timesSent("clear_board") > sent);
       assertEquals(restores, pair.timesSent("play B C17") > 0);
     }
@@ -2188,11 +2265,30 @@ class EngineManagerLifecycleReservationTest {
 
     /** Until the engines have what the board had queued. The command must be a new one. */
     private void settle(String command) throws Exception {
-      Field queue = Board.class.getDeclaredField("HISTORY_RESTORE_EXECUTOR");
-      queue.setAccessible(true);
-      ((java.util.concurrent.ExecutorService) queue.get(null)).submit(() -> {}).get();
+      restoreQueue().submit(() -> {}).get();
       Lizzie.leelaz.sendCommand(command);
       awaitCondition(() -> timesSent(command) == 2);
+    }
+
+    private static java.util.concurrent.ExecutorService restoreQueue() throws Exception {
+      Field queue = Board.class.getDeclaredField("HISTORY_RESTORE_EXECUTOR");
+      queue.setAccessible(true);
+      return (java.util.concurrent.ExecutorService) queue.get(null);
+    }
+
+    /**
+     * What the primary was told and asked for, from the board it was last given anew. A request
+     * counts once: it is made again until it is taken, and another engine of the pair logs it too.
+     */
+    private List<String> movesSentSinceTheLastClear() throws IOException {
+      List<String> sent =
+          Files.readAllLines(state.commandLog).stream()
+              .map(line -> line.replaceFirst("^\\d+ ", ""))
+              .toList();
+      return sent.subList(sent.lastIndexOf("clear_board") + 1, sent.size()).stream()
+          .filter(line -> line.startsWith("play ") || line.startsWith("genmove "))
+          .distinct()
+          .toList();
     }
 
     private long timesSent(String command) {
