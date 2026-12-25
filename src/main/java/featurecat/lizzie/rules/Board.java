@@ -1067,16 +1067,19 @@ public class Board {
 
   /**
    * Handicap and setup stones are in the first node, so a game may have no other. The only copy of
-   * a game may also be behind a trial or an undo. Clearing the board drops both. The board of an
-   * online game has the size of its room, also before the first move.
+   * a game may also be behind a trial, an undo or a redo. Clearing the board drops them. The board
+   * of an online game has the size of its room, also before the first move. Whose komi the board has
+   * is another question: {@link GameInfo#hasOwnKomi}.
    */
   public synchronized boolean hasNothingToKeep() {
     boolean behindTrial = Lizzie.frame != null && Lizzie.frame.getTrialSnapshot() != null;
     return history != null
         && history.isEmptyBoard()
+        && !history.getStart().next(true).isPresent()
         && history.noStoneBoard()
         && !behindTrial
         && !canUndoEdit()
+        && !canRedoEdit()
         && !LizzieFrame.urlSgf;
   }
 
@@ -1085,11 +1088,7 @@ public class Board {
    * or not the file recorded one, and so does a komi that the user chose on an empty board.
    */
   public synchronized boolean takesEngineKomi() {
-    if (!hasNothingToKeep()) return false;
-    GameInfo info = history.getGameInfo();
-    return !info.isLoaded()
-        && !info.changedKomi
-        && !history.getStart().next(true).isPresent();
+    return hasNothingToKeep() && !history.getGameInfo().hasOwnKomi();
   }
 
   /**
@@ -1110,7 +1109,7 @@ public class Board {
     NONE,
     /** Only one that the user chose. */
     CHOSEN,
-    /** One that the user chose or that belongs to a loaded game. */
+    /** Only one that belongs to the game. */
     OWN,
     /** Always, because the same game goes on. */
     ANY;
@@ -1119,7 +1118,7 @@ public class Board {
       return switch (this) {
         case NONE -> false;
         case CHOSEN -> info.changedKomi;
-        case OWN -> info.changedKomi || info.isLoaded();
+        case OWN -> info.hasOwnKomi();
         case ANY -> true;
       };
     }
@@ -5205,6 +5204,7 @@ public class Board {
         // Equal-area rectangles can have identical stone arrays and different replay coordinates.
         diff = history.sync(source,
             geometryChanged || history.getGameInfo().rulesMetadataRevision() != scoringRevision);
+        history.getGameInfo().forgetRecord();
         if (geometryChanged) {
           syncBoardDimensions(geometry.width(), geometry.height());
           cleanedittemp();
@@ -5480,6 +5480,7 @@ public class Board {
         prepare.accept(history);
         resume = capturePonderForHistoryReplacement();
         cleanedittemp();
+        newList.getGameInfo().forgetRecord();
         installHistory(newList);
         syncBoardDimensionsWithHistory(newList);
         syncBoardKataFlagsWithHistory(newList);
