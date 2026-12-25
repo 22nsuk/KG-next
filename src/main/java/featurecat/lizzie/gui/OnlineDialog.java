@@ -1777,7 +1777,7 @@ public class OnlineDialog extends JDialog {
     client.connect();
   }
 
-  /** Also stops a feed that is still connecting. */
+  /** Does nothing to a feed that is still connecting; that one is closed when it opens. */
   private static void closeFeed() {
     WebSocketClient feed = client;
     client = null;
@@ -1823,7 +1823,7 @@ public class OnlineDialog extends JDialog {
     try {
       feed.send(request);
     } catch (WebsocketNotConnectedException closedMeanwhile) {
-      // The next periodic request opens the feed again.
+      // The next periodic request opens the feed again. There is none yet after the first request.
     }
   }
 
