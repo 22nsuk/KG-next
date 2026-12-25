@@ -211,6 +211,59 @@ class MoreEnginesDraftTest {
   }
 
   @Test
+  void pastedLineBreaksSeparateTheArgumentsOfALocalCommandOnly() throws Exception {
+    String pasted = "katago gtp\n-model a.bin.gz\n-config b.cfg";
+    String oneLine = "katago gtp -model a.bin.gz -config b.cfg";
+    SwingUtilities.invokeAndWait(
+        () -> {
+          clickRow(0);
+          editor.command.setText(pasted);
+          editor.save.doClick();
+          assertEquals(oneLine, Utils.getEngineData().get(0).commands);
+          clickRow(0);
+          assertEquals(oneLine, editor.command.getText());
+
+          for (String remote : List.of("ssh host cd kg\n./katago gtp", "cd kg \n./katago gtp")) {
+            editor.command.setText(remote);
+            editor.chkRemoteEngine.setSelected(!remote.startsWith("ssh"));
+            editor.save.doClick();
+            assertEquals(remote, Utils.getEngineData().get(0).commands);
+          }
+        });
+  }
+
+  @Test
+  void renamingAnEntryKeepsItsLineBreaksAndGtpConfiguration() throws Exception {
+    String command = "katago gtp\n-model a.bin.gz";
+    EngineData engine = new EngineData();
+    engine.name = "local";
+    engine.commands = command;
+    engine.gtpConfigurationProtocol = "test";
+    engine.gtpConfigurationProfile = new org.json.JSONObject().put("kept", true);
+    Utils.saveEngineSettings(new ArrayList<>(List.of(engine)));
+    SwingUtilities.invokeAndWait(
+        () -> {
+          clickRow(0);
+          // A prompt to save would throw here: the test has no display.
+          clickRow(1);
+          clickRow(0);
+          editor.txtName.setText("renamed");
+          editor.save.doClick();
+          EngineData renamed = Utils.getEngineData().get(0);
+          assertEquals("renamed", renamed.name);
+          assertEquals(command, renamed.commands);
+          assertTrue(renamed.gtpConfigurationProfile.getBoolean("kept"));
+
+          editor.command.setText(command + " -config b.cfg");
+          editor.save.doClick();
+          assertEquals(
+              "katago gtp -model a.bin.gz -config b.cfg", Utils.getEngineData().get(0).commands);
+          // Saving again finds nothing changed.
+          clickRow(1);
+        });
+  }
+
+  @Test
   void renamingManagedEntryPreservesOwnershipButEditingCommandRevokesIt() throws Exception {
     SwingUtilities.invokeAndWait(
         () -> {
