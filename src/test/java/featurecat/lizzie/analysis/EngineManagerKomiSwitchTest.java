@@ -28,6 +28,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
 import javax.swing.JTextField;
@@ -36,7 +37,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /** Switching from an engine whose own komi is 7.5 to one whose own komi is 6.5. */
@@ -64,6 +67,7 @@ class EngineManagerKomiSwitchTest {
     GameInfo.DEFAULT_KOMI = 7.5;
     rules = RulesLayerTestHarness.open(19);
     toolbar = rules.installIdleToolbar();
+    RulesLayerTestHarness.stopBackgroundEngineSync(Lizzie.frame);
     Lizzie.config.fastChange = true;
     Lizzie.config.extraMode = ExtraMode.Normal;
     Lizzie.config.persisted = new JSONObject().put("ui-persist", new JSONObject());
@@ -280,6 +284,75 @@ class EngineManagerKomiSwitchTest {
 
     manager.synchronization.run();
     assertBothUse(cleared ? 6.5 : 0.5);
+  }
+
+  /** What is still the same game or the same empty board keeps its komi, or its lack of one. */
+  @ParameterizedTest(name = "{0}, {1}, {3}")
+  @MethodSource("changedBoards")
+  void theKomiFollowsTheGameThroughAChangeOfTheBoard(
+      String change, String held, double komi, boolean running) throws Exception {
+    if (change.equals("size of the engine")) {
+      target.width = target.height = target.oriWidth = target.oriHeight = 13;
+    }
+    if (running) target.run();
+    hold(held);
+    double before = info().getKomi();
+    changeBoard(change);
+    assertEquals(before, info().getKomi());
+
+    manager.switchEngine(1, true);
+
+    manager.synchronization.run();
+    assertBothUse(komi);
+  }
+
+  private static Stream<Arguments> changedBoards() {
+    List<String> changes =
+        List.of(
+            "exchange", "exchange twice", "turn right", "turn left", "mirror", "flip", "undo",
+            "edit setup", "edit a move", "same info", "read again", "size of the engine");
+    return changes.stream()
+        .flatMap(
+            change ->
+                Stream.of(true, false)
+                    .flatMap(
+                        running ->
+                            Stream.of(
+                                Arguments.of(change, "opening", 0.5, running),
+                                Arguments.of(change, "opening without a komi", 7.5, running),
+                                Arguments.of(change, "chosen", 4.5, running),
+                                Arguments.of(change, "empty", 6.5, running))));
+  }
+
+  private static void changeBoard(String change) throws Exception {
+    Board board = Lizzie.board;
+    switch (change) {
+      case "exchange" -> board.exchangeBlackWhite();
+      case "exchange twice" -> {
+        board.exchangeBlackWhite();
+        board.exchangeBlackWhite();
+      }
+      case "turn right" -> board.SpinAndMirror(1);
+      case "turn left" -> board.SpinAndMirror(2);
+      case "mirror" -> board.SpinAndMirror(3);
+      case "flip" -> board.SpinAndMirror(4);
+      case "undo" -> {
+        Board.GameStateSnapshot before = board.captureGameState();
+        board.clear(false);
+        board.restoreGameState(before);
+      }
+      case "edit setup" -> board.flatten();
+      case "edit a move" -> {
+        // LizzieFrame.insertMove and the drag of a stone put the game info back in this way.
+        GameInfo info = info();
+        board.clearforedit();
+        board.getHistory().setGameInfo(info);
+      }
+      case "same info" -> applyGameInfo(String.valueOf(info().getKomi()));
+      case "read again" -> board.clearForReadBoard();
+      case "size of the engine" -> {}
+      default -> throw new IllegalArgumentException(change);
+    }
   }
 
   /** The score belongs to the game before, and has no points for a larger board. */
@@ -573,6 +646,8 @@ class EngineManagerKomiSwitchTest {
     switch (held) {
       case "recorded" -> load("(;SZ[19]KM[0.5];B[pd];W[dp])");
       case "unrecorded" -> load("(;SZ[19];B[pd];W[dp])");
+      case "opening" -> load("(;SZ[19]KM[0.5]TR[cc]C[Opening])");
+      case "opening without a komi" -> load("(;SZ[19]PB[Black]C[Opening])");
       case "chosen" -> chooseKomi(4.5);
       case "empty" -> {}
       default -> throw new IllegalArgumentException(held);

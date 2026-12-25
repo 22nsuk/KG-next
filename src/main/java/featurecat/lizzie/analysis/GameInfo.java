@@ -124,6 +124,12 @@ public class GameInfo {
     return loaded;
   }
 
+  /** For a komi that goes on to another board: whether it is one of a record or of the user. */
+  public void copyKomiOriginFrom(GameInfo original) {
+    changedKomi = original.changedKomi;
+    loaded = original.loaded;
+  }
+
   public int getHandicap() {
     return handicap;
   }
@@ -194,8 +200,7 @@ public class GameInfo {
     copy.playerWhite = playerWhite;
     copy.date = date;
     copy.komi = komi;
-    copy.changedKomi = changedKomi;
-    copy.loaded = loaded;
+    copy.copyKomiOriginFrom(this);
     copy.handicap = handicap;
     copy.result = result;
     copy.copyEngineGameHistoryFrom(this);
@@ -209,12 +214,16 @@ public class GameInfo {
   }
 
   public void resetAllNoKomi() {
+    resetAllNoKomiNoUI();
+    Lizzie.frame.setResult("");
+  }
+
+  public void resetAllNoKomiNoUI() {
     setHandicap(0);
     this.playerBlack = "";
     this.playerWhite = "";
     this.date = LocalDate.now().toString();
     this.result = "";
     clearEngineGameHistory();
-    Lizzie.frame.setResult("");
   }
 }

@@ -977,13 +977,13 @@ public class Board {
 
   /**
    * Like {@link #reopen}, but only while the board has nothing to keep. The check and the change are
-   * one step, so a game that another thread has just loaded stays. So does a komi that the user
-   * chose.
+   * one step, so a game that another thread has just loaded stays. So does a komi that no engine
+   * gave the board.
    *
    * @return whether the board was opened again
    */
   public boolean reopenIfEmpty(int width, int height) {
-    return reopen(width, height, true, true, KeptKomi.CHOSEN);
+    return reopen(width, height, true, true, KeptKomi.OWN);
   }
 
   private boolean reopen(
@@ -1047,7 +1047,8 @@ public class Board {
 
   /**
    * Gives the board this size only while it has nothing to keep. The check and the change are one
-   * step, so a game that another thread has just loaded stays. So does a komi that the user chose.
+   * step, so a game that another thread has just loaded stays. So does a komi that no engine gave
+   * the board.
    *
    * @return the width and height of the board after that step
    */
@@ -1056,7 +1057,7 @@ public class Board {
     int[] size;
     synchronized (this) {
       if (hasNothingToKeep()) {
-        forwarding = resizeOnlyBoard(width, height, KeptKomi.CHOSEN);
+        forwarding = resizeOnlyBoard(width, height, KeptKomi.OWN);
       }
       size = new int[] {boardWidth, boardHeight};
     }
@@ -1109,8 +1110,19 @@ public class Board {
     NONE,
     /** Only one that the user chose. */
     CHOSEN,
+    /** One that the user chose or that belongs to a loaded game. */
+    OWN,
     /** Always, because the same game goes on. */
-    ANY
+    ANY;
+
+    private boolean keeps(GameInfo info) {
+      return switch (this) {
+        case NONE -> false;
+        case CHOSEN -> info.changedKomi;
+        case OWN -> info.changedKomi || info.isLoaded();
+        case ANY -> true;
+      };
+    }
   }
 
   /** Called under the Board monitor. The caller forwards the plan after releasing it. */
@@ -5695,8 +5707,8 @@ public class Board {
     if (Lizzie.frame.readBoard != null) {
       Lizzie.frame.readBoard.firstSync = true;
     }
-    double komi = history.getGameInfo().getKomi();
-    boolean chosen = history.getGameInfo().changedKomi;
+    GameInfo before = history.getGameInfo();
+    double komi = before.getKomi();
     isPkBoardKataB = false;
     isPkBoardKataW = false;
     Lizzie.frame.resetTitle();
@@ -5711,8 +5723,8 @@ public class Board {
       isPkBoard = false;
       GameInfo info = history.getGameInfo();
       info.resetAllNoKomi();
-      if (keptKomi == KeptKomi.ANY || (keptKomi == KeptKomi.CHOSEN && chosen)) {
-        if (chosen) info.changeKomi();
+      if (keptKomi.keeps(before)) {
+        info.copyKomiOriginFrom(before);
       } else if (Lizzie.leelaz != null) {
         komi = Lizzie.leelaz.orikomi;
       }
@@ -6789,11 +6801,12 @@ public class Board {
     String playerTitle = Lizzie.frame.playerTitle;
     if (!transformRecordedBoard(type)) {
       AllMovelist moves = getAllMovelist(type);
-      double komi = history.getGameInfo().getKomi();
+      GameInfo before = history.getGameInfo();
       int startMoveNumber = hasStartStone ? startStonelist.size() : 0;
       clear(false);
       playAllMovelist(moves, startMoveNumber);
-      setKomi(komi);
+      setKomi(before.getKomi());
+      history.getGameInfo().copyKomiOriginFrom(before);
     }
     if (file != null) {
       LizzieFrame.curFile = file;
@@ -6834,14 +6847,11 @@ public class Board {
   private BoardHistoryList transformRecordedHistory(BoardHistoryNode root, SgfBoardTransform transform) {
     BoardHistoryList result = new BoardHistoryList(null);
     boolean exchange = transform.exchangesColors();
-    if (exchange) {
-      // A color-swapped diagram no longer represents the original players, result or handicap.
-      result.getGameInfo().setKomiNoMenu(history.getGameInfo().getKomi());
-    } else {
-      GameInfo info = history.getGameInfo().copyForSave();
-      info.clearEngineGameHistory();
-      result.setGameInfo(info);
-    }
+    GameInfo info = history.getGameInfo().copyForSave();
+    // A color-swapped diagram no longer represents the original players, result or handicap.
+    if (exchange) info.resetAllNoKomiNoUI();
+    else info.clearEngineGameHistory();
+    result.setGameInfo(info);
     result.restoreSessionRulesTarget(history.captureSessionRules());
     BoardHistoryList.TrialNumbering trial = editTrialNumbering();
     boolean normalizeTrial = trial != null && trial.appliesTo(root);
