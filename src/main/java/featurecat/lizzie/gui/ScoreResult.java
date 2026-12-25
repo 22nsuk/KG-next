@@ -2,10 +2,7 @@ package featurecat.lizzie.gui;
 
 import featurecat.lizzie.Config;
 import featurecat.lizzie.Lizzie;
-import featurecat.lizzie.rules.BoardData;
-import featurecat.lizzie.rules.BoardHistoryNode;
-import featurecat.lizzie.rules.Movelist;
-import featurecat.lizzie.rules.Stone;
+import featurecat.lizzie.rules.ScoreTally;
 import featurecat.lizzie.util.Utils;
 import java.awt.BorderLayout;
 import java.awt.Color;
@@ -26,14 +23,13 @@ import java.awt.event.ActionListener;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.io.IOException;
-import java.util.Locale;
 import javax.imageio.ImageIO;
 import javax.swing.JButton;
 import javax.swing.JComponent;
 import javax.swing.JDialog;
 import javax.swing.JPanel;
+import javax.swing.SwingUtilities;
 import javax.swing.border.EmptyBorder;
-import org.json.JSONObject;
 
 public class ScoreResult extends JDialog {
   private JPanel dialogPane = new JPanel();
@@ -51,13 +47,13 @@ public class ScoreResult extends JDialog {
   private Color backColor = new Color(210, 210, 210);
   private JButton confirmResult;
   private JButton btnToggleRules;
-  int saved_blackAlive;
-  int saved_blackPoint;
-  int saved_whiteAlive;
-  int saved_whitePoint;
-  int saved_blackCaptures;
-  int saved_whiteCaptures;
-  double saved_komi;
+  /** What the lines show. Written by {@link #display} only and used on the event thread only. */
+  private ScoreTally shown;
+
+  /** Null until the first one is shown. */
+  public ScoreTally shown() {
+    return shown;
+  }
 
   public ScoreResult(Window owner) {
     super(owner);
@@ -68,8 +64,7 @@ public class ScoreResult extends JDialog {
     addWindowListener(
         new WindowAdapter() {
           public void windowClosing(WindowEvent e) {
-            setVisible(false);
-            Lizzie.frame.endFinalScore();
+            close();
           }
         });
     try {
@@ -148,7 +143,6 @@ public class ScoreResult extends JDialog {
 
     ScoreTextLine hint = new ScoreTextLine(Lizzie.resourceBundle.getString("ScoreResult.hint"));
     hint.setForeground(new Color(30, 100, 200));
-    setLblRule();
     scoreResult.setOpaque(true);
 
     int row = 0;
@@ -195,15 +189,7 @@ public class ScoreResult extends JDialog {
                 Lizzie.config.useTerritoryInScore
                     ? Lizzie.resourceBundle.getString("ScoreResult.btnToggleRulesArea")
                     : Lizzie.resourceBundle.getString("ScoreResult.btnToggleRulesTerritory"));
-            pack();
-            setScore(
-                saved_blackAlive,
-                saved_blackPoint,
-                saved_whiteAlive,
-                saved_whitePoint,
-                saved_blackCaptures,
-                saved_whiteCaptures,
-                saved_komi);
+            if (Lizzie.board.isScoredIn(ScoreResult.this)) Lizzie.board.showGroupResult();
           }
         });
 
@@ -219,7 +205,7 @@ public class ScoreResult extends JDialog {
         new ActionListener() {
           public void actionPerformed(ActionEvent e) {
             setVisible(false);
-            Lizzie.frame.startFinalScore();
+            if (Lizzie.board.countAgain(ScoreResult.this)) Lizzie.frame.showFinalScore();
           }
         });
 
@@ -235,9 +221,14 @@ public class ScoreResult extends JDialog {
     confirmResult.addActionListener(
         new ActionListener() {
           public void actionPerformed(ActionEvent e) {
-            String result = scoreResult.getText();
-            Lizzie.board.getHistory().getGameInfo().setResult(result);
-            Utils.showMsg(Lizzie.resourceBundle.getString("ScoreResult.addResultTip") + result);
+            if (Lizzie.board.recordScore(ScoreResult.this)) {
+              Utils.showMsg(
+                  Lizzie.resourceBundle.getString("ScoreResult.addResultTip") + shown.result());
+            } else if (Lizzie.board.isScoredIn(ScoreResult.this)) {
+              // The komi has changed since this result was shown. Nobody has seen the new one yet.
+              Lizzie.board.showGroupResult();
+              return;
+            }
             setVisible(false);
           }
         });
@@ -253,144 +244,49 @@ public class ScoreResult extends JDialog {
     btnClose.addActionListener(
         new ActionListener() {
           public void actionPerformed(ActionEvent e) {
-            setVisible(false);
-            Lizzie.frame.endFinalScore();
+            close();
           }
         });
   }
 
-  public void setScore(
-      int blackAlive,
-      int blackPoint,
-      int whiteAlive,
-      int whitePoint,
-      int blackCaptures,
-      int whiteCaptures,
-      double komi) {
-    saved_blackAlive = blackAlive;
-    saved_blackPoint = blackPoint;
-    saved_whiteAlive = whiteAlive;
-    saved_whitePoint = whitePoint;
-    saved_blackCaptures = blackCaptures;
-    saved_whiteCaptures = whiteCaptures;
-    saved_komi = komi;
+  /** The score mode, the analysis and the board belong to the game whose score is on display. */
+  private void close() {
+    setVisible(false);
+    if (Lizzie.board.endScore(this)) Lizzie.frame.endFinalScore();
+  }
 
-    if (Lizzie.leelaz.recentRulesLine != null && Lizzie.leelaz.recentRulesLine.length() > 2) {
-      JSONObject jo = new JSONObject(new String(Lizzie.leelaz.recentRulesLine.substring(2)));
-      boolean whiteHandicapBonusN = false;
-      boolean whiteHandicapBonusN1 = false;
-      if (jo.optString("whiteHandicapBonus", "").contentEquals("N")) whiteHandicapBonusN = true;
-      else if (jo.optString("whiteHandicapBonus", "").contentEquals("N-1"))
-        whiteHandicapBonusN1 = true;
-      if (whiteHandicapBonusN1 || whiteHandicapBonusN) {
-        int blackStoneForCalcHandicap =
-            countBlackHandicapStones(Lizzie.board.getHistory().getCurrentHistoryNode());
-        if (Lizzie.board.hasStartStone) {
-          for (Movelist move : Lizzie.board.startStonelist) {
-            if (!move.ispass) {
-              if (move.isblack) blackStoneForCalcHandicap++;
-              else blackStoneForCalcHandicap = 0;
-            }
-          }
-        }
-        if (blackStoneForCalcHandicap > 1) {
-          if (whiteHandicapBonusN) {
-            blackAlive = blackAlive - blackStoneForCalcHandicap;
-          } else {
-            blackAlive = blackAlive - (blackStoneForCalcHandicap - 1);
-          }
-        }
-      }
+  /** The only place that changes what the window shows. */
+  public final void display(ScoreTally tally) {
+    if (!SwingUtilities.isEventDispatchThread()) {
+      throw new IllegalStateException("A score is shown on the event thread");
     }
-    double blackAll = blackAlive + blackPoint;
-    double whiteAll = whiteAlive + whitePoint + komi;
-    if (Lizzie.config.useTerritoryInScore) {
-      blackAll = blackPoint - whiteCaptures;
-      whiteAll = whitePoint - blackCaptures + komi;
-      blackScore.setText(
-          Lizzie.resourceBundle.getString("ScoreResult.lblBlackScore")
-              + blackPoint
-              + "-"
-              + whiteCaptures
-              + "="
-              + blackAll);
-      whiteScore.setText(
-          Lizzie.resourceBundle.getString("ScoreResult.lblWhiteScore")
-              + whitePoint
-              + "-"
-              + blackCaptures
-              + "+"
-              + komi
-              + "="
-              + whiteAll);
+    shown = tally;
+    draw(tally);
+  }
+
+  protected void draw(ScoreTally tally) {
+    String black = Lizzie.resourceBundle.getString("ScoreResult.lblBlackScore");
+    String white = Lizzie.resourceBundle.getString("ScoreResult.lblWhiteScore");
+    if (tally.territory()) {
+      black += tally.blackPoints() + "-" + tally.whiteCaptures();
+      white += tally.whitePoints() + "-" + tally.blackCaptures();
     } else {
-      blackScore.setText(
-          Lizzie.resourceBundle.getString("ScoreResult.lblBlackScore")
-              + blackAlive
-              + "+"
-              + blackPoint
-              + "="
-              + blackAll);
-      whiteScore.setText(
-          Lizzie.resourceBundle.getString("ScoreResult.lblWhiteScore")
-              + whiteAlive
-              + "+"
-              + whitePoint
-              + "+"
-              + komi
-              + "="
-              + whiteAll);
+      black += tally.blackStones() + "+" + tally.blackPoints();
+      white += tally.whiteAlive() + "+" + tally.whitePoints();
     }
-    if (blackAll == whiteAll) {
-      scoreResult.setText(Lizzie.resourceBundle.getString("ScoreResult.draw"));
-      scoreResult.setBackground(Color.GRAY);
-      scoreResult.setForeground(Color.WHITE);
-    } else {
-      scoreResult.setText(
-          (blackAll > whiteAll
-                  ? Lizzie.resourceBundle.getString("ScoreResult.blackWin")
-                  : Lizzie.resourceBundle.getString("ScoreResult.whiteWin"))
-              + String.format(Locale.ENGLISH, "%.1f", Math.abs(blackAll - whiteAll))
-              + Lizzie.resourceBundle.getString("ScoreResult.points"));
-      if (blackAll > whiteAll) {
-        scoreResult.setBackground(Color.BLACK);
-        scoreResult.setForeground(Color.WHITE);
-      } else {
-        scoreResult.setBackground(AppleStyleSupport.validFieldBackground());
-        scoreResult.setForeground(Color.BLACK);
-      }
-    }
-    setLblRule();
+    blackScore.setText(black + "=" + tally.blackTotal());
+    whiteScore.setText(white + "+" + tally.komi() + "=" + tally.whiteTotal());
+    scoreResult.setText(tally.result());
+    int winner = Double.compare(tally.blackTotal(), tally.whiteTotal());
+    scoreResult.setBackground(
+        winner == 0 ? Color.GRAY
+            : winner > 0 ? Color.BLACK : AppleStyleSupport.validFieldBackground());
+    scoreResult.setForeground(winner < 0 ? Color.BLACK : Color.WHITE);
+    lblRule.setText(
+        Lizzie.resourceBundle.getString(
+            tally.territory()
+                ? "ScoreResult.lblUseTerritoryScoring" : "ScoreResult.lblUseAreaScoring"));
     relayoutAfterTextChange();
-  }
-
-  private static int countBlackHandicapStones(BoardHistoryNode node) {
-    int blackHandicapStones = 0;
-    BoardHistoryNode current = node;
-    while (current.previous().isPresent()) {
-      BoardData data = current.getData();
-      if (isRealHistoryAction(data) && data.isMoveNode()) {
-        if (data.lastMoveColor == Stone.BLACK) {
-          blackHandicapStones++;
-        } else if (data.lastMoveColor == Stone.WHITE) {
-          blackHandicapStones = 0;
-        }
-      } else if (isRealHistoryAction(data) && data.lastMoveColor == Stone.WHITE) {
-        blackHandicapStones = 0;
-      }
-      current = current.previous().get();
-    }
-    return blackHandicapStones;
-  }
-
-  private static boolean isRealHistoryAction(BoardData data) {
-    return data.isMoveNode() || (data.isPassNode() && !data.dummy);
-  }
-
-  private void setLblRule() {
-    if (Lizzie.config.useTerritoryInScore)
-      lblRule.setText(Lizzie.resourceBundle.getString("ScoreResult.lblUseTerritoryScoring"));
-    else lblRule.setText(Lizzie.resourceBundle.getString("ScoreResult.lblUseAreaScoring"));
   }
 
   private void relayoutAfterTextChange() {

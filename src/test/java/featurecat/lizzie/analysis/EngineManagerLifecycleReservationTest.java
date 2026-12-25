@@ -1245,6 +1245,39 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** The primary analyzes on. The secondary gets the board, with its komi, at the end of its start. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aKomiChosenWhileTheSecondaryStartsReachesBothEngines(
+      boolean processRuns, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      Map<String, OrderedStartLeelaz> created = pair.orderStarts();
+      pair.replaceBoth("A", "B", "C");
+      OrderedStartLeelaz started = created.get("B");
+      Files.delete(pair.state.startupGate);
+      Thread request = pair.requestHeldSecondary("added", started);
+      try {
+        if (processRuns) {
+          started.mayStart.countDown();
+          assertTrue(started.startCommandsSent.await(10, TimeUnit.SECONDS));
+        }
+
+        Lizzie.leelaz.komi(5.5);
+
+        assertEquals(5.5, Lizzie.board.getHistory().getGameInfo().getKomi());
+        awaitCondition(() -> pair.timesSent("komi 5.5") == 1);
+      } finally {
+        started.mayStart.countDown();
+        Files.writeString(pair.state.startupGate, "ready");
+        request.join();
+      }
+      pair.awaitChosen("B", false);
+      // The board of this test only notes the komi that it would replay to both engines.
+      boolean replayed = pair.state.board.rootRestoreCount > 0;
+      assertEquals(5.5, replayed ? pair.state.board.rootKomi : Lizzie.leelaz2.komi);
+    }
+  }
+
   /** The restore drops the move of the user, so the primary would answer without knowing it. */
   @ParameterizedTest
   @ValueSource(strings = {"added", "in place of another", "restarted"})
