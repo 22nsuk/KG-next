@@ -24,10 +24,6 @@ public final class ExportSanitizer {
   private static final Pattern SAFE_JSON_FIELD_NAME =
       Pattern.compile("[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}");
   private static final String REDACTED_FIELD_PREFIX = "redacted-field-";
-  // Captured argv has already lost its outer quotes. Spaces and literal quotes in an
-  // override value are data; commas separate KataGo's key=value overrides.
-  private static final Pattern ARGUMENT_ASSIGNMENT =
-      Pattern.compile("((?:^|,)([A-Za-z][A-Za-z0-9_-]*)\\s*=)[^,\\r\\n]*");
 
   private final PersistenceSanitizer persistence = new PersistenceSanitizer();
   private final SyncDiagnosticsExportSanitizer shareTime = new SyncDiagnosticsExportSanitizer();
@@ -144,13 +140,21 @@ public final class ExportSanitizer {
     }
     if (value instanceof JSONArray array) {
       JSONArray sanitized = new JSONArray();
+      if ("arguments".equals(key)) {
+        List<String> arguments = new ArrayList<>();
+        for (Object argument : array) {
+          arguments.add(argument instanceof String text ? text : "");
+        }
+        List<String> shared = SharedCommand.of(arguments).arguments();
+        JSONArray original = array;
+        array = new JSONArray();
+        for (int i = 0; i < shared.size(); i++) {
+          boolean kept = shared.get(i).equals(arguments.get(i));
+          array.put(kept ? original.get(i) : shared.get(i));
+        }
+      }
       for (int i = 0; i < array.length(); i++) {
-        boolean secretArgument =
-            "arguments".equals(key)
-                && i > 0
-                && array.opt(i - 1) instanceof String previous
-                && isSecretArgumentFlag(previous);
-        Object rewritten = secretArgument ? "<redacted>" : sanitizeJsonValue(array.get(i), key);
+        Object rewritten = sanitizeJsonValue(array.get(i), key);
         if (rewritten != OMIT) {
           sanitized.put(rewritten);
         }
@@ -255,14 +259,11 @@ public final class ExportSanitizer {
 
   private String sanitizeUntaggedString(String key, String text) {
     if ("arguments".equals(key)) {
-      text =
-          ARGUMENT_ASSIGNMENT.matcher(text)
-              .replaceAll(
-                  match ->
-                      Matcher.quoteReplacement(
-                          PersistenceSanitizer.isCredentialName(match.group(2))
-                              ? match.group(1) + "<redacted>"
-                              : match.group()));
+      text = PersistenceSanitizer.redactArgumentCredentials(text);
+    } else if ("configuredCommand".equals(key)) {
+      // The whole field is one command, so a line break in it does not end an account either.
+      int start = PersistenceSanitizer.overridesStart(text);
+      if (start >= 0) text = PersistenceSanitizer.redactOverrideArgument(text, start);
     }
     if (key != null) {
       String normalized = key.toLowerCase(Locale.ROOT);
@@ -291,6 +292,7 @@ public final class ExportSanitizer {
     Matcher matcher = NICKNAME_PARAMETER.matcher(text);
     StringBuffer rewritten = new StringBuffer();
     while (matcher.find()) {
+      if (matcher.group(1).startsWith("<redacted>")) continue;
       matcher.appendReplacement(
           rewritten,
           Matcher.quoteReplacement(
@@ -329,7 +331,8 @@ public final class ExportSanitizer {
         || normalized.contains("machinekey");
   }
 
-  private static boolean isSecretArgumentFlag(String argument) {
+  /** Whether {@code argument} is an option whose value, an account, is the next argument. */
+  static boolean isAccountOption(String argument) {
     if (argument == null || argument.isEmpty()) {
       return false;
     }
@@ -351,7 +354,9 @@ public final class ExportSanitizer {
     if (name.indexOf('/') >= 0 || name.indexOf('\\') >= 0) {
       return false;
     }
-    return PersistenceSanitizer.isCredentialName(name)
+    return name.equalsIgnoreCase("user")
+        || name.equalsIgnoreCase("username")
+        || PersistenceSanitizer.isCredentialName(name)
         || isSecretKey(name)
         || isSecretKey(argument);
   }
