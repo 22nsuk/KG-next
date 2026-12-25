@@ -6781,7 +6781,8 @@ public class Board {
 
   private boolean chooseKomi(double komi, boolean analyzeAnew) {
     GameInfo info = getHistory().getGameInfo();
-    boolean chosenBefore = info.changedKomi;
+    GameInfo before = new GameInfo();
+    before.copyKomiOriginFrom(info);
     // An engine that starts gives an empty board its own komi unless the user chose another.
     info.changeKomi();
     Leelaz engine = Lizzie.leelaz;
@@ -6791,7 +6792,7 @@ public class Board {
       return true;
     }
     if (analyzeAnew ? engine.komiNoMenu(komi) : engine.changeGameKomi(komi)) return true;
-    info.changedKomi = chosenBefore;
+    info.copyKomiOriginFrom(before);
     info.refreshKomiDisplay();
     return false;
   }

@@ -1041,6 +1041,8 @@ class EngineManagerKomiSwitchTest {
 
       assertEquals(0.5, info().getKomi());
       assertFalse(info().changedKomi);
+      // An online room tells by the choice whether the komi is for its game.
+      assertNull(info().komiChoice());
       assertEquals("0.5", LizzieFrame.menu.txtKomi.getText());
       assertEquals(List.of(), current.receivedKomi);
       assertEquals(List.of(), target.receivedKomi);
