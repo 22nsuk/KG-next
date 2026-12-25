@@ -9,6 +9,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import featurecat.lizzie.ExtraMode;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.MoveData;
+import featurecat.lizzie.gui.LizzieFrame;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -71,6 +73,73 @@ class BoardMoveListEqualVisitsTest {
       board.updateMovelist(main);
 
       assertMainMove(start, secondary, 40, 10);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void newResultForTheCurrentPositionUpdatesTheMoveShownNext(boolean secondary) throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Board board = board(secondary);
+      BoardHistoryNode start = board.getHistory().getStart();
+      BoardHistoryNode main = addMove(start, 1);
+      BoardHistoryNode variation = addMove(start, 2);
+      analyze(board, start, secondary, 50);
+      analyze(board, variation, secondary, 70);
+      analyze(board, main, secondary, 60);
+      board.getHistory().setHead(start);
+
+      analyzeWith(start.getData(), secondary, 200, 30, "D4");
+      refreshCurrentPosition();
+
+      assertMainMove(start, secondary, 40, 10);
+      NodeInfo info = secondary ? start.nodeInfo2 : start.nodeInfo;
+      assertArrayEquals(new int[] {1, 1}, info.coords);
+      assertEquals(10, info.diffWinrate, 1e-9);
+    }
+  }
+
+  @Test
+  void newResultWithinAVariationUpdatesOnlyTheInfoOfThatVariation() throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Board board = board(false);
+      BoardHistoryNode start = board.getHistory().getStart();
+      BoardHistoryNode main = addMove(start, 1);
+      BoardHistoryNode variation = addMove(start, 2);
+      BoardHistoryNode afterVariation = addMove(variation, 3);
+      analyze(board, start, false, 50);
+      analyze(board, main, false, 60);
+      analyze(board, variation, false, 70);
+      analyze(board, afterVariation, false, 60);
+      board.getHistory().setHead(variation);
+      assertEquals(10, variation.nodeInfo.diffWinrate, 1e-9);
+
+      analyzeWith(variation.getData(), false, 200, 30, "D4");
+      refreshCurrentPosition();
+
+      // Both positions have the same side to move.
+      assertEquals(-30, variation.nodeInfo.diffWinrate, 1e-9);
+      assertTrue(variation.nodeInfoMain.isEmpty());
+      assertMainMove(start, false, 40, -10);
+    }
+  }
+
+  @Test
+  void refreshingTheCurrentPositionOfAnEngineGameLeavesTheNextMove() throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Board board = board(false);
+      BoardHistoryNode start = board.getHistory().getStart();
+      BoardHistoryNode current = addMove(start, 1);
+      BoardHistoryNode next = addMove(current, 2);
+      for (BoardHistoryNode node : List.of(start, current, next)) {
+        analyzeWith(node.getData(), false, 200, 60, "D4");
+      }
+      board.getHistory().setHead(current);
+      board.isPkBoard = true;
+
+      refreshCurrentPosition();
+
+      assertTrue(current.nodeInfo.isEmpty());
     }
   }
 
@@ -425,6 +494,13 @@ class BoardMoveListEqualVisitsTest {
       assertTrue(mainInfo.isBest);
       assertEquals(1, mainInfo.percentsMatch);
     }
+  }
+
+  /** What the timer of the main window does. */
+  private static void refreshCurrentPosition() throws Exception {
+    Method update = LizzieFrame.class.getDeclaredMethod("updateMoveList", boolean.class);
+    update.setAccessible(true);
+    update.invoke(RulesLayerTestHarness.allocate(LizzieFrame.class), false);
   }
 
   static void refresh(Board board) throws Exception {

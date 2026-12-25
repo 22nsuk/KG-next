@@ -6370,8 +6370,8 @@ public class Board {
   /**
    * Puts the displayed line back in the info its moves share with other variations. This runs for
    * every step of a longer move, so it skips positions with a single next move. Those can still
-   * hold a deleted or corrected move, or an old difference when only the parent was analyzed again,
-   * until that move or the whole tree is updated.
+   * hold an old difference when the parent got a result just before it was left, until that move or
+   * the whole tree is updated.
    */
   private void updateDisplayedLine(BoardHistoryList displayedHistory) {
     if (isPkBoard) return;
@@ -6429,6 +6429,16 @@ public class Board {
     BoardHistoryNode previousNode = node.previous().get();
     BoardHistoryNode displayed = line.get(previousNode);
     return displayed != null ? displayed == node : previousNode.next(true).orElse(node) == node;
+  }
+
+  /**
+   * Updates the current move and the move shown after it, whose loss also depends on the result of
+   * the current position. Do not hold a payload monitor here: the next move must be locked first.
+   */
+  public void updateCurrentMovelist() {
+    BoardHistoryNode current = history.getCurrentHistoryNode();
+    updateMovelist(current);
+    if (!isPkBoard) current.next(true).ifPresent(this::updateMovelist);
   }
 
   public void updateMovelist(BoardHistoryNode node) {
