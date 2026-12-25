@@ -36,6 +36,22 @@ class RandomMoveCandidatesTest {
         List.of("best", "most"), names(Leelaz.randomMoveCandidates(mostVisitsLater, 5, true, 10)));
   }
 
+  /** 21.6% of 375 is exactly 81; the product of the two doubles is a little more. */
+  @Test
+  void aLimitInTenthsStartsAtExactlyItsShareOfTheVisits() {
+    for (int most : new int[] {375, 1000, 12_345, Integer.MAX_VALUE}) {
+      for (int tenths = 1; tenths <= 1000; tenths++) {
+        int least = (int) ((tenths * (long) most + 999) / 1000);
+        List<MoveData> moves =
+            List.of(move("best", 55, most), move("least", 54, least), move("less", 54, least - 1));
+        assertEquals(
+            List.of("best", "least"),
+            names(Leelaz.randomMoveCandidates(moves, 5, true, tenths / 10.0)),
+            tenths / 10.0 + "% of " + most);
+      }
+    }
+  }
+
   @Test
   void movesWithoutAnyVisitsAreAllDrawn() {
     List<MoveData> unvisited = List.of(move("best", 55, 0), move("other", 54, 0));
