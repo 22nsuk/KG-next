@@ -243,7 +243,9 @@ class AcceptanceRunnerTest(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "linux", "the acceptance runner needs Linux")
     def test_a_slow_display_does_not_extend_the_wait_for_the_window_manager(self) -> None:
         started = time.monotonic()
-        result = self.with_window_manager(self.RUNNING_OPENBOX, "exec /bin/sleep 25", "echo ran")
+        # An openbox that waits for the X server does not act on a plain signal either.
+        openbox = "trap '' TERM; " + self.RUNNING_OPENBOX
+        result = self.with_window_manager(openbox, "exec /bin/sleep 25", "echo ran")
         self.assertLess(time.monotonic() - started, 20)
         self.assertEqual(1, result.returncode)
         self.assertIn("did not take over the display", result.stdout)
