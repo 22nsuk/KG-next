@@ -56,10 +56,12 @@ import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.EnumMap;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Random;
@@ -85,12 +87,14 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import javax.swing.Box;
 import javax.swing.JDialog;
 import javax.swing.JOptionPane;
 import javax.swing.SwingUtilities;
 import org.json.JSONException;
 import org.json.JSONObject;
+import org.json.JSONParserConfiguration;
 
 /**
  * An interface with leelaz go engine. Can be adapted for GTP, but is specifically designed for
@@ -270,6 +274,7 @@ public class Leelaz {
   private ArrayDeque<QueuedCommand> cmdQueue;
   private ArrayDeque<QueuedCommand> foregroundRestoreQueue;
   private volatile boolean normalCommandSendInProgress;
+
   private QueuedCommand normalCommandBeingSent;
   private final AtomicLong eventDispatchCommandRequests = new AtomicLong();
   private final AtomicBoolean eventDispatchCommandScheduled = new AtomicBoolean();
@@ -1914,6 +1919,161 @@ public class Leelaz {
         : null;
   }
 
+  /**
+   * The breadth this process last confirmed; null while it is unknown or a change is unanswered.
+   * Unlike {@link #wrn}, it follows every accepted command, whoever sent it.
+   */
+  public Double confirmedAnalysisWideRootNoise() {
+    ReaderStreamBinding binding = readerStreamBinding;
+    return binding == null ? null : observedConditionValue(binding.provenanceWrn);
+  }
+
+  /** The aggressiveness this process last confirmed; null like the breadth above. */
+  public Double confirmedPda() {
+    ReaderStreamBinding binding = readerStreamBinding;
+    return binding == null ? null : observedConditionValue(binding.provenancePda);
+  }
+
+  /**
+   * Shows both confirmed values while this engine is in front. Returns false, showing nothing, if
+   * either is unknown or another engine is in front.
+   */
+  public boolean showConfirmedAnalysisParameters() {
+    boolean[] shown = {false};
+    Lizzie.runIfPrimaryEngine(this, Lizzie.capturePrimaryEngineGeneration(this), () -> {
+      Double pda = confirmedPda();
+      Double wrn = confirmedAnalysisWideRootNoise();
+      if (pda == null || wrn == null) return;
+      Lizzie.frame.setPdaAndWrn(pda, wrn);
+      shown[0] = true;
+    });
+    return shown[0];
+  }
+
+  /**
+   * Turns the breadth off for a game. The current value is asked for in front of the change, so the
+   * engine itself says what to bring back, even when its first read or an edit is unanswered.
+   */
+  void turnOffBreadth(AnalysisGameBreadth game) {
+    ReaderStreamBinding binding = currentReaderStreamBinding();
+    if (binding.breadth.startGame(game)) askThenChangeBreadth(new BreadthOff(game), binding);
+  }
+
+  /**
+   * Brings back the breadth that a finished game turned off in this process, unless the engine
+   * accepted another one, and then shows what the engine in front has.
+   */
+  void settleBreadthAfterGame() {
+    ReaderStreamBinding binding = readerStreamBinding;
+    if (binding == null) return;
+    binding.breadth.endGame();
+    askThenChangeBreadth(new BreadthBack(), binding);
+  }
+
+  private void askThenChangeBreadth(BreadthStep step, ReaderStreamBinding binding) {
+    sendCommandWithAdmission(
+        "kata-get-param analysisWideRootNoise", false, null, null, false, binding);
+    sendCommandWithAdmission(BreadthStep.COMMAND, false, null, step, false, binding);
+  }
+
+  /**
+   * A change of the breadth by a game. It takes its place in the queue when the game starts or
+   * ends, because KataGo stops an analysis at any later command. It is written only after the
+   * answers to all commands before it, and only then is it decided what to write, if anything.
+   */
+  private interface BreadthStep extends Runnable {
+    String COMMAND = "kata-set-param analysisWideRootNoise";
+
+    /** The value to set, or null to drop the change. */
+    Double valueFor(EngineBreadth breadth);
+
+    @Override
+    default void run() {}
+  }
+
+  private record BreadthOff(AnalysisGameBreadth game) implements BreadthStep {
+    @Override
+    public Double valueFor(EngineBreadth breadth) {
+      return breadth.mayTurnOffFor(game) ? 0.0 : null;
+    }
+  }
+
+  private record BreadthBack() implements BreadthStep {
+    @Override
+    public Double valueFor(EngineBreadth breadth) {
+      return breadth.toBringBack();
+    }
+  }
+
+  /** The breadth stays as the game left it; no later game brings the earlier one back. */
+  void keepBreadthOfGame() {
+    ReaderStreamBinding binding = readerStreamBinding;
+    if (binding != null) binding.breadth.keepAsLeftByGame();
+  }
+
+  /**
+   * Notes what an answer says about the breadth. Requires the command-queue monitor under which the
+   * command stopped being unanswered: a {@link BreadthStep} behind it reads this note.
+   */
+  private void recordBreadthAnswer(PendingResponseHandler command, String line) {
+    ReaderStreamBinding binding = command.provenanceBinding;
+    if (binding == null
+        || line == null
+        || !command.provenanceConditions.containsKey(AnalysisCondition.WRN)) return;
+    String verb = GtpCommandText.parse(command.command).verb();
+    if (line.startsWith("=")) {
+      if (verb.startsWith("kata-get-param")) {
+        Double answer = answeredParameter(verb, line);
+        if (answer != null) binding.breadth.observe(answer);
+      } else {
+        binding.breadth.accept(
+            command.provenanceConditions.get(AnalysisCondition.WRN),
+            command.handler instanceof BreadthOff off ? off.game : null);
+      }
+    }
+    requestBreadthAfterGame(binding);
+  }
+
+  private void requestBreadthAfterGame(ReaderStreamBinding binding) {
+    if (binding.breadth.isEndUnshown()) {
+      SwingUtilities.invokeLater(() -> showBreadthAfterGame(binding));
+    }
+  }
+
+  /** Waits for the answers to all commands about the breadth; the last one asks for this again. */
+  private void showBreadthAfterGame(ReaderStreamBinding binding) {
+    if (hasUnansweredBreadthCommand()) return;
+    Double value = binding.breadth.takeEndToShow();
+    if (value == null) return;
+    Lizzie.runIfPrimaryEngine(
+        this,
+        Lizzie.capturePrimaryEngineGeneration(this),
+        () -> {
+          if (readerStreamBinding == binding) Lizzie.frame.showBreadthAfterGame(value);
+        });
+  }
+
+  private boolean hasUnansweredBreadthCommand() {
+    synchronized (commandQueue()) {
+      ArrayDeque<PendingResponseHandler> pending = pendingResponseHandlers();
+      synchronized (pending) {
+        return Stream.of(
+                Stream.ofNullable(normalCommandBeingSent)
+                    .filter(QueuedCommand::awaitsOutputWrite),
+                commandQueue().stream(),
+                foregroundRestoreCommandQueue().stream(),
+                pending.stream()
+                    .filter(response -> !response.isOutstandingResponseRetired())
+                    .map(response -> response.queuedCommand))
+            .flatMap(commands -> commands)
+            .anyMatch(
+                queued ->
+                    AnalysisCondition.of(GtpCommandText.parse(queued.command))
+                        .containsKey(AnalysisCondition.WRN));
+      }
+    }
+  }
+
   private static Double observedConditionValue(AnalysisConditionObservation observation) {
     return observation == null ? null : observation.value();
   }
@@ -1923,15 +2083,63 @@ public class Leelaz {
     PDA,
     WRN;
 
-    private static AnalysisCondition fromCommand(String command) {
-      String[] parts = command.trim().split("\\s+");
-      if (parts.length == 2 && parts[0].equals("komi")) return KOMI;
-      if ((parts.length == 2 && parts[0].equals("kata-get-param"))
-          || (parts.length == 3 && parts[0].equals("kata-set-param"))) {
-        if (parts[1].equals("playoutDoublingAdvantage")) return PDA;
-        if (parts[1].equals("analysisWideRootNoise")) return WRN;
+    private static AnalysisCondition fromParameter(String name) {
+      return switch (name) {
+        case "playoutDoublingAdvantage" -> PDA;
+        case "analysisWideRootNoise" -> WRN;
+        default -> null;
+      };
+    }
+
+    /**
+     * The conditions that a command sets or asks for, each with the value it sets. The value is
+     * null if only the engine can tell it: for a question, a default and the values of a batch.
+     */
+    private static Map<AnalysisCondition, Double> of(GtpCommandText command) {
+      Map<AnalysisCondition, Double> values = new EnumMap<>(AnalysisCondition.class);
+      String[] parts = command.payload().split("\\s+");
+      switch (command.verb()) {
+        case "komi" -> {
+          if (parts.length == 2) values.put(KOMI, finiteOrNull(parts[1]));
+        }
+        case "kata-get-param", "kata-get-param-state" -> {
+          if (parts.length == 2) putParameter(values, parts[1], null);
+        }
+        case "kata-set-param" -> {
+          if (parts.length == 2) putParameter(values, parts[1], null);
+          if (parts.length == 3) putParameter(values, parts[1], finiteOrNull(parts[2]));
+        }
+        case "kata-set-params" -> {
+          try {
+            JSONObject settings =
+                new JSONObject(
+                    command.payload().substring(command.verb().length()),
+                    new JSONParserConfiguration().withOverwriteDuplicateKey(true));
+            for (String name : settings.keySet()) putParameter(values, name, null);
+          } catch (JSONException unreadable) {
+            // Whatever an engine makes of this may change either.
+            values.put(PDA, null);
+            values.put(WRN, null);
+          }
+        }
+        default -> {}
       }
-      return null;
+      return values;
+    }
+
+    private static void putParameter(
+        Map<AnalysisCondition, Double> values, String name, Double value) {
+      AnalysisCondition condition = fromParameter(name);
+      if (condition != null) values.put(condition, value);
+    }
+
+    private static Double finiteOrNull(String text) {
+      try {
+        double value = Double.parseDouble(text);
+        return Double.isFinite(value) ? value : null;
+      } catch (NumberFormatException invalid) {
+        return null;
+      }
     }
   }
 
@@ -1960,7 +2168,7 @@ public class Leelaz {
     GtpCommandText parsed = GtpCommandText.parse(command.command);
     String normalized = parsed.payload();
     String verb = parsed.verb();
-    AnalysisCondition condition = AnalysisCondition.fromCommand(normalized);
+    Map<AnalysisCondition, Double> conditions = AnalysisCondition.of(parsed);
     boolean parameterWrite =
         verb.equals("kata-set-param") || verb.equals("kata-set-params");
     boolean fullRulesWrite = verb.equals("kata-set-rules");
@@ -1974,9 +2182,11 @@ public class Leelaz {
     ScoringRestriction previousScoring = binding.scoringRestriction.get();
     boolean replacesScoring = (nextScoring.restricted() || previousScoring != null)
         && startsFreshAnalysisStateLineage(command.command);
-    if (condition == null && !parameterWrite && !rulesWrite && !loadSgf && !replacesScoring) return;
+    if (conditions.isEmpty() && !parameterWrite && !rulesWrite && !loadSgf && !replacesScoring) {
+      return;
+    }
     command.provenanceBinding = binding;
-    command.provenanceCondition = condition;
+    command.provenanceConditions = conditions;
     command.provenanceToken = new Object();
     // Keep the restriction through a failed replacement. Only its own successful response may
     // clear it, and a later static position can supersede that response on the same reader.
@@ -1994,17 +2204,15 @@ public class Leelaz {
       boolean foregroundHandback = command.queuedCommand.foregroundRestoreCommand;
       boolean settingsWrite =
           (loadSgf && rulesMayChange)
-              || (condition == AnalysisCondition.KOMI && !sameObservedKomi(binding, normalized))
+              || (conditions.containsKey(AnalysisCondition.KOMI)
+                  && !sameObservedKomi(binding, normalized))
               || (rulesWrite && !(fullRulesWrite && sameObservedRules(binding, normalized)));
       if (parameterWrite || (!foregroundHandback && settingsWrite)) {
         binding.analysisSettingsToken = new Object();
       }
-      if (condition != null) {
+      for (AnalysisCondition condition : conditions.keySet()) {
         setAnalysisCondition(
             binding, condition, new AnalysisConditionObservation(command.provenanceToken, null));
-      } else if (verb.equals("kata-set-params")) {
-        binding.provenancePda = new AnalysisConditionObservation(command.provenanceToken, null);
-        binding.provenanceWrn = new AnalysisConditionObservation(command.provenanceToken, null);
       }
       if (loadSgf) {
         binding.provenanceKomi = new AnalysisConditionObservation(command.provenanceToken, null);
@@ -2052,44 +2260,61 @@ public class Leelaz {
 
   private void recordAnalysisConditionResponse(PendingResponseHandler command, String line) {
     ReaderStreamBinding binding = command.provenanceBinding;
-    AnalysisCondition condition = command.provenanceCondition;
-    if (binding == null || line == null || !line.startsWith("=")) return;
+    if (binding == null || line == null) return;
+    boolean accepted = line.startsWith("=");
     ExactSnapshotRestoreAdmission restore = command.queuedCommand.restoreAdmission;
-    if (command.pendingScoring != null) {
+    if (accepted && command.pendingScoring != null) {
       ScoringRestriction next = restore == null ? null : restore.scoring;
       binding.scoringRestriction.compareAndSet(command.pendingScoring,
           next != null && next.current.restricted() ? next : null);
     }
-    if (condition == null) return;
-    Double value = null;
-    try {
-      String[] parts = GtpCommandText.parse(command.command).payload().split("\\s+");
-      String numeric =
-          parts[0].equals("kata-get-param")
-              ? gtpResponsePayload(line)
-              : parts[parts.length - 1];
-      double parsed = Double.parseDouble(numeric);
-      if (Double.isFinite(parsed)) value = parsed;
-    } catch (NumberFormatException invalid) {
-      return;
-    }
+    Map<AnalysisCondition, Double> conditions = command.provenanceConditions;
+    if (conditions.isEmpty()) return;
+    String verb = GtpCommandText.parse(command.command).verb();
+    boolean asked = verb.equals("kata-get-param") || verb.equals("kata-get-param-state");
+    Double answer = accepted && asked ? answeredParameter(verb, line) : null;
     synchronized (binding) {
       if (readerStreamBinding != binding
           || binding.terminated
           || binding.readerShutdownRequested
           || binding.analysisProvenanceRetired) return;
-      AnalysisConditionObservation previous =
-          switch (condition) {
-            case KOMI -> binding.provenanceKomi;
-            case PDA -> binding.provenancePda;
-            case WRN -> binding.provenanceWrn;
-          };
-      // Replies can arrive out of order. Only the latest physical command owns this field.
-      if (previous != null && previous.commandToken() == command.provenanceToken) {
-        setAnalysisCondition(
-            binding, condition, new AnalysisConditionObservation(command.provenanceToken, value));
-      }
+      // A refused change leaves its value unknown until it is read again.
+      if (accepted) conditions.forEach(
+          (condition, set) -> {
+            AnalysisConditionObservation current = analysisCondition(binding, condition);
+            // Replies can arrive out of order. Only the latest physical command owns this field.
+            if (current == null || current.commandToken() != command.provenanceToken) return;
+            setAnalysisCondition(
+                binding,
+                condition,
+                new AnalysisConditionObservation(command.provenanceToken, asked ? answer : set));
+          });
     }
+    if (accepted && command.handler instanceof BreadthStep) {
+      wrn = conditions.get(AnalysisCondition.WRN);
+    }
+    // An edit made during the first read left nothing to show until now.
+    if (accepted && !asked && !verb.equals("komi")) Menu.requestBreadthAdmissionRefresh();
+  }
+
+  private static Double answeredParameter(String verb, String line) {
+    String payload = gtpResponsePayload(line);
+    if (verb.equals("kata-get-param")) return AnalysisCondition.finiteOrNull(payload);
+    try {
+      double value = EngineGameParameterSession.stateValue(payload);
+      return Double.isFinite(value) ? value : null;
+    } catch (NumberFormatException invalid) {
+      return null;
+    }
+  }
+
+  private static AnalysisConditionObservation analysisCondition(
+      ReaderStreamBinding binding, AnalysisCondition condition) {
+    return switch (condition) {
+      case KOMI -> binding.provenanceKomi;
+      case PDA -> binding.provenancePda;
+      case WRN -> binding.provenanceWrn;
+    };
   }
 
   private static void setAnalysisCondition(
@@ -5585,6 +5810,9 @@ public class Leelaz {
     private volatile AnalysisConditionObservation provenanceKomi;
     private volatile AnalysisConditionObservation provenancePda;
     private volatile AnalysisConditionObservation provenanceWrn;
+    private final EngineBreadth breadth = new EngineBreadth();
+    /** Guarded by {@code parameterReadLock}. */
+    private boolean analysisParametersAsked;
     private volatile Object analysisSettingsToken = new Object();
 
     private long runtimeThreadWriteSequence;
@@ -14352,6 +14580,9 @@ public class Leelaz {
               : hasUnconfirmedOrdinaryResponse(false))) {
         return false;
       }
+      if (queueHead.onResponse instanceof BreadthStep && hasUnconfirmedOrdinaryResponse(false)) {
+        return false;
+      }
       if (exclusiveGtpLifecycleQueueGate
           && queueHead.completionOwner != lifecycleCompletionClaim
           && queueHead.restoreAdmission == null
@@ -14515,6 +14746,11 @@ public class Leelaz {
         queuedCommand.onResponse == null ? NO_OP_RESPONSE_HANDLER : queuedCommand.onResponse;
     BufferedOutputStream currentOutputStream = outputStream;
     ReaderStreamBinding outputBinding = currentReaderStreamBinding();
+    Double breadth =
+        queuedCommand.onResponse instanceof BreadthStep step
+            ? step.valueFor(outputBinding.breadth)
+            : null;
+    if (breadth != null) command += " " + (breadth == 0 ? "0" : breadth);
     EngineCommandVisibility diagnosticVisibility = sharedDiagnosticVisibility(outputBinding);
     PendingResponseHandler pendingHandler =
         buildPendingResponseHandler(command, responseHandler, queuedCommand, diagnosticVisibility);
@@ -14559,6 +14795,13 @@ public class Leelaz {
         queuedCommand.cancelBeforeOutputWrite(
             new IllegalStateException("Deferred ponder no longer owns the selected readers"));
         finishRejectedCommandBeforeOutputWrite(queuedCommand, pendingHandler);
+        return null;
+      }
+      if (queuedCommand.onResponse instanceof BreadthStep && breadth == null) {
+        queuedCommand.cancelBeforeOutputWrite(
+            new IllegalStateException("The breadth is not to be changed"));
+        finishRejectedCommandBeforeOutputWrite(queuedCommand, pendingHandler);
+        requestBreadthAfterGame(outputBinding);
         return null;
       }
       Lizzie.PrimaryEngineSelection required = requiredPrimary(queuedCommand);
@@ -15924,6 +16167,7 @@ public class Leelaz {
         failAnalysisStateLineage(handler.queuedCommand);
       }
       try {
+        recordBreadthAnswer(handler, line);
         recordAnalysisConditionResponse(handler, line);
         handler.run();
       } finally {
@@ -15997,6 +16241,9 @@ public class Leelaz {
                   || (matchedPendingHandler == null
                       && (parseResponseCommandId(line) != NO_RESPONSE_COMMAND_ID
                           || hasStrictPendingResponseHandlerAtFront()));
+          if (!ignoreResponse && matchedPendingHandler != null) {
+            recordBreadthAnswer(matchedPendingHandler, line);
+          }
           foregroundRestoreResponseError =
               !ignoreResponse
                   && matchedPendingHandler != null
@@ -18299,7 +18546,7 @@ public class Leelaz {
     private final long sentAtNanos;
     private boolean requiresMatchingResponseCommandId;
     private volatile ReaderStreamBinding provenanceBinding;
-    private volatile AnalysisCondition provenanceCondition;
+    private volatile Map<AnalysisCondition, Double> provenanceConditions = Map.of();
     private volatile Object provenanceToken;
     private ScoringRestriction pendingScoring;
 
@@ -20811,6 +21058,10 @@ public class Leelaz {
 
     private synchronized boolean isCancelledBeforeOutputWrite() {
       return cancellationFailure != null;
+    }
+
+    private synchronized boolean awaitsOutputWrite() {
+      return cancellationFailure == null && !outputWriteStarted;
     }
 
     private synchronized RuntimeException cancellationFailure() {
@@ -27537,17 +27788,38 @@ public class Leelaz {
   }
 
   void readKataParameters(long timeoutMillis) {
+    readAnalysisParameters(
+        timeoutMillis,
+        () -> {
+          if (engineRulesResult.status() != EngineRulesResult.Status.PENDING) {
+            queryEngineRulesOperationImmediately(timeoutMillis);
+          }
+        });
+  }
+
+  /**
+   * Asks for breadth and aggressiveness if this process was never asked. An engine that a match
+   * started reaches the foreground that way.
+   */
+  public void readUnaskedAnalysisParameters() {
+    synchronized (parameterReadLock) {
+      if (readerStreamBinding.analysisParametersAsked) return;
+    }
+    readAnalysisParameters(TimeUnit.SECONDS.toMillis(30), () -> {});
+    if (isPondering()) ponder();
+  }
+
+  private void readAnalysisParameters(long timeoutMillis, Runnable alsoSend) {
     long primaryGeneration = Lizzie.capturePrimaryEngineGeneration(this);
     ParameterRead read = new ParameterRead(currentReaderStreamBinding(), primaryGeneration);
     synchronized (parameterReadLock) {
       activeParameterRead = read;
+      read.binding.analysisParametersAsked = true;
     }
     try {
       sendParameterRead(read, "playoutDoublingAdvantage", true);
       sendParameterRead(read, "analysisWideRootNoise", false);
-      if (engineRulesResult.status() != EngineRulesResult.Status.PENDING) {
-        queryEngineRulesOperationImmediately(timeoutMillis);
-      }
+      alsoSend.run();
       scheduleParameterReadTimeout(
           () -> {
             synchronized (parameterReadLock) {
@@ -27605,8 +27877,6 @@ public class Leelaz {
     private final long primaryGeneration;
     private boolean hasPda;
     private boolean hasWrn;
-    private double pda;
-    private double wrn;
 
     private ParameterRead(ReaderStreamBinding binding, long primaryGeneration) {
       this.binding = binding;
@@ -27649,27 +27919,34 @@ public class Leelaz {
           if (activeParameterRead != read || read.complete()
               || readerStreamBinding != read.binding || read.binding.terminated) return;
           if (pdaParameter) {
-            pda = read.pda = value;
+            pda = value;
             read.hasPda = true;
           } else {
-            wrn = read.wrn = value;
+            wrn = value;
             read.hasWrn = true;
           }
           if (!read.complete()) return;
         }
       }
-      SwingUtilities.invokeLater(() -> Lizzie.runIfPrimaryEngine(
-          Leelaz.this, read.primaryGeneration, () -> {
-            synchronized (engineArbitrationLock()) {
-              synchronized (parameterReadLock) {
-                if (activeParameterRead == read && readerStreamBinding == read.binding
-                    && !read.binding.terminated && !read.binding.suppressGlobalEnginePresentation
-                    && Lizzie.frame != null) {
-                  Lizzie.frame.setPdaAndWrn(read.pda, read.wrn);
+      SwingUtilities.invokeLater(() -> {
+        Lizzie.runIfPrimaryEngine(
+            Leelaz.this, read.primaryGeneration, () -> {
+              synchronized (engineArbitrationLock()) {
+                synchronized (parameterReadLock) {
+                  if (activeParameterRead == read && readerStreamBinding == read.binding
+                      && !read.binding.terminated && !read.binding.suppressGlobalEnginePresentation
+                      && Lizzie.frame != null) {
+                    showConfirmedAnalysisParameters();
+                  }
                 }
               }
-            }
-          }));
+            });
+        synchronized (parameterReadLock) {
+          if (activeParameterRead != read) return;
+        }
+        // The read may have started before this engine reached the foreground.
+        Menu.requestBreadthAdmissionRefresh();
+      });
     }
   }
 

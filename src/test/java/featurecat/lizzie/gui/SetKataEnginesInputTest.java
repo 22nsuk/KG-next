@@ -93,6 +93,31 @@ class SetKataEnginesInputTest {
     }
   }
 
+  /** A game locks the current value, but the value for the next start still has to be a number. */
+  @ParameterizedTest
+  @EnumSource(KataAnalysisParameter.class)
+  void startupValueThatWasNeverSetIsRejectedDuringAGame(KataAnalysisParameter parameter)
+      throws Exception {
+    try (Environment env = new Environment("", "", false)) {
+      onEdt(
+          () -> {
+            EngineGameSnapshotFixtures.publishPlaying();
+            JCheckBox autoLoad = env.check("chkAutoLoad" + parameter);
+            autoLoad.setSelected(true);
+            env.confirm();
+            assertTrue(env.dialog.isVisible());
+            assertEquals(
+                AppleStyleSupport.errorFieldBackground(), env.text(parameter).getBackground());
+            assertEquals(env.originalConfig.toString(), Lizzie.config.uiConfig.toString());
+            assertFalse(Lizzie.config.autoLoadKataEngineWRN);
+            assertFalse(Lizzie.config.autoLoadKataEnginePDA);
+            autoLoad.setSelected(false);
+            env.confirm();
+            assertFalse(env.dialog.isVisible(), "other preferences can still be saved");
+          });
+    }
+  }
+
   @Test
   void invalidSubmissionDoesNotPrepareOrPromptForSourceRestore() throws Exception {
     try (Environment env = new Environment()) {
@@ -492,6 +517,116 @@ class SetKataEnginesInputTest {
             assertEquals("0.5", Lizzie.config.uiConfig.getString("auto-load-txt-kata-engine-wrn"));
             assertEquals("-0.5", Lizzie.config.uiConfig.getString("auto-load-txt-kata-engine-pda"));
             env.assertAnalysisPreserved();
+          });
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"WRN,true,0.3,0.3", "WRN,false,0,1.5", "PDA,true,0.3,0.3", "PDA,false,0,1.5"})
+  void currentValueAndStartupValueAreLoadedAndSavedSeparately(
+      KataAnalysisParameter parameter, boolean current, String currentValue, String shown)
+      throws Exception {
+    boolean wrn = parameter == KataAnalysisParameter.WRN;
+    try (Environment env = new Environment(currentValue, currentValue, current)) {
+      onEdt(
+          () -> {
+            Lizzie.config.autoLoadKataEngineWRN = wrn;
+            Lizzie.config.autoLoadKataEnginePDA = !wrn;
+            Lizzie.config.autoLoadTxtKataEngineWRN = "1.5";
+            Lizzie.config.autoLoadTxtKataEnginePDA = "1.5";
+            JCheckBox enabled = env.check("chkEdit" + parameter);
+            JCheckBox autoLoad = env.check("chkAutoLoad" + parameter);
+            var load =
+                SetKataEngines.class.getDeclaredMethod(
+                    "loadParameter",
+                    JCheckBox.class,
+                    JCheckBox.class,
+                    JFontTextField.class,
+                    boolean.class,
+                    String.class,
+                    boolean.class,
+                    String.class);
+            load.setAccessible(true);
+            load.invoke(
+                null, enabled, autoLoad, env.text(parameter), current, currentValue, true, "1.5");
+            env.initialDraft(
+                wrn ? "initialWrn" : "initialPda",
+                "chkEdit" + parameter,
+                "chkAutoLoad" + parameter,
+                "txt" + parameter);
+            assertEquals(current, enabled.isSelected());
+            assertTrue(autoLoad.isSelected());
+            assertEquals(shown, env.text(parameter).getText());
+            var refreshEditors = SetKataEngines.class.getDeclaredMethod("refreshParameterEditors");
+            refreshEditors.setAccessible(true);
+            refreshEditors.invoke(env.dialog);
+            assertTrue(env.text(parameter).isEnabled(), "the startup value alone can be edited");
+
+            env.confirm();
+            assertTrue(env.engine.commands.isEmpty(), env.engine.commands.toString());
+            assertTrue(startupEnabled(parameter));
+            assertEquals("1.5", startupValue(parameter));
+            assertEquals(currentValue, Lizzie.config.txtKataEngineWRN);
+            assertEquals(currentValue, Lizzie.config.txtKataEnginePDA);
+            assertEquals(current, Lizzie.config.chkKataEngineWRN);
+            assertEquals(current, Lizzie.config.chkKataEnginePDA);
+
+            env.text(parameter).setText("0.75");
+            env.confirm();
+            assertEquals(
+                current ? List.of(command(parameter, "0.75")) : List.of(), env.engine.commands);
+            assertEquals("0.75", startupValue(parameter));
+          });
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(KataAnalysisParameter.class)
+  void startupLoadingCanBeTurnedOffAgainWhileTheDialogStaysOpen(KataAnalysisParameter parameter)
+      throws Exception {
+    try (Environment env = new Environment()) {
+      onEdt(
+          () -> {
+            env.check("chkAutoLoad" + parameter).setSelected(true);
+            env.confirm();
+            assertTrue(startupEnabled(parameter));
+            // The settings were saved, but restarting the engine afterwards failed.
+            env.check("chkAutoLoad" + parameter).setSelected(false);
+            env.confirm();
+            assertFalse(startupEnabled(parameter));
+            assertTrue(env.engine.commands.isEmpty(), env.engine.commands.toString());
+          });
+    }
+  }
+
+  private static boolean startupEnabled(KataAnalysisParameter parameter) {
+    return parameter == KataAnalysisParameter.WRN
+        ? Lizzie.config.autoLoadKataEngineWRN
+        : Lizzie.config.autoLoadKataEnginePDA;
+  }
+
+  private static String startupValue(KataAnalysisParameter parameter) {
+    return parameter == KataAnalysisParameter.WRN
+        ? Lizzie.config.autoLoadTxtKataEngineWRN
+        : Lizzie.config.autoLoadTxtKataEnginePDA;
+  }
+
+  @Test
+  void turningTheCurrentValueOffKeepsTheStartupValue() throws Exception {
+    try (Environment env = new Environment()) {
+      onEdt(
+          () -> {
+            Lizzie.config.autoLoadKataEngineWRN = true;
+            Lizzie.config.autoLoadTxtKataEngineWRN = "0.5";
+            env.check("chkAutoLoadWRN").setSelected(true);
+            env.initialDraft("initialWrn", "chkEditWRN", "chkAutoLoadWRN", "txtWRN");
+            env.check("chkEditWRN").setSelected(false);
+            env.confirm();
+            assertEquals(
+                List.of(command(KataAnalysisParameter.WRN, "0")), env.engine.commands);
+            assertFalse(Lizzie.config.chkKataEngineWRN);
+            assertTrue(Lizzie.config.autoLoadKataEngineWRN);
+            assertEquals("0.5", Lizzie.config.autoLoadTxtKataEngineWRN);
           });
     }
   }
@@ -942,19 +1077,25 @@ class SetKataEnginesInputTest {
             check("chkEditWRN").setSelected(enabled);
             check("chkEditPDA").setSelected(enabled);
             // Unsafe allocation skips the constructor's capture of the displayed opening drafts.
-            initialDraft("initialWrn", "chkEditWRN", "txtWRN");
-            initialDraft("initialPda", "chkEditPDA", "txtPDA");
+            initialDraft("initialWrn", "chkEditWRN", "chkAutoLoadWRN", "txtWRN");
+            initialDraft("initialPda", "chkEditPDA", "chkAutoLoadPDA", "txtPDA");
           });
     }
 
-    void initialDraft(String fieldName, String enabledName, String valueName) throws Exception {
+    void initialDraft(
+        String fieldName, String enabledName, String autoLoadName, String valueName)
+        throws Exception {
       Field field = SetKataEngines.class.getDeclaredField(fieldName);
       field.setAccessible(true);
-      var constructor = field.getType().getDeclaredConstructor(boolean.class, String.class);
+      var constructor = field.getType().getDeclaredConstructor(
+          boolean.class, boolean.class, String.class);
       constructor.setAccessible(true);
       field.set(
           dialog,
-          constructor.newInstance(check(enabledName).isSelected(), text(valueName).getText()));
+          constructor.newInstance(
+              check(enabledName).isSelected(),
+              check(autoLoadName).isSelected(),
+              text(valueName).getText()));
     }
 
     JCheckBox check(String name) throws Exception {
@@ -1210,6 +1351,10 @@ class SetKataEnginesInputTest {
     public boolean isPondering() {
       return true;
     }
+
+    /** These tests count what the dialog sends; the toolbar's own question is not part of it. */
+    @Override
+    public void readUnaskedAnalysisParameters() {}
 
     @Override
     public void ponder() {

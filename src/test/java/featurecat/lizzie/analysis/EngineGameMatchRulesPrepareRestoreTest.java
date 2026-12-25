@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import featurecat.lizzie.Config;
@@ -415,6 +416,107 @@ class EngineGameMatchRulesPrepareRestoreTest {
     assertTrue(white.effective().semanticallyEquals(CHINESE));
   }
 
+  @ParameterizedTest
+  @CsvSource({
+    "true,true,true", "true,true,false", "true,false,true", "true,false,false",
+    "false,true,true", "false,true,false", "false,false,true", "false,false,false"
+  })
+  void handbackShowsTheParametersOfTheEngineLeftInFront(
+      boolean genmove, boolean whiteInFront, boolean readAtStartup) throws Exception {
+    Menu menu = LizzieFrame.menu;
+    installParameterFields(menu);
+    black.parameters.putAll(
+        java.util.Map.of("analysisWideRootNoise", "0.3", "playoutDoublingAdvantage", "0.75"));
+    white.parameters.putAll(
+        java.util.Map.of("analysisWideRootNoise", "0.1", "playoutDoublingAdvantage", "-0.5"));
+    if (readAtStartup) {
+      // As for every engine that was started outside a match.
+      black.readKataParameters(30_000L);
+      white.readKataParameters(30_000L);
+      awaitTrue(
+          () ->
+              java.util.stream.Stream.of(black, white)
+                  .allMatch(
+                      engine ->
+                          engine.confirmedPda() != null
+                              && engine.confirmedAnalysisWideRootNoise() != null),
+          "the startup read was not answered");
+    }
+    StatefulMatchRulesLeelaz front = whiteInFront ? white : black;
+    Lizzie.setPrimaryEngine(front);
+    EngineManager.currentEngineNo = whiteInFront ? 1 : 0;
+    SwingUtilities.invokeAndWait(
+        () ->
+            Lizzie.frame.setPdaAndWrn(
+                Double.parseDouble(front.parameters.get("playoutDoublingAdvantage")),
+                Double.parseDouble(front.parameters.get("analysisWideRootNoise"))));
+    awaitShown(menu, front);
+    var chrome = new featurecat.lizzie.enginegame.SwingEngineGameChrome();
+    Lizzie.engineGame.replaceChromeForTest(chrome);
+
+    assertInstanceOf(
+        Acceptance.Accepted.class,
+        Lizzie.engineGame.accept(genmove ? genmoveSpec(CHINESE) : analysisSpec(CHINESE), observer));
+    awaitPlaying();
+    Lizzie.engineGame.stop();
+    awaitRestored();
+
+    assertSame(black, Lizzie.leelaz, "the match hands the board back to its first engine");
+    awaitShown(menu, black);
+    assertEquals("0.3", black.parameters.get("analysisWideRootNoise"));
+    assertEquals("0.1", white.parameters.get("analysisWideRootNoise"));
+    for (StatefulMatchRulesLeelaz next : List.of(white, black)) {
+      Lizzie.setPrimaryEngine(next);
+      Menu.requestBreadthAdmissionRefresh();
+      awaitShown(menu, next);
+    }
+    SwingUtilities.invokeAndWait(() -> menu.txtWRN.setText("0.1"));
+    awaitTrue(() -> "0.1".equals(black.parameters.get("analysisWideRootNoise")),
+        "the value of the other engine is new to this one");
+  }
+
+  private static void installParameterFields(Menu menu) throws Exception {
+    Field bundle = Menu.class.getDeclaredField("resourceBundle");
+    bundle.setAccessible(true);
+    bundle.set(menu, Lizzie.resourceBundle);
+    var initialize = Menu.class.getDeclaredMethod("initializeKataAnalysisFields");
+    initialize.setAccessible(true);
+    SwingUtilities.invokeAndWait(
+        () -> {
+          try {
+            initialize.invoke(menu);
+          } catch (ReflectiveOperationException failure) {
+            throw new AssertionError(failure);
+          }
+        });
+  }
+
+  /** The toolbar and the settings the dialog opens with show exactly what the process has. */
+  private static void awaitShown(Menu menu, StatefulMatchRulesLeelaz engine) throws Exception {
+    double wrn = Double.parseDouble(engine.parameters.get("analysisWideRootNoise"));
+    double pda = Double.parseDouble(engine.parameters.get("playoutDoublingAdvantage"));
+    awaitTrue(
+        () ->
+            menu.txtWRN.isEnabled()
+                && Double.parseDouble(menu.txtWRN.getText()) == wrn
+                && Double.parseDouble(menu.txtGfPDA.getText()) == pda
+                && Double.parseDouble(Lizzie.config.txtKataEngineWRN) == wrn
+                && Double.parseDouble(Lizzie.config.txtKataEnginePDA) == pda,
+        "toolbar did not show wrn " + wrn + " and pda " + pda);
+  }
+
+  private static void awaitTrue(java.util.function.BooleanSupplier condition, String message)
+      throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+    AtomicBoolean met = new AtomicBoolean();
+    while (System.nanoTime() < deadline) {
+      SwingUtilities.invokeAndWait(() -> met.set(condition.getAsBoolean()));
+      if (met.get()) return;
+      Thread.sleep(20L);
+    }
+    throw new AssertionError(message);
+  }
+
   private static EngineGameBatchSpec genmoveSpec(KataGoRules rules) {
     return EngineGameBatchSpecFactory.from(
         EngineGameParsedStart.builder()
@@ -756,9 +858,6 @@ class EngineGameMatchRulesPrepareRestoreTest {
     public void resetTitle() {}
 
     @Override
-    public void restoreWRN(boolean isGenmove) {}
-
-    @Override
     public void refresh() {}
 
     @Override
@@ -769,9 +868,6 @@ class EngineGameMatchRulesPrepareRestoreTest {
 
     @Override
     public void reSetLoc() {}
-
-    @Override
-    public void clearWRNforGame(boolean isGenmove) {}
 
     @Override
     public boolean resetMovelistFrameandAnalysisFrame() {

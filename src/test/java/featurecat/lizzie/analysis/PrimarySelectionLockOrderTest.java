@@ -96,6 +96,13 @@ class PrimarySelectionLockOrderTest {
     EXACT_SNAPSHOT
   }
 
+  /** Why the restore cannot write its commands itself. */
+  enum Obstacle {
+    ANALYSIS_FENCE,
+    /** A game turns the breadth off, which waits for an answer and keeps its place in front. */
+    BREADTH_OF_A_GAME
+  }
+
   @TempDir Path tempDir;
 
   static Stream<Arguments> cases() {
@@ -118,14 +125,19 @@ class PrimarySelectionLockOrderTest {
   static Stream<Arguments> restores() {
     return Arrays.stream(Restore.values())
         .flatMap(
-            restore -> Arrays.stream(Change.values()).map(change -> Arguments.of(restore, change)));
+            restore ->
+                Arrays.stream(Change.values())
+                    .flatMap(
+                        change ->
+                            Arrays.stream(Obstacle.values())
+                                .map(obstacle -> Arguments.of(restore, change, obstacle))));
   }
 
   @ParameterizedTest
   @MethodSource("restores")
-  void aRestoreLeftToTheDispatcherIsWrittenOnlyForItsOwnSelection(Restore restore, Change change)
-      throws Exception {
-    probe(restore.name(), change.name(), "restore");
+  void aRestoreLeftToTheDispatcherIsWrittenOnlyForItsOwnSelection(
+      Restore restore, Change change, Obstacle obstacle) throws Exception {
+    probe(restore.name(), change.name(), obstacle.name());
   }
 
   private void probe(String... step) throws Exception {
@@ -216,11 +228,17 @@ class PrimarySelectionLockOrderTest {
   }
 
   public static final class Probe {
+    private static final String ASK_BREADTH = "kata-get-param analysisWideRootNoise";
+
     public static void main(String[] args) {
       try {
         if (args.length == 2) run(Holder.valueOf(args[1]), Path.of(args[0]));
         else if (args.length == 4)
-          run(Restore.valueOf(args[1]), Change.valueOf(args[2]), Path.of(args[0]));
+          run(
+              Restore.valueOf(args[1]),
+              Change.valueOf(args[2]),
+              Obstacle.valueOf(args[3]),
+              Path.of(args[0]));
         else run(Rival.valueOf(args[1]), Owner.valueOf(args[2]), Path.of(args[0]));
         System.exit(0);
       } catch (Throwable failure) {
@@ -528,7 +546,8 @@ class PrimarySelectionLockOrderTest {
       assertTrue(lines.indexOf("play B D4") < lines.indexOf("play W Q16"), lines);
     }
 
-    private static void run(Restore kind, Change change, Path directory) throws Exception {
+    private static void run(Restore kind, Change change, Obstacle obstacle, Path directory)
+        throws Exception {
       // The process ends with the test, so nothing has to be put back.
       RulesLayerTestHarness.open(19);
       EngineManager.isEmpty = false;
@@ -560,19 +579,33 @@ class PrimarySelectionLockOrderTest {
       AtomicReference<Object> unconfirmed = new AtomicReference<>();
       Thread restoring =
           thread("restore", failure, () -> unconfirmed.set(execute.invoke(restore)));
-      holding(
-          lock("ENGINE_GAME_ANALYSIS_OUTPUT_MUTATION_LOCK"),
+      Step restoreWhileHeld =
           () -> {
             restoring.start();
             // Now everything that the owner of PRIMARY could not write is with the dispatcher.
             awaitSettled(restoring);
             if (change != Change.NONE) Lizzie.setPrimaryEngine(target);
             if (change == Change.AWAY_AND_BACK) Lizzie.setPrimaryEngine(current);
-          });
+          };
+      if (obstacle == Obstacle.ANALYSIS_FENCE) {
+        holding(lock("ENGINE_GAME_ANALYSIS_OUTPUT_MUTATION_LOCK"), restoreWhileHeld);
+      } else {
+        new AnalysisGameBreadth(Stream.of(current)).turnOff();
+        restoreWhileHeld.run();
+        assertEquals(List.of(ASK_BREADTH), written.commands());
+        written.respond("= 0.5");
+      }
       join(failure, restoring);
       assertEquals(change != Change.NONE, unconfirmed.get(), "written: " + written.commands());
       List<String> position =
-          written.commands().stream().filter(line -> !line.equals("name")).toList();
+          written.commands().stream()
+              .filter(line -> !line.equals("name") && !line.startsWith("kata-"))
+              .toList();
+      if (obstacle == Obstacle.BREADTH_OF_A_GAME) {
+        assertEquals(
+            List.of(ASK_BREADTH, "kata-set-param analysisWideRootNoise 0"),
+            written.commands().subList(0, 2));
+      }
       if (change == Change.NONE) {
         assertTrue(position.contains("play B D4"), position.toString());
       } else {
@@ -610,7 +643,11 @@ class PrimarySelectionLockOrderTest {
 
     private static ExactSnapshotRestoreProtocolFixture.Transport answering(Leelaz engine) {
       return ExactSnapshotRestoreProtocolFixture.installAsync(
-          engine, command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+          engine,
+          command ->
+              command.equals(ASK_BREADTH)
+                  ? null
+                  : ExactSnapshotRestoreProtocolFixture.Response.success());
     }
 
     /** Keeps the request for a move until the engine is told to analyze. */

@@ -3676,9 +3676,6 @@ public class EngineManager {
                   failure = runEngineGameCleanupStep(failure, Lizzie.frame::reSetLoc);
                   failure =
                       runEngineGameCleanupStep(
-                          failure, () -> Lizzie.frame.clearWRNforGame(genmove));
-                  failure =
-                      runEngineGameCleanupStep(
                           failure,
                           () ->
                               Lizzie.frame.setPlayers(
@@ -16613,7 +16610,6 @@ public class EngineManager {
         Lizzie.board.isPkBoardKataW = true;
       else if (catalog.get(plan.blackIndex()).isKatago || catalog.get(plan.blackIndex()).isSayuri)
         Lizzie.board.isPkBoardKataB = true;
-      if (plan.genmove()) Lizzie.frame.restoreWRN(true);
     }
     Lizzie.config.chkPkStartNum = false;
     Lizzie.frame.refresh();
