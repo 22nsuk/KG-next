@@ -16,11 +16,14 @@ import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import javax.swing.SwingUtilities;
 import javax.swing.text.JTextComponent;
 
 /** Main-window owner for search, shortcut isolation, and the final navigation admission. */
 final class FunctionSearchController implements KeyEventDispatcher {
+  private static final long FOCUS_RETURN_LIMIT_NANOS = TimeUnit.SECONDS.toNanos(1);
+
   private final LizzieFrame owner;
   private final int shortcutMask = Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx();
   private final int shortcutModifierKey =
@@ -80,7 +83,9 @@ final class FunctionSearchController implements KeyEventDispatcher {
     current.setVisible(true);
     // setVisible returns only after the application's modal block has ended.
     String selected = current.selectedTarget();
-    if (dialog == current) dialog = null;
+    // A search opened before this call returned has taken its place, selection and focus included.
+    if (dialog != current) return;
+    dialog = null;
     if (selected != null && owner.isDisplayable()) {
       activateAfterFocusReturns(selected, anchor, previousFocus);
     } else if (owner.isDisplayable()) {
@@ -95,14 +100,15 @@ final class FunctionSearchController implements KeyEventDispatcher {
   private void activateAfterFocusReturns(
       String id, Window anchor, Component previousFocus) {
     cancelPendingActivation();
-    int[] attempts = {0};
+    long start = System.nanoTime();
     pendingActivation =
         new javax.swing.Timer(
             20,
             event -> {
               if (event.getSource() != pendingActivation) return;
               // The window may never get the focus, for example behind another application.
-              if (!focusReturned(anchor, previousFocus) && ++attempts[0] < 50) return;
+              if (!focusReturned(anchor, previousFocus)
+                  && System.nanoTime() - start < FOCUS_RETURN_LIMIT_NANOS) return;
               cancelPendingActivation();
               if (!owner.isDisplayable()) return;
               String reason = activate(id, anchor);

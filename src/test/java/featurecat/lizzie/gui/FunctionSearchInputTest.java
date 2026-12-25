@@ -27,6 +27,7 @@ import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
 import java.awt.event.KeyListener;
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -124,6 +125,10 @@ public final class FunctionSearchInputTest {
       assertEquals("game.parameters", values.get("korean.query.target"), values.toString());
       assertEquals("true", values.get("korean.query.real-dialog"), values.toString());
       assertEquals("true", values.get("korean.target.after-focus-returned"), values.toString());
+    }
+    if ("en_US".equals(locale)) {
+      assertEquals("true", values.get("reopen.replaces-selection"), values.toString());
+      assertEquals("true", values.get("activation.limit-is-elapsed-time"), values.toString());
     }
     for (String path : List.of("toolbar", "shortcut")) {
       String settingBefore = required(values, path + ".setting.before");
@@ -285,6 +290,10 @@ public final class FunctionSearchInputTest {
     exerciseHeldShortcut(evidence);
     exerciseShortcutModifierOverlap(evidence);
     exerciseImmediateReopen(robot, evidence);
+    if (Locale.US.equals(requestedLocale)) {
+      exerciseReplacedSelection(robot, evidence);
+      exerciseActivationLimit(robot, evidence);
+    }
 
     boolean boardUnchanged = boardNode == currentBoardNode() && boardConfig.equals(currentConfig());
     evidence.put("board.unchanged", Boolean.toString(boardUnchanged));
@@ -864,6 +873,82 @@ public final class FunctionSearchInputTest {
     evidence.put("reopen.focus-retained", "true");
   }
 
+  private static void exerciseReplacedSelection(Robot robot, Evidence evidence) throws Exception {
+    FunctionSearchDialog first = openFocusedSearch(robot, "search before a replacing one");
+    JTextField firstInput = searchInput(first);
+    JList<?> firstResults = resultList(first);
+    // One event chooses in the first search and opens the next, before the first call returned.
+    SwingUtilities.invokeLater(
+        () -> {
+          choose(firstInput, firstResults, "config.play.comment-panel");
+          Lizzie.frame.openFunctionSearch();
+        });
+    await(
+        () -> findShowingSearchDialog() != null && findShowingSearchDialog() != first,
+        "replacing search",
+        UI_TIMEOUT_MILLIS);
+    FunctionSearchDialog second = awaitSearch("replacing search");
+    JTextField input = searchInput(second);
+    JList<?> results = resultList(second);
+    runOnEdtAction(() -> choose(input, results, TARGET));
+    ConfigDialog2 settings = awaitSettings("settings chosen in the replacing search");
+    await(
+        blackWinrateControl(settings)::isFocusOwner,
+        "setting chosen in the replacing search",
+        UI_TIMEOUT_MILLIS);
+    evidence.put("reopen.replaces-selection", "true");
+    runOnEdtAction(settings::dispose);
+  }
+
+  /** The window that never gets the focus back must not hold the choice longer after a busy EDT. */
+  private static void exerciseActivationLimit(Robot robot, Evidence evidence) throws Exception {
+    FunctionSearchDialog dialog = openFocusedSearch(robot, "search with a lost focus return");
+    JTextField input = searchInput(dialog);
+    JList<?> results = resultList(dialog);
+    Field controllerField = LizzieFrame.class.getDeclaredField("functionSearch");
+    controllerField.setAccessible(true);
+    Object controller = controllerField.get(Lizzie.frame);
+    Field pending = FunctionSearchController.class.getDeclaredField("pendingActivation");
+    pending.setAccessible(true);
+    try {
+      runOnEdtAction(
+          () -> {
+            Lizzie.frame.setFocusableWindowState(false);
+            choose(input, results, TARGET);
+          });
+      await(
+          () -> {
+            try {
+              return pending.get(controller) != null;
+            } catch (IllegalAccessException error) {
+              throw new AssertionError(error);
+            }
+          },
+          "waiting choice",
+          UI_TIMEOUT_MILLIS);
+      runOnEdtAction(() -> Thread.sleep(1_200));
+      long busyEnd = System.nanoTime();
+      while (pending.get(controller) != null) Thread.sleep(5);
+      long extra = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - busyEnd);
+      evidence.put("activation.limit-is-elapsed-time", Boolean.toString(extra < 500));
+      if (extra >= 500) {
+        throw new AssertionError("the choice waited another " + extra + "ms after a busy EDT");
+      }
+    } finally {
+      runOnEdtAction(() -> Lizzie.frame.setFocusableWindowState(true));
+    }
+    ConfigDialog2 settings = awaitSettings("settings after a lost focus return");
+    runOnEdtAction(settings::dispose);
+  }
+
+  private static void choose(JTextField input, JList<?> results, String id) {
+    dispatchKey(input, KeyEvent.KEY_PRESSED, KeyEvent.VK_DOWN); // Lists every function.
+    dispatchKey(input, KeyEvent.KEY_RELEASED, KeyEvent.VK_DOWN);
+    results.setSelectedValue(FunctionCatalog.entry(id), false);
+    dispatchKey(input, KeyEvent.KEY_PRESSED, KeyEvent.VK_ENTER);
+    dispatchKey(input, KeyEvent.KEY_RELEASED, KeyEvent.VK_ENTER);
+  }
+
   private static void exerciseTextOwnership(Robot robot, Evidence evidence) throws Exception {
     JTextField text = LizzieFrame.toolbar.txtMoveNumber;
     String original = runOnEdt(text::getText);
@@ -1106,23 +1191,19 @@ public final class FunctionSearchInputTest {
           Lizzie.frame.requestFocus();
         });
     await(Lizzie.frame::isFocused, "production main window focus", UI_TIMEOUT_MILLIS);
-    try {
-      // Native focus restoration after disposing a dialog may arrive after the first request.
-      // This is test setup only; the behavior assertions below do not retry navigation or keys.
-      await(
-          () -> {
-            if (!Lizzie.frame.mainPanel.isFocusOwner() && Lizzie.frame.isFocused()) {
-              if (!Lizzie.frame.mainPanel.requestFocusInWindow()) {
-                Lizzie.frame.mainPanel.requestFocus();
-              }
+    // Native focus restoration after disposing a dialog may arrive after the first request.
+    // This is test setup only; the behavior assertions below do not retry navigation or keys.
+    await(
+        () -> {
+          if (!Lizzie.frame.mainPanel.isFocusOwner() && Lizzie.frame.isFocused()) {
+            if (!Lizzie.frame.mainPanel.requestFocusInWindow()) {
+              Lizzie.frame.mainPanel.requestFocus();
             }
-            return Lizzie.frame.mainPanel.isFocusOwner();
-          },
-          "production main-board focus",
-          UI_TIMEOUT_MILLIS);
-    } catch (AssertionError failure) {
-      throw new AssertionError(failure.getMessage() + ": " + focusDescription(), failure);
-    }
+          }
+          return Lizzie.frame.mainPanel.isFocusOwner();
+        },
+        "production main-board focus",
+        UI_TIMEOUT_MILLIS);
   }
 
   private static void click(Robot robot, Component component) throws Exception {
@@ -1224,16 +1305,19 @@ public final class FunctionSearchInputTest {
           KeyboardFocusManager manager = KeyboardFocusManager.getCurrentKeyboardFocusManager();
           Component owner = manager.getFocusOwner();
           Window window = manager.getFocusedWindow();
-          return "owner="
-              + (owner == null
-                  ? "null"
-                  : owner.getClass().getName()
-                      + ",showing="
-                      + owner.isShowing()
-                      + ",focusable="
-                      + owner.isFocusable())
-              + ";window="
-              + (window == null ? "null" : window.getClass().getName());
+          String description =
+              "owner="
+                  + (owner == null
+                      ? "null"
+                      : owner.getClass().getName()
+                          + ",showing="
+                          + owner.isShowing()
+                          + ",focusable="
+                          + owner.isFocusable())
+                  + ";window="
+                  + (window == null ? "null" : window.getClass().getName());
+          // The CI log keeps only the start of a failure.
+          return description.replace("featurecat.lizzie.gui.", "");
         });
   }
 
@@ -1298,12 +1382,29 @@ public final class FunctionSearchInputTest {
 
   private static void await(BooleanSupplier condition, String label, long timeoutMillis)
       throws Exception {
-    long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+    long previous = System.nanoTime();
+    long deadline = previous + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+    int checks = 0;
+    long longestGap = 0;
     while (System.nanoTime() < deadline) {
       if (runOnEdt(condition::getAsBoolean)) return;
       Thread.sleep(40);
+      checks++;
+      long now = System.nanoTime();
+      longestGap = Math.max(longestGap, now - previous);
+      previous = now;
     }
-    throw new AssertionError("Timed out waiting for " + label);
+    // Tells a focus that went elsewhere from an EDT or a machine that stood still.
+    throw new AssertionError(
+        "Timed out waiting for "
+            + label
+            + " (checks="
+            + checks
+            + ",longest="
+            + TimeUnit.NANOSECONDS.toMillis(longestGap)
+            + "ms;"
+            + focusDescription()
+            + ")");
   }
 
   private static void closeProductionWindows() {
