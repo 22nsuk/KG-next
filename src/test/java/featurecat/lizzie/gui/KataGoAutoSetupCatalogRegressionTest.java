@@ -40,6 +40,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -985,10 +986,11 @@ class KataGoAutoSetupCatalogRegressionTest {
     }
   }
 
-  /** An official model without a file is a pick as well; only its row can hold it. */
+  /** An official model without a file is a pick as well, however the next list spells its name. */
   @ParameterizedTest
-  @ValueSource(strings = {"", "failed"})
-  void otherSetupsLeaveAModelWithoutAFileAlone(String warning) throws Exception {
+  @CsvSource({"'', false", "failed, false", "'', true"})
+  void otherSetupsLeaveAModelWithoutAFileAlone(String warning, boolean respelled)
+      throws Exception {
     String workingDirectory = System.getProperty("user.dir");
     try (WeightListServer server = new WeightListServer()) {
       installWeights();
@@ -996,6 +998,12 @@ class KataGoAutoSetupCatalogRegressionTest {
       server.answer(1, requestWeightList(dialog, server));
       var list = (JList<?>) get(dialog, "weightCatalogList");
       int row = list.getModel().getSize() - 1;
+      if (respelled) {
+        var model = ((List<?>) get(dialog, "remoteWeightInfos")).get(row);
+        Field name = RemoteWeightInfo.class.getDeclaredField("modelName");
+        name.setAccessible(true);
+        name.set(model, ((String) name.get(model)).toUpperCase(Locale.ROOT));
+      }
       SwingUtilities.invokeAndWait(() -> list.setSelectedIndex(row));
       assertNull(selectedWeight(dialog), "the model has no file");
 
@@ -1004,6 +1012,8 @@ class KataGoAutoSetupCatalogRegressionTest {
       assertTrue(((JToggleButton) get(dialog, "btnOfficialWeightTab")).isSelected());
       assertEquals(row, list.getSelectedIndex());
       server.answer(2, requestWeightList(dialog, server));
+      assertEquals(row, list.getSelectedIndex());
+      applySetup(dialog, (SetupSnapshot) get(dialog, "snapshot"), false, null);
       assertEquals(row, list.getSelectedIndex());
 
       // Leaving the tab gives the choice back to the window.
