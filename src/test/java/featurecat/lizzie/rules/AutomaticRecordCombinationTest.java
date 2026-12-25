@@ -43,6 +43,7 @@ class AutomaticRecordCombinationTest {
   private static final String EXIT = "EXIT_GAME";
   private static final String PERIODIC = "PERIODIC_GAME";
   private static final String TYPED = "TYPED_NOW";
+  private final HeldFiles heldFiles = new HeldFiles();
 
   private enum BoardState {
     UNTOUCHED(false),
@@ -464,6 +465,7 @@ class AutomaticRecordCombinationTest {
 
   /** Also under another name: here an unreadable file can be renamed. */
   private void release() throws IOException {
+    heldFiles.releaseAll();
     Path save = directory.resolve("save");
     if (!Files.exists(save)) return;
     try (var files = Files.list(save)) {
@@ -487,10 +489,11 @@ class AutomaticRecordCombinationTest {
     Lizzie.board.reopenOnlyBoard(5, 5);
     Lizzie.board.setHistory(new BoardHistoryList(BoardData.empty(5, 5)));
     var frame = RulesLayerTestHarness.allocate(StartedFrame.class);
-    frame.held = new ArrayList<>();
+    frame.held = List.of();
     if (combination != null) {
-      if (combination.exit() == Record.HELD) hold(frame, 1);
-      if (combination.periodic() == Record.HELD) hold(frame, 2);
+      if (combination.exit() == Record.HELD) hold(1);
+      if (combination.periodic() == Record.HELD) hold(2);
+      frame.held = heldFiles.toRefuse();
     }
     Lizzie.frame = frame;
     boolean named = combination != null && combination.start() == Start.WITH_NAMED_FILE;
@@ -499,10 +502,8 @@ class AutomaticRecordCombinationTest {
     return frame;
   }
 
-  private void hold(StartedFrame frame, int index) {
-    Path record = directory.resolve("save/autoGame" + index + ".sgf");
-    assertTrue(record.toFile().setReadable(false, false) && !Files.isReadable(record));
-    frame.held.add(record);
+  private void hold(int index) throws IOException {
+    heldFiles.hold(directory.resolve("save/autoGame" + index + ".sgf"));
   }
 
   private static void change(BoardState state) throws Exception {
