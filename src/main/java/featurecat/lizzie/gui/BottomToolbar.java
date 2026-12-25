@@ -19,6 +19,7 @@ import featurecat.lizzie.rules.BoardHistoryNode;
 import featurecat.lizzie.rules.Movelist;
 import featurecat.lizzie.rules.SGFParser;
 import featurecat.lizzie.theme.MorandiPalette;
+import featurecat.lizzie.util.DecimalSetting;
 import featurecat.lizzie.util.OsPlatform;
 import featurecat.lizzie.util.Utils;
 import java.awt.Color;
@@ -2413,7 +2414,7 @@ public class BottomToolbar extends JPanel {
       //    checkGameMinMove = pos.getBoolean(43);
       isRandomMove = pos.getBoolean(44);
       randomMove = pos.getInt(45);
-      randomDiffWinrate = pos.getDouble(46);
+      randomDiffWinrate = DecimalSetting.savedOr(pos.getDouble(46), randomDiffWinrate);
       chkAnaBlack.setSelected(pos.getBoolean(47));
       chkAnaWhite.setSelected(pos.getBoolean(48));
       enginePkSaveWinrate = pos.getBoolean(49);

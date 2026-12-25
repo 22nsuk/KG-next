@@ -391,7 +391,7 @@ public class KataGoAutoSetupDialog extends JDialog {
   private WeightCatalogMode weightCatalogMode = WeightCatalogMode.OFFICIAL;
   /** The file the user picked. Without this and {@link #pickedModel} the window chooses the row. */
   private Path pickedWeight;
-  /** The official model the user picked when it had no file yet; its row holds the selection. */
+  /** The row key of the official model the user picked when it had no file yet. */
   private String pickedModel;
   /** Set while the window fills the list; every other change of the selection is the user's. */
   private boolean fillingWeightCatalog;
@@ -1130,7 +1130,7 @@ public class KataGoAutoSetupDialog extends JDialog {
   private void pickSelectedRow() {
     WeightCatalogEntry selected = weightCatalogList.getSelectedValue();
     pickedWeight = getSelectedLocalWeight();
-    pickedModel = selected == null || pickedWeight != null ? null : selected.remoteInfo.modelName;
+    pickedModel = selected == null || pickedWeight != null ? null : selected.stableKey();
   }
 
   private void clearPick() {
@@ -6139,9 +6139,7 @@ public class KataGoAutoSetupDialog extends JDialog {
     }
     if (pickedModel != null) {
       WeightCatalogEntry selected = weightCatalogList.getSelectedValue();
-      if (selected != null
-          && selected.remoteInfo != null
-          && pickedModel.equals(selected.remoteInfo.modelName)) {
+      if (selected != null && pickedModel.equals(selected.stableKey())) {
         pickSelectedRow(); // The model may have its file by now.
       } else {
         pickedModel = null;
