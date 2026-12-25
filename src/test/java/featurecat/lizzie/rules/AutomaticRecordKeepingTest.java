@@ -160,12 +160,89 @@ class AutomaticRecordKeepingTest {
     assertNoCopies();
   }
 
+  /** Nobody can see whether the held record is still what this session wrote. */
+  @Test
+  void theOtherRecordIsKeptWhileTheLastOneCannotBeRead() throws Exception {
+    records(FIRST, null, false);
+    config.autoResume = false;
+    start();
+    play("NEW");
+    assertTrue(frame.saveAutoGame(2));
+    String damaged = "(;SZ[5]C[my (note) text];B[aa];W[bb];B[c";
+    Files.writeString(record(2), damaged);
+    heldFiles.hold(record(2));
+    frame.held = heldFiles.toRefuse();
+    play("NEWER");
+    assertTrue(frame.saveAutoGame(1));
+    assertKept(FIRST, "NEWER");
+    release();
+    assertTrue(frame.saveAutoGame(2));
+    assertKept(FIRST, "NEWER", damaged);
+  }
+
+  /** An engine that starts sets its size, and an empty board loses its comment. Or a game arrives. */
+  @ParameterizedTest
+  @CsvSource({"1, false", "2, false", "1, true", "2, true"})
+  void aBoardThatChangesDuringASaveReplacesNoGameWithNothing(int slot, boolean filled)
+      throws Exception {
+    boolean interrupted = true;
+    for (int step = 1; interrupted; step++) {
+      records(null, null, false);
+      start();
+      play("NEW");
+      assertTrue(frame.saveAutoGame(slot));
+      var board = RulesLayerTestHarness.allocate(ChangingBoard.class);
+      board.startStonelist = new java.util.ArrayList<>();
+      board.movelistwr = new java.util.ArrayList<>();
+      Lizzie.board = board;
+      BoardData start = BoardData.empty(filled ? 5 : 6, 5);
+      if (!filled) start.comment = "note";
+      Lizzie.board.setHistory(new BoardHistoryList(start));
+      var game = SGFParser.parseSgf("(;SZ[5]C[ARRIVED];B[aa])", true);
+      board.change = filled ? () -> board.setHistory(game) : () -> board.reopenOnlyBoardIfEmpty(13, 13);
+      board.stepsLeft = step;
+      assertTrue(frame.saveAutoGame(slot), "step " + step);
+      interrupted = board.stepsLeft == 0;
+      board.stepsLeft = 0;
+      if (board.changing != null) {
+        board.changing.join(10_000);
+        assertFalse(board.changing.isAlive());
+      }
+      String saved = files().get("autoGame" + slot + ".sgf");
+      assertTrue(saved.contains("NEW") || saved.contains(filled ? "ARRIVED" : "note"),
+          "step " + step + ": " + saved);
+      assertTrue(!saved.contains("note") || saved.contains("SZ[6:5]"), "step " + step + ": " + saved);
+      assertTrue(step > 1 || interrupted, "the save must look at the board");
+    }
+  }
+
+  /** Another thread changes it when the save asks for the game for the given time. */
+  private static final class ChangingBoard extends Board {
+    private volatile int stepsLeft;
+    private Runnable change;
+    private Thread changing;
+
+    @Override
+    public BoardHistoryList getHistory() {
+      if (stepsLeft > 0 && SwingUtilities.isEventDispatchThread() && --stepsLeft == 0) {
+        changing = new Thread(() -> { synchronized (this) { change.run(); } });
+        changing.start();
+        // It is done, or it waits for the save.
+        while (changing.isAlive() && changing.getState() != Thread.State.BLOCKED) Thread.onSpinWait();
+      }
+      return super.getHistory();
+    }
+
+    @Override
+    public synchronized void setMovelistAll(Runnable onComplete) {}
+  }
+
   /** A virus scanner or a backup looks at the record that this session has just written. */
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
-  void aRecordOfThisSessionThatIsHeldForAMomentGetsNoCopy(boolean resume) throws Exception {
+  void aRecordOfThisSessionThatIsHeldForAMomentGetsNoCopyItself(boolean opened) throws Exception {
     records(FIRST, null, false);
-    config.autoResume = resume;
+    config.autoResume = opened;
     start();
     play("NEW");
     assertTrue(frame.saveAutoGame(2));
@@ -177,10 +254,12 @@ class AutomaticRecordKeepingTest {
     release();
     assertTrue(frame.saveAutoGame(2));
     assertTrue(files().get("autoGame2.sgf").contains("NEWER"));
-    assertNoCopies();
+    // The other game was in danger as long as nobody could read this one.
+    assertEquals(opened ? null : FIRST, files().get("autoGame1-copy.sgf"));
+    assertEquals(opened ? 2 : 3, files().size(), files().toString());
     assertFalse(Files.readString(directory.resolve("save/save")).contains("unkept"));
     assertTrue(frame.saveAutoGame(1));
-    assertNoCopies();
+    assertEquals(opened ? 2 : 3, files().size(), files().toString());
   }
 
   /** The file may be free again before the same session saves the next time. */

@@ -106,6 +106,12 @@ public final class GameEditSnapshot {
   }
 
   static boolean holdsNoGame(BoardHistoryList history, boolean namesFromServer) {
+    int[] size = SGFParser.resolveHistoryBoardSize(history);
+    return holdsNoGame(history, namesFromServer, size[0], size[1]);
+  }
+
+  static boolean holdsNoGame(
+      BoardHistoryList history, boolean namesFromServer, int width, int height) {
     List<BoardHistoryNode> written = new ArrayList<>();
     GameMetadata metadata;
     synchronized (history) {
@@ -119,7 +125,8 @@ public final class GameEditSnapshot {
     }
     return (metadata == null || namesFromServer || metadata.holdsNothing())
         && written.stream().allMatch(node ->
-            NodeState.capture(new NodeStructure(node, List.of()), node == written.get(0)).saysNothing());
+            NodeState.capture(new NodeStructure(node, List.of()), node == written.get(0))
+                .saysNothing(width, height));
   }
 
   private boolean hasNoStones() {
@@ -253,9 +260,9 @@ public final class GameEditSnapshot {
           && (stones == null || Arrays.stream(stones).allMatch(Stone::isEmpty));
     }
 
-    boolean saysNothing() {
+    boolean saysNothing(int width, int height) {
       return hasNoStones()
-          && !SgfRootPosition.isWritten(node.getData())
+          && !SgfRootPosition.isWritten(node.getData(), width, height)
           && AutomaticRecords.saysNothing("C", comment)
           && properties.entrySet().stream()
               .allMatch(property -> property.getValue().stream()

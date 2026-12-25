@@ -68,6 +68,8 @@ public final class AutomaticRecords {
   private Path damagedByIntent;
   private boolean intentUnreadable;
   private final State[] states = new State[3];
+  /** What {@link #states} was read from, so that both speak of the same content. */
+  private final String[] contents = new String[3];
 
   /** Keeps a record under another name. False when it must not be replaced yet. */
   public interface Keeper {
@@ -152,6 +154,7 @@ public final class AutomaticRecords {
   /**
    * While the last game is whole, replacing it or an older one is ordinary, unless the user still
    * waits for it. When it is damaged, unreadable or unknown, any record may be the last good one.
+   * That this session wrote it does not help while it is unreadable: it may have changed since.
    */
   private Set<Integer> worthKeeping(boolean lastUnopened, boolean resumes, boolean forNewGame) {
     int newest =
@@ -159,16 +162,14 @@ public final class AutomaticRecords {
     State newestState = state(newest);
     int last =
         newestState == State.ABSENT || newestState == State.EMPTY ? 3 - newest : newest;
-    // Another program only holds the last save of this session for a moment.
-    boolean heldNow = state(last) == State.UNREADABLE && known.written().containsKey(last);
-    boolean settled = !undecided && (heldNow || !IN_DOUBT.contains(state(last)));
+    boolean settled = !undecided && !IN_DOUBT.contains(state(last));
     // Something else has replaced it since. The next start would open it, but this session did not.
     boolean replaced = forNewGame && resumes && !known.isNothing()
-        && !known.contains(content(record(last)));
+        && !known.contains(contents[last]);
     Set<Integer> worth = new TreeSet<>();
     for (int index = 1; index <= 2; index++) {
       boolean unkept = isUnkept(metadata, index);
-      if (!unkept && settled && !(index == last && (lastUnopened || heldNow || replaced))) continue;
+      if (!unkept && settled && !(index == last && (lastUnopened || replaced))) continue;
       // Without a new game only the damaged one makes way. The other one is opened next.
       if (!unkept && !undecided && !forNewGame && index != last) continue;
       State state = state(index);
@@ -176,7 +177,7 @@ public final class AutomaticRecords {
       // It opens by itself, and nothing is about to replace it.
       if (!unkept && !undecided && !forNewGame && state == State.FRAGMENT) continue;
       if (isAsWritten(index)) continue;
-      boolean seen = state == State.GAME && known.contains(content(record(index)));
+      boolean seen = state == State.GAME && known.contains(contents[index]);
       if (unkept || !seen) worth.add(index);
     }
     return worth;
@@ -193,7 +194,7 @@ public final class AutomaticRecords {
   /** Also when the manifest lists it: it was held for a moment then. */
   private boolean isAsWritten(int index) {
     String written = known.written().get(index);
-    return written != null && written.equals(content(record(index)));
+    return written != null && written.equals(contents[index]);
   }
 
   private State state(int index) {
@@ -206,7 +207,9 @@ public final class AutomaticRecords {
     if (Files.notExists(record, LinkOption.NOFOLLOW_LINKS)) return State.ABSENT;
     String sgf;
     try {
-      sgf = SgfFileReader.read(record);
+      byte[] bytes = Files.readAllBytes(record);
+      contents[index] = AutomaticSaveIntent.digest(bytes);
+      sgf = SgfFileReader.decode(bytes);
     } catch (IOException unreadable) {
       return State.UNREADABLE;
     }

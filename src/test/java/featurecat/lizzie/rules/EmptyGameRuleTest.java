@@ -245,7 +245,15 @@ class EmptyGameRuleTest {
   private static boolean boardHoldsNoGame() throws Exception {
     boolean[] nothing = {false};
     SwingUtilities.invokeAndWait(
-        () -> nothing[0] = GameEditSnapshot.holdsNoGame(Lizzie.board));
+        () -> {
+          nothing[0] = GameEditSnapshot.holdsNoGame(Lizzie.board);
+          try {
+            var save = SGFParser.captureSaveSnapshot(Lizzie.board, Lizzie.board.getHistory(), true);
+            assertEquals(nothing[0], save.holdsNoGame(featurecat.lizzie.gui.LizzieFrame.urlSgf));
+          } catch (java.io.IOException failure) {
+            throw new AssertionError(failure);
+          }
+        });
     return nothing[0];
   }
 }

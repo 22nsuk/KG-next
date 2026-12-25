@@ -41,6 +41,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.ResourceBundle;
 import java.util.Set;
@@ -873,6 +874,16 @@ public class SGFParser {
       this.mainTrunkOnly = mainTrunkOnly;
       this.stripRootMetadata = stripRootMetadata;
       this.captureBranchOnly = captureBranchOnly;
+    }
+
+    /**
+     * The rule of {@link GameEditSnapshot#holdsNoGame} for what this save writes, whatever happens
+     * to the board meanwhile. Ask before it is serialized.
+     */
+    public synchronized boolean holdsNoGame(boolean namesFromServer) {
+      return GameEditSnapshot.holdsNoGame(
+          Objects.requireNonNull(history, "already serialized"), namesFromServer,
+          context.boardWidth(), context.boardHeight());
     }
 
     /** Complete a detached contribution record with the result of its own pending file read. */
