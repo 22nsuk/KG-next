@@ -397,8 +397,10 @@ class AutomaticSaveRecoveryTest {
   @CsvSource({
     "cleared, true", "clearedThenResized, true", "resizedThenCleared, true",
     "chosenSize, true", "undone, true", "chosenKomi, true",
+    "sameKomiThenResized, true", "resizedThenSameKomi, true",
     "cleared, false", "clearedThenResized, false", "resizedThenCleared, false",
-    "chosenSize, false", "undone, false", "chosenKomi, false"
+    "chosenSize, false", "undone, false", "chosenKomi, false",
+    "sameKomiThenResized, false", "resizedThenSameKomi, false"
   })
   void anEmptyBoardOfTheUserLeavesTheRecordsAlone(String change, boolean resume) throws Exception {
     config.playSound = false;
@@ -418,6 +420,14 @@ class AutomaticSaveRecoveryTest {
               Lizzie.board.clear(false);
             }
             case "chosenSize" -> Lizzie.board.reopen(13, 13);
+            case "sameKomiThenResized" -> {
+              Lizzie.board.getHistory().getGameInfo().changeKomi();
+              Lizzie.board.reopenOnlyBoardIfEmpty(13, 13);
+            }
+            case "resizedThenSameKomi" -> {
+              Lizzie.board.reopenOnlyBoardIfEmpty(13, 13);
+              Lizzie.board.getHistory().getGameInfo().changeKomi();
+            }
             case "undone" -> {
               Lizzie.board.editMove(new int[] {1, 1}, true, false);
               Lizzie.board.cleanedit();
