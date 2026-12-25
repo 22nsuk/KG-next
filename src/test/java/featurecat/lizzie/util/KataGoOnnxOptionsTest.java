@@ -76,7 +76,6 @@ class KataGoOnnxOptionsTest {
       strings = {
         "onnxProvider=cpu",
         "maxVisits=5,onnxProvider = cpu",
-        "ONNXPROVIDER=cpu",
         "onnxProvider=\"cpu\""
       })
   void aProviderInTheCommandStays(String override) throws Exception {
@@ -137,6 +136,30 @@ class KataGoOnnxOptionsTest {
                 engine));
 
     assertEquals(Map.of("onnxProvider", "openvino", "onnxOpenVINOCacheDir", "mine"), options);
+  }
+
+  /** KataGo reads neither of these keys, so the engine would stop without the added provider. */
+  @Test
+  void aProviderInAnotherSpellingIsNone() throws Exception {
+    Path engine = engine("engines/katago/windows-x64", "directml");
+    List<String> command = List.of(engine.toString(), "gtp", "-config", config.toString());
+    List<String> overridden = new ArrayList<>(command);
+    overridden.addAll(List.of("-override-config", "ONNXPROVIDER=cpu"));
+    assertEquals(
+        Map.of("onnxProvider", "directml", "ONNXPROVIDER", "cpu"),
+        onnxOptions(launch(overridden, engine)));
+
+    Files.writeString(config, "ONNXPROVIDER = cpu\n");
+    assertEquals(Map.of("onnxProvider", "directml"), onnxOptions(launch(command, engine)));
+  }
+
+  @Test
+  void anotherSpellingDoesNotHideTheOptionOfTheUser() throws Exception {
+    Path engine = engine("engines/katago/windows-x64", "openvino");
+    Files.writeString(config, "onnxopenvinocachedir = other\nonnxOpenVINOCacheDir = mine\n");
+    List<String> command = List.of(engine.toString(), "gtp", "-config", config.toString());
+
+    assertEquals(Map.of("onnxProvider", "openvino"), onnxOptions(launch(command, engine)));
   }
 
   @Test

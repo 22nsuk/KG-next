@@ -6,11 +6,11 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.function.BooleanSupplier;
 
 /** The options a KataGo built on ONNX Runtime needs, read from the marker KG-next installs. */
@@ -52,6 +52,7 @@ final class KataGoOnnxOptions {
    * <p>An override replaces what a config file says, so {@code configs}, the {@code -config} files
    * of the command, are read first. The command is returned as it is when it or a config names a
    * provider, and when a config cannot be read: KG-next does not know then what it would replace.
+   * Like KataGo, this tells keys apart by case.
    */
   static List<String> withMissingOptions(
       List<String> command,
@@ -66,8 +67,7 @@ final class KataGoOnnxOptions {
     try {
       KataGoCommandSpec spec = KataGoCommandSpec.parse(command);
       Set<String> configured = configuredOptions(options.keySet(), configs, cancelled);
-      if (configured.contains(PROVIDER)
-          || spec.hasOverrideMatching(PROVIDER::equalsIgnoreCase)) {
+      if (configured.contains(PROVIDER) || spec.hasOverrideMatching(PROVIDER::equals)) {
         return command;
       }
       options.keySet().removeAll(configured);
@@ -79,11 +79,11 @@ final class KataGoOnnxOptions {
 
   private static Set<String> configuredOptions(
       Set<String> keys, List<Path> configs, BooleanSupplier cancelled) throws IOException {
-    Set<String> configured = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+    Set<String> configured = new HashSet<>();
     for (Path file : KataGoMeasuredFingerprint.configFiles(configs, cancelled)) {
       for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
         String key = line.trim().split("[\\s=#]", 2)[0];
-        if (keys.stream().anyMatch(key::equalsIgnoreCase)) {
+        if (keys.contains(key)) {
           configured.add(key);
         }
       }
