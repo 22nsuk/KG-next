@@ -50,57 +50,54 @@ public class PersistenceSanitizer {
               + "|(?<=,)((?:--?|/)?"
               + CREDENTIAL_NAME
               + "\\s*+=\\s*+)(?>(?:\\\\[\\s\\S])|[^\\\"',\\r\\n])+(?=[,\\\"']|$))");
-  /** Entries that KG-next puts after the password. */
-  private static final String CONTRIBUTION_KEY =
-      "(?:maxSimultaneousGames|includeOwnership|maxRatingMatches|logGamesAsJson)\\s*=";
   private static final Pattern OVERRIDE_OPTION = Pattern.compile("(?i)override-config");
   private static final Pattern CONTRIBUTION_ENTRY =
       Pattern.compile("(?i)(?:maxSimultaneousGames|includeOwnership|logGamesAsJson)\\s*=");
+  /** The first key among KataGo overrides whose value is an account or a credential. */
+  private static final String OVERRIDE_ACCOUNT_KEY =
+      "(?i)(?<![A-Za-z0-9_-])(?:username|" + CREDENTIAL_NAME + ")\\s*+=\\s*+";
+  /** A value that is already redacted, in a structured record whose other fields are kept. */
+  private static final String REDACTED_FIELD =
+      "<redacted>(?:\\\\+[nr]|\\\\*\"[,\\]}]|[\\r\\n]|$)";
   /**
-   * A credential among KataGo overrides. The value may hold any quote, comma or space, and the
-   * same command is recorded as typed, as split arguments and as escaped text, so neither says
-   * where it ends. Only a known entry after it does; otherwise the rest of the line goes.
+   * An account among KataGo overrides, to the end of its line. The value may hold any quote, comma
+   * or text that looks like another entry, and the same command is recorded as typed, as split
+   * arguments and as escaped text. So nothing after it can show where it ends.
    */
-  private static final Pattern OVERRIDE_CREDENTIAL =
-      Pattern.compile(
-          "(?i)(?<![A-Za-z0-9_-])("
-              + CREDENTIAL_NAME
-              + "\\s*+=\\s*+)(?!<redacted>)[^\\r\\n]*?(?=[\"']?,[\"']?"
-              + CONTRIBUTION_KEY
-              + "|[\"']?(?:[\\r\\n]|$))");
+  private static final Pattern OVERRIDE_ACCOUNT =
+      Pattern.compile("(" + OVERRIDE_ACCOUNT_KEY + ")(?!" + REDACTED_FIELD + ")[^\\r\\n]*");
+  private static final Pattern OVERRIDE_ARGUMENT_ACCOUNT = Pattern.compile(OVERRIDE_ACCOUNT_KEY);
   /** KataGo quotes the entry it could not read, which can be the part of a password after a comma. */
   private static final Pattern UNREAD_OVERRIDE =
-      Pattern.compile("(Could not parse kv pair, [^:\\r\\n]* in:)(?!<redacted>)[^\\r\\n]*");
-  private static final Pattern ENTRY_AFTER_CREDENTIAL =
-      Pattern.compile("(?i)," + CONTRIBUTION_KEY);
-  private static final Pattern ENDS_IN_ARGUMENT_CREDENTIAL =
       Pattern.compile(
-          "(?i)(?:^|,)\\s*" + CREDENTIAL_NAME + "\\s*=(?![\\s\\S]*," + CONTRIBUTION_KEY + ")");
+          "(Could not parse kv pair, [^:\\r\\n]* in:)(?!" + REDACTED_FIELD + ")[^\\r\\n]*");
   private static final Pattern ARGUMENT_CREDENTIAL =
       Pattern.compile(
           "(?i)((?:^|,)\\s*(?:"
               + CREDENTIAL_NAME
-              + "|proxy-authorization|authorization|set-cookie|cookie)\\s*=)[\\s\\S]*?(?=,"
-              + CONTRIBUTION_KEY
-              + "|$)");
+              + "|proxy-authorization|authorization|set-cookie|cookie)\\s*=)[\\s\\S]*");
 
   /**
-   * {@code argument}, one captured argument, without the credentials among its {@code key=value}
-   * entries. Quotes, commas and spaces in it are data, so a credential runs to the next known
-   * entry or to the end.
+   * {@code argument}, one captured argument, without what follows the first credential among its
+   * {@code key=value} entries. Quotes, commas and spaces in it are data, so only the end of the
+   * argument is sure to end the credential.
    */
   static String redactArgumentCredentials(String argument) {
-    return ARGUMENT_CREDENTIAL.matcher(argument).replaceAll("$1<redacted>");
+    return ARGUMENT_CREDENTIAL.matcher(argument).replaceFirst("$1<redacted>");
   }
 
-  /** Whether nothing in {@code argument} shows that its last credential ends there. */
-  static boolean endsInArgumentCredential(String argument) {
-    return ENDS_IN_ARGUMENT_CREDENTIAL.matcher(argument).find();
+  /** Where the overrides start in {@code argument} if it holds their option, or -1. */
+  static int overridesStart(String argument) {
+    Matcher option = OVERRIDE_OPTION.matcher(argument);
+    return option.find() ? option.end() : -1;
   }
 
-  /** Whether {@code argument} holds an entry that KG-next puts after the password. */
-  static boolean holdsEntryAfterCredential(String argument) {
-    return ENTRY_AFTER_CREDENTIAL.matcher(argument).find();
+  /** {@code argument} without what follows the first account key at or after {@code start}. */
+  static String redactOverrideArgument(String argument, int start) {
+    Matcher account = OVERRIDE_ARGUMENT_ACCOUNT.matcher(argument);
+    return account.find(start)
+        ? argument.substring(0, account.end()) + "<redacted>"
+        : argument;
   }
 
   private static final Pattern QUOTED_CREDENTIAL_PARAMETER =
@@ -185,12 +182,11 @@ public class PersistenceSanitizer {
   private static String redactOverrideCredentials(String text) {
     Matcher option = OVERRIDE_OPTION.matcher(text);
     int overrides = option.find() ? option.start() : text.length();
-    String before = text.substring(0, overrides);
-    if (CONTRIBUTION_ENTRY.matcher(before).find()) {
-      before = OVERRIDE_CREDENTIAL.matcher(before).replaceAll("$1<redacted>");
+    if (CONTRIBUTION_ENTRY.matcher(text.substring(0, overrides)).find()) {
+      overrides = 0;
     }
-    return before
-        + OVERRIDE_CREDENTIAL.matcher(text.substring(overrides)).replaceAll("$1<redacted>");
+    return text.substring(0, overrides)
+        + OVERRIDE_ACCOUNT.matcher(text.substring(overrides)).replaceAll("$1<redacted>");
   }
 
   /**

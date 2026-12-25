@@ -795,8 +795,8 @@ class DiagnosticBundleExporterTest {
     LoggingRuntime runtime = start();
     runtime.applySettings(LoggingSettings.defaults().withDiagnosticsEnabled(true));
     String secret = "CANARY_CONTRIB" + (withApostrophe ? "'" : " ") + "space&suffix;end";
-    String command = "katago contribute -override-config \"password=" + secret + "\""
-        + (withNeighbor ? ",\"maxSimultaneousGames=1\"" : "");
+    String command = "katago contribute -override-config "
+        + (withNeighbor ? "\"maxSimultaneousGames=1\"," : "") + "\"password=" + secret + "\"";
     EngineObservation.recordProcessDetails("contribution", "process-started", "probe", 1, command);
     runtime.awaitIdle();
     Path log = runtime.logsDirectory().resolve("app.log");

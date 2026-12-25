@@ -118,7 +118,7 @@ class PersistenceSanitizerTest {
     org.json.JSONObject input = new org.json.JSONObject().put("arguments",
         new org.json.JSONArray(List.of("katago", "contribute", "-override-config", argument)));
     org.json.JSONArray safe = new ExportSanitizer().sanitizeJsonObject(input).getJSONArray("arguments");
-    assertEquals("runLabel=run$archive\\segment,password=<redacted>,maxSimultaneousGames=1",
+    assertEquals("runLabel=run$archive\\segment,password=<redacted>",
         safe.getString(3));
     assertEquals(argument, input.getJSONArray("arguments").getString(3));
   }
@@ -138,25 +138,25 @@ class PersistenceSanitizerTest {
         "katago contribute -override-config"
             + " \"password=CANARY_CONTRIB space&suffix;end\",\"maxSimultaneousGames=1\"";
     assertEquals(
-        "katago contribute -override-config \"password=<redacted>\",\"maxSimultaneousGames=1\"",
+        "katago contribute -override-config \"password=<redacted>",
         sanitizer.sanitize(raw));
 
     List<String> splitTokens = featurecat.lizzie.util.Utils.splitCommand(raw);
     assertEquals("password=CANARY_CONTRIB space&suffix;end,maxSimultaneousGames=1", splitTokens.get(3));
     assertEquals(
-        "password=<redacted>,maxSimultaneousGames=1",
+        "password=<redacted>",
         sanitizer.sanitize(splitTokens.get(3)));
     assertEquals(
         "maxSimultaneousGames=1,password=<redacted>",
         sanitizer.sanitize("maxSimultaneousGames=1,password=CANARY_CONTRIB space&suffix;end"));
     assertEquals(
-        "threads=4,password=<redacted>,maxSimultaneousGames=1",
+        "threads=4,password=<redacted>",
         sanitizer.sanitize("threads=4,password=CANARY_CONTRIB space&suffix;end,maxSimultaneousGames=1"));
 
     String rendered =
         "\"katago\" \"contribute\" \"-override-config\" \"password=CANARY_CONTRIB space&suffix;end,maxSimultaneousGames=1\"";
     assertEquals(
-        "\"katago\" \"contribute\" \"-override-config\" \"password=<redacted>,maxSimultaneousGames=1\"",
+        "\"katago\" \"contribute\" \"-override-config\" \"password=<redacted>",
         sanitizer.sanitize(rendered));
 
     assertEquals(
@@ -172,7 +172,11 @@ class PersistenceSanitizerTest {
     for (String password :
         List.of(
             "PRE\"CANARY", "PRE,CANARY", "PRE\" CANARY", "PRE'CANARY", "PRE\",\"CANARY",
-            "PRE,x=CANARY", "\"PRE,CANARY", "PRE\\\"CANARY", "PRE, -bCANARY", "PRE\" -config CANARY", "PRE' \"CANARY, CANARY")) {
+            "PRE,x=CANARY", "\"PRE,CANARY", "PRE\\\"CANARY", "PRE, -bCANARY", "PRE\" -config CANARY", "PRE' \"CANARY, CANARY",
+            "PRE,maxSimultaneousGames=CANARY", "PRE\",\"maxSimultaneousGames=1\",\"x=CANARY",
+            "PRE,includeOwnership=true,CANARY", "PRE \"maxRatingMatches=0\" CANARY",
+            "PRE,logGamesAsJson=true\" CANARY", "PRE=,=CANARY", "PRE\" override-config password=CANARY",
+            "<redacted> CANARY", "<redacted>,CANARY")) {
       String entries = "\",\"maxSimultaneousGames=1\",\"logGamesAsJson=true\" -cacerts \"a b.pem\"";
       String override = "katago contribute -override-config \"username=me\",";
       for (String command :
@@ -200,9 +204,6 @@ class PersistenceSanitizerTest {
           assertTrue(safe.contains("<redacted>"), safe);
         }
       }
-      String kept = new PersistenceSanitizer().sanitize(override + "\"password=" + password + entries);
-      assertTrue(kept.contains("maxSimultaneousGames=1"), kept);
-      assertTrue(kept.contains("-cacerts"), kept);
     }
   }
 
@@ -214,6 +215,34 @@ class PersistenceSanitizerTest {
     String failure =
         "{\"stderr\":\"Could not parse kv pair, could not find '=' in:<redacted>\",\"code\":134}";
     assertEquals(failure, new PersistenceSanitizer().sanitize(failure));
+  }
+
+  @Test
+  void aCapturedOverrideIsRedactedToItsEndWhateverItHolds() {
+    for (String password :
+        List.of("PRE\nCANARY", "PRE\r\n,maxSimultaneousGames=CANARY", "PRE,logGamesAsJson=CANARY")) {
+      for (String entries :
+          List.of("username=me,password=" + password, "username=" + password + ",password=x")) {
+        org.json.JSONArray safe =
+            new ExportSanitizer()
+                .sanitizeJsonObject(
+                    new org.json.JSONObject()
+                        .put(
+                            "arguments",
+                            new org.json.JSONArray(
+                                List.of(
+                                    "katago", "-override-config",
+                                    "maxSimultaneousGames=1," + entries))))
+                .getJSONArray("arguments");
+        assertEquals("maxSimultaneousGames=1,username=<redacted>", safe.getString(2));
+        String command = "katago -override-config \"maxSimultaneousGames=1\",\"" + entries + "\"";
+        assertEquals(
+            "katago -override-config \"maxSimultaneousGames=1\",\"username=<redacted>",
+            new ExportSanitizer()
+                .sanitizeJsonObject(new org.json.JSONObject().put("configuredCommand", command))
+                .getString("configuredCommand"));
+      }
+    }
   }
 
   @Test
@@ -248,7 +277,7 @@ class PersistenceSanitizerTest {
     assertEquals(
         List.of(
             "katago", "-override-config", "password=<redacted>", "<redacted>", "<redacted>",
-            "<redacted>", "-cacerts", "a.pem"),
+            "<redacted>", "<redacted>", "<redacted>"),
         safe.toList());
   }
 
@@ -273,7 +302,7 @@ class PersistenceSanitizerTest {
       String safe =
           new PersistenceSanitizer()
               .sanitize("password=PRE,x=1 \"CANARY,maxSimultaneousGames=1" + rest);
-      assertEquals("password=<redacted>,maxSimultaneousGames=1" + rest, safe);
+      assertEquals("password=<redacted>", safe);
     }
   }
 
@@ -283,7 +312,6 @@ class PersistenceSanitizerTest {
         new PersistenceSanitizer()
             .sanitize("-override-config \"password=\n  CANARY'1,CANARY2\",\"logGamesAsJson=true\"");
     assertFalse(safe.contains("CANARY"), safe);
-    assertTrue(safe.contains("logGamesAsJson=true"), safe);
   }
 
   @Test
@@ -346,7 +374,7 @@ class PersistenceSanitizerTest {
         "\"password=<redacted>\"",
         sanitizer.sanitize("\"password=CANARY space&suffix;end#foo!bar?baz=123\""));
     assertEquals(
-        "password=<redacted>,maxSimultaneousGames=1",
+        "password=<redacted>",
         sanitizer.sanitize("password=CANARY space&suffix;end#foo!bar?baz=123,maxSimultaneousGames=1"));
     assertEquals(
         "maxSimultaneousGames=1,password=<redacted>",
@@ -361,14 +389,14 @@ class PersistenceSanitizerTest {
         "katago contribute -override-config"
             + " \"pw=CANARY_PW space&suffix;end\",\"maxSimultaneousGames=1\"";
     assertEquals(
-        "katago contribute -override-config \"pw=<redacted>\",\"maxSimultaneousGames=1\"",
+        "katago contribute -override-config \"pw=<redacted>",
         sanitizer.sanitize(raw));
     assertEquals(
-        "\"katago\" \"contribute\" \"-override-config\" \"pw=<redacted>,maxSimultaneousGames=1\"",
+        "\"katago\" \"contribute\" \"-override-config\" \"pw=<redacted>",
         sanitizer.sanitize(
             "\"katago\" \"contribute\" \"-override-config\" \"pw=CANARY_PW space&suffix;end,maxSimultaneousGames=1\""));
     assertEquals(
-        "pw=<redacted>,maxSimultaneousGames=1",
+        "pw=<redacted>",
         sanitizer.sanitize("pw=CANARY_PW space&suffix;end,maxSimultaneousGames=1"));
     assertEquals(
         "maxSimultaneousGames=1,pw=<redacted>",
