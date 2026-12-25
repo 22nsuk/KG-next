@@ -510,9 +510,12 @@ class EngineGtpLoggingTest {
       }
     } finally {
       try {
-        if (process != null && process.isAlive()) {
+        if (process != null) {
           process.destroyForcibly();
           assertTrue(process.waitFor(10, TimeUnit.SECONDS), "java -version child did not terminate");
+          // Windows reports the exit code before the child lets go of its log, and only the wait
+          // without a limit waits for that. The temporary folder cannot be deleted earlier.
+          process.waitFor();
         }
       } finally {
         AnalysisResourceCoordinator.processStopped(
