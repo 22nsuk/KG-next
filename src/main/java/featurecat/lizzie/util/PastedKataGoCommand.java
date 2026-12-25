@@ -25,6 +25,9 @@ public final class PastedKataGoCommand {
    * separate arguments, when KataGo cannot read the arguments as they are and can read them then.
    * Any other command comes back unchanged: a line break may already work, as inside an
    * {@code -override-config} value, or be meant for a shell or for another program.
+   *
+   * <p>KataGo also starts when a version, or a setting it does not know, has the next option hidden
+   * after a line break. That option had no effect, so it is separated too.
    */
   public static String onOneLine(String command) {
     if (runsKataGo(Utils.splitCommand(command))) return command;

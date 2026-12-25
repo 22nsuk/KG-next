@@ -68,6 +68,10 @@ class PastedKataGoCommandTest {
           PastedKataGoCommand.onOneLine(pasted));
     }
     assertEquals(
+        "katago gtp -model a.gz -override-config a=1, -override-config b=2",
+        PastedKataGoCommand.onOneLine(
+            "katago gtp -model a.gz -override-config a=1,\n-override-config\nb=2"));
+    assertEquals(
         "katago analysis -config b.cfg -override-config a=1, -quit-without-waiting",
         PastedKataGoCommand.onOneLine(
             "katago analysis -config b.cfg -override-config a=1,\n-quit-without-waiting"));
