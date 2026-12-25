@@ -12,6 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.sun.net.httpserver.HttpServer;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.EngineManager;
+import featurecat.lizzie.analysis.GameInfo;
 import featurecat.lizzie.analysis.Leelaz;
 import featurecat.lizzie.analysis.SyncDiagnosticsRecorder;
 import featurecat.lizzie.enginegame.Acceptance;
@@ -35,6 +36,7 @@ import java.awt.Toolkit;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -54,7 +56,10 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import javax.swing.JCheckBox;
+import javax.swing.JComboBox;
+import javax.swing.JComponent;
 import javax.swing.JFormattedTextField;
 import javax.swing.JLabel;
 import javax.swing.JTextField;
@@ -74,9 +79,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
- * What a room sends and is handled after the user left it. The room is opened and left the real
- * way, and each packet goes to the listener that the dialog put on its connection. Only the server
- * is missing: the addresses are a closed port of this computer.
+ * What a room sends and is handled after the user left it, or while a game takes its board. The room
+ * is opened and left the real way, and each packet goes to the listener that the dialog put on its
+ * connection. Only the server is missing: the addresses are a closed port of this computer.
  */
 @Isolated("Uses shared Lizzie state")
 class OnlineDialogLatePacketTest {
@@ -884,26 +889,156 @@ class OnlineDialogLatePacketTest {
     }
   }
 
-  @Test
-  void aGameAgainstTheUserThatDoesNotStartLeavesTheRoomFollowed() throws Exception {
+  /** The engine is asked for its limits before the first move. The user can stop meanwhile. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void whatTheRoomSendsWaitsUntilTheGameAgainstTheUserStarts(boolean stopped) throws Exception {
     Socket socket = open(1);
     deliver(socket, "init", init(5, "(;SZ[5]KM[6.5];B[aa];W[bb])"));
     try (var game = new HumanGame()) {
       Lizzie.config.genmoveGameNoTime = false;
       onEdt(() -> {
         Lizzie.frame.continueAiPlaying(true, false, true, false);
-        assertTrue(Lizzie.frame.isHumanGameStartPending());
-        Lizzie.frame.isPlayingAgainstLeelaz = false;
+        return null;
+      });
+      assertTrue(Lizzie.frame.isHumanGameStartPending());
+      deliver(socket, "move", move(3, 3, 3));
+      assertTrue(LizzieFrame.urlSgf, "the game has not started yet");
+      onEdt(() -> {
+        if (stopped) Lizzie.frame.isPlayingAgainstLeelaz = false;
+        // The clock is not of interest here.
+        else Lizzie.config.genmoveGameNoTime = true;
         game.engine.limits.complete("1");
         return null;
       });
       drain();
+      drain();
 
       assertFalse(Lizzie.frame.isHumanGameStartPending());
-      assertTrue(LizzieFrame.urlSgf);
-      deliver(socket, "move", move(3, 3, 3));
-      assertEquals(3, Lizzie.board.getHistory().getMainEnd().getData().moveNumber);
+      assertEquals(stopped, LizzieFrame.urlSgf);
+      deliver(socket, "move", move(4, 4, 4));
+      assertEquals(stopped ? 4 : 2, Lizzie.board.getHistory().getMainEnd().getData().moveNumber);
     }
+  }
+
+  /** The game starts a second after its window closed, unless it is stopped before. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aNewAnalysisGameFromTheMoveOfARoomTakesNoMoveOfTheRoom(boolean stopped) throws Exception {
+    Socket socket = open(1);
+    deliver(socket, "init", init(5, "(;SZ[5]KM[6.5];B[aa];W[bb])"));
+    try (var game = new HumanGame()) {
+      Lizzie.engineManager = new GameManager(List.of(game.engine), true);
+      var window = analysisWindow();
+      onEdt(() -> {
+        Lizzie.board.getHistory().setHead(Lizzie.board.getHistory().getMainEnd());
+        window.startGame();
+        assertTrue(Lizzie.frame.isAnaPlayingAgainstLeelaz);
+        if (stopped) Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
+        return null;
+      });
+      deliver(socket, "move", move(3, 3, 3));
+      assertTrue(LizzieFrame.urlSgf, "the game has not started yet");
+
+      await(() -> field(LizzieFrame.class, "pendingAnalysisGame").get(Lizzie.frame) == null);
+      drain();
+      deliver(socket, "move", move(4, 4, 4));
+
+      assertEquals(stopped, LizzieFrame.urlSgf);
+      assertEquals(stopped ? 4 : 2, Lizzie.board.getHistory().getMainEnd().getData().moveNumber);
+    }
+  }
+
+  /** The board stays as it is until the engine that was chosen for the game is ready. */
+  @ParameterizedTest
+  @ValueSource(strings = {"new game", "analysis game from the current move", "no engine"})
+  void aGameWaitsForItsEngineBeforeItLeavesTheRoom(String result) throws Exception {
+    set("type", YikeUrlInfo.TYPE_UNITE_ROOM);
+    OnlineDialog.isStoped = false;
+    LizzieFrame.urlSgf = true;
+    receiveRecord("(;SZ[5];B[aa];W[bb])", 2);
+    try (var game = new HumanGame()) {
+      var switching = new SwitchingManager(game.engine);
+      Lizzie.engineManager = switching;
+      Runnable start = result.startsWith("analysis") ? analysisWindow()::startGame : newGame(game);
+      onEdt(() -> {
+        Lizzie.frame.startGameAfterSwitch(game.engine, switching.now, start);
+        return null;
+      });
+      // This room sends its whole record each time, which makes another game on the board.
+      receiveRecord("(;SZ[5];B[aa];W[bb];B[dd])", 3);
+      Thread.sleep(300);
+      drain();
+      assertTrue(Lizzie.frame.isHumanGameStartPending(), "the room ended the start of the game");
+      assertTrue(LizzieFrame.urlSgf);
+
+      boolean fails = result.equals("no engine");
+      switching.end(!fails);
+      if (fails) await(() -> !Lizzie.frame.isHumanGameStartPending());
+      else await(() -> !LizzieFrame.urlSgf);
+      drain();
+
+      assertEquals(fails, LizzieFrame.urlSgf);
+      assertEquals(fails ? 3 : result.equals("new game") ? 0 : 2,
+          Lizzie.board.getHistory().getMainEnd().getData().moveNumber);
+      assertEquals(fails ? 1 : 0, ((QuietFrame) Lizzie.frame).notStarted);
+    }
+  }
+
+  private static Runnable newGame(HumanGame game) throws Exception {
+    var start = LizzieFrame.class.getDeclaredMethod(
+        "startNewGameWith", Leelaz.class, GameInfo.class, boolean.class);
+    start.setAccessible(true);
+    return () -> {
+      try {
+        start.invoke(Lizzie.frame, game.engine, new GameInfo(), true);
+      } catch (ReflectiveOperationException failure) {
+        throw new AssertionError(failure);
+      }
+    };
+  }
+
+  private void receiveRecord(String sgf, int moves) throws Exception {
+    var game = new JSONObject().put("sgf", sgf).put("hands_count", moves);
+    var following = OnlineDialog.class.getDeclaredMethod("whileFollowing", int.class, int.class);
+    following.setAccessible(true);
+    call("parseSgf", new Class<?>[] {String.class, String.class, int.class, boolean.class,
+        boolean.class, BooleanSupplier.class}, new JSONObject().put("result", game).toString(), "", 0,
+        false, true, following.invoke(dialog, get("type"), get("yikeLiveSessionId")));
+    drain();
+  }
+
+  private static void await(Callable<Boolean> done) throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (!onEdt(done)) {
+      assertTrue(System.nanoTime() < deadline, "waited too long");
+      Thread.sleep(5);
+    }
+  }
+
+  /** The window after its button was pressed. The game goes on from the current move. */
+  private static NewAnaGameDialog analysisWindow() throws Exception {
+    Lizzie.config.leelazConfig = new JSONObject();
+    Lizzie.config.uiConfig = new JSONObject();
+    LizzieFrame.toolbar.txtAutoPlayPlayouts = new JTextField();
+    LizzieFrame.toolbar.txtAutoPlayFirstPlayouts = new JTextField();
+    var window = RulesLayerTestHarness.allocate(QuietAnalysisWindow.class);
+    for (Field control : NewAnaGameDialog.class.getDeclaredFields()) {
+      if (Modifier.isStatic(control.getModifiers())) continue;
+      control.setAccessible(true);
+      if (JComponent.class.isAssignableFrom(control.getType())) {
+        control.set(window, control.getType().getConstructor().newInstance());
+      }
+      if (control.get(window) instanceof JComboBox<?> list) {
+        @SuppressWarnings("unchecked")
+        var items = (JComboBox<Object>) list;
+        items.addItem("0");
+      }
+    }
+    field(NewAnaGameDialog.class, "resourceBundle").set(window, Lizzie.resourceBundle);
+    field(NewAnaGameDialog.class, "gameInfo").set(window, new GameInfo());
+    ((JCheckBox) field(NewAnaGameDialog.class, "checkContinuePlay").get(window)).setSelected(true);
+    return window;
   }
 
   private Socket open(int room) throws Exception {
@@ -1039,7 +1174,11 @@ class OnlineDialogLatePacketTest {
   }
 
   private static Field field(String name) throws Exception {
-    Field field = OnlineDialog.class.getDeclaredField(name);
+    return field(OnlineDialog.class, name);
+  }
+
+  private static Field field(Class<?> type, String name) throws Exception {
+    Field field = type.getDeclaredField(name);
     field.setAccessible(true);
     return field;
   }
@@ -1189,6 +1328,43 @@ class OnlineDialogLatePacketTest {
     }
   }
 
+  /** A switch to one engine that takes until the test ends it. */
+  private static final class SwitchingManager extends EngineManager {
+    private final Object tracker;
+    private final Leelaz engine;
+    private volatile EngineSwitchUiSnapshot now;
+
+    private SwitchingManager(Leelaz engine) throws Exception {
+      super(List.of(engine));
+      this.engine = engine;
+      tracker = field(EngineManager.class, "engineSwitchUiTracker").get(this);
+      now = (EngineSwitchUiSnapshot) tracker("begin", boolean.class, int.class, String.class,
+          int.class, String.class).invoke(tracker, true, 1, "before", 0, "engine");
+    }
+
+    private Method tracker(String name, Class<?>... types) throws Exception {
+      Method method = tracker.getClass().getDeclaredMethod(name, types);
+      method.setAccessible(true);
+      return method;
+    }
+
+    private void end(boolean ready) throws Exception {
+      if (ready) {
+        tracker("succeed", long.class, boolean.class, int.class, String.class, Leelaz.class)
+            .invoke(tracker, now.token(), true, 0, "engine", engine);
+      } else {
+        tracker("fail", long.class, boolean.class, String.class)
+            .invoke(tracker, now.token(), true, "no engine");
+      }
+    }
+
+    @Override public boolean isSnapshotActiveEngineAvailable(EngineSwitchUiSnapshot snapshot) { return true; }
+  }
+
+  private static final class QuietAnalysisWindow extends NewAnaGameDialog {
+    private QuietAnalysisWindow() { super(null); }
+  }
+
   private static class NamedEngine extends Leelaz {
     private NamedEngine(String command, int size) throws IOException {
       super("");
@@ -1201,6 +1377,7 @@ class OnlineDialogLatePacketTest {
   /** The engine and the controls that a game against the user needs. */
   private static final class HumanGame implements AutoCloseable {
     private final BottomToolbar previous = LizzieFrame.toolbar;
+    private final EngineManager previousManager = Lizzie.engineManager;
     private final PlayingEngine engine = new PlayingEngine();
 
     private HumanGame() throws Exception {
@@ -1218,17 +1395,25 @@ class OnlineDialogLatePacketTest {
       EngineManager.isEmpty = false;
     }
 
-    @Override public void close() {
+    @Override public void close() throws Exception {
       Lizzie.frame.isPlayingAgainstLeelaz = false;
       Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
+      // A start that still waits sees at its next look that there is no game any more.
+      await(() -> !Lizzie.frame.isHumanGameStartPending()
+          && field(LizzieFrame.class, "pendingAnalysisGame").get(Lizzie.frame) == null);
+      drain();
       LizzieFrame.toolbar = previous;
+      Lizzie.engineManager = previousManager;
     }
   }
 
   private static final class PlayingEngine extends NamedEngine {
     private final CompletableFuture<String> limits = new CompletableFuture<>();
 
-    private PlayingEngine() throws IOException { super("engine", 5); }
+    private PlayingEngine() throws IOException {
+      super("engine", 5);
+      isLoaded = true;
+    }
 
     @Override public CompletableFuture<String> prepareHumanGameSearchLimits(boolean time) { return limits; }
     @Override public void genmove(String color) {}
@@ -1241,6 +1426,9 @@ class OnlineDialogLatePacketTest {
   }
 
   static final class QuietFrame extends LizzieFrame {
+    private int notStarted;
+
+    @Override protected void showGameNotStarted() { notStarted++; }
     @Override public void updateTitle() {}
     @Override public String getTitle() { return ""; }
     @Override public void setTitle(String title) {}

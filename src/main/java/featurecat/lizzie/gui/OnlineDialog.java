@@ -1059,17 +1059,22 @@ public class OnlineDialog extends JDialog {
   }
 
   private static void useRoomData(BooleanSupplier stillFollowed, Runnable update, Runnable close) {
-    if (!stillFollowed.getAsBoolean()) close.run();
-    else if (heldForEngineGame == null) update.run();
+    if (!stillFollowed.getAsBoolean()) {
+      close.run();
+      return;
+    }
+    if (isUserGameStarting()) holdRoomData();
+    if (heldForGame == null) update.run();
     // A periodic request is the same step each time, and one of them is enough later.
-    else heldForEngineGame.putIfAbsent(update, () -> useRoomData(stillFollowed, update, close));
+    else heldForGame.putIfAbsent(update, () -> useRoomData(stillFollowed, update, close));
   }
 
   /**
-   * An engine game takes the board before its engines are ready, and it may still fail to start.
-   * What the room sends meanwhile waits here. Event thread only, and null at any other time.
+   * A game takes the board, or the move that it goes on from, before its engines are ready, and it
+   * may still fail to start. What the room sends meanwhile waits here. Event thread only, and null
+   * at any other time.
    */
-  private static Map<Runnable, Runnable> heldForEngineGame;
+  private static Map<Runnable, Runnable> heldForGame;
 
   /**
    * Follows the state of the engine game, which changes under a lock of that game. So this never
@@ -1084,16 +1089,28 @@ public class OnlineDialog extends JDialog {
     }
   }
 
-  private static void holdRoomData() {
-    if (heldForEngineGame == null) heldForEngineGame = new LinkedHashMap<>();
+  /**
+   * A game against the user has started or will not start. If it has left the room, what waited is
+   * dropped, and otherwise it is used, both in a later event.
+   */
+  static void userGameStartEnded() {
+    SwingUtilities.invokeLater(() -> releaseRoomData(false));
   }
 
-  private static void releaseRoomData(boolean gameStarted) {
-    if (gameStarted) stopFollowing();
+  private static boolean isUserGameStarting() {
+    return Lizzie.frame != null && Lizzie.frame.isUserGameStarting();
+  }
+
+  private static void holdRoomData() {
+    if (heldForGame == null) heldForGame = new LinkedHashMap<>();
+  }
+
+  private static void releaseRoomData(boolean engineGameStarted) {
+    if (engineGameStarted) stopFollowing();
     // The user can start another game before this event.
     if (Lizzie.engineGame.current().starting()) return;
-    var held = heldForEngineGame;
-    heldForEngineGame = null;
+    var held = heldForGame;
+    heldForGame = null;
     if (held == null) return;
     for (Runnable update : held.values()) {
       try {
@@ -1280,9 +1297,10 @@ public class OnlineDialog extends JDialog {
         }
       } else {
         sgf = data;
-        // This is read on another thread, and an engine game can take the board meanwhile.
+        // This is read on another thread, and a game can take the board meanwhile.
         Lizzie.frame.loadSgfStringAsync(sgf, 0, Lizzie.config.readKomi, false, null,
-            () -> heldForEngineGame == null && (stillCurrent == null || stillCurrent.getAsBoolean()));
+            () -> heldForGame == null && !isUserGameStarting()
+                && (stillCurrent == null || stillCurrent.getAsBoolean()));
         return false;
       }
     }
