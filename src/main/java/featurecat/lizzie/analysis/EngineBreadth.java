@@ -15,14 +15,33 @@ final class EngineBreadth {
   /** The latest game that asked to turn the breadth off. */
   private AnalysisGameBreadth game;
 
+  /** The screen still has to show what the engine has after a game. */
+  private boolean endUnshown;
+
   /** Returns false for a game that is already over; it must not replace the next one. */
   synchronized boolean startGame(AnalysisGameBreadth started) {
     if (!started.isPlayed()) return false;
     game = started;
+    endUnshown = false;
     return true;
   }
 
-  synchronized boolean isInGame() {
+  synchronized void endGame() {
+    endUnshown = true;
+  }
+
+  synchronized boolean isEndUnshown() {
+    return endUnshown;
+  }
+
+  /** The breadth to show, once after a game; null if there is none or only the engine can tell. */
+  synchronized Double takeEndToShow() {
+    if (!endUnshown || isInGame()) return null;
+    endUnshown = false;
+    return ownInEffect();
+  }
+
+  private boolean isInGame() {
     return game != null && game.isPlayed();
   }
 
@@ -51,7 +70,7 @@ final class EngineBreadth {
   }
 
   /** The breadth the engine has outside games; null while it is off for one or unknown. */
-  synchronized Double ownInEffect() {
+  private Double ownInEffect() {
     return offForGame ? null : own;
   }
 }
