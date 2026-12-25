@@ -1790,9 +1790,12 @@ public class OnlineDialog extends JDialog {
     BooleanSupplier stillFollowed = whileFollowing(type, yikeLiveSessionId);
     client =
         new WebSocketClient(uri) {
+          /** What a replaced feed still sends is dropped. The next one sends the record from its start. */
+          private final BooleanSupplier stillUsed =
+              () -> client == this && stillFollowed.getAsBoolean();
 
           public void onOpen(ServerHandshake arg0) {
-            onRoomData(stillFollowed, () -> useOpenedFeed(this, clear), this::close);
+            onRoomData(stillUsed, () -> useOpenedFeed(this, clear), this::close);
           }
 
           public void onMessage(String arg0) {
@@ -1807,13 +1810,13 @@ public class OnlineDialog extends JDialog {
           public void onClose(int arg0, String arg1, boolean arg2) {
             // System.out.println("socket close:" + arg0 + ":" + arg1 + ":" + arg2);
             // Also called when the feed could not connect.
-            onRoomData(stillFollowed, () -> openAgainLater(this), () -> {});
+            onRoomData(stillUsed, OnlineDialog.this::openAgainLater, () -> {});
           }
 
           public void onMessage(ByteBuffer bytes) {
             // System.out.println("socket message ByteBuffer" +
             // byteArrayToHexString(bytes.array()));
-            onRoomData(stillFollowed, () -> use(bytes), this::close);
+            onRoomData(stillUsed, () -> use(bytes), this::close);
           }
 
           private void use(ByteBuffer bytes) {
@@ -1873,8 +1876,8 @@ public class OnlineDialog extends JDialog {
   }
 
   /** The periodic requests open a closed feed again. Without an answer of the room none run yet. */
-  private void openAgainLater(WebSocketClient closed) {
-    if (closed != client || done) return;
+  private void openAgainLater() {
+    if (done) return;
     rememberRecordWithoutRoom();
     if (!isAskingPeriodically()) {
       askPeriodically(Math.max(refreshTime, MIN_SECONDS_BETWEEN_CONNECTIONS));
