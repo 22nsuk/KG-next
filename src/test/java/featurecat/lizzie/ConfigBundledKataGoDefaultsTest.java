@@ -28,7 +28,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void newRestrictionsDefaultToFirstPlyAndExplicitDepthIsPreserved() throws Exception {
-    Path root = Files.createTempDirectory("kg-avoid-default");
+    Path root = TestTempFolders.create("kg-avoid-default");
     Files.createDirectories(root.resolve("save"));
     Config defaults = ConfigTestHelper.createBootstrapped(root);
     assertEquals(1, defaults.selectAvoidMoves);
@@ -43,7 +43,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void windowsPortableMarkerKeepsMutableDataInsideExtractedFolder() throws Exception {
-    Path tempRoot = Files.createTempDirectory("lizzie-portable-root");
+    Path tempRoot = TestTempFolders.create("lizzie-portable-root");
     Path portableRoot = Files.createDirectories(tempRoot.resolve("KG-next 围棋"));
     Files.writeString(portableRoot.resolve(".lizzie-portable"), "portable");
     Files.createDirectories(portableRoot.resolve("app"));
@@ -64,7 +64,7 @@ public class ConfigBundledKataGoDefaultsTest {
   @Test
   void windowsPortableUpgradeMigratesConfigAndSavesButLeavesCredentialsForSecureMigration()
       throws Exception {
-    Path parent = Files.createTempDirectory("lizzie-portable-upgrade");
+    Path parent = TestTempFolders.create("lizzie-portable-upgrade");
     Path previousRoot = Files.createDirectories(parent.resolve("2026-08-01-windows64.nvidia"));
     Path previousData = Files.createDirectories(previousRoot.resolve("user-data"));
     Files.writeString(previousRoot.resolve(".lizzie-portable"), "portable");
@@ -107,7 +107,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void windowsPortableUpgradeDiscoversSiblingUserData() throws Exception {
-    Path parent = Files.createTempDirectory("lizzie-portable-sibling-discovery");
+    Path parent = TestTempFolders.create("lizzie-portable-sibling-discovery");
     Path previousRoot = Files.createDirectories(parent.resolve("previous"));
     Path previousData = Files.createDirectories(previousRoot.resolve("user-data"));
     Files.writeString(previousRoot.resolve(".lizzie-portable"), "portable");
@@ -122,7 +122,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void windowsPortableUpgradeKeepsConfigFromNewestMeaningfulProfile() throws Exception {
-    Path parent = Files.createTempDirectory("lizzie-portable-newest-profile");
+    Path parent = TestTempFolders.create("lizzie-portable-newest-profile");
     Path olderRoot = Files.createDirectories(parent.resolve("older"));
     Files.writeString(olderRoot.resolve(".lizzie-portable"), "portable");
     Path olderData = Files.createDirectories(olderRoot.resolve("user-data"));
@@ -180,7 +180,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void windowsPortableUpgradeBacksUpUnreadableTargetBeforeRecovery() throws Exception {
-    Path parent = Files.createTempDirectory("lizzie-portable-broken-target");
+    Path parent = TestTempFolders.create("lizzie-portable-broken-target");
     Path previousData = Files.createDirectories(parent.resolve("previous").resolve("user-data"));
     Files.writeString(previousData.resolve("config.txt"), richPortableConfig().toString(2));
     Path currentRoot = Files.createDirectories(parent.resolve("current"));
@@ -200,7 +200,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void utf8BomConfigRemainsReadable() throws Exception {
-    Path tempRoot = Files.createTempDirectory("lizzie-config-bom");
+    Path tempRoot = TestTempFolders.create("lizzie-config-bom");
     Path configFile = tempRoot.resolve("config.txt");
     byte[] json = "{\"ui\":{\"first-time-load\":false}}".getBytes(StandardCharsets.UTF_8);
     byte[] withBom = new byte[json.length + 3];
@@ -217,7 +217,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void utf8BomConfigCanMergeAndAtomicallyPersistOnWindows() throws Exception {
-    Path tempRoot = Files.createTempDirectory("lizzie-config-bom-merge");
+    Path tempRoot = TestTempFolders.create("lizzie-config-bom-merge");
     Path configFile = tempRoot.resolve("config.txt");
     byte[] json =
         "{\"ui\":{\"first-time-load\":false},\"leelaz\":{\"custom\":\"preserved\"}}"
@@ -252,7 +252,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void utf8BomPortableConfigIsNotBackedUpAsUnreadable() throws Exception {
-    Path parent = Files.createTempDirectory("lizzie-portable-bom");
+    Path parent = TestTempFolders.create("lizzie-portable-bom");
     Path currentRoot = Files.createDirectories(parent.resolve("current"));
     Files.writeString(currentRoot.resolve(".lizzie-portable"), "portable");
     Path currentData = Files.createDirectories(currentRoot.resolve("user-data"));
@@ -278,7 +278,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void windowsPortableUpgradeRecoversUserStateFromGeneratedDefaultOnce() throws Exception {
-    Path parent = Files.createTempDirectory("lizzie-portable-recovery");
+    Path parent = TestTempFolders.create("lizzie-portable-recovery");
     Path previousData = Files.createDirectories(parent.resolve("previous").resolve("user-data"));
     Files.writeString(previousData.resolve("config.txt"), richPortableConfig().toString(2));
     Path currentRoot = Files.createDirectories(parent.resolve("current"));
@@ -305,7 +305,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void windowsPortableUpgradeNeverOverwritesAnExistingCustomConfig() throws Exception {
-    Path parent = Files.createTempDirectory("lizzie-portable-custom-config");
+    Path parent = TestTempFolders.create("lizzie-portable-custom-config");
     Path previousData = Files.createDirectories(parent.resolve("previous").resolve("user-data"));
     Files.writeString(previousData.resolve("config.txt"), richPortableConfig().toString(2));
     Path currentRoot = Files.createDirectories(parent.resolve("current"));
@@ -338,7 +338,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void defaultConfigHidesBlunderBarWhileKeepingAutoQuickAnalyzeOnLoad() throws Exception {
-    Path tempRoot = Files.createTempDirectory("lizzie-config-default-ui");
+    Path tempRoot = TestTempFolders.create("lizzie-config-default-ui");
     Config config = ConfigTestHelper.createForTests(tempRoot);
     JSONObject defaultConfig = createDefaultConfig(config);
     JSONObject ui = defaultConfig.getJSONObject("ui");
@@ -351,7 +351,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void configSchemaRepairKeepsExistingEngineSettings() throws Exception {
-    Path tempRoot = Files.createTempDirectory("lizzie-config-schema-repair");
+    Path tempRoot = TestTempFolders.create("lizzie-config-schema-repair");
     Config config = ConfigTestHelper.createForTests(tempRoot);
     JSONObject customEngine =
         new JSONObject()
@@ -382,7 +382,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void unreadableConfigIsBackedUpBesideOriginal() throws Exception {
-    Path tempRoot = Files.createTempDirectory("lizzie-config-unreadable-backup");
+    Path tempRoot = TestTempFolders.create("lizzie-config-unreadable-backup");
     Path configFile = tempRoot.resolve("config.txt");
     Files.writeString(configFile, "{broken-json");
     Method method = Config.class.getDeclaredMethod("backupUnreadableConfig", java.io.File.class);
@@ -397,7 +397,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void oldBlunderBarDefaultMigratesOffOnlyOnce() throws Exception {
-    Path tempRoot = Files.createTempDirectory("lizzie-blunder-bar-migration");
+    Path tempRoot = TestTempFolders.create("lizzie-blunder-bar-migration");
     Config config = ConfigTestHelper.createForTests(tempRoot);
     JSONObject ui = new JSONObject();
     ui.put("show-blunder-bar", true);
@@ -423,7 +423,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void renamedBundledProfileSurvivesSaveReloadAndWeightReplacement() throws Exception {
-    Path root = Files.createTempDirectory("lizzie-renamed-bundled");
+    Path root = TestTempFolders.create("lizzie-renamed-bundled");
     Files.writeString(root.resolve("config.txt"), "{}");
     createBundledKataGoAssets(root);
     Config config = ConfigTestHelper.createForTests(root);
@@ -475,8 +475,8 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void legacyRenamedProfileMigratesThenRebindsAfterPackageCopy() throws Exception {
-    Path oldRoot = Files.createTempDirectory("lizzie-legacy-renamed");
-    Path newRoot = Files.createTempDirectory("lizzie-renamed-copy");
+    Path oldRoot = TestTempFolders.create("lizzie-legacy-renamed");
+    Path newRoot = TestTempFolders.create("lizzie-renamed-copy");
     createBundledKataGoAssets(oldRoot);
     createBundledKataGoAssets(newRoot);
     Files.writeString(oldRoot.resolve("config.txt"), "{}");
@@ -523,8 +523,8 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void changedManagedCommandIsNotAuthorizedByOldIdentity() throws Exception {
-    Path root = Files.createTempDirectory("lizzie-detached-managed");
-    Path other = Files.createTempDirectory("lizzie-independent-bundle");
+    Path root = TestTempFolders.create("lizzie-detached-managed");
+    Path other = TestTempFolders.create("lizzie-independent-bundle");
     createBundledKataGoAssets(root);
     createBundledKataGoAssets(other);
     Files.writeString(root.resolve("config.txt"), "{}");
@@ -563,7 +563,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void legacyCustomConfigAndAdditionalOptionsAreNotClaimed() throws Exception {
-    Path root = Files.createTempDirectory("lizzie-legacy-custom-command");
+    Path root = TestTempFolders.create("lizzie-legacy-custom-command");
     createBundledKataGoAssets(root);
     Files.writeString(root.resolve("config.txt"), "{}");
     Config config = ConfigTestHelper.createForTests(root);
@@ -586,7 +586,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void legacyDeduplicationPreservesStartupSelectionsInEitherOrder() throws Exception {
-    Path root = Files.createTempDirectory("lizzie-legacy-deduplicate");
+    Path root = TestTempFolders.create("lizzie-legacy-deduplicate");
     createBundledKataGoAssets(root);
     Files.writeString(root.resolve("config.txt"), "{}");
     Config config = ConfigTestHelper.createForTests(root);
@@ -632,7 +632,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void existingBundledEngineKeepsUserStartupModeAndKomiOnRestart() throws Exception {
-    Path tempRoot = Files.createTempDirectory("lizzie-bundled-katago-existing");
+    Path tempRoot = TestTempFolders.create("lizzie-bundled-katago-existing");
     Files.writeString(tempRoot.resolve("config.txt"), "{}");
     createBundledKataGoAssets(tempRoot);
 
@@ -671,8 +671,8 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void copiedBundledDefaultSlotRebindsToCurrentPackageWhileOldBundleStillExists() throws Exception {
-    Path currentRoot = Files.createTempDirectory("lizzie-current-package");
-    Path previousRoot = Files.createTempDirectory("lizzie-previous-package");
+    Path currentRoot = TestTempFolders.create("lizzie-current-package");
+    Path previousRoot = TestTempFolders.create("lizzie-previous-package");
     Files.writeString(currentRoot.resolve("config.txt"), "{}");
     createBundledKataGoAssets(currentRoot);
     createBundledKataGoAssets(previousRoot);
@@ -714,8 +714,8 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void mixedBundledPathsRebindAsOneManagedProfile() throws Exception {
-    Path currentRoot = Files.createTempDirectory("lizzie-current-mixed-package");
-    Path staleRoot = Files.createTempDirectory("lizzie-stale-mixed-package");
+    Path currentRoot = TestTempFolders.create("lizzie-current-mixed-package");
+    Path staleRoot = TestTempFolders.create("lizzie-stale-mixed-package");
     Files.writeString(currentRoot.resolve("config.txt"), "{}");
     createBundledKataGoAssets(currentRoot);
 
@@ -773,8 +773,8 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void movedBundledDefaultSlotRebindsWhenOldExecutableIsGone() throws Exception {
-    Path currentRoot = Files.createTempDirectory("lizzie-moved-current-package");
-    Path previousRoot = Files.createTempDirectory("lizzie-moved-previous-package");
+    Path currentRoot = TestTempFolders.create("lizzie-moved-current-package");
+    Path previousRoot = TestTempFolders.create("lizzie-moved-previous-package");
     Files.writeString(currentRoot.resolve("config.txt"), "{}");
     createBundledKataGoAssets(currentRoot);
     String previousCommand = bundledGtpCommand(previousRoot);
@@ -813,8 +813,8 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void customizedAnalysisCommandSurvivesCopiedBundledDefaultRebind() throws Exception {
-    Path currentRoot = Files.createTempDirectory("lizzie-copied-custom-analysis");
-    Path previousRoot = Files.createTempDirectory("lizzie-copied-custom-analysis-old");
+    Path currentRoot = TestTempFolders.create("lizzie-copied-custom-analysis");
+    Path previousRoot = TestTempFolders.create("lizzie-copied-custom-analysis-old");
     Files.writeString(currentRoot.resolve("config.txt"), "{}");
     createBundledKataGoAssets(currentRoot);
     createBundledKataGoAssets(previousRoot);
@@ -992,7 +992,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void sshRemoteAndJavaSshCommandsAreNotReboundToCurrentPackage() throws Exception {
-    Path currentRoot = Files.createTempDirectory("lizzie-copied-remote-engines");
+    Path currentRoot = TestTempFolders.create("lizzie-copied-remote-engines");
     Files.writeString(currentRoot.resolve("config.txt"), "{}");
     createBundledKataGoAssets(currentRoot);
     String sshCommand = "ssh user@host ./katago gtp";
@@ -1045,8 +1045,8 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void javaSshDefaultNamedBundledLayoutCommandIsNotRebound() throws Exception {
-    Path currentRoot = Files.createTempDirectory("lizzie-java-ssh-bundled-layout");
-    Path remoteRoot = Files.createTempDirectory("lizzie-java-ssh-remote-bundle");
+    Path currentRoot = TestTempFolders.create("lizzie-java-ssh-bundled-layout");
+    Path remoteRoot = TestTempFolders.create("lizzie-java-ssh-remote-bundle");
     Files.writeString(currentRoot.resolve("config.txt"), "{}");
     createBundledKataGoAssets(currentRoot);
     createBundledKataGoAssets(remoteRoot);
@@ -1095,7 +1095,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void customCommandInDefaultSlotSurvivesRestart() throws Exception {
-    Path tempRoot = Files.createTempDirectory("lizzie-bundled-katago-custom");
+    Path tempRoot = TestTempFolders.create("lizzie-bundled-katago-custom");
     Files.writeString(tempRoot.resolve("config.txt"), "{}");
     createBundledKataGoAssets(tempRoot);
 
@@ -1128,7 +1128,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void brokenLegacyJavaDefaultFallsBackToBundledEngine() throws Exception {
-    Path tempRoot = Files.createTempDirectory("lizzie-bundled-katago-broken-legacy");
+    Path tempRoot = TestTempFolders.create("lizzie-bundled-katago-broken-legacy");
     Files.writeString(tempRoot.resolve("config.txt"), "{}");
     createBundledKataGoAssets(tempRoot, KataGoAutoSetupHelper.DEFAULT_TRANSFORMER_FILE_NAME);
 
@@ -1180,7 +1180,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void brokenLegacyAnalysisEngineIsRepairedWithoutVersionMetadata() throws Exception {
-    Path tempRoot = Files.createTempDirectory("lizzie-bundled-katago-legacy-package");
+    Path tempRoot = TestTempFolders.create("lizzie-bundled-katago-legacy-package");
     Files.writeString(tempRoot.resolve("config.txt"), "{}");
     createBundledKataGoAssets(tempRoot);
 
@@ -1213,7 +1213,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void existingJavaJarDefaultIsPreservedWhenLauncherStillExists() throws Exception {
-    Path tempRoot = Files.createTempDirectory("lizzie-bundled-katago-valid-java");
+    Path tempRoot = TestTempFolders.create("lizzie-bundled-katago-valid-java");
     Files.writeString(tempRoot.resolve("config.txt"), "{}");
     createBundledKataGoAssets(tempRoot, KataGoAutoSetupHelper.DEFAULT_TRANSFORMER_FILE_NAME);
     Path launcher = Files.createDirectories(tempRoot.resolve("legacy")).resolve("engine.jar");
@@ -1247,7 +1247,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void bundledExecutableWithCustomWeightIsNeverTreatedAsManagedDefault() throws Exception {
-    Path tempRoot = Files.createTempDirectory("lizzie-bundled-custom-weight");
+    Path tempRoot = TestTempFolders.create("lizzie-bundled-custom-weight");
     Files.writeString(tempRoot.resolve("config.txt"), "{}");
     createBundledKataGoAssets(tempRoot, "b10c512h8nbt3tflrs-fson-silu-rsnh.bin.gz");
     Path bundledExecutable = bundledExecutable(tempRoot);
@@ -1288,7 +1288,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void bundledExecutableWithExternalDefaultNamedWeightIsNeverMigrated() throws Exception {
-    Path tempRoot = Files.createTempDirectory("lizzie-external-default-weight");
+    Path tempRoot = TestTempFolders.create("lizzie-external-default-weight");
     Files.writeString(tempRoot.resolve("config.txt"), "{}");
     createBundledKataGoAssets(tempRoot, "b10c512h8nbt3tflrs-fson-silu-rsnh.bin.gz");
     Path executable = bundledExecutable(tempRoot);
@@ -1341,7 +1341,7 @@ public class ConfigBundledKataGoDefaultsTest {
         "my-study.bin.gz"
       })
   void newestB11BundlePreservesExplicitModelSelection(String fileName) throws Exception {
-    Path root = Files.createTempDirectory("lizzie-selected-model-upgrade");
+    Path root = TestTempFolders.create("lizzie-selected-model-upgrade");
     Files.writeString(root.resolve("config.txt"), "{}");
     createBundledKataGoAssets(root, KataGoAutoSetupHelper.DEFAULT_TRANSFORMER_FILE_NAME);
     byte[] originalWeight = {2, 4, 6};
@@ -1387,7 +1387,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void coreOnlyUpgradeKeepsExistingBundledWeightAndManifest() throws Exception {
-    Path root = Files.createTempDirectory("lizzie-core-only-model-upgrade");
+    Path root = TestTempFolders.create("lizzie-core-only-model-upgrade");
     Files.writeString(root.resolve("config.txt"), "{}");
     createBundledKataGoAssets(root, "kata1-tf3-b11c768-s11750M-d6216M.bin.gz");
     Path weight = root.resolve("weights/default.bin.gz");
@@ -1411,7 +1411,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void bundledDefaultNamesRemainManagedOnlyInsideTheirOwnBundle() throws Exception {
-    Path tempRoot = Files.createTempDirectory("lizzie-managed-default-weight");
+    Path tempRoot = TestTempFolders.create("lizzie-managed-default-weight");
     createBundledKataGoAssets(tempRoot, "b10c512h8nbt3tflrs-fson-silu-rsnh.bin.gz");
     Path executable = bundledExecutable(tempRoot);
     Path weights = tempRoot.resolve("weights");
@@ -1442,8 +1442,8 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void completeExternalBundleInNonDefaultSlotIsNotRebound() throws Exception {
-    Path currentRoot = Files.createTempDirectory("lizzie-current-bundle");
-    Path externalRoot = Files.createTempDirectory("lizzie-external-bundle");
+    Path currentRoot = TestTempFolders.create("lizzie-current-bundle");
+    Path externalRoot = TestTempFolders.create("lizzie-external-bundle");
     Files.writeString(currentRoot.resolve("config.txt"), "{}");
     createBundledKataGoAssets(currentRoot);
     createBundledKataGoAssets(externalRoot);
@@ -1478,7 +1478,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void transformerBundleMigratesOnlyTheLegacyManagedDefaultCommands() throws Exception {
-    Path tempRoot = Files.createTempDirectory("lizzie-transformer-default-migration");
+    Path tempRoot = TestTempFolders.create("lizzie-transformer-default-migration");
     Files.writeString(tempRoot.resolve("config.txt"), "{}");
     createBundledKataGoAssets(tempRoot, "b10c512h8nbt3tflrs-fson-silu-rsnh.bin.gz");
     Path executable = bundledExecutable(tempRoot);
@@ -1534,7 +1534,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void customAnalysisCommandSurvivesTransformerDefaultMigration() throws Exception {
-    Path tempRoot = Files.createTempDirectory("lizzie-transformer-custom-analysis");
+    Path tempRoot = TestTempFolders.create("lizzie-transformer-custom-analysis");
     Files.writeString(tempRoot.resolve("config.txt"), "{}");
     createBundledKataGoAssets(tempRoot, "b10c512h8nbt3tflrs-fson-silu-rsnh.bin.gz");
     Path executable = bundledExecutable(tempRoot);
@@ -1595,7 +1595,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void incompleteNearbyBundleDoesNotHideACompletePortableBundle() throws Exception {
-    Path incompleteRoot = Files.createTempDirectory("lizzie-incomplete-bundle");
+    Path incompleteRoot = TestTempFolders.create("lizzie-incomplete-bundle");
     Files.createDirectories(incompleteRoot.resolve("engines"));
     Files.createDirectories(incompleteRoot.resolve("weights"));
 
@@ -1610,7 +1610,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void freshInstallStillSelectsBundledEngineAsDefault() throws Exception {
-    Path tempRoot = Files.createTempDirectory("lizzie-bundled-katago-fresh");
+    Path tempRoot = TestTempFolders.create("lizzie-bundled-katago-fresh");
     createBundledKataGoAssets(tempRoot);
 
     Config config = ConfigTestHelper.createForTests(tempRoot);
@@ -1638,7 +1638,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void existingNoEngineModeIsNotRewrittenWhenBundledAssetsAppear() throws Exception {
-    Path tempRoot = Files.createTempDirectory("lizzie-bundled-katago-no-engine");
+    Path tempRoot = TestTempFolders.create("lizzie-bundled-katago-no-engine");
     Files.writeString(tempRoot.resolve("config.txt"), "{}");
     createBundledKataGoAssets(tempRoot);
 
@@ -1662,7 +1662,7 @@ public class ConfigBundledKataGoDefaultsTest {
 
   @Test
   void testConfigsWriteOnlyInsideTestWorkDirectory() throws Exception {
-    Path tempRoot = Files.createTempDirectory("lizzie-config-test-dir");
+    Path tempRoot = TestTempFolders.create("lizzie-config-test-dir");
     Config config = ConfigTestHelper.createForTests(tempRoot);
     config.uiConfig = new JSONObject();
     config.config = new JSONObject().put("ui", config.uiConfig);

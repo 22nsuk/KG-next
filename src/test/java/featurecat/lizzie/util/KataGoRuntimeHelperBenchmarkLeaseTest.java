@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import featurecat.lizzie.Config;
 import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.TestTempFolders;
 import featurecat.lizzie.analysis.EngineManager;
 import featurecat.lizzie.analysis.ExactSnapshotEngineRestore;
 import featurecat.lizzie.analysis.ExactSnapshotRestoreProtocolFixture;
@@ -48,7 +49,7 @@ class KataGoRuntimeHelperBenchmarkLeaseTest {
     boolean previousEmpty = EngineManager.isEmpty;
     int previousEngineNo = EngineManager.currentEngineNo;
     Config config =
-        ConfigTestHelper.createForTests(Files.createTempDirectory("katago-benchmark-identity"));
+        ConfigTestHelper.createForTests(TestTempFolders.create("katago-benchmark-identity"));
     RecordingBenchmarkLeelaz pausedEngine = new RecordingBenchmarkLeelaz();
     RecordingBenchmarkLeelaz selectedEngine = new RecordingBenchmarkLeelaz();
     try {
@@ -139,7 +140,7 @@ class KataGoRuntimeHelperBenchmarkLeaseTest {
       history.add(benchmarkMoveNode(2, 2, Stone.BLACK, true, 4));
       PreparedBenchmarkBoard board = preparedBenchmarkBoard(history);
       PreparedBenchmarkLeelaz engine = new PreparedBenchmarkLeelaz();
-      Lizzie.config = ConfigTestHelper.createForTests(Files.createTempDirectory("katago-prepared"));
+      Lizzie.config = ConfigTestHelper.createForTests(TestTempFolders.create("katago-prepared"));
       Lizzie.board = board;
       Lizzie.leelaz = engine;
       Lizzie.engineManager = engineManager(List.of(engine));
@@ -410,7 +411,7 @@ class KataGoRuntimeHelperBenchmarkLeaseTest {
     Leelaz previousEngine = Lizzie.leelaz;
     LizzieFrame previousFrame = Lizzie.frame;
     Config config =
-        ConfigTestHelper.createForTests(Files.createTempDirectory("katago-benchmark-lease"));
+        ConfigTestHelper.createForTests(TestTempFolders.create("katago-benchmark-lease"));
     Leelaz engine = reusableKatagoEngine();
     Leelaz.ForegroundAnalysisLease foregroundLease = null;
     try {
@@ -449,7 +450,7 @@ class KataGoRuntimeHelperBenchmarkLeaseTest {
     Leelaz previousEngine = Lizzie.leelaz;
     LizzieFrame previousFrame = Lizzie.frame;
     Config config =
-        ConfigTestHelper.createForTests(Files.createTempDirectory("katago-benchmark-reservation"));
+        ConfigTestHelper.createForTests(TestTempFolders.create("katago-benchmark-reservation"));
     Leelaz engine = reusableKatagoEngine();
     boolean pauseAccepted = false;
     try {
@@ -484,7 +485,7 @@ class KataGoRuntimeHelperBenchmarkLeaseTest {
     Leelaz previousEngine = Lizzie.leelaz;
     LizzieFrame previousFrame = Lizzie.frame;
     Config config =
-        ConfigTestHelper.createForTests(Files.createTempDirectory("katago-benchmark-probe-gate"));
+        ConfigTestHelper.createForTests(TestTempFolders.create("katago-benchmark-probe-gate"));
     boolean pauseAccepted = false;
     try {
       Lizzie.config = config;
@@ -531,7 +532,7 @@ class KataGoRuntimeHelperBenchmarkLeaseTest {
     Leelaz previousEngine = Lizzie.leelaz;
     LizzieFrame previousFrame = Lizzie.frame;
     Config config =
-        ConfigTestHelper.createForTests(Files.createTempDirectory("katago-benchmark-reentry"));
+        ConfigTestHelper.createForTests(TestTempFolders.create("katago-benchmark-reentry"));
     boolean pauseAccepted = false;
     try {
       Lizzie.config = config;
@@ -577,7 +578,7 @@ class KataGoRuntimeHelperBenchmarkLeaseTest {
 
     private BenchmarkEnvironment(int engineCount) throws Exception {
       Config config =
-          ConfigTestHelper.createForTests(Files.createTempDirectory("katago-benchmark-restore"));
+          ConfigTestHelper.createForTests(TestTempFolders.create("katago-benchmark-restore"));
       for (int i = 0; i < engineCount; i++) {
         engines.add(new RecordingBenchmarkLeelaz());
       }
