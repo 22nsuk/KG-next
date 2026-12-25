@@ -80,6 +80,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 public class KataGoAnalysisWebSocketTransportTest {
+  private static final int STARTUP_END_MILLIS = 60_000;
 
   @ParameterizedTest
   @ValueSource(strings = {"42kata-set-rules japanese", "42\tkata-set-rules\tjapanese",
@@ -1003,7 +1004,8 @@ public class KataGoAnalysisWebSocketTransportTest {
   /**
    * The peer runs on this thread, so nothing here depends on how fast threads get their turn. The
    * first connection of a JVM also loads and prepares the HTTP client, which has no time limit of
-   * its own: only {@code start()} gives up, after 20 seconds.
+   * its own: only {@code start()} gives up, after 20 seconds. {@link #STARTUP_END_MILLIS} is far
+   * beyond that and only keeps a startup that never gives up from hanging the tests.
    */
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
@@ -1012,6 +1014,7 @@ public class KataGoAnalysisWebSocketTransportTest {
     AtomicReference<Throwable> startupFailure = new AtomicReference<>();
     try (ServerSocket server = new ServerSocket()) {
       server.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+      server.setSoTimeout(STARTUP_END_MILLIS);
       KataGoAnalysisWebSocketTransport transport =
           new KataGoAnalysisWebSocketTransport(
               new URI(
@@ -1021,17 +1024,23 @@ public class KataGoAnalysisWebSocketTransportTest {
       Thread startup =
           new Thread(
               () -> {
+                // A startup that ends before it connects also ends the accept below, which then
+                // reads the failure.
                 try (server) {
-                  // A startup that ends before it connects also ends the accept below.
-                  transport.start();
-                } catch (Throwable failure) {
-                  startupFailure.set(failure);
+                  try {
+                    transport.start();
+                  } catch (Throwable failure) {
+                    startupFailure.set(failure);
+                  }
+                } catch (IOException closing) {
+                  startupFailure.compareAndSet(null, closing);
                 }
               },
               "late-websocket-startup");
       startup.setDaemon(true);
       startup.start();
       try (Socket peer = acceptUnlessStartupEnds(server, startupFailure)) {
+        peer.setSoTimeout(STARTUP_END_MILLIS);
         String key = readWebSocketKey(peer);
         if (hardAbort) transport.abort(); else transport.close();
         assertTrue(startup.isAlive(), "handshake must still be pending when close is requested");
@@ -1051,7 +1060,8 @@ public class KataGoAnalysisWebSocketTransportTest {
                         + accept
                         + "\r\n\r\n")
                     .getBytes(StandardCharsets.ISO_8859_1));
-        startup.join();
+        startup.join(STARTUP_END_MILLIS);
+        assertFalse(startup.isAlive(), "startup outlived its own time limit");
         assertInstanceOf(IOException.class, startupFailure.get());
         // Its own time limit would end it with a TimeoutException instead.
         assertInstanceOf(
@@ -1076,7 +1086,7 @@ public class KataGoAnalysisWebSocketTransportTest {
       } finally {
         transport.abort();
         server.close();
-        startup.join();
+        startup.join(2_000);
       }
     }
   }
