@@ -1779,9 +1779,12 @@ class MoveOnlyUiGateTest {
   }
 
   private static void insertDummyAsFirstVariation(BoardHistoryNode parent) {
-    BoardData dummyData = parent.getData().clone();
+    BoardData before = parent.getData();
+    BoardData dummyData =
+        BoardData.pass(before.stones, before.blackToPlay ? Stone.BLACK : Stone.WHITE,
+            !before.blackToPlay, before.zobrist, before.moveNumber + 1, before.moveNumberList,
+            before.blackCaptures, before.whiteCaptures, 0, 0);
     dummyData.dummy = true;
-    dummyData.lastMove = Optional.empty();
     BoardHistoryNode dummy = new BoardHistoryNode(dummyData);
     parent.variations.add(0, dummy);
     parent.setPreviousForChild(dummy);

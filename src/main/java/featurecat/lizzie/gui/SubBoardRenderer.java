@@ -1240,7 +1240,6 @@ public class SubBoardRenderer {
 
       // Collections.sort(bestMoves);
 
-      int maxPlayouts = 0;
       double maxPolicy = 0;
       //        double maxWinrate = 0;
       //        double minWinrate = 100.0;
@@ -1275,14 +1274,18 @@ public class SubBoardRenderer {
               else return 0;
             }
           });
-      if (Lizzie.config.leelaversion >= 17 && Lizzie.config.showlcbcolor) {
-        for (int i = 0; i < tempbest1.size(); i++) {
-          tempbest1.get(i).playouts = tempbest2.get(i).playouts;
-        }
+      // Only drawn: the candidates themselves also judge the next move, so they stay as received.
+      boolean byLcb = Lizzie.config.leelaversion >= 17 && Lizzie.config.showlcbcolor;
+      int[] shownVisits = new int[tempbest1.size()];
+      int maxPlayouts = 0;
+      for (int i = 0; i < shownVisits.length; i++) {
+        MoveData move = tempbest1.get(i);
+        shownVisits[i] = byLcb && move.edgeVisits < 0
+            ? tempbest2.get(i).playouts
+            : move.allocationVisits();
+        maxPlayouts = Math.max(maxPlayouts, shownVisits[i]);
       }
       for (MoveData move : bestMoves) {
-        if (move.allocationVisits() > maxPlayouts) maxPlayouts = move.allocationVisits();
-
         if (move.policy > maxPolicy) maxPolicy = move.policy;
         //          if (move.winrate < minWinrate) minWinrate = move.winrate;
       }
@@ -1290,15 +1293,18 @@ public class SubBoardRenderer {
       for (int i = 0; i < Board.boardWidth; i++) {
         for (int j = 0; j < Board.boardHeight; j++) {
           Optional<MoveData> moveOpt = Optional.empty();
+          int visits = 0;
 
           // This is inefficient but it looks better with shadows
 
-          for (MoveData m : tempbest1) {
+          for (int n = 0; n < tempbest1.size(); n++) {
+            MoveData m = tempbest1.get(n);
             Optional<int[]> coord = Board.asCoordinates(m.coordinate);
             if (coord.isPresent()) {
               int[] c = coord.get();
               if (c[0] == i && c[1] == j) {
                 moveOpt = Optional.of(m);
+                visits = shownVisits[n];
                 break;
               }
             }
@@ -1320,7 +1326,9 @@ public class SubBoardRenderer {
 
           int length = 0;
           if (showHeatAfterCalc)
-            length = (int) (move.allocationRatio(maxPlayouts) * 2.7f * squareWidth);
+            length = (int) (maxPlayouts > 0
+                ? (double) visits / maxPlayouts * 2.7f * squareWidth
+                : 0);
           else length = (int) ((move.policy * 2.7f * squareWidth) / maxPolicy);
           drawHeat(g, suggestionX - length / 2, suggestionY - length / 2, length);
         }

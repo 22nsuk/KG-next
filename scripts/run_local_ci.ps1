@@ -3,6 +3,8 @@ param(
   [string]$Profile = 'All',
   [ValidateSet('All', 'Repository', 'Scripts', 'Java', 'Desktop', 'DesktopRaces', 'EngineProcess', 'TensorRtUi')]
   [string]$Group = 'All',
+  [ValidateSet('All', 'Engine', 'Races', 'Rest')]
+  [string]$Part = 'All',
   [switch]$DryRun,
   [switch]$RequireClean,
   [string]$SummaryDir = 'target/local-ci'
@@ -61,6 +63,7 @@ $arguments = @(
   (Join-Path $PSScriptRoot 'run_local_ci.py'),
   '--profile', $Profile.ToLowerInvariant(),
   '--group', $runnerGroup,
+  '--part', $Part.ToLowerInvariant(),
   '--summary-dir', $SummaryDir
 )
 if ($DryRun) { $arguments += '--dry-run' }

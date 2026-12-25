@@ -15,6 +15,7 @@ import unittest
 from unittest import mock
 
 from scripts import ci_acceptance as ci
+from scripts.run_local_ci import GROUP_PARTS
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -406,13 +407,37 @@ class WorkflowContractTest(unittest.TestCase):
         ]
         self.assertGreater(job_minutes, sum(step_minutes), "reserve time for setup and artifacts too")
         execution = steps["Run Linux desktop smoke verification"]
-        before_repeats, repeats = execution.split("for attempt in 1 2; do", 1)
-        self.assertIn("--profile portable --group desktop --require-clean", before_repeats)
-        self.assertNotIn("--group desktop --require-clean", repeats)
+        before_repeats, repeats = execution.split("for attempt in $RACE_REPEATS; do", 1)
+        self.assertIn("--profile portable --group desktop --part ${{ matrix.part }} --require-clean", before_repeats)
+        self.assertNotIn("--group desktop ", repeats)
+        self.assertIn("          RACE_REPEATS: ${{ matrix.race-repeats }}\n", before_repeats)
+        self.assertEqual({"races": "1 2", "rest": "''"},
+                         dict(re.findall(r"- part: (\w+)\n +race-repeats: (.+)\n", job)))
         self.assertIn("--profile portable --group desktop-races --require-clean", repeats)
         self.assertIn('mv target/desktop-smoke/races "target/desktop-smoke/races-$attempt"', repeats)
         self.assertIn("bash -euo pipefail", execution)
         self.assertNotIn("continue-on-error", job)
+
+    def test_split_jobs_run_every_part_once_and_keep_their_artifacts_apart(self):
+        # A part missing here would drop its tests while ci-required still passed.
+        text = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+        jobs = dict(re.findall(r"^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:|\Z)", text, re.M | re.S))
+        for name, group in (("java-linux", "java"), ("java-windows", "java"), ("desktop-smoke", "desktop")):
+            with self.subTest(job=name):
+                job = jobs[name]
+                self.assertEqual(list(GROUP_PARTS[group]), re.findall(r"(?m)^          - part: (\S+)$", job))
+                self.assertIn("      fail-fast: false\n", job)
+                self.assertNotRegex(job, r"(?m)^\s+exclude:")
+                artifacts = re.findall(r"uses: actions/upload-artifact@.*?\n          name: ([^\n]+)\n", job, re.S)
+                self.assertTrue(artifacts)
+                for artifact in artifacts:
+                    self.assertTrue(artifact.endswith("-${{ matrix.part }}"), artifact)
+        self.assertIn("--group java --part ${{ matrix.part }} --require-clean", jobs["java-linux"])
+        self.assertIn("run_windows_ci_diagnostics.ps1 -Part ${{ matrix.part }}\n", jobs["java-windows"])
+        supervisor = (ROOT / "scripts" / "run_windows_ci_diagnostics.ps1").read_text(encoding="utf-8")
+        self.assertIn("[ValidateSet('all', " + ", ".join(f"'{part}'" for part in GROUP_PARTS["java"]) + ")]",
+                      supervisor)
+        self.assertRegex(supervisor, r"'java'\s+'--part'\s+\$Part\s+'--require-clean'")
 
     def test_failed_java_jobs_keep_junit_reports(self):
         # A failed case is named in the job log; its stack trace and output are only in the reports.
@@ -433,7 +458,7 @@ class WorkflowContractTest(unittest.TestCase):
                     # failure() sees only the steps before it, the coverage upload included.
                     self.assertEqual(steps[-1], uploads[0], "upload the reports after every other step")
         windows = jobs["java-windows"]
-        self.assertIn("run: ./scripts/run_windows_ci_diagnostics.ps1", windows)
+        self.assertIn("run: ./scripts/run_windows_ci_diagnostics.ps1 -Part ${{ matrix.part }}\n", windows)
         supervisor = (ROOT / "scripts" / "run_windows_ci_diagnostics.ps1").read_text(encoding="utf-8")
         self.assertIn("[string[]]$JunitReportDirectories = @('target/surefire-reports', "
                       "'target/failsafe-reports')", supervisor)

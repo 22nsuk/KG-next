@@ -38,7 +38,23 @@ Board instance; it does not require that instance to remain `Lizzie.board`.
 One node update holds the `BoardData` monitors of the move and then of its parent,
 the monitors under which results are written. An engine reader, the worker and the
 event thread can update the same move. Without them, a stale write or a half-written
-result can remain, because equal visits skip the next update.
+result can remain.
+
+An update is skipped only when the stored `NodeInfo` is that move's own, holds its
+current values and was judged by the parent's current candidates. Equal visits are not
+enough: a sibling, a second analysis or the other half of an online correction can have
+the same visits. Siblings share the parent's `nodeInfo` and `nodeInfo2`, which describe
+the displayed variation (the first one off the displayed line). Every update, whether for
+one result or in a whole-tree pass, writes only that variation there; a hidden main move
+updates only `nodeInfoMain` and `nodeInfoMain2`, which the problem list reads.
+`Board.sharedInfoToWrite` is the only way there for an update: it asks under the payload
+monitors which variation is displayed, so a move made later overwrites it afterwards.
+Never pass it an answer found before the monitors were taken. An engine game keeps the loss of a move in its own info and
+compares it with the move two before, so there every analyzed move is computed again.
+`Board.followHead` puts the newly displayed line there after every change of the current
+position. `BoardHistoryList.moveHead` and `Board.showHistory` are the only ways to change it
+in a displayed record, and both report it, so a new way to move needs no update of its own.
+A played move without siblings costs nothing there.
 
 The parent's `BoardData` monitor guards the parent's `NodeInfo`, so clearing or
 replacing that metadata takes it too. Never lock a child's payload while holding its

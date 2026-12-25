@@ -16,6 +16,8 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntUnaryOperator;
+import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 
 /** Linked list data structure to store board history */
 public class BoardHistoryList {
@@ -92,7 +94,11 @@ public class BoardHistoryList {
   }
 
   private volatile GameInfo gameInfo;
+  /** Changes only through {@link #moveHead}, apart from new and private copies. */
   private BoardHistoryNode head;
+  private volatile HeadListener headListener;
+  /** What this board began as. A board that an engine resized while it was empty shares it. */
+  private Object beginning = new Object();
   private SessionRulesTarget sessionRulesTarget;
   private SessionRulesTarget analysisOverrideTarget;
   private Object analysisOverridePrimary;
@@ -338,16 +344,41 @@ public class BoardHistoryList {
   }
 
   public void toBranchTop() {
-    BoardHistoryNode start = head;
-    while (start.previous().isPresent()) {
-      BoardHistoryNode pre = start.previous().get();
-      if (pre.next(true).isPresent() && pre.next(true).get() != start) {
-        previous();
-        break;
-      }
-      previous();
-      start = pre;
+    BoardHistoryNode top = head;
+    while (top.previous().isPresent()) {
+      BoardHistoryNode move = top;
+      top = move.previous().get();
+      if (top.next(true).orElse(move) != move) break;
     }
+    if (top != head) moveHead(top);
+  }
+
+  /** The board that shows this history follows its current position, whoever changes it. */
+  interface HeadListener {
+    /** @param played whether the node was just added after the position before */
+    void headMoved(BoardHistoryNode head, boolean played);
+  }
+
+  void setHeadListener(HeadListener listener) {
+    headListener = listener;
+  }
+
+  private void moveHead(BoardHistoryNode node) {
+    moveHead(node, false);
+  }
+
+  private void moveHead(BoardHistoryNode node, boolean played) {
+    head = node;
+    HeadListener listener = headListener;
+    if (listener != null) listener.headMoved(node, played);
+  }
+
+  /** Moves to the node that the action returns, which can add it after the current position. */
+  private void playFromHead(UnaryOperator<BoardHistoryNode> action) {
+    BoardHistoryNode before = head;
+    int variations = before.numberOfChildren();
+    BoardHistoryNode node = action.apply(before);
+    moveHead(node, before.numberOfChildren() > variations);
   }
 
   public synchronized BoardHistoryList shallowCopy() {
@@ -712,7 +743,7 @@ public class BoardHistoryList {
    * @param data the data to add
    */
   public void add(BoardData data) {
-    head = head.add(new BoardHistoryNode(data));
+    playFromHead(node -> node.add(new BoardHistoryNode(data)));
   }
 
   public void addOrGoto(BoardData data) {
@@ -720,15 +751,15 @@ public class BoardHistoryList {
   }
 
   public void addOrGoto(BoardData data, boolean newBranch) {
-    head = head.addOrGoto(data, newBranch);
+    playFromHead(node -> node.addOrGoto(data, newBranch));
   }
 
   public void addOrGoto(BoardData data, boolean newBranch, boolean changeMove) {
-    head = head.addOrGoto(data, newBranch, changeMove, false);
+    playFromHead(node -> node.addOrGoto(data, newBranch, changeMove, false));
   }
 
   public void addOrGoto(BoardData data, boolean newBranch, boolean changeMove, boolean tsumego) {
-    head = head.addOrGoto(data, newBranch, changeMove, tsumego);
+    playFromHead(node -> node.addOrGoto(data, newBranch, changeMove, tsumego));
   }
 
   void addSgfNode(BoardData node, boolean append) {
@@ -754,7 +785,7 @@ public class BoardHistoryList {
       if (!BoardHistoryNode.suppressGlobalMoveSideEffects() && Lizzie.leelaz != null) {
         Lizzie.leelaz.clearBestMoves();
       }
-      head = n.get();
+      moveHead(n.get());
     }
     return n.map(BoardHistoryNode::getData);
   }
@@ -766,13 +797,12 @@ public class BoardHistoryList {
    */
   public Optional<BoardData> previous() {
     if (!head.previous().isPresent()) return Optional.empty();
-    else head = head.previous().get();
+    moveHead(head.previous().get());
     return Optional.of(head.getData());
   }
 
   public void toStart() {
-    while (previous().isPresent())
-      ;
+    if (head.previous().isPresent()) moveHead(getStart());
   }
 
   /**
@@ -791,7 +821,7 @@ public class BoardHistoryList {
       if (!BoardHistoryNode.suppressGlobalMoveSideEffects() && Lizzie.leelaz != null) {
         Lizzie.leelaz.clearBestMoves();
       }
-      head = n.get();
+      moveHead(n.get());
       // Lizzie.board.clearAfterMove();
     }
     return n.map(x -> x.getData());
@@ -804,7 +834,7 @@ public class BoardHistoryList {
    */
   public Optional<BoardData> nextVariation(int idx) {
     Optional<BoardHistoryNode> next = head.getVariation(idx);
-    next.ifPresent(node -> head = node);
+    next.ifPresent(this::moveHead);
     return next.map(BoardHistoryNode::getData);
   }
 
@@ -855,6 +885,17 @@ public class BoardHistoryList {
     return head.getData().stones;
   }
 
+  boolean hasPosition(Predicate<BoardHistoryNode> position) {
+    ArrayDeque<BoardHistoryNode> pending = new ArrayDeque<>();
+    pending.push(getStart());
+    while (!pending.isEmpty()) {
+      BoardHistoryNode node = pending.pop();
+      if (position.test(node)) return true;
+      node.getVariations().forEach(pending::push);
+    }
+    return false;
+  }
+
   public Optional<int[]> getLastMove() {
     return head.getData().lastMove;
   }
@@ -896,7 +937,19 @@ public class BoardHistoryList {
   }
 
   public void setHead(BoardHistoryNode node) {
-    head = node;
+    moveHead(node);
+  }
+
+  /**
+   * Remembers that an engine gave this empty board its size, in place of another one. Every other way
+   * to a new board leaves this out: somebody cleared it, chose its size or opened a game.
+   */
+  void resizedByAnEngineFrom(BoardHistoryList replaced) {
+    beginning = replaced.beginning;
+  }
+
+  boolean wasOnlyResizedFrom(BoardHistoryList other) {
+    return beginning == other.beginning;
   }
 
   public boolean isEmptyBoard() {
@@ -1146,9 +1199,9 @@ public class BoardHistoryList {
       if (addLast) {
         head.getLast().addAtLast(newState);
       } else if (engineGamePure) {
-        this.head = this.head.addOrGotoForEngineGame(newState, frozenNewMoveNumberInBranch);
+        playFromHead(node -> node.addOrGotoForEngineGame(newState, frozenNewMoveNumberInBranch));
       } else if (mode == ActionMode.ONLINE) {
-        head = head.publishOnlineMove(newState);
+        playFromHead(node -> node.publishOnlineMove(newState));
       } else if (mode == ActionMode.RECORD) {
         addSgfNode(newState, newBranch);
       } else if (newBranch || dummy || changeMove || nextByMoveIdentity(newState).isEmpty()) {
@@ -1214,7 +1267,7 @@ public class BoardHistoryList {
     }
     if (parent == null || parent.getData().moveNumber != number - 1) return false;
     BoardHistoryNode oldTip = head;
-    head = parent;
+    if (parent != oldTip) moveHead(parent);
     if (coord == null || coord.length != 2 || !isValid(coord[0], coord[1])) {
       pass(color, false, false, false, false, ActionMode.ONLINE, false);
     } else {
@@ -1222,7 +1275,7 @@ public class BoardHistoryList {
           this::allowsSuicideForReplay, ActionMode.ONLINE, false);
     }
     if (head != parent) return true;
-    head = oldTip;
+    if (parent != oldTip) moveHead(oldTip);
     return false;
   }
 
@@ -1234,7 +1287,7 @@ public class BoardHistoryList {
     if (first && parent.numberOfChildren() == 0) {
       pass(color, false, true);
       placeholder = head;
-      head = parent;
+      moveHead(parent);
     }
     try {
       // The first move creates a recorded sibling. Later moves can follow an existing continuation.
@@ -1276,7 +1329,7 @@ public class BoardHistoryList {
     } finally {
       if (moveParent != parent && head == moveParent) {
         parent.getVariations().remove(moveParent);
-        head = parent;
+        moveHead(parent);
       }
     }
   }
@@ -1361,9 +1414,9 @@ public class BoardHistoryList {
       if (addLast) {
         head.getLast().addAtLast(newState);
       } else if (engineGamePure) {
-        this.head = this.head.addOrGotoForEngineGame(newState, frozenNewMoveNumberInBranch);
+        playFromHead(node -> node.addOrGotoForEngineGame(newState, frozenNewMoveNumberInBranch));
       } else if (mode == ActionMode.ONLINE) {
-        head = head.publishOnlineMove(newState);
+        playFromHead(node -> node.publishOnlineMove(newState));
       } else if (mode == ActionMode.RECORD) {
         addSgfNode(newState, newBranch);
       } else if (newBranch || changeMove || nextByMoveIdentity(newState).isEmpty()) {
@@ -1421,7 +1474,7 @@ public class BoardHistoryList {
     Zobrist zobrist = this.getZobrist().clone();
     BoardHistoryList oldHistory = this;
 
-    head =
+    moveHead(
         new BoardHistoryNode(
             BoardData.snapshot(
                 stones,
@@ -1434,24 +1487,30 @@ public class BoardHistoryList {
                 0,
                 0,
                 0.0,
-                0));
+                0)));
     this.setGameInfo(oldHistory.getGameInfo());
   }
 
   public boolean goToMoveNumber(int moveNumber, boolean withinBranch) {
     BoardHistoryNode destination = head.nodeAtMoveNumber(moveNumber);
     boolean forward = getMoveNumber() < moveNumber;
-    boolean moved = false;
-    while (head != destination) {
-      if (withinBranch && !forward && !head.isFirstChild()) {
+    BoardHistoryNode node = head;
+    while (node != destination) {
+      if (withinBranch && !forward && !node.isFirstChild()) {
         break;
       }
-      if (!(forward ? next().isPresent() : previous().isPresent())) {
+      Optional<BoardHistoryNode> step = forward ? node.next() : node.previous();
+      if (step.isEmpty()) {
         break;
       }
-      moved = true;
+      node = step.get();
     }
-    return moved;
+    if (node == head) return false;
+    if (forward && !BoardHistoryNode.suppressGlobalMoveSideEffects() && Lizzie.leelaz != null) {
+      Lizzie.leelaz.clearBestMoves();
+    }
+    moveHead(node);
+    return true;
   }
 
   /** Apply a server update with its own main-line cursor; keep the editor's variation selected. */
@@ -1460,7 +1519,7 @@ public class BoardHistoryList {
     var selected = head;
     var cursor = head.onlineCursor();
     update.accept(this);
-    head = cursor.inVariation() && selected.isAttachedTo(root) ? selected : cursor.resolve(root);
+    moveHead(cursor.inVariation() && selected.isAttachedTo(root) ? selected : cursor.resolve(root));
   }
 
   /** Fork the socket record before rebasing it onto a local edit. */
@@ -1530,7 +1589,7 @@ public class BoardHistoryList {
     boolean rulesChanged = !sameDeclaredRules(root.getData().getProperty("RU"), declaration);
     int diff = root.syncSubtree(incomingRoot, rulesChanged || scoringChanged, liveSource);
     if (rulesChanged) publishExternalRules(declaration);
-    if (diff >= 0) head = cursor.resolve(root);
+    if (diff >= 0) moveHead(cursor.resolve(root));
     return diff;
   }
 
