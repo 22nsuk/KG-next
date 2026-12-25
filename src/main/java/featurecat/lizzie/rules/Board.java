@@ -2272,7 +2272,12 @@ public class Board {
       return null;
     }
     if (engine == Lizzie.leelaz) {
-      return Lizzie.leelaz2;
+      // One that failed to start again stays selected. It would fail the restore of the primary.
+      Leelaz secondary = Lizzie.leelaz2;
+      boolean ended =
+          !secondary.isStarted()
+              && (secondary.isProcessDead() || secondary.useJavaSSH && secondary.javaSSHClosed);
+      return ended ? null : secondary;
     }
     if (engine == Lizzie.leelaz2) {
       return Lizzie.leelaz;

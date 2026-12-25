@@ -15523,6 +15523,7 @@ public class EngineManager {
     private PreparedLifecycleRestore pendingRoute;
     private BoardFrame capturedFrame;
     private boolean stable;
+    private boolean replayStarted;
     private boolean engineGameInitialization;
     private EngineGameOwnerTransaction engineGameTransaction;
     private final AtomicBoolean barriersEnded = new AtomicBoolean(false);
@@ -15761,6 +15762,7 @@ public class EngineManager {
     }
 
     private void executePendingRoute(boolean engineGameInitialization) {
+      replayStarted = true;
       reconcileCapturedBoardSize();
       PreparedLifecycleRestore route = pendingRoute;
       if (route.exactRestore.isPresent()) {
@@ -16218,6 +16220,7 @@ public class EngineManager {
     public void close() {
       if (closed.compareAndSet(false, true)) {
         closeOwner = Thread.currentThread();
+        boolean restored = barriersEnded.get();
         try {
           Throwable failure = null;
           failure = runLifecycleCloseStep(failure, this::releaseReservation);
@@ -16227,6 +16230,7 @@ public class EngineManager {
           if (claim != null) {
             failure = runLifecycleCloseStep(failure, claim::abandonBeforeFence);
           }
+          if (!restored) runFailedSwitchCleanup(this::restorePrimaryAfterFailedSecondary);
           closeFailure = failure;
           if (failure instanceof RuntimeException) {
             throw (RuntimeException) failure;
@@ -16265,6 +16269,26 @@ public class EngineManager {
       }
       if (failure instanceof Error) {
         throw (Error) failure;
+      }
+    }
+
+    /**
+     * While a secondary starts, the primary gets no moves: the restore brings them to both. If the
+     * start fails, there is no restore, and the primary would analyze and answer without them.
+     */
+    private void restorePrimaryAfterFailedSecondary() {
+      if (mirrorEngine == null || engineGameTransaction != null) return;
+      synchronized (board) {
+        boolean missedNothing =
+            capturedFrame == null
+                || (!replayStarted && capturedFrame.matches(BoardFrame.capture(board)));
+        if (missedNothing
+            || Lizzie.board != board
+            || Lizzie.leelaz != mirrorEngine
+            || !mirrorEngine.isLoaded()) {
+          return;
+        }
+        board.resendMoveToEngine(mirrorEngine, false);
       }
     }
 

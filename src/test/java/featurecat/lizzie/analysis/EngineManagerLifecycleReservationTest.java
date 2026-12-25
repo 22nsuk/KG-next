@@ -1065,6 +1065,66 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** The primary was not told the move, and no restore of the pair follows that would tell it. */
+  @ParameterizedTest
+  @CsvSource({
+    "added, missing", "in place of another, missing", "restarted, missing",
+    "added, ends at once", "in place of another, ends at once", "restarted, ends at once",
+    "added, ends when asked", "in place of another, ends when asked", "restarted, ends when asked"
+  })
+  void thePrimaryGetsTheMoveAfterTheStartOfTheSecondaryFailed(
+      String secondary, String program, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.state.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
+      Map<String, OrderedStartLeelaz> created = pair.orderStarts();
+      pair.replaceBoth("A", "B", "C");
+      OrderedStartLeelaz started = created.get("B");
+      Thread request = pair.requestHeldSecondary(secondary, started);
+      Leelaz primary = Lizzie.leelaz;
+      try {
+        synchronized (Lizzie.board) {
+          Lizzie.board.getHistory().add(moveNode(2, 2, Stone.BLACK, false, 1));
+        }
+        primary.playMove(Stone.BLACK, "C17", true, false);
+        assertEquals(0, pair.timesSent("play B C17"));
+        Path asked =
+            Files.writeString(
+                root.resolve("Asked.java"),
+                "class Asked { public static void main(String[] a) throws Exception {"
+                    + " System.in.read(); } }");
+        String java = pair.command.substring(0, pair.command.indexOf(" -cp "));
+        started.setEngineCommand(
+            switch (program) {
+              case "missing" -> root.resolve("missing").toString();
+              case "ends at once" -> java + " -version";
+              default -> java + " \"" + asked + "\"";
+            });
+      } finally {
+        started.mayStart.countDown();
+        request.join();
+      }
+      awaitCondition(
+          () ->
+              pair.manager.engineSwitchUiSnapshot(false).phase()
+                  == EngineManager.EngineSwitchUiPhase.FAILED);
+
+      awaitCondition(() -> pair.timesSent("play B C17") > 0);
+      assertSame(primary, Lizzie.leelaz);
+      assertTrue(primary.isLoaded());
+      primary.isKatago = false;
+      assertTrue(primary.genmove("W", false));
+      awaitCondition(() -> pair.timesSent("genmove W") > 0);
+      try (Stream<String> sent = Files.lines(pair.state.commandLog)) {
+        List<String> asked =
+            sent.map(line -> line.replaceFirst("^\\d+ ", ""))
+                .filter(line -> line.equals("play B C17") || line.equals("genmove W"))
+                .toList();
+        assertEquals("play B C17", asked.get(0));
+      }
+    }
+  }
+
   /** The pair would fail as a whole, and with it the primary. */
   @Test
   void aSecondaryWhoseCommandWasClearedIsNotStartedAgain(
