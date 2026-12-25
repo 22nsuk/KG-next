@@ -103,6 +103,7 @@ import javax.swing.JProgressBar;
 import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
 import javax.swing.JToggleButton;
+import javax.swing.JViewport;
 import javax.swing.KeyStroke;
 import javax.swing.ListCellRenderer;
 import javax.swing.ListSelectionModel;
@@ -214,6 +215,10 @@ public class KataGoAutoSetupDialog extends JDialog {
 
   private SetupSnapshot snapshot;
   private List<RemoteWeightInfo> remoteWeightInfos = Collections.emptyList();
+  // Requests for the official weights can overlap; only the answer to the last one sent is shown.
+  // The event dispatch thread owns both fields.
+  private int remoteWeightRequest;
+  private boolean remoteWeightsAnswered;
   private volatile DownloadSession activeDownloadSession;
   private volatile Thread activeWorkerThread;
   private javax.swing.Timer pendingWeightSwitchTimer;
@@ -289,8 +294,7 @@ public class KataGoAutoSetupDialog extends JDialog {
   private final JLabel lblStatus = new JFontLabel();
   private final ExactHitList<String> sectionNav = new ExactHitList<String>();
   private final JButton btnRemoteCompute = new SidebarActionButton();
-  private final ActiveCardLayout detailCardLayout = new ActiveCardLayout();
-  private final JPanel detailCards = new ViewportWidthPanel(detailCardLayout);
+  private final ViewportWidthPanel detailCards = new ViewportWidthPanel(new ActiveCardLayout());
   private final JPanel footerPanel = new JPanel(new BorderLayout(0, 10));
   private final JPanel progressPanel = new JPanel(new BorderLayout(0, 6));
   private final JLabel progressStatusLabel = new JFontLabel();
@@ -1266,7 +1270,7 @@ public class KataGoAutoSetupDialog extends JDialog {
   }
 
   private void showDetailCard(String cardName) {
-    detailCardLayout.show(detailCards, cardName);
+    detailCards.showPage(cardName);
     detailCards.revalidate();
     detailCards.repaint();
   }
@@ -2114,6 +2118,25 @@ public class KataGoAutoSetupDialog extends JDialog {
   static final class ViewportWidthPanel extends JPanel implements Scrollable {
     ViewportWidthPanel(CardLayout layout) {
       super(layout);
+    }
+
+    /**
+     * Shows a page from its top. The pages share one scroll position, so another page would open
+     * where the last one was left. Showing the current page again keeps the reader's place.
+     */
+    void showPage(String name) {
+      Component previous = visiblePage();
+      ((CardLayout) getLayout()).show(this, name);
+      if (visiblePage() != previous && getParent() instanceof JViewport viewport) {
+        viewport.setViewPosition(new Point(0, 0));
+      }
+    }
+
+    private Component visiblePage() {
+      for (Component component : getComponents()) {
+        if (component.isVisible()) return component;
+      }
+      return null;
     }
 
     private int readableWidth() {
@@ -3693,25 +3716,27 @@ public class KataGoAutoSetupDialog extends JDialog {
   }
 
   private void loadRemoteWeightInfo() {
+    int request = ++remoteWeightRequest;
+    remoteWeightsAnswered = false;
     btnReloadRemoteWeights.setEnabled(false);
     if (remoteWeightInfos.isEmpty()) {
-      lblWeightCatalogEmpty.setText(text("AutoSetup.loadingRemote"));
-      showWeightCatalogEmptyState(true);
+      renderMissingRemoteWeights();
     }
     new Thread(
             () -> {
               try {
                 List<RemoteWeightInfo> fetched = KataGoAutoSetupHelper.fetchOfficialWeights();
-                SwingUtilities.invokeLater(() -> showRemoteWeightInfo(fetched));
+                SwingUtilities.invokeLater(
+                    () -> {
+                      if (finishRemoteWeightRequest(request)) showRemoteWeightInfo(fetched);
+                    });
               } catch (IOException e) {
                 SwingUtilities.invokeLater(
                     () -> {
-                      if (disposed) return;
+                      if (!finishRemoteWeightRequest(request)) return;
                       if (remoteWeightInfos.isEmpty()) {
-                        rebuildWeightCatalog(null);
-                        lblWeightCatalogEmpty.setText(text("AutoSetup.remoteUnavailable"));
+                        renderMissingRemoteWeights();
                         lblWeightCatalogEmpty.setToolTipText(e.getMessage());
-                        showWeightCatalogEmptyState(true);
                         btnDownloadWeight.setEnabled(false);
                       } else {
                         updateSelectedWeightInfo();
@@ -3726,6 +3751,23 @@ public class KataGoAutoSetupDialog extends JDialog {
             },
             "katago-remote-weight-info")
         .start();
+  }
+
+  /** Whether {@code request} is the last one sent, whose answer the open window shows. */
+  private boolean finishRemoteWeightRequest(int request) {
+    if (disposed || request != remoteWeightRequest) return false;
+    remoteWeightsAnswered = true;
+    return true;
+  }
+
+  /** What every view says while there are no official weights: they failed only once answered. */
+  private String missingRemoteWeightsText() {
+    return text(remoteWeightsAnswered ? "AutoSetup.remoteUnavailable" : "AutoSetup.loadingRemote");
+  }
+
+  private void renderMissingRemoteWeights() {
+    rebuildWeightCatalog(null);
+    renderWeightRecommendations();
   }
 
   private void reloadRemoteWeightInfo() {
@@ -5753,7 +5795,7 @@ public class KataGoAutoSetupDialog extends JDialog {
     if (entry == null) {
       String emptyText =
           weightCatalogMode == WeightCatalogMode.OFFICIAL
-              ? text("AutoSetup.remoteUnavailable")
+              ? missingRemoteWeightsText()
               : text("AutoSetup.noLocalWeights");
       lblSelectedWeightName.setText(emptyText);
       lblSelectedWeightName.setToolTipText(null);
@@ -5942,7 +5984,7 @@ public class KataGoAutoSetupDialog extends JDialog {
     boolean empty = weightCatalogModel.isEmpty();
     lblWeightCatalogEmpty.setText(
         weightCatalogMode == WeightCatalogMode.OFFICIAL
-            ? text("AutoSetup.remoteUnavailable")
+            ? missingRemoteWeightsText()
             : text("AutoSetup.noCustomWeights"));
     lblWeightCatalogEmpty.setToolTipText(null);
     showWeightCatalogEmptyState(empty);
@@ -7012,7 +7054,7 @@ public class KataGoAutoSetupDialog extends JDialog {
           tone == RecommendationTone.GOLD ? StatusTagTone.GOLD : StatusTagTone.TEAL);
       if (remoteWeight == null) {
         action = RecommendationAction.NONE;
-        model.setText(text("AutoSetup.loadingRemote"));
+        model.setText(missingRemoteWeightsText());
         metadata.setText("");
         setToolTipText(null);
         setEnabled(false);
