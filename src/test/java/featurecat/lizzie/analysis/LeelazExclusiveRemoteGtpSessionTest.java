@@ -1838,7 +1838,7 @@ class LeelazExclusiveRemoteGtpSessionTest {
   }
 
   @Test
-  void foregroundLeaseRejectsKomiAndBoardSizeBeforeMutatingApplicationState() throws Exception {
+  void foregroundLeaseSendsNoKomiAndRejectsTheBoardSize() throws Exception {
     RestoreHarness harness = RestoreHarness.open(false, false);
     try {
       float originalKomi = harness.engine.komi;
@@ -1849,12 +1849,37 @@ class LeelazExclusiveRemoteGtpSessionTest {
       harness.engine.komi(5.5);
       harness.engine.boardSize(13, 13);
 
+      // The board has the komi. The engine gets it when the analysis gives the engine back.
+      assertEquals(5.5, harness.board.getHistory().getGameInfo().getKomi());
       assertEquals(originalKomi, harness.engine.komi);
       assertEquals(originalWidth, harness.engine.width);
       assertEquals(originalHeight, harness.engine.height);
       assertEquals("", harness.output.toString(StandardCharsets.UTF_8));
     } finally {
       harness.close();
+    }
+  }
+
+  @Test
+  void aKomiChosenDuringAnAnalysisComesWithTheBoardAfterwards() throws Exception {
+    try (ProductionForegroundRestoreHarness harness =
+        ProductionForegroundRestoreHarness.open()) {
+      harness.engine.komi(5.5);
+      harness.releaseThroughNameCommand();
+      harness.output.awaitNameWriteFinished();
+
+      assertTrue(harness.output.loadedSgf().contains("KM[5.5]"), harness.output.loadedSgf());
+      assertEquals(5.5f, harness.engine.komi);
+
+      // The board has changed again since it was sent, so the engine gets it once more.
+      harness.engine.komi(4.5);
+      invokeResponseHandlerForLine(harness.engine, "=");
+      waitUntil(() -> harness.output.nameCommandsWritten.get() == 2);
+      assertEquals(0, harness.completions.get());
+      harness.completeNameResponse();
+
+      assertEquals(4.5f, harness.engine.komi);
+      assertEquals(4.5, Lizzie.board.getHistory().getGameInfo().getKomi());
     }
   }
 
