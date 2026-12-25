@@ -76,7 +76,7 @@ class KoreanWordingTest {
           java.util.ResourceBundle.Control.getNoFallbackControl(
               java.util.ResourceBundle.Control.FORMAT_PROPERTIES))
           .getString("AutoSetup.experimentalBackendHint");
-      assertTrue(hint.contains("v1.18.2"), tag);
+      assertTrue(hint.contains("v" + featurecat.lizzie.util.KataGoAssetCatalog.get().katagoVersion()), tag);
       for (String official : new String[] {"official", "공식", "公式", "官方", "ทางการ"}) {
         assertFalse(hint.contains(official), tag);
       }
