@@ -4223,9 +4223,9 @@ public class LizzieFrame extends JFrame {
             UnresolvedAutomaticResume pending =
                 new UnresolvedAutomaticResume(config, captureWholeGame(board));
             autoSaveUnresolvedResume = pending;
-            resumeFile();
+            openLastGameInsteadOf(pending);
             // Still not opened: protect what a failed attempt has left on the board.
-            if (autoSaveUnresolvedResume == pending) {
+            if (autoSaveUnresolvedResume == pending && !pending.game().hasSameGame(board)) {
               autoSaveUnresolvedResume =
                   new UnresolvedAutomaticResume(config, captureWholeGame(board));
             }
@@ -4427,11 +4427,12 @@ public class LizzieFrame extends JFrame {
         }, () -> true, ignored -> {}, ignored -> {});
     return read.thenCompose(content -> {
       String sgf = content == null ? null : featurecat.lizzie.util.SgfFileReader.decode(content);
-      if (sgf == null || featurecat.lizzie.util.AutomaticRecords.holdsNoGame(sgf)) {
+      // Parsing uses application board/engine configuration and therefore remains on the EDT.
+      if (sgf == null || featurecat.lizzie.util.AutomaticRecords.holdsNoGame(
+          sgf, SGFParser.ParseOptions.capture())) {
         autoSaveRecoveryComplete = true;
         return java.util.concurrent.CompletableFuture.completedFuture(true);
       }
-      // Parsing uses application board/engine configuration and therefore remains on the EDT.
       if (!featurecat.lizzie.util.AutomaticRecords.isWholeGame(
           sgf, SGFParser.ParseOptions.capture())) {
         return java.util.concurrent.CompletableFuture.failedFuture(
@@ -4519,13 +4520,6 @@ public class LizzieFrame extends JFrame {
         : 1;
   }
 
-  public void resumeFile() {
-    if (deferKifuOpenUntilAutomaticQuickAnalysisRestored(this::resumeFile)) {
-      return;
-    }
-    resumeRecoveredAutomaticGame();
-  }
-
   /** Null when no record holds a last game, or when the user deleted it from the list. */
   private File recoveredAutomaticGameFile() {
     int index = previousAutoSaveIndex();
@@ -4540,7 +4534,8 @@ public class LizzieFrame extends JFrame {
     if (!record.exists()) return false;
     try {
       return !featurecat.lizzie.util.AutomaticRecords.holdsNoGame(
-          featurecat.lizzie.util.SgfFileReader.read(record.toPath()));
+          featurecat.lizzie.util.SgfFileReader.read(record.toPath()),
+          SGFParser.ParseOptions.capture());
     } catch (IOException unreadable) {
       return true;
     }
@@ -5330,9 +5325,16 @@ public class LizzieFrame extends JFrame {
   }
 
   private boolean isPlayingForegroundGame() {
+    return isPlayingWithoutCoach() || isCoachOnBoard();
+  }
+
+  private boolean isPlayingWithoutCoach() {
     return EngineGamePresentation.current().startingOrPlaying()
-        || isPlayingAgainstLeelaz || isAnaPlayingAgainstLeelaz
-        || (humanSlGame != null && !humanSlGame.isFinished());
+        || isPlayingAgainstLeelaz || isAnaPlayingAgainstLeelaz;
+  }
+
+  private boolean isCoachOnBoard() {
+    return humanSlGame != null && !humanSlGame.isFinished();
   }
 
   private boolean kifuOpenForegroundBusy() {
@@ -15525,8 +15527,7 @@ public class LizzieFrame extends JFrame {
           // An automatic record is only ever replaced by a game. Nothing is lost by not saving an
           // empty board or an older game that came from these records, whatever state they are in.
           if (noGame || (unchangedFallback && recoveredAutomaticGameFile() != null)) {
-            return index == 2 && autoSaveStartupPrepared && unchangedFallback
-                    && !(noGame && isBoardInLiveUse()) && !isCommentDraftOpen()
+            return index == 2 && autoSaveStartupPrepared && mayOpenLastGame(unopened)
                 ? openLastGameAsync(unopened)
                 : java.util.concurrent.CompletableFuture.completedFuture(true);
           }
@@ -15662,7 +15663,11 @@ public class LizzieFrame extends JFrame {
 
   /** A game or a sync that has just begun shows an empty board too, often of another size. */
   private boolean isBoardInLiveUse() {
-    return isPlayingForegroundGame() || syncBoard || urlSgf || isContributing;
+    return isCoachOnBoard() || isBoardInLiveUseWithoutCoach();
+  }
+
+  private boolean isBoardInLiveUseWithoutCoach() {
+    return isPlayingWithoutCoach() || syncBoard || urlSgf || isContributing;
   }
 
   /**
@@ -15679,7 +15684,7 @@ public class LizzieFrame extends JFrame {
         .thenApply(recovered -> {
           if (!recovered) return false;
           if (recoveredAutomaticGameFile() == null) return true;
-          resumeUnchangedAutomaticFallback(unopened);
+          openLastGameInsteadOf(unopened);
           return false;
         })
         .exceptionally(failure -> {
@@ -15689,14 +15694,26 @@ public class LizzieFrame extends JFrame {
         });
   }
 
-  private void resumeUnchangedAutomaticFallback(UnresolvedAutomaticResume unresolvedResume) {
-    if (autoSaveUnresolvedResume != unresolvedResume
-        || Lizzie.frame != this || Lizzie.config != unresolvedResume.config()
-        || isCommentDraftOpen() || !isUnchangedAutomaticFallback(unresolvedResume)) return;
+  /**
+   * The only way in which the app opens the last game by itself. Reading the records yields the
+   * event thread, so a game or a sync may have begun since the start or the periodic save asked.
+   */
+  private void openLastGameInsteadOf(UnresolvedAutomaticResume unopened) {
+    Runnable again = () -> openLastGameInsteadOf(unopened);
     // loadFile's boolean also accepts a deferred Coach exit. Defer the entire recovery
     // continuation instead, retaining protection and rechecking ownership after teardown.
-    if (deferUntilHumanSlExit(() -> resumeUnchangedAutomaticFallback(unresolvedResume))) return;
+    if (!mayOpenLastGame(unopened) || deferKifuOpenUntilAutomaticQuickAnalysisRestored(again)
+        || deferUntilHumanSlExit(again)) return;
     resumeRecoveredAutomaticGame();
+  }
+
+  private boolean mayOpenLastGame(UnresolvedAutomaticResume unopened) {
+    return unopened != null && autoSaveUnresolvedResume == unopened
+        && Lizzie.frame == this && Lizzie.config == unopened.config()
+        && !isBoardInLiveUseWithoutCoach()
+        // On an older game that was opened instead, the Coach ends first and gives the board back.
+        && !(isCoachOnBoard() && GameEditSnapshot.holdsNoGame(Lizzie.board))
+        && !isCommentDraftOpen() && isUnchangedAutomaticFallback(unopened);
   }
 
   private static <T> java.util.concurrent.CompletableFuture<T> onSavedGameOwner(
