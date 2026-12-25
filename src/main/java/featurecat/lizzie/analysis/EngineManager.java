@@ -11982,12 +11982,11 @@ public class EngineManager {
    *
    * <p>The retained reservation is accepted only for the current foreground engine. It allows the
    * same new-game flow to deepen its lifecycle reservation without weakening exclusion against any
-   * unrelated task.
+   * unrelated task. The game must wait for the switch of the returned snapshot.
    */
-  public boolean switchEngineIfAvailable(
+  public Optional<EngineSwitchUiSnapshot> switchEngineTrackedIfAvailable(
       int index, boolean isMain, Leelaz.EngineModeReservation retainedForegroundReservation) {
-    return submitEngineSwitchIfAvailable(index, isMain, true, retainedForegroundReservation)
-        .isPresent();
+    return submitEngineSwitchIfAvailable(index, isMain, true, retainedForegroundReservation);
   }
 
   private boolean switchEngineIfAvailable(int index, boolean isMain, boolean showConflict) {
