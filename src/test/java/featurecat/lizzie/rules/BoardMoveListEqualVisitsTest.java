@@ -715,6 +715,88 @@ class BoardMoveListEqualVisitsTest {
     }
   }
 
+  /** The engine game leaves the visits, winrate and candidates that ordinary analysis would. */
+  @ParameterizedTest
+  @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+  void analysisAfterAnEngineGameCompletesTheRecordOfAnUnchangedMove(
+      boolean secondary, boolean analyzedBefore) throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Lizzie.config.matchAiMoves = 1;
+      Board board = board(secondary);
+      BoardHistoryNode start = board.getHistory().getStart();
+      BoardHistoryNode before = addMove(start, 1);
+      BoardHistoryNode move = addMove(before, 2);
+      String played = Board.convertCoordinatesToName(2, 1);
+      board.getHistory().setHead(move);
+      List<BoardHistoryNode> nodes = List.of(start, before, move);
+      if (analyzedBefore) {
+        for (BoardHistoryNode node : nodes) analyzeWith(node.getData(), secondary, played);
+        refresh(board);
+        assertComplete(before, move, secondary, 1);
+      }
+
+      board.isPkBoard = true;
+      for (BoardHistoryNode node : nodes) {
+        if (analyzedBefore) analyzeWithSecond(node.getData(), secondary, played);
+        else analyzeWith(node.getData(), secondary, played);
+        board.updateMovelist(node);
+      }
+      board.isPkBoard = false;
+      refresh(board);
+
+      assertComplete(before, move, secondary, analyzedBefore ? 2 : 1);
+    }
+  }
+
+  /** An engine game writes only the shared info of the second engine, so the main line hides this. */
+  @Test
+  void analysisAfterAnEngineGameCompletesTheRecordOfAnUnchangedVariation() throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Lizzie.config.matchAiMoves = 1;
+      Board board = board(true);
+      board.isPkBoard = true;
+      BoardHistoryNode start = board.getHistory().getStart();
+      BoardHistoryNode before = addMove(start, 1);
+      addMove(before, 2);
+      BoardHistoryNode variation = addMove(before, 3);
+      board.getHistory().setHead(variation);
+      for (BoardHistoryNode node : List.of(start, before, variation)) {
+        analyzeWith(node.getData(), true, Board.convertCoordinatesToName(3, 1));
+        board.updateMovelist(node);
+      }
+
+      board.isPkBoard = false;
+      refresh(board);
+
+      assertArrayEquals(new int[] {3, 1}, before.nodeInfo2.coords);
+      assertComplete(before.nodeInfo2, 1);
+    }
+  }
+
+  @Test
+  void replacedPayloadOfAnUnchangedMoveGetsItsCandidateNumberAgain() throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Lizzie.config.matchAiMoves = 1;
+      Board board = board(false);
+      BoardHistoryNode start = board.getHistory().getStart();
+      BoardHistoryNode move = addMove(start, 1);
+      board.getHistory().setHead(move);
+      for (BoardHistoryNode node : List.of(start, move)) {
+        analyzeWith(node.getData(), false, Board.convertCoordinatesToName(1, 1));
+      }
+      BoardHistoryNode received = new BoardHistoryNode(move.getData().clone());
+      refresh(board);
+      assertComplete(start, move, false, 1);
+
+      // As online synchronization does when only this move arrives again.
+      move.copyAnalysisPayloadFrom(received);
+      assertEquals(0, move.getData().lastMoveMatchCandidteNo);
+      refresh(board);
+
+      assertComplete(start, move, false, 1);
+    }
+  }
+
   @Test
   void mainInfoOfAnEngineGameFollowsTheSharedOne() throws Exception {
     try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
@@ -838,6 +920,25 @@ class BoardMoveListEqualVisitsTest {
     update.invoke(RulesLayerTestHarness.allocate(LizzieFrame.class), false);
   }
 
+  /** Everything that ordinary analysis records and an engine game does not. */
+  private static void assertComplete(
+      BoardHistoryNode before, BoardHistoryNode move, boolean secondary, int candidateNumber) {
+    for (NodeInfo info :
+        secondary
+            ? List.of(before.nodeInfo2, before.nodeInfoMain2)
+            : List.of(before.nodeInfo, before.nodeInfoMain)) {
+      assertComplete(info, candidateNumber);
+    }
+    if (!secondary) assertEquals(candidateNumber, move.getData().lastMoveMatchCandidteNo);
+  }
+
+  private static void assertComplete(NodeInfo info, int candidateNumber) {
+    assertTrue(info.analyzed);
+    assertTrue(info.analyzedMatchValue);
+    assertEquals(candidateNumber == 1, info.isBest);
+    assertEquals(candidateNumber == 1 ? 1 : 0.5, info.percentsMatch, 1e-9);
+  }
+
   static void refresh(Board board) throws Exception {
     CountDownLatch completed = new CountDownLatch(1);
     board.setMovelistAll(completed::countDown);
@@ -883,14 +984,28 @@ class BoardMoveListEqualVisitsTest {
 
   static void analyzeWith(
       BoardData data, boolean secondary, int visits, double winrate, String best) {
+    publish(data, secondary, visits, List.of(candidate(best, visits, winrate)));
+  }
+
+  /** The same visits and winrate, with the move only second. */
+  private static void analyzeWithSecond(BoardData data, boolean secondary, String second) {
+    publish(data, secondary, 200, List.of(candidate("D4", 200, 50), candidate(second, 100, 50)));
+  }
+
+  private static MoveData candidate(String coordinate, int visits, double winrate) {
     MoveData candidate = new MoveData();
-    candidate.coordinate = best;
+    candidate.coordinate = coordinate;
     candidate.playouts = visits;
     candidate.winrate = winrate;
+    return candidate;
+  }
+
+  private static void publish(
+      BoardData data, boolean secondary, int visits, List<MoveData> result) {
     // As when the user has cleared the cache before analyzing again.
     data.invalidatePrimaryAnalysis();
     data.invalidateSecondaryAnalysis();
-    List<MoveData> candidates = new ArrayList<>(List.of(candidate));
+    List<MoveData> candidates = new ArrayList<>(result);
     if (secondary) data.tryToSetBestMoves2(candidates, "test", false, visits, null);
     else data.tryToSetBestMoves(candidates, "test", false, visits, null);
   }

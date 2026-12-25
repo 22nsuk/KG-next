@@ -18,7 +18,11 @@ public class NodeInfo {
   public double percentsMatch;
   public boolean isBest;
 
-  /** Where {@code isBest}, {@code isMatchAi} and {@code percentsMatch} come from, if known. */
+  /**
+   * Where {@code isBest}, {@code isMatchAi} and {@code percentsMatch} come from. Only ordinary
+   * analysis sets it, after every other value here, so without it the record is not known to be
+   * complete: an engine game or a copy wrote it.
+   */
   MoveMatch match;
 
   boolean isEmpty() {
