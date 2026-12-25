@@ -232,8 +232,16 @@ would open it, and a damaged record that is not the last game needs no copy whil
 game is whole. A record that cannot be read counts as unknown, even when this session wrote
 it: it may have changed before another program locked it. The other record is then kept too,
 so a virus scanner that holds the last save for a moment can cause one copy of an older game
-that this session has not opened. The state of a record and its SHA-256 come from one
-reading. A change in the short time between this check and the replacement is not noticed.
+that this session has not opened.
+
+Another program can also replace a record between two readings. `AutomaticRecord` is what
+one reading found: the bytes, their SHA-256 and the text. Judging a record, opening it,
+promoting it and remembering it as opened all use the same reading, never the file again.
+`LizzieFrame.readAutomaticRecord()` is the place that reads for all of them.
+Right before a record is replaced, `AutomaticRecords.requireUnchanged()` compares both files
+with what was judged. When one has changed, nothing is replaced and the judging starts again,
+at most three times. Then the save fails, and the next one tries again. Only a change between
+that comparison and the replacement itself is not noticed.
 
 Whether the board holds something for a file is asked of the copy that the save will write,
 not of the board. An engine that starts can replace an empty board from its own thread, so
@@ -402,16 +410,17 @@ waiters retain interruption status after receiving the actual result.
 - `AutomaticRecordCombinationTest`: combinations of the board, both records, the
   intent, the way the app starts, a periodic save before the final one and a deletion
   from the list. By default a subset in which any three of them meet in every possible
-  way; all 287,352 with `-Dkgnext.allCombinations=true`. Closing fails only while other
-  programs hold both records, no game that nothing newer replaces is lost, a deleted game
-  does not open, a new game opens at the next start, and records that are in order leave
-  no copies.
+  way, 1,496 of them; all 373,128 with `-Dkgnext.allCombinations=true`. Closing fails only
+  while other programs hold both records, no game that nothing newer replaces is lost, a
+  deleted game does not open, a new game opens at the next start, and records that are in
+  order leave no copies.
 - `EmptyGameRuleTest`: a board and a record with the same content get the same answer,
   for every text property of the SGF standard and others, also for what the application
   itself saves after an analysis and for 4,000 random trees with placeholders, variations
   and invisible texts.
 - `AutomaticRecordKeepingTest`: several starts in a row, with held, damaged and empty
-  records, and 24 starts of ordinary use without a single copy.
+  records, and 24 starts of ordinary use without a single copy. Also a game that arrives
+  right after any one of the readings of the last game, and one that keeps changing.
 - `HumanSlGameControllerIntegrationTest`: automatic recovery uses the real
   Coach teardown and file loader to check blocked fallback writes, failed
   teardown/retry, and edits or configuration replacement during deferred reload.
