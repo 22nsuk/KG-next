@@ -1,5 +1,6 @@
 package featurecat.lizzie.logging;
 
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class PersistenceSanitizer {
@@ -16,7 +17,7 @@ public class PersistenceSanitizer {
       Pattern.compile(
           "(?i)(?<![A-Za-z0-9_-])([\\\"']?(?:proxy-authorization|authorization|set-cookie|cookie)[\\\"']?\\s*(?:[:=]\\s*|\\s+))[^\\r\\n]*");
   private static final String CREDENTIAL_NAME =
-      "(?:pw|password|passwd|token|secret|connectPassword|zhizi-account-token|zz-socketio-token|machine[-_]?key|(?:x[-_]?)?api[-_]?key|(?:x[-_]?)?access[-_]?token|refresh[-_]?token|client[-_]?secret)";
+      "(?:pw|password|passwd|proxyBasicAuthPassword|token|secret|connectPassword|zhizi-account-token|zz-socketio-token|machine[-_]?key|(?:x[-_]?)?api[-_]?key|(?:x[-_]?)?access[-_]?token|refresh[-_]?token|client[-_]?secret)";
   private static final Pattern EXACT_CREDENTIAL_NAME =
       Pattern.compile("(?i)^" + CREDENTIAL_NAME + "$");
   private static final Pattern EXACT_SENSITIVE_HEADER_NAME =
@@ -33,37 +34,100 @@ public class PersistenceSanitizer {
   // Keep command values whole instead of applying JSON/query-string punctuation boundaries.
   private static final Pattern COMMAND_CREDENTIAL_PARAMETER =
       Pattern.compile(
-          "(?i)((?<![A-Za-z0-9_-])[\"']?(?:--?|/)"
-              + CREDENTIAL_NAME
-              + "[\"']?\\s+)(?>(?:\"(?>(?:\\\\[\\s\\S])|[^\"\\\\])*(?:\"|$))"
-              + "|(?:'(?>(?:\\\\[\\s\\S])|[^'\\\\])*(?:'|$))"
-              + "|\\\\[\\s\\S]|[^ \"'\\\\])+");
+          "(?i)(?<![A-Za-z0-9_-])[\"']?(?:--?|/)" + CREDENTIAL_NAME + "[\"']?\\s+(?=[^ ])");
   private static final Pattern QUOTED_ASSIGNMENT_CREDENTIAL_PARAMETER =
       Pattern.compile(
           "(?i)(?<![A-Za-z0-9_-])([\"'])((?:--?|/)?"
               + CREDENTIAL_NAME
-              + "\\s*=\\s*)"
+              + "\\s*+=\\s*+)"
               + "(?>(?:\\\\[\\s\\S])|(?!\\1)[^,\\r\\n])*"
               + "(\\1|,|$)");
   private static final Pattern COMMA_CREDENTIAL_PARAMETER =
       Pattern.compile(
           "(?i)(?:(?<![A-Za-z0-9_-])((?:--?|/)?"
               + CREDENTIAL_NAME
-              + "\\s*=\\s*)(?>(?:\\\\[\\s\\S])|[^\\\"',\\r\\n])+(?=,)"
+              + "\\s*+=\\s*+)(?>(?:\\\\[\\s\\S])|[^\\\"',\\r\\n])+(?=,)"
               + "|(?<=,)((?:--?|/)?"
               + CREDENTIAL_NAME
-              + "\\s*=\\s*)(?>(?:\\\\[\\s\\S])|[^\\\"',\\r\\n])+(?=[,\\\"']|$))");
+              + "\\s*+=\\s*+)(?>(?:\\\\[\\s\\S])|[^\\\"',\\r\\n])+(?=[,\\\"']|$))");
+  private static final Pattern OVERRIDE_OPTION = Pattern.compile("(?i)override-config");
+  private static final Pattern CONTRIBUTION_ENTRY =
+      Pattern.compile("(?i)(?:maxSimultaneousGames|includeOwnership|logGamesAsJson)\\s*=");
+  /** The first key among KataGo overrides whose value is an account or a credential. */
+  private static final String OVERRIDE_ACCOUNT_KEY =
+      "(?i)(?<![A-Za-z0-9_-])(?:username|" + CREDENTIAL_NAME + ")\\s*+=\\s*+";
+  /** A value that is already redacted, in a structured record whose other fields are kept. */
+  private static final String REDACTED_FIELD =
+      "<redacted>(?:\\\\+[nr]|\\\\*\"[,\\]}]|[\\r\\n]|$)";
+  /**
+   * An account among KataGo overrides, to the end of its line. The value may hold any quote, comma
+   * or text that looks like another entry, and the same command is recorded as typed, as split
+   * arguments and as escaped text. So nothing after it can show where it ends.
+   */
+  private static final Pattern OVERRIDE_ACCOUNT =
+      Pattern.compile("(" + OVERRIDE_ACCOUNT_KEY + ")(?!" + REDACTED_FIELD + ")[^\\r\\n]*");
+  private static final Pattern OVERRIDE_ARGUMENT_ACCOUNT = Pattern.compile(OVERRIDE_ACCOUNT_KEY);
+  /** An account in any part of a command: {@code key=value} or an option with its value after it. */
+  private static final Pattern COMMAND_ACCOUNT =
+      Pattern.compile(
+          OVERRIDE_ACCOUNT_KEY
+              + "|(?i)(?<![A-Za-z0-9_-])--?(?:user|username|"
+              + CREDENTIAL_NAME
+              + ")[\"'\\s=:]\\s*");
+  /** KataGo quotes the entry it could not read, which can be the part of a password after a comma. */
+  private static final Pattern UNREAD_OVERRIDE =
+      Pattern.compile(
+          "(Could not parse kv pair, [^:\\r\\n]* in:)(?!" + REDACTED_FIELD + ")[^\\r\\n]*");
+  private static final Pattern ARGUMENT_CREDENTIAL =
+      Pattern.compile(
+          "(?i)((?:^|,)\\s*(?:"
+              + CREDENTIAL_NAME
+              + "|proxy-authorization|authorization|set-cookie|cookie)\\s*=)[\\s\\S]*");
+
+  /**
+   * {@code argument}, one captured argument, without what follows the first credential among its
+   * {@code key=value} entries. Quotes, commas and spaces in it are data, so only the end of the
+   * argument is sure to end the credential.
+   */
+  static String redactArgumentCredentials(String argument) {
+    return ARGUMENT_CREDENTIAL.matcher(argument).replaceFirst("$1<redacted>");
+  }
+
+  /** Where the value of the first account in {@code argument} starts, or -1. */
+  static int accountValueStart(String argument) {
+    Matcher account = COMMAND_ACCOUNT.matcher(argument);
+    return account.find() ? account.end() : -1;
+  }
+
+  static boolean holdsContributionEntry(String argument) {
+    return CONTRIBUTION_ENTRY.matcher(argument).find();
+  }
+
+  /** Where the overrides start in {@code argument} if it holds their option, or -1. */
+  static int overridesStart(String argument) {
+    Matcher option = OVERRIDE_OPTION.matcher(argument);
+    return option.find() ? option.end() : -1;
+  }
+
+  /** {@code argument} without what follows the first account key at or after {@code start}. */
+  static String redactOverrideArgument(String argument, int start) {
+    Matcher account = OVERRIDE_ARGUMENT_ACCOUNT.matcher(argument);
+    return account.find(start)
+        ? argument.substring(0, account.end()) + "<redacted>"
+        : argument;
+  }
+
   private static final Pattern QUOTED_CREDENTIAL_PARAMETER =
       Pattern.compile(
           "(?i)((?<![A-Za-z0-9_-])(?:--?|/)?[\\\"']?"
               + CREDENTIAL_NAME
-              + "[\\\"']?(?![A-Za-z0-9_-])\\s*(?:[=:]\\s*|\\s+))"
+              + "[\\\"']?(?![A-Za-z0-9_-])(?:\\s*+[=:]\\s*+|\\s++))"
               + "([\\\"'])(?>(?:\\\\[\\s\\S])|(?!\\2)[\\s\\S])*(?:\\2|$)");
   private static final Pattern CREDENTIAL_PARAMETER =
       Pattern.compile(
           "(?i)((?<![A-Za-z0-9_-])(?:--?|/)?[\\\"']?"
               + CREDENTIAL_NAME
-              + "[\\\"']?(?![A-Za-z0-9_-])\\s*(?:[=:]\\s*|\\s+))([^\\\"'\\s,;}&]+)");
+              + "[\\\"']?(?![A-Za-z0-9_-])(?:\\s*+[=:]\\s*+|\\s++))([^\\\"'\\s,;}&]+)");
   private static final Pattern URL_SECRET =
       Pattern.compile(
           "(?i)([?&](?:token|key|secret|password|(?:x[-_]?)?api[-_]?key|(?:x[-_]?)?access[-_]?token|refresh[-_]?token|client[-_]?secret)=)[^&\\s]+");
@@ -108,7 +172,9 @@ public class PersistenceSanitizer {
   }
 
   private static String sanitizeCanonical(String text) {
-    String safe = COMMAND_CREDENTIAL_PARAMETER.matcher(text).replaceAll("$1<redacted>");
+    String safe = UNREAD_OVERRIDE.matcher(text).replaceAll("$1<redacted>");
+    safe = redactOverrideCredentials(safe);
+    safe = redactCommandArguments(safe);
     safe = redactPercentEncodedCredentials(safe);
     safe = SENSITIVE_HEADER.matcher(safe).replaceAll("$1<redacted>");
     safe =
@@ -124,6 +190,57 @@ public class PersistenceSanitizer {
     safe = URI_USERINFO.matcher(safe).replaceAll("$1<redacted>@");
     safe = STANDALONE_BEARER.matcher(safe).replaceAll("$1<redacted>");
     return STANDALONE_BASIC.matcher(safe).replaceAll("$1<redacted>");
+  }
+
+  /**
+   * Redacts the credentials among overrides. A credential before the option belongs to another
+   * program and ends as usual, unless entries without their option are recorded there.
+   */
+  private static String redactOverrideCredentials(String text) {
+    Matcher option = OVERRIDE_OPTION.matcher(text);
+    int overrides = option.find() ? option.start() : text.length();
+    if (CONTRIBUTION_ENTRY.matcher(text.substring(0, overrides)).find()) {
+      overrides = 0;
+    }
+    return text.substring(0, overrides)
+        + OVERRIDE_ACCOUNT.matcher(text.substring(overrides)).replaceAll("$1<redacted>");
+  }
+
+  /**
+   * Redacts the whole argument after a credential option. A command as typed gives a backslash no
+   * meaning, and one rendered from its arguments escapes with it. The text does not tell which it
+   * is, so the longer reading goes.
+   */
+  private static String redactCommandArguments(String text) {
+    Matcher option = COMMAND_CREDENTIAL_PARAMETER.matcher(text);
+    StringBuilder redacted = new StringBuilder(text.length());
+    int copied = 0;
+    while (option.find(copied)) {
+      redacted.append(text, copied, option.end()).append("<redacted>");
+      copied =
+          Math.max(
+              commandArgumentEnd(text, option.end(), false),
+              commandArgumentEnd(text, option.end(), true));
+      if (copied >= text.length()) break;
+    }
+    return redacted.append(text, copied, text.length()).toString();
+  }
+
+  private static int commandArgumentEnd(String text, int start, boolean escapes) {
+    char openQuote = 0;
+    for (int i = start; i < text.length(); i++) {
+      char c = text.charAt(i);
+      if (escapes && c == '\\') {
+        i++;
+      } else if (openQuote != 0) {
+        if (c == openQuote) openQuote = 0;
+      } else if (c == '"' || c == '\'') {
+        openQuote = c;
+      } else if (c == ' ') {
+        return i;
+      }
+    }
+    return text.length();
   }
 
   private static String redactPercentEncodedCredentials(String text) {
