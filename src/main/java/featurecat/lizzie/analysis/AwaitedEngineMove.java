@@ -89,6 +89,8 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
           Leelaz front = Lizzie.leelaz;
           if (move == null || front == null || !front.isLoaded() || !move.isWanted()) return;
           if (move.engine == front && front.isCurrentLiveEngineIncarnation(move.answering)) return;
+          // The engines of a failed switch get the board once more before they take a request.
+          if (front.asksAfterMissedMoveRestore()) return;
           front.genmove(move.color);
         });
   }

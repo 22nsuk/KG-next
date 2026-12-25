@@ -1,6 +1,7 @@
 package featurecat.lizzie.analysis;
 
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 /**
  * Parsed view only: preserve the original command, including its ID, on the wire.
@@ -10,6 +11,8 @@ import java.util.Locale;
  */
 public record GtpCommandText(String payload, int id, String wireId) {
   public static final int NO_ID = -1;
+  private static final Pattern OWNERSHIP_REQUEST =
+      Pattern.compile("\\s(ownership|movesOwnership)(Stdev)?\\s+true\\b");
 
   /** KataGo's digit parser rejects more than nine digits, including leading zeros. */
   public boolean hasSupportedId() {
@@ -47,6 +50,11 @@ public record GtpCommandText(String payload, int id, String wireId) {
       case "genmove", "genmove_debug", "kgs-genmove_cleanup", "genmove_black", "genmove_white" -> true;
       default -> isAnalyzeStyleGenmove();
     };
+  }
+
+  /** KataGo evaluates a search with ownership if any of these asks for it. */
+  boolean asksForOwnership() {
+    return isAnalyze() && OWNERSHIP_REQUEST.matcher(payload).find();
   }
 
   public boolean startsAnalysisPayload() {
