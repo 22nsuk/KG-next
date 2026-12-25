@@ -218,6 +218,14 @@ class LeelazAnalysisProvenanceTest {
       assertNull(env.source().wrn(), "a batch cannot keep an old parameter observation");
       env.reply(batch, "");
       assertNull(env.source().wrn(), "batch values require an explicit parameter readback");
+      assertNull(env.engine.confirmedAnalysisWideRootNoise());
+
+      int readback = env.raw("kata-get-param-state analysisWideRootNoise");
+      env.reply(readback, "{\"value\":0.5,\"configuredValue\":\"0.5\"}");
+      assertEquals(0.5, env.source().wrn());
+      assertEquals(0.5, env.engine.confirmedAnalysisWideRootNoise());
+      env.reply(env.raw("kata-get-param-state analysisWideRootNoise"), "{}");
+      assertNull(env.source().wrn(), "an unreadable state is not a value");
     }
   }
 

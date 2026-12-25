@@ -250,6 +250,91 @@ class MenuKataAnalysisInputTest {
   }
 
   @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void anotherForegroundEngineShowsItsOwnValuesWithoutChangingThem(boolean autoLoad)
+      throws Exception {
+    onEdt(
+        () -> {
+          Lizzie.config.autoLoadKataEngineWRN = Lizzie.config.autoLoadKataEnginePDA = autoLoad;
+          JSONObject before = new JSONObject(Lizzie.config.uiConfig.toString());
+          RecordingEngine second = recordingEngine();
+          second.confirm(0.3, 0.0);
+          engine.confirm(0.5, -0.5);
+
+          Lizzie.leelaz = second;
+          menu.refreshBreadthAdmission();
+          assertShown(true, "0.3", false, "0.0");
+          assertEquals("0.3", Lizzie.config.txtKataEngineWRN);
+          assertFalse(Lizzie.config.chkKataEnginePDA);
+
+          second.confirm(0.0, 1.25);
+          Lizzie.leelaz = engine;
+          menu.refreshBreadthAdmission();
+          assertShown(true, "0.5", true, "-0.5");
+          Lizzie.leelaz = second;
+          menu.refreshBreadthAdmission();
+          assertShown(false, "0.0", true, "1.25");
+          assertFalse(Lizzie.config.chkKataEngineWRN);
+
+          assertTrue(engine.commands.isEmpty() && second.commands.isEmpty());
+          assertEquals(0, engine.output.size() + second.output.size());
+          assertTrue(before.similar(Lizzie.config.uiConfig), "showing a value saves nothing");
+        });
+  }
+
+  @Test
+  void refreshKeepsAnEditTheSameEngineHasNotConfirmedYet() throws Exception {
+    onEdt(
+        () -> {
+          engine.confirm(0.5, -0.5);
+          menu.txtWRN.setText("1.25");
+          menu.refreshBreadthAdmission();
+          assertShown(true, "1.25", true, "-0.5");
+          assertEquals("1.25", Lizzie.config.txtKataEngineWRN);
+        });
+  }
+
+  @Test
+  void foregroundEngineThatWasNeverAskedIsAskedOnce() throws Exception {
+    onEdt(
+        () -> {
+          RecordingEngine second = recordingEngine();
+          Lizzie.leelaz = second;
+          menu.refreshBreadthAdmission();
+          menu.refreshBreadthAdmission();
+          String sent = second.output.toString(java.nio.charset.StandardCharsets.UTF_8);
+          assertEquals(2, sent.split("kata-get-param ", -1).length - 1, sent);
+          assertShown(true, "0.5", true, "-0.5");
+        });
+  }
+
+  @ParameterizedTest
+  @EnumSource(KataAnalysisParameter.class)
+  void shownValueIsSentAgainWhenTheEngineNoLongerHasIt(KataAnalysisParameter parameter)
+      throws Exception {
+    onEdt(
+        () -> {
+          String shown = appliedText(parameter);
+          engine.confirm(0.5, -0.5);
+          field(parameter).setText(shown);
+          assertTrue(engine.commands.isEmpty(), engine.commands.toString());
+
+          engine.confirm(1.5, 1.5); // As after a console command.
+          field(parameter).setText(shown);
+          assertEquals(List.of(command(parameter, shown)), engine.commands);
+        });
+  }
+
+  private void assertShown(boolean useWrn, String wrn, boolean usePda, String pda) {
+    assertEquals(useWrn, menu.chkWRN.isSelected());
+    assertEquals(wrn, menu.txtWRN.getText());
+    assertEquals(useWrn, menu.txtWRN.isEnabled());
+    assertEquals(usePda, menu.chkPDA.isSelected());
+    assertEquals(pda, menu.txtGfPDA.getText());
+    assertEquals(usePda, menu.txtGfPDA.isEnabled());
+  }
+
+  @ParameterizedTest
   @EnumSource(KataAnalysisParameter.class)
   void equivalentInputAfterARealEditDoesNotInvalidateAnalysisAgain(KataAnalysisParameter parameter)
       throws Exception {
@@ -507,15 +592,31 @@ class MenuKataAnalysisInputTest {
   }
 
   @Test
-  void restoredWrnRetainsTheDisplayedValueForEquivalentInput() throws Exception {
+  void breadthThatWasOffStaysOffAfterAGameThoughItLoadsAtStartup() throws Exception {
     onEdt(
         () -> {
           Lizzie.config.autoLoadKataEngineWRN = true;
           menu.chkWRN.doClick(0);
-          assertFalse(menu.chkWRN.isSelected());
           Lizzie.config.disableWRNInGame = true;
           Lizzie.frame.isAnaPlayingAgainstLeelaz = true;
           Lizzie.frame.clearWRNforGame(false);
+          Lizzie.frame.restoreWRN(false);
+          assertFalse(menu.chkWRN.isSelected());
+          assertFalse(Lizzie.config.chkKataEngineWRN);
+          assertTrue(Lizzie.config.autoLoadKataEngineWRN);
+          assertEquals(command(KataAnalysisParameter.WRN, "0"),
+              engine.commands.get(engine.commands.size() - 1));
+        });
+  }
+
+  @Test
+  void restoredWrnRetainsTheDisplayedValueForEquivalentInput() throws Exception {
+    onEdt(
+        () -> {
+          Lizzie.config.disableWRNInGame = true;
+          Lizzie.frame.isAnaPlayingAgainstLeelaz = true;
+          Lizzie.frame.clearWRNforGame(false);
+          assertFalse(menu.chkWRN.isSelected());
           Lizzie.frame.restoreWRN(false);
           assertTrue(menu.chkWRN.isSelected());
           assertEquals(command(KataAnalysisParameter.WRN, "0.5"),
@@ -803,6 +904,23 @@ class MenuKataAnalysisInputTest {
     int ponders;
     boolean breadthBlocked;
     boolean useActualBreadthAvailability;
+    private Double confirmedWrn;
+    private Double confirmedPda;
+
+    void confirm(double wrn, double pda) {
+      confirmedWrn = wrn;
+      confirmedPda = pda;
+    }
+
+    @Override
+    public Double confirmedAnalysisWideRootNoise() {
+      return confirmedWrn;
+    }
+
+    @Override
+    public Double confirmedPda() {
+      return confirmedPda;
+    }
 
     @Override
     public boolean canSetAnalysisWideRootNoise() {

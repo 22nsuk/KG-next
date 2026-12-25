@@ -619,7 +619,6 @@ public class LizzieFrame extends JFrame {
   private KeyListener gtpShortKey;
 
   private boolean WRNStatusBeforeGame = false;
-  private boolean autoWRNStatusBeforeGame = false;
   private double WRNValueBeforeGenmove = 0;
   private boolean WRNSelectedBeforeGenmove = false;
 
@@ -18170,6 +18169,7 @@ public class LizzieFrame extends JFrame {
         false);
   }
 
+  /** Shows the values of the foreground engine. The saved preferences stay as they are. */
   public void setPdaAndWrn(double pda, double wrn) {
     if (pda == 0) {
       Lizzie.config.chkKataEnginePDA = false;
@@ -18178,19 +18178,12 @@ public class LizzieFrame extends JFrame {
       Lizzie.config.chkKataEnginePDA = true;
       Lizzie.config.txtKataEnginePDA = String.valueOf(pda);
     }
-    if (!Lizzie.config.autoLoadKataEngineWRN) {
-      if (wrn == 0) {
-        Lizzie.config.chkKataEngineWRN = false;
-        Lizzie.config.txtKataEngineWRN = "0";
-      } else {
-        Lizzie.config.chkKataEngineWRN = true;
-        Lizzie.config.txtKataEngineWRN = String.valueOf(wrn);
-      }
+    if (wrn == 0) {
+      Lizzie.config.chkKataEngineWRN = false;
+      Lizzie.config.txtKataEngineWRN = "0";
     } else {
-      if (wrn != 0) {
-        Lizzie.config.chkKataEngineWRN = true;
-        Lizzie.config.txtKataEngineWRN = String.valueOf(wrn);
-      }
+      Lizzie.config.chkKataEngineWRN = true;
+      Lizzie.config.txtKataEngineWRN = String.valueOf(wrn);
     }
     menu.setPdaAndWrn(pda, wrn);
   }
@@ -18206,8 +18199,7 @@ public class LizzieFrame extends JFrame {
       Lizzie.config.chkKataEngineWRN = false;
     } else if (isAnaPlayingAgainstLeelaz && Lizzie.config.disableWRNInGame) {
       // Human analysis games only; engine games apply their own per-position breadth.
-      WRNStatusBeforeGame = Lizzie.config.chkKataEngineWRN || Lizzie.config.autoLoadKataEngineWRN;
-      autoWRNStatusBeforeGame = Lizzie.config.autoLoadKataEngineWRN;
+      WRNStatusBeforeGame = Lizzie.config.chkKataEngineWRN;
       menu.chkWRN.setSelected(false);
       menu.txtWRN.setEnabled(false);
       Lizzie.config.chkKataEngineWRN = false;
@@ -18240,8 +18232,6 @@ public class LizzieFrame extends JFrame {
       menu.chkWRN.setSelected(true);
       menu.txtWRN.setEnabled(true);
       Lizzie.config.chkKataEngineWRN = true;
-      Lizzie.config.autoLoadKataEngineWRN = autoWRNStatusBeforeGame;
-      Lizzie.config.uiConfig.put("autoload-kata-engine-wrn", Lizzie.config.autoLoadKataEngineWRN);
     }
   }
 

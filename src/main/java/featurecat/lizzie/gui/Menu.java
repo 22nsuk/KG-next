@@ -239,6 +239,8 @@ public class Menu extends JMenuBar {
   // Disabling retains the remembered field value for WRN's post-game restoration.
   private Double lastWrnValue;
   private Double lastPdaValue;
+  /** The engine process whose breadth and aggressiveness the toolbar shows. */
+  private Object shownParameterProcess;
 
   public Menu() {
     setPreferredSize(new Dimension(100, Config.menuHeight)); // 中25 大30
@@ -6785,9 +6787,13 @@ public class Menu extends JMenuBar {
     // Config holds the last applied value; field.getText() is only an editing draft.
     double value = use ? parsed.getAsDouble() : 0;
     Double previousValue = wrn ? lastWrnValue : lastPdaValue;
-    if (!checkboxChanged && previousValue != null && value == previousValue) return;
-    EngineGameSnapshot snapshot = EngineGamePresentation.current();
     Leelaz engine = Lizzie.leelaz;
+    // The console can change the engine behind the toolbar; only a value it still has is a repeat.
+    Double confirmedValue = engine == null ? null
+        : wrn ? engine.confirmedAnalysisWideRootNoise() : engine.confirmedPda();
+    if (!checkboxChanged && previousValue != null && value == previousValue
+        && (confirmedValue == null || value == confirmedValue)) return;
+    EngineGameSnapshot snapshot = EngineGamePresentation.current();
     boolean accepted;
     if (snapshot.startingOrPlaying()) {
       Leelaz first = EngineGamePresentation.firstEngine(snapshot);
@@ -9658,6 +9664,7 @@ public class Menu extends JMenuBar {
     }
     if (chkWRN == null || txtWRN == null) return;
     boolean available = breadthAdmissionAvailable();
+    if (available) showForegroundEngineParameters(Lizzie.leelaz);
     chkWRN.setEnabled(available);
     txtWRN.setEnabled(available && chkWRN.isSelected());
     // All analysis controls stay visible while the game panel owns the batch parameters.
@@ -9675,7 +9682,23 @@ public class Menu extends JMenuBar {
         parametersOwned, chkWRN, txtWRN, chkPDA, txtGfPDA, txtPDA);
   }
 
+  /**
+   * Shows the foreground engine's own values once it replaces the process shown so far: after a
+   * switch, a restart or a match. For the same process the toolbar is the newer side, since an
+   * edit may still be on its way to the engine.
+   */
+  private void showForegroundEngineParameters(Leelaz engine) {
+    if (chkPDA == null || txtGfPDA == null || Lizzie.frame == null
+        || engine.engineIncarnationToken() == shownParameterProcess) return;
+    Double pda = engine.confirmedPda();
+    Double wrn = engine.confirmedAnalysisWideRootNoise();
+    if (pda == null || wrn == null) engine.readUnaskedAnalysisParameters();
+    else Lizzie.frame.setPdaAndWrn(pda, wrn);
+  }
+
   public void setPdaAndWrn(double pda, double wrn) {
+    shownParameterProcess =
+        Lizzie.leelaz == null ? null : Lizzie.leelaz.engineIncarnationToken();
     setUseGfPda(pda != 0, String.valueOf(pda));
     setUseWrn(wrn != 0, String.valueOf(wrn));
   }

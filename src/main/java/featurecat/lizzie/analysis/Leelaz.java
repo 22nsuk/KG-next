@@ -1898,6 +1898,19 @@ public class Leelaz {
         : null;
   }
 
+  /**
+   * The breadth this process last confirmed; null while it is unknown or a change is unanswered.
+   * Unlike {@link #wrn}, it follows every accepted command, whoever sent it.
+   */
+  public Double confirmedAnalysisWideRootNoise() {
+    return observedConditionValue(readerStreamBinding.provenanceWrn);
+  }
+
+  /** The aggressiveness this process last confirmed; null like the breadth above. */
+  public Double confirmedPda() {
+    return observedConditionValue(readerStreamBinding.provenancePda);
+  }
+
   private static Double observedConditionValue(AnalysisConditionObservation observation) {
     return observation == null ? null : observation.value();
   }
@@ -1910,7 +1923,8 @@ public class Leelaz {
     private static AnalysisCondition fromCommand(String command) {
       String[] parts = command.trim().split("\\s+");
       if (parts.length == 2 && parts[0].equals("komi")) return KOMI;
-      if ((parts.length == 2 && parts[0].equals("kata-get-param"))
+      if ((parts.length == 2
+              && (parts[0].equals("kata-get-param") || parts[0].equals("kata-get-param-state")))
           || (parts.length == 3 && parts[0].equals("kata-set-param"))) {
         if (parts[1].equals("playoutDoublingAdvantage")) return PDA;
         if (parts[1].equals("analysisWideRootNoise")) return WRN;
@@ -2048,11 +2062,13 @@ public class Leelaz {
     Double value = null;
     try {
       String[] parts = GtpCommandText.parse(command.command).payload().split("\\s+");
-      String numeric =
-          parts[0].equals("kata-get-param")
-              ? gtpResponsePayload(line)
-              : parts[parts.length - 1];
-      double parsed = Double.parseDouble(numeric);
+      double parsed =
+          switch (parts[0]) {
+            case "kata-get-param" -> Double.parseDouble(gtpResponsePayload(line));
+            case "kata-get-param-state" ->
+                EngineGameParameterSession.stateValue(gtpResponsePayload(line));
+            default -> Double.parseDouble(parts[parts.length - 1]);
+          };
       if (Double.isFinite(parsed)) value = parsed;
     } catch (NumberFormatException invalid) {
       return;
@@ -5567,6 +5583,8 @@ public class Leelaz {
     private volatile AnalysisConditionObservation provenanceKomi;
     private volatile AnalysisConditionObservation provenancePda;
     private volatile AnalysisConditionObservation provenanceWrn;
+    /** Guarded by {@code parameterReadLock}. */
+    private boolean analysisParametersAsked;
     private volatile Object analysisSettingsToken = new Object();
 
     private long runtimeThreadWriteSequence;
@@ -27259,17 +27277,38 @@ public class Leelaz {
   }
 
   void readKataParameters(long timeoutMillis) {
+    readAnalysisParameters(
+        timeoutMillis,
+        () -> {
+          if (engineRulesResult.status() != EngineRulesResult.Status.PENDING) {
+            queryEngineRulesOperationImmediately(timeoutMillis);
+          }
+        });
+  }
+
+  /**
+   * Asks for breadth and aggressiveness if this process was never asked. An engine that a match
+   * started reaches the foreground that way.
+   */
+  public void readUnaskedAnalysisParameters() {
+    synchronized (parameterReadLock) {
+      if (readerStreamBinding.analysisParametersAsked) return;
+    }
+    readAnalysisParameters(TimeUnit.SECONDS.toMillis(30), () -> {});
+    if (isPondering()) ponder();
+  }
+
+  private void readAnalysisParameters(long timeoutMillis, Runnable alsoSend) {
     long primaryGeneration = Lizzie.capturePrimaryEngineGeneration(this);
     ParameterRead read = new ParameterRead(currentReaderStreamBinding(), primaryGeneration);
     synchronized (parameterReadLock) {
       activeParameterRead = read;
+      read.binding.analysisParametersAsked = true;
     }
     try {
       sendParameterRead(read, "playoutDoublingAdvantage", true);
       sendParameterRead(read, "analysisWideRootNoise", false);
-      if (engineRulesResult.status() != EngineRulesResult.Status.PENDING) {
-        queryEngineRulesOperationImmediately(timeoutMillis);
-      }
+      alsoSend.run();
       scheduleParameterReadTimeout(
           () -> {
             synchronized (parameterReadLock) {
@@ -27380,18 +27419,25 @@ public class Leelaz {
           if (!read.complete()) return;
         }
       }
-      SwingUtilities.invokeLater(() -> Lizzie.runIfPrimaryEngine(
-          Leelaz.this, read.primaryGeneration, () -> {
-            synchronized (engineArbitrationLock()) {
-              synchronized (parameterReadLock) {
-                if (activeParameterRead == read && readerStreamBinding == read.binding
-                    && !read.binding.terminated && !read.binding.suppressGlobalEnginePresentation
-                    && Lizzie.frame != null) {
-                  Lizzie.frame.setPdaAndWrn(read.pda, read.wrn);
+      SwingUtilities.invokeLater(() -> {
+        Lizzie.runIfPrimaryEngine(
+            Leelaz.this, read.primaryGeneration, () -> {
+              synchronized (engineArbitrationLock()) {
+                synchronized (parameterReadLock) {
+                  if (activeParameterRead == read && readerStreamBinding == read.binding
+                      && !read.binding.terminated && !read.binding.suppressGlobalEnginePresentation
+                      && Lizzie.frame != null) {
+                    Lizzie.frame.setPdaAndWrn(read.pda, read.wrn);
+                  }
                 }
               }
-            }
-          }));
+            });
+        synchronized (parameterReadLock) {
+          if (activeParameterRead != read) return;
+        }
+        // The read may have started before this engine reached the foreground.
+        Menu.requestBreadthAdmissionRefresh();
+      });
     }
   }
 
