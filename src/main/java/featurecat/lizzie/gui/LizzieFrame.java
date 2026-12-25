@@ -4312,7 +4312,7 @@ public class LizzieFrame extends JFrame {
     while (cause instanceof java.util.concurrent.CompletionException && cause.getCause() != null) {
       cause = cause.getCause();
     }
-    return cause instanceof featurecat.lizzie.util.AutomaticRecords.ChangedException;
+    return cause instanceof featurecat.lizzie.util.AutomaticRecord.ChangedException;
   }
 
   /**
@@ -4335,11 +4335,12 @@ public class LizzieFrame extends JFrame {
         return readAutomaticRecord(record);
       }
 
-      @Override public boolean keep(Path record, boolean damaged) {
-        return keepAutomaticRecord(record, damaged);
+      @Override public boolean keep(featurecat.lizzie.util.AutomaticRecord record, boolean makesWay)
+          throws featurecat.lizzie.util.AutomaticRecord.ChangedException {
+        return keepAutomaticRecord(record, makesWay);
       }
     };
-    return SgfSaveCoordinator.submitPreparedSave(
+    return SgfSaveCoordinator.<featurecat.lizzie.util.AutomaticRecords>submitPreparedSave(
         () -> {
           JSONObject metadata = config.saveBoardConfig;
           Config.SavedBoardSave manifest = config.prepareTempBoardSave(metadata);
@@ -4358,7 +4359,11 @@ public class LizzieFrame extends JFrame {
           if (records.manifest() != null) records.manifest().publish();
         },
         failure -> org.slf4j.LoggerFactory.getLogger(LizzieFrame.class)
-            .warn("The automatic records cannot be replaced now", failure));
+            .warn("The automatic records cannot be replaced now", failure))
+        // Only now, because the list of what is still to be kept has been published.
+        .thenCompose(records -> records.change() == null
+            ? java.util.concurrent.CompletableFuture.completedFuture(records)
+            : java.util.concurrent.CompletableFuture.failedFuture(records.change()));
   }
 
   private Map<Integer, String> writtenAutomaticRecords() {
@@ -15697,7 +15702,7 @@ public class LizzieFrame extends JFrame {
       try {
         replaceAutomaticSgf(file, sgf);
       } catch (IOException failure) {
-        if (!featurecat.lizzie.util.DamagedRecordException.makeWayIfUnreadable(file)) throw failure;
+        if (!featurecat.lizzie.util.AutomaticRecord.makeWayIfUnreadable(file)) throw failure;
         replaceAutomaticSgf(file, sgf);
       }
     } catch (IOException failure) {
@@ -15717,9 +15722,10 @@ public class LizzieFrame extends JFrame {
   }
 
   /** Another program may hold the file; tests stand in for it here. */
-  protected boolean keepAutomaticRecord(Path record, boolean damaged) {
-    return (damaged && featurecat.lizzie.util.DamagedRecordException.moveAside(record))
-        || featurecat.lizzie.util.DamagedRecordException.keepSafe(record);
+  protected boolean keepAutomaticRecord(
+      featurecat.lizzie.util.AutomaticRecord record, boolean makesWay)
+      throws featurecat.lizzie.util.AutomaticRecord.ChangedException {
+    return record.keep(makesWay);
   }
 
   /** Another program may hold the file; tests stand in for it here. */
@@ -15761,7 +15767,8 @@ public class LizzieFrame extends JFrame {
   private java.util.concurrent.CompletableFuture<Boolean> openLastGameAsync(
       UnresolvedAutomaticResume unopened) {
     return recoverAutoSaveAsync()
-        .thenCompose(recovered -> keepRecordsAsync(unopened.config(), false, false, true, null))
+        .thenCompose(recovered -> whileRecordsChange(
+            3, () -> keepRecordsAsync(unopened.config(), false, false, true, null)))
         .thenCompose(kept -> recoverAutoSaveAsync())
         .thenApply(recovered -> {
           if (!recovered) return false;
