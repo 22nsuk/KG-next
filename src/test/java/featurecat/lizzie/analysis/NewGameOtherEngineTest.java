@@ -150,6 +150,71 @@ class NewGameOtherEngineTest {
     }
   }
 
+  /** A game that goes on keeps its size. Any other ends, so what was on its board does not count. */
+  @ParameterizedTest(name = "{0}, {1}, {2}")
+  @CsvSource({
+    "genmove, running, moves", "genmove, starting, moves",
+    "genmove, running, names", "genmove, starting, names",
+    "genmove, running, comment", "genmove, starting, comment",
+    "genmove, running, nothing", "genmove, starting, nothing",
+    "genmove, running, go on", "genmove, starting, go on",
+    "analysis, running, moves", "analysis, starting, moves",
+    "analysis, running, names", "analysis, starting, names",
+    "analysis, running, comment", "analysis, starting, comment",
+    "analysis, running, nothing", "analysis, starting, nothing",
+    "analysis, running, go on", "analysis, starting, go on"
+  })
+  void theGameHasTheSizeOfTheEngineThatWasChosenForIt(String mode, String state, String before)
+      throws Exception {
+    boolean goesOn = before.equals("go on");
+    chosen.width = chosen.height = chosen.oriWidth = chosen.oriHeight = 13;
+    SwingUtilities.invokeAndWait(
+        () -> {
+          if (!goesOn && !before.equals("moves")) Lizzie.board.clear(false);
+          // The app leaves its names when a game is stopped before the first move.
+          if (before.equals("names")) {
+            Lizzie.board.getHistory().getGameInfo().setPlayerBlack("me");
+          }
+          if (before.equals("comment")) {
+            Lizzie.board.getHistory().getStart().getData().comment = "my note";
+          }
+        });
+    if (state.equals("running")) chosen.comeUp();
+
+    pressOk(mode, chosen, goesOn ? "go on" : "new");
+    if (state.equals("starting")) {
+      Thread.sleep(300);
+      // Only an empty board takes the size at once. A game may still be given up.
+      assertEquals(before.equals("nothing") ? 13 : 19, Board.boardWidth);
+      chosen.comeUp();
+    }
+
+    String firstMove =
+        mode.equals("analysis") ? "ponder" : goesOn ? "genmove w" : "genmove b";
+    await(firstMove, () -> chosen.commands.contains(firstMove));
+    SwingUtilities.invokeAndWait(() -> {});
+    // An analysis game gets its names when it begins. The resize may not start a search before that.
+    assertEquals(
+        "engine",
+        goesOn
+            ? Lizzie.board.getHistory().getGameInfo().getPlayerWhite()
+            : Lizzie.board.getHistory().getGameInfo().getPlayerBlack());
+    int size = goesOn ? 19 : 13;
+    assertEquals(size, Board.boardWidth);
+    assertEquals(size, Board.boardHeight);
+    assertEquals(size, chosen.width);
+    assertEquals(size, chosen.height);
+    List<String> sizes =
+        chosen.commands.stream().filter(c -> c.startsWith("boardsize ")).toList();
+    // An engine that starts has its own size already.
+    if (!sizes.isEmpty()) assertEquals("boardsize " + size, sizes.get(sizes.size() - 1));
+    assertEquals(goesOn ? 3 : 0, movesOnTheBoard());
+    assertEquals("", Lizzie.board.getHistory().getStart().getData().comment);
+    assertEquals(0.5, Lizzie.board.getHistory().getGameInfo().getKomi());
+    List<String> komi = chosen.commands.stream().filter(c -> c.startsWith("komi ")).toList();
+    assertEquals("komi 0.5", komi.get(komi.size() - 1));
+  }
+
   @ParameterizedTest(name = "{0}, {1}")
   @CsvSource({
     "genmove, the switch fails", "analysis, the switch fails",
@@ -219,6 +284,38 @@ class NewGameOtherEngineTest {
     Thread.sleep(1500);
     SwingUtilities.invokeAndWait(() -> {});
     assertNoGame(stopped ? 0 : 1);
+  }
+
+  @ParameterizedTest
+  @CsvSource({"current", "running", "starting"})
+  void anAnalysisGameTurnsOffTheBreadthOfItsEngineOnly(String state) throws Exception {
+    Lizzie.config.disableWRNInGame = true;
+    current.isKatago = chosen.isKatago = true;
+    current.breadth = 0.5;
+    chosen.breadth = 0.3;
+    PlayingEngine player = state.equals("current") ? current : chosen;
+    if (state.equals("running")) chosen.comeUp();
+    pressOk("analysis", player, "new");
+    if (state.equals("starting")) {
+      Thread.sleep(300);
+      assertTheGameWaits();
+      chosen.comeUp();
+    }
+    await("the game", () -> player.commands.contains("ponder"));
+    int off = player.commands.indexOf("kata-set-param analysisWideRootNoise 0");
+    assertTrue(off >= 0 && off < player.commands.indexOf("ponder"), player.commands::toString);
+    assertEquals(player == current ? 0 : 0.5, current.breadth);
+    assertEquals(player == chosen ? 0 : 0.3, chosen.breadth);
+
+    SwingUtilities.invokeAndWait(frame::stopAiPlayingAndPolicy);
+    await("the breadth", () -> player.breadth != 0);
+    SwingUtilities.invokeAndWait(() -> {});
+    SwingUtilities.invokeAndWait(() -> {});
+    assertEquals(0.5, current.breadth);
+    assertEquals(0.3, chosen.breadth);
+    assertTrue(breadth().isEnabled());
+    assertTrue(Lizzie.config.chkKataEngineWRN);
+    assertEquals(String.valueOf(player.breadth), Lizzie.config.txtKataEngineWRN);
   }
 
   private void pressOk(String mode, PlayingEngine engine, String kind) throws Exception {
@@ -451,7 +548,9 @@ class NewGameOtherEngineTest {
 
   /** Its process is ready for commands when {@link #comeUp} was called. */
   private static final class PlayingEngine extends Leelaz {
+    private static final String BREADTH = "analysisWideRootNoise";
     private final List<String> commands = new CopyOnWriteArrayList<>();
+    private volatile double breadth;
 
     private PlayingEngine() throws IOException {
       super("");
@@ -475,6 +574,12 @@ class NewGameOtherEngineTest {
             commands.add(command);
             // A switch asks an engine that runs for its name again.
             if (command.equals("name") && isLoaded) isCheckingName = false;
+            if (command.equals("kata-get-param " + BREADTH)) {
+              return ExactSnapshotRestoreProtocolFixture.Response.success(String.valueOf(breadth));
+            }
+            if (command.startsWith("kata-set-param " + BREADTH + " ")) {
+              breadth = Double.parseDouble(command.substring(command.lastIndexOf(' ') + 1));
+            }
             // The engine thinks about its move until the test is over.
             return command.startsWith("genmove")
                 ? null

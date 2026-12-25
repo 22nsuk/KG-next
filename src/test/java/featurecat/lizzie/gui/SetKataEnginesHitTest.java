@@ -241,8 +241,10 @@ class SetKataEnginesHitTest {
       Files.createDirectories(root.resolve("save"));
       Lizzie.config = ConfigTestHelper.createBootstrapped(root);
       Lizzie.resourceBundle = ResourceBundle.getBundle("l10n.DisplayStrings", Locale.US);
-      Lizzie.config.chkKataEngineWRN = Lizzie.config.chkKataEnginePDA = false;
+      Lizzie.config.chkKataEngineWRN = Lizzie.config.chkKataEnginePDA = true;
       Lizzie.config.autoLoadKataEngineWRN = Lizzie.config.autoLoadKataEnginePDA = true;
+      Lizzie.config.autoLoadTxtKataEngineWRN = "0.5";
+      Lizzie.config.autoLoadTxtKataEnginePDA = "-0.5";
       Lizzie.config.txtKataEngineWRN = "0.50";
       Lizzie.config.txtKataEnginePDA = "-0.50";
       Lizzie.webBoardManager = null;

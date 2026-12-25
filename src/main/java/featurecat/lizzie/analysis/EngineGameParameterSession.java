@@ -89,6 +89,13 @@ public final class EngineGameParameterSession {
     }
   }
 
+  /** The value in a {@code kata-get-param-state} reply. */
+  static double stateValue(String payload) {
+    ParameterSnapshot state = ParameterSnapshot.parse(payload);
+    if (state == null) throw new NumberFormatException("no parameter value in the reply");
+    return state.value();
+  }
+
   private static final Parameter[] PARAMETERS = Parameter.values();
 
   private final EngineGameOpeningParameters opening;

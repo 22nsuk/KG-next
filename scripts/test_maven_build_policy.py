@@ -114,6 +114,19 @@ def wrapper_call_shells(paths) -> dict[tuple[str | None, str], str]:
     return shells
 
 
+def matrix_legs(job: str) -> list[dict[str, str]]:
+    """The include entries of a job's matrix, or one empty leg for a job without them."""
+    body = re.search(r"(?ms)^        include:\n(.*?)(?=^ {0,8}\S)", job)
+    entries = re.split(r"(?m)^          - ", body.group(1))[1:] if body else []
+    return [dict(re.findall(r"(?m)^\s*([\w-]+): (.+?)\s*$", entry)) for entry in entries] or [{}]
+
+
+def cache_names(job: str, name: str) -> list[str]:
+    """The cache name of every matrix leg, with the leg's own values filled in."""
+    return [re.sub(r"\$\{\{ matrix\.([\w-]+) \}\}", lambda value: leg.get(value.group(1), value.group(0)), name)
+            for leg in matrix_legs(job)]
+
+
 def maven_setup_inputs(step: str) -> dict[str, str]:
     return dict(re.findall(r"(?m)^          (name|seed): (.+?)\s*$", step))
 
@@ -166,8 +179,9 @@ class WorkflowMavenTest(unittest.TestCase):
                     with self.subTest(job=where):
                         name = maven_setup_inputs(step).get("name")
                         self.assertIsNotNone(name, "give maven-setup a cache name")
-                        self.assertNotIn(name, seen, f"cache name also used by {seen.get(name)}")
-                        seen[name] = where
+                        for leg_name in cache_names(job, name):
+                            self.assertNotIn(leg_name, seen, f"cache name also used by {seen.get(leg_name)}")
+                            seen[leg_name] = where
                         if re.search(r"(?m)^    strategy:\n", job):
                             self.assertIn("${{ matrix.", name, "give each matrix leg its own cache")
 
@@ -182,7 +196,8 @@ class WorkflowMavenTest(unittest.TestCase):
                     if f"uses: {SETUP_ACTION}\n" not in step:
                         continue
                     inputs = maven_setup_inputs(step)
-                    cache_os[inputs.get("name", "")] = job_runner_os(job)
+                    for leg_name in cache_names(job, inputs.get("name", "")):
+                        cache_os[leg_name] = job_runner_os(job)
                     if "seed" in inputs:
                         seeded.append((f"{path.name}:{job_name}", inputs["seed"], job_runner_os(job)))
         self.assertTrue(seeded, "release builds start from a CI job's repository")
