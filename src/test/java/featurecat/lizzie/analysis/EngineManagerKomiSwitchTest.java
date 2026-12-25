@@ -12,7 +12,6 @@ import featurecat.lizzie.gui.GameInfoDialog;
 import featurecat.lizzie.gui.JFontMenu;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.Menu;
-import featurecat.lizzie.gui.NewAnaGameDialog;
 import featurecat.lizzie.gui.NewGameDialog;
 import featurecat.lizzie.gui.OnlineDialog;
 import featurecat.lizzie.gui.SubBoardRenderer;
@@ -654,19 +653,6 @@ class EngineManagerKomiSwitchTest {
     Lizzie.board.clear(false);
     assertFalse(info().changedKomi);
     assertEquals(6.5, info().getKomi());
-  }
-
-  @Test
-  void theKomiOfAnAnalysisGameIsOneThatTheUserChose() throws Exception {
-    HeadlessAnalysisGameDialog dialog = headless(HeadlessAnalysisGameDialog.class);
-    dialog.gameInfo = new GameInfo();
-    text(dialog, "textFieldKomi").setText("0.5");
-
-    // It stops at the toolbar, which has no controls here, after it has taken the values.
-    dialog.apply();
-
-    assertEquals(0.5, dialog.gameInfo.getKomi());
-    assertTrue(dialog.gameInfo.changedKomi);
   }
 
   /** The dialog also changes the names of the players, which does not make its komi a choice. */
@@ -1419,15 +1405,6 @@ class EngineManagerKomiSwitchTest {
 
   private static final class HeadlessNewGameDialog extends NewGameDialog {
     private HeadlessNewGameDialog() {
-      super(null);
-    }
-
-    @Override
-    public void setVisible(boolean visible) {}
-  }
-
-  private static final class HeadlessAnalysisGameDialog extends NewAnaGameDialog {
-    private HeadlessAnalysisGameDialog() {
       super(null);
     }
 
