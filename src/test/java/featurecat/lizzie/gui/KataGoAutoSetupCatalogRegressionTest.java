@@ -3,6 +3,7 @@ package featurecat.lizzie.gui;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -13,8 +14,10 @@ import featurecat.lizzie.util.KataGoAutoSetupHelper;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.EngineStartupProgress;
 import featurecat.lizzie.gui.KataGoAutoSetupDialog.WeightSwitchDisplayState;
+import featurecat.lizzie.util.KataGoAutoSetupHelper.DownloadSession;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.EngineValidationResult;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.EngineValidationStatus;
+import featurecat.lizzie.util.KataGoAutoSetupHelper.RemoteWeightInfo;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.SetupResult;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.SetupSnapshot;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
@@ -35,8 +38,10 @@ import java.lang.reflect.Method;
 import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -59,6 +64,7 @@ import javax.swing.JTextArea;
 import javax.swing.JToggleButton;
 import javax.swing.KeyStroke;
 import javax.swing.SwingUtilities;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -979,6 +985,36 @@ class KataGoAutoSetupCatalogRegressionTest {
     }
   }
 
+  /** An official model without a file is a pick as well; only its row can hold it. */
+  @ParameterizedTest
+  @ValueSource(strings = {"", "failed"})
+  void otherSetupsLeaveAModelWithoutAFileAlone(String warning) throws Exception {
+    String workingDirectory = System.getProperty("user.dir");
+    try (WeightListServer server = new WeightListServer()) {
+      installWeights();
+      HeadlessRefreshDialog dialog = installedWeightDialog();
+      server.answer(1, requestWeightList(dialog, server));
+      var list = (JList<?>) get(dialog, "weightCatalogList");
+      int row = list.getModel().getSize() - 1;
+      SwingUtilities.invokeAndWait(() -> list.setSelectedIndex(row));
+      assertNull(selectedWeight(dialog), "the model has no file");
+
+      SetupSnapshot current = (SetupSnapshot) get(dialog, "snapshot");
+      applySetup(dialog, current, false, warning.isEmpty() ? null : warning);
+      assertTrue(((JToggleButton) get(dialog, "btnOfficialWeightTab")).isSelected());
+      assertEquals(row, list.getSelectedIndex());
+      server.answer(2, requestWeightList(dialog, server));
+      assertEquals(row, list.getSelectedIndex());
+
+      // Leaving the tab gives the choice back to the window.
+      openCustomTab(dialog);
+      applySetup(dialog, (SetupSnapshot) get(dialog, "snapshot"), false, null);
+      assertEquals(current.activeWeightPath, selectedWeight(dialog));
+    } finally {
+      System.setProperty("user.dir", workingDirectory);
+    }
+  }
+
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void appliedSetupLeavesTheChoiceToTheWindow(boolean applyingWeight) throws Exception {
@@ -1084,18 +1120,23 @@ class KataGoAutoSetupCatalogRegressionTest {
    * that is not downloaded. The click still belongs to the file that was pressed.
    */
   @Test
+  @SuppressWarnings("unchecked")
   void answerDuringAClickStartsNoOtherDownload() throws Exception {
+    String workingDirectory = System.getProperty("user.dir");
     HeadlessRefreshDialog dialog = dialogWithListedSecond();
     Path listed = root.resolve("listed.bin");
     try (WeightListServer server = new WeightListServer()) {
+      installWeights(); // The folder that a download goes to.
       mouse(dialog, MouseEvent.MOUSE_PRESSED, 1, false);
       server.answer(1, requestWeightList(dialog, server));
-      set(dialog, "disposed", true); // A download that starts anyway ends before it connects.
+      var models = (List<RemoteWeightInfo>) get(dialog, "remoteWeightInfos");
+      server.offerDownloads(models);
       mouse(dialog, MouseEvent.MOUSE_RELEASED, 1, false);
       mouse(dialog, MouseEvent.MOUSE_CLICKED, 1, false);
       SwingUtilities.invokeAndWait(() -> {});
       assertEquals(listed, selectedWeight(dialog));
       assertTrue(((JToggleButton) get(dialog, "btnOfficialWeightTab")).isSelected());
+      assertNull(get(dialog, "activeDownloadSession"), "no download starts");
 
       // A whole click on the same place is one for the weight that is there now.
       for (int event :
@@ -1104,9 +1145,16 @@ class KataGoAutoSetupCatalogRegressionTest {
           }) {
         mouse(dialog, event, 1, false);
       }
-      var list = (JList<?>) get(dialog, "weightCatalogList");
-      assertEquals(1, list.getSelectedIndex());
-      assertNull(selectedWeight(dialog));
+      var download = (DownloadSession) get(dialog, "activeDownloadSession");
+      var worker = (Thread) get(dialog, "activeWorkerThread");
+      assertNotNull(download, "the click starts the download");
+      assertTrue(server.downloading.tryAcquire(30, TimeUnit.SECONDS), "the download connects");
+      download.cancel();
+      worker.join(30_000);
+      SwingUtilities.invokeAndWait(() -> {});
+      assertEquals(List.of("/weights/" + models.get(1).modelName + ".bin.gz"), server.downloads);
+    } finally {
+      System.setProperty("user.dir", workingDirectory);
     }
   }
 
@@ -1257,9 +1305,21 @@ class KataGoAutoSetupCatalogRegressionTest {
     return selected.invoke(dialog);
   }
 
+  private static final List<HeadlessRefreshDialog> openDialogs = new ArrayList<>();
+
+  /** What closing the window does. The workers belong to the JVM, and other tests need them. */
+  @AfterEach
+  void closeDialogs() throws Exception {
+    for (HeadlessRefreshDialog dialog : openDialogs) {
+      onEventThread(KataGoAutoSetupDialog.class.getDeclaredMethod("cancelOwnedSetupTasks"), dialog);
+    }
+    openDialogs.clear();
+  }
+
   @SuppressWarnings("unchecked")
   private static HeadlessRefreshDialog weightListDialog() throws Exception {
     HeadlessRefreshDialog dialog = unconstructedDialog();
+    openDialogs.add(dialog);
     initializeRefreshControls(dialog);
     set(dialog, "remoteWeightInfos", List.of());
     set(dialog, "lblWeightCatalogEmpty", new JFontLabel());
@@ -1339,6 +1399,9 @@ class KataGoAutoSetupCatalogRegressionTest {
     private final List<CountDownLatch> held =
         List.of(new CountDownLatch(1), new CountDownLatch(1));
     private final AtomicInteger requests = new AtomicInteger();
+    private final Semaphore downloading = new Semaphore(0);
+    private final List<String> downloads = new CopyOnWriteArrayList<>();
+    private final CountDownLatch closed = new CountDownLatch(1);
     private final ExecutorService workers = Executors.newCachedThreadPool();
     private final HttpServer server;
     private final String previousStrongest = System.getProperty("lizzie.katago.strongest.url");
@@ -1350,12 +1413,15 @@ class KataGoAutoSetupCatalogRegressionTest {
       server.createContext(
           "/",
           exchange -> {
-            if (exchange.getRequestURI().getPath().equals("/networks")) {
-              CountDownLatch answer = held.get(requests.getAndIncrement());
-              arrived.release();
+            String path = exchange.getRequestURI().getPath();
+            boolean download = path.startsWith("/weights/");
+            if (download || path.equals("/networks")) {
+              CountDownLatch answer = download ? closed : held.get(requests.getAndIncrement());
+              if (download) downloads.add(path);
+              (download ? downloading : arrived).release();
               try {
                 answer.await();
-              } catch (InterruptedException closed) {
+              } catch (InterruptedException stopped) {
                 Thread.currentThread().interrupt();
               }
             }
@@ -1366,6 +1432,18 @@ class KataGoAutoSetupCatalogRegressionTest {
       String base = "http://127.0.0.1:" + server.getAddress().getPort();
       System.setProperty("lizzie.katago.strongest.url", base + "/strongest");
       System.setProperty("lizzie.katago.networks.url", base + "/networks");
+    }
+
+    /** Makes every download come here, where it is held until the test cancels it. */
+    private void offerDownloads(List<RemoteWeightInfo> weights) throws Exception {
+      Field url = RemoteWeightInfo.class.getDeclaredField("downloadUrl");
+      url.setAccessible(true);
+      for (RemoteWeightInfo weight : weights) {
+        url.set(
+            weight,
+            "http://127.0.0.1:%d/weights/%s.bin.gz"
+                .formatted(server.getAddress().getPort(), weight.modelName));
+      }
     }
 
     /** Answers the {@code number}th request and waits until its thread has published. */
@@ -1379,6 +1457,7 @@ class KataGoAutoSetupCatalogRegressionTest {
     @Override
     public void close() {
       held.forEach(CountDownLatch::countDown);
+      closed.countDown();
       restoreProperty("lizzie.katago.strongest.url", previousStrongest);
       restoreProperty("lizzie.katago.networks.url", previousNetworks);
       server.stop(0);

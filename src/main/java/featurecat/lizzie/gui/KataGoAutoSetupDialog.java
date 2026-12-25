@@ -389,8 +389,10 @@ public class KataGoAutoSetupDialog extends JDialog {
   private final JFontButton btnStopDownload = new JFontButton();
   private final JFontButton btnClose = new JFontButton();
   private WeightCatalogMode weightCatalogMode = WeightCatalogMode.OFFICIAL;
-  /** The file the user picked; null while the window itself chooses the selected row. */
+  /** The file the user picked. Without this and {@link #pickedModel} the window chooses the row. */
   private Path pickedWeight;
+  /** The official model the user picked when it had no file yet; its row holds the selection. */
+  private String pickedModel;
   /** Set while the window fills the list; every other change of the selection is the user's. */
   private boolean fillingWeightCatalog;
   /** The mouse press on the list that has not ended; the rows stay as they are until it does. */
@@ -1121,8 +1123,19 @@ public class KataGoAutoSetupDialog extends JDialog {
 
   private void recordPickedWeight() {
     if (!fillingWeightCatalog) {
-      pickedWeight = getSelectedLocalWeight();
+      pickSelectedRow();
     }
+  }
+
+  private void pickSelectedRow() {
+    WeightCatalogEntry selected = weightCatalogList.getSelectedValue();
+    pickedWeight = getSelectedLocalWeight();
+    pickedModel = selected == null || pickedWeight != null ? null : selected.remoteInfo.modelName;
+  }
+
+  private void clearPick() {
+    pickedWeight = null;
+    pickedModel = null;
   }
 
   private void wireActions() {
@@ -5389,7 +5402,7 @@ public class KataGoAutoSetupDialog extends JDialog {
           renderSnapshot();
           if (succeeded) {
             if (applyingPickedWeight) {
-              pickedWeight = null; // The row in use is the window's default again.
+              clearPick(); // The row in use is the window's default again.
             }
             showActiveWeight(snapshot);
           }
@@ -5435,6 +5448,7 @@ public class KataGoAutoSetupDialog extends JDialog {
           applyingPickedWeight = weightOnly;
           if (weightOnly) {
             pickedWeight = requestedSnapshot.activeWeightPath.toAbsolutePath().normalize();
+            pickedModel = null;
           }
           renderSnapshot();
           showActiveWeight(weightSwitchDisplayState.bannerSnapshot());
@@ -5982,14 +5996,15 @@ public class KataGoAutoSetupDialog extends JDialog {
       return;
     }
     pickedWeight = weightPath.toAbsolutePath().normalize();
+    pickedModel = null;
     rebuildWeightCatalog(null);
   }
 
   /** Shows the weight in use as the window's own choice, unless the user picked one. */
   private void showActiveWeight(SetupSnapshot state) {
-    if (state != null && pickedWeight == null) {
+    if (state != null && pickedWeight == null && pickedModel == null) {
       selectLocalWeight(state.activeWeightPath);
-      pickedWeight = null;
+      clearPick();
     }
   }
 
@@ -6058,7 +6073,7 @@ public class KataGoAutoSetupDialog extends JDialog {
       return;
     }
     if (mode != weightCatalogMode) {
-      pickedWeight = null;
+      clearPick();
     }
     weightCatalogPress = null;
     showWeightCatalogTab(mode);
@@ -6121,6 +6136,16 @@ public class KataGoAutoSetupDialog extends JDialog {
 
     if (!selectPickedWeight() && !selectWeightCatalogEntry(selectionKey)) {
       selectCurrentOrPreferredWeight();
+    }
+    if (pickedModel != null) {
+      WeightCatalogEntry selected = weightCatalogList.getSelectedValue();
+      if (selected != null
+          && selected.remoteInfo != null
+          && pickedModel.equals(selected.remoteInfo.modelName)) {
+        pickSelectedRow(); // The model may have its file by now.
+      } else {
+        pickedModel = null;
+      }
     }
     boolean empty = weightCatalogModel.isEmpty();
     lblWeightCatalogEmpty.setText(
