@@ -1023,6 +1023,33 @@ class EngineManagerKomiSwitchTest {
     assertEquals(4.5f, current.komi);
   }
 
+  /** A server tells the komi just after the commands of the restore were made with the old one. */
+  @ParameterizedTest
+  @CsvSource({
+    "(;SZ[19]KM[0.5];B[pd];W[dp]), false", "(;SZ[19]HA[2]KM[0.5]AB[pd][dp];W[dd]), false",
+    "(;SZ[19]KM[0.5];B[pd];W[dp];AB[dd]), true", "(;SZ[19]KM[0.5]AB[pd];B[dp];W[dd];AE[pd]), true"
+  })
+  void theKomiThatChangesWhileARestoreIsPreparedIsTheLastOne(String sgf, boolean goesBack)
+      throws Exception {
+    load(sgf);
+    while (Lizzie.board.nextMove(false)) {}
+    javax.swing.SwingUtilities.invokeAndWait(() -> {});
+    current.receivedKomi.clear();
+    boolean[] changed = {false};
+    current.whileARestoreIsPrepared =
+        () -> {
+          changed[0] = true;
+          info().setKomi(4.5);
+        };
+
+    if (goesBack) Lizzie.board.previousMove(false);
+    else Lizzie.board.resendMoveToEngine(current, false);
+
+    assertTrue(changed[0]);
+    assertEquals(List.of(0.5, 4.5), current.receivedKomi);
+    assertEquals(4.5f, current.komi);
+  }
+
   /** Nothing would give the new komi to an engine that is busy with something else. */
   @ParameterizedTest
   @CsvSource({
@@ -1057,6 +1084,138 @@ class EngineManagerKomiSwitchTest {
     assertTrue(info().changedKomi);
     assertEquals(List.of(4.5), current.receivedKomi);
     assertEquals(secondary ? List.of(4.5) : List.of(), target.receivedKomi);
+  }
+
+  /** A benchmark engine takes no commands. The other one still has to follow the game. */
+  @ParameterizedTest
+  @CsvSource({
+    "menu, true", "komi dialog, true", "game dialog, true",
+    "menu, false", "komi dialog, false", "game dialog, false"
+  })
+  void theKomiReachesTheEngineBesideABenchmark(String where, boolean benchmarkIsPrimary)
+      throws Exception {
+    load("(;SZ[19]KM[7.5];B[pd];W[dp])");
+    usePair();
+    SwitchedEngine benchmark = benchmarkIsPrimary ? current : target;
+    SwitchedEngine other = benchmarkIsPrimary ? target : current;
+    benchmark.benchmark = true;
+    current.receivedKomi.clear();
+    target.receivedKomi.clear();
+    var reservation = reserveElsewhere(other);
+    try {
+      change(where, 4.5);
+      assertEquals(7.5, info().getKomi());
+      assertEquals(List.of(), other.receivedKomi);
+      assertEquals(1, other.conflictMessages + benchmark.conflictMessages);
+    } finally {
+      reservation.close();
+    }
+
+    change(where, 4.5);
+
+    assertEquals(4.5, info().getKomi());
+    assertTrue(SGFParser.saveToString(false).contains("KM[4.5]"));
+    assertEquals(List.of(4.5), other.receivedKomi);
+    assertEquals(4.5f, other.komi);
+    assertEquals(List.of(), benchmark.receivedKomi);
+  }
+
+  /** The restore of the primary engine goes on just when the secondary refuses the komi. */
+  @ParameterizedTest
+  @ValueSource(strings = {"menu", "komi dialog", "game dialog"})
+  void aRestoreNeverSendsAKomiThatIsRefused(String where) throws Exception {
+    load("(;SZ[19]KM[0.5];B[pd];W[dp])");
+    javax.swing.SwingUtilities.invokeAndWait(() -> {});
+    Field field = Board.class.getDeclaredField("HISTORY_RESTORE_EXECUTOR");
+    field.setAccessible(true);
+    var restores = (java.util.concurrent.ExecutorService) field.get(null);
+    var turn = new java.util.concurrent.CountDownLatch(1);
+    restores.submit(() -> turn.await(10, java.util.concurrent.TimeUnit.SECONDS));
+    java.util.concurrent.Future<?> restored;
+    try {
+      javax.swing.SwingUtilities.invokeAndWait(
+          () -> Lizzie.board.resendMoveToEngine(current, false));
+      restored = restores.submit(() -> {});
+      usePair();
+      current.receivedKomi.clear();
+      target.receivedKomi.clear();
+      var reservation = reserveElsewhere(target);
+      try {
+        Lizzie.board.getHistory().setGameInfo(
+            new GameInfo() {
+              {
+                super.setKomiNoMenu(0.5);
+              }
+
+              /** The komi would be put back here. The restore needs the lock of the board. */
+              @Override
+              public synchronized void setKomiNoMenu(double komi) {
+                if (komi == 0.5 && !Thread.holdsLock(Lizzie.board)) {
+                  turn.countDown();
+                  try {
+                    restored.get(10, java.util.concurrent.TimeUnit.SECONDS);
+                  } catch (Exception failure) {
+                    throw new AssertionError(failure);
+                  }
+                }
+                super.setKomiNoMenu(komi);
+              }
+            });
+        change(where, 4.5);
+      } finally {
+        reservation.close();
+      }
+    } finally {
+      turn.countDown();
+    }
+    restored.get(10, java.util.concurrent.TimeUnit.SECONDS);
+
+    assertEquals(0.5, info().getKomi());
+    assertFalse(info().changedKomi);
+    assertEquals(java.util.Set.of(0.5), java.util.Set.copyOf(current.receivedKomi));
+    assertEquals(0.5f, current.komi);
+    assertEquals(List.of(), target.receivedKomi);
+  }
+
+  /** Text that was pasted can be any number. An engine that starts would not refuse it at once. */
+  @ParameterizedTest
+  @CsvSource({
+    "Infinity, true", "-Infinity, true", "NaN, true", "7.25, true", "400.5, true", "-400.5, true",
+    "Infinity, false", "-Infinity, false", "NaN, false", "7.25, false", "400.5, false",
+    "-400.5, false"
+  })
+  void aKomiThatNoEngineTakesChangesNothing(double komi, boolean switching) throws Exception {
+    load("(;SZ[19]KM[0.5];B[pd];W[dp])");
+    if (switching) {
+      target.run();
+      manager.switchEngine(1, true);
+    }
+    current.receivedKomi.clear();
+    target.receivedKomi.clear();
+    for (String where : List.of("menu", "spinner", "game dialog")) {
+      change(where, komi);
+
+      assertEquals(0.5, info().getKomi());
+      assertFalse(info().changedKomi);
+      assertEquals("0.5", LizzieFrame.menu.txtKomi.getText());
+      assertTrue(SGFParser.saveToString(false).contains("KM[0.5]"));
+    }
+    if (switching) manager.synchronization.run();
+    assertFalse(current.receivedKomi.contains(komi));
+    assertFalse(target.receivedKomi.contains(komi));
+  }
+
+  /** Those of a record are not chosen by the user, and stay as they are. */
+  @ParameterizedTest
+  @ValueSource(doubles = {-400, -0.5, 0, 7, 400})
+  void theUserMayChooseEveryKomiThatKataGoTakes(double komi) throws Exception {
+    load("(;SZ[19]KM[6.3];B[pd];W[dp])");
+    assertEquals(6.3, info().getKomi());
+
+    change("menu", komi);
+
+    assertEquals(komi, info().getKomi());
+    assertEquals(komi, last(current.receivedKomi));
   }
 
   private static void typeKomi(double komi, boolean spinner) {
@@ -1356,6 +1515,8 @@ class EngineManagerKomiSwitchTest {
     private final List<Double> receivedKomi = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final List<String> commands = new java.util.concurrent.CopyOnWriteArrayList<>();
     private volatile int conflictMessages;
+    private volatile boolean benchmark;
+    private volatile Runnable whileARestoreIsPrepared;
     private ExactSnapshotRestoreProtocolFixture.Transport transport;
 
     private SwitchedEngine(float ownKomi) throws IOException {
@@ -1370,6 +1531,19 @@ class EngineManagerKomiSwitchTest {
       whileTheSwitchIsPrepared = null;
       if (action != null) action.run();
       return super.beginExclusiveGtpLifecycleReservation(owner);
+    }
+
+    @Override
+    public PositionRestore capturePositionRestore(Leelaz mirror) {
+      Runnable action = whileARestoreIsPrepared;
+      whileARestoreIsPrepared = null;
+      if (action != null) action.run();
+      return super.capturePositionRestore(mirror);
+    }
+
+    @Override
+    public boolean hasGtpCapability() {
+      return !benchmark && super.hasGtpCapability();
     }
 
     @Override
