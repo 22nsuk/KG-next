@@ -618,6 +618,51 @@ public class Utils {
     return commandList;
   }
 
+  /**
+   * Splits a command typed by the user so that it can be changed and joined again. Command fields
+   * accept several lines and {@link #splitCommand} separates only at spaces, so a line break or tab
+   * next to a space stays attached to an argument; it is removed here.
+   */
+  public static List<String> splitCommandForRebuild(String commandLine) {
+    List<String> arguments = splitCommand(commandLine == null ? "" : commandLine.trim());
+    arguments.replaceAll(String::trim);
+    return arguments;
+  }
+
+  /**
+   * Joins arguments into a command line that {@link #splitCommand} reads back as the same list. Only
+   * whitespace around the program name is lost, because splitCommand trims its first argument.
+   */
+  public static String joinCommand(List<String> arguments) {
+    StringBuilder command = new StringBuilder();
+    for (String argument : arguments) {
+      if (command.length() > 0) command.append(' ');
+      command.append(quoteCommandArgumentIfNeeded(argument));
+    }
+    return command.toString();
+  }
+
+  /**
+   * {@code argument} as written in a command line, quoted only when it has a space, tab or quote. A
+   * line break stays bare: splitCommand does not split there, and in a command sent over SSH it
+   * separates two lines for the remote shell.
+   */
+  public static String quoteCommandArgumentIfNeeded(String argument) {
+    boolean plain =
+        argument != null
+            && !argument.isEmpty()
+            && argument.chars().noneMatch(c -> c == ' ' || c == '\t' || c == '\'' || c == '"');
+    return plain ? argument : quoteCommandArgument(argument);
+  }
+
+  /**
+   * {@code argument} in double quotes for {@link #splitCommand}, which has no escape character: a
+   * backslash is literal, so a double quote is spliced in as {@code '"'} between quoted parts.
+   */
+  public static String quoteCommandArgument(String argument) {
+    return "\"" + (argument == null ? "" : argument.replace("\"", "\"'\"'\"")) + "\"";
+  }
+
   public static RemoteEngineData getContributeRemoteEngineData() {
     RemoteEngineData remoteData = new RemoteEngineData();
     Optional<JSONObject> remoteEngineInfoOpt =

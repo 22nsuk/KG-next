@@ -2636,12 +2636,14 @@ public class Leelaz {
     waiters.forEach(Runnable::run);
   }
 
-  /** A web trial keeps every engine's lifecycle; this lets the primary's waiters go on after it. */
+  /** A web trial keeps every engine's lifecycle; this lets those who wait for one go on after it. */
   public static void webTrialEnded() {
     SwingUtilities.invokeLater(
         () -> {
           Leelaz primary = Lizzie.leelaz;
           if (primary != null) primary.runLifecycleWaiters();
+          EngineManager manager = Lizzie.engineManager;
+          if (manager != null) manager.stopRemovedEngines();
         });
   }
 
@@ -3282,6 +3284,13 @@ public class Leelaz {
       UpdateEngineStartAttempt attempt = new UpdateEngineStartAttempt();
       activeUpdateEngineStartAttempt = attempt;
       return attempt;
+    }
+  }
+
+  /** Whether a start owns this engine that has not ended yet, so {@link #isStarted} may change. */
+  boolean isBeingStarted() {
+    synchronized (engineArbitrationLock()) {
+      return activeUpdateEngineStartAttempt != null;
     }
   }
 
@@ -12266,7 +12275,9 @@ public class Leelaz {
     GtpCommandText parsed = GtpCommandText.parse(command);
     if (Lizzie.frame != null && Lizzie.frame.isHumanGameStartPending()
         && (parsed.playsGeneratedMove() || parsed.verb().equals("play"))) return false;
-    if (parsed.playsGeneratedMove() && rejectGeneratedMoveForPendingSearchLimitRestore()) return false;
+    if (parsed.playsGeneratedMove()
+        && (rejectGeneratedMoveDuringBoardSynchronization()
+            || rejectGeneratedMoveForPendingSearchLimitRestore())) return false;
     // One console submission must yield one matchable response. Blank/comment-only input
     // yields none; KataGo rejects an empty payload or an ID longer than nine digits (including
     // leading zeros) without echoing the ID. Use that interoperable limit for console submissions.
@@ -12827,6 +12838,7 @@ public class Leelaz {
         && settlement == null
         && readBoardGmaResponseBinding == null) {
       if (pendingGameRejectsGeneratedMove(command)
+          || boardSynchronizationRejectsGeneratedMove(command, readBoardGmaResponseBinding)
           || shouldDropStaleForegroundRestoreCommand()
           || shouldSuppressNormalCommandForForegroundAnalysis()
           || shouldDropCommandDuringInitialBoardSynchronizationAtAdmission(command)
@@ -13017,6 +13029,7 @@ public class Leelaz {
     return hasGtpCapability()
         && !webTrialRejectsGeneratedMove(command)
         && !pendingGameRejectsGeneratedMove(command)
+        && !boardSynchronizationRejectsGeneratedMove(command, readBoardGmaResponseBinding)
         && scoringConflictForCommand(readerStreamBinding, command) == null
         && !shouldDropStaleForegroundRestoreCommand()
         && !shouldSuppressNormalCommandForForegroundAnalysis()
@@ -13214,7 +13227,9 @@ public class Leelaz {
     if (primaryEngine == null || secondaryEngine == null || primaryEngine == secondaryEngine) {
       return null;
     }
-    if (this == primaryEngine) {
+    // An engine that is off or still starting takes nothing yet. Its own start gives it its setup
+    // and the position. The copy would fail, and cancel the command of the primary with it.
+    if (this == primaryEngine && secondaryEngine.outputStream != null) {
       return gtpCapableRestoreMirror(this, secondaryEngine);
     }
     return null;
@@ -21314,6 +21329,8 @@ public class Leelaz {
     if (Lizzie.frame != null && Lizzie.frame.isHumanGameStartPending()) return false;
     if (rejectGeneratedMoveForPendingSearchLimitRestore()) return false;
     if (webTrialOwnsGeneratedMoveEndpoint() || rejectNewExclusiveWorkDuringGtpLease()) return false;
+    // Says nothing, so it comes after the check that tells the user why the engine is busy.
+    if (rejectGeneratedMoveDuringBoardSynchronization()) return false;
     if (currentScoringConflict(readerStreamBinding) != null) return false;
     String command =
         (this.isKatago
@@ -24007,6 +24024,31 @@ public class Leelaz {
         && (hasPendingSearchLimitRestore()
             || (this == Lizzie.leelaz && Lizzie.frame != null
                 && Lizzie.frame.isHumanGameStartPending()));
+  }
+
+  /**
+   * A board synchronization drops the moves of the user and puts them on the engine in a later
+   * round. Until then the engine would choose a move for a position without them.
+   */
+  private boolean rejectGeneratedMoveDuringBoardSynchronization() {
+    synchronized (initialBoardSynchronizationLock()) {
+      return isInitialBoardSynchronizationActive();
+    }
+  }
+
+  /**
+   * The same rule where a command enters the queue. A move of the user is dropped there, so a
+   * synchronization that begins after the first check must refuse the request for an answer there
+   * too. Board recognition and engine games are left out: they do not expect a refusal.
+   */
+  private boolean boardSynchronizationRejectsGeneratedMove(
+      String command, ReaderStreamBinding responseBinding) {
+    boolean fromUser =
+        manualGenmoveRequestOwner != null
+            || responseBinding == null && readBoardGmaReservation == null;
+    return fromUser
+        && GtpCommandText.parse(command).playsGeneratedMove()
+        && rejectGeneratedMoveDuringBoardSynchronization();
   }
 
   private boolean rejectGeneratedMoveForPendingSearchLimitRestore() {

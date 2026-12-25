@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -12,6 +13,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
@@ -67,6 +69,25 @@ class LocalizationResourceParityTest {
             name + " placeholders for " + key);
       }
     }
+  }
+
+  @Test
+  void noTextShowsABackslash() throws IOException {
+    // An escape that is itself escaped, "\\=" for "\=", shows its backslash. No text needs one.
+    List<String> shown = new ArrayList<>();
+    for (String name : FILES) {
+      Properties texts = new Properties();
+      try (Reader reader = Files.newBufferedReader(ROOT.resolve(name), StandardCharsets.UTF_8)) {
+        texts.load(reader);
+      }
+      for (String key : texts.stringPropertyNames()) {
+        if (texts.getProperty(key).indexOf('\\') >= 0) {
+          shown.add(name + " " + key);
+        }
+      }
+    }
+    shown.sort(String::compareTo);
+    assertEquals(List.of(), shown);
   }
 
   @Test

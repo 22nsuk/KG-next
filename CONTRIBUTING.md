@@ -1,6 +1,6 @@
 # Contributing Guide
 
-感谢你愿意帮助 `LizzieYzy Next` 变得更稳、更好用。
+感谢你愿意帮助 `KG-next` 变得更稳、更好用。
 
 This project is a maintained fork. We care about practical fixes, clear packaging, and keeping the real user workflow working.
 
@@ -80,8 +80,7 @@ A concise, reproducible report saves a lot of time for everyone.
 
 ## Community
 
-- GitHub Discussions：适合公开讨论使用体验、路线建议和打包选择
-- QQ 群 `299419120`：适合中文用户快速交流
+- GitHub Issues：适合反馈问题、提交实机安装结果和提出功能建议，新建时请选择对应的模板
 - Pull Request：适合已经确认方向的具体改动
 
 ## Community Tone
@@ -97,5 +96,5 @@ A concise, reproducible report saves a lot of time for everyone.
 
 - Bug reports: GitHub Issues
 - Installation verification: Installation Report issue form
-- Ideas and discussion: GitHub Discussions
+- Feature ideas: Feature Request issue form
 - Code changes: Pull Requests

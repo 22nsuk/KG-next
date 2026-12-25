@@ -2851,7 +2851,7 @@ public class ConfigDialog2 extends JDialog {
         createAboutParagraph(
             configText(
                 "ConfigDialog2.modern.about.communityDescription",
-                "项目讨论 QQ 群：299419120。欢迎反馈 bug、分享使用体验，也欢迎继续参与棋谱同步、UI 和发布包优化。")));
+                "欢迎在 GitHub Issues 反馈 bug、提出功能建议，也欢迎参与棋盘同步、UI 和发布包优化。")));
     JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
     actions.setOpaque(false);
     actions.add(
