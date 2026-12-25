@@ -15457,11 +15457,19 @@ public class LizzieFrame extends JFrame {
 
   private SavedGameCapture captureSavedGame(boolean automatic, boolean add) throws IOException {
     Board board = Lizzie.board;
-    BoardHistoryList history = board.getHistory();
-    BoardHistoryNode root = history.getStart();
-    int moveNumber = board.getCurrentMovenumber();
-    String moves = board.moveListToString(add ? board.getMoveList() : board.getmovelistForSaveLoad());
-    SGFParser.SaveSnapshot sgf = SGFParser.captureSaveSnapshot(board, history, automatic);
+    BoardHistoryList history;
+    BoardHistoryNode root;
+    int moveNumber;
+    String moves;
+    SGFParser.SaveSnapshot sgf;
+    // An engine that is starting may replace an empty board from another thread at any time.
+    synchronized (board) {
+      history = board.getHistory();
+      root = history.getStart();
+      moveNumber = board.getCurrentMovenumber();
+      moves = board.moveListToString(add ? board.getMoveList() : board.getmovelistForSaveLoad());
+      sgf = SGFParser.captureSaveSnapshot(board, history, automatic);
+    }
     RenderedImage preview = null;
     try {
       preview = (RenderedImage) saveMainBoardToImageOri();
@@ -15470,7 +15478,8 @@ public class LizzieFrame extends JFrame {
           .warn("Saved-game preview could not be captured", failure);
     }
     if (Lizzie.board != board || board.getHistory() != history || history.getStart() != root) {
-      throw new IOException("The game changed before its save could be captured");
+      // The picture shows the next game. It is optional; what was captured is not.
+      preview = null;
     }
     return new SavedGameCapture(
         sgf, preview, new SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(new Date()), moveNumber, moves);
@@ -15534,7 +15543,16 @@ public class LizzieFrame extends JFrame {
               autoSaveUnresolvedResume != null && autoSaveUnresolvedResume.config() == config
                   ? autoSaveUnresolvedResume : null;
           boolean unchangedFallback = unopened != null && isUnchangedAutomaticFallback(unopened);
-          boolean noGame = GameEditSnapshot.holdsNoGame(Lizzie.board);
+          SavedGameCapture capture;
+          try {
+            capture = captureSavedGame(true, false);
+          } catch (IOException | RuntimeException failure) {
+            org.slf4j.LoggerFactory.getLogger(LizzieFrame.class)
+                .warn("Could not capture automatic save", failure);
+            return java.util.concurrent.CompletableFuture.completedFuture(false);
+          }
+          // The board may be another one by now, so judge what would be written.
+          boolean noGame = capture.sgf().holdsNoGame(urlSgf);
           // An automatic record is only ever replaced by a game. Nothing is lost by not saving an
           // empty board or an older game that came from these records, whatever state they are in.
           if (noGame || (unchangedFallback && recoveredAutomaticGameFile() != null)) {
@@ -15546,14 +15564,6 @@ public class LizzieFrame extends JFrame {
             return java.util.concurrent.CompletableFuture.completedFuture(false);
           }
           File directory = config.getWorkDirectory();
-          SavedGameCapture capture;
-          try {
-            capture = captureSavedGame(true, false);
-          } catch (IOException | RuntimeException failure) {
-            org.slf4j.LoggerFactory.getLogger(LizzieFrame.class)
-                .warn("Could not capture automatic save", failure);
-            return java.util.concurrent.CompletableFuture.completedFuture(false);
-          }
           return recoverAutoSaveAsync()
               .thenCompose(recovered ->
                   keepRecordsAsync(config, unopened != null, true, recovered))

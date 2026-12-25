@@ -27,8 +27,8 @@ record SgfRootPosition(String value, int eventCount) {
   }
 
   /** Whether a file gets the counters of a position whose moves are not known. */
-  static boolean isWritten(BoardData data) {
-    return encode(data, data.zobrist.width(), data.zobrist.height()) != null;
+  static boolean isWritten(BoardData data, int width, int height) {
+    return encode(data, width, height) != null;
   }
 
   static void appendTo(Map<String, List<String>> properties, BoardData data, int width, int height) {

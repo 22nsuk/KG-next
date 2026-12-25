@@ -227,9 +227,16 @@ opened and of what it last wrote to each slot. A record that still has that cont
 own and needs no copy. Any other content is judged by the table below, as at the next
 start. A whole last game then counts as one that should have opened when the next start
 would open it, and a damaged record that is not the last game needs no copy while the last
-game is whole. While another program holds the last save of this session, only that record
-is left alone; the other one is not copied for it. A change in the short time between this
-check and the replacement is not noticed.
+game is whole. A record that cannot be read counts as unknown, even when this session wrote
+it: it may have changed before another program locked it. The other record is then kept too,
+so a virus scanner that holds the last save for a moment can cause one copy of an older game
+that this session has not opened. The state of a record and its SHA-256 come from one
+reading. A change in the short time between this check and the replacement is not noticed.
+
+Whether the board holds something for a file is asked of the copy that the save will write,
+not of the board. An engine that starts can replace an empty board from its own thread, so
+the copy is taken under the `Board` monitor. A game that takes the place of the copied one
+while its picture is drawn costs the save only that picture.
 
 The last game is the one that a valid intent names, else the periodic record while it is
 marked as newer, else the exit record. When that slot is absent or empty, it is the other
