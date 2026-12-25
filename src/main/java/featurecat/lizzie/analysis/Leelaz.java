@@ -21325,9 +21325,10 @@ public class Leelaz {
 
   public boolean genmove(String color, boolean inputCommand) {
     if (Lizzie.frame != null && Lizzie.frame.isHumanGameStartPending()) return false;
-    if (rejectGeneratedMoveDuringBoardSynchronization()) return false;
     if (rejectGeneratedMoveForPendingSearchLimitRestore()) return false;
     if (webTrialOwnsGeneratedMoveEndpoint() || rejectNewExclusiveWorkDuringGtpLease()) return false;
+    // Says nothing, so it comes after the check that tells the user why the engine is busy.
+    if (rejectGeneratedMoveDuringBoardSynchronization()) return false;
     if (currentScoringConflict(readerStreamBinding) != null) return false;
     String command =
         (this.isKatago
