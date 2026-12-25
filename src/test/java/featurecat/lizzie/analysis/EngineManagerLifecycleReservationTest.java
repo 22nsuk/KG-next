@@ -1598,6 +1598,7 @@ class EngineManagerLifecycleReservationTest {
   @CsvSource({
     "secondary, moves, takes it", "primary, moves, takes it",
     "secondary, position, takes it", "primary, position, takes it",
+    "secondary, analyzed moves, takes it", "primary, analyzed moves, takes it",
     // The primary does not depend on it.
     "secondary, position, refuses it", "primary, position, refuses it"
   })
@@ -1626,6 +1627,9 @@ class EngineManagerLifecycleReservationTest {
         start.stones[0] = Stone.BLACK;
         Lizzie.board.setHistory(new BoardHistoryList(start));
       }
+      boolean analyzed = board.equals("analyzed moves");
+      primary.isKatago = secondary.isKatago = false;
+      if (analyzed) primary.Pondering();
       OrderedStartLeelaz started = created.get("B");
       Thread request = new Thread(() -> pair.manager.switchEngine(1, main));
       request.start();
@@ -1642,7 +1646,8 @@ class EngineManagerLifecycleReservationTest {
           synchronized (Lizzie.board) {
             Lizzie.board.getHistory().add(moveNode(2, 2, Stone.BLACK, false, 1));
           }
-          started.setEngineCommand(root.resolve("missing").toString());
+          // A missing program would open the settings, and that stops the analysis.
+          started.setEngineCommand(java + " -version");
         } finally {
           started.mayStart.countDown();
           request.join();
@@ -1657,11 +1662,25 @@ class EngineManagerLifecycleReservationTest {
                     && !RunningPair.isBeingSynchronized(primary));
         assertSame(secondary, Lizzie.leelaz2);
         assertTrue(secondary.isLoaded());
-        primary.isKatago = secondary.isKatago = false;
         // The secondary gets a copy of the request, and does not have the move yet.
         assertFalse(primary.genmove("W", false));
       } finally {
         mayRestore.countDown();
+      }
+      if (analyzed) {
+        // The primary goes on when both have the move, and the secondary gets a copy of that.
+        for (Path sent : List.of(pair.state.commandLog, log)) {
+          awaitCondition(
+              () -> RunningPair.analyzesAfter(sent, "play B C17"),
+              () -> {
+                try {
+                  return sent.getFileName() + " got " + Files.readAllLines(sent);
+                } catch (IOException failure) {
+                  return failure.toString();
+                }
+              });
+        }
+        return;
       }
       RunningPair.askUntilAccepted(() -> primary.genmove("W", false));
       awaitCondition(() -> pair.timesSent("genmove W") == 1);
@@ -2596,6 +2615,20 @@ class EngineManagerLifecycleReservationTest {
           .filter(line -> line.startsWith("komi "))
           .reduce((earlier, later) -> later)
           .orElse("");
+    }
+
+    /** Whether an analysis was asked for after the last board, which has the move. */
+    private static boolean analyzesAfter(Path log, String move) {
+      try {
+        List<String> sent =
+            Files.readAllLines(log).stream().map(line -> line.replaceFirst("^\\d+ ", "")).toList();
+        int moved = sent.lastIndexOf(move);
+        return moved > sent.lastIndexOf("clear_board")
+            && sent.subList(moved + 1, sent.size()).stream()
+                .anyMatch(line -> line.startsWith("lz-analyze "));
+      } catch (IOException failure) {
+        throw new java.io.UncheckedIOException(failure);
+      }
     }
 
     private long timesSent(String command) {
