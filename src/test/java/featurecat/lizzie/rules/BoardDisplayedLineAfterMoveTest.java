@@ -84,7 +84,7 @@ class BoardDisplayedLineAfterMoveTest {
     add(ways, "online update", "m2", null, g -> g.history().applyOnlineUpdate(
         history -> history.playOnlineMove(3, new int[] {4, 4}, Stone.BLACK)));
     add(ways, "online replacement", "m3", null,
-        g -> g.board.replaceOnlineHistory(new Game("y3").history(), current -> {}));
+        g -> g.board.replaceOnlineHistory(new Game("y3").history(), current -> false));
     // A rejected move, and whole records. Deleting a move clears the infos and updates them all.
     add(ways, "failed synchronized move", "m3", "m2",
         g -> assertTrue(g.board.discardFailedReadBoardMove(g.node("m3")).isPresent()));
@@ -103,7 +103,33 @@ class BoardDisplayedLineAfterMoveTest {
       g.history.setHead(g.node("m3"));
       g.board.restoreClearState(saved);
     });
+    // A position that becomes the start of a new record, which is then played on.
+    add(ways, "a flattened position", "m3", null, g -> {
+      g.board.flatten();
+      goToTheOtherVariation(g.board);
+    });
+    add(ways, "a flattened problem", "m3", null, g -> {
+      BoardHistoryList shown = g.history();
+      g.board.flattenWithCondition(
+          shown.getStones(), shown.getZobrist().clone(), true, List.of(), 6.5);
+      goToTheOtherVariation(g.board);
+    });
     return ways;
+  }
+
+  private static void goToTheOtherVariation(Board board) throws Exception {
+    BoardHistoryList history = board.getHistory();
+    BoardHistoryNode start = history.getStart();
+    history.place(4, 4, Stone.BLACK);
+    BoardHistoryNode first = history.getCurrentHistoryNode();
+    history.setHead(start);
+    history.place(4, 3, Stone.BLACK, true);
+    int i = 0;
+    for (BoardHistoryNode node : List.of(start, first, history.getCurrentHistoryNode())) {
+      Game.analyze(node.getData(), 40 + 3 * i++);
+    }
+    refresh(board);
+    history.setHead(first);
   }
 
   private static void add(

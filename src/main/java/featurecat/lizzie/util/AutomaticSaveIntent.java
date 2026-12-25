@@ -1,6 +1,8 @@
 package featurecat.lizzie.util;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
@@ -37,7 +39,7 @@ public final class AutomaticSaveIntent {
       if (moveNumber < 0) throw new IllegalArgumentException("Invalid move number");
       moves = record.getString("move-list");
     } catch (RuntimeException failure) {
-      throw new IOException("Invalid automatic-save intent: " + marker, failure);
+      throw new DamagedRecordException("Invalid automatic-save intent", marker, failure);
     }
   }
 
@@ -76,18 +78,50 @@ public final class AutomaticSaveIntent {
       return new AutomaticSaveIntent(marker, Files.readString(marker));
     } catch (NoSuchFileException absent) {
       return null;
+    } catch (CharacterCodingException notText) {
+      throw new DamagedRecordException("Invalid automatic-save intent", marker, notText);
     }
+  }
+
+  /**
+   * Called on the shared save worker once both records are kept elsewhere: a new save may replace
+   * either, whatever this intent said. One that cannot be read is renamed, not deleted.
+   */
+  public static void settle(Path workDirectory) throws IOException {
+    AutomaticSaveIntent intent;
+    try {
+      intent = read(workDirectory);
+    } catch (IOException unreadable) {
+      new DamagedRecordException("Unreadable automatic-save intent", marker(workDirectory), unreadable)
+          .setAside();
+      return;
+    }
+    if (intent != null) intent.clear();
   }
 
   public int index() { return index; }
 
-  /** Null means the intended replacement never arrived; the existing target stays untouched. */
+  /** Identifies the content that the record gets, see {@link AutomaticRecord#content}. */
+  public String content() { return digest; }
+
+  /**
+   * Null means the intended replacement never arrived; the existing target stays untouched. Every
+   * automatic record is written as UTF-8. One that is not may be the intended one with a bad byte.
+   */
   public String readMatchingSgf() throws IOException {
+    return matchingSgf(
+        AutomaticRecord.read(marker.getParent().resolve("autoGame" + index + ".sgf")));
+  }
+
+  /** The same for a record that was read already. */
+  String matchingSgf(AutomaticRecord record) throws IOException {
+    byte[] bytes = record.bytes();
+    if (bytes == null) return null;
     try {
-      String sgf = Files.readString(marker.getParent().resolve("autoGame" + index + ".sgf"));
-      return digest.equals(digest(sgf)) ? sgf : null;
-    } catch (NoSuchFileException absent) {
-      return null;
+      String sgf = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+      return digest.equals(record.content()) ? sgf : null;
+    } catch (CharacterCodingException damaged) {
+      throw new DamagedRecordException("Damaged intended automatic SGF", record.path(), damaged);
     }
   }
 
@@ -119,9 +153,12 @@ public final class AutomaticSaveIntent {
   }
 
   private static String digest(String sgf) {
+    return digest(sgf.getBytes(StandardCharsets.UTF_8));
+  }
+
+  static String digest(byte[] content) {
     try {
-      return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-          .digest(sgf.getBytes(StandardCharsets.UTF_8)));
+      return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content));
     } catch (NoSuchAlgorithmException impossible) {
       throw new IllegalStateException("SHA-256 is unavailable", impossible);
     }
