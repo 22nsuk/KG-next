@@ -116,6 +116,12 @@ public class Board {
   public int bestHeatMoveY;
   private ArrayList<Movelist> tempMovelistForSpin;
   public GroupInfo boardGroupInfo;
+
+  /**
+   * Stands for the game that a score counts. A newer record of the same game keeps it. Another game
+   * gets a new one, and so does the same game when it loses the position that a score counted.
+   */
+  private Object game = new Object();
   private boolean hasBigBranch = false;
   public boolean isExtremlySmallBoard = false;
   private boolean neverPassedInGame = true;
@@ -231,6 +237,7 @@ public class Board {
     private final boolean isTsumegoMode;
     private final BoardHistoryNode tsumegoNode;
     private final boolean isScored;
+    private final Object game;
 
     private ClearStateSnapshot(Board board) {
       owner = board;
@@ -264,6 +271,7 @@ public class Board {
       isTsumegoMode = board.isTusmegoMode;
       tsumegoNode = board.tsumegoNode;
       isScored = board.isScored();
+      game = board.game;
     }
   }
 
@@ -1301,6 +1309,7 @@ public class Board {
     root.updateSetupMetadata(null, SnapshotSetup.points(data, null));
     root.clearAnalysisAfterSetupEdit();
     if (hasStartStone) rebuildStartStoneList(data);
+    endScoreOfLostPosition();
   }
 
   /** Legacy move-list consumers need the occupied root points after an edit to its setup. */
@@ -3248,7 +3257,7 @@ public class Board {
                   50,
                   0));
       fixedHandicapHistory.setGameInfo(gameInfo);
-      endScoreOfReplacedGame();
+      leaveScoredGame();
       history = fixedHandicapHistory;
       setSetupMode(false);
       hasStartStone = false;
@@ -3298,7 +3307,7 @@ public class Board {
     List<extraMoveForTsumego> collectedExtraStones;
     EngineManager.OrdinaryLiveBoardForwardingIntent flattenIntent;
     synchronized (this) {
-      endScoreOfReplacedGame();
+      leaveScoredGame();
       history =
           new BoardHistoryList(
               BoardData.snapshot(
@@ -5150,7 +5159,7 @@ public class Board {
         diff = history.sync(source,
             geometryChanged || history.getGameInfo().rulesMetadataRevision() != scoringRevision);
         if (geometryChanged) {
-          endScoreOfReplacedGame();
+          leaveScoredGame();
           syncBoardDimensions(geometry.width(), geometry.height());
           cleanedittemp();
           setSetupMode(false);
@@ -5159,6 +5168,8 @@ public class Board {
           forceRefresh = true;
           forceRefresh2 = true;
           clearTsumegoStatus();
+        } else {
+          endScoreOfLostPosition();
         }
         if (geometryChanged || (previous != history.getData()
             && (!isEngineFollowTrialActive() || isEngineAlignmentPending()))) {
@@ -5230,6 +5241,7 @@ public class Board {
   public static final class GameStateSnapshot {
     private final Board owner;
     private BoardHistorySnapshot history;
+    private final Object game;
     private GameInfo setupEditGame;
     private BoardHistoryList onlineHistory;
     private final BoardHistoryList.TrialNumbering trialNumbering;
@@ -5250,6 +5262,7 @@ public class Board {
         Board board, BoardHistoryList.TrialNumbering trialNumbering, boolean captureTrialNumbering) {
       owner = board;
       history = board.history.copyForRestore(trialNumbering);
+      game = board.game;
       this.trialNumbering = captureTrialNumbering
           ? new BoardHistoryList.TrialNumbering(board.history) : null;
       zobristTables = Zobrist.captureTables();
@@ -5297,12 +5310,12 @@ public class Board {
   public void restoreGameState(GameStateSnapshot snapshot) {
     GameInfo info;
     synchronized (this) {
-      // Leaving a trial returns to the game it was played on, unless another record came meanwhile.
+      // Leaving a trial returns to the game it was played on, unless another game came meanwhile.
       boolean sameGame =
           snapshot != null
               && Lizzie.frame != null
               && Lizzie.frame.getTrialSnapshot() == snapshot
-              && snapshot.trialNumbering.appliesTo(history.getStart());
+              && snapshot.game == game;
       info = installGameState(snapshot, sameGame);
     }
     refreshRestoredGame(info);
@@ -5403,8 +5416,10 @@ public class Board {
       isTusmegoMode = snapshot.isTsumegoMode;
       tsumegoNode = snapshot.tsumegoNode;
       movelistRefreshEpoch++;
+      leaveScoredGame();
+      game = snapshot.game;
       // A game is opened and rolled back in one event, so the window of this score is still open.
-      if (snapshot.isScored) Lizzie.frame.isInScoreMode = true;
+      if (snapshot.isScored && isOnBoard(boardGroupInfo)) Lizzie.frame.isInScoreMode = true;
     }
     // The restored history owns the value; stale import text can otherwise reapply on mouse exit.
     // Update only the display, without changing game metadata, analysis, or engine state.
@@ -5467,10 +5482,11 @@ public class Board {
    * @param keepScore whether this is the scored game again, not an edit that changed its stones
    */
   private void installHistory(BoardHistoryList newList, boolean keepScore) {
-    // The score has one mark for each point, so it never fits a board of another size.
-    if (!keepScore || !matchesBoardSize(newList.getData().zobrist)) endScoreOfReplacedGame();
     movelistRefreshEpoch++;
     history = newList;
+    // The score has one mark for each point, so it never fits a board of another size.
+    if (!keepScore || !matchesBoardSize(newList.getData().zobrist)) leaveScoredGame();
+    else endScoreOfLostPosition();
     setSetupMode(false);
   }
 
@@ -5478,26 +5494,43 @@ public class Board {
     return geometry.width() == boardWidth && geometry.height() == boardHeight;
   }
 
-  /**
-   * Whether the score on display is of the game on this board. Every change of that game under the
-   * Board monitor keeps this true, or ends the score first.
-   */
+  /** Whether what this score counted is still in the game on this board. */
+  private synchronized boolean isOnBoard(GroupInfo score) {
+    return score != null && score.game == game;
+  }
+
   private boolean isScored() {
-    return Lizzie.board == this && Lizzie.frame != null && Lizzie.frame.isInScoreMode;
+    return Lizzie.board == this && Lizzie.frame != null && Lizzie.frame.isInScoreMode
+        && isOnBoard(boardGroupInfo);
   }
 
-  private void endScoreOfReplacedGame() {
-    if (isScored()) Lizzie.frame.endScoreOfReplacedGame();
+  /** Called under the Board monitor after the same game got a new, edited or corrected record. */
+  private void endScoreOfLostPosition() {
+    if (isScored() && !history.hasPosition(boardGroupInfo.oriStones)) leaveScoredGame();
+  }
+
+  /** Called under the Board monitor when the game or the counted position goes away. */
+  private void leaveScoredGame() {
+    boolean wasScored = isScored();
+    game = new Object();
+    if (wasScored) Lizzie.frame.endScoreOfReplacedGame();
   }
 
   /**
-   * Writes a confirmed score into its game. The click may have waited while another game took the
-   * board, and then the window no longer has the score on display.
+   * Whether this window has the score on display. A click may have waited while another game took
+   * the board. The window then has nothing to do with the game any more.
+   */
+  public synchronized boolean isScoredIn(ScoreResult window) {
+    return isScored() && boardGroupInfo.scoreResult == window;
+  }
+
+  /**
+   * Writes a confirmed score into its game.
    *
    * @return whether the result was written
    */
   public synchronized boolean recordScore(ScoreResult window, String result) {
-    if (!isScored() || boardGroupInfo == null || boardGroupInfo.scoreResult != window) return false;
+    if (!isScoredIn(window)) return false;
     history.getGameInfo().setResult(result);
     return true;
   }
@@ -5686,7 +5719,7 @@ public class Board {
     isPkBoardKataB = false;
     isPkBoardKataW = false;
     Lizzie.frame.resetTitle();
-    endScoreOfReplacedGame();
+    leaveScoredGame();
     hasStartStone = false;
     startStonelist = new ArrayList<Movelist>();
     movelistwr.clear();
@@ -5875,7 +5908,7 @@ public class Board {
         Lizzie.frame.readBoard.firstSync = true;
       }
       Lizzie.frame.resetTitle();
-      endScoreOfReplacedGame();
+      leaveScoredGame();
       LizzieFrame.winrateGraph.resetMaxScoreLead();
       hasStartStone = false;
       startStonelist = new ArrayList<Movelist>();
@@ -7411,62 +7444,65 @@ public class Board {
   }
 
   public void showGroupResult() {
-    Lizzie.frame.drawScore(boardGroupInfo);
+    GroupInfo groupInfo = boardGroupInfo;
+    if (!isOnBoard(groupInfo)) return;
+    Lizzie.frame.drawScore(groupInfo);
     int blackAlive = 0, blackPoint = 0, whiteAlive = 0, whitePoint = 0;
-    int blackCaptures = boardGroupInfo.blackCaptures;
-    int whiteCaptures = boardGroupInfo.whiteCaptures;
+    int blackCaptures = groupInfo.blackCaptures;
+    int whiteCaptures = groupInfo.whiteCaptures;
     double komi = getHistory().getGameInfo().getKomi();
-    for (int j = 0; j < boardHeight; j++) {
-      for (int i = 0; i < boardWidth; i++) {
-        if (!boardGroupInfo.groupStatus[i][j].isMarkedEmpty)
-          if (boardGroupInfo.groupStatus[i][j].value == 1) {
-            if (boardGroupInfo.oriStones[getIndex(i, j)] == Stone.BLACK) blackAlive++;
+    for (int j = 0; j < groupInfo.height; j++) {
+      for (int i = 0; i < groupInfo.width; i++) {
+        if (!groupInfo.groupStatus[i][j].isMarkedEmpty)
+          if (groupInfo.groupStatus[i][j].value == 1) {
+            if (groupInfo.oriStones[groupInfo.index(i, j)] == Stone.BLACK) blackAlive++;
             else {
-              if (boardGroupInfo.oriStones[getIndex(i, j)] == Stone.WHITE) blackCaptures++;
+              if (groupInfo.oriStones[groupInfo.index(i, j)] == Stone.WHITE) blackCaptures++;
               blackPoint++;
             }
-          } else if (boardGroupInfo.groupStatus[i][j].value == 2) {
-            if (boardGroupInfo.oriStones[getIndex(i, j)] == Stone.WHITE) whiteAlive++;
+          } else if (groupInfo.groupStatus[i][j].value == 2) {
+            if (groupInfo.oriStones[groupInfo.index(i, j)] == Stone.WHITE) whiteAlive++;
             else {
-              if (boardGroupInfo.oriStones[getIndex(i, j)] == Stone.BLACK) whiteCaptures++;
+              if (groupInfo.oriStones[groupInfo.index(i, j)] == Stone.BLACK) whiteCaptures++;
               whitePoint++;
             }
           }
       }
     }
-    if (boardGroupInfo.scoreResult == null) {
-      boardGroupInfo.scoreResult = new ScoreResult(Lizzie.frame);
-      boardGroupInfo.scoreResult.setScore(
+    if (groupInfo.scoreResult == null) {
+      groupInfo.scoreResult = new ScoreResult(Lizzie.frame);
+      groupInfo.scoreResult.setScore(
           blackAlive, blackPoint, whiteAlive, whitePoint, blackCaptures, whiteCaptures, komi);
-      boardGroupInfo.scoreResult.setVisible(true);
+      groupInfo.scoreResult.setVisible(true);
     } else {
-      boardGroupInfo.scoreResult.setScore(
+      groupInfo.scoreResult.setScore(
           blackAlive, blackPoint, whiteAlive, whitePoint, blackCaptures, whiteCaptures, komi);
-      boardGroupInfo.scoreResult.setVisible(true);
+      groupInfo.scoreResult.setVisible(true);
     }
   }
 
   public void toggleDeadStoneOrEmptyPoint(int coordX, int coordY) {
-    for (int j = 0; j < boardHeight; j++) {
-      for (int i = 0; i < boardWidth; i++) {
-        boardGroupInfo.groupStatus[i][j].hasCalculated = false;
+    GroupInfo groupInfo = boardGroupInfo;
+    if (!isOnBoard(groupInfo)) return;
+    for (int j = 0; j < groupInfo.height; j++) {
+      for (int i = 0; i < groupInfo.width; i++) {
+        groupInfo.groupStatus[i][j].hasCalculated = false;
       }
     }
-    if (boardGroupInfo == null) return;
-    if (boardGroupInfo.oriStones[getIndex(coordX, coordY)] == Stone.EMPTY) {
-      boardGroupInfo.groupStatus[coordX][coordY].isMarkedEmpty =
-          !boardGroupInfo.groupStatus[coordX][coordY].isMarkedEmpty;
+    if (groupInfo.oriStones[groupInfo.index(coordX, coordY)] == Stone.EMPTY) {
+      groupInfo.groupStatus[coordX][coordY].isMarkedEmpty =
+          !groupInfo.groupStatus[coordX][coordY].isMarkedEmpty;
     } else {
 
       toggleDeadStone(
-          coordX, coordY, boardGroupInfo, boardGroupInfo.oriStones[getIndex(coordX, coordY)]);
-      //    , boardGroupInfo.groupStatus[coordX][coordY].isMarkedDead);
-      for (int j = 0; j < boardHeight; j++) {
-        for (int i = 0; i < boardWidth; i++) {
-          boardGroupInfo.groupStatus[i][j].hasCalculated = false;
+          coordX, coordY, groupInfo, groupInfo.oriStones[groupInfo.index(coordX, coordY)]);
+      //    , groupInfo.groupStatus[coordX][coordY].isMarkedDead);
+      for (int j = 0; j < groupInfo.height; j++) {
+        for (int i = 0; i < groupInfo.width; i++) {
+          groupInfo.groupStatus[i][j].hasCalculated = false;
         }
       }
-      reCalculateGroupInfo(boardGroupInfo);
+      reCalculateGroupInfo(groupInfo);
     }
     showGroupResult();
   }
@@ -7474,22 +7510,22 @@ public class Board {
   private void toggleDeadStone(
       int i, int j, GroupInfo groupInfo, Stone oriStone) { // , boolean hasMarkedDead) {
     if (groupInfo.groupStatus[i][j].hasCalculated) return;
-    if (groupInfo.oriStones[getIndex(i, j)] == oriStone)
+    if (groupInfo.oriStones[groupInfo.index(i, j)] == oriStone)
       groupInfo.groupStatus[i][j].isMarkedDead = !groupInfo.groupStatus[i][j].isMarkedDead;
     //  else if (hasMarkedDead) return;
-    else if (groupInfo.oriStones[getIndex(i, j)] != Stone.EMPTY) return;
+    else if (groupInfo.oriStones[groupInfo.index(i, j)] != Stone.EMPTY) return;
     groupInfo.groupStatus[i][j].hasCalculated = true;
     if (i > 0) toggleDeadStone(i - 1, j, groupInfo, oriStone);
     if (j > 0) toggleDeadStone(i, j - 1, groupInfo, oriStone);
-    if (i < boardWidth - 1) toggleDeadStone(i + 1, j, groupInfo, oriStone);
-    if (j < boardHeight - 1) toggleDeadStone(i, j + 1, groupInfo, oriStone);
+    if (i < groupInfo.width - 1) toggleDeadStone(i + 1, j, groupInfo, oriStone);
+    if (j < groupInfo.height - 1) toggleDeadStone(i, j + 1, groupInfo, oriStone);
   }
 
   private void reCalculateGroupInfo(GroupInfo groupInfo) {
     Stone[] stones = groupInfo.oriStones;
-    for (int j = 0; j < boardHeight; j++) {
-      for (int i = 0; i < boardWidth; i++) {
-        Stone stoneHere = stones[getIndex(i, j)];
+    for (int j = 0; j < groupInfo.height; j++) {
+      for (int i = 0; i < groupInfo.width; i++) {
+        Stone stoneHere = stones[groupInfo.index(i, j)];
         if (stoneHere == Stone.BLACK) {
           if (groupInfo.groupStatus[i][j].isMarkedDead) groupInfo.groupStatus[i][j].value = 2;
           else groupInfo.groupStatus[i][j].value = 1;
@@ -7499,9 +7535,9 @@ public class Board {
         }
       }
     }
-    for (int j = 0; j < boardHeight; j++) {
-      for (int i = 0; i < boardWidth; i++) {
-        Stone stoneHere = stones[getIndex(i, j)];
+    for (int j = 0; j < groupInfo.height; j++) {
+      for (int i = 0; i < groupInfo.width; i++) {
+        Stone stoneHere = stones[groupInfo.index(i, j)];
         if (stoneHere == Stone.EMPTY) {
           if (!groupInfo.groupStatus[i][j].hasCalculated) {
             calculateBlankGroupStart(i, j, groupInfo);
@@ -7514,18 +7550,20 @@ public class Board {
   public void getGroupInfo() {
     if (boardGroupInfo != null)
       if (boardGroupInfo.scoreResult != null) boardGroupInfo.scoreResult.setVisible(false);
-    Stone[] stones = getHistory().getData().stones;
-    GroupInfo groupInfo = new GroupInfo();
-    groupInfo.oriStones = stones;
-    groupInfo.blackCaptures = getHistory().getData().blackCaptures;
-    groupInfo.whiteCaptures = getHistory().getData().whiteCaptures;
-    groupInfo.groupStatus = new GroupStatus[boardWidth][boardHeight];
-    // groupInfo.markedStatus = new GroupStatus[boardWidth][boardHeight];
-    for (int j = 0; j < boardHeight; j++) {
-      for (int i = 0; i < boardWidth; i++) {
+    countPoints();
+    showGroupResult();
+  }
+
+  /** The position, its count and the score mode belong together, whatever other threads do. */
+  synchronized void countPoints() {
+    GroupInfo groupInfo = new GroupInfo(game, boardWidth, boardHeight, getHistory().getData());
+    Stone[] stones = groupInfo.oriStones;
+    // groupInfo.markedStatus = new GroupStatus[groupInfo.width][groupInfo.height];
+    for (int j = 0; j < groupInfo.height; j++) {
+      for (int i = 0; i < groupInfo.width; i++) {
         groupInfo.groupStatus[i][j] = new GroupStatus();
         //  groupInfo.markedStatus[i][j] = new GroupStatus();
-        Stone stoneHere = stones[getIndex(i, j)];
+        Stone stoneHere = stones[groupInfo.index(i, j)];
         if (stoneHere == Stone.BLACK) {
           groupInfo.groupStatus[i][j].value = 1;
         } else if (stoneHere == Stone.WHITE) {
@@ -7533,9 +7571,9 @@ public class Board {
         }
       }
     }
-    for (int j = 0; j < boardHeight; j++) {
-      for (int i = 0; i < boardWidth; i++) {
-        Stone stoneHere = stones[getIndex(i, j)];
+    for (int j = 0; j < groupInfo.height; j++) {
+      for (int i = 0; i < groupInfo.width; i++) {
+        Stone stoneHere = stones[groupInfo.index(i, j)];
         if (stoneHere == Stone.EMPTY) {
           if (!groupInfo.groupStatus[i][j].hasCalculated) {
             calculateBlankGroupStart(i, j, groupInfo);
@@ -7544,7 +7582,7 @@ public class Board {
       }
     }
     boardGroupInfo = groupInfo;
-    showGroupResult();
+    Lizzie.frame.isInScoreMode = true;
   }
 
   private void calculateBlankGroupStart(int i, int j, GroupInfo groupInfo) {
@@ -7558,22 +7596,22 @@ public class Board {
     if (groupInfo.groupHasNextB && !groupInfo.groupHasNextW) shouldSetB = true;
     if (groupInfo.groupHasNextW && !groupInfo.groupHasNextB) shouldSetW = true;
     if (shouldSetB) {
-      for (int m = 0; m < boardHeight; m++) {
-        for (int n = 0; n < boardWidth; n++) {
+      for (int m = 0; m < groupInfo.height; m++) {
+        for (int n = 0; n < groupInfo.width; n++) {
           if (groupInfo.groupStatus[n][m].gourpIndex == groupInfo.maxGoupIndex)
             groupInfo.groupStatus[n][m].value = 1;
         }
       }
     } else if (shouldSetW) {
-      for (int m = 0; m < boardHeight; m++) {
-        for (int n = 0; n < boardWidth; n++) {
+      for (int m = 0; m < groupInfo.height; m++) {
+        for (int n = 0; n < groupInfo.width; n++) {
           if (groupInfo.groupStatus[n][m].gourpIndex == groupInfo.maxGoupIndex)
             groupInfo.groupStatus[n][m].value = 2;
         }
       }
     } else {
-      for (int m = 0; m < boardHeight; m++) {
-        for (int n = 0; n < boardWidth; n++) {
+      for (int m = 0; m < groupInfo.height; m++) {
+        for (int n = 0; n < groupInfo.width; n++) {
           if (groupInfo.groupStatus[n][m].gourpIndex == groupInfo.maxGoupIndex)
             groupInfo.groupStatus[n][m].value = 0;
         }
@@ -7583,13 +7621,13 @@ public class Board {
 
   private void calculateBlankGroup(int i, int j, GroupInfo groupInfo) {
     if (groupInfo.groupStatus[i][j].hasCalculated
-        || groupInfo.oriStones[getIndex(i, j)] != Stone.EMPTY) return;
+        || groupInfo.oriStones[groupInfo.index(i, j)] != Stone.EMPTY) return;
     groupInfo.groupStatus[i][j].hasCalculated = true;
     groupInfo.groupStatus[i][j].gourpIndex = groupInfo.maxGoupIndex;
     boolean hasNextB = false;
     boolean hasNextW = false;
     if (i > 0) {
-      Stone here = groupInfo.oriStones[getIndex(i - 1, j)];
+      Stone here = groupInfo.oriStones[groupInfo.index(i - 1, j)];
       if (here == Stone.BLACK) {
         if (groupInfo.groupStatus[i - 1][j].isMarkedDead) hasNextW = true;
         else hasNextB = true;
@@ -7599,7 +7637,7 @@ public class Board {
       }
     }
     if (j > 0) {
-      Stone here = groupInfo.oriStones[getIndex(i, j - 1)];
+      Stone here = groupInfo.oriStones[groupInfo.index(i, j - 1)];
       if (here == Stone.BLACK) {
         if (groupInfo.groupStatus[i][j - 1].isMarkedDead) hasNextW = true;
         else hasNextB = true;
@@ -7608,8 +7646,8 @@ public class Board {
         else hasNextW = true;
       }
     }
-    if (i < boardWidth - 1) {
-      Stone here = groupInfo.oriStones[getIndex(i + 1, j)];
+    if (i < groupInfo.width - 1) {
+      Stone here = groupInfo.oriStones[groupInfo.index(i + 1, j)];
       if (here == Stone.BLACK) {
         if (groupInfo.groupStatus[i + 1][j].isMarkedDead) hasNextW = true;
         else hasNextB = true;
@@ -7618,8 +7656,8 @@ public class Board {
         else hasNextW = true;
       }
     }
-    if (j < boardHeight - 1) {
-      Stone here = groupInfo.oriStones[getIndex(i, j + 1)];
+    if (j < groupInfo.height - 1) {
+      Stone here = groupInfo.oriStones[groupInfo.index(i, j + 1)];
       if (here == Stone.BLACK) {
         if (groupInfo.groupStatus[i][j + 1].isMarkedDead) hasNextW = true;
         else hasNextB = true;
@@ -7632,8 +7670,8 @@ public class Board {
     if (hasNextW) groupInfo.groupHasNextW = true;
     if (i > 0) calculateBlankGroup(i - 1, j, groupInfo);
     if (j > 0) calculateBlankGroup(i, j - 1, groupInfo);
-    if (i < boardWidth - 1) calculateBlankGroup(i + 1, j, groupInfo);
-    if (j < boardHeight - 1) calculateBlankGroup(i, j + 1, groupInfo);
+    if (i < groupInfo.width - 1) calculateBlankGroup(i + 1, j, groupInfo);
+    if (j < groupInfo.height - 1) calculateBlankGroup(i, j + 1, groupInfo);
   }
 
   public void setBigBranch() {

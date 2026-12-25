@@ -855,6 +855,18 @@ public class BoardHistoryList {
     return head.getData().stones;
   }
 
+  /** Whether any node of this record has exactly these stones. */
+  boolean hasPosition(Stone[] stones) {
+    ArrayDeque<BoardHistoryNode> pending = new ArrayDeque<>();
+    pending.push(getStart());
+    while (!pending.isEmpty()) {
+      BoardHistoryNode node = pending.pop();
+      if (Arrays.equals(node.getData().stones, stones)) return true;
+      node.getVariations().forEach(pending::push);
+    }
+    return false;
+  }
+
   public Optional<int[]> getLastMove() {
     return head.getData().lastMove;
   }

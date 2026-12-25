@@ -18063,7 +18063,6 @@ public class LizzieFrame extends JFrame {
   public void startFinalScore() {
     ponderStatusBeforeScore = Lizzie.leelaz.isPondering();
     if (ponderStatusBeforeScore) Lizzie.leelaz.togglePonder();
-    isInScoreMode = true;
     clearVariationPreviews();
     Lizzie.board.getGroupInfo();
     clearKataEstimate();

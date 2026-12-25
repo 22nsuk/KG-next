@@ -68,8 +68,7 @@ public class ScoreResult extends JDialog {
     addWindowListener(
         new WindowAdapter() {
           public void windowClosing(WindowEvent e) {
-            setVisible(false);
-            Lizzie.frame.endFinalScore();
+            leave(Lizzie.frame::endFinalScore);
           }
         });
     try {
@@ -218,8 +217,7 @@ public class ScoreResult extends JDialog {
     btnRecalculate.addActionListener(
         new ActionListener() {
           public void actionPerformed(ActionEvent e) {
-            setVisible(false);
-            Lizzie.frame.startFinalScore();
+            leave(Lizzie.frame::startFinalScore);
           }
         });
 
@@ -253,10 +251,15 @@ public class ScoreResult extends JDialog {
     btnClose.addActionListener(
         new ActionListener() {
           public void actionPerformed(ActionEvent e) {
-            setVisible(false);
-            Lizzie.frame.endFinalScore();
+            leave(Lizzie.frame::endFinalScore);
           }
         });
+  }
+
+  /** The score mode, the analysis and the board belong to the game whose score is on display. */
+  private void leave(Runnable next) {
+    setVisible(false);
+    if (Lizzie.board.isScoredIn(this)) next.run();
   }
 
   public void setScore(
