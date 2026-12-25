@@ -180,7 +180,7 @@ class AutomaticRecordKeepingTest {
     assertKept(FIRST, "NEWER", damaged);
   }
 
-  /** An engine that starts sets its size, and an empty board loses its comment. Or a game arrives. */
+  /** Another thread changes the size, and an empty board loses its comment. Or a game arrives. */
   @ParameterizedTest
   @CsvSource({"1, false", "2, false", "1, true", "2, true"})
   void aBoardThatChangesDuringASaveReplacesNoGameWithNothing(int slot, boolean filled)
@@ -199,7 +199,7 @@ class AutomaticRecordKeepingTest {
       if (!filled) start.comment = "note";
       Lizzie.board.setHistory(new BoardHistoryList(start));
       var game = SGFParser.parseSgf("(;SZ[5]C[ARRIVED];B[aa])", true);
-      board.change = filled ? () -> board.setHistory(game) : () -> board.reopenOnlyBoardIfEmpty(13, 13);
+      board.change = filled ? () -> board.setHistory(game) : () -> board.reopenOnlyBoard(13, 13);
       board.stepsLeft = step;
       assertTrue(frame.saveAutoGame(slot), "step " + step);
       interrupted = board.stepsLeft == 0;

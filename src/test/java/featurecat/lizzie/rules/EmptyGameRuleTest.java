@@ -1,6 +1,8 @@
 package featurecat.lizzie.rules;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import featurecat.lizzie.ConfigTestHelper;
@@ -51,6 +53,9 @@ class EmptyGameRuleTest {
       })
   void nothingOnEitherSide(String fields) throws Exception {
     assertVerdict(fields, true);
+    // A placeholder shows that a sync has begun.
+    boolean synced = !Lizzie.board.getHistory().getStart().getVariations().isEmpty();
+    assertEquals(!synced, takesTheSizeOfAnEngine(), fields);
   }
 
   @ParameterizedTest
@@ -66,6 +71,9 @@ class EmptyGameRuleTest {
       })
   void somethingOnBothSides(String fields) throws Exception {
     assertVerdict(fields, false);
+    String before = SGFParser.saveToString(false);
+    assertFalse(takesTheSizeOfAnEngine(), "an engine must not drop " + fields);
+    assertEquals(before, SGFParser.saveToString(false));
   }
 
   /**
@@ -240,6 +248,14 @@ class EmptyGameRuleTest {
     assertEquals(
         "board " + nothing + ", record " + nothing,
         "board " + boardHoldsNoGame() + ", record " + record[0], sgf);
+  }
+
+  private static boolean takesTheSizeOfAnEngine() {
+    BoardHistoryList before = Lizzie.board.getHistory();
+    int[] size = Lizzie.board.reopenOnlyBoardIfEmpty(13, 13);
+    boolean replaced = Lizzie.board.getHistory() != before;
+    assertArrayEquals(replaced ? new int[] {13, 13} : new int[] {5, 5}, size);
+    return replaced;
   }
 
   private static boolean boardHoldsNoGame() throws Exception {
