@@ -7937,7 +7937,7 @@ public class EngineManager {
         recovery.board.resendMoveToEachEngine(primary, secondary, primary::endMissedMoveRestore);
       }
     } finally {
-      if (!handedOver) primary.endMissedMoveRestore();
+      if (!handedOver) primary.endMissedMoveRestore(recovered);
     }
   }
 
@@ -16250,6 +16250,8 @@ public class EngineManager {
             }
             if (current) {
               onSuccess.run();
+              // The engines have confirmed the board, and the switch has let go of them.
+              AwaitedEngineMove.askAgainIfUnanswered();
               return;
             }
             // A final-fence callback may run on the reader. Catch-up performs GTP off that thread.
@@ -16426,7 +16428,7 @@ public class EngineManager {
         board.resendMoveToSecondary(
             previousEngine,
             () -> {
-              mirrorEngine.endMissedMoveRestore();
+              mirrorEngine.endMissedMoveRestore(true);
               // The restore ends the search of the secondary, which copies that of the primary.
               mirrorEngine.ponderAfterComparisonRestartIfAnalysisControlAllows(previousEngine);
             });
@@ -16441,9 +16443,10 @@ public class EngineManager {
      */
     private void restorePairAfterFailedSecondary() {
       boolean handedOver = false;
+      boolean missedNothing = false;
       try {
         synchronized (board) {
-          boolean missedNothing =
+          missedNothing =
               mirrorFrame == null
                   || (!mirrorMayDiffer && mirrorFrame.matches(BoardFrame.capture(board)));
           if (missedNothing
@@ -16461,7 +16464,7 @@ public class EngineManager {
           previousSecondaryRestored = secondary == previousEngine;
         }
       } finally {
-        if (!handedOver) mirrorEngine.endMissedMoveRestore();
+        if (!handedOver) mirrorEngine.endMissedMoveRestore(missedNothing);
       }
     }
 

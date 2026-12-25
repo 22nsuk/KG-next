@@ -43,6 +43,15 @@ public class EngineCountDown {
     kata_Fisher_capped,
   }
 
+  /** What the engine was told for its current move, and where the clock stood then. */
+  private TimeLeftValue moveStart;
+
+  private int moveStartMainSeconds;
+  private int moveStartCountDownSeconds;
+  private int moveStartCountDownTimes;
+  private float moveStartMainSecondsF;
+  private float moveStartCountDownSecondsF;
+
   private static final class TimeLeftValue {
     private final int integralSeconds;
     private final float fractionalSeconds;
@@ -282,6 +291,38 @@ public class EngineCountDown {
       return;
     }
     value.send(target, targetColor, isDuringMove);
+  }
+
+  /**
+   * Tells the time for one move to the engine that is to play it. An engine that takes over the
+   * same move gets the time the move began with: neither the switch nor the search that is lost
+   * costs time, and the move is counted once.
+   */
+  public void sendTimeLeftTo(Leelaz target, boolean sameMoveAgain) {
+    TimeLeftValue value;
+    String targetColor;
+    synchronized (this) {
+      engine = target;
+      if (sameMoveAgain && moveStart != null) {
+        currentMainSeconds = moveStartMainSeconds;
+        currentCountDownSeconds = moveStartCountDownSeconds;
+        currentCountDownTimes = moveStartCountDownTimes;
+        currentMainSecondsF = moveStartMainSecondsF;
+        currentCountDownSecondsF = moveStartCountDownSecondsF;
+      } else {
+        moveStart = claimTimeLeftValue();
+        moveStartMainSeconds = currentMainSeconds;
+        moveStartCountDownSeconds = currentCountDownSeconds;
+        moveStartCountDownTimes = currentCountDownTimes;
+        moveStartMainSecondsF = currentMainSecondsF;
+        moveStartCountDownSecondsF = currentCountDownSecondsF;
+      }
+      value = moveStart;
+      targetColor = color;
+    }
+    if (value != null && target != null && targetColor != null) {
+      value.send(target, targetColor, false);
+    }
   }
 
   /** Returns whether this frozen clock belongs to the expected participant and color. */

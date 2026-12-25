@@ -1921,9 +1921,11 @@ public class Board {
   /**
    * Restores the engines of a pair one after the other, so that neither depends on the answers of
    * the other. The secondary, if there is one to restore, goes first: the analysis that the restore
-   * of the primary resumes is copied to it. {@code settled} runs once, when both are done.
+   * of the primary resumes is copied to it. {@code settled} runs once, when both are done: with true
+   * if the primary has confirmed the board.
    */
-  public void resendMoveToEachEngine(Leelaz primary, Leelaz secondary, Runnable settled) {
+  public void resendMoveToEachEngine(
+      Leelaz primary, Leelaz secondary, Consumer<Boolean> settled) {
     long generation = Lizzie.capturePrimaryEngineGeneration(primary);
     Runnable restorePrimary =
         () -> {
@@ -1931,23 +1933,23 @@ public class Board {
               isCapturedEngineReady(primary)
                   && Lizzie.capturePrimaryEngineGeneration(primary) == generation;
           if (current) resendMoveToEngineAlone(primary, settled);
-          else settled.run();
+          else settled.accept(false);
         };
     if (secondary == null) restorePrimary.run();
-    else resendMoveToEngineAlone(secondary, restorePrimary);
+    else resendMoveToEngineAlone(secondary, confirmed -> restorePrimary.run());
   }
 
   /** Restores the secondary of a pair whose primary has the board already. */
   public void resendMoveToSecondary(Leelaz secondary, Runnable settled) {
-    resendMoveToEngineAlone(secondary, settled);
+    resendMoveToEngineAlone(secondary, confirmed -> settled.run());
   }
 
   /**
    * Restores one engine without the other one of the pair, and reads only its answers. If the board
-   * changes before the engine has confirmed it, the new one follows. {@code settled} runs once,
-   * when the engine has confirmed the board or no restore can bring it there.
+   * changes before the engine has confirmed it, the new one follows. {@code settled} runs once: with
+   * true when the engine has confirmed the board, with false when no restore can bring it there.
    */
-  private void resendMoveToEngineAlone(Leelaz engine, Runnable settled) {
+  private void resendMoveToEngineAlone(Leelaz engine, Consumer<Boolean> settled) {
     boolean queued = false;
     try {
       // In the queue even off the event thread: what navigation has queued starts from the board
@@ -1964,15 +1966,16 @@ public class Board {
         }
       }
     } finally {
-      if (!queued) settled.run();
+      if (!queued) settled.accept(false);
     }
   }
 
   private void restoreEngineAlone(
-      Leelaz engine, HistoryNavigationRestore restore, Runnable settled) {
+      Leelaz engine, HistoryNavigationRestore restore, Consumer<Boolean> settled) {
     boolean again = false;
+    boolean confirmed = false;
     try {
-      boolean confirmed = !restore.execute() && !restore.skipSuccessfulDisposition;
+      confirmed = !restore.execute() && !restore.skipSuccessfulDisposition;
       synchronized (this) {
         again =
             !restore.capturedPrimaryIsCurrent()
@@ -1983,7 +1986,7 @@ public class Board {
     } catch (RuntimeException failure) {
       SwingUtilities.invokeLater(() -> showHistoryRestoreFailure(failure));
     } finally {
-      if (!again) settled.run();
+      if (!again) settled.accept(confirmed);
     }
     if (again) {
       try {
