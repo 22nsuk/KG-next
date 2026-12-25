@@ -1895,11 +1895,30 @@ public class Board {
   }
 
   /**
-   * Restores the primary without the other engine of the pair, and reads only its answers. If the
-   * board changes before the primary has confirmed it, the new one follows. {@code settled} runs
-   * once, when the primary has confirmed the board or no restore can bring it there.
+   * Restores the engines of a pair one after the other, so that neither depends on the answers of
+   * the other. The secondary, if there is one to restore, goes first: the analysis that the restore
+   * of the primary resumes is copied to it. {@code settled} runs once, when both are done.
    */
-  public void resendMoveToPrimaryAlone(Leelaz primary, Runnable settled) {
+  public void resendMoveToEachEngine(Leelaz primary, Leelaz secondary, Runnable settled) {
+    long generation = Lizzie.capturePrimaryEngineGeneration(primary);
+    Runnable restorePrimary =
+        () -> {
+          boolean current =
+              isCapturedEngineReady(primary)
+                  && Lizzie.capturePrimaryEngineGeneration(primary) == generation;
+          if (current) resendMoveToEngineAlone(primary, settled);
+          else settled.run();
+        };
+    if (secondary == null) restorePrimary.run();
+    else resendMoveToEngineAlone(secondary, restorePrimary);
+  }
+
+  /**
+   * Restores one engine without the other one of the pair, and reads only its answers. If the board
+   * changes before the engine has confirmed it, the new one follows. {@code settled} runs once,
+   * when the engine has confirmed the board or no restore can bring it there.
+   */
+  private void resendMoveToEngineAlone(Leelaz engine, Runnable settled) {
     boolean queued = false;
     try {
       // In the queue even off the event thread: what navigation has queued starts from the board
@@ -1909,9 +1928,9 @@ public class Board {
             KataGoRuntimeHelper.isBenchmarkEngineSyncSuppressed()
                 ? null
                 : prepareEnginePositionRestore(
-                    primary, null, null, false, false, false, null, null);
+                    engine, null, null, false, false, false, null, null);
         if (restore != null) {
-          HISTORY_RESTORE_EXECUTOR.execute(() -> restorePrimaryAlone(primary, restore, settled));
+          HISTORY_RESTORE_EXECUTOR.execute(() -> restoreEngineAlone(engine, restore, settled));
           queued = true;
         }
       }
@@ -1920,17 +1939,16 @@ public class Board {
     }
   }
 
-  private void restorePrimaryAlone(
-      Leelaz primary, HistoryNavigationRestore restore, Runnable settled) {
+  private void restoreEngineAlone(
+      Leelaz engine, HistoryNavigationRestore restore, Runnable settled) {
     boolean again = false;
     try {
       boolean confirmed = !restore.execute() && !restore.skipSuccessfulDisposition;
       synchronized (this) {
         again =
             !restore.capturedPrimaryIsCurrent()
-                && Lizzie.board == this
-                && isCapturedPrimaryReady(primary)
-                && Lizzie.capturePrimaryEngineGeneration(primary) == restore.primaryEngineGeneration;
+                && isCapturedEngineReady(engine)
+                && Lizzie.capturePrimaryEngineGeneration(engine) == restore.primaryEngineGeneration;
       }
       if (confirmed && !again) restore.applySuccessfulDisposition();
     } catch (RuntimeException failure) {
@@ -1940,11 +1958,18 @@ public class Board {
     }
     if (again) {
       try {
-        resendMoveToPrimaryAlone(primary, settled);
+        resendMoveToEngineAlone(engine, settled);
       } catch (RuntimeException failure) {
         SwingUtilities.invokeLater(() -> showHistoryRestoreFailure(failure));
       }
     }
+  }
+
+  private boolean isCapturedEngineReady(Leelaz engine) {
+    return Lizzie.board == this
+        && (engine == Lizzie.leelaz2
+            ? engine.isStarted() && engine.isLoaded()
+            : isCapturedPrimaryReady(engine));
   }
 
   public void resendMoveToEngineFromCurrentRoot(Leelaz leelaz) {

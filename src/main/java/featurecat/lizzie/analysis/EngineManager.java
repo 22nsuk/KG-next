@@ -7840,6 +7840,8 @@ public class EngineManager {
       String failureDetail) {
     Runnable rollbackRuntimeStop = null;
     boolean recoveryCompleted = false;
+    // Begins before the primary is back, so it asks the secondary for no move in between.
+    recovery.engine.beginMissedMoveRestore();
     try {
       if (!isCurrentFailedRollbackRecovery(recovery)) {
         return;
@@ -7899,9 +7901,50 @@ public class EngineManager {
           if (rollbackRuntimeStop != null) {
             dispatchFailedEngineStop(rollbackRuntimeStop, recovery.failedSnapshot.token);
           }
+          boolean restoreSecondary = recoveryCompleted;
+          runFailedSwitchCleanup(
+              () -> restoreSecondaryAfterFailedPrimary(recovery, restoreSecondary));
         }
       }
     }
+  }
+
+  /**
+   * The secondary got no moves since the switch of the primary began. The previous primary has been
+   * restored without it, so that it comes back even if the secondary refuses the position.
+   */
+  private static void restoreSecondaryAfterFailedPrimary(
+      FailedRollbackRecovery recovery, boolean recovered) {
+    Leelaz primary = recovery.engine;
+    boolean handedOver = false;
+    try {
+      synchronized (recovery.board) {
+        Leelaz secondary = secondaryInUse();
+        if (!recovered
+            || secondary == null
+            || secondary == primary
+            || Lizzie.board != recovery.board
+            || Lizzie.leelaz != primary) {
+          return;
+        }
+        handedOver = true;
+        recovery.board.resendMoveToEachEngine(primary, secondary, primary::endMissedMoveRestore);
+      }
+    } finally {
+      if (!handedOver) primary.endMissedMoveRestore();
+    }
+  }
+
+  /** The secondary that follows the board, or null. */
+  private static Leelaz secondaryInUse() {
+    Leelaz secondary =
+        Lizzie.config != null && Lizzie.config.isDoubleEngineMode() ? Lizzie.leelaz2 : null;
+    return secondary != null
+            && secondary.hasGtpCapability()
+            && secondary.isStarted()
+            && secondary.isLoaded()
+        ? secondary
+        : null;
   }
 
   private void failRecoveredPrimaryFinalInitialization(
@@ -16302,7 +16345,7 @@ public class EngineManager {
           if (claim != null) {
             failure = runLifecycleCloseStep(failure, claim::abandonBeforeFence);
           }
-          if (restorePrimary) runFailedSwitchCleanup(this::restorePrimaryAfterFailedSecondary);
+          if (restorePrimary) runFailedSwitchCleanup(this::restorePairAfterFailedSecondary);
           closeFailure = failure;
           if (failure instanceof RuntimeException) {
             throw (RuntimeException) failure;
@@ -16345,11 +16388,12 @@ public class EngineManager {
     }
 
     /**
-     * While a secondary starts, the primary gets no moves: the restore brings them to both. If the
-     * start fails, there is no restore, and the primary would analyze and answer without them. The
-     * secondary may still run and refuse a position, so this restore is the primary's alone.
+     * While a secondary starts, no engine gets a move: the restore brings them to the pair. If the
+     * start fails, there is no restore, and the primary would analyze and answer without them, and
+     * so would the secondary that is back in use. The one that failed may still run and refuse a
+     * position, so it gets none.
      */
-    private void restorePrimaryAfterFailedSecondary() {
+    private void restorePairAfterFailedSecondary() {
       boolean handedOver = false;
       try {
         synchronized (board) {
@@ -16362,8 +16406,12 @@ public class EngineManager {
               || !mirrorEngine.isLoaded()) {
             return;
           }
+          Leelaz secondary = secondaryInUse();
           handedOver = true;
-          board.resendMoveToPrimaryAlone(mirrorEngine, mirrorEngine::endMissedMoveRestore);
+          board.resendMoveToEachEngine(
+              mirrorEngine,
+              secondary == targetEngine ? null : secondary,
+              mirrorEngine::endMissedMoveRestore);
         }
       } finally {
         if (!handedOver) mirrorEngine.endMissedMoveRestore();

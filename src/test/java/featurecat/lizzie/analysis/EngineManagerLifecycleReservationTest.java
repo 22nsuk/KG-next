@@ -1593,6 +1593,110 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** The secondary runs all the time, but no engine gets a move while another one starts. */
+  @ParameterizedTest
+  @CsvSource({
+    "secondary, moves, takes it", "primary, moves, takes it",
+    "secondary, position, takes it", "primary, position, takes it",
+    // The primary does not depend on it.
+    "secondary, position, refuses it", "primary, position, refuses it"
+  })
+  void theSecondaryInUseGetsTheMoveAfterASwitchFailed(
+      String failing, String board, String secondaryAnswer,
+      @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    boolean main = failing.equals("primary");
+    boolean refuses = secondaryAnswer.equals("refuses it");
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.state.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
+      Map<String, OrderedStartLeelaz> created = pair.orderStarts();
+      pair.replaceBoth("A", "B", "C");
+      Path log = Files.createFile(root.resolve("secondary.log"));
+      OrderedStartLeelaz secondary = created.get("C");
+      String java = pair.command.substring(0, pair.command.indexOf(" -cp "));
+      secondary.setEngineCommand(
+          refuses
+              ? java + " \"" + rulesEngine(root, "refuses positions too") + "\""
+              : pair.command.replace(pair.state.commandLog.toString(), log.toString()));
+      pair.choose("C", false);
+      Leelaz primary = Lizzie.leelaz;
+      assertSame(secondary, Lizzie.leelaz2);
+      if (board.equals("position")) {
+        BoardData start = BoardData.empty(19, 19);
+        start.stones[0] = Stone.BLACK;
+        Lizzie.board.setHistory(new BoardHistoryList(start));
+      }
+      OrderedStartLeelaz started = created.get("B");
+      Thread request = new Thread(() -> pair.manager.switchEngine(1, main));
+      request.start();
+      assertTrue(started.startRequested.await(10, TimeUnit.SECONDS));
+      CountDownLatch mayRestore = new CountDownLatch(1);
+      RunningPair.restoreQueue()
+          .submit(
+              () -> {
+                mayRestore.await();
+                return null;
+              });
+      try {
+        try {
+          synchronized (Lizzie.board) {
+            Lizzie.board.getHistory().add(moveNode(2, 2, Stone.BLACK, false, 1));
+          }
+          started.setEngineCommand(root.resolve("missing").toString());
+        } finally {
+          started.mayStart.countDown();
+          request.join();
+        }
+        awaitCondition(
+            () ->
+                pair.manager.engineSwitchUiSnapshot(main).phase()
+                        == EngineManager.EngineSwitchUiPhase.FAILED
+                    && Lizzie.leelaz == primary
+                    && primary.isLoaded()
+                    && !primary.hasExclusiveGtpWorkInProgress()
+                    && !RunningPair.isBeingSynchronized(primary));
+        assertSame(secondary, Lizzie.leelaz2);
+        assertTrue(secondary.isLoaded());
+        primary.isKatago = secondary.isKatago = false;
+        // The secondary gets a copy of the request, and does not have the move yet.
+        assertFalse(primary.genmove("W", false));
+      } finally {
+        mayRestore.countDown();
+      }
+      RunningPair.askUntilAccepted(() -> primary.genmove("W", false));
+      awaitCondition(() -> pair.timesSent("genmove W") == 1);
+      List<String> expected = List.of("play B C17", "genmove W");
+      assertEquals(expected, pair.movesSentSinceTheLastClear());
+      if (!refuses) {
+        awaitCondition(() -> RunningPair.timesSent(log, "genmove W") == 1);
+        assertEquals(expected, RunningPair.movesSentSinceTheLastClear(log));
+      }
+      assertSame(primary, Lizzie.leelaz);
+    }
+  }
+
+  /** A restore stops the search of the secondary, so it must not come without a reason. */
+  @Test
+  void theSecondaryInUseIsLeftAloneIfItMissedNothing(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.state.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
+      Map<String, OrderedStartLeelaz> created = pair.orderStarts();
+      pair.replaceBoth("A", "B", "C");
+      pair.choose("C", false);
+      created.get("B").setEngineCommand(root.resolve("missing").toString());
+      created.get("B").mayStart.countDown();
+      Leelaz secondary = Lizzie.leelaz2;
+      pair.settle("komi 4.5");
+      long sent = pair.timesSent("clear_board");
+      pair.failToSwitch(1, false);
+      awaitCondition(() -> !RunningPair.isBeingSynchronized(Lizzie.leelaz));
+      assertSame(secondary, Lizzie.leelaz2);
+      pair.settle("komi 5.5");
+      assertEquals(sent, pair.timesSent("clear_board"));
+    }
+  }
+
   /** The pair would fail as a whole, and with it the primary. */
   @Test
   void aSecondaryWhoseCommandWasClearedIsNotStartedAgain(
@@ -2473,8 +2577,12 @@ class EngineManagerLifecycleReservationTest {
 
     /** What the primary was told and asked for, in order, since it was last given a board anew. */
     private List<String> movesSentSinceTheLastClear() throws IOException {
+      return movesSentSinceTheLastClear(state.commandLog);
+    }
+
+    private static List<String> movesSentSinceTheLastClear(Path log) throws IOException {
       List<String> sent =
-          Files.readAllLines(state.commandLog).stream()
+          Files.readAllLines(log).stream()
               .map(line -> line.replaceFirst("^\\d+ ", ""))
               .toList();
       return sent.subList(sent.lastIndexOf("clear_board") + 1, sent.size()).stream()
@@ -2491,7 +2599,11 @@ class EngineManagerLifecycleReservationTest {
     }
 
     private long timesSent(String command) {
-      try (Stream<String> sent = Files.lines(state.commandLog)) {
+      return timesSent(state.commandLog, command);
+    }
+
+    private static long timesSent(Path log, String command) {
+      try (Stream<String> sent = Files.lines(log)) {
         return sent.filter(line -> line.replaceFirst("^\\d+ ", "").equals(command)).count();
       } catch (IOException failure) {
         throw new java.io.UncheckedIOException(failure);
