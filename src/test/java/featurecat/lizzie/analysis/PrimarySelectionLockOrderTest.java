@@ -8,6 +8,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import featurecat.lizzie.Config;
 import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.enginegame.EngineGamePlans;
+import featurecat.lizzie.gui.GtpConsolePane;
 import java.io.ByteArrayOutputStream;
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
@@ -31,11 +33,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 /**
  * The owner of PRIMARY may take the engine selection to write a command, so a thread that holds the
- * selection must not wait for PRIMARY.
+ * selection must not wait for PRIMARY. The owner itself must not wait for a lock whose holder may
+ * need PRIMARY, and nobody waits for the authority while holding the selection.
  */
 class PrimarySelectionLockOrderTest {
   /** What another thread does while a restore owns PRIMARY. */
@@ -57,6 +61,18 @@ class PrimarySelectionLockOrderTest {
     ANALYSIS_ADMISSION
   }
 
+  /** What another thread holds while it needs a lock that a second thread may own. */
+  enum Holder {
+    /** The reader plays a move for the engine from inside the analysis fence. */
+    ANALYSIS_FENCE,
+    /** A move of an engine game is committed under the lock of the game. */
+    GAME,
+    /** A finished game changes PRIMARY under the lock of its window, which the next one needs. */
+    GAME_WINDOW,
+    /** The answer to a manual request is played while its presentation keeps the authority. */
+    PRESENTATION
+  }
+
   @TempDir Path tempDir;
 
   static Stream<Arguments> cases() {
@@ -67,19 +83,31 @@ class PrimarySelectionLockOrderTest {
   @ParameterizedTest
   @MethodSource("cases")
   void selectionHolderNeverBlocksTheOwnerOfPrimary(Rival rival, Owner owner) throws Exception {
+    probe(rival.name(), owner.name());
+  }
+
+  @ParameterizedTest
+  @EnumSource(Holder.class)
+  void theHolderOfAnOuterLockGetsPastTheOtherThread(Holder holder) throws Exception {
+    probe(holder.name());
+  }
+
+  private void probe(String... step) throws Exception {
     // A deadlock would keep both locks for the rest of the test run, so it gets its own process.
     Path output = tempDir.resolve("probe.log");
-    Process child =
-        new ProcessBuilder(
+    List<String> command =
+        new ArrayList<>(
+            List.of(
                 Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "-ea",
                 "-Djava.awt.headless=true",
                 "-cp",
                 System.getProperty("java.class.path"),
                 Probe.class.getName(),
-                rival.name(),
-                owner.name(),
-                tempDir.toString())
+                tempDir.toString()));
+    command.addAll(List.of(step));
+    Process child =
+        new ProcessBuilder(command)
             .redirectErrorStream(true)
             .redirectOutput(output.toFile())
             .start();
@@ -102,6 +130,31 @@ class PrimarySelectionLockOrderTest {
     assertFalse(EngineManager.holdsEngineSelection());
   }
 
+  @Test
+  void waitingInTheWrongOrderFailsEvenWithoutContention() throws Exception {
+    Leelaz primary = Lizzie.leelaz;
+    long generation = Lizzie.capturePrimaryEngineGeneration(primary);
+    for (String outer :
+        List.of("ENGINE_GAME_ANALYSIS_OUTPUT_MUTATION_LOCK", "ENGINE_GAME_UI_MUTATION_LOCK")) {
+      ReentrantLock lock = lock(outer);
+      assertThrows(
+          AssertionError.class,
+          () -> Lizzie.runIfPrimaryEngine(primary, generation, lock::lock),
+          outer);
+      assertFalse(lock.isHeldByCurrentThread(), outer);
+    }
+    synchronized (selectionLock()) {
+      assertThrows(
+          AssertionError.class, () -> Lizzie.runWithEngineAuthorityMutation(() -> null));
+    }
+  }
+
+  private static ReentrantLock lock(String name) throws ReflectiveOperationException {
+    Field field = EngineManager.class.getDeclaredField(name);
+    field.setAccessible(true);
+    return (ReentrantLock) field.get(null);
+  }
+
   private static String read(Path file) {
     try {
       return Files.readString(file);
@@ -119,7 +172,8 @@ class PrimarySelectionLockOrderTest {
   public static final class Probe {
     public static void main(String[] args) {
       try {
-        run(Rival.valueOf(args[0]), Owner.valueOf(args[1]), Path.of(args[2]));
+        if (args.length == 2) run(Holder.valueOf(args[1]), Path.of(args[0]));
+        else run(Rival.valueOf(args[1]), Owner.valueOf(args[2]), Path.of(args[0]));
         System.exit(0);
       } catch (Throwable failure) {
         failure.printStackTrace();
@@ -183,11 +237,7 @@ class PrimarySelectionLockOrderTest {
           thread(
               "acceptance",
               failure,
-              () -> {
-                synchronized (selectionLock()) {
-                  Lizzie.runWithEngineAuthorityMutation(() -> null);
-                }
-              });
+              () -> changeEngineAuthority(() -> null));
       restore.start();
       await(owned);
       selector.start();
@@ -197,9 +247,195 @@ class PrimarySelectionLockOrderTest {
       acceptance.start();
       awaitSettled(acceptance);
       write.countDown();
-      List<Thread> started = List.of(restore, selector, presentation, acceptance);
-      for (Thread thread : started) thread.join(TimeUnit.SECONDS.toMillis(5));
+      join(failure, restore, selector, presentation, acceptance);
+      assertEquals(true, changed.get(), "the other thread's step was lost");
+      assertEquals(
+          owner == Owner.POSITION_COMMAND,
+          written.toString(StandardCharsets.UTF_8).contains("play B D4"));
+      Leelaz expected =
+          switch (rival) {
+            case INSTALL_PRIMARY, PUBLISH_PRIMARY, CHANGE_UNDER_ANALYSIS_FENCE -> target;
+            case ROLL_BACK_PRIMARY -> null;
+            default -> current;
+          };
+      assertEquals(expected, Lizzie.leelaz);
+    }
 
+    private static void run(Holder holder, Path directory) throws Exception {
+      Lizzie.config = config(directory);
+      ByteArrayOutputStream written = new ByteArrayOutputStream();
+      Leelaz current = engine(written);
+      Leelaz target = engine(new ByteArrayOutputStream());
+      EngineManager manager = new EngineManager(List.of(current, target));
+      Lizzie.engineManager = manager;
+      Lizzie.setPrimaryEngine(current);
+      long generation = Lizzie.capturePrimaryEngineGeneration(current);
+      EngineManager.EngineGameOwnerTransaction game =
+          holder == Holder.GAME
+              ? EngineManager.beginEngineGameTransaction(
+                  manager, EngineGamePlans.harness(0, 1, true), null, true)
+              : null;
+      assertEquals(holder == Holder.GAME, game != null);
+      // Every command of a game is shown in the console once it is written.
+      if (game != null) Lizzie.gtpConsole = silentConsole();
+
+      CountDownLatch owned = new CountDownLatch(1);
+      CountDownLatch goOn = new CountDownLatch(1);
+      AtomicReference<Throwable> failure = new AtomicReference<>();
+      if (holder == Holder.PRESENTATION) {
+        Thread answer =
+            thread(
+                "answer",
+                failure,
+                () -> {
+                  try (var lease =
+                      Lizzie.claimEngineAuthorityPresentation(
+                          Lizzie.board, manager, current, generation)) {
+                    assertTrue(lease != null);
+                    owned.countDown();
+                    await(goOn);
+                    EngineManager.hasActiveEngineGameTransaction();
+                  }
+                });
+        AtomicReference<Object> accepted = new AtomicReference<>();
+        Thread acceptance =
+            thread("switch", failure, () -> accepted.set(beginSwitch(manager, target)));
+        answer.start();
+        await(owned);
+        acceptance.start();
+        awaitSettled(acceptance);
+        goOn.countDown();
+        join(failure, answer, acceptance);
+        assertTrue(accepted.get() != null, "the switch was lost");
+        return;
+      }
+
+      Runnable commands =
+          () -> {
+            current.sendCommandNoLeelaz2("play B D4");
+            current.sendCommandNoLeelaz2("play W Q16");
+          };
+      Thread restore =
+          thread(
+              "restore",
+              failure,
+              () ->
+                  assertTrue(
+                      Lizzie.runIfPrimaryEngine(
+                          current,
+                          generation,
+                          () -> {
+                            owned.countDown();
+                            await(goOn);
+                            if (game == null) commands.run();
+                            else EngineManager.runEngineGameIoStepForTest(game, commands);
+                          })));
+      Step needsPrimary = () -> Lizzie.capturePrimaryEngineGeneration(current);
+      List<Thread> others =
+          switch (holder) {
+            case ANALYSIS_FENCE ->
+                List.of(
+                    thread(
+                        "reader",
+                        failure,
+                        () ->
+                            assertTrue(
+                                EngineManager.runIfNoActiveEngineGameAnalysisOutput(
+                                    () -> Lizzie.capturePrimaryEngineGeneration(current)))));
+            case GAME ->
+                List.of(thread("move", failure, () -> holding(game.mutationLock, needsPrimary)));
+            default ->
+                List.of(
+                    thread(
+                        "finished game",
+                        failure,
+                        () ->
+                            holding(
+                                lock("ENGINE_GAME_UI_MUTATION_LOCK"),
+                                () -> Lizzie.setPrimaryEngine(target))),
+                    thread(
+                        "next game",
+                        failure,
+                        () ->
+                            holding(
+                                lock("ENGINE_GAME_ANALYSIS_OUTPUT_MUTATION_LOCK"),
+                                () -> holding(lock("ENGINE_GAME_UI_MUTATION_LOCK"), () -> {}))));
+          };
+      restore.start();
+      await(owned);
+      for (Thread other : others) {
+        other.start();
+        awaitSettled(other);
+      }
+      goOn.countDown();
+      List<Thread> all = new ArrayList<>(others);
+      all.add(restore);
+      join(failure, all.toArray(Thread[]::new));
+      // The dispatcher may still be writing what the owner of PRIMARY left to it.
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (!written.toString(StandardCharsets.UTF_8).contains("play W Q16")) {
+        assertTrue(System.nanoTime() < deadline, "written: " + written);
+        Thread.sleep(5);
+      }
+      String lines = written.toString(StandardCharsets.UTF_8);
+      assertTrue(lines.contains("play B D4"), lines);
+      assertTrue(lines.indexOf("play B D4") < lines.indexOf("play W Q16"), lines);
+    }
+
+    private static GtpConsolePane silentConsole() throws ReflectiveOperationException {
+      Field field = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+      field.setAccessible(true);
+      return (GtpConsolePane)
+          ((sun.misc.Unsafe) field.get(null)).allocateInstance(SilentConsole.class);
+    }
+
+    private static final class SilentConsole extends GtpConsolePane {
+      private SilentConsole() {
+        super(null);
+      }
+
+      @Override
+      public void addCommandForEngineGame(
+          String command, int commandNumber, String engineName, boolean isBlack) {}
+
+      @Override
+      public boolean isVisible() {
+        return false;
+      }
+    }
+
+    private static void holding(ReentrantLock lock, Step step) throws Exception {
+      lock.lock();
+      try {
+        step.run();
+      } finally {
+        lock.unlock();
+      }
+    }
+
+    private static Object beginSwitch(EngineManager manager, Leelaz target)
+        throws ReflectiveOperationException {
+      Method begin =
+          EngineManager.class.getDeclaredMethod(
+              "tryBeginEngineSwitchTransaction", boolean.class, int.class, Leelaz.class);
+      begin.setAccessible(true);
+      return begin.invoke(manager, true, 1, target);
+    }
+
+    private static void changeEngineAuthority(Supplier<?> change)
+        throws ReflectiveOperationException {
+      Method method =
+          EngineManager.class.getDeclaredMethod("changeEngineAuthority", Supplier.class);
+      method.setAccessible(true);
+      method.invoke(null, change);
+    }
+
+    private static void join(AtomicReference<Throwable> failure, Thread... started)
+        throws InterruptedException {
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+      for (Thread thread : started) {
+        thread.join(Math.max(1, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())));
+      }
       ThreadMXBean threads = ManagementFactory.getThreadMXBean();
       long[] deadlocked = threads.findDeadlockedThreads();
       if (deadlocked != null) {
@@ -214,20 +450,9 @@ class PrimarySelectionLockOrderTest {
       // The JVM does not count a wait for the readers of the authority as part of a deadlock.
       assertEquals(
           List.of(),
-          started.stream().filter(Thread::isAlive).map(Thread::getName).toList(),
+          Arrays.stream(started).filter(Thread::isAlive).map(Thread::getName).toList(),
           "threads that did not finish");
       if (failure.get() != null) throw new AssertionError(failure.get());
-      assertEquals(true, changed.get(), "the other thread's step was lost");
-      assertEquals(
-          owner == Owner.POSITION_COMMAND,
-          written.toString(StandardCharsets.UTF_8).contains("play B D4"));
-      Leelaz expected =
-          switch (rival) {
-            case INSTALL_PRIMARY, PUBLISH_PRIMARY, CHANGE_UNDER_ANALYSIS_FENCE -> target;
-            case ROLL_BACK_PRIMARY -> null;
-            default -> current;
-          };
-      assertEquals(expected, Lizzie.leelaz);
     }
 
     private static Callable<Boolean> rivalAction(
@@ -246,10 +471,7 @@ class PrimarySelectionLockOrderTest {
               (Boolean) install.invoke(manager, manager.engineList, true, current, target, null);
         }
         case CHANGE_UNDER_ANALYSIS_FENCE -> {
-          Field field =
-              EngineManager.class.getDeclaredField("ENGINE_GAME_ANALYSIS_OUTPUT_MUTATION_LOCK");
-          field.setAccessible(true);
-          ReentrantLock fence = (ReentrantLock) field.get(null);
+          ReentrantLock fence = lock("ENGINE_GAME_ANALYSIS_OUTPUT_MUTATION_LOCK");
           Method change =
               EngineManager.class.getDeclaredMethod(
                   "changePrimarySelection", ReentrantLock.class, Supplier.class);

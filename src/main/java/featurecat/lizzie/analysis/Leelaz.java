@@ -7531,6 +7531,13 @@ public class Leelaz {
     }
   }
 
+  /** Whether a write outside an engine game goes through the analysis fence. */
+  private boolean needsAnalysisOutput(QueuedCommand command) {
+    return startsNewAnalysisInfoPayload(command.command)
+        || analysisStateMutation(command.command) != AnalysisStateMutation.NONE
+        || isUntrackedRulesWrite(command);
+  }
+
   private boolean shouldPublishAnalysisOutputOwnership(
       QueuedCommand command, ReaderStreamBinding binding) {
     if (command == null || binding == null || !startsNewAnalysisInfoPayload(command.command)) {
@@ -14137,6 +14144,7 @@ public class Leelaz {
     // cmdQueue can be replaced with a mere String variable in this case,
     // but it is kept for future change of our mind.
     boolean inheritedQueueLock = Thread.holdsLock(commandQueue());
+    boolean enteredAnalysisOutput = false;
     QueuedCommand queuedCommand;
     synchronized (commandQueue()) {
       if (exclusiveGtpSession != null
@@ -14225,6 +14233,15 @@ public class Leelaz {
         requestCommandDispatchOffEventThread();
         return;
       }
+      if (Lizzie.ownsPrimaryEngine() && (game != null || needsAnalysisOutput(queueHead))) {
+        // Whoever is in the game or the analysis fence may be waiting for PRIMARY, so its owner
+        // writes only what it can write without waiting. The dispatcher sends the rest in order.
+        enteredAnalysisOutput = game == null && EngineManager.tryEnterAnalysisOutput();
+        if (!enteredAnalysisOutput) {
+          requestCommandDispatchOffEventThread();
+          return;
+        }
+      }
       queuedCommand = queueHead;
       if (targetQueue.peekFirst() == queueHead) targetQueue.removeFirst();
       else targetQueue.remove(queueHead);
@@ -14244,6 +14261,7 @@ public class Leelaz {
     } catch (RuntimeException | Error ex) {
       sendFailure = ex;
     } finally {
+      if (enteredAnalysisOutput) EngineManager.leaveAnalysisOutput();
       synchronized (commandQueue()) {
         if (normalCommandBeingSent == queuedCommand) {
           normalCommandBeingSent = null;

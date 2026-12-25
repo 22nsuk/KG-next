@@ -107,6 +107,11 @@ public class Lizzie {
     return PRIMARY_ENGINE_LOCK.isHeldByCurrentThread() || !EngineManager.holdsEngineSelection();
   }
 
+  /** The owner of PRIMARY waits for nothing but the selection. See {@code BeforePrimaryLock}. */
+  public static boolean ownsPrimaryEngine() {
+    return PRIMARY_ENGINE_LOCK.isHeldByCurrentThread();
+  }
+
   /**
    * Keeps PRIMARY as it is for a check. Changing it takes both the selection and PRIMARY, so a
    * thread that holds the selection has nothing to wait for. Returns whether to unlock PRIMARY.
@@ -123,20 +128,43 @@ public class Lizzie {
    */
   public static boolean tryChangePrimaryEngine(Runnable change) {
     assert EngineManager.holdsEngineSelection() : "changing PRIMARY without the engine selection";
+    boolean[] changed = {false};
+    return tryChangeEngineAuthority(
+            () -> {
+              if (!PRIMARY_ENGINE_LOCK.tryLock()) return;
+              try {
+                change.run();
+                changed[0] = true;
+              } finally {
+                PRIMARY_ENGINE_LOCK.unlock();
+              }
+            })
+        && changed[0];
+  }
+
+  /**
+   * Runs a change of the authority for a caller that holds the engine selection, or returns false
+   * without waiting while a presentation keeps the authority: it may need the selection itself.
+   */
+  public static boolean tryChangeEngineAuthority(Runnable change) {
     requireNoEngineAuthorityPresentation();
     ReentrantReadWriteLock.WriteLock authority = ENGINE_AUTHORITY_PRESENTATION_LOCK.writeLock();
     if (!authority.tryLock()) return false;
     try {
-      if (!PRIMARY_ENGINE_LOCK.tryLock()) return false;
-      try {
-        change.run();
-        return true;
-      } finally {
-        PRIMARY_ENGINE_LOCK.unlock();
-      }
+      change.run();
+      return true;
     } finally {
       authority.unlock();
     }
+  }
+
+  /** Waits until {@link #tryChangeEngineAuthority} may succeed. */
+  public static void awaitEngineAuthority() {
+    runWithEngineAuthorityMutation(() -> null);
+  }
+
+  public static boolean ownsEngineAuthority() {
+    return ENGINE_AUTHORITY_PRESENTATION_LOCK.isWriteLockedByCurrentThread();
   }
 
   /**
@@ -147,7 +175,7 @@ public class Lizzie {
     assert mayWaitForPrimaryEngine() : "waiting for PRIMARY while holding the engine selection";
     PRIMARY_ENGINE_LOCK.lock();
     PRIMARY_ENGINE_LOCK.unlock();
-    runWithEngineAuthorityMutation(() -> null);
+    awaitEngineAuthority();
   }
 
   public static void setPrimaryEngine(Leelaz engine) {
@@ -191,6 +219,8 @@ public class Lizzie {
     if (mutation == null) {
       throw new IllegalArgumentException("mutation");
     }
+    assert ownsEngineAuthority() || !EngineManager.holdsEngineSelection()
+        : "waiting for the authority while holding the engine selection";
     requireNoEngineAuthorityPresentation();
     ReentrantReadWriteLock.WriteLock writeLock = ENGINE_AUTHORITY_PRESENTATION_LOCK.writeLock();
     writeLock.lock();

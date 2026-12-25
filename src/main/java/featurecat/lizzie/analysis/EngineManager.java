@@ -120,6 +120,45 @@ public class EngineManager {
     }
   }
 
+  /**
+   * Runs one step that changes the authority under the selection. A presentation keeps the
+   * authority and may need the selection, so on contention this releases the selection before it
+   * waits, and then starts over: {@code change} checks everything it relies on itself.
+   */
+  private static <T> T changeEngineAuthority(Supplier<T> change) {
+    assert !holdsEngineSelection() || Lizzie.ownsEngineAuthority()
+        : "authority change nested in a plain selection block";
+    AtomicReference<T> result = new AtomicReference<>();
+    while (true) {
+      synchronized (ENGINE_SELECTION_STATE_LOCK) {
+        if (Lizzie.tryChangeEngineAuthority(() -> result.set(change.get()))) return result.get();
+      }
+      Lizzie.awaitEngineAuthority();
+    }
+  }
+
+  /**
+   * A lock whose holder may wait for PRIMARY, for example to play a move on the board. The owner of
+   * PRIMARY therefore must not wait for it: a command that needs it is left to the dispatcher.
+   */
+  static final class BeforePrimaryLock extends ReentrantLock {
+    @Override
+    public void lock() {
+      assert isHeldByCurrentThread() || !Lizzie.ownsPrimaryEngine()
+          : "the owner of PRIMARY waits for a lock that comes before it";
+      super.lock();
+    }
+  }
+
+  /** Enters the analysis fence unless another thread is in it. */
+  static boolean tryEnterAnalysisOutput() {
+    return ENGINE_GAME_ANALYSIS_OUTPUT_MUTATION_LOCK.tryLock();
+  }
+
+  static void leaveAnalysisOutput() {
+    ENGINE_GAME_ANALYSIS_OUTPUT_MUTATION_LOCK.unlock();
+  }
+
   /** A step for one of the two engines: only the first engine is PRIMARY. */
   private static <T> T changeSelection(boolean main, Supplier<T> change) {
     if (main) return changePrimarySelection(change);
@@ -154,14 +193,14 @@ public class EngineManager {
   }
 
   /** Serializes token-checked engine-game UI terminal/preparing presentations. */
-  private static final ReentrantLock ENGINE_GAME_UI_MUTATION_LOCK = new ReentrantLock();
+  private static final ReentrantLock ENGINE_GAME_UI_MUTATION_LOCK = new BeforePrimaryLock();
 
   /**
    * Orders legacy ordinary-analysis side effects before or after engine-game admission without
    * holding the selection monitor across board, UI, or engine work.
    */
   private static final ReentrantLock ENGINE_GAME_ANALYSIS_OUTPUT_MUTATION_LOCK =
-      new ReentrantLock();
+      new BeforePrimaryLock();
   private static boolean ordinaryAnalysisOutputMutationInProgress;
 
   /** Exact failed incarnations remain unavailable for selection until their blocking stop ends. */
@@ -365,7 +404,7 @@ public class EngineManager {
         ConcurrentHashMap.newKeySet();
     private final AtomicBoolean physicalRequestWatchdogScheduled = new AtomicBoolean();
     private final AtomicBoolean physicalRequestWatchdogRun = new AtomicBoolean();
-    final ReentrantLock mutationLock = new ReentrantLock();
+    final ReentrantLock mutationLock = new BeforePrimaryLock();
     private final Set<Thread> workers = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean rollbackStarted = new AtomicBoolean();
     private final AtomicBoolean rollbackFinished = new AtomicBoolean();
@@ -4530,27 +4569,22 @@ public class EngineManager {
       previousEngines.get(i).setRemovedFromCatalog(!matched[i]);
     }
 
-    Leelaz removedPrimary;
-    EngineSwitchUiSnapshot cancelledSelection = null;
-    synchronized (ENGINE_SELECTION_STATE_LOCK) {
-      if (!canInstallCatalog(generation)) return;
+    AtomicReference<Leelaz> removedPrimary = new AtomicReference<>();
+    AtomicReference<EngineSwitchUiSnapshot> cancelledSelection = new AtomicReference<>();
+    boolean installable = changeEngineAuthority(() -> {
+      if (!canInstallCatalog(generation)) return false;
       Leelaz primary = Lizzie.leelaz;
       int primarySlot = slotIn(refreshedEngines, primary);
-      removedPrimary = !isEmpty && primarySlot < 0 ? primary : null;
-      if (removedPrimary == null) {
-        Lizzie.runWithEngineAuthorityMutation(
-            () -> {
-              engineList = refreshedEngines;
-              // One that was turned off is still in its field, but only an engine in use has a number.
-              if (primarySlot >= 0 && !isEmpty) {
-                currentEngineNo = primarySlot;
-                engineNo = primarySlot;
-              }
-              currentEngineNo2 =
-                  isSecondaryInUse() ? slotIn(refreshedEngines, Lizzie.leelaz2) : -1;
-              catalogInstalled(generation);
-              return null;
-            });
+      removedPrimary.set(!isEmpty && primarySlot < 0 ? primary : null);
+      if (removedPrimary.get() == null) {
+        engineList = refreshedEngines;
+        // One that was turned off is still in its field, but only an engine in use has a number.
+        if (primarySlot >= 0 && !isEmpty) {
+          currentEngineNo = primarySlot;
+          engineNo = primarySlot;
+        }
+        currentEngineNo2 = isSecondaryInUse() ? slotIn(refreshedEngines, Lizzie.leelaz2) : -1;
+        catalogInstalled(generation);
         for (int i = 0; i < previousEngines.size(); i++) {
           if (!matched[i]) removedEngines.add(previousEngines.get(i));
         }
@@ -4560,15 +4594,17 @@ public class EngineManager {
       if (pending != null
           && pending.targetEngine.isBenchmark()
           && slotIn(refreshedEngines, pending.targetEngine) < 0) {
-        cancelledSelection = cancelPendingBenchmarkSelection(pending);
+        cancelledSelection.set(cancelPendingBenchmarkSelection(pending));
       }
-    }
-    publishEngineSwitchUiState(cancelledSelection);
+      return true;
+    });
+    if (!installable) return;
+    publishEngineSwitchUiState(cancelledSelection.get());
     for (int i = 0; i < previousEngines.size(); i++) {
       if (!matched[i]) previousEngines.get(i).cancelBenchmark();
     }
     // Only after the work of removed entries is cancelled: the rebuild may wait for the primary.
-    if (removedPrimary != null) {
+    if (removedPrimary.get() != null) {
       updateEnginesInTurn();
       return;
     }
@@ -6647,34 +6683,32 @@ public class EngineManager {
       Leelaz previousEngine,
       int previousIndex,
       Leelaz targetEngine) {
-    synchronized (ENGINE_SELECTION_STATE_LOCK) {
-      return Lizzie.runWithEngineAuthorityMutation(
-          () -> {
-            if (failedRollbackRecovery.get() != null
-                || (targetEngine != null
-                    && (targetEngine.isRemovedFromCatalog()
-                        || FAILED_ENGINE_QUARANTINES.containsKey(targetEngine)))) {
-              return null;
-            }
-            EngineSwitchTransaction transaction =
-                new EngineSwitchTransaction(
-                    main,
-                    targetIndex,
-                    previousEngine,
-                    previousIndex,
-                    targetEngine,
-                    Lizzie.board,
-                    engineList);
-            if (!engineSwitchTransaction.compareAndSet(null, transaction)) return null;
-            owedReplacement = null;
-            return transaction;
-          });
-    }
+    return changeEngineAuthority(
+        () -> {
+          if (failedRollbackRecovery.get() != null
+              || (targetEngine != null
+                  && (targetEngine.isRemovedFromCatalog()
+                      || FAILED_ENGINE_QUARANTINES.containsKey(targetEngine)))) {
+            return null;
+          }
+          EngineSwitchTransaction transaction =
+              new EngineSwitchTransaction(
+                  main,
+                  targetIndex,
+                  previousEngine,
+                  previousIndex,
+                  targetEngine,
+                  Lizzie.board,
+                  engineList);
+          if (!engineSwitchTransaction.compareAndSet(null, transaction)) return null;
+          owedReplacement = null;
+          return transaction;
+        });
   }
 
   private EngineSwitchTransaction tryBeginEngineSwitchTransaction(
       boolean main, int targetIndex, Leelaz targetEngine) {
-    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+    return changeEngineAuthority(() -> {
       if (awaitsSavedCatalog()) return null;
       return tryBeginEngineSwitchTransaction(
           main,
@@ -6682,7 +6716,7 @@ public class EngineManager {
           main ? Lizzie.leelaz : Lizzie.leelaz2,
           main ? currentEngineNo : currentEngineNo2,
           targetEngine);
-    }
+    });
   }
 
   private boolean isCurrentEngineSwitchTransaction(EngineSwitchTransaction transaction) {
@@ -11920,21 +11954,18 @@ public class EngineManager {
     if (awaitsSavedCatalog()) return Optional.empty();
     // Outside the lock: a save holds its own monitor while it writes, and does not take this lock.
     EngineData saved = EngineThreadPolicy.findSavedEntry(requested.id);
-    EngineSwitchTransaction transaction = null;
-    boolean selectedOnOtherSide;
-    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+    AtomicBoolean selectedOnOtherSide = new AtomicBoolean();
+    EngineSwitchTransaction transaction = changeEngineAuthority(() -> {
       int slot = 0;
       int count = engineList == null ? 0 : engineList.size();
       while (slot < count && !isSameEngineProcess(engineList.get(slot), requested)) slot++;
-      if (slot == count || !isSameEngineProcess(engineList.get(slot), saved)) {
-        return Optional.empty();
-      }
-      selectedOnOtherSide = isSameEngineSelection(slot, isMain);
-      if (!selectedOnOtherSide) {
-        transaction = tryBeginEngineSwitchTransaction(isMain, slot, engineList.get(slot));
-      }
-    }
-    if (selectedOnOtherSide) showSameEngineSelection();
+      if (slot == count || !isSameEngineProcess(engineList.get(slot), saved)) return null;
+      selectedOnOtherSide.set(isSameEngineSelection(slot, isMain));
+      return selectedOnOtherSide.get()
+          ? null
+          : tryBeginEngineSwitchTransaction(isMain, slot, engineList.get(slot));
+    });
+    if (selectedOnOtherSide.get()) showSameEngineSelection();
     return transaction == null
         ? Optional.empty()
         : startSubmittedEngineSwitch(transaction, false, null);
@@ -11992,14 +12023,16 @@ public class EngineManager {
         return Optional.empty();
       }
     }
-    EngineSwitchTransaction transaction;
+    AtomicBoolean requested = new AtomicBoolean();
     // A refresh installs its list under this lock, so the number still names the target here.
-    synchronized (ENGINE_SELECTION_STATE_LOCK) {
-      if (!canUseCatalog(catalog) || isSameEngineSelection(index, isMain)) return Optional.empty();
+    EngineSwitchTransaction transaction = changeEngineAuthority(() -> {
+      if (!canUseCatalog(catalog) || isSameEngineSelection(index, isMain)) return null;
       Leelaz submittedTarget = catalog.get(index);
-      if (submittedTarget == null) return Optional.empty();
-      transaction = tryBeginEngineSwitchTransaction(isMain, index, submittedTarget);
-    }
+      if (submittedTarget == null) return null;
+      requested.set(true);
+      return tryBeginEngineSwitchTransaction(isMain, index, submittedTarget);
+    });
+    if (!requested.get()) return Optional.empty();
     if (transaction == null) {
       if (showConflict) {
         showForegroundEngineLeaseInUse();
