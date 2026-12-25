@@ -626,6 +626,192 @@ class SavedGameLoadSafetyTest {
     if (entry == EntryPoint.PREVIEW) assertFalse(preview.isVisible());
   }
 
+  /** Paths are child indexes from the root; the reopened game must have the same tree. */
+  static Stream<Arguments> reopenedPositions() {
+    return Stream.of(
+        Arguments.of("setup on the main line",
+            "(;SZ[5];B[aa];W[bb];AE[aa];B[cc];W[dd])", List.of(0, 0, 0, 0, 0)),
+        Arguments.of("setup inside a variation",
+            "(;SZ[5];B[aa];W[bb](;B[cc];W[dd])(;B[dc];W[cd];AE[bb]AB[ee];B[ba];W[ab]))",
+            List.of(0, 0, 1, 0, 0, 0, 0)),
+        Arguments.of("variation that starts with setup",
+            "(;SZ[5];B[aa];W[bb](;B[cc];W[dd])(;AE[aa];B[ee];W[dd]))", List.of(0, 0, 1, 0, 0)),
+        Arguments.of("consecutive setups and a pass",
+            "(;SZ[5];B[aa];W[bb];AE[aa];AW[ee];B[];W[aa])", List.of(0, 0, 0, 0, 0, 0)),
+        Arguments.of("setup before the first move",
+            "(;SZ[5];AB[aa]AW[bb];B[cc];W[dd])", List.of(0, 0, 0)),
+        Arguments.of("root setup stones",
+            "(;SZ[5]AB[aa]AW[bb]PL[B];B[cc];AE[aa];W[dd])", List.of(0, 0, 0)),
+        Arguments.of("no setup, main line",
+            "(;SZ[5];B[aa];W[bb](;B[cc];W[dd])(;B[dc];W[cd]))", List.of(0, 0, 0)),
+        Arguments.of("no setup, variation",
+            "(;SZ[5];B[aa];W[bb](;B[cc];W[dd])(;B[dc];W[cd]))", List.of(0, 0, 1, 0)),
+        Arguments.of("start of the game",
+            "(;SZ[5];B[aa];W[bb];AE[aa];B[cc])", List.of()));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("reopenedPositions")
+  void savedGameReopensAtTheSameNodeWithoutAddingMoves(
+      String name, String sgf, List<Integer> path) throws Exception {
+    BoardHistoryNode saved = saveAndReopen(sgf, path, false, () -> {});
+    assertReopenedAt(saved, path);
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("reopenedPositions")
+  void automaticSaveReopensAtTheSameNodeWithoutAddingMoves(
+      String name, String sgf, List<Integer> path) throws Exception {
+    BoardHistoryNode saved = saveAndReopen(sgf, path, true, () -> {});
+    assertReopenedAt(saved, path);
+  }
+
+  @ParameterizedTest(name = "automatic={0}")
+  @ValueSource(booleans = {false, true})
+  void startStonesAreNotPlayedAgainWhenTheSavedGameReopens(boolean automatic) throws Exception {
+    // Continuing a game from its current position lists every earlier move, captured stones included.
+    List<Integer> path = List.of(0, 0, 0);
+    BoardHistoryNode saved = saveAndReopen(
+        "(;SZ[5]AB[ba]AB[ab]PL[W];W[cc];AE[ba];B[dd])", path, automatic, () -> {
+          Lizzie.board.hasStartStone = true;
+          Lizzie.board.startStonelist = new java.util.ArrayList<>();
+          Lizzie.board.setStartListStone(new int[] {0, 1}, true);
+          Lizzie.board.setStartListStone(new int[] {0, 0}, false);
+          Lizzie.board.setStartListStone(new int[] {1, 0}, true);
+        });
+    assertReopenedAt(saved, path);
+  }
+
+  /** A trial counts its moves again from 0, but the list still has every move from the root. */
+  static Stream<Arguments> trialPositions() {
+    return Stream.of(
+        Arguments.of("(;SZ[5];B[aa];W[bb];B[cc];W[dd])", List.of(0, 0, 0), "", List.of(0, 0, 0)),
+        Arguments.of("(;SZ[5](;B[aa];W[bb];B[cc])(;W[dd];B[ee]))", List.of(0, 0, 0), "33w",
+            List.of(0, 0, 0, 0)),
+        Arguments.of("(;SZ[5];B[aa];W[bb];AE[aa];B[cc])", List.of(0, 0, 0, 0), "33w",
+            List.of(0, 0, 0, 0, 0)),
+        Arguments.of("(;SZ[5];B[aa];W[bb];AE[aa];B[cc])", List.of(0, 0, 0, 0), "00w44b",
+            List.of(0, 0, 0, 0, 0, 0)))
+        .flatMap(position -> Stream.of(false, true).map(automatic -> Arguments.of(
+            position.get()[0], position.get()[1], position.get()[2], position.get()[3], automatic)));
+  }
+
+  @ParameterizedTest(name = "{0} at {1}, trial {2}, automatic={4}")
+  @MethodSource("trialPositions")
+  void gameSavedDuringATrialReopensAtTheTrialPosition(String sgf, List<Integer> start,
+      String trialMoves, List<Integer> path, boolean automatic) throws Exception {
+    BoardHistoryNode saved = saveAndReopen(sgf, start, automatic, () -> playTrial(trialMoves));
+    assertEquals(trialMoves.length() / 3, saved.getData().moveNumber, "the trial restarts numbering");
+    assertReopenedAt(saved, path);
+  }
+
+  @ParameterizedTest(name = "trial {0}")
+  @ValueSource(strings = {"", "33b", "10w33b"})
+  void trialInAGameWithStartStonesReopensAtTheTrialPosition(String trialMoves) throws Exception {
+    BoardHistoryNode saved = saveAndReopen(
+        "(;SZ[5]AB[ba]AB[ab]PL[W];W[cc];AE[ba];B[dc];W[ee])", List.of(0, 0, 0, 0), true, () -> {
+          Lizzie.board.hasStartStone = true;
+          Lizzie.board.startStonelist = new java.util.ArrayList<>();
+          Lizzie.board.setStartListStone(new int[] {0, 1}, true);
+          Lizzie.board.setStartListStone(new int[] {0, 0}, false);
+          Lizzie.board.setStartListStone(new int[] {1, 0}, true);
+          playTrial(trialMoves);
+        });
+    assertReopenedAt(saved, pathOf(saved));
+  }
+
+  private static void playTrial(String moves) {
+    Lizzie.board.beginTrial();
+    for (int i = 0; i < moves.length(); i += 3) {
+      int before = Lizzie.board.getCurrentMovenumber();
+      Lizzie.board.place(moves.charAt(i) - '0', moves.charAt(i + 1) - '0',
+          moves.charAt(i + 2) == 'b' ? Stone.BLACK : Stone.WHITE);
+      assertEquals(before + 1, Lizzie.board.getCurrentMovenumber(), "the trial move must be played");
+    }
+  }
+
+  @ParameterizedTest(name = "automatic={0}")
+  @ValueSource(booleans = {false, true})
+  void gameSavedOnASetupReopensAtTheMoveBeforeItWithoutAddingMoves(boolean automatic)
+      throws Exception {
+    // The saved list does not say whether the setup after its last move was selected.
+    BoardHistoryNode saved = saveAndReopen(
+        "(;SZ[5];B[aa];W[bb];AE[aa];B[cc])", List.of(0, 0, 0), automatic, () -> {});
+    assertReopenedAt(saved.previous().orElseThrow(), List.of(0, 0));
+  }
+
+  @Test
+  void savedMovesMissingFromTheFileAreStillPlayed() throws Exception {
+    SwingUtilities.invokeAndWait(() -> {
+      Lizzie.board.setHistory(SGFParser.parseSgf("(;SZ[5];B[aa])", true));
+      Lizzie.board.goToSavedPosition("1,1,w_0,0,b", 2);
+    });
+    assertEquals(List.of(0, 0), pathOf(Lizzie.board.getHistory().getCurrentHistoryNode()));
+    assertEquals(Stone.WHITE, rules.stoneAt(1, 1));
+  }
+
+  private BoardHistoryNode saveAndReopen(
+      String sgf, List<Integer> path, boolean automatic, Runnable beforeSave) throws Exception {
+    config.saveBoard = new JSONObject().put("save", config.saveBoardConfig);
+    AtomicReference<BoardHistoryNode> saved = new AtomicReference<>();
+    SwingUtilities.invokeAndWait(() -> {
+      Lizzie.board.setHistory(SGFParser.parseSgf(sgf, true));
+      BoardHistoryList history = Lizzie.board.getHistory();
+      history.setHead(nodeAt(history, path));
+      beforeSave.run();
+      saved.set(history.getCurrentHistoryNode());
+    });
+    if (automatic) {
+      setFrameField("autoSaveStartupPrepared", true);
+      setFrameField("autoSaveRecoveryComplete", true);
+      assertTrue(frame.saveAutoGame(1));
+    } else {
+      assertTrue(frame.addTempGame(1, "saved game"));
+    }
+    SwingUtilities.invokeAndWait(() -> {
+      Lizzie.board.setHistory(SGFParser.parseSgf(ORIGINAL_SGF, true));
+      frame.showTempGamePanel();
+      click(EntryPoint.BUTTON, null, null);
+    });
+    assertTrue(frame.resumeScheduled.await(5, TimeUnit.SECONDS), "the saved game must open");
+    SwingUtilities.invokeAndWait(() -> {});
+    return saved.get();
+  }
+
+  private static void assertReopenedAt(BoardHistoryNode saved, List<Integer> path) {
+    BoardHistoryList loaded = Lizzie.board.getHistory();
+    BoardHistoryNode root = saved;
+    while (root.previous().isPresent()) root = root.previous().get();
+    BoardHistoryNode savedRoot = root;
+    assertAll(
+        () -> assertNotSame(savedRoot, loaded.getStart(), "the game must come from the file"),
+        () -> assertEquals(shape(savedRoot), shape(loaded.getStart()), "no variation may be added"),
+        () -> assertEquals(path, pathOf(loaded.getCurrentHistoryNode())),
+        () -> assertArrayEquals(saved.getData().stones, loaded.getStones()));
+  }
+
+  private static BoardHistoryNode nodeAt(BoardHistoryList history, List<Integer> path) {
+    BoardHistoryNode node = history.getStart();
+    for (int index : path) node = node.getVariation(index).orElseThrow();
+    return node;
+  }
+
+  private static List<Integer> pathOf(BoardHistoryNode node) {
+    java.util.LinkedList<Integer> path = new java.util.LinkedList<>();
+    while (node.previous().isPresent()) {
+      BoardHistoryNode parent = node.previous().get();
+      path.addFirst(parent.getVariations().indexOf(node));
+      node = parent;
+    }
+    return path;
+  }
+
+  private static String shape(BoardHistoryNode node) {
+    StringBuilder shape = new StringBuilder("(").append(node.getData().getNodeKind());
+    node.getVariations().forEach(child -> shape.append(shape(child)));
+    return shape.append(')').toString();
+  }
+
   static Stream<Arguments> overwrittenItems() {
     return Arrays.stream(EntryPoint.values()).flatMap(entry ->
         Arrays.stream(Slot.values()).map(slot -> Arguments.of(entry, slot)));
@@ -1314,6 +1500,26 @@ class SavedGameLoadSafetyTest {
         () -> assertTrue(Files.readString(opened.toPath()).contains("edited opened game")),
         () -> assertEquals(ORIGINAL_SGF, Files.readString(originalFile.toPath())),
         () -> assertEquals(0, errorDialogs.get()));
+  }
+
+  /** The first engine gives the empty board its size before the file is opened. */
+  @Test
+  void theStartupFileOpensOnAnEmptyBoardThatAnEngineResizedMeanwhile() throws Exception {
+    Path requested = directory.resolve("requested.sgf");
+    Files.writeString(requested, SAVED_SGF);
+    Lizzie.board.setHistory(new BoardHistoryList(BoardData.empty(5, 5)));
+    CompletableFuture<Void> startup = new CompletableFuture<>();
+    SwingUtilities.invokeAndWait(
+        () -> {
+          // The restore goes on in a later event, so the size changes before that.
+          frame.restoreStartupGameAsync(new String[] {requested.toString()})
+              .whenComplete((opened, failure) -> startup.complete(null));
+          Lizzie.board.reopenOnlyBoard(13, 13);
+        });
+    startup.get(5, TimeUnit.SECONDS);
+    SwingUtilities.invokeAndWait(() -> {});
+    assertEquals("saved root", Lizzie.board.getHistory().getStart().getData().comment);
+    assertEquals(requested.toFile(), LizzieFrame.curFile);
   }
 
   @Test

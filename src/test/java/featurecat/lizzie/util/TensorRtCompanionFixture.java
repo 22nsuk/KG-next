@@ -3,6 +3,7 @@ package featurecat.lizzie.util;
 import featurecat.lizzie.Config;
 import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.TestTempFolders;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.SetupSnapshot;
 import java.io.IOException;
 import java.lang.reflect.Constructor;
@@ -75,7 +76,7 @@ public final class TensorRtCompanionFixture {
 
   /** Installs the fixture, pins both digests to it and points {@code Lizzie.config} at it. */
   public static TensorRtCompanionFixture install(Layout layout) throws IOException {
-    Path root = Files.createTempDirectory("trt-companion").toAbsolutePath().normalize();
+    Path root = TestTempFolders.create("trt-companion").toAbsolutePath().normalize();
     Path runtimeWorkDirectory = Files.createDirectories(root.resolve("runtime-root"));
     Path engineDir =
         layout == Layout.FULL_PACKAGE

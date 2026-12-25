@@ -9,6 +9,7 @@ import com.sun.net.httpserver.HttpServer;
 import featurecat.lizzie.Config;
 import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.TestTempFolders;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.DownloadCancelledException;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.DownloadSession;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.SetupSnapshot;
@@ -80,7 +81,7 @@ public class TensorRtComponentRepairTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("tensorrt-repair-directml-gate");
+          Path tempRoot = TestTempFolders.create("tensorrt-repair-directml-gate");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createDirectMlSnapshot(tempRoot);
 
@@ -120,7 +121,7 @@ public class TensorRtComponentRepairTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("tensorrt-repair-all-missing");
+          Path tempRoot = TestTempFolders.create("tensorrt-repair-all-missing");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createDirectMlSnapshot(tempRoot);
           RepairFixtures fixtures = createRepairFixtures(tempRoot);
@@ -174,7 +175,7 @@ public class TensorRtComponentRepairTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("tensorrt-repair-companion-digest");
+          Path tempRoot = TestTempFolders.create("tensorrt-repair-companion-digest");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createDirectMlSnapshot(tempRoot);
           RepairFixtures fixtures = createRepairFixtures(tempRoot);
@@ -250,7 +251,7 @@ public class TensorRtComponentRepairTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("tensorrt-repair-previous-companion");
+          Path tempRoot = TestTempFolders.create("tensorrt-repair-previous-companion");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createDirectMlSnapshot(tempRoot);
           RepairFixtures fixtures = createRepairFixtures(tempRoot);
@@ -314,7 +315,7 @@ public class TensorRtComponentRepairTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("tensorrt-repair-no-profile");
+          Path tempRoot = TestTempFolders.create("tensorrt-repair-no-profile");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createDirectMlSnapshot(tempRoot);
           RepairFixtures fixtures = createRepairFixtures(tempRoot);
@@ -367,7 +368,7 @@ public class TensorRtComponentRepairTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("tensorrt-repair-runtime-beside-engine");
+          Path tempRoot = TestTempFolders.create("tensorrt-repair-runtime-beside-engine");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createDirectMlSnapshot(tempRoot);
           RepairFixtures fixtures = createRepairFixtures(tempRoot);
@@ -441,7 +442,7 @@ public class TensorRtComponentRepairTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("tensorrt-runtime-upgrade-rollback");
+          Path tempRoot = TestTempFolders.create("tensorrt-runtime-upgrade-rollback");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createDirectMlSnapshot(tempRoot);
           RepairFixtures fixtures = createRepairFixtures(tempRoot);
@@ -558,7 +559,7 @@ public class TensorRtComponentRepairTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("tensorrt-repair-partial-runtime");
+          Path tempRoot = TestTempFolders.create("tensorrt-repair-partial-runtime");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createDirectMlSnapshot(tempRoot);
           RepairFixtures fixtures = createRepairFixtures(tempRoot);
@@ -606,7 +607,7 @@ public class TensorRtComponentRepairTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("tensorrt-repair-lock-restore");
+          Path tempRoot = TestTempFolders.create("tensorrt-repair-lock-restore");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createDirectMlSnapshot(tempRoot);
           RepairFixtures fixtures = createRepairFixtures(tempRoot);
@@ -689,7 +690,7 @@ public class TensorRtComponentRepairTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("tensorrt-repair-backup-restore");
+          Path tempRoot = TestTempFolders.create("tensorrt-repair-backup-restore");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createDirectMlSnapshot(tempRoot);
           RepairFixtures fixtures = createRepairFixtures(tempRoot);
@@ -782,7 +783,7 @@ public class TensorRtComponentRepairTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("tensorrt-repair-restore-copy-double-fail");
+          Path tempRoot = TestTempFolders.create("tensorrt-repair-restore-copy-double-fail");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createDirectMlSnapshot(tempRoot);
           RepairFixtures fixtures = createRepairFixtures(tempRoot);
@@ -906,7 +907,7 @@ public class TensorRtComponentRepairTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("tensorrt-repair-initial-backup");
+          Path tempRoot = TestTempFolders.create("tensorrt-repair-initial-backup");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createDirectMlSnapshot(tempRoot);
           RepairFixtures fixtures = createRepairFixtures(tempRoot);
@@ -975,7 +976,7 @@ public class TensorRtComponentRepairTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("tensorrt-repair-activate");
+          Path tempRoot = TestTempFolders.create("tensorrt-repair-activate");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createDirectMlSnapshot(tempRoot);
           RepairFixtures fixtures = createRepairFixtures(tempRoot);
@@ -1038,7 +1039,7 @@ public class TensorRtComponentRepairTest {
     withOsName(
         WINDOWS_OS_NAME,
         () -> {
-          Path tempRoot = Files.createTempDirectory("tensorrt-repair-companion-size");
+          Path tempRoot = TestTempFolders.create("tensorrt-repair-companion-size");
           Path runtimeWorkDirectory = Files.createDirectories(tempRoot.resolve("runtime-root"));
           SetupSnapshot snapshot = createDirectMlSnapshot(tempRoot);
           RepairFixtures fixtures = createRepairFixtures(tempRoot);
