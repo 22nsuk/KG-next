@@ -27,6 +27,10 @@ public class NodeInfo {
    */
   MoveMatch match;
 
+  boolean isEmpty() {
+    return coords == null;
+  }
+
   boolean describesMove(BoardData move, int moveNumber) {
     return moveNum == moveNumber
         && isBlack == !move.blackToPlay

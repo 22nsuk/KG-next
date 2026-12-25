@@ -13,6 +13,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -238,11 +240,76 @@ class BoardMoveListEqualVisitsTest {
       analyze(board, main, secondary, 70);
       board.getHistory().setHead(afterVariation);
       start.deleteChild(0);
-      assertMainMove(start, secondary, 40, -10);
 
       assertTrue(board.previousMove(false));
 
       assertMainMove(start, secondary, 30, -20);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void movingBackToAForkUpdatesItsNewMainMove(boolean secondary) throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Board board = board(secondary);
+      BoardHistoryNode start = board.getHistory().getStart();
+      BoardHistoryNode main = addMove(start, 1);
+      BoardHistoryNode variation = addMove(start, 2);
+      analyze(board, start, secondary, 50);
+      analyze(board, main, secondary, 60);
+      analyze(board, variation, secondary, 70);
+      board.getHistory().setHead(variation);
+      assertMainMove(start, secondary, 40, -10);
+
+      // As Board.moveBranchUp, without its whole-tree pass that would also update the main move.
+      variation.moveUp();
+      assertTrue(board.previousMove(false));
+
+      assertSame(start, board.getHistory().getCurrentHistoryNode());
+      assertMainMove(start, secondary, 30, -20);
+    }
+  }
+
+  @Test
+  void moveMadeWhileTheLineIsUpdatedLeavesItsOwnLine() throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Board board = board(true);
+      BoardHistoryNode start = board.getHistory().getStart();
+      AtomicReference<BoardHistoryNode> displayed = new AtomicReference<>();
+      AtomicBoolean moved = new AtomicBoolean();
+      // Asked for its variations just before the update writes the line it had found.
+      BoardHistoryNode fork =
+          new BoardHistoryNode(addMove(start, 0).getData()) {
+            @Override
+            public int numberOfChildren() {
+              if (board.getHistory().getCurrentHistoryNode() == displayed.get()
+                  && moved.compareAndSet(false, true)) {
+                assertTrue(board.previousMove(false));
+              }
+              return super.numberOfChildren();
+            }
+          };
+      start.variations.set(0, fork);
+      start.setPreviousForChild(fork);
+      BoardHistoryNode main = addMove(fork, 1);
+      BoardHistoryNode variation = addMove(fork, 2);
+      BoardHistoryNode afterVariation = addMove(variation, 3);
+      for (boolean secondary : List.of(false, true)) {
+        analyze(board, fork, secondary, 50);
+        analyze(board, main, secondary, 60);
+        analyze(board, variation, secondary, 70);
+      }
+      displayed.set(variation);
+      board.getHistory().setHead(afterVariation);
+
+      assertTrue(board.previousMove(false));
+
+      assertTrue(moved.get());
+      assertSame(fork, board.getHistory().getCurrentHistoryNode());
+      for (NodeInfo info : List.of(fork.nodeInfo, fork.nodeInfo2)) {
+        assertArrayEquals(new int[] {1, 1}, info.coords);
+        assertEquals(40, info.winrate, 1e-9);
+      }
     }
   }
 
@@ -828,13 +895,13 @@ class BoardMoveListEqualVisitsTest {
     assertEquals(candidateNumber == 1 ? 1 : 0.5, info.percentsMatch, 1e-9);
   }
 
-  private static void refresh(Board board) throws Exception {
+  static void refresh(Board board) throws Exception {
     CountDownLatch completed = new CountDownLatch(1);
     board.setMovelistAll(completed::countDown);
     assertTrue(completed.await(5, TimeUnit.SECONDS));
   }
 
-  private static Board board(boolean secondary) {
+  static Board board(boolean secondary) {
     Lizzie.config.extraMode = secondary ? ExtraMode.Double_Engine : ExtraMode.Normal;
     Board board = new Board();
     Lizzie.board = board;
@@ -843,7 +910,7 @@ class BoardMoveListEqualVisitsTest {
     return board;
   }
 
-  private static BoardHistoryNode addMove(BoardHistoryNode before, int x) {
+  static BoardHistoryNode addMove(BoardHistoryNode before, int x) {
     Stone[] stones = before.getData().stones.clone();
     stones[Board.getIndex(x, 1)] = Stone.BLACK;
     BoardHistoryNode move =
@@ -856,7 +923,7 @@ class BoardMoveListEqualVisitsTest {
     return move;
   }
 
-  private static void analyze(
+  static void analyze(
       Board board, BoardHistoryNode node, boolean secondary, double winrate) {
     analyze(board, node, secondary, 200, winrate);
   }
@@ -871,7 +938,7 @@ class BoardMoveListEqualVisitsTest {
     analyzeWith(data, secondary, 200, 50, best);
   }
 
-  private static void analyzeWith(
+  static void analyzeWith(
       BoardData data, boolean secondary, int visits, double winrate, String best) {
     publish(data, secondary, visits, List.of(candidate(best, visits, winrate)));
   }

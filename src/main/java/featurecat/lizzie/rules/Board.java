@@ -3228,6 +3228,7 @@ public class Board {
     rollback.deleteChild(childIndex);
     advanceContextRevision();
     markMoveNavigationForMovelistRefresh();
+    setMovelistAll();
     return Optional.of(rollback);
   }
 
@@ -5206,12 +5207,14 @@ public class Board {
   public void moveBranchUp() {
     synchronized (this) {
       history.getCurrentHistoryNode().topOfBranch().moveUp();
+      setMovelistAll();
     }
   }
 
   public void moveBranchDown() {
     synchronized (this) {
       history.getCurrentHistoryNode().topOfBranch().moveDown();
+      setMovelistAll();
     }
   }
 
@@ -5394,6 +5397,8 @@ public class Board {
         }
       }
     }
+    // The record can bring analysis for the moves it changed.
+    if (diff >= 0) setMovelistAll();
     if (diff >= 0 && Lizzie.webBoardManager != null) {
       Lizzie.webBoardManager.retireInvalidTrial(this);
     }
@@ -6907,7 +6912,8 @@ public class Board {
         synchronized (before) {
           // Online synchronization may have replaced a payload while this thread waited for it.
           if (move == node.getData() && before == previousNode.getData()) {
-            update.run();
+            // The move may have been removed, and its info with it.
+            if (previousNode.indexOfNode(node) >= 0) update.run();
             return;
           }
         }
@@ -6930,6 +6936,8 @@ public class Board {
   private boolean isMoveInfoCurrent(
       BoardHistoryNode node, NodeInfo info, boolean secondary) {
     BoardData move = node.getData();
+    // A pass or an empty place has no info, so another move must not stay there.
+    if (!move.isMoveNode()) return info.isEmpty();
     BoardData before = node.previous().orElseThrow().getData();
     int playouts = secondary ? move.getPlayouts2() : move.getPlayouts();
     int previousPlayouts = secondary ? before.getPlayouts2() : before.getPlayouts();
@@ -6937,7 +6945,7 @@ public class Board {
     if (playouts == 0 && previousPlayouts == 0) return true;
     // An engine game also compares a move with the one two before it, so compute it again.
     if (isPkBoard) return false;
-    if (!move.isMoveNode() || !info.describesMove(move, move.moveNumber)) return false;
+    if (!info.describesMove(move, move.moveNumber)) return false;
     // The parent's candidates judge the move whether it was analyzed itself or not. A judgment also
     // means that ordinary analysis wrote the whole record.
     if (info.match == null
@@ -7033,6 +7041,9 @@ public class Board {
           describeMove(info, move, playouts, previousPlayouts);
           match.complete(info);
         }
+      } else if (!isPkBoard) {
+        if (shared != null) previousNode.nodeInfo = new NodeInfo();
+        if (mainInfo != null) previousNode.nodeInfoMain = new NodeInfo();
       }
       before.playoutsChanged = false;
     }
@@ -7061,6 +7072,7 @@ public class Board {
     if (!isMoveInfoCurrent(node, shared, previousNode.nodeInfoMain2, true, walk)
         && before.winrate2 >= 0) {
       double winrateDiff = lastWinrateDiff2(node);
+      NodeInfo mainInfo = node.isMainTrunk() ? previousNode.nodeInfoMain2 : null;
       if (isPkBoard) {
         if (move.isMoveNode()
             && previousNode.previous().isPresent()
@@ -7083,7 +7095,6 @@ public class Board {
         MoveMatch match = MoveMatch.evaluate(move, before.bestMoves2,
             Lizzie.config.matchAiMoves, Lizzie.config.matchAiPercentsPlayouts);
         int previousPlayouts = before.getPlayouts2();
-        NodeInfo mainInfo = node.isMainTrunk() ? previousNode.nodeInfoMain2 : null;
         for (NodeInfo info : infosToWrite(shared, mainInfo)) {
           info.analyzed = previousPlayouts > 0 && playouts > 0;
           info.analyzedMatchValue = previousPlayouts > 0;
@@ -7098,6 +7109,9 @@ public class Board {
           describeMove(info, move, playouts, previousPlayouts);
           match.complete(info);
         }
+      } else {
+        if (shared != null) previousNode.nodeInfo2 = new NodeInfo();
+        if (mainInfo != null) previousNode.nodeInfoMain2 = new NodeInfo();
       }
     }
   }
