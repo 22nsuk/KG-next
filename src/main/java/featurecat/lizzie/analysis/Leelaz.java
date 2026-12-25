@@ -814,7 +814,7 @@ public class Leelaz {
       }
       if (state == null || !state.current()) {
         String base = ordinaryFocusBaseCommand;
-        if (base == null) base = "kata-analyze " + maybeAddPlayer() + getInterval() + addKataTag();
+        if (base == null) base = "kata-analyze " + maybeAddPlayer() + getInterval() + addAnalysisTag();
         state = new MoveFocusState(owner, context, binding, target, base);
         moveFocusState = state;
       }
@@ -2151,6 +2151,14 @@ public class Leelaz {
 
     private ScoringRestriction(SnapshotScoring scoring) {
       current = scoring;
+    }
+  }
+
+  /** Notes what this process is asked, so a command that never leaves the queue does not count. */
+  private static void recordOwnershipRequest(String command, ReaderStreamBinding binding) {
+    GtpCommandText parsed = GtpCommandText.parse(command);
+    if (binding != null && parsed.isOrdinaryAnalysis()) {
+      binding.analysisAskedForOwnership = parsed.asksForOwnership();
     }
   }
 
@@ -5811,6 +5819,8 @@ public class Leelaz {
     private volatile AnalysisConditionObservation provenancePda;
     private volatile AnalysisConditionObservation provenanceWrn;
     private final EngineBreadth breadth = new EngineBreadth();
+    /** Whether the last analysis written to this process asked for ownership. */
+    private volatile boolean analysisAskedForOwnership;
     /** Guarded by {@code parameterReadLock}. */
     private boolean analysisParametersAsked;
     private volatile Object analysisSettingsToken = new Object();
@@ -15015,6 +15025,7 @@ public class Leelaz {
           // Selection admission is short; transport IO must not hold the global primary lock.
           // normalCommandSendInProgress keeps this exact reader/output owned until completion.
           recordAnalysisConditionWrite(pendingHandler, outputBinding);
+          recordOwnershipRequest(command, outputBinding);
           synchronized (currentOutputStream) {
             currentOutputStream.write((commandLine + "\n").getBytes());
             currentOutputStream.flush();
@@ -21741,12 +21752,34 @@ public class Leelaz {
     }
   }
 
+  /** What a generated move or an engine game asks for: only what the display uses. */
   public String addKataTag() {
+    return addKataTag(Lizzie.config.showKataGoEstimate);
+  }
+
+  private String addAnalysisTag() {
+    return addKataTag(Lizzie.config.showKataGoEstimate || keepsAskingForOwnership());
+  }
+
+  /**
+   * KataGo clears its search when an analysis asks for ownership after one that did not. While the
+   * display is off, an analysis therefore still asks if the last one did, and the result is dropped.
+   */
+  private boolean keepsAskingForOwnership() {
+    return currentReaderStreamBinding().analysisAskedForOwnership
+        // Each remote query is a search of its own.
+        && !useRemoteCompute
+        // Pondering reuses the evaluations of a move only if it asks for no more than the move did.
+        && (Lizzie.frame == null || !Lizzie.frame.isPlayingAgainstLeelaz)
+        && !EngineManager.hasActiveEngineGameTransaction();
+  }
+
+  private String addKataTag(boolean ownership) {
     boolean reuseRootTree = supportsRootTreeReuse();
     // Reused root totals must stay visible when the allowed child set shrinks.
     return (reuseRootTree ? " reuseRootTree true" : "")
         + (supportRootInfo || reuseRootTree ? " rootInfo true" : "")
-        + (Lizzie.config.showKataGoEstimate ? " ownership true" : "")
+        + (ownership ? " ownership true" : "")
         + (Lizzie.config.showPvVisits ? " pvVisits true" : "")
         + (Lizzie.config.showKataGoEstimate
                 && supportMovesOwnership
@@ -25244,7 +25277,7 @@ public class Leelaz {
     sendCommand(
         String.format(
             (isKatago
-                ? "kata-analyze %s%d %s" + addKataTag()
+                ? "kata-analyze %s%d %s" + addAnalysisTag()
                 : (isSayuri ? "analyze %s%d %s" : "lz-analyze %s%d %s")),
             maybeAddPlayer(addPlayer, blackToPlay),
             getInterval(),
@@ -25260,7 +25293,7 @@ public class Leelaz {
     sendCommand(
         String.format(
             (isKatago
-                ? "kata-analyze %s%d %s" + addKataTag()
+                ? "kata-analyze %s%d %s" + addAnalysisTag()
                 : (isSayuri ? "analyze %s%d %s" : "lz-analyze %s%d %s")),
             maybeAddPlayer(),
             getInterval(),
@@ -25359,7 +25392,7 @@ public class Leelaz {
             "kata-analyze "
                 + maybeAddPlayer(addPlayer, blackToPlay)
                 + getInterval()
-                + addKataTag());
+                + addAnalysisTag());
       } else {
         if (isSayuri)
           sendCommand("analyze " + maybeAddPlayer(addPlayer, blackToPlay) + getInterval());
