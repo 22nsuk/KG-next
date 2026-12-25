@@ -108,6 +108,13 @@ class EngineManagerKomiSwitchTest {
     "(;SZ[19]KM[0.5]), 0.5, true, false",
     "(;SZ[19]HA[2]KM[0.5]AB[pd][dp]), 0.5, true, true",
     "(;SZ[19]HA[2]KM[0.5]AB[pd][dp]), 0.5, true, false",
+    // The first node has no property that a game without a move could be told by.
+    "(;PB[Black]PW[White]KM[0.5]C[Opening]), 0.5, true, true",
+    "(;PB[Black]PW[White]KM[0.5]C[Opening]), 0.5, true, false",
+    "(;PB[Black]PW[White]KM[0.5]C[Opening]), 0.5, false, true",
+    "(;PB[Black]PW[White]KM[0.5]C[Opening]), 0.5, false, false",
+    "(;PB[Black]PW[White]C[Opening]), 7.5, true, true",
+    "(;PB[Black]PW[White]C[Opening]), 7.5, false, true",
     // No komi was recorded. The komi in use stays, whichever engine is chosen.
     "(;SZ[19];B[pd];W[dp]), 7.5, true, true",
     "(;SZ[19];B[pd];W[dp]), 7.5, false, true"
@@ -256,6 +263,48 @@ class EngineManagerKomiSwitchTest {
     assertSame(target, Lizzie.leelaz);
     manager.synchronization.run();
     assertBothUse(0.5);
+  }
+
+  @ParameterizedTest
+  @CsvSource({"true, true", "true, false", "false, true", "false, false"})
+  void theKomiOfAGibGameWithoutAMoveStays(boolean running, boolean cleared) {
+    if (running) target.run();
+    assertTrue(
+        featurecat.lizzie.rules.GIBParser.loadPreparedGame(
+            featurecat.lizzie.rules.GIBParser.prepareFileContent(
+                "\\[GAMEINFOMAIN=GONGJE:5,\\]\nINI 0 1 0\n")));
+    assertTrue(Lizzie.board.getHistory().isEmptyBoard());
+    if (cleared) Lizzie.board.clear(false);
+
+    manager.switchEngine(1, true);
+
+    manager.synchronization.run();
+    assertBothUse(cleared ? 6.5 : 0.5);
+  }
+
+  /** The score belongs to the game before, and has no points for a larger board. */
+  @ParameterizedTest
+  @CsvSource({
+    "true, (;SZ[21]PB[Target];B[cc]), 21", "true, (;SZ[21]KM[0.5]PB[Target];B[cc]), 21",
+    "true, (;SZ[19]PB[Target];B[cc]), 19", "false, (;SZ[21]PB[Target];B[cc]), 21",
+    "false, (;SZ[21]KM[0.5]PB[Target];B[cc]), 21", "false, (;SZ[19]PB[Target];B[cc]), 19"
+  })
+  void aGameOfAnotherSizeReplacesTheOneWhoseScoreIsShown(boolean switching, String sgf, int size)
+      throws Exception {
+    load("(;SZ[19]PB[Shown];B[pd];W[dp])");
+    ShownScore score = showScore();
+    if (switching) {
+      target.run();
+      manager.switchEngine(1, true);
+    }
+
+    load(sgf);
+    javax.swing.SwingUtilities.invokeAndWait(() -> {});
+
+    assertEquals(size, Board.boardWidth);
+    assertEquals("Target", info().getPlayerBlack());
+    assertFalse(Lizzie.frame.isInScoreMode);
+    assertFalse(score.shown);
   }
 
   /** The dialog asks for the engine first. The new game is on the board before that one is ready. */
@@ -527,6 +576,47 @@ class EngineManagerKomiSwitchTest {
       case "chosen" -> chooseKomi(4.5);
       case "empty" -> {}
       default -> throw new IllegalArgumentException(held);
+    }
+  }
+
+  /** What starting the score does, without its window. */
+  private static ShownScore showScore() throws Exception {
+    var group = new featurecat.lizzie.rules.GroupInfo();
+    Field stones = group.getClass().getDeclaredField("oriStones");
+    stones.setAccessible(true);
+    stones.set(group, Lizzie.board.getData().stones);
+    group.groupStatus =
+        new featurecat.lizzie.rules.GroupStatus[Board.boardWidth][Board.boardHeight];
+    for (var column : group.groupStatus) {
+      java.util.Arrays.setAll(column, y -> new featurecat.lizzie.rules.GroupStatus());
+    }
+    ShownScore score = RulesLayerTestHarness.allocate(ShownScore.class);
+    group.scoreResult = score;
+    Lizzie.board.boardGroupInfo = group;
+    Lizzie.frame.isInScoreMode = true;
+    Lizzie.board.showGroupResult();
+    assertTrue(score.shown);
+    return score;
+  }
+
+  private static final class ShownScore extends featurecat.lizzie.gui.ScoreResult {
+    private boolean shown;
+
+    private ShownScore() {
+      super(null);
+    }
+
+    @Override
+    public void setScore(int a, int b, int c, int d, int e, int f, double komi) {}
+
+    @Override
+    public boolean isVisible() {
+      return shown;
+    }
+
+    @Override
+    public void setVisible(boolean visible) {
+      shown = visible;
     }
   }
 

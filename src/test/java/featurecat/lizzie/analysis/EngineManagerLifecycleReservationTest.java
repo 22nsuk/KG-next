@@ -928,7 +928,7 @@ class EngineManagerLifecycleReservationTest {
       switch (held) {
         case "recorded" -> history = historyWithStone(3, 3, 0.5);
         case "recorded without a move" -> {
-          history.getStart().getData().addProperty("KM", "0.5");
+          history.getGameInfo().markLoaded();
           history.getGameInfo().setKomiNoMenu(0.5);
         }
         case "unrecorded" -> history = historyWithStone(3, 3, 7.5);
