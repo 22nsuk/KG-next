@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
+from fnmatch import fnmatchcase
 import json
 import os
 from pathlib import Path
@@ -30,6 +31,16 @@ WINDOWS_JAVA_REQUIRED_TESTS = (
      "windowsDpapiRoundTripsAcrossRealNativeCalls"),
 )
 
+# CI runs each of these groups as two jobs, one --part per job. The first part is a list (packages
+# for java, DESKTOP_RACE_METHODS for desktop) and "rest" is whatever that list leaves out, so a new
+# test class runs in exactly one part without being registered here.
+GROUP_PARTS = {"java": ("engine", "rest"), "desktop": ("races", "rest")}
+JAVA_ENGINE_PACKAGES = ("featurecat.lizzie.analysis", "featurecat.lizzie.util")
+# The class names Surefire and Failsafe run when a build names no includes.
+SUREFIRE_CLASS_NAMES = ("Test*", "*Test", "*Tests", "*TestCase")
+FAILSAFE_CLASS_NAMES = ("IT*", "*IT", "*ITCase")
+JUNIT_TEST_ANNOTATION = re.compile(r"^\s*@(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b", re.M)
+
 
 @dataclass(frozen=True)
 class TestSelection:
@@ -43,6 +54,59 @@ def required_test_cases(selections: Mapping[str, TestSelection]) -> tuple[tuple[
         for classname, selection in selections.items()
         for case in selection.required_cases
     )
+
+
+def matches_class_name(classname: str, patterns: Sequence[str]) -> bool:
+    return any(fnmatchcase(classname.rsplit(".", 1)[-1], pattern) for pattern in patterns)
+
+
+def java_part(classname: str) -> str:
+    """Name the one part of the java group that runs a test class. Failsafe runs only in "rest"."""
+    if matches_class_name(classname, FAILSAFE_CLASS_NAMES):
+        return "rest"
+    engine = classname.startswith(tuple(f"{package}." for package in JAVA_ENGINE_PACKAGES))
+    return "engine" if engine else "rest"
+
+
+def java_part_arguments(part: str) -> tuple[str, ...]:
+    trees = [package.replace(".", "/") for package in JAVA_ENGINE_PACKAGES]
+    if part == "engine":
+        includes = [f"{tree}/**/{name}.java" for tree in trees for name in SUREFIRE_CLASS_NAMES]
+        return (f"-Dsurefire.includes={','.join(includes)}", "-DskipITs=true")
+    if part == "rest":
+        # Naming any exclude drops Surefire's own default, which leaves nested classes out.
+        excludes = ["**/*$*", *(f"{tree}/**" for tree in trees)]
+        return (f"-Dsurefire.excludes={','.join(excludes)}", "-DskipITs=false")
+    return ("-DskipITs=false",)
+
+
+def java_test_classes(test_root: Path) -> set[str]:
+    """The classes under test_root that Surefire or Failsafe run by name and that hold a test."""
+    names = SUREFIRE_CLASS_NAMES + FAILSAFE_CLASS_NAMES
+    return {
+        ".".join(path.relative_to(test_root).with_suffix("").parts)
+        for path in test_root.rglob("*.java")
+        if matches_class_name(path.stem, names)
+        and JUNIT_TEST_ANNOTATION.search(path.read_text(encoding="utf-8"))
+    }
+
+
+def require_java_part_reports(part: str, target: Path, test_root: Path) -> None:
+    """Reject a part that left out one of its classes or ran one of the other part's."""
+    reported = {
+        path.name.removeprefix("TEST-").removesuffix(".xml").split("$", 1)[0]
+        for directory in ("surefire-reports", "failsafe-reports")
+        for path in (target / directory).glob("TEST-*.xml")
+    }
+    missing = {name for name in java_test_classes(test_root) if java_part(name) == part} - reported
+    foreign = {name for name in reported if java_part(name) != part}
+    details = []
+    if missing:
+        details.append("classes without a report: " + ", ".join(sorted(missing)))
+    if foreign:
+        details.append("classes of the other part: " + ", ".join(sorted(foreign)))
+    if details:
+        raise RuntimeError(f"The {part} part of the java group ran other classes than its own: " + "; ".join(details))
 
 
 def surefire_test_selection(selections: Mapping[str, TestSelection]) -> str:
@@ -303,6 +367,15 @@ DESKTOP_RACE_TESTS = {
     )
     for classname, methods in DESKTOP_RACE_METHODS.items()
 }
+
+
+def desktop_part_tests(part: str) -> dict[str, TestSelection]:
+    """The desktop classes of one part: those with race repeats, or all the others."""
+    return {
+        classname: selection for classname, selection in DESKTOP_TESTS.items()
+        if part == "all" or (classname in DESKTOP_RACE_METHODS) == (part == "races")
+    }
+
 
 ENGINE_PROCESS_TESTS = {
     "featurecat.lizzie.gui.EngineProcessSmokeTest": TestSelection((
@@ -671,7 +744,7 @@ def java_major_version(maven: str) -> tuple[int, str]:
     return int(match.group(1)), output
 
 
-def windows_steps(maven: str, powershell: str) -> list[Step]:
+def windows_steps(maven: str, powershell: str, part: str = "all") -> list[Step]:
     python = sys.executable
     temp = Path(tempfile.gettempdir()) / f"lizzieyzy-next-local-ci-{os.getpid()}"
     parser_script = (
@@ -715,7 +788,7 @@ def windows_steps(maven: str, powershell: str) -> list[Step]:
                 "-Djava.awt.headless=true",
                 f"-Dlizzie.work.dir={temp / 'full-tests'}",
                 "-DskipTests=false",
-                "-DskipITs=false",
+                *java_part_arguments(part),
                 "verify",
             ),
             group="java",
@@ -723,7 +796,7 @@ def windows_steps(maven: str, powershell: str) -> list[Step]:
     ]
 
 
-def portable_steps(maven: str, bash: str) -> list[Step]:
+def portable_steps(maven: str, bash: str, part: str = "all") -> list[Step]:
     python = sys.executable
     steps = [
         Step("Test line-ending checker", (python, "scripts/test_check_line_endings.py"), group="repository"),
@@ -793,7 +866,7 @@ def portable_steps(maven: str, bash: str) -> list[Step]:
                 "-Dfmt.skip=true",
                 "-Djava.awt.headless=true",
                 "-DskipTests=false",
-                "-DskipITs=false",
+                *java_part_arguments(part),
                 "verify",
             ),
             group="java",
@@ -821,7 +894,7 @@ def deduplicate_steps(steps: Iterable[Step]) -> list[Step]:
 
 def build_steps(
     profile: str, maven: str, bash: str | None, powershell: str | None,
-    group: str = "all",
+    group: str = "all", part: str = "all",
 ) -> list[Step]:
     if group == "tensorrt-ui":
         if profile != "windows":
@@ -852,7 +925,7 @@ def build_steps(
 
     if group in {"desktop", "desktop-races"}:
         report_root = REPO_ROOT / "target" / "desktop-smoke"
-        selections = DESKTOP_TESTS
+        selections = desktop_part_tests(part)
         if group == "desktop-races":
             report_root /= "races"
             selections = DESKTOP_RACE_TESTS
@@ -908,11 +981,11 @@ def build_steps(
         if profile in {"windows", "all"} and powershell is None:
             raise RuntimeError("The selected scripts require PowerShell.")
     if profile == "windows":
-        steps = windows_steps(maven, powershell or "pwsh")
+        steps = windows_steps(maven, powershell or "pwsh", part)
     elif profile == "portable":
-        steps = portable_steps(maven, bash or "bash")
+        steps = portable_steps(maven, bash or "bash", part)
     else:
-        steps = windows_steps(maven, powershell or "pwsh") + portable_steps(maven, bash or "bash")
+        steps = windows_steps(maven, powershell or "pwsh", part) + portable_steps(maven, bash or "bash", part)
         # A local Windows run cannot become an Ubuntu run by invoking Maven twice.
         steps = [step for step in steps if step.name != "Run full portable verification gate"]
         steps = deduplicate_steps(steps)
@@ -1025,6 +1098,7 @@ def write_summary(
     success: bool,
     group: str,
     junit_executed: bool,
+    part: str = "all",
 ) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     status = overall_result(success, results)
@@ -1033,6 +1107,7 @@ def write_summary(
         "result": status,
         "profile": profile,
         "group": group,
+        "part": part,
         "dry_run": dry_run,
         "started_at": started_at,
         "duration_seconds": round(duration_seconds, 3),
@@ -1053,6 +1128,7 @@ def write_summary(
         f"- Result: **{status}**",
         f"- Profile: `{profile}`",
         f"- Group: `{group}`",
+        f"- Part: `{part}`",
         f"- Java: {java_details}",
         f"- Git SHA: `{payload['git_sha']}`",
         f"- Duration: `{duration_seconds:.1f}s`",
@@ -1140,7 +1216,7 @@ def run(args: argparse.Namespace) -> int:
                     f"Local CI requires JDK 21, but Maven is using Java {major}. "
                     "Set JAVA_HOME to a JDK 21 installation."
                 )
-        steps = build_steps(args.profile, maven, bash, powershell, args.group)
+        steps = build_steps(args.profile, maven, bash, powershell, args.group, args.part)
         steps.append(Step("Verify working-tree diff", ("git", "diff", "--check")))
 
         for index, step in enumerate(steps, start=1):
@@ -1197,7 +1273,7 @@ def run(args: argparse.Namespace) -> int:
             if desktop_selected:
                 required_tests = (
                     DESKTOP_RACE_REQUIRED_TESTS if args.group == "desktop-races"
-                    else DESKTOP_REQUIRED_TESTS
+                    else required_test_cases(desktop_part_tests(args.part))
                 )
                 report_root = desktop_root
             elif engine_process_selected:
@@ -1213,11 +1289,15 @@ def run(args: argparse.Namespace) -> int:
                 required_tests = JAVA_REQUIRED_TESTS
                 if sys.platform == "win32":
                     required_tests += WINDOWS_JAVA_REQUIRED_TESTS
+                if args.part != "all":
+                    required_tests = tuple(case for case in required_tests if java_part(case[0]) == args.part)
                 report_root = None
             if report_root is None:
                 junit = collect_junit_summary(required_tests=required_tests)
             else:
                 junit = collect_junit_summary(report_root, required_tests=required_tests)
+            if java_selected and args.part != "all":
+                require_java_part_reports(args.part, REPO_ROOT / "target", REPO_ROOT / "src" / "test" / "java")
     except (OSError, RuntimeError) as error:
         if isinstance(error, RequiredJunitExecutionError):
             junit = error.summary
@@ -1237,6 +1317,7 @@ def run(args: argparse.Namespace) -> int:
             return_code == 0,
             args.group,
             junit_executed,
+            args.part,
         )
         print(f"Local CI report: {output_dir}", flush=True)
         print(
@@ -1264,13 +1345,22 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         ),
         default="all",
     )
+    parser.add_argument(
+        "--part",
+        choices=("all", *dict.fromkeys(part for parts in GROUP_PARTS.values() for part in parts)),
+        default="all",
+        help="run one CI job's half of the java (engine, rest) or desktop (races, rest) group",
+    )
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--require-clean", action="store_true")
     parser.add_argument("--summary-dir", default="target/local-ci")
     parser.add_argument("--maven")
     parser.add_argument("--bash")
     parser.add_argument("--powershell")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.part != "all" and args.part not in GROUP_PARTS.get(args.group, ()):
+        parser.error(f"--part {args.part} does not belong to --group {args.group}")
+    return args
 
 
 if __name__ == "__main__":

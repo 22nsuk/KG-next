@@ -4661,17 +4661,18 @@ public class EngineManager {
   protected Leelaz createUnstartedEngine(EngineData engineDt) throws JSONException, IOException {
     Leelaz engine = new Leelaz(engineDt.commands);
     applySavedEngineMetadata(engine, engineDt);
+    engine.width = engineDt.width;
+    engine.height = engineDt.height;
+    engine.komi = engineDt.komi;
     return engine;
   }
 
+  /** Leaves the size and the komi that the engine was told, which are those of the game. */
   private void applySavedEngineMetadata(Leelaz engine, EngineData engineDt) {
     if (engine.savedEntryId.isBlank()) engine.savedEntryId = engineDt.id;
     engine.preload = engineDt.preload;
-    engine.width = engineDt.width;
-    engine.height = engineDt.height;
     engine.oriWidth = engineDt.width;
     engine.oriHeight = engineDt.height;
-    engine.komi = engineDt.komi;
     engine.orikomi = engineDt.komi;
     engine.useJavaSSH = engineDt.useJavaSSH;
     engine.ip = engineDt.ip;
