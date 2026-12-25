@@ -253,6 +253,11 @@ class BoardMoveInfoOfMissingMoveTest {
       NodeInfo info = secondary ? start.nodeInfo2 : start.nodeInfo;
       assertArrayEquals(new int[] {1, 1}, info.coords);
 
+      // It is hidden, so a new result there leaves the displayed variation.
+      analyzeWith(start.getData(), secondary, 200, 50, "D4");
+      board.updateMovelist(shown);
+      assertArrayEquals(new int[] {1, 1}, (secondary ? start.nodeInfo2 : start.nodeInfo).coords);
+
       assertTrue(board.previousMove(false));
       assertEmpty(start, secondary);
 
