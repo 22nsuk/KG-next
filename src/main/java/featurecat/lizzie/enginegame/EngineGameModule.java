@@ -9,6 +9,7 @@ import featurecat.lizzie.analysis.KataGoRules;
 import featurecat.lizzie.analysis.Leelaz;
 import featurecat.lizzie.gui.DesktopTimeControl;
 import featurecat.lizzie.gui.LizzieFrame;
+import featurecat.lizzie.gui.OnlineDialog;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.rules.BoardHistoryNode;
@@ -730,7 +731,7 @@ public final class EngineGameModule implements EngineGameControl, EngineGameStat
       matchRulesSnapshot = null;
       grantedMatchRulesConsent = null;
       clearAcceptedLocked();
-      snapshot = new EngineGameSnapshot.Idle();
+      publishLocked(new EngineGameSnapshot.Idle());
     }
   }
 
@@ -782,6 +783,7 @@ public final class EngineGameModule implements EngineGameControl, EngineGameStat
   }
 
   private void publishLocked(EngineGameSnapshot next) {
+    OnlineDialog.engineGameChanged(snapshot, next);
     snapshot = next;
     if (next instanceof EngineGameSnapshot.BatchActive active) {
       lastSummary = active.batch();

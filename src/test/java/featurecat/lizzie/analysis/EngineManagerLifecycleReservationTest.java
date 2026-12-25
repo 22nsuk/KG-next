@@ -2938,6 +2938,7 @@ class EngineManagerLifecycleReservationTest {
           LizzieFrame.class.getDeclaredMethod(
               "startNewGameWith",
               Leelaz.class,
+              boolean.class,
               featurecat.lizzie.analysis.GameInfo.class,
               boolean.class);
       start.setAccessible(true);
@@ -2949,7 +2950,7 @@ class EngineManagerLifecycleReservationTest {
             featurecat.lizzie.analysis.GameInfo info = new featurecat.lizzie.analysis.GameInfo();
             info.setHandicap(handicap);
             try {
-              start.invoke(Lizzie.frame, Lizzie.leelaz, info, true);
+              start.invoke(Lizzie.frame, Lizzie.leelaz, false, info, true);
             } catch (ReflectiveOperationException failure) {
               throw new AssertionError(failure);
             }
