@@ -32,6 +32,7 @@ public final class GameGtpFixture {
 
   private final Map<String, String> stones = new TreeMap<>();
   private final Deque<String> moves = new ArrayDeque<>();
+  private String breadth = "0.04";
 
   private GameGtpFixture(Path directory, String name, String program) {
     this.directory = directory;
@@ -110,6 +111,9 @@ public final class GameGtpFixture {
         case "clear_board", "boardsize" -> clear();
         case "play" -> play(words[2].toUpperCase(), words[1].toUpperCase());
         case "undo" -> stones.remove(moves.isEmpty() ? "" : moves.pop());
+        case "kata-set-param" -> {
+          if (words[1].equals("analysisWideRootNoise")) breadth = words[2];
+        }
         case "loadsgf" -> load(Files.readString(Path.of(command.substring(8).trim())));
         default -> {}
       }
@@ -118,6 +122,7 @@ public final class GameGtpFixture {
           switch (words[0]) {
             case "name" -> " " + program;
             case "version" -> " 1.15";
+            case "kata-get-param" -> words[1].equals("analysisWideRootNoise") ? " " + breadth : "";
             case "list_commands" -> " protocol_version";
             default -> "";
           };

@@ -105,7 +105,8 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
           Leelaz front = Lizzie.leelaz;
           if (move == null || front == null || !front.isLoaded() || !move.isWanted()) return;
           if (move.engine == front && front.isCurrentLiveEngineIncarnation(move.answering)) return;
-          // It was restarted during a restore, which still waits for the process that is gone.
+          // A failed switch restores the pair once more, and a restore of a process that is gone
+          // ends only later.
           if (front.asksAfterMissedMoveRestore()) return;
           front.genmove(move.color);
         });
@@ -173,24 +174,45 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
   }
 
   private static void sendTheBoardNow(Leelaz engine) {
-    Board shown = Lizzie.board;
     if (!engine.holdsUnusedMove
         || engine.awaitsMissedMoves()
         || engine != Lizzie.leelaz
         || !engine.isLoaded()
-        || shown == null) return;
+        || Lizzie.board == null) return;
     if (!engine.isLifecycleFree()) {
       sendTheBoardAgain(engine);
       return;
     }
     engine.beginMissedMoveRestore();
-    shown.resendMoveToPrimaryAlone(
-        engine,
-        confirmed -> {
-          if (confirmed) engine.holdsUnusedMove = false;
-          engine.endMissedMoveRestore();
-          if (confirmed) askAgainIfUnanswered();
-        });
+    // It was asked as well, and has played a move of its own.
+    Leelaz secondary = EngineManager.secondaryInUse();
+    Runnable restore =
+        () -> {
+          // Somebody else may have sent the board while the secondary was thinking.
+          if (!engine.holdsUnusedMove) missedMoveRestoreEnded(engine, true);
+          else if (engine != Lizzie.leelaz) missedMoveRestoreEnded(engine, false);
+          else {
+            Lizzie.board.resendMoveToEachEngine(
+                engine,
+                secondary == EngineManager.secondaryInUse() ? secondary : null,
+                confirmed -> missedMoveRestoreEnded(engine, confirmed));
+          }
+        };
+    if (secondary == null) restore.run();
+    else {
+      secondary.afterItsReplies(
+          () ->
+              engine.holdsUnusedMove
+                  && engine == Lizzie.leelaz
+                  && secondary == EngineManager.secondaryInUse(),
+          restore);
+    }
+  }
+
+  /** The other end of {@link Leelaz#beginMissedMoveRestore()} when the pair was restored. */
+  static void missedMoveRestoreEnded(Leelaz primary, boolean confirmed) {
+    if (confirmed) primary.holdsUnusedMove = false;
+    primary.endMissedMoveRestore(confirmed);
   }
 
   /** Ends the wait if the game is over by this reply. No other engine has to answer then. */

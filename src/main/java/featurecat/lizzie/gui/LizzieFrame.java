@@ -11,6 +11,7 @@ import featurecat.lizzie.EngineStartupStatus;
 import featurecat.lizzie.ExtraMode;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.AnalysisEngine;
+import featurecat.lizzie.analysis.AnalysisGameBreadth;
 import featurecat.lizzie.analysis.AnalysisResourceCoordinator;
 import featurecat.lizzie.analysis.AutomaticQuickAnalysisTask;
 import featurecat.lizzie.analysis.ContributeEngine;
@@ -103,6 +104,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 import javax.imageio.ImageIO;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
@@ -618,10 +620,10 @@ public class LizzieFrame extends JFrame {
   public boolean ponderStatusBeforeScore = false;
   private KeyListener gtpShortKey;
 
-  private boolean WRNStatusBeforeGame = false;
-  private boolean autoWRNStatusBeforeGame = false;
-  private double WRNValueBeforeGenmove = 0;
-  private boolean WRNSelectedBeforeGenmove = false;
+  /** The analysis game that turns the breadth off; null without one. */
+  private AnalysisGameBreadth gameBreadth;
+
+  private static final Object GAME_BREADTH_LOCK = new Object();
 
   public static String allowcoords = "";
   public static String avoidcoords = "";
@@ -3155,7 +3157,8 @@ public class LizzieFrame extends JFrame {
       try {
         if (!Lizzie.config.genmoveGameNoTime) sendAiTime(true, engine, true);
         if (!current()) return;
-        if (newGame) clearWRNforGame(true);
+        // The game locks the breadth field; the engine keeps its value.
+        Menu.requestBreadthAdmissionRefresh();
         if (limits != null) {
           for (String command : limits.commands(maxTime)) engine.sendSearchLimitCommand(command);
         }
@@ -14278,9 +14281,6 @@ public class LizzieFrame extends JFrame {
       Lizzie.engineManager.clearPlayingAgainstHumanEngineCountDown();
       Lizzie.engineManager.stopCountDown();
       setAsMain();
-      // The game has not changed the breadth yet, but the wait for its start may have locked it.
-      if (starting) Menu.requestBreadthAdmissionRefresh();
-      else restoreWRN(true);
       // The game's clock and limits would otherwise apply to the next game, the "AI one move"
       // between games and ReadBoard GMA.
       Lizzie.leelaz.restoreSearchLimits();
@@ -14288,6 +14288,7 @@ public class LizzieFrame extends JFrame {
       if (Lizzie.config.autoSavePlayedGame) autoSavePlayedGame();
       Lizzie.frame.isPlayingAgainstLeelaz = false;
       Lizzie.leelaz.isThinking = false;
+      Menu.requestBreadthAdmissionRefresh();
       Lizzie.leelaz.notPondering();
       boardRenderer.removeblock();
       if (Lizzie.config.isDoubleEngineMode()) {
@@ -14302,7 +14303,6 @@ public class LizzieFrame extends JFrame {
       cancelPendingAnalysisGame();
       stopTimer();
       setAsMain();
-      restoreWRN(false);
       Lizzie.leelaz.restoreSearchLimits();
       if (Lizzie.leelaz.isheatmap) {
         Lizzie.leelaz.isheatmap = false;
@@ -14311,6 +14311,7 @@ public class LizzieFrame extends JFrame {
       Lizzie.leelaz.setGameStatus(false);
       if (Lizzie.config.autoSavePlayedGame) autoSavePlayedGame();
       Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
+      restoreWRN();
       LizzieFrame.toolbar.chkAutoPlay.setSelected(false);
       LizzieFrame.toolbar.isAutoPlay = false;
       LizzieFrame.toolbar.chkAutoPlayBlack.setSelected(false);
@@ -18274,6 +18275,7 @@ public class LizzieFrame extends JFrame {
         false);
   }
 
+  /** Shows the values of the foreground engine. The saved preferences stay as they are. */
   public void setPdaAndWrn(double pda, double wrn) {
     if (pda == 0) {
       Lizzie.config.chkKataEnginePDA = false;
@@ -18282,70 +18284,74 @@ public class LizzieFrame extends JFrame {
       Lizzie.config.chkKataEnginePDA = true;
       Lizzie.config.txtKataEnginePDA = String.valueOf(pda);
     }
-    if (!Lizzie.config.autoLoadKataEngineWRN) {
-      if (wrn == 0) {
-        Lizzie.config.chkKataEngineWRN = false;
-        Lizzie.config.txtKataEngineWRN = "0";
-      } else {
-        Lizzie.config.chkKataEngineWRN = true;
-        Lizzie.config.txtKataEngineWRN = String.valueOf(wrn);
-      }
+    if (wrn == 0) {
+      Lizzie.config.chkKataEngineWRN = false;
+      Lizzie.config.txtKataEngineWRN = "0";
     } else {
-      if (wrn != 0) {
-        Lizzie.config.chkKataEngineWRN = true;
-        Lizzie.config.txtKataEngineWRN = String.valueOf(wrn);
-      }
+      Lizzie.config.chkKataEngineWRN = true;
+      Lizzie.config.txtKataEngineWRN = String.valueOf(wrn);
     }
     menu.setPdaAndWrn(pda, wrn);
   }
 
-  public void clearWRNforGame(boolean isGenmove) {
-    if (isGenmove) {
-      WRNSelectedBeforeGenmove = Lizzie.config.chkKataEngineWRN;
-      WRNValueBeforeGenmove = WRNSelectedBeforeGenmove
-          ? KataAnalysisParameter.WRN.parse(Lizzie.config.txtKataEngineWRN).orElse(0) : 0;
-      menu.chkWRN.setSelected(false);
-      menu.txtWRN.setEnabled(false);
-      menu.chkWRN.setEnabled(false);
-      Lizzie.config.chkKataEngineWRN = false;
-    } else if (isAnaPlayingAgainstLeelaz && Lizzie.config.disableWRNInGame) {
-      // Human analysis games only; engine games apply their own per-position breadth.
-      WRNStatusBeforeGame = Lizzie.config.chkKataEngineWRN || Lizzie.config.autoLoadKataEngineWRN;
-      autoWRNStatusBeforeGame = Lizzie.config.autoLoadKataEngineWRN;
-      menu.chkWRN.setSelected(false);
-      menu.txtWRN.setEnabled(false);
-      Lizzie.config.chkKataEngineWRN = false;
+  /**
+   * Human analysis games only; no other game changes the breadth of the foreground engine. The game
+   * can end on the event thread at any point of this, even before it starts.
+   */
+  public void clearWRNforGame() {
+    AnalysisGameBreadth started;
+    AnalysisGameBreadth previous;
+    synchronized (GAME_BREADTH_LOCK) {
+      if (!isAnaPlayingAgainstLeelaz || !Lizzie.config.disableWRNInGame) return;
       if (Lizzie.leelaz.isKatago) {
-        Lizzie.leelaz.wrn = 0;
-        Lizzie.leelaz.sendCommand("kata-set-param analysisWideRootNoise 0");
+        menu.showBreadthOffForGame(Lizzie.leelaz);
+        Lizzie.config.chkKataEngineWRN = false;
       }
+      started =
+          new AnalysisGameBreadth(
+              Stream.of(
+                  Lizzie.leelaz, Lizzie.config.isDoubleEngineMode() ? Lizzie.leelaz2 : null));
+      previous = gameBreadth;
+      gameBreadth = started;
+    }
+    if (previous != null) previous.end(null);
+    started.turnOff();
+  }
+
+  private AnalysisGameBreadth takeGameBreadth() {
+    synchronized (GAME_BREADTH_LOCK) {
+      AnalysisGameBreadth ended = gameBreadth;
+      gameBreadth = null;
+      return ended;
     }
   }
 
   public void discardWRNRestoreSnapshot() {
-    WRNStatusBeforeGame = false;
+    AnalysisGameBreadth ended = takeGameBreadth();
+    if (ended != null) ended.keep();
   }
 
-  public void restoreWRN(boolean isGenmove) {
-    if (isGenmove) {
-      menu.chkWRN.setEnabled(true);
-      menu.txtWRN.setEnabled(WRNSelectedBeforeGenmove);
-      menu.chkWRN.setSelected(WRNSelectedBeforeGenmove);
-      Lizzie.config.chkKataEngineWRN = WRNSelectedBeforeGenmove;
-      Lizzie.leelaz.sendCommand("kata-set-param analysisWideRootNoise " + WRNValueBeforeGenmove);
-    } else if (WRNStatusBeforeGame) {
-      java.util.OptionalDouble applied = KataAnalysisParameter.WRN.parse(Lizzie.config.txtKataEngineWRN);
-      if (applied.isEmpty()) return;
-      double wrn = applied.getAsDouble();
-      if (Lizzie.leelaz.isKatago) {
-        Lizzie.leelaz.sendCommand("kata-set-param analysisWideRootNoise " + wrn);
-        Lizzie.leelaz.wrn = wrn;
-      }
+  /** Called once the game is marked as over, so that a late start of it does nothing. */
+  public void restoreWRN() {
+    AnalysisGameBreadth ended = takeGameBreadth();
+    if (ended != null) ended.end(Lizzie.leelaz);
+  }
+
+  /** Shows the breadth of the foreground engine again; an unfinished input stays as it is. */
+  public void showBreadthAfterGame(double wrn) {
+    Lizzie.config.chkKataEngineWRN = wrn != 0;
+    if (wrn == 0) {
+      menu.chkWRN.setSelected(false);
+      menu.refreshBreadthAdmission();
+      return;
+    }
+    var remembered = KataAnalysisParameter.WRN.parse(Lizzie.config.txtKataEngineWRN);
+    if (remembered.isPresent() && remembered.getAsDouble() == wrn) {
       menu.chkWRN.setSelected(true);
-      menu.txtWRN.setEnabled(true);
-      Lizzie.config.chkKataEngineWRN = true;
-      Lizzie.config.autoLoadKataEngineWRN = autoWRNStatusBeforeGame;
-      Lizzie.config.uiConfig.put("autoload-kata-engine-wrn", Lizzie.config.autoLoadKataEngineWRN);
+      menu.refreshBreadthAdmission();
+    } else {
+      Lizzie.config.txtKataEngineWRN = String.valueOf(wrn);
+      menu.setUseWrn(true, String.valueOf(wrn));
     }
   }
 

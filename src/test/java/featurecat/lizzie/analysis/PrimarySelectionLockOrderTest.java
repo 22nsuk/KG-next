@@ -13,6 +13,7 @@ import featurecat.lizzie.enginegame.EngineGamePlans;
 import featurecat.lizzie.gui.GtpConsolePane;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardData;
+import featurecat.lizzie.rules.EngineCountDown;
 import featurecat.lizzie.rules.RulesLayerTestHarness;
 import featurecat.lizzie.rules.Stone;
 import java.io.ByteArrayOutputStream;
@@ -75,7 +76,11 @@ class PrimarySelectionLockOrderTest {
     /** A finished game changes PRIMARY under the lock of its window, which the next one needs. */
     GAME_WINDOW,
     /** The answer to a manual request is played while its presentation keeps the authority. */
-    PRESENTATION
+    PRESENTATION,
+    /** The reader plays a move from inside the analysis fence while another thread has the board. */
+    ANALYSIS_FENCE_FOR_THE_BOARD,
+    /** The dispatcher owns PRIMARY and goes on to a request for a move, which needs the board. */
+    DISPATCHER
   }
 
   /** How PRIMARY changes after a restore was admitted and before its commands are written. */
@@ -89,6 +94,13 @@ class PrimarySelectionLockOrderTest {
   enum Restore {
     ROOT_REPLAY,
     EXACT_SNAPSHOT
+  }
+
+  /** Why the restore cannot write its commands itself. */
+  enum Obstacle {
+    ANALYSIS_FENCE,
+    /** A game turns the breadth off, which waits for an answer and keeps its place in front. */
+    BREADTH_OF_A_GAME
   }
 
   @TempDir Path tempDir;
@@ -113,14 +125,19 @@ class PrimarySelectionLockOrderTest {
   static Stream<Arguments> restores() {
     return Arrays.stream(Restore.values())
         .flatMap(
-            restore -> Arrays.stream(Change.values()).map(change -> Arguments.of(restore, change)));
+            restore ->
+                Arrays.stream(Change.values())
+                    .flatMap(
+                        change ->
+                            Arrays.stream(Obstacle.values())
+                                .map(obstacle -> Arguments.of(restore, change, obstacle))));
   }
 
   @ParameterizedTest
   @MethodSource("restores")
-  void aRestoreLeftToTheDispatcherIsWrittenOnlyForItsOwnSelection(Restore restore, Change change)
-      throws Exception {
-    probe(restore.name(), change.name(), "restore");
+  void aRestoreLeftToTheDispatcherIsWrittenOnlyForItsOwnSelection(
+      Restore restore, Change change, Obstacle obstacle) throws Exception {
+    probe(restore.name(), change.name(), obstacle.name());
   }
 
   private void probe(String... step) throws Exception {
@@ -173,6 +190,16 @@ class PrimarySelectionLockOrderTest {
           () -> Lizzie.runIfPrimaryEngine(primary, generation, lock::lock),
           outer);
       assertFalse(lock.isHeldByCurrentThread(), outer);
+      Board previous = Lizzie.board;
+      Lizzie.board = RulesLayerTestHarness.allocate(Board.class);
+      try {
+        synchronized (Lizzie.board) {
+          assertThrows(AssertionError.class, lock::lock, outer);
+        }
+      } finally {
+        Lizzie.board = previous;
+      }
+      assertFalse(lock.isHeldByCurrentThread(), outer);
     }
     synchronized (selectionLock()) {
       assertThrows(
@@ -201,11 +228,17 @@ class PrimarySelectionLockOrderTest {
   }
 
   public static final class Probe {
+    private static final String ASK_BREADTH = "kata-get-param analysisWideRootNoise";
+
     public static void main(String[] args) {
       try {
         if (args.length == 2) run(Holder.valueOf(args[1]), Path.of(args[0]));
         else if (args.length == 4)
-          run(Restore.valueOf(args[1]), Change.valueOf(args[2]), Path.of(args[0]));
+          run(
+              Restore.valueOf(args[1]),
+              Change.valueOf(args[2]),
+              Obstacle.valueOf(args[3]),
+              Path.of(args[0]));
         else run(Rival.valueOf(args[1]), Owner.valueOf(args[2]), Path.of(args[0]));
         System.exit(0);
       } catch (Throwable failure) {
@@ -295,8 +328,26 @@ class PrimarySelectionLockOrderTest {
     }
 
     private static void run(Holder holder, Path directory) throws Exception {
+      boolean needsBoard =
+          holder == Holder.ANALYSIS_FENCE_FOR_THE_BOARD || holder == Holder.DISPATCHER;
+      if (needsBoard) {
+        // The process ends with the test, so nothing has to be put back.
+        RulesLayerTestHarness.open(19);
+        EngineManager.isEmpty = false;
+      }
       Lizzie.config = config(directory);
-      ByteArrayOutputStream written = new ByteArrayOutputStream();
+      CountDownLatch analyzing = new CountDownLatch(1);
+      CountDownLatch mayAnalyze = new CountDownLatch(1);
+      ByteArrayOutputStream written =
+          new ByteArrayOutputStream() {
+            @Override
+            public void flush() {
+              if (toString(StandardCharsets.UTF_8).contains("lz-analyze")) {
+                analyzing.countDown();
+                await(mayAnalyze);
+              }
+            }
+          };
       Leelaz current = engine(written);
       Leelaz target = engine(new ByteArrayOutputStream());
       EngineManager manager = new EngineManager(List.of(current, target));
@@ -315,6 +366,83 @@ class PrimarySelectionLockOrderTest {
       CountDownLatch owned = new CountDownLatch(1);
       CountDownLatch goOn = new CountDownLatch(1);
       AtomicReference<Throwable> failure = new AtomicReference<>();
+      if (needsBoard) {
+        // The request for a move is then a plain "genmove".
+        current.isKatago = false;
+        Thread player =
+            thread(
+                "player",
+                failure,
+                () -> {
+                  synchronized (Lizzie.board) {
+                    owned.countDown();
+                    await(goOn);
+                    if (holder == Holder.DISPATCHER) {
+                      Lizzie.capturePrimaryEngineGeneration(current);
+                    } else {
+                      current.playMove(Stone.BLACK, "D4");
+                      current.playMove(Stone.WHITE, "Q16");
+                    }
+                  }
+                });
+        if (holder == Holder.DISPATCHER) {
+          // The request has seen which engine is the first one, but is not in the queue yet.
+          Lizzie.frame.isPlayingAgainstLeelaz = true;
+          LateCountDown countDown = RulesLayerTestHarness.allocate(LateCountDown.class);
+          countDown.asked = new CountDownLatch(1);
+          countDown.analyzing = analyzing;
+          manager.playingAgainstHumanEngineCountDown = countDown;
+          Thread request =
+              thread("request", failure, () -> assertTrue(current.genmove("W", true)));
+          request.start();
+          await(countDown.asked);
+          holding(
+              lock("ENGINE_GAME_ANALYSIS_OUTPUT_MUTATION_LOCK"),
+              () -> {
+                Thread restore =
+                    thread(
+                        "restore",
+                        failure,
+                        () ->
+                            assertTrue(
+                                Lizzie.runIfPrimaryEngine(
+                                    current,
+                                    generation,
+                                    () -> current.sendCommandNoLeelaz2("lz-analyze 10"))));
+                restore.start();
+                join(failure, restore);
+              });
+          // The dispatcher writes the analysis now, so it goes on to what is asked for meanwhile.
+          join(failure, request);
+          player.start();
+          await(owned);
+          mayAnalyze.countDown();
+          awaitBlockedDispatcher();
+          goOn.countDown();
+          join(failure, player);
+          awaitWritten(written, "genmove W");
+          return;
+        }
+        Thread reader =
+            thread(
+                "reader",
+                failure,
+                () ->
+                    assertTrue(
+                        EngineManager.runIfNoActiveEngineGameAnalysisOutput(
+                            () -> Lizzie.board.isEngineAlignmentPending())));
+        player.start();
+        await(owned);
+        reader.start();
+        awaitSettled(reader);
+        goOn.countDown();
+        join(failure, player, reader);
+        awaitWritten(written, "play W Q16");
+        String moves = written.toString(StandardCharsets.UTF_8);
+        assertTrue(moves.contains("play B D4"), moves);
+        assertTrue(moves.indexOf("play B D4") < moves.indexOf("play W Q16"), moves);
+        return;
+      }
       if (holder == Holder.PRESENTATION) {
         Thread answer =
             thread(
@@ -408,11 +536,7 @@ class PrimarySelectionLockOrderTest {
       boolean dropped = holder == Holder.GAME_WINDOW;
       if (dropped) current.sendCommandNoLeelaz2("name");
       // The dispatcher may still be writing what the owner of PRIMARY left to it.
-      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-      while (!written.toString(StandardCharsets.UTF_8).contains(dropped ? "name" : "play W Q16")) {
-        assertTrue(System.nanoTime() < deadline, "written: " + written);
-        Thread.sleep(5);
-      }
+      awaitWritten(written, dropped ? "name" : "play W Q16");
       String lines = written.toString(StandardCharsets.UTF_8);
       if (dropped) {
         assertFalse(lines.contains("play"), lines);
@@ -422,7 +546,8 @@ class PrimarySelectionLockOrderTest {
       assertTrue(lines.indexOf("play B D4") < lines.indexOf("play W Q16"), lines);
     }
 
-    private static void run(Restore kind, Change change, Path directory) throws Exception {
+    private static void run(Restore kind, Change change, Obstacle obstacle, Path directory)
+        throws Exception {
       // The process ends with the test, so nothing has to be put back.
       RulesLayerTestHarness.open(19);
       EngineManager.isEmpty = false;
@@ -454,19 +579,33 @@ class PrimarySelectionLockOrderTest {
       AtomicReference<Object> unconfirmed = new AtomicReference<>();
       Thread restoring =
           thread("restore", failure, () -> unconfirmed.set(execute.invoke(restore)));
-      holding(
-          lock("ENGINE_GAME_ANALYSIS_OUTPUT_MUTATION_LOCK"),
+      Step restoreWhileHeld =
           () -> {
             restoring.start();
             // Now everything that the owner of PRIMARY could not write is with the dispatcher.
             awaitSettled(restoring);
             if (change != Change.NONE) Lizzie.setPrimaryEngine(target);
             if (change == Change.AWAY_AND_BACK) Lizzie.setPrimaryEngine(current);
-          });
+          };
+      if (obstacle == Obstacle.ANALYSIS_FENCE) {
+        holding(lock("ENGINE_GAME_ANALYSIS_OUTPUT_MUTATION_LOCK"), restoreWhileHeld);
+      } else {
+        new AnalysisGameBreadth(Stream.of(current)).turnOff();
+        restoreWhileHeld.run();
+        assertEquals(List.of(ASK_BREADTH), written.commands());
+        written.respond("= 0.5");
+      }
       join(failure, restoring);
       assertEquals(change != Change.NONE, unconfirmed.get(), "written: " + written.commands());
       List<String> position =
-          written.commands().stream().filter(line -> !line.equals("name")).toList();
+          written.commands().stream()
+              .filter(line -> !line.equals("name") && !line.startsWith("kata-"))
+              .toList();
+      if (obstacle == Obstacle.BREADTH_OF_A_GAME) {
+        assertEquals(
+            List.of(ASK_BREADTH, "kata-set-param analysisWideRootNoise 0"),
+            written.commands().subList(0, 2));
+      }
       if (change == Change.NONE) {
         assertTrue(position.contains("play B D4"), position.toString());
       } else {
@@ -480,9 +619,47 @@ class PrimarySelectionLockOrderTest {
       }
     }
 
+    private static void awaitWritten(ByteArrayOutputStream written, String command)
+        throws InterruptedException {
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (!written.toString(StandardCharsets.UTF_8).contains(command)) {
+        assertTrue(System.nanoTime() < deadline, "written: " + written);
+        Thread.sleep(5);
+      }
+    }
+
+    /** Waits until the dispatcher needs the board, which another thread has. */
+    private static void awaitBlockedDispatcher() throws InterruptedException {
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (Thread.getAllStackTraces().keySet().stream()
+          .noneMatch(
+              thread ->
+                  thread.getName().startsWith("lizzie-gtp-command-dispatch")
+                      && thread.getState() == Thread.State.BLOCKED)) {
+        assertTrue(System.nanoTime() < deadline, "the dispatcher never needed the board");
+        Thread.sleep(5);
+      }
+    }
+
     private static ExactSnapshotRestoreProtocolFixture.Transport answering(Leelaz engine) {
       return ExactSnapshotRestoreProtocolFixture.installAsync(
-          engine, command -> ExactSnapshotRestoreProtocolFixture.Response.success());
+          engine,
+          command ->
+              command.equals(ASK_BREADTH)
+                  ? null
+                  : ExactSnapshotRestoreProtocolFixture.Response.success());
+    }
+
+    /** Keeps the request for a move until the engine is told to analyze. */
+    private static final class LateCountDown extends EngineCountDown {
+      private CountDownLatch asked;
+      private CountDownLatch analyzing;
+
+      @Override
+      public void sendTimeLeftTo(Leelaz engine, boolean sameMoveAgain) {
+        asked.countDown();
+        await(analyzing);
+      }
     }
 
     private static GtpConsolePane silentConsole() {
