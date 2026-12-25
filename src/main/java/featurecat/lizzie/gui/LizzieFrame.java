@@ -8699,9 +8699,9 @@ public class LizzieFrame extends JFrame {
   private void updateMoveList(boolean notPondering) {
     if (notPondering) {
       int lastMoveCandidateNo = Lizzie.board.getData().lastMoveMatchCandidteNo;
-      Lizzie.board.updateMovelist(Lizzie.board.getHistory().getCurrentHistoryNode());
+      Lizzie.board.updateCurrentMovelist();
       if (Lizzie.board.getData().lastMoveMatchCandidteNo != lastMoveCandidateNo) refresh();
-    } else Lizzie.board.updateMovelist(Lizzie.board.getHistory().getCurrentHistoryNode());
+    } else Lizzie.board.updateCurrentMovelist();
   }
 
   private Graphics2D createBackground(int width, int height) {
