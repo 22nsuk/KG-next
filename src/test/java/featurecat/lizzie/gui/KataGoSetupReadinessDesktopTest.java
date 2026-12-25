@@ -106,9 +106,9 @@ public class KataGoSetupReadinessDesktopTest {
         KataGoAutoSetupDialog dialog = new KataGoAutoSetupDialog(Lizzie.frame);
         shown.set(dialog);
         Method begin = KataGoAutoSetupDialog.class.getDeclaredMethod(
-            "beginWeightSwitchDisplay", SetupSnapshot.class);
+            "beginWeightSwitchDisplay", SetupSnapshot.class, boolean.class);
         begin.setAccessible(true);
-        long displayToken = (long) begin.invoke(dialog, setup);
+        long displayToken = (long) begin.invoke(dialog, setup, false);
         var selection = manager.switchEngineTrackedIfAvailable(0, true).orElseThrow();
         Method wait = KataGoAutoSetupDialog.class.getDeclaredMethod("waitForAppliedEngine",
             SetupResult.class, String.class, boolean.class, boolean.class, long.class,
