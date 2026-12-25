@@ -800,6 +800,10 @@ public class SetKataEngines extends JDialog {
     if (EngineGameDesktop.parametersOwned()) {
       // The game owns runtime parameters. A disabled, unfinished pre-game draft must not block
       // preference-only saves or become an autoload value; retain the last applied value instead.
+      if (autoLoadChanged && autoLoad.isSelected() && parameter.parse(appliedValue).isEmpty()) {
+        showInvalidValue(field);
+        return null;
+      }
       return new ParameterSetting(
           enabled.isSelected(), autoLoad.isSelected(), appliedValue, false, autoLoadChanged);
     }
@@ -809,9 +813,7 @@ public class SetKataEngines extends JDialog {
       return new ParameterSetting(false, false, appliedValue, enabledChanged, autoLoadChanged);
     OptionalDouble parsed = parameter.parse(field.getText());
     if (parsed.isEmpty()) {
-      field.setBackground(AppleStyleSupport.errorFieldBackground());
-      field.setEnabled(!EngineGameDesktop.parametersOwned());
-      field.requestFocusInWindow();
+      showInvalidValue(field);
       return null;
     }
     OptionalDouble initialValue = parameter.parse(initial.value());
@@ -823,6 +825,12 @@ public class SetKataEngines extends JDialog {
         String.valueOf(parsed.getAsDouble()),
         enabledChanged || (enabled.isSelected() && valueChanged),
         autoLoadChanged || (autoLoad.isSelected() && valueChanged));
+  }
+
+  private static void showInvalidValue(JFontTextField field) {
+    field.setBackground(AppleStyleSupport.errorFieldBackground());
+    field.setEnabled(!EngineGameDesktop.parametersOwned());
+    field.requestFocusInWindow();
   }
 
   private boolean applyExistingSettings(
