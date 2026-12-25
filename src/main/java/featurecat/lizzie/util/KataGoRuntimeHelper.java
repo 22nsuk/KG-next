@@ -2491,6 +2491,16 @@ public final class KataGoRuntimeHelper {
       launchExecutable = companion;
     }
     launchCommand = kernelChoice.withLaunchOverrides(launchCommand, launchExecutable, purpose);
+    // The engine runs in this directory (configureBundledWorkingDirectory) and opens its config
+    // files from there.
+    Path runtimeDirectory = Lizzie.config.getRuntimeWorkDirectory().toPath();
+    launchCommand =
+        KataGoOnnxOptions.withMissingOptions(
+            launchCommand,
+            launchExecutable,
+            findCommandPaths(runtimeDirectory, launchCommand, "-config", "--config"),
+            runtimeDirectory,
+            cancelled);
 
     boolean openClFp32Compatibility =
         shouldUseOpenClFp32Compatibility(launchCommand, enginePath, cancelled, started);
@@ -6280,58 +6290,54 @@ public final class KataGoRuntimeHelper {
       return engineCommand;
     }
 
-    List<String> commandParts = Utils.splitCommand(engineCommand);
-    if (commandParts.isEmpty()) {
-      return engineCommand;
-    }
+    List<String> arguments =
+        tunedAnalysisArguments(
+            engineCommand, maxVisits, isBatchAnalysisMode, wholeGameThroughput, cancelled, started);
+    // The one place that may hand back the text as typed: only when it already splits into exactly
+    // these arguments, so a cleaned-up argument is never dropped because no default was added.
+    return arguments.equals(Utils.splitCommand(engineCommand))
+        ? engineCommand
+        : Utils.joinCommand(arguments);
+  }
 
+  private static List<String> tunedAnalysisArguments(
+      String engineCommand,
+      int maxVisits,
+      boolean isBatchAnalysisMode,
+      boolean wholeGameThroughput,
+      BooleanSupplier cancelled,
+      java.util.function.Consumer<Process> started) {
+    List<String> commandParts = Utils.splitCommandForRebuild(engineCommand);
+    if (commandParts.isEmpty()) return commandParts;
     boolean hasSearchThreadOverride =
         hasOverrideKey(commandParts, "numSearchThreadsPerAnalysisThread")
             || hasOverrideKey(commandParts, "numSearchThreads");
     boolean hasAnalysisThreadOverride = hasOverrideKey(commandParts, "numAnalysisThreads");
-    boolean commandChanged = false;
     if (looksLikeKataGoCommand(engineCommand)) {
-      commandChanged = appendAnalysisPvLenOverride(commandParts, MAX_ANALYSIS_ENGINE_PV_LEN);
+      appendAnalysisPvLenOverride(commandParts, MAX_ANALYSIS_ENGINE_PV_LEN);
     }
 
+    AnalysisThreadProfile profile = null;
     if (wholeGameThroughput && looksLikeKataGoCommand(engineCommand)) {
       List<String> measured =
           MeasuredKataGoTuning.applyWholeGame(commandParts, engineCommand, cancelled, started);
-      if (measured != commandParts) return buildCommandLine(measured);
-      AnalysisThreadProfile profile = resolveWholeGameAnalysisProfile();
+      if (measured != commandParts) return measured;
+      profile = resolveWholeGameAnalysisProfile();
+    } else if (shouldUseAppleSiliconAnalysisProfile(engineCommand)) {
+      profile = resolveAppleSiliconAnalysisProfile(maxVisits, isBatchAnalysisMode);
+    }
+    if (profile != null) {
       if (!hasAnalysisThreadOverride) {
         addOverrideDefault(
             commandParts, "numAnalysisThreads", String.valueOf(profile.numAnalysisThreads));
-        commandChanged = true;
       }
       if (!hasSearchThreadOverride) {
         appendManagedAnalysisSearchThreads(commandParts, profile.numSearchThreadsPerAnalysisThread);
-        commandChanged = true;
       }
-      return commandChanged ? buildCommandLine(commandParts) : engineCommand;
-    }
-
-    if (shouldUseAppleSiliconAnalysisProfile(engineCommand)) {
-      AnalysisThreadProfile profile =
-          resolveAppleSiliconAnalysisProfile(maxVisits, isBatchAnalysisMode);
-      if (!hasAnalysisThreadOverride) {
-        addOverrideDefault(
-            commandParts, "numAnalysisThreads", String.valueOf(profile.numAnalysisThreads));
-        commandChanged = true;
-      }
-      if (!hasSearchThreadOverride) {
-        appendManagedAnalysisSearchThreads(commandParts, profile.numSearchThreadsPerAnalysisThread);
-        commandChanged = true;
-      }
-      return buildCommandLine(commandParts);
-    }
-
-    if (maxVisits <= 36 && !hasSearchThreadOverride) {
+    } else if (maxVisits <= 36 && !hasSearchThreadOverride) {
       appendManagedAnalysisSearchThreads(commandParts, Math.max(1, maxVisits / 10));
-      return buildCommandLine(commandParts);
     }
-
-    return commandChanged ? buildCommandLine(commandParts) : engineCommand;
+    return commandParts;
   }
 
   private static void appendManagedAnalysisSearchThreads(List<String> command, int threads) {
@@ -6829,6 +6835,12 @@ public final class KataGoRuntimeHelper {
    * there is none and when one is not a path.
    */
   private static List<Path> findCommandPaths(List<String> command, String... options) {
+    return findCommandPaths(Path.of(""), command, options);
+  }
+
+  /** As above, with relative paths taken from {@code directory}. */
+  private static List<Path> findCommandPaths(
+      Path directory, List<String> command, String... options) {
     List<Path> paths = new ArrayList<Path>();
     if (command == null || options == null) {
       return paths;
@@ -6839,7 +6851,7 @@ public final class KataGoRuntimeHelper {
         continue;
       }
       try {
-        paths.add(Paths.get(command.get(++i)).toAbsolutePath().normalize());
+        paths.add(directory.resolve(command.get(++i)).toAbsolutePath().normalize());
       } catch (Exception e) {
         return List.of();
       }
@@ -7034,13 +7046,12 @@ public final class KataGoRuntimeHelper {
   static final int MAX_GTP_PV_LEN = 1000;
   static final int MAX_ANALYSIS_ENGINE_PV_LEN = 100;
 
-  private static boolean appendAnalysisPvLenOverride(List<String> command, int maxPvLen) {
+  private static void appendAnalysisPvLenOverride(List<String> command, int maxPvLen) {
     int pvLen = resolveAnalysisPvLenOverride(maxPvLen);
     if (pvLen <= 0 || hasOverrideKey(command, "analysisPVLen")) {
-      return false;
+      return;
     }
     addOverrideDefault(command, "analysisPVLen", String.valueOf(pvLen));
-    return true;
   }
 
   static int resolveAnalysisPvLenOverride(int maxPvLen) {
@@ -7048,31 +7059,6 @@ public final class KataGoRuntimeHelper {
       return 15;
     }
     return Math.min(Math.max(0, Lizzie.config.limitBranchLength), maxPvLen);
-  }
-
-  private static String buildCommandLine(List<String> commands) {
-    StringBuilder builder = new StringBuilder();
-    for (int i = 0; i < commands.size(); i++) {
-      if (i > 0) {
-        builder.append(' ');
-      }
-      builder.append(quoteCommandToken(commands.get(i)));
-    }
-    return builder.toString();
-  }
-
-  private static String quoteCommandToken(String token) {
-    if (token == null) {
-      return "\"\"";
-    }
-    String trimmed = token.trim();
-    if (trimmed.isEmpty()) {
-      return "\"\"";
-    }
-    if (trimmed.indexOf(' ') >= 0 || trimmed.indexOf('\t') >= 0 || trimmed.indexOf('"') >= 0) {
-      return "\"" + trimmed.replace("\"", "\\\"") + "\"";
-    }
-    return trimmed;
   }
 
   private static boolean isAppleSiliconHost() {

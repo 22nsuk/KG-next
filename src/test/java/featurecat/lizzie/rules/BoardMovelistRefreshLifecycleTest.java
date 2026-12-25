@@ -568,6 +568,9 @@ class BoardMovelistRefreshLifecycleTest {
       throws Exception {
     HeldNode move = (HeldNode) board.getHistory().getStart().next().orElseThrow();
     analyze(move.getData(), secondary, null);
+    // The score loss is read from the node after the analyzed mark and before the visits.
+    if (secondary) move.getData().isKataData2 = true;
+    else move.getData().isKataData = true;
     move.holdsHalfWrittenInfo = true;
     Thread update = new Thread(() -> board.updateMovelist(move));
     update.start();

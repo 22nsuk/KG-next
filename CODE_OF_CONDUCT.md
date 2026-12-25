@@ -1,12 +1,12 @@
 # Code Of Conduct
 
-`LizzieYzy Next` 希望成为一个让人愿意长期参与的项目。
+`KG-next` 希望成为一个让人愿意长期参与的项目。
 
 我们欢迎直接、具体、有效的反馈，也希望讨论始终保持基本的尊重。
 
 ## Our Standard
 
-在 issue、discussion、pull request、commit message 和其他协作场景中，请尽量做到：
+在 issue、pull request、commit message 和其他协作场景中，请尽量做到：
 
 - 聚焦问题本身，不攻击个人
 - 给出复现步骤、上下文或取舍理由
@@ -38,7 +38,7 @@
 如果你遇到明显不符合上述约定的行为，可以：
 
 - 在相关线程中温和指出问题
-- 通过 GitHub issue 或 discussion 联系维护者
+- 通过 GitHub issue 联系维护者
 - 如果涉及安全或隐私风险，请优先参考 [SECURITY.md](SECURITY.md)
 
 ## Scope

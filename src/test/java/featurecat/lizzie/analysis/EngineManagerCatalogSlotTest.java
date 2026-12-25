@@ -292,6 +292,26 @@ class EngineManagerCatalogSlotTest {
   }
 
   @Test
+  void closingTheEntryWaitsForItsRunningRebuild() throws Exception {
+    Leelaz.EngineModeReservation mode = engine.beginEngineModeReservation();
+    entry.refresh("First", "Last");
+    engine.reservation.arm();
+    mode.close();
+    engine.reservation.awaitEntered();
+
+    Thread closing = new Thread(entry::close);
+    closing.start();
+    await(() -> closing.getState() == Thread.State.WAITING || !closing.isAlive());
+    boolean waits = closing.isAlive();
+    engine.reservation.release();
+    closing.join(TimeUnit.SECONDS.toMillis(5));
+
+    assertTrue(waits, "the rebuild could reserve the next test's engine");
+    assertFalse(closing.isAlive());
+    assertEquals(1, entry.manager.rebuilds);
+  }
+
+  @Test
   void anEngineGameDoesNotTakeNumbersWhileTheSavedListWaitsForThePrimary() throws Exception {
     EngineGamePlan firstAgainstLast = EngineGamePlans.harness(0, 2, false);
     Leelaz.EngineModeReservation mode = engine.beginEngineModeReservation();

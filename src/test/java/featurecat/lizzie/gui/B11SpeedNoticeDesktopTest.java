@@ -14,7 +14,7 @@ import featurecat.lizzie.util.KataGoAutoSetupHelper.SetupSnapshot;
 import featurecat.lizzie.util.LocaleFontSupport;
 import featurecat.lizzie.util.Utils;
 import java.awt.Component;
-import java.awt.Point;
+import java.awt.Container;
 import java.awt.Robot;
 import java.awt.Window;
 import java.io.ByteArrayInputStream;
@@ -41,6 +41,7 @@ import javax.swing.JList;
 import javax.swing.JTextArea;
 import javax.swing.JViewport;
 import javax.swing.SwingUtilities;
+import javax.swing.text.DefaultCaret;
 import org.json.JSONObject;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -219,7 +220,16 @@ class B11SpeedNoticeDesktopTest {
               ((JList<?>) field(dialog, "sectionNav")).requestFocusInWindow();
               var notice = (B11SpeedNoticePanel) field(dialog, "benchmarkModelNotice");
               var viewport = (JViewport) SwingUtilities.getAncestorOfClass(JViewport.class, notice);
-              viewport.setViewPosition(new Point(0, 0));
+              assertEquals(0, viewport.getViewPosition().y, "The page must open at its top");
+              // A late refresh rewrites text on every page, also on those that are not shown.
+              for (JTextArea text : textAreas(viewport)) {
+                // Whether a rewrite scrolls also depends on where the text happens to end.
+                assertEquals(
+                    DefaultCaret.NEVER_UPDATE,
+                    ((DefaultCaret) text.getCaret()).getUpdatePolicy(),
+                    text.getText());
+                text.setText(text.getText());
+              }
             });
         new Robot().waitForIdle();
         for (String state :
@@ -319,6 +329,15 @@ class B11SpeedNoticeDesktopTest {
       failure.printStackTrace();
       System.exit(1);
     }
+  }
+
+  private static List<JTextArea> textAreas(Container root) {
+    List<JTextArea> found = new ArrayList<>();
+    for (Component component : root.getComponents()) {
+      if (component instanceof JTextArea text) found.add(text);
+      else if (component instanceof Container container) found.addAll(textAreas(container));
+    }
+    return found;
   }
 
   private static void assertNoticeBounds(B11SpeedNoticePanel notice) {

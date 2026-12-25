@@ -46,9 +46,10 @@ enough: a sibling, a second analysis or the other half of an online correction c
 the same visits. Siblings share the parent's `nodeInfo` and `nodeInfo2`, which describe
 the displayed variation (the first one off the displayed line). Every update, whether for
 one result or in a whole-tree pass, writes only that variation there; a hidden main move
-updates only `nodeInfoMain` and `nodeInfoMain2`, which the problem list reads. Which
-variation is displayed is decided under the payload monitors, so a move made later
-overwrites it afterwards. An engine game keeps the loss of a move in its own info and
+updates only `nodeInfoMain` and `nodeInfoMain2`, which the problem list reads.
+`Board.sharedInfoToWrite` is the only way there for an update: it asks under the payload
+monitors which variation is displayed, so a move made later overwrites it afterwards.
+Never pass it an answer found before the monitors were taken. An engine game keeps the loss of a move in its own info and
 compares it with the move two before, so there every analyzed move is computed again.
 `Board.finishLocalHistoryNavigation` puts the newly displayed line there after every
 move within the history; a pass does the same when the user moved while it ran.

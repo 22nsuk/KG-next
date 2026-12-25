@@ -9,7 +9,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import featurecat.lizzie.ExtraMode;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.MoveData;
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadInfo;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -610,6 +613,174 @@ class BoardMoveListEqualVisitsTest {
       NodeInfo info = secondary ? first.nodeInfo2 : first.nodeInfo;
       assertArrayEquals(new int[] {2, 1}, info.coords);
     }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void mainMoveKeepsItsOwnInfoWhenAnalysisFollowsAnEngineGame(boolean secondary) throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Board board = board(secondary);
+      board.isPkBoard = true;
+      BoardHistoryNode start = board.getHistory().getStart();
+      BoardHistoryNode before = addMove(start, 1);
+      BoardHistoryNode main = addMove(before, 2);
+      board.getHistory().setHead(main);
+      analyze(board, start, secondary, 50);
+      analyze(board, before, secondary, 50);
+      analyze(board, main, secondary, 70);
+      board.isPkBoard = false;
+
+      BoardHistoryNode variation = addMove(before, 3);
+      analyzeWith(before.getData(), secondary, Board.convertCoordinatesToName(3, 1));
+      board.getHistory().setHead(variation);
+      analyze(board, variation, secondary, 50);
+      refresh(board);
+
+      NodeInfo info = secondary ? before.nodeInfo2 : before.nodeInfo;
+      assertArrayEquals(new int[] {3, 1}, info.coords);
+      assertMainMove(before, secondary, 30, -20);
+      assertArrayEquals(
+          new int[] {2, 1}, (secondary ? before.nodeInfoMain2 : before.nodeInfoMain).coords);
+
+      analyze(board, main, secondary, 80);
+
+      assertArrayEquals(new int[] {3, 1}, info.coords);
+      assertMainMove(before, secondary, 20, -30);
+    }
+  }
+
+  @Test
+  void mainInfoOfAnEngineGameFollowsTheSharedOne() throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Board board = board(false);
+      board.isPkBoard = true;
+      BoardHistoryNode start = board.getHistory().getStart();
+      BoardHistoryNode first = addMove(start, 1);
+      BoardHistoryNode move = addMove(first, 2);
+      BoardHistoryNode last = addMove(move, 3);
+      board.getHistory().setHead(last);
+      analyze(board, start, false, 50);
+      analyze(board, first, false, 60);
+      analyze(board, move, false, 70);
+      analyze(board, last, false, 60);
+      assertEquals(-20, move.nodeInfoMain.diffWinrate, 1e-9);
+
+      analyze(board, move, false, 80);
+
+      assertEquals(-30, move.nodeInfo.diffWinrate, 1e-9);
+      assertEquals(-30, move.nodeInfoMain.diffWinrate, 1e-9);
+      assertArrayEquals(new int[] {3, 1}, move.nodeInfoMain.coords);
+      assertEquals(move.nodeInfo.winrate, move.nodeInfoMain.winrate, 1e-9);
+      assertTrue(move.nodeInfoMain.analyzed);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void lineLeftWhileItWaitsIsNotPutBack(boolean secondary) throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Board board = board(secondary);
+      BoardHistoryNode start = board.getHistory().getStart();
+      BoardHistoryNode main = addMove(start, 1);
+      BoardHistoryNode variation = addMove(start, 2);
+      BoardHistoryNode last = addMove(start, 3);
+      for (BoardHistoryNode node : List.of(start, main, variation, last)) {
+        analyzeWith(node.getData(), secondary, "D4");
+      }
+      board.getHistory().setHead(main);
+      NodeInfo info = secondary ? start.nodeInfo2 : start.nodeInfo;
+      CountDownLatch completed = new CountDownLatch(1);
+      try (HeldPayload lastHeld = new HeldPayload(last)) {
+        board.setMovelistAll(completed::countDown);
+        awaitRefreshBlockedOn(last);
+        // The user picks the variation during the pass, so its line follows the pass.
+        board.getHistory().setHead(variation);
+        try (HeldPayload variationHeld = new HeldPayload(variation)) {
+          lastHeld.close();
+          awaitRefreshBlockedOn(variation);
+          synchronized (main.getData()) {
+            board.getHistory().setHead(main);
+            board.updateMovelist(main);
+            variationHeld.close();
+            // The next step of the refresh: it is past the variation.
+            awaitRefreshBlockedOn(main);
+            assertArrayEquals(new int[] {1, 1}, info.coords);
+          }
+        }
+      }
+      assertTrue(completed.await(5, TimeUnit.SECONDS));
+      assertArrayEquals(new int[] {1, 1}, info.coords);
+    }
+  }
+
+  @Test
+  void hiddenMainMoveOfAnEngineGameLeavesTheDisplayedVariation() throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Board board = board(false);
+      board.isPkBoard = true;
+      BoardHistoryNode start = board.getHistory().getStart();
+      BoardHistoryNode first = addMove(start, 1);
+      BoardHistoryNode main = addMove(first, 2);
+      BoardHistoryNode variation = addMove(first, 3);
+      analyze(board, start, false, 50);
+      analyze(board, first, false, 60);
+      board.getHistory().setHead(variation);
+      board.updateMovelist(variation);
+      assertArrayEquals(new int[] {3, 1}, first.nodeInfo.coords);
+
+      analyze(board, main, false, 80);
+
+      assertArrayEquals(new int[] {3, 1}, first.nodeInfo.coords);
+      assertArrayEquals(new int[] {2, 1}, first.nodeInfoMain.coords);
+      assertEquals(-30, main.nodeInfo.diffWinrate, 1e-9);
+
+      assertTrue(board.previousMove(false));
+      assertArrayEquals(new int[] {2, 1}, first.nodeInfo.coords);
+    }
+  }
+
+  /** Another thread holds the node's payload until this is closed. */
+  private static final class HeldPayload implements AutoCloseable {
+    private final CountDownLatch release = new CountDownLatch(1);
+
+    HeldPayload(BoardHistoryNode node) throws Exception {
+      CountDownLatch held = new CountDownLatch(1);
+      Thread holder = new Thread(() -> {
+        synchronized (node.getData()) {
+          held.countDown();
+          try {
+            release.await();
+          } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+          }
+        }
+      });
+      holder.setDaemon(true);
+      holder.start();
+      assertTrue(held.await(5, TimeUnit.SECONDS));
+    }
+
+    @Override
+    public void close() {
+      release.countDown();
+    }
+  }
+
+  private static void awaitRefreshBlockedOn(BoardHistoryNode node) throws Exception {
+    int payload = System.identityHashCode(node.getData());
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (System.nanoTime() < deadline) {
+      for (ThreadInfo thread : ManagementFactory.getThreadMXBean().dumpAllThreads(false, false)) {
+        if (thread.getThreadName().equals("lizzie-movelist-refresh")
+            && thread.getThreadState() == Thread.State.BLOCKED
+            && thread.getLockInfo().getIdentityHashCode() == payload) {
+          return;
+        }
+      }
+      Thread.sleep(1);
+    }
+    throw new AssertionError("the refresh did not wait for " + Arrays.toString(
+        node.getData().lastMove.orElseThrow()));
   }
 
   @ParameterizedTest

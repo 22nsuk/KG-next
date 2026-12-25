@@ -25,26 +25,45 @@ public final class AnalysisResourceCoordinatorTestAccess {
    */
   public static java.util.List<String> rawLocalComputeProcessDescriptions() {
     try {
-      java.lang.reflect.Field field =
-          AnalysisResourceCoordinator.class.getDeclaredField("ACTIVE_LOCAL_COMPUTE_PROCESSES");
-      field.setAccessible(true);
-      @SuppressWarnings("unchecked")
-      java.util.Set<Process> processes = (java.util.Set<Process>) field.get(null);
       java.util.List<String> descriptions = new java.util.ArrayList<>();
-      synchronized (processes) {
-        for (Process process : processes) {
-          boolean alive;
-          try {
-            alive = process.isAlive();
-          } catch (RuntimeException invalidProcess) {
-            alive = false;
-          }
-          descriptions.add(process.getClass().getName() + (alive ? " (alive)" : " (exited)"));
-        }
+      for (Process process : rawLocalComputeProcesses()) {
+        descriptions.add(
+            process.getClass().getName() + (isAlive(process) ? " (alive)" : " (exited)"));
       }
       return descriptions;
     } catch (ReflectiveOperationException unavailable) {
       return java.util.List.of("registry unreadable: " + unavailable);
+    }
+  }
+
+  /** The registered processes that are still running. */
+  static java.util.Set<Process> liveLocalComputeProcesses() {
+    try {
+      java.util.Set<Process> processes = rawLocalComputeProcesses();
+      processes.removeIf(process -> !isAlive(process));
+      return processes;
+    } catch (ReflectiveOperationException unavailable) {
+      throw new AssertionError(unavailable);
+    }
+  }
+
+  private static java.util.Set<Process> rawLocalComputeProcesses()
+      throws ReflectiveOperationException {
+    java.lang.reflect.Field field =
+        AnalysisResourceCoordinator.class.getDeclaredField("ACTIVE_LOCAL_COMPUTE_PROCESSES");
+    field.setAccessible(true);
+    @SuppressWarnings("unchecked")
+    java.util.Set<Process> processes = (java.util.Set<Process>) field.get(null);
+    synchronized (processes) {
+      return new java.util.LinkedHashSet<>(processes);
+    }
+  }
+
+  private static boolean isAlive(Process process) {
+    try {
+      return process.isAlive();
+    } catch (RuntimeException invalidProcess) {
+      return false;
     }
   }
 }

@@ -2,7 +2,6 @@ package featurecat.lizzie.analysis;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
@@ -19,16 +18,13 @@ class YikeSessionDiagnosticsSnapshotTest {
     assertNull(snapshot.getEffectiveGeometryReady());
     assertNull(snapshot.getPlacementGeometryAllowed());
 
-    String text = snapshot.toSummaryText();
-    assertTrue(text.contains("listenerEnabled: unknown"));
-    assertTrue(text.contains("active: none syncReady=unknown geometryReady=unknown"));
-    assertTrue(text.contains("pending: none syncReady=unknown geometryReady=unknown"));
-    assertTrue(text.contains("placementGeometryAllowed: unknown"));
-    assertTrue(text.contains("summary: not captured"));
+    assertEquals("none", snapshot.getActiveSessionKey());
+    assertEquals("none", snapshot.getPendingSessionKey());
+    assertEquals("not captured", snapshot.getSummary());
   }
 
   @Test
-  void summaryShowsPendingGeometryReadyBeforeSyncReadyAndPlacementDenied() {
+  void keepsPendingGeometryReadyBeforeSyncReadyAndPlacementDenied() {
     YikeSessionDiagnosticsSnapshot snapshot =
         YikeSessionDiagnosticsSnapshot.builder()
             .listenerEnabled(true)
@@ -59,15 +55,13 @@ class YikeSessionDiagnosticsSnapshotTest {
     assertEquals("room-event", snapshot.getEventSessionKey());
     assertEquals(22L, snapshot.getEventTimeMillis());
 
-    String text = snapshot.toSummaryText();
-    assertTrue(text.contains("active: room-active syncReady=true geometryReady=true"));
-    assertTrue(text.contains("eventSession: room-event"));
-    assertTrue(text.contains("eventTimeMillis: 22"));
-    assertTrue(text.contains("pending: room-pending syncReady=false geometryReady=true"));
-    assertTrue(text.contains("effectiveGeometry: room-pending ready=true"));
-    assertTrue(text.contains("placementGeometryAllowed: false"));
-    assertTrue(text.contains("lastSessionSwitchReason: pending-not-sync-ready"));
-    assertTrue(text.contains("lastYikeDebugEventSummary: geometry-captured"));
-    assertTrue(!text.contains("lastYikeDebugEvent:"));
+    assertEquals("room-active", snapshot.getActiveSessionKey());
+    assertEquals(Boolean.TRUE, snapshot.getActiveSyncReady());
+    assertEquals(Boolean.TRUE, snapshot.getActiveGeometryReady());
+    assertEquals("room-pending", snapshot.getPendingSessionKey());
+    assertEquals("room-pending", snapshot.getEffectiveGeometrySessionKey());
+    assertEquals(Boolean.TRUE, snapshot.getEffectiveGeometryReady());
+    assertEquals("pending-not-sync-ready", snapshot.getLastSessionSwitchReason());
+    assertEquals("geometry-captured", snapshot.getLastYikeDebugEventSummary());
   }
 }

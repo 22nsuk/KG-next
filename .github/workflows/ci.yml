@@ -313,7 +313,8 @@ jobs:
           LC_ALL: C.UTF-8
         run: |
           # The desktop probes also use 2x scaling; keep their 1180x820 logical window visible.
-          xvfb-run -a -s '-screen 0 3840x2160x24 -nolisten tcp' bash -euo pipefail -c '
+          # Without -noreset the server restarts when the first xprop leaves and can refuse openbox.
+          xvfb-run -a -s '-screen 0 3840x2160x24 -nolisten tcp -noreset' bash -euo pipefail -c '
             mkdir -p target/desktop-smoke
             openbox --sm-disable > target/desktop-smoke/window-manager.log 2>&1 &
             wm_pid=$!

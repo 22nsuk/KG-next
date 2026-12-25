@@ -33,7 +33,7 @@ public final class AnalysisEngineCommandHelper {
     if (engineData.useJavaSSH) {
       return Result.failure(message("AnalysisEngineCommandHelper.remoteUnsupported"));
     }
-    List<String> command = Utils.splitCommand(engineData.commands);
+    List<String> command = Utils.splitCommandForRebuild(engineData.commands);
     if (command.isEmpty()) {
       return Result.failure(message("AnalysisEngineCommandHelper.emptyCommand"));
     }
@@ -75,7 +75,7 @@ public final class AnalysisEngineCommandHelper {
         generated
             ? message("AnalysisEngineCommandHelper.generatedConfig", analysisConfig)
             : message("AnalysisEngineCommandHelper.generatedCommand");
-    return Result.success(buildCommandLine(analysisCommand), message, generated, analysisConfig);
+    return Result.success(Utils.joinCommand(analysisCommand), message, generated, analysisConfig);
   }
 
   public static Result fromDefaultEngine(List<EngineData> engines) {
@@ -131,7 +131,7 @@ public final class AnalysisEngineCommandHelper {
       return Result.failure(message("AnalysisEngineCommandHelper.noEngineSelected"));
     }
 
-    List<String> parts = Utils.splitCommand(command);
+    List<String> parts = Utils.splitCommandForRebuild(command);
     if (parts.isEmpty()) {
       parts.add(enginePath.toAbsolutePath().normalize().toString());
       parts.add("analysis");
@@ -149,7 +149,7 @@ public final class AnalysisEngineCommandHelper {
     if (!containsToken(parts, "-quit-without-waiting")) {
       parts.add("-quit-without-waiting");
     }
-    return Result.success(buildCommandLine(parts), "", false, analysisConfigPath);
+    return Result.success(Utils.joinCommand(parts), "", false, analysisConfigPath);
   }
 
   static void logHumanSlResolutionFailure(
@@ -414,8 +414,7 @@ public final class AnalysisEngineCommandHelper {
   }
 
   private static String normalizeCommand(String command) {
-    List<String> parts = Utils.splitCommand(command == null ? "" : command.trim());
-    return buildCommandLine(parts);
+    return Utils.joinCommand(Utils.splitCommandForRebuild(command));
   }
 
   private static boolean containsToken(List<String> command, String token) {
@@ -488,31 +487,6 @@ public final class AnalysisEngineCommandHelper {
       default:
         return key;
     }
-  }
-
-  static String buildCommandLine(List<String> command) {
-    StringBuilder builder = new StringBuilder();
-    for (int i = 0; i < command.size(); i++) {
-      if (i > 0) {
-        builder.append(' ');
-      }
-      builder.append(quoteCommandToken(command.get(i)));
-    }
-    return builder.toString();
-  }
-
-  private static String quoteCommandToken(String token) {
-    if (token == null) {
-      return "\"\"";
-    }
-    String trimmed = token.trim();
-    if (trimmed.isEmpty()) {
-      return "\"\"";
-    }
-    if (trimmed.indexOf(' ') >= 0 || trimmed.indexOf('\t') >= 0 || trimmed.indexOf('"') >= 0) {
-      return "\"" + trimmed.replace("\"", "\\\"") + "\"";
-    }
-    return trimmed;
   }
 
   public static final class Result {
