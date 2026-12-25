@@ -250,7 +250,12 @@ public final class EngineBootstrapFacts {
             ? KataGoEngineLocation.bootstrapExecutable(
                 executableCommand, launch == null ? null : launch.getWorkingDirectory())
             : null;
-    String onnxProvider = commandOnnxProvider(parts, command, visibility);
+    // A stray quote can split an override account into arguments that look like options.
+    List<String> beforeAccount = PersistenceSanitizer.beforeOverrideAccount(parts);
+    String onnxProvider =
+        !visibility.isHidden() && PersistenceSanitizer.holdsAccount(parts)
+            ? accountCommandOnnxProvider(parts)
+            : commandOnnxProvider(parts, command, visibility);
     // A configured provider alone cannot identify which local Unix installation ran.
     String backend =
         localEngine && !OsPlatform.isWindows() && executable == null
@@ -284,8 +289,8 @@ public final class EngineBootstrapFacts {
         source,
         backend,
         onnxProvider,
-        fileIdentity(optionValue(parts, "-model", "--model", "-weights", "--weights")),
-        fileIdentity(optionValue(parts, "-config", "--config")));
+        fileIdentity(optionValue(beforeAccount, "-model", "--model", "-weights", "--weights")),
+        fileIdentity(optionValue(beforeAccount, "-config", "--config")));
   }
 
   private static String inferEngineType(List<String> parts, boolean bundled) {
@@ -337,6 +342,18 @@ public final class EngineBootstrapFacts {
       return safeToken(matcher.group(1));
     }
     return null;
+  }
+
+  /**
+   * As {@link #commandOnnxProvider}, for a visible command that holds an account. Text of the
+   * account can read as a provider, so only a name KG-next knows is recorded.
+   */
+  private static String accountCommandOnnxProvider(List<String> parts) {
+    String provider = overrideOnnxProvider(parts);
+    if (UNKNOWN.equals(provider)) {
+      return null;
+    }
+    return isOnnxExecutionProvider(provider) ? provider.toLowerCase(Locale.ROOT) : UNKNOWN;
   }
 
   private static String overrideOnnxProvider(List<String> parts) {

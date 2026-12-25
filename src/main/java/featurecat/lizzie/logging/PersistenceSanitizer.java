@@ -67,6 +67,13 @@ public class PersistenceSanitizer {
   private static final Pattern OVERRIDE_ACCOUNT =
       Pattern.compile("(" + OVERRIDE_ACCOUNT_KEY + ")(?!" + REDACTED_FIELD + ")[^\\r\\n]*");
   private static final Pattern OVERRIDE_ARGUMENT_ACCOUNT = Pattern.compile(OVERRIDE_ACCOUNT_KEY);
+  /** An account in any part of a command: {@code key=value} or an option with its value after it. */
+  private static final Pattern COMMAND_ACCOUNT =
+      Pattern.compile(
+          OVERRIDE_ACCOUNT_KEY
+              + "|(?i)(?<![A-Za-z0-9_-])--?(?:user|username|"
+              + CREDENTIAL_NAME
+              + ")(?:[\"'\\s=]|$)");
   /** KataGo quotes the entry it could not read, which can be the part of a password after a comma. */
   private static final Pattern UNREAD_OVERRIDE =
       Pattern.compile(
@@ -84,6 +91,17 @@ public class PersistenceSanitizer {
    */
   static String redactArgumentCredentials(String argument) {
     return ARGUMENT_CREDENTIAL.matcher(argument).replaceFirst("$1<redacted>");
+  }
+
+  static boolean holdsAccount(java.util.List<String> arguments) {
+    return arguments.stream().anyMatch(argument -> COMMAND_ACCOUNT.matcher(argument).find());
+  }
+
+  /** {@code arguments} up to the first that holds an override account. */
+  static java.util.List<String> beforeOverrideAccount(java.util.List<String> arguments) {
+    return arguments.stream()
+        .takeWhile(argument -> !OVERRIDE_ARGUMENT_ACCOUNT.matcher(argument).find())
+        .toList();
   }
 
   /** Where the overrides start in {@code argument} if it holds their option, or -1. */

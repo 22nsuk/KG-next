@@ -212,6 +212,9 @@ class PersistenceSanitizerTest {
     String record =
         "{\"arguments\":[\"-override-config\",\"password=<redacted>\"],\"stage\":\"install\"}";
     assertEquals(record, new PersistenceSanitizer().sanitize(record));
+    assertEquals(
+        "-override-config \"password=<redacted>",
+        new PersistenceSanitizer().sanitize("-override-config \"password=<redacted> CANARY\""));
     String failure =
         "{\"stderr\":\"Could not parse kv pair, could not find '=' in:<redacted>\",\"code\":134}";
     assertEquals(failure, new PersistenceSanitizer().sanitize(failure));
