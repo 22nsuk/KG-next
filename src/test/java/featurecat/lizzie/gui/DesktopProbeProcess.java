@@ -19,11 +19,14 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import javax.imageio.ImageIO;
 
 /** Owned, bounded JVM execution shared by the two production-window probes. */
 final class DesktopProbeProcess {
   private static final int MAX_FAILURE_LENGTH = 300;
+  private static final Pattern FAILURE_LINE =
+      Pattern.compile("(?:failure(?:\\.class|\\.message)?|error)=");
   private static final Pattern LOCAL_PATH =
       Pattern.compile("(?<![\\w.])(?:[A-Za-z]:)?[\\\\/][^\\s;,'\"]+");
 
@@ -221,15 +224,15 @@ final class DesktopProbeProcess {
    * in the evidence files, which a CI log does not show.
    */
   private static String recordedFailure(Path result) {
-    String failure = "failure=not recorded";
+    String failure = "failure=see result.txt and stderr.log";
     String phase = "unknown";
     try {
       if (Files.isRegularFile(result)) {
-        failure =
+        String recorded =
             Files.readAllLines(result).stream()
-                .filter(line -> line.startsWith("failure="))
-                .findFirst()
-                .orElse(failure);
+                .filter(line -> FAILURE_LINE.matcher(line).lookingAt())
+                .collect(Collectors.joining("; "));
+        if (!recorded.isEmpty()) failure = recorded;
       }
       List<String> phases = Files.readAllLines(result.resolveSibling("phases.log"));
       if (!phases.isEmpty()) phase = phases.get(phases.size() - 1).split(" ", 2)[1];

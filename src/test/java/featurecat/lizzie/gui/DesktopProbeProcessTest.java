@@ -73,7 +73,7 @@ class DesktopProbeProcessTest {
                     Fixture.class, "explicit-failure", List.of(), List.of("fail"), 5));
     assertTrue(failed.getMessage().contains("exited 7"), failed.getMessage());
     List<String> message = failed.getMessage().lines().toList();
-    assertEquals("last phase=launch; failure=not recorded", message.get(1));
+    assertEquals("last phase=launch; failure=see result.txt and stderr.log", message.get(1));
     Path failedDirectory = Path.of(message.get(0).split(": ", 2)[1]);
     AssertionError hung =
         assertThrows(
@@ -131,6 +131,20 @@ class DesktopProbeProcessTest {
     assertTrue(message.get(1).startsWith(expected + "xxx"), message.get(1));
     assertTrue(message.get(1).endsWith("x..."), message.get(1));
     assertEquals("last phase=dialog; ".length() + 303, message.get(1).length());
+  }
+
+  @Test
+  void failedChildReportsAReasonInSeparateLines() {
+    AssertionError failed =
+        assertThrows(
+            AssertionError.class,
+            () ->
+                DesktopProbeProcess.run(
+                    Fixture.class, "separate-failure", List.of(), List.of("separate-failure")));
+
+    assertEquals(
+        "last phase=startup; failure.class=java.io.IOException; failure.message=No reply",
+        failed.getMessage().lines().toList().get(1));
   }
 
   @Test
@@ -308,6 +322,12 @@ class DesktopProbeProcessTest {
       if ("missing-ready".equals(args[0])) {
         Files.writeString(result, "PASS");
         return;
+      }
+      if ("separate-failure".equals(args[0])) {
+        DesktopProbeProcess.phase(result, "startup");
+        Files.writeString(
+            result, "failure.class=java.io.IOException\nfailure.message=No reply\ncount=1\n");
+        System.exit(1);
       }
       if ("recorded-failure".equals(args[0])) {
         DesktopProbeProcess.phase(result, "startup");
