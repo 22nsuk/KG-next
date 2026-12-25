@@ -7037,7 +7037,8 @@ class EngineManagerLifecycleReservationTest {
       retainedReservation = current.beginEngineModeReservation();
       assertNotNull(retainedReservation);
 
-      assertTrue(manager.switchEngineIfAvailable(1, true, retainedReservation));
+      assertTrue(
+          manager.switchEngineTrackedIfAvailable(1, true, retainedReservation).isPresent());
 
       assertEquals(1, manager.switchCount);
       assertTrue(current.hasExclusiveGtpWorkInProgress());
@@ -7073,7 +7074,8 @@ class EngineManagerLifecycleReservationTest {
     try {
       Lizzie.leelaz = current;
 
-      assertFalse(manager.switchEngineIfAvailable(1, true, unrelatedReservation));
+      assertFalse(
+          manager.switchEngineTrackedIfAvailable(1, true, unrelatedReservation).isPresent());
 
       assertEquals(1, manager.conflictCount);
       assertEquals(0, manager.switchCount);
