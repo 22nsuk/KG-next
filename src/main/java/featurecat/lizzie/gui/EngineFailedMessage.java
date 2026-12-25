@@ -9,6 +9,7 @@ import featurecat.lizzie.logging.ExportSanitizer;
 import featurecat.lizzie.logging.LoggingRuntime;
 import featurecat.lizzie.logging.ObservationText;
 import featurecat.lizzie.logging.PersistenceSanitizer;
+import featurecat.lizzie.logging.SharedCommand;
 import featurecat.lizzie.util.CommandLaunchHelper;
 import featurecat.lizzie.util.EngineThreadPolicy;
 import featurecat.lizzie.util.HiddenEngineCommand;
@@ -206,7 +207,7 @@ public class EngineFailedMessage extends JDialog {
     // from the metadata-only shared snapshot of an SSH connection.
     showDialog(
         () -> new EngineFailedMessage(
-            commands, sanitizer.sanitize(configuredCommand), EngineCommandVisibility.VISIBLE,
+            commands, sanitizer.sanitize(SharedCommand.of(configuredCommand).text()), EngineCommandVisibility.VISIBLE,
             ssh, sanitizer.sanitize(message),
             cmdDiagnosticBatchLine(commands, configuredCommand, EngineCommandVisibility.VISIBLE, allowCmd && !ssh),
             false, true, null),
@@ -897,7 +898,8 @@ public class EngineFailedMessage extends JDialog {
 
   /** The command pane shows the same placeholder as every other view of a hidden command. */
   static String displayedCommand(String command, EngineCommandVisibility visibility) {
-    return visibility.isHidden() ? Lizzie.resourceBundle.getString("Leelaz.encryption") : command;
+    return visibility.isHidden() ? Lizzie.resourceBundle.getString("Leelaz.encryption")
+        : SharedCommand.of(command).text();
   }
 
   static void writeCmdDiagnosticFiles(Path directory, String approvedCommand, boolean isGtpEngine)
@@ -941,7 +943,10 @@ public class EngineFailedMessage extends JDialog {
         || (!configured.isEmpty() && !isDirectCmdDiagnostic(configured))) {
       return null;
     }
-    return buildDiagnosticCommand(launched);
+    // A command without its account would not reproduce the failure, and a file must not hold one.
+    return SharedCommand.of(launched).holdsAccount() || SharedCommand.of(configured).holdsAccount()
+        ? null
+        : buildDiagnosticCommand(launched);
   }
 
   private static boolean isDirectCmdDiagnostic(List<String> arguments) {
