@@ -48,6 +48,16 @@ class KoreanWordingTest {
         "대국 종료, 최대 수순 초과",
         ko.getString("EngineGameInfo.gameFinished") + ko.getString("EngineGameInfo.finishedByMoves"));
   }
+  @Test void gameStagesReadAsOneSentenceForBothSides() {
+    for (String side : new String[] {"black", "white"}) {
+      assertEquals(
+          (side.equals("black") ? "B" : "W") + ": 초반(<5% 3수) 중반(<5% 2수) 종반(<5% 1수)",
+          ko.getString("Movelistframe." + side + "Open") + "5% 3"
+              + ko.getString("Movelistframe.movesAndMiddle") + "5% 2"
+              + ko.getString("Movelistframe.movesAndEnd") + "5% 1"
+              + ko.getString("Movelistframe.movesAndRightBrackets"));
+    }
+  }
   @Test void restrictionTooltipDistinguishesNativeCapabilityFromTheGui() {
     assertTrue(ko.getString("RightClickMenu.reuseRootTreeUnavailable").contains("패치 엔진"));
     assertTrue(ko.getString("RightClickMenu.reuseRootTree").contains("이후 수순"));
