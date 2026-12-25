@@ -578,15 +578,47 @@ class BoardMoveListEqualVisitsTest {
         analyzeWith(node.getData(), secondary, Board.convertCoordinatesToName(2, 1));
         board.updateMovelist(node);
       }
-      assertTrue(info.isBest);
+      assertTrue(info.isMatchAi);
+      assertEquals(1, info.percentsMatch);
 
       analyzeWith(first.getData(), secondary, Board.convertCoordinatesToName(3, 1));
       refresh(board);
 
       assertArrayEquals(new int[] {2, 1}, info.coords);
-      assertFalse(info.isBest);
       assertFalse(info.isMatchAi);
       assertEquals(0, info.percentsMatch);
+    }
+  }
+
+  /** The loss is against the result two moves before, so the first choice can have one too. */
+  @ParameterizedTest
+  @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+  void firstChoiceOfAnEngineGameKeepsItsLoss(boolean secondary, boolean shownUnanalyzed)
+      throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Lizzie.config.matchAiMoves = 1;
+      Board board = board(secondary);
+      board.isPkBoard = true;
+      BoardHistoryNode start = board.getHistory().getStart();
+      BoardHistoryNode first = addMove(start, 1);
+      BoardHistoryNode second = addMove(first, 2);
+      BoardHistoryNode move = addMove(second, 3);
+      board.getHistory().setHead(move);
+      String played = Board.convertCoordinatesToName(3, 1);
+      analyzeWith(start.getData(), secondary, 200, 60, "D4");
+      analyzeWith(first.getData(), secondary, 200, 50, "D4");
+      analyzeWith(second.getData(), secondary, 200, 20, played);
+      for (BoardHistoryNode node : List.of(first, second)) board.updateMovelist(node);
+      // A game under way shows the new move before its first result.
+      if (shownUnanalyzed) board.updateMovelist(move);
+
+      analyzeWith(move.getData(), secondary, 200, 50, "D4");
+      board.updateMovelist(move);
+
+      NodeInfo info = secondary ? second.nodeInfo2 : second.nodeInfo;
+      assertTrue(info.analyzed);
+      assertTrue(info.isMatchAi);
+      assertEquals(40, info.getWinrateDiff(), 1e-9);
     }
   }
 
