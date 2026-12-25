@@ -44,6 +44,21 @@ public class GameInfo {
     Lizzie.frame.setResult(result);
   }
 
+  /**
+   * Writes a result that was counted with this komi. An engine that starts may change the komi at
+   * any moment, so the two are compared and written in one step.
+   *
+   * @return whether it was written
+   */
+  public boolean setResultOfKomi(double countedKomi, String result) {
+    synchronized (this) {
+      if (Double.compare(komi, countedKomi) != 0) return false;
+      this.result = result;
+    }
+    Lizzie.frame.setResult(result);
+    return true;
+  }
+
   public void setResultNoUI(String result) {
     this.result = result;
   }
