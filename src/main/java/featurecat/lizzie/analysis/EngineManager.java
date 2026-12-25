@@ -155,6 +155,10 @@ public class EngineManager {
     return ENGINE_GAME_ANALYSIS_OUTPUT_MUTATION_LOCK.tryLock();
   }
 
+  static void enterAnalysisOutput() {
+    ENGINE_GAME_ANALYSIS_OUTPUT_MUTATION_LOCK.lock();
+  }
+
   static void leaveAnalysisOutput() {
     ENGINE_GAME_ANALYSIS_OUTPUT_MUTATION_LOCK.unlock();
   }
