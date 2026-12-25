@@ -171,6 +171,30 @@ class OnlineSgfRequestOwnershipTest {
     assertSame(current, Lizzie.board.getHistory());
   }
 
+  /** Rooms without a record of their own ask for it once, also from a packet that had none. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void recordOfARoomIsUsedOnlyWhileTheRoomIsFollowed(boolean stopFirst) throws Exception {
+    Response room = response("/room", OLD);
+    start(room);
+    Response record = response("/record", new JSONObject().put("Result",
+        new JSONObject().put("live", new JSONObject().put("Content", NEW))).toString());
+    SwingUtilities.invokeAndWait(() -> {
+      try {
+        field(OnlineDialog.class, "ajaxUrl").set(
+            dialog, "http://127.0.0.1:" + server.getLocalPort() + record.path);
+        dialog.refresh("(?s).*?(\\\"Content\\\":\\\")(.+)(\\\",\\\")(?s).*");
+      } catch (Exception e) { throw new AssertionError(e); }
+    });
+    await(record.entered);
+    if (stopFirst) SwingUtilities.invokeAndWait(dialog::stopSync);
+    finish(record);
+    if (stopFirst) assertEquals(0, Lizzie.board.getHistory().getMainEnd().getData().moveNumber);
+    else assertNewGame();
+    queue.queued = new CountDownLatch(1);
+    finish(room);
+  }
+
   @Test
   void stopRejectsResponseAlreadyQueuedOnEdt() throws Exception {
     Response response = response("/queued", OLD);
