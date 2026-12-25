@@ -107,10 +107,6 @@ public class SetKomi extends JDialog {
       // TODO Auto-generated catch block
       return;
     }
-    Lizzie.board.clearBestMovesAfter(Lizzie.board.getHistory().getStart());
-    Lizzie.board.getHistory().getGameInfo().setKomi(komi);
-    Lizzie.board.getHistory().getGameInfo().changeKomi();
-    Lizzie.leelaz.sendCommand("komi " + komi);
-    if (Lizzie.leelaz.isPondering()) Lizzie.leelaz.ponder();
+    Lizzie.board.chooseKomi(komi);
   }
 }
