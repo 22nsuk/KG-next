@@ -3159,6 +3159,27 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** An engine plays the move that it chooses, so a second request would have it play twice. */
+  @ParameterizedTest
+  @ValueSource(strings = {"goes on", "is refused"})
+  void aPositionThatTheEngineThinksAboutIsNotAskedAgain(
+      String second, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      game.userPlays(2, 2);
+      game.awaitAsked("A", 1);
+      game.created.get("A").refusesMoves = second.equals("is refused");
+      SwingUtilities.invokeAndWait(
+          () -> {
+            Lizzie.frame.isPlayingAgainstLeelaz = false;
+            Lizzie.frame.isPlayingAgainstLeelaz = true;
+            Lizzie.leelaz.genmove("W");
+          });
+      game.replies("A", "Q16");
+      game.awaitEverywhere("{C17=B, Q16=W}");
+      assertEquals(1, game.timesAsked("A"));
+    }
+  }
+
   /** The move was chosen for another komi or other rules, so it may be a bad one for these. */
   @ParameterizedTest
   @ValueSource(strings = {"komi", "rules"})
