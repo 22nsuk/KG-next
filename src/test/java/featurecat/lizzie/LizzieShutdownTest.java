@@ -1418,6 +1418,8 @@ class LizzieShutdownTest {
     private final Leelaz previousEngine;
     private final WebBoardManager previousWebBoardManager;
     private final Board previousBoard;
+    private final int previousBoardWidth = Board.boardWidth;
+    private final int previousBoardHeight = Board.boardHeight;
     private final RecordingConfig config;
     private final RecordingFrame frame;
     private final RecordingLeelaz engine;
@@ -1513,6 +1515,8 @@ class LizzieShutdownTest {
       Lizzie.leelaz = previousEngine;
       Lizzie.webBoardManager = previousWebBoardManager;
       Lizzie.board = previousBoard;
+      Board.boardWidth = previousBoardWidth;
+      Board.boardHeight = previousBoardHeight;
       // The injected exit callback leaves this JVM alive; later tests need a fresh shutdown fence.
       Lizzie.engineGame.resetForTest();
       analysisField("resourcesShuttingDown").setBoolean(null, false);
