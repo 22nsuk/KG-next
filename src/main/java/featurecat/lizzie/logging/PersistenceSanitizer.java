@@ -73,7 +73,7 @@ public class PersistenceSanitizer {
           OVERRIDE_ACCOUNT_KEY
               + "|(?i)(?<![A-Za-z0-9_-])--?(?:user|username|"
               + CREDENTIAL_NAME
-              + ")(?:[\"'\\s=]|$)");
+              + ")[\"'\\s=:]\\s*");
   /** KataGo quotes the entry it could not read, which can be the part of a password after a comma. */
   private static final Pattern UNREAD_OVERRIDE =
       Pattern.compile(
@@ -93,15 +93,14 @@ public class PersistenceSanitizer {
     return ARGUMENT_CREDENTIAL.matcher(argument).replaceFirst("$1<redacted>");
   }
 
-  static boolean holdsAccount(java.util.List<String> arguments) {
-    return arguments.stream().anyMatch(argument -> COMMAND_ACCOUNT.matcher(argument).find());
+  /** Where the value of the first account in {@code argument} starts, or -1. */
+  static int accountValueStart(String argument) {
+    Matcher account = COMMAND_ACCOUNT.matcher(argument);
+    return account.find() ? account.end() : -1;
   }
 
-  /** {@code arguments} up to the first that holds an override account. */
-  static java.util.List<String> beforeOverrideAccount(java.util.List<String> arguments) {
-    return arguments.stream()
-        .takeWhile(argument -> !OVERRIDE_ARGUMENT_ACCOUNT.matcher(argument).find())
-        .toList();
+  static boolean holdsContributionEntry(String argument) {
+    return CONTRIBUTION_ENTRY.matcher(argument).find();
   }
 
   /** Where the overrides start in {@code argument} if it holds their option, or -1. */

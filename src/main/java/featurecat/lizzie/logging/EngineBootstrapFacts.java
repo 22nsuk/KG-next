@@ -7,7 +7,6 @@ import featurecat.lizzie.util.EngineThreadPolicy;
 import featurecat.lizzie.util.KataGoEngineLocation;
 import featurecat.lizzie.util.KataGoExperimentalBackendInstaller.Backend;
 import featurecat.lizzie.util.OsPlatform;
-import featurecat.lizzie.util.Utils;
 import featurecat.lizzie.util.katago.tuning.KataGoCommandSpec;
 import java.nio.file.Path;
 import java.util.List;
@@ -174,6 +173,16 @@ public final class EngineBootstrapFacts {
       EngineCommandVisibility visibility,
       boolean localLaunch,
       LaunchSpec launch) {
+    return fromLaunch(SharedCommand.of(command), purpose, visibility, localLaunch, launch);
+  }
+
+  /** {@code launch} only tells which program runs; every recorded text comes from {@code command}. */
+  public static EngineBootstrapFacts fromLaunch(
+      SharedCommand command,
+      String purpose,
+      EngineCommandVisibility visibility,
+      boolean localLaunch,
+      LaunchSpec launch) {
     try {
       return parseCommand(command, purpose, visibility, localLaunch, launch);
     } catch (RuntimeException | Error failure) {
@@ -235,27 +244,25 @@ public final class EngineBootstrapFacts {
   }
 
   private static EngineBootstrapFacts parseCommand(
-      String command,
+      SharedCommand command,
       String purpose,
       EngineCommandVisibility visibility,
       boolean localLaunch,
       LaunchSpec launch) {
-    List<String> parts = Utils.splitCommand(command == null ? "" : command);
+    List<String> parts = command.arguments();
     List<String> executableCommand = launch != null ? launch.getCommandParts() : parts;
     boolean localEngine = localLaunch && !EngineThreadPolicy.isRemoteManaged(executableCommand);
-    boolean bundled = localEngine && Config.isBundledKataGoCommand(command);
+    boolean bundled = localEngine && Config.isBundledKataGoCommand(command.text());
     String source = bundled ? SOURCE_BUNDLED : SOURCE_USER_CONFIGURED;
     Path executable =
         localEngine
             ? KataGoEngineLocation.bootstrapExecutable(
                 executableCommand, launch == null ? null : launch.getWorkingDirectory())
             : null;
-    // A stray quote can split an override account into arguments that look like options.
-    List<String> beforeAccount = PersistenceSanitizer.beforeOverrideAccount(parts);
     String onnxProvider =
-        !visibility.isHidden() && PersistenceSanitizer.holdsAccount(parts)
+        !visibility.isHidden() && command.holdsAccount()
             ? accountCommandOnnxProvider(parts)
-            : commandOnnxProvider(parts, command, visibility);
+            : commandOnnxProvider(parts, command.text(), visibility);
     // A configured provider alone cannot identify which local Unix installation ran.
     String backend =
         localEngine && !OsPlatform.isWindows() && executable == null
@@ -289,8 +296,8 @@ public final class EngineBootstrapFacts {
         source,
         backend,
         onnxProvider,
-        fileIdentity(optionValue(beforeAccount, "-model", "--model", "-weights", "--weights")),
-        fileIdentity(optionValue(beforeAccount, "-config", "--config")));
+        fileIdentity(optionValue(parts, "-model", "--model", "-weights", "--weights")),
+        fileIdentity(optionValue(parts, "-config", "--config")));
   }
 
   private static String inferEngineType(List<String> parts, boolean bundled) {
@@ -345,8 +352,8 @@ public final class EngineBootstrapFacts {
   }
 
   /**
-   * As {@link #commandOnnxProvider}, for a visible command that holds an account. Text of the
-   * account can read as a provider, so only a name KG-next knows is recorded.
+   * As {@link #commandOnnxProvider}, for a visible command that holds an account: only a name
+   * KG-next knows is recorded.
    */
   private static String accountCommandOnnxProvider(List<String> parts) {
     String provider = overrideOnnxProvider(parts);

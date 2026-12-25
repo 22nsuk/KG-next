@@ -11,6 +11,7 @@ import featurecat.lizzie.gui.SgfSaveCoordinator.ContributionFile;
 import featurecat.lizzie.logging.EngineBootstrapFacts;
 import featurecat.lizzie.logging.EngineObservation;
 import featurecat.lizzie.logging.ExportSanitizer;
+import featurecat.lizzie.logging.SharedCommand;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardData;
 import featurecat.lizzie.rules.BoardHistoryList;
@@ -400,6 +401,7 @@ public class ContributeEngine {
       return;
     }
     var transport = launchTransport();
+    SharedCommand sharedCommand = SharedCommand.of(engineCommand);
     EngineCommandVisibility sharedVisibility =
         transport.sharedVisibility(EngineCommandVisibility.VISIBLE);
     String engineId =
@@ -407,7 +409,7 @@ public class ContributeEngine {
             this,
             "CONTRIBUTE",
             EngineBootstrapFacts.fromLaunch(
-                engineCommand, "CONTRIBUTE", sharedVisibility, !useJavaSSH, launchSpec));
+                sharedCommand, "CONTRIBUTE", sharedVisibility, !useJavaSSH, launchSpec));
     EngineStartupDiagnostics.Attempt attempt =
         EngineStartupDiagnostics.getDefault()
             .begin(
@@ -436,7 +438,7 @@ public class ContributeEngine {
       AnalysisResourceCoordinator.processStarted(
           this,
           AnalysisResourceCoordinator.Purpose.OTHER,
-          engineCommand,
+          sharedCommand,
           process,
           true,
           sharedVisibility,

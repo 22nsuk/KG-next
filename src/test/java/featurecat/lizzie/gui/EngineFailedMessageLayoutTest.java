@@ -920,7 +920,9 @@ class EngineFailedMessageLayoutTest {
     assertEquals("unavailable", json.getString("statusName"));
     assertEquals("unavailable", json.getString("outcome"));
     assertEquals(detail, json.getString("originalError"));
-    assertEquals(command, json.getJSONObject("launch").getString("configuredCommand"));
+    assertEquals(
+        command.replace(secretPassword, "<redacted>"),
+        json.getJSONObject("launch").getString("configuredCommand"));
     assertEquals("unavailable", json.getJSONObject("launch").getString("environmentState"));
     assertEquals("unavailable", json.getJSONObject("launch").getString("startedAt"));
     assertEquals("unavailable", json.getString("failedAt"));

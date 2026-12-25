@@ -140,27 +140,21 @@ public final class ExportSanitizer {
     }
     if (value instanceof JSONArray array) {
       JSONArray sanitized = new JSONArray();
-      // A stray quote in an override account can split it at a space, and its rest can look like
-      // an option or an entry. So everything after an argument that holds one goes.
-      boolean overrides = false;
-      boolean accountTail = false;
-      for (int i = 0; i < array.length(); i++) {
-        Object child = array.get(i);
-        boolean secretArgument =
-            "arguments".equals(key)
-                && i > 0
-                && array.opt(i - 1) instanceof String previous
-                && isSecretArgumentFlag(previous);
-        if ("arguments".equals(key) && child instanceof String argument) {
-          secretArgument |= accountTail;
-          int start = overrides ? 0 : PersistenceSanitizer.overridesStart(argument);
-          if (start >= 0) {
-            overrides = true;
-            child = PersistenceSanitizer.redactOverrideArgument(argument, start);
-            accountTail |= !child.equals(argument);
-          }
+      if ("arguments".equals(key)) {
+        List<String> arguments = new ArrayList<>();
+        for (Object argument : array) {
+          arguments.add(argument instanceof String text ? text : "");
         }
-        Object rewritten = secretArgument ? "<redacted>" : sanitizeJsonValue(child, key);
+        List<String> shared = SharedCommand.of(arguments).arguments();
+        JSONArray original = array;
+        array = new JSONArray();
+        for (int i = 0; i < shared.size(); i++) {
+          boolean kept = shared.get(i).equals(arguments.get(i));
+          array.put(kept ? original.get(i) : shared.get(i));
+        }
+      }
+      for (int i = 0; i < array.length(); i++) {
+        Object rewritten = sanitizeJsonValue(array.get(i), key);
         if (rewritten != OMIT) {
           sanitized.put(rewritten);
         }
@@ -337,7 +331,8 @@ public final class ExportSanitizer {
         || normalized.contains("machinekey");
   }
 
-  private static boolean isSecretArgumentFlag(String argument) {
+  /** Whether {@code argument} is an option whose value, an account, is the next argument. */
+  static boolean isAccountOption(String argument) {
     if (argument == null || argument.isEmpty()) {
       return false;
     }
@@ -359,7 +354,9 @@ public final class ExportSanitizer {
     if (name.indexOf('/') >= 0 || name.indexOf('\\') >= 0) {
       return false;
     }
-    return PersistenceSanitizer.isCredentialName(name)
+    return name.equalsIgnoreCase("user")
+        || name.equalsIgnoreCase("username")
+        || PersistenceSanitizer.isCredentialName(name)
         || isSecretKey(name)
         || isSecretKey(argument);
   }
