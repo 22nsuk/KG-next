@@ -614,7 +614,8 @@ public class LizzieFrame extends JFrame {
       Lizzie.config.useMorandiColors ? MorandiPalette.TABLE_ROW_ODD : new Color(0, 0, 0, 10);
   public boolean isAutoAnalyzingDiffNode = false;
 
-  public boolean isInScoreMode = false;
+  /** Other threads look at it when they change the komi or the game. */
+  public volatile boolean isInScoreMode = false;
   public boolean ponderStatusBeforeScore = false;
   private KeyListener gtpShortKey;
 

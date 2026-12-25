@@ -297,6 +297,13 @@ final class SyncRemoteContext {
     return foxMoveNumber;
   }
 
+  /** Names the game that the window shows. Empty when the title of the window tells none. */
+  Optional<String> game() {
+    return roomToken
+        .map(token -> "room " + token)
+        .or(() -> titleFingerprint.map(title -> "record " + title));
+  }
+
   boolean conflictsWith(SyncRemoteContext other) {
     if (other == null || platform != other.platform || windowKind != other.windowKind) {
       return true;
