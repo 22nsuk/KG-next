@@ -11,11 +11,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.analysis.EngineManager;
+import featurecat.lizzie.analysis.Leelaz;
 import featurecat.lizzie.analysis.SyncDiagnosticsRecorder;
+import featurecat.lizzie.enginegame.Acceptance;
+import featurecat.lizzie.enginegame.EngineGameBatchSpecFactory;
+import featurecat.lizzie.enginegame.EngineGameParsedStart;
+import featurecat.lizzie.enginegame.EngineGamePlan;
+import featurecat.lizzie.enginegame.EngineParticipantIdentity;
+import featurecat.lizzie.enginegame.StartFailure;
+import featurecat.lizzie.enginegame.StartObserver;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.rules.RulesLayerTestHarness;
 import featurecat.lizzie.rules.SGFParser;
+import featurecat.lizzie.rules.Stone;
 import io.socket.client.Ack;
 import io.socket.client.Socket;
 import io.socket.emitter.Emitter;
@@ -37,12 +47,14 @@ import java.util.Locale;
 import java.util.ResourceBundle;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.swing.JCheckBox;
 import javax.swing.JFormattedTextField;
 import javax.swing.JLabel;
 import javax.swing.JTextField;
@@ -698,6 +710,202 @@ class OnlineDialogLatePacketTest {
     return openedAfter(previous);
   }
 
+  @Test
+  void anEngineGameThatHasStartedTakesNoMoveOfTheRoom() throws Exception {
+    Socket socket = open(1);
+    deliver(socket, "init", init(5, "(;SZ[5]KM[6.5];B[aa];W[bb])"));
+    try (var game = new EngineGame(5, true)) {
+      assertTrue(game.start());
+      game.playing();
+      onEdt(() -> {
+        Lizzie.board.getHistory().place(2, 2, Stone.BLACK);
+        return null;
+      });
+      String record = sgf();
+
+      deliver(socket, "move", move(3, 3, 3));
+
+      assertEquals(record, sgf());
+      assertFalse(LizzieFrame.urlSgf);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aGameFromTheMoveOfARoomTakesNoMoveOfTheRoom(boolean genmove) throws Exception {
+    Socket socket = open(1);
+    deliver(socket, "init", init(5, "(;SZ[5]KM[6.5];B[aa];W[bb])"));
+    try (var game = new HumanGame()) {
+      onEdt(() -> {
+        Lizzie.board.getHistory().setHead(Lizzie.board.getHistory().getMainEnd());
+        Lizzie.frame.continueAiPlaying(genmove, false, true, false);
+        return null;
+      });
+      assertTrue(genmove ? Lizzie.frame.isPlayingAgainstLeelaz : Lizzie.frame.isAnaPlayingAgainstLeelaz);
+      assertEquals(2, Lizzie.board.getHistory().getMoveNumber());
+      String record = sgf();
+
+      deliver(socket, "move", move(3, 3, 3));
+
+      assertEquals(record, sgf());
+      assertFalse(LizzieFrame.urlSgf);
+    }
+  }
+
+  /** The engines start after the board was taken. They may fail, or the user may give up. */
+  @ParameterizedTest
+  @ValueSource(strings = {"failed", "stopped", "stopped and started again"})
+  void whatTheRoomSendsWaitsWhileAnEngineGameStarts(String end) throws Exception {
+    Socket socket = open(1);
+    deliver(socket, "init", init(5, "(;SZ[5]KM[6.5];B[aa];W[bb])"));
+    // The engines play on another size, so the board is also opened again.
+    try (var game = new EngineGame(9, true)) {
+      assertTrue(game.start());
+      assertEquals(9, Board.boardWidth);
+      String prepared = sgf();
+      deliver(socket, "move", move(3, 3, 3));
+      deliver(socket, "comments", comment(3, "while the game starts"));
+      assertEquals(prepared, sgf());
+
+      onEdt(() -> {
+        if (end.equals("failed")) Lizzie.engineGame.onOwnerStartFailed(new IOException("no engine"));
+        else Lizzie.engineGame.stop();
+        if (end.endsWith("again")) assertTrue(game.accept());
+        return null;
+      });
+      drain();
+      if (end.endsWith("again")) {
+        assertEquals(prepared, sgf());
+        assertTrue(LizzieFrame.urlSgf, "the game has not started yet");
+        game.playing();
+        assertEquals(9, Board.boardWidth);
+        assertEquals(0, Lizzie.board.getHistory().getMainEnd().getData().moveNumber);
+        assertFalse(LizzieFrame.urlSgf);
+        return;
+      }
+
+      assertTrue(LizzieFrame.urlSgf);
+      assertEquals(5, Board.boardWidth);
+      assertEquals(3, Lizzie.board.getHistory().getMainEnd().getData().moveNumber);
+      assertTrue(sgf().contains("while the game starts"));
+      deliver(socket, "move", move(4, 4, 4));
+      assertEquals(4, Lizzie.board.getHistory().getMainEnd().getData().moveNumber);
+    }
+  }
+
+  @Test
+  void aRefusedEngineGameLeavesTheRoomFollowed() throws Exception {
+    Socket socket = open(1);
+    deliver(socket, "init", init(5, "(;SZ[5]KM[6.5];B[aa];W[bb])"));
+    try (var game = new EngineGame(5, false)) {
+      assertFalse(game.start());
+      drain();
+
+      deliver(socket, "move", move(3, 3, 3));
+
+      assertTrue(LizzieFrame.urlSgf);
+      assertEquals(3, Lizzie.board.getHistory().getMainEnd().getData().moveNumber);
+    }
+  }
+
+  /** Records that come from a request or from the page of the room, and not from a socket. */
+  @ParameterizedTest
+  @ValueSource(strings = {"request", "page"})
+  void aRecordWaitsWhileAnEngineGameStarts(String source) throws Exception {
+    set("type", YikeUrlInfo.TYPE_UNITE_ROOM);
+    set("roomId", 7L);
+    OnlineDialog.isStoped = false;
+    LizzieFrame.urlSgf = true;
+    var game = new JSONObject().put("sgf", "(;SZ[5];B[aa];W[bb])").put("hands_count", 2);
+    String page = new JSONObject().put("roomId", 7).put("sessionId", get("yikeLiveSessionId"))
+        .put("pageId", 1).put("requestId", 1).put("tag", "resp").put("body", new JSONObject()
+            .put("status", 200).put("body", new JSONObject().put("data", game).toString())).toString();
+    try (var engines = new EngineGame(5, true)) {
+      assertTrue(engines.start());
+
+      if (source.equals("page")) {
+        dialog.handleYikeUniteSgf(page);
+      } else {
+        call("parseSgf", new Class<?>[] {String.class, String.class, int.class, boolean.class, boolean.class},
+            new JSONObject().put("result", game).toString(), "", 0, false, true);
+      }
+      drain();
+      assertEquals(0, Lizzie.board.getHistory().getMainEnd().getData().moveNumber);
+
+      onEdt(() -> {
+        Lizzie.engineGame.stop();
+        return null;
+      });
+      drain();
+      assertEquals(2, Lizzie.board.getHistory().getMainEnd().getData().moveNumber);
+    }
+  }
+
+  @Test
+  void theRoomIsAskedOnceForTheTimeThatAnEngineGameWasStarting() throws Exception {
+    WebSocketClient first = openBinary(1);
+    set("refreshTime", 1);
+    receive(first, binaryAnswer());
+    var feed = new OpenFeed();
+    field("client").set(null, feed);
+    try (var game = new EngineGame(5, true)) {
+      assertTrue(game.start());
+      Thread.sleep(3300);
+      drain();
+      assertEquals(0, feed.asked);
+
+      var asked = new AtomicInteger();
+      onEdt(() -> {
+        Lizzie.engineGame.stop();
+        SwingUtilities.invokeLater(() -> asked.set(feed.asked));
+        return null;
+      });
+      drain();
+      assertEquals(1, asked.get());
+    }
+  }
+
+  /** With two-way screen reading the moves of the game are played in the room that is followed. */
+  @Test
+  void aGameThatIsPlayedInTheRoomGoesOnFollowingIt() throws Exception {
+    Socket socket = open(1);
+    deliver(socket, "init", init(5, "(;SZ[5]KM[6.5];B[aa];W[bb])"));
+    try (var game = new HumanGame()) {
+      Lizzie.frame.bothSync = true;
+      onEdt(() -> {
+        Lizzie.frame.continueAiPlaying(false, false, true, false);
+        return null;
+      });
+
+      deliver(socket, "move", move(3, 3, 3));
+
+      assertTrue(LizzieFrame.urlSgf);
+      assertEquals(3, Lizzie.board.getHistory().getMainEnd().getData().moveNumber);
+    }
+  }
+
+  @Test
+  void aGameAgainstTheUserThatDoesNotStartLeavesTheRoomFollowed() throws Exception {
+    Socket socket = open(1);
+    deliver(socket, "init", init(5, "(;SZ[5]KM[6.5];B[aa];W[bb])"));
+    try (var game = new HumanGame()) {
+      Lizzie.config.genmoveGameNoTime = false;
+      onEdt(() -> {
+        Lizzie.frame.continueAiPlaying(true, false, true, false);
+        assertTrue(Lizzie.frame.isHumanGameStartPending());
+        Lizzie.frame.isPlayingAgainstLeelaz = false;
+        game.engine.limits.complete("1");
+        return null;
+      });
+      drain();
+
+      assertFalse(Lizzie.frame.isHumanGameStartPending());
+      assertTrue(LizzieFrame.urlSgf);
+      deliver(socket, "move", move(3, 3, 3));
+      assertEquals(3, Lizzie.board.getHistory().getMainEnd().getData().moveNumber);
+    }
+  }
+
   private Socket open(int room) throws Exception {
     Socket previous = (Socket) get("sio");
     onEdt(() -> {
@@ -879,6 +1087,7 @@ class OnlineDialogLatePacketTest {
 
   private static final class OpenFeed extends WebSocketClient {
     private boolean closed;
+    private int asked;
 
     private OpenFeed() {
       super(URI.create("ws://127.0.0.1:1"));
@@ -886,6 +1095,7 @@ class OnlineDialogLatePacketTest {
 
     @Override public boolean isOpen() { return !closed; }
     @Override public void close() { closed = true; }
+    @Override public void send(byte[] request) { asked++; }
     @Override public void onOpen(ServerHandshake handshake) {}
     @Override public void onMessage(String message) {}
     @Override public void onClose(int code, String reason, boolean remote) {}
@@ -917,7 +1127,121 @@ class OnlineDialogLatePacketTest {
     }
   }
 
+  /** An engine game whose engines are only names. The board is prepared the real way. */
+  private static final class EngineGame implements AutoCloseable {
+    private final EngineManager previous = Lizzie.engineManager;
+
+    private EngineGame(int size, boolean accepted) throws Exception {
+      Lizzie.engineGame.resetForTest();
+      Lizzie.engineGame.replaceChromeForTest(transition -> {});
+      Lizzie.engineManager = new GameManager(List.of(new NamedEngine("black", size),
+          new NamedEngine("white", size)), accepted);
+    }
+
+    private boolean start() throws Exception {
+      return onEdt(this::accept);
+    }
+
+    private boolean accept() {
+      var spec = EngineGameBatchSpecFactory.from(EngineGameParsedStart.builder()
+          .first(new EngineParticipantIdentity("black", ""))
+          .second(new EngineParticipantIdentity("white", ""))
+          .genmove(true).timeLimitEnabled(true).firstTimeSeconds(2).secondTimeSeconds(2).build());
+      return Lizzie.engineGame.accept(spec, new StartObserver() {
+        @Override public void playing() {}
+        @Override public void startFailed(StartFailure failure) {}
+      }) instanceof Acceptance.Accepted;
+    }
+
+    private void playing() throws Exception {
+      onEdt(() -> {
+        Lizzie.engineGame.onOwnerPlaying();
+        return null;
+      });
+      drain();
+    }
+
+    @Override public void close() throws Exception {
+      Lizzie.engineGame.resetForTest();
+      drain();
+      Lizzie.engineManager = previous;
+    }
+  }
+
+  private static final class GameManager extends EngineManager {
+    private final boolean accepted;
+
+    private GameManager(List<Leelaz> engines, boolean accepted) {
+      super(engines);
+      this.accepted = accepted;
+    }
+
+    @Override public boolean startEngineGame(EngineGamePlan plan, boolean firstGame) {
+      try {
+        Method prepare = EngineManager.class.getDeclaredMethod(
+            "prepareEngineGameBoard", boolean.class, boolean.class, EngineGamePlan.class);
+        prepare.setAccessible(true);
+        prepare.invoke(this, firstGame, false, plan);
+      } catch (ReflectiveOperationException failure) {
+        throw new AssertionError(failure);
+      }
+      return accepted;
+    }
+  }
+
+  private static class NamedEngine extends Leelaz {
+    private NamedEngine(String command, int size) throws IOException {
+      super("");
+      oriEngineCommand = command;
+      width = size;
+      height = size;
+    }
+  }
+
+  /** The engine and the controls that a game against the user needs. */
+  private static final class HumanGame implements AutoCloseable {
+    private final BottomToolbar previous = LizzieFrame.toolbar;
+    private final PlayingEngine engine = new PlayingEngine();
+
+    private HumanGame() throws Exception {
+      var toolbar = RulesLayerTestHarness.allocate(BottomToolbar.class);
+      toolbar.chkAutoPlay = new JCheckBox();
+      toolbar.chkAutoPlayBlack = new JCheckBox();
+      toolbar.chkAutoPlayWhite = new JCheckBox();
+      toolbar.chkAutoPlayTime = new JCheckBox();
+      toolbar.chkAutoPlayPlayouts = new JCheckBox();
+      toolbar.chkAutoPlayFirstPlayouts = new JCheckBox();
+      toolbar.txtAutoPlayTime = new JTextField();
+      LizzieFrame.toolbar = toolbar;
+      Lizzie.config.genmoveGameNoTime = true;
+      Lizzie.setPrimaryEngine(engine);
+      EngineManager.isEmpty = false;
+    }
+
+    @Override public void close() {
+      Lizzie.frame.isPlayingAgainstLeelaz = false;
+      Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
+      LizzieFrame.toolbar = previous;
+    }
+  }
+
+  private static final class PlayingEngine extends NamedEngine {
+    private final CompletableFuture<String> limits = new CompletableFuture<>();
+
+    private PlayingEngine() throws IOException { super("engine", 5); }
+
+    @Override public CompletableFuture<String> prepareHumanGameSearchLimits(boolean time) { return limits; }
+    @Override public void genmove(String color) {}
+    @Override public void ponder() {}
+    @Override public void restoreSearchLimits() {}
+    @Override public boolean hasPendingSearchLimitRestore() { return false; }
+    @Override public void playMove(Stone color, String move) {}
+    @Override public void playMove(Stone color, String move, boolean addPlayer, boolean blackToPlay) {}
+    @Override public void clearBestMoves() {}
+  }
+
   static final class QuietFrame extends LizzieFrame {
+    @Override public void updateTitle() {}
     @Override public String getTitle() { return ""; }
     @Override public void setTitle(String title) {}
     @Override public void resetTitle() {}

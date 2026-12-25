@@ -13600,6 +13600,7 @@ public class LizzieFrame extends JFrame {
                 engine,
                 false,
                 () -> {
+                  leaveRoomForGame();
                   boolean blackToPlay = Lizzie.board.getData().blackToPlay;
                   if (blackToPlay != playerIsBlack) engine.genmove(blackToPlay ? "B" : "W");
                 })
@@ -13659,6 +13660,7 @@ public class LizzieFrame extends JFrame {
         menu.setChkShowWhite(true);
       }
       toolbar.chkAutoPlay.setSelected(true);
+      leaveRoomForGame();
       isAnaPlayingAgainstLeelaz = true;
       toolbar.isAutoPlay = true;
       Lizzie.leelaz.anaGameResignCount = 0;
@@ -13670,6 +13672,11 @@ public class LizzieFrame extends JFrame {
     Lizzie.leelaz.isGamePaused = false;
     if (fromShortCut)
       Utils.showMsg(Lizzie.resourceBundle.getString("LizzieFrame.startContinueGame"));
+  }
+
+  /** With two-way screen reading the moves of the game are played in the room, so it is needed. */
+  private void leaveRoomForGame() {
+    if (!bothSync) OnlineDialog.stopFollowing();
   }
 
   private void setListScrollpane(int vx, int vy, int vw, int vh) {
