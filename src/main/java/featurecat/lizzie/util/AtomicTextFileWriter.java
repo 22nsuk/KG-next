@@ -9,7 +9,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 
-/** Writes captured UTF-8 text without exposing a truncated destination. */
+/** Writes captured content without exposing a truncated destination. */
 public final class AtomicTextFileWriter {
   private AtomicTextFileWriter() {}
 
@@ -23,12 +23,15 @@ public final class AtomicTextFileWriter {
   }
 
   static void write(Path target, String text, Replacement replacement) throws IOException {
+    write(target, StandardCharsets.UTF_8.encode(text), replacement);
+  }
+
+  static void write(Path target, ByteBuffer bytes, Replacement replacement) throws IOException {
     Path destination = target.toAbsolutePath().normalize();
     Path staged = null;
     try {
       staged = Files.createTempFile(destination.getParent(), ".lizzie-text-", ".tmp");
       try (FileChannel channel = FileChannel.open(staged, StandardOpenOption.WRITE)) {
-        ByteBuffer bytes = StandardCharsets.UTF_8.encode(text);
         while (bytes.hasRemaining()) channel.write(bytes);
         channel.force(true);
       }
