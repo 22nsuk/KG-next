@@ -3,6 +3,7 @@ package featurecat.lizzie.analysis;
 import featurecat.lizzie.logging.EngineBootstrapFacts;
 import featurecat.lizzie.logging.EngineObservation;
 import featurecat.lizzie.logging.PersistenceSanitizer;
+import featurecat.lizzie.logging.SharedCommand;
 import featurecat.lizzie.util.CommandLaunchHelper.LaunchSpec;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -102,6 +103,18 @@ public final class AnalysisResourceCoordinator {
       boolean startupObserved,
       EngineCommandVisibility visibility,
       LaunchSpec launch) {
+    processStarted(
+        owner, purpose, SharedCommand.of(command), process, startupObserved, visibility, launch);
+  }
+
+  static void processStarted(
+      Object owner,
+      Purpose purpose,
+      SharedCommand command,
+      Process process,
+      boolean startupObserved,
+      EngineCommandVisibility visibility,
+      LaunchSpec launch) {
     long pid = -1L;
     if (process != null) {
       synchronized (ACTIVE_LOCAL_COMPUTE_PROCESSES) {
@@ -141,7 +154,7 @@ public final class AnalysisResourceCoordinator {
       if (EngineObservation.engineDiagnosticsEnabled()) {
         EngineObservation.recordProcessDetails(
             process == null ? EngineObservation.identityFor(owner) : engineId,
-            "process-started", purposeName, pid, diagnosticCommand(command, visibility));
+            "process-started", purposeName, pid, diagnosticCommand(command.text(), visibility));
       }
     } catch (RuntimeException ignored) {
     }

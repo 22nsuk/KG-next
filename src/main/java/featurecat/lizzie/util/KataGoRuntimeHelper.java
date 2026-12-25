@@ -2491,6 +2491,16 @@ public final class KataGoRuntimeHelper {
       launchExecutable = companion;
     }
     launchCommand = kernelChoice.withLaunchOverrides(launchCommand, launchExecutable, purpose);
+    // The engine runs in this directory (configureBundledWorkingDirectory) and opens its config
+    // files from there.
+    Path runtimeDirectory = Lizzie.config.getRuntimeWorkDirectory().toPath();
+    launchCommand =
+        KataGoOnnxOptions.withMissingOptions(
+            launchCommand,
+            launchExecutable,
+            findCommandPaths(runtimeDirectory, launchCommand, "-config", "--config"),
+            runtimeDirectory,
+            cancelled);
 
     boolean openClFp32Compatibility =
         shouldUseOpenClFp32Compatibility(launchCommand, enginePath, cancelled, started);
@@ -6825,6 +6835,12 @@ public final class KataGoRuntimeHelper {
    * there is none and when one is not a path.
    */
   private static List<Path> findCommandPaths(List<String> command, String... options) {
+    return findCommandPaths(Path.of(""), command, options);
+  }
+
+  /** As above, with relative paths taken from {@code directory}. */
+  private static List<Path> findCommandPaths(
+      Path directory, List<String> command, String... options) {
     List<Path> paths = new ArrayList<Path>();
     if (command == null || options == null) {
       return paths;
@@ -6835,7 +6851,7 @@ public final class KataGoRuntimeHelper {
         continue;
       }
       try {
-        paths.add(Paths.get(command.get(++i)).toAbsolutePath().normalize());
+        paths.add(directory.resolve(command.get(++i)).toAbsolutePath().normalize());
       } catch (Exception e) {
         return List.of();
       }
@@ -7289,9 +7305,10 @@ public final class KataGoRuntimeHelper {
               files.anyMatch(
                   path -> {
                     String name = path.getFileName().toString();
-                    return Files.isRegularFile(path)
-                        && name.startsWith(prefix)
-                        && name.endsWith(suffix);
+                    // The name first: on Windows, a look at every file of the PATH takes seconds.
+                    return name.startsWith(prefix)
+                        && name.endsWith(suffix)
+                        && Files.isRegularFile(path);
                   });
           if (found) {
             return true;
