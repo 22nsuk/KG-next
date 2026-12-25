@@ -263,6 +263,8 @@ class EngineManagerEngineGameStateMachineTest {
       Lizzie.setPrimaryEngine(engine);
       engine.sendCommand("kata-analyze 10 ownership true");
       settleEngineGameCommands(engine);
+      // The game's analysis waits for this answer if it is asked for before the stop is written.
+      engine.processCommandResponseLineForTest("=");
       assertTrue(engine.commandText().contains("kata-analyze 10 ownership true"));
       sent.add(engine.commandText());
     }

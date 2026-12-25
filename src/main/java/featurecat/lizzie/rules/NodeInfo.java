@@ -16,7 +16,20 @@ public class NodeInfo {
   public double scoreLead;
   public boolean isMatchAi;
   public double percentsMatch;
+
+  /** The first candidate, which has no loss. An engine game never sets it on an analyzed move. */
   public boolean isBest;
+
+  /**
+   * Where {@code isBest}, {@code isMatchAi} and {@code percentsMatch} come from. Only ordinary
+   * analysis sets it, after every other value here, so without it the record is not known to be
+   * complete: an engine game or a copy wrote it.
+   */
+  MoveMatch match;
+
+  boolean isEmpty() {
+    return coords == null;
+  }
 
   boolean describesMove(BoardData move, int moveNumber) {
     return moveNum == moveNumber
