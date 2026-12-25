@@ -18088,7 +18088,8 @@ public class LizzieFrame extends JFrame {
     isInScoreMode = false;
     SwingUtilities.invokeLater(
         () -> {
-          if (isInScoreMode) return; // The new game is being scored, which closed the old window.
+          // The scored game is back, or the new game is being scored, which closed the old window.
+          if (isInScoreMode) return;
           clearScore();
           refresh();
         });

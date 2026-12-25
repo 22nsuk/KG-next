@@ -1300,6 +1300,7 @@ public class OnlineDialog extends JDialog {
         info.setResultNoUI(record.result());
         tip.getData().prependOnlineResult(record.result());
       }
+      return sameGame;
     });
     publishedYikeGame = new PublishedYikeGame(ajaxUrl, roomId, yikeLiveSessionId, liveNode.getStart().getData(), record);
     firstTime = false;

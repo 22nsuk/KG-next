@@ -236,8 +236,8 @@ public class ScoreResult extends JDialog {
         new ActionListener() {
           public void actionPerformed(ActionEvent e) {
             String result = scoreResult.getText();
-            Lizzie.board.getHistory().getGameInfo().setResult(result);
-            Utils.showMsg(Lizzie.resourceBundle.getString("ScoreResult.addResultTip") + result);
+            if (Lizzie.board.recordScore(ScoreResult.this, result))
+              Utils.showMsg(Lizzie.resourceBundle.getString("ScoreResult.addResultTip") + result);
             setVisible(false);
           }
         });
