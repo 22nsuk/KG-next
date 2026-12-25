@@ -5832,6 +5832,7 @@ public class Board {
         Lizzie.frame.readBoard.firstSync = true;
       }
       Lizzie.frame.resetTitle();
+      endScoreOfReplacedGame();
       LizzieFrame.winrateGraph.resetMaxScoreLead();
       hasStartStone = false;
       startStonelist = new ArrayList<Movelist>();

@@ -51,7 +51,8 @@ class ScoreOfReplacedGameTest {
   @CsvSource({
     "9, open a file, 19", "19, open a file, 19", "19, open a small file, 9",
     "9, paste a game, 19", "9, open a GIB file, 19", "9, change the size, 13",
-    "19, clear the board, 19", "19, clear for a file, 19", "19, place handicap stones, 19",
+    "19, clear the board, 19", "19, clear for a file, 19", "19, open an online room, 19",
+    "19, place handicap stones, 19",
     "9, follow an online game, 19", "9, show an online game, 19", "19, undo an edit, 19"
   })
   void theScoreEndsWhenAnotherGameTakesTheBoard(int size, String change, int newSize)
@@ -73,6 +74,7 @@ class ScoreOfReplacedGameTest {
       case "change the size" -> env.board().reopen(13, 13);
       case "clear the board" -> env.board().clear(false);
       case "clear for a file" -> env.board().clearWithoutPrimaryEngineForwarding();
+      case "open an online room" -> env.board().clearForOnline();
       case "place handicap stones" -> assertTrue(env.board().setupFixedHandicap(4));
       case "follow an online game" ->
           env.board().syncOnlineHistory(SGFParser.parseSgf(sgf(19), true), history -> null);
