@@ -55,6 +55,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.swing.SwingUtilities;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Production-entry regression coverage for the automatic restart restore convergence (Issue #223
@@ -271,8 +273,14 @@ class LeelazAutomaticRestartConvergenceTest {
     }
   }
 
-  @Test
-  void snapshotTailNavigationCompletesBeforeLifecycleAnalysisAfterFence() throws Exception {
+  /**
+   * If the analysis output is taken, the restore leaves its first command to the dispatcher, which
+   * then writes the next one as well. Its answer must still reach the restore.
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void snapshotTailNavigationCompletesBeforeLifecycleAnalysisAfterFence(boolean outputTaken)
+      throws Exception {
     try (RestartTestEnvironment env = RestartTestEnvironment.open()) {
       ConvergingRestartLeelaz engine = new ConvergingRestartLeelaz();
       engine.useRemoteCompute = true;
@@ -310,7 +318,8 @@ class LeelazAutomaticRestartConvergenceTest {
                 }
               },
               "snapshot-tail-navigation-restore");
-      restore.start();
+      if (outputTaken) startWhileTheAnalysisOutputIsTaken(restore);
+      else restore.start();
       assertTrue(waitForLoadSgfCount(engine, 3, ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
 
       engine.processCommandResponseLineForTest(lifecycleFenceResponse);
@@ -1375,6 +1384,28 @@ class LeelazAutomaticRestartConvergenceTest {
     }
   }
 
+  /** The new process knows only its own komi, whatever the one before it had. */
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(floats = {6.5f, 7.5f})
+  void automaticRestartGivesTheNewProcessTheKomiOfTheGame(float komiOfTheOldProcess)
+      throws Exception {
+    try (RestartTestEnvironment env = RestartTestEnvironment.open()) {
+      ConvergingRestartLeelaz engine = new ConvergingRestartLeelaz();
+      env.publish(engine, boardWithHistory(plainHistoryWithMoves()));
+      engine.komi = komiOfTheOldProcess;
+
+      engine.beginAutomaticEngineRestartAttempt().restartClosedEngine(() -> {});
+      assertTrue(
+          waitForRawCommandPrefix(engine.transport, "name", ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
+      invokeFenceResponse(engine);
+      assertTrue(waitForCount(engine.readyCount, 1, ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
+
+      assertTrue(
+          engine.transport.commands().contains("komi 6.5"), engine.transport.commands().toString());
+      assertEquals(6.5f, engine.komi);
+    }
+  }
+
   @Test
   void automaticRestartRootReplayConvergesWithNavigationDuringDelayedReadiness() throws Exception {
     try (RestartTestEnvironment env = RestartTestEnvironment.open()) {
@@ -1959,6 +1990,46 @@ class LeelazAutomaticRestartConvergenceTest {
     return count;
   }
 
+
+  /** Another thread has the analysis output until the restore waits for an answer. */
+  private static void startWhileTheAnalysisOutputIsTaken(Thread restore) throws Exception {
+    CountDownLatch taken = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    Thread owner =
+        new Thread(
+            () -> {
+              EngineManager.enterAnalysisOutput();
+              try {
+                taken.countDown();
+                release.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS);
+              } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+              } finally {
+                EngineManager.leaveAnalysisOutput();
+              }
+            },
+            "analysis-output-owner");
+    owner.start();
+    try {
+      assertTrue(taken.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
+      restore.start();
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(ASYNC_STEP_SECONDS);
+      while (!awaitsAnAnswer(restore)) {
+        assertTrue(System.nanoTime() < deadline, "the restore never waited for an answer");
+        Thread.sleep(5L);
+      }
+    } finally {
+      release.countDown();
+      owner.join();
+    }
+  }
+
+  private static boolean awaitsAnAnswer(Thread restore) {
+    for (StackTraceElement frame : restore.getStackTrace()) {
+      if (frame.getMethodName().equals("awaitCompletion")) return true;
+    }
+    return false;
+  }
 
   private static boolean waitForLoadSgfCount(
       ConvergingRestartLeelaz engine, int count, long timeout, TimeUnit unit)

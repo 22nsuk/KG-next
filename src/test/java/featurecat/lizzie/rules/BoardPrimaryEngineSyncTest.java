@@ -136,7 +136,7 @@ class BoardPrimaryEngineSyncTest {
       assertTrue(board.resendCurrentPositionToPrimaryEngine());
 
       assertEquals(
-          List.of("boardsize 3", "clear_board", "play B A3", "play W B2"),
+          List.of("boardsize 3", "komi 7.5", "clear_board", "play B A3", "play W B2"),
           positionCommands(output));
     }
   }
@@ -289,7 +289,9 @@ class BoardPrimaryEngineSyncTest {
 
       assertEquals(5, engine.width);
       assertEquals(7, engine.height);
-      assertEquals(List.of("rectangular_boardsize 5 7", "clear_board"), positionCommands(output));
+      assertEquals(
+          List.of("rectangular_boardsize 5 7", "komi 7.5", "clear_board"),
+          positionCommands(output));
     }
   }
 

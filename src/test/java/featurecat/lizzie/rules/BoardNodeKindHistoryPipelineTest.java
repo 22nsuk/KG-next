@@ -1426,9 +1426,7 @@ class BoardNodeKindHistoryPipelineTest {
       BoardHistoryList history = Lizzie.board.getHistory();
       assertEquals(0.0, history.getGameInfo().getKomi(), 0.0001);
       assertFalse(
-          (boolean)
-              requireMethod(Leelaz.class, "shouldApplyInitialEngineKomiToCurrentGame")
-              .invoke(leelaz),
+          Lizzie.board.takesEngineKomi(),
           "engine startup must not overwrite a loaded handicap SGF komi after parsing.");
 
       leelaz.boardSizeForEngine(3, 3);
@@ -4781,13 +4779,11 @@ class BoardNodeKindHistoryPipelineTest {
       SwingUtilities.invokeAndWait(() -> Lizzie.board.navigateHistorySteps(-1));
       assertTrue(frame.awaitNavigationTransitions());
       awaitHistoryNavigationIdle(Lizzie.board);
-      List<String> rootReplayCommands = List.of("clear_board", "play B A3", "play W B3");
-      List<String> primaryCommands =
-          primary.recordedCommands().stream().filter(command -> !command.equals("name")).toList();
-      assertEquals("clear_board", primaryCommands.get(0));
+      List<String> rootReplayCommands =
+          List.of("komi 7.5", "clear_board", "play B A3", "play W B3");
       assertEquals(
           rootReplayCommands,
-          primaryCommands.subList(primaryCommands.indexOf("clear_board"), primaryCommands.size()));
+          primary.recordedCommands().stream().filter(command -> !command.equals("name")).toList());
       assertEquals(
           rootReplayCommands,
           mirror.recordedCommands().stream().filter(command -> !command.equals("name")).toList());
@@ -4830,7 +4826,7 @@ class BoardNodeKindHistoryPipelineTest {
       awaitHistoryNavigationIdle(Lizzie.board);
 
       assertEquals(
-          List.of("clear_board"),
+          List.of("komi 7.5", "clear_board"),
           primary.recordedCommands().stream().filter(command -> !command.equals("name")).toList());
       assertEquals(0, primary.ponderCallCount());
     } finally {
@@ -4870,10 +4866,9 @@ class BoardNodeKindHistoryPipelineTest {
       awaitHistoryNavigationIdle(Lizzie.board);
       List<String> primaryCommands =
           primary.recordedCommands().stream().filter(command -> !command.equals("name")).toList();
-      assertEquals("clear_board", primaryCommands.get(0));
       assertEquals(
-          List.of("clear_board", "play B A19", "play W B18"),
-          primaryCommands.subList(primaryCommands.indexOf("clear_board"), primaryCommands.size()),
+          List.of("komi 7.5", "clear_board", "play B A19", "play W B18"),
+          primaryCommands,
           "root replay coordinates must use the captured 19x19 dimensions.");
       assertEquals(
           0,
