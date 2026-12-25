@@ -6738,7 +6738,7 @@ public class Board {
             info.analyzed = previousPlayouts > 0;
             info.winrate = 100 - before.winrate;
             describeMove(info, move, playouts, previousPlayouts);
-            match.applyTo(info);
+            match.applyToEngineGame(info);
             if (move.isKataData) info.scoreLead = move.scoreMean;
           }
         }
@@ -6805,7 +6805,7 @@ public class Board {
           describeMove(shared, move, playouts, previousPlayouts);
           MoveMatch.evaluate(move, before.bestMoves2,
               Lizzie.config.matchAiMoves, Lizzie.config.matchAiPercentsPlayouts)
-              .applyTo(shared);
+              .applyToEngineGame(shared);
           if (move.isKataData2) {
             shared.scoreMeanDiff = lastScoreMeanDiff2(node);
             shared.scoreLead = move.scoreMean2;
