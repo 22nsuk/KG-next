@@ -92,16 +92,9 @@ public class Menu extends JMenuBar {
   }
 
   private static void applyOrdinaryKomi(double value, boolean updateMenu) {
-    Leelaz engine = Lizzie.leelaz;
-    if (engine != null) {
-      if (updateMenu) engine.komi(value);
-      else engine.komiNoMenu(value);
-    } else {
-      GameInfo info = Lizzie.board.getHistory().getGameInfo();
-      if (updateMenu) info.setKomi(value);
-      else info.setKomiNoMenu(value);
-      Lizzie.board.clearBestMovesAfter(Lizzie.board.getHistory().getStart());
-    }
+    boolean changed =
+        updateMenu ? Lizzie.board.chooseKomi(value) : Lizzie.board.chooseKomiNoMenu(value);
+    if (changed) Lizzie.frame.refresh();
   }
 
   public void refreshEngineGameKomi() {
@@ -5760,8 +5753,6 @@ public class Menu extends JMenuBar {
               if (submitEngineGameKomi(newKomi)) return;
               if (newKomi == oriKomi) return;
               applyOrdinaryKomi(newKomi, false);
-              Lizzie.board.getHistory().getGameInfo().changeKomi();
-              Lizzie.frame.refresh();
             } catch (Exception es) {
               txtKomi.setText(String.valueOf(Lizzie.board.getHistory().getGameInfo().getKomi()));
             }
@@ -5795,8 +5786,6 @@ public class Menu extends JMenuBar {
               if (submitEngineGameKomi(newKomi)) return;
               if (newKomi == oriKomi) return;
               applyOrdinaryKomi(newKomi, false);
-              Lizzie.board.getHistory().getGameInfo().changeKomi();
-              Lizzie.frame.refresh();
             } catch (Exception es) {
               txtKomi.setText(String.valueOf(Lizzie.board.getHistory().getGameInfo().getKomi()));
               es.printStackTrace();
@@ -5839,8 +5828,6 @@ public class Menu extends JMenuBar {
             txtKomi.setText(String.valueOf(newKomi));
             if (submitEngineGameKomi(newKomi)) return;
             applyOrdinaryKomi(newKomi, true);
-            Lizzie.board.getHistory().getGameInfo().changeKomi();
-            Lizzie.frame.refresh();
           }
         };
     btnKomiUp.addActionListener(increaseKomi);
@@ -5858,8 +5845,6 @@ public class Menu extends JMenuBar {
             txtKomi.setText(String.valueOf(newKomi));
             if (submitEngineGameKomi(newKomi)) return;
             applyOrdinaryKomi(newKomi, true);
-            Lizzie.board.getHistory().getGameInfo().changeKomi();
-            Lizzie.frame.refresh();
           }
         };
     btnKomiDown.addActionListener(decreaseKomi);
