@@ -818,9 +818,10 @@ class LeelazEngineRulesProtocolTest {
           (refused ? "?" : "=") + id + " " + value);
     }
 
+    /** The complete lines: a command reaches the output byte by byte. */
     private String[] lines() {
       String written = output.toString();
-      return written.isEmpty() ? new String[0] : written.split("\\R");
+      return written.substring(0, written.lastIndexOf('\n') + 1).lines().toArray(String[]::new);
     }
   }
 
