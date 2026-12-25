@@ -3,6 +3,8 @@ package featurecat.lizzie.analysis;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import featurecat.lizzie.Config;
+import featurecat.lizzie.gui.RemoteEngineData;
 import featurecat.lizzie.util.Utils;
 import featurecat.lizzie.util.katago.tuning.ReceivedArguments;
 import java.io.File;
@@ -76,6 +78,30 @@ class ContributeAccountOverrideTest {
       assertEquals(
           "\"username=me\",\"password=a\"'\"'\"b\",",
           ContributeEngine.accountOverrides("me", "a\"b", windows, true));
+    }
+  }
+
+  @Test
+  void theStartCommandWritesTheAccountForTheConnectionItUses() throws Exception {
+    java.lang.reflect.Field field = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+    field.setAccessible(true);
+    Config config =
+        (Config) ((sun.misc.Unsafe) field.get(null)).allocateInstance(Config.class);
+    config.contributeCommand = "katago contribute";
+    config.contributeEnginePath = "katago";
+    config.contributeConfigPath = "";
+    config.contributeUserName = "me";
+    config.contributePassword = "a\"b";
+    RemoteEngineData remote = new RemoteEngineData();
+    for (boolean ownCommand : List.of(true, false)) {
+      for (boolean ssh : List.of(true, false)) {
+        config.contributeUseCommand = ownCommand;
+        remote.useJavaSSH = ssh;
+        // Without an own command the contribution always runs on this computer.
+        String account = ContributeEngine.accountOverrides("me", "a\"b", true, ownCommand && ssh);
+        String command = ContributeEngine.startCommand(config, remote, true);
+        assertTrue(command.contains(account + "\"maxSimultaneousGames="), command);
+      }
     }
   }
 

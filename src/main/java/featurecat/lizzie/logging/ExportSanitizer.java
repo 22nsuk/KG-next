@@ -152,7 +152,7 @@ public final class ExportSanitizer {
                 && isSecretArgumentFlag(previous);
         if ("arguments".equals(key) && array.opt(i) instanceof String argument) {
           secretArgument |= credentialTail;
-          overrides |= argument.endsWith("-override-config");
+          overrides |= argument.contains("-override-config");
           credentialTail =
               credentialTail && !PersistenceSanitizer.holdsEntryAfterCredential(argument)
                   || overrides && PersistenceSanitizer.endsInArgumentCredential(argument);

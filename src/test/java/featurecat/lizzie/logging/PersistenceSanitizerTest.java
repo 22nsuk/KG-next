@@ -229,7 +229,7 @@ class PersistenceSanitizerTest {
         new ExportSanitizer()
             .sanitizeJsonObject(new org.json.JSONObject().put("arguments", arguments))
             .getJSONArray("arguments");
-    assertEquals(arguments.put(3, "TOKEN=<redacted>").toString(), safe.toString());
+    assertEquals(arguments.put(3, "<<redacted-token>>").toString(), safe.toString());
   }
 
   @Test
@@ -250,6 +250,31 @@ class PersistenceSanitizerTest {
             "katago", "-override-config", "password=<redacted>", "<redacted>", "<redacted>",
             "<redacted>", "-cacerts", "a.pem"),
         safe.toList());
+  }
+
+  @Test
+  void aPasswordSplitFromACommandInsideOneArgumentIsRedacted() {
+    org.json.JSONArray arguments =
+        new org.json.JSONArray(
+            featurecat.lizzie.util.Utils.splitCommand(
+                "bash -c \"katago contribute -override-config 'username=me,password=PRE\""
+                    + " CANARY' -config c.cfg\""));
+    String safe =
+        new ExportSanitizer()
+            .sanitizeJsonObject(new org.json.JSONObject().put("arguments", arguments))
+            .toString();
+    assertTrue(arguments.length() > 3, arguments.toString());
+    assertFalse(safe.contains("CANARY"), safe);
+  }
+
+  @Test
+  void aContributionPasswordIsRedactedWithoutItsOptionAndBeforeIt() {
+    for (String rest : List.of("", " -override-config numSearchThreads=4")) {
+      String safe =
+          new PersistenceSanitizer()
+              .sanitize("password=PRE,x=1 \"CANARY,maxSimultaneousGames=1" + rest);
+      assertEquals("password=<redacted>,maxSimultaneousGames=1" + rest, safe);
+    }
   }
 
   @Test

@@ -1,5 +1,6 @@
 package featurecat.lizzie.analysis;
 
+import featurecat.lizzie.Config;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.gui.EngineFailedMessage;
 import featurecat.lizzie.gui.LizzieFrame;
@@ -276,36 +277,8 @@ public class ContributeEngine {
 
   public ContributeEngine() {
     RemoteEngineData remoteData = Utils.getContributeRemoteEngineData();
-    this.useJavaSSH = Lizzie.config.contributeUseCommand && remoteData.useJavaSSH;
-    if (Lizzie.config.contributeUseCommand) {
-      engineCommand = Lizzie.config.contributeCommand;
-      if (!Lizzie.config.contributeUsePureCommand) {
-        if (!engineCommand.contains("-override")) engineCommand += " -override-config ";
-        if (!engineCommand.contains(" -config")) {
-          engineCommand += " \"serverUrl=https://katagotraining.org/\",";
-        }
-      }
-    } else {
-      engineCommand = Lizzie.config.contributeEnginePath + " contribute";
-      boolean useConfigFile = Lizzie.config.contributeConfigPath.trim().length() > 0;
-      if (useConfigFile) engineCommand += " -config " + Lizzie.config.contributeConfigPath;
-      engineCommand += " -override-config ";
-      if (!useConfigFile) engineCommand += "\"serverUrl=https://katagotraining.org/\",";
-    }
-
-    if (!Lizzie.config.contributeUseCommand || !Lizzie.config.contributeUsePureCommand) {
-      engineCommand +=
-          accountOverrides(
-              Lizzie.config.contributeUserName,
-              Lizzie.config.contributePassword,
-              OsPlatform.isWindows(),
-              useJavaSSH);
-      engineCommand += "\"maxSimultaneousGames=" + Lizzie.config.contributeBatchGames + "\",";
-      engineCommand +=
-          "\"includeOwnership=" + (Lizzie.config.contributeShowEstimate ? "true" : "false") + "\",";
-      if (Lizzie.config.contributeDisableRatingMatches) engineCommand += "\"maxRatingMatches=0\",";
-      engineCommand += "\"logGamesAsJson=true\"";
-    }
+    this.useJavaSSH = usesJavaSsh(Lizzie.config, remoteData);
+    engineCommand = startCommand(Lizzie.config, remoteData, OsPlatform.isWindows());
     this.ip = remoteData.ip;
     this.port = remoteData.port;
     this.userName = remoteData.userName;
@@ -324,6 +297,45 @@ public class ContributeEngine {
     Menu.engineMenu.setText(Lizzie.resourceBundle.getString("Contribute.engineMenu.contributing"));
     Lizzie.frame.refresh();
     startEngine();
+  }
+
+  private static boolean usesJavaSsh(Config config, RemoteEngineData remoteData) {
+    return config.contributeUseCommand && remoteData.useJavaSSH;
+  }
+
+  /** The command that starts the contribution, on this computer or through SSH. */
+  static String startCommand(Config config, RemoteEngineData remoteData, boolean windows) {
+    String command;
+    if (config.contributeUseCommand) {
+      command = config.contributeCommand;
+      if (!config.contributeUsePureCommand) {
+        if (!command.contains("-override")) command += " -override-config ";
+        if (!command.contains(" -config")) {
+          command += " \"serverUrl=https://katagotraining.org/\",";
+        }
+      }
+    } else {
+      command = config.contributeEnginePath + " contribute";
+      boolean useConfigFile = config.contributeConfigPath.trim().length() > 0;
+      if (useConfigFile) command += " -config " + config.contributeConfigPath;
+      command += " -override-config ";
+      if (!useConfigFile) command += "\"serverUrl=https://katagotraining.org/\",";
+    }
+
+    if (!config.contributeUseCommand || !config.contributeUsePureCommand) {
+      command +=
+          accountOverrides(
+              config.contributeUserName,
+              config.contributePassword,
+              windows,
+              usesJavaSsh(config, remoteData));
+      command += "\"maxSimultaneousGames=" + config.contributeBatchGames + "\",";
+      command +=
+          "\"includeOwnership=" + (config.contributeShowEstimate ? "true" : "false") + "\",";
+      if (config.contributeDisableRatingMatches) command += "\"maxRatingMatches=0\",";
+      command += "\"logGamesAsJson=true\"";
+    }
+    return command;
   }
 
   /**
