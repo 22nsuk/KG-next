@@ -68,6 +68,28 @@ public final class GameEditSnapshot {
     return matches(currentBoard, false);
   }
 
+  /**
+   * Whether an empty board only got another size. An engine that starts gives it one, and that
+   * replaces the game, its komi and its date. Anything that was placed or written since counts as
+   * an edit.
+   */
+  public boolean wasOnlyResizedWhileEmpty(Board currentBoard) {
+    requireEventThread();
+    if (currentBoard != board || !hasNoStones() || !board.hasNothingToKeep()) return false;
+    GameEditSnapshot now = new GameEditSnapshot(board);
+    return (now.width != width || now.height != height)
+        && now.hasNoStones()
+        && nodes[0].hasSameNotes(now.nodes[0])
+        && (metadata == null ? now.metadata == null : metadata.hasSameNotes(now.metadata));
+  }
+
+  private boolean hasNoStones() {
+    return nodes.length == 1
+        && nodes[0].extraStones().isEmpty()
+        && (nodes[0].stones() == null
+            || Arrays.stream(nodes[0].stones()).allMatch(Stone::isEmpty));
+  }
+
   private boolean matches(Board currentBoard, boolean requireContextRevision) {
     requireEventThread();
     if (currentBoard != board || board.getHistory() != history
@@ -109,6 +131,11 @@ public final class GameEditSnapshot {
       return new GameMetadata(info.getPlayerBlack(), info.getPlayerWhite(), info.getDate(),
           info.getKomi(), info.getHandicap(), info.getResult(),
           info.engineGameRecordContext(), info.engineGameRecord());
+    }
+
+    boolean hasSameNotes(GameMetadata other) {
+      return other != null && Objects.equals(black, other.black)
+          && Objects.equals(white, other.white) && Objects.equals(result, other.result);
     }
 
     boolean matches(GameInfo info) {
@@ -175,6 +202,11 @@ public final class GameEditSnapshot {
             node.hasRemovedStone(), List.copyOf(extra),
             root && data.isSnapshotNode() ? RootPositionState.capture(data) : null);
       }
+    }
+
+    boolean hasSameNotes(NodeState other) {
+      return blackToPlay == other.blackToPlay && Objects.equals(comment, other.comment)
+          && properties.equals(other.properties);
     }
 
     private static Map<String, List<String>> captureProperties(Map<String, List<String>> current) {

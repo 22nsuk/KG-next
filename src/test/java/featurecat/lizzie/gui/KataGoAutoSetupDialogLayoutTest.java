@@ -30,6 +30,7 @@ import javax.swing.JButton;
 import javax.swing.JComboBox;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
+import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
@@ -371,6 +372,29 @@ class KataGoAutoSetupDialogLayoutTest {
 
     assertTrue(cards.getScrollableTracksViewportWidth());
     assertFalse(cards.getScrollableTracksViewportHeight());
+  }
+
+  @Test
+  void anotherPageOpensAtItsTopWhileTheSamePageKeepsItsPlace() {
+    KataGoAutoSetupDialog.ViewportWidthPanel cards =
+        new KataGoAutoSetupDialog.ViewportWidthPanel(new KataGoAutoSetupDialog.ActiveCardLayout());
+    for (String name : List.of("first", "second")) {
+      JPanel page = new JPanel();
+      page.setPreferredSize(new Dimension(500, 900));
+      cards.add(page, name);
+    }
+    JScrollPane scrollPane = new JScrollPane(cards);
+    scrollPane.setSize(520, 300);
+    scrollPane.doLayout();
+    scrollPane.getViewport().doLayout();
+    scrollPane.getViewport().setViewPosition(new Point(0, 400));
+    assertEquals(400, scrollPane.getViewport().getViewPosition().y);
+
+    cards.showPage("first");
+    assertEquals(400, scrollPane.getViewport().getViewPosition().y);
+
+    cards.showPage("second");
+    assertEquals(0, scrollPane.getViewport().getViewPosition().y);
   }
 
   @Test
