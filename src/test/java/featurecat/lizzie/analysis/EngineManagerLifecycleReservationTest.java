@@ -3773,7 +3773,7 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
-  /** The start publishes READY after its release, still by its number in the list it keeps. */
+  /** The start tells of READY after its release, still by its number in the list it keeps. */
   @Test
   void aStartKeepsItsListUntilWhatFollowsItsReleaseIsDone() throws Exception {
     Leelaz engine = new Leelaz("");

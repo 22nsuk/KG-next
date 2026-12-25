@@ -4251,7 +4251,7 @@ public class EngineManager {
         Lizzie.leelaz2 = frozenPreparedMirror;
         currentEngineNo2 = installedMirrorIndex;
         if (startsReplacement) {
-          // READY is published after the release, for the number in this list.
+          // The start tells of READY after the release, for the number in this list.
           frozenLifecycleSynchronization.completionClaim.runAfterSettlement(keepCatalogDuringStart());
           owedReplacement = null;
         }
@@ -16191,9 +16191,9 @@ public class EngineManager {
 
     /**
      * Prepares every failure-prone update restore step without publishing READY, then resumes
-     * ponder only when the captured update intent requested it. The caller commits READY only after
-     * lifecycle endpoint release and exact group settlement. Must be called after {@link
-     * #runUntilStable()} has converged.
+     * ponder only when the captured update intent requested it. The caller commits READY with the
+     * exact group settlement, before the lifecycle endpoint release, and tells of it only after
+     * the release. Must be called after {@link #runUntilStable()} has converged.
      */
     private Lizzie.PreparedEngineReadyPublication prepareUpdateRestore() {
       if (!initialized.compareAndSet(false, true)) {
