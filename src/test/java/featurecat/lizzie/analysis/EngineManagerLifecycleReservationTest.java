@@ -1237,12 +1237,17 @@ class EngineManagerLifecycleReservationTest {
           30);
 
       primary.isKatago = false;
-      awaitCondition(() -> primary.genmove("W", false));
-      awaitCondition(() -> pair.timesSent("genmove W") > 0);
+      RunningPair.askUntilAccepted(() -> primary.genmove("W", false));
+      // The other engine that is back in use gets the request too, and writes to the same log.
+      List<String> asked =
+          java.util.Collections.nCopies(
+              secondary.equals("in place of another") ? 2 : 1, "genmove W");
+      awaitCondition(() -> pair.timesSent("genmove W") == asked.size());
       assertSame(primary, Lizzie.leelaz);
       assertTrue(primary.isLoaded());
-      assertEquals(
-          List.of("play W Q4", "play B C17", "genmove W"), pair.movesSentSinceTheLastClear());
+      List<String> expected = new ArrayList<>(List.of("play W Q4", "play B C17"));
+      expected.addAll(asked);
+      assertEquals(expected, pair.movesSentSinceTheLastClear());
     }
   }
 
@@ -1297,20 +1302,66 @@ class EngineManagerLifecycleReservationTest {
       } finally {
         mayRestore.countDown();
       }
-      awaitCondition(
-          () -> {
-            try {
-              return genmove.call();
-            } catch (Exception failure) {
-              throw new AssertionError(failure);
-            }
-          });
+      RunningPair.askUntilAccepted(genmove);
       awaitCondition(() -> pair.timesSent("genmove W") > 0);
       assertEquals(
           plays
               ? List.of("play B C17", "play W D16", "genmove W")
               : List.of("play B C17", "genmove W"),
           pair.movesSentSinceTheLastClear());
+    }
+  }
+
+  /** The restore was captured with the komi of the moment when the start failed. */
+  @ParameterizedTest
+  @CsvSource({"6.5, 8.5", "6.5, 7.5", "7.5, 6.5"})
+  void thePrimaryKeepsTheKomiChangedWhileItsRestoreWaits(
+      double before, double after, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.state.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
+      Map<String, OrderedStartLeelaz> created = pair.orderStarts();
+      pair.replaceBoth("A", "B", "C");
+      GameInfo game = Lizzie.board.getHistory().getGameInfo();
+      game.setKomi(before);
+      Lizzie.leelaz.sendCommand("komi " + before);
+      OrderedStartLeelaz started = created.get("B");
+      Thread request = pair.requestHeldSecondary("added", started);
+      Leelaz primary = Lizzie.leelaz;
+      primary.isKatago = false;
+      CountDownLatch mayRestore = new CountDownLatch(1);
+      pair.restoreQueue()
+          .submit(
+              () -> {
+                mayRestore.await();
+                return null;
+              });
+      try {
+        try {
+          synchronized (Lizzie.board) {
+            Lizzie.board.getHistory().add(moveNode(2, 2, Stone.BLACK, false, 1));
+          }
+          started.setEngineCommand(root.resolve("missing").toString());
+        } finally {
+          started.mayStart.countDown();
+          request.join();
+        }
+        awaitCondition(
+            () ->
+                pair.manager.engineSwitchUiSnapshot(false).phase()
+                        == EngineManager.EngineSwitchUiPhase.FAILED
+                    && !RunningPair.isBeingSynchronized(primary));
+        // As the dialog does.
+        game.setKomi(after);
+        primary.sendCommand("komi " + after);
+        assertFalse(primary.genmove("W", false));
+      } finally {
+        mayRestore.countDown();
+      }
+      RunningPair.askUntilAccepted(() -> primary.genmove("W", false));
+      awaitCondition(() -> pair.timesSent("genmove W") > 0);
+      assertEquals(List.of("play B C17", "genmove W"), pair.movesSentSinceTheLastClear());
+      assertEquals("komi " + after, pair.lastKomiSent());
+      assertEquals(after, game.getKomi());
     }
   }
 
@@ -2276,10 +2327,17 @@ class EngineManagerLifecycleReservationTest {
       return (java.util.concurrent.ExecutorService) queue.get(null);
     }
 
-    /**
-     * What the primary was told and asked for, from the board it was last given anew. A request
-     * counts once: it is made again until it is taken, and another engine of the pair logs it too.
-     */
+    /** Asks again only after a refusal, so that the engine gets one request. */
+    private static void askUntilAccepted(java.util.concurrent.Callable<Boolean> request)
+        throws Exception {
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (!request.call()) {
+        assertTrue(System.nanoTime() < deadline, "the request was never accepted");
+        Thread.sleep(5);
+      }
+    }
+
+    /** What the primary was told and asked for, in order, since it was last given a board anew. */
     private List<String> movesSentSinceTheLastClear() throws IOException {
       List<String> sent =
           Files.readAllLines(state.commandLog).stream()
@@ -2287,8 +2345,15 @@ class EngineManagerLifecycleReservationTest {
               .toList();
       return sent.subList(sent.lastIndexOf("clear_board") + 1, sent.size()).stream()
           .filter(line -> line.startsWith("play ") || line.startsWith("genmove "))
-          .distinct()
           .toList();
+    }
+
+    private String lastKomiSent() throws IOException {
+      return Files.readAllLines(state.commandLog).stream()
+          .map(line -> line.replaceFirst("^\\d+ ", ""))
+          .filter(line -> line.startsWith("komi "))
+          .reduce((earlier, later) -> later)
+          .orElse("");
     }
 
     private long timesSent(String command) {
