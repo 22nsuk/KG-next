@@ -176,6 +176,44 @@ class KataGoOnnxOptionsTest {
     }
   }
 
+  /** The engine opens a relative path from its own directory, not from the one of KG-next. */
+  @Test
+  void aRelativeConfigIsTheOneTheEngineOpens() throws Exception {
+    Path engine = engine("engines/katago/windows-x64", "directml");
+    Path folder = Files.createTempDirectory(Files.createDirectories(Path.of("target")), "onnx");
+    Path ofApp = folder.resolve("profile.conf");
+    Path ofEngine = Lizzie.config.getRuntimeWorkDirectory().toPath().resolve(ofApp);
+    List<String> command = List.of(engine.toString(), "gtp", "-config", ofApp.toString());
+    Files.createDirectories(ofEngine.getParent());
+    try {
+      Files.writeString(ofEngine, "maxVisits = 9\n");
+      assertEquals(
+          Map.of("onnxProvider", "directml"),
+          onnxOptions(launch(command, engine)),
+          "only the engine's directory has the file");
+
+      Files.writeString(ofApp, "maxVisits = 9\n");
+      Files.writeString(ofEngine, "onnxProvider = cpu\n");
+      assertEquals(Map.of(), onnxOptions(launch(command, engine)), "both have it");
+    } finally {
+      Files.deleteIfExists(ofApp);
+      Files.delete(folder);
+    }
+  }
+
+  /** KataGo 1.18 would split the path and stop before it reads the provider. */
+  @Test
+  void aCachePathThatKataGoCannotReadIsLeftOut() throws Exception {
+    Lizzie.config =
+        ConfigTestHelper.createForTests(Files.createDirectories(root.resolve("work,area")));
+    Path engine = engine("engines/katago/windows-x64", "openvino-npu");
+
+    assertEquals(
+        Map.of("onnxProvider", "openvino", "onnxOpenVINODeviceType", "NPU"),
+        onnxOptions(
+            launch(List.of(engine.toString(), "gtp", "-config", config.toString()), engine)));
+  }
+
   @Test
   void otherEnginesGetNothing() throws Exception {
     Path own = engine("my-engine", "openvino");
