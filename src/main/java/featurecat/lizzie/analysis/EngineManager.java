@@ -89,6 +89,45 @@ public class EngineManager {
   /** Serializes the provisional owner pointer and its committed index/empty-state publication. */
   private static final Object ENGINE_SELECTION_STATE_LOCK = new Object();
 
+  /** Whether this thread keeps the selected engines, and with them PRIMARY, from changing. */
+  public static boolean holdsEngineSelection() {
+    return Thread.holdsLock(ENGINE_SELECTION_STATE_LOCK);
+  }
+
+  /**
+   * Runs one step that may change PRIMARY, owning both the selection and PRIMARY. The owner of
+   * PRIMARY may need the selection to write a command, so on contention this releases the selection
+   * before it waits, and then starts over: {@code change} checks everything it relies on itself.
+   */
+  public static <T> T changePrimarySelection(Supplier<T> change) {
+    return changePrimarySelection(null, change);
+  }
+
+  /** The same for a step under an outer fence, which the owner of PRIMARY may need as well. */
+  private static <T> T changePrimarySelection(ReentrantLock fence, Supplier<T> change) {
+    assert Lizzie.mayWaitForPrimaryEngine() : "PRIMARY change nested in a plain selection block";
+    AtomicReference<T> result = new AtomicReference<>();
+    while (true) {
+      if (fence != null) fence.lock();
+      try {
+        synchronized (ENGINE_SELECTION_STATE_LOCK) {
+          if (Lizzie.tryChangePrimaryEngine(() -> result.set(change.get()))) return result.get();
+        }
+      } finally {
+        if (fence != null) fence.unlock();
+      }
+      Lizzie.awaitPrimaryEngine();
+    }
+  }
+
+  /** A step for one of the two engines: only the first engine is PRIMARY. */
+  private static <T> T changeSelection(boolean main, Supplier<T> change) {
+    if (main) return changePrimarySelection(change);
+    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+      return change.get();
+    }
+  }
+
   /** Runs analysis admission while the captured primary/comparison selection remains current. */
   static Boolean callIfCurrentAnalysisSelection(
       Leelaz expectedPrimary,
@@ -4145,33 +4184,34 @@ public class EngineManager {
       if (engineList != null) {
         for (Leelaz replaced : engineList) replaced.setRemovedFromCatalog(true);
       }
-      synchronized (ENGINE_SELECTION_STATE_LOCK) {
-        if (!canInstallCatalog(generation)) return true;
+      final Leelaz installedPrimary = preparedTarget;
+      final int installedPrimaryIndex = preparedTarget == null ? -1 : selectedEngineData.index;
+      final int installedMirrorIndex = preparedMirror == null ? -1 : selectedSecondaryData.index;
+      final boolean startsReplacement = replacementStart != null;
+      boolean installed = changePrimarySelection(() -> {
+        if (!canInstallCatalog(generation)) return false;
         if (engineList != null) removedEngines.addAll(engineList);
         Lizzie.runWithEngineAuthorityMutation(
             () -> {
               engineList = replacements;
               return null;
             });
-        if (preparedTarget != null) {
-          engineNo = selectedEngineData.index;
-          publishPrimarySelectionState(preparedTarget, engineNo, false);
+        if (installedPrimary != null) {
+          engineNo = installedPrimaryIndex;
+          publishPrimarySelectionState(installedPrimary, engineNo, false);
         }
-        if (preparedMirror != null) {
-          Lizzie.leelaz2 = preparedMirror;
-          currentEngineNo2 = selectedSecondaryData.index;
-        } else {
-          // It was stopped with the others. No later switch may count on it.
-          Lizzie.leelaz2 = null;
-          currentEngineNo2 = -1;
-        }
-        if (replacementStart != null) {
+        // Without one, it was stopped with the others. No later switch may count on it.
+        Lizzie.leelaz2 = frozenPreparedMirror;
+        currentEngineNo2 = installedMirrorIndex;
+        if (startsReplacement) {
           // READY is published after the release, for the number in this list.
-          lifecycleSynchronization.completionClaim.runAfterSettlement(keepCatalogDuringStart());
+          frozenLifecycleSynchronization.completionClaim.runAfterSettlement(keepCatalogDuringStart());
           owedReplacement = null;
         }
         catalogInstalled(generation);
-      }
+        return true;
+      });
+      if (!installed) return true;
       stopRemovedEngines();
       for (int i = 0; i < replacements.size(); i++) {
         Leelaz engine = replacements.get(i);
@@ -6912,7 +6952,7 @@ public class EngineManager {
     if (!incarnationCaptured) {
       return null;
     }
-    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+    return changeSelection(failed.main, () -> {
       if (Lizzie.engineManager != this
           || failed.targetEngineIdentity != (failed.main ? Lizzie.leelaz : Lizzie.leelaz2)
           || !isExactCatalogSlot(this, expectedIndex, failed.targetEngineIdentity)) {
@@ -6963,7 +7003,7 @@ public class EngineManager {
             expectedIncarnation, exactRollback);
       }
       return settlement.get();
-    }
+    });
   }
 
   /**
@@ -7715,9 +7755,7 @@ public class EngineManager {
 
   private boolean publishFailedRollbackPrimary(
       FailedRollbackRecovery recovery, Object recoveryBinding) {
-    ENGINE_GAME_ANALYSIS_OUTPUT_MUTATION_LOCK.lock();
-    try {
-      synchronized (ENGINE_SELECTION_STATE_LOCK) {
+    return changePrimarySelection(ENGINE_GAME_ANALYSIS_OUTPUT_MUTATION_LOCK, () -> {
         if (!isCurrentFailedRollbackRecoveryLocked(recovery)
             || Lizzie.leelaz != null
             || currentEngineNo != -1
@@ -7753,10 +7791,7 @@ public class EngineManager {
                           published.set(true);
                         }));
         return primaryCurrent && published.get();
-      }
-    } finally {
-      ENGINE_GAME_ANALYSIS_OUTPUT_MUTATION_LOCK.unlock();
-    }
+    });
   }
 
   private void finishFailedRollbackRecovery(
@@ -7835,8 +7870,7 @@ public class EngineManager {
       return;
     }
     Leelaz engine = recovery.engine;
-    Runnable runtimeStop;
-    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+    Runnable runtimeStop = changePrimarySelection(() -> {
       engine.isLoaded = false;
       if (Lizzie.engineManager == this && Lizzie.leelaz == engine) {
         Lizzie.setPrimaryEngine(null);
@@ -7845,8 +7879,8 @@ public class EngineManager {
         captureFailurePresentationPrimaryAuthorityLocked(
             recovery.failedTransaction, recovery.failedSnapshot.token);
       }
-      runtimeStop = quarantineUnavailableEngineLocked(engine, recovery.failedSnapshot.token);
-    }
+      return quarantineUnavailableEngineLocked(engine, recovery.failedSnapshot.token);
+    });
     String detail = engineSwitchFailureDetail(failure);
     runFailedSwitchCleanup(
         () ->
@@ -7860,11 +7894,12 @@ public class EngineManager {
   }
 
   private static void publishPrimarySelectionState(Leelaz engine, int index, boolean empty) {
-    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+    changePrimarySelection(() -> {
       Lizzie.setPrimaryEngine(engine);
       currentEngineNo = index;
       isEmpty = empty;
-    }
+      return null;
+    });
   }
 
   static void runEngineGameStateMutation(Runnable mutation) {
@@ -10011,7 +10046,7 @@ public class EngineManager {
         || whiteIncarnation == null) {
       return false;
     }
-    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+    return changePrimarySelection(() -> {
         if (!isCurrentEngineGameTransactionLocked(transaction)
             || transaction.phase != EngineGamePhase.DISPATCHED
             || System.nanoTime() >= engineGameDeadlineNanos(transaction)
@@ -10051,7 +10086,7 @@ public class EngineManager {
                           }
                         }));
         return primaryCurrent && activated.get();
-    }
+    });
   }
 
   private static EngineGameStopClaim invalidateEngineGameTransaction() {
@@ -10921,7 +10956,7 @@ public class EngineManager {
           throw new IllegalStateException("Engine-game board rejected the exact move commit");
         }
         BoardHistoryNode nextNode = boardCommit[0].node();
-        synchronized (ENGINE_SELECTION_STATE_LOCK) {
+        changePrimarySelection(() -> {
           if (!isCurrentEngineGameTransactionLocked(transaction)
               || Lizzie.board != response.board
               || response.board.getHistory() != response.boardHistory
@@ -10967,7 +11002,8 @@ public class EngineManager {
             throw new IllegalStateException(
                 "Engine-game primary changed during board move commit");
           }
-        }
+          return null;
+        });
       } catch (RuntimeException | Error commitFailure) {
         failure[0] = commitFailure;
         if (boardCommit[0] != null
@@ -11097,7 +11133,7 @@ public class EngineManager {
     }
     Leelaz expectedPrimary = Lizzie.leelaz;
     long expectedPrimaryGeneration = Lizzie.capturePrimaryEngineGeneration(expectedPrimary);
-    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+    return changePrimarySelection(() -> {
       EngineGameOwnerTransaction transaction = response.transaction;
       if (!isCurrentEngineGameTransactionLocked(transaction)
           || transaction.phase != EngineGamePhase.ACTIVE
@@ -11135,7 +11171,7 @@ public class EngineManager {
                         }
                       }));
       return primaryCurrent && published.get();
-    }
+    });
   }
 
   static EngineGamePrimaryContext captureEngineGamePrimaryContext() {
@@ -11459,7 +11495,7 @@ public class EngineManager {
    */
   private static boolean publishEngineGamePrimaryIfCurrent(
       DeferredEngineGamePrimaryPublication publication) {
-    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+    return changePrimarySelection(() -> {
       if (!isCurrentEngineGamePrimaryPublication(publication)) {
         return false;
       }
@@ -11480,7 +11516,7 @@ public class EngineManager {
                         }
                       }));
       return primaryCurrent && published.get();
-    }
+    });
   }
 
   /** Called only while the selection lock is held; final callers also hold PRIMARY + endpoint. */
@@ -11526,7 +11562,7 @@ public class EngineManager {
 
   private boolean installInitialPrimaryEngine(
       Leelaz engine, EngineSwitchTransaction transaction) {
-    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+    return changePrimarySelection(() -> {
       if (transaction != null && !canExecuteSwitch(transaction)) return false;
       Lizzie.setPrimaryEngine(engine);
       currentEngineNo = -1;
@@ -11541,7 +11577,7 @@ public class EngineManager {
         transaction.decisionPrimaryGeneration = primaryGeneration;
       }
       return true;
-    }
+    });
   }
 
   /** The engine becomes the primary. Caller holds selection state. */
@@ -11571,7 +11607,7 @@ public class EngineManager {
       Leelaz expectedPrevious,
       Leelaz target,
       EngineSwitchTransaction transaction) {
-    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+    return changePrimarySelection(() -> {
       if (!(transaction == null ? catalog == engineList : canExecuteSwitch(transaction))
           || (target != null && FAILED_ENGINE_QUARANTINES.containsKey(target))) {
         return false;
@@ -11602,7 +11638,7 @@ public class EngineManager {
         transaction.decisionPrimaryGeneration = decisionGeneration;
       }
       return true;
-    }
+    });
   }
 
   private boolean commitPrimaryEngineSelection(Leelaz expectedTarget, int index) {
@@ -11632,14 +11668,15 @@ public class EngineManager {
 
   private static void rollbackPrimaryEngineSelection(
       Leelaz expectedTarget, Leelaz rollbackEngine, int rollbackIndex) {
-    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+    changePrimarySelection(() -> {
       if (Lizzie.leelaz != expectedTarget) {
-        return;
+        return null;
       }
       Lizzie.setPrimaryEngine(rollbackEngine);
       currentEngineNo = rollbackEngine == null ? -1 : rollbackIndex;
       isEmpty = rollbackEngine == null;
-    }
+      return null;
+    });
   }
 
   private static void rollbackSecondaryEngineSelection(
@@ -12175,7 +12212,6 @@ public class EngineManager {
     if (reservations == null) {
       throw new InitialStartupReservationException("Engine lifecycle reservation was rejected");
     }
-    BenchmarkExecution execution = null;
     try {
       if (!canExecuteSwitch(transaction)
           || !engineSwitchUiTracker.isSwitching(transaction.uiToken, transaction.main)
@@ -12183,7 +12219,7 @@ public class EngineManager {
         failPendingEngineSwitchUi(transaction.uiToken, transaction.main);
         return;
       }
-      synchronized (ENGINE_SELECTION_STATE_LOCK) {
+      BenchmarkExecution selectedExecution = changePrimarySelection(() -> {
         if (!engineSwitchUiTracker.isSwitching(transaction.uiToken, transaction.main)
             || !installProvisionalEngineSelection(
                 engineList, transaction.main, previous, target, transaction)) {
@@ -12191,7 +12227,7 @@ public class EngineManager {
         }
         transaction.targetInstalled = true;
         int slot = currentSlot(target, transaction.targetIndex);
-        execution = target.startBenchmark(slot, transaction.main);
+        BenchmarkExecution execution = target.startBenchmark(slot, transaction.main);
         if (!canExecuteSwitch(transaction)
             || !(transaction.main
                 ? commitPrimaryEngineSelection(target, slot)
@@ -12200,8 +12236,8 @@ public class EngineManager {
           throw new IllegalStateException("Benchmark selection was superseded");
         }
         engineNo = slot;
-      }
-      BenchmarkExecution selectedExecution = execution;
+        return execution;
+      });
       publishBenchmarkState(transaction, selectedExecution);
       selectedExecution.completion().thenRun(
           () -> publishBenchmarkState(transaction, selectedExecution));
@@ -14352,8 +14388,7 @@ public class EngineManager {
       EngineSynchronizationFailureFence failureFence) {
     AtomicReference<Leelaz.EngineIncarnationLease> settlementLease = new AtomicReference<>();
     AtomicReference<EngineSwitchUiSnapshot> abandonedSnapshot = new AtomicReference<>();
-    boolean rejected = false;
-    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+    boolean rejected = changeSelection(failureFence.switchingSnapshot.main, () -> {
       if (!isCurrentSynchronizationFailureSettlementAuthority(failureFence)
           || engineSwitchTransaction.get() != failureFence.transaction
           || engineSwitchUiTracker.current(failureFence.switchingSnapshot.main)
@@ -14364,7 +14399,7 @@ public class EngineManager {
             shouldRollbackSupersededSynchronizationFailureLocked(
                 failureFence, primaryCurrent),
             abandonedSnapshot);
-        rejected = true;
+        return true;
       } else {
         boolean primaryCurrent =
             Lizzie.runIfPrimaryEngine(
@@ -14385,10 +14420,11 @@ public class EngineManager {
               shouldRollbackSupersededSynchronizationFailureLocked(
                   failureFence, primaryCurrent),
               abandonedSnapshot);
-          rejected = true;
+          return true;
         }
       }
-    }
+      return false;
+    });
     if (abandonedSnapshot.get() != null) {
       publishEngineSwitchUiState(abandonedSnapshot.get());
     }
@@ -14398,23 +14434,23 @@ public class EngineManager {
   private boolean retainEngineSynchronizationFailureAuthority(
       EngineSynchronizationFailureFence failureFence) {
     AtomicReference<EngineSwitchUiSnapshot> abandonedSnapshot = new AtomicReference<>();
-    boolean retained;
-    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+    boolean retained = changeSelection(failureFence.switchingSnapshot.main, () -> {
       boolean primaryCurrent = isCurrentSynchronizationFailurePrimary(failureFence);
-      retained =
+      boolean current =
           isCurrentSynchronizationFailureSettlementAuthority(failureFence)
               && engineSwitchTransaction.get() == failureFence.transaction
               && engineSwitchUiTracker.current(failureFence.switchingSnapshot.main)
                   == failureFence.switchingSnapshot
               && primaryCurrent;
-      if (!retained) {
+      if (!current) {
         markSynchronizationFailureSupersededLocked(
             failureFence,
             shouldRollbackSupersededSynchronizationFailureLocked(
                 failureFence, primaryCurrent),
             abandonedSnapshot);
       }
-    }
+      return current;
+    });
     if (abandonedSnapshot.get() != null) {
       publishEngineSwitchUiState(abandonedSnapshot.get());
     }
@@ -16432,11 +16468,13 @@ public class EngineManager {
           Lizzie.board.getData().blackToPlay ? plan.firstIndex() : plan.secondIndex();
       Leelaz primary = primaryIndex == transaction.blackIndex
           ? transaction.blackEngine : transaction.whiteEngine;
-      synchronized (ENGINE_SELECTION_STATE_LOCK) {
-        if (!canUseCatalog(catalog) || !isExactCatalogSlot(this, primaryIndex, primary)) return;
+      boolean changed = changePrimarySelection(() -> {
+        if (!canUseCatalog(catalog) || !isExactCatalogSlot(this, primaryIndex, primary)) return false;
         endSecondaryRole(primary);
         Lizzie.setPrimaryEngine(primary);
-      }
+        return true;
+      });
+      if (!changed) return;
       primary.nameCmd();
     }
     Lizzie.config.notStartPondering = true;
