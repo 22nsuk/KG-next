@@ -127,7 +127,7 @@ class DesktopProbeProcessTest {
     assertEquals(2, message.size());
     String expected =
         "last phase=dialog; failure=java.lang.AssertionError: Timed out waiting for focus/input;"
-            + " file=<path>; file=<path>; ";
+            + " file=<path>; failure.message=<path>; error=";
     assertTrue(message.get(1).startsWith(expected + "xxx"), message.get(1));
     assertTrue(message.get(1).endsWith("x..."), message.get(1));
     assertEquals("last phase=dialog; ".length() + 303, message.get(1).length());
@@ -144,6 +144,21 @@ class DesktopProbeProcessTest {
 
     assertEquals(
         "last phase=startup; failure.class=java.io.IOException; failure.message=No reply",
+        failed.getMessage().lines().toList().get(1));
+  }
+
+  @Test
+  void failedChildReportsItsPhaseWhenItsReasonIsUnreadable() {
+    AssertionError failed =
+        assertThrows(
+            AssertionError.class,
+            () ->
+                DesktopProbeProcess.run(
+                    Fixture.class, "unreadable-failure", List.of(), List.of("unreadable-failure")));
+
+    assertEquals(
+        "last phase=dialog; failure=see result.txt and stderr.log"
+            + " (unreadable: MalformedInputException)",
         failed.getMessage().lines().toList().get(1));
   }
 
@@ -333,8 +348,14 @@ class DesktopProbeProcessTest {
         DesktopProbeProcess.phase(result, "startup");
         DesktopProbeProcess.phase(result, "dialog");
         Files.writeString(result, "focus=button\nfailure=java.lang.AssertionError: Timed out waiting"
-            + " for focus/input; file=/home/someone/work/config.txt; file=C:\\Users\\someone\\a.txt; "
-            + "x".repeat(500) + "\nlater=value\n");
+            + " for focus/input; file=/home/some one/my work/config.txt (missing)\n"
+            + "failure.message=C:\\Users\\some one\\my work\\a.txt\n"
+            + "error=" + "x".repeat(500) + "\nlater=value\n");
+        System.exit(1);
+      }
+      if ("unreadable-failure".equals(args[0])) {
+        DesktopProbeProcess.phase(result, "dialog");
+        Files.write(result, new byte[] {'f', (byte) 0xff});
         System.exit(1);
       }
       Files.writeString(work.resolve("config.txt"), "fixture config");
