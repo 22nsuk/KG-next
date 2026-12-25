@@ -79,7 +79,7 @@ class AutomaticRecordCombinationTest {
     FRAGMENT(true),
     /** An older version saved an empty board. */
     EMPTY(false),
-    /** The same with a comment of nothing but blanks of several kinds. */
+    /** The same with a name and a comment of nothing but blanks of several kinds. */
     BLANK_COMMENT(false),
     /** The first node only keeps the place of a remote move. The game is in the next variation. */
     BESIDE_PLACEHOLDER(true),
@@ -615,7 +615,7 @@ class AutomaticRecordCombinationTest {
     switch (record) {
       case GAME, HELD, BESIDE_PLACEHOLDER -> Files.writeString(file, intended(record, name));
       case EMPTY -> Files.writeString(file, "(;KM[7.5]SZ[5]AP[Lizzie])");
-      case BLANK_COMMENT -> Files.writeString(file, "(;KM[7.5]SZ[5]AP[Lizzie]C[ \u00a0\u2007\u202f\u200b ])");
+      case BLANK_COMMENT -> Files.writeString(file, "(;KM[7.5]SZ[5]AP[Lizzie]N[ ]C[ \u00a0\u2007\u202f\u200b ])");
       case ABSENT -> {}
       case DAMAGED -> Files.writeString(file, "no game");
       case BAD_BYTE ->

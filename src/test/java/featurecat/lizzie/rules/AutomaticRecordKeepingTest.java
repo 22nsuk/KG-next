@@ -267,6 +267,7 @@ class AutomaticRecordKeepingTest {
   @ParameterizedTest
   @CsvSource({
     "true, lizzie", "true, next", "true, blank", "true, engine", "true, placeholder",
+    "true, N[ ]", "true, N[\u00a0]", "false, N[ ]", "false, N[\u00a0]",
     "true, \u00a0", "true, \u2007", "true, \u202f", "true, \u200b",
     "false, lizzie", "false, next", "false, blank", "false, engine", "false, placeholder",
     "false, \u00a0", "false, \u2007", "false, \u202f", "false, \u200b"
@@ -279,6 +280,7 @@ class AutomaticRecordKeepingTest {
           case "engine" -> EmptyGameRuleTest.savedWithTheCommentOfAnEngine();
           case "placeholder" -> EMPTY.replace("KGCM", ";DD[true]KGCM");
           case "lizzie" -> "(;KM[7.5]SZ[5]AP[Lizzie])";
+          case "N[ ]", "N[\u00a0]" -> EMPTY.replace("RE[]", "RE[]" + writer);
           default -> EMPTY.replace("RE[]", "RE[]C[" + writer + "]");
         };
     assertEquals(
@@ -293,6 +295,19 @@ class AutomaticRecordKeepingTest {
     assertTrue(frame.saveAutoGame(1));
     assertKept("FIRST");
     assertNoCopies();
+  }
+
+  @ParameterizedTest
+  @CsvSource({"N[ ], false", "N[\u00a0], false", "C[\u00a0]N[ ], false", "N[name], true"})
+  void onlyANodeNameThatShowsSomethingReplacesTheLastGame(String name, boolean saved)
+      throws Exception {
+    records(FIRST, null, false);
+    config.autoResume = false;
+    start();
+    show("(;SZ[5]" + name + ")");
+    assertTrue(frame.saveAutoGame(1));
+    assertEquals(saved, files().get("autoGame1.sgf").contains(name), files().toString());
+    assertEquals(!saved, files().get("autoGame1.sgf").equals(FIRST), files().toString());
   }
 
   /** During a sync the app keeps the place of the next remote move before a move of the user. */

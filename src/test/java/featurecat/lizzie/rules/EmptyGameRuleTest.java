@@ -59,12 +59,31 @@ class EmptyGameRuleTest {
         "C[note]", "C[ note ]", "PB[a]", "PW[a]", "RE[B+R]", "GC[note]", "GN[name]", "EV[cup]",
         "LB[aa:1]", "TR[aa]", "SQ[aa]", "MA[aa]", "CR[aa]", "AB[aa]", "AW[aa]", "HA[2]AB[aa][bb]",
         "XX[ ]", ";B[aa]", ";B[]", ";W[bb]C[ ]", "C[ ];C[note]", "PB[ ]PW[a]", "C[\u00a0a\u00a0]",
-        "C[.]", "C[\u2764\ufe0f]", ";DD[true]C[REAL]", ";DD[true]LB[aa:1]", ";DD[true];B[aa]",
+        "C[.]", "C[\u2764\ufe0f]", ";DD[true]C[REAL]", ";DD[true]LB[aa:1]", "DD[aa]", ";DD[aa]", "LB[aa: ]", "FG[]",
+        "FG[1: ]", "N[name]", ";DD[true]N[name]", ";DD[true];B[aa]",
         "(;DD[true])(;B[]C[REAL])", "(;DD[true])(;B[aa])", "(;DD[true])(;DD[true]C[REAL])",
         ";DD[true](;DD[true])(;DD[true]C[REAL])"
       })
   void somethingOnBothSides(String fields) throws Exception {
     assertVerdict(fields, false);
+  }
+
+  /**
+   * Every SimpleText and Text property of <a href="https://www.red-bean.com/sgf/proplist_ff.html">
+   * FF[1] to FF[4]</a> but CA, DT and RU, which say nothing about a game even with a value.
+   */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "AN", "AS", "BR", "BT", "C", "CP", "EV", "GC", "GN", "ID", "IP", "IY", "N", "ON", "OT", "PB",
+        "PC", "PW", "RE", "RO", "SO", "SU", "US", "WR", "WT"
+      })
+  void aTextOfTheStandardCountsOnceItShowsSomething(String property) throws Exception {
+    for (String blank : new String[] {"", " ", "\u00a0"}) {
+      assertVerdict(property + "[" + blank + "]", true);
+      assertVerdict(";DD[true]" + property + "[" + blank + "]", true);
+    }
+    assertVerdict(property + "[REAL]", false);
   }
 
   /** What was dropped while reading cannot be shown, so such a record must not replace a game. */
@@ -149,7 +168,11 @@ class EmptyGameRuleTest {
       if (name || random.nextInt(3) == 0) {
         data.setProperty("GN", name ? "REAL" : nothing[random.nextInt(nothing.length)]);
       }
-      something |= note || mark || name;
+      boolean nodeName = random.nextInt(rare) == 0;
+      if (nodeName || random.nextInt(3) == 0) {
+        data.setProperty("N", nodeName ? "REAL" : nothing[random.nextInt(nothing.length)]);
+      }
+      something |= note || mark || name || nodeName;
     }
     boolean player = random.nextInt(rare) == 0;
     history.getGameInfo()
