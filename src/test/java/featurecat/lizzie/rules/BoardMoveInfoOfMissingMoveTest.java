@@ -13,11 +13,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
-/** A position keeps the info of its next move, which must go when that move does. */
+/**
+ * A position keeps the info of its next move, which must go when that move does. Tests that start
+ * an update of the whole tree end with {@code refresh}: it reads globals that closing the harness
+ * removes.
+ */
 class BoardMoveInfoOfMissingMoveTest {
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
@@ -39,6 +44,7 @@ class BoardMoveInfoOfMissingMoveTest {
       }
       // The move before the correction keeps its result.
       assertMove(start, secondary, 1, 40);
+      refresh(board);
     }
   }
 
@@ -59,6 +65,7 @@ class BoardMoveInfoOfMissingMoveTest {
 
       assertEmpty(kept, secondary);
       assertMove(start, secondary, 1, 40);
+      refresh(board);
     }
   }
 
@@ -77,6 +84,7 @@ class BoardMoveInfoOfMissingMoveTest {
       assertTrue(board.syncOnlineHistory(corrected, current -> null) >= 0);
 
       awaitMove(kept, secondary, 3, 10);
+      refresh(board);
     }
   }
 
@@ -98,6 +106,7 @@ class BoardMoveInfoOfMissingMoveTest {
 
       assertEmpty(kept, secondary);
       assertMove(start, secondary, 1, 40);
+      refresh(board);
     }
   }
 
@@ -117,6 +126,7 @@ class BoardMoveInfoOfMissingMoveTest {
       assertTrue(board.discardFailedReadBoardMove(failed).isPresent());
 
       awaitMove(start, secondary, 2, 30);
+      refresh(board);
     }
   }
 
@@ -213,6 +223,7 @@ class BoardMoveInfoOfMissingMoveTest {
       NodeInfo info = secondary ? start.nodeInfoMain2 : start.nodeInfoMain;
       assertTrue(info.isEmpty() || info.coords[0] == 2, "the old main move must be gone");
       awaitMove(start, secondary, 2, 30);
+      refresh(board);
     }
   }
 
@@ -260,6 +271,32 @@ class BoardMoveInfoOfMissingMoveTest {
       board.updateMovelist(variation);
       refresh(board);
       assertEmpty(start, secondary);
+    }
+  }
+
+  /** In an engine game, a move keeps its own loss where other records keep the next move's info. */
+  @Test
+  void passInAnEngineGameKeepsTheLossOfTheLastMove() throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Board board = board(false);
+      BoardHistoryNode start = board.getHistory().getStart();
+      BoardHistoryNode first = addMove(start, 1);
+      BoardHistoryNode last = addMove(first, 2);
+      board.isPkBoard = true;
+      // Each engine is compared with its own result two moves earlier.
+      analyze(board, start, false, 50);
+      analyze(board, first, false, 60);
+      analyze(board, last, false, 70);
+      assertEquals(-20, last.nodeInfo.diffWinrate);
+      BoardHistoryNode pass =
+          new BoardHistoryNode(BoardData.pass(last.getData().stones, Stone.WHITE, true,
+              new Zobrist(), 3, new int[last.getData().stones.length], 0, 0, 50, 0));
+      last.variations.add(pass);
+      last.setPreviousForChild(pass);
+
+      board.updateMovelist(pass);
+
+      assertEquals(-20, last.nodeInfo.diffWinrate);
     }
   }
 
