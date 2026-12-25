@@ -44,6 +44,21 @@ public class GameInfo {
     Lizzie.frame.setResult(result);
   }
 
+  /**
+   * Writes a result that was counted with this komi. An engine that starts may change the komi at
+   * any moment, so the two are compared and written in one step.
+   *
+   * @return whether it was written
+   */
+  public boolean setResultOfKomi(double countedKomi, String result) {
+    synchronized (this) {
+      if (Double.compare(komi, countedKomi) != 0) return false;
+      this.result = result;
+    }
+    Lizzie.frame.setResult(result);
+    return true;
+  }
+
   public void setResultNoUI(String result) {
     this.result = result;
   }
@@ -116,6 +131,11 @@ public class GameInfo {
 
   public long rulesMetadataRevision() {
     return rulesMetadataRevision;
+  }
+
+  /** Whether the user may choose this komi: a whole or half number in the range that KataGo takes. */
+  public static boolean canChooseKomi(double komi) {
+    return Math.abs(komi) <= 400 && Math.rint(komi * 2) == komi * 2;
   }
 
   public void changeKomi() {
