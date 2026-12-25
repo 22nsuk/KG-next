@@ -3269,8 +3269,7 @@ public class Board {
       Stone[] stones = history.getStones();
       boolean blackToPlay = history.isBlacksTurn();
       Zobrist zobrist = history.getZobrist().clone();
-      BoardHistoryList oldHistory = history;
-      history =
+      BoardHistoryList flattened =
           new BoardHistoryList(
               BoardData.snapshot(
                   stones,
@@ -3284,7 +3283,8 @@ public class Board {
                   0,
                   0.0,
                   0));
-      history.setGameInfo(oldHistory.getGameInfo());
+      flattened.setGameInfo(history.getGameInfo());
+      showHistory(flattened, true);
       setSetupMode(false);
     }
   }
@@ -3378,8 +3378,7 @@ public class Board {
     List<extraMoveForTsumego> collectedExtraStones;
     EngineManager.OrdinaryLiveBoardForwardingIntent flattenIntent;
     synchronized (this) {
-      leaveScoredGame();
-      history =
+      BoardHistoryList flattened =
           new BoardHistoryList(
               BoardData.snapshot(
                   stones,
@@ -3393,6 +3392,7 @@ public class Board {
                   0,
                   0.0,
                   0));
+      showHistory(flattened, false);
       setSetupMode(false);
       if (!hasStartStone) {
         hasStartStone = true;
