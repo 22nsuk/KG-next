@@ -73,7 +73,7 @@ reader、重启、切换和 PK 回归覆盖 incarnation、最终提交与失败�
 
 ## 本地桌面场景验收
 
-Linux / WSL 可使用独立 Xvfb 显示运行真实 Swing 场景，不占用 WSLg 或 Windows 日常桌面。先准备 JDK 21、Maven、`xvfb`、`xauth`、`openbox`、`x11-utils` 和中英文字体。脚本会在该显示中启动 openbox；没有窗口管理器时 JDK 可能记错对话框位置，因此 openbox 未就绪会直接判为失败。
+Linux / WSL 可使用独立 Xvfb 显示运行真实 Swing 场景，不占用 WSLg 或 Windows 日常桌面。先准备 JDK 21、Maven、`bash`、`coreutils`、`xvfb`、`xauth`、`openbox`、`x11-utils` 和中英文字体。脚本会在该显示中启动 openbox；没有窗口管理器时 JDK 可能记错对话框位置，因此 openbox 未就绪会直接判为失败。
 
 ```bash
 python3 scripts/run_acceptance.py --scenario search --scenario settings
