@@ -34,13 +34,17 @@ public final class AutomaticRecords {
   private static final Pattern SGF_BEGINNING = Pattern.compile("\\uFEFF?\\s*\\(\\s*;");
   private static final Set<String> FORMAT_PROPERTIES =
       Set.of(
-          "FF", "GM", "CA", "AP", "ST", "SZ", "KM", "HA", "RU", "DT", "DZ", "KO", "PL", "DD", "KGCM",
+          "FF", "GM", "CA", "AP", "ST", "SZ", "KM", "HA", "RU", "DT", "DZ", "KO", "PL", "KGCM",
           "LZ", "LZ2", "LZOP", "LZOP2", "KGP");
-  /** Text that says nothing while it is blank. Other properties can mean something without a value. */
+  /**
+   * Text that says nothing while it is blank: every SimpleText and Text property of FF[1] to FF[4]
+   * (https://www.red-bean.com/sgf/proplist_ff.html) that is not listed above, and the time limit.
+   * Labels and figures also name a point or a diagram, so they and all others count while blank.
+   */
   private static final Set<String> TEXT_PROPERTIES =
       Set.of(
-          "C", "PB", "PW", "RE", "GC", "GN", "EV", "RO", "PC", "ON", "OT", "US", "SO", "AN", "CP",
-          "BR", "WR", "BT", "WT", "TM");
+          "C", "N", "PB", "PW", "RE", "GC", "GN", "EV", "RO", "PC", "ON", "OT", "US", "SO", "AN",
+          "CP", "BR", "WR", "BT", "WT", "TM", "ID", "AS", "IP", "IY", "SU");
 
   /**
    * What nobody can see in a text: every kind of space, control characters, the characters that
@@ -237,6 +241,8 @@ public final class AutomaticRecords {
   /** Whether a property says nothing that somebody made. An engine comments on the start, too. */
   public static boolean saysNothing(String property, String value) {
     if (FORMAT_PROPERTIES.contains(property)) return true;
+    // The application marks a placeholder with it. In the standard it dims points.
+    if (property.equals("DD")) return "true".equals(value);
     if (!TEXT_PROPERTIES.contains(property)) return false;
     return value == null || showsNothing(value)
         || (property.equals("C") && showsNothing(SGFParser.splitWinrateComment(value).personalComment));

@@ -386,8 +386,9 @@ waiters retain interruption status after receiving the actual result.
   does not open, a new game opens at the next start, and records that are in order leave
   no copies.
 - `EmptyGameRuleTest`: a board and a record with the same content get the same answer,
-  property by property, also for what the application itself saves after an analysis and
-  for 4,000 random trees with placeholders, variations and invisible texts.
+  for every text property of the SGF standard and others, also for what the application
+  itself saves after an analysis and for 4,000 random trees with placeholders, variations
+  and invisible texts.
 - `AutomaticRecordKeepingTest`: several starts in a row, with held, damaged and empty
   records, and 24 starts of ordinary use without a single copy.
 - `HumanSlGameControllerIntegrationTest`: automatic recovery uses the real
