@@ -423,6 +423,8 @@ public class Leelaz {
   public volatile boolean isDownWithError = false;
   public volatile boolean isLoaded = false;
   private volatile int initialBoardSynchronizationDepth = 0;
+  /** Guarded by {@link #initialBoardSynchronizationLock()}. */
+  private int missedMoveRestores;
   private volatile EngineManager.InitialEngineSyncAdmission initialEngineSyncAdmission;
   private volatile Object initialBoardSynchronizationLock = new Object();
   private volatile long bundledStartupToken = 0L;
@@ -10282,6 +10284,7 @@ public class Leelaz {
     for (String command : commands) {
       if (!canAdmitOrdinaryCommandLocked(
           command,
+          null,
           true,
           commandBinding,
           bootstrapReceipt,
@@ -10291,6 +10294,7 @@ public class Leelaz {
       if (mirroredEngine != null
           && !mirroredEngine.canAdmitOrdinaryCommandLocked(
               command,
+              null,
               true,
               mirroredCommandBinding,
               mirroredBootstrapReceipt,
@@ -12764,12 +12768,14 @@ public class Leelaz {
         () -> {
           if (!canAdmitOrdinaryCommandLocked(
                   command,
+                  settlement,
                   rejectForExclusiveWinner,
                   readBoardGmaResponseBinding,
                   bootstrapReceipt,
                   startupTransactionAtAdmission)
               || !mirroredEngine.canAdmitOrdinaryCommandLocked(
                   mirroredCommand,
+                  settlement,
                   true,
                   null,
                   mirroredBootstrapReceipt,
@@ -12862,7 +12868,8 @@ public class Leelaz {
         && settlement == null
         && readBoardGmaResponseBinding == null) {
       if (pendingGameRejectsGeneratedMove(command)
-          || boardSynchronizationRejectsGeneratedMove(command, readBoardGmaResponseBinding)
+          || boardSynchronizationRejectsGeneratedMove(
+              command, readBoardGmaResponseBinding, settlement)
           || shouldDropStaleForegroundRestoreCommand()
           || shouldSuppressNormalCommandForForegroundAnalysis()
           || shouldDropCommandDuringInitialBoardSynchronizationAtAdmission(command)
@@ -12980,6 +12987,7 @@ public class Leelaz {
       synchronized (commandQueue()) {
         if (!canAdmitOrdinaryCommandLocked(
             command,
+            settlement,
             rejectForExclusiveWinner,
             readBoardGmaResponseBinding,
             bootstrapReceipt,
@@ -13042,6 +13050,7 @@ public class Leelaz {
   /** Requires endpoint arbitration followed by the command-queue monitor. */
   private boolean canAdmitOrdinaryCommandLocked(
       String command,
+      QueuedCommandSettlement settlement,
       boolean rejectForExclusiveWinner,
       ReaderStreamBinding readBoardGmaResponseBinding,
       RestartBootstrapReceipt bootstrapReceipt,
@@ -13053,7 +13062,8 @@ public class Leelaz {
     return hasGtpCapability()
         && !webTrialRejectsGeneratedMove(command)
         && !pendingGameRejectsGeneratedMove(command)
-        && !boardSynchronizationRejectsGeneratedMove(command, readBoardGmaResponseBinding)
+        && !boardSynchronizationRejectsGeneratedMove(
+            command, readBoardGmaResponseBinding, settlement)
         && scoringConflictForCommand(readerStreamBinding, command) == null
         && !shouldDropStaleForegroundRestoreCommand()
         && !shouldSuppressNormalCommandForForegroundAnalysis()
@@ -24091,23 +24101,25 @@ public class Leelaz {
 
   /**
    * A board synchronization drops the moves of the user and puts them on the engine in a later
-   * round. Until then the engine would choose a move for a position without them.
+   * round, or in a restore of its own if it fails. Until then the engine would choose a move for a
+   * position without them.
    */
   private boolean rejectGeneratedMoveDuringBoardSynchronization() {
     synchronized (initialBoardSynchronizationLock()) {
-      return isInitialBoardSynchronizationActive();
+      return isInitialBoardSynchronizationActive() || missedMoveRestores > 0;
     }
   }
 
   /**
-   * The same rule where a command enters the queue. A move of the user is dropped there, so a
-   * synchronization that begins after the first check must refuse the request for an answer there
-   * too. Board recognition and engine games are left out: they do not expect a refusal.
+   * The same rule where a command enters the queue. A synchronization can begin after the first
+   * check, and then drops a move that another thread, such as board recognition, puts on the board
+   * before the request. The GMA of board recognition and engine games are left out: they do not
+   * expect a refusal.
    */
   private boolean boardSynchronizationRejectsGeneratedMove(
-      String command, ReaderStreamBinding responseBinding) {
+      String command, ReaderStreamBinding responseBinding, QueuedCommandSettlement request) {
     boolean fromUser =
-        manualGenmoveRequestOwner != null
+        request instanceof ManualGenmoveRequest
             || responseBinding == null && readBoardGmaReservation == null;
     return fromUser
         && GtpCommandText.parse(command).playsGeneratedMove()
@@ -25435,6 +25447,28 @@ public class Leelaz {
       if (initialBoardSynchronizationDepth > 0) {
         initialBoardSynchronizationDepth--;
       }
+    }
+  }
+
+  /**
+   * From here to {@link #endMissedMoveRestore()} this engine may lack moves of the board. It takes
+   * the moves and the restore that follow, but refuses to choose a move.
+   */
+  void beginMissedMoveRestore() {
+    synchronized (initialBoardSynchronizationLock()) {
+      missedMoveRestores++;
+    }
+  }
+
+  void endMissedMoveRestore() {
+    synchronized (initialBoardSynchronizationLock()) {
+      missedMoveRestores--;
+    }
+  }
+
+  boolean awaitsMissedMoves() {
+    synchronized (initialBoardSynchronizationLock()) {
+      return missedMoveRestores > 0;
     }
   }
 

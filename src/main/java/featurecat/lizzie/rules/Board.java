@@ -1833,6 +1833,60 @@ public class Board {
     }
     restoreEnginePosition(leelaz, null, loadEngine, false, false);
   }
+
+  /**
+   * Restores the primary without the other engine of the pair, and reads only its answers. If the
+   * board changes before the primary has confirmed it, the new one follows. {@code settled} runs
+   * once, when the primary has confirmed the board or no restore can bring it there.
+   */
+  public void resendMoveToPrimaryAlone(Leelaz primary, Runnable settled) {
+    boolean queued = false;
+    try {
+      // In the queue even off the event thread: what navigation has queued starts from the board
+      // it found, so a restore of a later board must not overtake it.
+      synchronized (this) {
+        HistoryNavigationRestore restore =
+            KataGoRuntimeHelper.isBenchmarkEngineSyncSuppressed()
+                ? null
+                : prepareEnginePositionRestore(
+                    primary, null, null, false, false, false, null, null);
+        if (restore != null) {
+          HISTORY_RESTORE_EXECUTOR.execute(() -> restorePrimaryAlone(primary, restore, settled));
+          queued = true;
+        }
+      }
+    } finally {
+      if (!queued) settled.run();
+    }
+  }
+
+  private void restorePrimaryAlone(
+      Leelaz primary, HistoryNavigationRestore restore, Runnable settled) {
+    boolean again = false;
+    try {
+      boolean confirmed = !restore.execute() && !restore.skipSuccessfulDisposition;
+      synchronized (this) {
+        again =
+            !restore.isCurrent()
+                && Lizzie.board == this
+                && isCapturedPrimaryReady(primary)
+                && Lizzie.capturePrimaryEngineGeneration(primary) == restore.primaryEngineGeneration;
+      }
+      if (confirmed && !again) restore.applySuccessfulDisposition();
+    } catch (RuntimeException failure) {
+      SwingUtilities.invokeLater(() -> showHistoryRestoreFailure(failure));
+    } finally {
+      if (!again) settled.run();
+    }
+    if (again) {
+      try {
+        resendMoveToPrimaryAlone(primary, settled);
+      } catch (RuntimeException failure) {
+        SwingUtilities.invokeLater(() -> showHistoryRestoreFailure(failure));
+      }
+    }
+  }
+
   public void resendMoveToEngineFromCurrentRoot(Leelaz leelaz) {
     if (KataGoRuntimeHelper.isBenchmarkEngineSyncSuppressed()) {
       return;
@@ -3569,22 +3623,51 @@ public class Board {
     }
   }
 
+  /** The commands that bring an engine to the current position, as the game was when captured. */
+  private record RestoreCommands(
+      Leelaz.PositionRestore position,
+      CommandKind kind,
+      boolean unsupportedSetup,
+      Runnable send,
+      Runnable discard) {}
+
+  private enum CommandKind {
+    /** The whole position, with komi and handicap. */
+    SETUP,
+    /** The whole position as moves from the empty board, with the komi if it is not the default. */
+    FROM_ROOT,
+    /** Only the moves between two positions, which must not be sent twice. */
+    TRANSITION
+  }
+
+  private interface RestoreCapture {
+    /** After {@code earlierKomiSent} even the default komi must be named. */
+    RestoreCommands capture(boolean earlierKomiSent);
+  }
+
+  /**
+   * Brings the captured engines to the position that was current when it was created. It is the one
+   * place that decides whether what was captured still holds. A later selection of PRIMARY, board or
+   * position ends it, because whoever changed that restores the engine anew. Nobody does after a
+   * change of komi or handicap, which the commands also contain, so it captures them again. The
+   * rules of the engine are not in the commands: they are compared when the commands are sent.
+   */
   private static final class HistoryNavigationRestore {
     private final Board owner;
     private final Leelaz primaryEngine;
     private final Leelaz capturedMirror;
-    private final boolean rootRestore;
     private final long primaryEngineGeneration;
     private final BoardHistoryNode targetNode;
-    private final long boardRevision;
     private final boolean secondarySlot;
     private final int boardWidth;
     private final int boardHeight;
     private final boolean blackToPlay;
-    private final Leelaz.PositionRestore positionRestore;
-    private final Runnable restore;
-    private final Runnable discard;
+    private final RestoreCapture capture;
     private final Runnable successfulDisposition;
+    private RestoreCommands commands;
+    private long boardRevision;
+    private GameInfo gameInfo;
+    private long gameInfoRevision;
     private boolean skipSuccessfulDisposition;
     private PendingAlignment alignment;
 
@@ -3592,27 +3675,30 @@ public class Board {
         Board owner,
         Leelaz primaryEngine,
         Leelaz capturedMirror,
-        Leelaz.PositionRestore positionRestore,
-        boolean rootRestore,
         long primaryEngineGeneration,
-        Runnable restore,
-        Runnable discard,
+        RestoreCapture capture,
         Runnable successfulDisposition) {
       this.owner = owner;
       this.primaryEngine = primaryEngine;
       this.capturedMirror = capturedMirror;
-      this.rootRestore = rootRestore;
       this.primaryEngineGeneration = primaryEngineGeneration;
       this.targetNode = owner.history.getCurrentHistoryNode();
-      this.boardRevision = owner.getContextRevision();
       this.secondarySlot = primaryEngine == Lizzie.leelaz2;
       this.boardWidth = Board.boardWidth;
       this.boardHeight = Board.boardHeight;
       this.blackToPlay = targetNode.getData().blackToPlay;
-      this.positionRestore = positionRestore;
-      this.restore = restore;
-      this.discard = discard;
+      this.capture = capture;
       this.successfulDisposition = successfulDisposition;
+      captureCommands(false);
+    }
+
+    private void captureCommands(boolean earlierKomiSent) {
+      // Before the commands: a change while they are captured must not look like a part of them.
+      gameInfo = owner.history.getGameInfo();
+      gameInfoRevision = gameInfo == null ? 0 : gameInfo.rulesMetadataRevision();
+      commands = capture.capture(earlierKomiSent);
+      // The capture itself may advance the revision, when no engine can take the setup.
+      boardRevision = owner.getContextRevision();
     }
 
     private HistoryNavigationRestore ownNavigationAlignment() {
@@ -3626,7 +3712,38 @@ public class Board {
       return this;
     }
 
-    private boolean capturedPrimaryIsCurrent() {
+    private boolean isCurrent() {
+      return positionIsCurrent() && gameInfoIsCurrent();
+    }
+
+    private boolean gameInfoIsCurrent() {
+      if (commands != null && commands.kind() == CommandKind.TRANSITION) return true;
+      GameInfo current = owner.history.getGameInfo();
+      return current == gameInfo
+          && (current == null || current.rulesMetadataRevision() == gameInfoRevision);
+    }
+
+    /** Captures the commands for the current game. False if the engine cannot take them now. */
+    private boolean captureCommandsAgain(boolean earlierKomiSent) {
+      synchronized (owner) {
+        abandonCommands();
+        if (!positionIsCurrent()
+            || !owner.submitOrdinaryEngineForwarding(primaryEngine, () -> true)) {
+          return false;
+        }
+        captureCommands(earlierKomiSent);
+        return commands != null;
+      }
+    }
+
+    private void abandonCommands() {
+      if (commands == null) return;
+      commands.discard().run();
+      commands.position().cancel();
+      commands = null;
+    }
+
+    private boolean positionIsCurrent() {
       return (primaryEngineGeneration < 0
               || Lizzie.capturePrimaryEngineGeneration(primaryEngine) == primaryEngineGeneration)
           && Lizzie.board == owner
@@ -3642,26 +3759,29 @@ public class Board {
       boolean confirmed = false;
       try {
         owner.beforeHistoryNavigationRestoreExecution();
-        if (!capturedPrimaryIsCurrent()) {
-          discard.run();
-          positionRestore.cancel();
-          return true;
+        for (boolean sentBefore = false; ; sentBefore = true) {
+          if (!positionIsCurrent()) {
+            abandonCommands();
+            return true;
+          }
+          boolean submitted =
+              ((commands != null && gameInfoIsCurrent()) || captureCommandsAgain(sentBefore))
+                  && owner.submitOrdinaryEngineForwarding(
+                      primaryEngine,
+                      () -> {
+                        commands.position().execute(commands.send());
+                        return true;
+                      });
+          if (!submitted) {
+            abandonCommands();
+            skipSuccessfulDisposition = true;
+            return false;
+          }
+          confirmed = commands.position().confirmAndPublish(this::publishConfirmedPosition);
+          // The engine answered for the game that it was sent, which may have changed since.
+          if (confirmed || gameInfoIsCurrent()) return !confirmed;
+          commands = null;
         }
-        boolean submitted =
-            owner.submitOrdinaryEngineForwarding(
-                primaryEngine,
-                () -> {
-                  positionRestore.execute(restore);
-                  return true;
-                });
-        if (!submitted) {
-          discard.run();
-          positionRestore.cancel();
-          skipSuccessfulDisposition = true;
-          return false;
-        }
-        confirmed = positionRestore.confirmAndPublish(this::publishConfirmedPosition);
-        return !confirmed;
       } finally {
         if (!confirmed) discardPendingPonder();
       }
@@ -3677,7 +3797,7 @@ public class Board {
     }
 
     private boolean publishConfirmedPosition() {
-      if (rootRestore) {
+      if (commands.kind() == CommandKind.FROM_ROOT) {
         primaryEngine.width = boardWidth;
         primaryEngine.height = boardHeight;
         if (capturedMirror != null) {
@@ -3685,9 +3805,10 @@ public class Board {
           capturedMirror.height = boardHeight;
         }
       }
+      if (!gameInfoIsCurrent()) return false;
       if (alignment != null) {
         synchronized (owner) {
-          if (owner.pendingAlignment != alignment || !capturedPrimaryIsCurrent()
+          if (owner.pendingAlignment != alignment || !positionIsCurrent()
               || owner.captureHistoryNavigationMirrorEngine(primaryEngine) != capturedMirror) {
             return false;
           }
@@ -3701,7 +3822,7 @@ public class Board {
     private void applySuccessfulDisposition() {
       synchronized (owner) {
         if (skipSuccessfulDisposition || successfulDisposition == null) return;
-        if (!capturedPrimaryIsCurrent()) {
+        if (!positionIsCurrent()) {
           discardPendingPonder();
           return;
         }
@@ -4133,15 +4254,40 @@ public class Board {
     Runnable successfulDisposition =
         preservePonder ? navigationPonderDisposition(engine, primaryEngineGeneration) : null;
     Leelaz mirrorEngine = captureHistoryNavigationMirrorEngine(engine);
-    Leelaz.ExactSnapshotRestoreAdmission admission =
-        engine.captureHistoryNavigationExactSnapshotRestoreAdmission(mirrorEngine);
+    HistoryNavigationRestore restore =
+        new HistoryNavigationRestore(
+            this,
+            engine,
+            mirrorEngine,
+            primaryEngineGeneration,
+            earlierKomiSent ->
+                captureHistoryNavigationCommands(
+                    engine,
+                    mirrorEngine,
+                    targetNode,
+                    primaryEngineGeneration,
+                    stepIn,
+                    earlierKomiSent),
+            successfulDisposition);
+    return restore.commands.unsupportedSetup() ? restore : restore.ownNavigationAlignment();
+  }
+
+  private RestoreCommands captureHistoryNavigationCommands(
+      Leelaz engine,
+      Leelaz mirrorEngine,
+      BoardHistoryNode targetNode,
+      long primaryEngineGeneration,
+      boolean stepIn,
+      boolean earlierKomiSent) {
     Optional<ExactSnapshotEngineRestore.PreparedRestore> preparedRestore =
-        prepareEngineHistoryRestore(admission, targetNode);
+        prepareEngineHistoryRestore(
+            engine.captureHistoryNavigationExactSnapshotRestoreAdmission(mirrorEngine), targetNode);
     if (preparedRestore.isPresent()) {
       ExactSnapshotEngineRestore.PreparedRestore exact = preparedRestore.get();
-      HistoryNavigationRestore restore = new HistoryNavigationRestore(
-          this, engine, mirrorEngine, engine.capturePositionRestore(mirrorEngine), false,
-          primaryEngineGeneration,
+      return new RestoreCommands(
+          engine.capturePositionRestore(mirrorEngine),
+          CommandKind.SETUP,
+          exact.hasUnsupportedSetup(),
           () -> {
             if (stepIn && !Lizzie.runIfPrimaryEngine(engine, primaryEngineGeneration, engine::notPondering)) {
               exact.discard();
@@ -4149,22 +4295,18 @@ public class Board {
             }
             exact.execute();
           },
-          exact::discard, successfulDisposition);
-      return exact.hasUnsupportedSetup() ? restore : restore.ownNavigationAlignment();
+          exact::discard);
     }
-    List<String> fallbackCommands = captureRootRestoreCommands(engine, mirrorEngine, getMoveList());
-    return new HistoryNavigationRestore(
-        this,
-        engine,
-        mirrorEngine,
+    List<String> fallbackCommands =
+        captureRootRestoreCommands(engine, mirrorEngine, getMoveList(), earlierKomiSent);
+    return new RestoreCommands(
         engine.capturePositionRestore(mirrorEngine),
-        true,
-        primaryEngineGeneration,
+        CommandKind.FROM_ROOT,
+        false,
         () ->
             restoreEnginePositionFromRoot(
                 engine, mirrorEngine, fallbackCommands, primaryEngineGeneration),
-        () -> {},
-        successfulDisposition).ownNavigationAlignment();
+        () -> {});
   }
 
   /** Goes to the next coordinate, thread safe */
@@ -4309,25 +4451,30 @@ public class Board {
       if (!submitOrdinaryEngineForwarding(engine, () -> true)) return;
       long generation = Lizzie.capturePrimaryEngineGeneration(engine);
       Runnable disposition = navigationPonderDisposition(engine, generation);
-      ExactSnapshotEngineRestore.PreparedRestore exact =
-          prepareEngineHistoryRestore(
-                  engine.captureHistoryNavigationExactSnapshotRestoreAdmission(mirror), node)
-              .orElseThrow();
       restore =
           new HistoryNavigationRestore(
               this,
               engine,
               mirror,
-              engine.capturePositionRestore(mirror),
-              false,
               generation,
-              () -> {
-                engine.notPondering();
-                exact.execute();
+              earlierKomiSent -> {
+                ExactSnapshotEngineRestore.PreparedRestore exact =
+                    prepareEngineHistoryRestore(
+                            engine.captureHistoryNavigationExactSnapshotRestoreAdmission(mirror),
+                            node)
+                        .orElseThrow();
+                return new RestoreCommands(
+                    engine.capturePositionRestore(mirror),
+                    CommandKind.SETUP,
+                    exact.hasUnsupportedSetup(),
+                    () -> {
+                      engine.notPondering();
+                      exact.execute();
+                    },
+                    exact::discard);
               },
-              exact::discard,
               disposition);
-      if (node == history.getCurrentHistoryNode() && !exact.hasUnsupportedSetup()) {
+      if (node == history.getCurrentHistoryNode() && !restore.commands.unsupportedSetup()) {
         restore.ownNavigationAlignment();
       }
     }
@@ -4352,64 +4499,104 @@ public class Board {
       PonderResume handback,
       Runnable confirmed) {
     if (engine == null) return;
-    Leelaz mirror = captureHistoryNavigationMirrorEngine(engine);
-    HistoryNavigationRestore restore;
+    runHistoryNavigationRestore(
+        prepareEnginePositionRestore(
+            engine,
+            captureHistoryNavigationMirrorEngine(engine),
+            fallbackMoves,
+            loadEngine,
+            isEngineGame,
+            fromRoot,
+            handback,
+            confirmed));
+  }
+
+  /** Captures the board now, for {@code engine} and {@code mirror}; null if they cannot take it. */
+  private HistoryNavigationRestore prepareEnginePositionRestore(
+      Leelaz engine,
+      Leelaz mirror,
+      ArrayList<Movelist> fallbackMoves,
+      boolean loadEngine,
+      boolean isEngineGame,
+      boolean fromRoot,
+      PonderResume handback,
+      Runnable confirmed) {
     synchronized (this) {
-      if (!submitOrdinaryEngineForwarding(engine, () -> true)) return;
-      if (handback != null && (!handback.isCurrent() || engine != Lizzie.leelaz)) return;
+      if (!submitOrdinaryEngineForwarding(engine, () -> true)) return null;
+      if (handback != null && (!handback.isCurrent() || engine != Lizzie.leelaz)) return null;
       boolean resumePonder = handback == null && engine.isPondering();
-      Optional<ExactSnapshotEngineRestore.PreparedRestore> exact =
-          fromRoot
-              ? Optional.empty()
-              : prepareEngineHistoryRestore(
-                  engine.captureBoardSyncExactSnapshotRestoreAdmission(mirror),
-                  history.getCurrentHistoryNode());
-      Runnable commands;
-      Runnable discard;
-      if (exact.isPresent()) {
-        commands = exact.get()::execute;
-        discard = exact.get()::discard;
-      } else {
-        List<String> frozenCommands =
-            captureRootRestoreCommands(
-                engine, mirror, fallbackMoves == null ? getMoveList() : fallbackMoves);
-        commands = () -> replayCommandsToFrozenRestoreTargets(engine, mirror, frozenCommands);
-        discard = () -> {};
-      }
-      Leelaz.PositionRestore position = handback == null
-          ? engine.capturePositionRestore(mirror)
-          : engine.capturePositionRestoreForPonder(mirror, handback);
-      if (position == null) {
-        discard.run();
-        return;
-      }
+      HistoryNavigationRestore[] created = new HistoryNavigationRestore[1];
       Runnable disposition =
           loadEngine
               ? () -> Lizzie.initializeAfterVersionCheck(isEngineGame, engine)
               : resumePonder ? engine::ponder : null;
       if (handback != null) {
         BoardHistoryNode node = history.getCurrentHistoryNode();
-        long revision = getContextRevision();
         disposition = () -> SwingUtilities.invokeLater(() -> {
-          if (Lizzie.board == this && getContextRevision() == revision
+          if (Lizzie.board == this && getContextRevision() == created[0].boardRevision
               && history.getCurrentHistoryNode() == node
               && captureHistoryNavigationMirrorEngine(engine) == mirror && handback.isCurrent())
             confirmed.run();
         });
       }
-      restore =
+      created[0] =
           new HistoryNavigationRestore(
               this,
               engine,
               mirror,
-              position,
-              exact.isEmpty(),
-              handback == null ? Lizzie.capturePrimaryEngineGeneration(engine) : handback.generation(),
-              commands,
-              discard,
+              handback == null
+                  ? Lizzie.capturePrimaryEngineGeneration(engine)
+                  : handback.generation(),
+              earlierKomiSent ->
+                  captureEnginePositionCommands(
+                      engine, mirror, fallbackMoves, fromRoot, handback, earlierKomiSent),
               disposition);
+      return created[0].commands == null ? null : created[0];
     }
-    runHistoryNavigationRestore(restore);
+  }
+
+  private RestoreCommands captureEnginePositionCommands(
+      Leelaz engine,
+      Leelaz mirror,
+      ArrayList<Movelist> fallbackMoves,
+      boolean fromRoot,
+      PonderResume handback,
+      boolean earlierKomiSent) {
+    Optional<ExactSnapshotEngineRestore.PreparedRestore> exact =
+        fromRoot
+            ? Optional.empty()
+            : prepareEngineHistoryRestore(
+                engine.captureBoardSyncExactSnapshotRestoreAdmission(mirror),
+                history.getCurrentHistoryNode());
+    Runnable commands;
+    Runnable discard;
+    if (exact.isPresent()) {
+      commands = exact.get()::execute;
+      discard = exact.get()::discard;
+    } else {
+      List<String> frozenCommands =
+          captureRootRestoreCommands(
+              engine,
+              mirror,
+              fallbackMoves == null ? getMoveList() : fallbackMoves,
+              earlierKomiSent);
+      commands = () -> replayCommandsToFrozenRestoreTargets(engine, mirror, frozenCommands);
+      discard = () -> {};
+    }
+    Leelaz.PositionRestore position =
+        handback == null
+            ? engine.capturePositionRestore(mirror)
+            : engine.capturePositionRestoreForPonder(mirror, handback);
+    if (position == null) {
+      discard.run();
+      return null;
+    }
+    return new RestoreCommands(
+        position,
+        exact.isPresent() ? CommandKind.SETUP : CommandKind.FROM_ROOT,
+        exact.isPresent() && exact.get().hasUnsupportedSetup(),
+        commands,
+        discard);
   }
 
   private void replayMovesToEngine(Leelaz engine, ArrayList<Movelist> moves) {
@@ -4430,7 +4617,7 @@ public class Board {
   }
 
   private List<String> captureRootRestoreCommands(
-      Leelaz engine, Leelaz mirror, ArrayList<Movelist> moves) {
+      Leelaz engine, Leelaz mirror, ArrayList<Movelist> moves, boolean nameDefaultKomi) {
     List<String> commands = new ArrayList<>();
     int width = boardWidth;
     int height = boardHeight;
@@ -4440,7 +4627,13 @@ public class Board {
       commands.add(
           width == height ? "boardsize " + width : "rectangular_boardsize " + width + " " + height);
     }
-    captureNonDefaultCurrentGameKomi(engine).ifPresent(komi -> commands.add("komi " + komi));
+    captureNonDefaultCurrentGameKomi(engine)
+        .or(
+            () ->
+                nameDefaultKomi && !Float.isNaN(engine.komi)
+                    ? captureCurrentGameKomi()
+                    : Optional.empty())
+        .ifPresent(komi -> commands.add("komi " + komi));
     commands.add("clear_board");
     commands.addAll(captureHistoryNavigationRootReplayCommands(moves));
     return List.copyOf(commands);
@@ -4894,11 +5087,16 @@ public class Board {
                   this,
                   engine,
                   mirror,
-                  engine.capturePositionTransition(mirror),
-                  false,
                   Lizzie.capturePrimaryEngineGeneration(engine),
-                  () -> replayCommandsToFrozenRestoreTargets(engine, mirror, capturedCommands),
-                  () -> {},
+                  earlierKomiSent ->
+                      new RestoreCommands(
+                          engine.capturePositionTransition(mirror),
+                          CommandKind.TRANSITION,
+                          false,
+                          () ->
+                              replayCommandsToFrozenRestoreTargets(
+                                  engine, mirror, capturedCommands),
+                          () -> {}),
                   null);
         }
         updateIsBest();
@@ -4916,7 +5114,7 @@ public class Board {
               try {
                 if (!restore.execute()
                     && !restore.skipSuccessfulDisposition
-                    && restore.capturedPrimaryIsCurrent()) {
+                    && restore.positionIsCurrent()) {
                   syncConfirmation.complete(null);
                 } else {
                   syncConfirmation.completeExceptionally(
