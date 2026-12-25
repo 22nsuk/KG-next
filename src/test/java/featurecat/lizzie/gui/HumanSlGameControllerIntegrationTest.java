@@ -758,6 +758,33 @@ class HumanSlGameControllerIntegrationTest {
   }
 
   @Test
+  void theKomiOfANewCoachGameIsOneThatTheUserChose() throws Exception {
+    try (CoachEnvironment env = CoachEnvironment.open()) {
+      Lizzie.leelaz = new Leelaz("");
+      HumanSlTrainingSession session = new HumanSlTrainingSession();
+      session.setState(HumanSlTrainingSession.State.PREPARING);
+      HumanSlGameController controller =
+          new HumanSlGameController(
+              new BlockingHumanSlRunner(),
+              HumanSlTrainingConfig.builder()
+                  .playerColor(HumanSlTrainingConfig.PlayerColor.BLACK)
+                  .fromCurrentPosition(false)
+                  .komi(4.5)
+                  .moveTimeSeconds(2)
+                  .build(),
+              session);
+      try {
+        controller.start(ForegroundAnalysisPause.RestoreLease.inactive());
+
+        assertEquals(4.5, Lizzie.board.getHistory().getGameInfo().getKomi());
+        assertTrue(Lizzie.board.getHistory().getGameInfo().changedKomi);
+      } finally {
+        controller.abort();
+      }
+    }
+  }
+
+  @Test
   void controllerRaceGuardRejectsLiveUrlSgfBeforeChangingTheNewGameBoard() throws Exception {
     try (CoachEnvironment env = CoachEnvironment.open()) {
       BoardHistoryList originalHistory =

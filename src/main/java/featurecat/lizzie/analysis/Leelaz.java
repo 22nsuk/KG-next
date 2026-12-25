@@ -50,6 +50,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
@@ -86,6 +87,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import javax.swing.Box;
 import javax.swing.JDialog;
 import javax.swing.JOptionPane;
@@ -273,9 +275,6 @@ public class Leelaz {
   private ArrayDeque<QueuedCommand> foregroundRestoreQueue;
   private volatile boolean normalCommandSendInProgress;
 
-  /** Identifies the latest admitted change of the breadth that no game made itself. */
-  private volatile Object latestBreadthChange;
-
   private QueuedCommand normalCommandBeingSent;
   private final AtomicLong eventDispatchCommandRequests = new AtomicLong();
   private final AtomicBoolean eventDispatchCommandScheduled = new AtomicBoolean();
@@ -430,6 +429,8 @@ public class Leelaz {
   public volatile boolean isDownWithError = false;
   public volatile boolean isLoaded = false;
   private volatile int initialBoardSynchronizationDepth = 0;
+  /** Guarded by {@link #initialBoardSynchronizationLock()}. */
+  private int missedMoveRestores;
   private volatile EngineManager.InitialEngineSyncAdmission initialEngineSyncAdmission;
   private volatile Object initialBoardSynchronizationLock = new Object();
   private volatile long bundledStartupToken = 0L;
@@ -971,11 +972,31 @@ public class Leelaz {
     return startMoveFocusProbeIfAnalysisAllowed(false, false);
   }
 
+  /** Whether the analysis asked for at the end of a start is written only later. */
   boolean isInitializationAnalysisDeferred() {
     LifecycleCompletionClaim completing = lifecycleCompletionCommandContext.get();
-    return completing != null
-        && completing == lifecycleCompletionClaim
-        && completing.deferredInitializationAnalysisBinding == currentReaderStreamBinding();
+    return (completing != null
+            && completing == lifecycleCompletionClaim
+            && completing.deferredInitializationAnalysisBinding == currentReaderStreamBinding())
+        || hasUnwrittenOrdinaryAnalysis();
+  }
+
+  /** The owner of PRIMARY may have left it to the dispatcher. */
+  private boolean hasUnwrittenOrdinaryAnalysis() {
+    synchronized (commandQueue()) {
+      if (isUnwrittenOrdinaryAnalysis(normalCommandBeingSent)) return true;
+      for (QueuedCommand command : commandQueue()) {
+        if (isUnwrittenOrdinaryAnalysis(command)) return true;
+      }
+      return false;
+    }
+  }
+
+  private boolean isUnwrittenOrdinaryAnalysis(QueuedCommand command) {
+    return command != null
+        && command.engineGameTransaction() == null
+        && command.cancellationFailure() == null
+        && startsNewAnalysisInfoPayload(command.command);
   }
 
   private boolean startMoveFocusProbeIfAnalysisAllowed(boolean addPlayer, boolean blackToPlay) {
@@ -1771,9 +1792,8 @@ public class Leelaz {
     }
     if (engineGameStartupTransaction == null
         && !deferredEngineGameRecovery
-        && this == Lizzie.leelaz
-        && shouldApplyInitialEngineKomiToCurrentGame()) {
-      Lizzie.board.getHistory().getGameInfo().setKomi(komi);
+        && this == Lizzie.leelaz) {
+      giveKomiToEmptyBoard();
     }
     if (isSSH) {
       dispatchStartupBootstrapCommands(
@@ -1940,222 +1960,122 @@ public class Leelaz {
    * Turns the breadth off for a game. The current value is asked for in front of the change, so the
    * engine itself says what to bring back, even when its first read or an edit is unanswered.
    */
-  public void turnOffBreadthForGame() {
+  void turnOffBreadth(AnalysisGameBreadth game) {
     ReaderStreamBinding binding = currentReaderStreamBinding();
-    GameBreadth breadth = new GameBreadth(binding);
-    synchronized (binding) {
-      GameBreadth previous = binding.gameBreadth;
-      if (previous != null && previous.stage != GameBreadth.Stage.COMING_BACK) {
-        breadth.last = previous;
-      }
-      // Kept if the engine refuses the question.
-      breadth.before = confirmedAnalysisWideRootNoise();
-      binding.gameBreadth = breadth;
-    }
-    boolean sent =
-        sendCommandWithAdmission(
-                "kata-get-param analysisWideRootNoise",
-                false, null, () -> recordBreadthBeforeGame(breadth), false, binding)
-            && sendCommandWithAdmission(
-                "kata-set-param analysisWideRootNoise 0", false, null, breadth, false, binding);
-    if (!sent) {
-      synchronized (binding) {
-        if (binding.gameBreadth == breadth) binding.gameBreadth = breadth.last;
-      }
-    }
+    if (binding.breadth.startGame(game)) askThenChangeBreadth(new BreadthOff(game), binding);
   }
 
   /**
-   * Brings back the breadth that the last game turned off in this process, unless the engine
-   * accepted another one, and shows what the engine in front has. The engine is asked first: its
-   * answer follows those to all changes admitted before, even the ones that still wait to be sent.
+   * Brings back the breadth that a finished game turned off in this process, unless the engine
+   * accepted another one, and then shows what the engine in front has.
    */
-  public void restoreBreadthAfterGame() {
+  void settleBreadthAfterGame() {
     ReaderStreamBinding binding = readerStreamBinding;
     if (binding == null) return;
-    GameBreadth breadth;
-    synchronized (binding) {
-      breadth = binding.gameBreadth;
-    }
-    askBreadthAfterGame(binding, breadth);
+    binding.breadth.endGame();
+    askThenChangeBreadth(new BreadthBack(), binding);
   }
 
-  private void askBreadthAfterGame(ReaderStreamBinding binding, GameBreadth breadth) {
+  private void askThenChangeBreadth(BreadthStep step, ReaderStreamBinding binding) {
     sendCommandWithAdmission(
-        "kata-get-param analysisWideRootNoise",
-        false, null, new BreadthAfterGame(binding, breadth), false, binding);
+        "kata-get-param analysisWideRootNoise", false, null, null, false, binding);
+    sendCommandWithAdmission(BreadthStep.COMMAND, false, null, step, false, binding);
   }
 
-  /** The breadth in the answer being handled; null if the engine refused or it is no number. */
-  private Double answeredBreadth() {
-    return isCurrentCommandResponseError()
-        ? null
-        : answeredParameter("kata-get-param", rawCommandResponseLine());
+  /**
+   * A change of the breadth by a game. It takes its place in the queue when the game starts or
+   * ends, because KataGo stops an analysis at any later command. It is written only after the
+   * answers to all commands before it, and only then is it decided what to write, if anything.
+   */
+  private interface BreadthStep extends Runnable {
+    String COMMAND = "kata-set-param analysisWideRootNoise";
+
+    /** The value to set, or null to drop the change. */
+    Double valueFor(EngineBreadth breadth);
+
+    @Override
+    default void run() {}
+  }
+
+  private record BreadthOff(AnalysisGameBreadth game) implements BreadthStep {
+    @Override
+    public Double valueFor(EngineBreadth breadth) {
+      return breadth.mayTurnOffFor(game) ? 0.0 : null;
+    }
+  }
+
+  private record BreadthBack() implements BreadthStep {
+    @Override
+    public Double valueFor(EngineBreadth breadth) {
+      return breadth.toBringBack();
+    }
   }
 
   /** The breadth stays as the game left it; no later game brings the earlier one back. */
-  public void keepBreadthOfGame() {
+  void keepBreadthOfGame() {
     ReaderStreamBinding binding = readerStreamBinding;
-    if (binding == null) return;
-    synchronized (binding) {
-      binding.gameBreadth = null;
-    }
-  }
-
-  private void recordBreadthBeforeGame(GameBreadth breadth) {
-    Double value = answeredBreadth();
-    synchronized (breadth.binding) {
-      GameBreadth last = breadth.last;
-      breadth.last = null;
-      if (last != null && last.stage != GameBreadth.Stage.KEPT) {
-        breadth.before = last.before; // Still off since the last game.
-      } else if (value != null) {
-        breadth.before = value;
-      } else if (last != null) {
-        breadth.before = last.kept;
-      }
-    }
+    if (binding != null) binding.breadth.keepAsLeftByGame();
   }
 
   /**
-   * The breadth one game turned off in one process, until it is back or the engine accepts another.
-   * It also answers the two commands that change it. Guarded by {@code binding}.
+   * Notes what an answer says about the breadth. Requires the command-queue monitor under which the
+   * command stopped being unanswered: a {@link BreadthStep} behind it reads this note.
    */
-  private final class GameBreadth implements Runnable {
-    private enum Stage {
-      ASKED,
-      OFF,
-      COMING_BACK,
-      KEPT
-    }
-
-    private final ReaderStreamBinding binding;
-    private Stage stage = Stage.ASKED;
-    private Double before;
-
-    /** What the engine has instead of 0 at the stage {@code KEPT}; null if only it can tell. */
-    private Double kept;
-
-    /** The breadth of the last game while the engine has not been asked for this one. */
-    private GameBreadth last;
-
-    /** The question whose answer brings the value back. */
-    private BreadthAfterGame question;
-
-    private GameBreadth(ReaderStreamBinding binding) {
-      this.binding = binding;
-    }
-
-    @Override
-    public void run() {
-      boolean refused = isCurrentCommandResponseError();
-      synchronized (binding) {
-        if (stage != Stage.COMING_BACK) {
-          if (refused) keep(before);
-          return;
-        }
-        if (binding.gameBreadth == this) binding.gameBreadth = null;
-      }
-      if (!refused) question.show(before);
-    }
-
-    private void keep(Double value) {
-      synchronized (binding) {
-        if (stage != Stage.OFF) return;
-        stage = Stage.KEPT;
-        kept = value;
+  private void recordBreadthAnswer(PendingResponseHandler command, String line) {
+    ReaderStreamBinding binding = command.provenanceBinding;
+    if (binding == null
+        || line == null
+        || !command.provenanceConditions.containsKey(AnalysisCondition.WRN)) return;
+    String verb = GtpCommandText.parse(command.command).verb();
+    if (line.startsWith("=")) {
+      if (verb.startsWith("kata-get-param")) {
+        Double answer = answeredParameter(verb, line);
+        if (answer != null) binding.breadth.observe(answer);
+      } else {
+        binding.breadth.accept(
+            command.provenanceConditions.get(AnalysisCondition.WRN),
+            command.handler instanceof BreadthOff off ? off.game : null);
       }
     }
+    requestBreadthAfterGame(binding);
+  }
 
-    /**
-     * Admits the command that turns the breadth off, and the one that brings it back only if no
-     * other change was admitted since the question. Requires the command-queue monitor.
-     */
-    private boolean admitsCommand() {
-      synchronized (binding) {
-        if (stage == Stage.ASKED) return true;
-        if (binding.gameBreadth != this || stage != Stage.OFF || question.isOvertaken()) {
-          return false;
-        }
-        stage = Stage.COMING_BACK;
-        return true;
-      }
+  private void requestBreadthAfterGame(ReaderStreamBinding binding) {
+    if (binding.breadth.isEndUnshown()) {
+      SwingUtilities.invokeLater(() -> showBreadthAfterGame(binding));
     }
   }
 
-  /** Asks for the breadth when a game is over and settles what the game turned off. */
-  private final class BreadthAfterGame implements Runnable {
-    private final ReaderStreamBinding binding;
-    private final GameBreadth breadth;
-
-    /** The latest change from elsewhere that was admitted before this question. */
-    private Object lastChange;
-
-    private BreadthAfterGame(ReaderStreamBinding binding, GameBreadth breadth) {
-      this.binding = binding;
-      this.breadth = breadth;
-    }
-
-    private boolean isOvertaken() {
-      return latestBreadthChange != lastChange;
-    }
-
-    @Override
-    public void run() {
-      Double value = answeredBreadth();
-      boolean bringBack;
-      synchronized (binding) {
-        if (binding.gameBreadth != breadth) return; // The next game took over.
-        bringBack =
-            breadth != null
-                && breadth.stage == GameBreadth.Stage.OFF
-                && breadth.before != null
-                && breadth.before != 0;
-        if (bringBack) {
-          breadth.question = this;
-        } else if (!isOvertaken()) {
-          binding.gameBreadth = null;
-        }
-      }
-      if (bringBack
-          && sendCommandWithAdmission(
-              "kata-set-param analysisWideRootNoise " + breadth.before,
-              false, null, breadth, false, binding)) return;
-      if (isOvertaken()) {
-        askBreadthAfterGame(binding, breadth);
-      } else if (!bringBack) {
-        show(value != null || breadth == null ? value : breadth.kept);
-      }
-    }
-
-    /** Asks again if a change followed the question; a new game has its own breadth. */
-    private void show(Double value) {
-      if (value == null) return;
-      SwingUtilities.invokeLater(
-          () -> {
-            boolean[] askAgain = {false};
-            Lizzie.runIfPrimaryEngine(
-                Leelaz.this,
-                Lizzie.capturePrimaryEngineGeneration(Leelaz.this),
-                () -> {
-                  if (readerStreamBinding != binding || binding.gameBreadth != null) return;
-                  askAgain[0] = isOvertaken();
-                  if (!askAgain[0]) Lizzie.frame.showBreadthAfterGame(value);
-                });
-            if (askAgain[0]) askBreadthAfterGame(binding, null);
-          });
-    }
+  /** Waits for the answers to all commands about the breadth; the last one asks for this again. */
+  private void showBreadthAfterGame(ReaderStreamBinding binding) {
+    if (hasUnansweredBreadthCommand()) return;
+    Double value = binding.breadth.takeEndToShow();
+    if (value == null) return;
+    Lizzie.runIfPrimaryEngine(
+        this,
+        Lizzie.capturePrimaryEngineGeneration(this),
+        () -> {
+          if (readerStreamBinding == binding) Lizzie.frame.showBreadthAfterGame(value);
+        });
   }
 
-  /** Notes where a command about the breadth enters the queue. Requires the queue monitor. */
-  private void recordBreadthAdmission(String command, Runnable onResponse) {
-    if (onResponse instanceof BreadthAfterGame question) {
-      question.lastChange = latestBreadthChange;
-    } else if (!(onResponse instanceof GameBreadth)) {
-      GtpCommandText parsed = GtpCommandText.parse(command);
-      if (parsed.verb().startsWith("kata-set-param")
-          && AnalysisCondition.of(parsed).containsKey(AnalysisCondition.WRN)) {
-        latestBreadthChange = new Object();
+  private boolean hasUnansweredBreadthCommand() {
+    synchronized (commandQueue()) {
+      ArrayDeque<PendingResponseHandler> pending = pendingResponseHandlers();
+      synchronized (pending) {
+        return Stream.of(
+                Stream.ofNullable(normalCommandBeingSent)
+                    .filter(QueuedCommand::awaitsOutputWrite),
+                commandQueue().stream(),
+                foregroundRestoreCommandQueue().stream(),
+                pending.stream()
+                    .filter(response -> !response.isOutstandingResponseRetired())
+                    .map(response -> response.queuedCommand))
+            .flatMap(commands -> commands)
+            .anyMatch(
+                queued ->
+                    AnalysisCondition.of(GtpCommandText.parse(queued.command))
+                        .containsKey(AnalysisCondition.WRN));
       }
     }
   }
@@ -2300,9 +2220,6 @@ public class Leelaz {
         setAnalysisCondition(
             binding, condition, new AnalysisConditionObservation(command.provenanceToken, null));
       }
-      if (parameterWrite && conditions.containsKey(AnalysisCondition.WRN)) {
-        command.changedBreadth = recordBreadthWrite(binding, command.handler);
-      }
       if (loadSgf) {
         binding.provenanceKomi = new AnalysisConditionObservation(command.provenanceToken, null);
       }
@@ -2327,21 +2244,6 @@ public class Leelaz {
         }
       }
     }
-  }
-
-  /**
-   * Returns the breadth of the game that this change ends if the engine accepts it. The caller
-   * holds {@code binding}.
-   */
-  private static GameBreadth recordBreadthWrite(ReaderStreamBinding binding, Runnable writer) {
-    if (writer instanceof GameBreadth own) {
-      if (own.stage == GameBreadth.Stage.ASKED) own.stage = GameBreadth.Stage.OFF;
-      return null;
-    }
-    GameBreadth breadth = binding.gameBreadth;
-    if (breadth == null) return null;
-    // Written before this game turned the breadth off, so the last game may still own it.
-    return breadth.stage == GameBreadth.Stage.ASKED ? breadth.last : breadth;
   }
 
   private static boolean sameObservedKomi(ReaderStreamBinding binding, String command) {
@@ -2394,11 +2296,8 @@ public class Leelaz {
                 new AnalysisConditionObservation(command.provenanceToken, asked ? answer : set));
           });
     }
-    if (accepted && command.handler instanceof GameBreadth) {
+    if (accepted && command.handler instanceof BreadthStep) {
       wrn = conditions.get(AnalysisCondition.WRN);
-    }
-    if (accepted && command.changedBreadth != null) {
-      command.changedBreadth.keep(conditions.get(AnalysisCondition.WRN));
     }
     // An edit made during the first read left nothing to show until now.
     if (accepted && !asked && !verb.equals("komi")) Menu.requestBreadthAdmissionRefresh();
@@ -5779,6 +5678,8 @@ public class Leelaz {
   private static final class AnalysisStateLineage {
     private final AtomicBoolean failed = new AtomicBoolean();
     private final AtomicInteger pendingRestoreOwners = new AtomicInteger();
+    /** It failed only because another selection of PRIMARY took over, which restores the board. */
+    private volatile boolean superseded;
     private int pendingResponses;
     private ArrayList<Runnable> changeListeners;
 
@@ -5915,7 +5816,7 @@ public class Leelaz {
     private volatile AnalysisConditionObservation provenanceKomi;
     private volatile AnalysisConditionObservation provenancePda;
     private volatile AnalysisConditionObservation provenanceWrn;
-    private volatile GameBreadth gameBreadth;
+    private final EngineBreadth breadth = new EngineBreadth();
     /** Guarded by {@code parameterReadLock}. */
     private boolean analysisParametersAsked;
     private volatile Object analysisSettingsToken = new Object();
@@ -7880,6 +7781,28 @@ public class Leelaz {
       }
       return;
     }
+  }
+
+  /** Whether a write outside an engine game goes through the analysis fence. */
+  private boolean needsAnalysisOutput(QueuedCommand command) {
+    return startsNewAnalysisInfoPayload(command.command)
+        || analysisStateMutation(command.command) != AnalysisStateMutation.NONE
+        || isUntrackedRulesWrite(command);
+  }
+
+  /**
+   * The selection of PRIMARY without which a command must not be written, or null. It covers the
+   * commands that the owner of PRIMARY may leave to the dispatcher. An engine game checks its own
+   * commands, and the comparison engine stays the same when PRIMARY changes.
+   */
+  private Lizzie.PrimaryEngineSelection requiredPrimary(QueuedCommand command) {
+    Lizzie.PrimaryEngineSelection admitted = command.admittedPrimary;
+    return admitted != null
+            && admitted.engine() == this
+            && command.engineGameTransaction() == null
+            && needsAnalysisOutput(command)
+        ? admitted
+        : null;
   }
 
   private boolean shouldPublishAnalysisOutputOwnership(
@@ -9863,58 +9786,23 @@ public class Leelaz {
     this.height = height;
     if (reopenMainBoard) Lizzie.board.reopen(width, height);
     if (firstLoad) {
-      if (shouldApplyInitialEngineKomiToCurrentGame()) {
-        Lizzie.board.getHistory().getGameInfo().setKomi(komi);
-      }
-      GameInfo.DEFAULT_KOMI = (double) komi;
+      giveKomiToEmptyBoard();
+      // The engine may be using the komi of the game on the board. New games start with its own.
+      GameInfo.DEFAULT_KOMI = (double) orikomi;
       firstLoad = false;
     }
   }
 
-  private boolean shouldApplyInitialEngineKomiToCurrentGame() {
-    if (Lizzie.board == null || Lizzie.board.getHistory() == null) {
-      return false;
-    }
-    BoardHistoryList history = Lizzie.board.getHistory();
-    BoardHistoryNode start = history.getStart();
-    if (start == null || start.getData() == null) {
-      return false;
-    }
-    if (start.next(true).isPresent()) {
-      return false;
-    }
-    BoardData data = start.getData();
-    if (!data.getProperties().isEmpty()) {
-      return false;
-    }
-    if (data.stones != null) {
-      for (Stone stone : data.stones) {
-        if (stone != null && (stone.isBlack() || stone.isWhite())) {
-          return false;
-        }
-      }
-    }
-    return true;
+  private void giveKomiToEmptyBoard() {
+    Board board = Lizzie.board;
+    if (board != null && board.getHistory() != null) board.takeEngineKomi(orikomi);
   }
 
-  public void komi(double komi) {
-    String command = "komi " + (komi == 0.0 ? "0" : komi);
-    long admission =
-        sendStatefulOrdinaryCommands(List.of(command), StatefulOrdinaryMutationKind.KOMI);
-    if (admission < 0L) return;
-    boolean published =
-        publishCurrentStatefulOrdinaryAdmission(
-            StatefulOrdinaryMutationKind.KOMI,
-            admission,
-            () -> {
-              this.komi = (float) komi;
-              Lizzie.board.getHistory().getGameInfo().setKomi(komi);
-              //  Lizzie.board.getHistory().getGameInfo().changeKomi();
-              Lizzie.board.clearBestMovesAfter(Lizzie.board.getHistory().getStart());
-            });
-    if (published && isPondering) {
-      ponder();
-    }
+  /** Like {@link #changeGameKomi}, and starts the analysis of the game anew. */
+  public boolean komi(double komi) {
+    if (!komiNoMenu(komi)) return false;
+    Lizzie.board.getHistory().getGameInfo().refreshKomiDisplay();
+    return true;
   }
 
   /**
@@ -9958,23 +9846,145 @@ public class Leelaz {
     return true;
   }
 
-  public void komiNoMenu(double komi) {
-    String command = "komi " + (komi == 0.0 ? "0" : komi);
-    long admission =
-        sendStatefulOrdinaryCommands(List.of(command), StatefulOrdinaryMutationKind.KOMI);
-    if (admission < 0L) return;
-    boolean published =
-        publishCurrentStatefulOrdinaryAdmission(
-            StatefulOrdinaryMutationKind.KOMI,
-            admission,
-            () -> {
-              this.komi = (float) komi;
-              Lizzie.board.getHistory().getGameInfo().setKomiNoMenu(komi);
-              //  Lizzie.board.getHistory().getGameInfo().changeKomi();
-              Lizzie.board.clearBestMovesAfter(Lizzie.board.getHistory().getStart());
-            });
-    if (published && isPondering) {
-      ponder();
+  /** The same for a control that shows the new number already. */
+  public boolean komiNoMenu(double komi) {
+    if (!changeGameKomi(komi)) return false;
+    analyzeGameAnew();
+    return true;
+  }
+
+  public void analyzeGameAnew() {
+    Lizzie.board.clearBestMovesAfter(Lizzie.board.getHistory().getStart());
+    if (isPondering) ponder();
+  }
+
+  /**
+   * Gives the game and the engines that analyze it a komi. Returns false, and changes nothing, if
+   * an engine takes no command now and nothing would tell it the komi afterwards.
+   */
+  public boolean changeGameKomi(double komi) {
+    return changeGameKomi(komi, false);
+  }
+
+  /** The same, and marks the komi as one that the user chose. */
+  public boolean chooseGameKomi(double komi) {
+    return changeGameKomi(komi, true);
+  }
+
+  private boolean changeGameKomi(double komi, boolean chosen) {
+    Leelaz secondary;
+    long admission;
+    do {
+      secondary = runningSecondaryEngine();
+      admission = new GameKomiChange(komi, chosen, secondary).admit();
+    } while (admission == GameKomiChange.ENGINES_CHANGED);
+    if (admission >= 0L) return true;
+    if (!rejectNewExclusiveWorkDuringGtpLease()
+        && (secondary == null || !secondary.rejectNewExclusiveWorkDuringGtpLease())) {
+      showExclusiveGtpConflictMessage();
+    }
+    return false;
+  }
+
+  /**
+   * A new komi for the game on the board. Each engine either takes the command now or gets the komi
+   * with the board later. The board gets it in the same step in which the engines have accepted, so
+   * no restore ever reads a komi that is refused.
+   */
+  private final class GameKomiChange {
+    private static final long REFUSED = -1L;
+    /** A restore began or ended in between, so another engine takes the command. */
+    private static final long ENGINES_CHANGED = -2L;
+
+    private final double komi;
+    private final boolean chosen;
+    private final Leelaz secondary;
+    private final Board board = Lizzie.board;
+    private final boolean restored = awaitsBoardRestore();
+    private final boolean secondaryRestored;
+
+    private GameKomiChange(double komi, boolean chosen, Leelaz secondary) {
+      this.komi = komi;
+      this.chosen = chosen;
+      this.secondary = secondary;
+      secondaryRestored = secondary != null && secondary.awaitsBoardRestore();
+    }
+
+    private long admit() {
+      Leelaz secondaryNow = secondaryRestored ? null : secondary;
+      long admission;
+      if (!restored) admission = tell(Leelaz.this, secondaryNow, this::acceptWith);
+      else if (secondaryNow != null) admission = tell(secondaryNow, null, this::acceptWith);
+      else admission = acceptWith(() -> 0L);
+      if (admission < 0L) return admission;
+      // One that is being restored may still take it, and then has it earlier.
+      if (restored) tell(Leelaz.this, null, null);
+      if (secondaryRestored) tell(secondary, null, null);
+      return admission;
+    }
+
+    /**
+     * A restore compares the board with what it sent under the lock of the board before it ends. So
+     * it either sees the komi, or it is over here and the engine takes the command.
+     */
+    private long acceptWith(java.util.function.LongSupplier admission) {
+      synchronized (board) {
+        if (enginesChanged()) return ENGINES_CHANGED;
+        long admitted = admission.getAsLong();
+        if (admitted < 0L) return enginesChanged() ? ENGINES_CHANGED : REFUSED;
+        GameInfo game = board.getHistory().getGameInfo();
+        // An engine that starts gives an empty board its own komi unless the user chose another.
+        if (chosen) game.changeKomi();
+        game.setKomiNoMenu(komi);
+        return admitted;
+      }
+    }
+
+    private boolean enginesChanged() {
+      return awaitsBoardRestore() != restored
+          || (secondary != null && secondary.awaitsBoardRestore() != secondaryRestored);
+    }
+
+    private long tell(
+        Leelaz engine,
+        Leelaz copy,
+        java.util.function.ToLongFunction<java.util.function.LongSupplier> acceptance) {
+      long admission =
+          engine.admitStatefulOrdinaryCommands(
+              List.of("komi " + (komi == 0.0 ? "0" : komi)),
+              StatefulOrdinaryMutationKind.KOMI,
+              null,
+              null,
+              copy,
+              acceptance);
+      if (admission < 0L) return admission;
+      engine.publishCurrentStatefulOrdinaryAdmission(
+          StatefulOrdinaryMutationKind.KOMI,
+          admission,
+          () -> {
+            engine.komi = (float) komi;
+            if (copy != null) copy.komi = (float) komi;
+          });
+      return admission;
+    }
+  }
+
+  /**
+   * Whether this engine still gets the whole position, with the komi, from the board. The answer
+   * holds while the caller has the lock of the board.
+   */
+  private boolean awaitsBoardRestore() {
+    synchronized (engineArbitrationLock()) {
+      if (!hasGtpCapability()
+          || engineStateUnrestored
+          || exclusiveGtpSession != null
+          || foregroundRestoreInProgress
+          || EngineManager.isStoppedForSwitch(this)) {
+        return true;
+      }
+    }
+    synchronized (initialBoardSynchronizationLock()) {
+      return isInitialBoardSynchronizationActive();
     }
   }
 
@@ -10476,6 +10486,30 @@ public class Leelaz {
       StatefulOrdinaryMutationKind mutationKind,
       PdaUpdate pdaUpdate,
       GamePdaUpdate gamePdaUpdate) {
+    Leelaz mirroredEngine =
+        gamePdaUpdate != null ? gamePdaUpdate.second
+            : pdaUpdate != null ? pdaUpdate.target.mirror
+            : engineGameStartupCommandContext.get() == null
+                ? resolveDefaultCommandMirrorEngine() : null;
+    long admission =
+        admitStatefulOrdinaryCommands(
+            commands, mutationKind, pdaUpdate, gamePdaUpdate, mirroredEngine, null);
+    if (admission < 0L) rejectNewExclusiveWorkDuringGtpLease();
+    return admission;
+  }
+
+  /**
+   * Sends the commands to this engine and the given other one. Neither gets them if one refuses.
+   *
+   * @param acceptance runs the admission in a step of its own, before any output; may be null
+   */
+  private long admitStatefulOrdinaryCommands(
+      List<String> commands,
+      StatefulOrdinaryMutationKind mutationKind,
+      PdaUpdate pdaUpdate,
+      GamePdaUpdate gamePdaUpdate,
+      Leelaz mirroredEngine,
+      java.util.function.ToLongFunction<java.util.function.LongSupplier> acceptance) {
     List<String> capturedCommands = List.copyOf(commands);
     if (capturedCommands.isEmpty()) {
       throw new IllegalArgumentException("commands");
@@ -10491,10 +10525,6 @@ public class Leelaz {
       }
     }
 
-    Leelaz mirroredEngine =
-        gamePdaUpdate != null ? gamePdaUpdate.second
-            : pdaUpdate != null ? pdaUpdate.target.mirror
-            : startupTransaction == null ? resolveDefaultCommandMirrorEngine() : null;
     RestartBootstrapReceipt bootstrapReceipt = restartBootstrapReceiptContext.get();
     OrdinaryEnqueueEffects effects = new OrdinaryEnqueueEffects();
     OrdinaryEnqueueEffects mirroredEffects =
@@ -10552,8 +10582,10 @@ public class Leelaz {
                         gamePdaUpdate));
       }
     };
-    long admissionGeneration = pdaUpdate == null
-        ? admission.getAsLong() : pdaUpdate.admit(admission);
+    long admissionGeneration =
+        pdaUpdate != null ? pdaUpdate.admit(admission)
+            : acceptance != null ? acceptance.applyAsLong(admission)
+            : admission.getAsLong();
     if (pdaUpdate != null && pdaUpdate.result != null) {
       // Queue admission is complete; callbacks and physical output have not begun.
       pdaUpdate.result.complete(admissionGeneration >= 0L);
@@ -10564,8 +10596,7 @@ public class Leelaz {
             "Engine-game startup state batch was rejected before enqueue: "
                 + capturedCommands);
       }
-      rejectNewExclusiveWorkDuringGtpLease();
-      return -1L;
+      return admissionGeneration;
     }
     if (capturedCommands.size() > 1) {
       afterStatefulOrdinaryPairAdmissionForTest();
@@ -10609,6 +10640,7 @@ public class Leelaz {
     for (String command : commands) {
       if (!canAdmitOrdinaryCommandLocked(
           command,
+          null,
           true,
           commandBinding,
           bootstrapReceipt,
@@ -10618,6 +10650,7 @@ public class Leelaz {
       if (mirroredEngine != null
           && !mirroredEngine.canAdmitOrdinaryCommandLocked(
               command,
+              null,
               true,
               mirroredCommandBinding,
               mirroredBootstrapReceipt,
@@ -13091,12 +13124,14 @@ public class Leelaz {
         () -> {
           if (!canAdmitOrdinaryCommandLocked(
                   command,
+                  settlement,
                   rejectForExclusiveWinner,
                   readBoardGmaResponseBinding,
                   bootstrapReceipt,
                   startupTransactionAtAdmission)
               || !mirroredEngine.canAdmitOrdinaryCommandLocked(
                   mirroredCommand,
+                  settlement,
                   true,
                   null,
                   mirroredBootstrapReceipt,
@@ -13189,16 +13224,15 @@ public class Leelaz {
         && settlement == null
         && readBoardGmaResponseBinding == null) {
       if (pendingGameRejectsGeneratedMove(command)
-          || boardSynchronizationRejectsGeneratedMove(command, readBoardGmaResponseBinding)
+          || boardSynchronizationRejectsGeneratedMove(
+              command, readBoardGmaResponseBinding, settlement)
           || shouldDropStaleForegroundRestoreCommand()
           || shouldSuppressNormalCommandForForegroundAnalysis()
           || shouldDropCommandDuringInitialBoardSynchronizationAtAdmission(command)
           || (exclusiveGtpLifecycleQueueGate
-              && !isCurrentRestartBootstrapReceiptLocked(bootstrapReceipt))
-          || (onResponse instanceof GameBreadth breadth && !breadth.admitsCommand())) {
+              && !isCurrentRestartBootstrapReceiptLocked(bootstrapReceipt))) {
         return false;
       }
-      recordBreadthAdmission(command, onResponse);
       ArrayDeque<QueuedCommand> targetQueue = commandQueueForCurrentThread();
       if (countCommand) {
         cmdNumber++;
@@ -13309,11 +13343,11 @@ public class Leelaz {
       synchronized (commandQueue()) {
         if (!canAdmitOrdinaryCommandLocked(
             command,
+            settlement,
             rejectForExclusiveWinner,
             readBoardGmaResponseBinding,
             bootstrapReceipt,
-            startupTransactionAtAdmission)
-            || (onResponse instanceof GameBreadth breadth && !breadth.admitsCommand())) {
+            startupTransactionAtAdmission)) {
           return false;
         }
         enqueueAdmittedOrdinaryCommandLocked(
@@ -13372,6 +13406,7 @@ public class Leelaz {
   /** Requires endpoint arbitration followed by the command-queue monitor. */
   private boolean canAdmitOrdinaryCommandLocked(
       String command,
+      QueuedCommandSettlement settlement,
       boolean rejectForExclusiveWinner,
       ReaderStreamBinding readBoardGmaResponseBinding,
       RestartBootstrapReceipt bootstrapReceipt,
@@ -13383,7 +13418,8 @@ public class Leelaz {
     return hasGtpCapability()
         && !webTrialRejectsGeneratedMove(command)
         && !pendingGameRejectsGeneratedMove(command)
-        && !boardSynchronizationRejectsGeneratedMove(command, readBoardGmaResponseBinding)
+        && !boardSynchronizationRejectsGeneratedMove(
+            command, readBoardGmaResponseBinding, settlement)
         && scoringConflictForCommand(readerStreamBinding, command) == null
         && !shouldDropStaleForegroundRestoreCommand()
         && !shouldSuppressNormalCommandForForegroundAnalysis()
@@ -13425,7 +13461,6 @@ public class Leelaz {
       ReaderStreamBinding readBoardGmaResponseBinding,
       RestartBootstrapReceipt bootstrapReceipt,
       OrdinaryEnqueueEffects effects) {
-    recordBreadthAdmission(command, onResponse);
     ArrayDeque<QueuedCommand> targetQueue = commandQueueForCurrentThread();
     if (countCommand) {
       cmdNumber++;
@@ -13574,6 +13609,11 @@ public class Leelaz {
 
 
   private Leelaz resolveDefaultCommandMirrorEngine() {
+    return gtpCapableRestoreMirror(this, runningSecondaryEngine());
+  }
+
+  /** The engine beside this one, if this is the primary engine and the other has a process. */
+  private Leelaz runningSecondaryEngine() {
     if (Lizzie.config == null || !Lizzie.config.isDoubleEngineMode()) {
       return null;
     }
@@ -13584,10 +13624,7 @@ public class Leelaz {
     }
     // An engine that is off or still starting takes nothing yet. Its own start gives it its setup
     // and the position. The copy would fail, and cancel the command of the primary with it.
-    if (this == primaryEngine && secondaryEngine.outputStream != null) {
-      return gtpCapableRestoreMirror(this, secondaryEngine);
-    }
-    return null;
+    return this == primaryEngine && secondaryEngine.outputStream != null ? secondaryEngine : null;
   }
 
   public void loadSgf(Path sgfFile, Runnable afterConsumed) {
@@ -14399,7 +14436,7 @@ public class Leelaz {
       requestCommandDispatchOffEventThread();
       return;
     }
-    trySendCommandFromQueueNow();
+    if (trySendCommandFromQueueNow()) requestCommandDispatchOffEventThread();
     retryDeferredMoveFocusProbe();
   }
 
@@ -14444,7 +14481,14 @@ public class Leelaz {
         () -> {
           long handledRequest = eventDispatchCommandRequests.get();
           try {
-            trySendCommandFromQueueNow();
+            if (trySendCommandFromQueueNow()) {
+              EngineManager.enterAnalysisOutput();
+              try {
+                Lizzie.runOwningPrimaryEngine(this::trySendCommandFromQueueNow);
+              } finally {
+                EngineManager.leaveAnalysisOutput();
+              }
+            }
           } catch (RuntimeException | Error failure) {
             String detail =
                 "Asynchronous GTP command dispatch failed: "
@@ -14481,9 +14525,10 @@ public class Leelaz {
     return thread;
   }
 
-  private void trySendCommandFromQueueNow() {
+  /** Returns whether the next command waits for a thread that owns PRIMARY. */
+  private boolean trySendCommandFromQueueNow() {
     if (!hasGtpCapability()) {
-      return;
+      return false;
     }
     // Defer sending "lz-analyze" if leelaz is not ready yet.
     // Though all commands should be deferred theoretically,
@@ -14492,28 +14537,29 @@ public class Leelaz {
     // cmdQueue can be replaced with a mere String variable in this case,
     // but it is kept for future change of our mind.
     boolean inheritedQueueLock = Thread.holdsLock(commandQueue());
+    boolean enteredAnalysisOutput = false;
     QueuedCommand queuedCommand;
     synchronized (commandQueue()) {
       if (exclusiveGtpSession != null
           || readerStreamRebindInProgress
           || normalCommandSendInProgress) {
-        return;
+        return false;
       }
       ArrayDeque<QueuedCommand> targetQueue =
           foregroundRestoreInProgress ? foregroundRestoreCommandQueue() : commandQueue();
       if (targetQueue.isEmpty()) {
-        return;
+        return false;
       }
       QueuedCommand queueHead = targetQueue.peekFirst();
       ReaderStreamBinding binding = currentReaderStreamBinding();
       MoveFocusResponse focusBoundary = moveFocusBoundary;
       if (focusBoundary != null && focusBoundary.binding == binding) {
-        if (focusBoundary.failed) return;
+        if (focusBoundary.failed) return false;
         queueHead = null;
         for (QueuedCommand candidate : targetQueue) {
           if (candidate.onResponse == focusBoundary) { queueHead = candidate; break; }
         }
-        if (queueHead == null) return;
+        if (queueHead == null) return false;
       }
       if (binding.queuedAnalysisStateLineage != null
           && binding.queuedAnalysisStateLineage.pendingRestoreOwners.get() > 0
@@ -14529,45 +14575,48 @@ public class Leelaz {
             break;
           }
         }
-        if (queueHead == null) return;
+        if (queueHead == null) return false;
       }
       if (!foregroundRestoreInProgress
           && requireResponseBeforeSend
           && (queueHead.engineGameTransaction() != null
               ? !isResponseUpToPreDate()
               : hasUnconfirmedOrdinaryResponse(false))) {
-        return;
+        return false;
+      }
+      if (queueHead.onResponse instanceof BreadthStep && hasUnconfirmedOrdinaryResponse(false)) {
+        return false;
       }
       if (exclusiveGtpLifecycleQueueGate
           && queueHead.completionOwner != lifecycleCompletionClaim
           && queueHead.restoreAdmission == null
           && !isCurrentRestartBootstrapReceiptLocked(queueHead.restartBootstrapReceipt)) {
-        return;
+        return false;
       }
       if (queueHead.engineGameTransaction() == null
           && startsNewAnalysisInfoPayload(queueHead.command)
           && hasUnconfirmedOrdinaryResponse(true)) {
-        return;
+        return false;
       }
       if (!foregroundRestoreInProgress
           && queueHead.engineGameTransaction() != null
           && !isResponseUpToPreCommand()) {
         String lastQueuedCommand = targetQueue.peekLast().command;
-        if (shouldCoalesceQueuedCommand(lastQueuedCommand, false)) return;
+        if (shouldCoalesceQueuedCommand(lastQueuedCommand, false)) return false;
       }
       EngineManager.EngineGameOwnerTransaction game = queueHead.engineGameTransaction();
       if (queueHead.transportOffEventThread && SwingUtilities.isEventDispatchThread()) {
         // Admission can complete before its worker schedules transport. A later UI command or
         // response may drain this queue first; delivery policy belongs to the selected command.
         requestCommandDispatchOffEventThread();
-        return;
+        return false;
       }
       if (game != null && game.mutationLock.isHeldByCurrentThread()) {
         // State/clock publication may enqueue several ordered commands under the game fence.
         // The existing dispatcher owns delivery and its permit owns asynchronous failures.
         // Never let either a direct send or response-driven drain inherit that caller's lock.
         requestCommandDispatchOffEventThread();
-        return;
+        return false;
       }
       if (isUntrackedRulesWrite(queueHead)
           && (inheritedQueueLock || Thread.holdsLock(engineArbitrationLock())
@@ -14578,7 +14627,30 @@ public class Leelaz {
         // Full-tree invalidation takes output -> selection -> PRIMARY -> history. Never inherit
         // a producer's inner locks while entering that order from synchronous queue draining.
         requestCommandDispatchOffEventThread();
-        return;
+        return false;
+      }
+      Lizzie.PrimaryEngineSelection required = requiredPrimary(queueHead);
+      if (required != null && required.isCurrent() != Lizzie.ownsPrimaryEngine()) {
+        // PRIMARY may change until its owner writes the command. A retired command is dropped
+        // instead, which needs no lock, and the owner must not run the callbacks of that failure.
+        if (required.isCurrent()) return true;
+        requestCommandDispatchOffEventThread();
+        return false;
+      }
+      if (Lizzie.ownsPrimaryEngine() && queueHead.onResponse instanceof ManualGenmoveRequest) {
+        // It looks at the board before it is written, and the owner of the board may be waiting
+        // for PRIMARY.
+        requestCommandDispatchOffEventThread();
+        return false;
+      }
+      if (EngineManager.ownsBoardOrPrimary() && (game != null || needsAnalysisOutput(queueHead))) {
+        // Whoever is in the game or the analysis fence may be waiting for either, so their owner
+        // writes only what it can write without waiting. The dispatcher sends the rest in order.
+        enteredAnalysisOutput = game == null && EngineManager.tryEnterAnalysisOutput();
+        if (!enteredAnalysisOutput) {
+          requestCommandDispatchOffEventThread();
+          return false;
+        }
       }
       queuedCommand = queueHead;
       if (targetQueue.peekFirst() == queueHead) targetQueue.removeFirst();
@@ -14599,6 +14671,7 @@ public class Leelaz {
     } catch (RuntimeException | Error ex) {
       sendFailure = ex;
     } finally {
+      if (enteredAnalysisOutput) EngineManager.leaveAnalysisOutput();
       synchronized (commandQueue()) {
         if (normalCommandBeingSent == queuedCommand) {
           normalCommandBeingSent = null;
@@ -14652,6 +14725,7 @@ public class Leelaz {
     } finally {
       trySendCommandFromQueue();
     }
+    return false;
   }
 
   /**
@@ -14676,6 +14750,11 @@ public class Leelaz {
         queuedCommand.onResponse == null ? NO_OP_RESPONSE_HANDLER : queuedCommand.onResponse;
     BufferedOutputStream currentOutputStream = outputStream;
     ReaderStreamBinding outputBinding = currentReaderStreamBinding();
+    Double breadth =
+        queuedCommand.onResponse instanceof BreadthStep step
+            ? step.valueFor(outputBinding.breadth)
+            : null;
+    if (breadth != null) command += " " + (breadth == 0 ? "0" : breadth);
     EngineCommandVisibility diagnosticVisibility = sharedDiagnosticVisibility(outputBinding);
     PendingResponseHandler pendingHandler =
         buildPendingResponseHandler(command, responseHandler, queuedCommand, diagnosticVisibility);
@@ -14719,6 +14798,22 @@ public class Leelaz {
       if (queuedCommand.resumeTarget != null && !queuedCommand.resumeTarget.isCurrentSelection()) {
         queuedCommand.cancelBeforeOutputWrite(
             new IllegalStateException("Deferred ponder no longer owns the selected readers"));
+        finishRejectedCommandBeforeOutputWrite(queuedCommand, pendingHandler);
+        return null;
+      }
+      if (queuedCommand.onResponse instanceof BreadthStep && breadth == null) {
+        queuedCommand.cancelBeforeOutputWrite(
+            new IllegalStateException("The breadth is not to be changed"));
+        finishRejectedCommandBeforeOutputWrite(queuedCommand, pendingHandler);
+        requestBreadthAfterGame(outputBinding);
+        return null;
+      }
+      Lizzie.PrimaryEngineSelection required = requiredPrimary(queuedCommand);
+      if (required != null && !required.isCurrent()) {
+        queuedCommand.cancelBeforeOutputWrite(
+            new IllegalStateException("The first engine changed before this command was written"));
+        AnalysisStateLineage lineage = queuedCommand.analysisStateLineage();
+        if (lineage != null) lineage.superseded = true;
         finishRejectedCommandBeforeOutputWrite(queuedCommand, pendingHandler);
         return null;
       }
@@ -15445,7 +15540,7 @@ public class Leelaz {
   private PendingResponseHandler buildPendingResponseHandler(
       String command, Runnable handler, QueuedCommand queuedCommand,
       EngineCommandVisibility diagnosticVisibility) {
-    boolean exactLoadSgf = isExactSnapshotLoadSgf(command, handler);
+    boolean exactLoadSgf = isExactSnapshotLoadSgf(command, handler, queuedCommand);
     ReaderStreamBinding responseBinding = queuedCommand.readBoardGmaResponseBinding;
     if (responseBinding == null && handler instanceof EngineRulesResponseHandler) {
       responseBinding = ((EngineRulesResponseHandler) handler).readerBinding;
@@ -15509,10 +15604,13 @@ public class Leelaz {
             || command.startsWith("rectangular_boardsize "));
   }
 
-  private boolean isExactSnapshotLoadSgf(String command, Runnable handler) {
+  /** Asks the command, not the thread: the dispatcher may write what the restore has queued. */
+  private boolean isExactSnapshotLoadSgf(
+      String command, Runnable handler, QueuedCommand queuedCommand) {
     return isTrackedExactSnapshotRestoreCommand(command)
         && handler != NO_OP_RESPONSE_HANDLER
-        && isExactSnapshotRestoreAdmissionContextActive();
+        && queuedCommand != null
+        && isExactSnapshotRestoreAdmissionValid(queuedCommand.restoreAdmission);
   }
 
   private boolean requiresMatchingResponseCommandId(
@@ -15556,7 +15654,7 @@ public class Leelaz {
     if (command != null && command.startsWith("loadsgf ")) {
       return loadSgfResponseCommandIds.getAndIncrement();
     }
-    if (isExactSnapshotLoadSgf(command, handler)) {
+    if (isExactSnapshotLoadSgf(command, handler, queuedCommand)) {
       return loadSgfResponseCommandIds.getAndIncrement();
     }
     if (queuedCommand != null && queuedCommand.positionResponseTimeout != null) {
@@ -16073,6 +16171,7 @@ public class Leelaz {
         failAnalysisStateLineage(handler.queuedCommand);
       }
       try {
+        recordBreadthAnswer(handler, line);
         recordAnalysisConditionResponse(handler, line);
         handler.run();
       } finally {
@@ -16146,6 +16245,9 @@ public class Leelaz {
                   || (matchedPendingHandler == null
                       && (parseResponseCommandId(line) != NO_RESPONSE_COMMAND_ID
                           || hasStrictPendingResponseHandlerAtFront()));
+          if (!ignoreResponse && matchedPendingHandler != null) {
+            recordBreadthAnswer(matchedPendingHandler, line);
+          }
           foregroundRestoreResponseError =
               !ignoreResponse
                   && matchedPendingHandler != null
@@ -18449,7 +18551,6 @@ public class Leelaz {
     private boolean requiresMatchingResponseCommandId;
     private volatile ReaderStreamBinding provenanceBinding;
     private volatile Map<AnalysisCondition, Double> provenanceConditions = Map.of();
-    private volatile GameBreadth changedBreadth;
     private volatile Object provenanceToken;
     private ScoringRestriction pendingScoring;
 
@@ -20773,6 +20874,7 @@ public class Leelaz {
     private ReaderStreamBinding ordinaryAnalysisBinding;
     private final ReaderStreamBinding readBoardGmaResponseBinding;
     private final ExactSnapshotRestoreAdmission restoreAdmission = exactSnapshotRestoreAdmissionContext.get();
+    private final Lizzie.PrimaryEngineSelection admittedPrimary = Lizzie.admittedPrimaryEngine();
     private final LifecycleCompletionClaim completionOwner =
         lifecycleCompletionCommandContext.get() != null
             && lifecycleCompletionCommandContext.get().authority.lifecycleCompletionClaim
@@ -20960,6 +21062,10 @@ public class Leelaz {
 
     private synchronized boolean isCancelledBeforeOutputWrite() {
       return cancellationFailure != null;
+    }
+
+    private synchronized boolean awaitsOutputWrite() {
+      return cancellationFailure == null && !outputWriteStarted;
     }
 
     private synchronized RuntimeException cancellationFailure() {
@@ -23999,6 +24105,7 @@ public class Leelaz {
     }
 
     private void markUnconfirmedCapturedEndpointsUnavailable() {
+      if (authority.lineage.superseded) return;
       if (!authority.isConfirmed(authorityLegConfirmed.get())) {
         authority.markUnavailableIfCurrent();
       }
@@ -24384,23 +24491,25 @@ public class Leelaz {
 
   /**
    * A board synchronization drops the moves of the user and puts them on the engine in a later
-   * round. Until then the engine would choose a move for a position without them.
+   * round, or in a restore of its own if it fails. Until then the engine would choose a move for a
+   * position without them.
    */
   private boolean rejectGeneratedMoveDuringBoardSynchronization() {
     synchronized (initialBoardSynchronizationLock()) {
-      return isInitialBoardSynchronizationActive();
+      return isInitialBoardSynchronizationActive() || missedMoveRestores > 0;
     }
   }
 
   /**
-   * The same rule where a command enters the queue. A move of the user is dropped there, so a
-   * synchronization that begins after the first check must refuse the request for an answer there
-   * too. Board recognition and engine games are left out: they do not expect a refusal.
+   * The same rule where a command enters the queue. A synchronization can begin after the first
+   * check, and then drops a move that another thread, such as board recognition, puts on the board
+   * before the request. The GMA of board recognition and engine games are left out: they do not
+   * expect a refusal.
    */
   private boolean boardSynchronizationRejectsGeneratedMove(
-      String command, ReaderStreamBinding responseBinding) {
+      String command, ReaderStreamBinding responseBinding, QueuedCommandSettlement request) {
     boolean fromUser =
-        manualGenmoveRequestOwner != null
+        request instanceof ManualGenmoveRequest
             || responseBinding == null && readBoardGmaReservation == null;
     return fromUser
         && GtpCommandText.parse(command).playsGeneratedMove()
@@ -25662,12 +25771,19 @@ public class Leelaz {
     for (MoveData move : bestMoves) {
       maxPlayouts = Math.max(maxPlayouts, move.playouts);
     }
+    // In decimals, as the user typed it: 21.6% of 375 is 81, which doubles put slightly higher.
+    BigDecimal minPlayouts =
+        limitVisits
+            ? BigDecimal.valueOf(minVisitsPercent)
+                .multiply(BigDecimal.valueOf(maxPlayouts))
+                .movePointLeft(2)
+            : BigDecimal.ZERO;
     double minWinrate = bestMoves.get(0).winrate - diffWinrate;
     List<MoveData> candidates = new ArrayList<>();
     candidates.add(bestMoves.get(0));
     for (MoveData move : bestMoves.subList(1, bestMoves.size())) {
       if (move.winrate >= minWinrate
-          && (!limitVisits || move.playouts * 100.0 >= minVisitsPercent * maxPlayouts)) {
+          && BigDecimal.valueOf(move.playouts).compareTo(minPlayouts) >= 0) {
         candidates.add(move);
       }
     }
@@ -25728,6 +25844,28 @@ public class Leelaz {
       if (initialBoardSynchronizationDepth > 0) {
         initialBoardSynchronizationDepth--;
       }
+    }
+  }
+
+  /**
+   * From here to {@link #endMissedMoveRestore()} this engine may lack moves of the board. It takes
+   * the moves and the restore that follow, but refuses to choose a move.
+   */
+  void beginMissedMoveRestore() {
+    synchronized (initialBoardSynchronizationLock()) {
+      missedMoveRestores++;
+    }
+  }
+
+  void endMissedMoveRestore() {
+    synchronized (initialBoardSynchronizationLock()) {
+      missedMoveRestores--;
+    }
+  }
+
+  boolean awaitsMissedMoves() {
+    synchronized (initialBoardSynchronizationLock()) {
+      return missedMoveRestores > 0;
     }
   }
 

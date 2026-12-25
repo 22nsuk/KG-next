@@ -22,9 +22,13 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.reflect.Field;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Stream;
 import javax.swing.AbstractButton;
 import javax.swing.SwingUtilities;
 import org.json.JSONException;
@@ -193,6 +197,26 @@ class LeelazEngineRulesProtocolTest {
   }
 
   @Test
+  void engineThatStaysInFrontAfterAFailedSwitchToAGameIsShownAgain() throws Exception {
+    try (Fixture fixture = Fixture.controlledParameters()) {
+      Menu toolbar = fixture.installAnalysisGame();
+      AnsweringEngine front = new AnsweringEngine(fixture.engine, fixture.output, 0.5);
+      front.readAndAnswer();
+      AnsweringEngine silent =
+          new AnsweringEngine(fixture.secondEngine(), fixture.secondOutput, 0.3);
+      Lizzie.setPrimaryEngine(silent.leelaz);
+      Lizzie.frame.clearWRNforGame();
+      Lizzie.frame.restoreWRN();
+      Lizzie.setPrimaryEngine(front.leelaz);
+      Menu.requestBreadthAdmissionRefresh();
+      SwingUtilities.invokeAndWait(() -> {});
+      assertEquals(0.5, front.wrn);
+      assertTrue(Lizzie.config.chkKataEngineWRN);
+      assertParameterToolbar(toolbar, "0", "0.5");
+    }
+  }
+
+  @Test
   void engineThatLeftTheForegroundDuringTheGameGetsItsBreadthBack() throws Exception {
     try (Fixture fixture = Fixture.controlledParameters()) {
       Menu toolbar = fixture.installAnalysisGame();
@@ -241,25 +265,6 @@ class LeelazEngineRulesProtocolTest {
     }
   }
 
-  @ParameterizedTest
-  @CsvSource({"true", "false"})
-  void breadthTheUserSetsIsNotReplacedByTheOneFromBeforeTheGame(boolean duringTheGame)
-      throws Exception {
-    try (Fixture fixture = Fixture.controlledParameters()) {
-      fixture.installAnalysisGame();
-      AnsweringEngine engine = new AnsweringEngine(fixture.engine, fixture.output, 0.5);
-      engine.readAndAnswer();
-      Lizzie.frame.clearWRNforGame();
-      if (duringTheGame) engine.answer();
-      else Lizzie.frame.restoreWRN(); // The engine has not answered the start of the game yet.
-      assertTrue(engine.leelaz.trySetAnalysisWideRootNoise("0.7"));
-      engine.answer();
-      if (duringTheGame) Lizzie.frame.restoreWRN();
-      engine.answer();
-      assertEquals(0.7, engine.wrn);
-    }
-  }
-
   /** The panel leaves the console alone during the game, so its value has to be shown after it. */
   @ParameterizedTest
   @ValueSource(
@@ -287,76 +292,6 @@ class LeelazEngineRulesProtocolTest {
     }
   }
 
-  /** The engine kept the value of the game, so the one from before it still has to come back. */
-  @ParameterizedTest
-  @CsvSource({"true, true", "true, false", "false, true", "false, false"})
-  void breadthTheEngineRefusesDuringTheGameIsNotAChange(
-      boolean answeredInTheGame, boolean anotherGame) throws Exception {
-    try (Fixture fixture = Fixture.controlledParameters()) {
-      Menu toolbar = fixture.installAnalysisGame();
-      AnsweringEngine engine = new AnsweringEngine(fixture.engine, fixture.output, 0.5);
-      engine.readAndAnswer();
-      Lizzie.frame.clearWRNforGame();
-      engine.answer();
-      assertTrue(
-          engine.leelaz.sendRawConsoleCommand("kata-set-param analysisWideRootNoise wide"));
-      if (answeredInTheGame) engine.answer();
-      Lizzie.frame.restoreWRN();
-      if (anotherGame) {
-        Lizzie.frame.clearWRNforGame();
-        engine.answer();
-        assertEquals(0, engine.wrn, "off during the second game");
-        Lizzie.frame.restoreWRN();
-      }
-      engine.answer();
-      assertEquals(0.5, engine.wrn);
-      assertParameterToolbar(toolbar, "0", "0.5");
-      assertTrue(Lizzie.config.chkKataEngineWRN);
-    }
-  }
-
-  /**
-   * An engine that takes one command at a time keeps the change of the user in the queue. The
-   * change can also follow the question that the end of the game asks.
-   */
-  @ParameterizedTest
-  @CsvSource({
-    "0.7, true, false, 0.7",
-    "0.7, false, false, 0.7",
-    "0.7, true, true, 0.7",
-    "0.7, false, true, 0.7",
-    "0, true, false, 0",
-    "0, false, false, 0",
-    "wide, true, false, 0.5",
-    "wide, false, false, 0.5",
-    "wide, true, true, 0.5",
-    "wide, false, true, 0.5"
-  })
-  void breadthStillInTheQueueWhenTheGameEndsIsAnsweredFirst(
-      String value, boolean sentInTheGame, boolean refusesReads, double expected)
-      throws Exception {
-    try (Fixture fixture = Fixture.controlledParameters()) {
-      Menu toolbar = fixture.installAnalysisGame();
-      AnsweringEngine engine = new AnsweringEngine(fixture.engine, fixture.output, 0.5);
-      engine.readAndAnswer();
-      Lizzie.frame.clearWRNforGame();
-      engine.answer();
-      engine.refusesReads = refusesReads;
-      fixture.engine.requireResponseBeforeSend = true;
-      engine.leelaz.sendCommand("name");
-      String sent = fixture.output.toString();
-      String change = "kata-set-param analysisWideRootNoise " + value;
-      if (sentInTheGame) assertTrue(engine.leelaz.sendRawConsoleCommand(change));
-      Lizzie.frame.restoreWRN();
-      if (!sentInTheGame) assertTrue(engine.leelaz.sendRawConsoleCommand(change));
-      assertEquals(sent, fixture.output.toString(), "everything waits for the name");
-      engine.answer();
-      assertEquals(expected, engine.wrn);
-      assertEquals(expected != 0, Lizzie.config.chkKataEngineWRN);
-      assertParameterToolbar(toolbar, "0", expected == 0 ? "0.5" : String.valueOf(expected));
-    }
-  }
-
   @Test
   void breadthSetWhileTheEarlierOneIsOnItsWayBackIsShown() throws Exception {
     try (Fixture fixture = Fixture.controlledParameters()) {
@@ -369,27 +304,6 @@ class LeelazEngineRulesProtocolTest {
       engine.answerNext();
       assertTrue(fixture.output.toString().contains("kata-set-param analysisWideRootNoise 0.5"));
       assertTrue(engine.leelaz.sendRawConsoleCommand("kata-set-param analysisWideRootNoise 0.7"));
-      engine.answer();
-      assertEquals(0.7, engine.wrn);
-      assertParameterToolbar(toolbar, "0", "0.7");
-    }
-  }
-
-  @Test
-  void breadthSetInAGameThatEndsBeforeTheEngineTurnsItOffIsKeptByTheNextOne() throws Exception {
-    try (Fixture fixture = Fixture.controlledParameters()) {
-      Menu toolbar = fixture.installAnalysisGame();
-      AnsweringEngine engine = new AnsweringEngine(fixture.engine, fixture.output, 0.5);
-      engine.readAndAnswer();
-      fixture.engine.requireResponseBeforeSend = true;
-      engine.leelaz.sendCommand("name");
-      Lizzie.frame.clearWRNforGame();
-      assertTrue(engine.leelaz.sendRawConsoleCommand("kata-set-param analysisWideRootNoise 0.7"));
-      Lizzie.frame.restoreWRN();
-      Lizzie.frame.clearWRNforGame();
-      engine.answer();
-      assertEquals(0, engine.wrn, "off during the second game");
-      Lizzie.frame.restoreWRN();
       engine.answer();
       assertEquals(0.7, engine.wrn);
       assertParameterToolbar(toolbar, "0", "0.7");
@@ -417,25 +331,6 @@ class LeelazEngineRulesProtocolTest {
       assertEquals(0.7, next.wrn);
       assertParameterToolbar(toolbar, "0", "0.7");
       next.leelaz.cancelParameterRead();
-    }
-  }
-
-  @Test
-  void breadthTheEngineAcceptsAfterTheNextGameStartedReplacesTheEarlierOne() throws Exception {
-    try (Fixture fixture = Fixture.controlledParameters()) {
-      fixture.installAnalysisGame();
-      AnsweringEngine engine = new AnsweringEngine(fixture.engine, fixture.output, 0.5);
-      engine.readAndAnswer();
-      Lizzie.frame.clearWRNforGame();
-      engine.answer();
-      assertTrue(engine.leelaz.trySetAnalysisWideRootNoise("0.7"));
-      Lizzie.frame.restoreWRN();
-      Lizzie.frame.clearWRNforGame();
-      engine.answer();
-      assertEquals(0, engine.wrn, "off during the second game");
-      Lizzie.frame.restoreWRN();
-      engine.answer();
-      assertEquals(0.7, engine.wrn);
     }
   }
 
@@ -517,36 +412,18 @@ class LeelazEngineRulesProtocolTest {
     }
   }
 
-  @Test
-  void gameStartedBeforeTheLastOneBroughtTheBreadthBackKeepsItsValue() throws Exception {
+  @ParameterizedTest
+  @CsvSource({"true", "false"})
+  void discardedBreadthDoesNotComeBackAfterALaterGame(boolean answered) throws Exception {
     try (Fixture fixture = Fixture.controlledParameters()) {
       fixture.installAnalysisGame();
       AnsweringEngine engine = new AnsweringEngine(fixture.engine, fixture.output, 0.5);
       engine.readAndAnswer();
       Lizzie.frame.clearWRNforGame();
-      Lizzie.frame.restoreWRN();
-      Lizzie.frame.clearWRNforGame();
-      engine.answer();
-      assertEquals(0, engine.wrn, "off during the second game");
-      Lizzie.frame.restoreWRN();
-      Lizzie.frame.clearWRNforGame(); // The value is on its way back this time.
-      engine.answer();
-      assertEquals(0, engine.wrn, "off during the third game");
-      Lizzie.frame.restoreWRN();
-      engine.answer();
-      assertEquals(0.5, engine.wrn);
-    }
-  }
-
-  @Test
-  void discardedBreadthDoesNotComeBackAfterALaterGame() throws Exception {
-    try (Fixture fixture = Fixture.controlledParameters()) {
-      fixture.installAnalysisGame();
-      AnsweringEngine engine = new AnsweringEngine(fixture.engine, fixture.output, 0.5);
-      engine.readAndAnswer();
-      Lizzie.frame.clearWRNforGame();
-      engine.answer();
+      if (answered) engine.answer();
+      else engine.answerNext(); // The command that turns it off is written now.
       Lizzie.frame.discardWRNRestoreSnapshot();
+      engine.answer();
       Lizzie.frame.clearWRNforGame();
       engine.answer();
       Lizzie.frame.restoreWRN();
@@ -572,22 +449,6 @@ class LeelazEngineRulesProtocolTest {
   }
 
   @Test
-  void breadthConfirmedBeforeTheGameComesBackWhenTheEngineRefusesTheQuestion() throws Exception {
-    try (Fixture fixture = Fixture.controlledParameters()) {
-      fixture.installAnalysisGame();
-      AnsweringEngine engine = new AnsweringEngine(fixture.engine, fixture.output, 0.5);
-      engine.readAndAnswer();
-      engine.refusesReads = true;
-      Lizzie.frame.clearWRNforGame();
-      engine.answer();
-      assertEquals(0, engine.wrn);
-      Lizzie.frame.restoreWRN();
-      engine.answer();
-      assertEquals(0.5, engine.wrn);
-    }
-  }
-
-  @Test
   void processStartedDuringTheGameKeepsItsStartupBreadth() throws Exception {
     try (Fixture fixture = Fixture.controlledParameters()) {
       fixture.installAnalysisGame();
@@ -602,6 +463,373 @@ class LeelazEngineRulesProtocolTest {
     }
   }
 
+  /** What the user can send; {@code value} is null if the engine refuses it. */
+  private enum BreadthChange {
+    NUMBER("kata-set-param analysisWideRootNoise 0.7", 0.7),
+    ANOTHER_NUMBER("kata-set-param analysisWideRootNoise 0.3", 0.3),
+    ZERO("kata-set-param analysisWideRootNoise 0", 0.0),
+    ONLY_THE_ENGINE_CAN_TELL("kata-set-params {\"analysisWideRootNoise\":0.9}", 0.9),
+    REFUSED("kata-set-param analysisWideRootNoise wide", null);
+
+    private final String command;
+    private final Double value;
+
+    BreadthChange(String command, Double value) {
+      this.command = command;
+      this.value = value;
+    }
+  }
+
+  private enum RefusedQuestions {
+    NONE,
+    ALL,
+    FIRST,
+    EVERY_OTHER;
+
+    private boolean refuses(int question) {
+      return switch (this) {
+        case NONE -> false;
+        case ALL -> true;
+        case FIRST -> question == 0;
+        case EVERY_OTHER -> question % 2 == 1;
+      };
+    }
+  }
+
+  /**
+   * One order of game starts, game ends, changes and analyses. The engine is silent after the events from
+   * {@code silentFrom} up to {@code silentTo}; a negative start stands for one answer per event.
+   */
+  private record BreadthCase(
+      List<Object> events,
+      int silentFrom,
+      int silentTo,
+      RefusedQuestions refused,
+      boolean readBeforeTheGames,
+      boolean oneCommandAtATime) {
+    private static final String START = "start";
+    private static final String END = "end";
+    private static final String ANALYZE = "analyze";
+
+    /** Ends a game and goes on with it as an analysis game, for which the breadth stays on. */
+    private static final String GO_ON = "go on";
+
+    private static List<BreadthCase> all(int games) {
+      List<List<Object>> orders = new ArrayList<>();
+      List<List<Object>> withAnalysis = new ArrayList<>();
+      List<Object> onlyGames = new ArrayList<>();
+      for (int game = 0; game < games; game++) onlyGames.addAll(List.of(START, END));
+      orders.add(onlyGames);
+      addWithAnalysis(onlyGames, withAnalysis);
+      for (int first = 0; first <= onlyGames.size(); first++) {
+        for (BreadthChange change : BreadthChange.values()) {
+          List<Object> one = new ArrayList<>(onlyGames);
+          one.add(first, change);
+          orders.add(one);
+          addWithAnalysis(one, withAnalysis);
+          for (int second = first + 1; second <= one.size(); second++) {
+            for (BreadthChange next : BreadthChange.values()) {
+              List<Object> two = new ArrayList<>(one);
+              two.add(second, next);
+              orders.add(two);
+            }
+          }
+        }
+      }
+      orders.addAll(withAnalysis);
+      List<BreadthCase> cases = new ArrayList<>();
+      for (List<Object> order : orders) {
+        for (int from = -1; from <= order.size(); from++) {
+          for (int to = from <= 0 ? 0 : from + 1; to <= order.size(); to++) {
+            if (from < 0 && to > 0) break;
+            for (RefusedQuestions refused : RefusedQuestions.values()) {
+              for (int option = 0; option < 4; option++) {
+                cases.add(
+                    new BreadthCase(
+                        order, from, to, refused, (option & 1) == 0, (option & 2) == 0));
+              }
+            }
+          }
+        }
+      }
+      return cases;
+    }
+
+    private static void addWithAnalysis(List<Object> order, List<List<Object>> orders) {
+      for (int place = 0; place <= order.size(); place++) {
+        for (String analysis : List.of(ANALYZE, GO_ON)) {
+          List<Object> more = new ArrayList<>(order);
+          more.add(place, analysis);
+          orders.add(more);
+        }
+      }
+    }
+
+    private void run() throws Exception {
+      try (Fixture fixture = Fixture.controlledParameters()) {
+        Menu toolbar = fixture.installAnalysisGame();
+        Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
+        AnsweringEngine engine = new AnsweringEngine(fixture.engine, fixture.output, 0.5);
+        if (readBeforeTheGames) engine.readAndAnswer();
+        engine.refusedQuestions = refused;
+        engine.questions = 0;
+        fixture.engine.requireResponseBeforeSend = oneCommandAtATime;
+        double own = 0.5;
+        boolean told = readBeforeTheGames;
+        boolean changedInTheGame = false;
+        boolean off = false;
+        boolean showsTheEnd = false;
+        for (int event = 0; event < events.size(); event++) {
+          Object next = events.get(event);
+          if (next == START) {
+            changedInTheGame = false;
+            off = true;
+            showsTheEnd = false;
+            Lizzie.frame.isAnaPlayingAgainstLeelaz = true;
+            Lizzie.frame.clearWRNforGame();
+          } else if (next == END) {
+            showsTheEnd |= off;
+            off = false;
+            Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
+            Lizzie.frame.restoreWRN();
+          } else if (next == ANALYZE) {
+            engine.leelaz.ponder();
+          } else if (next == GO_ON) {
+            showsTheEnd |= off;
+            off = false;
+            Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
+            Lizzie.frame.restoreWRN();
+            Lizzie.frame.isAnaPlayingAgainstLeelaz = true;
+            engine.leelaz.ponder();
+          } else {
+            BreadthChange change = (BreadthChange) next;
+            showsTheEnd = false;
+            assertTrue(engine.leelaz.sendRawConsoleCommand(change.command));
+            if (change.value != null) {
+              own = change.value;
+              told = change != BreadthChange.ONLY_THE_ENGINE_CAN_TELL;
+              changedInTheGame = true;
+            }
+          }
+          if (silentFrom < 0) {
+            if (engine.hasQuestion()) engine.answerNext();
+          } else if (event < silentFrom || event >= silentTo) {
+            engine.answer();
+            if (next == ANALYZE || next == GO_ON) assertTrue(engine.analyzes, "still analyzes");
+            if (!off) {
+              assertEquals(own, engine.wrn, "between games");
+            } else if (changedInTheGame) {
+              assertEquals(own, engine.wrn, "the user changed it in this game");
+            } else if (refused == RefusedQuestions.NONE || told) {
+              assertEquals(0, engine.wrn, "off in a game");
+            } else if (refused == RefusedQuestions.ALL) {
+              assertEquals(own, engine.wrn, "nobody could bring it back");
+            }
+          }
+        }
+        engine.answer();
+        assertEquals(own, engine.wrn, "as if there had been no game");
+        Object last = events.isEmpty() ? null : events.get(events.size() - 1);
+        if (last == ANALYZE || last == GO_ON) assertTrue(engine.analyzes, "still analyzes");
+        if (showsTheEnd && (refused == RefusedQuestions.NONE || told)) {
+          assertEquals(own != 0, Lizzie.config.chkKataEngineWRN);
+          if (own != 0) assertEquals(own, Double.parseDouble(toolbar.txtWRN.getText()));
+        }
+      }
+    }
+  }
+
+  /**
+   * After any games the engine has the last value that it accepted from the user, and an analysis
+   * that was started last still runs. All orders of the games with up to two changes, or with one
+   * change and one analysis, are combined with silences of the engine and refused questions; a part
+   * of them runs here, and all with {@code -Dbreadth.cases.step=1}.
+   */
+  @ParameterizedTest
+  @ValueSource(ints = {0, 1, 2, 3})
+  void gamesLeaveTheBreadthAsIfThereHadBeenNone(int games) {
+    List<BreadthCase> cases = BreadthCase.all(games);
+    int step = Integer.getInteger("breadth.cases.step", List.of(7, 23, 101, 307).get(games));
+    List<String> failures = new ArrayList<>();
+    for (int index = 0; index < cases.size(); index += step) {
+      try {
+        cases.get(index).run();
+      } catch (Exception | AssertionError failure) {
+        failures.add(cases.get(index) + ": " + failure.getMessage());
+      }
+    }
+    System.out.println(
+        games + " games: every " + step + " of " + cases.size() + ", failed " + failures.size());
+    assertTrue(
+        failures.isEmpty(),
+        () -> failures.size() + " failed, first "
+            + String.join("\n", failures.subList(0, Math.min(5, failures.size()))));
+  }
+
+  /** The start runs in the background, so the game can be over before the second engine's turn. */
+  @Test
+  void gameThatEndsWhileItStillStartsLeavesTheSecondEngineAlone() throws Exception {
+    Leelaz previousSecond = Lizzie.leelaz2;
+    try (Fixture fixture = Fixture.controlledParameters()) {
+      fixture.installAnalysisGame();
+      HeldOutput output = new HeldOutput();
+      fixture.engine.installFreshCommandOutputForTest(output);
+      AnsweringEngine first = new AnsweringEngine(fixture.engine, output, 0.5);
+      first.readAndAnswer();
+      AnsweringEngine second =
+          new AnsweringEngine(fixture.secondEngine(), fixture.secondOutput, 0.3);
+      second.readAndAnswer();
+      Lizzie.leelaz2 = second.leelaz;
+      Lizzie.config.extraMode = ExtraMode.Double_Engine;
+      output.held = true;
+      Thread start = new Thread(Lizzie.frame::clearWRNforGame);
+      start.start();
+      assertTrue(output.reached.await(10, TimeUnit.SECONDS));
+      SwingUtilities.invokeAndWait(
+          () -> {
+            Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
+            Lizzie.frame.restoreWRN();
+          });
+      output.release.countDown();
+      start.join(10_000);
+      assertFalse(start.isAlive());
+      first.answer();
+      second.answer();
+      assertEquals(0.5, first.wrn);
+      assertEquals(0.3, second.wrn);
+      assertEquals(0.3, second.leelaz.confirmedAnalysisWideRootNoise());
+    } finally {
+      Lizzie.leelaz2 = previousSecond;
+    }
+  }
+
+  @Test
+  void analysisStartedRightAfterAGameGoesOnInBothEngines() throws Exception {
+    Leelaz previousSecond = Lizzie.leelaz2;
+    try (Fixture fixture = Fixture.controlledParameters()) {
+      fixture.installAnalysisGame();
+      AnsweringEngine first = new AnsweringEngine(fixture.engine, fixture.output, 0.5);
+      AnsweringEngine second =
+          new AnsweringEngine(fixture.secondEngine(), fixture.secondOutput, 0.3);
+      Lizzie.leelaz2 = second.leelaz;
+      Lizzie.config.extraMode = ExtraMode.Double_Engine;
+      Lizzie.frame.clearWRNforGame();
+      first.answer();
+      second.answer();
+      assertEquals(0, first.wrn);
+      assertEquals(0, second.wrn);
+      Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
+      Lizzie.frame.restoreWRN();
+      first.leelaz.ponder();
+      first.answer();
+      second.answer();
+      assertEquals(0.5, first.wrn);
+      assertEquals(0.3, second.wrn);
+      assertTrue(first.analyzes);
+      assertTrue(second.analyzes);
+    } finally {
+      Lizzie.leelaz2 = previousSecond;
+    }
+  }
+
+  private static final class HeldOutput extends ByteArrayOutputStream {
+    private final CountDownLatch reached = new CountDownLatch(1);
+    private final CountDownLatch release = new CountDownLatch(1);
+    private volatile boolean held;
+
+    @Override
+    public void flush() throws IOException {
+      if (!held) return;
+      reached.countDown();
+      try {
+        if (!release.await(10, TimeUnit.SECONDS)) throw new IOException("still held");
+      } catch (InterruptedException interrupted) {
+        throw new IOException(interrupted);
+      }
+    }
+  }
+
+  @Test
+  void gameThatIsOverBeforeItsBackgroundStartLeavesTheBreadthAlone() throws Exception {
+    try (Fixture fixture = Fixture.controlledParameters()) {
+      fixture.installAnalysisGame();
+      AnsweringEngine engine = new AnsweringEngine(fixture.engine, fixture.output, 0.5);
+      engine.readAndAnswer();
+      Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
+      Lizzie.frame.restoreWRN();
+      Lizzie.frame.clearWRNforGame();
+      engine.answer();
+      assertEquals(0.5, engine.wrn);
+      assertTrue(Lizzie.config.chkKataEngineWRN);
+    }
+  }
+
+  @Test
+  void lateStartOfAnEarlierGameDoesNotTakeOverTheNextOne() throws Exception {
+    try (Fixture fixture = Fixture.controlledParameters()) {
+      fixture.installAnalysisGame();
+      AnsweringEngine engine = new AnsweringEngine(fixture.engine, fixture.output, 0.5);
+      engine.readAndAnswer();
+      AnalysisGameBreadth earlier = new AnalysisGameBreadth(Stream.of(engine.leelaz));
+      AnalysisGameBreadth next = new AnalysisGameBreadth(Stream.of(engine.leelaz));
+      next.turnOff();
+      earlier.end(null);
+      earlier.turnOff();
+      engine.answer();
+      assertEquals(0, engine.wrn, "off in the next game");
+      next.end(null);
+      engine.answer();
+      assertEquals(0.5, engine.wrn);
+    }
+  }
+
+  /** The queue can move on in the moment between an answer and the note of what it says. */
+  @Test
+  void breadthGoesOffAlthoughTheAnswerIsStillBeingRead() throws Exception {
+    try (Fixture fixture = Fixture.controlledParameters()) {
+      fixture.installAnalysisGame();
+      AnsweringEngine engine = new AnsweringEngine(fixture.engine, fixture.output, 0.5);
+      Lizzie.frame.clearWRNforGame();
+      Field process = Leelaz.class.getDeclaredField("readerStreamBinding");
+      process.setAccessible(true);
+      Thread reader = new Thread(engine::answerNext);
+      synchronized (process.get(engine.leelaz)) {
+        reader.start();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (reader.getState() != Thread.State.BLOCKED) {
+          assertTrue(System.nanoTime() < deadline);
+          Thread.sleep(1);
+        }
+        engine.leelaz.sendCommand("name");
+      }
+      reader.join(10_000);
+      assertFalse(reader.isAlive());
+      engine.answer();
+      assertEquals(0, engine.wrn);
+    }
+  }
+
+  /** Another command would stop an analysis that is already running. */
+  @Test
+  void breadthGoesOffAheadOfTheCommandsThatStartTheGame() throws Exception {
+    try (Fixture fixture = Fixture.controlledParameters()) {
+      fixture.installAnalysisGame();
+      AnsweringEngine engine = new AnsweringEngine(fixture.engine, fixture.output, 0.5);
+      Lizzie.frame.clearWRNforGame();
+      engine.leelaz.sendCommand("name");
+      assertEquals(1, engine.lines().length, "waits for the value to bring back");
+      engine.answer();
+      List<String> commands =
+          Stream.of(engine.lines()).map(line -> line.replaceFirst("^\\d+ ", "")).toList();
+      assertEquals(
+          List.of(
+              "kata-get-param analysisWideRootNoise",
+              "kata-set-param analysisWideRootNoise 0",
+              "name"),
+          commands.subList(0, 3));
+    }
+  }
+
   /** KataGo's side of the two parameters: it answers in the order the commands were written. */
   private static final class AnsweringEngine {
     private static final double DEFAULT_WRN = 0.04;
@@ -611,6 +839,11 @@ class LeelazEngineRulesProtocolTest {
     private int answered;
     private boolean refusesReads;
     private boolean refusesWrites;
+    private RefusedQuestions refusedQuestions = RefusedQuestions.NONE;
+    private int questions;
+
+    /** Any further command stops an analysis. */
+    private boolean analyzes;
 
     private AnsweringEngine(Leelaz leelaz, ByteArrayOutputStream output, double wrn) {
       this.leelaz = leelaz;
@@ -623,21 +856,44 @@ class LeelazEngineRulesProtocolTest {
       answer();
     }
 
+    /** Answers until nothing is left to send; another thread sends what the event thread queues. */
     private void answer() throws Exception {
-      while (answered < lines().length) answerNext();
-      SwingUtilities.invokeAndWait(() -> {});
-      SwingUtilities.invokeAndWait(() -> {});
-      while (answered < lines().length) answerNext();
-      SwingUtilities.invokeAndWait(() -> {});
+      do {
+        while (hasQuestion()) answerNext();
+        SwingUtilities.invokeAndWait(() -> {});
+        SwingUtilities.invokeAndWait(() -> {});
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!hasQuestion() && isSending()) {
+          assertTrue(System.nanoTime() < deadline, "the queue is stuck");
+          Thread.sleep(1);
+        }
+      } while (hasQuestion());
+    }
+
+    private boolean isSending() throws ReflectiveOperationException {
+      Field scheduled = Leelaz.class.getDeclaredField("eventDispatchCommandScheduled");
+      Field queued = Leelaz.class.getDeclaredField("cmdQueue");
+      scheduled.setAccessible(true);
+      queued.setAccessible(true);
+      Collection<?> commands = (Collection<?>) queued.get(leelaz);
+      synchronized (commands) {
+        return !commands.isEmpty() || ((AtomicBoolean) scheduled.get(leelaz)).get();
+      }
+    }
+
+    private boolean hasQuestion() {
+      return answered < lines().length;
     }
 
     private void answerNext() {
       String line = lines()[answered++].trim();
       String id = line.replaceFirst("^(\\d*).*$", "$1");
       String[] words = line.substring(id.length()).trim().split(" ");
+      analyzes = words[0].equals("kata-analyze");
       boolean breadth = words.length > 1 && words[1].equals("analysisWideRootNoise");
       boolean read = words[0].equals("kata-get-param");
       boolean refused = read ? refusesReads : refusesWrites;
+      if (read && breadth && refusedQuestions.refuses(questions++)) refused = true;
       try {
         Double set = null;
         if (words[0].equals("kata-set-param") && breadth) {
@@ -658,9 +914,10 @@ class LeelazEngineRulesProtocolTest {
           (refused ? "?" : "=") + id + " " + value);
     }
 
+    /** The complete lines: a command reaches the output byte by byte. */
     private String[] lines() {
       String written = output.toString();
-      return written.isEmpty() ? new String[0] : written.split("\\R");
+      return written.substring(0, written.lastIndexOf('\n') + 1).lines().toArray(String[]::new);
     }
   }
 
@@ -1451,6 +1708,9 @@ class LeelazEngineRulesProtocolTest {
 
     @Override
     public void refresh() {}
+
+    @Override
+    public void clearSelectImage() {}
   }
 
   private static final class SilentGtpConsole extends GtpConsolePane {

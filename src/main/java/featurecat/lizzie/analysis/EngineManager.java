@@ -120,6 +120,55 @@ public class EngineManager {
     }
   }
 
+  /**
+   * Runs one step that changes the authority under the selection. A presentation keeps the
+   * authority and may need the selection, so on contention this releases the selection before it
+   * waits, and then starts over: {@code change} checks everything it relies on itself.
+   */
+  private static <T> T changeEngineAuthority(Supplier<T> change) {
+    assert !holdsEngineSelection() || Lizzie.ownsEngineAuthority()
+        : "authority change nested in a plain selection block";
+    AtomicReference<T> result = new AtomicReference<>();
+    while (true) {
+      synchronized (ENGINE_SELECTION_STATE_LOCK) {
+        if (Lizzie.tryChangeEngineAuthority(() -> result.set(change.get()))) return result.get();
+      }
+      Lizzie.awaitEngineAuthority();
+    }
+  }
+
+  /**
+   * A lock whose holder may play a move on the board, and wait for the board and for PRIMARY. The
+   * owner of either therefore must not wait for it: a command that needs it is left to the
+   * dispatcher.
+   */
+  static final class BeforePrimaryLock extends ReentrantLock {
+    @Override
+    public void lock() {
+      assert isHeldByCurrentThread() || !ownsBoardOrPrimary()
+          : "the owner of the board or of PRIMARY waits for a lock that comes before it";
+      super.lock();
+    }
+  }
+
+  static boolean ownsBoardOrPrimary() {
+    Board board = Lizzie.board;
+    return Lizzie.ownsPrimaryEngine() || (board != null && Thread.holdsLock(board));
+  }
+
+  /** Enters the analysis fence unless another thread is in it. */
+  static boolean tryEnterAnalysisOutput() {
+    return ENGINE_GAME_ANALYSIS_OUTPUT_MUTATION_LOCK.tryLock();
+  }
+
+  static void enterAnalysisOutput() {
+    ENGINE_GAME_ANALYSIS_OUTPUT_MUTATION_LOCK.lock();
+  }
+
+  static void leaveAnalysisOutput() {
+    ENGINE_GAME_ANALYSIS_OUTPUT_MUTATION_LOCK.unlock();
+  }
+
   /** A step for one of the two engines: only the first engine is PRIMARY. */
   private static <T> T changeSelection(boolean main, Supplier<T> change) {
     if (main) return changePrimarySelection(change);
@@ -154,14 +203,14 @@ public class EngineManager {
   }
 
   /** Serializes token-checked engine-game UI terminal/preparing presentations. */
-  private static final ReentrantLock ENGINE_GAME_UI_MUTATION_LOCK = new ReentrantLock();
+  private static final ReentrantLock ENGINE_GAME_UI_MUTATION_LOCK = new BeforePrimaryLock();
 
   /**
    * Orders legacy ordinary-analysis side effects before or after engine-game admission without
    * holding the selection monitor across board, UI, or engine work.
    */
   private static final ReentrantLock ENGINE_GAME_ANALYSIS_OUTPUT_MUTATION_LOCK =
-      new ReentrantLock();
+      new BeforePrimaryLock();
   private static boolean ordinaryAnalysisOutputMutationInProgress;
 
   /** Exact failed incarnations remain unavailable for selection until their blocking stop ends. */
@@ -365,7 +414,7 @@ public class EngineManager {
         ConcurrentHashMap.newKeySet();
     private final AtomicBoolean physicalRequestWatchdogScheduled = new AtomicBoolean();
     private final AtomicBoolean physicalRequestWatchdogRun = new AtomicBoolean();
-    final ReentrantLock mutationLock = new ReentrantLock();
+    final ReentrantLock mutationLock = new BeforePrimaryLock();
     private final Set<Thread> workers = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean rollbackStarted = new AtomicBoolean();
     private final AtomicBoolean rollbackFinished = new AtomicBoolean();
@@ -4174,8 +4223,8 @@ public class EngineManager {
                 }
               };
         } else if (engineDt == selectedSecondaryData) {
+          // Only the first start of a primary engine sets the komi of the board and of new games.
           e.preload = true;
-          e.firstLoad = true;
         }
       }
       if (engineList != null) {
@@ -4527,27 +4576,22 @@ public class EngineManager {
       previousEngines.get(i).setRemovedFromCatalog(!matched[i]);
     }
 
-    Leelaz removedPrimary;
-    EngineSwitchUiSnapshot cancelledSelection = null;
-    synchronized (ENGINE_SELECTION_STATE_LOCK) {
-      if (!canInstallCatalog(generation)) return;
+    AtomicReference<Leelaz> removedPrimary = new AtomicReference<>();
+    AtomicReference<EngineSwitchUiSnapshot> cancelledSelection = new AtomicReference<>();
+    boolean installable = changeEngineAuthority(() -> {
+      if (!canInstallCatalog(generation)) return false;
       Leelaz primary = Lizzie.leelaz;
       int primarySlot = slotIn(refreshedEngines, primary);
-      removedPrimary = !isEmpty && primarySlot < 0 ? primary : null;
-      if (removedPrimary == null) {
-        Lizzie.runWithEngineAuthorityMutation(
-            () -> {
-              engineList = refreshedEngines;
-              // One that was turned off is still in its field, but only an engine in use has a number.
-              if (primarySlot >= 0 && !isEmpty) {
-                currentEngineNo = primarySlot;
-                engineNo = primarySlot;
-              }
-              currentEngineNo2 =
-                  isSecondaryInUse() ? slotIn(refreshedEngines, Lizzie.leelaz2) : -1;
-              catalogInstalled(generation);
-              return null;
-            });
+      removedPrimary.set(!isEmpty && primarySlot < 0 ? primary : null);
+      if (removedPrimary.get() == null) {
+        engineList = refreshedEngines;
+        // One that was turned off is still in its field, but only an engine in use has a number.
+        if (primarySlot >= 0 && !isEmpty) {
+          currentEngineNo = primarySlot;
+          engineNo = primarySlot;
+        }
+        currentEngineNo2 = isSecondaryInUse() ? slotIn(refreshedEngines, Lizzie.leelaz2) : -1;
+        catalogInstalled(generation);
         for (int i = 0; i < previousEngines.size(); i++) {
           if (!matched[i]) removedEngines.add(previousEngines.get(i));
         }
@@ -4557,15 +4601,17 @@ public class EngineManager {
       if (pending != null
           && pending.targetEngine.isBenchmark()
           && slotIn(refreshedEngines, pending.targetEngine) < 0) {
-        cancelledSelection = cancelPendingBenchmarkSelection(pending);
+        cancelledSelection.set(cancelPendingBenchmarkSelection(pending));
       }
-    }
-    publishEngineSwitchUiState(cancelledSelection);
+      return true;
+    });
+    if (!installable) return;
+    publishEngineSwitchUiState(cancelledSelection.get());
     for (int i = 0; i < previousEngines.size(); i++) {
       if (!matched[i]) previousEngines.get(i).cancelBenchmark();
     }
     // Only after the work of removed entries is cancelled: the rebuild may wait for the primary.
-    if (removedPrimary != null) {
+    if (removedPrimary.get() != null) {
       updateEnginesInTurn();
       return;
     }
@@ -6644,34 +6690,32 @@ public class EngineManager {
       Leelaz previousEngine,
       int previousIndex,
       Leelaz targetEngine) {
-    synchronized (ENGINE_SELECTION_STATE_LOCK) {
-      return Lizzie.runWithEngineAuthorityMutation(
-          () -> {
-            if (failedRollbackRecovery.get() != null
-                || (targetEngine != null
-                    && (targetEngine.isRemovedFromCatalog()
-                        || FAILED_ENGINE_QUARANTINES.containsKey(targetEngine)))) {
-              return null;
-            }
-            EngineSwitchTransaction transaction =
-                new EngineSwitchTransaction(
-                    main,
-                    targetIndex,
-                    previousEngine,
-                    previousIndex,
-                    targetEngine,
-                    Lizzie.board,
-                    engineList);
-            if (!engineSwitchTransaction.compareAndSet(null, transaction)) return null;
-            owedReplacement = null;
-            return transaction;
-          });
-    }
+    return changeEngineAuthority(
+        () -> {
+          if (failedRollbackRecovery.get() != null
+              || (targetEngine != null
+                  && (targetEngine.isRemovedFromCatalog()
+                      || FAILED_ENGINE_QUARANTINES.containsKey(targetEngine)))) {
+            return null;
+          }
+          EngineSwitchTransaction transaction =
+              new EngineSwitchTransaction(
+                  main,
+                  targetIndex,
+                  previousEngine,
+                  previousIndex,
+                  targetEngine,
+                  Lizzie.board,
+                  engineList);
+          if (!engineSwitchTransaction.compareAndSet(null, transaction)) return null;
+          owedReplacement = null;
+          return transaction;
+        });
   }
 
   private EngineSwitchTransaction tryBeginEngineSwitchTransaction(
       boolean main, int targetIndex, Leelaz targetEngine) {
-    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+    return changeEngineAuthority(() -> {
       if (awaitsSavedCatalog()) return null;
       return tryBeginEngineSwitchTransaction(
           main,
@@ -6679,7 +6723,7 @@ public class EngineManager {
           main ? Lizzie.leelaz : Lizzie.leelaz2,
           main ? currentEngineNo : currentEngineNo2,
           targetEngine);
-    }
+    });
   }
 
   private boolean isCurrentEngineSwitchTransaction(EngineSwitchTransaction transaction) {
@@ -7704,6 +7748,8 @@ public class EngineManager {
         clearFailedRollbackRecovery(recovery);
         return;
       }
+      // An empty board may still have the komi of the engine that failed.
+      recovery.board.takeEngineKomi(recovery.engine.orikomi);
       synchronization =
           InitialEngineStartupSynchronization.captureRollback(
               recovery.engine, recovery.board, recovery.resumePonder, recovery.lifecycleOwner);
@@ -7797,6 +7843,8 @@ public class EngineManager {
       String failureDetail) {
     Runnable rollbackRuntimeStop = null;
     boolean recoveryCompleted = false;
+    // Begins before the primary is back, so it asks the secondary for no move in between.
+    recovery.engine.beginMissedMoveRestore();
     try {
       if (!isCurrentFailedRollbackRecovery(recovery)) {
         return;
@@ -7820,7 +7868,8 @@ public class EngineManager {
                   && !Lizzie.config.notStartPondering;
           Lizzie.initializeAfterVersionCheck(false, recovery.engine, recovery.resumePonder);
           // A deferred capability probe cannot write until this completion claim releases its
-          // endpoints. Keep output quarantined until that later physical analysis write.
+          // endpoints, and the dispatcher may not have written yet what it was left. Keep output
+          // quarantined until that later physical analysis write.
           if (!completeFailedRollbackRecovery(
               recovery, requireFreshOwner && !recovery.engine.isInitializationAnalysisDeferred())) {
             throw new IllegalStateException(
@@ -7856,9 +7905,50 @@ public class EngineManager {
           if (rollbackRuntimeStop != null) {
             dispatchFailedEngineStop(rollbackRuntimeStop, recovery.failedSnapshot.token);
           }
+          boolean restoreSecondary = recoveryCompleted;
+          runFailedSwitchCleanup(
+              () -> restoreSecondaryAfterFailedPrimary(recovery, restoreSecondary));
         }
       }
     }
+  }
+
+  /**
+   * The secondary got no moves since the switch of the primary began. The previous primary has been
+   * restored without it, so that it comes back even if the secondary refuses the position.
+   */
+  private static void restoreSecondaryAfterFailedPrimary(
+      FailedRollbackRecovery recovery, boolean recovered) {
+    Leelaz primary = recovery.engine;
+    boolean handedOver = false;
+    try {
+      synchronized (recovery.board) {
+        Leelaz secondary = secondaryInUse();
+        if (!recovered
+            || secondary == null
+            || secondary == primary
+            || Lizzie.board != recovery.board
+            || Lizzie.leelaz != primary) {
+          return;
+        }
+        handedOver = true;
+        recovery.board.resendMoveToEachEngine(primary, secondary, primary::endMissedMoveRestore);
+      }
+    } finally {
+      if (!handedOver) primary.endMissedMoveRestore();
+    }
+  }
+
+  /** The secondary that follows the board, or null. */
+  private static Leelaz secondaryInUse() {
+    Leelaz secondary =
+        Lizzie.config != null && Lizzie.config.isDoubleEngineMode() ? Lizzie.leelaz2 : null;
+    return secondary != null
+            && secondary.hasGtpCapability()
+            && secondary.isStarted()
+            && secondary.isLoaded()
+        ? secondary
+        : null;
   }
 
   private void failRecoveredPrimaryFinalInitialization(
@@ -11917,21 +12007,18 @@ public class EngineManager {
     if (awaitsSavedCatalog()) return Optional.empty();
     // Outside the lock: a save holds its own monitor while it writes, and does not take this lock.
     EngineData saved = EngineThreadPolicy.findSavedEntry(requested.id);
-    EngineSwitchTransaction transaction = null;
-    boolean selectedOnOtherSide;
-    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+    AtomicBoolean selectedOnOtherSide = new AtomicBoolean();
+    EngineSwitchTransaction transaction = changeEngineAuthority(() -> {
       int slot = 0;
       int count = engineList == null ? 0 : engineList.size();
       while (slot < count && !isSameEngineProcess(engineList.get(slot), requested)) slot++;
-      if (slot == count || !isSameEngineProcess(engineList.get(slot), saved)) {
-        return Optional.empty();
-      }
-      selectedOnOtherSide = isSameEngineSelection(slot, isMain);
-      if (!selectedOnOtherSide) {
-        transaction = tryBeginEngineSwitchTransaction(isMain, slot, engineList.get(slot));
-      }
-    }
-    if (selectedOnOtherSide) showSameEngineSelection();
+      if (slot == count || !isSameEngineProcess(engineList.get(slot), saved)) return null;
+      selectedOnOtherSide.set(isSameEngineSelection(slot, isMain));
+      return selectedOnOtherSide.get()
+          ? null
+          : tryBeginEngineSwitchTransaction(isMain, slot, engineList.get(slot));
+    });
+    if (selectedOnOtherSide.get()) showSameEngineSelection();
     return transaction == null
         ? Optional.empty()
         : startSubmittedEngineSwitch(transaction, false, null);
@@ -11942,12 +12029,11 @@ public class EngineManager {
    *
    * <p>The retained reservation is accepted only for the current foreground engine. It allows the
    * same new-game flow to deepen its lifecycle reservation without weakening exclusion against any
-   * unrelated task.
+   * unrelated task. The game must wait for the switch of the returned snapshot.
    */
-  public boolean switchEngineIfAvailable(
+  public Optional<EngineSwitchUiSnapshot> switchEngineTrackedIfAvailable(
       int index, boolean isMain, Leelaz.EngineModeReservation retainedForegroundReservation) {
-    return submitEngineSwitchIfAvailable(index, isMain, true, retainedForegroundReservation)
-        .isPresent();
+    return submitEngineSwitchIfAvailable(index, isMain, true, retainedForegroundReservation);
   }
 
   private boolean switchEngineIfAvailable(int index, boolean isMain, boolean showConflict) {
@@ -11989,14 +12075,16 @@ public class EngineManager {
         return Optional.empty();
       }
     }
-    EngineSwitchTransaction transaction;
+    AtomicBoolean requested = new AtomicBoolean();
     // A refresh installs its list under this lock, so the number still names the target here.
-    synchronized (ENGINE_SELECTION_STATE_LOCK) {
-      if (!canUseCatalog(catalog) || isSameEngineSelection(index, isMain)) return Optional.empty();
+    EngineSwitchTransaction transaction = changeEngineAuthority(() -> {
+      if (!canUseCatalog(catalog) || isSameEngineSelection(index, isMain)) return null;
       Leelaz submittedTarget = catalog.get(index);
-      if (submittedTarget == null) return Optional.empty();
-      transaction = tryBeginEngineSwitchTransaction(isMain, index, submittedTarget);
-    }
+      if (submittedTarget == null) return null;
+      requested.set(true);
+      return tryBeginEngineSwitchTransaction(isMain, index, submittedTarget);
+    });
+    if (!requested.get()) return Optional.empty();
     if (transaction == null) {
       if (showConflict) {
         showForegroundEngineLeaseInUse();
@@ -12257,6 +12345,14 @@ public class EngineManager {
     return true;
   }
 
+  /** Whether a switch stopped this engine for another one, which gets the board in its place. */
+  static boolean isStoppedForSwitch(Leelaz engine) {
+    EngineManager manager = Lizzie.engineManager;
+    EngineSwitchTransaction transaction =
+        manager == null ? null : manager.engineSwitchTransaction.get();
+    return transaction != null && transaction.previousEngine == engine && !engine.isStarted();
+  }
+
   private static void cancelAndReapBenchmark(Leelaz engine) {
     BenchmarkExecution execution = engine.benchmarkExecution();
     if (execution != null) {
@@ -12507,6 +12603,10 @@ public class EngineManager {
                         runLifecycleCleanupStep(settlementFailure, releaseLifecycle);
                   }
                   settlementFailure = runLifecycleCleanupStep(settlementFailure, finishTransaction);
+                  // If the last step failed, the previous secondary is back only now.
+                  InitialEngineStartupSynchronization start =
+                      lifecycleRestore.initialStartupSynchronization;
+                  if (start != null) runFailedSwitchCleanup(start::restorePreviousSecondary);
                 }
                 rethrowLifecycleCleanupFailure(settlementFailure);
               },
@@ -12984,7 +13084,17 @@ public class EngineManager {
         LizzieFrame frame = Lizzie.frame;
         runEngineSwitchUiUpdate(frame::invalidateTrackingAnalysis);
       }
-      newEng.komi = preparedSwitch.targetKomi;
+      // The board decides on the komi only now as well. An engine that still has to start gives an
+      // empty board its own komi once it runs, so that a failed start leaves the board as it is.
+      synchronized (Lizzie.board) {
+        double gameKomi = Lizzie.board.getHistory().getGameInfo().getKomi();
+        if (isMain && targetAlreadyStarted) {
+          gameKomi = Lizzie.board.takeEngineKomi(newEng.orikomi);
+        } else if (isMain && Lizzie.board.takesEngineKomi()) {
+          gameKomi = newEng.orikomi;
+        }
+        newEng.komi = (float) gameKomi;
+      }
       if (targetAlreadyStarted
           && installedTransaction != null
           && isCurrentEngineSwitchTransaction(installedTransaction)
@@ -13022,9 +13132,6 @@ public class EngineManager {
         newEng.isCheckingName = true;
         newEng.sendCommand("name");
 
-        synchronized (Lizzie.board) {
-          Lizzie.board.getHistory().getGameInfo().setKomi(newEng.komi);
-        }
         Lizzie.config.leelaversion = newEng.version;
         var toolbar = LizzieFrame.toolbar;
         var frame = Lizzie.frame;
@@ -13258,17 +13365,11 @@ public class EngineManager {
                 resumePonder,
                 retainedLifecycleOwner);
     PreparedLifecycleRestore lifecycleRestore = lifecycleSynchronization.pendingRoute;
-    BoardFrame frame = lifecycleSynchronization.capturedFrame;
-    float targetKomi =
-        !isMain || frame.changedKomi || lifecycleRestore.exactRestore.isPresent()
-            ? (float) frame.komi
-            : targetEngine.orikomi;
     return new PreparedEngineSwitch(
         targetEngine,
         previousEngine,
         lifecycleRestore,
         lifecycleSynchronization,
-        targetKomi,
         explicitRestart,
         foregroundActivation);
   }
@@ -15309,7 +15410,6 @@ public class EngineManager {
     private final Leelaz previousEngine;
     private final Optional<ExactSnapshotEngineRestore.PreparedRestore> exactRestore;
     private final PreparedLifecycleRestore lifecycleRestore;
-    private final float targetKomi;
     private final boolean explicitRestart;
     private final boolean foregroundActivation;
     private final InitialEngineStartupSynchronization initialStartupSynchronization;
@@ -15322,7 +15422,6 @@ public class EngineManager {
         Leelaz previousEngine,
         PreparedLifecycleRestore lifecycleRestore,
         InitialEngineStartupSynchronization initialStartupSynchronization,
-        float targetKomi,
         boolean explicitRestart,
         boolean foregroundActivation) {
       this.targetEngine = targetEngine;
@@ -15331,7 +15430,6 @@ public class EngineManager {
       this.lifecycleRestore = lifecycleRestore;
       this.initialStartupSynchronization = initialStartupSynchronization;
       lifecycleRestore.initialStartupSynchronization = initialStartupSynchronization;
-      this.targetKomi = targetKomi;
       this.explicitRestart = explicitRestart;
       this.foregroundActivation = foregroundActivation;
     }
@@ -15535,13 +15633,29 @@ public class EngineManager {
     private final Leelaz rulesMirrorEngine;
     private long rulesPrimaryGeneration;
     private final boolean resumePonder;
-    private final boolean ensureRootReplayKomiTransport;
     private final Object lifecycleOwner;
     private Leelaz.LifecycleCompletionClaim completionClaim;
     private EngineLifecycleReservations reservations;
     private PreparedLifecycleRestore pendingRoute;
+    /** The board that the current route sends. Every round captures it anew. */
     private BoardFrame capturedFrame;
+
+    /**
+     * The board the running mirror was left with when these barriers began to hold back its moves.
+     * No round changes it: a round that sends nothing brings the mirror no nearer to the board.
+     */
+    private BoardFrame mirrorFrame;
+
+    /** The board that the previous secondary had when the target took its place. */
+    private BoardFrame previousSecondaryFrame;
+
+    private boolean previousSecondaryRestored;
+
     private boolean stable;
+
+    /** A round, or a restore that an earlier start still owes, may have moved it from that frame. */
+    private boolean mirrorMayDiffer;
+
     private boolean engineGameInitialization;
     private EngineGameOwnerTransaction engineGameTransaction;
     private final AtomicBoolean barriersEnded = new AtomicBoolean(false);
@@ -15570,7 +15684,6 @@ public class EngineManager {
         Leelaz mirrorEngine,
         Board board,
         boolean resumePonder,
-        boolean ensureRootReplayKomiTransport,
         Object retainedLifecycleOwner) {
       this.previousEngine = previousEngine;
       this.targetEngine = targetEngine;
@@ -15585,7 +15698,6 @@ public class EngineManager {
           Lizzie.capturePrimaryEngineGeneration(this.rulesPrimaryEngine);
       this.board = board;
       this.resumePonder = resumePonder;
-      this.ensureRootReplayKomiTransport = ensureRootReplayKomiTransport;
       this.lifecycleOwner = retainedLifecycleOwner == null ? new Object() : retainedLifecycleOwner;
     }
 
@@ -15616,7 +15728,7 @@ public class EngineManager {
       }
       InitialEngineStartupSynchronization coordination =
           new InitialEngineStartupSynchronization(
-              previousEngine, targetEngine, mirrorEngine, board, resumePonder, false, null);
+              previousEngine, targetEngine, mirrorEngine, board, resumePonder, null);
       try {
         coordination.beginSynchronizationBarriers();
         coordination.acquireReservation();
@@ -15650,7 +15762,7 @@ public class EngineManager {
       }
       InitialEngineStartupSynchronization coordination =
           new InitialEngineStartupSynchronization(
-              null, targetEngine, null, board, resumePonder, true, retainedLifecycleOwner);
+              null, targetEngine, null, board, resumePonder, retainedLifecycleOwner);
       try {
         coordination.beginSynchronizationBarriers();
         coordination.acquireReservation();
@@ -15701,7 +15813,6 @@ public class EngineManager {
               mirrorEngine,
               board,
               resumePonder,
-              true,
               retainedLifecycleOwner);
       try {
         coordination.beginSynchronizationBarriers();
@@ -15788,6 +15899,7 @@ public class EngineManager {
     }
 
     private void executePendingRoute(boolean engineGameInitialization) {
+      mirrorMayDiffer = true;
       reconcileCapturedBoardSize();
       PreparedLifecycleRestore route = pendingRoute;
       if (route.exactRestore.isPresent()) {
@@ -15797,12 +15909,6 @@ public class EngineManager {
           board.resendMoveToEngine(targetEngine, false, route.exactRestore.orElseThrow());
         }
       } else {
-        if (ensureRootReplayKomiTransport) {
-          ensureRootReplayKomiCommand(targetEngine, route);
-          if (mirrorEngine != null) {
-            ensureRootReplayKomiCommand(mirrorEngine, route);
-          }
-        }
         route.executeRootReplay(board, false, engineGameInitialization);
       }
     }
@@ -15942,19 +16048,6 @@ public class EngineManager {
           });
     }
 
-    private void ensureRootReplayKomiCommand(Leelaz engine, PreparedLifecycleRestore route) {
-      if (route.rootKomi == null) {
-        return;
-      }
-      float capturedKomi = (float) (route.rootKomi == 0.0 ? 0.0 : route.rootKomi);
-      if (Float.compare(engine.komi, capturedKomi) != 0) {
-        return;
-      }
-      String command = "komi " + (route.rootKomi == 0.0 ? "0" : route.rootKomi);
-      engine.withExactSnapshotRestoreAdmission(
-          route.admission, () -> engine.sendCapturedRestoreCommand(command));
-    }
-
     private PreparedLifecycleRestore captureRoute(boolean forceRootReplay) {
       BoardHistoryList history = board.getHistory();
       BoardHistoryNode historyTarget =
@@ -15973,15 +16066,22 @@ public class EngineManager {
     }
 
     private void beginSynchronizationBarriers() {
-      admission.activate();
-      if (!targetEngine.attachAndBeginInitialEngineSyncAdmission(admission)) {
-        throw new InitialStartupReservationException(
-            "Engine lifecycle target admission was rejected");
-      }
-      if (mirrorEngine != null
-          && !mirrorEngine.attachAndBeginInitialEngineSyncAdmission(admission)) {
-        throw new InitialStartupReservationException(
-            "Engine lifecycle mirror admission was rejected");
+      // A move changes the board and goes to the engine under this lock, so none falls between.
+      synchronized (board) {
+        admission.activate();
+        if (!targetEngine.attachAndBeginInitialEngineSyncAdmission(admission)) {
+          throw new InitialStartupReservationException(
+              "Engine lifecycle target admission was rejected");
+        }
+        if (mirrorEngine != null) {
+          if (!mirrorEngine.attachAndBeginInitialEngineSyncAdmission(admission)) {
+            throw new InitialStartupReservationException(
+                "Engine lifecycle mirror admission was rejected");
+          }
+          mirrorFrame = BoardFrame.capture(board);
+          mirrorMayDiffer |= mirrorEngine.awaitsMissedMoves();
+          if (previousSecondaryFrame == null) previousSecondaryFrame = mirrorFrame;
+        }
       }
     }
 
@@ -16245,6 +16345,10 @@ public class EngineManager {
     public void close() {
       if (closed.compareAndSet(false, true)) {
         closeOwner = Thread.currentThread();
+        boolean restorePrimary =
+            !barriersEnded.get() && mirrorEngine != null && engineGameTransaction == null;
+        // Begins before the barriers end, so the primary answers no request in between.
+        if (restorePrimary) mirrorEngine.beginMissedMoveRestore();
         try {
           Throwable failure = null;
           failure = runLifecycleCloseStep(failure, this::releaseReservation);
@@ -16254,6 +16358,8 @@ public class EngineManager {
           if (claim != null) {
             failure = runLifecycleCloseStep(failure, claim::abandonBeforeFence);
           }
+          if (restorePrimary) runFailedSwitchCleanup(this::restorePairAfterFailedSecondary);
+          else runFailedSwitchCleanup(this::restorePreviousSecondary);
           closeFailure = failure;
           if (failure instanceof RuntimeException) {
             throw (RuntimeException) failure;
@@ -16292,6 +16398,68 @@ public class EngineManager {
       }
       if (failure instanceof Error) {
         throw (Error) failure;
+      }
+    }
+
+    /**
+     * The start may also fail after it has brought the board to the pair: the primary has the moves
+     * then, but the secondary that is back in use got none since its place was taken.
+     */
+    private void restorePreviousSecondary() {
+      synchronized (board) {
+        if (previousSecondaryRestored
+            || engineGameTransaction != null
+            || previousSecondaryFrame == null
+            || previousSecondaryFrame.matches(BoardFrame.capture(board))
+            || Lizzie.board != board
+            || Lizzie.leelaz != mirrorEngine
+            || !mirrorEngine.isLoaded()
+            || previousEngine == null
+            || previousEngine == targetEngine
+            || secondaryInUse() != previousEngine) {
+          return;
+        }
+        previousSecondaryRestored = true;
+        mirrorEngine.beginMissedMoveRestore();
+        board.resendMoveToSecondary(
+            previousEngine,
+            () -> {
+              mirrorEngine.endMissedMoveRestore();
+              // The restore ends the search of the secondary, which copies that of the primary.
+              mirrorEngine.ponderAfterComparisonRestartIfAnalysisControlAllows(previousEngine);
+            });
+      }
+    }
+
+    /**
+     * While a secondary starts, no engine gets a move: the restore brings them to the pair. If the
+     * start fails, there is no restore, and the primary would analyze and answer without them, and
+     * so would the secondary that is back in use. The one that failed may still run and refuse a
+     * position, so it gets none.
+     */
+    private void restorePairAfterFailedSecondary() {
+      boolean handedOver = false;
+      try {
+        synchronized (board) {
+          boolean missedNothing =
+              mirrorFrame == null
+                  || (!mirrorMayDiffer && mirrorFrame.matches(BoardFrame.capture(board)));
+          if (missedNothing
+              || Lizzie.board != board
+              || Lizzie.leelaz != mirrorEngine
+              || !mirrorEngine.isLoaded()) {
+            return;
+          }
+          Leelaz secondary = secondaryInUse();
+          handedOver = true;
+          board.resendMoveToEachEngine(
+              mirrorEngine,
+              secondary == targetEngine ? null : secondary,
+              mirrorEngine::endMissedMoveRestore);
+          previousSecondaryRestored = secondary == previousEngine;
+        }
+      } finally {
+        if (!handedOver) mirrorEngine.endMissedMoveRestore();
       }
     }
 

@@ -43,6 +43,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 import javax.swing.JCheckBox;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
@@ -1116,7 +1117,7 @@ class ReadBoardEngineResumeTest {
 
       harness.readBoard.parseLine("clearBoard");
 
-      assertEquals(1, harness.board.clearCount);
+      assertEquals(1, harness.board.userClearCount);
       assertEquals(true, harness.board.clearCalledOnEdt);
       assertEquals(pendingSnapshot, getField(harness.readBoard, "tempcount"));
     }
@@ -2370,10 +2371,11 @@ class ReadBoardEngineResumeTest {
       Lizzie.config.chkKataEngineWRN = true;
       harness.leelaz.isKatago = true;
       harness.leelaz.wrn = 0.04;
-      setField(harness.frame, "breadthOffEngines", List.of(harness.leelaz));
+      setField(
+          harness.frame, "gameBreadth", new AnalysisGameBreadth(Stream.of(harness.leelaz)));
 
       harness.readBoard.parseLine("play>black>5 1000 0");
-      assertNull(getField(harness.frame, "breadthOffEngines"));
+      assertNull(getField(harness.frame, "gameBreadth"));
 
       if (uncheckAfterPlay) {
         chkWRN.setSelected(false);
@@ -2814,7 +2816,7 @@ class ReadBoardEngineResumeTest {
   }
 
   private static final class TrackingBoard extends Board {
-    private int clearCount;
+    private int userClearCount;
     private boolean clearCalledOnEdt;
 
     @Override
@@ -2836,8 +2838,13 @@ class ReadBoardEngineResumeTest {
 
     @Override
     public void clear(boolean isEngineGame) {
-      clearCount++;
+      userClearCount++;
       clearCalledOnEdt = SwingUtilities.isEventDispatchThread();
+      clearForReadBoard();
+    }
+
+    @Override
+    public void clearForReadBoard() {
       setHistory(rootHistory(emptyStones(), true));
       hasStartStone = false;
       if (Lizzie.frame != null && Lizzie.frame.readBoard != null) {

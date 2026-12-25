@@ -11,6 +11,7 @@ import featurecat.lizzie.EngineStartupStatus;
 import featurecat.lizzie.ExtraMode;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.AnalysisEngine;
+import featurecat.lizzie.analysis.AnalysisGameBreadth;
 import featurecat.lizzie.analysis.AnalysisResourceCoordinator;
 import featurecat.lizzie.analysis.AutomaticQuickAnalysisTask;
 import featurecat.lizzie.analysis.ContributeEngine;
@@ -619,8 +620,10 @@ public class LizzieFrame extends JFrame {
   public boolean ponderStatusBeforeScore = false;
   private KeyListener gtpShortKey;
 
-  /** The engines whose breadth the current analysis game turned off; null without such a game. */
-  private List<Leelaz> breadthOffEngines;
+  /** The analysis game that turns the breadth off; null without one. */
+  private AnalysisGameBreadth gameBreadth;
+
+  private static final Object GAME_BREADTH_LOCK = new Object();
 
   public static String allowcoords = "";
   public static String avoidcoords = "";
@@ -2924,17 +2927,125 @@ public class LizzieFrame extends JFrame {
   }
 
   private transient volatile HumanGameStart pendingHumanGame;
+  private transient volatile GameAfterSwitch gameAfterSwitch;
+  private transient NewAnaGameDialog pendingAnalysisGame;
+
+  /** The board takes no moves until the engine is ready for the game that this dialog set up. */
+  synchronized void setPendingAnalysisGame(NewAnaGameDialog game) {
+    pendingAnalysisGame = game;
+    allowPlaceStone = false;
+  }
+
+  /** Whether the game may start, which it may not after it was stopped. */
+  synchronized boolean takePendingAnalysisGame(NewAnaGameDialog game) {
+    if (pendingAnalysisGame != game) return false;
+    if (isAnaPlayingAgainstLeelaz) {
+      pendingAnalysisGame = null;
+      return true;
+    }
+    cancelPendingAnalysisGame();
+    return false;
+  }
+
+  private synchronized void cancelPendingAnalysisGame() {
+    if (pendingAnalysisGame == null) return;
+    pendingAnalysisGame = null;
+    allowPlaceStone = true;
+  }
 
   /** The next game owns no move input until its engine settings have been applied. */
   public boolean isHumanGameStartPending() {
-    return pendingHumanGame != null;
+    return pendingHumanGame != null || gameAfterSwitch != null;
   }
 
   boolean cancelPendingHumanGame() {
-    if (pendingHumanGame == null) return false;
+    if (!isHumanGameStartPending()) return false;
     pendingHumanGame = null;
+    gameAfterSwitch = null;
     allowPlaceStone = true;
     return true;
+  }
+
+  /** Ends a game that another switch or a failed one has overtaken before its first move. */
+  private void giveUpPendingHumanGame() {
+    cancelPendingHumanGame();
+    isPlayingAgainstLeelaz = false;
+    Menu.requestBreadthAdmissionRefresh();
+    showGameNotStarted();
+  }
+
+  protected void showGameNotStarted() {
+    Utils.showMsgNoModal(Lizzie.resourceBundle.getString("NewGameDialog.notStarted"));
+  }
+
+  /**
+   * Starts a game with {@code engine} once {@code requested} has made it the primary engine. The
+   * board stays as it is until then. Without a requested switch the game starts at once.
+   */
+  void startGameAfterSwitch(
+      Leelaz engine, EngineManager.EngineSwitchUiSnapshot requested, Runnable start) {
+    if (requested == null) start.run();
+    else new GameAfterSwitch(engine, requested.token(), start).await();
+  }
+
+  /** The start of a game that waits for the switch that was asked for it, and for no other. */
+  private final class GameAfterSwitch {
+    private final Leelaz engine;
+    private final long switchToken;
+    private final Runnable start;
+    private final EngineManager manager = Lizzie.engineManager;
+    private final BoardHistoryList game = Lizzie.board.getHistory();
+
+    private GameAfterSwitch(Leelaz engine, long switchToken, Runnable start) {
+      this.engine = engine;
+      this.switchToken = switchToken;
+      this.start = start;
+    }
+
+    private void await() {
+      gameAfterSwitch = this;
+      // No other mode may take the engine meanwhile.
+      isPlayingAgainstLeelaz = true;
+      allowPlaceStone = false;
+      check();
+    }
+
+    private void check() {
+      if (gameAfterSwitch != this) return;
+      if (!isPlayingAgainstLeelaz) {
+        cancelPendingHumanGame();
+        return;
+      }
+      EngineManager.EngineSwitchUiSnapshot now = manager.engineSwitchUiSnapshot(true);
+      boolean active = now.phase() == EngineManager.EngineSwitchUiPhase.ACTIVE;
+      boolean anotherGame =
+          Lizzie.board.getHistory() != game && !Lizzie.board.hasNothingToKeep();
+      if (Lizzie.engineManager != manager
+          || now.token() != switchToken
+          || anotherGame
+          || (active
+              ? Lizzie.leelaz != engine || !manager.isSnapshotActiveEngineAvailable(now)
+              : now.phase() != EngineManager.EngineSwitchUiPhase.SWITCHING)) {
+        giveUpPendingHumanGame();
+        return;
+      }
+      // The switch still owns the engine for a moment after it has become active.
+      Leelaz.EngineModeReservation reservation =
+          active ? engine.beginEngineModeReservation() : null;
+      if (reservation == null) {
+        javax.swing.Timer again = new javax.swing.Timer(100, event -> check());
+        again.setRepeats(false);
+        again.start();
+        return;
+      }
+      try {
+        gameAfterSwitch = null;
+        isPlayingAgainstLeelaz = false;
+        start.run();
+      } finally {
+        reservation.close();
+      }
+    }
   }
 
   /** The ready delay, limit reads and first move belong to one game. Commit them on the EDT. */
@@ -2964,8 +3075,8 @@ public class LizzieFrame extends JFrame {
       if (isPlayingAgainstLeelaz
           && primaryGeneration >= 0
           && Lizzie.capturePrimaryEngineGeneration(engine) == primaryGeneration) return true;
-      cancelPendingHumanGame();
-      isPlayingAgainstLeelaz = false;
+      if (isPlayingAgainstLeelaz) giveUpPendingHumanGame();
+      else cancelPendingHumanGame();
       return false;
     }
 
@@ -3109,11 +3220,9 @@ public class LizzieFrame extends JFrame {
 
   public static void sendAiTime(boolean needCountDown, Leelaz engine, boolean showTimeMsg) {
     // Engine initialization can finish during the new-game delay. The pending start owns
-    // the first clock write, after it has captured the original settings.
-    if (!needCountDown && Lizzie.frame != null) {
-      HumanGameStart pending = Lizzie.frame.pendingHumanGame;
-      if (pending != null && pending.engine == engine) return;
-    }
+    // the first clock write, after it has captured the original settings. An engine that takes
+    // the place of the chosen one meanwhile is not the engine of that game.
+    if (!needCountDown && Lizzie.frame != null && Lizzie.frame.isHumanGameStartPending()) return;
     if (!DesktopTimeControl.shouldEmitClientTimeOverride(configuredTimeControlMode())) {
       if (needCountDown) {
         Lizzie.engineManager.clearPlayingAgainstHumanEngineCountDown();
@@ -3218,24 +3327,30 @@ public class LizzieFrame extends JFrame {
       Lizzie.frame.isPlayingAgainstLeelaz = false;
       return;
     }
+    Leelaz engine = newGameDialog.chosenEngine();
     if (DesktopTimeControl.rejectsHumanGame(
-        Lizzie.leelaz, configuredTimeControlMode(), Lizzie.config.genmoveGameNoTime)) {
+        engine, configuredTimeControlMode(), Lizzie.config.genmoveGameNoTime)) {
       if (isPondering) Lizzie.leelaz.togglePonder();
       Lizzie.frame.isPlayingAgainstLeelaz = false;
       showUnsupportedWebSocketAdvancedClock();
       return;
     }
+    startGameAfterSwitch(
+        engine,
+        newGameDialog.requestedSwitch(),
+        () -> startNewGameWith(engine, newGameDialog.gameInfo, playerIsBlack));
+  }
+
+  private void startNewGameWith(Leelaz engine, GameInfo gameInfo, boolean playerIsBlack) {
     Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
     Lizzie.board.clear(false);
     if (Lizzie.board.tempmovelistForGenMoveGame != null)
       Lizzie.board.setlist(Lizzie.board.tempmovelistForGenMoveGame);
-    GameInfo gameInfo = newGameDialog.gameInfo;
     Lizzie.board.getHistory().setGameInfo(gameInfo);
-    Lizzie.leelaz.komi(gameInfo.getKomi());
+    engine.komi(gameInfo.getKomi());
     Lizzie.frame.playerIsBlack = playerIsBlack;
     // Lizzie.leelaz.isSettingHandicap=true;
     boolean isHandicapGame = gameInfo.getHandicap() != 0;
-    Leelaz engine = Lizzie.leelaz;
     new HumanGameStart(
             engine,
             true,
@@ -13543,10 +13658,14 @@ public class LizzieFrame extends JFrame {
     showAnalyzeGameDialogAfterModeTransition(isPondering);
   }
 
+  protected NewAnaGameDialog createAnalyzeGameDialog() {
+    return new NewAnaGameDialog(this);
+  }
+
   protected void showAnalyzeGameDialogAfterModeTransition(boolean wasPondering) {
     // Lizzie.frame.isPlayingAgainstLeelaz = false;
     // GameInfo gameInfo = Lizzie.board.getHistory().getGameInfo();
-    NewAnaGameDialog newgame = new NewAnaGameDialog(this);
+    NewAnaGameDialog newgame = createAnalyzeGameDialog();
     // newgame.setGameInfo(gameInfo);
     newgame.setVisible(true);
     newgame.dispose();
@@ -13555,8 +13674,7 @@ public class LizzieFrame extends JFrame {
       Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
       return;
     }
-    LizzieFrame.toolbar.isAutoPlay = true;
-    Lizzie.leelaz.isGamePaused = false;
+    startGameAfterSwitch(newgame.chosenEngine(), newgame.requestedSwitch(), newgame::startGame);
   }
 
   public void continueAiPlaying(
@@ -14130,7 +14248,14 @@ public class LizzieFrame extends JFrame {
       deferUntilHumanSlExit(this::stopAiPlayingAndPolicy);
       return true;
     }
+    boolean switching = gameAfterSwitch != null;
     boolean starting = cancelPendingHumanGame();
+    if (switching) {
+      // Nothing of the game has reached the board or an engine yet.
+      isPlayingAgainstLeelaz = false;
+      Menu.requestBreadthAdmissionRefresh();
+      return true;
+    }
     if (isAnaPlayingAgainstLeelaz && readBoard != null) {
       readBoard.invalidatePendingSyncAnalysisResume();
     }
@@ -14175,9 +14300,9 @@ public class LizzieFrame extends JFrame {
       menu.setChkShowWhite(true);
     }
     if (Lizzie.frame.isAnaPlayingAgainstLeelaz) {
+      cancelPendingAnalysisGame();
       stopTimer();
       setAsMain();
-      restoreWRN();
       Lizzie.leelaz.restoreSearchLimits();
       if (Lizzie.leelaz.isheatmap) {
         Lizzie.leelaz.isheatmap = false;
@@ -14186,6 +14311,7 @@ public class LizzieFrame extends JFrame {
       Lizzie.leelaz.setGameStatus(false);
       if (Lizzie.config.autoSavePlayedGame) autoSavePlayedGame();
       Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
+      restoreWRN();
       LizzieFrame.toolbar.chkAutoPlay.setSelected(false);
       LizzieFrame.toolbar.isAutoPlay = false;
       LizzieFrame.toolbar.chkAutoPlayBlack.setSelected(false);
@@ -18079,6 +18205,21 @@ public class LizzieFrame extends JFrame {
     refresh();
   }
 
+  /**
+   * Ends the score of a game that is leaving the board. The mode ends at once, so nothing draws the
+   * old points on the new board. The caller may hold the board lock, so the window closes later.
+   */
+  public void endScoreOfReplacedGame() {
+    if (!isInScoreMode) return;
+    isInScoreMode = false;
+    SwingUtilities.invokeLater(
+        () -> {
+          if (isInScoreMode) return; // The new game is being scored, which closed the old window.
+          clearScore();
+          refresh();
+        });
+  }
+
   public void drawScore(GroupInfo boardGroupInfo) {
     // TODO Auto-generated method stub
     if (Lizzie.config.isFloatBoardMode() && independentMainBoard != null)
@@ -18153,43 +18294,47 @@ public class LizzieFrame extends JFrame {
     menu.setPdaAndWrn(pda, wrn);
   }
 
-  /** Human analysis games only; no other game changes the breadth of the foreground engine. */
+  /**
+   * Human analysis games only; no other game changes the breadth of the foreground engine. The game
+   * can end on the event thread at any point of this, even before it starts.
+   */
   public void clearWRNforGame() {
-    if (isAnaPlayingAgainstLeelaz && Lizzie.config.disableWRNInGame) {
+    AnalysisGameBreadth started;
+    AnalysisGameBreadth previous;
+    synchronized (GAME_BREADTH_LOCK) {
+      if (!isAnaPlayingAgainstLeelaz || !Lizzie.config.disableWRNInGame) return;
       if (Lizzie.leelaz.isKatago) {
-        menu.chkWRN.setSelected(false);
-        menu.txtWRN.setEnabled(false);
+        menu.showBreadthOffForGame(Lizzie.leelaz);
         Lizzie.config.chkKataEngineWRN = false;
       }
-      Leelaz second = Lizzie.config.isDoubleEngineMode() ? Lizzie.leelaz2 : null;
-      breadthOffEngines =
-          Stream.of(Lizzie.leelaz, second)
-              .filter(engine -> engine != null && engine.isKatago)
-              .distinct()
-              .toList();
-      breadthOffEngines.forEach(Leelaz::turnOffBreadthForGame);
+      started =
+          new AnalysisGameBreadth(
+              Stream.of(
+                  Lizzie.leelaz, Lizzie.config.isDoubleEngineMode() ? Lizzie.leelaz2 : null));
+      previous = gameBreadth;
+      gameBreadth = started;
+    }
+    if (previous != null) previous.end(null);
+    started.turnOff();
+  }
+
+  private AnalysisGameBreadth takeGameBreadth() {
+    synchronized (GAME_BREADTH_LOCK) {
+      AnalysisGameBreadth ended = gameBreadth;
+      gameBreadth = null;
+      return ended;
     }
   }
 
   public void discardWRNRestoreSnapshot() {
-    if (breadthOffEngines != null) breadthOffEngines.forEach(Leelaz::keepBreadthOfGame);
-    breadthOffEngines = null;
+    AnalysisGameBreadth ended = takeGameBreadth();
+    if (ended != null) ended.keep();
   }
 
-  /**
-   * Each engine gets its own value back, whichever one is in front by now. An engine that came to
-   * the front during the game is only asked, to show the value it has.
-   */
+  /** Called once the game is marked as over, so that a late start of it does nothing. */
   public void restoreWRN() {
-    List<Leelaz> engines = breadthOffEngines;
-    breadthOffEngines = null;
-    if (engines == null) return;
-    Leelaz front = Lizzie.leelaz;
-    Stream.concat(
-            engines.stream(),
-            front != null && front.isKatago ? Stream.of(front) : Stream.empty())
-        .distinct()
-        .forEach(Leelaz::restoreBreadthAfterGame);
+    AnalysisGameBreadth ended = takeGameBreadth();
+    if (ended != null) ended.end(Lizzie.leelaz);
   }
 
   /** Shows the breadth of the foreground engine again; an unfinished input stays as it is. */
