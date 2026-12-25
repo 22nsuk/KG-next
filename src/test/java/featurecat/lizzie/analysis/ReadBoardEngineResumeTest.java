@@ -2967,7 +2967,7 @@ class ReadBoardEngineResumeTest {
       if (isAnaPlayingAgainstLeelaz
           && LizzieFrame.menu != null
           && LizzieFrame.menu.txtWRN != null) {
-        restoreWRN(false);
+        restoreWRN();
       }
       isPlayingAgainstLeelaz = false;
       isAnaPlayingAgainstLeelaz = false;

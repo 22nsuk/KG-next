@@ -213,9 +213,11 @@ class LeelazAnalysisProvenanceTest {
       Object profile = env.engine.analysisSettingsToken();
       assertNotSame(next, profile, "unrepresented parameters still affect the analysis run");
       env.reject(humanSl);
+      env.reply(env.raw("kata-get-param playoutDoublingAdvantage"), "1.5");
       int batch = env.raw("kata-set-params {\"analysisWideRootNoise\":0.5}");
       assertNotSame(profile, env.engine.analysisSettingsToken());
       assertNull(env.source().wrn(), "a batch cannot keep an old parameter observation");
+      assertEquals(1.5, env.source().pda(), "a batch changes only the parameters it names");
       env.reply(batch, "");
       assertNull(env.source().wrn(), "batch values require an explicit parameter readback");
       assertNull(env.engine.confirmedAnalysisWideRootNoise());

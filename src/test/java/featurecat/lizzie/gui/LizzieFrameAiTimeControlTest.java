@@ -228,7 +228,6 @@ class LizzieFrameAiTimeControlTest {
             RESTORE,
             "kata-time_settings none",
             "kata-set-param maxTime 4",
-            CLEAR_WRN,
             "kata-set-param maxVisits 100",
             UNLIMITED_PLAYOUTS),
         gameSettingsCommands(true));
@@ -247,7 +246,6 @@ class LizzieFrameAiTimeControlTest {
   }
 
   private static final String RESTORE = "<restore search limits>";
-  private static final String CLEAR_WRN = "<clear WRN for game>";
 
   /** What a new game ({@code newGame}) or a continued game sends to the engine, in order. */
   private static List<String> gameSettingsCommands(boolean newGame) throws Exception {
@@ -282,8 +280,7 @@ class LizzieFrameAiTimeControlTest {
       Lizzie.engineManager = allocate(NoTimerManager.class);
       Lizzie.leelaz = engine;
       engine.isLoaded = true;
-      WrnRecordingFrame frame = allocate(WrnRecordingFrame.class);
-      frame.engine = engine;
+      LizzieFrame frame = allocate(LizzieFrame.class);
       Lizzie.frame = frame;
       CountDownLatch firstMove = new CountDownLatch(1);
       SwingUtilities.invokeAndWait(
@@ -339,7 +336,7 @@ class LizzieFrameAiTimeControlTest {
       RecordingLeelaz engine = new RecordingLeelaz();
       engine.isKatago = true;
       Lizzie.leelaz = engine;
-      WrnRecordingFrame frame = allocate(WrnRecordingFrame.class);
+      LizzieFrame frame = allocate(LizzieFrame.class);
       Lizzie.frame = frame;
       SwingUtilities.invokeAndWait(
           () -> {
@@ -367,8 +364,7 @@ class LizzieFrameAiTimeControlTest {
       Lizzie.config.kataVisits = 100;
       RecordingLeelaz engine = new RecordingLeelaz();
       Lizzie.leelaz = engine;
-      WrnRecordingFrame frame = allocate(WrnRecordingFrame.class);
-      frame.engine = engine;
+      LizzieFrame frame = allocate(LizzieFrame.class);
       var late = new CompletableFuture<String>();
       SwingUtilities.invokeAndWait(
           () -> {
@@ -409,8 +405,7 @@ class LizzieFrameAiTimeControlTest {
       Lizzie.board = board;
       RecordingLeelaz engine = new RecordingLeelaz();
       Lizzie.leelaz = engine;
-      WrnRecordingFrame frame = allocate(WrnRecordingFrame.class);
-      frame.engine = engine;
+      LizzieFrame frame = allocate(LizzieFrame.class);
       Lizzie.frame = frame;
       var startNode = board.getHistory().getCurrentHistoryNode();
       var ready = new CompletableFuture<String>();
@@ -457,15 +452,6 @@ class LizzieFrameAiTimeControlTest {
 
     @Override
     public void StartCountDown() {}
-  }
-
-  private static final class WrnRecordingFrame extends LizzieFrame {
-    private RecordingLeelaz engine;
-
-    @Override
-    public void clearWRNforGame(boolean isGenmove) {
-      engine.commands.add(CLEAR_WRN);
-    }
   }
 
   private static final class RecordingLeelaz extends Leelaz {

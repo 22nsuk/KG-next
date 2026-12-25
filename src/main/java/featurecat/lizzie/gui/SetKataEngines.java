@@ -749,7 +749,12 @@ public class SetKataEngines extends JDialog {
             });
   }
 
-  private record ParameterDraft(boolean enabled, boolean autoLoad, String value) {}
+  private record ParameterDraft(boolean enabled, boolean autoLoad, String value) {
+    /** The dialog can stay open, so the next confirmation compares with what was just saved. */
+    private ParameterDraft withSavedStartup(ParameterSetting saved, boolean fieldNotRead) {
+      return new ParameterDraft(enabled, saved.autoLoad(), fieldNotRead ? value : saved.value());
+    }
+  }
 
   private record ParameterSetting(
       boolean enabled, boolean autoLoad, String value, boolean edited, boolean autoLoadEdited) {}
@@ -854,6 +859,7 @@ public class SetKataEngines extends JDialog {
           Lizzie.config.uiConfig.put("auto-load-txt-kata-engine-pda", pda.value());
         }
         Lizzie.config.uiConfig.put("autoload-kata-engine-pda", pda.autoLoad());
+        initialPda = initialPda.withSavedStartup(pda, parametersOwned);
       }
       if (pdaApplied) {
         Lizzie.config.chkKataEnginePDA = pda.enabled();
@@ -875,6 +881,7 @@ public class SetKataEngines extends JDialog {
           Lizzie.config.uiConfig.put("auto-load-txt-kata-engine-wrn", wrn.value());
         }
         Lizzie.config.uiConfig.put("autoload-kata-engine-wrn", wrn.autoLoad());
+        initialWrn = initialWrn.withSavedStartup(wrn, parametersOwned);
       }
       if (wrnApplied) {
         Lizzie.config.chkKataEngineWRN = wrn.enabled();

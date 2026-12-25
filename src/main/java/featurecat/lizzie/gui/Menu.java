@@ -9633,12 +9633,16 @@ public class Menu extends JMenuBar {
    */
   private boolean breadthAdmissionAvailable() {
     LizzieFrame frame = Lizzie.frame;
+    return (frame == null || !frame.isPlayingAgainstLeelaz) && engineParametersSettled();
+  }
+
+  /** No trial, match, restore or search is using the parameters of the foreground engine. */
+  private boolean engineParametersSettled() {
     Leelaz engine = Lizzie.leelaz;
     return (Lizzie.webBoardManager == null
             || !Lizzie.webBoardManager.isEngineOperationExcludedByTrial())
         && !EngineGameDesktop.parametersOwned()
         && !isGenmoveEngineGame()
-        && (frame == null || !frame.isPlayingAgainstLeelaz)
         && engine != null
         && engine.canSetAnalysisWideRootNoise();
   }
@@ -9664,7 +9668,7 @@ public class Menu extends JMenuBar {
     }
     if (chkWRN == null || txtWRN == null) return;
     boolean available = breadthAdmissionAvailable();
-    if (available) showForegroundEngineParameters(Lizzie.leelaz);
+    if (engineParametersSettled()) showForegroundEngineParameters(Lizzie.leelaz);
     chkWRN.setEnabled(available);
     txtWRN.setEnabled(available && chkWRN.isSelected());
     // All analysis controls stay visible while the game panel owns the batch parameters.
@@ -9690,10 +9694,7 @@ public class Menu extends JMenuBar {
   private void showForegroundEngineParameters(Leelaz engine) {
     if (chkPDA == null || txtGfPDA == null || Lizzie.frame == null
         || engine.engineIncarnationToken() == shownParameterProcess) return;
-    Double pda = engine.confirmedPda();
-    Double wrn = engine.confirmedAnalysisWideRootNoise();
-    if (pda == null || wrn == null) engine.readUnaskedAnalysisParameters();
-    else Lizzie.frame.setPdaAndWrn(pda, wrn);
+    if (!engine.showConfirmedAnalysisParameters()) engine.readUnaskedAnalysisParameters();
   }
 
   public void setPdaAndWrn(double pda, double wrn) {

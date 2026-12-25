@@ -497,14 +497,20 @@ class SetKataEnginesInputTest {
   }
 
   @ParameterizedTest
-  @CsvSource({"true,0.3,0.3", "false,0,1.5"})
+  @CsvSource({"WRN,true,0.3,0.3", "WRN,false,0,1.5", "PDA,true,0.3,0.3", "PDA,false,0,1.5"})
   void currentValueAndStartupValueAreLoadedAndSavedSeparately(
-      boolean current, String currentValue, String shown) throws Exception {
+      KataAnalysisParameter parameter, boolean current, String currentValue, String shown)
+      throws Exception {
+    boolean wrn = parameter == KataAnalysisParameter.WRN;
     try (Environment env = new Environment(currentValue, currentValue, current)) {
       onEdt(
           () -> {
-            Lizzie.config.autoLoadKataEngineWRN = true;
+            Lizzie.config.autoLoadKataEngineWRN = wrn;
+            Lizzie.config.autoLoadKataEnginePDA = !wrn;
             Lizzie.config.autoLoadTxtKataEngineWRN = "1.5";
+            Lizzie.config.autoLoadTxtKataEnginePDA = "1.5";
+            JCheckBox enabled = env.check("chkEdit" + parameter);
+            JCheckBox autoLoad = env.check("chkAutoLoad" + parameter);
             var load =
                 SetKataEngines.class.getDeclaredMethod(
                     "loadParameter",
@@ -517,34 +523,67 @@ class SetKataEnginesInputTest {
                     String.class);
             load.setAccessible(true);
             load.invoke(
-                null,
-                env.check("chkEditWRN"),
-                env.check("chkAutoLoadWRN"),
-                env.text("txtWRN"),
-                current,
-                currentValue,
-                true,
-                "1.5");
-            env.initialDraft("initialWrn", "chkEditWRN", "chkAutoLoadWRN", "txtWRN");
-            assertEquals(current, env.check("chkEditWRN").isSelected());
-            assertTrue(env.check("chkAutoLoadWRN").isSelected());
-            assertEquals(shown, env.text("txtWRN").getText());
+                null, enabled, autoLoad, env.text(parameter), current, currentValue, true, "1.5");
+            env.initialDraft(
+                wrn ? "initialWrn" : "initialPda",
+                "chkEdit" + parameter,
+                "chkAutoLoad" + parameter,
+                "txt" + parameter);
+            assertEquals(current, enabled.isSelected());
+            assertTrue(autoLoad.isSelected());
+            assertEquals(shown, env.text(parameter).getText());
+            var refreshEditors = SetKataEngines.class.getDeclaredMethod("refreshParameterEditors");
+            refreshEditors.setAccessible(true);
+            refreshEditors.invoke(env.dialog);
+            assertTrue(env.text(parameter).isEnabled(), "the startup value alone can be edited");
 
             env.confirm();
             assertTrue(env.engine.commands.isEmpty(), env.engine.commands.toString());
-            assertTrue(Lizzie.config.autoLoadKataEngineWRN);
-            assertEquals("1.5", Lizzie.config.autoLoadTxtKataEngineWRN);
+            assertTrue(startupEnabled(parameter));
+            assertEquals("1.5", startupValue(parameter));
             assertEquals(currentValue, Lizzie.config.txtKataEngineWRN);
+            assertEquals(currentValue, Lizzie.config.txtKataEnginePDA);
             assertEquals(current, Lizzie.config.chkKataEngineWRN);
+            assertEquals(current, Lizzie.config.chkKataEnginePDA);
 
-            env.text("txtWRN").setText("0.75");
+            env.text(parameter).setText("0.75");
             env.confirm();
             assertEquals(
-                current ? List.of(command(KataAnalysisParameter.WRN, "0.75")) : List.of(),
-                env.engine.commands);
-            assertEquals("0.75", Lizzie.config.autoLoadTxtKataEngineWRN);
+                current ? List.of(command(parameter, "0.75")) : List.of(), env.engine.commands);
+            assertEquals("0.75", startupValue(parameter));
           });
     }
+  }
+
+  @ParameterizedTest
+  @EnumSource(KataAnalysisParameter.class)
+  void startupLoadingCanBeTurnedOffAgainWhileTheDialogStaysOpen(KataAnalysisParameter parameter)
+      throws Exception {
+    try (Environment env = new Environment()) {
+      onEdt(
+          () -> {
+            env.check("chkAutoLoad" + parameter).setSelected(true);
+            env.confirm();
+            assertTrue(startupEnabled(parameter));
+            // The settings were saved, but restarting the engine afterwards failed.
+            env.check("chkAutoLoad" + parameter).setSelected(false);
+            env.confirm();
+            assertFalse(startupEnabled(parameter));
+            assertTrue(env.engine.commands.isEmpty(), env.engine.commands.toString());
+          });
+    }
+  }
+
+  private static boolean startupEnabled(KataAnalysisParameter parameter) {
+    return parameter == KataAnalysisParameter.WRN
+        ? Lizzie.config.autoLoadKataEngineWRN
+        : Lizzie.config.autoLoadKataEnginePDA;
+  }
+
+  private static String startupValue(KataAnalysisParameter parameter) {
+    return parameter == KataAnalysisParameter.WRN
+        ? Lizzie.config.autoLoadTxtKataEngineWRN
+        : Lizzie.config.autoLoadTxtKataEnginePDA;
   }
 
   @Test

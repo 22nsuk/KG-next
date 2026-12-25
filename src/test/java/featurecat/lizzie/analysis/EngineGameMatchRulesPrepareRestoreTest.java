@@ -417,15 +417,31 @@ class EngineGameMatchRulesPrepareRestoreTest {
   }
 
   @ParameterizedTest
-  @CsvSource({"true,true", "true,false", "false,true", "false,false"})
-  void handbackShowsTheParametersOfTheEngineLeftInFront(boolean genmove, boolean whiteInFront)
-      throws Exception {
+  @CsvSource({
+    "true,true,true", "true,true,false", "true,false,true", "true,false,false",
+    "false,true,true", "false,true,false", "false,false,true", "false,false,false"
+  })
+  void handbackShowsTheParametersOfTheEngineLeftInFront(
+      boolean genmove, boolean whiteInFront, boolean readAtStartup) throws Exception {
     Menu menu = LizzieFrame.menu;
     installParameterFields(menu);
     black.parameters.putAll(
         java.util.Map.of("analysisWideRootNoise", "0.3", "playoutDoublingAdvantage", "0.75"));
     white.parameters.putAll(
         java.util.Map.of("analysisWideRootNoise", "0.1", "playoutDoublingAdvantage", "-0.5"));
+    if (readAtStartup) {
+      // As for every engine that was started outside a match.
+      black.readKataParameters(30_000L);
+      white.readKataParameters(30_000L);
+      awaitTrue(
+          () ->
+              java.util.stream.Stream.of(black, white)
+                  .allMatch(
+                      engine ->
+                          engine.confirmedPda() != null
+                              && engine.confirmedAnalysisWideRootNoise() != null),
+          "the startup read was not answered");
+    }
     StatefulMatchRulesLeelaz front = whiteInFront ? white : black;
     Lizzie.setPrimaryEngine(front);
     EngineManager.currentEngineNo = whiteInFront ? 1 : 0;
@@ -449,6 +465,11 @@ class EngineGameMatchRulesPrepareRestoreTest {
     awaitShown(menu, black);
     assertEquals("0.3", black.parameters.get("analysisWideRootNoise"));
     assertEquals("0.1", white.parameters.get("analysisWideRootNoise"));
+    for (StatefulMatchRulesLeelaz next : List.of(white, black)) {
+      Lizzie.setPrimaryEngine(next);
+      Menu.requestBreadthAdmissionRefresh();
+      awaitShown(menu, next);
+    }
     SwingUtilities.invokeAndWait(() -> menu.txtWRN.setText("0.1"));
     awaitTrue(() -> "0.1".equals(black.parameters.get("analysisWideRootNoise")),
         "the value of the other engine is new to this one");

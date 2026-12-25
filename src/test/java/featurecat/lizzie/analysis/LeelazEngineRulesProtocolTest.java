@@ -142,6 +142,42 @@ class LeelazEngineRulesProtocolTest {
   }
 
   @Test
+  void editMadeDuringTheReadIsShownOnceTheEngineConfirmsIt() throws Exception {
+    try (Fixture fixture = Fixture.controlledParameters()) {
+      Menu toolbar = fixture.installParameterToolbar();
+      fixture.engine.readKataParameters(30_000);
+      assertTrue(fixture.engine.trySetAnalysisWideRootNoise("0.7"));
+      fixture.reply("kata-get-param playoutDoublingAdvantage", "0");
+      fixture.reply("kata-get-param analysisWideRootNoise", "0.3");
+      assertParameterToolbar(toolbar, "", "");
+      fixture.reply("kata-get-rules", CHINESE);
+      fixture.engine.processCommandResponseLineForTest("="); // Edits are sent without a command id.
+      SwingUtilities.invokeAndWait(() -> {});
+      assertParameterToolbar(toolbar, "0", "0.7");
+      assertEquals("0.7", Lizzie.config.txtKataEngineWRN);
+    }
+  }
+
+  @Test
+  void readStartedBeforeTheEngineReachedTheForegroundIsShown() throws Exception {
+    try (Fixture fixture = Fixture.controlledParameters()) {
+      Menu toolbar = fixture.installParameterToolbar();
+      Leelaz replacement = fixture.secondEngine();
+      replacement.readKataParameters(30_000);
+      Lizzie.setPrimaryEngine(replacement);
+      SwingUtilities.invokeAndWait(() -> {});
+      assertParameterToolbar(toolbar, "", "");
+      replacement.dispatchReaderLineForTest("=" + commandIdFor(fixture.secondOutput.toString(),
+          "kata-get-param playoutDoublingAdvantage") + " 2");
+      replacement.dispatchReaderLineForTest("=" + commandIdFor(fixture.secondOutput.toString(),
+          "kata-get-param analysisWideRootNoise") + " 0.25");
+      SwingUtilities.invokeAndWait(() -> {});
+      assertParameterToolbar(toolbar, "2", "0.25");
+      replacement.cancelParameterRead();
+    }
+  }
+
+  @Test
   void cancelledReadCannotPublishQueuedToolbarUpdate() throws Exception {
     try (Fixture fixture = Fixture.controlledParameters()) {
       Menu toolbar = fixture.installParameterToolbar();

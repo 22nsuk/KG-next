@@ -1903,12 +1903,30 @@ public class Leelaz {
    * Unlike {@link #wrn}, it follows every accepted command, whoever sent it.
    */
   public Double confirmedAnalysisWideRootNoise() {
-    return observedConditionValue(readerStreamBinding.provenanceWrn);
+    ReaderStreamBinding binding = readerStreamBinding;
+    return binding == null ? null : observedConditionValue(binding.provenanceWrn);
   }
 
   /** The aggressiveness this process last confirmed; null like the breadth above. */
   public Double confirmedPda() {
-    return observedConditionValue(readerStreamBinding.provenancePda);
+    ReaderStreamBinding binding = readerStreamBinding;
+    return binding == null ? null : observedConditionValue(binding.provenancePda);
+  }
+
+  /**
+   * Shows both confirmed values while this engine is in front. Returns false, showing nothing, if
+   * either is unknown or another engine is in front.
+   */
+  public boolean showConfirmedAnalysisParameters() {
+    boolean[] shown = {false};
+    Lizzie.runIfPrimaryEngine(this, Lizzie.capturePrimaryEngineGeneration(this), () -> {
+      Double pda = confirmedPda();
+      Double wrn = confirmedAnalysisWideRootNoise();
+      if (pda == null || wrn == null) return;
+      Lizzie.frame.setPdaAndWrn(pda, wrn);
+      shown[0] = true;
+    });
+    return shown[0];
   }
 
   private static Double observedConditionValue(AnalysisConditionObservation observation) {
@@ -2001,8 +2019,11 @@ public class Leelaz {
         setAnalysisCondition(
             binding, condition, new AnalysisConditionObservation(command.provenanceToken, null));
       } else if (verb.equals("kata-set-params")) {
-        binding.provenancePda = new AnalysisConditionObservation(command.provenanceToken, null);
-        binding.provenanceWrn = new AnalysisConditionObservation(command.provenanceToken, null);
+        // A name anywhere in the payload counts, so malformed JSON can only forget too much.
+        AnalysisConditionObservation unknown =
+            new AnalysisConditionObservation(command.provenanceToken, null);
+        if (normalized.contains("playoutDoublingAdvantage")) binding.provenancePda = unknown;
+        if (normalized.contains("analysisWideRootNoise")) binding.provenanceWrn = unknown;
       }
       if (loadSgf) {
         binding.provenanceKomi = new AnalysisConditionObservation(command.provenanceToken, null);
@@ -2089,6 +2110,11 @@ public class Leelaz {
         setAnalysisCondition(
             binding, condition, new AnalysisConditionObservation(command.provenanceToken, value));
       }
+    }
+    // An edit made during the first read left nothing to show until now.
+    if (condition != AnalysisCondition.KOMI
+        && GtpCommandText.parse(command.command).verb().equals("kata-set-param")) {
+      Menu.requestBreadthAdmissionRefresh();
     }
   }
 
@@ -27366,8 +27392,6 @@ public class Leelaz {
     private final long primaryGeneration;
     private boolean hasPda;
     private boolean hasWrn;
-    private double pda;
-    private double wrn;
 
     private ParameterRead(ReaderStreamBinding binding, long primaryGeneration) {
       this.binding = binding;
@@ -27410,10 +27434,10 @@ public class Leelaz {
           if (activeParameterRead != read || read.complete()
               || readerStreamBinding != read.binding || read.binding.terminated) return;
           if (pdaParameter) {
-            pda = read.pda = value;
+            pda = value;
             read.hasPda = true;
           } else {
-            wrn = read.wrn = value;
+            wrn = value;
             read.hasWrn = true;
           }
           if (!read.complete()) return;
@@ -27427,7 +27451,7 @@ public class Leelaz {
                   if (activeParameterRead == read && readerStreamBinding == read.binding
                       && !read.binding.terminated && !read.binding.suppressGlobalEnginePresentation
                       && Lizzie.frame != null) {
-                    Lizzie.frame.setPdaAndWrn(read.pda, read.wrn);
+                    showConfirmedAnalysisParameters();
                   }
                 }
               }

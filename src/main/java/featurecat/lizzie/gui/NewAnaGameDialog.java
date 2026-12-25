@@ -897,7 +897,7 @@ public class NewAnaGameDialog extends JDialog {
                     Lizzie.config.getMySaveTime(),
                     Lizzie.config.getMyByoyomiSeconds(),
                     Lizzie.config.getMyByoyomiTimes());
-              Lizzie.frame.clearWRNforGame(false);
+              Lizzie.frame.clearWRNforGame();
               LizzieFrame.menu.toggleDoubleMenuGameStatus();
               //                if (handicap >= 2
               //                    && Lizzie.board.boardWidth == 19
