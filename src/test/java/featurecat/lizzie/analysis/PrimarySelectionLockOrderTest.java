@@ -166,17 +166,24 @@ class PrimarySelectionLockOrderTest {
                             assertEquals(current, Lizzie.leelaz);
                           })));
       Thread selector = thread("selector", failure, () -> changed.set(change.call()));
-      // Accepting a switch takes the authority under the selection. It must not wait for a selector
-      // that itself waits for PRIMARY, nor may a presentation wait for PRIMARY.
-      Thread bystander =
+      // A switch is accepted by a change of the authority under the selection. Whoever has the
+      // authority must not wait for PRIMARY then: neither a presentation nor the selector. The two
+      // are separate threads, as each closes a cycle only while the other one goes on.
+      Thread presentation =
           thread(
-              "bystander",
+              "presentation",
               failure,
               () -> {
                 var lease =
                     Lizzie.claimEngineAuthorityPresentation(
                         Lizzie.board, manager, current, generation);
                 if (lease != null) lease.close();
+              });
+      Thread acceptance =
+          thread(
+              "acceptance",
+              failure,
+              () -> {
                 synchronized (selectionLock()) {
                   Lizzie.runWithEngineAuthorityMutation(() -> null);
                 }
@@ -185,12 +192,13 @@ class PrimarySelectionLockOrderTest {
       await(owned);
       selector.start();
       awaitSettled(selector);
-      bystander.start();
-      awaitSettled(bystander);
+      presentation.start();
+      awaitSettled(presentation);
+      acceptance.start();
+      awaitSettled(acceptance);
       write.countDown();
-      for (Thread thread : List.of(restore, selector, bystander)) {
-        thread.join(TimeUnit.SECONDS.toMillis(5));
-      }
+      List<Thread> started = List.of(restore, selector, presentation, acceptance);
+      for (Thread thread : started) thread.join(TimeUnit.SECONDS.toMillis(5));
 
       ThreadMXBean threads = ManagementFactory.getThreadMXBean();
       long[] deadlocked = threads.findDeadlockedThreads();
@@ -203,9 +211,11 @@ class PrimarySelectionLockOrderTest {
         }
         throw new AssertionError("DEADLOCK\n" + String.join("\n", stacks));
       }
-      assertFalse(
-          restore.isAlive() || selector.isAlive() || bystander.isAlive(),
-          "a thread did not finish");
+      // The JVM does not count a wait for the readers of the authority as part of a deadlock.
+      assertEquals(
+          List.of(),
+          started.stream().filter(Thread::isAlive).map(Thread::getName).toList(),
+          "threads that did not finish");
       if (failure.get() != null) throw new AssertionError(failure.get());
       assertEquals(true, changed.get(), "the other thread's step was lost");
       assertEquals(
