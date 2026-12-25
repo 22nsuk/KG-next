@@ -24,7 +24,7 @@ import java.util.Optional;
  * CommandLineToArgvW does not split there, so such an argument is read only when it arrives the
  * same either way.
  */
-final class WindowsCommandLine {
+public final class WindowsCommandLine {
   private WindowsCommandLine() {}
 
   /** Whether the child processes of this JVM receive their arguments through a Windows line. */
@@ -84,7 +84,19 @@ final class WindowsCommandLine {
     if (text.indexOf('"') < 0) {
       return text;
     }
-    StringBuilder argument = new StringBuilder(text.length() + 8).append('"');
+    int trailing = 0;
+    while (trailing < text.length() && text.charAt(text.length() - 1 - trailing) == '\\') {
+      trailing++;
+    }
+    return '"' + withQuotesEscaped(text) + "\\".repeat(trailing) + '"';
+  }
+
+  /**
+   * Returns {@code text}, part of a longer argument that does not both start and end with a
+   * double quote, with its double quotes written so that such a child receives them.
+   */
+  public static String withQuotesEscaped(String text) {
+    StringBuilder argument = new StringBuilder(text.length() + 8);
     int backslashes = 0;
     for (int i = 0; i < text.length(); i++) {
       char c = text.charAt(i);
@@ -100,7 +112,7 @@ final class WindowsCommandLine {
       argument.append(c);
       backslashes = 0;
     }
-    return argument.append("\\".repeat(2 * backslashes)).append('"').toString();
+    return argument.append("\\".repeat(backslashes)).toString();
   }
 
   /**

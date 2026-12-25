@@ -36,6 +36,52 @@ class KoreanWordingTest {
         "생각 꺼짐  단축키=Space", pondering + ko.getString("LizzieFrame.display.off") + hotkey);
     assertTrue(ko.getString("Menu.togglePonder").startsWith(pondering));
   }
+  @Test void movesAndPointsReadAsGoCountsWhereTheyJoinNumbers() {
+    assertEquals("흑승3.5집", ko.getString("ScoreResult.blackWin") + 3.5 + ko.getString("ScoreResult.points"));
+    assertEquals(
+        "5집 12수,>10집 3수)",
+        5 + ko.getString("Movelistframe.pts") + 12 + ko.getString("Movelistframe.movesAnd>")
+            + 10 + ko.getString("Movelistframe.pts") + 3
+            + ko.getString("Movelistframe.movesAndRightBrackets"));
+    assertEquals("12수 평균 3.2", 12 + ko.getString("Movelistframe.movedAndAverage") + 3.2);
+    assertEquals(
+        "대국 종료, 최대 수순 초과",
+        ko.getString("EngineGameInfo.gameFinished") + ko.getString("EngineGameInfo.finishedByMoves"));
+  }
+  @Test void gameStagesReadAsOneSentenceForBothSides() {
+    for (String side : new String[] {"black", "white"}) {
+      assertEquals(
+          (side.equals("black") ? "B" : "W") + ": 초반(<5% 3수) 중반(<5% 2수) 종반(<5% 1수)",
+          ko.getString("Movelistframe." + side + "Open") + "5% 3"
+              + ko.getString("Movelistframe.movesAndMiddle") + "5% 2"
+              + ko.getString("Movelistframe.movesAndEnd") + "5% 1"
+              + ko.getString("Movelistframe.movesAndRightBrackets"));
+    }
+  }
+  @Test void statesConditionsAndCommandsKeepTheirMeaning() {
+    assertEquals("표시", ko.getString("Menu.visible"));
+    assertEquals("숨김", ko.getString("Menu.inVisible"));
+    assertEquals("1/100초", ko.getString("LizzieConfig.title.centisecond"));
+    assertTrue(ko.getString("AnalysisSettings.example").contains(
+        "katago analysis -model model.bin.gz -config analysis.cfg -quit-without-waiting"));
+    assertTrue(ko.getString("AnalysisEngineCommandHelper.generatedConfig").startsWith("analysis.cfg"));
+    assertTrue(ko.getString("SpinAndMirror.noneSquareError").contains("정사각형이 아닌"));
+    assertTrue(ko.getString("WholeGameAnalysis.progress").contains("목표"));
+    assertTrue(ko.getString("SetAnaGameRandomStart.lblVisits.text").contains("하한: 최대 방문수"));
+    assertTrue(ko.getString("EnginePkConfig.lblresignGenmove").contains("엔진 파라미터에서 설정"));
+  }
+  @Test void experimentalBuildsAreNotCalledOfficialInAnyLanguage() {
+    for (String tag : new String[] {"", "en-US", "ko", "ja-JP", "th-TH", "zh-CN", "zh-HK", "zh-TW"}) {
+      String hint = java.util.ResourceBundle.getBundle("l10n.DisplayStrings", Locale.forLanguageTag(tag),
+          java.util.ResourceBundle.Control.getNoFallbackControl(
+              java.util.ResourceBundle.Control.FORMAT_PROPERTIES))
+          .getString("AutoSetup.experimentalBackendHint");
+      assertTrue(hint.contains("v" + featurecat.lizzie.util.KataGoAssetCatalog.get().katagoVersion()), tag);
+      for (String official : new String[] {"official", "공식", "公式", "官方", "ทางการ"}) {
+        assertFalse(hint.contains(official), tag);
+      }
+    }
+  }
   @Test void restrictionTooltipDistinguishesNativeCapabilityFromTheGui() {
     assertTrue(ko.getString("RightClickMenu.reuseRootTreeUnavailable").contains("패치 엔진"));
     assertTrue(ko.getString("RightClickMenu.reuseRootTree").contains("이후 수순"));
