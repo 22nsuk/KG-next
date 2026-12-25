@@ -1084,9 +1084,11 @@ public class Board {
    * or not the file recorded one, and so does a komi that the user chose on an empty board.
    */
   public synchronized boolean takesEngineKomi() {
-    if (!hasNothingToKeep() || history.getGameInfo().changedKomi) return false;
-    BoardHistoryNode start = history.getStart();
-    return !start.next(true).isPresent() && start.getData().getProperties().isEmpty();
+    if (!hasNothingToKeep()) return false;
+    GameInfo info = history.getGameInfo();
+    return !info.isLoaded()
+        && !info.changedKomi
+        && !history.getStart().next(true).isPresent();
   }
 
   /**
@@ -5499,6 +5501,10 @@ public class Board {
     setSetupMode(false);
   }
 
+  private void endScoreOfReplacedGame() {
+    if (Lizzie.board == this && Lizzie.frame != null) Lizzie.frame.endScoreOfReplacedGame();
+  }
+
   private static void syncBoardDimensionsWithHistory(BoardHistoryList historyList) {
     if (historyList == null) {
       return;
@@ -5694,6 +5700,7 @@ public class Board {
     isPkBoardKataB = false;
     isPkBoardKataW = false;
     Lizzie.frame.resetTitle();
+    endScoreOfReplacedGame();
     hasStartStone = false;
     startStonelist = new ArrayList<Movelist>();
     movelistwr.clear();

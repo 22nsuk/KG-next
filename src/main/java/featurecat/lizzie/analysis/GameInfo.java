@@ -12,6 +12,7 @@ public class GameInfo {
   public static final String DEFAULT_NAME_CPU_PLAYER = "Computer";
   public static double DEFAULT_KOMI = 7.5;
   public boolean changedKomi = false;
+  private boolean loaded;
 
   // Plain text; SGFParser owns decoding on import and escaping on serialization.
   private String playerBlack = "";
@@ -114,6 +115,15 @@ public class GameInfo {
     changedKomi = true;
   }
 
+  /** The game was read from a record. One without a move or a stone looks like an empty board. */
+  public void markLoaded() {
+    loaded = true;
+  }
+
+  public boolean isLoaded() {
+    return loaded;
+  }
+
   public int getHandicap() {
     return handicap;
   }
@@ -185,6 +195,7 @@ public class GameInfo {
     copy.date = date;
     copy.komi = komi;
     copy.changedKomi = changedKomi;
+    copy.loaded = loaded;
     copy.handicap = handicap;
     copy.result = result;
     copy.copyEngineGameHistoryFrom(this);
