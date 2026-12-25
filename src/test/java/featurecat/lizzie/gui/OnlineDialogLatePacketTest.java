@@ -597,6 +597,34 @@ class OnlineDialogLatePacketTest {
     }
   }
 
+  /** The event thread is behind, and the periodic request replaces the feed before its last move. */
+  @Test
+  void aLateMoveOfTheClosedFeedIsNotTakenForOneOfTheUser() throws Exception {
+    var server = FeedServer.started();
+    int port = server.getPort();
+    try {
+      set("b", ("ws://127.0.0.1:" + port).getBytes(StandardCharsets.US_ASCII));
+      set("txtRefreshTime", new JFormattedTextField(1));
+      followOneMove(server);
+      var feed = (WebSocketClient) field("client").get(null);
+      var gone = server;
+      onEdt(() -> {
+        Thread.sleep(1300);
+        feed.onMessage(binaryMove(2, 1, 1));
+        gone.stop(1000);
+        awaitClosed(feed);
+        return null;
+      });
+      awaitRefused(feed);
+      server = FeedServer.started(port);
+
+      assertEquals(90, server.asked.poll(20, TimeUnit.SECONDS), "the room was not opened again");
+      assertTrue(LizzieFrame.urlSgf);
+    } finally {
+      server.stop(1000);
+    }
+  }
+
   private void followOneMoveUntilTheServerIsGone(FeedServer server) throws Exception {
     followOneMove(server);
     stopAndAwaitRefusal(server);
