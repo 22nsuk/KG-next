@@ -99,17 +99,61 @@ public class Lizzie {
   private static volatile PrimaryEngineSelection primaryEngineSelection =
       new PrimaryEngineSelection(null, 0L);
 
+  /**
+   * For assertions. The owner of PRIMARY may need the engine selection to write a command, so a
+   * thread that holds the selection must never wait for PRIMARY, even when nobody owns it now.
+   */
+  public static boolean mayWaitForPrimaryEngine() {
+    return PRIMARY_ENGINE_LOCK.isHeldByCurrentThread() || !EngineManager.holdsEngineSelection();
+  }
+
+  /**
+   * Keeps PRIMARY as it is for a check. Changing it takes both the selection and PRIMARY, so a
+   * thread that holds the selection has nothing to wait for. Returns whether to unlock PRIMARY.
+   */
+  private static boolean freezePrimaryEngine() {
+    if (EngineManager.holdsEngineSelection()) return false;
+    PRIMARY_ENGINE_LOCK.lock();
+    return true;
+  }
+
+  /**
+   * Runs a change of PRIMARY for a caller that holds the engine selection, or returns false without
+   * waiting while a presentation or another owner keeps PRIMARY. See {@link #awaitPrimaryEngine()}.
+   */
+  public static boolean tryChangePrimaryEngine(Runnable change) {
+    assert EngineManager.holdsEngineSelection() : "changing PRIMARY without the engine selection";
+    requireNoEngineAuthorityPresentation();
+    ReentrantReadWriteLock.WriteLock authority = ENGINE_AUTHORITY_PRESENTATION_LOCK.writeLock();
+    if (!authority.tryLock()) return false;
+    try {
+      if (!PRIMARY_ENGINE_LOCK.tryLock()) return false;
+      try {
+        change.run();
+        return true;
+      } finally {
+        PRIMARY_ENGINE_LOCK.unlock();
+      }
+    } finally {
+      authority.unlock();
+    }
+  }
+
+  /**
+   * Waits until {@link #tryChangePrimaryEngine} may succeed. It waits for each lock on its own: a
+   * selection holder may be waiting for the authority while the owner of PRIMARY waits for it.
+   */
+  public static void awaitPrimaryEngine() {
+    assert mayWaitForPrimaryEngine() : "waiting for PRIMARY while holding the engine selection";
+    PRIMARY_ENGINE_LOCK.lock();
+    PRIMARY_ENGINE_LOCK.unlock();
+    runWithEngineAuthorityMutation(() -> null);
+  }
+
   public static void setPrimaryEngine(Leelaz engine) {
-    runWithEngineAuthorityMutation(
+    EngineManager.changePrimarySelection(
         () -> {
-          PRIMARY_ENGINE_LOCK.lock();
-          try {
-            leelaz = engine;
-            primaryEngineGeneration++;
-            publishPrimaryEngineSelection();
-          } finally {
-            PRIMARY_ENGINE_LOCK.unlock();
-          }
+          replacePrimaryEngine(engine);
           return null;
         });
   }
@@ -117,20 +161,13 @@ public class Lizzie {
   /** Atomically replaces only the exact primary generation captured by a deferred action. */
   public static boolean setPrimaryEngineIfCurrent(
       Leelaz expected, long expectedGeneration, Leelaz replacement) {
-    return runWithEngineAuthorityMutation(
+    return EngineManager.changePrimarySelection(
         () -> {
-          PRIMARY_ENGINE_LOCK.lock();
-          try {
-            if (leelaz != expected || primaryEngineGeneration != expectedGeneration) {
-              return false;
-            }
-            leelaz = replacement;
-            primaryEngineGeneration++;
-            publishPrimaryEngineSelection();
-            return true;
-          } finally {
-            PRIMARY_ENGINE_LOCK.unlock();
+          if (leelaz != expected || primaryEngineGeneration != expectedGeneration) {
+            return false;
           }
+          replacePrimaryEngine(replacement);
+          return true;
         });
   }
 
@@ -154,16 +191,20 @@ public class Lizzie {
     if (mutation == null) {
       throw new IllegalArgumentException("mutation");
     }
-    if (ENGINE_AUTHORITY_PRESENTATION_DEPTH.get() > 0) {
-      throw new IllegalStateException(
-          "Engine authority cannot be mutated by its active presentation owner");
-    }
+    requireNoEngineAuthorityPresentation();
     ReentrantReadWriteLock.WriteLock writeLock = ENGINE_AUTHORITY_PRESENTATION_LOCK.writeLock();
     writeLock.lock();
     try {
       return mutation.get();
     } finally {
       writeLock.unlock();
+    }
+  }
+
+  private static void requireNoEngineAuthorityPresentation() {
+    if (ENGINE_AUTHORITY_PRESENTATION_DEPTH.get() > 0) {
+      throw new IllegalStateException(
+          "Engine authority cannot be mutated by its active presentation owner");
     }
   }
 
@@ -176,16 +217,12 @@ public class Lizzie {
     readLock.lock();
     boolean claimed = false;
     try {
-      PRIMARY_ENGINE_LOCK.lock();
-      try {
-        if (board != expectedBoard
-            || engineManager != expectedManager
-            || leelaz != expectedPrimary
-            || primaryEngineGeneration != expectedPrimaryGeneration) {
-          return null;
-        }
-      } finally {
-        PRIMARY_ENGINE_LOCK.unlock();
+      // Every change of PRIMARY takes the write lock, so this need not wait for its owner.
+      if (board != expectedBoard
+          || engineManager != expectedManager
+          || leelaz != expectedPrimary
+          || primaryEngineGeneration != expectedPrimaryGeneration) {
+        return null;
       }
       ENGINE_AUTHORITY_PRESENTATION_DEPTH.set(ENGINE_AUTHORITY_PRESENTATION_DEPTH.get() + 1);
       claimed = true;
@@ -228,11 +265,11 @@ public class Lizzie {
   }
 
   public static long capturePrimaryEngineGeneration(Leelaz expected) {
-    PRIMARY_ENGINE_LOCK.lock();
+    boolean locked = freezePrimaryEngine();
     try {
       return leelaz == expected ? primaryEngineGeneration : -1L;
     } finally {
-      PRIMARY_ENGINE_LOCK.unlock();
+      if (locked) PRIMARY_ENGINE_LOCK.unlock();
     }
   }
 
@@ -245,14 +282,16 @@ public class Lizzie {
     return selection.engine == expected ? selection.generation : -1L;
   }
 
-  /** Requires {@link #PRIMARY_ENGINE_LOCK}. */
-  private static void publishPrimaryEngineSelection() {
+  /** Requires the engine selection and {@link #PRIMARY_ENGINE_LOCK}. */
+  private static void replacePrimaryEngine(Leelaz replacement) {
+    leelaz = replacement;
+    primaryEngineGeneration++;
     primaryEngineSelection = new PrimaryEngineSelection(leelaz, primaryEngineGeneration);
   }
 
   public static boolean runIfPrimaryEngine(
       Leelaz expected, long expectedGeneration, Runnable action) {
-    PRIMARY_ENGINE_LOCK.lock();
+    boolean locked = freezePrimaryEngine();
     try {
       if (leelaz != expected || primaryEngineGeneration != expectedGeneration) {
         return false;
@@ -260,7 +299,7 @@ public class Lizzie {
       action.run();
       return true;
     } finally {
-      PRIMARY_ENGINE_LOCK.unlock();
+      if (locked) PRIMARY_ENGINE_LOCK.unlock();
     }
   }
 
@@ -296,32 +335,25 @@ public class Lizzie {
     if (action == null) {
       return false;
     }
-    return runWithEngineAuthorityMutation(
+    return EngineManager.changePrimarySelection(
         () -> {
-          PRIMARY_ENGINE_LOCK.lock();
-          try {
-            if (leelaz != expected || primaryEngineGeneration != expectedGeneration) {
-              return false;
-            }
-            boolean[] active = {true};
-            try {
-              action.accept(
-                  replacement -> {
-                    if (!active[0] || !PRIMARY_ENGINE_LOCK.isHeldByCurrentThread()) {
-                      throw new IllegalStateException(
-                          "PRIMARY mutation capability used outside its ownership scope");
-                    }
-                    leelaz = replacement;
-                    primaryEngineGeneration++;
-                    publishPrimaryEngineSelection();
-                  });
-            } finally {
-              active[0] = false;
-            }
-            return true;
-          } finally {
-            PRIMARY_ENGINE_LOCK.unlock();
+          if (leelaz != expected || primaryEngineGeneration != expectedGeneration) {
+            return false;
           }
+          boolean[] active = {true};
+          try {
+            action.accept(
+                replacement -> {
+                  if (!active[0] || !PRIMARY_ENGINE_LOCK.isHeldByCurrentThread()) {
+                    throw new IllegalStateException(
+                        "PRIMARY mutation capability used outside its ownership scope");
+                  }
+                  replacePrimaryEngine(replacement);
+                });
+          } finally {
+            active[0] = false;
+          }
+          return true;
         });
   }
 

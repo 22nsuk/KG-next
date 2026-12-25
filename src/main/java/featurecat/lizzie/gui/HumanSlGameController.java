@@ -337,6 +337,7 @@ public final class HumanSlGameController {
           Lizzie.board.setupFixedHandicap(config.handicap);
         }
         Lizzie.board.getHistory().getGameInfo().setKomi(config.komi);
+        Lizzie.board.getHistory().getGameInfo().changeKomi();
         configurePlayerNames();
       }
       configureAnalysisVisuals();

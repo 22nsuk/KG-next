@@ -44,6 +44,7 @@ final class ContributionReplay {
       String rootComment, ContributionReplay replay) {
     history.getStart().getData().addProperty("DZ", game.isRatingGame ? "KB" : "G");
     var info = history.getGameInfo();
+    info.markLoaded();
     info.setPlayerBlack(game.blackPlayer.replace(" ", ""));
     info.setPlayerWhite(game.whitePlayer.replace(" ", ""));
     info.setKomiNoMenu(game.komi);
