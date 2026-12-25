@@ -28,6 +28,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URISyntaxException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -2486,6 +2487,10 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
     BoardHistoryList rebuiltHistory = new BoardHistoryList(snapshotData);
     copySnapshotSetupMetadata(syncStartNode, rebuiltHistory.getCurrentHistoryNode());
     rebuiltHistory.setGameInfo(previousHistory.getGameInfo());
+    // The other program has started a new game, so the record that was open is over.
+    if (Arrays.stream(snapshotData.stones).allMatch(Stone::isEmpty)) {
+      rebuiltHistory.getGameInfo().forgetRecord();
+    }
     return rebuiltHistory;
   }
 

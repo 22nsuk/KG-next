@@ -124,6 +124,22 @@ public class GameInfo {
     return loaded;
   }
 
+  /**
+   * The board goes on with a game that was not read from a record, such as one of an online room.
+   * Until its first move it is an empty board like any other, once nothing follows the room.
+   */
+  public void forgetRecord() {
+    loaded = false;
+  }
+
+  /**
+   * Whether the komi belongs to this game: the user chose it, or a record holds the game. One that
+   * an engine or an online room gave does not. This is the only place that decides it.
+   */
+  public boolean hasOwnKomi() {
+    return changedKomi || loaded;
+  }
+
   /** For a komi that goes on to another board: whether it is one of a record or of the user. */
   public void copyKomiOriginFrom(GameInfo original) {
     changedKomi = original.changedKomi;
