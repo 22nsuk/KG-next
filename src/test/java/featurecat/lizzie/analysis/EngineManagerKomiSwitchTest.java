@@ -518,6 +518,104 @@ class EngineManagerKomiSwitchTest {
     assertEquals(6.5, last(target.receivedKomi));
   }
 
+  /** The engine takes no commands yet. The switch gives it the board as it is in the end. */
+  @ParameterizedTest
+  @CsvSource({
+    "empty, true, true", "empty, false, true", "recorded, true, true", "recorded, false, true",
+    "empty, true, false", "empty, false, false", "recorded, true, false", "recorded, false, false"
+  })
+  void theKomiTypedInTheMenuDuringTheSwitchStays(String held, boolean running, boolean spinner)
+      throws Exception {
+    hold(held);
+    if (running) target.run();
+    else whileTheEngineStarts = () -> typeKomi(4.5, spinner);
+    manager.switchEngine(1, true);
+    if (running) typeKomi(4.5, spinner);
+
+    assertEquals(4.5, info().getKomi());
+    assertTrue(info().changedKomi);
+    manager.synchronization.run();
+    assertBothUse(4.5);
+    assertTrue(SGFParser.saveToString(false).contains("KM[4.5]"));
+  }
+
+  /** Nothing would give the new komi to an engine that is busy with something else. */
+  @ParameterizedTest
+  @CsvSource({
+    "menu, false", "spinner, false", "komi dialog, false", "game dialog, false",
+    "menu, true", "spinner, true", "komi dialog, true", "game dialog, true"
+  })
+  void theKomiStaysWhileAnEngineCannotFollow(String where, boolean secondary) throws Exception {
+    load("(;SZ[19]KM[0.5];B[pd];W[dp])");
+    if (secondary) usePair();
+    SwitchedEngine busy = secondary ? target : current;
+    current.receivedKomi.clear();
+    target.receivedKomi.clear();
+    var reservation = reserveElsewhere(busy);
+    try {
+      change(where, 4.5);
+
+      assertEquals(0.5, info().getKomi());
+      assertFalse(info().changedKomi);
+      assertEquals("0.5", LizzieFrame.menu.txtKomi.getText());
+      assertEquals(List.of(), current.receivedKomi);
+      assertEquals(List.of(), target.receivedKomi);
+      assertEquals(1, busy.conflictMessages);
+    } finally {
+      reservation.close();
+    }
+
+    change(where, 4.5);
+
+    assertEquals(4.5, info().getKomi());
+    assertTrue(info().changedKomi);
+    assertEquals(List.of(4.5), current.receivedKomi);
+    assertEquals(secondary ? List.of(4.5) : List.of(), target.receivedKomi);
+  }
+
+  private static void typeKomi(double komi, boolean spinner) {
+    try {
+      var apply = Menu.class.getDeclaredMethod("applyOrdinaryKomi", double.class, boolean.class);
+      apply.setAccessible(true);
+      apply.invoke(null, komi, spinner);
+    } catch (ReflectiveOperationException failure) {
+      throw new AssertionError(failure);
+    }
+  }
+
+  private void change(String where, double komi) throws Exception {
+    switch (where) {
+      case "menu" -> typeKomi(komi, false);
+      case "spinner" -> typeKomi(komi, true);
+      case "komi dialog" -> {
+        featurecat.lizzie.gui.SetKomi dialog = headless(HeadlessSetKomi.class);
+        text(dialog, "textFieldKomi").setText(String.valueOf(komi));
+        var apply = featurecat.lizzie.gui.SetKomi.class.getDeclaredMethod("applyChange");
+        apply.setAccessible(true);
+        apply.invoke(dialog);
+      }
+      case "game dialog" -> {
+        HeadlessGameInfoDialog dialog = headless(HeadlessGameInfoDialog.class);
+        dialog.setGameInfo(info());
+        text(dialog, "textFieldKomi").setText(String.valueOf(komi));
+        dialog.apply();
+      }
+      default -> throw new IllegalArgumentException(where);
+    }
+    javax.swing.SwingUtilities.invokeAndWait(() -> {});
+  }
+
+  private static final class HeadlessSetKomi extends featurecat.lizzie.gui.SetKomi {
+    @Override
+    public void setVisible(boolean visible) {}
+  }
+
+  /** The reservation belongs to the thread that makes it, which is not the one of the menu. */
+  private static Leelaz.EngineModeReservation reserveElsewhere(Leelaz engine) throws Exception {
+    return java.util.concurrent.CompletableFuture.supplyAsync(engine::beginEngineModeReservation)
+        .get(5, java.util.concurrent.TimeUnit.SECONDS);
+  }
+
   /** An engine that was chosen earlier and analyzes with its own komi. */
   private void use(SwitchedEngine engine) {
     engine.run();
@@ -525,6 +623,13 @@ class EngineManagerKomiSwitchTest {
     EngineManager.currentEngineNo = 1;
     info().setKomi(engine.orikomi);
     engine.sendCommand("komi " + engine.orikomi);
+  }
+
+  private void usePair() {
+    Lizzie.config.extraMode = ExtraMode.Double_Engine;
+    target.run();
+    Lizzie.leelaz2 = target;
+    EngineManager.currentEngineNo2 = 1;
   }
 
   private static <T> T last(List<T> values) {
@@ -706,6 +811,7 @@ class EngineManagerKomiSwitchTest {
   private final class SwitchedEngine extends Leelaz {
     private final List<Double> receivedKomi = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final List<String> commands = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private volatile int conflictMessages;
 
     private SwitchedEngine(float ownKomi) throws IOException {
       super("");
@@ -719,6 +825,11 @@ class EngineManagerKomiSwitchTest {
       whileTheSwitchIsPrepared = null;
       if (action != null) action.run();
       return super.beginExclusiveGtpLifecycleReservation(owner);
+    }
+
+    @Override
+    void showExclusiveGtpConflictMessage() {
+      conflictMessages++;
     }
 
     private void run() {

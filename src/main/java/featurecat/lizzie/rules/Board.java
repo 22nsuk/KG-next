@@ -6720,6 +6720,45 @@ public class Board {
     if (Lizzie.leelaz != null) Lizzie.leelaz.komi(komi);
   }
 
+  /**
+   * The user chooses the komi of the game. Returns false, and leaves the board as it is, if an
+   * engine would go on with the old one. That engine then tells the user that it is busy.
+   */
+  public boolean chooseKomi(double komi) {
+    if (!chooseKomiNoMenu(komi)) return false;
+    getHistory().getGameInfo().refreshKomiDisplay();
+    return true;
+  }
+
+  /** The same for a control that shows the new number already. */
+  public boolean chooseKomiNoMenu(double komi) {
+    return chooseKomi(komi, true);
+  }
+
+  /** The same without discarding the analysis of the game. */
+  public boolean chooseKomiKeepingAnalysis(double komi) {
+    if (!chooseKomi(komi, false)) return false;
+    getHistory().getGameInfo().refreshKomiDisplay();
+    return true;
+  }
+
+  private boolean chooseKomi(double komi, boolean analyzeAnew) {
+    GameInfo info = getHistory().getGameInfo();
+    boolean chosenBefore = info.changedKomi;
+    // An engine that starts gives an empty board its own komi unless the user chose another.
+    info.changeKomi();
+    Leelaz engine = Lizzie.leelaz;
+    if (engine == null) {
+      info.setKomiNoMenu(komi);
+      if (analyzeAnew) clearBestMovesAfter(getHistory().getStart());
+      return true;
+    }
+    if (analyzeAnew ? engine.komiNoMenu(komi) : engine.changeGameKomi(komi)) return true;
+    info.changedKomi = chosenBefore;
+    info.refreshKomiDisplay();
+    return false;
+  }
+
   public boolean iscoordsempty(int x, int y) {
     if (history.getStones()[getIndex(x, y)] != Stone.EMPTY) {
       return false;
