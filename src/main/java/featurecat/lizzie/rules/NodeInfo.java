@@ -18,6 +18,10 @@ public class NodeInfo {
   public double percentsMatch;
   public boolean isBest;
 
+  boolean isEmpty() {
+    return coords == null;
+  }
+
   boolean describesMove(BoardData move, int moveNumber) {
     return moveNum == moveNumber
         && isBlack == !move.blackToPlay

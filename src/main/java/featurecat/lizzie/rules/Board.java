@@ -3007,6 +3007,7 @@ public class Board {
     rollback.deleteChild(childIndex);
     advanceContextRevision();
     markMoveNavigationForMovelistRefresh();
+    setMovelistAll();
     return Optional.of(rollback);
   }
 
@@ -4907,12 +4908,14 @@ public class Board {
   public void moveBranchUp() {
     synchronized (this) {
       history.getCurrentHistoryNode().topOfBranch().moveUp();
+      setMovelistAll();
     }
   }
 
   public void moveBranchDown() {
     synchronized (this) {
       history.getCurrentHistoryNode().topOfBranch().moveDown();
+      setMovelistAll();
     }
   }
 
@@ -5094,6 +5097,8 @@ public class Board {
         }
       }
     }
+    // The record can bring analysis for the moves it changed.
+    if (diff >= 0) setMovelistAll();
     if (diff >= 0 && Lizzie.webBoardManager != null) {
       Lizzie.webBoardManager.retireInvalidTrial(this);
     }
@@ -6459,7 +6464,8 @@ public class Board {
         synchronized (before) {
           // Online synchronization may have replaced a payload while this thread waited for it.
           if (move == node.getData() && before == previousNode.getData()) {
-            update.run();
+            // The move may have been removed, and its info with it.
+            if (previousNode.indexOfNode(node) >= 0) update.run();
             return;
           }
         }
@@ -6482,12 +6488,14 @@ public class Board {
   private boolean isMoveInfoCurrent(
       BoardHistoryNode node, NodeInfo info, boolean secondary) {
     BoardData move = node.getData();
+    // A pass or an empty place has no info, so another move must not stay there.
+    if (!move.isMoveNode()) return info.isEmpty();
     BoardData before = node.previous().orElseThrow().getData();
     int playouts = secondary ? move.getPlayouts2() : move.getPlayouts();
     int previousPlayouts = secondary ? before.getPlayouts2() : before.getPlayouts();
     if (playouts != info.playouts || previousPlayouts != info.previousPlayouts) return false;
     if (playouts == 0 && previousPlayouts == 0) return true;
-    if (!move.isMoveNode() || !info.describesMove(move, move.moveNumber)) return false;
+    if (!info.describesMove(move, move.moveNumber)) return false;
     if (playouts == 0) {
       // Not analyzed itself, but still judged by the parent's candidates.
       MoveMatch match =
@@ -6598,6 +6606,9 @@ public class Board {
             previousNode.nodeInfoMain.isMatchAi = isMatchAi;
             previousNode.nodeInfoMain.percentsMatch = percentsMatch;
           }
+        } else if (!isPkBoard) {
+          if (shared) previousNode.nodeInfo = new NodeInfo();
+          if (node.isMainTrunk()) previousNode.nodeInfoMain = new NodeInfo();
         }
       }
       previousNode.getData().playoutsChanged = false;
@@ -6696,6 +6707,9 @@ public class Board {
             previousNode.nodeInfoMain2.isMatchAi = isMatchAi;
             previousNode.nodeInfoMain2.percentsMatch = percentsMatch;
           }
+        } else {
+          if (shared) previousNode.nodeInfo2 = new NodeInfo();
+          if (node.isMainTrunk()) previousNode.nodeInfoMain2 = new NodeInfo();
         }
       }
     }

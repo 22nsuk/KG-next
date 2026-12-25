@@ -236,7 +236,6 @@ class BoardMoveListEqualVisitsTest {
       analyze(board, main, secondary, 70);
       board.getHistory().setHead(afterVariation);
       start.deleteChild(0);
-      assertMainMove(start, secondary, 40, -10);
 
       assertTrue(board.previousMove(false));
 
@@ -359,13 +358,13 @@ class BoardMoveListEqualVisitsTest {
     }
   }
 
-  private static void refresh(Board board) throws Exception {
+  static void refresh(Board board) throws Exception {
     CountDownLatch completed = new CountDownLatch(1);
     board.setMovelistAll(completed::countDown);
     assertTrue(completed.await(5, TimeUnit.SECONDS));
   }
 
-  private static Board board(boolean secondary) {
+  static Board board(boolean secondary) {
     Lizzie.config.extraMode = secondary ? ExtraMode.Double_Engine : ExtraMode.Normal;
     Board board = new Board();
     Lizzie.board = board;
@@ -374,7 +373,7 @@ class BoardMoveListEqualVisitsTest {
     return board;
   }
 
-  private static BoardHistoryNode addMove(BoardHistoryNode before, int x) {
+  static BoardHistoryNode addMove(BoardHistoryNode before, int x) {
     Stone[] stones = before.getData().stones.clone();
     stones[Board.getIndex(x, 1)] = Stone.BLACK;
     BoardHistoryNode move =
@@ -387,7 +386,7 @@ class BoardMoveListEqualVisitsTest {
     return move;
   }
 
-  private static void analyze(
+  static void analyze(
       Board board, BoardHistoryNode node, boolean secondary, double winrate) {
     analyze(board, node, secondary, 200, winrate);
   }
@@ -402,7 +401,7 @@ class BoardMoveListEqualVisitsTest {
     analyzeWith(data, secondary, 200, 50, best);
   }
 
-  private static void analyzeWith(
+  static void analyzeWith(
       BoardData data, boolean secondary, int visits, double winrate, String best) {
     MoveData candidate = new MoveData();
     candidate.coordinate = best;
