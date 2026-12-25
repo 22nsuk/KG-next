@@ -3,6 +3,7 @@
 from pathlib import Path
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -137,6 +138,133 @@ class RunLocalCiTest(unittest.TestCase):
                 self.assertIn("-DskipTests=false", steps[0].command)
                 self.assertIn("-DskipITs=false", steps[0].command)
                 self.assertNotIn("-Djacoco.skip=true", steps[0].command)
+
+    def test_java_parts_run_every_test_class_exactly_once(self):
+        # Applies the patterns each part gives Surefire to the real test tree, so a new class that
+        # neither part or both parts would run fails here.
+        test_root = run_local_ci.REPO_ROOT / "src" / "test" / "java"
+        classes = run_local_ci.java_test_classes(test_root)
+        integration = {name for name in classes
+                       if run_local_ci.matches_class_name(name, run_local_ci.FAILSAFE_CLASS_NAMES)}
+        self.assertTrue(integration)
+
+        def matches(name, patterns):
+            path = name.replace(".", "/") + ".java"
+            return any(re.fullmatch(re.escape(pattern).replace(r"/\*\*/", "/(?:.*/)?").replace(r"\*\*/", "(?:.*/)?")
+                                    .replace(r"/\*\*", "/.*").replace(r"\*", "[^/]*"), path) for pattern in patterns)
+
+        for profile in ("portable", "windows"):
+            ran = {}
+            for part in run_local_ci.GROUP_PARTS["java"]:
+                step, = run_local_ci.build_steps(profile, "mvn", None, None, "java", part)
+                self.assertEqual("verify", step.command[-1])
+                self.assertNotIn("-Djacoco.skip=true", step.command)
+                options = dict(arg[2:].split("=", 1) for arg in step.command if arg.startswith("-D"))
+                includes = options.get("surefire.includes")
+                excludes = options.get("surefire.excludes")
+                self.assertNotEqual(includes is None, excludes is None)
+                ran[part] = {
+                    name for name in classes - integration
+                    if (includes is None or matches(name, includes.split(",")))
+                    and (excludes is None or not matches(name, excludes.split(",")))
+                }
+                if excludes is not None:
+                    self.assertIn("**/*$*", excludes.split(","), "keep Surefire's default exclude")
+                if options["skipITs"] == "false":
+                    ran[part] |= integration
+                self.assertTrue(ran[part])
+                self.assertEqual({name for name in classes if run_local_ci.java_part(name) == part}, ran[part])
+            self.assertEqual(classes, set().union(*ran.values()))
+            self.assertEqual(len(classes), sum(map(len, ran.values())))
+
+    def test_java_part_reports_must_match_the_part(self):
+        engine, other = "featurecat.lizzie.analysis.OneTest", "featurecat.lizzie.gui.TwoTest"
+        acceptance = "featurecat.lizzie.analysis.ThreeIT"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            tests = root / "tests"
+            for name in (engine, other, acceptance, "featurecat.lizzie.gui.TestHelper"):
+                source = tests / (name.replace(".", "/") + ".java")
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_text("class X {}\n" if name.endswith("Helper") else "class X {\n  @Test\n  void a() {}\n}\n",
+                                  encoding="utf-8")
+            for part, reports, message in (
+                ("engine", [engine], None),
+                ("engine", [engine + "$Nested"], None),
+                ("engine", [], "without a report: " + re.escape(engine)),
+                ("engine", [engine, other], "of the other part: " + re.escape(other)),
+                ("rest", [other, acceptance], None),
+                ("rest", [other], "without a report: " + re.escape(acceptance)),
+                ("rest", [acceptance], "without a report: " + re.escape(other)),
+            ):
+                with self.subTest(part=part, reports=reports):
+                    target = root / "target"
+                    run_local_ci.reset_junit_reports(target)
+                    for name in reports:
+                        folder = target / ("failsafe-reports" if name.endswith("IT") else "surefire-reports")
+                        folder.mkdir(parents=True, exist_ok=True)
+                        (folder / f"TEST-{name}.xml").write_text("<testsuite/>", encoding="utf-8")
+                    if message is None:
+                        run_local_ci.require_java_part_reports(part, target, tests)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, message):
+                            run_local_ci.require_java_part_reports(part, target, tests)
+
+    def test_a_java_part_fails_when_one_of_its_classes_did_not_run(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "src/test/java/featurecat/lizzie/util/LostTest.java"
+            source.parent.mkdir(parents=True)
+            source.write_text("class LostTest {\n  @Test\n  void a() {}\n}\n", encoding="utf-8")
+            target = root / "target"
+            with (
+                patch.object(run_local_ci, "REPO_ROOT", root),
+                patch.object(run_local_ci.sys, "platform", "linux"),
+                patch.object(run_local_ci.platform, "platform", return_value="linux"),
+                patch.object(run_local_ci, "java_major_version", return_value=(21, "Java21")),
+                patch.object(run_local_ci, "git_output", return_value="fixture"),
+                patch.object(run_local_ci, "build_steps", side_effect=lambda *_: []),
+                patch.object(run_local_ci.subprocess, "run", return_value=subprocess.CompletedProcess((), 0)),
+                patch.object(run_local_ci, "reset_junit_reports", partial(run_local_ci.reset_junit_reports, target)),
+                patch.object(run_local_ci, "collect_junit_summary", partial(run_local_ci.collect_junit_summary, target)),
+            ):
+                def result():
+                    return run_local_ci.run(run_local_ci.parse_args([
+                        "--profile", "portable", "--group", "java", "--part", "engine", "--maven", "mvn",
+                        "--summary-dir", str(root / "summary"),
+                    ]))
+                self.assertEqual(1, result())
+
+                def write_report(*_args, **_options):
+                    (target / "surefire-reports").mkdir(parents=True)
+                    (target / "surefire-reports/TEST-featurecat.lizzie.util.LostTest.xml").write_text(
+                        '<testsuite tests="1"><testcase classname="featurecat.lizzie.util.LostTest" name="a"/></testsuite>',
+                        encoding="utf-8")
+                    return subprocess.CompletedProcess((), 0)
+                with patch.object(run_local_ci.subprocess, "run", side_effect=write_report):
+                    self.assertEqual(0, result())
+            summary = json.loads((root / "summary/local-ci-summary.json").read_text(encoding="utf-8"))
+            self.assertEqual("engine", summary["part"])
+
+    def test_required_java_cases_belong_to_one_part_each(self):
+        self.assertEqual(["rest"], [run_local_ci.java_part(name) for name, _ in run_local_ci.JAVA_REQUIRED_TESTS])
+        self.assertEqual(["engine"], [run_local_ci.java_part(name) for name, _ in run_local_ci.WINDOWS_JAVA_REQUIRED_TESTS])
+
+    def test_desktop_parts_split_the_registered_classes(self):
+        races, rest = (run_local_ci.desktop_part_tests(part) for part in run_local_ci.GROUP_PARTS["desktop"])
+        self.assertEqual(set(run_local_ci.DESKTOP_RACE_METHODS), set(races))
+        self.assertTrue(rest)
+        self.assertFalse(races.keys() & rest.keys())
+        self.assertEqual(run_local_ci.DESKTOP_TESTS, {**races, **rest})
+        self.assertEqual(run_local_ci.DESKTOP_TESTS, run_local_ci.desktop_part_tests("all"))
+        for part, selections in (("races", races), ("rest", rest)):
+            step, = run_local_ci.build_steps("portable", "mvn", None, None, "desktop", part)
+            self.assertIn(f"-Dtest={run_local_ci.surefire_test_selection(selections)}", step.command)
+
+    def test_a_part_of_another_group_is_rejected(self):
+        for group, part in (("scripts", "rest"), ("java", "races"), ("desktop", "engine"), ("desktop-races", "races")):
+            with self.subTest(group=group, part=part), patch("sys.stderr"), self.assertRaises(SystemExit):
+                run_local_ci.parse_args(["--group", group, "--part", part])
 
     def test_windows_scripts_require_native_product_fixtures(self):
         steps = run_local_ci.build_steps("windows", "mvn", None, "pwsh", "scripts")
