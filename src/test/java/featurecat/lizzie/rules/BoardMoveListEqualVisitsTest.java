@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -117,6 +118,7 @@ class BoardMoveListEqualVisitsTest {
         analyze(board, variation, secondary, variationVisits, 70);
       }
       board.getHistory().setHead(variation);
+      board.updateMovelist(variation);
       NodeInfo shared = start.nodeInfo;
       NodeInfo shared2 = start.nodeInfo2;
       shared.percentsMatch = shared2.percentsMatch = -1;
@@ -292,6 +294,7 @@ class BoardMoveListEqualVisitsTest {
       BoardHistoryNode variation = addMove(start, 2);
       analyze(board, start, secondary, 50);
       analyze(board, main, secondary, 60);
+      board.getHistory().setHead(variation);
       analyze(board, variation, secondary, 60);
 
       NodeInfo info = secondary ? start.nodeInfo2 : start.nodeInfo;
@@ -356,6 +359,197 @@ class BoardMoveListEqualVisitsTest {
       assertEquals(0, info.percentsMatch);
       assertTrue(mainInfo.isBest);
       assertEquals(1, mainInfo.percentsMatch);
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"200, false", "200, true", "300, false", "300, true"})
+  void analyzedMainMoveJoinsTheListWhenItStopsBeingTheBestMove(
+      int variationVisits, boolean secondary) throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Lizzie.config.matchAiMoves = 1;
+      Board board = board(secondary);
+      BoardHistoryNode start = board.getHistory().getStart();
+      BoardHistoryNode main = addMove(start, 1);
+      BoardHistoryNode variation = addMove(start, 2);
+      board.getHistory().setHead(variation);
+      analyzeWith(start.getData(), secondary, Board.convertCoordinatesToName(1, 1));
+      analyze(board, main, secondary, 70);
+      analyze(board, variation, secondary, variationVisits, 60);
+      refresh(board);
+      NodeInfo info = secondary ? start.nodeInfo2 : start.nodeInfo;
+      NodeInfo mainInfo = secondary ? start.nodeInfoMain2 : start.nodeInfoMain;
+      // The list leaves out the best move, and its loss counts as 0.
+      assertTrue(mainInfo.isBest);
+      assertEquals(0, mainInfo.getWinrateDiff());
+
+      // Only the first candidate of the parent changes, not its visits or winrate.
+      analyzeWith(start.getData(), secondary, Board.convertCoordinatesToName(2, 1));
+      board.updateMovelist(variation);
+      refresh(board);
+
+      assertFalse(mainInfo.isBest);
+      assertFalse(mainInfo.isMatchAi);
+      assertEquals(0, mainInfo.percentsMatch);
+      assertArrayEquals(new int[] {1, 1}, mainInfo.coords);
+      assertEquals(-20, mainInfo.getWinrateDiff(), 1e-9);
+      assertTrue(info.isBest);
+      assertArrayEquals(new int[] {2, 1}, info.coords);
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "200, true, false", "200, true, true", "300, true, false", "300, true, true",
+    "200, false, false", "200, false, true", "300, false, false", "300, false, true"
+  })
+  void resultForAHiddenMoveLeavesTheDisplayedVariation(
+      int visits, boolean onMainLine, boolean secondary) throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Lizzie.config.matchAiMoves = 1;
+      Board board = board(secondary);
+      BoardHistoryNode start = board.getHistory().getStart();
+      BoardHistoryNode main = addMove(start, 1);
+      BoardHistoryNode variation = addMove(start, 2);
+      BoardHistoryNode other = addMove(start, 3);
+      BoardHistoryNode current = addMove(variation, 4);
+      board.getHistory().setHead(current);
+      analyzeWith(start.getData(), secondary, Board.convertCoordinatesToName(2, 1));
+      analyze(board, variation, secondary, 70);
+      analyze(board, main, secondary, 60);
+      NodeInfo info = secondary ? start.nodeInfo2 : start.nodeInfo;
+      assertArrayEquals(new int[] {2, 1}, info.coords);
+
+      analyze(board, onMainLine ? main : other, secondary, visits, 80);
+
+      assertArrayEquals(new int[] {2, 1}, info.coords);
+      assertEquals(30, info.winrate, 1e-9);
+      assertTrue(info.isBest);
+      assertEquals(1, info.percentsMatch);
+      assertMainMove(start, secondary, onMainLine ? 20 : 40, onMainLine ? -30 : -10);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void resultForALaterVariationLeavesTheFirstOneShownAfterTheCurrentMove(boolean secondary)
+      throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Board board = board(secondary);
+      BoardHistoryNode start = board.getHistory().getStart();
+      BoardHistoryNode main = addMove(start, 1);
+      BoardHistoryNode variation = addMove(start, 2);
+      analyze(board, start, secondary, 50);
+      analyze(board, main, secondary, 60);
+
+      analyze(board, variation, secondary, 300, 80);
+
+      NodeInfo info = secondary ? start.nodeInfo2 : start.nodeInfo;
+      assertArrayEquals(new int[] {1, 1}, info.coords);
+      assertMainMove(start, secondary, 40, -10);
+    }
+  }
+
+  @Test
+  void hiddenMoveOfAnEngineGameKeepsItsLoss() throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Board board = board(true);
+      board.isPkBoard = true;
+      BoardHistoryNode start = board.getHistory().getStart();
+      BoardHistoryNode first = addMove(start, 1);
+      BoardHistoryNode displayed = addMove(first, 2);
+      BoardHistoryNode hidden = addMove(first, 3);
+      board.getHistory().setHead(displayed);
+      analyze(board, start, true, 50);
+      analyze(board, first, true, 60);
+      analyze(board, displayed, true, 70);
+
+      analyze(board, hidden, true, 80);
+
+      assertEquals(-30, hidden.nodeInfo2.diffWinrate, 1e-9);
+      assertArrayEquals(new int[] {2, 1}, first.nodeInfo2.coords);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void moveOfAnEngineGameIsJudgedByTheCandidatesOfItsParent(boolean secondary) throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Lizzie.config.matchAiMoves = 1;
+      Board board = board(secondary);
+      board.isPkBoard = true;
+      BoardHistoryNode start = board.getHistory().getStart();
+      BoardHistoryNode first = addMove(start, 1);
+      BoardHistoryNode move = addMove(first, 2);
+      board.getHistory().setHead(move);
+      NodeInfo info = secondary ? first.nodeInfo2 : first.nodeInfo;
+      for (BoardHistoryNode node : List.of(start, first, move)) {
+        analyzeWith(node.getData(), secondary, Board.convertCoordinatesToName(2, 1));
+        board.updateMovelist(node);
+      }
+      assertTrue(info.isBest);
+
+      analyzeWith(first.getData(), secondary, Board.convertCoordinatesToName(3, 1));
+      refresh(board);
+
+      assertArrayEquals(new int[] {2, 1}, info.coords);
+      assertFalse(info.isBest);
+      assertFalse(info.isMatchAi);
+      assertEquals(0, info.percentsMatch);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void wholeTreePassOfAnEngineGameKeepsTheDisplayedMove(boolean secondary) throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Board board = board(secondary);
+      board.isPkBoard = true;
+      BoardHistoryNode start = board.getHistory().getStart();
+      BoardHistoryNode first = addMove(start, 1);
+      BoardHistoryNode displayed = addMove(first, 2);
+      addMove(first, 3);
+      board.getHistory().setHead(displayed);
+      for (BoardHistoryNode node : List.of(start, first)) {
+        analyze(board, node, secondary, 50);
+      }
+
+      refresh(board);
+
+      NodeInfo info = secondary ? first.nodeInfo2 : first.nodeInfo;
+      assertArrayEquals(new int[] {2, 1}, info.coords);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void moveMadeWhileAResultWaitsDecidesWhatIsDisplayed(boolean secondary) throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Board board = board(secondary);
+      BoardHistoryNode start = board.getHistory().getStart();
+      BoardHistoryNode main = addMove(start, 1);
+      BoardHistoryNode variation = addMove(start, 2);
+      for (BoardHistoryNode node : List.of(start, main, variation)) {
+        analyzeWith(node.getData(), secondary, "D4");
+      }
+      board.getHistory().setHead(variation);
+      Thread result = new Thread(() -> board.updateMovelist(variation));
+      synchronized (start.getData()) {
+        result.start();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (result.getState() != Thread.State.BLOCKED && System.nanoTime() < deadline) {
+          Thread.sleep(1);
+        }
+        assertSame(Thread.State.BLOCKED, result.getState());
+        board.getHistory().setHead(main);
+        // The waiting result holds the other payload, not this one.
+        board.updateMovelist(main);
+      }
+      result.join(TimeUnit.SECONDS.toMillis(5));
+      assertFalse(result.isAlive());
+
+      NodeInfo info = secondary ? start.nodeInfo2 : start.nodeInfo;
+      assertArrayEquals(new int[] {1, 1}, info.coords);
     }
   }
 
