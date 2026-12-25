@@ -1826,7 +1826,7 @@ class HumanSlGameControllerIntegrationTest {
       controller.setExitLifecycleForTesting(exitWorker::set, Runnable::run, allowExit::get, null);
       Files.writeString(marker, validIntent);
 
-      assertFalse(frame.saveAutoGameAsync(1).get(10, TimeUnit.SECONDS));
+      assertFalse(frame.saveAutoGameAsync(2).get(10, TimeUnit.SECONDS));
       assertNotNull(exitWorker.get());
       assertFalse(controller.isFinished());
       assertSame(fallback, Lizzie.board.getHistory());
@@ -1836,7 +1836,7 @@ class HumanSlGameControllerIntegrationTest {
           () -> assertSame(fallbackPosition, fallback.getCurrentHistoryNode(),
               "deferred recovery must not navigate the fallback as if it had loaded the new SGF"),
           () -> assertFalse(periodicSaved, "periodic writes must remain blocked during teardown"),
-          () -> assertFalse(exitSaved, "exit writes must remain blocked during teardown"),
+          () -> assertTrue(exitSaved, "the app can close; the fallback is not written"),
           () -> assertEquals(recovered, Files.readString(save.resolve("autoGame1.sgf"))));
 
       if (change.equals("EXIT_FAILURE")) {
@@ -1845,7 +1845,7 @@ class HumanSlGameControllerIntegrationTest {
         finishSavedGameCoachExit(exitWorker.get());
         Lizzie.frame = frame;
         assertTrue(controller.isExitRecoveryPending());
-        assertFalse(frame.saveAutoGameAsync(1).get(10, TimeUnit.SECONDS));
+        assertFalse(frame.saveAutoGameAsync(2).get(10, TimeUnit.SECONDS));
         assertEquals(recovered, Files.readString(save.resolve("autoGame1.sgf")));
         allowExit.set(true);
       } else if (change.equals("EDITED")) {

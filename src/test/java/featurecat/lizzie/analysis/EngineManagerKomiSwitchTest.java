@@ -428,6 +428,36 @@ class EngineManagerKomiSwitchTest {
     assertTrue(Lizzie.board.canRedoEdit());
   }
 
+  /** The new record of another size would not have them. The engine takes the size of the board. */
+  @ParameterizedTest
+  @CsvSource({
+    "comment, true, true", "comment, true, false", "comment, false, true", "comment, false, false",
+    "name, true, true", "name, true, false", "name, false, true", "name, false, false"
+  })
+  void anEngineOfAnotherSizeLeavesWhatWasWrittenOnAnEmptyBoard(
+      String written, boolean running, boolean writtenBefore) {
+    target.width = target.height = target.oriWidth = target.oriHeight = 13;
+    if (running) target.run();
+    Runnable write =
+        written.equals("name")
+            ? () -> info().setPlayerBlack("somebody")
+            : () -> Lizzie.board.getHistory().getStart().getData().comment = "my note";
+    if (writtenBefore) write.run();
+    else whileTheSwitchIsPrepared = write;
+
+    manager.switchEngine(1, true);
+
+    manager.synchronization.run();
+    assertEquals(19, Board.boardWidth);
+    assertEquals(19, target.width);
+    assertEquals(
+        written.equals("name") ? "somebody" : "my note",
+        written.equals("name")
+            ? info().getPlayerBlack()
+            : Lizzie.board.getHistory().getStart().getData().comment);
+    assertBothUse(6.5);
+  }
+
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
   void anEngineOfAnotherSizeLeavesTheMoveThatARedoBringsBack(boolean running) {

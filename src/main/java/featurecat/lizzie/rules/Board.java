@@ -1047,9 +1047,9 @@ public class Board {
   }
 
   /**
-   * Gives the board this size only while it has nothing to keep. The check and the change are one
-   * step, so a game that another thread has just loaded stays. So does a komi that no engine gave
-   * the board.
+   * Gives the board the size of an engine, only while it {@linkplain #takesEngineSize takes one}. The
+   * check and the change are one step, so a game that another thread has just loaded stays. So does a
+   * komi that no engine gave the board.
    *
    * @return the width and height of the board after that step
    */
@@ -1057,8 +1057,10 @@ public class Board {
     EngineForwardingPlan forwarding = EngineForwardingPlan.none();
     int[] size;
     synchronized (this) {
-      if (hasNothingToKeep()) {
+      if (takesEngineSize()) {
+        BoardHistoryList replaced = history;
         forwarding = resizeOnlyBoard(width, height, KeptKomi.OWN);
+        if (history != replaced) history.resizedByAnEngineFrom(replaced);
       }
       size = new int[] {boardWidth, boardHeight};
     }
@@ -1069,8 +1071,9 @@ public class Board {
   /**
    * Handicap and setup stones are in the first node, so a game may have no other. The only copy of
    * a game may also be behind a trial, an undo or a redo. Clearing the board drops them. The board
-   * of an online game has the size of its room, also before the first move. Whose komi the board has
-   * is another question: {@link GameInfo#hasOwnKomi}.
+   * of an online game has the size of its room, also before the first move. Whether the board holds
+   * something for a file is another question: {@link GameEditSnapshot#holdsNoGame}. So is whose komi
+   * it has: {@link GameInfo#hasOwnKomi}.
    */
   public synchronized boolean hasNothingToKeep() {
     boolean behindTrial = Lizzie.frame != null && Lizzie.frame.getTrialSnapshot() != null;
@@ -1082,6 +1085,15 @@ public class Board {
         && !canUndoEdit()
         && !canRedoEdit()
         && !LizzieFrame.urlSgf;
+  }
+
+  /**
+   * Whether an engine may give this board its own size. That starts a new record, so a comment, a
+   * mark or a name on the empty board stands against it like a move. The engine then takes the size
+   * of the board.
+   */
+  public synchronized boolean takesEngineSize() {
+    return hasNothingToKeep() && GameEditSnapshot.holdsNoGame(history, false);
   }
 
   /**
