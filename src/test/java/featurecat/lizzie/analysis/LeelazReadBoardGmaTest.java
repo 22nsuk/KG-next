@@ -548,6 +548,26 @@ class LeelazReadBoardGmaTest {
     LizzieFrame.toolbar = toolbar;
   }
 
+  /** The restore after the game sets back the parameters of the engine, but no komi. */
+  @Test
+  void theKomiStaysWhileTheEngineAnswersTheScreenReader() throws Exception {
+    try (Harness harness = Harness.open()) {
+      Leelaz engine = readyReadBoardGmaEngine();
+      Lizzie.setPrimaryEngine(engine);
+      RecordingOutputStream output = new RecordingOutputStream();
+      setOutputStream(engine, output);
+      double komi = Lizzie.board.getHistory().getGameInfo().getKomi();
+      assertTrue(engine.genmoveAnalyzeForReadBoard("B", 0, 0, false));
+
+      engine.komi(komi - 2);
+
+      assertEquals(komi, Lizzie.board.getHistory().getGameInfo().getKomi());
+      assertTrue(
+          output.rawCommands().stream().noneMatch(command -> command.contains("komi")),
+          output.rawCommands().toString());
+    }
+  }
+
   @Test
   void retiringActiveReadBoardGmaReleasesReservationAndQuarantinesDirtyRuntimeState()
       throws Exception {
@@ -3510,14 +3530,20 @@ class LeelazReadBoardGmaTest {
 
       engine.restoreReadBoardGmaSearchLimitsIfNeeded();
 
-      boolean siblingSendStarted = output.secondFlushStarted.await(250, TimeUnit.MILLISECONDS);
-      Leelaz.ExclusiveGtpLeaseAvailability availabilityBeforeRelease =
-          engine.previewForegroundAnalysisLeaseAvailability();
-      output.releaseSecondFlush.countDown();
-      assertFalse(siblingSendStarted);
-      assertEquals(
-          Leelaz.ExclusiveGtpLeaseAvailability.ENGINE_STATE_UNRESTORED,
-          availabilityBeforeRelease);
+      try {
+        // The sibling waits in the queue for the first reply. It leaves only when it is sent, which
+        // blocks in its flush, or when the timeout drops it. The timer runs on the wall clock, so
+        // no fixed pause tells that the timeout is over.
+        assertTrue(waitForCommandQueueSize(engine, 0, 10, TimeUnit.SECONDS));
+        synchronized (commandQueue(engine)) {
+          assertFalse(getBooleanField(engine, "normalCommandSendInProgress"));
+        }
+        assertEquals(
+            Leelaz.ExclusiveGtpLeaseAvailability.ENGINE_STATE_UNRESTORED,
+            engine.previewForegroundAnalysisLeaseAvailability());
+      } finally {
+        output.releaseSecondFlush.countDown();
+      }
     }
   }
 
@@ -6136,7 +6162,6 @@ class LeelazReadBoardGmaTest {
   }
 
   private static final class BlockingSecondFlushOutputStream extends OutputStream {
-    private final CountDownLatch secondFlushStarted = new CountDownLatch(1);
     private final CountDownLatch releaseSecondFlush = new CountDownLatch(1);
     private int flushCount;
 
@@ -6149,7 +6174,6 @@ class LeelazReadBoardGmaTest {
       if (flushCount != 2) {
         return;
       }
-      secondFlushStarted.countDown();
       try {
         releaseSecondFlush.await();
       } catch (InterruptedException ex) {
