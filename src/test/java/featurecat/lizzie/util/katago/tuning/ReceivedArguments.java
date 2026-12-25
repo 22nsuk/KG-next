@@ -79,6 +79,13 @@ public final class ReceivedArguments {
     return settings;
   }
 
+  /** Whether KataGo 1.19 reads the overrides it received instead of stopping on them. */
+  public static boolean readsWhole(List<String> received) {
+    List<String> command = new ArrayList<>(List.of("katago"));
+    command.addAll(received);
+    return KataGoCommandSpec.parse(command, false).readable();
+  }
+
   public static void main(String[] args) throws Exception {
     List<String> received;
     if (WINDOWS) {
