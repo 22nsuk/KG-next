@@ -36,6 +36,18 @@ class KoreanWordingTest {
         "생각 꺼짐  단축키=Space", pondering + ko.getString("LizzieFrame.display.off") + hotkey);
     assertTrue(ko.getString("Menu.togglePonder").startsWith(pondering));
   }
+  @Test void movesAndPointsReadAsGoCountsWhereTheyJoinNumbers() {
+    assertEquals("흑승3.5집", ko.getString("ScoreResult.blackWin") + 3.5 + ko.getString("ScoreResult.points"));
+    assertEquals(
+        "5집 12수,>10집 3수)",
+        5 + ko.getString("Movelistframe.pts") + 12 + ko.getString("Movelistframe.movesAnd>")
+            + 10 + ko.getString("Movelistframe.pts") + 3
+            + ko.getString("Movelistframe.movesAndRightBrackets"));
+    assertEquals("12수 평균 3.2", 12 + ko.getString("Movelistframe.movedAndAverage") + 3.2);
+    assertEquals(
+        "대국 종료, 최대 수순 초과",
+        ko.getString("EngineGameInfo.gameFinished") + ko.getString("EngineGameInfo.finishedByMoves"));
+  }
   @Test void restrictionTooltipDistinguishesNativeCapabilityFromTheGui() {
     assertTrue(ko.getString("RightClickMenu.reuseRootTreeUnavailable").contains("패치 엔진"));
     assertTrue(ko.getString("RightClickMenu.reuseRootTree").contains("이후 수순"));
