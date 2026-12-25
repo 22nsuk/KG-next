@@ -27,8 +27,9 @@ final class DesktopProbeProcess {
   private static final int MAX_FAILURE_LENGTH = 300;
   private static final Pattern FAILURE_LINE =
       Pattern.compile("(?:failure(?:\\.class|\\.message)?|error)=");
-  private static final Pattern LOCAL_PATH =
-      Pattern.compile("(?<![\\w.])(?:[A-Za-z]:)?[\\\\/][^\\s;,'\"]+");
+  // A path can hold spaces, so nothing after its start is known to be outside it.
+  private static final Pattern PATH_AND_REST =
+      Pattern.compile("(?<![\\w.])(?:[A-Za-z]:)?[\\\\/]\\S.*");
 
   private DesktopProbeProcess() {}
 
@@ -225,21 +226,25 @@ final class DesktopProbeProcess {
    */
   private static String recordedFailure(Path result) {
     String failure = "failure=see result.txt and stderr.log";
-    String phase = "unknown";
     try {
       if (Files.isRegularFile(result)) {
         String recorded =
             Files.readAllLines(result).stream()
                 .filter(line -> FAILURE_LINE.matcher(line).lookingAt())
+                .map(line -> PATH_AND_REST.matcher(line).replaceFirst("<path>"))
                 .collect(Collectors.joining("; "));
         if (!recorded.isEmpty()) failure = recorded;
       }
+    } catch (IOException | RuntimeException unreadable) {
+      failure += " (unreadable: " + unreadable.getClass().getSimpleName() + ")";
+    }
+    String phase = "unknown";
+    try {
       List<String> phases = Files.readAllLines(result.resolveSibling("phases.log"));
       if (!phases.isEmpty()) phase = phases.get(phases.size() - 1).split(" ", 2)[1];
     } catch (IOException | RuntimeException unreadable) {
-      failure += " (evidence unreadable: " + unreadable.getClass().getSimpleName() + ")";
+      phase += " (unreadable: " + unreadable.getClass().getSimpleName() + ")";
     }
-    failure = LOCAL_PATH.matcher(failure).replaceAll("<path>");
     if (failure.length() > MAX_FAILURE_LENGTH) {
       failure = failure.substring(0, MAX_FAILURE_LENGTH) + "...";
     }
