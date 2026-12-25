@@ -6650,6 +6650,7 @@ public class EngineManager {
   private boolean rejectWhileCatalogWaits(boolean showConflict) {
     if (!awaitsSavedCatalog()) return false;
     if (showConflict && catalogUpdatePending) refuseWhileEngineInUse();
+    else giveUpChangeAwaitingMove();
     return true;
   }
 
@@ -12040,8 +12041,8 @@ public class EngineManager {
    */
   public Optional<EngineSwitchUiSnapshot> switchEntryTrackedIfAvailable(
       EngineData requested, boolean isMain) {
-    if (rejectForegroundEngineStartDuringSetup(false)) return Optional.empty();
-    if (awaitsSavedCatalog()) return Optional.empty();
+    if (rejectForegroundEngineStartDuringSetup(false)
+        || rejectWhileCatalogWaits(false)) return Optional.empty();
     // Outside the lock: a save holds its own monitor while it writes, and does not take this lock.
     EngineData saved = EngineThreadPolicy.findSavedEntry(requested.id);
     AtomicBoolean selectedOnOtherSide = new AtomicBoolean();
@@ -12055,10 +12056,10 @@ public class EngineManager {
           ? null
           : tryBeginEngineSwitchTransaction(isMain, slot, engineList.get(slot));
     });
+    if (transaction != null) return startSubmittedEngineSwitch(transaction, false, null);
+    giveUpChangeAwaitingMove();
     if (selectedOnOtherSide.get()) showSameEngineSelection();
-    return transaction == null
-        ? Optional.empty()
-        : startSubmittedEngineSwitch(transaction, false, null);
+    return Optional.empty();
   }
 
   /**

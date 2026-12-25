@@ -3348,7 +3348,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
         return;
       }
       long revision = intent.board.getContextRevision();
-      intent.engine.confirmBoardSynchronization(
+      intent.engine.confirmUnchangedEngines(
           intent.engine.resolveLoadSgfMirrorEngine(),
           () -> SwingUtilities.invokeLater(() -> finishNormalAutoPlayIntent(intent, target, revision, true)),
           detail -> SwingUtilities.invokeLater(() -> finishNormalAutoPlayIntent(intent, target, revision, false)));
@@ -5503,7 +5503,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
     }
     CompletableFuture<Void> confirmed = new CompletableFuture<>();
     if (isReadBoardAnalysisEngineAvailable()) {
-      Lizzie.leelaz.confirmBoardSynchronization(
+      Lizzie.leelaz.confirmUnchangedEngines(
           Lizzie.leelaz.resolveLoadSgfMirrorEngine(),
           () -> confirmed.complete(null),
           detail -> confirmed.completeExceptionally(new IllegalStateException(detail)));

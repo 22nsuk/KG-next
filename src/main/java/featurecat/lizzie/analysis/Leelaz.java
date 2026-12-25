@@ -2987,8 +2987,12 @@ public class Leelaz {
   }
 
   boolean isLifecycleFree() {
+    return isLifecycleFreeExceptFor(null);
+  }
+
+  private boolean isLifecycleFreeExceptFor(LifecycleCompletionClaim own) {
     synchronized (engineArbitrationLock()) {
-      return isLifecycleFreeLocked();
+      return isLifecycleFreeLocked(own);
     }
   }
 
@@ -3016,9 +3020,13 @@ public class Leelaz {
 
   /** Whether {@link #beginExclusiveGtpLifecycleReservation()} would succeed. */
   private boolean isLifecycleFreeLocked() {
+    return isLifecycleFreeLocked(null);
+  }
+
+  private boolean isLifecycleFreeLocked(LifecycleCompletionClaim own) {
     return !isWebTrialEngineBusy()
         && exclusiveGtpSession == null
-        && !hasLifecycleCompletionLocked()
+        && (!hasLifecycleCompletionLocked() || lifecycleCompletionClaim == own)
         && (!exclusiveGtpLifecycleTransition || isHandoffableForegroundRestoreOccupancyLocked());
   }
 
@@ -24198,6 +24206,16 @@ public class Leelaz {
    * closed.
    */
   void confirmBoardSynchronization(Leelaz mirror, Runnable onSuccess, Consumer<String> onFailure) {
+    confirmBoardSynchronization(mirror, true, onSuccess, onFailure);
+  }
+
+  /** For one that only wants to know the board. It is not what the user waits for or gives up. */
+  void confirmUnchangedEngines(Leelaz mirror, Runnable onSuccess, Consumer<String> onFailure) {
+    confirmBoardSynchronization(mirror, false, onSuccess, onFailure);
+  }
+
+  private void confirmBoardSynchronization(
+      Leelaz mirror, boolean isChange, Runnable onSuccess, Consumer<String> onFailure) {
     Leelaz effectiveMirror = gtpCapableRestoreMirror(this, mirror);
     // Before the board is captured, so that no restore that yields to this replaces it.
     awaitedBoardConfirmations.incrementAndGet();
@@ -24219,6 +24237,7 @@ public class Leelaz {
       throw failure;
     }
     confirmation.beforeOutcome = settled;
+    confirmation.isChange = isChange;
     confirmation.start();
   }
 
@@ -24253,6 +24272,10 @@ public class Leelaz {
     private volatile Timer timeout;
     private volatile long giveUpAfter;
     private Runnable beforeOutcome;
+    /** Whether the engines are being changed, which concerns all that are in front. */
+    private boolean isChange;
+    /** An automatic restart keeps both engines to itself until this has an outcome. */
+    private final LifecycleCompletionClaim ownClaim = lifecycleCompletionCommandContext.get();
 
     private BoardSynchronizationConfirmation(
         RestoreEndpointDependency authority,
@@ -24336,7 +24359,7 @@ public class Leelaz {
       EngineManager manager = Lizzie.engineManager;
       BooleanSupplier isOtherChangedLater =
           manager == null ? () -> false : manager.isOtherEngineChangedLater();
-      if (waitForRestoreOwners) {
+      if (isChange) {
         authority.engine.changeAwaitingMove = this;
         if (mirror != null) mirror.engine.changeAwaitingMove = this;
         for (Leelaz engine : enginesInFront()) {
@@ -24356,7 +24379,8 @@ public class Leelaz {
                           each -> !each.getKey().isCurrentLiveEngineIncarnation(each.getValue()))) {
                 // A restart brings the board to the pair, which stays as it is until that is done.
                 if (isOtherChangedLater.getAsBoolean()
-                    || !enginesInFront().stream().allMatch(Leelaz::isLifecycleFree)) return;
+                    || !enginesInFront().stream()
+                        .allMatch(engine -> engine.isLifecycleFreeExceptFor(ownClaim))) return;
                 settleFailure(
                     !ended
                             || wasEndedByUser(authority)

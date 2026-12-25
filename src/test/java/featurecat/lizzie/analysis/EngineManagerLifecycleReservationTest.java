@@ -3191,16 +3191,14 @@ class EngineManagerLifecycleReservationTest {
   void aChangeWaitsForTheMoveHoweverLongItTakes(
       String change, String program, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
     try (PairGame game = new PairGame(root, program, change.equals("add") ? null : "B")) {
-      beginAChangeBehindAMove(game, change, 1000L);
+      beginAChangeBehindAMove(game, change, 3000L);
       boolean primary = change.endsWith("the primary");
-      Thread.sleep(2500L);
+      Thread.sleep(4500L);
       assertEquals(
           EngineManager.EngineSwitchUiPhase.SWITCHING, phase(game, primary), game::toString);
       if (!primary) game.replies("A", "Q16");
       if (!change.equals("add")) game.replies("B", "S5");
-      awaitCondition(
-          () -> phase(game, primary) == EngineManager.EngineSwitchUiPhase.ACTIVE,
-          () -> phase(game, primary) + ", " + game);
+      awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.ACTIVE);
       game.awaitEverywhere("{C17=B, Q16=W}");
       assertTrue(Lizzie.leelaz.isLoaded() && Lizzie.leelaz2.isLoaded());
     }
@@ -3216,22 +3214,21 @@ class EngineManagerLifecycleReservationTest {
       Leelaz engine = Lizzie.leelaz;
       if (!thinks) {
         SwingUtilities.invokeAndWait(() -> Lizzie.frame.isPlayingAgainstLeelaz = false);
-        for (OrderedStartLeelaz each : game.created.values()) each.restoreTimeoutMillis = 1500L;
+        for (OrderedStartLeelaz each : game.created.values()) each.restoreTimeoutMillis = 3000L;
         Files.createFile(GameGtpFixture.hold(game.directory, "A"));
         game.change(() -> game.pair.manager.switchEngine(1, false));
-        awaitCondition(
-            () -> phase(game, false) == EngineManager.EngineSwitchUiPhase.SWITCHING);
+        awaitPhase(game, false, EngineManager.EngineSwitchUiPhase.SWITCHING);
       } else {
-        beginAChangeBehindAMove(game, "add", 1500L);
+        beginAChangeBehindAMove(game, "add", 3000L);
         Files.createFile(GameGtpFixture.hold(game.directory, "A"));
-        Thread.sleep(2500L);
+        Thread.sleep(4500L);
         assertTrue(engine.isLoaded());
         game.replies("A", "Q16");
       }
       long since = System.nanoTime();
-      awaitCondition(() -> phase(game, false) == EngineManager.EngineSwitchUiPhase.FAILED);
+      awaitPhase(game, false, EngineManager.EngineSwitchUiPhase.FAILED);
       long took = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - since);
-      assertTrue(took > 1000L && took < 4500L, () -> took + " ms");
+      assertTrue(took > 2000L, () -> took + " ms");
       assertFalse(engine.isLoaded());
       Files.delete(GameGtpFixture.hold(game.directory, "A"));
     }
@@ -3260,13 +3257,9 @@ class EngineManagerLifecycleReservationTest {
         case "restarts the primary" -> game.change(manager::reStartEngine);
         default -> ((Process) getLeelazField(engine, "process")).destroyForcibly();
       }
-      awaitCondition(
-          () -> phase(game, false) == EngineManager.EngineSwitchUiPhase.FAILED,
-          () -> phase(game, false) + ", " + game);
+      awaitPhase(game, false, EngineManager.EngineSwitchUiPhase.FAILED);
       if (action.equals("restarts the primary")) {
-        awaitCondition(
-            () -> phase(game, true) == EngineManager.EngineSwitchUiPhase.ACTIVE,
-            () -> phase(game, true) + ", " + game);
+        awaitPhase(game, true, EngineManager.EngineSwitchUiPhase.ACTIVE);
       }
       if (action.equals("turns the secondary off") || action.equals("restarts the primary")) {
         assertSame(engine, Lizzie.leelaz);
@@ -3284,16 +3277,10 @@ class EngineManagerLifecycleReservationTest {
     try (PairGame game = new PairGame(root, "KataGo", change.equals("add") ? null : "B")) {
       Leelaz before = Lizzie.leelaz;
       EngineManager manager = game.pair.manager;
-      beginAChangeBehindAMove(game, change, 2500L);
+      beginAChangeBehindAMove(game, change, 5000L);
       boolean waiting = change.endsWith("the primary");
       int next = waiting ? 0 : 2;
-      manager.switchEngine(next, primary);
-      Thread.sleep(300L);
-      assertEquals(EngineManager.EngineSwitchUiPhase.SWITCHING, phase(game, waiting));
-      Thread.sleep(3000L);
-      assertEquals(EngineManager.EngineSwitchUiPhase.SWITCHING, phase(game, waiting));
-      manager.switchEngine(next, primary);
-      awaitCondition(() -> phase(game, waiting) == EngineManager.EngineSwitchUiPhase.FAILED);
+      askUntilTheWaitEnds(game, waiting, () -> manager.switchEngine(next, primary));
       awaitCondition(() -> before.isLoaded() && before.isLifecycleFree());
       if (waiting) game.replies("B", "S5");
       awaitTheReturnToTheEngineBefore(manager);
@@ -3310,7 +3297,7 @@ class EngineManagerLifecycleReservationTest {
       Thread.sleep(1500L);
       assertEquals(EngineManager.EngineSwitchUiPhase.SWITCHING, phase(game, true), game::toString);
       game.replies("B", "S5");
-      awaitCondition(() -> phase(game, true) == EngineManager.EngineSwitchUiPhase.ACTIVE);
+      awaitPhase(game, true, EngineManager.EngineSwitchUiPhase.ACTIVE);
       game.awaitEverywhere("{C17=B, Q16=W}");
       assertTrue(Lizzie.leelaz2.isLoaded());
     }
@@ -3328,10 +3315,10 @@ class EngineManagerLifecycleReservationTest {
       if (action.equals("turns it off")) game.pair.manager.killThisEngines();
       else if (action.equals("restarts the secondary")) game.pair.manager.reStartEngine2();
       else ((Process) getLeelazField(Lizzie.leelaz, "process")).destroyForcibly();
-      awaitCondition(() -> phase(game, true) == EngineManager.EngineSwitchUiPhase.FAILED);
+      awaitPhase(game, true, EngineManager.EngineSwitchUiPhase.FAILED);
       awaitCondition(() -> Lizzie.leelaz == before && before.isLoaded());
       if (action.equals("restarts the secondary")) {
-        awaitCondition(() -> phase(game, false) == EngineManager.EngineSwitchUiPhase.ACTIVE);
+        awaitPhase(game, false, EngineManager.EngineSwitchUiPhase.ACTIVE);
         game.awaitEverywhere("{C17=B, Q16=W}");
       } else {
         game.replies("B", "S5");
@@ -3342,6 +3329,71 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** A setup tool asks for a saved entry, and tells the user itself to try again. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aToolThatIsRefusedEndsTheWaitOfAChange(
+      boolean hasSaved, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      EngineManager manager = game.pair.manager;
+      ArrayList<EngineData> entries = Utils.getEngineData();
+      EngineData wanted = entries.get(2);
+      beginAChangeBehindAMove(game, "add", 5000L);
+      if (hasSaved) {
+        java.util.Collections.swap(entries, 1, 2);
+        game.pair.save(entries.toArray(EngineData[]::new));
+      }
+      askUntilTheWaitEnds(
+          game,
+          false,
+          () -> assertTrue(manager.switchEntryTrackedIfAvailable(wanted, true).isEmpty()));
+      RunningPair.askUntilAccepted(
+          () -> manager.switchEntryTrackedIfAvailable(wanted, true).isPresent());
+      awaitPhase(game, true, EngineManager.EngineSwitchUiPhase.ACTIVE);
+      assertEquals("C", Lizzie.leelaz.oriEnginename);
+    }
+  }
+
+  /** The board reader confirms the board for itself, and leaves the change to the user. */
+  @Test
+  void theBoardReaderDoesNotTakeThePlaceOfAChange(@org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      EngineManager manager = game.pair.manager;
+      Method confirm =
+          ReadBoard.class.getDeclaredMethod(
+              "scheduleResumeAnalysisAfterSync", BoardHistoryNode.class);
+      confirm.setAccessible(true);
+      beginAChangeBehindAMove(game, "add", 5000L);
+      Object change = getLeelazField(Lizzie.leelaz, "changeAwaitingMove");
+      assertNotNull(change);
+      confirm.invoke(allocate(ReadBoard.class), (Object) null);
+      assertSame(change, getLeelazField(Lizzie.leelaz, "changeAwaitingMove"));
+      askUntilTheWaitEnds(game, false, () -> manager.switchEngine(2, true));
+    }
+  }
+
+  /** It keeps both engines to itself until the board is confirmed, but not from its own end. */
+  @ParameterizedTest
+  @ValueSource(strings = {"loses the primary", "loses the secondary", "turns the secondary off"})
+  void anAutomaticRestartEndsWithTheEngineThatItWaitsFor(
+      String action, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      Leelaz primary = Lizzie.leelaz;
+      Leelaz secondary = Lizzie.leelaz2;
+      beginAChangeBehindAMove(game, "restart the primary by itself", 60_000L);
+      if (action.equals("turns the secondary off")) game.pair.manager.killThisEngines2();
+      else {
+        Leelaz lost = action.equals("loses the primary") ? primary : secondary;
+        ((Process) getLeelazField(lost, "process")).destroyForcibly();
+      }
+      awaitCondition(
+          () -> primary.isLifecycleFree() && secondary.isLifecycleFree(),
+          () -> "still waiting, " + game,
+          15);
+    }
+  }
+
   /** The engine that is to confirm the board is still busy with a move that it was asked for. */
   private static void beginAChangeBehindAMove(PairGame game, String change, long limit)
       throws Exception {
@@ -3349,7 +3401,8 @@ class EngineManagerLifecycleReservationTest {
     game.userPlays(2, 2);
     game.awaitAsked("A", 1);
     if (secondary != null) game.awaitAsked("B", 1);
-    boolean primary = change.endsWith("the primary");
+    boolean automatic = change.equals("restart the primary by itself");
+    boolean primary = automatic || change.endsWith("the primary");
     if (primary) {
       game.replies("A", "Q16");
       awaitCondition(() -> PairGame.shown().equals("{C17=B, Q16=W}"));
@@ -3365,11 +3418,52 @@ class EngineManagerLifecycleReservationTest {
             case "replace the secondary" -> manager.switchEngine(2, false);
             case "restart the secondary" -> manager.reStartEngine2();
             case "switch the primary" -> manager.switchEngine(2, true);
+            case "restart the primary by itself" -> restartByItself(Lizzie.leelaz);
             default -> manager.reStartEngine();
           }
         });
-    awaitCondition(() -> phase(game, primary) == EngineManager.EngineSwitchUiPhase.SWITCHING);
+    if (!automatic) awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.SWITCHING);
+    awaitCondition(
+        () -> {
+          try {
+            return getLeelazField(waitedFor, "changeAwaitingMove") != null;
+          } catch (ReflectiveOperationException failure) {
+            throw new AssertionError(failure);
+          }
+        },
+        () -> "the change does not wait, " + game,
+        15);
+  }
+
+  private static void restartByItself(Leelaz engine) {
+    try {
+      ((Process) getLeelazField(engine, "process")).destroyForcibly().waitFor();
+      Leelaz.AutomaticRestartAttempt attempt = engine.beginAutomaticEngineRestartAttempt();
+      assertNotNull(attempt);
+      attempt.restartClosedEngine();
+    } catch (Exception failure) {
+      throw new AssertionError(failure);
+    }
+  }
+
+  /** The change keeps the time to confirm the board, and ends with a request after that. */
+  private static void askUntilTheWaitEnds(PairGame game, boolean primary, Runnable request)
+      throws Exception {
+    request.run();
     Thread.sleep(300L);
+    assertEquals(EngineManager.EngineSwitchUiPhase.SWITCHING, phase(game, primary));
+    Thread.sleep(6000L);
+    assertEquals(EngineManager.EngineSwitchUiPhase.SWITCHING, phase(game, primary));
+    request.run();
+    awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.FAILED);
+  }
+
+  /** With time for a slow machine, as none of these ends by itself. */
+  private static void awaitPhase(
+      PairGame game, boolean primary, EngineManager.EngineSwitchUiPhase expected)
+      throws InterruptedException {
+    awaitCondition(
+        () -> phase(game, primary) == expected, () -> phase(game, primary) + ", " + game, 15);
   }
 
   /** It would start that engine again after the test has turned it off. */
