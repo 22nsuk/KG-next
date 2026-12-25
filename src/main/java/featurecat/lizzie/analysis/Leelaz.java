@@ -12890,6 +12890,7 @@ public class Leelaz {
         && settlement == null
         && readBoardGmaResponseBinding == null) {
       if (pendingGameRejectsGeneratedMove(command)
+          || boardSynchronizationRejectsGeneratedMove(command, readBoardGmaResponseBinding)
           || shouldDropStaleForegroundRestoreCommand()
           || shouldSuppressNormalCommandForForegroundAnalysis()
           || shouldDropCommandDuringInitialBoardSynchronizationAtAdmission(command)
@@ -13080,6 +13081,7 @@ public class Leelaz {
     return hasGtpCapability()
         && !webTrialRejectsGeneratedMove(command)
         && !pendingGameRejectsGeneratedMove(command)
+        && !boardSynchronizationRejectsGeneratedMove(command, readBoardGmaResponseBinding)
         && scoringConflictForCommand(readerStreamBinding, command) == null
         && !shouldDropStaleForegroundRestoreCommand()
         && !shouldSuppressNormalCommandForForegroundAnalysis()
@@ -21377,9 +21379,10 @@ public class Leelaz {
 
   public boolean genmove(String color, boolean inputCommand) {
     if (Lizzie.frame != null && Lizzie.frame.isHumanGameStartPending()) return false;
-    if (rejectGeneratedMoveDuringBoardSynchronization()) return false;
     if (rejectGeneratedMoveForPendingSearchLimitRestore()) return false;
     if (webTrialOwnsGeneratedMoveEndpoint() || rejectNewExclusiveWorkDuringGtpLease()) return false;
+    // Says nothing, so it comes after the check that tells the user why the engine is busy.
+    if (rejectGeneratedMoveDuringBoardSynchronization()) return false;
     if (currentScoringConflict(readerStreamBinding) != null) return false;
     String command =
         (this.isKatago
@@ -24085,6 +24088,21 @@ public class Leelaz {
     }
   }
 
+  /**
+   * The same rule where a command enters the queue. A move of the user is dropped there, so a
+   * synchronization that begins after the first check must refuse the request for an answer there
+   * too. Board recognition and engine games are left out: they do not expect a refusal.
+   */
+  private boolean boardSynchronizationRejectsGeneratedMove(
+      String command, ReaderStreamBinding responseBinding) {
+    boolean fromUser =
+        manualGenmoveRequestOwner != null
+            || responseBinding == null && readBoardGmaReservation == null;
+    return fromUser
+        && GtpCommandText.parse(command).playsGeneratedMove()
+        && rejectGeneratedMoveDuringBoardSynchronization();
+  }
+
   private boolean rejectGeneratedMoveForPendingSearchLimitRestore() {
     if (!hasPendingSearchLimitRestore()) return false;
     restoreSearchLimits();
@@ -25315,35 +25333,41 @@ public class Leelaz {
 
   // 随机落子
   public MoveData randomBestmove(List<MoveData> bestMoves, double diffWinrate, boolean isAutoPlay) {
+    List<MoveData> candidates =
+        isAutoPlay
+            ? randomMoveCandidates(
+                bestMoves,
+                diffWinrate,
+                Lizzie.config.anaGameRandomPlayoutsDiff > 0,
+                Lizzie.config.anaGameRandomPlayoutsDiff)
+            : randomMoveCandidates(
+                bestMoves,
+                diffWinrate,
+                Lizzie.config.checkRandomVisits,
+                Lizzie.config.percentsRandomVisits);
+    return candidates.get(new Random().nextInt(candidates.size()));
+  }
+
+  /**
+   * The best move and each other move within {@code diffWinrate} of it. With {@code limitVisits}
+   * the others also need {@code minVisitsPercent} of the most visits any move has.
+   */
+  static List<MoveData> randomMoveCandidates(
+      List<MoveData> bestMoves, double diffWinrate, boolean limitVisits, double minVisitsPercent) {
     int maxPlayouts = 0;
-    if (Lizzie.config.checkRandomVisits) {
-      for (MoveData move : bestMoves) {
-        if (move.playouts > maxPlayouts) maxPlayouts = move.playouts;
-      }
+    for (MoveData move : bestMoves) {
+      maxPlayouts = Math.max(maxPlayouts, move.playouts);
     }
     double minWinrate = bestMoves.get(0).winrate - diffWinrate;
-    List<MoveData> bestMovesTemp = new ArrayList<>();
-    bestMovesTemp.add(bestMoves.get(0));
-    for (int i = 1; i < bestMoves.size(); i++) {
-      if (bestMoves.get(i).winrate >= minWinrate) {
-        if (isAutoPlay) {
-          if (Lizzie.config.anaGameRandomPlayoutsDiff > 0) {
-            if (bestMoves.get(i).playouts / (float) maxPlayouts
-                >= Lizzie.config.anaGameRandomPlayoutsDiff / 100)
-              bestMovesTemp.add(bestMoves.get(i));
-          }
-          bestMovesTemp.add(bestMoves.get(i));
-        } else {
-          if (Lizzie.config.checkRandomVisits && i > 0) {
-            if (bestMoves.get(i).playouts / (float) maxPlayouts
-                >= Lizzie.config.percentsRandomVisits / 100) bestMovesTemp.add(bestMoves.get(i));
-          } else bestMovesTemp.add(bestMoves.get(i));
-        }
+    List<MoveData> candidates = new ArrayList<>();
+    candidates.add(bestMoves.get(0));
+    for (MoveData move : bestMoves.subList(1, bestMoves.size())) {
+      if (move.winrate >= minWinrate
+          && (!limitVisits || move.playouts * 100.0 >= minVisitsPercent * maxPlayouts)) {
+        candidates.add(move);
       }
     }
-    Random random = new Random();
-    int n = random.nextInt(bestMovesTemp.size());
-    return bestMovesTemp.get(n);
+    return candidates;
   }
 
   public boolean isLoaded() {

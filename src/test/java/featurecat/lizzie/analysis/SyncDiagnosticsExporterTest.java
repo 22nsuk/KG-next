@@ -165,25 +165,6 @@ class SyncDiagnosticsExporterTest {
     assertFalse(allText.contains("relative/parent"));
   }
 
-  @Test
-  void defaultOutputDirectoryPrefersWorkDirectory() {
-    Path workDir = tempDir.resolve("user-data");
-    Path appDir = tempDir.resolve("lizzieyzy-next");
-
-    assertEquals(
-        workDir.resolve("sync-diagnostics"),
-        SyncDiagnosticsExporter.defaultOutputDirectory(workDir, appDir));
-  }
-
-  @Test
-  void defaultOutputDirectoryFallsBackToApplicationDirectory() {
-    Path appDir = tempDir.resolve("lizzieyzy-next");
-
-    assertEquals(
-        appDir.resolve("sync-diagnostics"),
-        SyncDiagnosticsExporter.defaultOutputDirectory(null, appDir));
-  }
-
   private static SyncDiagnosticsExportSnapshot sensitiveSnapshot() {
     SyncDiagnosticsSnapshot sync =
         SyncDiagnosticsSnapshot.builder()

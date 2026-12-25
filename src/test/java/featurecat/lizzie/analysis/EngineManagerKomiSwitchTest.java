@@ -14,8 +14,11 @@ import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.Menu;
 import featurecat.lizzie.gui.NewAnaGameDialog;
 import featurecat.lizzie.gui.NewGameDialog;
+import featurecat.lizzie.gui.OnlineDialog;
 import featurecat.lizzie.gui.SubBoardRenderer;
+import featurecat.lizzie.gui.YikeUrlInfo;
 import featurecat.lizzie.rules.Board;
+import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.rules.RulesLayerTestHarness;
 import featurecat.lizzie.rules.SGFParser;
 import java.awt.Window;
@@ -28,6 +31,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
 import javax.swing.JTextField;
@@ -36,7 +40,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /** Switching from an engine whose own komi is 7.5 to one whose own komi is 6.5. */
@@ -66,6 +72,7 @@ class EngineManagerKomiSwitchTest {
     GameInfo.DEFAULT_KOMI = 7.5;
     rules = RulesLayerTestHarness.open(19);
     toolbar = rules.installIdleToolbar();
+    RulesLayerTestHarness.stopBackgroundEngineSync(Lizzie.frame);
     Lizzie.config.fastChange = true;
     Lizzie.config.extraMode = ExtraMode.Normal;
     Lizzie.config.persisted = new JSONObject().put("ui-persist", new JSONObject());
@@ -110,6 +117,13 @@ class EngineManagerKomiSwitchTest {
     "(;SZ[19]KM[0.5]), 0.5, true, false",
     "(;SZ[19]HA[2]KM[0.5]AB[pd][dp]), 0.5, true, true",
     "(;SZ[19]HA[2]KM[0.5]AB[pd][dp]), 0.5, true, false",
+    // The first node has no property that a game without a move could be told by.
+    "(;PB[Black]PW[White]KM[0.5]C[Opening]), 0.5, true, true",
+    "(;PB[Black]PW[White]KM[0.5]C[Opening]), 0.5, true, false",
+    "(;PB[Black]PW[White]KM[0.5]C[Opening]), 0.5, false, true",
+    "(;PB[Black]PW[White]KM[0.5]C[Opening]), 0.5, false, false",
+    "(;PB[Black]PW[White]C[Opening]), 7.5, true, true",
+    "(;PB[Black]PW[White]C[Opening]), 7.5, false, true",
     // No komi was recorded. The komi in use stays, whichever engine is chosen.
     "(;SZ[19];B[pd];W[dp]), 7.5, true, true",
     "(;SZ[19];B[pd];W[dp]), 7.5, false, true"
@@ -260,6 +274,356 @@ class EngineManagerKomiSwitchTest {
     assertBothUse(0.5);
   }
 
+  @ParameterizedTest
+  @CsvSource({"true, true", "true, false", "false, true", "false, false"})
+  void theKomiOfAGibGameWithoutAMoveStays(boolean running, boolean cleared) {
+    if (running) target.run();
+    assertTrue(
+        featurecat.lizzie.rules.GIBParser.loadPreparedGame(
+            featurecat.lizzie.rules.GIBParser.prepareFileContent(
+                "\\[GAMEINFOMAIN=GONGJE:5,\\]\nINI 0 1 0\n")));
+    assertTrue(Lizzie.board.getHistory().isEmptyBoard());
+    if (cleared) Lizzie.board.clear(false);
+
+    manager.switchEngine(1, true);
+
+    manager.synchronization.run();
+    assertBothUse(cleared ? 6.5 : 0.5);
+  }
+
+  /** What is still the same game or the same empty board keeps its komi, or its lack of one. */
+  @ParameterizedTest(name = "{0}, {1}, {3}")
+  @MethodSource("changedBoards")
+  void theKomiFollowsTheGameThroughAChangeOfTheBoard(
+      String change, String held, double komi, boolean running) throws Exception {
+    if (change.equals("size of the engine")) {
+      target.width = target.height = target.oriWidth = target.oriHeight = 13;
+    }
+    if (running) target.run();
+    hold(held);
+    double before = info().getKomi();
+    changeBoard(change);
+    assertEquals(before, info().getKomi());
+
+    manager.switchEngine(1, true);
+
+    manager.synchronization.run();
+    assertBothUse(komi);
+    assertEquals(held.equals("chosen"), info().changedKomi);
+    if (change.equals("only a redo left")) {
+      Lizzie.board.reedit();
+      assertFalse(Lizzie.board.getHistory().isEmptyBoard());
+      assertEquals(komi, info().getKomi());
+    }
+  }
+
+  private static Stream<Arguments> changedBoards() {
+    List<String> changes =
+        List.of(
+            "exchange", "exchange twice", "turn right", "turn left", "mirror", "flip", "undo",
+            "edit setup", "edit a move", "same info", "read again", "size of the engine",
+            "only a redo left", "a room that never answers");
+    // The other program has another board, so its empty one is a new game.
+    Stream<Arguments> newGame =
+        Stream.of(true, false)
+            .flatMap(
+                running ->
+                    Stream.of(
+                            Arguments.of("recorded", 6.5),
+                            Arguments.of("opening", 6.5),
+                            Arguments.of("chosen", 4.5),
+                            Arguments.of("empty", 6.5))
+                        .map(
+                            held ->
+                                Arguments.of(
+                                    "an empty screen of another size",
+                                    held.get()[0],
+                                    held.get()[1],
+                                    running)));
+    Stream<Arguments> sameGame = changes.stream()
+        .flatMap(
+            change ->
+                Stream.of(true, false)
+                    .flatMap(
+                        running ->
+                            Stream.of(
+                                Arguments.of(change, "opening", 0.5, running),
+                                Arguments.of(change, "opening without a komi", 7.5, running),
+                                Arguments.of(change, "chosen", 4.5, running),
+                                // A redo can bring a game back, which has the komi of its board.
+                                Arguments.of(
+                                    change,
+                                    "empty",
+                                    change.equals("only a redo left") ? 7.5 : 6.5,
+                                    running))));
+    return Stream.concat(sameGame, newGame);
+  }
+
+  private static void changeBoard(String change) throws Exception {
+    Board board = Lizzie.board;
+    switch (change) {
+      case "exchange" -> board.exchangeBlackWhite();
+      case "exchange twice" -> {
+        board.exchangeBlackWhite();
+        board.exchangeBlackWhite();
+      }
+      case "turn right" -> board.SpinAndMirror(1);
+      case "turn left" -> board.SpinAndMirror(2);
+      case "mirror" -> board.SpinAndMirror(3);
+      case "flip" -> board.SpinAndMirror(4);
+      case "undo" -> {
+        Board.GameStateSnapshot before = board.captureGameState();
+        board.clear(false);
+        board.restoreGameState(before);
+      }
+      case "edit setup" -> board.flatten();
+      case "edit a move" -> {
+        // LizzieFrame.insertMove and the drag of a stone put the game info back in this way.
+        GameInfo info = info();
+        board.clearforedit();
+        board.getHistory().setGameInfo(info);
+      }
+      case "same info" -> applyGameInfo(String.valueOf(info().getKomi()));
+      case "read again" -> board.clearForReadBoard();
+      case "size of the engine" -> {}
+      case "only a redo left" -> undoOneMove();
+      case "a room that never answers" -> openAndLeaveARoom();
+      case "an empty screen of another size" -> {
+        ReadBoard reader = runScreenReader();
+        reader.parseLine("start 13 13");
+        showEmptyScreen(reader, 13);
+        assertEquals(13, Board.boardWidth);
+        assertTrue(board.getHistory().isEmptyBoard());
+      }
+      default -> throw new IllegalArgumentException(change);
+    }
+  }
+
+  /** The board shows the game before until the first record of such a room arrives. */
+  private static void openAndLeaveARoom() throws Exception {
+    boolean previousFollowing = LizzieFrame.urlSgf;
+    Field stopped = OnlineDialog.class.getDeclaredField("isStoped");
+    stopped.setAccessible(true);
+    Object previousStopped = stopped.get(null);
+    try {
+      HeadlessOnlineDialog dialog = onlineDialog(YikeUrlInfo.TYPE_NEW_LIVE_ROOM);
+      LizzieFrame.urlSgf = true;
+      ((JTextField) read(dialog, "txtUrl"))
+          .setText("https://home.yikeweiqi.com/#/live/new-room/186538/0/0");
+      var open = OnlineDialog.class.getDeclaredMethod("prepareBoardForSync", int.class);
+      open.setAccessible(true);
+      open.invoke(dialog, YikeUrlInfo.TYPE_NEW_LIVE_ROOM);
+      javax.swing.SwingUtilities.invokeAndWait(dialog::stopSync);
+    } finally {
+      stopped.set(null, previousStopped);
+      LizzieFrame.urlSgf = previousFollowing;
+    }
+  }
+
+  private static void undoOneMove() {
+    Lizzie.board.saveListForEdit();
+    Lizzie.board.place(3, 3);
+    Lizzie.board.cleanedit();
+    assertTrue(Lizzie.board.getHistory().isEmptyBoard());
+    assertFalse(Lizzie.board.canUndoEdit());
+    assertTrue(Lizzie.board.canRedoEdit());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void anEngineOfAnotherSizeLeavesTheMoveThatARedoBringsBack(boolean running) {
+    target.width = target.height = target.oriWidth = target.oriHeight = 13;
+    if (running) target.run();
+    undoOneMove();
+
+    manager.switchEngine(1, true);
+
+    assertEquals(19, Board.boardWidth);
+    Lizzie.board.reedit();
+    assertEquals(1, Lizzie.board.getHistory().getMoveNumber());
+    assertEquals(7.5, info().getKomi());
+  }
+
+  /**
+   * The komi of a room is one of its game. Who leaves before the first move has an empty board, on
+   * which only an own choice counts. A record that was open before the room is over as well.
+   */
+  @ParameterizedTest(name = "type {0}, {1}, {2}, {3}, {4}")
+  @MethodSource("rooms")
+  void theKomiOfARoomStaysOnlyWhileItIsFollowed(
+      int type, String before, String inTheRoom, boolean readKomi, boolean running)
+      throws Exception {
+    boolean previousFollowing = LizzieFrame.urlSgf;
+    boolean previousReadKomi = Lizzie.config.readKomi;
+    HeadlessOnlineDialog dialog = onlineDialog(type);
+    // Shared by all dialogs, also those of the tests that run after this one.
+    Field stopped = OnlineDialog.class.getDeclaredField("isStoped");
+    stopped.setAccessible(true);
+    Object previousStopped = stopped.get(null);
+    try {
+      Lizzie.config.readKomi = readKomi;
+      hold(before);
+      if (running) target.run();
+      LizzieFrame.urlSgf = true;
+      String record =
+          new JSONObject()
+              .put("result", new JSONObject().put("sgf", "(;SZ[19]KM[0.5]PB[Black]PW[White])"))
+              .toString();
+      javax.swing.SwingUtilities.invokeAndWait(
+          () -> dialog.parseSgf(record, "", 0, false, true));
+      assertEquals("Black", info().getPlayerBlack());
+      if (readKomi) assertEquals(0.5, info().getKomi());
+      if (inTheRoom.equals("chosen")) chooseKomi(4.5);
+      double komi = info().getKomi();
+      if (!inTheRoom.equals("followed")) {
+        javax.swing.SwingUtilities.invokeAndWait(dialog::stopSync);
+        assertFalse(LizzieFrame.urlSgf);
+      }
+      assertTrue(Lizzie.board.getHistory().isEmptyBoard());
+
+      manager.switchEngine(1, true);
+
+      manager.synchronization.run();
+      assertBothUse(inTheRoom.equals("left") ? 6.5 : komi);
+    } finally {
+      stopped.set(null, previousStopped);
+      LizzieFrame.urlSgf = previousFollowing;
+      Lizzie.config.readKomi = previousReadKomi;
+    }
+  }
+
+  private static HeadlessOnlineDialog onlineDialog(int type) throws Exception {
+    HeadlessOnlineDialog dialog = RulesLayerTestHarness.allocate(HeadlessOnlineDialog.class);
+    set(OnlineDialog.class, dialog, "type", type);
+    set(OnlineDialog.class, dialog, "txtUrl", new JTextField());
+    var empty =
+        Class.forName(OnlineDialog.class.getName() + "$YikeSessionState")
+            .getDeclaredMethod("empty");
+    empty.setAccessible(true);
+    set(OnlineDialog.class, dialog, "activeYikeSession", empty.invoke(null));
+    set(OnlineDialog.class, dialog, "pendingYikeSession", empty.invoke(null));
+    set(LizzieFrame.class, Lizzie.frame, "commentScrollPane", new javax.swing.JScrollPane());
+    return dialog;
+  }
+
+  private static Stream<Arguments> rooms() {
+    return Stream.of(
+            YikeUrlInfo.TYPE_OLD_LIVE_ROOM,
+            YikeUrlInfo.TYPE_NEW_LIVE_ROOM,
+            YikeUrlInfo.TYPE_UNITE_ROOM)
+        .flatMap(
+            type ->
+                Stream.of("left", "chosen", "followed")
+                    .flatMap(
+                        inTheRoom ->
+                            Stream.of(true, false)
+                                .flatMap(
+                                    running ->
+                                        Stream.of(
+                                            Arguments.of(type, "empty", inTheRoom, true, running),
+                                            Arguments.of(type, "opening", inTheRoom, true, running),
+                                            Arguments.of(
+                                                type, "opening", inTheRoom, false, running)))));
+  }
+
+  /**
+   * The user opens a record without a move while the other program is read, and an empty screen
+   * comes. It leaves the board as it is, so only what comes with it tells another game.
+   */
+  @ParameterizedTest(name = "{0}, {1}, {3}")
+  @MethodSource("emptyScreens")
+  void anEmptyScreenEndsTheOpenedRecordOnlyInAnotherGame(
+      String line, String held, double komi, boolean running) throws Exception {
+    if (running) target.run();
+    ReadBoard reader = runScreenReader();
+    reader.parseLine("start 19 19");
+    reader.parseLine("roomToken A");
+    showEmptyScreen(reader, 19);
+    hold(held);
+    // The title of the window cannot be read for a while.
+    showEmptyScreen(reader, 19);
+
+    if (!line.isEmpty()) reader.parseLine(line);
+    showEmptyScreen(reader, 19);
+
+    assertTrue(Lizzie.board.hasNothingToKeep());
+    manager.switchEngine(1, true);
+    manager.synchronization.run();
+    assertBothUse(komi);
+  }
+
+  private static Stream<Arguments> emptyScreens() {
+    // The reader sends "clear" when the window gets another size.
+    List<String> sameGame = List.of("", "roomToken A", "clear");
+    List<String> otherGame =
+        List.of("start 19 19", "forceRebuild", "roomToken B", "recordTitleFingerprint B");
+    return Stream.of(true, false)
+        .flatMap(
+            running ->
+                Stream.concat(sameGame.stream(), otherGame.stream())
+                    .flatMap(
+                        line ->
+                            Stream.of(
+                                Arguments.of(
+                                    line, "opening", sameGame.contains(line) ? 0.5 : 6.5, running),
+                                Arguments.of(line, "chosen", 4.5, running))));
+  }
+
+  private static void showEmptyScreen(ReadBoard reader, int size) {
+    for (int row = 0; row < size; row++) {
+      reader.parseLine("re=0" + ",0".repeat(size - 1));
+    }
+    reader.parseLine("end");
+  }
+
+  /** The other program has cleared its board for a new game. The record that was open is over. */
+  @ParameterizedTest
+  @CsvSource({
+    "recorded, true, 6.5", "recorded, false, 6.5", "chosen, true, 4.5", "chosen, false, 4.5"
+  })
+  void aScreenWithoutAStoneEndsTheRecordThatWasOpen(String held, boolean running, double komi)
+      throws Exception {
+    if (running) target.run();
+    ReadBoard reader = runScreenReader();
+    hold(held);
+    if (held.equals("chosen")) Lizzie.board.place(3, 3);
+    Lizzie.board.cleanedittemp();
+    reader.parseLine("start 19 19");
+    reader.parseLine("forceRebuild");
+    showEmptyScreen(reader, 19);
+    assertTrue(Lizzie.board.hasNothingToKeep());
+
+    manager.switchEngine(1, true);
+
+    manager.synchronization.run();
+    assertBothUse(komi);
+  }
+
+  /** The score belongs to the game before, and has no points for a larger board. */
+  @ParameterizedTest
+  @CsvSource({
+    "true, (;SZ[21]PB[Target];B[cc]), 21", "true, (;SZ[21]KM[0.5]PB[Target];B[cc]), 21",
+    "true, (;SZ[19]PB[Target];B[cc]), 19", "false, (;SZ[21]PB[Target];B[cc]), 21",
+    "false, (;SZ[21]KM[0.5]PB[Target];B[cc]), 21", "false, (;SZ[19]PB[Target];B[cc]), 19"
+  })
+  void aGameOfAnotherSizeReplacesTheOneWhoseScoreIsShown(boolean switching, String sgf, int size)
+      throws Exception {
+    load("(;SZ[19]PB[Shown];B[pd];W[dp])");
+    ShownScore score = showScore();
+    if (switching) {
+      target.run();
+      manager.switchEngine(1, true);
+    }
+
+    load(sgf);
+    javax.swing.SwingUtilities.invokeAndWait(() -> {});
+
+    assertEquals(size, Board.boardWidth);
+    assertEquals("Target", info().getPlayerBlack());
+    assertFalse(Lizzie.frame.isInScoreMode);
+    assertFalse(score.shown);
+  }
+
   /** The dialog asks for the engine first. The new game is on the board before that one is ready. */
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
@@ -403,22 +767,32 @@ class EngineManagerKomiSwitchTest {
 
   /** The screen reader clears the board to read the same game again. */
   @ParameterizedTest
-  @CsvSource({
-    "clearBoard, recorded, 0.5", "clearBoard, chosen, 4.5",
-    "start 13 13, recorded, 0.5", "start 13 13, chosen, 4.5"
-  })
-  void theKomiStaysWhenTheScreenReaderClearsTheBoard(String line, String held, double komi)
-      throws Exception {
+  @CsvSource({"recorded, 0.5", "chosen, 4.5"})
+  void theKomiStaysWhenTheScreenReaderClearsTheBoard(String held, double komi) throws Exception {
     ReadBoard reader = runScreenReader();
     hold(held);
 
-    reader.parseLine(line);
+    reader.parseLine("start 13 13");
 
     assertTrue(Lizzie.board.getHistory().isEmptyBoard());
-    assertEquals(line.equals("clearBoard") ? 19 : 13, Board.boardWidth);
+    assertEquals(13, Board.boardWidth);
     assertEquals(komi, info().getKomi());
     assertEquals(held.equals("chosen"), info().changedKomi);
     assertEquals(String.valueOf(komi), LizzieFrame.menu.txtKomi.getText());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"recorded", "chosen"})
+  void theButtonOfTheScreenReaderEmptiesTheBoardForTheUser(String held) throws Exception {
+    ReadBoard reader = runScreenReader();
+    hold(held);
+
+    reader.parseLine("clearBoard");
+
+    assertTrue(Lizzie.board.getHistory().isEmptyBoard());
+    assertEquals(7.5, info().getKomi());
+    assertFalse(info().changedKomi);
+    assertEquals("7.5", LizzieFrame.menu.txtKomi.getText());
   }
 
   /** A deleted move can be brought back, and then the board has a game again. */
@@ -763,9 +1137,52 @@ class EngineManagerKomiSwitchTest {
     switch (held) {
       case "recorded" -> load("(;SZ[19]KM[0.5];B[pd];W[dp])");
       case "unrecorded" -> load("(;SZ[19];B[pd];W[dp])");
+      case "opening" -> load("(;SZ[19]KM[0.5]TR[cc]C[Opening])");
+      case "opening without a komi" -> load("(;SZ[19]PB[Black]C[Opening])");
       case "chosen" -> chooseKomi(4.5);
       case "empty" -> {}
       default -> throw new IllegalArgumentException(held);
+    }
+  }
+
+  /** What starting the score does, without its window. */
+  private static ShownScore showScore() throws Exception {
+    var group = new featurecat.lizzie.rules.GroupInfo();
+    Field stones = group.getClass().getDeclaredField("oriStones");
+    stones.setAccessible(true);
+    stones.set(group, Lizzie.board.getData().stones);
+    group.groupStatus =
+        new featurecat.lizzie.rules.GroupStatus[Board.boardWidth][Board.boardHeight];
+    for (var column : group.groupStatus) {
+      java.util.Arrays.setAll(column, y -> new featurecat.lizzie.rules.GroupStatus());
+    }
+    ShownScore score = RulesLayerTestHarness.allocate(ShownScore.class);
+    group.scoreResult = score;
+    Lizzie.board.boardGroupInfo = group;
+    Lizzie.frame.isInScoreMode = true;
+    Lizzie.board.showGroupResult();
+    assertTrue(score.shown);
+    return score;
+  }
+
+  private static final class ShownScore extends featurecat.lizzie.gui.ScoreResult {
+    private boolean shown;
+
+    private ShownScore() {
+      super(null);
+    }
+
+    @Override
+    public void setScore(int a, int b, int c, int d, int e, int f, double komi) {}
+
+    @Override
+    public boolean isVisible() {
+      return shown;
+    }
+
+    @Override
+    public void setVisible(boolean visible) {
+      shown = visible;
     }
   }
 
@@ -779,14 +1196,20 @@ class EngineManagerKomiSwitchTest {
     reader.process = new LivingProcess();
     setField(reader, "conflictTracker", new SyncConflictTracker());
     setField(reader, "historyJumpTracker", new SyncHistoryJumpTracker());
+    setField(reader, "localNavigationTracker", new SyncLocalNavigationTracker());
     Lizzie.frame.readBoard = reader;
     return reader;
   }
 
   private static void setField(ReadBoard reader, String name, Object value) throws Exception {
-    Field field = ReadBoard.class.getDeclaredField(name);
+    set(ReadBoard.class, reader, name, value);
+  }
+
+  private static void set(Class<?> type, Object owner, String name, Object value)
+      throws Exception {
+    Field field = type.getDeclaredField(name);
     field.setAccessible(true);
-    field.set(reader, value);
+    field.set(owner, value);
   }
 
   /** The file menu opens a file without telling the engine, which gets the position afterwards. */
@@ -851,6 +1274,15 @@ class EngineManagerKomiSwitchTest {
 
   private static final class HeadlessAnalysisGameDialog extends NewAnaGameDialog {
     private HeadlessAnalysisGameDialog() {
+      super(null);
+    }
+
+    @Override
+    public void setVisible(boolean visible) {}
+  }
+
+  private static final class HeadlessOnlineDialog extends OnlineDialog {
+    private HeadlessOnlineDialog() {
       super(null);
     }
 

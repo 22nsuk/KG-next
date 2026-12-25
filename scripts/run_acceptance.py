@@ -48,6 +48,41 @@ SCENARIOS = {
     ),
 }
 
+# Without a window manager the JDK can keep an old position for a dialog that is on the screen, and
+# Robot then clicks beside it. A run only counts when openbox was there from start to end.
+DISPLAY_TOOLS = ("bash", "timeout", "xvfb-run", "Xvfb", "xauth", "openbox", "xprop")
+WITH_WINDOW_MANAGER = """
+SECONDS=0
+openbox --sm-disable > "$1" 2>&1 &
+wm_pid=$!
+echo "$wm_pid" > "${1%.log}.pid"
+shift
+# A plain signal waits in openbox until the X server answers, and "wait" would wait with it.
+trap 'kill -KILL "$wm_pid" 2>/dev/null || true; wait "$wm_pid" 2>/dev/null || true' EXIT
+for attempt in {1..100}; do
+  if ! kill -0 "$wm_pid"; then
+    echo "openbox stopped before the acceptance run; see window-manager.log"
+    exit 1
+  fi
+  # The X server can be slow to answer xprop, so the 10 seconds include that wait.
+  left=$((10 - SECONDS))
+  (( left > 0 )) || break
+  if timeout --foreground "$left" xprop -root _NET_SUPPORTING_WM_CHECK | grep -q "window id #"; then
+    status=0
+    "$@" || status=$?
+    if ! kill -0 "$wm_pid"; then
+      echo "openbox stopped during the acceptance run; see window-manager.log"
+      [[ "$status" != 0 ]] || status=1
+    fi
+    exit "$status"
+  fi
+  sleep 0.1
+done
+echo "openbox did not take over the display; see window-manager.log"
+exit 1
+"""
+
+
 @dataclass(frozen=True)
 class RunPlan:
     selected: tuple[str, ...]
@@ -316,7 +351,16 @@ def build_plan(
         "-e",
         str(output / "xvfb.log"),
         "-s",
-        "-screen 0 1600x1000x24 -nolisten tcp",
+        # Without -noreset the server restarts when its last client leaves. The first xprop below can
+        # be that client, and openbox is then refused if it connects at that moment.
+        "-screen 0 1600x1000x24 -nolisten tcp -noreset",
+        "bash",
+        "-euo",
+        "pipefail",
+        "-c",
+        WITH_WINDOW_MANAGER,
+        "with-window-manager",
+        str(output / "window-manager.log"),
         maven,
         "-B",
         "-Dfmt.skip=true",
@@ -478,6 +522,30 @@ def collect_scenario_evidence(
         scenario_results["real-cpu-engine"]["evidence_records"] = _collect_d4_evidence(output, inputs)
 
 
+def _window_manager_gone(output: Path) -> bool:
+    """Whether openbox had started and is no longer there. Ask before ending the process group."""
+    try:
+        os.kill(int((output / "window-manager.pid").read_text(encoding="utf-8")), 0)
+    except ProcessLookupError:
+        return True
+    except (OSError, ValueError):
+        pass
+    return False
+
+
+def _window_manager_failure(output: Path) -> str | None:
+    """The reason WITH_WINDOW_MANAGER gave for failing the run, if it was the one that did."""
+    try:
+        lines = (output / "maven.log").read_text(encoding="utf-8", errors="replace").splitlines()
+    except FileNotFoundError:
+        return None
+    return next(
+        (line for line in reversed(lines)
+         if line.startswith("openbox ") and line.endswith("; see window-manager.log")),
+        None,
+    )
+
+
 def run(args: argparse.Namespace) -> int:
     started = time.monotonic()
     selected = tuple(args.scenario or DEFAULT_SCENARIOS)
@@ -505,9 +573,13 @@ def run(args: argparse.Namespace) -> int:
     try:
         if platform.system() != "Linux":
             raise RuntimeError("This isolated runner requires Linux/Xvfb; use the Windows candidate session tool for native Windows acceptance")
+        missing = [name for name in DISPLAY_TOOLS if not shutil.which(name)]
+        if missing:
+            raise RuntimeError(
+                "Install bash, coreutils, xvfb, xauth, openbox and x11-utils before running acceptance; "
+                f"missing {', '.join(missing)}"
+            )
         xvfb = shutil.which("xvfb-run")
-        if not xvfb or not shutil.which("Xvfb") or not shutil.which("xauth"):
-            raise RuntimeError("Install xvfb and xauth before running acceptance")
         maven = resolve_maven()
         major, java_details = java_major_version(maven)
         record["java"] = java_details
@@ -544,6 +616,10 @@ def run(args: argparse.Namespace) -> int:
             try:
                 code = child.wait(timeout=args.timeout)
             except subprocess.TimeoutExpired as error:
+                # The wrapper is waiting for xprop or Maven, so it has not looked at openbox again.
+                if _window_manager_gone(output):
+                    # Maven can have left an unfinished line.
+                    log.write("\nopenbox stopped before the run timed out; see window-manager.log\n")
                 raise RuntimeError(
                     f"Acceptance exceeded {args.timeout}s; owned process group terminated"
                 ) from error
@@ -562,7 +638,10 @@ def run(args: argparse.Namespace) -> int:
         for details in record["scenario_results"].values():
             details["status"] = "PASS"
     except (OSError, RuntimeError) as error:
-        record["error"] = str(error)
+        window_manager_failure = _window_manager_failure(output)
+        record["error"] = (
+            f"{window_manager_failure} ({error})" if window_manager_failure else str(error)
+        )
     finally:
         if child is not None:
             # Includes Xvfb and a JVM left alive by a failed/terminated Maven invocation.

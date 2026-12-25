@@ -962,28 +962,29 @@ public class Board {
     reopen(width, height, false, true, KeptKomi.NONE);
   }
 
-  /** The same for the screen reader, which goes on reading its game. The komi of that game stays. */
+  /** The same for the screen reader, which reads a game of another size from now on. */
   public void reopenForReadBoard(int width, int height) {
-    reopen(width, height, false, true, KeptKomi.ANY);
+    reopen(width, height, false, true, KeptKomi.OTHER_GAME);
   }
 
   /**
-   * Gives the board the size of the online game that is being followed, and goes on following. A komi
-   * that the user chose for that game stays.
+   * Gives the board the size of the online game that is being followed, and goes on following.
+   *
+   * @param keepsKomi whether the user chose the komi for that game
    */
-  public void reopenForOnline(int width, int height) {
-    reopen(width, height, false, false, KeptKomi.CHOSEN);
+  public void reopenForOnline(int width, int height, boolean keepsKomi) {
+    reopen(width, height, false, false, keepsKomi ? KeptKomi.OTHER_GAME : KeptKomi.NONE);
   }
 
   /**
    * Like {@link #reopen}, but only while the board has nothing to keep. The check and the change are
-   * one step, so a game that another thread has just loaded stays. So does a komi that the user
-   * chose.
+   * one step, so a game that another thread has just loaded stays. So does a komi that no engine
+   * gave the board.
    *
    * @return whether the board was opened again
    */
   public boolean reopenIfEmpty(int width, int height) {
-    return reopen(width, height, true, true, KeptKomi.CHOSEN);
+    return reopen(width, height, true, true, KeptKomi.OWN);
   }
 
   private boolean reopen(
@@ -1047,7 +1048,8 @@ public class Board {
 
   /**
    * Gives the board this size only while it has nothing to keep. The check and the change are one
-   * step, so a game that another thread has just loaded stays. So does a komi that the user chose.
+   * step, so a game that another thread has just loaded stays. So does a komi that no engine gave
+   * the board.
    *
    * @return the width and height of the board after that step
    */
@@ -1056,7 +1058,7 @@ public class Board {
     int[] size;
     synchronized (this) {
       if (hasNothingToKeep()) {
-        forwarding = resizeOnlyBoard(width, height, KeptKomi.CHOSEN);
+        forwarding = resizeOnlyBoard(width, height, KeptKomi.OWN);
       }
       size = new int[] {boardWidth, boardHeight};
     }
@@ -1066,16 +1068,19 @@ public class Board {
 
   /**
    * Handicap and setup stones are in the first node, so a game may have no other. The only copy of
-   * a game may also be behind a trial or an undo. Clearing the board drops both. The board of an
-   * online game has the size of its room, also before the first move.
+   * a game may also be behind a trial, an undo or a redo. Clearing the board drops them. The board
+   * of an online game has the size of its room, also before the first move. Whose komi the board has
+   * is another question: {@link GameInfo#hasOwnKomi}.
    */
   public synchronized boolean hasNothingToKeep() {
     boolean behindTrial = Lizzie.frame != null && Lizzie.frame.getTrialSnapshot() != null;
     return history != null
         && history.isEmptyBoard()
+        && !history.getStart().next(true).isPresent()
         && history.noStoneBoard()
         && !behindTrial
         && !canUndoEdit()
+        && !canRedoEdit()
         && !LizzieFrame.urlSgf;
   }
 
@@ -1084,9 +1089,7 @@ public class Board {
    * or not the file recorded one, and so does a komi that the user chose on an empty board.
    */
   public synchronized boolean takesEngineKomi() {
-    if (!hasNothingToKeep() || history.getGameInfo().changedKomi) return false;
-    BoardHistoryNode start = history.getStart();
-    return !start.next(true).isPresent() && start.getData().getProperties().isEmpty();
+    return hasNothingToKeep() && !history.getGameInfo().hasOwnKomi();
   }
 
   /**
@@ -1105,10 +1108,20 @@ public class Board {
   private enum KeptKomi {
     /** The cleared board is for another game. */
     NONE,
-    /** Only one that the user chose. */
-    CHOSEN,
+    /** Only one that belongs to the game. */
+    OWN,
+    /** Always, but the game does not go on, so its record is over. */
+    OTHER_GAME,
     /** Always, because the same game goes on. */
-    ANY
+    ANY;
+
+    private boolean keeps(GameInfo info) {
+      return switch (this) {
+        case NONE -> false;
+        case OWN -> info.hasOwnKomi();
+        case OTHER_GAME, ANY -> true;
+      };
+    }
   }
 
   /** Called under the Board monitor. The caller forwards the plan after releasing it. */
@@ -5511,6 +5524,10 @@ public class Board {
     setSetupMode(false);
   }
 
+  private void endScoreOfReplacedGame() {
+    if (Lizzie.board == this && Lizzie.frame != null) Lizzie.frame.endScoreOfReplacedGame();
+  }
+
   private static void syncBoardDimensionsWithHistory(BoardHistoryList historyList) {
     if (historyList == null) {
       return;
@@ -5701,11 +5718,12 @@ public class Board {
     if (Lizzie.frame.readBoard != null) {
       Lizzie.frame.readBoard.firstSync = true;
     }
-    double komi = history.getGameInfo().getKomi();
-    boolean chosen = history.getGameInfo().changedKomi;
+    GameInfo before = history.getGameInfo();
+    double komi = before.getKomi();
     isPkBoardKataB = false;
     isPkBoardKataW = false;
     Lizzie.frame.resetTitle();
+    endScoreOfReplacedGame();
     hasStartStone = false;
     startStonelist = new ArrayList<Movelist>();
     movelistwr.clear();
@@ -5716,8 +5734,9 @@ public class Board {
       isPkBoard = false;
       GameInfo info = history.getGameInfo();
       info.resetAllNoKomi();
-      if (keptKomi == KeptKomi.ANY || (keptKomi == KeptKomi.CHOSEN && chosen)) {
-        if (chosen) info.changeKomi();
+      if (keptKomi.keeps(before)) {
+        info.copyKomiOriginFrom(before);
+        if (keptKomi == KeptKomi.OTHER_GAME) info.startOtherGame(true);
       } else if (Lizzie.leelaz != null) {
         komi = Lizzie.leelaz.orikomi;
       }
@@ -6833,11 +6852,12 @@ public class Board {
     String playerTitle = Lizzie.frame.playerTitle;
     if (!transformRecordedBoard(type)) {
       AllMovelist moves = getAllMovelist(type);
-      double komi = history.getGameInfo().getKomi();
+      GameInfo before = history.getGameInfo();
       int startMoveNumber = hasStartStone ? startStonelist.size() : 0;
       clear(false);
       playAllMovelist(moves, startMoveNumber);
-      setKomi(komi);
+      setKomi(before.getKomi());
+      history.getGameInfo().copyKomiOriginFrom(before);
     }
     if (file != null) {
       LizzieFrame.curFile = file;
@@ -6878,14 +6898,11 @@ public class Board {
   private BoardHistoryList transformRecordedHistory(BoardHistoryNode root, SgfBoardTransform transform) {
     BoardHistoryList result = new BoardHistoryList(null);
     boolean exchange = transform.exchangesColors();
-    if (exchange) {
-      // A color-swapped diagram no longer represents the original players, result or handicap.
-      result.getGameInfo().setKomiNoMenu(history.getGameInfo().getKomi());
-    } else {
-      GameInfo info = history.getGameInfo().copyForSave();
-      info.clearEngineGameHistory();
-      result.setGameInfo(info);
-    }
+    GameInfo info = history.getGameInfo().copyForSave();
+    // A color-swapped diagram no longer represents the original players, result or handicap.
+    if (exchange) info.resetAllNoKomiNoUI();
+    else info.clearEngineGameHistory();
+    result.setGameInfo(info);
     result.restoreSessionRulesTarget(history.captureSessionRules());
     BoardHistoryList.TrialNumbering trial = editTrialNumbering();
     boolean normalizeTrial = trial != null && trial.appliesTo(root);
