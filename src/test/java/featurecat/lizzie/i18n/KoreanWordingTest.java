@@ -67,7 +67,7 @@ class KoreanWordingTest {
     assertTrue(ko.getString("AnalysisEngineCommandHelper.generatedConfig").startsWith("analysis.cfg"));
     assertTrue(ko.getString("SpinAndMirror.noneSquareError").contains("정사각형이 아닌"));
     assertTrue(ko.getString("WholeGameAnalysis.progress").contains("목표"));
-    assertTrue(ko.getString("SetAnaGameRandomStart.lblVisits.text").contains("하한"));
+    assertTrue(ko.getString("SetAnaGameRandomStart.lblVisits.text").contains("하한: 최대 방문수"));
     assertTrue(ko.getString("EnginePkConfig.lblresignGenmove").contains("엔진 파라미터에서 설정"));
   }
   @Test void experimentalBuildsAreNotCalledOfficialInAnyLanguage() {
