@@ -1527,12 +1527,12 @@ class EngineManagerLifecycleReservationTest {
           });
       assertSame(primary, Lizzie.leelaz);
       assertTrue(primary.isLoaded());
-      assertFalse(RunningPair.analyzesAfter(pair.state.commandLog, "clear_board"));
+      assertFalse(RunningPair.analyzesAfter(pair.state.commandLog, "play W Q4"));
       Object reader = primary.engineIncarnationSnapshot();
       assertTrue(primary.suppressesGlobalEnginePresentation(reader));
 
       primary.letTheDispatcherWrite();
-      awaitCondition(() -> RunningPair.analyzesAfter(pair.state.commandLog, "clear_board"));
+      awaitCondition(() -> RunningPair.analyzesAfter(pair.state.commandLog, "play W Q4"));
       awaitCondition(() -> !primary.suppressesGlobalEnginePresentation(reader));
     }
   }
@@ -2533,7 +2533,9 @@ class EngineManagerLifecycleReservationTest {
       try {
         List<String> sent =
             Files.readAllLines(log).stream().map(line -> line.replaceFirst("^\\d+ ", "")).toList();
-        return sent.subList(sent.lastIndexOf(command) + 1, sent.size()).stream()
+        int last = sent.lastIndexOf(command);
+        assertTrue(last >= 0, () -> command + " was not sent: " + sent);
+        return sent.subList(last + 1, sent.size()).stream()
             .anyMatch(line -> line.startsWith("lz-analyze "));
       } catch (IOException failure) {
         throw new java.io.UncheckedIOException(failure);
