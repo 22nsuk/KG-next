@@ -30,13 +30,13 @@ final class KataGoOnnxOptions {
       options.put(PROVIDER, "directml");
     } else if ("openvino".equals(backend) || "openvino-npu".equals(backend)) {
       options.put(PROVIDER, "openvino");
-      options.put(
-          "onnxOpenVINOCacheDir",
-          runtimeDirectory
-              .resolve("katago-openvino-cache")
-              .toAbsolutePath()
-              .normalize()
-              .toString());
+      String cache =
+          runtimeDirectory.resolve("katago-openvino-cache").toAbsolutePath().normalize().toString();
+      // The ONNX engines run KataGo 1.18, which splits an override at every comma, also a quoted
+      // one, and stops. The engine starts without a cache too.
+      if (cache.indexOf(',') < 0) {
+        options.put("onnxOpenVINOCacheDir", cache);
+      }
       if ("openvino-npu".equals(backend)) {
         options.put("onnxOpenVINODeviceType", "NPU");
       }
