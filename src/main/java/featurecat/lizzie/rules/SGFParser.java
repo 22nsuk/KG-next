@@ -602,6 +602,7 @@ public class SGFParser {
     int topLevelNodeCount = 0;
     boolean allowRootSetupOnCurrentNode = false;
     GameInfo gameInfo = history.getGameInfo();
+    gameInfo.markLoaded();
     Double komi = null;
     Double rootKomi = null;
     boolean currentNodeHasDummy = false;

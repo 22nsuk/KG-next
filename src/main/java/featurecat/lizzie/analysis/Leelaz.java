@@ -1765,9 +1765,8 @@ public class Leelaz {
     }
     if (engineGameStartupTransaction == null
         && !deferredEngineGameRecovery
-        && this == Lizzie.leelaz
-        && shouldApplyInitialEngineKomiToCurrentGame()) {
-      Lizzie.board.getHistory().getGameInfo().setKomi(komi);
+        && this == Lizzie.leelaz) {
+      giveKomiToEmptyBoard();
     }
     if (isSSH) {
       dispatchStartupBootstrapCommands(
@@ -9513,38 +9512,16 @@ public class Leelaz {
     this.height = height;
     if (reopenMainBoard) Lizzie.board.reopen(width, height);
     if (firstLoad) {
-      if (shouldApplyInitialEngineKomiToCurrentGame()) {
-        Lizzie.board.getHistory().getGameInfo().setKomi(komi);
-      }
-      GameInfo.DEFAULT_KOMI = (double) komi;
+      giveKomiToEmptyBoard();
+      // The engine may be using the komi of the game on the board. New games start with its own.
+      GameInfo.DEFAULT_KOMI = (double) orikomi;
       firstLoad = false;
     }
   }
 
-  private boolean shouldApplyInitialEngineKomiToCurrentGame() {
-    if (Lizzie.board == null || Lizzie.board.getHistory() == null) {
-      return false;
-    }
-    BoardHistoryList history = Lizzie.board.getHistory();
-    BoardHistoryNode start = history.getStart();
-    if (start == null || start.getData() == null) {
-      return false;
-    }
-    if (start.next(true).isPresent()) {
-      return false;
-    }
-    BoardData data = start.getData();
-    if (!data.getProperties().isEmpty()) {
-      return false;
-    }
-    if (data.stones != null) {
-      for (Stone stone : data.stones) {
-        if (stone != null && (stone.isBlack() || stone.isWhite())) {
-          return false;
-        }
-      }
-    }
-    return true;
+  private void giveKomiToEmptyBoard() {
+    Board board = Lizzie.board;
+    if (board != null && board.getHistory() != null) board.takeEngineKomi(orikomi);
   }
 
   public void komi(double komi) {

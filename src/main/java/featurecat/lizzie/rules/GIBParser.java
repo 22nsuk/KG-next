@@ -49,7 +49,13 @@ public class GIBParser {
         // GIB coordinates use a 19x19 board, independent of the currently displayed game.
         boolean resized = Board.boardWidth != 19 || Board.boardHeight != 19;
         // File-load finalization owns engine resize and analysis resumption.
-        board.replaceGame(19, 19, history -> game.moves.forEach(move -> move.accept(history)));
+        board.replaceGame(
+            19,
+            19,
+            history -> {
+              history.getGameInfo().markLoaded();
+              game.moves.forEach(move -> move.accept(history));
+            });
         if (resized) Lizzie.frame.redrawBoardrendererBackground();
         EngineManager.isEmpty = true;
         Lizzie.config.playSound = false;

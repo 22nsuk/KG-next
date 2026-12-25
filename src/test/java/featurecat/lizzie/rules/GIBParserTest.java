@@ -278,7 +278,8 @@ class GIBParserTest {
       assertEquals("player update failed", failure.getMessage());
       assertNotSame(history, frame.historyAtFailure, "the failure must occur after adoption starts");
       assertEquals(SIZE * SIZE, frame.historyAtFailure.getStart().getData().stones.length);
-      assertEquals(readKomi ? String.valueOf(KOMI) : "5.5", frame.komiTextAtFailure);
+      assertEquals(
+          String.valueOf(readKomi ? KOMI : Lizzie.leelaz.orikomi), frame.komiTextAtFailure);
       assertEquals(initialSize, Board.boardWidth);
       assertEquals(initialSize, Board.boardHeight);
       assertSame(history, env.board().getHistory());
