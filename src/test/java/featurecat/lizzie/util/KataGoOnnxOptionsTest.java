@@ -1,6 +1,8 @@
 package featurecat.lizzie.util;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import featurecat.lizzie.Config;
 import featurecat.lizzie.ConfigTestHelper;
@@ -12,6 +14,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -116,6 +119,52 @@ class KataGoOnnxOptionsTest {
                     "-config",
                     own.toString()),
                 engine)));
+  }
+
+  /** The engine starts with the provider of these commands, which KG-next does not find in them. */
+  @Test
+  void aCommandThatOnlyKataGoReadsStays() throws Exception {
+    Path engine = engine("engines/katago/windows-x64", "openvino-npu");
+    String own = Files.writeString(root.resolve("own.cfg"), "onnxProvider = cpu\n").toString();
+    Stream<List<String>> settings =
+        Stream.of(
+            // KataGo splits an argument at its first space.
+            List.of("-override-config onnxProvider=cpu"),
+            List.of("-config " + own),
+            List.of("-config ", own),
+            // Windows takes these quotes off before the engine gets the argument.
+            List.of("\"-override-config\"", "onnxProvider=cpu"),
+            List.of("\"-config\"", own),
+            // KataGo 1.18 splits at a comma in quotes too.
+            List.of("-override-config", "x=\"a,onnxProvider=cpu,y=b\""),
+            // Not read, so the engine opens its default_gtp.cfg.
+            List.of("--", "-config", config.toString()),
+            List.of("-ignore_rest", "-config", config.toString()));
+
+    assertAll(
+        settings.map(
+            setting ->
+                () -> {
+                  List<String> command = new ArrayList<>(List.of(engine.toString(), "gtp"));
+                  if (!setting.contains(config.toString())) {
+                    command.addAll(List.of("-config", config.toString()));
+                  }
+                  command.addAll(setting);
+                  String launch = launch(command, engine).toString();
+                  assertFalse(launch.contains("onnxOpenVINO"), launch);
+                }));
+  }
+
+  /** KataGo takes every quote off the name, so it opens the other of the two files. */
+  @Test
+  void anIncludeInRepeatedQuotesLeavesTheCommandAsItIs() throws Exception {
+    Path engine = engine("engines/katago/windows-x64", "directml");
+    Files.writeString(root.resolve("more.cfg"), "onnxProvider = cpu\n");
+    Files.writeString(root.resolve("'more.cfg'"), "maxVisits = 9\n");
+    Files.writeString(config, "@include ''more.cfg''\n");
+    List<String> command = List.of(engine.toString(), "gtp", "-config", config.toString());
+
+    assertEquals(Map.of(), onnxOptions(launch(command, engine)));
   }
 
   @Test
