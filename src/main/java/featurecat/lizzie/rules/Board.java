@@ -3245,6 +3245,7 @@ public class Board {
                   50,
                   0));
       fixedHandicapHistory.setGameInfo(gameInfo);
+      endScoreOfReplacedGame();
       history = fixedHandicapHistory;
       setSetupMode(false);
       hasStartStone = false;
@@ -5145,6 +5146,7 @@ public class Board {
         diff = history.sync(source,
             geometryChanged || history.getGameInfo().rulesMetadataRevision() != scoringRevision);
         if (geometryChanged) {
+          endScoreOfReplacedGame();
           syncBoardDimensions(geometry.width(), geometry.height());
           cleanedittemp();
           setSetupMode(false);
@@ -5447,9 +5449,14 @@ public class Board {
 
   /** Called under the Board monitor, before notifying readers of the completed replacement. */
   private void installHistory(BoardHistoryList newList) {
+    endScoreOfReplacedGame();
     movelistRefreshEpoch++;
     history = newList;
     setSetupMode(false);
+  }
+
+  private void endScoreOfReplacedGame() {
+    if (Lizzie.board == this && Lizzie.frame != null) Lizzie.frame.endScoreOfReplacedGame();
   }
 
   private static void syncBoardDimensionsWithHistory(BoardHistoryList historyList) {
@@ -5636,6 +5643,7 @@ public class Board {
     isPkBoardKataB = false;
     isPkBoardKataW = false;
     Lizzie.frame.resetTitle();
+    endScoreOfReplacedGame();
     hasStartStone = false;
     startStonelist = new ArrayList<Movelist>();
     movelistwr.clear();
