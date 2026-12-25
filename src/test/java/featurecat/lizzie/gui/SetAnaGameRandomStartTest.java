@@ -34,7 +34,7 @@ class SetAnaGameRandomStartTest {
   @ParameterizedTest
   @CsvSource({
     "x, 1.5, 30", "'', 1.5, 30", "10, x, 30", "10, 1.5, x", "10, 1.5, ''", "10, NaN, 30",
-    "10, 1.5, 1e999"
+    "10, 1.5, 1e999", "10, 1.5, 21.600000000000001"
   })
   void oneWrongFieldChangesNoSetting(String moves, String winrate, String visits) {
     apply(true, moves, winrate, visits, false);
