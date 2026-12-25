@@ -7863,7 +7863,8 @@ public class EngineManager {
                   && !Lizzie.config.notStartPondering;
           Lizzie.initializeAfterVersionCheck(false, recovery.engine, recovery.resumePonder);
           // A deferred capability probe cannot write until this completion claim releases its
-          // endpoints. Keep output quarantined until that later physical analysis write.
+          // endpoints, and the dispatcher may not have written yet what it was left. Keep output
+          // quarantined until that later physical analysis write.
           if (!completeFailedRollbackRecovery(
               recovery, requireFreshOwner && !recovery.engine.isInitializationAnalysisDeferred())) {
             throw new IllegalStateException(
