@@ -450,10 +450,10 @@ class GtpConsoleSettingsTest {
             && System.nanoTime() < deadline) Thread.sleep(5);
         assertEquals(Thread.State.BLOCKED, sender.getState(), "admission must wait for selection");
         switch (change) {
-          case "replacement" -> Lizzie.setPrimaryEngine(replacement);
+          case "replacement" -> replacePrimaryUnderSelection(replacement);
           case "reselection" -> {
-            Lizzie.setPrimaryEngine(replacement);
-            Lizzie.setPrimaryEngine(engine);
+            replacePrimaryUnderSelection(replacement);
+            replacePrimaryUnderSelection(engine);
           }
           case "restart" -> engine.installOutput();
           case "mirror-replacement" -> Lizzie.leelaz2 = replacement;
@@ -1052,5 +1052,10 @@ class GtpConsoleSettingsTest {
       if (accept) commands.addAll(batch);
       return accept;
     }
+  }
+
+  /** A thread that holds the selection may only try to change PRIMARY. */
+  private static void replacePrimaryUnderSelection(Leelaz engine) {
+    assertTrue(Lizzie.tryChangePrimaryEngine(() -> Lizzie.setPrimaryEngine(engine)));
   }
 }
