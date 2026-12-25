@@ -837,6 +837,91 @@ class OnlineDialogLatePacketTest {
     }
   }
 
+  /** The second request opens the room, and opening it clears the board. */
+  @ParameterizedTest
+  @ValueSource(strings = {"nothing", "move", "comment", "move before the first answer"})
+  void aRoomIsNotOpenedLaterOverWhatTheUserAddedMeanwhile(String added) throws Exception {
+    var asked = new LinkedBlockingQueue<Integer>();
+    var server = firstAnswerServer(
+        new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), asked, "server error");
+    var room = FeedServer.started();
+    try {
+      set("b2", ("ws://127.0.0.1:" + room.getPort()).getBytes(StandardCharsets.US_ASCII));
+      set("txtRefreshTime", new JFormattedTextField(1));
+      set("b4", ("@127.0.0.1:" + server.getAddress().getPort()).getBytes(StandardCharsets.US_ASCII));
+      onEdt(() -> {
+        dialog.applyChangeWeb("http://127.0.0.1:1/?gametag=1&uin=2");
+        if (added.endsWith("answer")) addAsUser(added);
+        return null;
+      });
+      assertEquals(1, asked.poll(10, TimeUnit.SECONDS));
+      await(() -> get("schedule") != null);
+      onEdt(() -> {
+        if (added.equals("move") || added.equals("comment")) addAsUser(added);
+        return null;
+      });
+      String record = sgf();
+
+      if (added.equals("nothing")) {
+        assertEquals(90, room.asked.poll(20, TimeUnit.SECONDS), "the room was not opened");
+        assertTrue(LizzieFrame.urlSgf);
+        return;
+      }
+      assertTrue(room.left.await(20, TimeUnit.SECONDS), "the room is open");
+      await(() -> !LizzieFrame.urlSgf);
+      assertEquals(record, sgf());
+      assertNull(room.asked.poll());
+    } finally {
+      server.stop(0);
+      room.stop(1000);
+    }
+  }
+
+  /** Another room can be opened without leaving the one before. Both clear the board themselves. */
+  @Test
+  void aRoomIsOpenedLaterWhateverTheRoomBeforeHadOnTheBoard() throws Exception {
+    var asked = new LinkedBlockingQueue<Integer>();
+    var server = firstAnswerServer(
+        new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), asked, "server error");
+    var room = FeedServer.started();
+    try {
+      openBinary(1);
+      awaitRefused(null);
+      set("b2", ("ws://127.0.0.1:" + room.getPort()).getBytes(StandardCharsets.US_ASCII));
+      set("txtRefreshTime", new JFormattedTextField(1));
+      openTagged(server.getAddress().getPort());
+
+      assertEquals(90, room.asked.poll(20, TimeUnit.SECONDS), "the room was not opened");
+      assertTrue(LizzieFrame.urlSgf);
+    } finally {
+      server.stop(0);
+      room.stop(1000);
+    }
+  }
+
+  /** The first answer clears the board, and the record from then on counts. */
+  @Test
+  void aRoomIsOpenedWhenItsFeedComesLaterThanItsFirstAnswer() throws Exception {
+    var room = FeedServer.started();
+    int port = room.getPort();
+    room.stop(1000);
+    var server = firstAnswerServer(
+        new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), new LinkedBlockingQueue<>(), "no server");
+    try {
+      set("b2", ("ws://127.0.0.1:" + port).getBytes(StandardCharsets.US_ASCII));
+      set("txtRefreshTime", new JFormattedTextField(1));
+      openTagged(server.getAddress().getPort());
+      awaitRefused(null);
+      room = FeedServer.started(port);
+
+      assertEquals(90, room.asked.poll(20, TimeUnit.SECONDS), "the room was not opened");
+      assertTrue(LizzieFrame.urlSgf);
+    } finally {
+      server.stop(0);
+      room.stop(1000);
+    }
+  }
+
   @Test
   void theFirstRequestOfARoomIsNotSentAgainAfterTheRoomWasLeft() throws Exception {
     openTagged(1);

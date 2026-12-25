@@ -1698,18 +1698,24 @@ public class OnlineDialog extends JDialog {
   }
 
   public void req0() {
+    recordWithoutRoom = null;
+    rememberRecordWithoutRoom();
+    askForFeed(true);
+  }
+
+  private void askForFeed(boolean firstRequest) {
     String address = ajaxUrl;
     BooleanSupplier stillFollowed = whileFollowing(type, yikeLiveSessionId);
-    new Thread(() -> askForFeed(address, stillFollowed), "online-room-feed").start();
+    new Thread(() -> askForFeed(address, firstRequest, stillFollowed), "online-room-feed").start();
   }
 
   /** The first answer of these rooms tells which feed to open. Without it, it is asked for again. */
-  private void askForFeed(String address, BooleanSupplier stillFollowed) {
+  private void askForFeed(String address, boolean firstRequest, BooleanSupplier stillFollowed) {
     try {
       Matcher answer = Pattern.compile("jQuery[^\\(]*\\(((?s).*?)\\)").matcher(answerOf(address));
       if (answer.matches()) {
         var room = new JSONObject(answer.group(1));
-        onRoomData(stillFollowed, () -> openAnnouncedFeed(room), () -> {});
+        onRoomData(stillFollowed, () -> openAnnouncedFeed(room, firstRequest), () -> {});
         return;
       }
     } catch (IOException e) {
@@ -1741,13 +1747,13 @@ public class OnlineDialog extends JDialog {
   private void askForFeedLater(BooleanSupplier stillFollowed) {
     schedule =
         online.schedule(
-            () -> onRoomData(stillFollowed, this::req0, () -> {}),
+            () -> onRoomData(stillFollowed, () -> askForFeed(false), () -> {}),
             Math.max(refreshTime, MIN_SECONDS_BETWEEN_CONNECTIONS),
             TimeUnit.SECONDS);
   }
 
   @SuppressWarnings("unchecked")
-  private void openAnnouncedFeed(JSONObject room) {
+  private void openAnnouncedFeed(JSONObject room, boolean clear) {
     if (0 == room.optInt("result") && 0 == room.optInt("ResultID")) {
       chineseRule = 0;
     }
@@ -1755,7 +1761,7 @@ public class OnlineDialog extends JDialog {
     queryMap.put("showtype", List.of(room.optString("ShowType")));
     queryMap.put("showid", List.of(room.optString("ShowID")));
     queryMap.put("createtime", List.of(room.optString("CreateTime")));
-    reReq(true);
+    reReq(clear);
   }
 
   private void reReq(boolean clear) {
