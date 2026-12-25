@@ -51,9 +51,12 @@ class AutomaticRecordCombinationTest {
     ENGINE_KOMI(false),
     CHOSEN_KOMI(false),
     CLEARED(false),
+    CLEARED_AND_RESIZED(false),
     UNDONE(false),
     COMMENT(true),
     PLAYER(true),
+    /** A move that was tried during a sync, seen from the start of the game. */
+    MOVE_BESIDE_PLACEHOLDER(true),
     MOVE(true);
 
     final boolean holdsNewContent;
@@ -76,8 +79,10 @@ class AutomaticRecordCombinationTest {
     FRAGMENT(true),
     /** An older version saved an empty board. */
     EMPTY(false),
-    /** The same with a comment of nothing but blanks. */
+    /** The same with a comment of nothing but blanks of several kinds. */
     BLANK_COMMENT(false),
+    /** The first node only keeps the place of a remote move. The game is in the next variation. */
+    BESIDE_PLACEHOLDER(true),
     /** Another program keeps it from being read, renamed or replaced until the app has closed. */
     HELD(true);
 
@@ -245,25 +250,26 @@ class AutomaticRecordCombinationTest {
     BitSet covered = new BitSet();
     for (int least = 56; least > 0; least--) {
       for (Combination combination : all) {
-        BitSet added = threeStates(combination);
-        added.andNot(covered);
-        if (added.cardinality() < least) continue;
-        covered.or(added);
+        int[] threes = threeStates(combination);
+        if (java.util.Arrays.stream(threes).filter(three -> !covered.get(three)).count() < least) {
+          continue;
+        }
+        for (int three : threes) covered.set(three);
         chosen.add(combination);
       }
     }
     return chosen;
   }
 
-  private static BitSet threeStates(Combination combination) {
+  private static int[] threeStates(Combination combination) {
     int[] states = combination.states();
-    BitSet result = new BitSet();
+    int[] result = new int[56];
     int kind = 0;
     for (int a = 0; a < states.length; a++) {
       for (int b = a + 1; b < states.length; b++) {
         for (int c = b + 1; c < states.length; c++) {
-          // No state has more than ten values.
-          result.set(kind++ * 1000 + states[a] * 100 + states[b] * 10 + states[c]);
+          // No state has more than sixteen values.
+          result[kind] = (kind++ << 12) | (states[a] << 8) | (states[b] << 4) | states[c];
         }
       }
     }
@@ -517,12 +523,23 @@ class AutomaticRecordCombinationTest {
               info.changeKomi();
             }
             case CLEARED -> board.clear(false);
+            case CLEARED_AND_RESIZED -> {
+              board.clear(false);
+              board.reopenOnlyBoardIfEmpty(13, 13);
+            }
             case UNDONE -> {
               board.clear(false);
               board.editMove(new int[] {1, 1}, true, false);
               board.cleanedit();
             }
             case COMMENT -> board.getHistory().getStart().getData().comment = TYPED;
+            case MOVE_BESIDE_PLACEHOLDER -> {
+              board.getHistory().toStart();
+              board.getHistory().pass(Stone.BLACK, true, true);
+              board.getHistory().toStart();
+              board.getHistory().place(4, 0, Stone.BLACK, true);
+              board.getHistory().toStart();
+            }
             case PLAYER -> info.setPlayerBlack(TYPED);
             case MOVE -> board.place(4, 0, Stone.BLACK);
           }
@@ -533,6 +550,9 @@ class AutomaticRecordCombinationTest {
     BoardHistoryList history = Lizzie.board.getHistory();
     return switch (state) {
       case COMMENT -> TYPED.equals(history.getStart().getData().comment);
+      case MOVE_BESIDE_PLACEHOLDER ->
+          history.getStart().getVariations().stream()
+              .anyMatch(node -> node.getData().stones[Board.getIndex(4, 0)] == Stone.BLACK);
       case PLAYER -> TYPED.equals(history.getGameInfo().getPlayerBlack());
       case MOVE -> history.getData().stones[Board.getIndex(4, 0)] == Stone.BLACK;
       default -> throw new AssertionError(state);
@@ -593,9 +613,9 @@ class AutomaticRecordCombinationTest {
 
   private static void writeRecord(Record record, Path file, String name) throws IOException {
     switch (record) {
-      case GAME, HELD -> Files.writeString(file, intended(record, name));
+      case GAME, HELD, BESIDE_PLACEHOLDER -> Files.writeString(file, intended(record, name));
       case EMPTY -> Files.writeString(file, "(;KM[7.5]SZ[5]AP[Lizzie])");
-      case BLANK_COMMENT -> Files.writeString(file, "(;KM[7.5]SZ[5]AP[Lizzie]C[  ])");
+      case BLANK_COMMENT -> Files.writeString(file, "(;KM[7.5]SZ[5]AP[Lizzie]C[ \u00a0\u2007\u202f\u200b ])");
       case ABSENT -> {}
       case DAMAGED -> Files.writeString(file, "no game");
       case BAD_BYTE ->
@@ -612,6 +632,9 @@ class AutomaticRecordCombinationTest {
 
   /** What the app wrote before the file was damaged. */
   private static String intended(Record record, String name) {
+    if (record == Record.BESIDE_PLACEHOLDER) {
+      return "(;SZ[5](;DD[true])(;B[aa]C[" + name + " x];W[bb]))";
+    }
     return game(record == Record.HZ_LETTERS ? name + " ~{VPND~}" : name + " x");
   }
 

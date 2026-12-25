@@ -181,9 +181,12 @@ If AI Coach still owns the board, the retry retains fallback protection and
 waits for successful Coach teardown before reloading. The continuation checks
 the original configuration and unchanged game again; a stop request, pending
 cleanup or failed cleanup does not permit fallback writes or cursor changes.
-An empty fallback whose size or komi only an engine changed is still unchanged. One
-that was cleared, or whose komi was chosen, even with the same number, is not. The last
-game does not open there any more. Nor does it open while a comment is typed, or on a
+An empty fallback whose size or komi only an engine changed is still unchanged, however
+often it did. One that was cleared, whose size was chosen, or whose komi was chosen, even
+with the same number, is not, whether an engine changed it before or after that.
+`Board.reopenOnlyBoardIfEmpty()` is the way for engines and records that on the new
+history. Every other new board counts as the user's. The last game does not open there any
+more. Nor does it open while a comment is typed, or on a
 board that a game, a sync, an online game or a contribution uses, even before it changed
 anything. Startup and the periodic save ask that in one place,
 `LizzieFrame.openLastGameInsteadOf()`, right before the game opens: the records are read
@@ -191,24 +194,28 @@ off the event thread, so such a use may have begun meanwhile.
 
 #### What may replace an automatic record
 
-Only a game replaces an automatic record. A board whose file would hold no move,
-stone, comment, mark, player name or result is not written, and that save succeeds
-without touching any record, whatever state they are in and whether or not the last
-game is resumed at startup. Size and komi do not count, even when chosen by hand,
-because an engine sets them too. A comment, a name or a result alone counts, except
-that names and a result do not while an online game is followed: the site sends them
-before the first move. A comment, a name or another text of nothing but blanks does not
-count, and neither does the comment that the analysis of an empty board writes. Older
-versions also saved empty boards. Such a record counts as absent: it neither opens nor
-replaces the exit record at startup.
+Only a game replaces an automatic record. A board whose file would hold no move, stone,
+comment, mark, player name or result is not written, and that save succeeds without
+touching any record, whatever state they are in and whether or not the last game is
+resumed at startup. Size and komi do not count, even when chosen by hand, because an
+engine sets them too. A comment, a name or a result alone counts, except that names and
+a result do not while an online game is followed: the site sends them before the first
+move. A comment, a name or another text in which nothing can be seen does not count.
+That includes every Unicode space and characters of no width. Neither does the comment
+that the analysis of an empty board writes. Older versions also saved empty boards. Such
+a record counts as absent: it neither opens nor replaces the exit record at startup.
 
-`GameEditSnapshot.holdsNoGame()` answers that for the board and for a record. A record is
-read as when it is opened, and the board that it would show decides. Do not add a second
-rule for files. When a record shows an empty board only because its moves or its text were
-dropped while reading, it counts as damaged, so it is renamed and not replaced. The
-comment of an analysis is recognized in the current language only. `Board.hasNothingToKeep()` answers
-another question, whether opening or resizing may replace the board, and therefore
-also counts what a trial, an undo or a redo can bring back.
+`GameEditSnapshot.holdsNoGame()` answers that for the board and for a record. It looks
+at every node that a file gets, not only at the first variation: during a sync the first
+node is a placeholder (`DD[true]`) for the next remote move, and a move of the user is
+beside it. `BoardHistoryList.isEmptyBoard()` does not see that move. A record is read as
+when it is opened, and the board that it would show decides. Do not add a second rule
+for files. When a record shows an empty board only because its moves or its text were
+dropped while reading, or because its end is missing, it counts as damaged, so it is
+renamed and not replaced. The comment of an analysis is recognized in the current
+language only. `Board.hasNothingToKeep()` answers another question, whether opening or
+resizing may replace the board, and therefore also counts what a trial, an undo or a
+redo can bring back.
 
 `AutomaticRecords` decides which records a game may replace. The final save, the
 periodic save, the periodic slot used instead of the exit one and the promotion at
@@ -374,12 +381,13 @@ waiters retain interruption status after receiving the actual result.
 - `AutomaticRecordCombinationTest`: combinations of the board, both records, the
   intent, the way the app starts, a periodic save before the final one and a deletion
   from the list. By default a subset in which any three of them meet in every possible
-  way; all 190,920 with `-Dkgnext.allCombinations=true`. Closing fails only while other
+  way; all 287,352 with `-Dkgnext.allCombinations=true`. Closing fails only while other
   programs hold both records, no game that nothing newer replaces is lost, a deleted game
   does not open, a new game opens at the next start, and records that are in order leave
   no copies.
 - `EmptyGameRuleTest`: a board and a record with the same content get the same answer,
-  property by property, also for what the application itself saves after an analysis.
+  property by property, also for what the application itself saves after an analysis and
+  for 4,000 random trees with placeholders, variations and invisible texts.
 - `AutomaticRecordKeepingTest`: several starts in a row, with held, damaged and empty
   records, and 24 starts of ordinary use without a single copy.
 - `HumanSlGameControllerIntegrationTest`: automatic recovery uses the real

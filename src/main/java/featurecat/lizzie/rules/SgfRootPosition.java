@@ -26,6 +26,11 @@ record SgfRootPosition(String value, int eventCount) {
     return numbers == null || stone == Stone.EMPTY ? 0 : Math.max(0, numbers[index]);
   }
 
+  /** Whether a file gets the counters of a position whose moves are not known. */
+  static boolean isWritten(BoardData data) {
+    return encode(data, data.zobrist.width(), data.zobrist.height()) != null;
+  }
+
   static void appendTo(Map<String, List<String>> properties, BoardData data, int width, int height) {
     String payload = encode(data, width, height);
     // Export changes AP to KG-next. A trailing neutral payload keeps earlier values opaque.

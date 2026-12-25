@@ -1033,8 +1033,8 @@ public class Board {
   }
 
   /**
-   * Gives the board this size only while it has nothing to keep. The check and the change are one
-   * step, so a game that another thread has just loaded stays.
+   * Gives the board the size of an engine, only while it has nothing to keep. The check and the change
+   * are one step, so a game that another thread has just loaded stays.
    *
    * @return the width and height of the board after that step
    */
@@ -1042,7 +1042,11 @@ public class Board {
     EngineForwardingPlan forwarding = EngineForwardingPlan.none();
     int[] size;
     synchronized (this) {
-      if (hasNothingToKeep()) forwarding = resizeOnlyBoard(width, height);
+      if (hasNothingToKeep()) {
+        BoardHistoryList replaced = history;
+        forwarding = resizeOnlyBoard(width, height);
+        if (history != replaced) history.resizedByAnEngineFrom(replaced);
+      }
       size = new int[] {boardWidth, boardHeight};
     }
     forwarding.forward();

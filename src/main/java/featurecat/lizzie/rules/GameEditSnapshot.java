@@ -73,26 +73,32 @@ public final class GameEditSnapshot {
   /**
    * Whether an empty board only got its size or its komi from an engine that started. Another size
    * replaces the game, its komi and its date. Anything that was placed or written since counts as
-   * an edit, and so do a chosen komi and a board that was cleared at the same size.
+   * an edit, and so does a chosen komi. The board itself remembers whether an engine put it there or
+   * somebody cleared it, so the order of the two does not matter.
    */
   public boolean wasOnlyChangedByAnEngine(Board currentBoard) {
     requireEventThread();
-    if (currentBoard != board || !hasNoStones() || !board.hasNothingToKeep()) return false;
-    GameInfo info = board.getHistory().getGameInfo();
-    if (info != null && info.changedKomi) return false;
-    GameEditSnapshot now = new GameEditSnapshot(board);
-    return (now.width != width || now.height != height || now.root == root)
-        && now.hasNoStones()
-        && nodes[0].hasSameNotes(now.nodes[0])
-        && (metadata == null ? now.metadata == null : metadata.hasSameNotes(now.metadata));
+    if (currentBoard != board || !hasNoStones()) return false;
+    // An engine that is starting on another thread must not change the size halfway.
+    synchronized (board) {
+      if (!board.hasNothingToKeep()) return false;
+      GameInfo info = board.getHistory().getGameInfo();
+      if (info != null && info.changedKomi) return false;
+      GameEditSnapshot now = new GameEditSnapshot(board);
+      return (now.root == root || now.history.wasOnlyResizedFrom(history))
+          && now.hasNoStones()
+          && nodes[0].hasSameNotes(now.nodes[0])
+          && (metadata == null ? now.metadata == null : metadata.hasSameNotes(now.metadata));
+    }
   }
 
   /**
    * Whether a file of this game would hold nothing that somebody made: no move, stone, comment,
-   * mark, name or result. An engine fills in the size and the komi, so they do not count, not even
-   * when they were chosen by hand. What only an undo or a redo can bring back is not in a file. An
-   * online room gives its board the names of the players before the first move. {@link
-   * AutomaticRecords} asks the same of a game that was read from a file.
+   * mark, name or result. This looks at every node that a file gets, wherever the board stands. An
+   * engine fills in the size and the komi, so they do not count, not even when they were chosen by
+   * hand. What only an undo or a redo can bring back is not in a file. An online room gives its board
+   * the names of the players before the first move. {@link AutomaticRecords} asks the same of a game
+   * that was read from a file.
    */
   public static boolean holdsNoGame(Board board) {
     requireEventThread();
@@ -100,20 +106,20 @@ public final class GameEditSnapshot {
   }
 
   static boolean holdsNoGame(BoardHistoryList history, boolean namesFromServer) {
-    BoardHistoryNode start;
+    List<BoardHistoryNode> written = new ArrayList<>();
     GameMetadata metadata;
     synchronized (history) {
-      if (!history.isEmptyBoard()) return false;
-      start = history.getStart();
+      written.add(history.getStart());
+      for (int i = 0; i < written.size(); i++) {
+        // Only a placeholder is no move, pass or setup. It can still have a comment and variations.
+        if (i > 0 && !written.get(i).getData().dummy) return false;
+        written.addAll(written.get(i).getVariations());
+      }
       metadata = GameMetadata.capture(history.getGameInfo());
     }
-    NodeState node = NodeState.capture(new NodeStructure(start, List.of()), true);
-    return node.hasNoStones()
-        && AutomaticRecords.saysNothing("C", node.comment())
-        && node.properties().entrySet().stream()
-            .allMatch(property -> property.getValue().stream()
-                .allMatch(value -> AutomaticRecords.saysNothing(property.getKey(), value)))
-        && (metadata == null || namesFromServer || metadata.holdsNothing());
+    return (metadata == null || namesFromServer || metadata.holdsNothing())
+        && written.stream().allMatch(node ->
+            NodeState.capture(new NodeStructure(node, List.of()), node == written.get(0)).saysNothing());
   }
 
   private boolean hasNoStones() {
@@ -245,6 +251,15 @@ public final class GameEditSnapshot {
     boolean hasNoStones() {
       return extraStones.isEmpty()
           && (stones == null || Arrays.stream(stones).allMatch(Stone::isEmpty));
+    }
+
+    boolean saysNothing() {
+      return hasNoStones()
+          && !SgfRootPosition.isWritten(node.getData())
+          && AutomaticRecords.saysNothing("C", comment)
+          && properties.entrySet().stream()
+              .allMatch(property -> property.getValue().stream()
+                  .allMatch(value -> AutomaticRecords.saysNothing(property.getKey(), value)));
     }
 
     boolean hasSameNotes(NodeState other) {

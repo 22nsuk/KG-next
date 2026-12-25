@@ -334,7 +334,7 @@ class AutomaticSaveRecoveryTest {
     try (var blocked = SgfSaveTestSupport.blockWorker()) {
       CompletableFuture<Void> startup = frame.restoreStartupGameAsync(new String[0]);
       SwingUtilities.invokeAndWait(() -> {});
-      Lizzie.board.reopenOnlyBoard(13, 13);
+      Lizzie.board.reopenOnlyBoardIfEmpty(13, 13);
       assertEquals(13, Board.boardWidth);
       assertFalse(startup.isDone());
       blocked.release();
@@ -355,7 +355,7 @@ class AutomaticSaveRecoveryTest {
       CompletableFuture<Void> startup = frame.restoreStartupGameAsync(new String[0]);
       SwingUtilities.invokeAndWait(() -> {});
       if (edit.equals("cleared")) SwingUtilities.invokeAndWait(() -> Lizzie.board.clear(false));
-      else Lizzie.board.reopenOnlyBoard(13, 13);
+      else Lizzie.board.reopenOnlyBoardIfEmpty(13, 13);
       BoardHistoryList history = Lizzie.board.getHistory();
       editTheEmptyBoard(edit);
       blocked.release();
@@ -367,7 +367,7 @@ class AutomaticSaveRecoveryTest {
 
   /** An engine gives the empty board its size or its komi after the recovery failed. */
   @ParameterizedTest
-  @ValueSource(strings = {"none", "size", "komi"})
+  @ValueSource(strings = {"none", "size", "sizeAndBack", "komi"})
   void theLastGameOpensLaterOnABoardThatOnlyAnEngineChanged(String change) throws Exception {
     failTheFirstRecoveryOnAnEmptyBoard();
     String records = records();
@@ -386,7 +386,8 @@ class AutomaticSaveRecoveryTest {
   private static void changeAsAnEngine(String change) throws Exception {
     SwingUtilities.invokeAndWait(
         () -> {
-          if (change.equals("size")) Lizzie.board.reopenOnlyBoardIfEmpty(13, 13);
+          if (change.startsWith("size")) Lizzie.board.reopenOnlyBoardIfEmpty(13, 13);
+          if (change.equals("sizeAndBack")) Lizzie.board.reopenOnlyBoardIfEmpty(5, 5);
           if (change.equals("komi")) Lizzie.board.getHistory().getGameInfo().setKomi(6.5);
         });
   }
@@ -394,8 +395,10 @@ class AutomaticSaveRecoveryTest {
   /** Nothing opens on these boards any more, but the last game must still open next time. */
   @ParameterizedTest
   @CsvSource({
-    "cleared, true", "resizedBack, true", "undone, true", "chosenKomi, true",
-    "cleared, false", "resizedBack, false", "undone, false", "chosenKomi, false"
+    "cleared, true", "clearedThenResized, true", "resizedThenCleared, true",
+    "chosenSize, true", "undone, true", "chosenKomi, true",
+    "cleared, false", "clearedThenResized, false", "resizedThenCleared, false",
+    "chosenSize, false", "undone, false", "chosenKomi, false"
   })
   void anEmptyBoardOfTheUserLeavesTheRecordsAlone(String change, boolean resume) throws Exception {
     config.playSound = false;
@@ -406,10 +409,15 @@ class AutomaticSaveRecoveryTest {
         () -> {
           switch (change) {
             case "cleared" -> Lizzie.board.clear(false);
-            case "resizedBack" -> {
+            case "clearedThenResized" -> {
+              Lizzie.board.clear(false);
               Lizzie.board.reopenOnlyBoardIfEmpty(13, 13);
-              Lizzie.board.reopenOnlyBoardIfEmpty(5, 5);
             }
+            case "resizedThenCleared" -> {
+              Lizzie.board.reopenOnlyBoardIfEmpty(13, 13);
+              Lizzie.board.clear(false);
+            }
+            case "chosenSize" -> Lizzie.board.reopen(13, 13);
             case "undone" -> {
               Lizzie.board.editMove(new int[] {1, 1}, true, false);
               Lizzie.board.cleanedit();
@@ -501,7 +509,7 @@ class AutomaticSaveRecoveryTest {
     config.playSound = false;
     failTheFirstRecoveryOnAnEmptyBoard();
     if (edit.equals("cleared")) SwingUtilities.invokeAndWait(() -> Lizzie.board.clear(false));
-    else Lizzie.board.reopenOnlyBoard(13, 13);
+    else Lizzie.board.reopenOnlyBoardIfEmpty(13, 13);
     editTheEmptyBoard(edit);
     if (edit.equals("cleared")) assertTheNextSaveChangesNothing();
     else assertTheNextSaveKeepsTheCurrentGame();
@@ -512,7 +520,7 @@ class AutomaticSaveRecoveryTest {
   @ValueSource(strings = {"play", "analysisPlay", "coach", "readBoard", "online", "contribute"})
   void aGameThatJustBeganOnAResizedBoardIsNotReplacedByTheLastOne(String use) throws Exception {
     failTheFirstRecoveryOnAnEmptyBoard();
-    Lizzie.board.reopenOnlyBoard(13, 13);
+    Lizzie.board.reopenOnlyBoardIfEmpty(13, 13);
     boolean previousOnline = LizzieFrame.urlSgf;
     try {
       if (use.equals("readBoard")) frame.syncBoard = true;
@@ -702,7 +710,7 @@ class AutomaticSaveRecoveryTest {
   @ValueSource(booleans = {false, true})
   void theExitSaveDoesNotWaitForARecordThatIsGone(boolean resized) throws Exception {
     failTheFirstRecoveryOnAnEmptyBoard();
-    if (resized) Lizzie.board.reopenOnlyBoard(13, 13);
+    if (resized) Lizzie.board.reopenOnlyBoardIfEmpty(13, 13);
     Files.delete(slot(1, "sgf"));
     Files.delete(slot(2, "sgf"));
     assertTrue(frame.saveAutoGame(1));
@@ -906,7 +914,7 @@ class AutomaticSaveRecoveryTest {
   @CsvSource({"false, false", "false, true", "true, false", "true, true"})
   void theAppCanCloseWhenNoRecordHoldsAGame(boolean resized, boolean periodicGone) throws Exception {
     failTheFirstRecoveryOnAnEmptyBoard();
-    if (resized) Lizzie.board.reopenOnlyBoard(13, 13);
+    if (resized) Lizzie.board.reopenOnlyBoardIfEmpty(13, 13);
     Files.writeString(slot(1, "sgf"), "damaged exit record");
     if (periodicGone) Files.delete(slot(2, "sgf"));
     else Files.write(slot(2, "sgf"), NOT_UTF8);
@@ -939,7 +947,7 @@ class AutomaticSaveRecoveryTest {
   @ValueSource(ints = {1, 2})
   void aRecordThatCannotBeReadNowIsWaitedFor(int index) throws Exception {
     failTheFirstRecoveryOnAnEmptyBoard();
-    Lizzie.board.reopenOnlyBoard(13, 13);
+    Lizzie.board.reopenOnlyBoardIfEmpty(13, 13);
     Path locked = lock(index);
     assertTrue(frame.saveAutoGame(1), "the app can close");
     assertFalse(frame.saveAutoGame(2));
@@ -1072,7 +1080,7 @@ class AutomaticSaveRecoveryTest {
     try {
       SwingUtilities.invokeAndWait(
           () -> {
-            Lizzie.board.reopenOnlyBoard(13, 13);
+            Lizzie.board.reopenOnlyBoardIfEmpty(13, 13);
             LizzieFrame.urlSgf = true;
             Lizzie.board.getHistory().getGameInfo().setPlayerBlack("black in the room");
             Lizzie.board.getHistory().getGameInfo().setPlayerWhite("white in the room");
@@ -1325,6 +1333,9 @@ class AutomaticSaveRecoveryTest {
   }
 
   static class RecoveryFrame extends LizzieFrame {
+    @Override
+    public void redrawBoardrendererBackground() {}
+
     File loadedFile;
     String loadedSgf;
     JSONObject metadataAtLoad;
