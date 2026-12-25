@@ -301,7 +301,6 @@ class AnalysisTableRefreshDesktopTest {
   private static MoveListFrame checkMoves(int engine, boolean kata, Path export) throws Exception {
     MoveFixture fixture = moveFixture();
     CountingHistory history = fixture.history;
-    Lizzie.board.setHistory(history);
     Lizzie.config.moveListSelectedBranch = 0;
     Lizzie.config.movelistSelectedIndexTop = 2;
     Lizzie.config.isShowingMoveList = true;
@@ -632,6 +631,9 @@ class AnalysisTableRefreshDesktopTest {
     fork.setPreviousForChild(first);
     history.setHead(first);
     BoardHistoryNode second = append(history, 4, "G5");
+    // Showing a record computes the moves at its fork. These rows do not follow from the positions,
+    // so they are filled in after it.
+    Lizzie.board.setHistory(history);
     for (BoardHistoryNode node : main) fillNode(node, node.getData().moveNumber != 2);
     fillNode(first, true);
     fillNode(second, true);

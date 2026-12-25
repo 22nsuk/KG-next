@@ -67,7 +67,8 @@ class ScoreOfReplacedGameTest {
     "9, paste a game, 19", "9, open a GIB file, 19", "9, change the size, 13",
     "19, clear the board, 19", "19, clear for a file, 19", "19, open an online room, 19",
     "19, place handicap stones, 19", "19, build a wall, 19",
-    "9, follow an online game, 19", "9, show an online game, 19", "19, undo an edit, 19"
+    "9, follow an online game, 19", "9, show an online game, 19", "19, undo an edit, 19",
+    "19, clear for an edited list of moves, 19"
   })
   void theScoreEndsWhenAnotherGameTakesTheBoard(int size, String change, int newSize)
       throws Exception {
@@ -95,6 +96,7 @@ class ScoreOfReplacedGameTest {
           env.board().syncOnlineHistory(SGFParser.parseSgf(sgf(19), true), history -> null);
       case "show an online game" -> env.board().setHistory(SGFParser.parseSgf(sgf(19), true));
       case "undo an edit" -> env.board().restoreGameState(before);
+      case "clear for an edited list of moves" -> env.board().clearforedit();
       default -> throw new AssertionError(change);
     }
 
@@ -103,6 +105,24 @@ class ScoreOfReplacedGameTest {
     SwingUtilities.invokeAndWait(() -> {});
     assertEquals(1, frame.closed);
     assertEquals(List.of(), frame.offEdt);
+  }
+
+  /** The position is the same game, but its captures do not come along. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void theScoreStaysWhenItsPositionBecomesTheStartWithTheSameResult(boolean captured)
+      throws Exception {
+    env.board().place(0, 0, Stone.WHITE);
+    env.board().place(0, 1, Stone.BLACK);
+    if (captured) env.board().place(1, 0, Stone.BLACK);
+    assertEquals(captured ? 1 : 0, env.board().getHistory().getData().blackCaptures);
+    score();
+
+    env.board().flatten();
+    SwingUtilities.invokeAndWait(() -> {});
+
+    assertEquals(!captured, frame.isInScoreMode);
+    assertEquals(captured ? 1 : 0, frame.closed);
   }
 
   /** The window of the old score closes later, and must not take a new score with it. */
