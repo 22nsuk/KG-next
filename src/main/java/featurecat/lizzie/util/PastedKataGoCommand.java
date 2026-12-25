@@ -1,6 +1,7 @@
 package featurecat.lizzie.util;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -8,13 +9,16 @@ import java.util.Set;
  * at spaces, so a line break or tab joins two of them and KataGo does not start.
  */
 public final class PastedKataGoCommand {
-  private static final Set<String> SUBCOMMANDS = Set.of("gtp", "analysis");
+  /** The options that take a value, for each subcommand the application starts. */
+  private static final Map<String, Set<String>> VALUED =
+      Map.of(
+          "gtp",
+          Set.of("-model", "-human-model", "-config", "-override-config", "-override-version"),
+          "analysis",
+          Set.of("-model", "-human-model", "-config", "-override-config", "-analysis-threads"));
 
-  /** The options of both subcommands that take a value; {@code -weights} is KataGo's old name. */
-  private static final Set<String> VALUED =
-      Set.of(
-          "model", "weights", "human-model", "config", "override-config", "override-version",
-          "analysis-threads");
+  /** The values that may hold a line break: KataGo trims each override and repeats the version. */
+  private static final Set<String> MAY_HOLD_BREAK = Set.of("-override-config", "-override-version");
 
   private PastedKataGoCommand() {}
 
@@ -36,14 +40,18 @@ public final class PastedKataGoCommand {
         || hasBreak(arguments.get(0))
         || !KataGoAutoSetupHelper.looksLikeKataGoExecutable(arguments.get(0))
         || CommandLaunchHelper.isIndirectLauncher(arguments.get(0))
-        || !SUBCOMMANDS.contains(arguments.get(1))) {
+        || !VALUED.containsKey(arguments.get(1))) {
       return false;
     }
+    Set<String> valued = VALUED.get(arguments.get(1));
     for (int i = 2; i < arguments.size(); i++) {
-      String option = arguments.get(i).replaceFirst("^--?", "");
-      if (option.equals(arguments.get(i))) return false;
-      if (option.equals("quit-without-waiting")) continue;
-      if (!VALUED.contains(option) || ++i == arguments.size()) return false;
+      String option = arguments.get(i);
+      if (option.equals("-quit-without-waiting") && arguments.get(1).equals("analysis")) continue;
+      if (!valued.contains(option) || ++i == arguments.size()) return false;
+      String value = arguments.get(i);
+      // KataGo skips a break before a number, but not one after it.
+      if (option.equals("-analysis-threads")) value = value.stripLeading();
+      if (hasBreak(value) && !MAY_HOLD_BREAK.contains(option)) return false;
     }
     return true;
   }
