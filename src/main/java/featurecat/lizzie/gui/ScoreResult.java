@@ -2,10 +2,6 @@ package featurecat.lizzie.gui;
 
 import featurecat.lizzie.Config;
 import featurecat.lizzie.Lizzie;
-import featurecat.lizzie.rules.BoardData;
-import featurecat.lizzie.rules.BoardHistoryNode;
-import featurecat.lizzie.rules.Movelist;
-import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.util.Utils;
 import java.awt.BorderLayout;
 import java.awt.Color;
@@ -58,6 +54,7 @@ public class ScoreResult extends JDialog {
   int saved_blackCaptures;
   int saved_whiteCaptures;
   double saved_komi;
+  int saved_handicapStones;
 
   public ScoreResult(Window owner) {
     super(owner);
@@ -68,7 +65,7 @@ public class ScoreResult extends JDialog {
     addWindowListener(
         new WindowAdapter() {
           public void windowClosing(WindowEvent e) {
-            leave(Lizzie.frame::endFinalScore);
+            close();
           }
         });
     try {
@@ -202,7 +199,8 @@ public class ScoreResult extends JDialog {
                 saved_whitePoint,
                 saved_blackCaptures,
                 saved_whiteCaptures,
-                saved_komi);
+                saved_komi,
+                saved_handicapStones);
           }
         });
 
@@ -217,7 +215,8 @@ public class ScoreResult extends JDialog {
     btnRecalculate.addActionListener(
         new ActionListener() {
           public void actionPerformed(ActionEvent e) {
-            leave(Lizzie.frame::startFinalScore);
+            setVisible(false);
+            if (Lizzie.board.countAgain(ScoreResult.this)) Lizzie.frame.showFinalScore();
           }
         });
 
@@ -234,8 +233,13 @@ public class ScoreResult extends JDialog {
         new ActionListener() {
           public void actionPerformed(ActionEvent e) {
             String result = scoreResult.getText();
-            if (Lizzie.board.recordScore(ScoreResult.this, result))
+            if (Lizzie.board.recordScore(ScoreResult.this, result)) {
               Utils.showMsg(Lizzie.resourceBundle.getString("ScoreResult.addResultTip") + result);
+            } else if (Lizzie.board.isScoredIn(ScoreResult.this)) {
+              // The komi has changed. Nobody has seen the new result yet.
+              Lizzie.board.showGroupResult();
+              return;
+            }
             setVisible(false);
           }
         });
@@ -251,15 +255,15 @@ public class ScoreResult extends JDialog {
     btnClose.addActionListener(
         new ActionListener() {
           public void actionPerformed(ActionEvent e) {
-            leave(Lizzie.frame::endFinalScore);
+            close();
           }
         });
   }
 
   /** The score mode, the analysis and the board belong to the game whose score is on display. */
-  private void leave(Runnable next) {
+  private void close() {
     setVisible(false);
-    if (Lizzie.board.isScoredIn(this)) next.run();
+    if (Lizzie.board.endScore(this)) Lizzie.frame.endFinalScore();
   }
 
   public void setScore(
@@ -269,7 +273,8 @@ public class ScoreResult extends JDialog {
       int whitePoint,
       int blackCaptures,
       int whiteCaptures,
-      double komi) {
+      double komi,
+      int handicapStones) {
     saved_blackAlive = blackAlive;
     saved_blackPoint = blackPoint;
     saved_whiteAlive = whiteAlive;
@@ -277,6 +282,7 @@ public class ScoreResult extends JDialog {
     saved_blackCaptures = blackCaptures;
     saved_whiteCaptures = whiteCaptures;
     saved_komi = komi;
+    saved_handicapStones = handicapStones;
 
     if (Lizzie.leelaz.recentRulesLine != null && Lizzie.leelaz.recentRulesLine.length() > 2) {
       JSONObject jo = new JSONObject(new String(Lizzie.leelaz.recentRulesLine.substring(2)));
@@ -286,21 +292,11 @@ public class ScoreResult extends JDialog {
       else if (jo.optString("whiteHandicapBonus", "").contentEquals("N-1"))
         whiteHandicapBonusN1 = true;
       if (whiteHandicapBonusN1 || whiteHandicapBonusN) {
-        int blackStoneForCalcHandicap =
-            countBlackHandicapStones(Lizzie.board.getHistory().getCurrentHistoryNode());
-        if (Lizzie.board.hasStartStone) {
-          for (Movelist move : Lizzie.board.startStonelist) {
-            if (!move.ispass) {
-              if (move.isblack) blackStoneForCalcHandicap++;
-              else blackStoneForCalcHandicap = 0;
-            }
-          }
-        }
-        if (blackStoneForCalcHandicap > 1) {
+        if (handicapStones > 1) {
           if (whiteHandicapBonusN) {
-            blackAlive = blackAlive - blackStoneForCalcHandicap;
+            blackAlive = blackAlive - handicapStones;
           } else {
-            blackAlive = blackAlive - (blackStoneForCalcHandicap - 1);
+            blackAlive = blackAlive - (handicapStones - 1);
           }
         }
       }
@@ -365,29 +361,6 @@ public class ScoreResult extends JDialog {
     }
     setLblRule();
     relayoutAfterTextChange();
-  }
-
-  private static int countBlackHandicapStones(BoardHistoryNode node) {
-    int blackHandicapStones = 0;
-    BoardHistoryNode current = node;
-    while (current.previous().isPresent()) {
-      BoardData data = current.getData();
-      if (isRealHistoryAction(data) && data.isMoveNode()) {
-        if (data.lastMoveColor == Stone.BLACK) {
-          blackHandicapStones++;
-        } else if (data.lastMoveColor == Stone.WHITE) {
-          blackHandicapStones = 0;
-        }
-      } else if (isRealHistoryAction(data) && data.lastMoveColor == Stone.WHITE) {
-        blackHandicapStones = 0;
-      }
-      current = current.previous().get();
-    }
-    return blackHandicapStones;
-  }
-
-  private static boolean isRealHistoryAction(BoardData data) {
-    return data.isMoveNode() || (data.isPassNode() && !data.dummy);
   }
 
   private void setLblRule() {

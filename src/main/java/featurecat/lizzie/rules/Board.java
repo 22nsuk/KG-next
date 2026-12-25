@@ -5158,8 +5158,8 @@ public class Board {
         // Equal-area rectangles can have identical stone arrays and different replay coordinates.
         diff = history.sync(source,
             geometryChanged || history.getGameInfo().rulesMetadataRevision() != scoringRevision);
+        endScoreOfLostPosition();
         if (geometryChanged) {
-          leaveScoredGame();
           syncBoardDimensions(geometry.width(), geometry.height());
           cleanedittemp();
           setSetupMode(false);
@@ -5168,8 +5168,6 @@ public class Board {
           forceRefresh = true;
           forceRefresh2 = true;
           clearTsumegoStatus();
-        } else {
-          endScoreOfLostPosition();
         }
         if (geometryChanged || (previous != history.getData()
             && (!isEngineFollowTrialActive() || isEngineAlignmentPending()))) {
@@ -5484,9 +5482,8 @@ public class Board {
   private void installHistory(BoardHistoryList newList, boolean keepScore) {
     movelistRefreshEpoch++;
     history = newList;
-    // The score has one mark for each point, so it never fits a board of another size.
-    if (!keepScore || !matchesBoardSize(newList.getData().zobrist)) leaveScoredGame();
-    else endScoreOfLostPosition();
+    if (keepScore) endScoreOfLostPosition();
+    else leaveScoredGame();
     setSetupMode(false);
   }
 
@@ -5496,7 +5493,7 @@ public class Board {
 
   /** Whether what this score counted is still in the game on this board. */
   private synchronized boolean isOnBoard(GroupInfo score) {
-    return score != null && score.game == game;
+    return score != null && score.game == game && !score.ended;
   }
 
   private boolean isScored() {
@@ -5506,10 +5503,44 @@ public class Board {
 
   /** Called under the Board monitor after the same game got a new, edited or corrected record. */
   private void endScoreOfLostPosition() {
-    if (isScored() && !history.hasPosition(boardGroupInfo.oriStones)) leaveScoredGame();
+    if (!isScored() || hasScoredPosition(boardGroupInfo)) return;
+    boardGroupInfo.ended = true;
+    Lizzie.frame.endScoreOfReplacedGame();
   }
 
-  /** Called under the Board monitor when the game or the counted position goes away. */
+  /** The same stones can be worth another result, so everything that was counted must be there. */
+  private boolean hasScoredPosition(GroupInfo score) {
+    Zobrist geometry = history.getData().zobrist;
+    return geometry.width() == score.width
+        && geometry.height() == score.height
+        && history.hasPosition(
+            node ->
+                Arrays.equals(node.getData().stones, score.oriStones)
+                    && node.getData().blackCaptures == score.blackCaptures
+                    && node.getData().whiteCaptures == score.whiteCaptures
+                    && countHandicapStones(node) == score.handicapStones);
+  }
+
+  /** The black stones before the first white one. Some rules give White points for them. */
+  public int countHandicapStones(BoardHistoryNode position) {
+    int stones = 0;
+    for (BoardHistoryNode node = position;
+        node.previous().isPresent();
+        node = node.previous().get()) {
+      BoardData data = node.getData();
+      if (!data.isMoveNode() && (!data.isPassNode() || data.dummy)) continue;
+      if (data.lastMoveColor == Stone.WHITE) stones = 0;
+      else if (data.isMoveNode() && data.lastMoveColor == Stone.BLACK) stones++;
+    }
+    if (hasStartStone) {
+      for (Movelist move : startStonelist) {
+        if (!move.ispass) stones = move.isblack ? stones + 1 : 0;
+      }
+    }
+    return stones;
+  }
+
+  /** Called under the Board monitor when another game takes the board. */
   private void leaveScoredGame() {
     boolean wasScored = isScored();
     game = new Object();
@@ -5525,13 +5556,36 @@ public class Board {
   }
 
   /**
-   * Writes a confirmed score into its game.
+   * Takes the score of this window off the board.
+   *
+   * @return whether it was there
+   */
+  public synchronized boolean endScore(ScoreResult window) {
+    if (!isScoredIn(window)) return false;
+    Lizzie.frame.isInScoreMode = false;
+    return true;
+  }
+
+  /**
+   * Counts the current position of the game whose score is in this window.
+   *
+   * @return whether the score was there. The new one has no window yet
+   */
+  public synchronized boolean countAgain(ScoreResult window) {
+    if (!isScoredIn(window)) return false;
+    countPoints();
+    return true;
+  }
+
+  /**
+   * Writes a confirmed score into its game, unless the komi has changed since it was shown.
    *
    * @return whether the result was written
    */
   public synchronized boolean recordScore(ScoreResult window, String result) {
-    if (!isScoredIn(window)) return false;
-    history.getGameInfo().setResult(result);
+    GameInfo info = history.getGameInfo();
+    if (!isScoredIn(window) || info.getKomi() != boardGroupInfo.komi) return false;
+    info.setResult(result);
     return true;
   }
 
@@ -7469,16 +7523,12 @@ public class Board {
           }
       }
     }
-    if (groupInfo.scoreResult == null) {
-      groupInfo.scoreResult = new ScoreResult(Lizzie.frame);
-      groupInfo.scoreResult.setScore(
-          blackAlive, blackPoint, whiteAlive, whitePoint, blackCaptures, whiteCaptures, komi);
-      groupInfo.scoreResult.setVisible(true);
-    } else {
-      groupInfo.scoreResult.setScore(
-          blackAlive, blackPoint, whiteAlive, whitePoint, blackCaptures, whiteCaptures, komi);
-      groupInfo.scoreResult.setVisible(true);
-    }
+    if (groupInfo.scoreResult == null) groupInfo.scoreResult = new ScoreResult(Lizzie.frame);
+    groupInfo.scoreResult.setScore(
+        blackAlive, blackPoint, whiteAlive, whitePoint, blackCaptures, whiteCaptures, komi,
+        groupInfo.handicapStones);
+    groupInfo.komi = komi;
+    groupInfo.scoreResult.setVisible(true);
   }
 
   public void toggleDeadStoneOrEmptyPoint(int coordX, int coordY) {
@@ -7547,16 +7597,12 @@ public class Board {
     }
   }
 
-  public void getGroupInfo() {
-    if (boardGroupInfo != null)
-      if (boardGroupInfo.scoreResult != null) boardGroupInfo.scoreResult.setVisible(false);
-    countPoints();
-    showGroupResult();
-  }
-
   /** The position, its count and the score mode belong together, whatever other threads do. */
-  synchronized void countPoints() {
-    GroupInfo groupInfo = new GroupInfo(game, boardWidth, boardHeight, getHistory().getData());
+  public synchronized void countPoints() {
+    GroupInfo groupInfo =
+        new GroupInfo(
+            game, boardWidth, boardHeight, history.getData(),
+            countHandicapStones(history.getCurrentHistoryNode()));
     Stone[] stones = groupInfo.oriStones;
     // groupInfo.markedStatus = new GroupStatus[groupInfo.width][groupInfo.height];
     for (int j = 0; j < groupInfo.height; j++) {

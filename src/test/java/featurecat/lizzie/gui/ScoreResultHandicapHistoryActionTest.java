@@ -150,7 +150,9 @@ class ScoreResultHandicapHistoryActionTest {
       int args5,
       double komi) {
     try {
-      result.setScore(args0, args1, args2, args3, args4, args5, komi);
+      int handicapStones =
+          Lizzie.board.countHandicapStones(Lizzie.board.getHistory().getCurrentHistoryNode());
+      result.setScore(args0, args1, args2, args3, args4, args5, komi, handicapStones);
     } catch (NullPointerException | java.awt.HeadlessException ignored) {
       // ScoreResult.setScore tail-calls relayoutAfterTextChange() which touches
       // AWT internals not initialized by Unsafe.allocateInstance or unavailable

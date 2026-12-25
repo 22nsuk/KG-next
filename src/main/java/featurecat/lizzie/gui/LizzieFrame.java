@@ -18061,10 +18061,19 @@ public class LizzieFrame extends JFrame {
   }
 
   public void startFinalScore() {
+    GroupInfo last = Lizzie.board.boardGroupInfo;
+    if (last != null && last.scoreResult != null) last.scoreResult.setVisible(false);
+    Lizzie.board.countPoints();
+    showFinalScore();
+  }
+
+  /** Shows the score that was just counted. Another game may have taken the board since. */
+  public void showFinalScore() {
+    if (!isInScoreMode) return;
     ponderStatusBeforeScore = Lizzie.leelaz.isPondering();
     if (ponderStatusBeforeScore) Lizzie.leelaz.togglePonder();
     clearVariationPreviews();
-    Lizzie.board.getGroupInfo();
+    Lizzie.board.showGroupResult();
     clearKataEstimate();
     boardRenderer.removeblock();
     if (independentMainBoard != null) independentMainBoard.boardRenderer.removeblock();

@@ -1,11 +1,13 @@
 package featurecat.lizzie.rules;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.analysis.Leelaz;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.OnlineDialog;
 import featurecat.lizzie.gui.ScoreResult;
@@ -167,6 +169,49 @@ class ScoreOfReplacedGameTest {
     assertEquals(stays ? "B+4.5" : "", result());
   }
 
+  /** The server corrected how the same stones came about. The result is not the same then. */
+  @ParameterizedTest
+  @CsvSource({
+    "captures, (;SZ[9]AW[aa]AB[ba];B[ab]), (;SZ[9]AB[ba];B[ab]), false",
+    "the shape of the board, (;SZ[4:9];B[aa]), (;SZ[9:4];B[aa]), false",
+    "handicap stones, (;SZ[9];B[cc];B[gg];W[ee]), (;SZ[9];B[cc];W[ee];B[gg]), false",
+    "a comment, (;SZ[9]AW[aa]AB[ba];B[ab]), (;SZ[9]AW[aa]AB[ba];B[ab]C[note]), true"
+  })
+  void theScoreEndsWhenItsStonesAreWorthAnotherResult(
+      String change, String record, String corrected, boolean stays) throws Exception {
+    OnlineDialog room = room();
+    receive(room, record);
+    score();
+    Stone[] counted = env.board().boardGroupInfo.oriStones;
+
+    receive(room, corrected);
+
+    assertArrayEquals(counted, env.board().getHistory().getStones());
+    assertEquals(stays, frame.isInScoreMode);
+    SwingUtilities.invokeAndWait(this::confirm);
+    assertEquals(stays ? "B+4.5" : "", result());
+  }
+
+  /** The result on display is replaced, not written, when the game has another komi now. */
+  @Test
+  void aResultWithAnOldKomiIsShownAgainAndNotWritten() throws Exception {
+    OnlineDialog room = room();
+    receive(room, "(;SZ[9]KM[6.5];B[cc])");
+    score();
+    ScoreWindow window = (ScoreWindow) env.board().boardGroupInfo.scoreResult;
+
+    receive(room, "(;SZ[9]KM[7.5];B[cc])");
+    assertTrue(frame.isInScoreMode);
+    assertEquals(7.5, window.komi);
+
+    env.board().getHistory().getGameInfo().setKomiNoMenu(0.5);
+    SwingUtilities.invokeAndWait(this::confirm);
+    assertEquals("", result());
+    assertEquals(0.5, window.komi);
+    SwingUtilities.invokeAndWait(this::confirm);
+    assertEquals("B+4.5", result());
+  }
+
   /** Other rooms send their changes into the record on the board, not a whole new record. */
   @ParameterizedTest
   @CsvSource({
@@ -194,7 +239,7 @@ class ScoreOfReplacedGameTest {
   @ParameterizedTest
   @CsvSource({
     "none, false, true", "a comment, false, true", "another room, false, false",
-    "none, true, false", "a comment, true, false"
+    "none, true, false"
   })
   void theScoreStaysWhenATrialReturnsToItsOnlineGame(
       String change, boolean duringTrial, boolean stays) throws Exception {
@@ -304,6 +349,44 @@ class ScoreOfReplacedGameTest {
     assertEquals(ended, frame.ended);
   }
 
+  @Test
+  void theCurrentPositionIsCountedAgain() throws Exception {
+    env.board().place(2, 2, Stone.BLACK);
+    score();
+    env.board().place(6, 6, Stone.BLACK);
+    SwingUtilities.invokeAndWait(() -> click("btnRecalculate"));
+
+    assertTrue(frame.isInScoreMode);
+    assertEquals(2, countBlack(env.board().boardGroupInfo), "the counted stones");
+  }
+
+  /** The board reader replaces the game right after the button has found its score there. */
+  @ParameterizedTest
+  @CsvSource({"btnClose, 19", "btnRecalculate, 19", "btnRecalculate, 9"})
+  void aButtonDoesNotScoreAGameThatComesMeanwhile(String button, int newSize) throws Exception {
+    env.board().place(2, 2, Stone.BLACK);
+    score();
+    GroupInfo old = env.board().boardGroupInfo;
+    int shown = frame.drawn;
+    BoardHistoryList other = SGFParser.parseSgf(sgf(newSize), true);
+    frame.afterTheCheck = () -> env.board().setHistory(other);
+    var engine = RulesLayerTestHarness.allocate(PonderingEngine.class);
+    Lizzie.leelaz = engine;
+
+    SwingUtilities.invokeAndWait(() -> click(button));
+    SwingUtilities.invokeAndWait(() -> {});
+
+    assertSame(other, env.board().getHistory());
+    assertFalse(frame.isInScoreMode);
+    assertEquals(shown, frame.drawn);
+    GroupInfo last = env.board().boardGroupInfo;
+    assertTrue(last == old || last.scoreResult == null);
+    if (last != old) assertEquals(1, countBlack(last), "the counted stones");
+    assertEquals(0, engine.toggled, "the analysis of the new game goes on");
+    SwingUtilities.invokeAndWait(() -> env.board().toggleDeadStoneOrEmptyPoint(2, 2));
+    assertEquals(shown, frame.drawn);
+  }
+
   /** A failed opening gives the score back, but not over the score of a game that came between. */
   @Test
   void aScoreOfAGameThatIsTakenBackEnds() throws Exception {
@@ -351,6 +434,30 @@ class ScoreOfReplacedGameTest {
     assertEquals(sameGame ? 0 : 1, frame.closed);
   }
 
+  /** The first score had stones of the trial. The record that came then does not have them. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aNewScoreOfTheRecordStaysAfterTheTrial(boolean countsTheTrialFirst) throws Exception {
+    try (var toolbar = env.installIdleToolbar()) {
+      RulesLayerTestHarness.setTrialButton(new JButton());
+      OnlineDialog room = room();
+      receive(room, "(;SZ[9]AW[aa]AB[ba];B[cc])");
+      SwingUtilities.invokeAndWait(() -> frame.tryPlay(false));
+      env.board().place(6, 6, Stone.WHITE);
+      if (countsTheTrialFirst) score();
+      receive(room, "(;SZ[9]AW[aa]AB[ba];B[cc]C[note])");
+      assertFalse(frame.isInScoreMode);
+      score();
+      SwingUtilities.invokeAndWait(() -> frame.tryPlay(false));
+      SwingUtilities.invokeAndWait(() -> {});
+    }
+
+    assertFalse(frame.isTrying);
+    assertTrue(frame.isInScoreMode);
+    SwingUtilities.invokeAndWait(this::confirm);
+    assertEquals("B+4.5", result());
+  }
+
   /** The board of the failed game had another size, or the same. Nothing drew the points on it. */
   @ParameterizedTest
   @CsvSource({"9, a.gib", "19, a.gib", "19, a.sgf"})
@@ -396,6 +503,22 @@ class ScoreOfReplacedGameTest {
     env.board().getHistory().getGameInfo().setKomi(0.5);
 
     assertEquals(1, window.captures);
+  }
+
+  @Test
+  void theScoreCountsTheHandicapStonesOfItsPosition() {
+    env.board().place(2, 2, Stone.BLACK);
+    env.board().place(6, 6, Stone.BLACK);
+    env.board().place(4, 4, Stone.WHITE);
+    score();
+    ScoreWindow window = (ScoreWindow) env.board().boardGroupInfo.scoreResult;
+    assertEquals(2, window.handicapStones);
+
+    env.board().previousMove(false);
+    env.board().previousMove(false);
+    env.board().getHistory().getGameInfo().setKomi(0.5);
+
+    assertEquals(2, window.handicapStones);
   }
 
   private void confirm() {
@@ -481,8 +604,28 @@ class ScoreOfReplacedGameTest {
     return "(;GM[1]SZ[" + size + "]KM[6.5];B[cc];W[gg])";
   }
 
+  private static final class PonderingEngine extends Leelaz {
+    private int toggled;
+
+    private PonderingEngine() throws IOException {
+      super("");
+    }
+
+    @Override
+    public boolean isPondering() {
+      return true;
+    }
+
+    @Override
+    public void togglePonder() {
+      toggled++;
+    }
+  }
+
   private static final class ScoreWindow extends ScoreResult {
     private int captures;
+    private double komi;
+    private int handicapStones;
 
     private ScoreWindow() {
       super(null);
@@ -491,8 +634,10 @@ class ScoreOfReplacedGameTest {
     @Override
     public void setScore(
         int blackAlive, int blackPoint, int whiteAlive, int whitePoint, int blackCaptures,
-        int whiteCaptures, double komi) {
+        int whiteCaptures, double komi, int handicapStones) {
       captures = blackCaptures + whiteCaptures;
+      this.komi = komi;
+      this.handicapStones = handicapStones;
     }
 
     @Override
@@ -505,6 +650,7 @@ class ScoreOfReplacedGameTest {
     private int started;
     private int ended;
     private Runnable whileDrawing;
+    private Runnable afterTheCheck;
     private List<String> offEdt;
     private boolean failsToOpen;
 
@@ -518,13 +664,18 @@ class ScoreOfReplacedGameTest {
     }
 
     @Override
-    public void startFinalScore() {
+    public void showFinalScore() {
       started++;
+      if (afterTheCheck == null) return;
+      afterTheCheck.run();
+      super.showFinalScore();
     }
 
     @Override
     public void endFinalScore() {
       ended++;
+      if (afterTheCheck != null) afterTheCheck.run();
+      isInScoreMode = false;
     }
 
     @Override
