@@ -7212,26 +7212,7 @@ public class LizzieFrame extends JFrame {
           if (Lizzie.config.showStatus && showStatusHint()) deferredStatusHintTop = ponderingY;
           if (Lizzie.config.showStatus) {
             if (Lizzie.leelaz != null && (Lizzie.leelaz.isLoaded() || Lizzie.leelaz.isNormalEnd)) {
-              String statusKey =
-                  "LizzieFrame.display." + (Lizzie.leelaz.isPondering() ? "on" : "off");
-              String statusText =
-                  Lizzie.resourceBundle.getString(statusKey)
-                      + (Lizzie.config.userKnownX
-                          ? ""
-                          : Lizzie.resourceBundle.getString("LizzieFrame.display.space"));
-              String ponderingText =
-                  Lizzie.resourceBundle.getString("LizzieFrame.display.pondering");
-              //            String switching =
-              // Lizzie.resourceBundle.getString("LizzieFrame.prompt.switching");
-              //            String switchingText = Lizzie.leelaz.switching() ? switching : "";
-              String weightText = "";
-              if (isContributing)
-                weightText = Lizzie.resourceBundle.getString("LizzieFrame.weightText.contributing");
-              if (EngineManager.isEmpty)
-                weightText = Lizzie.resourceBundle.getString("LizzieFrame.noEngineText");
-              else weightText = statusEngineName(Lizzie.leelaz);
-              String text2 = ponderingText + " " + statusText; // + " " + switchingText;
-              drawPonderingState(g, weightText, text2, ponderingX, ponderingY);
+              drawEngineStatus(g, ponderingX, ponderingY);
               vh = ponderingY;
             } else {
               drawLoadingState(g, ponderingX, ponderingY);
@@ -7742,27 +7723,7 @@ public class LizzieFrame extends JFrame {
             if (Lizzie.config.showStatus && !Lizzie.config.isMinMode()) {
               if (Lizzie.leelaz != null
                   && (Lizzie.leelaz.isLoaded() || Lizzie.leelaz.isNormalEnd)) {
-                String statusKey =
-                    "LizzieFrame.display." + (Lizzie.leelaz.isPondering() ? "on" : "off");
-                String statusText =
-                    Lizzie.resourceBundle.getString(statusKey)
-                        + (Lizzie.config.userKnownX
-                            ? ""
-                            : Lizzie.resourceBundle.getString("LizzieFrame.display.space"));
-                String ponderingText =
-                    Lizzie.resourceBundle.getString("LizzieFrame.display.pondering");
-                //   String switching
-                // =Lizzie.resourceBundle.getString("LizzieFrame.prompt.switching");
-                // String switchingText = Lizzie.leelaz.switching() ? switching : "";
-                String weightText = "";
-                if (isContributing)
-                  weightText =
-                      Lizzie.resourceBundle.getString("LizzieFrame.weightText.contributing");
-                else if (EngineManager.isEmpty)
-                  weightText = Lizzie.resourceBundle.getString("LizzieFrame.noEngineText");
-                else weightText = statusEngineName(Lizzie.leelaz);
-                String text2 = ponderingText + " " + statusText; // + " " + switchingText;
-                drawPonderingState(g, weightText, text2, ponderingX, ponderingY);
+                drawEngineStatus(g, ponderingX, ponderingY);
               } else {
                 drawLoadingState(g, ponderingX, ponderingY);
               }
@@ -7967,27 +7928,7 @@ public class LizzieFrame extends JFrame {
 
             if (Lizzie.config.showStatus && !Lizzie.config.isMinMode()) {
               if (Lizzie.leelaz != null && Lizzie.leelaz.isLoaded()) {
-                String statusKey =
-                    "LizzieFrame.display." + (Lizzie.leelaz.isPondering() ? "on" : "off");
-                String statusText =
-                    Lizzie.resourceBundle.getString(statusKey)
-                        + (Lizzie.config.userKnownX
-                            ? ""
-                            : Lizzie.resourceBundle.getString("LizzieFrame.display.space"));
-                String ponderingText =
-                    Lizzie.resourceBundle.getString("LizzieFrame.display.pondering");
-                //      String switching
-                // =Lizzie.resourceBundle.getString("LizzieFrame.prompt.switching");
-                // String switchingText = Lizzie.leelaz.switching() ? switching : "";
-                String weightText = "";
-                if (isContributing)
-                  weightText =
-                      Lizzie.resourceBundle.getString("LizzieFrame.weightText.contributing");
-                if (EngineManager.isEmpty)
-                  weightText = Lizzie.resourceBundle.getString("LizzieFrame.noEngineText");
-                else weightText = statusEngineName(Lizzie.leelaz);
-                String text2 = ponderingText + " " + statusText; // + " " + switchingText;
-                drawPonderingState(g, weightText, text2, ponderingX, ponderingY);
+                drawEngineStatus(g, ponderingX, ponderingY);
               }
             }
             boardRenderer.setLocation(boardX, boardY);
@@ -8520,6 +8461,29 @@ public class LizzieFrame extends JFrame {
   private void flushAnalysisSidebarRefresh() {
     appendComment();
     requestProblemListRefresh();
+  }
+
+  private void drawEngineStatus(Graphics2D g, int x, int statusAreaTop) {
+    String state = "LizzieFrame.display." + (Lizzie.leelaz.isPondering() ? "on" : "off");
+    String ponderingText =
+        Lizzie.resourceBundle.getString("LizzieFrame.display.pondering")
+            + " "
+            + Lizzie.resourceBundle.getString(state)
+            + (Lizzie.config.userKnownX
+                ? ""
+                : Lizzie.resourceBundle.getString("LizzieFrame.display.space"));
+    drawPonderingState(g, engineStatusTitle(), ponderingText, x, statusAreaTop);
+  }
+
+  /** The first line of the status area. Contributing comes before the engine that does it. */
+  String engineStatusTitle() {
+    if (isContributing) {
+      return Lizzie.resourceBundle.getString("LizzieFrame.weightText.contributing");
+    }
+    if (EngineManager.isEmpty) {
+      return Lizzie.resourceBundle.getString("LizzieFrame.noEngineText");
+    }
+    return statusEngineName(Lizzie.leelaz);
   }
 
   private String statusEngineName(Leelaz engine) {

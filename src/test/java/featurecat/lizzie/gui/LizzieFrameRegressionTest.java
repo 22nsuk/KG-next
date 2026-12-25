@@ -573,6 +573,32 @@ class LizzieFrameRegressionTest {
   }
 
   @Test
+  void contributingIsNamedBeforeTheEngineInEveryStatusArea() throws Exception {
+    boolean previousEmpty = EngineManager.isEmpty;
+    Leelaz previousEngine = Lizzie.leelaz;
+    try {
+      LizzieFrame frame = allocate(LizzieFrame.class);
+      Lizzie.leelaz = new Leelaz("");
+      Lizzie.leelaz.oriEnginename = "My engine";
+      String contributing = Lizzie.resourceBundle.getString("LizzieFrame.weightText.contributing");
+      String noEngine = Lizzie.resourceBundle.getString("LizzieFrame.noEngineText");
+
+      EngineManager.isEmpty = false;
+      assertEquals("My engine", frame.engineStatusTitle());
+      frame.isContributing = true;
+      assertEquals(contributing, frame.engineStatusTitle());
+
+      EngineManager.isEmpty = true;
+      assertEquals(contributing, frame.engineStatusTitle());
+      frame.isContributing = false;
+      assertEquals(noEngine, frame.engineStatusTitle());
+    } finally {
+      EngineManager.isEmpty = previousEmpty;
+      Lizzie.leelaz = previousEngine;
+    }
+  }
+
+  @Test
   void engineStatusAreaExcludesBottomToolbarAndUsesAllRemainingHeight() {
     int bottom = LizzieFrame.statusAreaBottom(700, 4);
     int[][] lines = LizzieFrame.statusLineBounds(620, bottom, 3);
