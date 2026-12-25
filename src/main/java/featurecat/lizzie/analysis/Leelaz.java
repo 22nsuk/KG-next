@@ -273,7 +273,7 @@ public class Leelaz {
   private ArrayDeque<QueuedCommand> foregroundRestoreQueue;
   private volatile boolean normalCommandSendInProgress;
 
-  /** Identifies the latest admitted change of the breadth that no game made itself. */
+  /** Identifies the latest admitted change of the breadth, except those that turn it off. */
   private volatile Object latestBreadthChange;
 
   private QueuedCommand normalCommandBeingSent;
@@ -1940,210 +1940,98 @@ public class Leelaz {
    * Turns the breadth off for a game. The current value is asked for in front of the change, so the
    * engine itself says what to bring back, even when its first read or an edit is unanswered.
    */
-  public void turnOffBreadthForGame() {
+  void turnOffBreadth(AnalysisGameBreadth game) {
     ReaderStreamBinding binding = currentReaderStreamBinding();
-    GameBreadth breadth = new GameBreadth(binding);
-    synchronized (binding) {
-      GameBreadth previous = binding.gameBreadth;
-      if (previous != null && previous.stage != GameBreadth.Stage.COMING_BACK) {
-        breadth.last = previous;
-      }
-      // Kept if the engine refuses the question.
-      breadth.before = confirmedAnalysisWideRootNoise();
-      binding.gameBreadth = breadth;
-    }
-    boolean sent =
-        sendCommandWithAdmission(
-                "kata-get-param analysisWideRootNoise",
-                false, null, () -> recordBreadthBeforeGame(breadth), false, binding)
-            && sendCommandWithAdmission(
-                "kata-set-param analysisWideRootNoise 0", false, null, breadth, false, binding);
-    if (!sent) {
-      synchronized (binding) {
-        if (binding.gameBreadth == breadth) binding.gameBreadth = breadth.last;
-      }
-    }
+    if (!binding.breadth.startGame(game)) return;
+    sendCommandWithAdmission(
+        "kata-get-param analysisWideRootNoise", false, null, null, false, binding);
+    sendCommandWithAdmission(
+        "kata-set-param analysisWideRootNoise 0",
+        false, null, new BreadthOff(game), false, binding);
   }
 
   /**
-   * Brings back the breadth that the last game turned off in this process, unless the engine
+   * Turns the breadth off. It keeps its place in the queue but is written only after the answers to
+   * all commands before it, and only if the game is still on and the engine's own value is known.
+   */
+  private record BreadthOff(AnalysisGameBreadth game) implements Runnable {
+    @Override
+    public void run() {}
+  }
+
+  /**
+   * Brings back the breadth that a finished game turned off in this process, unless the engine
    * accepted another one, and shows what the engine in front has. The engine is asked first: its
    * answer follows those to all changes admitted before, even the ones that still wait to be sent.
    */
-  public void restoreBreadthAfterGame() {
+  void settleBreadthAfterGame() {
     ReaderStreamBinding binding = readerStreamBinding;
-    if (binding == null) return;
-    GameBreadth breadth;
-    synchronized (binding) {
-      breadth = binding.gameBreadth;
-    }
-    askBreadthAfterGame(binding, breadth);
+    if (binding != null) askBreadthAfterGame(binding);
   }
 
-  private void askBreadthAfterGame(ReaderStreamBinding binding, GameBreadth breadth) {
+  private void askBreadthAfterGame(ReaderStreamBinding binding) {
     sendCommandWithAdmission(
         "kata-get-param analysisWideRootNoise",
-        false, null, new BreadthAfterGame(binding, breadth), false, binding);
-  }
-
-  /** The breadth in the answer being handled; null if the engine refused or it is no number. */
-  private Double answeredBreadth() {
-    return isCurrentCommandResponseError()
-        ? null
-        : answeredParameter("kata-get-param", rawCommandResponseLine());
+        false, null, new BreadthAfterGame(binding), false, binding);
   }
 
   /** The breadth stays as the game left it; no later game brings the earlier one back. */
-  public void keepBreadthOfGame() {
+  void keepBreadthOfGame() {
     ReaderStreamBinding binding = readerStreamBinding;
-    if (binding == null) return;
-    synchronized (binding) {
-      binding.gameBreadth = null;
-    }
+    if (binding != null) binding.breadth.keepAsLeftByGame();
   }
 
-  private void recordBreadthBeforeGame(GameBreadth breadth) {
-    Double value = answeredBreadth();
-    synchronized (breadth.binding) {
-      GameBreadth last = breadth.last;
-      breadth.last = null;
-      if (last != null && last.stage != GameBreadth.Stage.KEPT) {
-        breadth.before = last.before; // Still off since the last game.
-      } else if (value != null) {
-        breadth.before = value;
-      } else if (last != null) {
-        breadth.before = last.kept;
-      }
-    }
-  }
-
-  /**
-   * The breadth one game turned off in one process, until it is back or the engine accepts another.
-   * It also answers the two commands that change it. Guarded by {@code binding}.
-   */
-  private final class GameBreadth implements Runnable {
-    private enum Stage {
-      ASKED,
-      OFF,
-      COMING_BACK,
-      KEPT
-    }
-
-    private final ReaderStreamBinding binding;
-    private Stage stage = Stage.ASKED;
-    private Double before;
-
-    /** What the engine has instead of 0 at the stage {@code KEPT}; null if only it can tell. */
-    private Double kept;
-
-    /** The breadth of the last game while the engine has not been asked for this one. */
-    private GameBreadth last;
-
-    /** The question whose answer brings the value back. */
-    private BreadthAfterGame question;
-
-    private GameBreadth(ReaderStreamBinding binding) {
-      this.binding = binding;
-    }
-
-    @Override
-    public void run() {
-      boolean refused = isCurrentCommandResponseError();
-      synchronized (binding) {
-        if (stage != Stage.COMING_BACK) {
-          if (refused) keep(before);
-          return;
-        }
-        if (binding.gameBreadth == this) binding.gameBreadth = null;
-      }
-      if (!refused) question.show(before);
-    }
-
-    private void keep(Double value) {
-      synchronized (binding) {
-        if (stage != Stage.OFF) return;
-        stage = Stage.KEPT;
-        kept = value;
-      }
-    }
-
-    /**
-     * Admits the command that turns the breadth off, and the one that brings it back only if no
-     * other change was admitted since the question. Requires the command-queue monitor.
-     */
-    private boolean admitsCommand() {
-      synchronized (binding) {
-        if (stage == Stage.ASKED) return true;
-        if (binding.gameBreadth != this || stage != Stage.OFF || question.isOvertaken()) {
-          return false;
-        }
-        stage = Stage.COMING_BACK;
-        return true;
-      }
-    }
-  }
-
-  /** Asks for the breadth when a game is over and settles what the game turned off. */
+  /** Answers the question at the end of a game, and then the command that brings the value back. */
   private final class BreadthAfterGame implements Runnable {
     private final ReaderStreamBinding binding;
-    private final GameBreadth breadth;
+    private boolean bringsBack;
 
-    /** The latest change from elsewhere that was admitted before this question. */
+    /** The latest change that was admitted before this command. */
     private Object lastChange;
 
-    private BreadthAfterGame(ReaderStreamBinding binding, GameBreadth breadth) {
+    private BreadthAfterGame(ReaderStreamBinding binding) {
       this.binding = binding;
-      this.breadth = breadth;
     }
 
     private boolean isOvertaken() {
       return latestBreadthChange != lastChange;
     }
 
-    @Override
-    public void run() {
-      Double value = answeredBreadth();
-      boolean bringBack;
-      synchronized (binding) {
-        if (binding.gameBreadth != breadth) return; // The next game took over.
-        bringBack =
-            breadth != null
-                && breadth.stage == GameBreadth.Stage.OFF
-                && breadth.before != null
-                && breadth.before != 0;
-        if (bringBack) {
-          breadth.question = this;
-        } else if (!isOvertaken()) {
-          binding.gameBreadth = null;
-        }
-      }
-      if (bringBack
-          && sendCommandWithAdmission(
-              "kata-set-param analysisWideRootNoise " + breadth.before,
-              false, null, breadth, false, binding)) return;
-      if (isOvertaken()) {
-        askBreadthAfterGame(binding, breadth);
-      } else if (!bringBack) {
-        show(value != null || breadth == null ? value : breadth.kept);
-      }
+    /**
+     * The value comes back only if no change was admitted since the question and no other game
+     * started. Requires the command-queue monitor.
+     */
+    private boolean admitsCommand() {
+      return !bringsBack || (!isOvertaken() && binding.breadth.toBringBack() != null);
     }
 
-    /** Asks again if a change followed the question; a new game has its own breadth. */
-    private void show(Double value) {
-      if (value == null) return;
-      SwingUtilities.invokeLater(
+    @Override
+    public void run() {
+      Double value = bringsBack ? null : binding.breadth.toBringBack();
+      if (value != null) {
+        bringsBack = true;
+        if (sendCommandWithAdmission(
+            "kata-set-param analysisWideRootNoise " + value, false, null, this, false, binding)) {
+          return;
+        }
+      }
+      if (isOvertaken()) askBreadthAfterGame(binding);
+      else SwingUtilities.invokeLater(this::show);
+    }
+
+    /** Asks again if a change followed; a new game shows its own end. */
+    private void show() {
+      boolean[] askAgain = {false};
+      Lizzie.runIfPrimaryEngine(
+          Leelaz.this,
+          Lizzie.capturePrimaryEngineGeneration(Leelaz.this),
           () -> {
-            boolean[] askAgain = {false};
-            Lizzie.runIfPrimaryEngine(
-                Leelaz.this,
-                Lizzie.capturePrimaryEngineGeneration(Leelaz.this),
-                () -> {
-                  if (readerStreamBinding != binding || binding.gameBreadth != null) return;
-                  askAgain[0] = isOvertaken();
-                  if (!askAgain[0]) Lizzie.frame.showBreadthAfterGame(value);
-                });
-            if (askAgain[0]) askBreadthAfterGame(binding, null);
+            if (readerStreamBinding != binding || binding.breadth.isInGame()) return;
+            askAgain[0] = isOvertaken();
+            Double value = binding.breadth.ownInEffect();
+            if (!askAgain[0] && value != null) Lizzie.frame.showBreadthAfterGame(value);
           });
+      if (askAgain[0]) askBreadthAfterGame(binding);
     }
   }
 
@@ -2151,7 +2039,7 @@ public class Leelaz {
   private void recordBreadthAdmission(String command, Runnable onResponse) {
     if (onResponse instanceof BreadthAfterGame question) {
       question.lastChange = latestBreadthChange;
-    } else if (!(onResponse instanceof GameBreadth)) {
+    } else if (!(onResponse instanceof BreadthOff)) {
       GtpCommandText parsed = GtpCommandText.parse(command);
       if (parsed.verb().startsWith("kata-set-param")
           && AnalysisCondition.of(parsed).containsKey(AnalysisCondition.WRN)) {
@@ -2300,9 +2188,6 @@ public class Leelaz {
         setAnalysisCondition(
             binding, condition, new AnalysisConditionObservation(command.provenanceToken, null));
       }
-      if (parameterWrite && conditions.containsKey(AnalysisCondition.WRN)) {
-        command.changedBreadth = recordBreadthWrite(binding, command.handler);
-      }
       if (loadSgf) {
         binding.provenanceKomi = new AnalysisConditionObservation(command.provenanceToken, null);
       }
@@ -2327,21 +2212,6 @@ public class Leelaz {
         }
       }
     }
-  }
-
-  /**
-   * Returns the breadth of the game that this change ends if the engine accepts it. The caller
-   * holds {@code binding}.
-   */
-  private static GameBreadth recordBreadthWrite(ReaderStreamBinding binding, Runnable writer) {
-    if (writer instanceof GameBreadth own) {
-      if (own.stage == GameBreadth.Stage.ASKED) own.stage = GameBreadth.Stage.OFF;
-      return null;
-    }
-    GameBreadth breadth = binding.gameBreadth;
-    if (breadth == null) return null;
-    // Written before this game turned the breadth off, so the last game may still own it.
-    return breadth.stage == GameBreadth.Stage.ASKED ? breadth.last : breadth;
   }
 
   private static boolean sameObservedKomi(ReaderStreamBinding binding, String command) {
@@ -2382,6 +2252,15 @@ public class Leelaz {
           || binding.terminated
           || binding.readerShutdownRequested
           || binding.analysisProvenanceRetired) return;
+      if (accepted && conditions.containsKey(AnalysisCondition.WRN)) {
+        if (!asked) {
+          binding.breadth.accept(
+              conditions.get(AnalysisCondition.WRN),
+              command.handler instanceof BreadthOff off ? off.game : null);
+        } else if (answer != null) {
+          binding.breadth.observe(answer);
+        }
+      }
       // A refused change leaves its value unknown until it is read again.
       if (accepted) conditions.forEach(
           (condition, set) -> {
@@ -2394,11 +2273,10 @@ public class Leelaz {
                 new AnalysisConditionObservation(command.provenanceToken, asked ? answer : set));
           });
     }
-    if (accepted && command.handler instanceof GameBreadth) {
+    if (accepted
+        && !asked
+        && (command.handler instanceof BreadthOff || command.handler instanceof BreadthAfterGame)) {
       wrn = conditions.get(AnalysisCondition.WRN);
-    }
-    if (accepted && command.changedBreadth != null) {
-      command.changedBreadth.keep(conditions.get(AnalysisCondition.WRN));
     }
     // An edit made during the first read left nothing to show until now.
     if (accepted && !asked && !verb.equals("komi")) Menu.requestBreadthAdmissionRefresh();
@@ -5915,7 +5793,7 @@ public class Leelaz {
     private volatile AnalysisConditionObservation provenanceKomi;
     private volatile AnalysisConditionObservation provenancePda;
     private volatile AnalysisConditionObservation provenanceWrn;
-    private volatile GameBreadth gameBreadth;
+    private final EngineBreadth breadth = new EngineBreadth();
     /** Guarded by {@code parameterReadLock}. */
     private boolean analysisParametersAsked;
     private volatile Object analysisSettingsToken = new Object();
@@ -13195,7 +13073,7 @@ public class Leelaz {
           || shouldDropCommandDuringInitialBoardSynchronizationAtAdmission(command)
           || (exclusiveGtpLifecycleQueueGate
               && !isCurrentRestartBootstrapReceiptLocked(bootstrapReceipt))
-          || (onResponse instanceof GameBreadth breadth && !breadth.admitsCommand())) {
+          || (onResponse instanceof BreadthAfterGame question && !question.admitsCommand())) {
         return false;
       }
       recordBreadthAdmission(command, onResponse);
@@ -13313,7 +13191,7 @@ public class Leelaz {
             readBoardGmaResponseBinding,
             bootstrapReceipt,
             startupTransactionAtAdmission)
-            || (onResponse instanceof GameBreadth breadth && !breadth.admitsCommand())) {
+            || (onResponse instanceof BreadthAfterGame question && !question.admitsCommand())) {
           return false;
         }
         enqueueAdmittedOrdinaryCommandLocked(
@@ -14538,6 +14416,9 @@ public class Leelaz {
               : hasUnconfirmedOrdinaryResponse(false))) {
         return;
       }
+      if (queueHead.onResponse instanceof BreadthOff && hasUnconfirmedOrdinaryResponse(false)) {
+        return;
+      }
       if (exclusiveGtpLifecycleQueueGate
           && queueHead.completionOwner != lifecycleCompletionClaim
           && queueHead.restoreAdmission == null
@@ -14719,6 +14600,13 @@ public class Leelaz {
       if (queuedCommand.resumeTarget != null && !queuedCommand.resumeTarget.isCurrentSelection()) {
         queuedCommand.cancelBeforeOutputWrite(
             new IllegalStateException("Deferred ponder no longer owns the selected readers"));
+        finishRejectedCommandBeforeOutputWrite(queuedCommand, pendingHandler);
+        return null;
+      }
+      if (queuedCommand.onResponse instanceof BreadthOff off
+          && !outputBinding.breadth.mayTurnOffFor(off.game)) {
+        queuedCommand.cancelBeforeOutputWrite(
+            new IllegalStateException("The game is over or the breadth to bring back is unknown"));
         finishRejectedCommandBeforeOutputWrite(queuedCommand, pendingHandler);
         return null;
       }
@@ -18449,7 +18337,6 @@ public class Leelaz {
     private boolean requiresMatchingResponseCommandId;
     private volatile ReaderStreamBinding provenanceBinding;
     private volatile Map<AnalysisCondition, Double> provenanceConditions = Map.of();
-    private volatile GameBreadth changedBreadth;
     private volatile Object provenanceToken;
     private ScoringRestriction pendingScoring;
 

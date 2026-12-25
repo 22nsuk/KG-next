@@ -11,6 +11,7 @@ import featurecat.lizzie.EngineStartupStatus;
 import featurecat.lizzie.ExtraMode;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.AnalysisEngine;
+import featurecat.lizzie.analysis.AnalysisGameBreadth;
 import featurecat.lizzie.analysis.AnalysisResourceCoordinator;
 import featurecat.lizzie.analysis.AutomaticQuickAnalysisTask;
 import featurecat.lizzie.analysis.ContributeEngine;
@@ -619,8 +620,10 @@ public class LizzieFrame extends JFrame {
   public boolean ponderStatusBeforeScore = false;
   private KeyListener gtpShortKey;
 
-  /** The engines whose breadth the current analysis game turned off; null without such a game. */
-  private List<Leelaz> breadthOffEngines;
+  /** The analysis game that turns the breadth off; null without one. */
+  private AnalysisGameBreadth gameBreadth;
+
+  private static final Object GAME_BREADTH_LOCK = new Object();
 
   public static String allowcoords = "";
   public static String avoidcoords = "";
@@ -14177,7 +14180,6 @@ public class LizzieFrame extends JFrame {
     if (Lizzie.frame.isAnaPlayingAgainstLeelaz) {
       stopTimer();
       setAsMain();
-      restoreWRN();
       Lizzie.leelaz.restoreSearchLimits();
       if (Lizzie.leelaz.isheatmap) {
         Lizzie.leelaz.isheatmap = false;
@@ -14186,6 +14188,7 @@ public class LizzieFrame extends JFrame {
       Lizzie.leelaz.setGameStatus(false);
       if (Lizzie.config.autoSavePlayedGame) autoSavePlayedGame();
       Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
+      restoreWRN();
       LizzieFrame.toolbar.chkAutoPlay.setSelected(false);
       LizzieFrame.toolbar.isAutoPlay = false;
       LizzieFrame.toolbar.chkAutoPlayBlack.setSelected(false);
@@ -18153,43 +18156,47 @@ public class LizzieFrame extends JFrame {
     menu.setPdaAndWrn(pda, wrn);
   }
 
-  /** Human analysis games only; no other game changes the breadth of the foreground engine. */
+  /**
+   * Human analysis games only; no other game changes the breadth of the foreground engine. The game
+   * can end on the event thread at any point of this, even before it starts.
+   */
   public void clearWRNforGame() {
-    if (isAnaPlayingAgainstLeelaz && Lizzie.config.disableWRNInGame) {
+    AnalysisGameBreadth started;
+    AnalysisGameBreadth previous;
+    synchronized (GAME_BREADTH_LOCK) {
+      if (!isAnaPlayingAgainstLeelaz || !Lizzie.config.disableWRNInGame) return;
       if (Lizzie.leelaz.isKatago) {
-        menu.chkWRN.setSelected(false);
-        menu.txtWRN.setEnabled(false);
+        menu.showBreadthOffForGame(Lizzie.leelaz);
         Lizzie.config.chkKataEngineWRN = false;
       }
-      Leelaz second = Lizzie.config.isDoubleEngineMode() ? Lizzie.leelaz2 : null;
-      breadthOffEngines =
-          Stream.of(Lizzie.leelaz, second)
-              .filter(engine -> engine != null && engine.isKatago)
-              .distinct()
-              .toList();
-      breadthOffEngines.forEach(Leelaz::turnOffBreadthForGame);
+      started =
+          new AnalysisGameBreadth(
+              Stream.of(
+                  Lizzie.leelaz, Lizzie.config.isDoubleEngineMode() ? Lizzie.leelaz2 : null));
+      previous = gameBreadth;
+      gameBreadth = started;
+    }
+    if (previous != null) previous.end(null);
+    started.turnOff();
+  }
+
+  private AnalysisGameBreadth takeGameBreadth() {
+    synchronized (GAME_BREADTH_LOCK) {
+      AnalysisGameBreadth ended = gameBreadth;
+      gameBreadth = null;
+      return ended;
     }
   }
 
   public void discardWRNRestoreSnapshot() {
-    if (breadthOffEngines != null) breadthOffEngines.forEach(Leelaz::keepBreadthOfGame);
-    breadthOffEngines = null;
+    AnalysisGameBreadth ended = takeGameBreadth();
+    if (ended != null) ended.keep();
   }
 
-  /**
-   * Each engine gets its own value back, whichever one is in front by now. An engine that came to
-   * the front during the game is only asked, to show the value it has.
-   */
+  /** Called once the game is marked as over, so that a late start of it does nothing. */
   public void restoreWRN() {
-    List<Leelaz> engines = breadthOffEngines;
-    breadthOffEngines = null;
-    if (engines == null) return;
-    Leelaz front = Lizzie.leelaz;
-    Stream.concat(
-            engines.stream(),
-            front != null && front.isKatago ? Stream.of(front) : Stream.empty())
-        .distinct()
-        .forEach(Leelaz::restoreBreadthAfterGame);
+    AnalysisGameBreadth ended = takeGameBreadth();
+    if (ended != null) ended.end(Lizzie.leelaz);
   }
 
   /** Shows the breadth of the foreground engine again; an unfinished input stays as it is. */

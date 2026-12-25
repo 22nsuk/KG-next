@@ -43,6 +43,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 import javax.swing.JCheckBox;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
@@ -2370,10 +2371,11 @@ class ReadBoardEngineResumeTest {
       Lizzie.config.chkKataEngineWRN = true;
       harness.leelaz.isKatago = true;
       harness.leelaz.wrn = 0.04;
-      setField(harness.frame, "breadthOffEngines", List.of(harness.leelaz));
+      setField(
+          harness.frame, "gameBreadth", new AnalysisGameBreadth(Stream.of(harness.leelaz)));
 
       harness.readBoard.parseLine("play>black>5 1000 0");
-      assertNull(getField(harness.frame, "breadthOffEngines"));
+      assertNull(getField(harness.frame, "gameBreadth"));
 
       if (uncheckAfterPlay) {
         chkWRN.setSelected(false);

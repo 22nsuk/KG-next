@@ -9697,6 +9697,16 @@ public class Menu extends JMenuBar {
     if (!engine.showConfirmedAnalysisParameters()) engine.readUnaskedAnalysisParameters();
   }
 
+  /**
+   * An engine still on its way to the front has not been shown yet. If it never gets there, the one
+   * that stays in front has to be shown again.
+   */
+  void showBreadthOffForGame(Leelaz engine) {
+    chkWRN.setSelected(false);
+    txtWRN.setEnabled(false);
+    if (engine.engineIncarnationToken() != shownParameterProcess) shownParameterProcess = null;
+  }
+
   public void setPdaAndWrn(double pda, double wrn) {
     shownParameterProcess =
         Lizzie.leelaz == null ? null : Lizzie.leelaz.engineIncarnationToken();
