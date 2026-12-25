@@ -66,6 +66,28 @@ class LeelazExclusiveOccupancyHandoffTest {
     }
   }
 
+  /** An engine that is chosen or started again is occupied while its position is restored. */
+  @Test
+  void aMoveRefusedWhileAnOccupiedEngineIsRestoredStillShowsThePrompt() throws Exception {
+    LizzieFrame previousFrame = Lizzie.frame;
+    PromptRecordingLeelaz engine = new PromptRecordingLeelaz();
+    Lizzie.frame = allocate(DisplayableFrame.class);
+    Leelaz.ExclusiveGtpLifecycleReservation reservation =
+        engine.beginExclusiveGtpLifecycleReservation(new Object());
+    engine.beginInitialBoardSynchronization();
+    try {
+      assertFalse(engine.genmove("b", false));
+      SwingUtilities.invokeAndWait(() -> {});
+
+      assertEquals(List.of("AnalysisSettings.reuseStatus.existing_lease"), engine.displayedKeys);
+    } finally {
+      engine.endInitialBoardSynchronization();
+      reservation.close();
+      Lizzie.frame = previousFrame;
+      SwingUtilities.invokeAndWait(() -> {});
+    }
+  }
+
   @Test
   void delayedExclusivePromptFromPreviousEngineIsDroppedAfterLaterStartOccupancy()
       throws Exception {

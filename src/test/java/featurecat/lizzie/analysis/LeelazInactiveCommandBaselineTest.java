@@ -17,6 +17,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class LeelazInactiveCommandBaselineTest {
   @Test
@@ -58,6 +60,40 @@ class LeelazInactiveCommandBaselineTest {
       assertEquals("name\nversion\n", primaryOutput.toString(StandardCharsets.UTF_8));
       assertEquals("name\n", secondaryOutput.toString(StandardCharsets.UTF_8));
     }
+  }
+
+  /** The commands of the primary wait for their turn, so a failed copy could still cancel them. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aSecondaryThatIsNotRunningTakesNoCommandFromThePrimary(boolean stateful) throws Exception {
+    try (TestHarness ignored = TestHarness.open(ExtraMode.Double_Engine)) {
+      Leelaz primary = new Leelaz("");
+      Leelaz secondary = new Leelaz("");
+      ByteArrayOutputStream primaryOutput = installOutput(primary);
+      primary.requireResponseBeforeSend = true;
+      Lizzie.leelaz = primary;
+      Lizzie.leelaz2 = secondary;
+
+      primary.sendCommand("name");
+      if (stateful) assertTrue(primary.forwardBoardClearWithKomi("komi 6.5", 6.5, false));
+      else List.of("clear_board", "komi 6.5").forEach(primary::sendCommand);
+      ByteArrayOutputStream secondaryOutput = new ByteArrayOutputStream();
+      secondary.installFreshCommandOutputForTest(secondaryOutput);
+      for (String id : List.of("", "900000000", "900000001")) {
+        processCommandResponse(primary, "=" + id);
+      }
+
+      assertEquals("name\nclear_board\nkomi 6.5\n", withoutIds(primaryOutput));
+      assertEquals("", withoutIds(secondaryOutput));
+
+      if (stateful) assertTrue(primary.forwardBoardClearWithKomi("komi 0.5", 0.5, false));
+      else List.of("clear_board", "komi 0.5").forEach(primary::sendCommand);
+      assertEquals("clear_board\nkomi 0.5\n", withoutIds(secondaryOutput));
+    }
+  }
+
+  private static String withoutIds(ByteArrayOutputStream output) {
+    return output.toString(StandardCharsets.UTF_8).replaceAll("(?m)^\\d+ ", "");
   }
 
   @Test
