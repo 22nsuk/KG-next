@@ -71,9 +71,9 @@ class NewGameOtherEngineTest {
     Lizzie.frame = frame;
     RulesLayerTestHarness.stopBackgroundEngineSync(frame);
     current = new PlayingEngine();
-    current.comeUp();
     chosen = new PlayingEngine();
     Lizzie.engineManager = new QuietEngineManager(List.of(current, chosen));
+    current.comeUp();
     Lizzie.setPrimaryEngine(current);
     EngineManager.isEmpty = false;
     EngineManager.currentEngineNo = 0;
@@ -598,8 +598,16 @@ class NewGameOtherEngineTest {
       oriEnginename = "engine";
     }
 
+    /**
+     * Without a switch the engine starts here. A switch starts it itself, but first marks it as not
+     * ready, which would undo what an earlier call says.
+     */
     private void comeUp() {
-      if (!started) startEngine(0);
+      if (phase() == EngineManager.EngineSwitchUiPhase.SWITCHING) {
+        await("the switch to start the engine", () -> started);
+      } else if (!started) {
+        startEngine(0);
+      }
       isCheckingName = false;
       isLoaded = true;
     }
