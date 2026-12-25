@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import featurecat.lizzie.analysis.EngineCommandVisibility;
+import featurecat.lizzie.analysis.EngineStartupDiagnostic;
 import featurecat.lizzie.analysis.EngineStartupDiagnostics;
 import featurecat.lizzie.analysis.ReadBoardLoggingControl;
 import featurecat.lizzie.analysis.ReadBoardLoggingProtocol;
@@ -795,8 +796,8 @@ class DiagnosticBundleExporterTest {
     LoggingRuntime runtime = start();
     runtime.applySettings(LoggingSettings.defaults().withDiagnosticsEnabled(true));
     String secret = "CANARY_CONTRIB" + (withApostrophe ? "'" : " ") + "space&suffix;end";
-    String command = "katago contribute -override-config \"password=" + secret + "\""
-        + (withNeighbor ? ",\"maxSimultaneousGames=1\"" : "");
+    String command = "katago contribute -override-config "
+        + (withNeighbor ? "\"maxSimultaneousGames=1\"," : "") + "\"password=" + secret + "\"";
     EngineObservation.recordProcessDetails("contribution", "process-started", "probe", 1, command);
     runtime.awaitIdle();
     Path log = runtime.logsDirectory().resolve("app.log");
@@ -833,6 +834,64 @@ class DiagnosticBundleExporterTest {
         assertFalse(value.contains("suffix;end"));
       }
       assertEquals(parts, builder.command());
+    }
+  }
+
+  @Test
+  void noPartOfAContributionAccountIsRecordedWhenItLooksLikeASetting() throws Exception {
+    LoggingRuntime runtime = start();
+    runtime.applySettings(LoggingSettings.defaults().withDiagnosticsEnabled(true));
+    List<String> secrets =
+        List.of(
+            "PRE,onnxProvider=CANARY", "PRE onnxProvider=CANARY", "PRE\" -config CANARY.cfg",
+            "PRE\" -model CANARY.gz", "PRE\" -config=CANARY.cfg", "PRE\" onnxProvider=CANARY \"",
+            "-config=CANARY.cfg", "--model=CANARY.gz", "-override-config onnxProvider=CANARY",
+            "PRE\nonnxProvider=CANARY -config=CANARY.cfg");
+    List<String> commands = new java.util.ArrayList<>();
+    for (String secret : secrets) {
+      String start = "katago contribute -config used.cfg -override-config \"maxSimultaneousGames=1\",";
+      String quoted = "\"" + secret.replace("\"", "\\\"") + "\"";
+      commands.add(start + "\"username=me\"," + featurecat.lizzie.util.Utils.quoteCommandArgument("password=" + quoted));
+      commands.add(start + "\"username=me\",\"password=" + secret + "\"");
+      commands.add(start + featurecat.lizzie.util.Utils.quoteCommandArgument("username=" + quoted) + ",\"password=x\"");
+      for (String option : List.of("--password", "-pw", "--username", "--token")) {
+        commands.add("katago contribute " + option + " " + featurecat.lizzie.util.Utils.quoteCommandArgument(secret) + " -config used.cfg");
+        commands.add("katago contribute " + featurecat.lizzie.util.Utils.quoteCommandArgument(option + "=" + secret) + " -config used.cfg");
+      }
+    }
+    try (var service =
+        new EngineStartupDiagnostics(EngineStartupDiagnostics.Policy.production(), null)) {
+      EngineStartupDiagnostic diagnostic = null;
+      for (String command : commands) {
+        Object owner = new Object();
+        EngineBootstrapFacts facts =
+            EngineBootstrapFacts.fromLaunch(
+                command, "CONTRIBUTE", EngineCommandVisibility.VISIBLE, true, null);
+        assertEquals("used.cfg", facts.config());
+        String id = EngineObservation.restartInstance(owner, "CONTRIBUTE", facts);
+        featurecat.lizzie.analysis.AnalysisResourceCoordinator.processStarted(
+            owner, featurecat.lizzie.analysis.AnalysisResourceCoordinator.Purpose.OTHER, command, null);
+        var parts = featurecat.lizzie.util.Utils.splitCommand(command);
+        var attempt =
+            service.begin(id, "CONTRIBUTE", parts, true, EngineCommandVisibility.VISIBLE,
+                EngineStartupDiagnostics.Transport.OTHER);
+        attempt.capture(new ProcessBuilder(parts));
+        diagnostic = attempt.fail("process-create", "fixture failure");
+        assertFalse(diagnostic.shareText().contains("CANARY"), diagnostic.shareText());
+        assertFalse(diagnostic.toJson().toString().contains("CANARY"));
+        runtime.awaitIdle();
+        String persisted = Files.readString(runtime.logsDirectory().resolve("app.log"));
+        assertTrue(persisted.contains("event=process-started"), persisted);
+        assertFalse(persisted.contains("CANARY"), persisted);
+      }
+      assertNoCanaries(
+          unzipEntries(
+              new DiagnosticBundleExporter(tempDir.resolve("account-export"))
+                  .export(
+                      new DiagnosticBundleRequest(runtime, EnumSet.noneOf(TraceScope.class),
+                          false, false, new JSONObject(), emptySnapshot(),
+                          ReadBoardLoggingSnapshot.detached(), "next-dev", "unknown", diagnostic))),
+          "CANARY");
     }
   }
 
