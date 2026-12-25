@@ -16151,6 +16151,8 @@ public class EngineManager {
             }
             if (current) {
               onSuccess.run();
+              // The engines have confirmed the board, and the switch has let go of them.
+              AwaitedEngineMove.askAgainIfUnanswered();
               return;
             }
             // A final-fence callback may run on the reader. Catch-up performs GTP off that thread.
