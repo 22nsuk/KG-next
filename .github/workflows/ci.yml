@@ -135,6 +135,17 @@ jobs:
   java-linux:
     needs: repository-checks
     if: ${{ needs.repository-checks.outputs.acceptance_required == 'true' }}
+    name: java-linux (${{ matrix.part }})
+    # Two jobs share the tests: run_local_ci.py's GROUP_PARTS says what each part runs.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: engine
+            maven-cache: ci-java-engine-linux
+          # Release builds start from this part's Maven cache, so its name stays ci-java-linux.
+          - part: rest
+            maven-cache: ci-java-linux
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -148,23 +159,27 @@ jobs:
       - name: Set up Maven for this job
         uses: ./.github/actions/maven-setup
         with:
-          name: ci-java-linux
+          name: ${{ matrix.maven-cache }}
+          seed: ci-java-linux
       - name: Run Linux Java verification
-        run: python3 scripts/run_local_ci.py --profile portable --group java --require-clean --summary-dir target/local-ci/portable-java
+        run: python3 scripts/run_local_ci.py --profile portable --group java --part ${{ matrix.part }} --require-clean --summary-dir target/local-ci/portable-java
       - name: Save this job's Maven repository
         uses: ./.github/actions/maven-cache-save
       - name: Upload local CI summary
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: local-ci-summary-portable-java
+          name: local-ci-summary-portable-java-${{ matrix.part }}
           path: target/local-ci/portable-java
           retention-days: 14
           if-no-files-found: warn
+      # Each report covers its own part. With both jacoco.exec files, jacoco:merge gives the whole.
+      - name: Keep the coverage data with its report
+        run: cp target/jacoco.exec target/site/jacoco/
       - name: Upload JaCoCo coverage report
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: jacoco-coverage-report-linux
+          name: jacoco-coverage-report-linux-${{ matrix.part }}
           path: target/site/jacoco
           if-no-files-found: error
           retention-days: 7
@@ -174,7 +189,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: java-linux-test-reports
+          name: java-linux-test-reports-${{ matrix.part }}
           path: |
             target/surefire-reports
             target/failsafe-reports
@@ -217,6 +232,17 @@ jobs:
   java-windows:
     needs: repository-checks
     if: ${{ needs.repository-checks.outputs.acceptance_required == 'true' }}
+    name: java-windows (${{ matrix.part }})
+    # The same two parts as java-linux.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: engine
+            maven-cache: ci-java-engine-windows
+          # Release builds start from this part's Maven cache, so its name stays ci-java-windows.
+          - part: rest
+            maven-cache: ci-java-windows
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -239,7 +265,8 @@ jobs:
       - name: Set up Maven for this job
         uses: ./.github/actions/maven-setup
         with:
-          name: ci-java-windows
+          name: ${{ matrix.maven-cache }}
+          seed: ci-java-windows
       # build-windows-release.yml calls ./mvnw.cmd from Git Bash, and nothing else in CI does.
       # A release builds the commit its tag points to, so a failure there needs a new release
       # number. validate passes the release's arguments and runs the enforcer, using only plugins
@@ -250,14 +277,14 @@ jobs:
       - name: Run Windows Java verification
         shell: pwsh
         timeout-minutes: 25
-        run: ./scripts/run_windows_ci_diagnostics.ps1
+        run: ./scripts/run_windows_ci_diagnostics.ps1 -Part ${{ matrix.part }}
       - name: Save this job's Maven repository
         uses: ./.github/actions/maven-cache-save
       - name: Upload Windows Java diagnostics
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: windows-java-diagnostics
+          name: windows-java-diagnostics-${{ matrix.part }}
           retention-days: 14
           path: |
             target/ci-diagnostics
@@ -268,14 +295,17 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: local-ci-summary-windows-java
+          name: local-ci-summary-windows-java-${{ matrix.part }}
           path: target/local-ci/windows-java
           retention-days: 14
           if-no-files-found: warn
+      - name: Keep the coverage data with its report
+        shell: bash
+        run: cp target/jacoco.exec target/site/jacoco/
       - name: Upload JaCoCo coverage report
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: jacoco-coverage-report-windows
+          name: jacoco-coverage-report-windows-${{ matrix.part }}
           path: target/site/jacoco
           if-no-files-found: error
           retention-days: 7
@@ -283,6 +313,19 @@ jobs:
   desktop-smoke:
     needs: repository-checks
     if: ${{ needs.repository-checks.outputs.acceptance_required == 'true' }}
+    name: desktop-smoke (${{ matrix.part }})
+    # "races" runs the DESKTOP_RACE_METHODS classes once in full and then repeats their races.
+    # "rest" runs every other desktop class once.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: races
+            race-repeats: 1 2
+            maven-cache: ci-desktop-races
+          - part: rest
+            race-repeats: ''
+            maven-cache: ci-desktop-smoke
     runs-on: ubuntu-latest
     # Cover the 5-minute compile and 20-minute test budgets, plus setup/artifact upload.
     timeout-minutes: 28
@@ -297,7 +340,8 @@ jobs:
       - name: Set up Maven for this job
         uses: ./.github/actions/maven-setup
         with:
-          name: ci-desktop-smoke
+          name: ${{ matrix.maven-cache }}
+          seed: ci-desktop-smoke
       - name: Install display and font dependencies
         run: |
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,RUNNER_OS,RUNNER_ARCH python3 scripts/prefer_ubuntu_apt_mirror.py --install xvfb xauth openbox x11-utils fonts-dejavu-core fonts-noto-cjk fonts-thai-tlwg
@@ -306,11 +350,12 @@ jobs:
         timeout-minutes: 5
         run: ./mvnw -B -Dfmt.skip=true test-compile
       - name: Run Linux desktop smoke verification
-        # Run every desktop feature once, then repeat worker/EDT and window-lifecycle races.
+        # Run this part's desktop features once, then repeat worker/EDT and window-lifecycle races.
         timeout-minutes: 20
         env:
           LANG: C.UTF-8
           LC_ALL: C.UTF-8
+          RACE_REPEATS: ${{ matrix.race-repeats }}
         run: |
           # The desktop probes also use 2x scaling; keep their 1180x820 logical window visible.
           # Without -noreset the server restarts when the first xprop leaves and can refuse openbox.
@@ -336,9 +381,9 @@ jobs:
               cat target/desktop-smoke/window-manager.log
               exit 1
             fi
-            python3 scripts/run_local_ci.py --profile portable --group desktop --require-clean \
+            python3 scripts/run_local_ci.py --profile portable --group desktop --part ${{ matrix.part }} --require-clean \
               --summary-dir target/local-ci/portable-desktop/full
-            for attempt in 1 2; do
+            for attempt in $RACE_REPEATS; do
               python3 scripts/run_local_ci.py --profile portable --group desktop-races --require-clean \
                 --summary-dir "target/local-ci/portable-desktop/races-$attempt"
               mv target/desktop-smoke/races "target/desktop-smoke/races-$attempt"
@@ -350,7 +395,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: desktop-smoke
+          name: desktop-smoke-${{ matrix.part }}
           # Keep full-pass images and every repeat's machine-readable evidence.
           # A failed/cancelled run retains all images, including the unfinished races/ directory.
           path: |
@@ -366,7 +411,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: local-ci-summary-portable-desktop
+          name: local-ci-summary-portable-desktop-${{ matrix.part }}
           path: target/local-ci/portable-desktop
           retention-days: 14
           if-no-files-found: warn
