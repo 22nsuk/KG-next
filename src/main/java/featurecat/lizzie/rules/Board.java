@@ -1917,6 +1917,60 @@ public class Board {
     }
     restoreEnginePosition(leelaz, null, loadEngine, false, false);
   }
+
+  /**
+   * Restores the primary without the other engine of the pair, and reads only its answers. If the
+   * board changes before the primary has confirmed it, the new one follows. {@code settled} runs
+   * once, when the primary has confirmed the board or no restore can bring it there.
+   */
+  public void resendMoveToPrimaryAlone(Leelaz primary, Runnable settled) {
+    boolean queued = false;
+    try {
+      // In the queue even off the event thread: what navigation has queued starts from the board
+      // it found, so a restore of a later board must not overtake it.
+      synchronized (this) {
+        HistoryNavigationRestore restore =
+            KataGoRuntimeHelper.isBenchmarkEngineSyncSuppressed()
+                ? null
+                : prepareEnginePositionRestore(
+                    primary, null, null, false, false, false, null, null);
+        if (restore != null) {
+          HISTORY_RESTORE_EXECUTOR.execute(() -> restorePrimaryAlone(primary, restore, settled));
+          queued = true;
+        }
+      }
+    } finally {
+      if (!queued) settled.run();
+    }
+  }
+
+  private void restorePrimaryAlone(
+      Leelaz primary, HistoryNavigationRestore restore, Runnable settled) {
+    boolean again = false;
+    try {
+      boolean confirmed = !restore.execute() && !restore.skipSuccessfulDisposition;
+      synchronized (this) {
+        again =
+            !restore.capturedPrimaryIsCurrent()
+                && Lizzie.board == this
+                && isCapturedPrimaryReady(primary)
+                && Lizzie.capturePrimaryEngineGeneration(primary) == restore.primaryEngineGeneration;
+      }
+      if (confirmed && !again) restore.applySuccessfulDisposition();
+    } catch (RuntimeException failure) {
+      SwingUtilities.invokeLater(() -> showHistoryRestoreFailure(failure));
+    } finally {
+      if (!again) settled.run();
+    }
+    if (again) {
+      try {
+        resendMoveToPrimaryAlone(primary, settled);
+      } catch (RuntimeException failure) {
+        SwingUtilities.invokeLater(() -> showHistoryRestoreFailure(failure));
+      }
+    }
+  }
+
   public void resendMoveToEngineFromCurrentRoot(Leelaz leelaz) {
     if (KataGoRuntimeHelper.isBenchmarkEngineSyncSuppressed()) {
       return;
@@ -3639,6 +3693,13 @@ public class Board {
     }
   }
 
+  /**
+   * Brings the captured engines to the position that was current when it was created. It is the one
+   * place that decides whether what was captured still holds when its turn comes. Another selection
+   * of PRIMARY, board or position ends it, because whoever changed that restores the engine anew.
+   * Nobody does so for a changed komi, so the new one follows the commands. The handicap changes
+   * only with the board. Rules are not among the commands, so no choice of them is taken back.
+   */
   private static final class HistoryNavigationRestore {
     private final Board owner;
     private final Leelaz primaryEngine;
@@ -4452,11 +4513,31 @@ public class Board {
       PonderResume handback,
       Runnable confirmed) {
     if (engine == null) return;
-    Leelaz mirror = captureHistoryNavigationMirrorEngine(engine);
-    HistoryNavigationRestore restore;
+    runHistoryNavigationRestore(
+        prepareEnginePositionRestore(
+            engine,
+            captureHistoryNavigationMirrorEngine(engine),
+            fallbackMoves,
+            loadEngine,
+            isEngineGame,
+            fromRoot,
+            handback,
+            confirmed));
+  }
+
+  /** Captures the board now, for {@code engine} and {@code mirror}; null if they cannot take it. */
+  private HistoryNavigationRestore prepareEnginePositionRestore(
+      Leelaz engine,
+      Leelaz mirror,
+      ArrayList<Movelist> fallbackMoves,
+      boolean loadEngine,
+      boolean isEngineGame,
+      boolean fromRoot,
+      PonderResume handback,
+      Runnable confirmed) {
     synchronized (this) {
-      if (!submitOrdinaryEngineForwarding(engine, () -> true)) return;
-      if (handback != null && (!handback.isCurrent() || engine != Lizzie.leelaz)) return;
+      if (!submitOrdinaryEngineForwarding(engine, () -> true)) return null;
+      if (handback != null && (!handback.isCurrent() || engine != Lizzie.leelaz)) return null;
       boolean resumePonder = handback == null && engine.isPondering();
       Optional<ExactSnapshotEngineRestore.PreparedRestore> exact =
           fromRoot
@@ -4482,7 +4563,7 @@ public class Board {
           : engine.capturePositionRestoreForPonder(mirror, handback);
       if (position == null) {
         discard.run();
-        return;
+        return null;
       }
       Runnable disposition =
           loadEngine
@@ -4498,20 +4579,18 @@ public class Board {
             confirmed.run();
         });
       }
-      restore =
-          new HistoryNavigationRestore(
-              this,
-              engine,
-              mirror,
-              position,
-              exact.isEmpty(),
-              handback == null ? Lizzie.capturePrimaryEngineGeneration(engine) : handback.generation(),
-              komi,
-              commands,
-              discard,
-              disposition);
+      return new HistoryNavigationRestore(
+          this,
+          engine,
+          mirror,
+          position,
+          exact.isEmpty(),
+          handback == null ? Lizzie.capturePrimaryEngineGeneration(engine) : handback.generation(),
+          komi,
+          commands,
+          discard,
+          disposition);
     }
-    runHistoryNavigationRestore(restore);
   }
 
   private void replayMovesToEngine(Leelaz engine, ArrayList<Movelist> moves) {
