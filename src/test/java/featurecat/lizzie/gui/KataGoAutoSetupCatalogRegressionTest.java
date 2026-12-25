@@ -3,6 +3,8 @@ package featurecat.lizzie.gui;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -11,20 +13,35 @@ import com.sun.net.httpserver.HttpServer;
 import featurecat.lizzie.util.KataGoAutoSetupHelper;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.EngineStartupProgress;
+import featurecat.lizzie.gui.KataGoAutoSetupDialog.WeightSwitchDisplayState;
+import featurecat.lizzie.util.KataGoAutoSetupHelper.DownloadSession;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.EngineValidationResult;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.EngineValidationStatus;
+import featurecat.lizzie.util.KataGoAutoSetupHelper.RemoteWeightInfo;
+import featurecat.lizzie.util.KataGoAutoSetupHelper.SetupResult;
 import featurecat.lizzie.util.KataGoAutoSetupHelper.SetupSnapshot;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
 import java.awt.CardLayout;
 import java.awt.Cursor;
+import java.awt.GraphicsEnvironment;
+import java.awt.Rectangle;
+import java.awt.event.ActionEvent;
+import java.awt.event.FocusEvent;
+import java.awt.event.FocusListener;
+import java.awt.event.InputEvent;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
+import java.awt.event.MouseListener;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -32,17 +49,22 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.zip.GZIPOutputStream;
 import javax.swing.DefaultListModel;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
+import javax.swing.JComponent;
 import javax.swing.JLabel;
+import javax.swing.JList;
 import javax.swing.JPanel;
 import javax.swing.JProgressBar;
 import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
 import javax.swing.JToggleButton;
+import javax.swing.KeyStroke;
 import javax.swing.SwingUtilities;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -698,15 +720,634 @@ class KataGoAutoSetupCatalogRegressionTest {
     }
   }
 
+  /**
+   * The answer moves a downloaded official weight, here "listed", out of the custom weights. The
+   * window follows a weight the user picked. A row it selected itself gives way to a new default.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "mine-a, mine-b, mine-a, mine-b, true",
+    "mine-a, listed, mine-a, listed, false",
+    "listed, mine-b, listed, mine-b, true",
+    "listed,       , listed, mine-a, true",
+    "mine-a,       , mine-b, mine-b, true"
+  })
+  @SuppressWarnings("unchecked")
+  void answerKeepsOnlyACustomWeightTheUserPicked(
+      String current, String picked, String refreshed, String expected, boolean customTab)
+      throws Exception {
+    for (String mine : List.of("mine-a", "mine-b")) {
+      writeHeader(root.resolve(mine + ".bin"), mine);
+    }
+    writeHeader(root.resolve("listed.bin"), KataGoAutoSetupHelper.DEFAULT_TRANSFORMER_MODEL);
+    HeadlessRefreshDialog dialog = weightListDialog();
+    SetupSnapshot found = snapshot(root.resolve("mine-b.bin"));
+    for (String name : List.of("mine-a", "listed", current)) {
+      found = found.withActiveWeight(root.resolve(name + ".bin"));
+    }
+    found = found.scanWeightCatalog();
+    set(dialog, "snapshot", found);
+    var custom = (JToggleButton) get(dialog, "btnCustomWeightTab");
+    openCustomTab(dialog);
+    if (picked != null) {
+      var list = (KataGoAutoSetupDialog.ExactHitList<Object>) get(dialog, "weightCatalogList");
+      int row = found.weightCandidates.indexOf(root.resolve(picked + ".bin"));
+      SwingUtilities.invokeAndWait(() -> list.setSelectedIndex(row));
+    }
+    String before = picked == null ? current : picked;
+
+    try (WeightListServer server = new WeightListServer()) {
+      Thread request = requestWeightList(dialog, server);
+      assertEquals(root.resolve(before + ".bin"), selectedWeight(dialog), "before the answer");
+      set(dialog, "snapshot", found.withActiveWeight(root.resolve(refreshed + ".bin")));
+      onEventThread(KataGoAutoSetupDialog.class.getDeclaredMethod("renderLocalWeights"), dialog);
+      server.answer(1, request);
+    }
+
+    assertFalse(((List<?>) get(dialog, "remoteWeightInfos")).isEmpty());
+    assertEquals(root.resolve(expected + ".bin"), selectedWeight(dialog));
+    assertEquals(customTab, custom.isSelected(), "the tab that is open");
+  }
+
+  /** The first row, selected by the window itself, is a pick once the user comes back to it. */
+  @ParameterizedTest
+  @CsvSource({"mine-a, mine-b", "listed, listed"})
+  @SuppressWarnings("unchecked")
+  void answerKeepsTheFirstRowTheUserCameBackTo(String current, String refreshed) throws Exception {
+    for (String mine : List.of("mine-a", "mine-b", "mine-c")) {
+      writeHeader(root.resolve(mine + ".bin"), mine);
+    }
+    writeHeader(root.resolve("listed.bin"), KataGoAutoSetupHelper.DEFAULT_TRANSFORMER_MODEL);
+    HeadlessRefreshDialog dialog = weightListDialog();
+    SetupSnapshot found = snapshot(root.resolve("mine-b.bin"));
+    for (String name : List.of("mine-a", "listed", current)) {
+      found = found.withActiveWeight(root.resolve(name + ".bin"));
+    }
+    set(dialog, "snapshot", found.scanWeightCatalog());
+    var list = (KataGoAutoSetupDialog.ExactHitList<Object>) get(dialog, "weightCatalogList");
+
+    try (WeightListServer server = new WeightListServer()) {
+      server.answer(1, requestWeightList(dialog, server));
+      openCustomTab(dialog);
+      assertEquals(root.resolve("mine-a.bin"), selectedWeight(dialog), "selected by the window");
+      SwingUtilities.invokeAndWait(() -> list.setSelectedIndex(1));
+      assertEquals(root.resolve("mine-b.bin"), selectedWeight(dialog));
+      SwingUtilities.invokeAndWait(() -> list.setSelectedIndex(0));
+
+      // The weight in use changed, or a new file became the first row.
+      SetupSnapshot later =
+          found
+              .withActiveWeight(root.resolve("mine-c.bin"))
+              .withActiveWeight(root.resolve(refreshed + ".bin"))
+              .scanWeightCatalog();
+      set(dialog, "snapshot", later);
+      onEventThread(KataGoAutoSetupDialog.class.getDeclaredMethod("renderLocalWeights"), dialog);
+      server.answer(2, requestWeightList(dialog, server));
+    }
+
+    assertEquals(root.resolve("mine-a.bin"), selectedWeight(dialog));
+    assertTrue(((JToggleButton) get(dialog, "btnCustomWeightTab")).isSelected());
+  }
+
+  /** However the user takes the row that the window had selected, it is a pick from then on. */
+  @ParameterizedTest
+  @CsvSource({
+    "keys, mine-a, true", "home, mine-a, true", "import, mine-a, true",
+    "keys, listed, false", "home, listed, false", "import, listed, false"
+  })
+  @SuppressWarnings("unchecked")
+  void answerKeepsTheWindowsOwnRowOnceTheUserTakesIt(String how, String taken, boolean customTab)
+      throws Exception {
+    writeHeader(root.resolve("mine-a.bin"), "mine-a");
+    writeHeader(root.resolve("mine-b.bin"), "mine-b");
+    writeHeader(root.resolve("listed.bin"), KataGoAutoSetupHelper.DEFAULT_TRANSFORMER_MODEL);
+    Path file = root.resolve(taken + ".bin");
+    HeadlessRefreshDialog dialog = weightListDialog();
+    SetupSnapshot found =
+        snapshot(root.resolve("mine-b.bin")).withActiveWeight(file).scanWeightCatalog();
+    var list = (KataGoAutoSetupDialog.ExactHitList<Object>) get(dialog, "weightCatalogList");
+    if (how.equals("import")) {
+      CountDownLatch started = new CountDownLatch(1);
+      SwingUtilities.invokeAndWait(
+          () ->
+              dialog.startWeightImport(
+                  () -> {
+                    started.await();
+                    return new SetupWeightImport(file, found);
+                  },
+                  false));
+      Thread worker = (Thread) get(dialog, "activeWorkerThread");
+      started.countDown();
+      worker.join(5000L);
+      SwingUtilities.invokeAndWait(() -> {});
+    } else {
+      set(dialog, "snapshot", found);
+      openCustomTab(dialog);
+    }
+    assertEquals(file, selectedWeight(dialog));
+    if (how.equals("keys")) {
+      press(list, "ctrl SPACE");
+      assertEquals(null, selectedWeight(dialog), "the row was released");
+      press(list, "SPACE");
+    } else if (how.equals("home")) {
+      press(list, "HOME");
+    }
+    assertEquals(file, selectedWeight(dialog), "before the answer");
+
+    try (WeightListServer server = new WeightListServer()) {
+      Thread request = requestWeightList(dialog, server);
+      set(dialog, "snapshot", found.withActiveWeight(root.resolve("mine-b.bin")));
+      onEventThread(KataGoAutoSetupDialog.class.getDeclaredMethod("renderLocalWeights"), dialog);
+      server.answer(1, request);
+    }
+
+    assertEquals(file, selectedWeight(dialog));
+    assertEquals(
+        customTab, ((JToggleButton) get(dialog, "btnCustomWeightTab")).isSelected(), "the tab");
+  }
+
+  /** Two files can hold the same official model; its row stands for only one of them. */
+  @ParameterizedTest
+  @ValueSource(strings = {"mine-a", "default"})
+  @SuppressWarnings("unchecked")
+  void answerKeepsThePickedFileWhenAnotherHoldsTheSameModel(String current) throws Exception {
+    writeHeader(root.resolve("mine-a.bin"), "mine-a");
+    for (String name : List.of("default", "picked")) {
+      writeHeader(root.resolve(name + ".bin"), KataGoAutoSetupHelper.DEFAULT_TRANSFORMER_MODEL);
+    }
+    Path picked = root.resolve("picked.bin");
+    HeadlessRefreshDialog dialog = weightListDialog();
+    SetupSnapshot found = snapshot(picked);
+    for (String name : List.of("default", current)) {
+      found = found.withActiveWeight(root.resolve(name + ".bin"));
+    }
+    found = found.scanWeightCatalog();
+    set(dialog, "snapshot", found);
+    openCustomTab(dialog);
+    var list = (KataGoAutoSetupDialog.ExactHitList<Object>) get(dialog, "weightCatalogList");
+    int row = found.weightCandidates.indexOf(picked);
+    SwingUtilities.invokeAndWait(() -> list.setSelectedIndex(row));
+
+    try (WeightListServer server = new WeightListServer()) {
+      server.answer(1, requestWeightList(dialog, server));
+    }
+    var custom = (JToggleButton) get(dialog, "btnCustomWeightTab");
+    assertEquals(picked, selectedWeight(dialog));
+    assertTrue(custom.isSelected(), "the official row stands for the other file");
+
+    // The row follows the weight in use, and the selection follows the picked file.
+    Method render = KataGoAutoSetupDialog.class.getDeclaredMethod("renderLocalWeights");
+    for (String next : List.of("picked", "default")) {
+      set(dialog, "snapshot", found.withActiveWeight(root.resolve(next + ".bin")));
+      onEventThread(render, dialog);
+      assertEquals(picked, selectedWeight(dialog), next + " is in use");
+      assertEquals(next.equals("default"), custom.isSelected(), next + " is in use");
+    }
+  }
+
+  /** Before the scan has read the model names, no tab can be ruled out for a file. */
+  @Test
+  void selectingAFileWaitsForTheScanToChooseItsTab() throws Exception {
+    writeHeader(root.resolve("mine-a.bin"), "mine-a");
+    Path listed = root.resolve("listed.bin");
+    writeHeader(listed, KataGoAutoSetupHelper.DEFAULT_TRANSFORMER_MODEL);
+    HeadlessRefreshDialog dialog = weightListDialog();
+    SetupSnapshot found = snapshot(listed).withActiveWeight(root.resolve("mine-a.bin"));
+    set(dialog, "snapshot", found.scanWeightCatalog());
+    try (WeightListServer server = new WeightListServer()) {
+      server.answer(1, requestWeightList(dialog, server));
+    }
+    var official = (JToggleButton) get(dialog, "btnOfficialWeightTab");
+    official.setSelected(true);
+    set(dialog, "snapshot", found);
+
+    onEventThread(
+        KataGoAutoSetupDialog.class.getDeclaredMethod("selectLocalWeight", Path.class),
+        dialog,
+        listed);
+    assertTrue(official.isSelected(), "before the scan");
+
+    set(dialog, "snapshot", found.scanWeightCatalog());
+    onEventThread(KataGoAutoSetupDialog.class.getDeclaredMethod("renderLocalWeights"), dialog);
+    assertTrue(official.isSelected(), "after the scan");
+    assertEquals(listed, selectedWeight(dialog));
+  }
+
+  /** The message of a failed switch asks the user to press "Use this weight" again. */
+  @ParameterizedTest
+  @CsvSource({"mine-b, true", "listed, false"})
+  void failedWeightSwitchKeepsThePickedWeight(String name, boolean customTab) throws Exception {
+    String workingDirectory = System.getProperty("user.dir");
+    try (WeightListServer server = new WeightListServer()) {
+      Path picked = installWeights().resolve(name + ".bin.gz");
+      HeadlessRefreshDialog dialog = installedWeightDialog();
+      server.answer(1, requestWeightList(dialog, server));
+      onEventThread(
+          KataGoAutoSetupDialog.class.getDeclaredMethod("selectLocalWeight", Path.class),
+          dialog,
+          picked);
+
+      var current = (SetupSnapshot) get(dialog, "snapshot");
+      applySetup(dialog, current.withActiveWeight(picked), true, "failed");
+      server.answer(2, requestWeightList(dialog, server));
+      assertEquals(picked, selectedWeight(dialog));
+      assertEquals(
+          customTab, ((JToggleButton) get(dialog, "btnCustomWeightTab")).isSelected(), "the tab");
+    } finally {
+      System.setProperty("user.dir", workingDirectory);
+    }
+  }
+
+  /** Switching the backend, for example, applies the weight in use again, not the picked one. */
+  @ParameterizedTest
+  @CsvSource({"mine-b, failed", "mine-b,", ", failed"})
+  void otherSetupsLeaveThePickAlone(String name, String warning) throws Exception {
+    String workingDirectory = System.getProperty("user.dir");
+    try (WeightListServer server = new WeightListServer()) {
+      Path weights = installWeights();
+      Path picked = name == null ? null : weights.resolve(name + ".bin.gz");
+      HeadlessRefreshDialog dialog = installedWeightDialog();
+      openCustomTab(dialog);
+      // An earlier switch did apply a weight.
+      applySetup(dialog, (SetupSnapshot) get(dialog, "snapshot"), true, null);
+      onEventThread(
+          KataGoAutoSetupDialog.class.getDeclaredMethod("selectLocalWeight", Path.class),
+          dialog,
+          picked);
+
+      applySetup(dialog, (SetupSnapshot) get(dialog, "snapshot"), false, warning);
+      assertEquals(picked, get(dialog, "pickedWeight"));
+      server.answer(1, requestWeightList(dialog, server));
+      assertEquals(
+          picked == null ? weights.resolve("default.bin.gz") : picked, selectedWeight(dialog));
+    } finally {
+      System.setProperty("user.dir", workingDirectory);
+    }
+  }
+
+  /** An official model without a file is a pick as well; only its row can hold it. */
+  @ParameterizedTest
+  @ValueSource(strings = {"", "failed"})
+  void otherSetupsLeaveAModelWithoutAFileAlone(String warning) throws Exception {
+    String workingDirectory = System.getProperty("user.dir");
+    try (WeightListServer server = new WeightListServer()) {
+      installWeights();
+      HeadlessRefreshDialog dialog = installedWeightDialog();
+      server.answer(1, requestWeightList(dialog, server));
+      var list = (JList<?>) get(dialog, "weightCatalogList");
+      int row = list.getModel().getSize() - 1;
+      SwingUtilities.invokeAndWait(() -> list.setSelectedIndex(row));
+      assertNull(selectedWeight(dialog), "the model has no file");
+
+      SetupSnapshot current = (SetupSnapshot) get(dialog, "snapshot");
+      applySetup(dialog, current, false, warning.isEmpty() ? null : warning);
+      assertTrue(((JToggleButton) get(dialog, "btnOfficialWeightTab")).isSelected());
+      assertEquals(row, list.getSelectedIndex());
+      server.answer(2, requestWeightList(dialog, server));
+      assertEquals(row, list.getSelectedIndex());
+
+      // Leaving the tab gives the choice back to the window.
+      openCustomTab(dialog);
+      applySetup(dialog, (SetupSnapshot) get(dialog, "snapshot"), false, null);
+      assertEquals(current.activeWeightPath, selectedWeight(dialog));
+    } finally {
+      System.setProperty("user.dir", workingDirectory);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void appliedSetupLeavesTheChoiceToTheWindow(boolean applyingWeight) throws Exception {
+    String workingDirectory = System.getProperty("user.dir");
+    try (WeightListServer server = new WeightListServer()) {
+      Path weights = installWeights();
+      HeadlessRefreshDialog dialog = installedWeightDialog();
+      openCustomTab(dialog);
+      applySetup(dialog, (SetupSnapshot) get(dialog, "snapshot"), applyingWeight, null);
+      assertEquals(weights.resolve("default.bin.gz"), selectedWeight(dialog));
+
+      // The main window switches to an engine with another weight.
+      Path next = weights.resolve("mine-b.bin.gz");
+      SetupSnapshot switched = ((SetupSnapshot) get(dialog, "snapshot")).withActiveWeight(next);
+      set(dialog, "snapshot", switched);
+      set(dialog, "weightSwitchDisplayState", WeightSwitchDisplayState.active(switched));
+      server.answer(1, requestWeightList(dialog, server));
+      assertEquals(next, selectedWeight(dialog));
+    } finally {
+      System.setProperty("user.dir", workingDirectory);
+    }
+  }
+
+  /** Makes a portable app folder the working directory; default.bin.gz is the weight in use. */
+  private Path installWeights() throws Exception {
+    Path app = Files.createDirectory(root.resolve("app")).toRealPath();
+    Files.writeString(app.resolve(".lizzie-portable"), "");
+    Path weights = Files.createDirectory(app.resolve("weights"));
+    for (String[] weight :
+        new String[][] {
+          {"default", "mine-a"},
+          {"mine-b", "mine-b"},
+          {"listed", KataGoAutoSetupHelper.DEFAULT_TRANSFORMER_MODEL}
+        }) {
+      try (var out =
+          new GZIPOutputStream(Files.newOutputStream(weights.resolve(weight[0] + ".bin.gz")))) {
+        out.write((weight[1] + "\n15\n22\n19\n" + "0 ".repeat(9000)).getBytes("US-ASCII"));
+      }
+    }
+    System.setProperty("user.dir", app.toString());
+    return weights;
+  }
+
+  private static HeadlessRefreshDialog installedWeightDialog() throws Exception {
+    HeadlessRefreshDialog dialog = weightListDialog();
+    SetupSnapshot found = KataGoAutoSetupHelper.inspectLocalSetup().scanWeightCatalog();
+    set(dialog, "snapshot", found);
+    set(dialog, "weightSwitchDisplayState", WeightSwitchDisplayState.active(found));
+    set(dialog, "engineValidationResult", validation("1.17.0"));
+    onEventThread(KataGoAutoSetupDialog.class.getDeclaredMethod("renderSnapshot"), dialog);
+    return dialog;
+  }
+
+  /** The window's own steps around an engine switch, up to the scan that follows them. */
+  private static void applySetup(
+      HeadlessRefreshDialog dialog, SetupSnapshot target, boolean applyingWeight, String warning)
+      throws Exception {
+    var result =
+        SetupResult.class.getDeclaredConstructor(
+            SetupSnapshot.class, EngineData.class, int.class, String.class, boolean.class);
+    result.setAccessible(true);
+    onEventThread(
+        KataGoAutoSetupDialog.class.getDeclaredMethod(
+            "beginWeightSwitchDisplay", SetupSnapshot.class, boolean.class),
+        dialog,
+        target,
+        applyingWeight);
+    onEventThread(
+        KataGoAutoSetupDialog.class.getDeclaredMethod(
+            "finishSetupApplied",
+            SetupResult.class,
+            String.class,
+            String.class,
+            boolean.class,
+            boolean.class,
+            long.class),
+        dialog,
+        result.newInstance(target, new EngineData(), 0, "engine", false),
+        "done",
+        warning,
+        false,
+        false,
+        ((WeightSwitchDisplayState) get(dialog, "weightSwitchDisplayState")).token());
+    boolean[] scanned = new boolean[1];
+    for (int i = 0; i < 500 && !scanned[0]; i++) {
+      Thread.sleep(20);
+      SwingUtilities.invokeAndWait(
+          () -> {
+            try {
+              scanned[0] =
+                  ((SetupSnapshot) get(dialog, "snapshot")).weightCatalog != null
+                      && get(dialog, "catalogRefreshWorker") == null;
+            } catch (ReflectiveOperationException failure) {
+              throw new AssertionError(failure);
+            }
+          });
+    }
+    assertTrue(scanned[0], "the scan after the switch");
+  }
+
+  /**
+   * The answer moves the pressed file to the official tab, where the pointer is then on a weight
+   * that is not downloaded. The click still belongs to the file that was pressed.
+   */
+  @Test
+  @SuppressWarnings("unchecked")
+  void answerDuringAClickStartsNoOtherDownload() throws Exception {
+    String workingDirectory = System.getProperty("user.dir");
+    HeadlessRefreshDialog dialog = dialogWithListedSecond();
+    Path listed = root.resolve("listed.bin");
+    try (WeightListServer server = new WeightListServer()) {
+      installWeights(); // The folder that a download goes to.
+      mouse(dialog, MouseEvent.MOUSE_PRESSED, 1, false);
+      server.answer(1, requestWeightList(dialog, server));
+      var models = (List<RemoteWeightInfo>) get(dialog, "remoteWeightInfos");
+      server.offerDownloads(models);
+      mouse(dialog, MouseEvent.MOUSE_RELEASED, 1, false);
+      mouse(dialog, MouseEvent.MOUSE_CLICKED, 1, false);
+      SwingUtilities.invokeAndWait(() -> {});
+      assertEquals(listed, selectedWeight(dialog));
+      assertTrue(((JToggleButton) get(dialog, "btnOfficialWeightTab")).isSelected());
+      assertNull(get(dialog, "activeDownloadSession"), "no download starts");
+
+      // A whole click on the same place is one for the weight that is there now.
+      for (int event :
+          new int[] {
+            MouseEvent.MOUSE_PRESSED, MouseEvent.MOUSE_RELEASED, MouseEvent.MOUSE_CLICKED
+          }) {
+        mouse(dialog, event, 1, false);
+      }
+      var download = (DownloadSession) get(dialog, "activeDownloadSession");
+      var worker = (Thread) get(dialog, "activeWorkerThread");
+      assertNotNull(download, "the click starts the download");
+      assertTrue(server.downloading.tryAcquire(30, TimeUnit.SECONDS), "the download connects");
+      download.cancel();
+      worker.join(30_000);
+      SwingUtilities.invokeAndWait(() -> {});
+      assertEquals(List.of("/weights/" + models.get(1).modelName + ".bin.gz"), server.downloads);
+    } finally {
+      System.setProperty("user.dir", workingDirectory);
+    }
+  }
+
+  /** The release that ends a deselection is no choice of the row that the window selects. */
+  @Test
+  void answerWhileTheUserDeselectsIsNoPick() throws Exception {
+    HeadlessRefreshDialog dialog = dialogWithListedSecond();
+    var found = (SetupSnapshot) get(dialog, "snapshot");
+    try (WeightListServer server = new WeightListServer()) {
+      mouse(dialog, MouseEvent.MOUSE_PRESSED, 0, true);
+      assertNull(selectedWeight(dialog));
+      server.answer(1, requestWeightList(dialog, server));
+      mouse(dialog, MouseEvent.MOUSE_RELEASED, 0, true);
+      SwingUtilities.invokeAndWait(() -> {});
+      assertEquals(root.resolve("mine-a.bin"), selectedWeight(dialog));
+
+      set(dialog, "snapshot", found.withActiveWeight(root.resolve("mine-b.bin")));
+      server.answer(2, requestWeightList(dialog, server));
+      assertEquals(root.resolve("mine-b.bin"), selectedWeight(dialog));
+    }
+  }
+
+  /** Another window can take the release. The list must not wait for it for ever. */
+  @ParameterizedTest
+  @ValueSource(strings = {"focus lost", "mouse moved", "tab changed"})
+  void answerIsShownWhenTheReleaseIsLost(String next) throws Exception {
+    HeadlessRefreshDialog dialog = dialogWithListedSecond();
+    var list = (JList<?>) get(dialog, "weightCatalogList");
+    try (WeightListServer server = new WeightListServer()) {
+      mouse(dialog, MouseEvent.MOUSE_PRESSED, 1, false);
+      server.answer(1, requestWeightList(dialog, server));
+      assertTrue(
+          ((JToggleButton) get(dialog, "btnCustomWeightTab")).isSelected(),
+          "the rows stay while the button is down");
+      if (next.equals("focus lost")) {
+        SwingUtilities.invokeAndWait(
+            () -> {
+              for (FocusListener listener : list.getFocusListeners()) {
+                listener.focusLost(new FocusEvent(list, FocusEvent.FOCUS_LOST));
+              }
+            });
+      } else if (next.equals("mouse moved")) {
+        mouse(dialog, MouseEvent.MOUSE_MOVED, 0, false);
+      } else {
+        Class<?> mode = KataGoAutoSetupDialog.class.getDeclaredField("weightCatalogMode").getType();
+        onEventThread(
+            KataGoAutoSetupDialog.class.getDeclaredMethod("switchWeightCatalogMode", mode),
+            dialog,
+            mode.getEnumConstants()[0]);
+      }
+      assertTrue(((JToggleButton) get(dialog, "btnOfficialWeightTab")).isSelected());
+      Method key = list.getModel().getElementAt(0).getClass().getDeclaredMethod("stableKey");
+      key.setAccessible(true);
+      for (int row = 0; row < list.getModel().getSize(); row++) {
+        String shown = (String) key.invoke(list.getModel().getElementAt(row));
+        assertTrue(shown.startsWith("official:"), shown);
+      }
+      assertEquals(root.resolve("listed.bin"), selectedWeight(dialog));
+    }
+  }
+
+  /** The custom tab before the answer: mine-a, which is in use, then listed and mine-b. */
+  private HeadlessRefreshDialog dialogWithListedSecond() throws Exception {
+    writeHeader(root.resolve("mine-a.bin"), "mine-a");
+    writeHeader(root.resolve("mine-b.bin"), "mine-b");
+    writeHeader(root.resolve("listed.bin"), KataGoAutoSetupHelper.DEFAULT_TRANSFORMER_MODEL);
+    HeadlessRefreshDialog dialog = weightListDialog();
+    SetupSnapshot found = snapshot(root.resolve("mine-b.bin"));
+    for (String name : List.of("listed", "mine-a")) {
+      found = found.withActiveWeight(root.resolve(name + ".bin"));
+    }
+    found = found.scanWeightCatalog();
+    assertEquals(1, found.weightCandidates.indexOf(root.resolve("listed.bin")));
+    set(dialog, "snapshot", found);
+    openCustomTab(dialog);
+    return dialog;
+  }
+
+  /**
+   * The left button on the download column of a row. Swing's own mouse handling of a list needs a
+   * display, so without one this does what it does to the selection.
+   */
+  private static void mouse(HeadlessRefreshDialog dialog, int id, int row, boolean toggle)
+      throws Exception {
+    var list = (JList<?>) get(dialog, "weightCatalogList");
+    SwingUtilities.invokeAndWait(
+        () -> {
+          list.setSize(700, 400);
+          Rectangle cell = list.getCellBounds(row, row);
+          boolean display = !GraphicsEnvironment.isHeadless();
+          int modifiers = id == MouseEvent.MOUSE_PRESSED ? InputEvent.BUTTON1_DOWN_MASK : 0;
+          if (toggle && display) {
+            modifiers |= list.getToolkit().getMenuShortcutKeyMaskEx();
+          }
+          int button = id == MouseEvent.MOUSE_MOVED ? MouseEvent.NOBUTTON : MouseEvent.BUTTON1;
+          var event =
+              new MouseEvent(
+                  list, id, 0, modifiers, 660, cell.y + cell.height / 2, 1, false, button);
+          assertTrue(KataGoAutoSetupDialog.isWeightCatalogDownloadHit(660, list.getWidth()));
+          if (display) {
+            list.dispatchEvent(event);
+            return;
+          }
+          if (id == MouseEvent.MOUSE_PRESSED) {
+            list.setValueIsAdjusting(true);
+            if (toggle) {
+              list.removeSelectionInterval(row, row);
+            } else {
+              list.setSelectedIndex(row);
+            }
+          } else if (id == MouseEvent.MOUSE_RELEASED) {
+            list.setValueIsAdjusting(false);
+          }
+          for (MouseListener listener : list.getMouseListeners()) {
+            if (!listener.getClass().getName().startsWith("javax.swing.")) {
+              switch (id) {
+                case MouseEvent.MOUSE_PRESSED -> listener.mousePressed(event);
+                case MouseEvent.MOUSE_RELEASED -> listener.mouseReleased(event);
+                case MouseEvent.MOUSE_CLICKED -> listener.mouseClicked(event);
+                default -> ((MouseAdapter) listener).mouseMoved(event);
+              }
+            }
+          }
+        });
+  }
+
+  /** Runs what the list itself binds to the key. */
+  private static void press(JList<?> list, String key) throws Exception {
+    SwingUtilities.invokeAndWait(
+        () -> {
+          Object name =
+              list.getInputMap(JComponent.WHEN_FOCUSED).get(KeyStroke.getKeyStroke(key));
+          list.getActionMap()
+              .get(name)
+              .actionPerformed(new ActionEvent(list, ActionEvent.ACTION_PERFORMED, key));
+        });
+  }
+
+  private static void openCustomTab(HeadlessRefreshDialog dialog) throws Exception {
+    Class<?> mode = KataGoAutoSetupDialog.class.getDeclaredField("weightCatalogMode").getType();
+    Method tab = KataGoAutoSetupDialog.class.getDeclaredMethod("switchWeightCatalogMode", mode);
+    onEventThread(tab, dialog, mode.getEnumConstants()[1]);
+  }
+
+  private static Object selectedWeight(HeadlessRefreshDialog dialog) throws Exception {
+    Method selected = KataGoAutoSetupDialog.class.getDeclaredMethod("getSelectedLocalWeight");
+    selected.setAccessible(true);
+    return selected.invoke(dialog);
+  }
+
+  private static final List<HeadlessRefreshDialog> openDialogs = new ArrayList<>();
+
+  /** What closing the window does. The workers belong to the JVM, and other tests need them. */
+  @AfterEach
+  void closeDialogs() throws Exception {
+    for (HeadlessRefreshDialog dialog : openDialogs) {
+      onEventThread(KataGoAutoSetupDialog.class.getDeclaredMethod("cancelOwnedSetupTasks"), dialog);
+    }
+    openDialogs.clear();
+  }
+
+  @SuppressWarnings("unchecked")
   private static HeadlessRefreshDialog weightListDialog() throws Exception {
     HeadlessRefreshDialog dialog = unconstructedDialog();
+    openDialogs.add(dialog);
     initializeRefreshControls(dialog);
     set(dialog, "remoteWeightInfos", List.of());
     set(dialog, "lblWeightCatalogEmpty", new JFontLabel());
     set(dialog, "weightCatalogContentCards", new JPanel(new CardLayout()));
+    set(dialog, "weightCatalogActionCards", new JPanel(new CardLayout()));
     set(dialog, "selectedWeightActions", new JPanel());
     set(dialog, "weightCatalogScrollPane", new JScrollPane());
-    set(dialog, "weightCatalogModel", new DefaultListModel<>());
+    for (String name :
+        List.of("lblCurrentWeightStatus", "lblHumanSlStatus", "lblQuickAnalysisModelStatus")) {
+      var label = KataGoAutoSetupDialog.class.getDeclaredField(name).getType();
+      var constructor = label.getDeclaredConstructor();
+      constructor.setAccessible(true);
+      set(dialog, name, constructor.newInstance());
+    }
+    set(
+        dialog,
+        "benchmarkModelNotice",
+        new B11SpeedNoticePanel(Lizzie.resourceBundle, new JFontLabel().getFont()));
+    Class<?> benchmark =
+        KataGoAutoSetupDialog.class.getDeclaredField("benchmarkDisplayState").getType();
+    set(dialog, "benchmarkDisplayState", benchmark.getEnumConstants()[0]);
+    set(dialog, "benchmarkTransientStatus", "");
+    var model = new DefaultListModel<>();
+    set(dialog, "weightCatalogModel", model);
+    var list = (KataGoAutoSetupDialog.ExactHitList<Object>) get(dialog, "weightCatalogList");
+    SwingUtilities.invokeAndWait(() -> list.setModel(model));
+    onEventThread(
+        KataGoAutoSetupDialog.class.getDeclaredMethod("configureWeightCatalog"), dialog);
     Class<?> mode = KataGoAutoSetupDialog.class.getDeclaredField("weightCatalogMode").getType();
     set(dialog, "weightCatalogMode", mode.getEnumConstants()[0]);
     return dialog;
@@ -758,8 +1399,13 @@ class KataGoAutoSetupCatalogRegressionTest {
     private final List<CountDownLatch> held =
         List.of(new CountDownLatch(1), new CountDownLatch(1));
     private final AtomicInteger requests = new AtomicInteger();
+    private final Semaphore downloading = new Semaphore(0);
+    private final List<String> downloads = new CopyOnWriteArrayList<>();
+    private final CountDownLatch closed = new CountDownLatch(1);
     private final ExecutorService workers = Executors.newCachedThreadPool();
     private final HttpServer server;
+    private final String previousStrongest = System.getProperty("lizzie.katago.strongest.url");
+    private final String previousNetworks = System.getProperty("lizzie.katago.networks.url");
 
     private WeightListServer() throws IOException {
       server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -767,12 +1413,15 @@ class KataGoAutoSetupCatalogRegressionTest {
       server.createContext(
           "/",
           exchange -> {
-            if (exchange.getRequestURI().getPath().equals("/networks")) {
-              CountDownLatch answer = held.get(requests.getAndIncrement());
-              arrived.release();
+            String path = exchange.getRequestURI().getPath();
+            boolean download = path.startsWith("/weights/");
+            if (download || path.equals("/networks")) {
+              CountDownLatch answer = download ? closed : held.get(requests.getAndIncrement());
+              if (download) downloads.add(path);
+              (download ? downloading : arrived).release();
               try {
                 answer.await();
-              } catch (InterruptedException closed) {
+              } catch (InterruptedException stopped) {
                 Thread.currentThread().interrupt();
               }
             }
@@ -783,6 +1432,18 @@ class KataGoAutoSetupCatalogRegressionTest {
       String base = "http://127.0.0.1:" + server.getAddress().getPort();
       System.setProperty("lizzie.katago.strongest.url", base + "/strongest");
       System.setProperty("lizzie.katago.networks.url", base + "/networks");
+    }
+
+    /** Makes every download come here, where it is held until the test cancels it. */
+    private void offerDownloads(List<RemoteWeightInfo> weights) throws Exception {
+      Field url = RemoteWeightInfo.class.getDeclaredField("downloadUrl");
+      url.setAccessible(true);
+      for (RemoteWeightInfo weight : weights) {
+        url.set(
+            weight,
+            "http://127.0.0.1:%d/weights/%s.bin.gz"
+                .formatted(server.getAddress().getPort(), weight.modelName));
+      }
     }
 
     /** Answers the {@code number}th request and waits until its thread has published. */
@@ -796,10 +1457,16 @@ class KataGoAutoSetupCatalogRegressionTest {
     @Override
     public void close() {
       held.forEach(CountDownLatch::countDown);
-      System.clearProperty("lizzie.katago.strongest.url");
-      System.clearProperty("lizzie.katago.networks.url");
+      closed.countDown();
+      restoreProperty("lizzie.katago.strongest.url", previousStrongest);
+      restoreProperty("lizzie.katago.networks.url", previousNetworks);
       server.stop(0);
       workers.shutdownNow();
+    }
+
+    private static void restoreProperty(String name, String previous) {
+      if (previous == null) System.clearProperty(name);
+      else System.setProperty(name, previous);
     }
   }
 

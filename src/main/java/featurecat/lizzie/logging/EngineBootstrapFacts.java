@@ -7,7 +7,6 @@ import featurecat.lizzie.util.EngineThreadPolicy;
 import featurecat.lizzie.util.KataGoEngineLocation;
 import featurecat.lizzie.util.KataGoExperimentalBackendInstaller.Backend;
 import featurecat.lizzie.util.OsPlatform;
-import featurecat.lizzie.util.Utils;
 import featurecat.lizzie.util.katago.tuning.KataGoCommandSpec;
 import java.nio.file.Path;
 import java.util.List;
@@ -174,6 +173,16 @@ public final class EngineBootstrapFacts {
       EngineCommandVisibility visibility,
       boolean localLaunch,
       LaunchSpec launch) {
+    return fromLaunch(SharedCommand.of(command), purpose, visibility, localLaunch, launch);
+  }
+
+  /** {@code launch} only tells which program runs; every recorded text comes from {@code command}. */
+  public static EngineBootstrapFacts fromLaunch(
+      SharedCommand command,
+      String purpose,
+      EngineCommandVisibility visibility,
+      boolean localLaunch,
+      LaunchSpec launch) {
     try {
       return parseCommand(command, purpose, visibility, localLaunch, launch);
     } catch (RuntimeException | Error failure) {
@@ -235,22 +244,25 @@ public final class EngineBootstrapFacts {
   }
 
   private static EngineBootstrapFacts parseCommand(
-      String command,
+      SharedCommand command,
       String purpose,
       EngineCommandVisibility visibility,
       boolean localLaunch,
       LaunchSpec launch) {
-    List<String> parts = Utils.splitCommand(command == null ? "" : command);
+    List<String> parts = command.arguments();
     List<String> executableCommand = launch != null ? launch.getCommandParts() : parts;
     boolean localEngine = localLaunch && !EngineThreadPolicy.isRemoteManaged(executableCommand);
-    boolean bundled = localEngine && Config.isBundledKataGoCommand(command);
+    boolean bundled = localEngine && Config.isBundledKataGoCommand(command.text());
     String source = bundled ? SOURCE_BUNDLED : SOURCE_USER_CONFIGURED;
     Path executable =
         localEngine
             ? KataGoEngineLocation.bootstrapExecutable(
                 executableCommand, launch == null ? null : launch.getWorkingDirectory())
             : null;
-    String onnxProvider = commandOnnxProvider(parts, command, visibility);
+    String onnxProvider =
+        !visibility.isHidden() && command.holdsAccount()
+            ? accountCommandOnnxProvider(parts)
+            : commandOnnxProvider(parts, command.text(), visibility);
     // A configured provider alone cannot identify which local Unix installation ran.
     String backend =
         localEngine && !OsPlatform.isWindows() && executable == null
@@ -337,6 +349,18 @@ public final class EngineBootstrapFacts {
       return safeToken(matcher.group(1));
     }
     return null;
+  }
+
+  /**
+   * As {@link #commandOnnxProvider}, for a visible command that holds an account: only a name
+   * KG-next knows is recorded.
+   */
+  private static String accountCommandOnnxProvider(List<String> parts) {
+    String provider = overrideOnnxProvider(parts);
+    if (UNKNOWN.equals(provider)) {
+      return null;
+    }
+    return isOnnxExecutionProvider(provider) ? provider.toLowerCase(Locale.ROOT) : UNKNOWN;
   }
 
   private static String overrideOnnxProvider(List<String> parts) {

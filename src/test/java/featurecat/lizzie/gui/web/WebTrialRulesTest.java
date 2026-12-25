@@ -110,8 +110,9 @@ class WebTrialRulesTest {
   @ParameterizedTest
   @CsvSource({"true, true", "true, false", "false, true", "false, false"})
   void ordinaryTrialCaptureKeepsTheRecordedNoCaptureBranch(boolean ordinaryBranchExists,
-      boolean capturesNow) throws Exception {
+      boolean capturesNow, @TempDir Path directory) throws Exception {
     try (WebTrialTestFixture f = new WebTrialTestFixture(false)) {
+      Lizzie.config = ConfigTestHelper.createForTests(directory);
       String ordinary = ordinaryBranchExists ? "(;B[ab]C[capture])" : "";
       BoardHistoryList history = SGFParser.parseSgf(
           "(;SZ[19]AP[KG-next]KGCM[1]PL[B]" + (capturesNow ? "AB[ba]AW[aa]" : "AW[ba][aa]")
