@@ -896,6 +896,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
       tempcount = new ArrayList<Integer>();
       publishCurrentReadBoardDiagnosticsSnapshot();
     }
+    // The user pressed the button that empties the board, which also ends the synchronization.
     if (line.trim().equals("clearBoard")) {
       runOnEdtAndWait(() -> Lizzie.board.clear(false));
     }
@@ -913,7 +914,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
         if (boardWidth != Board.boardWidth || boardHeight != Board.boardHeight) {
           resetActiveSyncState();
           clearResumeState();
-          Lizzie.board.reopen(boardWidth, boardHeight);
+          Lizzie.board.reopenForReadBoard(boardWidth, boardHeight);
         } else {
           resetActiveSyncStateForReadBoardControlLine();
         }
@@ -1849,7 +1850,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
           int x = i % Board.boardWidth;
           if (((holdLastMove && m == 3) || m == 1) && !stones[Board.getIndex(x, y)].isBlack()) {
             if (stones[Board.getIndex(x, y)].isWhite()) {
-              clearBoardWithoutInvalidatingResumeState(false);
+              clearBoardWithoutInvalidatingResumeState();
               needReSync = true;
               needRefresh = true;
               break;
@@ -1868,7 +1869,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
           }
           if (((holdLastMove && m == 4) || m == 2) && !stones[Board.getIndex(x, y)].isWhite()) {
             if (stones[Board.getIndex(x, y)].isBlack()) {
-              clearBoardWithoutInvalidatingResumeState(false);
+              clearBoardWithoutInvalidatingResumeState();
               needReSync = true;
               needRefresh = true;
               break;
@@ -1889,7 +1890,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
 
           if (!holdLastMove && m == 3 && !stones[Board.getIndex(x, y)].isBlack()) {
             if (stones[Board.getIndex(x, y)].isWhite()) {
-              clearBoardWithoutInvalidatingResumeState(false);
+              clearBoardWithoutInvalidatingResumeState();
               needReSync = true;
               needRefresh = true;
               break;
@@ -1901,7 +1902,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
           }
           if (!holdLastMove && m == 4 && !stones[Board.getIndex(x, y)].isWhite()) {
             if (stones[Board.getIndex(x, y)].isBlack()) {
-              clearBoardWithoutInvalidatingResumeState(false);
+              clearBoardWithoutInvalidatingResumeState();
               needReSync = true;
               needRefresh = true;
               break;
@@ -2392,7 +2393,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
             resolvedRemoteContext,
             lastMoveSource);
     if (rebuildPolicy().shouldRebuildImmediatelyWithoutHistory(syncStartNode)) {
-      clearBoardWithoutInvalidatingResumeState(false);
+      clearBoardWithoutInvalidatingResumeState();
     }
     Lizzie.board.hasStartStone = false;
     Lizzie.board.startStonelist = new ArrayList<>();
@@ -3218,8 +3219,8 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
     return historyOverwriteSuppressionDepth > 0;
   }
 
-  private void clearBoardWithoutInvalidatingResumeState(boolean isEngineGame) {
-    runWithSuppressedHistoryOverwriteInvalidation(() -> Lizzie.board.clear(isEngineGame));
+  private void clearBoardWithoutInvalidatingResumeState() {
+    runWithSuppressedHistoryOverwriteInvalidation(() -> Lizzie.board.clearForReadBoard());
   }
 
   private void runOnEdtAndWait(Runnable action) {

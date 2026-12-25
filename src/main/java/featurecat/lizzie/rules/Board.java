@@ -959,26 +959,39 @@ public class Board {
    * @param size
    */
   public void reopen(int width, int height) {
-    reopen(width, height, false, true);
+    reopen(width, height, false, true, KeptKomi.NONE);
   }
 
-  /** Gives the board the size of the online game that is being followed, and goes on following. */
+  /** The same for the screen reader, which goes on reading its game. The komi of that game stays. */
+  public void reopenForReadBoard(int width, int height) {
+    reopen(width, height, false, true, KeptKomi.ANY);
+  }
+
+  /**
+   * Gives the board the size of the online game that is being followed, and goes on following. A komi
+   * that the user chose for that game stays.
+   */
   public void reopenForOnline(int width, int height) {
-    reopen(width, height, false, false);
+    reopen(width, height, false, false, KeptKomi.CHOSEN);
   }
 
   /**
    * Like {@link #reopen}, but only while the board has nothing to keep. The check and the change are
-   * one step, so a game that another thread has just loaded stays.
+   * one step, so a game that another thread has just loaded stays. So does a komi that no engine
+   * gave the board.
    *
    * @return whether the board was opened again
    */
   public boolean reopenIfEmpty(int width, int height) {
-    return reopen(width, height, true, true);
+    return reopen(width, height, true, true, KeptKomi.OWN);
   }
 
   private boolean reopen(
-      int width, int height, boolean onlyIfEmpty, boolean endsOnlineGame) {
+      int width,
+      int height,
+      boolean onlyIfEmpty,
+      boolean endsOnlineGame,
+      KeptKomi keptKomi) {
     width = (width >= 2) ? width : 19;
     height = (height >= 2) ? height : 19;
 
@@ -996,7 +1009,7 @@ public class Board {
       boardWidth = width;
       boardHeight = height;
       Zobrist.init();
-      forwarding = clearBoardState(false, endsOnlineGame);
+      forwarding = clearBoardState(false, endsOnlineGame, keptKomi);
       forceRefresh = true;
       forceRefresh2 = true;
     }
@@ -1018,7 +1031,7 @@ public class Board {
       forwarding =
           width == boardWidth && height == boardHeight
               ? clearBoardState(false)
-              : resizeOnlyBoard(width, height);
+              : resizeOnlyBoard(width, height, KeptKomi.NONE);
       game.accept(history);
     }
     forwarding.forward();
@@ -1027,14 +1040,15 @@ public class Board {
   public void reopenOnlyBoard(int width, int height) {
     EngineForwardingPlan forwarding;
     synchronized (this) {
-      forwarding = resizeOnlyBoard(width, height);
+      forwarding = resizeOnlyBoard(width, height, KeptKomi.NONE);
     }
     forwarding.forward();
   }
 
   /**
    * Gives the board this size only while it has nothing to keep. The check and the change are one
-   * step, so a game that another thread has just loaded stays.
+   * step, so a game that another thread has just loaded stays. So does a komi that no engine gave
+   * the board.
    *
    * @return the width and height of the board after that step
    */
@@ -1042,7 +1056,9 @@ public class Board {
     EngineForwardingPlan forwarding = EngineForwardingPlan.none();
     int[] size;
     synchronized (this) {
-      if (hasNothingToKeep()) forwarding = resizeOnlyBoard(width, height);
+      if (hasNothingToKeep()) {
+        forwarding = resizeOnlyBoard(width, height, KeptKomi.OWN);
+      }
       size = new int[] {boardWidth, boardHeight};
     }
     forwarding.forward();
@@ -1064,15 +1080,60 @@ public class Board {
         && !LizzieFrame.urlSgf;
   }
 
+  /**
+   * Whether the primary engine may give this board its own komi. The komi of a game stays, whether
+   * or not the file recorded one, and so does a komi that the user chose on an empty board.
+   */
+  public synchronized boolean takesEngineKomi() {
+    if (!hasNothingToKeep()) return false;
+    GameInfo info = history.getGameInfo();
+    return !info.isLoaded()
+        && !info.changedKomi
+        && !history.getStart().next(true).isPresent();
+  }
+
+  /**
+   * Gives the board this komi only while it takes one from an engine. The check and the change are
+   * one step, so the komi of a game that another thread has just loaded stays.
+   *
+   * @return the komi of the board after that step
+   */
+  public synchronized double takeEngineKomi(double komi) {
+    GameInfo info = getHistory().getGameInfo();
+    if (takesEngineKomi()) info.setKomi(komi);
+    return info.getKomi();
+  }
+
+  /** Which komi stays when the board is cleared, in place of the one that the engine gives it. */
+  private enum KeptKomi {
+    /** The cleared board is for another game. */
+    NONE,
+    /** Only one that the user chose. */
+    CHOSEN,
+    /** One that the user chose or that belongs to a loaded game. */
+    OWN,
+    /** Always, because the same game goes on. */
+    ANY;
+
+    private boolean keeps(GameInfo info) {
+      return switch (this) {
+        case NONE -> false;
+        case CHOSEN -> info.changedKomi;
+        case OWN -> info.changedKomi || info.isLoaded();
+        case ANY -> true;
+      };
+    }
+  }
+
   /** Called under the Board monitor. The caller forwards the plan after releasing it. */
-  private EngineForwardingPlan resizeOnlyBoard(int width, int height) {
+  private EngineForwardingPlan resizeOnlyBoard(int width, int height, KeptKomi keptKomi) {
     width = (width >= 2) ? width : 19;
     height = (height >= 2) ? height : 19;
     if (width == boardWidth && height == boardHeight) return EngineForwardingPlan.none();
     boardWidth = width;
     boardHeight = height;
     Zobrist.init();
-    EngineForwardingPlan forwarding = clearBoardState(false);
+    EngineForwardingPlan forwarding = clearBoardState(false, true, keptKomi);
     forceRefresh = true;
     forceRefresh2 = true;
     return forwarding;
@@ -5452,6 +5513,10 @@ public class Board {
     setSetupMode(false);
   }
 
+  private void endScoreOfReplacedGame() {
+    if (Lizzie.board == this && Lizzie.frame != null) Lizzie.frame.endScoreOfReplacedGame();
+  }
+
   private static void syncBoardDimensionsWithHistory(BoardHistoryList historyList) {
     if (historyList == null) {
       return;
@@ -5606,6 +5671,15 @@ public class Board {
     forwarding.forward();
   }
 
+  /** Clears the board for the screen reader, which reads the same game again. Its komi stays. */
+  public void clearForReadBoard() {
+    EngineForwardingPlan forwarding;
+    synchronized (this) {
+      forwarding = clearBoardState(false, true, KeptKomi.ANY);
+    }
+    forwarding.forward();
+  }
+
   /**
    * Clears board-owned state and runs deferred notifications without forwarding to the primary
    * engine. SGF loaders defer synchronization until their final snapshot is ready; contribution
@@ -5624,18 +5698,21 @@ public class Board {
    * execute {@link EngineForwardingPlan#forward()} after releasing the board monitor.
    */
   private EngineForwardingPlan clearBoardState(boolean isEngineGame) {
-    return clearBoardState(isEngineGame, true);
+    return clearBoardState(isEngineGame, true, KeptKomi.NONE);
   }
 
-  private EngineForwardingPlan clearBoardState(boolean isEngineGame, boolean endsOnlineGame) {
+  private EngineForwardingPlan clearBoardState(
+      boolean isEngineGame, boolean endsOnlineGame, KeptKomi keptKomi) {
     LizzieFrame.winrateGraph.resetMaxScoreLead();
     if (Lizzie.frame.readBoard != null) {
       Lizzie.frame.readBoard.firstSync = true;
     }
-    double komi = history.getGameInfo().getKomi();
+    GameInfo before = history.getGameInfo();
+    double komi = before.getKomi();
     isPkBoardKataB = false;
     isPkBoardKataW = false;
     Lizzie.frame.resetTitle();
+    endScoreOfReplacedGame();
     hasStartStone = false;
     startStonelist = new ArrayList<Movelist>();
     movelistwr.clear();
@@ -5644,15 +5721,15 @@ public class Board {
     if (!isEngineGame) {
       cleanedittemp();
       isPkBoard = false;
-      if (Lizzie.frame.readBoard != null
-          && Lizzie.frame.readBoard.process != null
-          && Lizzie.frame.readBoard.process.isAlive()) {
-        Lizzie.board.getHistory().getGameInfo().resetAllNoKomi();
-      } else {
-        if (Lizzie.leelaz != null) komi = Lizzie.leelaz.orikomi;
-        Lizzie.board.getHistory().getGameInfo().resetAllNoKomi();
+      GameInfo info = history.getGameInfo();
+      info.resetAllNoKomi();
+      if (keptKomi.keeps(before)) {
+        info.copyKomiOriginFrom(before);
+      } else if (Lizzie.leelaz != null) {
+        komi = Lizzie.leelaz.orikomi;
       }
-      if (Lizzie.leelaz == null) history.getGameInfo().setKomi(komi);
+      // An engine that is still being set up takes no command, so the board gets its komi here.
+      info.setKomi(komi);
       return EngineForwardingPlan.clearEngine(komi)
           .defer(this::notifyReadBoardHistoryOverwritten)
           .defer(() -> Lizzie.frame.clearKataEstimate())
@@ -6724,11 +6801,12 @@ public class Board {
     String playerTitle = Lizzie.frame.playerTitle;
     if (!transformRecordedBoard(type)) {
       AllMovelist moves = getAllMovelist(type);
-      double komi = history.getGameInfo().getKomi();
+      GameInfo before = history.getGameInfo();
       int startMoveNumber = hasStartStone ? startStonelist.size() : 0;
       clear(false);
       playAllMovelist(moves, startMoveNumber);
-      setKomi(komi);
+      setKomi(before.getKomi());
+      history.getGameInfo().copyKomiOriginFrom(before);
     }
     if (file != null) {
       LizzieFrame.curFile = file;
@@ -6769,14 +6847,11 @@ public class Board {
   private BoardHistoryList transformRecordedHistory(BoardHistoryNode root, SgfBoardTransform transform) {
     BoardHistoryList result = new BoardHistoryList(null);
     boolean exchange = transform.exchangesColors();
-    if (exchange) {
-      // A color-swapped diagram no longer represents the original players, result or handicap.
-      result.getGameInfo().setKomiNoMenu(history.getGameInfo().getKomi());
-    } else {
-      GameInfo info = history.getGameInfo().copyForSave();
-      info.clearEngineGameHistory();
-      result.setGameInfo(info);
-    }
+    GameInfo info = history.getGameInfo().copyForSave();
+    // A color-swapped diagram no longer represents the original players, result or handicap.
+    if (exchange) info.resetAllNoKomiNoUI();
+    else info.clearEngineGameHistory();
+    result.setGameInfo(info);
     result.restoreSessionRulesTarget(history.captureSessionRules());
     BoardHistoryList.TrialNumbering trial = editTrialNumbering();
     boolean normalizeTrial = trial != null && trial.appliesTo(root);
