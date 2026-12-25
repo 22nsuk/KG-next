@@ -280,7 +280,7 @@ public class Board {
     forceRefresh = false;
     forceRefresh2 = false;
     hasBigBranch = false;
-    history = new BoardHistoryList(BoardData.empty(boardWidth, boardHeight));
+    showHistory(new BoardHistoryList(BoardData.empty(boardWidth, boardHeight)));
     pendingAlignment = null;
     setSetupMode(false);
     if (isEngineGame) {
@@ -3246,7 +3246,7 @@ public class Board {
                   50,
                   0));
       fixedHandicapHistory.setGameInfo(gameInfo);
-      history = fixedHandicapHistory;
+      showHistory(fixedHandicapHistory);
       setSetupMode(false);
       hasStartStone = false;
       startStonelist = new ArrayList<Movelist>();
@@ -5309,16 +5309,16 @@ public class Board {
     }
     BoardHistoryList restored = snapshot.history.restore(
         snapshot.isPkBoard, Lizzie.config.matchAiMoves, Lizzie.config.matchAiPercentsPlayouts);
-    installHistory(restored);
     boardWidth = restored.getData().zobrist.width();
     boardHeight = restored.getData().zobrist.height();
     Zobrist.restoreTables(snapshot.zobristTables);
+    isPkBoard = snapshot.isPkBoard;
+    installHistory(restored);
     analysisMode = snapshot.analysisMode;
     // A foreground engine may have started since this offline edit/trial was captured.
     setSetupMode(snapshot.setupMode && EngineManager.isEmpty);
     hasBigBranch = snapshot.hasBigBranch;
     neverPassedInGame = snapshot.neverPassedInGame;
-    isPkBoard = snapshot.isPkBoard;
     isGameBoard = snapshot.isGameBoard;
     isPkBoardKataB = snapshot.isPkBoardKataB;
     isPkBoardKataW = snapshot.isPkBoardKataW;
@@ -5369,7 +5369,8 @@ public class Board {
       boardWidth = snapshot.boardWidth;
       boardHeight = snapshot.boardHeight;
       Zobrist.restoreTables(snapshot.zobristTables);
-      history = snapshot.history;
+      isPkBoard = snapshot.isPkBoard;
+      showHistory(snapshot.history);
       pendingAlignment = snapshot.pendingAlignment;
       analysisMode = snapshot.analysisMode;
       setSetupMode(snapshot.setupMode);
@@ -5377,7 +5378,6 @@ public class Board {
       forceRefresh2 = snapshot.forceRefresh2;
       hasBigBranch = snapshot.hasBigBranch;
       neverPassedInGame = snapshot.neverPassedInGame;
-      isPkBoard = snapshot.isPkBoard;
       isGameBoard = snapshot.isGameBoard;
       isPkBoardKataB = snapshot.isPkBoardKataB;
       isPkBoardKataW = snapshot.isPkBoardKataW;
@@ -5408,9 +5408,9 @@ public class Board {
 
   public void setHistory(BoardHistoryList newList) {
     synchronized (this) {
-      installHistory(newList);
       syncBoardDimensionsWithHistory(newList);
       syncBoardKataFlagsWithHistory(newList);
+      installHistory(newList);
     }
     notifyReadBoardHistoryOverwritten();
   }
@@ -5424,9 +5424,9 @@ public class Board {
         prepare.accept(history);
         resume = capturePonderForHistoryReplacement();
         cleanedittemp();
-        installHistory(newList);
         syncBoardDimensionsWithHistory(newList);
         syncBoardKataFlagsWithHistory(newList);
+        installHistory(newList);
         requireEngineAlignment(resume);
         restore = pendingAlignment;
       }
@@ -5440,21 +5440,32 @@ public class Board {
       BoardHistoryList newList, boolean pkBoard, boolean kataBoard,
       boolean pkBoardKataB, boolean pkBoardKataW) {
     synchronized (this) {
-      installHistory(newList);
       syncBoardDimensions(newList.getData().zobrist.width(), newList.getData().zobrist.height());
       isPkBoard = pkBoard;
       isKataBoard = kataBoard;
       isPkBoardKataB = pkBoardKataB;
       isPkBoardKataW = pkBoardKataW;
+      installHistory(newList);
     }
     notifyReadBoardHistoryOverwritten();
   }
 
-  /** Called under the Board monitor, before notifying readers of the completed replacement. */
+  /**
+   * Called under the Board monitor, before notifying readers of the completed replacement. The
+   * flags of an engine game must be set already: they decide how its moves are compared.
+   */
   private void installHistory(BoardHistoryList newList) {
     movelistRefreshEpoch++;
-    history = newList;
+    showHistory(newList);
     setSetupMode(false);
+  }
+
+  /** The only place that changes the displayed record; {@link #followHead} does the rest. */
+  private void showHistory(BoardHistoryList newList) {
+    if (history != null) history.setHeadListener(null);
+    history = newList;
+    newList.setHeadListener(this::followHead);
+    followHead(newList.getCurrentHistoryNode(), false);
   }
 
   private static void syncBoardDimensionsWithHistory(BoardHistoryList historyList) {
@@ -5924,7 +5935,6 @@ public class Board {
 
   /** Call this after moving to another node; playing a move has its own steps. */
   private void finishLocalHistoryNavigation() {
-    updateDisplayedLine(history);
     if (Lizzie.frame != null && Lizzie.frame.readBoard != null) {
       Lizzie.frame.readBoard.onLocalHistoryNavigation();
     }
@@ -6347,7 +6357,6 @@ public class Board {
   }
 
   private boolean refreshMovelist(MovelistRefreshRequest request) {
-    BoardHistoryNode displayed = request.refreshHistory.getCurrentHistoryNode();
     Stack<BoardHistoryNode> stack = new Stack<>();
     stack.push(request.refreshHistory.getStart());
     int processed = 0;
@@ -6363,11 +6372,6 @@ public class Board {
       }
       if (processed % 32 == 0) Thread.yield();
       if (processed % 128 == 0 && !sleepMovelistRefresh(1)) return false;
-    }
-    if (!request.isActive()) return false;
-    // The user may have moved to another variation during the pass.
-    if (request.refreshHistory.getCurrentHistoryNode() != displayed) {
-      updateDisplayedLine(request.refreshHistory);
     }
     return request.isActive();
   }
@@ -6418,6 +6422,19 @@ public class Board {
         for (int i = cur.numberOfChildren() - 1; i >= 0; i--)
           stack.push(cur.getVariations().get(i));
       }
+    }
+  }
+
+  /**
+   * Every change of the current position comes here: from {@link BoardHistoryList}, which reports
+   * each of its own, and from {@link #showHistory}. So callers never update the line themselves.
+   */
+  private void followHead(BoardHistoryNode current, boolean played) {
+    if (!played) {
+      updateDisplayedLine(history);
+    } else if (current.previous().orElseThrow().numberOfChildren() > 1) {
+      // The line changed only here. An ordinary new move has no sibling and needs nothing.
+      updateMovelist(current, new LineWalk(current, true, false));
     }
   }
 

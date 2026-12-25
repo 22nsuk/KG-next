@@ -10,11 +10,8 @@ import featurecat.lizzie.ExtraMode;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.MoveData;
 import featurecat.lizzie.gui.LizzieFrame;
-import java.lang.management.ManagementFactory;
-import java.lang.management.ThreadInfo;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -752,32 +749,26 @@ class BoardMoveListEqualVisitsTest {
       BoardHistoryNode start = board.getHistory().getStart();
       BoardHistoryNode main = addMove(start, 1);
       BoardHistoryNode variation = addMove(start, 2);
-      BoardHistoryNode last = addMove(start, 3);
-      for (BoardHistoryNode node : List.of(start, main, variation, last)) {
+      addMove(main, 3);
+      for (BoardHistoryNode node : List.of(start, main, variation)) {
         analyzeWith(node.getData(), secondary, "D4");
       }
-      board.getHistory().setHead(main);
       NodeInfo info = secondary ? start.nodeInfo2 : start.nodeInfo;
-      CountDownLatch completed = new CountDownLatch(1);
-      try (HeldPayload lastHeld = new HeldPayload(last)) {
-        board.setMovelistAll(completed::countDown);
-        awaitRefreshBlockedOn(last);
-        // The user picks the variation during the pass, so its line follows the pass.
-        board.getHistory().setHead(variation);
-        try (HeldPayload variationHeld = new HeldPayload(variation)) {
-          lastHeld.close();
-          awaitRefreshBlockedOn(variation);
-          synchronized (main.getData()) {
-            board.getHistory().setHead(main);
-            board.updateMovelist(main);
-            variationHeld.close();
-            // The next step of the refresh: it is past the variation.
-            awaitRefreshBlockedOn(main);
-            assertArrayEquals(new int[] {1, 1}, info.coords);
-          }
+      Thread firstMove = new Thread(() -> board.getHistory().setHead(variation));
+      synchronized (variation.getData()) {
+        firstMove.start();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (firstMove.getState() != Thread.State.BLOCKED && System.nanoTime() < deadline) {
+          Thread.sleep(1);
         }
+        assertSame(Thread.State.BLOCKED, firstMove.getState());
+        board.getHistory().setHead(main);
+        assertArrayEquals(new int[] {1, 1}, info.coords);
+        // From here on only the first move could write, and its line is not displayed any more.
+        assertSame(Thread.State.BLOCKED, firstMove.getState());
       }
-      assertTrue(completed.await(5, TimeUnit.SECONDS));
+      firstMove.join(TimeUnit.SECONDS.toMillis(5));
+      assertFalse(firstMove.isAlive());
       assertArrayEquals(new int[] {1, 1}, info.coords);
     }
   }
@@ -806,50 +797,6 @@ class BoardMoveListEqualVisitsTest {
       assertTrue(board.previousMove(false));
       assertArrayEquals(new int[] {2, 1}, first.nodeInfo.coords);
     }
-  }
-
-  /** Another thread holds the node's payload until this is closed. */
-  private static final class HeldPayload implements AutoCloseable {
-    private final CountDownLatch release = new CountDownLatch(1);
-
-    HeldPayload(BoardHistoryNode node) throws Exception {
-      CountDownLatch held = new CountDownLatch(1);
-      Thread holder = new Thread(() -> {
-        synchronized (node.getData()) {
-          held.countDown();
-          try {
-            release.await();
-          } catch (InterruptedException stopped) {
-            Thread.currentThread().interrupt();
-          }
-        }
-      });
-      holder.setDaemon(true);
-      holder.start();
-      assertTrue(held.await(5, TimeUnit.SECONDS));
-    }
-
-    @Override
-    public void close() {
-      release.countDown();
-    }
-  }
-
-  private static void awaitRefreshBlockedOn(BoardHistoryNode node) throws Exception {
-    int payload = System.identityHashCode(node.getData());
-    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-    while (System.nanoTime() < deadline) {
-      for (ThreadInfo thread : ManagementFactory.getThreadMXBean().dumpAllThreads(false, false)) {
-        if (thread.getThreadName().equals("lizzie-movelist-refresh")
-            && thread.getThreadState() == Thread.State.BLOCKED
-            && thread.getLockInfo().getIdentityHashCode() == payload) {
-          return;
-        }
-      }
-      Thread.sleep(1);
-    }
-    throw new AssertionError("the refresh did not wait for " + Arrays.toString(
-        node.getData().lastMove.orElseThrow()));
   }
 
   @ParameterizedTest
