@@ -50,6 +50,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
@@ -9576,76 +9577,124 @@ public class Leelaz {
   /** The same for a control that shows the new number already. */
   public boolean komiNoMenu(double komi) {
     if (!changeGameKomi(komi)) return false;
+    analyzeGameAnew();
+    return true;
+  }
+
+  public void analyzeGameAnew() {
     Lizzie.board.clearBestMovesAfter(Lizzie.board.getHistory().getStart());
     if (isPondering) ponder();
-    return true;
   }
 
   /**
-   * Gives the game and the engines that analyze it a komi. Returns false, and leaves the board as
-   * it is, if an engine takes no command now and nothing would tell it the komi afterwards.
+   * Gives the game and the engines that analyze it a komi. Returns false, and changes nothing, if
+   * an engine takes no command now and nothing would tell it the komi afterwards.
    */
   public boolean changeGameKomi(double komi) {
-    Board board = Lizzie.board;
-    GameInfo game = board.getHistory().getGameInfo();
-    double previous = game.getKomi();
-    while (true) {
-      Leelaz secondary = resolveDefaultCommandMirrorEngine();
-      boolean restored;
-      boolean secondaryRestored;
-      // A restore compares the board with what it sent under this lock before it ends. So it either
-      // sees the komi, or it is over here and the engine takes the command.
-      synchronized (board) {
-        game.setKomiNoMenu(komi);
-        restored = awaitsBoardRestore();
-        secondaryRestored = secondary != null && secondary.awaitsBoardRestore();
-      }
-      boolean told;
-      if (secondary != null && !restored && !secondaryRestored) {
-        told = tellKomi(komi, game, secondary);
-      } else {
-        // The engine without a restore goes first. If it refuses, the other must not get the komi.
-        told =
-            (restored || tellKomi(komi, game, null))
-                && (secondary == null
-                    || secondaryRestored
-                    || secondary.tellKomi(komi, game, null));
-        if (told && restored) tellKomi(komi, game, null);
-        if (told && secondaryRestored) secondary.tellKomi(komi, game, null);
-      }
-      if (told) return true;
-      // A restore that began in between brings the komi after all.
-      if ((!restored && awaitsBoardRestore())
-          || (secondary != null && !secondaryRestored && secondary.awaitsBoardRestore())) {
-        continue;
-      }
-      game.setKomiNoMenu(previous);
-      if (!rejectNewExclusiveWorkDuringGtpLease()
-          && (secondary == null || !secondary.rejectNewExclusiveWorkDuringGtpLease())) {
-        showExclusiveGtpConflictMessage();
-      }
-      return false;
-    }
+    return changeGameKomi(komi, false);
   }
 
-  private boolean tellKomi(double komi, GameInfo game, Leelaz copy) {
-    long admission =
-        admitStatefulOrdinaryCommands(
-            List.of("komi " + (komi == 0.0 ? "0" : komi)),
-            StatefulOrdinaryMutationKind.KOMI,
-            null,
-            null,
-            copy);
-    if (admission < 0L) return false;
-    publishCurrentStatefulOrdinaryAdmission(
-        StatefulOrdinaryMutationKind.KOMI,
-        admission,
-        () -> {
-          this.komi = (float) komi;
-          if (copy != null) copy.komi = (float) komi;
-          game.setKomiNoMenu(komi);
-        });
-    return true;
+  /** The same, and marks the komi as one that the user chose. */
+  public boolean chooseGameKomi(double komi) {
+    return changeGameKomi(komi, true);
+  }
+
+  private boolean changeGameKomi(double komi, boolean chosen) {
+    Leelaz secondary;
+    long admission;
+    do {
+      secondary = runningSecondaryEngine();
+      admission = new GameKomiChange(komi, chosen, secondary).admit();
+    } while (admission == GameKomiChange.ENGINES_CHANGED);
+    if (admission >= 0L) return true;
+    if (!rejectNewExclusiveWorkDuringGtpLease()
+        && (secondary == null || !secondary.rejectNewExclusiveWorkDuringGtpLease())) {
+      showExclusiveGtpConflictMessage();
+    }
+    return false;
+  }
+
+  /**
+   * A new komi for the game on the board. Each engine either takes the command now or gets the komi
+   * with the board later. The board gets it in the same step in which the engines have accepted, so
+   * no restore ever reads a komi that is refused.
+   */
+  private final class GameKomiChange {
+    private static final long REFUSED = -1L;
+    /** A restore began or ended in between, so another engine takes the command. */
+    private static final long ENGINES_CHANGED = -2L;
+
+    private final double komi;
+    private final boolean chosen;
+    private final Leelaz secondary;
+    private final Board board = Lizzie.board;
+    private final boolean restored = awaitsBoardRestore();
+    private final boolean secondaryRestored;
+
+    private GameKomiChange(double komi, boolean chosen, Leelaz secondary) {
+      this.komi = komi;
+      this.chosen = chosen;
+      this.secondary = secondary;
+      secondaryRestored = secondary != null && secondary.awaitsBoardRestore();
+    }
+
+    private long admit() {
+      Leelaz secondaryNow = secondaryRestored ? null : secondary;
+      long admission;
+      if (!restored) admission = tell(Leelaz.this, secondaryNow, this::acceptWith);
+      else if (secondaryNow != null) admission = tell(secondaryNow, null, this::acceptWith);
+      else admission = acceptWith(() -> 0L);
+      if (admission < 0L) return admission;
+      // One that is being restored may still take it, and then has it earlier.
+      if (restored) tell(Leelaz.this, null, null);
+      if (secondaryRestored) tell(secondary, null, null);
+      return admission;
+    }
+
+    /**
+     * A restore compares the board with what it sent under the lock of the board before it ends. So
+     * it either sees the komi, or it is over here and the engine takes the command.
+     */
+    private long acceptWith(java.util.function.LongSupplier admission) {
+      synchronized (board) {
+        if (enginesChanged()) return ENGINES_CHANGED;
+        long admitted = admission.getAsLong();
+        if (admitted < 0L) return enginesChanged() ? ENGINES_CHANGED : REFUSED;
+        GameInfo game = board.getHistory().getGameInfo();
+        // An engine that starts gives an empty board its own komi unless the user chose another.
+        if (chosen) game.changeKomi();
+        game.setKomiNoMenu(komi);
+        return admitted;
+      }
+    }
+
+    private boolean enginesChanged() {
+      return awaitsBoardRestore() != restored
+          || (secondary != null && secondary.awaitsBoardRestore() != secondaryRestored);
+    }
+
+    private long tell(
+        Leelaz engine,
+        Leelaz copy,
+        java.util.function.ToLongFunction<java.util.function.LongSupplier> acceptance) {
+      long admission =
+          engine.admitStatefulOrdinaryCommands(
+              List.of("komi " + (komi == 0.0 ? "0" : komi)),
+              StatefulOrdinaryMutationKind.KOMI,
+              null,
+              null,
+              copy,
+              acceptance);
+      if (admission < 0L) return admission;
+      engine.publishCurrentStatefulOrdinaryAdmission(
+          StatefulOrdinaryMutationKind.KOMI,
+          admission,
+          () -> {
+            engine.komi = (float) komi;
+            if (copy != null) copy.komi = (float) komi;
+          });
+      return admission;
+    }
   }
 
   /**
@@ -10172,18 +10221,23 @@ public class Leelaz {
                 ? resolveDefaultCommandMirrorEngine() : null;
     long admission =
         admitStatefulOrdinaryCommands(
-            commands, mutationKind, pdaUpdate, gamePdaUpdate, mirroredEngine);
+            commands, mutationKind, pdaUpdate, gamePdaUpdate, mirroredEngine, null);
     if (admission < 0L) rejectNewExclusiveWorkDuringGtpLease();
     return admission;
   }
 
-  /** Sends the commands to this engine and the given other one. Neither gets them if one refuses. */
+  /**
+   * Sends the commands to this engine and the given other one. Neither gets them if one refuses.
+   *
+   * @param acceptance runs the admission in a step of its own, before any output; may be null
+   */
   private long admitStatefulOrdinaryCommands(
       List<String> commands,
       StatefulOrdinaryMutationKind mutationKind,
       PdaUpdate pdaUpdate,
       GamePdaUpdate gamePdaUpdate,
-      Leelaz mirroredEngine) {
+      Leelaz mirroredEngine,
+      java.util.function.ToLongFunction<java.util.function.LongSupplier> acceptance) {
     List<String> capturedCommands = List.copyOf(commands);
     if (capturedCommands.isEmpty()) {
       throw new IllegalArgumentException("commands");
@@ -10256,8 +10310,10 @@ public class Leelaz {
                         gamePdaUpdate));
       }
     };
-    long admissionGeneration = pdaUpdate == null
-        ? admission.getAsLong() : pdaUpdate.admit(admission);
+    long admissionGeneration =
+        pdaUpdate != null ? pdaUpdate.admit(admission)
+            : acceptance != null ? acceptance.applyAsLong(admission)
+            : admission.getAsLong();
     if (pdaUpdate != null && pdaUpdate.result != null) {
       // Queue admission is complete; callbacks and physical output have not begun.
       pdaUpdate.result.complete(admissionGeneration >= 0L);
@@ -10268,7 +10324,7 @@ public class Leelaz {
             "Engine-game startup state batch was rejected before enqueue: "
                 + capturedCommands);
       }
-      return -1L;
+      return admissionGeneration;
     }
     if (capturedCommands.size() > 1) {
       afterStatefulOrdinaryPairAdmissionForTest();
@@ -13281,6 +13337,11 @@ public class Leelaz {
 
 
   private Leelaz resolveDefaultCommandMirrorEngine() {
+    return gtpCapableRestoreMirror(this, runningSecondaryEngine());
+  }
+
+  /** The engine beside this one, if this is the primary engine and the other has a process. */
+  private Leelaz runningSecondaryEngine() {
     if (Lizzie.config == null || !Lizzie.config.isDoubleEngineMode()) {
       return null;
     }
@@ -13291,10 +13352,7 @@ public class Leelaz {
     }
     // An engine that is off or still starting takes nothing yet. Its own start gives it its setup
     // and the position. The copy would fail, and cancel the command of the primary with it.
-    if (this == primaryEngine && secondaryEngine.outputStream != null) {
-      return gtpCapableRestoreMirror(this, secondaryEngine);
-    }
-    return null;
+    return this == primaryEngine && secondaryEngine.outputStream != null ? secondaryEngine : null;
   }
 
   public void loadSgf(Path sgfFile, Runnable afterConsumed) {
@@ -25370,12 +25428,19 @@ public class Leelaz {
     for (MoveData move : bestMoves) {
       maxPlayouts = Math.max(maxPlayouts, move.playouts);
     }
+    // In decimals, as the user typed it: 21.6% of 375 is 81, which doubles put slightly higher.
+    BigDecimal minPlayouts =
+        limitVisits
+            ? BigDecimal.valueOf(minVisitsPercent)
+                .multiply(BigDecimal.valueOf(maxPlayouts))
+                .movePointLeft(2)
+            : BigDecimal.ZERO;
     double minWinrate = bestMoves.get(0).winrate - diffWinrate;
     List<MoveData> candidates = new ArrayList<>();
     candidates.add(bestMoves.get(0));
     for (MoveData move : bestMoves.subList(1, bestMoves.size())) {
       if (move.winrate >= minWinrate
-          && (!limitVisits || move.playouts * 100.0 >= minVisitsPercent * maxPlayouts)) {
+          && BigDecimal.valueOf(move.playouts).compareTo(minPlayouts) >= 0) {
         candidates.add(move);
       }
     }

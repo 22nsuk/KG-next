@@ -920,6 +920,11 @@ public final class ExactSnapshotEngineRestore {
       return plan.unsupportedSetup;
     }
 
+    /** The komi that this restore gives the engine. */
+    public Optional<Double> komi() {
+      return Optional.ofNullable(plan.komi);
+    }
+
     public Completion execute() {
       if (!executed.compareAndSet(false, true)) {
         throw new IllegalStateException("Exact snapshot restore has already been executed");
