@@ -4,6 +4,7 @@ import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.GameInfo;
 import featurecat.lizzie.analysis.SyncDiagnosticsRecorder;
 import featurecat.lizzie.analysis.YikeSessionDiagnosticsSnapshot;
+import featurecat.lizzie.enginegame.EngineGameSnapshot;
 import featurecat.lizzie.logging.EngineObservation;
 import featurecat.lizzie.logging.ReadBoardObservation;
 import featurecat.lizzie.rules.Board;
@@ -1055,11 +1056,76 @@ public class OnlineDialog extends JDialog {
 
   /** Uses what a room sent, in the order it came, unless the user left the room. */
   private static void onRoomData(BooleanSupplier stillFollowed, Runnable update, Runnable close) {
-    SwingUtilities.invokeLater(
-        () -> {
-          if (stillFollowed.getAsBoolean()) update.run();
-          else close.run();
-        });
+    SwingUtilities.invokeLater(() -> useRoomData(stillFollowed, update, close));
+  }
+
+  private static void useRoomData(BooleanSupplier stillFollowed, Runnable update, Runnable close) {
+    if (!stillFollowed.getAsBoolean()) {
+      close.run();
+      return;
+    }
+    if (isUserGameStarting()) holdRoomData();
+    if (heldForGame == null) update.run();
+    // A periodic request is the same step each time, and one of them is enough later.
+    else heldForGame.putIfAbsent(update, () -> useRoomData(stillFollowed, update, close));
+  }
+
+  /**
+   * A game takes the board, or the move that it goes on from, before its engines are ready, and it
+   * may still fail to start. What the room sends meanwhile waits here. Event thread only, and null
+   * at any other time.
+   */
+  private static Map<Runnable, Runnable> heldForGame;
+
+  /**
+   * Follows the state of the engine game, which changes under a lock of that game. So this never
+   * waits, and the room is left or goes on in a later event.
+   */
+  public static void engineGameChanged(EngineGameSnapshot before, EngineGameSnapshot now) {
+    if (now.starting()) {
+      if (SwingUtilities.isEventDispatchThread()) holdRoomData();
+      else SwingUtilities.invokeLater(OnlineDialog::holdRoomData);
+    } else if (before.starting()) {
+      SwingUtilities.invokeLater(() -> releaseRoomData(now.playing()));
+    }
+  }
+
+  /**
+   * A game against the user has started or will not start. If it has left the room, what waited is
+   * dropped, and otherwise it is used, both in a later event.
+   */
+  static void userGameStartEnded() {
+    SwingUtilities.invokeLater(() -> releaseRoomData(false));
+  }
+
+  private static boolean isUserGameStarting() {
+    return Lizzie.frame != null && Lizzie.frame.isUserGameStarting();
+  }
+
+  private static void holdRoomData() {
+    if (heldForGame == null) heldForGame = new LinkedHashMap<>();
+  }
+
+  private static void releaseRoomData(boolean engineGameStarted) {
+    if (engineGameStarted) stopFollowing();
+    // The user can start another game before this event.
+    if (Lizzie.engineGame.current().starting()) return;
+    var held = heldForGame;
+    heldForGame = null;
+    if (held == null) return;
+    for (Runnable update : held.values()) {
+      try {
+        update.run();
+      } catch (RuntimeException unusable) {
+        // One packet that cannot be used does not take the others with it, as in events of their own.
+        unusable.printStackTrace();
+      }
+    }
+  }
+
+  /** Leaves the room, if one is followed, because the board now belongs to a game of the user. */
+  static void stopFollowing() {
+    if (LizzieFrame.urlSgf && LizzieFrame.onlineDialog != null) LizzieFrame.onlineDialog.stopSync();
   }
 
   private static void onSocketData(Socket socket, BooleanSupplier stillFollowed, Runnable update) {
@@ -1182,12 +1248,10 @@ public class OnlineDialog extends JDialog {
             + " formatBlank="
             + Utils.isBlank(format));
     if (!SwingUtilities.isEventDispatchThread()) {
-      SwingUtilities.invokeLater(
-          new Runnable() {
-            public void run() {
-              parseSgf(data, format, num, decode, first, stillCurrent);
-            }
-          });
+      onRoomData(
+          stillCurrent == null ? () -> true : stillCurrent,
+          () -> parseSgf(data, format, num, decode, first, stillCurrent),
+          () -> {});
       return false;
     }
     if (stillCurrent != null && !stillCurrent.getAsBoolean()) {
@@ -1234,7 +1298,10 @@ public class OnlineDialog extends JDialog {
         }
       } else {
         sgf = data;
-        Lizzie.frame.loadSgfStringAsync(sgf, 0, Lizzie.config.readKomi, false, null, stillCurrent);
+        // This is read on another thread, and a game can take the board meanwhile.
+        Lizzie.frame.loadSgfStringAsync(sgf, 0, Lizzie.config.readKomi, false, null,
+            () -> heldForGame == null && !isUserGameStarting()
+                && (stillCurrent == null || stillCurrent.getAsBoolean()));
         return false;
       }
     }
@@ -1796,9 +1863,10 @@ public class OnlineDialog extends JDialog {
 
   private void askPeriodically(int firstDelay) {
     BooleanSupplier stillFollowed = whileFollowing(type, yikeLiveSessionId);
+    Runnable ask = this::askForUpdates;
     schedule =
         online.scheduleAtFixedRate(
-            () -> onRoomData(stillFollowed, this::askForUpdates, () -> {}),
+            () -> onRoomData(stillFollowed, ask, () -> {}),
             firstDelay,
             refreshTime,
             TimeUnit.SECONDS);
@@ -4194,14 +4262,11 @@ public class OnlineDialog extends JDialog {
     Runnable update = decodeYikeUniteUpdate(env, request);
     if (update == null || request.page <= 0 || request.id <= 0) return;
     // Check where the UI and poller are mutated, after both the CEF worker and EDT queues.
-    Runnable publish = () -> {
-      if (!isStoped && !unitePollingComplete && type == YikeUrlInfo.TYPE_UNITE_ROOM
-          && roomId == sourceRoom && yikeLiveSessionId == sourceSession) {
-        update.run();
-      }
-    };
-    if (SwingUtilities.isEventDispatchThread()) publish.run();
-    else SwingUtilities.invokeLater(publish);
+    BooleanSupplier stillFollowed = () ->
+        !isStoped && !unitePollingComplete && type == YikeUrlInfo.TYPE_UNITE_ROOM
+            && roomId == sourceRoom && yikeLiveSessionId == sourceSession;
+    if (SwingUtilities.isEventDispatchThread()) useRoomData(stillFollowed, update, () -> {});
+    else onRoomData(stillFollowed, update, () -> {});
   }
 
   private record UniteRequest(long page, long id) {
