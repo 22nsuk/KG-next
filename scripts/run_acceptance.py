@@ -52,11 +52,13 @@ SCENARIOS = {
 # Robot then clicks beside it. A run only counts when openbox was there from start to end.
 DISPLAY_TOOLS = ("bash", "xvfb-run", "Xvfb", "xauth", "openbox", "xprop")
 WITH_WINDOW_MANAGER = """
+SECONDS=0
 openbox --sm-disable > "$1" 2>&1 &
 wm_pid=$!
 echo "$wm_pid" > "${1%.log}.pid"
 shift
-trap 'kill "$wm_pid" 2>/dev/null || true; wait "$wm_pid" 2>/dev/null || true' EXIT
+# A plain signal waits in openbox until the X server answers, and "wait" would wait with it.
+trap 'kill -KILL "$wm_pid" 2>/dev/null || true; wait "$wm_pid" 2>/dev/null || true' EXIT
 for attempt in {1..100}; do
   # The X server can be slow to answer xprop, so the 10 seconds include that wait.
   left=$((10 - SECONDS))
