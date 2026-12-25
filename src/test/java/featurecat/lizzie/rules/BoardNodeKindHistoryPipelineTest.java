@@ -1426,9 +1426,7 @@ class BoardNodeKindHistoryPipelineTest {
       BoardHistoryList history = Lizzie.board.getHistory();
       assertEquals(0.0, history.getGameInfo().getKomi(), 0.0001);
       assertFalse(
-          (boolean)
-              requireMethod(Leelaz.class, "shouldApplyInitialEngineKomiToCurrentGame")
-              .invoke(leelaz),
+          Lizzie.board.takesEngineKomi(),
           "engine startup must not overwrite a loaded handicap SGF komi after parsing.");
 
       leelaz.boardSizeForEngine(3, 3);
