@@ -35,6 +35,7 @@ class AutomaticRecordKeepingTest {
   @TempDir Path directory;
   private RulesLayerTestHarness rules;
   private Config config;
+  private final HeldFiles heldFiles = new HeldFiles();
   private HoldingFrame frame;
   private File previousCurFile;
 
@@ -54,7 +55,7 @@ class AutomaticRecordKeepingTest {
     try {
       SgfSaveTestSupport.awaitPending();
     } finally {
-      for (int index : new int[] {1, 2}) release(index);
+      heldFiles.releaseAll();
       LizzieFrame.curFile = previousCurFile;
       if (rules != null) rules.close();
     }
@@ -95,8 +96,7 @@ class AutomaticRecordKeepingTest {
     start(1);
     play("NEW");
     assertTrue(frame.saveAutoGame(1));
-    release(1);
-    frame.held = List.of();
+    release();
     assertTrue(frame.saveAutoGame(1));
     assertTrue(files().get("autoGame1.sgf").contains("NEW"));
     assertKept("FIRST", "SECOND");
@@ -122,9 +122,7 @@ class AutomaticRecordKeepingTest {
     start(1, 2);
     play("NEW");
     assertFalse(frame.saveAutoGame(1));
-    release(1);
-    release(2);
-    frame.held = List.of();
+    release();
     assertTrue(frame.saveAutoGame(1), "closing again works once the files are free");
     assertKept("FIRST", "SECOND", "NEW");
   }
@@ -499,11 +497,8 @@ class AutomaticRecordKeepingTest {
     begin(
         new String[0],
         () -> {
-          for (int index : held) {
-            assertTrue(record(index).toFile().setReadable(false, false));
-            assertFalse(Files.isReadable(record(index)), "needs a user without all rights");
-          }
-          frame.held = held.stream().map(this::record).toList();
+          for (int index : held) heldFiles.hold(record(index));
+          frame.held = heldFiles.toRefuse();
         });
   }
 
@@ -513,7 +508,7 @@ class AutomaticRecordKeepingTest {
 
   private void begin(String[] args, Setup setup) throws Exception {
     SgfSaveTestSupport.awaitPending();
-    for (int index : new int[] {1, 2}) release(index);
+    heldFiles.releaseAll();
     config.saveBoard = new JSONObject(Files.readString(directory.resolve("save/save")));
     config.saveBoardConfig = config.saveBoard.getJSONObject("save");
     Lizzie.board.setHistory(new BoardHistoryList(BoardData.empty(5, 5)));
@@ -537,8 +532,9 @@ class AutomaticRecordKeepingTest {
     return directory.resolve("save/autoGame" + index + ".sgf");
   }
 
-  private void release(int index) {
-    record(index).toFile().setReadable(true);
+  private void release() throws IOException {
+    heldFiles.releaseAll();
+    frame.held = List.of();
   }
 
   private void assertKept(String... contents) throws IOException {
@@ -596,7 +592,7 @@ class AutomaticRecordKeepingTest {
 
     @Override
     public boolean loadFile(File file, boolean fromTemp, boolean showHint) {
-      if (!file.canRead()) return false;
+      if (!Files.isReadable(file.toPath())) return false;
       if (super.loadFile(file, fromTemp, showHint)) return true;
       loadedSgf = null;
       return false;
