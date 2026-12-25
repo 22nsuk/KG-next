@@ -1929,6 +1929,148 @@ public class Leelaz {
     return shown[0];
   }
 
+  /**
+   * Turns the breadth off for a game. The current value is asked for in front of the change, so the
+   * engine itself says what to bring back, even when its first read or an edit is unanswered.
+   */
+  public void turnOffBreadthForGame() {
+    ReaderStreamBinding binding = currentReaderStreamBinding();
+    GameBreadth breadth = new GameBreadth(binding);
+    synchronized (binding) {
+      GameBreadth previous = binding.gameBreadth;
+      if (previous != null && previous.stage != GameBreadth.Stage.COMING_BACK) {
+        previous.gameOver = false; // Still off after the last game, with its value kept.
+        return;
+      }
+      // Kept if the engine refuses the question.
+      breadth.before = confirmedAnalysisWideRootNoise();
+      binding.gameBreadth = breadth;
+    }
+    boolean sent =
+        sendCommandWithAdmission(
+                "kata-get-param analysisWideRootNoise",
+                false, null, () -> recordBreadthBeforeGame(breadth), false, binding)
+            && sendCommandWithAdmission(
+                "kata-set-param analysisWideRootNoise 0", false, null, breadth, false, binding);
+    if (sent) {
+      wrn = 0;
+    } else {
+      breadth.forget();
+    }
+  }
+
+  /** Brings back the breadth that the last game turned off in this process, once it is known. */
+  public void restoreBreadthAfterGame() {
+    ReaderStreamBinding binding = readerStreamBinding;
+    if (binding == null) return;
+    GameBreadth breadth;
+    synchronized (binding) {
+      breadth = binding.gameBreadth;
+      if (breadth == null) return;
+      breadth.gameOver = true;
+    }
+    breadth.bringBackIfReady();
+  }
+
+  /** The breadth stays as the game left it; no later game brings the earlier one back. */
+  public void keepBreadthOfGame() {
+    ReaderStreamBinding binding = readerStreamBinding;
+    if (binding == null) return;
+    synchronized (binding) {
+      binding.gameBreadth = null;
+    }
+  }
+
+  private void recordBreadthBeforeGame(GameBreadth breadth) {
+    if (isCurrentCommandResponseError()) return;
+    try {
+      double value = Double.parseDouble(gtpResponsePayload(rawCommandResponseLine()));
+      synchronized (breadth.binding) {
+        if (Double.isFinite(value)) breadth.before = value;
+      }
+    } catch (NumberFormatException invalid) {
+      // Keeps the value confirmed before the game.
+    }
+  }
+
+  /**
+   * The breadth one game turned off in one process, until it is back or someone else sets another.
+   * It also answers the two commands that change it. Guarded by {@code binding}.
+   */
+  private final class GameBreadth implements Runnable {
+    private enum Stage {
+      ASKED,
+      WRITTEN,
+      OFF,
+      COMING_BACK
+    }
+
+    private final ReaderStreamBinding binding;
+    private Stage stage = Stage.ASKED;
+    private Double before;
+    private boolean gameOver;
+
+    private GameBreadth(ReaderStreamBinding binding) {
+      this.binding = binding;
+    }
+
+    private void forget() {
+      synchronized (binding) {
+        if (binding.gameBreadth == this) binding.gameBreadth = null;
+      }
+    }
+
+    @Override
+    public void run() {
+      double value;
+      synchronized (binding) {
+        if (binding.gameBreadth != this) return;
+        if (isCurrentCommandResponseError()) {
+          binding.gameBreadth = null;
+          return;
+        }
+        if (stage == Stage.COMING_BACK) {
+          binding.gameBreadth = null;
+          value = before;
+        } else {
+          stage = Stage.OFF;
+          value = 0;
+        }
+      }
+      if (value == 0) {
+        bringBackIfReady();
+      } else {
+        SwingUtilities.invokeLater(() -> showBreadthAfterGame(value));
+      }
+    }
+
+    private void bringBackIfReady() {
+      double value;
+      synchronized (binding) {
+        if (binding.gameBreadth != this || !gameOver || stage != Stage.OFF) return;
+        if (before == null || before == 0) {
+          binding.gameBreadth = null;
+          return;
+        }
+        stage = Stage.COMING_BACK;
+        value = before;
+      }
+      if (sendCommandWithAdmission(
+          "kata-set-param analysisWideRootNoise " + value, false, null, this, false, binding)) {
+        wrn = value;
+      } else {
+        forget();
+      }
+    }
+  }
+
+  private void showBreadthAfterGame(double value) {
+    Lizzie.runIfPrimaryEngine(this, Lizzie.capturePrimaryEngineGeneration(this), () -> {
+      Double now = confirmedAnalysisWideRootNoise();
+      if (now != null && now == value) Lizzie.frame.showBreadthAfterGame(value);
+    });
+  }
+
   private static Double observedConditionValue(AnalysisConditionObservation observation) {
     return observation == null ? null : observation.value();
   }
@@ -2018,6 +2160,15 @@ public class Leelaz {
       if (condition != null) {
         setAnalysisCondition(
             binding, condition, new AnalysisConditionObservation(command.provenanceToken, null));
+        if (condition == AnalysisCondition.WRN && parameterWrite && binding.gameBreadth != null) {
+          if (command.handler == binding.gameBreadth) {
+            if (binding.gameBreadth.stage == GameBreadth.Stage.ASKED) {
+              binding.gameBreadth.stage = GameBreadth.Stage.WRITTEN;
+            }
+          } else if (binding.gameBreadth.stage != GameBreadth.Stage.ASKED) {
+            binding.gameBreadth = null; // A value set during or after the game stays.
+          }
+        }
       } else if (verb.equals("kata-set-params")) {
         // A name anywhere in the payload counts, so malformed JSON can only forget too much.
         AnalysisConditionObservation unknown =
@@ -5609,6 +5760,7 @@ public class Leelaz {
     private volatile AnalysisConditionObservation provenanceKomi;
     private volatile AnalysisConditionObservation provenancePda;
     private volatile AnalysisConditionObservation provenanceWrn;
+    private GameBreadth gameBreadth;
     /** Guarded by {@code parameterReadLock}. */
     private boolean analysisParametersAsked;
     private volatile Object analysisSettingsToken = new Object();

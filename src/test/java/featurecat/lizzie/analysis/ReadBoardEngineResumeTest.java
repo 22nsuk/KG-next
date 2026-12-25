@@ -2370,10 +2370,10 @@ class ReadBoardEngineResumeTest {
       Lizzie.config.chkKataEngineWRN = true;
       harness.leelaz.isKatago = true;
       harness.leelaz.wrn = 0.04;
-      setField(harness.frame, "WRNStatusBeforeGame", true);
+      setField(harness.frame, "breadthOffEngines", List.of(harness.leelaz));
 
       harness.readBoard.parseLine("play>black>5 1000 0");
-      assertFalse(getBooleanField(harness.frame, "WRNStatusBeforeGame"));
+      assertNull(getField(harness.frame, "breadthOffEngines"));
 
       if (uncheckAfterPlay) {
         chkWRN.setSelected(false);

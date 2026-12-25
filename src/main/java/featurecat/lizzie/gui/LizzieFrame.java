@@ -103,6 +103,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 import javax.imageio.ImageIO;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
@@ -618,7 +619,8 @@ public class LizzieFrame extends JFrame {
   public boolean ponderStatusBeforeScore = false;
   private KeyListener gtpShortKey;
 
-  private boolean WRNStatusBeforeGame = false;
+  /** The engines whose breadth the current analysis game turned off; null without such a game. */
+  private List<Leelaz> breadthOffEngines;
 
   public static String allowcoords = "";
   public static String avoidcoords = "";
@@ -18190,33 +18192,43 @@ public class LizzieFrame extends JFrame {
   /** Human analysis games only; no other game changes the breadth of the foreground engine. */
   public void clearWRNforGame() {
     if (isAnaPlayingAgainstLeelaz && Lizzie.config.disableWRNInGame) {
-      WRNStatusBeforeGame = Lizzie.config.chkKataEngineWRN;
-      menu.chkWRN.setSelected(false);
-      menu.txtWRN.setEnabled(false);
-      Lizzie.config.chkKataEngineWRN = false;
       if (Lizzie.leelaz.isKatago) {
-        Lizzie.leelaz.wrn = 0;
-        Lizzie.leelaz.sendCommand("kata-set-param analysisWideRootNoise 0");
+        menu.chkWRN.setSelected(false);
+        menu.txtWRN.setEnabled(false);
+        Lizzie.config.chkKataEngineWRN = false;
       }
+      Leelaz second = Lizzie.config.isDoubleEngineMode() ? Lizzie.leelaz2 : null;
+      breadthOffEngines =
+          Stream.of(Lizzie.leelaz, second)
+              .filter(engine -> engine != null && engine.isKatago)
+              .distinct()
+              .toList();
+      breadthOffEngines.forEach(Leelaz::turnOffBreadthForGame);
     }
   }
 
   public void discardWRNRestoreSnapshot() {
-    WRNStatusBeforeGame = false;
+    if (breadthOffEngines != null) breadthOffEngines.forEach(Leelaz::keepBreadthOfGame);
+    breadthOffEngines = null;
   }
 
+  /** Each engine gets its own value back, whichever one is in front by now. */
   public void restoreWRN() {
-    if (WRNStatusBeforeGame) {
-      java.util.OptionalDouble applied = KataAnalysisParameter.WRN.parse(Lizzie.config.txtKataEngineWRN);
-      if (applied.isEmpty()) return;
-      double wrn = applied.getAsDouble();
-      if (Lizzie.leelaz.isKatago) {
-        Lizzie.leelaz.sendCommand("kata-set-param analysisWideRootNoise " + wrn);
-        Lizzie.leelaz.wrn = wrn;
-      }
+    List<Leelaz> engines = breadthOffEngines;
+    breadthOffEngines = null;
+    if (engines != null) engines.forEach(Leelaz::restoreBreadthAfterGame);
+  }
+
+  /** Shows the breadth of the foreground engine again; an unfinished input stays as it is. */
+  public void showBreadthAfterGame(double wrn) {
+    Lizzie.config.chkKataEngineWRN = true;
+    var remembered = KataAnalysisParameter.WRN.parse(Lizzie.config.txtKataEngineWRN);
+    if (remembered.isPresent() && remembered.getAsDouble() == wrn) {
       menu.chkWRN.setSelected(true);
-      menu.txtWRN.setEnabled(true);
-      Lizzie.config.chkKataEngineWRN = true;
+      menu.refreshBreadthAdmission();
+    } else {
+      Lizzie.config.txtKataEngineWRN = String.valueOf(wrn);
+      menu.setUseWrn(true, String.valueOf(wrn));
     }
   }
 

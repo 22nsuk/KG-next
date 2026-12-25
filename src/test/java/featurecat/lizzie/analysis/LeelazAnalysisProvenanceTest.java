@@ -226,6 +226,9 @@ class LeelazAnalysisProvenanceTest {
       env.reply(readback, "{\"value\":0.5,\"configuredValue\":\"0.5\"}");
       assertEquals(0.5, env.source().wrn());
       assertEquals(0.5, env.engine.confirmedAnalysisWideRootNoise());
+      env.reply(env.raw("kata-set-params {\"playoutDoublingAdvantage\":2}"), "");
+      assertNull(env.engine.confirmedPda(), "the same holds for the aggressiveness");
+      assertEquals(0.5, env.engine.confirmedAnalysisWideRootNoise());
       env.reply(env.raw("kata-get-param-state analysisWideRootNoise"), "{}");
       assertNull(env.source().wrn(), "an unreadable state is not a value");
     }
