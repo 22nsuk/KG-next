@@ -896,8 +896,9 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
       tempcount = new ArrayList<Integer>();
       publishCurrentReadBoardDiagnosticsSnapshot();
     }
+    // The user pressed the button that empties the board, which also ends the synchronization.
     if (line.trim().equals("clearBoard")) {
-      runOnEdtAndWait(() -> Lizzie.board.clearForReadBoard());
+      runOnEdtAndWait(() -> Lizzie.board.clear(false));
     }
     if (line.startsWith("start")) {
       invalidateAcceptedTrackingEvidence(ReadBoardTrackingEligibilityAdapter.Reason.FIRST_FRAME);

@@ -401,22 +401,32 @@ class EngineManagerKomiSwitchTest {
 
   /** The screen reader clears the board to read the same game again. */
   @ParameterizedTest
-  @CsvSource({
-    "clearBoard, recorded, 0.5", "clearBoard, chosen, 4.5",
-    "start 13 13, recorded, 0.5", "start 13 13, chosen, 4.5"
-  })
-  void theKomiStaysWhenTheScreenReaderClearsTheBoard(String line, String held, double komi)
-      throws Exception {
+  @CsvSource({"recorded, 0.5", "chosen, 4.5"})
+  void theKomiStaysWhenTheScreenReaderClearsTheBoard(String held, double komi) throws Exception {
     ReadBoard reader = runScreenReader();
     hold(held);
 
-    reader.parseLine(line);
+    reader.parseLine("start 13 13");
 
     assertTrue(Lizzie.board.getHistory().isEmptyBoard());
-    assertEquals(line.equals("clearBoard") ? 19 : 13, Board.boardWidth);
+    assertEquals(13, Board.boardWidth);
     assertEquals(komi, info().getKomi());
     assertEquals(held.equals("chosen"), info().changedKomi);
     assertEquals(String.valueOf(komi), LizzieFrame.menu.txtKomi.getText());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"recorded", "chosen"})
+  void theButtonOfTheScreenReaderEmptiesTheBoardForTheUser(String held) throws Exception {
+    ReadBoard reader = runScreenReader();
+    hold(held);
+
+    reader.parseLine("clearBoard");
+
+    assertTrue(Lizzie.board.getHistory().isEmptyBoard());
+    assertEquals(7.5, info().getKomi());
+    assertFalse(info().changedKomi);
+    assertEquals("7.5", LizzieFrame.menu.txtKomi.getText());
   }
 
   /** A deleted move can be brought back, and then the board has a game again. */
