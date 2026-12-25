@@ -52,20 +52,6 @@ public final class SyncDiagnosticsReport {
     return source;
   }
 
-  public String toSummaryText() {
-    StringBuilder text = new StringBuilder();
-    text.append("Sync Diagnostics\n");
-    text.append("capturedAtMillis: ").append(capturedAtMillis).append('\n');
-    text.append("source: ").append(source).append('\n');
-    text.append('\n').append("ReadBoard").append('\n');
-    text.append(syncSnapshot.toSummaryText()).append('\n');
-    text.append('\n').append("Yike").append('\n');
-    text.append(yikeSnapshot.toSummaryText()).append('\n');
-    text.append('\n').append("Latest decision").append('\n');
-    text.append(latestDecisionTrace.toSummaryText());
-    return text.toString();
-  }
-
   public static final class Builder {
     private SyncDiagnosticsSnapshot syncSnapshot;
     private YikeSessionDiagnosticsSnapshot yikeSnapshot;

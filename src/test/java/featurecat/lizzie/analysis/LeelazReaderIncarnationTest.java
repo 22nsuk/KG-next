@@ -12,6 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import featurecat.lizzie.Config;
 import featurecat.lizzie.ConfigTestHelper;
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.TestTempFolders;
 import featurecat.lizzie.enginegame.EngineGamePlans;
 import featurecat.lizzie.analysis.remote.EngineTransport;
 import featurecat.lizzie.gui.BottomToolbar;
@@ -1254,7 +1255,7 @@ class LeelazReaderIncarnationTest {
               Lizzie.frame,
               Lizzie.engineManager);
       Lizzie.config =
-          ConfigTestHelper.createForTests(Files.createTempDirectory("leelaz-reader-incarnation"));
+          ConfigTestHelper.createForTests(TestTempFolders.create("leelaz-reader-incarnation"));
       Lizzie.gtpConsole = allocate(SilentGtpConsole.class);
       Lizzie.frame = null;
       EngineManager.resetEngineGameTransactionStateForTest();
