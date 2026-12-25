@@ -1117,7 +1117,7 @@ class ReadBoardEngineResumeTest {
 
       harness.readBoard.parseLine("clearBoard");
 
-      assertEquals(1, harness.board.clearCount);
+      assertEquals(1, harness.board.userClearCount);
       assertEquals(true, harness.board.clearCalledOnEdt);
       assertEquals(pendingSnapshot, getField(harness.readBoard, "tempcount"));
     }
@@ -2816,7 +2816,7 @@ class ReadBoardEngineResumeTest {
   }
 
   private static final class TrackingBoard extends Board {
-    private int clearCount;
+    private int userClearCount;
     private boolean clearCalledOnEdt;
 
     @Override
@@ -2838,8 +2838,13 @@ class ReadBoardEngineResumeTest {
 
     @Override
     public void clear(boolean isEngineGame) {
-      clearCount++;
+      userClearCount++;
       clearCalledOnEdt = SwingUtilities.isEventDispatchThread();
+      clearForReadBoard();
+    }
+
+    @Override
+    public void clearForReadBoard() {
       setHistory(rootHistory(emptyStones(), true));
       hasStartStone = false;
       if (Lizzie.frame != null && Lizzie.frame.readBoard != null) {

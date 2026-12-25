@@ -247,6 +247,27 @@ public final class RulesLayerTestHarness implements AutoCloseable {
     field.set(LizzieFrame.toolbar, button);
   }
 
+  /**
+   * Loading a game also sends it to the engine on another thread. A test that switches engines
+   * itself must not race with that.
+   */
+  public static void stopBackgroundEngineSync(LizzieFrame frame) throws Exception {
+    var idle =
+        (java.util.concurrent.ScheduledExecutorService)
+            java.lang.reflect.Proxy.newProxyInstance(
+                RulesLayerTestHarness.class.getClassLoader(),
+                new Class<?>[] {java.util.concurrent.ScheduledExecutorService.class},
+                (proxy, method, arguments) -> null);
+    Field field = LizzieFrame.class.getDeclaredField("kifuEngineSyncCoordinator");
+    field.setAccessible(true);
+    var constructor =
+        field
+            .getType()
+            .getDeclaredConstructor(java.util.concurrent.ScheduledExecutorService.class);
+    constructor.setAccessible(true);
+    field.set(frame, constructor.newInstance(idle));
+  }
+
   public AutoCloseable installIdleToolbar() {
     BottomToolbar previous = LizzieFrame.toolbar;
     LizzieFrame.toolbar = allocate(BottomToolbar.class);
