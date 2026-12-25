@@ -11,7 +11,11 @@ import java.util.Objects;
 public class GameInfo {
   public static final String DEFAULT_NAME_CPU_PLAYER = "Computer";
   public static double DEFAULT_KOMI = 7.5;
+  /** Whether the user chose the komi. Only the methods below change it. */
   public boolean changedKomi = false;
+
+  /** Tells one choice of the user from another, also after the game went on to another board. */
+  private Object komiChoice;
   private boolean loaded;
 
   // Plain text; SGFParser owns decoding on import and escaping on serialization.
@@ -103,7 +107,7 @@ public class GameInfo {
     if (rulesMetadataRevision != expectedRevision || Double.compare(this.komi, expectedKomi) != 0
         || handicap != expectedHandicap) return -1L;
     this.komi = komi;
-    changedKomi = true;
+    changeKomi();
     return ++rulesMetadataRevision;
   }
 
@@ -113,6 +117,12 @@ public class GameInfo {
 
   public void changeKomi() {
     changedKomi = true;
+    komiChoice = new Object();
+  }
+
+  /** The last choice of the user, or null when the komi is not chosen. */
+  public Object komiChoice() {
+    return komiChoice;
   }
 
   /** The game was read from a record. One without a move or a stone looks like an empty board. */
@@ -125,11 +135,17 @@ public class GameInfo {
   }
 
   /**
-   * The board goes on with a game that was not read from a record, such as one of an online room.
-   * Until its first move it is an empty board like any other, once nothing follows the room.
+   * Another game, which is not from a record, has taken the board: one of an online room or of the
+   * screen reader. Only this ends where the komi came from. Asking for a game does not, because the
+   * one on the board stays when the other never arrives.
+   *
+   * @param keepsChoice whether the komi that the user chose is for the new game as well
    */
-  public void forgetRecord() {
+  public void startOtherGame(boolean keepsChoice) {
     loaded = false;
+    if (keepsChoice) return;
+    changedKomi = false;
+    komiChoice = null;
   }
 
   /**
@@ -143,6 +159,7 @@ public class GameInfo {
   /** For a komi that goes on to another board: whether it is one of a record or of the user. */
   public void copyKomiOriginFrom(GameInfo original) {
     changedKomi = original.changedKomi;
+    komiChoice = original.komiChoice;
     loaded = original.loaded;
   }
 

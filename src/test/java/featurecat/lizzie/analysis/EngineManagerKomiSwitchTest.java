@@ -320,8 +320,25 @@ class EngineManagerKomiSwitchTest {
         List.of(
             "exchange", "exchange twice", "turn right", "turn left", "mirror", "flip", "undo",
             "edit setup", "edit a move", "same info", "read again", "size of the engine",
-            "only a redo left");
-    return changes.stream()
+            "only a redo left", "a room that never answers");
+    // The other program has another board, so its empty one is a new game.
+    Stream<Arguments> newGame =
+        Stream.of(true, false)
+            .flatMap(
+                running ->
+                    Stream.of(
+                            Arguments.of("recorded", 6.5),
+                            Arguments.of("opening", 6.5),
+                            Arguments.of("chosen", 4.5),
+                            Arguments.of("empty", 6.5))
+                        .map(
+                            held ->
+                                Arguments.of(
+                                    "an empty screen of another size",
+                                    held.get()[0],
+                                    held.get()[1],
+                                    running)));
+    Stream<Arguments> sameGame = changes.stream()
         .flatMap(
             change ->
                 Stream.of(true, false)
@@ -337,6 +354,7 @@ class EngineManagerKomiSwitchTest {
                                     "empty",
                                     change.equals("only a redo left") ? 7.5 : 6.5,
                                     running))));
+    return Stream.concat(sameGame, newGame);
   }
 
   private static void changeBoard(String change) throws Exception {
@@ -367,7 +385,39 @@ class EngineManagerKomiSwitchTest {
       case "read again" -> board.clearForReadBoard();
       case "size of the engine" -> {}
       case "only a redo left" -> undoOneMove();
+      case "a room that never answers" -> openAndLeaveARoom();
+      case "an empty screen of another size" -> {
+        ReadBoard reader = runScreenReader();
+        reader.parseLine("start 13 13");
+        for (int row = 0; row < 13; row++) {
+          reader.parseLine("re=" + String.join(",", java.util.Collections.nCopies(13, "0")));
+        }
+        reader.parseLine("end");
+        assertEquals(13, Board.boardWidth);
+        assertTrue(board.getHistory().isEmptyBoard());
+      }
       default -> throw new IllegalArgumentException(change);
+    }
+  }
+
+  /** The board shows the game before until the first record of such a room arrives. */
+  private static void openAndLeaveARoom() throws Exception {
+    boolean previousFollowing = LizzieFrame.urlSgf;
+    Field stopped = OnlineDialog.class.getDeclaredField("isStoped");
+    stopped.setAccessible(true);
+    Object previousStopped = stopped.get(null);
+    try {
+      HeadlessOnlineDialog dialog = onlineDialog(YikeUrlInfo.TYPE_NEW_LIVE_ROOM);
+      LizzieFrame.urlSgf = true;
+      ((JTextField) read(dialog, "txtUrl"))
+          .setText("https://home.yikeweiqi.com/#/live/new-room/186538/0/0");
+      var open = OnlineDialog.class.getDeclaredMethod("prepareBoardForSync", int.class);
+      open.setAccessible(true);
+      open.invoke(dialog, YikeUrlInfo.TYPE_NEW_LIVE_ROOM);
+      javax.swing.SwingUtilities.invokeAndWait(dialog::stopSync);
+    } finally {
+      stopped.set(null, previousStopped);
+      LizzieFrame.urlSgf = previousFollowing;
     }
   }
 
@@ -864,6 +914,7 @@ class EngineManagerKomiSwitchTest {
     reader.process = new LivingProcess();
     setField(reader, "conflictTracker", new SyncConflictTracker());
     setField(reader, "historyJumpTracker", new SyncHistoryJumpTracker());
+    setField(reader, "localNavigationTracker", new SyncLocalNavigationTracker());
     Lizzie.frame.readBoard = reader;
     return reader;
   }

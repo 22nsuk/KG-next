@@ -962,17 +962,18 @@ public class Board {
     reopen(width, height, false, true, KeptKomi.NONE);
   }
 
-  /** The same for the screen reader, which goes on reading its game. The komi of that game stays. */
+  /** The same for the screen reader, which reads a game of another size from now on. */
   public void reopenForReadBoard(int width, int height) {
-    reopen(width, height, false, true, KeptKomi.ANY);
+    reopen(width, height, false, true, KeptKomi.OTHER_GAME);
   }
 
   /**
-   * Gives the board the size of the online game that is being followed, and goes on following. A komi
-   * that the user chose for that game stays.
+   * Gives the board the size of the online game that is being followed, and goes on following.
+   *
+   * @param keepsKomi whether the user chose the komi for that game
    */
-  public void reopenForOnline(int width, int height) {
-    reopen(width, height, false, false, KeptKomi.CHOSEN);
+  public void reopenForOnline(int width, int height, boolean keepsKomi) {
+    reopen(width, height, false, false, keepsKomi ? KeptKomi.OTHER_GAME : KeptKomi.NONE);
   }
 
   /**
@@ -1107,19 +1108,18 @@ public class Board {
   private enum KeptKomi {
     /** The cleared board is for another game. */
     NONE,
-    /** Only one that the user chose. */
-    CHOSEN,
     /** Only one that belongs to the game. */
     OWN,
+    /** Always, but the game does not go on, so its record is over. */
+    OTHER_GAME,
     /** Always, because the same game goes on. */
     ANY;
 
     private boolean keeps(GameInfo info) {
       return switch (this) {
         case NONE -> false;
-        case CHOSEN -> info.changedKomi;
         case OWN -> info.hasOwnKomi();
-        case ANY -> true;
+        case OTHER_GAME, ANY -> true;
       };
     }
   }
@@ -5204,7 +5204,6 @@ public class Board {
         // Equal-area rectangles can have identical stone arrays and different replay coordinates.
         diff = history.sync(source,
             geometryChanged || history.getGameInfo().rulesMetadataRevision() != scoringRevision);
-        history.getGameInfo().forgetRecord();
         if (geometryChanged) {
           syncBoardDimensions(geometry.width(), geometry.height());
           cleanedittemp();
@@ -5480,7 +5479,6 @@ public class Board {
         prepare.accept(history);
         resume = capturePonderForHistoryReplacement();
         cleanedittemp();
-        newList.getGameInfo().forgetRecord();
         installHistory(newList);
         syncBoardDimensionsWithHistory(newList);
         syncBoardKataFlagsWithHistory(newList);
@@ -5726,6 +5724,7 @@ public class Board {
       info.resetAllNoKomi();
       if (keptKomi.keeps(before)) {
         info.copyKomiOriginFrom(before);
+        if (keptKomi == KeptKomi.OTHER_GAME) info.startOtherGame(true);
       } else if (Lizzie.leelaz != null) {
         komi = Lizzie.leelaz.orikomi;
       }
