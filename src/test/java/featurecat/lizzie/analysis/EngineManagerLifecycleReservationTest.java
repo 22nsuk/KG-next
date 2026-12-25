@@ -1093,6 +1093,84 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** GoGui answers one command before it gets the next, so those of the start wait for a while. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void thePrimaryIsReadyAlthoughTheSecondaryStartsAfterItsCommands(
+      boolean empty, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      if (empty) pair.state.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
+      Map<String, OrderedStartLeelaz> created = pair.orderStarts();
+      Files.delete(pair.state.startupGate);
+      EngineData edited = pair.entry("P");
+      edited.commands = edited.commands.replace(" -cp ", " -Dgogui=true -cp ");
+      pair.save(edited, pair.entry("S"));
+      OrderedStartLeelaz secondary = created.get("S");
+      try {
+        assertTrue(created.get("P").requireResponseBeforeSend);
+        assertTrue(created.get("P").startCommandsSent.await(10, TimeUnit.SECONDS));
+      } finally {
+        secondary.mayStart.countDown();
+        Files.writeString(pair.state.startupGate, "ready");
+      }
+      pair.awaitPair("P", "S");
+      assertEquals(2, pair.timesSent("boardsize 19"));
+      assertEquals(2, pair.timesSent("komi 7.5"));
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"added", "in place of another", "restarted"})
+  void thePrimaryTakesCommandsWhileTheSecondaryStarts(
+      String secondary, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      Map<String, OrderedStartLeelaz> created = pair.orderStarts();
+      pair.replaceBoth("A", "B", "C");
+      OrderedStartLeelaz started = created.get("B");
+      Thread request = pair.requestHeldSecondary(secondary, started);
+      try {
+        Lizzie.leelaz.sendCommand("komi 5.5");
+        awaitCondition(() -> pair.timesSent("komi 5.5") == 1);
+      } finally {
+        started.mayStart.countDown();
+        request.join();
+      }
+      pair.awaitChosen("B", false);
+      assertEquals(1, pair.timesSent("komi 5.5"));
+      Lizzie.leelaz.sendCommand("komi 4.5");
+      awaitCondition(() -> pair.timesSent("komi 4.5") == 2);
+    }
+  }
+
+  /** The restore drops the move of the user, so the primary would answer without knowing it. */
+  @ParameterizedTest
+  @ValueSource(strings = {"added", "in place of another", "restarted"})
+  void thePrimaryAnswersNoMoveThatItWasNotToldWhileTheSecondaryStarts(
+      String secondary, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      Map<String, OrderedStartLeelaz> created = pair.orderStarts();
+      pair.replaceBoth("A", "B", "C");
+      Thread request = pair.requestHeldSecondary(secondary, created.get("B"));
+      Leelaz primary = Lizzie.leelaz;
+      try {
+        // What the board does with a move of the user in a game against the engine.
+        primary.playMove(Stone.BLACK, "C17", true, false);
+        assertFalse(primary.genmove("W", false));
+        assertFalse(primary.isThinking);
+      } finally {
+        created.get("B").mayStart.countDown();
+        request.join();
+      }
+      pair.awaitChosen("B", false);
+      assertEquals(0, pair.timesSent("play B C17"));
+      assertEquals(0, pair.timesSent("genmove W"));
+
+      primary.isKatago = Lizzie.leelaz2.isKatago = false;
+      assertTrue(primary.genmove("W", false));
+      awaitCondition(() -> pair.timesSent("genmove W") == 2);
+    }
+  }
+
   /** The pair would fail as a whole, and with it the primary. */
   @Test
   void aSecondaryWhoseCommandWasClearedIsNotStartedAgain(
@@ -1907,6 +1985,47 @@ class EngineManagerLifecycleReservationTest {
       assertSame(state.previousForegroundEngine, Lizzie.leelaz);
       assertSame(state.previousSecondaryEngine, Lizzie.leelaz2);
       assertEquals(names.length, manager.engineList.size());
+    }
+
+    /** Engines by their names, filled as they are created. S and B wait for the test to start. */
+    private Map<String, OrderedStartLeelaz> orderStarts() {
+      Map<String, OrderedStartLeelaz> created = new java.util.concurrent.ConcurrentHashMap<>();
+      manager.engineFactory =
+          entry -> {
+            OrderedStartLeelaz engine = new OrderedStartLeelaz(entry.commands);
+            if (!List.of("S", "B").contains(entry.name)) engine.mayStart.countDown();
+            created.put(entry.name, engine);
+            return engine;
+          };
+      return created;
+    }
+
+    /** The start of B, the second entry, waits for the test. */
+    private Thread requestHeldSecondary(String how, OrderedStartLeelaz started) throws Exception {
+      if (how.equals("in place of another")) choose("C", false);
+      if (how.equals("restarted")) {
+        started.mayStart.countDown();
+        choose("B", false);
+        started.holdNextStart();
+      }
+      Thread request =
+          new Thread(
+              () -> {
+                if (how.equals("restarted")) manager.reStartEngine2();
+                else manager.switchEngine(1, false);
+              });
+      request.start();
+      assertTrue(started.startRequested.await(10, TimeUnit.SECONDS));
+      assertSame(started, Lizzie.leelaz2);
+      return request;
+    }
+
+    private long timesSent(String command) {
+      try (Stream<String> sent = Files.lines(state.commandLog)) {
+        return sent.filter(line -> line.replaceFirst("^\\d+ ", "").equals(command)).count();
+      } catch (IOException failure) {
+        throw new java.io.UncheckedIOException(failure);
+      }
     }
 
     private EngineData entry(String name) {
@@ -10916,8 +11035,46 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  private interface EngineFactory {
+    Leelaz create(EngineData entry) throws IOException;
+  }
+
+  /** Starts only when the test lets it, and tells when its start has queued its commands. */
+  private static final class OrderedStartLeelaz extends Leelaz {
+    private final CountDownLatch startCommandsSent = new CountDownLatch(1);
+    private volatile CountDownLatch startRequested = new CountDownLatch(1);
+    private volatile CountDownLatch mayStart = new CountDownLatch(1);
+
+    private OrderedStartLeelaz(String command) throws IOException {
+      super(command);
+    }
+
+    private void holdNextStart() {
+      startRequested = new CountDownLatch(1);
+      mayStart = new CountDownLatch(1);
+    }
+
+    @Override
+    public void startEngine(int index) throws IOException {
+      startRequested.countDown();
+      try {
+        assertTrue(mayStart.await(10, TimeUnit.SECONDS));
+      } catch (InterruptedException interrupted) {
+        throw new IllegalStateException(interrupted);
+      }
+      super.startEngine(index);
+    }
+
+    @Override
+    void afterEngineGameBootstrapWorkerForTest(
+        EngineManager.EngineGameOwnerTransaction transaction) {
+      startCommandsSent.countDown();
+    }
+  }
+
   private static class TrustedUpdateEngineManager extends EngineManager {
     private Runnable beforeReplacementStart;
+    private EngineFactory engineFactory;
 
     /** An engine without an entry may still run, so the list does not name them all. */
     private final List<Leelaz> createdEngines = new CopyOnWriteArrayList<>();
@@ -10934,7 +11091,21 @@ class EngineManagerLifecycleReservationTest {
 
     @Override
     protected Leelaz createUnstartedEngine(EngineData engineData) throws IOException {
-      Leelaz engine = super.createUnstartedEngine(engineData);
+      Leelaz engine;
+      if (engineFactory == null) {
+        engine = super.createUnstartedEngine(engineData);
+      } else {
+        engine = engineFactory.create(engineData);
+        try {
+          Method apply =
+              EngineManager.class.getDeclaredMethod(
+                  "applySavedEngineMetadata", Leelaz.class, EngineData.class);
+          apply.setAccessible(true);
+          apply.invoke(this, engine, engineData);
+        } catch (ReflectiveOperationException failure) {
+          throw new AssertionError(failure);
+        }
+      }
       engine.trustDirectLocalSnapshotFileAccessForTest();
       createdEngines.add(engine);
       return engine;
