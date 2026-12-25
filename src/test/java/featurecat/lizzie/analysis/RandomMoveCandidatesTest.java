@@ -27,6 +27,23 @@ class RandomMoveCandidatesTest {
   }
 
   @Test
+  void theLimitIsAShareOfTheMostVisitsAndIncludesItsOwnValue() {
+    assertEquals(
+        List.of("best", "enough", "few"), names(Leelaz.randomMoveCandidates(MOVES, 5, true, 4)));
+    List<MoveData> mostVisitsLater =
+        List.of(move("best", 55, 50), move("most", 54, 100), move("few", 54, 8));
+    assertEquals(
+        List.of("best", "most"), names(Leelaz.randomMoveCandidates(mostVisitsLater, 5, true, 10)));
+  }
+
+  @Test
+  void movesWithoutAnyVisitsAreAllDrawn() {
+    List<MoveData> unvisited = List.of(move("best", 55, 0), move("other", 54, 0));
+    assertEquals(
+        List.of("best", "other"), names(Leelaz.randomMoveCandidates(unvisited, 5, true, 5)));
+  }
+
+  @Test
   void withoutAVisitLimitOnlyTheWinrateDecides() {
     assertEquals(
         List.of("best", "enough", "few"), names(Leelaz.randomMoveCandidates(MOVES, 5, false, 90)));

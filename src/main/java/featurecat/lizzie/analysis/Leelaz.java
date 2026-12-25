@@ -25311,7 +25311,7 @@ public class Leelaz {
     candidates.add(bestMoves.get(0));
     for (MoveData move : bestMoves.subList(1, bestMoves.size())) {
       if (move.winrate >= minWinrate
-          && (!limitVisits || move.playouts / (float) maxPlayouts >= minVisitsPercent / 100)) {
+          && (!limitVisits || move.playouts * 100.0 >= minVisitsPercent * maxPlayouts)) {
         candidates.add(move);
       }
     }
