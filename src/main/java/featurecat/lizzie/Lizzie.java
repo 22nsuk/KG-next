@@ -1658,6 +1658,8 @@ public class Lizzie {
     try {
       pendingSaves.join();
       if (config.autoSaveOnExit) {
+        // A comment that is still being typed belongs to the game that is about to be saved.
+        frame.commitCommentDraft();
         savedGame = board == null ? null : GameEditSnapshot.capture(board);
         java.util.concurrent.CompletableFuture<Boolean> finalSave = frame.saveAutoGameAsync(1);
         GameEditSnapshot captured = savedGame;

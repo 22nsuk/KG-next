@@ -326,6 +326,7 @@ public class BoardHistoryNode {
       replaced.previous = Optional.empty();
       node.variations.forEach(child -> child.previous = Optional.of(node));
       variations.set(0, node);
+      forgetMove(replaced, false);
     } else {
       // Add node
       if (variations.size() == 0 && !tsumego) {
@@ -396,6 +397,7 @@ public class BoardHistoryNode {
     // moves can be dropped without creating a new variation at every correction.
     boolean keep = old != null && old.hasReviewContent();
     if (old != null) {
+      forgetMove(old, keep);
       if (keep) variations.add(old); // Existing side variations keep their indices.
       else old.previous = Optional.empty();
     }
@@ -754,6 +756,7 @@ public class BoardHistoryNode {
   private void swapVariations(int first, int second) {
     Collections.swap(variations, first, second);
     if (first == 0) {
+      forgetMove(variations.get(second), true);
       variations.get(first).rebuildBranchNumbers();
       variations.get(second).rebuildBranchNumbers();
     }
@@ -831,8 +834,30 @@ public class BoardHistoryNode {
 
   public void deleteChild(int idx) {
     if (idx < numberOfChildren()) {
-      variations.remove(idx);
+      forgetMove(variations.remove(idx), false);
     }
+  }
+
+  /**
+   * This position keeps the info of its next move, for the displayed line and for the main line.
+   * Whatever removes or replaces a next move drops that info here. A move that only stops being the
+   * first one can still be displayed.
+   */
+  private void forgetMove(BoardHistoryNode child, boolean staysAsVariation) {
+    BoardData move = child.data;
+    if (!move.isMoveNode()) return;
+    // An update writes these under the same monitor.
+    synchronized (data) {
+      if (describes(nodeInfoMain, move)) nodeInfoMain = new NodeInfo();
+      if (describes(nodeInfoMain2, move)) nodeInfoMain2 = new NodeInfo();
+      if (staysAsVariation) return;
+      if (describes(nodeInfo, move)) nodeInfo = new NodeInfo();
+      if (describes(nodeInfo2, move)) nodeInfo2 = new NodeInfo();
+    }
+  }
+
+  private static boolean describes(NodeInfo info, BoardData move) {
+    return info != null && info.describesMove(move, move.moveNumber);
   }
 
   /**
@@ -1152,6 +1177,10 @@ public class BoardHistoryNode {
       BoardHistoryNode source = pair.source();
       // A corrected sequence can transpose to the same stones with different ko history.
       boolean positionChanged = pair.parentPositionChanged() || !target.sameEnginePosition(source);
+      // A changed parent has just taken over the info of the other record.
+      if (positionChanged && !pair.parentPositionChanged() && target.previous.isPresent()) {
+        target.previous.get().forgetMove(target, false);
+      }
       if (target.syncNode(source, positionChanged, liveSource)) {
         int move = source.data.moveNumber;
         if (firstChangedMove < 0 || move < firstChangedMove) firstChangedMove = move;
@@ -1528,7 +1557,7 @@ public class BoardHistoryNode {
 
   private void trimVariationsToSize(int expectedSize) {
     while (variations.size() > expectedSize) {
-      variations.remove(variations.size() - 1);
+      forgetMove(variations.remove(variations.size() - 1), false);
     }
   }
 

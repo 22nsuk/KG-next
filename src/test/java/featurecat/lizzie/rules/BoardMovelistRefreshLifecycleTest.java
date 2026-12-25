@@ -3,6 +3,7 @@ package featurecat.lizzie.rules;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -427,8 +428,30 @@ class BoardMovelistRefreshLifecycleTest {
     }
   }
 
-  @Test
-  void updateWaitsForThePayloadThatReplacedItsOwn() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void updateInTheMiddleOfAnOnlineCorrectionDoesNotKeepTheOldWinrate(boolean secondary)
+      throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      BoardHistoryNode corrected = analyzedRecord(secondary);
+      Board board = boardWithOneMove(secondary);
+      BoardHistoryNode before = board.getHistory().getStart();
+      HeldNode move = (HeldNode) before.next().orElseThrow();
+      move.gate.release.countDown();
+      analyze(move.getData(), secondary, 200, 70, null);
+
+      afterReplacingTheParent(corrected, () -> board.updateMovelist(move));
+      before.syncSubtree(corrected, true, false);
+
+      NodeInfo info = secondary ? before.nodeInfo2 : before.nodeInfo;
+      assertEquals(30, info.winrate, 1e-9, "the update must have seen the old move");
+      assertSettledMoveInfo(board, secondary);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void updateWaitsForThePayloadThatReplacedItsOwn(boolean onlyTheMove) throws Exception {
     try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
       BoardHistoryNode corrected = analyzedRecord(false);
       Board board = boardWithOneMove(false);
@@ -450,7 +473,11 @@ class BoardMovelistRefreshLifecycleTest {
           synchronized (move.getData()) {
             update.start();
             awaitWaitingFor(update, move.getData());
-            before.syncSubtree(corrected, true, false);
+            if (onlyTheMove) {
+              move.syncSubtree(corrected.next().orElseThrow(), true, false);
+            } else {
+              before.syncSubtree(corrected, true, false);
+            }
             result.start();
             assertTrue(gate.held.await(5, TimeUnit.SECONDS));
           }
@@ -466,11 +493,84 @@ class BoardMovelistRefreshLifecycleTest {
     }
   }
 
+  @Test
+  void updateWaitsForThePayloadThatReplacedOnlyTheParent() throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      BoardHistoryNode corrected = analyzedRecord(false);
+      Board board = boardWithOneMove(false);
+      BoardHistoryNode before = board.getHistory().getStart();
+      HeldNode move = (HeldNode) before.next().orElseThrow();
+      move.gate.release.countDown();
+      Gate middle = new Gate();
+      afterReplacingTheParent(corrected, middle::hold);
+      Gate gate = new Gate();
+      Thread update = new Thread(() -> board.updateMovelist(move));
+      Thread correction = new Thread(() -> before.syncSubtree(corrected, true, false));
+      Thread result =
+          new Thread(
+              () -> {
+                synchronized (before.getData()) {
+                  gate.hold();
+                }
+              });
+      try {
+        synchronized (move.getData()) {
+          update.start();
+          awaitWaitingFor(update, move.getData());
+          correction.start();
+          assertTrue(middle.held.await(5, TimeUnit.SECONDS), "the parent must be replaced");
+          result.start();
+          assertTrue(gate.held.await(5, TimeUnit.SECONDS));
+        }
+        awaitWaitingFor(update, before.getData());
+      } finally {
+        gate.release.countDown();
+        middle.release.countDown();
+      }
+      for (Thread thread : List.of(update, correction)) {
+        thread.join(5000);
+        assertFalse(thread.isAlive());
+      }
+
+      assertSettledMoveInfo(board, false);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"node", "following nodes"})
+  void clearingAnalysisLocksThePayloadWhoseMoveInfoItReplaces(String scope) throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open()) {
+      Lizzie.config.extraMode = ExtraMode.Double_Engine;
+      Board board = new Board();
+      Lizzie.board = board;
+      BoardData data = BoardData.empty(Board.boardWidth, Board.boardHeight);
+      LockCheckingNode node = new LockCheckingNode(data);
+      for (boolean secondary : List.of(false, true)) {
+        analyze(data, secondary, null);
+        NodeInfo old = secondary ? node.nodeInfo2 : node.nodeInfo;
+
+        if (scope.equals("node")) {
+          if (secondary) board.clearbestmovesInfomation2(node);
+          else board.clearBestMovesInfomation(node);
+        } else {
+          if (secondary) board.clearBestMovesInfomationAfter2(node);
+          else board.clearBestMovesInfomationAfter(node);
+        }
+
+        assertNotSame(old, secondary ? node.nodeInfo2 : node.nodeInfo);
+        assertTrue(node.lockedAtLastRead, "an update could run between the two steps");
+      }
+    }
+  }
+
   /** Runs the change while an update has marked the move analyzed but not stored its visits. */
   private static void duringAnUpdate(Board board, boolean secondary, Runnable change)
       throws Exception {
     HeldNode move = (HeldNode) board.getHistory().getStart().next().orElseThrow();
     analyze(move.getData(), secondary, null);
+    // The score loss is read from the node after the analyzed mark and before the visits.
+    if (secondary) move.getData().isKataData2 = true;
+    else move.getData().isKataData = true;
     move.holdsHalfWrittenInfo = true;
     Thread update = new Thread(() -> board.updateMovelist(move));
     update.start();
@@ -478,6 +578,18 @@ class BoardMovelistRefreshLifecycleTest {
     finishOrBlockThenRelease(new Thread(change), move.gate);
     update.join(5000);
     assertFalse(update.isAlive());
+  }
+
+  /** Runs the change when a correction has replaced the parent's payload, but not the move's. */
+  private static void afterReplacingTheParent(BoardHistoryNode corrected, Runnable change) {
+    corrected.variations =
+        new ArrayList<>(corrected.variations) {
+          @Override
+          public BoardHistoryNode get(int index) {
+            change.run();
+            return super.get(index);
+          }
+        };
   }
 
   private static BoardHistoryNode analyzedRecord(boolean secondary) {
@@ -633,6 +745,22 @@ class BoardMovelistRefreshLifecycleTest {
 
     private static boolean isHalfWritten(NodeInfo info) {
       return info.analyzed && info.playouts == 0;
+    }
+  }
+
+  /** Clearing last reads the payload to clear it, just before it replaces the move info. */
+  private static final class LockCheckingNode extends BoardHistoryNode {
+    private boolean lockedAtLastRead;
+
+    private LockCheckingNode(BoardData data) {
+      super(data);
+    }
+
+    @Override
+    public BoardData getData() {
+      BoardData data = super.getData();
+      lockedAtLastRead = Thread.holdsLock(data);
+      return data;
     }
   }
 

@@ -2,6 +2,9 @@
 
 [CmdletBinding()]
 param(
+    # The half of the Java tests this CI job runs; see GROUP_PARTS in run_local_ci.py.
+    [ValidateSet('all', 'engine', 'rest')]
+    [string]$Part = 'all',
     [string]$Executable = 'python',
     [string[]]$CommandArguments = @(
         'scripts/run_local_ci.py'
@@ -9,6 +12,8 @@ param(
         'windows'
         '--group'
         'java'
+        '--part'
+        $Part
         '--require-clean'
         '--summary-dir'
         'target/local-ci/windows-java'
