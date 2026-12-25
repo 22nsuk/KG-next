@@ -787,7 +787,8 @@ public class NewAnaGameDialog extends JDialog {
       Lizzie.frame.isAnaPlayingAgainstLeelaz = true;
       LizzieFrame.toolbar.isAutoPlay = true;
       Lizzie.leelaz.isGamePaused = false;
-      if (!checkContinuePlay.isSelected()) Lizzie.board.clear(false);
+      if (!checkContinuePlay.isSelected())
+        LizzieFrame.clearBoardForNewGame(chosenEngine, requestedSwitch != null);
       komi = 7.5;
       handicap = 0;
       try {

@@ -1058,9 +1058,9 @@ public class Board {
   }
 
   /**
-   * Gives the board the size of an engine, only while it has nothing to keep. The check and the change
-   * are one step, so a game that another thread has just loaded stays. So does a komi that no engine
-   * gave the board.
+   * Gives the board the size of an engine, only while it {@linkplain #takesEngineSize takes one}. The
+   * check and the change are one step, so a game that another thread has just loaded stays. So does a
+   * komi that no engine gave the board.
    *
    * @return the width and height of the board after that step
    */
@@ -1068,7 +1068,7 @@ public class Board {
     EngineForwardingPlan forwarding = EngineForwardingPlan.none();
     int[] size;
     synchronized (this) {
-      if (hasNothingToKeep()) {
+      if (takesEngineSize()) {
         BoardHistoryList replaced = history;
         forwarding = resizeOnlyBoard(width, height, KeptKomi.OWN);
         if (history != replaced) history.resizedByAnEngineFrom(replaced);
@@ -1096,6 +1096,15 @@ public class Board {
         && !canUndoEdit()
         && !canRedoEdit()
         && !LizzieFrame.urlSgf;
+  }
+
+  /**
+   * Whether an engine may give this board its own size. That starts a new record, so a comment, a
+   * mark or a name on the empty board stands against it like a move. The engine then takes the size
+   * of the board.
+   */
+  public synchronized boolean takesEngineSize() {
+    return hasNothingToKeep() && GameEditSnapshot.holdsNoGame(history, false);
   }
 
   /**

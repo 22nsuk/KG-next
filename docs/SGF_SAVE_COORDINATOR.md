@@ -213,9 +213,11 @@ when it is opened, and the board that it would show decides. Do not add a second
 for files. When a record shows an empty board only because its moves or its text were
 dropped while reading, or because its end is missing, it counts as damaged, so it is
 renamed and not replaced. The comment of an analysis is recognized in the current
-language only. `Board.hasNothingToKeep()` answers another question, whether opening or
-resizing may replace the board, and therefore also counts what a trial, an undo or a
-redo can bring back.
+language only. `Board.hasNothingToKeep()` answers another question, whether opening may
+replace the board, and therefore also counts what a trial, an undo or a redo can bring
+back. An engine that starts gives the board its size only when both agree
+(`Board.takesEngineSize()`), because the new size starts a new record. Otherwise the
+engine takes the size of the board, as it does for a game with moves.
 
 `AutomaticRecords` decides which records a game may replace. The final save, the
 periodic save, the periodic slot used instead of the exit one and the promotion at

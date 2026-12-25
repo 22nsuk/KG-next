@@ -3337,14 +3337,35 @@ public class LizzieFrame extends JFrame {
     startGameAfterSwitch(
         engine,
         newGameDialog.requestedSwitch(),
-        () -> startNewGameWith(engine, newGameDialog.gameInfo, playerIsBlack));
+        () ->
+            startNewGameWith(
+                engine,
+                newGameDialog.requestedSwitch() != null,
+                newGameDialog.gameInfo,
+                playerIsBlack));
   }
 
-  private void startNewGameWith(Leelaz engine, GameInfo gameInfo, boolean playerIsBlack) {
-    Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
+  /**
+   * Empties the board for a game with {@code engine}. One that was chosen for this game gives it the
+   * size that it gives to an empty board. The switch kept the size for the game that ends here.
+   */
+  static void clearBoardForNewGame(Leelaz engine, boolean chosenForThisGame) {
     Lizzie.board.clear(false);
-    if (Lizzie.board.tempmovelistForGenMoveGame != null)
+    if (!chosenForThisGame) return;
+    int[] size = Lizzie.board.reopenOnlyBoardIfEmpty(engine.oriWidth, engine.oriHeight);
+    // Not Board.reopen, which would also start an analysis before the game.
+    if (engine.width != size[0] || engine.height != size[1]) {
+      engine.boardSizeForEngine(size[0], size[1]);
+    }
+  }
+
+  private void startNewGameWith(
+      Leelaz engine, boolean chosenForThisGame, GameInfo gameInfo, boolean playerIsBlack) {
+    Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
+    if (Lizzie.board.tempmovelistForGenMoveGame != null) {
+      Lizzie.board.clear(false);
       Lizzie.board.setlist(Lizzie.board.tempmovelistForGenMoveGame);
+    } else clearBoardForNewGame(engine, chosenForThisGame);
     Lizzie.board.getHistory().setGameInfo(gameInfo);
     engine.komi(gameInfo.getKomi());
     Lizzie.frame.playerIsBlack = playerIsBlack;
