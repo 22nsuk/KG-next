@@ -58,6 +58,17 @@ class KoreanWordingTest {
               + ko.getString("Movelistframe.movesAndRightBrackets"));
     }
   }
+  @Test void statesConditionsAndCommandsKeepTheirMeaning() {
+    assertEquals("표시", ko.getString("Menu.visible"));
+    assertEquals("숨김", ko.getString("Menu.inVisible"));
+    assertTrue(ko.getString("AnalysisSettings.example").contains(
+        "katago analysis -model model.bin.gz -config analysis.cfg -quit-without-waiting"));
+    assertTrue(ko.getString("AnalysisEngineCommandHelper.generatedConfig").startsWith("analysis.cfg"));
+    assertTrue(ko.getString("SpinAndMirror.noneSquareError").contains("정사각형이 아닌"));
+    assertTrue(ko.getString("WholeGameAnalysis.progress").contains("목표"));
+    assertTrue(ko.getString("SetAnaGameRandomStart.lblVisits.text").contains("하한"));
+    assertTrue(ko.getString("EnginePkConfig.lblresignGenmove").contains("엔진 파라미터에서 설정"));
+  }
   @Test void restrictionTooltipDistinguishesNativeCapabilityFromTheGui() {
     assertTrue(ko.getString("RightClickMenu.reuseRootTreeUnavailable").contains("패치 엔진"));
     assertTrue(ko.getString("RightClickMenu.reuseRootTree").contains("이후 수순"));
