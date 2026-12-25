@@ -548,6 +548,26 @@ class LeelazReadBoardGmaTest {
     LizzieFrame.toolbar = toolbar;
   }
 
+  /** The restore after the game sets back the parameters of the engine, but no komi. */
+  @Test
+  void theKomiStaysWhileTheEngineAnswersTheScreenReader() throws Exception {
+    try (Harness harness = Harness.open()) {
+      Leelaz engine = readyReadBoardGmaEngine();
+      Lizzie.setPrimaryEngine(engine);
+      RecordingOutputStream output = new RecordingOutputStream();
+      setOutputStream(engine, output);
+      double komi = Lizzie.board.getHistory().getGameInfo().getKomi();
+      assertTrue(engine.genmoveAnalyzeForReadBoard("B", 0, 0, false));
+
+      engine.komi(komi - 2);
+
+      assertEquals(komi, Lizzie.board.getHistory().getGameInfo().getKomi());
+      assertTrue(
+          output.rawCommands().stream().noneMatch(command -> command.contains("komi")),
+          output.rawCommands().toString());
+    }
+  }
+
   @Test
   void retiringActiveReadBoardGmaReleasesReservationAndQuarantinesDirtyRuntimeState()
       throws Exception {

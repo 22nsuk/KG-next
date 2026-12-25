@@ -4,6 +4,7 @@ import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.GameInfo;
 import featurecat.lizzie.analysis.SyncDiagnosticsRecorder;
 import featurecat.lizzie.analysis.YikeSessionDiagnosticsSnapshot;
+import featurecat.lizzie.enginegame.EngineGameSnapshot;
 import featurecat.lizzie.logging.EngineObservation;
 import featurecat.lizzie.logging.ReadBoardObservation;
 import featurecat.lizzie.rules.Board;
@@ -84,6 +85,7 @@ import javax.swing.text.BadLocationException;
 import javax.swing.text.DocumentFilter;
 import javax.swing.text.InternationalFormatter;
 import org.java_websocket.client.WebSocketClient;
+import org.java_websocket.exceptions.WebsocketNotConnectedException;
 import org.java_websocket.handshake.ServerHandshake;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -491,7 +493,7 @@ public class OnlineDialog extends JDialog {
     LizzieFrame.urlSgf = true;
     Lizzie.frame.setCommentPaneOrArea(false);
     if (type > 0) {
-      error(false);
+      lblError.setVisible(false);
       setVisible(false);
       try {
         Lizzie.frame.setResult("");
@@ -503,7 +505,7 @@ public class OnlineDialog extends JDialog {
         }
       }
     } else {
-      error(true);
+      showError();
     }
     Lizzie.frame.syncLiveBoardStat();
   }
@@ -528,13 +530,20 @@ public class OnlineDialog extends JDialog {
     }
   }
 
-  private void error(boolean e) {
-    if (!this.isVisible() && OnlineDialog.fromBrowser) return;
-    if (!isStoped
-        && (Lizzie.frame.browserFrame == null || !Lizzie.frame.browserFrame.isVisible())) {
-      lblError.setVisible(e);
-      setVisible(true);
-    }
+  /**
+   * Opens this window after the work in progress. It waits for the user and handles other events
+   * meanwhile, so the user could stop or open another room before that work changes the board.
+   */
+  private void showError() {
+    BooleanSupplier stillFollowed = whileFollowing(type, yikeLiveSessionId);
+    SwingUtilities.invokeLater(
+        () -> {
+          if (!stillFollowed.getAsBoolean() || (!isVisible() && fromBrowser)) return;
+          if (Lizzie.frame.browserFrame == null || !Lizzie.frame.browserFrame.isVisible()) {
+            lblError.setVisible(true);
+            setVisible(true);
+          }
+        });
   }
 
   private boolean showNetworkProxyConfigWarning(IOException e) {
@@ -937,17 +946,12 @@ public class OnlineDialog extends JDialog {
             new Runnable() {
               @Override
               public void run() {
+                BooleanSupplier stillFollowed = whileFollowing(syncType, syncSessionId);
                 try {
-                  req2(false);
+                  req2(false, stillFollowed);
                 } catch (URISyntaxException e) {
                   e.printStackTrace();
-                  SwingUtilities.invokeLater(
-                      new Runnable() {
-                        @Override
-                        public void run() {
-                          error(true);
-                        }
-                      });
+                  onRoomData(stillFollowed, OnlineDialog.this::showError, () -> {});
                 }
               }
             });
@@ -1036,6 +1040,95 @@ public class OnlineDialog extends JDialog {
       int activeSessionId,
       int requestSessionId) {
     return !stopped && urlSgf && currentType == expectedType && activeSessionId == requestSessionId;
+  }
+
+  /**
+   * Whether the sync that asks for something now is still the one that is followed when the answer
+   * comes. A sync starts and stops on the event thread, so only a check there holds until the board
+   * is changed. Reconnecting the socket of a room does not start another sync.
+   */
+  private BooleanSupplier whileFollowing(int expectedType, int requestSessionId) {
+    return () ->
+        shouldAcceptYikeLiveFetchResult(
+            isStoped, LizzieFrame.urlSgf, type, expectedType, yikeLiveSessionId, requestSessionId);
+  }
+
+  /** Uses what a room sent, in the order it came, unless the user left the room. */
+  private static void onRoomData(BooleanSupplier stillFollowed, Runnable update, Runnable close) {
+    SwingUtilities.invokeLater(() -> useRoomData(stillFollowed, update, close));
+  }
+
+  private static void useRoomData(BooleanSupplier stillFollowed, Runnable update, Runnable close) {
+    if (!stillFollowed.getAsBoolean()) {
+      close.run();
+      return;
+    }
+    if (isUserGameStarting()) holdRoomData();
+    if (heldForGame == null) update.run();
+    // A periodic request is the same step each time, and one of them is enough later.
+    else heldForGame.putIfAbsent(update, () -> useRoomData(stillFollowed, update, close));
+  }
+
+  /**
+   * A game takes the board, or the move that it goes on from, before its engines are ready, and it
+   * may still fail to start. What the room sends meanwhile waits here. Event thread only, and null
+   * at any other time.
+   */
+  private static Map<Runnable, Runnable> heldForGame;
+
+  /**
+   * Follows the state of the engine game, which changes under a lock of that game. So this never
+   * waits, and the room is left or goes on in a later event.
+   */
+  public static void engineGameChanged(EngineGameSnapshot before, EngineGameSnapshot now) {
+    if (now.starting()) {
+      if (SwingUtilities.isEventDispatchThread()) holdRoomData();
+      else SwingUtilities.invokeLater(OnlineDialog::holdRoomData);
+    } else if (before.starting()) {
+      SwingUtilities.invokeLater(() -> releaseRoomData(now.playing()));
+    }
+  }
+
+  /**
+   * A game against the user has started or will not start. If it has left the room, what waited is
+   * dropped, and otherwise it is used, both in a later event.
+   */
+  static void userGameStartEnded() {
+    SwingUtilities.invokeLater(() -> releaseRoomData(false));
+  }
+
+  private static boolean isUserGameStarting() {
+    return Lizzie.frame != null && Lizzie.frame.isUserGameStarting();
+  }
+
+  private static void holdRoomData() {
+    if (heldForGame == null) heldForGame = new LinkedHashMap<>();
+  }
+
+  private static void releaseRoomData(boolean engineGameStarted) {
+    if (engineGameStarted) stopFollowing();
+    // The user can start another game before this event.
+    if (Lizzie.engineGame.current().starting()) return;
+    var held = heldForGame;
+    heldForGame = null;
+    if (held == null) return;
+    for (Runnable update : held.values()) {
+      try {
+        update.run();
+      } catch (RuntimeException unusable) {
+        // One packet that cannot be used does not take the others with it, as in events of their own.
+        unusable.printStackTrace();
+      }
+    }
+  }
+
+  /** Leaves the room, if one is followed, because the board now belongs to a game of the user. */
+  static void stopFollowing() {
+    if (LizzieFrame.urlSgf && LizzieFrame.onlineDialog != null) LizzieFrame.onlineDialog.stopSync();
+  }
+
+  private static void onSocketData(Socket socket, BooleanSupplier stillFollowed, Runnable update) {
+    onRoomData(stillFollowed, update, socket::close);
   }
 
   LiveKomi resolveLiveKomi(GameInfo currentGameInfo, double remoteKomi) {
@@ -1154,12 +1247,10 @@ public class OnlineDialog extends JDialog {
             + " formatBlank="
             + Utils.isBlank(format));
     if (!SwingUtilities.isEventDispatchThread()) {
-      SwingUtilities.invokeLater(
-          new Runnable() {
-            public void run() {
-              parseSgf(data, format, num, decode, first, stillCurrent);
-            }
-          });
+      onRoomData(
+          stillCurrent == null ? () -> true : stillCurrent,
+          () -> parseSgf(data, format, num, decode, first, stillCurrent),
+          () -> {});
       return false;
     }
     if (stillCurrent != null && !stillCurrent.getAsBoolean()) {
@@ -1206,7 +1297,10 @@ public class OnlineDialog extends JDialog {
         }
       } else {
         sgf = data;
-        Lizzie.frame.loadSgfStringAsync(sgf, 0, Lizzie.config.readKomi, false, null, stillCurrent);
+        // This is read on another thread, and a game can take the board meanwhile.
+        Lizzie.frame.loadSgfStringAsync(sgf, 0, Lizzie.config.readKomi, false, null,
+            () -> heldForGame == null && !isUserGameStarting()
+                && (stillCurrent == null || stillCurrent.getAsBoolean()));
         return false;
       }
     }
@@ -1300,14 +1394,14 @@ public class OnlineDialog extends JDialog {
         YikeSyncDebugLog.log("OnlineDialog.parseSgf SGFParser returned null");
         updateYikeSyncStatus(
             currentYikeSourceUrl(), text("YikeLiveDialog.syncFailed", "Yike sync failed."));
-        error(true);
+        showError();
       }
     } catch (RuntimeException e) {
       YikeSyncDebugLog.log("OnlineDialog.parseSgf runtime error: " + e.toString());
       updateYikeSyncStatus(
           currentYikeSourceUrl(),
           text("YikeLiveDialog.syncFailed", "Yike sync failed.") + ": " + e.getMessage());
-      error(true);
+      showError();
     }
     return false;
   }
@@ -1373,10 +1467,7 @@ public class OnlineDialog extends JDialog {
   }
 
   private void get(String requestAjaxUrl, int expectedType, int requestSessionId) throws IOException {
-    BooleanSupplier stillCurrent =
-        () ->
-            shouldAcceptYikeLiveFetchResult(
-                isStoped, LizzieFrame.urlSgf, type, expectedType, yikeLiveSessionId, requestSessionId);
+    BooleanSupplier stillCurrent = whileFollowing(expectedType, requestSessionId);
     new Thread() {
       public void run() {
         try {
@@ -1440,8 +1531,7 @@ public class OnlineDialog extends JDialog {
     ensureOnlineExecutor();
     final int refreshSeconds = normalizeYikeRefreshSeconds(requestRefreshTime);
     AtomicBoolean invalidProxyConfig = new AtomicBoolean();
-    BooleanSupplier stillCurrent = () -> shouldAcceptYikeLiveFetchResult(
-        isStoped, LizzieFrame.urlSgf, type, expectedType, yikeLiveSessionId, requestSessionId);
+    BooleanSupplier stillCurrent = whileFollowing(expectedType, requestSessionId);
     Runnable fetch =
         new Runnable() {
           @Override
@@ -1486,45 +1576,56 @@ public class OnlineDialog extends JDialog {
                       + detail.getStatus()
                       + " sgfLen="
                       + (detail.getSgf() == null ? -1 : detail.getSgf().length()));
-              if (detail.getStatus() > 3 && schedule != null) schedule.cancel(false);
-              if (Utils.isBlank(detail.getSgf())) {
-                String noSgfStatus =
-                    text("YikeLiveDialog.syncNoSgf", "No SGF is available yet.");
-                updateYikeSyncStatus(sourceUrl, noSgfStatus);
-                Lizzie.frame.revealYikeLiveSyncStatus(sourceUrl, noSgfStatus);
-                return;
-              }
-              parseSgf(response, "", 0, false, firstTime, stillCurrent);
-              updateYikeSyncStatus(
-                  sourceUrl,
-                  detail.getStatus() >= 3
-                      ? text("YikeLiveDialog.syncedFinished", "Synced. This game has finished.")
-                      : text("YikeLiveDialog.syncedWatching", "Synced. Watching for updates."));
+              // A stop or another room can come between the check above and this point.
+              onRoomData(
+                  stillCurrent,
+                  () -> useYikeRoomAnswer(response, detail, sourceUrl, stillCurrent),
+                  () -> {});
             } catch (IOException | JSONException e) {
               YikeSyncDebugLog.log("OnlineDialog.reqNewYikeRoom error: " + e.toString());
-              recordYikeFailure("yike-fetch", yikeSessionKey(sourceUrl), e);
-              if (e instanceof IOException
-                  && showNetworkProxyConfigWarning((IOException) e)) {
-                invalidProxyConfig.set(true);
-              }
-              SwingUtilities.invokeLater(
-                  new Runnable() {
-                    @Override
-                    public void run() {
-                      updateYikeSyncStatus(
-                          sourceUrl,
-                          text("YikeLiveDialog.syncFailed", "Yike sync failed.")
-                              + ": "
-                              + e.getMessage());
-                      error(true);
+              onRoomData(
+                  stillCurrent,
+                  () -> {
+                    recordYikeFailure("yike-fetch", yikeSessionKey(sourceUrl), e);
+                    if (e instanceof IOException
+                        && showNetworkProxyConfigWarning((IOException) e)) {
+                      invalidProxyConfig.set(true);
                     }
-                  });
+                    updateYikeSyncStatus(
+                        sourceUrl,
+                        text("YikeLiveDialog.syncFailed", "Yike sync failed.")
+                            + ": "
+                            + e.getMessage());
+                    showError();
+                  },
+                  () -> {});
             }
           }
         };
     online.execute(fetch);
     schedule =
         online.scheduleWithFixedDelay(fetch, refreshSeconds, refreshSeconds, TimeUnit.SECONDS);
+  }
+
+  private void useYikeRoomAnswer(
+      String response,
+      YikeApiClient.YikeLiveDetail detail,
+      String sourceUrl,
+      BooleanSupplier stillCurrent) {
+    if (detail.getStatus() > 3 && schedule != null) schedule.cancel(false);
+    if (Utils.isBlank(detail.getSgf())) {
+      String noSgfStatus = text("YikeLiveDialog.syncNoSgf", "No SGF is available yet.");
+      updateYikeSyncStatus(sourceUrl, noSgfStatus);
+      Lizzie.frame.revealYikeLiveSyncStatus(sourceUrl, noSgfStatus);
+      return;
+    }
+    // A record that cannot be used reports that after this, so its status is the one that stays.
+    updateYikeSyncStatus(
+        sourceUrl,
+        detail.getStatus() >= 3
+            ? text("YikeLiveDialog.syncedFinished", "Synced. This game has finished.")
+            : text("YikeLiveDialog.syncedWatching", "Synced. Watching for updates."));
+    parseSgf(response, "", 0, false, firstTime, stillCurrent);
   }
 
   public void refresh(String format) throws IOException {
@@ -1535,6 +1636,7 @@ public class OnlineDialog extends JDialog {
       throws IOException {
     Map params = new HashMap();
     final AjaxHttpRequest ajax = new AjaxHttpRequest();
+    BooleanSupplier stillCurrent = whileFollowing(type, yikeLiveSessionId);
 
     ajax.setReadyStateChangeListener(
         new AjaxHttpRequest.ReadyStateChangeListener() {
@@ -1542,7 +1644,7 @@ public class OnlineDialog extends JDialog {
             int readyState = ajax.getReadyState();
             if (readyState == AjaxHttpRequest.STATE_COMPLETE) {
               String sgf = ajax.getResponseText();
-              parseSgf(sgf, format, num, decode, firstTime);
+              parseSgf(sgf, format, num, decode, firstTime, stillCurrent);
             }
           }
         });
@@ -1596,6 +1698,7 @@ public class OnlineDialog extends JDialog {
   public void req0() throws IOException {
     Map params = new HashMap();
     final AjaxHttpRequest ajax = new AjaxHttpRequest();
+    BooleanSupplier stillFollowed = whileFollowing(type, yikeLiveSessionId);
 
     ajax.setReadyStateChangeListener(
         new AjaxHttpRequest.ReadyStateChangeListener() {
@@ -1608,30 +1711,7 @@ public class OnlineDialog extends JDialog {
               Matcher sm = sp.matcher(ajax.getResponseText());
               if (sm.matches() && sm.groupCount() == 1) {
                 JSONObject o = new JSONObject(sm.group(1));
-                if (0 == o.optInt("result") && 0 == o.optInt("ResultID")) {
-                  chineseRule = 0;
-                }
-                List list = new ArrayList();
-                list.add("369");
-                queryMap.put("gameid", list);
-                list = new ArrayList();
-                list.add(o.optString("ShowType"));
-                queryMap.put("showtype", list);
-                list = new ArrayList();
-                list.add(o.optString("ShowID"));
-                queryMap.put("showid", list);
-                list = new ArrayList();
-                list.add(o.optString("CreateTime"));
-                queryMap.put("createtime", list);
-
-                try {
-                  req(true);
-                } catch (IOException | URISyntaxException e) {
-                  e.printStackTrace();
-                  if (e instanceof IOException) {
-                    showNetworkProxyConfigWarning((IOException) e);
-                  }
-                }
+                onRoomData(stillFollowed, () -> openAnnouncedFeed(o), () -> {});
               }
             }
           }
@@ -1644,6 +1724,18 @@ public class OnlineDialog extends JDialog {
       e.printStackTrace();
       showNetworkProxyConfigWarning(e);
     }
+  }
+
+  @SuppressWarnings("unchecked")
+  private void openAnnouncedFeed(JSONObject room) {
+    if (0 == room.optInt("result") && 0 == room.optInt("ResultID")) {
+      chineseRule = 0;
+    }
+    queryMap.put("gameid", List.of("369"));
+    queryMap.put("showtype", List.of(room.optString("ShowType")));
+    queryMap.put("showid", List.of(room.optString("ShowID")));
+    queryMap.put("createtime", List.of(room.optString("CreateTime")));
+    reReq();
   }
 
   private void reReq() {
@@ -1662,23 +1754,13 @@ public class OnlineDialog extends JDialog {
     URI uri = new URI(new String(type == 3 ? b : b2));
 
     if (clear) Lizzie.board.clearForOnline();
-    if (client != null && client.isOpen()) {
-      client.close();
-    }
+    closeFeed();
+    BooleanSupplier stillFollowed = whileFollowing(type, yikeLiveSessionId);
     client =
         new WebSocketClient(uri) {
 
           public void onOpen(ServerHandshake arg0) {
-            byte[] req1 =
-                req1(
-                    90,
-                    ++seqs,
-                    23406,
-                    Utils.intOfMap(queryMap, "gameid"),
-                    Utils.intOfMap(queryMap, "showtype"),
-                    Utils.intOfMap(queryMap, "showid"),
-                    Utils.intOfMap(queryMap, "createtime"));
-            client.send(req1);
+            onRoomData(stillFollowed, () -> askForRoom(this), this::close);
           }
 
           public void onMessage(String arg0) {
@@ -1697,12 +1779,71 @@ public class OnlineDialog extends JDialog {
           public void onMessage(ByteBuffer bytes) {
             // System.out.println("socket message ByteBuffer" +
             // byteArrayToHexString(bytes.array()));
-            if (!isStoped) parseReq(bytes);
+            onRoomData(stillFollowed, () -> use(bytes), this::close);
+          }
+
+          private void use(ByteBuffer bytes) {
+            try {
+              parseReq(bytes);
+            } catch (RuntimeException unreadable) {
+              // The library does the same with what onMessage throws, and keeps reading the feed.
+              onError(unreadable);
+            }
           }
         };
 
     NetworkProxy.configure(client);
     client.connect();
+  }
+
+  /** Does nothing to a feed that is still connecting; that one is closed when it opens. */
+  private static void closeFeed() {
+    WebSocketClient feed = client;
+    client = null;
+    if (feed != null) feed.close();
+  }
+
+  private void askForRoom(WebSocketClient feed) {
+    send(
+        feed,
+        req1(
+            90,
+            ++seqs,
+            23406,
+            Utils.intOfMap(queryMap, "gameid"),
+            Utils.intOfMap(queryMap, "showtype"),
+            Utils.intOfMap(queryMap, "showid"),
+            Utils.intOfMap(queryMap, "createtime")));
+  }
+
+  private void askForUpdates() {
+    // The event thread can be behind by more than one of these, and the first may stop the others.
+    if (schedule.isCancelled()) return;
+    if (client != null && client.isOpen()) {
+      send(
+          client,
+          req2(
+              54,
+              ++seqs,
+              23413,
+              Utils.intOfMap(queryMap, "gameid"),
+              Utils.intOfMap(queryMap, "showtype"),
+              Utils.intOfMap(queryMap, "showid"),
+              Utils.intOfMap(queryMap, "createtime")));
+    } else {
+      schedule.cancel(false);
+      if (!done) {
+        reReq();
+      }
+    }
+  }
+
+  private static void send(WebSocketClient feed, byte[] request) {
+    try {
+      feed.send(request);
+    } catch (WebsocketNotConnectedException closedMeanwhile) {
+      // The next periodic request opens the feed again. There is none yet after the first request.
+    }
   }
 
   public byte[] req1(int len, int seq, int msgID, int gameId, int showType, int showId, int time) {
@@ -1820,35 +1961,11 @@ public class OnlineDialog extends JDialog {
       }
 
       if (!done && (schedule == null || schedule.isCancelled() || schedule.isDone())) {
+        BooleanSupplier stillFollowed = whileFollowing(type, yikeLiveSessionId);
+        Runnable ask = this::askForUpdates;
         schedule =
             online.scheduleAtFixedRate(
-                new Runnable() {
-                  @Override
-                  public void run() {
-                    if (!LizzieFrame.urlSgf) {
-                      online.shutdown();
-                      schedule.cancel(true);
-                      return;
-                    }
-                    if (client.isOpen()) {
-                      byte[] req2 =
-                          req2(
-                              54,
-                              ++seqs,
-                              23413,
-                              Utils.intOfMap(queryMap, "gameid"),
-                              Utils.intOfMap(queryMap, "showtype"),
-                              Utils.intOfMap(queryMap, "showid"),
-                              Utils.intOfMap(queryMap, "createtime"));
-                      client.send(req2);
-                    } else {
-                      schedule.cancel(false);
-                      if (!done) {
-                        reReq();
-                      }
-                    }
-                  }
-                },
+                () -> onRoomData(stillFollowed, ask, () -> {}),
                 1,
                 refreshTime,
                 TimeUnit.SECONDS);
@@ -3004,23 +3121,20 @@ public class OnlineDialog extends JDialog {
     return "";
   }
 
-  public void req2(boolean clear) throws URISyntaxException {
+  private void req2(boolean clear, BooleanSupplier stillFollowed) throws URISyntaxException {
     yikeDebugLog("req2 start, clear=" + clear);
     if (clear) Lizzie.board.clearForOnline();
-    if (sio != null) {
-      sio.close();
-    }
     seqs = 0;
     URI uri = new URI(new String(c1));
     yikeDebugLog("req2 uri=" + uri);
-    sio = IO.socket(uri);
-    sio.on(
+    Socket socket = IO.socket(uri);
+    socket.on(
             Socket.EVENT_CONNECT,
             new Emitter.Listener() {
               @Override
               public void call(Object... args) {
                 yikeDebugLog("Socket.IO connected");
-                login();
+                onSocketData(socket, stillFollowed, () -> login());
               }
             })
         .on(
@@ -3148,11 +3262,16 @@ public class OnlineDialog extends JDialog {
                 // + (args == null || args.length < 1
                 // ? ""
                 // : ((JSONObject) args[0]).opt("user_id").toString()));
-                userId =
-                    (args == null || args.length < 1
-                        ? userId
-                        : ((JSONObject) args[0]).optLong("user_id"));
-                entry();
+                onSocketData(
+                    socket,
+                    stillFollowed,
+                    () -> {
+                      userId =
+                          (args == null || args.length < 1
+                              ? userId
+                              : ((JSONObject) args[0]).optLong("user_id"));
+                      entry();
+                    });
               }
             })
         .on(
@@ -3162,7 +3281,10 @@ public class OnlineDialog extends JDialog {
               public void call(Object... args) {
                 yikeDebugLog(
                     "Socket.IO init event received, args=" + (args == null ? "null" : args.length));
-                initData(args == null || args.length < 1 ? null : ((JSONObject) args[0]));
+                onSocketData(
+                    socket,
+                    stillFollowed,
+                    () -> initData(args == null || args.length < 1 ? null : ((JSONObject) args[0])));
               }
             })
         .on(
@@ -3171,11 +3293,16 @@ public class OnlineDialog extends JDialog {
               @Override
               public void call(Object... args) {
                 // System.out.println("io:move:" + strJson(args));
-                move(args == null || args.length < 1 ? null : (JSONObject) args[0]);
-                if (shouldMoveForward) {
-                  shouldMoveForward = false;
-                  Lizzie.frame.lastMove();
-                }
+                onSocketData(
+                    socket,
+                    stillFollowed,
+                    () -> {
+                      move(args == null || args.length < 1 ? null : (JSONObject) args[0]);
+                      if (shouldMoveForward) {
+                        shouldMoveForward = false;
+                        Lizzie.frame.lastMove();
+                      }
+                    });
               }
             })
         .on(
@@ -3184,7 +3311,10 @@ public class OnlineDialog extends JDialog {
               @Override
               public void call(Object... args) {
                 // System.out.println("io:update_game:" + strJson(args));
-                updateGame(args == null || args.length < 1 ? null : (JSONObject) args[0]);
+                onSocketData(
+                    socket,
+                    stillFollowed,
+                    () -> updateGame(args == null || args.length < 1 ? null : (JSONObject) args[0]));
               }
             })
         .on(
@@ -3193,7 +3323,7 @@ public class OnlineDialog extends JDialog {
               @Override
               public void call(Object... args) {
                 // System.out.println("io:move_delete:" + strJson(args));
-                moveDelete();
+                onSocketData(socket, stillFollowed, () -> moveDelete());
               }
             })
         .on(
@@ -3203,7 +3333,7 @@ public class OnlineDialog extends JDialog {
               public void call(Object... args) {
                 // System.out.println("io:comments:" + strJson(args));
                 JSONObject comment = args == null || args.length < 1 ? null : (JSONObject) args[0];
-                procComments(comment);
+                onSocketData(socket, stillFollowed, () -> procComments(comment));
               }
             })
         .on(
@@ -3214,7 +3344,15 @@ public class OnlineDialog extends JDialog {
                 // System.out.println("io:notice:" + strJson(args));
               }
             });
-    sio.connect();
+    // The user may have left the room while its socket was made. Then it is not opened.
+    onSocketData(
+        socket,
+        stillFollowed,
+        () -> {
+          if (sio != null) sio.close();
+          sio = socket;
+          socket.connect();
+        });
   }
 
   private void login() {
@@ -3373,25 +3511,8 @@ public class OnlineDialog extends JDialog {
       String tag = envelope.optString("tag");
       String href = envelope.optString("href", "");
       String sourceUrl = Utils.isBlank(href) ? currentYikeSourceUrl() : href;
-      String sessionKey = resolveYikeGeometrySessionKey(href);
       if ("clear".equals(tag)) {
-        boolean invalidate = shouldApplyYikeClearEnvelope(sourceUrl, currentYikeSourceUrl());
-        if (invalidate) {
-          invalidateYikePlacementGeometry();
-        }
-        yikeDebugLog(
-            "clearYikeGeometry reason="
-                + envelope.optString("reason")
-                + " href="
-                + sourceUrl
-                + " browserHref="
-                + currentBrowserYikeUrl()
-                + " syncHref="
-                + currentYikeSourceUrl()
-                + " sessionKey="
-                + sessionKey
-                + " invalidate="
-                + invalidate);
+        SwingUtilities.invokeLater(() -> clearYikeGeometry(envelope, sourceUrl));
         return;
       }
       if ("gridProbe".equals(tag)) {
@@ -3467,11 +3588,32 @@ public class OnlineDialog extends JDialog {
         return;
       }
       geometry = attachExplicitYikeGrid(geometry, envelope.optJSONObject("grid"));
-      geometry = normalizeYikeGeometry(geometry);
-      markYikeGeometryReady(sessionKey, geometry);
+      YikeGeometrySnapshot ready = normalizeYikeGeometry(geometry);
+      SwingUtilities.invokeLater(
+          () -> markYikeGeometryReady(resolveYikeGeometrySessionKey(href), ready));
     } catch (JSONException e) {
       yikeDebugLog("handleYikeGeometryProbe JSON error: " + e);
     }
+  }
+
+  private void clearYikeGeometry(JSONObject envelope, String sourceUrl) {
+    boolean invalidate = shouldApplyYikeClearEnvelope(sourceUrl, currentYikeSourceUrl());
+    if (invalidate) {
+      invalidateYikePlacementGeometry();
+    }
+    yikeDebugLog(
+        "clearYikeGeometry reason="
+            + envelope.optString("reason")
+            + " href="
+            + sourceUrl
+            + " browserHref="
+            + currentBrowserYikeUrl()
+            + " syncHref="
+            + currentYikeSourceUrl()
+            + " sessionKey="
+            + resolveYikeGeometrySessionKey(envelope.optString("href", ""))
+            + " invalidate="
+            + invalidate);
   }
 
   private String resolveYikeGeometrySessionKey(String href) {
@@ -4095,14 +4237,11 @@ public class OnlineDialog extends JDialog {
     Runnable update = decodeYikeUniteUpdate(env, request);
     if (update == null || request.page <= 0 || request.id <= 0) return;
     // Check where the UI and poller are mutated, after both the CEF worker and EDT queues.
-    Runnable publish = () -> {
-      if (!isStoped && !unitePollingComplete && type == YikeUrlInfo.TYPE_UNITE_ROOM
-          && roomId == sourceRoom && yikeLiveSessionId == sourceSession) {
-        update.run();
-      }
-    };
-    if (SwingUtilities.isEventDispatchThread()) publish.run();
-    else SwingUtilities.invokeLater(publish);
+    BooleanSupplier stillFollowed = () ->
+        !isStoped && !unitePollingComplete && type == YikeUrlInfo.TYPE_UNITE_ROOM
+            && roomId == sourceRoom && yikeLiveSessionId == sourceSession;
+    if (SwingUtilities.isEventDispatchThread()) useRoomData(stillFollowed, update, () -> {});
+    else onRoomData(stillFollowed, update, () -> {});
   }
 
   private record UniteRequest(long page, long id) {
@@ -4256,7 +4395,7 @@ public class OnlineDialog extends JDialog {
     LizzieFrame.urlSgf = true;
     Lizzie.frame.setCommentPaneOrArea(false);
     if (type > 0) {
-      error(false);
+      lblError.setVisible(false);
       setVisible(false);
       try {
         Lizzie.frame.setResult("");
@@ -4268,7 +4407,7 @@ public class OnlineDialog extends JDialog {
         }
       }
     } else {
-      error(true);
+      showError();
     }
     Lizzie.frame.syncLiveBoardStat();
     // Lizzie.board.moveToAnyPosition(Lizzie.board.getHistory().getMainEnd());
@@ -4292,9 +4431,7 @@ public class OnlineDialog extends JDialog {
 
   private void sendData(String id, JSONObject data, final Ack ack) { // callback i
     if (data == null) data = new JSONObject();
-    sio.emit(
-        id,
-        data,
+    Ack reply =
         new Ack() {
           @Override
           public void call(Object... args) {
@@ -4329,7 +4466,11 @@ public class OnlineDialog extends JDialog {
               }
             }
           }
-        });
+        };
+    Socket socket = sio;
+    BooleanSupplier stillFollowed = whileFollowing(type, yikeLiveSessionId);
+    Ack whenReplied = args -> onSocketData(socket, stillFollowed, () -> reply.call(args));
+    socket.emit(id, data, whenReplied);
   }
 
   public void stopSync() {
@@ -4352,10 +4493,7 @@ public class OnlineDialog extends JDialog {
       } catch (Exception ignored) {
       }
     }
-    //    if (client != null && client.isOpen()) {
-    //      client.close();
-    //      client = null;
-    //    }
+    closeFeed();
     txtUrl.setText("");
     checkUrl();
     //  type = 1;

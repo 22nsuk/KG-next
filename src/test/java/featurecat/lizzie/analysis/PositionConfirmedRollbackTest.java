@@ -3899,6 +3899,7 @@ class PositionConfirmedRollbackTest {
     while (System.nanoTime() < deadline) {
       String raw = rawCommand(transport, prefix, occurrence);
       if (raw != null) {
+        transport.awaitWriter();
         return raw;
       }
       Thread.sleep(5L);

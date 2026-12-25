@@ -16,7 +16,23 @@
 		<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 		<skipTests>false</skipTests>
 		<surefire.reportsDirectory>${project.build.directory}/surefire-reports</surefire.reportsDirectory>
+		<compiler.lint>-Xlint:all</compiler.lint>
 	</properties>
+
+	<profiles>
+		<!-- javac 21 added the this-escape lint. On this source tree it took most of the compile: 92 s
+			with it and 15 s without it, for the same class files. It only prints warnings. JDK 17
+			has no such lint, so the option is left out there. -->
+		<profile>
+			<id>without-this-escape-lint</id>
+			<activation>
+				<jdk>[21,)</jdk>
+			</activation>
+			<properties>
+				<compiler.lint>-Xlint:all,-this-escape</compiler.lint>
+			</properties>
+		</profile>
+	</profiles>
 
 	<build>
 		<plugins>
@@ -35,7 +51,7 @@
 				<configuration>
 					<release>17</release>
 					<compilerArgs>
-						<arg>-Xlint:all</arg>
+						<arg>${compiler.lint}</arg>
 					</compilerArgs>
 				</configuration>
 			</plugin>
