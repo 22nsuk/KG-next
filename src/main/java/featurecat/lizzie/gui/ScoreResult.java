@@ -55,6 +55,14 @@ public class ScoreResult extends JDialog {
   int saved_whiteCaptures;
   double saved_komi;
   int saved_handicapStones;
+  private volatile Shown shown = new Shown("", 0);
+
+  /** A result on display, together with the komi that it counts. */
+  public record Shown(String result, double komi) {}
+
+  public Shown shown() {
+    return shown;
+  }
 
   public ScoreResult(Window owner) {
     super(owner);
@@ -232,11 +240,12 @@ public class ScoreResult extends JDialog {
     confirmResult.addActionListener(
         new ActionListener() {
           public void actionPerformed(ActionEvent e) {
-            String result = scoreResult.getText();
-            if (Lizzie.board.recordScore(ScoreResult.this, result)) {
-              Utils.showMsg(Lizzie.resourceBundle.getString("ScoreResult.addResultTip") + result);
+            Shown seen = shown();
+            if (Lizzie.board.recordScore(ScoreResult.this, seen)) {
+              Utils.showMsg(
+                  Lizzie.resourceBundle.getString("ScoreResult.addResultTip") + seen.result());
             } else if (Lizzie.board.isScoredIn(ScoreResult.this)) {
-              // The komi has changed. Nobody has seen the new result yet.
+              // The result has changed since the click. Nobody has confirmed the new one yet.
               Lizzie.board.showGroupResult();
               return;
             }
@@ -359,6 +368,7 @@ public class ScoreResult extends JDialog {
         scoreResult.setForeground(Color.BLACK);
       }
     }
+    shown = new Shown(scoreResult.getText(), komi);
     setLblRule();
     relayoutAfterTextChange();
   }

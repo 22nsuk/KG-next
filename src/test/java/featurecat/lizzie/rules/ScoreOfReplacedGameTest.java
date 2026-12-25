@@ -212,6 +212,38 @@ class ScoreOfReplacedGameTest {
     assertEquals("B+4.5", result());
   }
 
+  /** An engine that starts changes the komi while the click waits for the board. */
+  @Test
+  void aResultThatChangesWhileTheClickWaitsIsNotWritten() throws Exception {
+    env.board().getHistory().getGameInfo().setKomiNoMenu(6.5);
+    env.board().place(2, 2, Stone.BLACK);
+    score();
+    ScoreWindow window = (ScoreWindow) env.board().boardGroupInfo.scoreResult;
+    Thread[] events = new Thread[1];
+    SwingUtilities.invokeAndWait(() -> events[0] = Thread.currentThread());
+    synchronized (env.board()) {
+      SwingUtilities.invokeLater(this::confirm);
+      long end = System.nanoTime() + 10_000_000_000L;
+      while (!waitsToRecord(events[0])) {
+        assertTrue(System.nanoTime() < end, "the click must wait for the board");
+        Thread.onSpinWait();
+      }
+      env.board().getHistory().getGameInfo().setKomi(8.5);
+    }
+    SwingUtilities.invokeAndWait(() -> {});
+    assertEquals("", result());
+    assertTrue(frame.isInScoreMode);
+    assertEquals(8.5, window.komi);
+    SwingUtilities.invokeAndWait(this::confirm);
+    assertEquals("W+1.5", result());
+  }
+
+  private static boolean waitsToRecord(Thread thread) {
+    return thread.getState() == Thread.State.BLOCKED
+        && List.of(thread.getStackTrace()).stream()
+            .anyMatch(call -> call.getMethodName().equals("recordScore"));
+  }
+
   /** Other rooms send their changes into the record on the board, not a whole new record. */
   @ParameterizedTest
   @CsvSource({
@@ -371,6 +403,7 @@ class ScoreOfReplacedGameTest {
     BoardHistoryList other = SGFParser.parseSgf(sgf(newSize), true);
     frame.afterTheCheck = () -> env.board().setHistory(other);
     var engine = RulesLayerTestHarness.allocate(PonderingEngine.class);
+    engine.pondering = true;
     Lizzie.leelaz = engine;
 
     SwingUtilities.invokeAndWait(() -> click(button));
@@ -385,6 +418,45 @@ class ScoreOfReplacedGameTest {
     assertEquals(0, engine.toggled, "the analysis of the new game goes on");
     SwingUtilities.invokeAndWait(() -> env.board().toggleDeadStoneOrEmptyPoint(2, 2));
     assertEquals(shown, frame.drawn);
+  }
+
+  /** The new game arrives after the button has asked the engine whether it is analyzing. */
+  @Test
+  void countingAgainDoesNotStopTheAnalysisOfAGameThatComesMeanwhile() throws Exception {
+    env.board().place(2, 2, Stone.BLACK);
+    score();
+    BoardHistoryList other = SGFParser.parseSgf(sgf(19), true);
+    var engine = RulesLayerTestHarness.allocate(PonderingEngine.class);
+    engine.pondering = true;
+    engine.whenAsked = () -> env.board().setHistory(other);
+    Lizzie.leelaz = engine;
+    frame.afterTheCheck = () -> {};
+    SwingUtilities.invokeAndWait(() -> click("btnRecalculate"));
+
+    assertSame(other, env.board().getHistory());
+    assertEquals(0, engine.toggled);
+    assertFalse(frame.ponderStatusBeforeScore);
+  }
+
+  /** The score stopped the analysis, so closing it starts the analysis again. */
+  @ParameterizedTest
+  @CsvSource({"true, false", "true, true", "false, false", "false, true"})
+  void theAnalysisGoesOnAfterAScoreThatWasCountedAgain(boolean pondering, boolean again)
+      throws Exception {
+    env.board().place(2, 2, Stone.BLACK);
+    var engine = RulesLayerTestHarness.allocate(PonderingEngine.class);
+    engine.pondering = pondering;
+    Lizzie.leelaz = engine;
+    frame.afterTheCheck = () -> {};
+    frame.ponderStatusBeforeScore = true; // left over from a score that another game ended
+    SwingUtilities.invokeAndWait(() -> {
+      frame.startFinalScore();
+      assertFalse(engine.pondering);
+      if (again) click("btnRecalculate");
+      assertFalse(engine.pondering);
+      click("btnClose");
+    });
+    assertEquals(pondering, engine.pondering);
   }
 
   /** A failed opening gives the score back, but not over the score of a game that came between. */
@@ -606,6 +678,8 @@ class ScoreOfReplacedGameTest {
 
   private static final class PonderingEngine extends Leelaz {
     private int toggled;
+    private boolean pondering;
+    private Runnable whenAsked;
 
     private PonderingEngine() throws IOException {
       super("");
@@ -613,12 +687,19 @@ class ScoreOfReplacedGameTest {
 
     @Override
     public boolean isPondering() {
-      return true;
+      if (whenAsked != null) whenAsked.run();
+      return pondering;
     }
 
     @Override
     public void togglePonder() {
       toggled++;
+      pondering = !pondering;
+    }
+
+    @Override
+    public void ponder() {
+      pondering = true;
     }
   }
 
@@ -641,6 +722,11 @@ class ScoreOfReplacedGameTest {
     }
 
     @Override
+    public Shown shown() {
+      return new Shown(komi == 8.5 ? "W+1.5" : "B+4.5", komi);
+    }
+
+    @Override
     public void setVisible(boolean visible) {}
   }
 
@@ -657,6 +743,9 @@ class ScoreOfReplacedGameTest {
     @Override
     public void drawScore(GroupInfo info) {
       drawn++;
+      if (info.scoreResult == null) {
+        info.scoreResult = RulesLayerTestHarness.allocate(ScoreWindow.class);
+      }
       if (whileDrawing == null) return;
       Runnable change = whileDrawing;
       whileDrawing = null;
@@ -675,7 +764,7 @@ class ScoreOfReplacedGameTest {
     public void endFinalScore() {
       ended++;
       if (afterTheCheck != null) afterTheCheck.run();
-      isInScoreMode = false;
+      super.endFinalScore();
     }
 
     @Override
