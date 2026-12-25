@@ -2833,6 +2833,10 @@ class EngineGameModuleContractTest {
       sessionField.setAccessible(true);
       sessionField.set(manager, session);
       session.applyOpening(owner);
+      // A reply wakes applyOpening before its reader releases the game's operation, and the game's
+      // engines are not handed back until then. Start each case with every operation released.
+      blackTransport.awaitResponses();
+      whiteTransport.awaitResponses();
       Field restoredField = EngineGameParameterSession.class.getDeclaredField("restored");
       restoredField.setAccessible(true);
       restored = (CompletableFuture<?>) restoredField.get(session);

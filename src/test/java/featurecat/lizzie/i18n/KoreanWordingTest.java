@@ -27,6 +27,15 @@ class KoreanWordingTest {
     assertTrue(message.contains("100 MiB"));
     assertTrue(message.contains("다운로드의 재개 정보"));
   }
+  @Test void statusLineUsesTheWordsOfTheMenuThatTogglesIt() {
+    String pondering = ko.getString("LizzieFrame.display.pondering") + " ";
+    String hotkey = ko.getString("LizzieFrame.display.space");
+    assertEquals(
+        "생각 켜짐  단축키=Space", pondering + ko.getString("LizzieFrame.display.on") + hotkey);
+    assertEquals(
+        "생각 꺼짐  단축키=Space", pondering + ko.getString("LizzieFrame.display.off") + hotkey);
+    assertTrue(ko.getString("Menu.togglePonder").startsWith(pondering));
+  }
   @Test void restrictionTooltipDistinguishesNativeCapabilityFromTheGui() {
     assertTrue(ko.getString("RightClickMenu.reuseRootTreeUnavailable").contains("패치 엔진"));
     assertTrue(ko.getString("RightClickMenu.reuseRootTree").contains("이후 수순"));
