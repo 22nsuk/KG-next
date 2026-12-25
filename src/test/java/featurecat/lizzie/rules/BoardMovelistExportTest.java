@@ -882,18 +882,18 @@ class BoardMovelistExportTest {
 
       assertTrue(board.previousMove(false), "history should navigate back out of the snapshot.");
       assertEquals(
-          "clear_board",
-          positionCommands(engine.recordedCommands()).get(2),
+          List.of("komi 7.5", "clear_board"),
+          positionCommands(engine.recordedCommands()).subList(2, 4),
           "leaving a snapshot should restore the previous position.");
 
       assertTrue(board.nextMove(false), "history should advance onto the snapshot again.");
-      assertEquals("clear_board", positionCommands(engine.recordedCommands()).get(3));
-      assertTrue(positionCommands(engine.recordedCommands()).get(4).startsWith("loadsgf "));
+      assertEquals("clear_board", positionCommands(engine.recordedCommands()).get(4));
+      assertTrue(positionCommands(engine.recordedCommands()).get(5).startsWith("loadsgf "));
 
       assertTrue(board.nextMove(false), "history should still advance onto the real pass.");
       assertEquals(
           "play W pass",
-          positionCommands(engine.recordedCommands()).get(5),
+          positionCommands(engine.recordedCommands()).get(6),
           "explicit passes should keep replaying after snapshot anchors.");
     } finally {
       EngineManager.isEmpty = previousEngineEmpty;

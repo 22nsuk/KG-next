@@ -4662,17 +4662,18 @@ public class EngineManager {
   protected Leelaz createUnstartedEngine(EngineData engineDt) throws JSONException, IOException {
     Leelaz engine = new Leelaz(engineDt.commands);
     applySavedEngineMetadata(engine, engineDt);
+    engine.width = engineDt.width;
+    engine.height = engineDt.height;
+    engine.komi = engineDt.komi;
     return engine;
   }
 
+  /** Leaves the size and the komi that the engine was told, which are those of the game. */
   private void applySavedEngineMetadata(Leelaz engine, EngineData engineDt) {
     if (engine.savedEntryId.isBlank()) engine.savedEntryId = engineDt.id;
     engine.preload = engineDt.preload;
-    engine.width = engineDt.width;
-    engine.height = engineDt.height;
     engine.oriWidth = engineDt.width;
     engine.oriHeight = engineDt.height;
-    engine.komi = engineDt.komi;
     engine.orikomi = engineDt.komi;
     engine.useJavaSSH = engineDt.useJavaSSH;
     engine.ip = engineDt.ip;
@@ -12262,6 +12263,14 @@ public class EngineManager {
     return true;
   }
 
+  /** Whether a switch stopped this engine for another one, which gets the board in its place. */
+  static boolean isStoppedForSwitch(Leelaz engine) {
+    EngineManager manager = Lizzie.engineManager;
+    EngineSwitchTransaction transaction =
+        manager == null ? null : manager.engineSwitchTransaction.get();
+    return transaction != null && transaction.previousEngine == engine && !engine.isStarted();
+  }
+
   private static void cancelAndReapBenchmark(Leelaz engine) {
     BenchmarkExecution execution = engine.benchmarkExecution();
     if (execution != null) {
@@ -15538,7 +15547,6 @@ public class EngineManager {
     private final Leelaz rulesMirrorEngine;
     private long rulesPrimaryGeneration;
     private final boolean resumePonder;
-    private final boolean ensureRootReplayKomiTransport;
     private final Object lifecycleOwner;
     private Leelaz.LifecycleCompletionClaim completionClaim;
     private EngineLifecycleReservations reservations;
@@ -15573,7 +15581,6 @@ public class EngineManager {
         Leelaz mirrorEngine,
         Board board,
         boolean resumePonder,
-        boolean ensureRootReplayKomiTransport,
         Object retainedLifecycleOwner) {
       this.previousEngine = previousEngine;
       this.targetEngine = targetEngine;
@@ -15588,7 +15595,6 @@ public class EngineManager {
           Lizzie.capturePrimaryEngineGeneration(this.rulesPrimaryEngine);
       this.board = board;
       this.resumePonder = resumePonder;
-      this.ensureRootReplayKomiTransport = ensureRootReplayKomiTransport;
       this.lifecycleOwner = retainedLifecycleOwner == null ? new Object() : retainedLifecycleOwner;
     }
 
@@ -15619,7 +15625,7 @@ public class EngineManager {
       }
       InitialEngineStartupSynchronization coordination =
           new InitialEngineStartupSynchronization(
-              previousEngine, targetEngine, mirrorEngine, board, resumePonder, false, null);
+              previousEngine, targetEngine, mirrorEngine, board, resumePonder, null);
       try {
         coordination.beginSynchronizationBarriers();
         coordination.acquireReservation();
@@ -15653,7 +15659,7 @@ public class EngineManager {
       }
       InitialEngineStartupSynchronization coordination =
           new InitialEngineStartupSynchronization(
-              null, targetEngine, null, board, resumePonder, true, retainedLifecycleOwner);
+              null, targetEngine, null, board, resumePonder, retainedLifecycleOwner);
       try {
         coordination.beginSynchronizationBarriers();
         coordination.acquireReservation();
@@ -15704,7 +15710,6 @@ public class EngineManager {
               mirrorEngine,
               board,
               resumePonder,
-              true,
               retainedLifecycleOwner);
       try {
         coordination.beginSynchronizationBarriers();
@@ -15800,12 +15805,6 @@ public class EngineManager {
           board.resendMoveToEngine(targetEngine, false, route.exactRestore.orElseThrow());
         }
       } else {
-        if (ensureRootReplayKomiTransport) {
-          ensureRootReplayKomiCommand(targetEngine, route);
-          if (mirrorEngine != null) {
-            ensureRootReplayKomiCommand(mirrorEngine, route);
-          }
-        }
         route.executeRootReplay(board, false, engineGameInitialization);
       }
     }
@@ -15943,19 +15942,6 @@ public class EngineManager {
             engine.width = frameWidth;
             engine.height = frameHeight;
           });
-    }
-
-    private void ensureRootReplayKomiCommand(Leelaz engine, PreparedLifecycleRestore route) {
-      if (route.rootKomi == null) {
-        return;
-      }
-      float capturedKomi = (float) (route.rootKomi == 0.0 ? 0.0 : route.rootKomi);
-      if (Float.compare(engine.komi, capturedKomi) != 0) {
-        return;
-      }
-      String command = "komi " + (route.rootKomi == 0.0 ? "0" : route.rootKomi);
-      engine.withExactSnapshotRestoreAdmission(
-          route.admission, () -> engine.sendCapturedRestoreCommand(command));
     }
 
     private PreparedLifecycleRestore captureRoute(boolean forceRootReplay) {
