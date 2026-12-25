@@ -45,6 +45,20 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
     }
   }
 
+  /**
+   * Whether the engine already thinks about this very move. It plays what it chooses, so a second
+   * request would have it play twice, and even a refused one would replace the first.
+   */
+  static boolean isOnItsWay(Leelaz engine, String color) {
+    AwaitedEngineMove move = current;
+    return move != null
+        && move.engine == engine
+        && move.color.equalsIgnoreCase(color)
+        && engine.isCurrentLiveEngineIncarnation(move.answering)
+        && move.isWanted()
+        && move.wasChosenForThisScoring();
+  }
+
   /** Remembers that the game now waits for a move of {@code engine}; null outside such a game. */
   static AwaitedEngineMove begin(Leelaz engine, String color, boolean analyzeStream) {
     Board board = Lizzie.board;
@@ -158,5 +172,11 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
   @Override
   public void onSendFailure(RuntimeException failure) {
     notAnswered();
+  }
+
+  /** The end of the next restore asks again, so nobody waits for the failure. */
+  @Override
+  public boolean mayBeToldLater() {
+    return true;
   }
 }

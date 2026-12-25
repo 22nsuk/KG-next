@@ -14148,7 +14148,7 @@ public class Leelaz {
       QueuedCommand queueHead = targetQueue.peekFirst();
       return queueHead != null
           && !queueHead.failOnSendError
-          && queueHead.onSendFailure == null
+          && (queueHead.onSendFailure == null || queueHead.onSendFailure.mayBeToldLater())
           && queueHead.internalSendFailureHandler == null
           && queueHead.settlement == null
           && queueHead.restartBootstrapReceipt == null
@@ -18110,6 +18110,11 @@ public class Leelaz {
     default void onStateResetAfterOutputWrite(RuntimeException ex) {
       onSendFailure(ex);
     }
+
+    /** Whether the event thread may leave the command to the dispatcher, and the failure with it. */
+    default boolean mayBeToldLater() {
+      return false;
+    }
   }
 
   private static final class RecoverableBufferedOutputStream extends BufferedOutputStream {
@@ -21459,6 +21464,7 @@ public class Leelaz {
             : (this.isSayuri
                 ? ("genmove_analyze " + color + " " + getInterval())
                 : ("genmove " + color)));
+    if (!inputCommand && AwaitedEngineMove.isOnItsWay(this, color)) return false;
     // Known before any refusal below, so that a refused request is made again after the switch.
     AwaitedEngineMove awaited =
         inputCommand
