@@ -93,6 +93,31 @@ class SetKataEnginesInputTest {
     }
   }
 
+  /** A game locks the current value, but the value for the next start still has to be a number. */
+  @ParameterizedTest
+  @EnumSource(KataAnalysisParameter.class)
+  void startupValueThatWasNeverSetIsRejectedDuringAGame(KataAnalysisParameter parameter)
+      throws Exception {
+    try (Environment env = new Environment("", "", false)) {
+      onEdt(
+          () -> {
+            EngineGameSnapshotFixtures.publishPlaying();
+            JCheckBox autoLoad = env.check("chkAutoLoad" + parameter);
+            autoLoad.setSelected(true);
+            env.confirm();
+            assertTrue(env.dialog.isVisible());
+            assertEquals(
+                AppleStyleSupport.errorFieldBackground(), env.text(parameter).getBackground());
+            assertEquals(env.originalConfig.toString(), Lizzie.config.uiConfig.toString());
+            assertFalse(Lizzie.config.autoLoadKataEngineWRN);
+            assertFalse(Lizzie.config.autoLoadKataEnginePDA);
+            autoLoad.setSelected(false);
+            env.confirm();
+            assertFalse(env.dialog.isVisible(), "other preferences can still be saved");
+          });
+    }
+  }
+
   @Test
   void invalidSubmissionDoesNotPrepareOrPromptForSourceRestore() throws Exception {
     try (Environment env = new Environment()) {

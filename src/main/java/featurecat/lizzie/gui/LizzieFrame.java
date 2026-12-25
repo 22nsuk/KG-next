@@ -18185,7 +18185,12 @@ public class LizzieFrame extends JFrame {
 
   /** Shows the breadth of the foreground engine again; an unfinished input stays as it is. */
   public void showBreadthAfterGame(double wrn) {
-    Lizzie.config.chkKataEngineWRN = true;
+    Lizzie.config.chkKataEngineWRN = wrn != 0;
+    if (wrn == 0) {
+      menu.chkWRN.setSelected(false);
+      menu.refreshBreadthAdmission();
+      return;
+    }
     var remembered = KataAnalysisParameter.WRN.parse(Lizzie.config.txtKataEngineWRN);
     if (remembered.isPresent() && remembered.getAsDouble() == wrn) {
       menu.chkWRN.setSelected(true);

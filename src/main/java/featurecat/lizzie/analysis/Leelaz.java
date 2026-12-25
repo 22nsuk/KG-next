@@ -55,10 +55,12 @@ import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.EnumMap;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Random;
@@ -90,6 +92,7 @@ import javax.swing.JOptionPane;
 import javax.swing.SwingUtilities;
 import org.json.JSONException;
 import org.json.JSONObject;
+import org.json.JSONParserConfiguration;
 
 /**
  * An interface with leelaz go engine. Can be adapted for GTP, but is specifically designed for
@@ -1939,8 +1942,11 @@ public class Leelaz {
     synchronized (binding) {
       GameBreadth previous = binding.gameBreadth;
       if (previous != null && previous.stage != GameBreadth.Stage.COMING_BACK) {
-        previous.gameOver = false; // Still off after the last game, with its value kept.
-        return;
+        if (previous.unansweredChanges == 0) {
+          previous.gameOver = false; // Still off after the last game, with its value kept.
+          return;
+        }
+        breadth.last = previous;
       }
       // Kept if the engine refuses the question.
       breadth.before = confirmedAnalysisWideRootNoise();
@@ -1952,16 +1958,12 @@ public class Leelaz {
                 false, null, () -> recordBreadthBeforeGame(breadth), false, binding)
             && sendCommandWithAdmission(
                 "kata-set-param analysisWideRootNoise 0", false, null, breadth, false, binding);
-    if (sent) {
-      wrn = 0;
-    } else {
-      breadth.forget();
-    }
+    if (!sent) breadth.end();
   }
 
   /**
-   * Brings back the breadth that the last game turned off in this process, once it is known. If a
-   * value set during the game replaced it, the engine in front is asked for that one, to show it.
+   * Brings back the breadth that the last game turned off in this process, once it is known and
+   * every other change is answered. The panel then shows what the engine in front has.
    */
   public void restoreBreadthAfterGame() {
     ReaderStreamBinding binding = readerStreamBinding;
@@ -1973,7 +1975,18 @@ public class Leelaz {
     }
     if (breadth != null) {
       breadth.bringBackIfReady();
-    } else if (Lizzie.leelaz == this) {
+    } else {
+      showEngineBreadth(binding);
+    }
+  }
+
+  /** Shows the confirmed breadth of the engine in front; asks for it while it is unknown. */
+  private void showEngineBreadth(ReaderStreamBinding binding) {
+    if (Lizzie.leelaz != this) return;
+    Double value = confirmedAnalysisWideRootNoise();
+    if (value != null) {
+      SwingUtilities.invokeLater(() -> showBreadthAfterGame(value));
+    } else {
       sendCommandWithAdmission(
           "kata-get-param analysisWideRootNoise",
           false, null, this::showAnsweredBreadth, false, binding);
@@ -1982,18 +1995,14 @@ public class Leelaz {
 
   private void showAnsweredBreadth() {
     Double value = answeredBreadth();
-    if (value != null && value != 0) SwingUtilities.invokeLater(() -> showBreadthAfterGame(value));
+    if (value != null) SwingUtilities.invokeLater(() -> showBreadthAfterGame(value));
   }
 
   /** The breadth in the answer being handled; null if the engine refused or it is no number. */
   private Double answeredBreadth() {
-    if (isCurrentCommandResponseError()) return null;
-    try {
-      double value = Double.parseDouble(gtpResponsePayload(rawCommandResponseLine()));
-      return Double.isFinite(value) ? value : null;
-    } catch (NumberFormatException invalid) {
-      return null;
-    }
+    return isCurrentCommandResponseError()
+        ? null
+        : answeredParameter("kata-get-param", rawCommandResponseLine());
   }
 
   /** The breadth stays as the game left it; no later game brings the earlier one back. */
@@ -2001,7 +2010,7 @@ public class Leelaz {
     ReaderStreamBinding binding = readerStreamBinding;
     if (binding == null) return;
     synchronized (binding) {
-      binding.gameBreadth = null;
+      if (binding.gameBreadth != null) binding.gameBreadth.end();
     }
   }
 
@@ -2014,7 +2023,7 @@ public class Leelaz {
   }
 
   /**
-   * The breadth one game turned off in one process, until it is back or someone else sets another.
+   * The breadth one game turned off in one process, until it is back or the engine accepts another.
    * It also answers the two commands that change it. Guarded by {@code binding}.
    */
   private final class GameBreadth implements Runnable {
@@ -2022,7 +2031,8 @@ public class Leelaz {
       ASKED,
       WRITTEN,
       OFF,
-      COMING_BACK
+      COMING_BACK,
+      DONE
     }
 
     private final ReaderStreamBinding binding;
@@ -2030,56 +2040,76 @@ public class Leelaz {
     private Double before;
     private boolean gameOver;
 
+    /** Changes from elsewhere that the engine has not answered; only an accepted one counts. */
+    private int unansweredChanges;
+
+    /** The breadth of the last game if such a change was open when this game began. */
+    private GameBreadth last;
+
     private GameBreadth(ReaderStreamBinding binding) {
       this.binding = binding;
     }
 
-    private void forget() {
+    private void end() {
       synchronized (binding) {
+        stage = Stage.DONE;
         if (binding.gameBreadth == this) binding.gameBreadth = null;
       }
     }
 
     @Override
     public void run() {
-      double value;
       synchronized (binding) {
-        if (binding.gameBreadth != this) return;
-        if (isCurrentCommandResponseError()) {
-          binding.gameBreadth = null;
-          return;
-        }
-        if (stage == Stage.COMING_BACK) {
-          binding.gameBreadth = null;
-          value = before;
+        if (stage == Stage.DONE) return;
+        if (stage == Stage.COMING_BACK || isCurrentCommandResponseError()) {
+          end();
         } else {
           stage = Stage.OFF;
-          value = 0;
+          if (last != null && last.stage != Stage.DONE) before = last.before;
+          last = null;
         }
       }
-      if (value == 0) {
-        bringBackIfReady();
-      } else {
-        SwingUtilities.invokeLater(() -> showBreadthAfterGame(value));
+      continueAfterGame();
+    }
+
+    private void changeAnswered(boolean accepted) {
+      synchronized (binding) {
+        unansweredChanges--;
+        if (binding.gameBreadth != this) {
+          if (accepted) stage = Stage.DONE; // A later game asks whether this value still counts.
+          return;
+        }
+        // While the value is coming back, the command that brings it has the last word.
+        if (accepted && stage != Stage.COMING_BACK) end();
       }
+      continueAfterGame();
+    }
+
+    private void continueAfterGame() {
+      boolean show;
+      synchronized (binding) {
+        show = gameOver && stage == Stage.DONE && binding.gameBreadth == null;
+      }
+      if (show) showEngineBreadth(binding);
+      else bringBackIfReady();
     }
 
     private void bringBackIfReady() {
-      double value;
+      Double value;
       synchronized (binding) {
-        if (binding.gameBreadth != this || !gameOver || stage != Stage.OFF) return;
-        if (before == null || before == 0) {
-          binding.gameBreadth = null;
-          return;
-        }
-        stage = Stage.COMING_BACK;
-        value = before;
+        if (binding.gameBreadth != this
+            || !gameOver
+            || unansweredChanges > 0
+            || stage != Stage.OFF) return;
+        value = before == null || before == 0 ? null : before;
+        if (value == null) end();
+        else stage = Stage.COMING_BACK;
       }
-      if (sendCommandWithAdmission(
+      if (value == null) {
+        showEngineBreadth(binding);
+      } else if (!sendCommandWithAdmission(
           "kata-set-param analysisWideRootNoise " + value, false, null, this, false, binding)) {
-        wrn = value;
-      } else {
-        forget();
+        end();
       }
     }
   }
@@ -2100,16 +2130,63 @@ public class Leelaz {
     PDA,
     WRN;
 
-    private static AnalysisCondition fromCommand(String command) {
-      String[] parts = command.trim().split("\\s+");
-      if (parts.length == 2 && parts[0].equals("komi")) return KOMI;
-      if ((parts.length == 2
-              && (parts[0].equals("kata-get-param") || parts[0].equals("kata-get-param-state")))
-          || (parts.length == 3 && parts[0].equals("kata-set-param"))) {
-        if (parts[1].equals("playoutDoublingAdvantage")) return PDA;
-        if (parts[1].equals("analysisWideRootNoise")) return WRN;
+    private static AnalysisCondition fromParameter(String name) {
+      return switch (name) {
+        case "playoutDoublingAdvantage" -> PDA;
+        case "analysisWideRootNoise" -> WRN;
+        default -> null;
+      };
+    }
+
+    /**
+     * The conditions that a command sets or asks for, each with the value it sets. The value is
+     * null if only the engine can tell it: for a question, a default and the values of a batch.
+     */
+    private static Map<AnalysisCondition, Double> of(GtpCommandText command) {
+      Map<AnalysisCondition, Double> values = new EnumMap<>(AnalysisCondition.class);
+      String[] parts = command.payload().split("\\s+");
+      switch (command.verb()) {
+        case "komi" -> {
+          if (parts.length == 2) values.put(KOMI, finiteOrNull(parts[1]));
+        }
+        case "kata-get-param", "kata-get-param-state" -> {
+          if (parts.length == 2) putParameter(values, parts[1], null);
+        }
+        case "kata-set-param" -> {
+          if (parts.length == 2) putParameter(values, parts[1], null);
+          if (parts.length == 3) putParameter(values, parts[1], finiteOrNull(parts[2]));
+        }
+        case "kata-set-params" -> {
+          try {
+            JSONObject settings =
+                new JSONObject(
+                    command.payload().substring(command.verb().length()),
+                    new JSONParserConfiguration().withOverwriteDuplicateKey(true));
+            for (String name : settings.keySet()) putParameter(values, name, null);
+          } catch (JSONException unreadable) {
+            // Whatever an engine makes of this may change either.
+            values.put(PDA, null);
+            values.put(WRN, null);
+          }
+        }
+        default -> {}
       }
-      return null;
+      return values;
+    }
+
+    private static void putParameter(
+        Map<AnalysisCondition, Double> values, String name, Double value) {
+      AnalysisCondition condition = fromParameter(name);
+      if (condition != null) values.put(condition, value);
+    }
+
+    private static Double finiteOrNull(String text) {
+      try {
+        double value = Double.parseDouble(text);
+        return Double.isFinite(value) ? value : null;
+      } catch (NumberFormatException invalid) {
+        return null;
+      }
     }
   }
 
@@ -2138,7 +2215,7 @@ public class Leelaz {
     GtpCommandText parsed = GtpCommandText.parse(command.command);
     String normalized = parsed.payload();
     String verb = parsed.verb();
-    AnalysisCondition condition = AnalysisCondition.fromCommand(normalized);
+    Map<AnalysisCondition, Double> conditions = AnalysisCondition.of(parsed);
     boolean parameterWrite =
         verb.equals("kata-set-param") || verb.equals("kata-set-params");
     boolean fullRulesWrite = verb.equals("kata-set-rules");
@@ -2152,9 +2229,11 @@ public class Leelaz {
     ScoringRestriction previousScoring = binding.scoringRestriction.get();
     boolean replacesScoring = (nextScoring.restricted() || previousScoring != null)
         && startsFreshAnalysisStateLineage(command.command);
-    if (condition == null && !parameterWrite && !rulesWrite && !loadSgf && !replacesScoring) return;
+    if (conditions.isEmpty() && !parameterWrite && !rulesWrite && !loadSgf && !replacesScoring) {
+      return;
+    }
     command.provenanceBinding = binding;
-    command.provenanceCondition = condition;
+    command.provenanceConditions = conditions;
     command.provenanceToken = new Object();
     // Keep the restriction through a failed replacement. Only its own successful response may
     // clear it, and a later static position can supersede that response on the same reader.
@@ -2172,26 +2251,18 @@ public class Leelaz {
       boolean foregroundHandback = command.queuedCommand.foregroundRestoreCommand;
       boolean settingsWrite =
           (loadSgf && rulesMayChange)
-              || (condition == AnalysisCondition.KOMI && !sameObservedKomi(binding, normalized))
+              || (conditions.containsKey(AnalysisCondition.KOMI)
+                  && !sameObservedKomi(binding, normalized))
               || (rulesWrite && !(fullRulesWrite && sameObservedRules(binding, normalized)));
       if (parameterWrite || (!foregroundHandback && settingsWrite)) {
         binding.analysisSettingsToken = new Object();
       }
-      if (condition != null) {
+      for (AnalysisCondition condition : conditions.keySet()) {
         setAnalysisCondition(
             binding, condition, new AnalysisConditionObservation(command.provenanceToken, null));
-        if (condition == AnalysisCondition.WRN && parameterWrite) {
-          recordBreadthWrite(binding, command.handler);
-        }
-      } else if (verb.equals("kata-set-params")) {
-        // A name anywhere in the payload counts, so malformed JSON can only forget too much.
-        AnalysisConditionObservation unknown =
-            new AnalysisConditionObservation(command.provenanceToken, null);
-        if (normalized.contains("playoutDoublingAdvantage")) binding.provenancePda = unknown;
-        if (normalized.contains("analysisWideRootNoise")) {
-          binding.provenanceWrn = unknown;
-          recordBreadthWrite(binding, command.handler);
-        }
+      }
+      if (parameterWrite && conditions.containsKey(AnalysisCondition.WRN)) {
+        command.changedBreadth = recordBreadthWrite(binding, command.handler);
       }
       if (loadSgf) {
         binding.provenanceKomi = new AnalysisConditionObservation(command.provenanceToken, null);
@@ -2219,15 +2290,21 @@ public class Leelaz {
     }
   }
 
-  /** A value set during or after the game stays. The caller holds {@code binding}. */
-  private static void recordBreadthWrite(ReaderStreamBinding binding, Runnable writer) {
+  /**
+   * Returns the breadth of the game that this change ends if the engine accepts it. The caller
+   * holds {@code binding}.
+   */
+  private static GameBreadth recordBreadthWrite(ReaderStreamBinding binding, Runnable writer) {
     GameBreadth breadth = binding.gameBreadth;
-    if (breadth == null) return;
-    if (writer != breadth) {
-      if (breadth.stage != GameBreadth.Stage.ASKED) binding.gameBreadth = null;
-    } else if (breadth.stage == GameBreadth.Stage.ASKED) {
-      breadth.stage = GameBreadth.Stage.WRITTEN;
+    if (breadth == null) return null;
+    if (writer == breadth) {
+      if (breadth.stage == GameBreadth.Stage.ASKED) breadth.stage = GameBreadth.Stage.WRITTEN;
+      return null;
     }
+    // Written before this game turned the breadth off, so the last game may still own it.
+    if (breadth.stage == GameBreadth.Stage.ASKED) breadth = breadth.last;
+    if (breadth != null) breadth.unansweredChanges++;
+    return breadth;
   }
 
   private static boolean sameObservedKomi(ReaderStreamBinding binding, String command) {
@@ -2250,51 +2327,62 @@ public class Leelaz {
 
   private void recordAnalysisConditionResponse(PendingResponseHandler command, String line) {
     ReaderStreamBinding binding = command.provenanceBinding;
-    AnalysisCondition condition = command.provenanceCondition;
-    if (binding == null || line == null || !line.startsWith("=")) return;
+    if (binding == null || line == null) return;
+    boolean accepted = line.startsWith("=");
     ExactSnapshotRestoreAdmission restore = command.queuedCommand.restoreAdmission;
-    if (command.pendingScoring != null) {
+    if (accepted && command.pendingScoring != null) {
       ScoringRestriction next = restore == null ? null : restore.scoring;
       binding.scoringRestriction.compareAndSet(command.pendingScoring,
           next != null && next.current.restricted() ? next : null);
     }
-    if (condition == null) return;
-    Double value = null;
-    try {
-      String[] parts = GtpCommandText.parse(command.command).payload().split("\\s+");
-      double parsed =
-          switch (parts[0]) {
-            case "kata-get-param" -> Double.parseDouble(gtpResponsePayload(line));
-            case "kata-get-param-state" ->
-                EngineGameParameterSession.stateValue(gtpResponsePayload(line));
-            default -> Double.parseDouble(parts[parts.length - 1]);
-          };
-      if (Double.isFinite(parsed)) value = parsed;
-    } catch (NumberFormatException invalid) {
-      return;
-    }
+    Map<AnalysisCondition, Double> conditions = command.provenanceConditions;
+    if (conditions.isEmpty()) return;
+    String verb = GtpCommandText.parse(command.command).verb();
+    boolean asked = verb.equals("kata-get-param") || verb.equals("kata-get-param-state");
+    Double answer = accepted && asked ? answeredParameter(verb, line) : null;
     synchronized (binding) {
       if (readerStreamBinding != binding
           || binding.terminated
           || binding.readerShutdownRequested
           || binding.analysisProvenanceRetired) return;
-      AnalysisConditionObservation previous =
-          switch (condition) {
-            case KOMI -> binding.provenanceKomi;
-            case PDA -> binding.provenancePda;
-            case WRN -> binding.provenanceWrn;
-          };
-      // Replies can arrive out of order. Only the latest physical command owns this field.
-      if (previous != null && previous.commandToken() == command.provenanceToken) {
-        setAnalysisCondition(
-            binding, condition, new AnalysisConditionObservation(command.provenanceToken, value));
-      }
+      // A refused change leaves its value unknown until it is read again.
+      if (accepted) conditions.forEach(
+          (condition, set) -> {
+            AnalysisConditionObservation current = analysisCondition(binding, condition);
+            // Replies can arrive out of order. Only the latest physical command owns this field.
+            if (current == null || current.commandToken() != command.provenanceToken) return;
+            setAnalysisCondition(
+                binding,
+                condition,
+                new AnalysisConditionObservation(command.provenanceToken, asked ? answer : set));
+          });
     }
+    if (accepted && command.handler instanceof GameBreadth) {
+      wrn = conditions.get(AnalysisCondition.WRN);
+    }
+    if (command.changedBreadth != null) command.changedBreadth.changeAnswered(accepted);
     // An edit made during the first read left nothing to show until now.
-    if (condition != AnalysisCondition.KOMI
-        && GtpCommandText.parse(command.command).verb().equals("kata-set-param")) {
-      Menu.requestBreadthAdmissionRefresh();
+    if (accepted && !asked && !verb.equals("komi")) Menu.requestBreadthAdmissionRefresh();
+  }
+
+  private static Double answeredParameter(String verb, String line) {
+    String payload = gtpResponsePayload(line);
+    if (verb.equals("kata-get-param")) return AnalysisCondition.finiteOrNull(payload);
+    try {
+      double value = EngineGameParameterSession.stateValue(payload);
+      return Double.isFinite(value) ? value : null;
+    } catch (NumberFormatException invalid) {
+      return null;
     }
+  }
+
+  private static AnalysisConditionObservation analysisCondition(
+      ReaderStreamBinding binding, AnalysisCondition condition) {
+    return switch (condition) {
+      case KOMI -> binding.provenanceKomi;
+      case PDA -> binding.provenancePda;
+      case WRN -> binding.provenanceWrn;
+    };
   }
 
   private static void setAnalysisCondition(
@@ -18317,7 +18405,8 @@ public class Leelaz {
     private final long sentAtNanos;
     private boolean requiresMatchingResponseCommandId;
     private volatile ReaderStreamBinding provenanceBinding;
-    private volatile AnalysisCondition provenanceCondition;
+    private volatile Map<AnalysisCondition, Double> provenanceConditions = Map.of();
+    private volatile GameBreadth changedBreadth;
     private volatile Object provenanceToken;
     private ScoringRestriction pendingScoring;
 

@@ -25,7 +25,10 @@ import java.lang.reflect.Field;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import javax.swing.AbstractButton;
 import javax.swing.SwingUtilities;
+import org.json.JSONException;
+import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -262,7 +265,8 @@ class LeelazEngineRulesProtocolTest {
   @ValueSource(
       strings = {
         "kata-set-param analysisWideRootNoise 0.7",
-        "kata-set-params {\"analysisWideRootNoise\":0.7}"
+        "kata-set-params {\"analysisWideRootNoise\":0.7}",
+        "kata-set-params {\"analysis\\u0057ideRootNoise\":\"0.7\"}"
       })
   void breadthSetInTheConsoleDuringTheGameStaysAndIsShownAfterIt(String command) throws Exception {
     try (Fixture fixture = Fixture.controlledParameters()) {
@@ -280,6 +284,113 @@ class LeelazEngineRulesProtocolTest {
       assertEquals(0.7, engine.wrn);
       assertParameterToolbar(toolbar, "0", "0.7");
       assertTrue(Lizzie.config.chkKataEngineWRN);
+    }
+  }
+
+  /** The engine kept the value of the game, so the one from before it still has to come back. */
+  @ParameterizedTest
+  @CsvSource({"true, true", "true, false", "false, true", "false, false"})
+  void breadthTheEngineRefusesDuringTheGameIsNotAChange(
+      boolean answeredInTheGame, boolean anotherGame) throws Exception {
+    try (Fixture fixture = Fixture.controlledParameters()) {
+      Menu toolbar = fixture.installAnalysisGame();
+      AnsweringEngine engine = new AnsweringEngine(fixture.engine, fixture.output, 0.5);
+      engine.readAndAnswer();
+      Lizzie.frame.clearWRNforGame();
+      engine.answer();
+      assertTrue(
+          engine.leelaz.sendRawConsoleCommand("kata-set-param analysisWideRootNoise wide"));
+      if (answeredInTheGame) engine.answer();
+      Lizzie.frame.restoreWRN();
+      if (anotherGame) {
+        Lizzie.frame.clearWRNforGame();
+        engine.answer();
+        assertEquals(0, engine.wrn, "off during the second game");
+        Lizzie.frame.restoreWRN();
+      }
+      engine.answer();
+      assertEquals(0.5, engine.wrn);
+      assertParameterToolbar(toolbar, "0", "0.5");
+      assertTrue(Lizzie.config.chkKataEngineWRN);
+    }
+  }
+
+  @Test
+  void breadthTheEngineAcceptsAfterTheNextGameStartedReplacesTheEarlierOne() throws Exception {
+    try (Fixture fixture = Fixture.controlledParameters()) {
+      fixture.installAnalysisGame();
+      AnsweringEngine engine = new AnsweringEngine(fixture.engine, fixture.output, 0.5);
+      engine.readAndAnswer();
+      Lizzie.frame.clearWRNforGame();
+      engine.answer();
+      assertTrue(engine.leelaz.trySetAnalysisWideRootNoise("0.7"));
+      Lizzie.frame.restoreWRN();
+      Lizzie.frame.clearWRNforGame();
+      engine.answer();
+      assertEquals(0, engine.wrn, "off during the second game");
+      Lizzie.frame.restoreWRN();
+      engine.answer();
+      assertEquals(0.7, engine.wrn);
+    }
+  }
+
+  @Test
+  void engineThatRefusesToTurnTheBreadthOffIsShownWithItAfterTheGame() throws Exception {
+    try (Fixture fixture = Fixture.controlledParameters()) {
+      Menu toolbar = fixture.installAnalysisGame();
+      AnsweringEngine engine = new AnsweringEngine(fixture.engine, fixture.output, 0.5);
+      engine.readAndAnswer();
+      engine.refusesWrites = true;
+      Lizzie.frame.clearWRNforGame();
+      engine.answer();
+      assertEquals(0.5, engine.leelaz.wrn);
+      Lizzie.frame.restoreWRN();
+      engine.answer();
+      assertParameterToolbar(toolbar, "0", "0.5");
+      assertTrue(Lizzie.config.chkKataEngineWRN);
+    }
+  }
+
+  @Test
+  void breadthTurnedOffInTheConsoleDuringTheGameIsShownAsOffAfterIt() throws Exception {
+    try (Fixture fixture = Fixture.controlledParameters()) {
+      Menu toolbar = fixture.installAnalysisGame();
+      AnsweringEngine engine = new AnsweringEngine(fixture.engine, fixture.output, 0.5);
+      engine.readAndAnswer();
+      Lizzie.frame.clearWRNforGame();
+      engine.answer();
+      assertTrue(engine.leelaz.trySetAnalysisWideRootNoise("0.7"));
+      Lizzie.config.chkKataEngineWRN = true;
+      SwingUtilities.invokeAndWait(() -> toolbar.setUseWrn(true, "0.7"));
+      engine.answer();
+      assertTrue(
+          engine.leelaz.sendRawConsoleCommand("kata-set-param analysisWideRootNoise 0"));
+      engine.answer();
+      Lizzie.frame.restoreWRN();
+      engine.answer();
+      assertEquals(0, engine.wrn);
+      Field checkbox = Menu.class.getDeclaredField("chkWRN");
+      checkbox.setAccessible(true);
+      assertFalse(((AbstractButton) checkbox.get(toolbar)).isSelected());
+      assertFalse(Lizzie.config.chkKataEngineWRN);
+    }
+  }
+
+  /** Without a value KataGo goes back to its own default, which only the engine can tell. */
+  @Test
+  void breadthResetInTheConsoleDuringTheGameIsAskedForAfterIt() throws Exception {
+    try (Fixture fixture = Fixture.controlledParameters()) {
+      Menu toolbar = fixture.installAnalysisGame();
+      AnsweringEngine engine = new AnsweringEngine(fixture.engine, fixture.output, 0.5);
+      engine.readAndAnswer();
+      Lizzie.frame.clearWRNforGame();
+      engine.answer();
+      assertTrue(engine.leelaz.sendRawConsoleCommand("kata-set-param analysisWideRootNoise"));
+      engine.answer();
+      Lizzie.frame.restoreWRN();
+      engine.answer();
+      assertEquals(AnsweringEngine.DEFAULT_WRN, engine.wrn);
+      assertParameterToolbar(toolbar, "0", String.valueOf(AnsweringEngine.DEFAULT_WRN));
     }
   }
 
@@ -388,11 +499,13 @@ class LeelazEngineRulesProtocolTest {
 
   /** KataGo's side of the two parameters: it answers in the order the commands were written. */
   private static final class AnsweringEngine {
+    private static final double DEFAULT_WRN = 0.04;
     private final Leelaz leelaz;
     private final ByteArrayOutputStream output;
     private double wrn;
     private int answered;
     private boolean refusesReads;
+    private boolean refusesWrites;
 
     private AnsweringEngine(Leelaz leelaz, ByteArrayOutputStream output, double wrn) {
       this.leelaz = leelaz;
@@ -411,16 +524,26 @@ class LeelazEngineRulesProtocolTest {
         String id = line.replaceFirst("^(\\d*).*$", "$1");
         String[] words = line.substring(id.length()).trim().split(" ");
         boolean breadth = words.length > 1 && words[1].equals("analysisWideRootNoise");
-        if (words[0].equals("kata-set-param") && breadth) wrn = Double.parseDouble(words[2]);
-        if (words[0].equals("kata-set-params") && line.contains("analysisWideRootNoise")) {
-          wrn = Double.parseDouble(line.replaceFirst("^.*:([0-9.]+)}$", "$1"));
-        }
         boolean read = words[0].equals("kata-get-param");
+        boolean refused = read ? refusesReads : refusesWrites;
+        try {
+          Double set = null;
+          if (words[0].equals("kata-set-param") && breadth) {
+            set = words.length == 2 ? DEFAULT_WRN : Double.valueOf(words[2]);
+          } else if (words[0].equals("kata-set-params")) {
+            JSONObject values = new JSONObject(words[1]);
+            String name = "analysisWideRootNoise";
+            if (values.has(name)) set = values.getDouble(name);
+          }
+          if (set != null && !refused) wrn = set;
+        } catch (NumberFormatException | JSONException invalid) {
+          refused = true;
+        }
         String value =
             read ? (breadth ? String.valueOf(wrn) : "0")
                 : words[0].equals("kata-get-rules") ? CHINESE : "";
         leelaz.processCommandResponseLineForTest(
-            (read && refusesReads ? "?" : "=") + id + " " + value);
+            (refused ? "?" : "=") + id + " " + value);
       }
       SwingUtilities.invokeAndWait(() -> {});
       SwingUtilities.invokeAndWait(() -> {});
