@@ -494,6 +494,138 @@ class OnlineDialogLatePacketTest {
     }
   }
 
+  /** Nobody told the user that the room may come back, and opening it clears the board. */
+  @ParameterizedTest
+  @ValueSource(strings = {"move", "comment", "move before the next request",
+      "move while the first connection is made"})
+  void aBinaryRoomDoesNotComeBackOverWhatTheUserAddedMeanwhile(String added) throws Exception {
+    boolean neverOpened = added.endsWith("made");
+    var server = FeedServer.started();
+    int port = server.getPort();
+    try {
+      set("b", ("ws://127.0.0.1:" + port).getBytes(StandardCharsets.US_ASCII));
+      set("txtRefreshTime", new JFormattedTextField(1));
+      if (neverOpened) {
+        server.stop(1000);
+        onEdt(() -> {
+          dialog.applyChangeWeb("http://127.0.0.1:1/?gameid=1&createtime=1");
+          addAsUser(added);
+          return null;
+        });
+        awaitRefused(null);
+      } else if (added.endsWith("request")) {
+        set("txtRefreshTime", new JFormattedTextField(3));
+        followOneMove(server);
+        var feed = (WebSocketClient) field("client").get(null);
+        server.stop(1000);
+        awaitClosed(feed);
+        drain();
+        onEdt(() -> {
+          addAsUser(added);
+          return null;
+        });
+      } else {
+        followOneMoveUntilTheServerIsGone(server);
+        onEdt(() -> {
+          addAsUser(added);
+          return null;
+        });
+      }
+      String record = sgf();
+      server = FeedServer.started(port);
+
+      assertTrue(server.left.await(20, TimeUnit.SECONDS), "the room is still open");
+      await(() -> !LizzieFrame.urlSgf);
+      assertEquals(record, sgf());
+      assertNull(server.asked.poll());
+      assertNull(field("client").get(null));
+    } finally {
+      server.stop(1000);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"look back", "analysis"})
+  void aBinaryRoomComesBackWhenTheRecordIsTheSame(String meanwhile) throws Exception {
+    var server = FeedServer.started();
+    int port = server.getPort();
+    try {
+      set("b", ("ws://127.0.0.1:" + port).getBytes(StandardCharsets.US_ASCII));
+      set("txtRefreshTime", new JFormattedTextField(1));
+      followOneMoveUntilTheServerIsGone(server);
+      onEdt(() -> {
+        var record = Lizzie.board.getHistory();
+        if (meanwhile.equals("analysis")) record.getMainEnd().getData().invalidatePrimaryAnalysis();
+        else record.setHead(record.getCurrentHistoryNode() == record.getStart()
+            ? record.getMainEnd() : record.getStart());
+        return null;
+      });
+      server = FeedServer.started(port);
+
+      assertEquals(90, server.asked.poll(20, TimeUnit.SECONDS), "the room was not opened again");
+      assertTrue(LizzieFrame.urlSgf);
+    } finally {
+      server.stop(1000);
+    }
+  }
+
+  /** The variation is older than the gap, so the room replaces it as it always did. */
+  @Test
+  void aSecondGapComparesWithTheRecordOfTheRoomAgain() throws Exception {
+    var server = FeedServer.started();
+    int port = server.getPort();
+    try {
+      set("b", ("ws://127.0.0.1:" + port).getBytes(StandardCharsets.US_ASCII));
+      set("txtRefreshTime", new JFormattedTextField(1));
+      followOneMoveUntilTheServerIsGone(server);
+      for (int gap = 0; gap < 2; gap++) {
+        server = FeedServer.started(port);
+        assertEquals(90, server.asked.poll(20, TimeUnit.SECONDS), "the room was not opened again");
+        if (gap == 1) break;
+        server.broadcast(binaryAnswer());
+        server.broadcast(binarySize(5));
+        server.broadcast(binaryMove(1, 3, 3));
+        awaitMove(1);
+        onEdt(() -> {
+          addAsUser("move");
+          return null;
+        });
+        stopAndAwaitRefusal(server);
+      }
+    } finally {
+      server.stop(1000);
+    }
+  }
+
+  private void followOneMoveUntilTheServerIsGone(FeedServer server) throws Exception {
+    followOneMove(server);
+    stopAndAwaitRefusal(server);
+  }
+
+  private void followOneMove(FeedServer server) throws Exception {
+    openBinary(1);
+    assertEquals(90, server.asked.poll(10, TimeUnit.SECONDS));
+    server.broadcast(binaryAnswer());
+    server.broadcast(binarySize(5));
+    server.broadcast(binaryMove(1, 3, 3));
+    awaitMove(1);
+  }
+
+  private void stopAndAwaitRefusal(FeedServer server) throws Exception {
+    var feed = (WebSocketClient) field("client").get(null);
+    server.stop(1000);
+    awaitRefused(feed);
+  }
+
+  private static void addAsUser(String added) {
+    var record = Lizzie.board.getHistory();
+    if (added.equals("comment")) record.getMainEnd().getData().comment = "written by the user";
+    else {
+      record.setHead(record.getMainEnd());
+      record.place(4, 4, record.isBlacksTurn() ? Stone.BLACK : Stone.WHITE);
+    }
+  }
+
   @Test
   void aBinaryRoomIsOpenedWhenItsServerComesLater() throws Exception {
     var server = FeedServer.started();
