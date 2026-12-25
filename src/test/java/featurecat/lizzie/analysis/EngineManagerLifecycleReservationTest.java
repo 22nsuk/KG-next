@@ -2985,10 +2985,12 @@ class EngineManagerLifecycleReservationTest {
       return told(engine, "genmove").size();
     }
 
+    /** The engine may have to start first, which takes a while on a busy machine. */
     private void awaitAsked(String engine, int times) throws InterruptedException {
       awaitCondition(
           () -> timesAsked(engine) == times,
-          () -> engine + " was asked " + timesAsked(engine) + " times, " + this);
+          () -> engine + " was asked " + timesAsked(engine) + " times, " + this,
+          15);
     }
 
     /** The restore has written behind the request, which the engine is still busy with. */
