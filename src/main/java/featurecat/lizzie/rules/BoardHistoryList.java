@@ -16,6 +16,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntUnaryOperator;
+import java.util.function.Predicate;
 
 /** Linked list data structure to store board history */
 public class BoardHistoryList {
@@ -853,6 +854,17 @@ public class BoardHistoryList {
 
   public Stone[] getStones() {
     return head.getData().stones;
+  }
+
+  boolean hasPosition(Predicate<BoardHistoryNode> position) {
+    ArrayDeque<BoardHistoryNode> pending = new ArrayDeque<>();
+    pending.push(getStart());
+    while (!pending.isEmpty()) {
+      BoardHistoryNode node = pending.pop();
+      if (position.test(node)) return true;
+      node.getVariations().forEach(pending::push);
+    }
+    return false;
   }
 
   public Optional<int[]> getLastMove() {
