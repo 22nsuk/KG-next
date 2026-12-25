@@ -250,6 +250,10 @@ class AcceptanceRunnerTest(unittest.TestCase):
         self.assertEqual(1, result.returncode)
         self.assertIn("did not take over the display", result.stdout)
 
+        result = self.with_window_manager("exec /bin/sleep 1", "exec /bin/sleep 25", "echo ran")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("openbox stopped before", result.stdout)
+
     @unittest.skipUnless(sys.platform == "linux", "the acceptance runner needs Linux")
     def test_a_run_that_lost_its_window_manager_does_not_pass(self) -> None:
         for code, expected in ((0, 1), (3, 3)):
@@ -269,7 +273,7 @@ class AcceptanceRunnerTest(unittest.TestCase):
             ("before", "exit 1", "exit 0", 30, "openbox stopped before", required),
             ("during", running, self.STOP_OPENBOX, 30, "openbox stopped during", required),
             ("never", running, "exit 1", 30, required, required),
-            ("before-a-timeout", running, self.STOP_OPENBOX + hangs, 5, "openbox stopped during", exceeded),
+            ("before-a-timeout", running, self.STOP_OPENBOX + hangs, 5, "openbox stopped before the run timed out", exceeded),
             ("never-before-a-timeout", running, hangs, 1, exceeded, exceeded),
         ):
             output = self.root / f"openbox-stopped-{name}"
@@ -294,7 +298,7 @@ class AcceptanceRunnerTest(unittest.TestCase):
                 self.assertIn(original, record["error"])
 
     def test_missing_display_tools_block_the_run_and_are_named(self) -> None:
-        for absent in ("bash", "xvfb-run", "Xvfb", "xauth", "openbox", "xprop"):
+        for absent in ("bash", "timeout", "xvfb-run", "Xvfb", "xauth", "openbox", "xprop"):
             output = self.root / f"without-{absent}"
             with (
                 self.subTest(missing=absent),
