@@ -1,7 +1,5 @@
 package featurecat.lizzie.util;
 
-import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import org.json.JSONObject;
 
@@ -19,24 +17,18 @@ public final class DeletedAutomaticRecord {
   public static void mark(JSONObject metadata, int index, Path record) {
     metadata.put(indexKey(index), DELETED);
     metadata.remove(contentKey(index));
-    try {
-      metadata.put(contentKey(index), AutomaticSaveIntent.digest(Files.readAllBytes(record)));
-      AutomaticRecords.forgetUnkept(metadata, index);
-    } catch (IOException unknown) {
-      // Without the content nobody can tell later what was deleted.
-    }
+    // Without the content nobody can tell later what was deleted.
+    String content = AutomaticRecord.read(record).content();
+    if (content == null) return;
+    metadata.put(contentKey(index), content);
+    AutomaticRecords.forgetUnkept(metadata, index);
   }
 
-  /** Whether the file certainly holds what the user deleted. When in doubt it does not. */
-  public static boolean isDeleted(JSONObject metadata, int index, Path record) {
+  /** Whether the record certainly held what the user deleted. When in doubt it did not. */
+  public static boolean isDeleted(JSONObject metadata, int index, AutomaticRecord record) {
     if (metadata.optInt(indexKey(index), 0) != DELETED) return false;
     String content = metadata.optString(contentKey(index), "");
-    if (content.isEmpty()) return false;
-    try {
-      return content.equals(AutomaticSaveIntent.digest(Files.readAllBytes(record)));
-    } catch (IOException unknown) {
-      return false;
-    }
+    return !content.isEmpty() && content.equals(record.content());
   }
 
   private static String indexKey(int index) {

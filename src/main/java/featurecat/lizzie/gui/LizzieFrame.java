@@ -48,6 +48,7 @@ import featurecat.lizzie.rules.MoveLinkedList;
 import featurecat.lizzie.rules.Movelist;
 import featurecat.lizzie.rules.NodeInfo;
 import featurecat.lizzie.rules.SGFParser;
+import featurecat.lizzie.rules.SgfDocument;
 import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.theme.MorandiPalette;
 import featurecat.lizzie.training.HumanSlTrainingSession;
@@ -4269,7 +4270,7 @@ public class LizzieFrame extends JFrame {
     Config config = Lizzie.config;
     java.util.concurrent.CompletableFuture<Boolean> operation =
         recoverAutomaticSaveIntentAsync(config).thenCompose(
-            ignored -> recoverPeriodicSaveAsync(config)).handle((recovered, failure) -> {
+            ignored -> whileRecordsChange(3, () -> recoverPeriodicSaveAsync(config))).handle((recovered, failure) -> {
           if (failure == null) {
             autoSaveIntentIndex = 0;
             autoSaveRecoveryFailureReported = false;
@@ -4290,34 +4291,74 @@ public class LizzieFrame extends JFrame {
     return operation;
   }
 
+  /** The only place that reads an automatic record. Tests let the file change here. */
+  protected featurecat.lizzie.util.AutomaticRecord readAutomaticRecord(Path record) {
+    return featurecat.lizzie.util.AutomaticRecord.read(record);
+  }
+
+  /** Something else replaced a record after it was judged: judge what is there now. */
+  private static <T> java.util.concurrent.CompletableFuture<T> whileRecordsChange(
+      int attempts, java.util.function.Supplier<java.util.concurrent.CompletableFuture<T>> action) {
+    return action.get().handle((result, failure) -> {
+      if (failure == null) return java.util.concurrent.CompletableFuture.completedFuture(result);
+      return attempts > 1 && isRecordChange(failure)
+          ? whileRecordsChange(attempts - 1, action)
+          : java.util.concurrent.CompletableFuture.<T>failedFuture(failure);
+    }).thenCompose(next -> next);
+  }
+
+  private static boolean isRecordChange(Throwable failure) {
+    Throwable cause = failure;
+    while (cause instanceof java.util.concurrent.CompletionException && cause.getCause() != null) {
+      cause = cause.getCause();
+    }
+    return cause instanceof featurecat.lizzie.util.AutomaticRecords.ChangedException;
+  }
+
   /**
    * Must succeed each time before an automatic record is replaced: a sync or a restored backup may
    * have changed one since the last save. Changes nothing while the records are in order and the
    * last game was opened or saved by this session, or is not wanted.
+   *
+   * @param promoted what is about to replace the exit record, or null
+   * @return the records as they were judged, to be asked again right before one is replaced
    */
-  private java.util.concurrent.CompletableFuture<Void> keepRecordsAsync(
-      Config config, boolean lastUnopened, boolean forNewGame, boolean recovered) {
+  private java.util.concurrent.CompletableFuture<featurecat.lizzie.util.AutomaticRecords>
+      keepRecordsAsync(
+          Config config, boolean lastUnopened, boolean forNewGame, boolean recovered,
+          featurecat.lizzie.util.AutomaticRecord promoted) {
     var options = SGFParser.ParseOptions.capture();
     String opened = autoSaveOpenedContent;
     boolean resumes = config.autoResume;
-    return SgfSaveCoordinator.<Config.SavedBoardSave>submitPreparedSave(
-            () -> {
-              JSONObject metadata = config.saveBoardConfig;
-              Config.SavedBoardSave manifest = config.prepareTempBoardSave(metadata);
-              return () -> new featurecat.lizzie.util.AutomaticRecords(
-                      config.getWorkDirectory().toPath(), metadata, options,
-                      this::keepAutomaticRecord,
-                      new featurecat.lizzie.util.AutomaticRecords.Known(
-                          opened, writtenAutomaticRecords()))
-                  .keep(manifest, lastUnopened, resumes, forNewGame, recovered);
-            },
-            () -> true,
-            kept -> {
-              if (kept != null) kept.publish();
-            },
-            failure -> org.slf4j.LoggerFactory.getLogger(LizzieFrame.class)
-                .warn("The automatic records cannot be replaced now", failure))
-        .thenApply(kept -> null);
+    var files = new featurecat.lizzie.util.AutomaticRecords.Files() {
+      @Override public featurecat.lizzie.util.AutomaticRecord read(Path record) {
+        return readAutomaticRecord(record);
+      }
+
+      @Override public boolean keep(Path record, boolean damaged) {
+        return keepAutomaticRecord(record, damaged);
+      }
+    };
+    return SgfSaveCoordinator.submitPreparedSave(
+        () -> {
+          JSONObject metadata = config.saveBoardConfig;
+          Config.SavedBoardSave manifest = config.prepareTempBoardSave(metadata);
+          return () -> {
+            var records = new featurecat.lizzie.util.AutomaticRecords(
+                config.getWorkDirectory().toPath(), metadata, options, files,
+                new featurecat.lizzie.util.AutomaticRecords.Known(
+                    opened, writtenAutomaticRecords()),
+                promoted);
+            records.keep(manifest, lastUnopened, resumes, forNewGame, recovered);
+            return records;
+          };
+        },
+        () -> true,
+        records -> {
+          if (records.manifest() != null) records.manifest().publish();
+        },
+        failure -> org.slf4j.LoggerFactory.getLogger(LizzieFrame.class)
+            .warn("The automatic records cannot be replaced now", failure));
   }
 
   private Map<Integer, String> writtenAutomaticRecords() {
@@ -4430,14 +4471,19 @@ public class LizzieFrame extends JFrame {
     File directory = config.getWorkDirectory();
     Path source = savedGameFile(directory, true, 2, "sgf").toPath();
     Path destination = savedGameFile(directory, true, 1, "sgf").toPath();
-    java.util.concurrent.CompletableFuture<byte[]> read = SgfSaveCoordinator.submitPreparedSave(
-        () -> {
-          if (config.saveBoardConfig.optInt("save-auto-game-index2", -1) != -5) return () -> null;
-          // Access errors leave recovery pending; genuine absence preserves the exit save.
-          return () -> savedGameFileExists(source) ? Files.readAllBytes(source) : null;
-        }, () -> true, ignored -> {}, ignored -> {});
-    return read.thenCompose(content -> {
-      String sgf = content == null ? null : featurecat.lizzie.util.SgfFileReader.decode(content);
+    java.util.concurrent.CompletableFuture<featurecat.lizzie.util.AutomaticRecord> read =
+        SgfSaveCoordinator.submitPreparedSave(
+            () -> {
+              if (config.saveBoardConfig.optInt("save-auto-game-index2", -1) != -5) return () -> null;
+              return () -> {
+                var periodic = readAutomaticRecord(source);
+                // Access errors leave recovery pending; genuine absence preserves the exit save.
+                periodic.bytes();
+                return periodic;
+              };
+            }, () -> true, ignored -> {}, ignored -> {});
+    return read.thenCompose(periodic -> {
+      String sgf = periodic == null ? null : periodic.sgf();
       // Parsing uses application board/engine configuration and therefore remains on the EDT.
       if (sgf == null || featurecat.lizzie.util.AutomaticRecords.holdsNoGame(
           sgf, SGFParser.ParseOptions.capture())) {
@@ -4450,8 +4496,8 @@ public class LizzieFrame extends JFrame {
             new featurecat.lizzie.util.DamagedRecordException(
                 "Invalid automatic recovery SGF", source, null));
       }
-      return keepRecordsAsync(config, false, false, true)
-          .thenCompose(kept -> SgfSaveCoordinator.<Config.SavedBoardSave>submitPreparedSave(
+      return keepRecordsAsync(config, false, false, true, periodic)
+          .thenCompose(judged -> SgfSaveCoordinator.<Config.SavedBoardSave>submitPreparedSave(
               () -> {
                 JSONObject metadata = config.saveBoardConfig;
                 if (metadata.optInt("save-auto-game-index2", -1) != -5) return () -> null;
@@ -4467,7 +4513,8 @@ public class LizzieFrame extends JFrame {
                 Config.SavedBoardSave prepared = config.prepareTempBoardSave(candidate);
                 return () -> {
                   Files.createDirectories(destination.toAbsolutePath().getParent());
-                  AtomicSgfFileWriter.write(destination, content);
+                  judged.requireUnchanged();
+                  AtomicSgfFileWriter.write(destination, periodic.bytes());
                   recoverAutoSavePreview(
                       savedGameFile(directory, true, 2, "bmp").toPath(),
                       savedGameFile(directory, true, 1, "bmp").toPath());
@@ -4532,38 +4579,35 @@ public class LizzieFrame extends JFrame {
   }
 
   /** Null when no record holds a last game, or when the user deleted it from the list. */
-  private File recoveredAutomaticGameFile() {
+  private featurecat.lizzie.util.AutomaticRecord recoveredAutomaticGame() {
     int index = previousAutoSaveIndex();
-    if (autoSaveIntentIndex == 0 && isAutomaticRecordDeleted(Lizzie.config, index)) return null;
-    File file = resolveAutoSaveFile(index, "sgf");
-    if (mayHoldGame(file)) return file;
-    File periodic = resolveAutoSaveFile(2, "sgf");
-    return mayHoldGame(periodic) && !isAutomaticRecordDeleted(Lizzie.config, 2) ? periodic : null;
+    var record = readAutomaticRecord(resolveAutoSaveFile(index, "sgf").toPath());
+    if (autoSaveIntentIndex == 0 && isDeletedAutomaticRecord(index, record)) return null;
+    if (mayHoldGame(record)) return record;
+    if (index == 2) return null;
+    var periodic = readAutomaticRecord(resolveAutoSaveFile(2, "sgf").toPath());
+    return mayHoldGame(periodic) && !isDeletedAutomaticRecord(2, periodic) ? periodic : null;
   }
 
-  private static boolean mayHoldGame(File record) {
-    if (!record.exists()) return false;
-    try {
-      return !featurecat.lizzie.util.AutomaticRecords.holdsNoGame(
-          featurecat.lizzie.util.SgfFileReader.read(record.toPath()),
-          SGFParser.ParseOptions.capture());
-    } catch (IOException unreadable) {
-      return true;
-    }
+  private static boolean mayHoldGame(featurecat.lizzie.util.AutomaticRecord record) {
+    if (record.isAbsent()) return false;
+    return record.isUnreadable()
+        || !featurecat.lizzie.util.AutomaticRecords.holdsNoGame(
+            record.sgf(), SGFParser.ParseOptions.capture());
   }
 
-  private static boolean isAutomaticRecordDeleted(Config config, int index) {
+  private static boolean isDeletedAutomaticRecord(
+      int index, featurecat.lizzie.util.AutomaticRecord record) {
     return featurecat.lizzie.util.DeletedAutomaticRecord.isDeleted(
-        config.saveBoardConfig, index,
-        savedGameFile(config.getWorkDirectory(), true, index, "sgf").toPath());
+        Lizzie.config.saveBoardConfig, index, record);
   }
 
   private boolean resumeRecoveredAutomaticGame() {
-    File file = recoveredAutomaticGameFile();
-    if (file == null) return false;
+    var record = recoveredAutomaticGame();
+    if (record == null) return false;
     commitCommentDraft();
-    if (!loadFile(file, true, true)) return false;
-    autoSaveOpenedContent = featurecat.lizzie.util.AutomaticRecords.content(file.toPath());
+    if (!openAutomaticRecord(record)) return false;
+    autoSaveOpenedContent = record.content();
     while (Lizzie.board.nextMove(false))
       ;
     Lizzie.board.clearAfterMove();
@@ -4572,6 +4616,23 @@ public class LizzieFrame extends JFrame {
         ? null : new UnresolvedAutomaticResume(Lizzie.config, captureWholeGame(Lizzie.board));
     refresh();
     return true;
+  }
+
+  /** Opens what was read, whatever the file holds by now. One that could not be read fails. */
+  protected boolean openAutomaticRecord(featurecat.lizzie.util.AutomaticRecord record) {
+    var options = SGFParser.ParseOptions.capture();
+    SgfDocument document = null;
+    SGFParser.PreparedGame game = null;
+    if (record.isUnreadable()) SgfObservation.record("open", "unreadable", null, null);
+    try {
+      if (record.sgf() != null) document = SGFParser.prepareFileContent(record.sgf());
+      if (document != null) game = SGFParser.prepareFileGame(document, options);
+    } catch (RuntimeException invalidSgf) {
+      SgfObservation.record("open", "failed", null, invalidSgf);
+    }
+    return applyFile(
+        record.path().toFile(), true, true, null, null,
+        new SgfReadQueue.PreparedSgf(document, options, game));
   }
 
   public String kifuLoadText(String key, String chineseText, String englishText) {
@@ -15555,7 +15616,7 @@ public class LizzieFrame extends JFrame {
           boolean noGame = capture.sgf().holdsNoGame(urlSgf);
           // An automatic record is only ever replaced by a game. Nothing is lost by not saving an
           // empty board or an older game that came from these records, whatever state they are in.
-          if (noGame || (unchangedFallback && recoveredAutomaticGameFile() != null)) {
+          if (noGame || (unchangedFallback && recoveredAutomaticGame() != null)) {
             return index == 2 && autoSaveStartupPrepared && mayOpenLastGame(unopened)
                 ? openLastGameAsync(unopened)
                 : java.util.concurrent.CompletableFuture.completedFuture(true);
@@ -15565,15 +15626,15 @@ public class LizzieFrame extends JFrame {
           }
           File directory = config.getWorkDirectory();
           return recoverAutoSaveAsync()
-              .thenCompose(recovered ->
-                  keepRecordsAsync(config, unopened != null, true, recovered))
-              .thenCompose(kept -> SgfSaveCoordinator.<Config.SavedBoardSave>submitPreparedSave(
+              .thenCompose(recovered -> whileRecordsChange(3, () ->
+                  keepRecordsAsync(config, unopened != null, true, recovered, null)
+              .thenCompose(judged -> SgfSaveCoordinator.<Config.SavedBoardSave>submitPreparedSave(
                       () -> {
                         AutomaticRecordWrite wanted = prepareAutomaticRecord(config, index, capture);
                         // The next start prefers an active periodic record.
                         AutomaticRecordWrite instead =
                             index == 1 ? prepareAutomaticRecord(config, 2, capture) : null;
-                        return () -> writeAutomaticRecord(directory, capture, wanted, instead);
+                        return () -> writeAutomaticRecord(directory, capture, judged, wanted, instead);
                       },
                       () -> true,
                       metadata -> {
@@ -15583,10 +15644,11 @@ public class LizzieFrame extends JFrame {
                         if (autoSaveUnresolvedResume == unopened) autoSaveUnresolvedResume = null;
                       },
                       failure -> {
-                        autoSaveRecoveryComplete = false;
+                        // Nothing was written then, and the records are judged again.
+                        if (!isRecordChange(failure)) autoSaveRecoveryComplete = false;
                         org.slf4j.LoggerFactory.getLogger(LizzieFrame.class)
                             .warn("Could not save automatic game record", failure);
-                      })
+                      })))
                   .thenApply(written -> true));
         });
   }
@@ -15606,20 +15668,21 @@ public class LizzieFrame extends JFrame {
 
   /** Called on the shared save worker. */
   private Config.SavedBoardSave writeAutomaticRecord(
-      File directory, SavedGameCapture capture, AutomaticRecordWrite wanted,
-      AutomaticRecordWrite instead) throws IOException {
+      File directory, SavedGameCapture capture, featurecat.lizzie.util.AutomaticRecords judged,
+      AutomaticRecordWrite wanted, AutomaticRecordWrite instead) throws IOException {
     try {
-      return writeAutomaticRecord(directory, capture, wanted);
+      return writeAutomaticRecord(directory, capture, judged, wanted);
     } catch (AutomaticRecordHeldException held) {
       if (instead == null) throw held;
       org.slf4j.LoggerFactory.getLogger(LizzieFrame.class)
           .warn("The exit record is held; the game goes to the periodic one", held);
-      return writeAutomaticRecord(directory, capture, instead);
+      return writeAutomaticRecord(directory, capture, judged, instead);
     }
   }
 
   private Config.SavedBoardSave writeAutomaticRecord(
-      File directory, SavedGameCapture capture, AutomaticRecordWrite write) throws IOException {
+      File directory, SavedGameCapture capture, featurecat.lizzie.util.AutomaticRecords judged,
+      AutomaticRecordWrite write) throws IOException {
     try {
       requireKept(write.candidate(), write.index());
     } catch (IOException unkept) {
@@ -15630,6 +15693,7 @@ public class LizzieFrame extends JFrame {
     var intent = featurecat.lizzie.util.AutomaticSaveIntent.write(
         directory.toPath(), write.index(), sgf, write.candidate());
     try {
+      judged.requireUnchanged();
       try {
         replaceAutomaticSgf(file, sgf);
       } catch (IOException failure) {
@@ -15639,6 +15703,7 @@ public class LizzieFrame extends JFrame {
     } catch (IOException failure) {
       // The atomic replacement did not happen, so the intent must not stop another record.
       intent.clear();
+      if (isRecordChange(failure)) throw failure;
       throw new AutomaticRecordHeldException(failure);
     }
     Map<Integer, String> written = new HashMap<>(writtenAutomaticRecords());
@@ -15696,11 +15761,11 @@ public class LizzieFrame extends JFrame {
   private java.util.concurrent.CompletableFuture<Boolean> openLastGameAsync(
       UnresolvedAutomaticResume unopened) {
     return recoverAutoSaveAsync()
-        .thenCompose(recovered -> keepRecordsAsync(unopened.config(), false, false, true))
+        .thenCompose(recovered -> keepRecordsAsync(unopened.config(), false, false, true, null))
         .thenCompose(kept -> recoverAutoSaveAsync())
         .thenApply(recovered -> {
           if (!recovered) return false;
-          if (recoveredAutomaticGameFile() == null) return true;
+          if (recoveredAutomaticGame() == null) return true;
           openLastGameInsteadOf(unopened);
           return false;
         })
@@ -18377,6 +18442,21 @@ public class LizzieFrame extends JFrame {
     isInScoreMode = false;
     clearScore();
     refresh();
+  }
+
+  /**
+   * Ends the score of a game that is leaving the board. The mode ends at once, so nothing draws the
+   * old points on the new board. The caller may hold the board lock, so the window closes later.
+   */
+  public void endScoreOfReplacedGame() {
+    if (!isInScoreMode) return;
+    isInScoreMode = false;
+    SwingUtilities.invokeLater(
+        () -> {
+          if (isInScoreMode) return; // The new game is being scored, which closed the old window.
+          clearScore();
+          refresh();
+        });
   }
 
   public void drawScore(GroupInfo boardGroupInfo) {

@@ -10,6 +10,7 @@ import featurecat.lizzie.gui.HumanSlGameController;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.SgfSaveTestSupport;
 import featurecat.lizzie.gui.TempGameData;
+import featurecat.lizzie.util.AutomaticRecord;
 import featurecat.lizzie.util.AutomaticSaveIntent;
 import featurecat.lizzie.util.SgfFileReader;
 import java.awt.Image;
@@ -397,8 +398,10 @@ class AutomaticSaveRecoveryTest {
   @CsvSource({
     "cleared, true", "clearedThenResized, true", "resizedThenCleared, true",
     "chosenSize, true", "undone, true", "chosenKomi, true",
+    "sameKomiThenResized, true", "resizedThenSameKomi, true",
     "cleared, false", "clearedThenResized, false", "resizedThenCleared, false",
-    "chosenSize, false", "undone, false", "chosenKomi, false"
+    "chosenSize, false", "undone, false", "chosenKomi, false",
+    "sameKomiThenResized, false", "resizedThenSameKomi, false"
   })
   void anEmptyBoardOfTheUserLeavesTheRecordsAlone(String change, boolean resume) throws Exception {
     config.playSound = false;
@@ -418,6 +421,14 @@ class AutomaticSaveRecoveryTest {
               Lizzie.board.clear(false);
             }
             case "chosenSize" -> Lizzie.board.reopen(13, 13);
+            case "sameKomiThenResized" -> {
+              Lizzie.board.getHistory().getGameInfo().changeKomi();
+              Lizzie.board.reopenOnlyBoardIfEmpty(13, 13);
+            }
+            case "resizedThenSameKomi" -> {
+              Lizzie.board.reopenOnlyBoardIfEmpty(13, 13);
+              Lizzie.board.getHistory().getGameInfo().changeKomi();
+            }
             case "undone" -> {
               Lizzie.board.editMove(new int[] {1, 1}, true, false);
               Lizzie.board.cleanedit();
@@ -1343,6 +1354,7 @@ class AutomaticSaveRecoveryTest {
     String recoveryWarning;
     boolean failToOpen;
     private String draft;
+    private AutomaticRecord opening;
     java.util.Set<Path> heldRecords;
 
     @Override
@@ -1378,13 +1390,24 @@ class AutomaticSaveRecoveryTest {
       return SGFParser.parseSgf(sgf, true);
     }
 
+    /** What was read opens, not what the file holds by now. */
+    @Override
+    protected boolean openAutomaticRecord(AutomaticRecord record) {
+      opening = record;
+      try {
+        return loadFile(record.path().toFile(), true, true);
+      } finally {
+        opening = null;
+      }
+    }
+
     @Override
     public boolean loadFile(File file, boolean fromTemp, boolean showHint) {
       assertTrue(SwingUtilities.isEventDispatchThread());
       if (failToOpen) return false;
       try {
         loadedFile = file;
-        loadedSgf = SgfFileReader.read(file.toPath());
+        loadedSgf = opening != null ? opening.sgf() : SgfFileReader.read(file.toPath());
         metadataAtLoad =
             new JSONObject(
                     Files.readString(

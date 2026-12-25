@@ -17,17 +17,17 @@ class DeletedAutomaticRecordTest {
   void onlyTheContentThatWasDeletedCountsAsDeleted() throws Exception {
     Path record = Files.writeString(directory.resolve("autoGame1.sgf"), "(;C[deleted])");
     JSONObject metadata = new JSONObject().put("save-auto-game-index1", 1);
-    assertFalse(DeletedAutomaticRecord.isDeleted(metadata, 1, record));
+    assertFalse(DeletedAutomaticRecord.isDeleted(metadata, 1, AutomaticRecord.read(record)));
 
     DeletedAutomaticRecord.mark(metadata, 1, record);
 
     assertEquals(-2, metadata.getInt("save-auto-game-index1"), "older versions read this");
-    assertTrue(DeletedAutomaticRecord.isDeleted(metadata, 1, record));
-    assertFalse(DeletedAutomaticRecord.isDeleted(metadata, 2, record));
+    assertTrue(DeletedAutomaticRecord.isDeleted(metadata, 1, AutomaticRecord.read(record)));
+    assertFalse(DeletedAutomaticRecord.isDeleted(metadata, 2, AutomaticRecord.read(record)));
     Files.writeString(record, "(;C[newer])");
-    assertFalse(DeletedAutomaticRecord.isDeleted(metadata, 1, record));
+    assertFalse(DeletedAutomaticRecord.isDeleted(metadata, 1, AutomaticRecord.read(record)));
     Files.delete(record);
-    assertFalse(DeletedAutomaticRecord.isDeleted(metadata, 1, record));
+    assertFalse(DeletedAutomaticRecord.isDeleted(metadata, 1, AutomaticRecord.read(record)));
   }
 
   @Test
@@ -40,6 +40,6 @@ class DeletedAutomaticRecordTest {
     DeletedAutomaticRecord.mark(metadata, 1, record);
     Files.delete(record);
     Files.writeString(record, "(;C[first])");
-    assertFalse(DeletedAutomaticRecord.isDeleted(metadata, 1, record));
+    assertFalse(DeletedAutomaticRecord.isDeleted(metadata, 1, AutomaticRecord.read(record)));
   }
 }
