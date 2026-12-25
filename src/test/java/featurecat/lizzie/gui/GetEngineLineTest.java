@@ -2,6 +2,7 @@ package featurecat.lizzie.gui;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import featurecat.lizzie.logging.PersistenceSanitizer;
 import featurecat.lizzie.util.Utils;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -19,5 +20,13 @@ class GetEngineLineTest {
     assertEquals(
         "ikatago --platform colab --username me --password secret",
         GetEngineLine.ikatagoCommand("ikatago", "colab", "me", "secret"));
+  }
+
+  @Test
+  void theWholeIkatagoPasswordIsRedacted() {
+    assertEquals(
+        "ikatago --platform all --username me --password <redacted>",
+        new PersistenceSanitizer()
+            .sanitize(GetEngineLine.ikatagoCommand("ikatago", "all", "me", "Qx1\\\"Zy2' Kw3'")));
   }
 }

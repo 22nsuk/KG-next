@@ -2811,7 +2811,7 @@ class EngineGameModuleContractTest {
     private final ExactSnapshotRestoreProtocolFixture.Transport blackTransport;
     private final ExactSnapshotRestoreProtocolFixture.Transport whiteTransport;
     private final EngineGameParameterSession session;
-    private final CompletableFuture<?> restored;
+    private CompletableFuture<?> restored;
     private final AtomicBoolean holdRestoreReadback = new AtomicBoolean();
     private final CountDownLatch restoreReadbackHeld = new CountDownLatch(1);
     private boolean restoreReadbackReleased;
@@ -2832,6 +2832,17 @@ class EngineGameModuleContractTest {
       Field sessionField = EngineManager.class.getDeclaredField("engineGameParameterSession");
       sessionField.setAccessible(true);
       sessionField.set(manager, session);
+      // The caller cannot close what it never received.
+      try {
+        applyOpening(owner);
+      } catch (Throwable failure) {
+        try (blackTransport; whiteTransport) {
+          throw failure;
+        }
+      }
+    }
+
+    private void applyOpening(EngineManager.EngineGameOwnerTransaction owner) throws Exception {
       session.applyOpening(owner);
       // A reply wakes applyOpening before its reader releases the game's operation, and the game's
       // engines are not handed back until then. Start each case with every operation released.

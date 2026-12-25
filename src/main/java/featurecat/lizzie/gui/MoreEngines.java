@@ -9,6 +9,7 @@ import featurecat.lizzie.analysis.remote.SshEnginePasswords;
 import featurecat.lizzie.util.EngineThreadPolicy;
 import featurecat.lizzie.util.HiddenEngineCommand;
 import featurecat.lizzie.util.KataGoRuntimeHelper;
+import featurecat.lizzie.util.PastedKataGoCommand;
 import featurecat.lizzie.util.Utils;
 import java.awt.BorderLayout;
 import java.awt.Color;
@@ -553,7 +554,7 @@ public class MoreEngines extends JPanel {
         new ActionListener() {
           public void actionPerformed(ActionEvent e) {
             if (HiddenEngineCommand.isHidden(command.getText())) return;
-            command.setText(HiddenEngineCommand.encode(command.getText().trim()));
+            command.setText(HiddenEngineCommand.encode(editedCommand(null)));
           }
         });
     ButtonGroup startGroup = new ButtonGroup();
@@ -906,6 +907,17 @@ public class MoreEngines extends JPanel {
     return ret != 0 || saveCurrentEngineConfig();
   }
 
+  /**
+   * The command as it is saved. The field wraps long lines, so a pasted line break looks the same
+   * as a wrapped line. A command the user left as it was {@code saved} is never rewritten.
+   */
+  private String editedCommand(EngineData saved) {
+    String typed = this.command.getText().trim();
+    return this.chkRemoteEngine.isSelected() || saved != null && typed.equals(saved.commands)
+        ? typed
+        : PastedKataGoCommand.onOneLine(typed);
+  }
+
   private boolean isCurrentEngineConfigDirty(EngineData saved) {
     if (saved == null) {
       return !this.command.getText().trim().isEmpty()
@@ -920,7 +932,7 @@ public class MoreEngines extends JPanel {
           || selectedThreadSource != EngineThreadPolicy.Source.CFG;
     }
     if (selectedThreadSource != EngineThreadPolicy.source(saved)) return true;
-    if (!this.command.getText().trim().equals(saved.commands)) return true;
+    if (!editedCommand(saved).equals(saved.commands)) return true;
     if (!this.txtName.getText().equals(saved.name)) return true;
     if (!currentInitialCommand().equals(saved.initialCommand)) return true;
     if (this.preload.isSelected() != saved.preload) return true;
@@ -1310,7 +1322,7 @@ public class MoreEngines extends JPanel {
     EngineData latest = targetIndex >= 0 ? engineData.get(targetIndex) : null;
     if (latest == null && !isCurrentEngineConfigDirty(null)) return true;
     EngineData engineDt = new EngineData();
-    String editedCommand = this.command.getText().trim();
+    String editedCommand = editedCommand(latest);
     if (latest != null) {
       copyGtpConfigurationForUnchangedCommand(engineDt, latest, editedCommand);
       engineDt.id = latest.id;

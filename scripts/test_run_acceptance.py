@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -196,7 +197,7 @@ class AcceptanceRunnerTest(unittest.TestCase):
     )
 
     def window_manager_command(
-        self, openbox: str, xprop: str, command: str
+        self, openbox: str, xprop: str, command: str, output: Path | None = None
     ) -> tuple[tuple[str, ...], dict[str, str]]:
         tools = Path(tempfile.mkdtemp(dir=self.root))
         for name, body in (("openbox", openbox), ("xprop", xprop), ("sleep", "exec /bin/sleep 0.01")):
@@ -206,7 +207,7 @@ class AcceptanceRunnerTest(unittest.TestCase):
         self.wm_pid = tools / "pid"
         return (
             ("bash", "-euo", "pipefail", "-c", MODULE.WITH_WINDOW_MANAGER, "with-window-manager",
-             str(tools / "window-manager.log"), "bash", "-c", command),
+             str((output or tools) / "window-manager.log"), "bash", "-c", command),
             {"PATH": f"{tools}:{os.environ['PATH']}", "WM_PID": str(self.wm_pid)},
         )
 
@@ -240,6 +241,20 @@ class AcceptanceRunnerTest(unittest.TestCase):
                     os.kill(int(self.wm_pid.read_text()), 0)
 
     @unittest.skipUnless(sys.platform == "linux", "the acceptance runner needs Linux")
+    def test_a_slow_display_does_not_extend_the_wait_for_the_window_manager(self) -> None:
+        started = time.monotonic()
+        # An openbox that waits for the X server does not act on a plain signal either.
+        openbox = "trap '' TERM; " + self.RUNNING_OPENBOX
+        result = self.with_window_manager(openbox, "exec /bin/sleep 25", "echo ran")
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertEqual(1, result.returncode)
+        self.assertIn("did not take over the display", result.stdout)
+
+        result = self.with_window_manager("exec /bin/sleep 1", "exec /bin/sleep 25", "echo ran")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("openbox stopped before", result.stdout)
+
+    @unittest.skipUnless(sys.platform == "linux", "the acceptance runner needs Linux")
     def test_a_run_that_lost_its_window_manager_does_not_pass(self) -> None:
         for code, expected in ((0, 1), (3, 3)):
             with self.subTest(exit_code=code):
@@ -251,13 +266,20 @@ class AcceptanceRunnerTest(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "linux", "the acceptance runner needs Linux")
     def test_the_reported_error_names_the_window_manager_failure(self) -> None:
-        for name, openbox, command, reason in (
-            ("before", "exit 1", "exit 0", "openbox stopped before"),
-            ("during", self.RUNNING_OPENBOX, self.STOP_OPENBOX, "openbox stopped during"),
-            ("never", self.RUNNING_OPENBOX, "exit 1", "Required JUnit execution"),
+        self.killpg_patch.stop()  # These are real processes, and a timeout has to end them.
+        running, required, exceeded = self.RUNNING_OPENBOX, "Required JUnit execution", "Acceptance exceeded"
+        hangs = "printf unfinished; exec /bin/sleep 30"
+        for name, openbox, command, timeout, reason, original in (
+            ("before", "exit 1", "exit 0", 30, "openbox stopped before", required),
+            ("during", running, self.STOP_OPENBOX, 30, "openbox stopped during", required),
+            ("never", running, "exit 1", 30, required, required),
+            ("before-a-timeout", running, self.STOP_OPENBOX + hangs, 5, "openbox stopped before the run timed out", exceeded),
+            ("never-before-a-timeout", running, hangs, 1, exceeded, exceeded),
         ):
-            arguments, environment = self.window_manager_command(openbox, self.READY_XPROP, command)
             output = self.root / f"openbox-stopped-{name}"
+            arguments, environment = self.window_manager_command(
+                openbox, self.READY_XPROP, command, output
+            )
             plan = MODULE.RunPlan(("search",), arguments, {}, MODULE._initial_scenario_results(("search",)))
             with (
                 self.subTest(stopped=name),
@@ -268,13 +290,15 @@ class AcceptanceRunnerTest(unittest.TestCase):
                 mock.patch.object(MODULE, "java_major_version", return_value=(21, "21")),
                 mock.patch.object(MODULE, "build_plan", return_value=plan),
             ):
-                self.assertEqual(1, MODULE.run(self.args(scenario=["search"], output=output)))
+                arguments = self.args(scenario=["search"], output=output, timeout=timeout)
+                self.assertEqual(1, MODULE.run(arguments))
                 record = json.loads((output / "acceptance.json").read_text(encoding="utf-8"))
                 self.assertEqual("FAIL", record["result"])
                 self.assertTrue(record["error"].startswith(reason), record["error"])
+                self.assertIn(original, record["error"])
 
     def test_missing_display_tools_block_the_run_and_are_named(self) -> None:
-        for absent in ("xvfb-run", "Xvfb", "xauth", "openbox", "xprop"):
+        for absent in ("bash", "timeout", "xvfb-run", "Xvfb", "xauth", "openbox", "xprop"):
             output = self.root / f"without-{absent}"
             with (
                 self.subTest(missing=absent),
