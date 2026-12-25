@@ -280,7 +280,7 @@ CI 的 `maven-setup` 把 `maven-wrapper.properties` 计入两种缓存的键：
 Apple Silicon 用 `ci-native-clipboard-macos`（由每天运行的 `macos-check.yml` 保存）。
 
 种子 job 须用到发布构建的全部插件，否则每次发布都要从 Maven Central 下载缺少的部分。
-`ci-java-linux` 和 `ci-java-windows` 运行到 `verify`，已经用到 `package` 阶段的 jar 和 shade 插件；
+`ci-java-linux` 和 `ci-java-windows`（`java-linux`、`java-windows` 的 `rest` 部分）运行到 `verify`，已经用到 `package` 阶段的 jar 和 shade 插件；
 `ci-native-clipboard-macos` 只运行选定的测试，所以最后再按发布的参数运行一次
 `./mvnw -B -DskipTests package`。
 

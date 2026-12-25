@@ -73,7 +73,7 @@ HOSTED_RUNS = {
         """),
         ((), """
             - name: Run Linux Java verification
-              run: python3 scripts/run_local_ci.py --profile portable --group java --require-clean --summary-dir target/local-ci/portable-java
+              run: python3 scripts/run_local_ci.py --profile portable --group java --part ${{ matrix.part }} --require-clean --summary-dir target/local-ci/portable-java
             - name: Save this job's Maven repository
         """),
         ((), """
@@ -94,7 +94,7 @@ HOSTED_RUNS = {
             - name: Run Windows Java verification
               shell: pwsh
               timeout-minutes: 25
-              run: ./scripts/run_windows_ci_diagnostics.ps1
+              run: ./scripts/run_windows_ci_diagnostics.ps1 -Part ${{ matrix.part }}
             - name: Save this job's Maven repository
         """),
         ((), """
@@ -106,9 +106,9 @@ HOSTED_RUNS = {
         """),
         (run_local_ci.DESKTOP_TESTS, r"""
                   fi
-                  python3 scripts/run_local_ci.py --profile portable --group desktop --require-clean \
+                  python3 scripts/run_local_ci.py --profile portable --group desktop --part ${{ matrix.part }} --require-clean \
                     --summary-dir target/local-ci/portable-desktop/full
-                  for attempt in 1 2; do
+                  for attempt in $RACE_REPEATS; do
                     python3 scripts/run_local_ci.py --profile portable --group desktop-races --require-clean \
                       --summary-dir "target/local-ci/portable-desktop/races-$attempt"
                     mv target/desktop-smoke/races "target/desktop-smoke/races-$attempt"
@@ -334,7 +334,7 @@ class ReleaseWorkflowResilienceTest(unittest.TestCase):
         ci = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         acceptance = (root / ".github/workflows/acceptance-integration.yml").read_text(encoding="utf-8")
         for required in (
-            "--profile portable --group desktop --require-clean",
+            "--profile portable --group desktop --part ${{ matrix.part }} --require-clean",
             "--profile ${{ matrix.profile }} --group engine-process --require-clean",
         ):
             self.assertIn(required, ci)
@@ -347,7 +347,8 @@ class ReleaseWorkflowResilienceTest(unittest.TestCase):
         ci = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         job = ci.split("  desktop-smoke:\n", 1)[1].split("\n  engine-process:", 1)[0]
         self.assertIn("-screen 0 3840x2160x24", job)
-        self.assertIn("--profile portable --group desktop --require-clean", job)
+        self.assertIn("--profile portable --group desktop --part ${{ matrix.part }} --require-clean", job)
+        self.assertIn("featurecat.lizzie.gui.WholeGameAnalysisDialogLayoutTest", run_local_ci.desktop_part_tests("rest"))
         self.assertIn("target/provenance-ui", job)
         step, = run_local_ci.build_steps("portable", "mvn", None, None, "desktop")
         self.assertIn("-Djava.awt.headless=false", step.command)
