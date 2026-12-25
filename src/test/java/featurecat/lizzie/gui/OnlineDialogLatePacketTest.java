@@ -1280,11 +1280,11 @@ class OnlineDialogLatePacketTest {
 
   private static Runnable newGame(HumanGame game) throws Exception {
     var start = LizzieFrame.class.getDeclaredMethod(
-        "startNewGameWith", Leelaz.class, GameInfo.class, boolean.class);
+        "startNewGameWith", Leelaz.class, boolean.class, GameInfo.class, boolean.class);
     start.setAccessible(true);
     return () -> {
       try {
-        start.invoke(Lizzie.frame, game.engine, new GameInfo(), true);
+        start.invoke(Lizzie.frame, game.engine, true, new GameInfo(), true);
       } catch (ReflectiveOperationException failure) {
         throw new AssertionError(failure);
       }

@@ -40,7 +40,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 /** Real board edits, automatic SGF/manifest writes, and shutdown; only process exit is intercepted. */
 class ShutdownSaveRaceDesktopTest {
   @ParameterizedTest
-  @ValueSource(strings = {"move", "play-undo", "comment", "replace", "later-save"})
+  @ValueSource(strings = {"move", "play-undo", "comment", "replace", "later-save", "move-before-write"})
   void editsDuringExitSaveCancelShutdownAndRetrySavesCurrentGame(String change) throws Exception {
     DesktopProbeProcess.requireDisplay();
     Path result = DesktopProbeProcess.run(
@@ -140,10 +140,16 @@ class ShutdownSaveRaceDesktopTest {
       String expected;
       BoardHistoryList edited;
       Path exitSgf = work.resolve("save/autoGame1.sgf");
-      try (var held = SgfSaveTestSupport.holdNextPublication()) {
+      // The worker looks after the older records before it writes the new one.
+      boolean beforeWrite = change.equals("move-before-write");
+      try (var held = beforeWrite
+          ? SgfSaveTestSupport.holdNextPublication()
+          : SgfSaveTestSupport.holdPublicationOf(exitSgf)) {
+        String closing = onEdt(() -> SGFParser.captureSave(Lizzie.board, true));
         onEdt(() -> { shutdown(exited::complete); return null; });
         held.awaitWritten();
-        String frozen = Files.readString(exitSgf);
+        assertEquals(!beforeWrite, Files.exists(exitSgf));
+        String frozen = beforeWrite ? closing : Files.readString(exitSgf);
         assertTrue(frozen.contains(";B[aa]"));
         assertFalse(exited.isDone());
         if (change.equals("later-save")) {
@@ -168,7 +174,7 @@ class ShutdownSaveRaceDesktopTest {
         onEdt(() -> {
           assertTrue(Lizzie.frame.isShowing());
           switch (change) {
-            case "move", "later-save" -> Lizzie.board.place(1, 1, Stone.WHITE);
+            case "move", "later-save", "move-before-write" -> Lizzie.board.place(1, 1, Stone.WHITE);
             case "play-undo" -> {
               Lizzie.board.place(1, 1, Stone.WHITE);
               assertTrue(Lizzie.board.previousMove(true));
@@ -197,7 +203,9 @@ class ShutdownSaveRaceDesktopTest {
         dismissDialogs();
         return null;
       });
-      assertNotEquals(expected, Files.readString(exitSgf), "the first save must remain its frozen snapshot");
+      String first = Files.readString(exitSgf);
+      assertTrue(first.contains(";B[aa]"), first);
+      assertNotEquals(expected, first, "the first save must remain its frozen snapshot");
 
       // An unchanged second close must complete normally and persist exactly the retained edits.
       onEdt(() -> { shutdown(exited::complete); return null; });
@@ -325,7 +333,7 @@ class ShutdownSaveRaceDesktopTest {
     CompletableFuture<Integer> exited = new CompletableFuture<>();
     Path exitSgf = work.resolve("save/autoGame1.sgf");
     String frozen;
-    try (var held = SgfSaveTestSupport.holdNextPublication()) {
+    try (var held = SgfSaveTestSupport.holdPublicationOf(exitSgf)) {
       onEdt(() -> { shutdown(exited::complete); return null; });
       held.awaitWritten();
       frozen = Files.readString(exitSgf);
@@ -389,7 +397,7 @@ class ShutdownSaveRaceDesktopTest {
     Path exitSgf = work.resolve("save/autoGame1.sgf");
     String frozen;
     String current;
-    try (var held = SgfSaveTestSupport.holdNextPublication()) {
+    try (var held = SgfSaveTestSupport.holdPublicationOf(exitSgf)) {
       onEdt(() -> { shutdown(exited::complete); return null; });
       held.awaitWritten();
       frozen = Files.readString(exitSgf);
@@ -471,7 +479,7 @@ class ShutdownSaveRaceDesktopTest {
     Path exitSgf = work.resolve("save/autoGame1.sgf");
     String frozen;
     String current;
-    try (var held = SgfSaveTestSupport.holdNextPublication()) {
+    try (var held = SgfSaveTestSupport.holdPublicationOf(exitSgf)) {
       onEdt(() -> { shutdown(exited::complete); return null; });
       held.awaitWritten();
       frozen = Files.readString(exitSgf);

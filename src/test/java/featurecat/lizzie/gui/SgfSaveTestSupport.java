@@ -6,15 +6,19 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import featurecat.lizzie.logging.LoggingRuntime;
 import featurecat.lizzie.logging.SharedDiagnosticLogs;
 import featurecat.lizzie.logging.WorkDirectoryResolution;
+import featurecat.lizzie.util.AutomaticRecord;
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import javax.swing.SwingUtilities;
 
 /** Controls the real shared save worker while callers retain their production save paths. */
@@ -42,7 +46,14 @@ public final class SgfSaveTestSupport {
   /** Hold one real disk completion before EDT publication, without occupying the EDT. */
   public static HeldPublication holdNextPublication() throws Exception {
     awaitPending();
-    return new HeldPublication();
+    return new HeldPublication(() -> true);
+  }
+
+  /** The same for the save that changes this file, whatever the worker has to do before it. */
+  public static HeldPublication holdPublicationOf(Path file) throws Exception {
+    awaitPending();
+    String before = AutomaticRecord.read(file).content();
+    return new HeldPublication(() -> !Objects.equals(before, AutomaticRecord.read(file).content()));
   }
 
   public static final class HeldPublication implements AutoCloseable {
@@ -53,7 +64,7 @@ public final class SgfSaveTestSupport {
     private final AtomicBoolean claimed = new AtomicBoolean();
     private boolean released;
 
-    private HeldPublication() throws Exception {
+    private HeldPublication(BooleanSupplier wanted) throws Exception {
       Field saves = SgfSaveCoordinator.class.getDeclaredField("SAVES");
       saves.setAccessible(true);
       queue = (SgfSaveQueue) saves.get(null);
@@ -62,7 +73,8 @@ public final class SgfSaveTestSupport {
       owner = (Executor) ownerField.get(queue);
       ownerField.set(queue, (Executor) task -> {
         // Preparation is dispatched from the EDT. Only disk completion comes from the worker.
-        if (!SwingUtilities.isEventDispatchThread() && claimed.compareAndSet(false, true)) {
+        if (!SwingUtilities.isEventDispatchThread()
+            && wanted.getAsBoolean() && claimed.compareAndSet(false, true)) {
           publication.complete(task);
         } else {
           owner.execute(task);
