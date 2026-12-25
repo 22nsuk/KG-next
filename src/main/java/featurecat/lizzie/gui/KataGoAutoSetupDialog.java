@@ -5807,6 +5807,7 @@ public class KataGoAutoSetupDialog extends JDialog {
 
   private void updateSelectedWeightInfo() {
     WeightCatalogEntry entry = weightCatalogList.getSelectedValue();
+    if (entry != null && !entry.stableKey().equals(automaticWeightKey)) automaticWeightKey = null;
     if (entry == null) {
       String emptyText =
           weightCatalogMode == WeightCatalogMode.OFFICIAL
