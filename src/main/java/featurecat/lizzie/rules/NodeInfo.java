@@ -16,6 +16,8 @@ public class NodeInfo {
   public double scoreLead;
   public boolean isMatchAi;
   public double percentsMatch;
+
+  /** The first candidate, which has no loss. An engine game never sets it on an analyzed move. */
   public boolean isBest;
 
   /**

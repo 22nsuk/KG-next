@@ -44,17 +44,28 @@ record MoveMatch(boolean isBest, double percents, int candidateNumber, boolean i
         && this.percentPlayouts == percentPlayouts;
   }
 
-  /** For an engine game, whose record ordinary analysis must not take for its own. */
+  /** For a restored record of ordinary analysis, which the next pass must still complete. */
   void applyTo(NodeInfo info) {
-    info.isBest = isBest;
-    info.isMatchAi = isMatch;
-    info.percentsMatch = percents;
-    info.match = null;
+    write(info, isBest, null);
+  }
+
+  /**
+   * For an engine game, whose record ordinary analysis must not take for its own. Its loss is
+   * against the result two moves before, so even the first candidate can have one.
+   */
+  void applyToEngineGame(NodeInfo info) {
+    write(info, false, null);
   }
 
   /** The last write of ordinary analysis: every other value of the record is already in place. */
   void complete(NodeInfo info) {
-    applyTo(info);
-    info.match = this;
+    write(info, isBest, this);
+  }
+
+  private void write(NodeInfo info, boolean isBest, MoveMatch match) {
+    info.isBest = isBest;
+    info.isMatchAi = isMatch;
+    info.percentsMatch = percents;
+    info.match = match;
   }
 }
