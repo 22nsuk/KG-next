@@ -100,6 +100,9 @@ public final class AutomaticSaveIntent {
 
   public int index() { return index; }
 
+  /** Identifies the content that the record gets, see {@link AutomaticRecords#content}. */
+  public String content() { return digest; }
+
   /**
    * Null means the intended replacement never arrived; the existing target stays untouched. Every
    * automatic record is written as UTF-8. One that is not may be the intended one with a bad byte.

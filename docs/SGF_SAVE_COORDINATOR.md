@@ -221,6 +221,16 @@ redo can bring back.
 periodic save, the periodic slot used instead of the exit one and the promotion at
 startup all ask it before they replace anything.
 
+They ask before every save, not once in a session, because a sync or a restored backup can
+change a record while the app runs. The session remembers only the SHA-256 of what it
+opened and of what it last wrote to each slot. A record that still has that content is its
+own and needs no copy. Any other content is judged by the table below, as at the next
+start. A whole last game then counts as one that should have opened when the next start
+would open it, and a damaged record that is not the last game needs no copy while the last
+game is whole. While another program holds the last save of this session, only that record
+is left alone; the other one is not copied for it. A change in the short time between this
+check and the replacement is not noticed.
+
 The last game is the one that a valid intent names, else the periodic record while it is
 marked as newer, else the exit record. When that slot is absent or empty, it is the other
 one.
@@ -241,12 +251,14 @@ it as described below.
   described below. An unchanged record is not copied again.
 - One that can be neither copied nor renamed, for example because another program holds
   it, is not replaced. The manifest lists it as `save-auto-game-unkept-1` or `-2`, before
-  anything else is touched, and the game goes to the other slot. Every later save and
+  anything else is touched. When that is the exit record, the final save puts the game into
+  the periodic slot instead. A periodic save never uses the exit slot: it fails, and the
+  next one tries again. Every later save and
   start tries to keep a listed record before it is replaced. The entry goes once the
   record is kept, deleted from the list or gone. A missing or unusable entry means that
   nothing is listed.
 - Only when both slots are taken this way, a damaged intent cannot be renamed, or the
-  manifest cannot be written, does the save fail and cancel shutdown. No record has been
+  manifest cannot be written, does the final save fail and cancel shutdown. No record has been
   lost then, and closing works again once the files are free.
 
 An opened record can therefore get a copy that nobody needs: when another program keeps it

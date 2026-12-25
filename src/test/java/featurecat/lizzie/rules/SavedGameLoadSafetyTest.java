@@ -826,15 +826,13 @@ class SavedGameLoadSafetyTest {
     Files.writeString(savedFile(slot), SAVED_SGF);
     setFrameField("autoSaveStartupPrepared", true);
     setFrameField("autoSaveRecoveryComplete", true);
-    // Otherwise the first publication is the one that keeps the older records.
-    setFrameField("autoSaveRecordsKept", true);
     Lizzie.setPrimaryEngine(null);
     BoardHistoryList current = Lizzie.board.getHistory();
     BoardHistoryNode selected = current.getCurrentHistoryNode();
     String metadata = config.saveBoardConfig.toString();
     AtomicReference<CompletableFuture<Boolean>> save = new AtomicReference<>();
 
-    try (var held = SgfSaveTestSupport.holdNextPublication()) {
+    try (var held = SgfSaveTestSupport.holdPublicationOf(savedFile(slot))) {
       SwingUtilities.invokeAndWait(() -> {
         if (slot.automatic) {
           save.set(frame.saveAutoGameAsync(1));

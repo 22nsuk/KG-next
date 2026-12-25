@@ -6,11 +6,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import featurecat.lizzie.logging.LoggingRuntime;
 import featurecat.lizzie.logging.SharedDiagnosticLogs;
 import featurecat.lizzie.logging.WorkDirectoryResolution;
+import featurecat.lizzie.util.AutomaticRecords;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
@@ -47,11 +49,11 @@ public final class SgfSaveTestSupport {
     return new HeldPublication(() -> true);
   }
 
-  /** The same for the save that creates this file, whatever the worker has to do before it. */
+  /** The same for the save that changes this file, whatever the worker has to do before it. */
   public static HeldPublication holdPublicationOf(Path file) throws Exception {
     awaitPending();
-    assertFalse(Files.exists(file), file.toString());
-    return new HeldPublication(() -> Files.exists(file));
+    String before = AutomaticRecords.content(file);
+    return new HeldPublication(() -> !Objects.equals(before, AutomaticRecords.content(file)));
   }
 
   public static final class HeldPublication implements AutoCloseable {

@@ -89,6 +89,100 @@ class AutomaticRecordKeepingTest {
     assertEquals(names, files().keySet(), "kept once");
   }
 
+  /** A sync or a restored backup changes the record that this session has just written. */
+  @ParameterizedTest
+  @CsvSource({
+    "1, damaged, false, false, true", "1, damaged, false, true, true",
+    "1, damaged, true, false, true", "1, damaged, true, true, true",
+    "2, damaged, false, false, true", "2, damaged, false, true, true",
+    "2, damaged, true, false, true", "2, damaged, true, true, true",
+    "1, fragment, true, false, true", "2, fragment, true, false, true",
+    "1, game, true, false, true", "2, game, true, false, true",
+    "1, game, false, false, false", "2, game, false, false, false",
+    "1, game, false, true, false", "2, game, false, true, false",
+    "1, nothing, true, false, false", "2, nothing, true, false, false"
+  })
+  void aRecordThatSomethingElseChangedIsJudgedAsAfterARestart(
+      int slot, String content, boolean resume, boolean restart, boolean kept) throws Exception {
+    records(null, null, false);
+    config.autoResume = resume;
+    start();
+    play("NEW");
+    for (int i = 0; i < 2; i++) assertTrue(frame.saveAutoGame(slot));
+    assertNoCopies();
+    String outside =
+        switch (content) {
+          case "damaged" -> "(;SZ[5]C[my (note) text];B[aa];W[bb];B[c";
+          case "fragment" -> ";B[aa]C[my (note) text];W[bb])";
+          case "game" -> "(;SZ[5]C[my (note) text];B[aa])";
+          default -> EMPTY;
+        };
+    Files.writeString(record(slot), outside);
+    if (restart) start();
+    play("NEWER");
+    for (int i = 0; i < 2; i++) assertTrue(frame.saveAutoGame(slot));
+    assertTrue(files().get("autoGame" + slot + ".sgf").contains("NEWER"));
+    if (!kept) assertNoCopies();
+    else {
+      assertKept(outside);
+      var others = files();
+      others.keySet().removeIf(name -> name.matches("autoGame[12]\\.sgf"));
+      assertEquals(List.of(outside), List.copyOf(others.values()), "kept once");
+    }
+  }
+
+  /** The game that this session opened is not the one that the first save finds. */
+  @ParameterizedTest
+  @CsvSource({"true, true", "false, false"})
+  void aGameThatTookThePlaceOfTheOpenedOneIsKept(boolean replaced, boolean kept) throws Exception {
+    records(FIRST, null, false);
+    start();
+    assertEquals(FIRST, frame.loadedSgf);
+    Files.writeString(record(1), replaced ? SECOND : FIRST);
+    play("NEW");
+    assertTrue(frame.saveAutoGame(1));
+    if (kept) assertKept("SECOND", "NEW");
+    else assertNoCopies();
+  }
+
+  /** An older game was shown, because nobody could tell which one is the last. It opens now. */
+  @Test
+  void aGameThatIsAboutToOpenGetsNoCopy() throws Exception {
+    records(FIRST, SECOND, false);
+    featurecat.lizzie.util.AutomaticSaveIntent.write(directory, 2, SECOND, config.saveBoardConfig);
+    Path intent = directory.resolve("save/automatic-save-intent.json");
+    begin(new String[0], () -> heldFiles.hold(intent));
+    assertEquals(FIRST, frame.loadedSgf);
+    release();
+    frame.saveAutoGame(2);
+    SwingUtilities.invokeAndWait(() -> {});
+    assertEquals(SECOND, frame.loadedSgf);
+    assertNoCopies();
+  }
+
+  /** A virus scanner or a backup looks at the record that this session has just written. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aRecordOfThisSessionThatIsHeldForAMomentGetsNoCopy(boolean resume) throws Exception {
+    records(FIRST, null, false);
+    config.autoResume = resume;
+    start();
+    play("NEW");
+    assertTrue(frame.saveAutoGame(2));
+    heldFiles.hold(record(2));
+    frame.held = heldFiles.toRefuse();
+    play("NEWER");
+    assertFalse(frame.saveAutoGame(2), "nothing can replace it now");
+    assertTrue(files().containsKey("autoGame1.sgf"));
+    release();
+    assertTrue(frame.saveAutoGame(2));
+    assertTrue(files().get("autoGame2.sgf").contains("NEWER"));
+    assertNoCopies();
+    assertFalse(Files.readString(directory.resolve("save/save")).contains("unkept"));
+    assertTrue(frame.saveAutoGame(1));
+    assertNoCopies();
+  }
+
   /** The file may be free again before the same session saves the next time. */
   @Test
   void aHeldGameIsKeptBeforeTheSameSessionReplacesIt() throws Exception {
