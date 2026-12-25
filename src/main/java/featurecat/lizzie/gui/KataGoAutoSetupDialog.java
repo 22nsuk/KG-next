@@ -3780,14 +3780,21 @@ public class KataGoAutoSetupDialog extends JDialog {
 
   private void showRemoteWeightInfo(List<RemoteWeightInfo> infos) {
     if (disposed) return;
-    RemoteWeightInfo previousSelection = getSelectedRemoteWeight();
-    String previousModel = previousSelection == null ? "" : previousSelection.modelName;
+    WeightCatalogEntry previousSelection = weightCatalogList.getSelectedValue();
     remoteWeightInfos = infos == null ? Collections.<RemoteWeightInfo>emptyList() : infos;
-    RemoteWeightInfo preferred = findRemoteWeight(previousModel);
-    if (preferred == null) {
-      preferred = choosePreferredRemoteWeight();
+    if (previousSelection != null && previousSelection.remoteInfo == null) {
+      // A custom weight stays selected; one that these answers list moves to the official tab.
+      selectLocalWeight(previousSelection.localPath);
+    } else {
+      RemoteWeightInfo preferred =
+          previousSelection == null
+              ? null
+              : findRemoteWeight(previousSelection.remoteInfo.modelName);
+      if (preferred == null) {
+        preferred = choosePreferredRemoteWeight();
+      }
+      rebuildWeightCatalog(preferred == null ? null : WeightCatalogEntry.officialKey(preferred));
     }
-    rebuildWeightCatalog(preferred == null ? null : WeightCatalogEntry.officialKey(preferred));
     renderWeightRecommendations();
     updateSelectedWeightInfo();
     lblStatus.setToolTipText(null);

@@ -698,15 +698,61 @@ class KataGoAutoSetupCatalogRegressionTest {
     }
   }
 
+  /** The answer moves a downloaded official weight, here "listed", out of the custom weights. */
+  @ParameterizedTest
+  @ValueSource(strings = {"mine-b", "listed"})
+  @SuppressWarnings("unchecked")
+  void answerKeepsTheCustomWeightTheUserPicked(String picked) throws Exception {
+    Path current = root.resolve("mine-a.bin");
+    Path other = root.resolve("mine-b.bin");
+    Path listed = root.resolve("listed.bin");
+    writeHeader(current, "mine-a");
+    writeHeader(other, "mine-b");
+    writeHeader(listed, KataGoAutoSetupHelper.DEFAULT_TRANSFORMER_MODEL);
+    HeadlessRefreshDialog dialog = weightListDialog();
+    SetupSnapshot found =
+        snapshot(other).withActiveWeight(listed).withActiveWeight(current).scanWeightCatalog();
+    set(dialog, "snapshot", found);
+    Path pick = root.resolve(picked + ".bin");
+    var list = (KataGoAutoSetupDialog.ExactHitList<Object>) get(dialog, "weightCatalogList");
+    var custom = (JToggleButton) get(dialog, "btnCustomWeightTab");
+    Class<?> mode = KataGoAutoSetupDialog.class.getDeclaredField("weightCatalogMode").getType();
+    Method tab = KataGoAutoSetupDialog.class.getDeclaredMethod("switchWeightCatalogMode", mode);
+    onEventThread(tab, dialog, mode.getEnumConstants()[1]);
+    SwingUtilities.invokeAndWait(
+        () -> list.setSelectedIndex(found.weightCandidates.indexOf(pick)));
+
+    try (WeightListServer server = new WeightListServer()) {
+      Thread request = requestWeightList(dialog, server);
+      assertEquals(pick, selectedWeight(dialog), "while the request is open");
+      server.answer(1, request);
+    }
+
+    assertFalse(((List<?>) get(dialog, "remoteWeightInfos")).isEmpty());
+    assertEquals(pick, selectedWeight(dialog));
+    assertEquals(!picked.equals("listed"), custom.isSelected(), "the tab that lists the weight");
+  }
+
+  private static Object selectedWeight(HeadlessRefreshDialog dialog) throws Exception {
+    Method selected = KataGoAutoSetupDialog.class.getDeclaredMethod("getSelectedLocalWeight");
+    selected.setAccessible(true);
+    return selected.invoke(dialog);
+  }
+
+  @SuppressWarnings("unchecked")
   private static HeadlessRefreshDialog weightListDialog() throws Exception {
     HeadlessRefreshDialog dialog = unconstructedDialog();
     initializeRefreshControls(dialog);
     set(dialog, "remoteWeightInfos", List.of());
     set(dialog, "lblWeightCatalogEmpty", new JFontLabel());
     set(dialog, "weightCatalogContentCards", new JPanel(new CardLayout()));
+    set(dialog, "weightCatalogActionCards", new JPanel(new CardLayout()));
     set(dialog, "selectedWeightActions", new JPanel());
     set(dialog, "weightCatalogScrollPane", new JScrollPane());
-    set(dialog, "weightCatalogModel", new DefaultListModel<>());
+    var model = new DefaultListModel<>();
+    set(dialog, "weightCatalogModel", model);
+    var list = (KataGoAutoSetupDialog.ExactHitList<Object>) get(dialog, "weightCatalogList");
+    SwingUtilities.invokeAndWait(() -> list.setModel(model));
     Class<?> mode = KataGoAutoSetupDialog.class.getDeclaredField("weightCatalogMode").getType();
     set(dialog, "weightCatalogMode", mode.getEnumConstants()[0]);
     return dialog;
@@ -760,6 +806,8 @@ class KataGoAutoSetupCatalogRegressionTest {
     private final AtomicInteger requests = new AtomicInteger();
     private final ExecutorService workers = Executors.newCachedThreadPool();
     private final HttpServer server;
+    private final String previousStrongest = System.getProperty("lizzie.katago.strongest.url");
+    private final String previousNetworks = System.getProperty("lizzie.katago.networks.url");
 
     private WeightListServer() throws IOException {
       server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -796,10 +844,15 @@ class KataGoAutoSetupCatalogRegressionTest {
     @Override
     public void close() {
       held.forEach(CountDownLatch::countDown);
-      System.clearProperty("lizzie.katago.strongest.url");
-      System.clearProperty("lizzie.katago.networks.url");
+      restoreProperty("lizzie.katago.strongest.url", previousStrongest);
+      restoreProperty("lizzie.katago.networks.url", previousNetworks);
       server.stop(0);
       workers.shutdownNow();
+    }
+
+    private static void restoreProperty(String name, String previous) {
+      if (previous == null) System.clearProperty(name);
+      else System.setProperty(name, previous);
     }
   }
 
