@@ -797,6 +797,92 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** An analysis with the engine in use goes on only while nothing about the engine changes. */
+  @Test
+  void aSavedListKeepsTheSizeAndKomiThatTheEnginesInUseWereTold(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      EngineData[] saved = pair.entries("first", "A", "B").toArray(EngineData[]::new);
+      for (EngineData entry : saved) entry.width = entry.height = 13;
+      saved[0].width = saved[0].height = 19;
+      pair.save(saved);
+      pair.awaitPair("first", null);
+      pair.choose("A", true);
+      pair.choose("B", false);
+      List<Leelaz> inUse = List.of(Lizzie.leelaz, Lizzie.leelaz2);
+      CurrentEngineAnalysisContext analysis = new CurrentEngineAnalysisContext(Lizzie.leelaz);
+      for (EngineData entry : saved) entry.komi = 5.5F;
+      saved[0].name = "renamed";
+      pair.save(saved);
+      assertEquals("renamed", pair.manager.engineList.get(0).oriEnginename);
+      assertEquals(inUse, List.of(Lizzie.leelaz, Lizzie.leelaz2));
+      for (Leelaz engine : inUse) {
+        assertEquals("19x19, 6.5", engine.width + "x" + engine.height + ", " + engine.komi);
+        assertEquals(
+            "13x13, 5.5", engine.oriWidth + "x" + engine.oriHeight + ", " + engine.orikomi);
+      }
+      assertTrue(analysis.matchesCurrentEngine());
+    }
+  }
+
+  /** A new size starts another engine, whose first size and komi are those of its entry. */
+  @ParameterizedTest(name = "komi chosen by the user: {0}")
+  @ValueSource(booleans = {false, true})
+  void anEmptyBoardTakesTheSizeAndKomiSavedForTheEngineInUse(
+      boolean chosen, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    double komi = chosen ? 4.5 : 5.5;
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.state.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
+      pair.state.board.hasStartStone = false;
+      pair.state.board.startStonelist = new ArrayList<>();
+      pair.replaceBoth("A");
+      if (chosen) pair.chooseKomi(komi);
+      Leelaz before = Lizzie.leelaz;
+      EngineData edited = pair.entry("A");
+      edited.width = edited.height = 13;
+      edited.komi = 5.5F;
+      pair.save(edited);
+      awaitCondition(() -> Lizzie.leelaz != before);
+      pair.awaitPrimary("A");
+      Leelaz engine = Lizzie.leelaz;
+      assertEquals("13x13, " + komi, engine.width + "x" + engine.height + ", " + engine.komi);
+      assertEquals(13, Board.boardWidth);
+      assertEquals(komi, pair.state.board.getHistory().getGameInfo().getKomi());
+      assertEquals("komi " + komi, pair.lastSent("komi "));
+    }
+  }
+
+  /** The save leaves the engine in use alone, so the new komi first counts when it starts again. */
+  @ParameterizedTest
+  @CsvSource({"untouched, 5.5", "chosen, 4.5", "game, 6.5"})
+  void anEngineThatStartsAgainAfterASaveIsToldTheKomiOfTheBoard(
+      String held, double komi, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      if (!held.equals("game")) {
+        pair.state.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
+        pair.state.board.hasStartStone = false;
+        pair.state.board.startStonelist = new ArrayList<>();
+      }
+      pair.replaceBoth("A");
+      if (held.equals("chosen")) pair.chooseKomi(komi);
+      EngineData edited = pair.entry("A");
+      edited.komi = 5.5F;
+      pair.save(edited);
+      Leelaz engine = Lizzie.leelaz;
+      Process ended = processOf(engine);
+      ended.destroyForcibly().waitFor();
+      awaitCondition(engine::isProcessDead);
+      awaitCondition(() -> !engine.isStarted());
+      engine.restartClosedEngine();
+      pair.awaitPrimary("A");
+      assertSame(engine, Lizzie.leelaz);
+      assertNotSame(ended, processOf(engine));
+      assertEquals(komi, pair.state.board.getHistory().getGameInfo().getKomi());
+      assertEquals(komi, engine.komi);
+      assertEquals("komi " + komi, pair.lastSent("komi "));
+    }
+  }
+
   /** Stones placed before the first move are a game too, although it has only one node. */
   @ParameterizedTest
   @ValueSource(strings = {"none", "no start stones", "moves", "stones placed", "start stones"})
@@ -1203,6 +1289,8 @@ class EngineManagerLifecycleReservationTest {
       boolean empty, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
     try (RunningPair pair = new RunningPair(root, "P", "S")) {
       if (empty) pair.state.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
+      double komi = pair.state.board.getHistory().getGameInfo().getKomi();
+      assertTrue(empty || komi != 7.5);
       Map<String, OrderedStartLeelaz> created = pair.orderStarts();
       Files.delete(pair.state.startupGate);
       EngineData edited = pair.entry("P");
@@ -1218,7 +1306,9 @@ class EngineManagerLifecycleReservationTest {
       }
       pair.awaitPair("P", "S");
       assertEquals(2, pair.timesSent("boardsize 19"));
-      assertEquals(2, pair.timesSent("komi 7.5"));
+      // The primary starts with the komi of the game on the board, and the secondary with its own.
+      assertEquals(empty ? 2 : 1, pair.timesSent("komi 7.5"));
+      assertTrue(empty || pair.timesSent("komi " + komi) > 0);
     }
   }
 
@@ -2524,9 +2614,18 @@ class EngineManagerLifecycleReservationTest {
       SwingUtilities.invokeAndWait(() -> {});
     }
 
+    private void chooseKomi(double komi) {
+      Lizzie.leelaz.komi(komi);
+      state.board.getHistory().getGameInfo().changeKomi();
+    }
+
     private String lastBoardSizeSent() throws IOException {
+      return lastSent("boardsize ");
+    }
+
+    private String lastSent(String kind) throws IOException {
       return Files.readAllLines(state.commandLog).stream()
-          .filter(command -> command.contains("boardsize "))
+          .filter(command -> command.contains(kind))
           .map(command -> command.replaceFirst("^\\d+ ", ""))
           .reduce(null, (earlier, later) -> later);
     }
@@ -7412,7 +7511,8 @@ class EngineManagerLifecycleReservationTest {
       retainedReservation = current.beginEngineModeReservation();
       assertNotNull(retainedReservation);
 
-      assertTrue(manager.switchEngineIfAvailable(1, true, retainedReservation));
+      assertTrue(
+          manager.switchEngineTrackedIfAvailable(1, true, retainedReservation).isPresent());
 
       assertEquals(1, manager.switchCount);
       assertTrue(current.hasExclusiveGtpWorkInProgress());
@@ -7448,7 +7548,8 @@ class EngineManagerLifecycleReservationTest {
     try {
       Lizzie.leelaz = current;
 
-      assertFalse(manager.switchEngineIfAvailable(1, true, unrelatedReservation));
+      assertFalse(
+          manager.switchEngineTrackedIfAvailable(1, true, unrelatedReservation).isPresent());
 
       assertEquals(1, manager.conflictCount);
       assertEquals(0, manager.switchCount);
@@ -13136,7 +13237,12 @@ class EngineManagerLifecycleReservationTest {
       if (hasNothingToKeep() && (width != Board.boardWidth || height != Board.boardHeight)) {
         Board.boardWidth = width;
         Board.boardHeight = height;
+        GameInfo before = getHistory().getGameInfo();
         clear(false);
+        if (before.hasOwnKomi()) {
+          getHistory().getGameInfo().copyKomiOriginFrom(before);
+          getHistory().getGameInfo().setKomi(before.getKomi());
+        }
       }
       return new int[] {Board.boardWidth, Board.boardHeight};
     }

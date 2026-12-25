@@ -12,7 +12,6 @@ import featurecat.lizzie.gui.GameInfoDialog;
 import featurecat.lizzie.gui.JFontMenu;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.Menu;
-import featurecat.lizzie.gui.NewAnaGameDialog;
 import featurecat.lizzie.gui.NewGameDialog;
 import featurecat.lizzie.gui.OnlineDialog;
 import featurecat.lizzie.gui.SubBoardRenderer;
@@ -429,6 +428,36 @@ class EngineManagerKomiSwitchTest {
     assertTrue(Lizzie.board.canRedoEdit());
   }
 
+  /** The new record of another size would not have them. The engine takes the size of the board. */
+  @ParameterizedTest
+  @CsvSource({
+    "comment, true, true", "comment, true, false", "comment, false, true", "comment, false, false",
+    "name, true, true", "name, true, false", "name, false, true", "name, false, false"
+  })
+  void anEngineOfAnotherSizeLeavesWhatWasWrittenOnAnEmptyBoard(
+      String written, boolean running, boolean writtenBefore) {
+    target.width = target.height = target.oriWidth = target.oriHeight = 13;
+    if (running) target.run();
+    Runnable write =
+        written.equals("name")
+            ? () -> info().setPlayerBlack("somebody")
+            : () -> Lizzie.board.getHistory().getStart().getData().comment = "my note";
+    if (writtenBefore) write.run();
+    else whileTheSwitchIsPrepared = write;
+
+    manager.switchEngine(1, true);
+
+    manager.synchronization.run();
+    assertEquals(19, Board.boardWidth);
+    assertEquals(19, target.width);
+    assertEquals(
+        written.equals("name") ? "somebody" : "my note",
+        written.equals("name")
+            ? info().getPlayerBlack()
+            : Lizzie.board.getHistory().getStart().getData().comment);
+    assertBothUse(6.5);
+  }
+
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
   void anEngineOfAnotherSizeLeavesTheMoveThatARedoBringsBack(boolean running) {
@@ -654,19 +683,6 @@ class EngineManagerKomiSwitchTest {
     Lizzie.board.clear(false);
     assertFalse(info().changedKomi);
     assertEquals(6.5, info().getKomi());
-  }
-
-  @Test
-  void theKomiOfAnAnalysisGameIsOneThatTheUserChose() throws Exception {
-    HeadlessAnalysisGameDialog dialog = headless(HeadlessAnalysisGameDialog.class);
-    dialog.gameInfo = new GameInfo();
-    text(dialog, "textFieldKomi").setText("0.5");
-
-    // It stops at the toolbar, which has no controls here, after it has taken the values.
-    dialog.apply();
-
-    assertEquals(0.5, dialog.gameInfo.getKomi());
-    assertTrue(dialog.gameInfo.changedKomi);
   }
 
   /** The dialog also changes the names of the players, which does not make its komi a choice. */
@@ -1308,20 +1324,13 @@ class EngineManagerKomiSwitchTest {
 
   /** What starting the score does, without its window. */
   private static ShownScore showScore() throws Exception {
-    var group = new featurecat.lizzie.rules.GroupInfo();
-    Field stones = group.getClass().getDeclaredField("oriStones");
-    stones.setAccessible(true);
-    stones.set(group, Lizzie.board.getData().stones);
-    group.groupStatus =
-        new featurecat.lizzie.rules.GroupStatus[Board.boardWidth][Board.boardHeight];
-    for (var column : group.groupStatus) {
-      java.util.Arrays.setAll(column, y -> new featurecat.lizzie.rules.GroupStatus());
-    }
     ShownScore score = RulesLayerTestHarness.allocate(ShownScore.class);
-    group.scoreResult = score;
-    Lizzie.board.boardGroupInfo = group;
-    Lizzie.frame.isInScoreMode = true;
-    Lizzie.board.showGroupResult();
+    javax.swing.SwingUtilities.invokeAndWait(
+        () -> {
+          Lizzie.board.countPoints();
+          Lizzie.board.boardGroupInfo.scoreResult = score;
+          Lizzie.board.showGroupResult();
+        });
     assertTrue(score.shown);
     return score;
   }
@@ -1334,7 +1343,7 @@ class EngineManagerKomiSwitchTest {
     }
 
     @Override
-    public void setScore(int a, int b, int c, int d, int e, int f, double komi) {}
+    protected void draw(featurecat.lizzie.rules.ScoreTally tally) {}
 
     @Override
     public boolean isVisible() {
@@ -1426,15 +1435,6 @@ class EngineManagerKomiSwitchTest {
 
   private static final class HeadlessNewGameDialog extends NewGameDialog {
     private HeadlessNewGameDialog() {
-      super(null);
-    }
-
-    @Override
-    public void setVisible(boolean visible) {}
-  }
-
-  private static final class HeadlessAnalysisGameDialog extends NewAnaGameDialog {
-    private HeadlessAnalysisGameDialog() {
       super(null);
     }
 

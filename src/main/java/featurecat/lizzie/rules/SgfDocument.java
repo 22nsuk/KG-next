@@ -20,7 +20,7 @@ public final class SgfDocument {
 
   /** Structural events have an empty name/value; P events retain each ordered property value. */
   public record Event(char kind, String name, String rawValue) {
-    String legacyValue() {
+    public String legacyValue() {
       return legacyValue(SgfCancellation.NONE);
     }
 
