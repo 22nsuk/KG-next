@@ -63,6 +63,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -1695,35 +1696,53 @@ public class OnlineDialog extends JDialog {
     }
   }
 
-  public void req0() throws IOException {
-    Map params = new HashMap();
-    final AjaxHttpRequest ajax = new AjaxHttpRequest();
+  public void req0() {
+    String address = ajaxUrl;
     BooleanSupplier stillFollowed = whileFollowing(type, yikeLiveSessionId);
+    new Thread(() -> askForFeed(address, stillFollowed), "online-room-feed").start();
+  }
 
+  /** The first answer of these rooms tells which feed to open. Without it, it is asked for again. */
+  private void askForFeed(String address, BooleanSupplier stillFollowed) {
+    try {
+      Matcher answer = Pattern.compile("jQuery[^\\(]*\\(((?s).*?)\\)").matcher(answerOf(address));
+      if (answer.matches()) {
+        var room = new JSONObject(answer.group(1));
+        onRoomData(stillFollowed, () -> openAnnouncedFeed(room), () -> {});
+        return;
+      }
+    } catch (IOException e) {
+      e.printStackTrace();
+      if (showNetworkProxyConfigWarning(e)) return;
+    } catch (JSONException unreadable) {
+      unreadable.printStackTrace();
+    }
+    onRoomData(stillFollowed, () -> askForFeedLater(stillFollowed), () -> {});
+  }
+
+  private static String answerOf(String address) throws IOException {
+    var answer = new AtomicReference<>("");
+    var ajax = new AjaxHttpRequest();
     ajax.setReadyStateChangeListener(
         new AjaxHttpRequest.ReadyStateChangeListener() {
-          @SuppressWarnings("unchecked")
           public void onReadyStateChange() {
-            int readyState = ajax.getReadyState();
-            if (readyState == AjaxHttpRequest.STATE_COMPLETE) {
-              String format = "jQuery[^\\(]*\\(((?s).*?)\\)";
-              Pattern sp = Pattern.compile(format);
-              Matcher sm = sp.matcher(ajax.getResponseText());
-              if (sm.matches() && sm.groupCount() == 1) {
-                JSONObject o = new JSONObject(sm.group(1));
-                onRoomData(stillFollowed, () -> openAnnouncedFeed(o), () -> {});
-              }
+            // The character set of the answer is known only until the request has ended.
+            if (ajax.getReadyState() == AjaxHttpRequest.STATE_COMPLETE) {
+              answer.set(ajax.getResponseText());
             }
           }
         });
+    ajax.open("GET", address, false);
+    ajax.send(new HashMap<>());
+    return answer.get();
+  }
 
-    try {
-      ajax.open("GET", ajaxUrl, true);
-      ajax.send(params);
-    } catch (IOException e) {
-      e.printStackTrace();
-      showNetworkProxyConfigWarning(e);
-    }
+  private void askForFeedLater(BooleanSupplier stillFollowed) {
+    schedule =
+        online.schedule(
+            () -> onRoomData(stillFollowed, this::req0, () -> {}),
+            Math.max(refreshTime, MIN_SECONDS_BETWEEN_CONNECTIONS),
+            TimeUnit.SECONDS);
   }
 
   @SuppressWarnings("unchecked")
