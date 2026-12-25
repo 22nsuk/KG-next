@@ -145,6 +145,77 @@ class AutomaticRecordKeepingTest {
     else assertNoCopies();
   }
 
+  /**
+   * A sync or a restored backup replaces the last game right after the app has read it, each time
+   * that it does: before judging, opening, promoting or replacing it. Only when the app noticed that
+   * in time to open the new one, a later game takes its place as usual.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "1, 1, game", "1, 2, game", "2, 1, game", "2, 2, game",
+    "1, 1, damaged", "1, 2, damaged", "2, 1, damaged", "2, 2, damaged"
+  })
+  void aGameThatArrivesAfterAnyReadingIsKept(int last, int saved, String arriving)
+      throws Exception {
+    String third =
+        arriving.equals("game") ? "(;SZ[5]C[THIRD];B[cc])" : "(;SZ[5]C[my (THIRD) text];B[aa];W[b";
+    int fired = 0;
+    while (true) {
+      records(FIRST, last == 2 ? SECOND : null, last == 2);
+      int wanted = fired + 1;
+      int[] readings = {0};
+      begin(
+          new String[0],
+          () -> frame.afterReading =
+              record -> {
+                if (record.equals(record(last)) && ++readings[0] == wanted) write(record, third);
+              });
+      boolean seen = third.equals(frame.loadedSgf);
+      play("NEW");
+      assertTrue(frame.saveAutoGame(saved));
+      if (readings[0] < wanted) break;
+      fired++;
+      frame.afterReading = null;
+      play("NEWER");
+      assertTrue(frame.saveAutoGame(1));
+      assertKept("NEWER");
+      if (!seen) assertKept(third);
+      start();
+      assertTrue(frame.loadedSgf.contains("NEWER"));
+    }
+    assertTrue(fired >= (last == 2 ? 1 : 2), "readings: " + fired);
+  }
+
+  /** The app gives up for now instead of replacing what it has not judged. */
+  @ParameterizedTest
+  @ValueSource(ints = {1, 2})
+  void aRecordThatKeepsChangingIsNotReplaced(int slot) throws Exception {
+    records(FIRST, null, false);
+    start();
+    play("NEW");
+    if (slot == 2) assertTrue(frame.saveAutoGame(2));
+    int[] arrived = {0};
+    frame.afterReading =
+        record -> {
+          if (record.equals(record(slot))) write(record, "(;SZ[5]C[THIRD" + ++arrived[0] + "];B[cc])");
+        };
+    play("NEWER");
+    assertFalse(frame.saveAutoGame(slot));
+    assertEquals(3, arrived[0]);
+    frame.afterReading = null;
+    assertTrue(files().get("autoGame" + slot + ".sgf").contains("THIRD3"));
+    assertTrue(frame.saveAutoGame(slot));
+    assertKept("THIRD3", "NEWER");
+  }
+
+  private static void write(Path record, String sgf) {
+    try {
+      Files.writeString(record, sgf);
+    } catch (IOException failure) {
+      throw new java.io.UncheckedIOException(failure);
+    }
+  }
+
   /** An older game was shown, because nobody could tell which one is the last. It opens now. */
   @Test
   void aGameThatIsAboutToOpenGetsNoCopy() throws Exception {
@@ -742,6 +813,15 @@ class AutomaticRecordKeepingTest {
   static class HoldingFrame extends AutomaticSaveRecoveryTest.RecoveryFrame {
     List<Path> held;
     Path stopAfter;
+    /** Runs right after a record was read, on the thread that read it. */
+    java.util.function.Consumer<Path> afterReading;
+
+    @Override
+    protected featurecat.lizzie.util.AutomaticRecord readAutomaticRecord(Path record) {
+      var read = super.readAutomaticRecord(record);
+      if (afterReading != null) afterReading.accept(record);
+      return read;
+    }
 
     @Override
     protected boolean keepAutomaticRecord(Path record, boolean damaged) {

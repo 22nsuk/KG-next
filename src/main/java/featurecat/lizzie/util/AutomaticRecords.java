@@ -3,8 +3,6 @@ package featurecat.lizzie.util;
 import featurecat.lizzie.Config;
 import featurecat.lizzie.rules.SGFParser;
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.Map;
 import java.util.Set;
@@ -16,7 +14,8 @@ import org.slf4j.LoggerFactory;
 /**
  * Decides which automatic records must be kept before one is replaced, and keeps them. Every way of
  * replacing one asks here: the final save, the periodic save and the promotion at startup. Used on
- * the shared save worker.
+ * the shared save worker. Each record is read once. Who replaces one then asks {@link
+ * #requireUnchanged}, because the decision says nothing about a file that came later.
  */
 public final class AutomaticRecords {
   private enum State {
@@ -61,23 +60,37 @@ public final class AutomaticRecords {
   private final Path directory;
   private final JSONObject metadata;
   private final SGFParser.ParseOptions options;
-  private final Keeper keeper;
+  private final Files files;
   private final Known known;
   private int intended;
   private boolean undecided;
   private Path damagedByIntent;
   private boolean intentUnreadable;
+  private Config.SavedBoardSave manifest;
   private final State[] states = new State[3];
   /** What {@link #states} was read from, so that both speak of the same content. */
-  private final String[] contents = new String[3];
+  private final AutomaticRecord[] readings = new AutomaticRecord[3];
 
-  /** Keeps a record under another name. False when it must not be replaced yet. */
-  public interface Keeper {
+  /** The files themselves. */
+  public interface Files {
+    AutomaticRecord read(Path record);
+
+    /** Keeps a record under another name. False when it must not be replaced yet. */
     boolean keep(Path record, boolean damaged);
   }
 
+  /** A record is not the one any more that was judged. Judging it again can help. */
+  public static final class ChangedException extends IOException {
+    private static final long serialVersionUID = 1L;
+
+    private ChangedException(Path record) {
+      super("The automatic record has changed meanwhile: " + record);
+    }
+  }
+
   /**
-   * What this session itself has put into the records or seen there, as {@link #content} names it.
+   * What this session itself has put into the records or seen there, as {@link
+   * AutomaticRecord#content} names it.
    *
    * @param opened the record that was opened, or null
    * @param written what each slot got from the last save of this session
@@ -92,20 +105,27 @@ public final class AutomaticRecords {
     }
   }
 
+  /**
+   * @param promoted what is about to replace the exit record, or null. It counts as what the
+   *     periodic record holds, so that no other content is judged in its place
+   */
   public AutomaticRecords(
-      Path directory, JSONObject metadata, SGFParser.ParseOptions options, Keeper keeper,
-      Known known) {
+      Path directory, JSONObject metadata, SGFParser.ParseOptions options, Files files,
+      Known known, AutomaticRecord promoted) {
     this.directory = directory;
     this.metadata = metadata;
     this.options = options;
-    this.keeper = keeper;
+    this.files = files;
     this.known = known;
+    readings[2] = promoted;
     try {
       AutomaticSaveIntent intent = AutomaticSaveIntent.read(directory);
-      if (intent != null && intent.readMatchingSgf() != null) intended = intent.index();
+      if (intent != null && intent.matchingSgf(reading(intent.index())) != null) {
+        intended = intent.index();
+      }
     } catch (DamagedRecordException damaged) {
       undecided = true;
-      damagedByIntent = damaged.record();
+      damagedByIntent = damaged.record().toAbsolutePath().normalize();
     } catch (IOException unreadable) {
       undecided = true;
       intentUnreadable = true;
@@ -121,9 +141,8 @@ public final class AutomaticRecords {
    * @param forNewGame whether a new game is waiting. Only then is a record moved that cannot be read
    * @param recovered whether the recovery succeeded. Otherwise a manifest that cannot be written must
    *     stop the save before it touches a record
-   * @return the manifest to publish, or null when it did not change
    */
-  public Config.SavedBoardSave keep(
+  public void keep(
       Config.SavedBoardSave manifest, boolean lastUnopened, boolean resumes, boolean forNewGame,
       boolean recovered) throws IOException {
     Set<Integer> worth = worthKeeping(lastUnopened, resumes, forNewGame);
@@ -132,12 +151,16 @@ public final class AutomaticRecords {
       throw new IOException("An automatic record cannot be read now: " + directory);
     }
     boolean listed = isUnkept(metadata, 1) || isUnkept(metadata, 2);
-    Config.SavedBoardSave kept = null;
     if (!worth.isEmpty() || listed || !recovered) {
       // Listed first: when this stops halfway, the next start still knows what to keep.
       withUnkept(manifest, worth).write();
-      worth.removeIf(index -> keeper.keep(record(index), makesWay(index, forNewGame)));
-      kept = withUnkept(manifest, worth);
+      worth.removeIf(
+          index -> {
+            boolean kept = files.keep(record(index), makesWay(index, forNewGame));
+            if (kept) forgetIfMovedAside(index);
+            return kept;
+          });
+      this.manifest = withUnkept(manifest, worth);
     }
     if (undecided || forNewGame) {
       try {
@@ -148,7 +171,27 @@ public final class AutomaticRecords {
             .warn("The automatic-save intent cannot be settled now", held);
       }
     }
-    return kept;
+  }
+
+  /** The manifest to publish after {@link #keep}, or null when it did not change. */
+  public Config.SavedBoardSave manifest() {
+    return manifest;
+  }
+
+  /** Keeping a record may have moved it. Then its place is expected to be free. */
+  private void forgetIfMovedAside(int index) {
+    AutomaticRecord now = AutomaticRecord.read(record(index));
+    if (now.isAbsent()) readings[index] = now;
+  }
+
+  /**
+   * To be asked right before a record is replaced. Both must be as they were judged: a new game in
+   * one of them may be the last good one.
+   */
+  public void requireUnchanged() throws ChangedException {
+    for (AutomaticRecord reading : readings) {
+      if (reading != null && !reading.isUnchanged()) throw new ChangedException(reading.path());
+    }
   }
 
   /**
@@ -165,7 +208,7 @@ public final class AutomaticRecords {
     boolean settled = !undecided && !IN_DOUBT.contains(state(last));
     // Something else has replaced it since. The next start would open it, but this session did not.
     boolean replaced = forNewGame && resumes && !known.isNothing()
-        && !known.contains(contents[last]);
+        && !known.contains(reading(last).content());
     Set<Integer> worth = new TreeSet<>();
     for (int index = 1; index <= 2; index++) {
       boolean unkept = isUnkept(metadata, index);
@@ -177,7 +220,7 @@ public final class AutomaticRecords {
       // It opens by itself, and nothing is about to replace it.
       if (!unkept && !undecided && !forNewGame && state == State.FRAGMENT) continue;
       if (isAsWritten(index)) continue;
-      boolean seen = state == State.GAME && known.contains(contents[index]);
+      boolean seen = state == State.GAME && known.contains(reading(index).content());
       if (unkept || !seen) worth.add(index);
     }
     return worth;
@@ -194,7 +237,7 @@ public final class AutomaticRecords {
   /** Also when the manifest lists it: it was held for a moment then. */
   private boolean isAsWritten(int index) {
     String written = known.written().get(index);
-    return written != null && written.equals(contents[index]);
+    return written != null && written.equals(reading(index).content());
   }
 
   private State state(int index) {
@@ -202,24 +245,23 @@ public final class AutomaticRecords {
     return states[index];
   }
 
+  private AutomaticRecord reading(int index) {
+    if (readings[index] == null) readings[index] = files.read(record(index));
+    return readings[index];
+  }
+
   private State readState(int index) {
-    Path record = record(index);
-    if (Files.notExists(record, LinkOption.NOFOLLOW_LINKS)) return State.ABSENT;
-    String sgf;
-    try {
-      byte[] bytes = Files.readAllBytes(record);
-      contents[index] = AutomaticSaveIntent.digest(bytes);
-      sgf = SgfFileReader.decode(bytes);
-    } catch (IOException unreadable) {
-      return State.UNREADABLE;
-    }
-    if (record.toAbsolutePath().normalize().equals(damagedByIntent)) return State.DAMAGED;
+    AutomaticRecord record = reading(index);
+    if (record.isAbsent()) return State.ABSENT;
+    if (record.isUnreadable()) return State.UNREADABLE;
+    if (record.path().toAbsolutePath().normalize().equals(damagedByIntent)) return State.DAMAGED;
     // One that is listed may have been saved again after its deletion.
     if (!undecided && index != intended && !isUnkept(metadata, index)
         && DeletedAutomaticRecord.isDeleted(metadata, index, record)) {
       return State.DELETED;
     }
     if (isAsWritten(index)) return State.GAME;
+    String sgf = record.sgf();
     SGFParser.PreparedGame game = open(sgf, options);
     if (game == null) return State.DAMAGED;
     if (!hasBeginning(sgf)) return State.FRAGMENT;
@@ -230,15 +272,6 @@ public final class AutomaticRecords {
 
   private Path record(int index) {
     return directory.resolve("save").resolve("autoGame" + index + ".sgf");
-  }
-
-  /** Identifies what a record holds now; null when it cannot be read. */
-  public static String content(Path record) {
-    try {
-      return AutomaticSaveIntent.digest(Files.readAllBytes(record));
-    } catch (IOException unreadable) {
-      return null;
-    }
   }
 
   /** Opening a file also accepts a fragment without its beginning. That must not replace a game. */

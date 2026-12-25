@@ -10,6 +10,7 @@ import featurecat.lizzie.gui.HumanSlGameController;
 import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.gui.SgfSaveTestSupport;
 import featurecat.lizzie.gui.TempGameData;
+import featurecat.lizzie.util.AutomaticRecord;
 import featurecat.lizzie.util.AutomaticSaveIntent;
 import featurecat.lizzie.util.SgfFileReader;
 import java.awt.Image;
@@ -1353,6 +1354,7 @@ class AutomaticSaveRecoveryTest {
     String recoveryWarning;
     boolean failToOpen;
     private String draft;
+    private AutomaticRecord opening;
     java.util.Set<Path> heldRecords;
 
     @Override
@@ -1388,13 +1390,24 @@ class AutomaticSaveRecoveryTest {
       return SGFParser.parseSgf(sgf, true);
     }
 
+    /** What was read opens, not what the file holds by now. */
+    @Override
+    protected boolean openAutomaticRecord(AutomaticRecord record) {
+      opening = record;
+      try {
+        return loadFile(record.path().toFile(), true, true);
+      } finally {
+        opening = null;
+      }
+    }
+
     @Override
     public boolean loadFile(File file, boolean fromTemp, boolean showHint) {
       assertTrue(SwingUtilities.isEventDispatchThread());
       if (failToOpen) return false;
       try {
         loadedFile = file;
-        loadedSgf = SgfFileReader.read(file.toPath());
+        loadedSgf = opening != null ? opening.sgf() : SgfFileReader.read(file.toPath());
         metadataAtLoad =
             new JSONObject(
                     Files.readString(

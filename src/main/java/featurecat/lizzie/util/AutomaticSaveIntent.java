@@ -1,6 +1,7 @@
 package featurecat.lizzie.util;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -100,7 +101,7 @@ public final class AutomaticSaveIntent {
 
   public int index() { return index; }
 
-  /** Identifies the content that the record gets, see {@link AutomaticRecords#content}. */
+  /** Identifies the content that the record gets, see {@link AutomaticRecord#content}. */
   public String content() { return digest; }
 
   /**
@@ -108,14 +109,19 @@ public final class AutomaticSaveIntent {
    * automatic record is written as UTF-8. One that is not may be the intended one with a bad byte.
    */
   public String readMatchingSgf() throws IOException {
-    Path record = marker.getParent().resolve("autoGame" + index + ".sgf");
+    return matchingSgf(
+        AutomaticRecord.read(marker.getParent().resolve("autoGame" + index + ".sgf")));
+  }
+
+  /** The same for a record that was read already. */
+  String matchingSgf(AutomaticRecord record) throws IOException {
+    byte[] bytes = record.bytes();
+    if (bytes == null) return null;
     try {
-      String sgf = Files.readString(record);
-      return digest.equals(digest(sgf)) ? sgf : null;
-    } catch (NoSuchFileException absent) {
-      return null;
+      String sgf = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+      return digest.equals(record.content()) ? sgf : null;
     } catch (CharacterCodingException damaged) {
-      throw new DamagedRecordException("Damaged intended automatic SGF", record, damaged);
+      throw new DamagedRecordException("Damaged intended automatic SGF", record.path(), damaged);
     }
   }
 
