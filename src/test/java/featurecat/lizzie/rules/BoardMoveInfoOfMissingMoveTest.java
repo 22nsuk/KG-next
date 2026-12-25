@@ -256,8 +256,9 @@ class BoardMoveInfoOfMissingMoveTest {
       assertTrue(board.previousMove(false));
       assertEmpty(start, secondary);
 
-      // Results for the hidden variation write there until the whole tree is updated.
+      // The variation is hidden now, so a result for it does not write there.
       board.updateMovelist(variation);
+      assertEmpty(start, secondary);
       refresh(board);
       assertEmpty(start, secondary);
     }
