@@ -61,6 +61,7 @@ class KoreanWordingTest {
   @Test void statesConditionsAndCommandsKeepTheirMeaning() {
     assertEquals("표시", ko.getString("Menu.visible"));
     assertEquals("숨김", ko.getString("Menu.inVisible"));
+    assertEquals("1/100초", ko.getString("LizzieConfig.title.centisecond"));
     assertTrue(ko.getString("AnalysisSettings.example").contains(
         "katago analysis -model model.bin.gz -config analysis.cfg -quit-without-waiting"));
     assertTrue(ko.getString("AnalysisEngineCommandHelper.generatedConfig").startsWith("analysis.cfg"));
@@ -68,6 +69,18 @@ class KoreanWordingTest {
     assertTrue(ko.getString("WholeGameAnalysis.progress").contains("목표"));
     assertTrue(ko.getString("SetAnaGameRandomStart.lblVisits.text").contains("하한"));
     assertTrue(ko.getString("EnginePkConfig.lblresignGenmove").contains("엔진 파라미터에서 설정"));
+  }
+  @Test void experimentalBuildsAreNotCalledOfficialInAnyLanguage() {
+    for (String tag : new String[] {"", "en-US", "ko", "ja-JP", "th-TH", "zh-CN", "zh-HK", "zh-TW"}) {
+      String hint = java.util.ResourceBundle.getBundle("l10n.DisplayStrings", Locale.forLanguageTag(tag),
+          java.util.ResourceBundle.Control.getNoFallbackControl(
+              java.util.ResourceBundle.Control.FORMAT_PROPERTIES))
+          .getString("AutoSetup.experimentalBackendHint");
+      assertTrue(hint.contains("v1.18.2"), tag);
+      for (String official : new String[] {"official", "공식", "公式", "官方", "ทางการ"}) {
+        assertFalse(hint.contains(official), tag);
+      }
+    }
   }
   @Test void restrictionTooltipDistinguishesNativeCapabilityFromTheGui() {
     assertTrue(ko.getString("RightClickMenu.reuseRootTreeUnavailable").contains("패치 엔진"));
