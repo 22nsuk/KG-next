@@ -14278,7 +14278,9 @@ public class LizzieFrame extends JFrame {
       Lizzie.engineManager.clearPlayingAgainstHumanEngineCountDown();
       Lizzie.engineManager.stopCountDown();
       setAsMain();
-      if (!starting) restoreWRN(true);
+      // The game has not changed the breadth yet, but the wait for its start may have locked it.
+      if (starting) Menu.requestBreadthAdmissionRefresh();
+      else restoreWRN(true);
       // The game's clock and limits would otherwise apply to the next game, the "AI one move"
       // between games and ReadBoard GMA.
       Lizzie.leelaz.restoreSearchLimits();

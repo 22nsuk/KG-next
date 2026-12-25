@@ -199,10 +199,16 @@ class NewGameOtherEngineTest {
     chosen.comeUp();
     pressOk(mode, chosen, "new");
     await("the empty board", () -> movesOnTheBoard() == 0);
+    // What the switch still asks of the event thread would otherwise unlock the breadth again.
+    Thread.sleep(200);
+    SwingUtilities.invokeAndWait(() -> {});
 
     SwingUtilities.invokeAndWait(
         () -> {
           assertFalse(frame.allowPlaceStone);
+          // An engine event can ask for this at any time.
+          LizzieFrame.menu.refreshBreadthAdmission();
+          assertEquals(mode.equals("analysis"), breadth().isEnabled());
           if (stopped) {
             frame.stopAiPlayingAndPolicy();
             assertTrue(frame.allowPlaceStone);
