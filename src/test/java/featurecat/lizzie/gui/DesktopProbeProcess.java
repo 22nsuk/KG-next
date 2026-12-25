@@ -19,10 +19,18 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import javax.imageio.ImageIO;
 
 /** Owned, bounded JVM execution shared by the two production-window probes. */
 final class DesktopProbeProcess {
+  private static final int MAX_FAILURE_LENGTH = 300;
+  private static final Pattern FAILURE_LINE =
+      Pattern.compile("(?:failure(?:\\.class|\\.message)?|error)=");
+  // A path can hold spaces, so nothing after its start is known to be outside it.
+  private static final Pattern PATH_AND_REST =
+      Pattern.compile("(?<![\\w.])(?:[A-Za-z]:)?[\\\\/]\\S.*");
+
   private DesktopProbeProcess() {}
 
   static void requireDisplay() {
@@ -153,7 +161,8 @@ final class DesktopProbeProcess {
       }
       Files.writeString(lifecycle, "exit=" + child.exitValue() + "\n", StandardOpenOption.APPEND);
       if (child.exitValue() != 0) {
-        throw new AssertionError("Desktop probe exited " + child.exitValue() + ": " + evidence);
+        throw new AssertionError("Desktop probe exited " + child.exitValue() + ": " + evidence
+            + "\n" + recordedFailure(result));
       }
       if (startupTimeoutSeconds > 0
           && !Files.isRegularFile(evidence.resolve("application-ready"))) {
@@ -209,6 +218,37 @@ final class DesktopProbeProcess {
         else throw cleanupError;
       }
     }
+  }
+
+  /**
+   * What the child recorded about its failure and its last phase. Without this, the reason is only
+   * in the evidence files, which a CI log does not show.
+   */
+  private static String recordedFailure(Path result) {
+    String failure = "failure=see result.txt and stderr.log";
+    try {
+      if (Files.isRegularFile(result)) {
+        String recorded =
+            Files.readAllLines(result).stream()
+                .filter(line -> FAILURE_LINE.matcher(line).lookingAt())
+                .map(line -> PATH_AND_REST.matcher(line).replaceFirst("<path>"))
+                .collect(Collectors.joining("; "));
+        if (!recorded.isEmpty()) failure = recorded;
+      }
+    } catch (IOException | RuntimeException unreadable) {
+      failure += " (unreadable: " + unreadable.getClass().getSimpleName() + ")";
+    }
+    String phase = "unknown";
+    try {
+      List<String> phases = Files.readAllLines(result.resolveSibling("phases.log"));
+      if (!phases.isEmpty()) phase = phases.get(phases.size() - 1).split(" ", 2)[1];
+    } catch (IOException | RuntimeException unreadable) {
+      phase += " (unreadable: " + unreadable.getClass().getSimpleName() + ")";
+    }
+    if (failure.length() > MAX_FAILURE_LENGTH) {
+      failure = failure.substring(0, MAX_FAILURE_LENGTH) + "...";
+    }
+    return "last phase=" + phase + "; " + failure;
   }
 
   static Set<Long> protectedProcessIds(ProcessHandle current) {
