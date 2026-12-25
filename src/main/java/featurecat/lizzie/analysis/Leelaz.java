@@ -14406,8 +14406,14 @@ public class Leelaz {
         requestCommandDispatchOffEventThread();
         return false;
       }
-      if (Lizzie.ownsPrimaryEngine() && (game != null || needsAnalysisOutput(queueHead))) {
-        // Whoever is in the game or the analysis fence may be waiting for PRIMARY, so its owner
+      if (Lizzie.ownsPrimaryEngine() && queueHead.onResponse instanceof ManualGenmoveRequest) {
+        // It looks at the board before it is written, and the owner of the board may be waiting
+        // for PRIMARY.
+        requestCommandDispatchOffEventThread();
+        return false;
+      }
+      if (EngineManager.ownsBoardOrPrimary() && (game != null || needsAnalysisOutput(queueHead))) {
+        // Whoever is in the game or the analysis fence may be waiting for either, so their owner
         // writes only what it can write without waiting. The dispatcher sends the rest in order.
         enteredAnalysisOutput = game == null && EngineManager.tryEnterAnalysisOutput();
         if (!enteredAnalysisOutput) {
