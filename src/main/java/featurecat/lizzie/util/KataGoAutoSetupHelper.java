@@ -45,6 +45,7 @@ import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.zip.GZIPInputStream;
 import org.json.JSONException;
@@ -2322,33 +2323,18 @@ public final class KataGoAutoSetupHelper {
   }
 
   static String experimentalBackendOverrides(Path enginePath, Path workingDir) {
-    if (enginePath == null || enginePath.getParent() == null) {
+    if (enginePath == null) {
       return "";
     }
-    Path marker = enginePath.getParent().resolve("lizzieyzy-next-engine-backend.txt");
-    String backend;
-    try {
-      backend = Files.readString(marker, StandardCharsets.UTF_8).trim().toLowerCase(Locale.ROOT);
-    } catch (IOException e) {
-      return "";
-    }
-    if ("directml".equals(backend)) {
-      return " -override-config \"onnxProvider=directml\"";
-    }
-    if ("openvino".equals(backend) || "openvino-npu".equals(backend)) {
-      Path cacheRoot =
-          Lizzie.config == null
-              ? workingDir.resolve("runtime").resolve("katago-openvino-cache")
-              : Lizzie.config.getRuntimeWorkDirectory().toPath().resolve("katago-openvino-cache");
-      StringBuilder override =
-          new StringBuilder("onnxProvider=openvino,onnxOpenVINOCacheDir=")
-              .append(cacheRoot.toAbsolutePath().normalize());
-      if ("openvino-npu".equals(backend)) {
-        override.append(",onnxOpenVINODeviceType=NPU");
-      }
-      return " -override-config " + Utils.quoteCommandArgument(override.toString());
-    }
-    return "";
+    Path runtimeDirectory =
+        Lizzie.config == null
+            ? workingDir.resolve("runtime")
+            : Lizzie.config.getRuntimeWorkDirectory().toPath();
+    String options =
+        KataGoOnnxOptions.forEngine(enginePath, runtimeDirectory).entrySet().stream()
+            .map(option -> option.getKey() + "=" + option.getValue())
+            .collect(Collectors.joining(","));
+    return options.isEmpty() ? "" : " -override-config " + Utils.quoteCommandArgument(options);
   }
 
   public static String getAutoSetupEngineName() {
