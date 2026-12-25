@@ -18063,15 +18063,21 @@ public class LizzieFrame extends JFrame {
   public void startFinalScore() {
     GroupInfo last = Lizzie.board.boardGroupInfo;
     if (last != null && last.scoreResult != null) last.scoreResult.setVisible(false);
+    if (!isInScoreMode) ponderStatusBeforeScore = false;
     Lizzie.board.countPoints();
     showFinalScore();
   }
 
   /** Shows the score that was just counted. Another game may have taken the board since. */
   public void showFinalScore() {
-    if (!isInScoreMode) return;
-    ponderStatusBeforeScore = Lizzie.leelaz.isPondering();
-    if (ponderStatusBeforeScore) Lizzie.leelaz.togglePonder();
+    boolean ponders = Lizzie.leelaz.isPondering();
+    // Asked right before the engine command, which must not be sent under the board lock.
+    if (!Lizzie.board.isScored()) return;
+    if (ponders) {
+      // A score that is counted again finds the analysis stopped, and must not forget it.
+      ponderStatusBeforeScore = true;
+      Lizzie.leelaz.togglePonder();
+    }
     clearVariationPreviews();
     Lizzie.board.showGroupResult();
     clearKataEstimate();

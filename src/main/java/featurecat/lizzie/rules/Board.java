@@ -5496,7 +5496,8 @@ public class Board {
     return score != null && score.game == game && !score.ended;
   }
 
-  private boolean isScored() {
+  /** Whether the score mode is on and its score belongs to the game on this board. */
+  public synchronized boolean isScored() {
     return Lizzie.board == this && Lizzie.frame != null && Lizzie.frame.isInScoreMode
         && isOnBoard(boardGroupInfo);
   }
@@ -5578,14 +5579,18 @@ public class Board {
   }
 
   /**
-   * Writes a confirmed score into its game, unless the komi has changed since it was shown.
+   * Writes a confirmed score into its game. A click may have waited while the window got another
+   * result, and the komi may have changed without one. Then nobody has seen what would be written.
    *
+   * @param seen what the window showed when the user confirmed it
    * @return whether the result was written
    */
-  public synchronized boolean recordScore(ScoreResult window, String result) {
+  public synchronized boolean recordScore(ScoreResult window, ScoreResult.Shown seen) {
     GameInfo info = history.getGameInfo();
-    if (!isScoredIn(window) || info.getKomi() != boardGroupInfo.komi) return false;
-    info.setResult(result);
+    if (!isScoredIn(window) || !seen.equals(window.shown()) || info.getKomi() != seen.komi()) {
+      return false;
+    }
+    info.setResult(seen.result());
     return true;
   }
 
@@ -7527,7 +7532,6 @@ public class Board {
     groupInfo.scoreResult.setScore(
         blackAlive, blackPoint, whiteAlive, whitePoint, blackCaptures, whiteCaptures, komi,
         groupInfo.handicapStones);
-    groupInfo.komi = komi;
     groupInfo.scoreResult.setVisible(true);
   }
 

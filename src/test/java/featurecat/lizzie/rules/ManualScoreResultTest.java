@@ -122,7 +122,7 @@ class ManualScoreResultTest {
     // As in the app, the window has the score of the game on the board.
     Lizzie.board.countPoints();
     Lizzie.board.boardGroupInfo.scoreResult = dialog;
-    Lizzie.board.boardGroupInfo.komi = Lizzie.board.getHistory().getGameInfo().getKomi();
+    Lizzie.board.getHistory().getGameInfo().setKomiNoMenu(dialog.shown().komi());
     ((JButton) field(dialog, "confirmResult")).doClick(0);
     Lizzie.frame.isInScoreMode = false;
     assertEquals(expected, Lizzie.board.getHistory().getGameInfo().getResult());

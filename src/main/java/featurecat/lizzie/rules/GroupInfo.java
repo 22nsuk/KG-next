@@ -15,8 +15,6 @@ public class GroupInfo {
   final int blackCaptures;
   final int whiteCaptures;
   final int handicapStones;
-  /** The komi of the result on display. */
-  double komi;
   /** Its position went out of the record, see {@link Board#isOnBoard}. */
   boolean ended;
   public final GroupStatus[][] groupStatus;
