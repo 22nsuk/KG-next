@@ -491,7 +491,7 @@ public class OnlineDialog extends JDialog {
     LizzieFrame.urlSgf = true;
     Lizzie.frame.setCommentPaneOrArea(false);
     if (type > 0) {
-      error(false);
+      lblError.setVisible(false);
       setVisible(false);
       try {
         Lizzie.frame.setResult("");
@@ -503,7 +503,7 @@ public class OnlineDialog extends JDialog {
         }
       }
     } else {
-      error(true);
+      showError();
     }
     Lizzie.frame.syncLiveBoardStat();
   }
@@ -528,13 +528,20 @@ public class OnlineDialog extends JDialog {
     }
   }
 
-  private void error(boolean e) {
-    if (!this.isVisible() && OnlineDialog.fromBrowser) return;
-    if (!isStoped
-        && (Lizzie.frame.browserFrame == null || !Lizzie.frame.browserFrame.isVisible())) {
-      lblError.setVisible(e);
-      setVisible(true);
-    }
+  /**
+   * Opens this window after the work in progress. It waits for the user and handles other events
+   * meanwhile, so the user could stop or open another room before that work changes the board.
+   */
+  private void showError() {
+    BooleanSupplier stillFollowed = whileFollowing(type, yikeLiveSessionId);
+    SwingUtilities.invokeLater(
+        () -> {
+          if (!stillFollowed.getAsBoolean() || (!isVisible() && fromBrowser)) return;
+          if (Lizzie.frame.browserFrame == null || !Lizzie.frame.browserFrame.isVisible()) {
+            lblError.setVisible(true);
+            setVisible(true);
+          }
+        });
   }
 
   private boolean showNetworkProxyConfigWarning(IOException e) {
@@ -938,14 +945,14 @@ public class OnlineDialog extends JDialog {
               @Override
               public void run() {
                 try {
-                  req2(false);
+                  req2(false, whileFollowing(syncType, syncSessionId));
                 } catch (URISyntaxException e) {
                   e.printStackTrace();
                   SwingUtilities.invokeLater(
                       new Runnable() {
                         @Override
                         public void run() {
-                          error(true);
+                          showError();
                         }
                       });
                 }
@@ -1036,6 +1043,26 @@ public class OnlineDialog extends JDialog {
       int activeSessionId,
       int requestSessionId) {
     return !stopped && urlSgf && currentType == expectedType && activeSessionId == requestSessionId;
+  }
+
+  /**
+   * Whether the sync that asks for something now is still the one that is followed when the answer
+   * comes. A sync starts and stops on the event thread, so only a check there holds until the board
+   * is changed. Reconnecting the socket of a room does not start another sync.
+   */
+  private BooleanSupplier whileFollowing(int expectedType, int requestSessionId) {
+    return () ->
+        shouldAcceptYikeLiveFetchResult(
+            isStoped, LizzieFrame.urlSgf, type, expectedType, yikeLiveSessionId, requestSessionId);
+  }
+
+  /** Uses what a Socket.IO room sent, in the order it came, unless the user left the room. */
+  private static void onSocketData(Socket socket, BooleanSupplier stillFollowed, Runnable update) {
+    SwingUtilities.invokeLater(
+        () -> {
+          if (stillFollowed.getAsBoolean()) update.run();
+          else socket.close();
+        });
   }
 
   LiveKomi resolveLiveKomi(GameInfo currentGameInfo, double remoteKomi) {
@@ -1300,14 +1327,14 @@ public class OnlineDialog extends JDialog {
         YikeSyncDebugLog.log("OnlineDialog.parseSgf SGFParser returned null");
         updateYikeSyncStatus(
             currentYikeSourceUrl(), text("YikeLiveDialog.syncFailed", "Yike sync failed."));
-        error(true);
+        showError();
       }
     } catch (RuntimeException e) {
       YikeSyncDebugLog.log("OnlineDialog.parseSgf runtime error: " + e.toString());
       updateYikeSyncStatus(
           currentYikeSourceUrl(),
           text("YikeLiveDialog.syncFailed", "Yike sync failed.") + ": " + e.getMessage());
-      error(true);
+      showError();
     }
     return false;
   }
@@ -1373,10 +1400,7 @@ public class OnlineDialog extends JDialog {
   }
 
   private void get(String requestAjaxUrl, int expectedType, int requestSessionId) throws IOException {
-    BooleanSupplier stillCurrent =
-        () ->
-            shouldAcceptYikeLiveFetchResult(
-                isStoped, LizzieFrame.urlSgf, type, expectedType, yikeLiveSessionId, requestSessionId);
+    BooleanSupplier stillCurrent = whileFollowing(expectedType, requestSessionId);
     new Thread() {
       public void run() {
         try {
@@ -1440,8 +1464,7 @@ public class OnlineDialog extends JDialog {
     ensureOnlineExecutor();
     final int refreshSeconds = normalizeYikeRefreshSeconds(requestRefreshTime);
     AtomicBoolean invalidProxyConfig = new AtomicBoolean();
-    BooleanSupplier stillCurrent = () -> shouldAcceptYikeLiveFetchResult(
-        isStoped, LizzieFrame.urlSgf, type, expectedType, yikeLiveSessionId, requestSessionId);
+    BooleanSupplier stillCurrent = whileFollowing(expectedType, requestSessionId);
     Runnable fetch =
         new Runnable() {
           @Override
@@ -1516,7 +1539,7 @@ public class OnlineDialog extends JDialog {
                           text("YikeLiveDialog.syncFailed", "Yike sync failed.")
                               + ": "
                               + e.getMessage());
-                      error(true);
+                      showError();
                     }
                   });
             }
@@ -1535,6 +1558,7 @@ public class OnlineDialog extends JDialog {
       throws IOException {
     Map params = new HashMap();
     final AjaxHttpRequest ajax = new AjaxHttpRequest();
+    BooleanSupplier stillCurrent = whileFollowing(type, yikeLiveSessionId);
 
     ajax.setReadyStateChangeListener(
         new AjaxHttpRequest.ReadyStateChangeListener() {
@@ -1542,7 +1566,7 @@ public class OnlineDialog extends JDialog {
             int readyState = ajax.getReadyState();
             if (readyState == AjaxHttpRequest.STATE_COMPLETE) {
               String sgf = ajax.getResponseText();
-              parseSgf(sgf, format, num, decode, firstTime);
+              parseSgf(sgf, format, num, decode, firstTime, stillCurrent);
             }
           }
         });
@@ -3004,23 +3028,20 @@ public class OnlineDialog extends JDialog {
     return "";
   }
 
-  public void req2(boolean clear) throws URISyntaxException {
+  private void req2(boolean clear, BooleanSupplier stillFollowed) throws URISyntaxException {
     yikeDebugLog("req2 start, clear=" + clear);
     if (clear) Lizzie.board.clearForOnline();
-    if (sio != null) {
-      sio.close();
-    }
     seqs = 0;
     URI uri = new URI(new String(c1));
     yikeDebugLog("req2 uri=" + uri);
-    sio = IO.socket(uri);
-    sio.on(
+    Socket socket = IO.socket(uri);
+    socket.on(
             Socket.EVENT_CONNECT,
             new Emitter.Listener() {
               @Override
               public void call(Object... args) {
                 yikeDebugLog("Socket.IO connected");
-                login();
+                onSocketData(socket, stillFollowed, () -> login());
               }
             })
         .on(
@@ -3148,11 +3169,16 @@ public class OnlineDialog extends JDialog {
                 // + (args == null || args.length < 1
                 // ? ""
                 // : ((JSONObject) args[0]).opt("user_id").toString()));
-                userId =
-                    (args == null || args.length < 1
-                        ? userId
-                        : ((JSONObject) args[0]).optLong("user_id"));
-                entry();
+                onSocketData(
+                    socket,
+                    stillFollowed,
+                    () -> {
+                      userId =
+                          (args == null || args.length < 1
+                              ? userId
+                              : ((JSONObject) args[0]).optLong("user_id"));
+                      entry();
+                    });
               }
             })
         .on(
@@ -3162,7 +3188,10 @@ public class OnlineDialog extends JDialog {
               public void call(Object... args) {
                 yikeDebugLog(
                     "Socket.IO init event received, args=" + (args == null ? "null" : args.length));
-                initData(args == null || args.length < 1 ? null : ((JSONObject) args[0]));
+                onSocketData(
+                    socket,
+                    stillFollowed,
+                    () -> initData(args == null || args.length < 1 ? null : ((JSONObject) args[0])));
               }
             })
         .on(
@@ -3171,11 +3200,16 @@ public class OnlineDialog extends JDialog {
               @Override
               public void call(Object... args) {
                 // System.out.println("io:move:" + strJson(args));
-                move(args == null || args.length < 1 ? null : (JSONObject) args[0]);
-                if (shouldMoveForward) {
-                  shouldMoveForward = false;
-                  Lizzie.frame.lastMove();
-                }
+                onSocketData(
+                    socket,
+                    stillFollowed,
+                    () -> {
+                      move(args == null || args.length < 1 ? null : (JSONObject) args[0]);
+                      if (shouldMoveForward) {
+                        shouldMoveForward = false;
+                        Lizzie.frame.lastMove();
+                      }
+                    });
               }
             })
         .on(
@@ -3184,7 +3218,10 @@ public class OnlineDialog extends JDialog {
               @Override
               public void call(Object... args) {
                 // System.out.println("io:update_game:" + strJson(args));
-                updateGame(args == null || args.length < 1 ? null : (JSONObject) args[0]);
+                onSocketData(
+                    socket,
+                    stillFollowed,
+                    () -> updateGame(args == null || args.length < 1 ? null : (JSONObject) args[0]));
               }
             })
         .on(
@@ -3193,7 +3230,7 @@ public class OnlineDialog extends JDialog {
               @Override
               public void call(Object... args) {
                 // System.out.println("io:move_delete:" + strJson(args));
-                moveDelete();
+                onSocketData(socket, stillFollowed, () -> moveDelete());
               }
             })
         .on(
@@ -3203,7 +3240,7 @@ public class OnlineDialog extends JDialog {
               public void call(Object... args) {
                 // System.out.println("io:comments:" + strJson(args));
                 JSONObject comment = args == null || args.length < 1 ? null : (JSONObject) args[0];
-                procComments(comment);
+                onSocketData(socket, stillFollowed, () -> procComments(comment));
               }
             })
         .on(
@@ -3214,7 +3251,15 @@ public class OnlineDialog extends JDialog {
                 // System.out.println("io:notice:" + strJson(args));
               }
             });
-    sio.connect();
+    // The user may have left the room while its socket was made. Then it is not opened.
+    onSocketData(
+        socket,
+        stillFollowed,
+        () -> {
+          if (sio != null) sio.close();
+          sio = socket;
+          socket.connect();
+        });
   }
 
   private void login() {
@@ -4256,7 +4301,7 @@ public class OnlineDialog extends JDialog {
     LizzieFrame.urlSgf = true;
     Lizzie.frame.setCommentPaneOrArea(false);
     if (type > 0) {
-      error(false);
+      lblError.setVisible(false);
       setVisible(false);
       try {
         Lizzie.frame.setResult("");
@@ -4268,7 +4313,7 @@ public class OnlineDialog extends JDialog {
         }
       }
     } else {
-      error(true);
+      showError();
     }
     Lizzie.frame.syncLiveBoardStat();
     // Lizzie.board.moveToAnyPosition(Lizzie.board.getHistory().getMainEnd());
@@ -4292,9 +4337,7 @@ public class OnlineDialog extends JDialog {
 
   private void sendData(String id, JSONObject data, final Ack ack) { // callback i
     if (data == null) data = new JSONObject();
-    sio.emit(
-        id,
-        data,
+    Ack reply =
         new Ack() {
           @Override
           public void call(Object... args) {
@@ -4329,7 +4372,11 @@ public class OnlineDialog extends JDialog {
               }
             }
           }
-        });
+        };
+    Socket socket = sio;
+    BooleanSupplier stillFollowed = whileFollowing(type, yikeLiveSessionId);
+    Ack whenReplied = args -> onSocketData(socket, stillFollowed, () -> reply.call(args));
+    socket.emit(id, data, whenReplied);
   }
 
   public void stopSync() {
