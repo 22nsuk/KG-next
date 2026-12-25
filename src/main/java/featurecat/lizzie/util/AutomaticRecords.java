@@ -34,13 +34,24 @@ public final class AutomaticRecords {
   private static final Pattern SGF_BEGINNING = Pattern.compile("\\uFEFF?\\s*\\(\\s*;");
   private static final Set<String> FORMAT_PROPERTIES =
       Set.of(
-          "FF", "GM", "CA", "AP", "ST", "SZ", "KM", "HA", "RU", "DT", "DZ", "KO", "PL", "KGCM",
+          "FF", "GM", "CA", "AP", "ST", "SZ", "KM", "HA", "RU", "DT", "DZ", "KO", "PL", "DD", "KGCM",
           "LZ", "LZ2", "LZOP", "LZOP2", "KGP");
   /** Text that says nothing while it is blank. Other properties can mean something without a value. */
   private static final Set<String> TEXT_PROPERTIES =
       Set.of(
           "C", "PB", "PW", "RE", "GC", "GN", "EV", "RO", "PC", "ON", "OT", "US", "SO", "AN", "CP",
           "BR", "WR", "BT", "WT", "TM");
+
+  /**
+   * What nobody can see in a text: every kind of space, control characters, the characters that
+   * Unicode calls default ignorable, such as those of no width, and the empty Braille pattern.
+   */
+  private static final Pattern NOTHING_VISIBLE =
+      Pattern.compile(
+          "[\\p{IsWhite_Space}\\p{Cc}\\x{AD}\\x{34F}\\x{61C}\\x{115F}\\x{1160}\\x{17B4}\\x{17B5}"
+              + "\\x{180B}-\\x{180F}\\x{200B}-\\x{200F}\\x{202A}-\\x{202E}\\x{2060}-\\x{206F}\\x{2800}"
+              + "\\x{3164}\\x{FE00}-\\x{FE0F}\\x{FEFF}\\x{FFA0}\\x{FFF0}-\\x{FFF8}"
+              + "\\x{1BCA0}-\\x{1BCA3}\\x{1D173}-\\x{1D17A}\\x{E0000}-\\x{E0FFF}]*+");
 
   private final Path directory;
   private final JSONObject metadata;
@@ -218,7 +229,8 @@ public final class AutomaticRecords {
   }
 
   private static boolean saysNothing(String sgf) {
-    return SGFParser.prepareFileContent(sgf).events().stream()
+    // Reading stops at the last parenthesis, which is inside a text when the end is missing.
+    return showsNothing(sgf.substring(sgf.lastIndexOf(')') + 1)) && SGFParser.prepareFileContent(sgf).events().stream()
         .allMatch(event -> event.name().isEmpty() || saysNothing(event.name(), event.legacyValue()));
   }
 
@@ -226,8 +238,12 @@ public final class AutomaticRecords {
   public static boolean saysNothing(String property, String value) {
     if (FORMAT_PROPERTIES.contains(property)) return true;
     if (!TEXT_PROPERTIES.contains(property)) return false;
-    return value == null || value.isBlank()
-        || (property.equals("C") && SGFParser.splitWinrateComment(value).personalComment.isBlank());
+    return value == null || showsNothing(value)
+        || (property.equals("C") && showsNothing(SGFParser.splitWinrateComment(value).personalComment));
+  }
+
+  private static boolean showsNothing(String text) {
+    return NOTHING_VISIBLE.matcher(text).matches();
   }
 
   /** Such a record could not be kept yet, for example because another program holds it. */

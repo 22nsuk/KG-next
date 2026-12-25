@@ -266,8 +266,10 @@ class AutomaticRecordKeepingTest {
   /** Older versions also saved empty boards. */
   @ParameterizedTest
   @CsvSource({
-    "true, lizzie", "true, next", "true, blank", "true, engine",
-    "false, lizzie", "false, next", "false, blank", "false, engine"
+    "true, lizzie", "true, next", "true, blank", "true, engine", "true, placeholder",
+    "true, \u00a0", "true, \u2007", "true, \u202f", "true, \u200b",
+    "false, lizzie", "false, next", "false, blank", "false, engine", "false, placeholder",
+    "false, \u00a0", "false, \u2007", "false, \u202f", "false, \u200b"
   })
   void anEmptyPeriodicRecordReplacesNothing(boolean resume, String writer) throws Exception {
     String empty =
@@ -275,9 +277,13 @@ class AutomaticRecordKeepingTest {
           case "next" -> EMPTY;
           case "blank" -> EMPTY.replace("RE[]", "RE[]C[  ]");
           case "engine" -> EmptyGameRuleTest.savedWithTheCommentOfAnEngine();
-          default -> "(;KM[7.5]SZ[5]AP[Lizzie])";
+          case "placeholder" -> EMPTY.replace("KGCM", ";DD[true]KGCM");
+          case "lizzie" -> "(;KM[7.5]SZ[5]AP[Lizzie])";
+          default -> EMPTY.replace("RE[]", "RE[]C[" + writer + "]");
         };
-    assertEquals(writer.equals("blank") || writer.equals("engine"), empty.contains("C["), empty);
+    assertEquals(
+        writer.equals("blank") || writer.equals("engine") || writer.length() == 1,
+        empty.contains("C["), empty);
     records(FIRST, empty, true);
     config.autoResume = resume;
     start();
@@ -289,19 +295,71 @@ class AutomaticRecordKeepingTest {
     assertNoCopies();
   }
 
+  /** During a sync the app keeps the place of the next remote move before a move of the user. */
+  @ParameterizedTest
+  @CsvSource({"true, true", "true, false", "false, true", "false, false"})
+  void aMoveTriedOnTheEmptyBoardOfASyncIsSavedAndOpens(boolean online, boolean backToStart)
+      throws Exception {
+    records(FIRST, null, false);
+    config.autoResume = false;
+    start();
+    boolean previousOnline = LizzieFrame.urlSgf;
+    try {
+      SwingUtilities.invokeAndWait(
+          () -> {
+            if (online) LizzieFrame.urlSgf = true;
+            else frame.syncBoard = true;
+            Lizzie.board.place(2, 2, Stone.BLACK);
+            if (backToStart) Lizzie.board.getHistory().toStart();
+          });
+      assertTrue(frame.saveAutoGame(1));
+    } finally {
+      LizzieFrame.urlSgf = previousOnline;
+      frame.syncBoard = false;
+    }
+    String saved = files().get("autoGame1.sgf");
+    assertTrue(saved.contains("(;DD[true])(;B[cc]"), saved);
+    config.autoResume = true;
+    start();
+    assertEquals(saved, frame.loadedSgf);
+  }
+
+  /** The first node can be a placeholder for an empty branch. What it holds or hides is a game. */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "(;SZ[5](;DD[true])(;B[]C[REAL]))", "(;SZ[5];DD[true]C[REAL])",
+        "(;SZ[5](;DD[true](;DD[true])(;DD[true]C[REAL])))"
+      })
+  void aGameBehindAPlaceholderIsSavedAndOpens(String game) throws Exception {
+    records(FIRST, null, false);
+    config.autoResume = false;
+    start();
+    show(game);
+    SwingUtilities.invokeAndWait(() -> Lizzie.board.getHistory().toStart());
+    assertTrue(frame.saveAutoGame(1));
+    assertTrue(files().get("autoGame1.sgf").contains("REAL"), files().toString());
+    records(FIRST, game, true);
+    config.autoResume = true;
+    start();
+    assertEquals(game, frame.loadedSgf);
+  }
+
   /** It opens as an empty board, so it replaces nothing, but something was in it. */
   @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void aRecordWhoseMovesCannotBeShownIsSetAside(boolean resume) throws Exception {
-    String offBoard = "(;SZ[5];B[zz])";
-    records(FIRST, offBoard, true);
+  @CsvSource({
+    "true, (;SZ[5];B[zz])", "true, (;SZ[5]C[my (note) text];B[aa];W[bb];B[c",
+    "false, (;SZ[5];B[zz])", "false, (;SZ[5]C[my (note) text];B[aa];W[bb];B[c"
+  })
+  void aRecordWhoseMovesCannotBeShownIsSetAside(boolean resume, String record) throws Exception {
+    records(FIRST, record, true);
     config.autoResume = resume;
     start();
     assertEquals(resume ? FIRST : null, frame.loadedSgf);
     play("NEW");
     assertTrue(frame.saveAutoGame(2));
     assertTrue(frame.saveAutoGame(1));
-    assertKept(offBoard, "NEW");
+    assertKept(record, "NEW");
     if (!resume) assertKept("FIRST");
   }
 

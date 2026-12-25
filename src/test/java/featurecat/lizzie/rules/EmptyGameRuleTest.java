@@ -9,7 +9,9 @@ import featurecat.lizzie.analysis.MoveData;
 import featurecat.lizzie.util.AutomaticRecords;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Random;
 import javax.swing.SwingUtilities;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -43,7 +45,9 @@ class EmptyGameRuleTest {
         "EV[ ]", "RO[ ]", "PC[ ]", "ON[ ]", "OT[ ]", "US[ ]", "SO[ ]", "AN[ ]", "CP[ ]", "BR[ ]",
         "WR[ ]", "BT[ ]", "WT[ ]", "TM[ ]", "KM[6.5]", "HA[0]", "HA[2]", "RU[japanese]", "RU[ ]",
         "DT[2020-01-01]", "DT[ ]", "KGP[x]", "KGP[ ]", "PL[W]", "DZ[G]", "KO[0]", "FF[4]GM[1]CA[UTF-8]ST[2]",
-        "KGCM[KG-next/1]", ";", ";;"
+        "KGCM[KG-next/1]", ";", ";;", "C[\u00a0]", "C[\u2007]", "C[\u202f]", "C[\u3000]", "C[\u200b]",
+        "C[\ufeff]", "C[ \u00a0\u2060 ]", "PB[\u00a0]", "GN[\u202f]", ";DD[true]", ";DD[true]C[\u00a0]",
+        ";DD[true];DD[true]", "(;DD[true])(;DD[true]C[ ])"
       })
   void nothingOnEitherSide(String fields) throws Exception {
     assertVerdict(fields, true);
@@ -54,7 +58,10 @@ class EmptyGameRuleTest {
       strings = {
         "C[note]", "C[ note ]", "PB[a]", "PW[a]", "RE[B+R]", "GC[note]", "GN[name]", "EV[cup]",
         "LB[aa:1]", "TR[aa]", "SQ[aa]", "MA[aa]", "CR[aa]", "AB[aa]", "AW[aa]", "HA[2]AB[aa][bb]",
-        "XX[ ]", ";B[aa]", ";B[]", ";W[bb]C[ ]", "C[ ];C[note]", "PB[ ]PW[a]"
+        "XX[ ]", ";B[aa]", ";B[]", ";W[bb]C[ ]", "C[ ];C[note]", "PB[ ]PW[a]", "C[\u00a0a\u00a0]",
+        "C[.]", "C[\u2764\ufe0f]", ";DD[true]C[REAL]", ";DD[true]LB[aa:1]", ";DD[true];B[aa]",
+        "(;DD[true])(;B[]C[REAL])", "(;DD[true])(;B[aa])", "(;DD[true])(;DD[true]C[REAL])",
+        ";DD[true](;DD[true])(;DD[true]C[REAL])"
       })
   void somethingOnBothSides(String fields) throws Exception {
     assertVerdict(fields, false);
@@ -62,7 +69,7 @@ class EmptyGameRuleTest {
 
   /** What was dropped while reading cannot be shown, so such a record must not replace a game. */
   @ParameterizedTest
-  @ValueSource(strings = {";B[zz]", ";DD[true]", "C[note]C[ ]"})
+  @ValueSource(strings = {";B[zz]", "C[note]C[ ]"})
   void aRecordThatOpensAsAnEmptyBoardHoldsNoGame(String fields) throws Exception {
     assertVerdict(fields, true);
   }
@@ -81,6 +88,81 @@ class EmptyGameRuleTest {
   void aNoteBesideTheCommentOfAnEngineIsSomething() throws Exception {
     String saved = saved(() -> analyse(true, "my note"));
     assertTrue(saved.contains("my note"), saved);
+    assertVerdict(saved, false);
+  }
+
+  /**
+   * Trees of every shape, written by the app and read again. The board, its file and what was put
+   * into the tree must agree.
+   */
+  @Test
+  void aBoardIsEmptyExactlyWhenItsFileHoldsNothing() throws Exception {
+    int[] verdicts = {0, 0};
+    for (int seed = 0; seed < 4000; seed++) {
+      Random random = new Random(seed);
+      boolean[] something = {false};
+      String sgf = saved(() -> something[0] = growTree(random));
+      String tree = "seed " + seed + ": " + sgf;
+      assertEquals(!something[0], boardHoldsNoGame(), tree);
+      boolean[] record = {false};
+      SwingUtilities.invokeAndWait(
+          () -> record[0] =
+              AutomaticRecords.holdsNoGame(sgf, SGFParser.ParseOptions.capture()));
+      assertEquals(!something[0], record[0], "record of " + tree);
+      verdicts[something[0] ? 1 : 0]++;
+    }
+    assertTrue(verdicts[0] > 400 && verdicts[1] > 400, Arrays.toString(verdicts));
+  }
+
+  /** Returns whether anything in the tree was made by somebody. */
+  private static boolean growTree(Random random) {
+    BoardHistoryList history = new BoardHistoryList(BoardData.empty(5, 5));
+    Lizzie.board.setHistory(history);
+    List<BoardHistoryNode> nodes = new ArrayList<>(List.of(history.getStart()));
+    // Most trees hold few things, so that empty ones are common, too.
+    int rare = random.nextBoolean() ? 60 : 8;
+    boolean something = false;
+    for (int more = random.nextInt(6); more > 0; more--) {
+      history.setHead(nodes.get(random.nextInt(nodes.size())));
+      Stone color = random.nextBoolean() ? Stone.BLACK : Stone.WHITE;
+      if (random.nextInt(rare) == 0) {
+        something = true;
+        if (random.nextBoolean()) history.pass(color, true);
+        else {
+          // Two moves on one point would not be a game that can be read again.
+          int point = nodes.size();
+          history.place(point % 5, point / 5, color, true);
+        }
+      } else {
+        history.pass(color, true, true);
+      }
+      nodes.add(history.getCurrentHistoryNode());
+    }
+    String[] nothing = {"", " ", "\n\t", "\u00a0", "\u2007 ", "\u202f", "\u3000", "\u200b\ufeff"};
+    for (BoardHistoryNode node : nodes) {
+      BoardData data = node.getData();
+      boolean note = random.nextInt(rare) == 0;
+      data.comment = note ? "REAL" : nothing[random.nextInt(nothing.length)];
+      boolean mark = random.nextInt(rare) == 0;
+      if (mark) data.setProperty("LB", "aa:1");
+      boolean name = random.nextInt(rare) == 0;
+      if (name || random.nextInt(3) == 0) {
+        data.setProperty("GN", name ? "REAL" : nothing[random.nextInt(nothing.length)]);
+      }
+      something |= note || mark || name;
+    }
+    boolean player = random.nextInt(rare) == 0;
+    history.getGameInfo()
+        .setPlayerBlack(player ? "REAL" : nothing[random.nextInt(nothing.length)]);
+    history.setHead(nodes.get(random.nextInt(nodes.size())));
+    return something || player;
+  }
+
+  /** A synced position without its moves gets its counters into the file. */
+  @Test
+  void thePositionOfASyncIsSomethingOnBothSides() throws Exception {
+    String saved = saved(() -> Lizzie.board.getHistory().getStart().getData().blackCaptures = 3);
+    assertTrue(saved.contains("KGRP["), saved);
     assertVerdict(saved, false);
   }
 
@@ -125,7 +207,7 @@ class EmptyGameRuleTest {
   }
 
   private static void assertVerdict(String fields, boolean nothing) throws Exception {
-    String sgf = fields.startsWith("(") ? fields : "(;SZ[5]" + fields + ")";
+    String sgf = fields.contains("SZ[") ? fields : "(;SZ[5]" + fields + ")";
     boolean[] record = {false};
     SwingUtilities.invokeAndWait(
         () -> {
