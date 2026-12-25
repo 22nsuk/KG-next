@@ -1397,7 +1397,7 @@ public class BoardHistoryNode {
     return clone;
   }
 
-  static NodeInfo copyNodeInfo(NodeInfo source) {
+  private static NodeInfo copyNodeInfo(NodeInfo source) {
     NodeInfo copy = new NodeInfo();
     if (source == null) {
       return copy;
