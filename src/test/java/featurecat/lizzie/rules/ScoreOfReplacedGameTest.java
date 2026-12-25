@@ -396,6 +396,8 @@ class ScoreOfReplacedGameTest {
     assertEquals(newSize, Board.boardWidth);
     assertEquals(!changed, frame.isInScoreMode);
     assertEquals(changed ? 1 : 0, frame.closed);
+    ScoreTally shown = env.board().boardGroupInfo.scoreResult.shown();
+    assertEquals(changed, shown == null, "only the game on the board is counted");
     LizzieFrame.boardRenderer.drawScore(env.board().boardGroupInfo);
     int corner = newSize - 1;
     SwingUtilities.invokeAndWait(() -> env.board().toggleDeadStoneOrEmptyPoint(corner, corner));
