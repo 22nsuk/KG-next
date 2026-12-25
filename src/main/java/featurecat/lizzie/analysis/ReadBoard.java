@@ -2489,7 +2489,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
     rebuiltHistory.setGameInfo(previousHistory.getGameInfo());
     // The other program has started a new game, so the record that was open is over.
     if (Arrays.stream(snapshotData.stones).allMatch(Stone::isEmpty)) {
-      rebuiltHistory.getGameInfo().forgetRecord();
+      rebuiltHistory.getGameInfo().startOtherGame(true);
     }
     return rebuiltHistory;
   }

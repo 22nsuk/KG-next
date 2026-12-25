@@ -1288,6 +1288,14 @@ class OnlineDialogYikeSessionStateTest {
       assertEquals(3, Lizzie.board.getHistory().getMoveNumber());
       assertEquals(3.5, Lizzie.board.getHistory().getGameInfo().getKomi());
 
+      // Another room that never answers does not take the komi away from this one.
+      openRoom(dialog, 186539, type);
+      assertTrue(Lizzie.board.getHistory().getGameInfo().changedKomi);
+      openRoom(dialog, 186538, type);
+      publishYikeRecord(dialog, "(;SZ[5]KM[6.5];B[aa];W[bb];B[cc];W[dd])");
+      assertEquals(4, Lizzie.board.getHistory().getMoveNumber());
+      assertEquals(3.5, Lizzie.board.getHistory().getGameInfo().getKomi());
+
       openRoom(dialog, 186539, type);
       publishYikeRecord(dialog, "(;SZ[5]KM[6.5];B[ee])");
       assertEquals(server, Lizzie.board.getHistory().getGameInfo().getKomi());
@@ -1359,23 +1367,23 @@ class OnlineDialogYikeSessionStateTest {
   }
 
   @Test
-  void yikeLiveKomiKeepsManualOverrideOnRefresh() {
+  void yikeLiveKomiKeepsManualOverrideOnRefresh() throws Exception {
     GameInfo current = new GameInfo();
     current.setKomiNoMenu(7.0);
     current.changeKomi();
 
-    OnlineDialog.LiveKomi liveKomi = OnlineDialog.resolveLiveKomi(current, 7.5);
+    OnlineDialog.LiveKomi liveKomi = dialogForYikeUrl("").resolveLiveKomi(current, 7.5);
 
     assertEquals(7.0, liveKomi.value, 0.001);
     assertTrue(liveKomi.manuallyChanged);
   }
 
   @Test
-  void yikeLiveKomiUsesRemoteValueBeforeManualOverride() {
+  void yikeLiveKomiUsesRemoteValueBeforeManualOverride() throws Exception {
     GameInfo current = new GameInfo();
     current.setKomiNoMenu(6.5);
 
-    OnlineDialog.LiveKomi liveKomi = OnlineDialog.resolveLiveKomi(current, 7.5);
+    OnlineDialog.LiveKomi liveKomi = dialogForYikeUrl("").resolveLiveKomi(current, 7.5);
 
     assertEquals(7.5, liveKomi.value, 0.001);
     assertFalse(liveKomi.manuallyChanged);
