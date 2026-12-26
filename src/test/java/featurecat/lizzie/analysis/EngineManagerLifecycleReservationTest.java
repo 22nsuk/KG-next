@@ -5422,6 +5422,88 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** The change goes on with the process that an automatic restart starts, however long it takes. */
+  @ParameterizedTest
+  @CsvSource({
+    "add, B, , at once", "add, A, , at once", "switch the primary, C, , at once",
+    "switch the primary, C, B, at once", "switch the primary, B, B, at once",
+    "restart the primary, A, , at once", "restart the secondary, B, B, at once",
+    "restart the secondary, A, B, at once", "add, B, , later", "add, A, , later",
+    "switch the primary, C, , later", "restart the primary, A, , later",
+    "restart the primary, B, B, later"
+  })
+  void aChangeUsesTheProcessThatAnAutomaticRestartHasStarted(
+      String change, String lost, String secondary, String when,
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    boolean later = when.equals("later");
+    try (PairGame game = new PairGame(root, "KataGo", secondary)) {
+      OrderedStartLeelaz engine =
+          beginAChangeThatWaitsFor(game, change, lost, later ? 2000L : 20_000L);
+      boolean primary = change.endsWith("the primary");
+      Path hold = GameGtpFixture.hold(game.directory, lost);
+      Process ended = processOf(engine);
+      Leelaz.AutomaticRestartAttempt restart = endsAndWillBeRestarted(engine);
+      if (!later) Files.delete(hold);
+      restart.restartClosedEngine();
+      if (later) {
+        Thread.sleep(3000L);
+        assertEquals(EngineManager.EngineSwitchUiPhase.SWITCHING, phase(game, primary));
+        Files.delete(hold);
+      }
+      awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.ACTIVE);
+      assertNotSame(ended, processOf(engine));
+      assertTrue(engine.isLoaded(), game::toString);
+      Leelaz changed = primary ? Lizzie.leelaz : Lizzie.leelaz2;
+      String expected = change.equals("switch the primary") ? "C" : primary ? "A" : "B";
+      assertSame(game.created.get(expected), changed);
+      assertEquals(
+          game.pair.manager.engineList.indexOf(changed),
+          primary ? EngineManager.currentEngineNo : EngineManager.currentEngineNo2);
+      if (secondary != null || !primary) {
+        assertSame(game.created.get("B"), Lizzie.leelaz2);
+        assertTrue(Lizzie.leelaz2.isLoaded(), game::toString);
+      }
+      game.awaitEverywhere(PairGame.shown());
+      assertAnalyzes(game);
+    }
+  }
+
+  /** Nobody has confirmed the board, so the engine is not used, and the one before comes back. */
+  @ParameterizedTest
+  @CsvSource({"add, B", "switch the primary, C", "restart the primary, A"})
+  void aChangeFailsWithTheAutomaticRestartOfItsEngine(
+      String change, String lost, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      OrderedStartLeelaz engine = beginAChangeThatWaitsFor(game, change, lost, 20_000L);
+      boolean primary = change.endsWith("the primary");
+      Process ended = processOf(engine);
+      endsAndWillBeRestarted(engine).restartClosedEngine();
+      assertNotSame(ended, processOf(engine));
+      processOf(engine).destroyForcibly();
+      awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.FAILED);
+      Files.deleteIfExists(GameGtpFixture.hold(game.directory, lost));
+      assertFalse(engine.isLoaded());
+      awaitTheReturnToTheEngineBefore(game.pair.manager);
+      assertSame(game.created.get("A"), Lizzie.leelaz);
+      assertNull(Lizzie.leelaz2);
+      // The restart of the added one takes the primary out of use with it.
+      if (!lost.equals("C")) return;
+      game.awaitEverywhere(PairGame.shown());
+      assertAnalyzes(game);
+    }
+  }
+
+  /** Like the recovery of a failed INT8 or OpenCL start, which holds the engine from its end on. */
+  private static Leelaz.AutomaticRestartAttempt endsAndWillBeRestarted(Leelaz engine)
+      throws Exception {
+    Leelaz.AutomaticRestartAttempt restart = engine.beginAutomaticEngineRestartAttempt();
+    assertNotNull(restart);
+    processOf(engine).destroyForcibly().waitFor();
+    awaitCondition(() -> !engine.isStarted(), () -> "its end was not noticed", 15);
+    engine.isLoaded = false;
+    return restart;
+  }
+
   /** It would not be asked before the restarted one has replied, which goes on without it. */
   @ParameterizedTest
   @CsvSource({"restart the primary, A, B", "restart the secondary, B, A"})

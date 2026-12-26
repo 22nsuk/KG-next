@@ -12623,13 +12623,10 @@ public class EngineManager {
         // Claim settlement before running callbacks so cleanup failures cannot be mistaken for
         // confirmation setup failures and settle the lifecycle a second time.
         AtomicBoolean confirmationSettled = new AtomicBoolean(false);
-        Object targetIncarnation = lifecycleRestore.targetEngine.captureEngineIncarnationFence();
-        Object mirrorIncarnation =
-            lifecycleRestore.mirrorEngine == null
-                ? null
-                : lifecycleRestore.mirrorEngine.captureEngineIncarnationFence();
         try {
-          lifecycleRestore.confirmBoardSynchronization(
+          confirmLifecycleBoardSynchronization(
+              lifecycleRestore,
+              target,
               () -> {
                 if (!confirmationSettled.compareAndSet(false, true)) {
                   return;
@@ -12660,7 +12657,10 @@ public class EngineManager {
                   lifecycleReleased = true;
                   Runnable terminalPublication =
                       completeOrdinaryEngineSwitchAtFinalFence(
-                          lifecycleRestore, targetIncarnation, mirrorIncarnation, readyPublication);
+                          lifecycleRestore,
+                          lifecycleRestore.awaitedTarget,
+                          lifecycleRestore.awaitedMirror,
+                          readyPublication);
                   terminalPublication.run();
                 } catch (RuntimeException | Error failure) {
                   settlementFailure = failure;
@@ -12889,7 +12889,15 @@ public class EngineManager {
       Runnable onSuccess,
       java.util.function.BiConsumer<Leelaz, String> onFailure) {
     if (lifecycleRestore != null) {
-      lifecycleRestore.confirmBoardSynchronization(onSuccess, onFailure);
+      lifecycleRestore.confirmBoardSynchronization(
+          () -> {
+            if (confirmsAfterRestart(lifecycleRestore, onSuccess, onFailure)) return;
+            onSuccess.run();
+          },
+          (failedEngine, detail) -> {
+            if (confirmsAfterRestart(lifecycleRestore, onSuccess, onFailure)) return;
+            onFailure.accept(failedEngine, detail);
+          });
     } else {
       target.withCurrentRestartBootstrapReceipt(
           () ->
@@ -12900,6 +12908,27 @@ public class EngineManager {
                           Leelaz.BOARD_NO_LONGER_AWAITED.equals(detail) ? null : target, detail)))
           .run();
     }
+  }
+
+  /**
+   * The outcome of a process that has ended says nothing about the one that an automatic restart has
+   * started in its place. That one gets the board from the restart, and confirms it after that.
+   */
+  private boolean confirmsAfterRestart(
+      PreparedLifecycleRestore restore,
+      Runnable onSuccess,
+      java.util.function.BiConsumer<Leelaz, String> onFailure) {
+    Leelaz restarted = restore.restartedSinceAwaited();
+    if (restarted == null
+        || !engineSwitchUiTracker.isSwitching(
+            restore.engineSwitchUiToken, restore.engineSwitchUiMain)) return false;
+    Runnable confirmAgain =
+        () ->
+            confirmLifecycleBoardSynchronization(
+                restore, restore.targetEngine, onSuccess, onFailure);
+    // Whoever lets go of the engine may hold its locks.
+    restarted.runWhenLifecycleIsFree(() -> ForkJoinPool.commonPool().execute(confirmAgain));
+    return true;
   }
 
   private void failLifecycleFinalInitialization(
@@ -15297,6 +15326,8 @@ public class EngineManager {
     private volatile boolean engineSwitchUiCompletionAtLifecycleFence;
     private volatile EngineSwitchTransaction engineSwitchTransaction;
     private volatile boolean targetConfirmed;
+    private volatile Object awaitedTarget;
+    private volatile Object awaitedMirror;
     private List<Leelaz> switchCatalog;
     private InitialEngineStartupSynchronization initialStartupSynchronization;
 
@@ -15433,6 +15464,12 @@ public class EngineManager {
 
     private void confirmCapturedBoardSynchronization(
         Runnable onSuccess, java.util.function.BiConsumer<Leelaz, String> onFailure) {
+      targetConfirmed = false;
+      awaitedTarget = targetEngine.captureEngineIncarnationFence();
+      awaitedMirror = mirrorEngine == null ? null : mirrorEngine.captureEngineIncarnationFence();
+      // If this one fails, the engine before takes its place.
+      EngineSwitchTransaction change = engineSwitchTransaction;
+      if (change != null) change.targetEngineIncarnation = awaitedTarget;
       confirmBoardSynchronizationOnce(
           targetEngine,
           () -> {
@@ -15449,6 +15486,17 @@ public class EngineManager {
           },
           onFailure,
           "board synchronization target fence failed to start");
+    }
+
+    /** The engine whose awaited process an automatic restart has replaced or is replacing. */
+    private Leelaz restartedSinceAwaited() {
+      if (isRestarted(targetEngine, awaitedTarget)) return targetEngine;
+      return mirrorEngine != null && isRestarted(mirrorEngine, awaitedMirror) ? mirrorEngine : null;
+    }
+
+    private static boolean isRestarted(Leelaz engine, Object awaited) {
+      return engine.isBeingRestartedAutomatically()
+          || engine.captureEngineIncarnationFence() != awaited;
     }
 
     private static void confirmBoardSynchronizationOnce(

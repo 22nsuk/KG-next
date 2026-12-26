@@ -3091,6 +3091,10 @@ public class Leelaz {
     return claim == null || claim.authority != this ? null : claim.restart;
   }
 
+  boolean isBeingRestartedAutomatically() {
+    return ownAutomaticRestart() != null;
+  }
+
   /** Whether this engine is in an automatic restart that the removal of its entry cancelled. */
   private boolean isAutomaticRestartCancelled() {
     return removedFromCatalog && ownAutomaticRestart() != null;
