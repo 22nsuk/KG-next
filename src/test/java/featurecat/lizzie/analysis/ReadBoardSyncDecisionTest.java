@@ -46,6 +46,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -2102,15 +2103,38 @@ class ReadBoardSyncDecisionTest {
   void theHandicapCountsOnceHoweverTheScreenShowsIt(String screens) throws Exception {
     try (var ignored = RulesLayerTestHarness.open(BOARD_SIZE)) {
       ReadBoard readBoard = recognizeBoardWithHandicap();
-      for (String screen : screens.split(" ")) {
-        String[] parts = screen.split("/");
-        if (screen.equals("clear")) Lizzie.board.clear(false);
-        else if (parts.length == 1) showScreen(readBoard, stones(screen));
-        else showScreen(readBoard, stones(parts[0]), HANDICAP_GAME.get(parts[1].charAt(0)));
-      }
+      showScreens(readBoard, screens);
 
       assertArrayEquals(stones("abw"), Lizzie.board.getData().stones);
       assertEquals(2, handicapStones());
+    }
+  }
+
+  /**
+   * The first screen shows a game that is going on, or none yet. A screen that takes stones of the
+   * record away counts only when it comes again.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "record, bw bw bw, 0", "record, bw bw bw bwc/c, 0", "record, . . . b/b bw/w, 1",
+    "room, bw bw bw, 0", "room, bw bw bw bwc/c, 0", "room, . . . b/b bw/w, 1"
+  })
+  void anEvenGameOnTheScreenHasNotTheHandicapOfTheRecordBefore(
+      String origin, String screens, int handicap) throws Exception {
+    try (var ignored = RulesLayerTestHarness.open(BOARD_SIZE)) {
+      assertTrue(SGFParser.loadFromString("(;SZ[3]HA[2]AB[aa][cc];W[ba];B[ac])", false));
+      GameInfo info = Lizzie.board.getHistory().getGameInfo();
+      if (origin.equals("room")) {
+        info.startOtherGame(false);
+        info.setOnlineRoom("room");
+      }
+      assertEquals(2, info.getHandicap());
+
+      showScreens(startRecognition(), screens);
+
+      String last = screens.substring(screens.lastIndexOf(' ') + 1).split("/")[0];
+      assertArrayEquals(stones(last), Lizzie.board.getData().stones);
+      assertEquals(handicap, handicapStones());
     }
   }
 
@@ -2175,13 +2199,6 @@ class ReadBoardSyncDecisionTest {
   }
 
   private static ReadBoard recognizeBoardWithStartStones(Placement... setup) throws Exception {
-    ReadBoard readBoard = allocate(ReadBoard.class);
-    setField(readBoard, "conflictTracker", new SyncConflictTracker());
-    setField(readBoard, "historyJumpTracker", new SyncHistoryJumpTracker());
-    setField(readBoard, "localNavigationTracker", new SyncLocalNavigationTracker());
-    setField(readBoard, "tempcount", new ArrayList<Integer>());
-    readBoard.firstSync = true;
-    Lizzie.frame.readBoard = readBoard;
     Zobrist zobrist = new Zobrist();
     List<extraMoveForTsumego> added = new ArrayList<>();
     for (Placement each : setup) {
@@ -2193,8 +2210,29 @@ class ReadBoardSyncDecisionTest {
       added.add(stone);
     }
     Lizzie.board.flattenWithCondition(stones(setup), zobrist, true, added, 0);
+    return startRecognition();
+  }
+
+  private static ReadBoard startRecognition() throws Exception {
+    ReadBoard readBoard = allocate(ReadBoard.class);
+    setField(readBoard, "conflictTracker", new SyncConflictTracker());
+    setField(readBoard, "historyJumpTracker", new SyncHistoryJumpTracker());
+    setField(readBoard, "localNavigationTracker", new SyncLocalNavigationTracker());
+    setField(readBoard, "tempcount", new ArrayList<Integer>());
+    readBoard.firstSync = true;
+    Lizzie.frame.readBoard = readBoard;
     readBoard.parseLine("start 3 3");
     return readBoard;
+  }
+
+  /** Each word is a screen, with its last move after a slash, or clears the board. */
+  private static void showScreens(ReadBoard readBoard, String screens) throws Exception {
+    for (String screen : screens.split(" ")) {
+      String[] parts = screen.split("/");
+      if (screen.equals("clear")) Lizzie.board.clear(false);
+      else if (parts.length == 1) showScreen(readBoard, stones(screen));
+      else showScreen(readBoard, stones(parts[0]), HANDICAP_GAME.get(parts[1].charAt(0)));
+    }
   }
 
   private static void showScreen(ReadBoard readBoard, Stone[] stones) throws Exception {

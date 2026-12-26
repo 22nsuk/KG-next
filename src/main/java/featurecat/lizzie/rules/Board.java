@@ -1802,7 +1802,11 @@ public class Board {
     return movelist;
   }
 
-  /** The stones of the first position. White comes last, as a list of moves starts at its end. */
+  /**
+   * The stones of the first position, as a list of moves that starts at its end. A white stone is
+   * played first, so that the black ones do not count as a handicap. If Black is to play, another
+   * white one is played last. A single white stone can only do that after a single black one.
+   */
   public ArrayList<Movelist> startStones() {
     ArrayList<Movelist> stones = new ArrayList<>();
     BoardData root = history.getStart().getData();
@@ -1816,6 +1820,13 @@ public class Board {
         stone.isblack = color.isBlack();
         stones.add(stone);
       }
+    }
+    int last = stones.size() - 1;
+    if (root.blackToPlay
+        && last > 0
+        && !stones.get(last).isblack
+        && (last == 1 || !stones.get(last - 1).isblack)) {
+      stones.add(0, stones.remove(last));
     }
     return stones;
   }
@@ -5467,7 +5478,7 @@ public class Board {
 
   /**
    * The black stones before the first white one. Some rules give White points for them. A screen can
-   * miss stones of the first position, so there are at least as many as the game declares.
+   * miss stones of a handicap game that was started here, so there are at least as many as it has.
    */
   public int countHandicapStones(BoardHistoryNode position) {
     int stones = 0;
@@ -5485,7 +5496,7 @@ public class Board {
         break;
       }
     }
-    return Math.max(stones, history.getGameInfo().getHandicap());
+    return Math.max(stones, history.getGameInfo().getHandicapStartedHere());
   }
 
   /** Called under the Board monitor when another game takes the board. */

@@ -2512,7 +2512,11 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
     if (recognitionStarted || game != null) shownGame = game;
     recognitionStarted = false;
     BoardHistoryList history = Lizzie.board.getHistory();
-    if (otherGame && isBlank(history)) history.getGameInfo().startOtherGame(true);
+    if (!otherGame || !isBlank(history)) return;
+    GameInfo info = history.getGameInfo();
+    // The next game would take over the handicap of a record as one that was started here.
+    if (info.getHandicapStartedHere() == 0) info.setHandicap(0);
+    info.startOtherGame(true);
   }
 
   private static boolean isBlank(BoardHistoryList history) {
@@ -2858,7 +2862,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
 
   private boolean hasSetupOrHandicapTurnRisk(
       BoardHistoryNode syncStartNode, SyncSnapshotClassifier.SnapshotDelta snapshotDelta) {
-    if (Lizzie.board.getHistory().getGameInfo().getHandicap() >= 2
+    if (Lizzie.board.getHistory().getGameInfo().getHandicapStartedHere() >= 2
         || (snapshotDelta != null
             && (snapshotDelta.removals() > 0 || snapshotDelta.additions() > 1))) {
       return true;

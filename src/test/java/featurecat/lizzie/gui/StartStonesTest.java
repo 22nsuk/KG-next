@@ -10,6 +10,7 @@ import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.Movelist;
 import featurecat.lizzie.rules.RulesLayerTestHarness;
 import featurecat.lizzie.rules.SGFParser;
+import featurecat.lizzie.rules.ScoreTally;
 import featurecat.lizzie.rules.Stone;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
@@ -18,12 +19,15 @@ import java.util.Optional;
 import javax.swing.JCheckBox;
 import javax.swing.JTextField;
 import org.json.JSONObject;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /** The stones before the first move are in the first position of a record, and nowhere else. */
 class StartStonesTest {
+  private static final String RULES = "= {\"whiteHandicapBonus\":\"N\"}";
+
   /** KataGo gives White points for the same stones: none after a white one, and none for one. */
   @ParameterizedTest
   @CsvSource({
@@ -31,6 +35,8 @@ class StartStonesTest {
     "(;SZ[5]AB[bb][dd];W[ca];B[ac]), 2",
     "(;SZ[5]AB[bb];B[dd];W[ca]), 2",
     "(;SZ[5]HA[2];B[bb];B[dd];W[ca]), 2",
+    "(;SZ[5]HA[3]AB[bb][dd];W[ca]), 2",
+    "(;SZ[5]HA[2];B[bb];W[ca]), 1",
     "(;SZ[5]AB[bb][dd]AW[cc];B[ca]), 0",
     "(;SZ[5]AB[bb][dd]AW[cc];W[ca]), 0",
     "(;SZ[5];B[bb];W[ca]), 1"
@@ -39,9 +45,18 @@ class StartStonesTest {
     try (var ignored = RulesLayerTestHarness.open(5)) {
       load(record);
 
-      assertEquals(
-          handicap,
-          Lizzie.board.countHandicapStones(Lizzie.board.getHistory().getCurrentHistoryNode()));
+      assertEquals(handicap, handicapStones());
+    }
+  }
+
+  @Test
+  void aStartStoneThatTheUserErasesIsNoHandicapOfTheRecord() throws Exception {
+    try (var ignored = RulesLayerTestHarness.open(5)) {
+      load("(;SZ[5]HA[2]AB[bb][dd];W[ca])");
+
+      Lizzie.board.editMove(new int[] {3, 3}, false, true);
+
+      assertEquals(1, handicapStones());
     }
   }
 
@@ -71,13 +86,24 @@ class StartStonesTest {
     }
   }
 
+  /** The next player and the handicap come from the order of the stones. */
   @ParameterizedTest
-  @ValueSource(strings = {"(;SZ[5]HA[2]AB[bb][dd];W[ca];B[ac])", "(;SZ[5]AB[bb][dd]AW[cc];W[ca])"})
+  @ValueSource(
+      strings = {
+        "(;SZ[5]HA[2]AB[bb][dd];W[ca];B[ac])",
+        "(;SZ[5]HA[2]AB[bb][dd]PL[W])",
+        "(;SZ[5]AB[bb][dd]AW[cc];W[ca])",
+        "(;SZ[5]AB[bb][dd]AW[cc][ca]PL[W])",
+        "(;SZ[5]AB[bb][dd]AW[cc][ca]PL[B])",
+        "(;SZ[5]AB[bb]AW[cc]PL[B])"
+      })
   void aGameOfTwoEnginesGoesOnWithTheStartStones(String record) throws Exception {
     try (var ignored = RulesLayerTestHarness.open(5)) {
       Lizzie.config.uiConfig = new JSONObject();
       load(record);
       Stone[] expected = Lizzie.board.getData().stones.clone();
+      boolean blackToPlay = Lizzie.board.getData().blackToPlay;
+      int bonus = ScoreTally.handicapBonus(RULES, handicapStones());
 
       ArrayList<Movelist> moves = new ArrayList<>();
       for (EngineGameMove move :
@@ -93,7 +119,13 @@ class StartStonesTest {
       Lizzie.board.setlist(moves);
 
       assertArrayEquals(expected, Lizzie.board.getData().stones);
+      assertEquals(blackToPlay, Lizzie.board.getData().blackToPlay);
+      assertEquals(bonus, ScoreTally.handicapBonus(RULES, handicapStones()));
     }
+  }
+
+  private static int handicapStones() {
+    return Lizzie.board.countHandicapStones(Lizzie.board.getHistory().getCurrentHistoryNode());
   }
 
   private static void load(String record) {

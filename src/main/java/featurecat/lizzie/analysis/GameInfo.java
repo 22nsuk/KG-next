@@ -200,6 +200,14 @@ public class GameInfo {
     return handicap;
   }
 
+  /**
+   * The handicap of a game that was started here. A record or an online room shows its handicap with
+   * stones, and another game that the screen reader shows after it has none of that.
+   */
+  public int getHandicapStartedHere() {
+    return loaded || !onlineRoom.isEmpty() ? 0 : handicap;
+  }
+
   public boolean hasSameKomiAndHandicap(GameInfo other) {
     return Double.compare(getKomi(), other.getKomi()) == 0 && getHandicap() == other.getHandicap();
   }
