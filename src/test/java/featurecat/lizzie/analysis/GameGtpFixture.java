@@ -61,8 +61,17 @@ public final class GameGtpFixture {
     try {
       new GameGtpFixture(Path.of(args[0]), args[1], args[2]).run();
     } catch (Exception failure) {
-      Files.writeString(
-          failure(Path.of(args[0]), args[1]), failure + " at " + failure.getStackTrace()[0]);
+      String place = "";
+      for (StackTraceElement frame : failure.getStackTrace()) {
+        if (!frame.getClassName().equals(GameGtpFixture.class.getName())) continue;
+        place = " at " + frame;
+        break;
+      }
+      try {
+        Files.writeString(failure(Path.of(args[0]), args[1]), failure + place);
+      } catch (IOException unwritten) {
+        failure.addSuppressed(unwritten);
+      }
       throw failure;
     }
   }

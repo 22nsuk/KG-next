@@ -3193,40 +3193,45 @@ class EngineManagerLifecycleReservationTest {
 
     private RunningPair(Path root, String... names) throws Exception {
       state.install();
-      command = Utils.getEngineData().get(0).commands;
-      Files.writeString(state.startupGate, "ready");
-      state.releaseBoardFence();
-      state.releaseCatchUp();
-      LizzieFrame.boardRenderer = new BoardRenderer(false);
-      Config config = ConfigTestHelper.createForTests(root);
-      config.extraMode = ExtraMode.Double_Engine;
-      config.uiConfig = new JSONObject();
-      config.leelazConfig = new JSONObject().put("engine-settings-list", new JSONArray());
-      config.config = new JSONObject();
-      Lizzie.config = config;
-      List<Leelaz> engines = new ArrayList<>();
-      for (String name : names) {
-        if (name.equals("P")) {
-          EngineManager.currentEngineNo = engines.size();
-          engines.add(state.previousForegroundEngine);
-        } else if (name.equals("S")) {
-          EngineManager.currentEngineNo2 = engines.size();
-          engines.add(state.previousSecondaryEngine);
-        } else {
-          engines.add(manager.createUnstartedEngine(entry(name)));
+      try {
+        command = Utils.getEngineData().get(0).commands;
+        Files.writeString(state.startupGate, "ready");
+        state.releaseBoardFence();
+        state.releaseCatchUp();
+        LizzieFrame.boardRenderer = new BoardRenderer(false);
+        Config config = ConfigTestHelper.createForTests(root);
+        config.extraMode = ExtraMode.Double_Engine;
+        config.uiConfig = new JSONObject();
+        config.leelazConfig = new JSONObject().put("engine-settings-list", new JSONArray());
+        config.config = new JSONObject();
+        Lizzie.config = config;
+        List<Leelaz> engines = new ArrayList<>();
+        for (String name : names) {
+          if (name.equals("P")) {
+            EngineManager.currentEngineNo = engines.size();
+            engines.add(state.previousForegroundEngine);
+          } else if (name.equals("S")) {
+            EngineManager.currentEngineNo2 = engines.size();
+            engines.add(state.previousSecondaryEngine);
+          } else {
+            engines.add(manager.createUnstartedEngine(entry(name)));
+          }
         }
+        SwingUtilities.invokeAndWait(
+            () -> {
+              Utils.saveEngineSettings(entries(names));
+              // The refresh that this save asks for follows on this thread and keeps these engines.
+              for (int i = 0; i < names.length; i++) runEntry(engines.get(i), names[i]);
+              manager.engineList = engines;
+            });
+        SwingUtilities.invokeAndWait(() -> {});
+        assertSame(state.previousForegroundEngine, Lizzie.leelaz);
+        assertSame(state.previousSecondaryEngine, Lizzie.leelaz2);
+        assertEquals(names.length, manager.engineList.size());
+      } catch (Exception | Error failure) {
+        closeAfter(failure, this);
+        throw failure;
       }
-      SwingUtilities.invokeAndWait(
-          () -> {
-            Utils.saveEngineSettings(entries(names));
-            // The refresh that this save asks for follows on this thread and keeps these engines.
-            for (int i = 0; i < names.length; i++) runEntry(engines.get(i), names[i]);
-            manager.engineList = engines;
-          });
-      SwingUtilities.invokeAndWait(() -> {});
-      assertSame(state.previousForegroundEngine, Lizzie.leelaz);
-      assertSame(state.previousSecondaryEngine, Lizzie.leelaz2);
-      assertEquals(names.length, manager.engineList.size());
     }
 
     /** Engines by their names, filled as they are created. S and B wait for the test to start. */
@@ -3547,6 +3552,15 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** Nobody else closes what a constructor has set up before it failed. */
+  private static void closeAfter(Throwable failure, AutoCloseable unfinished) {
+    try {
+      unfinished.close();
+    } catch (Exception | Error unclosed) {
+      failure.addSuppressed(unclosed);
+    }
+  }
+
   /** The user plays against A. An engine thinks until the test tells it its move. */
   private static final class PairGame implements AutoCloseable {
     private final featurecat.lizzie.gui.WinrateGraph previousGraph = LizzieFrame.winrateGraph;
@@ -3560,35 +3574,40 @@ class EngineManagerLifecycleReservationTest {
     private PairGame(Path root, String program, String secondary) throws Exception {
       directory = Files.createDirectories(root.resolve("engines"));
       pair = new RunningPair(root, "P", "S");
-      LizzieFrame.winrateGraph = allocate(featurecat.lizzie.gui.WinrateGraph.class);
-      LizzieFrame.boardRenderer2 = new BoardRenderer(false);
-      PairGameFrame frame = allocate(PairGameFrame.class);
-      frame.withoutHandicapStones = new CopyOnWriteArrayList<>();
-      Lizzie.frame = frame;
-      LizzieFrame.menu.byoyomiTime = new JFontLabel();
-      Lizzie.board = new PairGameBoard();
-      Lizzie.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
       created = pair.orderStarts();
-      List<EngineData> entries = new ArrayList<>();
-      for (String name : List.of("A", "B", "C")) {
-        EngineData entry = pair.entry(name);
-        String java = pair.command.substring(0, pair.command.indexOf(" -cp "));
-        String classes = pair.command.substring(java.length() + 5).split(" ")[0];
-        entry.commands =
-            java + " -cp " + classes + " " + GameGtpFixture.class.getName() + " \"" + directory
-                + "\" " + name + " " + program;
-        entries.add(entry);
+      try {
+        LizzieFrame.winrateGraph = allocate(featurecat.lizzie.gui.WinrateGraph.class);
+        LizzieFrame.boardRenderer2 = new BoardRenderer(false);
+        PairGameFrame frame = allocate(PairGameFrame.class);
+        frame.withoutHandicapStones = new CopyOnWriteArrayList<>();
+        Lizzie.frame = frame;
+        LizzieFrame.menu.byoyomiTime = new JFontLabel();
+        Lizzie.board = new PairGameBoard();
+        Lizzie.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
+        List<EngineData> entries = new ArrayList<>();
+        for (String name : List.of("A", "B", "C")) {
+          EngineData entry = pair.entry(name);
+          String java = pair.command.substring(0, pair.command.indexOf(" -cp "));
+          String classes = pair.command.substring(java.length() + 5).split(" ")[0];
+          entry.commands =
+              java + " -cp " + classes + " " + GameGtpFixture.class.getName() + " \"" + directory
+                  + "\" " + name + " " + program;
+          entries.add(entry);
+        }
+        pair.save(entries.toArray(EngineData[]::new));
+        pair.awaitPair("A", null);
+        created.get("B").mayStart.countDown();
+        if (secondary != null) pair.choose(secondary, false);
+        SwingUtilities.invokeAndWait(
+            () -> {
+              Lizzie.frame.playerIsBlack = true;
+              Lizzie.frame.allowPlaceStone = true;
+              Lizzie.frame.isPlayingAgainstLeelaz = true;
+            });
+      } catch (Exception | Error failure) {
+        closeAfter(failure, this);
+        throw failure;
       }
-      pair.save(entries.toArray(EngineData[]::new));
-      pair.awaitPair("A", null);
-      created.get("B").mayStart.countDown();
-      if (secondary != null) pair.choose(secondary, false);
-      SwingUtilities.invokeAndWait(
-          () -> {
-            Lizzie.frame.playerIsBlack = true;
-            Lizzie.frame.allowPlaceStone = true;
-            Lizzie.frame.isPlayingAgainstLeelaz = true;
-          });
     }
 
     /** The user stops the game and begins one as Black, without a clock. */
@@ -3803,11 +3822,11 @@ class EngineManagerLifecycleReservationTest {
     @Override
     public void close() throws Exception {
       try {
-        Lizzie.frame.isPlayingAgainstLeelaz = false;
-        Lizzie.engineGame.stop();
-        // All restores share a thread, which would wait for the reply of an engine that is closed.
         // The pair is closed in any case, or its engines stay in use for all later tests.
         try (pair) {
+          Lizzie.frame.isPlayingAgainstLeelaz = false;
+          Lizzie.engineGame.stop();
+          // All restores share a thread, which would wait for the reply of an engine that is closed.
           for (OrderedStartLeelaz engine : created.values()) {
             awaitCondition(
                 () ->
