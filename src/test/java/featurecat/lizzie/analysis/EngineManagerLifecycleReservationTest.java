@@ -7674,10 +7674,10 @@ class EngineManagerLifecycleReservationTest {
             () -> engine + " knows " + movesOf(game, engine) + ", told " + game.told(engine, "pass"),
             15);
       }
-      // Neither gets another one after that.
+      // The primary chose it, and only the secondary is told, once.
       game.awaitEverywhere("{C17=B, D16=B, Q16=W}");
       for (String engine : List.of("A", "B")) {
-        assertEquals(1, game.toldBeforeNow(engine, "known_command"));
+        assertEquals(engine.equals("A") ? 0 : 1, game.toldBeforeNow(engine, "pass"), engine);
         assertEquals("PASS D16 Q16 C17", movesOf(game, engine), engine);
       }
       takeBack(2);
