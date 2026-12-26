@@ -3769,9 +3769,25 @@ class EngineManagerLifecycleReservationTest {
       assertTrue(settled.getAsBoolean(), () -> "did not stay at " + stones + ", " + this);
     }
 
+    /** The engines that have ended by an error of their own. */
+    private String failures() {
+      StringBuilder failures = new StringBuilder();
+      for (String name : created.keySet()) {
+        Path failure = GameGtpFixture.failure(directory, name);
+        try {
+          if (Files.exists(failure)) {
+            failures.append(", ").append(name).append(" failed: ").append(Files.readString(failure));
+          }
+        } catch (IOException unreadable) {
+          failures.append(", ").append(unreadable);
+        }
+      }
+      return failures.toString();
+    }
+
     @Override
     public String toString() {
-      if (Lizzie.leelaz == null) return "board " + shown() + ", no primary";
+      if (Lizzie.leelaz == null) return "board " + shown() + ", no primary" + failures();
       return "board "
           + shown()
           + ", primary "
@@ -3780,7 +3796,8 @@ class EngineManagerLifecycleReservationTest {
           + known(Lizzie.leelaz)
           + (Lizzie.leelaz2 == null
               ? ""
-              : ", secondary " + Lizzie.leelaz2.oriEnginename + " " + known(Lizzie.leelaz2));
+              : ", secondary " + Lizzie.leelaz2.oriEnginename + " " + known(Lizzie.leelaz2))
+          + failures();
     }
 
     @Override
@@ -3789,17 +3806,20 @@ class EngineManagerLifecycleReservationTest {
         Lizzie.frame.isPlayingAgainstLeelaz = false;
         Lizzie.engineGame.stop();
         // All restores share a thread, which would wait for the reply of an engine that is closed.
-        for (OrderedStartLeelaz engine : created.values()) {
-          awaitCondition(
-              () ->
-                  !isBeingRestored(engine)
-                      && !(engine.holdsUnusedMove
-                          && engine == Lizzie.leelaz
-                          && engine.isLoaded()),
-              () -> "still being restored",
-              10);
+        // The pair is closed in any case, or its engines stay in use for all later tests.
+        try (pair) {
+          for (OrderedStartLeelaz engine : created.values()) {
+            awaitCondition(
+                () ->
+                    !isBeingRestored(engine)
+                        && !(engine.holdsUnusedMove
+                            && engine == Lizzie.leelaz
+                            && engine.isStarted()
+                            && engine.isLoaded()),
+                () -> "still being restored, " + this,
+                10);
+          }
         }
-        pair.close();
       } finally {
         Lizzie.engineGame.resetForTest();
         EngineManager.resetEngineGameTransactionStateForTest();
