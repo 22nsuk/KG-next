@@ -3819,6 +3819,7 @@ class EngineManagerLifecycleReservationTest {
 
   private static final class PairGameFrame extends LizzieFrame {
     private volatile int restoreFailures;
+    private volatile boolean hasParameterControls;
     private volatile java.util.function.BooleanSupplier onRulesOverride;
 
     @Override
@@ -3905,7 +3906,9 @@ class EngineManagerLifecycleReservationTest {
     public void requestProblemListRefresh() {}
 
     @Override
-    public void setPdaAndWrn(double pda, double wrn) {}
+    public void setPdaAndWrn(double pda, double wrn) {
+      if (hasParameterControls) super.setPdaAndWrn(pda, wrn);
+    }
 
     @Override
     public BoardHistoryNode getDisplayNode() {
@@ -5914,6 +5917,240 @@ class EngineManagerLifecycleReservationTest {
         game.awaitEverywhere(board);
       }
       assertEquals(3, game.timesAsked("A"));
+    }
+  }
+
+  /** The toolbar shows the values of the primary alone, so the secondary has to have them too. */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "is added", "is added during analysis", "is replaced", "is restarted",
+        "restarts by itself", "restarts after the primary", "was in the background"
+      })
+  void aSecondaryGetsTheParametersThatTheUserSetWithoutIt(
+      String how, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    boolean added = how.startsWith("is added");
+    boolean later =
+        how.equals("restarts after the primary") || how.equals("was in the background");
+    try (PairGame game = new PairGame(root, "KataGo", added ? null : "B")) {
+      showParameterControls(game);
+      String name = how.equals("is replaced") ? "C" : "B";
+      if (how.equals("is added during analysis")) {
+        pressAnalyze();
+        awaitAnalyses(game, "A", 1);
+      }
+      if (!later) setParameters("0.2", "1.5");
+      if (!added && !later) {
+        // Both have it at once, and only once.
+        awaitParameters(game, "B", List.of("0.2"), List.of("1.5"));
+      }
+      Leelaz before = Lizzie.leelaz2;
+      switch (how) {
+        case "restarts after the primary" -> {
+          Leelaz primary = Lizzie.leelaz;
+          end(game, primary, "dies");
+          end(game, before, "dies");
+          awaitCondition(
+              () -> !primary.isStarted() && !before.isStarted(), game::toString, 15);
+          Leelaz.AutomaticRestartAttempt first = primary.beginAutomaticEngineRestartAttempt();
+          Leelaz.AutomaticRestartAttempt second = before.beginAutomaticEngineRestartAttempt();
+          restart(game, first);
+          awaitCondition(
+              () -> primary.isLoaded() && primary.isLifecycleFree(), game::toString, 15);
+          Path hold = Files.createFile(GameGtpFixture.hold(game.directory, "B"));
+          restart(game, second);
+          awaitCondition(before::isStarted, game::toString, 15);
+          // This start does not hold the primary, which takes the edit alone.
+          setParameters("0.2", "1.5");
+          assertFalse(before.isLifecycleFree());
+          Files.delete(hold);
+          awaitCondition(
+              () -> before.isLoaded() && before.isLifecycleFree(), game::toString, 15);
+        }
+        case "was in the background" -> {
+          Process process = game.pair.runInBackground("B", "C");
+          setParameters("0.2", "1.5");
+          game.pair.choose("B", false);
+          assertSame(process, processOf(Lizzie.leelaz2));
+        }
+        case "is restarted" -> {
+          Object process = readerOf(before);
+          game.change(game.pair.manager::reStartEngine2);
+          awaitCondition(
+              () -> process != readerOf(before) && before.isLoaded(), game::toString, 15);
+          game.pair.awaitChosen("B", false);
+        }
+        case "restarts by itself" -> {
+          end(game, before, "dies");
+          awaitCondition(() -> !before.isStarted(), game::toString, 15);
+          restart(game, before.beginAutomaticEngineRestartAttempt());
+          awaitCondition(
+              () -> before.isLoaded() && before.isLifecycleFree(), game::toString, 15);
+        }
+        default -> game.pair.choose(name, false);
+      }
+      boolean again = how.equals("is restarted") || how.equals("restarts by itself");
+      awaitParameters(
+          game,
+          name,
+          again ? List.of("0.2", "0.2") : List.of("0.2"),
+          again ? List.of("1.5", "1.5") : List.of("1.5"));
+      if (how.equals("is added during analysis")) {
+        awaitCondition(
+            () -> {
+              List<String> told = game.told("B", "kata-");
+              return !told.isEmpty() && told.get(told.size() - 1).startsWith("kata-analyze");
+            },
+            () -> "B does not analyze, told " + game.told("B", "kata-"),
+            15);
+      }
+      // One that has them follows the next edit as before.
+      setParameters("0", "0");
+      List<String> wrn = again ? List.of("0.2", "0.2", "0.0") : List.of("0.2", "0.0");
+      List<String> pda = again ? List.of("1.5", "1.5", "0.0") : List.of("1.5", "0.0");
+      awaitParameters(game, name, wrn, pda);
+    }
+  }
+
+  /** The secondary keeps its own values then. */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "only the console set them", "the primary was changed since",
+        "the console has changed them since", "the user set them back"
+      })
+  void aSecondaryKeepsItsParametersWhen(
+      String what, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      showParameterControls(game);
+      if (!what.startsWith("only")) setParameters("0.2", "1.5");
+      switch (what) {
+        case "the primary was changed since" -> game.pair.choose("C", true);
+        case "the user set them back" -> setParameters("0.04", "0");
+        default -> {
+          Lizzie.leelaz.sendCommand("kata-set-param analysisWideRootNoise 0.3");
+          Lizzie.leelaz.sendCommand("kata-set-param playoutDoublingAdvantage 0.5");
+          awaitCondition(() -> Double.valueOf(0.5).equals(Lizzie.leelaz.confirmedPda()));
+        }
+      }
+      game.pair.choose("B", false);
+      awaitParameters(game, "B", List.of(), List.of());
+    }
+  }
+
+  /** Turned off for a game, the breadth of the primary is not the one that the user set. */
+  @Test
+  void aSecondaryAddedDuringAnAnalysisGameGetsTheBreadthOfTheUserAfterIt(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      showParameterControls(game);
+      setParameters("0.2", "1.5");
+      AnalysisGameBreadth analysisGame = new AnalysisGameBreadth(Stream.of(Lizzie.leelaz));
+      analysisGame.turnOff();
+      awaitCondition(
+          () -> Double.valueOf(0).equals(Lizzie.leelaz.confirmedAnalysisWideRootNoise()));
+      game.pair.choose("B", false);
+      awaitParameters(game, "B", List.of(), List.of("1.5"));
+      SwingUtilities.invokeAndWait(() -> analysisGame.end(Lizzie.leelaz));
+      awaitParameters(game, "B", List.of("0.2"), List.of("1.5"));
+    }
+  }
+
+  @Test
+  void aSecondaryWithAnAggressivenessOfItsOwnGetsOnlyTheBreadth(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      showParameterControls(game);
+      setParameters("0.2", "1.5");
+      game.created.get("B").isDymPda = true;
+      game.pair.choose("B", false);
+      assertTrue(Lizzie.leelaz2.isDymPda);
+      awaitParameters(game, "B", List.of("0.2"), List.of());
+    }
+  }
+
+  /** No game is played, and the toolbar shows what the primary has. */
+  private static void showParameterControls(PairGame game) throws Exception {
+    SwingUtilities.invokeAndWait(
+        () -> {
+          Lizzie.frame.isPlayingAgainstLeelaz = false;
+          try {
+            Field texts = Menu.class.getDeclaredField("resourceBundle");
+            texts.setAccessible(true);
+            texts.set(LizzieFrame.menu, Lizzie.resourceBundle);
+            Method controls = Menu.class.getDeclaredMethod("initializeKataAnalysisFields");
+            controls.setAccessible(true);
+            controls.invoke(LizzieFrame.menu);
+            ((PairGameFrame) Lizzie.frame).hasParameterControls = true;
+          } catch (ReflectiveOperationException failure) {
+            throw new AssertionError(failure);
+          }
+        });
+    awaitCondition(
+        () -> {
+          Menu.requestBreadthAdmissionRefresh();
+          return LizzieFrame.menu.txtWRN.isEnabled()
+              && LizzieFrame.menu.txtWRN.getText().equals("0.04");
+        },
+        () ->
+            "the toolbar shows "
+                + LizzieFrame.menu.txtWRN.getText()
+                + ", A was told "
+                + game.told("A", ""),
+        15);
+  }
+
+  /** As the user does on the toolbar. */
+  private static void setParameters(String breadth, String aggressiveness) throws Exception {
+    SwingUtilities.invokeAndWait(
+        () -> {
+          LizzieFrame.menu.setUseWrn(true, LizzieFrame.menu.txtWRN.getText());
+          LizzieFrame.menu.txtWRN.setText(breadth);
+          LizzieFrame.menu.setUseGfPda(true, LizzieFrame.menu.txtGfPDA.getText());
+          LizzieFrame.menu.txtGfPDA.setText(aggressiveness);
+        });
+    awaitCondition(
+        () ->
+            Double.valueOf(breadth).equals(Lizzie.leelaz.confirmedAnalysisWideRootNoise())
+                && Double.valueOf(aggressiveness).equals(Lizzie.leelaz.confirmedPda()),
+        () ->
+            "the primary has "
+                + Lizzie.leelaz.confirmedAnalysisWideRootNoise()
+                + " and "
+                + Lizzie.leelaz.confirmedPda(),
+        15);
+  }
+
+  /** The engine was told to set these values, in this order, and gets no others. */
+  private static void awaitParameters(
+      PairGame game, String engine, List<String> breadth, List<String> aggressiveness)
+      throws Exception {
+    java.util.function.BooleanSupplier has =
+        () ->
+            setIn(game, engine, "analysisWideRootNoise").equals(breadth)
+                && setIn(game, engine, "playoutDoublingAdvantage").equals(aggressiveness);
+    java.util.function.Supplier<String> told =
+        () -> engine + " was told " + game.told(engine, "set-param") + ", " + game;
+    awaitCondition(has, told, 10);
+    // A copy of the same edit, or a value that is not to be given, would come after an answer.
+    for (int i = 0; i < 5; i++) {
+      Menu.requestBreadthAdmissionRefresh();
+      Thread.sleep(40L);
+    }
+    assertTrue(has.getAsBoolean(), told);
+  }
+
+  private static List<String> setIn(PairGame game, String engine, String parameter) {
+    return game.told(engine, "kata-set-param " + parameter + " ").stream()
+        .map(line -> line.substring(line.lastIndexOf(' ') + 1))
+        .toList();
+  }
+
+  private static Object readerOf(Leelaz engine) {
+    try {
+      return getLeelazField(engine, "readerStreamBinding");
+    } catch (ReflectiveOperationException failure) {
+      throw new AssertionError(failure);
     }
   }
 

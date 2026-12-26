@@ -9653,7 +9653,10 @@ public class Menu extends JMenuBar {
     }
     if (chkWRN == null || txtWRN == null) return;
     boolean available = breadthAdmissionAvailable();
-    if (engineParametersSettled()) showForegroundEngineParameters(Lizzie.leelaz);
+    if (engineParametersSettled()) {
+      showForegroundEngineParameters(Lizzie.leelaz);
+      Lizzie.leelaz.giveUserParametersToSecondary();
+    }
     chkWRN.setEnabled(available);
     txtWRN.setEnabled(available && chkWRN.isSelected());
     // All analysis controls stay visible while the game panel owns the batch parameters.
