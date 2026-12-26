@@ -949,29 +949,24 @@ public class NewAnaGameDialog extends JDialog {
               // placeHandicap(handicap);
               //  }
               Lizzie.leelaz.komi(komi);
-              boolean isHandicap = false;
-              if (!checkContinuePlay.isSelected()) {
-                if (!Lizzie.leelaz.isZen && handicap >= 2) {
-                  if (Lizzie.leelaz.isKatago && Lizzie.config.useFreeHandicap)
-                    Lizzie.leelaz.sendCommand("place_free_handicap " + gameInfo.getHandicap());
-                  else Lizzie.leelaz.sendCommand("fixed_handicap " + gameInfo.getHandicap());
-                  isHandicap = true;
-                }
-                if (Lizzie.leelaz.isZen && Board.boardWidth == 19 && Board.boardHeight == 19) {
-                  placeHandicap(handicap);
-                }
+              Runnable begins =
+                  () -> {
+                    Lizzie.frame.allowPlaceStone = true;
+                    Lizzie.leelaz.startSearchOfAnalysisGame();
+                  };
+              if (asksForHandicap && !Lizzie.leelaz.isZen) {
+                Leelaz player = Lizzie.leelaz;
+                SwingUtilities.invokeLater(
+                    () -> Lizzie.frame.startWithHandicap(player, handicap, begins));
+                return;
               }
-              if (!isHandicap) {
-                Lizzie.frame.allowPlaceStone = true;
-                if (Lizzie.config.UsePureNetInGame && !Lizzie.leelaz.isheatmap)
-                  Lizzie.leelaz.toggleHeatmap(false);
-                Lizzie.leelaz.Pondering();
-                if (Lizzie.config.playponder
-                    || (Lizzie.board.getHistory().isBlacksTurn() && !Lizzie.frame.playerIsBlack)
-                    || (!Lizzie.board.getHistory().isBlacksTurn() && Lizzie.frame.playerIsBlack)) {
-                  Lizzie.leelaz.ponder();
-                }
+              if (!checkContinuePlay.isSelected()
+                  && Lizzie.leelaz.isZen
+                  && Board.boardWidth == 19
+                  && Board.boardHeight == 19) {
+                placeHandicap(handicap);
               }
+              begins.run();
             }
           };
       Thread syncBoardTh = new Thread(syncBoard);

@@ -156,7 +156,7 @@ class NewGameOtherEngineTest {
     }
   }
 
-  /** Its first request already belongs to the game. Handicap stones arrive after the request. */
+  /** Its first request already belongs to the game, and is made with the stones on the board. */
   @ParameterizedTest(name = "{0}, {1}")
   @CsvSource({
     "running, new", "starting, new", "current, new",
@@ -168,12 +168,16 @@ class NewGameOtherEngineTest {
     if (state.equals("running")) chosen.comeUp();
     pressOk("genmove", player, kind);
     if (state.equals("starting")) chosen.comeUp();
+    if (kind.equals("handicap")) {
+      awaitHandicapRequest(player, "fixed_handicap 3");
+      assertEquals(-1, lastIndexOf(player, "genmove"), player.commands::toString);
+      player.replies("fixed_handicap 3", "D4 Q16 D16");
+    }
     String request = kind.equals("new") ? "genmove b" : "genmove w";
     await(request, () -> player.commands.contains(request));
     SwingUtilities.invokeAndWait(() -> {});
     int before = movesOnTheBoard();
 
-    if (kind.equals("handicap")) player.replies("fixed_handicap 3", "D4 Q16 D16");
     player.replies(request, "K10");
 
     await("the move of the engine", () -> movesOnTheBoard() == before + 1);
@@ -226,6 +230,172 @@ class NewGameOtherEngineTest {
             .count());
   }
 
+  /** The user is told what the engine says, and has a board to go on with. */
+  @ParameterizedTest(name = "{0}, {1}, {2}")
+  @CsvSource({
+    "genmove, GTP, refuses", "analysis, GTP, refuses",
+    "genmove, GTP, names none", "analysis, GTP, names none",
+    "genmove, KataGo, refuses", "analysis, KataGo, refuses",
+    "genmove, KataGo with free stones, refuses", "analysis, KataGo with free stones, refuses",
+    "genmove, KataGo with free stones, names none", "analysis, KataGo with free stones, names none"
+  })
+  void aHandicapGameEndsWithoutTheStonesOfTheEngine(String mode, String program, String answer)
+      throws Exception {
+    boolean refuses = answer.equals("refuses");
+    String request = chooseProgram(program);
+    pressOk(mode, current, "handicap");
+    awaitHandicapRequest(current, request);
+
+    if (refuses) current.refuses(request, "Board is too small");
+    else current.replies(request, "");
+
+    assertTheGameEnds(refuses ? "3: Board is too small" : "3: ");
+    SwingUtilities.invokeAndWait(() -> Lizzie.board.place(9, 9));
+    assertEquals(1, movesOnTheBoard());
+
+    pressOk(mode, current, "handicap");
+    await("the stones of the next game", () -> requests(current, request) == 2);
+    current.replies(request, "D4 Q16 D16");
+    assertTheHandicapGameBegins(mode);
+  }
+
+  /** Nobody is told when the engine will not reply any more. */
+  @ParameterizedTest(name = "{0}, {1}")
+  @CsvSource({
+    "genmove, the engine is gone", "analysis, the engine is gone",
+    "genmove, another engine", "analysis, another engine",
+    "genmove, another record", "analysis, another record"
+  })
+  void aHandicapGameEndsWhenItsStonesCannotArriveAnyMore(String mode, String event)
+      throws Exception {
+    chosen.comeUp();
+    pressOk(mode, current, "handicap");
+    awaitHandicapRequest(current, "fixed_handicap 3");
+
+    SwingUtilities.invokeAndWait(
+        () -> {
+          switch (event) {
+            case "the engine is gone" -> current.started = current.isLoaded = false;
+            case "another engine" -> Lizzie.engineManager.switchEngine(1, true);
+            case "another record" ->
+                assertTrue(SGFParser.loadFromString("(;SZ[19]KM[7.5];B[aa];W[bb];B[cc])", false));
+            default -> throw new IllegalArgumentException(event);
+          }
+        });
+
+    assertTheGameEnds("3: ");
+    if (!event.equals("another engine")) current.replies("fixed_handicap 3", "D4 Q16 D16");
+    Thread.sleep(500);
+    SwingUtilities.invokeAndWait(() -> {});
+    assertFalse(Lizzie.board.hasStartStone);
+    assertEquals(event.equals("another record") ? 3 : 0, movesOnTheBoard());
+  }
+
+  /** The engine has set up stones that the board does not have, so it gets the board again. */
+  @ParameterizedTest(name = "{0}, {1}")
+  @CsvSource({
+    "genmove, names them", "analysis, names them", "genmove, refuses", "analysis, refuses"
+  })
+  void aHandicapGameThatWasStoppedGetsNoStones(String mode, String answer) throws Exception {
+    boolean refuses = answer.equals("refuses");
+    pressOk(mode, current, "handicap");
+    awaitHandicapRequest(current, "fixed_handicap 3");
+    SwingUtilities.invokeAndWait(
+        () -> {
+          assertFalse(frame.allowPlaceStone);
+          frame.stopAiPlayingAndPolicy();
+          assertTrue(frame.allowPlaceStone);
+          Lizzie.board.place(9, 9);
+        });
+    assertEquals(1, movesOnTheBoard());
+
+    pressOk(mode, current, "handicap");
+    Thread.sleep(1500);
+    assertEquals(1, requests(current, "fixed_handicap 3"), current.commands::toString);
+    int before = current.commands.size();
+    if (refuses) current.refuses("fixed_handicap 3", "Board is too small");
+    else current.replies("fixed_handicap 3", "D4 Q16 D16");
+    await("the stones of the next game", () -> requests(current, "fixed_handicap 3") == 2);
+    assertFalse(Lizzie.board.hasStartStone);
+    assertEquals(
+        !refuses,
+        current.commands.subList(before, current.commands.size()).contains("clear_board"),
+        current.commands::toString);
+    current.replies("fixed_handicap 3", "D4 Q16 D16");
+    assertTheHandicapGameBegins(mode);
+    assertEquals(0, frame.notices);
+  }
+
+  /** The move of a game that goes on is asked for once the engine has the board again. */
+  @ParameterizedTest
+  @CsvSource({"names them", "refuses"})
+  void aGameThatGoesOnWaitsForTheAnswerToTheHandicapRequest(String answer) throws Exception {
+    pressOk("genmove", current, "handicap");
+    awaitHandicapRequest(current, "fixed_handicap 3");
+    SwingUtilities.invokeAndWait(
+        () -> {
+          frame.stopAiPlayingAndPolicy();
+          Lizzie.board.place(9, 9);
+        });
+    pressOk("genmove", current, "go on");
+    Thread.sleep(1500);
+    assertEquals(-1, lastIndexOf(current, "genmove"), current.commands::toString);
+
+    if (answer.equals("refuses")) current.refuses("fixed_handicap 3", "Board is too small");
+    else current.replies("fixed_handicap 3", "D4 Q16 D16");
+    await("the request", () -> current.commands.contains("genmove w"));
+    SwingUtilities.invokeAndWait(() -> {});
+    current.replies("genmove w", "Q17");
+    await("the move of the engine", () -> movesOnTheBoard() == 2);
+    assertFalse(Lizzie.board.hasStartStone);
+    assertEquals(1, requests(current, "genmove w"));
+  }
+
+  private String chooseProgram(String program) {
+    current.isKatago = program.startsWith("KataGo");
+    Lizzie.config.useFreeHandicap = program.endsWith("free stones");
+    return (Lizzie.config.useFreeHandicap ? "place_free_handicap" : "fixed_handicap") + " 3";
+  }
+
+  private void awaitHandicapRequest(PlayingEngine engine, String request) throws Exception {
+    await(request, () -> engine.commands.contains(request));
+    SwingUtilities.invokeAndWait(() -> {});
+  }
+
+  private static long requests(PlayingEngine engine, String request) {
+    return engine.commands.stream().filter(request::equals).count();
+  }
+
+  /** {@code notice} is all that the user is told. */
+  private void assertTheGameEnds(String notice) throws Exception {
+    await(
+        "the end of the game",
+        () -> !frame.isPlayingAgainstLeelaz && !frame.isAnaPlayingAgainstLeelaz);
+    SwingUtilities.invokeAndWait(() -> {});
+    assertTrue(frame.allowPlaceStone);
+    assertFalse(frame.isHumanGameStartPending());
+    assertEquals(notice, frame.notice);
+    assertEquals(1, frame.notices);
+    frame.notices = 0;
+    assertFalse(Lizzie.board.hasStartStone);
+    assertEquals(-1, lastIndexOf(current, "genmove"), current.commands::toString);
+    assertEquals(-1, lastIndexOf(current, "ponder"), current.commands::toString);
+    assertTrue(Lizzie.board.getHistory().getStart().getData().blackToPlay);
+  }
+
+  private void assertTheHandicapGameBegins(String mode) throws Exception {
+    String first = mode.equals("analysis") ? "ponder" : "genmove";
+    await("the first move", () -> lastIndexOf(current, first) >= 0);
+    SwingUtilities.invokeAndWait(() -> {});
+    assertTrue(frame.allowPlaceStone);
+    assertFalse(Lizzie.board.getHistory().isBlacksTurn());
+    assertEquals(
+        3,
+        java.util.Arrays.stream(Lizzie.board.getHistory().getStones())
+            .filter(stone -> stone == Stone.BLACK)
+            .count());
+  }
+
   @Test
   void onlyTheReplyToItsOwnRequestNamesTheHandicapStones() throws Exception {
     SwingUtilities.invokeAndWait(
@@ -235,8 +405,11 @@ class NewGameOtherEngineTest {
           current.sendCommand("fixed_handicap 3");
         });
     Lizzie.board.hasStartStone = false;
+    // The event thread may leave both to the dispatcher.
+    await("the move", () -> current.commands.contains("genmove b"));
     current.replies("genmove b", "K10");
     assertFalse(Lizzie.board.hasStartStone);
+    awaitHandicapRequest(current, "fixed_handicap 3");
     current.replies("fixed_handicap 3", "D4 Q16 D16");
     assertTrue(Lizzie.board.hasStartStone);
   }
@@ -542,6 +715,7 @@ class NewGameOtherEngineTest {
     private NewGameDialog newGame;
     private NewAnaGameDialog analysisGame;
     private volatile int notices;
+    private volatile String notice;
 
     @Override
     protected NewGameDialog createNewGameDialog() {
@@ -555,6 +729,12 @@ class NewGameOtherEngineTest {
 
     @Override
     protected void showGameNotStarted() {
+      notices++;
+    }
+
+    @Override
+    protected void showNoHandicapStones(int stones, String reason) {
+      notice = stones + ": " + reason;
       notices++;
     }
 
@@ -668,23 +848,36 @@ class NewGameOtherEngineTest {
 
     /** The reply to {@code request}, and then those to the commands that waited behind it. */
     private void replies(String request, String move) {
-      assertEquals(request, unanswered.get(0));
-      answersNext(" " + move);
-      while (!unanswered.isEmpty() && !thinksAbout(unanswered.get(0))) answersNext("");
+      answers(request, "=", move);
     }
 
-    private void answersNext(String reply) {
-      String command = unanswered.remove(0);
-      String sent =
-          transport.rawCommands().stream().filter(c -> c.endsWith(command)).findFirst().orElseThrow();
+    private void refuses(String request, String reason) {
+      answers(request, "?", reason);
+    }
+
+    private void answers(String request, String mark, String reply) {
+      assertEquals(request, unanswered.get(0));
+      answersNext(mark, " " + reply);
+      while (!unanswered.isEmpty() && !thinksAbout(unanswered.get(0))) answersNext("=", "");
+    }
+
+    private void answersNext(String mark, String reply) {
+      String sent;
+      String command;
+      synchronized (transport) {
+        // Nothing that came after the first of them has been answered either.
+        List<String> all = transport.rawCommands();
+        sent = all.get(all.size() - unanswered.size());
+        command = unanswered.remove(0);
+      }
       String number = sent.substring(0, sent.length() - command.length()).trim();
-      String line = "=" + number + reply;
+      String line = mark + number + reply;
       parseAnalysisLineForTest(line);
       transport.respond(line);
     }
 
     private static boolean thinksAbout(String command) {
-      return command.startsWith("genmove") || command.startsWith("fixed_handicap");
+      return command.contains("genmove") || command.contains("_handicap");
     }
 
     @Override

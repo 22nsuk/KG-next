@@ -20,6 +20,7 @@ import featurecat.lizzie.analysis.EngineManager;
 import featurecat.lizzie.analysis.EngineRulesResult;
 import featurecat.lizzie.analysis.ForegroundRestoreResult;
 import featurecat.lizzie.analysis.GameInfo;
+import featurecat.lizzie.analysis.HandicapRequest;
 import featurecat.lizzie.analysis.KataGoRules;
 import featurecat.lizzie.analysis.Leelaz;
 import featurecat.lizzie.analysis.MoveData;
@@ -2932,6 +2933,7 @@ public class LizzieFrame extends JFrame {
   private transient volatile HumanGameStart pendingHumanGame;
   private transient volatile GameAfterSwitch gameAfterSwitch;
   private transient volatile NewAnaGameDialog pendingAnalysisGame;
+  private transient volatile HandicapStart pendingHandicap;
 
   /** The board takes no moves until the engine is ready for the game that this dialog set up. */
   synchronized void setPendingAnalysisGame(NewAnaGameDialog game) {
@@ -2983,13 +2985,14 @@ public class LizzieFrame extends JFrame {
 
   /** The next game owns no move input until its engine settings have been applied. */
   public boolean isHumanGameStartPending() {
-    return pendingHumanGame != null || gameAfterSwitch != null;
+    return pendingHumanGame != null || gameAfterSwitch != null || pendingHandicap != null;
   }
 
   boolean cancelPendingHumanGame() {
     if (!isHumanGameStartPending()) return false;
     pendingHumanGame = null;
     gameAfterSwitch = null;
+    pendingHandicap = null;
     allowPlaceStone = true;
     OnlineDialog.userGameStartEnded();
     return true;
@@ -3005,6 +3008,67 @@ public class LizzieFrame extends JFrame {
 
   protected void showGameNotStarted() {
     Utils.showMsgNoModal(Lizzie.resourceBundle.getString("NewGameDialog.notStarted"));
+  }
+
+  /** {@code reason} is what the engine says, which may be nothing. */
+  protected void showNoHandicapStones(int stones, String reason) {
+    String notice =
+        MessageFormat.format(
+            Lizzie.resourceBundle.getString("NewGameDialog.noHandicapStones"), stones);
+    Utils.showMsgNoModal(reason.isEmpty() ? notice : notice + " (" + reason + ")");
+  }
+
+  /**
+   * Has {@code engine} set up the stones of the game that has been started, and runs {@code begins}
+   * when they are on the board. Until then nobody moves.
+   */
+  void startWithHandicap(Leelaz engine, int stones, Runnable begins) {
+    HandicapStart start = new HandicapStart(stones, begins);
+    pendingHandicap = start;
+    pendingHumanGame = null;
+    if (!start.waits()) {
+      start.isOver();
+      return;
+    }
+    // An engine may never reply, so the game can be stopped from here on.
+    menu.toggleDoubleMenuGameStatus();
+    engine.askForHandicap(stones, start);
+  }
+
+  private final class HandicapStart implements HandicapRequest.Game {
+    private final int stones;
+    private final Runnable begins;
+
+    private HandicapStart(int stones, Runnable begins) {
+      this.stones = stones;
+      this.begins = begins;
+    }
+
+    @Override
+    public boolean waits() {
+      return pendingHandicap == this && (isPlayingAgainstLeelaz || isAnaPlayingAgainstLeelaz);
+    }
+
+    @Override
+    public void isOver() {
+      if (pendingHandicap == this) cancelPendingHumanGame();
+    }
+
+    @Override
+    public void begins() {
+      pendingHandicap = null;
+      OnlineDialog.userGameStartEnded();
+      begins.run();
+    }
+
+    @Override
+    public void ends(String reason) {
+      stopAiPlayingAndPolicy();
+      // It leaves these when there is no engine any more.
+      isPlayingAgainstLeelaz = false;
+      isAnaPlayingAgainstLeelaz = false;
+      showNoHandicapStones(stones, reason);
+    }
   }
 
   /**
@@ -3082,16 +3146,16 @@ public class LizzieFrame extends JFrame {
   final class HumanGameStart {
     private final Leelaz engine;
     private final boolean newGame;
-    private final boolean handicap;
+    private final int handicap;
     private final Runnable firstMove;
     private final long primaryGeneration;
 
     HumanGameStart(Leelaz engine, boolean newGame, Runnable firstMove) {
-      this(engine, newGame, false, firstMove);
+      this(engine, newGame, 0, firstMove);
     }
 
-    /** With {@code handicap} the first move begins by asking the engine for the stones. */
-    HumanGameStart(Leelaz engine, boolean newGame, boolean handicap, Runnable firstMove) {
+    /** The engine is asked for the stones of a {@code handicap} before the first move. */
+    HumanGameStart(Leelaz engine, boolean newGame, int handicap, Runnable firstMove) {
       this.engine = engine;
       this.newGame = newGame;
       this.handicap = handicap;
@@ -3141,7 +3205,7 @@ public class LizzieFrame extends JFrame {
     private boolean isEngineReady() {
       return engine.isLoaded()
           && !EngineManager.isEmpty
-          && (!handicap || engine.isReadyForHandicap());
+          && (handicap == 0 || engine.isReadyForHandicap());
     }
 
     private void prepare() {
@@ -3211,6 +3275,10 @@ public class LizzieFrame extends JFrame {
         stopAiPlayingAndPolicy();
         Utils.showMsgNoModal(Lizzie.resourceBundle.getString(
             "AnalysisSettings.reuseStatus.engine_state_unrestored"));
+        return;
+      }
+      if (handicap != 0) {
+        startWithHandicap(engine, handicap, firstMove);
         return;
       }
       pendingHumanGame = null;
@@ -3412,26 +3480,16 @@ public class LizzieFrame extends JFrame {
     Lizzie.board.getHistory().setGameInfo(gameInfo);
     engine.komi(gameInfo.getKomi());
     Lizzie.frame.playerIsBlack = playerIsBlack;
-    // Lizzie.leelaz.isSettingHandicap=true;
-    boolean isHandicapGame = gameInfo.getHandicap() != 0;
     new HumanGameStart(
             engine,
             true,
-            isHandicapGame,
+            gameInfo.getHandicap(),
             () -> {
-              if (isHandicapGame) {
-                Lizzie.board.getHistory().getData().blackToPlay = false;
-                if (engine.isKatago && Lizzie.config.useFreeHandicap)
-                  engine.sendCommand("place_free_handicap " + gameInfo.getHandicap());
-                else engine.sendCommand("fixed_handicap " + gameInfo.getHandicap());
-                if (playerIsBlack) engine.genmove("w");
-              } else {
-                allowPlaceStone = true;
-                if (!playerIsBlack && Lizzie.board.getHistory().isBlacksTurn()) {
-                  engine.genmove("b");
-                } else if (playerIsBlack && !Lizzie.board.getHistory().isBlacksTurn())
-                  engine.genmove("w");
-              }
+              allowPlaceStone = true;
+              if (!playerIsBlack && Lizzie.board.getHistory().isBlacksTurn()) {
+                engine.genmove("b");
+              } else if (playerIsBlack && !Lizzie.board.getHistory().isBlacksTurn())
+                engine.genmove("w");
               String me = Lizzie.resourceBundle.getString("NewAnaGameDialog.me");
               gameInfo.setPlayerBlack(playerIsBlack ? me : engine.oriEnginename);
               gameInfo.setPlayerWhite(playerIsBlack ? engine.oriEnginename : me);
@@ -14529,7 +14587,9 @@ public class LizzieFrame extends JFrame {
       return true;
     }
     boolean switching = gameAfterSwitch != null;
-    boolean starting = cancelPendingHumanGame();
+    // A game that waits for its stones has told the engine of its start already.
+    boolean awaitsStones = pendingHandicap != null;
+    boolean starting = cancelPendingHumanGame() && !awaitsStones;
     if (switching) {
       // Nothing of the game has reached the board or an engine yet.
       isPlayingAgainstLeelaz = false;

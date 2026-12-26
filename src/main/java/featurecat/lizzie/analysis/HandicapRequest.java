@@ -1,0 +1,175 @@
+package featurecat.lizzie.analysis;
+
+import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.rules.Board;
+import featurecat.lizzie.rules.BoardHistoryNode;
+import featurecat.lizzie.rules.Stone;
+import java.util.List;
+import java.util.Optional;
+import java.util.stream.Stream;
+import javax.swing.SwingUtilities;
+import javax.swing.Timer;
+
+/**
+ * The stones that a handicap game waits for. The engine puts them on its own board and names them
+ * in its reply. The request ends once, on the event thread: with the game that begins, or without
+ * it if the engine refuses, names no stones, or is not going to reply any more.
+ *
+ * <p>The stones are on the board before the next reply is read. A change of the engines may have
+ * sent the empty board behind the request, and sends another one if the board has changed by the
+ * time that the engine confirms it.
+ *
+ * <p>The user may stop the game before that, and the engine sets up its stones all the same. The
+ * board is then sent again, and until the reply has come no other stones or moves are asked of it.
+ */
+public final class HandicapRequest implements Runnable, Leelaz.CommandSendFailureHandler {
+  /** The game that waits. Only {@link #waits()} is also called while a reply is read. */
+  public interface Game {
+    /** Whether the game still wants the stones. */
+    boolean waits();
+
+    /** The game was ended without this request, which is not needed any more. */
+    void isOver();
+
+    /** The stones are on the board, and in every engine in use. */
+    void begins();
+
+    /** There are no stones. {@code reason} is what the engine says, which may be nothing. */
+    void ends(String reason);
+  }
+
+  private final Leelaz engine;
+  private final Game game;
+  private final Object incarnation;
+  private final long primaryGeneration;
+  private final BoardHistoryNode node = Lizzie.board.getHistory().getCurrentHistoryNode();
+
+  HandicapRequest(Leelaz engine, Game game, Object incarnation) {
+    this.engine = engine;
+    this.game = game;
+    this.incarnation = incarnation;
+    primaryGeneration = Lizzie.capturePrimaryEngineGeneration(engine);
+  }
+
+  /** Whether the engine still owes its reply, wanted or not. */
+  boolean isUnanswered() {
+    return engine.isCurrentLiveEngineIncarnation(incarnation);
+  }
+
+  /** Nobody is told when a process ends without a reply, so this looks for itself. */
+  void watch() {
+    Timer look = new Timer(100, null);
+    look.addActionListener(
+        event -> {
+          if (!game.waits()) game.isOver();
+          else if (canStillBeUsed()) return;
+          else game.ends("");
+          look.stop();
+        });
+    look.start();
+  }
+
+  /** The stones belong to the empty board that they were asked for. */
+  private boolean canStillBeUsed() {
+    return engine == Lizzie.leelaz
+        && Lizzie.capturePrimaryEngineGeneration(engine) == primaryGeneration
+        && isUnanswered()
+        && Lizzie.board.getHistory().getCurrentHistoryNode() == node;
+  }
+
+  @Override
+  public void run() {
+    String reply = engine.rawCommandResponseLine();
+    boolean accepted = reply.startsWith("=");
+    boolean placed = accepted && placeIfWanted(stonesIn(Leelaz.gtpResponsePayload(reply)));
+    // Before the request is over, so that no other one falls between the two.
+    if (accepted && !placed) engine.holdsUnusedMove = true;
+    SwingUtilities.invokeLater(() -> settle(reply, placed));
+  }
+
+  private boolean placeIfWanted(List<int[]> stones) {
+    synchronized (Lizzie.board) {
+      if (stones.isEmpty() || !game.waits() || !canStillBeUsed()) return false;
+      place(stones);
+      return true;
+    }
+  }
+
+  @Override
+  public void onSendFailure(RuntimeException failure) {
+    SwingUtilities.invokeLater(() -> settle("", false));
+  }
+
+  /** The end of the request does not depend on when the failure is told. */
+  @Override
+  public boolean mayBeToldLater() {
+    return true;
+  }
+
+  private void settle(String reply, boolean placed) {
+    if (engine.handicapRequest == this) engine.handicapRequest = null;
+    if (placed) {
+      sendTheStonesToTheSecondary(
+          engine,
+          () -> {
+            if (game.waits() && canStillBeUsed()) game.begins();
+          });
+      return;
+    }
+    if (reply.startsWith("=")) AwaitedEngineMove.sendTheBoardAgain(engine);
+    else AwaitedEngineMove.askAgainIfUnanswered();
+    if (game.waits()) game.ends(canStillBeUsed() ? Leelaz.gtpResponsePayload(reply) : "");
+  }
+
+  static List<int[]> stonesIn(String answer) {
+    return Stream.of(answer.split("\\s+"))
+        .map(Board::asCoordinates)
+        .flatMap(Optional::stream)
+        .toList();
+  }
+
+  /** Puts the stones that the engine has named on the board. White plays next. */
+  static void place(List<int[]> stones) {
+    Board board = Lizzie.board;
+    board.hasStartStone = true;
+    for (int[] stone : stones) {
+      board.getHistory().setStone(stone, Stone.BLACK);
+      board.setStartListStone(stone, true);
+    }
+    board.getHistory().getData().blackToPlay = false;
+    Lizzie.frame.refresh();
+  }
+
+  /**
+   * The secondary is not asked, as it may choose other stones. It gets those of {@code primary}. A
+   * switch to it that is still at work could fail if another restore came between, so this waits
+   * for its end. To be called on the event thread, where {@code then} runs as well.
+   */
+  static void sendTheStonesToTheSecondary(Leelaz primary, Runnable then) {
+    Leelaz secondary = EngineManager.secondaryInUse();
+    if (secondary == null) {
+      then.run();
+      return;
+    }
+    if (isSecondarySwitching()) {
+      Timer later = new Timer(50, event -> sendTheStonesToTheSecondary(primary, then));
+      later.setRepeats(false);
+      later.start();
+      return;
+    }
+    primary.beginMissedMoveRestore();
+    Lizzie.board.resendMoveToSecondary(
+        secondary,
+        () -> {
+          primary.endMissedMoveRestore(true);
+          SwingUtilities.invokeLater(then);
+        });
+  }
+
+  private static boolean isSecondarySwitching() {
+    EngineManager manager = Lizzie.engineManager;
+    return manager != null
+        && manager.engineSwitchUiSnapshot(false).phase()
+            == EngineManager.EngineSwitchUiPhase.SWITCHING;
+  }
+}
