@@ -11943,7 +11943,14 @@ public class Leelaz {
         && !(condition == AnalysisCondition.PDA
             ? setPdaWithAdmission(value.toString(), true)
             : sendCommandWithAdmission(
-                "kata-set-param analysisWideRootNoise " + value, true))) return false;
+                "kata-set-param analysisWideRootNoise " + value, true))) {
+      // Refused while another command is being written, and nothing tells when that is done.
+      javax.swing.Timer again =
+          new javax.swing.Timer(100, event -> Menu.requestBreadthAdmissionRefresh());
+      again.setRepeats(false);
+      again.start();
+      return false;
+    }
     own.hadFromUser.put(condition, value);
     return send;
   }

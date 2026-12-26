@@ -6111,6 +6111,43 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** The aggressiveness is refused at once then, and no answer follows that could repeat it. */
+  @Test
+  void aSecondaryGetsTheParametersThoughAnotherCommandIsBeingWritten(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      showParameterControls(game);
+      setParameters("0.04", "1.5");
+      OrderedStartLeelaz secondary = game.created.get("B");
+      secondary.refusesParameters = true;
+      game.pair.choose("B", false);
+      awaitCondition(() -> secondary.confirmedPda() != null);
+      CountDownLatch writing = new CountDownLatch(1);
+      CountDownLatch written = new CountDownLatch(1);
+      Thread writer =
+          new Thread(
+              () ->
+                  EngineManager.runIfNoActiveEngineGameAnalysisOutput(
+                      () -> {
+                        writing.countDown();
+                        try {
+                          written.await(20, TimeUnit.SECONDS);
+                        } catch (InterruptedException stopped) {
+                          throw new AssertionError(stopped);
+                        }
+                      }));
+      writer.start();
+      assertTrue(writing.await(10, TimeUnit.SECONDS));
+      secondary.refusesParameters = false;
+      SwingUtilities.invokeAndWait(() -> LizzieFrame.menu.refreshBreadthAdmission());
+      SwingUtilities.invokeAndWait(() -> {});
+      assertEquals(List.of(), setIn(game, "B", "playoutDoublingAdvantage"));
+      written.countDown();
+      writer.join();
+      awaitParameters(game, "B", List.of(), List.of("1.5"));
+    }
+  }
+
   /** The answer is shown under the locks of the primary, which may come after that of B. */
   @Test
   void showingAnAnswerOfThePrimaryDoesNotWaitForTheSecondary(
@@ -6189,8 +6226,17 @@ class EngineManagerLifecycleReservationTest {
           LizzieFrame.menu.setUseWrn(true, LizzieFrame.menu.txtWRN.getText());
           LizzieFrame.menu.txtWRN.setText(breadth);
           LizzieFrame.menu.setUseGfPda(true, LizzieFrame.menu.txtGfPDA.getText());
-          LizzieFrame.menu.txtGfPDA.setText(aggressiveness);
         });
+    // The toolbar refuses this one while another command is being written, and keeps the text.
+    boolean[] taken = {false};
+    for (int i = 0; i < 200 && !taken[0]; i++) {
+      if (i > 0) Thread.sleep(20L);
+      SwingUtilities.invokeAndWait(
+          () -> {
+            LizzieFrame.menu.txtGfPDA.setText(aggressiveness);
+            taken[0] = Lizzie.leelaz.pda == Double.parseDouble(aggressiveness);
+          });
+    }
     awaitCondition(
         () ->
             Double.valueOf(breadth).equals(Lizzie.leelaz.confirmedAnalysisWideRootNoise())
@@ -15797,6 +15843,13 @@ class EngineManagerLifecycleReservationTest {
     private Runnable onReservation;
     private volatile Runnable onUndo;
     private volatile Runnable onDetach;
+
+    private volatile boolean refusesParameters;
+
+    @Override
+    public boolean canSetAnalysisWideRootNoise() {
+      return !refusesParameters && super.canSetAnalysisWideRootNoise();
+    }
 
     /** Once, when a start has read the board for the last time. */
     private volatile Runnable beforeConfirmation;
