@@ -2975,10 +2975,19 @@ public class LizzieFrame extends JFrame {
   void beginPendingAnalysisGame(NewAnaGameDialog game, Runnable begins) {
     SwingUtilities.invokeLater(
         () -> {
-          if (!mayStartAnalysisGame(game)) return;
+          if (!mayStartAnalysisGame(game) || Lizzie.leelaz == null) return;
           pendingAnalysisGame = null;
           OnlineDialog.userGameStartEnded();
           begins.run();
+        });
+  }
+
+  /** Stops the game if it still waits when the thread that sets it up has come to its end. */
+  void endPreparationOfAnalysisGame(NewAnaGameDialog game) {
+    // After the start of the game, if that has been scheduled.
+    SwingUtilities.invokeLater(
+        () -> {
+          if (pendingAnalysisGame == game) stopAiPlayingAndPolicy();
         });
   }
 
@@ -3006,7 +3015,10 @@ public class LizzieFrame extends JFrame {
 
   protected boolean awaitsHandicap() {
     HumanGameStart start = pendingHumanGame;
-    return (start != null && start.handicap != 0) || pendingHandicap != null;
+    NewAnaGameDialog analysisGame = pendingAnalysisGame;
+    return (start != null && start.handicap != 0)
+        || (analysisGame != null && analysisGame.asksForHandicap())
+        || pendingHandicap != null;
   }
 
   boolean cancelPendingHumanGame() {
@@ -14662,7 +14674,10 @@ public class LizzieFrame extends JFrame {
       readBoard.invalidatePendingSyncAnalysisResume();
     }
     if (Lizzie.leelaz == null) {
-      if (awaitsStones) endGameWithoutEngine();
+      if (awaitsStones || pendingAnalysisGame != null) {
+        cancelPendingAnalysisGame();
+        endGameWithoutEngine();
+      }
       return false;
     }
     Lizzie.leelaz.isGamePaused = false;

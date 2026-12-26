@@ -244,7 +244,8 @@ class NewGameOtherEngineTest {
     "genmove, KataGo with free stones, refuses", "analysis, KataGo with free stones, refuses",
     "genmove, KataGo with free stones, names none", "analysis, KataGo with free stones, names none",
     "genmove, GTP, D4 Q16 Z1", "analysis, GTP, D4 Q16 Z1", "genmove, KataGo, Z1 Z2 Z3",
-    "genmove, GTP, D4 Q16 D4", "analysis, GTP, D4 Q16 D4", "genmove, KataGo, D4 d4 Q16"
+    "genmove, GTP, D4 Q16 D4", "analysis, GTP, D4 Q16 D4", "genmove, KataGo, D4 d4 Q16",
+    "genmove, GTP, D20 Q16 D16", "analysis, GTP, D20 Q16 D16", "genmove, KataGo, D4 Q160 D16"
   })
   void aHandicapGameEndsWithoutTheStonesOfTheEngine(String mode, String program, String answer)
       throws Exception {
@@ -317,6 +318,66 @@ class NewGameOtherEngineTest {
     assertFalse(Lizzie.board.hasStartStone);
     assertTrue(Lizzie.board.getHistory().isBlacksTurn());
     assertTheRecordSays(0, "0.5");
+  }
+
+  /** The rules may be chosen meanwhile, which sets the komi of a game without handicap. */
+  @ParameterizedTest
+  @CsvSource({"handicap, true", "new, false"})
+  void anAnalysisGameHasTheKomiForItsStonesBeforeItAsksForThem(String kind, boolean expected)
+      throws Exception {
+    CountDownLatch goesOn = new CountDownLatch(1);
+    current.goesOnAfterKomi = goesOn;
+    try {
+      pressOk("analysis", current, kind);
+      await("the last setting", () -> current.komiSetter != null);
+      GameInfo game = Lizzie.board.getHistory().getGameInfo();
+      assertEquals(0, game.getHandicap());
+      assertEquals(expected, LizzieFrame.isHandicapGame(game));
+      SwingUtilities.invokeAndWait(frame::stopAiPlayingAndPolicy);
+      assertFalse(LizzieFrame.isHandicapGame(game));
+    } finally {
+      goesOn.countDown();
+    }
+    current.komiSetter.join();
+    SwingUtilities.invokeAndWait(() -> {});
+  }
+
+  /** Online moves are held back for a game that is starting, so it must not go on to wait. */
+  @ParameterizedTest
+  @ValueSource(strings = {"before the settings", "at the last setting", "and is stopped then"})
+  void anAnalysisGameEndsWhenItsEngineIsGoneBeforeItBegins(String when) throws Exception {
+    CountDownLatch goesOn = new CountDownLatch(1);
+    current.goesOnAfterKomi = goesOn;
+    try {
+      pressOk("analysis", current, "handicap");
+      if (!when.equals("before the settings")) {
+        await("the last setting", () -> current.komiSetter != null);
+      }
+      SwingUtilities.invokeAndWait(() -> Lizzie.leelaz = null);
+      if (when.equals("and is stopped then")) {
+        SwingUtilities.invokeAndWait(frame::stopAiPlayingAndPolicy);
+      } else {
+        goesOn.countDown();
+      }
+      Field starting = LizzieFrame.class.getDeclaredField("pendingAnalysisGame");
+      starting.setAccessible(true);
+      await(
+          "the end of the game",
+          () -> {
+            try {
+              return starting.get(frame) == null;
+            } catch (IllegalAccessException failure) {
+              throw new AssertionError(failure);
+            }
+          });
+      SwingUtilities.invokeAndWait(() -> {});
+      assertTrue(frame.allowPlaceStone);
+      assertFalse(frame.isAnaPlayingAgainstLeelaz);
+      assertEquals(-1, lastIndexOf(current, "fixed_handicap"), current.commands::toString);
+    } finally {
+      goesOn.countDown();
+      Lizzie.leelaz = current;
+    }
   }
 
   @ParameterizedTest
@@ -579,7 +640,7 @@ class NewGameOtherEngineTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"D4 Z1", "D4 D4"})
+  @ValueSource(strings = {"D4 Z1", "D4 D4", "D20 Q16"})
   void stonesThatCannotBeShownAreNotTakenFromTheConsole(String stones) throws Exception {
     SwingUtilities.invokeAndWait(
         () -> {
