@@ -42,7 +42,11 @@ import java.util.Collection;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -756,6 +760,46 @@ class LeelazReadBoardGmaTest {
       assertEquals(
           Leelaz.ExclusiveGtpLeaseAvailability.ENGINE_STATE_UNRESTORED,
           engine.previewForegroundAnalysisLeaseAvailability());
+    }
+  }
+
+  @Test
+  void readBoardGmaDeadlinesWaitOnTheMonotonicScheduler() throws Exception {
+    // java.util.Timer waits on wall-clock time, so a clock step moves the deadline. Every deadline
+    // must live on a ScheduledThreadPoolExecutor (System.nanoTime) and leave it with the reply.
+    ScheduledThreadPoolExecutor deadlines =
+        GtpResponseTimeoutScheduler.create("test-readboard-gma-deadlines");
+    try (Harness harness = Harness.open()) {
+      Leelaz engine =
+          new Leelaz("") {
+            @Override
+            ScheduledFuture<?> scheduleReadBoardGmaTimeout(
+                ScheduledExecutorService ignored, Runnable expiration) {
+              return super.scheduleReadBoardGmaTimeout(deadlines, expiration);
+            }
+          };
+      configureReadyReadBoardGmaEngine(engine);
+      engine.setEngineCommand(RemoteComputeConfig.COMMAND_CUSTOM_WS);
+      Lizzie.setPrimaryEngine(engine);
+      RecordingOutputStream output = new RecordingOutputStream();
+      setOutputStream(engine, output);
+
+      assertTrue(engine.genmoveAnalyzeForReadBoard("B", 5, 1000, false));
+      assertEquals(1, deadlines.getQueue().size(), "the first setup command");
+      acknowledgeWebSocketGmaSetup(engine, output, "2", "800");
+      assertEquals(0, deadlines.getQueue().size(), "answered setup commands");
+      engine.isThinking = false;
+
+      engine.completeReadBoardGmaEngineRestore(() -> {}, detail -> {});
+      assertEquals(3, deadlines.getQueue().size(), "the restore and its two commands");
+      invokeProcessCommandResponseLine(
+          engine, successResponseFor(output.rawCommands(), "maxVisits"));
+      invokeProcessCommandResponseLine(
+          engine, successResponseFor(output.rawCommands(), "maxTime"));
+      assertEquals(0, deadlines.getQueue().size(), "an answered restore");
+      assertEquals(0, deadlines.getCompletedTaskCount());
+    } finally {
+      deadlines.shutdownNow();
     }
   }
 
@@ -2952,7 +2996,8 @@ class LeelazReadBoardGmaTest {
   @Test
   void readBoardGmaRuntimeRestoreTimeoutQuarantinesEngine() throws Exception {
     try (Harness harness = Harness.open()) {
-      Leelaz engine = new ShortGmaRestoreTimeoutLeelaz();
+      ShortGmaRestoreTimeoutLeelaz engine = new ShortGmaRestoreTimeoutLeelaz();
+      engine.limitMillis = 8000L;
       configureReadyReadBoardGmaEngine(engine);
       Lizzie.setPrimaryEngine(engine);
       RecordingOutputStream output = new RecordingOutputStream();
@@ -2962,6 +3007,7 @@ class LeelazReadBoardGmaTest {
       engine.isThinking = false;
       CountDownLatch failed = new CountDownLatch(1);
 
+      engine.limitMillis = 25L;
       engine.completeReadBoardGmaEngineRestore(() -> {}, detail -> failed.countDown());
 
       assertTrue(failed.await(1, TimeUnit.SECONDS));
@@ -2974,7 +3020,8 @@ class LeelazReadBoardGmaTest {
   @Test
   void readBoardGmaRestoreTimeoutAlsoCoversOriginalValueStillInFlight() throws Exception {
     try (Harness harness = Harness.open()) {
-      Leelaz engine = new ShortGmaRestoreTimeoutLeelaz();
+      ShortGmaRestoreTimeoutLeelaz engine = new ShortGmaRestoreTimeoutLeelaz();
+      engine.mayExpire = new CountDownLatch(1);
       configureReadyReadBoardGmaEngine(engine);
       Lizzie.setPrimaryEngine(engine);
       RecordingOutputStream output = new RecordingOutputStream();
@@ -2983,8 +3030,10 @@ class LeelazReadBoardGmaTest {
       CountDownLatch failed = new CountDownLatch(1);
 
       engine.completeReadBoardGmaEngineRestore(() -> {}, detail -> failed.countDown());
+      engine.mayExpire.countDown();
 
       assertTrue(failed.await(1, TimeUnit.SECONDS));
+      engine.limitMillis = 8000L;
       assertEquals(
           Leelaz.ExclusiveGtpLeaseAvailability.ENGINE_STATE_UNRESTORED,
           engine.previewForegroundAnalysisLeaseAvailability());
@@ -3532,8 +3581,7 @@ class LeelazReadBoardGmaTest {
 
       try {
         // The sibling waits in the queue for the first reply. It leaves only when it is sent, which
-        // blocks in its flush, or when the timeout drops it. The timer runs on the wall clock, so
-        // no fixed pause tells that the timeout is over.
+        // blocks in its flush, or when the timeout drops it.
         assertTrue(waitForCommandQueueSize(engine, 0, 10, TimeUnit.SECONDS));
         synchronized (commandQueue(engine)) {
           assertFalse(getBooleanField(engine, "normalCommandSendInProgress"));
@@ -3971,7 +4019,8 @@ class LeelazReadBoardGmaTest {
       assertEquals(ReadBoardGmaSession.SessionOutcome.FAILED, terminal.outcome());
       assertEquals(
           ReadBoardGmaSession.FailureCategory.GTP_ERROR, terminal.firstFailure().category());
-      assertNull(engine.currentReadBoardGmaReservation());
+      // The session is terminal before it releases the engine.
+      assertTrue(waitForCondition(() -> engine.currentReadBoardGmaReservation() == null));
       assertTrue(
           engine.hasUnrestoredReadBoardGmaState(),
           "an exact participant failure must quarantine the engine fail-closed");
@@ -4990,7 +5039,8 @@ class LeelazReadBoardGmaTest {
   @Test
   void readBoardGmaSessionRuntimeRestoreTimeoutFailsClosed() throws Exception {
     try (Harness harness = Harness.open()) {
-      Leelaz engine = new ShortGmaRestoreTimeoutLeelaz();
+      ShortGmaRestoreTimeoutLeelaz engine = new ShortGmaRestoreTimeoutLeelaz();
+      engine.limitMillis = 8000L;
       configureReadyReadBoardGmaEngine(engine);
       RecordingOutputStream output = new RecordingOutputStream();
       setOutputStream(engine, output);
@@ -5007,22 +5057,27 @@ class LeelazReadBoardGmaTest {
                       ? ExactSnapshotRestoreProtocolFixture.Response.success()
                       : null);
 
+      engine.limitMillis = 500L;
+      engine.mayExpire = new CountDownLatch(1);
       invokeParseLine(engine, "play pass");
 
       assertTrue(
           waitForFixtureCommandPrefix(
               transport, "kata-set-param maxVisits 800", 1, TimeUnit.SECONDS),
           "the runtime participant must dispatch its restore commands");
+      engine.mayExpire.countDown();
 
       ReadBoardGmaSession.Terminal terminal = awaitGmaSessionTerminal(sessionRef);
       assertEquals(ReadBoardGmaSession.SessionOutcome.FAILED, terminal.outcome());
       assertEquals(
           ReadBoardGmaSession.FailureCategory.TIMEOUT, terminal.firstFailure().category());
-      assertNull(engine.currentReadBoardGmaReservation());
+      // The session is terminal before it releases the engine.
+      assertTrue(waitForCondition(() -> engine.currentReadBoardGmaReservation() == null));
       assertTrue(
           engine.hasUnrestoredReadBoardGmaState(),
           "a missing ACK before the timeout must quarantine the engine fail-closed");
-      assertEquals(0, pendingResponseHandlerCount(engine));
+      // The expired command leaves the queue after the session has ended.
+      assertTrue(waitForCondition(() -> pendingResponseHandlerCount(engine) == 0));
     }
   }
 
@@ -5511,6 +5566,18 @@ class LeelazReadBoardGmaTest {
     }
     return false;
   }
+
+  private static boolean waitForCondition(Callable<Boolean> condition) throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+    while (System.nanoTime() < deadline) {
+      if (condition.call()) {
+        return true;
+      }
+      Thread.sleep(10L);
+    }
+    return false;
+  }
+
   private static boolean waitForSessionState(
       ReadBoardGmaSession session,
       Class<? extends ReadBoardGmaSession.State> stateType,
@@ -6312,13 +6379,29 @@ class LeelazReadBoardGmaTest {
   }
 
   private static final class ShortGmaRestoreTimeoutLeelaz extends Leelaz {
+    private volatile long limitMillis = 25L;
+    // Holds back an expired deadline until the test has reached the step that it is about.
+    private volatile CountDownLatch mayExpire = new CountDownLatch(0);
+
     private ShortGmaRestoreTimeoutLeelaz() throws IOException {
       super("");
     }
 
     @Override
     protected long readBoardGmaRestoreResponseTimeoutMillis() {
-      return 25L;
+      return limitMillis;
+    }
+
+    @Override
+    ScheduledFuture<?> scheduleReadBoardGmaTimeout(
+        ScheduledExecutorService deadlines, Runnable expiration) {
+      CountDownLatch gate = mayExpire;
+      return super.scheduleReadBoardGmaTimeout(
+          deadlines,
+          () -> {
+            awaitLatch(gate);
+            expiration.run();
+          });
     }
   }
 
