@@ -4374,6 +4374,11 @@ public class KataGoRuntimeHelperTest {
     tracker.update("Possible numbers of threads to test: 1 2 4 6 8 10");
     tracker.update("numSearchThreads = 10: 6/6 positions");
     int summary = tracker.update("Ordered summary of results:");
+    // What KataGo says instead of the server thread trial under INT8 is not a stage of its own.
+    int serverSkipped =
+        tracker.update(
+            "Not testing 2 NN server threads per GPU, since INT8 is not safe with more than 1 for"
+                + " now.");
     int extraStart =
         tracker.update(
             "Running additional tests of a few other settings at numSearchThreads = 10.");
@@ -4389,6 +4394,7 @@ public class KataGoRuntimeHelperTest {
                 + "To use this, set nnMaxBatchSize = 5 in your config.");
 
     assertEquals(795, summary);
+    assertEquals(summary, serverSkipped);
     assertTrue(extraStart > summary);
     assertTrue(baselineStart >= extraStart);
     assertTrue(baselineHalf > baselineStart);
