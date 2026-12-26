@@ -4,9 +4,12 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 import java.awt.GraphicsEnvironment;
 import java.awt.Rectangle;
+import java.awt.datatransfer.Clipboard;
+import java.awt.datatransfer.DataFlavor;
 import java.awt.Robot;
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -18,15 +21,34 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import javax.imageio.ImageIO;
+import org.json.JSONObject;
 
 /** Owned, bounded JVM execution shared by the two production-window probes. */
 final class DesktopProbeProcess {
   private static final int MAX_FAILURE_LENGTH = 300;
+  private static final int MAX_LINE_LENGTH = 1000;
+  private static final String THROWN = "(?:[\\w$]+\\.)+[\\w$]*(?:Exception|Error)\\b";
+  private static final Pattern THROWN_LINE =
+      Pattern.compile("(?:Exception in thread \".*?\" |(Caused by: ))?(" + THROWN + ".*)");
   private static final Pattern FAILURE_LINE =
-      Pattern.compile("(?:failure(?:\\.class|\\.message)?|error)=");
+      Pattern.compile(
+          "(?:failure(?:\\.class|\\.message)?|error)=|(?:failed: )?" + THROWN);
+  // What can be left of a reason that names exceptions without saying what went wrong.
+  private static final Pattern NAMES =
+      Pattern.compile(
+          "failure(?:\\.class|\\.message)?=|error=|failed: |\\bnull\\b|[:;\\s]|" + THROWN);
+  private static final String PLAIN = "<(?:true|false|null|-?\\d+(?:\\.\\d+)?)>";
+  // JUnit puts the compared values last. A value can be any text, such as what another program
+  // left on the clipboard, so only values that cannot be such text are shown.
+  private static final Pattern COMPARED_VALUES =
+      Pattern.compile(
+          "(?s)expected(?: line #|: (?!(?:(?:not )?" + PLAIN + "(?: but was: " + PLAIN + ")?"
+              + "|(?<=exception type thrown, expected: )<[\\w.$]+> but was: <[\\w.$]+>)\\z)).*");
   // A path can hold spaces, so nothing after its start is known to be outside it.
   private static final Pattern PATH_AND_REST =
       Pattern.compile("(?<![\\w.])(?:[A-Za-z]:)?[\\\\/]\\S.*");
@@ -222,22 +244,26 @@ final class DesktopProbeProcess {
 
   /**
    * What the child recorded about its failure and its last phase. Without this, the reason is only
-   * in the evidence files, which a CI log does not show.
+   * in the evidence files, which a CI log does not show. A child that left no reason in its result,
+   * or only the name of an exception, has still printed it.
    */
   private static String recordedFailure(Path result) {
-    String failure = "failure=see result.txt and stderr.log";
+    String failure = "";
+    String missing = "failure=see result.txt and stderr.log";
     try {
-      if (Files.isRegularFile(result)) {
-        String recorded =
-            Files.readAllLines(result).stream()
-                .filter(line -> FAILURE_LINE.matcher(line).lookingAt())
-                .map(line -> PATH_AND_REST.matcher(line).replaceFirst("<path>"))
-                .collect(Collectors.joining("; "));
-        if (!recorded.isEmpty()) failure = recorded;
-      }
+      if (Files.isRegularFile(result)) failure = reasonIn(Files.readString(result));
     } catch (IOException | RuntimeException unreadable) {
-      failure += " (unreadable: " + unreadable.getClass().getSimpleName() + ")";
+      missing += " (unreadable: " + unreadable.getClass().getSimpleName() + ")";
     }
+    if (namesOnly(failure)) {
+      try {
+        String printed = lastStackTraceIn(result.resolveSibling("stderr.log"));
+        failure += (failure.isEmpty() || printed.isEmpty() ? "" : "; ") + printed;
+      } catch (IOException unreadable) {
+        missing += " (unreadable: " + unreadable.getClass().getSimpleName() + ")";
+      }
+    }
+    if (failure.isEmpty()) failure = missing;
     String phase = "unknown";
     try {
       List<String> phases = Files.readAllLines(result.resolveSibling("phases.log"));
@@ -249,6 +275,92 @@ final class DesktopProbeProcess {
       failure = failure.substring(0, MAX_FAILURE_LENGTH) + "...";
     }
     return "last phase=" + phase + "; " + failure;
+  }
+
+  /** The lines that state a failure. A JSON result states it in one of two fields. */
+  private static String reasonIn(String recorded) {
+    if (recorded.startsWith("{")) {
+      JSONObject json = new JSONObject(recorded);
+      recorded =
+          Stream.of("error", "failure")
+              .filter(json::has)
+              .map(key -> key + "=" + json.get(key))
+              .collect(Collectors.joining("\n"));
+    }
+    List<String> reasons = new ArrayList<>();
+    for (String line : linesOf(recorded)) {
+      if (!FAILURE_LINE.matcher(line).lookingAt()) continue;
+      String shown = withoutValues(line);
+      reasons.add(withoutPath(shown));
+      if (!shown.equals(line)) break; // The next lines can belong to a hidden value.
+    }
+    return String.join("; ", reasons);
+  }
+
+  /**
+   * The exception of the last stack trace and its innermost cause. A probe prints its failure just
+   * before it exits.
+   */
+  private static String lastStackTraceIn(Path stderr) throws IOException {
+    if (!Files.isRegularFile(stderr)) return "";
+    String thrown = "";
+    String last = "";
+    String cause = "";
+    // The application may write bytes that are not UTF-8, which must not hide the reason.
+    for (String line : linesOf(new String(Files.readAllBytes(stderr), StandardCharsets.UTF_8))) {
+      Matcher matcher = THROWN_LINE.matcher(line);
+      if (matcher.lookingAt()) {
+        String shown = withoutValues(matcher.group(2));
+        boolean hidden = !shown.equals(matcher.group(2));
+        if (matcher.group(1) != null) {
+          if (thrown.isEmpty()) cause = shown;
+        } else if (hidden) {
+          last = shown;
+          cause = "";
+        } else {
+          thrown = shown;
+        }
+        if (hidden) break; // The next lines can belong to the hidden value.
+      } else if (line.startsWith("\tat ") && !thrown.isEmpty()) {
+        last = thrown;
+        thrown = "";
+        cause = "";
+      }
+    }
+    if (last.isEmpty()) return "";
+    if (cause.isEmpty()) return "stderr=" + withoutPath(last);
+    return "stderr=" + (namesOnly(last) ? "" : withoutPath(last) + "; cause=") + withoutPath(cause);
+  }
+
+  /** The patterns take too long, or too much of the stack, on a line of any length. */
+  private static List<String> linesOf(String text) {
+    return text.lines()
+        .map(line -> line.substring(0, Math.min(line.length(), MAX_LINE_LENGTH)))
+        .toList();
+  }
+
+  private static boolean namesOnly(String reason) {
+    return NAMES.matcher(reason).replaceAll("").isEmpty();
+  }
+
+  private static String withoutValues(String line) {
+    return COMPARED_VALUES.matcher(line).replaceFirst("<compared values hidden>");
+  }
+
+  private static String withoutPath(String line) {
+    return PATH_AND_REST.matcher(line).replaceFirst("<path>");
+  }
+
+  /**
+   * The text that the application copied, which {@code mark} tells apart. Another program can copy
+   * something at any time. Reading that as JSON, or naming it in a message, would put it in the log.
+   */
+  static String copiedText(Clipboard clipboard, String mark) throws Exception {
+    String copied = (String) clipboard.getData(DataFlavor.stringFlavor);
+    if (!copied.contains(mark)) {
+      throw new AssertionError("The clipboard does not hold what the application copied: " + mark);
+    }
+    return copied;
   }
 
   static Set<Long> protectedProcessIds(ProcessHandle current) {
