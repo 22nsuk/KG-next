@@ -4793,6 +4793,7 @@ class EngineManagerLifecycleReservationTest {
       case "restart the secondary" -> manager.reStartEngine2();
       case "switch the primary" -> manager.switchEngine(2, true);
       case "restart the primary by itself" -> restartByItself(Lizzie.leelaz);
+      case "restart the secondary by itself" -> restartByItself(Lizzie.leelaz2);
       default -> manager.reStartEngine();
     }
   }
@@ -5156,6 +5157,160 @@ class EngineManagerLifecycleReservationTest {
           () -> "still restarting, " + game,
           5);
       assertFalse(Lizzie.leelaz.isLoaded());
+    }
+  }
+
+  /** Only the restarted engine has failed. The other one has missed the move, and gets it. */
+  @ParameterizedTest
+  @CsvSource({
+    "B, starts", "B, confirms the board", "A, starts", "A, confirms the board",
+    "B, waits for the other one", "A, waits for the other one"
+  })
+  void anAutomaticRestartThatFailsLeavesTheOtherEngineInUse(
+      String restarted, String when, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      OrderedStartLeelaz engine = game.created.get(restarted);
+      OrderedStartLeelaz other = game.created.get(restarted.equals("A") ? "B" : "A");
+      String change =
+          restarted.equals("A") ? "restart the primary by itself" : "restart the secondary by itself";
+      String confirming = when.startsWith("waits") ? other.oriEnginename : restarted;
+      if (when.equals("starts")) {
+        beginWithTwoStones(game);
+        Files.createFile(GameGtpFixture.hold(game.directory, restarted));
+        Process ended = processOf(engine);
+        game.change(() -> change(game.pair.manager, change));
+        awaitCondition(() -> processOfOrNull(engine) != ended && engine.isStarted());
+      } else {
+        beginAChangeThatWaitsFor(game, change, confirming, 20_000L);
+      }
+      theUser(game, "moves");
+      processOf(engine).destroyForcibly();
+      Files.delete(GameGtpFixture.hold(game.directory, confirming));
+      awaitCondition(
+          () -> engine.isLifecycleFree() && other.isLifecycleFree(),
+          () -> "still restarting, " + game,
+          15);
+      assertFalse(engine.isLoaded());
+      assertTrue(other.isLoaded(), () -> "the other one is out of use, " + game);
+      awaitCondition(
+          () -> game.known(other).equals(PairGame.shown()),
+          () -> "another board, " + game + ", told " + game.told(other.oriEnginename, ""),
+          15);
+      if (restarted.equals("A")) {
+        assertGoesOnWithAnotherPartner(game, other);
+      } else {
+        assertAnalyzes(game);
+        assertGoesOnAnalyzing(game, 12);
+      }
+    }
+  }
+
+  /** What the primary did before the restart goes on by itself, from the board of the user. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void theGameOrTheAnalysisGoesOnWhenTheRestartOfTheSecondaryFails(
+      boolean isGame, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      OrderedStartLeelaz secondary = game.created.get("B");
+      if (isGame) {
+        game.userPlays(2, 2);
+        game.awaitAsked("A", 1);
+        game.awaitAsked("B", 1);
+        game.replies("B", "Q16");
+        game.replies("A", "Q16");
+        game.awaitEverywhere("{C17=B, Q16=W}");
+      } else {
+        beginWithTwoStones(game);
+        SwingUtilities.invokeAndWait(EngineManagerLifecycleReservationTest::theUserAnalyzes);
+        awaitAnalysesOfBoth(game, 1);
+        awaitQuiet(game, "A");
+      }
+      Path hold = Files.createFile(GameGtpFixture.hold(game.directory, "B"));
+      Process ended = processOf(secondary);
+      game.change(() -> restartByItself(secondary));
+      awaitCondition(() -> processOfOrNull(secondary) != ended && secondary.isStarted());
+      theUser(game, "moves");
+      int analyzed = game.told("A", "kata-analyze").size();
+      processOf(secondary).destroyForcibly();
+      Files.delete(hold);
+      if (isGame) {
+        game.awaitAsked("A", 2);
+        game.replies("A", "D4");
+        game.awaitEverywhere("{C17=B, D4=W, K10=B, Q16=W}");
+        assertEquals(2, game.timesAsked("A"));
+      } else {
+        awaitAnalyses(game, "A", analyzed + 1);
+        game.awaitEverywhere("{C17=B, D16=W, K10=B}");
+      }
+    }
+  }
+
+  /** Nobody knows which board it has, so it is as good as the one that has ended. */
+  @Test
+  void theOtherEngineOfAFailedRestartIsNotUsedIfItRefusesTheBoard(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      OrderedStartLeelaz engine =
+          beginAChangeThatWaitsFor(game, "restart the secondary by itself", "B", 20_000L);
+      Leelaz primary = Lizzie.leelaz;
+      refuseTheBoard(game, "A");
+      theUser(game, "moves");
+      int analyzed = game.told("A", "kata-analyze").size();
+      processOf(engine).destroyForcibly();
+      Files.delete(GameGtpFixture.hold(game.directory, "B"));
+      awaitCondition(() -> !primary.isLoaded(), () -> "still in use, " + game, 15);
+      assertEquals(analyzed, game.told("A", "kata-analyze").size());
+    }
+  }
+
+  /** The restarted engine has the board or will have it, whatever becomes of the other one. */
+  @ParameterizedTest
+  @CsvSource({
+    "A, dies", "A, is turned off", "B, dies", "B, is turned off", "B, does not reply",
+    "starts, dies", "starts, is turned off"
+  })
+  void anAutomaticRestartGoesOnWithoutTheOtherEngine(
+      String waitsFor, String how, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      OrderedStartLeelaz primary = game.created.get("A");
+      Leelaz secondary = Lizzie.leelaz2;
+      String confirming = waitsFor.equals("starts") ? "A" : waitsFor;
+      Path hold = GameGtpFixture.hold(game.directory, confirming);
+      if (waitsFor.equals("starts")) {
+        beginWithTwoStones(game);
+        Files.createFile(hold);
+        Process ended = processOf(primary);
+        game.change(() -> change(game.pair.manager, "restart the primary by itself"));
+        awaitCondition(() -> processOfOrNull(primary) != ended && primary.isStarted());
+      } else {
+        long limit = how.equals("does not reply") ? 3000L : 20_000L;
+        beginAChangeThatWaitsFor(game, "restart the primary by itself", confirming, limit);
+      }
+      theUser(game, "moves");
+      if (!how.equals("does not reply")) end(game, secondary, how);
+      if (!confirming.equals("B")) Files.delete(hold);
+      awaitCondition(
+          () -> primary.isLifecycleFree() && secondary.isLifecycleFree(),
+          () -> "still restarting, " + game,
+          15);
+      Files.deleteIfExists(hold);
+      assertFalse(secondary.isLoaded() && secondary.isStarted());
+      assertTrue(primary.isLoaded(), () -> "the restarted one is out of use, " + game);
+      awaitCondition(
+          () -> game.known(primary).equals(PairGame.shown()),
+          () -> "another board, " + game + ", told " + game.told("A", ""),
+          15);
+      assertAnalyzes(game);
+      assertGoesOnAnalyzing(game, 12);
+    }
+  }
+
+  private static Process processOfOrNull(Leelaz engine) {
+    try {
+      return processOf(engine);
+    } catch (ReflectiveOperationException failure) {
+      throw new AssertionError(failure);
     }
   }
 

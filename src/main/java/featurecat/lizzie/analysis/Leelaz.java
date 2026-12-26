@@ -20177,6 +20177,11 @@ public class Leelaz {
           endBoardSynchronization();
           return;
         }
+        if (pendingRound.mirror() != null && mirrorInUse() == null) {
+          synchronized (board) {
+            pendingRound = captureCatchUpRound();
+          }
+        }
         while (true) {
           if (Lizzie.board != board) {
             throw new IllegalStateException("Automatic restart Board changed during convergence");
@@ -20215,7 +20220,7 @@ public class Leelaz {
               Leelaz.this,
               board,
               owner,
-              frozenMirror,
+              mirrorInUse(),
               historyTarget,
               komi,
               Movelist.copyList(board.getMoveList()),
@@ -20282,7 +20287,8 @@ public class Leelaz {
       }
       Throwable settlementFailure = null;
       try {
-        failCapturedEndpointsClosed();
+        isLoaded = false;
+        bringMirrorToTheBoard();
         markLifecycleBoardSynchronizationFailed(
             detail, preserveUnrestoredState || engineStateUnrestored);
       } catch (RuntimeException | Error failure) {
@@ -20317,12 +20323,8 @@ public class Leelaz {
       }
       Throwable settlementFailure = null;
       try {
-        if (current == AutomaticRestartState.STARTING && removedFromCatalog) {
-          // Nothing was sent to the mirror yet, so it stays usable.
-          isLoaded = false;
-        } else {
-          failCapturedEndpointsClosed();
-        }
+        isLoaded = false;
+        bringMirrorToTheBoard();
         markLifecycleBoardSynchronizationFailed(
             detail, preserveUnrestoredState || engineStateUnrestored);
       } catch (RuntimeException | Error failure) {
@@ -20335,11 +20337,27 @@ public class Leelaz {
       return settlementFailure;
     }
 
-    private void failCapturedEndpointsClosed() {
-      isLoaded = false;
-      if (frozenMirror != null) {
-        frozenMirror.isLoaded = false;
-      }
+    /**
+     * The mirror has not failed, but may lack what the user did meanwhile or have half of the board
+     * that this has sent. It confirms the board alone, and is asked for no move before that.
+     */
+    private void bringMirrorToTheBoard() {
+      if (board == null || mirrorInUse() == null) return;
+      frozenMirror.beginMissedMoveRestore();
+      completionClaim.runAfterEndpointRelease(
+          () ->
+              board.resendMoveToEachEngine(
+                  frozenMirror,
+                  null,
+                  confirmed ->
+                      AwaitedEngineMove.missedMoveRestoreEnded(frozenMirror, confirmed)));
+    }
+
+    /** The mirror, unless it has ended or did not get the board: this goes on without it then. */
+    private Leelaz mirrorInUse() {
+      return frozenMirror == null || frozenMirror.hasEnded() || !frozenMirror.isLoaded()
+          ? null
+          : frozenMirror;
     }
 
     /** Ends this restart because its engine's entry was removed. */
@@ -20621,7 +20639,7 @@ public class Leelaz {
         Runnable ownedSuccess = () -> runAsCompletionFenceOwner(onSuccess);
         Consumer<String> ownedFailure =
             detail -> runAsCompletionFenceOwner(() -> onFailure.accept(detail));
-        if (capturedMirror == null) {
+        if (capturedMirror == null || (restart != null && restart.mirrorInUse() == null)) {
           // Preserve the single-engine override seam; the production two-argument method delegates
           // to the paired implementation, while controlled/fake engines may provide their own
           // exact final-fence implementation here.
@@ -25121,7 +25139,9 @@ public class Leelaz {
 
     /** {@code failed} is the engine that could not confirm the board, null if its time was up. */
     private void settleFailure(String detail, RestoreEndpointDependency failed) {
-      if (mirror == null || ownClaim != null || authority.lineage.superseded) {
+      if (mirror == null
+          || (ownClaim != null && ownClaim.restart == null)
+          || authority.lineage.superseded) {
         endWithFailure(detail, failed);
         return;
       }
@@ -25131,7 +25151,10 @@ public class Leelaz {
           && !mirror.isConfirmed(mirrorLegConfirmed.get())) failed = mirror;
       if (failed == mirror && !hasFailed(authority)) {
         goOnWithoutMirror(detail);
-      } else if (endWithFailure(detail, failed) && failed == authority && !hasFailed(mirror)) {
+      } else if (endWithFailure(detail, failed)
+          && ownClaim == null // An automatic restart brings the board to the other one itself.
+          && failed == authority
+          && !hasFailed(mirror)) {
         new BoardSynchronizationConfirmation(
                 this,
                 mirror,
