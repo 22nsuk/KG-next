@@ -6095,6 +6095,8 @@ public class Leelaz {
     private final List<StartupCommandDelivery> startupCommandDeliveries = new ArrayList<>();
     private int runtimeUiPresentationsInProgress;
     private AnalysisStateLineage queuedAnalysisStateLineage;
+    /** Whether the user knows that this process did not get the board, and is no longer in use. */
+    private final AtomicBoolean lostItsBoard = new AtomicBoolean();
     private Throwable terminalFailure;
     private volatile boolean stdoutEnded;
     private volatile String unsupportedEngineReason;
@@ -8762,11 +8764,6 @@ public class Leelaz {
   }
 
   private void parseLine(String line, Object sourceEngineIncarnation) {
-    if (line != null
-        && line.startsWith("play")
-        && sourceEngineIncarnation instanceof ReaderStreamBinding thinking) {
-      thinking.moveRequestEnded();
-    }
     EngineManager.EngineGameOwnerTransaction engineGameStartupTransactionAtParse =
         engineGameStartupTransactionForLine(line, sourceEngineIncarnation);
     if (engineGameStartupTransactionAtParse != null
@@ -11198,6 +11195,8 @@ public class Leelaz {
           return;
         }
         lineInProgress = true;
+        // Even if nobody wants the move any more, the engine now goes on to what follows it.
+        if (line.startsWith("play")) binding.moveRequestEnded();
         rememberSharedLine(recentStdoutLines, binding.diagnosticVisibility.engineOutput(line));
         if (dispatchMoveFocusLine(binding, line)) {
           lineInProgress = false;
@@ -13465,8 +13464,11 @@ public class Leelaz {
               failure ->
                   mirroredEngine.cancelPairedOrdinaryCommandBeforeOutputWrite(
                       mirrorCommand, failure));
-          mirrorCommand.installInternalSendFailureHandler(
-              failure -> cancelPairedOrdinaryCommandBeforeOutputWrite(primaryCommand, failure));
+          // An analysis leaves the board alone, so that of the primary does without the other one.
+          if (!isOrdinaryPositionAnalysisCommand(command)) {
+            mirrorCommand.installInternalSendFailureHandler(
+                failure -> cancelPairedOrdinaryCommandBeforeOutputWrite(primaryCommand, failure));
+          }
           recordAdmittedPda(admittedPda, effects);
           mirroredEngine.recordAdmittedPda(admittedPda, mirroredEffects);
           return true;
@@ -14466,10 +14468,10 @@ public class Leelaz {
 
   Leelaz resolveLoadSgfMirrorEngine() {
     Leelaz other = otherEngineInFront();
-    return other == null || other.hasEnded() ? null : other;
+    return other == null || other.hasEnded() ? null : gtpCapableRestoreMirror(this, other);
   }
 
-  /** The engine in front beside this one, even if it has ended. */
+  /** The engine in front beside this one, even if it has ended or has lost its board. */
   private Leelaz otherEngineInFront() {
     if (Lizzie.config == null || !Lizzie.config.isDoubleEngineMode()) {
       return null;
@@ -14481,7 +14483,7 @@ public class Leelaz {
     }
     Leelaz other =
         this == primaryEngine ? secondaryEngine : this == secondaryEngine ? primaryEngine : null;
-    return gtpCapableRestoreMirror(this, other);
+    return other != null && hasGtpCapability() && other.hasGtpCapability() ? other : null;
   }
 
   /** The engine in front beside this one that has to follow the board with it, or null. */
@@ -14505,6 +14507,9 @@ public class Leelaz {
     if (!source.hasGtpCapability() || !candidate.hasGtpCapability()) {
       return null;
     }
+    // Every restore would wait for it again, until it has a new process.
+    ReaderStreamBinding binding = candidate.readerStreamBinding;
+    if (binding != null && binding.lostItsBoard.get()) return null;
     return candidate;
   }
 
@@ -19710,6 +19715,9 @@ public class Leelaz {
     }
   }
 
+  /** The user has opened a record whose rules the engines do not take, and is asked elsewhere. */
+  private static final class RulesLeftToRecordException extends RuntimeException {}
+
   /**
    * One immutable automatic-restart restore round: route, admission and Board frame move together.
    */
@@ -19728,6 +19736,7 @@ public class Leelaz {
     private final boolean resumePonder;
     private final EngineManager.BoardFrame capturedFrame;
     private final AtomicBoolean rootReplayExecuted = new AtomicBoolean(false);
+    private volatile boolean followsConfirmedBoard;
 
     private AutomaticRestartRound(
         Leelaz target,
@@ -19834,6 +19843,7 @@ public class Leelaz {
         if (!capturedRulesFrameIsCurrent()) {
           return false;
         }
+        if (userAlreadyAcceptedRules(rulesTarget)) return true;
         if (Lizzie.frame != null
             && Lizzie.frame.requestLifecycleRulesOverride(
                 rulesTarget,
@@ -19853,6 +19863,7 @@ public class Leelaz {
           if (!capturedRulesFrameIsCurrent()) {
             return false;
           }
+          if (userAlreadyAcceptedRules(rulesTarget)) return true;
           if (Lizzie.frame != null
               && Lizzie.frame.requestLifecycleRulesOverride(
                   rulesTarget,
@@ -19867,6 +19878,20 @@ public class Leelaz {
         }
       }
       return true;
+    }
+
+    /**
+     * Once the engines have confirmed a board, only what the user does meanwhile brings other rules.
+     * Whoever opens a record asks about them, so that the user is asked once.
+     */
+    private boolean userAlreadyAcceptedRules(BoardHistoryList.SessionRulesTarget rulesTarget) {
+      if (!followsConfirmedBoard) return false;
+      if (board
+          .getHistory()
+          .permitsAnalysisWithCurrentRules(
+              rulesTarget, rulesPrimary, rulesPrimaryGeneration, rulesMirror)) return true;
+      if (board.isEngineAlignmentPending()) throw new RulesLeftToRecordException();
+      return false;
     }
 
     private boolean capturedRulesFrameIsCurrent() {
@@ -19966,6 +19991,7 @@ public class Leelaz {
     private final AtomicBoolean barriersEnded = new AtomicBoolean(false);
     private final AtomicBoolean completionNotified = new AtomicBoolean(false);
     private boolean deferResumeUntilCompletion;
+    private volatile boolean confirmedABoard;
     private ReaderStreamBinding restartedBinding;
     private AutomaticRestartRound pendingRound;
     private ExclusiveGtpLifecycleReservation roundReservation;
@@ -20088,6 +20114,7 @@ public class Leelaz {
         }
         barriersEnded.set(false);
         beginBoardSynchronization();
+        confirmedABoard = true;
         pendingRound = captureCatchUpRound();
         return true;
       }
@@ -20099,6 +20126,11 @@ public class Leelaz {
         converge();
         completionClaim.continueBoardSynchronizationAttempt(
             this::completeOnTheCurrentBoard, this::failFence);
+      } catch (RulesLeftToRecordException left) {
+        // The engines keep the board that they confirmed, and analyze nothing until the record that
+        // the user has opened reaches them.
+        endBoardSynchronization();
+        completionClaim.completeSuccess(this::completeAfterFence, this::failAfterFence);
       } catch (RuntimeException | Error failure) {
         failCatchUp(failure);
       }
@@ -20154,15 +20186,18 @@ public class Leelaz {
           history == null || history.getGameInfo() == null
               ? null
               : history.getGameInfo().getKomi();
-      return AutomaticRestartRound.captureWithMirror(
-          Leelaz.this,
-          board,
-          owner,
-          frozenMirror,
-          historyTarget,
-          komi,
-          Movelist.copyList(board.getMoveList()),
-          resumePonder);
+      AutomaticRestartRound round =
+          AutomaticRestartRound.captureWithMirror(
+              Leelaz.this,
+              board,
+              owner,
+              frozenMirror,
+              historyTarget,
+              komi,
+              Movelist.copyList(board.getMoveList()),
+              resumePonder);
+      round.followsConfirmedBoard = confirmedABoard;
+      return round;
     }
 
     private void acquireRoundReservation() {
@@ -24554,7 +24589,9 @@ public class Leelaz {
               false,
               onConfirmed,
               detail -> {
-                failLineages();
+                // The board of the other engine is as good as what that one still replies.
+                authority.lineage.fail();
+                finishConfirmation(null);
                 if (onFailure != null) onFailure.accept(detail);
               })
           .start();
@@ -24717,16 +24754,26 @@ public class Leelaz {
         BoardSynchronizationConfirmation replaced,
         RestoreEndpointDependency authority,
         RestoreEndpointDependency mirror) {
+      this(replaced, authority, mirror, replaced.onSuccess, replaced.onFailure);
+      beforeOutcome = replaced.beforeOutcome;
+    }
+
+    /** Goes on in the time of its own that each board has to be confirmed. */
+    private BoardSynchronizationConfirmation(
+        BoardSynchronizationConfirmation replaced,
+        RestoreEndpointDependency authority,
+        RestoreEndpointDependency mirror,
+        Runnable onSuccess,
+        Consumer<String> onFailure) {
       this.authority = authority;
       this.mirror = mirror;
+      this.onSuccess = onSuccess;
+      this.onFailure = onFailure;
       waitForRestoreOwners = replaced.waitForRestoreOwners;
-      onSuccess = replaced.onSuccess;
-      onFailure = replaced.onFailure;
       mirrorResponseHandler =
           mirror == null ? null : (BoardSynchronizationResponseHandler) this::onMirrorResponse;
       restartReceipt = replaced.restartReceipt;
       ownClaim = replaced.ownClaim;
-      beforeOutcome = replaced.beforeOutcome;
       isChange = replaced.isChange;
       giveUpAfter = replaced.giveUpAfter;
       isOtherChangedLater = replaced.isOtherChangedLater;
@@ -24757,7 +24804,7 @@ public class Leelaz {
           new TimerTask() {
             @Override
             public void run() {
-              settleFailure("board synchronization response timeout");
+              settleFailure("board synchronization response timeout", null);
             }
           };
       try {
@@ -24772,7 +24819,7 @@ public class Leelaz {
             false,
             authority.binding);
       } catch (RuntimeException ex) {
-        settleFailure(ex.getMessage());
+        settleFailure(ex.getMessage(), authority);
         return;
       }
       if (mirror != null && !settled.get()) {
@@ -24788,7 +24835,7 @@ public class Leelaz {
               false,
               mirror.binding);
         } catch (RuntimeException ex) {
-          settleFailure(ex.getMessage());
+          settleFailure(ex.getMessage(), mirror);
           return;
         }
       }
@@ -24833,12 +24880,13 @@ public class Leelaz {
                             || wasEndedByUser(authority)
                             || (mirror != null && wasEndedByUser(mirror))
                         ? BOARD_NO_LONGER_AWAITED
-                        : "the engine ended before it confirmed the board");
+                        : "the engine ended before it confirmed the board",
+                    authority.hasEnded() ? authority : mirror);
               } else if (System.nanoTime() - replyExpectedBy >= 0
                   && authority.engine.timeToReply(authority.binding, since, limit) <= 0
                   && (mirror == null
                       || mirror.engine.timeToReply(mirror.binding, since, limit) <= 0)) {
-                settleFailure("board synchronization response timeout");
+                settleFailure("board synchronization response timeout", null);
               }
             }
           };
@@ -24865,7 +24913,7 @@ public class Leelaz {
             new TimerTask() {
               @Override
               public void run() {
-                settleFailure(BOARD_NO_LONGER_AWAITED);
+                settleFailure(BOARD_NO_LONGER_AWAITED, null);
               }
             },
             0L);
@@ -24880,7 +24928,8 @@ public class Leelaz {
       }
       if (authority.engine.isCurrentCommandResponseError()) {
         settleFailure(
-            "board synchronization failed: " + authority.engine.commandResponse.get().sharedLine());
+            "board synchronization failed: " + authority.engine.commandResponse.get().sharedLine(),
+            authority);
         return;
       }
       authorityLegConfirmed.set(true);
@@ -24893,7 +24942,8 @@ public class Leelaz {
       }
       if (mirror.engine.isCurrentCommandResponseError()) {
         settleFailure(
-            "board synchronization failed: " + mirror.engine.commandResponse.get().sharedLine());
+            "board synchronization failed: " + mirror.engine.commandResponse.get().sharedLine(),
+            mirror);
         return;
       }
       mirrorLegConfirmed.set(true);
@@ -24906,7 +24956,9 @@ public class Leelaz {
       }
       String dependencyFailure = dependencyFailure();
       if (dependencyFailure != null) {
-        if (!follow() && !awaitsAnotherRestore()) settleFailure(dependencyFailure);
+        if (!follow() && !awaitsAnotherRestore()) {
+          settleFailure(dependencyFailure, hasFailed(authority) ? authority : mirror);
+        }
         return;
       }
       beforeBoardSynchronizationReadinessForTest();
@@ -24958,10 +25010,11 @@ public class Leelaz {
     /**
      * A restore gives up when the board goes on or when the engines are taken, and the next one
      * brings the board. Nobody tells of that one, so this looks for it until the time to confirm
-     * the board is over.
+     * the board is over. There is none for an automatic restart, as its engines take only its own.
      */
     private boolean awaitsAnotherRestore() {
-      if (!isChange || authority.hasEnded() || (mirror != null && mirror.hasEnded())) return false;
+      if (!isChange || ownClaim != null) return false;
+      if (authority.hasEnded() || (mirror != null && mirror.hasEnded())) return false;
       if (!authority.lineage.givenUp && (mirror == null || !mirror.lineage.givenUp)) {
         return false;
       }
@@ -24998,7 +25051,8 @@ public class Leelaz {
                     restartReceipt,
                     ownClaim == null ? start : () -> ownClaim.runAsCompletionFenceOwner(start));
               } catch (RuntimeException | Error failure) {
-                settleFailure(safeFailureDetail(failure, "board synchronization failed to go on"));
+                settleFailure(
+                    safeFailureDetail(failure, "board synchronization failed to go on"), null);
                 throw failure;
               }
             }
@@ -25023,29 +25077,94 @@ public class Leelaz {
     }
 
     private void onSendFailure(RuntimeException failure) {
-      settleFailure(failure == null ? "board synchronization send failed" : failure.getMessage());
+      settleFailure(
+          failure == null ? "board synchronization send failed" : failure.getMessage(), authority);
     }
 
     private void onMirrorSendFailure(RuntimeException failure) {
       settleFailure(
-          failure == null ? "board synchronization mirror send failed" : failure.getMessage());
+          failure == null ? "board synchronization mirror send failed" : failure.getMessage(),
+          mirror);
     }
 
-    private void settleFailure(String detail) {
-      if (!settled.compareAndSet(false, true)) {
+    /** {@code failed} is the engine that could not confirm the board, null if its time was up. */
+    private void settleFailure(String detail, RestoreEndpointDependency failed) {
+      if (mirror == null || ownClaim != null || authority.lineage.superseded) {
+        endWithFailure(detail, failed);
         return;
+      }
+      // Each engine has the board or not, whatever becomes of the other one.
+      if (failed == null
+          && authority.isConfirmed(authorityLegConfirmed.get())
+          && !mirror.isConfirmed(mirrorLegConfirmed.get())) failed = mirror;
+      if (failed == mirror && !hasFailed(authority)) {
+        goOnWithoutMirror(detail);
+      } else if (endWithFailure(detail, failed) && failed == authority && !hasFailed(mirror)) {
+        new BoardSynchronizationConfirmation(
+                this,
+                mirror,
+                null,
+                null,
+                late -> {
+                  if (losesItsBoard(mirror)) tellOfLostBoard(mirror, late);
+                })
+            .startOnItsTimer();
+      }
+    }
+
+    /** The engine that this is for can still have the board, and is all that its owner needs. */
+    private void goOnWithoutMirror(String detail) {
+      if (!settled.compareAndSet(false, true)) return;
+      BoardSynchronizationConfirmation next =
+          new BoardSynchronizationConfirmation(this, authority, null);
+      beforeOutcome = null;
+      cancelTimeout();
+      boolean isNews = false;
+      try {
+        if (mirrorLegDispatched.get()) {
+          mirror.engine.retireTimedOutNormalCommand(mirrorResponseHandler);
+        }
+        // At once, or a restore that begins in between waits for it again.
+        synchronized (mirror.engine.engineArbitrationLock()) {
+          isNews = losesItsBoard(mirror);
+          mirror.markUnavailableIfCurrent();
+        }
+      } finally {
+        next.startOnItsTimer();
+      }
+      if (isNews) tellOfLostBoard(mirror, detail);
+    }
+
+    /** Once for each process; not if the user ended it, or if it was sent another board. */
+    private boolean losesItsBoard(RestoreEndpointDependency endpoint) {
+      return !wasEndedByUser(endpoint)
+          && !endpoint.isReplaced()
+          && endpoint.binding.lostItsBoard.compareAndSet(false, true);
+    }
+
+    private static void tellOfLostBoard(RestoreEndpointDependency endpoint, String detail) {
+      EngineManager manager = Lizzie.engineManager;
+      if (manager != null) manager.engineLostItsBoard(endpoint.engine, detail);
+    }
+
+    private boolean endWithFailure(String detail, RestoreEndpointDependency failed) {
+      if (!settled.compareAndSet(false, true)) {
+        return false;
       }
       cancelTimeout();
       try {
         retireDispatchedLegs();
       } finally {
-        if (!BOARD_NO_LONGER_AWAITED.equals(detail)) markUnconfirmedCapturedEndpointsUnavailable();
+        if (!BOARD_NO_LONGER_AWAITED.equals(detail)) {
+          markUnconfirmedCapturedEndpointsUnavailable(failed);
+        }
         try {
           runFailure(detail);
         } finally {
           AwaitedEngineMove.boardWasSent(authority.engine);
         }
       }
+      return true;
     }
 
     private void retireDispatchedLegs() {
@@ -25057,14 +25176,22 @@ public class Leelaz {
       }
     }
 
-    private void markUnconfirmedCapturedEndpointsUnavailable() {
+    /** An engine that still had time to confirm the board does not go with the one that failed. */
+    private void markUnconfirmedCapturedEndpointsUnavailable(RestoreEndpointDependency failed) {
       if (authority.lineage.superseded) return;
-      if (!authority.isConfirmed(authorityLegConfirmed.get())) {
+      if ((failed != mirror || mirror == null || hasFailed(authority))
+          && !authority.isConfirmed(authorityLegConfirmed.get())) {
         authority.markUnavailableIfCurrent();
       }
-      if (mirror != null && !mirror.isConfirmed(mirrorLegConfirmed.get())) {
+      if (mirror != null
+          && (failed != authority || hasFailed(mirror))
+          && !mirror.isConfirmed(mirrorLegConfirmed.get())) {
         mirror.markUnavailableIfCurrent();
       }
+    }
+
+    private static boolean hasFailed(RestoreEndpointDependency endpoint) {
+      return !endpoint.isCurrent() || endpoint.lineage.isFailed();
     }
 
     private void runFailure(String detail) {
