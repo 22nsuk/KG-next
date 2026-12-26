@@ -1027,10 +1027,13 @@ class EngineManagerLifecycleReservationTest {
       Leelaz engine = Lizzie.leelaz;
       if (refused) Files.createFile(GameGtpFixture.refusal(game.directory, "A"));
       game.userPlays(2, 2);
-      game.awaitAsked("A", 1);
       if (refused) {
-        awaitCondition(() -> engine.unansweredMove == null, () -> "no answer, " + game, 15);
-      }
+        // If its start ends only now, the engine is asked once more, and refuses again.
+        awaitCondition(
+            () -> game.timesAsked("A") > 0 && engine.unansweredMove == null,
+            () -> "no answer, " + game,
+            15);
+      } else game.awaitAsked("A", 1);
       SwingUtilities.invokeAndWait(() -> Lizzie.board.pass());
       if (!refused) game.replies("A", "D4");
       awaitCondition(() -> !game.told("A", "play W pass").isEmpty(), () -> "not told, " + game, 15);
@@ -6063,8 +6066,13 @@ class EngineManagerLifecycleReservationTest {
       long seconds)
       throws InterruptedException {
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
-    while (!condition.getAsBoolean() && System.nanoTime() < deadline) Thread.sleep(5L);
-    assertTrue(condition.getAsBoolean(), failure);
+    // Not looked at again once it was met, as it need not last.
+    boolean met = condition.getAsBoolean();
+    while (!met && System.nanoTime() < deadline) {
+      Thread.sleep(5L);
+      met = condition.getAsBoolean();
+    }
+    assertTrue(met, failure);
   }
 
   @ParameterizedTest
