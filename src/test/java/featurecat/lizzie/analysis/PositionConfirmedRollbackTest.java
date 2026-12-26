@@ -2977,6 +2977,7 @@ class PositionConfirmedRollbackTest {
                   command.startsWith("loadsgf") && !loads.get()
                       ? null
                       : ExactSnapshotRestoreProtocolFixture.Response.success());
+      ExactSnapshotRestoreProtocolFixture.Transport secondary = run(Lizzie.leelaz2);
       harness.board.getHistory().publishExternalRules("Unsupported");
       AtomicInteger ran = new AtomicInteger();
       importRecord(harness, ran::incrementAndGet);
@@ -2985,7 +2986,13 @@ class PositionConfirmedRollbackTest {
       for (int i = 0; i < changes.size(); i++) {
         String load = awaitRawCommand(primary, "loadsgf", i);
         assertEquals(i + 1, payloadCount(primary, "loadsgf"));
-        changeSecondary(changes.get(i));
+        if (changes.get(i).equals("has just died")) {
+          // The import waits longer than this test for a reply that the secondary still owes.
+          awaitRawCommand(secondary, "loadsgf", 0);
+          secondary.awaitResponses();
+        }
+        ExactSnapshotRestoreProtocolFixture.Transport output = changeSecondary(changes.get(i));
+        if (output != null) secondary = output;
         loads.set(i == changes.size() - 1);
         acknowledge(harness.engine, load);
       }
