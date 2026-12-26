@@ -4789,7 +4789,7 @@ public class EngineManager {
     }
     cancelBenchmarks();
     for (Leelaz engine : withRemovedEngines(catalog)) {
-      if (!engine.isStarted() && !engine.isBenchmark()) continue;
+      if (!engine.isStartedOrClosing() && !engine.isBenchmark()) continue;
       if (catalog != engineList || !isSavedGeneration(generation)) return false;
       try {
         engine.forceQuit();
@@ -4824,7 +4824,7 @@ public class EngineManager {
     cancelBenchmarks();
     for (Leelaz engine : withRemovedEngines(catalog)) {
       // A stop that is under way clears the flag before it ends the process.
-      if (engine.isStarted() || engine.isBenchmark() || removedEngines.contains(engine)) {
+      if (engine.isStartedOrClosing() || engine.isBenchmark() || removedEngines.contains(engine)) {
         try {
           engine.forceQuit();
         } catch (Exception ignored) {
@@ -4878,7 +4878,7 @@ public class EngineManager {
             currentEngineNo2 = -1;
           }
         }
-        if (engine.isStarted()) engine.forceQuit();
+        if (engine.isStartedOrClosing()) engine.forceQuit();
         // Not earlier: closing the application meanwhile must still find it.
         removedEngines.remove(engine);
       } catch (RuntimeException | Error failure) {
@@ -5053,7 +5053,7 @@ public class EngineManager {
     if (rejectWhileCatalogWaits(true) || !canUseCatalog(catalog)) return false;
     for (Leelaz engine : withRemovedEngines(catalog)) {
       if (!canUseCatalog(catalog)) return true;
-      if (engine.isStarted() || engine.isBenchmark()) {
+      if (engine.isStartedOrClosing() || engine.isBenchmark()) {
         if (engine != Lizzie.leelaz)
           try {
             engine.forceQuit();
@@ -5112,7 +5112,7 @@ public class EngineManager {
       }
       if (currentForegroundEngine == null || currentForegroundEngine != Lizzie.leelaz
           || awaitsSavedCatalog()) return;
-      if (currentForegroundEngine.isStarted()) currentForegroundEngine.forceQuit();
+      if (currentForegroundEngine.isStartedOrClosing()) currentForegroundEngine.forceQuit();
       currentEngineNo = -1;
       isEmpty = true;
       Lizzie.leelaz.isLoaded = true;
