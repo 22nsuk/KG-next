@@ -5384,6 +5384,8 @@ public class Board {
         restore = pendingAlignment;
       }
     }
+    // The record can bring analysis, and an update of the replaced one stops here.
+    setMovelistAll();
     notifyReadBoardHistoryOverwritten();
     scheduleOnlineRestore(restore, true);
   }
