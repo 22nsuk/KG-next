@@ -1,11 +1,17 @@
 package featurecat.lizzie.gui;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertLinesMatch;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -13,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
@@ -152,7 +159,18 @@ class DesktopProbeProcessTest {
   @CsvSource({
     "json-failure, 'error=org.json.JSONException: No number at <path>'",
     "plain-failure, 'failed: java.lang.AssertionError: No dialog'",
-    "printed-failure, 'stderr=java.lang.IllegalStateException: No window for <path>'"
+    "printed-failure, 'stderr=java.lang.IllegalStateException: No window for <path>;"
+        + " cause=java.io.IOException: No reply'",
+    "thread-failure, 'stderr=java.lang.IllegalStateException: No window'",
+    "cut-json-failure, 'stderr=java.lang.IllegalStateException: No window'",
+    "json-wrapped-failure, 'error=java.lang.reflect.InvocationTargetException;"
+        + " stderr=java.lang.IllegalStateException: No window'",
+    "plain-wrapped-failure, 'failure=java.lang.AssertionError:"
+        + " java.lang.reflect.InvocationTargetException; stderr=java.lang.IllegalStateException:"
+        + " No window'",
+    "separate-wrapped-failure, 'failure.class=java.lang.reflect.InvocationTargetException;"
+        + " failure.message=null; stderr=java.lang.IllegalStateException: No window'",
+    "printed-wrapped-failure, 'stderr=java.lang.IllegalStateException: No window'"
   })
   void failedChildReportsAReasonInTheFormItWasRecorded(String mode, String reason) {
     AssertionError failed =
@@ -162,6 +180,43 @@ class DesktopProbeProcessTest {
 
     assertEquals(
         "last phase=launch; " + reason, failed.getMessage().lines().skip(1).findFirst().get());
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "json text, 'error=%s: the copy must stay ==> <compared values hidden>'",
+    "plain text, 'failure=%s: the copy must stay ==> <compared values hidden>'",
+    "separate text, 'failure.class=%s; failure.message=the copy must stay ==>"
+        + " <compared values hidden>'",
+    "printed text, 'stderr=%s: the copy must stay ==> <compared values hidden>'",
+    "json-wrapped text, 'error=java.lang.reflect.InvocationTargetException; stderr=%s:"
+        + " the copy must stay ==> <compared values hidden>'",
+    "json same-text, 'error=%s: <compared values hidden>'",
+    "json absent-text, 'error=%s: <compared values hidden>'",
+    "json array, 'error=%s: array contents differ at index [0], <compared values hidden>'",
+    "json lines, 'error=%s: <compared values hidden>'",
+    "json number-text, 'error=%s: <compared values hidden>'",
+    "json flag, 'error=%s: the copy must stay ==> expected: <true> but was: <false>'",
+    "json number, 'error=%s: expected: <1> but was: <-2.5>'",
+    "json absent, 'error=%s: expected: not <null>'",
+    "json exception, 'error=%s: Unexpected exception type thrown, expected: <java.io.IOException>"
+        + " but was: <java.lang.IllegalStateException>'"
+  })
+  void failedChildReportsAComparisonWithoutTheComparedText(String comparison, String reason) {
+    String[] formAndKind = comparison.split(" ");
+    AssertionError failed =
+        assertThrows(
+            AssertionError.class,
+            () ->
+                DesktopProbeProcess.run(
+                    Fixture.class,
+                    "compared",
+                    List.of(),
+                    List.of("compared", formAndKind[0], formAndKind[1])));
+
+    assertEquals(
+        "last phase=launch; " + reason.formatted("org.opentest4j.AssertionFailedError"),
+        failed.getMessage().lines().skip(1).collect(Collectors.joining("\n")));
   }
 
   @Test
@@ -341,8 +396,18 @@ class DesktopProbeProcessTest {
         Files.writeString(Path.of(args[3]), System.getenv(args[1]));
         return;
       }
+      if ("compared".equals(args[0])) {
+        try {
+          compare(args[2]);
+        } catch (Throwable failure) {
+          fail(args[1], failure, Path.of(args[4]));
+        }
+      }
       Path work = Path.of(args[1]);
       Path result = Path.of(args[2]);
+      if (args[0].endsWith("-wrapped-failure")) {
+        fail(args[0].replace("-failure", ""), new IllegalStateException("No window"), result);
+      }
       if ("slow-stages".equals(args[0])) {
         // Controlled startup and verification work, each below 5s but together above it.
         Thread.sleep(3000);
@@ -387,10 +452,18 @@ class DesktopProbeProcessTest {
       if ("printed-failure".equals(args[0])) {
         new java.io.IOException("An earlier warning").printStackTrace();
         new IllegalStateException(
-                "No window for /home/some one/a.sgf\nsecond line", new RuntimeException("cause"))
+                "No window for /home/some one/a.sgf\nsecond line",
+                new RuntimeException("Not sent", new IOException("No reply")))
             .printStackTrace();
         System.err.println("java.lang.Error: not a stack trace");
         System.exit(1);
+      }
+      if ("thread-failure".equals(args[0])) {
+        throw new IllegalStateException("No window");
+      }
+      if ("cut-json-failure".equals(args[0])) {
+        Files.writeString(result, "{\n  \"error\": \"java.lang.Ill");
+        fail("printed", new IllegalStateException("No window"), result);
       }
       if ("unreadable-failure".equals(args[0])) {
         DesktopProbeProcess.phase(result, "dialog");
@@ -432,6 +505,54 @@ class DesktopProbeProcessTest {
           () -> {
             while (true) java.util.concurrent.locks.LockSupport.park();
           });
+    }
+
+    private static void compare(String kind) throws Exception {
+      // Looks like the end of a value, another record, another trace and its cause.
+      String copied =
+          "a> b\nerror=copied\njava.lang.Error: copied\n\tat copied\nCaused by: java.lang.Error: copied";
+      switch (kind) {
+        case "text" -> assertEquals("unchanged", copied, "the copy must stay");
+        case "same-text" -> assertNotEquals(copied, copied);
+        case "absent-text" -> assertNull(copied);
+        case "array" -> assertArrayEquals(new String[] {"unchanged"}, new String[] {copied});
+        case "lines" -> assertLinesMatch(List.of("unchanged"), List.of(copied));
+        case "number-text" -> assertEquals("unchanged", "123456");
+        case "flag" -> assertTrue(false, "the copy must stay");
+        case "number" -> assertEquals((Object) 1, (Object) (-2.5));
+        case "absent" -> assertNotNull(null);
+        case "exception" ->
+            assertThrows(
+                IOException.class,
+                () -> {
+                  throw new IllegalStateException(copied);
+                });
+        default -> throw new IllegalArgumentException(kind);
+      }
+    }
+
+    /** Records and prints a failure in one of the forms the probes use, then exits. */
+    private static void fail(String form, Throwable failure, Path result) throws Exception {
+      if (form.endsWith("-wrapped")) failure = new InvocationTargetException(failure);
+      if ("plain-wrapped".equals(form)) failure = new AssertionError(failure);
+      switch (form.replace("-wrapped", "")) {
+        case "json" ->
+            Files.writeString(
+                result, new JSONObject().put("error", failure.toString()).toString());
+        case "plain" -> Files.writeString(result, "failure=" + failure + "\nlater=value\n");
+        case "separate" ->
+            Files.writeString(
+                result,
+                "failure.class="
+                    + failure.getClass().getName()
+                    + "\nfailure.message="
+                    + failure.getMessage()
+                    + "\n");
+        case "printed" -> {}
+        default -> throw new IllegalArgumentException(form);
+      }
+      failure.printStackTrace();
+      System.exit(1);
     }
 
     private static void publishPid(Path path) throws Exception {

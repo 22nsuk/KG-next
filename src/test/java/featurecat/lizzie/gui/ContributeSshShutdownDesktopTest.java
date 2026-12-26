@@ -330,7 +330,8 @@ public class ContributeSshShutdownDesktopTest {
   }
 
   private static void assertNoPrivateText(String text) {
-    for (String value : PRIVATE_TEXT) assertFalse(text.contains(value), value + " in " + text);
+    // The text can come from the clipboard, so the message names only what was found in it.
+    for (String value : PRIVATE_TEXT) assertFalse(text.contains(value), value);
   }
 
   private static String localFailureText(EngineFailedMessage dialog) {

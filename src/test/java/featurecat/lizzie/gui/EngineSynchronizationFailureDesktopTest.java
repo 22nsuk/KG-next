@@ -88,8 +88,8 @@ class EngineSynchronizationFailureDesktopTest {
           button(dialog, "EngineFailedMessage.copyError").doClick();
         });
         String copied = (String) Toolkit.getDefaultToolkit().getSystemClipboard().getData(DataFlavor.stringFlavor);
-        assertTrue(copied.contains(DETAIL), copied);
-        assertTrue(copied.contains("controlled-engine"), copied);
+        assertTrue(copied.contains(DETAIL), "the copied text must state the failure");
+        assertTrue(copied.contains("controlled-engine"), "the copied text must name the engine");
         JSONObject copy = new JSONObject(copied);
         assertTrue(copy.isNull("exitCode"));
         if (ready) {
