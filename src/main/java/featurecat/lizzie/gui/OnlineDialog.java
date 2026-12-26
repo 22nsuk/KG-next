@@ -11,6 +11,7 @@ import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardData;
 import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.rules.BoardHistoryNode;
+import featurecat.lizzie.rules.GameEditSnapshot;
 import featurecat.lizzie.rules.SGFParser;
 import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.util.AjaxHttpRequest;
@@ -63,6 +64,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -92,6 +94,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 public class OnlineDialog extends JDialog {
+  private static final int MIN_SECONDS_BETWEEN_CONNECTIONS = 5;
   private final ResourceBundle resourceBundle = Lizzie.resourceBundle;
   private ScheduledExecutorService online = Executors.newScheduledThreadPool(1);
   private ScheduledFuture<?> schedule = null;
@@ -1695,39 +1698,63 @@ public class OnlineDialog extends JDialog {
     }
   }
 
-  public void req0() throws IOException {
-    Map params = new HashMap();
-    final AjaxHttpRequest ajax = new AjaxHttpRequest();
-    BooleanSupplier stillFollowed = whileFollowing(type, yikeLiveSessionId);
+  public void req0() {
+    recordWithoutRoom = null;
+    rememberRecordWithoutRoom();
+    askForFeed(true);
+  }
 
+  private void askForFeed(boolean firstRequest) {
+    String address = ajaxUrl;
+    BooleanSupplier stillFollowed = whileFollowing(type, yikeLiveSessionId);
+    new Thread(() -> askForFeed(address, firstRequest, stillFollowed), "online-room-feed").start();
+  }
+
+  /** The first answer of these rooms tells which feed to open. Without it, it is asked for again. */
+  private void askForFeed(String address, boolean firstRequest, BooleanSupplier stillFollowed) {
+    try {
+      Matcher answer = Pattern.compile("jQuery[^\\(]*\\(((?s).*?)\\)").matcher(answerOf(address));
+      if (answer.matches()) {
+        var room = new JSONObject(answer.group(1));
+        onRoomData(stillFollowed, () -> openAnnouncedFeed(room, firstRequest), () -> {});
+        return;
+      }
+    } catch (IOException e) {
+      e.printStackTrace();
+      if (showNetworkProxyConfigWarning(e)) return;
+    } catch (JSONException unreadable) {
+      unreadable.printStackTrace();
+    }
+    onRoomData(stillFollowed, () -> askForFeedLater(stillFollowed), () -> {});
+  }
+
+  private static String answerOf(String address) throws IOException {
+    var answer = new AtomicReference<>("");
+    var ajax = new AjaxHttpRequest();
     ajax.setReadyStateChangeListener(
         new AjaxHttpRequest.ReadyStateChangeListener() {
-          @SuppressWarnings("unchecked")
           public void onReadyStateChange() {
-            int readyState = ajax.getReadyState();
-            if (readyState == AjaxHttpRequest.STATE_COMPLETE) {
-              String format = "jQuery[^\\(]*\\(((?s).*?)\\)";
-              Pattern sp = Pattern.compile(format);
-              Matcher sm = sp.matcher(ajax.getResponseText());
-              if (sm.matches() && sm.groupCount() == 1) {
-                JSONObject o = new JSONObject(sm.group(1));
-                onRoomData(stillFollowed, () -> openAnnouncedFeed(o), () -> {});
-              }
+            // The character set of the answer is known only until the request has ended.
+            if (ajax.getReadyState() == AjaxHttpRequest.STATE_COMPLETE) {
+              answer.set(ajax.getResponseText());
             }
           }
         });
+    ajax.open("GET", address, false);
+    ajax.send(new HashMap<>());
+    return answer.get();
+  }
 
-    try {
-      ajax.open("GET", ajaxUrl, true);
-      ajax.send(params);
-    } catch (IOException e) {
-      e.printStackTrace();
-      showNetworkProxyConfigWarning(e);
-    }
+  private void askForFeedLater(BooleanSupplier stillFollowed) {
+    schedule =
+        online.schedule(
+            () -> onRoomData(stillFollowed, () -> askForFeed(false), () -> {}),
+            Math.max(refreshTime, MIN_SECONDS_BETWEEN_CONNECTIONS),
+            TimeUnit.SECONDS);
   }
 
   @SuppressWarnings("unchecked")
-  private void openAnnouncedFeed(JSONObject room) {
+  private void openAnnouncedFeed(JSONObject room, boolean clear) {
     if (0 == room.optInt("result") && 0 == room.optInt("ResultID")) {
       chineseRule = 0;
     }
@@ -1735,12 +1762,12 @@ public class OnlineDialog extends JDialog {
     queryMap.put("showtype", List.of(room.optString("ShowType")));
     queryMap.put("showid", List.of(room.optString("ShowID")));
     queryMap.put("createtime", List.of(room.optString("CreateTime")));
-    reReq();
+    reReq(clear);
   }
 
-  private void reReq() {
+  private void reReq(boolean clear) {
     try {
-      req(true);
+      req(clear);
     } catch (IOException | URISyntaxException e) {
       e.printStackTrace();
       if (e instanceof IOException) {
@@ -1749,18 +1776,52 @@ public class OnlineDialog extends JDialog {
     }
   }
 
+  /**
+   * What the board said when a binary room was last heard. The room may come back long after the user
+   * took it for closed and went on alone. Null while the room is heard. Event thread only.
+   */
+  private GameEditSnapshot recordWithoutRoom;
+
+  private void rememberRecordWithoutRoom() {
+    if (recordWithoutRoom == null) recordWithoutRoom = GameEditSnapshot.capture(Lizzie.board);
+  }
+
+  /** Opening the feed again clears the board, so what the user added meanwhile ends the room. */
+  private void useOpenedFeed(WebSocketClient feed, boolean cleared) {
+    if (!cleared) {
+      if (!recordWithoutRoom.hasSameRecord(Lizzie.board)) {
+        stopSync();
+        return;
+      }
+      Lizzie.board.clearForOnline();
+    }
+    recordWithoutRoom = null;
+    askForRoom(feed);
+  }
+
+  /**
+   * @param clear whether to clear the board now. Otherwise the board keeps its record until the feed
+   *     is open, because the server can be away for a while.
+   */
   private void req(boolean clear) throws IOException, URISyntaxException {
     seqs = 0;
     URI uri = new URI(new String(type == 3 ? b : b2));
 
-    if (clear) Lizzie.board.clearForOnline();
+    if (clear) {
+      Lizzie.board.clearForOnline();
+      recordWithoutRoom = null;
+    }
+    rememberRecordWithoutRoom();
     closeFeed();
     BooleanSupplier stillFollowed = whileFollowing(type, yikeLiveSessionId);
     client =
         new WebSocketClient(uri) {
+          /** What a replaced feed still sends is dropped. The next one sends the record from its start. */
+          private final BooleanSupplier stillUsed =
+              () -> client == this && stillFollowed.getAsBoolean();
 
           public void onOpen(ServerHandshake arg0) {
-            onRoomData(stillFollowed, () -> askForRoom(this), this::close);
+            onRoomData(stillUsed, () -> useOpenedFeed(this, clear), this::close);
           }
 
           public void onMessage(String arg0) {
@@ -1774,12 +1835,14 @@ public class OnlineDialog extends JDialog {
 
           public void onClose(int arg0, String arg1, boolean arg2) {
             // System.out.println("socket close:" + arg0 + ":" + arg1 + ":" + arg2);
+            // Also called when the feed could not connect.
+            onRoomData(stillUsed, OnlineDialog.this::openAgainLater, () -> {});
           }
 
           public void onMessage(ByteBuffer bytes) {
             // System.out.println("socket message ByteBuffer" +
             // byteArrayToHexString(bytes.array()));
-            onRoomData(stillFollowed, () -> use(bytes), this::close);
+            onRoomData(stillUsed, () -> use(bytes), this::close);
           }
 
           private void use(ByteBuffer bytes) {
@@ -1833,16 +1896,40 @@ public class OnlineDialog extends JDialog {
     } else {
       schedule.cancel(false);
       if (!done) {
-        reReq();
+        reReq(false);
       }
     }
+  }
+
+  /** The periodic requests open a closed feed again. Without an answer of the room none run yet. */
+  private void openAgainLater() {
+    if (done) return;
+    rememberRecordWithoutRoom();
+    if (!isAskingPeriodically()) {
+      askPeriodically(Math.max(refreshTime, MIN_SECONDS_BETWEEN_CONNECTIONS));
+    }
+  }
+
+  private boolean isAskingPeriodically() {
+    return schedule != null && !schedule.isDone();
+  }
+
+  private void askPeriodically(int firstDelay) {
+    BooleanSupplier stillFollowed = whileFollowing(type, yikeLiveSessionId);
+    Runnable ask = this::askForUpdates;
+    schedule =
+        online.scheduleAtFixedRate(
+            () -> onRoomData(stillFollowed, ask, () -> {}),
+            firstDelay,
+            refreshTime,
+            TimeUnit.SECONDS);
   }
 
   private static void send(WebSocketClient feed, byte[] request) {
     try {
       feed.send(request);
     } catch (WebsocketNotConnectedException closedMeanwhile) {
-      // The next periodic request opens the feed again. There is none yet after the first request.
+      // The feed is opened again, see openAgainLater.
     }
   }
 
@@ -1960,16 +2047,7 @@ public class OnlineDialog extends JDialog {
         res.getInt();
       }
 
-      if (!done && (schedule == null || schedule.isCancelled() || schedule.isDone())) {
-        BooleanSupplier stillFollowed = whileFollowing(type, yikeLiveSessionId);
-        Runnable ask = this::askForUpdates;
-        schedule =
-            online.scheduleAtFixedRate(
-                () -> onRoomData(stillFollowed, ask, () -> {}),
-                1,
-                refreshTime,
-                TimeUnit.SECONDS);
-      }
+      if (!done && !isAskingPeriodically()) askPeriodically(1);
     } else if (msgID == 23407) {
       res.getShort();
       res.getInt();
@@ -4494,6 +4572,7 @@ public class OnlineDialog extends JDialog {
       }
     }
     closeFeed();
+    recordWithoutRoom = null;
     txtUrl.setText("");
     checkUrl();
     //  type = 1;

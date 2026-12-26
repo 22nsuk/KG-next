@@ -13,6 +13,10 @@ import javax.swing.SwingUtilities;
  * commands that follow it. An engine switch sends the same position to the engines again, which
  * leaves a reply as good as it was. A move that is placed during a switch reaches the other
  * engines in the next round of its restore.
+ *
+ * <p>An engine plays the move that it chooses, so a reply that is not used leaves a move in the
+ * engine that the board does not have. The board is then sent again. Until that is confirmed, and
+ * as long as the engine still thinks, no other move is asked of it.
  */
 final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHandler {
   private static volatile AwaitedEngineMove current;
@@ -81,6 +85,22 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
    * its engine is no longer there, or its reply was of no use. A refusal leaves the request for the
    * end of the next restore, and asks for none itself.
    */
+  static void primaryConfirmedTheBoard() {
+    confirmedTheBoard(Lizzie.leelaz);
+    askAgainIfUnanswered();
+  }
+
+  /** An engine that is not in front has got rid of its unused move as well. */
+  static void confirmedTheBoard(Leelaz engine) {
+    if (engine != null) engine.holdsUnusedMove = false;
+  }
+
+  /** To be called instead of the above when the restore or the change of the engines has failed. */
+  static void primaryDidNotConfirmTheBoard() {
+    Leelaz primary = Lizzie.leelaz;
+    if (primary != null) boardWasSent(primary);
+  }
+
   static void askAgainIfUnanswered() {
     if (current == null) return;
     SwingUtilities.invokeLater(
@@ -89,18 +109,46 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
           Leelaz front = Lizzie.leelaz;
           if (move == null || front == null || !front.isLoaded() || !move.isWanted()) return;
           if (move.engine == front && front.isCurrentLiveEngineIncarnation(move.answering)) return;
-          // The engines of a failed switch get the board once more before they take a request.
+          // A failed switch restores the pair once more, and a restore of a process that is gone
+          // ends only later.
           if (front.asksAfterMissedMoveRestore()) return;
           front.genmove(move.color);
         });
   }
 
+  /**
+   * Whether a request may go to {@code engine} now. One of a game is made again when the engine has
+   * replied to the earlier one and, if that reply was of no use, has the board again.
+   */
+  static boolean mayAsk(Leelaz engine) {
+    AwaitedEngineMove earlier = engine.unansweredMove;
+    if (earlier != null && engine.isCurrentLiveEngineIncarnation(earlier.answering)) return false;
+    if (!engine.holdsUnusedMove) return true;
+    // Every restore for it has failed so far, or is still at work.
+    sendTheBoardAgain(engine);
+    return false;
+  }
+
+  /**
+   * Whether {@code engine} has replied to the last request and has the board again. The stones of a
+   * handicap game come from the engine: until it has named them, they are missing on the board, and
+   * a restore would take them from the engine. So it is asked for them only after that restore.
+   */
+  static boolean isAtTheBoard(Leelaz engine) {
+    if (engine.awaitsMissedMoves()) return false;
+    // Its owner sends the board again at its end.
+    if (engine.holdsUnusedMove && !engine.isLifecycleFree()) return false;
+    return mayAsk(engine);
+  }
+
   void sendingTo(Object incarnation) {
     answering = incarnation;
+    engine.unansweredMove = this;
   }
 
   void notAnswered() {
     answering = null;
+    if (engine.unansweredMove == this) engine.unansweredMove = null;
   }
 
   /** Returns whether the clock already runs for this move, and has it run from now on. */
@@ -114,32 +162,96 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
    * Whether the reply that has arrived is to be used. Without it the move is still missing, and is
    * asked for under the komi and rules of that time.
    */
-  boolean accepts() {
-    boolean accepted = engine == Lizzie.leelaz && isWanted() && wasChosenForThisScoring();
-    if (!accepted) notAnswered();
-    return accepted;
+  private boolean accepts() {
+    return engine == Lizzie.leelaz && isWanted() && wasChosenForThisScoring();
   }
 
-  /** Whether the same engine still owes a reply to a later request. */
-  boolean isFollowedByAnotherRequest() {
-    AwaitedEngineMove latest = current;
-    return latest != this
-        && latest != null
-        && latest.engine == engine
-        && latest.answering != null;
+  /** The reply is of no use: the engine has played a move that the board does not have. */
+  void notUsed() {
+    // In this order, so that no request falls between the two.
+    engine.holdsUnusedMove = true;
+    notAnswered();
   }
 
-  /** The game is over, so no other engine has to answer. */
-  void resigned() {
-    if (current == this) current = null;
+  /**
+   * Which move the engine has too much, and what the user did in the meantime, does not matter: it
+   * gets the board as it is. A change of the engines that is under way does not let this restore
+   * begin, as it sends the board as well. This is then only needed if the change fails, and is
+   * called again at its end. An engine that is not in front gets the board when it is chosen.
+   */
+  static void sendTheBoardAgain(Leelaz engine) {
+    engine.runWhenLifecycleIsFree(
+        () -> SwingUtilities.invokeLater(() -> sendTheBoardNow(engine)));
+  }
+
+  /** To be called when nobody waits for {@code engine} to confirm its board any longer. */
+  static void boardWasSent(Leelaz engine) {
+    if (engine.holdsUnusedMove) sendTheBoardAgain(engine);
+  }
+
+  private static void sendTheBoardNow(Leelaz engine) {
+    if (!engine.holdsUnusedMove
+        || engine.awaitsMissedMoves()
+        || engine != Lizzie.leelaz
+        || !engine.isLoaded()
+        || Lizzie.board == null
+        // An engine game brings its own board to its engines, and the next one after its end.
+        || EngineManager.hasActiveEngineGameTransaction()) return;
+    if (!engine.isLifecycleFree()) {
+      sendTheBoardAgain(engine);
+      return;
+    }
+    engine.beginMissedMoveRestore();
+    // It was asked as well, and has played a move of its own.
+    Leelaz secondary = EngineManager.secondaryInUse();
+    Runnable restore =
+        () -> {
+          // Somebody else may have sent the board while the secondary was thinking.
+          if (!engine.holdsUnusedMove) missedMoveRestoreEnded(engine, true);
+          else if (engine != Lizzie.leelaz) missedMoveRestoreEnded(engine, false);
+          else {
+            Lizzie.board.resendMoveToEachEngine(
+                engine,
+                secondary == EngineManager.secondaryInUse() ? secondary : null,
+                confirmed -> missedMoveRestoreEnded(engine, confirmed));
+          }
+        };
+    if (secondary == null) restore.run();
+    else {
+      secondary.afterItsReplies(
+          () ->
+              engine.holdsUnusedMove
+                  && engine == Lizzie.leelaz
+                  && secondary == EngineManager.secondaryInUse(),
+          restore);
+    }
+  }
+
+  /** The other end of {@link Leelaz#beginMissedMoveRestore()} when the pair was restored. */
+  static void missedMoveRestoreEnded(Leelaz primary, boolean confirmed) {
+    if (confirmed) primary.holdsUnusedMove = false;
+    primary.endMissedMoveRestore(confirmed);
+  }
+
+  /** Ends the wait if the game is over by this reply. No other engine has to answer then. */
+  boolean resigned() {
+    synchronized (board) {
+      if (!accepts()) return false;
+      current = null;
+      notAnswered();
+      return true;
+    }
   }
 
   /** Places the reply, unless the user changed the position in the meantime. */
-  void place(String move) {
+  boolean place(String move) {
     synchronized (board) {
-      if (!accepts()) return;
+      if (!accepts()) return false;
+      // Before the user can move again, which makes the next request.
+      notAnswered();
       if (move.toLowerCase().startsWith("pass")) board.pass();
       else if (Board.asCoordinates(move).isPresent()) board.place(move);
+      return true;
     }
   }
 
@@ -167,8 +279,11 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
   /** The reply has begun. The move itself follows in a line of its own from an analyzing engine. */
   @Override
   public void run() {
-    if (engine.rawCommandResponseLine().startsWith("?")) notAnswered();
-    else if (analyzeStream) engine.beginAwaitedMoveReply(this);
+    if (engine.rawCommandResponseLine().startsWith("?")) {
+      // The engine played nothing. Only a request that had to wait for this one is made now.
+      notAnswered();
+      if (current != this) askAgainIfUnanswered();
+    } else if (analyzeStream) engine.beginAwaitedMoveReply(this);
   }
 
   @Override

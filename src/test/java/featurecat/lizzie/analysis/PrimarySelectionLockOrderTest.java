@@ -229,6 +229,7 @@ class PrimarySelectionLockOrderTest {
 
   public static final class Probe {
     private static final String ASK_BREADTH = "kata-get-param analysisWideRootNoise";
+    private static final String BEHIND_THE_RESTORE = "protocol_version";
 
     public static void main(String[] args) {
       try {
@@ -583,7 +584,7 @@ class PrimarySelectionLockOrderTest {
           () -> {
             restoring.start();
             // Now everything that the owner of PRIMARY could not write is with the dispatcher.
-            awaitSettled(restoring);
+            awaitHandedOver(restoring);
             if (change != Change.NONE) Lizzie.setPrimaryEngine(target);
             if (change == Change.AWAY_AND_BACK) Lizzie.setPrimaryEngine(current);
           };
@@ -596,10 +597,15 @@ class PrimarySelectionLockOrderTest {
         written.respond("= 0.5");
       }
       join(failure, restoring);
+      // The restore ends with its first command that is dropped, and the dispatcher goes on. This
+      // command comes behind all of them, for either selection.
+      current.sendCommandNoLeelaz2(BEHIND_THE_RESTORE);
+      awaitWritten(written, BEHIND_THE_RESTORE);
       assertEquals(change != Change.NONE, unconfirmed.get(), "written: " + written.commands());
       List<String> position =
           written.commands().stream()
-              .filter(line -> !line.equals("name") && !line.startsWith("kata-"))
+              .filter(line -> !List.of("name", BEHIND_THE_RESTORE).contains(line))
+              .filter(line -> !line.startsWith("kata-"))
               .toList();
       if (obstacle == Obstacle.BREADTH_OF_A_GAME) {
         assertEquals(
@@ -614,8 +620,9 @@ class PrimarySelectionLockOrderTest {
       assertTrue(current.isLoaded(), "another selection does not make the engine unusable");
       assertTrue(mirror.isLoaded(), "the comparison engine is still in use");
       if (kind == Restore.ROOT_REPLAY) {
-        // It stays the comparison engine, so its board must not lose the move.
-        assertTrue(mirrored.commands().contains("play B D4"));
+        // It stays the comparison engine, so its board must not lose the move. The restore does not
+        // wait for that once the first engine has changed.
+        awaitWritten(mirrored, "play B D4");
       }
     }
 
@@ -624,6 +631,16 @@ class PrimarySelectionLockOrderTest {
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
       while (!written.toString(StandardCharsets.UTF_8).contains(command)) {
         assertTrue(System.nanoTime() < deadline, "written: " + written);
+        Thread.sleep(5);
+      }
+    }
+
+    private static void awaitWritten(
+        ExactSnapshotRestoreProtocolFixture.Transport written, String command)
+        throws InterruptedException {
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (!written.commands().contains(command)) {
+        assertTrue(System.nanoTime() < deadline, "no " + command + " in " + written.commands());
         Thread.sleep(5);
       }
     }
@@ -832,18 +849,29 @@ class PrimarySelectionLockOrderTest {
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
       while (thread.getState() != Thread.State.WAITING
           && thread.getState() != Thread.State.BLOCKED
-          && thread.getState() != Thread.State.TERMINATED
-          && !awaitsAnAnswer(thread)) {
+          && thread.getState() != Thread.State.TERMINATED) {
         assertTrue(System.nanoTime() < deadline, thread.getName() + " is " + thread.getState());
         Thread.sleep(1);
       }
     }
 
-    /** The wait for the answer to a position has a limit, unlike the waits for a lock. */
-    private static boolean awaitsAnAnswer(Thread thread) {
-      return thread.getState() == Thread.State.TIMED_WAITING
-          && Arrays.stream(thread.getStackTrace())
-              .anyMatch(frame -> frame.getMethodName().equals("awaitCompletion"));
+    /**
+     * Waits until the restore has sent its commands and goes on to the answers. A blocked thread may
+     * only be passing a lock, and once PRIMARY has changed, the restore sends none of the commands
+     * that it still has.
+     */
+    private static void awaitHandedOver(Thread restoring) throws InterruptedException {
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (Arrays.stream(restoring.getStackTrace())
+          .noneMatch(
+              frame ->
+                  List.of("confirmAndPublish", "awaitCompletion")
+                      .contains(frame.getMethodName()))) {
+        assertTrue(
+            System.nanoTime() < deadline,
+            () -> restoring.getState() + " " + Arrays.toString(restoring.getStackTrace()));
+        Thread.sleep(1);
+      }
     }
 
     private static void await(CountDownLatch latch) {
