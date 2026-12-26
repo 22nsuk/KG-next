@@ -446,7 +446,6 @@ class PlayedGameSaveSafetyTest {
 
   private static ObservedBoard boardWithHistory(BoardHistoryList history) {
     ObservedBoard board = RulesLayerTestHarness.allocate(ObservedBoard.class);
-    board.startStonelist = new ArrayList<>();
     board.movelistwr = new ArrayList<>();
     board.historyRead = new CountDownLatch(1);
     board.setHistory(history);

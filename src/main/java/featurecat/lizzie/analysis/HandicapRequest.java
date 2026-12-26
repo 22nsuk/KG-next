@@ -158,10 +158,8 @@ public final class HandicapRequest implements Runnable, Leelaz.CommandSendFailur
   /** Puts the stones that the engine has named on the board. White plays next. */
   private static void place(List<int[]> stones) {
     Board board = Lizzie.board;
-    board.hasStartStone = true;
     for (int[] stone : stones) {
       board.getHistory().setStone(stone, Stone.BLACK);
-      board.setStartListStone(stone, true);
     }
     board.getHistory().getData().blackToPlay = false;
     Lizzie.frame.refresh();

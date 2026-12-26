@@ -1833,7 +1833,7 @@ public class EngineManager {
     ArrayList<Movelist> startList = getStartListForEnginePk(engineGame);
     if (startList != null) {
       if (analysisMode) {
-        Lizzie.board.setMoveList(startList, false, true);
+        Lizzie.board.setMoveList(startList, true);
       } else {
         Lizzie.board.setlist(startList);
       }
@@ -15080,7 +15080,7 @@ public class EngineManager {
           || !engine.isStarted() || engine.isDownWithError || engine.isNormalEnd) {
         return false;
       }
-      if (engine.isLoaded() && !engine.isCheckingName) {
+      if (engine.isReadyForBoard(expectedIncarnation)) {
         return true;
       }
       long remaining =

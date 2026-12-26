@@ -74,6 +74,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -669,17 +670,35 @@ class SavedGameLoadSafetyTest {
   @ParameterizedTest(name = "automatic={0}")
   @ValueSource(booleans = {false, true})
   void startStonesAreNotPlayedAgainWhenTheSavedGameReopens(boolean automatic) throws Exception {
-    // Continuing a game from its current position lists every earlier move, captured stones included.
     List<Integer> path = List.of(0, 0, 0);
     BoardHistoryNode saved = saveAndReopen(
-        "(;SZ[5]AB[ba]AB[ab]PL[W];W[cc];AE[ba];B[dd])", path, automatic, () -> {
-          Lizzie.board.hasStartStone = true;
-          Lizzie.board.startStonelist = new java.util.ArrayList<>();
-          Lizzie.board.setStartListStone(new int[] {0, 1}, true);
-          Lizzie.board.setStartListStone(new int[] {0, 0}, false);
-          Lizzie.board.setStartListStone(new int[] {1, 0}, true);
-        });
+        "(;SZ[5]AB[ba]AB[ab]PL[W];W[cc];AE[ba];B[dd])", path, automatic, () -> {});
     assertReopenedAt(saved, path);
+  }
+
+  /** Earlier versions ended the list with the start stones, captured ones included. */
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "(;SZ[5]AB[ba]AB[ab]PL[W];W[cc];AE[ba];B[dd])|3,3,b_2,2,w",
+        "(;SZ[5]AB[ba]AB[ab]PL[W];W[cc];AE[ba];B[dc];W[ee];W[ba];B[dd])"
+            + "|3,3,b_1,0,w_4,4,w_3,2,b_2,2,w"
+      })
+  void startStonesInAListOfAnEarlierVersionAreNotPlayedAgain(String sgf, String moves)
+      throws Exception {
+    SwingUtilities.invokeAndWait(
+        () -> {
+          BoardHistoryList history = SGFParser.parseSgf(sgf, true);
+          history.toStart();
+          Lizzie.board.setHistory(history);
+          String before = shape(history.getStart());
+
+          Lizzie.board.goToSavedPosition(moves + "_0,1,b_0,0,w_1,0,b", 0);
+
+          assertEquals(before, shape(history.getStart()), "no move may be added");
+          assertSame(history.getMainEnd(), history.getCurrentHistoryNode());
+        });
   }
 
   /** A trial counts its moves again from 0, but the list still has every move from the root. */
@@ -709,14 +728,8 @@ class SavedGameLoadSafetyTest {
   @ValueSource(strings = {"", "33b", "10w33b"})
   void trialInAGameWithStartStonesReopensAtTheTrialPosition(String trialMoves) throws Exception {
     BoardHistoryNode saved = saveAndReopen(
-        "(;SZ[5]AB[ba]AB[ab]PL[W];W[cc];AE[ba];B[dc];W[ee])", List.of(0, 0, 0, 0), true, () -> {
-          Lizzie.board.hasStartStone = true;
-          Lizzie.board.startStonelist = new java.util.ArrayList<>();
-          Lizzie.board.setStartListStone(new int[] {0, 1}, true);
-          Lizzie.board.setStartListStone(new int[] {0, 0}, false);
-          Lizzie.board.setStartListStone(new int[] {1, 0}, true);
-          playTrial(trialMoves);
-        });
+        "(;SZ[5]AB[ba]AB[ab]PL[W];W[cc];AE[ba];B[dc];W[ee])", List.of(0, 0, 0, 0), true,
+        () -> playTrial(trialMoves));
     assertReopenedAt(saved, pathOf(saved));
   }
 

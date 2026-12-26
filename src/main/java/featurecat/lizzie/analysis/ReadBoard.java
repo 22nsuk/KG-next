@@ -13,7 +13,6 @@ import featurecat.lizzie.rules.BoardData;
 import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.rules.BoardHistoryNode;
 import featurecat.lizzie.rules.ExtraStones;
-import featurecat.lizzie.rules.Movelist;
 import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.rules.Zobrist;
 import featurecat.lizzie.util.Utils;
@@ -2391,7 +2390,6 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
     }
     BoardHistoryList previousHistory = Lizzie.board.getHistory();
     boolean hadGame = !isBlank(previousHistory);
-    RootStartSetupState preservedRootStartSetup = captureRootStartSetupState();
     BoardHistoryList rebuiltHistory =
         buildSnapshotHistory(
             previousHistory,
@@ -2404,11 +2402,8 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
     if (rebuildPolicy().shouldRebuildImmediatelyWithoutHistory(syncStartNode)) {
       clearBoardWithoutInvalidatingResumeState();
     }
-    Lizzie.board.hasStartStone = false;
-    Lizzie.board.startStonelist = new ArrayList<>();
     setHistoryWithoutInvalidatingResumeState(rebuiltHistory);
     acceptScreen(remoteContext, hadGame);
-    restoreRootStartSetupIfNoOrRootSnapshotAnchor(syncStartNode, preservedRootStartSetup);
     BoardHistoryNode rebuiltNode = rebuiltHistory.getCurrentHistoryNode();
     updateReadBoardTurnTrustFromAcceptedFrame(
         rebuiltNode,
@@ -2494,7 +2489,6 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
             remoteContext,
             lastMoveSource);
     BoardHistoryList rebuiltHistory = new BoardHistoryList(snapshotData);
-    rebuiltHistory.setStartsFromScreen();
     copySnapshotSetupMetadata(syncStartNode, rebuiltHistory.getCurrentHistoryNode());
     rebuiltHistory.setGameInfo(previousHistory.getGameInfo());
     return rebuiltHistory;
@@ -2518,7 +2512,11 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
     if (recognitionStarted || game != null) shownGame = game;
     recognitionStarted = false;
     BoardHistoryList history = Lizzie.board.getHistory();
-    if (otherGame && isBlank(history)) history.getGameInfo().startOtherGame(true);
+    if (!otherGame || !isBlank(history)) return;
+    GameInfo info = history.getGameInfo();
+    // The next game would take over the handicap of a record as one that was started here.
+    if (info.getHandicapStartedHere() == 0) info.setHandicap(0);
+    info.startOtherGame(true);
   }
 
   private static boolean isBlank(BoardHistoryList history) {
@@ -2580,44 +2578,6 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
       copy.x = sourceStone.x;
       copy.y = sourceStone.y;
       copy.isBlack = sourceStone.isBlack;
-      clone.add(copy);
-    }
-    return clone;
-  }
-
-  private RootStartSetupState captureRootStartSetupState() {
-    if (!Lizzie.board.hasStartStone) {
-      return RootStartSetupState.empty();
-    }
-    ArrayList<Movelist> startStones =
-        Lizzie.board.startStonelist == null
-            ? new ArrayList<>()
-            : cloneStartStoneList(Lizzie.board.startStonelist);
-    return new RootStartSetupState(true, startStones);
-  }
-
-  private void restoreRootStartSetupIfNoOrRootSnapshotAnchor(
-      BoardHistoryNode syncStartNode, RootStartSetupState preservedRootStartSetup) {
-    if (!preservedRootStartSetup.hasStartStone()) {
-      return;
-    }
-    BoardHistoryNode snapshotAnchor = findNearestSnapshotAnchor(syncStartNode);
-    if (snapshotAnchor != null && snapshotAnchor.previous().isPresent()) {
-      return;
-    }
-    Lizzie.board.hasStartStone = true;
-    Lizzie.board.startStonelist = cloneStartStoneList(preservedRootStartSetup.startStones());
-  }
-
-  private ArrayList<Movelist> cloneStartStoneList(ArrayList<Movelist> source) {
-    ArrayList<Movelist> clone = new ArrayList<>(source.size());
-    for (Movelist sourceMove : source) {
-      Movelist copy = new Movelist();
-      copy.x = sourceMove.x;
-      copy.y = sourceMove.y;
-      copy.isblack = sourceMove.isblack;
-      copy.ispass = sourceMove.ispass;
-      copy.movenum = sourceMove.movenum;
       clone.add(copy);
     }
     return clone;
@@ -2902,8 +2862,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
 
   private boolean hasSetupOrHandicapTurnRisk(
       BoardHistoryNode syncStartNode, SyncSnapshotClassifier.SnapshotDelta snapshotDelta) {
-    if (Lizzie.board.hasStartStone
-        || (Lizzie.board.startStonelist != null && !Lizzie.board.startStonelist.isEmpty())
+    if (Lizzie.board.getHistory().getGameInfo().getHandicapStartedHere() >= 2
         || (snapshotDelta != null
             && (snapshotDelta.removals() > 0 || snapshotDelta.additions() > 1))) {
       return true;
@@ -3123,28 +3082,6 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
 
     private static SnapshotCaptures from(BoardData data) {
       return new SnapshotCaptures(data.blackCaptures, data.whiteCaptures);
-    }
-  }
-
-  private static final class RootStartSetupState {
-    private final boolean hasStartStone;
-    private final ArrayList<Movelist> startStones;
-
-    private RootStartSetupState(boolean hasStartStone, ArrayList<Movelist> startStones) {
-      this.hasStartStone = hasStartStone;
-      this.startStones = startStones;
-    }
-
-    private static RootStartSetupState empty() {
-      return new RootStartSetupState(false, new ArrayList<>());
-    }
-
-    private boolean hasStartStone() {
-      return hasStartStone;
-    }
-
-    private ArrayList<Movelist> startStones() {
-      return startStones;
     }
   }
 

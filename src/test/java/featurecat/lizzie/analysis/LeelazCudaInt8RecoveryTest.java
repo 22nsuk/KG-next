@@ -25,7 +25,6 @@ import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -579,8 +578,6 @@ class LeelazCudaInt8RecoveryTest {
     BoardHistoryList history = new BoardHistoryList(BoardData.empty(19, 19));
     history.getGameInfo().setKomiNoMenu(6.5);
     QuietBoard board = allocate(QuietBoard.class);
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
     board.setHistory(history);
     return board;
   }

@@ -12,7 +12,6 @@ import featurecat.lizzie.rules.ScoreTally;
 import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.rules.Zobrist;
 import java.lang.reflect.Field;
-import java.util.ArrayList;
 import java.util.ListResourceBundle;
 import java.util.Optional;
 import java.util.ResourceBundle;
@@ -108,8 +107,6 @@ class ScoreResultHandicapHistoryActionTest {
 
   private static Board boardWithHistory(BoardHistoryList history) throws Exception {
     Board board = allocate(Board.class);
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
     board.setHistory(history);
     return board;
   }

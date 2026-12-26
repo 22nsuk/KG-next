@@ -16,7 +16,6 @@ import featurecat.lizzie.gui.GtpConsolePane;
 import featurecat.lizzie.gui.LizzieFrame;
 import java.awt.Window;
 import java.lang.reflect.Field;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -119,8 +118,6 @@ class BoardPrimaryEngineSyncTest {
       throws Exception {
     try (TestHarness harness = TestHarness.open()) {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
       history.add(moveNode(0, 0, Stone.BLACK, false, 1));
       history.add(moveNode(1, 1, Stone.WHITE, true, 2));
@@ -146,8 +143,6 @@ class BoardPrimaryEngineSyncTest {
       throws Exception {
     try (TestHarness harness = TestHarness.open()) {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
       BoardData previousPosition = history.getData().clone();
       history.add(moveNode(0, 0, Stone.BLACK, false, 1));
@@ -173,8 +168,6 @@ class BoardPrimaryEngineSyncTest {
       throws Exception {
     try (TestHarness harness = TestHarness.open()) {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
       history.add(moveNode(0, 0, Stone.BLACK, false, 1));
       history.previous();
@@ -201,8 +194,6 @@ class BoardPrimaryEngineSyncTest {
       throws Exception {
     try (TestHarness harness = TestHarness.open()) {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
       history.getGameInfo().setKomiNoMenu(0.0);
       BoardData previousPosition = history.getData().clone();
@@ -232,8 +223,6 @@ class BoardPrimaryEngineSyncTest {
       throws Exception {
     try (TestHarness harness = TestHarness.open()) {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
       BoardData previousPosition = history.getData().clone();
       history.add(moveNode(0, 0, Stone.BLACK, false, 1));
@@ -272,8 +261,6 @@ class BoardPrimaryEngineSyncTest {
       Board.boardHeight = 7;
       Zobrist.init();
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       board.setHistory(new BoardHistoryList(BoardData.empty(5, 7)));
       Lizzie.board = board;
 
@@ -302,8 +289,6 @@ class BoardPrimaryEngineSyncTest {
       Board.boardHeight = 13;
       Zobrist.init();
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardHistoryList history = new BoardHistoryList(BoardData.empty(13, 13));
       history.add(moveNode(5, 5, Stone.BLACK, false, 1, 13, 13));
       board.setHistory(history);
@@ -539,7 +524,6 @@ class BoardPrimaryEngineSyncTest {
           original.freezeCurrentPositionForPrimaryEngineExactRestore().orElseThrow();
 
       Board replacement = allocate(Board.class);
-      replacement.startStonelist = new ArrayList<>();
       replacement.setHistory(new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE)));
       Lizzie.board = replacement;
 
@@ -693,7 +677,6 @@ class BoardPrimaryEngineSyncTest {
       Zobrist.init();
       Lizzie.config = minimalConfig();
       Lizzie.board = allocate(Board.class);
-      Lizzie.board.startStonelist = new ArrayList<>();
       Lizzie.board.setHistory(new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE)));
       Lizzie.frame = allocate(SilentFrame.class);
       Lizzie.gtpConsole = allocate(SilentGtpConsole.class);

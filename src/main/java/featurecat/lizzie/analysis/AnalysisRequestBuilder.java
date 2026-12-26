@@ -41,14 +41,13 @@ public class AnalysisRequestBuilder {
 
   static void addAnalysisPosition(
       JSONObject request, BoardHistoryNode analyzeNode, BoardHistoryNode snapshotAnchor) {
-    BoardHistoryNode initialStateAnchor = AnalysisEngine.resolveInitialStateAnchor(snapshotAnchor);
-    ArrayList<String[]> initialStoneList = AnalysisEngine.collectInitialStones(initialStateAnchor);
+    ArrayList<String[]> initialStoneList = AnalysisEngine.collectInitialStones(snapshotAnchor);
     if (!initialStoneList.isEmpty()) {
       request.put("initialStones", initialStoneList);
     }
     ArrayList<String[]> moveList =
         AnalysisEngine.collectHistoryActions(analyzeNode, snapshotAnchor);
-    String initialPlayer = AnalysisEngine.collectInitialPlayer(initialStateAnchor);
+    String initialPlayer = AnalysisEngine.collectInitialPlayer(snapshotAnchor);
     if (moveList.isEmpty() && (initialPlayer != null || !analyzeNode.getData().blackToPlay)) {
       initialPlayer = analyzeNode.getData().blackToPlay ? "B" : "W";
     }

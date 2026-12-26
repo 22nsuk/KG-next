@@ -430,8 +430,6 @@ public class SGFParser {
     BoardHistoryList.SessionRulesTarget sessionRules =
         Lizzie.board.getHistory().captureSessionRules();
     Lizzie.board.clearforedit();
-    Lizzie.board.hasStartStone = false;
-    Lizzie.board.startStonelist = new ArrayList<Movelist>();
     Lizzie.board.isLoadingFile = true;
     try {
       return parse(sgfString) != null;
@@ -3587,25 +3585,8 @@ public class SGFParser {
         && !history.getCurrentHistoryNode().previous().isPresent();
   }
 
-  private static void clearStartStoneState(BoardHistoryList targetHistory) {
-    if (!isCurrentBoardHistory(targetHistory)) {
-      return;
-    }
-    Lizzie.board.hasStartStone = false;
-    if (Lizzie.board.startStonelist == null) {
-      Lizzie.board.startStonelist = new ArrayList<Movelist>();
-      return;
-    }
-    Lizzie.board.startStonelist.clear();
-  }
-
-  private static boolean isCurrentBoardHistory(BoardHistoryList history) {
-    return Lizzie.board != null && history != null && Lizzie.board.getHistory() == history;
-  }
-
   private static void applySetupProperty(BoardHistoryList history, String tag, String value,
       boolean root, boolean refreshUi) {
-    if (root) clearStartStoneState(history);
     if ("PL".equals(tag)) {
       applyCurrentPlayerProperty(history, value);
       return;
@@ -4175,16 +4156,6 @@ public class SGFParser {
   // or is flushed to the dummy only when the SGF node ends without one.
   private static void appendDummyPlaceholder(BoardHistoryList history) {
     history.pass(history.isBlacksTurn() ? Stone.BLACK : Stone.WHITE, true, true);
-  }
-
-  public static void addStartList(boolean isBlack, int x, int y) {
-    Movelist move = new Movelist();
-    move.x = x;
-    move.y = y;
-    move.ispass = false;
-    move.isblack = isBlack;
-    move.movenum = Lizzie.board.startStonelist.size() + 1;
-    Lizzie.board.startStonelist.add(move);
   }
 
   public static int parseBranch(BoardHistoryList history, String value) {
