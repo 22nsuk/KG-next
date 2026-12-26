@@ -43,6 +43,7 @@ public final class GameGtpFixture {
 
   private final Map<String, String> stones = new TreeMap<>();
   private final Deque<String> moves = new ArrayDeque<>();
+  private String writtenPosition;
   private boolean goesOn;
   private String breadth = "0.04";
   private String aggressiveness = "0";
@@ -239,7 +240,14 @@ public final class GameGtpFixture {
     }
   }
 
+  /**
+   * Writing empties the file first. A command that changes no stone leaves it alone, so that a test
+   * can read it as soon as the log names such a command.
+   */
   private void writePosition() throws IOException {
-    Files.writeString(position(directory, name), stones.toString());
+    String position = stones.toString();
+    if (position.equals(writtenPosition)) return;
+    Files.writeString(position(directory, name), position);
+    writtenPosition = position;
   }
 }
