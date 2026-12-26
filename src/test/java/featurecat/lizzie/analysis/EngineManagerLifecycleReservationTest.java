@@ -963,9 +963,9 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
-  /** The engine has made this pass itself, so nothing was sent for it. */
+  /** The engine has made this pass itself, so nothing is sent for it. */
   @ParameterizedTest
-  @CsvSource({"Gnugo, ", "Gnugo, B", "Sayuri, ", "Sayuri, B"})
+  @CsvSource({"Gnugo, ", "Gnugo, B", "Sayuri, ", "Sayuri, B", "KataGo, ", "KataGo, B"})
   void aPassOfTheEngineIsTakenBackLikeAMove(
       String program, String secondary, @org.junit.jupiter.api.io.TempDir Path root)
       throws Exception {
@@ -983,30 +983,60 @@ class EngineManagerLifecycleReservationTest {
       game.awaitEverywhere("{C17=B}");
       takeBack(1);
       game.awaitEverywhere("{}");
+      for (String engine : List.of("A", "B")) assertEquals(List.of(), game.told(engine, "pass"));
     }
   }
 
   /** The engine is told of the pass before it is asked, so that it knows whose turn it is. */
   @ParameterizedTest
-  @ValueSource(strings = {"Gnugo", "Sayuri", "KataGo"})
+  @CsvSource({"Gnugo, ", "Gnugo, B", "Sayuri, ", "Sayuri, B", "KataGo, ", "KataGo, B"})
   void aPassOfTheUserReachesTheEngineOnce(
-      String program, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
-    try (PairGame game = new PairGame(root, program, null)) {
-      Field tip = Board.class.getDeclaredField("neverPassedInGame");
-      tip.setAccessible(true);
-      tip.setBoolean(Lizzie.board, false);
+      String program, String secondary, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, program, secondary)) {
+      List<String> engines = secondary == null ? List.of("A") : List.of("B", "A");
       game.userPlays(2, 2);
-      game.awaitAsked("A", 1);
-      game.replies("A", "Q16");
+      for (String engine : engines) game.awaitAsked(engine, 1);
+      for (String engine : engines) game.replies(engine, "Q16");
       game.awaitEverywhere("{C17=B, Q16=W}");
       SwingUtilities.invokeAndWait(() -> Lizzie.board.pass());
-      game.awaitAsked("A", 2);
-      assertEquals(List.of("play B pass"), game.told("A", "pass"));
-      game.replies("A", "D4");
+      for (String engine : engines) {
+        game.awaitAsked(engine, 2);
+        assertEquals(List.of("play B pass"), game.told(engine, "pass"));
+      }
+      for (String engine : engines) game.replies(engine, "D4");
       game.awaitEverywhere("{C17=B, D4=W, Q16=W}");
       takeBack(2);
       game.awaitEverywhere("{C17=B, Q16=W}");
       takeBack(2);
+      game.awaitEverywhere("{}");
+    }
+  }
+
+  /** The user passes for the engine, which has not chosen that pass and must hear of it. */
+  @ParameterizedTest
+  @CsvSource({
+    "Gnugo, after a refusal", "Sayuri, after a refusal", "KataGo, after a refusal",
+    "Gnugo, while it thinks", "Sayuri, while it thinks", "KataGo, while it thinks"
+  })
+  void aPassInPlaceOfTheEngineReachesIt(
+      String program, String when, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, program, null)) {
+      boolean refused = when.equals("after a refusal");
+      Leelaz engine = Lizzie.leelaz;
+      if (refused) Files.createFile(GameGtpFixture.refusal(game.directory, "A"));
+      game.userPlays(2, 2);
+      game.awaitAsked("A", 1);
+      if (refused) {
+        awaitCondition(() -> engine.unansweredMove == null, () -> "no answer, " + game, 15);
+      }
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.pass());
+      if (!refused) game.replies("A", "D4");
+      awaitCondition(() -> !game.told("A", "play W pass").isEmpty(), () -> "not told, " + game, 15);
+      game.awaitEverywhere("{C17=B}");
+      takeBack(1);
+      game.awaitEverywhere("{C17=B}");
+      takeBack(1);
       game.awaitEverywhere("{}");
     }
   }
@@ -3642,6 +3672,12 @@ class EngineManagerLifecycleReservationTest {
   }
 
   private static final class PairGameBoard extends Board {
+    private PairGameBoard() throws ReflectiveOperationException {
+      Field tip = Board.class.getDeclaredField("neverPassedInGame");
+      tip.setAccessible(true);
+      tip.setBoolean(this, false);
+    }
+
     @Override
     public void setMovelistAll() {}
 

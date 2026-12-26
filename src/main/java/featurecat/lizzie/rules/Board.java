@@ -2771,6 +2771,16 @@ public class Board {
   }
 
   public void pass(Stone color, boolean newBranch, boolean dummy, boolean changeMove) {
+    pass(color, newBranch, dummy, changeMove, false);
+  }
+
+  /** The pass that the engine has just chosen in a game against the user, so it is not told. */
+  public void passOfTheEngine() {
+    pass(history.isBlacksTurn() ? Stone.BLACK : Stone.WHITE, false, false, false, true);
+  }
+
+  private void pass(
+      Stone color, boolean newBranch, boolean dummy, boolean changeMove, boolean engineHasIt) {
     if (this == Lizzie.board && Lizzie.frame != null && Lizzie.frame.isHumanGameStartPending()) return;
     synchronized (this) {
       if (setupMode) {
@@ -2800,7 +2810,7 @@ public class Board {
         history.next();
         if (Lizzie.config.playSound) Utils.playVoiceFile();
         boolean forwardPass = canForwardRecordedMove() && !Lizzie.leelaz.isInputCommand;
-        if (forwardPass && !engineGamePlaying() && !isOwnPassOfTheEngine())
+        if (forwardPass && !engineHasIt && !engineGamePlaying())
           feedEngineForMainlineMove(color, "pass");
 
         if (forwardPass && Lizzie.frame.isPlayingAgainstLeelaz
@@ -2822,7 +2832,7 @@ public class Board {
       } else history.addOrGoto(newState, newBranch);
       // update leelaz with pass
       boolean forwardPass = canForwardRecordedMove() && !Lizzie.leelaz.isInputCommand;
-      if (forwardPass && !engineGamePlaying() && !isOwnPassOfTheEngine())
+      if (forwardPass && !engineHasIt && !engineGamePlaying())
         feedEngineForMainlineMove(color, "pass");
 
       if (forwardPass && Lizzie.frame.isPlayingAgainstLeelaz
@@ -2841,16 +2851,6 @@ public class Board {
         }
       }
     }
-  }
-
-  /**
-   * The engine has the pass that it has just chosen itself in a game against the user. KataGo gets
-   * that one a second time, as it always has.
-   */
-  private boolean isOwnPassOfTheEngine() {
-    return (!Lizzie.leelaz.isKatago || Lizzie.leelaz.isSayuri)
-        && Lizzie.frame.isPlayingAgainstLeelaz
-        && Lizzie.frame.playerIsBlack == getData().blackToPlay;
   }
 
   /** overloaded method for pass(), chooses color in an alternating pattern */
