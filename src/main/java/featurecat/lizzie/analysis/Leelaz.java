@@ -2077,7 +2077,7 @@ public class Leelaz {
 
   /** Waits for the answers to all commands about the breadth; the last one asks for this again. */
   private void showBreadthAfterGame(ReaderStreamBinding binding) {
-    if (hasUnansweredBreadthCommand()) return;
+    if (hasUnansweredCommandAbout(AnalysisCondition.WRN)) return;
     Double value = binding.breadth.takeEndToShow();
     if (value == null) return;
     Lizzie.runIfPrimaryEngine(
@@ -2088,7 +2088,7 @@ public class Leelaz {
         });
   }
 
-  private boolean hasUnansweredBreadthCommand() {
+  private boolean hasUnansweredCommandAbout(AnalysisCondition condition) {
     synchronized (commandQueue()) {
       ArrayDeque<PendingResponseHandler> pending = pendingResponseHandlers();
       synchronized (pending) {
@@ -2104,7 +2104,7 @@ public class Leelaz {
             .anyMatch(
                 queued ->
                     AnalysisCondition.of(GtpCommandText.parse(queued.command))
-                        .containsKey(AnalysisCondition.WRN));
+                        .containsKey(condition));
       }
     }
   }
@@ -6059,6 +6059,11 @@ public class Leelaz {
     private volatile AnalysisConditionObservation provenancePda;
     private volatile AnalysisConditionObservation provenanceWrn;
     private final EngineBreadth breadth = new EngineBreadth();
+    /** What the user set while this process was in front. Only used on the event thread. */
+    private final Map<AnalysisCondition, Double> setByUser = new EnumMap<>(AnalysisCondition.class);
+    /** Which of these values this process has had as the secondary. */
+    private final Map<AnalysisCondition, Double> hadFromUser =
+        new EnumMap<>(AnalysisCondition.class);
     /** Whether the last analysis written to this process asked for ownership. */
     private volatile boolean analysisAskedForOwnership;
     /** Guarded by {@code parameterReadLock}. */
@@ -11868,7 +11873,7 @@ public class Leelaz {
 
   /** Success means local command admission, not the external engine's acknowledgement. */
   public boolean trySetPda(String value) {
-    return setPdaWithAdmission(value, true);
+    return setPdaWithAdmission(value, true) && noteSetByUser(AnalysisCondition.PDA, value);
   }
 
   private boolean setPdaWithAdmission(String value, boolean interactive) {
@@ -11889,7 +11894,72 @@ public class Leelaz {
 
   /** Success means local command admission, not the external engine's acknowledgement. */
   public boolean trySetAnalysisWideRootNoise(String value) {
-    return sendCommandWithAdmission("kata-set-param analysisWideRootNoise " + value, true);
+    return sendCommandWithAdmission("kata-set-param analysisWideRootNoise " + value, true)
+        && noteSetByUser(AnalysisCondition.WRN, value);
+  }
+
+  private boolean noteSetByUser(AnalysisCondition condition, String value) {
+    ReaderStreamBinding process = readerStreamBinding;
+    if (process != null) {
+      process.setByUser.put(condition, AnalysisCondition.finiteOrNull(value));
+      // What it had as the secondary is no longer what it has.
+      process.hadFromUser.remove(condition);
+    }
+    return true;
+  }
+
+  /**
+   * Gives the secondary what the user set while it was off or starting. Edits go to both engines
+   * otherwise. Runs on the event thread, as the edits do, whenever an engine has become ready or
+   * has accepted a value; what cannot be given yet is looked at again then. Takes the locks of both
+   * engines, so the caller holds none.
+   */
+  public void giveUserParametersToSecondary() {
+    Leelaz secondary = activeComparisonEngine();
+    if (this != Lizzie.leelaz
+        || secondary == null
+        || secondary.isInitialBoardSynchronizationActive()
+        || !secondary.canSetAnalysisWideRootNoise()) return;
+    boolean wrn = secondary.takeUserParameter(AnalysisCondition.WRN, readerStreamBinding);
+    boolean pda =
+        !hasPdaOfItsOwn()
+            && !secondary.hasPdaOfItsOwn()
+            && secondary.takeUserParameter(AnalysisCondition.PDA, readerStreamBinding);
+    // Any command ends the analysis of the secondary.
+    if (wrn || pda) ponderAfterComparisonRestartIfAnalysisControlAllows(secondary);
+  }
+
+  private boolean hasPdaOfItsOwn() {
+    return isKataGoPda || isDymPda;
+  }
+
+  /** Returns whether a command was sent. */
+  private boolean takeUserParameter(AnalysisCondition condition, ReaderStreamBinding primary) {
+    ReaderStreamBinding own = readerStreamBinding;
+    if (own == null || primary == null) return false;
+    Double value = primary.setByUser.get(condition);
+    Double current = observedConditionValue(analysisCondition(own, condition));
+    if (value == null
+        || value.equals(own.hadFromUser.get(condition))
+        // A game or the console may have changed it since; then it is not the one in use.
+        || !value.equals(observedConditionValue(analysisCondition(primary, condition)))
+        || current == null
+        || hasUnansweredCommandAbout(condition)) return false;
+    boolean send = !value.equals(current);
+    if (send
+        && !(condition == AnalysisCondition.PDA
+            ? setPdaWithAdmission(value.toString(), true)
+            : sendCommandWithAdmission(
+                "kata-set-param analysisWideRootNoise " + value, true))) {
+      // Refused while another command is being written, and nothing tells when that is done.
+      javax.swing.Timer again =
+          new javax.swing.Timer(100, event -> Menu.requestBreadthAdmissionRefresh());
+      again.setRepeats(false);
+      again.start();
+      return false;
+    }
+    own.hadFromUser.put(condition, value);
+    return send;
   }
 
   /** GENMOVE participants must admit the same PDA before either endpoint changes its state. */

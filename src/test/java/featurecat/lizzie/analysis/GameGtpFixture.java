@@ -45,6 +45,7 @@ public final class GameGtpFixture {
   private final Deque<String> moves = new ArrayDeque<>();
   private boolean goesOn;
   private String breadth = "0.04";
+  private String aggressiveness = "0";
 
   private GameGtpFixture(Path directory, String name, String program) {
     this.directory = directory;
@@ -155,6 +156,7 @@ public final class GameGtpFixture {
         case "undo" -> stones.remove(moves.isEmpty() ? "" : moves.pop());
         case "kata-set-param" -> {
           if (words[1].equals("analysisWideRootNoise")) breadth = words[2];
+          if (words[1].equals("playoutDoublingAdvantage")) aggressiveness = words[2];
         }
         case "fixed_handicap", "place_free_handicap" -> {
           if (handicapStones().equals("exit")) System.exit(1);
@@ -168,7 +170,12 @@ public final class GameGtpFixture {
           switch (words[0]) {
             case "name" -> " " + program;
             case "version" -> " 1.15";
-            case "kata-get-param" -> words[1].equals("analysisWideRootNoise") ? " " + breadth : "";
+            case "kata-get-param" ->
+                switch (words[1]) {
+                  case "analysisWideRootNoise" -> " " + breadth;
+                  case "playoutDoublingAdvantage" -> " " + aggressiveness;
+                  default -> "";
+                };
             case "fixed_handicap", "place_free_handicap" -> " " + handicapStones();
             case "list_commands" -> " " + String.join("\n", listedCommands());
             default -> "";
