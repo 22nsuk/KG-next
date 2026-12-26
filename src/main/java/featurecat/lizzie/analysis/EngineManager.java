@@ -12697,7 +12697,7 @@ public class EngineManager {
               engineSwitchUiToken(lifecycleRestore));
           return;
         }
-        confirmLifecycleBoardSynchronization(
+        confirmRestartedBoardSynchronization(
             lifecycleRestore,
             target,
             () -> {
@@ -12763,7 +12763,7 @@ public class EngineManager {
         releaseLifecycle.run();
         return;
       }
-      confirmLifecycleBoardSynchronization(
+      confirmRestartedBoardSynchronization(
           lifecycleRestore,
           target,
           () -> {
@@ -12798,6 +12798,41 @@ public class EngineManager {
                   releaseLifecycle,
                   engineSwitchUiToken(lifecycleRestore)));
     };
+  }
+
+  /** The restarted engine confirms the board first, so it stays when only the other one fails. */
+  private void confirmRestartedBoardSynchronization(
+      PreparedLifecycleRestore lifecycleRestore,
+      Leelaz target,
+      Runnable onSuccess,
+      java.util.function.BiConsumer<Leelaz, String> onFailure) {
+    confirmLifecycleBoardSynchronization(
+        lifecycleRestore,
+        target,
+        onSuccess,
+        (failedEngine, detail) -> {
+          if (failedEngine == null || failedEngine == target) {
+            onFailure.accept(failedEngine, detail);
+            return;
+          }
+          try {
+            failOtherEngineBoardSynchronization(failedEngine, detail);
+          } finally {
+            onSuccess.run();
+          }
+          showEngineSynchronizationFailure(failedEngine, detail);
+        });
+  }
+
+  private void failOtherEngineBoardSynchronization(Leelaz failedEngine, String detail) {
+    failedEngine.isLoaded = false;
+    invalidateUnavailableEngineUiState(failedEngine, detail);
+    try {
+      failedEngine.markLifecycleBoardSynchronizationFailed(
+          detail, failedEngine.hasUnrestoredReadBoardGmaState());
+    } catch (RuntimeException | Error cleanupFailure) {
+      cleanupFailure.printStackTrace();
+    }
   }
 
   private void confirmLifecycleBoardSynchronization(

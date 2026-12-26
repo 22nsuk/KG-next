@@ -4020,6 +4020,30 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** The other engine has confirmed the board already, or still has time to do so. */
+  @ParameterizedTest
+  @CsvSource({
+    "restart the primary, A, B, dies", "restart the primary, A, B, does not reply",
+    "restart the secondary, B, A, dies", "restart the secondary, B, A, does not reply"
+  })
+  void aRestartedEngineStaysWhenOnlyTheOtherOneFails(
+      String change, String restarted, String other, String how,
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      boolean primary = restarted.equals("A");
+      OrderedStartLeelaz lost = beginAChangeThatWaitsFor(game, change, other, 3000L);
+      if (how.equals("dies")) processOf(lost).destroyForcibly();
+      awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.ACTIVE);
+      Leelaz stays = game.created.get(restarted);
+      assertSame(stays, primary ? Lizzie.leelaz : Lizzie.leelaz2);
+      awaitCondition(stays::isLifecycleFree);
+      assertTrue(stays.isLoaded());
+      if (how.equals("does not reply")) assertFalse(lost.isLoaded());
+      assertGoesOnWithAnotherPartner(game, stays);
+      Files.deleteIfExists(GameGtpFixture.hold(game.directory, other));
+    }
+  }
+
   @ParameterizedTest
   @CsvSource({"B, dies", "B, is turned off", "A, dies"})
   void anEngineGoesOnWhenItsPartnerEndsDuringARestoreOfBoth(
