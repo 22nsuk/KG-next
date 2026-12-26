@@ -3240,6 +3240,13 @@ public class Leelaz {
     return LifecycleCompletionClaim.tryAcquire(this, owner, frozenMirror);
   }
 
+  private boolean isGettingItsParametersBack() {
+    synchronized (engineArbitrationLock()) {
+      LifecycleCompletionClaim claim = lifecycleCompletionClaim;
+      return claim != null && claim.owner() instanceof EngineGameParameterSession;
+    }
+  }
+
   private boolean hasLifecycleCompletionLocked() {
     return lifecycleCompletionClaim != null;
   }
@@ -9883,7 +9890,15 @@ public class Leelaz {
       int participantIndex,
       AnalysisGameTerminal terminal) {
     if (!EngineManager.runIfCurrentEngineGamePostMoveToken(
-        turn, () -> markEngineGameAnalysisTerminal(terminal))) {
+        turn,
+        () -> {
+          markEngineGameAnalysisTerminal(terminal);
+          // Unlike after a genmove. It gets the board after the game, whose end withdraws the
+          // commands that still wait.
+          if (!turn.transaction.isGenmove()) {
+            turn.board.engineLacksTheBoard(turn.boardHistory, null);
+          }
+        })) {
       return;
     }
     Lizzie.engineGame.complete(
@@ -22075,13 +22090,6 @@ public class Leelaz {
   }
 
   public void playMove(Stone color, String move, boolean addPlayer, boolean blackToPlay) {
-    if ((!isKatago || isSayuri)
-        && "pass".equals(move)
-        && Lizzie.board.getHistory().getCurrentHistoryNode() != Lizzie.board.getHistory().getStart()
-        && Lizzie.board.getData().isPassNode()) {
-      this.setModifyEnd();
-      return;
-    }
     //		canGetGenmoveInfoGen = true;
     //	getGenmoveInfoPrevious = true;
     String colorString;
@@ -24568,6 +24576,14 @@ public class Leelaz {
       return authority.isReplaced() || (mirror != null && mirror.isReplaced());
     }
 
+    /** Cancels this while an engine gets its own parameters back, after which it gets the board. */
+    public boolean giveWay() {
+      if (!authority.engine.isGettingItsParametersBack()
+          && (mirror == null || !mirror.engine.isGettingItsParametersBack())) return false;
+      cancel();
+      return true;
+    }
+
     /** Retires an owner capture that will not dispatch or complete. */
     public void cancel() {
       executed.set(true);
@@ -25534,6 +25550,8 @@ public class Leelaz {
     private final ReaderStreamBinding binding;
     private final RestoreEndpointDependency dependency;
     private final AnalysisStateLineage lineage;
+    /** An engine gets its own parameters back whatever becomes of its board, which it gets after. */
+    private final boolean needsBoard;
     private final String command;
     private final Function<String, String> checkResponse;
     private final Runnable onSuccess;
@@ -25563,6 +25581,7 @@ public class Leelaz {
       this.binding = binding;
       this.dependency = dependency;
       this.lineage = dependency.lineage;
+      this.needsBoard = !engine.isGettingItsParametersBack();
       this.command = command;
       this.checkResponse = checkResponse;
       this.onSuccess = onSuccess;
@@ -25699,7 +25718,7 @@ public class Leelaz {
       }
       if ((command != null && !commandConfirmed.get())
           || (owner != null && !fenceConfirmed.get())
-          || !lineage.hasSuccessfulResponses()) {
+          || (needsBoard && !lineage.hasSuccessfulResponses())) {
         return;
       }
       if (!settled.compareAndSet(false, true)) {
@@ -25714,13 +25733,13 @@ public class Leelaz {
     }
 
     private String dependencyFailure() {
-      if (!dependency.isCurrent()) {
+      if (needsBoard ? !dependency.isCurrent() : !engine.isCurrentLiveEngineIncarnation(binding)) {
         return EngineGameCommandFailure.readerChanged();
       }
       if (owner != null && !EngineManager.isCurrentEngineGameTransaction(owner)) {
         return EngineGameCommandFailure.transactionLost();
       }
-      if (lineage.isFailed()) {
+      if (needsBoard && lineage.isFailed()) {
         return EngineGameCommandFailure.positionFailed();
       }
       return null;

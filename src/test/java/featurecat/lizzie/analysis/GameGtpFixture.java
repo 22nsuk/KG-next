@@ -45,7 +45,7 @@ public final class GameGtpFixture {
   private final Deque<String> moves = new ArrayDeque<>();
   private boolean goesOn;
   private String breadth = "0.04";
-  private String aggressiveness = "0";
+  private String advantage = "0";
 
   private GameGtpFixture(Path directory, String name, String program) {
     this.directory = directory;
@@ -76,6 +76,11 @@ public final class GameGtpFixture {
     return directory.resolve(name + ".refusal");
   }
 
+  /** While this file exists, the game is over for the engine after a pass: it refuses another. */
+  static Path refusedPass(Path directory, String name) {
+    return directory.resolve(name + ".refusedPass");
+  }
+
   /** The stones that the engine chooses for a handicap game, or {@code exit} to end instead. */
   static Path handicap(Path directory, String name) {
     return directory.resolve(name + ".handicap");
@@ -87,6 +92,11 @@ public final class GameGtpFixture {
    */
   static Path hold(Path directory, String name) {
     return directory.resolve(name + ".hold");
+  }
+
+  /** With this file, an analysis goes on until the next command, and names the reply as best move. */
+  static Path analysis(Path directory, String name) {
+    return directory.resolve(name + ".analysis");
   }
 
   /** Has an engine that is held go on until the next {@code name}, and takes the file away. */
@@ -145,18 +155,45 @@ public final class GameGtpFixture {
         out.flush();
         continue;
       }
+      if (words[0].endsWith("analyze") && Files.exists(analysis(directory, name))) {
+        out.print("=" + id + "\n");
+        out.flush();
+        while (!in.ready()) {
+          if (Files.exists(reply(directory, name))) {
+            String move = awaitMove();
+            String half = words[0].startsWith("kata") ? "0.5" : "5000";
+            out.print(
+                ("info move " + move + " visits 100 winrate " + half + " scoreMean 0 scoreStdev 1")
+                    + (" prior " + half + " lcb " + half + " order 0 pv " + move + "\n"));
+            out.flush();
+          }
+          Thread.sleep(5L);
+        }
+        out.print("\n");
+        out.flush();
+        continue;
+      }
       if (words[0].equals("name")) goesOn = false;
       while (!goesOn && isHeld(words[0])) {
         goesOn = Files.deleteIfExists(goOn(directory, name));
         Thread.sleep(5L);
       }
+      if (command.startsWith("play ")
+          && words[2].equalsIgnoreCase("pass")
+          && "pass".equalsIgnoreCase(moves.peek())
+          && Files.exists(refusedPass(directory, name))) {
+        out.print("?" + id + " the game is over\n\n");
+        out.flush();
+        continue;
+      }
       switch (words[0]) {
         case "clear_board", "boardsize" -> clear();
         case "play" -> play(words[2].toUpperCase(), words[1].toUpperCase());
         case "undo" -> stones.remove(moves.isEmpty() ? "" : moves.pop());
-        case "kata-set-param" -> {
-          if (words[1].equals("analysisWideRootNoise")) breadth = words[2];
-          if (words[1].equals("playoutDoublingAdvantage")) aggressiveness = words[2];
+        case "kata-set-param" -> set(words[1], words[2]);
+        case "kata-set-params" -> {
+          Matcher found = Pattern.compile("\"(\\w+)\":\"?([-.\\d]+)").matcher(command);
+          while (found.find()) set(found.group(1), found.group(2));
         }
         case "fixed_handicap", "place_free_handicap" -> {
           if (handicapStones().equals("exit")) System.exit(1);
@@ -169,13 +206,17 @@ public final class GameGtpFixture {
       String body =
           switch (words[0]) {
             case "name" -> " " + program;
-            case "version" -> " 1.15";
+            case "version" -> " 1.18.2";
             case "kata-get-param" ->
                 switch (words[1]) {
                   case "analysisWideRootNoise" -> " " + breadth;
-                  case "playoutDoublingAdvantage" -> " " + aggressiveness;
+                  case "playoutDoublingAdvantage" -> " " + advantage;
                   default -> "";
                 };
+            case "kata-get-param-state" -> {
+              String value = words[1].equals("analysisWideRootNoise") ? breadth : advantage;
+              yield " {\"value\":" + value + ",\"configuredValue\":\"" + value + "\"}";
+            }
             case "fixed_handicap", "place_free_handicap" -> " " + handicapStones();
             case "list_commands" -> " " + String.join("\n", listedCommands());
             default -> "";
@@ -184,6 +225,11 @@ public final class GameGtpFixture {
       out.flush();
       if (words[0].equals("quit")) return;
     }
+  }
+
+  private void set(String parameter, String value) {
+    if (parameter.equals("analysisWideRootNoise")) breadth = value;
+    if (parameter.equals("playoutDoublingAdvantage")) advantage = value;
   }
 
   private boolean isHeld(String command) throws IOException {

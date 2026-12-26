@@ -12,6 +12,7 @@ import featurecat.lizzie.gui.Menu;
 import featurecat.lizzie.gui.SetKataEngines;
 import featurecat.lizzie.logging.LogCategories;
 import featurecat.lizzie.rules.Board;
+import featurecat.lizzie.rules.BoardHistoryList;
 import java.math.BigDecimal;
 import java.text.MessageFormat;
 import java.util.ArrayList;
@@ -622,6 +623,7 @@ public final class EngineGameParameterSession {
     }
     List<String> failures = new ArrayList<>();
     Map<Original, Leelaz.LifecycleCompletionClaim> claims = new LinkedHashMap<>();
+    Runnable sendBoard = () -> {};
     try {
       // Hold every live participant until both restores finish. The game may already be saved
       // and Idle, but ordinary commands must not interleave with these borrowed-parameter writes.
@@ -643,6 +645,15 @@ public final class EngineGameParameterSession {
           claims.put(original, claim);
         }
       }
+      // From here on these engines drop the moves they are sent, and may have dropped some already.
+      Board shown = Lizzie.board;
+      if (shown != null
+          && claims.keySet().stream()
+              .anyMatch(each -> each.engine() == Lizzie.leelaz || each.engine() == Lizzie.leelaz2)) {
+        BoardHistoryList history = shown.getHistory();
+        shown.engineLacksTheBoard(history, shown.capturePonderForHistoryReplacement());
+        sendBoard = () -> shown.sendEndedEngineGame(history);
+      }
       for (Map.Entry<Original, Leelaz.LifecycleCompletionClaim> entry : claims.entrySet()) {
         entry.getValue().runAsCompletionFenceOwner(() -> restoreOriginal(entry.getKey(), failures));
       }
@@ -650,6 +661,7 @@ public final class EngineGameParameterSession {
       for (Leelaz.LifecycleCompletionClaim claim : claims.values()) {
         claim.abandonBeforeFence();
       }
+      sendBoard.run();
     }
     if (!failures.isEmpty() && Lizzie.engineGame != null) {
       Lizzie.engineGame.reportParameterRestoreFailure(String.join("; ", failures));
