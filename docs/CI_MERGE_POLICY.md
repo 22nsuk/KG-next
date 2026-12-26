@@ -88,23 +88,23 @@ gh workflow run ci.yml --repo 22nsuk/KG-next --ref main -f expected_sha="${SHA:?
 
 ## 선택과 생략
 
-### 시간이 긴 job은 둘로 나눠 실행
+### 시간이 긴 job은 나눠 실행
 
-`java-linux`, `java-windows`, `desktop-smoke`는 matrix로 두 묶음씩 실행한다. 한 묶음은 목록이고, 다른
-묶음(`rest`)은 그 목록에 없는 전부다. 새 시험 클래스는 따로 등록하지 않아도 정확히 한 묶음에서 실행된다.
+`java-linux`와 `java-windows`는 matrix로 세 묶음, `desktop-smoke`는 두 묶음으로 실행한다. `rest`는 다른 묶음의
+목록에 없는 전부다. 새 시험 클래스는 따로 등록하지 않아도 정확히 한 묶음에서 실행된다.
 
 | job | 목록 묶음 | `rest` |
 | --- | --- | --- |
-| `java-linux`, `java-windows` | `engine`: `run_local_ci.py`의 `JAVA_ENGINE_PACKAGES`(`analysis`, `util`) 아래의 클래스 | 나머지 클래스와 모든 `*IT` |
+| `java-linux`, `java-windows` | `engine`: `run_local_ci.py`의 `JAVA_ENGINE_PACKAGES`(`analysis`, `util`) 아래의 클래스에서 `lifecycle`을 뺀 것<br>`lifecycle`: 그중 가장 오래 걸리는 `JAVA_LIFECYCLE_CLASS` 하나 | 나머지 클래스와 모든 `*IT` |
 | `desktop-smoke` | `races`: `DESKTOP_RACE_METHODS`의 클래스를 한 번 전부 실행한 뒤, 경쟁 사례를 두 번 더 실행 | `DESKTOP_TESTS`의 나머지 클래스 |
 
-- `ci-required`의 `needs`와 `EXECUTION_JOBS`의 이름은 그대로다. 두 묶음이 모두 성공해야 그 job이 `success`가 된다.
+- `ci-required`의 `needs`와 `EXECUTION_JOBS`의 이름은 그대로다. 모든 묶음이 성공해야 그 job이 `success`가 된다.
 - Java 묶음은 끝날 때 보고서를 소스와 대조한다. 자기 몫인데 보고서가 없는 클래스나 다른 묶음의 클래스가
-  있으면 실패한다. `test_run_local_ci.py`는 두 묶음의 선택 규칙을 실제 시험 소스에 적용해 겹침과 누락이
+  있으면 실패한다. `test_run_local_ci.py`는 모든 묶음의 선택 규칙을 실제 시험 소스에 적용해 겹침과 누락이
   없는지 보고, `test_ci_acceptance.py`는 `ci.yml`이 모든 묶음을 한 번씩 실행하는지 본다.
 - 산출물 이름 끝에는 묶음 이름이 붙는다(예: `windows-java-diagnostics-engine`).
 - 로컬에서 `--part` 없이 실행하면 지금처럼 전부 실행한다.
-- 묶음을 더 늘리기 전에 동시에 실행할 수 있는 job 수(계정 전체에서 20개)를 함께 계산한다. PR 한 건이 19개를
+- 묶음을 더 늘리기 전에 동시에 실행할 수 있는 job 수(계정 전체에서 20개)를 함께 계산한다. PR 한 건이 21개를
   쓰므로, 병합 직후 main의 CI와 겹치면 job을 늘린 만큼 기다리는 시간도 늘어난다.
 
 ### 기본 검사의 실행 횟수와 책임
@@ -203,7 +203,7 @@ SHA-256, SDK 경로·환경, 빌드 스크립트·의존성 lock·workflow의 �
 새 키의 첫 빌드와 같은 키의 재사용 비용을 비교한다. 실제 절감 시간은 runner와 캐시
 전송 비용에 따라 달라지며, 캐시 도입 전 빌드 시간만으로 절감량을 단정하지 않는다.
 전체 Linux/Windows Java 검증의 JaCoCo 산출물은 묶음별로 모두 유지하되 7일 보관한다. 각 보고서에는 그 묶음에서
-실행한 시험만 반영된다. 함께 넣은 두 묶음의 `jacoco.exec`를 `jacoco:merge`로 합치면 전체 값을 얻는다.
+실행한 시험만 반영된다. 함께 넣은 모든 묶음의 `jacoco.exec`를 `jacoco:merge`로 합치면 전체 값을 얻는다.
 CPU archive 전달용 artifact도 유지한다. 별도 Java 17·macOS 검사는 사용하지 않는
 coverage 수집을 끄고 실제 시험과 JUnit·probe 증거를 보존한다.
 Linux/macOS 릴리스 ZIP·DMG의 Actions 복구 사본은 재압축하지 않고 7일 보관한다.
