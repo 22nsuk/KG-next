@@ -17,6 +17,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
+import java.util.List;
 import java.util.Timer;
 import java.util.TimerTask;
 import java.util.concurrent.CountDownLatch;
@@ -115,9 +116,20 @@ class LeelazBoardSynchronizationConfirmationTest {
       }
       assertFalse(timeout.isAlive());
       assertNull(workerFailure.get());
-      assertEquals(1, failures.get());
       assertFalse((failMirror ? mirror : engine).isLoaded);
-      if (failMirror) assertTrue(engine.isLoaded, "confirmed authority remains usable");
+      if (failMirror) {
+        // The authority is asked once more, on its own, and that reply decides.
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (commandIds(output).size() < 2 && System.nanoTime() < deadline) Thread.sleep(1L);
+        assertEquals(2, commandIds(output).size());
+        assertEquals(0, successes.get());
+        engine.processCommandResponseLineForTest("=" + commandIds(output).get(1) + " KataGo");
+        assertEquals(1, successes.get());
+        assertEquals(0, failures.get());
+        assertTrue(engine.isLoaded);
+        return;
+      }
+      assertEquals(1, failures.get());
       engine.processCommandResponseLineForTest("=" + commandId(output) + " late");
       assertEquals(0, successes.get());
       assertEquals(1, failures.get());
@@ -237,8 +249,15 @@ class LeelazBoardSynchronizationConfirmationTest {
     field.set(engine, new BufferedOutputStream(output));
   }
   private static String commandId(ByteArrayOutputStream output) {
-    String command = output.toString(StandardCharsets.UTF_8).trim();
-    return command.substring(0, command.indexOf(' '));
+    return commandIds(output).get(0);
+  }
+
+  private static List<String> commandIds(ByteArrayOutputStream output) {
+    return output
+        .toString(StandardCharsets.UTF_8)
+        .lines()
+        .map(command -> command.substring(0, command.indexOf(' ')))
+        .toList();
   }
 
 
