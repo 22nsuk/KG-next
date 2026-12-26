@@ -551,17 +551,22 @@ class ReadBoardSyncDecisionTest {
         "white-first markerless fox metadata should fall back to the current side to play.");
   }
 
-  @Test
-  void aHandicapMakesMarkerlessFoxFallbackUntrusted() throws Exception {
+  /** The handicap of a record says nothing about the game that the screen shows after it. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void onlyAHandicapStartedHereMakesMarkerlessFoxFallbackUntrusted(boolean record)
+      throws Exception {
     Stone[] target = stones(placement(0, 0, Stone.BLACK));
 
     try (SyncHarness harness = SyncHarness.create(false, emptyHistory())) {
-      harness.board.getHistory().getGameInfo().setHandicap(2);
+      GameInfo info = harness.board.getHistory().getGameInfo();
+      info.setHandicap(2);
+      if (record) info.markLoaded();
       armFoxMoveNumber(harness.readBoard, 1);
       harness.readBoard.parseLine("lastMoveSource none");
       harness.sync(snapshot(target, Optional.empty(), Stone.EMPTY));
 
-      assertFalse(isReadBoardTurnTrusted(harness.readBoard));
+      assertEquals(record, isReadBoardTurnTrusted(harness.readBoard));
     }
   }
 
