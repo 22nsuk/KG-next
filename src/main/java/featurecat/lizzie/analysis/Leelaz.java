@@ -9474,13 +9474,17 @@ public class Leelaz {
                     acceptedMoves, Lizzie.config.anaGameRandomWinrateDiff, true);
           else playMove = acceptedMoves.get(0);
 
-          int coords[] = Board.convertNameToCoordinates(playMove.coordinate);
-          Lizzie.board.place(coords[0], coords[1]);
-          if ((Lizzie.board.getData().blackToPlay
-                  && LizzieFrame.toolbar.chkAutoPlayBlack.isSelected())
-              || (!Lizzie.board.getData().blackToPlay
-                  && LizzieFrame.toolbar.chkAutoPlayWhite.isSelected())) {
+          if ("pass".equalsIgnoreCase(playMove.coordinate) && isItsTurnInAGameByAnalysis()) {
+            Lizzie.board.pass();
+          } else {
+            int coords[] = Board.convertNameToCoordinates(playMove.coordinate);
             Lizzie.board.place(coords[0], coords[1]);
+            if ((Lizzie.board.getData().blackToPlay
+                    && LizzieFrame.toolbar.chkAutoPlayBlack.isSelected())
+                || (!Lizzie.board.getData().blackToPlay
+                    && LizzieFrame.toolbar.chkAutoPlayWhite.isSelected())) {
+              Lizzie.board.place(coords[0], coords[1]);
+            }
           }
           if (Lizzie.frame.bothSync) {
             if (!Lizzie.config.readBoardPonder) nameCmd();
@@ -9491,6 +9495,17 @@ public class Leelaz {
         }
       }
     }
+  }
+
+  /**
+   * Whether the engine may pass. It never does so for the user, or a pass would answer a pass for
+   * ever. A board that is recognised on the screen has no way to be told of a pass.
+   */
+  private static boolean isItsTurnInAGameByAnalysis() {
+    return Lizzie.frame.isAnaPlayingAgainstLeelaz
+        && !Lizzie.frame.syncBoard
+        && !Lizzie.frame.bothSync
+        && Lizzie.frame.playerIsBlack != Lizzie.board.getHistory().isBlacksTurn();
   }
 
   private boolean notifyAnaResign(boolean isResgined, List<MoveData> acceptedMoves) {

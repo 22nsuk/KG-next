@@ -1423,6 +1423,107 @@ class EngineManagerLifecycleReservationTest {
   }
 
   /**
+   * A pass that the engine finds best is its move. It is told of that pass once, and then it is the
+   * turn of the user, however often the analysis names a pass again.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "KataGo, B, Q16", "KataGo, B, pass", "KataGo, W, Q16", "KataGo, W, pass",
+    "Sayuri, B, pass", "Sayuri, W, Q16", "Gnugo, B, Q16", "Gnugo, W, pass"
+  })
+  void theEnginePassesInAGameByAnalysis(
+      String program, String user, String move, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    BottomToolbar previousToolbar = LizzieFrame.toolbar;
+    try (PairGame game = new PairGame(root, program, null)) {
+      Files.createFile(GameGtpFixture.analysis(game.directory, "A"));
+      boolean black = user.equals("B");
+      String engine = black ? "W" : "B";
+      SwingUtilities.invokeAndWait(() -> game.beginsByAnalysis(black));
+      Map<String, String> stones = new java.util.TreeMap<>();
+      if (!black) {
+        game.awaitAnalysisAfter("A", null);
+        game.replies("A", "C17");
+        stones.put("C17", "B");
+        game.awaitEverywhere(stones.toString());
+      }
+      SwingUtilities.invokeAndWait(
+          () -> {
+            if (move.equals("pass")) Lizzie.board.pass();
+            else Lizzie.board.place(15, 3);
+          });
+      if (!move.equals("pass")) stones.put(move, user);
+      game.awaitAnalysisAfter("A", user + " " + move);
+      int moves = Lizzie.board.getHistory().getMoveNumber();
+
+      game.replies("A", "pass");
+      game.awaitAnalysisAfter("A", engine + " pass");
+      assertTrue(Lizzie.board.getData().isPassNode());
+      assertEquals(engine.equals("B"), Lizzie.board.getData().lastMoveColor.isBlack());
+      assertEquals(black, Lizzie.board.getHistory().isBlacksTurn());
+
+      // The engine goes on analysing for the user. The second reply shows that the first was read.
+      for (String best : List.of("pass", "D16")) {
+        game.replies("A", best);
+        awaitCondition(
+            () -> {
+              List<MoveData> found = Lizzie.leelaz.getBestMoves();
+              return !found.isEmpty() && found.get(0).coordinate.equals(best);
+            },
+            () -> "not analysed: " + best + ", " + game,
+            15);
+      }
+      assertEquals(moves + 1, Lizzie.board.getHistory().getMoveNumber());
+
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.place(16, 15));
+      stones.put("R4", user);
+      game.awaitAnalysisAfter("A", user + " R4");
+      game.replies("A", "D4");
+      stones.put("D4", engine);
+      game.awaitEverywhere(stones.toString());
+      List<String> passes = new ArrayList<>(List.of("play " + engine + " pass"));
+      if (move.equals("pass")) passes.add(0, "play " + user + " pass");
+      assertEquals(passes, game.told("A", "pass"));
+    } finally {
+      LizzieFrame.toolbar = previousToolbar;
+    }
+  }
+
+  /**
+   * The same analysis plays for the user as well if both colors are chosen, on a board that is
+   * recognised on the screen, and without any game. A pass would have no end or reach nobody there.
+   */
+  @ParameterizedTest
+  @CsvSource({"for the user", "one-way recognition", "two-way recognition", "no game"})
+  void theAnalysisPassesOnlyForTheEngineOfAGame(
+      String how, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    BottomToolbar previousToolbar = LizzieFrame.toolbar;
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      Files.createFile(GameGtpFixture.analysis(game.directory, "A"));
+      boolean userIsBlack = how.equals("for the user");
+      SwingUtilities.invokeAndWait(
+          () -> {
+            game.beginsByAnalysis(userIsBlack);
+            LizzieFrame.toolbar.chkAutoPlayBlack.setSelected(true);
+            Lizzie.frame.syncBoard = how.endsWith("recognition");
+            Lizzie.frame.bothSync = how.startsWith("two-way");
+            Lizzie.config.readBoardPonder = true;
+            Lizzie.frame.isAnaPlayingAgainstLeelaz = !how.equals("no game");
+          });
+      game.awaitAnalysisAfter("A", null);
+      int analyses = game.told("A", "analyze").size();
+      game.replies("A", "pass");
+      awaitCondition(
+          () -> game.told("A", "analyze").size() > analyses, () -> "not read, " + game, 15);
+      game.replies("A", "D4");
+      game.awaitEverywhere("{D4=B}");
+      assertEquals(List.of(), game.told("A", "pass"));
+    } finally {
+      LizzieFrame.toolbar = previousToolbar;
+    }
+  }
+
+  /**
    * The engines of an engine game do not hear of a pass that the user makes in it. If the board took
    * one, the next move would not fit and the game would never go on.
    */
@@ -1478,16 +1579,18 @@ class EngineManagerLifecycleReservationTest {
   }
 
   /** The start has its board by the time it asks for the parameters, and fails if that changes. */
-  @Test
-  void aPassOfTheUserDoesNotEndTheStartOfAnEngineGame(@org.junit.jupiter.api.io.TempDir Path root)
-      throws Exception {
+  @ParameterizedTest
+  @CsvSource({"key", "console"})
+  void aPassOfTheUserDoesNotEndTheStartOfAnEngineGame(
+      String how, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
     try (PairGame game = new PairGame(root, "KataGo", null)) {
       Path hold = GameGtpFixture.hold(game.directory, "A");
       Files.writeString(hold, "kata-get-param-state");
       game.startsAnEngineGame(false);
       awaitCondition(() -> !game.told("A", "kata-get-param-state").isEmpty(), game::toString, 15);
       assertTrue(Lizzie.engineGame.current().starting());
-      SwingUtilities.invokeAndWait(() -> Lizzie.board.passOfTheUser());
+      if (how.equals("console")) typeInTheConsole("play B pass");
+      else SwingUtilities.invokeAndWait(() -> Lizzie.board.passOfTheUser());
       Files.delete(hold);
       awaitCondition(
           () -> Lizzie.engineGame.current().playing() || !game.failedStarts.isEmpty(),
@@ -6354,6 +6457,29 @@ class EngineManagerLifecycleReservationTest {
     game.awaitEverywhere("{C17=B, Q16=W}");
     game.userPlays(3, 3);
     game.awaitAsked("A", 2);
+  }
+
+  private static void typeInTheConsole(String command) throws Exception {
+    GtpConsolePane console = allocate(SilentGtpConsole.class);
+    for (Map.Entry<String, Object> each :
+        Map.of(
+            "txtCommand", new featurecat.lizzie.gui.JFontTextField(command),
+            "resourceBundle", Lizzie.resourceBundle)
+            .entrySet()) {
+      Field field = GtpConsolePane.class.getDeclaredField(each.getKey());
+      field.setAccessible(true);
+      field.set(console, each.getValue());
+    }
+    Method post = GtpConsolePane.class.getDeclaredMethod("postCommand", java.awt.event.ActionEvent.class);
+    post.setAccessible(true);
+    SwingUtilities.invokeAndWait(
+        () -> {
+          try {
+            post.invoke(console, (Object) null);
+          } catch (ReflectiveOperationException failure) {
+            throw new AssertionError(failure);
+          }
+        });
   }
 
   private static void takeBack(int moves) throws Exception {
