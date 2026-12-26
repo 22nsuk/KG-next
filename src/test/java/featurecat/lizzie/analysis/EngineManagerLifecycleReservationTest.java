@@ -4898,20 +4898,11 @@ class EngineManagerLifecycleReservationTest {
     try (PairGame game = new PairGame(root, "KataGo", "B")) {
       OrderedStartLeelaz gone = game.created.get(lost);
       OrderedStartLeelaz stays = game.created.get(lost.equals("B") ? "A" : "B");
-      // One that ends when no engine thinks any more is awaited until the time is up.
-      for (OrderedStartLeelaz each : game.created.values()) each.restoreTimeoutMillis = 3000L;
-      game.userPlays(2, 2);
-      game.awaitAsked("A", 1);
-      game.awaitAsked("B", 1);
-      SwingUtilities.invokeAndWait(
-          () -> {
-            Lizzie.frame.isPlayingAgainstLeelaz = false;
-            Lizzie.leelaz.isThinking = false;
-            theUserAnalyzes();
-          });
-      awaitCondition(() -> awaitsRestore(stays), () -> "no restore waits, " + game, 15);
+      beginARestoreOfBoth(game, 20_000L, 20_000L);
       if (how.equals("dies")) processOf(gone).destroyForcibly();
       else game.change(game.pair.manager::killThisEngines2);
+      // The other one still thinks, so that its end is seen at once and not when the time is up.
+      awaitCondition(() -> !awaitsRestore(gone), () -> "still waits for it, " + game, 15);
       game.replies(stays.oriEnginename, "Q16");
       awaitCondition(() -> !awaitsRestore(stays), () -> "the restore still waits, " + game, 15);
       assertTrue(stays.isLoaded());
