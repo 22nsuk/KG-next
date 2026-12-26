@@ -24449,7 +24449,7 @@ public class Leelaz {
           new TimerTask() {
             @Override
             public void run() {
-              settleFailure("board synchronization response timeout");
+              settleFailure("board synchronization response timeout", null);
             }
           };
       try {
@@ -24464,7 +24464,7 @@ public class Leelaz {
             false,
             authority.binding);
       } catch (RuntimeException ex) {
-        settleFailure(ex.getMessage());
+        settleFailure(ex.getMessage(), authority);
         return;
       }
       if (mirror != null && !settled.get()) {
@@ -24480,7 +24480,7 @@ public class Leelaz {
               false,
               mirror.binding);
         } catch (RuntimeException ex) {
-          settleFailure(ex.getMessage());
+          settleFailure(ex.getMessage(), mirror);
           return;
         }
       }
@@ -24525,12 +24525,13 @@ public class Leelaz {
                             || wasEndedByUser(authority)
                             || (mirror != null && wasEndedByUser(mirror))
                         ? BOARD_NO_LONGER_AWAITED
-                        : "the engine ended before it confirmed the board");
+                        : "the engine ended before it confirmed the board",
+                    authority.hasEnded() ? authority : mirror);
               } else if (System.nanoTime() - replyExpectedBy >= 0
                   && authority.engine.timeToReply(authority.binding, since, limit) <= 0
                   && (mirror == null
                       || mirror.engine.timeToReply(mirror.binding, since, limit) <= 0)) {
-                settleFailure("board synchronization response timeout");
+                settleFailure("board synchronization response timeout", null);
               }
             }
           };
@@ -24557,7 +24558,7 @@ public class Leelaz {
             new TimerTask() {
               @Override
               public void run() {
-                settleFailure(BOARD_NO_LONGER_AWAITED);
+                settleFailure(BOARD_NO_LONGER_AWAITED, null);
               }
             },
             0L);
@@ -24572,7 +24573,8 @@ public class Leelaz {
       }
       if (authority.engine.isCurrentCommandResponseError()) {
         settleFailure(
-            "board synchronization failed: " + authority.engine.commandResponse.get().sharedLine());
+            "board synchronization failed: " + authority.engine.commandResponse.get().sharedLine(),
+            authority);
         return;
       }
       authorityLegConfirmed.set(true);
@@ -24585,7 +24587,8 @@ public class Leelaz {
       }
       if (mirror.engine.isCurrentCommandResponseError()) {
         settleFailure(
-            "board synchronization failed: " + mirror.engine.commandResponse.get().sharedLine());
+            "board synchronization failed: " + mirror.engine.commandResponse.get().sharedLine(),
+            mirror);
         return;
       }
       mirrorLegConfirmed.set(true);
@@ -24598,7 +24601,9 @@ public class Leelaz {
       }
       String dependencyFailure = dependencyFailure();
       if (dependencyFailure != null) {
-        if (!follow() && !awaitsAnotherRestore()) settleFailure(dependencyFailure);
+        if (!follow() && !awaitsAnotherRestore()) {
+          settleFailure(dependencyFailure, hasFailed(authority) ? authority : mirror);
+        }
         return;
       }
       beforeBoardSynchronizationReadinessForTest();
@@ -24690,7 +24695,8 @@ public class Leelaz {
                     restartReceipt,
                     ownClaim == null ? start : () -> ownClaim.runAsCompletionFenceOwner(start));
               } catch (RuntimeException | Error failure) {
-                settleFailure(safeFailureDetail(failure, "board synchronization failed to go on"));
+                settleFailure(
+                    safeFailureDetail(failure, "board synchronization failed to go on"), null);
                 throw failure;
               }
             }
@@ -24715,15 +24721,18 @@ public class Leelaz {
     }
 
     private void onSendFailure(RuntimeException failure) {
-      settleFailure(failure == null ? "board synchronization send failed" : failure.getMessage());
+      settleFailure(
+          failure == null ? "board synchronization send failed" : failure.getMessage(), authority);
     }
 
     private void onMirrorSendFailure(RuntimeException failure) {
       settleFailure(
-          failure == null ? "board synchronization mirror send failed" : failure.getMessage());
+          failure == null ? "board synchronization mirror send failed" : failure.getMessage(),
+          mirror);
     }
 
-    private void settleFailure(String detail) {
+    /** {@code failed} is the engine that could not confirm the board, null if its time was up. */
+    private void settleFailure(String detail, RestoreEndpointDependency failed) {
       if (!settled.compareAndSet(false, true)) {
         return;
       }
@@ -24731,7 +24740,9 @@ public class Leelaz {
       try {
         retireDispatchedLegs();
       } finally {
-        if (!BOARD_NO_LONGER_AWAITED.equals(detail)) markUnconfirmedCapturedEndpointsUnavailable();
+        if (!BOARD_NO_LONGER_AWAITED.equals(detail)) {
+          markUnconfirmedCapturedEndpointsUnavailable(failed);
+        }
         try {
           runFailure(detail);
         } finally {
@@ -24749,14 +24760,22 @@ public class Leelaz {
       }
     }
 
-    private void markUnconfirmedCapturedEndpointsUnavailable() {
+    /** An engine that still had time to confirm the board does not go with the one that failed. */
+    private void markUnconfirmedCapturedEndpointsUnavailable(RestoreEndpointDependency failed) {
       if (authority.lineage.superseded) return;
-      if (!authority.isConfirmed(authorityLegConfirmed.get())) {
+      if ((failed != mirror || mirror == null || hasFailed(authority))
+          && !authority.isConfirmed(authorityLegConfirmed.get())) {
         authority.markUnavailableIfCurrent();
       }
-      if (mirror != null && !mirror.isConfirmed(mirrorLegConfirmed.get())) {
+      if (mirror != null
+          && (failed != authority || hasFailed(mirror))
+          && !mirror.isConfirmed(mirrorLegConfirmed.get())) {
         mirror.markUnavailableIfCurrent();
       }
+    }
+
+    private static boolean hasFailed(RestoreEndpointDependency endpoint) {
+      return !endpoint.isCurrent() || endpoint.lineage.isFailed();
     }
 
     private void runFailure(String detail) {

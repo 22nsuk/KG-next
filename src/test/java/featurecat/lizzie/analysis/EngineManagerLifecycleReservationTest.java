@@ -4020,6 +4020,70 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  @ParameterizedTest
+  @CsvSource({"B, dies", "B, is turned off", "A, dies"})
+  void anEngineGoesOnWhenItsPartnerEndsDuringARestoreOfBoth(
+      String lost, String how, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      OrderedStartLeelaz gone = game.created.get(lost);
+      OrderedStartLeelaz stays = game.created.get(lost.equals("B") ? "A" : "B");
+      for (OrderedStartLeelaz each : game.created.values()) each.restoreTimeoutMillis = 20_000L;
+      game.userPlays(2, 2);
+      game.awaitAsked("A", 1);
+      game.awaitAsked("B", 1);
+      SwingUtilities.invokeAndWait(
+          () -> {
+            Lizzie.frame.isPlayingAgainstLeelaz = false;
+            Lizzie.leelaz.isThinking = false;
+            theUserAnalyzes();
+          });
+      awaitCondition(() -> awaitsRestore(stays), () -> "no restore waits, " + game, 15);
+      if (how.equals("dies")) processOf(gone).destroyForcibly();
+      else game.change(game.pair.manager::killThisEngines2);
+      awaitCondition(() -> !awaitsRestore(stays), () -> "the restore still waits, " + game, 15);
+      assertTrue(stays.isLoaded());
+      game.replies(stays.oriEnginename, "Q16");
+      assertGoesOnWithAnotherPartner(game, stays);
+    }
+  }
+
+  private static void assertAnalyzes(PairGame game) throws Exception {
+    String primary = Lizzie.leelaz.oriEnginename;
+    int before = game.told(primary, "analyze").size();
+    SwingUtilities.invokeAndWait(EngineManagerLifecycleReservationTest::theUserAnalyzes);
+    awaitCondition(
+        () -> game.told(primary, "analyze").size() > before,
+        () -> "no analysis, " + game + ", told " + game.told(primary, ""),
+        15);
+  }
+
+  private static void assertGoesOnWithAnotherPartner(PairGame game, Leelaz engine)
+      throws Exception {
+    awaitCondition(engine::isLifecycleFree);
+    boolean primary = engine == Lizzie.leelaz;
+    game.change(() -> game.pair.manager.switchEngine(2, !primary));
+    awaitCondition(() -> (primary ? Lizzie.leelaz2 : Lizzie.leelaz) == game.created.get("C"));
+    awaitPhase(game, !primary, EngineManager.EngineSwitchUiPhase.ACTIVE);
+    assertSame(engine, primary ? Lizzie.leelaz : Lizzie.leelaz2);
+    assertTrue(engine.isLoaded());
+    game.awaitEverywhere(PairGame.shown());
+    assertAnalyzes(game);
+  }
+
+  private static void theUserAnalyzes() {
+    Lizzie.leelaz.notPondering();
+    Lizzie.frame.togglePonderMannul();
+  }
+
+  private static boolean awaitsRestore(Leelaz engine) {
+    try {
+      Object lineage = lineageOf(engine);
+      return lineage != null && getField(lineage, "changeListeners") != null;
+    } catch (ReflectiveOperationException failure) {
+      throw new AssertionError(failure);
+    }
+  }
+
   /** {@code confirming} has the board of C17 and D16, and does not reply to its confirmation. */
   private static OrderedStartLeelaz beginAChangeThatWaitsFor(
       PairGame game, String change, String confirming, long limit) throws Exception {
@@ -4063,10 +4127,7 @@ class EngineManagerLifecycleReservationTest {
             case "opens a record with setup stones" ->
                 featurecat.lizzie.rules.SGFParser.loadFromString(
                     "(;SZ[19]KM[7.5]AB[aa][cc];W[bb])");
-            case "analyzes" -> {
-              Lizzie.leelaz.notPondering();
-              Lizzie.frame.togglePonderMannul();
-            }
+            case "analyzes" -> theUserAnalyzes();
             default -> throw new IllegalArgumentException(action);
           }
         });
