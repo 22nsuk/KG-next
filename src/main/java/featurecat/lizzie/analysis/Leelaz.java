@@ -380,6 +380,7 @@ public class Leelaz {
   private final AtomicLong processIncarnationIds = new AtomicLong();
   private volatile ReaderStreamBinding readerStreamBinding;
   private boolean readerTerminalCleanupInProgress;
+  private static final long MINIMUM_READY_MILLIS_TO_RESTART = TimeUnit.SECONDS.toMillis(60);
   private volatile boolean readerStreamRebindInProgress;
   private int engineIncarnationLeaseDepth;
   private final IdentityHashMap<Thread, Integer> engineIncarnationLeaseOwners =
@@ -2809,6 +2810,22 @@ public class Leelaz {
 
   public void restartClosedEngine() throws IOException {
     restartClosedEngine(null);
+  }
+
+  /**
+   * Whether the engine ended by itself after it had worked for a while. One that ends sooner would
+   * only do so again. Until its reader has cleaned up, that may still recover the engine itself.
+   */
+  boolean endedByItselfAfterWorking() {
+    if (!isLoaded || isNormalEnd || !isDownWithError) return false;
+    if (useJavaSSH ? !javaSSHClosed : !isProcessDead()) return false;
+    synchronized (engineArbitrationLock()) {
+      ReaderStreamBinding binding = readerStreamBinding;
+      return !readerTerminalCleanupInProgress
+          && binding != null
+          && binding.startupProgress != null
+          && binding.startupProgress.endedAfterReadyFor(MINIMUM_READY_MILLIS_TO_RESTART);
+    }
   }
 
   /** Convenience entry for manual/GMA callers that do not preflight an automatic attempt. */
@@ -6225,7 +6242,7 @@ public class Leelaz {
     binding.analysisOutputMutationLock.lock();
     try {
       binding.terminated = true;
-      if (binding.startupProgress != null) binding.startupProgress.retire();
+      if (binding.startupProgress != null) binding.startupProgress.retire(System.nanoTime());
       binding.closeAnalysisModelLookup();
     } finally {
       binding.analysisOutputMutationLock.unlock();
@@ -11389,7 +11406,6 @@ public class Leelaz {
       ReaderStreamBinding binding,
       EngineManager.EngineRuntimeUiFence terminalUiFence,
       String engineId) {
-    String deferredNonModalDiagnostic = null;
     try {
       try {
         shutdownReaderTransport(binding);
@@ -11398,15 +11414,19 @@ public class Leelaz {
             engineId, "stdout", "shutdown-error", shutdownFailure);
       }
       markReaderBindingTerminatedIfCurrent(binding);
-      deferredNonModalDiagnostic = finishTerminatedReaderIncarnation(binding);
+      // Queued before the cleanup ends, as the check that restarts the engine runs behind it then.
+      presentTerminalDiagnostic(finishTerminatedReaderIncarnation(binding), terminalUiFence);
     } finally {
       synchronized (engineArbitrationLock()) {
         readerTerminalCleanupInProgress = false;
         engineArbitrationLock().notifyAll();
       }
     }
-    if (deferredNonModalDiagnostic != null) {
-      String diagnostic = deferredNonModalDiagnostic;
+  }
+
+  private static void presentTerminalDiagnostic(
+      String diagnostic, EngineManager.EngineRuntimeUiFence terminalUiFence) {
+    if (diagnostic != null) {
       Runnable presentation =
           () -> {
             if (terminalUiFence != null) {
@@ -27108,7 +27128,8 @@ public class Leelaz {
         binding.startupProgress = new EngineStartupProgress(
             binding.startupStartedNanos, initialTimeoutMillis,
             engineTuningSynchronizationTimeoutMillis());
-        if (binding.terminated || binding.readerShutdownRequested) binding.startupProgress.retire();
+        if (binding.terminated || binding.readerShutdownRequested)
+          binding.startupProgress.retire(System.nanoTime());
       }
       return binding.startupProgress;
     }
@@ -27314,6 +27335,8 @@ public class Leelaz {
     if (GraphicsEnvironment.isHeadless()) return;
     if (engineFailedMessage != null && engineFailedMessage.isVisible()
         && presentedStartupDiagnosticAttempt == diagnosticAttempt) return;
+    // It tells of an earlier run of this engine.
+    if (engineFailedMessage != null) engineFailedMessage.dispose();
     EngineFailedMessage.showDialog(
         commands,
         engineCommand,
@@ -27581,7 +27604,7 @@ public class Leelaz {
                 if (expectedProcess == null || expectedProcess.isAlive()) {
                   if (!progress.expired(System.nanoTime())) return;
                 } else {
-                  progress.retire();
+                  progress.retire(System.nanoTime());
                 }
                 isDownWithError = true;
               }

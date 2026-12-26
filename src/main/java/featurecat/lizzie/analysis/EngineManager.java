@@ -38,6 +38,7 @@ import featurecat.lizzie.rules.SGFParser;
 import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.rules.Zobrist;
 import featurecat.lizzie.util.EngineThreadPolicy;
+import featurecat.lizzie.util.KataGoRuntimeHelper;
 import featurecat.lizzie.util.Utils;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
@@ -3813,9 +3814,9 @@ public class EngineManager {
     if (isEmpty || isSetupModeActive()) return;
     if (!hasPlayingEngineGameTransaction() && Lizzie.leelaz != null
         && Lizzie.leelaz.hasGtpCapability()) {
-      if (Lizzie.leelaz.isStarted()
-          && Lizzie.leelaz.canCheckAlive
-          && Lizzie.leelaz.isProcessDead()) {
+      // Nothing starts during a benchmark, and the attempt would leave the engine as not ready.
+      if (!KataGoRuntimeHelper.isBenchmarkEngineSyncSuppressed()
+          && Lizzie.leelaz.endedByItselfAfterWorking()) {
         if (Lizzie.leelaz.useRemoteCompute) {
           restartRemoteEngineInBackground(Lizzie.leelaz);
         } else {
@@ -3825,15 +3826,6 @@ public class EngineManager {
             e.printStackTrace();
           }
         }
-      }
-      if (Lizzie.leelaz.useJavaSSH && Lizzie.leelaz.isLoaded() && Lizzie.leelaz.canCheckAlive) {
-        if (Lizzie.leelaz.javaSSHClosed)
-          try {
-            restartEngineAutomatically(Lizzie.leelaz);
-          } catch (IOException e) {
-            // TODO Auto-generated catch block
-            e.printStackTrace();
-          }
       }
     }
     //   if (isEngineGame) {
