@@ -99,8 +99,6 @@ public class BoardHistoryList {
   private volatile HeadListener headListener;
   /** What this board began as. A board that an engine resized while it was empty shares it. */
   private Object beginning = new Object();
-  /** Whether a screen gave the first position. The start list can have stones that it lacks. */
-  private boolean startsFromScreen;
   private SessionRulesTarget sessionRulesTarget;
   private SessionRulesTarget analysisOverrideTarget;
   private Object analysisOverridePrimary;
@@ -477,7 +475,6 @@ public class BoardHistoryList {
     BoardHistoryList rebuilt = new BoardHistoryList(null);
     rebuilt.gameInfo = gameInfo;
     rebuilt.sessionRulesTarget = sessionRulesTarget;
-    rebuilt.startsFromScreen = startsFromScreen;
     var children = childrenForRestore();
     BoardHistoryNode copiedOwner = null;
     BoardHistoryNode selected = null;
@@ -694,7 +691,6 @@ public class BoardHistoryList {
       root = getStart();
       copy.gameInfo = gameInfo.copyForSave();
       copy.sessionRulesTarget = sessionRulesTarget;
-      copy.startsFromScreen = startsFromScreen;
       var children = childrenForRestore();
       structure.add(new RestoreStructure(root, -1));
       for (int index = 0; index < structure.size(); index++) {
@@ -954,14 +950,6 @@ public class BoardHistoryList {
 
   boolean wasOnlyResizedFrom(BoardHistoryList other) {
     return beginning == other.beginning;
-  }
-
-  public void setStartsFromScreen() {
-    startsFromScreen = true;
-  }
-
-  boolean startsFromScreen() {
-    return startsFromScreen;
   }
 
   public boolean isEmptyBoard() {

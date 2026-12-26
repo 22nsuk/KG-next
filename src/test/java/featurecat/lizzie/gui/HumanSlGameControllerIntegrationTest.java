@@ -618,7 +618,6 @@ class HumanSlGameControllerIntegrationTest {
       Zobrist.init();
       Board board = Lizzie.board;
       board.movelistwr = new ArrayList<>();
-      board.startStonelist = new ArrayList<>();
       board.tempmovelist = new ArrayList<>();
       board.tempmovelist2 = new ArrayList<>();
       BoardHistoryList originalHistory = new BoardHistoryList(BoardData.empty(5, 4));
@@ -2907,7 +2906,6 @@ class HumanSlGameControllerIntegrationTest {
       LizzieFrame.onlineDialog = null;
       Board board = allocate(CoachBoard.class);
       board.movelistwr = new ArrayList<>();
-      board.startStonelist = new ArrayList<>();
       board.tempmovelist = new ArrayList<>();
       board.tempmovelist2 = new ArrayList<>();
       board.setHistory(new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE)));

@@ -33,8 +33,6 @@ class SnapshotMoveUiGateTest {
     TestEnvironment env = TestEnvironment.open();
     try {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
       history.add(snapshotNode(new int[] {1, 1}, Stone.BLACK, false, 1));
       history.add(moveNode(0, 0, Stone.WHITE, true, 2));
@@ -66,8 +64,6 @@ class SnapshotMoveUiGateTest {
     BoardRenderer previousRenderer = LizzieFrame.boardRenderer;
     try {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
       BoardData previousMove = moveNode(0, 0, Stone.BLACK, false, 1);
       previousMove.bestMoves = List.of(bestMove(1, 1));
@@ -98,7 +94,6 @@ class SnapshotMoveUiGateTest {
     BoardRenderer previousRenderer = LizzieFrame.boardRenderer;
     try {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
       BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
       BoardData previous = moveNode(0, 0, Stone.BLACK, false, 1);
       MoveData candidate = bestMove(1, 1);

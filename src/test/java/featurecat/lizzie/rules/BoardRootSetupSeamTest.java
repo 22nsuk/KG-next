@@ -906,8 +906,6 @@ class BoardRootSetupSeamTest {
       Zobrist.init();
 
       TrackingBoard board = allocate(TrackingBoard.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       board.movelistwr = new ArrayList<>();
       board.setHistory(new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE)));
       Lizzie.board = board;
@@ -1035,17 +1033,11 @@ class BoardRootSetupSeamTest {
 
     @Override
     public void clear(boolean isEngineGame) {
-      if (startStonelist == null) {
-        startStonelist = new ArrayList<>();
-      } else {
-        startStonelist.clear();
-      }
       if (movelistwr == null) {
         movelistwr = new ArrayList<>();
       } else {
         movelistwr.clear();
       }
-      hasStartStone = false;
       setHistory(new BoardHistoryList(BoardData.empty(Board.boardWidth, Board.boardHeight)));
     }
 

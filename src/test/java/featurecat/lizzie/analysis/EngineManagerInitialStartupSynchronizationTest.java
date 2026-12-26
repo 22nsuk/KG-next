@@ -4922,9 +4922,7 @@ class EngineManagerInitialStartupSynchronizationTest {
       RuntimeException captureFailure =
           new IllegalStateException("controlled route capture failure");
       CaptureFailureBoard board = allocate(CaptureFailureBoard.class);
-      board.startStonelist = new ArrayList<>();
       board.movelistwr = new ArrayList<>();
-      board.hasStartStone = false;
       board.setHistory(emptyRootHistory(0));
       board.captureFailure = captureFailure;
       board.failOnHistoryRead = true;
@@ -7413,9 +7411,7 @@ class EngineManagerInitialStartupSynchronizationTest {
 
   private static Board boardWithHistory(BoardHistoryList history) throws Exception {
     Board board = allocate(StartupTestBoard.class);
-    board.startStonelist = new ArrayList<>();
     board.movelistwr = new ArrayList<>();
-    board.hasStartStone = false;
     board.setHistory(history);
     return board;
   }
@@ -7423,9 +7419,7 @@ class EngineManagerInitialStartupSynchronizationTest {
   private static BlockingPrepareBoard blockingBoardWithHistory(BoardHistoryList history)
       throws Exception {
     BlockingPrepareBoard board = allocate(BlockingPrepareBoard.class);
-    board.startStonelist = new ArrayList<>();
     board.movelistwr = new ArrayList<>();
-    board.hasStartStone = false;
     board.historyReadEntered = new CountDownLatch(1);
     board.allowHistoryRead = new CountDownLatch(1);
     board.setHistory(history);

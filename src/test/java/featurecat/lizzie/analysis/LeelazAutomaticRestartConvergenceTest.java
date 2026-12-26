@@ -2173,9 +2173,7 @@ class LeelazAutomaticRestartConvergenceTest {
 
   private static Board boardWithHistory(BoardHistoryList history) throws Exception {
     Board board = allocate(RestartTestBoard.class);
-    board.startStonelist = new ArrayList<>();
     board.movelistwr = new ArrayList<>();
-    board.hasStartStone = false;
     board.setHistory(history);
     return board;
   }

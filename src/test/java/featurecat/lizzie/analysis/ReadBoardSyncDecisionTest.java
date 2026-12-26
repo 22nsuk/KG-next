@@ -46,7 +46,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -1495,8 +1494,9 @@ class ReadBoardSyncDecisionTest {
       assertTrue(data.isMoveNode(), "first proven Fox move should stay a MOVE node.");
       assertTrue(mainEnd.previous().isPresent(), "opening move should keep explicit history.");
       assertEquals(1, data.moveNumber, "opening move should keep its real move number.");
-      assertFalse(
-          harness.board.hasStartStone, "incremental opening sync must not rewrite root setup.");
+      assertTrue(
+          harness.board.startStones().isEmpty(),
+          "incremental opening sync must not rewrite root setup.");
     }
   }
 
@@ -1589,8 +1589,8 @@ class ReadBoardSyncDecisionTest {
       assertTrue(
           mainEnd.getData().isMoveNode(), "first sync incremental move should remain a MOVE node.");
       assertTrue(mainEnd.previous().isPresent(), "first sync should keep explicit history.");
-      assertFalse(
-          harness.board.hasStartStone,
+      assertTrue(
+          harness.board.startStones().isEmpty(),
           "first sync should not convert the prefix into start stones.");
     }
   }
@@ -4121,7 +4121,6 @@ class ReadBoardSyncDecisionTest {
 
     private void initialize(BoardHistoryList history) {
       setHistory(history);
-      hasStartStone = false;
     }
 
     private void resetCounters() {
@@ -4140,7 +4139,6 @@ class ReadBoardSyncDecisionTest {
     public void clearForReadBoard() {
       clearCount++;
       setHistory(emptyHistory());
-      hasStartStone = false;
       if (Lizzie.frame != null && Lizzie.frame.readBoard != null) {
         Lizzie.frame.readBoard.firstSync = true;
       }
@@ -4167,11 +4165,6 @@ class ReadBoardSyncDecisionTest {
       previousMoveCount++;
       Optional<BoardData> previous = getHistory().previous();
       return previous.isPresent();
-    }
-
-    @Override
-    public void addStartListAll() {
-      // The tests only care about the synchronized board result, not rendered start stones.
     }
 
     @Override

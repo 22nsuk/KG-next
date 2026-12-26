@@ -835,8 +835,6 @@ class EngineManagerLifecycleReservationTest {
     double komi = chosen ? 4.5 : 5.5;
     try (RunningPair pair = new RunningPair(root, "P", "S")) {
       pair.state.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
-      pair.state.board.hasStartStone = false;
-      pair.state.board.startStonelist = new ArrayList<>();
       pair.replaceBoth("A");
       if (chosen) pair.chooseKomi(komi);
       Leelaz before = Lizzie.leelaz;
@@ -862,8 +860,6 @@ class EngineManagerLifecycleReservationTest {
     try (RunningPair pair = new RunningPair(root, "P", "S")) {
       if (!held.equals("game")) {
         pair.state.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
-        pair.state.board.hasStartStone = false;
-        pair.state.board.startStonelist = new ArrayList<>();
       }
       pair.replaceBoth("A");
       if (held.equals("chosen")) pair.chooseKomi(komi);
@@ -8715,7 +8711,6 @@ class EngineManagerLifecycleReservationTest {
               0));
       history.getGameInfo().setKomiNoMenu(6.5);
       RecordingSwitchBoard board = allocate(RecordingSwitchBoard.class);
-      board.startStonelist = new ArrayList<>();
       board.setHistory(history);
       Lizzie.board = board;
 
@@ -9521,7 +9516,6 @@ class EngineManagerLifecycleReservationTest {
       HistorySwapBoard board = allocate(HistorySwapBoard.class);
       board.firstHistory = capturedHistory;
       board.secondHistory = replacementHistory;
-      board.startStonelist = new ArrayList<>();
       Lizzie.board = board;
 
       current.started = true;
@@ -9595,8 +9589,6 @@ class EngineManagerLifecycleReservationTest {
     history.toStart();
     PreparedRestoreBoard board = allocate(PreparedRestoreBoard.class);
     board.restoreCompleted = new CountDownLatch(1);
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
     board.setHistory(history);
     return board;
   }
@@ -9606,8 +9598,6 @@ class EngineManagerLifecycleReservationTest {
     BoardHistoryList history = new BoardHistoryList(BoardData.empty(19, 19));
     PreparedRestoreBoard board = allocate(PreparedRestoreBoard.class);
     board.restoreCompleted = new CountDownLatch(1);
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
     board.setHistory(history);
     return board;
   }
@@ -9660,7 +9650,6 @@ class EngineManagerLifecycleReservationTest {
               50,
               0));
       RecordingSwitchBoard board = allocate(RecordingSwitchBoard.class);
-      board.startStonelist = new ArrayList<>();
       board.setHistory(history);
       Lizzie.board = board;
 
@@ -9753,7 +9742,6 @@ class EngineManagerLifecycleReservationTest {
               50,
               0));
       RecordingSwitchBoard board = allocate(RecordingSwitchBoard.class);
-      board.startStonelist = new ArrayList<>();
       board.setHistory(history);
       Lizzie.board = board;
 
@@ -9814,7 +9802,6 @@ class EngineManagerLifecycleReservationTest {
       BoardData snapshot = BoardData.empty(19, 19);
       snapshot.stones[Board.getIndex(3, 3)] = Stone.BLACK;
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
       board.setHistory(new BoardHistoryList(snapshot));
       Lizzie.board = board;
 
@@ -15522,8 +15509,6 @@ class EngineManagerLifecycleReservationTest {
               catchUpGate,
               fenceFailure);
       board = allocate(UpdateBoard.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardHistoryList history = historyWithStone(3, 3, 6.5);
       history.add(moveNode(15, 15, Stone.WHITE, true, 1));
       board.setHistory(history);

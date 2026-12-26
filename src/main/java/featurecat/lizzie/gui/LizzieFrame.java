@@ -19697,13 +19697,6 @@ public class LizzieFrame extends JFrame {
     if (processClockHelper != null) processClockHelper.destroy();
   }
 
-  public void flattenBoard() {
-    Lizzie.board.hasStartStone = true;
-    Lizzie.board.addStartListAll();
-    Lizzie.board.flatten();
-    refresh();
-  }
-
   public void addContributeLine(String line, boolean stdout) {
     // TODO Auto-generated method stub
     if (stdout) {

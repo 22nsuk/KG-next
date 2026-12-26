@@ -891,8 +891,6 @@ class KataGoRuntimeHelperBenchmarkLeaseTest {
     PreparedBenchmarkBoard board = allocate(PreparedBenchmarkBoard.class);
     board.restoreCompleted = new CountDownLatch(1);
     board.restoreFailure = new AtomicReference<>();
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
     board.setHistory(history);
     return board;
   }

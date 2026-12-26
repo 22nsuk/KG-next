@@ -249,7 +249,7 @@ class NewGameOtherEngineTest {
     await("the stones", () -> current.commands.contains("fixed_handicap 3"));
     assertFalse(current.holdsUnusedMove);
     current.replies("fixed_handicap 3", "D4 Q16 D16");
-    await("the stones on the board", () -> Lizzie.board.hasStartStone);
+    await("the stones on the board", () -> !Lizzie.board.getHistory().isBlacksTurn());
     assertEquals(
         3,
         java.util.Arrays.stream(Lizzie.board.getHistory().getStones())
@@ -336,7 +336,7 @@ class NewGameOtherEngineTest {
     assertEquals(0, requests(current, "fixed_handicap 3"), current.commands::toString);
     assertEquals(
         next.equals("analysis") ? 1 : 0, requests(current, "ponder"), current.commands::toString);
-    assertFalse(Lizzie.board.hasStartStone);
+    assertTrue(Lizzie.board.startStones().isEmpty());
     assertTrue(Lizzie.board.getHistory().isBlacksTurn());
     assertTheRecordSays(0, "0.5");
   }
@@ -441,7 +441,7 @@ class NewGameOtherEngineTest {
     if (!event.equals("another engine")) current.replies("fixed_handicap 3", "D4 Q16 D16");
     Thread.sleep(500);
     SwingUtilities.invokeAndWait(() -> {});
-    assertFalse(Lizzie.board.hasStartStone);
+    assertTrue(Lizzie.board.startStones().isEmpty());
     assertEquals(event.equals("another record") ? 3 : 0, movesOnTheBoard());
     assertTheRecordSays(0, event.equals("another record") ? "6.5" : "0.5");
   }
@@ -473,7 +473,7 @@ class NewGameOtherEngineTest {
     if (refuses) current.refuses("fixed_handicap 3", "Board is too small");
     else current.replies("fixed_handicap 3", "D4 Q16 D16");
     await("the stones of the next game", () -> requests(current, "fixed_handicap 3") == 2);
-    assertFalse(Lizzie.board.hasStartStone);
+    assertTrue(Lizzie.board.startStones().isEmpty());
     assertEquals(
         !refuses,
         current.commands.subList(before, current.commands.size()).contains("clear_board"),
@@ -504,7 +504,7 @@ class NewGameOtherEngineTest {
     SwingUtilities.invokeAndWait(() -> {});
     current.replies("genmove w", "Q17");
     await("the move of the engine", () -> movesOnTheBoard() == 2);
-    assertFalse(Lizzie.board.hasStartStone);
+    assertTrue(Lizzie.board.startStones().isEmpty());
     assertEquals(1, requests(current, "genmove w"));
   }
 
@@ -562,7 +562,7 @@ class NewGameOtherEngineTest {
     assertEquals(1, frame.notices);
     assertEquals(0, frame.savedGames);
     frame.notices = 0;
-    assertFalse(Lizzie.board.hasStartStone);
+    assertTrue(Lizzie.board.startStones().isEmpty());
     assertEquals(-1, lastIndexOf(current, "genmove"), current.commands::toString);
     assertEquals(-1, lastIndexOf(current, "ponder"), current.commands::toString);
     assertTrue(Lizzie.board.getHistory().getStart().getData().blackToPlay);
@@ -590,14 +590,14 @@ class NewGameOtherEngineTest {
           assertTrue(current.genmove("b", true));
           current.sendCommand("fixed_handicap 3");
         });
-    Lizzie.board.hasStartStone = false;
     // The event thread may leave both to the dispatcher.
     await("the move", () -> current.commands.contains("genmove b"));
     current.replies("genmove b", "K10");
-    assertFalse(Lizzie.board.hasStartStone);
+    int d4 = Board.getIndex(3, 15);
+    assertEquals(Stone.EMPTY, Lizzie.board.getHistory().getStones()[d4]);
     awaitHandicapRequest(current, "fixed_handicap 3");
     current.replies("fixed_handicap 3", "D4 Q16 D16");
-    assertTrue(Lizzie.board.hasStartStone);
+    assertEquals(Stone.BLACK, Lizzie.board.getHistory().getStones()[d4]);
   }
 
   @ParameterizedTest
@@ -611,7 +611,6 @@ class NewGameOtherEngineTest {
     awaitHandicapRequest(current, "fixed_handicap 2");
     current.replies("fixed_handicap 2", stones);
     await("the empty board", () -> isSentTheBoardAfter("fixed_handicap 2"));
-    assertFalse(Lizzie.board.hasStartStone);
     assertTrue(Lizzie.board.getHistory().isBlacksTurn());
     assertEquals(0, stonesOnTheBoard());
   }

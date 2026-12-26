@@ -390,8 +390,6 @@ class BoardHistoryNodeRemovedStoneReplayTest {
       Lizzie.frame = allocate(LizzieFrame.class);
 
       Board board = allocate(Board.class);
-      board.startStonelist = new java.util.ArrayList<>();
-      board.hasStartStone = false;
       board.setHistory(new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE)));
       Lizzie.board = board;
 

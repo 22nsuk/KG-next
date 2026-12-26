@@ -2830,7 +2830,6 @@ class ReadBoardEngineResumeTest {
 
     private void initialize(BoardHistoryList history) {
       setHistory(history);
-      hasStartStone = false;
     }
 
     @Override
@@ -2846,7 +2845,6 @@ class ReadBoardEngineResumeTest {
     @Override
     public void clearForReadBoard() {
       setHistory(rootHistory(emptyStones(), true));
-      hasStartStone = false;
       if (Lizzie.frame != null && Lizzie.frame.readBoard != null) {
         Lizzie.frame.readBoard.firstSync = true;
       }
@@ -2870,9 +2868,6 @@ class ReadBoardEngineResumeTest {
       Optional<BoardData> previous = getHistory().previous();
       return previous.isPresent();
     }
-
-    @Override
-    public void addStartListAll() {}
 
     @Override
     public void flatten() {}

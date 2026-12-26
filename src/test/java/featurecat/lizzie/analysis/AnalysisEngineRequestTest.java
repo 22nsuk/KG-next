@@ -6545,8 +6545,6 @@ class AnalysisEngineRequestTest {
     RequestBoard board = allocate(RequestBoard.class);
     board.movelistWorkers = new CopyOnWriteArrayList<>();
     board.movelistFailures = new CopyOnWriteArrayList<>();
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
     board.setHistory(history);
     Lizzie.board = board;
     return board;

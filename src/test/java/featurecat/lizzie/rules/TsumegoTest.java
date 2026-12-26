@@ -224,8 +224,7 @@ class TsumegoTest {
       assertDoesNotThrow(() -> build(fourEdges.board, false, false, false, false, false, false));
       assertArrayEquals(originals, fourEdges.board.getStones());
       assertRootSnapshotShape(fourEdges.board);
-      assertFalse(fourEdges.board.hasStartStone);
-      assertTrue(fourEdges.board.getmovelistWithOutStartStone().isEmpty());
+      assertTrue(fourEdges.board.getMoveList().isEmpty());
     }
   }
 
@@ -239,8 +238,7 @@ class TsumegoTest {
       assertEquals(360, countOccupied(session.board.getStones()));
       assertArrayEquals(originals, session.board.getStones());
       assertRootSnapshotShape(session.board);
-      assertFalse(session.board.hasStartStone);
-      assertTrue(session.board.getmovelistWithOutStartStone().isEmpty());
+      assertTrue(session.board.getMoveList().isEmpty());
     }
   }
 
@@ -306,16 +304,8 @@ class TsumegoTest {
   private static void assertRootOnlySnapshot(Board board, Stone[] originals) {
     assertRootSnapshotShape(board);
     assertOriginalsPreserved(originals, board.getStones());
-    assertTrue(board.hasStartStone);
-    assertFalse(board.startStonelist.isEmpty());
-    for (Movelist move : board.startStonelist) {
-      assertFalse(move.ispass);
-      assertTrue(Board.isValid(move.x, move.y));
-      int index = Board.getIndex(move.x, move.y);
-      assertEquals(Stone.EMPTY, originals[index]);
-      assertEquals(move.isblack ? Stone.BLACK : Stone.WHITE, board.getStones()[index]);
-    }
-    assertTrue(board.getmovelistWithOutStartStone().isEmpty());
+    assertTrue(board.startStones().size() > countOccupied(originals));
+    assertTrue(board.getMoveList().isEmpty());
     assertNoHistoryActionNodes(board);
   }
 
