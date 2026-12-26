@@ -253,7 +253,7 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
       }
       // Before the user can move again, which makes the next request.
       notAnswered();
-      if (move.toLowerCase().startsWith("pass")) board.pass();
+      if (move.toLowerCase().startsWith("pass")) board.passOfTheEngine();
       else if (Board.asCoordinates(move).isPresent()) board.place(move);
       return true;
     }
