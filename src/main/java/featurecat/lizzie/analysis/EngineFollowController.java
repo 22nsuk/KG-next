@@ -42,9 +42,7 @@ public class EngineFollowController {
       this.node = node;
       this.position = node == null ? null : node.getData();
       this.handingBack = handingBack;
-      boolean pendingResume = previous != null && previous.resume
-          && previous.primary == primary && previous.primaryReader == primaryReader
-          && previous.mirror == mirror && previous.mirrorReader == mirrorReader;
+      boolean pendingResume = previous != null && previous.resume && previous.endpointsCurrent();
       resume = primary != null && (pendingResume || primary.isPondering());
     }
 
@@ -59,7 +57,7 @@ public class EngineFollowController {
     boolean endpointsCurrent() {
       return primary == Lizzie.leelaz && (primary == null
           || (primary.engineIncarnationSnapshot() == primaryReader
-              && primary.activeComparisonEngine() == mirror
+              && primary.isStillBeside(mirror)
               && (mirror == null || mirror.engineIncarnationSnapshot() == mirrorReader)));
     }
   }
