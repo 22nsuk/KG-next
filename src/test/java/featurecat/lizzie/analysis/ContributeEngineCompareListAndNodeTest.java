@@ -183,8 +183,6 @@ class ContributeEngineCompareListAndNodeTest {
 
   private static Board createBoard(BoardHistoryList history) throws Exception {
     Board board = allocate(Board.class);
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
     board.setHistory(history);
     return board;
   }

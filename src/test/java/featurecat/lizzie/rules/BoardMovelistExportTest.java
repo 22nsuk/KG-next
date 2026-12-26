@@ -39,8 +39,6 @@ class BoardMovelistExportTest {
     TestEnvironment env = TestEnvironment.open();
     try {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       board.setHistory(new BoardHistoryList(staticSnapshotRoot()));
 
       assertTrue(
@@ -49,11 +47,8 @@ class BoardMovelistExportTest {
           board.getmovelistForSaveLoad().isEmpty(),
           "save/load movelist should skip static snapshot roots.");
       assertTrue(
-          board.getmovelistWithOutStartStone().isEmpty(),
+          board.getMoveList().isEmpty(),
           "movelist without start stones should skip static snapshot roots.");
-      assertTrue(
-          board.getmovelist(Optional.of(board.getHistory().getCurrentHistoryNode())).isEmpty(),
-          "node-specific movelist should skip static snapshot roots.");
     } finally {
       env.close();
     }
@@ -64,8 +59,6 @@ class BoardMovelistExportTest {
     TestEnvironment env = TestEnvironment.open();
     try {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
       history.add(regularMoveNode());
       board.setHistory(history);
@@ -86,8 +79,6 @@ class BoardMovelistExportTest {
     TestEnvironment env = TestEnvironment.open();
     try {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
       history.add(snapshotNode(Optional.of(new int[] {2, 2}), Stone.BLACK, true, 1));
       history.getCurrentHistoryNode().addExtraStones(0, 2, true);
@@ -99,20 +90,7 @@ class BoardMovelistExportTest {
       assertPassOnly(
           board.getmovelistForSaveLoad(), "save/load movelist should keep only the real pass.");
       assertPassOnly(
-          board.getmovelistWithOutStartStone(),
-          "movelist without start stones should keep only the real pass.");
-      assertPassOnly(
-          board.getmovelist(Optional.of(board.getHistory().getCurrentHistoryNode())),
-          "node-specific movelist should keep only the real pass.");
-
-      board.addStartListAll();
-      assertEquals(1, board.startStonelist.size(), "start-list replay should skip snapshots.");
-      assertTrue(board.startStonelist.get(0).ispass, "start-list replay should keep passes.");
-
-      assertEquals(
-          List.of("WHITE:pass"),
-          flattenAllMovelist(board.getAllMovelist(0)),
-          "all-movelist tree should skip snapshots and keep the real pass.");
+          board.getMoveList(), "movelist without start stones should keep only the real pass.");
     } finally {
       env.close();
     }
@@ -123,8 +101,6 @@ class BoardMovelistExportTest {
     TestEnvironment env = TestEnvironment.open();
     try {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
       history.add(snapshotNode(Optional.of(new int[] {1, 1}), Stone.BLACK, true, 1));
       history.add(passNode(Stone.WHITE, false, 2));
@@ -152,8 +128,6 @@ class BoardMovelistExportTest {
     Menu previousMenu = LizzieFrame.menu;
     try {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
       history.add(moveNode(0, 0, Stone.BLACK, false, 1));
       board.setHistory(history);
@@ -204,8 +178,6 @@ class BoardMovelistExportTest {
     Menu previousMenu = LizzieFrame.menu;
     try {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
       history.add(moveNode(0, 0, Stone.BLACK, false, 1));
       board.setHistory(history);
@@ -324,8 +296,6 @@ class BoardMovelistExportTest {
     Board previousBoard = Lizzie.board;
     try {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       board.setHistory(new BoardHistoryList(snapshotRootNeedingBookkeepingPass()));
       Lizzie.board = board;
 
@@ -362,8 +332,6 @@ class BoardMovelistExportTest {
     Board previousBoard = Lizzie.board;
     try {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       board.setHistory(new BoardHistoryList(rectangularSnapshotRoot()));
       Lizzie.board = board;
 
@@ -415,8 +383,6 @@ class BoardMovelistExportTest {
     Menu previousMenu = LizzieFrame.menu;
     try {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       board.setHistory(new BoardHistoryList(rectangularSnapshotRoot()));
       Lizzie.board = board;
       Lizzie.config = minimalConfig();
@@ -472,8 +438,6 @@ class BoardMovelistExportTest {
     Board previousBoard = Lizzie.board;
     try {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       board.setHistory(new BoardHistoryList(rectangularSnapshotRootWithStaleSzTag()));
       Lizzie.board = board;
 
@@ -514,8 +478,6 @@ class BoardMovelistExportTest {
     Board previousBoard = Lizzie.board;
     try {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       board.setHistory(wideRectHistoryWithSnapshotMissingSz());
       Lizzie.board = board;
 
@@ -553,8 +515,6 @@ class BoardMovelistExportTest {
     Board previousBoard = Lizzie.board;
     try {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
       history.add(moveNode(0, 0, Stone.BLACK, false, 1));
       history.add(moveNode(1, 0, Stone.WHITE, true, 2));
@@ -589,8 +549,6 @@ class BoardMovelistExportTest {
     LizzieFrame previousFrame = Lizzie.frame;
     try {
       Board board = allocate(TrackingBoard.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       Lizzie.board = board;
       Lizzie.leelaz = allocate(TrackingLeelaz.class);
       Lizzie.config = minimalConfig();
@@ -603,7 +561,6 @@ class BoardMovelistExportTest {
       RuleAwareFakeLeelaz engine = allocate(RuleAwareFakeLeelaz.class);
       board.resendMoveToEngine(engine, false);
 
-      assertFalse(board.hasStartStone, "root setup should stay on the snapshot path.");
       assertEquals(
           List.of("clear_board", "play W pass"),
           List.of(engine.recordedCommands().get(0), engine.recordedCommands().get(2)),
@@ -634,8 +591,6 @@ class BoardMovelistExportTest {
     Menu previousMenu = LizzieFrame.menu;
     try {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
       history.add(removedSetupSnapshotAnchor());
       history.getCurrentHistoryNode().setRemovedStone();
@@ -675,8 +630,6 @@ class BoardMovelistExportTest {
     Menu previousMenu = LizzieFrame.menu;
     try {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
       history.add(moveNode(0, 0, Stone.BLACK, false, 1));
       history.add(moveNode(1, 0, Stone.WHITE, true, 2));
@@ -715,8 +668,6 @@ class BoardMovelistExportTest {
     Board previousBoard = Lizzie.board;
     try {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       board.setHistory(new BoardHistoryList(capturedCenterSnapshotAnchor()));
       Lizzie.board = board;
 
@@ -745,8 +696,6 @@ class BoardMovelistExportTest {
     try {
       GameInfo.DEFAULT_KOMI = 7.5;
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardData snapshot = capturedCenterSnapshotAnchor();
       snapshot.komi = 0.0;
       BoardHistoryList history = new BoardHistoryList(snapshot);
@@ -783,8 +732,6 @@ class BoardMovelistExportTest {
     try {
       GameInfo.DEFAULT_KOMI = 7.5;
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardData snapshot = capturedCenterSnapshotAnchor();
       snapshot.komi = 0.0;
       BoardHistoryList history = new BoardHistoryList(snapshot);
@@ -822,8 +769,6 @@ class BoardMovelistExportTest {
     Menu previousMenu = LizzieFrame.menu;
     try {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardData snapshot = capturedCenterSnapshotAnchor();
       BoardHistoryList history = new BoardHistoryList(snapshot);
       history.add(passNode(snapshot.stones.clone(), Stone.BLACK, false, 1));
@@ -863,8 +808,6 @@ class BoardMovelistExportTest {
     boolean previousEngineEmpty = EngineManager.isEmpty;
     try {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
       history.add(snapshotNode(Optional.of(new int[] {1, 1}), Stone.BLACK, false, 1));
       history.add(passNode(Stone.WHITE, true, 2));
@@ -909,8 +852,6 @@ class BoardMovelistExportTest {
     TestEnvironment env = TestEnvironment.open();
     try {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
       history.add(snapshotNode(Optional.of(new int[] {1, 1}), Stone.BLACK, false, 1));
       history.add(regularMoveNode());
@@ -935,8 +876,6 @@ class BoardMovelistExportTest {
     TestEnvironment env = TestEnvironment.open();
     try {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
       history.add(moveNode(0, 0, Stone.BLACK, false, 1));
 
@@ -1370,20 +1309,6 @@ class BoardMovelistExportTest {
     assertEquals(1, movelist.size(), message);
     assertTrue(movelist.get(0).ispass, message);
     assertFalse(movelist.get(0).isblack, "the remaining pass should belong to white.");
-  }
-
-  private static List<String> flattenAllMovelist(AllMovelist root) {
-    List<String> moves = new ArrayList<>();
-    AllMovelist current = root;
-    while (!current.variations.isEmpty()) {
-      current = current.variations.get(0);
-      moves.add((current.isblack ? Stone.BLACK : Stone.WHITE).name() + ":" + moveName(current));
-    }
-    return moves;
-  }
-
-  private static String moveName(AllMovelist move) {
-    return move.ispass ? "pass" : Board.convertCoordinatesToName(move.x, move.y);
   }
 
   private static int boardIndex(int x, int y, int boardHeight) {

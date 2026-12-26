@@ -55,16 +55,14 @@ class BoardTransformRegressionTest {
       Board board = env.board();
       assertTrue(SGFParser.loadFromStringforedit("(;SZ[5];B[aa];W[ee];B[cc])"));
       board.getHistory().setHead(board.getHistory().getEnd());
-      board.hasStartStone = true;
-      board.addStartListAll();
       board.flatten();
       board.editMove(new int[] {0, 0}, false, true);
 
-      assertEquals(2, board.getMoveList().size());
+      assertEquals(2, board.startStones().size());
       board.cleanedit();
-      assertEquals(3, board.getMoveList().size());
+      assertEquals(3, board.startStones().size());
       board.reedit();
-      assertEquals(2, board.getMoveList().size());
+      assertEquals(2, board.startStones().size());
       board.SpinAndMirror(1);
 
       assertEquals(Stone.BLACK, env.stoneAt(2, 2));
@@ -106,7 +104,6 @@ class BoardTransformRegressionTest {
       board.getHistory().setHead(board.getHistory().getEnd());
       board.editMove(new int[] {0, 0}, false, true);
       board.SpinAndMirror(3);
-      assertFalse(board.hasStartStone);
       assertEquals(Stone.BLACK, env.stoneAt(3, 2));
       assertEquals(Stone.WHITE, env.stoneAt(0, 4));
       assertEquals("tail", board.getData().comment);
@@ -156,14 +153,13 @@ class BoardTransformRegressionTest {
   }
 
   @ParameterizedTest
-  @ValueSource(ints = {0, 1, 2, 3, 4, 6})
+  @ValueSource(ints = {1, 2, 3, 4, 6})
   void transformationRetainsFirstMoveBranchesAndCurrentPosition(int transform) throws Exception {
     try (RulesLayerTestHarness env = RulesLayerTestHarness.open()) {
       assertTrue(SGFParser.loadFromString("(;FF[4]SZ[5]KM[6.5];B[aa](;W[bb])(;W[cc]))"));
       env.board().nextMove(false);
-      AllMovelist moves = env.board().getAllMovelist(transform);
-      env.board().clear(false);
-      env.board().playAllMovelist(moves, 0);
+      if (transform == 6) env.board().exchangeBlackWhite();
+      else env.board().SpinAndMirror(transform);
       assertEquals(1, env.board().getHistory().getMoveNumber());
       assertEquals(transform == 6 ? Stone.WHITE : Stone.BLACK, env.board().getData().lastMoveColor);
       assertEquals(2, env.board().getHistory().mainTrunkLength());
@@ -172,13 +168,12 @@ class BoardTransformRegressionTest {
   }
 
   @ParameterizedTest
-  @ValueSource(ints = {0, 1, 2, 3, 4, 6})
+  @ValueSource(ints = {1, 2, 3, 4, 6})
   void transformationRetainsLeadingPassColor(int transform) throws Exception {
     try (RulesLayerTestHarness env = RulesLayerTestHarness.open()) {
       assertTrue(SGFParser.loadFromString("(;FF[4]SZ[5];W[];B[aa])"));
-      AllMovelist moves = env.board().getAllMovelist(transform);
-      env.board().clear(false);
-      env.board().playAllMovelist(moves, 0);
+      if (transform == 6) env.board().exchangeBlackWhite();
+      else env.board().SpinAndMirror(transform);
       BoardData first = env.board().getHistory().getStart().next().orElseThrow().getData();
       assertTrue(first.isPassNode());
       assertEquals(transform == 6 ? Stone.BLACK : Stone.WHITE, first.lastMoveColor);

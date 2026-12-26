@@ -836,8 +836,6 @@ class EngineManagerLifecycleReservationTest {
     double komi = chosen ? 4.5 : 5.5;
     try (RunningPair pair = new RunningPair(root, "P", "S")) {
       pair.state.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
-      pair.state.board.hasStartStone = false;
-      pair.state.board.startStonelist = new ArrayList<>();
       pair.replaceBoth("A");
       if (chosen) pair.chooseKomi(komi);
       Leelaz before = Lizzie.leelaz;
@@ -863,8 +861,6 @@ class EngineManagerLifecycleReservationTest {
     try (RunningPair pair = new RunningPair(root, "P", "S")) {
       if (!held.equals("game")) {
         pair.state.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
-        pair.state.board.hasStartStone = false;
-        pair.state.board.startStonelist = new ArrayList<>();
       }
       pair.replaceBoth("A");
       if (held.equals("chosen")) pair.chooseKomi(komi);
@@ -1237,19 +1233,15 @@ class EngineManagerLifecycleReservationTest {
 
   /** Stones placed before the first move are a game too, although it has only one node. */
   @ParameterizedTest
-  @ValueSource(strings = {"none", "no start stones", "moves", "stones placed", "start stones"})
+  @ValueSource(strings = {"none", "moves", "stones placed"})
   void theSuccessorOfAPairsPrimaryTakesItsBoardSizeOnlyWithoutAGame(
       String held, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
-    boolean game = !held.startsWith("no");
+    boolean game = !held.equals("none");
     try (RunningPair pair = new RunningPair(root, "P", "S")) {
       if (held.equals("stones placed")) {
         pair.state.board.setHistory(historyWithStone(3, 3, 6.5));
       } else if (!held.equals("moves")) {
         pair.state.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
-        // A handicap of 0 leaves the flag on without a stone.
-        pair.state.board.hasStartStone = !held.equals("none");
-        pair.state.board.startStonelist = new ArrayList<>();
-        if (game) pair.state.board.setStartListStone(new int[] {3, 3}, true);
       }
       BoardHistoryList before = pair.state.board.getHistory();
       EngineData next = pair.entry("next");
@@ -9900,7 +9892,6 @@ class EngineManagerLifecycleReservationTest {
               0));
       history.getGameInfo().setKomiNoMenu(6.5);
       RecordingSwitchBoard board = allocate(RecordingSwitchBoard.class);
-      board.startStonelist = new ArrayList<>();
       board.setHistory(history);
       Lizzie.board = board;
 
@@ -10706,7 +10697,6 @@ class EngineManagerLifecycleReservationTest {
       HistorySwapBoard board = allocate(HistorySwapBoard.class);
       board.firstHistory = capturedHistory;
       board.secondHistory = replacementHistory;
-      board.startStonelist = new ArrayList<>();
       Lizzie.board = board;
 
       current.started = true;
@@ -10780,8 +10770,6 @@ class EngineManagerLifecycleReservationTest {
     history.toStart();
     PreparedRestoreBoard board = allocate(PreparedRestoreBoard.class);
     board.restoreCompleted = new CountDownLatch(1);
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
     board.setHistory(history);
     return board;
   }
@@ -10791,8 +10779,6 @@ class EngineManagerLifecycleReservationTest {
     BoardHistoryList history = new BoardHistoryList(BoardData.empty(19, 19));
     PreparedRestoreBoard board = allocate(PreparedRestoreBoard.class);
     board.restoreCompleted = new CountDownLatch(1);
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
     board.setHistory(history);
     return board;
   }
@@ -10845,7 +10831,6 @@ class EngineManagerLifecycleReservationTest {
               50,
               0));
       RecordingSwitchBoard board = allocate(RecordingSwitchBoard.class);
-      board.startStonelist = new ArrayList<>();
       board.setHistory(history);
       Lizzie.board = board;
 
@@ -10938,7 +10923,6 @@ class EngineManagerLifecycleReservationTest {
               50,
               0));
       RecordingSwitchBoard board = allocate(RecordingSwitchBoard.class);
-      board.startStonelist = new ArrayList<>();
       board.setHistory(history);
       Lizzie.board = board;
 
@@ -10999,7 +10983,6 @@ class EngineManagerLifecycleReservationTest {
       BoardData snapshot = BoardData.empty(19, 19);
       snapshot.stones[Board.getIndex(3, 3)] = Stone.BLACK;
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
       board.setHistory(new BoardHistoryList(snapshot));
       Lizzie.board = board;
 
@@ -16817,8 +16800,6 @@ class EngineManagerLifecycleReservationTest {
               catchUpGate,
               fenceFailure);
       board = allocate(UpdateBoard.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardHistoryList history = historyWithStone(3, 3, 6.5);
       history.add(moveNode(15, 15, Stone.WHITE, true, 1));
       board.setHistory(history);

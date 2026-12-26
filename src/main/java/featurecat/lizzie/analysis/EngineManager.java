@@ -1833,7 +1833,7 @@ public class EngineManager {
     ArrayList<Movelist> startList = getStartListForEnginePk(engineGame);
     if (startList != null) {
       if (analysisMode) {
-        Lizzie.board.setMoveList(startList, false, true);
+        Lizzie.board.setMoveList(startList, true);
       } else {
         Lizzie.board.setlist(startList);
       }

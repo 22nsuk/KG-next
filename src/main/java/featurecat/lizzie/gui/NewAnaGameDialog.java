@@ -1057,8 +1057,6 @@ public class NewAnaGameDialog extends JDialog {
         Lizzie.board.place(9, 9, Stone.BLACK);
         break;
     }
-    Lizzie.board.hasStartStone = true;
-    Lizzie.board.addStartListAll();
     Lizzie.board.flatten();
   }
 

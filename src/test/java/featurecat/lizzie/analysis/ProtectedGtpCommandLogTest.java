@@ -331,7 +331,6 @@ class ProtectedGtpCommandLogTest {
          var comparisonWire = ExactSnapshotRestoreProtocolFixture.installAsync(comparison,
              command -> ExactSnapshotRestoreProtocolFixture.Response.success())) {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
       board.setHistory(new BoardHistoryList(BoardData.empty(Board.boardWidth, Board.boardHeight)));
       Lizzie.board = board;
       String publicRulesCommand = "kata-set-rules japanese";
