@@ -1794,6 +1794,58 @@ class EngineManagerInitialStartupSynchronizationTest {
     }
   }
 
+  @Test
+  void theFirstEngineGetsTheCommandsOfItsEntryBeforeTheBoard(@TempDir Path root) throws Exception {
+    try (StartupTestEnvironment env = StartupTestEnvironment.open()) {
+      Lizzie.board = boardWithHistory(emptyRootHistory(1));
+      Path classes =
+          Path.of(GameGtpFixture.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+      EngineData data =
+          engineData(
+              0,
+              Path.of(System.getProperty("java.home"), "bin", "java")
+                  + " -cp " + classes + " " + GameGtpFixture.class.getName()
+                  + " \"" + root + "\" first Gnugo",
+              false);
+      data.gtpConfigurationProtocol = "zengtp-config";
+      data.gtpConfigurationProfile = new JSONObject().put("strength", 7);
+      data.initialCommand = "known_init 1;known_init 2";
+      Lizzie.config.uiConfig = new JSONObject();
+      Lizzie.config.leelazConfig =
+          new JSONObject()
+              .put(
+                  "engine-settings-list",
+                  new JSONArray().put(new JSONObject().put("command", data.commands)));
+      Leelaz engine = new Leelaz(data.commands);
+      EngineManager manager =
+          new EngineManager(
+              Lizzie.config, 0, false, new ArrayList<>(List.of(data)), command -> engine);
+      try {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        while (manager.engineSwitchUiSnapshot(true).phase()
+                != EngineManager.EngineSwitchUiPhase.ACTIVE
+            && System.nanoTime() < deadline) {
+          Thread.sleep(10L);
+        }
+        List<String> told = Files.readAllLines(GameGtpFixture.log(root, "first"));
+        assertEquals(
+            EngineManager.EngineSwitchUiPhase.ACTIVE,
+            manager.engineSwitchUiSnapshot(true).phase(),
+            told::toString);
+        assertEquals(
+            List.of(
+                "zengtp_config_set {\"strength\":7}", "boardsize 19", "known_init 1",
+                "known_init 2", "clear_board"),
+            told.stream()
+                .filter(line -> line.matches("(zengtp|boardsize|known_init|clear_board).*"))
+                .distinct()
+                .toList());
+      } finally {
+        engine.forceQuit();
+      }
+    }
+  }
+
   /** The first engine of a session, whose own komi is 6.5. */
   @ParameterizedTest
   @CsvSource({"recorded, 0.5", "unrecorded, 7.5", "chosen, 4.5", "empty, 6.5"})

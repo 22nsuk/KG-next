@@ -15074,7 +15074,7 @@ public class EngineManager {
           || !engine.isStarted() || engine.isDownWithError || engine.isNormalEnd) {
         return false;
       }
-      if (engine.isLoaded() && !engine.isCheckingName) {
+      if (engine.isReadyForBoard(expectedIncarnation)) {
         return true;
       }
       long remaining =
