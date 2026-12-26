@@ -19412,6 +19412,9 @@ public class Leelaz {
     }
   }
 
+  /** The user has opened a record whose rules the engines do not take, and is asked elsewhere. */
+  private static final class RulesLeftToRecordException extends RuntimeException {}
+
   /**
    * One immutable automatic-restart restore round: route, admission and Board frame move together.
    */
@@ -19430,6 +19433,7 @@ public class Leelaz {
     private final boolean resumePonder;
     private final EngineManager.BoardFrame capturedFrame;
     private final AtomicBoolean rootReplayExecuted = new AtomicBoolean(false);
+    private volatile boolean followsConfirmedBoard;
 
     private AutomaticRestartRound(
         Leelaz target,
@@ -19536,6 +19540,7 @@ public class Leelaz {
         if (!capturedRulesFrameIsCurrent()) {
           return false;
         }
+        if (userAlreadyAcceptedRules(rulesTarget)) return true;
         if (Lizzie.frame != null
             && Lizzie.frame.requestLifecycleRulesOverride(
                 rulesTarget,
@@ -19555,6 +19560,7 @@ public class Leelaz {
           if (!capturedRulesFrameIsCurrent()) {
             return false;
           }
+          if (userAlreadyAcceptedRules(rulesTarget)) return true;
           if (Lizzie.frame != null
               && Lizzie.frame.requestLifecycleRulesOverride(
                   rulesTarget,
@@ -19569,6 +19575,20 @@ public class Leelaz {
         }
       }
       return true;
+    }
+
+    /**
+     * Once the engines have confirmed a board, only what the user does meanwhile brings other rules.
+     * Whoever opens a record asks about them, so that the user is asked once.
+     */
+    private boolean userAlreadyAcceptedRules(BoardHistoryList.SessionRulesTarget rulesTarget) {
+      if (!followsConfirmedBoard) return false;
+      if (board
+          .getHistory()
+          .permitsAnalysisWithCurrentRules(
+              rulesTarget, rulesPrimary, rulesPrimaryGeneration, rulesMirror)) return true;
+      if (board.isEngineAlignmentPending()) throw new RulesLeftToRecordException();
+      return false;
     }
 
     private boolean capturedRulesFrameIsCurrent() {
@@ -19668,6 +19688,7 @@ public class Leelaz {
     private final AtomicBoolean barriersEnded = new AtomicBoolean(false);
     private final AtomicBoolean completionNotified = new AtomicBoolean(false);
     private boolean deferResumeUntilCompletion;
+    private volatile boolean confirmedABoard;
     private ReaderStreamBinding restartedBinding;
     private AutomaticRestartRound pendingRound;
     private ExclusiveGtpLifecycleReservation roundReservation;
@@ -19790,6 +19811,7 @@ public class Leelaz {
         }
         barriersEnded.set(false);
         beginBoardSynchronization();
+        confirmedABoard = true;
         pendingRound = captureCatchUpRound();
         return true;
       }
@@ -19801,6 +19823,11 @@ public class Leelaz {
         converge();
         completionClaim.continueBoardSynchronizationAttempt(
             this::completeOnTheCurrentBoard, this::failFence);
+      } catch (RulesLeftToRecordException left) {
+        // The engines keep the board that they confirmed, and analyze nothing until the record that
+        // the user has opened reaches them.
+        endBoardSynchronization();
+        completionClaim.completeSuccess(this::completeAfterFence, this::failAfterFence);
       } catch (RuntimeException | Error failure) {
         failCatchUp(failure);
       }
@@ -19856,15 +19883,18 @@ public class Leelaz {
           history == null || history.getGameInfo() == null
               ? null
               : history.getGameInfo().getKomi();
-      return AutomaticRestartRound.captureWithMirror(
-          Leelaz.this,
-          board,
-          owner,
-          frozenMirror,
-          historyTarget,
-          komi,
-          Movelist.copyList(board.getMoveList()),
-          resumePonder);
+      AutomaticRestartRound round =
+          AutomaticRestartRound.captureWithMirror(
+              Leelaz.this,
+              board,
+              owner,
+              frozenMirror,
+              historyTarget,
+              komi,
+              Movelist.copyList(board.getMoveList()),
+              resumePonder);
+      round.followsConfirmedBoard = confirmedABoard;
+      return round;
     }
 
     private void acquireRoundReservation() {
@@ -24655,10 +24685,11 @@ public class Leelaz {
     /**
      * A restore gives up when the board goes on or when the engines are taken, and the next one
      * brings the board. Nobody tells of that one, so this looks for it until the time to confirm
-     * the board is over.
+     * the board is over. There is none for an automatic restart, as its engines take only its own.
      */
     private boolean awaitsAnotherRestore() {
-      if (!isChange || authority.hasEnded() || (mirror != null && mirror.hasEnded())) return false;
+      if (!isChange || ownClaim != null) return false;
+      if (authority.hasEnded() || (mirror != null && mirror.hasEnded())) return false;
       if (!authority.lineage.givenUp && (mirror == null || !mirror.lineage.givenUp)) {
         return false;
       }
