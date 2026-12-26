@@ -4864,10 +4864,10 @@ class LeelazReadBoardGmaTest {
       assertTrue(
           transport.commands().stream().noneMatch(command -> command.startsWith("kata-set-param ")),
           "runtime dispatch must not send a restore command on the replacement incarnation");
+      assertTrue(waitForCondition(() -> engine.currentReadBoardGmaReservation() == null));
       assertFalse(
           engine.hasUnrestoredReadBoardGmaState(),
           "stale runtime dispatch must not quarantine the replacement incarnation");
-      assertTrue(waitForCondition(() -> engine.currentReadBoardGmaReservation() == null));
     }
   }
 
