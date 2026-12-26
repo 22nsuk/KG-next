@@ -2609,7 +2609,7 @@ public class EngineManager {
       // strand PREPARING state or a lifecycle lease.
       currentForegroundEngine.notPondering();
       if (!currentForegroundEngine.beginExclusiveGtpLifecycleTransition()) {
-        showForegroundEngineLeaseInUse();
+        refuseWhileEngineInUse();
         return null;
       }
       Object retainedForegroundLifecycleOwner = Thread.currentThread();
@@ -4049,7 +4049,7 @@ public class EngineManager {
         if (cleanupFailed) {
           throw leaseInUse;
         }
-        showForegroundEngineLeaseInUse();
+        refuseWhileEngineInUse();
         return false;
       } catch (RuntimeException | Error startupFailure) {
         boolean cleanupFailed =
@@ -4771,7 +4771,7 @@ public class EngineManager {
             ? null
             : currentForegroundEngine.beginExclusiveGtpLifecycleReservation();
     if (currentForegroundEngine != null && reservation == null) {
-      showForegroundEngineLeaseInUse();
+      refuseWhileEngineInUse();
       return false;
     }
     try {
@@ -4997,7 +4997,7 @@ public class EngineManager {
       prepared = prepareEngineSwitch(index, main, true, false, null, target, previous);
     } catch (Leelaz.ExactSnapshotRestoreAdmissionException
         | InitialStartupReservationException conflict) {
-      showForegroundEngineLeaseInUse();
+      refuseWhileEngineInUse();
       return;
     } catch (RuntimeException failure) {
       target.isLoaded = false;
@@ -5008,7 +5008,7 @@ public class EngineManager {
         reservePreparedEngineSwitch(foreground, target, prepared);
     if (reservations == null) {
       if (prepared != null) prepared.initialStartupSynchronization.close();
-      showForegroundEngineLeaseInUse();
+      refuseWhileEngineInUse();
       return;
     }
     Runnable release = reservations::close;
@@ -5102,7 +5102,7 @@ public class EngineManager {
             ? null
             : currentForegroundEngine.beginExclusiveGtpLifecycleReservation();
     if (currentForegroundEngine != null && reservation == null) {
-      showForegroundEngineLeaseInUse();
+      refuseWhileEngineInUse();
       return;
     }
     try {
@@ -5139,6 +5139,21 @@ public class EngineManager {
     if (Lizzie.leelaz2 == secondary) currentEngineNo2 = -1;
     secondary.notPondering();
     secondary.clearBestMoves();
+  }
+
+  private void refuseWhileEngineInUse() {
+    giveUpChangeAwaitingMove();
+    showForegroundEngineLeaseInUse();
+  }
+
+  /**
+   * A change of the engines waits for the move that an engine thinks about, however long that is.
+   * If it is in the way of what the user wants then, it is given up, and the user can try again.
+   */
+  private static void giveUpChangeAwaitingMove() {
+    for (Leelaz engine : new Leelaz[] {Lizzie.leelaz, Lizzie.leelaz2}) {
+      if (engine != null) engine.giveUpChangeAwaitingMove();
+    }
   }
 
   protected void showForegroundEngineLeaseInUse() {
@@ -5250,7 +5265,7 @@ public class EngineManager {
       if (lifecycleSynchronization != null) {
         lifecycleSynchronization.close();
       }
-      showForegroundEngineLeaseInUse();
+      refuseWhileEngineInUse();
       completion.fail();
       return completion;
     }
@@ -5847,7 +5862,7 @@ public class EngineManager {
       if (lifecycleSynchronization != null) {
         lifecycleSynchronization.close();
       }
-      showForegroundEngineLeaseInUse();
+      refuseWhileEngineInUse();
       return;
     }
     try {
@@ -6635,7 +6650,8 @@ public class EngineManager {
   /** Refuses a request made for the list in use, and says why when the saved one has to wait. */
   private boolean rejectWhileCatalogWaits(boolean showConflict) {
     if (!awaitsSavedCatalog()) return false;
-    if (showConflict && catalogUpdatePending) showForegroundEngineLeaseInUse();
+    if (showConflict && catalogUpdatePending) refuseWhileEngineInUse();
+    else giveUpChangeAwaitingMove();
     return true;
   }
 
@@ -6768,6 +6784,24 @@ public class EngineManager {
 
   public EngineSwitchUiSnapshot engineSwitchUiSnapshot(boolean main) {
     return engineSwitchUiTracker.current(main);
+  }
+
+  /**
+   * Whether the other of the two engines is being changed since a later time than the one that is
+   * being changed now. It may have been given this one as the other of its pair.
+   */
+  BooleanSupplier isOtherEngineChangedLater() {
+    EngineSwitchUiSnapshot primary = engineSwitchUiSnapshot(true);
+    EngineSwitchUiSnapshot secondary = engineSwitchUiSnapshot(false);
+    boolean changesPrimary =
+        primary.phase == EngineSwitchUiPhase.SWITCHING
+            && (secondary.phase != EngineSwitchUiPhase.SWITCHING
+                || primary.token > secondary.token);
+    long begun = Math.max(primary.token, secondary.token);
+    return () -> {
+      EngineSwitchUiSnapshot other = engineSwitchUiSnapshot(!changesPrimary);
+      return other.phase == EngineSwitchUiPhase.SWITCHING && other.token > begun;
+    };
   }
 
   /** Read-only progress for the exact pending selection; it never decides switch success. */
@@ -12008,8 +12042,8 @@ public class EngineManager {
    */
   public Optional<EngineSwitchUiSnapshot> switchEntryTrackedIfAvailable(
       EngineData requested, boolean isMain) {
-    if (rejectForegroundEngineStartDuringSetup(false)) return Optional.empty();
-    if (awaitsSavedCatalog()) return Optional.empty();
+    if (rejectForegroundEngineStartDuringSetup(false)
+        || rejectWhileCatalogWaits(false)) return Optional.empty();
     // Outside the lock: a save holds its own monitor while it writes, and does not take this lock.
     EngineData saved = EngineThreadPolicy.findSavedEntry(requested.id);
     AtomicBoolean selectedOnOtherSide = new AtomicBoolean();
@@ -12023,10 +12057,10 @@ public class EngineManager {
           ? null
           : tryBeginEngineSwitchTransaction(isMain, slot, engineList.get(slot));
     });
+    if (transaction != null) return startSubmittedEngineSwitch(transaction, false, null);
+    giveUpChangeAwaitingMove();
     if (selectedOnOtherSide.get()) showSameEngineSelection();
-    return transaction == null
-        ? Optional.empty()
-        : startSubmittedEngineSwitch(transaction, false, null);
+    return Optional.empty();
   }
 
   /**
@@ -12075,7 +12109,7 @@ public class EngineManager {
           retainedForegroundReservation.lifecycleOwnerFor(currentForegroundEngine);
       if (!isMain || currentForegroundEngine == null || retainedLifecycleOwner == null) {
         if (showConflict) {
-          showForegroundEngineLeaseInUse();
+          refuseWhileEngineInUse();
         }
         return Optional.empty();
       }
@@ -12092,7 +12126,9 @@ public class EngineManager {
     if (!requested.get()) return Optional.empty();
     if (transaction == null) {
       if (showConflict) {
-        showForegroundEngineLeaseInUse();
+        refuseWhileEngineInUse();
+      } else {
+        giveUpChangeAwaitingMove();
       }
       return Optional.empty();
     }
@@ -12266,7 +12302,7 @@ public class EngineManager {
       failPendingEngineSwitchUi(submitted.token, isMain);
       failureCleanup.get().run();
       if (showConflict) {
-        runEngineSwitchUiUpdate(this::showForegroundEngineLeaseInUse);
+        runEngineSwitchUiUpdate(this::refuseWhileEngineInUse);
       }
     } catch (RuntimeException | Error failure) {
       preparationAccepted.set(false);
@@ -12451,6 +12487,8 @@ public class EngineManager {
 
   private boolean rejectSameEngineSelection(int index, boolean isMain) {
     if (!isSameEngineSelection(index, isMain)) return false;
+    // While the primary changes, the one that is to be replaced still counts as selected.
+    giveUpChangeAwaitingMove();
     showSameEngineSelection();
     return true;
   }
@@ -12765,7 +12803,13 @@ public class EngineManager {
       lifecycleRestore.confirmBoardSynchronization(onSuccess, onFailure);
     } else {
       target.withCurrentRestartBootstrapReceipt(
-          () -> target.confirmBoardSynchronization(onSuccess, detail -> onFailure.accept(target, detail))).run();
+          () ->
+              target.confirmBoardSynchronization(
+                  onSuccess,
+                  detail ->
+                      onFailure.accept(
+                          Leelaz.BOARD_NO_LONGER_AWAITED.equals(detail) ? null : target, detail)))
+          .run();
     }
   }
 
@@ -12798,6 +12842,13 @@ public class EngineManager {
       Runnable releaseLifecycle,
       long engineSwitchUiToken) {
     try {
+      if (Leelaz.BOARD_NO_LONGER_AWAITED.equals(detail)
+          && engineSwitchUiToken > 0L
+          && !engineSwitchUiTracker.isSwitching(engineSwitchUiToken, true)
+          && !engineSwitchUiTracker.isSwitching(engineSwitchUiToken, false)) {
+        // The engine belongs to a later change, such as another restart of it.
+        return;
+      }
       target.isLoaded = false;
       if (failedEngine != null && failedEngine != target) {
         failedEngine.isLoaded = false;
@@ -12819,7 +12870,9 @@ public class EngineManager {
           cleanupFailure.printStackTrace();
         }
       }
-      showEngineSynchronizationFailure(target, detail);
+      if (!Leelaz.BOARD_NO_LONGER_AWAITED.equals(detail)) {
+        showEngineSynchronizationFailure(target, detail);
+      }
     } finally {
       releaseLifecycle.run();
     }
@@ -15343,7 +15396,13 @@ public class EngineManager {
         return;
       }
       engine.withCurrentRestartBootstrapReceipt(
-          () -> engine.confirmBoardSynchronization(onSuccess, detail -> onFailure.accept(engine, detail))).run();
+          () ->
+              engine.confirmBoardSynchronization(
+                  onSuccess,
+                  detail ->
+                      onFailure.accept(
+                          Leelaz.BOARD_NO_LONGER_AWAITED.equals(detail) ? null : engine, detail)))
+          .run();
     }
 
     private Lizzie.PreparedEngineReadyPublication prepareAfterRestore(
