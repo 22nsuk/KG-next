@@ -295,7 +295,7 @@ public class Leelaz {
       ordinaryLiveBoardForwardingContext = new ThreadLocal<>();
 
   /** Shares one response dependency across every position command in a compound restore. */
-  private final ThreadLocal<AnalysisStateLineage> positionRestoreLineageContext =
+  private final ThreadLocal<RestoreEndpointDependency> positionRestoreContext =
       new ThreadLocal<>();
 
   private final ThreadLocal<ReaderStreamBinding> positionRestoreBindingContext =
@@ -13834,14 +13834,16 @@ public class Leelaz {
       QueuedCommand command, ArrayDeque<QueuedCommand> targetQueue) {
     command.foregroundRestoreCommand = targetQueue == foregroundRestoreCommandQueue();
     ReaderStreamBinding binding = currentReaderStreamBinding();
+    RestoreEndpointDependency restore = positionRestoreContext.get();
     boolean positionMutation = analysisStateMutation(command.command) != AnalysisStateMutation.NONE;
     if (binding != null && (positionMutation || isUntrackedRulesWrite(command))) {
       EngineFollowController follow = Lizzie.engineFollowController;
       if (follow != null) follow.onPositionCommand(this);
+      if (restore != null) restore.hasSent = true;
     }
     if (binding != null
         && (positionMutation || startsNewAnalysisInfoPayload(command.command))) {
-      AnalysisStateLineage capturedRestoreLineage = positionRestoreLineageContext.get();
+      AnalysisStateLineage capturedRestoreLineage = restore == null ? null : restore.lineage;
       AnalysisStateLineage scopedLineage = capturedRestoreLineage;
       if (scopedLineage == null && command.restoreAdmission != null) {
         scopedLineage = command.restoreAdmission.lineageFor(this);
@@ -24414,17 +24416,17 @@ public class Leelaz {
   }
 
   private void withPositionRestoreContext(RestoreEndpointDependency dependency, Runnable commands) {
-    AnalysisStateLineage previousLineage = positionRestoreLineageContext.get();
+    RestoreEndpointDependency previousRestore = positionRestoreContext.get();
     ReaderStreamBinding previousBinding = positionRestoreBindingContext.get();
-    positionRestoreLineageContext.set(dependency.lineage);
+    positionRestoreContext.set(dependency);
     positionRestoreBindingContext.set(dependency.binding);
     try {
       commands.run();
     } finally {
-      if (previousLineage == null) {
-        positionRestoreLineageContext.remove();
+      if (previousRestore == null) {
+        positionRestoreContext.remove();
       } else {
-        positionRestoreLineageContext.set(previousLineage);
+        positionRestoreContext.set(previousRestore);
       }
       if (previousBinding == null) {
         positionRestoreBindingContext.remove();
@@ -24438,6 +24440,8 @@ public class Leelaz {
     private final Leelaz engine;
     private final ReaderStreamBinding binding;
     private final AnalysisStateLineage lineage;
+    /** Whether the restore that captured this has changed the board or the rules of the engine. */
+    private volatile boolean hasSent;
 
     private RestoreEndpointDependency(
         Leelaz engine, ReaderStreamBinding binding, AnalysisStateLineage lineage) {
@@ -24549,7 +24553,8 @@ public class Leelaz {
               }
             });
       } catch (RuntimeException | Error failure) {
-        giveUp();
+        if (authority.hasSent || (mirror != null && mirror.hasSent)) giveUp();
+        else withdraw();
         throw failure;
       }
     }
@@ -24609,6 +24614,11 @@ public class Leelaz {
     public void cancel() {
       executed.set(true);
       confirmationStarted.set(true);
+      withdraw();
+    }
+
+    /** For one that has sent nothing. Whoever has taken the engines still brings them its board. */
+    private void withdraw() {
       if (sharedLifecycleOwner) finishConfirmation(null);
       else giveUp();
     }
