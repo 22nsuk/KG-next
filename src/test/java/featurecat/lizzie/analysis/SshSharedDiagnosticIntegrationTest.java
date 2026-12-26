@@ -450,7 +450,12 @@ class SshSharedDiagnosticIntegrationTest {
     CountDownLatch completed = new CountDownLatch(1);
     // A loaded runner can preempt the fence's sender after its reply is already readable.
     // Make that order deterministic: completion runs while the fence send is in progress.
-    if (!replacementFails) peer.holdFinalFenceUntil(completed);
+    // The reader drains the command queue too, and it could not read the reply to a fence whose
+    // write holds it, so the fence is queued only once the reader has nothing left to handle.
+    if (!replacementFails) {
+      peer.holdFinalFenceUntil(completed);
+      probe.beforeFinalFence = peer::awaitRepliesHandled;
+    }
 
     // One real move, not just an empty diagram, must be replayed before the final fence.
     BoardHistoryList history = Lizzie.board.getHistory();
@@ -867,6 +872,12 @@ class SshSharedDiagnosticIntegrationTest {
     }
 
     @Override
+    void confirmBoardSynchronization(Runnable onSuccess, Consumer<String> onFailure) {
+      if (restartProbe != null) restartProbe.beforeFinalFence.run();
+      super.confirmBoardSynchronization(onSuccess, onFailure);
+    }
+
+    @Override
     void resumeClosedEngineAfterBoardSynchronization(boolean resumePonder) {
       if (restartProbe == null) {
         super.resumeClosedEngineAfterBoardSynchronization(resumePonder);
@@ -917,6 +928,7 @@ class SshSharedDiagnosticIntegrationTest {
     final CountDownLatch cleanupReached = new CountDownLatch(1);
     final CountDownLatch releaseCleanup = new CountDownLatch(1);
     volatile CountDownLatch bootstrapFinished = new CountDownLatch(1);
+    volatile Runnable beforeFinalFence = () -> {};
     volatile boolean errorAtPublication;
     volatile Boolean resumedPonder;
   }
@@ -942,6 +954,18 @@ class SshSharedDiagnosticIntegrationTest {
     synchronized List<String> position() { return List.copyOf(moves); }
 
     synchronized void holdFinalFenceUntil(CountDownLatch release) { finalFenceRelease = release; }
+
+    /**
+     * Returns once the reader has handled the reply to the restored move, the last command before
+     * the fence, and waits for more output. Until the fence is answered it then sends nothing.
+     */
+    void awaitRepliesHandled() {
+      try {
+        await(() -> !position().isEmpty() && stdout.readerWaits());
+      } catch (Exception error) {
+        throw new AssertionError(error);
+      }
+    }
 
     /** True once the final fence's write stayed in progress until the release, not a timeout. */
     boolean finalFenceHeldThroughCompletion() throws InterruptedException {
@@ -1029,6 +1053,10 @@ class SshSharedDiagnosticIntegrationTest {
     private final ArrayDeque<Integer> bytes = new ArrayDeque<>();
     final CountDownLatch reading = new CountDownLatch(1);
     private boolean eof;
+    private boolean waiting;
+
+    /** Whether everything written so far was read and the reader asks for more. */
+    synchronized boolean readerWaits() { return waiting && bytes.isEmpty(); }
 
     synchronized void line(String text) {
       for (byte value : (text + "\n").getBytes(StandardCharsets.UTF_8)) bytes.add(value & 0xff);
@@ -1044,11 +1072,14 @@ class SshSharedDiagnosticIntegrationTest {
     public synchronized int read() throws IOException {
       reading.countDown();
       while (bytes.isEmpty() && !eof) {
+        waiting = true;
         try {
           wait();
         } catch (InterruptedException error) {
           Thread.currentThread().interrupt();
           throw new IOException("Synthetic reader interrupted", error);
+        } finally {
+          waiting = false;
         }
       }
       if (!bytes.isEmpty()) return bytes.removeFirst();

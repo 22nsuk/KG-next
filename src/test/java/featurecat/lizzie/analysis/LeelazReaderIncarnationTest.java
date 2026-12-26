@@ -3,6 +3,7 @@ package featurecat.lizzie.analysis;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -42,9 +43,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -56,6 +61,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class LeelazReaderIncarnationTest {
@@ -1062,6 +1068,299 @@ class LeelazReaderIncarnationTest {
     }
   }
 
+  /** The stdout of an engine that ends by itself closes a moment before its exit can be seen. */
+  @Test
+  void aFailedLocalStartKeepsTheExitCodeSeenAfterItsOutputEnded() throws Exception {
+    try (EndedStart start = new EndedStart(30_000)) {
+      start.endOutput();
+      Thread.sleep(100);
+      assertEquals(0, start.process.destroyed.get(), "the engine must be left to end by itself");
+      start.process.exit(17);
+      start.awaitClosed();
+
+      assertEquals(17, start.diagnostic().getInt("exitCode"));
+      assertEquals("natural", start.diagnostic().getString("exitObservation"));
+      assertEquals("completed", start.diagnostic().getString("collectionState"));
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"normalQuit", "forceQuit", "shutdown"})
+  void closingAFailedLocalStartEndsTheWaitForItsExit(String action) throws Exception {
+    try (EndedStart start = new EndedStart(5_000)) {
+      start.endOutput();
+      switch (action) {
+        case "normalQuit" -> start.engine.normalQuit();
+        case "forceQuit" -> start.engine.forceQuit();
+        default -> start.engine.shutdown();
+      }
+      start.awaitClosed();
+
+      // The deadline would have ended it as "timeout".
+      assertEquals("cancelled", start.terminalReason());
+      assertTrue(start.diagnostic().isNull("exitCode"));
+      assertTrue(start.process.destroyed.get() > 0);
+    }
+  }
+
+  @Test
+  void aReplacementEndsTheWaitForTheExitOfAFailedLocalStart() throws Exception {
+    try (EndedStart start = new EndedStart(30_000)) {
+      start.endOutput();
+      start.finishReplacement(start.replace());
+
+      assertEquals("exit-unavailable", start.terminalReason());
+      assertEquals(1, start.process.destroyed.get());
+    }
+  }
+
+  /** The close is held between its claim and the record of the failure. */
+  @Test
+  void aReplacementKeepsTheFailureThatIsAboutToBeRecorded() throws Exception {
+    try (EndedStart start = new EndedStart(30_000)) {
+      start.process.exit(17);
+      Field selection = EngineManager.class.getDeclaredField("ENGINE_SELECTION_STATE_LOCK");
+      selection.setAccessible(true);
+      invokeInThread(start.engine, "readError", new AtomicReference<>()).join(10_000);
+      Thread reader;
+      Thread replacement;
+      synchronized (selection.get(null)) {
+        reader = invokeInThread(start.engine, "read", new AtomicReference<>());
+        start.awaitField("readerTerminalCleanupInProgress", true);
+        assertNull(start.attempt.snapshot());
+        replacement = start.replace();
+        assertEquals(Thread.State.WAITING, replacement.getState());
+      }
+      start.finishReplacement(replacement);
+      reader.join(10_000);
+
+      assertNotNull(start.attempt.snapshot(), "the failure must be recorded");
+      assertEquals(17, start.diagnostic().getInt("exitCode"));
+      assertEquals("natural", start.diagnostic().getString("exitObservation"));
+    }
+  }
+
+  /** The replacement waits for a reader's line first, and that line's end starts the close. */
+  @Test
+  void aReplacementThatWaitedFirstDoesNotWaitForTheExit() throws Exception {
+    try (EndedStart start = new EndedStart(30_000)) {
+      start.readerLine("beginReaderLine");
+      start.endOutput();
+      Thread replacement = start.replace();
+      assertEquals(Thread.State.WAITING, replacement.getState());
+      start.readerLine("endReaderLine");
+      start.finishReplacement(replacement);
+
+      assertEquals("exit-unavailable", start.terminalReason());
+      assertEquals(1, start.process.destroyed.get());
+    }
+  }
+
+  /** Its start had not returned yet. Either the reader or the failed start then owns the close. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aStartThatFailsAfterItsEngineEndedKeepsTheExitCode(boolean startOwnsTheClose)
+      throws Exception {
+    try (EndedStart start = new EndedStart(30_000)) {
+      start.failBeforeTheStartReturned(startOwnsTheClose);
+      Thread.sleep(100);
+      assertEquals(0, start.process.destroyed.get(), "the engine must be left to end by itself");
+      start.process.exit(17);
+      start.awaitDestroyed();
+
+      assertEquals(17, start.diagnostic().getInt("exitCode"));
+      assertEquals("natural", start.diagnostic().getString("exitObservation"));
+      assertEquals("completed", start.diagnostic().getString("collectionState"));
+    }
+  }
+
+  /** A start that failed no longer counts as started, but its process can still run. */
+  @ParameterizedTest
+  @CsvSource({
+    "application, false",
+    "application, true",
+    "all engines, true",
+    "other engines, true",
+    "this engine, true",
+    "removed engine, true"
+  })
+  void stoppingEnginesEndsAFailedStartThatIsStillClosing(String stop, boolean startOwnsTheClose)
+      throws Exception {
+    int engineNo = EngineManager.currentEngineNo;
+    int engineNo2 = EngineManager.currentEngineNo2;
+    boolean empty = EngineManager.isEmpty;
+    try (EndedStart start = new EndedStart(30_000)) {
+      Lizzie.leelaz = null; // One that another test left in use would refuse the stop.
+      start.failBeforeTheStartReturned(startOwnsTheClose);
+      boolean removed = stop.equals("removed engine");
+      EngineManager manager =
+          new EngineManager(new ArrayList<>(removed ? List.of() : List.of(start.engine)));
+      assertFalse(start.engine.isStarted());
+      assertEquals(0, start.process.destroyed.get());
+      switch (stop) {
+        case "application" -> manager.forceKillAllEngines();
+        case "all engines" -> assertTrue(manager.killAllEngines());
+        case "other engines" -> assertTrue(manager.killOtherEngines());
+        case "this engine" -> {
+          Lizzie.leelaz = start.engine;
+          Lizzie.frame = allocate(SilentFrame.class);
+          manager.killThisEngines();
+        }
+        default -> {
+          Field field = EngineManager.class.getDeclaredField("removedEngines");
+          field.setAccessible(true);
+          @SuppressWarnings("unchecked")
+          Set<Leelaz> engines = (Set<Leelaz>) field.get(manager);
+          engines.add(start.engine);
+          manager.stopRemovedEngines();
+          long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+          while (!engines.isEmpty() && System.nanoTime() < deadline) Thread.sleep(2);
+          assertTrue(engines.isEmpty(), "the removed engine must be let go");
+        }
+      }
+
+      assertTrue(start.process.destroyed.get() > 0, "its process must not be passed over");
+      assertEquals("startup-exit", start.diagnostic().getString("phase"));
+    } finally {
+      EngineManager.currentEngineNo = engineNo;
+      EngineManager.currentEngineNo2 = engineNo2;
+      EngineManager.isEmpty = empty;
+    }
+  }
+
+  /** Stderr is still open, so the readers end only after the close that somebody else owns. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void settlingAFailedStartDoesNotWaitForItsReaders(boolean startOwnsTheClose) throws Exception {
+    try (EndedStart start = new EndedStart(30_000)) {
+      CountingExecutor readers = start.failBeforeTheStartReturned(startOwnsTheClose);
+
+      assertEquals(0, readers.awaitedBy(Thread.currentThread()));
+    }
+  }
+
+  /** The first sign of its end can be a startup command that no longer reaches it. */
+  @Test
+  void anEngineThatEndedWhileItWasSentACommandKeepsItsExitCode() throws Exception {
+    try (EndedStart start = new EndedStart(30_000)) {
+      start.engine.installCommandOutputForTest(
+          new OutputStream() {
+            @Override
+            public void write(int value) throws IOException {
+              throw new IOException("Broken pipe");
+            }
+          });
+      start.engine.isCheckingName = true;
+      Method parse = Leelaz.class.getDeclaredMethod("parseLine", String.class);
+      parse.setAccessible(true);
+      parse.invoke(start.engine, "= KataGo");
+      start.awaitField("readerTerminalCleanupInProgress", true);
+      Thread.sleep(100);
+      assertEquals(0, start.process.destroyed.get(), "the engine must be left to end by itself");
+      start.endOutput();
+      start.process.exit(17);
+      start.awaitClosed();
+
+      assertEquals(17, start.diagnostic().getInt("exitCode"));
+      assertEquals("natural", start.diagnostic().getString("exitObservation"));
+      assertEquals("completed", start.diagnostic().getString("collectionState"));
+    }
+  }
+
+  /** The engine still writes after such a command failed, and ends only if somebody reads it. */
+  @ParameterizedTest
+  @ValueSource(ints = {2, 20_000})
+  void anEngineThatNoLongerListensIsReadToItsEnd(int lines) throws Exception {
+    Path goOn = loggingDirectory.resolve("go-on");
+    Process child = LeavingEngine.start(goOn, lines);
+    try (EndedStart start = new EndedStart(30_000, child, "")) {
+      Thread stdout = start.failOnItsAnswer();
+      Files.createFile(goOn);
+      assertTrue(child.waitFor(10, TimeUnit.SECONDS), "its output must not block the engine");
+      start.awaitClosed();
+
+      assertEquals(17, start.diagnostic().getInt("exitCode"));
+      assertEquals("natural", start.diagnostic().getString("exitObservation"));
+      assertEquals("completed", start.diagnostic().getString("collectionState"));
+      String output = start.diagnostic().getString("stdout");
+      assertTrue(output.endsWith("line " + lines), output);
+      assertTrue(start.diagnostic().getString("stderr").endsWith("last words"));
+      assertFalse(
+          recentLines(start.engine, "recentStdoutLines").contains("line " + lines),
+          "a retired reader must not pass its output on");
+      stdout.join(10_000);
+      assertFalse(stdout.isAlive());
+    } finally {
+      child.destroyForcibly();
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"deadline, 200", "replacement, 30000", "normalQuit, 30000", "forceQuit, 30000"})
+  void anEngineThatNeverStopsWritingIsStillClosed(String end, long deadlineMillis)
+      throws Exception {
+    Path goOn = Files.createFile(loggingDirectory.resolve("go-on"));
+    Process child = LeavingEngine.start(goOn, Integer.MAX_VALUE);
+    try (EndedStart start = new EndedStart(deadlineMillis, child, "")) {
+      Thread stdout = start.failOnItsAnswer();
+      switch (end) {
+        case "deadline" -> {}
+        case "replacement" -> start.finishReplacement(start.replace());
+        case "normalQuit" -> start.engine.normalQuit();
+        default -> start.engine.forceQuit();
+      }
+      assertTrue(child.waitFor(10, TimeUnit.SECONDS), "the engine must be closed");
+      start.awaitClosed();
+      stdout.join(10_000);
+      assertFalse(stdout.isAlive(), "its reader must end");
+      assertTrue(start.diagnostic().isNull("exitCode"));
+    } finally {
+      child.destroyForcibly();
+    }
+  }
+
+  /** This application refused an engine that still runs, so there is no exit to wait for. */
+  @Test
+  void aRefusedLocalEngineIsClosedAtOnce() throws Exception {
+    try (EndedStart start = new EndedStart(5_000, null, "= Pachi 12\nlast output\n")) {
+      start.engine.isCheckingName = true;
+      start.endOutput();
+
+      assertEquals(1, start.process.destroyed.get());
+      assertFalse(start.engine.isStarted());
+      assertTrue(start.diagnostic().isNull("exitCode"));
+      // Its reader stopped at the refused line, which was not the end of the output.
+      assertEquals("exit-unavailable", start.terminalReason());
+      assertTrue(start.diagnostic().getString("stdout").endsWith("last output"));
+    }
+  }
+
+  @Test
+  void aLocalEngineThatWasReadyIsClosedAtOnce() throws Exception {
+    try (EndedStart start = new EndedStart(5_000)) {
+      Method loaded = Leelaz.class.getDeclaredMethod("markEngineLoaded");
+      loaded.setAccessible(true);
+      loaded.invoke(start.engine);
+      invokeTerminal(start.engine, start.binding);
+
+      assertEquals(1, start.process.destroyed.get());
+      assertFalse(start.engine.isStarted());
+      assertNull(start.attempt.snapshot());
+    }
+  }
+
+  @Test
+  void aLocalEngineThatOnlyClosedItsOutputIsClosedAtTheDeadline() throws Exception {
+    try (EndedStart start = new EndedStart(200)) {
+      start.endOutput();
+      start.awaitClosed();
+
+      assertEquals("timeout", start.terminalReason());
+      assertTrue(start.diagnostic().isNull("exitCode"));
+      assertEquals(1, start.process.destroyed.get());
+    }
+  }
+
   private static void writeLine(OutputStream stream, String line) throws IOException {
     stream.write((line + "\n").getBytes(StandardCharsets.UTF_8));
     stream.flush();
@@ -1525,6 +1824,239 @@ class LeelazReaderIncarnationTest {
 
     private void release() {
       released.countDown();
+    }
+  }
+
+  /** A local engine that is not ready yet. The test decides when its exit can be seen. */
+  private static final class EndedStart implements AutoCloseable {
+    private final GlobalState global = GlobalState.install();
+    private final ExitingProcess process = new ExitingProcess();
+    private final Leelaz engine = new Leelaz("katago gtp");
+    private final EngineStartupDiagnostics diagnostics;
+    private final EngineStartupDiagnostics.Attempt attempt;
+    private final Object binding;
+
+    private EndedStart(long deadlineMillis) throws Exception {
+      this(deadlineMillis, null, "");
+    }
+
+    /** Without {@code child}, the engine has written {@code stdout} and the test decides its end. */
+    private EndedStart(long deadlineMillis, Process child, String stdout) throws Exception {
+      diagnostics =
+          new EngineStartupDiagnostics(
+              new EngineStartupDiagnostics.Policy(1, deadlineMillis, 40, 1024, 65_536), null);
+      attempt =
+          diagnostics.begin(
+              "local-start",
+              "MAIN_BOARD",
+              List.of("katago", "gtp"),
+              true,
+              EngineCommandVisibility.VISIBLE,
+              EngineStartupDiagnostics.Transport.OTHER);
+      setField(engine, "process", child == null ? process : child);
+      setField(engine, "startupDiagnosticAttempt", attempt);
+      if (child == null) initializeStreams(engine, bytes(stdout), bytes("last words\n"));
+      else engine.initializeStreams();
+      binding = engine.currentEngineIncarnation();
+      engine.started = true;
+    }
+
+    /**
+     * The child answers, and the first command after that no longer reaches it. Returns the stdout
+     * reader.
+     */
+    private Thread failOnItsAnswer() throws Exception {
+      engine.isCheckingName = true;
+      invokeInThread(engine, "readError", new AtomicReference<>());
+      Thread stdout = invokeInThread(engine, "read", new AtomicReference<>());
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+      while (attempt.snapshot() == null && System.nanoTime() < deadline) Thread.sleep(2);
+      assertNotNull(attempt.snapshot(), "the start must fail");
+      return stdout;
+    }
+
+    /** Both readers reach the end of their stream and return, whatever the close waits for. */
+    private void endOutput() throws Exception {
+      var failure = new AtomicReference<Throwable>();
+      Thread stderr = invokeInThread(engine, "readError", failure);
+      stderr.join(10_000);
+      Thread stdout = invokeInThread(engine, "read", failure);
+      stdout.join(10_000);
+      assertFalse(stdout.isAlive(), "the reader must not wait for the exit");
+      assertNull(failure.get());
+    }
+
+    private void awaitClosed() throws Exception {
+      awaitField("readerTerminalCleanupInProgress", false);
+    }
+
+    private void awaitField(String name, boolean expected) throws Exception {
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while ((boolean) getField(engine, name) != expected && System.nanoTime() < deadline)
+        Thread.sleep(2);
+      assertEquals(expected, getField(engine, name), name);
+    }
+
+    private void awaitDestroyed() throws Exception {
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (process.destroyed.get() == 0 && System.nanoTime() < deadline) Thread.sleep(2);
+      assertEquals(1, process.destroyed.get());
+    }
+
+    /** The engine ends its output, and only then its start fails. Returns the stderr reader. */
+    private CountingExecutor failBeforeTheStartReturned(boolean startOwnsTheClose)
+        throws Exception {
+      Leelaz.UpdateEngineStartAttempt failed = engine.beginUpdateEngineStartAttempt();
+      Method record =
+          failed.getClass().getDeclaredMethod("recordBindingLocked", binding.getClass());
+      record.setAccessible(true);
+      record.invoke(failed, binding);
+      CountingExecutor readers = new CountingExecutor();
+      Field executor = binding.getClass().getDeclaredField("stderrExecutor");
+      executor.setAccessible(true);
+      executor.set(binding, readers);
+      if (startOwnsTheClose) readerLine("beginReaderLine");
+      endOutput();
+      if (!startOwnsTheClose) awaitCloseClaim();
+      failed.failClose(new IOException("start returned without a live reader"));
+      if (startOwnsTheClose) readerLine("endReaderLine");
+      return readers;
+    }
+
+    /** The reader's cleanup thread takes the close a moment after the reader returned. */
+    private void awaitCloseClaim() throws Exception {
+      Field claimed = binding.getClass().getDeclaredField("transportCloseClaimed");
+      claimed.setAccessible(true);
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (!claimed.getBoolean(binding) && System.nanoTime() < deadline) Thread.sleep(2);
+      assertTrue(claimed.getBoolean(binding), "the reader must own the close");
+    }
+
+    private void readerLine(String method) throws Exception {
+      Method line = Leelaz.class.getDeclaredMethod(method, binding.getClass());
+      line.setAccessible(true);
+      line.invoke(engine, binding);
+    }
+
+    /** Starts a replacement and returns once it waits for the old launch. */
+    private Thread replace() throws Exception {
+      setField(engine, "startupDiagnosticAttempt", null);
+      Thread replacement =
+          new Thread(
+              () -> {
+                try {
+                  initializeStreams(engine, bytes(""), bytes(""));
+                } catch (Exception failure) {
+                  throw new AssertionError(failure);
+                }
+              },
+              "test-replacement");
+      replacement.setDaemon(true);
+      replacement.start();
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (replacement.isAlive()
+          && replacement.getState() != Thread.State.WAITING
+          && System.nanoTime() < deadline) Thread.sleep(2);
+      return replacement;
+    }
+
+    /** Far below the deadline of a launch whose output never completes. */
+    private void finishReplacement(Thread replacement) throws Exception {
+      replacement.join(10_000);
+      assertFalse(replacement.isAlive(), "a replacement must not wait for the old launch's exit");
+      assertNotSame(binding, engine.currentEngineIncarnation());
+    }
+
+    /** The final record. A replacement can be done a moment before the collector completes it. */
+    private JSONObject diagnostic() throws Exception {
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (attempt.collectingOutput() && System.nanoTime() < deadline) Thread.sleep(2);
+      assertFalse(attempt.collectingOutput(), "the record must be completed");
+      return attempt.snapshot().toJson();
+    }
+
+    private String terminalReason() throws Exception {
+      return diagnostic()
+          .getJSONObject("sources")
+          .getJSONObject("process-tail")
+          .getString("terminalReason");
+    }
+
+    @Override
+    public void close() {
+      engine.forceQuit();
+      diagnostics.close();
+      global.close();
+    }
+  }
+
+  /** Stops listening, answers once, and writes the rest and ends only when told to. */
+  public static final class LeavingEngine {
+    private static Process start(Path goOn, int lines) throws IOException {
+      return new ProcessBuilder(
+              ProcessHandle.current().info().command().orElseThrow(),
+              "-cp",
+              System.getProperty("java.class.path"),
+              LeavingEngine.class.getName(),
+              goOn.toString(),
+              String.valueOf(lines))
+          .start();
+    }
+
+    public static void main(String[] args) throws Exception {
+      System.in.close();
+      System.out.println("= KataGo");
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+      while (!Files.exists(Path.of(args[0])) && System.nanoTime() < deadline) Thread.sleep(5);
+      for (int line = 1; line <= Integer.parseInt(args[1]) && !System.out.checkError(); line++)
+        System.out.println("line " + line);
+      System.err.println("last words");
+      System.exit(17);
+    }
+  }
+
+  /** Notes who waits for a reader to end. */
+  private static final class CountingExecutor extends ScheduledThreadPoolExecutor {
+    private final List<Thread> waiters = new CopyOnWriteArrayList<>();
+
+    private CountingExecutor() {
+      super(1);
+    }
+
+    @Override
+    public boolean awaitTermination(long timeout, TimeUnit unit) throws InterruptedException {
+      waiters.add(Thread.currentThread());
+      return super.awaitTermination(timeout, unit);
+    }
+
+    private long awaitedBy(Thread waiter) {
+      return waiters.stream().filter(waiter::equals).count();
+    }
+  }
+
+  private static final class ExitingProcess extends RecordingProcess {
+    private final AtomicInteger destroyed = new AtomicInteger();
+    private volatile Integer exit;
+
+    private void exit(int code) {
+      exit = code;
+    }
+
+    @Override
+    public int exitValue() {
+      Integer code = exit;
+      if (code == null) throw new IllegalThreadStateException();
+      return code;
+    }
+
+    @Override
+    public void destroy() {
+      destroyed.incrementAndGet();
+    }
+
+    @Override
+    public boolean isAlive() {
+      return exit == null;
     }
   }
 

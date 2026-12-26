@@ -42,6 +42,7 @@ public final class GameGtpFixture {
 
   private final Map<String, String> stones = new TreeMap<>();
   private final Deque<String> moves = new ArrayDeque<>();
+  private boolean goesOn;
   private String breadth = "0.04";
   private String advantage = "0";
 
@@ -87,6 +88,11 @@ public final class GameGtpFixture {
   /** With this file, an analysis goes on until the next command, and names the reply as best move. */
   static Path analysis(Path directory, String name) {
     return directory.resolve(name + ".analysis");
+  }
+
+  /** Has an engine that is held go on until the next {@code name}, and takes the file away. */
+  static Path goOn(Path directory, String name) {
+    return directory.resolve(name + ".goOn");
   }
 
   /**
@@ -158,7 +164,11 @@ public final class GameGtpFixture {
         out.flush();
         continue;
       }
-      while (Files.exists(hold(directory, name))) Thread.sleep(5L);
+      if (words[0].equals("name")) goesOn = false;
+      while (!goesOn && Files.exists(hold(directory, name))) {
+        goesOn = Files.deleteIfExists(goOn(directory, name));
+        Thread.sleep(5L);
+      }
       if (command.startsWith("play ")
           && words[2].equalsIgnoreCase("pass")
           && "pass".equalsIgnoreCase(moves.peek())

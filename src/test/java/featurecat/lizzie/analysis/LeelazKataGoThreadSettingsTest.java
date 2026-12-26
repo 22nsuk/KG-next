@@ -117,7 +117,7 @@ class LeelazKataGoThreadSettingsTest {
 
 
         env.engine.sendCommand("kata-set-param numSearchThreads 12");
-        assertTrue(env.commands().contains("kata-set-param numSearchThreads 12"));
+        env.awaitCommand("kata-set-param numSearchThreads 12");
       }
     }
   }
@@ -238,13 +238,20 @@ class LeelazKataGoThreadSettingsTest {
       engine.dispatchReaderLineForTest("");
       engine.isCheckingName = true;
       engine.dispatchReaderLineForTest("= KataGo");
+      awaitCommand("kata-get-param analysisWideRootNoise");
+      engine.cancelParameterRead();
+    }
+
+    /**
+     * A command that is sent while another thread still writes the one before it only joins the
+     * queue. That thread writes it next, so it may appear after {@code sendCommand} has returned.
+     */
+    void awaitCommand(String command) throws InterruptedException {
       long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(3);
-      while (!commands().contains("kata-get-param analysisWideRootNoise")
-          && System.nanoTime() < deadline) {
+      while (!commands().contains(command) && System.nanoTime() < deadline) {
         Thread.sleep(5);
       }
-      assertTrue(commands().contains("kata-get-param analysisWideRootNoise"), commands());
-      engine.cancelParameterRead();
+      assertTrue(commands().contains(command), commands());
     }
 
     String commands() {
