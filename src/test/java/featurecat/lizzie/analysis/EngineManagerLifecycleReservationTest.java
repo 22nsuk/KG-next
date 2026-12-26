@@ -1376,6 +1376,53 @@ class EngineManagerLifecycleReservationTest {
   }
 
   /**
+   * In a game by analysis the engine looks for its move once the user has made one, whichever color
+   * the user has and whether that move is new or was taken back before.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "KataGo, W, pass, once", "KataGo, W, pass, again", "KataGo, W, Q16, again",
+    "Sayuri, W, pass, once", "Gnugo, W, pass, once", "Gnugo, W, Q16, again",
+    "KataGo, B, pass, once", "KataGo, B, pass, again", "KataGo, B, Q16, again"
+  })
+  void aGameByAnalysisGoesOnAfterTheMoveOfTheUser(
+      String program, String user, String move, String how,
+      @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    BottomToolbar previousToolbar = LizzieFrame.toolbar;
+    try (PairGame game = new PairGame(root, program, null)) {
+      Files.createFile(GameGtpFixture.analysis(game.directory, "A"));
+      boolean black = user.equals("B");
+      SwingUtilities.invokeAndWait(() -> game.beginsByAnalysis(black));
+      Map<String, String> stones = new java.util.TreeMap<>();
+      if (!black) {
+        game.awaitAnalysisAfter("A", null);
+        game.replies("A", "C17");
+        stones.put("C17", "B");
+        game.awaitEverywhere(stones.toString());
+      }
+      Runnable moves =
+          () -> {
+            if (move.equals("pass")) Lizzie.board.pass();
+            else Lizzie.board.place(15, 3);
+          };
+      SwingUtilities.invokeAndWait(moves);
+      if (how.equals("again")) {
+        takeBack(1);
+        game.awaitEverywhere(stones.toString());
+        SwingUtilities.invokeAndWait(moves);
+      }
+      game.awaitAnalysisAfter("A", user + " " + move);
+      if (!move.equals("pass")) stones.put(move, user);
+      game.replies("A", "D4");
+      stones.put("D4", black ? "W" : "B");
+      game.awaitEverywhere(stones.toString());
+    } finally {
+      LizzieFrame.toolbar = previousToolbar;
+    }
+  }
+
+  /**
    * The engines of an engine game do not hear of a pass that the user makes in it. If the board took
    * one, the next move would not fit and the game would never go on.
    */
@@ -4296,6 +4343,30 @@ class EngineManagerLifecycleReservationTest {
               throw new AssertionError(failure);
             }
           });
+    }
+
+    /** The engine plays the first move that its analysis names. */
+    private void beginsByAnalysis(boolean userIsBlack) {
+      try {
+        LizzieFrame.toolbar = allocate(SilentSwitchToolbar.class);
+      } catch (Exception failure) {
+        throw new AssertionError(failure);
+      }
+      LizzieFrame.toolbar.chkAutoPlayBlack = new javax.swing.JCheckBox("", !userIsBlack);
+      LizzieFrame.toolbar.chkAutoPlayWhite = new javax.swing.JCheckBox("", userIsBlack);
+      LizzieFrame.toolbar.chkAutoPlayTime = new javax.swing.JCheckBox();
+      LizzieFrame.toolbar.chkAutoPlayPlayouts = new javax.swing.JCheckBox();
+      LizzieFrame.toolbar.chkAutoPlayFirstPlayouts = new javax.swing.JCheckBox("", true);
+      LizzieFrame.toolbar.txtAutoPlayFirstPlayouts = new javax.swing.JTextField("1");
+      LizzieFrame.toolbar.isAutoPlay = true;
+      Lizzie.config.analyzeBlack = true;
+      Lizzie.config.analyzeWhite = true;
+      Lizzie.config.playponder = true;
+      Lizzie.config.anaGameResignMove = 100;
+      Lizzie.frame.isPlayingAgainstLeelaz = false;
+      Lizzie.frame.isAnaPlayingAgainstLeelaz = true;
+      Lizzie.frame.playerIsBlack = userIsBlack;
+      Lizzie.leelaz.ponder();
     }
 
     /** A plays Black against C. */
