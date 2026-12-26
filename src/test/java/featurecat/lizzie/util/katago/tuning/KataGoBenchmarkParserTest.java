@@ -47,6 +47,26 @@ class KataGoBenchmarkParserTest {
     assertFalse(measurement.settings().requiresDeviceMapping());
   }
 
+  @Test
+  void skippedServerTrialUnderInt8KeepsTheBatchTrial() throws Exception {
+    // KataGo a49734b1 under INT8: this line comes before the additional tests, in place of the
+    // server thread trial.
+    String output =
+        extraSettingsOutput()
+            .replaceFirst(
+                "(?m)^(Running additional tests of a few other settings)",
+                "Not testing 2 NN server threads per GPU, since INT8 is not safe with more than 1"
+                    + " for now.\n$1")
+            .replaceAll("(?ms)^Testing 2 NN server threads per GPU\\..*?(?=^Testing a max batch)", "")
+            .replaceAll("(?m)^ADDITIONAL RECOMMENDATION: 2 NN.*\\n", "");
+    assertFalse(output.contains("Testing 2 NN server threads"), output);
+    var observation = KataGoBenchmarkParser.parse(output, 0);
+    assertFalse(observation.failureDetected());
+    var settings = observation.recommendedMeasurement().orElseThrow().settings();
+    assertEquals(0, settings.nnServerThreadsPerModel());
+    assertEquals(5, settings.maxBatchSize());
+  }
+
   @ParameterizedTest
   @ValueSource(
       strings = {
