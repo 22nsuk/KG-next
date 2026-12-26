@@ -3819,7 +3819,6 @@ class EngineManagerLifecycleReservationTest {
 
   private static final class PairGameFrame extends LizzieFrame {
     private volatile int restoreFailures;
-    private volatile boolean hasParameterControls;
     private volatile java.util.function.BooleanSupplier onRulesOverride;
 
     @Override
@@ -3904,6 +3903,8 @@ class EngineManagerLifecycleReservationTest {
 
     @Override
     public void requestProblemListRefresh() {}
+
+    private volatile boolean hasParameterControls;
 
     @Override
     public void setPdaAndWrn(double pda, double wrn) {
@@ -5920,6 +5921,35 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** The end of an analysis game waits in the queue for the engine, and the board follows it. */
+  @Test
+  void aBreadthThatIsBroughtBackDoesNotHoldUpTheRestore(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      AnalysisGameBreadth analysisGame = new AnalysisGameBreadth(Stream.of(Lizzie.leelaz));
+      analysisGame.turnOff();
+      awaitCondition(
+          () -> !game.told("A", "kata-set-param analysisWideRootNoise").isEmpty(),
+          () -> game.told("A", "").toString());
+      playUntilTheEngineThinks(game);
+      analysisGame.end(Lizzie.leelaz);
+      takeBack(1);
+      game.userPlays(4, 4);
+      game.replies("A", "R4");
+      game.awaitAsked("A", 3);
+      assertEquals("{C17=B, E15=B, Q16=W}", game.known(Lizzie.leelaz));
+      List<String> told = game.told("A", "");
+      List<String> breadth = game.told("A", "kata-set-param analysisWideRootNoise");
+      assertEquals("kata-set-param analysisWideRootNoise 0.04", breadth.get(breadth.size() - 1));
+      String request = game.told("A", "genmove").get(2);
+      assertTrue(
+          told.lastIndexOf(breadth.get(breadth.size() - 1)) < told.lastIndexOf(request),
+          told::toString);
+      game.replies("A", "S5");
+      game.awaitEverywhere("{C17=B, E15=B, Q16=W, S5=W}");
+    }
+  }
+
   /** The toolbar shows the values of the primary alone, so the secondary has to have them too. */
   @ParameterizedTest
   @ValueSource(
@@ -5995,15 +6025,7 @@ class EngineManagerLifecycleReservationTest {
           name,
           again ? List.of("0.2", "0.2") : List.of("0.2"),
           again ? List.of("1.5", "1.5") : List.of("1.5"));
-      if (how.equals("is added during analysis")) {
-        awaitCondition(
-            () -> {
-              List<String> told = game.told("B", "kata-");
-              return !told.isEmpty() && told.get(told.size() - 1).startsWith("kata-analyze");
-            },
-            () -> "B does not analyze, told " + game.told("B", "kata-"),
-            15);
-      }
+      if (how.equals("is added during analysis")) awaitAnalysisAfterTheParameters(game, "B");
       // One that has them follows the next edit as before.
       setParameters("0", "0");
       List<String> wrn = again ? List.of("0.2", "0.2", "0.0") : List.of("0.2", "0.0");
@@ -6051,8 +6073,11 @@ class EngineManagerLifecycleReservationTest {
           () -> Double.valueOf(0).equals(Lizzie.leelaz.confirmedAnalysisWideRootNoise()));
       game.pair.choose("B", false);
       awaitParameters(game, "B", List.of(), List.of("1.5"));
+      pressAnalyze();
+      awaitAnalysesOfBoth(game, 1);
       SwingUtilities.invokeAndWait(() -> analysisGame.end(Lizzie.leelaz));
       awaitParameters(game, "B", List.of("0.2"), List.of("1.5"));
+      awaitAnalysisAfterTheParameters(game, "B");
     }
   }
 
@@ -6140,6 +6165,18 @@ class EngineManagerLifecycleReservationTest {
     assertTrue(has.getAsBoolean(), told);
   }
 
+  /** Any command ends the analysis of an engine. */
+  private static void awaitAnalysisAfterTheParameters(PairGame game, String engine)
+      throws Exception {
+    awaitCondition(
+        () -> {
+          List<String> told = game.told(engine, "kata-");
+          return !told.isEmpty() && told.get(told.size() - 1).startsWith("kata-analyze");
+        },
+        () -> engine + " does not analyze, told " + game.told(engine, "kata-"),
+        15);
+  }
+
   private static List<String> setIn(PairGame game, String engine, String parameter) {
     return game.told(engine, "kata-set-param " + parameter + " ").stream()
         .map(line -> line.substring(line.lastIndexOf(' ') + 1))
@@ -6151,35 +6188,6 @@ class EngineManagerLifecycleReservationTest {
       return getLeelazField(engine, "readerStreamBinding");
     } catch (ReflectiveOperationException failure) {
       throw new AssertionError(failure);
-    }
-  }
-
-  /** The end of an analysis game waits in the queue for the engine, and the board follows it. */
-  @Test
-  void aBreadthThatIsBroughtBackDoesNotHoldUpTheRestore(
-      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
-    try (PairGame game = new PairGame(root, "KataGo", null)) {
-      AnalysisGameBreadth analysisGame = new AnalysisGameBreadth(Stream.of(Lizzie.leelaz));
-      analysisGame.turnOff();
-      awaitCondition(
-          () -> !game.told("A", "kata-set-param analysisWideRootNoise").isEmpty(),
-          () -> game.told("A", "").toString());
-      playUntilTheEngineThinks(game);
-      analysisGame.end(Lizzie.leelaz);
-      takeBack(1);
-      game.userPlays(4, 4);
-      game.replies("A", "R4");
-      game.awaitAsked("A", 3);
-      assertEquals("{C17=B, E15=B, Q16=W}", game.known(Lizzie.leelaz));
-      List<String> told = game.told("A", "");
-      List<String> breadth = game.told("A", "kata-set-param analysisWideRootNoise");
-      assertEquals("kata-set-param analysisWideRootNoise 0.04", breadth.get(breadth.size() - 1));
-      String request = game.told("A", "genmove").get(2);
-      assertTrue(
-          told.lastIndexOf(breadth.get(breadth.size() - 1)) < told.lastIndexOf(request),
-          told::toString);
-      game.replies("A", "S5");
-      game.awaitEverywhere("{C17=B, E15=B, Q16=W, S5=W}");
     }
   }
 
