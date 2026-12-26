@@ -1872,14 +1872,28 @@ class EngineManagerLifecycleReservationTest {
       }
       started.mayStart.countDown();
       request.join();
-      awaitCondition(
+      java.util.function.BooleanSupplier failed =
           () ->
               pair.manager.engineSwitchUiSnapshot(false).phase()
-                      == EngineManager.EngineSwitchUiPhase.FAILED
+                  == EngineManager.EngineSwitchUiPhase.FAILED;
+      java.util.function.Supplier<String> shown =
+          () ->
+              pair.manager.engineSwitchUiSnapshot(false).phase()
+                  + ", secondary "
+                  + (Lizzie.leelaz2 == null ? null : Lizzie.leelaz2.oriEnginename)
+                  + ", primary being synchronized: "
+                  + RunningPair.isBeingSynchronized(primary);
+      awaitCondition(
+          () -> started.isLoaded() || failed.getAsBoolean(),
+          () -> "the next one did not load: " + shown.get(),
+          20);
+      // Less than the time after which a check that got no answer fails by itself.
+      awaitCondition(
+          () ->
+              failed.getAsBoolean()
                   && Lizzie.leelaz2 == secondary
                   && !RunningPair.isBeingSynchronized(primary),
-          () -> "the switch did not fail: " + pair.manager.engineSwitchUiSnapshot(false).phase(),
-          20);
+          () -> "the previous one did not come back: " + shown.get());
       assertSame(primary, Lizzie.leelaz);
       java.util.function.Supplier<String> got =
           () -> {
@@ -1903,8 +1917,9 @@ class EngineManagerLifecycleReservationTest {
         assertEquals(expected, pair.movesSentSinceTheLastClear());
       }
       // The failed start has brought it the move, and a board that is sent again would, too.
+      awaitCondition(() -> !primary.awaitsMissedMoves());
+      // The other failure ends the primary. What a restore of it had confirmed is logged by now.
       if (how.equals("refuses the move")) pair.settle("komi 4.5", 1);
-      else awaitCondition(() -> pair.timesSent("play B C17") > 0);
       assertEquals(1, pair.timesSent("play B C17"), "the primary has the board already");
       assertSame(secondary, Lizzie.leelaz2);
     }
@@ -2792,7 +2807,7 @@ class EngineManagerLifecycleReservationTest {
      * commands before it counted. The command must be a new one, and so many engines share the log.
      */
     private void settle(String command, int engines) throws Exception {
-      restoreQueue().submit(() -> {}).get();
+      restoreQueue().submit(() -> {}).get(20, TimeUnit.SECONDS);
       Lizzie.leelaz.sendCommand(command);
       awaitCondition(() -> timesSent(command) == engines);
     }
@@ -3008,7 +3023,15 @@ class EngineManagerLifecycleReservationTest {
                   .toList();
       try {
         awaitCondition(() -> left.get().isEmpty(), () -> "still running: " + left.get());
-        // All tests share the queue, and a restore whose engine has ended holds it for seconds.
+        // All tests share the queue, and a restore whose engine has ended holds it for seconds. The
+        // restore of the primary is queued only when the one of the secondary ends.
+        awaitCondition(
+            () -> {
+              Leelaz primary = Lizzie.leelaz;
+              return !isStarting() && (primary == null || !primary.awaitsMissedMoves());
+            },
+            () -> "a restore of the pair did not end",
+            20);
         restoreQueue().submit(() -> {}).get(20, TimeUnit.SECONDS);
       } finally {
         state.restore();
