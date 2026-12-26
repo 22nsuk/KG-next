@@ -7309,8 +7309,10 @@ public class Board {
     synchronized (this) {
       synchronized (history) {
         BoardHistoryNode root = history.getStart();
-        // Only legacy list-only setups have stones missing from the recorded positions.
-        if (hasStartStone && Arrays.stream(root.getData().stones).allMatch(Stone::isEmpty)
+        // Only legacy list-only setups have stones missing from the recorded positions. After an
+        // empty screen, the list has stones that are no longer on the board.
+        if (hasStartStone && !history.startsFromScreen()
+            && Arrays.stream(root.getData().stones).allMatch(Stone::isEmpty)
             && startStonelist != null && !startStonelist.isEmpty()) return false;
         boolean hadStartList = hasStartStone;
         transformed = transformRecordedHistory(root, new SgfBoardTransform(type, boardWidth, boardHeight));
