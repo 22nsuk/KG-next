@@ -349,7 +349,6 @@ class HiddenEngineDiagnosticBundleTest {
     Board.boardWidth = Board.boardHeight = 19;
     Zobrist.init();
     Board board = allocate(Board.class);
-    board.startStonelist = new ArrayList<>();
     board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
     Lizzie.board = board;
     Lizzie.frame = allocate(QuietFrame.class);

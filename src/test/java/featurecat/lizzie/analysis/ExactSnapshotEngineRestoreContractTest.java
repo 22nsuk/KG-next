@@ -1087,8 +1087,6 @@ class ExactSnapshotEngineRestoreContractTest {
   void remoteComputeSnapshotAnchorRestoreDoesNotEmitHostLoadSgf() throws Exception {
     try (TestHarness harness = TestHarness.open(false)) {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardHistoryList history = new BoardHistoryList(snapshotRoot());
       history.add(moveNode(2, 2, Stone.BLACK, true, 4));
       board.setHistory(history);
@@ -1508,8 +1506,6 @@ class ExactSnapshotEngineRestoreContractTest {
       history.getGameInfo().setKomiNoMenu(6.5);
       history.add(moveNode(2, 2, Stone.BLACK, true, 4));
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       board.setHistory(history);
       Lizzie.board = board;
       String tailCommand = "play B " + Board.convertCoordinatesToName(2, 2);
@@ -1567,8 +1563,6 @@ class ExactSnapshotEngineRestoreContractTest {
       history.getGameInfo().setKomiNoMenu(6.5);
       history.add(moveNode(2, 2, Stone.BLACK, true, 4));
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       board.setHistory(history);
       Lizzie.board = board;
       String tailCommand = "play B " + Board.convertCoordinatesToName(2, 2);
@@ -1623,8 +1617,6 @@ class ExactSnapshotEngineRestoreContractTest {
       history.getGameInfo().setKomiNoMenu(6.5);
       history.add(moveNode(2, 2, Stone.BLACK, true, 4));
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       board.setHistory(history);
       Lizzie.board = board;
       String tailCommand = "play B " + Board.convertCoordinatesToName(2, 2);
@@ -1733,8 +1725,6 @@ class ExactSnapshotEngineRestoreContractTest {
       BoardHistoryList history = new BoardHistoryList(snapshotRoot());
       history.getGameInfo().setKomiNoMenu(6.5);
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       board.setHistory(history);
       Lizzie.board = board;
 
@@ -1757,8 +1747,6 @@ class ExactSnapshotEngineRestoreContractTest {
       BoardHistoryList history = new BoardHistoryList(snapshotRoot());
       history.getGameInfo().setKomiNoMenu(6.5);
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       board.setHistory(history);
       Lizzie.board = board;
 
@@ -2343,8 +2331,6 @@ class ExactSnapshotEngineRestoreContractTest {
       BoardHistoryList history = new BoardHistoryList(snapshotRoot());
       history.add(moveNode(2, 2, Stone.BLACK, true, 4));
       ThrowingMoveListBoard board = allocate(ThrowingMoveListBoard.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       board.setHistory(history);
       Lizzie.board = board;
 
@@ -2364,8 +2350,6 @@ class ExactSnapshotEngineRestoreContractTest {
       BoardHistoryList history = new BoardHistoryList(snapshotRoot());
       history.getGameInfo().setKomiNoMenu(6.5);
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       board.setHistory(history);
       Lizzie.board = board;
       Leelaz engine = new Leelaz("");
@@ -2457,8 +2441,6 @@ class ExactSnapshotEngineRestoreContractTest {
     try (TestHarness harness = TestHarness.open(true)) {
       BoardHistoryList history = new BoardHistoryList(snapshotRoot());
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       board.setHistory(history);
       Lizzie.board = board;
       Leelaz target = new Leelaz("");
@@ -2494,8 +2476,6 @@ class ExactSnapshotEngineRestoreContractTest {
       history.getGameInfo().setKomiNoMenu(6.5);
       history.add(moveNode(2, 2, Stone.BLACK, true, 4));
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       board.setHistory(history);
       Lizzie.board = board;
 
@@ -2694,8 +2674,6 @@ class ExactSnapshotEngineRestoreContractTest {
   void mirrorLoadSgfEnqueueRejectionFailsImmediatelyAfterPrimaryWasAccepted() throws Exception {
     try (TestHarness harness = TestHarness.open(true)) {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardHistoryList history = new BoardHistoryList(snapshotRoot());
       history.add(moveNode(2, 2, Stone.BLACK, true, 4));
       board.setHistory(history);
@@ -2763,8 +2741,6 @@ class ExactSnapshotEngineRestoreContractTest {
   void resendMoveToEngineThrowsWhenLoadsgfFlushFailsAndStopsRealReplay() throws Exception {
     try (TestHarness harness = TestHarness.open(false)) {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardHistoryList history = new BoardHistoryList(snapshotRoot());
       history.add(moveNode(2, 2, Stone.BLACK, true, 4));
       board.setHistory(history);
@@ -2791,8 +2767,6 @@ class ExactSnapshotEngineRestoreContractTest {
       throws Exception {
     try (TestHarness harness = TestHarness.open(false)) {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardHistoryList history = new BoardHistoryList(snapshotRoot());
       history.add(moveNode(2, 2, Stone.BLACK, true, 4));
       board.setHistory(history);
@@ -2819,8 +2793,6 @@ class ExactSnapshotEngineRestoreContractTest {
   void resendMoveToEngineThrowsWhenQueuedLoadsgfFlushFailsAndCleansTempSgf() throws Exception {
     try (TestHarness harness = TestHarness.open(false)) {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardHistoryList history = new BoardHistoryList(snapshotRoot());
       history.add(moveNode(2, 2, Stone.BLACK, true, 4));
       board.setHistory(history);
@@ -2877,8 +2849,6 @@ class ExactSnapshotEngineRestoreContractTest {
       throws Exception {
     try (TestHarness harness = TestHarness.open(false)) {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardHistoryList history = new BoardHistoryList(snapshotRoot());
       history.add(moveNode(2, 2, Stone.BLACK, true, 4));
       board.setHistory(history);
@@ -3035,8 +3005,6 @@ class ExactSnapshotEngineRestoreContractTest {
   void thirdEngineResendReplaysTrailingRealActionsOnlyToItself() throws Exception {
     try (TestHarness harness = TestHarness.open(true)) {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardHistoryList history = new BoardHistoryList(snapshotRoot());
       history.add(moveNode(2, 2, Stone.BLACK, true, 4));
       Stone[] passStones = history.getData().stones.clone();
@@ -3096,8 +3064,6 @@ class ExactSnapshotEngineRestoreContractTest {
   void secondaryEntryResendMirrorsTrailingRealActionsAfterSnapshotRestore() throws Exception {
     try (TestHarness harness = TestHarness.open(true)) {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardHistoryList history = new BoardHistoryList(snapshotRoot());
       history.add(moveNode(2, 2, Stone.BLACK, true, 4));
       Stone[] passStones = history.getData().stones.clone();
@@ -3199,8 +3165,6 @@ class ExactSnapshotEngineRestoreContractTest {
   void secondaryEntryResendKeepsTempSgfAliveUntilTrailingReplayCommandsAreSent() throws Exception {
     try (TestHarness harness = TestHarness.open(true)) {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardHistoryList history = new BoardHistoryList(snapshotRoot());
       history.add(moveNode(2, 2, Stone.BLACK, true, 4));
       Stone[] passStones = history.getData().stones.clone();
@@ -3557,8 +3521,6 @@ class ExactSnapshotEngineRestoreContractTest {
   private static void assertRemoteEmptyTailBlackToPlayRestore() throws Exception {
     try (TestHarness harness = TestHarness.open(false)) {
       Board board = allocate(Board.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       BoardHistoryList history = new BoardHistoryList(snapshotRoot(true));
       board.setHistory(history);
       Lizzie.board = board;

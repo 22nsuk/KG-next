@@ -25,7 +25,6 @@ import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.ArrayList;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
@@ -741,8 +740,6 @@ class WinrateGraphEnginePkModeHitTest {
 
   private static RenderFixture modeZeroFixture() throws Exception {
     TrackingBoard board = allocate(TrackingBoard.class);
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
 
     BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
     history.add(moveNode(0, 0, Stone.BLACK, false, 1, 35, 1));
@@ -761,8 +758,6 @@ class WinrateGraphEnginePkModeHitTest {
 
   private static RenderFixture ordinaryScoreLeadGapFixture() throws Exception {
     TrackingBoard board = allocate(TrackingBoard.class);
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
     board.isKataBoard = true;
 
     BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
@@ -784,8 +779,6 @@ class WinrateGraphEnginePkModeHitTest {
   private static RenderFixture whiteKataGoPkWhiteToPlayScoreFixture(
       double rawScoreMean, boolean saiData) throws Exception {
     TrackingBoard board = allocate(TrackingBoard.class);
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
 
     BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
     history.add(scoreMoveNode(0, 0, Stone.BLACK, false, 1, 1, 1.0));
@@ -814,8 +807,6 @@ class WinrateGraphEnginePkModeHitTest {
   private static RenderFixture ordinaryWhiteToPlaySaiLikeScoreFixture(
       double rawScoreMean, boolean scoreMeanIsBlackPerspective) throws Exception {
     TrackingBoard board = allocate(TrackingBoard.class);
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
     board.isKataBoard = true;
 
     BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
@@ -833,8 +824,6 @@ class WinrateGraphEnginePkModeHitTest {
 
   private static RenderFixture modeOneFixture() throws Exception {
     TrackingBoard board = allocate(TrackingBoard.class);
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
 
     BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
     history.add(moveNode(0, 0, Stone.BLACK, false, 1, 40, 1));
@@ -853,8 +842,6 @@ class WinrateGraphEnginePkModeHitTest {
 
   private static RenderFixture modeZeroDuplicatedColumnFixture() throws Exception {
     TrackingBoard board = allocate(TrackingBoard.class);
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
 
     BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
     history.add(moveNode(0, 0, Stone.BLACK, false, 1, 35, 1));
@@ -873,8 +860,6 @@ class WinrateGraphEnginePkModeHitTest {
 
   private static SnapshotGapFixture snapshotGapFixture() throws Exception {
     TrackingBoard board = allocate(TrackingBoard.class);
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
 
     BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
     history.add(moveNode(0, 0, Stone.BLACK, false, 1, 40, 1));

@@ -2253,7 +2253,6 @@ class EngineGameModuleContractTest {
     manager.runWorkersInline = true;
     manager.runRetirementContinuations = true;
     LizzieFrame.isSavingRaw = false;
-    Lizzie.board.startStonelist = new ArrayList<>();
     Lizzie.board.movelistwr = new ArrayList<>();
     BoardHistoryList history =
         SGFParser.parseSgf("(;SZ[19]C[completed original];B[aa]C[move annotation];W[bb])", true);

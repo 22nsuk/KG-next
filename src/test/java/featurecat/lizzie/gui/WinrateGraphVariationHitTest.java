@@ -22,7 +22,6 @@ import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -981,8 +980,6 @@ class WinrateGraphVariationHitTest {
 
   private static VariationFixture boardWithVisibleMainContinuation() throws Exception {
     TrackingBoard board = allocate(TrackingBoard.class);
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
     BoardHistoryList history = new CountingHistory();
     history.add(moveNode(0, 0, Stone.BLACK, false, 1, 60));
     history.add(moveNode(1, 0, Stone.WHITE, true, 2, 55));
@@ -1006,8 +1003,6 @@ class WinrateGraphVariationHitTest {
 
   private static VariationFixture boardWithSnapshotNumberedVariation() throws Exception {
     TrackingBoard board = allocate(TrackingBoard.class);
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
     BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
     history.add(moveNode(0, 0, Stone.BLACK, false, 1, 60));
     history.add(moveNode(1, 0, Stone.WHITE, true, 2, 55));
@@ -1030,8 +1025,6 @@ class WinrateGraphVariationHitTest {
   private static VariationFixture boardWithUnanalyzedCurrentVariationAtSharedMoveNumber()
       throws Exception {
     TrackingBoard board = allocate(TrackingBoard.class);
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
     BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
     history.add(moveNode(0, 0, Stone.BLACK, false, 1, 60));
     history.add(moveNode(1, 0, Stone.WHITE, true, 2, 55));
@@ -1055,8 +1048,6 @@ class WinrateGraphVariationHitTest {
 
   private static LinearFixture boardWithLinearAnalyzedMoves() throws Exception {
     TrackingBoard board = allocate(TrackingBoard.class);
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
     BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
     history.add(moveNode(0, 0, Stone.BLACK, false, 1, 60, 1, 2.0));
     history.add(moveNode(1, 0, Stone.WHITE, true, 2, 55, 1, -1.5));
@@ -1071,8 +1062,6 @@ class WinrateGraphVariationHitTest {
 
   private static LinearFixture boardWithUnanalyzedInteriorMove() throws Exception {
     TrackingBoard board = allocate(TrackingBoard.class);
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
     BoardHistoryList history = new CountingHistory();
     history.add(moveNode(0, 0, Stone.BLACK, false, 1, 60, 1));
     history.add(moveNode(1, 0, Stone.WHITE, true, 2, 55, 1));

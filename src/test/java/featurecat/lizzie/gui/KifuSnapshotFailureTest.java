@@ -506,20 +506,6 @@ class KifuSnapshotFailureTest {
         0,
         (Runnable) () -> resumes++
       };
-      if (rulesOverride) {
-        types =
-            new Class<?>[] {
-              BoardHistoryNode.class,
-              BoardHistoryList.SessionRulesTarget.class,
-              Leelaz.class,
-              long.class,
-              Leelaz.class,
-              SessionRulesSynchronizer.Result.class,
-              int.class,
-              Runnable.class
-            };
-        args = new Object[] {args[0], args[1], args[2], args[3], args[4], null, args[5], args[6]};
-      }
       invoke(
           frame,
           rulesOverride ? "submitKifuPositionSyncAfterRulesOverride" : "submitKifuEngineSync",

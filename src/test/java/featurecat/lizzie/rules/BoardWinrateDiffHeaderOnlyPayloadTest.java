@@ -135,8 +135,6 @@ class BoardWinrateDiffHeaderOnlyPayloadTest {
       Zobrist.init();
 
       TrackingBoard board = allocate(TrackingBoard.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       board.movelistwr = new ArrayList<>();
       board.isPkBoard = false;
       board.setHistory(new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE)));
