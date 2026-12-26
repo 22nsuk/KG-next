@@ -1833,7 +1833,7 @@ public class EngineManager {
     ArrayList<Movelist> startList = getStartListForEnginePk(engineGame);
     if (startList != null) {
       if (analysisMode) {
-        Lizzie.board.setMoveList(startList, false, true);
+        Lizzie.board.setMoveList(startList, true);
       } else {
         Lizzie.board.setlist(startList);
       }
@@ -5141,6 +5141,10 @@ public class EngineManager {
 
   private static void turnOffSecondary(Leelaz secondary) {
     secondary.normalQuit();
+    forgetSecondary(secondary);
+  }
+
+  private static void forgetSecondary(Leelaz secondary) {
     if (Lizzie.leelaz2 == secondary) currentEngineNo2 = -1;
     secondary.notPondering();
     secondary.clearBestMoves();
@@ -5152,10 +5156,12 @@ public class EngineManager {
    * thread.
    */
   static void turnOffSecondaryWithoutBoard(Leelaz secondary, Object incarnation) {
-    if (secondaryInUse() != secondary || !secondary.isCurrentLiveEngineIncarnation(incarnation)) {
+    if (secondaryInUse() != secondary
+        || !secondary.isCurrentLiveEngineIncarnation(incarnation)
+        || !secondary.normalQuitIfCurrentIncarnation(incarnation)) {
       return;
     }
-    turnOffSecondary(secondary);
+    forgetSecondary(secondary);
     if (Menu.engineMenu2 != null) {
       Menu.engineMenu2.setText(Lizzie.resourceBundle.getString("Menu.noEngine"));
     }

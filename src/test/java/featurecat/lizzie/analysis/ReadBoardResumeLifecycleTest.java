@@ -351,7 +351,6 @@ class ReadBoardResumeLifecycleTest {
   private static final class TrackingBoard extends Board {
     private void initialize(BoardHistoryList history) {
       setHistory(history);
-      hasStartStone = false;
     }
 
     @Override
@@ -366,7 +365,6 @@ class ReadBoardResumeLifecycleTest {
     public void clear(boolean isEngineGame) {
       setHistory(rootHistory(emptyStones(), true));
       notifyHistoryOverwriteIfAvailable();
-      hasStartStone = false;
       if (Lizzie.frame != null && Lizzie.frame.readBoard != null) {
         Lizzie.frame.readBoard.firstSync = true;
       }
@@ -390,9 +388,6 @@ class ReadBoardResumeLifecycleTest {
       Optional<BoardData> previous = getHistory().previous();
       return previous.isPresent();
     }
-
-    @Override
-    public void addStartListAll() {}
 
     @Override
     public void flatten() {}

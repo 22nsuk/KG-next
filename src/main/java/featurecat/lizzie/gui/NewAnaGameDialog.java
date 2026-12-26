@@ -8,6 +8,7 @@ import featurecat.lizzie.Config;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.EngineManager;
 import featurecat.lizzie.analysis.GameInfo;
+import featurecat.lizzie.analysis.GameSetup;
 import featurecat.lizzie.analysis.Leelaz;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.Stone;
@@ -921,7 +922,8 @@ public class NewAnaGameDialog extends JDialog {
                 // TODO Auto-generated catch block
                 e.printStackTrace();
               }
-              if (!Lizzie.frame.startPendingAnalysisGame(NewAnaGameDialog.this)) return;
+              GameSetup setup = Lizzie.frame.startPendingAnalysisGame(NewAnaGameDialog.this);
+              if (setup == null) return;
               Lizzie.leelaz.setGameStatus(true);
               Lizzie.leelaz.clearBestMoves();
               Lizzie.leelaz.isGamePaused = false;
@@ -949,8 +951,8 @@ public class NewAnaGameDialog extends JDialog {
               // placeHandicap(handicap);
               //  }
               Lizzie.leelaz.komi(komi);
-              Leelaz player = Lizzie.leelaz;
-              Lizzie.frame.beginPendingAnalysisGame(NewAnaGameDialog.this, () -> begin(player));
+              Lizzie.frame.beginPendingAnalysisGame(
+                  NewAnaGameDialog.this, setup, () -> begin(setup.engine()));
             }
 
             private void begin(Leelaz player) {
@@ -1057,8 +1059,6 @@ public class NewAnaGameDialog extends JDialog {
         Lizzie.board.place(9, 9, Stone.BLACK);
         break;
     }
-    Lizzie.board.hasStartStone = true;
-    Lizzie.board.addStartListAll();
     Lizzie.board.flatten();
   }
 

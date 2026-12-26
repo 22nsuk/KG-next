@@ -1364,6 +1364,50 @@ class OnlineDialogYikeSessionStateTest {
     }
   }
 
+  /** The room gets its own game. Nothing of the stones before the first move of the last one stays. */
+  @ParameterizedTest
+  @CsvSource({"6, false", "1, true"})
+  void aRoomAfterAHandicapGameHasOnlyItsOwnStones(int type, boolean active) throws Exception {
+    try (var fixture = RulesLayerTestHarness.open()) {
+      setUpHandicapGame();
+      var dialog = dialogForYikeUrl(ROOM.formatted(186538));
+      setField(dialog, "type", type);
+      if (active) showRoom(dialog, 186537);
+      openRoom(dialog, 186538, type);
+      if (type == 1) receiveFirstData(dialog);
+      else publishYikeRecord(dialog, "(;SZ[5]KM[6.5];B[aa])");
+      while (Lizzie.board.nextMove(false)) {}
+
+      var node = Lizzie.board.getHistory().getCurrentHistoryNode();
+      assertEquals(1, Lizzie.board.countHandicapStones(node));
+      assertEquals(1, Lizzie.board.getMoveList().size());
+      var request =
+          featurecat.lizzie.analysis.AnalysisRequestBuilder.buildRequest(
+              "room", node, 8, false, false, false);
+      assertFalse(request.toString().contains("initialStones"), request::toString);
+      Lizzie.board.SpinAndMirror(1);
+      while (Lizzie.board.nextMove(false)) {}
+      assertEquals(
+          1, Arrays.stream(Lizzie.board.getData().stones).filter(stone -> !stone.isEmpty()).count());
+    }
+  }
+
+  private static void setUpHandicapGame() {
+    Stone[] stones = BoardData.empty(5, 5).stones;
+    var zobrist = new Zobrist();
+    var added = new java.util.ArrayList<featurecat.lizzie.rules.extraMoveForTsumego>();
+    for (int point : new int[] {1, 3}) {
+      var stone = new featurecat.lizzie.rules.extraMoveForTsumego();
+      stone.x = stone.y = point;
+      stone.color = Stone.BLACK;
+      added.add(stone);
+      stones[Board.getIndex(point, point)] = Stone.BLACK;
+      zobrist.toggleStone(point, point, Stone.BLACK);
+    }
+    Lizzie.board.flattenWithCondition(stones, zobrist, false, added, 0.5);
+    Lizzie.board.getHistory().getGameInfo().setHandicap(2);
+  }
+
   private static final String ROOM = "https://home.yikeweiqi.com/#/live/new-room/%s/0/0";
 
   private static void openRoom(OnlineDialog dialog, int room, int type) throws Exception {

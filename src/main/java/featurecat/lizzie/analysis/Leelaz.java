@@ -2994,8 +2994,9 @@ public class Leelaz {
    * ready}. To be called on the event thread.
    */
   public void askForHandicap(int stones, HandicapRequest.Game game) {
-    ReaderStreamBinding binding = readerStreamBinding;
-    HandicapRequest request = new HandicapRequest(this, game, binding);
+    GameSetup setup = GameSetup.of(this);
+    ReaderStreamBinding binding = (ReaderStreamBinding) setup.incarnation();
+    HandicapRequest request = new HandicapRequest(setup, game);
     handicapRequest = request;
     request.watch();
     boolean free = isKatago && Lizzie.config.useFreeHandicap;
