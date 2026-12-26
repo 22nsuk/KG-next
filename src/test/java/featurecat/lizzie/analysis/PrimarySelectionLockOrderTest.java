@@ -673,7 +673,7 @@ class PrimarySelectionLockOrderTest {
       private CountDownLatch analyzing;
 
       @Override
-      public void sendTimeLeft(boolean isBlack) {
+      public void sendTimeLeftTo(Leelaz engine, boolean sameMoveAgain) {
         asked.countDown();
         await(analyzing);
       }

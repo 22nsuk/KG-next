@@ -3082,12 +3082,19 @@ public class LizzieFrame extends JFrame {
   final class HumanGameStart {
     private final Leelaz engine;
     private final boolean newGame;
+    private final boolean handicap;
     private final Runnable firstMove;
     private final long primaryGeneration;
 
     HumanGameStart(Leelaz engine, boolean newGame, Runnable firstMove) {
+      this(engine, newGame, false, firstMove);
+    }
+
+    /** With {@code handicap} the first move begins by asking the engine for the stones. */
+    HumanGameStart(Leelaz engine, boolean newGame, boolean handicap, Runnable firstMove) {
       this.engine = engine;
       this.newGame = newGame;
+      this.handicap = handicap;
       this.firstMove = firstMove;
       primaryGeneration = Lizzie.capturePrimaryEngineGeneration(engine);
     }
@@ -3112,7 +3119,7 @@ public class LizzieFrame extends JFrame {
 
     private void waitForEngine() {
       if (!current()) return;
-      boolean ready = engine.isLoaded() && !EngineManager.isEmpty;
+      boolean ready = isEngineReady();
       Object incarnation = engine.engineIncarnationSnapshot();
       javax.swing.Timer delay =
           new javax.swing.Timer(
@@ -3120,8 +3127,7 @@ public class LizzieFrame extends JFrame {
               event -> {
                 if (!current()) return;
                 if (ready
-                    && engine.isLoaded()
-                    && !EngineManager.isEmpty
+                    && isEngineReady()
                     && incarnation == engine.engineIncarnationSnapshot()) {
                   prepare();
                 } else {
@@ -3130,6 +3136,12 @@ public class LizzieFrame extends JFrame {
               });
       delay.setRepeats(false);
       delay.start();
+    }
+
+    private boolean isEngineReady() {
+      return engine.isLoaded()
+          && !EngineManager.isEmpty
+          && (!handicap || engine.isReadyForHandicap());
     }
 
     private void prepare() {
@@ -3405,6 +3417,7 @@ public class LizzieFrame extends JFrame {
     new HumanGameStart(
             engine,
             true,
+            isHandicapGame,
             () -> {
               if (isHandicapGame) {
                 Lizzie.board.getHistory().getData().blackToPlay = false;
