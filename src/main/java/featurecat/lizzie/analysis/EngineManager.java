@@ -4251,7 +4251,7 @@ public class EngineManager {
         Lizzie.leelaz2 = frozenPreparedMirror;
         currentEngineNo2 = installedMirrorIndex;
         if (startsReplacement) {
-          // READY is published after the release, for the number in this list.
+          // The start tells of READY after the release, for the number in this list.
           frozenLifecycleSynchronization.completionClaim.runAfterSettlement(keepCatalogDuringStart());
           owedReplacement = null;
         }
@@ -4705,17 +4705,18 @@ public class EngineManager {
   protected Leelaz createUnstartedEngine(EngineData engineDt) throws JSONException, IOException {
     Leelaz engine = new Leelaz(engineDt.commands);
     applySavedEngineMetadata(engine, engineDt);
+    engine.width = engineDt.width;
+    engine.height = engineDt.height;
+    engine.komi = engineDt.komi;
     return engine;
   }
 
+  /** Leaves the size and the komi that the engine was told, which are those of the game. */
   private void applySavedEngineMetadata(Leelaz engine, EngineData engineDt) {
     if (engine.savedEntryId.isBlank()) engine.savedEntryId = engineDt.id;
     engine.preload = engineDt.preload;
-    engine.width = engineDt.width;
-    engine.height = engineDt.height;
     engine.oriWidth = engineDt.width;
     engine.oriHeight = engineDt.height;
-    engine.komi = engineDt.komi;
     engine.orikomi = engineDt.komi;
     engine.useJavaSSH = engineDt.useJavaSSH;
     engine.ip = engineDt.ip;
@@ -13555,35 +13556,33 @@ public class EngineManager {
       InitialEngineStartupSynchronization lifecycleSynchronization) {
     Leelaz.UpdateEngineStartCompletion completion =
         Leelaz.claimUpdateEngineStartCompletion(targetAttempt, mirrorAttempt);
-    boolean settlementDeferred = false;
     try {
       Lizzie.PreparedEngineReadyPublication readyPublication =
           lifecycleSynchronization.prepareUpdateRestore();
       lifecycleSynchronization.close();
-      Runnable settleAfterLifecycleRelease =
-          () -> {
-            try {
-              EngineStartupStatus.PreparedNotification readyNotification;
-              AtomicReference<EngineStartupStatus.PreparedNotification> preparedReady =
-                  new AtomicReference<>();
-              synchronized (ENGINE_SELECTION_STATE_LOCK) {
-                if (!isCurrentUpdateEngineReplacementSelection(expectedTargetIndex, target, mirror)
-                    || readyPublication.engine() != target) {
-                  throw new IllegalStateException(
-                      "Update engine selection changed before terminal READY publication");
-                }
-                if (!Lizzie.runIfPrimaryEngine(
-                    target,
-                    readyPublication.primaryGeneration(),
-                    () ->
-                        preparedReady.set(
-                            completion.complete(readyPublication::prepareReadyStatus)))) {
-                  throw new IllegalStateException(
-                      "Update engine primary generation changed before terminal READY publication");
-                }
-                readyNotification = preparedReady.get();
-              }
-              if (readyNotification != null) {
+      AtomicReference<EngineStartupStatus.PreparedNotification> preparedReady =
+          new AtomicReference<>();
+      // Commit before the release. After it these engines can be chosen again, and a start that
+      // has yet to commit would take that choice for a failure and stop the chosen engine.
+      synchronized (ENGINE_SELECTION_STATE_LOCK) {
+        if (!isCurrentUpdateEngineReplacementSelection(expectedTargetIndex, target, mirror)
+            || readyPublication.engine() != target) {
+          throw new IllegalStateException(
+              "Update engine selection changed before terminal READY publication");
+        }
+        if (!Lizzie.runIfPrimaryEngine(
+            target,
+            readyPublication.primaryGeneration(),
+            () ->
+                preparedReady.set(completion.complete(readyPublication::prepareReadyStatus)))) {
+          throw new IllegalStateException(
+              "Update engine primary generation changed before terminal READY publication");
+        }
+      }
+      EngineStartupStatus.PreparedNotification readyNotification = preparedReady.get();
+      if (readyNotification != null) {
+        lifecycleSynchronization.runAfterCompletionRelease(
+            () ->
                 publishUpdateEngineReadyIfCurrent(
                     expectedTargetIndex,
                     target,
@@ -13591,35 +13590,10 @@ public class EngineManager {
                     targetAttempt,
                     mirrorAttempt,
                     readyPublication,
-                    readyNotification);
-              }
-            } catch (RuntimeException | Error settlementFailure) {
-              try {
-                completion.close();
-              } catch (RuntimeException | Error abandonFailure) {
-                suppressEngineStartCleanupFailure(settlementFailure, abandonFailure);
-              }
-              try {
-                failUpdateEngineStartAfterLifecycleRelease(
-                    expectedTargetIndex,
-                    target,
-                    mirror,
-                    targetAttempt,
-                    mirrorAttempt,
-                    settlementFailure,
-                    lifecycleSynchronization);
-              } catch (RuntimeException | Error reportingFailure) {
-                suppressEngineStartCleanupFailure(settlementFailure, reportingFailure);
-                settlementFailure.printStackTrace();
-              }
-            }
-          };
-      lifecycleSynchronization.runAfterCompletionRelease(settleAfterLifecycleRelease);
-      settlementDeferred = true;
-    } finally {
-      if (!settlementDeferred) {
-        completion.close();
+                    readyNotification));
       }
+    } finally {
+      completion.close();
     }
   }
 
@@ -16279,9 +16253,9 @@ public class EngineManager {
 
     /**
      * Prepares every failure-prone update restore step without publishing READY, then resumes
-     * ponder only when the captured update intent requested it. The caller commits READY only after
-     * lifecycle endpoint release and exact group settlement. Must be called after {@link
-     * #runUntilStable()} has converged.
+     * ponder only when the captured update intent requested it. The caller commits READY with the
+     * exact group settlement, before the lifecycle endpoint release, and tells of it only after
+     * the release. Must be called after {@link #runUntilStable()} has converged.
      */
     private Lizzie.PreparedEngineReadyPublication prepareUpdateRestore() {
       if (!initialized.compareAndSet(false, true)) {

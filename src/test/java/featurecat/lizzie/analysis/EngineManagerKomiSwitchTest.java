@@ -1324,20 +1324,13 @@ class EngineManagerKomiSwitchTest {
 
   /** What starting the score does, without its window. */
   private static ShownScore showScore() throws Exception {
-    var group = new featurecat.lizzie.rules.GroupInfo();
-    Field stones = group.getClass().getDeclaredField("oriStones");
-    stones.setAccessible(true);
-    stones.set(group, Lizzie.board.getData().stones);
-    group.groupStatus =
-        new featurecat.lizzie.rules.GroupStatus[Board.boardWidth][Board.boardHeight];
-    for (var column : group.groupStatus) {
-      java.util.Arrays.setAll(column, y -> new featurecat.lizzie.rules.GroupStatus());
-    }
     ShownScore score = RulesLayerTestHarness.allocate(ShownScore.class);
-    group.scoreResult = score;
-    Lizzie.board.boardGroupInfo = group;
-    Lizzie.frame.isInScoreMode = true;
-    Lizzie.board.showGroupResult();
+    javax.swing.SwingUtilities.invokeAndWait(
+        () -> {
+          Lizzie.board.countPoints();
+          Lizzie.board.boardGroupInfo.scoreResult = score;
+          Lizzie.board.showGroupResult();
+        });
     assertTrue(score.shown);
     return score;
   }
@@ -1350,7 +1343,7 @@ class EngineManagerKomiSwitchTest {
     }
 
     @Override
-    public void setScore(int a, int b, int c, int d, int e, int f, double komi) {}
+    protected void draw(featurecat.lizzie.rules.ScoreTally tally) {}
 
     @Override
     public boolean isVisible() {

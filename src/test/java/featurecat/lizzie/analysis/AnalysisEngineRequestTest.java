@@ -2568,6 +2568,52 @@ class AnalysisEngineRequestTest {
   }
 
   @Test
+  void resultForTheHiddenMainMoveLeavesTheDisplayedVariation() throws Exception {
+    try (TestEnvironment env = TestEnvironment.open()) {
+      BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
+      BoardHistoryNode root = history.getStart();
+      BoardHistoryNode main =
+          root.addAtLast(
+              moveNode(
+                  stones(placement(0, 0, Stone.BLACK)), new int[] {0, 0}, Stone.BLACK, false, 1));
+      BoardHistoryNode displayed =
+          root.addAtLast(
+              moveNode(
+                  stones(placement(1, 0, Stone.BLACK)), new int[] {1, 0}, Stone.BLACK, false, 1));
+      installCompleteAnalysis(root.getData(), 200, false);
+      installCompleteAnalysis(displayed.getData(), 200, false);
+      history.setHead(displayed);
+      RequestBoard board = (RequestBoard) boardWithHistory(history);
+      board.updateMovelist(displayed);
+      assertArrayEquals(new int[] {1, 0}, root.nodeInfo.coords);
+      CountDownLatch release = new CountDownLatch(1);
+      // The whole tree is not updated after every result, and that would hide the mistake.
+      board.beforeRefreshUpdate =
+          () -> {
+            try {
+              assertTrue(release.await(5, TimeUnit.SECONDS), "test must release the tree pass");
+            } catch (InterruptedException failure) {
+              Thread.currentThread().interrupt();
+              throw new AssertionError(failure);
+            }
+          };
+      try {
+        TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
+        assertEquals(1, engine.startWholeGameRequest(List.of(main), 200, false));
+        engine.parseResult(analysisResult(1, 200, 62.0));
+
+        assertEquals(200, main.getData().getPlayouts());
+        assertArrayEquals(new int[] {1, 0}, root.nodeInfo.coords);
+        assertArrayEquals(new int[] {0, 0}, root.nodeInfoMain.coords);
+        assertEquals(100 - main.getData().winrate, root.nodeInfoMain.winrate, 0.0001);
+      } finally {
+        release.countDown();
+      }
+      board.awaitMovelistRefresh();
+    }
+  }
+
+  @Test
   void metadataResetDuringRefreshDoesNotRevisitADeletedEqualVisitVariation() throws Exception {
     try (TestEnvironment env = TestEnvironment.open()) {
       BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
