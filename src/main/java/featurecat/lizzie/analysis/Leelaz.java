@@ -2483,6 +2483,8 @@ public class Leelaz {
       EngineManager.EngineGameOwnerTransaction transaction,
       RestartBootstrapReceipt startupReceipt,
       boolean sshBootstrap) {
+    ReaderStreamBinding binding = readerStreamBinding;
+    if (binding != null) binding.startupCommandsPending = true;
     Runnable bootstrap =
         () -> {
           try {
@@ -2494,6 +2496,7 @@ public class Leelaz {
             }
             throw failure;
           } finally {
+            if (binding != null) binding.startupCommandsPending = false;
             afterEngineGameBootstrapWorkerForTest(transaction);
           }
         };
@@ -3054,7 +3057,7 @@ public class Leelaz {
           || !engine.isStarted() || engine.isDownWithError || engine.isNormalEnd) {
         return false;
       }
-      if (automaticRestartReady(engine.isLoaded(), engine.isCheckingName, engine.endGetCommandList)) {
+      if (engine.isReadyForBoard(incarnation) && engine.endGetCommandList) {
         return true;
       }
       long remaining = progress.remainingNanos(System.nanoTime());
@@ -3073,9 +3076,14 @@ public class Leelaz {
     }
   }
 
-  static boolean automaticRestartReady(
-      boolean loaded, boolean checkingName, boolean commandListReady) {
-    return loaded && !checkingName && commandListReady;
+  /**
+   * Whether the board may follow: the engine has named itself, and its start has queued the last of
+   * its own commands. One that came later would clear the board, or never be sent.
+   */
+  boolean isReadyForBoard(Object incarnation) {
+    return isLoaded()
+        && !isCheckingName
+        && !(incarnation instanceof ReaderStreamBinding binding && binding.startupCommandsPending);
   }
 
   void restoreClosedEngineBoardState(boolean resumePonder) {
@@ -3209,6 +3217,12 @@ public class Leelaz {
       return false;
     }
     synchronized (engineArbitrationLock()) {
+      // The claim is for the board, which waits for the last command of the start.
+      if (Boolean.TRUE.equals(ordinaryEngineGameBootstrapCommands.get())
+          && readerStreamBinding != null
+          && readerStreamBinding.startupCommandsPending) {
+        return false;
+      }
       Object startupContext = startupPostActionCommandContext.get();
       Object startupBinding =
           startupContext instanceof StartupPostActionLease
@@ -5958,6 +5972,8 @@ public class Leelaz {
     private final long startupStartedNanos = System.nanoTime();
     private volatile EngineStartupProgress startupProgress;
     private EngineStartupDiagnostics.Attempt startupDiagnostic;
+    /** From the start of this process until all commands of that start are queued. */
+    private volatile boolean startupCommandsPending;
     /**
      * Set at construction, before any output can arrive, from the launch owner's choice. Protected
      * rules may later raise it to HIDDEN; nothing lowers it.
@@ -13843,6 +13859,8 @@ public class Leelaz {
    * not hold would refuse the copy, and the refusal cancels the command of this engine with it.
    */
   private Leelaz defaultCopyRecipient() {
+    // An engine starts with commands of its own. Their board size would clear the other board.
+    if (Boolean.TRUE.equals(ordinaryEngineGameBootstrapCommands.get())) return null;
     Leelaz mirror = resolveDefaultCommandMirrorEngine();
     LifecycleCompletionClaim owner = LifecycleCompletionClaim.ownerOfNewCommands();
     return owner == null || owner.holds(mirror) ? mirror : null;
