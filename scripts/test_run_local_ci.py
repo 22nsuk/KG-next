@@ -141,7 +141,7 @@ class RunLocalCiTest(unittest.TestCase):
 
     def test_java_parts_run_every_test_class_exactly_once(self):
         # Applies the patterns each part gives Surefire to the real test tree, so a new class that
-        # neither part or both parts would run fails here.
+        # no part or more than one part would run fails here.
         test_root = run_local_ci.REPO_ROOT / "src" / "test" / "java"
         classes = run_local_ci.java_test_classes(test_root)
         integration = {name for name in classes
@@ -162,7 +162,7 @@ class RunLocalCiTest(unittest.TestCase):
                 options = dict(arg[2:].split("=", 1) for arg in step.command if arg.startswith("-D"))
                 includes = options.get("surefire.includes")
                 excludes = options.get("surefire.excludes")
-                self.assertNotEqual(includes is None, excludes is None)
+                self.assertFalse(includes is None and excludes is None)
                 ran[part] = {
                     name for name in classes - integration
                     if (includes is None or matches(name, includes.split(",")))
@@ -180,10 +180,11 @@ class RunLocalCiTest(unittest.TestCase):
     def test_java_part_reports_must_match_the_part(self):
         engine, other = "featurecat.lizzie.analysis.OneTest", "featurecat.lizzie.gui.TwoTest"
         acceptance = "featurecat.lizzie.analysis.ThreeIT"
+        lifecycle = run_local_ci.JAVA_LIFECYCLE_CLASS
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             tests = root / "tests"
-            for name in (engine, other, acceptance, "featurecat.lizzie.gui.TestHelper"):
+            for name in (engine, lifecycle, other, acceptance, "featurecat.lizzie.gui.TestHelper"):
                 source = tests / (name.replace(".", "/") + ".java")
                 source.parent.mkdir(parents=True, exist_ok=True)
                 source.write_text("class X {}\n" if name.endswith("Helper") else "class X {\n  @Test\n  void a() {}\n}\n",
@@ -192,7 +193,11 @@ class RunLocalCiTest(unittest.TestCase):
                 ("engine", [engine], None),
                 ("engine", [engine + "$Nested"], None),
                 ("engine", [], "without a report: " + re.escape(engine)),
-                ("engine", [engine, other], "of the other part: " + re.escape(other)),
+                ("engine", [engine, other], "of another part: " + re.escape(other)),
+                ("engine", [engine, lifecycle], "of another part: " + re.escape(lifecycle)),
+                ("lifecycle", [lifecycle], None),
+                ("lifecycle", [], "without a report: " + re.escape(lifecycle)),
+                ("lifecycle", [lifecycle, engine], "of another part: " + re.escape(engine)),
                 ("rest", [other, acceptance], None),
                 ("rest", [other], "without a report: " + re.escape(acceptance)),
                 ("rest", [acceptance], "without a report: " + re.escape(other)),
@@ -262,7 +267,7 @@ class RunLocalCiTest(unittest.TestCase):
             self.assertIn(f"-Dtest={run_local_ci.surefire_test_selection(selections)}", step.command)
 
     def test_a_part_of_another_group_is_rejected(self):
-        for group, part in (("scripts", "rest"), ("java", "races"), ("desktop", "engine"), ("desktop-races", "races")):
+        for group, part in (("scripts", "rest"), ("java", "races"), ("desktop", "engine"), ("desktop", "lifecycle"), ("desktop-races", "races")):
             with self.subTest(group=group, part=part), patch("sys.stderr"), self.assertRaises(SystemExit):
                 run_local_ci.parse_args(["--group", group, "--part", part])
 
