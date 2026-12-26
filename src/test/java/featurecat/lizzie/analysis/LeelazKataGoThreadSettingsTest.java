@@ -233,6 +233,7 @@ class LeelazKataGoThreadSettingsTest {
     }
 
     void initialize() throws Exception {
+      engine.sendCommand("list_commands");
       engine.dispatchReaderLineForTest("= protocol_version");
       engine.dispatchReaderLineForTest("");
       engine.isCheckingName = true;

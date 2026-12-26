@@ -75,24 +75,27 @@ class PositionConfirmedAnalysisTest {
   @Test
   void commandDiscoveryOwnsPayloadWhileNumberedPositionResponseIsPending() throws Exception {
     try (Fixture fixture = new Fixture()) {
+      fixture.engine.sendCommand("list_commands");
       fixture.engine.dispatchReaderLineForTest("= protocol_version");
       fixture.engine.sendCommand("set_position B D4");
       fixture.engine.sendCommand("kata-analyze B 10");
-      assertEquals(List.of("set_position B D4"), fixture.transport.commands());
+      assertEquals(
+          List.of("list_commands", "set_position B D4"), fixture.transport.commands());
 
       fixture.engine.dispatchReaderLineForTest("play");
       fixture.engine.dispatchReaderLineForTest("");
 
-      assertEquals(List.of("play"), fixture.engine.commandLists);
+      assertEquals(List.of("protocol_version", "play"), fixture.engine.commandLists);
       assertTrue(fixture.engine.isRulesCapabilityDiscoveryComplete());
 
-      String raw = fixture.transport.rawCommands().get(0);
+      String raw = fixture.transport.rawCommands().get(1);
       String id = raw.substring(0, raw.indexOf(' '));
       fixture.engine.dispatchReaderLineForTest("=" + id);
 
-      assertEquals(List.of("play"), fixture.engine.commandLists);
+      assertEquals(List.of("protocol_version", "play"), fixture.engine.commandLists);
       assertEquals(
-          List.of("set_position B D4", "kata-analyze B 10"), fixture.transport.commands());
+          List.of("list_commands", "set_position B D4", "kata-analyze B 10"),
+          fixture.transport.commands());
     }
   }
 

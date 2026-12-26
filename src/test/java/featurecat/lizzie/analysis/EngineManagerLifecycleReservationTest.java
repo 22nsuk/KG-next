@@ -884,6 +884,32 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** GTP gives the list no order. The restart waits for its end, so it must see its beginning. */
+  @ParameterizedTest
+  @ValueSource(strings = {"protocol_version first", "protocol_version second", "neither"})
+  void anEngineStartsAgainByItselfInWhateverOrderItListsItsCommands(
+      String order, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "Gnugo", null)) {
+      SwingUtilities.invokeAndWait(() -> Lizzie.frame.isPlayingAgainstLeelaz = false);
+      Leelaz engine = Lizzie.leelaz;
+      Process ended = processOf(engine);
+      List<String> listed = new ArrayList<>(GameGtpFixture.BASIC_COMMANDS);
+      if (order.endsWith("first")) listed.add(0, "protocol_version");
+      if (order.endsWith("second")) listed.add(1, "protocol_version");
+      Files.write(GameGtpFixture.commands(game.directory, "A"), listed);
+      ended.destroyForcibly().waitFor();
+      Leelaz.AutomaticRestartAttempt attempt = engine.beginAutomaticEngineRestartAttempt();
+      assertNotNull(attempt);
+      CountDownLatch restarted = new CountDownLatch(1);
+      attempt.restartClosedEngine(restarted::countDown);
+      assertTrue(restarted.await(15, TimeUnit.SECONDS), () -> "not restarted, " + game);
+      assertSame(engine, Lizzie.leelaz);
+      assertNotSame(ended, processOf(engine));
+      assertTrue(engine.isLoaded());
+      assertEquals(listed, engine.commandLists);
+    }
+  }
+
   /** Stones placed before the first move are a game too, although it has only one node. */
   @ParameterizedTest
   @ValueSource(strings = {"none", "no start stones", "moves", "stones placed", "start stones"})
