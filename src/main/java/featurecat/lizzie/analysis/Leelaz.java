@@ -26714,7 +26714,8 @@ public class Leelaz {
 
   /**
    * The best move and each other move within {@code diffWinrate} of it. With {@code limitVisits}
-   * the others also need {@code minVisitsPercent} of the most visits any move has.
+   * the others also need {@code minVisitsPercent} of the most visits any move has. A pass is only
+   * drawn as the best move.
    */
   static List<MoveData> randomMoveCandidates(
       List<MoveData> bestMoves, double diffWinrate, boolean limitVisits, double minVisitsPercent) {
@@ -26734,6 +26735,7 @@ public class Leelaz {
     candidates.add(bestMoves.get(0));
     for (MoveData move : bestMoves.subList(1, bestMoves.size())) {
       if (move.winrate >= minWinrate
+          && !"pass".equalsIgnoreCase(move.coordinate)
           && BigDecimal.valueOf(move.playouts).compareTo(minPlayouts) >= 0) {
         candidates.add(move);
       }
