@@ -7908,8 +7908,14 @@ public class EngineManager {
             dispatchFailedEngineStop(rollbackRuntimeStop, recovery.failedSnapshot.token);
           }
           boolean restoreSecondary = recoveryCompleted;
-          runFailedSwitchCleanup(
-              () -> restoreSecondaryAfterFailedPrimary(recovery, restoreSecondary));
+          Runnable restore =
+              () ->
+                  runFailedSwitchCleanup(
+                      () -> restoreSecondaryAfterFailedPrimary(recovery, restoreSecondary));
+          // The secondary comes first. If it is done before this recovery has let go of the
+          // primary, the primary refuses its own restore, and neither engine goes on from there.
+          if (recoveryCompleted) synchronization.runAfterCompletionRelease(restore);
+          else restore.run();
         }
       }
     }

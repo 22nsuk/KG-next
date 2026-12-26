@@ -10515,7 +10515,7 @@ public class Leelaz {
         gamePdaUpdate != null ? gamePdaUpdate.second
             : pdaUpdate != null ? pdaUpdate.target.mirror
             : engineGameStartupCommandContext.get() == null
-                ? resolveDefaultCommandMirrorEngine() : null;
+                ? defaultCopyRecipient() : null;
     long admission =
         admitStatefulOrdinaryCommands(
             commands, mutationKind, pdaUpdate, gamePdaUpdate, mirroredEngine, null);
@@ -12840,7 +12840,7 @@ public class Leelaz {
     }
     command = adaptSecondaryCommand(command);
     command = adaptRootTreeReuseForReceiver(command);
-    Leelaz mirroredEngine = mirrorToSecondEngine ? resolveDefaultCommandMirrorEngine() : null;
+    Leelaz mirroredEngine = mirrorToSecondEngine ? defaultCopyRecipient() : null;
     boolean defaultMirrorMustRemainAbsent = mirrorToSecondEngine && mirroredEngine == null;
     String mirroredCommand =
         mirroredEngine == null ? null : mirroredEngine.prepareDefaultMirroredCommand(command);
@@ -13018,7 +13018,7 @@ public class Leelaz {
       return ponderTarget.owner == this
           && ponderTarget.admit(() -> {
             if ((mirroredEngine != null && mirroredEngine != ponderTarget.mirror)
-                || (defaultMirrorMustRemainAbsent && resolveDefaultCommandMirrorEngine() != null))
+                || (defaultMirrorMustRemainAbsent && defaultCopyRecipient() != null))
               return -1L;
             boolean analysis = isOrdinaryPositionAnalysisCommand(command)
                 || isOrdinaryPositionAnalysisCommand(mirroredCommand);
@@ -13052,7 +13052,7 @@ public class Leelaz {
             SessionRulesSynchronizer.withOrdinaryAnalysisAdmission(this, mirroredEngine, admission);
     Supplier<Boolean> primaryAdmission =
         () ->
-            !defaultMirrorMustRemainAbsent || resolveDefaultCommandMirrorEngine() == null
+            !defaultMirrorMustRemainAbsent || defaultCopyRecipient() == null
                 ? Lizzie.tryCallIfPrimaryEngine(primary, primaryGeneration, rulesAdmission)
                 : Boolean.FALSE;
     do {
@@ -13649,6 +13649,16 @@ public class Leelaz {
         : verb.equals("heatmap");
   }
 
+
+  /**
+   * The engine that gets a copy of a command sent now, or null. One that the completing owner does
+   * not hold would refuse the copy, and the refusal cancels the command of this engine with it.
+   */
+  private Leelaz defaultCopyRecipient() {
+    Leelaz mirror = resolveDefaultCommandMirrorEngine();
+    LifecycleCompletionClaim owner = LifecycleCompletionClaim.ownerOfNewCommands();
+    return owner == null || owner.holds(mirror) ? mirror : null;
+  }
 
   private Leelaz resolveDefaultCommandMirrorEngine() {
     return gtpCapableRestoreMirror(this, runningSecondaryEngine());
@@ -20007,6 +20017,18 @@ public class Leelaz {
       return owner;
     }
 
+    /** The owner that this thread completes for, until it has released its engines. */
+    private static LifecycleCompletionClaim ownerOfNewCommands() {
+      LifecycleCompletionClaim completing = lifecycleCompletionCommandContext.get();
+      return completing != null && completing.authority.lifecycleCompletionClaim == completing
+          ? completing
+          : null;
+    }
+
+    private boolean holds(Leelaz engine) {
+      return engine == authority || engine == capturedMirror;
+    }
+
     void runAsCompletionFenceOwner(Runnable action) {
       LifecycleCompletionClaim previous = lifecycleCompletionCommandContext.get();
       lifecycleCompletionCommandContext.set(this);
@@ -20941,10 +20963,7 @@ public class Leelaz {
     private final ExactSnapshotRestoreAdmission restoreAdmission = exactSnapshotRestoreAdmissionContext.get();
     private final Lizzie.PrimaryEngineSelection admittedPrimary = Lizzie.admittedPrimaryEngine();
     private final LifecycleCompletionClaim completionOwner =
-        lifecycleCompletionCommandContext.get() != null
-            && lifecycleCompletionCommandContext.get().authority.lifecycleCompletionClaim
-                == lifecycleCompletionCommandContext.get()
-            ? lifecycleCompletionCommandContext.get() : null;
+        LifecycleCompletionClaim.ownerOfNewCommands();
     private boolean foregroundRestoreCommand;
     private RuntimeException cancellationFailure;
     private boolean outputWriteStarted;
