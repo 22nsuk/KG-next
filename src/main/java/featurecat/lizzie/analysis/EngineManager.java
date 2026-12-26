@@ -12729,7 +12729,7 @@ public class EngineManager {
               engineSwitchUiToken(lifecycleRestore));
           return;
         }
-        confirmLifecycleBoardSynchronization(
+        confirmRestartedBoardSynchronization(
             lifecycleRestore,
             target,
             () -> {
@@ -12795,7 +12795,7 @@ public class EngineManager {
         releaseLifecycle.run();
         return;
       }
-      confirmLifecycleBoardSynchronization(
+      confirmRestartedBoardSynchronization(
           lifecycleRestore,
           target,
           () -> {
@@ -12830,6 +12830,65 @@ public class EngineManager {
                   releaseLifecycle,
                   engineSwitchUiToken(lifecycleRestore)));
     };
+  }
+
+  /** The restarted engine confirms the board first, so it stays when only the other one fails. */
+  private void confirmRestartedBoardSynchronization(
+      PreparedLifecycleRestore lifecycleRestore,
+      Leelaz target,
+      Runnable onSuccess,
+      java.util.function.BiConsumer<Leelaz, String> onFailure) {
+    confirmLifecycleBoardSynchronization(
+        lifecycleRestore,
+        target,
+        onSuccess,
+        (failedEngine, detail) -> {
+          if (failedEngine == null && isRestartedAndConfirmed(lifecycleRestore, target)) {
+            // The user turned the other one off, or does not want to wait for it.
+            onSuccess.run();
+            return;
+          }
+          if (failedEngine == null || failedEngine == target) {
+            onFailure.accept(failedEngine, detail);
+            return;
+          }
+          try {
+            failOtherEngineBoardSynchronization(failedEngine, detail);
+          } finally {
+            try {
+              onSuccess.run();
+            } finally {
+              showEngineSynchronizationFailure(failedEngine, detail);
+            }
+          }
+        });
+  }
+
+  /** Not if the engine belongs to a later change by now, such as another restart of it. */
+  private boolean isRestartedAndConfirmed(PreparedLifecycleRestore restore, Leelaz target) {
+    return restore != null
+        && restore.targetConfirmed
+        && target.isStarted()
+        && target.isLoaded()
+        && (engineSwitchUiTracker.isSwitching(restore.engineSwitchUiToken, true)
+            || engineSwitchUiTracker.isSwitching(restore.engineSwitchUiToken, false));
+  }
+
+  /** The other engine goes on with the board; this one is already out of use. */
+  void engineLostItsBoard(Leelaz engine, String detail) {
+    invalidateUnavailableEngineUiState(engine, detail);
+    showEngineSynchronizationFailure(engine, detail);
+  }
+
+  private void failOtherEngineBoardSynchronization(Leelaz failedEngine, String detail) {
+    failedEngine.isLoaded = false;
+    invalidateUnavailableEngineUiState(failedEngine, detail);
+    try {
+      failedEngine.markLifecycleBoardSynchronizationFailed(
+          detail, failedEngine.hasUnrestoredReadBoardGmaState());
+    } catch (RuntimeException | Error cleanupFailure) {
+      cleanupFailure.printStackTrace();
+    }
   }
 
   private void confirmLifecycleBoardSynchronization(
@@ -15245,6 +15304,7 @@ public class EngineManager {
     private volatile boolean engineSwitchUiMain;
     private volatile boolean engineSwitchUiCompletionAtLifecycleFence;
     private volatile EngineSwitchTransaction engineSwitchTransaction;
+    private volatile boolean targetConfirmed;
     private List<Leelaz> switchCatalog;
     private InitialEngineStartupSynchronization initialStartupSynchronization;
 
@@ -15388,6 +15448,7 @@ public class EngineManager {
               onSuccess.run();
               return;
             }
+            targetConfirmed = true;
             confirmBoardSynchronizationOnce(
                 mirrorEngine,
                 onSuccess,
