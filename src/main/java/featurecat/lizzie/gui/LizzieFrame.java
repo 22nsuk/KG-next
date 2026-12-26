@@ -6548,9 +6548,12 @@ public class LizzieFrame extends JFrame {
     if (!isCurrentKifuRulesRequest(root, rulesTarget, primary, primaryGeneration, mirror)
         || !exactEngineIncarnationsRemainCurrent(
             primary, primaryIncarnation, mirror, mirrorIncarnation)) {
-      Lizzie.board
-          .getHistory()
-          .authorizeAnalysisWithCurrentRules(rulesTarget, primary, primaryGeneration, null);
+      BoardHistoryList history = Lizzie.board.getHistory();
+      // The start of the engine that is there now may have asked about it already.
+      if (!history.permitsAnalysisWithCurrentRules(
+          rulesTarget, primary, primaryGeneration, primary.activeComparisonEngine())) {
+        history.authorizeAnalysisWithCurrentRules(rulesTarget, primary, primaryGeneration, null);
+      }
       resubmitKifuSyncWithPresentPair(
           root, rulesTarget, primary, primaryGeneration, primaryIncarnation, delayMillis, action);
       return;

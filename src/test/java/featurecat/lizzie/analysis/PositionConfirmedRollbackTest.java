@@ -3112,6 +3112,32 @@ class PositionConfirmedRollbackTest {
     }
   }
 
+  /** The start of an engine asks about the rules as well. */
+  @Test
+  void aSecondaryWhoseStartAskedAboutTheRulesIsNotAskedAboutAgain() throws Exception {
+    try (Harness harness = Harness.open()) {
+      beginPair(harness);
+      BoardHistoryList history = harness.board.getHistory();
+      BoardHistoryList.SessionRulesTarget target = history.publishExternalRules("Unsupported");
+      harness.frame.duringRulesFailurePrompt =
+          () -> {
+            changeSecondary("is another one");
+            // This is what LizzieFrame.requestLifecycleRulesOverride does after "yes".
+            history.authorizeAnalysisWithCurrentRules(
+                target,
+                harness.engine,
+                Lizzie.capturePrimaryEngineGeneration(harness.engine),
+                Lizzie.leelaz2);
+          };
+      AtomicInteger ran = new AtomicInteger();
+      importRecord(harness, ran::incrementAndGet);
+      awaitKifuResume(harness.frame);
+      javax.swing.SwingUtilities.invokeAndWait(harness.frame.scheduledResume);
+      assertEquals(1, harness.frame.rulesFailurePromptCount);
+      assertEquals(1, ran.get());
+    }
+  }
+
   /** Otherwise the primary could go on with rules that the user has refused in the end. */
   @Test
   void aLaterNoTakesBackWhatWasAcceptedForThePrimary() throws Exception {
