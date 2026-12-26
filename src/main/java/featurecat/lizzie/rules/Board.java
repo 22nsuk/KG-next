@@ -2800,7 +2800,7 @@ public class Board {
         history.next();
         if (Lizzie.config.playSound) Utils.playVoiceFile();
         boolean forwardPass = canForwardRecordedMove() && !Lizzie.leelaz.isInputCommand;
-        if (forwardPass && !engineGamePlaying())
+        if (forwardPass && !engineGamePlaying() && !isOwnPassOfTheEngine())
           feedEngineForMainlineMove(color, "pass");
 
         if (forwardPass && Lizzie.frame.isPlayingAgainstLeelaz
@@ -2822,7 +2822,7 @@ public class Board {
       } else history.addOrGoto(newState, newBranch);
       // update leelaz with pass
       boolean forwardPass = canForwardRecordedMove() && !Lizzie.leelaz.isInputCommand;
-      if (forwardPass && !engineGamePlaying())
+      if (forwardPass && !engineGamePlaying() && !isOwnPassOfTheEngine())
         feedEngineForMainlineMove(color, "pass");
 
       if (forwardPass && Lizzie.frame.isPlayingAgainstLeelaz
@@ -2841,6 +2841,16 @@ public class Board {
         }
       }
     }
+  }
+
+  /**
+   * The engine has the pass that it has just chosen itself in a game against the user. KataGo gets
+   * that one a second time, as it always has.
+   */
+  private boolean isOwnPassOfTheEngine() {
+    return (!Lizzie.leelaz.isKatago || Lizzie.leelaz.isSayuri)
+        && Lizzie.frame.isPlayingAgainstLeelaz
+        && Lizzie.frame.playerIsBlack == getData().blackToPlay;
   }
 
   /** overloaded method for pass(), chooses color in an alternating pattern */
@@ -6281,7 +6291,6 @@ public class Board {
       }
       modifyStart();
       BoardData currentData = history.getData();
-      boolean isPass = isKnownPass(currentData);
       boolean needSync = history.getCurrentHistoryNode().requiresEngineSnapshot();
       if (history.getCurrentHistoryNode().next().isPresent())
         updateIsBest(history.getCurrentHistoryNode().next().get());
@@ -6289,7 +6298,6 @@ public class Board {
         modifyEnd();
         return HistoryNavigationMutation.NOT_MOVED;
       }
-      BoardHistoryNode previousCurrentNode = history.getCurrentHistoryNode();
       history.previous();
       advanceContextRevision();
       if (!needSync && !isHistoryAction(currentData)) {
@@ -6297,19 +6305,12 @@ public class Board {
       } else if (!needSync
           && currentData.lastMoveColor != Stone.EMPTY
           && shouldForwardHistoryNavigationToPrimaryEngine()) {
-        boolean nopass = false;
-        if (!Lizzie.leelaz.isKatago || Lizzie.leelaz.isSayuri) {
-          if (isPass && previousCurrentNode.previous().isPresent()) nopass = true;
-        }
-        if (!nopass) {
-          submitOrdinaryEngineForwarding(
-              Lizzie.leelaz,
-              () -> {
-                Lizzie.leelaz.undo(true, history.getData().blackToPlay);
-                return true;
-              });
-        }
-        else modifyEnd();
+        submitOrdinaryEngineForwarding(
+            Lizzie.leelaz,
+            () -> {
+              Lizzie.leelaz.undo(true, history.getData().blackToPlay);
+              return true;
+            });
       }
       HistoryNavigationMutation mutation = restoreAfterHistoryStep(needSync, false);
       finishLocalHistoryNavigation();

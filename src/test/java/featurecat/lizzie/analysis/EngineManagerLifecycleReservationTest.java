@@ -910,6 +910,143 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /**
+   * A pass is a move that an undo takes back. An engine that keeps one the board has left, or lacks
+   * one the board has, loses the wrong move with the next undo.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "Gnugo, step by step, ", "Gnugo, step by step, B", "Gnugo, by jumps, ", "Gnugo, by jumps, B",
+    "Gnugo, after a restore, ", "Gnugo, after a restore, B",
+    "Sayuri, step by step, ", "Sayuri, step by step, B", "Sayuri, by jumps, ",
+    "Sayuri, by jumps, B", "Sayuri, after a restore, ", "Sayuri, after a restore, B",
+    "KataGo, step by step, B", "KataGo, by jumps, B", "KataGo, after a restore, B"
+  })
+  void theEnginesHaveTheBoardOnBothSidesOfAPass(
+      String program, String how, String secondary, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, program, secondary)) {
+      SwingUtilities.invokeAndWait(
+          () -> {
+            Lizzie.frame.isPlayingAgainstLeelaz = false;
+            Lizzie.board.place(2, 2, Stone.BLACK);
+            Lizzie.board.place(15, 3, Stone.WHITE);
+            Lizzie.board.pass();
+            Lizzie.board.pass();
+            Lizzie.board.place(3, 3, Stone.BLACK);
+          });
+      game.awaitEverywhere("{C17=B, D16=B, Q16=W}");
+      if (how.equals("after a restore")) {
+        game.pair.choose("C", true);
+        game.awaitEverywhere("{C17=B, D16=B, Q16=W}");
+      }
+      String[] boards = {"{}", "{C17=B}", "{C17=B, Q16=W}", "{C17=B, Q16=W}", "{C17=B, Q16=W}"};
+      for (int move = boards.length - 1; move >= 0; move--) {
+        int to = move;
+        if (how.equals("by jumps")) {
+          SwingUtilities.invokeAndWait(() -> Lizzie.board.goToMoveNumber(to));
+        } else {
+          takeBack(1);
+        }
+        game.awaitEverywhere(boards[move]);
+      }
+      // Forth in one way and back in the other one.
+      SwingUtilities.invokeAndWait(
+          () -> {
+            if (how.equals("by jumps")) Lizzie.board.goToMoveNumber(4);
+            else for (int i = 0; i < 4; i++) Lizzie.board.nextMove(i == 3);
+          });
+      game.awaitEverywhere("{C17=B, Q16=W}");
+      if (how.equals("by jumps")) takeBack(3);
+      else SwingUtilities.invokeAndWait(() -> Lizzie.board.goToMoveNumber(1));
+      game.awaitEverywhere("{C17=B}");
+    }
+  }
+
+  /** The engine has made this pass itself, so nothing was sent for it. */
+  @ParameterizedTest
+  @CsvSource({"Gnugo, ", "Gnugo, B", "Sayuri, ", "Sayuri, B"})
+  void aPassOfTheEngineIsTakenBackLikeAMove(
+      String program, String secondary, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, program, secondary)) {
+      game.userPlays(2, 2);
+      game.awaitAsked("A", 1);
+      if (secondary != null) {
+        game.awaitAsked("B", 1);
+        game.replies("B", "pass");
+      }
+      game.replies("A", "pass");
+      awaitCondition(() -> Lizzie.board.getData().isPassNode(), () -> "no pass, " + game, 15);
+      game.awaitEverywhere("{C17=B}");
+      takeBack(1);
+      game.awaitEverywhere("{C17=B}");
+      takeBack(1);
+      game.awaitEverywhere("{}");
+    }
+  }
+
+  /** The engine is told of the pass before it is asked, so that it knows whose turn it is. */
+  @ParameterizedTest
+  @ValueSource(strings = {"Gnugo", "Sayuri", "KataGo"})
+  void aPassOfTheUserReachesTheEngineOnce(
+      String program, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, program, null)) {
+      Field tip = Board.class.getDeclaredField("neverPassedInGame");
+      tip.setAccessible(true);
+      tip.setBoolean(Lizzie.board, false);
+      game.userPlays(2, 2);
+      game.awaitAsked("A", 1);
+      game.replies("A", "Q16");
+      game.awaitEverywhere("{C17=B, Q16=W}");
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.pass());
+      game.awaitAsked("A", 2);
+      assertEquals(List.of("play B pass"), game.told("A", "pass"));
+      game.replies("A", "D4");
+      game.awaitEverywhere("{C17=B, D4=W, Q16=W}");
+      takeBack(2);
+      game.awaitEverywhere("{C17=B, Q16=W}");
+      takeBack(2);
+      game.awaitEverywhere("{}");
+    }
+  }
+
+  /** The participants tell each other their passes. Two in a row end the game. */
+  @ParameterizedTest
+  @CsvSource({
+    "Gnugo, C17 pass D16 pass pass", "Gnugo, C17 pass D16 E16 pass pass",
+    "KataGo, C17 pass D16 pass pass", "KataGo, C17 pass D16 E16 pass pass"
+  })
+  void anEngineGameIsTakenBackOverItsPasses(
+      String program, String moves, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    List<String> played = List.of(moves.split(" "));
+    try (PairGame game = new PairGame(root, program, null)) {
+      game.startsAnEngineGame(true);
+      for (int i = 0; i < played.size(); i++) {
+        String engine = i % 2 == 0 ? "A" : "C";
+        String other = i % 2 == 0 ? "C" : "A";
+        game.awaitAsked(engine, i / 2 + 1);
+        // The other one is still told to stop. A reply before that would end the game.
+        if (i > 0) awaitCondition(() -> game.wasToldToStop(other));
+        game.replies(engine, played.get(i));
+      }
+      awaitCondition(
+          () ->
+              Lizzie.engineGame.current()
+                  instanceof featurecat.lizzie.enginegame.EngineGameSnapshot.Idle,
+          () -> "still playing, " + game,
+          15);
+      for (int left = played.size(); left >= 0; left--) {
+        Map<String, String> stones = new java.util.TreeMap<>();
+        for (int i = 0; i < left; i++) {
+          if (!played.get(i).equals("pass")) stones.put(played.get(i), i % 2 == 0 ? "B" : "W");
+        }
+        game.awaitEverywhere(stones.toString());
+        if (left > 0) takeBack(1);
+      }
+    }
+  }
+
   /** A game ends at its start when an engine refuses a command, so none may get one it lacks. */
   @ParameterizedTest
   @CsvSource({"genmove, false", "genmove, true", "lz-analyze, false", "lz-analyze, true"})
@@ -3383,6 +3520,12 @@ class EngineManagerLifecycleReservationTest {
       } catch (IOException failure) {
         throw new java.io.UncheckedIOException(failure);
       }
+    }
+
+    /** The end of the turn of an engine in an engine game. */
+    private boolean wasToldToStop(String engine) {
+      List<String> told = told(engine, "");
+      return !told.isEmpty() && List.of("name", "stop").contains(told.get(told.size() - 1));
     }
 
     private int timesAsked(String engine) {

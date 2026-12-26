@@ -21739,13 +21739,6 @@ public class Leelaz {
   }
 
   public void playMove(Stone color, String move, boolean addPlayer, boolean blackToPlay) {
-    if ((!isKatago || isSayuri)
-        && "pass".equals(move)
-        && Lizzie.board.getHistory().getCurrentHistoryNode() != Lizzie.board.getHistory().getStart()
-        && Lizzie.board.getData().isPassNode()) {
-      this.setModifyEnd();
-      return;
-    }
     //		canGetGenmoveInfoGen = true;
     //	getGenmoveInfoPrevious = true;
     String colorString;
