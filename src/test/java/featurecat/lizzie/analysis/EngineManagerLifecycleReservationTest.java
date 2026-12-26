@@ -4996,6 +4996,71 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** A change of the primary holds the secondary as well, and sends the board to both. */
+  @ParameterizedTest
+  @CsvSource({
+    "KataGo, switch, C",
+    "Gnugo, switch, C",
+    "KataGo, restart, A",
+    "Gnugo, restart, A",
+    "KataGo, restart by itself, A",
+    "Gnugo, restart by itself, A"
+  })
+  void aSecondaryStaysInUseWhenThePrimaryIsChangedBeforeItGetsTheStones(
+      String program, String change, String next, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, program, "B")) {
+      Leelaz primary = Lizzie.leelaz;
+      Leelaz secondary = Lizzie.leelaz2;
+      Object incarnation = secondary.engineIncarnationSnapshot();
+      Object before = primary.engineIncarnationSnapshot();
+      EngineManager manager = game.pair.manager;
+      Path hold = GameGtpFixture.hold(game.directory, next);
+      Files.writeString(GameGtpFixture.handicap(game.directory, "B"), "C16 R4");
+      SwingUtilities.invokeAndWait(
+          () -> {
+            Lizzie.frame.isPlayingAgainstLeelaz = false;
+            assertTrue(primary.sendRawConsoleCommand("fixed_handicap 2"));
+            try {
+              // The stones are shown, but the secondary gets them only after this event.
+              awaitCondition(() -> PairGame.shown().equals("{D4=B, Q16=B}"), game::toString, 15);
+              Files.writeString(hold, "loadsgf play");
+              game.change(
+                  switch (change) {
+                    case "switch" -> () -> manager.switchEngine(2, true);
+                    case "restart" -> manager::reStartEngine;
+                    default -> () -> restartByItself(primary);
+                  });
+              awaitCondition(() -> isHeldByAChange(secondary), game::toString, 15);
+            } catch (Exception failure) {
+              throw new AssertionError(failure);
+            }
+          });
+      // The first one sees the restore of the secondary refused, the second one what follows.
+      for (int i = 0; i < 2; i++) SwingUtilities.invokeAndWait(() -> {});
+      assertSame(secondary, EngineManager.secondaryInUse(), "the secondary was turned off");
+      Files.delete(hold);
+      awaitCondition(
+          () ->
+              Lizzie.leelaz != null
+                  && Lizzie.leelaz.oriEnginename.equals(next)
+                  && Lizzie.leelaz.engineIncarnationSnapshot() != before
+                  && Lizzie.leelaz.isLoaded()
+                  && !isHeldByAChange(secondary),
+          game::toString,
+          15);
+      assertSame(secondary, EngineManager.secondaryInUse());
+      assertSame(incarnation, secondary.engineIncarnationSnapshot());
+      game.awaitEverywhere("{D4=B, Q16=B}");
+      assertTrue(secondary.isStarted() && secondary.isLoaded());
+    }
+  }
+
+  private static boolean isHeldByAChange(Leelaz engine) {
+    return !engine.submitOrdinaryLiveBoardForwarding(
+        EngineManager.OrdinaryLiveBoardForwardingIntent.of(() -> true));
+  }
+
   /** What the user types goes to both engines, of which the primary counts as well. */
   @ParameterizedTest
   @CsvSource({"KataGo, place_free_handicap 2", "KataGo, fixed_handicap 2", "Gnugo, fixed_handicap 2"})

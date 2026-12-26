@@ -26479,6 +26479,16 @@ public class Leelaz {
     private boolean rejectedByStartupAdmission;
   }
 
+  /**
+   * Whether a change or a restart, of this engine or of the other one of the pair, has taken over
+   * its board. Other restores are refused meanwhile, as that one sends the board itself.
+   */
+  boolean isHeldByAnEngineChange() {
+    synchronized (initialBoardSynchronizationLock()) {
+      return isOrdinaryForwardingOccupied();
+    }
+  }
+
   private boolean isOrdinaryForwardingOccupied() {
     EngineManager.InitialEngineSyncAdmission admission = initialEngineSyncAdmission;
     return (admission != null && admission.isActive()) || initialBoardSynchronizationDepth > 0;
