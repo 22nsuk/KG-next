@@ -1430,6 +1430,28 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** The start has its board by the time it asks for the parameters, and fails if that changes. */
+  @Test
+  void aPassOfTheUserDoesNotEndTheStartOfAnEngineGame(@org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      Path hold = GameGtpFixture.hold(game.directory, "A");
+      Files.writeString(hold, "kata-get-param-state");
+      game.startsAnEngineGame(false);
+      awaitCondition(() -> !game.told("A", "kata-get-param-state").isEmpty(), game::toString, 15);
+      assertTrue(Lizzie.engineGame.current().starting());
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.passOfTheUser());
+      Files.delete(hold);
+      awaitCondition(
+          () -> Lizzie.engineGame.current().playing() || !game.failedStarts.isEmpty(),
+          game::toString,
+          15);
+      assertEquals(List.of(), game.failedStarts);
+      game.enginesPlay(List.of("C17", "Q16"), 0, () -> null);
+      game.awaitAnalysisAfter("A", "W Q16");
+    }
+  }
+
   /**
    * The second pass decides the game at once. Its engine only analyses, so it does not have that
    * pass yet; whether and when it takes it changes nothing about the game.
