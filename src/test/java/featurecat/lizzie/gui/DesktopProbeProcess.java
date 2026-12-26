@@ -7,6 +7,7 @@ import java.awt.Rectangle;
 import java.awt.Robot;
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -20,13 +21,18 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import javax.imageio.ImageIO;
+import org.json.JSONObject;
 
 /** Owned, bounded JVM execution shared by the two production-window probes. */
 final class DesktopProbeProcess {
   private static final int MAX_FAILURE_LENGTH = 300;
+  private static final String THROWN = "(?:[\\w$]+\\.)+[\\w$]*(?:Exception|Error)\\b";
+  private static final Pattern THROWN_LINE = Pattern.compile(THROWN);
   private static final Pattern FAILURE_LINE =
-      Pattern.compile("(?:failure(?:\\.class|\\.message)?|error)=");
+      Pattern.compile(
+          "(?:failure(?:\\.class|\\.message)?|error)=|(?:failed: )?" + THROWN);
   // A path can hold spaces, so nothing after its start is known to be outside it.
   private static final Pattern PATH_AND_REST =
       Pattern.compile("(?<![\\w.])(?:[A-Za-z]:)?[\\\\/]\\S.*");
@@ -222,19 +228,15 @@ final class DesktopProbeProcess {
 
   /**
    * What the child recorded about its failure and its last phase. Without this, the reason is only
-   * in the evidence files, which a CI log does not show.
+   * in the evidence files, which a CI log does not show. A child that left no reason in its result
+   * has still printed it.
    */
   private static String recordedFailure(Path result) {
     String failure = "failure=see result.txt and stderr.log";
     try {
-      if (Files.isRegularFile(result)) {
-        String recorded =
-            Files.readAllLines(result).stream()
-                .filter(line -> FAILURE_LINE.matcher(line).lookingAt())
-                .map(line -> PATH_AND_REST.matcher(line).replaceFirst("<path>"))
-                .collect(Collectors.joining("; "));
-        if (!recorded.isEmpty()) failure = recorded;
-      }
+      String recorded = Files.isRegularFile(result) ? reasonIn(Files.readString(result)) : "";
+      if (recorded.isEmpty()) recorded = lastStackTraceIn(result.resolveSibling("stderr.log"));
+      if (!recorded.isEmpty()) failure = recorded;
     } catch (IOException | RuntimeException unreadable) {
       failure += " (unreadable: " + unreadable.getClass().getSimpleName() + ")";
     }
@@ -249,6 +251,45 @@ final class DesktopProbeProcess {
       failure = failure.substring(0, MAX_FAILURE_LENGTH) + "...";
     }
     return "last phase=" + phase + "; " + failure;
+  }
+
+  /** The lines that state a failure. A JSON result states it in one of two fields. */
+  private static String reasonIn(String recorded) {
+    if (recorded.startsWith("{")) {
+      JSONObject json = new JSONObject(recorded);
+      recorded =
+          Stream.of("error", "failure")
+              .filter(json::has)
+              .map(key -> key + "=" + json.get(key))
+              .collect(Collectors.joining("\n"));
+    }
+    return recorded
+        .lines()
+        .filter(line -> FAILURE_LINE.matcher(line).lookingAt())
+        .map(DesktopProbeProcess::withoutPath)
+        .collect(Collectors.joining("; "));
+  }
+
+  /** The exception of the last stack trace. A probe prints its failure just before it exits. */
+  private static String lastStackTraceIn(Path stderr) throws IOException {
+    if (!Files.isRegularFile(stderr)) return "";
+    String thrown = "";
+    String last = "";
+    // The application may write bytes that are not UTF-8, which must not hide the reason.
+    for (String line :
+        new String(Files.readAllBytes(stderr), StandardCharsets.UTF_8).lines().toList()) {
+      if (THROWN_LINE.matcher(line).lookingAt()) {
+        thrown = line;
+      } else if (line.startsWith("\tat ") && !thrown.isEmpty()) {
+        last = thrown;
+        thrown = "";
+      }
+    }
+    return last.isEmpty() ? "" : "stderr=" + withoutPath(last);
+  }
+
+  private static String withoutPath(String line) {
+    return PATH_AND_REST.matcher(line).replaceFirst("<path>");
   }
 
   static Set<Long> protectedProcessIds(ProcessHandle current) {

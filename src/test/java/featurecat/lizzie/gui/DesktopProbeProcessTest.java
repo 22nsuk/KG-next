@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /** Exercises lifecycle failures with real JVMs, not production navigation acceptance. */
@@ -145,6 +146,22 @@ class DesktopProbeProcessTest {
     assertEquals(
         "last phase=startup; failure.class=java.io.IOException; failure.message=No reply",
         failed.getMessage().lines().toList().get(1));
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "json-failure, 'error=org.json.JSONException: No number at <path>'",
+    "plain-failure, 'failed: java.lang.AssertionError: No dialog'",
+    "printed-failure, 'stderr=java.lang.IllegalStateException: No window for <path>'"
+  })
+  void failedChildReportsAReasonInTheFormItWasRecorded(String mode, String reason) {
+    AssertionError failed =
+        assertThrows(
+            AssertionError.class,
+            () -> DesktopProbeProcess.run(Fixture.class, mode, List.of(), List.of(mode)));
+
+    assertEquals(
+        "last phase=launch; " + reason, failed.getMessage().lines().skip(1).findFirst().get());
   }
 
   @Test
@@ -351,6 +368,28 @@ class DesktopProbeProcessTest {
             + " for focus/input; file=/home/some one/my work/config.txt (missing)\n"
             + "failure.message=C:\\Users\\some one\\my work\\a.txt\n"
             + "error=" + "x".repeat(500) + "\nlater=value\n");
+        System.exit(1);
+      }
+      if ("json-failure".equals(args[0])) {
+        new IllegalStateException("The result states the reason").printStackTrace();
+        Files.writeString(
+            result,
+            new JSONObject()
+                .put("result", "failed")
+                .put("error", "org.json.JSONException: No number at /home/some one/a.json\nmore")
+                .toString(2));
+        System.exit(1);
+      }
+      if ("plain-failure".equals(args[0])) {
+        Files.writeString(result, "failed: java.lang.AssertionError: No dialog");
+        System.exit(1);
+      }
+      if ("printed-failure".equals(args[0])) {
+        new java.io.IOException("An earlier warning").printStackTrace();
+        new IllegalStateException(
+                "No window for /home/some one/a.sgf\nsecond line", new RuntimeException("cause"))
+            .printStackTrace();
+        System.err.println("java.lang.Error: not a stack trace");
         System.exit(1);
       }
       if ("unreadable-failure".equals(args[0])) {
