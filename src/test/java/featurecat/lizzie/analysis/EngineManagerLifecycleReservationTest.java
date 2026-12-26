@@ -4499,6 +4499,7 @@ class EngineManagerLifecycleReservationTest {
       }
       if (meanwhile.equals("the user pauses")) playNext(7, 7);
       game.awaitEverywhere(PairGame.shown());
+      Thread.sleep(300);
       assertEquals(before, game.told("A", "kata-analyze").size());
     }
   }
@@ -4515,6 +4516,26 @@ class EngineManagerLifecycleReservationTest {
       SwingUtilities.invokeAndWait(() -> Lizzie.board.previousMove(true));
       awaitAnalyses(game, "A", before + 1);
       awaitCondition(() -> !Lizzie.board.isEngineAlignmentPending(), game::toString, 15);
+    }
+  }
+
+  /** No restore is left that would start the analysis, so the button has to. */
+  @ParameterizedTest
+  @CsvSource({"in, dies", "in, is turned off", "back, is turned off"})
+  void theAnalyzeButtonWorksAfterTheBoardSentAgainHasFailedAsWell(
+      String step, String how, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      beginAStepThatWaits(game, step, 1500L);
+      int before = game.told("A", "kata-analyze").size();
+      sendTheBoardAgain();
+      end(game, Lizzie.leelaz2, how);
+      RunningPair.restoreQueue().submit(() -> {}).get(15, TimeUnit.SECONDS);
+      // A step back leaves the engine marked as analyzing, which the first press ends.
+      if (Lizzie.leelaz.isPondering()) pressAnalyze();
+      pressAnalyze();
+      awaitAnalyses(game, "A", before + 1);
+      awaitCondition(() -> !Lizzie.board.isEngineAlignmentPending(), game::toString, 15);
+      assertFalse(Lizzie.frame.isUserAnalysisPaused());
     }
   }
 

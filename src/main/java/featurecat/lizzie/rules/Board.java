@@ -158,6 +158,9 @@ public class Board {
 
   private volatile PendingAlignment pendingAlignment;
 
+  /** What a failed restore has left to the next one. No restore is at work for it. */
+  private volatile PendingAlignment leftAlignment;
+
   /** GUI adoption leaves navigation local until an acknowledged restore reaches this history. */
   public void requireEngineAlignment() {
     requireEngineAlignment(null);
@@ -3593,8 +3596,9 @@ public class Board {
       if (alignment == null || successfulDisposition == null) return;
       synchronized (owner) {
         if (owner.pendingAlignment == alignment) {
-          owner.pendingAlignment =
+          owner.leftAlignment =
               new PendingAlignment(alignment.history(), true, null, resumeIfUnconfirmed);
+          owner.pendingAlignment = owner.leftAlignment;
         }
       }
     }
@@ -4026,8 +4030,9 @@ public class Board {
         ? pending.resumePonder() : null;
   }
 
+  /** Whether a restore is at work that lets the analysis go on by itself. */
   public boolean hasPendingRestorePonder() {
-    return pendingRestorePonder() != null;
+    return pendingAlignment != leftAlignment && pendingRestorePonder() != null;
   }
 
   public synchronized PonderResume capturePonderForHistoryReplacement() {
