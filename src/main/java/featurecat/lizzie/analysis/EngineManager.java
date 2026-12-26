@@ -16739,6 +16739,14 @@ public class EngineManager {
     }
   }
 
+  /** Whether a game goes on that is not the one whose engines this session gives back. */
+  static boolean isEngineGameOfOtherParametersOn(EngineGameParameterSession parameters) {
+    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+      return activeEngineGameTransaction != null
+          && activeEngineGameTransaction.parameters != parameters;
+    }
+  }
+
   /** Runs {@code action} then; returns false, and does not run it, if that is so already. */
   public static boolean runOnceEngineGameIsWoundUp(Runnable action) {
     EngineGameOwnerTransaction game;

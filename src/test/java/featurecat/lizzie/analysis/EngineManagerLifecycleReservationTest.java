@@ -1447,11 +1447,11 @@ class EngineManagerLifecycleReservationTest {
       }
       if (answer.equals("never")) {
         // The user is told that this engine does not have the board. KataGo, which does not confirm
-        // its own parameters either, is shut down.
+        // its own parameters either, is not used any more.
         awaitCondition(
             () ->
                 program.equals("KataGo")
-                    ? !game.created.get("A").isStarted()
+                    ? !game.created.get("A").isLoaded()
                     : ((PairGameFrame) Lizzie.frame).restoreFailures > 0,
             game::toString,
             15);

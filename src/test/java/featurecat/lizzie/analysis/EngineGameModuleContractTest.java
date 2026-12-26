@@ -77,6 +77,7 @@ import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Queue;
+import java.util.stream.Stream;
 import javax.swing.SwingUtilities;
 import org.json.JSONObject;
 import org.junit.jupiter.api.AfterEach;
@@ -933,14 +934,15 @@ class EngineGameModuleContractTest {
       assertTrue(Lizzie.engineGame.current().saveFailed());
       assertFalse(Lizzie.engineGame.successorPending());
       assertSame(transaction, Lizzie.engineGame.transaction());
-      int restoredCommands = parameters.commandCount();
+      long restoredValues = parameters.valuesSet();
       Files.delete(manager.outputDirectory);
       Files.createDirectory(manager.outputDirectory);
       assertTrue(retrySave());
       assertFalse(manager.hasPendingEngineGameSave());
       assertEquals(0, manager.successorStarts);
       assertInstanceOf(EngineGameSnapshot.Idle.class, Lizzie.engineGame.current());
-      assertEquals(restoredCommands, parameters.commandCount(), "saving again must not restore twice");
+      // The engines still get the board, which they may have missed in the meantime.
+      assertEquals(restoredValues, parameters.valuesSet(), "saving again must not restore twice");
       assertEquals(1, savedFiles(".sgf").size());
       assertCompletedSgf(savedFiles(".sgf").get(0));
     }
@@ -2895,6 +2897,12 @@ class EngineGameModuleContractTest {
       assertEquals(0.7, white.wrn);
       assertEquals(-0.75, white.pda);
       assertTrue(black.isLoaded() && white.isLoaded());
+    }
+
+    private long valuesSet() {
+      return Stream.concat(blackTransport.commands().stream(), whiteTransport.commands().stream())
+          .filter(command -> command.contains("kata-set-param"))
+          .count();
     }
 
     private int commandCount() {
