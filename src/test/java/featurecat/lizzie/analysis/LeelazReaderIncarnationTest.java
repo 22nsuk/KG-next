@@ -1062,6 +1062,83 @@ class LeelazReaderIncarnationTest {
     }
   }
 
+  /** The stdout of an engine that ends by itself closes a moment before its exit can be seen. */
+  @Test
+  void aFailedLocalStartKeepsTheExitCodeSeenAfterItsOutputEnded() throws Exception {
+    try (EndedStart start = new EndedStart(30_000)) {
+      start.endOutput();
+      Thread.sleep(100);
+      assertEquals(0, start.process.destroyed.get(), "the engine must be left to end by itself");
+      start.process.exit(17);
+      start.awaitClosed();
+
+      assertEquals(17, start.diagnostic().getInt("exitCode"));
+      assertEquals("natural", start.diagnostic().getString("exitObservation"));
+      assertEquals("completed", start.diagnostic().getString("collectionState"));
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"normalQuit", "forceQuit", "shutdown", "replacement"})
+  void closingAFailedLocalStartEndsTheWaitForItsExit(String action) throws Exception {
+    try (EndedStart start = new EndedStart(5_000)) {
+      start.endOutput();
+      switch (action) {
+        case "normalQuit" -> start.engine.normalQuit();
+        case "forceQuit" -> start.engine.forceQuit();
+        case "shutdown" -> start.engine.shutdown();
+        default -> {
+          setField(start.engine, "startupDiagnosticAttempt", null);
+          initializeStreams(start.engine, bytes(""), bytes(""));
+        }
+      }
+      start.awaitClosed();
+
+      // The deadline would have ended it as "timeout".
+      assertEquals("cancelled", start.terminalReason());
+      assertTrue(start.diagnostic().isNull("exitCode"));
+      assertTrue(start.process.destroyed.get() > 0);
+    }
+  }
+
+  /** Its reader stopped while the engine still runs, so there is no exit to wait for. */
+  @Test
+  void aLocalEngineWhoseReaderFailedIsClosedAtOnce() throws Exception {
+    try (EndedStart start = new EndedStart(5_000)) {
+      invokeTerminal(start.engine, start.binding, new IllegalStateException("refused engine"));
+
+      assertEquals(1, start.process.destroyed.get());
+      assertFalse(start.engine.isStarted());
+      assertTrue(start.diagnostic().isNull("exitCode"));
+    }
+  }
+
+  @Test
+  void aLocalEngineThatWasReadyIsClosedAtOnce() throws Exception {
+    try (EndedStart start = new EndedStart(5_000)) {
+      Method loaded = Leelaz.class.getDeclaredMethod("markEngineLoaded");
+      loaded.setAccessible(true);
+      loaded.invoke(start.engine);
+      invokeTerminal(start.engine, start.binding);
+
+      assertEquals(1, start.process.destroyed.get());
+      assertFalse(start.engine.isStarted());
+      assertNull(start.attempt.snapshot());
+    }
+  }
+
+  @Test
+  void aLocalEngineThatOnlyClosedItsOutputIsClosedAtTheDeadline() throws Exception {
+    try (EndedStart start = new EndedStart(200)) {
+      start.endOutput();
+      start.awaitClosed();
+
+      assertEquals("timeout", start.terminalReason());
+      assertTrue(start.diagnostic().isNull("exitCode"));
+      assertEquals(1, start.process.destroyed.get());
+    }
+  }
+
   private static void writeLine(OutputStream stream, String line) throws IOException {
     stream.write((line + "\n").getBytes(StandardCharsets.UTF_8));
     stream.flush();
@@ -1525,6 +1602,97 @@ class LeelazReaderIncarnationTest {
 
     private void release() {
       released.countDown();
+    }
+  }
+
+  /** A local engine that is not ready yet. The test decides when its exit can be seen. */
+  private static final class EndedStart implements AutoCloseable {
+    private final GlobalState global = GlobalState.install();
+    private final ExitingProcess process = new ExitingProcess();
+    private final Leelaz engine = new Leelaz("katago gtp");
+    private final EngineStartupDiagnostics diagnostics;
+    private final EngineStartupDiagnostics.Attempt attempt;
+    private final Object binding;
+
+    private EndedStart(long deadlineMillis) throws Exception {
+      diagnostics =
+          new EngineStartupDiagnostics(
+              new EngineStartupDiagnostics.Policy(1, deadlineMillis, 40, 1024, 65_536), null);
+      attempt =
+          diagnostics.begin(
+              "local-start",
+              "MAIN_BOARD",
+              List.of("katago", "gtp"),
+              true,
+              EngineCommandVisibility.VISIBLE,
+              EngineStartupDiagnostics.Transport.OTHER);
+      setField(engine, "process", process);
+      setField(engine, "startupDiagnosticAttempt", attempt);
+      initializeStreams(engine, bytes(""), bytes("last words\n"));
+      binding = engine.currentEngineIncarnation();
+      engine.started = true;
+    }
+
+    /** Both readers reach the end of their stream and return, whatever the close waits for. */
+    private void endOutput() throws Exception {
+      var failure = new AtomicReference<Throwable>();
+      Thread stderr = invokeInThread(engine, "readError", failure);
+      stderr.join(10_000);
+      Thread stdout = invokeInThread(engine, "read", failure);
+      stdout.join(10_000);
+      assertFalse(stdout.isAlive(), "the reader must not wait for the exit");
+      assertNull(failure.get());
+    }
+
+    private void awaitClosed() throws Exception {
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while ((boolean) getField(engine, "readerTerminalCleanupInProgress")
+          && System.nanoTime() < deadline) Thread.sleep(2);
+      assertFalse((boolean) getField(engine, "readerTerminalCleanupInProgress"));
+    }
+
+    private JSONObject diagnostic() {
+      return attempt.snapshot().toJson();
+    }
+
+    private String terminalReason() {
+      return diagnostic()
+          .getJSONObject("sources")
+          .getJSONObject("process-tail")
+          .getString("terminalReason");
+    }
+
+    @Override
+    public void close() {
+      engine.forceQuit();
+      diagnostics.close();
+      global.close();
+    }
+  }
+
+  private static final class ExitingProcess extends RecordingProcess {
+    private final AtomicInteger destroyed = new AtomicInteger();
+    private volatile Integer exit;
+
+    private void exit(int code) {
+      exit = code;
+    }
+
+    @Override
+    public int exitValue() {
+      Integer code = exit;
+      if (code == null) throw new IllegalThreadStateException();
+      return code;
+    }
+
+    @Override
+    public void destroy() {
+      destroyed.incrementAndGet();
+    }
+
+    @Override
+    public boolean isAlive() {
+      return exit == null;
     }
   }
 

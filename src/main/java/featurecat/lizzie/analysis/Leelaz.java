@@ -5285,6 +5285,12 @@ public class Leelaz {
         throw new IllegalStateException(
             "Cannot replace engine streams from an incarnation-lease owner");
       }
+      if (readerTerminalCleanupInProgress
+          && readerStreamBinding != null
+          && readerStreamBinding.startupDiagnostic != null) {
+        // A replacement may start on the EDT. It does not wait for the old launch's last output.
+        readerStreamBinding.startupDiagnostic.cancel();
+      }
       while (readerStreamRebindInProgress
           || readerTerminalCleanupInProgress
           || isUpdateEngineStartCompletionClaimedLocked()
@@ -6054,6 +6060,17 @@ public class Leelaz {
     /** An SSH connection can still deliver stderr after its stdout has closed. */
     private boolean drainsOutputAfterStdoutEnds() {
       return startupDiagnostic != null && startupDiagnostic.isSsh();
+    }
+
+    /**
+     * Whether the close waits for what can still follow the end of stdout. A local engine that ended
+     * before it was ready closes its stdout before its exit can be seen, and an engine closed before
+     * that has no exit code of its own. A reader that failed left its engine running, so that close
+     * does not wait.
+     */
+    private boolean closesAfterItsOutputCompletes() {
+      return drainsOutputAfterStdoutEnds()
+          || (startupDiagnostic != null && process != null && terminalFailure == null);
     }
 
     private void closeAnalysisModelLookup() {
@@ -11220,11 +11237,12 @@ public class Leelaz {
     } finally {
       // A restart during the drain replaces the engine's id; this close belongs to the old one.
       String engineId = loggingEngineId;
-      if (binding.drainsOutputAfterStdoutEnds() && binding.startupDiagnostic.collectingOutput()) {
-        // Either reader can release the last parser line. Keep both free to drain SSH output.
+      if (binding.closesAfterItsOutputCompletes()
+          && binding.startupDiagnostic.collectingOutput()) {
+        // Either reader can release the last parser line. Keep both free to drain the output.
         Thread cleanup = new Thread(
             () -> closeTerminatedReader(binding, terminalUiFence, engineId),
-            "lizzie-ssh-reader-cleanup");
+            "lizzie-reader-cleanup");
         cleanup.setDaemon(true);
         cleanup.start();
       } else {
@@ -11341,7 +11359,7 @@ public class Leelaz {
     ReaderExecutorSnapshot executors = requestReaderShutdown(binding);
     try {
       if (executors.ownsTransportClose) {
-        if (binding.drainsOutputAfterStdoutEnds()) {
+        if (binding.closesAfterItsOutputCompletes()) {
           try {
             binding.startupDiagnostic.awaitOutputCompletion();
           } catch (InterruptedException interrupted) {
