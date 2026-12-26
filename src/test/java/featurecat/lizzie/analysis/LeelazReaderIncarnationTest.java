@@ -1190,6 +1190,7 @@ class LeelazReaderIncarnationTest {
     int engineNo2 = EngineManager.currentEngineNo2;
     boolean empty = EngineManager.isEmpty;
     try (EndedStart start = new EndedStart(30_000)) {
+      Lizzie.leelaz = null; // One that another test left in use would refuse the stop.
       start.failBeforeTheStartReturned(startOwnsTheClose);
       boolean removed = stop.equals("removed engine");
       EngineManager manager =
