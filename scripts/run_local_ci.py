@@ -1359,7 +1359,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--part",
         choices=("all", *dict.fromkeys(part for parts in GROUP_PARTS.values() for part in parts)),
         default="all",
-        help="run one CI job's half of the java (engine, rest) or desktop (races, rest) group",
+        help="run one CI job's part of the java (engine, lifecycle, rest) or desktop (races, rest) group",
     )
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--require-clean", action="store_true")
