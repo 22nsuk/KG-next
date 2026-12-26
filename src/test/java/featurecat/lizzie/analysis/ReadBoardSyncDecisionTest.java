@@ -2217,7 +2217,7 @@ class ReadBoardSyncDecisionTest {
   /** The count that the score window shows, and that a confirmation writes into the game. */
   private static ScoreTally score(String handicapBonus, double komi) throws Exception {
     Lizzie.leelaz.recentRulesLine = "= {\"whiteHandicapBonus\":\"" + handicapBonus + "\"}";
-    Lizzie.board.getHistory().getGameInfo().setKomi(komi);
+    Lizzie.board.getHistory().getGameInfo().setKomiNoMenu(komi);
     Lizzie.board.countPoints();
     Method tally = Board.class.getDeclaredMethod("tally", GroupInfo.class);
     tally.setAccessible(true);
