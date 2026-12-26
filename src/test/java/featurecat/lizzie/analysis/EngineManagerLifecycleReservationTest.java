@@ -929,10 +929,30 @@ class EngineManagerLifecycleReservationTest {
           () -> "Black was not asked, " + Lizzie.engineGame.current() + ", " + game,
           15);
       assertEquals(List.of(), game.failedStarts);
-      for (String engine : List.of("A", "C")) {
-        // Another process than the one that was asked may not have read it yet.
-        if (known) awaitCondition(() -> !game.told(engine, "clear_cache").isEmpty());
-        assertEquals(known ? List.of("clear_cache") : List.of(), game.told(engine, "clear_cache"));
+      // Black is asked for its move last, and reads nothing more until it has one.
+      assertEquals(known ? 1 : 0, game.told("A", "clear_cache").size());
+      assertEquals(known ? 1 : 0, game.toldBeforeNow("C", "clear_cache"));
+    }
+  }
+
+  /** Each engine of a pair gets the command once if it knows it, whatever the other one knows. */
+  @ParameterizedTest
+  @CsvSource({"true, true", "true, false", "false, true", "false, false"})
+  void refreshingTheMoveClearsTheCacheOfEachEngineThatKnowsHow(
+      boolean primaryKnows, boolean secondaryKnows, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    Map<String, Boolean> knows = Map.of("A", primaryKnows, "B", secondaryKnows);
+    Path engines = Files.createDirectories(root.resolve("engines"));
+    for (String engine : knows.keySet()) {
+      List<String> listed = new ArrayList<>(GameGtpFixture.BASIC_COMMANDS);
+      if (knows.get(engine)) listed.add("clear_cache");
+      Files.write(GameGtpFixture.commands(engines, engine), listed);
+    }
+    try (PairGame game = new PairGame(root, "Gnugo", "B")) {
+      game.awaitEverywhere("{}");
+      SwingUtilities.invokeAndWait(() -> Lizzie.frame.refreshCurrentMove());
+      for (String engine : List.of("B", "A")) {
+        assertEquals(knows.get(engine) ? 1 : 0, game.toldBeforeNow(engine, "clear_cache"), engine);
       }
     }
   }
@@ -3383,6 +3403,16 @@ class EngineManagerLifecycleReservationTest {
       } catch (IOException failure) {
         throw new java.io.UncheckedIOException(failure);
       }
+    }
+
+    /** How often the engine was told so, once it has read all that was sent to it until now. */
+    private int toldBeforeNow(String engine, String command) throws InterruptedException {
+      created.get(engine).sendCommand("known_command");
+      awaitCondition(
+          () -> !told(engine, "known_command").isEmpty(),
+          () -> engine + " does not read, " + this,
+          15);
+      return told(engine, command).size();
     }
 
     private int timesAsked(String engine) {

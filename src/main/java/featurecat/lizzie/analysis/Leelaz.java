@@ -13899,17 +13899,26 @@ public class Leelaz {
   }
 
   /**
-   * Only KataGo gets the command while the list of this process is unknown. A refusal ends the start
-   * of an engine game, whereas an engine that is not asked only keeps what it has calculated.
+   * For this engine alone, as the one beside it may differ. Only KataGo gets the command while the
+   * list of this process is unknown. A refusal ends the start of an engine game, whereas an engine
+   * that is not asked only keeps what it has calculated.
    */
   public void clearCacheIfSupported() {
-    boolean supported;
+    ReaderStreamBinding binding;
     synchronized (engineArbitrationLock()) {
-      ReaderStreamBinding binding = currentReaderStreamBinding();
+      binding = currentReaderStreamBinding();
       boolean known = endGetCommandList && commandListBinding == binding;
-      supported = known ? commandLists.contains("clear_cache") : isKatago;
+      if (!(known ? commandLists.contains("clear_cache") : isKatago)) return;
     }
-    if (supported) sendCommand("clear_cache");
+    // A command that is bound to its process would otherwise be written on the event thread.
+    boolean defer =
+        SwingUtilities.isEventDispatchThread() && DEFER_COMMAND_TRANSPORT.get() == null;
+    if (defer) DEFER_COMMAND_TRANSPORT.set(true);
+    try {
+      sendCommandWithAdmission("clear_cache", false, null, null, false, binding);
+    } finally {
+      if (defer) DEFER_COMMAND_TRANSPORT.remove();
+    }
   }
 
   /**
