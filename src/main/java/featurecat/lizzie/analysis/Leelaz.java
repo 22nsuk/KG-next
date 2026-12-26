@@ -13899,6 +13899,29 @@ public class Leelaz {
   }
 
   /**
+   * For this engine alone, as the one beside it may differ. Only KataGo gets the command while the
+   * list of this process is unknown. A refusal ends the start of an engine game, whereas an engine
+   * that is not asked only keeps what it has calculated.
+   */
+  public void clearCacheIfSupported() {
+    ReaderStreamBinding binding;
+    synchronized (engineArbitrationLock()) {
+      binding = currentReaderStreamBinding();
+      boolean known = endGetCommandList && commandListBinding == binding;
+      if (!(known ? commandLists.contains("clear_cache") : isKatago)) return;
+    }
+    // A command that is bound to its process would otherwise be written on the event thread.
+    boolean defer =
+        SwingUtilities.isEventDispatchThread() && DEFER_COMMAND_TRANSPORT.get() == null;
+    if (defer) DEFER_COMMAND_TRANSPORT.set(true);
+    try {
+      sendCommandWithAdmission("clear_cache", false, null, null, false, binding);
+    } finally {
+      if (defer) DEFER_COMMAND_TRANSPORT.remove();
+    }
+  }
+
+  /**
    * Whether analysis and move commands name the side to play ({@code kata-analyze W ...}), so a
    * restored position does not need a move history to tell the engine whose turn it is.
    */
