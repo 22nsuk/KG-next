@@ -4421,6 +4421,140 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** What ends an automatic quick analysis sends the board as well, while a step still waits. */
+  @ParameterizedTest
+  @CsvSource({"back, B", "back,", "in, B", "in,"})
+  void aStepGoesOnAnalyzingWhenTheBoardIsSentAgainMeanwhile(
+      String step, String secondary, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", secondary)) {
+      Path hold = beginAStepThatWaits(game, step, 8000L);
+      int before = game.told("A", "kata-analyze").size();
+      sendTheBoardAgain();
+      Files.delete(hold);
+      awaitCondition(() -> !Lizzie.board.isEngineAlignmentPending(), game::toString, 15);
+      awaitAnalyses(game, "A", before + 1);
+      game.awaitEverywhere(PairGame.shown());
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "the user pauses",
+        "the analysis begins",
+        "the analysis is handed back",
+        "the user steps on",
+        "an import waits"
+      })
+  void theBoardSentAgainHeedsWhatHappensMeanwhile(
+      String meanwhile, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    boolean begins = meanwhile.startsWith("the analysis");
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      Path hold = beginAStepThatWaits(game, begins ? "back, idle" : "back", 8000L);
+      int before = game.told("A", "kata-analyze").size();
+      if (meanwhile.equals("the analysis is handed back")) {
+        Leelaz primary = Lizzie.leelaz;
+        SwingUtilities.invokeAndWait(
+            () ->
+                Lizzie.board.restorePositionForPonder(
+                    primary, Board.PonderResume.forPrimary(primary), primary::ponder));
+      } else if (begins) {
+        Method resume =
+            LizzieFrame.class.getDeclaredMethod("resumeForegroundAnalysisForCurrentPosition");
+        resume.setAccessible(true);
+        SwingUtilities.invokeAndWait(
+            () -> {
+              try {
+                assertEquals(true, resume.invoke(Lizzie.frame));
+              } catch (ReflectiveOperationException failure) {
+                throw new AssertionError(failure);
+              }
+            });
+      } else {
+        sendTheBoardAgain();
+      }
+      if (meanwhile.equals("the user pauses")) pressAnalyze();
+      if (meanwhile.equals("the user steps on")) {
+        SwingUtilities.invokeAndWait(() -> Lizzie.board.previousMove(true));
+      }
+      if (meanwhile.equals("an import waits")) {
+        SwingUtilities.invokeAndWait(
+            () -> {
+              Lizzie.board.requireEngineAlignment();
+              Lizzie.board.resendCurrentPositionToPrimaryEngine();
+            });
+      }
+      Files.delete(hold);
+      if (meanwhile.equals("an import waits")) {
+        RunningPair.restoreQueue().submit(() -> {}).get(15, TimeUnit.SECONDS);
+        assertTrue(Lizzie.board.isEngineAlignmentPending());
+      } else {
+        awaitCondition(() -> !Lizzie.board.isEngineAlignmentPending(), game::toString, 15);
+      }
+      if (begins || meanwhile.equals("the user steps on")) {
+        awaitAnalyses(game, "A", before + 1);
+        game.awaitEverywhere(PairGame.shown());
+        return;
+      }
+      if (meanwhile.equals("the user pauses")) playNext(7, 7);
+      game.awaitEverywhere(PairGame.shown());
+      assertEquals(before, game.told("A", "kata-analyze").size());
+    }
+  }
+
+  @Test
+  void aStepAnalyzesAfterTheBoardSentAgainHasFailedAsWell(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      beginAStepThatWaits(game, "in", 1500L);
+      int before = game.told("A", "kata-analyze").size();
+      sendTheBoardAgain();
+      end(game, Lizzie.leelaz2, "dies");
+      RunningPair.restoreQueue().submit(() -> {}).get(15, TimeUnit.SECONDS);
+      SwingUtilities.invokeAndWait(() -> Lizzie.board.previousMove(true));
+      awaitAnalyses(game, "A", before + 1);
+      awaitCondition(() -> !Lizzie.board.isEngineAlignmentPending(), game::toString, 15);
+    }
+  }
+
+  /**
+   * An analysis runs, and a step over stones that were set up waits for the last engine. The
+   * returned file holds that one.
+   */
+  private static Path beginAStepThatWaits(PairGame game, String step, long limit)
+      throws Exception {
+    beginWithTwoStones(game);
+    BoardHistoryList record =
+        featurecat.lizzie.rules.SGFParser.parseSgf(
+            "(;SZ[19]KM[7.5];B[cc];W[dd];AB[ee][ff])", true);
+    while (record.next().isPresent()) {}
+    if (step.equals("in")) record.previous();
+    SwingUtilities.invokeAndWait(() -> Lizzie.board.setHistory(record));
+    pressAnalyze();
+    awaitAnalyses(game, "A", 1);
+    if (step.endsWith("idle")) SwingUtilities.invokeAndWait(Lizzie.leelaz::notPondering);
+    game.awaitEverywhere(PairGame.shown());
+    for (OrderedStartLeelaz each : game.created.values()) each.restoreTimeoutMillis = limit;
+    Leelaz last = Lizzie.leelaz2 == null ? Lizzie.leelaz : Lizzie.leelaz2;
+    Path hold = Files.createFile(GameGtpFixture.hold(game.directory, last.oriEnginename));
+    SwingUtilities.invokeAndWait(
+        () -> {
+          if (step.equals("in")) Lizzie.board.nextMove(true);
+          else Lizzie.board.previousMove(true);
+        });
+    assertTrue(Lizzie.board.isEngineAlignmentPending());
+    if (step.equals("in")) {
+      awaitCondition(() -> !Lizzie.leelaz.isPondering(), game::toString, 15);
+    }
+    return hold;
+  }
+
+  private static void sendTheBoardAgain() throws Exception {
+    SwingUtilities.invokeAndWait(
+        () -> assertTrue(Lizzie.board.resendCurrentPositionToPrimaryEngine()));
+  }
+
   @ParameterizedTest
   @CsvSource({"is unchanged, false", "dies, true", "is turned off, true", "has just died, true"})
   void aChoiceMadeForBothHoldsForThePrimaryAlone(
