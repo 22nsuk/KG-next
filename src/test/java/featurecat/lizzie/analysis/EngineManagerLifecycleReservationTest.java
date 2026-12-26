@@ -1829,6 +1829,124 @@ class EngineManagerLifecycleReservationTest {
   }
 
   /**
+   * The previous primary answers before the thread that asked it goes on, so the analysis it
+   * resumes is still in its queue. The secondary is not held then, and must not take it down. It
+   * also has the board again before the recovery goes on, and both analyze in the end.
+   */
+  @Test
+  void aRestoredPrimaryKeepsTheAnalysisThatWaitsInItsQueue(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.state.board.setHistory(new BoardHistoryList(BoardData.empty(19, 19)));
+      pair.state.board.sendsRootMoves = true;
+      Map<String, OrderedStartLeelaz> created = pair.orderStarts();
+      pair.replaceBoth("A", "B", "C");
+      Path log = Files.createFile(root.resolve("secondary.log"));
+      OrderedStartLeelaz secondary = created.get("C");
+      secondary.setEngineCommand(
+          pair.command.replace(pair.state.commandLog.toString(), log.toString()));
+      pair.choose("C", false);
+      OrderedStartLeelaz primary = created.get("A");
+      assertSame(primary, Lizzie.leelaz);
+      primary.isKatago = secondary.isKatago = false;
+      primary.Pondering();
+      // There is no primary from the failure until the previous one has answered.
+      HeldWriter asking = new HeldWriter(primary, "name", () -> Lizzie.leelaz == null);
+      asking.onHeld = () -> primary.onDetach = asking.mayGoOn::countDown;
+      pair.state.board.awaitsSecondaryRestore = true;
+
+      OrderedStartLeelaz started = created.get("B");
+      java.util.concurrent.FutureTask<Void> request =
+          new java.util.concurrent.FutureTask<>(
+              () -> {
+                pair.request("B", true);
+                return null;
+              });
+      new Thread(request).start();
+      try {
+        assertTrue(started.startRequested.await(10, TimeUnit.SECONDS));
+        synchronized (Lizzie.board) {
+          Lizzie.board.getHistory().add(moveNode(2, 2, Stone.BLACK, false, 1));
+        }
+        // A missing program would open the settings, and that stops the analysis.
+        started.setEngineCommand(
+            pair.command.substring(0, pair.command.indexOf(" -cp ")) + " -version");
+      } finally {
+        started.mayStart.countDown();
+        request.get(10, TimeUnit.SECONDS);
+      }
+
+      assertTrue(asking.held.await(10, TimeUnit.SECONDS));
+      assertTrue(asking.mayGoOn.await(10, TimeUnit.SECONDS), "the recovery did not end");
+      assertSame(primary, Lizzie.leelaz);
+      assertEquals(0, EngineManager.currentEngineNo);
+      assertSame(secondary, Lizzie.leelaz2);
+      // The primary gets the board from its recovery, and then once more with the secondary.
+      awaitCondition(
+          () -> pair.timesSent("play B C17") == 2,
+          () -> "the primary got the move " + pair.timesSent("play B C17") + " times");
+      for (Path sent : List.of(pair.state.commandLog, log)) {
+        awaitCondition(
+            () -> RunningPair.analyzesAfter(sent, "play B C17"),
+            () -> {
+              try {
+                return sent.getFileName() + " got " + Files.readAllLines(sent);
+              } catch (IOException failure) {
+                return failure.toString();
+              }
+            });
+      }
+      assertTrue(primary.isStarted() && primary.isLoaded());
+      assertFalse(asking.wentOnUnasked);
+    }
+  }
+
+  /** The writer of the primary is busy, so what the owner sends is still in its queue. */
+  @ParameterizedTest
+  @CsvSource({"the primary, 1", "both, 2", "neither any more, 2"})
+  void whatAnOwnerSendsIsCopiedToTheSecondaryOnlyIfItTakesIt(
+      String holds, int copies, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      pair.replaceBoth("A", "B");
+      pair.choose("B", false);
+      Leelaz primary = Lizzie.leelaz;
+      primary.sendCommand("komi 8.5");
+      awaitCondition(() -> pair.timesSent("komi 8.5") == 2);
+      HeldWriter busy = new HeldWriter(primary, "name", () -> true);
+      Thread writer = new Thread(() -> primary.sendCommand("name"));
+      writer.start();
+      Leelaz.LifecycleCompletionClaim owner = null;
+      try {
+        assertTrue(busy.held.await(10, TimeUnit.SECONDS));
+        owner =
+            primary.tryBeginLifecycleCompletion(
+                new Object(), holds.equals("both") ? Lizzie.leelaz2 : null);
+        assertNotNull(owner);
+        if (holds.equals("neither any more")) owner.abandonBeforeFence();
+        owner.runAsCompletionFenceOwner(
+            () -> {
+              primary.sendCommand("time_settings 0 7 1");
+              primary.syncKomiForCurrentGame(3.5);
+            });
+      } finally {
+        busy.mayGoOn.countDown();
+        writer.join();
+      }
+      for (String command : List.of("time_settings 0 7 1", "komi 3.5")) {
+        awaitCondition(
+            () -> pair.timesSent(command) >= copies,
+            () -> command + " was sent " + pair.timesSent(command) + " times");
+      }
+      owner.abandonBeforeFence();
+      primary.sendCommand("komi 4.5");
+      awaitCondition(() -> pair.timesSent("komi 4.5") == 2);
+      assertEquals(copies, pair.timesSent("time_settings 0 7 1"));
+      assertEquals(copies, pair.timesSent("komi 3.5"));
+      assertFalse(busy.wentOnUnasked);
+    }
+  }
+
+  /**
    * The primary has got the move with the board of the start, and keeps it. A failure after the
    * check also ends whichever engine answered last, so no engine is asked for anything then.
    */
@@ -13745,6 +13863,62 @@ class EngineManagerLifecycleReservationTest {
     Leelaz create(EngineData entry) throws IOException;
   }
 
+  /**
+   * Holds the thread that has written a command, and with it the commands after that one. The
+   * engine gets what comes before only together with that command, so the thread that reads its
+   * replies has nothing to do and does not write the command itself. Not for a command that changes
+   * the board: its writer also keeps others from adding commands.
+   */
+  private static final class HeldWriter extends java.io.FilterOutputStream {
+    private final CountDownLatch held = new CountDownLatch(1);
+    private final CountDownLatch mayGoOn = new CountDownLatch(1);
+    private final String command;
+    private final java.util.function.BooleanSupplier begins;
+    private volatile Runnable onHeld = () -> {};
+    private volatile boolean wentOnUnasked;
+    private final ByteArrayOutputStream unsent = new ByteArrayOutputStream();
+
+    private HeldWriter(Leelaz engine, String command, java.util.function.BooleanSupplier begins)
+        throws Exception {
+      super(processOf(engine).getOutputStream());
+      this.command = command;
+      this.begins = begins;
+      awaitCondition(
+          () -> {
+            try {
+              engine.installCommandOutputForTest(this);
+              return true;
+            } catch (IllegalStateException stillWriting) {
+              return false;
+            }
+          });
+    }
+
+    @Override
+    public void write(int value) {
+      unsent.write(value);
+    }
+
+    @Override
+    public void flush() throws IOException {
+      boolean waits = held.getCount() > 0 && begins.getAsBoolean();
+      String last = unsent.toString(StandardCharsets.UTF_8).lines().reduce("", (a, b) -> b);
+      if (waits && !last.replaceFirst("^\\d+ ", "").equals(command)) return;
+      if (waits) onHeld.run();
+      unsent.writeTo(out);
+      unsent.reset();
+      out.flush();
+      if (!waits) return;
+      held.countDown();
+      try {
+        wentOnUnasked = !mayGoOn.await(10, TimeUnit.SECONDS);
+      } catch (InterruptedException interrupted) {
+        wentOnUnasked = true;
+        Thread.currentThread().interrupt();
+      }
+    }
+  }
+
   /** Starts only when the test lets it, and tells when its start has queued its commands. */
   private static final class OrderedStartLeelaz extends Leelaz {
     private final CountDownLatch startCommandsSent = new CountDownLatch(1);
@@ -15431,6 +15605,24 @@ class EngineManagerLifecycleReservationTest {
 
     /** Whether a start gives its engines the moves, and not only this record of them. */
     private boolean sendsRootMoves;
+
+    /** Whether the thread that has both engines restored goes on only after the secondary. */
+    private boolean awaitsSecondaryRestore;
+
+    @Override
+    public synchronized void resendMoveToEachEngine(
+        Leelaz primary, Leelaz secondary, java.util.function.Consumer<Boolean> settled) {
+      super.resendMoveToEachEngine(primary, secondary, settled);
+      if (!awaitsSecondaryRestore) return;
+      try {
+        java.util.concurrent.Future<?> restored = RunningPair.restoreQueue().submit(() -> {});
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        // The restore needs this board, which the caller holds as well.
+        while (!restored.isDone() && System.nanoTime() < deadline) wait(5L);
+      } catch (Exception failure) {
+        throw new AssertionError(failure);
+      }
+    }
 
     @Override
     public void clear(boolean isEngineGame) {
