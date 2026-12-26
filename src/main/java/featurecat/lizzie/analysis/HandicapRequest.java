@@ -190,19 +190,27 @@ public final class HandicapRequest implements Runnable, Leelaz.CommandSendFailur
     primary.beginMissedMoveRestore();
     Lizzie.board.resendMoveToSecondary(
         secondary,
-        confirmed ->
-            SwingUtilities.invokeLater(
-                () -> {
-                  try {
-                    // First, as the secondary gets a copy of what the primary is asked next.
-                    if (!confirmed && !isSwitching(false)) {
-                      EngineManager.turnOffSecondaryWithoutBoard(secondary, incarnation);
-                    }
-                  } finally {
-                    primary.endMissedMoveRestore(true);
+        confirmed -> {
+          // Seen at once as well, as the change may be over by the time of the event.
+          boolean hasOrGetsIt = confirmed || isInAChange(secondary);
+          SwingUtilities.invokeLater(
+              () -> {
+                try {
+                  // First, as the secondary gets a copy of what the primary is asked next.
+                  if (!hasOrGetsIt && !isInAChange(secondary)) {
+                    EngineManager.turnOffSecondaryWithoutBoard(secondary, incarnation);
                   }
-                  then.run();
-                }));
+                } finally {
+                  primary.endMissedMoveRestore(true);
+                }
+                then.run();
+              });
+        });
+  }
+
+  /** Not a refusal then: the change of either engine sends the board to it, or replaces it. */
+  private static boolean isInAChange(Leelaz secondary) {
+    return secondary.isHeldByAnEngineChange() || isSwitching(false);
   }
 
   private static boolean isSwitching(boolean main) {
