@@ -207,7 +207,12 @@ public final class GameGtpFixture {
           switch (words[0]) {
             case "name" -> " " + program;
             case "version" -> " 1.18.2";
-            case "kata-get-param" -> words[1].equals("analysisWideRootNoise") ? " " + breadth : "";
+            case "kata-get-param" ->
+                switch (words[1]) {
+                  case "analysisWideRootNoise" -> " " + breadth;
+                  case "playoutDoublingAdvantage" -> " " + advantage;
+                  default -> "";
+                };
             case "kata-get-param-state" -> {
               String value = words[1].equals("analysisWideRootNoise") ? breadth : advantage;
               yield " {\"value\":" + value + ",\"configuredValue\":\"" + value + "\"}";
