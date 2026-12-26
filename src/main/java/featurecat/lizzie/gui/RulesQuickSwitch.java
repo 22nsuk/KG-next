@@ -39,7 +39,7 @@ final class RulesQuickSwitch implements RulesQuickMenu.Actions {
   }
 
   JPopupMenu menu() {
-    boolean handicap = game.getHandicap() > 0;
+    boolean handicap = LizzieFrame.isHandicapGame(game);
     return RulesQuickMenu.build(strings,
         RulePreset.current(engine.currentConfirmedRules(), game.getKomi(), handicap),
         handicap, this);
