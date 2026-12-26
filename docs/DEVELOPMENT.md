@@ -169,11 +169,12 @@ powershell -ExecutionPolicy Bypass -File scripts/run_local_ci.ps1 -Profile All -
 `whole_class` 保留整类执行（包括未列为强制成功的其他用例），部分方法选择由强制用例名生成。
 参数化用例的每次 invocation 仍分别核验；`DESKTOP_RACE_METHODS` 单独决定需要追加重复的边界。
 
-CI 用 `--part`（PowerShell 为 `-Part`）把 `java` 和 `desktop` 各分成两个 job；不指定时执行整组。
-`java` 分为 `engine`（`JAVA_ENGINE_PACKAGES` 列出的包）和 `rest`（其余全部类以及所有 `*IT`），
+CI 用 `--part`（PowerShell 为 `-Part`）把 `java` 分成三个 job、`desktop` 分成两个 job；不指定时执行整组。
+`java` 分为 `engine`（`JAVA_ENGINE_PACKAGES` 列出的包）、`lifecycle`（其中耗时最长的 `JAVA_LIFECYCLE_CLASS` 一个类）
+和 `rest`（其余全部类以及所有 `*IT`），
 `desktop` 分为 `races`（`DESKTOP_RACE_METHODS` 中的类）和 `rest`（其余已登记的类）。
 新测试类不在列表中时自动归入 `rest`，无需登记。`java` 的每个部分结束时还会把报告与测试源码对照，
-缺少本部分的类或出现另一部分的类都会失败。例如：
+缺少本部分的类或出现其他部分的类都会失败。例如：
 
 ```bash
 bash scripts/run_local_ci.sh --profile portable --group java --part engine --summary-dir target/local-ci/portable-java-engine
@@ -341,7 +342,7 @@ release workflow/checklist identity、macOS signing security 以及 publisher/wo
 Linux/Xvfb 与原生 Windows 两个 matrix leg。
 Windows 脚本 job 依次运行 `windows/repository` 与 `windows/scripts`，摘要独立上传。
 两平台 Java job 保留全量测试、`LoggingProviderSmokeIT`、shaded JAR 和 JaCoCo（报告保留 7 天）；
-验证成功但 coverage artifact 缺失仍失败。两者各分 `engine` 与 `rest` 两个 matrix leg，artifact 名以 leg 名结尾，
+验证成功但 coverage artifact 缺失仍失败。两者各分 `engine`、`lifecycle` 与 `rest` 三个 matrix leg，artifact 名以 leg 名结尾，
 每份 coverage 报告只反映本 leg 的测试。`java-linux` 的 job 日志已有 Maven 列出的失败用例，
 失败时另外上传 `java-linux-test-reports-<leg>`（surefire/failsafe 报告，保留 14 天），保留堆栈和用例输出。单独执行的 desktop/races、engine-process、
 Java 17、macOS clipboard、Fox、B11、native move-focus 和 `run_acceptance.py` UI/实引擎验收只保留
@@ -401,7 +402,7 @@ Ubuntu runner，也不能代替 macOS 签名、公证与多平台发布资产审
 
 ### Windows Java 停滞取证
 
-`java-windows` 的两个 leg 都使用 `scripts/run_windows_ci_diagnostics.ps1 -Part <leg>` 包裹各自的 Java 检查，
+`java-windows` 的三个 leg 都使用 `scripts/run_windows_ci_diagnostics.ps1 -Part <leg>` 包裹各自的 Java 检查，
 不重试失败用例，也不把抓栈成功视为测试通过。job 上限仍为 30 分钟：第一步记录
 27 分钟的绝对截止时间，监督器取它与自身 23 分钟预算的较早值，运行步骤另设
 25 分钟上限，为摘要与 artifact 上传留出时间。

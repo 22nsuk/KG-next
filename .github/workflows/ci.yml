@@ -136,13 +136,15 @@ jobs:
     needs: repository-checks
     if: ${{ needs.repository-checks.outputs.acceptance_required == 'true' }}
     name: java-linux (${{ matrix.part }})
-    # Two jobs share the tests: run_local_ci.py's GROUP_PARTS says what each part runs.
+    # Three jobs share the tests: run_local_ci.py's GROUP_PARTS says what each part runs.
     strategy:
       fail-fast: false
       matrix:
         include:
           - part: engine
             maven-cache: ci-java-engine-linux
+          - part: lifecycle
+            maven-cache: ci-java-lifecycle-linux
           # Release builds start from this part's Maven cache, so its name stays ci-java-linux.
           - part: rest
             maven-cache: ci-java-linux
@@ -173,7 +175,7 @@ jobs:
           path: target/local-ci/portable-java
           retention-days: 14
           if-no-files-found: warn
-      # Each report covers its own part. With both jacoco.exec files, jacoco:merge gives the whole.
+      # Each report covers its own part. With every part's jacoco.exec, jacoco:merge gives the whole.
       - name: Keep the coverage data with its report
         run: cp target/jacoco.exec target/site/jacoco/
       - name: Upload JaCoCo coverage report
@@ -233,13 +235,15 @@ jobs:
     needs: repository-checks
     if: ${{ needs.repository-checks.outputs.acceptance_required == 'true' }}
     name: java-windows (${{ matrix.part }})
-    # The same two parts as java-linux.
+    # The same three parts as java-linux.
     strategy:
       fail-fast: false
       matrix:
         include:
           - part: engine
             maven-cache: ci-java-engine-windows
+          - part: lifecycle
+            maven-cache: ci-java-lifecycle-windows
           # Release builds start from this part's Maven cache, so its name stays ci-java-windows.
           - part: rest
             maven-cache: ci-java-windows
