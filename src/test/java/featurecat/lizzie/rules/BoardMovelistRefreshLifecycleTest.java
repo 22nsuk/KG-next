@@ -178,6 +178,24 @@ class BoardMovelistRefreshLifecycleTest {
     }
   }
 
+  @Test
+  void onlineReplacementUpdatesItsOwnMovesAfterStoppingTheOldUpdate() throws Exception {
+    try (RulesLayerTestHarness harness = RulesLayerTestHarness.open();
+        TrackingBoard board = trackingBoard(twoNodeHistory())) {
+      Lizzie.board = board;
+      board.blockFirstUpdate = true;
+      board.setMovelistAll();
+      assertTrue(board.firstUpdate.await(5, TimeUnit.SECONDS));
+
+      board.replaceOnlineHistory(twoNodeHistory(), current -> true);
+      board.releaseFirstUpdate.countDown();
+
+      board.awaitWorkers();
+      assertEquals(3, board.updates.get(), "one move of the old record and both of the new one");
+      assertNull(board.failure.get());
+    }
+  }
+
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void historyReplacementRetiresActiveAndWaitingCompletionsButKeepsTheNewRequest(
