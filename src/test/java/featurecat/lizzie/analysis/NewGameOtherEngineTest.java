@@ -24,6 +24,8 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
@@ -59,6 +61,7 @@ class NewGameOtherEngineTest {
     fillControls(LizzieFrame.toolbar, LizzieFrame.toolbar.getClass());
     fill(LizzieFrame.menu, Menu.class, "chkWRN", "txtWRN", "byoyomiTime");
     Lizzie.config.fastChange = true;
+    Lizzie.config.autoSavePlayedGame = true;
     Lizzie.config.extraMode = ExtraMode.Normal;
     Lizzie.config.persisted = new JSONObject().put("ui-persist", new JSONObject());
     Lizzie.config.uiConfig = new JSONObject();
@@ -257,12 +260,36 @@ class NewGameOtherEngineTest {
     await("the stones of the next game", () -> requests(current, request) == 2);
     current.replies(request, "D4 Q16 D16");
     assertTheHandicapGameBegins(mode);
+    SwingUtilities.invokeAndWait(frame::stopAiPlayingAndPolicy);
+    assertEquals(1, frame.savedGames);
+  }
+
+  /** An engine that reads nothing for a while would stop the whole program. */
+  @ParameterizedTest
+  @CsvSource({"genmove", "analysis"})
+  void theUserIsNotHeldUpWhileTheEngineDoesNotReadTheHandicapRequest(String mode)
+      throws Exception {
+    CountDownLatch reads = new CountDownLatch(1);
+    current.readsHandicapAfter = reads;
+    try {
+      pressOk(mode, current, "handicap");
+      await("the request", () -> current.handicapWriter != null);
+      CountDownLatch goesOn = new CountDownLatch(1);
+      SwingUtilities.invokeLater(goesOn::countDown);
+      assertTrue(goesOn.await(5, TimeUnit.SECONDS), "held up on " + current.handicapWriter);
+    } finally {
+      reads.countDown();
+    }
+    awaitHandicapRequest(current, "fixed_handicap 3");
+    current.replies("fixed_handicap 3", "D4 Q16 D16");
+    assertTheHandicapGameBegins(mode);
   }
 
   /** Nobody is told when the engine will not reply any more. */
   @ParameterizedTest(name = "{0}, {1}")
   @CsvSource({
     "genmove, the engine is gone", "analysis, the engine is gone",
+    "genmove, no engine", "analysis, no engine",
     "genmove, another engine", "analysis, another engine",
     "genmove, another record", "analysis, another record"
   })
@@ -274,8 +301,10 @@ class NewGameOtherEngineTest {
 
     SwingUtilities.invokeAndWait(
         () -> {
+          frame.countDownForHuman(1, 0, 0);
           switch (event) {
             case "the engine is gone" -> current.started = current.isLoaded = false;
+            case "no engine" -> Lizzie.setPrimaryEngine(null);
             case "another engine" -> Lizzie.engineManager.switchEngine(1, true);
             case "another record" ->
                 assertTrue(SGFParser.loadFromString("(;SZ[19]KM[7.5];B[aa];W[bb];B[cc])", false));
@@ -283,7 +312,9 @@ class NewGameOtherEngineTest {
           }
         });
 
-    assertTheGameEnds("3: ");
+    assertTheGameEnds(event.equals("the engine is gone") ? "3: " : "not started");
+    assertFalse(LizzieFrame.isShowingByoTime);
+    assertFalse(LizzieFrame.toolbar.isAutoPlay);
     if (!event.equals("another engine")) current.replies("fixed_handicap 3", "D4 Q16 D16");
     Thread.sleep(500);
     SwingUtilities.invokeAndWait(() -> {});
@@ -305,6 +336,7 @@ class NewGameOtherEngineTest {
           assertFalse(frame.allowPlaceStone);
           frame.stopAiPlayingAndPolicy();
           assertTrue(frame.allowPlaceStone);
+          assertEquals(0, frame.savedGames);
           Lizzie.board.place(9, 9);
         });
     assertEquals(1, movesOnTheBoard());
@@ -376,6 +408,7 @@ class NewGameOtherEngineTest {
     assertFalse(frame.isHumanGameStartPending());
     assertEquals(notice, frame.notice);
     assertEquals(1, frame.notices);
+    assertEquals(0, frame.savedGames);
     frame.notices = 0;
     assertFalse(Lizzie.board.hasStartStone);
     assertEquals(-1, lastIndexOf(current, "genmove"), current.commands::toString);
@@ -716,6 +749,12 @@ class NewGameOtherEngineTest {
     private NewAnaGameDialog analysisGame;
     private volatile int notices;
     private volatile String notice;
+    private volatile int savedGames;
+
+    @Override
+    public void autoSavePlayedGame() {
+      savedGames++;
+    }
 
     @Override
     protected NewGameDialog createNewGameDialog() {
@@ -729,6 +768,7 @@ class NewGameOtherEngineTest {
 
     @Override
     protected void showGameNotStarted() {
+      notice = "not started";
       notices++;
     }
 
@@ -825,6 +865,11 @@ class NewGameOtherEngineTest {
     private ExactSnapshotRestoreProtocolFixture.Transport transport;
     private volatile double breadth;
 
+    /** Until then the engine takes no request for stones, so its writer waits. */
+    private volatile CountDownLatch readsHandicapAfter;
+
+    private volatile String handicapWriter;
+
     private PlayingEngine() throws IOException {
       super("");
       width = height = oriWidth = oriHeight = 19;
@@ -856,7 +901,9 @@ class NewGameOtherEngineTest {
     }
 
     private void answers(String request, String mark, String reply) {
-      assertEquals(request, unanswered.get(0));
+      synchronized (transport) { // The engine may still be taking the request.
+        assertEquals(request, unanswered.get(0));
+      }
       answersNext(mark, " " + reply);
       while (!unanswered.isEmpty() && !thinksAbout(unanswered.get(0))) answersNext("=", "");
     }
@@ -886,6 +933,10 @@ class NewGameOtherEngineTest {
           this,
           true,
           command -> {
+            if (command.contains("_handicap") && readsHandicapAfter != null) {
+              handicapWriter = Thread.currentThread().getName();
+              readsHandicapAfter.await(20, TimeUnit.SECONDS);
+            }
             commands.add(command);
             // A switch asks an engine that runs for its name again.
             if (command.equals("name") && isLoaded) isCheckingName = false;

@@ -2999,7 +2999,7 @@ public class Leelaz {
     String command = (free ? "place_free_handicap " : "fixed_handicap ") + stones;
     boolean sent = false;
     try {
-      sent = sendCommandWithAdmission(command, false, null, request, request, false, binding);
+      sent = sendToProcess(command, request, request, binding);
     } finally {
       if (!sent) request.onSendFailure(null);
     }
@@ -13929,12 +13929,25 @@ public class Leelaz {
       boolean known = endGetCommandList && commandListBinding == binding;
       if (!(known ? commandLists.contains("clear_cache") : isKatago)) return;
     }
-    // A command that is bound to its process would otherwise be written on the event thread.
+    sendToProcess("clear_cache", null, null, binding);
+  }
+
+  /**
+   * Sends {@code command} to the process of {@code binding} alone. Without the deferral a command
+   * that is bound to its process would be written on the event thread, which an engine that reads
+   * nothing for a while would stop.
+   */
+  private boolean sendToProcess(
+      String command,
+      Runnable onResponse,
+      CommandSendFailureHandler onSendFailure,
+      ReaderStreamBinding binding) {
     boolean defer =
         SwingUtilities.isEventDispatchThread() && DEFER_COMMAND_TRANSPORT.get() == null;
     if (defer) DEFER_COMMAND_TRANSPORT.set(true);
     try {
-      sendCommandWithAdmission("clear_cache", false, null, null, false, binding);
+      return sendCommandWithAdmission(
+          command, false, null, onResponse, onSendFailure, false, binding);
     } finally {
       if (defer) DEFER_COMMAND_TRANSPORT.remove();
     }

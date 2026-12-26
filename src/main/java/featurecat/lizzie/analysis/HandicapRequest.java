@@ -13,7 +13,8 @@ import javax.swing.Timer;
 /**
  * The stones that a handicap game waits for. The engine puts them on its own board and names them
  * in its reply. The request ends once, on the event thread: with the game that begins, or without
- * it if the engine refuses, names no stones, or is not going to reply any more.
+ * it if the engine refuses, names no stones, or is not going to reply any more, or if the user has
+ * gone on with another engine or record.
  *
  * <p>The stones are on the board before the next reply is read. A change of the engines may have
  * sent the empty board behind the request, and sends another one if the board has changed by the
@@ -36,6 +37,9 @@ public final class HandicapRequest implements Runnable, Leelaz.CommandSendFailur
 
     /** There are no stones. {@code reason} is what the engine says, which may be nothing. */
     void ends(String reason);
+
+    /** Another engine or record has come in the meantime, so the engine is not to blame. */
+    void isOvertaken();
   }
 
   private final Leelaz engine;
@@ -63,7 +67,7 @@ public final class HandicapRequest implements Runnable, Leelaz.CommandSendFailur
         event -> {
           if (!game.waits()) game.isOver();
           else if (canStillBeUsed()) return;
-          else game.ends("");
+          else endWithoutStones("");
           look.stop();
         });
     look.start();
@@ -71,10 +75,20 @@ public final class HandicapRequest implements Runnable, Leelaz.CommandSendFailur
 
   /** The stones belong to the empty board that they were asked for. */
   private boolean canStillBeUsed() {
+    return isUnanswered() && isForThisEngineAndBoard();
+  }
+
+  private boolean isForThisEngineAndBoard() {
     return engine == Lizzie.leelaz
         && Lizzie.capturePrimaryEngineGeneration(engine) == primaryGeneration
-        && isUnanswered()
         && Lizzie.board.getHistory().getCurrentHistoryNode() == node;
+  }
+
+  private void endWithoutStones(String reason) {
+    // A switch may end the process before it brings the next one.
+    boolean isBeingReplaced = !isUnanswered() && isSwitching(true);
+    if (isForThisEngineAndBoard() && !isBeingReplaced) game.ends(reason);
+    else game.isOvertaken();
   }
 
   @Override
@@ -100,12 +114,6 @@ public final class HandicapRequest implements Runnable, Leelaz.CommandSendFailur
     SwingUtilities.invokeLater(() -> settle("", false));
   }
 
-  /** The end of the request does not depend on when the failure is told. */
-  @Override
-  public boolean mayBeToldLater() {
-    return true;
-  }
-
   private void settle(String reply, boolean placed) {
     if (engine.handicapRequest == this) engine.handicapRequest = null;
     if (placed) {
@@ -118,7 +126,7 @@ public final class HandicapRequest implements Runnable, Leelaz.CommandSendFailur
     }
     if (reply.startsWith("=")) AwaitedEngineMove.sendTheBoardAgain(engine);
     else AwaitedEngineMove.askAgainIfUnanswered();
-    if (game.waits()) game.ends(canStillBeUsed() ? Leelaz.gtpResponsePayload(reply) : "");
+    if (game.waits()) endWithoutStones(Leelaz.gtpResponsePayload(reply));
   }
 
   static List<int[]> stonesIn(String answer) {
@@ -151,7 +159,7 @@ public final class HandicapRequest implements Runnable, Leelaz.CommandSendFailur
       then.run();
       return;
     }
-    if (isSecondarySwitching()) {
+    if (isSwitching(false)) {
       Timer later = new Timer(50, event -> sendTheStonesToTheSecondary(primary, then));
       later.setRepeats(false);
       later.start();
@@ -166,10 +174,10 @@ public final class HandicapRequest implements Runnable, Leelaz.CommandSendFailur
         });
   }
 
-  private static boolean isSecondarySwitching() {
+  private static boolean isSwitching(boolean main) {
     EngineManager manager = Lizzie.engineManager;
     return manager != null
-        && manager.engineSwitchUiSnapshot(false).phase()
+        && manager.engineSwitchUiSnapshot(main).phase()
             == EngineManager.EngineSwitchUiPhase.SWITCHING;
   }
 }

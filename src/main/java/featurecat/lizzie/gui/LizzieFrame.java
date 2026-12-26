@@ -3064,10 +3064,13 @@ public class LizzieFrame extends JFrame {
     @Override
     public void ends(String reason) {
       stopAiPlayingAndPolicy();
-      // It leaves these when there is no engine any more.
-      isPlayingAgainstLeelaz = false;
-      isAnaPlayingAgainstLeelaz = false;
       showNoHandicapStones(stones, reason);
+    }
+
+    @Override
+    public void isOvertaken() {
+      stopAiPlayingAndPolicy();
+      showGameNotStarted();
     }
   }
 
@@ -14577,6 +14580,36 @@ public class LizzieFrame extends JFrame {
         () -> SgfSaveCoordinator.savePlayedGame(board, history, root, this::savedGameEditFailed));
   }
 
+  /** Gives back what the start of a game has taken from the user, as far as it needs no engine. */
+  private void endGameWithoutEngine() {
+    stopTimer();
+    Lizzie.engineManager.clearPlayingAgainstHumanEngineCountDown();
+    Lizzie.engineManager.stopCountDown();
+    isPlayingAgainstLeelaz = false;
+    if (isAnaPlayingAgainstLeelaz) {
+      isAnaPlayingAgainstLeelaz = false;
+      restoreWRN();
+      stopAutoPlay();
+    }
+    showBothColorsAgain();
+    Menu.requestBreadthAdmissionRefresh();
+    menu.toggleDoubleMenuGameStatus();
+  }
+
+  private void stopAutoPlay() {
+    toolbar.chkAutoPlay.setSelected(false);
+    toolbar.isAutoPlay = false;
+    toolbar.chkAutoPlayBlack.setSelected(false);
+    toolbar.chkAutoPlayWhite.setSelected(false);
+  }
+
+  private void showBothColorsAgain() {
+    toolbar.setChkShowBlack(true);
+    toolbar.setChkShowWhite(true);
+    menu.setChkShowBlack(true);
+    menu.setChkShowWhite(true);
+  }
+
   public boolean stopAiPlayingAndPolicy() {
     boolean wasHumanSlGame =
         Lizzie.frame.humanSlGame != null && !Lizzie.frame.humanSlGame.isFinished();
@@ -14590,6 +14623,8 @@ public class LizzieFrame extends JFrame {
     // A game that waits for its stones has told the engine of its start already.
     boolean awaitsStones = pendingHandicap != null;
     boolean starting = cancelPendingHumanGame() && !awaitsStones;
+    // Without its stones there is no game yet, and the board may show another record.
+    boolean hasGameToSave = Lizzie.config.autoSavePlayedGame && !awaitsStones;
     if (switching) {
       // Nothing of the game has reached the board or an engine yet.
       isPlayingAgainstLeelaz = false;
@@ -14600,6 +14635,7 @@ public class LizzieFrame extends JFrame {
       readBoard.invalidatePendingSyncAnalysisResume();
     }
     if (Lizzie.leelaz == null) {
+      if (awaitsStones) endGameWithoutEngine();
       return false;
     }
     Lizzie.leelaz.isGamePaused = false;
@@ -14625,7 +14661,7 @@ public class LizzieFrame extends JFrame {
       // between games and ReadBoard GMA.
       Lizzie.leelaz.restoreSearchLimits();
       if (!starting) Lizzie.leelaz.setGameStatus(false);
-      if (Lizzie.config.autoSavePlayedGame) autoSavePlayedGame();
+      if (hasGameToSave) autoSavePlayedGame();
       Lizzie.frame.isPlayingAgainstLeelaz = false;
       Lizzie.leelaz.isThinking = false;
       Menu.requestBreadthAdmissionRefresh();
@@ -14634,10 +14670,7 @@ public class LizzieFrame extends JFrame {
       if (Lizzie.config.isDoubleEngineMode()) {
         boardRenderer2.removeblock();
       }
-      toolbar.setChkShowBlack(true);
-      toolbar.setChkShowWhite(true);
-      menu.setChkShowBlack(true);
-      menu.setChkShowWhite(true);
+      showBothColorsAgain();
     }
     if (Lizzie.frame.isAnaPlayingAgainstLeelaz) {
       cancelPendingAnalysisGame();
@@ -14649,17 +14682,11 @@ public class LizzieFrame extends JFrame {
         this.isShowingHeatmap = false;
       }
       Lizzie.leelaz.setGameStatus(false);
-      if (Lizzie.config.autoSavePlayedGame) autoSavePlayedGame();
+      if (hasGameToSave) autoSavePlayedGame();
       Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
       restoreWRN();
-      LizzieFrame.toolbar.chkAutoPlay.setSelected(false);
-      LizzieFrame.toolbar.isAutoPlay = false;
-      LizzieFrame.toolbar.chkAutoPlayBlack.setSelected(false);
-      LizzieFrame.toolbar.chkAutoPlayWhite.setSelected(false);
-      toolbar.setChkShowBlack(true);
-      toolbar.setChkShowWhite(true);
-      menu.setChkShowBlack(true);
-      menu.setChkShowWhite(true);
+      stopAutoPlay();
+      showBothColorsAgain();
       Lizzie.leelaz.anaGameResignCount = 0;
       Lizzie.leelaz.notPondering();
       boardRenderer.removeblock();
