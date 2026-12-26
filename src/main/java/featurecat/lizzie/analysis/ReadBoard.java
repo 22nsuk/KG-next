@@ -2494,6 +2494,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
             remoteContext,
             lastMoveSource);
     BoardHistoryList rebuiltHistory = new BoardHistoryList(snapshotData);
+    rebuiltHistory.setStartsFromScreen();
     copySnapshotSetupMetadata(syncStartNode, rebuiltHistory.getCurrentHistoryNode());
     rebuiltHistory.setGameInfo(previousHistory.getGameInfo());
     return rebuiltHistory;

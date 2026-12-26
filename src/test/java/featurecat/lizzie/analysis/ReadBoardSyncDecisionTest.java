@@ -18,11 +18,14 @@ import featurecat.lizzie.rules.BoardData;
 import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.rules.BoardHistoryNode;
 import featurecat.lizzie.rules.BoardNodeKind;
+import featurecat.lizzie.rules.GroupInfo;
 import featurecat.lizzie.rules.Movelist;
 import featurecat.lizzie.rules.RulesLayerTestHarness;
 import featurecat.lizzie.rules.SGFParser;
+import featurecat.lizzie.rules.ScoreTally;
 import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.rules.Zobrist;
+import featurecat.lizzie.rules.extraMoveForTsumego;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Field;
@@ -32,13 +35,19 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.ResourceBundle;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.swing.SwingUtilities;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class ReadBoardSyncDecisionTest {
@@ -1976,6 +1985,293 @@ class ReadBoardSyncDecisionTest {
           harness.board.getHistory().getMainEnd().getData().isSnapshotNode(),
           "force rebuild should still rebuild to a SNAPSHOT root.");
     }
+  }
+
+  /** Rotating a board that only has stones in the start list sets it up from there. */
+  @ParameterizedTest
+  @ValueSource(strings = {"1", "3", "6", "1 2", "3 3", "6 6"})
+  void startStonesThatLeftTheScreenDoNotComeBackWithATransformation(String transforms)
+      throws Exception {
+    try (var ignored = RulesLayerTestHarness.open(BOARD_SIZE)) {
+      ReadBoard readBoard = recognizeBoardWithTwoStartStones();
+
+      showScreen(readBoard, stones());
+      assertArrayEquals(stones(), Lizzie.board.getData().stones);
+      transformBoard(transforms);
+
+      assertArrayEquals(stones(), Lizzie.board.getData().stones);
+      assertEquals(2, Lizzie.board.startStonelist.size());
+    }
+  }
+
+  /** The board turns on an empty screen. Then the screen shows the handicap where it was. */
+  @ParameterizedTest
+  @CsvSource({
+    "1, 2, White win1.5 points, pqw",
+    "3, 2, White win1.5 points, pqw",
+    "6, 0, Black win0.5 points, ABw",
+    "1 1, 2, White win1.5 points, abw",
+    "1 2, 2, White win1.5 points, abw",
+    "3 3, 2, White win1.5 points, abw",
+    "6 6, 2, White win1.5 points, abw"
+  })
+  void theHandicapStaysWhenTheBoardTurnsOnAnEmptyScreen(
+      String transforms, int handicap, String result, String nextGame) throws Exception {
+    ResourceBundle previousTexts = Lizzie.resourceBundle;
+    try (var ignored = RulesLayerTestHarness.open(BOARD_SIZE)) {
+      Lizzie.resourceBundle = ResourceBundle.getBundle("l10n.DisplayStrings", Locale.US);
+      ReadBoard readBoard = recognizeBoardWithHandicap();
+      showScreen(readBoard, stones("."));
+      transformBoard(transforms);
+      showScreen(readBoard, stones("ab"));
+      showScreen(readBoard, stones("abw"), HANDICAP_GAME.get('w'));
+      assertArrayEquals(stones("abw"), Lizzie.board.getData().stones);
+
+      assertEquals(handicap, handicapStones());
+      assertEquals(result, score("N", 0.5).result());
+      ArrayList<Movelist> moves = Lizzie.board.getMoveList();
+      Lizzie.board.clear(false);
+      Lizzie.board.setlist(moves);
+      assertArrayEquals(stones(nextGame), Lizzie.board.getData().stones);
+      // Clearing a scored board closes its score later on the event thread, with this config.
+      SwingUtilities.invokeAndWait(() -> {});
+    } finally {
+      Lizzie.resourceBundle = previousTexts;
+    }
+  }
+
+  private static void transformBoard(String transforms) {
+    for (String type : transforms.split(" ")) {
+      if (type.equals("6")) Lizzie.board.exchangeBlackWhite();
+      else Lizzie.board.SpinAndMirror(Integer.parseInt(type));
+    }
+  }
+
+  @Test
+  void theMovesAfterAnEmptyScreenTurnWithTheBoard() throws Exception {
+    try (var ignored = RulesLayerTestHarness.open(BOARD_SIZE)) {
+      ReadBoard readBoard = recognizeBoardWithHandicap();
+      showScreen(readBoard, stones("."));
+      showScreen(readBoard, stones("b"), HANDICAP_GAME.get('b'));
+      showScreen(readBoard, stones("bw"), HANDICAP_GAME.get('w'));
+
+      Lizzie.board.SpinAndMirror(1);
+
+      assertArrayEquals(
+          stones(placement(0, 2, Stone.BLACK), placement(2, 1, Stone.WHITE)),
+          Lizzie.board.getData().stones);
+      assertEquals(2, Lizzie.board.getHistory().getMoveNumber());
+    }
+  }
+
+  /** Leaving a trial and undoing or editing a position put a copy of the game on the board. */
+  @ParameterizedTest
+  @ValueSource(strings = {"trial", "undo", "edit"})
+  void startStonesThatLeftTheScreenDoNotComeBackInACopyOfTheGame(String how) throws Exception {
+    try (var ignored = RulesLayerTestHarness.open(BOARD_SIZE)) {
+      Board board = Lizzie.board;
+      showScreen(recognizeBoardWithHandicap(), stones("."));
+      BoardHistoryList read = board.getHistory();
+      if (how.equals("trial")) {
+        board.restoreGameState(board.captureGameState());
+      } else if (how.equals("undo")) {
+        board.saveListForEdit();
+        board.cleanedit();
+      } else {
+        read.add(
+            createFixtureData(
+                stones("c"), Optional.empty(), Stone.EMPTY, true, 0, BoardNodeKind.SNAPSHOT));
+        board.editMove(new int[] {2, 1}, false, true);
+      }
+      assertNotSame(read, board.getHistory());
+      assertStartList("ab");
+
+      board.SpinAndMirror(1);
+
+      assertArrayEquals(stones("."), board.getData().stones);
+      assertStartList("pq");
+    }
+  }
+
+  /**
+   * Black has the handicap stones a and b. Each word is a screen: the stones that it shows, or a
+   * dot for none. All of them are back before White plays w.
+   */
+  private static List<String> screensThatMissStartStones() {
+    return List.of(
+        ".", "b", ". .", ". ab .", "a b", "a . b", ". a", "a .", "abw . aw", ". abx", ". ax",
+        ". xc");
+  }
+
+  private static void playWhiteAfterTheHandicapIsBack(String screens) throws Exception {
+    ReadBoard readBoard = recognizeBoardWithHandicap();
+    for (String screen : screens.split(" ")) showScreen(readBoard, stones(screen));
+    showScreen(readBoard, stones("ab"));
+    showScreen(readBoard, stones("abw"), HANDICAP_GAME.get('w'));
+    assertArrayEquals(stones("ab"), Lizzie.board.getHistory().getStart().getData().stones);
+    assertArrayEquals(stones("abw"), Lizzie.board.getData().stones);
+  }
+
+  @ParameterizedTest
+  @MethodSource("screensThatMissStartStones")
+  void theScoreCountsTheHandicapThatTheScreenShowsAgain(String screens) throws Exception {
+    ResourceBundle previousTexts = Lizzie.resourceBundle;
+    try (var ignored = RulesLayerTestHarness.open(BOARD_SIZE)) {
+      Lizzie.resourceBundle = ResourceBundle.getBundle("l10n.DisplayStrings", Locale.US);
+      playWhiteAfterTheHandicapIsBack(screens);
+
+      // Black has two stones, White one and half a point: without the bonus Black would win.
+      assertEquals("White win1.5 points", score("N", 0.5).result());
+      assertEquals("White win0.5 points", score("N-1", 0.5).result());
+    } finally {
+      Lizzie.resourceBundle = previousTexts;
+    }
+  }
+
+  /** The dialog of a new game takes the list of moves to go on with the game on the board. */
+  @ParameterizedTest
+  @MethodSource("screensThatMissStartStones")
+  void aGameGoesOnWithTheStartStonesThatTheScreenShowsAgain(String screens) throws Exception {
+    try (var ignored = RulesLayerTestHarness.open(BOARD_SIZE)) {
+      playWhiteAfterTheHandicapIsBack(screens);
+
+      ArrayList<Movelist> moves = Lizzie.board.getMoveList();
+      Lizzie.board.clear(false);
+      Lizzie.board.setlist(moves);
+
+      assertArrayEquals(stones("abw"), Lizzie.board.getData().stones);
+    }
+  }
+
+  /** The stone is captured, or the screen misses it for the rest of the game. */
+  @ParameterizedTest
+  @ValueSource(strings = {"abx bxw", "abx bxw bxwc", "bw", "abxw . bxw", "abxw . bxwc"})
+  void theHandicapCountsAStartStoneThatIsNotOnTheScreen(String screens) throws Exception {
+    try (var ignored = RulesLayerTestHarness.open(BOARD_SIZE)) {
+      ReadBoard readBoard = recognizeBoardWithHandicap();
+      for (String screen : screens.split(" ")) showScreen(readBoard, stones(screen));
+
+      assertEquals(2, handicapStones());
+      assertStartList("ab");
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"clear", "record"})
+  void aGameThatTheUserStartsHasNoStartStonesOfTheLastOne(String how) throws Exception {
+    try (var ignored = RulesLayerTestHarness.open(BOARD_SIZE)) {
+      ReadBoard readBoard = recognizeBoardWithHandicap();
+      showScreen(readBoard, stones("."));
+      if (how.equals("clear")) Lizzie.board.clear(false);
+      else assertTrue(SGFParser.loadFromString("(;SZ[3])", false));
+
+      showScreen(readBoard, stones("ab"));
+
+      assertArrayEquals(stones("ab"), Lizzie.board.getData().stones);
+      assertStartList("");
+      assertEquals(0, handicapStones());
+    }
+  }
+
+  /**
+   * a and b are the handicap. White captures a with x and w, and c is one more black stone. The
+   * handicap is on p and q after a turn, and is A and B after the colors were exchanged.
+   */
+  private static final Map<Character, Placement> HANDICAP_GAME =
+      Map.of(
+          'a', placement(0, 0, Stone.BLACK),
+          'b', placement(2, 2, Stone.BLACK),
+          'c', placement(2, 1, Stone.BLACK),
+          'w', placement(1, 0, Stone.WHITE),
+          'x', placement(0, 1, Stone.WHITE),
+          'p', placement(2, 0, Stone.BLACK),
+          'q', placement(0, 2, Stone.BLACK),
+          'A', placement(0, 0, Stone.WHITE),
+          'B', placement(2, 2, Stone.WHITE));
+
+  private static Stone[] stones(String screen) {
+    return stones(
+        screen.chars().filter(name -> name != '.')
+            .mapToObj(name -> HANDICAP_GAME.get((char) name)).toArray(Placement[]::new));
+  }
+
+  private static ReadBoard recognizeBoardWithHandicap() throws Exception {
+    return recognizeBoardWithStartStones(HANDICAP_GAME.get('a'), HANDICAP_GAME.get('b'));
+  }
+
+  private static void assertStartList(String expected) {
+    StringBuilder names = new StringBuilder();
+    for (Movelist stone : Lizzie.board.startStonelist) {
+      HANDICAP_GAME.forEach(
+          (name, each) -> {
+            if (each.x == stone.x && each.y == stone.y && each.color.isBlack() == stone.isblack) {
+              names.append(name);
+            }
+          });
+    }
+    assertEquals(expected, names.toString());
+    assertEquals(expected.length(), Lizzie.board.startStonelist.size());
+  }
+
+  private static int handicapStones() {
+    return Lizzie.board.countHandicapStones(Lizzie.board.getHistory().getCurrentHistoryNode());
+  }
+
+  /** The count that the score window shows, and that a confirmation writes into the game. */
+  private static ScoreTally score(String handicapBonus, double komi) throws Exception {
+    Lizzie.leelaz.recentRulesLine = "= {\"whiteHandicapBonus\":\"" + handicapBonus + "\"}";
+    Lizzie.board.getHistory().getGameInfo().setKomiNoMenu(komi);
+    Lizzie.board.countPoints();
+    Method tally = Board.class.getDeclaredMethod("tally", GroupInfo.class);
+    tally.setAccessible(true);
+    return (ScoreTally) tally.invoke(Lizzie.board, Lizzie.board.boardGroupInfo);
+  }
+
+  /** Black at 0,0 and White at 1,0 are set up like a life-and-death problem before the start. */
+  private static ReadBoard recognizeBoardWithTwoStartStones() throws Exception {
+    return recognizeBoardWithStartStones(
+        placement(0, 0, Stone.BLACK), placement(1, 0, Stone.WHITE));
+  }
+
+  private static ReadBoard recognizeBoardWithStartStones(Placement... setup) throws Exception {
+    ReadBoard readBoard = allocate(ReadBoard.class);
+    setField(readBoard, "conflictTracker", new SyncConflictTracker());
+    setField(readBoard, "historyJumpTracker", new SyncHistoryJumpTracker());
+    setField(readBoard, "localNavigationTracker", new SyncLocalNavigationTracker());
+    setField(readBoard, "tempcount", new ArrayList<Integer>());
+    readBoard.firstSync = true;
+    Lizzie.frame.readBoard = readBoard;
+    Zobrist zobrist = new Zobrist();
+    List<extraMoveForTsumego> added = new ArrayList<>();
+    for (Placement each : setup) {
+      zobrist.toggleStone(each.x, each.y, each.color);
+      extraMoveForTsumego stone = new extraMoveForTsumego();
+      stone.x = each.x;
+      stone.y = each.y;
+      stone.color = each.color;
+      added.add(stone);
+    }
+    Lizzie.board.flattenWithCondition(stones(setup), zobrist, true, added, 0);
+    assertEquals(setup.length, Lizzie.board.startStonelist.size());
+    readBoard.parseLine("start 3 3");
+    return readBoard;
+  }
+
+  private static void showScreen(ReadBoard readBoard, Stone[] stones) throws Exception {
+    showScreen(readBoard, snapshot(stones, Optional.empty(), Stone.EMPTY));
+  }
+
+  private static void showScreen(ReadBoard readBoard, Stone[] stones, Placement lastMove)
+      throws Exception {
+    int[] point = {lastMove.x, lastMove.y};
+    showScreen(readBoard, snapshot(stones, Optional.of(point), lastMove.color));
+  }
+
+  private static void showScreen(ReadBoard readBoard, int[] snapshot) throws Exception {
+    ArrayList<Integer> codes = new ArrayList<>();
+    for (int code : snapshot) codes.add(code);
+    setField(readBoard, "tempcount", codes);
+    invokeSyncBoardStones(readBoard);
   }
 
   @Test
