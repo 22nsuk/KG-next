@@ -239,6 +239,7 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
       if (!accepts()) return false;
       current = null;
       notAnswered();
+      engine.bringSecondaryTo(color, null);
       return true;
     }
   }
@@ -249,7 +250,10 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
       if (!accepts()) return false;
       // Before the user can move again, which makes the next request.
       notAnswered();
-      if (move.toLowerCase().startsWith("pass")) board.pass();
+      boolean pass = move.toLowerCase().startsWith("pass");
+      // Also before the user can move again, so that it is told the moves in their order.
+      if (pass || Board.asCoordinates(move).isPresent()) engine.bringSecondaryTo(color, move);
+      if (pass) board.pass();
       else if (Board.asCoordinates(move).isPresent()) board.place(move);
       return true;
     }
