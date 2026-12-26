@@ -444,6 +444,8 @@ public class EngineManager {
     private volatile boolean gameWasActiveBeforeTerminal;
     private volatile boolean gameWasStartingBeforeTerminal;
     private volatile boolean gameHadUnfinishedWork;
+    /** The engine in front was not told the move that ended the game. */
+    volatile boolean frontLacksLastMove;
     private volatile Throwable terminalFailure;
     private volatile boolean externalTerminalOwner;
     private volatile long inactiveEpoch = -1L;
@@ -1978,8 +1980,12 @@ public class EngineManager {
           if (pendingEngineGameSave != save || save.saved) return;
           if (save.ownsCurrentHistory() && Lizzie.frame != null) {
             Lizzie.frame.addInput(true);
+            Leelaz mover = Lizzie.leelaz;
             changeEngIcoForEndPk();
+            // The other engine was not told the move that ended the game.
+            if (Lizzie.leelaz != mover) save.stopClaim.transaction.frontLacksLastMove = true;
           }
+          save.stopClaim.transaction.retirementCompleted.thenRun(() -> sendEndedEngineGame(save));
           save.diagnosticVisibility.logFailure(
               ENGINE_LOG, "Completed engine game could not be saved", save.lastTarget, failure);
           showEngineGameSaveFailure(save.lastTarget, failure);
@@ -2027,6 +2033,7 @@ public class EngineManager {
     }
     if (!continued) {
       restoreUiAfterEngineGameStartAbort(finishedGameUi, null);
+      sendEndedEngineGame(save);
       return;
     }
 
@@ -2044,6 +2051,8 @@ public class EngineManager {
         Lizzie.frame.addInput(true);
         changeEngIcoForEndPk();
       }
+      // The next game of a match would have brought its own board.
+      sendEndedEngineGame(save);
       String message = save.completionMessage;
       if (save.sgfPath != null) {
         message += "," + resourceBundle.getString("EngineGameInfo.engineGameEndHintKifuPos")
@@ -2054,6 +2063,14 @@ public class EngineManager {
     } finally {
       ENGINE_GAME_UI_MUTATION_LOCK.unlock();
     }
+  }
+
+  private static void sendEndedEngineGame(PendingEngineGameSave save) {
+    EngineGameOwnerTransaction game = save.stopClaim.transaction;
+    if (!game.frontLacksLastMove) return;
+    game.frontLacksLastMove = false;
+    EngineGameParameterSession.whenEnginesAreReleased(
+        game, () -> save.board.sendEndedEngineGame(save.history));
   }
 
   private String engineGameCompletionMessage(
@@ -8247,7 +8264,7 @@ public class EngineManager {
     if (!(ownerToken instanceof EngineGameOwnerTransaction owner)) return;
     EngineGameParameterSession parameters = owner.parameters;
     if (parameters != null) {
-      owner.retirementCompleted.thenRun(parameters::restoreAsync);
+      parameters.restoreAfterRetirement(owner.retirementCompleted);
     }
   }
 

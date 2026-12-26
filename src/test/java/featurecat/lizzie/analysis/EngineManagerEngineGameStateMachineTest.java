@@ -6533,10 +6533,8 @@ class EngineManagerEngineGameStateMachineTest {
     assertEquals("", white.commandText());
   }
 
-  /** The game is decided, whatever its engine answers to its own last move. */
-  @ParameterizedTest
-  @ValueSource(strings = {"=", "?"})
-  void exactAnalysisDoublePassUsesSingleTerminalOwnerAndPreservesTerminalReason(String answer)
+  @Test
+  void exactAnalysisDoublePassUsesSingleTerminalOwnerAndPreservesTerminalReason()
       throws Exception {
     RecordingBoard board = recordingBoard();
     Lizzie.board = board;
@@ -6553,27 +6551,22 @@ class EngineManagerEngineGameStateMachineTest {
             white, white.currentEngineIncarnation());
     white.setBestMovesForEngineGameTest(List.of(move("pass", 10_000, 60.0)));
 
-    white.notifyAutoPkForEngineGameTest(true, context);
-
-    assertEquals(EngineManager.EngineGamePhase.ACTIVE, transaction.phase());
-    int last = commandIdFor(white.commandText(), "play W pass");
     assertSame(
         manager.stopAfterComment,
         assertThrows(
             AssertionError.class,
-            () -> white.processCommandResponseLineForTest(answer + last)));
+            () -> white.notifyAutoPkForEngineGameTest(true, context)));
 
-    assertEquals(1, white.commandText().lines().count());
-    assertEquals("", black.commandText());
     assertTrue(white.doublePass);
     assertTrue(white.resigned);
     assertEquals(2, board.getHistory().getMoveNumber());
     assertEquals(EngineManager.EngineGamePhase.CANCELLED, transaction.phase());
+    assertEquals("", white.commandText());
+    assertTrue(transaction.frontLacksLastMove, "White was not told its pass");
   }
 
-  @ParameterizedTest
-  @ValueSource(strings = {"=", "?"})
-  void exactAnalysisLastNoCapturePointTerminatesOnceItsEngineHasTheMove(String answer)
+  @Test
+  void exactAnalysisLastNoCapturePointTerminatesWithoutSendingPostMoveCommands()
       throws Exception {
     RecordingBoard board = recordingBoard();
     Lizzie.board = board;
@@ -6591,23 +6584,19 @@ class EngineManagerEngineGameStateMachineTest {
     black.setBestMovesForEngineGameTest(
         List.of(move(Board.convertCoordinatesToName(3, 3), 10_000, 60.0)));
 
-    black.notifyAutoPkForEngineGameTest(true, context);
-
-    assertEquals(EngineManager.EngineGamePhase.ACTIVE, transaction.phase());
-    int last =
-        commandIdFor(black.commandText(), "play B " + Board.convertCoordinatesToName(3, 3));
     assertSame(
         manager.stopAfterComment,
         assertThrows(
             AssertionError.class,
-            () -> black.processCommandResponseLineForTest(answer + last)));
+            () -> black.notifyAutoPkForEngineGameTest(true, context)));
 
     assertTrue(black.outOfMoveNum);
     assertTrue(black.resigned);
     assertEquals(1, board.getHistory().getMoveNumber());
     assertEquals(EngineManager.EngineGamePhase.CANCELLED, transaction.phase());
-    assertEquals(1, black.commandText().lines().count());
+    assertEquals("", black.commandText());
     assertEquals("", white.commandText());
+    assertTrue(transaction.frontLacksLastMove, "Black was not told its move");
   }
 
   @Test

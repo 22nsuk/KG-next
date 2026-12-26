@@ -171,6 +171,40 @@ public class Board {
     advanceContextRevision();
   }
 
+  /**
+   * The engine in front was not told the move that ended an engine game. Until it has confirmed the
+   * board, each step through the game sends all of it as well, instead of a play or an undo.
+   */
+  public void sendEndedEngineGame(BoardHistoryList ended) {
+    HISTORY_RESTORE_EXECUTOR.execute(
+        () -> {
+          HistoryNavigationRestore restore = null;
+          try {
+            restore = prepareEndedEngineGame(ended);
+            if (restore != null && !restore.execute()) restore.applySuccessfulDisposition();
+          } catch (RuntimeException failure) {
+            // A step that came in between sends the board itself.
+            if (restore != null && restore.positionRestore.wasReplaced()) return;
+            SwingUtilities.invokeLater(() -> showHistoryRestoreFailure(failure));
+          }
+        });
+  }
+
+  private synchronized HistoryNavigationRestore prepareEndedEngineGame(BoardHistoryList ended) {
+    if (Lizzie.board != this || history != ended || engineGamePlaying()) return null;
+    // A restore that is at work would fail if this one replaced its board.
+    if (Lizzie.leelaz != null
+        && Lizzie.leelaz.runAfterRestores(() -> sendEndedEngineGame(ended))) return null;
+    if (!isEngineAlignmentPending()) pendingAlignment = new PendingAlignment(history, true, null);
+    // Stones that a game without captures left without liberties cannot be sent.
+    if (history.getData().retainsUncapturedStones() || !shouldRestoreAfterNavigation(false)) {
+      return null;
+    }
+    // The end of the game has stopped the analysis. It only goes on for a user who has moved on.
+    boolean moved = history.getCurrentHistoryNode() != history.getMainEnd();
+    return prepareHistoryNavigationRestore(false, moved);
+  }
+
   public synchronized boolean isEngineAlignmentPending() {
     return isEngineAlignmentPendingForHistory(history);
   }

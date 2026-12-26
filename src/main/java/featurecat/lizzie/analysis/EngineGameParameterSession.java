@@ -105,6 +105,7 @@ public final class EngineGameParameterSession {
 
   private final AtomicBoolean restoreClaimed = new AtomicBoolean();
   private final CompletableFuture<Void> restored = new CompletableFuture<>();
+  private volatile boolean stopped;
 
   /** Replaced under this monitor; admission reads the immutable snapshot without taking it. */
   private volatile List<Original> originals = List.of();
@@ -187,6 +188,26 @@ public final class EngineGameParameterSession {
       session.restoreAsync();
     } else {
       session.restoreOnce();
+    }
+  }
+
+  /** A stopped batch, whose last game may still have to be saved. */
+  void restoreAfterRetirement(CompletableFuture<Void> retired) {
+    stopped = true;
+    retired.thenRun(this::restoreAsync);
+  }
+
+  /**
+   * Runs {@code next} once a retired game's engines take ordinary commands. If the batch has ended,
+   * that is after the restore, which drops those that come in the meantime.
+   */
+  static void whenEnginesAreReleased(EngineGameOwnerTransaction transaction, Runnable next) {
+    EngineGameParameterSession session = transaction.parameters;
+    if (session != null
+        && (session.stopped || Lizzie.engineGame.current() instanceof EngineGameSnapshot.Idle)) {
+      session.restored.thenRun(next);
+    } else {
+      next.run();
     }
   }
 

@@ -74,6 +74,11 @@ public final class GameGtpFixture {
     return directory.resolve(name + ".refusal");
   }
 
+  /** While this file exists, the game is over for the engine after a pass: it refuses another. */
+  static Path refusedPass(Path directory, String name) {
+    return directory.resolve(name + ".refusedPass");
+  }
+
   /** While this file exists, the engine carries out nothing but requests for a move. */
   static Path hold(Path directory, String name) {
     return directory.resolve(name + ".hold");
@@ -154,6 +159,14 @@ public final class GameGtpFixture {
         continue;
       }
       while (Files.exists(hold(directory, name))) Thread.sleep(5L);
+      if (command.startsWith("play ")
+          && words[2].equalsIgnoreCase("pass")
+          && "pass".equalsIgnoreCase(moves.peek())
+          && Files.exists(refusedPass(directory, name))) {
+        out.print("?" + id + " the game is over\n\n");
+        out.flush();
+        continue;
+      }
       switch (words[0]) {
         case "clear_board", "boardsize" -> clear();
         case "play" -> play(words[2].toUpperCase(), words[1].toUpperCase());

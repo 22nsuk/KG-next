@@ -9698,21 +9698,21 @@ public class Leelaz {
           played = true;
           playNow = false;
         });
-    String color = blackParticipant ? "B" : "W";
-    String move = pass ? "pass" : chosen.coordinate;
     if (doublePassNow) {
-      playLastEngineGameAnalysisMove(
-          color, move, postMove, game.participantIndex, AnalysisGameTerminal.DOUBLE_PASS);
+      finishExactEngineGameAnalysis(
+          postMove, game.participantIndex, AnalysisGameTerminal.DOUBLE_PASS);
       return;
     }
     if (EngineManager.isExactEngineGameBoardFull(postMove)) {
-      playLastEngineGameAnalysisMove(
-          color, move, postMove, game.participantIndex, AnalysisGameTerminal.MAX_MOVES);
+      finishExactEngineGameAnalysis(
+          postMove, game.participantIndex, AnalysisGameTerminal.MAX_MOVES);
       return;
     }
     if (!EngineManager.isCurrentEngineGamePostMoveToken(postMove)) {
       return;
     }
+    String color = blackParticipant ? "B" : "W";
+    String move = pass ? "pass" : chosen.coordinate;
     Leelaz opponent = blackParticipant ? game.whiteEngine : game.blackEngine;
     if (!playEngineGameAnalysisMove(color, move, postMove, false)) {
       return;
@@ -9755,7 +9755,13 @@ public class Leelaz {
       int participantIndex,
       AnalysisGameTerminal terminal) {
     if (!EngineManager.runIfCurrentEngineGamePostMoveToken(
-        turn, () -> markEngineGameAnalysisTerminal(terminal))) {
+        turn,
+        () -> {
+          markEngineGameAnalysisTerminal(terminal);
+          // Unlike after a genmove. It gets the board after the game, whose end withdraws the
+          // commands that still wait.
+          turn.transaction.frontLacksLastMove = !turn.transaction.isGenmove();
+        })) {
       return;
     }
     Lizzie.engineGame.complete(
@@ -10513,12 +10519,12 @@ public class Leelaz {
     boolean doublePassNow =
         game.boardNode != null && game.boardNode.getData().isPassNode();
     EngineManager.runIfCurrentEngineGameTransaction(game.transaction, () -> played = true);
-    String color = blackParticipant ? "B" : "W";
     if (doublePassNow) {
-      playLastEngineGameAnalysisMove(
-          color, "pass", postMove, game.participantIndex, AnalysisGameTerminal.DOUBLE_PASS);
+      finishExactEngineGameAnalysis(
+          postMove, game.participantIndex, AnalysisGameTerminal.DOUBLE_PASS);
       return;
     }
+    String color = blackParticipant ? "B" : "W";
     Leelaz opponent = blackParticipant ? game.whiteEngine : game.blackEngine;
     if (!playEngineGameAnalysisMove(color, "pass", postMove, false)) {
       return;
@@ -21855,23 +21861,6 @@ public class Leelaz {
     return accepted;
   }
 
-  /**
-   * Ends the game once the engine has answered to its own last move. Unlike after a genmove, it does
-   * not have that move yet, and it stays in use after the game. The end of the game withdraws the
-   * commands that still wait, so it cannot come first.
-   */
-  private void playLastEngineGameAnalysisMove(
-      String colorString,
-      String move,
-      EngineManager.EngineGamePostMoveToken turn,
-      int participantIndex,
-      AnalysisGameTerminal terminal) {
-    sendEngineGameCommand(
-        "play " + colorString + " " + move,
-        turn,
-        () -> finishExactEngineGameAnalysis(turn, participantIndex, terminal));
-  }
-
   private boolean playEngineGameAnalysisMove(
       String colorString,
       String move,
@@ -21903,17 +21892,12 @@ public class Leelaz {
 
   private boolean sendEngineGameCommand(
       String command, EngineManager.EngineGamePostMoveToken turn) {
-    return sendEngineGameCommand(command, turn, null);
-  }
-
-  private boolean sendEngineGameCommand(
-      String command, EngineManager.EngineGamePostMoveToken turn, Runnable onResponse) {
     ReaderStreamBinding binding = currentReaderStreamBinding();
     EngineGameCommandPermit permit = new EngineGameCommandPermit(this, turn, binding);
     boolean accepted =
         sendCommand(
             command,
-            onResponse,
+            null,
             null,
             true,
             false,
