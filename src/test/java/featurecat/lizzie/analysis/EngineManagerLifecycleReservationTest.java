@@ -1041,6 +1041,54 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** Once moves were taken back, whose turn it is does not say who has made the next pass. */
+  @ParameterizedTest
+  @CsvSource({
+    "Gnugo, the user passes for the engine", "Sayuri, the user passes for the engine",
+    "KataGo, the user passes for the engine",
+    "Gnugo, the user passes again", "Sayuri, the user passes again", "KataGo, the user passes again",
+    "Gnugo, forward", "Sayuri, forward", "KataGo, forward"
+  })
+  void aPassAfterMovesWereTakenBackReachesTheEngine(
+      String program, String how, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, program, null)) {
+      String three = "{C17=B, D16=B, Q16=W}";
+      game.userPlays(2, 2);
+      game.awaitAsked("A", 1);
+      game.replies("A", "Q16");
+      game.awaitEverywhere("{C17=B, Q16=W}");
+      game.userPlays(3, 3);
+      game.awaitAsked("A", 2);
+      if (how.equals("the user passes for the engine")) {
+        game.replies("A", "R4");
+        game.awaitEverywhere("{C17=B, D16=B, Q16=W, R4=W}");
+        game.userPlays(4, 4);
+        game.awaitAsked("A", 3);
+        takeBack(2);
+        game.replies("A", "K10");
+      } else {
+        game.replies("A", "pass");
+        awaitCondition(() -> Lizzie.board.getData().isPassNode(), () -> "no pass, " + game, 15);
+        game.awaitEverywhere(three);
+        takeBack(1);
+      }
+      game.awaitEverywhere(three);
+      if (how.equals("forward")) SwingUtilities.invokeAndWait(() -> Lizzie.board.nextMove(true));
+      else SwingUtilities.invokeAndWait(() -> Lizzie.board.pass());
+      game.awaitEverywhere(three);
+      int asked = game.timesAsked("A");
+      game.userPlays(5, 5);
+      game.awaitAsked("A", asked + 1);
+      game.replies("A", "D4");
+      game.awaitEverywhere("{C17=B, D16=B, D4=W, F14=B, Q16=W}");
+      takeBack(2);
+      game.awaitEverywhere(three);
+      takeBack(2);
+      game.awaitEverywhere("{C17=B, Q16=W}");
+      assertEquals(List.of("play W pass"), game.told("A", "pass"));
+    }
+  }
+
   /**
    * The participants tell each other their passes. Two in a row end the game. An engine that only
    * analyses does not have the last one until it is told.
