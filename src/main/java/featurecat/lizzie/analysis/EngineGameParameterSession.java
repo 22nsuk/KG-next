@@ -179,16 +179,17 @@ public final class EngineGameParameterSession {
    */
   static void restoreIfBatchEnded(EngineGameOwnerTransaction transaction, boolean async) {
     EngineGameParameterSession session = transaction.parameters;
-    if (session == null
-        || (Lizzie.engineGame != null
-            && !(Lizzie.engineGame.current() instanceof EngineGameSnapshot.Idle))) {
-      return;
-    }
+    if (session == null || isAnotherGameOn()) return;
     if (async) {
       session.restoreAsync();
     } else {
       session.restoreOnce();
     }
+  }
+
+  private static boolean isAnotherGameOn() {
+    return Lizzie.engineGame != null
+        && !(Lizzie.engineGame.current() instanceof EngineGameSnapshot.Idle);
   }
 
   // ---- Product-facing reads and requests -------------------------------------------------
@@ -646,11 +647,13 @@ public final class EngineGameParameterSession {
         }
       }
       // From here on these engines drop the moves they are sent, and may have dropped some already.
+      // The next game brings its own board. One that begins after this check replaces the history.
       Board shown = Lizzie.board;
+      BoardHistoryList history = shown == null ? null : shown.getHistory();
       if (shown != null
+          && !isAnotherGameOn()
           && claims.keySet().stream()
               .anyMatch(each -> each.engine() == Lizzie.leelaz || each.engine() == Lizzie.leelaz2)) {
-        BoardHistoryList history = shown.getHistory();
         shown.engineLacksTheBoard(history, shown.capturePonderForHistoryReplacement());
         sendBoard = () -> shown.sendEndedEngineGame(history);
       }

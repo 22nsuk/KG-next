@@ -1436,10 +1436,13 @@ class EngineManagerLifecycleReservationTest {
                     && !game.created.get("A").isLoaded(),
             game::toString,
             15);
-        List<String> told = game.told("A", "");
+        // It may still be asked whether it has that board.
+        List<String> told = game.told("A", "play");
+        int undone = game.told("A", "undo").size();
         takeBack(2);
         assertEquals(3, Lizzie.board.getHistory().getMoveNumber());
-        assertEquals(told, game.told("A", ""));
+        assertEquals(told, game.told("A", "play"));
+        assertEquals(undone, game.told("A", "undo").size());
         return;
       }
       if (answer.equals("never")) {
@@ -1677,7 +1680,14 @@ class EngineManagerLifecycleReservationTest {
       game.enginesPlay(List.of("C17", "Q16", "D16", "pass", "pass"), 0, () -> null);
       game.awaitNoEngineGame();
       game.awaitEverywhere(PairGame.shown());
-      awaitCondition(() -> !Lizzie.board.isEngineAlignmentPending(), game::toString, 15);
+      // The next game may begin while the last one still gives the engine its own parameters back.
+      awaitCondition(
+          () ->
+              (action.equals("begins an engine game")
+                      || !EngineManager.occupiesEngineGameAdmission())
+                  && !Lizzie.board.isEngineAlignmentPending(),
+          game::toString,
+          15);
       Lizzie.board.engineLacksTheBoard(Lizzie.board.getHistory(), null);
 
       if (action.equals("begins an engine game")) {
@@ -1688,11 +1698,7 @@ class EngineManagerLifecycleReservationTest {
         game.awaitNoEngineGame();
       } else if (action.equals("restarts the engine")) {
         Leelaz engine = Lizzie.leelaz;
-        // The game still gives the engine its own parameters back.
-        awaitCondition(
-            () -> engine.isLifecycleFree() && !EngineManager.occupiesEngineGameAdmission(),
-            game::toString,
-            15);
+        awaitCondition(engine::isLifecycleFree, game::toString, 15);
         Object process = engine.currentEngineIncarnation();
         game.change(game.pair.manager::reStartEngine);
         awaitCondition(
@@ -1757,14 +1763,18 @@ class EngineManagerLifecycleReservationTest {
       game.enginesPlay(played, 0, () -> null);
       game.awaitNoEngineGame();
       String last = "play W pass";
+      // KataGo gets the board again if it had it before it got its own parameters back.
       awaitCondition(
-          () -> game.told("C", last).size() == 1 && !Lizzie.board.isEngineAlignmentPending(),
+          () ->
+              !EngineManager.occupiesEngineGameAdmission()
+                  && !game.told("C", last).isEmpty()
+                  && !Lizzie.board.isEngineAlignmentPending(),
           game::toString,
           15);
       List<String> told = game.told("C", "");
       assertEquals(
           List.of(),
-          told.subList(told.lastIndexOf(last), told.size()).stream()
+          told.subList(told.indexOf(last), told.size()).stream()
               .filter(command -> command.contains("analyze"))
               .toList());
       takeBack(3);
