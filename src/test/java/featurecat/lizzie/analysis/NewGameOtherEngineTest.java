@@ -53,6 +53,7 @@ class NewGameOtherEngineTest {
   private PlayingEngine current;
   private PlayingEngine chosen;
   private GameFrame frame;
+  private boolean limitsTheUser;
 
   @BeforeEach
   void openGame() throws Exception {
@@ -255,6 +256,7 @@ class NewGameOtherEngineTest {
     assertTheGameEnds(refuses ? "3: Board is too small" : "3: ");
     SwingUtilities.invokeAndWait(() -> Lizzie.board.place(9, 9));
     assertEquals(1, movesOnTheBoard());
+    assertTheRecordSays(0, "0.5");
 
     pressOk(mode, current, "handicap");
     await("the stones of the next game", () -> requests(current, request) == 2);
@@ -262,6 +264,52 @@ class NewGameOtherEngineTest {
     assertTheHandicapGameBegins(mode);
     SwingUtilities.invokeAndWait(frame::stopAiPlayingAndPolicy);
     assertEquals(1, frame.savedGames);
+  }
+
+  @ParameterizedTest
+  @CsvSource({"genmove", "analysis"})
+  void theRecordNamesTheStonesThatTheEngineHasPlaced(String mode) throws Exception {
+    pressOk(mode, current, "handicap");
+    awaitHandicapRequest(current, "fixed_handicap 3");
+    assertTheRecordSays(0, "0.5");
+    current.replies("fixed_handicap 3", "D4 Q16");
+    String first = mode.equals("analysis") ? "ponder" : "genmove";
+    await("the first move", () -> lastIndexOf(current, first) >= 0);
+    assertTheRecordSays(2, "0.5");
+  }
+
+  /** The user is Black, who has nothing to do before the engine has answered White's first move. */
+  @ParameterizedTest
+  @CsvSource({"genmove", "analysis"})
+  void theClockOfTheUserWaitsForTheStones(String mode) throws Exception {
+    limitsTheUser = true;
+    pressOk(mode, current, "handicap");
+    awaitHandicapRequest(current, "fixed_handicap 3");
+    assertTrue(LizzieFrame.isShowingByoTime);
+    Thread.sleep(1200);
+    assertEquals(0, frame.secondsOfTheUser);
+    current.replies("fixed_handicap 3", "D4 Q16 D16");
+    assertTheHandicapGameBegins(mode);
+    Thread.sleep(1200);
+    assertEquals(0, frame.secondsOfTheUser);
+    if (mode.equals("genmove")) {
+      current.replies("genmove w", "Q17");
+      await("the clock", () -> frame.secondsOfTheUser > 0);
+    }
+  }
+
+  /** The switch has taken the engine, which is still there and still the primary one. */
+  @ParameterizedTest
+  @CsvSource({"genmove", "analysis"})
+  void theEngineIsNotToBlameWhenASwitchRefusesTheRequest(String mode) throws Exception {
+    current.switchesAtTheRequest = true;
+    pressOk(mode, current, "handicap");
+    await("the switch", () -> !current.switchesAtTheRequest);
+    assertTheGameEnds("not started");
+    assertEquals(-1, lastIndexOf(current, "fixed_handicap"), current.commands::toString);
+    assertTheRecordSays(0, "0.5");
+    chosen.comeUp();
+    await("the end of the switch", () -> phase() == EngineManager.EngineSwitchUiPhase.ACTIVE);
   }
 
   /** An engine that reads nothing for a while would stop the whole program. */
@@ -307,7 +355,7 @@ class NewGameOtherEngineTest {
             case "no engine" -> Lizzie.setPrimaryEngine(null);
             case "another engine" -> Lizzie.engineManager.switchEngine(1, true);
             case "another record" ->
-                assertTrue(SGFParser.loadFromString("(;SZ[19]KM[7.5];B[aa];W[bb];B[cc])", false));
+                assertTrue(SGFParser.loadFromString("(;SZ[19]KM[6.5];B[aa];W[bb];B[cc])", false));
             default -> throw new IllegalArgumentException(event);
           }
         });
@@ -320,6 +368,7 @@ class NewGameOtherEngineTest {
     SwingUtilities.invokeAndWait(() -> {});
     assertFalse(Lizzie.board.hasStartStone);
     assertEquals(event.equals("another record") ? 3 : 0, movesOnTheBoard());
+    assertTheRecordSays(0, event.equals("another record") ? "6.5" : "0.5");
   }
 
   /** The engine has set up stones that the board does not have, so it gets the board again. */
@@ -340,6 +389,7 @@ class NewGameOtherEngineTest {
           Lizzie.board.place(9, 9);
         });
     assertEquals(1, movesOnTheBoard());
+    assertTheRecordSays(0, "0.5");
 
     pressOk(mode, current, "handicap");
     Thread.sleep(1500);
@@ -394,6 +444,23 @@ class NewGameOtherEngineTest {
     SwingUtilities.invokeAndWait(() -> {});
   }
 
+  private static void assertTheRecordSays(int handicap, String komi) throws Exception {
+    SwingUtilities.invokeAndWait(
+        () -> {
+          try {
+            String record = SGFParser.saveToString(false);
+            assertEquals(handicap > 0, record.contains("HA[" + handicap + "]"), record);
+            assertEquals(handicap > 0, record.contains("HA["), record);
+            assertTrue(record.contains("KM[" + komi + "]"), record);
+          } catch (IOException failure) {
+            throw new AssertionError(failure);
+          }
+          GameInfo game = Lizzie.board.getHistory().getGameInfo();
+          boolean chosenForStones = handicap > 0 || Lizzie.frame.isHumanGameStartPending();
+          assertEquals(chosenForStones, LizzieFrame.isHandicapGame(game));
+        });
+  }
+
   private static long requests(PlayingEngine engine, String request) {
     return engine.commands.stream().filter(request::equals).count();
   }
@@ -427,6 +494,7 @@ class NewGameOtherEngineTest {
         java.util.Arrays.stream(Lizzie.board.getHistory().getStones())
             .filter(stone -> stone == Stone.BLACK)
             .count());
+    assertTheRecordSays(3, "0.5");
   }
 
   @Test
@@ -581,6 +649,7 @@ class NewGameOtherEngineTest {
     Thread.sleep(1500);
     SwingUtilities.invokeAndWait(() -> {});
     assertNoGame(stopped ? 0 : 1);
+    assertEquals(0, frame.savedGames);
   }
 
   @ParameterizedTest
@@ -633,6 +702,9 @@ class NewGameOtherEngineTest {
         .setSelectedIndex(kind.equals("handicap") ? 3 : 0);
     ((JCheckBox) field(type, "checkContinuePlay").get(dialog)).setSelected(kind.equals("go on"));
     ((JTextField) field(type, "textFieldKomi").get(dialog)).setText("0.5");
+    ((JCheckBox) field(type, "chkLimitMyTime").get(dialog)).setSelected(limitsTheUser);
+    ((JComboBox<?>) field(type, "textSaveTime").get(dialog))
+        .setSelectedIndex(limitsTheUser ? 1 : 0);
     ((JTextField) field(type, "textTime").get(dialog)).setText("2");
     if (genmove) frame.newGame = (NewGameDialog) dialog;
     else {
@@ -750,6 +822,12 @@ class NewGameOtherEngineTest {
     private volatile int notices;
     private volatile String notice;
     private volatile int savedGames;
+    private volatile int secondsOfTheUser;
+
+    @Override
+    public void drawContDownForHuman(int minutes, int seconds, int periods, int periodSeconds) {
+      secondsOfTheUser++;
+    }
 
     @Override
     public void autoSavePlayedGame() {
@@ -869,6 +947,8 @@ class NewGameOtherEngineTest {
     private volatile CountDownLatch readsHandicapAfter;
 
     private volatile String handicapWriter;
+    private volatile boolean switchesAtTheRequest;
+    private volatile boolean isTaken;
 
     private PlayingEngine() throws IOException {
       super("");
@@ -954,6 +1034,19 @@ class NewGameOtherEngineTest {
             return null;
           });
       started = true;
+    }
+
+    @Override
+    public boolean hasGtpCapability() {
+      return !isTaken;
+    }
+
+    @Override
+    public void askForHandicap(int stones, HandicapRequest.Game game) {
+      if (switchesAtTheRequest) Lizzie.engineManager.switchEngine(1, true);
+      isTaken = switchesAtTheRequest;
+      super.askForHandicap(stones, game);
+      isTaken = switchesAtTheRequest = false;
     }
 
     private void fail() {

@@ -398,7 +398,7 @@ public class SetKataRules extends JDialog {
   private String currentKomiHint() {
     if (Lizzie.board == null) return "";
     GameInfo game = Lizzie.board.getHistory().getGameInfo();
-    if (game.getHandicap() > 0) return "";
+    if (LizzieFrame.isHandicapGame(game)) return "";
     OptionalDouble conventional = rulesFromEditor().defaultKomi();
     if (conventional.isEmpty() || conventional.getAsDouble() == game.getKomi()) return "";
     return formatKomiHint(game.getKomi(), conventional.getAsDouble());

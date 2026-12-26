@@ -800,7 +800,6 @@ public class NewAnaGameDialog extends JDialog {
       // apply new values
       gameInfo.setKomiNoMenu(komi);
       gameInfo.changeKomi();
-      if (!checkContinuePlay.isSelected()) gameInfo.setHandicap(handicap);
       Lizzie.config.playponder = chkPonder.isSelected();
 
       Lizzie.config.leelazConfig.put("play-ponder", Lizzie.config.playponder);
@@ -978,7 +977,7 @@ public class NewAnaGameDialog extends JDialog {
   }
 
   private void placeHandicap(int handicap) {
-    // TODO Auto-generated method stub
+    gameInfo.setHandicap(handicap);
     switch (handicap) {
       case 2:
         Lizzie.board.place(3, 15, Stone.BLACK);

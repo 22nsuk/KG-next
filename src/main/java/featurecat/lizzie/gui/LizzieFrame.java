@@ -2988,6 +2988,16 @@ public class LizzieFrame extends JFrame {
     return pendingHumanGame != null || gameAfterSwitch != null || pendingHandicap != null;
   }
 
+  /** Whether the komi of {@code game} goes with stones, also when it still waits for them. */
+  public static boolean isHandicapGame(GameInfo game) {
+    return game.getHandicap() > 0 || (Lizzie.frame != null && Lizzie.frame.awaitsHandicap());
+  }
+
+  protected boolean awaitsHandicap() {
+    HumanGameStart start = pendingHumanGame;
+    return (start != null && start.handicap != 0) || pendingHandicap != null;
+  }
+
   boolean cancelPendingHumanGame() {
     if (!isHumanGameStartPending()) return false;
     pendingHumanGame = null;
@@ -3274,7 +3284,7 @@ public class LizzieFrame extends JFrame {
       } catch (IllegalStateException rejected) {
         // No first move may escape a failed settings admission.
         if (!current()) return;
-        cancelPendingHumanGame();
+        if (newGame) engine.setGameStatus(false);
         stopAiPlayingAndPolicy();
         Utils.showMsgNoModal(Lizzie.resourceBundle.getString(
             "AnalysisSettings.reuseStatus.engine_state_unrestored"));
@@ -3456,6 +3466,7 @@ public class LizzieFrame extends JFrame {
                 engine,
                 newGameDialog.requestedSwitch() != null,
                 newGameDialog.gameInfo,
+                newGameDialog.handicap(),
                 playerIsBlack));
   }
 
@@ -3474,7 +3485,11 @@ public class LizzieFrame extends JFrame {
   }
 
   private void startNewGameWith(
-      Leelaz engine, boolean chosenForThisGame, GameInfo gameInfo, boolean playerIsBlack) {
+      Leelaz engine,
+      boolean chosenForThisGame,
+      GameInfo gameInfo,
+      int handicap,
+      boolean playerIsBlack) {
     Lizzie.frame.isAnaPlayingAgainstLeelaz = false;
     if (Lizzie.board.tempmovelistForGenMoveGame != null) {
       Lizzie.board.clear(false);
@@ -3486,7 +3501,7 @@ public class LizzieFrame extends JFrame {
     new HumanGameStart(
             engine,
             true,
-            gameInfo.getHandicap(),
+            handicap,
             () -> {
               allowPlaceStone = true;
               if (!playerIsBlack && Lizzie.board.getHistory().isBlacksTurn()) {
@@ -14620,11 +14635,11 @@ public class LizzieFrame extends JFrame {
       return true;
     }
     boolean switching = gameAfterSwitch != null;
+    // A game that has not begun is not saved: the board is empty or shows another record.
+    boolean hasGameToSave = Lizzie.config.autoSavePlayedGame && allowPlaceStone;
     // A game that waits for its stones has told the engine of its start already.
     boolean awaitsStones = pendingHandicap != null;
     boolean starting = cancelPendingHumanGame() && !awaitsStones;
-    // Without its stones there is no game yet, and the board may show another record.
-    boolean hasGameToSave = Lizzie.config.autoSavePlayedGame && !awaitsStones;
     if (switching) {
       // Nothing of the game has reached the board or an engine yet.
       isPlayingAgainstLeelaz = false;
@@ -17064,8 +17079,8 @@ public class LizzieFrame extends JFrame {
 
           @Override
           public void run() {
-            if (Lizzie.board.getHistory().isEmptyBoard()
-                && Lizzie.board.getHistory().getGameInfo().getHandicap() > 0) return;
+            // The user cannot move before the stones of a handicap are there.
+            if (!allowPlaceStone) return;
             if (playerIsBlack && !Lizzie.board.getHistory().isBlacksTurn()) return;
             if (!playerIsBlack && Lizzie.board.getHistory().isBlacksTurn()) return;
             if (Lizzie.leelaz.isGamePaused) return;

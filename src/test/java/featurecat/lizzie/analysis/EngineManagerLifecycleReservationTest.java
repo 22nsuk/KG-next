@@ -3326,6 +3326,7 @@ class EngineManagerLifecycleReservationTest {
               Leelaz.class,
               boolean.class,
               featurecat.lizzie.analysis.GameInfo.class,
+              int.class,
               boolean.class);
       start.setAccessible(true);
       Lizzie.config.genmoveGameNoTime = true;
@@ -3334,9 +3335,8 @@ class EngineManagerLifecycleReservationTest {
             Lizzie.frame.isPlayingAgainstLeelaz = false;
             Lizzie.leelaz.isThinking = false;
             featurecat.lizzie.analysis.GameInfo info = new featurecat.lizzie.analysis.GameInfo();
-            info.setHandicap(handicap);
             try {
-              start.invoke(Lizzie.frame, Lizzie.leelaz, false, info, true);
+              start.invoke(Lizzie.frame, Lizzie.leelaz, false, info, handicap, true);
             } catch (ReflectiveOperationException failure) {
               throw new AssertionError(failure);
             }

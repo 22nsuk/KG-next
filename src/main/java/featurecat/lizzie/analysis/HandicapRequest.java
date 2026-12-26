@@ -85,8 +85,8 @@ public final class HandicapRequest implements Runnable, Leelaz.CommandSendFailur
   }
 
   private void endWithoutStones(String reason) {
-    // A switch may end the process before it brings the next one.
-    boolean isBeingReplaced = !isUnanswered() && isSwitching(true);
+    // A switch may refuse the request or end the process before it brings the next one.
+    boolean isBeingReplaced = reason.isEmpty() && isSwitching(true);
     if (isForThisEngineAndBoard() && !isBeingReplaced) game.ends(reason);
     else game.isOvertaken();
   }
@@ -104,6 +104,8 @@ public final class HandicapRequest implements Runnable, Leelaz.CommandSendFailur
   private boolean placeIfWanted(List<int[]> stones) {
     synchronized (Lizzie.board) {
       if (stones.isEmpty() || !game.waits() || !canStillBeUsed()) return false;
+      // The record gets them only now, and as many as there are: the engine may name fewer.
+      Lizzie.board.getHistory().getGameInfo().setHandicap(stones.size());
       place(stones);
       return true;
     }
