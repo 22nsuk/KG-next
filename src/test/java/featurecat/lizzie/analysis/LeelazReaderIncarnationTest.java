@@ -3,6 +3,7 @@ package featurecat.lizzie.analysis;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -1079,18 +1080,14 @@ class LeelazReaderIncarnationTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"normalQuit", "forceQuit", "shutdown", "replacement"})
+  @ValueSource(strings = {"normalQuit", "forceQuit", "shutdown"})
   void closingAFailedLocalStartEndsTheWaitForItsExit(String action) throws Exception {
     try (EndedStart start = new EndedStart(5_000)) {
       start.endOutput();
       switch (action) {
         case "normalQuit" -> start.engine.normalQuit();
         case "forceQuit" -> start.engine.forceQuit();
-        case "shutdown" -> start.engine.shutdown();
-        default -> {
-          setField(start.engine, "startupDiagnosticAttempt", null);
-          initializeStreams(start.engine, bytes(""), bytes(""));
-        }
+        default -> start.engine.shutdown();
       }
       start.awaitClosed();
 
@@ -1098,6 +1095,113 @@ class LeelazReaderIncarnationTest {
       assertEquals("cancelled", start.terminalReason());
       assertTrue(start.diagnostic().isNull("exitCode"));
       assertTrue(start.process.destroyed.get() > 0);
+    }
+  }
+
+  @Test
+  void aReplacementEndsTheWaitForTheExitOfAFailedLocalStart() throws Exception {
+    try (EndedStart start = new EndedStart(30_000)) {
+      start.endOutput();
+      start.finishReplacement(start.replace());
+
+      assertEquals("exit-unavailable", start.terminalReason());
+      assertEquals(1, start.process.destroyed.get());
+    }
+  }
+
+  /** The close is held between its claim and the record of the failure. */
+  @Test
+  void aReplacementKeepsTheFailureThatIsAboutToBeRecorded() throws Exception {
+    try (EndedStart start = new EndedStart(30_000)) {
+      start.process.exit(17);
+      Field selection = EngineManager.class.getDeclaredField("ENGINE_SELECTION_STATE_LOCK");
+      selection.setAccessible(true);
+      invokeInThread(start.engine, "readError", new AtomicReference<>()).join(10_000);
+      Thread reader;
+      Thread replacement;
+      synchronized (selection.get(null)) {
+        reader = invokeInThread(start.engine, "read", new AtomicReference<>());
+        start.awaitField("readerTerminalCleanupInProgress", true);
+        assertNull(start.attempt.snapshot());
+        replacement = start.replace();
+        assertEquals(Thread.State.WAITING, replacement.getState());
+      }
+      start.finishReplacement(replacement);
+      reader.join(10_000);
+
+      assertNotNull(start.attempt.snapshot(), "the failure must be recorded");
+      assertEquals(17, start.diagnostic().getInt("exitCode"));
+      assertEquals("natural", start.diagnostic().getString("exitObservation"));
+    }
+  }
+
+  /** The replacement waits for a reader's line first, and that line's end starts the close. */
+  @Test
+  void aReplacementThatWaitedFirstDoesNotWaitForTheExit() throws Exception {
+    try (EndedStart start = new EndedStart(30_000)) {
+      start.readerLine("beginReaderLine");
+      start.endOutput();
+      Thread replacement = start.replace();
+      assertEquals(Thread.State.WAITING, replacement.getState());
+      start.readerLine("endReaderLine");
+      start.finishReplacement(replacement);
+
+      assertEquals("exit-unavailable", start.terminalReason());
+      assertEquals(1, start.process.destroyed.get());
+    }
+  }
+
+  /** Its start had not returned yet. Either the reader or the failed start then owns the close. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aStartThatFailsAfterItsEngineEndedKeepsTheExitCode(boolean startOwnsTheClose)
+      throws Exception {
+    try (EndedStart start = new EndedStart(30_000)) {
+      Leelaz.UpdateEngineStartAttempt failed = start.engine.beginUpdateEngineStartAttempt();
+      Method record =
+          failed.getClass().getDeclaredMethod("recordBindingLocked", start.binding.getClass());
+      record.setAccessible(true);
+      record.invoke(failed, start.binding);
+      if (startOwnsTheClose) start.readerLine("beginReaderLine");
+      start.endOutput();
+      failed.failClose(new IOException("start returned without a live reader"));
+      if (startOwnsTheClose) start.readerLine("endReaderLine");
+      Thread.sleep(100);
+      assertEquals(0, start.process.destroyed.get(), "the engine must be left to end by itself");
+      start.process.exit(17);
+      start.awaitDestroyed();
+
+      assertEquals(17, start.diagnostic().getInt("exitCode"));
+      assertEquals("natural", start.diagnostic().getString("exitObservation"));
+      assertEquals("completed", start.diagnostic().getString("collectionState"));
+    }
+  }
+
+  /** The first sign of its end can be a startup command that no longer reaches it. */
+  @Test
+  void anEngineThatEndedWhileItWasSentACommandKeepsItsExitCode() throws Exception {
+    try (EndedStart start = new EndedStart(30_000)) {
+      start.engine.installCommandOutputForTest(
+          new OutputStream() {
+            @Override
+            public void write(int value) throws IOException {
+              throw new IOException("Broken pipe");
+            }
+          });
+      start.engine.isCheckingName = true;
+      Method parse = Leelaz.class.getDeclaredMethod("parseLine", String.class);
+      parse.setAccessible(true);
+      parse.invoke(start.engine, "= KataGo");
+      start.awaitField("readerTerminalCleanupInProgress", true);
+      Thread.sleep(100);
+      assertEquals(0, start.process.destroyed.get(), "the engine must be left to end by itself");
+      start.endOutput();
+      start.process.exit(17);
+      start.awaitClosed();
+
+      assertEquals(17, start.diagnostic().getInt("exitCode"));
+      assertEquals("natural", start.diagnostic().getString("exitObservation"));
+      assertEquals("completed", start.diagnostic().getString("collectionState"));
     }
   }
 
@@ -1645,10 +1749,55 @@ class LeelazReaderIncarnationTest {
     }
 
     private void awaitClosed() throws Exception {
+      awaitField("readerTerminalCleanupInProgress", false);
+    }
+
+    private void awaitField(String name, boolean expected) throws Exception {
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-      while ((boolean) getField(engine, "readerTerminalCleanupInProgress")
+      while ((boolean) getField(engine, name) != expected && System.nanoTime() < deadline)
+        Thread.sleep(2);
+      assertEquals(expected, getField(engine, name), name);
+    }
+
+    private void awaitDestroyed() throws Exception {
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (process.destroyed.get() == 0 && System.nanoTime() < deadline) Thread.sleep(2);
+      assertEquals(1, process.destroyed.get());
+    }
+
+    private void readerLine(String method) throws Exception {
+      Method line = Leelaz.class.getDeclaredMethod(method, binding.getClass());
+      line.setAccessible(true);
+      line.invoke(engine, binding);
+    }
+
+    /** Starts a replacement and returns once it waits for the old launch. */
+    private Thread replace() throws Exception {
+      setField(engine, "startupDiagnosticAttempt", null);
+      Thread replacement =
+          new Thread(
+              () -> {
+                try {
+                  initializeStreams(engine, bytes(""), bytes(""));
+                } catch (Exception failure) {
+                  throw new AssertionError(failure);
+                }
+              },
+              "test-replacement");
+      replacement.setDaemon(true);
+      replacement.start();
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (replacement.isAlive()
+          && replacement.getState() != Thread.State.WAITING
           && System.nanoTime() < deadline) Thread.sleep(2);
-      assertFalse((boolean) getField(engine, "readerTerminalCleanupInProgress"));
+      return replacement;
+    }
+
+    /** Far below the deadline of a launch whose output never completes. */
+    private void finishReplacement(Thread replacement) throws Exception {
+      replacement.join(10_000);
+      assertFalse(replacement.isAlive(), "a replacement must not wait for the old launch's exit");
+      assertNotSame(binding, engine.currentEngineIncarnation());
     }
 
     private JSONObject diagnostic() {
