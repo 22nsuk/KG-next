@@ -106,15 +106,12 @@ public class Board {
   public boolean isPkBoardKataB = false;
   public boolean isPkBoardKataW = false;
   public boolean isKataBoard = false;
-  public boolean hasStartStone = false;
-  public ArrayList<Movelist> startStonelist = new ArrayList<Movelist>();
 
   private boolean forceRefresh;
   private boolean forceRefresh2;
   public boolean hasBestHeatMove = false;
   public int bestHeatMoveX;
   public int bestHeatMoveY;
-  private ArrayList<Movelist> tempMovelistForSpin;
   public GroupInfo boardGroupInfo;
 
   /**
@@ -226,9 +223,7 @@ public class Board {
     private final boolean isPkBoardKataB;
     private final boolean isPkBoardKataW;
     private final boolean isKataBoard;
-    private final boolean hasStartStone;
     private final boolean isExtremlySmallBoard;
-    private final ArrayList<Movelist> startStoneList;
     private final ArrayList<Movelistwr> moveListWr;
     private final GameStateSnapshot stateBeforeEdit;
     private final GameStateSnapshot stateAfterEdit;
@@ -257,9 +252,7 @@ public class Board {
       isPkBoardKataB = board.isPkBoardKataB;
       isPkBoardKataW = board.isPkBoardKataW;
       isKataBoard = board.isKataBoard;
-      hasStartStone = board.hasStartStone;
       isExtremlySmallBoard = board.isExtremlySmallBoard;
-      startStoneList = board.startStonelist;
       moveListWr =
           board.movelistwr == null
               ? new ArrayList<Movelistwr>()
@@ -867,8 +860,8 @@ public class Board {
 
   private synchronized ArrayList<Movelist> saveListForEdit(GameStateSnapshot snapshot) {
     stateBeforeEdit = snapshot;
-    tempmovelist = getmovelistWithOutStartStone();
-    tempallmovelist = getallmovelist();
+    tempmovelist = getMoveList();
+    tempallmovelist = withStartStones(getallmovelist());
     stateAfterEdit = null;
     tempmovelist2 = new ArrayList<Movelist>();
     return tempmovelist;
@@ -935,7 +928,7 @@ public class Board {
   }
 
   public void resetlistforeditmode() {
-    setMoveList(tempmovelist, false, false);
+    setMoveList(tempmovelist, false);
   }
 
   public void setlistforeditmode1() {
@@ -943,19 +936,19 @@ public class Board {
   }
 
   public void setlistforeditmode2() {
-    setMoveList(tempmovelist, false, false);
+    setMoveList(tempmovelist, false);
   }
 
   public void setlist(ArrayList<Movelist> list) {
-    setMoveList(list, false, false);
+    setMoveList(list, false);
   }
 
   public void setlist() {
-    setMoveList(tempmovelist, false, false);
+    setMoveList(tempmovelist, false);
   }
 
   public void setlistforswitch() {
-    setMoveList(tempmovelist, false, false);
+    setMoveList(tempmovelist, false);
     tempmovelist.clear();
   }
 
@@ -1380,21 +1373,7 @@ public class Board {
     BoardData data = root.getData();
     root.updateSetupMetadata(null, SnapshotSetup.points(data, null));
     root.clearAnalysisAfterSetupEdit();
-    if (hasStartStone) rebuildStartStoneList(data);
     endScoreOfLostPosition();
-  }
-
-  /** Legacy move-list consumers need the occupied root points after an edit to its setup. */
-  private void rebuildStartStoneList(BoardData root) {
-    startStonelist = new ArrayList<>();
-    for (int index = 0; index < root.stones.length; index++) {
-      Stone stone = root.stones[index];
-      if (stone == Stone.BLACK || stone == Stone.WHITE) {
-        int height = root.zobrist.height();
-        setStartListStone(new int[] {index / height, index % height}, stone.isBlack());
-      }
-    }
-    hasStartStone = !startStonelist.isEmpty();
   }
 
   /** Returns whether any variation in the current tree contains a real move or pass. */
@@ -1458,8 +1437,6 @@ public class Board {
       converted.setGameInfo(gameInfo);
       converted.restoreSessionRulesTarget(history.captureSessionRules());
       setHistory(converted);
-      hasStartStone = false;
-      startStonelist = new ArrayList<>();
       advanceContextRevision();
       Lizzie.frame.refresh();
       return true;
@@ -1684,7 +1661,6 @@ public class Board {
 
   public void editmovelist(ArrayList<Movelist> movelist, int[] coords, int x, int y) {
     //   int lenth = movelist.size();
-    //  if (Lizzie.board.hasStartStone) movenum += startStonelist.size();
     for (Movelist move : movelist) {
       if (move.x == coords[0] && move.y == coords[1]) {
         move.x = x;
@@ -1697,7 +1673,6 @@ public class Board {
   }
 
   public void editmovelistswitch(ArrayList<Movelist> movelist, int[] coords) {
-    // if (Lizzie.board.hasStartStone) movenum += startStonelist.size();
     for (Movelist move : movelist) {
       if (move.x == coords[0] && move.y == coords[1]) {
         move.isblack = !move.isblack;
@@ -1707,20 +1682,7 @@ public class Board {
     //  movelist.get(lenth - movenum).isblack = !movelist.get(lenth - movenum).isblack;
   }
 
-  public void editmovelistadd(
-      ArrayList<Movelist> movelist, int movenum, int x, int y, boolean isblack) {
-    int lenth = movelist.size();
-    if (Lizzie.board.hasStartStone) movenum += startStonelist.size();
-    Movelist mv = new Movelist();
-    mv.isblack = isblack;
-    mv.x = x;
-    mv.y = y;
-    mv.movenum = movenum + 1;
-    movelist.add(lenth - movenum, mv);
-  }
-
   public void editmovelistdelete(ArrayList<Movelist> movelist, int[] coords) {
-    //   if (Lizzie.board.hasStartStone) movenum += startStonelist.size();
     for (Movelist move : movelist) {
       if (move.x == coords[0] && move.y == coords[1]) {
         movelist.remove(move);
@@ -1731,27 +1693,21 @@ public class Board {
   }
 
   public synchronized void resetMoveList(ArrayList<Movelist> moveList) {
-    setMoveList(moveList, false, false);
+    setMoveList(moveList, false);
   }
 
   public synchronized void resetMoves() {
     ArrayList<Movelist> mv = Lizzie.board.getMoveList();
-    setMoveList(mv, false, false);
+    setMoveList(mv, false);
   }
 
-  public void setMoveList(ArrayList<Movelist> movelist, boolean forSpin, boolean noCommand) {
+  public void setMoveList(ArrayList<Movelist> movelist, boolean noCommand) {
     boolean oriPlaySound = Lizzie.config.playSound;
     Lizzie.config.playSound = false;
     Lizzie.board.isLoadingFile = true;
     while (previousMove(false))
       ;
     Lizzie.board.isLoadingFile = false;
-    if (!forSpin) {
-      if (Lizzie.board.hasStartStone) {
-        Lizzie.board.hasStartStone = false;
-        startStonelist = new ArrayList<Movelist>();
-      }
-    }
     int lenth = movelist.size();
     for (int i = 0; i < lenth; i++) {
       Movelist move = movelist.get(lenth - 1 - i);
@@ -1843,72 +1799,42 @@ public class Board {
       }
       node = node.get().previous();
     }
-    if (hasStartStone) {
-      for (Movelist mv : startStonelist) {
-        movelist.add(mv);
-      }
-    }
     return movelist;
   }
 
-  public void setStartListStone(int[] coordinates, boolean isBlack) {
-    Movelist move = new Movelist();
-    move.x = coordinates[0];
-    move.y = coordinates[1];
-    move.ispass = false;
-    move.isblack = isBlack;
-    move.movenum = startStonelist.size() + 1;
-    startStonelist.add(move);
-  }
-
-  public void addStartList() {
-    Optional<BoardHistoryNode> node = history.getCurrentHistoryNode().now();
-    if (node.isPresent()) {
-      BoardData data = node.get().getData();
-      if (data.isMoveNode()) {
-        int[] n = data.lastMove.get();
-        Movelist move = new Movelist();
-        move.x = n[0];
-        move.y = n[1];
-        move.ispass = false;
-        move.isblack = data.lastMoveColor.isBlack();
-        move.movenum = data.moveNumber;
-        startStonelist.add(move);
-      } else if (isKnownPass(data)) {
-        Movelist move = new Movelist();
-        move.ispass = true;
-        move.isblack = data.lastMoveColor.isBlack();
-        startStonelist.add(move);
-        node = node.get().previous();
+  /**
+   * The stones of the first position, as a list of moves that starts at its end. A white stone is
+   * played first, so that the black ones do not count as a handicap. If Black is to play, another
+   * white one is played last. A single white stone can only do that after a single black one.
+   */
+  public ArrayList<Movelist> startStones() {
+    ArrayList<Movelist> stones = new ArrayList<>();
+    BoardData root = history.getStart().getData();
+    int height = root.zobrist.height();
+    for (Stone color : List.of(Stone.BLACK, Stone.WHITE)) {
+      for (int index = 0; index < root.stones.length; index++) {
+        if (root.stones[index] != color) continue;
+        Movelist stone = new Movelist();
+        stone.x = index / height;
+        stone.y = index % height;
+        stone.isblack = color.isBlack();
+        stones.add(stone);
       }
     }
+    int last = stones.size() - 1;
+    if (root.blackToPlay
+        && last > 0
+        && !stones.get(last).isblack
+        && (last == 1 || !stones.get(last - 1).isblack)) {
+      stones.add(0, stones.remove(last));
+    }
+    return stones;
   }
 
-  public void addStartListAll() {
-    Optional<BoardHistoryNode> node = history.getCurrentHistoryNode().now();
-    while (node.isPresent()) {
-      BoardData data = node.get().getData();
-      if (data.isMoveNode()) {
-        int[] n = data.lastMove.get();
-        Movelist move = new Movelist();
-        move.x = n[0];
-        move.y = n[1];
-        move.ispass = false;
-        move.isblack = data.lastMoveColor.isBlack();
-        move.movenum = data.moveNumber;
-        startStonelist.add(move);
-      } else if (isKnownPass(data)) {
-        Movelist move = new Movelist();
-        move.ispass = true;
-        move.isblack = data.lastMoveColor.isBlack();
-        startStonelist.add(move);
-      }
-      try {
-        node = node.get().previous();
-      } catch (Exception e) {
-        break;
-      }
-    }
+  /** Completes a list of moves of this game, so that it can be played on an empty board. */
+  public ArrayList<Movelist> withStartStones(ArrayList<Movelist> moves) {
+    moves.addAll(startStones());
+    return moves;
   }
 
   public void resendMoveToEngine(Leelaz leelaz, boolean loadEngine) {
@@ -2507,11 +2433,6 @@ public class Board {
       }
       node = node.previous().get();
     }
-    if (hasStartStone) {
-      for (Movelist mv : startStonelist) {
-        movelist.add(mv);
-      }
-    }
     return movelist;
   }
 
@@ -2544,202 +2465,7 @@ public class Board {
       }
       node = node.get().previous();
     }
-    if (hasStartStone) {
-      for (Movelist mv : startStonelist) {
-        movelist.add(mv);
-      }
-    }
     return movelist;
-  }
-
-  public ArrayList<Movelist> getmovelistWithOutStartStone() {
-    ArrayList<Movelist> movelist = new ArrayList<Movelist>();
-    Optional<BoardHistoryNode> node = history.getCurrentHistoryNode().now();
-    while (node.isPresent()) {
-      BoardHistoryNode currentNode = node.get();
-      BoardData data = currentNode.getData();
-      Optional<int[]> lastMove = data.lastMove;
-      if (shouldExportNodeMove(currentNode) && isKnownPass(data)) {
-        Movelist move = new Movelist();
-        move.ispass = true;
-        move.isblack = data.lastMoveColor.isBlack();
-        movelist.add(move);
-      } else if (shouldExportNodeMove(currentNode) && lastMove.isPresent()) {
-        int[] n = lastMove.get();
-        Movelist move = new Movelist();
-        move.x = n[0];
-        move.y = n[1];
-        move.ispass = false;
-        move.isblack = data.lastMoveColor.isBlack();
-        move.movenum = data.moveNumber;
-        movelist.add(move);
-      }
-      node = node.get().previous();
-    }
-    return movelist;
-  }
-
-  public ArrayList<Movelist> getmovelist(Optional<BoardHistoryNode> node) {
-    ArrayList<Movelist> movelist = new ArrayList<Movelist>();
-    //  Optional<BoardHistoryNode> node = history.getCurrentHistoryNode().now();
-    while (node.isPresent()) {
-      BoardHistoryNode currentNode = node.get();
-      BoardData data = currentNode.getData();
-      Optional<int[]> lastMove = data.lastMove;
-      if (shouldExportNodeMove(currentNode) && isKnownPass(data)) {
-        Movelist move = new Movelist();
-        move.ispass = true;
-        move.isblack = data.lastMoveColor.isBlack();
-        movelist.add(move);
-      } else if (shouldExportNodeMove(currentNode) && lastMove.isPresent()) {
-        int[] n = lastMove.get();
-        Movelist move = new Movelist();
-        move.x = n[0];
-        move.y = n[1];
-        move.ispass = false;
-        move.isblack = data.lastMoveColor.isBlack();
-        move.movenum = data.moveNumber;
-        movelist.add(move);
-      }
-      node = node.get().previous();
-    }
-    if (hasStartStone) {
-      for (Movelist mv : startStonelist) {
-        movelist.add(mv);
-      }
-    }
-    return movelist;
-  }
-
-  public void playAllMovelist(AllMovelist listHead, int startMoveNumber) {
-    if (listHead.variations.isEmpty()) return;
-    ArrayList<BoardHistoryNode> tempHistoryNode = new ArrayList<BoardHistoryNode>();
-    tempMovelistForSpin = new ArrayList<Movelist>();
-    // getAllMovelist omits the non-move board root; only listHead is a sentinel.
-    playMovelistAfter(listHead, tempHistoryNode, true, startMoveNumber);
-    if (tempMovelistForSpin.size() <= 0 && this.hasStartStone && this.startStonelist.size() > 0) {
-      tempMovelistForSpin = getmovelist(history.getCurrentHistoryNode().now());
-    }
-    history.getStart();
-    setMoveList(tempMovelistForSpin, true, false);
-  }
-
-  public void playMovelistAfter(
-      AllMovelist listNode,
-      ArrayList<BoardHistoryNode> tempHistoryNode,
-      boolean firstTime,
-      int startMoveNumber) {
-    if (!firstTime) listNode.playNode();
-    if (startMoveNumber > 0
-        && getHistory().getCurrentHistoryNode().isMainTrunk()
-        && getHistory().getMoveNumber() == startMoveNumber) {
-      hasStartStone = true;
-      startStonelist = new ArrayList<Movelist>();
-      addStartListAll();
-      if (startStonelist.get(startStonelist.size() - 1).ispass)
-        startStonelist.remove(startStonelist.size() - 1);
-      Lizzie.board.flatten();
-      startMoveNumber = -1;
-    }
-    if (listNode.comment != null)
-      history.getCurrentHistoryNode().getData().comment = listNode.comment;
-    if (listNode.currentPosition) {
-      tempMovelistForSpin = getmovelist(history.getCurrentHistoryNode().now());
-    }
-    if (listNode.variations.isEmpty() && !tempHistoryNode.isEmpty()) {
-      history.setHead(tempHistoryNode.get(tempHistoryNode.size() - 1));
-      tempHistoryNode.remove(tempHistoryNode.size() - 1);
-    }
-    if (listNode.variations.size() > 1) {
-      for (int i = 0; i < listNode.variations.size() - 1; i++)
-        tempHistoryNode.add(history.getCurrentHistoryNode());
-      for (AllMovelist sub : listNode.variations) {
-        playMovelistAfter(sub, tempHistoryNode, false, startMoveNumber);
-      }
-    } else if (listNode.variations.size() == 1) {
-      playMovelistAfter(listNode.variations.get(0), tempHistoryNode, false, startMoveNumber);
-    }
-  }
-
-  public AllMovelist getAllMovelist(int type) {
-    boolean oriHasStartStone = hasStartStone;
-    BoardHistoryNode node = history.getStart();
-    AllMovelist listHead = new AllMovelist();
-    ArrayList<AllMovelist> tempListNode = new ArrayList<AllMovelist>();
-    addtoAllMovelistAfter(node, listHead, tempListNode, type);
-    hasStartStone = oriHasStartStone;
-    return listHead; // .variations.get(0);
-  }
-
-  public void addtoAllMovelistAfter(
-      BoardHistoryNode node, AllMovelist listHead, ArrayList<AllMovelist> tempListNode, int type) {
-    Stack<BoardHistoryNode> stack = new Stack<>();
-    stack.push(node);
-    while (!stack.isEmpty()) {
-      BoardHistoryNode cur = stack.pop();
-      AllMovelist listNode = addToList(cur, listHead, type);
-      if (hasStartStone) {
-        hasStartStone = false;
-        for (int i = 0; i < startStonelist.size(); i++) {
-          Movelist mv = startStonelist.get(i);
-          if (!mv.ispass) {
-            int[] lastCoords = {mv.x, mv.y};
-            Optional<int[]> lastMove = Optional.of(lastCoords);
-            listNode = addMoveToList(lastMove, false, listNode, type, mv.isblack, "", false);
-          }
-        }
-      }
-      if (!cur.next().isPresent() && !tempListNode.isEmpty()) {
-        listHead = tempListNode.get(tempListNode.size() - 1);
-        tempListNode.remove(tempListNode.size() - 1);
-      } else listHead = listNode;
-      if (cur.numberOfChildren() >= 1) {
-        if (cur.numberOfChildren() > 1) tempListNode.add(listHead);
-        for (int i = cur.numberOfChildren() - 1; i >= 0; i--)
-          stack.push(cur.getVariations().get(i));
-      }
-    }
-  }
-
-  public AllMovelist addToList(BoardHistoryNode node, AllMovelist list, int type) {
-    BoardData data = node.getData();
-    Optional<int[]> lastMove = data.lastMove;
-    if (!shouldIncludeHistoryMove(data)) return list;
-    boolean isBlack = data.lastMoveColor.isBlack();
-    String comment = data.comment;
-    boolean currentPosition = node == history.getCurrentHistoryNode();
-    return addMoveToList(
-        lastMove, isKnownPass(data), list, type, isBlack, comment, currentPosition);
-  }
-
-  private AllMovelist addMoveToList(
-      Optional<int[]> lastMove,
-      boolean isPass,
-      AllMovelist list,
-      int type,
-      boolean isBlack,
-      String comment,
-      boolean currentPosition) {
-    AllMovelist move = new AllMovelist();
-    if (isPass) {
-      move.ispass = true;
-      move.previous = list;
-      if (type == 6) move.isblack = !isBlack;
-      else move.isblack = isBlack;
-    } else {
-      int[] n = lastMove.get();
-      move.isblack = isBlack;
-      int[] point = new SgfBoardTransform(type, boardWidth, boardHeight).point(n[0], n[1]);
-      move.x = point[0];
-      move.y = point[1];
-      if (type == 6) move.isblack = !isBlack;
-      move.ispass = false;
-      move.previous = list;
-    }
-    move.comment = comment;
-    if (currentPosition) move.currentPosition = true;
-    list.variations.add(move);
-    return move;
   }
 
   public Stone getstonestat(int coords[]) {
@@ -3405,8 +3131,6 @@ public class Board {
       fixedHandicapHistory.setGameInfo(gameInfo);
       showHistory(fixedHandicapHistory, false);
       setSetupMode(false);
-      hasStartStone = false;
-      startStonelist = new ArrayList<Movelist>();
       advanceContextRevision();
     }
     notifyReadBoardHistoryOverwritten();
@@ -3468,25 +3192,8 @@ public class Board {
                   0));
       showHistory(flattened, false);
       setSetupMode(false);
-      if (!hasStartStone) {
-        hasStartStone = true;
-        startStonelist = new ArrayList<Movelist>();
-      }
       collectedExtraStones =
           extraStones == null ? List.of() : new ArrayList<>(extraStones);
-      if (!collectedExtraStones.isEmpty()) {
-        int moveNum = 1;
-        for (extraMoveForTsumego stone : collectedExtraStones) {
-          Movelist move = new Movelist();
-          move.x = stone.x;
-          move.y = stone.y;
-          move.ispass = false;
-          move.isblack = stone.color == Stone.BLACK;
-          move.movenum = moveNum;
-          startStonelist.add(move);
-          moveNum++;
-        }
-      }
       history.getGameInfo().setKomi(komi);
       history.getGameInfo().changeKomi();
       flattenIntent = captureFlattenEngineForwarding(collectedExtraStones, komi, true);
@@ -5393,7 +5100,6 @@ public class Board {
           syncBoardDimensions(geometry.width(), geometry.height());
           cleanedittemp();
           setSetupMode(false);
-          if (hasStartStone) rebuildStartStoneList(history.getStart().getData());
           isExtremlySmallBoard = boardWidth < 4;
           forceRefresh = true;
           forceRefresh2 = true;
@@ -5485,8 +5191,6 @@ public class Board {
     private final boolean isPkBoardKataB;
     private final boolean isPkBoardKataW;
     private final boolean isKataBoard;
-    private final boolean hasStartStone;
-    private final ArrayList<Movelist> startStones;
 
     private GameStateSnapshot(
         Board board, BoardHistoryList.TrialNumbering trialNumbering, boolean captureTrialNumbering) {
@@ -5505,8 +5209,6 @@ public class Board {
       isPkBoardKataB = board.isPkBoardKataB;
       isPkBoardKataW = board.isPkBoardKataW;
       isKataBoard = board.isKataBoard;
-      hasStartStone = board.hasStartStone;
-      startStones = Movelist.copyList(board.startStonelist);
     }
   }
 
@@ -5572,8 +5274,6 @@ public class Board {
     isPkBoardKataB = snapshot.isPkBoardKataB;
     isPkBoardKataW = snapshot.isPkBoardKataW;
     isKataBoard = snapshot.isKataBoard;
-    hasStartStone = snapshot.hasStartStone;
-    startStonelist = snapshot.startStones;
     isExtremlySmallBoard = boardWidth < 4;
     forceRefresh = true;
     forceRefresh2 = true;
@@ -5631,9 +5331,7 @@ public class Board {
       isPkBoardKataB = snapshot.isPkBoardKataB;
       isPkBoardKataW = snapshot.isPkBoardKataW;
       isKataBoard = snapshot.isKataBoard;
-      hasStartStone = snapshot.hasStartStone;
       isExtremlySmallBoard = snapshot.isExtremlySmallBoard;
-      startStonelist = snapshot.startStoneList;
       if (movelistwr == null) {
         movelistwr = new ArrayList<Movelistwr>();
       }
@@ -5766,23 +5464,27 @@ public class Board {
                     && countHandicapStones(node) == score.handicapStones);
   }
 
-  /** The black stones before the first white one. Some rules give White points for them. */
+  /**
+   * The black stones before the first white one. Some rules give White points for them. A screen can
+   * miss stones of a handicap game that was started here, so there are at least as many as it has.
+   */
   public int countHandicapStones(BoardHistoryNode position) {
     int stones = 0;
-    for (BoardHistoryNode node = position;
-        node.previous().isPresent();
-        node = node.previous().get()) {
+    BoardHistoryNode node = position;
+    for (; node.previous().isPresent(); node = node.previous().get()) {
       BoardData data = node.getData();
       if (!data.isMoveNode() && (!data.isPassNode() || data.dummy)) continue;
       if (data.lastMoveColor == Stone.WHITE) stones = 0;
       else if (data.isMoveNode() && data.lastMoveColor == Stone.BLACK) stones++;
     }
-    if (hasStartStone) {
-      for (Movelist move : startStonelist) {
-        if (!move.ispass) stones = move.isblack ? stones + 1 : 0;
+    for (Stone stone : node.getData().stones) {
+      if (stone == Stone.BLACK) stones++;
+      if (stone == Stone.WHITE) {
+        stones = 0;
+        break;
       }
     }
-    return stones;
+    return Math.max(stones, history.getGameInfo().getHandicapStartedHere());
   }
 
   /** Called under the Board monitor when another game takes the board. */
@@ -5971,8 +5673,6 @@ public class Board {
 
   //  public void clearforpk() {
   //	    Lizzie.frame.winrateGraph.maxcoreMean = 15;
-  //	    hasStartStone = false;
-  //	    startStonelist = new ArrayList<Movelist>();
   //	    Lizzie.frame.resetTitle();
   //	    isKataBoard = false;
   //	    movelistwr.clear();
@@ -6029,8 +5729,6 @@ public class Board {
     isPkBoardKataB = false;
     isPkBoardKataW = false;
     Lizzie.frame.resetTitle();
-    hasStartStone = false;
-    startStonelist = new ArrayList<Movelist>();
     movelistwr.clear();
     initialize(isEngineGame);
     isKataBoard = false;
@@ -6219,8 +5917,6 @@ public class Board {
       }
       Lizzie.frame.resetTitle();
       LizzieFrame.winrateGraph.resetMaxScoreLead();
-      hasStartStone = false;
-      startStonelist = new ArrayList<Movelist>();
       movelistwr.clear();
       cleanedittemp();
       initialize(false);
@@ -7277,15 +6973,7 @@ public class Board {
   private void transformBoard(int type) {
     File file = LizzieFrame.curFile;
     String playerTitle = Lizzie.frame.playerTitle;
-    if (!transformRecordedBoard(type)) {
-      AllMovelist moves = getAllMovelist(type);
-      GameInfo before = history.getGameInfo();
-      int startMoveNumber = hasStartStone ? startStonelist.size() : 0;
-      clear(false);
-      playAllMovelist(moves, startMoveNumber);
-      setKomi(before.getKomi());
-      history.getGameInfo().copyKomiOriginFrom(before);
-    }
+    transformRecordedBoard(type);
     if (file != null) {
       LizzieFrame.curFile = file;
       LizzieFrame.fileNameTitle = file.getName();
@@ -7294,31 +6982,17 @@ public class Board {
     Lizzie.frame.refresh();
   }
 
-  private boolean transformRecordedBoard(int type) {
+  private void transformRecordedBoard(int type) {
     EngineForwardingPlan cleared;
     BoardHistoryList transformed;
     PonderResume resume;
     synchronized (this) {
       synchronized (history) {
-        BoardHistoryNode root = history.getStart();
-        boolean onlyInStartList = hasStartStone
-            && Arrays.stream(root.getData().stones).allMatch(Stone::isEmpty)
-            && startStonelist != null && !startStonelist.isEmpty();
-        // Only legacy list-only setups have stones missing from the recorded positions. After an
-        // empty screen, the list has stones that are no longer on the board.
-        if (onlyInStartList && !history.startsFromScreen()) return false;
-        boolean hadStartList = hasStartStone;
         SgfBoardTransform transform = new SgfBoardTransform(type, boardWidth, boardHeight);
-        ArrayList<Movelist> startStones = transformStartStones(transform);
-        transformed = transformRecordedHistory(root, transform);
+        transformed = transformRecordedHistory(history.getStart(), transform);
         resume = capturePonderForHistoryReplacement();
         cleared = clearBoardState(false);
         installHistory(transformed, false);
-        if (onlyInStartList) {
-          // The screen may show these stones again.
-          hasStartStone = true;
-          startStonelist = startStones;
-        } else if (hadStartList) rebuildStartStoneList(transformed.getStart().getData());
         requireEngineAlignment();
       }
     }
@@ -7326,20 +7000,6 @@ public class Board {
     cleared.runDeferredActions();
     transformed.getGameInfo().refreshKomiDisplay();
     Lizzie.frame.synchronizeRestoredGame(resume);
-    return true;
-  }
-
-  /** The order stays, because the handicap is the black stones after the last white one. */
-  private ArrayList<Movelist> transformStartStones(SgfBoardTransform transform) {
-    ArrayList<Movelist> stones = Movelist.copyList(startStonelist);
-    for (Movelist stone : stones) {
-      if (transform.exchangesColors()) stone.isblack = !stone.isblack;
-      if (stone.ispass) continue;
-      int[] point = transform.point(stone.x, stone.y);
-      stone.x = point[0];
-      stone.y = point[1];
-    }
-    return stones;
   }
 
   /** Move the recorded positions as a tree. Setup points and legal self-captures cannot be
@@ -7353,7 +7013,6 @@ public class Board {
     else info.clearEngineGameHistory();
     result.setGameInfo(info);
     result.restoreSessionRulesTarget(history.captureSessionRules());
-    if (history.startsFromScreen()) result.setStartsFromScreen();
     BoardHistoryList.TrialNumbering trial = editTrialNumbering();
     boolean normalizeTrial = trial != null && trial.appliesTo(root);
     int[] sourceIndices = new int[root.getData().stones.length];
@@ -7622,12 +7281,6 @@ public class Board {
         place(move.x, move.y, move.isblack ? Stone.BLACK : Stone.WHITE);
       }
       if (i + 1 == flattenNumber) {
-        // addStartList();
-        //    Lizzie.board.hasStartStone=true;
-        if (Lizzie.board.hasStartStone) {
-          startStonelist = new ArrayList<Movelist>();
-          addStartListAll();
-        }
         flatten();
         getHistory().getData().blackToPlay = flattenBlackToPlay;
         return;
@@ -7704,18 +7357,16 @@ public class Board {
       MoveLinkedList listHead =
           Lizzie.board.getMoveLinkedListAfter(Lizzie.board.getHistory().getCurrentHistoryNode());
       if (listHead == null) {
-        int startMoveNumber = 0;
+        int startMoveNumber = Lizzie.board.startStones().size();
         boolean blackToPlay = Lizzie.board.getHistory().getStart().getData().blackToPlay;
-        if (Lizzie.board.hasStartStone) startMoveNumber += Lizzie.board.startStonelist.size();
         if (isSwitch) Lizzie.board.editmovelistswitch(Lizzie.board.tempallmovelist, coords);
         else if (isDelete) Lizzie.board.editmovelistdelete(Lizzie.board.tempallmovelist, coords);
         Lizzie.board.clearforedit();
         Lizzie.board.setMoveListWithFlattenExit(
             Lizzie.board.tempallmovelist, startMoveNumber - (isDelete ? 1 : 0), blackToPlay);
       } else {
-        int startMoveNumber = 0;
+        int startMoveNumber = Lizzie.board.startStones().size();
         boolean blackToPlay = Lizzie.board.getHistory().getStart().getData().blackToPlay;
-        if (Lizzie.board.hasStartStone) startMoveNumber += Lizzie.board.startStonelist.size();
         if (isSwitch) Lizzie.board.editmovelistswitch(Lizzie.board.tempallmovelist, coords);
         else if (isDelete) Lizzie.board.editmovelistdelete(Lizzie.board.tempallmovelist, coords);
         Lizzie.board.clearforedit();
@@ -7752,10 +7403,8 @@ public class Board {
           saveListForEdit();
           stateBeforeEdit.setupEditGame = history.getGameInfo();
           boolean keepSetupMode = setupMode && EngineManager.isEmpty;
-          boolean rebuildRootList = hasStartStone && owner == history.getStart();
           installHistory(edited, false);
           setSetupMode(keepSetupMode);
-          if (rebuildRootList) rebuildStartStoneList(edited.getStart().getData());
           forceRefresh = true;
           forceRefresh2 = true;
           clearTsumegoStatus();
@@ -7803,8 +7452,8 @@ public class Board {
 
   /**
    * Go to the position saved beside the game that was just read. The saved list has only the moves
-   * and passes, newest first, then any start stones. Setup made between moves is in the game but not
-   * in the list, so find the node there; playing the list again would leave that setup out.
+   * and passes, newest first. Setup is in the game but not in the list, so find the node there;
+   * playing the list again would leave that setup out.
    */
   public void goToSavedPosition(String moveList, int moveNumber) {
     if (moveList.isEmpty()) {
@@ -7825,9 +7474,9 @@ public class Board {
   private Optional<BoardHistoryNode> findSavedPosition(String[] newestFirst) {
     Optional<BoardHistoryNode> saved = findAfterMoves(newestFirst, newestFirst.length);
     if (saved.isPresent()) return saved;
-    // The list may end with start stones, which the root already holds. It does not say where they
-    // begin, and neither does the saved move number: a trial counts again from 0. So leave out as
-    // few entries as possible, but at least one stone of the root.
+    // Earlier versions ended the list with start stones, which the root already holds. It does not
+    // say where they begin, and neither does the saved move number: a trial counts again from 0. So
+    // leave out as few entries as possible, but at least one stone of the root.
     Set<String> rootStones = new HashSet<>();
     BoardData root = history.getStart().getData();
     int height = root.zobrist.height();

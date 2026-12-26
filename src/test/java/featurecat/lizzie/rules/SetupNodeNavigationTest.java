@@ -273,7 +273,6 @@ class SetupNodeNavigationTest {
       throws Exception {
     try (RulesLayerTestHarness env = RulesLayerTestHarness.open()) {
       DeletingBoard board = RulesLayerTestHarness.allocate(DeletingBoard.class);
-      board.startStonelist = new ArrayList<>();
       board.movelistwr = new ArrayList<>();
       board.confirm = confirm;
       board.setHistory(

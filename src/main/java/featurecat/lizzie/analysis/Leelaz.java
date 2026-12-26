@@ -117,6 +117,12 @@ public class Leelaz {
       GtpResponseTimeoutScheduler.create();
   private static final ScheduledExecutorService ENGINE_GAME_COMMAND_TIMEOUT_EXECUTOR =
       GtpResponseTimeoutScheduler.create("lizzie-engine-game-command-timeouts");
+  private static final ScheduledExecutorService READBOARD_GMA_PREPARE_TIMEOUT_EXECUTOR =
+      GtpResponseTimeoutScheduler.create("lizzie-readboard-gma-prepare-timeout");
+  private static final ScheduledExecutorService READBOARD_GMA_BARRIER_TIMEOUT_EXECUTOR =
+      GtpResponseTimeoutScheduler.create("lizzie-readboard-gma-restore-barrier-timeout");
+  private static final ScheduledExecutorService READBOARD_GMA_RESTORE_TIMEOUT_EXECUTOR =
+      GtpResponseTimeoutScheduler.create("lizzie-readboard-gma-restore-timeout");
 
   public enum ExclusiveGtpLeaseAvailability {
     AVAILABLE,
@@ -2994,8 +3000,9 @@ public class Leelaz {
    * ready}. To be called on the event thread.
    */
   public void askForHandicap(int stones, HandicapRequest.Game game) {
-    ReaderStreamBinding binding = readerStreamBinding;
-    HandicapRequest request = new HandicapRequest(this, game, binding);
+    GameSetup setup = GameSetup.of(this);
+    ReaderStreamBinding binding = (ReaderStreamBinding) setup.incarnation();
+    HandicapRequest request = new HandicapRequest(setup, game);
     handicapRequest = request;
     request.watch();
     boolean free = isKatago && Lizzie.config.useFreeHandicap;
@@ -22951,7 +22958,7 @@ public class Leelaz {
     private final Consumer<String> success;
     private final AtomicBoolean settled = new AtomicBoolean(false);
     private final Runnable responseHandler = this::onResponse;
-    private Timer timeout;
+    private volatile ScheduledFuture<?> timeout;
 
     private ReadBoardGmaPreparationCommand(
         ReadBoardGmaPreparation preparation, String command, Consumer<String> success) {
@@ -22970,23 +22977,24 @@ public class Leelaz {
       if (settled.get()) {
         return;
       }
-      timeout = new Timer("lizzie-readboard-gma-prepare-timeout", true);
-      timeout.schedule(
-          new TimerTask() {
-            @Override
-            public void run() {
-              if (!settled.compareAndSet(false, true)) {
-                return;
-              }
-              try {
-                preparation.fail(
-                    "parameter response timeout: " + preparation.visibility.engineOutput(command));
-              } finally {
-                retireTimedOutNormalCommand(responseHandler);
-              }
-            }
-          },
-          Math.max(1L, readBoardGmaRestoreResponseTimeoutMillis()));
+      timeout =
+          scheduleReadBoardGmaTimeout(
+              READBOARD_GMA_PREPARE_TIMEOUT_EXECUTOR,
+              () -> {
+                if (!settled.compareAndSet(false, true)) {
+                  return;
+                }
+                try {
+                  preparation.fail(
+                      "parameter response timeout: " + preparation.visibility.engineOutput(command));
+                } finally {
+                  retireTimedOutNormalCommand(responseHandler);
+                }
+              });
+      if (settled.get()) {
+        // The reply came before the deadline was published; its cancel may have missed it.
+        cancelTimeout();
+      }
     }
 
     private void onResponse() {
@@ -23019,10 +23027,10 @@ public class Leelaz {
     }
 
     private void cancelTimeout() {
-      Timer currentTimeout = timeout;
+      ScheduledFuture<?> currentTimeout = timeout;
       timeout = null;
       if (currentTimeout != null) {
-        currentTimeout.cancel();
+        currentTimeout.cancel(false);
       }
     }
   }
@@ -23037,7 +23045,7 @@ public class Leelaz {
     private final ReaderStreamBinding readBoardGmaResponseBinding;
     private int remaining;
     private boolean completed;
-    private Timer timeout;
+    private ScheduledFuture<?> timeout;
 
     private ReadBoardGmaRestoreBarrier(
         Runnable onSuccess,
@@ -23905,7 +23913,7 @@ public class Leelaz {
       readBoard.abandonReadBoardGmaSession(this, "session-retired");
     }
     EngineModeReservation reservation;
-    Timer barrierTimeout = null;
+    ScheduledFuture<?> barrierTimeout = null;
     boolean quarantined;
     synchronized (readBoardGmaLock()) {
       boolean dirtyRuntimeState =
@@ -23931,7 +23939,7 @@ public class Leelaz {
       isInputCommand = false;
     }
     if (barrierTimeout != null) {
-      barrierTimeout.cancel();
+      barrierTimeout.cancel(false);
     }
     if (reservation != null) {
       reservation.close();
@@ -24009,22 +24017,28 @@ public class Leelaz {
         });
   }
 
-  private void startReadBoardGmaRestoreBarrierTimeout(ReadBoardGmaRestoreBarrier barrier) {
-    Timer timeout = new Timer("lizzie-readboard-gma-restore-barrier-timeout", true);
-    timeout.schedule(
-        new TimerTask() {
-          @Override
-          public void run() {
-            failReadBoardGmaRuntimeRestore(
-                barrier,
-                ReadBoardGmaSession.FailureCategory.TIMEOUT,
-                "restore response timeout");
-          }
-        },
+  /** Waits on a monotonic clock, as {@link #engineGameCommandDeadlineScheduler} does. */
+  ScheduledFuture<?> scheduleReadBoardGmaTimeout(
+      ScheduledExecutorService deadlines, Runnable expiration) {
+    return GtpResponseTimeoutScheduler.schedule(
+        deadlines,
+        COMMAND_DISPATCH_EXECUTOR,
+        expiration,
         Math.max(1L, readBoardGmaRestoreResponseTimeoutMillis()));
+  }
+
+  private void startReadBoardGmaRestoreBarrierTimeout(ReadBoardGmaRestoreBarrier barrier) {
+    ScheduledFuture<?> timeout =
+        scheduleReadBoardGmaTimeout(
+            READBOARD_GMA_BARRIER_TIMEOUT_EXECUTOR,
+            () ->
+                failReadBoardGmaRuntimeRestore(
+                    barrier,
+                    ReadBoardGmaSession.FailureCategory.TIMEOUT,
+                    "restore response timeout"));
     synchronized (readBoardGmaLock()) {
       if (readBoardGmaRestoreBarrier != barrier || barrier.completed) {
-        timeout.cancel();
+        timeout.cancel(false);
         return;
       }
       barrier.timeout = timeout;
@@ -24094,7 +24108,7 @@ public class Leelaz {
     }
     EngineModeReservation reservation;
     Consumer<ReadBoardGmaRuntimeFailure> failure;
-    Timer timeout;
+    ScheduledFuture<?> timeout;
     synchronized (readBoardGmaLock()) {
       if (readBoardGmaRestoreBarrier != barrier || barrier.completed) {
         return;
@@ -24111,7 +24125,7 @@ public class Leelaz {
       barrier.timeout = null;
     }
     if (timeout != null) {
-      timeout.cancel();
+      timeout.cancel(false);
     }
     rememberRecentLine(recentStderrLines, "ReadBoard GMA engine restore failed: " + detail);
     resetGtpCommandStateAfterRestoreFailure(detail);
@@ -24128,7 +24142,7 @@ public class Leelaz {
   private void rejectStaleReadBoardGmaRuntimeRestore(
       ReadBoardGmaRestoreBarrier barrier, String detail) {
     Consumer<ReadBoardGmaRuntimeFailure> failure;
-    Timer timeout;
+    ScheduledFuture<?> timeout;
     synchronized (readBoardGmaLock()) {
       if (readBoardGmaRestoreBarrier != barrier || barrier.completed) {
         return;
@@ -24141,7 +24155,7 @@ public class Leelaz {
       barrier.timeout = null;
     }
     if (timeout != null) {
-      timeout.cancel();
+      timeout.cancel(false);
     }
     if (failure != null) {
       failure.accept(
@@ -24156,7 +24170,7 @@ public class Leelaz {
    * ordered release effect.
    */
   void quarantineSessionOwnedReadBoardGmaFailure(String detail) {
-    Timer timeout = null;
+    ScheduledFuture<?> timeout = null;
     synchronized (readBoardGmaLock()) {
       engineStateUnrestored = true;
       ReadBoardGmaRestoreBarrier barrier = readBoardGmaRestoreBarrier;
@@ -24168,7 +24182,7 @@ public class Leelaz {
       }
     }
     if (timeout != null) {
-      timeout.cancel();
+      timeout.cancel(false);
     }
     rememberRecentLine(recentStderrLines, "ReadBoard GMA engine restore failed: " + detail);
     resetGtpCommandStateAfterRestoreFailure(detail);
@@ -24217,7 +24231,7 @@ public class Leelaz {
   private void completeReadBoardGmaRuntimeRestore(ReadBoardGmaRestoreBarrier barrier) {
     EngineModeReservation reservation = null;
     Runnable completion = null;
-    Timer timeout = null;
+    ScheduledFuture<?> timeout = null;
     Consumer<ReadBoardGmaRuntimeFailure> staleFailure = null;
     ReadBoardGmaSession.FailureCategory bindingFailureCategory;
     synchronized (engineArbitrationLock()) {
@@ -24256,7 +24270,7 @@ public class Leelaz {
       return;
     }
     if (timeout != null) {
-      timeout.cancel();
+      timeout.cancel(false);
     }
     if (reservation != null) {
       releaseRestoredReadBoardGmaReservation(reservation);
@@ -25754,7 +25768,7 @@ public class Leelaz {
     private final String restoreCommand;
     private final AtomicBoolean settled = new AtomicBoolean(false);
     private final Runnable responseHandler = this::onResponse;
-    private Timer timeout;
+    private volatile ScheduledFuture<?> timeout;
 
     private ReadBoardGmaTrackedCommand(
         ReadBoardGmaRestoreBarrier barrier,
@@ -25798,24 +25812,25 @@ public class Leelaz {
       if (settled.get()) {
         return;
       }
-      timeout = new Timer("lizzie-readboard-gma-restore-timeout", true);
-      timeout.schedule(
-          new TimerTask() {
-            @Override
-            public void run() {
-              if (!settled.compareAndSet(false, true)) {
-                return;
-              }
-              try {
-                failRestore(
-                    "restore response timeout: " + param.name,
-                    ReadBoardGmaSession.FailureCategory.TIMEOUT);
-              } finally {
-                retireTimedOutNormalCommand(responseHandler);
-              }
-            }
-          },
-          Math.max(1L, readBoardGmaRestoreResponseTimeoutMillis()));
+      timeout =
+          scheduleReadBoardGmaTimeout(
+              READBOARD_GMA_RESTORE_TIMEOUT_EXECUTOR,
+              () -> {
+                if (!settled.compareAndSet(false, true)) {
+                  return;
+                }
+                try {
+                  failRestore(
+                      "restore response timeout: " + param.name,
+                      ReadBoardGmaSession.FailureCategory.TIMEOUT);
+                } finally {
+                  retireTimedOutNormalCommand(responseHandler);
+                }
+              });
+      if (settled.get()) {
+        // The reply came before the deadline was published; its cancel may have missed it.
+        cancelTimeout();
+      }
     }
 
     private void onResponse() {
@@ -25878,10 +25893,10 @@ public class Leelaz {
     }
 
     private void cancelTimeout() {
-      Timer currentTimeout = timeout;
+      ScheduledFuture<?> currentTimeout = timeout;
       timeout = null;
       if (currentTimeout != null) {
-        currentTimeout.cancel();
+        currentTimeout.cancel(false);
       }
     }
   }

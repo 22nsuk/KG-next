@@ -20,7 +20,6 @@ import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.ArrayList;
 import java.util.Optional;
 import javax.swing.SwingUtilities;
 import org.junit.jupiter.api.Test;
@@ -758,8 +757,6 @@ class WinrateGraphSnapshotBoundaryHitTest {
 
   private static TrackingBoard boardWithSnapshotGapHistory() throws Exception {
     TrackingBoard board = allocate(TrackingBoard.class);
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
     BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
     history.add(moveNode(0, 0, Stone.BLACK, false, 1));
     history.add(snapshotNode(Optional.of(new int[] {1, 1}), Stone.WHITE, true, 4, 0));
@@ -773,8 +770,6 @@ class WinrateGraphSnapshotBoundaryHitTest {
   private static TrackingBoard boardWithSnapshotGapHistoryAtEnd(
       double preGapWinrate, double postGapWinrate) throws Exception {
     TrackingBoard board = allocate(TrackingBoard.class);
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
     BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
     history.add(moveNode(0, 0, Stone.BLACK, false, 1, preGapWinrate, 1));
     history.add(snapshotNode(Optional.of(new int[] {1, 1}), Stone.WHITE, true, 4, 0));
@@ -786,8 +781,6 @@ class WinrateGraphSnapshotBoundaryHitTest {
 
   private static TrackingBoard boardWithLinearHistory(int moveCount) throws Exception {
     TrackingBoard board = allocate(TrackingBoard.class);
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
     BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
     for (int move = 1; move <= moveCount; move++) {
       int x = (move - 1) % BOARD_SIZE;

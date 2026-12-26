@@ -13,7 +13,6 @@ import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardData;
 import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.rules.BoardHistoryNode;
-import featurecat.lizzie.rules.Movelist;
 import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.rules.Zobrist;
 import java.lang.reflect.Field;
@@ -135,43 +134,13 @@ class AnalysisRequestBuilderTest {
   }
 
   @Test
-  void configuredStartStonesAreUsedWhenTheRootIsNotASnapshotAnchor() throws Exception {
-    try (TestEnvironment env = TestEnvironment.open()) {
-      BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
-      boardWithHistory(history);
-      Lizzie.board.hasStartStone = true;
-      Lizzie.board.startStonelist = new ArrayList<>();
-      Lizzie.board.startStonelist.add(startStone(0, 0, true));
-      Lizzie.board.startStonelist.add(startStone(1, 0, false));
-      history.getStart().getData().blackToPlay = false;
-
-      JSONObject request =
-          payload(
-              AnalysisRequestBuilder.buildRequest(
-                  "start-stones", history.getStart(), 8, false, false, false));
-
-      assertEquals(Set.of(List.of("B", "A3"), List.of("W", "B3")), stonePairs(request));
-      assertEquals("W", request.getString("initialPlayer"));
-      assertEquals(List.of(), request.getJSONArray("moves").toList());
-    }
-  }
-
-  @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void refusesAnAnalysisStartThatWouldRemoveAGroup(boolean configuredStart) throws Exception {
+  void refusesAnAnalysisStartThatWouldRemoveAGroup() throws Exception {
     try (TestEnvironment env = TestEnvironment.open()) {
       Stone[] diagram = stones(placement(0, 0, Stone.WHITE), placement(1, 0, Stone.BLACK),
           placement(0, 1, Stone.BLACK));
-      BoardHistoryList history = new BoardHistoryList(configuredStart
-          ? BoardData.empty(BOARD_SIZE, BOARD_SIZE)
-          : snapshotNode(diagram, Optional.empty(), Stone.EMPTY, true, 0));
+      BoardHistoryList history =
+          new BoardHistoryList(snapshotNode(diagram, Optional.empty(), Stone.EMPTY, true, 0));
       boardWithHistory(history);
-      if (configuredStart) {
-        Lizzie.board.hasStartStone = true;
-        Lizzie.board.startStonelist.add(startStone(0, 0, false));
-        Lizzie.board.startStonelist.add(startStone(1, 0, true));
-        Lizzie.board.startStonelist.add(startStone(0, 1, true));
-      }
       history.add(passNode(history.getData().stones, Stone.BLACK, false, 1));
       assertThrows(IllegalArgumentException.class, () -> AnalysisRequestBuilder.buildRequest(
           "dead-setup", history.getCurrentHistoryNode(), 10, false, false, false));
@@ -436,8 +405,6 @@ class AnalysisRequestBuilderTest {
 
   private static Board boardWithHistory(BoardHistoryList history) throws Exception {
     Board board = allocate(Board.class);
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
     board.setHistory(history);
     Lizzie.board = board;
     return board;
@@ -516,15 +483,6 @@ class AnalysisRequestBuilderTest {
 
   private static Placement placement(int x, int y, Stone color) {
     return new Placement(x, y, color);
-  }
-
-  private static Movelist startStone(int x, int y, boolean isBlack) {
-    Movelist move = new Movelist();
-    move.x = x;
-    move.y = y;
-    move.isblack = isBlack;
-    move.ispass = false;
-    return move;
   }
 
   @SuppressWarnings("unchecked")

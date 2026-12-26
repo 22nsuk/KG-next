@@ -566,7 +566,6 @@ class PrimarySelectionLockOrderTest {
       if (kind == Restore.EXACT_SNAPSHOT) {
         BoardData root = board.getHistory().getStart().getData();
         root.stones[Board.getIndex(15, 15)] = Stone.BLACK;
-        board.hasStartStone = true;
       }
       board.getHistory().place(3, 15, Stone.BLACK, false);
       Method prepare =

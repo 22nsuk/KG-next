@@ -939,7 +939,10 @@ public class NewGameDialog extends JDialog {
       gameInfo.changeKomi();
       if (!checkContinuePlay.isSelected()) {
         Lizzie.board.tempmovelistForGenMoveGame = null;
-      } else Lizzie.board.tempmovelistForGenMoveGame = Lizzie.board.getMoveList();
+      } else {
+        Lizzie.board.tempmovelistForGenMoveGame =
+            Lizzie.board.withStartStones(Lizzie.board.getMoveList());
+      }
       Lizzie.config.playponder = chkPonder.isSelected();
       if (fixedMoveTime) {
         Lizzie.config.maxGameThinkingTimeSeconds = fixedMoveSeconds;

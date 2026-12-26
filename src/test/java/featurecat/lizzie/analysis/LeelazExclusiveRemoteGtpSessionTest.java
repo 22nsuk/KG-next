@@ -3000,8 +3000,6 @@ class LeelazExclusiveRemoteGtpSessionTest {
         BoardHistoryList history = new BoardHistoryList(snapshot);
         history.getGameInfo().setKomiNoMenu(6.5);
         Board board = allocate(Board.class);
-        board.startStonelist = new ArrayList<>();
-        board.hasStartStone = false;
         board.setHistory(history);
         Lizzie.board = board;
 

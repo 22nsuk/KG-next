@@ -20,6 +20,7 @@ import featurecat.lizzie.analysis.EngineManager;
 import featurecat.lizzie.analysis.EngineRulesResult;
 import featurecat.lizzie.analysis.ForegroundRestoreResult;
 import featurecat.lizzie.analysis.GameInfo;
+import featurecat.lizzie.analysis.GameSetup;
 import featurecat.lizzie.analysis.HandicapRequest;
 import featurecat.lizzie.analysis.KataGoRules;
 import featurecat.lizzie.analysis.Leelaz;
@@ -105,6 +106,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
@@ -2952,30 +2954,31 @@ public class LizzieFrame extends JFrame {
   /**
    * Like {@link #mayStartAnalysisGame}, and leaves the room that is followed if the game starts.
    * Both are one step of the event thread, so that no move of the room comes in between. The game
-   * still waits until {@link #beginPendingAnalysisGame}.
+   * still waits until {@link #beginPendingAnalysisGame}. Returns null if it may not start.
    */
-  boolean startPendingAnalysisGame(NewAnaGameDialog game) {
-    var starts = new AtomicBoolean();
+  GameSetup startPendingAnalysisGame(NewAnaGameDialog game) {
+    var setup = new AtomicReference<GameSetup>();
     try {
       SwingUtilities.invokeAndWait(
           () -> {
-            starts.set(mayStartAnalysisGame(game));
-            if (starts.get()) leaveRoomForGame();
+            if (!mayStartAnalysisGame(game) || Lizzie.leelaz == null) return;
+            leaveRoomForGame();
+            setup.set(GameSetup.of(Lizzie.leelaz));
           });
     } catch (InterruptedException | InvocationTargetException failure) {
       failure.printStackTrace();
     }
-    return starts.get();
+    return setup.get();
   }
 
   /**
    * Runs {@code begins} on the event thread, unless the game was stopped while its settings went to
-   * the engine. The board and the engine may belong to another game by then.
+   * the engine, or the engine or the board is not that of {@code setup} any more.
    */
-  void beginPendingAnalysisGame(NewAnaGameDialog game, Runnable begins) {
+  void beginPendingAnalysisGame(NewAnaGameDialog game, GameSetup setup, Runnable begins) {
     SwingUtilities.invokeLater(
         () -> {
-          if (!mayStartAnalysisGame(game) || Lizzie.leelaz == null) return;
+          if (!mayStartAnalysisGame(game) || !setup.isUnchanged()) return;
           pendingAnalysisGame = null;
           OnlineDialog.userGameStartEnded();
           begins.run();
@@ -2987,7 +2990,9 @@ public class LizzieFrame extends JFrame {
     // After the start of the game, if that has been scheduled.
     SwingUtilities.invokeLater(
         () -> {
-          if (pendingAnalysisGame == game) stopAiPlayingAndPolicy();
+          if (pendingAnalysisGame != game) return;
+          stopAiPlayingAndPolicy();
+          showGameNotStarted();
         });
   }
 
@@ -3184,7 +3189,7 @@ public class LizzieFrame extends JFrame {
     private final boolean newGame;
     private final int handicap;
     private final Runnable firstMove;
-    private final long primaryGeneration;
+    private final GameSetup setup;
 
     HumanGameStart(Leelaz engine, boolean newGame, Runnable firstMove) {
       this(engine, newGame, 0, firstMove);
@@ -3196,7 +3201,7 @@ public class LizzieFrame extends JFrame {
       this.newGame = newGame;
       this.handicap = handicap;
       this.firstMove = firstMove;
-      primaryGeneration = Lizzie.capturePrimaryEngineGeneration(engine);
+      setup = GameSetup.of(engine);
     }
 
     void start() {
@@ -3209,9 +3214,9 @@ public class LizzieFrame extends JFrame {
 
     private boolean current() {
       if (pendingHumanGame != this) return false;
+      // The stones are those of the board that they were chosen for.
       if (isPlayingAgainstLeelaz
-          && primaryGeneration >= 0
-          && Lizzie.capturePrimaryEngineGeneration(engine) == primaryGeneration) return true;
+          && (handicap == 0 ? setup.hasTheEngine() : setup.hasTheEngineAndBoard())) return true;
       if (isPlayingAgainstLeelaz) giveUpPendingHumanGame();
       else cancelPendingHumanGame();
       return false;
@@ -4321,7 +4326,7 @@ public class LizzieFrame extends JFrame {
       for (int i = 0; i < files.length; i++) {
         loadFile(files[i], true, true);
         Lizzie.board.isLoadingFile = true;
-        enginePKSgfString.add(Lizzie.board.getallmovelist());
+        enginePKSgfString.add(Lizzie.board.withStartStones(Lizzie.board.getallmovelist()));
         SgfWinLossList sgfWinLoss = new SgfWinLossList();
         sgfWinLoss.SgfNumber = i;
         enginePkSgfWinLoss.add(sgfWinLoss);
@@ -12376,18 +12381,16 @@ public class LizzieFrame extends JFrame {
               Lizzie.board.getMoveLinkedListAfter(
                   Lizzie.board.getHistory().getCurrentHistoryNode());
           if (listHead == null) {
-            int startMoveNumber = 0;
+            int startMoveNumber = Lizzie.board.startStones().size();
             boolean blackToPlay = Lizzie.board.getHistory().getStart().getData().blackToPlay;
-            if (Lizzie.board.hasStartStone) startMoveNumber += Lizzie.board.startStonelist.size();
             Lizzie.board.editmovelist(
                 Lizzie.board.tempallmovelist, draggedCoords, coords[0], coords[1]);
             Lizzie.board.clearforedit();
             Lizzie.board.setMoveListWithFlattenExit(
                 Lizzie.board.tempallmovelist, startMoveNumber, blackToPlay);
           } else {
-            int startMoveNumber = 0;
+            int startMoveNumber = Lizzie.board.startStones().size();
             boolean blackToPlay = Lizzie.board.getHistory().getStart().getData().blackToPlay;
-            if (Lizzie.board.hasStartStone) startMoveNumber += Lizzie.board.startStonelist.size();
             Lizzie.board.editmovelist(
                 Lizzie.board.tempallmovelist, draggedCoords, coords[0], coords[1]);
             Lizzie.board.clearforedit();
@@ -19734,13 +19737,6 @@ public class LizzieFrame extends JFrame {
 
   public void shutdownClockHelper() {
     if (processClockHelper != null) processClockHelper.destroy();
-  }
-
-  public void flattenBoard() {
-    Lizzie.board.hasStartStone = true;
-    Lizzie.board.addStartListAll();
-    Lizzie.board.flatten();
-    refresh();
   }
 
   public void addContributeLine(String line, boolean stdout) {

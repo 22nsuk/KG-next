@@ -1,5 +1,6 @@
 package featurecat.lizzie.analysis;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -161,6 +162,27 @@ class NewGameOtherEngineTest {
     }
   }
 
+  /** The game on the board has stones that were not played. They stay for the game that goes on. */
+  @ParameterizedTest
+  @ValueSource(strings = {"genmove", "analysis"})
+  void aRecordGoesOnWithItsStartStones(String mode) throws Exception {
+    SwingUtilities.invokeAndWait(
+        () -> {
+          assertTrue(
+              SGFParser.loadFromString("(;SZ[19]HA[2]AB[pd][dp];W[dd];B[pp])", false));
+          while (Lizzie.board.nextMove(false)) {}
+        });
+    Stone[] stones = Lizzie.board.getHistory().getStones().clone();
+
+    pressOk(mode, current, "go on");
+
+    String request = mode.equals("genmove") ? "genmove w" : "ponder";
+    await(request, () -> current.commands.contains(request));
+    SwingUtilities.invokeAndWait(() -> {});
+    assertArrayEquals(stones, Lizzie.board.getHistory().getStones());
+    assertEquals(4, stonesOnTheBoard());
+  }
+
   /** Its first request already belongs to the game, and is made with the stones on the board. */
   @ParameterizedTest(name = "{0}, {1}")
   @CsvSource({
@@ -227,7 +249,7 @@ class NewGameOtherEngineTest {
     await("the stones", () -> current.commands.contains("fixed_handicap 3"));
     assertFalse(current.holdsUnusedMove);
     current.replies("fixed_handicap 3", "D4 Q16 D16");
-    await("the stones on the board", () -> Lizzie.board.hasStartStone);
+    await("the stones on the board", () -> !Lizzie.board.getHistory().isBlacksTurn());
     assertEquals(
         3,
         java.util.Arrays.stream(Lizzie.board.getHistory().getStones())
@@ -315,7 +337,7 @@ class NewGameOtherEngineTest {
     assertEquals(0, requests(current, "fixed_handicap 3"), current.commands::toString);
     assertEquals(
         next.equals("analysis") ? 1 : 0, requests(current, "ponder"), current.commands::toString);
-    assertFalse(Lizzie.board.hasStartStone);
+    assertTrue(Lizzie.board.startStones().isEmpty());
     assertTrue(Lizzie.board.getHistory().isBlacksTurn());
     assertTheRecordSays(0, "0.5");
   }
@@ -377,6 +399,73 @@ class NewGameOtherEngineTest {
     } finally {
       goesOn.countDown();
       Lizzie.leelaz = current;
+    }
+  }
+
+  /** The start is behind the event that this happens in, when all settings have been made. */
+  @ParameterizedTest(name = "{0}, {1}")
+  @CsvSource({
+    "handicap, the engine goes and comes back", "new, the engine goes and comes back",
+    "handicap, the board is cleared", "new, the board is cleared",
+    "handicap, nothing", "new, nothing"
+  })
+  void anAnalysisGameBeginsOnlyWithTheEngineAndBoardThatItWasSetUpWith(String kind, String event)
+      throws Exception {
+    CountDownLatch goesOn = new CountDownLatch(1);
+    current.goesOnAfterKomi = goesOn;
+    try {
+      pressOk("analysis", current, kind);
+      await("the last setting", () -> current.komiSetter != null);
+      SwingUtilities.invokeAndWait(
+          () -> {
+            boolean engineGoes = event.startsWith("the engine");
+            if (engineGoes) Lizzie.setPrimaryEngine(null);
+            goesOn.countDown();
+            await("the end of the settings", () -> !current.komiSetter.isAlive());
+            if (engineGoes) Lizzie.setPrimaryEngine(current);
+            if (event.equals("the board is cleared")) Lizzie.board.clear(false);
+          });
+    } finally {
+      goesOn.countDown();
+      current.goesOnAfterKomi = null;
+    }
+    if (!event.equals("nothing")) {
+      assertTheGameEnds("not started");
+      assertEquals(-1, lastIndexOf(current, "fixed_handicap"), current.commands::toString);
+      assertTheRecordSays(0, event.equals("the board is cleared") ? "7.5" : "0.5");
+      pressOk("analysis", current, kind);
+    }
+    if (kind.equals("handicap")) {
+      awaitHandicapRequest(current, "fixed_handicap 3");
+      current.replies("fixed_handicap 3", "D4 Q16 D16");
+      assertTheHandicapGameBegins("analysis");
+    } else {
+      await("the first move", () -> lastIndexOf(current, "ponder") >= 0);
+      assertTrue(frame.isAnaPlayingAgainstLeelaz);
+      assertTrue(frame.allowPlaceStone);
+      assertTheRecordSays(0, "0.5");
+    }
+    assertEquals(0, frame.notices);
+  }
+
+  /** Only the stones belong to the board that they were chosen for. */
+  @ParameterizedTest
+  @CsvSource({"handicap", "new"})
+  void aGameThatWaitsForItsEngineDoesNotPutItsStonesOnAnotherBoard(String kind) throws Exception {
+    Runnable start = fillIn("genmove", current, kind);
+    SwingUtilities.invokeAndWait(
+        () -> {
+          start.run();
+          Lizzie.board.clear(false);
+        });
+    if (kind.equals("handicap")) {
+      assertTheGameEnds("not started");
+      assertEquals(-1, lastIndexOf(current, "fixed_handicap"), current.commands::toString);
+      assertTheRecordSays(0, "7.5");
+    } else {
+      await("the first move", () -> lastIndexOf(current, "genmove") >= 0);
+      assertTrue(frame.isPlayingAgainstLeelaz);
+      assertEquals(0, frame.notices);
     }
   }
 
@@ -480,7 +569,7 @@ class NewGameOtherEngineTest {
     if (!event.equals("another engine")) current.replies("fixed_handicap 3", "D4 Q16 D16");
     Thread.sleep(500);
     SwingUtilities.invokeAndWait(() -> {});
-    assertFalse(Lizzie.board.hasStartStone);
+    assertTrue(Lizzie.board.startStones().isEmpty());
     assertEquals(event.equals("another record") ? 3 : 0, movesOnTheBoard());
     assertTheRecordSays(0, event.equals("another record") ? "6.5" : "0.5");
   }
@@ -512,7 +601,7 @@ class NewGameOtherEngineTest {
     if (refuses) current.refuses("fixed_handicap 3", "Board is too small");
     else current.replies("fixed_handicap 3", "D4 Q16 D16");
     await("the stones of the next game", () -> requests(current, "fixed_handicap 3") == 2);
-    assertFalse(Lizzie.board.hasStartStone);
+    assertTrue(Lizzie.board.startStones().isEmpty());
     assertEquals(
         !refuses,
         current.commands.subList(before, current.commands.size()).contains("clear_board"),
@@ -543,7 +632,7 @@ class NewGameOtherEngineTest {
     SwingUtilities.invokeAndWait(() -> {});
     current.replies("genmove w", "Q17");
     await("the move of the engine", () -> movesOnTheBoard() == 2);
-    assertFalse(Lizzie.board.hasStartStone);
+    assertTrue(Lizzie.board.startStones().isEmpty());
     assertEquals(1, requests(current, "genmove w"));
   }
 
@@ -601,7 +690,7 @@ class NewGameOtherEngineTest {
     assertEquals(1, frame.notices);
     assertEquals(0, frame.savedGames);
     frame.notices = 0;
-    assertFalse(Lizzie.board.hasStartStone);
+    assertTrue(Lizzie.board.startStones().isEmpty());
     assertEquals(-1, lastIndexOf(current, "genmove"), current.commands::toString);
     assertEquals(-1, lastIndexOf(current, "ponder"), current.commands::toString);
     assertTrue(Lizzie.board.getHistory().getStart().getData().blackToPlay);
@@ -629,14 +718,14 @@ class NewGameOtherEngineTest {
           assertTrue(current.genmove("b", true));
           current.sendCommand("fixed_handicap 3");
         });
-    Lizzie.board.hasStartStone = false;
     // The event thread may leave both to the dispatcher.
     await("the move", () -> current.commands.contains("genmove b"));
     current.replies("genmove b", "K10");
-    assertFalse(Lizzie.board.hasStartStone);
+    int d4 = Board.getIndex(3, 15);
+    assertEquals(Stone.EMPTY, Lizzie.board.getHistory().getStones()[d4]);
     awaitHandicapRequest(current, "fixed_handicap 3");
     current.replies("fixed_handicap 3", "D4 Q16 D16");
-    assertTrue(Lizzie.board.hasStartStone);
+    assertEquals(Stone.BLACK, Lizzie.board.getHistory().getStones()[d4]);
   }
 
   @ParameterizedTest
@@ -650,7 +739,6 @@ class NewGameOtherEngineTest {
     awaitHandicapRequest(current, "fixed_handicap 2");
     current.replies("fixed_handicap 2", stones);
     await("the empty board", () -> isSentTheBoardAfter("fixed_handicap 2"));
-    assertFalse(Lizzie.board.hasStartStone);
     assertTrue(Lizzie.board.getHistory().isBlacksTurn());
     assertEquals(0, stonesOnTheBoard());
   }
@@ -825,6 +913,11 @@ class NewGameOtherEngineTest {
   }
 
   private void pressOk(String mode, PlayingEngine engine, String kind) throws Exception {
+    SwingUtilities.invokeAndWait(fillIn(mode, engine, kind));
+  }
+
+  /** The dialog of a new game, up to what its button does on the event thread. */
+  private Runnable fillIn(String mode, PlayingEngine engine, String kind) throws Exception {
     boolean genmove = mode.equals("genmove");
     Window dialog =
         genmove
@@ -851,7 +944,7 @@ class NewGameOtherEngineTest {
       ((JCheckBox) field(type, "chkUseTime").get(dialog)).setSelected(true);
       frame.analysisGame = (NewAnaGameDialog) dialog;
     }
-    SwingUtilities.invokeAndWait(genmove ? frame::startNewGame : frame::startAnalyzeGameDialog);
+    return genmove ? frame::startNewGame : frame::startAnalyzeGameDialog;
   }
 
   private void assertTheGameWaits() throws Exception {

@@ -101,8 +101,6 @@ public final class RulesLayerTestHarness implements AutoCloseable {
     Zobrist.init();
 
     TrackingBoard board = allocate(TrackingBoard.class);
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
     board.movelistwr = new ArrayList<>();
     board.setHistory(new BoardHistoryList(BoardData.empty(boardSize, boardSize)));
     Lizzie.board = board;

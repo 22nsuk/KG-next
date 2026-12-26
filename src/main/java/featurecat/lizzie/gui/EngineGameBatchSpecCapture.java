@@ -112,7 +112,7 @@ final class EngineGameBatchSpecCapture {
     if (!continueGame || Lizzie.board == null) {
       return List.of();
     }
-    return toMoves(Lizzie.board.getMoveList());
+    return toMoves(Lizzie.board.withStartStones(Lizzie.board.getMoveList()));
   }
 
   private static List<List<EngineGameMove>> sgfOpenings(boolean sgfOpening) {
