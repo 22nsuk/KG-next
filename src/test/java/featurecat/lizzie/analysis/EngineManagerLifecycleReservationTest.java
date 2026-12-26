@@ -3041,6 +3041,47 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** An engine is chosen the moment the start after a save lets go of A. */
+  @ParameterizedTest
+  @CsvSource({"A, true", "A, false", "B, true", "B, false"})
+  void anEngineChosenAsAStartLetsGoStaysInUse(
+      String name, boolean fast, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    CountDownLatch released = new CountDownLatch(1);
+    CountDownLatch chosen = new CountDownLatch(1);
+    try (RunningPair pair = new RunningPair(root, "P", "S")) {
+      Lizzie.config.fastChange = fast;
+      pair.manager.beforeReplacementStart =
+          () -> {
+            try {
+              ((Leelaz.LifecycleCompletionClaim)
+                      getLeelazField(Lizzie.leelaz, "lifecycleCompletionClaim"))
+                  .runAfterEndpointRelease(
+                      () -> {
+                        released.countDown();
+                        awaitLatch(chosen);
+                      });
+            } catch (ReflectiveOperationException failure) {
+              throw new AssertionError(failure);
+            }
+          };
+      pair.save("A", "B");
+      awaitLatch(released);
+      Leelaz started = Lizzie.leelaz;
+      Process process = processOf(started);
+      long before = Lizzie.capturePrimaryEngineGeneration(started);
+      pair.request(name, true);
+      awaitCondition(() -> Lizzie.capturePrimaryEngineGeneration(started) != before);
+      chosen.countDown();
+      pair.awaitChosen(name, true);
+      assertEquals(name, Lizzie.leelaz.oriEnginename);
+      awaitEngineStartupReady();
+      // With quick switching A keeps running, chosen again or in the background.
+      if (fast) assertTrue(started.isStarted() && process.isAlive());
+    } finally {
+      chosen.countDown();
+    }
+  }
+
   /** The user plays against A. An engine thinks until the test tells it its move. */
   private static final class PairGame implements AutoCloseable {
     private final featurecat.lizzie.gui.WinrateGraph previousGraph = LizzieFrame.winrateGraph;
@@ -4498,7 +4539,7 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
-  /** The start publishes READY after its release, still by its number in the list it keeps. */
+  /** The start tells of READY after its release, still by its number in the list it keeps. */
   @Test
   void aStartKeepsItsListUntilWhatFollowsItsReleaseIsDone() throws Exception {
     Leelaz engine = new Leelaz("");
@@ -4893,7 +4934,7 @@ class EngineManagerLifecycleReservationTest {
   @Test
   void updateReadyObserversRunOnlyAfterLifecycleCompletionEndpointsRelease() throws Exception {
     UpdateEnginesState state = new UpdateEnginesState(19, 19);
-    AtomicBoolean lifecycleAvailableAtReady = new AtomicBoolean();
+    AtomicReference<Boolean> lifecycleAvailableAtReady = new AtomicReference<>();
     AtomicReference<Leelaz> replacementRef = new AtomicReference<>();
     Consumer<EngineStartupStatus.Snapshot> listener =
         snapshot -> {
@@ -4924,8 +4965,7 @@ class EngineManagerLifecycleReservationTest {
       awaitLifecycleTransitionReleased(replacement);
       assertEquals(EngineStartupStatus.State.CHECKING, Lizzie.engineStartupStatus.snapshot().state);
       state.releaseBoardFence();
-      awaitEngineStartupReady();
-      SwingUtilities.invokeAndWait(() -> {});
+      awaitCondition(() -> lifecycleAvailableAtReady.get() != null);
 
       assertTrue(
           lifecycleAvailableAtReady.get(),
@@ -12458,6 +12498,7 @@ class EngineManagerLifecycleReservationTest {
     assertFalse(engine.hasExclusiveGtpLifecycleTransitionForTest());
   }
 
+  /** READY is set while the start still holds the engine, and told once it has let go. */
   private static void awaitEngineStartupReady() throws InterruptedException {
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
     while (System.nanoTime() < deadline
@@ -12465,6 +12506,8 @@ class EngineManagerLifecycleReservationTest {
       Thread.sleep(10L);
     }
     assertEquals(EngineStartupStatus.State.READY, Lizzie.engineStartupStatus.snapshot().state);
+    Leelaz engine = Lizzie.leelaz;
+    awaitCondition(() -> engine == null || !engine.hasExclusiveGtpWorkInProgress());
   }
 
   private static String waitForLog(Path log, String marker, long timeoutMillis) throws Exception {
