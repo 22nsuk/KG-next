@@ -5238,11 +5238,14 @@ public class Leelaz {
         cleanupFailure =
             runEngineCleanupStep(cleanupFailure, binding.process::destroyForcibly);
       }
+      cleanupFailure =
+          runEngineCleanupStep(cleanupFailure, () -> shutdownExecutor(executors.stdoutExecutor));
+      cleanupFailure =
+          runEngineCleanupStep(cleanupFailure, () -> shutdownExecutor(executors.stderrExecutor));
+    } else {
+      // The readers end with the close that somebody else owns, and that close can still wait.
+      shutdownReaderExecutors(executors);
     }
-    cleanupFailure =
-        runEngineCleanupStep(cleanupFailure, () -> shutdownExecutor(executors.stdoutExecutor));
-    cleanupFailure =
-        runEngineCleanupStep(cleanupFailure, () -> shutdownExecutor(executors.stderrExecutor));
     cleanupFailure =
         runEngineCleanupStep(cleanupFailure, () -> clearOutputStreamIfCurrent(binding));
     rethrowEngineCleanupFailure(cleanupFailure);
@@ -26281,6 +26284,20 @@ public class Leelaz {
 
   public boolean isStarted() {
     return started;
+  }
+
+  /**
+   * A start that failed no longer counts as started, but its close can still wait for its process.
+   * The application must not leave that process behind.
+   */
+  boolean isStartedOrClosing() {
+    ReaderStreamBinding binding = readerStreamBinding;
+    return isStarted()
+        || (binding != null
+            && binding.process != null
+            && binding.startupDiagnostic != null
+            && binding.startupDiagnostic.snapshot() != null
+            && binding.process.isAlive());
   }
 
   public void clearPDA() {

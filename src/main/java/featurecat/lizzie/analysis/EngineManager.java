@@ -4824,7 +4824,7 @@ public class EngineManager {
     cancelBenchmarks();
     for (Leelaz engine : withRemovedEngines(catalog)) {
       // A stop that is under way clears the flag before it ends the process.
-      if (engine.isStarted() || engine.isBenchmark() || removedEngines.contains(engine)) {
+      if (engine.isStartedOrClosing() || engine.isBenchmark() || removedEngines.contains(engine)) {
         try {
           engine.forceQuit();
         } catch (Exception ignored) {

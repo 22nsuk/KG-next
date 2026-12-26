@@ -43,9 +43,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -1157,15 +1160,7 @@ class LeelazReaderIncarnationTest {
   void aStartThatFailsAfterItsEngineEndedKeepsTheExitCode(boolean startOwnsTheClose)
       throws Exception {
     try (EndedStart start = new EndedStart(30_000)) {
-      Leelaz.UpdateEngineStartAttempt failed = start.engine.beginUpdateEngineStartAttempt();
-      Method record =
-          failed.getClass().getDeclaredMethod("recordBindingLocked", start.binding.getClass());
-      record.setAccessible(true);
-      record.invoke(failed, start.binding);
-      if (startOwnsTheClose) start.readerLine("beginReaderLine");
-      start.endOutput();
-      failed.failClose(new IOException("start returned without a live reader"));
-      if (startOwnsTheClose) start.readerLine("endReaderLine");
+      start.failBeforeTheStartReturned(startOwnsTheClose);
       Thread.sleep(100);
       assertEquals(0, start.process.destroyed.get(), "the engine must be left to end by itself");
       start.process.exit(17);
@@ -1174,6 +1169,33 @@ class LeelazReaderIncarnationTest {
       assertEquals(17, start.diagnostic().getInt("exitCode"));
       assertEquals("natural", start.diagnostic().getString("exitObservation"));
       assertEquals("completed", start.diagnostic().getString("collectionState"));
+    }
+  }
+
+  /** A start that failed no longer counts as started, but its process can still run. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void closingTheApplicationEndsAFailedStartThatIsStillClosing(boolean startOwnsTheClose)
+      throws Exception {
+    try (EndedStart start = new EndedStart(30_000)) {
+      start.failBeforeTheStartReturned(startOwnsTheClose);
+      EngineManager manager = new EngineManager(new ArrayList<>(List.of(start.engine)));
+      assertFalse(start.engine.isStarted());
+      assertEquals(0, start.process.destroyed.get());
+      manager.forceKillAllEngines();
+
+      assertTrue(start.process.destroyed.get() > 0, "no process may outlive the application");
+    }
+  }
+
+  /** Stderr is still open, so the readers end only after the close that somebody else owns. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void settlingAFailedStartDoesNotWaitForItsReaders(boolean startOwnsTheClose) throws Exception {
+    try (EndedStart start = new EndedStart(30_000)) {
+      CountingExecutor readers = start.failBeforeTheStartReturned(startOwnsTheClose);
+
+      assertEquals(0, readers.awaitedBy(Thread.currentThread()));
     }
   }
 
@@ -1765,6 +1787,35 @@ class LeelazReaderIncarnationTest {
       assertEquals(1, process.destroyed.get());
     }
 
+    /** The engine ends its output, and only then its start fails. Returns the stderr reader. */
+    private CountingExecutor failBeforeTheStartReturned(boolean startOwnsTheClose)
+        throws Exception {
+      Leelaz.UpdateEngineStartAttempt failed = engine.beginUpdateEngineStartAttempt();
+      Method record =
+          failed.getClass().getDeclaredMethod("recordBindingLocked", binding.getClass());
+      record.setAccessible(true);
+      record.invoke(failed, binding);
+      CountingExecutor readers = new CountingExecutor();
+      Field executor = binding.getClass().getDeclaredField("stderrExecutor");
+      executor.setAccessible(true);
+      executor.set(binding, readers);
+      if (startOwnsTheClose) readerLine("beginReaderLine");
+      endOutput();
+      if (!startOwnsTheClose) awaitCloseClaim();
+      failed.failClose(new IOException("start returned without a live reader"));
+      if (startOwnsTheClose) readerLine("endReaderLine");
+      return readers;
+    }
+
+    /** The reader's cleanup thread takes the close a moment after the reader returned. */
+    private void awaitCloseClaim() throws Exception {
+      Field claimed = binding.getClass().getDeclaredField("transportCloseClaimed");
+      claimed.setAccessible(true);
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (!claimed.getBoolean(binding) && System.nanoTime() < deadline) Thread.sleep(2);
+      assertTrue(claimed.getBoolean(binding), "the reader must own the close");
+    }
+
     private void readerLine(String method) throws Exception {
       Method line = Leelaz.class.getDeclaredMethod(method, binding.getClass());
       line.setAccessible(true);
@@ -1816,6 +1867,25 @@ class LeelazReaderIncarnationTest {
       engine.forceQuit();
       diagnostics.close();
       global.close();
+    }
+  }
+
+  /** Notes who waits for a reader to end. */
+  private static final class CountingExecutor extends ScheduledThreadPoolExecutor {
+    private final List<Thread> waiters = new CopyOnWriteArrayList<>();
+
+    private CountingExecutor() {
+      super(1);
+    }
+
+    @Override
+    public boolean awaitTermination(long timeout, TimeUnit unit) throws InterruptedException {
+      waiters.add(Thread.currentThread());
+      return super.awaitTermination(timeout, unit);
+    }
+
+    private long awaitedBy(Thread waiter) {
+      return waiters.stream().filter(waiter::equals).count();
     }
   }
 
