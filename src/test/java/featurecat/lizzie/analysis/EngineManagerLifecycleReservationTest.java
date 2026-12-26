@@ -5895,6 +5895,48 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** It is turned off as it runs without the stones, and a restart brings them. */
+  @ParameterizedTest
+  @CsvSource({"KataGo, true", "Gnugo, true", "KataGo, false", "Gnugo, false"})
+  void aSecondaryThatRestartsBeforeItIsTurnedOffStaysInUse(
+      String program, boolean restarts, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, program, "B")) {
+      Files.write(GameGtpFixture.commands(game.directory, "B"), GameGtpFixture.BASIC_COMMANDS);
+      OrderedStartLeelaz secondary = (OrderedStartLeelaz) Lizzie.leelaz2;
+      Object before = secondary.engineIncarnationSnapshot();
+      int entry = EngineManager.currentEngineNo2;
+      CountDownLatch reached = new CountDownLatch(1);
+      secondary.onceSeenAliveByAnEvent =
+          () -> {
+            reached.countDown();
+            if (!restarts) return;
+            try {
+              Files.delete(GameGtpFixture.commands(game.directory, "B"));
+              game.change(() -> restartByItself(secondary));
+              awaitCondition(
+                  () -> secondary.engineIncarnationSnapshot() != before && secondary.isStarted(),
+                  game::toString,
+                  15);
+            } catch (Exception failure) {
+              throw new AssertionError(failure);
+            }
+          };
+      SwingUtilities.invokeAndWait(
+          () -> {
+            Lizzie.frame.isPlayingAgainstLeelaz = false;
+            assertTrue(Lizzie.leelaz.sendRawConsoleCommand("fixed_handicap 2"));
+          });
+      assertTrue(reached.await(15, TimeUnit.SECONDS), game::toString);
+      SwingUtilities.invokeAndWait(() -> {});
+      assertEquals(restarts ? entry : -1, EngineManager.currentEngineNo2);
+      assertEquals(restarts, secondary.isStarted());
+      if (restarts) awaitCondition(() -> secondary.isLoaded(), game::toString, 15);
+      game.awaitEverywhere("{D4=B, Q16=B}");
+      assertEquals(restarts, secondary.isStarted() && secondary.isLoaded());
+    }
+  }
+
   private static boolean isHeldByAChange(Leelaz engine) {
     return !engine.submitOrdinaryLiveBoardForwarding(
         EngineManager.OrdinaryLiveBoardForwardingIntent.of(() -> true));
@@ -15227,6 +15269,20 @@ class EngineManagerLifecycleReservationTest {
 
     private OrderedStartLeelaz(String command) throws IOException {
       super(command);
+    }
+
+    /** Once, when the event thread has seen this process alive, before it goes on. */
+    private volatile Runnable onceSeenAliveByAnEvent;
+
+    @Override
+    boolean isCurrentLiveEngineIncarnation(Object expected) {
+      boolean alive = super.isCurrentLiveEngineIncarnation(expected);
+      Runnable once = onceSeenAliveByAnEvent;
+      if (once != null && alive && SwingUtilities.isEventDispatchThread()) {
+        onceSeenAliveByAnEvent = null;
+        once.run();
+      }
+      return alive;
     }
 
     @Override
