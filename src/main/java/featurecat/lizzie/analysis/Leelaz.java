@@ -22541,10 +22541,15 @@ public class Leelaz {
     Leelaz secondary = defaultCopyRecipient();
     ReaderStreamBinding binding = secondary == null ? null : secondary.readerStreamBinding;
     if (binding == null) return;
-    // Its reply shows that the secondary has chosen, even if no move came of that.
-    secondary.sendCommand("name", null, null, false, false, null, false, binding);
-    secondary.follow("undo", move, binding);
-    if (move != null) secondary.follow("play " + color.toUpperCase() + " " + move, move, binding);
+    try {
+      // Its reply shows that the secondary has chosen, even if no move came of that.
+      secondary.sendCommand("name", null, null, false, false, null, false, binding);
+      secondary.follow("undo", move, binding);
+      if (move != null) secondary.follow("play " + color.toUpperCase() + " " + move, move, binding);
+    } catch (RuntimeException failure) {
+      // As when it ends at this moment. The move of this engine counts all the same.
+      secondary.new FollowPrimary(move, binding).sendTheBoardInstead();
+    }
   }
 
   private void follow(String command, String move, ReaderStreamBinding binding) {
@@ -22579,14 +22584,18 @@ public class Leelaz {
     /** An engine that refuses gets the whole board, or is turned off if it does not take that. */
     @Override
     public void run() {
-      if (!rawCommandResponseLine().startsWith("?")) return;
+      if (rawCommandResponseLine().startsWith("?")) sendTheBoardInstead();
+    }
+
+    private void sendTheBoardInstead() {
       SwingUtilities.invokeLater(
           () -> {
             if (!mayLackTheBoard()) return;
             Lizzie.board.resendMoveToSecondary(
                 Leelaz.this,
                 confirmed -> {
-                  if (confirmed) return;
+                  // Seen at once as well, as the change may be over by the time of the event.
+                  if (confirmed || HandicapRequest.isInAChange(Leelaz.this)) return;
                   SwingUtilities.invokeLater(
                       () -> {
                         if (mayLackTheBoard()) {

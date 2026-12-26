@@ -7668,13 +7668,86 @@ class EngineManagerLifecycleReservationTest {
       game.replies(first, first.equals("A") ? "pass" : "S5");
       Thread.sleep(300L);
       game.replies(first.equals("A") ? "B" : "A", first.equals("A") ? "S5" : "pass");
+      for (String engine : List.of("A", "B")) {
+        awaitCondition(
+            () -> movesOf(game, engine).equals("PASS D16 Q16 C17"),
+            () -> engine + " knows " + movesOf(game, engine) + ", told " + game.told(engine, "pass"),
+            15);
+      }
+      // Neither gets another one after that.
       game.awaitEverywhere("{C17=B, D16=B, Q16=W}");
-      assertEquals("play W pass", lastOf(game.told("B", "play")));
+      for (String engine : List.of("A", "B")) {
+        assertEquals(1, game.toldBeforeNow(engine, "known_command"));
+        assertEquals("PASS D16 Q16 C17", movesOf(game, engine), engine);
+      }
+      takeBack(2);
+      game.awaitEverywhere("{C17=B, Q16=W}");
     }
   }
 
-  private static String lastOf(List<String> lines) {
-    return lines.isEmpty() ? null : lines.get(lines.size() - 1);
+  private static String movesOf(PairGame game, String engine) {
+    try {
+      return Files.readString(GameGtpFixture.moves(game.directory, engine));
+    } catch (IOException failure) {
+      return failure.toString();
+    }
+  }
+
+  private static boolean isSet(java.lang.reflect.Field flag, Object owner) {
+    try {
+      return flag.getBoolean(owner);
+    } catch (IllegalAccessException failure) {
+      throw new AssertionError(failure);
+    }
+  }
+
+  /** The secondary is turned off after the first of the commands that bring it to that move. */
+  @ParameterizedTest
+  @CsvSource({"KataGo, R4", "Gnugo, R4", "KataGo, resign"})
+  void theMoveOfThePrimaryCountsIfTheSecondaryEndsMeanwhile(
+      String program, String move, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, program, "B")) {
+      playUntilThePairThinks(game);
+      Leelaz primary = Lizzie.leelaz;
+      setLeelazField(primary, "msg", allocate(VisibleMessage.class));
+      game.replies("B", "S5");
+      awaitCondition(() -> game.known("B").contains("S5=W"), game::toString, 15);
+      Thread.sleep(200L);
+      Object binding = getLeelazField(Lizzie.leelaz2, "readerStreamBinding");
+      java.lang.reflect.Field ended = binding.getClass().getDeclaredField("readerShutdownRequested");
+      java.lang.reflect.Field output = binding.getClass().getDeclaredField("output");
+      ended.setAccessible(true);
+      output.setAccessible(true);
+      java.io.BufferedOutputStream endsAfterACommand =
+          new java.io.BufferedOutputStream((java.io.BufferedOutputStream) output.get(binding)) {
+            @Override
+            public synchronized void flush() throws IOException {
+              super.flush();
+              try {
+                ended.set(binding, true);
+              } catch (IllegalAccessException failure) {
+                throw new AssertionError(failure);
+              }
+            }
+          };
+      output.set(binding, endsAfterACommand);
+      setLeelazField(Lizzie.leelaz2, "outputStream", endsAfterACommand);
+      try {
+        game.replies("A", move);
+        awaitCondition(() -> isSet(ended, binding), game::toString);
+        awaitCondition(() -> primary.unansweredMove == null && !primary.isThinking);
+        if (move.equals("resign")) return;
+        String board = "{C17=B, D16=B, Q16=W, R4=W}";
+        awaitCondition(() -> PairGame.shown().equals(board), game::toString);
+        game.userPlays(4, 4);
+        game.awaitAsked("A", 3);
+        assertEquals("{C17=B, D16=B, E15=B, Q16=W, R4=W}", game.known(primary));
+        game.replies("A", "T3");
+        awaitCondition(() -> PairGame.shown().contains("T3=W"), game::toString);
+      } finally {
+        ended.set(binding, false);
+      }
+    }
   }
 
   /** What it chose is gone with the board that it had then. */
