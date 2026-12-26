@@ -24440,7 +24440,10 @@ public class Leelaz {
     private final Leelaz engine;
     private final ReaderStreamBinding binding;
     private final AnalysisStateLineage lineage;
-    /** Whether the restore that captured this has changed the board or the rules of the engine. */
+    /**
+     * Whether the restore that captured this has queued a command that changes the board. A change
+     * of the rules counts only if nothing else tracks its reply; see isUntrackedRulesWrite.
+     */
     private volatile boolean hasSent;
 
     private RestoreEndpointDependency(
