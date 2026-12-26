@@ -3233,31 +3233,6 @@ public class Leelaz {
     return LifecycleCompletionClaim.tryAcquire(this, owner, frozenMirror);
   }
 
-  /**
-   * As above, but after the restores that are at work, whose moves the claim would drop. One that
-   * waits for the other engine of this owner does not end before the time is up. It has queued its
-   * moves by then, and one that has not begun gives way to the claim.
-   */
-  LifecycleCompletionClaim beginLifecycleCompletionAfterRestores(EngineGameParameterSession owner) {
-    long until =
-        System.nanoTime()
-            + TimeUnit.MILLISECONDS.toNanos(readBoardGmaRestoreResponseTimeoutMillis());
-    while (true) {
-      CountDownLatch ended = new CountDownLatch(1);
-      synchronized (engineArbitrationLock()) {
-        if (System.nanoTime() - until >= 0 || !runAfterRestores(ended::countDown)) {
-          return tryBeginLifecycleCompletion(owner, null);
-        }
-      }
-      try {
-        ended.await(until - System.nanoTime(), TimeUnit.NANOSECONDS);
-      } catch (InterruptedException interrupted) {
-        Thread.currentThread().interrupt();
-        return null;
-      }
-    }
-  }
-
   private boolean isGettingItsParametersBack() {
     synchronized (engineArbitrationLock()) {
       LifecycleCompletionClaim claim = lifecycleCompletionClaim;
@@ -9908,7 +9883,9 @@ public class Leelaz {
           markEngineGameAnalysisTerminal(terminal);
           // Unlike after a genmove. It gets the board after the game, whose end withdraws the
           // commands that still wait.
-          if (!turn.transaction.isGenmove()) turn.board.engineLacksTheBoard(turn.boardHistory);
+          if (!turn.transaction.isGenmove()) {
+            turn.board.engineLacksTheBoard(turn.boardHistory, null);
+          }
         })) {
       return;
     }
@@ -24515,18 +24492,11 @@ public class Leelaz {
       return authority.isReplaced() || (mirror != null && mirror.isReplaced());
     }
 
-    /**
-     * Cancels this while an engine gets its own parameters back, as that would drop the moves and
-     * still confirm the board. {@code again} runs afterwards; it should only schedule a new attempt.
-     */
-    public boolean giveWay(Runnable again) {
-      Leelaz kept = authority.engine;
-      if (!kept.isGettingItsParametersBack()) {
-        kept = mirror == null ? null : mirror.engine;
-        if (kept == null || !kept.isGettingItsParametersBack()) return false;
-      }
+    /** Cancels this while an engine gets its own parameters back, after which it gets the board. */
+    public boolean giveWay() {
+      if (!authority.engine.isGettingItsParametersBack()
+          && (mirror == null || !mirror.engine.isGettingItsParametersBack())) return false;
       cancel();
-      kept.runWhenLifecycleIsFree(again);
       return true;
     }
 
@@ -25496,6 +25466,8 @@ public class Leelaz {
     private final ReaderStreamBinding binding;
     private final RestoreEndpointDependency dependency;
     private final AnalysisStateLineage lineage;
+    /** An engine gets its own parameters back whatever becomes of its board, which it gets after. */
+    private final boolean needsBoard;
     private final String command;
     private final Function<String, String> checkResponse;
     private final Runnable onSuccess;
@@ -25525,6 +25497,7 @@ public class Leelaz {
       this.binding = binding;
       this.dependency = dependency;
       this.lineage = dependency.lineage;
+      this.needsBoard = !engine.isGettingItsParametersBack();
       this.command = command;
       this.checkResponse = checkResponse;
       this.onSuccess = onSuccess;
@@ -25661,7 +25634,7 @@ public class Leelaz {
       }
       if ((command != null && !commandConfirmed.get())
           || (owner != null && !fenceConfirmed.get())
-          || !lineage.hasSuccessfulResponses()) {
+          || (needsBoard && !lineage.hasSuccessfulResponses())) {
         return;
       }
       if (!settled.compareAndSet(false, true)) {
@@ -25676,13 +25649,13 @@ public class Leelaz {
     }
 
     private String dependencyFailure() {
-      if (!dependency.isCurrent()) {
+      if (needsBoard ? !dependency.isCurrent() : !engine.isCurrentLiveEngineIncarnation(binding)) {
         return EngineGameCommandFailure.readerChanged();
       }
       if (owner != null && !EngineManager.isCurrentEngineGameTransaction(owner)) {
         return EngineGameCommandFailure.transactionLost();
       }
-      if (lineage.isFailed()) {
+      if (needsBoard && lineage.isFailed()) {
         return EngineGameCommandFailure.positionFailed();
       }
       return null;

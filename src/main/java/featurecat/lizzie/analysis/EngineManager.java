@@ -1981,10 +1981,9 @@ public class EngineManager {
             Leelaz mover = Lizzie.leelaz;
             changeEngIcoForEndPk();
             // The other engine was not told the move that ended the game.
-            if (Lizzie.leelaz != mover) save.board.engineLacksTheBoard(save.history);
+            if (Lizzie.leelaz != mover) save.board.engineLacksTheBoard(save.history, null);
           }
-          save.stopClaim.transaction.retirementCompleted.thenRun(
-              () -> save.board.sendEndedEngineGame(save.history));
+          save.board.sendEndedEngineGame(save.history);
           save.diagnosticVisibility.logFailure(
               ENGINE_LOG, "Completed engine game could not be saved", save.lastTarget, failure);
           showEngineGameSaveFailure(save.lastTarget, failure);
@@ -16725,6 +16724,20 @@ public class EngineManager {
     synchronized (ENGINE_SELECTION_STATE_LOCK) {
       return activeEngineGameTransaction == null && retiringEngineGameTransaction == null;
     }
+  }
+
+  /** Runs {@code action} then; returns false, and does not run it, if that is so already. */
+  public static boolean runOnceEngineGameIsWoundUp(Runnable action) {
+    EngineGameOwnerTransaction game;
+    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+      game =
+          activeEngineGameTransaction != null
+              ? activeEngineGameTransaction
+              : retiringEngineGameTransaction;
+    }
+    if (game == null) return false;
+    game.retirementCompleted.thenRun(action);
+    return true;
   }
 
   public static boolean occupiesEngineGameAdmission() {

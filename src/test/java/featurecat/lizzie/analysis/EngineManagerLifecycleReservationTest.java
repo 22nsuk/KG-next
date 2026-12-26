@@ -1591,7 +1591,7 @@ class EngineManagerLifecycleReservationTest {
 
   /** While KataGo gets its own parameters back it takes no board. It gets that afterwards. */
   @ParameterizedTest
-  @ValueSource(strings = {"stops", "saves again"})
+  @ValueSource(strings = {"stops", "saves again", "steps back"})
   void theBoardIsNotLostWhileTheParametersAreRestored(
       String user, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
     List<String> played = List.of("C17", "Q16", "D16", "pass", "pass");
@@ -1610,6 +1610,9 @@ class EngineManagerLifecycleReservationTest {
       awaitCondition(() -> game.pair.manager.saveFailures > 0, game::toString, 15);
       woundUp.get(15, TimeUnit.SECONDS);
       Leelaz front = Lizzie.leelaz;
+      // The board after this step waits to be sent when the engine is taken.
+      int back = user.equals("steps back") ? 1 : 0;
+      takeBack(back);
       Path hold = Files.createFile(GameGtpFixture.hold(game.directory, front.oriEnginename));
       if (user.equals("stops")) SwingUtilities.invokeAndWait(Lizzie.engineGame::stop);
       else {
@@ -1622,7 +1625,8 @@ class EngineManagerLifecycleReservationTest {
       Thread.sleep(300L);
       assertFalse(front.isLifecycleFree());
       Files.delete(hold);
-      game.isTakenBack(played, played.size());
+      game.isTakenBack(played, played.size() - back);
+      assertTrue(front.isLoaded());
       assertEquals(0, ((PairGameFrame) Lizzie.frame).restoreFailures);
       fails.set(false);
       if (user.equals("stops")) {
@@ -1630,6 +1634,36 @@ class EngineManagerLifecycleReservationTest {
       }
     } finally {
       canSend.countDown();
+    }
+  }
+
+  /** The engine has confirmed the board before it gets its parameters back, and drops the steps. */
+  @Test
+  void aStepWhileTheParametersAreRestoredReachesTheEngine(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    List<String> played = List.of("C17", "Q16", "D16", "pass", "pass");
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      AtomicBoolean fails = new AtomicBoolean(true);
+      game.pair.manager.saveWriter =
+          (path, text, sgf) -> {
+            if (fails.get()) throw new IOException("controlled failure of the save");
+          };
+      game.startsAnEngineGame(false, start -> start.autosave(true));
+      game.enginesPlay(played, 0, () -> null);
+      awaitCondition(() -> game.pair.manager.saveFailures > 0, game::toString, 15);
+      awaitCondition(() -> !Lizzie.board.isEngineAlignmentPending(), game::toString, 15);
+      Leelaz front = Lizzie.leelaz;
+      Path hold = GameGtpFixture.hold(game.directory, front.oriEnginename);
+      Files.writeString(hold, "kata-set-params");
+      fails.set(false);
+      assertTrue(game.pair.manager.retryEngineGameSave().get(15, TimeUnit.SECONDS));
+      awaitCondition(() -> !front.isLifecycleFree(), game::toString, 15);
+      takeBack(2);
+      assertFalse(front.isLifecycleFree());
+      Files.delete(hold);
+      game.awaitNoEngineGame();
+      game.isTakenBack(played, 3);
+      assertEquals(0, ((PairGameFrame) Lizzie.frame).restoreFailures);
     }
   }
 
@@ -1644,7 +1678,7 @@ class EngineManagerLifecycleReservationTest {
       game.awaitNoEngineGame();
       game.awaitEverywhere(PairGame.shown());
       awaitCondition(() -> !Lizzie.board.isEngineAlignmentPending(), game::toString, 15);
-      Lizzie.board.engineLacksTheBoard(Lizzie.board.getHistory());
+      Lizzie.board.engineLacksTheBoard(Lizzie.board.getHistory(), null);
 
       if (action.equals("begins an engine game")) {
         game.startsAnEngineGame(true);
@@ -1682,37 +1716,6 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
-  /** A restore that cannot end keeps nobody waiting for ever, and gives way once it begins. */
-  @Test
-  void theParametersDoNotWaitForeverForABoard(@org.junit.jupiter.api.io.TempDir Path root)
-      throws Exception {
-    try (PairGame game = new PairGame(root, "KataGo", null)) {
-      game.startsAnEngineGame(false);
-      awaitCondition(() -> Lizzie.engineGame.current().playing(), game::toString, 15);
-      EngineGameParameterSession parameters =
-          EngineManager.activeEngineGameTransactionForTest().parameters;
-      game.enginesPlay(List.of("pass", "pass"), 0, () -> null);
-      game.awaitNoEngineGame();
-      Leelaz engine = Lizzie.leelaz;
-      awaitCondition(
-          () -> engine.isLifecycleFree() && !Lizzie.board.isEngineAlignmentPending(),
-          game::toString,
-          15);
-      Leelaz.PositionRestore restore = engine.capturePositionRestore(null);
-      assertFalse(restore.giveWay(() -> {}));
-      Leelaz.LifecycleCompletionClaim claim =
-          CompletableFuture.supplyAsync(
-                  () -> engine.beginLifecycleCompletionAfterRestores(parameters))
-              .get(20, TimeUnit.SECONDS);
-      assertNotNull(claim);
-      AtomicInteger again = new AtomicInteger();
-      assertTrue(restore.giveWay(again::incrementAndGet));
-      assertEquals(0, again.get());
-      claim.abandonBeforeFence();
-      assertEquals(1, again.get());
-    }
-  }
-
   /** Each step sends the board in place of the step before, which is no failure to tell of. */
   @ParameterizedTest
   @ValueSource(strings = {"KataGo", "Gnugo"})
@@ -1727,7 +1730,7 @@ class EngineManagerLifecycleReservationTest {
       Path hold = Files.createFile(GameGtpFixture.hold(game.directory, "C"));
       int[] confirmations = {game.told("C", "name").size()};
       Files.createFile(GameGtpFixture.goOn(game.directory, "C"));
-      Lizzie.board.engineLacksTheBoard(Lizzie.board.getHistory());
+      Lizzie.board.engineLacksTheBoard(Lizzie.board.getHistory(), null);
       Lizzie.board.sendEndedEngineGame(Lizzie.board.getHistory());
       for (int i = 0; i < 6; i++) {
         // The engine is asked whether it has the board of the step before.
