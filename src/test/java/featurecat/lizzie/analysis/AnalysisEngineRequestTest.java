@@ -34,7 +34,6 @@ import featurecat.lizzie.rules.BoardData;
 import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.rules.BoardHistoryNode;
 import featurecat.lizzie.rules.GameEditSnapshot;
-import featurecat.lizzie.rules.Movelist;
 import featurecat.lizzie.rules.SGFParser;
 import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.rules.Zobrist;
@@ -1805,45 +1804,6 @@ class AnalysisEngineRequestTest {
       if (whiteFirst) expected.add("kg-set-player-to-move W");
       expected.add(whiteFirst ? "play W B2" : "play B B2");
       assertEquals(expected, commands.subList(0, commands.size() - 1));
-    }
-  }
-
-  @Test
-  void foregroundLeaseGivesWhiteTheFirstMoveAfterConfiguredHandicapStones() throws Exception {
-    try (TestEnvironment env = TestEnvironment.open()) {
-      BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
-      history.add(
-          moveNode(
-              stones(
-                  placement(0, 0, Stone.BLACK),
-                  placement(1, 0, Stone.BLACK),
-                  placement(1, 1, Stone.WHITE)),
-              new int[] {1, 1},
-              Stone.WHITE,
-              true,
-              1));
-      boardWithHistory(history);
-      // The handicap stones live in the board's start list; the empty root only says who moves.
-      Lizzie.board.hasStartStone = true;
-      Lizzie.board.startStonelist = new ArrayList<>();
-      Lizzie.board.startStonelist.add(startStone(0, 0, true));
-      Lizzie.board.startStonelist.add(startStone(1, 0, true));
-      history.getStart().getData().blackToPlay = false;
-      Leelaz foreground = reusableForegroundEngine(true);
-      ByteArrayOutputStream output = installLeelazOutput(foreground);
-      advertiseForegroundCommands(foreground, true);
-
-      List<String> commands = foregroundLeaseCommands(foreground, output);
-
-      assertEquals(
-          List.of(
-              "boardsize 3",
-              "komi 7.5",
-              "kata-set-rules " + FOREGROUND_RULES,
-              "set_position B A3 B B3",
-              "kg-set-player-to-move W",
-              "play W B2"),
-          commands.subList(0, commands.size() - 1));
     }
   }
 
@@ -6350,35 +6310,7 @@ class AnalysisEngineRequestTest {
   }
 
   @Test
-  void sendRequestSetupOnlyStartStonePositionIncludesCurrentPlayer() throws Exception {
-    try (TestEnvironment env = TestEnvironment.open()) {
-      BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
-      boardWithHistory(history);
-      Lizzie.board.hasStartStone = true;
-      Lizzie.board.startStonelist = new ArrayList<>();
-      Lizzie.board.startStonelist.add(startStone(0, 0, true));
-      Lizzie.board.startStonelist.add(startStone(1, 0, false));
-      history.getStart().getData().blackToPlay = false;
-      TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
-
-      engine.sendRequest(history.getCurrentHistoryNode());
-
-      JSONObject request = engine.singleRequest();
-      assertEquals(
-          Set.of("B:A3", "W:B3"),
-          stoneSet(request.getJSONArray("initialStones")),
-          "setup-only analysis should send configured start stones.");
-      assertEquals(
-          "W",
-          request.getString("initialPlayer"),
-          "setup-only analysis should use the current position side to move.");
-      assertEquals(List.of(), request.getJSONArray("moves").toList());
-      assertEquals(List.of(0), request.getJSONArray("analyzeTurns").toList());
-    }
-  }
-
-  @Test
-  void sendRequestRootSnapshotPrefersSnapshotStonesOverConfiguredStartStones() throws Exception {
+  void sendRequestRootSnapshotSendsItsStonesAndPlayer() throws Exception {
     try (TestEnvironment env = TestEnvironment.open()) {
       BoardHistoryList history =
           new BoardHistoryList(
@@ -6389,10 +6321,6 @@ class AnalysisEngineRequestTest {
                   false,
                   58));
       boardWithHistory(history);
-      Lizzie.board.hasStartStone = true;
-      Lizzie.board.startStonelist = new ArrayList<>();
-      Lizzie.board.startStonelist.add(startStone(2, 2, true));
-      Lizzie.board.startStonelist.add(startStone(1, 1, false));
       TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
 
       engine.sendRequest(history.getCurrentHistoryNode());
@@ -6401,7 +6329,7 @@ class AnalysisEngineRequestTest {
       assertEquals(
           Set.of("B:A3", "W:B3"),
           stoneSet(request.getJSONArray("initialStones")),
-          "root SNAPSHOT should stay the request anchor even when start stones are configured.");
+          "setup-only analysis should send the stones of the root.");
       assertEquals("W", request.getString("initialPlayer"));
       assertEquals(List.of(), request.getJSONArray("moves").toList());
       assertEquals(List.of(0), request.getJSONArray("analyzeTurns").toList());
@@ -6411,7 +6339,14 @@ class AnalysisEngineRequestTest {
   @Test
   void sendRequestStartStonePositionWithMovesKeepsRootInitialPlayer() throws Exception {
     try (TestEnvironment env = TestEnvironment.open()) {
-      BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
+      BoardHistoryList history =
+          new BoardHistoryList(
+              snapshotNode(
+                  stones(placement(0, 0, Stone.BLACK), placement(1, 0, Stone.WHITE)),
+                  Optional.empty(),
+                  Stone.EMPTY,
+                  false,
+                  0));
       Stone[] afterFirstMove =
           stones(
               placement(0, 0, Stone.BLACK),
@@ -6419,11 +6354,6 @@ class AnalysisEngineRequestTest {
               placement(2, 0, Stone.WHITE));
       history.add(moveNode(afterFirstMove, new int[] {2, 0}, Stone.WHITE, true, 1));
       boardWithHistory(history);
-      Lizzie.board.hasStartStone = true;
-      Lizzie.board.startStonelist = new ArrayList<>();
-      Lizzie.board.startStonelist.add(startStone(0, 0, true));
-      Lizzie.board.startStonelist.add(startStone(1, 0, false));
-      history.getStart().getData().blackToPlay = false;
       TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
 
       engine.sendRequest(history.getCurrentHistoryNode());
@@ -6432,7 +6362,7 @@ class AnalysisEngineRequestTest {
       assertEquals(
           Set.of("B:A3", "W:B3"),
           stoneSet(request.getJSONArray("initialStones")),
-          "start-stone analysis with moves should still send configured start stones.");
+          "start-stone analysis with moves should still send the start stones.");
       assertEquals(
           "W",
           request.getString("initialPlayer"),
@@ -6443,7 +6373,7 @@ class AnalysisEngineRequestTest {
   }
 
   @Test
-  void sendRequestWithStartStoneAndMidSnapshotUsesNearestSnapshotAsSharedAnchor() throws Exception {
+  void sendRequestWithMidSnapshotUsesNearestSnapshotAsSharedAnchor() throws Exception {
     try (TestEnvironment env = TestEnvironment.open()) {
       BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
       Stone[] afterRootMove =
@@ -6462,10 +6392,6 @@ class AnalysisEngineRequestTest {
       history.add(passNode(snapshotStones, Stone.BLACK, false, 2));
       history.add(moveNode(finalStones, new int[] {1, 1}, Stone.WHITE, true, 3));
       boardWithHistory(history);
-      Lizzie.board.hasStartStone = true;
-      Lizzie.board.startStonelist = new ArrayList<>();
-      Lizzie.board.startStonelist.add(startStone(0, 0, true));
-      Lizzie.board.startStonelist.add(startStone(1, 0, false));
       history.getStart().getData().blackToPlay = false;
       TrackingAnalysisEngine engine = TrackingAnalysisEngine.create();
 
@@ -6475,11 +6401,11 @@ class AnalysisEngineRequestTest {
       assertEquals(
           Set.of("B:A3", "W:C3"),
           stoneSet(request.getJSONArray("initialStones")),
-          "start-stone history with a nearer snapshot should use that snapshot board as anchor.");
+          "history with a nearer snapshot should use that snapshot board as anchor.");
       assertEquals(
           "B",
           request.getString("initialPlayer"),
-          "start-stone history with a nearer snapshot should use that snapshot side-to-play.");
+          "history with a nearer snapshot should use that snapshot side-to-play.");
       assertEquals(
           List.of(List.of("B", "pass"), List.of("W", "B2")),
           request.getJSONArray("moves").toList(),
@@ -6619,8 +6545,6 @@ class AnalysisEngineRequestTest {
     RequestBoard board = allocate(RequestBoard.class);
     board.movelistWorkers = new CopyOnWriteArrayList<>();
     board.movelistFailures = new CopyOnWriteArrayList<>();
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
     board.setHistory(history);
     Lizzie.board = board;
     return board;
@@ -7131,15 +7055,6 @@ class AnalysisEngineRequestTest {
 
   private static Placement placement(int x, int y, Stone color) {
     return new Placement(x, y, color);
-  }
-
-  private static Movelist startStone(int x, int y, boolean isBlack) {
-    Movelist move = new Movelist();
-    move.x = x;
-    move.y = y;
-    move.isblack = isBlack;
-    move.ispass = false;
-    return move;
   }
 
   @SuppressWarnings("unchecked")

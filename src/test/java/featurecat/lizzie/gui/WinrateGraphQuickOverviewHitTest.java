@@ -22,7 +22,6 @@ import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -506,8 +505,6 @@ class WinrateGraphQuickOverviewHitTest {
 
   private static VariationFixture boardWithVisibleMainContinuation() throws Exception {
     TrackingBoard board = allocate(TrackingBoard.class);
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
     BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
     history.add(moveNode(0, 0, Stone.BLACK, false, 1, 60));
     history.add(moveNode(1, 0, Stone.WHITE, true, 2, 55));
@@ -526,8 +523,6 @@ class WinrateGraphQuickOverviewHitTest {
 
   private static SnapshotFixture boardWithSnapshotBoundary() throws Exception {
     TrackingBoard board = allocate(TrackingBoard.class);
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
     BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
     history.add(moveNode(0, 0, Stone.BLACK, false, 1, 63));
     history.add(snapshotNode(Optional.of(new int[] {1, 1}), Stone.WHITE, true, 4, 0));
@@ -540,8 +535,6 @@ class WinrateGraphQuickOverviewHitTest {
 
   private static SnapshotFixture boardWithSparseSnapshotBoundary() throws Exception {
     TrackingBoard board = allocate(TrackingBoard.class);
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
     BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
     history.add(moveNode(0, 0, Stone.BLACK, false, 1, 63));
     history.add(snapshotNode(Optional.of(new int[] {1, 1}), Stone.WHITE, true, 25, 0));
@@ -554,8 +547,6 @@ class WinrateGraphQuickOverviewHitTest {
 
   private static HeaderOnlyFixture boardWithHeaderOnlyAnalysisMove() throws Exception {
     TrackingBoard board = allocate(TrackingBoard.class);
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
     BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
     history.add(moveNode(0, 0, Stone.BLACK, false, 1, 63));
     BoardData headerOnly = moveNodeWithHeaderOnlyAnalysis(1, 0, Stone.WHITE, true, 2, 37);
@@ -567,8 +558,6 @@ class WinrateGraphQuickOverviewHitTest {
 
   private static TrackingBoard boardWithLowWinrateOverviewOcclusion() throws Exception {
     TrackingBoard board = allocate(TrackingBoard.class);
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
     BoardHistoryList history = new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE));
     history.add(moveNode(0, 0, Stone.BLACK, false, 1, 3));
     history.add(moveNode(1, 0, Stone.WHITE, true, 2, 4));

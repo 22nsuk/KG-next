@@ -1,5 +1,6 @@
 package featurecat.lizzie.analysis;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -24,6 +25,8 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
@@ -35,6 +38,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** The dialogs of a new game choose another engine. Only the windows and processes are fake. */
 class NewGameOtherEngineTest {
@@ -51,6 +55,7 @@ class NewGameOtherEngineTest {
   private PlayingEngine current;
   private PlayingEngine chosen;
   private GameFrame frame;
+  private boolean limitsTheUser;
 
   @BeforeEach
   void openGame() throws Exception {
@@ -59,6 +64,7 @@ class NewGameOtherEngineTest {
     fillControls(LizzieFrame.toolbar, LizzieFrame.toolbar.getClass());
     fill(LizzieFrame.menu, Menu.class, "chkWRN", "txtWRN", "byoyomiTime");
     Lizzie.config.fastChange = true;
+    Lizzie.config.autoSavePlayedGame = true;
     Lizzie.config.extraMode = ExtraMode.Normal;
     Lizzie.config.persisted = new JSONObject().put("ui-persist", new JSONObject());
     Lizzie.config.uiConfig = new JSONObject();
@@ -156,7 +162,28 @@ class NewGameOtherEngineTest {
     }
   }
 
-  /** Its first request already belongs to the game. Handicap stones arrive after the request. */
+  /** The game on the board has stones that were not played. They stay for the game that goes on. */
+  @ParameterizedTest
+  @ValueSource(strings = {"genmove", "analysis"})
+  void aRecordGoesOnWithItsStartStones(String mode) throws Exception {
+    SwingUtilities.invokeAndWait(
+        () -> {
+          assertTrue(
+              SGFParser.loadFromString("(;SZ[19]HA[2]AB[pd][dp];W[dd];B[pp])", false));
+          while (Lizzie.board.nextMove(false)) {}
+        });
+    Stone[] stones = Lizzie.board.getHistory().getStones().clone();
+
+    pressOk(mode, current, "go on");
+
+    String request = mode.equals("genmove") ? "genmove w" : "ponder";
+    await(request, () -> current.commands.contains(request));
+    SwingUtilities.invokeAndWait(() -> {});
+    assertArrayEquals(stones, Lizzie.board.getHistory().getStones());
+    assertEquals(4, stonesOnTheBoard());
+  }
+
+  /** Its first request already belongs to the game, and is made with the stones on the board. */
   @ParameterizedTest(name = "{0}, {1}")
   @CsvSource({
     "running, new", "starting, new", "current, new",
@@ -168,12 +195,16 @@ class NewGameOtherEngineTest {
     if (state.equals("running")) chosen.comeUp();
     pressOk("genmove", player, kind);
     if (state.equals("starting")) chosen.comeUp();
+    if (kind.equals("handicap")) {
+      awaitHandicapRequest(player, "fixed_handicap 3");
+      assertEquals(-1, lastIndexOf(player, "genmove"), player.commands::toString);
+      player.replies("fixed_handicap 3", "D4 Q16 D16");
+    }
     String request = kind.equals("new") ? "genmove b" : "genmove w";
     await(request, () -> player.commands.contains(request));
     SwingUtilities.invokeAndWait(() -> {});
     int before = movesOnTheBoard();
 
-    if (kind.equals("handicap")) player.replies("fixed_handicap 3", "D4 Q16 D16");
     player.replies(request, "K10");
 
     await("the move of the engine", () -> movesOnTheBoard() == before + 1);
@@ -218,12 +249,398 @@ class NewGameOtherEngineTest {
     await("the stones", () -> current.commands.contains("fixed_handicap 3"));
     assertFalse(current.holdsUnusedMove);
     current.replies("fixed_handicap 3", "D4 Q16 D16");
-    await("the stones on the board", () -> Lizzie.board.hasStartStone);
+    await("the stones on the board", () -> !Lizzie.board.getHistory().isBlacksTurn());
     assertEquals(
         3,
         java.util.Arrays.stream(Lizzie.board.getHistory().getStones())
             .filter(stone -> stone == Stone.BLACK)
             .count());
+  }
+
+  /** The user is told what the engine says, and has a board to go on with. */
+  @ParameterizedTest(name = "{0}, {1}, {2}")
+  @CsvSource({
+    "genmove, GTP, refuses", "analysis, GTP, refuses",
+    "genmove, GTP, names none", "analysis, GTP, names none",
+    "genmove, KataGo, refuses", "analysis, KataGo, refuses",
+    "genmove, KataGo with free stones, refuses", "analysis, KataGo with free stones, refuses",
+    "genmove, KataGo with free stones, names none", "analysis, KataGo with free stones, names none",
+    "genmove, GTP, D4 Q16 Z1", "analysis, GTP, D4 Q16 Z1", "genmove, KataGo, Z1 Z2 Z3",
+    "genmove, GTP, D4 Q16 D4", "analysis, GTP, D4 Q16 D4", "genmove, KataGo, D4 d4 Q16",
+    "genmove, GTP, D20 Q16 D16", "analysis, GTP, D20 Q16 D16", "genmove, KataGo, D4 Q160 D16"
+  })
+  void aHandicapGameEndsWithoutTheStonesOfTheEngine(String mode, String program, String answer)
+      throws Exception {
+    boolean refuses = answer.equals("refuses");
+    String stones = refuses || answer.equals("names none") ? "" : answer;
+    String request = chooseProgram(program);
+    pressOk(mode, current, "handicap");
+    awaitHandicapRequest(current, request);
+
+    if (refuses) current.refuses(request, "Board is too small");
+    else current.replies(request, stones);
+
+    assertTheGameEnds("3: " + (refuses ? "Board is too small" : stones));
+    // The engine has set up something all the same.
+    if (!refuses) await("the empty board", () -> isSentTheBoardAfter(request));
+    SwingUtilities.invokeAndWait(() -> Lizzie.board.place(9, 9));
+    assertEquals(1, movesOnTheBoard());
+    assertTheRecordSays(0, "0.5");
+
+    pressOk(mode, current, "handicap");
+    await("the stones of the next game", () -> requests(current, request) == 2);
+    current.replies(request, "D4 Q16 D16");
+    assertTheHandicapGameBegins(mode);
+    SwingUtilities.invokeAndWait(frame::stopAiPlayingAndPolicy);
+    assertEquals(1, frame.savedGames);
+  }
+
+  /**
+   * The last setting of an analysis game is made on a thread of its own. By the time that this goes
+   * on, the user may have stopped the game and begun another one with the same engine.
+   */
+  @ParameterizedTest(name = "{0}, {1}, {2}")
+  @CsvSource({
+    "handicap, genmove, refuses", "handicap, genmove, names them",
+    "handicap, analysis, refuses", "handicap, analysis, names them",
+    "new, genmove, ", "new, no game, ", "handicap, no game, names them"
+  })
+  void aStoppedGameDoesNotBeginInTheNextOne(String kind, String next, String answer)
+      throws Exception {
+    CountDownLatch goesOn = new CountDownLatch(1);
+    current.goesOnAfterKomi = goesOn;
+    try {
+      pressOk("analysis", current, kind);
+      await("the last setting", () -> current.komiSetter != null);
+      SwingUtilities.invokeAndWait(frame::stopAiPlayingAndPolicy);
+      current.goesOnAfterKomi = null;
+      current.commands.clear();
+      if (!next.equals("no game")) pressOk(next, current, "new");
+    } finally {
+      goesOn.countDown();
+    }
+    current.komiSetter.join();
+    SwingUtilities.invokeAndWait(() -> {});
+    if (current.unanswered.contains("fixed_handicap 3")) {
+      if (answer.equals("refuses")) current.refuses("fixed_handicap 3", "limited");
+      else current.replies("fixed_handicap 3", "D4 Q16 D16");
+    }
+    String first = next.equals("analysis") ? "ponder" : "genmove b";
+    if (next.equals("no game")) Thread.sleep(500);
+    else await("the first move of the next game", () -> current.commands.contains(first));
+    SwingUtilities.invokeAndWait(() -> {});
+
+    assertEquals(next.equals("genmove"), frame.isPlayingAgainstLeelaz);
+    assertEquals(next.equals("analysis"), frame.isAnaPlayingAgainstLeelaz);
+    assertTrue(frame.allowPlaceStone);
+    assertEquals(0, frame.notices);
+    assertEquals(0, requests(current, "fixed_handicap 3"), current.commands::toString);
+    assertEquals(
+        next.equals("analysis") ? 1 : 0, requests(current, "ponder"), current.commands::toString);
+    assertTrue(Lizzie.board.startStones().isEmpty());
+    assertTrue(Lizzie.board.getHistory().isBlacksTurn());
+    assertTheRecordSays(0, "0.5");
+  }
+
+  /** The rules may be chosen meanwhile, which sets the komi of a game without handicap. */
+  @ParameterizedTest
+  @CsvSource({"handicap, true", "new, false"})
+  void anAnalysisGameHasTheKomiForItsStonesBeforeItAsksForThem(String kind, boolean expected)
+      throws Exception {
+    CountDownLatch goesOn = new CountDownLatch(1);
+    current.goesOnAfterKomi = goesOn;
+    try {
+      pressOk("analysis", current, kind);
+      await("the last setting", () -> current.komiSetter != null);
+      GameInfo game = Lizzie.board.getHistory().getGameInfo();
+      assertEquals(0, game.getHandicap());
+      assertEquals(expected, LizzieFrame.isHandicapGame(game));
+      SwingUtilities.invokeAndWait(frame::stopAiPlayingAndPolicy);
+      assertFalse(LizzieFrame.isHandicapGame(game));
+    } finally {
+      goesOn.countDown();
+    }
+    current.komiSetter.join();
+    SwingUtilities.invokeAndWait(() -> {});
+  }
+
+  /** Online moves are held back for a game that is starting, so it must not go on to wait. */
+  @ParameterizedTest
+  @ValueSource(strings = {"before the settings", "at the last setting", "and is stopped then"})
+  void anAnalysisGameEndsWhenItsEngineIsGoneBeforeItBegins(String when) throws Exception {
+    CountDownLatch goesOn = new CountDownLatch(1);
+    current.goesOnAfterKomi = goesOn;
+    try {
+      pressOk("analysis", current, "handicap");
+      if (!when.equals("before the settings")) {
+        await("the last setting", () -> current.komiSetter != null);
+      }
+      SwingUtilities.invokeAndWait(() -> Lizzie.leelaz = null);
+      if (when.equals("and is stopped then")) {
+        SwingUtilities.invokeAndWait(frame::stopAiPlayingAndPolicy);
+      } else {
+        goesOn.countDown();
+      }
+      Field starting = LizzieFrame.class.getDeclaredField("pendingAnalysisGame");
+      starting.setAccessible(true);
+      await(
+          "the end of the game",
+          () -> {
+            try {
+              return starting.get(frame) == null;
+            } catch (IllegalAccessException failure) {
+              throw new AssertionError(failure);
+            }
+          });
+      SwingUtilities.invokeAndWait(() -> {});
+      assertTrue(frame.allowPlaceStone);
+      assertFalse(frame.isAnaPlayingAgainstLeelaz);
+      assertEquals(-1, lastIndexOf(current, "fixed_handicap"), current.commands::toString);
+    } finally {
+      goesOn.countDown();
+      Lizzie.leelaz = current;
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"genmove", "analysis"})
+  void theRecordNamesTheStonesThatTheEngineHasPlaced(String mode) throws Exception {
+    pressOk(mode, current, "handicap");
+    awaitHandicapRequest(current, "fixed_handicap 3");
+    assertTheRecordSays(0, "0.5");
+    current.replies("fixed_handicap 3", "D4 Q16");
+    String first = mode.equals("analysis") ? "ponder" : "genmove";
+    await("the first move", () -> lastIndexOf(current, first) >= 0);
+    assertTheRecordSays(2, "0.5");
+  }
+
+  /** The user is Black, who has nothing to do before the engine has answered White's first move. */
+  @ParameterizedTest
+  @CsvSource({"genmove", "analysis"})
+  void theClockOfTheUserWaitsForTheStones(String mode) throws Exception {
+    limitsTheUser = true;
+    pressOk(mode, current, "handicap");
+    awaitHandicapRequest(current, "fixed_handicap 3");
+    assertTrue(LizzieFrame.isShowingByoTime);
+    Thread.sleep(1200);
+    assertEquals(0, frame.secondsOfTheUser);
+    current.replies("fixed_handicap 3", "D4 Q16 D16");
+    assertTheHandicapGameBegins(mode);
+    Thread.sleep(1200);
+    assertEquals(0, frame.secondsOfTheUser);
+    if (mode.equals("genmove")) {
+      current.replies("genmove w", "Q17");
+      await("the clock", () -> frame.secondsOfTheUser > 0);
+    }
+  }
+
+  /** The switch has taken the engine, which is still there and still the primary one. */
+  @ParameterizedTest
+  @CsvSource({"genmove", "analysis"})
+  void theEngineIsNotToBlameWhenASwitchRefusesTheRequest(String mode) throws Exception {
+    current.switchesAtTheRequest = true;
+    pressOk(mode, current, "handicap");
+    await("the switch", () -> !current.switchesAtTheRequest);
+    assertTheGameEnds("not started");
+    assertEquals(-1, lastIndexOf(current, "fixed_handicap"), current.commands::toString);
+    assertTheRecordSays(0, "0.5");
+    chosen.comeUp();
+    await("the end of the switch", () -> phase() == EngineManager.EngineSwitchUiPhase.ACTIVE);
+  }
+
+  /** An engine that reads nothing for a while would stop the whole program. */
+  @ParameterizedTest
+  @CsvSource({"genmove", "analysis"})
+  void theUserIsNotHeldUpWhileTheEngineDoesNotReadTheHandicapRequest(String mode)
+      throws Exception {
+    CountDownLatch reads = new CountDownLatch(1);
+    current.readsHandicapAfter = reads;
+    try {
+      pressOk(mode, current, "handicap");
+      await("the request", () -> current.handicapWriter != null);
+      CountDownLatch goesOn = new CountDownLatch(1);
+      SwingUtilities.invokeLater(goesOn::countDown);
+      assertTrue(goesOn.await(5, TimeUnit.SECONDS), "held up on " + current.handicapWriter);
+    } finally {
+      reads.countDown();
+    }
+    awaitHandicapRequest(current, "fixed_handicap 3");
+    current.replies("fixed_handicap 3", "D4 Q16 D16");
+    assertTheHandicapGameBegins(mode);
+  }
+
+  /** Nobody is told when the engine will not reply any more. */
+  @ParameterizedTest(name = "{0}, {1}")
+  @CsvSource({
+    "genmove, the engine is gone", "analysis, the engine is gone",
+    "genmove, no engine", "analysis, no engine",
+    "genmove, another engine", "analysis, another engine",
+    "genmove, another record", "analysis, another record"
+  })
+  void aHandicapGameEndsWhenItsStonesCannotArriveAnyMore(String mode, String event)
+      throws Exception {
+    chosen.comeUp();
+    pressOk(mode, current, "handicap");
+    awaitHandicapRequest(current, "fixed_handicap 3");
+
+    SwingUtilities.invokeAndWait(
+        () -> {
+          frame.countDownForHuman(1, 0, 0);
+          switch (event) {
+            case "the engine is gone" -> current.started = current.isLoaded = false;
+            case "no engine" -> Lizzie.setPrimaryEngine(null);
+            case "another engine" -> Lizzie.engineManager.switchEngine(1, true);
+            case "another record" ->
+                assertTrue(SGFParser.loadFromString("(;SZ[19]KM[6.5];B[aa];W[bb];B[cc])", false));
+            default -> throw new IllegalArgumentException(event);
+          }
+        });
+
+    assertTheGameEnds(event.equals("the engine is gone") ? "3: " : "not started");
+    assertFalse(LizzieFrame.isShowingByoTime);
+    assertFalse(LizzieFrame.toolbar.isAutoPlay);
+    if (!event.equals("another engine")) current.replies("fixed_handicap 3", "D4 Q16 D16");
+    Thread.sleep(500);
+    SwingUtilities.invokeAndWait(() -> {});
+    assertTrue(Lizzie.board.startStones().isEmpty());
+    assertEquals(event.equals("another record") ? 3 : 0, movesOnTheBoard());
+    assertTheRecordSays(0, event.equals("another record") ? "6.5" : "0.5");
+  }
+
+  /** The engine has set up stones that the board does not have, so it gets the board again. */
+  @ParameterizedTest(name = "{0}, {1}")
+  @CsvSource({
+    "genmove, names them", "analysis, names them", "genmove, refuses", "analysis, refuses"
+  })
+  void aHandicapGameThatWasStoppedGetsNoStones(String mode, String answer) throws Exception {
+    boolean refuses = answer.equals("refuses");
+    pressOk(mode, current, "handicap");
+    awaitHandicapRequest(current, "fixed_handicap 3");
+    SwingUtilities.invokeAndWait(
+        () -> {
+          assertFalse(frame.allowPlaceStone);
+          frame.stopAiPlayingAndPolicy();
+          assertTrue(frame.allowPlaceStone);
+          assertEquals(0, frame.savedGames);
+          Lizzie.board.place(9, 9);
+        });
+    assertEquals(1, movesOnTheBoard());
+    assertTheRecordSays(0, "0.5");
+
+    pressOk(mode, current, "handicap");
+    Thread.sleep(1500);
+    assertEquals(1, requests(current, "fixed_handicap 3"), current.commands::toString);
+    int before = current.commands.size();
+    if (refuses) current.refuses("fixed_handicap 3", "Board is too small");
+    else current.replies("fixed_handicap 3", "D4 Q16 D16");
+    await("the stones of the next game", () -> requests(current, "fixed_handicap 3") == 2);
+    assertTrue(Lizzie.board.startStones().isEmpty());
+    assertEquals(
+        !refuses,
+        current.commands.subList(before, current.commands.size()).contains("clear_board"),
+        current.commands::toString);
+    current.replies("fixed_handicap 3", "D4 Q16 D16");
+    assertTheHandicapGameBegins(mode);
+    assertEquals(0, frame.notices);
+  }
+
+  /** The move of a game that goes on is asked for once the engine has the board again. */
+  @ParameterizedTest
+  @CsvSource({"names them", "refuses"})
+  void aGameThatGoesOnWaitsForTheAnswerToTheHandicapRequest(String answer) throws Exception {
+    pressOk("genmove", current, "handicap");
+    awaitHandicapRequest(current, "fixed_handicap 3");
+    SwingUtilities.invokeAndWait(
+        () -> {
+          frame.stopAiPlayingAndPolicy();
+          Lizzie.board.place(9, 9);
+        });
+    pressOk("genmove", current, "go on");
+    Thread.sleep(1500);
+    assertEquals(-1, lastIndexOf(current, "genmove"), current.commands::toString);
+
+    if (answer.equals("refuses")) current.refuses("fixed_handicap 3", "Board is too small");
+    else current.replies("fixed_handicap 3", "D4 Q16 D16");
+    await("the request", () -> current.commands.contains("genmove w"));
+    SwingUtilities.invokeAndWait(() -> {});
+    current.replies("genmove w", "Q17");
+    await("the move of the engine", () -> movesOnTheBoard() == 2);
+    assertTrue(Lizzie.board.startStones().isEmpty());
+    assertEquals(1, requests(current, "genmove w"));
+  }
+
+  private String chooseProgram(String program) {
+    current.isKatago = program.startsWith("KataGo");
+    Lizzie.config.useFreeHandicap = program.endsWith("free stones");
+    return (Lizzie.config.useFreeHandicap ? "place_free_handicap" : "fixed_handicap") + " 3";
+  }
+
+  private void awaitHandicapRequest(PlayingEngine engine, String request) throws Exception {
+    await(request, () -> engine.commands.contains(request));
+    SwingUtilities.invokeAndWait(() -> {});
+  }
+
+  private static void assertTheRecordSays(int handicap, String komi) throws Exception {
+    SwingUtilities.invokeAndWait(
+        () -> {
+          try {
+            String record = SGFParser.saveToString(false);
+            assertEquals(handicap > 0, record.contains("HA[" + handicap + "]"), record);
+            assertEquals(handicap > 0, record.contains("HA["), record);
+            assertTrue(record.contains("KM[" + komi + "]"), record);
+          } catch (IOException failure) {
+            throw new AssertionError(failure);
+          }
+          GameInfo game = Lizzie.board.getHistory().getGameInfo();
+          boolean chosenForStones = handicap > 0 || Lizzie.frame.isHumanGameStartPending();
+          assertEquals(chosenForStones, LizzieFrame.isHandicapGame(game));
+        });
+  }
+
+  private boolean isSentTheBoardAfter(String request) {
+    return lastIndexOf(current, "clear_board") > lastIndexOf(current, request);
+  }
+
+  private static long stonesOnTheBoard() {
+    return java.util.Arrays.stream(Lizzie.board.getHistory().getStones())
+        .filter(stone -> stone != Stone.EMPTY)
+        .count();
+  }
+
+  private static long requests(PlayingEngine engine, String request) {
+    return engine.commands.stream().filter(request::equals).count();
+  }
+
+  /** {@code notice} is all that the user is told. */
+  private void assertTheGameEnds(String notice) throws Exception {
+    await(
+        "the end of the game",
+        () -> !frame.isPlayingAgainstLeelaz && !frame.isAnaPlayingAgainstLeelaz);
+    SwingUtilities.invokeAndWait(() -> {});
+    assertTrue(frame.allowPlaceStone);
+    assertFalse(frame.isHumanGameStartPending());
+    assertEquals(notice, frame.notice);
+    assertEquals(1, frame.notices);
+    assertEquals(0, frame.savedGames);
+    frame.notices = 0;
+    assertTrue(Lizzie.board.startStones().isEmpty());
+    assertEquals(-1, lastIndexOf(current, "genmove"), current.commands::toString);
+    assertEquals(-1, lastIndexOf(current, "ponder"), current.commands::toString);
+    assertTrue(Lizzie.board.getHistory().getStart().getData().blackToPlay);
+  }
+
+  private void assertTheHandicapGameBegins(String mode) throws Exception {
+    String first = mode.equals("analysis") ? "ponder" : "genmove";
+    await("the first move", () -> lastIndexOf(current, first) >= 0);
+    SwingUtilities.invokeAndWait(() -> {});
+    assertTrue(frame.allowPlaceStone);
+    assertFalse(Lizzie.board.getHistory().isBlacksTurn());
+    assertEquals(
+        3,
+        java.util.Arrays.stream(Lizzie.board.getHistory().getStones())
+            .filter(stone -> stone == Stone.BLACK)
+            .count());
+    assertTheRecordSays(3, "0.5");
   }
 
   @Test
@@ -234,11 +651,29 @@ class NewGameOtherEngineTest {
           assertTrue(current.genmove("b", true));
           current.sendCommand("fixed_handicap 3");
         });
-    Lizzie.board.hasStartStone = false;
+    // The event thread may leave both to the dispatcher.
+    await("the move", () -> current.commands.contains("genmove b"));
     current.replies("genmove b", "K10");
-    assertFalse(Lizzie.board.hasStartStone);
+    int d4 = Board.getIndex(3, 15);
+    assertEquals(Stone.EMPTY, Lizzie.board.getHistory().getStones()[d4]);
+    awaitHandicapRequest(current, "fixed_handicap 3");
     current.replies("fixed_handicap 3", "D4 Q16 D16");
-    assertTrue(Lizzie.board.hasStartStone);
+    assertEquals(Stone.BLACK, Lizzie.board.getHistory().getStones()[d4]);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"D4 Z1", "D4 D4", "D20 Q16"})
+  void stonesThatCannotBeShownAreNotTakenFromTheConsole(String stones) throws Exception {
+    SwingUtilities.invokeAndWait(
+        () -> {
+          Lizzie.board.clear(false);
+          current.sendCommand("fixed_handicap 2");
+        });
+    awaitHandicapRequest(current, "fixed_handicap 2");
+    current.replies("fixed_handicap 2", stones);
+    await("the empty board", () -> isSentTheBoardAfter("fixed_handicap 2"));
+    assertTrue(Lizzie.board.getHistory().isBlacksTurn());
+    assertEquals(0, stonesOnTheBoard());
   }
 
   /** A game that goes on keeps its size. Any other ends, so what was on its board does not count. */
@@ -375,6 +810,7 @@ class NewGameOtherEngineTest {
     Thread.sleep(1500);
     SwingUtilities.invokeAndWait(() -> {});
     assertNoGame(stopped ? 0 : 1);
+    assertEquals(0, frame.savedGames);
   }
 
   @ParameterizedTest
@@ -427,6 +863,9 @@ class NewGameOtherEngineTest {
         .setSelectedIndex(kind.equals("handicap") ? 3 : 0);
     ((JCheckBox) field(type, "checkContinuePlay").get(dialog)).setSelected(kind.equals("go on"));
     ((JTextField) field(type, "textFieldKomi").get(dialog)).setText("0.5");
+    ((JCheckBox) field(type, "chkLimitMyTime").get(dialog)).setSelected(limitsTheUser);
+    ((JComboBox<?>) field(type, "textSaveTime").get(dialog))
+        .setSelectedIndex(limitsTheUser ? 1 : 0);
     ((JTextField) field(type, "textTime").get(dialog)).setText("2");
     if (genmove) frame.newGame = (NewGameDialog) dialog;
     else {
@@ -542,6 +981,19 @@ class NewGameOtherEngineTest {
     private NewGameDialog newGame;
     private NewAnaGameDialog analysisGame;
     private volatile int notices;
+    private volatile String notice;
+    private volatile int savedGames;
+    private volatile int secondsOfTheUser;
+
+    @Override
+    public void drawContDownForHuman(int minutes, int seconds, int periods, int periodSeconds) {
+      secondsOfTheUser++;
+    }
+
+    @Override
+    public void autoSavePlayedGame() {
+      savedGames++;
+    }
 
     @Override
     protected NewGameDialog createNewGameDialog() {
@@ -555,6 +1007,13 @@ class NewGameOtherEngineTest {
 
     @Override
     protected void showGameNotStarted() {
+      notice = "not started";
+      notices++;
+    }
+
+    @Override
+    protected void showNoHandicapStones(int stones, String reason) {
+      notice = stones + ": " + reason;
       notices++;
     }
 
@@ -645,6 +1104,18 @@ class NewGameOtherEngineTest {
     private ExactSnapshotRestoreProtocolFixture.Transport transport;
     private volatile double breadth;
 
+    /** Until then the engine takes no request for stones, so its writer waits. */
+    private volatile CountDownLatch readsHandicapAfter;
+
+    private volatile String handicapWriter;
+
+    /** Holds up the thread that sets up an analysis game, once it has set the komi. */
+    private volatile CountDownLatch goesOnAfterKomi;
+
+    private volatile Thread komiSetter;
+    private volatile boolean switchesAtTheRequest;
+    private volatile boolean isTaken;
+
     private PlayingEngine() throws IOException {
       super("");
       width = height = oriWidth = oriHeight = 19;
@@ -668,23 +1139,38 @@ class NewGameOtherEngineTest {
 
     /** The reply to {@code request}, and then those to the commands that waited behind it. */
     private void replies(String request, String move) {
-      assertEquals(request, unanswered.get(0));
-      answersNext(" " + move);
-      while (!unanswered.isEmpty() && !thinksAbout(unanswered.get(0))) answersNext("");
+      answers(request, "=", move);
     }
 
-    private void answersNext(String reply) {
-      String command = unanswered.remove(0);
-      String sent =
-          transport.rawCommands().stream().filter(c -> c.endsWith(command)).findFirst().orElseThrow();
+    private void refuses(String request, String reason) {
+      answers(request, "?", reason);
+    }
+
+    private void answers(String request, String mark, String reply) {
+      synchronized (transport) { // The engine may still be taking the request.
+        assertEquals(request, unanswered.get(0));
+      }
+      answersNext(mark, " " + reply);
+      while (!unanswered.isEmpty() && !thinksAbout(unanswered.get(0))) answersNext("=", "");
+    }
+
+    private void answersNext(String mark, String reply) {
+      String sent;
+      String command;
+      synchronized (transport) {
+        // Nothing that came after the first of them has been answered either.
+        List<String> all = transport.rawCommands();
+        sent = all.get(all.size() - unanswered.size());
+        command = unanswered.remove(0);
+      }
       String number = sent.substring(0, sent.length() - command.length()).trim();
-      String line = "=" + number + reply;
+      String line = mark + number + reply;
       parseAnalysisLineForTest(line);
       transport.respond(line);
     }
 
     private static boolean thinksAbout(String command) {
-      return command.startsWith("genmove") || command.startsWith("fixed_handicap");
+      return command.contains("genmove") || command.contains("_handicap");
     }
 
     @Override
@@ -693,6 +1179,10 @@ class NewGameOtherEngineTest {
           this,
           true,
           command -> {
+            if (command.contains("_handicap") && readsHandicapAfter != null) {
+              handicapWriter = Thread.currentThread().getName();
+              readsHandicapAfter.await(20, TimeUnit.SECONDS);
+            }
             commands.add(command);
             // A switch asks an engine that runs for its name again.
             if (command.equals("name") && isLoaded) isCheckingName = false;
@@ -710,6 +1200,33 @@ class NewGameOtherEngineTest {
             return null;
           });
       started = true;
+    }
+
+    @Override
+    public boolean hasGtpCapability() {
+      return !isTaken;
+    }
+
+    @Override
+    public void askForHandicap(int stones, HandicapRequest.Game game) {
+      if (switchesAtTheRequest) Lizzie.engineManager.switchEngine(1, true);
+      isTaken = switchesAtTheRequest;
+      super.askForHandicap(stones, game);
+      isTaken = switchesAtTheRequest = false;
+    }
+
+    @Override
+    public boolean komi(double komi) {
+      boolean accepted = super.komi(komi);
+      CountDownLatch goesOn = goesOnAfterKomi;
+      if (goesOn == null || SwingUtilities.isEventDispatchThread()) return accepted;
+      komiSetter = Thread.currentThread();
+      try {
+        goesOn.await(20, TimeUnit.SECONDS);
+      } catch (InterruptedException stopped) {
+        throw new AssertionError(stopped);
+      }
+      return accepted;
     }
 
     private void fail() {

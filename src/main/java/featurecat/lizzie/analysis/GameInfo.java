@@ -5,6 +5,7 @@ import featurecat.lizzie.enginegame.EngineGameRecord;
 import featurecat.lizzie.enginegame.EngineGameRecordContext;
 import featurecat.lizzie.enginegame.EngineGameSaveSnapshot;
 import featurecat.lizzie.gui.LizzieFrame;
+import featurecat.lizzie.util.Utils;
 import java.time.LocalDate;
 import java.util.Objects;
 
@@ -198,6 +199,14 @@ public class GameInfo {
 
   public int getHandicap() {
     return handicap;
+  }
+
+  /**
+   * The handicap of a game that was started here. A record or an online room shows its handicap with
+   * stones, and another game that the screen reader shows after it has none of that.
+   */
+  public int getHandicapStartedHere() {
+    return loaded || !Utils.isBlank(onlineRoom) ? 0 : handicap;
   }
 
   public boolean hasSameKomiAndHandicap(GameInfo other) {

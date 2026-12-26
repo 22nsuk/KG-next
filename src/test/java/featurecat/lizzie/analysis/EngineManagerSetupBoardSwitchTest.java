@@ -16,7 +16,6 @@ import featurecat.lizzie.gui.SubBoardRenderer;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardHistoryNode;
 import featurecat.lizzie.rules.GIBParser;
-import featurecat.lizzie.rules.Movelist;
 import featurecat.lizzie.rules.RulesLayerTestHarness;
 import featurecat.lizzie.rules.SGFParser;
 import featurecat.lizzie.rules.Stone;
@@ -32,6 +31,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** Switching a 19x19 board to an engine whose own board size is 13x13. */
 class EngineManagerSetupBoardSwitchTest {
@@ -112,30 +112,9 @@ class EngineManagerSetupBoardSwitchTest {
     assertTrue(sent.contains("SZ[19]") && sent.contains("[pd]") && sent.contains("[dp]"), sent);
   }
 
-  /** Older paths keep the stones only in the start list, beside an empty first node. */
-  @Test
-  void stonesOfTheStartListStay() {
-    Movelist stone = new Movelist();
-    stone.x = 15;
-    stone.y = 3;
-    stone.isblack = true;
-    stone.movenum = 1;
-    Lizzie.board.startStonelist = new ArrayList<>(List.of(stone));
-    Lizzie.board.hasStartStone = true;
-    target.run();
-
-    manager.switchEngine(1, true);
-
-    assertEquals(19, Board.boardWidth);
-    assertTrue(Lizzie.board.hasStartStone);
-    assertEquals(1, Lizzie.board.startStonelist.size());
-  }
-
   @ParameterizedTest
-  @CsvSource({"true, false", "false, false", "true, true", "false, true"})
-  void anEmptyBoardTakesTheSizeOfTheNewEngine(boolean running, boolean noHandicapStones) {
-    // A game set up with a handicap of 0 sets this without placing a stone.
-    Lizzie.board.hasStartStone = noHandicapStones;
+  @ValueSource(booleans = {false, true})
+  void anEmptyBoardTakesTheSizeOfTheNewEngine(boolean running) {
     if (running) target.run();
 
     manager.switchEngine(1, true);

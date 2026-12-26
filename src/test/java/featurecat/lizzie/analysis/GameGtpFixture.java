@@ -6,6 +6,7 @@ import java.io.InputStreamReader;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayDeque;
@@ -30,7 +31,7 @@ public final class GameGtpFixture {
           "boardsize", "clear_board", "genmove", "komi", "list_commands", "name", "play", "quit",
           "undo", "version");
 
-  /** The stones of every handicap game. */
+  /** The stones of a handicap game, unless the test names others. */
   private static final String HANDICAP = "D4 Q16";
 
   private final Path directory;
@@ -80,7 +81,15 @@ public final class GameGtpFixture {
     return directory.resolve(name + ".refusedPass");
   }
 
-  /** While this file exists, the engine carries out nothing but requests for a move. */
+  /** The stones that the engine chooses for a handicap game, or {@code exit} to end instead. */
+  static Path handicap(Path directory, String name) {
+    return directory.resolve(name + ".handicap");
+  }
+
+  /**
+   * While this file exists, the engine carries out nothing but requests for a move. If it names
+   * commands, the engine goes on until the first of these.
+   */
   static Path hold(Path directory, String name) {
     return directory.resolve(name + ".hold");
   }
@@ -165,7 +174,7 @@ public final class GameGtpFixture {
         continue;
       }
       if (words[0].equals("name")) goesOn = false;
-      while (!goesOn && Files.exists(hold(directory, name))) {
+      while (!goesOn && isHeld(words[0])) {
         goesOn = Files.deleteIfExists(goOn(directory, name));
         Thread.sleep(5L);
       }
@@ -187,7 +196,8 @@ public final class GameGtpFixture {
           while (found.find()) set(found.group(1), found.group(2));
         }
         case "fixed_handicap", "place_free_handicap" -> {
-          for (String point : HANDICAP.split(" ")) play(point, "B");
+          if (handicapStones().equals("exit")) System.exit(1);
+          for (String point : handicapStones().split(" ")) play(point, "B");
         }
         case "loadsgf" -> load(Files.readString(Path.of(command.substring(8).trim())));
         default -> {}
@@ -202,7 +212,7 @@ public final class GameGtpFixture {
               String value = words[1].equals("analysisWideRootNoise") ? breadth : advantage;
               yield " {\"value\":" + value + ",\"configuredValue\":\"" + value + "\"}";
             }
-            case "fixed_handicap", "place_free_handicap" -> " " + HANDICAP;
+            case "fixed_handicap", "place_free_handicap" -> " " + handicapStones();
             case "list_commands" -> " " + String.join("\n", listedCommands());
             default -> "";
           };
@@ -217,9 +227,23 @@ public final class GameGtpFixture {
     if (parameter.equals("playoutDoublingAdvantage")) advantage = value;
   }
 
+  private boolean isHeld(String command) throws IOException {
+    try {
+      String held = Files.readString(hold(directory, name));
+      return held.isEmpty() || List.of(held.split(" ")).contains(command);
+    } catch (NoSuchFileException released) {
+      return false;
+    }
+  }
+
   private List<String> listedCommands() throws IOException {
     Path listed = commands(directory, name);
     return Files.exists(listed) ? Files.readAllLines(listed) : List.of("protocol_version");
+  }
+
+  private String handicapStones() throws IOException {
+    Path chosen = handicap(directory, name);
+    return Files.exists(chosen) ? Files.readString(chosen) : HANDICAP;
   }
 
   private String awaitMove() throws Exception {

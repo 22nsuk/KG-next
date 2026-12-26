@@ -67,6 +67,7 @@ public class NewGameDialog extends JDialog {
   private Leelaz chosenEngine;
   private EngineManager.EngineSwitchUiSnapshot requestedSwitch;
   public GameInfo gameInfo = new GameInfo();
+  private int handicap;
 
   public NewGameDialog(Window owner) {
     super(owner);
@@ -919,7 +920,7 @@ public class NewGameDialog extends JDialog {
           Lizzie.config, timeMode, kataTimeComboBox.getSelectedIndex());
       Lizzie.frame.isPlayingAgainstLeelaz = false;
       double komi = 7.5;
-      int handicap = 0;
+      handicap = 0;
       try {
         komi = Double.parseDouble(textFieldKomi.getText());
         handicap = FORMAT_HANDICAP.parse(textFieldHandicap.getSelectedItem().toString()).intValue();
@@ -937,9 +938,11 @@ public class NewGameDialog extends JDialog {
       gameInfo.setKomi(komi);
       gameInfo.changeKomi();
       if (!checkContinuePlay.isSelected()) {
-        gameInfo.setHandicap(handicap);
         Lizzie.board.tempmovelistForGenMoveGame = null;
-      } else Lizzie.board.tempmovelistForGenMoveGame = Lizzie.board.getMoveList();
+      } else {
+        Lizzie.board.tempmovelistForGenMoveGame =
+            Lizzie.board.withStartStones(Lizzie.board.getMoveList());
+      }
       Lizzie.config.playponder = chkPonder.isSelected();
       if (fixedMoveTime) {
         Lizzie.config.maxGameThinkingTimeSeconds = fixedMoveSeconds;
@@ -1026,6 +1029,11 @@ public class NewGameDialog extends JDialog {
 
   public boolean isCancelled() {
     return cancelled;
+  }
+
+  /** The stones that the new game asks for. {@link #gameInfo} gets them when they are placed. */
+  int handicap() {
+    return checkContinuePlay.isSelected() ? 0 : handicap;
   }
 
   Leelaz chosenEngine() {

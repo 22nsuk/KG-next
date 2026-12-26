@@ -312,7 +312,6 @@ class AutomaticRecordKeepingTest {
       play("NEW");
       assertTrue(frame.saveAutoGame(slot));
       var board = RulesLayerTestHarness.allocate(ChangingBoard.class);
-      board.startStonelist = new java.util.ArrayList<>();
       board.movelistwr = new java.util.ArrayList<>();
       Lizzie.board = board;
       BoardData start = BoardData.empty(filled ? 5 : 6, 5);

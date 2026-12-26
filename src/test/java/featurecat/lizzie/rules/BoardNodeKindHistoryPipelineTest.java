@@ -425,7 +425,6 @@ class BoardNodeKindHistoryPipelineTest {
       BoardHistoryNode firstMove = root.next().orElseThrow();
 
       assertTrue(root.getData().isSnapshotNode(), "root setup should stay on the snapshot root.");
-      assertFalse(Lizzie.board.hasStartStone, "root setup should not use hasStartStone anymore.");
       assertEquals(
           2, history.getGameInfo().getHandicap(), "handicap metadata should stay on the root.");
       assertEquals(0, root.getData().moveNumber, "root setup should not consume move numbers.");
@@ -509,9 +508,6 @@ class BoardNodeKindHistoryPipelineTest {
         assertEquals(0, countStones(root.stones, Stone.WHITE));
         assertEquals(handicap, Lizzie.board.getHistory().getGameInfo().getHandicap());
         assertEquals(0.5, Lizzie.board.getHistory().getGameInfo().getKomi());
-        assertFalse(
-            Lizzie.board.hasStartStone,
-            "modern root setup should not masquerade as a legacy move prefix.");
 
         engine.recordedCommands().clear();
         Lizzie.board.resendMoveToEngine(engine, false);
@@ -1240,37 +1236,17 @@ class BoardNodeKindHistoryPipelineTest {
   }
 
   @Test
-  void detachedParseSgfKeepsCurrentBoardStartStoneState() throws Exception {
+  void detachedParseSgfKeepsTheStartStonesOfTheCurrentBoard() throws Exception {
     TestEnvironment env = TestEnvironment.open();
     try {
-      Movelist setupMove = new Movelist();
-      setupMove.x = 1;
-      setupMove.y = 2;
-      setupMove.isblack = true;
-      setupMove.ispass = false;
-      setupMove.movenum = 1;
-      Lizzie.board.hasStartStone = true;
-      Lizzie.board.startStonelist.add(setupMove);
-      List<Movelist> originalStartStoneList = Lizzie.board.startStonelist;
+      Stone[] current = Lizzie.board.getHistory().getStart().getData().stones;
+      current[Board.getIndex(1, 2)] = Stone.BLACK;
+      Stone[] before = current.clone();
 
       BoardHistoryList detached =
           SGFParser.parseSgf("(;SZ[3]AB[aa]AW[bb]AE[cc]PL[W];B[ba])", false);
 
-      assertTrue(
-          Lizzie.board.hasStartStone,
-          "detached parse should keep the current board hasStartStone state.");
-      assertSame(
-          originalStartStoneList,
-          Lizzie.board.startStonelist,
-          "detached parse should keep the current board startStonelist reference.");
-      assertEquals(
-          1,
-          Lizzie.board.startStonelist.size(),
-          "detached parse should not clear current board startStonelist content.");
-      assertSame(
-          setupMove,
-          Lizzie.board.startStonelist.get(0),
-          "detached parse should not replace current board start stone entries.");
+      assertArrayEquals(before, Lizzie.board.getHistory().getStart().getData().stones);
       assertEquals("W", detached.getStart().getData().getProperty("PL"));
       assertTrue(
           detached.getStart().getData().stones[Board.getIndex(0, 0)] == Stone.BLACK,
@@ -5923,8 +5899,6 @@ class BoardNodeKindHistoryPipelineTest {
       Zobrist.init();
 
       TrackingBoard board = allocate(TrackingBoard.class);
-      board.startStonelist = new ArrayList<>();
-      board.hasStartStone = false;
       board.movelistwr = new ArrayList<>();
       board.setHistory(new BoardHistoryList(BoardData.empty(BOARD_SIZE, BOARD_SIZE)));
       Lizzie.board = board;
@@ -6065,17 +6039,11 @@ class BoardNodeKindHistoryPipelineTest {
 
     @Override
     public void clear(boolean isEngineGame) {
-      if (startStonelist == null) {
-        startStonelist = new ArrayList<>();
-      } else {
-        startStonelist.clear();
-      }
       if (movelistwr == null) {
         movelistwr = new ArrayList<>();
       } else {
         movelistwr.clear();
       }
-      hasStartStone = false;
       setHistory(new BoardHistoryList(BoardData.empty(Board.boardWidth, Board.boardHeight)));
     }
 

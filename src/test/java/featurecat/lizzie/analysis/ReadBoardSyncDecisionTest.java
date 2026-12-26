@@ -551,36 +551,22 @@ class ReadBoardSyncDecisionTest {
         "white-first markerless fox metadata should fall back to the current side to play.");
   }
 
-  @Test
-  void startStoneMakesMarkerlessFoxFallbackUntrusted() throws Exception {
+  /** The handicap of a record says nothing about the game that the screen shows after it. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void onlyAHandicapStartedHereMakesMarkerlessFoxFallbackUntrusted(boolean record)
+      throws Exception {
     Stone[] target = stones(placement(0, 0, Stone.BLACK));
 
     try (SyncHarness harness = SyncHarness.create(false, emptyHistory())) {
-      harness.board.hasStartStone = true;
+      GameInfo info = harness.board.getHistory().getGameInfo();
+      info.setHandicap(2);
+      if (record) info.markLoaded();
       armFoxMoveNumber(harness.readBoard, 1);
       harness.readBoard.parseLine("lastMoveSource none");
       harness.sync(snapshot(target, Optional.empty(), Stone.EMPTY));
 
-      assertFalse(isReadBoardTurnTrusted(harness.readBoard));
-    }
-  }
-
-  @Test
-  void startStoneListMakesMarkerlessFoxFallbackUntrusted() throws Exception {
-    Stone[] target = stones(placement(0, 0, Stone.BLACK));
-
-    try (SyncHarness harness = SyncHarness.create(false, emptyHistory())) {
-      harness.board.startStonelist = new ArrayList<>();
-      Movelist setupMove = new Movelist();
-      setupMove.x = 0;
-      setupMove.y = 0;
-      setupMove.isblack = true;
-      harness.board.startStonelist.add(setupMove);
-      armFoxMoveNumber(harness.readBoard, 1);
-      harness.readBoard.parseLine("lastMoveSource none");
-      harness.sync(snapshot(target, Optional.empty(), Stone.EMPTY));
-
-      assertFalse(isReadBoardTurnTrusted(harness.readBoard));
+      assertEquals(record, isReadBoardTurnTrusted(harness.readBoard));
     }
   }
 
@@ -1514,8 +1500,9 @@ class ReadBoardSyncDecisionTest {
       assertTrue(data.isMoveNode(), "first proven Fox move should stay a MOVE node.");
       assertTrue(mainEnd.previous().isPresent(), "opening move should keep explicit history.");
       assertEquals(1, data.moveNumber, "opening move should keep its real move number.");
-      assertFalse(
-          harness.board.hasStartStone, "incremental opening sync must not rewrite root setup.");
+      assertTrue(
+          harness.board.startStones().isEmpty(),
+          "incremental opening sync must not rewrite root setup.");
     }
   }
 
@@ -1608,8 +1595,8 @@ class ReadBoardSyncDecisionTest {
       assertTrue(
           mainEnd.getData().isMoveNode(), "first sync incremental move should remain a MOVE node.");
       assertTrue(mainEnd.previous().isPresent(), "first sync should keep explicit history.");
-      assertFalse(
-          harness.board.hasStartStone,
+      assertTrue(
+          harness.board.startStones().isEmpty(),
           "first sync should not convert the prefix into start stones.");
     }
   }
@@ -1879,7 +1866,7 @@ class ReadBoardSyncDecisionTest {
   }
 
   @Test
-  void forceRebuildWithoutSnapshotAnchorPreservesRootStartStoneSetup() throws Exception {
+  void forceRebuildWithoutSnapshotAnchorLandsOnTheScreen() throws Exception {
     Stone[] rootStones = stones(placement(0, 0, Stone.BLACK));
     Stone[] target =
         stones(
@@ -1897,10 +1884,6 @@ class ReadBoardSyncDecisionTest {
                 false,
                 1,
                 BoardNodeKind.MOVE))) {
-      harness.board.hasStartStone = true;
-      harness.board.startStonelist = new ArrayList<>();
-      harness.board.startStonelist.add(startStone(0, 0, true));
-      harness.board.startStonelist.add(startStone(1, 0, false));
       BoardHistoryNode syncStartNode = harness.board.getHistory().getCurrentHistoryNode();
 
       SyncSnapshotClassifier classifier = new SyncSnapshotClassifier(BOARD_SIZE, BOARD_SIZE);
@@ -1912,19 +1895,6 @@ class ReadBoardSyncDecisionTest {
           snapshotCodes,
           classifier.summarizeDelta(syncStartNode.getData().stones, snapshotCodes));
 
-      assertTrue(
-          harness.board.hasStartStone,
-          "force rebuild should keep root hasStartStone when no SNAPSHOT anchor exists.");
-      assertEquals(
-          2,
-          harness.board.startStonelist.size(),
-          "force rebuild should preserve configured root start stones.");
-      assertEquals(0, harness.board.startStonelist.get(0).x);
-      assertEquals(0, harness.board.startStonelist.get(0).y);
-      assertTrue(harness.board.startStonelist.get(0).isblack);
-      assertEquals(1, harness.board.startStonelist.get(1).x);
-      assertEquals(0, harness.board.startStonelist.get(1).y);
-      assertFalse(harness.board.startStonelist.get(1).isblack);
       assertArrayEquals(
           target,
           harness.board.getHistory().getMainEnd().getData().stones,
@@ -1936,7 +1906,7 @@ class ReadBoardSyncDecisionTest {
   }
 
   @Test
-  void forceRebuildWithRootSnapshotAnchorPreservesRootStartStoneSetup() throws Exception {
+  void forceRebuildWithRootSnapshotAnchorKeepsTheHandicap() throws Exception {
     Stone[] rootStones = stones(placement(0, 0, Stone.BLACK));
     Stone[] target =
         stones(
@@ -1949,10 +1919,7 @@ class ReadBoardSyncDecisionTest {
             false,
             rootHistory(
                 rootStones, Optional.empty(), Stone.EMPTY, false, 0, BoardNodeKind.SNAPSHOT))) {
-      harness.board.hasStartStone = true;
-      harness.board.startStonelist = new ArrayList<>();
-      harness.board.startStonelist.add(startStone(0, 0, true));
-      harness.board.startStonelist.add(startStone(1, 0, false));
+      harness.board.getHistory().getGameInfo().setHandicap(2);
       BoardHistoryNode syncStartNode = harness.board.getHistory().getCurrentHistoryNode();
 
       SyncSnapshotClassifier classifier = new SyncSnapshotClassifier(BOARD_SIZE, BOARD_SIZE);
@@ -1964,19 +1931,7 @@ class ReadBoardSyncDecisionTest {
           snapshotCodes,
           classifier.summarizeDelta(syncStartNode.getData().stones, snapshotCodes));
 
-      assertTrue(
-          harness.board.hasStartStone,
-          "force rebuild should keep root hasStartStone when root SNAPSHOT is the setup anchor.");
-      assertEquals(
-          2,
-          harness.board.startStonelist.size(),
-          "force rebuild should preserve root start-stone setup under a root SNAPSHOT anchor.");
-      assertEquals(0, harness.board.startStonelist.get(0).x);
-      assertEquals(0, harness.board.startStonelist.get(0).y);
-      assertTrue(harness.board.startStonelist.get(0).isblack);
-      assertEquals(1, harness.board.startStonelist.get(1).x);
-      assertEquals(0, harness.board.startStonelist.get(1).y);
-      assertFalse(harness.board.startStonelist.get(1).isblack);
+      assertEquals(2, harness.board.getHistory().getGameInfo().getHandicap());
       assertArrayEquals(
           target,
           harness.board.getHistory().getMainEnd().getData().stones,
@@ -1987,7 +1942,7 @@ class ReadBoardSyncDecisionTest {
     }
   }
 
-  /** Rotating a board that only has stones in the start list sets it up from there. */
+  /** Turning the board does not bring back stones that the screen no longer shows. */
   @ParameterizedTest
   @ValueSource(strings = {"1", "3", "6", "1 2", "3 3", "6 6"})
   void startStonesThatLeftTheScreenDoNotComeBackWithATransformation(String transforms)
@@ -2000,23 +1955,13 @@ class ReadBoardSyncDecisionTest {
       transformBoard(transforms);
 
       assertArrayEquals(stones(), Lizzie.board.getData().stones);
-      assertEquals(2, Lizzie.board.startStonelist.size());
     }
   }
 
   /** The board turns on an empty screen. Then the screen shows the handicap where it was. */
   @ParameterizedTest
-  @CsvSource({
-    "1, 2, White win1.5 points, pqw",
-    "3, 2, White win1.5 points, pqw",
-    "6, 0, Black win0.5 points, ABw",
-    "1 1, 2, White win1.5 points, abw",
-    "1 2, 2, White win1.5 points, abw",
-    "3 3, 2, White win1.5 points, abw",
-    "6 6, 2, White win1.5 points, abw"
-  })
-  void theHandicapStaysWhenTheBoardTurnsOnAnEmptyScreen(
-      String transforms, int handicap, String result, String nextGame) throws Exception {
+  @ValueSource(strings = {"1", "3", "6", "1 1", "1 2", "3 3", "6 6"})
+  void theHandicapStaysWhenTheBoardTurnsOnAnEmptyScreen(String transforms) throws Exception {
     ResourceBundle previousTexts = Lizzie.resourceBundle;
     try (var ignored = RulesLayerTestHarness.open(BOARD_SIZE)) {
       Lizzie.resourceBundle = ResourceBundle.getBundle("l10n.DisplayStrings", Locale.US);
@@ -2027,12 +1972,10 @@ class ReadBoardSyncDecisionTest {
       showScreen(readBoard, stones("abw"), HANDICAP_GAME.get('w'));
       assertArrayEquals(stones("abw"), Lizzie.board.getData().stones);
 
-      assertEquals(handicap, handicapStones());
-      assertEquals(result, score("N", 0.5).result());
-      ArrayList<Movelist> moves = Lizzie.board.getMoveList();
-      Lizzie.board.clear(false);
-      Lizzie.board.setlist(moves);
-      assertArrayEquals(stones(nextGame), Lizzie.board.getData().stones);
+      assertEquals(2, handicapStones());
+      assertEquals("White win1.5 points", score("N", 0.5).result());
+      goOnFromAnEmptyBoard();
+      assertArrayEquals(stones("abw"), Lizzie.board.getData().stones);
       // Clearing a scored board closes its score later on the event thread, with this config.
       SwingUtilities.invokeAndWait(() -> {});
     } finally {
@@ -2084,12 +2027,12 @@ class ReadBoardSyncDecisionTest {
         board.editMove(new int[] {2, 1}, false, true);
       }
       assertNotSame(read, board.getHistory());
-      assertStartList("ab");
+      assertEquals(2, handicapStones());
 
       board.SpinAndMirror(1);
 
       assertArrayEquals(stones("."), board.getData().stones);
-      assertStartList("pq");
+      assertEquals(2, handicapStones());
     }
   }
 
@@ -2128,19 +2071,23 @@ class ReadBoardSyncDecisionTest {
     }
   }
 
-  /** The dialog of a new game takes the list of moves to go on with the game on the board. */
   @ParameterizedTest
   @MethodSource("screensThatMissStartStones")
   void aGameGoesOnWithTheStartStonesThatTheScreenShowsAgain(String screens) throws Exception {
     try (var ignored = RulesLayerTestHarness.open(BOARD_SIZE)) {
       playWhiteAfterTheHandicapIsBack(screens);
 
-      ArrayList<Movelist> moves = Lizzie.board.getMoveList();
-      Lizzie.board.clear(false);
-      Lizzie.board.setlist(moves);
+      goOnFromAnEmptyBoard();
 
       assertArrayEquals(stones("abw"), Lizzie.board.getData().stones);
     }
+  }
+
+  /** What a new game does that goes on with the game on the board. */
+  private static void goOnFromAnEmptyBoard() {
+    ArrayList<Movelist> moves = Lizzie.board.withStartStones(Lizzie.board.getMoveList());
+    Lizzie.board.clear(false);
+    Lizzie.board.setlist(moves);
   }
 
   /** The stone is captured, or the screen misses it for the rest of the game. */
@@ -2152,30 +2099,68 @@ class ReadBoardSyncDecisionTest {
       for (String screen : screens.split(" ")) showScreen(readBoard, stones(screen));
 
       assertEquals(2, handicapStones());
-      assertStartList("ab");
+    }
+  }
+
+  /** The handicap comes back as moves, or was on the screen before any game of this program. */
+  @ParameterizedTest
+  @ValueSource(strings = {". b/b ba/a abw/w", "clear ab abw/w"})
+  void theHandicapCountsOnceHoweverTheScreenShowsIt(String screens) throws Exception {
+    try (var ignored = RulesLayerTestHarness.open(BOARD_SIZE)) {
+      ReadBoard readBoard = recognizeBoardWithHandicap();
+      showScreens(readBoard, screens);
+
+      assertArrayEquals(stones("abw"), Lizzie.board.getData().stones);
+      assertEquals(2, handicapStones());
+    }
+  }
+
+  /**
+   * The first screen shows a game that is going on, or none yet. A screen that takes stones of the
+   * record away counts only when it comes again.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "record, bw bw bw, 0", "record, bw bw bw bwc/c, 0", "record, . . . b/b bw/w, 1",
+    "room, bw bw bw, 0", "room, bw bw bw bwc/c, 0", "room, . . . b/b bw/w, 1"
+  })
+  void anEvenGameOnTheScreenHasNotTheHandicapOfTheRecordBefore(
+      String origin, String screens, int handicap) throws Exception {
+    try (var ignored = RulesLayerTestHarness.open(BOARD_SIZE)) {
+      assertTrue(SGFParser.loadFromString("(;SZ[3]HA[2]AB[aa][cc];W[ba];B[ac])", false));
+      GameInfo info = Lizzie.board.getHistory().getGameInfo();
+      if (origin.equals("room")) {
+        info.startOtherGame(false);
+        info.setOnlineRoom("room");
+      }
+      assertEquals(2, info.getHandicap());
+
+      showScreens(startRecognition(), screens);
+
+      String last = screens.substring(screens.lastIndexOf(' ') + 1).split("/")[0];
+      assertArrayEquals(stones(last), Lizzie.board.getData().stones);
+      assertEquals(handicap, handicapStones());
     }
   }
 
   @ParameterizedTest
   @ValueSource(strings = {"clear", "record"})
-  void aGameThatTheUserStartsHasNoStartStonesOfTheLastOne(String how) throws Exception {
+  void aGameThatTheUserStartsHasNotTheHandicapOfTheLastOne(String how) throws Exception {
     try (var ignored = RulesLayerTestHarness.open(BOARD_SIZE)) {
       ReadBoard readBoard = recognizeBoardWithHandicap();
       showScreen(readBoard, stones("."));
       if (how.equals("clear")) Lizzie.board.clear(false);
       else assertTrue(SGFParser.loadFromString("(;SZ[3])", false));
 
-      showScreen(readBoard, stones("ab"));
+      showScreen(readBoard, stones("b"));
 
-      assertArrayEquals(stones("ab"), Lizzie.board.getData().stones);
-      assertStartList("");
-      assertEquals(0, handicapStones());
+      assertArrayEquals(stones("b"), Lizzie.board.getData().stones);
+      assertEquals(1, handicapStones());
     }
   }
 
   /**
-   * a and b are the handicap. White captures a with x and w, and c is one more black stone. The
-   * handicap is on p and q after a turn, and is A and B after the colors were exchanged.
+   * a and b are the handicap. White captures a with x and w, and c is one more black stone.
    */
   private static final Map<Character, Placement> HANDICAP_GAME =
       Map.of(
@@ -2183,11 +2168,7 @@ class ReadBoardSyncDecisionTest {
           'b', placement(2, 2, Stone.BLACK),
           'c', placement(2, 1, Stone.BLACK),
           'w', placement(1, 0, Stone.WHITE),
-          'x', placement(0, 1, Stone.WHITE),
-          'p', placement(2, 0, Stone.BLACK),
-          'q', placement(0, 2, Stone.BLACK),
-          'A', placement(0, 0, Stone.WHITE),
-          'B', placement(2, 2, Stone.WHITE));
+          'x', placement(0, 1, Stone.WHITE));
 
   private static Stone[] stones(String screen) {
     return stones(
@@ -2196,21 +2177,10 @@ class ReadBoardSyncDecisionTest {
   }
 
   private static ReadBoard recognizeBoardWithHandicap() throws Exception {
-    return recognizeBoardWithStartStones(HANDICAP_GAME.get('a'), HANDICAP_GAME.get('b'));
-  }
-
-  private static void assertStartList(String expected) {
-    StringBuilder names = new StringBuilder();
-    for (Movelist stone : Lizzie.board.startStonelist) {
-      HANDICAP_GAME.forEach(
-          (name, each) -> {
-            if (each.x == stone.x && each.y == stone.y && each.color.isBlack() == stone.isblack) {
-              names.append(name);
-            }
-          });
-    }
-    assertEquals(expected, names.toString());
-    assertEquals(expected.length(), Lizzie.board.startStonelist.size());
+    ReadBoard readBoard =
+        recognizeBoardWithStartStones(HANDICAP_GAME.get('a'), HANDICAP_GAME.get('b'));
+    Lizzie.board.getHistory().getGameInfo().setHandicap(2);
+    return readBoard;
   }
 
   private static int handicapStones() {
@@ -2234,13 +2204,6 @@ class ReadBoardSyncDecisionTest {
   }
 
   private static ReadBoard recognizeBoardWithStartStones(Placement... setup) throws Exception {
-    ReadBoard readBoard = allocate(ReadBoard.class);
-    setField(readBoard, "conflictTracker", new SyncConflictTracker());
-    setField(readBoard, "historyJumpTracker", new SyncHistoryJumpTracker());
-    setField(readBoard, "localNavigationTracker", new SyncLocalNavigationTracker());
-    setField(readBoard, "tempcount", new ArrayList<Integer>());
-    readBoard.firstSync = true;
-    Lizzie.frame.readBoard = readBoard;
     Zobrist zobrist = new Zobrist();
     List<extraMoveForTsumego> added = new ArrayList<>();
     for (Placement each : setup) {
@@ -2252,9 +2215,29 @@ class ReadBoardSyncDecisionTest {
       added.add(stone);
     }
     Lizzie.board.flattenWithCondition(stones(setup), zobrist, true, added, 0);
-    assertEquals(setup.length, Lizzie.board.startStonelist.size());
+    return startRecognition();
+  }
+
+  private static ReadBoard startRecognition() throws Exception {
+    ReadBoard readBoard = allocate(ReadBoard.class);
+    setField(readBoard, "conflictTracker", new SyncConflictTracker());
+    setField(readBoard, "historyJumpTracker", new SyncHistoryJumpTracker());
+    setField(readBoard, "localNavigationTracker", new SyncLocalNavigationTracker());
+    setField(readBoard, "tempcount", new ArrayList<Integer>());
+    readBoard.firstSync = true;
+    Lizzie.frame.readBoard = readBoard;
     readBoard.parseLine("start 3 3");
     return readBoard;
+  }
+
+  /** Each word is a screen, with its last move after a slash, or clears the board. */
+  private static void showScreens(ReadBoard readBoard, String screens) throws Exception {
+    for (String screen : screens.split(" ")) {
+      String[] parts = screen.split("/");
+      if (screen.equals("clear")) Lizzie.board.clear(false);
+      else if (parts.length == 1) showScreen(readBoard, stones(screen));
+      else showScreen(readBoard, stones(parts[0]), HANDICAP_GAME.get(parts[1].charAt(0)));
+    }
   }
 
   private static void showScreen(ReadBoard readBoard, Stone[] stones) throws Exception {
@@ -2275,7 +2258,7 @@ class ReadBoardSyncDecisionTest {
   }
 
   @Test
-  void forceRebuildWithNonRootSnapshotAnchorDoesNotBackfillBoardStartStoneSetup() throws Exception {
+  void forceRebuildWithNonRootSnapshotAnchorLandsOnTheScreen() throws Exception {
     Stone[] rootStones = stones(placement(0, 0, Stone.BLACK));
     Stone[] anchorStones = stones(placement(0, 0, Stone.BLACK), placement(1, 0, Stone.WHITE));
     Stone[] target =
@@ -2301,10 +2284,6 @@ class ReadBoardSyncDecisionTest {
               anchorStones, Optional.empty(), Stone.EMPTY, true, 2, BoardNodeKind.SNAPSHOT));
       history.place(2, 0, Stone.BLACK, false);
 
-      harness.board.hasStartStone = true;
-      harness.board.startStonelist = new ArrayList<>();
-      harness.board.startStonelist.add(startStone(0, 0, true));
-      harness.board.startStonelist.add(startStone(1, 0, false));
       BoardHistoryNode syncStartNode = harness.board.getHistory().getCurrentHistoryNode();
 
       SyncSnapshotClassifier classifier = new SyncSnapshotClassifier(BOARD_SIZE, BOARD_SIZE);
@@ -2316,12 +2295,6 @@ class ReadBoardSyncDecisionTest {
           snapshotCodes,
           classifier.summarizeDelta(syncStartNode.getData().stones, snapshotCodes));
 
-      assertFalse(
-          harness.board.hasStartStone,
-          "force rebuild should not backfill board-level root setup from non-root SNAPSHOT anchors.");
-      assertTrue(
-          harness.board.startStonelist.isEmpty(),
-          "non-root SNAPSHOT anchors should not restore board-level startStone list.");
       assertArrayEquals(
           target,
           harness.board.getHistory().getMainEnd().getData().stones,
@@ -3933,15 +3906,6 @@ class ReadBoardSyncDecisionTest {
     return new Placement(x, y, color);
   }
 
-  private static Movelist startStone(int x, int y, boolean isBlack) {
-    Movelist move = new Movelist();
-    move.x = x;
-    move.y = y;
-    move.isblack = isBlack;
-    move.ispass = false;
-    return move;
-  }
-
   @SuppressWarnings("unchecked")
   private static <T> T allocate(Class<T> type) throws Exception {
     return (T) UnsafeHolder.UNSAFE.allocateInstance(type);
@@ -4200,7 +4164,6 @@ class ReadBoardSyncDecisionTest {
 
     private void initialize(BoardHistoryList history) {
       setHistory(history);
-      hasStartStone = false;
     }
 
     private void resetCounters() {
@@ -4219,7 +4182,6 @@ class ReadBoardSyncDecisionTest {
     public void clearForReadBoard() {
       clearCount++;
       setHistory(emptyHistory());
-      hasStartStone = false;
       if (Lizzie.frame != null && Lizzie.frame.readBoard != null) {
         Lizzie.frame.readBoard.firstSync = true;
       }
@@ -4246,11 +4208,6 @@ class ReadBoardSyncDecisionTest {
       previousMoveCount++;
       Optional<BoardData> previous = getHistory().previous();
       return previous.isPresent();
-    }
-
-    @Override
-    public void addStartListAll() {
-      // The tests only care about the synchronized board result, not rendered start stones.
     }
 
     @Override

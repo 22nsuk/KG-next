@@ -16,7 +16,6 @@ import featurecat.lizzie.logging.LogCategories;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardData;
 import featurecat.lizzie.rules.BoardHistoryNode;
-import featurecat.lizzie.rules.Movelist;
 import featurecat.lizzie.rules.SGFParser;
 import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.util.AnalysisEngineCommandHelper;
@@ -2864,16 +2863,9 @@ public class AnalysisEngine {
   }
 
   static boolean isUnplayableAnchor(BoardHistoryNode anchor) {
-    BoardHistoryNode initial = resolveInitialStateAnchor(anchor);
-    if (initial != null) {
-      return EngineSetup.hasGroupWithoutLiberty(initial.getData().stones, Board.boardWidth, Board.boardHeight);
-    }
-    if (!Lizzie.board.hasStartStone) return false;
-    EngineSetup setup = new EngineSetup(Board.boardWidth, Board.boardHeight);
-    for (Movelist move : Lizzie.board.startStonelist) {
-      if (!move.ispass && !setup.add(move.x, move.y, move.isblack)) return true;
-    }
-    return setup.hasGroupWithoutLiberty();
+    return anchor != null
+        && EngineSetup.hasGroupWithoutLiberty(
+            anchor.getData().stones, Board.boardWidth, Board.boardHeight);
   }
 
   private static List<BoardHistoryNode> selectMainlineNodes(MainlineSelector selector) {
@@ -3308,15 +3300,14 @@ public class AnalysisEngine {
     }
     commands.add("komi " + komi);
     commands.add("kata-set-rules " + request.rules().value());
-    BoardHistoryNode initialStateAnchor = resolveInitialStateAnchor(snapshotAnchor);
     StringBuilder position = new StringBuilder("set_position");
-    for (String[] stone : collectInitialStones(initialStateAnchor)) {
+    for (String[] stone : collectInitialStones(snapshotAnchor)) {
       position.append(" ").append(stone[0]).append(" ").append(stone[1]);
     }
     commands.add(position.toString());
     // set_position leaves Black to play. Naming White before the moves keeps a first search in turn,
     // so the next node can reuse its tree. The turn is that of the position whose stones were sent.
-    if ("W".equals(collectInitialPlayer(initialStateAnchor))) {
+    if ("W".equals(collectInitialPlayer(snapshotAnchor))) {
       commands.add(REMOTE_GTP_WHITE_TO_MOVE);
     }
     for (String[] move : collectHistoryActions(analyzeNode, snapshotAnchor)) {
@@ -3473,44 +3464,9 @@ public class AnalysisEngine {
     return withinStart && withinEnd;
   }
 
-  static BoardHistoryNode resolveInitialStateAnchor(BoardHistoryNode snapshotAnchor) {
-    if (snapshotAnchor == null) {
-      return null;
-    }
-    if (!Lizzie.board.hasStartStone || snapshotAnchor.previous().isPresent()) {
-      return snapshotAnchor;
-    }
-    BoardData data = snapshotAnchor.getData();
-    if (data.moveNumber > 0 || data.lastMove.isPresent()) {
-      return snapshotAnchor;
-    }
-    for (Stone stone : data.stones) {
-      if (stone.isBlack() || stone.isWhite()) {
-        return snapshotAnchor;
-      }
-    }
-    return null;
-  }
-
-  static ArrayList<String[]> collectInitialStones(BoardHistoryNode initialStateAnchor) {
-    if (initialStateAnchor != null) {
-      return collectSnapshotAnchorStones(initialStateAnchor.getData().stones);
-    }
-    if (Lizzie.board.hasStartStone) {
-      return collectConfiguredStartStones();
-    }
-    return new ArrayList<String[]>();
-  }
-
-  private static ArrayList<String[]> collectConfiguredStartStones() {
-    ArrayList<String[]> initialStoneList = new ArrayList<String[]>();
-    for (Movelist mv : Lizzie.board.startStonelist) {
-      if (!mv.ispass) {
-        initialStoneList.add(
-            new String[] {mv.isblack ? "B" : "W", Board.convertCoordinatesToName(mv.x, mv.y)});
-      }
-    }
-    return initialStoneList;
+  static ArrayList<String[]> collectInitialStones(BoardHistoryNode snapshotAnchor) {
+    if (snapshotAnchor == null) return new ArrayList<String[]>();
+    return collectSnapshotAnchorStones(snapshotAnchor.getData().stones);
   }
 
   private static ArrayList<String[]> collectSnapshotAnchorStones(Stone[] stones) {
@@ -3527,15 +3483,9 @@ public class AnalysisEngine {
     return initialStoneList;
   }
 
-  static String collectInitialPlayer(BoardHistoryNode initialStateAnchor) {
-    if (initialStateAnchor != null) {
-      return initialStateAnchor.getData().blackToPlay ? "B" : "W";
-    }
-    if (Lizzie.board.hasStartStone) {
-      BoardHistoryNode root = Lizzie.board.getHistory().getStart();
-      return root.getData().blackToPlay ? "B" : "W";
-    }
-    return null;
+  static String collectInitialPlayer(BoardHistoryNode snapshotAnchor) {
+    if (snapshotAnchor == null) return null;
+    return snapshotAnchor.getData().blackToPlay ? "B" : "W";
   }
 
   static ArrayList<String[]> collectHistoryActions(

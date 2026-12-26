@@ -1383,8 +1383,6 @@ class HumanSlAnalysisRunnerTest {
 
   private static Board boardWithHistory(BoardHistoryList history) throws Exception {
     Board board = allocate(Board.class);
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
     board.setHistory(history);
     Lizzie.board = board;
     return board;

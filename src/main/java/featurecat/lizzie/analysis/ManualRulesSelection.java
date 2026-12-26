@@ -1,6 +1,7 @@
 package featurecat.lizzie.analysis;
 
 import featurecat.lizzie.Lizzie;
+import featurecat.lizzie.gui.LizzieFrame;
 import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardData;
 import featurecat.lizzie.rules.BoardHistoryList;
@@ -57,7 +58,7 @@ public final class ManualRulesSelection {
     handicap = game.getHandicap();
     expectedKomi = game.getKomi();
     expectedGameRevision = game.rulesMetadataRevision();
-    changesKomi = presetKomi != null && handicap <= 0
+    changesKomi = presetKomi != null && !LizzieFrame.isHandicapGame(game)
         && Double.compare(expectedKomi, presetKomi) != 0;
     primaryGeneration = Lizzie.capturePrimaryEngineGeneration(primary);
     incarnation = primary.engineIncarnationSnapshot();

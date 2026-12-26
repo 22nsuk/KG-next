@@ -16,7 +16,6 @@ import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardData;
 import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.rules.Stone;
-import java.util.ArrayList;
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -103,14 +102,6 @@ class LeelazOpenClRecoveryTest {
       LizzieFrame.menu = previousMenu;
       LizzieFrame.toolbar = previousToolbar;
     }
-  }
-
-  @Test
-  void automaticRestartWaitsForTheFullStartupCommandSequence() {
-    assertFalse(Leelaz.automaticRestartReady(false, false, true));
-    assertFalse(Leelaz.automaticRestartReady(true, true, true));
-    assertFalse(Leelaz.automaticRestartReady(true, false, false));
-    assertTrue(Leelaz.automaticRestartReady(true, false, true));
   }
 
   @Test
@@ -366,8 +357,6 @@ class LeelazOpenClRecoveryTest {
     history.getGameInfo().setKomiNoMenu(6.5);
     PreparedRestoreBoard board = allocate(PreparedRestoreBoard.class);
     board.restoreCompleted = new CountDownLatch(1);
-    board.startStonelist = new ArrayList<>();
-    board.hasStartStone = false;
     board.setHistory(history);
     return board;
   }

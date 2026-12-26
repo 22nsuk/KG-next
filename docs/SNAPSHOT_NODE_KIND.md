@@ -64,7 +64,7 @@ ReadBoard 协议里的 `pass` 行在自动落子/交换顺序链路中表示用�
 - markerless `setup` 增删都属于静态局面变化，不得从 `changedStones` 推导 `moveNumber` 或 `blackToPlay`。
 - 这类变化只表达目标局面，不写成真实 `MOVE/PASS`。
 - `extraStones` 属于 setup 元数据，随 `SNAPSHOT` 锚点保存，不进入真实手顺通道。
-- 根节点 `handicap`、`AB/AW`、`PL`、`hasStartStone`、`startStonelist` 也属于 setup 静态语义，随静态局面挂载到 `SNAPSHOT`。
+- 根节点 `handicap`、`AB/AW`、`PL` 也属于 setup 静态语义，随静态局面挂载到 `SNAPSHOT`。第一手之前的棋子只保存在根节点局面中，不另设列表。
 - 根节点 setup/save round-trip 时，根节点 setup 语义只落在根节点一次，不能派生额外 SGF 子节点。
 - 根节点 setup/save 连续保存结果必须稳定，不能在重复保存时增量生成新的 setup 子节点。
 - 起始局面编辑只允许原地修改 root-only `SNAPSHOT`；黑/白设置子、擦除、清空和
@@ -95,7 +95,7 @@ ReadBoard 协议里的 `pass` 行在自动落子/交换顺序链路中表示用�
 - `parseSgf()` 在 setup 落点、`AB/AW/AE` 校验、坐标索引计算时使用 SGF 自身的盘尺寸；当前全局盘尺寸不同也不能丢石子或删石子。
 - `parseSgf()` 返回的 history 自带 SGF 盘尺寸语义；后续 `setHistory(...)`、`saveToString(...)`、`generateNode(...)` 继续使用该 history 的盘尺寸，不能回退到当前全局盘尺寸。
 - `parseSgf(...)` / detached history 解析运行在隔离上下文，解析阶段只产出解析结果，不改写当前 live board 的全局 UI / 棋局状态。
-- 这些被隔离的 live state 包含 `hasStartStone/startStonelist`、player title、komi、引擎 komi/best-move 等当前窗口状态；相关副作用只允许在调用方显式采用解析结果后发生。
+- 这些被隔离的 live state 包含 player title、komi、引擎 komi/best-move 等当前窗口状态；相关副作用只允许在调用方显式采用解析结果后发生。
 - SGF 分析标签 `LZ` / `LZ2` / `LZOP` / `LZOP2`（含双引擎对应 payload）在 detached `parseSgf(...)` 阶段必须写入解析目标 history/node 的 `BoardData`，不能读写或覆盖当前 live board 的分析字段。
 - detached `parseSgf(...) -> setHistory(...) -> saveToString(...)` round-trip 必须保留 analysis payload（`engineName` / `engineName2`、playouts、best-move 列表）。
 - 文件、字符串、编辑态和 detached SGF 导入统一兼容属性值之外、结构空白位置的字面量 `\n` 与 `\r\n`；属性值原文继续交给既有 SGF 转义解析，不全文反转义，不改写输入文件。
@@ -410,7 +410,7 @@ sync / clone / round-trip / snapshot rebuild 路径上的 `SNAPSHOT` 必须保�
 
 同一父节点下，`SNAPSHOT` variation identity 在现有 child state 基础上，还必须包含 `properties`、`hasRemovedStone`、`extraStones`；这些元数据存在差异时必须保留为不同 sibling variation。
 
-这里的 setup 语义属性包含根节点 `handicap`、`AB/AW`、`PL`、`hasStartStone`、`startStonelist`。
+这里的 setup 语义属性包含根节点 `handicap`、`AB/AW`、`PL`。
 
 中盘 `setup SNAPSHOT` 上的显式 `PL` 也属于必须保留的 setup 语义属性。
 
@@ -484,7 +484,7 @@ root round-trip 后，根盘面与 `side-to-play` 与导出前保持一致。
 
 AnalysisEngine 组装分析请求时，`initialStones`、`initialPlayer`、`moves` 必须共同基于当前分析节点之前最近一个 `SNAPSHOT` 锚点。
 
-当 root 含 `hasStartStone`，但当前分析节点之前已存在更近 `SNAPSHOT` 时，AnalysisEngine 基座切换到该最近 `SNAPSHOT`，并保持 `initialStones` / `initialPlayer` / `moves` 同基座一致性。
+当 root 含开局棋子，但当前分析节点之前已存在更近 `SNAPSHOT` 时，AnalysisEngine 基座切换到该最近 `SNAPSHOT`，并保持 `initialStones` / `initialPlayer` / `moves` 同基座一致性。
 
 SGF 导出遇到 `SNAPSHOT` 时，以 setup 锚点语义落地，不把它导出成真实 `MOVE/PASS`。
 
@@ -655,8 +655,8 @@ save-load movelist 只保存和恢复真实 `MOVE/PASS` 序列。
 36. `renderedGraphPoints` / `renderedQuickOverviewLayout` 的 freshness 绑定节点引用、模式标志与节点数据；分析结果、`playouts`、`score`、`snapshot fallback` 等原地更新后旧缓存立即失效。
 37. `exact snapshot restore` 中 `loadsgf` 若在底层 `write` 阶段已写出部分字节后再失败，该命令对应引擎通信流进入污染态；后续命令发送前先完成该输出流显式失效处理。
 38. 双引擎 mirror restore 只在当前调用实例属于主/副引擎之一时生效；第三实例或临时引擎实例触发 `loadsgf` 时只作用于自身，不镜像到 `Lizzie.leelaz2` 或另一主/副引擎实例。
-39. `parseSgf(...)` / detached history 解析保持隔离上下文：解析阶段当前 live board 的 `hasStartStone/startStonelist`、player title、komi、引擎 komi/best-move 等窗口状态保持不变，相关副作用在调用方显式采用解析结果后生效。
-40. AnalysisEngine 组装分析请求时，`initialStones`、`initialPlayer`、`moves` 共同命中当前分析节点之前最近 `SNAPSHOT` 基座；root 含 `hasStartStone` 且中间已有更近 `SNAPSHOT` 时，以最近锚点为准。
+39. `parseSgf(...)` / detached history 解析保持隔离上下文：解析阶段当前 live board 的 player title、komi、引擎 komi/best-move 等窗口状态保持不变，相关副作用在调用方显式采用解析结果后生效。
+40. AnalysisEngine 组装分析请求时，`initialStones`、`initialPlayer`、`moves` 共同命中当前分析节点之前最近 `SNAPSHOT` 基座；root 含开局棋子且中间已有更近 `SNAPSHOT` 时，以最近锚点为准。
 41. `LZ/LZ2/LZOP/LZOP2` 单行 header-only analysis payload 在 `parseSgf(...) -> setHistory(...)` adopt -> `saveToString(...)` -> round-trip 全链路保持等价；header 的 `engineName`、playouts、`scoreMean`、`scoreStdev`、`pda` 持续保留。
 42. 同节点 move + analysis + setup 场景里，analysis payload owner 固定挂载 setup `SNAPSHOT`；后继独立 setup `SNAPSHOT` 的 analysis 继承保持为空；`saveToString()` 只在 owner 节点输出一次完整 payload，导出无重复且无残缺数值 payload 壳。
 43. “首手前但非 root 的独立 setup 节点”里，analysis 标签先于 setup 属性出现时，analysis payload owner 仍固定挂载该 setup `SNAPSHOT`；父节点与 root 不保留该组 scalar/collection 字段；`saveToString()` 仅在 owner 节点输出一次完整 payload，primary/secondary 与 `playouts == 0` / `playouts > 0` 语义一致。
