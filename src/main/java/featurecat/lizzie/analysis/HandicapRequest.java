@@ -2,7 +2,6 @@ package featurecat.lizzie.analysis;
 
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.rules.Board;
-import featurecat.lizzie.rules.BoardHistoryNode;
 import featurecat.lizzie.rules.Stone;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -45,20 +44,17 @@ public final class HandicapRequest implements Runnable, Leelaz.CommandSendFailur
 
   private final Leelaz engine;
   private final Game game;
-  private final Object incarnation;
-  private final long primaryGeneration;
-  private final BoardHistoryNode node = Lizzie.board.getHistory().getCurrentHistoryNode();
+  private final GameSetup setup;
 
-  HandicapRequest(Leelaz engine, Game game, Object incarnation) {
-    this.engine = engine;
+  HandicapRequest(GameSetup setup, Game game) {
+    engine = setup.engine();
     this.game = game;
-    this.incarnation = incarnation;
-    primaryGeneration = Lizzie.capturePrimaryEngineGeneration(engine);
+    this.setup = setup;
   }
 
   /** Whether the engine still owes its reply, wanted or not. */
   boolean isUnanswered() {
-    return engine.isCurrentLiveEngineIncarnation(incarnation);
+    return engine.isCurrentLiveEngineIncarnation(setup.incarnation());
   }
 
   /** Nobody is told when a process ends without a reply, so this looks for itself. */
@@ -76,19 +72,13 @@ public final class HandicapRequest implements Runnable, Leelaz.CommandSendFailur
 
   /** The stones belong to the empty board that they were asked for. */
   private boolean canStillBeUsed() {
-    return isUnanswered() && isForThisEngineAndBoard();
-  }
-
-  private boolean isForThisEngineAndBoard() {
-    return engine == Lizzie.leelaz
-        && Lizzie.capturePrimaryEngineGeneration(engine) == primaryGeneration
-        && Lizzie.board.getHistory().getCurrentHistoryNode() == node;
+    return isUnanswered() && setup.hasTheEngineAndBoard();
   }
 
   private void endWithoutStones(String reason) {
     // A switch may refuse the request or end the process before it brings the next one.
     boolean isBeingReplaced = reason.isEmpty() && isSwitching(true);
-    if (isForThisEngineAndBoard() && !isBeingReplaced) game.ends(reason);
+    if (setup.hasTheEngineAndBoard() && !isBeingReplaced) game.ends(reason);
     else game.isOvertaken();
   }
 
