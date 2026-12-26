@@ -43,6 +43,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -756,6 +759,46 @@ class LeelazReadBoardGmaTest {
       assertEquals(
           Leelaz.ExclusiveGtpLeaseAvailability.ENGINE_STATE_UNRESTORED,
           engine.previewForegroundAnalysisLeaseAvailability());
+    }
+  }
+
+  @Test
+  void readBoardGmaDeadlinesWaitOnTheMonotonicScheduler() throws Exception {
+    // java.util.Timer waits on wall-clock time, so a clock step moves the deadline. Every deadline
+    // must live on a ScheduledThreadPoolExecutor (System.nanoTime) and leave it with the reply.
+    ScheduledThreadPoolExecutor deadlines =
+        GtpResponseTimeoutScheduler.create("test-readboard-gma-deadlines");
+    try (Harness harness = Harness.open()) {
+      Leelaz engine =
+          new Leelaz("") {
+            @Override
+            ScheduledFuture<?> scheduleReadBoardGmaTimeout(
+                ScheduledExecutorService ignored, Runnable expiration) {
+              return super.scheduleReadBoardGmaTimeout(deadlines, expiration);
+            }
+          };
+      configureReadyReadBoardGmaEngine(engine);
+      engine.setEngineCommand(RemoteComputeConfig.COMMAND_CUSTOM_WS);
+      Lizzie.setPrimaryEngine(engine);
+      RecordingOutputStream output = new RecordingOutputStream();
+      setOutputStream(engine, output);
+
+      assertTrue(engine.genmoveAnalyzeForReadBoard("B", 5, 1000, false));
+      assertEquals(1, deadlines.getQueue().size(), "the first setup command");
+      acknowledgeWebSocketGmaSetup(engine, output, "2", "800");
+      assertEquals(0, deadlines.getQueue().size(), "answered setup commands");
+      engine.isThinking = false;
+
+      engine.completeReadBoardGmaEngineRestore(() -> {}, detail -> {});
+      assertEquals(3, deadlines.getQueue().size(), "the restore and its two commands");
+      invokeProcessCommandResponseLine(
+          engine, successResponseFor(output.rawCommands(), "maxVisits"));
+      invokeProcessCommandResponseLine(
+          engine, successResponseFor(output.rawCommands(), "maxTime"));
+      assertEquals(0, deadlines.getQueue().size(), "an answered restore");
+      assertEquals(0, deadlines.getCompletedTaskCount());
+    } finally {
+      deadlines.shutdownNow();
     }
   }
 
@@ -3532,8 +3575,7 @@ class LeelazReadBoardGmaTest {
 
       try {
         // The sibling waits in the queue for the first reply. It leaves only when it is sent, which
-        // blocks in its flush, or when the timeout drops it. The timer runs on the wall clock, so
-        // no fixed pause tells that the timeout is over.
+        // blocks in its flush, or when the timeout drops it.
         assertTrue(waitForCommandQueueSize(engine, 0, 10, TimeUnit.SECONDS));
         synchronized (commandQueue(engine)) {
           assertFalse(getBooleanField(engine, "normalCommandSendInProgress"));
