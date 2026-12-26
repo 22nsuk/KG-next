@@ -41,6 +41,7 @@ import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.ResourceBundle;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.swing.SwingUtilities;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -2032,6 +2033,8 @@ class ReadBoardSyncDecisionTest {
       Lizzie.board.clear(false);
       Lizzie.board.setlist(moves);
       assertArrayEquals(stones(nextGame), Lizzie.board.getData().stones);
+      // Clearing a scored board closes its score later on the event thread, with this config.
+      SwingUtilities.invokeAndWait(() -> {});
     } finally {
       Lizzie.resourceBundle = previousTexts;
     }
