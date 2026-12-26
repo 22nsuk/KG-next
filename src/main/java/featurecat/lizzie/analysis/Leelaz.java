@@ -24997,7 +24997,13 @@ public class Leelaz {
         goOnWithoutMirror(detail);
       } else if (endWithFailure(detail, failed) && failed == authority && !hasFailed(mirror)) {
         new BoardSynchronizationConfirmation(
-                this, mirror, null, null, late -> tellOfLostBoard(mirror, late))
+                this,
+                mirror,
+                null,
+                null,
+                late -> {
+                  if (losesItsBoard(mirror)) tellOfLostBoard(mirror, late);
+                })
             .startOnItsTimer();
       }
     }
@@ -25009,23 +25015,32 @@ public class Leelaz {
           new BoardSynchronizationConfirmation(this, authority, null);
       beforeOutcome = null;
       cancelTimeout();
+      boolean isNews = false;
       try {
         if (mirrorLegDispatched.get()) {
           mirror.engine.retireTimedOutNormalCommand(mirrorResponseHandler);
         }
-        mirror.markUnavailableIfCurrent();
+        // At once, or a restore that begins in between waits for it again.
+        synchronized (mirror.engine.engineArbitrationLock()) {
+          isNews = losesItsBoard(mirror);
+          mirror.markUnavailableIfCurrent();
+        }
       } finally {
         next.startOnItsTimer();
       }
-      tellOfLostBoard(mirror, detail);
+      if (isNews) tellOfLostBoard(mirror, detail);
     }
 
     /** Once for each process; not if the user ended it, or if it was sent another board. */
-    private void tellOfLostBoard(RestoreEndpointDependency endpoint, String detail) {
+    private boolean losesItsBoard(RestoreEndpointDependency endpoint) {
+      return !wasEndedByUser(endpoint)
+          && !endpoint.isReplaced()
+          && endpoint.binding.lostItsBoard.compareAndSet(false, true);
+    }
+
+    private static void tellOfLostBoard(RestoreEndpointDependency endpoint, String detail) {
       EngineManager manager = Lizzie.engineManager;
-      if (manager == null || wasEndedByUser(endpoint) || endpoint.isReplaced()
-          || !endpoint.binding.lostItsBoard.compareAndSet(false, true)) return;
-      manager.engineLostItsBoard(endpoint.engine, detail);
+      if (manager != null) manager.engineLostItsBoard(endpoint.engine, detail);
     }
 
     private boolean endWithFailure(String detail, RestoreEndpointDependency failed) {

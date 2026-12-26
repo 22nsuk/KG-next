@@ -4907,7 +4907,6 @@ class EngineManagerLifecycleReservationTest {
       // The user asked for it before the partner was lost, and does not have to ask again.
       awaitCondition(
           () -> !game.told("A", "kata-analyze").isEmpty(), () -> "no analysis, " + game, 15);
-      int confirmations = game.told("B", "name").size();
       assertGoesOnAnalyzing(game, 5);
       assertAnalyzes(game);
       awaitQuiet(game, "A");
@@ -4915,7 +4914,7 @@ class EngineManagerLifecycleReservationTest {
       assertEquals("{C17=B, F14=W}", PairGame.shown());
       awaitCondition(
           () -> game.known(stays).equals(PairGame.shown()), () -> "no undo, " + game, 15);
-      assertEquals(confirmations, game.told("B", "name").size(), "a restore waits for it again");
+      assertEquals(List.of(), game.told("B", "F14"), "a restore waits for it again");
       SwingUtilities.invokeAndWait(() -> Lizzie.config.extraMode = ExtraMode.Normal);
       assertGoesOnAnalyzing(game, 7);
       Files.deleteIfExists(hold);
