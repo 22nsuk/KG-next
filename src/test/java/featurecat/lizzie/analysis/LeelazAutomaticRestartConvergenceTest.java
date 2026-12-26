@@ -336,6 +336,15 @@ class LeelazAutomaticRestartConvergenceTest {
       restore.join(TimeUnit.SECONDS.toMillis(ASYNC_STEP_SECONDS));
       assertFalse(restore.isAlive(), "snapshot tail restore must finish");
       assertEquals(null, restoreFailure.get());
+
+      // The board is not the one that the restart has sent, so it sends the current one as well.
+      assertTrue(waitForLoadSgfCount(engine, 4, ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
+      assertTrue(
+          waitForRawCommandPrefixCount(
+              engine.transport, "name", 3, ASYNC_STEP_SECONDS, TimeUnit.SECONDS),
+          "the restart must confirm the board that changed meanwhile");
+      assertEquals(0, engine.analyzeCount.get(), "analysis must wait for the last confirmation");
+      invokeFenceResponse(engine);
       assertTrue(waitForCount(engine.analyzeCount, 1, ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
       assertEngineMatchesBoard(engine, board, 19, 19);
     }

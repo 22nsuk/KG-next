@@ -43,6 +43,7 @@ public final class GameGtpFixture {
 
   private final Map<String, String> stones = new TreeMap<>();
   private final Deque<String> moves = new ArrayDeque<>();
+  private boolean goesOn;
   private String breadth = "0.04";
 
   private GameGtpFixture(Path directory, String name, String program) {
@@ -85,6 +86,11 @@ public final class GameGtpFixture {
    */
   static Path hold(Path directory, String name) {
     return directory.resolve(name + ".hold");
+  }
+
+  /** Has an engine that is held go on until the next {@code name}, and takes the file away. */
+  static Path goOn(Path directory, String name) {
+    return directory.resolve(name + ".goOn");
   }
 
   /**
@@ -138,7 +144,11 @@ public final class GameGtpFixture {
         out.flush();
         continue;
       }
-      while (isHeld(words[0])) Thread.sleep(5L);
+      if (words[0].equals("name")) goesOn = false;
+      while (!goesOn && isHeld(words[0])) {
+        goesOn = Files.deleteIfExists(goOn(directory, name));
+        Thread.sleep(5L);
+      }
       switch (words[0]) {
         case "clear_board", "boardsize" -> clear();
         case "play" -> play(words[2].toUpperCase(), words[1].toUpperCase());

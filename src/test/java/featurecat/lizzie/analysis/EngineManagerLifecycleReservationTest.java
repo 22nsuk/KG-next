@@ -3860,20 +3860,8 @@ class EngineManagerLifecycleReservationTest {
       awaitCondition(() -> PairGame.shown().equals("{C17=B, Q16=W}"));
     }
     for (OrderedStartLeelaz each : game.created.values()) each.restoreTimeoutMillis = limit;
-    EngineManager manager = game.pair.manager;
     Leelaz waitedFor = primary ? secondary : Lizzie.leelaz;
-    game.awaitRestoreBehindTheRequest(
-        waitedFor,
-        () -> {
-          switch (change) {
-            case "add" -> manager.switchEngine(1, false);
-            case "replace the secondary" -> manager.switchEngine(2, false);
-            case "restart the secondary" -> manager.reStartEngine2();
-            case "switch the primary" -> manager.switchEngine(2, true);
-            case "restart the primary by itself" -> restartByItself(Lizzie.leelaz);
-            default -> manager.reStartEngine();
-          }
-        });
+    game.awaitRestoreBehindTheRequest(waitedFor, () -> change(game.pair.manager, change));
     if (!automatic) awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.SWITCHING);
     awaitCondition(
         () -> {
@@ -3885,6 +3873,17 @@ class EngineManagerLifecycleReservationTest {
         },
         () -> "the change does not wait, " + game,
         15);
+  }
+
+  private static void change(EngineManager manager, String change) {
+    switch (change) {
+      case "add" -> manager.switchEngine(1, false);
+      case "replace the secondary" -> manager.switchEngine(2, false);
+      case "restart the secondary" -> manager.reStartEngine2();
+      case "switch the primary" -> manager.switchEngine(2, true);
+      case "restart the primary by itself" -> restartByItself(Lizzie.leelaz);
+      default -> manager.reStartEngine();
+    }
   }
 
   private static void restartByItself(Leelaz engine) {
@@ -3928,6 +3927,304 @@ class EngineManagerLifecycleReservationTest {
 
   private static EngineManager.EngineSwitchUiPhase phase(PairGame game, boolean primary) {
     return game.pair.manager.engineSwitchUiSnapshot(primary).phase();
+  }
+
+  /** The engines are as good as before when the user goes on with another board meanwhile. */
+  @ParameterizedTest
+  @CsvSource({
+    "add, B, clears it", "add, B, resizes it", "add, B, opens a record", "add, B, analyzes",
+    "add, B, opens a record with setup stones", "add, B, begins a handicap game",
+    "add, A, clears it", "add, A, resizes it", "add, A, opens a record", "add, A, analyzes",
+    "add, A, begins a handicap game",
+    "replace the secondary, C, opens a record", "replace the secondary, A, clears it",
+    "restart the secondary, B, clears it", "restart the secondary, A, opens a record",
+    "switch the primary, C, clears it", "switch the primary, C, opens a record",
+    "switch the primary, B, clears it", "switch the primary, B, opens a record",
+    "restart the primary, A, opens a record", "restart the primary, B, clears it"
+  })
+  void aChangeGoesOnWithTheBoardThatTheUserHasMeanwhile(
+      String change, String confirming, String action,
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", change.equals("add") ? null : "B")) {
+      beginAChangeThatWaitsFor(game, change, confirming, 20_000L);
+      theUser(game, action);
+      Files.delete(GameGtpFixture.hold(game.directory, confirming));
+      awaitPhase(game, change.endsWith("the primary"), EngineManager.EngineSwitchUiPhase.ACTIVE);
+      if (action.equals("begins a handicap game")) {
+        game.awaitAsked("A", 1);
+        // The same move, as the secondary keeps one of its own.
+        game.replies("A", "K10");
+        game.replies("B", "K10");
+        awaitCondition(() -> PairGame.shown().contains("K10=W"));
+      }
+      awaitTheBoardEverywhere(game);
+    }
+  }
+
+  /** The restore of a record cannot begin while the change sends the board, and tries again. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aChangeWaitsForTheRestoreThatFollowsOneThatGaveUp(
+      boolean begun, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      OrderedStartLeelaz added = beginAChangeThatWaitsFor(game, "add", "B", 20_000L);
+      Leelaz.PositionRestore gaveUp = Lizzie.leelaz.capturePositionRestore(added);
+      if (begun) {
+        Runnable refused =
+            () -> {
+              throw new IllegalStateException("The engines are taken");
+            };
+        assertThrows(IllegalStateException.class, () -> gaveUp.execute(refused));
+      } else {
+        gaveUp.cancel();
+      }
+      Files.delete(GameGtpFixture.hold(game.directory, "B"));
+      // The change has its reply now, and only the next restore brings a board to confirm.
+      Thread.sleep(500L);
+      assertEquals(EngineManager.EngineSwitchUiPhase.SWITCHING, phase(game, false));
+      theUser(game, "opens a record with setup stones");
+      awaitPhase(game, false, EngineManager.EngineSwitchUiPhase.ACTIVE);
+      awaitTheBoardEverywhere(game);
+    }
+  }
+
+  /** It keeps both engines to itself, so they get what the user does only from the restart. */
+  @ParameterizedTest
+  @CsvSource({
+    "A, moves", "A, takes back", "A, clears it", "A, resizes it", "A, opens a record",
+    "B, moves", "B, takes back", "B, clears it", "B, resizes it"
+  })
+  void anAutomaticRestartBringsTheBoardThatTheUserHasMeanwhile(
+      String confirming, String action, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      beginAChangeThatWaitsFor(game, "restart the primary by itself", confirming, 20_000L);
+      theUser(game, action);
+      Files.delete(GameGtpFixture.hold(game.directory, confirming));
+      awaitCondition(
+          () -> Lizzie.leelaz.isLifecycleFree() && Lizzie.leelaz2.isLifecycleFree(),
+          () -> "still restarting, " + game,
+          15);
+      awaitTheBoardEverywhere(game);
+    }
+  }
+
+  /** The restart sends the board just before the restore of the record that brings it too. */
+  @Test
+  void anAutomaticRestartEndsWhenItKeepsARestoreFromTheEngines(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      OrderedStartLeelaz primary =
+          beginAChangeThatWaitsFor(game, "restart the primary by itself", "A", 20_000L);
+      Object[] before = {lineageOf(primary), lineageOf(Lizzie.leelaz2)};
+      CountDownLatch confirmed = new CountDownLatch(1);
+      CountDownLatch captured = new CountDownLatch(1);
+      primary.onBarrierBegin =
+          () -> {
+            confirmed.countDown();
+            assertDoesNotThrow(() -> captured.await(10, TimeUnit.SECONDS));
+          };
+      primary.aroundRestoreCapture =
+          capture -> {
+            assertDoesNotThrow(() -> Files.delete(GameGtpFixture.hold(game.directory, "A")));
+            assertDoesNotThrow(() -> confirmed.await(10, TimeUnit.SECONDS));
+            Leelaz.PositionRestore restore = capture.get();
+            captured.countDown();
+            assertDoesNotThrow(
+                () ->
+                    awaitCondition(
+                        () ->
+                            isAnother(before[0], primary)
+                                && isAnother(before[1], Lizzie.leelaz2)));
+            return restore;
+          };
+      theUser(game, "opens a record");
+      assertTrue(captured.await(20, TimeUnit.SECONDS));
+      awaitCondition(
+          () -> primary.isLifecycleFree() && Lizzie.leelaz2.isLifecycleFree(),
+          () -> "still restarting, " + game,
+          15);
+      awaitTheBoardEverywhere(game);
+    }
+  }
+
+  /** A restore that was refused has sent nothing, so the board that the restart sent is right. */
+  @Test
+  void anAutomaticRestartGoesOnWhenARestoreForOneBoardBeforeIsRefused(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      Leelaz primary =
+          beginAChangeThatWaitsFor(game, "restart the primary by itself", "A", 20_000L);
+      Leelaz secondary = Lizzie.leelaz2;
+      Leelaz.PositionRestore restore = primary.capturePositionRestore(secondary);
+      CountDownLatch sent = new CountDownLatch(1);
+      Object before = lineageOf(secondary);
+      secondary.sendCommand("boardsize 19");
+      awaitCondition(() -> isAnother(before, secondary));
+      // The secondary has another board, so nothing is sent.
+      assertThrows(IllegalStateException.class, () -> restore.execute(sent::countDown));
+      assertEquals(1, sent.getCount());
+      theUser(game, "moves");
+      Files.delete(GameGtpFixture.hold(game.directory, "A"));
+      awaitCondition(
+          () -> primary.isLifecycleFree() && secondary.isLifecycleFree(),
+          () -> "still restarting, " + game,
+          15);
+      awaitTheBoardEverywhere(game);
+    }
+  }
+
+  /** Each new board has to be confirmed too, which the user need not wait for longer than once. */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {"turns it off", "loses it", "chooses another engine", "waits for a reply"})
+  void aChangeWithOneNewBoardAfterAnotherEndsLikeAnyOther(
+      String action, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      Leelaz primary = Lizzie.leelaz;
+      EngineManager manager = game.pair.manager;
+      boolean endsIt = action.equals("turns it off") || action.equals("loses it");
+      long limit = endsIt ? 60_000L : 6000L;
+      OrderedStartLeelaz added = beginAChangeThatWaitsFor(game, "add", "B", limit);
+      long begun = System.nanoTime();
+      for (String next : List.of("clears it", "resizes it")) {
+        // So that the last board still has time when the user has waited for as long as for one.
+        if (!endsIt && next.equals("resizes it")) Thread.sleep(limit / 2);
+        Object replaced = lineageOf(added);
+        theUser(game, next);
+        awaitCondition(() -> isAnother(replaced, added));
+        // It confirms the board from before, and then not the one that has taken its place.
+        awaitCondition(
+            () -> {
+              try {
+                if (awaitsConfirmation(added)) return true;
+                Files.writeString(GameGtpFixture.goOn(game.directory, "B"), "");
+                Thread.sleep(50L);
+                return awaitsConfirmation(added);
+              } catch (IOException | InterruptedException failure) {
+                throw new AssertionError(failure);
+              }
+            },
+            () -> "nobody waits for the new board, " + game,
+            15);
+      }
+      long latest = System.nanoTime();
+      switch (action) {
+        case "turns it off" -> manager.killThisEngines2();
+        case "loses it" -> processOf(added).destroyForcibly();
+        case "chooses another engine" -> {
+          long sinceBegun = TimeUnit.NANOSECONDS.toMillis(latest - begun);
+          Thread.sleep(Math.max(0L, limit + 100L - sinceBegun));
+          assertEquals(EngineManager.EngineSwitchUiPhase.SWITCHING, phase(game, false));
+          manager.switchEngine(2, true);
+        }
+        default -> {}
+      }
+      long asked = System.nanoTime();
+      awaitPhase(game, false, EngineManager.EngineSwitchUiPhase.FAILED);
+      if (action.equals("waits for a reply")) {
+        long took = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - latest);
+        assertTrue(took > limit - 1000L, () -> took + " ms");
+      } else if (action.equals("chooses another engine")) {
+        long took = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - asked);
+        assertTrue(took < 2000L, () -> took + " ms");
+      }
+      assertSame(primary, Lizzie.leelaz);
+      assertTrue(primary.isLoaded());
+      assertEquals(0, ((AtomicInteger) getLeelazField(added, "awaitedBoardConfirmations")).get());
+      Files.deleteIfExists(GameGtpFixture.hold(game.directory, "B"));
+    }
+  }
+
+  /** {@code confirming} has the board of C17 and D16, and does not reply to its confirmation. */
+  private static OrderedStartLeelaz beginAChangeThatWaitsFor(
+      PairGame game, String change, String confirming, long limit) throws Exception {
+    SwingUtilities.invokeAndWait(() -> Lizzie.frame.isPlayingAgainstLeelaz = false);
+    game.userPlays(2, 2);
+    SwingUtilities.invokeAndWait(() -> Lizzie.board.place(3, 3, Stone.WHITE));
+    game.awaitEverywhere("{C17=B, D16=W}");
+    for (OrderedStartLeelaz each : game.created.values()) each.restoreTimeoutMillis = limit;
+    OrderedStartLeelaz engine = game.created.get(confirming);
+    Path hold = GameGtpFixture.hold(game.directory, confirming);
+    engine.onBarrierEnd =
+        () -> {
+          try {
+            Files.createFile(hold);
+          } catch (IOException failure) {
+            throw new java.io.UncheckedIOException(failure);
+          }
+        };
+    game.change(() -> change(game.pair.manager, change));
+    awaitCondition(
+        () -> Files.exists(hold) && awaitsConfirmation(engine),
+        () -> "nobody waits for the board, " + game,
+        15);
+    return engine;
+  }
+
+  private static void theUser(PairGame game, String action) throws Exception {
+    if (action.equals("begins a handicap game")) {
+      game.startsAgain(2);
+      return;
+    }
+    SwingUtilities.invokeAndWait(
+        () -> {
+          switch (action) {
+            case "moves" -> Lizzie.board.place(9, 9, Stone.BLACK);
+            case "takes back" -> Lizzie.board.previousMove(true);
+            case "clears it" -> Lizzie.board.clear(false);
+            case "resizes it" -> Lizzie.board.reopen(13, 13);
+            case "opens a record" ->
+                featurecat.lizzie.rules.SGFParser.loadFromString("(;SZ[19]KM[7.5];B[jj];W[ki])");
+            case "opens a record with setup stones" ->
+                featurecat.lizzie.rules.SGFParser.loadFromString(
+                    "(;SZ[19]KM[7.5]AB[aa][cc];W[bb])");
+            case "analyzes" -> {
+              Lizzie.leelaz.notPondering();
+              Lizzie.frame.togglePonderMannul();
+            }
+            default -> throw new IllegalArgumentException(action);
+          }
+        });
+  }
+
+  /** Both engines stay in use with the board of the user, who is told of no failure. */
+  private static void awaitTheBoardEverywhere(PairGame game) throws Exception {
+    awaitCondition(
+        () -> !Lizzie.board.isEngineAlignmentPending(),
+        () -> "the board still waits for the engines, " + game,
+        15);
+    assertNotNull(Lizzie.leelaz2, game::toString);
+    assertTrue(Lizzie.leelaz2.isLoaded(), game::toString);
+    game.awaitEverywhere(PairGame.shown());
+    assertEquals(0, ((PairGameFrame) Lizzie.frame).restoreFailures);
+  }
+
+  private static Object lineageOf(Leelaz engine) throws ReflectiveOperationException {
+    Object binding = getLeelazField(engine, "readerStreamBinding");
+    if (binding == null) return null;
+    Object queued = getField(binding, "queuedAnalysisStateLineage");
+    return queued != null ? queued : getField(binding, "analysisStateLineage");
+  }
+
+  private static boolean isAnother(Object lineage, Leelaz engine) {
+    try {
+      return lineageOf(engine) != lineage;
+    } catch (ReflectiveOperationException failure) {
+      throw new AssertionError(failure);
+    }
+  }
+
+  /** Somebody waits until this engine has the board that it was sent last. */
+  private static boolean awaitsConfirmation(Leelaz engine) {
+    try {
+      Object lineage = lineageOf(engine);
+      return ((AtomicInteger) getLeelazField(engine, "awaitedBoardConfirmations")).get() > 0
+          && lineage != null
+          && getField(lineage, "changeListeners") != null;
+    } catch (ReflectiveOperationException failure) {
+      throw new AssertionError(failure);
+    }
   }
 
   /** The restore sends the primary the same position, which its reply still fits. */
@@ -14373,6 +14670,50 @@ class EngineManagerLifecycleReservationTest {
       Runnable once = onDetach;
       onDetach = null;
       if (once != null) once.run();
+    }
+
+    private volatile Runnable onBarrierEnd;
+
+    private volatile Runnable onBarrierBegin;
+
+    @Override
+    public void beginInitialBoardSynchronization() {
+      Runnable once = onBarrierBegin;
+      onBarrierBegin = null;
+      if (once != null) once.run();
+      super.beginInitialBoardSynchronization();
+    }
+
+    private volatile java.util.function.Function<
+            java.util.function.Supplier<PositionRestore>, PositionRestore>
+        aroundRestoreCapture;
+
+    @Override
+    public PositionRestore capturePositionRestore(Leelaz mirror) {
+      var once = aroundRestoreCapture;
+      aroundRestoreCapture = null;
+      return once == null
+          ? super.capturePositionRestore(mirror)
+          : once.apply(() -> super.capturePositionRestore(mirror));
+    }
+
+    /** Before anybody asks this engine to confirm its board. */
+    private void barrierEnds() {
+      Runnable once = onBarrierEnd;
+      onBarrierEnd = null;
+      if (once != null) once.run();
+    }
+
+    @Override
+    void endInitialEngineSyncAdmission(EngineManager.InitialEngineSyncAdmission admission) {
+      barrierEnds();
+      super.endInitialEngineSyncAdmission(admission);
+    }
+
+    @Override
+    public void endInitialBoardSynchronization() {
+      barrierEnds();
+      super.endInitialBoardSynchronization();
     }
 
     @Override
