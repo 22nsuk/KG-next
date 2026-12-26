@@ -5483,12 +5483,7 @@ class EngineManagerLifecycleReservationTest {
       awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.FAILED);
       Files.deleteIfExists(GameGtpFixture.hold(game.directory, lost));
       assertFalse(engine.isLoaded());
-      // The failure is told just before the engine loses its place.
-      awaitCondition(
-          () -> Lizzie.leelaz == game.created.get("A") && Lizzie.leelaz2 == null,
-          () -> "the engine before is not back, " + game,
-          15);
-      awaitTheReturnToTheEngineBefore(game.pair.manager);
+      awaitTheEngineBefore(game);
       // The restart of the added one takes the primary out of use with it.
       if (!lost.equals("C")) return;
       game.awaitEverywhere(PairGame.shown());
@@ -5496,7 +5491,149 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
-  /** Like the recovery of a failed INT8 or OpenCL start, which holds the engine from its end on. */
+  /** A move while the engine starts gives the change another board, which it asks for once. */
+  @ParameterizedTest
+  @CsvSource({
+    "switch the primary, C, ", "add, B, ", "restart the primary, A, ",
+    "restart the secondary, B, B"
+  })
+  void aChangeEndsWhenTheUserMovesWhileItsEngineStarts(
+      String change, String name, String secondary,
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    boolean primary = change.endsWith("the primary");
+    try (PairGame game = new PairGame(root, "KataGo", secondary)) {
+      Runnable goOn = beginAChangeHeldWhile(game, change, name, "starts");
+      playNext(9, 9);
+      goOn.run();
+      awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.ACTIVE);
+      assertSame(game.created.get(name), primary ? Lizzie.leelaz : Lizzie.leelaz2);
+      game.awaitEverywhere(PairGame.shown());
+      awaitQuiet(game, name);
+      int asked = game.told(name, "name").size();
+      assertTrue(asked < 20, () -> "asked " + asked + " times");
+      assertAnalyzes(game);
+    }
+  }
+
+  /** The process that is to confirm the later board ends. */
+  @ParameterizedTest
+  @CsvSource({
+    "switch the primary, C, true", "add, B, true", "add, A, true", "restart the primary, A, true",
+    "switch the primary, C, false", "add, B, false"
+  })
+  void aChangeKnowsTheProcessThatConfirmsALaterBoard(
+      String change, String lost, boolean isRestarted,
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    boolean primary = change.endsWith("the primary");
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      OrderedStartLeelaz engine = beginAChangeThatWaitsFor(game, change, lost, 20_000L);
+      Path hold = GameGtpFixture.hold(game.directory, lost);
+      playNext(9, 9);
+      engine.onBarrierEnd = () -> assertDoesNotThrow(() -> Files.createFile(hold));
+      Files.delete(hold);
+      awaitCondition(
+          () -> Files.exists(hold) && awaitsConfirmation(engine),
+          () -> "nobody waits for the later board, " + game,
+          15);
+      if (isRestarted) {
+        Leelaz.AutomaticRestartAttempt restart = endsAndWillBeRestarted(engine);
+        Files.delete(hold);
+        restart.restartClosedEngine();
+        awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.ACTIVE);
+        assertTrue(engine.isLoaded(), game::toString);
+      } else {
+        processOf(engine).destroyForcibly();
+        awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.FAILED);
+        Files.delete(hold);
+        awaitTheEngineBefore(game);
+      }
+      game.awaitEverywhere(PairGame.shown());
+      assertAnalyzes(game);
+    }
+  }
+
+  /** The restarted one has confirmed the board of the user, which is not the first one. */
+  @Test
+  void aRestartedEngineWithALaterBoardStaysWhenTheUserTurnsTheOtherOneOff(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      Runnable goOn = beginAChangeHeldWhile(game, "restart the primary", "A", "starts");
+      OrderedStartLeelaz other = game.created.get("B");
+      other.restoreTimeoutMillis = 20_000L;
+      playNext(9, 9);
+      Path hold = GameGtpFixture.hold(game.directory, "B");
+      other.onBarrierEnd = () -> assertDoesNotThrow(() -> Files.createFile(hold));
+      goOn.run();
+      awaitCondition(
+          () -> Files.exists(hold) && awaitsConfirmation(other),
+          () -> "nobody waits for the board, " + game,
+          15);
+      game.change(game.pair.manager::killThisEngines2);
+      awaitPhase(game, true, EngineManager.EngineSwitchUiPhase.ACTIVE);
+      Files.delete(hold);
+      assertSame(game.created.get("A"), Lizzie.leelaz);
+      assertTrue(Lizzie.leelaz.isLoaded());
+    }
+  }
+
+  /** The late failure of the first restart is not one of the second, which can fail by itself. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void onlyTheLastRestartByTheUserDecidesWhetherTheEngineIsUsed(
+      boolean lastFails, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      OrderedStartLeelaz engine =
+          beginAChangeThatWaitsFor(game, "restart the primary", "A", 2000L);
+      Path hold = GameGtpFixture.hold(game.directory, "A");
+      Process first = processOf(engine);
+      long token = game.pair.manager.engineSwitchUiSnapshot(true).token();
+      game.change(() -> game.pair.manager.reStartEngine());
+      awaitCondition(
+          () -> game.pair.manager.engineSwitchUiSnapshot(true).token() != token,
+          () -> "no second restart, " + game,
+          15);
+      // The time of the first one is up while the second one still starts.
+      Thread.sleep(3000L);
+      assertNotSame(first, processOf(engine));
+      assertEquals(EngineManager.EngineSwitchUiPhase.SWITCHING, phase(game, true));
+      if (lastFails) {
+        engine.restoreTimeoutMillis = 20_000L;
+        engine.onBarrierEnd = () -> assertDoesNotThrow(() -> Files.createFile(hold));
+      }
+      Files.delete(hold);
+      if (lastFails) {
+        awaitCondition(
+            () -> Files.exists(hold) && awaitsConfirmation(engine),
+            () -> "nobody waits for the second one, " + game,
+            15);
+        processOf(engine).destroyForcibly();
+      }
+      awaitPhase(
+          game,
+          true,
+          lastFails
+              ? EngineManager.EngineSwitchUiPhase.FAILED
+              : EngineManager.EngineSwitchUiPhase.ACTIVE);
+      Files.deleteIfExists(hold);
+      Thread.sleep(300L);
+      assertEquals(!lastFails, engine.isLoaded());
+      if (!lastFails) game.awaitEverywhere(PairGame.shown());
+    }
+  }
+
+  /** The failure is told just before the engine of the change loses its place. */
+  private static void awaitTheEngineBefore(PairGame game) throws Exception {
+    awaitCondition(
+        () -> Lizzie.leelaz == game.created.get("A") && Lizzie.leelaz2 == null,
+        () -> "the engine before is not back, " + game,
+        15);
+    awaitTheReturnToTheEngineBefore(game.pair.manager);
+  }
+
+  /**
+   * The restart holds the engine before its process ends. The recovery of an INT8 or OpenCL failure
+   * takes it a moment after that, and a change that looks in between fails as without a restart.
+   */
   private static Leelaz.AutomaticRestartAttempt endsAndWillBeRestarted(Leelaz engine)
       throws Exception {
     Leelaz.AutomaticRestartAttempt restart = engine.beginAutomaticEngineRestartAttempt();
