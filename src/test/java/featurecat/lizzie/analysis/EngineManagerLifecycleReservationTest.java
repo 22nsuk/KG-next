@@ -1382,7 +1382,8 @@ class EngineManagerLifecycleReservationTest {
   @ParameterizedTest
   @CsvSource({
     "Gnugo, genmove, P", "Gnugo, analysis, P", "KataGo, genmove, P", "KataGo, analysis, P",
-    "Gnugo, genmove, P on the separate board", "Gnugo, analysis, change of the turn"
+    "Gnugo, genmove, P on the separate board", "Gnugo, analysis, change of the turn",
+    "KataGo, genmove, change of the turn", "KataGo, analysis, change of the turn"
   })
   void anEngineGameDoesNotTakeAPassOfTheUser(
       String program, String how, String way, @org.junit.jupiter.api.io.TempDir Path root)

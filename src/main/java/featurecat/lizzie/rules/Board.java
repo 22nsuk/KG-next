@@ -7872,24 +7872,20 @@ public class Board {
   }
 
   public void changeNextTurn() {
-    if (!switchedPlayerToMove()) pass();
-  }
-
-  public void changeNextTurnForTheUser() {
-    if (!switchedPlayerToMove()) passOfTheUser();
-  }
-
-  /** Only an engine that takes the player to move with its analysis needs no pass for this. */
-  private boolean switchedPlayerToMove() {
     if (Lizzie.leelaz != null && Lizzie.leelaz.canAddPlayer) {
       synchronized (this) {
         BoardData data = getHistory().getCurrentHistoryNode().getData();
         data.togglePlayerToMove();
       }
       if (Lizzie.leelaz.isPondering()) Lizzie.leelaz.ponder();
-      return true;
+    } else {
+      this.pass();
     }
-    return false;
+  }
+
+  /** In an engine game the engines alone decide whose turn it is, as in {@link #passOfTheUser}. */
+  public void changeNextTurnForTheUser() {
+    if (!engineGamePlaying()) changeNextTurn();
   }
 
   public final int MINIMUM_LADDER_LENGTH_FOR_AUTO_CONTINUATION = 5;
