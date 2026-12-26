@@ -960,7 +960,11 @@ class EngineManagerLifecycleReservationTest {
           "boardsize 19, known_init 3, clear_board",
           startAndBoard(toldUntilTheBoardIsConfirmed(game, "newB", 0)));
       for (String name : List.of("newA", "newB")) {
-        assertEquals(stones, Files.readString(GameGtpFixture.position(game.directory, name)));
+        // A restore that runs again clears the board on its way to the same stones.
+        awaitCondition(
+            () -> stones.equals(game.known(name)),
+            () -> name + " knows " + game.known(name) + " instead of " + stones,
+            15);
       }
     }
   }
@@ -3731,13 +3735,12 @@ class EngineManagerLifecycleReservationTest {
     }
 
     private String known(Leelaz engine) {
+      return known(engine.oriEnginename);
+    }
+
+    private String known(String engine) {
       try {
-        String stones = "";
-        // It is empty only while the engine writes it again.
-        while (stones.isEmpty()) {
-          stones = Files.readString(GameGtpFixture.position(directory, engine.oriEnginename));
-        }
-        return stones;
+        return Files.readString(GameGtpFixture.position(directory, engine));
       } catch (IOException failure) {
         return failure.toString();
       }
