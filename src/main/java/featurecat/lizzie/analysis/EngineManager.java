@@ -185,7 +185,7 @@ public class EngineManager {
       Supplier<Boolean> action) {
     synchronized (ENGINE_SELECTION_STATE_LOCK) {
       if (Lizzie.leelaz != expectedPrimary
-          || expectedPrimary.activeComparisonEngine() != expectedActiveMirror
+          || !expectedPrimary.isStillBeside(expectedActiveMirror)
           || (mirroredCommandEndpoint != null && mirroredCommandEndpoint != expectedActiveMirror)) {
         return false;
       }
@@ -16348,7 +16348,7 @@ public class EngineManager {
       if (!engineGameInitialization
           && rulesPrimaryGeneration >= 0L
           && Lizzie.capturePrimaryEngineGeneration(rulesPrimaryEngine) == rulesPrimaryGeneration
-          && rulesPrimaryEngine.activeComparisonEngine() == rulesMirrorEngine) {
+          && rulesPrimaryEngine.isStillBeside(rulesMirrorEngine)) {
         board.completeEngineAlignment(
             capturedFrame.root, capturedFrame.current, capturedFrame.contextRevision);
       }
