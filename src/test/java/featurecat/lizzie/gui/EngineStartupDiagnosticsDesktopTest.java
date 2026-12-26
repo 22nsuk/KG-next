@@ -147,8 +147,7 @@ public class EngineStartupDiagnosticsDesktopTest {
     entry.komi = 6.5f;
     // Selected startup targets retain the catalog's preload hint; owner selection wins.
     entry.preload = true;
-    Utils.saveEngineSettings(new ArrayList<>(List.of(entry)));
-    Lizzie.engineManager.refreshEngineCatalog();
+    installCatalog(List.of(entry));
     Leelaz engine = Lizzie.engineManager.engineList.get(index);
     assertEquals(entry.id, engine.savedEntryId);
     Thread launcher =
@@ -378,8 +377,7 @@ public class EngineStartupDiagnosticsDesktopTest {
     entryB.width = entryB.height = 19;
     entryB.komi = 6.5f;
 
-    Utils.saveEngineSettings(new ArrayList<>(List.of(entry, entryB)));
-    Lizzie.engineManager.refreshEngineCatalog();
+    installCatalog(List.of(entry, entryB));
 
     boolean switchedToB = Lizzie.engineManager.switchEngineIfAvailable(indexB, true);
     assertTrue(switchedToB, "Engine switch to B must be accepted");
@@ -421,8 +419,7 @@ public class EngineStartupDiagnosticsDesktopTest {
             + " "
             + quote(peerWorkA.toString());
     entry.commands = commandASuccess;
-    Utils.saveEngineSettings(new ArrayList<>(List.of(entry, entryB)));
-    Lizzie.engineManager.refreshEngineCatalog();
+    installCatalog(List.of(entry, entryB));
 
     boolean retriedA = Lizzie.engineManager.switchEngineIfAvailable(index, true);
     assertTrue(retriedA, "Retry switch to engine A must be accepted");
@@ -650,6 +647,36 @@ public class EngineStartupDiagnosticsDesktopTest {
     } catch (Exception ignored) {
     }
     return ready.get();
+  }
+
+  /**
+   * An engine is shown as ready shortly before its start has ended. Until then a saved list is not
+   * installed and the next switch is refused, so the test must not switch before it is installed.
+   */
+  private static void installCatalog(List<EngineData> entries) throws Exception {
+    Utils.saveEngineSettings(new ArrayList<>(entries));
+    Lizzie.engineManager.refreshEngineCatalog();
+    await(() -> isInstalledOnEdt(entries));
+  }
+
+  /** The event thread installs a list that had to wait, so there it is never seen half done. */
+  private static boolean isInstalledOnEdt(List<EngineData> entries) {
+    AtomicBoolean installed = new AtomicBoolean(false);
+    try {
+      SwingUtilities.invokeAndWait(
+          () -> {
+            List<Leelaz> engines = Lizzie.engineManager.engineList;
+            boolean same = engines.size() == entries.size();
+            for (int i = 0; same && i < entries.size(); i++) {
+              same =
+                  entries.get(i).id.equals(engines.get(i).savedEntryId)
+                      && entries.get(i).commands.equals(engines.get(i).oriEngineCommand);
+            }
+            installed.set(same);
+          });
+    } catch (Exception ignored) {
+    }
+    return installed.get();
   }
 
   private static void await(BooleanSupplier condition) throws Exception {
