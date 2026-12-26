@@ -7309,17 +7309,24 @@ public class Board {
     synchronized (this) {
       synchronized (history) {
         BoardHistoryNode root = history.getStart();
+        boolean onlyInStartList = hasStartStone
+            && Arrays.stream(root.getData().stones).allMatch(Stone::isEmpty)
+            && startStonelist != null && !startStonelist.isEmpty();
         // Only legacy list-only setups have stones missing from the recorded positions. After an
         // empty screen, the list has stones that are no longer on the board.
-        if (hasStartStone && !history.startsFromScreen()
-            && Arrays.stream(root.getData().stones).allMatch(Stone::isEmpty)
-            && startStonelist != null && !startStonelist.isEmpty()) return false;
+        if (onlyInStartList && !history.startsFromScreen()) return false;
         boolean hadStartList = hasStartStone;
-        transformed = transformRecordedHistory(root, new SgfBoardTransform(type, boardWidth, boardHeight));
+        SgfBoardTransform transform = new SgfBoardTransform(type, boardWidth, boardHeight);
+        ArrayList<Movelist> startStones = transformStartStones(transform);
+        transformed = transformRecordedHistory(root, transform);
         resume = capturePonderForHistoryReplacement();
         cleared = clearBoardState(false);
         installHistory(transformed, false);
-        if (hadStartList) rebuildStartStoneList(transformed.getStart().getData());
+        if (onlyInStartList) {
+          // The screen may show these stones again.
+          hasStartStone = true;
+          startStonelist = startStones;
+        } else if (hadStartList) rebuildStartStoneList(transformed.getStart().getData());
         requireEngineAlignment();
       }
     }
@@ -7328,6 +7335,19 @@ public class Board {
     transformed.getGameInfo().refreshKomiDisplay();
     Lizzie.frame.synchronizeRestoredGame(resume);
     return true;
+  }
+
+  /** The order stays, because the handicap is the black stones after the last white one. */
+  private ArrayList<Movelist> transformStartStones(SgfBoardTransform transform) {
+    ArrayList<Movelist> stones = Movelist.copyList(startStonelist);
+    for (Movelist stone : stones) {
+      if (transform.exchangesColors()) stone.isblack = !stone.isblack;
+      if (stone.ispass) continue;
+      int[] point = transform.point(stone.x, stone.y);
+      stone.x = point[0];
+      stone.y = point[1];
+    }
+    return stones;
   }
 
   /** Move the recorded positions as a tree. Setup points and legal self-captures cannot be
@@ -7341,6 +7361,7 @@ public class Board {
     else info.clearEngineGameHistory();
     result.setGameInfo(info);
     result.restoreSessionRulesTarget(history.captureSessionRules());
+    if (history.startsFromScreen()) result.setStartsFromScreen();
     BoardHistoryList.TrialNumbering trial = editTrialNumbering();
     boolean normalizeTrial = trial != null && trial.appliesTo(root);
     int[] sourceIndices = new int[root.getData().stones.length];

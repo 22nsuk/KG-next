@@ -45,6 +45,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -1987,19 +1988,59 @@ class ReadBoardSyncDecisionTest {
 
   /** Rotating a board that only has stones in the start list sets it up from there. */
   @ParameterizedTest
-  @ValueSource(ints = {1, 3, 6})
-  void startStonesThatLeftTheScreenDoNotComeBackWithATransformation(int transform)
+  @ValueSource(strings = {"1", "3", "6", "1 2", "3 3", "6 6"})
+  void startStonesThatLeftTheScreenDoNotComeBackWithATransformation(String transforms)
       throws Exception {
     try (var ignored = RulesLayerTestHarness.open(BOARD_SIZE)) {
       ReadBoard readBoard = recognizeBoardWithTwoStartStones();
 
       showScreen(readBoard, stones());
       assertArrayEquals(stones(), Lizzie.board.getData().stones);
-      if (transform == 6) Lizzie.board.exchangeBlackWhite();
-      else Lizzie.board.SpinAndMirror(transform);
+      transformBoard(transforms);
 
       assertArrayEquals(stones(), Lizzie.board.getData().stones);
-      assertTrue(Lizzie.board.getMoveList().isEmpty());
+      assertEquals(2, Lizzie.board.startStonelist.size());
+    }
+  }
+
+  /** The board turns on an empty screen. Then the screen shows the handicap where it was. */
+  @ParameterizedTest
+  @CsvSource({
+    "1, 2, White win1.5 points, pqw",
+    "3, 2, White win1.5 points, pqw",
+    "6, 0, Black win0.5 points, ABw",
+    "1 1, 2, White win1.5 points, abw",
+    "1 2, 2, White win1.5 points, abw",
+    "3 3, 2, White win1.5 points, abw",
+    "6 6, 2, White win1.5 points, abw"
+  })
+  void theHandicapStaysWhenTheBoardTurnsOnAnEmptyScreen(
+      String transforms, int handicap, String result, String nextGame) throws Exception {
+    ResourceBundle previousTexts = Lizzie.resourceBundle;
+    try (var ignored = RulesLayerTestHarness.open(BOARD_SIZE)) {
+      Lizzie.resourceBundle = ResourceBundle.getBundle("l10n.DisplayStrings", Locale.US);
+      ReadBoard readBoard = recognizeBoardWithHandicap();
+      showScreen(readBoard, stones("."));
+      transformBoard(transforms);
+      showScreen(readBoard, stones("ab"));
+      showScreen(readBoard, stones("abw"), HANDICAP_GAME.get('w'));
+      assertArrayEquals(stones("abw"), Lizzie.board.getData().stones);
+
+      assertEquals(handicap, handicapStones());
+      assertEquals(result, score("N", 0.5).result());
+      ArrayList<Movelist> moves = Lizzie.board.getMoveList();
+      Lizzie.board.clear(false);
+      Lizzie.board.setlist(moves);
+      assertArrayEquals(stones(nextGame), Lizzie.board.getData().stones);
+    } finally {
+      Lizzie.resourceBundle = previousTexts;
+    }
+  }
+
+  private static void transformBoard(String transforms) {
+    for (String type : transforms.split(" ")) {
+      if (type.equals("6")) Lizzie.board.exchangeBlackWhite();
+      else Lizzie.board.SpinAndMirror(Integer.parseInt(type));
     }
   }
 
@@ -2045,7 +2086,7 @@ class ReadBoardSyncDecisionTest {
       board.SpinAndMirror(1);
 
       assertArrayEquals(stones("."), board.getData().stones);
-      assertStartList("");
+      assertStartList("pq");
     }
   }
 
@@ -2129,14 +2170,21 @@ class ReadBoardSyncDecisionTest {
     }
   }
 
-  /** a and b are the handicap. White captures a with x and w, and c is one more black stone. */
+  /**
+   * a and b are the handicap. White captures a with x and w, and c is one more black stone. The
+   * handicap is on p and q after a turn, and is A and B after the colors were exchanged.
+   */
   private static final Map<Character, Placement> HANDICAP_GAME =
       Map.of(
           'a', placement(0, 0, Stone.BLACK),
           'b', placement(2, 2, Stone.BLACK),
           'c', placement(2, 1, Stone.BLACK),
           'w', placement(1, 0, Stone.WHITE),
-          'x', placement(0, 1, Stone.WHITE));
+          'x', placement(0, 1, Stone.WHITE),
+          'p', placement(2, 0, Stone.BLACK),
+          'q', placement(0, 2, Stone.BLACK),
+          'A', placement(0, 0, Stone.WHITE),
+          'B', placement(2, 2, Stone.WHITE));
 
   private static Stone[] stones(String screen) {
     return stones(
