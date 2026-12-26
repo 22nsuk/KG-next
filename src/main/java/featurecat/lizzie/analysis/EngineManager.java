@@ -420,7 +420,7 @@ public class EngineManager {
     private final AtomicBoolean rollbackFinished = new AtomicBoolean();
     private final AtomicBoolean retirementCompletionClaimed = new AtomicBoolean();
     private final AtomicBoolean retirementFinished = new AtomicBoolean();
-    private final CompletableFuture<Void> retirementCompleted = new CompletableFuture<>();
+    final CompletableFuture<Void> retirementCompleted = new CompletableFuture<>();
     private Runnable foregroundHandback;
     private volatile InitialEngineStartupSynchronization foregroundSynchronization;
     private final AtomicReference<EngineGameRetirementContinuation> retirementContinuation =

@@ -4533,24 +4533,27 @@ public class Board {
     runPositionRestore(
         () -> {
           if (!mutation.restoreEngine()) mutation.applySuccessfulRestoreDisposition();
-        });
+        },
+        mutation.engineRestore);
   }
 
   private void runHistoryNavigationRestore(HistoryNavigationRestore restore) {
     if (restore != null) {
       runPositionRestore(() -> {
         if (!restore.execute()) restore.applySuccessfulDisposition();
-      });
+      }, restore);
     }
   }
 
-  private void runPositionRestore(Runnable restore) {
+  private void runPositionRestore(Runnable restore, HistoryNavigationRestore engineRestore) {
     if (SwingUtilities.isEventDispatchThread() || Thread.holdsLock(this)) {
       HISTORY_RESTORE_EXECUTOR.execute(
           () -> {
             try {
               restore.run();
             } catch (RuntimeException failure) {
+              // The next step has sent its own board, and tells if that fails.
+              if (engineRestore != null && engineRestore.positionRestore.wasReplaced()) return;
               SwingUtilities.invokeLater(() -> showHistoryRestoreFailure(failure));
             }
           });

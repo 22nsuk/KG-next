@@ -48,6 +48,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -1165,6 +1166,21 @@ class EngineManagerLifecycleReservationTest {
       if (user.equals("pauses and goes on") || user.equals("stops")) Files.delete(hold);
       game.awaitNoEngineGame();
       if (user.equals("takes back")) takeBack(2);
+      if (answer.equals("refused")) {
+        // It refuses that pass in the board as well. The user is told, and as after any board that
+        // an engine refuses, this one is not used until it is started again.
+        awaitCondition(
+            () ->
+                ((PairGameFrame) Lizzie.frame).restoreFailures > 0
+                    && !game.created.get("A").isLoaded(),
+            game::toString,
+            15);
+        List<String> told = game.told("A", "");
+        takeBack(2);
+        assertEquals(3, Lizzie.board.getHistory().getMoveNumber());
+        assertEquals(told, game.told("A", ""));
+        return;
+      }
       if (answer.equals("never")) {
         // The user is told that this engine does not have the board. KataGo, which does not confirm
         // its own parameters either, is shut down.
@@ -1178,10 +1194,7 @@ class EngineManagerLifecycleReservationTest {
       }
       Files.deleteIfExists(hold);
       if (answer.equals("never")) return;
-      // The one that refuses has the board again once that has a single pass.
-      if (answer.equals("refused")) takeBack(1);
-      game.isTakenBack(
-          played, user.equals("takes back") ? 3 : answer.equals("refused") ? 4 : played.size());
+      game.isTakenBack(played, user.equals("takes back") ? 3 : played.size());
       assertEquals(5, Lizzie.board.getHistory().getMainEnd().getData().moveNumber);
     }
   }
@@ -1240,6 +1253,8 @@ class EngineManagerLifecycleReservationTest {
             start.autosave(true);
             if (full) start.continueGame(true).continueMoves(opening);
           });
+      CompletableFuture<Void> woundUp =
+          EngineManager.activeEngineGameTransactionForTest().retirementCompleted;
       game.enginesPlay(played, opening.size(), () -> null);
       if (saved) game.awaitNoEngineGame();
       else {
@@ -1248,7 +1263,7 @@ class EngineManagerLifecycleReservationTest {
       }
       if (full) {
         // A step before the game is wound up is refused, as its engines still belong to it.
-        if (!saved) awaitCondition(() -> game.pair.manager.woundUp, game::toString, 15);
+        if (!saved) woundUp.get(15, TimeUnit.SECONDS);
         // No engine can be given a board on which nothing has a liberty.
         takeBack(1);
         game.isTakenBack(played, played.size() - 1, 2);
@@ -1262,6 +1277,35 @@ class EngineManagerLifecycleReservationTest {
         game.awaitNoEngineGame();
         game.awaitEverywhere(PairGame.stones(played, full ? played.size() - 3 : 0));
       }
+    }
+  }
+
+  /** Each step sends the board in place of the step before, which is no failure to tell of. */
+  @ParameterizedTest
+  @ValueSource(strings = {"KataGo", "Gnugo"})
+  void stepsThatDoNotWaitForTheEngineAreNoFailure(
+      String program, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    List<String> played = List.of("C17", "Q16", "D16", "R5", "E3", "K10", "pass", "pass");
+    try (PairGame game = new PairGame(root, program, null)) {
+      game.startsAnEngineGame(false);
+      game.enginesPlay(played, 0, () -> null);
+      game.awaitNoEngineGame();
+      game.awaitEverywhere(PairGame.stones(played, played.size()));
+      Path hold = Files.createFile(GameGtpFixture.hold(game.directory, "C"));
+      int[] confirmations = {game.told("C", "name").size()};
+      Files.createFile(GameGtpFixture.goOn(game.directory, "C"));
+      Lizzie.board.sendEndedEngineGame(Lizzie.board.getHistory());
+      for (int i = 0; i < 6; i++) {
+        // The engine is asked whether it has the board of the step before.
+        awaitCondition(
+            () -> game.told("C", "name").size() > confirmations[0], game::toString, 15);
+        confirmations[0] = game.told("C", "name").size();
+        takeBack(1);
+        Files.createFile(GameGtpFixture.goOn(game.directory, "C"));
+      }
+      Files.delete(hold);
+      game.awaitEverywhere(PairGame.stones(played, 2));
+      assertEquals(0, ((PairGameFrame) Lizzie.frame).restoreFailures);
     }
   }
 
@@ -15050,7 +15094,6 @@ class EngineManagerLifecycleReservationTest {
     private volatile int saveFailures;
     private boolean windsUpAfterFailedSave;
     private boolean stopsAfterFailedSave;
-    private volatile boolean woundUp;
 
     /** An engine without an entry may still run, so the list does not name them all. */
     private final List<Leelaz> createdEngines = new CopyOnWriteArrayList<>();
@@ -15077,7 +15120,6 @@ class EngineManagerLifecycleReservationTest {
               throw new AssertionError(interruption);
             }
             task.run();
-            woundUp = true;
           };
       return super.createEngineGameWorker(later, name);
     }
