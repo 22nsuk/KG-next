@@ -1,5 +1,6 @@
 package featurecat.lizzie.analysis;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -159,6 +160,27 @@ class NewGameOtherEngineTest {
         assertEquals(-1, lastIndexOf(current, gameCommand), current.commands::toString);
       }
     }
+  }
+
+  /** The game on the board has stones that were not played. They stay for the game that goes on. */
+  @ParameterizedTest
+  @ValueSource(strings = {"genmove", "analysis"})
+  void aRecordGoesOnWithItsStartStones(String mode) throws Exception {
+    SwingUtilities.invokeAndWait(
+        () -> {
+          assertTrue(
+              SGFParser.loadFromString("(;SZ[19]HA[2]AB[pd][dp];W[dd];B[pp])", false));
+          while (Lizzie.board.nextMove(false)) {}
+        });
+    Stone[] stones = Lizzie.board.getHistory().getStones().clone();
+
+    pressOk(mode, current, "go on");
+
+    String request = mode.equals("genmove") ? "genmove w" : "ponder";
+    await(request, () -> current.commands.contains(request));
+    SwingUtilities.invokeAndWait(() -> {});
+    assertArrayEquals(stones, Lizzie.board.getHistory().getStones());
+    assertEquals(4, stonesOnTheBoard());
   }
 
   /** Its first request already belongs to the game, and is made with the stones on the board. */

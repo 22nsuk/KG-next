@@ -971,12 +971,6 @@ public class BoardHistoryList {
 
   public boolean noStoneBoard() {
     if (head.previous().isPresent()) return false;
-    // A game set up with a handicap of 0 has the flag without any stone in the list.
-    if (Lizzie.board.hasStartStone
-        && Lizzie.board.startStonelist != null
-        && !Lizzie.board.startStonelist.isEmpty()) {
-      return false;
-    }
     for (Stone stone : head.getData().stones) {
       if (!stone.isEmpty()) {
         return false;

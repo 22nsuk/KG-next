@@ -2902,8 +2902,7 @@ public class ReadBoard implements ReadBoardTrackingEligibilityAdapter.Eligibilit
 
   private boolean hasSetupOrHandicapTurnRisk(
       BoardHistoryNode syncStartNode, SyncSnapshotClassifier.SnapshotDelta snapshotDelta) {
-    if (Lizzie.board.hasStartStone
-        || (Lizzie.board.startStonelist != null && !Lizzie.board.startStonelist.isEmpty())
+    if (Lizzie.board.getHistory().getGameInfo().getHandicap() >= 2
         || (snapshotDelta != null
             && (snapshotDelta.removals() > 0 || snapshotDelta.additions() > 1))) {
       return true;

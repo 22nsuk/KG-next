@@ -4309,7 +4309,7 @@ public class LizzieFrame extends JFrame {
       for (int i = 0; i < files.length; i++) {
         loadFile(files[i], true, true);
         Lizzie.board.isLoadingFile = true;
-        enginePKSgfString.add(Lizzie.board.getallmovelist());
+        enginePKSgfString.add(Lizzie.board.withStartStones(Lizzie.board.getallmovelist()));
         SgfWinLossList sgfWinLoss = new SgfWinLossList();
         sgfWinLoss.SgfNumber = i;
         enginePkSgfWinLoss.add(sgfWinLoss);
@@ -12342,18 +12342,16 @@ public class LizzieFrame extends JFrame {
               Lizzie.board.getMoveLinkedListAfter(
                   Lizzie.board.getHistory().getCurrentHistoryNode());
           if (listHead == null) {
-            int startMoveNumber = 0;
+            int startMoveNumber = Lizzie.board.startStones().size();
             boolean blackToPlay = Lizzie.board.getHistory().getStart().getData().blackToPlay;
-            if (Lizzie.board.hasStartStone) startMoveNumber += Lizzie.board.startStonelist.size();
             Lizzie.board.editmovelist(
                 Lizzie.board.tempallmovelist, draggedCoords, coords[0], coords[1]);
             Lizzie.board.clearforedit();
             Lizzie.board.setMoveListWithFlattenExit(
                 Lizzie.board.tempallmovelist, startMoveNumber, blackToPlay);
           } else {
-            int startMoveNumber = 0;
+            int startMoveNumber = Lizzie.board.startStones().size();
             boolean blackToPlay = Lizzie.board.getHistory().getStart().getData().blackToPlay;
-            if (Lizzie.board.hasStartStone) startMoveNumber += Lizzie.board.startStonelist.size();
             Lizzie.board.editmovelist(
                 Lizzie.board.tempallmovelist, draggedCoords, coords[0], coords[1]);
             Lizzie.board.clearforedit();

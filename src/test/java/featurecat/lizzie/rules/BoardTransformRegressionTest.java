@@ -55,16 +55,14 @@ class BoardTransformRegressionTest {
       Board board = env.board();
       assertTrue(SGFParser.loadFromStringforedit("(;SZ[5];B[aa];W[ee];B[cc])"));
       board.getHistory().setHead(board.getHistory().getEnd());
-      board.hasStartStone = true;
-      board.addStartListAll();
       board.flatten();
       board.editMove(new int[] {0, 0}, false, true);
 
-      assertEquals(2, board.getMoveList().size());
+      assertEquals(2, board.startStones().size());
       board.cleanedit();
-      assertEquals(3, board.getMoveList().size());
+      assertEquals(3, board.startStones().size());
       board.reedit();
-      assertEquals(2, board.getMoveList().size());
+      assertEquals(2, board.startStones().size());
       board.SpinAndMirror(1);
 
       assertEquals(Stone.BLACK, env.stoneAt(2, 2));

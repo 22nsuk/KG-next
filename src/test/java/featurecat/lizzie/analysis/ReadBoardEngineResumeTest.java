@@ -1444,7 +1444,7 @@ class ReadBoardEngineResumeTest {
         EngineResumeHarness.create(rootHistory(emptyStones(), true))) {
       harness.frame.bothSync = true;
       harness.leelaz.enableReadBoardGmaSupport();
-      harness.board.hasStartStone = true;
+      harness.board.getHistory().getGameInfo().setHandicap(2);
 
       harness.readBoard.parseLine("play>white>0 0 0 gma");
       harness.readBoard.parseLine("foxMoveNumber 1");
@@ -1465,7 +1465,7 @@ class ReadBoardEngineResumeTest {
         EngineResumeHarness.create(rootHistory(emptyStones(), true))) {
       harness.frame.bothSync = true;
       harness.leelaz.enableReadBoardGmaSupport();
-      harness.board.hasStartStone = true;
+      harness.board.getHistory().getGameInfo().setHandicap(2);
 
       harness.readBoard.parseLine("play>white>0 0 0 gma");
       harness.readBoard.parseLine("foxMoveNumber 1");
@@ -2074,7 +2074,7 @@ class ReadBoardEngineResumeTest {
         EngineResumeHarness.create(rootHistory(emptyStones(), true))) {
       harness.frame.bothSync = true;
       harness.leelaz.enableReadBoardGmaSupport();
-      harness.board.hasStartStone = true;
+      harness.board.getHistory().getGameInfo().setHandicap(2);
 
       harness.readBoard.parseLine("play>black>0 0 0 gma");
       harness.sync(snapshot(emptyStones(), Optional.empty(), Stone.EMPTY));
