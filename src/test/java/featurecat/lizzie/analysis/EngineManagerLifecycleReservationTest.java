@@ -5483,9 +5483,12 @@ class EngineManagerLifecycleReservationTest {
       awaitPhase(game, primary, EngineManager.EngineSwitchUiPhase.FAILED);
       Files.deleteIfExists(GameGtpFixture.hold(game.directory, lost));
       assertFalse(engine.isLoaded());
+      // The failure is told just before the engine loses its place.
+      awaitCondition(
+          () -> Lizzie.leelaz == game.created.get("A") && Lizzie.leelaz2 == null,
+          () -> "the engine before is not back, " + game,
+          15);
       awaitTheReturnToTheEngineBefore(game.pair.manager);
-      assertSame(game.created.get("A"), Lizzie.leelaz);
-      assertNull(Lizzie.leelaz2);
       // The restart of the added one takes the primary out of use with it.
       if (!lost.equals("C")) return;
       game.awaitEverywhere(PairGame.shown());
