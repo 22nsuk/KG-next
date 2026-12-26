@@ -3,6 +3,7 @@ package featurecat.lizzie.rules;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.GameInfo;
 import featurecat.lizzie.analysis.KataGoRules;
+import featurecat.lizzie.analysis.Leelaz;
 import java.lang.ref.WeakReference;
 import java.util.ArrayDeque;
 import java.util.Arrays;
@@ -183,7 +184,15 @@ public class BoardHistoryList {
         && analysisOverrideTarget == target
         && analysisOverridePrimary == primary
         && analysisOverridePrimaryGeneration == primaryGeneration
-        && analysisOverrideMirror == mirror;
+        && (analysisOverrideMirror == mirror || onlyPrimaryIsLeftOfOverride(primary, mirror));
+  }
+
+  /** The rules that the user accepted for the primary stay the same when the other engine ends. */
+  private boolean onlyPrimaryIsLeftOfOverride(Object primary, Object mirror) {
+    return mirror == null
+        && primary instanceof Leelaz engine
+        && analysisOverrideMirror instanceof Leelaz accepted
+        && engine.isStillBeside(accepted);
   }
 
   /** Retires any explicit continue decision for the captured target without changing the target. */

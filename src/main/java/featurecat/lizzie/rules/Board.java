@@ -2277,7 +2277,7 @@ public class Board {
     public boolean matchesCurrentBoardAndPrimary() {
       if (Lizzie.board != owner
           || Lizzie.capturePrimaryEngineGeneration(engine) != primaryGeneration
-          || engine.activeComparisonEngine() != mirror) {
+          || !engine.isStillBeside(mirror)) {
         return false;
       }
       boolean matches;
@@ -2299,7 +2299,7 @@ public class Board {
       }
       return matches
           && Lizzie.board == owner
-          && engine.activeComparisonEngine() == mirror
+          && engine.isStillBeside(mirror)
           && Lizzie.capturePrimaryEngineGeneration(engine) == primaryGeneration;
     }
 
@@ -2309,7 +2309,7 @@ public class Board {
         return Optional.empty();
       }
       return owner.freezeCurrentPositionForPrimaryEngineExactRestore(
-          engine, primaryGeneration, mirror);
+          engine, primaryGeneration, engine.activeComparisonEngine());
     }
 
   }
@@ -3881,7 +3881,7 @@ public class Board {
       if (alignment != null) {
         synchronized (owner) {
           if (owner.pendingAlignment != alignment || !capturedPrimaryIsCurrent()
-              || owner.captureHistoryNavigationMirrorEngine(primaryEngine) != capturedMirror) {
+              || !primaryEngine.isStillBeside(capturedMirror)) {
             return false;
           }
           // Keep the resume intent available to a step arriving before the ponder handback.
@@ -3900,7 +3900,7 @@ public class Board {
         }
         if (alignment != null) {
           if (owner.pendingAlignment != alignment
-              || owner.captureHistoryNavigationMirrorEngine(primaryEngine) != capturedMirror
+              || !primaryEngine.isStillBeside(capturedMirror)
               || alignment.resumePonder().reader() != primaryEngine.engineIncarnationSnapshot()) {
             discardPendingPonder();
             return;
@@ -4617,7 +4617,7 @@ public class Board {
         disposition = () -> SwingUtilities.invokeLater(() -> {
           if (Lizzie.board == this && getContextRevision() == revision
               && history.getCurrentHistoryNode() == node
-              && captureHistoryNavigationMirrorEngine(engine) == mirror && handback.isCurrent())
+              && engine.isStillBeside(mirror) && handback.isCurrent())
             confirmed.run();
         });
       }

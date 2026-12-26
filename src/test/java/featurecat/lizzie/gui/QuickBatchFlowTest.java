@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import featurecat.lizzie.Config;
 import featurecat.lizzie.ConfigTestHelper;
+import featurecat.lizzie.ExtraMode;
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.AnalysisEngine;
 import featurecat.lizzie.analysis.AnalysisEngineSSHController;
@@ -46,6 +47,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /** Quick-batch caller ownership, actual save retry, and controlled load/synchronization boundaries. */
@@ -404,6 +406,58 @@ class QuickBatchFlowTest {
     assertEquals(1, starts.get());
     assertEquals(1, frame.BatchAnaNum);
     assertTrue(frame.isBatchAnalysisMode);
+  }
+
+  /** Both engines have confirmed the next game, and only then does the pair change. */
+  @ParameterizedTest
+  @CsvSource({
+    "is unchanged, 1", "is turned off, 1", "dies, 1", "runs again, 0", "has another game, 0"
+  })
+  void loadedBatchGoesOnWithoutASecondaryThatHasEnded(String pair, int expected) throws Exception {
+    Lizzie.config.extraMode = ExtraMode.Double_Engine;
+    Lizzie.leelaz2 = new Leelaz("");
+    EngineManager.isEmpty = false;
+    frame.isBatchAnalysisMode = true;
+    try (var primary = run(Lizzie.leelaz); var secondary = run(Lizzie.leelaz2)) {
+      AtomicInteger starts = new AtomicInteger();
+      SwingUtilities.invokeAndWait(() -> frame.loadFlashBatchFile(1, starts::incrementAndGet));
+      completeLoad();
+      frame.holdResume = true;
+      invokeFrame(
+          "scheduleKifuEngineReadyAfterLoad", new Class<?>[] {Runnable.class}, frame.engineReady);
+      assertTrue(frame.resumeScheduled.await(5, TimeUnit.SECONDS));
+      assertTrue(primary.commands().contains("name") && secondary.commands().contains("name"));
+      switch (pair) {
+        case "is turned off" -> Lizzie.leelaz2.normalQuit();
+        case "dies" -> {
+          Object reader = Lizzie.leelaz2.engineIncarnationToken();
+          Field terminated = reader.getClass().getDeclaredField("terminated");
+          terminated.setAccessible(true);
+          terminated.setBoolean(reader, true);
+        }
+        case "runs again" -> secondary.replaceReader();
+        case "has another game" ->
+            Lizzie.board.setHistory(SGFParser.parseSgf("(;SZ[5]C[third game])", true));
+        default -> {}
+      }
+      SwingUtilities.invokeAndWait(frame.scheduledResume);
+      SwingUtilities.invokeAndWait(frame.scheduledResume);
+
+      assertEquals(expected, starts.get());
+      assertTrue(frame.isBatchAnalysisMode);
+      Field pending = LizzieFrame.class.getDeclaredField("pendingFlashBatchLoad");
+      pending.setAccessible(true);
+      assertEquals(expected == 1, pending.get(frame) == null);
+    } finally {
+      Lizzie.leelaz.started = Lizzie.leelaz2.started = false;
+    }
+  }
+
+  private static ExactSnapshotRestoreProtocolFixture.Transport run(Leelaz engine) throws Exception {
+    engine.isKatago = engine.started = engine.isLoaded = true;
+    engine.commandLists.addAll(List.of("name", "play", "undo", "stop", "kata-analyze", "loadsgf"));
+    return ExactSnapshotRestoreProtocolFixture.install(
+        engine, command -> ExactSnapshotRestoreProtocolFixture.Response.success());
   }
 
   @Test
