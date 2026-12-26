@@ -1946,8 +1946,10 @@ public class Board {
 
   /**
    * Restores one engine without the other one of the pair, and reads only its answers. If the board
-   * changes before the engine has confirmed it, the new one follows. {@code settled} runs once: with
-   * true when the engine has confirmed the board, with false when no restore can bring it there.
+   * changes before the engine has confirmed it, the new one follows. It waits for another restore
+   * that is at work, which would fail if this one replaced its board. {@code settled} runs once:
+   * with true when the engine has confirmed the board, with false when no restore can bring it there
+   * or a change of the engines sends it the board.
    */
   private void resendMoveToEngineAlone(Leelaz engine, Consumer<Boolean> settled) {
     boolean queued = false;
@@ -1959,10 +1961,16 @@ public class Board {
             KataGoRuntimeHelper.isBenchmarkEngineSyncSuppressed()
                 ? null
                 : prepareEnginePositionRestore(
-                    engine, null, null, false, false, false, null, null);
+                    engine, null, null, false, false, false, null, null, true);
         if (restore != null) {
           HISTORY_RESTORE_EXECUTOR.execute(() -> restoreEngineAlone(engine, restore, settled));
           queued = true;
+        } else {
+          queued =
+              engine.runAfterRestores(
+                  () ->
+                      HISTORY_RESTORE_EXECUTOR.execute(
+                          () -> resendMoveToEngineAlone(engine, settled)));
         }
       }
     } finally {
@@ -1977,14 +1985,12 @@ public class Board {
     try {
       confirmed = !restore.execute() && !restore.skipSuccessfulDisposition;
       synchronized (this) {
-        again =
-            !restore.capturedPrimaryIsCurrent()
-                && isCapturedEngineReady(engine)
-                && Lizzie.capturePrimaryEngineGeneration(engine) == restore.primaryEngineGeneration;
+        again = !restore.capturedPrimaryIsCurrent() && canBeRestoredAgain(engine, restore);
       }
       if (confirmed && !again) restore.applySuccessfulDisposition();
     } catch (RuntimeException failure) {
-      SwingUtilities.invokeLater(() -> showHistoryRestoreFailure(failure));
+      again = restore.positionRestore.wasReplaced() && canBeRestoredAgain(engine, restore);
+      if (!again) SwingUtilities.invokeLater(() -> showHistoryRestoreFailure(failure));
     } finally {
       if (!again) settled.accept(confirmed);
     }
@@ -1995,6 +2001,11 @@ public class Board {
         SwingUtilities.invokeLater(() -> showHistoryRestoreFailure(failure));
       }
     }
+  }
+
+  private synchronized boolean canBeRestoredAgain(Leelaz engine, HistoryNavigationRestore restore) {
+    return isCapturedEngineReady(engine)
+        && Lizzie.capturePrimaryEngineGeneration(engine) == restore.primaryEngineGeneration;
   }
 
   private boolean isCapturedEngineReady(Leelaz engine) {
@@ -4565,7 +4576,8 @@ public class Board {
             isEngineGame,
             fromRoot,
             handback,
-            confirmed));
+            confirmed,
+            false));
   }
 
   /** Captures the board now, for {@code engine} and {@code mirror}; null if they cannot take it. */
@@ -4577,7 +4589,8 @@ public class Board {
       boolean isEngineGame,
       boolean fromRoot,
       PonderResume handback,
-      Runnable confirmed) {
+      Runnable confirmed,
+      boolean yieldsToEngineChange) {
     synchronized (this) {
       if (!submitOrdinaryEngineForwarding(engine, () -> true)) return null;
       if (handback != null && (!handback.isCurrent() || engine != Lizzie.leelaz)) return null;
@@ -4601,9 +4614,12 @@ public class Board {
         commands = () -> replayCommandsToFrozenRestoreTargets(engine, mirror, frozenCommands);
         discard = () -> {};
       }
-      Leelaz.PositionRestore position = handback == null
-          ? engine.capturePositionRestore(mirror)
-          : engine.capturePositionRestoreForPonder(mirror, handback);
+      Leelaz.PositionRestore position =
+          yieldsToEngineChange
+              ? engine.capturePositionRestoreUnlessBoardIsAwaited(mirror)
+              : handback == null
+                  ? engine.capturePositionRestore(mirror)
+                  : engine.capturePositionRestoreForPonder(mirror, handback);
       if (position == null) {
         discard.run();
         return null;

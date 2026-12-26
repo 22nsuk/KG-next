@@ -7934,7 +7934,10 @@ public class EngineManager {
           return;
         }
         handedOver = true;
-        recovery.board.resendMoveToEachEngine(primary, secondary, primary::endMissedMoveRestore);
+        recovery.board.resendMoveToEachEngine(
+            primary,
+            secondary,
+            confirmed -> AwaitedEngineMove.missedMoveRestoreEnded(primary, confirmed));
       }
     } finally {
       if (!handedOver) primary.endMissedMoveRestore(recovered);
@@ -7942,7 +7945,7 @@ public class EngineManager {
   }
 
   /** The secondary that follows the board, or null. */
-  private static Leelaz secondaryInUse() {
+  static Leelaz secondaryInUse() {
     Leelaz secondary =
         Lizzie.config != null && Lizzie.config.isDoubleEngineMode() ? Lizzie.leelaz2 : null;
     return secondary != null
@@ -16251,7 +16254,9 @@ public class EngineManager {
             if (current) {
               onSuccess.run();
               // The engines have confirmed the board, and the switch has let go of them.
-              AwaitedEngineMove.askAgainIfUnanswered();
+              AwaitedEngineMove.confirmedTheBoard(targetEngine);
+              AwaitedEngineMove.confirmedTheBoard(mirrorEngine);
+              AwaitedEngineMove.primaryConfirmedTheBoard();
               return;
             }
             // A final-fence callback may run on the reader. Catch-up performs GTP off that thread.
@@ -16276,7 +16281,10 @@ public class EngineManager {
                       }
                     });
           },
-          onFailure);
+          (failedEngine, detail) -> {
+            onFailure.accept(failedEngine, detail);
+            AwaitedEngineMove.primaryDidNotConfirmTheBoard();
+          });
     }
 
     private void completeConfirmedEngineAlignment() {
@@ -16460,11 +16468,14 @@ public class EngineManager {
           board.resendMoveToEachEngine(
               mirrorEngine,
               secondary == targetEngine ? null : secondary,
-              mirrorEngine::endMissedMoveRestore);
+              confirmed -> AwaitedEngineMove.missedMoveRestoreEnded(mirrorEngine, confirmed));
           previousSecondaryRestored = secondary == previousEngine;
         }
       } finally {
-        if (!handedOver) mirrorEngine.endMissedMoveRestore(missedNothing);
+        if (!handedOver) {
+          mirrorEngine.endMissedMoveRestore(missedNothing);
+          AwaitedEngineMove.boardWasSent(mirrorEngine);
+        }
       }
     }
 
