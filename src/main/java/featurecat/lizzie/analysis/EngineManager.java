@@ -2773,11 +2773,11 @@ public class EngineManager {
                   }
                 }
                 if (!runEngineGameIoStep(
-                    gameTransaction, () -> blackEngine.sendCommand("clear_cache"))) {
+                    gameTransaction, blackEngine::clearCacheIfSupported)) {
                   return;
                 }
                 if (!runEngineGameIoStep(
-                    gameTransaction, () -> whiteEngine.sendCommand("clear_cache"))) {
+                    gameTransaction, whiteEngine::clearCacheIfSupported)) {
                   return;
                 }
                 if (!runEngineGameIoStep(
@@ -2891,9 +2891,9 @@ public class EngineManager {
                   }
                 }
                 if (!runEngineGameIoStep(
-                    gameTransaction, () -> blackEngine.sendCommand("clear_cache"))) return;
+                    gameTransaction, blackEngine::clearCacheIfSupported)) return;
                 if (!runEngineGameIoStep(
-                    gameTransaction, () -> whiteEngine.sendCommand("clear_cache"))) return;
+                    gameTransaction, whiteEngine::clearCacheIfSupported)) return;
                 if (!isCurrentEngineGameTransaction(gameTransaction)) return;
                 Leelaz moverEngine;
                 String moverColor;
