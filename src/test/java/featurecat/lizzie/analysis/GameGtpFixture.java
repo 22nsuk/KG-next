@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
@@ -22,6 +23,12 @@ import java.util.regex.Pattern;
  */
 public final class GameGtpFixture {
   private static final Pattern SGF_STONES = Pattern.compile("\\b(A?)([BW])((?:\\[[a-s]{2}\\])+)");
+
+  /** What an engine that knows little more than GTP itself can do. */
+  static final List<String> BASIC_COMMANDS =
+      List.of(
+          "boardsize", "clear_board", "genmove", "komi", "list_commands", "name", "play", "quit",
+          "undo", "version");
 
   /** The stones of every handicap game. */
   private static final String HANDICAP = "D4 Q16";
@@ -71,6 +78,14 @@ public final class GameGtpFixture {
     return directory.resolve(name + ".hold");
   }
 
+  /**
+   * The commands that the engine lists, one in a line. It refuses all others. Without this file it
+   * lists a single one and refuses none.
+   */
+  static Path commands(Path directory, String name) {
+    return directory.resolve(name + ".commands");
+  }
+
   private void run() throws Exception {
     PrintStream out = new PrintStream(System.out, false, StandardCharsets.UTF_8);
     BufferedReader in =
@@ -85,6 +100,11 @@ public final class GameGtpFixture {
           command + "\n",
           StandardOpenOption.CREATE,
           StandardOpenOption.APPEND);
+      if (Files.exists(commands(directory, name)) && !listedCommands().contains(words[0])) {
+        out.print("?" + id + " unknown command\n\n");
+        out.flush();
+        continue;
+      }
       if (words[0].contains("genmove")) {
         if (Files.exists(refusal(directory, name))) {
           out.print("?" + id + " no move\n\n");
@@ -130,13 +150,18 @@ public final class GameGtpFixture {
             case "version" -> " 1.15";
             case "kata-get-param" -> words[1].equals("analysisWideRootNoise") ? " " + breadth : "";
             case "fixed_handicap", "place_free_handicap" -> " " + HANDICAP;
-            case "list_commands" -> " protocol_version";
+            case "list_commands" -> " " + String.join("\n", listedCommands());
             default -> "";
           };
       out.print("=" + id + body + "\n\n");
       out.flush();
       if (words[0].equals("quit")) return;
     }
+  }
+
+  private List<String> listedCommands() throws IOException {
+    Path listed = commands(directory, name);
+    return Files.exists(listed) ? Files.readAllLines(listed) : List.of("protocol_version");
   }
 
   private String awaitMove() throws Exception {

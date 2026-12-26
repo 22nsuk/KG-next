@@ -8544,6 +8544,32 @@ public class Leelaz {
         });
   }
 
+  /**
+   * The list begins with the reply to its request. GTP does not say which name comes first, so the
+   * content of a reply cannot tell. A refusal leaves the commands unknown. Callers hold the
+   * arbitration lock.
+   */
+  private void beginCommandListIfAnswered(
+      PendingResponseHandler answered, String line, ReaderStreamBinding binding) {
+    if (endGetCommandList
+        || !line.startsWith("=")
+        || binding != currentReaderStreamBinding()
+        || !GtpCommandText.parse(answered.command).payload().equals("list_commands")) {
+      return;
+    }
+    startGetCommandList = true;
+    commandListPendingBinding = binding;
+    commandListBinding = null;
+    commandLists.clear();
+    addListedCommands(gtpResponsePayload(line));
+  }
+
+  private void addListedCommands(String names) {
+    for (String name : names.split("\\s+")) {
+      if (!name.isEmpty()) commandLists.add(name);
+    }
+  }
+
   private boolean consumeCommandListResponseLine(String line) {
     return consumeCommandListResponseLine(line, currentReaderStreamBinding());
   }
@@ -8580,7 +8606,7 @@ public class Leelaz {
       return false;
     }
     synchronized (engineArbitrationLock()) {
-      commandLists.add(command);
+      addListedCommands(command);
     }
     return true;
   }
@@ -8890,19 +8916,6 @@ public class Leelaz {
         isCommandLine = true;
         String[] params = line.trim().split(" ");
         if (params.length == 1) return;
-        if (!endGetCommandList
-            && ((params.length == 2 && params[1].equals("protocol_version"))
-                || (params.length > 1 && params[params.length - 1].equals("protocol_version")))) {
-          ReaderStreamBinding currentBinding = currentReaderStreamBinding();
-          if (sourceEngineIncarnation == null || sourceEngineIncarnation == currentBinding) {
-            synchronized (engineArbitrationLock()) {
-              startGetCommandList = true;
-              commandListPendingBinding = currentBinding;
-              commandListBinding = null;
-              commandLists.clear();
-            }
-          }
-        }
         PendingResponseHandler answered = peekPendingResponseHandler(line);
         AwaitedEngineMove awaited =
             answered != null && answered.handler instanceof AwaitedEngineMove
@@ -16425,6 +16438,7 @@ public class Leelaz {
           }
           if (!ignoreResponse && matchedPendingHandler != null) {
             recordBreadthAnswer(matchedPendingHandler, line);
+            beginCommandListIfAnswered(matchedPendingHandler, line, responseBinding);
           }
           foregroundRestoreResponseError =
               !ignoreResponse
