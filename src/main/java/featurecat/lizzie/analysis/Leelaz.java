@@ -26287,8 +26287,8 @@ public class Leelaz {
   }
 
   /**
-   * A start that failed no longer counts as started, but its close can still wait for its process.
-   * The application must not leave that process behind.
+   * Whoever decides whether to end the process asks this, not {@link #isStarted}. A start that
+   * failed no longer counts as started, but its close can still wait for its process.
    */
   boolean isStartedOrClosing() {
     ReaderStreamBinding binding = readerStreamBinding;

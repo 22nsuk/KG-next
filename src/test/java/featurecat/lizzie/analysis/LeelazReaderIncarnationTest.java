@@ -46,6 +46,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -60,6 +61,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class LeelazReaderIncarnationTest {
@@ -1174,17 +1176,54 @@ class LeelazReaderIncarnationTest {
 
   /** A start that failed no longer counts as started, but its process can still run. */
   @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void closingTheApplicationEndsAFailedStartThatIsStillClosing(boolean startOwnsTheClose)
+  @CsvSource({
+    "application, false",
+    "application, true",
+    "all engines, true",
+    "other engines, true",
+    "this engine, true",
+    "removed engine, true"
+  })
+  void stoppingEnginesEndsAFailedStartThatIsStillClosing(String stop, boolean startOwnsTheClose)
       throws Exception {
+    int engineNo = EngineManager.currentEngineNo;
+    int engineNo2 = EngineManager.currentEngineNo2;
+    boolean empty = EngineManager.isEmpty;
     try (EndedStart start = new EndedStart(30_000)) {
       start.failBeforeTheStartReturned(startOwnsTheClose);
-      EngineManager manager = new EngineManager(new ArrayList<>(List.of(start.engine)));
+      boolean removed = stop.equals("removed engine");
+      EngineManager manager =
+          new EngineManager(new ArrayList<>(removed ? List.of() : List.of(start.engine)));
       assertFalse(start.engine.isStarted());
       assertEquals(0, start.process.destroyed.get());
-      manager.forceKillAllEngines();
+      switch (stop) {
+        case "application" -> manager.forceKillAllEngines();
+        case "all engines" -> assertTrue(manager.killAllEngines());
+        case "other engines" -> assertTrue(manager.killOtherEngines());
+        case "this engine" -> {
+          Lizzie.leelaz = start.engine;
+          Lizzie.frame = allocate(SilentFrame.class);
+          manager.killThisEngines();
+        }
+        default -> {
+          Field field = EngineManager.class.getDeclaredField("removedEngines");
+          field.setAccessible(true);
+          @SuppressWarnings("unchecked")
+          Set<Leelaz> engines = (Set<Leelaz>) field.get(manager);
+          engines.add(start.engine);
+          manager.stopRemovedEngines();
+          long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+          while (!engines.isEmpty() && System.nanoTime() < deadline) Thread.sleep(2);
+          assertTrue(engines.isEmpty(), "the removed engine must be let go");
+        }
+      }
 
-      assertTrue(start.process.destroyed.get() > 0, "no process may outlive the application");
+      assertTrue(start.process.destroyed.get() > 0, "its process must not be passed over");
+      assertEquals("startup-exit", start.diagnostic().getString("phase"));
+    } finally {
+      EngineManager.currentEngineNo = engineNo;
+      EngineManager.currentEngineNo2 = engineNo2;
+      EngineManager.isEmpty = empty;
     }
   }
 
