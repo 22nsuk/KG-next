@@ -1041,21 +1041,36 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
-  /** The participants tell each other their passes. Two in a row end the game. */
+  /**
+   * The participants tell each other their passes. Two in a row end the game. An engine that only
+   * analyses does not have the last one until it is told.
+   */
   @ParameterizedTest
   @CsvSource({
-    "Gnugo, C17 pass D16 pass pass", "Gnugo, C17 pass D16 E16 pass pass",
-    "KataGo, C17 pass D16 pass pass", "KataGo, C17 pass D16 E16 pass pass"
+    "Gnugo, genmove, C17 pass D16 pass pass", "Gnugo, genmove, C17 pass D16 E16 pass pass",
+    "KataGo, genmove, C17 pass D16 pass pass", "KataGo, genmove, C17 pass D16 E16 pass pass",
+    "Gnugo, analysis, C17 pass D16 pass pass", "Gnugo, analysis, C17 pass D16 E16 pass pass",
+    "Sayuri, analysis, C17 pass D16 pass pass", "Sayuri, analysis, C17 pass D16 E16 pass pass",
+    "KataGo, analysis, C17 pass D16 pass pass", "KataGo, analysis, C17 pass D16 E16 pass pass"
   })
   void anEngineGameIsTakenBackOverItsPasses(
-      String program, String moves, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+      String program, String how, String moves, @org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
     List<String> played = List.of(moves.split(" "));
+    boolean genmove = how.equals("genmove");
     try (PairGame game = new PairGame(root, program, null)) {
-      game.startsAnEngineGame(true);
+      if (!genmove) {
+        for (String engine : List.of("A", "C")) {
+          Files.createFile(GameGtpFixture.analysis(game.directory, engine));
+        }
+      }
+      game.startsAnEngineGame(genmove);
       for (int i = 0; i < played.size(); i++) {
         String engine = i % 2 == 0 ? "A" : "C";
         String other = i % 2 == 0 ? "C" : "A";
-        game.awaitAsked(engine, i / 2 + 1);
+        String before = i == 0 ? null : (i % 2 == 0 ? "W " : "B ") + played.get(i - 1);
+        if (genmove) game.awaitAsked(engine, i / 2 + 1);
+        else game.awaitAnalysisAfter(engine, before);
         // The other one is still told to stop. A reply before that would end the game.
         if (i > 0) awaitCondition(() -> game.wasToldToStop(other));
         game.replies(engine, played.get(i));
@@ -3556,6 +3571,20 @@ class EngineManagerLifecycleReservationTest {
     private boolean wasToldToStop(String engine) {
       List<String> told = told(engine, "");
       return !told.isEmpty() && List.of("name", "stop").contains(told.get(told.size() - 1));
+    }
+
+    /** The engine analyses the position after this move of the other one, or the first position. */
+    private void awaitAnalysisAfter(String engine, String move) throws InterruptedException {
+      awaitCondition(
+          () -> {
+            List<String> told = told(engine, "");
+            int last = told.size() - 1;
+            return last > 0
+                && told.get(last).split(" ")[0].endsWith("analyze")
+                && (move == null || told.get(last - 1).equals("play " + move));
+          },
+          () -> engine + " does not analyse, " + this + told(engine, "") + failedStarts,
+          15);
     }
 
     private int timesAsked(String engine) {
