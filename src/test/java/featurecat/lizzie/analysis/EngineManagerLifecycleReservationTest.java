@@ -5334,7 +5334,15 @@ class EngineManagerLifecycleReservationTest {
       // The other one still thinks, so that its end is seen at once and not when the time is up.
       awaitCondition(() -> !awaitsRestore(gone), () -> "still waits for it, " + game, 15);
       game.replies(stays.oriEnginename, "Q16");
-      awaitCondition(() -> !awaitsRestore(stays), () -> "the restore still waits, " + game, 15);
+      // It is asked once more, on its own, and for a moment before that nothing waits for it.
+      long[] awaited = {System.nanoTime()};
+      awaitCondition(
+          () -> {
+            if (awaitsRestore(stays)) awaited[0] = System.nanoTime();
+            return System.nanoTime() - awaited[0] > TimeUnit.MILLISECONDS.toNanos(300);
+          },
+          () -> "the restore still waits, " + game,
+          15);
       assertTrue(stays.isLoaded());
       assertGoesOnWithAnotherPartner(game, stays);
     }
