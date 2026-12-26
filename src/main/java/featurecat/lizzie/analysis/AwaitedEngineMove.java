@@ -248,12 +248,12 @@ final class AwaitedEngineMove implements Runnable, Leelaz.CommandSendFailureHand
   boolean place(String move) {
     synchronized (board) {
       if (!accepts()) return false;
+      if (move.equalsIgnoreCase("pass") || Board.asCoordinates(move).isPresent()) {
+        engine.bringSecondaryTo(color, move);
+      }
       // Before the user can move again, which makes the next request.
       notAnswered();
-      boolean pass = move.toLowerCase().startsWith("pass");
-      // Also before the user can move again, so that it is told the moves in their order.
-      if (pass || Board.asCoordinates(move).isPresent()) engine.bringSecondaryTo(color, move);
-      if (pass) board.pass();
+      if (move.toLowerCase().startsWith("pass")) board.pass();
       else if (Board.asCoordinates(move).isPresent()) board.place(move);
       return true;
     }
