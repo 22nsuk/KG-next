@@ -20346,6 +20346,11 @@ public class Leelaz {
      */
     private void bringMirrorToTheBoard() {
       if (board == null || mirrorInUse() == null) return;
+      if (KataGoRuntimeHelper.isBenchmarkEngineSyncSuppressed()) {
+        // No board is sent during a benchmark, nor later for this.
+        frozenMirror.isLoaded = false;
+        return;
+      }
       frozenMirror.beginMissedMoveRestore();
       completionClaim.runAfterEndpointRelease(
           () ->

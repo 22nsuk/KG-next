@@ -1092,6 +1092,39 @@ class LeelazAutomaticRestartConvergenceTest {
     }
   }
 
+  /** No board is sent then, so nobody brings the mirror what it has missed. */
+  @Test
+  void readinessFailureDuringABenchmarkTakesTheMirrorOutOfUse() throws Exception {
+    try (RestartTestEnvironment env = RestartTestEnvironment.open()) {
+      try {
+        ConvergingRestartLeelaz engine = new ConvergingRestartLeelaz();
+        ConvergingRestartLeelaz mirror = new ConvergingRestartLeelaz();
+        engine.delayReadyAfterStart = true;
+        engine.shortStartupTimeout = true;
+        env.publish(engine, boardWithHistory(snapshotHistoryWithTail(false)));
+        assertTrue(KataGoRuntimeHelper.pauseCurrentAnalysisForBenchmark().accepted());
+        Lizzie.leelaz2 = mirror;
+        Lizzie.config.extraMode = ExtraMode.Double_Engine;
+        mirror.started = true;
+        mirror.isLoaded = true;
+
+        Leelaz.AutomaticRestartAttempt attempt = engine.beginAutomaticEngineRestartAttempt();
+        assertNotNull(attempt);
+        CountDownLatch completed = new CountDownLatch(1);
+        attempt.restartClosedEngine(completed::countDown);
+
+        assertTrue(completed.await(ASYNC_STEP_SECONDS, TimeUnit.SECONDS));
+        assertFalse(engine.isLoaded());
+        assertFalse(mirror.isLoaded(), "the mirror may lack moves");
+        assertFalse(mirror.awaitsMissedMoves());
+      } finally {
+        if (KataGoRuntimeHelper.isBenchmarkEngineSyncSuppressed()) {
+          KataGoRuntimeHelper.restoreAnalysisAfterBenchmark(false);
+        }
+      }
+    }
+  }
+
   @Test
   void catchUpReservationReacquireRejectionFailsClosed() throws Exception {
     WebBoardManager previousWebBoardManager = Lizzie.webBoardManager;
