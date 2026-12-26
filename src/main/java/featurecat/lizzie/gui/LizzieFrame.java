@@ -14635,7 +14635,8 @@ public class LizzieFrame extends JFrame {
       return true;
     }
     boolean switching = gameAfterSwitch != null;
-    // A game that has not begun is not saved: the board is empty or shows another record.
+    // A game that has not begun is not saved: the board is empty, shows another record, or has the
+    // moves to go on from. Those of a game were saved when it was stopped to go on.
     boolean hasGameToSave = Lizzie.config.autoSavePlayedGame && allowPlaceStone;
     // A game that waits for its stones has told the engine of its start already.
     boolean awaitsStones = pendingHandicap != null;
