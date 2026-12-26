@@ -418,6 +418,35 @@ class PositionConfirmedAnalysisTest {
     }
   }
 
+  /** Only the owner of another restore is late then, and no engine is to blame. */
+  @Test
+  void enginesThatHaveTheBoardStayInUseWhenTheTimeIsUp() throws Exception {
+    ShortTimeoutLeelaz engine = new ShortTimeoutLeelaz();
+    engine.timeoutMillis.set(500L);
+    try (Fixture fixture = new Fixture(engine, true)) {
+      Leelaz.PositionRestore open = engine.capturePositionRestore(fixture.mirror);
+      open.execute(
+          () -> {
+            engine.sendCommandNoLeelaz2("clear_board");
+            fixture.mirror.sendCommandNoLeelaz2("clear_board");
+          });
+      CountDownLatch failure = new CountDownLatch(1);
+      engine.confirmUnchangedEngines(
+          fixture.mirror,
+          () -> fail("the other restore is still open"),
+          detail -> failure.countDown());
+      for (int index = 0; index < 2; index++) {
+        fixture.respond(index, "=");
+        fixture.respondMirror(index, "=");
+      }
+
+      assertTrue(failure.await(5, TimeUnit.SECONDS));
+      assertTrue(engine.isLoaded());
+      assertTrue(fixture.mirror.isLoaded());
+      open.cancel();
+    }
+  }
+
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void olderRestoreTailCannotDisplaceNewerCapturedRestore(boolean withMirror) throws Exception {

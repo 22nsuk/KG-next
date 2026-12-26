@@ -14373,10 +14373,10 @@ public class Leelaz {
 
   Leelaz resolveLoadSgfMirrorEngine() {
     Leelaz other = otherEngineInFront();
-    return other == null || other.hasEnded() ? null : other;
+    return other == null || other.hasEnded() ? null : gtpCapableRestoreMirror(this, other);
   }
 
-  /** The engine in front beside this one, even if it has ended. */
+  /** The engine in front beside this one, even if it has ended or has lost its board. */
   private Leelaz otherEngineInFront() {
     if (Lizzie.config == null || !Lizzie.config.isDoubleEngineMode()) {
       return null;
@@ -14388,7 +14388,7 @@ public class Leelaz {
     }
     Leelaz other =
         this == primaryEngine ? secondaryEngine : this == secondaryEngine ? primaryEngine : null;
-    return gtpCapableRestoreMirror(this, other);
+    return other != null && hasGtpCapability() && other.hasGtpCapability() ? other : null;
   }
 
   /** The engine in front beside this one that has to follow the board with it, or null. */
@@ -24992,7 +24992,9 @@ public class Leelaz {
         return;
       }
       // Each engine has the board or not, whatever becomes of the other one.
-      if (failed == null && authority.isConfirmed(authorityLegConfirmed.get())) failed = mirror;
+      if (failed == null
+          && authority.isConfirmed(authorityLegConfirmed.get())
+          && !mirror.isConfirmed(mirrorLegConfirmed.get())) failed = mirror;
       if (failed == mirror && !hasFailed(authority)) {
         goOnWithoutMirror(detail);
       } else if (endWithFailure(detail, failed) && failed == authority && !hasFailed(mirror)) {

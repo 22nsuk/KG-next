@@ -33,6 +33,7 @@ import featurecat.lizzie.rules.Board;
 import featurecat.lizzie.rules.BoardData;
 import featurecat.lizzie.rules.BoardHistoryList;
 import featurecat.lizzie.rules.BoardHistoryNode;
+import featurecat.lizzie.rules.SGFParser;
 import featurecat.lizzie.rules.Stone;
 import featurecat.lizzie.rules.Zobrist;
 import featurecat.lizzie.util.Utils;
@@ -3799,6 +3800,71 @@ class EngineManagerLifecycleReservationTest {
       int analyses = game.told("A", "kata-analyze").size();
       SwingUtilities.invokeAndWait(() -> Lizzie.board.place(4, 4, Stone.BLACK));
       awaitAnalyses(game, "A", analyses + 1);
+    } finally {
+      Lizzie.engineFollowController = previous;
+    }
+  }
+
+  /** The primary has the board on its own, so what it finds then is shown as well. */
+  @ParameterizedTest
+  @CsvSource({
+    "dies, accepted rules", "refuses the board, accepted rules", "dies, a trial",
+    "refuses the board, a trial", "dies, a step back across a setup",
+    "refuses the board, a step back across a setup"
+  })
+  void theAnalysisIsShownWhenTheSecondaryDoesNotGetTheBoard(
+      String how, String what, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    EngineFollowController previous = Lizzie.engineFollowController;
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      OrderedStartLeelaz secondary = beginWithTwoStones(game);
+      boolean trial = what.equals("a trial");
+      if (what.equals("accepted rules")) {
+        acceptRules(Lizzie.board.getHistory().publishExternalRules("Chinese"), secondary);
+      } else if (!trial) {
+        SwingUtilities.invokeAndWait(
+            () -> SGFParser.loadFromString("(;SZ[19]KM[7.5];B[cc];W[dd];AB[ee][ff];B[gg];W[hh])"));
+        SwingUtilities.invokeAndWait(
+            () -> {
+              while (Lizzie.board.nextMove(true)) {}
+            });
+        game.awaitEverywhere(PairGame.shown());
+      }
+      // It begins by itself with a record, and the button would pause it.
+      if (!what.startsWith("a step")) pressAnalyze();
+      awaitAnalysesOfBoth(game, 1);
+      awaitQuiet(game, "A");
+      awaitQuiet(game, "B");
+      for (OrderedStartLeelaz each : game.created.values()) each.restoreTimeoutMillis = 3000L;
+      int before = game.told("A", "kata-analyze").size();
+      if (how.equals("dies")) Files.createFile(GameGtpFixture.hold(game.directory, "B"));
+      else refuseTheBoard(game, "B");
+      if (trial) {
+        Lizzie.engineFollowController = new EngineFollowController(new LeelazEngineCommandSink());
+        Lizzie.engineFollowController.onTrialEnter(
+            Lizzie.board.getHistory().getCurrentHistoryNode());
+      } else if (what.equals("accepted rules")) {
+        pressAnalyze();
+        pressAnalyze();
+      } else {
+        SwingUtilities.invokeAndWait(
+            () -> {
+              for (int i = 0; i < 3; i++) Lizzie.board.previousMove(true);
+              assertEquals("{C17=B, D16=W}", PairGame.shown());
+            });
+      }
+      if (how.equals("dies")) {
+        awaitCondition(() -> awaitsRestore(secondary), () -> "no restore waits, " + game, 15);
+        processOf(secondary).destroyForcibly();
+        awaitCondition(() -> !awaitsRestore(secondary), () -> "still waits, " + game, 15);
+      } else {
+        awaitCondition(() -> !secondary.isLoaded(), () -> "still in use, " + game, 15);
+      }
+      awaitCondition(
+          () -> game.told("A", "kata-analyze").size() > before, () -> "no analysis, " + game, 15);
+      awaitShown(game, 900);
+      if (trial) return;
+      assertGoesOnAnalyzing(game, 5);
+      awaitShown(game, 901);
     } finally {
       Lizzie.engineFollowController = previous;
     }
