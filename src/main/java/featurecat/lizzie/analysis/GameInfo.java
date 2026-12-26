@@ -5,6 +5,7 @@ import featurecat.lizzie.enginegame.EngineGameRecord;
 import featurecat.lizzie.enginegame.EngineGameRecordContext;
 import featurecat.lizzie.enginegame.EngineGameSaveSnapshot;
 import featurecat.lizzie.gui.LizzieFrame;
+import featurecat.lizzie.util.Utils;
 import java.time.LocalDate;
 import java.util.Objects;
 
@@ -205,7 +206,7 @@ public class GameInfo {
    * stones, and another game that the screen reader shows after it has none of that.
    */
   public int getHandicapStartedHere() {
-    return loaded || !onlineRoom.isEmpty() ? 0 : handicap;
+    return loaded || !Utils.isBlank(onlineRoom) ? 0 : handicap;
   }
 
   public boolean hasSameKomiAndHandicap(GameInfo other) {
