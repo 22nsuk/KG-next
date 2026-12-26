@@ -219,6 +219,22 @@ class DesktopProbeProcessTest {
         failed.getMessage().lines().skip(1).collect(Collectors.joining("\n")));
   }
 
+  @ParameterizedTest
+  @CsvSource({"json, error=", "printed, stderr="})
+  void failedChildReportsTheStartOfAVeryLongLine(String form, String source) {
+    AssertionError failed =
+        assertThrows(
+            AssertionError.class,
+            () ->
+                DesktopProbeProcess.run(
+                    Fixture.class, "compared", List.of(), List.of("compared", form, "long-line")));
+
+    String reason = failed.getMessage().lines().skip(1).findFirst().get();
+    String expected = "last phase=launch; " + source + "org.opentest4j.AssertionFailedError: a.a.";
+    assertTrue(reason.startsWith(expected), reason);
+    assertEquals("last phase=launch; ".length() + 303, reason.length());
+  }
+
   @Test
   void failedChildReportsItsPhaseWhenItsReasonIsUnreadable() {
     AssertionError failed =
@@ -519,6 +535,7 @@ class DesktopProbeProcessTest {
         case "lines" -> assertLinesMatch(List.of("unchanged"), List.of(copied));
         case "number-text" -> assertEquals("unchanged", "123456");
         case "flag" -> assertTrue(false, "the copy must stay");
+        case "long-line" -> assertTrue(false, "a.".repeat(50_000));
         case "number" -> assertEquals((Object) 1, (Object) (-2.5));
         case "absent" -> assertNotNull(null);
         case "exception" ->

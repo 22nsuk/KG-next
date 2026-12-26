@@ -29,6 +29,7 @@ import org.json.JSONObject;
 /** Owned, bounded JVM execution shared by the two production-window probes. */
 final class DesktopProbeProcess {
   private static final int MAX_FAILURE_LENGTH = 300;
+  private static final int MAX_LINE_LENGTH = 1000;
   private static final String THROWN = "(?:[\\w$]+\\.)+[\\w$]*(?:Exception|Error)\\b";
   private static final Pattern THROWN_LINE =
       Pattern.compile("(?:Exception in thread \".*?\" |(Caused by: ))?(" + THROWN + ".*)");
@@ -285,7 +286,7 @@ final class DesktopProbeProcess {
               .collect(Collectors.joining("\n"));
     }
     List<String> reasons = new ArrayList<>();
-    for (String line : recorded.lines().toList()) {
+    for (String line : linesOf(recorded)) {
       if (!FAILURE_LINE.matcher(line).lookingAt()) continue;
       String shown = withoutValues(line);
       reasons.add(withoutPath(shown));
@@ -304,8 +305,7 @@ final class DesktopProbeProcess {
     String last = "";
     String cause = "";
     // The application may write bytes that are not UTF-8, which must not hide the reason.
-    for (String line :
-        new String(Files.readAllBytes(stderr), StandardCharsets.UTF_8).lines().toList()) {
+    for (String line : linesOf(new String(Files.readAllBytes(stderr), StandardCharsets.UTF_8))) {
       Matcher matcher = THROWN_LINE.matcher(line);
       if (matcher.lookingAt()) {
         String shown = withoutValues(matcher.group(2));
@@ -328,6 +328,13 @@ final class DesktopProbeProcess {
     if (last.isEmpty()) return "";
     if (cause.isEmpty()) return "stderr=" + withoutPath(last);
     return "stderr=" + (namesOnly(last) ? "" : withoutPath(last) + "; cause=") + withoutPath(cause);
+  }
+
+  /** The patterns take too long, or too much of the stack, on a line of any length. */
+  private static List<String> linesOf(String text) {
+    return text.lines()
+        .map(line -> line.substring(0, Math.min(line.length(), MAX_LINE_LENGTH)))
+        .toList();
   }
 
   private static boolean namesOnly(String reason) {
