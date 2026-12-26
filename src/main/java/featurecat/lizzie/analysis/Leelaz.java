@@ -3233,7 +3233,7 @@ public class Leelaz {
     return LifecycleCompletionClaim.tryAcquire(this, owner, frozenMirror);
   }
 
-  private boolean isGettingItsParametersBack() {
+  boolean isGettingItsParametersBack() {
     synchronized (engineArbitrationLock()) {
       LifecycleCompletionClaim claim = lifecycleCompletionClaim;
       return claim != null && claim.owner() instanceof EngineGameParameterSession;

@@ -1667,6 +1667,127 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** An engine game of analysing engines has ended, and the user looks at it. */
+  private static void playsAGameThatIsNotSaved(PairGame game, AtomicBoolean fails)
+      throws Exception {
+    game.pair.manager.saveWriter =
+        (path, text, sgf) -> {
+          if (fails.get()) throw new IOException("controlled failure of the save");
+        };
+    game.startsAnEngineGame(false, start -> start.autosave(true));
+    game.enginesPlay(List.of("C17", "Q16", "D16", "pass", "pass"), 0, () -> null);
+    awaitCondition(() -> game.pair.manager.saveFailures > 0, game::toString, 15);
+    awaitCondition(() -> !Lizzie.board.isEngineAlignmentPending(), game::toString, 15);
+  }
+
+  /** Until the returned file is gone, the engine in front does not get its own parameters back. */
+  private static Path holdsTheParameters(PairGame game, AtomicBoolean fails) throws Exception {
+    Leelaz front = Lizzie.leelaz;
+    Path hold = GameGtpFixture.hold(game.directory, front.oriEnginename);
+    Files.writeString(hold, "kata-set-params");
+    fails.set(false);
+    assertTrue(game.pair.manager.retryEngineGameSave().get(15, TimeUnit.SECONDS));
+    awaitCondition(() -> !front.isLifecycleFree(), game::toString, 15);
+    // Until then the engine still reads what it was sent before.
+    awaitCondition(
+        () -> game.lastTold(front).startsWith("kata-set-params"),
+        game::toString,
+        15);
+    return hold;
+  }
+
+  /**
+   * The engines drop what they are told of a new record, and get its board afterwards. A record
+   * that is opened brings its board itself. {@code beside} is the engine in second place.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "clears it, none", "clears it and moves, none", "clears it twice, none", "resizes it, none",
+    "puts handicap stones on it, none", "puts a problem on it, none", "joins a room, none",
+    "opens a record, none", "fails to open one and steps back, none",
+    "clears it, another", "clears it and moves, another", "resizes it, another",
+    "opens a record, another", "clears it, the other player", "resizes it, the other player"
+  })
+  void aNewRecordIsNotLostWhileTheParametersAreRestored(
+      String user, String beside, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    int width = Board.boardWidth;
+    int height = Board.boardHeight;
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      LizzieFrame.menu.txtKomi = new javax.swing.JTextField();
+      AtomicBoolean fails = new AtomicBoolean(true);
+      playsAGameThatIsNotSaved(game, fails);
+      Leelaz front = Lizzie.leelaz;
+      String player = front.oriEnginename.equals("A") ? "C" : "A";
+      if (!beside.equals("none")) game.pair.choose(beside.equals("another") ? "B" : player, false);
+      takeBack(2);
+      game.awaitEverywhere("{C17=B, D16=B, Q16=W}");
+      SwingUtilities.invokeAndWait(front::ponder);
+      Board.ClearStateSnapshot shown = Lizzie.board.captureClearState();
+      Path hold = holdsTheParameters(game, fails);
+      int before = game.told(front.oriEnginename, "").size();
+      if (user.startsWith("fails")) {
+        theUser(game, "clears it");
+        SwingUtilities.invokeAndWait(() -> Lizzie.board.restoreClearState(shown));
+        takeBack(1);
+      } else theUser(game, user);
+      assertFalse(front.isLifecycleFree());
+      Files.delete(hold);
+
+      game.awaitNoEngineGame();
+      awaitCondition(
+          () -> !Lizzie.board.isEngineAlignmentPending(), () -> "the mark stays, " + game, 15);
+      game.awaitEverywhere(PairGame.shown());
+      assertEquals(user.startsWith("fails"), PairGame.shown().contains("Q16=W"));
+      List<Leelaz> used = beside.equals("none") ? List.of(front) : List.of(front, Lizzie.leelaz2);
+      for (Leelaz engine : used) {
+        awaitCondition(
+            () -> game.lastTold(engine).contains("analyze"),
+            () -> engine.oriEnginename + " does not analyse, " + game,
+            15);
+      }
+      List<String> told = game.told(front.oriEnginename, "");
+      told = told.subList(before, told.size());
+      assertEquals(1, told.stream().filter("clear_board"::equals).count(), told::toString);
+      assertEquals(0, ((PairGameFrame) Lizzie.frame).restoreFailures);
+    } finally {
+      Board.boardWidth = width;
+      Board.boardHeight = height;
+      Zobrist.init();
+    }
+  }
+
+  /** The next game begins before the engines of the last one have their own parameters back. */
+  @Test
+  void theNextEngineGameKeepsItsBoardWhenTheParametersAreRestored(
+      @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      AtomicBoolean fails = new AtomicBoolean(true);
+      playsAGameThatIsNotSaved(game, fails);
+      BoardHistoryList last = Lizzie.board.getHistory();
+      AtomicReference<Object> accepted = new AtomicReference<>();
+      Lizzie.engineGame.replaceChromeForTest(
+          transition -> {
+            if (transition.kind()
+                == featurecat.lizzie.enginegame.EngineGameChromeTransition.Kind.BATCH_ENDED) {
+              accepted.set(game.accepts(false, start -> {}));
+            }
+          });
+      Path hold = holdsTheParameters(game, fails);
+      assertInstanceOf(featurecat.lizzie.enginegame.Acceptance.Accepted.class, accepted.get());
+      awaitCondition(() -> Lizzie.board.getHistory() != last, game::toString, 15);
+      assertFalse(Lizzie.board.isEngineAlignmentPending());
+      Files.delete(hold);
+      awaitCondition(() -> Lizzie.engineGame.current().playing(), game::toString, 15);
+      int boards = game.told("A", "clear_board").size() + game.told("C", "clear_board").size();
+      game.enginesPlay(List.of("C3", "Q3"), 0, () -> null);
+      awaitCondition(() -> PairGame.shown().equals("{C3=B, Q3=W}"), game::toString, 15);
+      assertFalse(Lizzie.board.isEngineAlignmentPending());
+      assertEquals(
+          boards, game.told("A", "clear_board").size() + game.told("C", "clear_board").size());
+      assertEquals(0, ((PairGameFrame) Lizzie.frame).restoreFailures);
+    }
+  }
+
   /** Whatever brings the engines another board ends that. The next step is an undo again. */
   @ParameterizedTest
   @ValueSource(strings = {"opens a record", "begins an engine game", "restarts the engine"})
@@ -4260,6 +4381,17 @@ class EngineManagerLifecycleReservationTest {
           if (!Files.exists(analysis)) Files.createFile(analysis);
         }
       }
+      Lizzie.engineGame.replaceChromeForTest(transition -> {});
+      Lizzie.engineGame.installMatchRulesConsentForTest(decision -> true);
+      AtomicReference<Object> accepted = new AtomicReference<>();
+      SwingUtilities.invokeAndWait(() -> accepted.set(accepts(genmove, more)));
+      assertInstanceOf(featurecat.lizzie.enginegame.Acceptance.Accepted.class, accepted.get());
+    }
+
+    /** To be called on the event thread. */
+    private Object accepts(
+        boolean genmove,
+        Consumer<featurecat.lizzie.enginegame.EngineGameParsedStart.Builder> more) {
       var start =
           featurecat.lizzie.enginegame.EngineGameParsedStart.builder()
               .first(participant(0))
@@ -4271,28 +4403,18 @@ class EngineManagerLifecycleReservationTest {
               .matchRules(KataGoRules.parse("chinese").orElseThrow())
               .autosave(false);
       more.accept(start);
-      Lizzie.engineGame.replaceChromeForTest(transition -> {});
-      Lizzie.engineGame.installMatchRulesConsentForTest(decision -> true);
-      var spec =
-          featurecat.lizzie.enginegame.EngineGameBatchSpecFactory.from(start.build());
-      AtomicReference<Object> accepted = new AtomicReference<>();
-      SwingUtilities.invokeAndWait(
-          () -> {
-            Lizzie.frame.isPlayingAgainstLeelaz = false;
-            accepted.set(
-                Lizzie.engineGame.accept(
-                    spec,
-                    new featurecat.lizzie.enginegame.StartObserver() {
-                      @Override
-                      public void playing() {}
+      Lizzie.frame.isPlayingAgainstLeelaz = false;
+      return Lizzie.engineGame.accept(
+          featurecat.lizzie.enginegame.EngineGameBatchSpecFactory.from(start.build()),
+          new featurecat.lizzie.enginegame.StartObserver() {
+            @Override
+            public void playing() {}
 
-                      @Override
-                      public void startFailed(featurecat.lizzie.enginegame.StartFailure failure) {
-                        failedStarts.add(failure);
-                      }
-                    }));
+            @Override
+            public void startFailed(featurecat.lizzie.enginegame.StartFailure failure) {
+              failedStarts.add(failure);
+            }
           });
-      assertInstanceOf(featurecat.lizzie.enginegame.Acceptance.Accepted.class, accepted.get());
     }
 
     /** The engines of an engine game choose these moves, from number {@code from} on. */
@@ -4378,6 +4500,11 @@ class EngineManagerLifecycleReservationTest {
       } catch (IOException failure) {
         throw new java.io.UncheckedIOException(failure);
       }
+    }
+
+    private String lastTold(Leelaz engine) {
+      List<String> told = told(engine.oriEnginename, "");
+      return told.isEmpty() ? "" : told.get(told.size() - 1);
     }
 
     /** How often the engine was told so, once it has read all that was sent to it until now. */
@@ -5721,6 +5848,26 @@ class EngineManagerLifecycleReservationTest {
             case "takes back" -> Lizzie.board.previousMove(true);
             case "clears it" -> Lizzie.board.clear(false);
             case "resizes it" -> Lizzie.board.reopen(13, 13);
+            case "clears it twice" -> {
+              Lizzie.board.clear(false);
+              Lizzie.board.clear(false);
+            }
+            case "clears it and moves" -> {
+              Lizzie.board.clear(false);
+              Lizzie.board.place(9, 9, Stone.BLACK);
+            }
+            case "puts handicap stones on it" -> {
+              Lizzie.board.clear(false);
+              assertTrue(Lizzie.board.setupFixedHandicap(3));
+            }
+            case "puts a problem on it" -> {
+              BoardData problem = BoardData.empty(19, 19);
+              problem.stones[Board.getIndex(2, 2)] = Stone.WHITE;
+              problem.zobrist.toggleStone(2, 2, Stone.WHITE);
+              Lizzie.board.flattenWithCondition(
+                  problem.stones, problem.zobrist, true, List.of(), 7.5);
+            }
+            case "joins a room" -> Lizzie.board.clearForOnline();
             case "opens a record" ->
                 featurecat.lizzie.rules.SGFParser.loadFromString("(;SZ[19]KM[7.5];B[jj];W[ki])");
             case "opens a record with setup stones" ->

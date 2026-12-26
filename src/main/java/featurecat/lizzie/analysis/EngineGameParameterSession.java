@@ -615,6 +615,18 @@ public final class EngineGameParameterSession {
     }
   }
 
+  /**
+   * Whether an engine in use gets its own parameters back, and drops the board of the user. An
+   * engine game that has begun meanwhile brings its engines its own board.
+   */
+  public static boolean keepsTheBoardFromAnEngine() {
+    Leelaz primary = Lizzie.leelaz;
+    Leelaz secondary = Lizzie.leelaz2;
+    return ((primary != null && primary.isGettingItsParametersBack())
+            || (secondary != null && secondary.isGettingItsParametersBack()))
+        && !EngineManager.hasActiveEngineGameTransaction();
+  }
+
   private void restoreOriginals() {
     List<Original> records;
     synchronized (this) {
@@ -647,12 +659,10 @@ public final class EngineGameParameterSession {
       }
       // From here on these engines drop the moves they are sent, and may have dropped some already.
       Board shown = Lizzie.board;
-      if (shown != null
-          && claims.keySet().stream()
-              .anyMatch(each -> each.engine() == Lizzie.leelaz || each.engine() == Lizzie.leelaz2)) {
+      if (shown != null && keepsTheBoardFromAnEngine()) {
         BoardHistoryList history = shown.getHistory();
         shown.engineLacksTheBoard(history, shown.capturePonderForHistoryReplacement());
-        sendBoard = () -> shown.sendEndedEngineGame(history);
+        sendBoard = () -> shown.sendBoardAfterParameterRestore(history);
       }
       for (Map.Entry<Original, Leelaz.LifecycleCompletionClaim> entry : claims.entrySet()) {
         entry.getValue().runAsCompletionFenceOwner(() -> restoreOriginal(entry.getKey(), failures));

@@ -5,6 +5,7 @@ import static java.util.Collections.singletonList;
 
 import featurecat.lizzie.Lizzie;
 import featurecat.lizzie.analysis.EngineFollowController;
+import featurecat.lizzie.analysis.EngineGameParameterSession;
 import featurecat.lizzie.analysis.EngineManager;
 import featurecat.lizzie.analysis.ExactSnapshotEngineRestore;
 import featurecat.lizzie.analysis.GameInfo;
@@ -178,13 +179,25 @@ public class Board {
     pendingAlignment = new PendingAlignment(history, true, null, resume);
   }
 
+  /**
+   * To be called when the engines have their own parameters back. A record that has taken the place
+   * of the {@code ended} game was not told to them either.
+   */
+  public synchronized void sendBoardAfterParameterRestore(BoardHistoryList ended) {
+    sendLackedBoard(history, history != ended);
+  }
+
   /** Sends it once the game is wound up. Does nothing if a step has sent the board. */
   public void sendEndedEngineGame(BoardHistoryList ended) {
+    sendLackedBoard(ended, false);
+  }
+
+  private void sendLackedBoard(BoardHistoryList lacked, boolean isNewRecord) {
     HISTORY_RESTORE_EXECUTOR.execute(
         () -> {
           HistoryNavigationRestore restore = null;
           try {
-            restore = prepareEndedEngineGame(ended);
+            restore = prepareLackedBoard(lacked, isNewRecord);
             if (restore != null && !restore.execute()) restore.applySuccessfulDisposition();
           } catch (RuntimeException failure) {
             // A step that came in between sends the board itself.
@@ -194,18 +207,19 @@ public class Board {
         });
   }
 
-  private synchronized HistoryNavigationRestore prepareEndedEngineGame(BoardHistoryList ended) {
-    if (Lizzie.board != this || history != ended || !navigationOwnsAlignment()) return null;
-    if (EngineManager.runOnceEngineGameIsWoundUp(() -> sendEndedEngineGame(ended))) return null;
+  private synchronized HistoryNavigationRestore prepareLackedBoard(
+      BoardHistoryList lacked, boolean isNewRecord) {
+    if (Lizzie.board != this || history != lacked || !navigationOwnsAlignment()) return null;
+    Runnable again = () -> sendLackedBoard(lacked, isNewRecord);
+    if (EngineManager.runOnceEngineGameIsWoundUp(again)) return null;
     // A restore that is at work would fail if this one replaced its board.
-    if (Lizzie.leelaz != null
-        && Lizzie.leelaz.runAfterRestores(() -> sendEndedEngineGame(ended))) return null;
+    if (Lizzie.leelaz != null && Lizzie.leelaz.runAfterRestores(again)) return null;
     // Stones that a game without captures left without liberties cannot be sent.
     if (history.getData().retainsUncapturedStones() || !shouldRestoreAfterNavigation(false)) {
       return null;
     }
     // The end of the game has stopped the analysis. It only goes on for a user who has moved on.
-    boolean moved = history.getCurrentHistoryNode() != history.getMainEnd();
+    boolean moved = isNewRecord || history.getCurrentHistoryNode() != history.getMainEnd();
     return prepareHistoryNavigationRestore(false, moved);
   }
 
@@ -325,8 +339,8 @@ public class Board {
     forceRefresh = false;
     forceRefresh2 = false;
     hasBigBranch = false;
-    showHistory(new BoardHistoryList(BoardData.empty(boardWidth, boardHeight)), false);
     pendingAlignment = null;
+    showHistory(new BoardHistoryList(BoardData.empty(boardWidth, boardHeight)), false);
     setSetupMode(false);
     if (isEngineGame) {
       Lizzie.board
@@ -5378,8 +5392,8 @@ public class Board {
       boardHeight = snapshot.boardHeight;
       Zobrist.restoreTables(snapshot.zobristTables);
       isPkBoard = snapshot.isPkBoard;
-      showHistory(snapshot.history, false);
       pendingAlignment = snapshot.pendingAlignment;
+      showHistory(snapshot.history, false);
       analysisMode = snapshot.analysisMode;
       setSetupMode(snapshot.setupMode);
       forceRefresh = snapshot.forceRefresh;
@@ -5482,6 +5496,10 @@ public class Board {
   private void showHistory(BoardHistoryList newList, boolean keepScore) {
     if (history != null) history.setHeadListener(null);
     history = newList;
+    // Whatever tells the engine of this record is dropped, unless it is a restore of its own.
+    if (EngineGameParameterSession.keepsTheBoardFromAnEngine()) {
+      engineLacksTheBoard(newList, capturePonderForHistoryReplacement());
+    }
     if (keepScore) endScoreOfLostPosition();
     else leaveScoredGame();
     newList.setHeadListener(this::followHead);
