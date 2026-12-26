@@ -2275,9 +2275,15 @@ public class Board {
      * board lock.
      */
     public boolean matchesCurrentBoardAndPrimary() {
+      return engine.isStillBeside(mirror)
+          && matchesCurrentBoardWithAnyPartner()
+          && engine.isStillBeside(mirror);
+    }
+
+    /** The same, whichever engine is beside the primary by now. */
+    public boolean matchesCurrentBoardWithAnyPartner() {
       if (Lizzie.board != owner
-          || Lizzie.capturePrimaryEngineGeneration(engine) != primaryGeneration
-          || !engine.isStillBeside(mirror)) {
+          || Lizzie.capturePrimaryEngineGeneration(engine) != primaryGeneration) {
         return false;
       }
       boolean matches;
@@ -2299,7 +2305,6 @@ public class Board {
       }
       return matches
           && Lizzie.board == owner
-          && engine.isStillBeside(mirror)
           && Lizzie.capturePrimaryEngineGeneration(engine) == primaryGeneration;
     }
 

@@ -2588,25 +2588,23 @@ class PositionConfirmedRollbackTest {
             harness.board.getHistory().publishExternalRules("Unsupported");
         javax.swing.SwingUtilities.invokeAndWait(
             harness.frame::synchronizeImportedSgfAfterParserLoad);
-        long deadline = System.nanoTime() + OBSERVATION_TIMEOUT_NANOS;
-        while (harness.frame.rulesFailurePromptCount == 0 && System.nanoTime() < deadline) {
-          javax.swing.SwingUtilities.invokeAndWait(() -> {});
-          Thread.sleep(5L);
-        }
+        awaitPrompts(harness.frame, 1);
         assertEquals(1, harness.frame.rulesFailurePromptCount);
         Lizzie.leelaz2 = replacement;
         harness.frame.rulesFailureChoice = javax.swing.JOptionPane.CLOSED_OPTION;
         javax.swing.SwingUtilities.invokeAndWait(harness.frame::togglePonderMannul);
+        awaitPrompts(harness.frame, 2);
         assertEquals(2, harness.frame.rulesFailurePromptCount);
         harness.frame.rulesFailureChoice = javax.swing.JOptionPane.NO_OPTION;
         javax.swing.SwingUtilities.invokeAndWait(() -> Lizzie.config.toggleExtraMode(0));
         javax.swing.SwingUtilities.invokeAndWait(harness.frame::togglePonderMannul);
+        awaitPrompts(harness.frame, 3);
         assertEquals(3, harness.frame.rulesFailurePromptCount);
         assertEquals(0, payloadCount(primaryTransport, "clear_board"));
         assertFalse(harness.engine.isPondering());
         harness.frame.rulesFailureChoice = javax.swing.JOptionPane.YES_OPTION;
         javax.swing.SwingUtilities.invokeAndWait(harness.frame::togglePonderMannul);
-        deadline = System.nanoTime() + OBSERVATION_TIMEOUT_NANOS;
+        long deadline = System.nanoTime() + OBSERVATION_TIMEOUT_NANOS;
         while (harness.frame.scheduledResume == null && System.nanoTime() < deadline) {
           javax.swing.SwingUtilities.invokeAndWait(() -> {});
           Thread.sleep(5L);
@@ -2904,6 +2902,32 @@ class PositionConfirmedRollbackTest {
     }
   }
 
+  /** It would bring the engines to a position that nothing waits for any more. */
+  @ParameterizedTest
+  @CsvSource({
+    "the move is taken back, true, false", "the primary runs again, true, false",
+    "the move is taken back, true, true", "the primary runs again, true, true",
+    "the move is taken back, false, false", "the primary runs again, false, false"
+  })
+  void anOutdatedImportIsNotConfirmedAgainWithASecondaryThatHasStarted(
+      String change, boolean starts, boolean acceptedRules) throws Exception {
+    try (Harness harness = Harness.open()) {
+      beginPair(harness);
+      changeSecondary("is turned off");
+      if (acceptedRules) harness.board.getHistory().publishExternalRules("Unsupported");
+      AtomicInteger ran = new AtomicInteger();
+      importRecord(harness, ran::incrementAndGet);
+      awaitKifuResume(harness.frame);
+      if (change.equals("the primary runs again")) run(harness.engine);
+      else assertTrue(harness.board.previousMove(false));
+      if (starts) changeSecondary("runs again");
+      long submitted = kifuSubmissions(harness.frame);
+      javax.swing.SwingUtilities.invokeAndWait(harness.frame.scheduledResume);
+      assertEquals(submitted, kifuSubmissions(harness.frame));
+      assertEquals(0, ran.get());
+    }
+  }
+
   /** Each change is followed once, and what waits for the import runs once in the end. */
   @ParameterizedTest
   @CsvSource({"false, 1", "false, 2", "true, 1", "true, 2"})
@@ -3025,7 +3049,7 @@ class PositionConfirmedRollbackTest {
         awaitKifuResume(harness.frame);
         javax.swing.SwingUtilities.invokeAndWait(harness.frame.scheduledResume);
       } else {
-        awaitPrompt(harness.frame);
+        awaitPrompts(harness.frame, 1);
       }
       drainKifuWorker(harness.frame);
       assertEquals(prompts, harness.frame.rulesFailurePromptCount);
@@ -3039,6 +3063,74 @@ class PositionConfirmedRollbackTest {
       javax.swing.SwingUtilities.invokeAndWait(harness.frame::togglePonderMannul);
       awaitKifuResume(harness.frame);
       assertEquals(2, harness.frame.rulesFailurePromptCount);
+    }
+  }
+
+  /** The primary has the rules. What the former secondary did not take says nothing about it. */
+  @ParameterizedTest
+  @CsvSource({
+    "before the import, is another one, 0", "during the question, is another one, 1",
+    "after no, is another one, 1", "during the question, is turned off, 1",
+    "after no, is turned off, 1"
+  })
+  void rulesThatOneSecondaryRefusedAreGivenToTheNext(String when, String pair, int prompts)
+      throws Exception {
+    try (Harness harness = Harness.open()) {
+      beginPair(harness);
+      ExactSnapshotRestoreProtocolFixture.Transport primary = runWithRules(harness.engine, true);
+      runWithRules(Lizzie.leelaz2, false);
+      ExactSnapshotRestoreProtocolFixture.Transport[] next = {null};
+      Runnable change =
+          () -> {
+            changeSecondary(pair);
+            if (pair.equals("is another one")) next[0] = runWithRules(Lizzie.leelaz2, true);
+          };
+      harness.board.getHistory().publishExternalRules("Japanese");
+      if (when.equals("before the import")) change.run();
+      if (when.equals("during the question")) harness.frame.duringRulesFailurePrompt = change;
+      if (when.equals("after no")) {
+        harness.frame.rulesFailureChoice = javax.swing.JOptionPane.NO_OPTION;
+      }
+      AtomicInteger ran = new AtomicInteger();
+      importRecord(harness, ran::incrementAndGet);
+      if (when.equals("after no")) {
+        awaitPrompts(harness.frame, 1);
+        change.run();
+        harness.frame.rulesFailureChoice = javax.swing.JOptionPane.YES_OPTION;
+        javax.swing.SwingUtilities.invokeAndWait(harness.frame::togglePonderMannul);
+      }
+      awaitKifuResume(harness.frame);
+      javax.swing.SwingUtilities.invokeAndWait(harness.frame.scheduledResume);
+      assertEquals(prompts, harness.frame.rulesFailurePromptCount);
+      // After "no" it is the analysis that waits, not the import.
+      assertEquals(when.equals("after no") ? 0 : 1, ran.get());
+      assertEquals(1, payloadCount(primary, "loadsgf"));
+      if (next[0] == null) return;
+      assertEquals(1, payloadCount(next[0], "kata-set-rules"));
+      assertEquals(1, payloadCount(next[0], "loadsgf"));
+      assertNotNull(Lizzie.leelaz2.confirmedSessionRulesResult());
+    }
+  }
+
+  /** Otherwise the primary could go on with rules that the user has refused in the end. */
+  @Test
+  void aLaterNoTakesBackWhatWasAcceptedForThePrimary() throws Exception {
+    try (Harness harness = Harness.open()) {
+      beginPair(harness);
+      BoardHistoryList history = harness.board.getHistory();
+      BoardHistoryList.SessionRulesTarget target = history.publishExternalRules("Unsupported");
+      harness.frame.duringRulesFailurePrompt =
+          () -> {
+            changeSecondary("is another one");
+            harness.frame.duringRulesFailurePrompt =
+                () -> harness.frame.rulesFailureChoice = javax.swing.JOptionPane.NO_OPTION;
+          };
+      importRecord(harness, () -> {});
+      awaitPrompts(harness.frame, 2);
+      assertEquals(2, harness.frame.rulesFailurePromptCount);
+      assertFalse(
+          history.permitsAnalysisWithCurrentRules(
+              target, harness.engine, Lizzie.capturePrimaryEngineGeneration(harness.engine), null));
     }
   }
 
@@ -3179,6 +3271,26 @@ class PositionConfirmedRollbackTest {
     return output;
   }
 
+  /** It begins with Chinese rules, and takes or refuses others. */
+  private static ExactSnapshotRestoreProtocolFixture.Transport runWithRules(
+      Leelaz engine, boolean takes) {
+    java.util.concurrent.atomic.AtomicReference<String> rules =
+        new java.util.concurrent.atomic.AtomicReference<>("Chinese");
+    return run(
+        engine,
+        command -> {
+          if (command.equals("kata-get-rules")) {
+            return ExactSnapshotRestoreProtocolFixture.Response.success(
+                KataGoRules.parse(rules.get()).orElseThrow().toGtpArgument());
+          }
+          if (command.startsWith("kata-set-rules")) {
+            if (!takes) return ExactSnapshotRestoreProtocolFixture.Response.error("refused");
+            rules.set("Japanese");
+          }
+          return ExactSnapshotRestoreProtocolFixture.Response.success();
+        });
+  }
+
   private static ExactSnapshotRestoreProtocolFixture.Transport changeSecondary(String how) {
     Leelaz secondary = Lizzie.leelaz2;
     switch (how) {
@@ -3235,9 +3347,9 @@ class PositionConfirmedRollbackTest {
     assertTrue(kifuSubmissions(frame) > submitted, "the import does not follow the secondary");
   }
 
-  private static void awaitPrompt(RecordingFrame frame) throws Exception {
+  private static void awaitPrompts(RecordingFrame frame, int count) throws Exception {
     long deadline = System.nanoTime() + OBSERVATION_TIMEOUT_NANOS;
-    while (frame.rulesFailurePromptCount == 0 && System.nanoTime() < deadline) Thread.sleep(5L);
+    while (frame.rulesFailurePromptCount < count && System.nanoTime() < deadline) Thread.sleep(5L);
     // It is counted before it is answered.
     javax.swing.SwingUtilities.invokeAndWait(() -> {});
   }
