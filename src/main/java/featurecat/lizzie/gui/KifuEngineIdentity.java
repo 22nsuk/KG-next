@@ -20,8 +20,9 @@ final class KifuEngineIdentity {
                     && primary.engineIncarnationToken() == null
                 : primary.isCurrentEngineIncarnationToken(primaryReader);
     return primaryMatches
+        // One that starts for the first time has no reader yet. The import waits until it has.
         && (mirror == null
             ? mirrorReader == null
-            : mirror.isCurrentEngineIncarnationToken(mirrorReader));
+            : mirror.engineIncarnationSnapshot() == mirrorReader);
   }
 }
