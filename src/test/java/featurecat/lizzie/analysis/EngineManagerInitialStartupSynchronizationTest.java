@@ -1183,6 +1183,8 @@ class EngineManagerInitialStartupSynchronizationTest {
       String moment, String edit, @TempDir Path root) throws Exception {
     try (StartupTestEnvironment env = StartupTestEnvironment.open()) {
       Lizzie.config = ConfigTestHelper.createForTests(root);
+      // The timer would outlive this test and restart the engines that later tests stop.
+      Lizzie.config.autoCheckEngineAlive = false;
       Lizzie.config.uiConfig = new JSONObject();
       Lizzie.config.leelazConfig = new JSONObject().put("engine-settings-list", new JSONArray());
       Lizzie.config.config = new JSONObject();

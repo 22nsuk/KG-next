@@ -175,6 +175,7 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
     private String originalError;
     private Instant failedAt;
     private boolean drainingOutput;
+    private boolean closeReleased;
     private long deadlineNanos;
     private ScheduledFuture<?> tailTask;
     private EngineStartupDiagnostic published;
@@ -409,10 +410,19 @@ public final class EngineStartupDiagnostics implements AutoCloseable {
 
     /** Cleanup uses the owner's existing deadline for both startup and local runtime output. */
     synchronized void awaitOutputCompletion() throws InterruptedException {
-      while (drainingOutput && collectingOutput()) {
+      while (!closeReleased && drainingOutput && collectingOutput()) {
         long remaining = deadlineNanos - nanoTime.getAsLong();
         if (remaining > 0) TimeUnit.NANOSECONDS.timedWait(this, remaining);
       }
+    }
+
+    /**
+     * The owner needs this launch closed now, so its close no longer waits, whether it has begun or
+     * not. Unlike {@link #cancel()}, how the launch ended is still recorded.
+     */
+    synchronized void releaseClose() {
+      closeReleased = true;
+      notifyAll();
     }
 
     public void output(String stream, String line) {
