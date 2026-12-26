@@ -60,6 +60,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 import javax.swing.JComboBox;
+import javax.swing.JOptionPane;
 import javax.swing.SwingUtilities;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -3357,7 +3358,12 @@ class EngineManagerLifecycleReservationTest {
 
     private String known(Leelaz engine) {
       try {
-        return Files.readString(GameGtpFixture.position(directory, engine.oriEnginename));
+        String stones = "";
+        // It is empty only while the engine writes it again.
+        while (stones.isEmpty()) {
+          stones = Files.readString(GameGtpFixture.position(directory, engine.oriEnginename));
+        }
+        return stones;
       } catch (IOException failure) {
         return failure.toString();
       }
@@ -3435,6 +3441,30 @@ class EngineManagerLifecycleReservationTest {
 
   private static final class PairGameFrame extends LizzieFrame {
     private volatile int restoreFailures;
+    private volatile int rulesQuestions;
+    private volatile boolean acceptsRules;
+
+    @Override
+    protected int showImportedRulesFailurePrompt(String message) {
+      rulesQuestions++;
+      return acceptsRules ? JOptionPane.YES_OPTION : JOptionPane.NO_OPTION;
+    }
+
+    @Override
+    public boolean requestLifecycleRulesOverride(
+        BoardHistoryList.SessionRulesTarget rulesTarget,
+        Leelaz primary,
+        long primaryGeneration,
+        Leelaz mirror,
+        SessionRulesSynchronizer.Result failure) {
+      rulesQuestions++;
+      if (acceptsRules) {
+        Lizzie.board
+            .getHistory()
+            .authorizeAnalysisWithCurrentRules(rulesTarget, primary, primaryGeneration, mirror);
+      }
+      return acceptsRules;
+    }
 
     /** Asked before the user is told that a restore has failed. */
     @Override
@@ -3958,6 +3988,72 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
+  /** Nothing else can bring a board to the engines that the restart keeps to itself. */
+  @ParameterizedTest
+  @ValueSource(strings = {"A", "B"})
+  void anAutomaticRestartFailsAtOnceWhenARestoreMeanwhileGivesUp(
+      String confirming, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      beginAChangeThatWaitsFor(game, "restart the primary by itself", confirming, 20_000L);
+      theUser(game, "opens a record without liberties");
+      Files.delete(GameGtpFixture.hold(game.directory, confirming));
+      awaitCondition(
+          () -> Lizzie.leelaz.isLifecycleFree() && Lizzie.leelaz2.isLifecycleFree(),
+          () -> "still restarting, " + game,
+          5);
+      assertFalse(Lizzie.leelaz.isLoaded());
+    }
+  }
+
+  /** Whoever opens the record asks about its rules, and the restart does not ask again. */
+  @ParameterizedTest
+  @ValueSource(strings = {"accepts them", "refuses them", "moves after accepting them"})
+  void anAutomaticRestartLeavesTheRulesOfARecordToTheUser(
+      String action, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", "B")) {
+      PairGameFrame frame = (PairGameFrame) Lizzie.frame;
+      frame.acceptsRules = !action.equals("refuses them");
+      boolean isOpen = action.equals("moves after accepting them");
+      if (isOpen) {
+        theUser(game, "opens a record with unknown rules");
+        awaitTheBoardEverywhere(game);
+      }
+      beginAChangeThatWaitsFor(game, "restart the primary by itself", "A", 20_000L);
+      int before = frame.rulesQuestions;
+      theUser(game, isOpen ? "moves elsewhere" : "opens a record with unknown rules");
+      Files.delete(GameGtpFixture.hold(game.directory, "A"));
+      awaitCondition(
+          () -> Lizzie.leelaz.isLifecycleFree() && Lizzie.leelaz2.isLifecycleFree(),
+          () -> "still restarting, " + game,
+          15);
+      if (!frame.acceptsRules) {
+        awaitCondition(() -> frame.rulesQuestions == before + 1);
+        assertTrue(Lizzie.leelaz.isLoaded() && Lizzie.leelaz2.isLoaded());
+        assertTrue(Lizzie.board.isEngineAlignmentPending());
+        assertEquals(List.of(), game.told("A", "kata-analyze"));
+        theUser(game, "opens a record");
+      }
+      awaitTheBoardEverywhere(game);
+      assertEquals(before + (isOpen ? 0 : 1), frame.rulesQuestions);
+    }
+  }
+
+  @Test
+  void aChangeFailsAtOnceWhenTheNewBoardIsRefused(@org.junit.jupiter.api.io.TempDir Path root)
+      throws Exception {
+    try (PairGame game = new PairGame(root, "KataGo", null)) {
+      OrderedStartLeelaz added = beginAChangeThatWaitsFor(game, "add", "B", 20_000L);
+      Object replaced = lineageOf(added);
+      Files.write(GameGtpFixture.commands(game.directory, "B"), List.of("name", "komi", "stop"));
+      theUser(game, "clears it");
+      awaitCondition(() -> isAnother(replaced, added));
+      Files.delete(GameGtpFixture.hold(game.directory, "B"));
+      awaitPhase(game, false, EngineManager.EngineSwitchUiPhase.FAILED);
+      assertFalse(added.isLoaded());
+      assertEquals(0, ((AtomicInteger) getLeelazField(added, "awaitedBoardConfirmations")).get());
+    }
+  }
+
   /** Each new board has to be confirmed too, which the user need not wait for longer than once. */
   @ParameterizedTest
   @ValueSource(
@@ -4020,13 +4116,13 @@ class EngineManagerLifecycleReservationTest {
     }
   }
 
-  /** {@code confirming} has the board of C17 and D16, and does not reply to its confirmation. */
+  /** {@code confirming} has the board with C17 and D16, and does not reply to its confirmation. */
   private static OrderedStartLeelaz beginAChangeThatWaitsFor(
       PairGame game, String change, String confirming, long limit) throws Exception {
     SwingUtilities.invokeAndWait(() -> Lizzie.frame.isPlayingAgainstLeelaz = false);
     game.userPlays(2, 2);
     SwingUtilities.invokeAndWait(() -> Lizzie.board.place(3, 3, Stone.WHITE));
-    game.awaitEverywhere("{C17=B, D16=W}");
+    game.awaitEverywhere(PairGame.shown());
     for (OrderedStartLeelaz each : game.created.values()) each.restoreTimeoutMillis = limit;
     OrderedStartLeelaz engine = game.created.get(confirming);
     Path hold = GameGtpFixture.hold(game.directory, confirming);
@@ -4055,11 +4151,22 @@ class EngineManagerLifecycleReservationTest {
         () -> {
           switch (action) {
             case "moves" -> Lizzie.board.place(9, 9, Stone.BLACK);
+            case "moves elsewhere" -> Lizzie.board.place(15, 15, Stone.BLACK);
             case "takes back" -> Lizzie.board.previousMove(true);
             case "clears it" -> Lizzie.board.clear(false);
             case "resizes it" -> Lizzie.board.reopen(13, 13);
-            case "opens a record" ->
-                featurecat.lizzie.rules.SGFParser.loadFromString("(;SZ[19]KM[7.5];B[jj];W[ki])");
+            case "opens a record" -> {
+              Lizzie.config.loadSgfLast = true;
+              featurecat.lizzie.rules.SGFParser.loadFromString("(;SZ[19]KM[7.5];B[jj];W[ki])");
+            }
+            case "opens a record with unknown rules" -> {
+              Lizzie.config.loadSgfLast = true;
+              featurecat.lizzie.rules.SGFParser.loadFromString(
+                  "(;SZ[19]KM[7.5]RU[unknown];B[jj];W[ki])");
+            }
+            case "opens a record without liberties" ->
+                featurecat.lizzie.rules.SGFParser.loadFromString(
+                    "(;SZ[19]KM[7.5]AB[ab][ba]AW[aa])");
             case "opens a record with setup stones" ->
                 featurecat.lizzie.rules.SGFParser.loadFromString(
                     "(;SZ[19]KM[7.5]AB[aa][cc];W[bb])");
@@ -4078,9 +4185,26 @@ class EngineManagerLifecycleReservationTest {
         () -> !Lizzie.board.isEngineAlignmentPending(),
         () -> "the board still waits for the engines, " + game,
         15);
+    // A record that is opened during the change sends the board once more, some time later.
+    Field record = LizzieFrame.class.getDeclaredField("pendingKifuEngineSyncRoot");
+    record.setAccessible(true);
+    awaitCondition(
+        () -> {
+          try {
+            return record.get(Lizzie.frame) == null;
+          } catch (IllegalAccessException failure) {
+            throw new AssertionError(failure);
+          }
+        },
+        () -> "the record still waits for the engines, " + game,
+        15);
     assertNotNull(Lizzie.leelaz2, game::toString);
     assertTrue(Lizzie.leelaz2.isLoaded(), game::toString);
     game.awaitEverywhere(PairGame.shown());
+    for (String engine : List.of(Lizzie.leelaz.oriEnginename, Lizzie.leelaz2.oriEnginename)) {
+      List<String> sizes = game.told(engine, "boardsize ");
+      assertEquals("boardsize " + Board.boardWidth, sizes.get(sizes.size() - 1), engine);
+    }
     assertEquals(0, ((PairGameFrame) Lizzie.frame).restoreFailures);
   }
 
