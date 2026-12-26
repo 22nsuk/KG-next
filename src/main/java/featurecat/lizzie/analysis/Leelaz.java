@@ -3190,6 +3190,38 @@ public class Leelaz {
     return LifecycleCompletionClaim.tryAcquire(this, owner, frozenMirror);
   }
 
+  /**
+   * As above, but after the restores that are at work, whose moves the claim would drop. One that
+   * waits for the other engine of this owner does not end before the time is up. It has queued its
+   * moves by then, and one that has not begun gives way to the claim.
+   */
+  LifecycleCompletionClaim beginLifecycleCompletionAfterRestores(EngineGameParameterSession owner) {
+    long until =
+        System.nanoTime()
+            + TimeUnit.MILLISECONDS.toNanos(readBoardGmaRestoreResponseTimeoutMillis());
+    while (true) {
+      CountDownLatch ended = new CountDownLatch(1);
+      synchronized (engineArbitrationLock()) {
+        if (System.nanoTime() - until >= 0 || !runAfterRestores(ended::countDown)) {
+          return tryBeginLifecycleCompletion(owner, null);
+        }
+      }
+      try {
+        ended.await(until - System.nanoTime(), TimeUnit.NANOSECONDS);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        return null;
+      }
+    }
+  }
+
+  private boolean isGettingItsParametersBack() {
+    synchronized (engineArbitrationLock()) {
+      LifecycleCompletionClaim claim = lifecycleCompletionClaim;
+      return claim != null && claim.owner() instanceof EngineGameParameterSession;
+    }
+  }
+
   private boolean hasLifecycleCompletionLocked() {
     return lifecycleCompletionClaim != null;
   }
@@ -9843,7 +9875,7 @@ public class Leelaz {
           markEngineGameAnalysisTerminal(terminal);
           // Unlike after a genmove. It gets the board after the game, whose end withdraws the
           // commands that still wait.
-          turn.transaction.frontLacksLastMove = !turn.transaction.isGenmove();
+          if (!turn.transaction.isGenmove()) turn.board.engineLacksTheBoard(turn.boardHistory);
         })) {
       return;
     }
@@ -24379,6 +24411,21 @@ public class Leelaz {
      */
     public boolean wasReplaced() {
       return authority.isReplaced() || (mirror != null && mirror.isReplaced());
+    }
+
+    /**
+     * Cancels this while an engine gets its own parameters back, as that would drop the moves and
+     * still confirm the board. {@code again} runs afterwards; it should only schedule a new attempt.
+     */
+    public boolean giveWay(Runnable again) {
+      Leelaz kept = authority.engine;
+      if (!kept.isGettingItsParametersBack()) {
+        kept = mirror == null ? null : mirror.engine;
+        if (kept == null || !kept.isGettingItsParametersBack()) return false;
+      }
+      cancel();
+      kept.runWhenLifecycleIsFree(again);
+      return true;
     }
 
     /** Retires an owner capture that will not dispatch or complete. */

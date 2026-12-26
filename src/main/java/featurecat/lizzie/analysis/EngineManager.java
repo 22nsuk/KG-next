@@ -444,8 +444,6 @@ public class EngineManager {
     private volatile boolean gameWasActiveBeforeTerminal;
     private volatile boolean gameWasStartingBeforeTerminal;
     private volatile boolean gameHadUnfinishedWork;
-    /** The engine in front was not told the move that ended the game. */
-    volatile boolean frontLacksLastMove;
     private volatile Throwable terminalFailure;
     private volatile boolean externalTerminalOwner;
     private volatile long inactiveEpoch = -1L;
@@ -1983,9 +1981,10 @@ public class EngineManager {
             Leelaz mover = Lizzie.leelaz;
             changeEngIcoForEndPk();
             // The other engine was not told the move that ended the game.
-            if (Lizzie.leelaz != mover) save.stopClaim.transaction.frontLacksLastMove = true;
+            if (Lizzie.leelaz != mover) save.board.engineLacksTheBoard(save.history);
           }
-          save.stopClaim.transaction.retirementCompleted.thenRun(() -> sendEndedEngineGame(save));
+          save.stopClaim.transaction.retirementCompleted.thenRun(
+              () -> save.board.sendEndedEngineGame(save.history));
           save.diagnosticVisibility.logFailure(
               ENGINE_LOG, "Completed engine game could not be saved", save.lastTarget, failure);
           showEngineGameSaveFailure(save.lastTarget, failure);
@@ -2033,7 +2032,7 @@ public class EngineManager {
     }
     if (!continued) {
       restoreUiAfterEngineGameStartAbort(finishedGameUi, null);
-      sendEndedEngineGame(save);
+      save.board.sendEndedEngineGame(save.history);
       return;
     }
 
@@ -2052,7 +2051,7 @@ public class EngineManager {
         changeEngIcoForEndPk();
       }
       // The next game of a match would have brought its own board.
-      sendEndedEngineGame(save);
+      save.board.sendEndedEngineGame(save.history);
       String message = save.completionMessage;
       if (save.sgfPath != null) {
         message += "," + resourceBundle.getString("EngineGameInfo.engineGameEndHintKifuPos")
@@ -2063,14 +2062,6 @@ public class EngineManager {
     } finally {
       ENGINE_GAME_UI_MUTATION_LOCK.unlock();
     }
-  }
-
-  private static void sendEndedEngineGame(PendingEngineGameSave save) {
-    EngineGameOwnerTransaction game = save.stopClaim.transaction;
-    if (!game.frontLacksLastMove) return;
-    game.frontLacksLastMove = false;
-    EngineGameParameterSession.whenEnginesAreReleased(
-        game, () -> save.board.sendEndedEngineGame(save.history));
   }
 
   private String engineGameCompletionMessage(
@@ -8264,7 +8255,7 @@ public class EngineManager {
     if (!(ownerToken instanceof EngineGameOwnerTransaction owner)) return;
     EngineGameParameterSession parameters = owner.parameters;
     if (parameters != null) {
-      parameters.restoreAfterRetirement(owner.retirementCompleted);
+      owner.retirementCompleted.thenRun(parameters::restoreAsync);
     }
   }
 
@@ -12788,6 +12779,11 @@ public class EngineManager {
               if (explicitRestart && target.hasUnrestoredReadBoardGmaState()) {
                 target.completeReadBoardGmaRecoveryAfterBoardSync();
               }
+              // Before the analysis goes on, which the mark of an unconfirmed board holds back.
+              if (lifecycleRestore != null
+                  && lifecycleRestore.initialStartupSynchronization != null) {
+                lifecycleRestore.initialStartupSynchronization.completeRestartedEngineAlignment();
+              }
               if (explicitRestart) {
                 if (lifecycleRestore != null) {
                   lifecycleRestore.initializeAfterExplicitRestart(restartPonderIntent);
@@ -16343,9 +16339,16 @@ public class EngineManager {
     }
 
     private void completeConfirmedEngineAlignment() {
+      if (rulesPrimaryGeneration >= 0L
+          && Lizzie.capturePrimaryEngineGeneration(rulesPrimaryEngine) == rulesPrimaryGeneration) {
+        completeRestartedEngineAlignment();
+      }
+    }
+
+    /** A restart selects the same engine anew, which changes its generation. */
+    private void completeRestartedEngineAlignment() {
       if (!engineGameInitialization
-          && rulesPrimaryGeneration >= 0L
-          && Lizzie.capturePrimaryEngineGeneration(rulesPrimaryEngine) == rulesPrimaryGeneration
+          && Lizzie.leelaz == rulesPrimaryEngine
           && rulesPrimaryEngine.activeComparisonEngine() == rulesMirrorEngine) {
         board.completeEngineAlignment(
             capturedFrame.root, capturedFrame.current, capturedFrame.contextRevision);
@@ -16695,6 +16698,13 @@ public class EngineManager {
   public static boolean hasActiveEngineGameTransaction() {
     synchronized (ENGINE_SELECTION_STATE_LOCK) {
       return activeEngineGameTransaction != null;
+    }
+  }
+
+  /** Until then its engines take no board, though the game may be decided already. */
+  public static boolean isEngineGameWoundUp() {
+    synchronized (ENGINE_SELECTION_STATE_LOCK) {
+      return activeEngineGameTransaction == null && retiringEngineGameTransaction == null;
     }
   }
 

@@ -173,8 +173,13 @@ public class Board {
 
   /**
    * The engine in front was not told the move that ended an engine game. Until it has confirmed the
-   * board, each step through the game sends all of it as well, instead of a play or an undo.
+   * board, each step through the game sends all of it, instead of a play or an undo.
    */
+  public synchronized void engineLacksTheBoard(BoardHistoryList ended) {
+    if (history == ended) pendingAlignment = new PendingAlignment(history, true, null);
+  }
+
+  /** To be called once the engines of the game are free. Does nothing if a step has sent the board. */
   public void sendEndedEngineGame(BoardHistoryList ended) {
     HISTORY_RESTORE_EXECUTOR.execute(
         () -> {
@@ -191,11 +196,10 @@ public class Board {
   }
 
   private synchronized HistoryNavigationRestore prepareEndedEngineGame(BoardHistoryList ended) {
-    if (Lizzie.board != this || history != ended || engineGamePlaying()) return null;
+    if (Lizzie.board != this || history != ended || !navigationOwnsAlignment()) return null;
     // A restore that is at work would fail if this one replaced its board.
     if (Lizzie.leelaz != null
         && Lizzie.leelaz.runAfterRestores(() -> sendEndedEngineGame(ended))) return null;
-    if (!isEngineAlignmentPending()) pendingAlignment = new PendingAlignment(history, true, null);
     // Stones that a game without captures left without liberties cannot be sent.
     if (history.getData().retainsUncapturedStones() || !shouldRestoreAfterNavigation(false)) {
       return null;
@@ -3866,6 +3870,11 @@ public class Board {
     }
 
     private boolean execute() {
+      if (alignment != null
+          && positionRestore.giveWay(() -> owner.sendEndedEngineGame(alignment.history()))) {
+        discard.run();
+        return true;
+      }
       boolean confirmed = false;
       try {
         owner.beforeHistoryNavigationRestoreExecution();
@@ -4325,6 +4334,7 @@ public class Board {
     }
     return !isCollectingReadBoardSync() && !isLoadingFile && isPrimaryEngineReady()
         && !isEngineFollowTrialActive()
+        && EngineManager.isEngineGameWoundUp()
         && (pendingAlignment.rejectedAnchor() == null
             || pendingAlignment.rejectedAnchor()
                 != history.getCurrentHistoryNode().findEngineSnapshotAnchor());
