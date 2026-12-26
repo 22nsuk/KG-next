@@ -9,12 +9,16 @@ import featurecat.lizzie.gui.EngineData;
 import featurecat.lizzie.logging.LoggingRuntime;
 import featurecat.lizzie.logging.SharedDiagnosticLogs;
 import featurecat.lizzie.logging.WorkDirectoryResolution;
+import featurecat.lizzie.util.katago.CudaKernelOptions.Choice;
+import featurecat.lizzie.util.katago.CudaKernelOptions.Int8Decision;
 import featurecat.lizzie.util.katago.tuning.KataGoBenchmarkSettings;
+import featurecat.lizzie.util.katago.tuning.KataGoCommandSpec;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -22,6 +26,11 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class EngineThreadPolicyPersistenceTest {
+  private static final Choice INT8 = new Choice(false, true, false, Int8Decision.ACTIVE);
+  private static final String TWO_GPU_CONFIG =
+      "numSearchThreads=3\nnumNNServerThreadsPerModel=2\n"
+          + "cudaDeviceToUseThread0=0\ncudaDeviceToUseThread1=1\n";
+
   @TempDir Path root;
 
   @Test
@@ -1036,6 +1045,94 @@ class EngineThreadPolicyPersistenceTest {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(ints = {1, 2})
+  void int8LaunchRunsOneServerThreadPerGpuAndKeepsTheSavedCount(int gpus) throws Exception {
+    try (BenchmarkEnvironment env = new BenchmarkEnvironment()) {
+      // KataGo recommends twice the one thread per GPU that the config sets.
+      String config = gpus == 1 ? "numSearchThreads=3\n" : TWO_GPU_CONFIG;
+      EngineData entry = env.bundledCudaEntry(config, "");
+      env.saveResult(entry, 2 * gpus, 5, INT8);
+
+      KataGoCommandSpec launch = env.launch(entry, INT8);
+
+      assertEquals(Optional.of("true"), launch.overrideValue("cudaUseInt8"));
+      assertEquals(gpus, serverThreads(launch, config));
+      assertEquals(Optional.of("10"), launch.overrideValue("numSearchThreads"));
+      // The batch size was measured with two server threads per GPU.
+      assertEquals(Optional.empty(), launch.overrideValue("nnMaxBatchSize"));
+      assertEquals(2 * gpus, entry.threadPolicy.getInt("katago-benchmark-nn-server-threads"));
+      assertEquals(5, entry.threadPolicy.getInt("katago-benchmark-batch-size"));
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {1, 2})
+  void launchWithoutInt8KeepsTheSavedServerThreadsToTheLetter(int gpus) throws Exception {
+    try (BenchmarkEnvironment env = new BenchmarkEnvironment()) {
+      EngineData entry =
+          env.bundledCudaEntry(gpus == 1 ? "numSearchThreads=3\n" : TWO_GPU_CONFIG, "");
+      List<String> arguments =
+          KataGoAutoSetupHelper.inspectSavedEngine(entry).sourceArguments;
+      List<String> expected = new ArrayList<>(arguments);
+      expected.addAll(
+          List.of(
+              "-override-config",
+              "nnMaxBatchSize=5,numNNServerThreadsPerModel=" + 2 * gpus + ",numSearchThreads=10"));
+      // The opt-in is off, or it is on and a check blocked INT8.
+      for (Choice choice : List.of(new Choice(false), INT8.withInt8(Int8Decision.OFF_DRIVER))) {
+        env.saveResult(entry, 2 * gpus, 5, choice);
+        assertEquals(
+            expected,
+            KataGoRuntimeHelper.applyEntryLaunchPolicy(arguments, env.bundled, entry, choice),
+            choice.toString());
+      }
+    }
+  }
+
+  @Test
+  void serverThreadsTypedIntoTheCommandStayWithInt8() throws Exception {
+    try (BenchmarkEnvironment env = new BenchmarkEnvironment()) {
+      EngineData entry =
+          env.bundledCudaEntry(
+              "numSearchThreads=3\n", " -override-config numNNServerThreadsPerModel=2");
+      env.saveResult(entry, 4, 0, INT8);
+
+      KataGoCommandSpec launch = env.launch(entry, INT8);
+
+      assertEquals(Optional.of("true"), launch.overrideValue("cudaUseInt8"));
+      assertEquals(Optional.of("2"), launch.overrideValue("numNNServerThreadsPerModel"));
+    }
+  }
+
+  @Test
+  void batchSizeMeasuredWithOneServerThreadPerGpuIsUsedWithInt8() throws Exception {
+    try (BenchmarkEnvironment env = new BenchmarkEnvironment()) {
+      EngineData entry = env.bundledCudaEntry("numSearchThreads=3\n", "");
+      env.saveResult(entry, 0, 5, INT8);
+
+      KataGoCommandSpec launch = env.launch(entry, INT8);
+
+      assertEquals(Optional.of("5"), launch.overrideValue("nnMaxBatchSize"));
+      assertEquals(Optional.empty(), launch.overrideValue("numNNServerThreadsPerModel"));
+    }
+  }
+
+  /** The count KataGo runs: the override, else the config file, else one. */
+  private static int serverThreads(KataGoCommandSpec launch, String config) {
+    return Integer.parseInt(
+        launch
+            .overrideValue("numNNServerThreadsPerModel")
+            .orElseGet(
+                () ->
+                    config
+                        .lines()
+                        .filter(line -> line.startsWith("numNNServerThreadsPerModel="))
+                        .map(line -> line.substring(line.indexOf('=') + 1))
+                        .findFirst()
+                        .orElse("1")));
+  }
+
   @Test
   @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
   void benchmarkRunsAndRecordsTheKernelChoiceItCapturedAtTheStart() throws Exception {
@@ -1086,6 +1183,7 @@ class EngineThreadPolicyPersistenceTest {
     private final Config previous = Lizzie.config;
     private final featurecat.lizzie.analysis.EngineManager previousManager = Lizzie.engineManager;
     private final Path engine;
+    private final Path bundled = root.resolve("engines/katago/windows-x64-nvidia/katago.exe");
 
     private BenchmarkEnvironment() throws Exception {
       Lizzie.config = ConfigTestHelper.createForTests(root);
@@ -1128,6 +1226,42 @@ class EngineThreadPolicyPersistenceTest {
       entry.name = name;
       entry.width = entry.height = 19;
       return entry;
+    }
+
+    private EngineData bundledCudaEntry(String config, String typed) throws Exception {
+      Files.createDirectories(bundled.getParent());
+      Files.writeString(bundled, "not run");
+      Files.writeString(root.resolve("gtp.cfg"), config);
+      EngineData entry = entry("Bundled CUDA");
+      entry.commands = entry.commands.replace(engine.toString(), bundled.toString()) + typed;
+      return entry;
+    }
+
+    private void saveResult(EngineData entry, int servers, int batch, Choice measuredWith)
+        throws Exception {
+      entry.threadPolicy =
+          new JSONObject()
+              .put("source", "BENCHMARK")
+              .put("katago-benchmark-threads", 10)
+              .put("katago-benchmark-nn-server-threads", servers)
+              .put("katago-benchmark-batch-size", batch)
+              .put(
+                  "environment",
+                  EngineThreadPolicy.environment(
+                      KataGoAutoSetupHelper.inspectSavedEngine(entry), measuredWith));
+    }
+
+    /** The command of a main engine start, built in the order Leelaz builds it. */
+    private KataGoCommandSpec launch(EngineData entry, Choice choice) {
+      List<String> prepared =
+          KataGoRuntimeHelper.prepareBundledLaunchCommand(
+              KataGoAutoSetupHelper.inspectSavedEngine(entry).sourceArguments,
+              bundled,
+              KataGoRuntimeHelper.LaunchPurpose.MAIN_GTP,
+              featurecat.lizzie.analysis.EngineCommandVisibility.VISIBLE,
+              choice);
+      return KataGoCommandSpec.parse(
+          KataGoRuntimeHelper.applyEntryLaunchPolicy(prepared, bundled, entry, choice));
     }
 
     private KataGoRuntimeHelper.BenchmarkTarget capture(EngineData entry) throws Exception {

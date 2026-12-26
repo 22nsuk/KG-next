@@ -135,7 +135,7 @@ When INT8 is used. KG-next adds `cudaUseInt8=true` only when every condition bel
 
 KG-next confirms the engine and model with one short benchmark run (the INT8 check) and stores the result for that engine, model, config files (every `-config` in order and the files they `@include`), driver, GPUs, kernel switches and every `-override-config` value the engine is started with, exactly as it is passed, so later starts do not run it again. The check is passed those same values and sets only its own board, network buffer, search and log settings: it plays KataGo's 19x19 benchmark positions whatever board the engine plays, and leaves out search keys that need a human model. On Windows, KG-next reads each value as KataGo receives it from the Windows command line; if it cannot (for example, a double quote without its pair), it still passes the value unchanged and applies its other settings, such as the fused FFN switch, but that start runs without INT8.
 
-Do not turn `cudaUseInt8` on in a `.cfg` file or in the engine command yourself. KG-next leaves a value you set alone, so the checks above and the automatic shutoff below do not reach it. Do not add it to a contribution config either.
+Do not turn `cudaUseInt8` on in a `.cfg` file or in the engine command yourself. KG-next leaves a value you set alone, so the checks above, the server thread limit and the automatic shutoff below do not reach it. Do not add it to a contribution config either.
 
 Where the numbers below come from (all from one PC with an RTX 4090; other GPUs and models will differ):
 
@@ -169,6 +169,23 @@ Stability and automatic shutoff:
 - KG-next turns INT8 off for that engine, driver and GPUs when it sees an INT8 failure: a CUDA error or illegal memory access, a non-finite network output, a rejection of INT8 at engine start, or an analysis value that no board can produce (a score beyond the board area plus the komi plus one, or a winrate outside 0–100%). The main engine then restarts once without INT8, the analysis engine runs without it from its next start, and a benchmark asks you to run it again. The status line shows that INT8 was turned off after an error; **Check now / retry** clears that. A new engine or driver also lifts it. If that record cannot be saved, INT8 still stays off until the app closes and KG-next tells you; it may come back after the app restarts.
 - The value check has limits. A wrong value that stays in range, such as a winrate, policy or ownership value, or a wrong score within the bound, cannot be caught. In rare positions with handicap compensation or many captures, a correct score can come near the bound; such a false alarm only turns INT8 off.
 - On driver 610.88 one corruption (values around 1e31) came from the FP32 evaluator in the same process as an INT8 one: corruption can spread between evaluators in one process. Each KG-next engine runs one evaluator per process.
+
+**INT8 while other work runs on the same GPU**:
+
+With INT8, an engine can rarely return a wrong value or stop with `illegal memory access` when its work overlaps other work on the same GPU. The wrong values look normal, so the automatic shutoff does not catch them. The cause is not known. Measured on 2026-12-26 on one RTX 4090 with driver 616.92, `s12652M` and CUDA graphs on, by comparing each batch bit by bit with a reference:
+
+| INT8 kernels | What ran on the GPU | Wrong batches |
+| --- | --- | --- |
+| Current bundled engine's (#1315) | one engine, 2 server threads | 1 of 81,446 |
+| Current bundled engine's (#1315) | one engine, 1 server thread | 0 of 32,556 |
+| Newer version (lightvector/KataGo#1335, not bundled yet) | one engine, 2 server threads | 43 of 169,898, and 3 more runs crashed |
+| Newer version (#1335) | one engine, 1 server thread | 0 of 97,858 |
+| Newer version (#1335) | two INT8 engines, 1 server thread each | one crashed within 29 seconds, the other had 1 of 37,638 |
+| Newer version (#1335) | an INT8 and an FP16 engine, 1 server thread each | INT8 3 of 19,183, FP16 0 of 13,941 |
+
+- With INT8 on, KG-next therefore keeps one neural network server thread per GPU. Its benchmarks do not try two, and a saved recommendation of two is not used; neither is the batch size measured with it. The saved values stay, and launches without INT8 still use the ones measured without it.
+- This does not help when two engines run at once (two-engine mode, or the analysis engine beside the main engine), or when a game, a video or another AI program uses the GPU. Two engines were tested only with the newer version. If the values matter, turn INT8 off for such use.
+- KG-next does not change a `numNNServerThreadsPerModel` you typed into the engine command, and cannot see one in a `.cfg` file. With INT8, keep it at the number of GPUs the engine uses (1 for one GPU).
 
 Other details:
 

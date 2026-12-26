@@ -152,6 +152,17 @@ public final class EngineThreadPolicy {
     }
   }
 
+  /**
+   * Whether the saved result was measured with the INT8 key KG-next adds. While {@link
+   * #environmentStatus} is empty, the launch it was checked for gets that key too.
+   */
+  static boolean measuredWithInt8(EngineData entry) {
+    JSONObject environment = entry.threadPolicy.optJSONObject("environment");
+    JSONObject options =
+        environment == null ? null : environment.optJSONObject("cudaKernelOptions");
+    return options != null && options.has(CudaKernelOptions.INT8_OVERRIDE);
+  }
+
   static void migrateLegacyEntries(ArrayList<EngineData> entries, JSONObject legacyUi) {
     String signature = legacyUi.optString("katago-benchmark-signature", "");
     EngineData owner = null;

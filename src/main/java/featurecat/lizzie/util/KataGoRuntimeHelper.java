@@ -2585,6 +2585,13 @@ public final class KataGoRuntimeHelper {
       if (stored == null || (stored.nnServerThreadsPerModel <= 0 && stored.maxBatchSize <= 0)) {
         return command;
       }
+      // KataGo recommends a server count only as twice a configuration with one thread per GPU, so
+      // without it an INT8 launch keeps one per GPU, whatever the number of GPUs. INT8 can return
+      // wrong values or crash when server threads overlap on a GPU. The batch size saved with that
+      // count was measured with it, so it stays out as well.
+      if (stored.nnServerThreadsPerModel > 0 && EngineThreadPolicy.measuredWithInt8(entry)) {
+        return command;
+      }
       KataGoCommandSpec spec = KataGoCommandSpec.parse(command);
       Map<String, String> managed = new LinkedHashMap<String, String>();
       if (stored.nnServerThreadsPerModel > 0

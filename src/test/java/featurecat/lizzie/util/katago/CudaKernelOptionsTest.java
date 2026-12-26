@@ -266,6 +266,40 @@ class CudaKernelOptionsTest {
     assertEquals(Map.of(), active.launchOverrides(engine, gtp(engine), null));
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"", "-no-server-thread-test", "--no-server-thread-test"})
+  void int8BenchmarkSkipsTheTwoServerThreadTrialOnce(String typedSwitch) throws Exception {
+    Path engine = engine("windows-x64-nvidia", "katago.exe");
+    List<String> command = new ArrayList<>(gtp(engine));
+    command.set(1, "benchmark");
+    if (!typedSwitch.isEmpty()) command.add(typedSwitch);
+    CudaKernelOptions.Choice active = int8Choice(false, false, Int8Decision.ACTIVE);
+
+    List<String> benchmark =
+        active.withLaunchOverrides(command, engine, LaunchPurpose.BENCHMARK);
+
+    assertEquals(
+        Optional.of("true"), KataGoCommandSpec.parse(benchmark).overrideValue("cudaUseInt8"));
+    // KataGo stops on a switch given twice.
+    assertEquals(
+        1, benchmark.stream().filter(part -> part.endsWith("-no-server-thread-test")).count());
+    assertFalse(benchmark.contains("-no-half-batch-size-test"), benchmark.toString());
+    // Without KG-next's INT8 key the benchmark keeps every trial.
+    for (CudaKernelOptions.Choice other :
+        List.of(
+            new CudaKernelOptions.Choice(false), int8Choice(false, false, Int8Decision.OFF_GPU))) {
+      assertSame(command, other.withLaunchOverrides(command, engine, LaunchPurpose.BENCHMARK));
+    }
+    // gtp and analysis do not know the switch.
+    for (LaunchPurpose purpose : List.of(MAIN_GTP, LaunchPurpose.ANALYSIS)) {
+      assertFalse(
+          active
+              .withLaunchOverrides(gtp(engine), engine, purpose)
+              .contains("-no-server-thread-test"),
+          purpose.name());
+    }
+  }
+
   @Test
   void int8NeedsTheOptInAndABundledCudaEngine() throws Exception {
     Path engine = engine("windows-x64-nvidia", "katago.exe");

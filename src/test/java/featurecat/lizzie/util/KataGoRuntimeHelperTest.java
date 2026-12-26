@@ -4276,6 +4276,17 @@ public class KataGoRuntimeHelperTest {
                       KataGoRuntimeHelper.buildBenchmarkCommand(
                           snapshot, new CudaKernelOptions.Choice(false)))
                   .contains("cudaUseFusedFFN"));
+
+          List<String> withoutInt8 =
+              KataGoRuntimeHelper.buildBenchmarkCommand(
+                  snapshot, new CudaKernelOptions.Choice(false));
+          assertFalse(withoutInt8.contains("-no-server-thread-test"));
+          assertTrue(
+              KataGoRuntimeHelper.buildBenchmarkCommand(
+                      snapshot,
+                      new CudaKernelOptions.Choice(
+                          false, true, false, CudaKernelOptions.Int8Decision.ACTIVE))
+                  .contains("-no-server-thread-test"));
         });
   }
 

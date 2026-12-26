@@ -7,6 +7,7 @@ import featurecat.lizzie.util.KataGoRuntimeHelper.LaunchPurpose;
 import featurecat.lizzie.util.katago.tuning.KataGoCommandSpec;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
@@ -43,13 +44,16 @@ public final class CudaKernelOptions {
   public static final String INT8_GRAPHS_OFF = "off";
 
   static final String FUSED_FFN_OVERRIDE = "cudaUseFusedFFN";
-  static final String INT8_OVERRIDE = "cudaUseInt8";
+  public static final String INT8_OVERRIDE = "cudaUseInt8";
   static final String GRAPHS_OVERRIDE = "cudaUseCudaGraphs";
 
   /** The values KataGo's {@code enabled_t} parser reads as off, after trimming and lower case. */
   private static final Set<String> OFF_SPELLINGS = Set.of("0", "f", "false", "disabled", "n", "no");
 
   private static final String SIGNATURE_PREFIX = "|overrides=";
+
+  /** KataGo's {@code benchmark} switch that skips its trial of two NN server threads per GPU. */
+  private static final String NO_SERVER_THREAD_TEST = "-no-server-thread-test";
 
   private CudaKernelOptions() {}
 
@@ -190,6 +194,10 @@ public final class CudaKernelOptions {
      * KataGoCommandSpec#withManagedOverrides}), or into a new group before a first group that
      * KG-next cannot read, so that its keys still apply and a value typed into that group still
      * wins. A command with an option missing its value stays as it is.
+     *
+     * <p>A benchmark that gets the INT8 key also skips KataGo's trial of two NN server threads per
+     * GPU: INT8 can return wrong values or crash when server threads overlap on a GPU. The INT8
+     * probe already ran this engine with that switch, so the engine knows it.
      */
     public List<String> withLaunchOverrides(
         List<String> command, Path executable, LaunchPurpose purpose) {
@@ -200,12 +208,16 @@ public final class CudaKernelOptions {
       if (overrides.isEmpty()) {
         return command;
       }
+      List<String> launch;
       try {
-        return KataGoCommandSpec.parse(command).withManagedOverrides(overrides);
+        launch = KataGoCommandSpec.parse(command).withManagedOverrides(overrides);
       } catch (IllegalArgumentException danglingOption) {
         // KataGo stops on an -override-config without its value; leave that to it to report.
         return command;
       }
+      return purpose == LaunchPurpose.BENCHMARK && overrides.containsKey(INT8_OVERRIDE)
+          ? withoutServerThreadTest(launch)
+          : launch;
     }
 
     /**
@@ -300,6 +312,17 @@ public final class CudaKernelOptions {
               ui.put(INT8_GRAPHS_KEY, graphsOff ? INT8_GRAPHS_OFF : INT8_GRAPHS_ENGINE_DEFAULT));
       config.katagoCudaInt8GraphsOff = graphsOff;
     }
+  }
+
+  /** KataGo stops on a repeated switch, so one the user typed is not added again. */
+  private static List<String> withoutServerThreadTest(List<String> benchmark) {
+    if (benchmark.contains(NO_SERVER_THREAD_TEST)
+        || benchmark.contains("-" + NO_SERVER_THREAD_TEST)) {
+      return benchmark;
+    }
+    List<String> command = new ArrayList<>(benchmark);
+    command.add(NO_SERVER_THREAD_TEST);
+    return command;
   }
 
   static boolean isOffSpelling(String value) {
